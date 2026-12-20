@@ -186,7 +186,7 @@ import coffee.crema.ui.components.PhIcon
 import coffee.crema.ui.components.RoasterMarkAvatar
 import coffee.crema.ui.components.SteamRestingCard
 import coffee.crema.ui.components.SteamRunCard
-import coffee.crema.ui.components.hasRestingCard
+import coffee.crema.ui.components.hasSteamRestingCard
 import coffee.crema.ui.theme.CremaTheme
 import coffee.crema.ui.steamTimeShownS
 import kotlin.math.max
@@ -421,7 +421,7 @@ fun BrewScreen(
                             remember(ui.history.version, bid) { vm.lastMachineShotOf(bid) }
                         }
                     } else null
-                    val steamRun = ui.steamMilk.run.takeIf { ui.machineStateName == MachineState.Steam }
+                    val steamRun = ui.steamMilk.view?.running.takeIf { ui.machineStateName == MachineState.Steam }
                     if (mode != null && steamRun != null) {
                         // Steam from milk weight (#848): when it stops, −5 s and Stop.
                         LiveReadouts(vm.live) { live ->
@@ -464,7 +464,7 @@ fun BrewScreen(
                         // Stop conditions and Last shot stay anchored to the
                         // column's bottom edge exactly where Phase leaves them.
                         Spacer(Modifier.weight(1f))
-                    } else if (!running && ui.steamMilk.hasRestingCard()) {
+                    } else if (!running && ui.hasSteamRestingCard()) {
                         // The phase preview yields its slot to the steam card.
                         SteamRestingCard(ui, wide = true, onTopUp = vm.steamMilk::topUp, onCalibrate = vm.steamMilk::openCalibration)
                         Spacer(Modifier.weight(1f))

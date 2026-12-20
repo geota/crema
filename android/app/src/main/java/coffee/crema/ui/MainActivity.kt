@@ -488,13 +488,13 @@ class MainActivity : ComponentActivity() {
                 if (ui.steamMilk.sheetOpen) {
                     coffee.crema.ui.components.CalibrateSteamSheet(
                         steam = ui.steamMilk,
-                        jug = null,
+                        jug = ui.steamJug(),
                         unit = ui.weightUnit,
                         tempUnit = ui.tempUnit,
                         wide = windowContentDpSize().width.value >= 840,
-                        timerHeld = false,
+                        timerHeld = ui.steamMilk.view?.calibrating == coffee.crema.core.SteamCalibrating.Set,
                         exampleG = ui.steamMilk.exampleMilkG,
-                        preview = { _, _ -> null },
+                        preview = viewModel.steamMilk::preview,
                         save = viewModel.steamMilk::addPoint,
                         onClose = viewModel.steamMilk::closeCalibration,
                     )

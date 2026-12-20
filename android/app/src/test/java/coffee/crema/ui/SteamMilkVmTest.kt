@@ -4,9 +4,16 @@ import android.app.Application
 import androidx.lifecycle.ViewModelStore
 import coffee.crema.core.CalibrationPoint
 import coffee.crema.core.CalibrationSource
+import coffee.crema.core.Container
+import coffee.crema.core.ContainerShape
 import coffee.crema.core.NotificationSource
+import coffee.crema.core.SteamCalibrating
+import coffee.crema.core.SteamMilkNote
 import coffee.crema.core.SteamMilkStatus
 import coffee.crema.core.SteamMilkView
+import coffee.crema.core.SteamNotSet
+import coffee.crema.core.SteamTopUp
+import coffee.crema.core.UsualScale
 import coffee.crema.settings.SteamCalibrationStore
 import java.io.File
 import org.junit.After
@@ -158,6 +165,49 @@ class SteamMilkVmTest {
         assertEquals(view, vm.ui.value.steamMilk.view)
         val ago = before - vm.ui.value.steamMilk.appliedAtWallMs!!
         assertTrue(ago in 55_000..61_000, "applied $ago ms ago")
+    }
+
+    @Test
+    fun `a steam shows its card, then what it was and Top up`() {
+        val vm = launch()
+        serial(vm, SERIAL)
+        feed(vm, NotificationSource.DE1_STATE, byteArrayOf(2, 0), 1_000)
+        assertNull(vm.ui.value.steamMilk.view?.running)
+        feed(vm, NotificationSource.DE1_STATE, byteArrayOf(5, 7), 2_000)
+        assertNotNull(vm.ui.value.steamMilk.view?.running, "the running card")
+        assertNull(vm.ui.value.steamDone())
+        feed(vm, NotificationSource.DE1_STATE, byteArrayOf(2, 0), 22_000)
+        assertNull(vm.ui.value.steamMilk.view?.running)
+        assertEquals(SteamDone(20f, null, SteamTopUp.Offered), vm.ui.value.steamDone())
+        vm.steamMilk.topUp()
+        settle(vm)
+        assertEquals(SteamTopUp.Waiting, vm.ui.value.steamDone()?.topUp, "the DE1 doesn't hold the 5 s yet")
+    }
+
+    @Test
+    fun `the calibration timer is asked for while the sheet is open, and let go however it closes`() {
+        val vm = launch()
+        serial(vm, SERIAL)
+        fun calibrating() = settle(vm).let { vm.ui.value.steamMilk.view?.calibrating }
+        for (close in listOf(vm.steamMilk::closeCalibration, vm.steamMilk::eraseInMemory)) {
+            vm.steamMilk.openCalibration()
+            assertEquals(SteamCalibrating.Waiting, calibrating())
+            assertTrue(vm.ui.value.steamMilk.sheetOpen)
+            close()
+            assertNull(calibrating())
+            assertFalse(vm.ui.value.steamMilk.sheetOpen)
+        }
+    }
+
+    @Test
+    fun `the note names the jug, and a deleted one is just a jug`() {
+        val vm = launch()
+        val jug = Container(id = "container:jug", name = "Small jug", emptyG = 180f, shape = ContainerShape.Jug, usualScale = UsualScale.Any, createdAt = 1L, updatedAt = 1L)
+        val note = SteamMilkNote(milkG = 412f, containerId = jug.id, notSet = SteamNotSet.OverCapacity)
+        val state = vm.ui.value.copy(containers = rowViewOf(listOf(jug)), steamMilk = SteamMilkUi(SteamMilkView(status = SteamMilkStatus.OverCapacity, containerId = jug.id, note = note)))
+        assertEquals("412 g is more than Small jug holds.", state.steamNote()?.reason("g"))
+        assertEquals("Small jug", state.steamJug())
+        assertEquals("412 g is more than the jug holds.", state.copy(containers = rowViewOf()).steamNote()?.reason("g"))
     }
 
     private companion object { const val SERIAL = 4242 }

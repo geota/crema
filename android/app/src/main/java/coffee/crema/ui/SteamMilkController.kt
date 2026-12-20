@@ -89,21 +89,32 @@ internal class SteamMilkController(
     }
 
     /** −5 s: end the running steam 5 s sooner. */
-    fun stopSooner() = Unit
+    fun stopSooner() = lane.route("Stop steam 5 s sooner", bridge::steamStopSooner)
 
     /** Top up: the next steam runs 5 s. */
-    fun topUp() = Unit
+    fun topUp() = lane.route("Top up steam", bridge::steamTopUp)
 
     fun openCalibration() {
         if (remote()) return
         refreshPoints()
         update { it.copy(sheetOpen = true) }
+        lane.route("Calibration timer on") { bridge.setSteamCalibrating(true) }
     }
 
-    fun closeCalibration() = update { it.copy(sheetOpen = false) }
+    /** The sheet is gone, whichever way: the DE1's timer goes back to the user's time. */
+    fun closeCalibration() {
+        if (!uiState().steamMilk.sheetOpen) return
+        update { it.copy(sheetOpen = false) }
+        lane.route("Calibration timer off") { bridge.setSteamCalibrating(false) }
+    }
+
+    /** How long [milkG] would steam with [point] saved, seconds. */
+    fun preview(point: CalibrationPoint, milkG: Float): Float? =
+        runCatching { bridge.steamCalibrationPreview(coreJson.encodeToString(CalibrationPoint.serializer(), point), milkG) }.getOrNull()
 
     /** Erase all data, the memory half: an empty document in the core. */
     fun eraseInMemory() {
+        closeCalibration()
         lane.route("Clear steam calibration") { bridge.loadSteamCalibrationJson(null) }
         update { SteamMilkUi(view = it.view, appliedAtWallMs = it.appliedAtWallMs) }
     }

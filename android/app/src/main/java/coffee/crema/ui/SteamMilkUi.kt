@@ -18,17 +18,29 @@ data class SteamMilkUi(
     val points: List<CalibrationPoint> = emptyList(),
     /** The last steam this app session recorded, for the calibration sheet. */
     val lastStop: SteamStopRecord? = null,
-    /** Brew's note after a milk weigh: the time set, or why none was. */
-    val note: SteamNote? = null,
-    /** The steam running now; null outside one. */
-    val run: SteamRun? = null,
-    /** The steam that just ended, while Crema offers a top-up. */
-    val done: SteamDone? = null,
     /** The calibration sheet is open. */
     val sheetOpen: Boolean = false,
 ) {
     /** The milk an example time is for: the last one set for, else the newest point's. */
     val exampleMilkG: Float? get() = view?.appliedMilkG ?: points.maxByOrNull { it.atMs }?.milkG
+}
+
+/** The name of the jug with container [id]; null for one since deleted. */
+private fun MainUiState.jugName(id: String?): String? = id?.let { containers.firstOrNull { c -> c.id == it }?.name }
+
+/** The jug on the scale now. */
+fun MainUiState.steamJug(): String? = jugName(steamMilk.view?.containerId)
+
+/** Brew's note after a milk weigh: the time set, or why none was. */
+fun MainUiState.steamNote(): SteamNote? = steamMilk.view?.note?.let {
+    SteamNote(it.milkG, jugName(it.containerId), it.seconds, it.neededS, it.notSet, flowMlS = steamMilk.view.flowMlS)
+}
+
+/** The steam that just ended, while Crema offers a top-up. */
+fun MainUiState.steamDone(): SteamDone? {
+    val topUp = steamMilk.view?.topUp ?: return null
+    val stop = steamMilk.lastStop ?: return null
+    return SteamDone(stop.steamingS, stop.milkG, topUp)
 }
 
 /** The steam time Quick Controls shows: the one set from milk, else the user's own. */

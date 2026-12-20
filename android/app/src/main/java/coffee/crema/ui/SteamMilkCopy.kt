@@ -1,6 +1,9 @@
 package coffee.crema.ui
 
 import coffee.crema.core.SteamMilkStatus
+import coffee.crema.core.SteamNotSet
+import coffee.crema.core.SteamRunView
+import coffee.crema.core.SteamTopUp
 import kotlin.math.roundToInt
 
 /**
@@ -36,6 +39,10 @@ data class SteamLine(
 fun steamLine(steam: SteamMilkUi, jug: String?, unit: String, steaming: Boolean, nowWallMs: Long): SteamLine? {
     val view = steam.view ?: return null
     val milk = milkText(view.milkG, unit)
+    val needed = view.neededS
+    if (needed != null && (view.status == SteamMilkStatus.Set || view.status == SteamMilkStatus.Waiting)) {
+        return SteamLine(neededText(view.milkG, needed, unit), SteamLine.Tone.Warn)
+    }
     return when (view.status) {
         SteamMilkStatus.Off, SteamMilkStatus.Recipe -> null
         SteamMilkStatus.SteamOff -> SteamLine("Steam is off, so nothing is set.")
@@ -57,14 +64,17 @@ internal fun agoText(at: Long?, now: Long): String {
     return if (minutes < 60) ", $minutes min ago" else ", ${minutes / 60} h ago"
 }
 
-/** Why a milk weigh set no time. */
-enum class SteamNotSet { SteamOff, TooLittle, OverCapacity, NotCalibrated, FlowNotCalibrated }
+/** Milk that needs longer than the DE1's longest steam time. */
+private fun neededText(milkG: Float?, neededS: Float, unit: String): String =
+    "${milkText(milkG, unit)} milk needs ${steamSeconds(neededS)}. ${steamSeconds(QcSteam.MAX_TIME_S.toFloat())} is the most."
 
 /** Brew's steam note: the time set for the milk, or why none was. */
 data class SteamNote(
     val milkG: Float?,
     val jug: String? = null,
     val seconds: Float? = null,
+    /** What the milk needs, when that is over the most the DE1 can do. */
+    val neededS: Float? = null,
     /** Null: [seconds] is set. */
     val notSet: SteamNotSet? = null,
     val flowMlS: Float? = null,
@@ -75,7 +85,7 @@ data class SteamNote(
     val calibrate get() = notSet == SteamNotSet.NotCalibrated || notSet == SteamNotSet.FlowNotCalibrated
 
     fun reason(unit: String): String? = when (notSet) {
-        null -> null
+        null -> neededS?.let { neededText(milkG, it, unit) }
         SteamNotSet.SteamOff -> "Steam is off."
         SteamNotSet.TooLittle -> "${milkText(milkG, unit)} milk is too little."
         SteamNotSet.OverCapacity -> "${milkText(milkG, unit)} is more than ${jug ?: "the jug"} holds."
@@ -84,24 +94,10 @@ data class SteamNote(
     }
 }
 
-/** What the steaming card can do now. */
-data class SteamRun(
-    /** When steam stops, seconds. */
-    val stopsAtS: Float,
-    val milkG: Float? = null,
-    /** Crema can stop this steam. False at a group head: no buttons. */
-    val appStop: Boolean = true,
-    val canStopSooner: Boolean = true,
-    /** The timer ended: the wand puffs until it is purged. */
-    val puffing: Boolean = false,
-) {
-    /** "142 g milk · stops at 34 s", without the milk when it wasn't weighed. */
-    fun line(unit: String): String =
-        listOfNotNull(milkG?.let { "${milkText(it, unit)} milk" }, "stops at ${steamSeconds(stopsAtS)}").joinToString(" · ")
-            .replaceFirstChar(Char::uppercase)
-}
+/** "142 g milk · stops at 34 s", without the part that isn't known. */
+fun SteamRunView.line(unit: String): String =
+    listOfNotNull(milkG?.let { "${milkText(it, unit)} milk" }, stopsAtS?.let { "stops at ${steamSeconds(it)}" }).joinToString(" · ")
+        .replaceFirstChar(Char::uppercase)
 
 /** After a steam, for a minute: what it was, and Top up. */
-data class SteamDone(val steamedS: Float, val milkG: Float? = null, val topUp: TopUp = TopUp.Offered) {
-    enum class TopUp { Offered, Waiting, Set }
-}
+data class SteamDone(val steamedS: Float, val milkG: Float? = null, val topUp: SteamTopUp = SteamTopUp.Offered)

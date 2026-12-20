@@ -265,7 +265,7 @@ fun PhoneBrewScreen(
             // steaming timer the web head pill shows: live elapsed vs the
             // firmware timeout, measured temp, progress bar, and a Stop.
             val mode = if (running) null else modeLabel(ui.machineStateName)
-            val steamRun = ui.steamMilk.run.takeIf { ui.machineStateName == MachineState.Steam }
+            val steamRun = ui.steamMilk.view?.running.takeIf { ui.machineStateName == MachineState.Steam }
             if (mode != null && steamRun != null) {
                 // Steam from milk weight (#848): when it stops, −5 s and Stop.
                 LiveReadouts(vm.live) { live ->

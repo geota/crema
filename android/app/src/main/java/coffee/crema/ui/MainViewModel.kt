@@ -1133,6 +1133,7 @@ class MainViewModel @JvmOverloads constructor(
             cancelPendingScalePairing()
             ble.disconnect(); connection.disconnectScale(); grinder.disconnect()
             thermometerController.onRoleSwitch()
+            steamMilk.closeCalibration()
         },
         connectScale = { connectScale() },
         scaleAttachWanted = {

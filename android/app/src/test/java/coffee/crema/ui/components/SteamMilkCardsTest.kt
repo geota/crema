@@ -20,14 +20,15 @@ import coffee.crema.core.CalibrationPoint
 import coffee.crema.core.CalibrationSource
 import coffee.crema.core.SteamMilkStatus
 import coffee.crema.core.SteamMilkView
+import coffee.crema.core.SteamNotSet
+import coffee.crema.core.SteamRunView
 import coffee.crema.core.SteamStopBy
 import coffee.crema.core.SteamStopRecord
+import coffee.crema.core.SteamTopUp
 import coffee.crema.ui.SteamDone
 import coffee.crema.ui.SteamFlowRow
 import coffee.crema.ui.SteamMilkUi
 import coffee.crema.ui.SteamNote
-import coffee.crema.ui.SteamNotSet
-import coffee.crema.ui.SteamRun
 import coffee.crema.ui.theme.CremaTheme
 import org.junit.Rule
 import org.junit.Test
@@ -47,7 +48,8 @@ class SteamMilkCardsTest {
     private fun gone(text: String) = compose.onNodeWithText(text).assertDoesNotExist()
     private fun shown(text: String) = compose.onNodeWithText(text).assertIsDisplayed()
 
-    private var run by mutableStateOf(SteamRun(34f, 142f))
+    private val running = SteamRunView(stopsAtS = 34f, milkG = 142f, appStop = true, canStopSooner = true, puffing = false)
+    private var run by mutableStateOf(running)
     private var wide by mutableStateOf(false)
 
     @Test
@@ -55,7 +57,7 @@ class SteamMilkCardsTest {
         show { SteamRunCard(run, 12_000, wide, "g", onStopSooner = { taps += "sooner" }, onStop = { taps += "stop" }) }
         for (tablet in listOf(false, true)) {
             wide = tablet
-            run = SteamRun(34f, 142f)
+            run = running
             shown("142 g milk · stops at 34 s")
             compose.onNodeWithText("−5 s").performClick()
             compose.onNodeWithText("Stop").performClick()
@@ -74,7 +76,7 @@ class SteamMilkCardsTest {
 
     @Test
     fun `at a group head there is no button, only where to stop`() {
-        run = SteamRun(34f, 142f, appStop = false)
+        run = running.copy(appStop = false, canStopSooner = false)
         show { SteamRunCard(run, 12_000, wide, "g", onStopSooner = {}, onStop = {}) }
         for (tablet in listOf(false, true)) {
             wide = tablet
@@ -95,9 +97,9 @@ class SteamMilkCardsTest {
             done = SteamDone(34f, 142f)
             shown("Steamed 34 s"); shown("142 g milk"); shown("Wipe the wand. The DE1 purged it.")
             compose.onNodeWithText("Top up 5 s").performClick()
-            done = done.copy(topUp = SteamDone.TopUp.Waiting)
+            done = done.copy(topUp = SteamTopUp.Waiting)
             compose.onNodeWithText("Top up 5 s").assertIsNotEnabled()
-            done = done.copy(topUp = SteamDone.TopUp.Set)
+            done = done.copy(topUp = SteamTopUp.Set)
             shown("Set to 5 s"); shown("Wand back in the milk · press Steam")
             gone("Top up 5 s")
         }

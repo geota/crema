@@ -38,16 +38,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coffee.crema.core.MachineState
+import coffee.crema.core.SteamRunView
+import coffee.crema.core.SteamTopUp
 import coffee.crema.ui.HeatingAmber
 import coffee.crema.ui.MainUiState
 import coffee.crema.ui.SteamDone
 import coffee.crema.ui.SteamLine
 import coffee.crema.ui.SteamMilkUi
 import coffee.crema.ui.SteamNote
-import coffee.crema.ui.SteamRun
 import coffee.crema.ui.fmt
+import coffee.crema.ui.line
 import coffee.crema.ui.milkText
+import coffee.crema.ui.steamDone
+import coffee.crema.ui.steamJug
 import coffee.crema.ui.steamLine
+import coffee.crema.ui.steamNote
 import coffee.crema.ui.steamSeconds
 import coffee.crema.ui.theme.CremaTheme
 import coffee.crema.ui.theme.JetBrainsMono
@@ -62,7 +67,7 @@ import kotlinx.coroutines.delay
 /** [SteamCardLine] for [ui]. A remote's hub does the calibrating, so it offers no link. */
 @Composable
 fun SteamCardLine(ui: MainUiState, onCalibrate: () -> Unit) = SteamCardLine(
-    ui.steamMilk, jug = null, unit = ui.weightUnit, steaming = ui.machineStateName == MachineState.Steam,
+    ui.steamMilk, jug = ui.steamJug(), unit = ui.weightUnit, steaming = ui.machineStateName == MachineState.Steam,
     onCalibrate = onCalibrate.takeIf { ui.mirror == null },
 )
 
@@ -110,14 +115,15 @@ private fun rememberMinuteClock(since: Long?): Long {
 }
 
 /** Brew shows a steam card now, at rest: after a steam, or after a milk weigh. */
-fun SteamMilkUi.hasRestingCard(): Boolean = done != null || note != null
+fun MainUiState.hasSteamRestingCard(): Boolean = steamDone() != null || steamNote() != null
 
 /** Brew at rest: the steam that just ended, else the last milk weigh's note. */
 @Composable
 fun SteamRestingCard(ui: MainUiState, wide: Boolean, onTopUp: () -> Unit, onCalibrate: () -> Unit, modifier: Modifier = Modifier) {
-    val steam = ui.steamMilk
-    if (steam.done != null) SteamDoneCard(steam.done, wide, ui.weightUnit, onTopUp, modifier)
-    else if (steam.note != null) SteamNoteCard(steam.note, wide, ui.weightUnit, onCalibrate.takeIf { ui.mirror == null }, modifier)
+    val done = ui.steamDone()
+    val note = ui.steamNote()
+    if (done != null) SteamDoneCard(done, wide, ui.weightUnit, onTopUp, modifier)
+    else if (note != null) SteamNoteCard(note, wide, ui.weightUnit, onCalibrate.takeIf { ui.mirror == null }, modifier)
 }
 
 /** The note on Brew: "Steam set · 34 s", or "Steam time not set" and why. */
@@ -160,7 +166,7 @@ fun SteamNoteCard(note: SteamNote, wide: Boolean, unit: String, onCalibrate: (()
  */
 @Composable
 fun SteamRunCard(
-    run: SteamRun,
+    run: SteamRunView,
     elapsedMs: Long,
     wide: Boolean,
     unit: String,
@@ -170,8 +176,9 @@ fun SteamRunCard(
 ) {
     val color = CremaTheme.telemetry.modeSteam
     val elapsedS = elapsedMs / 1000f
-    val fraction = if (run.stopsAtS > 0f) (elapsedS / run.stopsAtS).coerceIn(0f, 1f) else 0f
-    val counter = fmt("%.1f / %.0f", elapsedS, run.stopsAtS)
+    val stopsAtS = run.stopsAtS
+    val fraction = if (stopsAtS != null && stopsAtS > 0f) (elapsedS / stopsAtS).coerceIn(0f, 1f) else 0f
+    val counter = if (stopsAtS == null) fmt("%.1f", elapsedS) else fmt("%.1f / %.0f", elapsedS, stopsAtS)
     val tagged = modifier.testTag("steam-run")
     val puffLine = if (run.appStop) "The wand puffs until you purge it." else "The wand puffs until you purge it at the group head."
     if (wide) SteamCard(tagged, eyebrow = "Mode") {
@@ -201,7 +208,7 @@ fun SteamRunCard(
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(Modifier.width(8.dp).height(8.dp).clip(RoundedCornerShape(4.dp)).background(color))
             SteamTitle(if (run.puffing) "Lift the jug away" else "Steaming", wide = false, Modifier.weight(1f))
-            MonoMeta(if (run.puffing) steamSeconds(run.stopsAtS) else "$counter s", MaterialTheme.colorScheme.onSurface)
+            MonoMeta(if (run.puffing) steamSeconds(stopsAtS ?: elapsedS) else "$counter s", MaterialTheme.colorScheme.onSurface)
             if (run.appStop) {
                 if (run.puffing) StripPill("Purge", onStop)
                 else {
@@ -226,24 +233,24 @@ fun SteamDoneCard(done: SteamDone, wide: Boolean, unit: String, onTopUp: () -> U
     val again = "Wand back in the milk · press Steam"
     val topUp = done.topUp
     if (wide) SteamCard(tagged) {
-        if (topUp == SteamDone.TopUp.Set) {
+        if (topUp == SteamTopUp.Set) {
             SteamTitle("Set to 5 s", wide = true)
             SteamSub(again)
         } else {
             SteamTitle(steamed, wide = true)
             milk?.let { SteamSub(it) }
             Text(wipe, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
-            CremaButton(onTopUp, Modifier.fillMaxWidth().padding(top = 4.dp), CremaButtonVariant.Outlined, enabled = topUp == SteamDone.TopUp.Offered, label = "Top up 5 s")
+            CremaButton(onTopUp, Modifier.fillMaxWidth().padding(top = 4.dp), CremaButtonVariant.Outlined, enabled = topUp == SteamTopUp.Offered, label = "Top up 5 s")
         }
     } else SteamStrip(tagged) {
-        if (topUp == SteamDone.TopUp.Set) {
+        if (topUp == SteamTopUp.Set) {
             SteamTitle("Set to 5 s", wide = false)
             SteamSub(again)
         } else {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SteamTitle(steamed, wide = false, Modifier.weight(1f))
                 milk?.let { MonoMeta(it) }
-                StripPill("Top up 5 s", onTopUp, enabled = topUp == SteamDone.TopUp.Offered)
+                StripPill("Top up 5 s", onTopUp, enabled = topUp == SteamTopUp.Offered)
             }
             Text(wipe, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
         }

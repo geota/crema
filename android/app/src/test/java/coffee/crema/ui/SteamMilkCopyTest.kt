@@ -4,6 +4,8 @@ import coffee.crema.core.CalibrationPoint
 import coffee.crema.core.CalibrationSource
 import coffee.crema.core.SteamMilkStatus
 import coffee.crema.core.SteamMilkView
+import coffee.crema.core.SteamNotSet
+import coffee.crema.core.SteamRunView
 import coffee.crema.core.SteamStopBy
 import coffee.crema.core.SteamStopRecord
 import org.junit.Test
@@ -60,12 +62,18 @@ class SteamMilkCopyTest {
         assertEquals("1.6 ml/s isn’t calibrated.", why(SteamNotSet.FlowNotCalibrated))
         assertEquals("Steam set · 34 s", SteamNote(milkG = 142f, seconds = 34f).title)
         assertNull(SteamNote(milkG = 142f, seconds = 34f).reason("g"))
+        val most = "520 g milk needs 125 s. 120 s is the most."
+        assertEquals(most, SteamNote(milkG = 520f, seconds = 120f, neededS = 125f).reason("g"))
+        val view = SteamMilkView(status = SteamMilkStatus.Set, milkG = 520f, seconds = 120f, neededS = 125f, appliedS = 120f, appliedMilkG = 520f)
+        assertEquals(SteamLine(most, SteamLine.Tone.Warn), steamLine(SteamMilkUi(view), null, "g", steaming = false, now))
     }
 
     @Test
     fun `a steam without a weighed milk says only when it stops`() {
-        assertEquals("142 g milk · stops at 34 s", SteamRun(34f, 142f).line("g"))
-        assertEquals("Stops at 12 s", SteamRun(12f).line("g"))
+        val run = SteamRunView(stopsAtS = 34f, milkG = 142f, appStop = true, canStopSooner = true, puffing = false)
+        assertEquals("142 g milk · stops at 34 s", run.line("g"))
+        assertEquals("Stops at 12 s", run.copy(stopsAtS = 12f, milkG = null).line("g"))
+        assertEquals("142 g milk", run.copy(stopsAtS = null).line("g"), "the timer not known")
     }
 
     // ── The calibration draft ─────────────────────────────────────────────
