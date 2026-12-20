@@ -2,6 +2,7 @@ package coffee.crema.ui
 
 import android.app.Application
 import android.os.SystemClock
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -59,8 +60,8 @@ class DocRecipeBrewScreenTest {
 
     private val name = "Example shot"
 
-    /** A recipe-boot session with a two-shot recipe stored, on a profile the library holds: its id. */
-    private fun session(): Pair<MainViewModel, String> {
+    /** A recipe-boot session with a recipe of two shots stored, or of two pours by hand, on a profile the library holds: its id. */
+    private fun session(byHand: Boolean = false): Pair<MainViewModel, String> {
         VmHarness.boot = AppBootKind.Recipes
         val vm = VmHarness.build(store)
         VmHarness.awaitStartupLoaded(vm)
@@ -70,7 +71,10 @@ class DocRecipeBrewScreenTest {
         val shot = { id: String ->
             """{"id":"$id","kind":"shot","profile":{"type":"profile","id":"$held","name":"Example"},"doseG":18,"yieldTarget":{"mode":"grams","value":36}}"""
         }
-        val doc = """{"v":1,"id":"recipe:example-shot","name":"$name","steps":[${shot("s_shot0000")},${shot("s_shot0001")}],"createdAt":1,"updatedAt":1}"""
+        val pour = { id: String, g: Int -> """{"id":"$id","kind":"pour","target":{"mode":"total","g":$g}}""" }
+        val steps = if (byHand) pour("s_pour0000", 50) + "," + pour("s_pour0001", 250) else shot("s_shot0000") + "," + shot("s_shot0001")
+        val brew = if (byHand) """"brew":{"method":"v60","doseG":15,"water":{"mode":"grams","value":250}},""" else ""
+        val doc = """{"v":1,"id":"recipe:example-shot","name":"$name",$brew"steps":[$steps],"createdAt":1,"updatedAt":1}"""
         val id = assertNotNull(VmHarness.guidedBrew(vm).docEdits.store(doc))
         VmHarness.idle()
         return vm to id
@@ -137,9 +141,9 @@ class DocRecipeBrewScreenTest {
         compose.waitForIdle()
     }
 
-    /** [vm]'s Brew, with a DE1 without group head controls linked and the run on its first shot. */
-    private fun onTheShot(phone: Boolean): MainViewModel {
-        val (vm, id) = session()
+    /** [vm]'s Brew, with a DE1 without group head controls linked and the recipe picked, and [armed] on its first step. */
+    private fun onTheShot(phone: Boolean, byHand: Boolean = false, armed: Boolean = true): MainViewModel {
+        val (vm, id) = session(byHand)
         VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).onNotification(
             NotificationSource.DE1_MMR_READ, ByteArray(20).also { it[1] = 0x80.toByte(); it[2] = 0x38; it[3] = 0x1C }, SystemClock.elapsedRealtime().toULong(),
         ))
@@ -147,7 +151,7 @@ class DocRecipeBrewScreenTest {
         VmHarness.idle()
         edit(vm) { it.copy(bleState = De1BleManager.State.READY) }
         compose.setContent { CremaTheme { if (phone) PhoneBrewScreen(vm, onNav = {}, onConnect = {}) else BrewScreen(vm, onNav = {}, onConnect = {}) } }
-        assertTrue(VmHarness.onMain("armed") { vm.recipeRun.arm(id) })
+        if (armed) assertTrue(VmHarness.onMain("armed") { vm.recipeRun.arm(id) })
         compose.waitForIdle()
         return vm
     }
@@ -192,8 +196,85 @@ class DocRecipeBrewScreenTest {
         foot("Stop")
         edit(vm) { it.copy(steamMilk = it.steamMilk.copy(view = it.steamMilk.view!!.let { v -> v.copy(running = v.running!!.copy(appStop = false)) })) }
         foot("Start")
-        edit(vm) { it.copy(steamMilk = it.steamMilk.copy(view = it.steamMilk.view!!.let { v -> v.copy(running = v.running!!.copy(appStop = true)) }), bleState = De1BleManager.State.CONNECTING) }
+    }
+
+    /** Brew's Coffee/Stop needs the DE1 ready; its Stop for hot water, a flush and steam doesn't. */
+    @Test
+    fun `while a reconnect still reads the DE1, only a shot's Stop waits for it, as on Brew`() {
+        val vm = onTheShot(phone = false)
+        edit(vm) { it.copy(bleState = De1BleManager.State.CONNECTING) }
+        for (state in listOf(6, 15, 5)) {
+            de1(vm, state, 5)
+            foot("Stop")
+            de1(vm, 2, 0)
+        }
+        de1(vm, 4, 5)
         compose.onNodeWithTag("recipe-stop").assertIsNotEnabled()
+        edit(vm) { it.copy(bleState = De1BleManager.State.READY) }
+        foot("Stop")
+    }
+
+    /** Started at the group head or by a remote: this foot is in the place of Brew's own Stop. */
+    private fun stops(vm: MainViewModel, then: String) {
+        var sent = 0
+        vm.de1WritesForTest = { _, _, urgent -> if (urgent) sent++ }
+        for (state in listOf(4, 6, 15, 5)) {
+            de1(vm, state, 5)
+            foot("Stop")
+            compose.onNodeWithTag("recipe-stop").performClick()
+            VmHarness.drainCoreLane(vm)
+            VmHarness.idle()
+            assertEquals(1, sent, "state $state stopped")
+            sent = 0
+            de1(vm, 2, 0)
+            foot(then)
+        }
+    }
+
+    @Test
+    fun `a flow during a step by hand can be stopped, then the foot is End again`() {
+        val vm = onTheShot(phone = false, byHand = true)
+        compose.onNodeWithTag("recipe-main").performClick()
+        VmHarness.idleUntil("the pour runs") { VmHarness.ownState(vm).recipeRun.live }
+        compose.waitForIdle()
+        foot("End")
+        stops(vm, then = "End")
+    }
+
+    @Test
+    fun `a flow can be stopped with no run armed, and after one ended`() {
+        val vm = onTheShot(phone = false, byHand = true, armed = false)
+        assertNull(VmHarness.ownState(vm).recipeRun.view?.runId)
+        stops(vm, then = "Start")
+        compose.onNodeWithTag("recipe-main").performClick()
+        VmHarness.idleUntil("the pour runs") { VmHarness.ownState(vm).recipeRun.live }
+        compose.waitForIdle()
+        compose.onNodeWithTag("recipe-main").performClick()
+        VmHarness.idleUntil("the run ended") { !VmHarness.ownState(vm).recipeRun.live }
+        compose.waitForIdle()
+        stops(vm, then = "Start")
+    }
+
+    /** The DE1 moved on between the button's drawing and the tap. */
+    @Test
+    fun `a tap on a Stop drawn before the wand puffs, or before the flow ended, sends nothing`() {
+        val vm = onTheShot(phone = false)
+        var sent = 0
+        vm.de1WritesForTest = { _, _, urgent -> if (urgent) sent++ }
+        for ((state, sub) in listOf(5 to 20, 2 to 0)) {
+            de1(vm, 5, 7)
+            foot("Stop")
+            val drawn = assertNotNull(compose.onNodeWithTag("recipe-stop").fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+            // No frame is drawn until the tap is handled.
+            compose.mainClock.autoAdvance = false
+            de1(vm, state, sub)
+            drawn()
+            compose.mainClock.autoAdvance = true
+            VmHarness.drainCoreLane(vm)
+            VmHarness.idle()
+            assertEquals(0, sent, "state $state/$sub")
+            de1(vm, 2, 0)
+        }
     }
 
     /** The steam now running ends at the DE1: whether the app had asked for that. */

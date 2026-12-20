@@ -567,19 +567,15 @@ internal enum class RunFoot { Arm, Start, StartMachine, Stop, Purge, End }
  * The big button (web's foot), one label, Start, until the run moves: Arm
  * arms [recipe] and starts it in the same tap; an armed run's Start starts
  * it (a machine step's start goes to the machine); a running machine step
- * starts its flow; otherwise End. On a machine step while the DE1 already
- * runs a flow, Brew's Stop for it ([stop]): the core refuses Start and End until it
- * ends. Also on a step left unconfirmed by a link that came back mid-shot.
+ * starts its flow; otherwise End. All of it only with no flow to stop
+ * ([brewStop]), whatever the run or its step: this foot is in Brew's place.
  */
-internal fun runFoot(run: RecipeRunUi, recipeId: String, stop: RunFoot?): RunFoot {
+internal fun runFoot(run: RecipeRunUi, recipeId: String): RunFoot {
     val view = run.view
-    val step = if (view?.phase == RunPhase.Armed) view.steps.firstOrNull() else run.current
-    val machine = step?.group == StepGroup.Machine
     return when {
         view?.runId == null || view.recipeId != recipeId && !run.live -> RunFoot.Arm
-        machine && stop != null && (run.live || view.phase == RunPhase.Armed) -> stop
-        view.phase == RunPhase.Armed -> if (machine) RunFoot.StartMachine else RunFoot.Start
-        run.live && machine && step?.status == StepStatus.Current -> RunFoot.StartMachine
+        view.phase == RunPhase.Armed -> if (view.steps.firstOrNull()?.group == StepGroup.Machine) RunFoot.StartMachine else RunFoot.Start
+        run.live && run.current?.group == StepGroup.Machine && run.current?.status == StepStatus.Current -> RunFoot.StartMachine
         run.live -> RunFoot.End
         else -> RunFoot.Arm
     }
@@ -596,6 +592,10 @@ internal fun MainUiState.brewStop(): RunFoot? = if (shotStarting) RunFoot.Stop e
     else -> null
 }
 
+/** [brewStop] can be tapped: as on Brew, a shot's needs the DE1 ready, and the other flows' don't. */
+internal fun MainUiState.brewStopEnabled(): Boolean =
+    bleState == De1BleManager.State.READY || !shotStarting && machineStateName != MachineState.Espresso
+
 /** The foot's controls in place of Coffee, never taller than it (56dp). */
 @Composable
 internal fun RecipeRunnerControls(vm: MainViewModel, ui: MainUiState, recipe: coffee.crema.ui.DocRecipe, modifier: Modifier = Modifier, fill: Boolean = false) {
@@ -603,18 +603,18 @@ internal fun RecipeRunnerControls(vm: MainViewModel, ui: MainUiState, recipe: co
     val enabled = !run.busy && !run.stopped && run.onRecipes
     Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
         // Each label is its own button: a press never lands on one it didn't begin on.
-        when (val foot = runFoot(run, recipe.id, ui.brewStop())) {
+        when (val foot = ui.brewStop() ?: runFoot(run, recipe.id)) {
             // Brew's Stop, whatever the runner is busy with.
             RunFoot.Stop, RunFoot.Purge -> key(foot) {
                 StartBrewButton(
                     icon = "stop",
-                    enabled = ui.bleState == De1BleManager.State.READY,
+                    enabled = ui.brewStopEnabled(),
                     modifier = if (fill) Modifier.weight(1f) else Modifier,
                     label = foot.name,
                     tag = "recipe-stop",
                     container = StopContainer,
                     content = StopContent,
-                    onClick = vm::stopShot,
+                    onClick = { vm.tapRecipeStop(foot) },
                 )
             }
             RunFoot.End -> PillAction("stop", "End", tag = "recipe-main") { if (enabled) vm.recipeAct(RunActionKind.End) }
