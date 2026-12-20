@@ -33,16 +33,16 @@ class ScreenHoldTest {
 
     @Test
     fun `the setting no longer holds an idle screen`() {
-        assertFalse(holds(MainUiState(keepScreenOnBrew = true, machineStateName = MachineState.Idle)))
+        assertFalse(holds(MainUiState(deviceSettings = DeviceSettingsUi(keepScreenOnBrew = true), machineStateName = MachineState.Idle)))
     }
 
     @Test
     fun `the setting holds the screen while the machine runs water`() {
-        assertTrue(holds(MainUiState(keepScreenOnBrew = true, shotInProgress = true)))
-        assertFalse(holds(MainUiState(keepScreenOnBrew = false, shotInProgress = true)))
+        assertTrue(holds(MainUiState(deviceSettings = DeviceSettingsUi(keepScreenOnBrew = true), shotInProgress = true)))
+        assertFalse(holds(MainUiState(deviceSettings = DeviceSettingsUi(keepScreenOnBrew = false), shotInProgress = true)))
         for (state in listOf(MachineState.Steam, MachineState.HotWater, MachineState.HotWaterRinse)) {
-            assertTrue(holds(MainUiState(keepScreenOnBrew = true, machineStateName = state)), "$state")
-            assertFalse(holds(MainUiState(keepScreenOnBrew = false, machineStateName = state)), "$state off")
+            assertTrue(holds(MainUiState(deviceSettings = DeviceSettingsUi(keepScreenOnBrew = true), machineStateName = state)), "$state")
+            assertFalse(holds(MainUiState(deviceSettings = DeviceSettingsUi(keepScreenOnBrew = false), machineStateName = state)), "$state off")
         }
     }
 
