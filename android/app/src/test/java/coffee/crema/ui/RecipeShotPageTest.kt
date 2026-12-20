@@ -109,8 +109,13 @@ class RecipeShotPageTest {
         compose.waitForIdle()
     }
 
-    /** The foot's Start, until the core starts the shot. */
+    /**
+     * The foot's Start, until the core starts the shot. While a shot that just
+     * ended is being saved, Start says "The recipe is busy. Try again in a
+     * moment." and starts nothing, so this taps once it is saved.
+     */
     private fun start() {
+        VmHarness.idleUntil("the last shot is saved") { VmHarness.library(vm).recipeInputSettled }
         compose.onNodeWithTag("recipe-main").performClick()
         VmHarness.idleUntil("the shot is starting") { ui.shotStarting }
         settle()
