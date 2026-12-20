@@ -595,7 +595,10 @@ pub use recipe_lists::{
     recipe_library_view_json, recipe_menu, recipe_menu_json, recipe_picker_view,
     recipe_picker_view_json,
 };
-pub use recipe_outside::{ShareFormat, recipe_share_formats, recipe_share_formats_json};
+pub use recipe_outside::{
+    RecipeShareSheet, ShareFormat, ShareItem, ShareItemKind, recipe_share_formats,
+    recipe_share_formats_json,
+};
 pub use recipe_pick::{
     HeadlessSource, PickFacts, PickLock, PickLockReason, PickOrigin, PickRefusal, PickRequest,
     PickRunFacts, PickTarget, PickVerdict, RunEffect, pick_verdict,

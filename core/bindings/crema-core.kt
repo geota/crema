@@ -5583,6 +5583,17 @@ data class DuplicateRoasterInput (
 	val nowMs: Long
 )
 
+/// What [`recipe_export_plan`] gives the shell to write.
+@Serializable
+data class ExportPlan (
+	/// `<name>.crema-recipe.json`.
+	val fileName: String,
+	/// The format's name for the share sheet.
+	val label: String,
+	/// The file's text, UTF-8 JSON.
+	val text: String
+)
+
 /// A preset in the connected grinder's export, as the editor lists it (the
 /// shells pass the `GrinderPreset`s their `GrinderPresets` event carried;
 /// the other fields are ignored).
@@ -9794,6 +9805,55 @@ data class RecipeRelayFields (
 	val lastRun: RecipeLastRun? = null,
 	/// Why the hub refuses every pick now.
 	val pickLock: PickLock? = null
+)
+
+/// What one row of "In the file" is, for its icon.
+@Serializable
+enum class ShareItemKind(val string: String) {
+	@SerialName("recipe")
+	Recipe("recipe"),
+	@SerialName("profile")
+	Profile("profile"),
+	@SerialName("coffee")
+	Coffee("coffee"),
+	@SerialName("container")
+	Container("container"),
+	@SerialName("grinder")
+	Grinder("grinder"),
+}
+
+/// One thing a share file holds.
+@Serializable
+data class ShareItem (
+	val kind: ShareItemKind,
+	val title: String,
+	/// How it travels: "custom · embedded in full".
+	val detail: String,
+	/// The profile's or container's id on this device, to draw it.
+	val id: String? = null
+)
+
+/// One format of the share sheet.
+@Serializable
+data class ShareFormat (
+	/// `crema`, `decaid` or `decenza`, as the importer names them.
+	val format: String,
+	val label: String,
+	/// What the file keeps and leaves out, or why there is none.
+	val detail: String,
+	/// The file; `None` = this recipe has no such file.
+	val file: ExportPlan? = null,
+	/// What is in the file; empty when there is none.
+	val contents: List<ShareItem>
+)
+
+/// What [`recipe_share_formats`] returns: the share sheet.
+@Serializable
+data class RecipeShareSheet (
+	/// In the sheet's order, Crema's own first.
+	val formats: List<ShareFormat>,
+	/// The line under them.
+	val note: String? = null
 )
 
 /// A template in the New recipe sheet: its slug, name, cup and chain.

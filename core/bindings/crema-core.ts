@@ -5457,6 +5457,16 @@ export interface DuplicateRoasterInput {
 	nowMs: number;
 }
 
+/** What [`recipe_export_plan`] gives the shell to write. */
+export interface ExportPlan {
+	/** `<name>.crema-recipe.json`. */
+	fileName: string;
+	/** The format's name for the share sheet. */
+	label: string;
+	/** The file's text, UTF-8 JSON. */
+	text: string;
+}
+
 /**
  * A preset in the connected grinder's export, as the editor lists it (the
  * shells pass the `GrinderPreset`s their `GrinderPresets` event carried;
@@ -9403,6 +9413,46 @@ export interface RecipeRelayFields {
 	lastRun?: RecipeLastRun;
 	/** Why the hub refuses every pick now. */
 	pickLock?: PickLock;
+}
+
+/** What one row of "In the file" is, for its icon. */
+export enum ShareItemKind {
+	Recipe = "recipe",
+	Profile = "profile",
+	Coffee = "coffee",
+	Container = "container",
+	Grinder = "grinder",
+}
+
+/** One thing a share file holds. */
+export interface ShareItem {
+	kind: ShareItemKind;
+	title: string;
+	/** How it travels: "custom · embedded in full". */
+	detail: string;
+	/** The profile's or container's id on this device, to draw it. */
+	id?: string;
+}
+
+/** One format of the share sheet. */
+export interface ShareFormat {
+	/** `crema`, `decaid` or `decenza`, as the importer names them. */
+	format: string;
+	label: string;
+	/** What the file keeps and leaves out, or why there is none. */
+	detail: string;
+	/** The file; `None` = this recipe has no such file. */
+	file?: ExportPlan;
+	/** What is in the file; empty when there is none. */
+	contents: ShareItem[];
+}
+
+/** What [`recipe_share_formats`] returns: the share sheet. */
+export interface RecipeShareSheet {
+	/** In the sheet's order, Crema's own first. */
+	formats: ShareFormat[];
+	/** The line under them. */
+	note?: string;
 }
 
 /** A template in the New recipe sheet: its slug, name, cup and chain. */

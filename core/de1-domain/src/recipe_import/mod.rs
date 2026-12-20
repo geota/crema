@@ -765,7 +765,7 @@ pub fn fuzz_import(data: &[u8]) {
     }
     let doc = serde_json::to_value(&result.recipes[0]).expect("serialize recipe");
     let shared = crate::recipe_share_formats(&doc, &result.profiles, &[], &[]);
-    for row in shared.expect("a stored recipe is shared") {
+    for row in shared.expect("a stored recipe is shared").formats {
         if let Some(file) = row.file.filter(|f| f.text.len() <= IMPORT_MAX_BYTES) {
             recipe_import_preview(file.text.as_bytes(), &library)
                 .unwrap_or_else(|e| panic!("{}: {e}", row.format));

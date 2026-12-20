@@ -18,7 +18,7 @@ import { initTestWasm } from '#lib/testing/test-init.js';
 import { resetStorageStateForTest } from '#lib/utils/storage.js';
 import { dismissToast, getToasts } from '#lib/components/shared/toast.svelte.js';
 import { getRecipeStore, resetRecipeStoreForTest } from '#lib/brew/recipes.svelte.js';
-import { blankRecipeDoc, editRecipe, mintRecipeId, recipeExportPlan, type RecipeDocJson } from '#lib/brew/recipe-doc.js';
+import { blankRecipeDoc, editRecipe, mintRecipeId, recipeShareFormats, type RecipeDocJson } from '#lib/brew/recipe-doc.js';
 import { StepKindName } from '#lib/core/crema-core.js';
 import { getProfileStore } from '#lib/profiles/index.js';
 import { blankProfile } from '#lib/profiles/model.js';
@@ -140,7 +140,7 @@ describe('Crema share and import', () => {
 		let doc = blankRecipeDoc(mintRecipeId(), 1);
 		doc = editRecipe(doc, { type: 'addStep', content: { kind: StepKindName.Bloom, method: 'v60' } }).doc;
 		doc = editRecipe(doc, { type: 'setName', content: { name: 'Example V60' } }).doc;
-		const plan = recipeExportPlan(doc);
+		const plan = recipeShareFormats(doc).formats[0].file!;
 		return { text: plan.text, fileName: plan.fileName, doc };
 	}
 

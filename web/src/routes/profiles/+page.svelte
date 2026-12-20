@@ -6,9 +6,11 @@
 	import { docRecipeLine } from '#lib/brew/recipe-run.svelte.js';
 	import DotsThreeVerticalIcon from 'phosphor-svelte/lib/DotsThreeVerticalIcon';
 	import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimpleIcon';
+	import ShareNetworkIcon from 'phosphor-svelte/lib/ShareNetworkIcon';
 	import RecipeDocEditor from '#lib/components/recipes/RecipeDocEditor.svelte';
 	import NewRecipeSheet from '#lib/components/recipes/NewRecipeSheet.svelte';
 	import RecipeImportSheet from '#lib/components/recipes/RecipeImportSheet.svelte';
+	import RecipeShareSheet from '#lib/components/recipes/RecipeShareSheet.svelte';
 	import { importLibrary, importPreview, type RecipeDocJson } from '#lib/brew/recipe-doc.js';
 	import DownloadSimpleIcon from 'phosphor-svelte/lib/DownloadSimpleIcon';
 	import MagnifyingGlassIcon from 'phosphor-svelte/lib/MagnifyingGlassIcon';
@@ -653,6 +655,15 @@
 		if (doc) docEditing = { doc, isNew: false };
 	}
 
+	/** The recipe in the share sheet. */
+	let docSharing = $state.raw<RecipeDocJson | null>(null);
+
+	/** A card menu's Share… (R11): nothing on the old boot, which has no documents. */
+	function shareItems(id: string): OverflowItem[] {
+		const doc = RECIPE_BOOT_ENABLED ? recipeStore.doc(id) : null;
+		return doc ? [{ id: 'share', icon: ShareNetworkIcon, label: 'Share…', onclick: () => (docSharing = doc) }] : [];
+	}
+
 	/** A Crema share file by name, else anything the recipe importer reads. */
 	function isRecipeFile(name: string, text: string): boolean {
 		if (name.toLowerCase().endsWith('.crema-recipe.json')) return true;
@@ -730,6 +741,7 @@
 			});
 		}
 		items.push(
+			...shareItems(r.id),
 			builtin
 				? {
 						id: 'hide',
@@ -1004,7 +1016,7 @@
 									r.id,
 									r.name || 'New recipe',
 									appBoot.kind === 'recipes',
-									() => [{ id: 'edit', icon: PencilSimpleIcon, label: 'Edit', onclick: () => editDoc(r.id) }],
+									() => [{ id: 'edit', icon: PencilSimpleIcon, label: 'Edit', onclick: () => editDoc(r.id) }, ...shareItems(r.id)],
 									r.method ?? 'espresso'
 								)}
 							</div>
@@ -1246,6 +1258,10 @@
 	{#key docEditing.doc.id}
 		<RecipeDocEditor doc={docEditing.doc} isNew={docEditing.isNew} onClose={() => (docEditing = null)} />
 	{/key}
+{/if}
+
+{#if docSharing}
+	<RecipeShareSheet doc={docSharing} onClose={() => (docSharing = null)} />
 {/if}
 
 {#if recipeImport}
