@@ -229,6 +229,7 @@ internal class MachineSessionController(
                     machineSubstate = c.substate.string,
                     modeStartedAtMs = started,
                     flowRetryOffer = if (flowBegan) null else prev.flowRetryOffer,
+                    flowStarting = prev.flowStarting && prev.machineStateName == c.state,
                 )
             }
             // After the state: the mode's card leaves with it, so its timer
@@ -668,6 +669,7 @@ internal class MachineSessionController(
         // A recipe's Start offers none: its retry is the runner's Start.
         lane.on<Event.FlowNotEntered> { event ->
             appendLog("${event.content.state.string}: ${event.content.message}")
+            flowNotStarting()
             if (!event.content.retry) {
                 notify(event.content.message)
                 return@on
@@ -691,6 +693,7 @@ internal class MachineSessionController(
         // #808: the wait for a group-head press ended with none; nothing failed.
         lane.on<Event.GroupHeadNotPressed> { event ->
             appendLog("${event.content.state.string}: did not begin within 60 s")
+            flowNotStarting()
         }
         lane.on<Event.ShotStartEnded> { event ->
             updateUi { it.copy(shotStarting = false) }
@@ -720,11 +723,13 @@ internal class MachineSessionController(
             notify(REQUEST_HELD_TEXT)
         }
         lane.on<Event.MachineRequestDropped> { event ->
+            flowNotStarting()
             val text = machineRequestDropText(event.content.state, event.content.reason)
             appendLog(text)
             notify(text)
         }
         lane.on<Event.MachineRequestRefused> { event ->
+            flowNotStarting()
             val text = machineRequestRefusalText(event.content.state, event.content.reason)
             appendLog("Request refused: $text")
             notify(text)
@@ -1263,6 +1268,7 @@ internal class MachineSessionController(
             shotPhase = null,
             shotFrame = 0,
             shotInProgress = false,
+            flowStarting = false,
             // Drop the machine identity / register readouts so the Settings
             // machine rows clear to "—" for the next connection rather than
             // freezing on the last machine's values. The firmware label and
@@ -1300,8 +1306,14 @@ internal class MachineSessionController(
      *  another mode, during the sync or the pre-flush never ends in Espresso. */
     fun applyMachineState(state: MachineRequest) {
         if (state == MachineRequest.SLEEP) markAppSleepRequest()
+        val flow = state == MachineRequest.STEAM || state == MachineRequest.HOT_WATER || state == MachineRequest.FLUSH
+        // Before the write: its output may already end the wait. A remote's core watches none.
+        updateUi { it.copy(flowStarting = flow && it.mirror == null) }
         writeMachineState(state)
     }
+
+    /** The asked-for flow never began. One that did, or a new link, ends the wait with its state report. */
+    private fun flowNotStarting() = updateUi { it.copy(flowStarting = false) }
 
     /** The machine write behind [requestMachineState], also used by the shot
      *  start's own steps and the auto-purge, which must not cancel the start.

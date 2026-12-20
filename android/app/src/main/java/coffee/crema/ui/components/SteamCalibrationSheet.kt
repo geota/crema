@@ -23,6 +23,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -35,7 +36,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coffee.crema.ble.De1BleManager
 import coffee.crema.core.CalibrationPoint
 import coffee.crema.core.SteamCalibrating
 import coffee.crema.core.SteamCalibrationFlow
@@ -54,6 +54,7 @@ import coffee.crema.ui.fmt
 import coffee.crema.ui.milkText
 import coffee.crema.ui.pointSub
 import coffee.crema.ui.sheetSteam
+import coffee.crema.ui.sheetSteamReady
 import coffee.crema.ui.steamFlowSub
 import coffee.crema.ui.steamJug
 import coffee.crema.ui.steamRun
@@ -120,7 +121,7 @@ fun CalibrateSteamSheet(ui: MainUiState, vm: MainViewModel, wide: Boolean) {
         save = vm.steamMilk::addPoint,
         onClose = vm.steamMilk::closeCalibration,
         button = ui.sheetSteam(),
-        connected = ui.bleState == De1BleManager.State.READY,
+        steamReady = ui.sheetSteamReady(),
         // Brew's Steam chip and Stop.
         onButton = { if (it == SheetSteam.Steam) vm.steam() else vm.stopShot() },
     )
@@ -151,7 +152,8 @@ fun CalibrateSteamSheet(
     onClose: () -> Unit,
     /** Starts and stops the steam, as the sheet covers Brew's own buttons (X55); null where the app can't. */
     button: SheetSteam? = null,
-    connected: Boolean = true,
+    /** Steam can start now; Stop and Purge always can be pressed. */
+    steamReady: Boolean = true,
     onButton: (SheetSteam) -> Unit = {},
 ) {
     var refused by remember { mutableStateOf<String?>(null) }
@@ -179,10 +181,13 @@ fun CalibrateSteamSheet(
             else "Steam it, and stop when it’s right. Crema counts only while steam flows.",
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (button != null) CremaButton(
-                    { onButton(button) }, Modifier.testTag("calibrate-steam-button"), CremaButtonVariant.Tonal,
-                    enabled = connected || button != SheetSteam.Steam, label = button.name,
-                )
+                // One button per label: a press begun on Stop must not land as Purge, the jug still under the wand.
+                if (button != null) key(button) {
+                    CremaButton(
+                        { onButton(button) }, Modifier.testTag("calibrate-steam-button"), CremaButtonVariant.Tonal,
+                        enabled = steamReady || button != SheetSteam.Steam, label = button.name,
+                    )
+                }
                 NumberField(
                     liveS?.toString() ?: draft.timeTyped ?: draft.timeSteamedS?.let { it.roundToInt().toString() }.orEmpty(),
                     "s", "Time", "steam-time", live = liveS != null,

@@ -4,6 +4,8 @@ import android.app.Application
 import android.os.SystemClock
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextEquals
@@ -13,7 +15,14 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.lifecycle.ViewModelStore
 import coffee.crema.ble.De1BleManager
+import coffee.crema.core.MmrRegister
 import coffee.crema.core.NotificationSource
+import coffee.crema.core.RecipePage
+import coffee.crema.core.RecipeRunView
+import coffee.crema.core.RunClock
+import coffee.crema.core.RunHolds
+import coffee.crema.core.RunPhase
+import coffee.crema.core.StartPolicy
 import coffee.crema.core.SteamStopBy
 import coffee.crema.ui.components.CalibrateSteamSheet
 import coffee.crema.ui.theme.CremaTheme
@@ -62,23 +71,26 @@ class SteamSheetButtonTest {
         settle(vm)
     }
 
+    private fun ghcInfo(vm: MainViewModel, word: Int) = feed(vm, NotificationSource.DE1_MMR_READ, ByteArray(20).also {
+        it[1] = 0x80.toByte(); it[2] = 0x38; it[3] = 0x1C
+        it[4] = word.toByte(); it[5] = (word shr 8).toByte()
+    })
+
+    /** What the test lays over the view model's state; the link is ready by default. */
+    private var over by mutableStateOf<MainUiState.() -> MainUiState>({ copy(bleState = De1BleManager.State.READY) })
+
     /** An idle DE1 with this GhcInfo (null: not read), and the sheet open on it. */
-    private fun open(ghc: Int?, link: De1BleManager.State = De1BleManager.State.READY): MainViewModel {
+    private fun open(ghc: Int?): MainViewModel {
         val vm = VmHarness.build(store)
         VmHarness.awaitStartupLoaded(vm)
         VmHarness.idle()
         clock = SystemClock.elapsedRealtime().toULong() + 1_000uL
         state(vm, IDLE, 0)
-        ghc?.let { word ->
-            feed(vm, NotificationSource.DE1_MMR_READ, ByteArray(20).also {
-                it[1] = 0x80.toByte(); it[2] = 0x38; it[3] = 0x1C
-                it[4] = word.toByte()
-            })
-        }
+        ghc?.let { ghcInfo(vm, it) }
         vm.steamMilk.openCalibration()
         compose.setContent {
             val ui by vm.ui.collectAsState()
-            CremaTheme { CalibrateSteamSheet(ui.copy(bleState = link), vm, wide = true) }
+            CremaTheme { CalibrateSteamSheet(ui.over(), vm, wide = true) }
         }
         settle(vm)
         return vm
@@ -113,26 +125,124 @@ class SteamSheetButtonTest {
     }
 
     @Test
-    fun `at a group head there is no button, at rest or steaming`() = noButton(ghc = 3)
+    fun `at a group head there is no button, at rest, steaming or puffing`() = noButton(3)
+
+    /** The app may start steam on this one, but its Stop isn't known to end it, and Brew shows none. */
+    @Test
+    fun `nor with a controller the app can start past`() = noButton(4)
 
     @Test
-    fun `before the GhcInfo read there is no button`() = noButton(ghc = null)
+    fun `before the GhcInfo read there is no button`() = noButton(null)
 
     private fun noButton(ghc: Int?) {
         val vm = open(ghc)
+        stateWithoutButton(vm)
+    }
+
+    private fun stateWithoutButton(vm: MainViewModel) {
         button.assertDoesNotExist()
         state(vm, STEAM, 7)
         assertNotNull(vm.ui.value.steamRun(), "steaming")
         button.assertDoesNotExist()
         state(vm, STEAM, PUFFING)
         button.assertDoesNotExist()
+        state(vm, IDLE, 0)
+        button.assertDoesNotExist()
     }
 
     @Test
-    fun `with no DE1 connected Steam is disabled, as Brew's chip is`() {
-        open(ghc = 0, link = De1BleManager.State.DISCONNECTED)
-        button.assertTextEquals("Steam").assertIsNotEnabled()
+    fun `another DE1 has no button until its own GhcInfo is read`() {
+        val vm = open(ghc = 0)
+        button.assertTextEquals("Steam")
+        // The link manager's reset for another DE1. The last one's registers are still in the UI.
+        VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).reset())
+        settle(vm)
+        assertEquals(0u, vm.ui.value.de1MachineInfo[MmrRegister.GhcInfo])
+        stateWithoutButton(vm)
+        ghcInfo(vm, 4)
+        button.assertDoesNotExist()
+        ghcInfo(vm, 0)
+        button.assertTextEquals("Steam").assertIsEnabled()
     }
 
-    private companion object { const val IDLE = 2; const val STEAM = 5; const val PUFFING = 20 }
+    /** A disconnect drops the registers, and the core keeps the policy until another DE1 comes. */
+    @Test
+    fun `a missing register is not a DE1 without group head controls`() {
+        val vm = open(ghc = 0)
+        over = { copy(bleState = De1BleManager.State.READY, de1MachineInfo = emptyMap()) }
+        settle(vm)
+        assertEquals(StartPolicy.AppStart, vm.ui.value.startPolicy)
+        button.assertDoesNotExist()
+    }
+
+    @Test
+    fun `Steam waits while the DE1 does anything else, or isn't there`() {
+        val vm = open(ghc = 0)
+        for (busy in listOf(ESPRESSO, HOT_WATER, FLUSH, DESCALE)) {
+            state(vm, busy, 5)
+            button.assertTextEquals("Steam").assertIsNotEnabled()
+            state(vm, IDLE, 0)
+        }
+        val link = over
+        for (busy in listOf<MainUiState.() -> MainUiState>(
+            { copy(bleState = De1BleManager.State.CONNECTING) },
+            { copy(shotStarting = true) },
+            { copy(shotInProgress = true) },
+            { copy(guidedBrew = guidedBrew.copy(phase = "running")) },
+            { copy(recipeRun = RecipeRunUi(boot = AppBootKind.Recipes, view = liveRun)) },
+        )) {
+            over = { link().busy() }
+            settle(vm)
+            button.assertTextEquals("Steam").assertIsNotEnabled()
+        }
+        over = link
+        settle(vm)
+        button.assertIsEnabled()
+    }
+
+    @Test
+    fun `Steam waits for a flow that was asked for, until it begins or doesn't`() {
+        val vm = open(ghc = 0)
+        for (ask in listOf(vm::hotWater, vm::flush, vm::steam)) {
+            ask()
+            settle(vm)
+            button.assertTextEquals("Steam").assertIsNotEnabled()
+            // Never began: free again as Try again comes.
+            tick(vm, 6)
+            button.assertIsEnabled()
+            ask()
+            settle(vm)
+            button.assertIsNotEnabled()
+            vm.stopShot()
+            settle(vm)
+            button.assertIsEnabled()
+        }
+        vm.hotWater()
+        settle(vm)
+        state(vm, HOT_WATER, 5)
+        state(vm, IDLE, 0)
+        button.assertIsEnabled()
+        // The link drops while it waits: the view model forgets the state, and the next link reports it anew.
+        vm.hotWater()
+        settle(vm)
+        val ui = MainViewModel::class.java.getDeclaredField("_ui").apply { isAccessible = true }.get(vm) as UiStore
+        VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).de1LinkLost())
+        ui.update { it.copy(machineStateName = null) }
+        settle(vm)
+        button.assertTextEquals("Steam").assertIsNotEnabled()
+        state(vm, IDLE, 0)
+        button.assertIsEnabled()
+    }
+
+    private val liveRun = RecipeRunView(
+        runId = "run:1", recipeId = "recipe:1", recipeName = "Test pour", phase = RunPhase.Running,
+        page = RecipePage.entries.first(),
+        steps = emptyList(), clock = RunClock(0, 0, true),
+        holds = RunHolds(de1Awake = true, saver = true, screen = true, keepAlive = true, flashBlocked = true, reloadWaits = false),
+    )
+
+    private companion object {
+        const val IDLE = 2; const val STEAM = 5; const val PUFFING = 20
+        const val ESPRESSO = 4; const val HOT_WATER = 6; const val DESCALE = 10; const val FLUSH = 15
+    }
 }

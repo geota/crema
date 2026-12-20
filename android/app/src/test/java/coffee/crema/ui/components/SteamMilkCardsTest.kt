@@ -13,11 +13,14 @@ import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
 import coffee.crema.core.CalibrationPoint
 import coffee.crema.core.CalibrationSource
 import coffee.crema.core.SteamCalibrationFlow
@@ -26,6 +29,7 @@ import coffee.crema.core.SteamMilkView
 import coffee.crema.core.SteamNotSet
 import coffee.crema.core.SteamRunView
 import coffee.crema.core.SteamTopUp
+import coffee.crema.ui.SheetSteam
 import coffee.crema.ui.SteamCalibrationDraft
 import coffee.crema.ui.SteamDone
 import coffee.crema.ui.SteamMilkUi
@@ -146,6 +150,50 @@ class SteamMilkCardsTest {
         calibrate = null
         shown("142 g milk")
         gone("Calibrate")
+    }
+
+    /** [label] pressed, [change] while it is held, then let go: what the press did. */
+    private fun heldOver(label: String, change: () -> Unit): List<String> {
+        taps.clear()
+        val node = compose.onNodeWithText(label)
+        val at = node.fetchSemanticsNode().boundsInRoot.center
+        val root = compose.onAllNodes(isRoot()).onLast() // the sheet's own window, over the screen's
+        root.performTouchInput { down(at) }
+        compose.waitForIdle()
+        change()
+        compose.waitForIdle()
+        root.performTouchInput { up() }
+        compose.waitForIdle()
+        return taps.toList()
+    }
+
+    /** The jug is still under the wand as the steam ends: that press must not purge. */
+    @Test
+    fun `a press begun on Stop never lands as Purge on the steam card`() {
+        show { SteamRunCard(run, 12_000, wide, "g", onStopSooner = null, onStop = { taps += "stop" }) }
+        for (tablet in listOf(false, true)) {
+            wide = tablet
+            run = running
+            assertEquals(listOf("stop"), heldOver("Stop") {}, "an ordinary press")
+            assertEquals(emptyList(), heldOver("Stop") { run = running.copy(puffing = true) })
+            shown("Purge")
+        }
+    }
+
+    @Test
+    fun `nor on the sheet, where a press lands only on the label it began on`() {
+        var button by mutableStateOf(SheetSteam.Stop)
+        show {
+            CalibrateSteamSheet(
+                SteamMilkUi(SteamMilkView(status = SteamMilkStatus.NoMilk, flowMlS = 1.2f)), SteamCalibrationDraft(openedAtMs = 0), {},
+                null, null, "g", "C", wide = true, timerHeld = true, exampleG = null,
+                preview = { _, _ -> null }, save = { null }, onClose = {}, button = button, onButton = { taps += it.name },
+            )
+        }
+        for (from in SheetSteam.entries) for (to in SheetSteam.entries) {
+            button = from
+            assertEquals(if (from == to) listOf(from.name) else emptyList(), heldOver(from.name) { button = to }, "$from held as it became $to")
+        }
     }
 
     // ── The calibration sheet ─────────────────────────────────────────────

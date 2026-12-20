@@ -1,5 +1,6 @@
 package coffee.crema.ui
 
+import coffee.crema.ble.De1BleManager
 import coffee.crema.core.CalibrationPoint
 import coffee.crema.core.MachineState
 import coffee.crema.core.StartPolicy
@@ -9,6 +10,7 @@ import coffee.crema.core.SteamMilkView
 import coffee.crema.core.SteamRunView
 import coffee.crema.core.SteamStopRecord
 import coffee.crema.settings.SteamMilkSnapshot
+import coffee.crema.ui.screens.ghcPresent
 import kotlin.math.roundToInt
 
 /**
@@ -82,13 +84,30 @@ fun MainUiState.steamRun(): SteamRunView? = steamMilk.view?.running.takeIf { mac
 /** What the calibration sheet's button does now. [Steam] starts; the others are Brew's Stop. */
 enum class SheetSteam { Steam, Stop, Purge }
 
-/** The calibration sheet's button, or null on a DE1 the app isn't known to start and stop. */
-fun MainUiState.sheetSteam(): SheetSteam? = when {
-    startPolicy != StartPolicy.AppStart -> null
-    machineStateName != MachineState.Steam -> SheetSteam.Steam
-    steamRun()?.puffing == true -> SheetSteam.Purge
-    else -> SheetSteam.Stop
+/**
+ * The calibration sheet's button, or null on a DE1 the app isn't known to
+ * start and stop. While it steams that is the core's `appStop`, Brew's rule
+ * for Stop. At rest the same rule is read here: the group head word has been
+ * read, and it says there is none. The policy is asked too, as it alone is
+ * forgotten when another DE1 takes over.
+ */
+fun MainUiState.sheetSteam(): SheetSteam? {
+    if (machineStateName == MachineState.Steam) {
+        val run = steamRun()?.takeIf { it.appStop } ?: return null
+        return if (run.puffing) SheetSteam.Purge else SheetSteam.Stop
+    }
+    val noGroupHead = startPolicy == StartPolicy.AppStart && ghcPresent(de1MachineInfo) == false
+    return if (noGroupHead) SheetSteam.Steam else null
 }
+
+/**
+ * Steam may start from the calibration sheet: the DE1 is connected and at
+ * rest, with no shot or flow running or on its way, and no recipe brewing.
+ * The sheet also opens from Settings, and Steam would end any of those.
+ */
+fun MainUiState.sheetSteamReady(): Boolean = bleState == De1BleManager.State.READY &&
+    machineStateName in setOf(MachineState.Idle, MachineState.SchedIdle, MachineState.Sleep) &&
+    !shotInProgress && !shotStarting && !flowStarting && !guidedBrewHolds()
 
 /** The steam time Quick Controls shows: the one set from milk, else the user's own. */
 fun MainUiState.steamTimeShownS(): Float = steamMilk.view?.appliedS ?: qcSteamTimeS
