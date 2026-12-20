@@ -86,10 +86,11 @@ class SettingWriteOrder {
         delivered = ConcurrentHashMap()
     }
 
-    private companion object {
+    internal companion object {
         /** A Bengle's wake table, loaded by several writes to these two: every
          *  entry to one register, and a clear then an enable to the other.
-         *  Dropping some of them would mix two tables. */
+         *  Dropping some of them would mix two tables. De1SubscriptionTest
+         *  checks them against the core's. */
         val WAKE_TABLE = setOf(
             listOf<UByte>(0x80u, 0x38u, 0xC4u), // MmrRegister::ScheduleEntry
             listOf<UByte>(0x80u, 0x38u, 0xC8u), // MmrRegister::ScheduleControl

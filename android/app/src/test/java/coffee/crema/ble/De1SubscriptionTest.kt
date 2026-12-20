@@ -324,6 +324,20 @@ class De1SubscriptionTest {
         } finally { m.close() }
     }
 
+    /** The addresses kept out of the ordering are the core's own registers,
+     *  as its frames carry them. */
+    @Test
+    fun `the wake table's addresses match the core's registers`() {
+        val bridge = CremaBridge()
+        val addresses = listOf(coffee.crema.core.MmrReg.SCHEDULE_ENTRY, coffee.crema.core.MmrReg.SCHEDULE_CONTROL).map { register ->
+            val out = coffee.crema.ui.coreJson.decodeFromString(coffee.crema.core.CoreOutput.serializer(), bridge.readMmr(register))
+            val frame = out.commands.filterIsInstance<coffee.crema.core.Command.WriteCharacteristic>().single().content.data
+            frame.drop(1).take(3)
+        }
+        assertEquals(addresses.toSet(), SettingWriteOrder.WAKE_TABLE)
+        assertEquals(2, addresses.toSet().size)
+    }
+
     /** #1148 review 2: a write that timed out may have landed, so an older one
      *  mustn't go on top of it. Its own retry still goes. */
     @Test
