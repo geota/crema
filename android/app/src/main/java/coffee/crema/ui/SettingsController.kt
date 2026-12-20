@@ -156,11 +156,13 @@ internal class SettingsController(
             grinderLinkedId = p.grinderLinkedId,
             grinderInDevices = p.grinderInDevices,
             grinderApplySettings = p.grinderApplySettings,
-            scaleButtons = p.scaleButtons,
-            showButtonFeedback = p.showButtonFeedback,
+            scales = it.scales.copy(
+                scaleButtons = p.scaleButtons,
+                showButtonFeedback = p.showButtonFeedback,
+                scaleButtonsNudged = p.scaleButtonsNudged,
+            ),
             smoothPressure = p.smoothPressure,
             webhooks = WebhookSettingsUi(p.webhookEnabled, p.webhookUrl, p.webhookEvents),
-            scaleButtonsNudged = p.scaleButtonsNudged,
         ) }
     }
 
@@ -206,8 +208,10 @@ internal class SettingsController(
             grindAutoSave = p.grindAutoSave,
             grinderInDevices = p.grinderInDevices,
             grinderApplySettings = p.grinderApplySettings,
-            scaleButtons = p.scaleButtons,
-            showButtonFeedback = p.showButtonFeedback,
+            scales = it.scales.copy(
+                scaleButtons = p.scaleButtons,
+                showButtonFeedback = p.showButtonFeedback,
+            ),
             smoothPressure = p.smoothPressure,
             webhooks = WebhookSettingsUi(p.webhookEnabled, p.webhookUrl, p.webhookEvents),
             grinderModel = p.grinderModel,
@@ -460,7 +464,7 @@ internal class SettingsController(
     /** Devices → Scale → Scale buttons: the whole map (shared, backed up).
      *  The caller pushes it to the core. */
     fun setScaleButtons(entries: List<coffee.crema.core.ButtonMapEntry>) {
-        updateUi { it.copy(scaleButtons = entries) }
+        updateUi { it.copy(scales = it.scales.copy(scaleButtons = entries)) }
         persistPrefs()
     }
 
@@ -481,7 +485,7 @@ internal class SettingsController(
 
     /** "Show what a press did" (the scale-button pill). Shared, backed up. */
     fun setShowButtonFeedback(on: Boolean) {
-        updateUi { it.copy(showButtonFeedback = on) }
+        updateUi { it.copy(scales = it.scales.copy(showButtonFeedback = on)) }
         persistPrefs()
     }
 

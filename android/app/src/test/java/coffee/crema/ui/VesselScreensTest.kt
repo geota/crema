@@ -68,7 +68,7 @@ class VesselScreensTest {
         vm.saveContainer(null, ContainerDraft(name = "Example glass", emptyG = 350f, shape = ContainerShape.Glass, capacityG = 400f, usualContents = contents))
         VmHarness.settleCup(vm)
         val scale = VesselScale(vm).also { scale = it }
-        edit(vm) { it.copy(cupScale = it.cupScale.copy(state = ScaleBleManager.State.READY)) }
+        edit(vm) { it.copy(scales = it.scales.copy(cupScale = it.cupScale.copy(state = ScaleBleManager.State.READY))) }
         VmHarness.settleCup(vm)
         scale.hold(0.0)
         scale.hold(350.0)
@@ -146,7 +146,7 @@ class VesselScreensTest {
 
     private fun pickerClosesOnEach(vm: MainViewModel) {
         fun state(m: MachineState) = { s: MainUiState -> s.copy(machineStateName = m) }
-        fun link(l: ScaleBleManager.State) = { s: MainUiState -> s.copy(cupScale = s.cupScale.copy(state = l)) }
+        fun link(l: ScaleBleManager.State) = { s: MainUiState -> s.copy(scales = s.scales.copy(cupScale = s.cupScale.copy(state = l))) }
         pickerCloses(vm, state(MachineState.Espresso), state(MachineState.Idle))
         pickerCloses(vm, state(MachineState.HotWater), state(MachineState.Idle))
         pickerCloses(vm, link(ScaleBleManager.State.SCANNING), link(ScaleBleManager.State.READY))
@@ -233,7 +233,7 @@ class VesselScreensTest {
         assertNotNull(VmHarness.bridge(vm).connectDoseScale("BOOKOO_SC", emptyList()))
         show { BrewScreen(vm, onNav = {}, onConnect = {}) }
         tile("102.0").performTouchInput { longClick() }
-        edit(vm) { it.copy(doseScale = it.doseScale.copy(link = ScaleBleManager.State.READY)) }
+        edit(vm) { it.copy(scales = it.scales.copy(doseScale = it.doseScale.copy(link = ScaleBleManager.State.READY))) }
         val live = MainViewModel::class.java.getDeclaredField("_live").apply { isAccessible = true }
         @Suppress("UNCHECKED_CAST")
         (live.get(vm) as MutableStateFlow<LiveTelemetry>).update { it.copy(weightChip = WeightChipShows.Dose, doseScaleWeightG = 5f) }
@@ -317,12 +317,12 @@ class VesselScreensTest {
         scale.hold(350.2)
         val glass = vm.live.value.cupVessel.containerId
         show { BrewScreen(vm, onNav = {}, onConnect = {}) }
-        edit(vm) { it.copy(cupScale = it.cupScale.copy(state = ScaleBleManager.State.SCANNING)) }
+        edit(vm) { it.copy(scales = it.scales.copy(cupScale = it.cupScale.copy(state = ScaleBleManager.State.SCANNING))) }
         compose.waitForIdle()
         compose.onNodeWithText("or Example mug?", substring = true).performClick()
         VmHarness.settleCup(vm)
         assertEquals(glass, vm.live.value.cupVessel.containerId)
-        edit(vm) { it.copy(cupScale = it.cupScale.copy(state = ScaleBleManager.State.READY)) }
+        edit(vm) { it.copy(scales = it.scales.copy(cupScale = it.cupScale.copy(state = ScaleBleManager.State.READY))) }
         compose.waitForIdle()
         compose.onNodeWithText("or Example mug?", substring = true).performClick()
         VmHarness.settleCup(vm)

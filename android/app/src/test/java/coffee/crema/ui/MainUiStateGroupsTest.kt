@@ -2,8 +2,13 @@ package coffee.crema.ui
 
 import coffee.crema.ble.ScaleBleManager
 import coffee.crema.core.BrewRecipe
+import coffee.crema.core.ButtonAction
+import coffee.crema.core.ButtonContext
+import coffee.crema.core.ButtonMapEntry
 import coffee.crema.core.CustomBrewMethod
+import coffee.crema.settings.Setting
 import coffee.crema.ui.brewlog.SaveMethodPrompt
+import kotlin.reflect.full.memberProperties
 import kotlin.reflect.full.primaryConstructor
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -33,7 +38,7 @@ class MainUiStateGroupsTest {
             firmware = "1.4.1",
             serial = "502158",
         )
-        val ui = MainUiState(cupScale = g)
+        val ui = MainUiState(scales = ScalesUi(cupScale = g))
         assertEquals(g.state, ui.scaleState)
         assertEquals(g.buttonPill, ui.scaleButtonPill)
         assertEquals(g.buttonPress, ui.scaleButtonPress)
@@ -50,6 +55,51 @@ class MainUiStateGroupsTest {
         assertEquals(ScaleBleManager.State.IDLE, d.scaleState)
         assertEquals(false, d.scaleReconnecting)
         assertEquals(null, d.scaleName)
+    }
+
+    /** Every field of the scales group, read through [MainUiState]'s getter of
+     *  the same name. */
+    private fun scalesValues(ui: MainUiState): Map<String, Any?> {
+        val getters = MainUiState::class.memberProperties.associateBy { it.name }
+        return ScalesUi::class.primaryConstructor!!.parameters.associate { it.name!! to getters.getValue(it.name!!).get(ui) }
+    }
+
+    @Test
+    fun `the scales getters keep the old flat values and defaults`() {
+        // The old fields' defaults.
+        val defaults = mapOf(
+            "rememberedScaleAddress" to null, "rememberedScaleName" to null,
+            "scaleButtons" to emptyList<ButtonMapEntry>(), "showButtonFeedback" to null,
+            "scaleButtonsNudged" to emptyList<String>(), "scaleEchoed" to emptySet<Setting>(),
+            "scaleVolume" to DEFAULT_SCALE_VOLUME, "scaleStandbyMinutes" to DEFAULT_SCALE_STANDBY_MINUTES,
+            "cupScale" to CupScaleUi(), "doseScale" to DoseScaleUi(),
+            "scaleFlowSmoothing" to false, "scaleAutoStop" to null,
+            "scaleAutoStopFor" to emptyMap<Int, Int>(), "scaleAntiMistouch" to false, "scaleActiveMode" to null,
+        )
+        assertEquals(defaults, scalesValues(MainUiState()))
+
+        val values = mapOf(
+            "rememberedScaleAddress" to "AA:BB:CC:DD:EE:01", "rememberedScaleName" to "Example scale",
+            "scaleButtons" to listOf(ButtonMapEntry(model = "Example", button = 1u, long = false, context = ButtonContext.Any, action = ButtonAction.Tare)),
+            "showButtonFeedback" to false,
+            "scaleButtonsNudged" to listOf("Example"), "scaleEchoed" to setOf(Setting.SCALE_VOLUME),
+            "scaleVolume" to DEFAULT_SCALE_VOLUME + 1, "scaleStandbyMinutes" to DEFAULT_SCALE_STANDBY_MINUTES + 2,
+            "cupScale" to CupScaleUi(name = "Example cup"), "doseScale" to DoseScaleUi(rememberedName = "Example dose"),
+            "scaleFlowSmoothing" to true, "scaleAutoStop" to 1,
+            "scaleAutoStopFor" to mapOf(2 to 1), "scaleAntiMistouch" to true, "scaleActiveMode" to 2,
+        )
+        val make = ScalesUi::class.primaryConstructor!!
+        fun group(v: Map<String, Any?>) = make.callBy(make.parameters.associateWith { v.getValue(it.name!!) })
+        val ui = MainUiState(scales = group(values), activeProfileId = "profile:example")
+        assertEquals(values, scalesValues(ui))
+        assertEquals(ui, ui.copy(scales = group(values)))
+        // Each field on its own: only it changes, and the state is a new one.
+        for ((field, default) in defaults) {
+            val next = ui.copy(scales = group(values + (field to default)))
+            assertEquals(values + (field to default), scalesValues(next), field)
+            assertNotEquals(ui, next, field)
+            assertEquals("profile:example", next.activeProfileId)
+        }
     }
 
     private fun brewLibraryValues(ui: MainUiState): List<Any?> = listOf(
