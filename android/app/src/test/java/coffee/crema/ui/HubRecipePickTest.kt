@@ -161,12 +161,13 @@ class HubRecipePickTest {
         assertIs<CommandOutcome.Refused>(pick(vm, second))
 
         // The hand step is done and the shot waits: the core alone would end
-        // the partial run here, and this app has no Undo for that.
+        // the partial run here, and a remote has no Undo for that.
         act(vm, RunActionKind.Next)
         assertEquals("s_shot0000", run(vm)?.current)
         assertNull(sent(vm)?.pickLock, "the core's gate is open here")
         val refused = assertIs<CommandOutcome.Refused>(pick(vm, second))
-        assertEquals(VmHarness.ownState(vm).brewPickLock()?.note, refused.reason, "the note of the hub's own picker")
+        assertEquals("Finish the current brew first", refused.reason)
+        assertNull(VmHarness.ownState(vm).brewPickLock(), "the hub's own picker may: it has an Undo (#1226)")
         assertEquals(runId to RunPhase.Running, run(vm)?.let { it.runId to it.phase })
         assertEquals(first, VmHarness.ownState(vm).activeRecipeId)
     }

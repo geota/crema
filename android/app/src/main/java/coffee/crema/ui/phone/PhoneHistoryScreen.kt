@@ -281,6 +281,7 @@ fun PhoneHistoryScreen(
                 onUpdateRecipe = { vm.startRecipeUpdate(detail.id) },
                 onEditRecipe = { vm.editRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.HISTORY, it); openRecipeEditor() },
                 onSaveAsRecipe = { vm.startSaveAsRecipe(coffee.crema.ui.recipes.RecipeDocOwner.HISTORY, detail.id, openRecipeEditor) },
+                onTakeOut = { said -> vm.runTakeOut.start(detail, said) },
             ),
         )
         return

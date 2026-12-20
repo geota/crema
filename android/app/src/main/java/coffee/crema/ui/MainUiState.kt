@@ -191,6 +191,8 @@ data class MainUiState(
     val bagSelectUndo: UndoNotice? = null,
     /** A profile pick that cleared this cup's changes (#662): its message, with Undo. */
     val cupPickUndo: UndoNotice? = null,
+    /** A pick that ended a recipe armed or between steps (#1226), with Undo of the selection. */
+    val recipePickUndo: UndoNotice? = null,
     /** A ↺ or Reset all from the "This cup" chip (#662), with Undo. */
     val cupResetUndo: UndoNotice? = null,
     /** Non-null while hiding a built-in profile can be undone (#632):

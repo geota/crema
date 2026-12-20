@@ -48,10 +48,11 @@ class ResetPushesHotWaterTest {
 
     private fun assertResetAndPushed(vm: MainViewModel, what: String, saved: () -> Boolean = ::savedRatio) {
         assertEquals(HotWaterUi.defaults, VmHarness.ownState(vm).hotWaterDose(), "$what: ratio 1:3")
-        val target = coreTarget(vm)
-        assertEquals(HotWaterMode.Ratio, target.mode, "$what: pushed to the core")
-        assertEquals(target, vm.ui.value.hotWaterTarget, "$what: the readout's target")
-        VmHarness.idleUntil("$what: the packet") { vm.ui.value.de1ShotSettings?.hot_water_volume == target.wireVolumeMl }
+        assertEquals(HotWaterMode.Ratio, coreTarget(vm).mode, "$what: pushed to the core")
+        // Outputs from before the reset may still be queued, and each shows its
+        // own target for a moment. The core's follows the profile meanwhile.
+        VmHarness.idleUntil("$what: the readout's target") { vm.ui.value.hotWaterTarget == coreTarget(vm) }
+        VmHarness.idleUntil("$what: the packet") { vm.ui.value.de1ShotSettings?.hot_water_volume == coreTarget(vm).wireVolumeMl }
         VmHarness.idleUntil("$what: saved", done = saved)
     }
 
