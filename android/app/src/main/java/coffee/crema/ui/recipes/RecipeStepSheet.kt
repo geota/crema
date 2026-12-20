@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -56,6 +55,7 @@ import coffee.crema.core.StepFieldShotDoseGInner
 import coffee.crema.core.StepFieldShotYieldInner
 import coffee.crema.core.StepFieldTargetInner
 import coffee.crema.core.StepFieldTempOffsetCInner
+import coffee.crema.core.StepFieldVesselIdInner
 import coffee.crema.core.StepFieldWaterAmountInner
 import coffee.crema.core.StepFieldWaterTempCInner
 import coffee.crema.core.StepView
@@ -81,12 +81,13 @@ import coffee.crema.ui.fmt
  * or Total, grams), Time, Ends (on the target or the timer, or a tap) and
  * More (words for a follower). A Shot: its profile, dose, yield, temperature
  * offset and pre-infusion; unset follows the profile. Water: grams or × shot,
- * and its temperature. Every row is a `SetStepField` op; a step this build
+ * and its temperature. Steam: its milk and time ([SteamStepRows]). Every row is a `SetStepField` op; a step this build
  * can't read only moves or goes (its row's ⋯).
  *
  * A Shot's Profile opens the profile chooser ([ProfileChooser]) in the sheet's
  * place, with a back arrow; on a wide screen the sheet widens for its preview.
- * A read-only recipe's Profile doesn't open it.
+ * A Steam step's Jug opens the same way ([JugChooser]). A read-only recipe's
+ * Profile or Jug doesn't open.
  */
 
 @Composable
@@ -96,13 +97,14 @@ internal fun StepSheet(vm: MainViewModel, view: RecipeEditorView, step: StepView
     fun field(f: StepField) = edits.apply(RecipeEditOp.SetStepField(RecipeEditOpSetStepFieldInner(step.id, f)))
     var choosing by rememberSaveable(step.id) { mutableStateOf(false) }
     val shot = (step.detail as? StepDetail.Shot)?.content
+    val steam = (step.detail as? StepDetail.Steam)?.content
     val screen = LocalConfiguration.current
     val wide = screen.screenWidthDp >= 840
     // Back (or a tap outside) leaves the chooser first, then the sheet.
     Dialog(
         onDismissRequest = { if (choosing) choosing = false else onClose() },
         // A phone's sheets are full-width bottom sheets (as web's); a tablet's are centred cards.
-        properties = DialogProperties(usePlatformDefaultWidth = wide && !choosing),
+        properties = DialogProperties(usePlatformDefaultWidth = wide && !(choosing && shot != null)),
     ) {
         if (choosing && shot != null && !ro) {
             val ui by vm.ui.collectAsStateWithLifecycle()
@@ -123,16 +125,7 @@ internal fun StepSheet(vm: MainViewModel, view: RecipeEditorView, step: StepView
                         .testTag("recipe-doc-step-sheet"),
                 ) {
                     Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 16.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(onClick = { choosing = false }, modifier = Modifier.testTag("recipe-doc-chooser-back")) {
-                                PhIcon("arrow-left", contentDescription = "Back to the step")
-                            }
-                            Column(Modifier.weight(1f)) {
-                                Text("Step ${step.number} · ${step.label}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text("Choose a profile", style = MaterialTheme.typography.titleMedium)
-                            }
-                            IconButton(onClick = onClose) { PhIcon("x", contentDescription = "Done") }
-                        }
+                        ChooserHead(step, "Choose a profile", onBack = { choosing = false }, onClose = onClose)
                         ProfileChooser(
                             profiles = ui.profiles,
                             hiddenIds = ui.hiddenProfileIds,
@@ -164,6 +157,15 @@ internal fun StepSheet(vm: MainViewModel, view: RecipeEditorView, step: StepView
                     Modifier.heightIn(max = if (wide) 640.dp else (screen.screenHeightDp * 0.85f).dp).verticalScroll(rememberScrollState()).padding(20.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    if (choosing && steam != null && !ro) {
+                        val ui by vm.ui.collectAsStateWithLifecycle()
+                        JugChooser(
+                            step, steam.vesselId, ui.containers, ui.weightUnit,
+                            onChoose = { field(StepField.VesselId(StepFieldVesselIdInner(it))); choosing = false },
+                            onBack = { choosing = false }, onClose = onClose,
+                        )
+                        return@Column
+                    }
                     Eyebrow("Step ${step.number}")
                     CoreTextField(
                         value = if (step.labelIsDefault) "" else step.label,
@@ -177,7 +179,13 @@ internal fun StepSheet(vm: MainViewModel, view: RecipeEditorView, step: StepView
                         is StepDetail.Hand -> HandFields(detail, ro, ::field)
                         is StepDetail.Shot -> ShotFields(vm, detail, ro, ::field) { choosing = true }
                         is StepDetail.Water -> WaterFields(detail, ro, ::field)
-                        is StepDetail.Steam -> Note("Steam steps come in a later Crema. This one is kept as it is.")
+                        is StepDetail.Steam -> {
+                            val ui by vm.ui.collectAsStateWithLifecycle()
+                            SteamStepRows(
+                                detail.content, rememberSteamStepTimes(vm, ui)[step.id], ui, ro, ::field,
+                                onChooseJug = { choosing = true }, onCalibrate = vm.steamMilk::openCalibration,
+                            )
+                        }
                         null -> Note("This step needs a newer Crema. It can be moved or removed, and is kept as it is.")
                     }
                     if (step.detail != null) {

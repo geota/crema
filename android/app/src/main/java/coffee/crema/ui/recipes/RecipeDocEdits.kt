@@ -3,13 +3,19 @@ package coffee.crema.ui.recipes
 import coffee.crema.brew.CoreJson
 import coffee.crema.core.EditRefusal
 import coffee.crema.core.RecipeEditOp
+import coffee.crema.core.RecipeEditOpAddStepInner
 import coffee.crema.core.RecipeEditorView
 import coffee.crema.core.RecipeFacts
+import coffee.crema.core.RecipeTemplateInfo
+import coffee.crema.core.StepKindName
+import coffee.crema.core.TemplateCtx
 import coffee.crema.core.ViewUnits
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -65,6 +71,12 @@ data class RecipeDocDraft(
     val sheet: String? = null,
 ) {
     val id: String get() = view.id
+
+    /** Its Steam steps as stored, by id. */
+    internal fun steamSteps(): List<Pair<String, String>> = view.steps.filter { it.kind == StepKindName.Steam }.mapNotNull { s ->
+        val step = ((doc as? JsonObject)?.get("steps") as? JsonArray)?.firstOrNull { ((it as? JsonObject)?.get("id") as? JsonPrimitive)?.content == s.id }
+        step?.let { s.id to it.toString() }
+    }
 }
 
 /**
@@ -141,6 +153,26 @@ class RecipeDocEdits(
 
     /** A blank recipe: no steps, no name (the core suggests one as steps land). */
     fun openNew(owner: String): Boolean = start(owner, blank(newId(), clock()), isNew = true)
+
+    /** A hand brew with one pour, for [method]. */
+    fun openByHand(owner: String, method: String): Boolean =
+        openNew(owner) && apply(RecipeEditOp.AddStep(RecipeEditOpAddStepInner(kind = StepKindName.Pour, method = method)))
+
+    /** The drinks a new recipe can start from, in the core's order. */
+    fun templates(): List<RecipeTemplateInfo> = runCatching {
+        TypedJson.decodeFromString(ListSerializer(RecipeTemplateInfo.serializer()), core("recipe_templates", "{}"))
+    }.getOrDefault(emptyList())
+
+    /** The drink [slug], its Shot pinned as [ctx] says. False when the core makes none (a Shot with no profile). */
+    fun openTemplate(owner: String, slug: String, ctx: TemplateCtx): Boolean {
+        val input = buildJsonObject {
+            put("slug", slug)
+            put("ctx", TypedJson.encodeToJsonElement(TemplateCtx.serializer(), ctx))
+            put("id", newId())
+            put("nowMs", clock())
+        }
+        return runCatching { core("recipe_from_template", input.toString()) }.getOrNull()?.let { openUnsaved(owner, it) } ?: false
+    }
 
     /** A recipe made elsewhere and not stored yet (Save as recipe, a template): Save adds it. */
     fun openUnsaved(owner: String, docJson: String): Boolean {

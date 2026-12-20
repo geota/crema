@@ -249,9 +249,15 @@ impl CremaCore {
                 }
                 Ok(started.output)
             }
-            // A steam's time is already on the DE1, or on its way ahead of
-            // this ([`crate::packet_sync`]): Start only asks for the state.
+            // Start only asks for the state, so a steam's time must be on
+            // the DE1 already ([`crate::packet_sync`]): it would run for the
+            // one the DE1 holds, not the one shown.
             MachineSession::Water | MachineSession::Steam => {
+                if kind == MachineSession::Steam
+                    && let Some(refusal) = self.steam_time_refusal()
+                {
+                    return Err(refusal.to_owned());
+                }
                 let state = match kind {
                     MachineSession::Steam => MachineState::Steam,
                     _ => MachineState::HotWater,
