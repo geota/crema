@@ -24,6 +24,7 @@
 //! - **A recipe's step "for a time" keeps its time.** Only a step by milk is
 //!   stopped by the probe, at its own finish; the finish a timed step happens
 //!   to carry reaches neither the app's stop nor the Bengle's.
+//! - **Never a calibration steam.** The person stops it, or the timer.
 //! - **Nothing makes a running steam longer.** A higher "Stop at" is for the
 //!   next one. −5 s takes 5 s off the probe's stop and off the timer's.
 //! - **The timer is always the backstop.** With a probe that will stop the
@@ -250,6 +251,8 @@ enum MilkAsk {
     Finish(f32),
     /// A recipe's step "for a time": no probe stop.
     Timed,
+    /// The calibration sheet's: the person stops it, so no probe stop.
+    Calibration,
 }
 
 /// One steam session's probe stop.
@@ -412,6 +415,9 @@ impl CremaCore {
 
     /// What the next steam is for.
     fn milk_ask(&self) -> MilkAsk {
+        if self.steam_milk.timers.is_calibrating() {
+            return MilkAsk::Calibration;
+        }
         match self.overlay_steam() {
             None => MilkAsk::Card,
             Some(step) if step.milk_g.is_some() => MilkAsk::Finish(step.finish_c),
@@ -427,7 +433,7 @@ impl CremaCore {
         match ask {
             MilkAsk::Card => stop_target(card_c),
             MilkAsk::Finish(finish_c) => stop_target(finish_c),
-            MilkAsk::Timed => None,
+            MilkAsk::Timed | MilkAsk::Calibration => None,
         }
     }
 

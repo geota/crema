@@ -1519,6 +1519,12 @@ class HistoryStore(
         runCatching { a.db.now { it.getRun(id) } }.getOrNull()
     }
 
+    /** The run records of [ids] as stored, for a page of rows; a missing one is left out. */
+    suspend fun runsJson(ids: List<String>): List<String> = withContext(Dispatchers.IO) {
+        val a = auth?.takeIf { mode == Mode.AUTH } ?: return@withContext emptyList()
+        runCatching { a.db.now { it.getRuns(ids) } }.getOrDefault(emptyList())
+    }
+
     /** Shot [id]'s row as the core wrote it, or null: no such row, deleted, or kept in this app's own shape. Throws when it can't be read. */
     suspend fun nativeRowJson(id: String): String? = withContext(Dispatchers.IO) {
         val a = auth?.takeIf { mode == Mode.AUTH } ?: return@withContext null

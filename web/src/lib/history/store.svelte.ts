@@ -1598,6 +1598,21 @@ export class HistoryStore {
 		return typeof run?.recipeId === 'string' ? (run as RunRecordJson) : null;
 	}
 
+	/** {@link loadRun} for a page of rows; a run with no record is left out. */
+	async loadRuns(runIds: readonly string[]): Promise<RunRecordJson[]> {
+		await this.whenReady();
+		const found = await this.stage2?.client.read<unknown>('getRuns', runIds).catch(() => null);
+		if (!Array.isArray(found)) return [];
+		return found.flatMap((text) => {
+			try {
+				const run = JSON.parse(String(text)) as Partial<RunRecordJson> | null;
+				return typeof run?.recipeId === 'string' ? [run as RunRecordJson] : [];
+			} catch {
+				return [];
+			}
+		});
+	}
+
 	/**
 	 * {@link loadShot} for many, in order; ids not in the history are left
 	 * out. A read that fails is tried once more, then throws: the caller

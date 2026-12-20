@@ -75,7 +75,7 @@
 	function candidateName(m: ImportMatch, id: string): string {
 		if (isProfileMatch(m)) return profiles.get(id)?.name ?? id;
 		if (m.key === 'grinder') return beans.allGrinders.find((g) => g.id === id)?.name ?? id;
-		return id;
+		return beans.containers.find((c) => c.id === id)?.name ?? id;
 	}
 
 	function noneLabel(m: ImportMatch): string {
