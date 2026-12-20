@@ -76,6 +76,7 @@ class RelayCommandCoreParityTest {
             "adjustCup" to "18.0,36.0", "adjustCup" to "{}", "adjustCup" to "[]", "adjustCup" to """{"dose":"18"}""",
             "adjustCup" to """{"yield":36,"ratio":2}""", "adjustCup" to """{"preinf":-1}""", "quickAdjustBrew" to "18,36,93,8",
             "setStopOnWeight" to "yes", "setAutoTare" to "", "setActiveProfile" to "", "setActiveProfile" to "x".repeat(200),
+            "setActiveRecipe" to "", "setActiveRecipe" to "recipe:a\nb", "setActiveRecipe" to "x".repeat(129), "setActiveRecipe" to "x".repeat(128),
             "setActiveBean" to "a\u0000b", "startShot" to "x", "handoff" to "", "writeMmr" to "0x803828",
             "quickSave" to "x", "quickSave" to "new: ", "quickSave" to "copy:" + "n".repeat(129), "m".repeat(40) to "",
         )
@@ -104,7 +105,7 @@ class RelayCommandCoreParityTest {
     @Test
     fun `random commands are refused and encoded as they were`() {
         repeat(5_000) {
-            val cmd: MachineCommand.Relayable = when (random.nextInt(8)) {
+            val cmd: MachineCommand.Relayable = when (random.nextInt(9)) {
                 0 -> MachineCommand.SetActiveProfile(text())
                 1 -> MachineCommand.SetActiveBean(if (random.nextBoolean()) text() else null)
                 2 -> MachineCommand.SetActiveGrinder(if (random.nextBoolean()) text() else null, if (random.nextBoolean()) text(140) else null)
@@ -119,6 +120,7 @@ class RelayCommandCoreParityTest {
                         preinf = if (random.nextBoolean()) number().toFloat() else null,
                     ),
                 )
+                7 -> MachineCommand.SetActiveRecipe(text(140))
                 6 -> MachineCommand.QuickSave(if (random.nextBoolean()) text(140) else null, random.nextBoolean())
                 else -> listOf(MachineCommand.SetStopOnWeight(random.nextBoolean()), MachineCommand.SetAutoTare(random.nextBoolean()), MachineCommand.Wake).random(random)
             }
@@ -171,6 +173,7 @@ class RelayCommandCoreParityTest {
             MachineCommand.TareScale -> MachineCommandCodec.Wire(TARE_SCALE, "")
             MachineCommand.TareDoseScale -> MachineCommandCodec.Wire(TARE_DOSE_SCALE, "")
             is MachineCommand.SetActiveProfile -> MachineCommandCodec.Wire(SET_ACTIVE_PROFILE, cmd.id)
+            is MachineCommand.SetActiveRecipe -> MachineCommandCodec.Wire(SET_ACTIVE_RECIPE, cmd.id)
             is MachineCommand.SetActiveBean -> MachineCommandCodec.Wire(SET_ACTIVE_BEAN, cmd.id.orEmpty())
             is MachineCommand.SetActiveGrinder ->
                 MachineCommandCodec.Wire(SET_ACTIVE_GRINDER, cmd.id?.let { id -> cmd.name?.let { "$id$GRINDER_NAME$it" } ?: id }.orEmpty())
@@ -196,7 +199,7 @@ class RelayCommandCoreParityTest {
         }
 
         val METHODS: Set<String> = setOf(
-            START_SHOT, MACHINE_STATE, CANCEL_MAINTENANCE, TARE_SCALE, TARE_DOSE_SCALE, SET_ACTIVE_PROFILE,
+            START_SHOT, MACHINE_STATE, CANCEL_MAINTENANCE, TARE_SCALE, TARE_DOSE_SCALE, SET_ACTIVE_PROFILE, SET_ACTIVE_RECIPE,
             SET_ACTIVE_BEAN, SET_STOP_ON_WEIGHT, SET_AUTO_TARE, ADJUST_CUP, RESET_CUP,
             SET_ACTIVE_GRINDER, QUICK_SAVE, SET_QC_GRIND,
         )
@@ -214,6 +217,7 @@ class RelayCommandCoreParityTest {
 
         fun refusal(cmd: MachineCommand.Relayable): String? = when (cmd) {
             is MachineCommand.SetActiveProfile -> idRefusal(cmd.id)
+            is MachineCommand.SetActiveRecipe -> idRefusal(cmd.id)
             is MachineCommand.SetActiveBean -> cmd.id?.let(::idRefusal)
             is MachineCommand.SetActiveGrinder -> when {
                 cmd.id == null -> null
@@ -282,6 +286,7 @@ class RelayCommandCoreParityTest {
             }
             MACHINE_STATE -> stateRequests[args]
             SET_ACTIVE_PROFILE -> MachineCommand.SetActiveProfile(args)
+            SET_ACTIVE_RECIPE -> MachineCommand.SetActiveRecipe(args)
             SET_ACTIVE_BEAN -> MachineCommand.SetActiveBean(args.ifEmpty { null })
             SET_ACTIVE_GRINDER -> {
                 val cut = args.indexOf(GRINDER_NAME)
@@ -350,6 +355,7 @@ class RelayCommandCoreParityTest {
         private const val TARE_SCALE = "tareScale"
         private const val TARE_DOSE_SCALE = "tareDoseScale"
         private const val SET_ACTIVE_PROFILE = "setActiveProfile"
+        private const val SET_ACTIVE_RECIPE = "setActiveRecipe"
         private const val SET_ACTIVE_BEAN = "setActiveBean"
         private const val SET_STOP_ON_WEIGHT = "setStopOnWeight"
         private const val SET_AUTO_TARE = "setAutoTare"

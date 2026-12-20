@@ -110,6 +110,7 @@ object MachineCommandCodec {
         MachineCommand.TareScale -> RelayCommand.TareScale
         MachineCommand.TareDoseScale -> RelayCommand.TareDoseScale
         is MachineCommand.SetActiveProfile -> RelayCommand.SetActiveProfile(id.wellFormed())
+        is MachineCommand.SetActiveRecipe -> RelayCommand.SetActiveRecipe(id.wellFormed())
         is MachineCommand.SetActiveBean -> RelayCommand.SetActiveBean(id?.wellFormed())
         is MachineCommand.SetActiveGrinder -> RelayCommand.SetActiveGrinder(id?.wellFormed(), name?.wellFormed())
         is MachineCommand.SetStopOnWeight -> RelayCommand.SetStopOnWeight(on)
@@ -136,6 +137,7 @@ object MachineCommandCodec {
         RelayCommand.TareScale -> MachineCommand.TareScale
         RelayCommand.TareDoseScale -> MachineCommand.TareDoseScale
         is RelayCommand.SetActiveProfile -> MachineCommand.SetActiveProfile(id)
+        is RelayCommand.SetActiveRecipe -> MachineCommand.SetActiveRecipe(id)
         is RelayCommand.SetActiveBean -> MachineCommand.SetActiveBean(id)
         is RelayCommand.SetActiveGrinder -> MachineCommand.SetActiveGrinder(id, name)
         is RelayCommand.SetStopOnWeight -> MachineCommand.SetStopOnWeight(on)

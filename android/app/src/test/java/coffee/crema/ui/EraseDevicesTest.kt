@@ -337,12 +337,19 @@ class EraseDevicesTest {
             override val name = "DE1"
             override val address = DE1
         }
+        // The connects asked for, not the link's state: with no Bluetooth here
+        // a session fails on its own thread at once, so the state is back at
+        // DISCONNECTED before or after it is read.
+        val connects = {
+            De1BleManager::class.java.getDeclaredField("sessionGen").apply { isAccessible = true }.getInt(field<De1BleManager>(vm))
+        }
         awaitErased(vm)
+        val before = connects()
         connection.onDe1Found(scan, found)
-        assertEquals(De1BleManager.State.DISCONNECTED, field<De1BleManager>(vm).state.value)
+        assertEquals(before, connects(), "a scan dropped by the erase connects nothing")
         // Control: the scan that is wanted connects.
         connection.onDe1Found(connection.de1Scan, found)
-        assertEquals(De1BleManager.State.CONNECTING, field<De1BleManager>(vm).state.value)
+        assertEquals(before + 1, connects())
     }
 
     /** The update is written over the link an erase would drop. */

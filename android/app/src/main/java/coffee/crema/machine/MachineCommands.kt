@@ -138,6 +138,9 @@ class LocalMachine(
         } else {
             actions.applyQuickSave(cmd.copyName, cmd.asNew)
         }
+        // No hub arms a recipe for a remote yet (#859's shell half): it sends
+        // no `recipeMenu`, so a remote of any version has none to offer.
+        is MachineCommand.SetActiveRecipe -> CommandOutcome.Refused("${hostName()} can’t take a recipe from a remote yet")
         // A peer's config edit before this device loaded its config would be
         // overwritten by the load after its reply (review 17).
         is MachineCommand.Config -> {
@@ -182,7 +185,7 @@ class LocalMachine(
             }
         }
         MachineCommand.StartShot, is MachineCommand.StateRequest, MachineCommand.CancelMaintenance,
-        MachineCommand.TareScale, MachineCommand.TareDoseScale, is MachineCommand.QuickSave, is MachineCommand.SetStopOnWeight,
+        MachineCommand.TareScale, MachineCommand.TareDoseScale, is MachineCommand.QuickSave, is MachineCommand.SetActiveRecipe, is MachineCommand.SetStopOnWeight,
         is MachineCommand.SetAutoTare, is MachineCommand.SetQc, is MachineCommand.SetGrind, is MachineCommand.AdjustCup,
         is MachineCommand.ResetCup -> null
     }
