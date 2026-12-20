@@ -84,6 +84,16 @@ fun GrinderBleManager.State.toLinkState(): LinkState = when (this) {
     GrinderBleManager.State.DISCONNECTED -> LinkState.DISCONNECTED
 }
 
+fun ThermometerBleManager.State.toLinkState(): LinkState = when (this) {
+    ThermometerBleManager.State.IDLE -> LinkState.IDLE
+    ThermometerBleManager.State.SCANNING -> LinkState.SCANNING
+    ThermometerBleManager.State.CONNECTING,
+    ThermometerBleManager.State.DISCOVERING,
+    ThermometerBleManager.State.SUBSCRIBING -> LinkState.CONNECTING
+    ThermometerBleManager.State.READY -> LinkState.READY
+    ThermometerBleManager.State.DISCONNECTED -> LinkState.DISCONNECTED
+}
+
 /**
  * Whether to show a device as "reconnecting" (with a "Retry now" action):
  * remembered, not ended by the user, not READY, and either a live session is

@@ -2,6 +2,7 @@ package coffee.crema.ble
 
 import android.util.Log
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -65,7 +66,9 @@ object UrgentWriteGate {
     suspend fun <T> preemptible(job: Job?, label: String, block: suspend () -> T): T {
         if (job == null) return block()
         return coroutineScope {
-            val write = async { block() }
+            // Started only once it is registered: a stop that comes as the
+            // write starts must already find it here.
+            val write = async(start = CoroutineStart.LAZY) { block() }
             inFlight[write] = label
             try {
                 write.await()
@@ -89,8 +92,9 @@ object UrgentWriteGate {
             Log.i(TAG, "Preempting in-flight $label for $reason")
             dropped += label
             job.cancel(WritePreempted(reason))
+            // Only what was cancelled: one registered meanwhile stays known.
+            inFlight.remove(job)
         }
-        inFlight.clear()
         return dropped
     }
 }

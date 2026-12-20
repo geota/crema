@@ -1,0 +1,348 @@
+{
+	"fn": "estimated_shot_seconds",
+	"cases": [
+		{
+			"name": "set pressure steps add up",
+			"input": {
+				"segments": [
+					{
+						"mode": "flow",
+						"target": 8,
+						"time": 10,
+						"exit": {
+							"metric": "pressure",
+							"compare": "over",
+							"threshold": 4
+						}
+					},
+					{
+						"mode": "pressure",
+						"target": 9,
+						"time": 30,
+						"exit": null
+					}
+				],
+				"yieldOut": 36,
+				"beverageType": "espresso"
+			},
+			"expected": 40
+		},
+		{
+			"name": "a profile with no steps has no estimate",
+			"input": {
+				"segments": [],
+				"yieldOut": 36,
+				"beverageType": "espresso"
+			},
+			"expected": null
+		},
+		{
+			"name": "steps that take no time have no estimate",
+			"input": {
+				"segments": [
+					{
+						"mode": "flow",
+						"target": 2,
+						"time": 0,
+						"exit": null
+					}
+				],
+				"yieldOut": 36,
+				"beverageType": "espresso"
+			},
+			"expected": null
+		},
+		{
+			"name": "an adaptive profile's step limits give no estimate",
+			"input": {
+				"segments": [
+					{
+						"mode": "flow",
+						"target": 8,
+						"time": 10,
+						"exit": {
+							"metric": "pressure",
+							"compare": "over",
+							"threshold": 4
+						}
+					},
+					{
+						"mode": "flow",
+						"target": 3.5,
+						"time": 127,
+						"exit": {
+							"metric": "flow",
+							"compare": "under",
+							"threshold": 3.4
+						}
+					},
+					{
+						"mode": "flow",
+						"target": 3,
+						"time": 127,
+						"exit": {
+							"metric": "flow",
+							"compare": "under",
+							"threshold": 2.9
+						}
+					},
+					{
+						"mode": "flow",
+						"target": 2,
+						"time": 127,
+						"exit": {
+							"metric": "flow",
+							"compare": "under",
+							"threshold": 1.9
+						}
+					},
+					{
+						"mode": "flow",
+						"target": 1,
+						"time": 127,
+						"exit": null
+					}
+				],
+				"yieldOut": 36,
+				"beverageType": "espresso"
+			},
+			"expected": null
+		},
+		{
+			"name": "a long flow pour ends at the yield",
+			"input": {
+				"segments": [
+					{
+						"mode": "flow",
+						"target": 8,
+						"time": 10,
+						"exit": {
+							"metric": "pressure",
+							"compare": "over",
+							"threshold": 4
+						}
+					},
+					{
+						"mode": "flow",
+						"target": 2,
+						"time": 127,
+						"exit": null
+					}
+				],
+				"yieldOut": 36,
+				"beverageType": "espresso"
+			},
+			"expected": 31
+		},
+		{
+			"name": "a fast flow pour is never cut below 10 s by the yield",
+			"input": {
+				"segments": [
+					{
+						"mode": "pressure",
+						"target": 3,
+						"time": 20,
+						"exit": null
+					},
+					{
+						"mode": "flow",
+						"target": 12,
+						"time": 60,
+						"exit": null
+					}
+				],
+				"yieldOut": 36,
+				"beverageType": "espresso"
+			},
+			"expected": 30
+		},
+		{
+			"name": "a volume limit ends a flow step",
+			"input": {
+				"segments": [
+					{
+						"mode": "flow",
+						"target": 11,
+						"time": 30,
+						"exit": null,
+						"volumeLimitMl": 88
+					},
+					{
+						"mode": "pressure",
+						"target": 0.1,
+						"time": 30,
+						"exit": null,
+						"volumeLimitMl": 500
+					}
+				],
+				"yieldOut": 36,
+				"beverageType": "pourover"
+			},
+			"expected": 38
+		},
+		{
+			"name": "the yield doesn't cut a pour-over's pours",
+			"input": {
+				"segments": [
+					{
+						"mode": "flow",
+						"target": 8,
+						"time": 15,
+						"exit": null
+					},
+					{
+						"mode": "pressure",
+						"target": 0,
+						"time": 30,
+						"exit": null
+					},
+					{
+						"mode": "flow",
+						"target": 8,
+						"time": 15,
+						"exit": null
+					}
+				],
+				"yieldOut": 36,
+				"beverageType": "pourover"
+			},
+			"expected": 60
+		},
+		{
+			"name": "an exit weight is an early end",
+			"input": {
+				"segments": [
+					{
+						"mode": "pressure",
+						"target": 3,
+						"time": 60,
+						"exit": null,
+						"weight": 4
+					},
+					{
+						"mode": "flow",
+						"target": 2,
+						"time": 20,
+						"exit": null
+					}
+				],
+				"yieldOut": 36,
+				"beverageType": "espresso"
+			},
+			"expected": null
+		},
+		{
+			"name": "a last pressure step of a minute is ended by the yield",
+			"input": {
+				"segments": [
+					{
+						"mode": "flow",
+						"target": 8,
+						"time": 10,
+						"exit": {
+							"metric": "pressure",
+							"compare": "over",
+							"threshold": 4
+						}
+					},
+					{
+						"mode": "pressure",
+						"target": 6,
+						"time": 60,
+						"exit": null
+					}
+				],
+				"yieldOut": 36,
+				"beverageType": "espresso"
+			},
+			"expected": null
+		},
+		{
+			"name": "a rest of a minute before the pour is not",
+			"input": {
+				"segments": [
+					{
+						"mode": "flow",
+						"target": 8,
+						"time": 10,
+						"exit": {
+							"metric": "pressure",
+							"compare": "over",
+							"threshold": 4
+						}
+					},
+					{
+						"mode": "flow",
+						"target": 0,
+						"time": 60,
+						"exit": null
+					},
+					{
+						"mode": "flow",
+						"target": 2,
+						"time": 30,
+						"exit": null
+					}
+				],
+				"yieldOut": 36,
+				"beverageType": "espresso"
+			},
+			"expected": 91
+		},
+		{
+			"name": "early ends of exactly half still give an estimate",
+			"input": {
+				"segments": [
+					{
+						"mode": "pressure",
+						"target": 3,
+						"time": 20,
+						"exit": {
+							"metric": "flow",
+							"compare": "over",
+							"threshold": 2
+						}
+					},
+					{
+						"mode": "pressure",
+						"target": 9,
+						"time": 20,
+						"exit": null
+					}
+				],
+				"yieldOut": 36,
+				"beverageType": "espresso"
+			},
+			"expected": 40
+		},
+		{
+			"name": "half a second rounds up",
+			"input": {
+				"segments": [
+					{
+						"mode": "pressure",
+						"target": 3,
+						"time": 10.5,
+						"exit": null
+					}
+				],
+				"yieldOut": 36,
+				"beverageType": "espresso"
+			},
+			"expected": 11
+		},
+		{
+			"name": "a step's missing fields are unset",
+			"input": {
+				"segments": [
+					{
+						"time": 12,
+						"target": 2
+					}
+				],
+				"yieldOut": 36
+			},
+			"expected": 12
+		}
+	]
+}

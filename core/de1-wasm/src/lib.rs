@@ -2408,6 +2408,14 @@ pub fn de1_subscriptions() -> String {
     de1_app::de1_subscriptions_json()
 }
 
+/// What to subscribe to besides `de1_subscriptions` once the DE1's model is
+/// known (`De1Subscription[]` JSON): a Bengle's own sample, else nothing. See
+/// `de1_app::de1_model_subscriptions`.
+#[wasm_bindgen(js_name = de1ModelSubscriptions)]
+pub fn de1_model_subscriptions(model: u32) -> String {
+    de1_app::de1_model_subscriptions_json(model)
+}
+
 /// The connect-time seed reads (`De1SeedRead[]` JSON), in read order. See
 /// `de1_app::de1_seed_reads`.
 #[wasm_bindgen(js_name = de1SeedReads)]
@@ -2994,6 +3002,16 @@ pub fn smooth_pressure(values: &[f64]) -> Vec<f64> {
 #[wasm_bindgen(js_name = smoothPressureJson)]
 pub fn smooth_pressure_json(input_json: &str) -> Result<String, String> {
     de1_domain::smooth_pressure_json(input_json)
+}
+
+/// About how long a profile's shot takes (#1132): the profile's JSON in, whole
+/// seconds or `null` out. See `de1_domain::estimated_shot_seconds`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = estimatedShotSecondsJson)]
+pub fn estimated_shot_seconds_json(profile_json: &str) -> Result<String, String> {
+    de1_domain::estimated_shot_seconds_json(profile_json)
 }
 
 /// Which profiles "Export all profiles" writes, in order (#634): a

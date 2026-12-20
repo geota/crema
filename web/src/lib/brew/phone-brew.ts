@@ -11,7 +11,8 @@ import type { HotWaterTarget, ModeTargets } from '#lib/core/crema-core.js';
 import { MachineState } from '#lib/core/crema-core.js';
 import { convertTemp } from '#lib/settings/format.js';
 import type { TempUnit } from '#lib/settings/store.svelte.js';
-import type { ProfileSegment } from '#lib/profiles/index.js';
+import type { CremaProfile, ProfileSegment } from '#lib/profiles/index.js';
+import { estimatedShotSecondsJson } from '#lib/wasm/de1_wasm.js';
 import { hotWaterRestingAmount, hotWaterRunning, type HotWaterUnits } from './hot-water.js';
 
 /** The dash a chip or a stat shows for a value that isn't known yet. */
@@ -102,10 +103,17 @@ export function peakPressureBar(segments: readonly ProfileSegment[] | undefined)
 	return targets.length > 0 ? Math.max(...targets) : null;
 }
 
-/** The Ready card's EST. TIME stat: the sum of the profile's segment times. */
-export function estimatedShotSeconds(segments: readonly ProfileSegment[] | undefined): number | null {
-	if (!segments || segments.length === 0) return null;
-	return Math.trunc(segments.reduce((sum, s) => sum + s.time, 0));
+/**
+ * The Ready card's EST. TIME stat, from the core (`estimated_shot_seconds`);
+ * null when the profile's step times don't say.
+ */
+export function estimatedShotSeconds(profile: CremaProfile | null | undefined): number | null {
+	if (!profile) return null;
+	try {
+		return JSON.parse(estimatedShotSecondsJson(JSON.stringify(profile))) as number | null;
+	} catch {
+		return null;
+	}
 }
 
 /** "just now", "12m ago", "1w ago" (Android `relativeAgo`). */

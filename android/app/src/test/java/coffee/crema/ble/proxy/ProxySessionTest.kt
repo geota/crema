@@ -135,8 +135,9 @@ class ProxySessionTest {
         val trust = TestHubTrust(hubKeys) // pins nobody
         val acceptor = SecureRelayAcceptor(hub, trust)
         val dials = AtomicInteger(0)
-        val server = LanRelayServer(handler = { ws, address -> dials.incrementAndGet(); acceptor.accept(ws, address) })
-        val port = server.start()
+        val port = freeHubPort()
+        val server = LanRelayServer(handler = { ws, address -> dials.incrementAndGet(); acceptor.accept(ws, address) }, requestedPort = port)
+        server.startOnOwnPort(port)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
             val refusals = CopyOnWriteArrayList<String>()
@@ -308,7 +309,7 @@ class ProxySessionTest {
         stoppedFirst.stop()
         assertTrue(runCatching { stoppedFirst.start() }.isFailure, "a stopped relay doesn't start")
         repeat(20) {
-            val port = java.net.ServerSocket(0).use { it.localPort }
+            val port = freeHubPort()
             val server = LanRelayServer(noop, requestedPort = port)
             val starting = async(Dispatchers.Default) { runCatching { server.start() } }
             server.stop() // a fast primary -> normal switch

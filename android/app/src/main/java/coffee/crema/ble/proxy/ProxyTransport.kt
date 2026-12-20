@@ -95,6 +95,9 @@ class ProxyTransport(
     /** Invoked with a [Frame.DoseFollow]'s JSON: the hub's dose follow on its
      *  own, between snapshots (#667). Default no-op. */
     private val onDoseFollow: (json: String) -> Unit = {},
+    /** Invoked with a [Frame.MilkProbe]'s JSON: the hub's milk probe on its
+     *  own, between snapshots (#853). Default no-op. */
+    private val onMilkProbe: (json: String) -> Unit = {},
     /** Invoked with the granted scope ([SCOPE_CONTROL] / [SCOPE_MIRROR]) and the
      *  hub's name from each [Frame.Welcome], so the remote can reflect view-only
      *  state and name its hub before the first config snapshot. Default no-op. */
@@ -245,6 +248,7 @@ class ProxyTransport(
             is Frame.Config -> onConfig(frame.json)
             is Frame.Grinder -> onGrinder(frame.json)
             is Frame.DoseFollow -> onDoseFollow(frame.json)
+            is Frame.MilkProbe -> onMilkProbe(frame.json)
             is Frame.Event -> onEvent(frame.text)
             else -> Log.w(TAG, "Secondary ignoring unexpected server frame: ${frame::class.simpleName}")
         }

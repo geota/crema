@@ -43,6 +43,10 @@ pub struct De1Uuids {
     pub mmr_write: String,
     /// `A00D` ShotSample — the ~4–10 Hz telemetry notify stream.
     pub shot_sample: String,
+    /// `A013` BengleShotSample — the Bengle's own sample (notify), which holds
+    /// its wired milk probe. A classic DE1 doesn't have it: see
+    /// [`de1_model_subscriptions`].
+    pub bengle_sample: String,
     /// `A00E` StateInfo — the 2-byte machine state + substate notify.
     pub state_info: String,
     /// `A011` WaterLevels — the tank-level notify (also written to set the
@@ -73,6 +77,7 @@ pub fn de1_uuids() -> De1Uuids {
         mmr_read: short("a005"),
         mmr_write: short("a006"),
         shot_sample: short("a00d"),
+        bengle_sample: short("a013"),
         state_info: short("a00e"),
         water_levels: short("a011"),
         calibration: short("a012"),
@@ -152,6 +157,27 @@ pub fn de1_subscriptions() -> Vec<De1Subscription> {
     ]
 }
 
+/// What the shells subscribe to besides [`de1_subscriptions`] once the
+/// `MachineModel` register has answered `model`: on a Bengle its own sample
+/// (`0xA013`), for the wired milk probe (#852); on a classic DE1 nothing.
+///
+/// Additive, as de1app has it on BLE (`bluetooth.tcl:2398`) and decaid after
+/// its model check (`bengle.dart` `onConnect`): `0xA00D` stays subscribed and
+/// stays the shot sample. Best-effort: without it the DE1 works as before and
+/// shows no probe.
+#[must_use]
+pub fn de1_model_subscriptions(model: u32) -> Vec<De1Subscription> {
+    if !de1_protocol::is_bengle_model(model) {
+        return Vec::new();
+    }
+    vec![De1Subscription {
+        characteristic: de1_uuids().bengle_sample,
+        name: "BengleShotSample".to_owned(),
+        short: "A013".to_owned(),
+        required: false,
+    }]
+}
+
 /// The connect-time seed reads, in read order.
 #[must_use]
 pub fn de1_seed_reads() -> Vec<De1SeedRead> {
@@ -191,7 +217,8 @@ pub fn connect_identity_registers() -> Vec<MmrRegister> {
 
 /// The core [`Source`] a DE1 characteristic's notifications (and seed-read
 /// bytes) feed, or `None` for a characteristic the shell doesn't dispatch.
-/// Covers every [`de1_subscriptions`] and [`de1_seed_reads`] entry;
+/// Covers every [`de1_subscriptions`], [`de1_model_subscriptions`] and
+/// [`de1_seed_reads`] entry;
 /// case-insensitive. The profile
 /// frame ack is not here: the DE1 sends no notification on `FrameWrite`, the
 /// shell synthesises it.
@@ -206,6 +233,7 @@ pub fn de1_notification_source(characteristic: &str) -> Option<Source> {
         (u.shot_settings, Source::De1ShotSettings),
         (u.calibration, Source::De1Calibration),
         (u.version, Source::De1Version),
+        (u.bengle_sample, Source::De1BengleSample),
     ];
     table
         .into_iter()
@@ -225,6 +253,7 @@ pub fn de1_notification_source_name(characteristic: &str) -> Option<&'static str
         Source::De1ShotSettings => "De1ShotSettings",
         Source::De1Calibration => "De1Calibration",
         Source::De1Version => "De1Version",
+        Source::De1BengleSample => "De1BengleSample",
         _ => return None,
     })
 }
@@ -233,6 +262,12 @@ pub fn de1_notification_source_name(characteristic: &str) -> Option<&'static str
 #[must_use]
 pub fn de1_subscriptions_json() -> String {
     serde_json::to_string(&de1_subscriptions()).unwrap_or_else(|_| "[]".to_string())
+}
+
+/// [`de1_model_subscriptions`] as JSON — the FFI / wasm boundary shape.
+#[must_use]
+pub fn de1_model_subscriptions_json(model: u32) -> String {
+    serde_json::to_string(&de1_model_subscriptions(model)).unwrap_or_else(|_| "[]".to_string())
 }
 
 /// [`de1_seed_reads`] as JSON — the FFI / wasm boundary shape.
@@ -383,6 +418,26 @@ mod tests {
         // No dispatch for the frame-write characteristic: the shell
         // synthesises the ack.
         assert_eq!(de1_notification_source(&de1_uuids().frame_write), None);
+    }
+
+    #[test]
+    fn only_a_bengle_adds_its_own_sample() {
+        // The connect-time table never has it: the model isn't known yet.
+        let a013 = de1_uuids().bengle_sample;
+        assert_eq!(a013, "0000a013-0000-1000-8000-00805f9b34fb");
+        assert!(de1_subscriptions().iter().all(|s| s.characteristic != a013));
+        for classic in [0, 1, 7, 127] {
+            assert_eq!(de1_model_subscriptions(classic), [], "model {classic}");
+        }
+        let added = de1_model_subscriptions(128);
+        assert_eq!(added.len(), 1);
+        assert_eq!(added[0].characteristic, a013);
+        assert!(!added[0].required);
+        assert_eq!(
+            de1_notification_source(&a013),
+            Some(Source::De1BengleSample)
+        );
+        assert_eq!(de1_notification_source_name(&a013), Some("De1BengleSample"));
     }
 
     #[test]

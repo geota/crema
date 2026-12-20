@@ -35,8 +35,9 @@ class LanRelayOriginTest {
     @Test
     fun `a request with an Origin is refused before the upgrade`() = runBlocking {
         // Only the upgrade's HTTP status matters here: the handler just closes.
-        val server = LanRelayServer(handler = { ws, _ -> ws.close() })
-        val port = server.start()
+        val port = freeHubPort()
+        val server = LanRelayServer(handler = { ws, _ -> ws.close() }, requestedPort = port)
+        server.startOnOwnPort(port)
         val ok = HttpClients.newBaseOkHttp()
         try {
             /** Open a WebSocket the way OkHttp does; the HTTP status it ends with. */

@@ -3,6 +3,7 @@ package coffee.crema.ble
 import android.os.SystemClock
 import android.util.Log
 import coffee.crema.core.CremaBridge
+import coffee.crema.core.De1Subscription
 import coffee.crema.ble.proxy.Hex
 import coffee.crema.core.NotificationSource
 import coffee.crema.core.WriteTarget
@@ -273,6 +274,7 @@ class De1BleManager(
                 transport.connectionState(device).first {
                     it == BleTransport.ConnState.FAILED || it == BleTransport.ConnState.DISCONNECTED
                 }
+                endModelSubscriptions()
                 // An unexpected drop keeps the core's session for a resume, but
                 // the scale's on-device timer must stop if a shot had it running
                 // (Decenza 29878266) — the core gates and latches it.
@@ -299,6 +301,7 @@ class De1BleManager(
                 // state its successor now owns.
                 if (gen != sessionGen) return@reconnectingSession
                 stopLivenessLoop()
+                endModelSubscriptions()
                 if (recording) {
                     recording = false
                     recorder.close()
@@ -454,6 +457,7 @@ class De1BleManager(
         }
         observeJob?.cancel()
         observeJob = null
+        endModelSubscriptions()
         device = null
         reportedState = null
         if (d != null) {
@@ -498,6 +502,7 @@ class De1BleManager(
         // handle); the old Nordic subscribe flows complete on the link drop, but
         // cancelling here keeps exactly one merged collector alive.
         observeJob?.cancel()
+        endModelSubscriptions()
         val flows = De1Uuids.SUBSCRIPTIONS.map { sub ->
             val flow = transport.observe(device, De1Uuids.SERVICE, UUID.fromString(sub.characteristic))
             if (sub.required) {
@@ -537,6 +542,98 @@ class De1BleManager(
                     .onFailure { Log.w(TAG, "Forced DE1 teardown (subscribe) failed", it) }
                 throw RequiredSubscriptionException(sub.name, e)
             }
+        }
+    }
+
+    /** The subscriptions the DE1's model added on this link ([onMachineModel]). Guarded by [modelLock]. */
+    private var modelJob: Job? = null
+    private val modelLock = Any()
+
+    /**
+     * The DE1 answered its `MachineModel` register (the identity reads after
+     * READY): subscribe to what the core's table adds for [model]. On a
+     * Bengle that is its own sample, `0xA013`, for the wired milk probe
+     * (#853); a classic DE1 adds nothing, so nothing is sent to it.
+     *
+     * Additive (decaid `bengle.dart` `onConnect`, de1app `bluetooth.tcl:2398`):
+     * [SUBSCRIPTIONS][De1Uuids.SUBSCRIPTIONS] stay as they are, and `0xA00D`
+     * stays the shot sample. It waits until the DE1 is idle or asleep, so it
+     * never shares the link with a steam or a shot. Best-effort: a failure is
+     * logged and never touches the link. Once per link: the register is read
+     * more than once.
+     */
+    fun onMachineModel(model: UInt) {
+        val d = device ?: return
+        val subs = De1Uuids.modelSubscriptions(model)
+        if (subs.isEmpty()) return
+        synchronized(modelLock) {
+            if (modelJob?.isActive == true) return
+            modelJob = scope.launch { for (sub in subs) launch { observeForModel(d, sub) } }
+        }
+    }
+
+    private fun endModelSubscriptions() = synchronized(modelLock) {
+        modelJob?.cancel()
+        modelJob = null
+    }
+
+    /** Enable [sub], then stream it for as long as the link lasts. */
+    private suspend fun observeForModel(d: BleTransport.DeviceHandle, sub: De1Subscription) {
+        val char = UUID.fromString(sub.characteristic)
+        var tries = 0
+        while (tries < MODEL_SUBSCRIBE_ATTEMPTS) {
+            reportedStates.first { atRest(it) }
+            val on = try {
+                enableInLane(d, char)
+            } catch (p: UrgentWriteGate.WritePreempted) {
+                onStatus("DE1 ${sub.name} ${sub.short} subscribe dropped — ${p.message}")
+                false
+            } catch (t: TimeoutCancellationException) {
+                onStatus("DE1 ${sub.name} ${sub.short} subscribe timed out")
+                false
+            } catch (c: CancellationException) {
+                throw c // the link went, or a new one took over
+            } catch (e: Exception) {
+                onStatus("DE1 ${sub.name} ${sub.short} subscribe failed: ${e.message}")
+                false
+            }
+            if (on != true) {
+                // Not its turn (null: a steam began, a flash runs) is no failed try.
+                if (on == false) tries++
+                delay(MODEL_SUBSCRIBE_RETRY_MS)
+                continue
+            }
+            onStatus("DE1 ${sub.name} ${sub.short} subscribed")
+            // The CCCD is on, so this collection writes nothing to the link.
+            transport.observe(d, De1Uuids.SERVICE, char)
+                .catch { Log.w(TAG, "DE1 ${sub.name} ${sub.short} stream ended", it) }
+                .collect { if (device === d) handleNotification(it) }
+            return
+        }
+    }
+
+    /** Idle or asleep: nothing runs that a stop could be needed for. */
+    private fun atRest(state: Int?): Boolean = state == DE1_IDLE || state == DE1_SLEEP
+
+    /**
+     * One CCCD write on a link in use: an ordinary write's manners. It takes
+     * its turn in [gattLane], a stop preempts it, and a firmware flash
+     * neither meets it nor starts under it. Null when it isn't its turn: a
+     * flash holds the link, or the DE1 is no longer at rest.
+     */
+    private suspend fun enableInLane(d: BleTransport.DeviceHandle, char: UUID): Boolean? {
+        // Counted before the gate is checked, as writeCharacteristic does.
+        nonFlashWritesInFlight.incrementAndGet()
+        try {
+            return UrgentWriteGate.preemptible(coroutineContext[Job], "DE1 subscribe") {
+                laned {
+                    if (device !== d || firmwareExclusive || !atRest(reportedState)) return@laned null
+                    withTimeout(WRITE_TIMEOUT_MS) { transport.enableNotifications(d, De1Uuids.SERVICE, char) }
+                    true
+                }
+            }
+        } finally {
+            nonFlashWritesInFlight.decrementAndGet()
         }
     }
 
@@ -718,24 +815,16 @@ class De1BleManager(
     private suspend fun <T> laned(block: suspend () -> T): T = gattLane.withLock { block() }
 
     /**
-     * How many settings packets (cuuid_0B, plain or idle-only) have gone to
-     * the link, retries not counted. Read and written only in [gattLane]. A
-     * failed packet's retry goes only while this is still its own number, so
-     * it never lands on top of a newer packet (#848). Counted as a packet
-     * goes, not as it is queued: an idle-only one may yet be held, and then
-     * the older packet's retry is still wanted.
-     */
-    private var settingsPacketsSent = 0L
-
-    /**
      * The state byte of the DE1's last StateInfo on this link, read or
      * notified, recorded as it arrives (a read: before it leaves [gattLane]).
      * The core hears it a moment later, on the core lane; an idle-only write
      * at the head of the lane checks this too, so it never takes a Steam
      * still on its way to the core as Idle (#1102). Null until one arrives.
      */
-    @Volatile
-    private var reportedState: Int? = null
+    private var reportedState: Int?
+        get() = reportedStates.value
+        set(value) { reportedStates.value = value }
+    private val reportedStates = MutableStateFlow<Int?>(null)
 
     private fun noteState(bytes: ByteArray) {
         bytes.firstOrNull()?.let { reportedState = it.toInt() and 0xFF }
@@ -820,7 +909,7 @@ class De1BleManager(
      * `profileWriteAck`.
      *
      * Returns `true` once written, `false` when skipped (no link, firmware
-     * lock, a newer settings packet went first); a failed, timed-out or preempted write throws
+     * lock, or a setting write's place says so: [SettingWriteOrder]); a failed, timed-out or preempted write throws
      * [De1WriteFailedException] or the transport's exception.
      */
     suspend fun writeCharacteristic(
@@ -841,6 +930,10 @@ class De1BleManager(
         /** Only for a durably claimed scheduled wake: recheck at transport
          * entry after the preemptible child starts, and never retry it. */
         beforeWrite: (() -> Boolean)? = null,
+        /** A setting write's place: skipped at its turn on the link once a
+         *  newer write of that setting was delivered, or its link is gone
+         *  (#1143, #848). */
+        order: SettingWriteOrder.Place? = null,
     ): Boolean {
         // Count the write BEFORE checking the gate (audit r2 LOW 3): a write
         // that passes the check is then always visible to the flash's drain,
@@ -882,15 +975,20 @@ class De1BleManager(
                             // asked at the write's turn on the link.
                             laned {
                                 val notIdle = target == WriteTarget.De1ShotSettingsWhenIdle && reportedState != DE1_IDLE
-                                if (device !== d || firmwareExclusive || notIdle || !runCatching { beforeWrite() }.getOrDefault(false)) {
+                                val drop = order?.drop()
+                                if (drop != null) {
+                                    onStatus("DE1 $target write skipped — ${drop.why}")
+                                    sent = false
+                                } else if (device !== d || firmwareExclusive || notIdle || !runCatching { beforeWrite() }.getOrDefault(false)) {
                                     sent = false
                                 } else {
-                                    if (isSettingsPacket(target)) settingsPacketsSent++
-                                    withTimeout(WRITE_TIMEOUT_MS) { transport.write(d, De1Uuids.SERVICE, De1Uuids.forWriteTarget(target), bytes) }
+                                    recordingDelivery(order) {
+                                        withTimeout(WRITE_TIMEOUT_MS) { transport.write(d, De1Uuids.SERVICE, De1Uuids.forWriteTarget(target), bytes) }
+                                    }
                                 }
                             }
                         } else {
-                            sent = writeWithOneRetry(d, target, bytes, inLane = true)
+                            sent = writeWithOneRetry(d, target, bytes, inLane = true, order = order)
                         }
                     }
                 }
@@ -1026,10 +1124,11 @@ class De1BleManager(
      * that just started (cohort review 02 P2-2). A state write that failed
      * outright is retried as before.
      *
-     * A settings packet's retry is dropped once a newer settings packet has
-     * gone to the link ([settingsPacketsSent]): it would put the old settings
-     * back, and the core would go on showing the new ones (#848). Returns
-     * false for that, true once written.
+     * A setting write, or its retry, is skipped once a newer write of that
+     * setting was delivered ([SettingWriteOrder]): it would put the old
+     * setting back, and the core would go on showing the new one (#848,
+     * #1143). So is one whose link is gone. Returns false for both, true once
+     * written.
      */
     private suspend fun writeWithOneRetry(
         d: BleTransport.DeviceHandle,
@@ -1037,20 +1136,22 @@ class De1BleManager(
         bytes: ByteArray,
         /** A non-urgent write: each attempt takes its turn in [gattLane]. */
         inLane: Boolean = false,
+        order: SettingWriteOrder.Place? = null,
     ): Boolean {
         val characteristic = De1Uuids.forWriteTarget(target)
         suspend fun write() = withTimeout(WRITE_TIMEOUT_MS) { transport.write(d, De1Uuids.SERVICE, characteristic, bytes) }
-        val settings = inLane && isSettingsPacket(target)
-        var number = 0L
+        // In the lane, so no other write goes between the answer and the write,
+        // or between the delivery and its record.
+        suspend fun writeInOrder(): SettingWriteOrder.Drop? = laned {
+            order?.drop().also { if (it == null) recordingDelivery(order) { write() } }
+        }
         val first = try {
             if (inLane) {
-                laned {
-                    if (settings) number = ++settingsPacketsSent
-                    write()
-                }
-            } else {
-                write()
+                val drop = writeInOrder() ?: return true
+                onStatus("DE1 $target write skipped — ${drop.why}")
+                return false
             }
+            write()
             return true
         } catch (t: TimeoutCancellationException) {
             if (!retriesAfterTimeout(target)) throw t
@@ -1068,12 +1169,21 @@ class De1BleManager(
             write()
             return true
         }
-        val sent = laned {
-            // Asked at the retry's turn: a newer packet may go while it waits.
-            (!settings || number == settingsPacketsSent).also { if (it) write() }
+        val drop = writeInOrder() ?: return true
+        onStatus("DE1 $target retry dropped — ${drop.why}")
+        return false
+    }
+
+    /** Run [write] and record its delivery in [order]. One that timed out may
+     *  have landed, so it counts too; one that failed outright doesn't. */
+    private suspend fun recordingDelivery(order: SettingWriteOrder.Place?, write: suspend () -> Unit) {
+        try {
+            write()
+        } catch (t: TimeoutCancellationException) {
+            order?.delivered()
+            throw t
         }
-        if (!sent) onStatus("DE1 $target retry dropped — newer settings were sent")
-        return sent
+        order?.delivered()
     }
 
     companion object {
@@ -1081,6 +1191,9 @@ class De1BleManager(
 
         /** StateInfo's Idle state byte. */
         private const val DE1_IDLE = 0x02
+
+        /** StateInfo's Sleep (the core's `MachineState::Sleep`). */
+        private const val DE1_SLEEP = 0x00
 
         /** Ceiling on one GATT write before it counts as a dead-link signal —
          *  Decenza uses the same 5 s write timeout. */
@@ -1101,6 +1214,11 @@ class De1BleManager(
          *  Short enough to retry briskly, long enough to catch a machine still
          *  booting after a power outage across a couple of advertise cycles. */
         private const val RECONNECT_SCAN_TIMEOUT_MS = 12_000L
+
+        /** Tries at a model's own subscription on one link ([onMachineModel]),
+         *  and the wait between them: a stop may drop one. */
+        private const val MODEL_SUBSCRIBE_ATTEMPTS = 3
+        private const val MODEL_SUBSCRIBE_RETRY_MS = 5_000L
 
         /** One connect-time seed read's ceiling. */
         private const val SEED_READ_TIMEOUT_MS = 3_000L
@@ -1220,8 +1338,3 @@ internal fun profileWriteAckSource(target: WriteTarget): NotificationSource? = w
  */
 internal fun retriesAfterTimeout(target: WriteTarget): Boolean =
     target != WriteTarget.De1RequestedState
-
-/** Whether [target] is the steam / hot-water settings packet (cuuid_0B): each
- *  one carries every setting, so a newer one replaces an older one whole. */
-private fun isSettingsPacket(target: WriteTarget): Boolean =
-    target == WriteTarget.De1ShotSettings || target == WriteTarget.De1ShotSettingsWhenIdle

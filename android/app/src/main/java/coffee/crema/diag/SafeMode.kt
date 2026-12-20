@@ -54,13 +54,13 @@ object SafeMode {
     }
 
     /**
-     * The "Reset device" unbrick: clear the saved DE1 + scale so the next launch
-     * doesn't auto-connect, preserving every other pref. Suspends (file IO) — it
+     * The "Reset device" unbrick: clear the saved DE1, scales and grinder so the next
+     * launch doesn't auto-connect, preserving every other pref. Suspends (file IO) — it
      * must complete before the ViewModel reads prefs on construction.
      */
     suspend fun resetDevices(ctx: Context) {
         val store = SettingsStore(ctx.applicationContext, json)
         val prefs = store.load()
-        store.save(prefs.copy(de1Address = null, scaleAddress = null, grinderAddress = null))
+        store.save(prefs.copy(de1Address = null, scaleAddress = null, doseScaleAddress = null, grinderAddress = null, thermometerAddress = null))
     }
 }
