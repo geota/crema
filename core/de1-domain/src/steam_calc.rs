@@ -41,6 +41,8 @@ pub const FRIDGE_C: f32 = 5.0;
 /// The finish a point or an estimate takes when none is given, °C
 /// (`milk/02-design.md` decision 2: "hand-hot").
 pub const DEFAULT_FINISH_C: f32 = 60.0;
+/// The finishes the calibration sheets offer for "About how hot was it?", °C.
+pub const STEAM_FINISHES_C: [f32; 3] = [55.0, DEFAULT_FINISH_C, 65.0];
 /// Less milk than this, grams, gets no estimate (`TooLittle`): leave the
 /// timer alone.
 pub const MILK_MIN_G: f32 = 50.0;

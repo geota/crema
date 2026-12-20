@@ -28,6 +28,7 @@
 	import YieldRatioStepper from './YieldRatioStepper.svelte';
 	import BrewTempStepper from './BrewTempStepper.svelte';
 	import SteamStepper from './SteamStepper.svelte';
+	import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
 	import WaterStepper from './WaterStepper.svelte';
 	import PreinfFlushStepper from './PreinfFlushStepper.svelte';
 	import { getSettingsStore } from '#lib/settings/index.js';
@@ -134,6 +135,11 @@
 	} = $props();
 
 	const p = $derived(params.current);
+	/** Quick Controls makes way for the calibration sheet (#848). */
+	function calibrateSteam(): void {
+		onClose();
+		void getSteamMilkStore().openSheet();
+	}
 
 	/*
 	 * Dialog behaviour (cohort review 07 #2, #3). While closed the sheet and
@@ -240,7 +246,7 @@
 		<DoseGrindStepper {params} grind={grindInfo} dose={doseInfo} {onDoseAction} />
 		<YieldRatioStepper {params} dotOn={yieldTargetOn} onDot={onToggleYieldTarget} />
 		<BrewTempStepper {params} />
-		<SteamStepper {params} />
+		<SteamStepper {params} onCalibrate={calibrateSteam} />
 		<WaterStepper {params} />
 		<PreinfFlushStepper {params} />
 	</div>

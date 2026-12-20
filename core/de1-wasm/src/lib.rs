@@ -1178,6 +1178,14 @@ pub fn setting_copy_json(input_json: &str) -> Result<String, String> {
     de1_domain::setting_copy_json(input_json)
 }
 
+/// The finishes the steam calibration sheet offers, °C (#848). See
+/// `de1_domain::STEAM_FINISHES_C`.
+#[wasm_bindgen(js_name = steamFinishesC)]
+#[must_use]
+pub fn steam_finishes_c() -> Vec<f32> {
+    de1_domain::STEAM_FINISHES_C.to_vec()
+}
+
 /// Whether the app may start a flow (#653): a `StartPolicyInput` JSON
 /// (`{"ghcInfo": n | null}`) in, a JSON `StartPolicy` out. See
 /// `de1_domain::start_policy`. The live policy is the core's

@@ -560,6 +560,8 @@ data class MainUiState(
     /** The scales and their settings (#880: grouped), read through the
      *  same-named getters below. */
     val scales: ScalesUi = ScalesUi(),
+    /** Steam from milk weight and this DE1's steam calibration (#848). */
+    val steamMilk: SteamMilkUi = SteamMilkUi(),
     /** The connected grinder and its settings (#880: grouped), read through
      *  the same-named getters below. */
     val grinderDevice: GrinderDeviceUi = GrinderDeviceUi(),
