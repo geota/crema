@@ -18,10 +18,10 @@
 	import { draftPoint, type SteamCalibrationDraft } from '#lib/steam/draft.js';
 	import { jugName } from '#lib/steam/jug.js';
 	import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
+	import { steamFinishesC } from '#lib/wasm/de1_wasm.js';
 
 	let { app }: { app: CremaApp | null } = $props();
 
-	const FINISHES_C = [55, 60, 65];
 	const steam = getSteamMilkStore();
 	const uid = $props.id();
 	const prefs = $derived(getSettingsStore().current);
@@ -170,7 +170,7 @@
 				<StSegment
 					label="About how hot was it?"
 					value={String(draft.finishC)}
-					options={FINISHES_C.map((c) => ({ value: String(c), label: finishText(c, prefs.tempUnit) }))}
+					options={Array.from(steamFinishesC(), (c) => ({ value: String(c), label: finishText(c, prefs.tempUnit) }))}
 					onChange={(v) => change({ finishC: Number(v) })}
 				/>
 			</div>

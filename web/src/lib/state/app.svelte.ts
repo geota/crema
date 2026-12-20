@@ -30,6 +30,7 @@ import { ScaleRole } from '#lib/core/crema-core.js';
 import type { GrinderApplyTarget, GrinderPreset, GrinderSyncSettings, PickRequest, PickVerdict } from '#lib/core/crema-core.js';
 import { setGrinderApplySink } from '#lib/grinder/apply.js';
 import {
+	DeviceRole,
 	FollowStatus,
 	ForgetKind,
 	RunPhase,
@@ -90,7 +91,7 @@ import { commitAttributedShotCompletion, commitShotCompletion, prepareOrdinarySh
 import { RecipeCaptureCoordinator, RecipeLeaseUnavailable, type RecipeCaptureLease, type RecipeHandInput, type RecipeHandResult } from '#lib/history/recipe-capture.js';
 import type { CaptureCommit } from '#lib/history-db/recipe-capture.js';
 import { requireLocalRecipeWriterAdmission } from '#lib/history-db/recipe-capture.js';
-import { handWeighRole } from '#lib/brew/recipe-scale.js';
+import { runWeighsOn } from '#lib/brew/recipe-scale.js';
 import { bootHistoryDb } from '#lib/history-db/start.js';
 import { isCremaJsonl, shotsFromCremaJsonl } from '#lib/history/crema-jsonl.js';
 import {
@@ -997,7 +998,7 @@ export class CremaApp {
 				const gone = state === 'idle' || state === 'disconnected' || state === 'failed';
 				this.#patchDoseScale(
 					gone
-						? { state, deviceId: null, name: null, model: null, weight: null, capabilities: null }
+						? { state, deviceId: null, name: null, model: null, weight: null, flow: null, capabilities: null }
 						: { state, deviceId: this.doseScale.identity()?.id ?? null }
 				);
 				this.ticker.onDoseScaleState(state);
@@ -1359,13 +1360,10 @@ export class CremaApp {
 				// The core disables the legacy brew runner in attributed mode. Feed
 				// its actual smoothed scale reading or tick into the ordered hand ABI
 				// only when its view names a hand step, never a machine-flow action.
-				const reading = output.events.find((e) => e.type === 'ScaleReading');
+				const reading = this.#runReading(output);
 				if ((reading || tick) && recipe.settled && this.#hasHandRecipeStep() && !this.state.current.shotInProgress &&
 					!isAppStartedFlow(this.state.current.machineStateName)) {
-					const input: RecipeHandInput = reading?.type === 'ScaleReading'
-						? { kind: 'reading', role: handWeighRole(), weightG: reading.content.weight, flowGS: reading.content.flow }
-						: { kind: 'tick' };
-					await this.#handRecipe(lease, at, input);
+					await this.#handRecipe(lease, at, reading ?? { kind: 'tick' });
 				}
 				for (const shot of ordinary) {
 					if (shot.event.content.disposition === 'Record' && shot.prepared.captured) {
@@ -1414,6 +1412,21 @@ export class CremaApp {
 	get localRecipesEnabled(): boolean { return this.localRecipe != null; }
 	/** Whether local recipe input stopped and needs a reload to recover. */
 	get localRecipeStopped(): boolean { void this.#recipeRev; return this.#recipeFailed; }
+	/**
+	 * `output`'s reading of the scale the run weighs on, for the runner; the
+	 * other scale's is none of its business. On the dose scale only Start
+	 * starts a run (#877), so an armed one takes none.
+	 */
+	#runReading(output: CoreOutput): RecipeHandInput | null {
+		const view = this.localRecipeView;
+		const role = runWeighsOn(view);
+		const dose = role === DeviceRole.DoseScale;
+		if (dose && view?.phase === RunPhase.Armed) return null;
+		const e = output.events.find((e) => e.type === (dose ? 'DoseScaleReading' : 'ScaleReading'));
+		if (e?.type !== 'DoseScaleReading' && e?.type !== 'ScaleReading') return null;
+		return { kind: 'reading', role, weightG: e.content.weight, flowGS: e.content.flow };
+	}
+
 	#hasHandRecipeStep(): boolean {
 		const view = this.localRecipeView;
 		const step = view?.current ? view.steps.find((s) => s.id === view.current) : view?.steps[0];

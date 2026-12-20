@@ -112,7 +112,7 @@ internal class GuidedBrewController(
                 grinderModels = s.grinders.filter { it.deletedAt == null }.mapNotNull { it.presetId },
             ),
             device = coffee.crema.core.RecipeDeviceFacts(
-                scales = RecipeScale.armScales(recipeScaleConnected),
+                scales = RecipeScale.connectedScales(recipeScaleConnected),
                 steamCalibrated = false,
             ),
         )

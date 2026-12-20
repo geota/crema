@@ -57,6 +57,7 @@ import coffee.crema.ui.PiFlushMode
 import coffee.crema.ui.QcBounds
 import coffee.crema.ui.QcSteam
 import coffee.crema.ui.SteamMode
+import coffee.crema.ui.steamTimeShownS
 import coffee.crema.ui.WaterMode
 import coffee.crema.ui.HotWaterHeader
 import coffee.crema.ui.hotWaterDose
@@ -348,7 +349,7 @@ fun PhoneQuickSheet(
                                     dotGate = ui.gate(Setting.QC_STEAM_TEMP),
                                 )
                             },
-                            value = when (steamMode) { SteamMode.Flow -> ui.qcSteamFlowMlS.toDouble(); SteamMode.Temp -> ui.qcSteamTempC.toDouble(); SteamMode.Time -> ui.qcSteamTimeS.toDouble() },
+                            value = when (steamMode) { SteamMode.Flow -> ui.qcSteamFlowMlS.toDouble(); SteamMode.Temp -> ui.qcSteamTempC.toDouble(); SteamMode.Time -> ui.steamTimeShownS().toDouble() },
                             unit = when (steamMode) { SteamMode.Flow -> "ml/s"; SteamMode.Temp -> "°C"; SteamMode.Time -> "s" },
                             step = when (steamMode) { SteamMode.Flow -> 0.1; SteamMode.Temp -> 0.5; SteamMode.Time -> 1.0 },
                             min = when (steamMode) { SteamMode.Flow -> QcSteam.MIN_FLOW_ML_S; SteamMode.Temp -> QcSteam.MIN_TEMP_C; SteamMode.Time -> QcSteam.MIN_TIME_S },
@@ -358,6 +359,7 @@ fun PhoneQuickSheet(
                             enabled = !(steamMode == SteamMode.Temp && ui.qcSteamTempC <= 0f),
                             onChange = { when (steamMode) { SteamMode.Flow -> vm.setQcSteamFlow(it.toFloat()); SteamMode.Temp -> vm.setQcSteamTemp(it.toFloat()); SteamMode.Time -> vm.setQcSteamTime(it.toFloat()) } },
                             gate = ui.gate(when (steamMode) { SteamMode.Flow -> Setting.QC_STEAM_FLOW; SteamMode.Temp -> Setting.QC_STEAM_TEMP; SteamMode.Time -> Setting.QC_STEAM_TIME }),
+                            below = { coffee.crema.ui.components.SteamCardLine(ui, onCalibrate = { onDismiss(); vm.steamMilk.openCalibration() }) },
                         )
                         // Hot water — Temp | ‹mode› ▾ (spec §2.7), wired to the VM
                         // (tablet parity): the mode is a menu in the label and the
@@ -508,6 +510,8 @@ private fun QcCell(
     gate: RowGate = RowGate.Open,
     /** Optional content under the stepper row (the brew-temp offset hint). */
     footer: @Composable () -> Unit = {},
+    /** Optional content under the presets (the Steam card's milk line, #848). */
+    below: @Composable () -> Unit = {},
     /** Optional secondary text inline after the value, on its row (the hot-water
      *  readout): one line, so the cell keeps its height. */
     sub: (@Composable () -> Unit)? = null,
@@ -584,6 +588,7 @@ private fun QcCell(
                     QcPreset(extra.label, extra.active, Modifier.semantics { contentDescription = extra.description }, onClick = extra.onClick)
                 }
             }
+            below()
             GateNote(gate)
         }
     }

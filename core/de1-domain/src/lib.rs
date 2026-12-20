@@ -605,7 +605,8 @@ pub use recipe_run::{
     CaptureCheckpoint, CaptureRevision, ComponentDebitPlan, DETACH_WINDOW_MS, DONE_FADE_MS,
     FlowClaim, FlowEnd, LiveBrewSummaryDraft, OpenRunProjection, OwnedShot, OwnerRelease,
     PendingShot, PendingSteam, PendingWater, RUN_TIMEOUT_MS, RecipeRun, ResumeFacts, RunAction,
-    RunActionKind, RunArm, RunClosed, RunEvent, RunNow, RunReading, SCREEN_LONG_STEP_S, end_reason,
+    RunActionKind, RunArm, RunClosed, RunEvent, RunNow, RunReading, RunScaleState,
+    SCREEN_LONG_STEP_S, end_reason,
 };
 pub use recipe_save::{
     CapturedSession, RECENT_SESSIONS, SavePlan, SavePlanRow, SaveSource, TICK_WINDOW_MS,
@@ -630,11 +631,11 @@ pub use recipe_validate::{
 };
 pub use recipe_view::{
     AddStepView, ChainLink, ClockCounts, DetachOffer, DetailsView, DoneCard, HandBrewView,
-    RecipeEditorView, RecipePage, RecipeRunView, RunClock, RunHolds, RunPhase, STEAM_STEPS_OFFERED,
-    StepActions, StepClock, StepDetail, StepStatus, StepView, UsuallyView, ViewUnits, WaterMode,
-    recipe_armed_view, recipe_armed_view_json, recipe_chain, recipe_doc_summary,
-    recipe_doc_summary_json, recipe_editor_view, recipe_needs, recipe_page, recipe_weighs_on,
-    step_views,
+    RecipeEditorView, RecipePage, RecipeRunView, RunClock, RunHolds, RunPhase, RunScaleNote,
+    RunScaleNoteKind, STEAM_STEPS_OFFERED, StepActions, StepClock, StepDetail, StepStatus,
+    StepView, UsuallyView, ViewUnits, WaterMode, recipe_armed_view, recipe_armed_view_json,
+    recipe_chain, recipe_doc_summary, recipe_doc_summary_json, recipe_editor_view, recipe_needs,
+    recipe_page, recipe_weighs_on, step_views,
 };
 pub use replay::{
     ReplayMeta, ReplayMetaBean, ShotStartContext, fold_meta_jsonl, fold_meta_jsonl_json,
@@ -710,9 +711,9 @@ pub use steam::{
 };
 pub use steam_calc::{
     AddPointError, CalibrationPoint, CalibrationSource, DEFAULT_FINISH_C, MAX_STOPS, MILK_MIN_G,
-    MachineSteam, STEAM_TIME_MAX_S, STEAM_TIME_MIN_S, SteamCalcError, SteamCalibration,
-    SteamCalibrationDoc, SteamStopBy, SteamStopRecord, SteamTime, SteamTimeModel, steam_time,
-    steam_time_needed,
+    MachineSteam, STEAM_FINISHES_C, STEAM_TIME_MAX_S, STEAM_TIME_MIN_S, SteamCalcError,
+    SteamCalibration, SteamCalibrationDoc, SteamStopBy, SteamStopRecord, SteamTime, SteamTimeModel,
+    steam_time, steam_time_needed,
 };
 pub use step_weight::{SKIP_EVIDENCE_MAX_AGE, SKIP_RETRY_AFTER, SKIP_RETRY_MAX, StepWeightExit};
 pub use stolen_serials::{

@@ -877,6 +877,9 @@ data class ConfigSnapshot(
      *  A remote never stops a steam itself. Null from a hub that has seen no
      *  probe. Also sent on its own in a [MilkProbeUpdate]. */
     val milkProbe: coffee.crema.core.MilkProbeView? = null,
+    /** The hub's steam from milk weight (#848), for display: its core sets the
+     *  time. Null from a hub without one. */
+    val steamMilk: SteamMilkSnapshot? = null,
     /** The hub's dose scale (#667): its link and name; null = none. */
     val doseScale: DoseScaleSnapshot? = null,
     /** Display-only hub Brew scale identity and connection, independent of a remote's attachment. */
@@ -929,6 +932,17 @@ data class GrinderSnapshot(
 data class GrinderUpdate(
     val rev: Long,
     val grinder: GrinderSnapshot? = null,
+)
+
+/** The hub's steam from milk weight in a snapshot (#848): the core's view,
+ *  without what only the hub can do. */
+@Serializable
+data class SteamMilkSnapshot(
+    val view: coffee.crema.core.SteamMilkView,
+    /** The jug's name: a remote's own containers aren't the hub's. */
+    val jug: String? = null,
+    /** When the steam time was set, the hub's wall clock, Unix ms. */
+    val appliedAtWallMs: Long? = null,
 )
 
 /** The hub's dose scale in a snapshot (#667): whether it is connected now,

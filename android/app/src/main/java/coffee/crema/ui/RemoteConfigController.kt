@@ -146,6 +146,7 @@ internal class RemoteConfigController(
                 grinder = grinderSnapshot(ui, grinderReading()),
                 doseFollow = ui.doseFollow,
                 milkProbe = ui.milkProbe,
+                steamMilk = ui.steamMilkSnapshot(),
                 doseScale = doseScaleSnapshot(ui),
                 brewScale = brewScaleSnapshot(ui),
                 machineSchedule = ui.machineSchedule,

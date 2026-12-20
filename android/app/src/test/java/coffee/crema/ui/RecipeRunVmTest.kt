@@ -305,32 +305,66 @@ class RecipeRunVmTest {
         assertEquals(false to null, vm.brewKeepAliveForTest)
     }
 
-    // ── The cup-scale seam ───────────────────────────────────────────────
+    // ── The scale a run weighs on (#877) ─────────────────────────────────
 
-    @Test fun `the pour on the weigh scale starts an armed run, the dose scale's doesn't`() {
+    /** Two pours and a drawdown, weighed on the dose scale. */
+    private fun doseRecipe(vm: MainViewModel): String {
+        fun pour(id: String, g: Int) = """{"id":"$id","kind":"pour","target":{"mode":"total","g":$g}}"""
+        val doc = """{"v":1,"id":"recipe:example-dose","name":"Example pour-over","weighOn":"doseScale",""" +
+            """"steps":[${pour("s_pour0001", 50)},${pour("s_pour0002", 150)},{"id":"s_draw0001","kind":"wait","durationS":30}],"createdAt":1,"updatedAt":1}"""
+        val id = assertNotNull(VmHarness.guidedBrew(vm).docEdits.store(doc))
+        VmHarness.idle()
+        return id
+    }
+
+    private fun feed(vm: MainViewModel, role: DeviceRole, g: Float, flow: Float? = null) {
+        vm.recipeRun.onReading(role, g, flow)
+        VmHarness.advance(RecipeRunController.FEED_INTERVAL_MS + 50)
+        VmHarness.idleUntil("fed") { VmHarness.library(vm).recipeInputSettled }
+    }
+
+    @Test fun `the pour on the brew scale starts an armed run, the dose scale's doesn't`() {
         val vm = session()
         assertTrue(arm(vm))
-        assertEquals(DeviceRole.CupScale, RecipeScale.handWeighRole())
-        fun feed(role: DeviceRole, g: Float) {
-            vm.recipeRun.onReading(role, g, null)
-            VmHarness.advance(RecipeRunController.FEED_INTERVAL_MS + 50)
-            VmHarness.idleUntil("fed") { VmHarness.library(vm).recipeInputSettled }
-        }
-        for (g in listOf(0f, 5f, 5f, 5f)) feed(DeviceRole.DoseScale, g)
+        for (g in listOf(0f, 5f, 5f, 5f)) feed(vm, DeviceRole.DoseScale, g)
         assertEquals(RunPhase.Armed, run(vm).view?.phase, "the dose scale isn't the one the recipe weighs on")
-        for (g in listOf(0f, 5f, 5f)) feed(DeviceRole.CupScale, g)
+        for (g in listOf(0f, 5f, 5f)) feed(vm, DeviceRole.CupScale, g)
         VmHarness.idleUntil("started on the pour") { run(vm).view?.phase == RunPhase.Running }
         assertFalse(run(vm).stopped)
     }
 
-    @Test fun `the arm reports the weigh scale when it is connected`() {
+    @Test fun `a recipe on the dose scale starts only on Start, and its steps end on that scale`() {
+        val vm = session()
+        val id = doseRecipe(vm)
+        assertEquals(DeviceRole.DoseScale, vm.recipeWeighsOn(id))
+        assertEquals(DeviceRole.CupScale, vm.recipeWeighsOn(builtinId(vm)))
+        assertTrue(arm(vm, id))
+        // Beans on the dose scale, a pour on either: still armed.
+        for (g in listOf(0f, 15f, 15f, 15f, 60f)) feed(vm, DeviceRole.DoseScale, g)
+        for (g in listOf(0f, 60f, 60f)) feed(vm, DeviceRole.CupScale, g)
+        assertEquals(RunPhase.Armed, run(vm).view?.phase)
+        assertEquals("Tap Start when you pour", coffee.crema.ui.brewlog.readyNote(run(vm), id, onDose = true))
+
+        assertTrue(act(vm, RunActionKind.Start))
+        assertEquals(DeviceRole.DoseScale, run(vm).view?.weighsOn)
+        // The brew scale's weight ends nothing.
+        for (g in listOf(0f, 60f, 200f)) feed(vm, DeviceRole.CupScale, g)
+        assertEquals("s_pour0001", run(vm).view?.current)
+        for (g in listOf(0f, 30f, 51f)) feed(vm, DeviceRole.DoseScale, g, 5f)
+        VmHarness.idleUntil("the first pour ended") { run(vm).view?.current == "s_pour0002" }
+        assertFalse(run(vm).stopped)
+    }
+
+    @Test fun `the arm reports the recipe's scale when it is connected`() {
         val vm = session()
         val s = VmHarness.ownState(vm)
-        val arm = vm.recipeRun.armJson(s, startOnPour = true)
+        val arm = vm.recipeRun.armJson(s, startOnPour = true, weighsOn = DeviceRole.DoseScale)
         assertEquals(true, arm["startOnPour"]?.jsonPrimitive?.content?.toBoolean())
         assertEquals(0, arm["cup"]!!.jsonObject["scales"]!!.jsonArray.size, "no scale connected")
-        assertEquals(listOf(DeviceRole.CupScale), RecipeScale.armScales { true })
-        assertEquals(emptyList(), RecipeScale.armScales { it == DeviceRole.DoseScale })
+        for (role in listOf(DeviceRole.CupScale, DeviceRole.DoseScale)) {
+            assertEquals(listOf(role), RecipeScale.armScales(role) { true })
+            assertEquals(emptyList(), RecipeScale.armScales(role) { it != role })
+        }
     }
 
     // ── A machine step: Start and Detach ─────────────────────────────────

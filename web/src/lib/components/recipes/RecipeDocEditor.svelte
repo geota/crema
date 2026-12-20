@@ -42,6 +42,7 @@
 	import StSegment from '#lib/components/settings/StSegment.svelte';
 	import StSelect from '#lib/components/settings/StSelect.svelte';
 	import StToggle from '#lib/components/settings/StToggle.svelte';
+	import { getCremaAppContext } from '#lib/shell/app-context.js';
 	import RecipeStepSheet from './RecipeStepSheet.svelte';
 	import { stepIcon } from './step-glyph.js';
 
@@ -65,6 +66,8 @@
 	const recipes = getRecipeStore();
 	const beans = getBeanStore();
 	const profileStore = getProfileStore();
+	/** The app's, for its dose scale; none outside the shell (a test's mount). */
+	const appCtx = getCremaAppContext() as ReturnType<typeof getCremaAppContext> | undefined;
 
 	// svelte-ignore state_referenced_locally
 	let saved = $state.raw<RecipeDocJson>(doc);
@@ -96,6 +99,15 @@
 
 	const suggested = $derived(suggestionText(view.suggestedName, (m) => methodLabel(m)));
 	const title = $derived(view.name || suggested);
+	/**
+	 * "Weigh on" (#877): the core offers it only with no step that needs the
+	 * machine. Without a dose scale there is nothing to choose, unless the
+	 * recipe already uses one.
+	 */
+	const doseScale = $derived(appCtx?.()?.app?.state.current.doseScale);
+	const weighOn = $derived(
+		view.weighOn === DeviceRole.DoseScale || (view.weighOn != null && (doseScale?.remembered || doseScale?.state === 'ready')) ? view.weighOn : null
+	);
 	const recipeIssues = $derived(view.issues.filter((i) => !i.stepId));
 
 	/** Apply one op to the draft; a refusal says why and changes nothing. */
@@ -210,7 +222,7 @@
 	const machineLine = $derived(
 		view.needs.includes(DeviceRole.De1)
 			? 'You press each machine step on the DE1; Crema follows along.'
-			: 'Nothing: you pour by hand. It runs on the device you start it on, with its cup scale.'
+			: `Nothing: you pour by hand. It runs on the device you start it on, with its ${view.weighOn === DeviceRole.DoseScale ? 'dose' : 'cup'} scale.`
 	);
 </script>
 
@@ -313,6 +325,20 @@
 			{/if}
 
 			<StGroup title="Steps" sub="White numbers belong to this recipe; grey ones say where they come from">
+				{#if weighOn}
+					<StRow title="Weigh on" sub="For every weight in these steps">
+						{#snippet control()}
+							<StSegment
+								value={weighOn}
+								options={[
+									{ value: DeviceRole.CupScale, label: 'Brew scale' },
+									{ value: DeviceRole.DoseScale, label: 'Dose scale' }
+								]}
+								onChange={(on) => apply({ type: 'setWeighOn', content: { on: on as DeviceRole } })}
+							/>
+						{/snippet}
+					</StRow>
+				{/if}
 				<ol class="rde-steps">
 					{#each view.steps as step, i (step.id)}
 						{@const Icon = stepIcon(step.kind)}

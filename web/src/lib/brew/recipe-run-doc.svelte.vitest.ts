@@ -68,7 +68,7 @@ test('a machine-step recipe is picked, listed and started with one Start through
 	vi.spyOn(seam, 'applyCoreOutput').mockImplementation((o, ...rest) => { outs.push(o); return apply(o, ...rest); });
 	let run!: InstanceType<typeof RecipeRun>;
 	const stop = $effect.root(() => {
-		run = new RecipeRun({ app: () => app, weighScaleConnected: () => false, recipeId: () => selection.runnerRecipe?.id ?? null });
+		run = new RecipeRun({ app: () => app, scaleConnected: () => false, recipeId: () => selection.runnerRecipe?.id ?? null });
 	});
 	try {
 		// Listed, with its steps for a line: no method, and never "Steps".
