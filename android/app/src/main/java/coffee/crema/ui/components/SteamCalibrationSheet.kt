@@ -38,6 +38,7 @@ import androidx.compose.ui.window.DialogProperties
 import coffee.crema.core.CalibrationPoint
 import coffee.crema.core.SteamCalibrationFlow
 import coffee.crema.core.SteamMilkStatus
+import coffee.crema.ui.CoreCopy
 import coffee.crema.ui.SteamCalibrationDraft
 import coffee.crema.ui.SteamMilkUi
 import coffee.crema.ui.addFlowSub
@@ -124,9 +125,9 @@ fun CalibrateSteamSheet(
         val milkSub = when {
             draft.milkTyped == null && view?.milkG != null && view.status == SteamMilkStatus.Weighing -> "Weighing$where."
             draft.milkTyped == null && draft.milkWeighedG != null -> "Steady$where."
-            else -> "Put the jug of milk on the scale, or type the milk’s weight."
+            else -> CoreCopy.steamCalibrationMilk.sub
         }
-        CremaSettingsRow("Milk", "$milkSub Start with it fridge-cold.") {
+        CremaSettingsRow(CoreCopy.steamCalibrationMilk.title, "$milkSub Start with it fridge-cold.") {
             NumberField(
                 draft.milkTyped ?: draft.milkWeighedG?.let { convertWeight(it, unit).value }.orEmpty(),
                 unit, "Milk", "steam-milk",

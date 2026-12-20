@@ -975,12 +975,17 @@ class MainViewModel @JvmOverloads constructor(
      * stale against a start queued on the lane.
      */
     private val coreTicker by lazy {
-        CoreTicker(viewModelScope) {
-            kotlinx.coroutines.withContext(lane.dispatcher) {
-                lane.applyJson(bridge.onTick(SystemClock.elapsedRealtime().toULong()))
-                refreshWeightChip()
-            }
-        }
+        CoreTicker(viewModelScope) { coreTick() }
+    }
+
+    /** One tick. The wall clock goes with it: the core stamps a steam's end
+     *  and a dose capture with it, and has no clock of its own. */
+    @androidx.annotation.VisibleForTesting
+    internal suspend fun coreTick() = kotlinx.coroutines.withContext(lane.dispatcher) {
+        val now = SystemClock.elapsedRealtime().toULong()
+        bridge.setWallClock(now, System.currentTimeMillis().toULong())
+        lane.applyJson(bridge.onTick(now))
+        refreshWeightChip()
     }
 
     /** The core's wake hint (`WakeAt`, F16): one one-shot tick on the core
@@ -4507,6 +4512,7 @@ class MainViewModel @JvmOverloads constructor(
     /** "Learn from my stops" (#848), opt-in. */
     fun setSteamLearnFromStops(on: Boolean) = editOwnSetting(Setting.STEAM_LEARN_FROM_STOPS) {
         _ui.update { it.copy(steamLearnFromStops = on) }
+        machineConfig.pushSteamFromMilk(_ui.value)
         persistPrefs()
     }
 

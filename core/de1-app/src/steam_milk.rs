@@ -471,19 +471,6 @@ impl SteamFromMilk {
         }
     }
 
-    /// With no steady milk to work it out again: the time set goes when the
-    /// flow has moved to one that isn't calibrated, and its note with it.
-    fn drop_at_uncalibrated_flow(&mut self) {
-        if let Some(a) = self.applied
-            && let Some(flow) = self.flow_ml_s.filter(|&f| f != a.flow_ml_s)
-            && steam_time(a.milk_g, flow, DEFAULT_FINISH_C, &self.calibration()).is_err()
-        {
-            self.applied = None;
-            self.note = None;
-            self.note_next = None;
-        }
-    }
-
     /// `milk_g` weighed at `now`, with no scale.
     #[cfg(test)]
     pub(crate) fn weighed_for_test(&mut self, milk_g: f32, now: Duration) {

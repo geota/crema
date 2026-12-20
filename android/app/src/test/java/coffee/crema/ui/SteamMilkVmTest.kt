@@ -1,11 +1,14 @@
 package coffee.crema.ui
 
 import android.app.Application
+import android.os.SystemClock
 import androidx.lifecycle.ViewModelStore
 import coffee.crema.core.CalibrationPoint
 import coffee.crema.core.CalibrationSource
 import coffee.crema.core.Container
+import coffee.crema.core.ContainerDraft
 import coffee.crema.core.ContainerShape
+import coffee.crema.core.MachineRequest
 import coffee.crema.core.NotificationSource
 import coffee.crema.core.SteamCalibrating
 import coffee.crema.core.SteamMilkNote
@@ -16,16 +19,19 @@ import coffee.crema.core.SteamTopUp
 import coffee.crema.core.UsualScale
 import coffee.crema.settings.SteamCalibrationStore
 import java.io.File
-import org.junit.After
-import org.junit.Test
-import org.junit.runner.RunWith
-import org.robolectric.RobolectricTestRunner
-import org.robolectric.annotation.Config
+import java.time.Duration
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSystemClock
 
 /**
  * The steam calibration on the device that holds the DE1 (#848): kept per
@@ -60,15 +66,17 @@ class SteamMilkVmTest {
         settle(vm)
     }
 
-    /** The DE1 reports [serial]: 4 bytes of length and address, the value (LE). */
-    private fun serial(vm: MainViewModel, serial: Int, atMs: Int = 0) {
+    /** The DE1 answers a read of [register] (its address's low half): 4 bytes of length and address, the value (LE). */
+    private fun mmr(vm: MainViewModel, register: Int, value: Int, atMs: Int = 0) {
         val reply = ByteArray(20).also {
             it[0] = 4
-            it[1] = 0x80.toByte(); it[2] = 0x38; it[3] = 0x30
-            for (i in 0..3) it[4 + i] = (serial shr (8 * i)).toByte()
+            it[1] = 0x80.toByte(); it[2] = (register shr 8).toByte(); it[3] = register.toByte()
+            for (i in 0..3) it[4 + i] = (value shr (8 * i)).toByte()
         }
         feed(vm, NotificationSource.DE1_MMR_READ, reply, atMs)
     }
+
+    private fun serial(vm: MainViewModel, serial: Int) = mmr(vm, 0x3830, serial)
 
     private fun steam(vm: MainViewModel, fromMs: Int) {
         feed(vm, NotificationSource.DE1_STATE, byteArrayOf(2, 0), fromMs)
@@ -255,6 +263,37 @@ class SteamMilkVmTest {
         settle(again)
         assertTrue(status(again) != SteamMilkStatus.Off)
     }
+
+    /** 142 g weighed in a milk jug, then my own Stop after 27 s of the DE1's 60; the learned times. */
+    private fun learnedFromMyStop(learn: Boolean): List<Float> {
+        val startedMs = System.currentTimeMillis()
+        val vm = launch()
+        vm.setSteamLearnFromStops(learn)
+        vm.saveContainer(null, ContainerDraft("Small jug", 180f, 400f, ContainerShape.Jug, usualContents = "milk"))
+        VmHarness.idleUntil("the jug") { vm.ui.value.containers.isNotEmpty() }
+        serial(vm, SERIAL)
+        assertNull(vm.steamMilk.addPoint(point))
+        mmr(vm, 0x3828, 120) // 1.2 ml/s
+        feed(vm, NotificationSource.DE1_STATE, byteArrayOf(2, 0), 0)
+        // The DE1 holds 148 °C and 60 s.
+        feed(vm, NotificationSource.DE1_SHOT_SETTINGS, byteArrayOf(0, 148.toByte(), 60, 80, 108, 60, 36, 92, 0), 0)
+        VesselScale(vm).run { hold(0.0); repeat(2) { hold(180.0) }; repeat(2) { hold(322.0) } }
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(8))
+        runBlocking { vm.coreTick() }
+        val now = SystemClock.elapsedRealtime().toInt()
+        feed(vm, NotificationSource.DE1_STATE, byteArrayOf(5, 7), now)
+        VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).requestMachineState(MachineRequest.IDLE))
+        feed(vm, NotificationSource.DE1_STATE, byteArrayOf(2, 0), now + 27_000)
+        // The calibration sheet takes only a steam that ended since it opened.
+        assertTrue(assertNotNull(vm.ui.value.steamMilk.lastStop).atMs > startedMs)
+        return vm.ui.value.steamMilk.points.filter { it.source == CalibrationSource.Learned }.map { it.seconds }
+    }
+
+    @Test
+    fun `with Learn from my stops on, my early stop adds its time`() = assertEquals(listOf(27f), learnedFromMyStop(true))
+
+    @Test
+    fun `with it off, my early stop adds nothing`() = assertEquals(emptyList(), learnedFromMyStop(false))
 
     @Test
     fun `Settings gets each flow's time for the newest milk, and counts each stop`() {

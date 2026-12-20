@@ -127,7 +127,7 @@ class SteamMilkCardsTest {
         for (tablet in listOf(false, true)) {
             wide = tablet
             note = SteamNote(milkG = 142f, notSet = SteamNotSet.NotCalibrated)
-            shown("Steam time not set"); shown("This DE1 isn’t calibrated.")
+            shown("Steam time not set"); shown("This DE1 isn't calibrated.")
             compose.onNodeWithText("Calibrate").performClick()
             note = SteamNote(milkG = 32f, notSet = SteamNotSet.TooLittle)
             gone("Calibrate")

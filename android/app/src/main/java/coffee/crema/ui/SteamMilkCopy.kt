@@ -79,7 +79,7 @@ data class SteamNote(
     val notSet: SteamNotSet? = null,
     val flowMlS: Float? = null,
 ) {
-    val title get() = if (notSet == null) "Steam set · ${steamSeconds(seconds ?: 0f)}" else "Steam time not set"
+    val title get() = if (notSet == null) "Steam set · ${steamSeconds(seconds ?: 0f)}" else CoreCopy.steamNotCalibrated.title
 
     /** "Calibrate" follows the reason and opens the sheet. */
     val calibrate get() = notSet == SteamNotSet.NotCalibrated || notSet == SteamNotSet.FlowNotCalibrated
@@ -89,7 +89,7 @@ data class SteamNote(
         SteamNotSet.SteamOff -> "Steam is off."
         SteamNotSet.TooLittle -> "${milkText(milkG, unit)} milk is too little."
         SteamNotSet.OverCapacity -> "${milkText(milkG, unit)} is more than ${jug ?: "the jug"} holds."
-        SteamNotSet.NotCalibrated -> "This DE1 isn’t calibrated."
+        SteamNotSet.NotCalibrated -> CoreCopy.steamNotCalibrated.sub
         SteamNotSet.FlowNotCalibrated -> "${flowText(flowMlS)} isn’t calibrated."
     }
 }

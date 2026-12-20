@@ -59,7 +59,7 @@ class SteamMilkCopyTest {
         assertEquals("Steam is off.", why(SteamNotSet.SteamOff))
         assertEquals("32 g milk is too little.", why(SteamNotSet.TooLittle, 32f))
         assertEquals("412 g is more than Small jug holds.", why(SteamNotSet.OverCapacity, 412f))
-        assertEquals("This DE1 isn’t calibrated.", why(SteamNotSet.NotCalibrated))
+        assertEquals("This DE1 isn't calibrated.", why(SteamNotSet.NotCalibrated))
         assertEquals("1.6 ml/s isn’t calibrated.", why(SteamNotSet.FlowNotCalibrated))
         assertEquals("Steam set · 34 s", SteamNote(milkG = 142f, seconds = 34f).title)
         assertNull(SteamNote(milkG = 142f, seconds = 34f).reason("g"))
