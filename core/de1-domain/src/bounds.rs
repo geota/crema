@@ -13,7 +13,10 @@
 //!
 //! These sit inside the wire limits of [`crate::profile_bounds`]. The profile
 //! editor's ranges apply when the user edits a field; a stored or imported
-//! profile with a value outside them is never rewritten (only edits clamp).
+//! profile with a value outside them is never rewritten (only edits clamp),
+//! except a profile a recipe file brings: a recipe import fits it, and the
+//! recipe's steps, to the editors' ranges ([`recipe_editor_bounds`], #1240)
+//! and its preview says what it changed.
 
 use crate::effective_profile::PREINFUSION_DIAL_MAX_S;
 use crate::grinder::GrindScale;
@@ -147,6 +150,91 @@ pub struct ProfileEditorBounds {
     pub max_total_volume_ml: StepRange,
     /// The tank-temperature override, °C (`0` = keep the machine's).
     pub tank_temp_c: StepRange,
+}
+
+/// The recipe editor's ranges, a step's fields and a hand brew's: what
+/// both shells' steppers take, and what a recipe import fits a file's
+/// values to (#1240). Each is the wider of the two shells' former ranges,
+/// so no recipe either one saved falls outside it.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecipeEditorBounds {
+    /// A hand brew's coffee, g.
+    pub brew_dose_g: StepRange,
+    /// A hand brew's water, g.
+    pub brew_water_g: StepRange,
+    /// A hand brew's water as a ratio (the `x` of 1:x).
+    pub brew_ratio: StepRange,
+    /// A hand brew's water temperature, °C.
+    pub brew_temp_c: StepRange,
+    /// A pour's target, g.
+    pub pour_g: StepRange,
+    /// A wait, s.
+    pub wait_s: StepRange,
+    /// A Shot step's dose, g.
+    pub shot_dose_g: StepRange,
+    /// A Shot step's yield, g.
+    pub shot_yield_g: StepRange,
+    /// A Shot step's yield as a ratio of its dose.
+    pub shot_yield_ratio: StepRange,
+    /// A Shot step's temperature offset from its profile, °C.
+    pub shot_temp_offset_c: StepRange,
+    /// A Shot step's pre-infusion, s.
+    pub shot_preinf_s: StepRange,
+    /// A Water step's grams.
+    pub water_g: StepRange,
+    /// A Water step's amount as a multiple of the shot.
+    pub water_times_shot: StepRange,
+    /// A Water step's temperature, °C.
+    pub water_temp_c: StepRange,
+    /// A Steam step's milk, g.
+    pub milk_g: StepRange,
+    /// A Steam step's finish temperature, °C.
+    pub finish_c: StepRange,
+    /// A Steam step's time, s: from [`crate::recipe_rules::STEAM_STEP_MIN_S`]
+    /// (shorter is a purge) to what Crema steams for.
+    pub steam_s: StepRange,
+    /// A Steam step's heater, °C, when on; `0` (off) is always allowed
+    /// ([`clamp_steam_temp`]).
+    pub steam_temp_c: StepRange,
+}
+
+/// The recipe editor table.
+#[must_use]
+pub fn recipe_editor_bounds() -> RecipeEditorBounds {
+    let q = quick_control_bounds();
+    RecipeEditorBounds {
+        brew_dose_g: range(1.0, 200.0, 0.5),
+        brew_water_g: range(1.0, 2000.0, 5.0),
+        brew_ratio: range(1.0, 30.0, 0.5),
+        brew_temp_c: range(0.0, MAX_TEMPERATURE_C, 1.0),
+        pour_g: range(1.0, 3000.0, 5.0),
+        wait_s: range(0.0, 43_200.0, 5.0),
+        shot_dose_g: range(1.0, 40.0, 0.1),
+        shot_yield_g: range(1.0, 500.0, 1.0),
+        shot_yield_ratio: range(0.5, 20.0, 0.1),
+        shot_temp_offset_c: range(-10.0, 10.0, 0.5),
+        shot_preinf_s: range(0.0, 60.0, 1.0),
+        water_g: range(5.0, 500.0, 5.0),
+        water_times_shot: range(0.5, 20.0, 0.5),
+        water_temp_c: range(40.0, MAX_TEMPERATURE_C, 1.0),
+        milk_g: range(10.0, 1000.0, 5.0),
+        finish_c: range(40.0, 75.0, 1.0),
+        #[allow(clippy::cast_precision_loss)]
+        steam_s: range(
+            crate::recipe_rules::STEAM_STEP_MIN_S as f32,
+            q.steam_time_s.max,
+            1.0,
+        ),
+        steam_temp_c: q.steam_temp_c,
+    }
+}
+
+/// [`recipe_editor_bounds`] as JSON.
+#[must_use]
+pub fn recipe_editor_bounds_json() -> String {
+    serde_json::to_string(&recipe_editor_bounds()).unwrap_or_default()
 }
 
 /// The espresso ratio the 150 g grams top is sized for (30 g × 1:5).

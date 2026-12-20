@@ -380,6 +380,11 @@ fn profile_rows(d: &Draft, l: &ImportLibraryFacts, matches: &[ImportMatch]) -> V
                 ImportRow { ours, ..row }
             }
         });
+        // What fitting it changed matters only when the file's copy is
+        // added: one of yours is used as it is.
+        if yours.is_none() {
+            rows.extend(p.changed.iter().cloned());
+        }
     }
     rows
 }
@@ -484,6 +489,7 @@ pub(super) fn import_rows(
             "kept as it is, skipped when run here",
         ));
     }
+    rows.extend(d.changed.iter().cloned());
     rows.extend(d.left_out.iter().cloned());
     rows.extend(gate(d));
     rows

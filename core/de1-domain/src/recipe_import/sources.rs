@@ -77,11 +77,7 @@ pub(super) fn dsx2(source: &str) -> Result<Draft, String> {
         .ok_or("DSx2: missing profile")?;
     let workflow = skin.get("workflow").ok_or("DSx2: missing workflow")?;
     let mut d = Draft::new("dsx2", title, json!(source));
-    d.profiles.push(ProfileRef {
-        name: title.to_owned(),
-        embedded: None,
-        source_id: None,
-    });
+    d.profiles.push(ProfileRef::new(title, None, None));
     let dose = match app.get("grinder_dose_weight") {
         None => None,
         Some(raw) => Some(
@@ -369,11 +365,7 @@ pub(super) fn decenza(v: &Value, units: &ViewUnits) -> Result<Draft, String> {
             }
             _ => return Err("Decenza: profileJson is not a string".into()),
         };
-        d.profiles.push(ProfileRef {
-            name: title.to_owned(),
-            embedded,
-            source_id: None,
-        });
+        d.profiles.push(ProfileRef::new(title, embedded, None));
         let step = shot(title, dose, y, offset);
         d.facts.push(rows::shot(&step, units));
         d.steps.push(step);
@@ -521,11 +513,8 @@ pub(super) fn decaid(v: &Value, units: &ViewUnits) -> Result<Draft, String> {
         ));
     }
     d.left_out.extend(rows::decaid_settings(v, units));
-    d.profiles.push(ProfileRef {
-        name: title.clone(),
-        embedded: Some(profile),
-        source_id: None,
-    });
+    d.profiles
+        .push(ProfileRef::new(&title, Some(profile), None));
     let dose = optional_number(c, "targetDoseWeight")?;
     if dose.is_some_and(|g| g < 0.0) {
         return Err("decaid: invalid targetDoseWeight".into());
@@ -748,11 +737,11 @@ pub(super) fn crema(v: &Value) -> Result<Draft, String> {
             continue;
         };
         let profile = super::read_profile(&entry["profile"].to_string())?;
-        d.profiles.push(ProfileRef {
-            name: profile.name.clone(),
-            embedded: Some(profile),
-            source_id: Some(id.to_owned()),
-        });
+        d.profiles.push(ProfileRef::new(
+            &profile.name.clone(),
+            Some(profile),
+            Some(id),
+        ));
     }
     d.steps = steps;
     d.brew = recipe.get("brew").cloned().unwrap_or(Value::Null);

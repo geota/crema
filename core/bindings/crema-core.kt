@@ -6877,6 +6877,10 @@ enum class GrinderApplyReason(val string: String) {
 	/// Skipped: they are for another grinder model than the active one.
 	@SerialName("otherModel")
 	OtherModel("otherModel"),
+	/// Skipped: one of them has a value Crema can't read (an imported
+	/// file), so none is sent.
+	@SerialName("unreadable")
+	Unreadable("unreadable"),
 	/// Skipped: the Off switch is off.
 	@SerialName("switchedOff")
 	SwitchedOff("switchedOff"),
@@ -9198,6 +9202,52 @@ data class RecipeDeviceFacts (
 	val steamCalibrated: Boolean
 )
 
+/// The recipe editor's ranges, a step's fields and a hand brew's: what
+/// both shells' steppers take, and what a recipe import fits a file's
+/// values to (#1240). Each is the wider of the two shells' former ranges,
+/// so no recipe either one saved falls outside it.
+@Serializable
+data class RecipeEditorBounds (
+	/// A hand brew's coffee, g.
+	val brewDoseG: StepRange,
+	/// A hand brew's water, g.
+	val brewWaterG: StepRange,
+	/// A hand brew's water as a ratio (the `x` of 1:x).
+	val brewRatio: StepRange,
+	/// A hand brew's water temperature, °C.
+	val brewTempC: StepRange,
+	/// A pour's target, g.
+	val pourG: StepRange,
+	/// A wait, s.
+	val waitS: StepRange,
+	/// A Shot step's dose, g.
+	val shotDoseG: StepRange,
+	/// A Shot step's yield, g.
+	val shotYieldG: StepRange,
+	/// A Shot step's yield as a ratio of its dose.
+	val shotYieldRatio: StepRange,
+	/// A Shot step's temperature offset from its profile, °C.
+	val shotTempOffsetC: StepRange,
+	/// A Shot step's pre-infusion, s.
+	val shotPreinfS: StepRange,
+	/// A Water step's grams.
+	val waterG: StepRange,
+	/// A Water step's amount as a multiple of the shot.
+	val waterTimesShot: StepRange,
+	/// A Water step's temperature, °C.
+	val waterTempC: StepRange,
+	/// A Steam step's milk, g.
+	val milkG: StepRange,
+	/// A Steam step's finish temperature, °C.
+	val finishC: StepRange,
+	/// A Steam step's time, s: from [`crate::recipe_rules::STEAM_STEP_MIN_S`]
+	/// (shorter is a purge) to what Crema steams for.
+	val steamS: StepRange,
+	/// A Steam step's heater, °C, when on; `0` (off) is always allowed
+	/// ([`clamp_steam_temp`]).
+	val steamTempC: StepRange
+)
+
 /// Generated type representing the anonymous struct variant `Text` of the `SuggestedName` Rust enum
 @Serializable
 data class SuggestedNameTextInner (
@@ -9605,15 +9655,19 @@ data class RecipeFileLimits (
 	val tooLarge: String
 )
 
-/// What a recipe pick does to the grinder: at most one of the two is set.
-/// Neither: the recipe has no grinder settings, so there is nothing to say.
+/// What a recipe pick does to the grinder: at most one of the three is set.
+/// None: the recipe has no grinder settings, so there is nothing to say.
 @Serializable
 data class RecipeGrinderPick (
 	/// What to send.
 	val target: GrinderApplyTarget? = null,
 	/// Its settings are for this grinder model (its name), not for the
 	/// active grinder: nothing is sent.
-	val otherModel: String? = null
+	val otherModel: String? = null,
+	/// Its settings for the active grinder's model (this name) have a value
+	/// Crema can't read, such as a negative speed (an imported file): none
+	/// of them is sent, rather than the rest filled in from the bag.
+	val unreadable: String? = null
 )
 
 /// A run's phase.

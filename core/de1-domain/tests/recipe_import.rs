@@ -1332,3 +1332,179 @@ fn an_unreadable_grinder_setting_is_said() {
     );
     assert!(warned(json!({"grindRpm": 1200, "feedRpm": 30})).is_empty());
 }
+
+/// The rows the fitting adds (#1240): what, theirs, ours.
+fn changed(p: &ImportPreview) -> Vec<(String, String, String)> {
+    p.rows
+        .iter()
+        .filter(|r| r.ours.contains("the editor takes") || r.ours.starts_with("off: the heater"))
+        .map(|r| (r.what.clone(), r.theirs.clone(), r.ours.clone()))
+        .collect()
+}
+
+fn row(what: &str, theirs: &str, ours: &str) -> (String, String, String) {
+    (what.into(), theirs.into(), ours.into())
+}
+
+/// #1240: a file's values are kept inside the editor's ranges, and the
+/// preview says what was changed, with the old and the new value.
+#[test]
+fn an_import_keeps_steps_inside_the_editors_bounds_and_says_so() {
+    let steps = json!([
+        {"id": "s_1", "kind": "steam", "steamS": 121, "milkG": 5, "steamTempC": 130, "finishC": 60},
+        {"id": "s_2", "kind": "water", "amount": {"mode": "grams", "value": 900}, "tempC": 30},
+        {"id": "s_3", "kind": "wait", "advance": "auto", "durationS": 50000},
+        {"id": "s_4", "kind": "steam", "steamS": 30, "steamTempC": 160}
+    ]);
+    let file = crema_file(steps);
+    let library = ImportLibraryFacts::default();
+    let p = recipe_import_preview(file.as_bytes(), &library).unwrap();
+    assert_eq!(
+        changed(&p),
+        [
+            row("Step 1 milk", "5 g", "10 g: the least the editor takes"),
+            row(
+                "Step 1 steam time",
+                "121 s",
+                "120 s: the most the editor takes"
+            ),
+            row(
+                "Step 1 steam heater",
+                "130 \u{b0}C",
+                "off: the heater doesn\u{2019}t go that low"
+            ),
+            row(
+                "Step 2 temperature",
+                "30 \u{b0}C",
+                "40 \u{b0}C: the least the editor takes"
+            ),
+            row("Step 2 water", "900 g", "500 g: the most the editor takes"),
+            row(
+                "Step 3 time",
+                "50000 s",
+                "43200 s: the most the editor takes"
+            ),
+        ]
+    );
+    let r = serde_json::to_value(recipe_import_apply(&p, &choices()).unwrap()).unwrap();
+    let s = &r["recipes"][0]["steps"];
+    assert_eq!(
+        (
+            &s[0]["steamS"],
+            &s[0]["milkG"],
+            &s[0]["steamTempC"],
+            &s[0]["finishC"]
+        ),
+        (&json!(120.0), &json!(10.0), &json!(0.0), &json!(60.0))
+    );
+    assert_eq!(s[1]["amount"]["value"], 500.0);
+    assert_eq!(s[2]["durationS"], 43200);
+    assert_eq!(
+        (&s[3]["steamS"], &s[3]["steamTempC"]),
+        (&json!(30.0), &json!(160.0))
+    );
+
+    // A DSx2 latte's steam time too, in the person's units.
+    let source = DSX2
+        .replace("workflow espresso", "workflow latte")
+        .replace("steam_timeout 37", "steam_timeout 300");
+    let units = de1_domain::ViewUnits {
+        weight: "oz".into(),
+        temp: "F".into(),
+    };
+    let p = de1_domain::recipe_import_preview_in(source.as_bytes(), &library, &units).unwrap();
+    assert_eq!(
+        changed(&p),
+        [row(
+            "Step 2 steam time",
+            "300 s",
+            "120 s: the most the editor takes"
+        )]
+    );
+    assert_eq!(p.steps[1]["steamS"], 120.0);
+}
+
+/// #1240: a profile the file brings is kept inside the profile editor's
+/// ranges; what it leaves unset stays unset.
+#[test]
+fn an_import_keeps_its_profiles_inside_the_editors_bounds() {
+    let mut hot = profile();
+    hot["steps"][0]["temperature"] = json!(110);
+    hot["steps"][0]["pressure"] = json!(14);
+    let file = json!({"id": 1, "name": "Example drink", "profileTitle": "Example profile",
+        "profileJson": hot.to_string()});
+    let p =
+        recipe_import_preview(file.to_string().as_bytes(), &ImportLibraryFacts::default()).unwrap();
+    assert_eq!(
+        changed(&p),
+        [
+            row(
+                "\u{201c}Example profile\u{201d} step 1 target",
+                "14 bar",
+                "12 bar: the most the editor takes"
+            ),
+            row(
+                "\u{201c}Example profile\u{201d} step 1 temperature",
+                "110 \u{b0}C",
+                "100 \u{b0}C: the most the editor takes"
+            ),
+        ]
+    );
+    let r = recipe_import_apply(&p, &choices()).unwrap();
+    let saved = &r.profiles[0];
+    assert_eq!(
+        (saved.segments[0].target, saved.segments[0].temp),
+        (12.0, 100.0)
+    );
+    assert_eq!(saved.brew_temp, 100.0);
+    assert_eq!(saved.tank_temperature_c, 0.0, "0 = keep the machine's");
+
+    // Inside the ranges, or off by a file's rounding: nothing is said or
+    // changed.
+    let mut noisy = profile();
+    noisy["steps"][0]["pressure"] = json!(-0.000_000_4);
+    let file = json!({"id": 1, "name": "Example drink", "profileTitle": "Example profile",
+        "profileJson": noisy.to_string()});
+    let p =
+        recipe_import_preview(file.to_string().as_bytes(), &ImportLibraryFacts::default()).unwrap();
+    assert!(changed(&p).is_empty(), "{:?}", p.rows);
+}
+
+/// #1240 with Decent's own tea profile (105 °C, above the editor's 100): a
+/// recipe that embeds it still finds the built-in, matched as the file has
+/// it, and says nothing of a change it doesn't make.
+#[test]
+fn a_profile_crema_has_matches_before_it_is_fitted() {
+    let ours: Vec<de1_domain::crema_profile::CremaProfile> =
+        serde_json::from_str(&de1_domain::crema_profile::builtin_crema_profiles_json()).unwrap();
+    let ours = ours
+        .into_iter()
+        .find(|p| p.name == "Tea portafilter/black tea")
+        .unwrap();
+    assert!(ours.segments.iter().any(|s| s.temp > 100.0), "the case");
+    // As a de1app v2 file, which Decenza embeds.
+    let tea = de1_domain::export_profile_file(std::slice::from_ref(&ours)).unwrap();
+    let file = json!({"id": 1, "name": "Example tea", "profileTitle": "Tea portafilter/black tea",
+        "profileJson": tea});
+    let library = ImportLibraryFacts {
+        profiles: vec![ours.clone()],
+        ..Default::default()
+    };
+    let p = recipe_import_preview(file.to_string().as_bytes(), &library).unwrap();
+    let m = p.matches.iter().find(|m| m.key == "profile").unwrap();
+    assert_eq!(m.suggested_id.as_deref(), Some(ours.id.as_str()));
+    assert!(changed(&p).is_empty(), "{:#?}", p.rows);
+    let r = recipe_import_apply(&p, &choices()).unwrap();
+    assert!(r.profiles.is_empty(), "no copy is added");
+
+    // Without it here, the copy added is fitted, and the preview says so.
+    let p =
+        recipe_import_preview(file.to_string().as_bytes(), &ImportLibraryFacts::default()).unwrap();
+    assert!(
+        changed(&p)
+            .iter()
+            .any(|(what, theirs, _)| what.ends_with("temperature") && theirs == "105 \u{b0}C"),
+        "{:#?}",
+        p.rows
+    );
+}

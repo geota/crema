@@ -305,10 +305,11 @@ pub use beanconqueror::{
 };
 pub use blank_bean::{BLANK_BAG_SIZE_G, BlankBeanInput, blank_bean, blank_bean_json};
 pub use bounds::{
-    BrewDefaultsBounds, ProfileEditorBounds, QuickControlBounds, STEAM_TEMP_MIN_C,
-    brew_defaults_bounds, brew_defaults_bounds_json, clamp_steam_temp, profile_editor_bounds,
-    profile_editor_bounds_json, quick_control_bounds, quick_control_bounds_for,
-    quick_control_bounds_for_grinder_json, quick_control_bounds_json,
+    BrewDefaultsBounds, ProfileEditorBounds, QuickControlBounds, RecipeEditorBounds,
+    STEAM_TEMP_MIN_C, brew_defaults_bounds, brew_defaults_bounds_json, clamp_steam_temp,
+    profile_editor_bounds, profile_editor_bounds_json, quick_control_bounds,
+    quick_control_bounds_for, quick_control_bounds_for_grinder_json, quick_control_bounds_json,
+    recipe_editor_bounds, recipe_editor_bounds_json,
 };
 pub use brew::{
     BREW_METHOD_OTHER, BrewHistoryStats, BrewLogGrind, BrewLogGrindInput, BrewLogPrefill,
