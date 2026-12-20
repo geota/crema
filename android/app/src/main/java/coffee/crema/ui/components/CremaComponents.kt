@@ -162,6 +162,9 @@ import com.adamglin.phosphoricons.fill.ListBullets as ListBulletsFilled
 import com.adamglin.phosphoricons.fill.CoffeeBean as CoffeeBeanFilled
 import com.adamglin.phosphoricons.fill.ChartLine as ChartLineFilled
 import com.adamglin.phosphoricons.regular.ArrowLineDown
+import com.adamglin.phosphoricons.regular.BookOpen
+import com.adamglin.phosphoricons.regular.CookingPot
+import com.adamglin.phosphoricons.regular.Plant
 import com.adamglin.phosphoricons.regular.ArrowRight
 import com.adamglin.phosphoricons.regular.BluetoothConnected
 import com.adamglin.phosphoricons.regular.BluetoothSlash
@@ -355,6 +358,9 @@ fun PhIcon(
         "coffee-bean-fill" -> PhosphorIcons.Fill.CoffeeBeanFilled
         "chart-line-fill" -> PhosphorIcons.Fill.ChartLineFilled
         "arrow-line-down" -> PhosphorIcons.Regular.ArrowLineDown
+        "book-open" -> PhosphorIcons.Regular.BookOpen
+        "cooking-pot" -> PhosphorIcons.Regular.CookingPot
+        "plant" -> PhosphorIcons.Regular.Plant
         "arrow-right" -> PhosphorIcons.Regular.ArrowRight
         "bluetooth-connected" -> PhosphorIcons.Regular.BluetoothConnected
         "bluetooth-slash" -> PhosphorIcons.Regular.BluetoothSlash

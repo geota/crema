@@ -1,0 +1,175 @@
+package coffee.crema.ui
+
+import android.app.Application
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.lifecycle.ViewModelStore
+import coffee.crema.core.BrewSeries
+import coffee.crema.core.NotificationSource
+import coffee.crema.core.StageMark
+import coffee.crema.history.Stage2Rule
+import coffee.crema.history.StoredShot
+import coffee.crema.persist.SafeFile
+import coffee.crema.ui.recipes.RunSection
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import org.junit.After
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * History's Recipe section (recipes-unified §4.6, #1218) over the real core
+ * and store, on both History screens: what each step asked and did, and that
+ * Make again only picks. Invented recipes only.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(application = Application::class, sdk = [35])
+class RunSectionVmTest {
+    @get:Rule(order = 0) val stage2 = Stage2Rule(enabled = true)
+    @get:Rule(order = 1) val compose = createComposeRule()
+    private val viewModels = ViewModelStore()
+
+    @Before fun open() = SafeFile.openAllForTest()
+
+    @After fun close() {
+        AppBoot.enabledForTest = null
+        VmHarness.end(viewModels)
+    }
+
+    private val id = "recipe:example"
+    private fun shotStep(step: String) =
+        """{"id":"$step","kind":"shot","profile":{"type":"profile","id":"p-1","name":"Example profile"},"yieldTarget":{"mode":"grams","value":36}}"""
+    private val doc = """{"v":1,"id":"$id","name":"Flat white","createdAt":1,"updatedAt":1,"steps":[
+        ${shotStep("s_shot0001")},${shotStep("s_shot0002")},{"id":"s_steam001","kind":"steam","milkG":130}]}"""
+    private val run = """{"id":"run:1","recipeId":"$id","recipeName":"Flat white","recipe":$doc,"startedAt":1000,"endedAt":191000,"updatedAt":191000,"status":"complete","parts":[
+        {"kind":"shot","stepId":"s_shot0001","status":"done","shotId":"shot-1"},{"kind":"shot","stepId":"s_shot0002","status":"done","shotId":"shot-2"},
+        {"kind":"steam","stepId":"s_steam001","status":"done","weighedG":152,"ranS":33}]}"""
+
+    private fun shot(n: Int) = StoredShot(
+        id = "shot-$n", completedAtMs = 1_700_000_000_000 + n * 600_000, durationMs = 29_400, profileId = "p-1", profileName = "Example profile",
+        doseG = 18.1f, doseSource = "scale", yieldG = 36.4f, yieldTargetG = 36f,
+        run = Json.parseToJsonElement("""{"runId":"run:1","stepId":"s_shot000$n","stepNo":$n,"stepCount":3}"""),
+    )
+
+    /** A brew from before recipes: a name and stage marks, no run. */
+    private val old = StoredShot(
+        id = "shot-old", completedAtMs = 1_600_000_000_000, durationMs = 180_000, profileId = null, profileName = null,
+        brewMethod = "v60", recipeName = "Flat white",
+        brewSeries = BrewSeries(samples = emptyList(), stageMarks = listOf(StageMark(stepIndex = 0, elapsedMs = 0, targetWaterG = 50f), StageMark(stepIndex = 1, elapsedMs = 45_000))),
+    )
+
+    private fun session(): MainViewModel {
+        VmHarness.boot = AppBootKind.Recipes
+        val vm = VmHarness.build(viewModels)
+        VmHarness.awaitStartupLoaded(vm)
+        VmHarness.idleUntil("the boot") { VmHarness.library(vm).recipeRouteReadyNow }
+        VmHarness.bridge(vm).onNotification(NotificationSource.DE1_STATE, byteArrayOf(2, 0), 0uL)
+        assertNotNull(VmHarness.guidedBrew(vm).docEdits.store(doc))
+        val history = VmHarness.library(vm).historyStoreForTest
+        runBlocking {
+            assertTrue(history.restoreRuns(listOf(run)), "the run")
+            assertTrue(history.save(listOf(shot(1), shot(2), old)), "its shots")
+        }
+        VmHarness.idleUntil("the rows") { vm.ui.value.history["shot-1"] != null && vm.ui.value.history["shot-old"] != null }
+        return vm
+    }
+
+    private fun section(vm: MainViewModel, row: String): RunSection? =
+        runBlocking { vm.runSection(VmHarness.library(vm).findShot(row)!!) }
+    private fun lines(s: RunSection) = s.view.parts.map { p -> "${p.title}: " + p.value.joinToString("") { it.text } }
+
+    @Test fun `each step shows what it asked and did`() {
+        val s = assertNotNull(section(session(), "shot-1"))
+        assertEquals("Example profile · 18.1 g weighed → 36.4 g (asked 36 g) · 29 s", lines(s)[0].removePrefix("Shot: "))
+        assertEquals("Steam: 152 g weighed (asked 130 g) · ran 33 s", lines(s)[2])
+        assertEquals(listOf("shot-1", "shot-2", null), s.view.parts.map { it.shotId })
+        assertEquals(listOf("3 min 10 s"), s.view.facts)
+        assertEquals(id, s.view.makeAgain)
+        assertFalse(s.view.deleted)
+    }
+
+    @Test fun `a shot that is gone leaves out only its own numbers`() {
+        val vm = session()
+        VmHarness.onMain("delete") { vm.deleteShot("shot-2", alsoOnVisualizer = false) }
+        VmHarness.idleUntil("it is gone") { VmHarness.library(vm).findShot("shot-2") == null }
+        val s = assertNotNull(section(vm, "shot-1"))
+        assertNull(s.view.parts[1].shotId)
+        assertTrue("36.4 g" in lines(s)[0])
+    }
+
+    @Test fun `a deleted recipe says so and Make again is gone`() {
+        val vm = session()
+        VmHarness.onMain("delete") { vm.deleteBrewRecipe(id) }
+        val v = assertNotNull(section(vm, "shot-1")).view
+        assertTrue(v.deleted)
+        assertNotNull(v.deletedAt)
+        assertNull(v.makeAgain)
+        assertEquals("Shot → 36 g, then Shot → 36 g, then Steam 130 g milk", v.madeAs)
+    }
+
+    @Test fun `a brew from before recipes shows its stage marks`() {
+        val s = assertNotNull(section(session(), "shot-old"))
+        assertEquals(listOf("Step 1", "Step 2"), s.view.parts.map { it.title })
+        assertEquals(id, s.view.makeAgain, "one recipe has its name")
+        assertNull(s.recipeId)
+    }
+
+    @Test fun `Make again picks the recipe and arms nothing`() {
+        val vm = session()
+        assertTrue(VmHarness.onMain("ask") { vm.mayMakeAgain(id) })
+        assertNull(vm.ui.value.activeRecipeId, "asking picks nothing")
+        assertTrue(VmHarness.onMain("make again") { vm.makeAgain(id) })
+        assertEquals(id, vm.ui.value.activeRecipeId)
+        assertNull(VmHarness.ownState(vm).recipeRun.view, "no run until Start")
+    }
+
+    @Test fun `Make again is refused during a shot, and says what to finish`() {
+        val vm = session()
+        VmHarness.bridge(vm).onNotification(NotificationSource.DE1_STATE, byteArrayOf(4, 5), 1_000uL)
+        val before = vm.ui.value.userMessages.size
+        assertFalse(VmHarness.onMain("make again") { vm.makeAgain(id) })
+        assertNull(vm.ui.value.activeRecipeId)
+        assertEquals("Finish the current shot first", vm.ui.value.userMessages.drop(before).single())
+    }
+
+    private fun walk(phone: Boolean) {
+        val vm = session()
+        val nav = mutableListOf<String>()
+        VmHarness.onMain("open it") { vm.openShotInHistory("shot-1") }
+        compose.setContent {
+            coffee.crema.ui.theme.CremaTheme {
+                if (phone) coffee.crema.ui.phone.PhoneHistoryScreen(vm, { nav += it }, {}) else coffee.crema.ui.screens.HistoryScreen(vm, { nav += it }, {})
+            }
+        }
+        compose.waitUntil(10_000) { VmHarness.idle(); compose.onAllNodesWithTag("run-update").fetchSemanticsNodes().isNotEmpty() }
+        compose.onAllNodesWithTag("run-part").assertCountEquals(2)
+        compose.onNode(hasText("this shot") and hasText("1")).assertExists()
+        compose.onNodeWithTag("run-open-shot").performScrollTo().performClick()
+        compose.waitUntil(10_000) {
+            VmHarness.idle()
+            // "this shot" moved to the second step.
+            compose.onAllNodes(hasText("this shot") and hasText("2")).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithTag("run-make-again").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(id, vm.ui.value.activeRecipeId)
+        assertEquals(listOf("brew"), nav)
+    }
+
+    @Test @Config(qualifiers = "w411dp-h891dp-xhdpi") fun `on a phone the section opens the run's other shot and makes it again`() = walk(true)
+    @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun `on a tablet the section opens the run's other shot and makes it again`() = walk(false)
+}
