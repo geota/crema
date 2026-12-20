@@ -152,6 +152,20 @@ class RecipeShareSaveAsTest {
         assertEquals("{\"é\":1}", RecipeShare.readFile(core, "{\"é\":1}".byteInputStream()))
     }
 
+    /** What an import matches and what the editor calls an open bag: never a finished or deleted one. */
+    @Test
+    fun `the open coffees are each coffee once, with its open bags`() {
+        fun bag(id: String, name: String, archived: Long? = null) = coffee.crema.core.Bean(
+            id = id, name = name, roasterId = "r", archivedAt = archived, metadata = kotlinx.serialization.json.JsonNull, createdAt = 0L, updatedAt = 0L,
+        )
+        val roaster = coffee.crema.core.Roaster(id = "r", name = "Example Roaster", notes = "", metadata = kotlinx.serialization.json.JsonNull, createdAt = 0L, updatedAt = 0L)
+        val s = coffee.crema.ui.MainUiState(
+            beans = coffee.crema.ui.beanViewOf(listOf(bag("1", "Example coffee"), bag("2", "Example  Coffee"), bag("3", "Finished", archived = 5L))),
+            roasters = coffee.crema.ui.roasterViewOf(listOf(roaster)),
+        )
+        assertEquals(listOf(ImportCoffee("example roaster|example coffee", "Example coffee", "Example Roaster", listOf("1", "2"))), openCoffees(s))
+    }
+
     @Test
     fun `a file that isn't a recipe fails the preview with the core's reason`() {
         assertTrue(RecipeShare.preview(core, "not a recipe", emptyList(), emptyList(), emptyList()).isFailure)
