@@ -1,6 +1,7 @@
 package coffee.crema.ui.screens
 
 import coffee.crema.ui.grinderRailDot
+import coffee.crema.ui.probeRailDot
 import coffee.crema.ui.liveGrinders
 import kotlinx.coroutines.launch
 import coffee.crema.visualizer.pullWaitingLine
@@ -196,6 +197,7 @@ fun SettingsScreen(
             devicesTab = ui.devicesTab,
             onOpenDevicesTab = vm::openDevicesTab,
             grinderDot = ui.grinderRailDot(),
+            probeDot = ui.probeRailDot(),
             doseScaleConnected = ui.doseScale.link == coffee.crema.ble.ScaleBleManager.State.READY,
         )
         Row(Modifier.weight(1f).fillMaxHeight()) {

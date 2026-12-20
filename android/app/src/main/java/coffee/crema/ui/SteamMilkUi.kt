@@ -75,7 +75,7 @@ fun MainUiState.steamNote(): SteamNote? = steamMilk.view?.note?.let {
 fun MainUiState.steamDone(): SteamDone? {
     val topUp = steamMilk.view?.topUp ?: return null
     val stop = steamMilk.lastStop ?: return null
-    return SteamDone(stop.steamingS, stop.milkG, topUp)
+    return SteamDone(stop.steamingS, stop.milkG, topUp, probeDone(milkProbe?.done, stop.steamingS, tempUnit))
 }
 
 /** The steam running now; null once the DE1 says anything else, or is gone. */

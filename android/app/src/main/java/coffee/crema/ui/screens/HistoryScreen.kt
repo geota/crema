@@ -4,6 +4,7 @@ import coffee.crema.ui.HoldEditedShot
 import coffee.crema.ui.shotDetailShown
 import coffee.crema.core.ConfirmAction
 import coffee.crema.ui.grinderRailDot
+import coffee.crema.ui.probeRailDot
 import kotlinx.coroutines.launch
 import coffee.crema.ui.fmt
 import android.text.format.DateUtils
@@ -344,6 +345,7 @@ fun HistoryScreen(
             devicesTab = ui.devicesTab,
             onOpenDevicesTab = vm::openDevicesTab,
             grinderDot = ui.grinderRailDot(),
+            probeDot = ui.probeRailDot(),
             doseScaleConnected = ui.doseScale.link == coffee.crema.ble.ScaleBleManager.State.READY,
         )
         Column(Modifier.weight(1f).fillMaxHeight()) {

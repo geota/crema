@@ -36,7 +36,7 @@ class EraseAllDataTest {
         // The unified recipe library (R12) beside the old store it migrated.
         "recipes.json", "recipe-meta.json", "brew-methods.json", "recipe-notice.json",
         "sawModel.json", "sawModel.corrupt.json", "flowCalibration.json", "flowCalibration.corrupt.json",
-        "milkLead.json", "steamCalibration.json",
+        "milkLead.json", "milkStop.json", "steamCalibration.json",
         "visualizer.json", "decent.json", "drive.json",
         "last-shot.txt",
         // The relay key store and the v3 pairing leftovers (SR-3a).
