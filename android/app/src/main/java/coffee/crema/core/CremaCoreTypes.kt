@@ -11737,6 +11737,42 @@ data class SteamHotWaterTargets (
 	val hotWater: HotWaterDose
 )
 
+/// Why no steam time is set from the milk on the scale.
+@Serializable
+enum class SteamNotSet(val string: String) {
+	/// The steam heater is off.
+	@SerialName("steamOff")
+	SteamOff("steamOff"),
+	/// Under [`MILK_MIN_G`](de1_domain::MILK_MIN_G).
+	@SerialName("tooLittle")
+	TooLittle("tooLittle"),
+	/// More milk than the jug holds.
+	@SerialName("overCapacity")
+	OverCapacity("overCapacity"),
+	/// No calibration on this DE1.
+	@SerialName("notCalibrated")
+	NotCalibrated("notCalibrated"),
+	/// The steam flow set is outside the calibrated ones (or not known).
+	@SerialName("flowNotCalibrated")
+	FlowNotCalibrated("flowNotCalibrated"),
+}
+
+/// What became of the last milk weigh: Brew's "Steam set · 34 s", or "Steam
+/// time not set" and why (X52). It stays when the jug is lifted and goes when
+/// a steam or a shot starts, or a time is typed.
+@Serializable
+data class SteamMilkNote (
+	/// The milk weighed, grams.
+	val milkG: Float,
+	/// The jug it was weighed in.
+	val containerId: String,
+	/// The time set, seconds; `None` with `not_set`.
+	val seconds: Float? = null,
+	/// What the milk needs, seconds, when that is over the 120 s set.
+	val neededS: Float? = null,
+	val notSet: SteamNotSet? = null
+)
+
 /// Where steam from milk weight stands, for the Steam card.
 @Serializable
 enum class SteamMilkStatus(val string: String) {
@@ -11757,10 +11793,10 @@ enum class SteamMilkStatus(val string: String) {
 	/// Milk is on, not steady yet.
 	@SerialName("weighing")
 	Weighing("weighing"),
-	/// Under [`MILK_MIN_G`](de1_domain::MILK_MIN_G): the timer is left alone.
+	/// Under [`MILK_MIN_G`](de1_domain::MILK_MIN_G): the user's own time.
 	@SerialName("tooLittle")
 	TooLittle("tooLittle"),
-	/// More milk than the jug holds: no write.
+	/// More milk than the jug holds: the user's own time.
 	@SerialName("overCapacity")
 	OverCapacity("overCapacity"),
 	/// No calibration on this DE1 (or its serial isn't known yet).
@@ -11793,14 +11829,62 @@ enum class SteamTimeModel(val string: String) {
 	FixedPart("fixedPart"),
 }
 
+/// The steam running now.
+@Serializable
+data class SteamRunView (
+	/// When it stops, seconds of flowing steam: the DE1's timer, or the
+	/// earlier stop −5 s asked for. `None` with the timer not known.
+	val stopsAtS: Float? = null,
+	/// The milk it steams, grams, from a fresh weigh.
+	val milkG: Float? = null,
+	/// An app stop ends steam on this DE1: −5 s, Stop and Purge may show.
+	/// `false` on a group-head DE1, and until that is read (P7): "Stop at the
+	/// group head".
+	val appStop: Boolean,
+	/// [`CremaCore::steam_stop_sooner`] would act now.
+	val canStopSooner: Boolean,
+	/// The steam has ended and the wand puffs until it is purged.
+	val puffing: Boolean
+)
+
+/// Where "Top up 5 s" stands.
+@Serializable
+enum class SteamTopUp(val string: String) {
+	/// A steam has just ended: the button shows.
+	@SerialName("offered")
+	Offered("offered"),
+	/// Asked for; the DE1 doesn't hold the 5 s yet.
+	@SerialName("waiting")
+	Waiting("waiting"),
+	/// The DE1 holds the 5 s: "Set to 5 s".
+	@SerialName("set")
+	Set("set"),
+}
+
+/// Where the calibration sheet's 120 s timer stands.
+@Serializable
+enum class SteamCalibrating(val string: String) {
+	/// The DE1 doesn't hold the 120 s yet.
+	@SerialName("waiting")
+	Waiting("waiting"),
+	/// The DE1 holds the 120 s.
+	@SerialName("set")
+	Set("set"),
+}
+
 /// The Steam card's "from milk weight" state ([`Event::SteamFromMilk`]).
 @Serializable
 data class SteamMilkView (
 	val status: SteamMilkStatus,
 	/// The milk weighed now, grams.
 	val milkG: Float? = null,
+	/// The jug it is in.
+	val containerId: String? = null,
 	/// The steam time for it, whole seconds.
 	val seconds: Float? = null,
+	/// What the milk needs, whole seconds, when that is over the 120 s the
+	/// time stops at: "520 g milk needs 125 s".
+	val neededS: Float? = null,
 	/// What gave it, when there is one.
 	val model: SteamTimeModel? = null,
 	/// The steam flow set, ml/s, when known.
@@ -11810,7 +11894,15 @@ data class SteamMilkView (
 	/// The milk it was set for, grams.
 	val appliedMilkG: Float? = null,
 	/// When it was set, core ms: "set for 142 g, 12 min ago".
-	val appliedAtMs: Long? = null
+	val appliedAtMs: Long? = null,
+	/// Brew's note on the last milk weigh.
+	val note: SteamMilkNote? = null,
+	/// The steam running now.
+	val running: SteamRunView? = null,
+	/// "Top up 5 s".
+	val topUp: SteamTopUp? = null,
+	/// The calibration sheet's 120 s timer, while it is open.
+	val calibrating: SteamCalibrating? = null
 )
 
 /// Who ended a steaming (A11).

@@ -234,6 +234,56 @@ fn a_started_steam_step_lifts_eco_and_an_armed_one_does_not() {
     }
 }
 
+/// −5 s stops the DE1 that much before its timer, which keeps its time
+/// (#848, A12).
+#[test]
+fn five_seconds_less_stops_the_de1_before_its_timer() {
+    let mut world = milk_world();
+    run_ops(&mut world, &weigh(150.0, 10_000));
+    world.apply(&Op::Advance { ms: 10_000 });
+    world.apply(&Op::GroupHead(MachineState::Steam));
+    world.apply(&Op::Advance { ms: 10_000 });
+    let steaming = world.steam_from_milk().running.expect("a steam");
+    assert_eq!(steaming.stops_at_s, Some(30.0));
+    world.apply(&Op::SteamStopSooner);
+    world.apply(&Op::SteamStopSooner);
+    world.apply(&Op::Advance { ms: 7_000 });
+    assert_eq!(world.de1.state, MachineState::Steam);
+    world.apply(&Op::Advance { ms: 7_000 });
+    assert_eq!(world.de1.state, MachineState::Idle, "24 s after it began");
+    assert_eq!(world.de1_steam_timeout(), Some(30.0));
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+}
+
+/// A top-up and the calibration sheet put 5 s and 120 s on an idle DE1, and
+/// the time before comes back (#848).
+#[test]
+fn a_top_up_and_the_calibration_sheet_give_the_time_back() {
+    let mut world = milk_world();
+    world.apply(&Op::GroupHead(MachineState::Steam));
+    world.apply(&Op::Advance { ms: 25_000 });
+    assert_eq!(world.de1.state, MachineState::Idle);
+    world.apply(&Op::SteamTopUp);
+    world.apply(&Op::Advance { ms: 2_000 });
+    assert_eq!(world.de1_steam_timeout(), Some(5.0));
+    world.apply(&Op::GroupHead(MachineState::Steam));
+    world.apply(&Op::Advance { ms: 20_000 });
+    assert_eq!(world.de1_steam_timeout(), Some(12.0), "the user's time");
+
+    world.apply(&Op::SteamCalibrating(true));
+    world.apply(&Op::Advance { ms: 2_000 });
+    assert_eq!(world.de1_steam_timeout(), Some(120.0));
+    world.apply(&Op::GroupHead(MachineState::Steam));
+    world.apply(&Op::Advance { ms: 5_000 });
+    world.apply(&Op::SteamCalibrating(false));
+    world.apply(&Op::Advance { ms: 5_000 });
+    assert_eq!(world.de1_steam_timeout(), Some(120.0), "not mid-steam");
+    world.apply(&Op::UserStop);
+    world.apply(&Op::Advance { ms: 10_000 });
+    assert_eq!(world.de1_steam_timeout(), Some(12.0));
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+}
+
 /// One step of the steam-from-milk property.
 fn milk_step() -> impl Strategy<Value = Vec<Op>> {
     prop_oneof![
@@ -261,6 +311,21 @@ fn milk_step() -> impl Strategy<Value = Vec<Op>> {
             RunActionKind::End,
         ])
         .prop_map(|a| vec![Op::RecipeAct(a)]),
+        // The Steam card's −5 s and Top up 5 s, and the calibration sheet
+        // (#848).
+        2 => Just(vec![Op::GroupHead(MachineState::Steam), Op::Advance { ms: 8_000 },
+            Op::SteamStopSooner]),
+        1 => Just(vec![Op::SteamStopSooner]),
+        3 => (0_u64..40_000).prop_map(|ms| vec![
+            Op::GroupHead(MachineState::Steam),
+            Op::Advance { ms: 6_000 },
+            Op::UserStop,
+            Op::Advance { ms: 3_000 },
+            Op::SteamTopUp,
+            Op::Advance { ms },
+        ]),
+        2 => Just(vec![Op::SteamTopUp]),
+        2 => any::<bool>().prop_map(|open| vec![Op::SteamCalibrating(open)]),
         // The DE1 goes to sleep by itself; Stop (an Idle request) wakes it.
         1 => Just(vec![Op::GroupHead(MachineState::Sleep)]),
         1 => Just(vec![Op::UserStop]),
@@ -314,7 +379,7 @@ fn the_milk_property_reaches_what_it_watches() {
         TestRng::from_seed(RngAlgorithm::ChaCha, &[7; 32]),
     );
     let (mut times, mut lifts, mut steam, mut held) = (0, 0, 0, 0);
-    let (mut step_temps, mut steamed) = (0, 0);
+    let (mut step_temps, mut steamed, mut top_ups) = (0, 0, 0);
     for _ in 0..128 {
         let ops = milk_case().new_tree(&mut runner).expect("a case").current();
         let world = run_milk(&ops);
@@ -324,10 +389,11 @@ fn the_milk_property_reaches_what_it_watches() {
         held += world.coverage.idle_writes_held;
         step_temps += world.coverage.step_temps;
         steamed += world.coverage.steps_steamed;
+        top_ups += world.coverage.top_ups;
     }
     println!(
         "times {times}, eco lifts {lifts}, steams {steam}, held {held}, \
-         step temps {step_temps}, steps steamed {steamed}"
+         step temps {step_temps}, steps steamed {steamed}, top-ups {top_ups}"
     );
     assert!(times >= 40, "milk times {times}");
     assert!(lifts >= 10, "eco lifts {lifts}");
@@ -335,4 +401,5 @@ fn the_milk_property_reaches_what_it_watches() {
     assert!(held >= 1, "held packets {held}");
     assert!(step_temps >= 10, "step temperatures {step_temps}");
     assert!(steamed >= 5, "steps steamed {steamed}");
+    assert!(top_ups >= 5, "top-ups {top_ups}");
 }
