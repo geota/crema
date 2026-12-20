@@ -632,8 +632,8 @@ impl CremaCore {
                 hinted: false,
                 // A top-up's 5 s lapse: a later try would steam for the full
                 // time (#848).
-                retry: !self.recipe_flow_request
-                    && !(state == MachineState::Steam && self.steam_milk.timers.topping_up()),
+                retry: !(self.recipe_flow_request
+                    || (state == MachineState::Steam && self.steam_milk.timers.topping_up())),
             });
         }
     }
