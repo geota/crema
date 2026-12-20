@@ -60,7 +60,7 @@
 
 use std::time::Duration;
 
-use de1_domain::{CremaProfile, CupChanges, RunAction, profile_bounds::MAX_PROFILE_STEPS};
+use de1_domain::{CremaProfile, CupChanges, profile_bounds::MAX_PROFILE_STEPS};
 use de1_protocol::MachineState;
 use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
@@ -396,7 +396,7 @@ impl CremaCore {
         profile: &CremaProfile,
         qc: &CupChanges,
         now: Duration,
-        binding: Option<RunAction>,
+        binding: Option<crate::recipe_session::StartBinding>,
     ) -> StartShotResult {
         self.invalidate_prepared_state();
         self.clock = self.clock.max(now);
@@ -748,6 +748,13 @@ impl CremaCore {
         self.starter.start.is_some()
     }
 
+    /// A start waits, or went out and the DE1 hasn't begun it yet: a shot's
+    /// at any stage, any request held behind the guard, a steam, water or
+    /// flush request.
+    pub(crate) fn start_under_way(&self) -> bool {
+        self.start_running() || self.request_held() || self.starter.flow_entry.is_some()
+    }
+
     /// A start is past its sync stage: the profile sync must not upload.
     pub(crate) fn start_past_sync(&self) -> bool {
         self.starter
@@ -779,6 +786,7 @@ impl CremaCore {
 
     /// The flush request went out: the entry clock starts now.
     pub(crate) fn start_on_flush_written(&mut self) {
+        self.note_start_flush_sent();
         let deadline = self.clock + PRESHOT_FLUSH_ENTRY_TIMEOUT;
         if let Some(Start {
             phase: Phase::Flushing { enter_by, .. },

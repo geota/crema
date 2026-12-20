@@ -348,7 +348,13 @@ impl CremaCore {
     /// and whenever an upload ends. (A maintenance request passed the Run-now
     /// gate when it was held; with the machine still in that state, the gate
     /// still passes, and any other state drops it here.)
+    /// A remote's Start stops waiting once its tap is too old: a held pour or
+    /// steam here, a shot at any stage before its first write.
     pub(crate) fn drive_held_request(&mut self, out: &mut CoreOutput) {
+        if self.start_expired(self.recipe_shot_binding.as_ref()) {
+            self.drop_left_start();
+            self.report_left_start(out);
+        }
         if let Some(held) = self.request_guard.held {
             let current = self.last_state.map(|info| info.state);
             let clear = self.guard() == Guard::Clear;
@@ -357,7 +363,9 @@ impl CremaCore {
                     from: held.from,
                     to,
                 })
-            } else if !clear && self.clock >= held.at + MAX_HOLD {
+            } else if !clear && self.clock >= held.at + MAX_HOLD
+                || self.start_expired(self.recipe_pour_binding.as_ref())
+            {
                 Some(MachineRequestDrop::TookTooLong)
             } else {
                 None
@@ -685,6 +693,10 @@ impl CremaCore {
         // A held request's hold limit.
         let limit = self.request_guard.held.map(|held| held.at + MAX_HOLD);
         let guard = match (guard, limit) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        let guard = match (guard, self.remote_start_deadline()) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
