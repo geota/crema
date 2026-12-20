@@ -294,6 +294,7 @@ internal class MachineSessionController(
             updateLive { it.copy(
                 shotElapsedMs = 0,
                 dispensedVolume = 0f,
+                shotVolume = 0f,
                 shotTelemetry = emptyList(),
                 buttonStopAtMs = null,
                 estimatedWeightG = null,
@@ -380,6 +381,7 @@ internal class MachineSessionController(
                     mixTemp = t.mix_temp,
                     steamTemp = t.steam_temp,
                     dispensedVolume = t.dispensed_volume,
+                    shotVolume = if (shot.machineStateName == MachineState.Espresso) t.dispensed_volume else prev.shotVolume,
                     resistance = t.resistance,
                     resistanceWeight = t.resistance_weight,
                     shotElapsedMs = t.elapsed.toLong(),
@@ -1321,6 +1323,7 @@ internal class MachineSessionController(
             mixTemp = null,
             steamTemp = null,
             dispensedVolume = null,
+            shotVolume = null,
             resistance = null,
             resistanceWeight = null,
             shotElapsedMs = 0,

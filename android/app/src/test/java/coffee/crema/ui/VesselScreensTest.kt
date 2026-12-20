@@ -306,6 +306,62 @@ class VesselScreensTest {
         compose.onNodeWithText("452.0 / 36.0").assertExists()
     }
 
+    /** The card lists what ends a shot; a flow's water counted toward the shot's volume. */
+    @Test
+    fun `Stop conditions leave the page while steam, hot water or a flush runs`() {
+        val vm = build()
+        edit(vm) { it.copy(stopTargets = StopTargetsView(volumeMl = 36f)) }
+        show { BrewScreen(vm, onNav = {}, onConnect = {}) }
+        fun card() = compose.onAllNodesWithText("Stop conditions", ignoreCase = true).fetchSemanticsNodes().size
+        assertEquals(1, card(), "at rest")
+        for (flow in listOf(MachineState.Steam, MachineState.HotWater, MachineState.HotWaterRinse)) {
+            machine(vm, flow)
+            assertEquals(0, card(), "$flow")
+            // Nor the "None" warning: nothing of the shot's is at stake.
+            edit(vm) { it.copy(stopTargets = StopTargetsView()) }
+            compose.waitForIdle()
+            assertEquals(0, card(), "$flow with no stop set")
+            edit(vm) { it.copy(stopTargets = StopTargetsView(volumeMl = 36f)) }
+        }
+        machine(vm, MachineState.Espresso)
+        assertEquals(1, card(), "during a shot")
+    }
+
+    @Test
+    fun `at rest after a flow, the volume row is still the last shot's`() {
+        val vm = build()
+        edit(vm) { it.copy(stopTargets = StopTargetsView(volumeMl = 36f)) }
+        show { BrewScreen(vm, onNav = {}, onConnect = {}) }
+        fun state(name: String, substate: String) = """{"type":"MachineStateChanged","content":{"state":"$name","substate":"$substate"}}"""
+        fun telemetry(ml: Float) = telemetrySample(pressure = 1f).replace("\"dispensed_volume\":12.0", "\"dispensed_volume\":$ml")
+        fun events(vararg events: String) {
+            VmHarness.deliverCoreOutput(vm, """{"events":[${events.joinToString(",")}],"commands":[]}""")
+            VmHarness.drainCoreLane(vm)
+            VmHarness.idle()
+            compose.waitForIdle()
+        }
+        // The core counts the flow's water from 0, or on top of the shot's: neither shows.
+        fun flowRuns(name: String, substate: String) {
+            events(state(name, substate), telemetry(41f))
+            compose.onNodeWithText("/ 36", substring = true).assertDoesNotExist()
+            events(state("Idle", "Ready"), telemetry(41f))
+            assertEquals(41f, vm.live.value.dispensedVolume, "the water readout keeps the flow's")
+        }
+        val flows = listOf("Steam" to "Steaming", "HotWater" to "Pouring", "HotWaterRinse" to "Pouring")
+        for ((name, substate) in flows) {
+            flowRuns(name, substate)
+            compose.onNodeWithText("0 / 36").assertExists()
+        }
+        events(state("Espresso", "Heating"), """{"type":"ShotStarted"}""", state("Espresso", "Pouring"), telemetry(18f))
+        compose.onNodeWithText("18 / 36").assertExists()
+        for ((name, substate) in flows) {
+            // The shot still counts as running here: its drips settle after Idle.
+            assertEquals(true, vm.ui.value.shotInProgress)
+            flowRuns(name, substate)
+            compose.onNodeWithText("18 / 36").assertExists()
+        }
+    }
+
     @Test
     fun `the chip picks nothing while its scale is away`() {
         val vm = build()

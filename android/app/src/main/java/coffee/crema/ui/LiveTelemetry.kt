@@ -31,6 +31,10 @@ data class LiveTelemetry(
     val steamTemp: Float? = null,
     /** Running shot volume dispensed so far, ml — integrated by the core. */
     val dispensedVolume: Float? = null,
+    /** The running or last shot's own volume, ml: [dispensedVolume] while the DE1
+     *  is in Espresso, then held. Steam, hot water and a flush count into that
+     *  one, so what the shot's volume stop is shown against is this. */
+    val shotVolume: Float? = null,
     /** Puck resistance, `bar/(ml/s)²` — pump-flow derived, or null near zero flow. */
     val resistance: Float? = null,
     /** Scale-derived puck resistance, `bar/(g/s)²` — preferred when a scale is paired. */
