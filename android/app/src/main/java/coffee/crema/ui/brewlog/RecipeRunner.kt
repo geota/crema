@@ -10,9 +10,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -28,6 +33,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -61,6 +67,7 @@ import coffee.crema.ui.LiveReadouts
 import coffee.crema.ui.MainUiState
 import coffee.crema.ui.MainViewModel
 import coffee.crema.ui.RecipeRunUi
+import coffee.crema.ui.activeStep
 import coffee.crema.ui.components.CremaButton
 import coffee.crema.ui.components.CremaButtonVariant
 import coffee.crema.ui.components.CremaCard
@@ -94,6 +101,9 @@ import coffee.crema.ui.theme.JetBrainsMono
  *   note when it drops or comes back.
  * - The big clock is the run's elapsed time; the steps list is as tall as its
  *   steps.
+ * - While its shot runs Brew shows the espresso page instead (#856, X56),
+ *   with [RecipeShotSteps]; after it, on a wide screen, that shot's curve
+ *   stays under the step card until the run ends.
  * - A finished run's Done card in place of the runner (name, total time,
  *   steps, rating, notes), until the next run moves or it is closed.
  * - The foot: one big button, Start (one tap arms and starts) → End.
@@ -213,6 +223,8 @@ internal fun RecipeRunnerBody(
     wide: Boolean,
     modifier: Modifier = Modifier,
     onNav: (String) -> Unit = {},
+    /** The curve of the shot this run has pulled (#856), on a wide screen: in the space under the step card. */
+    curve: (@Composable (Modifier) -> Unit)? = null,
 ) {
     val run = ui.recipeRun
     val now = rememberRunNow(run)
@@ -252,6 +264,7 @@ internal fun RecipeRunnerBody(
                     }
                 }
                 StoppedLine(run)
+                curve?.invoke(Modifier.weight(1f).fillMaxWidth())
             }
         }
     } else {
@@ -450,6 +463,63 @@ private fun RunStepsCard(run: RecipeRunUi, modifier: Modifier, scroll: Boolean) 
     }
 }
 
+/**
+ * The recipe's steps beside its shot (#856, X56), in the Phase card's place on
+ * the espresso page; the list follows the current step. On a phone each step
+ * is one line and two show, so the whole chart fits under them.
+ */
+@Composable
+internal fun RecipeShotSteps(run: RecipeRunUi, phone: Boolean, modifier: Modifier = Modifier) {
+    val steps = run.view?.steps.orEmpty()
+    val at = steps.indexOfFirst { it.id == run.view?.activeStep()?.id }
+    val list = rememberLazyListState(at.coerceAtLeast(0))
+    LaunchedEffect(at) { if (at >= 0) list.animateScrollToItem(at) }
+    val line = with(LocalDensity.current) { 20.sp.toDp() } + 9.dp
+    CremaCard(modifier.fillMaxWidth().testTag("recipe-shot-steps")) {
+        LazyColumn(
+            Modifier.fillMaxWidth().padding(vertical = if (phone) 4.dp else 8.dp).then(if (phone) Modifier.heightIn(max = line * 2) else Modifier),
+            state = list,
+        ) {
+            itemsIndexed(steps, key = { _, s -> s.id }) { i, s ->
+                if (phone) ShotStepLine(s, current = i == at, Modifier.height(line)) else RunStepRow(s, current = i == at)
+            }
+        }
+    }
+}
+
+/** A step in one line: its number, label and key number, then "Now" or its outcome. */
+@Composable
+private fun ShotStepLine(s: StepView, current: Boolean, modifier: Modifier) {
+    val primary = MaterialTheme.colorScheme.primary
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    Row(
+        modifier
+            .fillMaxWidth()
+            .background(if (current) primary.copy(alpha = 0.14f) else Color.Transparent)
+            .then(if (current) Modifier.testTag("recipe-run-step-current") else Modifier)
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text("${s.number}", style = MaterialTheme.typography.bodySmall, color = if (current) primary else muted)
+        Text(
+            buildAnnotatedString {
+                withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(s.label) }
+                s.primary?.let { withStyle(SpanStyle(color = muted)) { append("  $it") } }
+            },
+            Modifier.weight(1f),
+            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, lineHeight = 18.sp),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        (if (current) "Now" else statusLabel(s.status))?.let { StepTag(it, if (current) primary else muted) }
+    }
+}
+
+@Composable
+private fun StepTag(text: String, color: Color) =
+    Text(text.uppercase(), style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, letterSpacing = 0.6.sp), color = color)
+
 @Composable
 private fun RunStepRow(s: StepView, current: Boolean) {
     val primary = MaterialTheme.colorScheme.primary
@@ -468,13 +538,7 @@ private fun RunStepRow(s: StepView, current: Boolean) {
                 Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        statusLabel(s.status)?.let {
-            Text(
-                it.uppercase(),
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, letterSpacing = 0.6.sp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
+        statusLabel(s.status)?.let { StepTag(it, MaterialTheme.colorScheme.onSurfaceVariant) }
     }
 }
 

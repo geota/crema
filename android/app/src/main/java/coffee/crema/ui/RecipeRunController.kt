@@ -5,11 +5,13 @@ import coffee.crema.core.CremaBridge
 import coffee.crema.core.DeviceRole
 import coffee.crema.core.RecipeIssue
 import coffee.crema.core.IssueTier
+import coffee.crema.core.MachineState
 import coffee.crema.core.DoneCard
 import coffee.crema.core.RecipeRunView
 import coffee.crema.core.RunActionKind
 import coffee.crema.core.RunPhase
 import coffee.crema.core.StepGroup
+import coffee.crema.core.StepKindName
 import coffee.crema.core.StepView
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -55,10 +57,17 @@ data class RecipeRunUi(
     /** The run that just finished, shown in place of the runner until the
      *  next run moves or the person closes it (#1060). */
     val finished: FinishedRun? = null,
+    /** This device's cup as the core pulls the recipe's shot, read as it
+     *  starts: the Shot step's dose, yield and temperature, not the picked profile's. */
+    val shotCup: coffee.crema.core.ResolvedCup? = null,
+    /** The run whose shot the live chart's samples are from; null when no run's. */
+    val shotRunId: String? = null,
 ) {
     val onRecipes: Boolean get() = boot == AppBootKind.Recipes
     val live: Boolean get() = runLive(view)
     val armedOrLive: Boolean get() = runArmedOrLive(view)
+    /** The recipe has a Shot step. */
+    val pullsShot: Boolean get() = view?.steps.orEmpty().any { it.kind == StepKindName.Shot }
     val current: StepView? get() = view?.current?.let { id -> view.steps.firstOrNull { it.id == id } }
 }
 
@@ -95,6 +104,27 @@ fun runLive(view: RecipeRunView?): Boolean =
 /** Armed, running or paused: an armed run doesn't lock the picker (§3.4). */
 fun runArmedOrLive(view: RecipeRunView?): Boolean =
     view?.runId != null && (view.phase == RunPhase.Armed || runLive(view))
+
+/**
+ * A recipe's shot runs or is starting (#856, X56): Brew shows the espresso
+ * page, with the recipe's steps in the Phase card's place.
+ */
+internal fun MainUiState.recipeShot(): Boolean = recipeRun.onRecipes && recipeRun.armedOrLive && recipeRun.pullsShot &&
+    (shotStarting || shotInProgress || machineStateName == MachineState.Espresso)
+
+/** The live run has pulled a shot, and the chart still holds its curve. */
+internal fun MainUiState.recipeCurve(): Boolean =
+    recipeRun.live && recipeRun.pullsShot && recipeRun.view?.runId == recipeRun.shotRunId
+
+/** The state the espresso cards show a recipe's shot from: its own cup's targets. */
+internal fun MainUiState.onRecipeShot(): MainUiState = copy(resolvedCup = recipeRun.shotCup ?: resolvedCup)
+
+/** The same for the cards that read a profile's targets. */
+internal fun MainUiState.recipeShotProfile(): coffee.crema.profiles.CremaProfile? {
+    val cup = recipeRun.shotCup ?: return activeProfile()
+    return (activeProfile() ?: coffee.crema.profiles.CremaProfile())
+        .copy(dose = cup.dose.value, yieldOut = cup.yieldG.value, brewTemp = cup.brewTemp.value)
+}
 
 /** The step the next input lands on: the first while armed, else the current one. */
 internal fun RecipeRunView.activeStep(): StepView? = when (phase) {

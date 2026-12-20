@@ -294,6 +294,7 @@ internal class MachineSessionController(
                 buttonStopAtMs = null,
                 estimatedWeightG = null,
             ) }
+            readRecipeShot(poured = true)
             updateUi { it.copy(
                 shotInProgress = true,
                 // A shot runs (also one started on the machine): the last
@@ -654,6 +655,7 @@ internal class MachineSessionController(
         lane.on<Event.WakeAt> { event -> armWake(event.content.at_ms.toLong()) }
         // F16: the core runs the shot start.
         lane.on<Event.ShotStartProgress> { event ->
+            readRecipeShot()
             updateUi { it.copy(shotStarting = true) }
             // Records whether this shot came from Crema or from the
             // machine's GHC — the distinction that hid geota/crema#56.
@@ -1050,8 +1052,26 @@ internal class MachineSessionController(
         kotlinx.coroutines.runBlocking {
             kotlinx.coroutines.withTimeoutOrNull(250) { kotlinx.coroutines.withContext(lane.dispatcher) {} }
         }
+        return coreCup()
+    }
+
+    private fun coreCup(): ResolvedCup? {
         val defaults = json.encodeToString(BrewDefaults.serializer(), brewDefaults())
         return runCatching { json.decodeFromString(ResolvedCup.serializer(), bridge.resolvedCupJson(defaults)) }.getOrNull()
+    }
+
+    /**
+     * A shot starts, or with [poured] runs: what the core pulls it to when it
+     * is a recipe's (#856), and whose curve the chart now draws. The core took
+     * on the Shot step's own profile and targets to start it.
+     */
+    private fun readRecipeShot(poured: Boolean = false) {
+        val run = uiState().recipeRun
+        val runId = run.view?.runId?.takeIf { run.armedOrLive && run.pullsShot }
+        if (runId == null && !poured) return
+        val cup = if (runId != null && uiState().mirror == null) coreCup() else null
+        updateUi { it.copy(recipeRun = it.recipeRun.copy(shotCup = cup, shotRunId = if (poured) runId else it.recipeRun.shotRunId)) }
+        if (cup != null) readStopTargets()
     }
 
     /** Read the next cup now: a remote's is worked out here (no core call
@@ -1099,6 +1119,10 @@ internal class MachineSessionController(
     fun refreshStopTargetProjection() {
         // The target yield is also the hot-water ratio's basis.
         refreshHotWaterTarget()
+        readStopTargets()
+    }
+
+    private fun readStopTargets() {
         val json = runCatching { bridge.stopTargetsProjection() }.getOrNull() ?: return
         runCatching {
             val o = this.json.parseToJsonElement(json).jsonObject
@@ -1274,6 +1298,8 @@ internal class MachineSessionController(
             // The pin stays (#651): it is the user's, and the core keeps it.
             profileUploading = false,
             profileUploadProgress = null,
+            // The curve goes below.
+            recipeRun = it.recipeRun.copy(shotRunId = null),
         ) }
         // Drop the live telemetry so the Brew cards clear to "—" for the next
         // connection rather than freezing on the last machine's values. After

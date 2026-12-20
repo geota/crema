@@ -2,6 +2,8 @@ package coffee.crema.ui.phone
 
 import coffee.crema.ui.brewlog.StopContainer
 import coffee.crema.ui.brewlog.StopContent
+import coffee.crema.ui.onRecipeShot
+import coffee.crema.ui.recipeShot
 import coffee.crema.ui.rememberVessel
 import coffee.crema.ui.tileVessel
 import coffee.crema.ui.components.rememberVesselSheet
@@ -168,6 +170,8 @@ fun PhoneBrewScreen(
     // The recipe boot's runner brews any recipe, one only it can run too (#1066).
     val runnerRecipe = ui.runnerRecipe()
     val manual = manualRecipe != null || runnerRecipe != null
+    // Its shot shows on the espresso page (#856, X56), with the step's own targets.
+    val recipeShot = runnerRecipe != null && ui.recipeShot()
 
     var quickOpen by remember { mutableStateOf(false) }
     var devicesOpen by rememberDevicesSheetOpen(ui)
@@ -295,19 +299,20 @@ fun PhoneBrewScreen(
                 }
             }
 
-            if (mode == null && !running) SteamRestingCard(ui, wide = false, onTopUp = vm.steamMilk::topUp, onCalibrate = vm.steamMilk::openCalibration)
+            if (mode == null && !running && !recipeShot) SteamRestingCard(ui, wide = false, onTopUp = vm.steamMilk::topUp, onCalibrate = vm.steamMilk::openCalibration)
 
             val guidedNow = coffee.crema.ui.brewlog.rememberGuidedNow(ui.guidedBrew.phase)
-            if (runnerRecipe != null) {
+            if (runnerRecipe != null && !recipeShot) {
                 // The recipe runner on the stage-2 boot (R12).
                 coffee.crema.ui.brewlog.RecipeRunnerBody(vm, ui, runnerRecipe, wide = false, modifier = Modifier.weight(1f), onNav = onNav)
-            } else if (manualRecipe != null) {
+            } else if (manualRecipe != null && !recipeShot) {
                 // Manual (§3): the current step, the steps and the scale's status.
                 PhoneManualBody(vm, ui, manualRecipe, guidedNow, scaleConnected, onNav, Modifier.weight(1f))
-            } else if (running) {
+            } else if (running || recipeShot) {
                 LiveReadouts(vm.live) { live ->
                     RunningBody(
-                        ui = ui, live = live, active = active, modifier = Modifier.weight(1f),
+                        ui = if (recipeShot) ui.onRecipeShot() else ui, live = live, modifier = Modifier.weight(1f),
+                        steps = { if (recipeShot) coffee.crema.ui.brewlog.RecipeShotSteps(ui.recipeRun, phone = true) },
                         flowChip = { coffee.crema.ui.components.FlowCalChip(flowCalUi.view, compact = true, onOpen = vm.flowCal::open) },
                     )
                 }
@@ -1066,15 +1071,17 @@ private fun MiniProfileSpark(profile: CremaProfile, active: Boolean, modifier: M
 private fun RunningBody(
     ui: MainUiState,
     live: LiveTelemetry,
-    active: CremaProfile?,
     modifier: Modifier = Modifier,
+    /** A recipe's steps (#856), under the timer. */
+    steps: @Composable () -> Unit = {},
     /** The flow calibration chip (#674), in the FLOW chip's label row. */
     flowChip: @Composable () -> Unit = {},
 ) {
     val tel = CremaTheme.telemetry
     Column(modifier, verticalArrangement = Arrangement.spacedBy(9.dp)) {
-        // Compact timer + yield bar.
-        val totalS = live.shotElapsedMs / 1000.0
+        // Compact timer + yield bar. A recipe's shot that is still starting
+        // has no time yet: the readout holds the last shot's.
+        val totalS = (if (ui.shotInProgress) live.shotElapsedMs else 0) / 1000.0
         val mm = (totalS.toInt() / 60).toString().padStart(2, '0')
         val ss = (totalS.toInt() % 60).toString().padStart(2, '0')
         val frac = ((totalS % 1) * 10).toInt().toString()
@@ -1095,7 +1102,7 @@ private fun RunningBody(
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 Text(
-                    phaseLabel(ui.shotPhase).uppercase(),
+                    (if (ui.shotInProgress) phaseLabel(ui.shotPhase) else "Ready").uppercase(),
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, letterSpacing = 0.6.sp, fontWeight = FontWeight.Medium),
                     color = MaterialTheme.colorScheme.primary,
                 )
@@ -1154,6 +1161,8 @@ private fun RunningBody(
             }
         }
 
+        steps()
+
         // 2×2 dual-channel chips — these are the chart legend.
         // Chips group by channel, as the chart's colour pairs and legend toggles
         // do: FLOW carries machine flow plus dispensed volume, WEIGHT carries
@@ -1196,7 +1205,7 @@ private fun RunningBody(
 
         // Live chart (no legend — the chips above are the legend).
         Surface(
-            modifier = Modifier.weight(1f).fillMaxWidth().heightIn(min = 120.dp),
+            modifier = Modifier.weight(1f).fillMaxWidth().heightIn(min = 120.dp).testTag("running-chart"),
             shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surfaceContainer,
         ) {
