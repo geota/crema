@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 use crate::profile_import::TclDict;
 
 use super::{Draft, ProfileRef, Reference};
+use crate::recipe::{RecipeStep, StepKind};
 
 fn text(v: &Value) -> Option<&str> {
     v.as_str().filter(|s| !s.trim().is_empty())
@@ -412,7 +413,37 @@ pub(super) fn decaid(v: &Value) -> Result<Draft, String> {
     if !c.is_null() && !c.is_object() {
         return Err("decaid: invalid context".into());
     }
+    // A workflow Crema wrote holds the whole recipe. If its shot was changed
+    // in decaid since, what decaid shows is what the person means.
+    let own = &c["extras"][crate::recipe_outside::DECAID_EXTRAS_KEY];
+    let seal = own["shotSeal"].as_str();
+    if seal.is_some()
+        && seal == crate::recipe_outside::decaid_shot_seal(v).as_deref()
+        && let Ok(mut whole) = crema(own)
+        && super::fits(&whole)
+    {
+        whole.format = "decaid".into();
+        whole.name = name.trim().into();
+        whole.source = v.clone();
+        return Ok(whole);
+    }
     let mut d = Draft::new("decaid", name, v.clone());
+    if own["recipe"]["steps"]
+        .as_array()
+        .is_some_and(|s| s.len() > 1)
+    {
+        d.unknown_parts
+            .push("the other steps of the Crema recipe this came from".into());
+    }
+    // decaid holds these with every workflow, used or not, so they say
+    // nothing of the drink.
+    if ["steamSettings", "hotWaterData", "rinseData"]
+        .iter()
+        .any(|k| v.get(k).is_some())
+    {
+        d.unknown_parts
+            .push("decaid\u{2019}s steam, hot water and rinse settings".into());
+    }
     d.profile = Some(ProfileRef {
         name: title.clone(),
         embedded: Some(profile),
@@ -584,6 +615,7 @@ pub(super) fn crema(v: &Value) -> Result<Draft, String> {
     }
     let name = recipe.get("name").and_then(text).unwrap_or("");
     let mut d = Draft::new("crema", name, v.clone());
+    d.steps_may_be_newer = true;
     let refs = &v["refs"];
     let mut steps = match recipe.get("steps") {
         None => Vec::new(),
@@ -591,8 +623,15 @@ pub(super) fn crema(v: &Value) -> Result<Draft, String> {
         Some(_) => return Err("Crema: steps is not a list".into()),
     };
     for (i, step) in steps.iter_mut().enumerate() {
+        if let StepKind::Unknown(_) = RecipeStep::from_value(step.clone(), "s_00000000").kind {
+            let what = text(&step["label"]).or_else(|| text(&step["kind"]));
+            d.unknown_parts.push(match what {
+                Some(what) => format!("step {} ({what})", i + 1),
+                None => format!("step {}", i + 1),
+            });
+        }
         let Some(o) = step.as_object_mut() else {
-            continue;
+            return Err(format!("Crema: step {} is not a step", i + 1));
         };
         if let Some(Value::String(vessel)) = o.remove("vesselId")
             && let Some(c) = refs["containers"]

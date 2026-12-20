@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::crema_profile::{CremaProfile, ProfileSource, from_wire, to_wire};
-use crate::recipe::{RecipeEntry, migrated_step_id};
+use crate::recipe::{RecipeEntry, StepKind, migrated_step_id};
 
 /// An imported profile reference with no content match or explicit local choice.
 /// Not a profile id; the editor can replace it with a real profile.
@@ -85,6 +85,9 @@ struct Draft {
     grinder_settings: Vec<Value>,
     /// Other top-level recipe fields, carried as they are (a Crema share file).
     extra: serde_json::Map<String, Value>,
+    /// A step of a kind this build doesn't know is kept as it is (a Crema
+    /// share file).
+    steps_may_be_newer: bool,
 }
 
 impl Draft {
@@ -106,7 +109,24 @@ impl Draft {
             unknown_parts: Vec::new(),
             grinder_settings: Vec::new(),
             extra: serde_json::Map::new(),
+            steps_may_be_newer: false,
         }
+    }
+    /// "Grind: 14 (Example grinder, 80 rpm)".
+    fn grind_note(&self) -> Option<String> {
+        let grind = self.grind.as_ref()?;
+        let name = self.grinder.as_ref().and_then(|g| g.name.clone());
+        let rpm = self
+            .grinder
+            .as_ref()
+            .and_then(|g| g.settings["rpm"].as_f64())
+            .map(|rpm| format!("{rpm:.0} rpm"));
+        let on: Vec<String> = name.into_iter().chain(rpm).collect();
+        Some(if on.is_empty() {
+            format!("Grind: {grind}")
+        } else {
+            format!("Grind: {grind} ({})", on.join(", "))
+        })
     }
     fn require(&mut self, tag: &str) {
         if !self.requires.iter().any(|s| s == tag) {
@@ -236,7 +256,7 @@ pub enum ImportWrite {
     },
 }
 
-fn read_profile(source: &str) -> Result<CremaProfile, String> {
+pub(crate) fn read_profile(source: &str) -> Result<CremaProfile, String> {
     let wire = crate::profile_import::import_v2_json(source).map_err(|e| e.to_string())?;
     let mut p = from_wire(&wire);
     p.source = ProfileSource::Custom;
@@ -388,7 +408,55 @@ fn find_matches(d: &Draft, l: &ImportLibraryFacts) -> Vec<ImportMatch> {
     out
 }
 
+/// The most steps an import takes. The editor stops at 20
+/// ([`RECIPE_STEP_CAP`](crate::recipe_rules::RECIPE_STEP_CAP)); a longer
+/// recipe from a friend still comes in, a file made to fill the app doesn't.
+pub const IMPORT_MAX_STEPS: usize = 100;
+
+/// What the import says of a recipe over [`IMPORT_MAX_STEPS`].
+pub const TOO_MANY_STEPS: &str = "This recipe has too many steps to import";
+
 fn parse_source(original: &str) -> Result<Draft, String> {
+    if original.len() > IMPORT_MAX_BYTES {
+        return Err(TOO_LARGE.to_owned());
+    }
+    let draft = read_source(original)?;
+    if draft.steps.len() > IMPORT_MAX_STEPS {
+        return Err(TOO_MANY_STEPS.to_owned());
+    }
+    if !fits(&draft) {
+        return Err("This recipe has parts Crema can\u{2019}t read".into());
+    }
+    Ok(draft)
+}
+
+/// Whether the recipe model holds `d`, so that a preview never shows a recipe
+/// the import then refuses. One that asks for a newer Crema is kept whole; a
+/// Crema file may have steps this build doesn't know (kept, and skipped when
+/// run); the outside formats are read in full or not at all.
+fn fits(d: &Draft) -> bool {
+    if !d.requires.is_empty() {
+        return true;
+    }
+    let mut raw = d.extra.clone();
+    if let Value::Object(own) = json!({"v":1,"id":"recipe:import","name":d.name,"steps":d.steps,
+        "brew":d.brew,"grinderSettings":d.grinder_settings,"createdAt":0,"updatedAt":0})
+    {
+        raw.extend(own);
+    }
+    match RecipeEntry::from_value(Value::Object(raw)) {
+        RecipeEntry::Doc(doc) => {
+            d.steps_may_be_newer
+                || !doc
+                    .steps
+                    .iter()
+                    .any(|s| matches!(s.kind, StepKind::Unknown(_)))
+        }
+        RecipeEntry::Opaque(_) => false,
+    }
+}
+
+fn read_source(original: &str) -> Result<Draft, String> {
     let source = original.trim_start_matches('\u{feff}').trim();
     if source.starts_with('{') {
         let v: Value = serde_json::from_str(source).map_err(|e| e.to_string())?;
@@ -397,7 +465,9 @@ fn parse_source(original: &str) -> Result<Draft, String> {
             sources::crema(&v)
         } else if v.get("profileTitle").is_some() && v.get("id").is_some() {
             sources::decenza(&v)
-        } else if v.get("profile").is_some() && v.get("steamSettings").is_some() {
+        } else if v.get("profile").is_some()
+            && (v.get("steamSettings").is_some() || v.get("context").is_some())
+        {
             sources::decaid(&v)
         } else if v.get("pours").is_some() && v.get("dose_g").is_some() {
             sources::xbloom(&v)
@@ -427,9 +497,6 @@ pub fn recipe_import_preview(
     bytes: &[u8],
     library: &ImportLibraryFacts,
 ) -> Result<ImportPreview, String> {
-    if bytes.len() > IMPORT_MAX_BYTES {
-        return Err(TOO_LARGE.to_owned());
-    }
     let original = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
     let draft = parse_source(original)?;
     let name = unique_name(&draft.name, &library.recipe_names);
@@ -587,20 +654,24 @@ pub fn recipe_import_apply(
             step["vesselId"] = json!(id);
         }
     }
+    // Grind lives on the bag (drinks/50 §3): unless it goes to one, it is kept
+    // in the notes.
+    let notes = match d.grind_note() {
+        Some(grind) if choices.grind_bag_id.is_none() => Some(match &d.notes {
+            Some(notes) => format!("{notes}\n{grind}"),
+            None => grind,
+        }),
+        _ => d.notes.clone(),
+    };
     let fixed = json!({"v":1,"id":choices.recipe_id,"name":unique_name(&d.name,&library.recipe_names),
         "steps":steps,"brew":d.brew,"usually":usually,"grinderSettings":grinder_settings,
-        "requires":d.requires,"notes":d.notes,"drinker":d.drinker,"createdAt":choices.now_ms,"updatedAt":choices.now_ms,
+        "requires":d.requires,"notes":notes,"drinker":d.drinker,"createdAt":choices.now_ms,"updatedAt":choices.now_ms,
         "provenance":{"type":"imported","format":d.format},"importSource":d.source});
     let mut raw = d.extra.clone();
     if let Value::Object(fixed) = fixed {
         raw.extend(fixed);
     }
     let recipe = RecipeEntry::from_value(Value::Object(raw));
-    if d.requires.is_empty()
-        && !matches!(&recipe, RecipeEntry::Doc(doc) if doc.steps.iter().all(|s| !matches!(s.kind, crate::recipe::StepKind::Unknown(_))))
-    {
-        return Err("Imported recipe does not fit the recipe model".into());
-    }
     let mut writes: Vec<_> = profiles
         .iter()
         .map(|p| ImportWrite::Profile { id: p.id.clone() })
@@ -665,7 +736,8 @@ pub fn recipe_import_apply_json(input: &str) -> Result<String, String> {
 
 /// Import arbitrary UTF-8 foreign documents. The nightly target and stable
 /// corpus runner share this pure entry point: accepted documents must apply
-/// deterministically, and unsupported required semantics remain opaque.
+/// deterministically, and unsupported required semantics remain opaque. The
+/// recipe then goes out in every share format, and each file reads back.
 #[doc(hidden)]
 pub fn fuzz_import(data: &[u8]) {
     let library = ImportLibraryFacts::default();
@@ -690,5 +762,13 @@ pub fn fuzz_import(data: &[u8]) {
     assert_eq!(result.writes.len(), 1 + result.profiles.len());
     if preview.needs_newer_crema {
         assert!(matches!(result.recipes[0], RecipeEntry::Opaque(_)));
+    }
+    let doc = serde_json::to_value(&result.recipes[0]).expect("serialize recipe");
+    let shared = crate::recipe_share_formats(&doc, &result.profiles, &[], &[]);
+    for row in shared.expect("a stored recipe is shared") {
+        if let Some(file) = row.file.filter(|f| f.text.len() <= IMPORT_MAX_BYTES) {
+            recipe_import_preview(file.text.as_bytes(), &library)
+                .unwrap_or_else(|e| panic!("{}: {e}", row.format));
+        }
     }
 }

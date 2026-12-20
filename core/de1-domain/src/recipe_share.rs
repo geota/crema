@@ -65,7 +65,7 @@ pub struct ExportPlan {
 
 /// `name` as a file-name stem: no path or reserved characters, at most
 /// [`STEM_MAX`] characters, "recipe" when nothing is left.
-fn stem(name: &str) -> String {
+pub(crate) fn stem(name: &str) -> String {
     let cleaned: String = name
         .chars()
         .map(|c| {
@@ -99,6 +99,22 @@ pub fn recipe_export_plan(
     grinders: &[ImportGrinder],
     containers: &[ImportContainer],
 ) -> Result<ExportPlan, String> {
+    let file = share_file(doc, profiles, grinders, containers)?;
+    let name = file["recipe"]["name"].as_str().unwrap_or_default();
+    Ok(ExportPlan {
+        file_name: format!("{}.crema-recipe.json", stem(name)),
+        label: "Crema format".into(),
+        text: serde_json::to_string_pretty(&file).map_err(|e| e.to_string())?,
+    })
+}
+
+/// The share file's content ([`recipe_export_plan`]).
+pub(crate) fn share_file(
+    doc: &Value,
+    profiles: &[CremaProfile],
+    grinders: &[ImportGrinder],
+    containers: &[ImportContainer],
+) -> Result<Value, String> {
     let mut recipe = doc.as_object().ok_or("A recipe is an object")?.clone();
     for k in LOCAL_KEYS {
         recipe.remove(*k);
@@ -152,35 +168,25 @@ pub fn recipe_export_plan(
         .filter(|c| vessels.contains(&c.id.as_str()))
         .map(|c| json!({"id": c.id, "name": c.name, "emptyWeightG": c.empty_weight_g}))
         .collect();
-    let name = recipe
-        .get("name")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    let file = json!({
+    Ok(json!({
         "format": CREMA_RECIPE_FORMAT,
         "version": CREMA_RECIPE_VERSION,
         "recipe": recipe,
         "profiles": embedded,
         "refs": {"grinders": grinder_refs, "containers": container_refs},
-    });
-    Ok(ExportPlan {
-        file_name: format!("{}.crema-recipe.json", stem(&name)),
-        label: "Crema format".into(),
-        text: serde_json::to_string_pretty(&file).map_err(|e| e.to_string())?,
-    })
+    }))
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ExportInput {
-    doc: Value,
+pub(crate) struct ExportInput {
+    pub doc: Value,
     #[serde(default)]
-    profiles: Vec<CremaProfile>,
+    pub profiles: Vec<CremaProfile>,
     #[serde(default)]
-    grinders: Vec<ImportGrinder>,
+    pub grinders: Vec<ImportGrinder>,
     #[serde(default)]
-    containers: Vec<ImportContainer>,
+    pub containers: Vec<ImportContainer>,
 }
 
 /// [`recipe_export_plan`] over JSON: `{ doc, profiles?, grinders?,

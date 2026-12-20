@@ -1,0 +1,252 @@
+{
+	"cases": [
+		{
+			"expected": [
+				{
+					"detail": ".crema-recipe.json · everything, read back exactly",
+					"file": {
+						"fileName": "Example drink.crema-recipe.json",
+						"label": "Crema format",
+						"text": "{\n  \"format\": \"crema.recipe\",\n  \"profiles\": [],\n  \"recipe\": {\n    \"createdAt\": 1,\n    \"id\": \"recipe:shared\",\n    \"name\": \"Example drink\",\n    \"steps\": [\n      {\n        \"amount\": {\n          \"mode\": \"grams\",\n          \"value\": 100\n        },\n        \"id\": \"s_0\",\n        \"kind\": \"water\",\n        \"tempC\": 85,\n        \"vesselId\": \"v-home\"\n      },\n      {\n        \"doseG\": 18.2,\n        \"id\": \"s_1\",\n        \"kind\": \"shot\",\n        \"profile\": {\n          \"id\": \"p-home\",\n          \"name\": \"Example profile\",\n          \"type\": \"profile\"\n        },\n        \"tempOffsetC\": 1,\n        \"yieldTarget\": {\n          \"mode\": \"ratio\",\n          \"value\": 2\n        }\n      },\n      {\n        \"id\": \"s_2\",\n        \"kind\": \"steam\",\n        \"milkG\": 130,\n        \"steamS\": 28\n      }\n    ],\n    \"updatedAt\": 1,\n    \"usually\": {\n      \"coffee\": {\n        \"coffeeKey\": \"k\",\n        \"name\": \"Example coffee\",\n        \"roaster\": \"Example roaster\"\n      },\n      \"grinderId\": \"g-home\"\n    },\n    \"v\": 1\n  },\n  \"refs\": {\n    \"containers\": [\n      {\n        \"emptyWeightG\": 210.0,\n        \"id\": \"v-home\",\n        \"name\": \"Example cup\"\n      }\n    ],\n    \"grinders\": [\n      {\n        \"id\": \"g-home\",\n        \"name\": \"Example grinder\",\n        \"presetId\": null\n      }\n    ]\n  },\n  \"version\": 1\n}"
+					},
+					"format": "crema",
+					"label": "Crema recipe"
+				},
+				{
+					"detail": "one shot, steam, water; order dropped",
+					"file": {
+						"fileName": "Example drink.workflow.json",
+						"label": "decaid workflow",
+						"text": "{\n  \"context\": {\n    \"coffeeName\": \"Example coffee\",\n    \"coffeeRoaster\": \"Example roaster\",\n    \"extras\": {\n      \"crema.recipe\": {\n        \"format\": \"crema.recipe\",\n        \"profiles\": [],\n        \"recipe\": {\n          \"createdAt\": 1,\n          \"id\": \"recipe:shared\",\n          \"name\": \"Example drink\",\n          \"steps\": [\n            {\n              \"amount\": {\n                \"mode\": \"grams\",\n                \"value\": 100\n              },\n              \"id\": \"s_0\",\n              \"kind\": \"water\",\n              \"tempC\": 85,\n              \"vesselId\": \"v-home\"\n            },\n            {\n              \"doseG\": 18.2,\n              \"id\": \"s_1\",\n              \"kind\": \"shot\",\n              \"profile\": {\n                \"id\": \"p-home\",\n                \"name\": \"Example profile\",\n                \"type\": \"profile\"\n              },\n              \"tempOffsetC\": 1,\n              \"yieldTarget\": {\n                \"mode\": \"ratio\",\n                \"value\": 2\n              }\n            },\n            {\n              \"id\": \"s_2\",\n              \"kind\": \"steam\",\n              \"milkG\": 130,\n              \"steamS\": 28\n            }\n          ],\n          \"updatedAt\": 1,\n          \"usually\": {\n            \"coffee\": {\n              \"coffeeKey\": \"k\",\n              \"name\": \"Example coffee\",\n              \"roaster\": \"Example roaster\"\n            },\n            \"grinderId\": \"g-home\"\n          },\n          \"v\": 1\n        },\n        \"refs\": {\n          \"containers\": [\n            {\n              \"emptyWeightG\": 210.0,\n              \"id\": \"v-home\",\n              \"name\": \"Example cup\"\n            }\n          ],\n          \"grinders\": [\n            {\n              \"id\": \"g-home\",\n              \"name\": \"Example grinder\",\n              \"presetId\": null\n            }\n          ]\n        },\n        \"shotSeal\": \"e9c9b463f1f50b0ec47669eb396c36a283badc4e9e789d0903652aada2c92405\",\n        \"version\": 1\n      }\n    },\n    \"grinderModel\": \"Example grinder\",\n    \"targetDoseWeight\": 18.2,\n    \"targetYield\": 36.4\n  },\n  \"description\": \"\",\n  \"hotWaterData\": {\n    \"duration\": 30,\n    \"flow\": 10,\n    \"targetTemperature\": 85,\n    \"volume\": 100\n  },\n  \"id\": \"recipe:shared\",\n  \"name\": \"Example drink\",\n  \"profile\": {\n    \"author\": \"\",\n    \"beverage_type\": \"espresso\",\n    \"grinder_dose_weight\": 18.2,\n    \"hidden\": 0,\n    \"lang\": \"\",\n    \"legacy_profile_type\": \"settings_2c\",\n    \"notes\": \"\",\n    \"steps\": [\n      {\n        \"flow\": 0.0,\n        \"name\": \"Pull\",\n        \"pressure\": 9.0,\n        \"pump\": \"pressure\",\n        \"seconds\": 25.0,\n        \"sensor\": \"coffee\",\n        \"temperature\": 93.0,\n        \"transition\": \"fast\",\n        \"volume\": 0,\n        \"weight\": null\n      }\n    ],\n    \"tank_temperature\": 0.0,\n    \"target_volume\": 0.0,\n    \"target_volume_count_start\": 0,\n    \"target_weight\": 36.4,\n    \"title\": \"Example local profile\",\n    \"type\": \"advanced\",\n    \"version\": \"2\"\n  },\n  \"steamSettings\": {\n    \"duration\": 28,\n    \"flow\": 0.8,\n    \"stopAtTemperature\": 0,\n    \"targetTemperature\": 150\n  }\n}"
+					},
+					"format": "decaid",
+					"label": "decaid workflow"
+				},
+				{
+					"detail": "one shot, steam, water before",
+					"file": {
+						"fileName": "Example drink.decenza.json",
+						"label": "Decenza recipe",
+						"text": "{\n  \"coffeeName\": \"Example coffee\",\n  \"doseG\": 18.2,\n  \"hotWater\": {\n    \"hasWater\": true,\n    \"mode\": \"weight\",\n    \"order\": \"before\",\n    \"temperatureC\": 85,\n    \"vesselName\": \"Example cup\",\n    \"volume\": 100\n  },\n  \"id\": 0,\n  \"name\": \"Example drink\",\n  \"profileJson\": \"{\\\"author\\\":\\\"\\\",\\\"beverage_type\\\":\\\"espresso\\\",\\\"grinder_dose_weight\\\":18.0,\\\"hidden\\\":0,\\\"lang\\\":\\\"\\\",\\\"legacy_profile_type\\\":\\\"settings_2c\\\",\\\"notes\\\":\\\"\\\",\\\"steps\\\":[{\\\"flow\\\":0.0,\\\"name\\\":\\\"Pull\\\",\\\"pressure\\\":9.0,\\\"pump\\\":\\\"pressure\\\",\\\"seconds\\\":25.0,\\\"sensor\\\":\\\"coffee\\\",\\\"temperature\\\":92.0,\\\"transition\\\":\\\"fast\\\",\\\"volume\\\":0,\\\"weight\\\":null}],\\\"tank_temperature\\\":0.0,\\\"target_volume\\\":0.0,\\\"target_volume_count_start\\\":0,\\\"target_weight\\\":36.0,\\\"title\\\":\\\"Example local profile\\\",\\\"type\\\":\\\"advanced\\\",\\\"version\\\":\\\"2\\\"}\",\n  \"profileTitle\": \"Example local profile\",\n  \"roasterName\": \"Example roaster\",\n  \"steam\": {\n    \"durationSec\": 28,\n    \"hasMilk\": true,\n    \"milkWeightG\": 130.0\n  },\n  \"tempOffsetC\": 1.0,\n  \"yieldRatio\": 2.0\n}"
+					},
+					"format": "decenza",
+					"label": "Decenza recipe"
+				}
+			],
+			"input": {
+				"containers": [
+					{
+						"emptyWeightG": 210,
+						"id": "v-home",
+						"name": "Example cup"
+					}
+				],
+				"doc": {
+					"createdAt": 1,
+					"id": "recipe:shared",
+					"name": "Example drink",
+					"steps": [
+						{
+							"amount": {
+								"mode": "grams",
+								"value": 100
+							},
+							"id": "s_0",
+							"kind": "water",
+							"tempC": 85,
+							"vesselId": "v-home"
+						},
+						{
+							"doseG": 18.2,
+							"id": "s_1",
+							"kind": "shot",
+							"profile": {
+								"id": "p-home",
+								"name": "Example profile",
+								"type": "profile"
+							},
+							"tempOffsetC": 1,
+							"yieldTarget": {
+								"mode": "ratio",
+								"value": 2
+							}
+						},
+						{
+							"id": "s_2",
+							"kind": "steam",
+							"milkG": 130,
+							"steamS": 28
+						}
+					],
+					"updatedAt": 1,
+					"usually": {
+						"coffee": {
+							"coffeeKey": "k",
+							"name": "Example coffee",
+							"roaster": "Example roaster"
+						},
+						"grinderId": "g-home"
+					},
+					"v": 1
+				},
+				"grinders": [
+					{
+						"id": "g-home",
+						"name": "Example grinder",
+						"presetId": null
+					}
+				],
+				"profiles": [
+					{
+						"author": "",
+						"autoTare": true,
+						"beverageType": "espresso",
+						"brewTemp": 92.0,
+						"dose": 18.0,
+						"id": "p-home",
+						"lastUsed": null,
+						"maxTotalVolumeMl": 0,
+						"name": "Example local profile",
+						"notes": "",
+						"pinned": false,
+						"preinfuseStepCount": 0,
+						"roast": null,
+						"segments": [
+							{
+								"exit": null,
+								"id": "s1",
+								"limiter": null,
+								"mode": "pressure",
+								"name": "Pull",
+								"ramp": "fast",
+								"target": 9.0,
+								"temp": 92.0,
+								"tempSensor": "coffee",
+								"time": 25.0,
+								"volumeLimitMl": 0
+							}
+						],
+						"source": "builtin",
+						"stopOnWeight": true,
+						"tags": [
+							"Built-in"
+						],
+						"tankTemperatureC": 0.0,
+						"yieldOut": 36.0
+					}
+				]
+			},
+			"name": "A long black with milk: decaid loses the order, Decenza keeps water before"
+		},
+		{
+			"expected": [
+				{
+					"detail": ".crema-recipe.json · everything, read back exactly",
+					"file": {
+						"fileName": "Example pour over.crema-recipe.json",
+						"label": "Crema format",
+						"text": "{\n  \"format\": \"crema.recipe\",\n  \"profiles\": [],\n  \"recipe\": {\n    \"createdAt\": 1,\n    \"id\": \"recipe:shared\",\n    \"name\": \"Example pour over\",\n    \"steps\": [\n      {\n        \"advance\": \"auto\",\n        \"id\": \"s_1\",\n        \"kind\": \"pour\",\n        \"target\": {\n          \"g\": 250,\n          \"mode\": \"total\",\n          \"on\": \"cupScale\"\n        }\n      }\n    ],\n    \"updatedAt\": 1,\n    \"usually\": {\n      \"coffee\": {\n        \"coffeeKey\": \"k\",\n        \"name\": \"Example coffee\",\n        \"roaster\": \"Example roaster\"\n      },\n      \"grinderId\": \"g-home\"\n    },\n    \"v\": 1\n  },\n  \"refs\": {\n    \"containers\": [],\n    \"grinders\": [\n      {\n        \"id\": \"g-home\",\n        \"name\": \"Example grinder\",\n        \"presetId\": null\n      }\n    ]\n  },\n  \"version\": 1\n}"
+					},
+					"format": "crema",
+					"label": "Crema recipe"
+				},
+				{
+					"detail": "Machine recipes only",
+					"file": null,
+					"format": "decaid",
+					"label": "decaid workflow"
+				},
+				{
+					"detail": "Machine recipes only",
+					"file": null,
+					"format": "decenza",
+					"label": "Decenza recipe"
+				}
+			],
+			"input": {
+				"containers": [
+					{
+						"emptyWeightG": 210,
+						"id": "v-home",
+						"name": "Example cup"
+					}
+				],
+				"doc": {
+					"createdAt": 1,
+					"id": "recipe:shared",
+					"name": "Example pour over",
+					"steps": [
+						{
+							"advance": "auto",
+							"id": "s_1",
+							"kind": "pour",
+							"target": {
+								"g": 250,
+								"mode": "total",
+								"on": "cupScale"
+							}
+						}
+					],
+					"updatedAt": 1,
+					"usually": {
+						"coffee": {
+							"coffeeKey": "k",
+							"name": "Example coffee",
+							"roaster": "Example roaster"
+						},
+						"grinderId": "g-home"
+					},
+					"v": 1
+				},
+				"grinders": [
+					{
+						"id": "g-home",
+						"name": "Example grinder",
+						"presetId": null
+					}
+				],
+				"profiles": [
+					{
+						"author": "",
+						"autoTare": true,
+						"beverageType": "espresso",
+						"brewTemp": 92.0,
+						"dose": 18.0,
+						"id": "p-home",
+						"lastUsed": null,
+						"maxTotalVolumeMl": 0,
+						"name": "Example local profile",
+						"notes": "",
+						"pinned": false,
+						"preinfuseStepCount": 0,
+						"roast": null,
+						"segments": [
+							{
+								"exit": null,
+								"id": "s1",
+								"limiter": null,
+								"mode": "pressure",
+								"name": "Pull",
+								"ramp": "fast",
+								"target": 9.0,
+								"temp": 92.0,
+								"tempSensor": "coffee",
+								"time": 25.0,
+								"volumeLimitMl": 0
+							}
+						],
+						"source": "builtin",
+						"stopOnWeight": true,
+						"tags": [
+							"Built-in"
+						],
+						"tankTemperatureC": 0.0,
+						"yieldOut": 36.0
+					}
+				]
+			},
+			"name": "A hand brew has only Crema's format"
+		}
+	],
+	"fn": "recipe_share_formats"
+}

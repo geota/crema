@@ -893,3 +893,92 @@ fn a_crema_bean_profile_fallback_is_relinked() {
     );
     assert!(raw["steps"][0]["profile"].get("id").is_none());
 }
+
+/// Files made to fill the app: a recipe of very many steps, whoever wrote it.
+#[test]
+fn a_recipe_of_too_many_steps_is_refused() {
+    use de1_domain::recipe_import::{IMPORT_MAX_STEPS, TOO_MANY_STEPS};
+    let steps = |n: usize| vec![json!({"kind": "stir", "advance": "manual"}); n];
+    let crema = |n: usize| {
+        json!({"format": "crema.recipe", "version": 1, "profiles": [], "refs": {},
+            "recipe": {"v": 1, "id": "recipe:x", "name": "Long", "steps": steps(n)}})
+    };
+    let pour = json!({"volume_ml": 10, "pattern": 1, "pause_s": 5});
+    let xbloom = |n: usize| json!({"name": "Long", "dose_g": 10, "ratio": "1:15", "water_ratio": 150, "pours": vec![pour.clone(); n]});
+    let library = ImportLibraryFacts::default();
+    // Each xBloom pour is a pour and a wait.
+    for (file, ok) in [
+        (crema(IMPORT_MAX_STEPS), true),
+        (crema(IMPORT_MAX_STEPS + 1), false),
+        (xbloom(IMPORT_MAX_STEPS / 2), true),
+        (xbloom(IMPORT_MAX_STEPS / 2 + 1), false),
+    ] {
+        let read = recipe_import_preview(file.to_string().as_bytes(), &library);
+        assert_eq!(
+            read.map(|p| p.steps.len()).map_err(|e| e == TOO_MANY_STEPS),
+            if ok { Ok(IMPORT_MAX_STEPS) } else { Err(true) }
+        );
+    }
+    // Nor through a preview handed back with another source.
+    let mut preview = recipe_import_preview(crema(1).to_string().as_bytes(), &library)
+        .map(|p| serde_json::to_value(p).unwrap())
+        .unwrap();
+    preview["source"] = json!(crema(IMPORT_MAX_STEPS + 1).to_string());
+    let preview = serde_json::from_value(preview).unwrap();
+    assert_eq!(
+        recipe_import_apply(&preview, &choices()).unwrap_err(),
+        TOO_MANY_STEPS
+    );
+}
+
+/// Grind lives on the bag: the file's goes to the notes, or to the bag the
+/// person picks, never to both.
+#[test]
+fn an_imported_grind_is_kept_in_the_notes() {
+    let mut file = json!({"id":"w","name":"Example workflow","description":"","profile":profile(),
+        "context":{"grinderModel":"Example grinder","grinderSetting":"14"}});
+    let notes = |file: &Value| {
+        let p = recipe_import_preview(file.to_string().as_bytes(), &ImportLibraryFacts::default())
+            .unwrap();
+        serde_json::to_value(recipe_import_apply(&p, &choices()).unwrap()).unwrap()["recipes"][0]["notes"].clone()
+    };
+    assert_eq!(notes(&file), "Grind: 14 (Example grinder)");
+    file["description"] = json!("Sweet");
+    assert_eq!(notes(&file), "Sweet\nGrind: 14 (Example grinder)");
+    let decenza = json!({"id":1,"name":"Example","profileTitle":"Example profile","grindPinned":"4.5","rpmPinned":80});
+    assert_eq!(notes(&decenza), "Grind: 4.5 (80 rpm)");
+}
+
+/// Ext F4 and the drawn "Step 4 · Flush": a friend's newer step comes along,
+/// and the preview says so.
+#[test]
+fn a_crema_file_with_a_step_from_a_newer_crema_imports_it_as_it_is() {
+    let file = |step: Value| {
+        json!({"format": "crema.recipe", "version": 1, "profiles": [], "refs": {},
+            "recipe": {"v": 1, "id": "recipe:x", "name": "Cup", "createdAt": 1, "updatedAt": 1,
+                "steps": [{"id": "s_1", "kind": "stir", "advance": "manual"}, step]}})
+        .to_string()
+    };
+    let library = ImportLibraryFacts::default();
+    let text = file(
+        json!({"id": "s_2", "kind": "flush", "group": "machine", "label": "Flush", "seconds": 5}),
+    );
+    let preview = recipe_import_preview(text.as_bytes(), &library).unwrap();
+    assert_eq!(preview.unknown_parts, ["step 2 (Flush)"]);
+    assert!(!preview.needs_newer_crema, "the rest of it runs");
+    let result = recipe_import_apply(&preview, &choices()).unwrap();
+    let RecipeEntry::Doc(doc) = &result.recipes[0] else {
+        panic!("a recipe with a step to skip is still typed")
+    };
+    let StepKind::Unknown(step) = &doc.steps[1].kind else {
+        panic!("flush is unknown here")
+    };
+    assert_eq!(step["seconds"], 5);
+    // Not a step at all: refused in the preview, never a crash on Import.
+    for junk in [json!(5), json!([]), Value::Null] {
+        assert!(recipe_import_preview(file(junk).as_bytes(), &library).is_err());
+    }
+    let brew = text.replace("\"name\":\"Cup\"", "\"name\":\"Cup\",\"brew\":7");
+    assert_ne!(brew, text);
+    assert!(recipe_import_preview(brew.as_bytes(), &library).is_err());
+}
