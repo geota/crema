@@ -752,20 +752,27 @@ class MainViewModel @JvmOverloads constructor(
     /** Save the editor's recipe and close it. */
     fun saveRecipeDoc(): String? = guided.docEdits.save()
 
-    /**
-     * Share the editor's recipe as Crema's file (`<name>.crema-recipe.json`),
-     * with the custom profiles its shots use embedded.
-     */
-    fun shareRecipeDoc() {
-        val d = guided.docEdits.state.value ?: return
-        val profiles = d.view.steps.mapNotNull { (it.detail as? coffee.crema.core.StepDetail.Shot)?.content?.profileId }
-            .distinct()
-            .filterNot { library.isBuiltinProfile(it) }
-            .mapNotNull { library.profileJson(it) }
-        val plan = coffee.crema.ui.recipes.RecipeShare.exportPlan({ f: String, j: String -> coffee.crema.core.recipeCall(f, j) }, d.doc.toString(), profiles)
-        if (plan == null || !shareFile(getApplication(), plan.fileName, "application/json", plan.text.toByteArray(), "Share recipe")) {
-            notifyUser("Couldn’t share that recipe.")
+    private val _recipeShare = kotlinx.coroutines.flow.MutableStateFlow<coffee.crema.ui.recipes.RecipeSharing?>(null)
+
+    /** The open share sheet (recipes-unified §7.3), or null. */
+    val recipeShare: kotlinx.coroutines.flow.StateFlow<coffee.crema.ui.recipes.RecipeSharing?> = _recipeShare
+
+    /** Open the share sheet on the editor's recipe. */
+    fun shareRecipeDoc() = openRecipeShare(guided.docEdits.state.value?.doc as? kotlinx.serialization.json.JsonObject)
+
+    /** Open the share sheet on the stored recipe (or built-in) [id]. */
+    fun shareRecipe(id: String) = openRecipeShare(guided.docEdits.stored(id))
+
+    private fun openRecipeShare(doc: kotlinx.serialization.json.JsonObject?) {
+        val s = _ui.value
+        _recipeShare.value = doc?.let {
+            coffee.crema.ui.recipes.RecipeShare.formats({ f: String, j: String -> coffee.crema.core.recipeCall(f, j) }, it, library.customProfiles(), s.grinders, s.containers)
         }
+        if (_recipeShare.value == null) notifyUser("Couldn’t share that recipe.")
+    }
+
+    fun closeRecipeShare() {
+        _recipeShare.value = null
     }
 
     private val _recipeImport = kotlinx.coroutines.flow.MutableStateFlow<coffee.crema.ui.recipes.RecipeImportPreview?>(null)

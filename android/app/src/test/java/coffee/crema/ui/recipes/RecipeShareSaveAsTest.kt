@@ -90,7 +90,9 @@ class RecipeShareSaveAsTest {
         val doc = """{"v":1,"id":"$id","name":"Sample share","brew":{"method":"v60","doseG":15.0,"water":{"mode":"grams","value":250.0}},""" +
             """"steps":[{"id":"s_a","kind":"pour","group":"hand","target":{"mode":"total","g":250.0,"on":"cupScale"},"advance":"auto"}],""" +
             """"createdAt":1,"updatedAt":2}"""
-        val export = RecipeShare.exportPlan(core, doc, emptyList())!!
+        val sharing = RecipeShare.formats(core, Json.parseToJsonElement(doc).jsonObject, emptyList())!!
+        assertEquals(listOf(true, false, false), sharing.sheet.formats.map { it.file != null }, "a hand brew has only Crema's file")
+        val export = sharing.sheet.formats.first().file!!
         assertTrue(export.fileName.endsWith(".crema-recipe.json"), export.fileName)
 
         val preview = RecipeShare.preview(core, export.text, recipeNames = emptyList(), recipeIds = emptyList(), profilesJson = emptyList()).getOrThrow()

@@ -115,7 +115,7 @@ internal fun SmallSheet(onDismiss: () -> Unit, tag: String, content: @Composable
  * projection: a shot or water step, a tea; #1066), in every recipe card's
  * shape ([coffee.crema.ui.brewlog.RecipeCardLayout]): its hand brew's
  * method and numbers from the core's summary where it has one, its steps,
- * Make it now, and ⋯ with Edit, Duplicate and Delete.
+ * Make it now, and ⋯ with Edit, Duplicate, Share and Delete.
  */
 @Composable
 fun DocRecipeCard(
@@ -123,6 +123,7 @@ fun DocRecipeCard(
     onBrew: () -> Unit = {},
     onDuplicate: () -> Unit = {},
     onDelete: () -> Unit = {},
+    onShare: () -> Unit = {},
     onOpen: () -> Unit,
 ) {
     coffee.crema.ui.brewlog.RecipeCardLayout(
@@ -137,6 +138,7 @@ fun DocRecipeCard(
             listOf(
                 coffee.crema.ui.components.OverflowItem("pencil-simple", "Edit", onOpen),
                 coffee.crema.ui.components.OverflowItem("copy", "Duplicate", onDuplicate),
+                coffee.crema.ui.components.OverflowItem("share-network", "Share…", onShare),
                 coffee.crema.ui.components.OverflowItem("trash", "Delete recipe", askDelete, danger = true),
             )
         },

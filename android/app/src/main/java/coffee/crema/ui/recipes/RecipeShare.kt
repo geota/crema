@@ -1,11 +1,16 @@
 package coffee.crema.ui.recipes
 
 import coffee.crema.brew.CoreJson
+import coffee.crema.core.Container
+import coffee.crema.core.Grinder
+import coffee.crema.core.RecipeShareSheet
+import coffee.crema.ui.coreJson
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -17,15 +22,15 @@ import kotlinx.serialization.json.putJsonArray
 
 /*
  * Crema's share file and import (recipes-unified §7.3, R11). All mapping is
- * the core's: `recipe_export_plan` writes `<name>.crema-recipe.json` with the
- * custom profiles its shots use; `recipe_import_preview` reads that file (or
+ * the core's: `recipe_share_formats` writes the recipe for Crema, decaid and
+ * Decenza and says what each file holds; `recipe_import_preview` reads that file (or
  * a DSx2 favourite, a Decenza recipe) against the library, and
  * `recipe_import_apply` turns the preview and the person's choices into
  * recipes and profiles to write. The shell only reads and writes files.
  */
 
-/** The file to share: its name, what the sheet calls the format, and its text. */
-data class RecipeExport(val fileName: String, val label: String, val text: String)
+/** The open share sheet: the recipe's [name] and hand-brew [method], and its formats. */
+data class RecipeSharing(val name: String, val method: String?, val sheet: RecipeShareSheet)
 
 /** One reference the import matched (a profile, a coffee, a grinder, a vessel). */
 data class ImportMatchLine(val key: String, val name: String?, val required: Boolean, val matched: Boolean)
@@ -45,21 +50,33 @@ data class RecipeImportPreview(
 data class RecipeImportResult(val recipes: List<String>, val profiles: List<String>)
 
 object RecipeShare {
-    /** The share file for [docJson], embedding [profilesJson] (core profiles) its shots use. */
-    fun exportPlan(
+    /**
+     * [doc] in every format it can be shared in: [profilesJson] are the custom
+     * profiles (core JSON), [grinders] and [containers] the library's, which
+     * the files name. Null when the core can't share it.
+     */
+    fun formats(
         core: (String, String) -> String,
-        docJson: String,
+        doc: JsonObject,
         profilesJson: List<String>,
-        grinders: List<JsonObject> = emptyList(),
-    ): RecipeExport? = runCatching {
+        grinders: List<Grinder> = emptyList(),
+        containers: List<Container> = emptyList(),
+    ): RecipeSharing? = runCatching {
         val input = buildJsonObject {
-            put("doc", CoreJson.parseToJsonElement(docJson))
+            put("doc", doc)
             put("profiles", JsonArray(profilesJson.map { CoreJson.parseToJsonElement(it) }))
-            put("grinders", JsonArray(grinders))
-            put("containers", JsonArray(emptyList()))
+            putJsonArray("grinders") {
+                for (g in grinders) addJsonObject { put("id", g.id); put("name", g.name); put("presetId", g.presetId) }
+            }
+            putJsonArray("containers") {
+                for (c in containers) addJsonObject { put("id", c.id); put("name", c.name); put("emptyWeightG", c.emptyG) }
+            }
         }
-        val o = CoreJson.parseToJsonElement(core("recipe_export_plan", input.toString())).jsonObject
-        RecipeExport(o.str("fileName") ?: return null, o.str("label") ?: "Crema format", o.str("text") ?: return null)
+        RecipeSharing(
+            name = doc.str("name")?.takeIf { it.isNotBlank() } ?: "recipe",
+            method = (doc["brew"] as? JsonObject)?.str("method"),
+            sheet = coreJson.decodeFromString(RecipeShareSheet.serializer(), core("recipe_share_formats", input.toString())),
+        )
     }.getOrNull()
 
     /**

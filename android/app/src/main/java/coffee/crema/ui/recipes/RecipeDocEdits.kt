@@ -146,8 +146,11 @@ class RecipeDocEdits(
         return open(owner, stored)
     }
 
+    /** The stored recipe (or built-in) [id], or null. */
+    fun stored(id: String): JsonObject? = docOf(id)?.let { runCatching { CoreJson.parseToJsonElement(it) }.getOrNull() } as? JsonObject
+
     fun open(owner: String, id: String): Boolean {
-        val doc = docOf(id)?.let { runCatching { CoreJson.parseToJsonElement(it) }.getOrNull() } ?: return false
+        val doc = stored(id) ?: return false
         return start(owner, doc, isNew = false)
     }
 
