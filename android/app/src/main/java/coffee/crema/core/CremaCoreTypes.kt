@@ -9778,6 +9778,190 @@ data class RecipeTemplateInfo (
 	val checked: Boolean
 )
 
+/// Generated type representing the anonymous struct variant `SetName` of the `RecipeEditOp` Rust enum
+@Serializable
+data class RecipeEditOpSetNameInner (
+	val name: String
+)
+
+/// Generated type representing the anonymous struct variant `SetDetails` of the `RecipeEditOp` Rust enum
+@Serializable
+data class RecipeEditOpSetDetailsInner (
+	val drinker: String? = null,
+	val notes: String? = null
+)
+
+/// Generated type representing the anonymous struct variant `SetPinned` of the `RecipeEditOp` Rust enum
+@Serializable
+data class RecipeEditOpSetPinnedInner (
+	val rank: UInt? = null
+)
+
+/// Generated type representing the anonymous struct variant `SetIcon` of the `RecipeEditOp` Rust enum
+@Serializable
+data class RecipeEditOpSetIconInner (
+	val glyph: String? = null
+)
+
+/// Generated type representing the anonymous struct variant `SetUsually` of the `RecipeEditOp` Rust enum
+@Serializable
+data class RecipeEditOpSetUsuallyInner (
+	val coffee: UsualCoffee? = null,
+	val grinderId: String? = null
+)
+
+/// Generated type representing the anonymous struct variant `SetWeighOn` of the `RecipeEditOp` Rust enum
+@Serializable
+data class RecipeEditOpSetWeighOnInner (
+	val on: DeviceRole
+)
+
+/// Generated type representing the anonymous struct variant `SetGrinderSettings` of the `RecipeEditOp` Rust enum
+@Serializable
+data class RecipeEditOpSetGrinderSettingsInner (
+	val model: String,
+	val settingsJson: String? = null
+)
+
+/// Generated type representing the anonymous struct variant `SetBrew` of the `RecipeEditOp` Rust enum
+@Serializable
+data class RecipeEditOpSetBrewInner (
+	val change: BrewChange
+)
+
+/// Generated type representing the anonymous struct variant `AddStep` of the `RecipeEditOp` Rust enum
+@Serializable
+data class RecipeEditOpAddStepInner (
+	val kind: StepKindName,
+	val at: UInt? = null,
+	val method: String? = null,
+	val profile: ShotProfile? = null
+)
+
+/// Generated type representing the anonymous struct variant `RemoveStep` of the `RecipeEditOp` Rust enum
+@Serializable
+data class RecipeEditOpRemoveStepInner (
+	val id: String
+)
+
+/// Generated type representing the anonymous struct variant `MoveStep` of the `RecipeEditOp` Rust enum
+@Serializable
+data class RecipeEditOpMoveStepInner (
+	val id: String,
+	val to: UInt
+)
+
+/// Generated type representing the anonymous struct variant `SetStepLabel` of the `RecipeEditOp` Rust enum
+@Serializable
+data class RecipeEditOpSetStepLabelInner (
+	val id: String,
+	val label: String? = null
+)
+
+/// Generated type representing the anonymous struct variant `SetStepField` of the `RecipeEditOp` Rust enum
+@Serializable
+data class RecipeEditOpSetStepFieldInner (
+	val id: String,
+	val field: StepField
+)
+
+/// Generated type representing the anonymous struct variant `RestoreFields` of the `RecipeEditOp` Rust enum
+@Serializable
+data class RecipeEditOpRestoreFieldsInner (
+	val fields: kotlinx.serialization.json.JsonElement
+)
+
+/// An edit (§6.3).
+@Serializable
+sealed class RecipeEditOp {
+	/// The name as typed; a cleared name is stored empty and shown as the
+	/// suggestion.
+	@Serializable
+	@SerialName("setName")
+	data class SetName(val content: RecipeEditOpSetNameInner): RecipeEditOp()
+	@Serializable
+	@SerialName("setDetails")
+	data class SetDetails(val content: RecipeEditOpSetDetailsInner): RecipeEditOp()
+	/// The user's order among pins; `None` = not pinned.
+	@Serializable
+	@SerialName("setPinned")
+	data class SetPinned(val content: RecipeEditOpSetPinnedInner): RecipeEditOp()
+	/// A cup, a brewer or a glyph; `None` = drawn from the steps.
+	@Serializable
+	@SerialName("setIcon")
+	data class SetIcon(val content: RecipeEditOpSetIconInner): RecipeEditOp()
+	@Serializable
+	@SerialName("setUsually")
+	data class SetUsually(val content: RecipeEditOpSetUsuallyInner): RecipeEditOp()
+	/// The scale a recipe with no machine step weighs on (DECISIONS X48):
+	/// the cup scale or the dose scale.
+	@Serializable
+	@SerialName("setWeighOn")
+	data class SetWeighOn(val content: RecipeEditOpSetWeighOnInner): RecipeEditOp()
+	/// One grinder model's settings, a JSON object; `None` removes them.
+	@Serializable
+	@SerialName("setGrinderSettings")
+	data class SetGrinderSettings(val content: RecipeEditOpSetGrinderSettingsInner): RecipeEditOp()
+	@Serializable
+	@SerialName("setBrew")
+	data class SetBrew(val content: RecipeEditOpSetBrewInner): RecipeEditOp()
+	@Serializable
+	@SerialName("removeHandBrew")
+	object RemoveHandBrew: RecipeEditOp()
+	/// Add a step of `kind` at `at` (the end when `None`). A kind that
+	/// suggests a hand brew adds one when there is none, for `method` (else
+	/// a pour-over). A Shot needs its `profile`.
+	@Serializable
+	@SerialName("addStep")
+	data class AddStep(val content: RecipeEditOpAddStepInner): RecipeEditOp()
+	@Serializable
+	@SerialName("removeStep")
+	data class RemoveStep(val content: RecipeEditOpRemoveStepInner): RecipeEditOp()
+	/// Move a step to index `to`; ids are kept.
+	@Serializable
+	@SerialName("moveStep")
+	data class MoveStep(val content: RecipeEditOpMoveStepInner): RecipeEditOp()
+	/// The label; `None` or blank = the kind's default.
+	@Serializable
+	@SerialName("setStepLabel")
+	data class SetStepLabel(val content: RecipeEditOpSetStepLabelInner): RecipeEditOp()
+	@Serializable
+	@SerialName("setStepField")
+	data class SetStepField(val content: RecipeEditOpSetStepFieldInner): RecipeEditOp()
+	/// Put top-level fields back as they were: the undo of every other op.
+	/// `fields` is an object of the stored keys and their values.
+	@Serializable
+	@SerialName("restoreFields")
+	data class RestoreFields(val content: RecipeEditOpRestoreFieldsInner): RecipeEditOp()
+}
+
+/// One difference, as the sheet draws it.
+@Serializable
+data class RecipeUpdateRow (
+	/// The step it is on; `None` for the hand brew's dose.
+	val stepId: String? = null,
+	/// "Yield"; "Pour · step 3" when another row has the same name.
+	val label: String,
+	/// What the recipe says now.
+	val from: String,
+	/// What this cup would write.
+	val to: String,
+	/// Where the new value comes from.
+	val note: String,
+	val defaultTicked: Boolean,
+	/// The edit that writes it.
+	val change: RecipeEditOp
+)
+
+/// What [`recipe_update_diff`] returns.
+@Serializable
+data class RecipeUpdateDiff (
+	/// The differences in the recipe's order; empty when there is none.
+	val rows: List<RecipeUpdateRow>,
+	/// The line under the rows; `None` when there are none.
+	val note: String? = null
+)
+
 /// [`record_deleted_shots`]' input. Every field but `restored` is required.
 @Serializable
 data class RecordDeletedInput (
@@ -14401,163 +14585,6 @@ enum class QueueOp(val string: String) {
 	/// Delete a remote row.
 	@SerialName("Delete")
 	Delete("Delete"),
-}
-
-/// Generated type representing the anonymous struct variant `SetName` of the `RecipeEditOp` Rust enum
-@Serializable
-data class RecipeEditOpSetNameInner (
-	val name: String
-)
-
-/// Generated type representing the anonymous struct variant `SetDetails` of the `RecipeEditOp` Rust enum
-@Serializable
-data class RecipeEditOpSetDetailsInner (
-	val drinker: String? = null,
-	val notes: String? = null
-)
-
-/// Generated type representing the anonymous struct variant `SetPinned` of the `RecipeEditOp` Rust enum
-@Serializable
-data class RecipeEditOpSetPinnedInner (
-	val rank: UInt? = null
-)
-
-/// Generated type representing the anonymous struct variant `SetIcon` of the `RecipeEditOp` Rust enum
-@Serializable
-data class RecipeEditOpSetIconInner (
-	val glyph: String? = null
-)
-
-/// Generated type representing the anonymous struct variant `SetUsually` of the `RecipeEditOp` Rust enum
-@Serializable
-data class RecipeEditOpSetUsuallyInner (
-	val coffee: UsualCoffee? = null,
-	val grinderId: String? = null
-)
-
-/// Generated type representing the anonymous struct variant `SetWeighOn` of the `RecipeEditOp` Rust enum
-@Serializable
-data class RecipeEditOpSetWeighOnInner (
-	val on: DeviceRole
-)
-
-/// Generated type representing the anonymous struct variant `SetGrinderSettings` of the `RecipeEditOp` Rust enum
-@Serializable
-data class RecipeEditOpSetGrinderSettingsInner (
-	val model: String,
-	val settingsJson: String? = null
-)
-
-/// Generated type representing the anonymous struct variant `SetBrew` of the `RecipeEditOp` Rust enum
-@Serializable
-data class RecipeEditOpSetBrewInner (
-	val change: BrewChange
-)
-
-/// Generated type representing the anonymous struct variant `AddStep` of the `RecipeEditOp` Rust enum
-@Serializable
-data class RecipeEditOpAddStepInner (
-	val kind: StepKindName,
-	val at: UInt? = null,
-	val method: String? = null,
-	val profile: ShotProfile? = null
-)
-
-/// Generated type representing the anonymous struct variant `RemoveStep` of the `RecipeEditOp` Rust enum
-@Serializable
-data class RecipeEditOpRemoveStepInner (
-	val id: String
-)
-
-/// Generated type representing the anonymous struct variant `MoveStep` of the `RecipeEditOp` Rust enum
-@Serializable
-data class RecipeEditOpMoveStepInner (
-	val id: String,
-	val to: UInt
-)
-
-/// Generated type representing the anonymous struct variant `SetStepLabel` of the `RecipeEditOp` Rust enum
-@Serializable
-data class RecipeEditOpSetStepLabelInner (
-	val id: String,
-	val label: String? = null
-)
-
-/// Generated type representing the anonymous struct variant `SetStepField` of the `RecipeEditOp` Rust enum
-@Serializable
-data class RecipeEditOpSetStepFieldInner (
-	val id: String,
-	val field: StepField
-)
-
-/// Generated type representing the anonymous struct variant `RestoreFields` of the `RecipeEditOp` Rust enum
-@Serializable
-data class RecipeEditOpRestoreFieldsInner (
-	val fields: kotlinx.serialization.json.JsonElement
-)
-
-/// An edit (§6.3).
-@Serializable
-sealed class RecipeEditOp {
-	/// The name as typed; a cleared name is stored empty and shown as the
-	/// suggestion.
-	@Serializable
-	@SerialName("setName")
-	data class SetName(val content: RecipeEditOpSetNameInner): RecipeEditOp()
-	@Serializable
-	@SerialName("setDetails")
-	data class SetDetails(val content: RecipeEditOpSetDetailsInner): RecipeEditOp()
-	/// The user's order among pins; `None` = not pinned.
-	@Serializable
-	@SerialName("setPinned")
-	data class SetPinned(val content: RecipeEditOpSetPinnedInner): RecipeEditOp()
-	/// A cup, a brewer or a glyph; `None` = drawn from the steps.
-	@Serializable
-	@SerialName("setIcon")
-	data class SetIcon(val content: RecipeEditOpSetIconInner): RecipeEditOp()
-	@Serializable
-	@SerialName("setUsually")
-	data class SetUsually(val content: RecipeEditOpSetUsuallyInner): RecipeEditOp()
-	/// The scale a recipe with no machine step weighs on (DECISIONS X48):
-	/// the cup scale or the dose scale.
-	@Serializable
-	@SerialName("setWeighOn")
-	data class SetWeighOn(val content: RecipeEditOpSetWeighOnInner): RecipeEditOp()
-	/// One grinder model's settings, a JSON object; `None` removes them.
-	@Serializable
-	@SerialName("setGrinderSettings")
-	data class SetGrinderSettings(val content: RecipeEditOpSetGrinderSettingsInner): RecipeEditOp()
-	@Serializable
-	@SerialName("setBrew")
-	data class SetBrew(val content: RecipeEditOpSetBrewInner): RecipeEditOp()
-	@Serializable
-	@SerialName("removeHandBrew")
-	object RemoveHandBrew: RecipeEditOp()
-	/// Add a step of `kind` at `at` (the end when `None`). A kind that
-	/// suggests a hand brew adds one when there is none, for `method` (else
-	/// a pour-over). A Shot needs its `profile`.
-	@Serializable
-	@SerialName("addStep")
-	data class AddStep(val content: RecipeEditOpAddStepInner): RecipeEditOp()
-	@Serializable
-	@SerialName("removeStep")
-	data class RemoveStep(val content: RecipeEditOpRemoveStepInner): RecipeEditOp()
-	/// Move a step to index `to`; ids are kept.
-	@Serializable
-	@SerialName("moveStep")
-	data class MoveStep(val content: RecipeEditOpMoveStepInner): RecipeEditOp()
-	/// The label; `None` or blank = the kind's default.
-	@Serializable
-	@SerialName("setStepLabel")
-	data class SetStepLabel(val content: RecipeEditOpSetStepLabelInner): RecipeEditOp()
-	@Serializable
-	@SerialName("setStepField")
-	data class SetStepField(val content: RecipeEditOpSetStepFieldInner): RecipeEditOp()
-	/// Put top-level fields back as they were: the undo of every other op.
-	/// `fields` is an object of the stored keys and their values.
-	@Serializable
-	@SerialName("restoreFields")
-	data class RestoreFields(val content: RecipeEditOpRestoreFieldsInner): RecipeEditOp()
 }
 
 /// What a failed OAuth refresh means for the session (both shells; web
