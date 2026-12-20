@@ -1433,6 +1433,7 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 			return {
 				...snapshot,
 				scaleWeight: null,
+				scaleFlow: null,
 				eventLog: appendLog(snapshot.eventLog, 'Scale stale')
 			};
 		case 'ScaleLinkDead':
