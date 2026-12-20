@@ -56,7 +56,8 @@
 //!   weigh: the time set, once the DE1 holds it, or why none is.
 //! - **The card's own timers** (#848): −5 s, Top up 5 s and the calibration
 //!   sheet's 120 s are [`crate::steam_timers`]'s. The last two stand in for
-//!   the time here, which is kept behind them.
+//!   the time here, which is kept behind them. The sheet gets the milk on
+//!   the scale with the feature off too, and no time from it.
 //!
 //! The calibration and the stops persist per DE1 (by serial) in one
 //! device-local blob, as the warm-up model does:
@@ -1108,6 +1109,15 @@ impl CremaCore {
                 // The user's own time goes back on.
                 self.steam_milk.applied = None;
             }
+            // The calibration sheet asks for the jug on the scale all the
+            // same: its milk, and no time from it.
+            if let Some(w) = steady
+                .as_ref()
+                .filter(|_| self.steam_milk.timers.is_calibrating())
+            {
+                milk_g = Some(w.milk_g);
+                self.steam_milk.note_weigh(w.milk_g, now);
+            }
             SteamMilkStatus::Off
         } else if recipe {
             (milk_g, time) = self.steam_milk_for_step(weigh);
@@ -1416,10 +1426,14 @@ impl CremaCore {
         let now = self.clock;
         let t = &self.steam_milk;
         // Only a fresh weigh tells this steam's milk, and a top-up's was
-        // steamed already: its 5 s say nothing about that weigh.
+        // steamed already: its 5 s say nothing about that weigh. With the
+        // feature off only the calibration sheet follows the scale.
+        let followed = t.enabled || t.timers.is_calibrating();
         let milk_g = t
             .last_weigh
-            .filter(|&(_, at)| now.saturating_sub(at) <= WEIGH_FRESH && !t.timers.topping_up())
+            .filter(|&(_, at)| {
+                followed && now.saturating_sub(at) <= WEIGH_FRESH && !t.timers.topping_up()
+            })
             .map(|(g, _)| g);
         let start = SteamStart {
             milk_g,
