@@ -30,7 +30,7 @@ class TareRefusedMessageTest {
             scope = scope,
             json = json,
             log = {},
-            writeDe1 = { _, _, _, _, _ -> false },
+            writeDe1 = { _, _, _, _, _, _ -> false },
             writeScale = { writes += it },
             profileWriteFailed = { "{}" },
             dispatcher = dispatcher,

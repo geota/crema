@@ -31,7 +31,7 @@ class ScaleTimerSendsTest {
             scope = scope,
             json = Json { ignoreUnknownKeys = true },
             log = { log += it },
-            writeDe1 = { _, _, _, _, _ -> false },
+            writeDe1 = { _, _, _, _, _, _ -> false },
             writeScale = { bytes -> writes += bytes.map { it.toInt() and 0xFF } },
             profileWriteFailed = { "{}" },
             dispatcher = dispatcher,

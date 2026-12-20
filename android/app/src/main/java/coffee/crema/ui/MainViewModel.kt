@@ -206,10 +206,10 @@ class MainViewModel @JvmOverloads constructor(
         scope = viewModelScope,
         json = json,
         log = { appendLog(it) },
-        writeDe1 = { target, bytes, urgent, ackUploadId, beforeWrite ->
+        writeDe1 = { target, bytes, urgent, ackUploadId, beforeWrite, order ->
             de1WritesForTest?.invoke(target, bytes, urgent)
             de1TransportForTest?.invoke(beforeWrite)
-                ?: ble.writeCharacteristic(target, bytes, urgent = urgent, ackUploadId = ackUploadId, beforeWrite = beforeWrite)
+                ?: ble.writeCharacteristic(target, bytes, urgent = urgent, ackUploadId = ackUploadId, beforeWrite = beforeWrite, order = order)
         },
         writeScale = { bytes -> scale.writeCommand(bytes) },
         writeGrinder = { bytes -> grinder.writeCommand(bytes) },

@@ -1,6 +1,8 @@
 package coffee.crema.ui
 
 import android.os.SystemClock
+import coffee.crema.ble.SettingWriteOrder
+import coffee.crema.ble.SettingWriteOrder.Drop
 import coffee.crema.core.Command
 import coffee.crema.core.CoreOutput
 import coffee.crema.core.Event
@@ -38,8 +40,9 @@ internal class CoreLane(
     private val json: Json,
     private val log: (String) -> Unit,
     /** One DE1 write ([coffee.crema.ble.De1BleManager.writeCharacteristic]):
-     *  target, bytes, the urgent (stop) lane, and the ack's upload id. */
-    private val writeDe1: suspend (WriteTarget, ByteArray, Boolean, () -> UInt?, (() -> Boolean)?) -> Boolean,
+     *  target, bytes, the urgent (stop) lane, the ack's upload id, the
+     *  write's guard, and a setting write's place. */
+    private val writeDe1: suspend (WriteTarget, ByteArray, Boolean, () -> UInt?, (() -> Boolean)?, SettingWriteOrder.Place?) -> Boolean,
     /** One scale write ([coffee.crema.ble.ScaleBleManager.writeCommand]). */
     private val writeScale: suspend (ByteArray) -> Unit,
     /** One grinder write ([coffee.crema.ble.GrinderBleManager.writeCommand]);
@@ -94,6 +97,9 @@ internal class CoreLane(
     /** Which profile writes may still go out and be acked (cohort review 2026-10-28, #2 N2). */
     private val profileWrites = ProfileWriteGenerations()
 
+    /** An older write of a setting never lands after a newer one (#1143). */
+    private val settingOrder = SettingWriteOrder()
+
     /** The DE1's last `MachineStateChanged`, null once the link goes: an
      *  idle-only steam-timeout packet (#847) reaches the DE1 only while it
      *  is still Idle when it leaves the BLE queue. */
@@ -109,6 +115,7 @@ internal class CoreLane(
     fun de1LinkLost() {
         de1Link += 1
         machineState = null
+        settingOrder.linkLost()
     }
 
     /**
@@ -340,6 +347,9 @@ internal class CoreLane(
      * and the rest still go out, as before. The BLE manager maps each target
      * to a UUID and writes; a profile header / frame write also gets its
      * synthesized ack. This is the machine-control path (AND5).
+     *
+     * A setting write is numbered here ([SettingWriteOrder]), so call this in
+     * the order of the outputs.
      */
     private fun executeDe1Writes(
         writes: List<Command.WriteCharacteristic>,
@@ -354,8 +364,9 @@ internal class CoreLane(
         // older upload's remaining writes (cohort review 2026-10-28, #2 N2).
         val profileBatch = profileWrites.begin(batch.map { it.content.target }, uploadId)
         if (profileWrites.unnamed(profileBatch)) log(UNNAMED_PROFILE_BATCH_LOG)
+        val places = batch.map { settingOrder.place(it.content.target, it.content.data) }
         scope.launch {
-            executeInOrder(batch) { c ->
+            executeInOrder(batch.zip(places)) { (c, place) ->
                 val profile = profileBatch?.takeIf { isProfileWriteTarget(c.content.target) }
                 // A debug build's armed fault drops a plain requested-state
                 // write here, as a lost write (logged). A Stop never comes
@@ -388,14 +399,21 @@ internal class CoreLane(
                     // write starts, where the handle is taken.
                     if (link != de1Link) held = true
                     val delivered = !held &&
-                        deliverDe1Write(c, stopWrite = false, beforeDe1Write = guard)
+                        deliverDe1Write(c, stopWrite = false, beforeDe1Write = guard, place = place)
                     if (c.content.target == WriteTarget.De1MmrWrite) {
                         val bytes = c.content.data.map { it.toByte() }.toByteArray()
-                        mmrWriteResult?.let { deliver(it(bytes, delivered)) }
+                        // Skipped for a newer write of the register: settled,
+                        // not failed, or the core would send the old one again.
+                        val settled = delivered || place?.dropped == Drop.SUPERSEDED
+                        mmrWriteResult?.let { deliver(it(bytes, settled)) }
                     }
                     if (idleOnly) {
                         val bytes = c.content.data.map { it.toByte() }.toByteArray()
-                        val outcome = if (delivered || held) delivered else null
+                        // Skipped for a newer packet: null, so the core sends
+                        // the settings it wants now once more, never these.
+                        // For a link that has gone: surely not written.
+                        val unwritten = held || place?.dropped == Drop.LINK_LOST
+                        val outcome = if (delivered || unwritten) delivered else null
                         shotSettingsWriteResult?.let { deliver(it(bytes, outcome)) }
                     }
                     return@executeInOrder
@@ -425,6 +443,7 @@ internal class CoreLane(
         command: Command.WriteCharacteristic,
         stopWrite: Boolean,
         beforeDe1Write: (() -> Boolean)? = null,
+        place: SettingWriteOrder.Place? = null,
         ackUploadId: () -> UInt? = { null },
     ): Boolean {
         val bytes = command.content.data
@@ -444,7 +463,7 @@ internal class CoreLane(
                 // Stop writes ride the urgent lane (issue #15): they preempt any
                 // in-flight non-critical GATT op instead of queuing behind it on
                 // the global op mutex.
-                val written = writeDe1(command.content.target, bytes, stopWrite, ackUploadId, beforeDe1Write)
+                val written = writeDe1(command.content.target, bytes, stopWrite, ackUploadId, beforeDe1Write, place)
                 if (stopWrite && written) {
                     log("Stop write delivered in ${SystemClock.elapsedRealtime() - queuedAt} ms")
                 }
