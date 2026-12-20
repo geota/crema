@@ -307,6 +307,7 @@ fun HistoryScreen(
     val draftRow = remember(ui.history.version, edits.draft?.shotId) { edits.draft?.shotId?.let { id -> ui.history[id] } }
     val unsaved = edits.unsaved(draftRow)
     val selected = shotDetailShown(listedSelection, draftRow, unsaved)
+    val updatable = coffee.crema.ui.recipes.rememberUpdatableRecipe(vm, selected, ui)
     coffee.crema.ui.components.rememberConfirmLeave(dirty = unsaved, handleBack = unsaved, onLeave = { draftRow?.let { edits.discard(it.id) } })
     val leaveGuard = coffee.crema.ui.components.LocalLeaveGuard.current
     val pickShot: (String) -> Unit = { id ->
@@ -755,6 +756,8 @@ fun HistoryScreen(
                             },
                             onStartFromShot = { vm.startFromShot(selected.id) },
                             onSaveAsRecipe = { vm.startSaveAsRecipe(coffee.crema.ui.recipes.RecipeDocOwner.HISTORY, selected.id) }.takeIf { ui.recipeRun.onRecipes },
+                            updateRecipe = updatable,
+                            onUpdateRecipe = { vm.startRecipeUpdate(selected.id) },
                             onLoadOnBrew = { vm.loadProfileOnBrew(selected.profileName) },
                             onExport = { exportScope.launch { vm.shotFile(selected.id)?.let { (name, text) -> launchSave(name, text) } } },
                             hasCapture = selectedHasCapture,
@@ -834,6 +837,7 @@ fun HistoryScreen(
     LogBrewSheet(vm, owner = BrewLogOwner.HISTORY)
     // Save as recipe (R11): the Includes sheet, then the step editor over History.
     coffee.crema.ui.recipes.SaveAsRecipeSheet(vm)
+    coffee.crema.ui.recipes.UpdateRecipeSheet(vm.recipeUpdates)
     coffee.crema.ui.recipes.RecipeDocEditorSheet(vm, owner = coffee.crema.ui.recipes.RecipeDocOwner.HISTORY)
 }
 
@@ -1171,6 +1175,9 @@ private fun ShotDetail(
     onStartFromShot: (() -> Unit)? = null,
     /** Save as recipe (recipes-unified §6.1): the Includes sheet; null without the recipe boot. */
     onSaveAsRecipe: (() -> Unit)? = null,
+    /** "Update … from this" (recipes-unified §4.6): the name of the recipe this row's run can update; null = not offered. */
+    updateRecipe: String? = null,
+    onUpdateRecipe: () -> Unit = {},
     /** Brew rows (issue #10): re-open the Log-brew form seeded from this
      *  brew, dated now — the Brew Log's "Start from this shot" sibling. */
     onLogAgain: (() -> Unit)? = null,
@@ -1351,6 +1358,7 @@ private fun ShotDetail(
                         // "Log again" is the dial-in loop's sibling, and logged
                         // brews never touch Visualizer.
                         onLogAgain?.let { add(OverflowItem("arrow-counter-clockwise", "Log again", it)) }
+                        updateRecipe?.let { add(OverflowItem("arrow-right", "Update $it from this", onUpdateRecipe)) }
                         onSaveAsRecipe?.let { add(OverflowItem("book-open", "Save as recipe…", it)) }
                         add(OverflowItem("download-simple", "Download shot", onExport))
                         onPinnedChange?.let { add(OverflowItem(if (shot.pinned) "push-pin-fill" else "push-pin", if (shot.pinned) "Unpin" else "Pin", { it(!shot.pinned) })) }
@@ -1361,6 +1369,7 @@ private fun ShotDetail(
                     // The full dial-in leads; the profile-only reload stays for
                     // users who want just the recipe (web SplitButton parity).
                     onStartFromShot?.let { add(OverflowItem("coffee", "Start from this shot", it)) }
+                    updateRecipe?.let { add(OverflowItem("arrow-right", "Update $it from this", onUpdateRecipe)) }
                     onSaveAsRecipe?.let { add(OverflowItem("book-open", "Save as recipe…", it)) }
                     add(OverflowItem("arrow-counter-clockwise", "Load profile only", onLoadOnBrew))
                     add(OverflowItem("download-simple", "Download shot", onExport))

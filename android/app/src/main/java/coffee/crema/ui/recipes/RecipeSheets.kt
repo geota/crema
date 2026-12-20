@@ -99,7 +99,7 @@ fun RecipeImportSheet(vm: MainViewModel) {
 }
 
 @Composable
-private fun SmallSheet(onDismiss: () -> Unit, tag: String, content: @Composable () -> Unit) {
+internal fun SmallSheet(onDismiss: () -> Unit, tag: String, content: @Composable () -> Unit) {
     Dialog(onDismissRequest = onDismiss) {
         Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface, modifier = Modifier.widthIn(max = 480.dp).testTag(tag)) {
             Column(
