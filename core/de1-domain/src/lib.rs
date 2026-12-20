@@ -161,6 +161,7 @@ pub mod retention_fit;
 pub mod run_detail;
 pub mod run_history;
 pub mod run_record;
+pub mod run_row;
 pub mod saver;
 pub mod saver_presence;
 pub mod saw_learning;
@@ -665,6 +666,7 @@ pub use run_record::{
     Measurement, MeasurementBasis, MeasurementEntry, MeasurementSource, PartDetail, PartRecord,
     PartStatus, RunPart, RunRecord, RunRef, RunStatus, WaterBasis, WaterSource,
 };
+pub use run_row::{RunRowTag, RunRowView, run_row_view, run_row_views_json};
 pub use saver::{
     SaverBeanLine, SaverFreshness, SaverLine, SaverSnapshot, SaverTone, saver_bean_line,
     saver_bean_line_json, saver_status_lines, saver_status_lines_json,

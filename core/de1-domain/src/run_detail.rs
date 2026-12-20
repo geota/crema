@@ -492,14 +492,14 @@ fn join_facts(facts: Vec<Vec<RunDetailText>>) -> Vec<RunDetailText> {
 }
 
 /// "Not part of a recipe" took its shot away (§4.3).
-fn taken_out(part: &PartRecord) -> bool {
+pub(crate) fn taken_out(part: &PartRecord) -> bool {
     part.extra
         .get("detachedShotId")
         .is_some_and(|v| !v.is_null())
 }
 
 /// A step's name and kind without its recipe.
-fn name_of(part: &PartRecord) -> (String, Option<StepKindName>) {
+pub(crate) fn name_of(part: &PartRecord) -> (String, Option<StepKindName>) {
     let (kind, title) = match &part.detail {
         PartDetail::Shot { .. } => (StepKindName::Shot, None),
         PartDetail::Steam { .. } => (StepKindName::Steam, None),
@@ -512,7 +512,7 @@ fn name_of(part: &PartRecord) -> (String, Option<StepKindName>) {
 }
 
 /// How a partial run ended, and why its later steps didn't run.
-fn ended(reason: Option<&str>) -> (Option<&'static str>, Option<&'static str>) {
+pub(crate) fn ended(reason: Option<&str>) -> (Option<&'static str>, Option<&'static str>) {
     match reason {
         Some(end_reason::ENDED) => (
             Some("ended early"),
@@ -532,6 +532,27 @@ fn ended(reason: Option<&str>) -> (Option<&'static str>, Option<&'static str>) {
         ),
         _ => (None, None),
     }
+}
+
+/// "3 min 10 s". A run that timed out lasted as long as nobody came back.
+pub(crate) fn run_time(run: &RunRecord) -> Option<String> {
+    let timed_out = matches!(
+        run.end_reason.as_deref(),
+        Some(end_reason::TIMED_OUT | end_reason::TIMED_OUT_CLOSED)
+    );
+    let ms = run.ended_at?.checked_sub(run.started_at)?;
+    let ms = u64::try_from(ms).ok().filter(|ms| *ms >= 1000)?;
+    (!timed_out).then(|| long_time(ms / 1000))
+}
+
+/// The library doesn't hold `recipe_id`, or holds it deleted. A library that
+/// can't be read says nothing.
+pub(crate) fn gone(recipe_id: &str, library: Option<&[RunDetailRecipe]>) -> bool {
+    library.is_some_and(|l| {
+        l.iter()
+            .find(|r| r.id == recipe_id)
+            .is_none_or(|r| r.deleted_at.is_some())
+    })
 }
 
 /// "ratio 1:16.7 of a 16.2 g dose": the water as weighed over the dose used.
@@ -604,27 +625,14 @@ pub fn run_detail_view(
 
     let partial = run.status == RunStatus::Partial;
     let mut facts = Vec::new();
-    // A run that timed out lasted as long as nobody came back.
-    let timed_out = matches!(
-        run.end_reason.as_deref(),
-        Some(end_reason::TIMED_OUT | end_reason::TIMED_OUT_CLOSED)
-    );
     if partial && let Some(why) = why {
         facts.push(why.to_owned());
     }
-    if !timed_out
-        && let Some(ms) = run
-            .ended_at
-            .and_then(|e| e.checked_sub(run.started_at))
-            .and_then(|ms| u64::try_from(ms).ok())
-            .filter(|ms| *ms >= 1000)
-    {
-        facts.push(long_time(ms / 1000));
-    }
+    facts.extend(run_time(run));
     facts.extend(ratio_fact(run, frozen.as_ref(), units));
 
     let entry = library.map(|l| l.iter().find(|r| r.id == run.recipe_id));
-    let deleted = entry.is_some_and(|r| r.is_none_or(|r| r.deleted_at.is_some()));
+    let deleted = gone(&run.recipe_id, library);
     RunDetailView {
         name: run.recipe_name.trim().to_owned(),
         status: match run.status {

@@ -839,6 +839,14 @@ impl HistoryDb {
         self.sync(|s| s.get_run(id))
     }
 
+    /// The raw runs of a page of rows, from a JSON list of ids; a missing
+    /// one is left out.
+    #[wasm_bindgen(js_name = getRuns)]
+    pub fn get_runs(&self, ids_json: &str) -> Result<String, JsValue> {
+        let ids: Vec<String> = parse(ids_json)?;
+        self.sync(|s| s.get_runs(&ids))
+    }
+
     /// Keyset page of records, preserving opaque rows.
     #[wasm_bindgen(js_name = runsAfter)]
     pub fn runs_after(&self, json: &str) -> Result<String, JsValue> {

@@ -69,6 +69,7 @@ pub const RECIPE_CALL_FNS: &[&str] = &[
     "recipe_update_diff",
     "apply_recipe_update",
     "run_detail_view",
+    "run_row_views",
 ];
 
 /// Call the recipe function `fn_name` with a JSON input; its JSON output.
@@ -108,6 +109,7 @@ pub fn recipe_call(fn_name: &str, input_json: &str) -> Result<String, String> {
         "recipe_update_diff" => recipe_update_diff_json(input_json),
         "apply_recipe_update" => apply_recipe_update_json(input_json),
         "run_detail_view" => crate::run_detail_view_json(input_json),
+        "run_row_views" => crate::run_row_views_json(input_json),
         _ => Err(format!("recipe_call: no function `{fn_name}`")),
     }
 }
