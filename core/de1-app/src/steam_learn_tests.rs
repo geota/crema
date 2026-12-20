@@ -268,15 +268,18 @@ fn a_full_calibration_drops_the_oldest_learned_point() {
     assert!(learned(&fill(CalibrationSource::Typed)).is_empty());
 
     let mut core = learning();
-    let _ = core.remove_steam_calibration_point(1);
+    let mut removed = core.remove_steam_calibration_point(1);
+    report(&mut core, &mut removed, true);
     for (i, flow_ml_s) in [(1, 0.6), (2, 0.9), (3, 1.2), (4, 2.0)] {
         let p = CalibrationPoint {
             flow_ml_s,
             at_ms: i,
             ..point()
         };
-        core.add_steam_calibration_point(p).unwrap();
+        let mut added = core.add_steam_calibration_point(p).unwrap();
+        report(&mut core, &mut added, true);
     }
+    assert!(core.known_steam_timeout().is_some());
     let _ = stopped(&mut core, 10_000, 27_000);
     assert!(learned(&core).is_empty());
 }
