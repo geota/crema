@@ -1,0 +1,1 @@
+- **Web:** steam time from milk weight on Brew. Weigh milk in a saved jug and Brew shows the steam time it set, or why it didn't. While steaming, −5 s stops it sooner; after it, Top up 5 s gives a little more. Calibrate steam teaches Crema your DE1's times, from Brew, Quick Controls or Settings. (#848)

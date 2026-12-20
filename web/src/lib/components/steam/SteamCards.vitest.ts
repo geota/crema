@@ -6,7 +6,7 @@ import { flushSync, mount, unmount, type Component } from 'svelte';
 import { initTestWasm } from '#lib/testing/test-init.js';
 import { getBeanStore } from '#lib/bean/index.js';
 import { ContainerShape, UsualScale } from '#lib/bean/container.js';
-import { CalibrationSource, SteamMilkStatus, SteamNotSet, SteamStopBy, SteamTopUp, type SteamMilkNote, type SteamMilkView, type SteamRunView, type SteamStopRecord } from '#lib/core/crema-core.js';
+import { CalibrationSource, SteamMilkStatus, SteamNotSet, SteamTopUp, type SteamMilkNote, type SteamMilkView, type SteamRunView, type SteamStopRecord } from '#lib/core/crema-core.js';
 import { getSettingsStore } from '#lib/settings/index.js';
 import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
 import { newDraft } from '#lib/steam/draft.js';
@@ -89,7 +89,7 @@ describe('the steam card at rest', () => {
 	});
 
 	it('after a steam, offers Top up 5 s once, over an older note', () => {
-		const stop = { steamingS: 34, milkG: 142, stoppedBy: SteamStopBy.Timer } as unknown as SteamStopRecord;
+		const stop = { steamingS: 34, milkG: 142 } as unknown as SteamStopRecord;
 		const v = view({ note: note({ seconds: 34 }), topUp: SteamTopUp.Offered });
 		const c = rest(v, false, stop);
 		expect(c.text()).toBe('Steam Steamed 34 s 142 g milk Wipe the wand. The DE1 purged it. Top up 5 s');
@@ -119,7 +119,7 @@ describe('the steam card while steaming', () => {
 		expect(c.onStop).toHaveBeenCalledOnce();
 		expect(running(run({ canStopSooner: false }), phone).button('−5 s').disabled).toBe(true);
 		// No milk weighed: the DE1's own time, until the core knows better.
-		expect(running(run({ milkG: null, stopsAtS: null }), phone).text()).toContain('Stops at 60 s');
+		expect(running(run({ milkG: undefined, stopsAtS: undefined }), phone).text()).toContain('Stops at 60 s');
 	});
 
 	it.each([false, true])('only purges once the timer has ended (phone: %s)', (phone) => {

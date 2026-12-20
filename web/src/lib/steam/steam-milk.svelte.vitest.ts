@@ -154,9 +154,10 @@ describe('the steam calibration and the recorded stops', () => {
 		expect(await saveSteamCalibration(core)).toBe(false);
 		// Nor by one a panic reset has just emptied.
 		await seedSteamCalibration(core);
-		const recoveries = vi.spyOn(core, 'panicRecoveries' as never).mockReturnValue(99 as never);
+		const real = core.panicRecoveries;
+		core.panicRecoveries = () => 99;
 		expect(await saveSteamCalibration(core)).toBe(false);
-		recoveries.mockRestore();
+		core.panicRecoveries = real;
 		expect(localStorage.getItem(STEAM_CALIBRATION_KEY)).toBe(before);
 	});
 
