@@ -399,6 +399,8 @@ interface RestoreSink {
     suspend fun applyProfiles(plan: RestorePlan, records: RestoreRecords): Boolean
     /** Step 7: series first, then the rows, computed after the series land. Returns curves that failed, or null when the rows didn't land. */
     suspend fun applyShots(plan: RestorePlan, records: RestoreRecords): Int?
+    /** Why step 7 couldn't write the backup's shots here, asked before step 1 changes anything (#1262); null when it can. */
+    suspend fun shotsRefusal(plan: RestorePlan, records: RestoreRecords): String? = null
     /** After step 7: the backup's deleted shots onto this device's ledger (#944).
      *  Best-effort, as every ledger write is: false is a warning, not a stop. */
     suspend fun applyDeletedShots(plan: RestorePlan, records: RestoreRecords): Boolean = true
@@ -438,8 +440,12 @@ sealed interface RestoreOutcome {
         /** A declined merge kept this device's flow-calibration ledger. */
         val flowCalibrationKept: Boolean = false,
     ) : RestoreOutcome
-    data class Stopped(val plan: RestorePlan, val at: RestoreStep, val landed: List<RestoreStep>) : RestoreOutcome
+    /** A step didn't land: [reason] when the step said why ([RestoreRefusal]), else a write that failed. */
+    data class Stopped(val plan: RestorePlan, val at: RestoreStep, val landed: List<RestoreStep>, val reason: String? = null) : RestoreOutcome
 }
+
+/** A step that can't land for a reason the user can act on, not storage (#1262): the restore says it. */
+class RestoreRefusal(reason: String) : Exception(reason)
 
 /** The core's plan for [prepared] against [local]. */
 fun planFor(prepared: PreparedBackup, kind: RestoreKind, local: LocalState, json: Json, reviveDeleted: Boolean = false): RestorePlan =
@@ -539,19 +545,25 @@ class RestoreEngine(
 
     private suspend fun apply(prepared: PreparedBackup, kind: RestoreKind, plan: RestorePlan, records: RestoreRecords): RestoreOutcome {
         val landed = mutableListOf<RestoreStep>()
+        var reason: String? = null
         suspend fun step(name: RestoreStep, run: suspend () -> Boolean): Boolean {
             if (failAt == name) return false
             val ok = try {
                 run()
             } catch (c: CancellationException) {
                 throw c
+            } catch (r: RestoreRefusal) {
+                reason = r.message
+                false
             } catch (_: Exception) {
                 false
             }
             if (ok) landed += name
             return ok
         }
-        fun stopped(at: RestoreStep) = RestoreOutcome.Stopped(plan, at, landed.toList())
+        fun stopped(at: RestoreStep) = RestoreOutcome.Stopped(plan, at, landed.toList(), reason)
+        // What step 7 can't write stops the run before step 1 changes anything.
+        sink.shotsRefusal(plan, records)?.let { return RestoreOutcome.Stopped(plan, RestoreStep.SHOTS, emptyList(), it) }
         // From step 1 to the end, no save deletes by its diff: the marker owns them.
         sink.pauseDeletes()
         try {

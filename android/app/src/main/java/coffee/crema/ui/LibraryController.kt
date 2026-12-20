@@ -3050,15 +3050,48 @@ class LibraryController(
     /** `history.db`'s `write_seq` when this restore's step 7 began (M3), or null on `shots.db`. */
     @Volatile private var restoreSeq: ULong? = null
 
-    /** Step 7 on P3a's `shots.db` (#310 R1a), or on `history.db` (A5): the store's memory, and the store under it. */
-    private val shotsDbRestore = object : coffee.crema.history.ShotsRestore {
+    /**
+     * Whether step 7 writes the backup's row for [id] the core's way (#1262):
+     * the backup's own row whole, its curve inline, never as a flat row over
+     * a row the store holds in the core's shape (#1035). Every other row goes
+     * the flat way, as before. (A backup's shot lines are all in the core's
+     * portable shape, ordinary shots too, so the line can't say which writer.)
+     */
+    private fun writesCore(id: String): Boolean = historyStore.isNativeCaptureRow(id)
+
+    /** The shots a plan writes whole: in Replace all of them; in Merge, all but its fills. */
+    private fun writesWhole(plan: coffee.crema.core.RestorePlan): (String) -> Boolean {
+        if (plan.mode == coffee.crema.core.RestoreMode.Replace) return { true }
+        val whole = with(plan.shots) { (overwrite + revive + add).toHashSet() }
+        return { it in whole }
+    }
+
+    /**
+     * Step 7 on P3a's `shots.db` (#310 R1a), or on `history.db` (A5): the store's memory, and the store under it.
+     *
+     * A row step 7 writes the core's way ([writesCore]) stays out of the
+     * ordinary edit and the flat writer: the backup's own row (or, for a
+     * Merge's fill, its curve) is written raw at the merge, and memory then
+     * follows what landed (#1262). An ordinary edit the store refuses stops
+     * the restore, with why: never a skipped row reported as restored.
+     */
+    private fun shotsDbRestore(records: coffee.crema.restore.RestoreRecords, plan: coffee.crema.core.RestorePlan) = object : coffee.crema.history.ShotsRestore {
+        /** The core-shaped writes staged, by id. */
+        private val coreWrites = java.util.concurrent.ConcurrentHashMap<String, HistoryStore.CoreWrite>()
+        private val whole = writesWhole(plan)
+        /** Each row's writer, decided once: a row that lands the core's way reads so from then on. */
+        private val core = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
+        private fun core(id: String) = core.getOrPut(id) { writesCore(id) }
+
         override suspend fun rows(): List<ShotRow> = allShots()
 
         override fun hasCurve(row: ShotRow): Boolean = this@LibraryController.hasCurve(row)
 
         override fun rowFor(shot: coffee.crema.history.StoredShot): ShotRow = historyStore.rowFor(shot)
 
-        override suspend fun writeSeries(shots: List<coffee.crema.history.StoredShot>): Int = historyStore.writeSeriesOf(shots)
+        override suspend fun writeSeries(shots: List<coffee.crema.history.StoredShot>): Int =
+            historyStore.writeSeriesOf(shots.filterNot { core(it.id) })
 
         override suspend fun settle(next: (List<ShotRow>) -> coffee.crema.restore.NextShots): coffee.crema.restore.NextShots {
             var out: coffee.crema.restore.NextShots? = null
@@ -3066,18 +3099,32 @@ class LibraryController(
             // reads from now, not batch by batch as the merges land. Uploads aren't paused
             // by a restore, and a Replace's bound row must never read as unbound
             // (REVIEW-467 N3). A row the plan leaves out stays in the store: only the
-            // named remove takes one (rule 1).
-            editHistory { rows -> rows.with(next(rows).also { out = it }.next) }
+            // named remove takes one (rule 1). A core-shaped write stays as it is here
+            // until it lands.
+            val why = historyStore.editOrWhy { rows ->
+                val here = rows.associateBy { it.id }
+                rowsForEdit(rows).with(next(rows).also { out = it }.next.mapNotNull { if (core(it.id)) here[it.id] else it })
+            }
+            why?.let { throw coffee.crema.restore.RestoreRefusal("the history refused the backup’s shots ($it)") }
             val settled = checkNotNull(out)
             beforeRestoreRows?.invoke()
             return settled
         }
 
         override fun stage(shot: coffee.crema.history.StoredShot) {
-            historyStore.stage(shot)
+            if (!core(shot.id)) { historyStore.stage(shot); return }
+            val theirs = records.parsed.shotRows[shot.id]?.takeIf { coffee.crema.history.isNativeRow(it) }
+            // A fill takes only the backup's curve, when it has one in the core's shape.
+            if (!whole(shot.id)) theirs?.let { coreWrites[shot.id] = HistoryStore.CoreWrite(it, curveOnly = true) }
+            else coreWrites[shot.id] = HistoryStore.CoreWrite(theirs
+                ?: throw coffee.crema.restore.RestoreRefusal("the backup has no copy in the core’s shape of a recipe shot recorded here (${shot.id})"))
         }
 
-        override suspend fun merge(rows: List<ShotRow>): Boolean = persistHistoryAll(rows)
+        override suspend fun merge(rows: List<ShotRow>): Boolean {
+            val (raw, flat) = rows.partition { core(it.id) }
+            historyStore.restoreCoreRows(raw.mapNotNull { r -> coreWrites[r.id]?.let { r.id to it } }.toMap())
+            return persistHistoryAll(flat)
+        }
 
         // The plan named them, less the rows still listed: the backup's ids are already out. On
         // history.db only rows made before the run began go (M3, #310 A5).
@@ -3223,6 +3270,15 @@ class LibraryController(
         override suspend fun applyShots(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords): Int? =
             applyShotRows(plan, records)
 
+        /** The backup's rows step 7 writes over rows held in the core's shape, checked before step 1 (#1262). */
+        override suspend fun shotsRefusal(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords): String? {
+            if (!historyStore.usesSql) return null
+            // First, every time: step 7 can't write or remove a row while a capture is on its way in.
+            historyStore.recipeBacklogRefusal()?.let { return it }
+            val written = with(plan.shots) { overwrite + revive + add }.filter(::writesCore)
+            return historyStore.coreRowsRefusal(written.associateWith { records.parsed.shotRows[it] })
+        }
+
         /** The deleted-shots ledger (#944, X28), after the history: the backup's
          *  entries are added to this device's, in either mode. */
         override suspend fun applyDeletedShots(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords): Boolean {
@@ -3269,7 +3325,7 @@ class LibraryController(
             // Step 0 (M3): a row written after this is never in the wipe.
             restoreSeq = historyStore.restoreBegin()
             return coffee.crema.restore.restoreShots(
-                shotsDbRestore, plan, records, replace, gone,
+                shotsDbRestore(records, plan), plan, records, replace, gone,
                 afterSeries = { afterRestoreSeries?.invoke() },
                 beforeRemove = { beforeRestoreRemove?.invoke() },
             )
