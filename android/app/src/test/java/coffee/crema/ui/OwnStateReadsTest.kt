@@ -31,6 +31,9 @@ class OwnStateReadsTest {
             // The projection itself: own in, effective out.
             "ui" to ANY,
             "effectiveState" to ANY,
+            // An automatic grinder apply's write goes only while this device's
+            // own Brew still has the pick (#861): the grinder is its own.
+            "lane" to setOf("mayWriteGrinderSettings()"),
             // Holder writes: on a remote they never reach the machine.
             "reuploadActiveProfile" to setOf("activeProfileId", "brewParams"),
             // Restore defaults keeps this device's own line frequency (F15).
@@ -111,6 +114,11 @@ class OwnStateReadsTest {
             // A restore writes the library's own active bean, and plans against it.
             "restoreSink" to setOf("activeBeanId", "activeGrinderId", "libraryFile()"),
             "applyBeanImportPlan" to setOf("activeBeanId"),
+        ),
+        "GrinderController.kt" to mapOf(
+            // A recipe pick here or a paired remote's sets this device's own
+            // grinder, from its own bag and grinder (#861).
+            "applyRecipeSettings" to setOf("activeGrinderId"),
         ),
         "PresenceController.kt" to mapOf(
             // The idle-sleep log line names the holder's own timer setting.

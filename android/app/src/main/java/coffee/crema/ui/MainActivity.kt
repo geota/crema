@@ -479,6 +479,14 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(recipeUndo) {
                     recipeUpdateSlot.follow(recipeUndo, onUndo = viewModel.recipeUpdates::undo, onDrop = viewModel.recipeUpdates::dropUndo)
                 }
+                // What a recipe pick did to the grinder (#861), or why it waits.
+                val grinderMessage = remember(snackbarScope, snackbarHostState) {
+                    coffee.crema.ui.components.RecipeGrinderMessage(snackbarScope, snackbarHostState)
+                }
+                val grinderNote = ui.recipeGrinderNote()
+                LaunchedEffect(grinderNote) {
+                    grinderMessage.follow(grinderNote, onUndo = viewModel::undoGrinderApply, onDone = viewModel::consumeRecipeGrinderNote)
+                }
                 // Flow calibration (#674): a change with Undo (Fixed, Relearn,
                 // an Auto change between shots).
                 val flowCalUi by viewModel.flowCal.ui.collectAsStateWithLifecycle()
