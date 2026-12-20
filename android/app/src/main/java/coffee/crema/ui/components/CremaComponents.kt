@@ -177,6 +177,7 @@ import com.adamglin.phosphoricons.regular.Camera
 import com.adamglin.phosphoricons.regular.Image
 import com.adamglin.phosphoricons.regular.CircleHalf
 import com.adamglin.phosphoricons.regular.DeviceMobile
+import com.adamglin.phosphoricons.regular.Devices
 import com.adamglin.phosphoricons.regular.FloppyDisk
 import com.adamglin.phosphoricons.regular.List
 import com.adamglin.phosphoricons.regular.WifiHigh
@@ -384,6 +385,7 @@ internal fun phIconVector(name: String): ImageVector? {
         "camera" -> PhosphorIcons.Regular.Camera
         "circle-half" -> PhosphorIcons.Regular.CircleHalf
         "device-mobile" -> PhosphorIcons.Regular.DeviceMobile
+        "devices" -> PhosphorIcons.Regular.Devices
         "floppy-disk" -> PhosphorIcons.Regular.FloppyDisk
         "image" -> PhosphorIcons.Regular.Image
         "list" -> PhosphorIcons.Regular.List
