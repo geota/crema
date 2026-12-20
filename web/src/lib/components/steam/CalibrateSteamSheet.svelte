@@ -139,6 +139,12 @@
 					</div>
 				</div>
 				<span class="sf-num">
+					<!-- Two buttons: a press begun on Stop never lands on Steam. -->
+					{#if control === 'Steam'}
+						<button type="button" class="sf-btn go" disabled={link !== 'ready'} onclick={() => void app?.requestMachineState(MachineState.Steam)}>Steam</button>
+					{:else if control}
+						<button type="button" class="sf-btn go" onclick={() => void app?.requestMachineState(MachineState.Idle)}>{control}</button>
+					{/if}
 					<input
 						id="{uid}-time"
 						class={{ 'is-live': steaming }}
@@ -149,12 +155,6 @@
 						value={timeShown}
 						oninput={(e) => change({ timeTyped: e.currentTarget.value })}
 					/>s
-					<!-- Two buttons: a press begun on Stop never lands on Steam. -->
-					{#if control === 'Steam'}
-						<button type="button" class="sf-btn go" disabled={link !== 'ready'} onclick={() => void app?.requestMachineState(MachineState.Steam)}>Steam</button>
-					{:else if control}
-						<button type="button" class="sf-btn go" onclick={() => void app?.requestMachineState(MachineState.Idle)}>{control}</button>
-					{/if}
 				</span>
 			</div>
 			<div class="sf-row is-stacked">
@@ -189,10 +189,14 @@
 		border-color: var(--mc-steam);
 		color: var(--mc-steam);
 	}
-	/* One width for its three labels. */
+	/* Brew's Stop, at one width for its three labels. */
 	.go {
 		width: 84px;
 		padding: 0;
+		background: rgba(var(--tint-rgb), 0.12);
+	}
+	.go:not(:focus-visible) {
+		box-shadow: none;
 	}
 	.sf-btn:disabled {
 		opacity: 0.45;
