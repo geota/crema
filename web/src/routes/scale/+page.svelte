@@ -44,6 +44,9 @@
 	import PhoneTabs from '#lib/shell/PhoneTabs.svelte';
 	import PhoneSheet from '#lib/shell/PhoneSheet.svelte';
 	import PhoneDevicesSheet from '#lib/shell/PhoneDevicesSheet.svelte';
+	import ThermometerIcon from 'phosphor-svelte/lib/ThermometerIcon';
+	import MilkProbeCard from '#lib/components/steam/MilkProbeCard.svelte';
+	import { getMilkProbeStore } from '#lib/steam/probe.svelte.js';
 	import GrinderTab from '#lib/components/grinders/GrinderTab.svelte';
 	import { devicesHref, devicesTabOf, type DevicesTab } from '#lib/components/grinders/devices-link.js';
 	import { getBeanStore } from '#lib/bean/store.svelte.js';
@@ -227,6 +230,8 @@
 	const doseBarG = $derived(brewVessel?.grams ?? snap?.scaleWeight ?? 0);
 	const dosePct = $derived(targetDose > 0 ? Math.min(100, Math.max(0, (doseBarG / targetDose) * 100)) : 0);
 
+	const probeOn = $derived(getMilkProbeStore().view !== null);
+
 	// ── Sheets and the settings column ───────────────────────────────────
 	let scalesOpen = $state(false);
 	let settingsFor = $state<ScaleRole | null>(null);
@@ -256,7 +261,8 @@
 			label="Devices"
 			options={[
 				{ id: 'scale', label: 'Scale' },
-				{ id: 'grinder', label: 'Grinder' }
+				{ id: 'grinder', label: 'Grinder' },
+				{ id: 'probe', label: 'Milk probe' }
 			]}
 			value={tab}
 			onchange={(id) => selectTab(id as DevicesTab)}
@@ -286,6 +292,16 @@
 				<FunnelIcon weight="duotone" aria-hidden="true" />
 				<span>Grinder</span>
 				<span class="dv-tab-count">{beans.grinders.length}</span>
+			</button>
+			<button
+				type="button"
+				class={['dv-tab', { 'is-active': tab === 'probe' }]}
+				aria-pressed={tab === 'probe'}
+				onclick={() => selectTab('probe')}
+			>
+				<ThermometerIcon weight="duotone" aria-hidden="true" />
+				<span>Milk probe</span>
+				<span class={['dv-tab-dot', { 'is-on': probeOn }]} role="img" aria-label={probeOn ? 'connected' : 'not connected'}></span>
 			</button>
 		</div>
 	{/if}
@@ -408,6 +424,8 @@
 		{@render deviceTabs()}
 		{#if tab === 'grinder'}
 			<GrinderTab />
+		{:else if tab === 'probe'}
+			<div class="sc-pbody"><MilkProbeCard {app} /></div>
 		{:else}
 			<div class="sc-pbody">
 				{@render scalesTable()}
@@ -424,6 +442,12 @@
 		{/if}
 	{:else if tab === 'grinder'}
 		<GrinderTab tabs={deviceTabs} />
+	{:else if tab === 'probe'}
+		<div class="sc-head">
+			<h1 class="t-page-title">Devices</h1>
+			{@render deviceTabs()}
+		</div>
+		<div class="sc-main"><MilkProbeCard {app} /></div>
 	{:else}
 		<div class="sc-head">
 			<h1 class="t-page-title">Devices</h1>

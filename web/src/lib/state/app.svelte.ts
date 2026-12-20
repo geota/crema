@@ -26,7 +26,7 @@ import {
 	type CoreOutput,
 	type CremaCore
 } from '#lib/core/index.js';
-import { ScaleRole } from '#lib/core/crema-core.js';
+import { MilkProbeStatus, ScaleRole } from '#lib/core/crema-core.js';
 import type { GrinderApplyTarget, GrinderPreset, GrinderSyncSettings, PickRequest, PickVerdict } from '#lib/core/crema-core.js';
 import { setGrinderApplySink } from '#lib/grinder/apply.js';
 import {
@@ -116,6 +116,7 @@ import {
 import { getSettingsStore, settingsToCommon } from '#lib/settings/index.js';
 import { cupClearedLineJson } from '#lib/wasm/de1_wasm.js';
 import { getFlowCalStore } from '#lib/flow-cal/store.svelte.js';
+import { getMilkProbeStore } from '#lib/steam/probe.svelte.js';
 import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
 import { seedSteamCalibration } from '#lib/steam/calibration-store.js';
 import { dismissToast, toast } from '#lib/components/shared/toast.svelte.js';
@@ -796,6 +797,7 @@ export class CremaApp {
 			void seedMilkLead(core).catch(() => undefined);
 			// So did the steam calibration and its stops (#848).
 			void this.startSteamMilk().catch(() => undefined);
+			this.startMilkProbe();
 			this.thermometer.onCoreReset();
 			// No vessel on either scale, and no library to recognise one with.
 			this.#syncVessel(ScaleRole.Cup);
@@ -912,6 +914,8 @@ export class CremaApp {
 				if (de1State === 'ready' && !wasReady) {
 					void this.core.setDe1LinkId(this.state.current.de1Diagnostics.deviceId ?? '');
 				}
+				// Another DE1, or a Disconnect, reset the core, and its milk stop with it.
+				if (de1State === 'ready' && !wasReady) getMilkProbeStore().push();
 				if ((de1State === 'ready') !== wasReady) void getSteamMilkStore().linkChanged(!wasReady).catch(() => undefined);
 				// The idle-sleep timer learns the link state (a reconnect is not
 				// presence: no poke here — the core pokes on real activity only).
@@ -1662,6 +1666,18 @@ export class CremaApp {
 		});
 	}
 
+	/** Bind the milk probe's answer to this core (#857): at boot, and after a panic reset. */
+	startMilkProbe(): void {
+		getMilkProbeStore().bind({
+			ui: () => this.state.current,
+			setTarget: (targetC) =>
+				void this.core
+					.setMilkStopTarget(targetC)
+					.then((out) => this.applyCoreOutput(out))
+					.catch((e: unknown) => this.state.log(`Milk probe: its stop wasn't set: ${describeError(e)}`))
+		});
+	}
+
 	/**
 	 * Seed the steam calibration and bind its store to this core (#848): at
 	 * boot, and after a panic reset.
@@ -1691,7 +1707,18 @@ export class CremaApp {
 			const priorMachineError = this.state.current.machineError;
 			// The state on screen until now, for the screensaver (null after connect).
 			const priorMachineState = this.state.current.machineStateName;
+			const priorProbe = this.state.current.milkProbe?.status;
 			this.state.applyEvent(event);
+			// "Stop now", where Crema can't stop the steam itself (X57): the
+			// hand brews' "stop pouring" cue, if their sounds are on.
+			if (
+				event.type === 'MilkProbe' &&
+				event.content.view.status === MilkProbeStatus.StopNow &&
+				priorProbe !== MilkProbeStatus.StopNow &&
+				this.replayFiber === null
+			) {
+				playBrewCue('boundary');
+			}
 			this.#saverEvent(event, priorMachineState);
 			// Flow calibration (#674): refresh its view, save the ledger.
 			getFlowCalStore().onEvent(event);
@@ -2805,14 +2832,14 @@ export class CremaApp {
 
 	// ---- Milk thermometer (alpha, #854) --------------------------------------
 	//
-	// It is read and recorded only: the core's milk stop is off until the Steam
-	// card turns it on (#857).
+	// Whether it may stop steam is the person's answer (`#lib/steam/probe`,
+	// #857): until a yes it is read and recorded only.
 
 	#patchThermometer(patch: Partial<ThermometerView>): void {
 		this.state.patch({ thermometer: { ...this.state.current.thermometer, ...patch } });
 	}
 
-	/** Connect a milk thermometer — call from a button handler (#857 adds it). */
+	/** Connect a milk thermometer — call from a button handler. */
 	async connectThermometer(): Promise<void> {
 		if (refuseConnect()) return;
 		if (this.#thermometerFlashPause.holdConnect()) return;
@@ -4818,6 +4845,8 @@ async function createAppWithCore(core: CremaCore, runtime: AppRuntime | null, re
 	void seedMilkLead(core).catch(() => undefined);
 	// The steam calibration and the recorded stops (#848); device-local.
 	void app.startSteamMilk().catch(() => undefined);
+	// Whether a milk probe may stop steam (#857); device-local.
+	app.startMilkProbe();
 	// This cup (#662): persisted until it ends, device-local.
 	if (!recipe?.attributed) void app.seedCup().catch(() => undefined);
 	// The idle-sleep timer ("Sleep after", `idle-sleep.ts`): the core owns

@@ -10,6 +10,9 @@
 	 * (`#lib/grinder/devices-entry`). While connected its status names the
 	 * grind, never the battery.
 	 *
+	 * A Milk probe row (Alpha) comes last once a thermometer has been connected
+	 * (#857); its status carries the milk's temperature.
+	 *
 	 * `scalesOnly` is Devices › Scale's one Connect button (#988): the same
 	 * two role rows, each with its one-line job, and Done. It stays open after
 	 * a pick so the second scale can follow; a shot starting still closes it.
@@ -19,13 +22,17 @@
 	import BluetoothSlashIcon from 'phosphor-svelte/lib/BluetoothSlashIcon';
 	import FunnelIcon from 'phosphor-svelte/lib/FunnelIcon';
 	import ScalesIcon from 'phosphor-svelte/lib/ScalesIcon';
+	import ThermometerIcon from 'phosphor-svelte/lib/ThermometerIcon';
+	import { hasRememberedDevice } from '#lib/ble/launch-reconnect.js';
+	import { getSettingsStore } from '#lib/settings/index.js';
+	import { milkTemp, probeName } from '#lib/steam/probe.js';
 	import SlidersHorizontalIcon from 'phosphor-svelte/lib/SlidersHorizontalIcon';
 	import { connectBlocker } from '#lib/ble/connect-blocker.js';
 	import type { CremaApp } from '#lib/state/index.js';
 	import { railAction, railStatus, type RailDevice, type RailStatus } from '#lib/components/rail-status.js';
 	import ScaleRoleControls from '#lib/components/scale/ScaleRoleControls.svelte';
 	import { devicesHref } from '#lib/components/grinders/devices-link.js';
-	import { NO_GRINDER } from '#lib/state/ui-state.svelte.js';
+	import { NO_GRINDER, NO_THERMOMETER } from '#lib/state/ui-state.svelte.js';
 	import { getGrinderLinkStore } from '#lib/grinder/connected-link.svelte.js';
 	import {
 		grinderDeviceDetail,
@@ -81,10 +88,25 @@
 						icon: FunnelIcon,
 						status: railStatus(grinder.state),
 						detail: grinderDeviceDetail(grinder),
-						beta: true
+						chip: 'Beta' as const
 					}
 				]
 			: [];
+		const probe = ui?.thermometer ?? NO_THERMOMETER;
+		const probeRow =
+			railStatus(probe.state) !== 'disconnected' || hasRememberedDevice('thermometer')
+				? [
+						{
+							device: 'thermometer' as const,
+							kind: 'Milk probe',
+							name: probeName(null, probe.model),
+							icon: ThermometerIcon,
+							status: railStatus(probe.state),
+							detail: ui?.milkProbe?.milkC == null ? null : milkTemp(ui.milkProbe.milkC, getSettingsStore().current.tempUnit),
+							chip: 'Alpha' as const
+						}
+					]
+				: [];
 		return [
 			{
 				device: 'de1' as const,
@@ -93,9 +115,10 @@
 				icon: SlidersHorizontalIcon,
 				status: railStatus(ui?.de1State ?? 'idle'),
 				detail: null,
-				beta: false
+				chip: null
 			},
-			...grinderRow
+			...grinderRow,
+			...probeRow
 		];
 	});
 
@@ -106,11 +129,13 @@
 	function connect(device: RailDevice): void {
 		if (!app) return;
 		if (device === 'de1') void app.connectDe1();
+		else if (device === 'thermometer') void app.connectThermometer();
 		else if (ui?.grinder.problem?.kind === 'no-data') void app.reconnectGrinder();
 		else void app.connectGrinder();
 	}
 	function disconnect(device: RailDevice): void {
 		if (device === 'de1') void app?.disconnectDe1();
+		else if (device === 'thermometer') app?.disconnectThermometer();
 		else void app?.disconnectGrinder();
 	}
 </script>
@@ -155,7 +180,7 @@
 		<div class="pdev-row">
 			<span class={['pdev-tile', { 'is-on': on }]}><RowIcon aria-hidden="true" /></span>
 			<div class="pdev-text">
-				<span class="pdev-kind">{row.kind}{#if row.beta}<BetaChip small />{/if}</span>
+				<span class="pdev-kind">{row.kind}{#if row.chip}<BetaChip label={row.chip} small />{/if}</span>
 				<span class="pdev-name">{row.name}</span>
 				<span class="pdev-stat">
 					<span class={['pdev-dot', { 'is-on': on }]}></span>
