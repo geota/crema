@@ -9,6 +9,15 @@ import { vi } from 'vitest';
 import type { FakeLocks } from '#lib/history-db/test-kit.js';
 import { RECIPE_CAPTURE_LOCK } from '#lib/history-db/recipe-capture.js';
 
+/**
+ * Real time for each test of a file that uses this kit, unless the test sets
+ * its own. A test here runs the whole app and steps the fake clock a
+ * millisecond at a time, each step a real event-loop turn: 1 to 3 s on a
+ * quiet machine, 4 to 6 s on a loaded one, past Vitest's 5 s. {@link drive}
+ * still fails on the test clock when nothing settles.
+ */
+vi.setConfig({ testTimeout: 60_000 });
+
 /** Test-only OPFS atomic replacement, one text per file name (the recipe
  * journal and inbox); it outlives a module reload. */
 export function journalFile(): void {
