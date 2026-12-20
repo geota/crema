@@ -111,6 +111,7 @@ import coffee.crema.decent.DecentStore
 import coffee.crema.decent.DecentSync
 import coffee.crema.decent.UniffiDecentCore
 import coffee.crema.decent.decentShotRecordJson
+import coffee.crema.ui.brewlog.brewStop
 
 
 /**
@@ -4299,6 +4300,12 @@ class MainViewModel @JvmOverloads constructor(
 
     /** Stop a running shot (return to idle). */
     fun stopShot() = machine.execute(MachineCommand.Stop)
+
+    /** Stop or Purge in a recipe's foot: Brew's Stop, only while [button] is
+     *  still what it does. The flow may have changed since it was drawn. */
+    internal fun tapRecipeStop(button: coffee.crema.ui.brewlog.RunFoot) {
+        if (effectiveState().brewStop() == button) stopShot()
+    }
 
     /** Smart-charging mode for the DE1's USB port. Persisted; the next minute's check applies it. */
     fun setUsbChargingMode(mode: String) {

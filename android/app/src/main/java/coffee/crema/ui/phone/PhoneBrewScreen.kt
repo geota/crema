@@ -1,5 +1,7 @@
 package coffee.crema.ui.phone
 
+import coffee.crema.ui.brewlog.StopContainer
+import coffee.crema.ui.brewlog.StopContent
 import coffee.crema.ui.rememberVessel
 import coffee.crema.ui.steamRun
 import coffee.crema.ui.tileVessel
@@ -2046,9 +2048,8 @@ private fun ModePill(
 
 @Composable
 private fun CoffeeCta(running: Boolean, uploading: Boolean, enabled: Boolean, onClick: () -> Unit) {
-    val stopColor = Color(0xFFD26456)
-    val bg = if (running) stopColor else MaterialTheme.colorScheme.primary
-    val fg = if (running) Color(0xFF2A0B07) else MaterialTheme.colorScheme.onPrimary
+    val bg = if (running) StopContainer else MaterialTheme.colorScheme.primary
+    val fg = if (running) StopContent else MaterialTheme.colorScheme.onPrimary
     val clickable = enabled && (running || !uploading)
     val label = when { running -> "Stop"; uploading -> "Uploading…"; else -> "Coffee" }
     val icon = when { running -> "stop"; uploading -> "arrows-clockwise"; else -> "coffee" }

@@ -148,6 +148,23 @@ test('the main button follows Android: a machine step\'s Start, and who may take
 	}
 });
 
+test('a flow makes the main button its Stop or Purge, another button than Start or End', async () => {
+	const { footPress, runFoot, samePress } = await import('./recipe-run.svelte');
+	const step = (id: string, group: StepGroup, status = StepStatus.Current) => ({ id, group, status }) as unknown as StepView;
+	const view = (phase: RunPhase, steps: StepView[], current?: string) =>
+		({ runId: 'run:1', recipeId: 'recipe:a', phase, steps, current, clock: { elapsedMs: 0, atMs: 0, running: false }, holds: {} }) as unknown as RecipeRunView;
+	const shot = step('s_shot', StepGroup.Machine);
+	const onShot = view(RunPhase.Running, [shot], 's_shot');
+	// Its first step starting, the run paused, a second flow on a step that waits for
+	// the person's word, a hand step, an armed run of another recipe, and no run.
+	for (const v of [onShot, view(RunPhase.Armed, [shot]), view(RunPhase.Paused, [shot], 's_shot'), view(RunPhase.Running, [step('s_shot', StepGroup.Machine, StepStatus.Unconfirmed)], 's_shot'), view(RunPhase.Running, [step('s_pour', StepGroup.Hand)], 's_pour'), { ...view(RunPhase.Armed, [shot]), recipeId: 'recipe:b' }, null]) {
+		expect(runFoot(v, 'recipe:a', 'stop')).toBe('stop');
+		expect(runFoot(v, 'recipe:a', 'purge')).toBe('purge');
+		expect(samePress(footPress(v, 'recipe:a', 'stop'), footPress(v, 'recipe:a'))).toBe(false);
+		expect(samePress(footPress(v, 'recipe:a', 'stop'), footPress(v, 'recipe:a', 'purge'))).toBe(false);
+	}
+});
+
 test('armed, the main button follows the step the core points at, not steps[0] (#1057)', async () => {
 	const { runFoot } = await import('./recipe-run.svelte');
 	const step = (id: string, group: StepGroup) => ({ id, group, status: StepStatus.Pending }) as unknown as StepView;

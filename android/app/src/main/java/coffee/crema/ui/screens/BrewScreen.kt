@@ -1,6 +1,8 @@
 package coffee.crema.ui.screens
 
 import coffee.crema.ui.steamRun
+import coffee.crema.ui.brewlog.StopContainer
+import coffee.crema.ui.brewlog.StopContent
 import coffee.crema.ui.weightChipInput
 import coffee.crema.ui.doseStepperLine
 import coffee.crema.ui.grinderApplyNote
@@ -2767,9 +2769,8 @@ private fun ModeChip(
 
 @Composable
 private fun CoffeeButton(running: Boolean, uploading: Boolean, enabled: Boolean, onClick: () -> Unit) {
-    val stopColor = Color(0xFFD26456)
-    val bg = if (running) stopColor else MaterialTheme.colorScheme.primary
-    val fg = if (running) Color(0xFF2A0B07) else MaterialTheme.colorScheme.onPrimary
+    val bg = if (running) StopContainer else MaterialTheme.colorScheme.primary
+    val fg = if (running) StopContent else MaterialTheme.colorScheme.onPrimary
     // Tappable to start (Coffee) or stop (Stop); inert while a profile uploads
     // outside a start. Stop always stays tappable.
     val clickable = enabled && (running || !uploading)
