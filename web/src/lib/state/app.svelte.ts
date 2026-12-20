@@ -1190,6 +1190,10 @@ export class CremaApp {
 			$effect(() => {
 				void this.applySteamFromMilk(getSettingsStore().current.steamFromMilk).catch(() => undefined);
 			});
+			// "Learn from my stops", the same (#848).
+			$effect(() => {
+				void this.core.setSteamLearnFromStops(getSettingsStore().current.steamLearnFromStops).catch(() => undefined);
+			});
 			// Devices › Grinder's "Apply bag settings to the grinder" (A16):
 			// the core starts with it off, so it writes nothing until this
 			// passes the stored setting (on by default).
@@ -1528,8 +1532,9 @@ export class CremaApp {
 	 */
 	async startSteamMilk(): Promise<void> {
 		await seedSteamCalibration(this.core);
-		// A fresh core starts with the feature on.
+		// A fresh core starts with the feature on and learning off.
 		await this.applySteamFromMilk(getSettingsStore().current.steamFromMilk);
+		await this.core.setSteamLearnFromStops(getSettingsStore().current.steamLearnFromStops);
 		await getSteamMilkStore().bind({
 			core: this.core,
 			apply: (out) => this.applyCoreOutput(out),

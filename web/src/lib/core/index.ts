@@ -1221,6 +1221,8 @@ export interface CremaCore {
 	setSteamTime(seconds: number): Promise<CoreOutput>;
 	/** Steam from milk weight on or off (`CremaCore::set_steam_from_milk`, #847). */
 	setSteamFromMilk(enabled: boolean): Promise<CoreOutput>;
+	/** "Learn from my stops" on or off (`CremaCore::set_steam_learn_from_stops`, #848). */
+	setSteamLearnFromStops(enabled: boolean): Promise<void>;
 	/** The Steam card's "from milk weight" state now; changes arrive as `SteamFromMilk`. */
 	steamFromMilkView(): Promise<SteamMilkView>;
 	/** −5 s on the running steam (#848): a stop request, never a timer write. */
@@ -2123,6 +2125,9 @@ async function createCore(): Promise<CremaCore> {
 		},
 		async setSteamFromMilk(enabled) {
 			return parseOutput(bridge.set_steam_from_milk(enabled));
+		},
+		async setSteamLearnFromStops(enabled) {
+			bridge.set_steam_learn_from_stops(enabled);
 		},
 		async steamFromMilkView() {
 			return JSON.parse(bridge.steam_from_milk_view_json()) as SteamMilkView;

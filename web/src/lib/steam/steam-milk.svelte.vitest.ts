@@ -6,7 +6,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync } from 'svelte';
-import { CalibrationSource, ContainerShape, SteamMilkStatus, SteamNotSet, SteamTopUp, UsualScale, type CalibrationPoint } from '#lib/core/crema-core.js';
+import { CalibrationSource, ContainerShape, MachineState, SteamMilkStatus, SteamNotSet, SteamTopUp, UsualScale, type CalibrationPoint } from '#lib/core/crema-core.js';
 import { loadCore, type CremaCore } from '#lib/core/index.js';
 import { getSettingsStore } from '#lib/settings/index.js';
 import { resetStorageStateForTest, storeHealth } from '#lib/utils/storage.js';
@@ -242,6 +242,41 @@ describe('Settings › Steam from milk weight', () => {
 		await core.setSteamFromMilk(true);
 		await app.startSteamMilk();
 		expect((await core.steamFromMilkView()).status).toBe(SteamMilkStatus.Off);
+	});
+});
+
+describe('"Learn from my stops"', () => {
+	/** 150 g weighed, steamed for `ms` of its 34 s, then Stop. */
+	async function stoppedAfter(ms: number): Promise<void> {
+		await weigh(150);
+		await de1(STEAMING);
+		pass(ms);
+		app.applyCoreOutput(await core.requestMachineState(MachineState.Idle));
+		await de1(IDLE);
+		await settle();
+	}
+	const learned = () => steam.points.filter((p) => p.source === CalibrationSource.Learned).map((p) => p.seconds);
+
+	it('adds a point once it is on, keeps it, and deletes it', async () => {
+		await load(SERIAL);
+		core.setWallClock(performance.now(), Date.now());
+		await steam.addPoint(POINT);
+		await stoppedAfter(28_000);
+		expect(learned()).toEqual([]);
+
+		getSettingsStore().set('steamLearnFromStops', true);
+		flushSync();
+		await stoppedAfter(28_000);
+		expect(learned()).toEqual([28]);
+
+		// A reload: saved, and still on.
+		await load(SERIAL);
+		core.setWallClock(performance.now(), Date.now() + 60_000);
+		expect(learned()).toEqual([28]);
+		await stoppedAfter(27_000);
+		expect(learned()).toEqual([28, 27]);
+		await steam.removePoint(steam.points[1].atMs);
+		expect(learned()).toEqual([27]);
 	});
 });
 
