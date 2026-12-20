@@ -23,4 +23,5 @@ test('loadRun reads a stored run whole, and null for one that is not there', asy
 	expect(await store.loadRun('run:1')).toEqual(run);
 	expect(await store.loadRun('run:odd')).toBeNull();
 	expect(await store.loadRun('run:none')).toBeNull();
+	expect(await store.loadRuns(['run:none', 'run:odd', 'run:1'])).toEqual([run]);
 });

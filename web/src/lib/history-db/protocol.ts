@@ -116,7 +116,9 @@ export const READS = [
 	'existing',
 	'runsAfter',
 	// One recipe run's record (#863), as its JSON text, or null.
-	'getRun'
+	'getRun',
+	// The records of a page of rows (#1224); a missing one is left out.
+	'getRuns'
 ] as const;
 export type ReadName = (typeof READS)[number];
 
