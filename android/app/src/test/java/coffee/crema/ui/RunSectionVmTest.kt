@@ -289,7 +289,12 @@ class RunSectionVmTest {
     }
 
     /** #1255 review: the run merge takes the run's own row here away, as the shot is linked again. */
-    @Test fun `a Replace brings back the note the backup has on a run's own row`() {
+    @Test fun `a Replace brings back the note the backup has on a run's own row`() = ownRowNote(MainViewModel.RestoreMode.WIPE)
+
+    /** #1262: in Merge too, the row the run merge takes away here comes back as the backup's. */
+    @Test fun `a Merge brings back the note the backup has on a run's own row`() = ownRowNote(MainViewModel.RestoreMode.MERGE)
+
+    private fun ownRowNote(mode: MainViewModel.RestoreMode) {
         val vm = oneShotSession()
         val history = VmHarness.library(vm).historyStoreForTest
         // As history.db holds it, in the core's row shape or this app's.
@@ -312,7 +317,7 @@ class RunSectionVmTest {
         takeOut(vm, "shot-9")
         assertEquals(left, own(vm).single().id)
 
-        VmHarness.restore(vm, backup, MainViewModel.RestoreMode.WIPE)
+        VmHarness.restore(vm, backup, mode)
         assertEquals(link, VmHarness.library(vm).findShot("shot-9")!!.run, "the backup's run won")
         assertEquals("Silky", note(left))
         assertEquals("Silky", own(vm).single().notes)

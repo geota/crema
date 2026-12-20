@@ -1441,6 +1441,44 @@ class HistoryStore(
     /** A view hint only; the actual writer below checks durable native shape. */
     internal fun isNativeCaptureRow(id: String) = id in inlineRows
 
+    /**
+     * Why a restore can't write [rows], the backup's own rows by id, over the
+     * rows this store holds in the core's shape, or null when it can (#1262).
+     * Asked before the restore changes anything; [restoreCoreRows] asks again.
+     */
+    internal fun coreRowsRefusal(rows: Map<String, JsonObject?>): String? {
+        if (rows.isEmpty()) return null
+        if (auth == null || mode != Mode.AUTH) return "this device's history can't take recipe shots now"
+        if (recipeBacklog()) return "a recipe shot is still being saved; try again in a moment"
+        for ((id, raw) in rows) {
+            if (raw == null) return "the backup has no copy of a recipe shot recorded here ($id)"
+            if (runCatching { tables.decodeRow(raw.toString()) }.isFailure) return "the backup's copy of a recipe shot can't be read here ($id)"
+        }
+        return null
+    }
+
+    /**
+     * A restore's write of [rows], the backup's own rows by id, over rows this
+     * store holds in the core's shape (#1262): each as the core read it from
+     * the backup, never a flat row (#1035), and then memory from what landed.
+     * Throws [coffee.crema.restore.RestoreRefusal] when it can't.
+     */
+    internal suspend fun restoreCoreRows(rows: Map<String, JsonObject>) {
+        if (rows.isEmpty()) return
+        lockedOnIo {
+            coreRowsRefusal(rows)?.let { throw coffee.crema.restore.RestoreRefusal(it) }
+            val a = checkNotNull(auth)
+            val ins = rows.values.map { HistoryRowIn(it.toString(), null, false) }
+            try {
+                a.source.lock.withThreadLock { a.db.now { it.restoreBatch(ins) } }
+            } catch (e: Exception) {
+                throw coffee.crema.restore.RestoreRefusal("the history didn’t take the backup’s recipe shots (${e.message ?: e::class.simpleName})")
+            }
+            for (id in rows.keys) staged.remove(id)
+            landNativeRows(a, rows.keys.toList())
+        }
+    }
+
     /** Whether [after] changes [before] only where the native patch
      * ([editNativeMetadata]) has a writer: the annotations and sync ids. A
      * new field must be explicitly reviewed before it gets a writer. */

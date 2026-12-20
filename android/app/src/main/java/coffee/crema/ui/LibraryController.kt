@@ -3050,15 +3050,28 @@ class LibraryController(
     /** `history.db`'s `write_seq` when this restore's step 7 began (M3), or null on `shots.db`. */
     @Volatile private var restoreSeq: ULong? = null
 
-    /** Step 7 on P3a's `shots.db` (#310 R1a), or on `history.db` (A5): the store's memory, and the store under it. */
-    private val shotsDbRestore = object : coffee.crema.history.ShotsRestore {
+    /**
+     * Step 7 on P3a's `shots.db` (#310 R1a), or on `history.db` (A5): the store's memory, and the store under it.
+     *
+     * A row the store holds in the core's shape (a shot the recipe boot
+     * captured, a run's own row) is never written as a flat row (#1035): the
+     * plan's copy of it is the backup's own row from [records], written whole
+     * at the merge, its curve inline; and the backfill never fills one (#1262).
+     */
+    private fun shotsDbRestore(records: coffee.crema.restore.RestoreRecords) = object : coffee.crema.history.ShotsRestore {
+        /** The backup's rows staged for rows held in the core's shape, by id. */
+        private val coreRows = java.util.concurrent.ConcurrentHashMap<String, kotlinx.serialization.json.JsonObject>()
+
+        private fun core(id: String) = historyStore.isNativeCaptureRow(id)
+
         override suspend fun rows(): List<ShotRow> = allShots()
 
-        override fun hasCurve(row: ShotRow): Boolean = this@LibraryController.hasCurve(row)
+        override fun hasCurve(row: ShotRow): Boolean = core(row.id) || this@LibraryController.hasCurve(row)
 
         override fun rowFor(shot: coffee.crema.history.StoredShot): ShotRow = historyStore.rowFor(shot)
 
-        override suspend fun writeSeries(shots: List<coffee.crema.history.StoredShot>): Int = historyStore.writeSeriesOf(shots)
+        override suspend fun writeSeries(shots: List<coffee.crema.history.StoredShot>): Int =
+            historyStore.writeSeriesOf(shots.filterNot { core(it.id) })
 
         override suspend fun settle(next: (List<ShotRow>) -> coffee.crema.restore.NextShots): coffee.crema.restore.NextShots {
             var out: coffee.crema.restore.NextShots? = null
@@ -3074,10 +3087,17 @@ class LibraryController(
         }
 
         override fun stage(shot: coffee.crema.history.StoredShot) {
-            historyStore.stage(shot)
+            // Only the backup's rows are staged over a core-shaped one: no fill reaches it.
+            if (core(shot.id)) coreRows[shot.id] = records.parsed.shotRows[shot.id]
+                ?: throw coffee.crema.restore.RestoreRefusal("the backup has no copy of a recipe shot recorded here (${shot.id})")
+            else historyStore.stage(shot)
         }
 
-        override suspend fun merge(rows: List<ShotRow>): Boolean = persistHistoryAll(rows)
+        override suspend fun merge(rows: List<ShotRow>): Boolean {
+            val (whole, flat) = rows.partition { coreRows.containsKey(it.id) }
+            historyStore.restoreCoreRows(whole.associate { it.id to coreRows.getValue(it.id) })
+            return persistHistoryAll(flat)
+        }
 
         // The plan named them, less the rows still listed: the backup's ids are already out. On
         // history.db only rows made before the run began go (M3, #310 A5).
@@ -3223,6 +3243,13 @@ class LibraryController(
         override suspend fun applyShots(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords): Int? =
             applyShotRows(plan, records)
 
+        /** The backup's rows step 7 writes over rows held in the core's shape, checked before step 1 (#1262). */
+        override suspend fun shotsRefusal(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords): String? {
+            if (!historyStore.usesSql) return null
+            val written = with(plan.shots) { overwrite + revive + add }.filter(historyStore::isNativeCaptureRow)
+            return historyStore.coreRowsRefusal(written.associateWith { records.parsed.shotRows[it] })
+        }
+
         /** The deleted-shots ledger (#944, X28), after the history: the backup's
          *  entries are added to this device's, in either mode. */
         override suspend fun applyDeletedShots(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords): Boolean {
@@ -3269,7 +3296,7 @@ class LibraryController(
             // Step 0 (M3): a row written after this is never in the wipe.
             restoreSeq = historyStore.restoreBegin()
             return coffee.crema.restore.restoreShots(
-                shotsDbRestore, plan, records, replace, gone,
+                shotsDbRestore(records), plan, records, replace, gone,
                 afterSeries = { afterRestoreSeries?.invoke() },
                 beforeRemove = { beforeRestoreRemove?.invoke() },
             )
