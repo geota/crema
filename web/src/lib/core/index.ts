@@ -43,6 +43,7 @@ import type {
 	BrewDefaults,
 	CupField,
 	ProfileSyncOutput,
+	RecipeGrinderPick,
 	ProfileSyncStatus,
 	ResolvedCup,
 	CupView,
@@ -669,6 +670,17 @@ export interface CremaCore {
 	 * grinder writes.
 	 */
 	grinderApply(target: GrinderApplyTarget): Promise<CoreOutput>;
+	/**
+	 * Brew's selected recipe (`null` in Espresso) and the active grinder's
+	 * catalogue model: a recipe pick's settings go out only while both are
+	 * the pick's. Sends nothing.
+	 */
+	setBrewRecipe(recipeId: string | null, grinderModel: string | null): void;
+	/**
+	 * A recipe pick's one submission for the grinder (#861), for every recipe
+	 * pick: it also cancels what the pick before left waiting.
+	 */
+	grinderPickRecipe(pick: RecipeGrinderPick): Promise<CoreOutput>;
 	/** The grind note's Undo of the last grinder apply. */
 	grinderApplyUndo(): Promise<CoreOutput>;
 	/**
@@ -1760,6 +1772,12 @@ async function createCore(): Promise<CremaCore> {
 		},
 		async grinderApply(target) {
 			return parseOutput(bridge.grinder_apply(JSON.stringify(target), performance.now()));
+		},
+		setBrewRecipe(recipeId, grinderModel) {
+			bridge.set_brew_recipe(recipeId ?? undefined, grinderModel ?? undefined);
+		},
+		async grinderPickRecipe(pick) {
+			return parseOutput(bridge.grinder_pick_recipe(JSON.stringify(pick), performance.now()));
 		},
 		async grinderApplyUndo() {
 			return parseOutput(bridge.grinder_apply_undo(performance.now()));

@@ -9,7 +9,17 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { flushSync, mount, tick, unmount } from 'svelte';
 
 const shell = vi.hoisted(() => ({ doseScale: { remembered: false, state: 'idle' } }));
-vi.mock('#lib/shell/app-context.js', () => ({ getCremaAppContext: () => () => ({ app: { state: { current: shell } } }) }));
+/** The grinder connected and linked to a record, with what it is set to. */
+const linked = vi.hoisted(() => ({ id: null as string | null, live: null as object | null }));
+vi.mock('#lib/shell/app-context.js', () => ({
+	getCremaAppContext: () => () => ({
+		app: {
+			state: { current: shell },
+			grinderSettingsFor: (id: string) => (id === linked.id ? linked.live : null),
+			grinderPresetsFor: (id: string) => (id === linked.id ? [] : null)
+		}
+	})
+}));
 vi.mock('$app/navigation', () => ({
 	goto: vi.fn(async () => {}),
 	afterNavigate: () => {},
@@ -69,6 +79,76 @@ afterEach(() => {
 });
 
 describe('RecipeDocEditor', () => {
+	describe('the Grinder settings group (#861)', () => {
+		const group = (root: HTMLElement) => [...root.querySelectorAll<HTMLElement>('[data-testid="recipe-grinder-settings"]')];
+		const input = (root: HTMLElement, name: string) => root.querySelector<HTMLInputElement>(`input[aria-label$="${name}"]`)!;
+		const type = (el: HTMLInputElement, text: string) => {
+			el.value = text;
+			el.dispatchEvent(new FocusEvent('blur'));
+			flushSync();
+		};
+		const stored = (id: string) => getRecipeStore().doc(id)!.grinderSettings;
+		const withSettings = (model: string, settings: object) =>
+			editRecipe(v60(), { type: 'setGrinderSettings', content: { model, settingsJson: JSON.stringify(settings) } }).doc;
+
+		beforeEach(() => {
+			getBeanStore().clearAll();
+			linked.id = linked.live = null;
+		});
+
+		it('is there only for a grinder Crema can set', () => {
+			getBeanStore().addGrinder('', 'niche-zero');
+			expect(group(open(v60()))).toHaveLength(0);
+		});
+
+		it('stores what is typed, within the range, on Save only', () => {
+			getBeanStore().addGrinder('', 'bookoo-motto-80');
+			const doc = v60();
+			const root = open(doc);
+			expect(group(root)).toHaveLength(1);
+			expect(group(root)[0].textContent).toContain('Not connected');
+			expect(group(root)[0].querySelector('button')!.disabled).toBe(true);
+			type(input(root, 'grind rpm'), '9000');
+			expect(input(root, 'grind rpm').value).toBe('1500');
+			type(input(root, 'feed rpm'), '30');
+			expect(getRecipeStore().doc(doc.id)).toBeNull();
+			saveBtn(root).click();
+			expect(stored(doc.id)).toEqual([{ grinderModel: 'bookoo-motto-80', settings: { grindRpm: 1500, feedRpm: 30 } }]);
+		});
+
+		it("takes the connected grinder's current settings", () => {
+			const motto = getBeanStore().addGrinder('', 'bookoo-motto-80')!;
+			Object.assign(linked, { id: motto.id, live: { grindRpm: 900, feedRpm: 40 } });
+			const doc = v60();
+			const root = open(doc);
+			expect(group(root)[0].textContent).toContain('Connected');
+			group(root)[0].querySelector('button')!.click();
+			flushSync();
+			saveBtn(root).click();
+			expect(stored(doc.id)).toEqual([{ grinderModel: 'bookoo-motto-80', settings: { grindRpm: 900, feedRpm: 40 } }]);
+		});
+
+		it("shows settings for a grinder that isn't in Devices, so they can be cleared", () => {
+			getBeanStore().addGrinder('', 'niche-zero');
+			const doc = withSettings('bookoo-motto-80', { grindRpm: 1200 });
+			const root = open(doc);
+			expect(group(root)).toHaveLength(1);
+			expect(group(root)[0].textContent).toContain('BOOKOO Motto 80');
+			expect(group(root)[0].textContent).toContain('Not on Devices');
+			expect(root.querySelector('.rde-issues')).toBeNull();
+			type(input(root, 'grind rpm'), '');
+			expect(group(root)).toHaveLength(0);
+			saveBtn(root).click();
+			expect(stored(doc.id) ?? []).toEqual([]);
+		});
+
+		it("keeps the note for a model it can't show", () => {
+			const root = open(withSettings('niche-zero', { grindRpm: 600 }));
+			expect(group(root)).toHaveLength(0);
+			expect(root.querySelector('.rde-issues')!.textContent).toContain("isn't in Devices");
+		});
+	});
+
 	it('a Steam step: by milk with its type and jug, or for a time (#856)', async () => {
 		getBeanStore().clearAll();
 		getBeanStore().addContainer({ name: 'Small jug', emptyG: 226, capacityG: 350, shape: ContainerShape.Jug, usualScale: UsualScale.Any, usualContents: 'milk' });

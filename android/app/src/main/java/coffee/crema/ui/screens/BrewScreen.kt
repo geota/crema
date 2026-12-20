@@ -277,7 +277,7 @@ fun BrewScreen(
             vm.editRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.BREW, r.id)
         } else if (vm.isBuiltinRecipe(r.id)) {
             vm.duplicateBrewRecipe(r.id)?.let { copy ->
-                vm.pickRecipe(copy.id)
+                vm.pickRecipe(copy.id, origin = null)
                 vm.openRecipeEdit(coffee.crema.ui.brewlog.RecipeEditOwner.BREW, copy)
             }
         } else {
@@ -314,7 +314,7 @@ fun BrewScreen(
                 hub = ui.pickerHub(),
                 hubRun = hubRun,
                 remoteCaption = { coffee.crema.ui.components.RemotePickerCaption(ui, Modifier.padding(start = 10.dp, top = 8.dp)) },
-                onPickRecipe = vm::pickRecipe,
+                onPickRecipe = { vm.pickRecipe(it) },
                 pickLock = pickLock,
                 onOpenRecipes = { onNav(coffee.crema.ui.NavRestore.PROFILES_RECIPES) },
                 recipeNotice = {

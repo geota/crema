@@ -36,7 +36,8 @@ import {
 } from './grinder';
 import { PickTarget, type PickOrigin, type SelectionChange } from '#lib/core/crema-core.js';
 import { currentPickLockInput, profileLoadVerdict } from '#lib/brew/load-verdict.js';
-import { endRunForPick, recipeBootGate } from '#lib/brew/pick-gate.js';
+import { recipeBootGate } from '#lib/brew/pick-gate.js';
+import { recipeBootPick } from '#lib/brew/recipe-picks.js';
 
 /** The bag's newest grind per grinder; none when the history can't say yet. */
 async function bagLastGrinds(beanId: string): Promise<LastGrind[]> {
@@ -79,21 +80,24 @@ export async function activateBean(id: string, origin: PickOrigin = { kind: 'pic
 	const bean = library.beans.find((b) => b.id === id);
 	// On the recipe boot the core's gate decides first (§3.4): refused while
 	// anything is being made; a bag that changes a pending "bean's profile"
-	// Shot step after the first step ends the run.
+	// Shot step after the first step ends the run, with Undo (#1226).
 	if (bean != null && before !== id) {
 		const current = before ? library.beans.find((b) => b.id === before) : undefined;
-		const gate = recipeBootGate({
-			target: PickTarget.Bag,
-			id,
-			origin,
-			bagChangesProfile: (bean.linkedProfileId ?? null) !== (current?.linkedProfileId ?? null)
-		});
-		if (gate && !gate.allowed) {
-			toast.info(gate.message ?? "Couldn't change the bag");
-			return;
-		}
-		if (gate?.endsRun) void endRunForPick();
+		const pick = recipeBootPick(
+			{ target: PickTarget.Bag, id, origin, bagChangesProfile: (bean.linkedProfileId ?? null) !== (current?.linkedProfileId ?? null) },
+			bean.name,
+			() => selectBag(id)
+		);
+		if (pick) return pick.made;
 	}
+	return selectBag(id);
+}
+
+/** Select bag `id`, with its linked profile and grind, as {@link activateBean} describes. */
+async function selectBag(id: string): Promise<void> {
+	const library = getBeanStore();
+	const before = library.activeBeanId;
+	const bean = library.beans.find((b) => b.id === id);
 	library.setActiveBean(id);
 
 	if (bean == null) return;

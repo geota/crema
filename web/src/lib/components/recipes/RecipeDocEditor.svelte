@@ -15,7 +15,7 @@
 	import PlusIcon from 'phosphor-svelte/lib/PlusIcon';
 	import TrashIcon from 'phosphor-svelte/lib/TrashIcon';
 	import type { RecipeEditOp, StepField, StepKindInfo, SteamStepTime, StepView } from '#lib/core/crema-core.js';
-	import { DeviceRole, StepKindName, YieldMode } from '#lib/core/crema-core.js';
+	import { DeviceRole, IssueCode, StepKindName, YieldMode } from '#lib/core/crema-core.js';
 	import {
 		editRecipe,
 		editorView,
@@ -45,6 +45,7 @@
 	import { stepEditLine } from '#lib/steam/copy.js';
 	import { jugName } from '#lib/steam/jug.js';
 	import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
+	import BagGrindSettings from '#lib/components/beans/BagGrindSettings.svelte';
 	import RecipeShareSheet from './RecipeShareSheet.svelte';
 	import RecipeStepSheet from './RecipeStepSheet.svelte';
 	import { stepIcon } from './step-glyph.js';
@@ -130,7 +131,37 @@
 	const weighOn = $derived(
 		view.weighOn === DeviceRole.DoseScale || (view.weighOn != null && (doseScale?.remembered || doseScale?.state === 'ready')) ? view.weighOn : null
 	);
-	const recipeIssues = $derived(view.issues.filter((i) => !i.stepId));
+	/**
+	 * The Grinder settings group (#861): the core's rows, with the connected
+	 * grinder's presets and settings. A single grinder of a model goes by its
+	 * own name.
+	 */
+	const app = $derived(appCtx?.()?.app ?? null);
+	/** The connected grinder's reading: the live settings follow it. */
+	const grinderReading = $derived(app?.state.current.grinder?.reading ?? null);
+	function liveSettings(id: string, _reading: unknown) {
+		return app?.grinderSettingsFor(id) ?? null;
+	}
+	const grinderRows = $derived(
+		view.grinders.map((g) => {
+			const mine = beans.grinders.filter((m) => m.presetId === g.model);
+			const linked = mine.map((m) => ({ id: m.id, live: liveSettings(m.id, grinderReading) })).find((m) => m.live !== null);
+			return {
+				...g,
+				name: mine.length === 1 ? mine[0].name : g.name,
+				live: linked?.live ?? null,
+				presets: linked ? (app?.grinderPresetsFor(linked.id) ?? null) : null,
+				state: linked ? 'Connected' : g.onDevices ? 'Not connected' : 'Not on Devices · sent only to a grinder of this model'
+			};
+		})
+	);
+	/** The group says itself that a grinder isn't in Devices; the note stays for a model it doesn't show. */
+	const allGrindersShown = $derived(
+		((draft.grinderSettings ?? []) as { grinderModel: string }[]).every((s) => view.grinders.some((g) => g.model === s.grinderModel))
+	);
+	const recipeIssues = $derived(
+		view.issues.filter((i) => !i.stepId && !(allGrindersShown && i.code === IssueCode.GrinderSettingsOtherModel))
+	);
 
 	/** Apply one op to the draft; a refusal says why and changes nothing. */
 	function apply(op: RecipeEditOp): ReturnType<typeof editRecipe> | null {
@@ -422,6 +453,25 @@
 					{/snippet}
 				</StRow>
 			</StGroup>
+
+			{#if grinderRows.length}
+				<StGroup title="Grinder settings" sub="Sent to the grinder when you pick this recipe. An empty field uses the bag's.">
+					{#each grinderRows as g (g.model)}
+						<div class="rde-gs" data-testid="recipe-grinder-settings">
+							<div class="rde-gs-text"><span class="st-row-title">{g.name}</span><span class="st-row-sub">{g.state}</span></div>
+							<BagGrindSettings
+								settings={g.settings ?? undefined}
+								settable={g.settable}
+								presetId={g.model}
+								presets={g.presets}
+								live={g.live}
+								label={g.name}
+								onChange={(next) => apply({ type: 'setGrinderSettings', content: { model: g.model, settingsJson: next ? JSON.stringify(next) : undefined } })}
+							/>
+						</div>
+					{/each}
+				</StGroup>
+			{/if}
 
 			<StGroup title="Details">
 				<StRow title="Name">
@@ -785,6 +835,24 @@
 		margin: 0 4px;
 		font-size: 12px;
 		color: var(--fg-3);
+	}
+	.rde-gs {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 10px;
+		padding: 14px 18px;
+	}
+	.rde-gs + .rde-gs {
+		border-top: 1px solid rgba(var(--tint-rgb), 0.08);
+	}
+	.rde-gs-text {
+		display: flex;
+		flex-direction: column;
+		gap: 3px;
+		flex: 1 1 100%;
+	}
+	.rde-gs :global(.bgs) {
+		padding: 0;
 	}
 	.rde-in {
 		font: inherit;

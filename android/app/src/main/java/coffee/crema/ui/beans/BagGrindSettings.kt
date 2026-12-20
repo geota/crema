@@ -21,6 +21,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coffee.crema.beans.bagGrindSettingsView
 import coffee.crema.beans.editBagGrindSettings
@@ -41,7 +42,8 @@ import coffee.crema.ui.components.SortKey
 import kotlinx.serialization.json.JsonElement
 
 /*
- * A saved grind's grinder settings in the bag editor (grind-by-weight GW3,
+ * A saved grind's grinder settings in the bag editor, and a recipe's in the
+ * recipe editor (#861), (grind-by-weight GW3,
  * as web's BagGrindSettings): Preset, Grind rpm and Feed rpm, shown by what
  * the grinder's model can set, and "Use the grinder's current settings"
  * while that grinder is connected and linked. A bag pick sends them to the
@@ -67,6 +69,8 @@ fun BagGrindSettings(
     canUseLive: Boolean = false,
     /** What this row's grinder is set to now (read at the tap). */
     live: () -> GrinderSyncSettings? = { null },
+    /** In line with the bag editor's grinder name; a recipe's starts at the edge. */
+    indent: Dp = 40.dp,
 ) {
     val view = remember(settings, presets) { runCatching { bagGrindSettingsView(settings, presets) }.getOrNull() } ?: return
     /** The core's edit; only a change goes to the draft. */
@@ -76,7 +80,7 @@ fun BagGrindSettings(
         return out.settings
     }
     FlowRow(
-        modifier.padding(start = 40.dp, bottom = 4.dp),
+        modifier.padding(start = indent, bottom = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {

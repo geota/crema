@@ -15,6 +15,7 @@
  * the screen.
  */
 
+import { untrack } from 'svelte';
 import { askStoragePersist } from '#lib/history/storage-persist.svelte.js';
 import { StopLane } from '#lib/ble/stop-lane.js';
 import { ScaleFlashPause } from '#lib/ble/scale-flash-pause.js';
@@ -27,8 +28,11 @@ import {
 	type CremaCore
 } from '#lib/core/index.js';
 import { MilkProbeStatus, ScaleRole } from '#lib/core/crema-core.js';
-import type { GrinderApplyTarget, GrinderPreset, GrinderSyncSettings, PickRequest, PickVerdict } from '#lib/core/crema-core.js';
-import { setGrinderApplySink } from '#lib/grinder/apply.js';
+import type { GrinderApplyTarget, GrinderPreset, GrinderSyncSettings, PickOrigin, PickRequest, PickVerdict } from '#lib/core/crema-core.js';
+import { ownedByBrew, setGrinderApplySink, type BrewPicks, type GrinderApplyOwner } from '#lib/grinder/apply.js';
+import { RecipeApplyToast } from '#lib/grinder/recipe-apply-toast.js';
+import { recipeGrinderPick } from '#lib/brew/recipe-doc.js';
+import { getRecipeStore } from '#lib/brew/recipes.svelte.js';
 import {
 	DeviceRole,
 	FollowStatus,
@@ -1179,7 +1183,10 @@ export class CremaApp {
 		reconnectTimelines.onFinished = (t) => this.state.log(compactLine(t));
 		// The start settings live in the core (it runs the start, the purge
 		// and the group-head banner): keep them current as they change.
-		setGrinderApplySink((target) => void this.grinderApply(target));
+		setGrinderApplySink({
+			bag: (target) => void this.grinderApply(target),
+			recipe: (id, origin) => void this.grinderPickRecipe(id, origin)
+		});
 		this.#disposeEffects = $effect.root(() => {
 			$effect(() => {
 				const s = getSettingsStore().current;
@@ -1205,6 +1212,24 @@ export class CremaApp {
 				if (this.#replaying || linked === this.#pushedGrinderLink) return;
 				this.#pushGrinderLink(linked);
 			});
+			// Brew's recipe and the active grinder's model (#861): a recipe's
+			// grinder settings go out only while both are the pick's.
+			$effect(() => {
+				const { recipeId } = this.brewPicks;
+				const model = getBeanStore().activeGrinder?.presetId ?? null;
+				if (!this.#replaying) this.core.setBrewRecipe(recipeId, model);
+			});
+			// A recipe pick's grinder message, at the bottom of Brew (#861).
+			const recipeApply = $derived.by(() => {
+				const owner = this.#grinderApplyFor;
+				if (owner?.recipeId == null || !ownedByBrew(owner, this.brewPicks)) return null;
+				return this.state.current.grinderApply;
+			});
+			const recipeApplyToast = new RecipeApplyToast();
+			$effect(() => {
+				const view = recipeApply;
+				untrack(() => recipeApplyToast.update(view, () => void this.undoGrinderApply()));
+			});
 			// The stored containers (#670): the core recognises a vessel by them.
 			$effect(() => {
 				this.#pushContainers();
@@ -1217,7 +1242,7 @@ export class CremaApp {
 			$effect(() => {
 				void this.core.setSteamLearnFromStops(getSettingsStore().current.steamLearnFromStops).catch(() => undefined);
 			});
-			// Devices › Grinder's "Apply bag settings to the grinder" (A16):
+			// Devices › Grinder's "Apply bag and recipe settings to the grinder" (A16):
 			// the core starts with it off, so it writes nothing until this
 			// passes the stored setting (on by default).
 			$effect(() => {
@@ -1480,6 +1505,12 @@ export class CremaApp {
 		return this.localRecipe?.view ?? null;
 	}
 	/**
+	 * An armed run whose recipe was left for another pick (#1226, as Android's
+	 * `leaveArmed`). The core keeps it until the next arm replaces it, so its
+	 * pour must not start it. Null: none is.
+	 */
+	recipeLeftRunId: string | null = null;
+	/**
 	 * The pick gate (§3.4) on the core's own lock and run. Reactive to recipe
 	 * input; `null` when the core can't answer (callers refuse then).
 	 */
@@ -1522,6 +1553,8 @@ export class CremaApp {
 		const role = runWeighsOn(view);
 		const dose = role === DeviceRole.DoseScale;
 		if (dose && view?.phase === RunPhase.Armed) return null;
+		// An armed run left for another pick takes no reading: a pour would start it.
+		if (view?.phase === RunPhase.Armed && view.runId === this.recipeLeftRunId) return null;
 		const e = output.events.find((e) => e.type === (dose ? 'DoseScaleReading' : 'ScaleReading'));
 		if (e?.type !== 'DoseScaleReading' && e?.type !== 'ScaleReading') return null;
 		return { kind: 'reading', role, weightG: e.content.weight, flowGS: e.content.flow };
@@ -2125,20 +2158,22 @@ export class CremaApp {
 	 * The gate for one apply message's grinder frames (#1099 review): when
 	 * its first frame reaches the head of the grinder's queue, Devices ›
 	 * Grinder's switch must still be on and Brew must still have the pick's
-	 * bag. It decides once for the whole message; held back, nothing of it
+	 * bag, or its recipe and grinder (#861). It decides once for the whole message; held back, nothing of it
 	 * goes and the core frees the grinder's request slot.
 	 */
 	#grinderApplyGate(): () => boolean {
 		let decided: boolean | null = null;
 		return () => {
 			if (decided !== null) return decided;
-			const target = this.#grinderApplyFor;
+			const owner = this.#grinderApplyFor;
 			decided =
 				getSettingsStore().current.grinderApplySettings !== false &&
-				target !== null &&
-				this.shotSelections().bean?.beanId === target.beanId;
+				owner !== null &&
+				(owner.recipeId == null
+					? this.shotSelections().bean?.beanId === owner.beanId
+					: ownedByBrew(owner, this.brewPicks));
 			if (!decided) {
-				this.state.log('Grinder: setting write held back (the switch is off or the bag changed)');
+				this.state.log('Grinder: setting write held back (the switch is off or the pick changed)');
 				void this.core
 					.grinderWriteWithheld()
 					.then((out) => this.applyCoreOutput(out))
@@ -2956,8 +2991,59 @@ export class CremaApp {
 	 * drive Brew's grind note.
 	 */
 	async grinderApply(target: GrinderApplyTarget): Promise<void> {
-		this.#grinderApplyFor = target;
+		this.#ownGrinderApply(target);
 		this.applyCoreOutput(await this.core.grinderApply(target));
+	}
+
+	/**
+	 * Recipe `id` was picked (#861): the pick's one submission to the core,
+	 * which sends its settings, says why not, or has nothing to say, and
+	 * cancels what the pick before left waiting.
+	 */
+	async grinderPickRecipe(id: string, origin: PickOrigin): Promise<void> {
+		// A replay's core has no grinder. Moving off a recipe is told to the
+		// live one when it's back.
+		if (this.#replaying) return;
+		const library = getBeanStore();
+		const doc = getRecipeStore().doc(id);
+		try {
+			const pick = doc
+				? recipeGrinderPick({
+						doc,
+						origin,
+						bag: library.activeBean,
+						grinders: library.allGrinders,
+						activeGrinderId: library.activeGrinderId
+					})
+				: {};
+			this.#ownGrinderApply(
+				pick.target ?? { recipeId: id, beanId: '', grinderId: library.activeGrinderId }
+			);
+			// Before the pick, so it goes out now and not a reading later.
+			this.core.setBrewRecipe(this.brewPicks.recipeId, library.activeGrinder?.presetId ?? null);
+			this.applyCoreOutput(await this.core.grinderPickRecipe(pick));
+		} catch (e) {
+			this.state.log(`Grinder: recipe settings failed: ${describeError(e)}`);
+		}
+	}
+
+	/** The next `GrinderApply` is `owner`'s; another pick's message ends here. */
+	#ownGrinderApply(owner: GrinderApplyOwner): void {
+		const was = this.#grinderApplyFor;
+		this.#grinderApplyFor = owner;
+		const same =
+			was?.recipeId === owner.recipeId && was?.beanId === owner.beanId && was?.grinderId === owner.grinderId;
+		if (!same) this.state.patch({ grinderApply: null });
+	}
+
+	/** What Brew has selected. Reactive. */
+	get brewPicks(): BrewPicks {
+		const library = getBeanStore();
+		return {
+			beanId: library.activeBeanId,
+			grinderId: library.activeGrinderId,
+			recipeId: getBrewSelectionStore().runnerRecipe?.id ?? null
+		};
 	}
 
 	/** The grind note's Undo: put back what the last apply changed. */
@@ -2992,10 +3078,10 @@ export class CremaApp {
 	}
 
 	/** The pick whose grinder settings the last apply was for, or `null`. */
-	get grinderApplyFor(): GrinderApplyTarget | null {
+	get grinderApplyFor(): GrinderApplyOwner | null {
 		return this.#grinderApplyFor;
 	}
-	#grinderApplyFor = $state.raw<GrinderApplyTarget | null>(null);
+	#grinderApplyFor = $state.raw<GrinderApplyOwner | null>(null);
 
 	/**
 	 * Following: Brew's grind takes the grinder's steady value (§5.2); a
@@ -4766,6 +4852,7 @@ export class CremaApp {
 			// changed during the replay.
 			this.#replaying = false;
 			this.core.setShotSelections(this.shotSelections());
+			this.core.setBrewRecipe(this.brewPicks.recipeId, getBeanStore().activeGrinder?.presetId ?? null);
 		}
 	}
 

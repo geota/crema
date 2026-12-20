@@ -235,7 +235,7 @@
 						"pinRank": null,
 						"sourceUrl": null
 					},
-					"grinderModels": [],
+					"grinders": [],
 					"icon": null,
 					"id": "recipe:corpus-01",
 					"issues": [
@@ -705,7 +705,7 @@
 						"pinRank": null,
 						"sourceUrl": null
 					},
-					"grinderModels": [],
+					"grinders": [],
 					"icon": null,
 					"id": "recipe:corpus-02",
 					"issues": [
@@ -1115,7 +1115,7 @@
 						"pinRank": null,
 						"sourceUrl": null
 					},
-					"grinderModels": [],
+					"grinders": [],
 					"icon": null,
 					"id": "recipe:corpus-03",
 					"issues": [
@@ -1457,7 +1457,7 @@
 						"pinRank": null,
 						"sourceUrl": null
 					},
-					"grinderModels": [],
+					"grinders": [],
 					"icon": null,
 					"id": "recipe:corpus-04",
 					"issues": [
@@ -1925,9 +1925,7 @@
 						"pinRank": 2,
 						"sourceUrl": null
 					},
-					"grinderModels": [
-						"motto"
-					],
+					"grinders": [],
 					"icon": "latte",
 					"id": "recipe:corpus-05",
 					"issues": [
@@ -2610,7 +2608,7 @@
 						"pinRank": null,
 						"sourceUrl": null
 					},
-					"grinderModels": [],
+					"grinders": [],
 					"icon": null,
 					"id": "recipe:corpus-06",
 					"issues": [],
@@ -2941,7 +2939,7 @@
 						"pinRank": null,
 						"sourceUrl": null
 					},
-					"grinderModels": [],
+					"grinders": [],
 					"icon": null,
 					"id": "recipe:corpus-10",
 					"issues": [
