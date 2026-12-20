@@ -5524,8 +5524,10 @@ impl CremaBridge {
     pub fn recipe_arm_headless_json(&self, request: String) -> Result<String, CremaError> {
         self.local_recipe(|c| c.recipe_arm_headless_json(&request))
     }
-    pub fn recipe_detach_local_json(&self, request: String) -> Result<String, CremaError> {
-        self.local_recipe(|c| c.recipe_detach_local_json(&request))
+    /// Take a shot out of the live run. An expected refusal is an ordinary
+    /// result, `{"refused": message}`: it changed nothing.
+    pub fn recipe_detach_local_outcome_json(&self, request: String) -> Result<String, CremaError> {
+        self.local_recipe(|c| c.recipe_detach_local_outcome_json(&request))
     }
     pub fn recipe_keep_discard_json(
         &self,

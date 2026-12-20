@@ -15,6 +15,7 @@ vi.mock('#lib/history-db/start.js', async (importOriginal) => ({
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import { RunActionKind } from '#lib/core/crema-core.js';
 import type { CremaCore } from '#lib/core/index.js';
+import type { RecipeCaptureCoordinator } from '#lib/history/recipe-capture.js';
 import { recipeJournal } from '#lib/history-db/recipe-capture.js';
 import { Env, openTab } from '#lib/history-db/test-kit.js';
 import { freshStorage } from '#lib/history/idb-test-kit.js';
@@ -26,6 +27,12 @@ import { blankProfile } from '#lib/profiles/model.js';
 import { getRecipeStore } from '#lib/brew/recipes.svelte.js';
 import { RecipeRun } from '#lib/brew/recipe-run.svelte.js';
 import { getToasts } from '#lib/components/shared/toast.svelte.js';
+
+/** No machine step: a shot from the group head is never this recipe's. */
+const BY_HAND = { ...RECIPE_FIXTURE, id: 'recipe:by-hand', name: 'By hand', steps: [
+	{ id: 's_hand0001', kind: 'instruction', body: 'Prepare the cup' },
+	{ id: 's_hand0002', kind: 'instruction', body: 'Serve' }
+] };
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
@@ -82,10 +89,10 @@ test('Start while a shot settles is refused with a message, and the shot is kept
 		await settle(1000);
 		return drive(tab.client.read<number>('count', {}));
 	};
-	const start = async () => {
+	const start = async (id = RECIPE_FIXTURE.id) => {
 		let run!: RecipeRun;
-		const stop = $effect.root(() => { run = new RecipeRun({ app: () => app, scaleConnected: () => false, recipeId: () => RECIPE_FIXTURE.id }); });
-		try { return await drive(run.armAndStart(RECIPE_FIXTURE.id)); }
+		const stop = $effect.root(() => { run = new RecipeRun({ app: () => app, scaleConnected: () => false, recipeId: () => id }); });
+		try { return await drive(run.armAndStart(id)); }
 		finally { stop(); await settle(); }
 	};
 	try {
@@ -98,7 +105,7 @@ test('Start while a shot settles is refused with a message, and the shot is kept
 		await shoot();
 		expect(await kept()).toBe(before);
 		expect(await start()).toBe(false);
-		expect(getToasts().some((t) => t.message === 'Finish the current shot first')).toBe(true);
+		expect(getToasts().map((t) => t.message)).toEqual(['Finish the current shot first']);
 		expect(app.localRecipeStopped).toBe(false);
 		await settled();
 		expect(await kept()).toBe(before + 1);
@@ -123,6 +130,28 @@ test('Start while a shot settles is refused with a message, and the shot is kept
 		await settled();
 		expect(app.localRecipeStopped).toBe(false);
 		expect(await kept()).toBe(before + 2);
+
+		// A recipe by hand, and a shot at the group head that isn't its own:
+		// the readings and ticks refused while that settles are nothing.
+		expect(await drive(app.localRecipeHandAction({ runId: app.localRecipeView!.runId!, action: RunActionKind.End }))).toBeNull();
+		getRecipeStore().putDoc(BY_HAND);
+		expect(await start(BY_HAND.id)).toBe(true);
+		expect(app.localRecipeView!.current).toBe('s_hand0001');
+		const told = getToasts().length;
+		const rows = await kept();
+		const refused = vi.spyOn((app as unknown as { localRecipe: RecipeCaptureCoordinator }).localRecipe, 'hand');
+		await shoot();
+		await drive(core.onTick(performance.now()));
+		await settled();
+		const answers = await Promise.all(refused.mock.results.map((r) => r.value));
+		for (const kind of ['reading', 'tick'])
+			expect(refused.mock.calls.some(([, , input], i) => input.kind === kind && 'refused' in answers[i]), `a refused ${kind}`).toBe(true);
+		expect(app.localRecipeStopped).toBe(false);
+		expect(getToasts()).toHaveLength(told);
+		expect(await kept()).toBe(rows + 1);
+		// The run goes on where it was.
+		expect(await drive(app.localRecipeHandAction({ runId: app.localRecipeView!.runId!, action: RunActionKind.Next, stepId: 's_hand0001' }))).toBeNull();
+		expect(app.localRecipeView!.current).toBe('s_hand0002');
 	} finally {
 		app.dispose();
 	}

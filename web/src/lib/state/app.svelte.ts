@@ -1381,6 +1381,7 @@ export class CremaApp {
 				const reading = this.#runReading(output);
 				if ((reading || tick) && recipe.settled && this.#hasHandRecipeStep() && !this.state.current.shotInProgress &&
 					!isAppStartedFlow(this.state.current.machineStateName)) {
+					// Refused, it is nothing: the next one goes.
 					await this.#handRecipe(lease, at, reading ?? { kind: 'tick' });
 				}
 				for (const shot of ordinary) {
@@ -1564,14 +1565,17 @@ export class CremaApp {
 		}));
 	}
 
-	detachLocalRecipeShot(action: RunAction, shotId: string): Promise<void> {
+	/** Take a shot out of the run; the core's refusal (it changed nothing) is returned as its message. */
+	detachLocalRecipeShot(action: RunAction, shotId: string): Promise<string | null> {
 		if (!this.localRecipe) return Promise.reject(new Error('Local attributed recipes are disabled'));
 		return this.#queueRecipe(() => this.localRecipe!.exclusive(async (lease) => {
 			const capture = await this.localRecipe!.detach(lease, this.#recipeNow(), action, shotId, null);
+			if ('refused' in capture) return capture.refused;
 			await this.#adoptRecipe(capture);
 			// Released owners' old rows stay present; adopt their exact updated
 			// authority representation, not a TypeScript link rewrite.
 			await getHistoryStore().adoptRecipeCaptureRows([shotId]);
+			return null;
 		}));
 	}
 

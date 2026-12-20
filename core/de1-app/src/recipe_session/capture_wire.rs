@@ -767,13 +767,14 @@ impl CremaCore {
         .map_err(RecipeActionError::Failed)
     }
     /// Exact active detach; never an independent row edit.
-    pub fn recipe_detach_local_json(&mut self, request: &str) -> Result<String, String> {
+    pub fn recipe_detach_local_outcome_json(&mut self, request: &str) -> Result<String, String> {
+        refusal_as_result(self.recipe_detach_wire(request))
+    }
+    fn recipe_detach_wire(&mut self, request: &str) -> Result<String, RecipeActionError> {
         let r: DetachRequest = parse(request)?;
         r.facts.validate()?;
-        encode(&session_capture(
-            self.recipe_detach_active_shot(&r.action, &r.shot_id, r.at.mono_ms)?,
-            &r.facts,
-        )?)
+        let change = self.recipe_detach_active_shot(&r.action, &r.shot_id, r.at.mono_ms)?;
+        Ok(encode(&session_capture(change, &r.facts)?)?)
     }
     /// Only after the original ground receipt and its library marker have
     /// been durably acknowledged. A stale Undo keeps the ordinary raw row,
