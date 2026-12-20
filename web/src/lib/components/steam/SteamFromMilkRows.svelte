@@ -4,7 +4,7 @@
 	 * (#848, design section 7): the switch, each calibrated flow with Edit,
 	 * Calibrate for another, learning from stops, and how many are recorded.
 	 */
-	import type { CalibrationPoint } from '#lib/core/crema-core.js';
+	import type { SteamCalibrationFlow } from '#lib/core/crema-core.js';
 	import StGroup from '#lib/components/settings/StGroup.svelte';
 	import StRow from '#lib/components/settings/StRow.svelte';
 	import StToggle from '#lib/components/settings/StToggle.svelte';
@@ -27,7 +27,7 @@
 		on: boolean;
 		onToggle: (on: boolean) => void;
 		/** The connected DE1's calibrated flows; `seconds` is the time for `exampleG`. */
-		flows: { flowMlS: number; seconds: number | null; points: CalibrationPoint[] }[];
+		flows: SteamCalibrationFlow[];
 		/** The milk the rows' example times are for. */
 		exampleG: number | null;
 		unit: WeightUnit;

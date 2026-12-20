@@ -7,7 +7,7 @@
  * calibration sheet's draft lives here too, so Brew's note, Quick Controls
  * and Settings open the one sheet.
  */
-import type { CalibrationPoint, CoreOutput, Event, SteamCalibration, SteamMilkView, SteamStopRecord } from '#lib/core/crema-core.js';
+import type { CalibrationPoint, CoreOutput, Event, SteamCalibration, SteamCalibrationSummary, SteamMilkView, SteamStopRecord } from '#lib/core/crema-core.js';
 import { saveSteamCalibration, type SteamCalibrationCore } from './calibration-store.js';
 import { newDraft, steamed, weighed, type SteamCalibrationDraft } from './draft.js';
 
@@ -15,6 +15,7 @@ import { newDraft, steamed, weighed, type SteamCalibrationDraft } from './draft.
 export interface SteamMilkCore extends SteamCalibrationCore {
 	steamFromMilkView(): Promise<SteamMilkView>;
 	steamCalibrationPoints(): Promise<SteamCalibration>;
+	steamCalibrationSummary(milkG: number | null): Promise<SteamCalibrationSummary>;
 	addSteamCalibrationPoint(point: CalibrationPoint): Promise<CoreOutput>;
 	removeSteamCalibrationPoint(atMs: number): Promise<CoreOutput>;
 	steamCalibrationPreview(point: CalibrationPoint, milkG: number): Promise<number | null>;
@@ -37,6 +38,8 @@ export class SteamMilkStore {
 	view = $state.raw<SteamMilkView | null>(null);
 	/** The connected DE1's calibration points, oldest first. */
 	points = $state.raw<CalibrationPoint[]>([]);
+	/** Its calibrated flows, with the example milk's time at each, and its recorded stops. */
+	summary = $state.raw<SteamCalibrationSummary>({ flows: [], stops: 0 });
 	/** The last steam this page recorded. */
 	lastStop = $state.raw<SteamStopRecord | null>(null);
 	/** What the calibration sheet holds; null while it is closed. */
@@ -55,7 +58,7 @@ export class SteamMilkStore {
 		this.view = await host.core.steamFromMilkView();
 		// A fresh core doesn't know the sheet is open.
 		if (this.draft) host.apply(await host.core.setSteamCalibrating(true));
-		await this.#refreshPoints();
+		await this.#refresh();
 	}
 
 	onEvent(event: Event): void {
@@ -65,19 +68,24 @@ export class SteamMilkStore {
 			this.view = event.content.view;
 			if (this.draft) this.draft = weighed(this.draft, this.view);
 			// The first view after a connect follows the DE1's serial.
-			void this.#refreshPoints();
+			void this.#refresh();
 		} else if (event.type === 'SteamStopRecorded') {
 			this.lastStop = event.content.record;
+			void this.#refresh();
 			if (this.draft) this.draft = steamed(this.draft, this.lastStop);
 		} else if (event.type === 'SteamCalibrationChanged') {
-			void this.#refreshPoints();
+			void this.#refresh();
 			void saveSteamCalibration(host.core).catch(() => undefined);
 		}
 	}
 
-	async #refreshPoints(): Promise<void> {
-		const points = (await this.#host?.core.steamCalibrationPoints().catch(() => null))?.points;
-		if (points && JSON.stringify(points) !== JSON.stringify(this.points)) this.points = points;
+	async #refresh(): Promise<void> {
+		const core = this.#host?.core;
+		const points = (await core?.steamCalibrationPoints().catch(() => null))?.points;
+		if (!core || !points) return;
+		if (JSON.stringify(points) !== JSON.stringify(this.points)) this.points = points;
+		const summary = await core.steamCalibrationSummary(this.exampleMilkG).catch(() => null);
+		if (summary && JSON.stringify(summary) !== JSON.stringify(this.summary)) this.summary = summary;
 	}
 
 	async #run(action: (core: SteamMilkCore) => Promise<CoreOutput>): Promise<void> {
@@ -109,14 +117,14 @@ export class SteamMilkStore {
 			return e instanceof Error ? e.message : String(e);
 		}
 		// A DE1 whose serial reads 0 changes without an event.
-		await this.#refreshPoints();
+		await this.#refresh();
 		return null;
 	}
 
 	/** Remove the connected DE1's point made at `atMs`. */
 	async removePoint(atMs: number): Promise<void> {
 		await this.#run((core) => core.removeSteamCalibrationPoint(atMs));
-		await this.#refreshPoints();
+		await this.#refresh();
 	}
 
 	/** Seconds `milkG` would steam with `point` saved, or null. */

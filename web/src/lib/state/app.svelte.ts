@@ -1186,6 +1186,10 @@ export class CremaApp {
 			$effect(() => {
 				this.#pushContainers();
 			});
+			// "Steam from milk weight", on every edit, restore and reset (#848).
+			$effect(() => {
+				void this.applySteamFromMilk(getSettingsStore().current.steamFromMilk).catch(() => undefined);
+			});
 			// Devices › Grinder's "Apply bag settings to the grinder" (A16):
 			// the core starts with it off, so it writes nothing until this
 			// passes the stored setting (on by default).
@@ -1524,6 +1528,8 @@ export class CremaApp {
 	 */
 	async startSteamMilk(): Promise<void> {
 		await seedSteamCalibration(this.core);
+		// A fresh core starts with the feature on.
+		await this.applySteamFromMilk(getSettingsStore().current.steamFromMilk);
 		await getSteamMilkStore().bind({
 			core: this.core,
 			apply: (out) => this.applyCoreOutput(out),
@@ -3484,6 +3490,11 @@ export class CremaApp {
 	async applyVolumeStopWithScale(enabled: boolean): Promise<void> {
 		await this.core.setVolumeStopWithScale(enabled);
 		await this.refreshStopTargets();
+	}
+
+	/** "Steam from milk weight" (#848). Off puts the user's own steam time back on the DE1. */
+	async applySteamFromMilk(enabled: boolean): Promise<void> {
+		this.applyCoreOutput(await this.core.setSteamFromMilk(enabled));
 	}
 
 	/** Opt into stopping on the flow-estimated weight with no scale. Core-side only. */

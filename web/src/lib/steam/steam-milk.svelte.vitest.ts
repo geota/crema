@@ -5,6 +5,7 @@
  * the DE1's GATT write is replaced.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { flushSync } from 'svelte';
 import { CalibrationSource, ContainerShape, SteamMilkStatus, SteamNotSet, SteamTopUp, UsualScale, type CalibrationPoint } from '#lib/core/crema-core.js';
 import { loadCore, type CremaCore } from '#lib/core/index.js';
 import { getSettingsStore } from '#lib/settings/index.js';
@@ -205,6 +206,42 @@ describe('the steam time from milk', () => {
 		expect(steam.lastStop?.steamingS).toBe(30);
 		await steam.topUp();
 		expect([SteamTopUp.Waiting, SteamTopUp.Set]).toContain(steam.view?.topUp);
+	});
+});
+
+describe('Settings › Steam from milk weight', () => {
+	it('shows each flow with its time, and the stops, of a DE1 whose serial reads 0 too', async () => {
+		for (const serial of [SERIAL, 0]) {
+			localStorage.clear();
+			await load(serial);
+			await steam.addPoint({ ...POINT, flowMlS: 1.2, milkG: 150, seconds: 36 });
+			await steam.addPoint({ ...POINT, flowMlS: 0.8, milkG: 142, seconds: 48, atMs: 2 });
+			await steamFor(20_000);
+			// The example is the newest point's milk until a weigh sets a time.
+			expect(steam.summary.flows.map((f) => [f.flowMlS, f.seconds, f.points.length])).toEqual([
+				[expect.closeTo(0.8), 48, 1],
+				[expect.closeTo(1.2), 34, 1]
+			]);
+			expect(steam.summary.stops).toBe(1);
+			await steam.removePoint(2);
+			expect(steam.summary.flows).toHaveLength(1);
+		}
+	});
+
+	it('the switch reaches the core on an edit, and again after a panic reset', async () => {
+		await load(SERIAL);
+		await steam.addPoint(POINT);
+		await weigh(150);
+		expect(steam.view?.appliedS).toBe(34);
+		getSettingsStore().set('steamFromMilk', false);
+		flushSync();
+		await settle();
+		expect(steam.view?.status).toBe(SteamMilkStatus.Off);
+		expect(steam.view?.appliedS ?? null).toBeNull();
+		// A fresh core has it on until the app says otherwise.
+		await core.setSteamFromMilk(true);
+		await app.startSteamMilk();
+		expect((await core.steamFromMilkView()).status).toBe(SteamMilkStatus.Off);
 	});
 });
 

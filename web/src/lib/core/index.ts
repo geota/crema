@@ -36,7 +36,7 @@ import type {
 } from './crema-core';
 import type { CalTarget, MmrRegister } from './crema-core';
 import type { Container, ScaleRole } from './crema-core';
-import type { CalibrationPoint, SteamCalibration, SteamMilkView } from './crema-core';
+import type { CalibrationPoint, SteamCalibration, SteamCalibrationSummary, SteamMilkView } from './crema-core';
 import type { ShotQualityInput, ShotQualityReport, SawModelLoad, FlowCalView, FlowCalShotLine, RetentionView } from './crema-core';
 import type { FlashBlocker, FlashShellConditions, FlashStep } from './crema-core';
 import type {
@@ -1237,6 +1237,8 @@ export interface CremaCore {
 	loadSteamCalibrationJson(json: string | null): Promise<CoreOutput>;
 	/** The connected DE1's steam calibration (empty before its serial is read). */
 	steamCalibrationPoints(): Promise<SteamCalibration>;
+	/** The connected DE1's calibrated flows, each with the time `milkG` steams for, and its recorded stops. */
+	steamCalibrationSummary(milkG: number | null): Promise<SteamCalibrationSummary>;
 	/** Add a point to the connected DE1's calibration. Throws the core's reason. */
 	addSteamCalibrationPoint(point: CalibrationPoint): Promise<CoreOutput>;
 	/** Remove the connected DE1's points made at `atMs`. */
@@ -2145,6 +2147,9 @@ async function createCore(): Promise<CremaCore> {
 		},
 		async steamCalibrationPoints() {
 			return JSON.parse(bridge.steam_calibration_points_json()) as SteamCalibration;
+		},
+		async steamCalibrationSummary(milkG) {
+			return JSON.parse(bridge.steam_calibration_summary_json(milkG)) as SteamCalibrationSummary;
 		},
 		async addSteamCalibrationPoint(point) {
 			return parseOutput(bridge.add_steam_calibration_point(JSON.stringify(point)));

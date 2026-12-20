@@ -12,6 +12,7 @@ import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
 import { newDraft } from '#lib/steam/draft.js';
 import CalibrateSteamSheet from './CalibrateSteamSheet.svelte';
 import SteamCardLine from './SteamCardLine.svelte';
+import SteamFromMilkRows from './SteamFromMilkRows.svelte';
 import SteamPointsSheet from './SteamPointsSheet.svelte';
 import SteamRestCard from './SteamRestCard.svelte';
 import SteamRunCard from './SteamRunCard.svelte';
@@ -166,6 +167,42 @@ describe("the Steam card's line", () => {
 	it('says how old a time is once the jug is gone', () => {
 		const at = performance.now() - 12 * 60_000;
 		expect(line({ status: SteamMilkStatus.NoMilk, appliedS: 34, appliedMilkG: 142, appliedAtMs: at })).toBe('Set for 142 g milk, 12 min ago');
+	});
+});
+
+describe('the Settings rows', () => {
+	const guided = (atMs: number) => ({ flowMlS: 1.2, milkG: 150, seconds: 36, finishC: 60, atMs, source: CalibrationSource.Guided });
+
+	it('lists the flows, opens their points and has both switches', () => {
+		const calls = { onToggle: vi.fn(), onLearn: vi.fn(), onCalibrate: vi.fn(), onDeletePoint: vi.fn() };
+		const flows = [
+			{ flowMlS: 0.8, seconds: 48, points: [guided(1)] },
+			{ flowMlS: 1.2, seconds: 34, points: [guided(2), guided(3)] }
+		];
+		const c = render(SteamFromMilkRows as never, { on: true, flows, exampleG: 142, unit: 'g', learn: false, stops: 212, ...calls });
+		expect(c.text()).toContain('1 point · 142 g steams for 48 s');
+		expect(c.text()).toContain('2 points · 142 g steams for 34 s');
+		expect(c.text()).toContain('Crema works out flows between 0.8 and 1.2 ml/s.');
+		expect(c.text()).toContain('It keeps the newest 500');
+		expect(c.text()).toContain('212');
+		c.button('Calibrate').click();
+		expect(calls.onCalibrate).toHaveBeenCalledOnce();
+		const click = (label: string) => {
+			document.querySelector<HTMLElement>(`[aria-label="${label}"]`)!.click();
+			flushSync();
+		};
+		click('Steam from milk weight');
+		expect(calls.onToggle).toHaveBeenCalledWith(false);
+		click('Learn from my stops');
+		expect(calls.onLearn).toHaveBeenCalledWith(true);
+		click('Edit 1.2 ml/s');
+		[...document.querySelectorAll('button')].filter((b) => b.textContent?.trim() === 'Delete')[1].click();
+		expect(calls.onDeletePoint).toHaveBeenCalledWith(3);
+	});
+
+	it('says how to start with nothing calibrated', () => {
+		const c = render(SteamFromMilkRows as never, { on: true, onToggle: vi.fn(), flows: [], exampleG: null, unit: 'g', learn: false, onLearn: vi.fn(), stops: 0, onCalibrate: vi.fn(), onDeletePoint: vi.fn() });
+		expect(c.text()).toContain('Steam a weighed jug once, and Crema works out the rest.');
 	});
 });
 
