@@ -8945,6 +8945,8 @@ export type StepDetail =
 	/** The milk kind's wire name; `None` = dairy. */
 	milk?: string;
 	finishC?: number;
+	/** The milk's own finish, °C: the step's while it names none. */
+	milkFinishC: number;
 	texture?: Texture;
 	vesselId?: string;
 }}
@@ -11762,8 +11764,11 @@ export interface TemplateCtx {
 	 * with Brew's current profile as its fallback.
 	 */
 	bagProfileLink: boolean;
-	/** Brew's current profile. */
-	currentProfile: ShotProfile;
+	/**
+	 * Brew's current profile; `None` with no profile at all, which only a
+	 * drink with no Shot (a hot chocolate) does without.
+	 */
+	currentProfile?: ShotProfile;
 }
 
 /** What a thermometer has said about itself. */
@@ -13816,7 +13821,7 @@ export enum SaverChange {
 	Keep = "keep",
 	/** Show the saver. */
 	Raise = "raise",
-	/** Hide it: the machine woke by someone's hand. */
+	/** Hide it: someone woke the machine, or a shot or flow began. */
 	Dismiss = "dismiss",
 }
 

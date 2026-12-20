@@ -106,6 +106,7 @@
 	import { doseStepperView, weightChipDisplay, type DoseAction } from '#lib/brew/dose-brew.js';
 	import { PickerLayout, ScaleRole, VesselChipTap, WeightChipShows } from '#lib/core/crema-core.js';
 	import { cupScaleBusy, vesselReadout } from '#lib/scale/vessel.js';
+	import { ContainerShape } from '#lib/bean/container.js';
 	import VesselChip from '#lib/components/containers/VesselChip.svelte';
 	import VesselLine from '#lib/components/containers/VesselLine.svelte';
 	import VesselSheets, { type VesselSheet } from '#lib/components/containers/VesselSheets.svelte';
@@ -162,7 +163,7 @@
 	import type { RecipeDocJson } from '#lib/brew/recipe-doc.js';
 	import { docPickerRow, docRecipeLine, previewSteps, RecipeRun, samePress, type FlowStop, type FootPress } from '#lib/brew/recipe-run.svelte.js';
 	import { describeError } from '#lib/utils/error.js';
-	import { DeviceRole, RunActionKind, RunPhase, StepKindName } from '#lib/core/crema-core.js';
+	import { DeviceRole, RunActionKind, RunPhase, StartPolicy, StepKindName } from '#lib/core/crema-core.js';
 	import PhoneManualBrew from './manual/PhoneManualBrew.svelte';
 	import RecipeEditor from '#lib/components/brewlog/RecipeEditor.svelte';
 	import LogBrewDialog from '#lib/components/brewlog/LogBrewDialog.svelte';
@@ -973,7 +974,8 @@
 	 */
 	const flowStop = $derived.by<FlowStop>(() => {
 		if (stoppable) return 'stop';
-		if (modeState === 'idle' || steamRun?.appStop === false) return null;
+		if (modeState === 'idle') return null;
+		if (steamRun?.appStop === false) return 'end';
 		return steamRun?.puffing ? 'purge' : 'stop';
 	});
 
@@ -1554,6 +1556,8 @@
 	const onRecipes = $derived(recipeRun.enabled);
 	/** The big button stops a flow now, where the recipe hides Brew's own Stop. */
 	const footStops = $derived(onRecipes && (recipeRun.foot === 'stop' || recipeRun.foot === 'purge'));
+	/** It ends something: red, with a square. A machine step's Start in a running recipe doesn't. */
+	const footEnds = $derived(footStops || recipeRun.foot === 'end');
 	/** Manual shows while a recipe is selected, and while a brew runs or waits to be saved. */
 	const manual = $derived(selection.manual || !run.idle || recipeRun.armedOrLive);
 	/** The run's steps, or with no run the selected recipe's, none of them current. */
@@ -1729,6 +1733,8 @@
 					return 'Stop';
 				case 'purge':
 					return 'Purge';
+				case 'startSteam':
+					return 'Start steam';
 				default:
 					return 'Start';
 			}
@@ -2543,6 +2549,31 @@
 		}
 		tapTare();
 	}
+	/**
+	 * A recipe's milk is on the dose scale: the core weighs the jug on either.
+	 * The jug weighed, else any jug; the cup scale's wins while it stands there.
+	 */
+	const milkOnDose = $derived.by(() => {
+		if (!scaleConnected && doseScale.state === 'ready') return true;
+		const weighed = steam.view?.containerId ?? steam.view?.step?.containerId;
+		const jugOn = (role: ScaleRole) => {
+			const id = ui.vessels[role].containerId;
+			return id !== null && (weighed ? id === weighed : beanLibrary.allContainers.find((c) => c.id === id)?.shape === ContainerShape.Jug);
+		};
+		return jugOn(ScaleRole.Dose) && (!jugOn(ScaleRole.Cup) || cupVessel?.muted === true);
+	});
+	/** What the recipe runner needs of Brew for a Steam step (#856). */
+	const runnerSteam = $derived({
+		run: ui.shotInProgress ? null : steamRun,
+		rest: modeState === 'idle' && !ui.shotInProgress,
+		elapsedSec: modeElapsedSec,
+		heater: ui.latestTelemetry && !steamHot ? { c: ui.latestTelemetry.steamTemp, targetC: modeTargets.steamTempC } : null,
+		groupHead: ui.startPolicy === StartPolicy.GroupHeadOnly,
+		onDose: milkOnDose,
+		vessel: milkOnDose ? doseVessel : cupTileVessel,
+		onStart: tapSteam,
+		onStop: cancelMode
+	});
 	/** The dose scale as the recipe runner shows it, for a recipe that weighs on it (#877). */
 	const runnerDose = $derived({
 		connected: doseScale.state === 'ready',
@@ -2742,7 +2773,7 @@
 	<!-- Manual's Coffee: Start brew, then Start now / Finish / Save brew…. -->
 	<button
 		class="crema-bigbtn"
-		class:running={onRecipes ? recipeRun.live || footStops : run.phase === 'running' || run.phase === 'paused'}
+		class:running={onRecipes ? footEnds : run.phase === 'running' || run.phase === 'paused'}
 		disabled={footStops ? stoppable && !modeReady : onRecipes ? recipeRun.busy || recipeRun.stopped || (!recipeRun.armedOrLive && !selection.runnerRecipe) : run.idle && !selection.recipe}
 		onpointerdown={() => (footPressed = onRecipes ? recipeRun.press : null)}
 		onpointercancel={() => (footPressed = null)}
@@ -2753,8 +2784,8 @@
 		onclick={footClick}
 	>
 		{#if onRecipes}
-			{#if recipeRun.live || footStops}<StopIcon weight="fill" aria-hidden="true" />
-			{:else if recipeRun.view?.runId && recipeRun.phase === RunPhase.Armed}<PlayIcon weight="fill" aria-hidden="true" />
+			{#if footEnds}<StopIcon weight="fill" aria-hidden="true" />
+			{:else if recipeRun.foot !== 'arm'}<PlayIcon weight="fill" aria-hidden="true" />
 			{:else}<CoffeeIcon weight="fill" aria-hidden="true" />{/if}
 		{:else if run.phase === 'armed'}<PlayIcon weight="fill" aria-hidden="true" />
 		{:else if run.phase === 'running' || run.phase === 'paused'}<StopIcon weight="fill" aria-hidden="true" />
@@ -2888,6 +2919,7 @@
 							flowGs={ui.scaleFlow}
 							onTare={tapTareManual}
 							dose={runnerDose}
+							steam={runnerSteam}
 						/>
 					{:else}
 						<PhoneManualBrew {run} connected={scaleConnected} weightG={ui.scaleWeight} onTare={tapTareManual} />
@@ -3136,6 +3168,7 @@
 					onTare={tapTareManual}
 					tareFlash={tarePulse}
 					dose={runnerDose}
+					steam={runnerSteam}
 					chart={recipeCurve ? chartPanel : undefined}
 				/>
 				{:else}

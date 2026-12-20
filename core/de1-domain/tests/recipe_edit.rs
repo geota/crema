@@ -346,7 +346,7 @@ fn the_bridge_answers_every_listed_fn() {
     assert_eq!(builtins.as_array().unwrap().len(), 13);
     let templates: Value =
         serde_json::from_str(&recipe_call("recipe_templates", "null").unwrap()).unwrap();
-    assert_eq!(templates.as_array().unwrap().len(), 5);
+    assert_eq!(templates.as_array().unwrap().len(), 12);
 }
 
 #[test]

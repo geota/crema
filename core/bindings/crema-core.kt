@@ -9324,6 +9324,8 @@ data class StepDetailSteamInner (
 	/// The milk kind's wire name; `None` = dairy.
 	val milk: String? = null,
 	val finishC: Float? = null,
+	/// The milk's own finish, °C: the step's while it names none.
+	val milkFinishC: Float,
 	val texture: Texture? = null,
 	val vesselId: String? = null
 )
@@ -12064,8 +12066,9 @@ data class TemplateCtx (
 	/// The active bag links a profile: the Shot takes "the bean's profile",
 	/// with Brew's current profile as its fallback.
 	val bagProfileLink: Boolean,
-	/// Brew's current profile.
-	val currentProfile: ShotProfile
+	/// Brew's current profile; `None` with no profile at all, which only a
+	/// drink with no Shot (a hot chocolate) does without.
+	val currentProfile: ShotProfile? = null
 )
 
 /// What a thermometer has said about itself.
@@ -14911,7 +14914,7 @@ enum class SaverChange(val string: String) {
 	/// Show the saver.
 	@SerialName("raise")
 	Raise("raise"),
-	/// Hide it: the machine woke by someone's hand.
+	/// Hide it: someone woke the machine, or a shot or flow began.
 	@SerialName("dismiss")
 	Dismiss("dismiss"),
 }

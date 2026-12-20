@@ -168,6 +168,17 @@
 								"suggestsHandBrew": false
 							},
 							{
+								"defaultLabel": "Steam",
+								"defaultTargetMode": null,
+								"glyph": "milk",
+								"group": "machine",
+								"kind": "steam",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							},
+							{
 								"defaultLabel": "Hot water",
 								"defaultTargetMode": null,
 								"glyph": "water",
@@ -483,6 +494,17 @@
 								"glyph": "shot",
 								"group": "machine",
 								"kind": "shot",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Steam",
+								"defaultTargetMode": null,
+								"glyph": "milk",
+								"group": "machine",
+								"kind": "steam",
 								"needs": [
 									"de1"
 								],
@@ -827,6 +849,17 @@
 								"glyph": "shot",
 								"group": "machine",
 								"kind": "shot",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Steam",
+								"defaultTargetMode": null,
+								"glyph": "milk",
+								"group": "machine",
+								"kind": "steam",
 								"needs": [
 									"de1"
 								],
@@ -1294,6 +1327,17 @@
 								"suggestsHandBrew": false
 							},
 							{
+								"defaultLabel": "Steam",
+								"defaultTargetMode": null,
+								"glyph": "milk",
+								"group": "machine",
+								"kind": "steam",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							},
+							{
 								"defaultLabel": "Hot water",
 								"defaultTargetMode": null,
 								"glyph": "water",
@@ -1727,6 +1771,17 @@
 								"suggestsHandBrew": false
 							},
 							{
+								"defaultLabel": "Steam",
+								"defaultTargetMode": null,
+								"glyph": "milk",
+								"group": "machine",
+								"kind": "steam",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							},
+							{
 								"defaultLabel": "Hot water",
 								"defaultTargetMode": null,
 								"glyph": "water",
@@ -2101,6 +2156,17 @@
 								"glyph": "shot",
 								"group": "machine",
 								"kind": "shot",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Steam",
+								"defaultTargetMode": null,
+								"glyph": "milk",
+								"group": "machine",
+								"kind": "steam",
 								"needs": [
 									"de1"
 								],
@@ -2646,6 +2712,17 @@
 								"glyph": "shot",
 								"group": "machine",
 								"kind": "shot",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Steam",
+								"defaultTargetMode": null,
+								"glyph": "milk",
+								"group": "machine",
+								"kind": "steam",
 								"needs": [
 									"de1"
 								],
@@ -4455,6 +4532,17 @@
 								"suggestsHandBrew": false
 							},
 							{
+								"defaultLabel": "Steam",
+								"defaultTargetMode": null,
+								"glyph": "milk",
+								"group": "machine",
+								"kind": "steam",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							},
+							{
 								"defaultLabel": "Hot water",
 								"defaultTargetMode": null,
 								"glyph": "water",
@@ -6141,6 +6229,17 @@
 								"suggestsHandBrew": false
 							},
 							{
+								"defaultLabel": "Steam",
+								"defaultTargetMode": null,
+								"glyph": "milk",
+								"group": "machine",
+								"kind": "steam",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							},
+							{
 								"defaultLabel": "Hot water",
 								"defaultTargetMode": null,
 								"glyph": "water",
@@ -6653,6 +6752,17 @@
 								"glyph": "shot",
 								"group": "machine",
 								"kind": "shot",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Steam",
+								"defaultTargetMode": null,
+								"glyph": "milk",
+								"group": "machine",
+								"kind": "steam",
 								"needs": [
 									"de1"
 								],
@@ -7181,6 +7291,17 @@
 								"suggestsHandBrew": false
 							},
 							{
+								"defaultLabel": "Steam",
+								"defaultTargetMode": null,
+								"glyph": "milk",
+								"group": "machine",
+								"kind": "steam",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							},
+							{
 								"defaultLabel": "Hot water",
 								"defaultTargetMode": null,
 								"glyph": "water",
@@ -7643,6 +7764,17 @@
 								"suggestsHandBrew": false
 							},
 							{
+								"defaultLabel": "Steam",
+								"defaultTargetMode": null,
+								"glyph": "milk",
+								"group": "machine",
+								"kind": "steam",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							},
+							{
 								"defaultLabel": "Hot water",
 								"defaultTargetMode": null,
 								"glyph": "water",
@@ -7995,6 +8127,17 @@
 								"suggestsHandBrew": false
 							},
 							{
+								"defaultLabel": "Steam",
+								"defaultTargetMode": null,
+								"glyph": "milk",
+								"group": "machine",
+								"kind": "steam",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							},
+							{
 								"defaultLabel": "Hot water",
 								"defaultTargetMode": null,
 								"glyph": "water",
@@ -8339,6 +8482,17 @@
 								"glyph": "shot",
 								"group": "machine",
 								"kind": "shot",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Steam",
+								"defaultTargetMode": null,
+								"glyph": "milk",
+								"group": "machine",
+								"kind": "steam",
 								"needs": [
 									"de1"
 								],

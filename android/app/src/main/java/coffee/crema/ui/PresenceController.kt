@@ -239,7 +239,8 @@ internal class PresenceController(
         //    a firmware flash's own Sleep (audit L8);
         //  • the machine waking EXTERNALLY while the saver is up
         //    dismisses it (no wake() needed — it's already awake), unless
-        //    the schedule woke it;
+        //    the schedule woke it, and so does a shot, steam, hot water or a
+        //    flush beginning, at the DE1 or from any app;
         //  • entering any active mode counts as user presence.
         // The core also notes whose sleep this is, for the saver tap ([dismissSaver]).
         val change = saver.machineState(

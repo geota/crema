@@ -4,6 +4,8 @@
  * the same list.
  */
 import { StepStatus, type RecipeRunView } from '#lib/core/crema-core.js';
+import { stepMilkLine } from '#lib/steam/copy.js';
+import { jugName } from '#lib/steam/jug.js';
 import type { StepRow } from './ManualSteps.svelte';
 
 const STATUS_LABEL: Partial<Record<StepStatus, string>> = {
@@ -21,7 +23,8 @@ export function stepRows(view: StepList | null | undefined): StepRow[] {
 	return (view?.steps ?? []).map((s) => ({
 		label: s.label,
 		spec: s.primary ?? '',
-		note: s.secondary ?? null,
+		// The core leaves a Steam step's milk and jug to the shell's words.
+		note: s.detail?.type === 'steam' ? stepMilkLine(s.detail.content, jugName(s.detail.content.vesselId)) : (s.secondary ?? null),
 		tap: s.ends.holdsForTap,
 		status: STATUS_LABEL[s.status] ?? null
 	}));
