@@ -27,8 +27,8 @@ import coffee.crema.core.MachineState
 import coffee.crema.decent.DecentSync
 
 /** The default preferences ([AppPrefs], built from the core's default
- *  bundle): [MainUiState]'s settings fields start from these. */
-private val DefaultPrefs = AppPrefs()
+ *  bundle): the settings fields of [MainUiState] and [DeviceSettingsUi] start from these. */
+internal val DefaultPrefs = AppPrefs()
 
 /** A snapshot of what the screens show, except the high-rate readouts:
  *  those are [LiveTelemetry], in a flow of their own, so a telemetry sample
@@ -122,8 +122,6 @@ data class MainUiState(
     val rememberedThermometerAddress: String? = null,
     val rememberedThermometerName: String? = null,
     val thermometer: ThermometerUi = ThermometerUi(),
-    /** "Smooth pressure curve" (persisted, shared, X8); null = never set, read as on. */
-    val smoothPressure: Boolean? = null,
     /** The webhook settings (persisted, shared, #661). One field: this class
      *  is at the JVM's limit on constructor arguments. */
     val webhooks: WebhookSettingsUi = WebhookSettingsUi(),
@@ -304,15 +302,6 @@ data class MainUiState(
      *  by the shot sequence — Settings rows carry the pill until then). */
     val preFlush: Boolean = DefaultPrefs.preFlush,
     val steamPurge: Boolean = DefaultPrefs.steamPurge,
-    /** Hold the screen on while a shot is pulling (Settings → Display). */
-    val keepScreenOnBrew: Boolean = DefaultPrefs.keepScreenOnBrew,
-    /** Guided-brew cue sound / vibration (Settings → Display + the Brew setup
-     *  bell). Null = never chosen — read through [coffee.crema.ui.brewlog.BrewCueDefaults]. */
-    val brewCueSound: Boolean? = null,
-    val brewCueHaptics: Boolean? = null,
-    /** Devices → Grinder "Save each shot's grind to its bag" (#488): personal,
-     *  per device. Null = never set → off. */
-    val grindAutoSave: Boolean? = null,
     // ── Machine sleep & screensaver (Settings → Display) ─────────────────────
     /** "Sleep after": idle minutes before Crema puts the DE1 to sleep, 0 =
      *  Never. The core's idle-sleep timer owns the decision (see [IdleSleepRunner]);
@@ -322,29 +311,6 @@ data class MainUiState(
     val machineSchedule: coffee.crema.core.MachineSchedule? = null,
     /** Device-local display idle preferences (#961, #880). */
     val displayIdle: DisplayIdleUi = DisplayIdleUi(),
-    /** Put the DE1 to sleep when Crema is QUIT (task swiped from recents) —
-     *  never on mere backgrounding. Best-effort; idle + primary only. */
-    val sleepOnQuit: Boolean = true,
-    /** Keep the DE1 connected + auto-reconnecting while the screen is OFF, via a
-     *  foreground service (geota/crema#65). The EFFECTIVE value (the raw pref
-     *  resolved against the form-factor default: tablet on / phone off); the
-     *  service still only engages while charging. */
-    val keepConnectedScreenOff: Boolean = false,
-    /** Daily automatic Google Drive backup while Drive is linked (issue #36). */
-    val autoDriveBackup: Boolean = true,
-    /** Automatic Drive backup weekly rather than daily (#311). */
-    val driveBackupWeekly: Boolean = false,
-    /** Automatic backups only on an unmetered network (#311). */
-    val driveBackupWifiOnly: Boolean = true,
-    /** BLE sessions whose raw capture is kept (#311). */
-    val bleSessionsKeep: Int = coffee.crema.ble.BleSessionRecorder.NEW_INSTALL_SESSIONS_KEEP,
-    /** Daily automatic release check against GitHub — default OFF (opt-in
-     *  phone-home; the manual About → Check button always works). */
-    val autoUpdateCheck: Boolean = false,
-    /** Epoch ms of the last automatic release-check attempt (24 h throttle). */
-    val lastUpdateCheckAtMs: Long? = null,
-    /** The newest version already notified about — notify once per build. */
-    val lastSeenLatestVersion: String? = null,
     /** Whether the screensaver overlay is currently shown. Set by the idle
      *  checker or a live machine-sleep transition; cleared by tap-to-wake. */
     val saverVisible: Boolean = false,
@@ -398,27 +364,6 @@ data class MainUiState(
      *  the default, the profile dictates shot length). Shown as a Time
      *  stop-condition on Brew + edited in Settings → Brew defaults. */
     val maxShotDurationS: Float = DefaultPrefs.maxShotDurationS,
-    /**
-     * Which telemetry channels the live chart draws — keys: `pressure`, `flow`,
-     * `headTemp`, `mixTemp`, `weight`, `weightFlow`, `dispensedVolume`,
-     * `resistance`. A local display pref toggled from Quick Controls; defaults
-     * match the web (pressure / flow / weight).
-     */
-    val chartChannels: Set<String> = DefaultPrefs.chartChannels,
-    // ── Display units (issue 44) ─────────────────────────────────────────────
-    // The user's chosen display unit per dimension; everything is stored
-    // canonical (g / °C / bar / ml) and routed through `Format.kt` for display.
-    // Persisted in AppPrefs; defaults match the web shell.
-    /** Weight unit for dose/yield/scale readouts — `"g" | "oz"`. */
-    val weightUnit: String = DefaultPrefs.weightUnit,
-    /** Temperature unit for every temp readout — `"C" | "F"`. */
-    val tempUnit: String = DefaultPrefs.tempUnit,
-    /** Pressure unit for the pressure channel — `"bar" | "psi"`. */
-    val pressureUnit: String = DefaultPrefs.pressureUnit,
-    /** Volume unit for water/dispensed readouts — `"ml" | "floz"`. */
-    val volumeUnit: String = DefaultPrefs.volumeUnit,
-    /** Water-tank readout style — `"ml" | "percent"` (geota/crema#33). */
-    val waterLevelUnit: String = DefaultPrefs.waterLevelUnit,
     /** The DE1's own refill threshold, raw sensor mm — pushed to the machine at
      *  connect. Null = unset → core's 5 mm default. See [refillPointMm]. */
     val waterRefillPointMm: Float? = null,
@@ -506,12 +451,7 @@ data class MainUiState(
      * NOT per telemetry sample (that would thrash at ~25–40 Hz).
      */
     val maintenanceReadout: MaintenanceReadout? = null,
-    /** Theme mode — `"system" | "light" | "dark"` (Settings), persisted. */
-    val themeMode: String = DefaultPrefs.themeMode,
     val grinderModel: String = DefaultPrefs.grinderModel,
-    /** Default barista stamped on new shots / brew logs (Settings). Blank = unset. */
-    val baristaName: String = DefaultPrefs.baristaName,
-    val showDebugPanel: Boolean = DefaultPrefs.showDebugPanel,
     /** The hub, remote and relay state ([MultiDeviceUi], #880). */
     val multiDevice: MultiDeviceUi = MultiDeviceUi(),
     /**
@@ -570,6 +510,9 @@ data class MainUiState(
     /** The history store, storage, backup and restore state (#880: grouped),
      *  read through the same-named getters below. */
     val storedData: StoredDataUi = StoredDataUi(),
+    /** This device's own settings (#880: grouped), read through the same-named
+     *  getters below. */
+    val deviceSettings: DeviceSettingsUi = DeviceSettingsUi(),
     /** Settings › Notifications (X37, #880: grouped). */
     val notifications: NotificationsUi = NotificationsUi(),
 ) {
@@ -642,6 +585,31 @@ data class MainUiState(
     val restoreSave get() = storedData.restoreSave
     val freeUpRunning get() = storedData.freeUpRunning
     val backupProgress get() = storedData.backupProgress
+
+    // ── This device's own settings, read as before (#880) ──
+    val themeMode get() = deviceSettings.themeMode
+    val weightUnit get() = deviceSettings.weightUnit
+    val tempUnit get() = deviceSettings.tempUnit
+    val pressureUnit get() = deviceSettings.pressureUnit
+    val volumeUnit get() = deviceSettings.volumeUnit
+    val waterLevelUnit get() = deviceSettings.waterLevelUnit
+    val chartChannels get() = deviceSettings.chartChannels
+    val smoothPressure get() = deviceSettings.smoothPressure
+    val keepScreenOnBrew get() = deviceSettings.keepScreenOnBrew
+    val brewCueSound get() = deviceSettings.brewCueSound
+    val brewCueHaptics get() = deviceSettings.brewCueHaptics
+    val grindAutoSave get() = deviceSettings.grindAutoSave
+    val baristaName get() = deviceSettings.baristaName
+    val showDebugPanel get() = deviceSettings.showDebugPanel
+    val sleepOnQuit get() = deviceSettings.sleepOnQuit
+    val keepConnectedScreenOff get() = deviceSettings.keepConnectedScreenOff
+    val autoDriveBackup get() = deviceSettings.autoDriveBackup
+    val driveBackupWeekly get() = deviceSettings.driveBackupWeekly
+    val driveBackupWifiOnly get() = deviceSettings.driveBackupWifiOnly
+    val bleSessionsKeep get() = deviceSettings.bleSessionsKeep
+    val autoUpdateCheck get() = deviceSettings.autoUpdateCheck
+    val lastUpdateCheckAtMs get() = deviceSettings.lastUpdateCheckAtMs
+    val lastSeenLatestVersion get() = deviceSettings.lastSeenLatestVersion
 
     // ── The local brew library, read as before (#880) ──
     val activeRecipeId get() = brewLibrary.activeRecipeId

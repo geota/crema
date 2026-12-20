@@ -11,7 +11,7 @@ import kotlin.test.assertEquals
 /** Remote → standalone adoption, pure (spec §7.5, AC-24). */
 class AdoptTest {
 
-    private val own = MainUiState(qcSteamTempC = 140f, stopOnWeight = false, steamEco = false, activeBeanId = "bean:p", qcGrind = "10", themeMode = "light")
+    private val own = MainUiState(qcSteamTempC = 140f, stopOnWeight = false, steamEco = false, activeBeanId = "bean:p", qcGrind = "10", deviceSettings = coffee.crema.ui.DeviceSettingsUi(themeMode = "light"))
     private val cfg = v4Snapshot(own).copy(
         qcSteamTempC = 150f, stopOnWeight = true, steamEco = true, activeBeanId = "bean:s", qcGrind = "15",
         cup = RemoteFixture.hubCupWith(null, CupChanges(dose = 20f, yield = 40f, brewTemp = 94f)),
