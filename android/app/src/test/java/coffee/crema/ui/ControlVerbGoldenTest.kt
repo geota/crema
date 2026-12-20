@@ -47,7 +47,7 @@ class ControlVerbGoldenTest {
         val relayable = MachineCommand.Relayable::class.leaves()
         // SetQc: no Quick Controls machine setting has a wire form (relay v4
         // R4); Brew's grind is SetGrind, as text (#488 round 2).
-        // SetActiveRecipe: no screen sends it yet (#859's shell half).
+        // SetActiveRecipe: RemoteRecipesTest sends it from the picker (#859).
         assertEquals(relayable - MachineCommand.Wake::class - MachineCommand.SetQc::class - MachineCommand.SetActiveRecipe::class, decoded, "relayable commands vs the samples a secondary sends")
     }
 

@@ -68,7 +68,9 @@
 			"input": {
 				"choices": {
 					"grindBagId": "bag:example",
-					"newProfileId": "01910f80-7a3b-7c54-b2d1-23a4f8e9cd01",
+					"newProfileIds": [
+						"01910f80-7a3b-7c54-b2d1-23a4f8e9cd01"
+					],
 					"nowMs": 1790000000000,
 					"recipeId": "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd00",
 					"references": {
@@ -187,9 +189,6 @@
 							"tempOffsetC": null,
 							"yieldTarget": null
 						}
-					],
-					"unknownParts": [
-						"DSx2 flush time is retained as maintenance metadata"
 					]
 				}
 			},
@@ -207,7 +206,7 @@
 						"id": "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd00",
 						"importSource": "app {\nprofile {Example profile}\nprofile_title {Example profile}\nprofile_filename example.tcl\ngrinder_dose_weight 18\ngrinder_setting 5.2\nsteam_disabled 0\nsteam_flow 250\nsteam_temperature 155\nsteam_timeout 37\nflush_seconds 3\nhotwater_flow 7.0\nwater_temperature 85\nwater_volume 120\n}\nskin {\nworkflow latte\njug_size s\njug_auto 1\nwf_grind_show 1\n}\n",
 						"name": "Example profile",
-						"notes": null,
+						"notes": "Grind: 5.2",
 						"provenance": {
 							"format": "dsx2",
 							"type": "imported"
@@ -254,7 +253,9 @@
 			"input": {
 				"choices": {
 					"grindBagId": null,
-					"newProfileId": "01910f80-7a3b-7c54-b2d1-23a4f8e9cd01",
+					"newProfileIds": [
+						"01910f80-7a3b-7c54-b2d1-23a4f8e9cd01"
+					],
 					"nowMs": 1790000000000,
 					"recipeId": "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd00",
 					"references": {}
@@ -311,10 +312,6 @@
 							"steamS": 37.0,
 							"steamTempC": 155.0
 						}
-					],
-					"unknownParts": [
-						"steam",
-						"DSx2 flush time is retained as maintenance metadata"
 					]
 				}
 			},
@@ -332,7 +329,7 @@
 						"id": "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd00",
 						"importSource": "app {\nprofile {Example profile}\nprofile_title {Example profile}\nprofile_filename example.tcl\ngrinder_dose_weight 18\ngrinder_setting 5.2\nsteam_disabled 0\nsteam_flow 250\nsteam_temperature 155\nsteam_timeout 37\nflush_seconds 3\nhotwater_flow 7.0\nwater_temperature 85\nwater_volume 120\n}\nskin {\nworkflow long\njug_size s\njug_auto 1\nwf_grind_show 1\n}\n",
 						"name": "Example profile",
-						"notes": null,
+						"notes": "Grind: 5.2",
 						"provenance": {
 							"format": "dsx2",
 							"type": "imported"
@@ -380,7 +377,9 @@
 			"input": {
 				"choices": {
 					"grindBagId": null,
-					"newProfileId": "01910f80-7a3b-7c54-b2d1-23a4f8e9cd01",
+					"newProfileIds": [
+						"01910f80-7a3b-7c54-b2d1-23a4f8e9cd01"
+					],
 					"nowMs": 1790000000000,
 					"recipeId": "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd00",
 					"references": {}
@@ -437,11 +436,6 @@
 							"tempOffsetC": null,
 							"yieldTarget": null
 						}
-					],
-					"unknownParts": [
-						"water-volume",
-						"water-flow",
-						"DSx2 flush time is retained as maintenance metadata"
 					]
 				}
 			},
@@ -580,7 +574,9 @@
 			"input": {
 				"choices": {
 					"grindBagId": "bag:example",
-					"newProfileId": "01910f80-7a3b-7c54-b2d1-23a4f8e9cd01",
+					"newProfileIds": [
+						"01910f80-7a3b-7c54-b2d1-23a4f8e9cd01"
+					],
 					"nowMs": 1790000000000,
 					"recipeId": "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd00",
 					"references": {
@@ -758,10 +754,6 @@
 							"steamS": 32.0,
 							"steamTempC": 150.0
 						}
-					],
-					"unknownParts": [
-						"water-flow",
-						"steam"
 					]
 				}
 			},
@@ -876,7 +868,9 @@
 			"input": {
 				"choices": {
 					"grindBagId": null,
-					"newProfileId": "01910f80-7a3b-7c54-b2d1-23a4f8e9cd01",
+					"newProfileIds": [
+						"01910f80-7a3b-7c54-b2d1-23a4f8e9cd01"
+					],
 					"nowMs": 1790000000000,
 					"recipeId": "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd00",
 					"references": {}
@@ -917,8 +911,7 @@
 							"tempOffsetC": null,
 							"yieldTarget": null
 						}
-					],
-					"unknownParts": []
+					]
 				}
 			},
 			"name": "Decenza embedded espresso saves a new profile"
@@ -958,7 +951,7 @@
 							"yieldG": 42
 						},
 						"name": "Example long black",
-						"notes": null,
+						"notes": "Grind: 4.5 (80 rpm)",
 						"provenance": {
 							"format": "decenza",
 							"type": "imported"
@@ -1007,7 +1000,13 @@
 							}
 						],
 						"updatedAt": 1790000000000,
-						"usually": {},
+						"usually": {
+							"coffee": {
+								"coffeeKey": "example roaster|example coffee",
+								"name": "Example coffee",
+								"roaster": "Example roaster"
+							}
+						},
 						"v": 1
 					}
 				],
@@ -1021,7 +1020,9 @@
 			"input": {
 				"choices": {
 					"grindBagId": null,
-					"newProfileId": "01910f80-7a3b-7c54-b2d1-23a4f8e9cd01",
+					"newProfileIds": [
+						"01910f80-7a3b-7c54-b2d1-23a4f8e9cd01"
+					],
 					"nowMs": 1790000000000,
 					"recipeId": "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd00",
 					"references": {}
@@ -1104,9 +1105,6 @@
 								"value": 42.0
 							}
 						}
-					],
-					"unknownParts": [
-						"water-flow"
 					]
 				}
 			},
@@ -1180,7 +1178,7 @@
 						},
 						"lastUsedAt": null,
 						"name": "Example workflow",
-						"notes": "Example description",
+						"notes": "Example description\nGrind: 4 (Example grinder)",
 						"pinRank": null,
 						"provenance": {
 							"format": "decaid",
@@ -1232,7 +1230,9 @@
 			"input": {
 				"choices": {
 					"grindBagId": null,
-					"newProfileId": "01910f80-7a3b-7c54-b2d1-23a4f8e9cd01",
+					"newProfileIds": [
+						"01910f80-7a3b-7c54-b2d1-23a4f8e9cd01"
+					],
 					"nowMs": 1790000000000,
 					"recipeId": "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd00",
 					"references": {}
@@ -1358,8 +1358,7 @@
 								"value": 34.0
 							}
 						}
-					],
-					"unknownParts": []
+					]
 				}
 			},
 			"name": "decaid workflow defaults do not mean active flow steps"
@@ -1428,7 +1427,7 @@
 							"water_ratio": 240
 						},
 						"name": "Example filter",
-						"notes": null,
+						"notes": "Grind: 55 (xBloom, 80 rpm)",
 						"provenance": {
 							"format": "xbloom",
 							"type": "imported"
@@ -1509,7 +1508,9 @@
 			"input": {
 				"choices": {
 					"grindBagId": null,
-					"newProfileId": "01910f80-7a3b-7c54-b2d1-23a4f8e9cd01",
+					"newProfileIds": [
+						"01910f80-7a3b-7c54-b2d1-23a4f8e9cd01"
+					],
 					"nowMs": 1790000000000,
 					"recipeId": "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd00",
 					"references": {}
@@ -1588,9 +1589,6 @@
 							"targetVolumeMl": 200.0,
 							"tempC": 90.0
 						}
-					],
-					"unknownParts": [
-						"xbloom-pour-settings"
 					]
 				}
 			},

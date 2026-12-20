@@ -153,7 +153,7 @@ internal fun MainUiState.historyShotTime(id: String): String? =
     history[id]?.let { SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(it.completedAtMs)) }
 
 /** A step's tile; null = made on a newer Crema. */
-private fun stepIcon(kind: StepKindName?): String = when (kind) {
+internal fun stepIcon(kind: StepKindName?): String = when (kind) {
     StepKindName.Shot -> "coffee"
     StepKindName.Steam -> "wind"
     StepKindName.Water, StepKindName.Pour -> "drop"
@@ -184,7 +184,7 @@ fun RunSectionCard(section: RunSection, actions: RunSectionActions, phone: Boole
                 // The dot stays on the name's line when the status wraps.
                 Row(Modifier.testTag("run-recipe-name")) {
                     Text(
-                        view.name, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                        view.name, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
                     )
                     if (view.status != null || view.facts.isNotEmpty()) Text(" ·", style = MaterialTheme.typography.bodyMedium, color = quiet)

@@ -378,6 +378,7 @@ fun ProfilesScreen(
                             isHidden = r.id in ui.hiddenBuiltinRecipes,
                             onSetHidden = { h -> vm.setBuiltinRecipeHidden(r.id, h) },
                             onBrew = { vm.pickRecipe(r.id); onNav("brew") },
+                            onShare = { vm.shareRecipe(r.id) }.takeIf { ui.recipeRun.onRecipes },
                         )
                     }
                     // Recipes only the step editor can show (R11: made there, saved
@@ -389,7 +390,11 @@ fun ProfilesScreen(
                                 onBrew = { vm.pickRecipe(r.id); onNav("brew") },
                                 onDuplicate = { vm.duplicateStoredRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.PROFILES, r.id) },
                                 onDelete = { vm.deleteBrewRecipe(r.id) },
+                                onShare = { vm.shareRecipe(r.id) },
                             ) { vm.editRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.PROFILES, r.id) }
+                        }
+                        items(ui.brewLibrary.unusableRecipes.filter { query.isBlank() || it.name.contains(query, ignoreCase = true) }, key = { "doc:" + it.id }) { r ->
+                            coffee.crema.ui.recipes.UnusableRecipeCard(r, onDelete = { vm.deleteBrewRecipe(r.id) })
                         }
                     }
                     if (hiddenRecipeCount > 0) {
@@ -459,7 +464,6 @@ fun ProfilesScreen(
 
     coffee.crema.ui.brewlog.RecipeEditorSheet(vm, owner = coffee.crema.ui.brewlog.RecipeEditOwner.PROFILES)
     coffee.crema.ui.recipes.RecipeDocEditorSheet(vm, owner = coffee.crema.ui.recipes.RecipeDocOwner.PROFILES)
-    coffee.crema.ui.recipes.RecipeImportSheet(vm)
     if (newRecipe) coffee.crema.ui.recipes.NewRecipeSheet(vm, coffee.crema.ui.recipes.RecipeDocOwner.PROFILES, onClose = { newRecipe = false })
 }
 

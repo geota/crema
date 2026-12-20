@@ -1,17 +1,22 @@
 /**
  * The recipe document calls R11 draws on (recipes-unified §6, §7.3): the
- * editor's view and ops, Save as recipe's plan, and the Crema share file.
+ * editor's view and ops, Save as recipe's plan, and the share files.
  * Every rule is the core's (`recipe_call`); this file only types the JSON
  * and gathers the library facts the views check against.
  */
 import type {
+	ImportRow,
 	RecipeEditOp,
 	RecipeEditorView,
 	RecipeFacts,
+	RecipeFileLimits,
+	RecipeShareSheet,
+	RecipeSummary,
 	RecipeTemplateInfo,
 	RecipeUpdateDiff,
 	RunDetailRecipe,
 	RunDetailView,
+	RunRowView,
 	ShotProfile,
 	SuggestedName
 } from '#lib/core/crema-core.js';
@@ -206,27 +211,35 @@ export function runDetailView(
 	return call<RunDetailView | null>('run_detail_view', { ...of, library, units: UNITS });
 }
 
-// ── The Crema share file (§7.3) ────────────────────────────────────────
-
-export interface ExportPlan {
-	fileName: string;
-	label: string;
-	text: string;
+/** What each of `rows` says about its recipe in the History list (#1224), in their order; null = nothing. */
+export function runRowViews(
+	rows: readonly unknown[],
+	runs: readonly RunRecordJson[],
+	library: RunDetailRecipe[] | null
+): (RunRowView | null)[] {
+	return call<(RunRowView | null)[]>('run_row_views', { rows, runs, library, units: UNITS });
 }
 
-export function recipeExportPlan(doc: RecipeDocJson): ExportPlan {
-	const beans = getBeanStore();
-	return call<ExportPlan>('recipe_export_plan', {
+// ── The share files (§7.3) ────────────────────────────────────────
+
+/** The stored containers as the share file and the import name them. */
+function shareContainers(): unknown[] {
+	return getBeanStore().containers.map((c) => ({ id: c.id, name: c.name, emptyWeightG: c.emptyG }));
+}
+
+/** `doc` in every format it can be shared in, with what each file holds. */
+export function recipeShareFormats(doc: RecipeDocJson): RecipeShareSheet {
+	return call<RecipeShareSheet>('recipe_share_formats', {
 		doc,
 		profiles: getProfileStore().customProfiles,
-		grinders: beans.allGrinders.map((g) => ({ id: g.id, name: g.name, presetId: g.presetId ?? null })),
-		containers: []
+		grinders: getBeanStore().allGrinders.map((g) => ({ id: g.id, name: g.name, presetId: g.presetId ?? null })),
+		containers: shareContainers()
 	});
 }
 
 /** One reference the import matches against this library. */
 export interface ImportMatch {
-	/** `profile`, `coffee`, `grinder` or `container:<step>`. */
+	/** `profile` (then `profile:2`, …), `coffee`, `grinder` or `container:<step>`. */
 	key: string;
 	/** The source's name for it. */
 	name?: string | null;
@@ -244,7 +257,12 @@ export interface ImportPreview {
 	name: string;
 	matches: ImportMatch[];
 	clashes: string[];
-	unknownParts: string[];
+	/** "decaid workflow". */
+	formatLabel: string;
+	/** What becomes of each thing the file names, in the core's words. */
+	rows: ImportRow[];
+	/** The recipe as a library row shows it; null = this build can't make it. */
+	summary?: RecipeSummary | null;
 	needsNewerCrema: boolean;
 	grind?: string | null;
 	steps: Record<string, unknown>[];
@@ -277,12 +295,18 @@ export function importLibrary(recipeNames: string[], recipeIds: string[]): unkno
 		profiles: getProfileStore().all,
 		coffees: [...coffees.values()],
 		grinders: beans.grinders.map((g) => ({ id: g.id, name: g.name, presetId: g.presetId ?? null })),
-		containers: []
+		containers: shareContainers()
 	};
 }
 
+/** Whether `m` is one of the recipe's profiles. */
+export const isProfileMatch = (m: ImportMatch): boolean => m.key === 'profile' || m.key.startsWith('profile:');
+
+/** The largest recipe file read, and what to say of a larger one. */
+export const recipeFileLimits = (): RecipeFileLimits => call<RecipeFileLimits>('recipe_file_limits', {});
+
 export function importPreview(text: string, library: unknown): ImportPreview {
-	return call<ImportPreview>('recipe_import_preview', { text, library });
+	return call<ImportPreview>('recipe_import_preview', { text, library, units: UNITS });
 }
 
 export function importApply(
@@ -290,7 +314,8 @@ export function importApply(
 	choices: {
 		recipeId: string;
 		nowMs: number;
-		newProfileId: string | null;
+		/** A fresh id for each profile match, in their order. */
+		newProfileIds: string[];
 		references: Record<string, string | null>;
 	}
 ): ImportResult {

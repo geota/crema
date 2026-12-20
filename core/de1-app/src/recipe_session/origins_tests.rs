@@ -1780,6 +1780,38 @@ fn a_tap_older_than_the_clock_is_taken_as_now_and_a_reading_or_tick_is_not() {
     assert_eq!(core.session_state_json(10_000, WALL0 + 10_000), before);
 }
 
+/// Only this device's own tap counts as now: a remote's that comes after the
+/// clock moved on is refused and changes nothing, and one in time is taken.
+#[test]
+fn a_relayed_tap_older_than_the_clock_is_refused() {
+    let steps = json!([hand_step("s_one00001"), water(), hand_step("s_two00001")]);
+    let relayed = ActionOrigin::Relayed(RelayToken::mint());
+    for (on, kind) in [
+        (0, RunActionKind::Next),
+        (0, RunActionKind::Pause),
+        (0, RunActionKind::End),
+        (1, RunActionKind::Skip),
+        (1, RunActionKind::Back),
+    ] {
+        let mut core = running_on(&steps, on);
+        let action = naming(&core, kind);
+        let before = core.session_state_json(10_000, WALL0 + 10_000);
+        let late = core.recipe_action(action.clone(), &relayed, now(9_985), None, None);
+        assert_eq!(
+            late.err(),
+            Some(RecipeActionError::Refused("That tap came too late".into())),
+            "{kind:?}"
+        );
+        assert_eq!(
+            core.session_state_json(10_000, WALL0 + 10_000),
+            before,
+            "{kind:?}"
+        );
+        core.recipe_action(action, &relayed, now(10_000), None, None)
+            .unwrap_or_else(|e| panic!("{kind:?}: {e:?}"));
+    }
+}
+
 /// A step that ended by itself, a run that closed or another run while the
 /// tap waited: it is refused, whatever the tap, and changes nothing.
 #[test]

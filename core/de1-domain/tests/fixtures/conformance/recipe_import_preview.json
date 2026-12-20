@@ -6,6 +6,7 @@
 					"Example profile"
 				],
 				"format": "dsx2",
+				"formatLabel": "DSx2 favourite",
 				"grind": "5.2",
 				"library": {
 					"coffees": [
@@ -99,6 +100,45 @@
 				],
 				"name": "Example profile (3)",
 				"needsNewerCrema": false,
+				"rows": [
+					{
+						"choice": null,
+						"kind": "warn",
+						"ours": "you have one: imports as “Example profile (3)”",
+						"theirs": "Example profile",
+						"what": "Name"
+					},
+					{
+						"choice": {
+							"key": "profile",
+							"none": "Import without it",
+							"options": [
+								{
+									"id": "01910f80-7a3b-7c54-b2d1-23a4f8e9cd04",
+									"name": "Example local profile"
+								}
+							]
+						},
+						"kind": "warn",
+						"ours": "not in the file: choose one",
+						"theirs": "“Example profile” by title",
+						"what": "Profile"
+					},
+					{
+						"choice": null,
+						"kind": "info",
+						"ours": "moved to Notes: grind lives on the bag",
+						"theirs": "“5.2”",
+						"what": "Grind"
+					},
+					{
+						"choice": null,
+						"kind": "drop",
+						"ours": "not carried: it cleans the group",
+						"theirs": "3 s",
+						"what": "Flush"
+					}
+				],
 				"source": "app {\nprofile {Example profile}\nprofile_title {Example profile}\nprofile_filename example.tcl\ngrinder_dose_weight 18\ngrinder_setting 5.2\nsteam_disabled 0\nsteam_flow 250\nsteam_temperature 155\nsteam_timeout 37\nflush_seconds 3\nhotwater_flow 7.0\nwater_temperature 85\nwater_volume 120\n}\nskin {\nworkflow espresso\njug_size s\njug_auto 1\nwf_grind_show 1\n}\n",
 				"steps": [
 					{
@@ -113,9 +153,27 @@
 						"yieldTarget": null
 					}
 				],
-				"unknownParts": [
-					"DSx2 flush time is retained as maintenance metadata"
-				]
+				"summary": {
+					"chain": [
+						{
+							"glyph": "shot",
+							"stepId": "s_uzabs4gv",
+							"text": "18 g"
+						}
+					],
+					"doseG": 0.0,
+					"estimated": null,
+					"icon": null,
+					"id": "recipe:import",
+					"method": "",
+					"name": "Example profile",
+					"needs": [
+						"de1"
+					],
+					"stepCount": 1,
+					"tempC": null,
+					"waterG": 0.0
+				}
 			},
 			"input": {
 				"library": {
@@ -195,6 +253,7 @@
 			"expected": {
 				"clashes": [],
 				"format": "dsx2",
+				"formatLabel": "DSx2 favourite",
 				"grind": "5.2",
 				"library": {
 					"coffees": [],
@@ -222,6 +281,36 @@
 				],
 				"name": "Example profile",
 				"needsNewerCrema": true,
+				"rows": [
+					{
+						"choice": null,
+						"kind": "warn",
+						"ours": "not in the file: choose one in the editor",
+						"theirs": "“Example profile” by title",
+						"what": "Profile"
+					},
+					{
+						"choice": null,
+						"kind": "info",
+						"ours": "moved to Notes: grind lives on the bag",
+						"theirs": "“5.2”",
+						"what": "Grind"
+					},
+					{
+						"choice": null,
+						"kind": "drop",
+						"ours": "not carried: it cleans the group",
+						"theirs": "3 s",
+						"what": "Flush"
+					},
+					{
+						"choice": null,
+						"kind": "warn",
+						"ours": "needs a newer Crema: kept, but it can’t be made here",
+						"theirs": "steam",
+						"what": "To make it"
+					}
+				],
 				"source": "app {\nprofile {Example profile}\nprofile_title {Example profile}\nprofile_filename example.tcl\ngrinder_dose_weight 18\ngrinder_setting 5.2\nsteam_disabled 0\nsteam_flow 250\nsteam_temperature 155\nsteam_timeout 37\nflush_seconds 3\nhotwater_flow 7.0\nwater_temperature 85\nwater_volume 120\n}\nskin {\nworkflow latte\njug_size s\njug_auto 1\nwf_grind_show 1\n}\n",
 				"steps": [
 					{
@@ -245,10 +334,7 @@
 						"steamTempC": 155.0
 					}
 				],
-				"unknownParts": [
-					"steam",
-					"DSx2 flush time is retained as maintenance metadata"
-				]
+				"summary": null
 			},
 			"input": {
 				"library": {},
@@ -260,6 +346,7 @@
 			"expected": {
 				"clashes": [],
 				"format": "dsx2",
+				"formatLabel": "DSx2 favourite",
 				"grind": "5.2",
 				"library": {
 					"coffees": [],
@@ -287,6 +374,36 @@
 				],
 				"name": "Example profile",
 				"needsNewerCrema": true,
+				"rows": [
+					{
+						"choice": null,
+						"kind": "warn",
+						"ours": "not in the file: choose one in the editor",
+						"theirs": "“Example profile” by title",
+						"what": "Profile"
+					},
+					{
+						"choice": null,
+						"kind": "info",
+						"ours": "moved to Notes: grind lives on the bag",
+						"theirs": "“5.2”",
+						"what": "Grind"
+					},
+					{
+						"choice": null,
+						"kind": "drop",
+						"ours": "not carried: it cleans the group",
+						"theirs": "3 s",
+						"what": "Flush"
+					},
+					{
+						"choice": null,
+						"kind": "warn",
+						"ours": "needs a newer Crema: kept, but it can’t be made here",
+						"theirs": "water by volume, its own water flow",
+						"what": "To make it"
+					}
+				],
 				"source": "app {\nprofile {Example profile}\nprofile_title {Example profile}\nprofile_filename example.tcl\ngrinder_dose_weight 18\ngrinder_setting 5.2\nsteam_disabled 0\nsteam_flow 250\nsteam_temperature 155\nsteam_timeout 37\nflush_seconds 3\nhotwater_flow 7.0\nwater_temperature 85\nwater_volume 120\n}\nskin {\nworkflow long\njug_size s\njug_auto 1\nwf_grind_show 1\n}\n",
 				"steps": [
 					{
@@ -310,11 +427,7 @@
 						"yieldTarget": null
 					}
 				],
-				"unknownParts": [
-					"water-volume",
-					"water-flow",
-					"DSx2 flush time is retained as maintenance metadata"
-				]
+				"summary": null
 			},
 			"input": {
 				"library": {},
@@ -326,6 +439,7 @@
 			"expected": {
 				"clashes": [],
 				"format": "decenza",
+				"formatLabel": "Decenza recipe",
 				"grind": "4.5",
 				"library": {
 					"coffees": [
@@ -444,6 +558,73 @@
 				],
 				"name": "Example drink",
 				"needsNewerCrema": true,
+				"rows": [
+					{
+						"choice": null,
+						"kind": "ok",
+						"ours": "your Example local profile, by fingerprint",
+						"theirs": "Example profile · in the file",
+						"what": "Profile"
+					},
+					{
+						"choice": null,
+						"kind": "ok",
+						"ours": "in the Shot step",
+						"theirs": "19 g → 1:2.1",
+						"what": "Dose, yield"
+					},
+					{
+						"choice": null,
+						"kind": "ok",
+						"ours": "Hot water step first",
+						"theirs": "110 g · 88 °C · order: before",
+						"what": "Water"
+					},
+					{
+						"choice": null,
+						"kind": "ok",
+						"ours": "yours, by name and roaster",
+						"theirs": "Example coffee · Example roaster",
+						"what": "Coffee"
+					},
+					{
+						"choice": null,
+						"kind": "info",
+						"ours": "moved to Notes: grind lives on the bag",
+						"theirs": "“4.5”",
+						"what": "Grind"
+					},
+					{
+						"choice": {
+							"key": "container:0",
+							"none": "Import without it",
+							"options": [
+								{
+									"id": "container:example",
+									"name": "Example cup · 123.4 g"
+								}
+							]
+						},
+						"kind": "warn",
+						"ours": "the same one? choose",
+						"theirs": "Example cup",
+						"what": "Container"
+					},
+					{
+						"choice": null,
+						"kind": "drop",
+						"ours": "not in your containers: none",
+						"theirs": "Example pitcher",
+						"what": "Container"
+					},
+					{
+						"choice": null,
+						"kind": "warn",
+						"ours": "needs a newer Crema: kept, but it can’t be made here",
+						"theirs": "its own water flow, steam",
+						"what": "To make it"
+					}
+				],
 				"source": "{\n  \"id\": 3,\n  \"name\": \"Example drink\",\n  \"profileTitle\": \"Example profile\",\n  \"profileJson\": \"{\\\"version\\\":\\\"2\\\",\\\"title\\\":\\\"Example profile\\\",\\\"notes\\\":\\\"\\\",\\\"author\\\":\\\"\\\",\\\"beverage_type\\\":\\\"espresso\\\",\\\"steps\\\":[{\\\"name\\\":\\\"Pull\\\",\\\"temperature\\\":92,\\\"sensor\\\":\\\"coffee\\\",\\\"pump\\\":\\\"pressure\\\",\\\"transition\\\":\\\"fast\\\",\\\"pressure\\\":9,\\\"seconds\\\":25,\\\"volume\\\":0}],\\\"target_volume\\\":0,\\\"target_weight\\\":36,\\\"target_volume_count_start\\\":0,\\\"tank_temperature\\\":0}\",\n  \"coffeeName\": \"Example coffee\",\n  \"roasterName\": \"Example roaster\",\n  \"doseG\": 19,\n  \"yieldMode\": \"ratio\",\n  \"yieldValue\": 2.1,\n  \"grindPinned\": \"4.5\",\n  \"rpmPinned\": 80,\n  \"steamJson\": \"{\\\"hasMilk\\\":true,\\\"milkWeightG\\\":125,\\\"pitcherName\\\":\\\"Example pitcher\\\",\\\"durationSec\\\":32,\\\"flow\\\":250,\\\"temperatureC\\\":150}\",\n  \"hotWaterJson\": \"{\\\"hasWater\\\":true,\\\"vesselName\\\":\\\"Example cup\\\",\\\"volume\\\":110,\\\"mode\\\":\\\"weight\\\",\\\"flowRate\\\":65,\\\"temperatureC\\\":88,\\\"order\\\":\\\"before\\\"}\"\n}\n",
 				"steps": [
 					{
@@ -503,10 +684,7 @@
 						}
 					}
 				],
-				"unknownParts": [
-					"water-flow",
-					"steam"
-				]
+				"summary": null
 			},
 			"input": {
 				"library": {
@@ -586,6 +764,7 @@
 			"expected": {
 				"clashes": [],
 				"format": "decenza",
+				"formatLabel": "Decenza recipe",
 				"grind": null,
 				"library": {
 					"coffees": [],
@@ -606,6 +785,22 @@
 				],
 				"name": "Example espresso",
 				"needsNewerCrema": false,
+				"rows": [
+					{
+						"choice": null,
+						"kind": "new",
+						"ours": "new: added to Profiles",
+						"theirs": "Example profile · in the file",
+						"what": "Profile"
+					},
+					{
+						"choice": null,
+						"kind": "ok",
+						"ours": "both follow the profile",
+						"theirs": "not in the file",
+						"what": "Dose, yield"
+					}
+				],
 				"source": "{\n  \"id\": 8,\n  \"name\": \"Example espresso\",\n  \"profileTitle\": \"Example profile\",\n  \"profileJson\": \"{\\\"version\\\":\\\"2\\\",\\\"title\\\":\\\"Example profile\\\",\\\"notes\\\":\\\"\\\",\\\"author\\\":\\\"\\\",\\\"beverage_type\\\":\\\"espresso\\\",\\\"steps\\\":[{\\\"name\\\":\\\"Pull\\\",\\\"temperature\\\":92,\\\"sensor\\\":\\\"coffee\\\",\\\"pump\\\":\\\"pressure\\\",\\\"transition\\\":\\\"fast\\\",\\\"pressure\\\":9,\\\"seconds\\\":25,\\\"volume\\\":0}],\\\"target_volume\\\":0,\\\"target_weight\\\":36,\\\"target_volume_count_start\\\":0,\\\"tank_temperature\\\":0,\\\"has_recommended_dose\\\":true,\\\"recommended_dose\\\":\\\"20.0\\\"}\",\n  \"doseG\": 0,\n  \"yieldMode\": \"none\",\n  \"yieldValue\": 0\n}\n",
 				"steps": [
 					{
@@ -620,7 +815,27 @@
 						"yieldTarget": null
 					}
 				],
-				"unknownParts": []
+				"summary": {
+					"chain": [
+						{
+							"glyph": "shot",
+							"stepId": "s_uzabs4gv",
+							"text": null
+						}
+					],
+					"doseG": 0.0,
+					"estimated": null,
+					"icon": null,
+					"id": "recipe:import",
+					"method": "",
+					"name": "Example espresso",
+					"needs": [
+						"de1"
+					],
+					"stepCount": 1,
+					"tempC": null,
+					"waterG": 0.0
+				}
 			},
 			"input": {
 				"library": {},
@@ -632,6 +847,7 @@
 			"expected": {
 				"clashes": [],
 				"format": "decenza",
+				"formatLabel": "Decenza recipe",
 				"grind": "4.5",
 				"library": {
 					"coffees": [],
@@ -673,6 +889,57 @@
 				],
 				"name": "Example long black",
 				"needsNewerCrema": true,
+				"rows": [
+					{
+						"choice": null,
+						"kind": "warn",
+						"ours": "not in the file: choose one in the editor",
+						"theirs": "“Example profile” by title",
+						"what": "Profile"
+					},
+					{
+						"choice": null,
+						"kind": "ok",
+						"ours": "in the Shot step",
+						"theirs": "18 g → 42 g",
+						"what": "Dose, yield"
+					},
+					{
+						"choice": null,
+						"kind": "ok",
+						"ours": "Hot water step first",
+						"theirs": "100 g · 88 °C · order: before",
+						"what": "Water"
+					},
+					{
+						"choice": null,
+						"kind": "info",
+						"ours": "no open bag: kept as Usually with",
+						"theirs": "Example coffee · Example roaster",
+						"what": "Coffee"
+					},
+					{
+						"choice": null,
+						"kind": "info",
+						"ours": "moved to Notes: grind lives on the bag",
+						"theirs": "“4.5”",
+						"what": "Grind"
+					},
+					{
+						"choice": null,
+						"kind": "drop",
+						"ours": "not in your containers: none",
+						"theirs": "Example cup",
+						"what": "Container"
+					},
+					{
+						"choice": null,
+						"kind": "warn",
+						"ours": "needs a newer Crema: kept, but it can’t be made here",
+						"theirs": "its own water flow",
+						"what": "To make it"
+					}
+				],
 				"source": "{\n  \"id\": 7,\n  \"name\": \"Example long black\",\n  \"profileTitle\": \"Example profile\",\n  \"doseG\": 18,\n  \"yieldG\": 42,\n  \"bean\": {\n    \"coffeeName\": \"Example coffee\",\n    \"roasterName\": \"Example roaster\"\n  },\n  \"grind\": {\n    \"value\": \"4.5\",\n    \"rpm\": 80\n  },\n  \"hotWater\": {\n    \"hasWater\": true,\n    \"vesselName\": \"Example cup\",\n    \"volumeMl\": 100,\n    \"mode\": \"weight\",\n    \"flowMlPerSec\": 6.5,\n    \"temperatureC\": 88,\n    \"order\": \"before\"\n  }\n}\n",
 				"steps": [
 					{
@@ -712,9 +979,7 @@
 						}
 					}
 				],
-				"unknownParts": [
-					"water-flow"
-				]
+				"summary": null
 			},
 			"input": {
 				"library": {},
@@ -726,6 +991,7 @@
 			"expected": {
 				"clashes": [],
 				"format": "decaid",
+				"formatLabel": "decaid workflow",
 				"grind": "4",
 				"library": {
 					"coffees": [
@@ -828,6 +1094,64 @@
 				],
 				"name": "Example workflow",
 				"needsNewerCrema": false,
+				"rows": [
+					{
+						"choice": null,
+						"kind": "ok",
+						"ours": "your Example local profile, by fingerprint",
+						"theirs": "Example profile · in the file",
+						"what": "Profile"
+					},
+					{
+						"choice": null,
+						"kind": "ok",
+						"ours": "in the Shot step",
+						"theirs": "17 g → 34 g",
+						"what": "Dose, yield"
+					},
+					{
+						"choice": null,
+						"kind": "ok",
+						"ours": "yours, by name and roaster",
+						"theirs": "Example coffee · Example roaster",
+						"what": "Coffee"
+					},
+					{
+						"choice": null,
+						"kind": "ok",
+						"ours": "your Example grinder",
+						"theirs": "Example grinder",
+						"what": "Grinder"
+					},
+					{
+						"choice": null,
+						"kind": "info",
+						"ours": "moved to Notes: grind lives on the bag",
+						"theirs": "“4” on Example grinder",
+						"what": "Grind"
+					},
+					{
+						"choice": null,
+						"kind": "drop",
+						"ours": "not carried: decaid keeps this with every workflow",
+						"theirs": "50 s · 150 °C",
+						"what": "Steam"
+					},
+					{
+						"choice": null,
+						"kind": "drop",
+						"ours": "not carried: decaid keeps this with every workflow",
+						"theirs": "50 ml · 75 °C",
+						"what": "Hot water"
+					},
+					{
+						"choice": null,
+						"kind": "drop",
+						"ours": "not carried: decaid keeps this with every workflow",
+						"theirs": "10 s · 90 °C",
+						"what": "Rinse"
+					}
+				],
 				"source": "{\n  \"id\": \"example-workflow\",\n  \"name\": \"Example workflow\",\n  \"description\": \"Example description\",\n  \"profile\": {\n    \"version\": \"2\",\n    \"title\": \"Example profile\",\n    \"notes\": \"\",\n    \"author\": \"\",\n    \"beverage_type\": \"espresso\",\n    \"steps\": [\n      {\n        \"name\": \"Pull\",\n        \"temperature\": 92,\n        \"sensor\": \"coffee\",\n        \"pump\": \"pressure\",\n        \"transition\": \"fast\",\n        \"pressure\": 9,\n        \"seconds\": 25,\n        \"volume\": 0\n      }\n    ],\n    \"target_volume\": 0,\n    \"target_weight\": 36,\n    \"target_volume_count_start\": 0,\n    \"tank_temperature\": 0\n  },\n  \"steamSettings\": {\n    \"targetTemperature\": 150,\n    \"duration\": 50,\n    \"flow\": 0.8,\n    \"stopAtTemperature\": 0\n  },\n  \"hotWaterData\": {\n    \"targetTemperature\": 75,\n    \"duration\": 30,\n    \"volume\": 50,\n    \"flow\": 10\n  },\n  \"rinseData\": {\n    \"targetTemperature\": 90,\n    \"duration\": 10,\n    \"flow\": 6\n  },\n  \"context\": {\n    \"targetDoseWeight\": 17,\n    \"targetYield\": 34,\n    \"grinderModel\": \"Example grinder\",\n    \"grinderSetting\": \"4\",\n    \"coffeeName\": \"Example coffee\",\n    \"coffeeRoaster\": \"Example roaster\"\n  }\n}\n",
 				"steps": [
 					{
@@ -845,7 +1169,27 @@
 						}
 					}
 				],
-				"unknownParts": []
+				"summary": {
+					"chain": [
+						{
+							"glyph": "shot",
+							"stepId": "s_uzabs4gv",
+							"text": "17 → 34 g"
+						}
+					],
+					"doseG": 0.0,
+					"estimated": null,
+					"icon": null,
+					"id": "recipe:import",
+					"method": "",
+					"name": "Example workflow",
+					"needs": [
+						"de1"
+					],
+					"stepCount": 1,
+					"tempC": null,
+					"waterG": 0.0
+				}
 			},
 			"input": {
 				"library": {
@@ -925,6 +1269,7 @@
 			"expected": {
 				"clashes": [],
 				"format": "xbloom",
+				"formatLabel": "xBloom recipe",
 				"grind": "55",
 				"library": {
 					"coffees": [],
@@ -945,6 +1290,29 @@
 				],
 				"name": "Example filter",
 				"needsNewerCrema": true,
+				"rows": [
+					{
+						"choice": null,
+						"kind": "drop",
+						"ours": "not in your Devices: none",
+						"theirs": "xBloom",
+						"what": "Grinder"
+					},
+					{
+						"choice": null,
+						"kind": "info",
+						"ours": "moved to Notes: grind lives on the bag",
+						"theirs": "“55” on xBloom",
+						"what": "Grind"
+					},
+					{
+						"choice": null,
+						"kind": "warn",
+						"ours": "Crema can’t guide xBloom recipes yet: kept, but it can’t be made here",
+						"theirs": "xBloom’s own pours",
+						"what": "To make it"
+					}
+				],
 				"source": "{\n  \"id\": \"local-example\",\n  \"name\": \"Example filter\",\n  \"dose_g\": 15,\n  \"ratio\": \"1:16\",\n  \"water_ratio\": 240,\n  \"grind_size\": 55,\n  \"grinder_size\": 55,\n  \"grinder_size_enabled\": 1,\n  \"grinder_speed_rpm\": 80,\n  \"rpm\": 80,\n  \"pour_count\": 2,\n  \"cup_type\": 1,\n  \"cup_type_name\": \"xPod\",\n  \"bypass_water_enabled\": 2,\n  \"pours\": [\n    {\n      \"id\": 0,\n      \"recipe_id\": 0,\n      \"name\": \"\",\n      \"volume_ml\": 40,\n      \"temperature_c\": 93,\n      \"pattern\": 1,\n      \"flow_rate\": 3,\n      \"pause_s\": 30,\n      \"agitate_before\": 2,\n      \"agitate_after\": 2\n    },\n    {\n      \"id\": 1,\n      \"recipe_id\": 0,\n      \"name\": \"\",\n      \"volume_ml\": 200,\n      \"temperature_c\": 90,\n      \"pattern\": 1,\n      \"flow_rate\": 3,\n      \"pause_s\": 0,\n      \"agitate_before\": 2,\n      \"agitate_after\": 2\n    }\n  ],\n  \"meta\": {\n    \"created_locally\": true\n  }\n}\n",
 				"steps": [
 					{
@@ -1001,15 +1369,290 @@
 						}
 					}
 				],
-				"unknownParts": [
-					"xbloom-pour-settings"
-				]
+				"summary": null
 			},
 			"input": {
 				"library": {},
 				"text": "{\n  \"id\": \"local-example\",\n  \"name\": \"Example filter\",\n  \"dose_g\": 15,\n  \"ratio\": \"1:16\",\n  \"water_ratio\": 240,\n  \"grind_size\": 55,\n  \"grinder_size\": 55,\n  \"grinder_size_enabled\": 1,\n  \"grinder_speed_rpm\": 80,\n  \"rpm\": 80,\n  \"pour_count\": 2,\n  \"cup_type\": 1,\n  \"cup_type_name\": \"xPod\",\n  \"bypass_water_enabled\": 2,\n  \"pours\": [\n    {\n      \"id\": 0,\n      \"recipe_id\": 0,\n      \"name\": \"\",\n      \"volume_ml\": 40,\n      \"temperature_c\": 93,\n      \"pattern\": 1,\n      \"flow_rate\": 3,\n      \"pause_s\": 30,\n      \"agitate_before\": 2,\n      \"agitate_after\": 2\n    },\n    {\n      \"id\": 1,\n      \"recipe_id\": 0,\n      \"name\": \"\",\n      \"volume_ml\": 200,\n      \"temperature_c\": 90,\n      \"pattern\": 1,\n      \"flow_rate\": 3,\n      \"pause_s\": 0,\n      \"agitate_before\": 2,\n      \"agitate_after\": 2\n    }\n  ],\n  \"meta\": {\n    \"created_locally\": true\n  }\n}\n"
 			},
 			"name": "xBloom pour and trailing pause fixture"
+		},
+		{
+			"expected": {
+				"clashes": [],
+				"format": "crema",
+				"formatLabel": "Crema recipe",
+				"grind": null,
+				"library": {
+					"coffees": [],
+					"containers": [],
+					"grinders": [],
+					"profiles": [],
+					"recipeIds": [],
+					"recipeNames": []
+				},
+				"matches": [],
+				"name": "Example cup",
+				"needsNewerCrema": false,
+				"rows": [
+					{
+						"choice": null,
+						"kind": "info",
+						"ours": "kept as it is, skipped when run here",
+						"theirs": "Flush · from a newer Crema",
+						"what": "Step 2"
+					},
+					{
+						"choice": null,
+						"kind": "info",
+						"ours": "kept as it is, skipped when run here",
+						"theirs": "stir · from a newer Crema",
+						"what": "Step 3"
+					}
+				],
+				"source": "{\"format\": \"crema.recipe\", \"version\": 1, \"profiles\": [], \"refs\": {}, \"recipe\": {\"v\": 1, \"id\": \"recipe:x\", \"name\": \"Example cup\", \"steps\": [{\"kind\": \"stir\", \"advance\": \"manual\"}, {\"kind\": \"flush\", \"label\": \"Flush\"}, {\"kind\": \"stir\", \"advance\": \"manual\", \"requires\": [\"later\"]}]}}",
+				"steps": [
+					{
+						"advance": "manual",
+						"kind": "stir"
+					},
+					{
+						"kind": "flush",
+						"label": "Flush"
+					},
+					{
+						"advance": "manual",
+						"kind": "stir",
+						"requires": [
+							"later"
+						]
+					}
+				],
+				"summary": {
+					"chain": [
+						{
+							"glyph": "stir",
+							"stepId": "s_uzabs4gv",
+							"text": null
+						},
+						{
+							"glyph": "unknown",
+							"stepId": "s_uz5pvnrk",
+							"text": null
+						},
+						{
+							"glyph": "unknown",
+							"stepId": "s_st8nf334",
+							"text": null
+						}
+					],
+					"doseG": 0.0,
+					"estimated": null,
+					"icon": null,
+					"id": "recipe:import",
+					"method": "",
+					"name": "Example cup",
+					"needs": [
+						"de1"
+					],
+					"stepCount": 3,
+					"tempC": null,
+					"waterG": 0.0
+				}
+			},
+			"input": {
+				"library": {},
+				"text": "{\"format\": \"crema.recipe\", \"version\": 1, \"profiles\": [], \"refs\": {}, \"recipe\": {\"v\": 1, \"id\": \"recipe:x\", \"name\": \"Example cup\", \"steps\": [{\"kind\": \"stir\", \"advance\": \"manual\"}, {\"kind\": \"flush\", \"label\": \"Flush\"}, {\"kind\": \"stir\", \"advance\": \"manual\", \"requires\": [\"later\"]}]}}"
+			},
+			"name": "A Crema file with steps from a newer Crema says they are skipped"
+		},
+		{
+			"expected": {
+				"clashes": [
+					"Example cup"
+				],
+				"format": "crema",
+				"formatLabel": "Crema recipe",
+				"grind": null,
+				"library": {
+					"coffees": [],
+					"containers": [
+						{
+							"emptyWeightG": 342.0,
+							"id": "c1",
+							"name": "Example cup"
+						},
+						{
+							"emptyWeightG": 260.0,
+							"id": "c2",
+							"name": "Example jug"
+						}
+					],
+					"grinders": [
+						{
+							"id": "g1",
+							"name": "Kitchen grinder",
+							"presetId": "example"
+						}
+					],
+					"profiles": [],
+					"recipeIds": [],
+					"recipeNames": [
+						"Example cup"
+					]
+				},
+				"matches": [
+					{
+						"candidates": [],
+						"key": "coffee",
+						"name": "Example coffee",
+						"required": false,
+						"suggestedId": null
+					},
+					{
+						"candidates": [
+							"g1"
+						],
+						"key": "grinder",
+						"name": "Example grinder",
+						"required": false,
+						"suggestedId": "g1"
+					},
+					{
+						"candidates": [
+							"c1"
+						],
+						"key": "container:0",
+						"name": "Example cup",
+						"required": false,
+						"suggestedId": "c1"
+					},
+					{
+						"candidates": [],
+						"key": "container:1",
+						"name": "Example jug",
+						"required": false,
+						"suggestedId": null
+					}
+				],
+				"name": "Example cup (2)",
+				"needsNewerCrema": false,
+				"rows": [
+					{
+						"choice": null,
+						"kind": "warn",
+						"ours": "you have one: imports as “Example cup (2)”",
+						"theirs": "Example cup",
+						"what": "Name"
+					},
+					{
+						"choice": null,
+						"kind": "info",
+						"ours": "no open bag: kept as Usually with",
+						"theirs": "Example coffee · Example roaster",
+						"what": "Coffee"
+					},
+					{
+						"choice": null,
+						"kind": "ok",
+						"ours": "your Kitchen grinder",
+						"theirs": "Example grinder",
+						"what": "Grinder"
+					},
+					{
+						"choice": null,
+						"kind": "ok",
+						"ours": "your Example cup · 12.06 oz",
+						"theirs": "Example cup · 11.99 oz",
+						"what": "Container"
+					},
+					{
+						"choice": null,
+						"kind": "drop",
+						"ours": "not in your containers: none",
+						"theirs": "Example jug · 7.05 oz",
+						"what": "Container"
+					}
+				],
+				"source": "{\"format\": \"crema.recipe\", \"version\": 1, \"profiles\": [], \"recipe\": {\"v\": 1, \"id\": \"recipe:x\", \"name\": \"Example cup\", \"createdAt\": 1, \"updatedAt\": 1, \"usually\": {\"coffee\": {\"coffeeKey\": \"example roaster|example coffee\", \"name\": \"Example coffee\", \"roaster\": \"Example roaster\"}, \"grinderId\": \"grinder\"}, \"steps\": [{\"id\": \"s_1\", \"kind\": \"water\", \"amount\": {\"mode\": \"grams\", \"value\": 100}, \"tempC\": 85, \"vesselId\": \"vessel:1\"}, {\"id\": \"s_2\", \"kind\": \"steam\", \"steamS\": 20, \"vesselId\": \"vessel:2\"}]}, \"refs\": {\"grinders\": [{\"id\": \"grinder\", \"name\": \"Example grinder\", \"presetId\": \"example\"}], \"containers\": [{\"id\": \"vessel:1\", \"name\": \"Example cup\", \"emptyWeightG\": 340}, {\"id\": \"vessel:2\", \"name\": \"Example jug\", \"emptyWeightG\": 200}]}}",
+				"steps": [
+					{
+						"amount": {
+							"mode": "grams",
+							"value": 100
+						},
+						"id": "s_1",
+						"kind": "water",
+						"tempC": 85
+					},
+					{
+						"id": "s_2",
+						"kind": "steam",
+						"steamS": 20
+					}
+				],
+				"summary": {
+					"chain": [
+						{
+							"glyph": "water",
+							"stepId": "s_1",
+							"text": "3.53 oz"
+						},
+						{
+							"glyph": "milk",
+							"stepId": "s_2",
+							"text": "20 s"
+						}
+					],
+					"doseG": 0.0,
+					"estimated": null,
+					"icon": null,
+					"id": "recipe:import",
+					"method": "",
+					"name": "Example cup",
+					"needs": [
+						"de1"
+					],
+					"stepCount": 2,
+					"tempC": null,
+					"waterG": 0.0
+				}
+			},
+			"input": {
+				"library": {
+					"coffees": [],
+					"containers": [
+						{
+							"emptyWeightG": 342,
+							"id": "c1",
+							"name": "Example cup"
+						},
+						{
+							"emptyWeightG": 260,
+							"id": "c2",
+							"name": "Example jug"
+						}
+					],
+					"grinders": [
+						{
+							"id": "g1",
+							"name": "Kitchen grinder",
+							"presetId": "example"
+						}
+					],
+					"profiles": [],
+					"recipeIds": [],
+					"recipeNames": [
+						"Example cup"
+					]
+				},
+				"text": "{\"format\": \"crema.recipe\", \"version\": 1, \"profiles\": [], \"recipe\": {\"v\": 1, \"id\": \"recipe:x\", \"name\": \"Example cup\", \"createdAt\": 1, \"updatedAt\": 1, \"usually\": {\"coffee\": {\"coffeeKey\": \"example roaster|example coffee\", \"name\": \"Example coffee\", \"roaster\": \"Example roaster\"}, \"grinderId\": \"grinder\"}, \"steps\": [{\"id\": \"s_1\", \"kind\": \"water\", \"amount\": {\"mode\": \"grams\", \"value\": 100}, \"tempC\": 85, \"vesselId\": \"vessel:1\"}, {\"id\": \"s_2\", \"kind\": \"steam\", \"steamS\": 20, \"vesselId\": \"vessel:2\"}]}, \"refs\": {\"grinders\": [{\"id\": \"grinder\", \"name\": \"Example grinder\", \"presetId\": \"example\"}], \"containers\": [{\"id\": \"vessel:1\", \"name\": \"Example cup\", \"emptyWeightG\": 340}, {\"id\": \"vessel:2\", \"name\": \"Example jug\", \"emptyWeightG\": 200}]}}",
+				"units": {
+					"temp": "F",
+					"weight": "oz"
+				}
+			},
+			"name": "A Crema file matched to what is here, in ounces and Fahrenheit"
 		}
 	],
 	"fn": "recipe_import_preview"

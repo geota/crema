@@ -6,10 +6,12 @@
 	import { docRecipeLine } from '#lib/brew/recipe-run.svelte.js';
 	import DotsThreeVerticalIcon from 'phosphor-svelte/lib/DotsThreeVerticalIcon';
 	import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimpleIcon';
+	import ShareNetworkIcon from 'phosphor-svelte/lib/ShareNetworkIcon';
 	import RecipeDocEditor from '#lib/components/recipes/RecipeDocEditor.svelte';
 	import NewRecipeSheet from '#lib/components/recipes/NewRecipeSheet.svelte';
 	import RecipeImportSheet from '#lib/components/recipes/RecipeImportSheet.svelte';
-	import { importLibrary, importPreview, type RecipeDocJson } from '#lib/brew/recipe-doc.js';
+	import RecipeShareSheet from '#lib/components/recipes/RecipeShareSheet.svelte';
+	import { importLibrary, importPreview, recipeFileLimits, type RecipeDocJson } from '#lib/brew/recipe-doc.js';
 	import DownloadSimpleIcon from 'phosphor-svelte/lib/DownloadSimpleIcon';
 	import MagnifyingGlassIcon from 'phosphor-svelte/lib/MagnifyingGlassIcon';
 	import PlusIcon from 'phosphor-svelte/lib/PlusIcon';
@@ -538,9 +540,17 @@
 		if (files.length === 0) return;
 		// On the recipe boot a recipe file opens the recipe import (R11).
 		if (RECIPE_BOOT_ENABLED && files.length === 1) {
-			const text = await files[0].text();
-			if (isRecipeFile(files[0].name, text)) {
-				recipeImport = { text, fileName: files[0].name };
+			const [file] = files;
+			const { maxBytes, tooLarge } = recipeFileLimits();
+			if (file.size <= maxBytes) {
+				const text = await file.text();
+				if (isRecipeFile(file.name, text)) {
+					recipeImport = { text, fileName: file.name };
+					return;
+				}
+			} else if (isRecipeName(file.name)) {
+				// Turned away unread. Another large file may hold profiles.
+				importBanner = { kind: 'error', message: `${file.name}: ${tooLarge}` };
 				return;
 			}
 		}
@@ -653,9 +663,19 @@
 		if (doc) docEditing = { doc, isNew: false };
 	}
 
+	/** The recipe in the share sheet. */
+	let docSharing = $state.raw<RecipeDocJson | null>(null);
+
+	/** A card menu's Share… (R11): nothing on the old boot, which has no documents. */
+	function shareItems(id: string): OverflowItem[] {
+		const doc = RECIPE_BOOT_ENABLED ? recipeStore.doc(id) : null;
+		return doc ? [{ id: 'share', icon: ShareNetworkIcon, label: 'Share…', onclick: () => (docSharing = doc) }] : [];
+	}
+
 	/** A Crema share file by name, else anything the recipe importer reads. */
+	const isRecipeName = (name: string): boolean => name.toLowerCase().endsWith('.crema-recipe.json');
 	function isRecipeFile(name: string, text: string): boolean {
-		if (name.toLowerCase().endsWith('.crema-recipe.json')) return true;
+		if (isRecipeName(name)) return true;
 		try {
 			importPreview(text, importLibrary([], []));
 			return true;
@@ -730,6 +750,7 @@
 			});
 		}
 		items.push(
+			...shareItems(r.id),
 			builtin
 				? {
 						id: 'hide',
@@ -766,7 +787,7 @@
 		}
 	}
 
-	async function removeRecipe(r: BrewRecipe): Promise<void> {
+	async function removeRecipe(r: { id: string; name: string }): Promise<void> {
 		if (await confirmAction({ type: 'deleteRecipe' }, deleteRecipeText(r.name))) {
 			recipeStore.remove(r.id);
 		}
@@ -984,7 +1005,7 @@
 					</button>
 				</div>
 			{/if}
-			{#if RECIPE_BOOT_ENABLED && recipeStore.docOnlyRows.length > 0}
+			{#if RECIPE_BOOT_ENABLED && recipeStore.docOnlyRows.length + recipeStore.unusableRows.length > 0}
 				<div class="pp-recipe-group" data-testid="doc-recipes">
 					<div class="pp-recipe-group-head">Drinks and mixed recipes</div>
 					<div class="pp-recipes-grid">
@@ -1004,8 +1025,26 @@
 									r.id,
 									r.name || 'New recipe',
 									appBoot.kind === 'recipes',
-									() => [{ id: 'edit', icon: PencilSimpleIcon, label: 'Edit', onclick: () => editDoc(r.id) }],
+									() => [{ id: 'edit', icon: PencilSimpleIcon, label: 'Edit', onclick: () => editDoc(r.id) }, ...shareItems(r.id)],
 									r.method ?? 'espresso'
+								)}
+							</div>
+						{/each}
+						{#each recipeStore.unusableRows as r (r.id)}
+							{@const name = r.name || 'Untitled recipe'}
+							<!-- A recipe this build can't read: never made, opened or shared. -->
+							<div class="pp-recipe-card" data-scroll-key={r.id} data-testid="unusable-recipe-card">
+								<div class="pp-recipe-top">
+									<span class="pp-recipe-method"><MethodMark method="espresso" size={14} /></span>
+								</div>
+								<div class="pp-recipe-name">{name}</div>
+								<div class="pp-recipe-steps">{r.why}</div>
+								{@render recipeActions(
+									r.id,
+									name,
+									false,
+									() => [{ id: 'delete', icon: TrashIcon, label: 'Delete recipe', danger: true, onclick: () => void removeRecipe({ id: r.id, name }) }],
+									'espresso'
 								)}
 							</div>
 						{/each}
@@ -1246,6 +1285,10 @@
 	{#key docEditing.doc.id}
 		<RecipeDocEditor doc={docEditing.doc} isNew={docEditing.isNew} onClose={() => (docEditing = null)} />
 	{/key}
+{/if}
+
+{#if docSharing}
+	<RecipeShareSheet doc={docSharing} onClose={() => (docSharing = null)} />
 {/if}
 
 {#if recipeImport}

@@ -158,6 +158,12 @@ impl CremaCore {
         bag: Option<&BrewDebitBag>,
         group_evidence: Option<&de1_history::capture::RecipeCaptureGroupEvidence>,
     ) -> Result<RecipeHandChange, RecipeActionError> {
+        // Only this device's own tap counts as now when the clock moved on
+        // while it waited for the store. A remote's was made on what the
+        // remote showed, so a late one is refused.
+        if !matches!(origin, ActionOrigin::LocalTap) && at.mono_ms < duration_to_ms(self.clock) {
+            return Err(RecipeActionError::refused("That tap came too late"));
+        }
         match action.action {
             RunActionKind::StartMachine => self
                 .recipe_start_machine(&action, origin, at)

@@ -1599,12 +1599,6 @@ export class HistoryStore {
 		return typeof run?.recipeId === 'string' ? (run as RunRecordJson) : null;
 	}
 
-	/** Moves when a write to the history may have changed a run's record. */
-	private runTick = $state(0);
-	get runsVersion(): number {
-		return this.runTick;
-	}
-
 	/**
 	 * "Not part of a recipe" (recipes-unified §4.3), and its Undo: the core
 	 * changes the shot's row and the run's record together, or throws with
@@ -1615,7 +1609,21 @@ export class HistoryStore {
 		await this.flushed();
 		if (!this.sqlite || this.mode !== 'idb' || this.deletesPaused > 0) throw new Error('The history can’t be changed now');
 		await this.refreshRows(await this.sqlite.editRun(edit));
-		this.runTick += 1;
+	}
+
+	/** {@link loadRun} for a page of rows; a run with no record is left out. */
+	async loadRuns(runIds: readonly string[]): Promise<RunRecordJson[]> {
+		await this.whenReady();
+		const found = await this.stage2?.client.read<unknown>('getRuns', runIds).catch(() => null);
+		if (!Array.isArray(found)) return [];
+		return found.flatMap((text) => {
+			try {
+				const run = JSON.parse(String(text)) as Partial<RunRecordJson> | null;
+				return typeof run?.recipeId === 'string' ? [run as RunRecordJson] : [];
+			} catch {
+				return [];
+			}
+		});
 	}
 
 	/**
@@ -1682,7 +1690,6 @@ export class HistoryStore {
 		const offChange = s2.client.onChange((c) => {
 			if (this.stage2 !== s2) return;
 			for (const id of [...c.upserted, ...c.deleted]) this.heard.add(id);
-			this.runTick += 1;
 			if (this.loadedFlag && this.mode === 'idb' && this.deletesPaused === 0) this.applyHeard();
 		});
 		// Another tab's recovery moved the history to a new file: follow it (REVIEW-476 B1).

@@ -16,11 +16,15 @@
 //! In particular `volumeMl` is not grams. The full foreign document rides
 //! `importSource` (inactive settings and other foreign metadata included).
 
+use std::collections::HashMap;
+
 use serde_json::{Value, json};
 
 use crate::profile_import::TclDict;
 
-use super::{Draft, ProfileRef, Reference};
+use super::{Draft, ImportRow, ImportRowKind, ProfileRef, Reference, rows};
+use crate::recipe::RecipeStep;
+use crate::recipe_view::ViewUnits;
 
 fn text(v: &Value) -> Option<&str> {
     v.as_str().filter(|s| !s.trim().is_empty())
@@ -71,7 +75,7 @@ pub(super) fn dsx2(source: &str) -> Result<Draft, String> {
         .ok_or("DSx2: missing profile")?;
     let workflow = skin.get("workflow").ok_or("DSx2: missing workflow")?;
     let mut d = Draft::new("dsx2", title, json!(source));
-    d.profile = Some(ProfileRef {
+    d.profiles.push(ProfileRef {
         name: title.to_owned(),
         embedded: None,
         source_id: None,
@@ -102,8 +106,13 @@ pub(super) fn dsx2(source: &str) -> Result<Draft, String> {
         "espresso" | "none" => {
             d.steps.push(shot);
             if workflow == "none" {
-                d.unknown_parts
-                    .push("DSx2's all-buttons layout does not specify a drink sequence".into());
+                let row = ("no workflow picked", "the shot only");
+                d.facts.push(ImportRow::new(
+                    ImportRowKind::Info,
+                    "Workflow",
+                    row.0,
+                    row.1,
+                ));
             }
         }
         "americano" | "long" => {
@@ -135,8 +144,13 @@ pub(super) fn dsx2(source: &str) -> Result<Draft, String> {
         _ => return Err(format!("DSx2: unsupported workflow {workflow:?}")),
     }
     if app.get_f32("flush_seconds").is_some_and(|n| n > 0.0) {
-        d.unknown_parts
-            .push("DSx2 flush time is retained as maintenance metadata".into());
+        let time = app.get("flush_seconds").unwrap_or_default();
+        d.left_out.push(ImportRow::new(
+            ImportRowKind::Drop,
+            "Flush",
+            format!("{time} s"),
+            "not carried: it cleans the group",
+        ));
     }
     if let Some(grind) = app.get("grinder_setting").filter(|s| !s.trim().is_empty()) {
         d.grind = Some(grind.to_owned());
@@ -258,7 +272,7 @@ fn decenza_yield(v: &Value) -> Result<Value, String> {
 /// Decenza's actual recipe JSON, not a drink type guessed from its name.
 /// See `src/network/shotserver_recipes.cpp`, `src/mcp/mcptools_recipes.cpp`,
 /// and `src/history/recipestorage.cpp`.
-pub(super) fn decenza(v: &Value) -> Result<Draft, String> {
+pub(super) fn decenza(v: &Value, units: &ViewUnits) -> Result<Draft, String> {
     let name = text(&v["name"]).ok_or("Decenza: missing name")?;
     let title = match v.get("profileTitle") {
         None => None,
@@ -311,12 +325,14 @@ pub(super) fn decenza(v: &Value) -> Result<Draft, String> {
             }
             _ => return Err("Decenza: profileJson is not a string".into()),
         };
-        d.profile = Some(ProfileRef {
+        d.profiles.push(ProfileRef {
             name: title.to_owned(),
             embedded,
             source_id: None,
         });
-        d.steps.push(shot(title, dose, y, offset));
+        let step = shot(title, dose, y, offset);
+        d.facts.push(rows::shot(&step, units));
+        d.steps.push(step);
     }
     if active(&water, "hasWater")? {
         let amount = match (
@@ -360,6 +376,7 @@ pub(super) fn decenza(v: &Value) -> Result<Draft, String> {
             Some(Value::String(s)) if s == "before" => 0,
             _ => return Err("Decenza: unsupported water order".into()),
         };
+        d.facts.push(rows::water(&w, index < d.steps.len(), units));
         d.steps.insert(index, w);
         if let Some(n) = vessel_name {
             d.containers.push(Reference::container(index, n, empty_g));
@@ -404,7 +421,7 @@ pub(super) fn decenza(v: &Value) -> Result<Draft, String> {
 /// decaid `Workflow.toJson()` has a required embedded community-v2 profile.
 /// The water, rinse and steam objects represent saved settings, not a step
 /// sequence. Only the shot is guaranteed; retain the other settings as-is.
-pub(super) fn decaid(v: &Value) -> Result<Draft, String> {
+pub(super) fn decaid(v: &Value, units: &ViewUnits) -> Result<Draft, String> {
     let name = text(&v["name"]).ok_or("decaid: missing name")?;
     let profile = super::read_profile(&v["profile"].to_string())?;
     let title = profile.name.clone();
@@ -412,8 +429,51 @@ pub(super) fn decaid(v: &Value) -> Result<Draft, String> {
     if !c.is_null() && !c.is_object() {
         return Err("decaid: invalid context".into());
     }
+    // A workflow Crema wrote holds the whole recipe. If its shot was changed
+    // in decaid since, what decaid shows is what the person means.
+    let own = &c["extras"][crate::recipe_outside::DECAID_EXTRAS_KEY];
+    let seal = own["shotSeal"].as_str();
+    if seal.is_some()
+        && seal == crate::recipe_outside::decaid_shot_seal(v).as_deref()
+        && let Ok(mut whole) = crema(own)
+        && super::fits(&whole)
+    {
+        whole.format = "decaid".into();
+        whole.name = name.trim().into();
+        // Notes are edited there too; the other settings are only named.
+        if v["description"].is_string() {
+            whole.notes = text(&v["description"]).map(str::to_owned);
+        }
+        for (block, what) in [("steamSettings", "Steam"), ("hotWaterData", "Hot water")] {
+            let changed = own["sent"][block]
+                .as_object()
+                .is_some_and(|sent| sent.iter().any(|(k, n)| v[block][k].as_f64() != n.as_f64()));
+            if changed {
+                whole.left_out.push(ImportRow::new(
+                    ImportRowKind::Warn,
+                    what,
+                    "changed in decaid",
+                    "not carried: the recipe keeps Crema\u{2019}s",
+                ));
+            }
+        }
+        whole.source = v.clone();
+        return Ok(whole);
+    }
     let mut d = Draft::new("decaid", name, v.clone());
-    d.profile = Some(ProfileRef {
+    if own["recipe"]["steps"]
+        .as_array()
+        .is_some_and(|s| s.len() > 1)
+    {
+        d.left_out.push(ImportRow::new(
+            ImportRowKind::Warn,
+            "Other steps",
+            "in the Crema recipe this came from",
+            "not carried: the shot was changed in decaid",
+        ));
+    }
+    d.left_out.extend(rows::decaid_settings(v, units));
+    d.profiles.push(ProfileRef {
         name: title.clone(),
         embedded: Some(profile),
         source_id: None,
@@ -446,6 +506,7 @@ pub(super) fn decaid(v: &Value) -> Result<Draft, String> {
         step["targetVolumeMl"] = json!(volume);
         d.require("shot-volume");
     }
+    d.facts.push(rows::shot(&step, units));
     d.steps.push(step);
     d.notes = text(&v["description"]).map(str::to_owned);
     d.drinker = text(&c["drinkerName"]).map(str::to_owned);
@@ -482,6 +543,12 @@ pub(super) fn xbloom(v: &Value) -> Result<Draft, String> {
         .as_array()
         .filter(|a| !a.is_empty())
         .ok_or("xBloom: missing pours")?;
+    // Each pour is a step, and so are its pause and the bypass water.
+    let pauses = pours.iter().filter(|p| p["pause_s"] != 0).count();
+    let bypass = xbloom_flag(v, "bypass_water_enabled")? == Some(true);
+    if pours.len() + pauses + usize::from(bypass) > super::IMPORT_MAX_STEPS {
+        return Err(super::TOO_MANY_STEPS.into());
+    }
     let mut d = Draft::new("xbloom", name, v.clone());
     let volume = positive(&v["water_ratio"]).ok_or("xBloom: invalid total water volume")?;
     // Source API reports absolute mL rounded to a tenth alongside ratio mL/g.
@@ -512,7 +579,7 @@ pub(super) fn xbloom(v: &Value) -> Result<Draft, String> {
                 .push(json!({"kind":"wait", "durationS":pause,"advance":"auto"}));
         }
     }
-    if xbloom_flag(v, "bypass_water_enabled")? == Some(true) {
+    if bypass {
         let volume = positive(&v["bypass_volume_ml"]).ok_or("xBloom: invalid bypass volume")?;
         d.steps.push(
             json!({"kind":"pour", "pourSettings":{"volumeMl":volume,"bypass":true,
@@ -541,6 +608,17 @@ pub(crate) fn crema_profile_id(step: &Value) -> Option<&str> {
     } else {
         p["id"].as_str()
     }
+}
+
+/// The objects of the list `v` by their `id`, the first of each.
+fn by_id(v: &Value) -> HashMap<&str, &Value> {
+    let mut out = HashMap::new();
+    for entry in v.as_array().into_iter().flatten() {
+        if let Some(id) = entry["id"].as_str() {
+            out.entry(id).or_insert(entry);
+        }
+    }
+    out
 }
 
 /// Top-level recipe keys a Crema share file's reader sets itself or drops.
@@ -583,55 +661,50 @@ pub(super) fn crema(v: &Value) -> Result<Draft, String> {
         return Err(newer());
     }
     let name = recipe.get("name").and_then(text).unwrap_or("");
-    let mut d = Draft::new("crema", name, v.clone());
-    let refs = &v["refs"];
     let mut steps = match recipe.get("steps") {
         None => Vec::new(),
+        Some(Value::Array(s)) if s.len() > super::IMPORT_MAX_STEPS => {
+            return Err(super::TOO_MANY_STEPS.into());
+        }
         Some(Value::Array(s)) => s.clone(),
         Some(_) => return Err("Crema: steps is not a list".into()),
     };
+    let mut d = Draft::new("crema", name, v.clone());
+    d.steps_may_be_newer = true;
+    let refs = &v["refs"];
+    let containers = by_id(&refs["containers"]);
     for (i, step) in steps.iter_mut().enumerate() {
+        if RecipeStep::from_value(step.clone(), "s_00000000").is_newer() {
+            let what = text(&step["label"]).or_else(|| text(&step["kind"]));
+            d.newer_steps.push((i + 1, what.map(str::to_owned)));
+        }
         let Some(o) = step.as_object_mut() else {
-            continue;
+            return Err(format!("Crema: step {} is not a step", i + 1));
         };
         if let Some(Value::String(vessel)) = o.remove("vesselId")
-            && let Some(c) = refs["containers"]
-                .as_array()
-                .and_then(|cs| cs.iter().find(|c| c["id"] == vessel.as_str()))
+            && let Some(c) = containers.get(vessel.as_str())
             && let Some(cname) = text(&c["name"])
         {
             d.containers
                 .push(Reference::container(i, cname, number(&c["emptyWeightG"])));
         }
     }
-    let embedded = v["profiles"].as_array().map_or(&[][..], Vec::as_slice);
-    let mut custom: Vec<&str> = steps
+    let mut embedded = by_id(&v["profiles"]);
+    for id in steps
         .iter()
         .filter(|s| s["kind"] == "shot")
         .filter_map(crema_profile_id)
-        .filter(|id| embedded.iter().any(|e| e["id"] == *id))
-        .collect();
-    custom.sort_unstable();
-    custom.dedup();
-    match custom.as_slice() {
-        [] => {}
-        [id] => {
-            let entry = embedded
-                .iter()
-                .find(|e| e["id"] == *id)
-                .ok_or("Crema: profile missing")?;
-            let profile = super::read_profile(&entry["profile"].to_string())?;
-            d.profile = Some(ProfileRef {
-                name: profile.name.clone(),
-                embedded: Some(profile),
-                source_id: Some((*id).to_owned()),
-            });
-        }
-        _ => {
-            return Err(
-                "Crema: a recipe with more than one custom profile can't be imported yet".into(),
-            );
-        }
+    {
+        // Taken out, so shots that share a profile bring it once.
+        let Some(entry) = embedded.remove(id) else {
+            continue;
+        };
+        let profile = super::read_profile(&entry["profile"].to_string())?;
+        d.profiles.push(ProfileRef {
+            name: profile.name.clone(),
+            embedded: Some(profile),
+            source_id: Some(id.to_owned()),
+        });
     }
     d.steps = steps;
     d.brew = recipe.get("brew").cloned().unwrap_or(Value::Null);

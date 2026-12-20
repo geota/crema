@@ -228,6 +228,10 @@ class DayLayout(counts: List<Int>, descending: Boolean, val lead: Int = 0, priva
         data object Lead : Item
     }
 
+    /** The row list item [item] shows, or the one after a header or the lead. */
+    fun nearestRow(item: Int): Int =
+        (itemAt(item) as? Item.Row ?: itemAt((item + 1).coerceAtMost(size - 1)) as? Item.Row)?.index ?: 0
+
     fun itemAt(item: Int): Item {
         if (item < lead) return Item.Lead
         var at = lead

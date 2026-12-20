@@ -79,6 +79,8 @@
 	import ModeCard from './ModeCard.svelte';
 	import SteamRunCard from '#lib/components/steam/SteamRunCard.svelte';
 	import SteamRestCard from '#lib/components/steam/SteamRestCard.svelte';
+	import { milkTemp, probeRun } from '#lib/steam/probe.js';
+	import { getMilkProbeStore } from '#lib/steam/probe.svelte.js';
 	import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
 	import BrewStatusCard from './BrewStatusCard.svelte';
 	import FlowCalChip from '../flow-cal/FlowCalChip.svelte';
@@ -504,6 +506,17 @@
 		? `${modeElapsedSec.toFixed(1)} / ${modeTargetSec.toFixed(1)} s`
 			: MODE_TARGET_LABEL.steaming
 	);
+	/** The Steam chip's line while a milk probe is in charge (#857); else null. */
+	const probe = getMilkProbeStore();
+	const probeChipSub = $derived.by(() => {
+		if (modeState === 'steaming') {
+			const run = steamRun && !steamRun.puffing ? probeRun(probe.view, steamRun.stopsAtS ?? null, prefs.tempUnit) : null;
+			return !run?.leads ? null : run.stopNow ? 'stop now' : `${run.reading} → ${run.to}`;
+		}
+		if (!probe.stopsNext) return null;
+		const to = milkTemp(probe.view?.targetC, prefs.tempUnit);
+		return phoneLayout.current ? to : `milk to ${to}`;
+	});
 	const waterChipSub = $derived(
 		modeState === 'dispensing' && ui.hotWaterTarget
 			? hotWaterRunning(ui.hotWaterTarget, modeElapsedSec, hotWaterUnits)
@@ -2734,7 +2747,7 @@
 		atTemperature={steamHot}
 		icon="cloud"
 		label="Steam"
-		sub={phoneLayout.current ? phoneChipSubs.steam : steamChipSub}
+		sub={probeChipSub ?? (phoneLayout.current ? phoneChipSubs.steam : steamChipSub)}
 		onTap={() => modeState === 'steaming' ? cancelMode() : tapSteam()}
 	/>
 	{/if}

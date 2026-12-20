@@ -208,6 +208,16 @@ interface LegacyRow {
 	updatedAt: number | null;
 	deletedAt: number | null;
 	opaque: boolean;
+	/** Why an opaque row can't be made, for its card. */
+	unusable?: string;
+}
+
+/** A stored recipe this build can't read: the Library lists it, and it can only be deleted. */
+export interface UnusableRecipe {
+	id: string;
+	name: string;
+	/** "Needs a newer Crema". */
+	why: string;
 }
 
 function call<T>(fn: string, input: unknown): T {
@@ -453,12 +463,20 @@ export class RecipeStore {
 	/**
 	 * The live stored recipes today's screens can't show (a Shot, Water or
 	 * mixed recipe), by name: the one editor lists them on the recipe boot.
-	 * A row from a newer Crema is left out (it can't be edited here).
+	 * A row this build can't read is left out (`unusableRows`).
 	 */
 	get docOnlyRows(): DocRecipe[] {
 		return this.views
 			.filter((v) => v.id && v.deletedAt == null && !v.opaque && v.recipe == null)
 			.map((v) => ({ id: v.id as string, name: v.name ?? '', method: v.method ?? null }))
+			.sort((a, b) => a.name.localeCompare(b.name));
+	}
+
+	/** The live stored recipes this build can't read, by name. */
+	get unusableRows(): UnusableRecipe[] {
+		return this.views
+			.filter((v) => v.id && v.deletedAt == null && v.opaque)
+			.map((v) => ({ id: v.id as string, name: v.name ?? '', why: v.unusable ?? '' }))
 			.sort((a, b) => a.name.localeCompare(b.name));
 	}
 

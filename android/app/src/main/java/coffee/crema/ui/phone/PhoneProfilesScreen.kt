@@ -263,6 +263,7 @@ fun PhoneProfilesScreen(
                             isHidden = r.id in ui.hiddenBuiltinRecipes,
                             onSetHidden = { h -> vm.setBuiltinRecipeHidden(r.id, h) },
                             onBrew = { vm.pickRecipe(r.id); onNav("brew") },
+                            onShare = { vm.shareRecipe(r.id) }.takeIf { ui.recipeRun.onRecipes },
                         )
                     }
                     // Recipes only the step editor can show (R11).
@@ -276,10 +277,14 @@ fun PhoneProfilesScreen(
                                     onNav(coffee.crema.ui.brewlog.RECIPE_EDIT_ROUTE)
                                 },
                                 onDelete = { vm.deleteBrewRecipe(r.id) },
+                                onShare = { vm.shareRecipe(r.id) },
                             ) {
                                 vm.editRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.PROFILES, r.id)
                                 onNav(coffee.crema.ui.brewlog.RECIPE_EDIT_ROUTE)
                             }
+                        }
+                        items(ui.brewLibrary.unusableRecipes.filter { query.isBlank() || it.name.contains(query, ignoreCase = true) }, key = { "doc:" + it.id }) { r ->
+                            coffee.crema.ui.recipes.UnusableRecipeCard(r, onDelete = { vm.deleteBrewRecipe(r.id) })
                         }
                     }
                     if (hiddenRecipeCount > 0) {
@@ -403,7 +408,6 @@ fun PhoneProfilesScreen(
             onDismiss = { confirmDelete = null },
         )
     }
-    coffee.crema.ui.recipes.RecipeImportSheet(vm)
     if (newRecipe) coffee.crema.ui.recipes.NewRecipeSheet(
         vm, coffee.crema.ui.recipes.RecipeDocOwner.PROFILES, onClose = { newRecipe = false }, onOpened = { onNav(coffee.crema.ui.brewlog.RECIPE_EDIT_ROUTE) },
     )

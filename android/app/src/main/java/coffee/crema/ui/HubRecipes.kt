@@ -1,0 +1,143 @@
+package coffee.crema.ui
+
+import coffee.crema.core.BrewPickLock
+import coffee.crema.core.BrewPickLockReason
+import coffee.crema.core.PickLock
+import coffee.crema.core.PickLockReason
+import coffee.crema.core.RecipeRelayFields
+import coffee.crema.core.RecipeRunView
+import coffee.crema.core.RelayRecipePick
+import coffee.crema.core.RunEffect
+import coffee.crema.core.RunHolds
+import coffee.crema.core.RunPhase
+import coffee.crema.core.StepKindName
+import coffee.crema.core.recipeCall
+import coffee.crema.settings.ConfigSnapshot
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
+
+/*
+ * A hub's recipes on its remotes (#859, recipes-unified §7.1). A paired remote
+ * is a remote control of the hub (O1): it lists the hub's recipes that need
+ * the DE1, picks by id and shows the hub's run. Its own recipes stay in its
+ * library and come back to Brew once it is unpaired.
+ *
+ * The core builds the fields, reads them and decides each pick; this only
+ * carries them.
+ */
+
+/** A pick the hub couldn't take because its store or its recipe route is busy. */
+internal const val HUB_RECIPE_BUSY = "The recipe is busy. Try again in a moment."
+
+/** The gate's answers carry their variant under `kind`. */
+private val kindJson = Json { classDiscriminator = "kind"; ignoreUnknownKeys = true }
+
+// ── The hub ──
+
+/** The snapshot's recipe fields from the core ([fields] is its `recipeRelayFieldsJson`) and the stored [records]. */
+internal fun hubRecipeFields(records: List<JsonElement>, fields: (String) -> String): JsonObject =
+    coreJson.parseToJsonElement(fields(buildJsonObject { put("records", JsonArray(records)) }.toString())).jsonObject
+
+/**
+ * Why this hub refuses [remote]'s pick of recipe [id], or null: the core's
+ * gate ([pick] is its `relayRecipePickJson`), then this hub's own picker,
+ * which locks every recipe while one is in progress ([locked], its note). So
+ * a pick never ends a partial run: there is no Undo for that here, whoever
+ * picks.
+ */
+internal fun hubPickRefusal(
+    id: String,
+    remote: String,
+    hub: String,
+    records: List<JsonElement>,
+    locked: String?,
+    pick: (String) -> String,
+): String? {
+    val input = buildJsonObject {
+        put("id", id)
+        put("remote", remote)
+        put("hub", hub)
+        put("records", JsonArray(records))
+    }
+    return when (val answer = kindJson.decodeFromString(RelayRecipePick.serializer(), pick(input.toString()))) {
+        is RelayRecipePick.Refused -> answer.content.message
+        // The core's run may be newer than the one shown here.
+        is RelayRecipePick.Allowed -> locked ?: runInProgressNote().takeIf { (answer.content.runEffect as? RunEffect.Ended)?.content?.partial == true }
+    }
+}
+
+/** What the picker says while a recipe is in progress. */
+private fun runInProgressNote(): String =
+    BrewSelectionRules.lock(shotRunning = false, guidedBrewRunning = true)?.note ?: HUB_RECIPE_BUSY
+
+// ── The remote ──
+
+/** [cfg]'s recipe fields as the core reads them, or null from a hub that sends none. */
+internal fun readHubRecipes(cfg: ConfigSnapshot): RecipeRelayFields? {
+    val sent = listOf("recipeMenu" to cfg.recipeMenu, "recipeRun" to cfg.recipeRun, "lastRun" to cfg.lastRun, "pickLock" to cfg.pickLock)
+        .mapNotNull { (key, value) -> value?.let { key to it } }.toMap()
+    if (sent.isEmpty()) return null
+    return coreJson.decodeFromString(RecipeRelayFields.serializer(), recipeCall("recipe_relay_read", JsonObject(sent).toString()))
+}
+
+/** The hub whose recipes Brew's picker lists, by name; null when they are this device's own. */
+internal fun MainUiState.pickerHub(): String? = if (mirror != null) remoteHubLabel() else null
+
+/** The recipes Brew's picker lists that only the runner brews: the hub's on a remote, else this device's. */
+internal fun MainUiState.pickerDocRecipes(): List<DocRecipe> = if (mirror != null) hubRecipeRows() else runnableDocRecipes()
+
+/** The link to the hub is down: its run stands still here, and nothing sent arrives. */
+internal fun MainUiState.hubLinkDown(): Boolean = mirror?.reconnecting == true
+
+/** The hub's recipes this remote lists, in the hub's order; empty off a remote. */
+fun MainUiState.hubRecipeRows(): List<DocRecipe> = mirror?.recipes?.recipeMenu.orEmpty().map { r ->
+    DocRecipe(
+        id = r.id, name = r.name, method = r.method, summary = r,
+        chainLine = r.chain.orEmpty().joinToString(" › ") { it.text ?: it.glyph }.ifBlank { null },
+    )
+}
+
+/** The hub's run in progress on this remote, or null. A phase this build doesn't know is one. */
+internal fun MainUiState.hubLiveRun(): RecipeRunView? =
+    mirror?.recipes?.recipeRun?.takeIf { runLive(it) || it.phase == RunPhase.Unknown }
+
+/**
+ * What the hub's run holds on this remote (its screen on, its saver off), or
+ * null. Nothing while the link is down: the hub may be done, or gone.
+ */
+internal fun MainUiState.hubRunHolds(): RunHolds? = hubLiveRun()?.holds?.takeUnless { hubLinkDown() }
+
+/**
+ * The hub's run Brew shows on this remote: the one in progress, else the
+ * recipe picked here while the hub has it armed. The next cup the hub arms by
+ * itself leaves Brew, and its Coffee button, alone.
+ */
+internal fun MainUiState.hubRunShown(): RecipeRunView? = hubLiveRun()
+    ?: mirror?.recipes?.recipeRun?.takeIf { it.phase == RunPhase.Armed && it.recipeId == mirror.pickedRecipe }
+
+/** The hub's steps beside its shot on this remote, or null for a run without a shot. */
+internal fun MainUiState.hubShotSteps(): ShotSteps? = hubRunShown()
+    ?.takeIf { run -> run.steps.any { it.kind == StepKindName.Shot } }
+    ?.let { ShotSteps(it.steps, it.activeStep()?.id) }
+
+/**
+ * The picker's lock on a remote: the hub's, which locks every row, with its
+ * note. A recipe in progress locks them too, between its steps as well: the
+ * hub refuses a pick then.
+ */
+internal fun MainUiState.hubPickLock(): BrewPickLock? {
+    val lock: PickLock? = mirror?.recipes?.pickLock
+    return when {
+        lock != null -> BrewPickLock(
+            reason = if (lock.reason == PickLockReason.Brew) BrewPickLockReason.GuidedBrew else BrewPickLockReason.Shot,
+            recipesLocked = true, note = lock.note,
+        )
+        hubLiveRun() != null -> BrewSelectionRules.lock(shotRunning = false, guidedBrewRunning = true)
+        else -> null
+    }
+}

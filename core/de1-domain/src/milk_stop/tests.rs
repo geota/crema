@@ -494,6 +494,157 @@ fn a_target_change_mid_steam_moves_the_session_to_the_app_path() {
     assert_eq!(stop.target_c(), Some(55.0));
 }
 
+/// Nothing makes a running steam longer (X57): a higher target waits for the
+/// next one, also by way of off.
+#[test]
+fn a_higher_target_never_reaches_the_running_steam() {
+    let mut stop = bengle_firmware();
+    stop.set_target(MilkTarget::new(70.0));
+    assert_eq!(stop.target_c(), Some(TARGET));
+    assert_eq!(stop.path(), MilkStopPath::Firmware, "nothing changed");
+    stop.set_target(MilkTarget::new(50.0));
+    stop.set_target(None);
+    assert_eq!(stop.path(), MilkStopPath::Off);
+    stop.set_target(MilkTarget::new(70.0));
+    assert_eq!(stop.target_c(), Some(50.0));
+    // One that began with no target takes the first it is given.
+    let mut stop = MilkStop::new(MilkStopConfig {
+        target: None,
+        ..cfg(Some(ProbeSource::DecentTemp), 0, false, true)
+    });
+    stop.set_target(MilkTarget::new(70.0));
+    assert_eq!(stop.target_c(), Some(70.0));
+}
+
+// ---------------------------------------------------------------------------
+// −5 s with the probe in charge (spec §3.5, X57)
+// ---------------------------------------------------------------------------
+
+const FIVE: Duration = Duration::from_secs(5);
+
+#[test]
+fn five_seconds_less_lowers_the_target_by_what_the_milk_gains() {
+    for mut stop in [bengle_app(), bengle_firmware()] {
+        // 42 °C at 22 s, rising 1 °C/s: 60 °C would be at 40 s.
+        assert_eq!(run(&mut stop, 500, 22_000, ramp(20.0, 1.0)), None);
+        assert_eq!(stop.stop_sooner(FIVE, 22_100), None);
+        assert!((stop.target_c().unwrap() - 55.0).abs() < 1e-3);
+        let sooner = stop.sooner().unwrap();
+        assert_eq!((sooner.seconds, sooner.than_c), (5.0, 60.0));
+        // Another 5 s, from there.
+        assert_eq!(stop.stop_sooner(FIVE, 22_200), None);
+        let sooner = stop.sooner().unwrap();
+        assert_eq!((sooner.seconds, sooner.than_c), (10.0, 60.0));
+        let (fire, at) = feed(&mut stop, 22_500, 500, 60_000, ramp(20.0, 1.0)).unwrap();
+        assert_eq!(fire, MilkStopFire::Probe, "Crema stops it, not the Bengle");
+        assert!((30_000..=31_000).contains(&at), "{at}");
+        stop.set_flowing(false, at + 500);
+        feed(&mut stop, at + 500, 500, at + 3_000, ramp(20.0, 1.0));
+        assert!((stop.record(HONOURED).unwrap().target_c.unwrap() - 50.0).abs() < 1e-3);
+        assert_eq!(stop.lead_sample_s(HONOURED), None, "teaches no lead");
+    }
+}
+
+/// Tapped before the rate is known, it counts once it is.
+#[test]
+fn five_seconds_less_waits_for_the_rate() {
+    let mut stop = bengle_app();
+    stop.set_flowing(true, 0);
+    assert_eq!(stop.stop_sooner(FIVE, 100), None);
+    assert_eq!(feed(&mut stop, 500, 500, 3_500, ramp(20.0, 1.0)), None);
+    assert_eq!((stop.target_c(), stop.sooner()), (Some(TARGET), None));
+    assert_eq!(feed(&mut stop, 4_000, 500, 4_500, ramp(20.0, 1.0)), None);
+    assert!((stop.target_c().unwrap() - 55.0).abs() < 1e-3);
+    // Milk that isn't warming gives no rate to go by: the target stays.
+    let mut flat = bengle_app();
+    assert_eq!(run(&mut flat, 500, 10_000, |_| 20.0), None);
+    assert_eq!(flat.stop_sooner(FIVE, 10_100), None);
+    assert_eq!(flat.target_c(), Some(TARGET));
+}
+
+#[test]
+fn five_seconds_less_stops_now_when_the_milk_is_there() {
+    let mut stop = bengle_app();
+    assert_eq!(run(&mut stop, 500, 37_000, ramp(20.0, 1.0)), None);
+    assert_eq!(stop.stop_sooner(FIVE, 37_100), Some(MilkStopFire::Probe));
+    assert_eq!(stop.stop_sooner(FIVE, 37_200), None, "once");
+}
+
+/// A probe that froze still has a rise in its fit. Those readings no longer
+/// say where the milk is, so the target waits for two that rise again.
+#[test]
+fn five_seconds_less_waits_while_the_readings_stand_still() {
+    let mut stop = bengle_app();
+    assert_eq!(run(&mut stop, 500, 10_000, ramp(5.0, 1.0)), None);
+    for (c, at) in [
+        (45.0, 10_500),
+        (47.0, 11_000),
+        (49.0, 11_500),
+        (51.0, 12_000),
+        (51.0, 12_500),
+    ] {
+        assert_eq!(rd(&mut stop, c, at), None);
+    }
+    assert!(stop.rate_c_per_s().unwrap() > 3.0);
+    assert_eq!(stop.stop_sooner(FIVE, 12_600), None);
+    for at in [13_000, 13_500] {
+        assert_eq!(rd(&mut stop, 51.0, at), None, "still frozen");
+    }
+    assert_eq!((stop.target_c(), stop.sooner()), (Some(TARGET), None));
+    // It reads again: the 5 s still owed come off.
+    assert_eq!(rd(&mut stop, 52.0, 14_000), None);
+    assert!(stop.target_c().unwrap() < TARGET);
+    assert_eq!(stop.sooner().unwrap().seconds, 5.0);
+}
+
+/// A spike in the fit takes no more off than the fastest milk could gain.
+#[test]
+fn one_bad_rate_is_held_to_the_fastest_rise() {
+    let mut stop = bengle_app();
+    assert_eq!(run(&mut stop, 500, 10_000, ramp(5.0, 1.0)), None);
+    assert_eq!(rd(&mut stop, 45.0, 10_500), None);
+    assert!(stop.rate_c_per_s().unwrap() > MAX_RISE_C_PER_S);
+    assert_eq!(stop.stop_sooner(FIVE, 10_600), None);
+    assert_eq!(stop.target_c(), Some(TARGET - 5.0 * MAX_RISE_C_PER_S));
+}
+
+/// With no probe stop to move there is nothing to do.
+#[test]
+fn five_seconds_less_without_a_probe_stop_does_nothing() {
+    let mut stop = ble(0);
+    stop.set_flowing(true, 0);
+    feed(&mut stop, 0, 500, 10_000, ramp(20.0, 1.0));
+    stop.on_probe_lost(10_000);
+    assert_eq!(stop.stop_sooner(FIVE, 10_100), None);
+    assert_eq!(stop.target_c(), Some(TARGET));
+    let mut off = ble(0);
+    off.set_target(None);
+    off.set_flowing(true, 0);
+    assert_eq!(off.stop_sooner(FIVE, 100), None);
+    off.set_target(MilkTarget::new(TARGET));
+    feed(&mut off, 500, 500, 10_000, ramp(20.0, 1.0));
+    assert_eq!(off.target_c(), Some(TARGET), "nothing was kept for later");
+}
+
+/// The yes taken back: a cue goes, a stop only when it was withdrawn.
+#[test]
+fn turning_off_ends_the_probe_stop() {
+    for withdrawn in [true, false] {
+        let mut stop = bengle_app();
+        assert!(run(&mut stop, 500, 60_000, ramp(20.0, 1.0)).is_some());
+        stop.turn_off(withdrawn);
+        let state = match withdrawn {
+            true => MilkStopState::Off,
+            false => MilkStopState::Fired(MilkStopFire::Probe),
+        };
+        assert_eq!(stop.state(60_000), state);
+    }
+    let mut cue = MilkStop::new(cfg(Some(ProbeSource::DecentTemp), 0, false, false));
+    assert!(run(&mut cue, 500, 60_000, ramp(20.0, 1.0)).is_some());
+    cue.turn_off(false);
+    assert_eq!(cue.state(60_000), MilkStopState::Off);
+}
+
 #[test]
 fn a_probe_plugged_in_mid_steam_takes_the_app_path() {
     let mut c = cfg(None, 0, true, true);

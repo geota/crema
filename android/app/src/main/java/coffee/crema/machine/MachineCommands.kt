@@ -2,6 +2,8 @@ package coffee.crema.machine
 
 import coffee.crema.core.MachineRequest
 import coffee.crema.ui.sameRecord
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
 
 /** How a [MachineCommand] ended. */
 sealed interface CommandOutcome {
@@ -102,6 +104,26 @@ interface MachineActions {
     /** Why a peer may not change this device's profile now (brew-modes §4: a
      *  shot or a guided brew runs here), worded for the peer; null = it may. */
     fun profilePickLock(): String? = null
+
+    /**
+     * A peer's pick of this device's recipe [id] (recipes-unified §7.1), from
+     * the peer [remote]: checked by the core's gate before this returns, then
+     * armed and selected here. Refused, nothing has changed. It never starts
+     * the machine or a step, and never ends a run in progress.
+     */
+    fun applyRecipePick(id: String, remote: String): RecipePick =
+        RecipePick.refused("This device can’t take a recipe from a remote")
+}
+
+/**
+ * A peer's recipe pick on its way to being armed. [giveUp] ends the wait for
+ * [answer]: true when the recipe wasn't being armed yet, and now never will
+ * be; false when it is too late to take back.
+ */
+class RecipePick(val answer: Deferred<CommandOutcome>, val giveUp: () -> Boolean) {
+    companion object {
+        fun refused(why: String) = RecipePick(CompletableDeferred(CommandOutcome.Refused(why))) { true }
+    }
 }
 
 /**
@@ -138,9 +160,8 @@ class LocalMachine(
         } else {
             actions.applyQuickSave(cmd.copyName, cmd.asNew)
         }
-        // No hub arms a recipe for a remote yet (#859's shell half): it sends
-        // no `recipeMenu`, so a remote of any version has none to offer.
-        is MachineCommand.SetActiveRecipe -> CommandOutcome.Refused("${hostName()} can’t take a recipe from a remote yet")
+        // Only a peer sends it, and its answer takes a moment: [pickRecipe].
+        is MachineCommand.SetActiveRecipe -> CommandOutcome.Refused("Pick it in Brew")
         // A peer's config edit before this device loaded its config would be
         // overwritten by the load after its reply (review 17).
         is MachineCommand.Config -> {
@@ -165,6 +186,11 @@ class LocalMachine(
         MachineCommand.RawEspresso -> accepted { actions.applyMachineState(MachineRequest.ESPRESSO) }
         is MachineCommand.SetHotWaterDose -> accepted { actions.applyHotWaterDose(cmd.dose) }
     }
+
+    /** A peer's recipe pick, and its answer once the recipe is armed here. */
+    fun pickRecipe(cmd: MachineCommand.SetActiveRecipe, origin: CommandOrigin): RecipePick =
+        if (!actions.configReady()) RecipePick.refused("${hostName()} is starting up")
+        else actions.applyRecipePick(cmd.id, origin.id.orEmpty())
 
     /** Why a peer's [cmd] names something this device doesn't have (a profile
      *  or bean from the peer's own library), or null. [hostName] words it. */

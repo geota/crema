@@ -86,6 +86,7 @@
 	import PhoneShotRow from '#lib/components/history/PhoneShotRow.svelte';
 	import VirtualShotList from '#lib/components/history/VirtualShotList.svelte';
 	import { arrayItems } from '#lib/components/history/virtual-window.js';
+	import { RunRows, runRowsRange } from '#lib/history/run-rows.svelte.js';
 	import { HistoryListModel } from '#lib/history/list-model.svelte.js';
 	import type { SortDir, SortField } from '#lib/history/list-filter.js';
 	import {
@@ -95,6 +96,7 @@
 		rowSamples,
 		ROW_GAP,
 		setRowHeight,
+		RECIPE_RATIO_FROM,
 		STACK_BELOW,
 		type ListItem
 	} from '#lib/history/list-items.js';
@@ -1366,11 +1368,14 @@
 	});
 	/** {@link selectedRow} as it is now: the detail shows an edit at once. */
 	const selected = $derived(selectedRow ? current(selectedRow) : undefined);
+	/** Moves when anything in the history changed: the run is read again. */
+	let historyChanges = $state(0);
+	$effect(() => db?.onChange(() => historyChanges++));
 	const selectedRunId = $derived(RECIPE_BOOT_ENABLED ? (selected?.run?.runId ?? null) : null);
 	$effect(() => {
 		const runId = selectedRunId;
 		if (!runId) return;
-		void store.runsVersion;
+		void historyChanges;
 		let stale = false;
 		void store.loadRun(runId).then((run) => {
 			if (!stale) runOfRow = { runId, run };
@@ -1811,6 +1816,26 @@
 		return untrack(() => listItems(rows, { headings, now, current }));
 	});
 	const listedItems = $derived(indexList ? indexList.items : arrayItems(listed));
+	/** The items on screen, for the recipes their rows came from (§4.6, #1224). */
+	let listRange = $state.raw({ start: 0, end: 0 });
+	const runRange = $derived(runRowsRange(listRange.start, listRange.end, listedItems.count));
+	const runRowsFrom = $derived(runRange.start);
+	const runRowsTo = $derived(runRange.end);
+	const runRows = RECIPE_BOOT_ENABLED
+		? new RunRows({
+				rows: () => {
+					const rows: Row[] = [];
+					for (let i = runRowsFrom; i < runRowsTo; i++) {
+						const it = listedItems.at(i);
+						if (it.kind === 'row') rows.push(current(it.row));
+					}
+					return rows;
+				},
+				library: () => recipes.detailRows,
+				loadRuns: (ids) => store.loadRuns(ids),
+				onChange: db ? (f) => db.onChange(f) : undefined
+			})
+		: null;
 	/**
 	 * Each item kind's height, measured from hidden samples so the rows grow
 	 * with the text size (#423); the default-size heights until then.
@@ -1819,6 +1844,8 @@
 	const rowSampleItems = $derived(rowSamples(phoneLayout.current));
 	/** The wide rows on two lines: large text for the list's width (#423). */
 	let rowsStacked = $state(false);
+	/** The wide rows are too narrow for a recipe's ratio beside its name. */
+	let rowsNarrow = $state(false);
 </script>
 
 <svelte:head>
@@ -2238,17 +2265,24 @@
 					bind:this={shotList}
 					items={listedItems}
 					keyOf={(it) => it.key}
-					heightOf={(it) => rowHeight(it, phoneLayout.current, rowHeights)}
+					heightOf={(it) =>
+						rowHeight(it, phoneLayout.current, rowHeights, it.kind === 'row' && (!!it.recipe || (!!runRows && it.row.run != null)))}
 					samples={rowSampleItems}
 					onmeasure={(it, h) => setRowHeight(rowHeights, phoneLayout.current, it, h)}
-					ontextwidth={(w) => (rowsStacked = w < STACK_BELOW)}
+					ontextwidth={(w) => {
+						rowsStacked = w < STACK_BELOW;
+						rowsNarrow = w < RECIPE_RATIO_FROM;
+					}}
 					scroller={() => (phoneLayout.current ? pageEl : listEl)}
 					label={rowNoun === 'brew' ? 'Brews' : 'Shots'}
 					setSize={listCount ?? 0}
 					positionOf={(it) => (it.kind === 'head' ? null : it.pos)}
 					gap={ROW_GAP}
 					locate={indexList ? (key) => indexList!.locate(key) : undefined}
-					onrange={(start, end) => indexList?.visibleItems(start, end)}
+					onrange={(start, end) => {
+						listRange = { start, end };
+						indexList?.visibleItems(start, end);
+					}}
 				>
 					{#snippet item(it)}
 						{#if it.kind === 'head'}
@@ -2259,9 +2293,11 @@
 						{:else}
 							{@const s = current(it.row)}
 							{@const pip = pipFor(s)}
+							{@const recipe = it.recipe ?? runRows?.of(s.id) ?? null}
 							{#if phoneLayout.current}
 								<PhoneShotRow
 									shot={s}
+									{recipe}
 									selecting={selectMode}
 									picked={selectedIdSet.has(s.id)}
 									dimmed={selectedIds.length >= COMPARE_MAX && !selectedIdSet.has(s.id)}
@@ -2272,11 +2308,13 @@
 							{:else}
 								<ShotRow
 									shot={s}
+									{recipe}
 									active={selected?.id === s.id}
 									selectable={selectMode}
 									selected={selectedIdSet.has(s.id)}
 									selectionDisabled={selectedIds.length >= COMPARE_MAX}
 									stacked={rowsStacked}
+									narrow={rowsNarrow && !rowsStacked}
 									syncPip={pip.pip}
 									syncTitle={pip.title}
 									onclick={() => (selectMode ? toggleCompareSelection(s.id) : showShot(s.id))}

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -237,6 +238,8 @@ fun BrewRecipeCard(
     onSetHidden: (Boolean) -> Unit = {},
     /** Pick this recipe and go to Brew: the card's primary action. */
     onBrew: () -> Unit = {},
+    /** Open the share sheet; null on the boot that has no recipe documents. */
+    onShare: (() -> Unit)? = null,
 ) {
     RecipeCardLayout(
         icon = methodIcon(recipe.method),
@@ -265,6 +268,7 @@ fun BrewRecipeCard(
                     add(OverflowItem("copy", "Duplicate", onDuplicate))
                 }
                 if (!isDefault) add(OverflowItem("star", "Make default", onMakeDefault))
+                onShare?.let { add(OverflowItem("share-network", "Share…", it)) }
                 when {
                     !isBuiltin -> add(OverflowItem("trash", "Delete recipe", askDelete, danger = true))
                     isHidden -> add(OverflowItem("arrow-counter-clockwise", "Unhide recipe", { onSetHidden(false) }))
@@ -289,7 +293,8 @@ fun RecipeCardLayout(
     eyebrow: String?,
     name: String,
     stepChain: String,
-    onBrew: () -> Unit,
+    /** Null = it can't be made here: no Make it now. */
+    onBrew: (() -> Unit)?,
     menu: (askDelete: () -> Unit) -> List<OverflowItem>,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
@@ -343,7 +348,7 @@ fun RecipeCardLayout(
             ) {
                 // Make it now is the card's one primary action, built-ins
                 // included; everything else is in ⋯.
-                CremaButton(
+                if (onBrew == null) Spacer(Modifier.weight(1f)) else CremaButton(
                     onClick = onBrew,
                     modifier = Modifier.weight(1f).testTag("recipe-brew"),
                     icon = icon,

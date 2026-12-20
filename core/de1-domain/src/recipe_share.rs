@@ -8,14 +8,19 @@
 //!   `{ id, profile }` with the profile in community v2 (the profile file's
 //!   encoding). Built-in profiles go by id.
 //! - **refs**: the grinder and vessels it names, `{ id, name, … }`, so the
-//!   reader can match its own by name.
+//!   reader can match its own by name. Those ids mean something in the file
+//!   only (`grinder`, `vessel:1`): this library's own stay home, and a
+//!   grinder or vessel that is no longer in it isn't named.
 //!
 //! The reader is `recipe_import_preview` (`recipe_import::sources::crema`).
 //! `version` changes only for a breaking change; a reader that sees a higher
 //! one refuses the file, "Needs a newer Crema" (Ext F7).
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use typeshare::typeshare;
 
 use crate::crema_profile::{CremaProfile, ProfileSource};
 use crate::recipe_import::{ImportContainer, ImportGrinder};
@@ -52,7 +57,8 @@ const SHARED_PROVENANCE: &[&str] = &["template", "imported"];
 const STEM_MAX: usize = 60;
 
 /// What [`recipe_export_plan`] gives the shell to write.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportPlan {
     /// `<name>.crema-recipe.json`.
@@ -65,7 +71,7 @@ pub struct ExportPlan {
 
 /// `name` as a file-name stem: no path or reserved characters, at most
 /// [`STEM_MAX`] characters, "recipe" when nothing is left.
-fn stem(name: &str) -> String {
+pub(crate) fn stem(name: &str) -> String {
     let cleaned: String = name
         .chars()
         .map(|c| {
@@ -99,6 +105,22 @@ pub fn recipe_export_plan(
     grinders: &[ImportGrinder],
     containers: &[ImportContainer],
 ) -> Result<ExportPlan, String> {
+    let file = share_file(doc, profiles, grinders, containers)?;
+    let name = file["recipe"]["name"].as_str().unwrap_or_default();
+    Ok(ExportPlan {
+        file_name: format!("{}.crema-recipe.json", stem(name)),
+        label: "Crema format".into(),
+        text: serde_json::to_string_pretty(&file).map_err(|e| e.to_string())?,
+    })
+}
+
+/// The share file's content ([`recipe_export_plan`]).
+pub(crate) fn share_file(
+    doc: &Value,
+    profiles: &[CremaProfile],
+    grinders: &[ImportGrinder],
+    containers: &[ImportContainer],
+) -> Result<Value, String> {
     let mut recipe = doc.as_object().ok_or("A recipe is an object")?.clone();
     for k in LOCAL_KEYS {
         recipe.remove(*k);
@@ -137,50 +159,57 @@ pub fn recipe_export_plan(
             embedded.push(json!({"id": id, "profile": v2}));
         }
     }
-    let grinder = recipe.get("usually").and_then(|u| u["grinderId"].as_str());
-    let grinder_refs: Vec<Value> = grinders
-        .iter()
-        .filter(|g| Some(g.id.as_str()) == grinder)
-        .map(|g| json!({"id": g.id, "name": g.name, "presetId": g.preset_id}))
-        .collect();
-    let vessels: Vec<&str> = steps
-        .iter()
-        .filter_map(|s| s["vesselId"].as_str())
-        .collect();
-    let container_refs: Vec<Value> = containers
-        .iter()
-        .filter(|c| vessels.contains(&c.id.as_str()))
-        .map(|c| json!({"id": c.id, "name": c.name, "emptyWeightG": c.empty_weight_g}))
-        .collect();
-    let name = recipe
-        .get("name")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    let file = json!({
+    let mut grinder_refs = Vec::new();
+    if let Some(Value::Object(usually)) = recipe.get_mut("usually")
+        && let Some(id) = usually.get_mut("grinderId")
+    {
+        let own = grinders.iter().find(|g| Some(g.id.as_str()) == id.as_str());
+        *id = own.map_or(Value::Null, |g| {
+            grinder_refs.push(json!({"id": "grinder", "name": g.name, "presetId": g.preset_id}));
+            json!("grinder")
+        });
+    }
+    let mut container_refs: Vec<Value> = Vec::new();
+    let mut vessels: BTreeMap<&str, String> = BTreeMap::new();
+    if let Some(Value::Array(steps)) = recipe.get_mut("steps") {
+        for step in steps.iter_mut().filter_map(Value::as_object_mut) {
+            let Some(id) = step.get_mut("vesselId") else {
+                continue;
+            };
+            let own = containers
+                .iter()
+                .find(|c| Some(c.id.as_str()) == id.as_str());
+            *id = own.map_or(Value::Null, |c| {
+                let at = vessels.len() + 1;
+                json!(vessels.entry(&c.id).or_insert_with(|| {
+                    let token = format!("vessel:{at}");
+                    container_refs.push(
+                        json!({"id": token, "name": c.name, "emptyWeightG": c.empty_weight_g}),
+                    );
+                    token
+                }))
+            });
+        }
+    }
+    Ok(json!({
         "format": CREMA_RECIPE_FORMAT,
         "version": CREMA_RECIPE_VERSION,
         "recipe": recipe,
         "profiles": embedded,
         "refs": {"grinders": grinder_refs, "containers": container_refs},
-    });
-    Ok(ExportPlan {
-        file_name: format!("{}.crema-recipe.json", stem(&name)),
-        label: "Crema format".into(),
-        text: serde_json::to_string_pretty(&file).map_err(|e| e.to_string())?,
-    })
+    }))
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ExportInput {
-    doc: Value,
+pub(crate) struct ExportInput {
+    pub doc: Value,
     #[serde(default)]
-    profiles: Vec<CremaProfile>,
+    pub profiles: Vec<CremaProfile>,
     #[serde(default)]
-    grinders: Vec<ImportGrinder>,
+    pub grinders: Vec<ImportGrinder>,
     #[serde(default)]
-    containers: Vec<ImportContainer>,
+    pub containers: Vec<ImportContainer>,
 }
 
 /// [`recipe_export_plan`] over JSON: `{ doc, profiles?, grinders?,

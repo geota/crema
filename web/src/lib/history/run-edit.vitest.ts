@@ -1,5 +1,5 @@
 /** "Not part of a recipe" and its Undo (#1225), through the real history file. */
-import { beforeAll, expect, test } from 'vitest';
+import { beforeAll, expect, test, vi } from 'vitest';
 import { Env, openTab } from '#lib/history-db/test-kit.js';
 import { initTestWasm } from '#lib/testing/test-init.js';
 import { freshStorage } from './idb-test-kit.js';
@@ -68,13 +68,15 @@ const out = { kind: 'detachFromRun', shotId: SHOT } as const;
 const back = { kind: 'reattachToRun', runId: RUN, shotId: SHOT } as const;
 
 test('the shot leaves its recipe and the rest of the run stays listed; Undo puts both back', async () => {
-	const { store } = await setup();
+	const { store, client } = await setup();
 	const said = runSection((await store.loadRun(RUN))!, (id) => store.get(id), null)!.parts[0].takeOut;
 	expect(said).toBe('Removed from Flat white · the steam stays in the run');
 
-	const before = store.runsVersion;
+	// The page reads its runs again on the client's notice.
+	const heard: string[] = [];
+	client.onChange((c) => heard.push(...c.upserted));
 	await store.editRun(out);
-	expect(store.runsVersion).toBeGreaterThan(before);
+	await vi.waitFor(() => expect(heard).toContain(SHOT));
 	const shot = store.get(SHOT)!;
 	expect([shot.run, shot.recipeName, shot.profileName]).toEqual([undefined, undefined, 'Example profile']);
 	expect(shot.metadata).toMatchObject({ notes: 'Sweet', rating: 4 });

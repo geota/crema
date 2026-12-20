@@ -614,7 +614,13 @@ data class BrewLibraryUi(
      *  a tea): the Library lists them, the recipe editor opens them, and on
      *  the recipe boot Brew runs them (#1066). */
     val docRecipes: List<DocRecipe> = emptyList(),
+    /** Stored recipes this build can't read (from a newer Crema, or a kind it
+     *  can't guide yet): only the Library lists them, only to delete. */
+    val unusableRecipes: List<UnusableRecipe> = emptyList(),
 )
+
+/** A stored recipe this build can't read, and [why]: "Needs a newer Crema". */
+data class UnusableRecipe(val id: String, val name: String, val why: String)
 
 /**
  * A recipe by id, name and method: a [BrewLibraryUi.docRecipes] row (with
@@ -629,6 +635,8 @@ data class DocRecipe(
     val summary: coffee.crema.core.RecipeSummary? = null,
     /** Its steps' labels, in order ("Shot", "Hot water"). */
     val stepLabels: List<String> = emptyList(),
+    /** A hub's recipe on a remote (#859): its steps with their key numbers, "18 → 36 g › 130 g". */
+    val chainLine: String? = null,
 ) {
     /** Its method: the core's (from its hand brew), else the stored one; null for a recipe with no hand brew. */
     val methodId: String? get() = summary?.method?.takeIf { it.isNotBlank() } ?: method?.takeIf { it.isNotBlank() }
@@ -648,8 +656,8 @@ data class DocRecipe(
     /** "15 g · 250 g water · 92 °C · ~3:00" when it has a hand brew, else null. */
     val brewLine: String? get() = summary?.takeIf { it.method.isNotBlank() && it.doseG > 0f }?.headerLine()
 
-    /** What a picker row shows under the name: the method, else the steps. */
-    val pickerMeta: String get() = methodName ?: stepChain
+    /** What a picker row shows under the name: a hub recipe's chain, else the method, else the steps. */
+    val pickerMeta: String get() = chainLine ?: methodName ?: stepChain
 }
 
 /** [this] as the recipe runner shows it. */
