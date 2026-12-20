@@ -1,5 +1,6 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
+	import BetaChip from '#lib/components/shared/BetaChip.svelte';
 	import Icon from '#lib/icons/Icon.svelte';
 	/**
 	 * `ModeCard` — the Phase card's stand-in while a service mode runs.
@@ -32,6 +33,9 @@
 		targetValue,
 		targetUnit,
 		bare = false,
+		alpha = false,
+		live,
+		cue,
 		children
 	}: {
 		/** Mode noun — "Steam" | "Hot water" | "Flush", matching the foot chips. */
@@ -52,22 +56,28 @@
 		targetUnit?: string;
 		/** Only its row and what is under it, inside another card (a recipe's Steam step, #856). */
 		bare?: boolean;
+		/** An "Alpha" chip on the card's head (a milk probe, #857). */
+		alpha?: boolean;
+		/** In place of the seconds: what is read now, and where it stops. */
+		live?: { now: string; to: string | null };
+		/** In place of the label, and louder: "Stop now". */
+		cue?: string;
 		/** Under the bar, in place of the target (steam's lines and buttons, #848). */
 		children?: Snippet;
 	} = $props();
 </script>
 
 <div class={bare ? undefined : 'crema-target crema-stopcond'}>
-	{#if !bare}<div class="crema-stopcond-head"><span class="t-eyebrow">Mode</span></div>{/if}
+	{#if !bare}<div class="crema-stopcond-head"><span class="t-eyebrow">Mode</span>{#if alpha}<BetaChip label="Alpha" small />{/if}</div>{/if}
 	<div class="crema-stopcond-row">
 		<div class="crema-stopcond-top">
 			<span class="crema-stopcond-label">
 				<Icon cls={'ph ph-' + icon} style="color:{color}" aria-hidden="true" />
-				{label}
+				{#if cue}<b class="cue">{cue}</b>{:else}{label}{/if}
 			</span>
-			<span class="crema-stopcond-val">
-				<span class="crema-stopcond-live">{elapsedSec.toFixed(1)}</span>
-				{#if targetSec !== null}/ {targetSec.toFixed(0)}{/if}<em>s</em>
+			<span class={['crema-stopcond-val', { big: live }]}>
+				{#if live}<span class="crema-stopcond-live">{live.now}</span>{#if live.to}{' '}→ {live.to}{/if}{:else}<span class="crema-stopcond-live">{elapsedSec.toFixed(1)}</span>
+				{#if targetSec !== null}/ {targetSec.toFixed(0)}{/if}<em>s</em>{/if}
 			</span>
 		</div>
 		<div class="crema-stopcond-bar">
@@ -88,6 +98,20 @@
 </div>
 
 <style>
+	.crema-stopcond-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+	}
+	.cue {
+		font: 600 21px/1.2 var(--font-sans);
+		color: var(--fg-1);
+	}
+	.big {
+		font-size: 19px;
+		white-space: nowrap;
+		color: var(--fg-1);
+	}
 	/* `.crema-stopcond-top` is `space-between` for its label/value pair; with
 	   the label gone the lone value would sit left. */
 	.mode-target {

@@ -656,8 +656,7 @@ export interface ConnectedGrinderView {
 
 /**
  * The BLE milk thermometer's link (alpha, #854). What it reads is in
- * {@link UiSnapshot.milkProbe}, with the Bengle's wired probe. No screen shows
- * either yet (#857).
+ * {@link UiSnapshot.milkProbe}, with the Bengle's wired probe.
  */
 export interface ThermometerView {
 	/** The link's coarse state. */
@@ -1946,14 +1945,6 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 			};
 		// The app saves the leads; the manager logs a dead link.
 		case 'MilkLeadChanged':
-		case 'ThermometerLinkDead':
-			return snapshot;
-		// The milk probe (#852): the thermometer plumbing and the Steam card
-		// bring these in (#854 and after). No shell feeds the core a probe yet.
-		case 'MilkProbe':
-		case 'MilkProbeRecorded':
-		case 'MilkLeadChanged':
-		case 'ThermometerReady':
 		case 'ThermometerLinkDead':
 			return snapshot;
 		case 'GrinderPresets':

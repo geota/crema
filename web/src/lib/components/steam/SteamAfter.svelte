@@ -6,7 +6,10 @@
 	 * foot is the recipe's.
 	 */
 	import { SteamTopUp, type SteamStopRecord } from '#lib/core/crema-core.js';
+	import { getSettingsStore } from '#lib/settings/index.js';
 	import { secondsText } from '#lib/steam/copy.js';
+	import { probeDone } from '#lib/steam/probe.js';
+	import { getMilkProbeStore } from '#lib/steam/probe.svelte.js';
 
 	let {
 		topUp,
@@ -20,6 +23,9 @@
 		onTopUp: () => void;
 		onStart: () => void;
 	} = $props();
+
+	/** What a milk probe made of it (#857). */
+	const stopped = $derived(probeDone(getMilkProbeStore().done, lastStop?.steamingS ?? null, getSettingsStore().current.tempUnit));
 </script>
 
 {#if topUp === SteamTopUp.Set}
@@ -28,7 +34,8 @@
 	<div class="sm-btns"><button type="button" class="sm-btn" onclick={onStart}>Start steam</button></div>
 {:else}
 	<div class="sm-note strip" role="status">
-		<span class="sm-note-t">{lastStop ? `Steamed ${secondsText(lastStop.steamingS)}` : 'Steamed'}</span>
+		<span class="sm-note-t">{stopped?.title ?? (lastStop ? `Steamed ${secondsText(lastStop.steamingS)}` : 'Steamed')}</span>
+		{#if stopped?.sub}<span class="sm-sub">{stopped.sub}</span>{/if}
 		<button type="button" class="sm-btn is-small" disabled={topUp !== SteamTopUp.Offered} onclick={onTopUp}>Top up 5 s</button>
 		<span class="sm-do">Wipe the wand. The DE1 purged it.</span>
 	</div>
