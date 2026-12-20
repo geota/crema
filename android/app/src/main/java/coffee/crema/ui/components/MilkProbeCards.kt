@@ -65,7 +65,7 @@ internal fun AlphaPill() = CremaSettingsPill("Alpha")
 fun ProbeFirstSheet(ui: MainUiState, wide: Boolean, onAllow: (Boolean) -> Unit) {
     if (!ui.probeAsks) return
     val at = formatTempCompact(ui.probeStopAtC, ui.tempUnit)
-    SteamSheetFrame("${probeName(ui.probe?.source)} is connected", wide, "probe-first", onClose = { onAllow(false) }) {
+    SheetFrame("${probeName(ui.probe?.source)} is connected", wide, "probe-first", onClose = { onAllow(false) }) {
         Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Milk probe", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(
