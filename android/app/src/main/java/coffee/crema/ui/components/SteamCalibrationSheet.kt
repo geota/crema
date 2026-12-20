@@ -36,9 +36,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coffee.crema.core.CalibrationPoint
+import coffee.crema.core.SteamCalibrationFlow
 import coffee.crema.core.SteamMilkStatus
 import coffee.crema.ui.SteamCalibrationDraft
-import coffee.crema.ui.SteamFlowRow
 import coffee.crema.ui.SteamMilkUi
 import coffee.crema.ui.addFlowSub
 import coffee.crema.ui.beans.shotRowDateFormat
@@ -188,7 +188,7 @@ private fun NumberField(value: String, unit: String, name: String, tag: String, 
 
 /** One flow's points, each with Delete. */
 @Composable
-fun SteamPointsSheet(row: SteamFlowRow, unit: String, tempUnit: String, wide: Boolean, onDelete: (Long) -> Unit, onClose: () -> Unit) {
+fun SteamPointsSheet(row: SteamCalibrationFlow, unit: String, tempUnit: String, wide: Boolean, onDelete: (Long) -> Unit, onClose: () -> Unit) {
     val date = { ms: Long -> shotRowDateFormat().format(Date(ms)) }
     SteamSheetFrame(fmt("%.1f ml/s", row.flowMlS), wide, "steam-points", onClose) {
         row.points.forEachIndexed { i, point ->
@@ -209,7 +209,7 @@ fun SteamPointsSheet(row: SteamFlowRow, unit: String, tempUnit: String, wide: Bo
 fun SteamFromMilkRows(
     on: Boolean,
     onToggle: (Boolean) -> Unit,
-    flows: List<SteamFlowRow>,
+    flows: List<SteamCalibrationFlow>,
     /** The milk the rows' example times are for. */
     exampleG: Float?,
     unit: String,
@@ -218,25 +218,28 @@ fun SteamFromMilkRows(
     stops: Int,
     gate: RowGate,
     learnGate: RowGate,
-    onEdit: (SteamFlowRow) -> Unit,
+    onEdit: (SteamCalibrationFlow) -> Unit,
     onCalibrate: () -> Unit,
 ) {
     CremaSettingsRow("Steam from milk weight", "Sets the steam time when milk settles on a scale. Off puts your own time back.", gate = gate) {
         CremaSwitch(on, onToggle)
     }
-    flows.forEach { row ->
-        CremaSettingsRow(fmt("%.1f ml/s", row.flowMlS), steamFlowSub(row, exampleG, unit), gate = gate) {
-            CremaButton({ onEdit(row) }, variant = CremaButtonVariant.Outlined, label = "Edit")
+    // A remote doesn't know the hub's flows or stops: just the two switches.
+    if (!gate.unknown) {
+        flows.forEach { row ->
+            CremaSettingsRow(fmt("%.1f ml/s", row.flowMlS), steamFlowSub(row, exampleG, unit), gate = gate) {
+                CremaButton({ onEdit(row) }, variant = CremaButtonVariant.Outlined, label = "Edit")
+            }
+        }
+        CremaSettingsRow("Add a flow", addFlowSub(flows.map { it.flowMlS }), gate = gate) {
+            CremaButton(onCalibrate, variant = CremaButtonVariant.Outlined, label = "Calibrate")
         }
     }
-    CremaSettingsRow("Add a flow", addFlowSub(flows.map { it.flowMlS }), gate = gate) {
-        CremaButton(onCalibrate, variant = CremaButtonVariant.Outlined, label = "Calibrate")
-    }
-    CremaSettingsRow("Learn from my stops", "When you stop steam before the timer, add that time at a quarter weight.", gate = learnGate) {
+    CremaSettingsRow("Learn from my stops", "When you stop steam before the timer, add that time at a quarter weight.", last = gate.unknown, gate = learnGate) {
         CremaSwitch(learn, onLearn)
     }
-    CremaSettingsRow(
+    if (!gate.unknown) CremaSettingsRow(
         "Recorded stops", "Kept on this device for this DE1. It keeps the newest 500; after that each new stop drops the oldest.",
-        last = true,
+        last = true, gate = gate,
     ) { CremaMonoReadout(stops.toString()) }
 }

@@ -2,6 +2,7 @@ package coffee.crema.ui
 
 import coffee.crema.core.CalibrationPoint
 import coffee.crema.core.CalibrationSource
+import coffee.crema.core.SteamCalibrationFlow
 import coffee.crema.core.SteamMilkStatus
 import coffee.crema.core.SteamMilkView
 import coffee.crema.core.SteamNotSet
@@ -113,8 +114,8 @@ class SteamMilkCopyTest {
     @Test
     fun `a flow's row and its points read as drawn`() {
         val point = CalibrationPoint(1.2f, 150f, 36f, 60f, now, CalibrationSource.Guided)
-        assertEquals("2 points · 142 g steams for 34 s", steamFlowSub(SteamFlowRow(1.2f, listOf(point, point), 34f), 142f, "g"))
-        assertEquals("1 point", steamFlowSub(SteamFlowRow(0.8f, listOf(point), null), 142f, "g"))
+        assertEquals("2 points · 142 g steams for 34 s", steamFlowSub(SteamCalibrationFlow(1.2f, 34f, listOf(point, point)), 142f, "g"))
+        assertEquals("1 point", steamFlowSub(SteamCalibrationFlow(0.8f, null, listOf(point)), 142f, "g"))
         assertEquals("Calibrated at 1.2 ml/s only. At other flows, Crema keeps the time you set.", addFlowSub(listOf(1.2f)))
         assertEquals("Crema works out flows between 0.8 and 1.2 ml/s. Outside them it leaves your own time alone.", addFlowSub(listOf(1.2f, 0.8f)))
         val date = { _: Long -> "19 Dec" }

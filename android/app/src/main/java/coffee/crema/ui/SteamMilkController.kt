@@ -4,7 +4,7 @@ import android.os.SystemClock
 import coffee.crema.core.CalibrationPoint
 import coffee.crema.core.CremaBridge
 import coffee.crema.core.Event
-import coffee.crema.core.SteamCalibration
+import coffee.crema.core.SteamCalibrationSummary
 import coffee.crema.settings.SteamCalibrationStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -37,7 +37,9 @@ internal class SteamMilkController(
             refreshPoints()
         }
         lane.on<Event.SteamStopRecorded> { e ->
-            if (!remote()) update { it.copy(lastStop = e.content.record) }
+            if (remote()) return@on
+            update { it.copy(lastStop = e.content.record) }
+            refreshPoints()
         }
         lane.on<Event.SteamCalibrationChanged> {
             if (remote()) return@on
@@ -56,15 +58,14 @@ internal class SteamMilkController(
     /** The stored calibration into the core, at startup. */
     suspend fun seed() = store.seed { document -> lane.deliver(bridge.loadSteamCalibrationJson(document)) }
 
-    /** Read the connected DE1's points again. */
+    /** Read the connected DE1's calibrated flows again, timed for the example milk. */
     fun refreshPoints() {
-        val points = runCatching {
-            coreJson.decodeFromString(SteamCalibration.serializer(), bridge.steamCalibrationPointsJson()).points
-        }.getOrElse {
-            log("Steam calibration read failed: ${it.message}")
-            return
-        }
-        update { it.copy(points = points) }
+        fun read(milkG: Float?) = coreJson.decodeFromString(SteamCalibrationSummary.serializer(), bridge.steamCalibrationSummaryJson(milkG))
+        runCatching {
+            val example = uiState().steamMilk.copy(calibration = read(null)).exampleMilkG
+            val summary = read(example)
+            update { it.copy(calibration = summary) }
+        }.onFailure { log("Steam calibration read failed: ${it.message}") }
     }
 
     /** Save [point] to the connected DE1's calibration. The core's reason when it refuses, else null. */

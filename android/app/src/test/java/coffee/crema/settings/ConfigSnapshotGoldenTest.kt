@@ -70,6 +70,15 @@ class ConfigSnapshotGoldenTest {
             status = coffee.crema.core.MilkProbeStatus.Armed, source = coffee.crema.core.ProbeSource.DecentTemp,
             milkC = 42f, targetC = 60f, path = coffee.crema.core.MilkStopPath.App, firmwarePending = false,
         ),
+        // #848: the hub core's steam from milk weight.
+        steamMilk = SteamMilkSnapshot(
+            view = coffee.crema.core.SteamMilkView(
+                status = coffee.crema.core.SteamMilkStatus.Set, milkG = 142f, containerId = "container:s", seconds = 34f, flowMlS = 1.2f,
+                appliedS = 34f, appliedMilkG = 142f,
+                note = coffee.crema.core.SteamMilkNote(milkG = 142f, containerId = "container:s", seconds = 34f),
+            ),
+            jug = "Small jug", appliedAtWallMs = 1_796_000_000_000L,
+        ),
         // #678 item 5: the hub's schedule, shown read-only on a remote.
         machineSchedule = coffee.crema.core.MachineSchedule(
             enabled = true,

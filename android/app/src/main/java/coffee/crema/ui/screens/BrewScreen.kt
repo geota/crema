@@ -425,7 +425,7 @@ fun BrewScreen(
                     if (mode != null && steamRun != null) {
                         // Steam from milk weight (#848): when it stops, −5 s and Stop.
                         LiveReadouts(vm.live) { live ->
-                            SteamRunCard(steamRun, live.modeElapsedMs, wide = true, unit = ui.weightUnit, onStopSooner = vm.steamMilk::stopSooner, onStop = vm::stopShot)
+                            SteamRunCard(ui, steamRun, live.modeElapsedMs, wide = true, onStopSooner = vm.steamMilk::stopSooner, onStop = vm::stopShot)
                         }
                         Spacer(Modifier.weight(1f))
                     } else if (mode != null) {

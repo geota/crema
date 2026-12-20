@@ -200,6 +200,42 @@ class SteamMilkVmTest {
     }
 
     @Test
+    fun `turned off, the core sets nothing, also after a relaunch`() {
+        fun status(vm: MainViewModel) = coreJson.decodeFromString(SteamMilkView.serializer(), vm.bridgeForTest.steamFromMilkViewJson()).status
+        val vm = launch()
+        assertTrue(vm.ui.value.steamFromMilk && status(vm) != SteamMilkStatus.Off, "on by default")
+        assertFalse(vm.ui.value.steamLearnFromStops)
+        vm.setSteamFromMilk(false)
+        vm.setSteamLearnFromStops(true)
+        settle(vm)
+        assertEquals(SteamMilkStatus.Off, status(vm))
+        VmHarness.idleUntil("the switches saved") {
+            val text = runCatching { File(VmHarness.app().filesDir, "prefs.json").readText() }.getOrDefault("")
+            "\"steamFromMilk\":false" in text && "\"steamLearnFromStops\":true" in text
+        }
+        val again = relaunch()
+        assertEquals(false to true, again.ui.value.steamFromMilk to again.ui.value.steamLearnFromStops)
+        settle(again)
+        assertEquals(SteamMilkStatus.Off, status(again))
+        again.setSteamFromMilk(true)
+        settle(again)
+        assertTrue(status(again) != SteamMilkStatus.Off)
+    }
+
+    @Test
+    fun `Settings gets each flow's time for the newest milk, and counts each stop`() {
+        val vm = launch()
+        serial(vm, SERIAL)
+        assertNull(vm.steamMilk.addPoint(point))
+        assertNull(vm.steamMilk.addPoint(point.copy(flowMlS = 0.8f, milkG = 200f, seconds = 68f, atMs = 8)))
+        settle(vm)
+        // 200 g is the newest point's milk.
+        assertEquals(listOf(1.2f to 48f, 0.8f to 68f), vm.ui.value.steamMilk.calibration.flows.map { it.flowMlS to it.seconds })
+        steam(vm, 1_000)
+        assertEquals(1u, vm.ui.value.steamMilk.calibration.stops)
+    }
+
+    @Test
     fun `the note names the jug, and a deleted one is just a jug`() {
         val vm = launch()
         val jug = Container(id = "container:jug", name = "Small jug", emptyG = 180f, shape = ContainerShape.Jug, usualScale = UsualScale.Any, createdAt = 1L, updatedAt = 1L)

@@ -2435,6 +2435,16 @@ class MainViewModel @JvmOverloads constructor(
                     kotlinx.coroutines.delay(GRINDER_SNAPSHOT_MIN_MS)
                 }
         }
+        // …and its steam from milk weight (#848), with the snapshot.
+        viewModelScope.launch {
+            _ui.state.map { s -> s.steamMilkSnapshot().takeIf { s.mirror == null } }
+                .distinctUntilChanged()
+                .conflate()
+                .collect {
+                    if (_ui.value.mirror == null) proxy.pushConfig()
+                    kotlinx.coroutines.delay(GRINDER_SNAPSHOT_MIN_MS)
+                }
+        }
         viewModelScope.launch {
             _ui.state.map { brewScaleSnapshot(it).takeIf { _ -> it.mirror == null } }
                 .distinctUntilChanged().collect { if (_ui.value.mirror == null) proxy.pushConfig() }
@@ -4483,6 +4493,19 @@ class MainViewModel @JvmOverloads constructor(
             }
             persistPrefs()
         }
+    }
+
+    /** "Steam from milk weight" (#848): the core follows it ([steamMilk]). */
+    fun setSteamFromMilk(on: Boolean) = editOwnSetting(Setting.STEAM_FROM_MILK) {
+        _ui.update { it.copy(steamFromMilk = on) }
+        machineConfig.pushSteamFromMilk(_ui.value)
+        persistPrefs()
+    }
+
+    /** "Learn from my stops" (#848), opt-in. */
+    fun setSteamLearnFromStops(on: Boolean) = editOwnSetting(Setting.STEAM_LEARN_FROM_STOPS) {
+        _ui.update { it.copy(steamLearnFromStops = on) }
+        persistPrefs()
     }
 
     // ── Auto-connect (per device) ─────────────────────────────────────────────

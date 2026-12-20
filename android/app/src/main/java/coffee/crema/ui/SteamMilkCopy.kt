@@ -47,7 +47,7 @@ fun steamLine(steam: SteamMilkUi, jug: String?, unit: String, steaming: Boolean,
         SteamMilkStatus.Off, SteamMilkStatus.Recipe -> null
         SteamMilkStatus.SteamOff -> SteamLine("Steam is off, so nothing is set.")
         SteamMilkStatus.NoMilk -> view.appliedMilkG?.let { SteamLine("Set for ${milkText(it, unit)} milk${agoText(steam.appliedAtWallMs, nowWallMs)}") }
-        SteamMilkStatus.Weighing -> SteamLine("$milk milk · weighing…")
+        SteamMilkStatus.Weighing -> SteamLine(if (view.milkG == null) "Weighing…" else "$milk milk · weighing…")
         SteamMilkStatus.TooLittle -> SteamLine("$milk milk is too little. Not set.")
         SteamMilkStatus.OverCapacity -> SteamLine("$milk is more than ${jug ?: "the jug"} holds. Not set.", SteamLine.Tone.Warn)
         SteamMilkStatus.NotCalibrated -> SteamLine("$milk milk", calibrate = true)

@@ -18,6 +18,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import coffee.crema.core.CalibrationPoint
 import coffee.crema.core.CalibrationSource
+import coffee.crema.core.SteamCalibrationFlow
 import coffee.crema.core.SteamMilkStatus
 import coffee.crema.core.SteamMilkView
 import coffee.crema.core.SteamNotSet
@@ -26,7 +27,6 @@ import coffee.crema.core.SteamStopBy
 import coffee.crema.core.SteamStopRecord
 import coffee.crema.core.SteamTopUp
 import coffee.crema.ui.SteamDone
-import coffee.crema.ui.SteamFlowRow
 import coffee.crema.ui.SteamMilkUi
 import coffee.crema.ui.SteamNote
 import coffee.crema.ui.theme.CremaTheme
@@ -86,6 +86,17 @@ class SteamMilkCardsTest {
             run = run.copy(puffing = true)
             gone("Purge")
         }
+    }
+
+    @Test
+    fun `a remote has Stop but no minus 5 s`() {
+        show { SteamRunCard(run, 12_000, wide, "g", onStopSooner = null, onStop = { taps += "stop" }) }
+        for (tablet in listOf(false, true)) {
+            wide = tablet
+            gone("−5 s")
+            compose.onNodeWithText("Stop").performClick()
+        }
+        assertEquals(listOf("stop", "stop"), taps)
     }
 
     @Test
@@ -181,7 +192,7 @@ class SteamMilkCardsTest {
     @Test
     fun `the settings rows edit a flow, calibrate and say the newest 500 stops are kept`() {
         val point = CalibrationPoint(1.2f, 150f, 36f, 60f, 7, CalibrationSource.Guided)
-        val row = SteamFlowRow(1.2f, listOf(point), 34f)
+        val row = SteamCalibrationFlow(1.2f, 34f, listOf(point))
         show {
             androidx.compose.foundation.layout.Column {
                 SteamFromMilkRows(
@@ -199,8 +210,26 @@ class SteamMilkCardsTest {
     }
 
     @Test
+    fun `on a remote Settings has just the two switches, set on the hub`() {
+        val gate = RowGate(editable = false, unknown = true, note = "Set on Kitchen tablet")
+        show {
+            androidx.compose.foundation.layout.Column {
+                SteamFromMilkRows(
+                    on = true, onToggle = { taps += "on" }, flows = emptyList(), exampleG = null, unit = "g", learn = false, onLearn = { taps += "learn" },
+                    stops = 0, gate = gate, learnGate = gate, onEdit = {}, onCalibrate = { taps += "calibrate" },
+                )
+            }
+        }
+        shown("Steam from milk weight")
+        shown("Learn from my stops")
+        gone("Add a flow")
+        gone("Recorded stops")
+        gone("0")
+    }
+
+    @Test
     fun `each point of a flow can be deleted`() {
-        val row = SteamFlowRow(1.2f, listOf(CalibrationPoint(1.2f, 150f, 36f, 60f, 7, CalibrationSource.Guided)), 34f)
+        val row = SteamCalibrationFlow(1.2f, 34f, listOf(CalibrationPoint(1.2f, 150f, 36f, 60f, 7, CalibrationSource.Guided)))
         show { SteamPointsSheet(row, "g", "C", wide = true, onDelete = { taps += "delete $it" }, onClose = { taps += "done" }) }
         shown("150 g in 36 s")
         compose.onNodeWithText("Delete").performClick()

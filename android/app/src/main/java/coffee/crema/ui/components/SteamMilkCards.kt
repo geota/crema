@@ -160,6 +160,11 @@ fun SteamNoteCard(note: SteamNote, wide: Boolean, unit: String, onCalibrate: (()
     }
 }
 
+/** [SteamRunCard] on this device's Brew: a remote has Stop, without −5 s. */
+@Composable
+fun SteamRunCard(ui: MainUiState, run: SteamRunView, elapsedMs: Long, wide: Boolean, onStopSooner: () -> Unit, onStop: () -> Unit) =
+    SteamRunCard(run, elapsedMs, wide, ui.weightUnit, onStopSooner.takeIf { ui.mirror == null }, onStop)
+
 /**
  * Steaming: the time against when it stops, and −5 s and Stop; once the timer
  * ends, "Lift the jug away" and Purge. At a group head Crema has no button.
@@ -170,7 +175,8 @@ fun SteamRunCard(
     elapsedMs: Long,
     wide: Boolean,
     unit: String,
-    onStopSooner: () -> Unit,
+    /** Null on a remote: the hub alone asks for an earlier stop. */
+    onStopSooner: (() -> Unit)?,
     onStop: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -200,7 +206,7 @@ fun SteamRunCard(
         if (run.appStop) Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (run.puffing) CremaButton(onStop, Modifier.weight(1f), CremaButtonVariant.Tonal, label = "Purge")
             else {
-                CremaButton(onStopSooner, Modifier.weight(1f), CremaButtonVariant.Outlined, enabled = run.canStopSooner, label = "−5 s")
+                if (onStopSooner != null) CremaButton(onStopSooner, Modifier.weight(1f), CremaButtonVariant.Outlined, enabled = run.canStopSooner, label = "−5 s")
                 CremaButton(onStop, Modifier.weight(1f), CremaButtonVariant.Tonal, label = "Stop")
             }
         }
@@ -212,7 +218,7 @@ fun SteamRunCard(
             if (run.appStop) {
                 if (run.puffing) StripPill("Purge", onStop)
                 else {
-                    StripPill("−5 s", onStopSooner, enabled = run.canStopSooner)
+                    if (onStopSooner != null) StripPill("−5 s", onStopSooner, enabled = run.canStopSooner)
                     StripPill("Stop", onStop)
                 }
             }

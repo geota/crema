@@ -269,7 +269,7 @@ fun PhoneBrewScreen(
             if (mode != null && steamRun != null) {
                 // Steam from milk weight (#848): when it stops, −5 s and Stop.
                 LiveReadouts(vm.live) { live ->
-                    SteamRunCard(steamRun, live.modeElapsedMs, wide = false, unit = ui.weightUnit, onStopSooner = vm.steamMilk::stopSooner, onStop = vm::stopShot)
+                    SteamRunCard(ui, steamRun, live.modeElapsedMs, wide = false, onStopSooner = vm.steamMilk::stopSooner, onStop = vm::stopShot)
                 }
             } else if (mode != null) {
                 LiveReadouts(vm.live) { live ->

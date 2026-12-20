@@ -2,6 +2,7 @@ package coffee.crema.ui
 
 import coffee.crema.core.CalibrationPoint
 import coffee.crema.core.CalibrationSource
+import coffee.crema.core.SteamCalibrationFlow
 import coffee.crema.core.SteamMilkStatus
 import coffee.crema.core.SteamStopRecord
 
@@ -47,11 +48,8 @@ data class SteamCalibrationDraft(
     private fun number(text: String): Float? = text.trim().replace(',', '.').toFloatOrNull()?.takeIf { it.isFinite() }
 }
 
-/** The points at one flow, as a Settings row and its Edit list show them. */
-data class SteamFlowRow(val flowMlS: Float, val points: List<CalibrationPoint>, val seconds: Float?)
-
 /** "2 points · 142 g steams for 34 s". */
-fun steamFlowSub(row: SteamFlowRow, milkG: Float?, unit: String): String {
+fun steamFlowSub(row: SteamCalibrationFlow, milkG: Float?, unit: String): String {
     val count = if (row.points.size == 1) "1 point" else "${row.points.size} points"
     val example = if (milkG != null && row.seconds != null) " · ${milkText(milkG, unit)} steams for ${steamSeconds(row.seconds)}" else ""
     return count + example
