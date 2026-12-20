@@ -60,7 +60,7 @@ fun steamFlowSub(row: SteamFlowRow, milkG: Float?, unit: String): String {
 /** "Add a flow"'s line: what Crema does between and outside the calibrated flows. */
 fun addFlowSub(flows: List<Float>): String = when (flows.size) {
     0 -> "Steam a weighed jug once, and Crema works out the rest."
-    1 -> fmt("Crema sets the time at %.1f ml/s only. At other flows it leaves your own time alone.", flows.first())
+    1 -> fmt("Calibrated at %.1f ml/s only. At other flows, Crema keeps the time you set.", flows.first())
     else -> fmt("Crema works out flows between %.1f and %.1f ml/s. Outside them it leaves your own time alone.", flows.min(), flows.max())
 }
 

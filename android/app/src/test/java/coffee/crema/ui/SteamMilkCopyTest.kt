@@ -107,6 +107,7 @@ class SteamMilkCopyTest {
         val point = CalibrationPoint(1.2f, 150f, 36f, 60f, now, CalibrationSource.Guided)
         assertEquals("2 points · 142 g steams for 34 s", steamFlowSub(SteamFlowRow(1.2f, listOf(point, point), 34f), 142f, "g"))
         assertEquals("1 point", steamFlowSub(SteamFlowRow(0.8f, listOf(point), null), 142f, "g"))
+        assertEquals("Calibrated at 1.2 ml/s only. At other flows, Crema keeps the time you set.", addFlowSub(listOf(1.2f)))
         assertEquals("Crema works out flows between 0.8 and 1.2 ml/s. Outside them it leaves your own time alone.", addFlowSub(listOf(1.2f, 0.8f)))
         val date = { _: Long -> "19 Dec" }
         assertEquals("Steamed 19 Dec · ≈ 60 °C", pointSub(point, "C", date))
