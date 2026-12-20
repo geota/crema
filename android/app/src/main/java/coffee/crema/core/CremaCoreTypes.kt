@@ -11794,10 +11794,10 @@ enum class SteamMilkStatus(val string: String) {
 	/// Milk is on, not steady yet.
 	@SerialName("weighing")
 	Weighing("weighing"),
-	/// Under [`MILK_MIN_G`](de1_domain::MILK_MIN_G): the timer is left alone.
+	/// Under [`MILK_MIN_G`](de1_domain::MILK_MIN_G): the user's own time.
 	@SerialName("tooLittle")
 	TooLittle("tooLittle"),
-	/// More milk than the jug holds: no write.
+	/// More milk than the jug holds: the user's own time.
 	@SerialName("overCapacity")
 	OverCapacity("overCapacity"),
 	/// No calibration on this DE1 (or its serial isn't known yet).

@@ -3721,3 +3721,82 @@ fn a_request_after_a_reset_holds_flow_writes_its_whole_hold() {
     // The profile switch's write still goes out, after the hold.
     assert!(world.coverage.flow_writes > 0, "a flow write was judged");
 }
+
+/// #1111: the nightly's case (seed f6cedbd2), shrunk. A 10 Hz scale goes
+/// quiet for 1.5 s at a true 26.8 g, then sends its 15 queued readings 5 ms
+/// apart. The long gap restarted the stop's estimate, so the window held only
+/// the backlog: two readings about 70 ms apart, 1.6 g of pour between them,
+/// read as a flow of over 20 g/s, and the lead stopped the shot at 29.97 g of
+/// 36. The backlog is now spaced at the scale's own interval. Swept over the
+/// stall's start and the backlog's spacing around the case.
+#[test]
+fn a_backlog_after_a_long_stall_never_stops_the_shot_early() {
+    let case = |at_ms: u64, ms: u64, spacing_ms: u64| RealCase {
+        setup: Case {
+            params: De1Params {
+                preinfusion: false,
+                ending: Ending::Late,
+                idle_ignored: 0,
+                two_tap_steam: false,
+                unknown_pour: false,
+                heating_ms: 1000,
+            },
+            headspace_ml: 0.0,
+            lane_timeout_ms: 10_000,
+            read_only: false,
+            pre_flush: true,
+            pace: None,
+            untared_cup_g: Some(10.0),
+            tare_latency_ms: 100,
+            ghc_info: Some(0),
+            ledger: vec![],
+            ops: vec![Op::DoseScaleConnect, Op::FlowEstimateStop(true)],
+        },
+        pace: ScalePace {
+            every_ms: 100,
+            burst_ms: 0,
+            jitter_ms: 40,
+        },
+        jitter_seed: 13_289_589_829_917_463_745,
+        retention_g: 2.0,
+        dose_g: 16.0,
+        shots: vec![(
+            vec![
+                Op::DoseWeigh { grams: 16.0 },
+                Op::DoseWeigh { grams: 16.0 },
+                Op::DoseWeigh { grams: 16.0 },
+                Op::DoseScaleDrop,
+                Op::DoseWeigh { grams: 16.0 },
+                Op::DoseScaleDrop,
+                Op::DoseScaleConnect,
+            ],
+            RealShot {
+                start: Op::GroupHead(MachineState::Espresso),
+                disturbance: Some(Disturbance::ShortStall {
+                    at_ms,
+                    ms,
+                    backlog: Some((100, spacing_ms)),
+                }),
+                during: vec![],
+            },
+        )],
+    };
+    for at_ms in (22_300..=24_300).step_by(500) {
+        for ms in [1_000, 1_500] {
+            for spacing_ms in [1, 4, 5] {
+                let case = case(at_ms, ms, spacing_ms);
+                let (world, _) = run_realistic(&case);
+                let &[(reason, cup_g)] = &world.stops[..] else {
+                    panic!("one stop: {:?}", world.stops);
+                };
+                assert_eq!(reason, StopReason::Weight);
+                assert!(
+                    (33.5..38.0).contains(&cup_g),
+                    "{cup_g} g: a {ms} ms stall from {at_ms} ms, {spacing_ms} ms apart"
+                );
+                let broken = unlisted(&case);
+                assert!(broken.is_empty(), "{broken:#?}");
+            }
+        }
+    }
+}

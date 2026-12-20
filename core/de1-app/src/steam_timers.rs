@@ -3,15 +3,18 @@
 //!
 //! - **−5 s** is a stop request, never a write: Crema asks the DE1 to stop
 //!   that much before its timer, counted in flowing steam. The DE1's timer
-//!   stays the stop behind it, so a lost link only means the full time. It is
-//!   there only where an app stop is known to end steam: no Group Head
-//!   Controller, and that has been read (P7).
+//!   stays the stop behind it: the request goes with the link, or when the
+//!   steam is paused and resumed at the machine, and the steam then runs its
+//!   full time. It is there only where an app stop is known to end steam (no
+//!   Group Head Controller, and that has been read, P7) and with the DE1's
+//!   timer known ([`CremaCore::known_steam_timeout`]).
 //! - **Top up 5 s** stands in for the steam time once a steam has ended, for a
 //!   minute. The user starts the steam as usual; after it, or when the minute
 //!   is over, their own time (or the milk's) comes back.
 //! - **The calibration timer** is the longest steam time, 120 s, while the
 //!   calibration sheet is open, so the DE1 doesn't stop before the user does.
-//!   It ends by itself if the sheet is forgotten.
+//!   It ends by itself if the sheet is forgotten, and with a disconnect: the
+//!   next machine is asked again. A dropped link keeps it.
 //!
 //! Both times go out in the one packet path, on its idle rule (I31,
 //! [`crate::packet_sync`]): never mid-steam. Neither is the user's steam time,
@@ -90,34 +93,33 @@ enum TopUp {
     Asked(Duration),
 }
 
-/// The stop −5 s asked for.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Sooner {
-    /// Seconds of flowing steam.
-    at_s: f32,
-    /// This steam has been stopped, by it or not: it asks no more, so a steam
-    /// resumed at the machine runs on.
-    spent: bool,
-}
-
 /// The steam card's own timers, kept by [`crate::steam_milk`]'s tracker.
 #[derive(Debug, Default)]
 pub(crate) struct SteamTimers {
     /// The calibration sheet is open: since when, or since the last steam.
     calibrating: Option<Duration>,
     top_up: Option<TopUp>,
-    sooner: Option<Sooner>,
+    /// The stop −5 s asked for, seconds of flowing steam.
+    sooner: Option<f32>,
 }
 
 impl SteamTimers {
     /// The link went. The sheet is the app's and stays open; a top-up was for
-    /// the milk just steamed on that DE1.
+    /// the milk just steamed on that DE1, and −5 s for the steam it ran: what
+    /// steams after a drop may be another one.
     pub(crate) fn new_link(&mut self) {
         self.top_up = None;
+        self.sooner = None;
     }
 
-    /// No steam session survives.
-    pub(crate) fn session_gone(&mut self) {
+    /// [`CremaCore::reset`]: the next DE1 gets no calibration timer it wasn't
+    /// asked for. A shell with the sheet still open asks again.
+    pub(crate) fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// A steam stopped at the machine flows again: to the DE1's own timer.
+    pub(crate) fn resumed(&mut self) {
         self.sooner = None;
     }
 
@@ -188,18 +190,12 @@ impl CremaCore {
             return out;
         }
         let mut out = CoreOutput::default();
-        if !self.can_stop_steam_sooner() {
-            return out;
-        }
-        let Some(stops_at) = self.steam_stops_at_s() else {
+        let Some(stops_at) = self.steam_sooner_from() else {
             return out;
         };
         self.idle_sleep.note_activity();
         self.power_attended();
-        self.steam_milk.timers.sooner = Some(Sooner {
-            at_s: (stops_at - SOONER_S).max(0.0),
-            spent: false,
-        });
+        self.steam_milk.timers.sooner = Some((stops_at - SOONER_S).max(0.0));
         self.steam_stop_when_due(self.clock, &mut out);
         self.steam_milk_update(&mut out);
         out
@@ -269,8 +265,14 @@ impl CremaCore {
         self.steam_milk
             .timers
             .sooner
-            .map(|s| s.at_s)
-            .or_else(|| self.steam_timeout_on_de1.map(f32::from))
+            .or_else(|| self.known_steam_timeout())
+    }
+
+    /// What −5 s takes 5 s off now; `None` while it isn't there. With the
+    /// DE1's timer in doubt it isn't: 5 s off a wrong one could stop at once.
+    fn steam_sooner_from(&self) -> Option<f32> {
+        self.can_stop_steam_sooner()
+            .then(|| self.steam_stops_at_s())?
     }
 
     /// A steam runs that Crema may stop and hasn't: not a mirror's, not on a
@@ -289,38 +291,17 @@ impl CremaCore {
     /// Send the stop −5 s asked for once that much steam has flowed. The
     /// supervisor owns it from there ([`crate::stop_control`]).
     pub(crate) fn steam_stop_when_due(&mut self, now: Duration, out: &mut CoreOutput) {
-        let Some(sooner) = self.steam_milk.timers.sooner.filter(|s| !s.spent) else {
+        let Some(at_s) = self.steam_milk.timers.sooner else {
             return;
         };
-        let stopped = self
-            .session
-            .is_none_or(|s| s.mode != ActiveMode::Steam || s.stop != StopState::Armed);
-        let due = self.can_stop_steam_sooner()
+        if self.can_stop_steam_sooner()
             && self
                 .steam
                 .steaming_elapsed(now)
-                .is_some_and(|flowed| flowed.as_secs_f32() >= sooner.at_s);
-        if !stopped && !due {
-            return;
-        }
-        self.steam_milk.timers.sooner = Some(Sooner {
-            spent: true,
-            ..sooner
-        });
-        if due {
+                .is_some_and(|flowed| flowed.as_secs_f32() >= at_s)
+        {
             self.user_stop(now, out);
             self.steam_milk_update(out);
-        }
-    }
-
-    /// The link is back with steam flowing after `outage`. Past the DE1's own
-    /// timer it is another steam, which −5 s wasn't for.
-    pub(crate) fn steam_sooner_on_return(&mut self, outage: Option<Duration>, now: Duration) {
-        let limit = self.machine_timeout(ActiveMode::Steam);
-        let same = outage.is_some_and(|o| o <= limit)
-            && self.steam.steaming_elapsed(now).is_some_and(|f| f <= limit);
-        if !same {
-            self.steam_milk.timers.session_gone();
         }
     }
 
@@ -338,7 +319,7 @@ impl CremaCore {
             stops_at_s: self.steam_stops_at_s(),
             milk_g: self.steam_milk.steam_milk_g(),
             app_stop: self.app_stops_steam(),
-            can_stop_sooner: self.can_stop_steam_sooner() && self.steam_stops_at_s().is_some(),
+            can_stop_sooner: self.steam_sooner_from().is_some(),
             puffing: self.steam.is_puffing(),
         })
     }

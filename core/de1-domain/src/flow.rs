@@ -39,7 +39,20 @@ const WINDOW: usize = SAMPLES_FOR_ESTIMATE + SAMPLES_FOR_MEDIAN_ENDS - 1;
 /// spans read as a flow far past the pour's (de1app and Decenza don't trust
 /// such intervals either). A healthy 10 Hz scale never comes this close;
 /// merging can only lose time resolution, never add flow.
-const SAME_READING_WITHIN_MS: u64 = 50;
+const SAME_READING_WITHIN_MS: i64 = 50;
+
+/// A wait of more than this many of the scale's own intervals is a stall, and
+/// the readings after it may be its backlog: weighed through the stall, then
+/// sent faster than the scale weighs (15 to 30 ms apart over Android's
+/// connection events). On a window the stall has just cleared, their arrival
+/// times read as a burst of flow, so there they are spaced at the scale's own
+/// interval, as de1app and Decenza space a batch (`device_scale.tcl`,
+/// `weightprocessor.cpp`; #1111). On a window that keeps its history, spacing
+/// them made other stops worse, so it is left alone.
+const STALL_INTERVALS: i64 = 3;
+/// Readings the window needs before its median gap says how often the scale
+/// weighs: a connection's first few can come at any spacing.
+const INTERVAL_FROM_SAMPLES: usize = 5;
 
 /// A robust weight and mass-flow estimate from the scale stream.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -74,12 +87,54 @@ pub enum FlowAlgorithm {
 #[derive(Debug, Clone)]
 pub struct FlowEstimator {
     algorithm: FlowAlgorithm,
-    /// `(time_ms, weight_g)`, newest at the back, capped at [`WINDOW`].
+    /// Newest at the back, capped at [`WINDOW`].
     ///
-    /// Time is stored as raw `u64` ms — the cheapest representation for the
+    /// Time is stored as raw `i64` ms — the cheapest representation for the
     /// inner numeric loops (`as f64` for slope/centre arithmetic). The public
-    /// API uses [`Duration`] and converts at the boundary.
-    samples: VecDeque<(u64, f32)>,
+    /// API uses [`Duration`] and converts at the boundary. The newest is at
+    /// its arrival; a backlog can push the older ones back past zero.
+    samples: VecDeque<Sample>,
+    /// The backlog of a stall that cleared the window
+    /// ([`Self::reset_after_stall`]), until a reading comes at the scale's
+    /// own pace.
+    backlog: Option<Backlog>,
+}
+
+/// One reading in the window, or several merged into one
+/// ([`SAME_READING_WITHIN_MS`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Sample {
+    at_ms: i64,
+    grams: f32,
+    /// It stands for more than one.
+    merged: bool,
+}
+
+/// The readings a scale took during a stall and sends after it.
+#[derive(Debug, Clone, Copy)]
+struct Backlog {
+    /// The scale's own interval before the stall, ms.
+    interval_ms: i64,
+    /// When the last reading before the stall arrived, ms.
+    since_ms: i64,
+    /// Readings since then.
+    sent: i64,
+}
+
+impl Backlog {
+    /// Whether the reading at `now_ms`, `gap_ms` after the one before, is
+    /// part of it: it comes sooner than 3/4 of the scale's own interval, and
+    /// the scale can have weighed that many since the stall began. The second
+    /// lets a scale that came back at a faster pace go.
+    fn holds(&self, now_ms: i64, gap_ms: i64) -> bool {
+        let weighed = now_ms.saturating_sub(self.since_ms) / self.interval_ms + 1;
+        gap_ms < self.interval_ms.saturating_sub(self.interval_ms / 4) && self.sent < weighed
+    }
+}
+
+/// `at` in whole ms.
+fn whole_ms(at: Duration) -> i64 {
+    i64::try_from(at.as_millis()).unwrap_or(i64::MAX)
 }
 
 impl FlowEstimator {
@@ -88,6 +143,7 @@ impl FlowEstimator {
         FlowEstimator {
             algorithm,
             samples: VecDeque::with_capacity(WINDOW),
+            backlog: None,
         }
     }
 
@@ -99,20 +155,67 @@ impl FlowEstimator {
     /// Discard accumulated history — e.g. when re-arming for a new shot.
     pub fn reset(&mut self) {
         self.samples.clear();
+        self.backlog = None;
+    }
+
+    /// [`reset`](Self::reset) for a stall that ends at `now`: the history
+    /// goes, but the next readings may still be the stall's backlog. The only
+    /// place one opens.
+    pub(crate) fn reset_after_stall(&mut self, now: Duration) {
+        let backlog = self.backlog_at(whole_ms(now));
+        self.reset();
+        self.backlog = backlog;
+    }
+
+    /// The backlog the reading at `now_ms` may open, if a stall ends with it.
+    /// None when the window is too short to tell the scale's interval
+    /// ([`INTERVAL_FROM_SAMPLES`]), and none for a scale that sends its
+    /// readings in bursts: they merge into one sample each, its window doesn't
+    /// tell how often it weighs, and merging its backlog the same way is
+    /// enough.
+    fn backlog_at(&self, now_ms: i64) -> Option<Backlog> {
+        if self.samples.len() < INTERVAL_FROM_SAMPLES {
+            return None;
+        }
+        let since_ms = self.samples.back()?.at_ms;
+        let interval_ms = self.interval_ms().filter(|i| *i > 0)?;
+        let bursts = self.samples.iter().filter(|s| s.merged).count() * 2 > self.samples.len();
+        let stall = now_ms.saturating_sub(since_ms) > interval_ms.saturating_mul(STALL_INTERVALS);
+        (stall && !bursts).then_some(Backlog {
+            interval_ms,
+            since_ms,
+            sent: 1,
+        })
     }
 
     /// Feed a scale-weight reading and return the current [`Estimate`].
     ///
     /// `weight` is grams; `now` is a monotonic timestamp from the shell. The
     /// pairwise-slope and centre arithmetic the algorithms run is cheaper on
-    /// raw `u64` ms — the boundary converts once and the loops stay tight.
+    /// raw `i64` ms — the boundary converts once and the loops stay tight.
     pub fn update(&mut self, weight: f32, now: Duration) -> Estimate {
-        let now_ms = u64::try_from(now.as_millis()).unwrap_or(u64::MAX);
-        match self.samples.back_mut() {
-            Some(newest) if now_ms.saturating_sub(newest.0) < SAME_READING_WITHIN_MS => {
-                newest.1 = weight;
+        let now_ms = whole_ms(now);
+        let sample = Sample {
+            at_ms: now_ms,
+            grams: weight,
+            merged: false,
+        };
+        if let Some(push_back) = self.backlog_gap(now_ms) {
+            // The older samples move back, so that this one stays at its
+            // arrival and none is in the future.
+            for older in &mut self.samples {
+                older.at_ms = older.at_ms.saturating_sub(push_back);
             }
-            _ => self.samples.push_back((now_ms, weight)),
+            self.samples.push_back(sample);
+        } else if let Some(newest) = self
+            .samples
+            .back_mut()
+            .filter(|s| now_ms.saturating_sub(s.at_ms) < SAME_READING_WITHIN_MS)
+        {
+            newest.grams = weight;
+            newest.merged = true;
+        } else {
+            self.samples.push_back(sample);
         }
         while self.samples.len() > WINDOW {
             self.samples.pop_front();
@@ -123,37 +226,59 @@ impl FlowEstimator {
         }
     }
 
+    /// How much sooner than the scale's own interval the reading at `now_ms`
+    /// arrived, when it is more of a stall's backlog. The first one that
+    /// isn't ends the backlog.
+    fn backlog_gap(&mut self, now_ms: i64) -> Option<i64> {
+        let gap_ms = now_ms.saturating_sub(self.samples.back()?.at_ms);
+        if let Some(backlog) = self.backlog.as_mut()
+            && backlog.holds(now_ms, gap_ms)
+        {
+            backlog.sent += 1;
+            return Some(backlog.interval_ms - gap_ms);
+        }
+        self.backlog = None;
+        None
+    }
+
     /// The newest reading in the window, and when it arrived.
     #[must_use]
     pub fn newest(&self) -> Option<(Duration, f32)> {
         self.samples
             .back()
-            .map(|&(t, w)| (Duration::from_millis(t), w))
+            .map(|s| (Duration::from_millis(s.at_ms.unsigned_abs()), s.grams))
     }
 
     /// The median time between consecutive readings in the window: the
     /// scale's own report interval. `None` under two readings.
     #[must_use]
     pub fn median_interval(&self) -> Option<Duration> {
-        let mut gaps: Vec<u64> = self
+        self.interval_ms()
+            .map(|i| Duration::from_millis(i.unsigned_abs()))
+    }
+
+    /// [`Self::median_interval`], ms.
+    fn interval_ms(&self) -> Option<i64> {
+        let mut gaps: Vec<i64> = self
             .samples
             .iter()
             .zip(self.samples.iter().skip(1))
-            .map(|(a, b)| b.0.saturating_sub(a.0))
+            .map(|(a, b)| b.at_ms.saturating_sub(a.at_ms))
             .collect();
         if gaps.is_empty() {
             return None;
         }
         gaps.sort_unstable();
-        Some(Duration::from_millis(gaps[gaps.len() / 2]))
+        Some(gaps[gaps.len() / 2])
     }
 
     /// The sample `back` positions before the newest (`back == 0` is newest).
     ///
     /// Callers must ensure `back` is within the current sample count.
-    fn at(&self, back: usize) -> (u64, f32) {
+    fn at(&self, back: usize) -> (i64, f32) {
         debug_assert!(back < self.samples.len());
-        self.samples[self.samples.len() - 1 - back]
+        let sample = self.samples[self.samples.len() - 1 - back];
+        (sample.at_ms, sample.grams)
     }
 
     /// When the newest reading arrived; zero with none.
@@ -169,7 +294,7 @@ impl FlowEstimator {
             .iter()
             .rev()
             .take(recent)
-            .map(|&(_, w)| w)
+            .map(|s| s.grams)
             .collect();
         Estimate {
             weight: median(&weights).unwrap_or(latest),
@@ -214,7 +339,11 @@ impl FlowEstimator {
                 at: self.newest_at(),
             };
         }
-        let points: Vec<(f64, f32)> = self.samples.iter().map(|&(t, w)| (t as f64, w)).collect();
+        let points: Vec<(f64, f32)> = self
+            .samples
+            .iter()
+            .map(|s| (s.at_ms as f64, s.grams))
+            .collect();
 
         let mut slopes: Vec<f32> = Vec::with_capacity(n * (n - 1) / 2);
         for i in 0..n {
@@ -306,6 +435,219 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// #1111: 2 g/s on a 10 Hz scale, then a stall that clears the window
+    /// with its backlog behind it. The queued readings read as the pour, not
+    /// as a burst: 20 g/s and more before.
+    #[test]
+    fn a_backlog_on_a_cleared_window_reads_as_the_pours_flow() {
+        for algorithm in [FlowAlgorithm::TheilSen, FlowAlgorithm::OffsetMedian] {
+            for stall_ms in [1_100, 1_500, 3_000] {
+                for spacing in [2, 15, 30, 60] {
+                    let mut estimator = FlowEstimator::new(algorithm);
+                    for n in 0..20_u64 {
+                        estimator.update(0.2 * n as f32, ms(n * 100));
+                    }
+                    let end = 1_900 + stall_ms;
+                    estimator.reset_after_stall(ms(end));
+                    for n in 20..80_u64 {
+                        // At its turn in the backlog, until they come live.
+                        let sent = (n * 100).max(end + (n - 20) * spacing);
+                        let flow = estimator.update(0.2 * n as f32, ms(sent)).flow;
+                        assert!(
+                            flow < 2.1,
+                            "{algorithm:?}, a {stall_ms} ms stall, {spacing} ms apart: {flow} g/s"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// #1111: a 5 Hz scale that comes back at 145 ms: each live reading is a
+    /// sample at once. They read low, never high, while they could still be
+    /// the stall's backlog, and right a window later.
+    #[test]
+    fn a_faster_pace_on_a_cleared_window_counts_from_its_first_reading() {
+        let mut estimator = FlowEstimator::new(FlowAlgorithm::TheilSen);
+        for t in (0..=4_000).step_by(200) {
+            estimator.update(20.0, ms(t));
+        }
+        estimator.reset_after_stall(ms(6_000));
+        let mut flow = 0.0;
+        for (n, t) in (6_000..=14_000).step_by(145).enumerate() {
+            let grams = 28.0 + 4.0 * (t - 6_000) as f32 / 1000.0;
+            flow = estimator.update(grams, ms(t)).flow;
+            assert_eq!(estimator.newest(), Some((ms(t), grams)));
+            assert_eq!(estimator.samples.len(), (n + 1).min(WINDOW));
+            assert!(
+                n == 0 || (2.8..4.1).contains(&flow),
+                "{flow} g/s at reading {n}"
+            );
+        }
+        assert!((flow - 4.0).abs() < 0.1, "{flow} g/s");
+        assert_eq!(estimator.median_interval(), Some(ms(145)));
+    }
+
+    /// #1111: the first reading at the scale's own pace ends the backlog, and
+    /// nothing opens it again: readings that bunch up later keep their times.
+    #[test]
+    fn a_live_reading_ends_the_backlog() {
+        let mut estimator = FlowEstimator::new(FlowAlgorithm::TheilSen);
+        for t in (0..=1_000).step_by(100) {
+            estimator.update(20.0, ms(t));
+        }
+        estimator.reset_after_stall(ms(3_000));
+        for t in [3_000, 3_010, 3_085, 3_145, 5_000, 5_060] {
+            estimator.update(20.0, ms(t));
+        }
+        // 3,010 was queued; 3,085 came 75 ms after it, 3/4 of the interval.
+        let times: Vec<_> = estimator.samples.iter().map(|s| s.at_ms).collect();
+        assert_eq!(times, [2_910, 3_010, 3_085, 3_145, 5_000, 5_060]);
+    }
+
+    /// #1111: a window of under five readings doesn't tell the scale's
+    /// interval: the review's jittered start had one 30 ms gap to go by.
+    #[test]
+    fn a_short_window_opens_no_backlog() {
+        let mut estimator = FlowEstimator::new(FlowAlgorithm::TheilSen);
+        for t in [1_000, 1_050, 1_210, 1_290] {
+            estimator.update(20.0, ms(t));
+        }
+        let mut longer = estimator.clone();
+        estimator.reset_after_stall(ms(4_000));
+        assert!(estimator.backlog.is_none());
+        longer.update(20.0, ms(1_390));
+        longer.reset_after_stall(ms(4_000));
+        assert_eq!(longer.backlog.map(|b| b.interval_ms), Some(100));
+    }
+
+    /// The window's rule as it was before #1111, and its estimate.
+    fn plain_update(plain: &mut FlowEstimator, grams: f32, t: u64) -> Estimate {
+        let at_ms = t as i64;
+        match plain.samples.back_mut() {
+            Some(newest) if at_ms - newest.at_ms < SAME_READING_WITHIN_MS => {
+                newest.grams = grams;
+                newest.merged = true;
+            }
+            _ => plain.samples.push_back(Sample {
+                at_ms,
+                grams,
+                merged: false,
+            }),
+        }
+        if plain.samples.len() > WINDOW {
+            plain.samples.pop_front();
+        }
+        match plain.algorithm {
+            FlowAlgorithm::OffsetMedian => plain.offset_median_estimate(grams),
+            FlowAlgorithm::TheilSen => plain.theil_sen_estimate(grams),
+        }
+    }
+
+    /// #1111: a stream that keeps its history reads as it always did, bit for
+    /// bit, whatever its pace, jitter, bursts, stalls and backlogs: only
+    /// [`FlowEstimator::reset_after_stall`] opens a backlog. Passes on the
+    /// version before #1111 by construction; it pins that `update` never
+    /// changes on its own.
+    #[test]
+    fn a_stream_that_keeps_its_history_reads_as_it_always_did() {
+        let mut seed = 0x1111_u64;
+        let mut random = |below: u64| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % below
+        };
+        // The review's: a jittered start, and a 250 ms scale's 800 ms stall
+        // with its backlog.
+        let mut streams = vec![vec![1_000, 1_050, 1_210, 1_240, 1_340, 1_440]];
+        let stalled = (0..20).map(|n| n * 250).chain([5_550, 5_551, 5_552]);
+        streams.push(stalled.chain((23..40).map(|n| n * 250)).collect());
+        for stream in 0..400 {
+            let own = [60, 100, 145, 200, 250, 500][stream % 6];
+            let mut t = 1_000;
+            let mut times = Vec::new();
+            while times.len() < 120 {
+                t += match random(16) {
+                    0 => random(own),
+                    1 => own + random(own),
+                    2 => random(5),
+                    3 => {
+                        // A stall, and a backlog behind it.
+                        let spacing = 1 + random(60);
+                        t += own * random(30);
+                        for _ in 0..random(12) {
+                            times.push(t);
+                            t += spacing;
+                        }
+                        0
+                    }
+                    _ => own - own / 10 + random(own / 5),
+                };
+                times.push(t);
+            }
+            streams.push(times);
+        }
+        for algorithm in [FlowAlgorithm::TheilSen, FlowAlgorithm::OffsetMedian] {
+            for times in &streams {
+                let mut estimator = FlowEstimator::new(algorithm);
+                let mut plain = FlowEstimator::new(algorithm);
+                for (n, &t) in times.iter().enumerate() {
+                    let grams = n as f32 * 0.2 + random(100) as f32 / 100.0;
+                    let expected = plain_update(&mut plain, grams, t);
+                    let estimate = estimator.update(grams, ms(t));
+                    assert_eq!(estimator.samples, plain.samples);
+                    assert_eq!(estimate.flow.to_bits(), expected.flow.to_bits());
+                    assert_eq!(estimate.weight.to_bits(), expected.weight.to_bits());
+                    assert_eq!(estimate.at, expected.at);
+                }
+            }
+        }
+    }
+
+    /// The largest times there are don't overflow.
+    #[test]
+    fn a_stall_of_any_length_is_safe() {
+        let last = i64::MAX as u64;
+        for own in [100, last / 8] {
+            let mut estimator = FlowEstimator::new(FlowAlgorithm::TheilSen);
+            for n in 0..6 {
+                estimator.update(30.0, ms(n * own));
+            }
+            estimator.reset_after_stall(Duration::MAX);
+            for t in [last, u64::MAX, u64::MAX] {
+                let estimate = estimator.update(30.0, ms(t));
+                assert!(estimate.flow.abs() < 1e-6, "{}", estimate.flow);
+            }
+        }
+    }
+
+    /// #1111: a 10 Hz scale that delivers 5 readings every 500 ms, quiet for
+    /// 2 s, then sends the 20 it queued on a cleared window, 400 ms before its
+    /// next burst. Its bursts still merge, backlog or not, so the flow is at
+    /// most that 1 g in 400 ms. This is the version before #1111's result too:
+    /// it pins that such a scale opens no backlog, which would read low for
+    /// good.
+    #[test]
+    fn a_burst_paced_scale_opens_no_backlog() {
+        let mut estimator = FlowEstimator::new(FlowAlgorithm::TheilSen);
+        let mut flow = 0.0;
+        for n in 0..200_u64 {
+            let (burst, k) = (n / 5, n % 5);
+            let arrives = match n {
+                100..120 => 12_000 + (n - 100) * 2,
+                _ => burst * 500 + 400 + k * 2,
+            };
+            if n == 100 {
+                estimator.reset_after_stall(ms(arrives));
+                assert!(estimator.backlog.is_none());
+            }
+            flow = estimator.update(0.2 * n as f32, ms(arrives)).flow;
+            assert!(flow < 2.6, "{flow} g/s at {n}");
+        }
+        assert!((flow - 2.0).abs() < 0.05, "{flow} g/s");
     }
 
     /// A burst-delivery pace (a 10 Hz feed delivered 5 readings at a time,
