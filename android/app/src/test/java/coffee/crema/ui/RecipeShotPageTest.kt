@@ -15,12 +15,14 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelStore
 import coffee.crema.ble.De1BleManager
 import coffee.crema.ble.ScaleBleManager
 import coffee.crema.core.NotificationSource
 import coffee.crema.core.RunActionKind
+import coffee.crema.core.RunPhase
 import coffee.crema.core.StepStatus
 import coffee.crema.history.Stage2Rule
 import coffee.crema.persist.SafeFile
@@ -220,8 +222,6 @@ class RecipeShotPageTest {
         start()
         pour()
         de1(2, 0)
-        // End is refused as busy while the shot is still being saved.
-        VmHarness.idleUntil("the shot is saved") { VmHarness.library(vm).recipeInputSettled }
         VmHarness.onMain("ended") { vm.recipeRun.act(RunActionKind.End) }
         VmHarness.idleUntil("the recipe ended") { !run.armedOrLive }
         val own = assertNotNull(ui.activeProfile()).yieldOut
@@ -267,6 +267,119 @@ class RecipeShotPageTest {
         compose.waitForIdle()
         assertTrue(run.live && vm.live.value.shotTelemetry.isNotEmpty())
         stepPage("skipped", curve = false)
+    }
+
+    /** Run [during] with the store taken, as while another write lands: a tap or a save waits for it. */
+    private fun whileStoreBusy(during: () -> Unit) {
+        VmHarness.idleUntil("the store") { coffee.crema.persist.StoreLock.mutex.tryLock() }
+        try { during() } finally { coffee.crema.persist.StoreLock.mutex.unlock() }
+    }
+
+    /** The core's clock moves on past the last tap, as the 1 s tick or a notification does. */
+    private fun tick() {
+        VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).onTick((SystemClock.elapsedRealtime() + 15).toULong()))
+        settle()
+    }
+
+    private val steps = { shot: (String, Int) -> String ->
+        listOf(hand("s_one00001", "Warm"), """{"id":"s_water001","kind":"water","amount":{"mode":"grams","value":120}}""",
+            shot("s_shot0001", 31), hand("s_serve001", "Serve"), hand("s_tidy0001", "Tidy"))
+    }
+
+    @Test
+    fun `a tap isn't lost when the core's clock moves on while it waits for the store`() {
+        brew(phone = false, steps)
+        arm()
+        compose.onNodeWithTag("recipe-main").performClick()
+        VmHarness.idleUntil("running") { run.live && !run.busy }
+        // Next on a hand step, Skip on the machine's, then Back.
+        for ((kind, then) in listOf(RunActionKind.Next to "s_water001", RunActionKind.Skip to "s_shot0001", RunActionKind.Skip to "s_serve001",
+            RunActionKind.Next to "s_tidy0001", RunActionKind.Back to "s_serve001")) {
+            val told = ui.userMessages
+            whileStoreBusy {
+                vm.recipeAct(kind)
+                settle()
+                assertTrue(run.busy, "$kind waits")
+                tick()
+            }
+            VmHarness.idleUntil("$kind answered") { !run.busy }
+            assertEquals(then, run.view?.current, "$kind: ${ui.userMessages}")
+            assertEquals(told, ui.userMessages)
+        }
+    }
+
+    @Test
+    fun `Next right after hot water waits for the pour to be saved, then ends the recipe`() {
+        brew(phone = false) { shot -> listOf(shot("s_shot0001", 31), hand("s_serve001", "Serve")) }
+        arm()
+        start()
+        pour()
+        var told = ui.userMessages
+        whileStoreBusy {
+            de1(2, 0)
+            de1(6, 5)
+            de1(2, 0)
+            assertTrue(!VmHarness.library(vm).recipeInputSettled, "still saving")
+            told = ui.userMessages
+            vm.recipeAct(RunActionKind.Next)
+            settle()
+            tick()
+            assertTrue(run.live && run.busy, "Next waits: ${ui.userMessages}")
+        }
+        VmHarness.idleUntil("Next answered") { !run.busy }
+        assertTrue(!run.live, "the recipe ended: ${ui.userMessages}")
+        assertTrue(ui.userMessages.none { "busy" in it }, "${ui.userMessages - told.toSet()}")
+    }
+
+    @Test
+    fun `a tap on a step the machine has since left is refused, and the next step stays`() {
+        for (kind in listOf(RunActionKind.Next, RunActionKind.Skip, RunActionKind.Pause, RunActionKind.End)) {
+            if (kind == RunActionKind.Next) brew(phone = false, steps)
+            arm()
+            compose.onNodeWithTag("recipe-main").performClick()
+            VmHarness.idleUntil("running") { run.live && !run.busy && run.view?.current == "s_one00001" }
+            val told = ui.userMessages.count { it == "That has already moved on" }
+            // The recipe's hot water, poured at the group head meanwhile: done
+            // by the tap's turn, or still running.
+            val done = kind == RunActionKind.Next || kind == RunActionKind.Skip
+            whileStoreBusy {
+                vm.recipeAct(kind)
+                settle()
+                de1(6, 5)
+                VmHarness.advance(10_000)
+                if (done) de1(2, 0)
+                assertEquals(if (done) "s_shot0001" else "s_water001", run.view?.current)
+            }
+            VmHarness.idleUntil("$kind answered") { !run.busy }
+            assertEquals(told + 1, ui.userMessages.count { it == "That has already moved on" }, "$kind: ${ui.userMessages}")
+            if (!done) de1(2, 0)
+            assertEquals("s_shot0001", run.view?.current, "$kind")
+            assertEquals(RunPhase.Running, run.view?.phase, "$kind")
+            VmHarness.idleUntil("$kind: the pour is saved") { VmHarness.library(vm).recipeInputSettled }
+            VmHarness.onMain("ended") { vm.recipeRun.act(RunActionKind.End) }
+            assertTrue(!run.live)
+        }
+    }
+
+    @Test
+    fun `a press held while the step changes is no press on the next one`() {
+        brew(phone = false) { _ -> listOf(hand("s_one00001", "Warm"), hand("s_two00001", "Grind"), hand("s_serve001", "Serve")) }
+        arm()
+        compose.onNodeWithTag("recipe-main").performClick()
+        VmHarness.idleUntil("running") { run.live && !run.busy }
+        for ((tag, then) in listOf("recipe-act-next" to "s_two00001", "recipe-main" to "s_serve001")) {
+            val told = ui.userMessages
+            compose.onNodeWithTag(tag).performTouchInput { down(center) }
+            VmHarness.onMain("moved on") { vm.recipeRun.act(RunActionKind.Skip) }
+            VmHarness.idleUntil(then) { run.view?.current == then && !run.busy }
+            compose.waitForIdle()
+            compose.onNodeWithTag(tag).performTouchInput { up() }
+            settle()
+            VmHarness.idleUntil("settled") { !run.busy }
+            assertTrue(run.live, tag)
+            assertEquals(then, run.view?.current, tag)
+            assertEquals(told, ui.userMessages, tag)
+        }
     }
 
     @Test

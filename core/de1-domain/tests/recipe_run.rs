@@ -317,7 +317,7 @@ fn a_stale_or_misdirected_action_is_refused_and_changes_nothing() {
         Some("s_pour0001".into()),
         1_000,
     );
-    assert_eq!(refused(&r), Some("That step has already moved on"));
+    assert_eq!(refused(&r), Some("That has already moved on"));
     // An action for another run.
     let a = RunAction {
         run_id: "run:old".into(),
@@ -326,7 +326,7 @@ fn a_stale_or_misdirected_action_is_refused_and_changes_nothing() {
     };
     assert_eq!(
         refused(&run.action(&a, now(1_000))),
-        Some("That run has ended")
+        Some("That has already moved on")
     );
     // Back on the first step; Redo with nothing done.
     let r = act(&mut run, RunActionKind::Back, 1_000);

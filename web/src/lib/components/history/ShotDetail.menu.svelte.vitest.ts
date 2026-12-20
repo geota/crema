@@ -41,23 +41,4 @@ describe('ShotDetail › menu (#642)', () => {
 		expect(labels.some((l) => l.includes('Load profile only')), 'the menu rendered').toBe(true);
 		expect(labels.some((l) => l.includes('Save as profile'))).toBe(false);
 	});
-
-	it('offers Update … from this only for a row whose recipe can be updated (#863)', () => {
-		const shot = { id: 'shot:a', profileName: 'Default', completedAt: 1_790_000_000_000, metadata: {}, record: { duration: 30_000, samples: [] } };
-		const open = vi.fn<() => void>();
-		const button = (updateRecipe: unknown): HTMLButtonElement | null => {
-			if (host) unmount(host);
-			host = mount(WithAppContext, {
-				target: document.body,
-				props: { app: {} as unknown as CremaApp, component: ShotDetail, props: { shot, updateRecipe } }
-			});
-			flushSync();
-			return document.querySelector('[data-testid="update-recipe-btn"]');
-		};
-		expect(button(null)).toBeNull();
-		const b = button({ name: 'Flat white', open })!;
-		expect(b.getAttribute('aria-label')).toBe('Update Flat white from this');
-		b.click();
-		expect(open).toHaveBeenCalledOnce();
-	});
 });

@@ -130,7 +130,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import coffee.crema.history.deleting
 import kotlinx.coroutines.sync.withLock
@@ -151,6 +154,7 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import coffee.crema.core.ShotMachine
 
 /*
@@ -550,6 +554,22 @@ class LibraryController(
             !uiStore.recipeLibraryBlocked && recipeFifoDelegate.isInitialized() && recipeFifo.inputSettled &&
             synchronized(recipeRouteLock) { recipeContexts.isEmpty() }
 
+    /** A transition refused before it began: what just ended isn't saved yet ([awaitRecipeSaved]). */
+    internal class RecipeStillSaving : IllegalStateException("What just ended is still being saved")
+
+    /** Bumped after each delivery round, when [recipeSaving] may have changed. */
+    private val recipeRoundsDone = MutableStateFlow(0)
+
+    /** A flow that ended is on its way to History: an input now would be refused as busy. */
+    private val recipeSaving: Boolean
+        get() = recipeRouteReady && !recipeRouteStopped && recipeFifoDelegate.isInitialized() &&
+            (!recipeFifo.inputSettled || synchronized(recipeRouteLock) { recipeContexts.isNotEmpty() })
+
+    /** Wait until what just ended is saved, for at most [ms]; the input after it checks for itself. */
+    internal suspend fun awaitRecipeSaved(ms: Long) {
+        if (recipeSaving) kotlinx.coroutines.withTimeoutOrNull(ms) { recipeRoundsDone.first { !recipeSaving } }
+    }
+
     /**
      * Arm through the route: [request] builds the arm from this cut's facts.
      * The core's expected refusal (a flow on the DE1, a recipe already
@@ -597,7 +617,7 @@ class LibraryController(
     ): JsonObject {
         return try { recipeCut(preflight = {
             check(recipeRouteReady && pendingRecipeArm == null && !recipeArmUncertain && !recipeTransitionUncertain)
-            check(recipeFifo.inputSettled && recipeContexts.isEmpty())
+            if (!recipeFifo.inputSettled || recipeContexts.isNotEmpty()) throw RecipeStillSaving()
             check(pendingRecipeTransition?.key.let { it == null || it == key }) { "An earlier recipe transition is awaiting acknowledgement" }
         }) { cut, recovered ->
             val held = pendingRecipeTransition ?: run {
@@ -935,6 +955,7 @@ class LibraryController(
             } finally {
                 recipeRounds--
                 afterRecipeRound()
+                recipeRoundsDone.update { it + 1 }
             }
         }
     }
@@ -1665,6 +1686,22 @@ class LibraryController(
     /** Shot [id]'s row in the core's shape, or null when it isn't in the history any more. Throws when it can't be read. */
     suspend fun coreShotRow(id: String): String? =
         historyStore.nativeRowJson(id) ?: loadShot(id)?.let { coffee.crema.visualizer.wireShotJson(it, forBackup = true).toString() }
+
+    /** What the core's pick gate (recipes-unified §3.4) says against Make again on recipe [id]; null = it may pick. */
+    fun makeAgainRefusal(id: String): String? = runCatching {
+        // `PickRequest` and `PickVerdict` are tagged `kind`, which their generated classes don't read.
+        val request = buildJsonObject {
+            put("target", coffee.crema.core.PickTarget.Recipe.string)
+            put("id", id)
+            putJsonObject("origin") { put("kind", "makeAgain") }
+        }
+        val verdict = json.parseToJsonElement(bridge.pickJson(request.toString())).jsonObject
+        val refused = when (verdict.getValue("kind").jsonPrimitive.content) {
+            "allowed" -> null
+            else -> verdict.getValue("content").jsonObject.getValue("message").jsonPrimitive.content
+        }
+        refused
+    }.getOrElse { "Couldn’t check what’s running" }
 
     suspend fun loadShotOrNull(id: String): StoredShot? =
         runCatching { loadShot(id) }.onFailure { appendLog("Couldn't read shot $id: ${it.message}") }.getOrNull()

@@ -126,7 +126,24 @@ describe('RecipeRunner', () => {
 		expect(t.querySelector('.rr-card')?.textContent).not.toContain('Step s2');
 		expect(buttons(t).map((b) => b.textContent)).toEqual(['Pause', 'Back', 'Skip', 'Next']);
 		buttons(t).find((b) => b.textContent === 'Next')!.click();
-		expect(act).toHaveBeenCalledWith(RunActionKind.Next);
+		expect(act).toHaveBeenCalledWith(RunActionKind.Next, undefined, null);
+	});
+
+	it('a press on a step button carries the step it showed, not the one it was released on', () => {
+		const press = { foot: 'end', runId: 'run:1', stepId: 's1' };
+		const { run, act } = fakeRun(
+			{ current: 's1', steps: [step('s1', 1, StepStatus.Current, { actions: { next: true, skip: false, back: false, redo: false, markDone: false } })] },
+			{ press }
+		);
+		const next = buttons(render(run)).find((b) => b.textContent === 'Next')!;
+		const click = () => next.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+		next.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+		(run as { press: unknown }).press = { ...press, stepId: 's2' };
+		click();
+		expect(act).toHaveBeenLastCalledWith(RunActionKind.Next, undefined, press);
+		// A click with no press of its own never reuses the last one.
+		click();
+		expect(act).toHaveBeenLastCalledWith(RunActionKind.Next, undefined, null);
 	});
 
 	it('paused offers Resume', () => {

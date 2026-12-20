@@ -865,6 +865,49 @@ class MainViewModel @JvmOverloads constructor(
         null
     }
 
+    /** [row]'s Recipe section (§4.6, #1218); null = not in a run, or the run can't be read. */
+    suspend fun runSection(row: coffee.crema.history.ShotRow): coffee.crema.ui.recipes.RunSection? = try {
+        val core = { f: String, j: String -> coffee.crema.core.recipeCall(f, j) }
+        val units = coffee.crema.core.ViewUnits(weight = _ui.value.weightUnit, temp = _ui.value.tempUnit)
+        val recipes = guided.recipeDetailRows()
+        val runId = coffee.crema.ui.recipes.runIdOf(row.run)
+        if (runId != null) {
+            library.runJson(runId)?.let { run ->
+                // A shot that can't be read leaves out only its own numbers.
+                val shots = coffee.crema.ui.recipes.runShotIds(run).mapNotNull { id -> if (library.findShot(id) == null) null else coreShotRowOrNull(id) }
+                coffee.crema.ui.recipes.RunSections.ofRun(core, row.id, run, shots, recipes, units)
+            }
+        } else if (!row.recipeName.isNullOrBlank()) {
+            library.loadShotOrNull(row.id)?.let {
+                coffee.crema.ui.recipes.RunSections.ofLegacy(core, row.id, coffee.crema.visualizer.wireShotJson(it, forBackup = true), recipes, units)
+            }
+        } else {
+            null
+        }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
+
+    private suspend fun coreShotRowOrNull(id: String): String? = try {
+        library.coreShotRow(id)
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
+
+    /** Whether Make again (§4.6) may pick recipe [id] now; says what to finish when not. Picks nothing. */
+    fun mayMakeAgain(id: String): Boolean {
+        val refusal = library.makeAgainRefusal(id) ?: return true
+        notifyUser(refusal)
+        return false
+    }
+
+    /** Make again (§4.6): pick recipe [id] in Brew, whose Start arms and starts it. Whether it was picked. */
+    fun makeAgain(id: String): Boolean = mayMakeAgain(id) && pickRecipe(id)
+
     /** Open what row [id]'s run did differently from its recipe. Nothing is written here. */
     fun startRecipeUpdate(id: String) {
         viewModelScope.launch {
@@ -962,6 +1005,9 @@ class MainViewModel @JvmOverloads constructor(
     /** Arm the selected recipe on the runner (the big button's first press). */
     /** Recipe [recipeId]'s steps, for the runner before it is armed (null: none to show). */
     fun recipePreviewSteps(recipeId: String): List<coffee.crema.core.StepView>? = guided.docEdits.previewSteps(recipeId)
+
+    /** Recipe [recipeId] before it is armed, with this cup's dose (#861). */
+    fun recipeReadyView(recipeId: String): coffee.crema.core.RecipeRunView? = recipeRun.readyView(recipeId)
 
     /** The scale recipe [recipeId] weighs on (#877): the brew scale unless it chose the dose scale. */
     fun recipeWeighsOn(recipeId: String): coffee.crema.core.DeviceRole =
@@ -2761,13 +2807,14 @@ class MainViewModel @JvmOverloads constructor(
      * relayed; the profile stays for Espresso. Refused while the lock (§4)
      * covers recipe rows: a guided brew runs here. On the recipe boot a
      * recipe only its runner brews (a machine step, a tea) is picked too.
+     * Whether it was picked.
      */
-    fun pickRecipe(id: String) {
+    fun pickRecipe(id: String): Boolean {
         val st = _ui.value
         val recipe = st.builtinRecipes.firstOrNull { it.id == id }
             ?: st.brewRecipes.firstOrNull { it.id == id && it.deletedAt == null }
-        if (recipe == null && st.runnableDocRecipes().none { it.id == id }) return
-        effectiveState().brewPickLock()?.takeIf { it.recipesLocked }?.let { notifyUser(it.note); return }
+        if (recipe == null && st.runnableDocRecipes().none { it.id == id }) return false
+        effectiveState().brewPickLock()?.takeIf { it.recipesLocked }?.let { notifyUser(it.note); return false }
         val stored = BrewSelectionRules.pick(
             st.storedBrewSelection(),
             coffee.crema.core.BrewSelection(coffee.crema.core.BrewSelectionKind.Recipe, id),
@@ -2779,6 +2826,7 @@ class MainViewModel @JvmOverloads constructor(
             guided.setDefaultBrewRecipe(recipe)
         }
         persistPrefs()
+        return true
     }
 
     // ── Library delegates (see [LibraryController]) ──────────────────────────

@@ -113,6 +113,9 @@ internal class GuidedBrewController(
         clock = System::currentTimeMillis,
     )
 
+    /** Every recipe as History's Recipe section asks (§4.6); null when the library couldn't be read. */
+    fun recipeDetailRows(): List<coffee.crema.core.RunDetailRecipe>? = coffee.crema.ui.recipes.RunSections.libraryOf(recipes)
+
     /** What the editor checks a recipe against: the library's ids and the scales connected now. */
     private fun recipeFacts(): coffee.crema.core.RecipeFacts {
         val s = uiState()

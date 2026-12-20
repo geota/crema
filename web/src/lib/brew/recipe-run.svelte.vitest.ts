@@ -234,6 +234,15 @@ test('the main button acts on what it showed: a press begun on End never starts 
 		// A press on the Start it showed is taken, on its own step.
 		await run.actFoot(run.press);
 		expect(app.localRecipeStartMachine).toHaveBeenCalledWith({ runId: 'run:1', stepId: 's_shot', action: RunActionKind.StartMachine });
+		// A step button's the same: a press on the step left does nothing.
+		await run.act(RunActionKind.Skip, undefined, pressed);
+		expect(app.localRecipeMachineStepAction).not.toHaveBeenCalled();
+		// One on this step names it, End and Pause too: the core refuses them
+		// if the run leaves it while they wait their turn.
+		for (const action of [RunActionKind.Skip, RunActionKind.Pause, RunActionKind.End]) {
+			await run.act(action, undefined, run.press);
+			expect(app.localRecipeMachineStepAction).toHaveBeenLastCalledWith({ runId: 'run:1', stepId: 's_shot', action });
+		}
 	} finally {
 		stop();
 	}
