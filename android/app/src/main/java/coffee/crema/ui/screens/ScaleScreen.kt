@@ -1,6 +1,8 @@
 package coffee.crema.ui.screens
 
 import coffee.crema.ui.grinderRailDot
+import coffee.crema.ui.probe
+import coffee.crema.ui.probeRailDot
 import coffee.crema.ui.LiveReadouts
 import coffee.crema.settings.Setting
 import coffee.crema.ui.gate
@@ -31,7 +33,7 @@ import coffee.crema.ui.components.*
 import coffee.crema.ui.theme.CremaTheme
 
 /*
- * ScaleScreen — Devices on the tablet: the rail, Scale | Grinder tabs. The
+ * ScaleScreen — Devices on the tablet: the rail, Scale | Grinder | Milk probe tabs. The
  * Scale tab is direction C of scale-page-redesign.md (#988), shared with the
  * phone in [coffee.crema.ui.components.ScaleTabContent]. The capability rows
  * below ([ScaleCapabilityRows]) are the brew scale's "On the scale" settings
@@ -60,19 +62,21 @@ fun ScaleScreen(
             devicesTab = ui.devicesTab,
             onOpenDevicesTab = vm::openDevicesTab,
             grinderDot = ui.grinderRailDot(),
+            probeDot = ui.probeRailDot(),
             doseScaleConnected = ui.doseScale.link == ScaleBleManager.State.READY,
         )
         Column(
             Modifier.fillMaxSize().padding(start = sp.edge, top = sp.s4, end = sp.edge, bottom = sp.s5),
             verticalArrangement = Arrangement.spacedBy(sp.s5),
         ) {
-            // Devices (#488): Scale | Grinder, pills like Beans' Bags | Roasters.
+            // Devices (#488): Scale | Grinder | Milk probe, pills like Beans' Bags | Roasters.
             Column(verticalArrangement = Arrangement.spacedBy(sp.s3)) {
                 Eyebrow("Devices")
                 coffee.crema.ui.components.CremaTabSwitch(
                     options = listOf(
                         coffee.crema.ui.components.TabOption("scale", "Scale"),
                         coffee.crema.ui.components.TabOption("grinder", "Grinder", ui.liveGrinders.size),
+                        coffee.crema.ui.components.TabOption("probe", "Milk probe", live = ui.probe != null),
                     ),
                     value = ui.devicesTab,
                     onChange = vm::openDevicesTab,
@@ -80,6 +84,10 @@ fun ScaleScreen(
             }
             if (ui.devicesTab == "grinder") {
                 DevicesGrinderContent(vm, ui, wide = true, modifier = Modifier.weight(1f))
+                return@Column
+            }
+            if (ui.devicesTab == "probe") {
+                coffee.crema.ui.components.MilkProbeCard(ui, onScaleAction)
                 return@Column
             }
             // Direction C (#988): the table of scales, each row the instrument,

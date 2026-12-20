@@ -1,5 +1,5 @@
 /**
- * The rail's DE1 / scale / dose scale / grinder status buttons — state → look
+ * The rail's DE1 / scale / dose scale / grinder / milk probe status buttons — state → look
  * → tap action. With a dose scale (#666) the scale's dot becomes two: Cup and
  * Dose, each with its own state.
  *
@@ -13,7 +13,7 @@
 
 import type { BleConnectionState } from '#lib/ble/connection-state.js';
 
-export type RailDevice = 'de1' | 'scale' | 'dose-scale' | 'grinder';
+export type RailDevice = 'de1' | 'scale' | 'dose-scale' | 'grinder' | 'thermometer';
 
 /**
  * The device's short name: the button's label and a sentence's start. With a
@@ -29,6 +29,8 @@ export function railShortName(device: RailDevice, dual = false): string {
 			return 'Dose';
 		case 'grinder':
 			return 'Grinder';
+		case 'thermometer':
+			return 'Probe';
 	}
 }
 
@@ -97,6 +99,7 @@ export function railCtaIcon(status: RailStatus): string {
 function sentenceName(device: RailDevice, dual: boolean): string {
 	if (device === 'de1') return 'DE1';
 	if (device === 'dose-scale') return 'dose scale';
+	if (device === 'thermometer') return 'milk probe';
 	if (device === 'scale' && dual) return 'cup scale';
 	return railShortName(device).toLowerCase();
 }

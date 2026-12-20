@@ -1316,7 +1316,10 @@ fn portable_cut_preserves_exact_old_links_and_run_version_during_detach() {
         s.portable_export_runs_after(after.token, "", 10).unwrap(),
         vec![updated]
     );
-    assert_eq!(s.export_next(after.token, 1).unwrap()[0].row_json, detached);
+    // The run's other step keeps it in History, in the new walk only.
+    let rows = s.export_next(after.token, 2).unwrap();
+    assert!(rows[0].row_json.contains("\"runOnly\":true"));
+    assert_eq!(rows[1].row_json, detached);
     s.export_end(before.token).unwrap();
     s.export_end(after.token).unwrap();
     s.export_end(ordinary_walk.token).unwrap();

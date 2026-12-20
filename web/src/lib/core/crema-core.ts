@@ -10230,6 +10230,12 @@ export interface RunDetailPart {
 	note?: string;
 	/** The history row its shot wrote, when that row was given. */
 	shotId?: string;
+	/**
+	 * Its shot can be taken out of the run ("Not part of a recipe"), and
+	 * what to say then: "Removed from Flat white \u{b7} the steam stays in
+	 * the run". `None` = it can't be.
+	 */
+	takeOut?: string;
 }
 
 /** A recipe of the library, as far as Make again needs it. */

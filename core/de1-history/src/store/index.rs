@@ -192,7 +192,7 @@ impl Store {
         let (out, st) = self.write("upsert.commit", "upsert.committed", |tx, st, f| {
             let mut out = upsert_in(tx, st, f, &w.upsert)?;
             let del = delete_in(tx, st, f, &w.delete, walking)?;
-            out.deleted = del.deleted;
+            out.deleted.extend(del.deleted);
             out.kinds = out.kinds.union(del.kinds);
             if !w.seen_seqs.is_empty() {
                 let mut state = state_in(tx)?;

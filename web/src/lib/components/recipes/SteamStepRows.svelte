@@ -3,7 +3,8 @@
 	 * `SteamStepRows` — a Steam step's rows in its sheet (#856, design sections
 	 * 1 to 5): by milk (grams, milk type, finish and jug, its time worked out
 	 * from the calibration) or for a time. While the milk can't set the time,
-	 * the step's own seconds do, and the row says why.
+	 * the step's own seconds do, and the row says why. With a milk probe that
+	 * stops steam (#857) the finish is measured and the time is its backstop.
 	 */
 	import CaretRightIcon from 'phosphor-svelte/lib/CaretRightIcon';
 	import { quickControlBounds } from '#lib/core/bounds.js';
@@ -15,6 +16,9 @@
 	import { flowText, milkName, secondsText, stepReason, timedByMilk, type SteamStepDetail } from '#lib/steam/copy.js';
 	import { jugSub } from '#lib/steam/jug.js';
 	import { steamStepOptions } from '#lib/steam/step-options.js';
+	import BetaChip from '#lib/components/shared/BetaChip.svelte';
+	import { probeName } from '#lib/steam/probe.js';
+	import { getMilkProbeStore } from '#lib/steam/probe.svelte.js';
 	import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
 
 	let {
@@ -45,6 +49,10 @@
 	const jug = $derived(jugs.find((j) => j.id === d.vesselId));
 	const worked = $derived(time !== null && timedByMilk(time) ? time : null);
 	const reason = $derived(byMilk && time ? stepReason(d, time, jug?.name ?? null, steam.view?.flowMlS, prefs.weightUnit) : null);
+	const probe = getMilkProbeStore();
+	const measured = $derived(probe.allowed ? probe.view : null);
+	/** The timer behind the probe, seconds. */
+	const backstopS = $derived(measured ? (time?.backstopS ?? null) : null);
 	const machineS = $derived(time?.seconds ?? prefs.qcSteamTimeS);
 	const machineC = $derived(prefs.qcSteamTempC);
 </script>
@@ -71,10 +79,11 @@
 	</div>
 	<div class="ss-row">
 		<span class="ss-l">Finish</span>
-		<span class="about">≈</span>
+		{#if !measured}<span class="about">≈</span>{/if}
 		<StStepper value={d.finishC ?? d.milkFinishC} unit="°C" min={40} max={75} onCommit={(c) => onField({ type: 'finishC', content: { c } })} label="Finish" labelHidden />
 		{#if d.finishC != null}<button class="ss-clear" onclick={() => onField({ type: 'finishC', content: {} })}>{milkName(milk)}’s {d.milkFinishC} °C</button>{/if}
-		<span class="src long">{d.finishC == null ? `${milkName(milk)}’s. ` : ''}Estimated, not measured</span>
+		{#if measured}<span class="src long measured">Measured by {probeName(measured.source)} <BetaChip label="Alpha" small /></span>
+		{:else}<span class="src long">{d.finishC == null ? `${milkName(milk)}’s. ` : ''}Estimated, not measured</span>{/if}
 	</div>
 	<div class="ss-row">
 		<span class="ss-l">Jug</span>
@@ -85,8 +94,11 @@
 	</div>
 {/if}
 <div class="ss-row">
-	<span class="ss-l">Steam time</span>
-	{#if worked}
+	<span class="ss-l">{backstopS === null ? 'Steam time' : 'Backstop'}</span>
+	{#if worked && backstopS !== null}
+		<span class="ro">{secondsText(backstopS)}</span>
+		<span class="src long">The timer, if the probe doesn’t stop it first</span>
+	{:else if worked}
 		<span class="ro">≈ {secondsText(worked.seconds ?? 0)}</span>
 		<span class="src long">From your calibration at {flowText(steam.view?.flowMlS)}</span>
 	{:else}
@@ -107,6 +119,11 @@
 </div>
 
 <style>
+	.measured {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+	}
 	.ss-row {
 		display: flex;
 		align-items: center;

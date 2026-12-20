@@ -123,7 +123,10 @@ data class MirroredSettings(
     /** A new Welcome: the hub's `rev` counter may have started over, and its
      *  run may be over, so its recipes wait for this session's first snapshot. */
     fun welcomed(hubName: String): MirroredSettings =
-        copy(reconnecting = false, lostAtMs = null, recipes = null, lastRev = null, grinderRev = null, doseRev = null, hubName = hubName.ifBlank { this.hubName })
+        copy(
+            reconnecting = false, lostAtMs = null, recipes = null, lastRev = null, grinderRev = null, doseRev = null, milkProbe = null, milkProbeRev = null,
+            hubName = hubName.ifBlank { this.hubName },
+        )
 
     /** Show [cmd] until the hub answers; returns the slice and the edit's generation. */
     fun withPending(cmd: MachineCommand.Config): Pair<MirroredSettings, Long> {

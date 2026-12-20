@@ -10688,7 +10688,11 @@ data class RunDetailPart (
 	/// The second line: where a number came from, or why there is none.
 	val note: String? = null,
 	/// The history row its shot wrote, when that row was given.
-	val shotId: String? = null
+	val shotId: String? = null,
+	/// Its shot can be taken out of the run ("Not part of a recipe"), and
+	/// what to say then: "Removed from Flat white \u{b7} the steam stays in
+	/// the run". `None` = it can't be.
+	val takeOut: String? = null
 )
 
 /// A recipe of the library, as far as Make again needs it.

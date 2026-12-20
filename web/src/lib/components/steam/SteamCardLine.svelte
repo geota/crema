@@ -5,12 +5,13 @@
 	 * section 5). Nothing when there is nothing to say.
 	 */
 	import CheckIcon from 'phosphor-svelte/lib/CheckIcon';
+	import { SteamMilkStatus } from '#lib/core/crema-core.js';
 	import { getSettingsStore } from '#lib/settings/index.js';
 	import { steamLine } from '#lib/steam/copy.js';
 	import { jugName } from '#lib/steam/jug.js';
 	import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
 
-	let { onCalibrate }: { onCalibrate?: () => void } = $props();
+	let { onCalibrate, problemsOnly = false }: { onCalibrate?: () => void; /** A milk probe's line says what is set (#857). */ problemsOnly?: boolean } = $props();
 
 	const steam = getSteamMilkStore();
 	const view = $derived(steam.view);
@@ -28,7 +29,7 @@
 	);
 </script>
 
-{#if line}
+{#if line && !(problemsOnly && (view?.status === SteamMilkStatus.Set || view?.status === SteamMilkStatus.NoMilk) && line.tone !== 'warn')}
 	<div class={['sm-line', `is-${line.tone}`]} role="status">
 		{#if line.tone === 'set'}<CheckIcon aria-hidden="true" />{/if}
 		<span

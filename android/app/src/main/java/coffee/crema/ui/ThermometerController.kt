@@ -24,8 +24,7 @@ import kotlinx.serialization.json.Json
  * The milk thermometer's connection lifecycle (#853, alpha) on top of
  * [ThermometerBleManager], the way [GrinderController] owns the grinder's:
  * the shared scan by name, the remembered thermometer and its reconnect, the
- * DE1 firmware-flash pause, and what the core says about the link. No screen
- * shows it yet.
+ * DE1 firmware-flash pause, and what the core says about the link.
  *
  * Connecting is the user's: Crema connects only a thermometer the user picked
  * or the one it remembers from that. A remote never connects one: the hub
@@ -112,7 +111,10 @@ class ThermometerController internal constructor(
             val stop = reason == ThermometerLinkDeadReason.NoFirstReading && (!everReady || silentLinks >= NO_DATA_GIVE_UP)
             scope.launch {
                 if (!current()) return@launch
-                if (stop) manager.giveUp("not sending data") else manager.presumeDead(reason.string)
+                if (stop) {
+                    manager.giveUp("not sending data")
+                    problem(if (everReady) ThermometerProblem.NoData else ThermometerProblem.NoAnswer)
+                } else manager.presumeDead(reason.string)
             }
         }
     }
@@ -122,10 +124,15 @@ class ThermometerController internal constructor(
         scope.launch {
             manager.state.collect { s ->
                 if (s != ThermometerBleManager.State.SCANNING) scanSinceMs = null
-                updateUi { it.copy(thermometer = it.thermometer.copy(link = s)) }
+                val back = everReady && !manager.isUserDisconnected && manager.reconnectPhase != ReconnectKicker.Phase.IDLE &&
+                    s != ThermometerBleManager.State.READY && s != ThermometerBleManager.State.SCANNING
+                updateUi { it.copy(thermometer = it.thermometer.copy(link = s, reconnecting = back)) }
+                if (s == ThermometerBleManager.State.DISCONNECTED && manager.gaveUp == ThermometerBleManager.MISMATCH_MESSAGE) problem(ThermometerProblem.WrongDevice)
             }
         }
     }
+
+    private fun problem(problem: ThermometerProblem?) = updateUi { it.copy(thermometer = it.thermometer.copy(problem = problem)) }
 
     /** It answered: it connects by itself from now on. */
     private fun remember() {
@@ -161,6 +168,7 @@ class ThermometerController internal constructor(
             // Whatever the state: the old link dropping meanwhile moves it on.
             endScan()
             manager.markNotFound()
+            if (onlyAddress == null) problem(ThermometerProblem.NotFound)
             appendLog("No milk thermometer found")
         }
         bleScanner.scanFor(
@@ -202,6 +210,7 @@ class ThermometerController internal constructor(
 
     private fun drop() {
         endScan()
+        problem(null)
         if (manager.state.value == ThermometerBleManager.State.IDLE) return
         manager.disconnect()
         updateUi { it.copy(thermometer = it.thermometer.copy(name = null)) }
@@ -261,6 +270,7 @@ class ThermometerController internal constructor(
 
     /** A connect the user (or the launch) asked for starts the silent-link count over. */
     private fun freshSession() {
+        problem(null)
         lane.post {
             everReady = false
             silentLinks = 0

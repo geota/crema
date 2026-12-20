@@ -221,6 +221,8 @@
 			makeAgain: () => void;
 			/** Opens the recipe in the editor; null = a built-in, or gone. */
 			edit: { name: string; open: () => void } | null;
+			/** "Not part of a recipe": this shot out of its run; null = it can't be. */
+			takeOut: (() => void) | null;
 		} | null;
 		/**
 		 * Pin or unpin the shot (#311): a pinned shot keeps its raw capture past
@@ -905,12 +907,16 @@
 		if (!recipeRun) return [];
 		const edit = recipeRun.edit;
 		const asNew = recipeRun.view.makeAgain != null ? onSaveAsRecipe : null;
+		const takeOut = recipeRun.takeOut;
 		return [
 			...(edit
 				? [{ id: 'edit-recipe', icon: 'ph-duotone ph-pencil-simple', label: `Edit ${edit.name}`, sub: 'This cup keeps the recipe as it was made.', onclick: edit.open }]
 				: []),
 			...(asNew
 				? [{ id: 'save-new-recipe', icon: 'ph-duotone ph-copy', label: 'Save as a new recipe…', sub: 'Its targets, not what was poured.', onclick: () => asNew(shotId) }]
+				: []),
+			...(takeOut
+				? [{ id: 'not-in-recipe', icon: 'ph ph-x', label: 'Not part of a recipe', sub: 'The shot stays, with your notes and rating.', onclick: takeOut }]
 				: [])
 		];
 	});

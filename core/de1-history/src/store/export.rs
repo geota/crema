@@ -465,7 +465,9 @@ impl Store {
     /// Up to `limit` rows, by `rid` after `after_rid`, that the store held
     /// when the restore began (`created_seq <= begin_seq`), tombstones and
     /// held rows included: the shell takes the backup's ids away from them,
-    /// shows the count, and deletes the rest (M3).
+    /// shows the count, and deletes the rest (M3). A run's own row that the
+    /// wipe would leave unseen is left out (`kept_by_replace`). With
+    /// `u64::MAX` it isn't a restore that asks, and every row is listed.
     ///
     /// # Errors
     /// A SQLite error class.
@@ -477,20 +479,27 @@ impl Store {
     ) -> Result<Vec<RidId>> {
         self.usable()?;
         let begin = i64::try_from(begin_seq).unwrap_or(i64::MAX);
-        self.conn
-            .prepare_cached(
-                "SELECT rid, id FROM shot WHERE created_seq <= ?1 AND rid > ?2 ORDER BY rid LIMIT ?3",
-            )
-            .and_then(|mut st| {
-                st.query_map((begin, after_rid, i64::from(limit)), |r| {
-                    Ok(RidId {
-                        rid: r.get(0)?,
-                        id: r.get(1)?,
-                    })
-                })?
-                .collect()
-            })
-            .map_err(|e| error_of(&e, Source::Session))
+        let read = || -> rusqlite::Result<Vec<RidId>> {
+            let kept = if begin_seq == u64::MAX {
+                BTreeSet::new()
+            } else {
+                super::run::kept_by_replace(&self.conn)?
+            };
+            let mut st = self.conn.prepare_cached(
+                "SELECT rid, id FROM shot WHERE created_seq <= ?1 AND rid > ?2 ORDER BY rid",
+            )?;
+            // A short page ends the shell's walk, so a kept row never makes one.
+            st.query_map((begin, after_rid), |r| {
+                Ok(RidId {
+                    rid: r.get(0)?,
+                    id: r.get(1)?,
+                })
+            })?
+            .filter(|r| !r.as_ref().is_ok_and(|r| kept.contains(&r.rid)))
+            .take(usize::try_from(limit).unwrap_or(usize::MAX))
+            .collect()
+        };
+        read().map_err(|e| error_of(&e, Source::Session))
     }
 }
 

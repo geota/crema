@@ -3,9 +3,8 @@
  * milk-probes spec §3): a scripted fake thermometer drives the real
  * `CremaApp` → `ThermometerManager` → connect program → the real wasm core.
  *
- * The rule under test above all: until the Steam card turns the core's milk
- * stop on (#857) a probe is read and recorded, and never stops a steam or sets
- * the Bengle's own target.
+ * The rule under test above all: until the person says yes (#857) a probe is
+ * read and recorded, and never stops a steam or sets the Bengle's own target.
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Effect } from 'effect';
@@ -15,7 +14,9 @@ import { useCoreFakeTimers, useRealCoreTimers } from '#lib/testing/core-clock.js
 import { ThermometerLinkDeadReason, type CoreOutput, type CremaCore } from '#lib/core/index.js';
 import type { CremaApp } from '#lib/state/app.svelte.js';
 import type { UiSnapshot } from '#lib/state/ui-state.svelte.js';
+import { getMilkProbeStore } from '#lib/steam/probe.svelte.js';
 import { MILK_LEAD_KEY } from '#lib/state/milk-lead-store.js';
+import * as cues from '#lib/brew/cues.js';
 import type { BleDevice } from './transport';
 import { readLastDevices, rememberDevice } from './launch-reconnect';
 import { De1Manager } from './de1';
@@ -231,7 +232,7 @@ const overTheWire = async (t: Harness) => {
 	return feed;
 };
 
-describe('a milk probe never stops a steam before its controls ship (#857)', () => {
+describe('a milk probe never stops a steam before a yes (#857)', () => {
 	for (const [name, model, probe, onConnect] of [
 		['a BLE thermometer', CLASSIC, overBle, []],
 		// An old target in the Bengle is cleared as it connects (#852).
@@ -285,6 +286,57 @@ describe('a milk probe never stops a steam before its controls ship (#857)', () 
 			await t.tick(performance.now());
 		}
 		expect(t.log()).toMatch(/Steam ended \(.+\): milk 7\d\.\d °C at the stop/);
+	});
+});
+
+describe('the answer, on the Steam card (#857)', () => {
+	const answer = getMilkProbeStore();
+	afterEach(() => answer.allow(false));
+	const answered = async (yes: boolean) => {
+		const t = await harness();
+		answer.allow(yes);
+		t.app.startMilkProbe();
+		await t.machine(CLASSIC);
+		return t;
+	};
+
+	it('a yes stops the steam at Stop at; a no leaves it to the timer', async () => {
+		const yes = await answered(true);
+		await yes.steam(await overBle(yes));
+		expect(stops).toBeGreaterThan(0);
+		stops = 0;
+		const no = await answered(false);
+		await no.steam(await overBle(no));
+		expect(stops).toBe(0);
+	});
+	it('a yes outlives a DE1 reconnect that reset the core, and a panic', async () => {
+		const t = await answered(true);
+		await t.core.reset();
+		t.internals.de1.callbacks.onState('disconnected');
+		await t.machine(CLASSIC);
+		await t.steam(await overBle(t));
+		expect(stops).toBeGreaterThan(0);
+		const set = vi.spyOn(t.core, 'setMilkStopTarget');
+		await t.coreReset();
+		expect(set).toHaveBeenCalledWith(60);
+	});
+	it('taking it back during a steam leaves that steam to the timer', async () => {
+		const t = await answered(true);
+		const feed = await overBle(t);
+		await t.steam(async (c, at) => {
+			if (c === 40) answer.allow(false);
+			await feed(c, at);
+		});
+		expect(stops).toBe(0);
+	});
+	it('chimes once on "Stop now"', async () => {
+		const cue = vi.spyOn(cues, 'playBrewCue').mockImplementation(() => undefined);
+		const t = await answered(true);
+		await t.apply(t.core.onNotification('De1MmrRead', mmrReply(GHC_INFO, 3), performance.now()));
+		await t.steam(await overBle(t));
+		expect(t.ui().milkProbe?.status).toBe('StopNow');
+		expect(stops).toBe(0);
+		expect(cue.mock.calls).toEqual([['boundary']]);
 	});
 });
 

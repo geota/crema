@@ -15,7 +15,9 @@ export function runSection(
 ): RunDetailView | null {
 	const shots = runShotIds(run).flatMap((id) => {
 		const s = row(id);
-		return s ? [{ id, profileName: s.profileName, yieldTarget: s.yieldTarget, metadata: s.metadata, duration: s.record.duration }] : [];
+		if (!s) return [];
+		const { profileName, yieldTarget, metadata, run, recipeName, brewMethod, runOnly } = s;
+		return [{ id, profileName, yieldTarget, metadata, duration: s.record.duration, run, recipeName, brewMethod, runOnly }];
 	});
 	return read({ run, shots }, library);
 }
