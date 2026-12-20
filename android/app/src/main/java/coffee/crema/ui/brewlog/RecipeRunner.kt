@@ -1,5 +1,7 @@
 package coffee.crema.ui.brewlog
 
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -455,9 +457,11 @@ private fun RunDoneCard(vm: MainViewModel, ui: MainUiState, f: coffee.crema.ui.F
 @Composable
 private fun RunReadyCard(vm: MainViewModel, ui: MainUiState, recipe: coffee.crema.ui.DocRecipe) {
     val run = ui.recipeRun
-    val preview = remember(recipe.id, ui.brewLibrary) { vm.recipePreviewSteps(recipe.id) }
+    // The cup's dose is the core's: read again as the cup changes.
+    val ready = remember(recipe.id, ui.brewLibrary, ui.resolvedCup, ui.weightUnit, ui.tempUnit) { vm.recipeReadyView(recipe.id) }
     val onDose = remember(recipe.id, ui.brewLibrary) { vm.recipeWeighsOn(recipe.id) } == DeviceRole.DoseScale
-    val steps = readySteps(run, recipe.id) { preview }
+    val steps = readySteps(run, recipe.id) { ready?.steps }
+    val brewNote = (run.view?.takeIf { it.runId != null && it.recipeId == recipe.id && it.phase == RunPhase.Armed } ?: ready)?.brewNote
     CremaCard(Modifier.fillMaxWidth().testTag("recipe-run-ready")) {
         Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -465,6 +469,7 @@ private fun RunReadyCard(vm: MainViewModel, ui: MainUiState, recipe: coffee.crem
                 Text(recipe.name.ifBlank { "Untitled recipe" }, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 readyNote(run, recipe.id, onDose)?.let { Note(it) }
                 if (onDose) ReadyDoseScale(vm, ui)
+                brewNote?.let { BrewDoseNote(it) }
             }
             if (steps.isNotEmpty()) {
                 Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
@@ -472,6 +477,20 @@ private fun RunReadyCard(vm: MainViewModel, ui: MainUiState, recipe: coffee.crem
                 }
             }
         }
+    }
+}
+
+/** This cup's own dose, and what it does to the targets (designs/recipes/runner.html). */
+@Composable
+private fun BrewDoseNote(text: String) {
+    Row(
+        Modifier.fillMaxWidth().padding(top = 6.dp).clip(RoundedCornerShape(12.dp))
+            .background(warningColor().copy(alpha = 0.1f)).padding(horizontal = 12.dp, vertical = 10.dp)
+            .testTag("recipe-brew-note"),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        PhIcon("scales", sizeDp = 16, tint = warningColor(), contentDescription = null)
+        Text(text, style = MaterialTheme.typography.bodySmall)
     }
 }
 
