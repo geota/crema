@@ -212,6 +212,8 @@ fn a_ratio_stored_as_grams_is_not_a_change() {
     let run = run_of(&recipe, json!([shot_part()]));
     for (dose, asked, ticked) in [
         (json!(18.2), 36.4, false),
+        // The recipe's own 18 g set it; the cup was weighed after.
+        (json!(19.0), 36.0, false),
         (json!(null), 36.0, false),
         (json!(18.2), 45.0, true),
     ] {

@@ -856,9 +856,14 @@ class MainViewModel @JvmOverloads constructor(
     /** "Update … from this" (recipes-unified §4.6, #863): its sheet and its Undo. */
     val recipeUpdates: coffee.crema.ui.recipes.RecipeUpdates get() = guided.docUpdates
 
-    /** The name of the recipe [row]'s run can update; null when none was kept, or it is gone or a built-in. */
-    suspend fun updatableRecipe(row: coffee.crema.history.ShotRow): String? =
+    /** The name of the recipe [row]'s run can update; null when none was kept or read, or it is gone or a built-in. */
+    suspend fun updatableRecipe(row: coffee.crema.history.ShotRow): String? = try {
         coffee.crema.ui.recipes.runIdOf(row.run)?.let { library.runJson(it) }?.let { recipeUpdates.nameOf(it) }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
 
     /** Open what row [id]'s run did differently from its recipe. Nothing is written here. */
     fun startRecipeUpdate(id: String) {

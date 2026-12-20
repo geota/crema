@@ -116,14 +116,14 @@ fn same_yield(a: YieldTarget, b: YieldTarget) -> bool {
 }
 
 /// Whether `cup` is only the grams of the recipe's ratio: a row from a build
-/// that doesn't keep the mode. Without a dose it can't be told, so it counts.
-fn is_ratio_in_grams(recipe: YieldTarget, cup: YieldTarget, dose: Option<f32>) -> bool {
-    match (recipe, cup) {
-        (YieldTarget::Ratio(r), YieldTarget::Grams(g)) => {
-            usable(dose).is_none_or(|d| (r * d - g).abs() < 0.5)
-        }
-        _ => false,
-    }
+/// that doesn't keep the mode. The grams were set from the cup's dose or the
+/// recipe's; with neither known it can't be told, and isn't called a change.
+fn is_ratio_in_grams(recipe: YieldTarget, cup: YieldTarget, doses: [Option<f32>; 2]) -> bool {
+    let (YieldTarget::Ratio(r), YieldTarget::Grams(g)) = (recipe, cup) else {
+        return false;
+    };
+    let known = || doses.into_iter().filter_map(usable);
+    known().next().is_none() || known().any(|d| (r * d - g).abs() < 0.5)
 }
 
 /// A linked shot row's numbers, read leniently: a row may be from any build.
@@ -244,7 +244,7 @@ impl Rows<'_> {
         // The recipe asked for one target and the cup ran with another.
         if let (Some(r), Some(cup)) = (recipe_y, shot.asked)
             && !same_yield(r, cup)
-            && !is_ratio_in_grams(r, cup, shot.dose.or(asked.dose_g))
+            && !is_ratio_in_grams(r, cup, [shot.dose, asked.dose_g])
         {
             if now_y.is_some_and(|n| same_yield(n, cup)) {
                 return;
