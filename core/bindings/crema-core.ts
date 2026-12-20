@@ -9376,6 +9376,108 @@ export interface RecipeTemplateInfo {
 	checked: boolean;
 }
 
+/** An edit (§6.3). */
+export type RecipeEditOp = 
+	/**
+	 * The name as typed; a cleared name is stored empty and shown as the
+	 * suggestion.
+	 */
+	| { type: "setName", content: {
+	name: string;
+}}
+	| { type: "setDetails", content: {
+	drinker?: string;
+	notes?: string;
+}}
+	/** The user's order among pins; `None` = not pinned. */
+	| { type: "setPinned", content: {
+	rank?: number;
+}}
+	/** A cup, a brewer or a glyph; `None` = drawn from the steps. */
+	| { type: "setIcon", content: {
+	glyph?: string;
+}}
+	| { type: "setUsually", content: {
+	coffee?: UsualCoffee;
+	grinderId?: string;
+}}
+	/**
+	 * The scale a recipe with no machine step weighs on (DECISIONS X48):
+	 * the cup scale or the dose scale.
+	 */
+	| { type: "setWeighOn", content: {
+	on: DeviceRole;
+}}
+	/** One grinder model's settings, a JSON object; `None` removes them. */
+	| { type: "setGrinderSettings", content: {
+	model: string;
+	settingsJson?: string;
+}}
+	| { type: "setBrew", content: {
+	change: BrewChange;
+}}
+	| { type: "removeHandBrew", content?: undefined }
+	/**
+	 * Add a step of `kind` at `at` (the end when `None`). A kind that
+	 * suggests a hand brew adds one when there is none, for `method` (else
+	 * a pour-over). A Shot needs its `profile`.
+	 */
+	| { type: "addStep", content: {
+	kind: StepKindName;
+	at?: number;
+	method?: string;
+	profile?: ShotProfile;
+}}
+	| { type: "removeStep", content: {
+	id: string;
+}}
+	/** Move a step to index `to`; ids are kept. */
+	| { type: "moveStep", content: {
+	id: string;
+	to: number;
+}}
+	/** The label; `None` or blank = the kind's default. */
+	| { type: "setStepLabel", content: {
+	id: string;
+	label?: string;
+}}
+	| { type: "setStepField", content: {
+	id: string;
+	field: StepField;
+}}
+	/**
+	 * Put top-level fields back as they were: the undo of every other op.
+	 * `fields` is an object of the stored keys and their values.
+	 */
+	| { type: "restoreFields", content: {
+	fields: unknown;
+}};
+
+/** One difference, as the sheet draws it. */
+export interface RecipeUpdateRow {
+	/** The step it is on; `None` for the hand brew's dose. */
+	stepId?: string;
+	/** "Yield"; "Pour · step 3" when another row has the same name. */
+	label: string;
+	/** What the recipe says now. */
+	from: string;
+	/** What this cup would write. */
+	to: string;
+	/** Where the new value comes from. */
+	note: string;
+	defaultTicked: boolean;
+	/** The edit that writes it. */
+	change: RecipeEditOp;
+}
+
+/** What [`recipe_update_diff`] returns. */
+export interface RecipeUpdateDiff {
+	/** The differences in the recipe's order; empty when there is none. */
+	rows: RecipeUpdateRow[];
+	/** The line under the rows; `None` when there are none. */
+	note?: string;
+}
+
 /** [`record_deleted_shots`]' input. Every field but `restored` is required. */
 export interface RecordDeletedInput {
 	/** The ledger as it stands. */
@@ -13539,83 +13641,6 @@ export enum QueueOp {
 	/** Delete a remote row. */
 	Delete = "Delete",
 }
-
-/** An edit (§6.3). */
-export type RecipeEditOp = 
-	/**
-	 * The name as typed; a cleared name is stored empty and shown as the
-	 * suggestion.
-	 */
-	| { type: "setName", content: {
-	name: string;
-}}
-	| { type: "setDetails", content: {
-	drinker?: string;
-	notes?: string;
-}}
-	/** The user's order among pins; `None` = not pinned. */
-	| { type: "setPinned", content: {
-	rank?: number;
-}}
-	/** A cup, a brewer or a glyph; `None` = drawn from the steps. */
-	| { type: "setIcon", content: {
-	glyph?: string;
-}}
-	| { type: "setUsually", content: {
-	coffee?: UsualCoffee;
-	grinderId?: string;
-}}
-	/**
-	 * The scale a recipe with no machine step weighs on (DECISIONS X48):
-	 * the cup scale or the dose scale.
-	 */
-	| { type: "setWeighOn", content: {
-	on: DeviceRole;
-}}
-	/** One grinder model's settings, a JSON object; `None` removes them. */
-	| { type: "setGrinderSettings", content: {
-	model: string;
-	settingsJson?: string;
-}}
-	| { type: "setBrew", content: {
-	change: BrewChange;
-}}
-	| { type: "removeHandBrew", content?: undefined }
-	/**
-	 * Add a step of `kind` at `at` (the end when `None`). A kind that
-	 * suggests a hand brew adds one when there is none, for `method` (else
-	 * a pour-over). A Shot needs its `profile`.
-	 */
-	| { type: "addStep", content: {
-	kind: StepKindName;
-	at?: number;
-	method?: string;
-	profile?: ShotProfile;
-}}
-	| { type: "removeStep", content: {
-	id: string;
-}}
-	/** Move a step to index `to`; ids are kept. */
-	| { type: "moveStep", content: {
-	id: string;
-	to: number;
-}}
-	/** The label; `None` or blank = the kind's default. */
-	| { type: "setStepLabel", content: {
-	id: string;
-	label?: string;
-}}
-	| { type: "setStepField", content: {
-	id: string;
-	field: StepField;
-}}
-	/**
-	 * Put top-level fields back as they were: the undo of every other op.
-	 * `fields` is an object of the stored keys and their values.
-	 */
-	| { type: "restoreFields", content: {
-	fields: unknown;
-}};
 
 /**
  * What a failed OAuth refresh means for the session (both shells; web

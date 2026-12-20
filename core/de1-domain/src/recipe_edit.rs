@@ -722,9 +722,20 @@ pub fn recipe_edit(
     facts: &RecipeFacts,
     units: &ViewUnits,
 ) -> RecipeEditResult {
+    recipe_edits(doc, vec![op], facts, units)
+}
+
+/// Several ops as one edit, with one undo: all of them, or none when one is
+/// refused.
+pub(crate) fn recipe_edits(
+    doc: RecipeDoc,
+    ops: Vec<RecipeEditOp>,
+    facts: &RecipeFacts,
+    units: &ViewUnits,
+) -> RecipeEditResult {
     let before = written(&doc);
     let mut next = doc.clone();
-    let (doc, refused) = match apply(&mut next, op) {
+    let (doc, refused) = match ops.into_iter().try_for_each(|op| apply(&mut next, op)) {
         Ok(()) => (next, None),
         Err(r) => (doc, Some(r)),
     };
