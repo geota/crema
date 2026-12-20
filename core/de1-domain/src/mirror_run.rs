@@ -465,6 +465,15 @@ mod tests {
         assert_eq!(serde_json::to_value(&redone).unwrap(), want);
     }
 
+    /// A link to a shot the caller doesn't list isn't the relay's to change.
+    #[test]
+    fn a_link_to_another_shot_stays() {
+        let (_, last) = closed_on_the_hub(RunActionKind::Skip);
+        let copy = mirror_run_record(&last, &[shot("a")], 5, None).unwrap();
+        let again = mirror_run_record(&last, &[shot("b")], 5, Some(&copy));
+        assert_eq!(again, None);
+    }
+
     /// "Not part of this recipe" on the copy stays: the shot doesn't come
     /// back, nor does the step's state.
     #[test]
