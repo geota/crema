@@ -60,7 +60,7 @@ import {
 	MARKER_KEY,
 	PENDING_KEY_PREFIX
 } from '#lib/history-db/names.js';
-import { RECIPE_INBOX_NAME, RECIPE_JOURNAL_NAME } from '#lib/history-db/recipe-capture.js';
+import { RECIPE_INBOX_NAME, RECIPE_JOURNAL_NAME, RECIPE_REFUSED_NAME } from '#lib/history-db/recipe-capture.js';
 import { SAVER_DB_NAME, SAVER_OPFS_DIR } from '#lib/saver/photo-types.js';
 import { stopSaverWrites } from '#lib/saver/saver-writes.js';
 
@@ -320,7 +320,7 @@ export async function factoryResetLocalData(deps: FactoryResetDeps = {}): Promis
 		() => true,
 		() => false
 	);
-	for (const name of [RECIPE_JOURNAL_NAME, RECIPE_INBOX_NAME, SAVER_OPFS_DIR]) {
+	for (const name of [RECIPE_JOURNAL_NAME, RECIPE_INBOX_NAME, RECIPE_REFUSED_NAME, SAVER_OPFS_DIR]) {
 		if (!(await removeSnapshot(deps.privateFiles ?? privateFilesRoot, name))) databasesFailed.push(name);
 	}
 	if (!saverStopped && !databasesFailed.includes(SAVER_OPFS_DIR)) databasesFailed.push(SAVER_OPFS_DIR);

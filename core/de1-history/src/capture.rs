@@ -136,7 +136,14 @@ impl RecipeCaptureJournalItem {
 pub enum RecipeCaptureDelivery {
     Ready,
     Committed,
-    Blocked { reason: String },
+    /// It doesn't follow the stored checkpoint, so it can never land: as
+    /// definite as a refused apply (#1187), and it changed nothing.
+    Refused {
+        reason: String,
+    },
+    Blocked {
+        reason: String,
+    },
 }
 
 /// Device-local marker stored atomically with affected bean weights, never
@@ -173,6 +180,52 @@ pub enum RecipeCaptureLibraryEffects {
     Blocked {
         reason: String,
     },
+}
+
+/// What is kept of a capture the store refuses (#1187): its new shots as
+/// plain rows with no recipe, each with its own bag debit. The shape of the
+/// shells' unowned delivery, which is how each lands, in this order.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecipeCapturePlain {
+    /// The machine's shot before a hand brew, as their debits follow each
+    /// other. Empty when the capture brings nothing new.
+    pub parts: Vec<RecipePlainPart>,
+    /// What was left out and why, for the app's log.
+    pub left_out: Vec<String>,
+}
+
+/// One new shot and its bag debit.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecipePlainPart {
+    /// `None` for an aborted shot: only its ground coffee counts.
+    pub row_json: Option<String>,
+    pub debit: Option<RecipePlainDebit>,
+}
+
+/// An exact bag update: the bag was at `before` when the shot was captured.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecipePlainDebit {
+    pub bean_id: String,
+    pub before: f32,
+    pub remaining: f32,
+}
+
+#[cfg(feature = "store")]
+impl RecipePlainDebit {
+    pub(crate) fn new(
+        bag: Option<&de1_domain::BrewDebitBag>,
+        debit: &de1_domain::ShotDebit,
+    ) -> Option<Self> {
+        let bag = bag?;
+        Some(Self {
+            bean_id: bag.bean_id.clone(),
+            before: bag.weight.remaining,
+            remaining: debit.remaining?,
+        })
+    }
 }
 
 impl RecipeCaptureCommit {

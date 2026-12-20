@@ -206,6 +206,8 @@ internal class RecipeRunController(
     private val monoClock: () -> Long = SystemClock::elapsedRealtime,
     private val wallClock: () -> Long = System::currentTimeMillis,
 ) {
+    init { library.recipeAnswered = ::applyResult }
+
     private fun state(): RecipeRunUi = uiFlow.value.recipeRun
 
     private fun update(transform: (RecipeRunUi) -> RecipeRunUi) =

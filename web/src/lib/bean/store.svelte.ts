@@ -463,6 +463,12 @@ export class BeanLibraryStore {
 		return { plan, debit: bean && plan.remaining != null ? { beanId: bean.id, before: bean.remaining, remaining: plan.remaining } : null };
 	}
 
+	/** Whether the bag still stands where `debit` found it. */
+	takesUnownedDebit(debit: UnownedDebit): boolean {
+		const bean = this.getBean(debit.beanId);
+		return bean !== null && Math.fround(bean.remaining) === Math.fround(debit.before);
+	}
+
 	/**
 	 * Deliver an unowned shot's frozen bag update, idempotently: while its
 	 * journal is pending no other writer moves the bag, so it is still at
