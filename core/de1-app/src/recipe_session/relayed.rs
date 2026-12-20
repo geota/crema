@@ -102,9 +102,9 @@ impl CremaCore {
         self.recipe_action(action, &origin, now, bag, group_evidence)
     }
 
-    /// The tap's run is the one this hub relays, and a start names the step
-    /// the run is on: the run checks that for every other action, but takes
-    /// a Start without a step.
+    /// The tap's run is the one this hub relays, and a start or a Redo
+    /// names the step the run is on: the run checks the step of every other
+    /// action, but takes a Start without one, and a Redo on the step before.
     fn relay_tap_is_current(
         &self,
         tap: &RecipeTap,
@@ -121,6 +121,16 @@ impl CremaCore {
         if matches!(kind, RunActionKind::Start | RunActionKind::StartMachine)
             && let Some(i) = run.active_index()
             && run.doc().steps[i].id != tap.step
+        {
+            return Err(moved_on());
+        }
+        // A remote's Redo is for the step it shows. The run would read one
+        // on a later step as the done step before, which the hub's own Redo
+        // means: a tap from before a Mark done there would undo it.
+        if kind == RunActionKind::Redo
+            && run
+                .current_index()
+                .is_none_or(|i| run.doc().steps[i].id != tap.step)
         {
             return Err(moved_on());
         }

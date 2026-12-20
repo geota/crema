@@ -217,9 +217,7 @@ class HubRecipePickTest {
                     client.send(Frame.Control(2, "machineState", "IDLE"))
                 }
                 VmHarness.idle()
-                VmHarness.advance(300)
-                assertEquals(emptyList(), replies.toList(), "the pick still waits")
-                VmHarness.advance(150)
+                // No time passes: a Stop never waits for the pick (#860).
                 VmHarness.idleUntil("both answers, with the store still held") { replies.size == 2 }
                 assertEquals(HUB_RECIPE_BUSY, assertIs<Frame.ControlErr>(replies[0]).reason)
                 assertIs<Frame.ControlOk>(replies[1])
@@ -309,36 +307,60 @@ class HubRecipePickTest {
         assertTrue(VmHarness.ownState(vm).userMessages.any { it == "Example phone started a shot" }, "${VmHarness.ownState(vm).userMessages}")
         // Tapped again: the first one is on its way.
         assertEquals("It\u2019s already starting", assertIs<CommandOutcome.Refused>(tap(vm, "recipeStep", "$runId,s_shot0000,startMachine")).reason)
+        // The same remote's Stop drops the start the hub still holds.
+        assertEquals(CommandOutcome.Accepted, VmHarness.onMain("Stop") { VmHarness.proxyController(vm).handleRelayedControl("machineState", "IDLE", "remote-1", "Example phone") })
+        VmHarness.idleUntil("the start dropped") { !VmHarness.ownState(vm).shotStarting }
     }
 
-    /** The store is busy for longer than the tap may take: a Stop sent right after it gets by, and the tap never acts. */
-    @Test
-    fun `a tap held up by the store lets a Stop by and never acts later`() {
-        val vm = hub()
+    /** A link to this hub, served as a remote's session is; [replies] collects its answers. */
+    private class Link(val scope: CoroutineScope, val client: coffee.crema.ble.proxy.FrameLink, val replies: CopyOnWriteArrayList<Frame>)
+
+    private fun link(vm: MainViewModel): Link {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        val replies = CopyOnWriteArrayList<Frame>()
+        val (client, server) = CodecFrameLink.pair(scope)
+        val relay = assertNotNull(VmHarness.proxyController(vm).relayHub)
+        scope.launch { relay.serve(server, TEST_PEER) }
+        scope.launch { client.incoming().collect { f -> if (f is Frame.ControlOk || f is Frame.ControlErr) replies += f } }
+        VmHarness.idle()
+        return Link(scope, client, replies)
+    }
+
+    private fun send(link: Link, vararg frames: Frame.Control) {
+        link.scope.launch { frames.forEach { link.client.send(it) } }
+        VmHarness.idle()
+    }
+
+    /** With the store held, as a save holding it would. */
+    private fun <T> storeHeld(block: () -> T): T {
+        assertTrue(StoreLock.mutex.tryLock(), "the store is free to hold")
+        try {
+            return block()
+        } finally {
+            StoreLock.mutex.unlock()
+        }
+    }
+
+    private fun armedAndBegun(vm: MainViewModel): String {
         assertEquals(CommandOutcome.Accepted, pick(vm, recipe(vm, "white", listOf(instruction))))
         val runId = assertNotNull(run(vm)?.runId)
         tap(vm, "recipeStep", "$runId,s_cup00000,start")
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-        val replies = CopyOnWriteArrayList<Frame>()
+        return runId
+    }
+
+    /** A Stop never waits behind a tap the store holds up: the tap is given up at once, and never acts later. */
+    @Test
+    fun `a stop goes straight past a tap the store holds up`() {
+        val vm = hub()
+        val runId = armedAndBegun(vm)
+        val link = link(vm)
         try {
-            val (client, server) = CodecFrameLink.pair(scope)
-            val relay = assertNotNull(VmHarness.proxyController(vm).relayHub)
-            scope.launch { relay.serve(server, TEST_PEER) }
-            scope.launch { client.incoming().collect { f -> if (f is Frame.ControlOk || f is Frame.ControlErr) replies += f } }
-            VmHarness.idle()
-            assertTrue(StoreLock.mutex.tryLock(), "the store is free to hold")
-            try {
-                scope.launch {
-                    client.send(Frame.Control(1, "recipeStep", "$runId,s_cup00000,next,${SystemClock.elapsedRealtime()}"))
-                    client.send(Frame.Control(2, "machineState", "IDLE"))
-                }
-                VmHarness.idle()
-                VmHarness.advance(450)
-                VmHarness.idleUntil("both answers, with the store still held") { replies.size == 2 }
-                assertEquals(HUB_RECIPE_BUSY, assertIs<Frame.ControlErr>(replies[0]).reason)
-                assertIs<Frame.ControlOk>(replies[1])
-            } finally {
-                StoreLock.mutex.unlock()
+            storeHeld {
+                send(link, Frame.Control(1, "recipeStep", "$runId,s_cup00000,next,${SystemClock.elapsedRealtime()}"), Frame.Control(2, "machineState", "IDLE"))
+                // No time passes: the Stop is answered without the tap's wait.
+                VmHarness.idleUntil("both answers, with the store still held") { link.replies.size == 2 }
+                assertEquals(HUB_RECIPE_BUSY, assertIs<Frame.ControlErr>(link.replies[0]).reason)
+                assertIs<Frame.ControlOk>(link.replies[1])
             }
             VmHarness.idleUntil("the given-up tap to end") { !VmHarness.ownState(vm).recipeRun.busy }
             repeat(10) { VmHarness.advance(100); Thread.sleep(5) }
@@ -346,7 +368,56 @@ class HubRecipePickTest {
             // Nothing is stuck: the next tap is taken.
             assertEquals(CommandOutcome.Accepted, tap(vm, "recipeStep", "$runId,s_cup00000,next"))
         } finally {
-            scope.cancel()
+            link.scope.cancel()
         }
     }
+
+    /** A remote that goes takes its taps with it: the one waiting for the store, and the ones behind it. */
+    @Test
+    fun `taps from a remote that has gone never act`() {
+        val vm = hub()
+        val runId = armedAndBegun(vm)
+        val link = link(vm)
+        try {
+            storeHeld {
+                val now = SystemClock.elapsedRealtime()
+                send(link, Frame.Control(1, "recipeStep", "$runId,s_cup00000,next,$now"), Frame.Control(2, "endRecipe", "$runId,s_cup00000,$now"))
+                link.scope.launch { link.client.close() }
+                VmHarness.idle()
+            }
+            VmHarness.idleUntil("the given-up tap to end") { !VmHarness.ownState(vm).recipeRun.busy }
+            repeat(10) { VmHarness.advance(100); Thread.sleep(5) }
+            assertEquals(RunPhase.Running to "s_cup00000", run(vm)?.let { it.phase to it.current })
+        } finally {
+            link.scope.cancel()
+        }
+    }
+
+    /** A tap's age counts the time it waited for the store here, whatever the core's clock last read. */
+    @Test
+    fun `a tap that waited for the store until too late is refused`() {
+        val vm = hub()
+        val runId = armedAndBegun(vm)
+        VmHarness.advance(5_000)
+        val link = link(vm)
+        try {
+            storeHeld {
+                send(link, Frame.Control(1, "recipeStep", "$runId,s_cup00000,next,${SystemClock.elapsedRealtime() - 2_900}"))
+                VmHarness.advance(300)
+            }
+            VmHarness.idleUntil("its answer") { link.replies.size == 1 }
+            assertEquals("That tap came too late", assertIs<Frame.ControlErr>(link.replies[0]).reason)
+            assertEquals("s_cup00000", run(vm)?.current)
+        } finally {
+            link.scope.cancel()
+        }
+    }
+
+    /** This hub says it takes a remote's taps on its run. */
+    @Test
+    fun `the hub says it takes taps on its run`() {
+        val vm = hub()
+        assertEquals(true, coreJson.decodeFromString(ConfigSnapshot.serializer(), VmHarness.remoteConfig(vm).configSnapshotJson()).recipeTaps)
+    }
+
 }

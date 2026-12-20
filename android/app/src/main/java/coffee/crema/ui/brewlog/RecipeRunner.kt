@@ -412,8 +412,10 @@ internal fun HubRunFoot(vm: MainViewModel, ui: MainUiState, run: RecipeRunView, 
     val atMachine = flow != null && ui.runStartPolicy() == StartPolicy.GroupHeadOnly
     // From here an armed recipe only begins; its first flow is the next tap.
     val foot = runFoot(ui.showing(run).recipeRun, run.recipeId).let { if (run.phase == RunPhase.Armed) RunFoot.Start else it }
-    // The hub takes a machine start only for a DE1 known to start from the app.
-    val offered = (foot != RunFoot.StartMachine && foot != RunFoot.StartSteam) || ui.runStartPolicy() == StartPolicy.AppStart
+    // The hub takes a machine start only for a DE1 known to start from the
+    // app, and only while the run is going: paused, it says Resume first.
+    val offered = (foot != RunFoot.StartMachine && foot != RunFoot.StartSteam) ||
+        ui.runStartPolicy() == StartPolicy.AppStart && run.phase == RunPhase.Running
     if (ui.hubTakesTaps() && foot != RunFoot.Arm && offered) {
         return HubRunButton(vm, ui, run, foot, modifier)
     }
@@ -799,7 +801,11 @@ private fun RunStepCard(vm: MainViewModel, ui: MainUiState, now: Long, modifier:
                     // A steam on its step has its own buttons.
                     val actions = when {
                         steaming || remote && !ui.hubTakesTaps() -> emptyList()
-                        remote -> stepActions(run).filter { (kind) -> view?.press?.let { hubTap(kind, it, 0) } != null }
+                        // A remote's Redo is for a lost step on screen: the done step before is the hub's own.
+                        remote -> stepActions(run).filter { (kind) ->
+                            view?.press?.let { hubTap(kind, it, 0) } != null &&
+                                (kind != RunActionKind.Redo || current.status == StepStatus.Unconfirmed)
+                        }
                         else -> stepActions(run)
                     }
                     if (actions.isNotEmpty()) {

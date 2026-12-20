@@ -142,9 +142,9 @@ internal fun MainUiState.recipeShotProfile(): coffee.crema.profiles.CremaProfile
  */
 internal val StepView.startsWithRun: Boolean get() = group == StepGroup.Machine && kind != StepKindName.Steam
 
-/** The step the next input lands on: the first while armed, else the current one. */
+/** The step the next input lands on: while armed the first that runs (the core's `current`), else the current one. */
 internal fun RecipeRunView.activeStep(): StepView? = when (phase) {
-    RunPhase.Armed -> steps.firstOrNull()
+    RunPhase.Armed -> current?.let { id -> steps.firstOrNull { it.id == id } } ?: steps.firstOrNull()
     RunPhase.Running, RunPhase.Paused -> current?.let { id -> steps.firstOrNull { it.id == id } }
     else -> null
 }
@@ -510,7 +510,7 @@ internal class RecipeRunController(
      * [begin] is as [arm]'s.
      */
     suspend fun relayedTap(method: String, args: String, tell: (String) -> Unit, begin: () -> Boolean): Boolean = userOp(tell) {
-        val send = suspend { library.recipeRelayedTap(method, args, mono(), wallClock(), begin) }
+        val send = suspend { library.recipeRelayedTap(method, args, wallClock(), { mono() to wallClock() }, begin) }
         val result = try { send() } catch (e: LibraryController.RecipeStillSaving) {
             library.awaitRecipeSaved(SAVE_WAIT_MS)
             send()

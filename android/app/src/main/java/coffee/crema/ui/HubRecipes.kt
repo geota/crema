@@ -123,13 +123,15 @@ internal fun MainUiState.runStartPolicy(): StartPolicy =
     if (mirror != null) mirror.snapshot?.startPolicy ?: StartPolicy.Unknown else startPolicy
 
 /** The control methods that tap on the hub's run: none waits for a later session. */
-internal val RECIPE_TAPS = setOf("recipeStep", "endRecipe")
+internal val RECIPE_TAPS = coffee.crema.ble.proxy.RECIPE_TAP_METHODS
 
 /**
- * The hub takes this remote's taps on its run: the link is up, it isn't
- * view-only, and the hub's clock is known, which each tap's time is on.
+ * The hub takes this remote's taps on its run: it says it does (an older hub
+ * that sends its run doesn't), the link is up, this remote isn't view-only,
+ * and the hub's clock is known, which each tap's time is on.
  */
-internal fun MainUiState.hubTakesTaps(): Boolean = !hubLinkDown() && !multiDevice.mirrorViewOnly && multiDevice.hubClockKnown
+internal fun MainUiState.hubTakesTaps(): Boolean =
+    mirror?.snapshot?.recipeTaps == true && !hubLinkDown() && !multiDevice.mirrorViewOnly && multiDevice.hubClockKnown
 
 /**
  * [kind] on the hub's run, for the run and step [at] a button showed, tapped

@@ -400,6 +400,8 @@ val SNAPSHOT_META: Set<String> = setOf(
     "recipeMenu", "recipeRun", "lastRun", "pickLock",
     // Whether the hub's DE1 starts from the app (#860): a readout of it.
     "startPolicy",
+    // The hub takes a remote's taps on its run (#860).
+    "recipeTaps",
 )
 
 /** The setting a #203 [MachineCommand.Config] edits. Exhaustive, so a new

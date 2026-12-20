@@ -754,15 +754,20 @@ class LibraryController(
      * was tapped, its last field, so the same tap made again retries a
      * delivery whose save failed. [begin] is asked once the store
      * is this tap's, right before the core gets it: false gives it up.
+     * [now] is read then too, last, so the tap's age counts the wait for
+     * the store and the reads under it.
      */
-    internal suspend fun recipeRelayedTap(method: String, args: String, monoMs: Long, atMs: Long, begin: () -> Boolean): JsonObject =
+    internal suspend fun recipeRelayedTap(method: String, args: String, atMs: Long, now: () -> Pair<Long, Long>, begin: () -> Boolean): JsonObject =
         recipeTransition("relay:$method:${args.substringBeforeLast(',')}", atMs, { it["capture"] as? JsonObject }, request = { cut ->
+            val facts = cut.facts()
+            val evidence = cut.groupEvidence()
+            val (monoMs, wallMs) = now()
             buildJsonObject {
-                put("facts", cut.facts())
-                put("at", buildJsonObject { put("monoMs", monoMs); put("wallMs", atMs) })
+                put("facts", facts)
+                put("at", buildJsonObject { put("monoMs", monoMs); put("wallMs", wallMs) })
                 put("method", method)
                 put("args", args)
-                put("groupEvidence", cut.groupEvidence())
+                put("groupEvidence", evidence)
             }.toString()
         }, begin = begin, apply = { _, input -> bridge.hubApplyRelayCommandJson(input) })
 

@@ -3,6 +3,8 @@ package coffee.crema.ble.proxy
 import android.util.Log
 import coffee.crema.ble.BleTransport
 import coffee.crema.ble.De1Uuids
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
@@ -12,7 +14,11 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 
 /** A remote currently connected through this hub: the hub's read-only
  *  "Remotes connected" list. [canControl] is false for a view-only remote. */
@@ -354,7 +360,28 @@ class RelayHub(
         // arrived: a setting then a Start must not swap. Off the read loop, so
         // reads aren't held up behind a control.
         val controls = Channel<Frame.Control>(CONTROL_QUEUE_CAPACITY)
-        launch { for (frame in controls) handleControl(session, frame) }
+        // The control running now may be told to stop waiting: a Stop behind
+        // it must not wait for a recipe tap's answer, and a session that has
+        // ended waits for nothing. Stops that arrived and haven't run yet:
+        val stops = AtomicInteger()
+        val running = AtomicReference<CompletableDeferred<Unit>?>(null)
+        val ended = java.util.concurrent.atomic.AtomicBoolean(false)
+        launch {
+            for (frame in controls) {
+                // Taps on the run from a remote that has gone: nobody is there
+                // to see them act, nor to hear the answer.
+                if (ended.get() && frame.method in RECIPE_TAP_METHODS) continue
+                val hurry = CompletableDeferred<Unit>()
+                running.set(hurry)
+                if (ended.get() || stops.get() > 0) hurry.complete(Unit)
+                try {
+                    withContext(ControlHurry(hurry)) { handleControl(session, frame) }
+                } finally {
+                    running.set(null)
+                    if (frame.isStop()) stops.decrementAndGet()
+                }
+            }
+        }
         try {
             link.incoming().collect { frame ->
                 // A revoked session serves nothing more (its link is closing).
@@ -368,12 +395,23 @@ class RelayHub(
                 // Controls join the session's ordered queue.
                 when (frame) {
                     is Frame.Read -> launch { handleRead(session, frame) }
-                    is Frame.Control ->
-                        if (!controls.trySend(frame).isSuccess) deliver(session, Frame.ControlErr(frame.id, CONTROLS_BUSY))
+                    is Frame.Control -> {
+                        val stop = frame.isStop()
+                        if (stop) {
+                            stops.incrementAndGet()
+                            running.get()?.complete(Unit)
+                        }
+                        if (!controls.trySend(frame).isSuccess) {
+                            if (stop) stops.decrementAndGet()
+                            deliver(session, Frame.ControlErr(frame.id, CONTROLS_BUSY))
+                        }
+                    }
                     else -> handle(session, frame)
                 }
             }
         } finally {
+            ended.set(true)
+            running.get()?.complete(Unit)
             controls.close()
         }
     }
@@ -587,3 +625,19 @@ class RelayHub(
 
 /** A remote's read of a device or service the hub never relays (the grinder). */
 const val NOT_RELAYED = "not-relayed"
+
+/** The relayed methods that tap on the hub's recipe run (#860). */
+val RECIPE_TAP_METHODS: Set<String> = setOf("recipeStep", "endRecipe")
+
+/** `machineState IDLE`: a Stop (or a wake), which never waits behind a tap. */
+private fun Frame.Control.isStop(): Boolean = method == "machineState" && args == "IDLE"
+
+/**
+ * A relayed control's session can wait for it no longer once [now]
+ * completes: a Stop from the same remote arrived behind it, or the session
+ * ended. A recipe tap still waiting for the store is given up then
+ * ([coffee.crema.machine.RelayedCommandDispatcher]).
+ */
+class ControlHurry(val now: Deferred<Unit>) : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<ControlHurry>
+}

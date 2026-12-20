@@ -905,6 +905,9 @@ data class ConfigSnapshot(
      *  read-only core never says, and the hub takes its machine starts only
      *  when it does. Null from an older hub, which takes none. */
     val startPolicy: coffee.crema.core.StartPolicy? = null,
+    /** This hub takes a remote's taps on its run (#860). An older hub that
+     *  sends its run takes none: its remotes show it with nothing to tap. */
+    val recipeTaps: Boolean? = null,
 )
 
 /**

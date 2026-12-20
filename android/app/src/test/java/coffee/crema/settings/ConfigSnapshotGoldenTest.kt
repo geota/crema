@@ -47,6 +47,7 @@ class ConfigSnapshotGoldenTest {
             wireVolumeMl = 0f, wireTimeoutS = 45f,
         ),
         startPolicy = coffee.crema.core.StartPolicy.AppStart,
+        recipeTaps = true,
         // #671: the hub's time to ready, for a remote's phone card.
         timeToReady = TimeToReadyView(
             status = TtrStatus.Estimating, secs = 170u, readyAtMs = 1_170_000L, headC = 80f, targetC = 88f,

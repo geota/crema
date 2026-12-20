@@ -66,8 +66,20 @@ class RemoteRecipesTest {
         return JsonObject(run + mapOf("phase" to JsonPrimitive(phase), "current" to JsonPrimitive(current), "steps" to kotlinx.serialization.json.JsonArray(steps)))
     }
 
-    private fun snapshot(run: JsonElement? = null, lock: JsonElement? = null, policy: StartPolicy? = StartPolicy.AppStart): ConfigSnapshot =
-        S.copy(recipeMenu = fields["recipeMenu"], recipeRun = run, pickLock = lock, startPolicy = policy)
+    private fun snapshot(run: JsonElement? = null, lock: JsonElement? = null, policy: StartPolicy? = StartPolicy.AppStart, taps: Boolean? = true): ConfigSnapshot =
+        S.copy(recipeMenu = fields["recipeMenu"], recipeRun = run, pickLock = lock, startPolicy = policy, recipeTaps = taps)
+
+    /** [run] with step [id]'s [status] and [actions] set as given. */
+    private fun withStep(run: JsonElement, id: String, status: String? = null, actions: Map<String, Boolean> = emptyMap()): JsonObject {
+        val o = run.jsonObject
+        val steps = o.getValue("steps").jsonArray.map { s ->
+            val step = s.jsonObject
+            if (step["id"] != JsonPrimitive(id)) return@map step
+            val a = JsonObject(step.getValue("actions").jsonObject + actions.mapValues { JsonPrimitive(it.value) })
+            JsonObject(step + ("actions" to a) + (status?.let { mapOf("status" to JsonPrimitive(it)) } ?: emptyMap()))
+        }
+        return JsonObject(o + ("steps" to kotlinx.serialization.json.JsonArray(steps)))
+    }
 
     /** A remote whose own Brew has a built-in recipe picked from before it was paired. */
     private fun remote(): Pair<MainViewModel, String> {
@@ -327,6 +339,60 @@ class RemoteRecipesTest {
             compose.waitForIdle()
             tap("hub-run-main", "recipeStep", "run:two,s_shot0001,start")
         }
+    }
+
+    /** A hub from before #860 sends its run but takes no tap on it: a clock alone offers nothing. */
+    @Test
+    fun `a hub that doesn't say it takes taps gets none`() {
+        val (vm, _) = remote()
+        fixture.push(snapshot(hubRun("running", "s_wait0001"), taps = null))
+        show(phone = false, vm)
+        assertTrue(VmHarness.ownState(vm).multiDevice.hubClockKnown, "its clock is known")
+        compose.onNodeWithTag("recipe-act-next").assertDoesNotExist()
+        compose.onNodeWithTag("hub-run-main").assertDoesNotExist()
+        compose.onNodeWithText("Taps here go to it.", substring = true, useUnmergedTree = true).assertDoesNotExist()
+        fixture.push(snapshot(hubRun("running", "s_wait0001")))
+        compose.waitForIdle()
+        compose.onNodeWithTag("recipe-act-next").assertExists()
+    }
+
+    /** Armed, Start names the step the hub would begin on: its first that runs, not the first listed. */
+    @Test
+    fun `an armed start names the hub's first step that runs`() {
+        val (vm, _) = remote()
+        fixture.push(snapshot())
+        assertTrue(vm.pickRecipe("recipe:white"))
+        VmHarness.idleUntil("the hub's answer") { VmHarness.ownState(vm).mirror?.pickedRecipe == "recipe:white" }
+        val armed = JsonObject(withStep(hubRun("armed", "s_shot0001"), "s_wait0001", status = "skipped"))
+        fixture.push(snapshot(armed))
+        show(phone = false, vm)
+        tap("hub-run-main", "recipeStep", "run:two,s_shot0001,start")
+    }
+
+    /** Paused on a machine step, the hub refuses its flow until it resumes there: no Start here. */
+    @Test
+    fun `a paused run offers no machine start`() {
+        val (vm, _) = remote()
+        fixture.push(snapshot(hubRun("paused", "s_steam001")))
+        show(phone = false, vm)
+        compose.onNodeWithTag("hub-run-main").assertDoesNotExist()
+        compose.onNodeWithText("Start steam", useUnmergedTree = true).assertDoesNotExist()
+        fixture.push(snapshot(hubRun("running", "s_steam001")))
+        compose.waitForIdle()
+        compose.onNodeWithTag("hub-run-main").assertExists()
+    }
+
+    /** A remote's Redo is for the step it shows, one whose flow was lost: the done step before is the hub's own. */
+    @Test
+    fun `redo is offered only on a lost step`() {
+        val (vm, _) = remote()
+        val redo = mapOf("redo" to true)
+        fixture.push(snapshot(withStep(hubRun("running", "s_steam001"), "s_steam001", actions = redo)))
+        show(phone = false, vm)
+        compose.onNodeWithTag("recipe-act-redo").assertDoesNotExist()
+        fixture.push(snapshot(withStep(hubRun("running", "s_steam001"), "s_steam001", status = "unconfirmed", actions = redo)))
+        compose.waitForIdle()
+        tap("recipe-act-redo", "recipeStep", "run:two,s_steam001,redo")
     }
 
     /** A second tap waits for the first one's answer. */

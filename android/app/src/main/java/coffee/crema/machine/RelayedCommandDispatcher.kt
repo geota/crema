@@ -1,7 +1,10 @@
 package coffee.crema.machine
 
+import coffee.crema.ble.proxy.ControlHurry
 import coffee.crema.ui.HUB_RECIPE_BUSY
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -18,8 +21,9 @@ import kotlin.coroutines.CoroutineContext
  * the order they arrived, and [order] admits them to the lane one at a time,
  * first come first served, so two commands from one peer apply in the order
  * it sent them and two peers never interleave. A Stop takes its turn like the
- * rest: the lane only runs short verb bodies, and the stop write itself still
- * preempts at the BLE layer.
+ * rest: the lane only runs short verb bodies, a recipe tap ahead of it that
+ * still waits for the store is given up rather than waited for, and the stop
+ * write itself still preempts at the BLE layer.
  *
  * Only an accepted command is announced ("<who> started a shot").
  */
@@ -64,28 +68,49 @@ class RelayedCommandDispatcher(
     /**
      * A recipe pick, or a tap on the run ([ask]), is taken in its turn and
      * answered once the core has it, which waits for the store. Other peers'
-     * commands don't wait for that, and this peer's next one (a Stop) for at
-     * most [RECIPE_ANSWER_MS]: one still waiting then is given up, and never
-     * acts later. [unsure] is what to do when it was too late to give up.
+     * commands don't wait for that, and this peer's next one for at most
+     * [RECIPE_ANSWER_MS]: one still waiting then is given up, and never acts
+     * later. A Stop behind it, or the end of its session ([ControlHurry]),
+     * gives it up at once. One the core has begun is waited for, so a Stop
+     * always comes after it. [unsure] is what to do when it was too late to
+     * give up.
      */
-    private suspend fun recipe(method: String, origin: CommandOrigin, unsure: String, ask: () -> RecipePick): CommandOutcome = try {
-        val pick = order.withLock {
-            withContext(lane) {
-                machine.notePeerActivity()
-                ask()
+    private suspend fun recipe(method: String, origin: CommandOrigin, unsure: String, ask: () -> RecipePick): CommandOutcome {
+        val pick = try {
+            order.withLock {
+                withContext(lane) {
+                    machine.notePeerActivity()
+                    ask()
+                }
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            return refused(method, e.message ?: "control failed")
         }
-        when (val outcome = withTimeoutOrNull(RECIPE_ANSWER_MS) { pick.answer.await() }) {
-            null ->
-                if (pick.giveUp()) refused(method, HUB_RECIPE_BUSY)
-                else CommandOutcome.Unknown("No answer yet. $unsure").also { log("Relayed $method: ${it.detail}") }
-            is CommandOutcome.Refused -> refused(method, outcome.reason)
-            else -> outcome.also { pick.said?.let { said -> announced(method, said, origin) } }
+        return try {
+            val hurry = currentCoroutineContext()[ControlHurry]?.now
+            val answered = withTimeoutOrNull(RECIPE_ANSWER_MS) {
+                if (hurry == null) pick.answer.await()
+                else select<CommandOutcome?> { pick.answer.onAwait { it }; hurry.onAwait { null } }
+            }
+            val outcome = answered ?: when {
+                pick.giveUp() -> return refused(method, HUB_RECIPE_BUSY)
+                // Begun: the store is its, and the answer is near.
+                hurry?.isCompleted == true -> withTimeoutOrNull(RECIPE_ANSWER_MS) { pick.answer.await() }
+                else -> null
+            } ?: return CommandOutcome.Unknown("No answer yet. $unsure").also { log("Relayed $method: ${it.detail}") }
+            when (outcome) {
+                is CommandOutcome.Refused -> refused(method, outcome.reason)
+                else -> outcome.also { pick.said?.let { said -> announced(method, said, origin) } }
+            }
+        } catch (e: CancellationException) {
+            // Nobody waits for it any more: it never acts later.
+            pick.giveUp()
+            throw e
+        } catch (e: Throwable) {
+            refused(method, e.message ?: "control failed")
         }
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Throwable) {
-        refused(method, e.message ?: "control failed")
     }
 
     /** Everything here runs inside one catch: a throw anywhere before or in
