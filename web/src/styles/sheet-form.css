@@ -1,0 +1,120 @@
+/* The rows, fields and buttons of a form in a PhoneSheet: the container sheet
+   (#670) and the steam calibration sheets (#848). */
+.sf-rows {
+	font-family: var(--font-sans);
+}
+.sf-row {
+	display: grid;
+	grid-template-columns: 1fr auto;
+	gap: 16px;
+	align-items: center;
+	min-height: 56px;
+	padding: 12px 0;
+	border-bottom: 1px solid rgba(var(--tint-rgb), 0.06);
+}
+.sf-row:last-child {
+	border-bottom: 0;
+}
+.sf-row.is-stacked {
+	grid-template-columns: minmax(0, 1fr);
+	gap: 10px;
+}
+.sf-title {
+	font-size: 15px;
+	font-weight: 500;
+	color: var(--fg-1);
+	overflow-wrap: anywhere;
+}
+.sf-sub {
+	margin-top: 2px;
+	font-size: 12.5px;
+	line-height: 1.4;
+	color: var(--fg-3);
+}
+.sf-row .st-segment {
+	flex-wrap: wrap;
+	justify-self: start;
+	border-radius: 22px;
+}
+.sf-row .st-segment > button {
+	min-height: 36px;
+	font-size: 13px;
+}
+.sf-text,
+.sf-num input {
+	box-sizing: border-box;
+	min-height: 44px;
+	padding: 0 12px;
+	border: 1px solid var(--field-border);
+	border-radius: var(--radius-sm, 8px);
+	background: var(--bg-sunken, var(--bg-page));
+	color: var(--fg-1);
+	font: 16px var(--font-sans);
+}
+.sf-text {
+	width: min(200px, 46vw);
+}
+.sf-text.is-wide {
+	width: 100%;
+}
+.sf-num {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	font: 14px var(--font-mono);
+	color: var(--fg-3);
+}
+.sf-num input {
+	width: 96px;
+	font-family: var(--font-mono);
+	text-align: right;
+}
+.sf-text:focus,
+.sf-num input:focus {
+	outline: none;
+	border-color: var(--copper-400);
+}
+.sf-warn {
+	margin: 0 0 8px;
+	padding: 10px 12px;
+	border-radius: 12px;
+	background: rgba(var(--warning-rgb), 0.1);
+	color: var(--fg-2);
+	font: 13px/1.4 var(--font-sans);
+}
+.sf-error {
+	margin: 0 0 8px;
+	color: var(--danger);
+	font: 13px/1.4 var(--font-sans);
+}
+.sf-error:empty {
+	display: none;
+}
+.sf-foot {
+	display: flex;
+	justify-content: flex-end;
+	gap: 8px;
+}
+.sf-btn {
+	min-height: 44px;
+	padding: 0 18px;
+	border: 0;
+	border-radius: var(--radius-pill);
+	background: transparent;
+	box-shadow: inset 0 0 0 1px rgba(var(--tint-rgb), 0.16);
+	color: var(--fg-1);
+	font: 600 14px var(--font-sans);
+	cursor: pointer;
+}
+.sf-btn.is-filled {
+	background: var(--copper-500);
+	box-shadow: none;
+	color: var(--fg-on-accent);
+}
+.sf-btn.is-danger {
+	color: var(--danger);
+}
+.sf-btn:focus-visible {
+	outline: none;
+	box-shadow: var(--shadow-focus);
+}

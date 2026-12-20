@@ -115,6 +115,8 @@ import {
 import { getSettingsStore, settingsToCommon } from '#lib/settings/index.js';
 import { cupClearedLineJson } from '#lib/wasm/de1_wasm.js';
 import { getFlowCalStore } from '#lib/flow-cal/store.svelte.js';
+import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
+import { seedSteamCalibration } from '#lib/steam/calibration-store.js';
 import { dismissToast, toast } from '#lib/components/shared/toast.svelte.js';
 import { isAppStartedFlow } from './start-policy';
 import { forgetDeviceText } from '#lib/ble/device-copy.js';
@@ -774,6 +776,8 @@ export class CremaApp {
 			void reseedSawModelAfterReset(core).catch(() => undefined);
 			// The thermometer's driver and the learned leads went with it.
 			void seedMilkLead(core).catch(() => undefined);
+			// So did the steam calibration and its stops (#848).
+			void this.startSteamMilk().catch(() => undefined);
 			this.thermometer.onCoreReset();
 			// No vessel on either scale, and no library to recognise one with.
 			this.#syncVessel(ScaleRole.Cup);
@@ -1514,6 +1518,19 @@ export class CremaApp {
 		});
 	}
 
+	/**
+	 * Seed the steam calibration and bind its store to this core (#848): at
+	 * boot, and after a panic reset.
+	 */
+	async startSteamMilk(): Promise<void> {
+		await seedSteamCalibration(this.core);
+		await getSteamMilkStore().bind({
+			core: this.core,
+			apply: (out) => this.applyCoreOutput(out),
+			replaying: () => this.replayFiber !== null
+		});
+	}
+
 	private applyCoreOutput(output: CoreOutput, ordered?: OrderedCompletion[]): void {
 		if (this.#recipeOutputs.has(output)) return;
 		if (this.localRecipe && !ordered && output.events.some((e) => e.type === 'ShotCompleted')) {
@@ -1531,6 +1548,8 @@ export class CremaApp {
 			this.#saverEvent(event, priorMachineState);
 			// Flow calibration (#674): refresh its view, save the ledger.
 			getFlowCalStore().onEvent(event);
+			// Steam from milk weight (#848): its view, and the calibration's saves.
+			getSteamMilkStore().onEvent(event);
 			if (event.type === 'ShotStartProgress') this.state.patch({ shotStarting: true });
 			if (event.type === 'ShotStartEnded') this.onShotStartEnded(event.content.end, event.content.message ?? null);
 			if (event.type === 'StartNotice') {
@@ -4611,6 +4630,8 @@ async function createAppWithCore(core: CremaCore, runtime: AppRuntime | null, re
 	void seedWarmupModel(core).catch(() => undefined);
 	// The milk thermometers' learned leads (#854); device-local.
 	void seedMilkLead(core).catch(() => undefined);
+	// The steam calibration and the recorded stops (#848); device-local.
+	void app.startSteamMilk().catch(() => undefined);
 	// This cup (#662): persisted until it ends, device-local.
 	if (!recipe?.attributed) void app.seedCup().catch(() => undefined);
 	// The idle-sleep timer ("Sleep after", `idle-sleep.ts`): the core owns

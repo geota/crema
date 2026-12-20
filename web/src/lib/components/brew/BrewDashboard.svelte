@@ -77,6 +77,9 @@
 	} from '#lib/brew/hot-water.js';
 	import ModeChip from './ModeChip.svelte';
 	import ModeCard from './ModeCard.svelte';
+	import SteamRunCard from '#lib/components/steam/SteamRunCard.svelte';
+	import SteamRestCard from '#lib/components/steam/SteamRestCard.svelte';
+	import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
 	import BrewStatusCard from './BrewStatusCard.svelte';
 	import FlowCalChip from '../flow-cal/FlowCalChip.svelte';
 	import { getFlowCalStore } from '#lib/flow-cal/store.svelte.js';
@@ -268,6 +271,14 @@
 		}
 	});
 	const modeReady = $derived(ui.de1State === 'ready');
+	// ── Steam from milk weight (#848) ────────────────────────────────────
+	const steam = getSteamMilkStore();
+	/** The steam running now, with when it stops; null outside one. */
+	const steamRun = $derived(modeState === 'steaming' ? (steam.view?.running ?? null) : null);
+	/** The steam card at rest: the steam just ended, or the last milk weigh. */
+	const steamRest = $derived(
+		modeState === 'idle' && !ui.shotInProgress && (steam.view?.topUp || steam.view?.note) ? steam.view : null
+	);
 
 	// Every tap sends its request, on every machine (#808, #811), as
 	// de1app's `start_*` do: a machine that starts flows only from its group
@@ -435,7 +446,7 @@
 	});
 	/** Target seconds for the active mode — 0 when idle. */
 	const modeTargetSec = $derived(
-		modeState === 'idle' ? 0 : MODE_TARGET_SEC[modeState]
+		modeState === 'idle' ? 0 : (steamRun?.stopsAtS ?? MODE_TARGET_SEC[modeState])
 	);
 	/** Progress percentage 0-100 for the mode card's bar. */
 	const modeProgressPct = $derived(modeTargetSec > 0
@@ -2742,6 +2753,19 @@
 	onClose={() => (vesselSheet = null)}
 />
 
+{#snippet steamRestCard()}
+	{#if steamRest}
+		<SteamRestCard
+			view={steamRest}
+			lastStop={steam.lastStop}
+			unit={prefs.weightUnit}
+			phone={phoneLayout.current}
+			onTopUp={steam.topUp}
+			onCalibrate={steam.openSheet}
+		/>
+	{/if}
+{/snippet}
+
 <div class="qcontain">
 	{#if phoneLayout.current}
 		<div class="pbrew">
@@ -2808,7 +2832,19 @@
 					{/if}
 				</div>
 			{:else}
-			{#if modeBanner && !ui.shotInProgress}
+			{#if steamRun && !ui.shotInProgress}
+				<SteamRunCard
+					run={steamRun}
+					elapsedSec={modeElapsedSec}
+					timeoutSec={modeTargetSec}
+					unit={prefs.weightUnit}
+					phone
+					onSooner={steam.stopSooner}
+					onStop={cancelMode}
+				/>
+			{:else if steamRest}
+				{@render steamRestCard()}
+			{:else if modeBanner && !ui.shotInProgress}
 				<PhoneModeBanner
 					label={modeBanner.label}
 					meta={modeBanner.meta}
@@ -3072,7 +3108,18 @@
 						     closed; the open sheet would overlap them. The Phase card flex-grows
 						     to fill the column's remaining height. -->
 						{#if !quickSheetOpen}
-							{#if modeState !== 'idle'}
+							{#if steamRun}
+								<SteamRunCard
+									run={steamRun}
+									elapsedSec={modeElapsedSec}
+									timeoutSec={modeTargetSec}
+									unit={prefs.weightUnit}
+									onSooner={steam.stopSooner}
+									onStop={cancelMode}
+								/>
+							{:else if steamRest}
+								{@render steamRestCard()}
+							{:else if modeState !== 'idle'}
 								<ModeCard
 									label={modeCardView.label}
 									icon={modeCardView.icon}

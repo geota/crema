@@ -1904,9 +1904,7 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 		// app's grinder view.
 		case 'GrinderWriteDone':
 		case 'GrinderCapabilitiesChanged':
-		// Steam time from milk weight (SM1, #847): the core lands first; the
-		// Steam card's "from milk weight" state, the calibration sheet and its
-		// persistence come with the shells' phase.
+		// Steam from milk weight (#848) lives in `#lib/steam/store`.
 		case 'SteamFromMilk':
 		case 'SteamCalibrationChanged':
 		case 'SteamStopRecorded':

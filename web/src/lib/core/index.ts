@@ -36,6 +36,7 @@ import type {
 } from './crema-core';
 import type { CalTarget, MmrRegister } from './crema-core';
 import type { Container, ScaleRole } from './crema-core';
+import type { CalibrationPoint, SteamCalibration, SteamMilkView } from './crema-core';
 import type { ShotQualityInput, ShotQualityReport, SawModelLoad, FlowCalView, FlowCalShotLine, RetentionView } from './crema-core';
 import type { FlashBlocker, FlashShellConditions, FlashStep } from './crema-core';
 import type {
@@ -1218,6 +1219,28 @@ export interface CremaCore {
 	 * over a time set from milk weight.
 	 */
 	setSteamTime(seconds: number): Promise<CoreOutput>;
+	/** Steam from milk weight on or off (`CremaCore::set_steam_from_milk`, #847). */
+	setSteamFromMilk(enabled: boolean): Promise<CoreOutput>;
+	/** The Steam card's "from milk weight" state now; changes arrive as `SteamFromMilk`. */
+	steamFromMilkView(): Promise<SteamMilkView>;
+	/** −5 s on the running steam (#848): a stop request, never a timer write. */
+	steamStopSooner(): Promise<CoreOutput>;
+	/** "Top up 5 s" (#848): the next steam runs 5 s. Does nothing unless offered. */
+	steamTopUp(): Promise<CoreOutput>;
+	/** The calibration sheet opened or closed (#848): 120 s on the DE1's timer while open. */
+	setSteamCalibrating(open: boolean): Promise<CoreOutput>;
+	/** Seconds `milkG` would steam with `point` saved, or null when it gives no time. */
+	steamCalibrationPreview(point: CalibrationPoint, milkG: number): Promise<number | null>;
+	/** Every DE1's steam calibration and stops, saved on `SteamCalibrationChanged`. */
+	steamCalibrationJson(): Promise<string>;
+	/** Seed the steam calibration from its stored document (null: none). */
+	loadSteamCalibrationJson(json: string | null): Promise<CoreOutput>;
+	/** The connected DE1's steam calibration (empty before its serial is read). */
+	steamCalibrationPoints(): Promise<SteamCalibration>;
+	/** Add a point to the connected DE1's calibration. Throws the core's reason. */
+	addSteamCalibrationPoint(point: CalibrationPoint): Promise<CoreOutput>;
+	/** Remove the connected DE1's points made at `atMs`. */
+	removeSteamCalibrationPoint(atMs: number): Promise<CoreOutput>;
 	/** Tell the firmware whether the user is present (distinct from feature flags). */
 	setUserPresent(present: boolean): Promise<CoreOutput>;
 	/** Set the firmware feature-flag bitmask (distinct from user-present). */
@@ -2095,6 +2118,39 @@ async function createCore(): Promise<CremaCore> {
 		},
 		async setSteamTime(seconds) {
 			return parseOutput(bridge.set_steam_time(seconds));
+		},
+		async setSteamFromMilk(enabled) {
+			return parseOutput(bridge.set_steam_from_milk(enabled));
+		},
+		async steamFromMilkView() {
+			return JSON.parse(bridge.steam_from_milk_view_json()) as SteamMilkView;
+		},
+		async steamStopSooner() {
+			return parseOutput(bridge.steam_stop_sooner());
+		},
+		async steamTopUp() {
+			return parseOutput(bridge.steam_top_up());
+		},
+		async setSteamCalibrating(open) {
+			return parseOutput(bridge.set_steam_calibrating(open));
+		},
+		async steamCalibrationPreview(point, milkG) {
+			return bridge.steam_calibration_preview(JSON.stringify(point), milkG) ?? null;
+		},
+		async steamCalibrationJson() {
+			return bridge.steam_calibration_json();
+		},
+		async loadSteamCalibrationJson(json) {
+			return parseOutput(bridge.load_steam_calibration_json(json));
+		},
+		async steamCalibrationPoints() {
+			return JSON.parse(bridge.steam_calibration_points_json()) as SteamCalibration;
+		},
+		async addSteamCalibrationPoint(point) {
+			return parseOutput(bridge.add_steam_calibration_point(JSON.stringify(point)));
+		},
+		async removeSteamCalibrationPoint(atMs) {
+			return parseOutput(bridge.remove_steam_calibration_point(BigInt(atMs)));
 		},
 		async setUserPresent(present) {
 			return parseOutput(bridge.set_user_present(present));

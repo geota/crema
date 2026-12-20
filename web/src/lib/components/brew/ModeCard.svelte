@@ -1,4 +1,5 @@
 <script lang="ts">
+	import type { Snippet } from 'svelte';
 	import Icon from '#lib/icons/Icon.svelte';
 	/**
 	 * `ModeCard` — the Phase card's stand-in while a service mode runs.
@@ -29,7 +30,8 @@
 		targetSec,
 		pct,
 		targetValue,
-		targetUnit
+		targetUnit,
+		children
 	}: {
 		/** Mode noun — "Steam" | "Hot water" | "Flush", matching the foot chips. */
 		label: string;
@@ -44,9 +46,11 @@
 		/** Progress 0–100 toward [targetSec]. */
 		pct: number;
 		/** The mode's configured target, already in display units. */
-		targetValue: string;
+		targetValue?: string;
 		/** Unit suffix for [targetValue], e.g. `°C`, `ml`. */
-		targetUnit: string;
+		targetUnit?: string;
+		/** Under the bar, in place of the target (steam's lines and buttons, #848). */
+		children?: Snippet;
 	} = $props();
 </script>
 
@@ -67,6 +71,9 @@
 			<span style="width:{Math.min(100, pct)}%; background:{color}"></span>
 		</div>
 	</div>
+	{#if children}
+		{@render children()}
+	{:else}
 	<!-- The mode's configured target, unlabelled and right-aligned under the
 	     live value it is the ceiling for. "Target" spelled out earned nothing:
 	     the number sits directly beneath `elapsed / total` in a card headed by
@@ -74,6 +81,7 @@
 	<div class="crema-stopcond-top mode-target">
 		<span class="crema-stopcond-val">{targetValue}<em>{targetUnit}</em></span>
 	</div>
+	{/if}
 </div>
 
 <style>

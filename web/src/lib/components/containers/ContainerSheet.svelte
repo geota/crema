@@ -126,22 +126,22 @@
 
 {#snippet foot()}
 	<!-- Pinned with Save, so neither is under the fold. -->
-	{#if warning}<p class="cs-warn" role="status">{warning}</p>{/if}
-	<p class="cs-error" role="alert">{refused ?? ''}</p>
-	<div class="cs-foot">
-		<button type="button" class="cs-btn" onclick={onClose}>Cancel</button>
-		<button type="button" class="cs-btn is-filled" onclick={save}>Save</button>
+	{#if warning}<p class="sf-warn" role="status">{warning}</p>{/if}
+	<p class="sf-error" role="alert">{refused ?? ''}</p>
+	<div class="sf-foot">
+		<button type="button" class="sf-btn" onclick={onClose}>Cancel</button>
+		<button type="button" class="sf-btn is-filled" onclick={save}>Save</button>
 	</div>
 {/snippet}
 
 <PhoneSheet open {onClose} title={start ? 'Edit container' : 'Add container'} dialog={!phoneLayout.current} {foot}>
-	<div class="cs-rows">
-		<div class="cs-row">
+	<div class="sf-rows">
+		<div class="sf-row">
 			<div>
-				<label class="cs-title" for="{uid}-weight">Empty weight</label>
-				<div class="cs-sub" id="{uid}-weight-sub">{weightSub}</div>
+				<label class="sf-title" for="{uid}-weight">Empty weight</label>
+				<div class="sf-sub" id="{uid}-weight-sub">{weightSub}</div>
 			</div>
-			<span class="cs-num">
+			<span class="sf-num">
 				<input
 					id="{uid}-weight"
 					type="text"
@@ -152,21 +152,21 @@
 				/>{unit}
 			</span>
 		</div>
-		<div class="cs-row">
-			<label class="cs-title" for="{uid}-name">Name</label>
-			<input id="{uid}-name" class="cs-text" type="text" autocomplete="off" bind:value={name} />
+		<div class="sf-row">
+			<label class="sf-title" for="{uid}-name">Name</label>
+			<input id="{uid}-name" class="sf-text" type="text" autocomplete="off" bind:value={name} />
 		</div>
-		<div class="cs-row is-stacked">
+		<div class="sf-row is-stacked">
 			<div>
-				<div class="cs-title">Shape</div>
-				<div class="cs-sub">Only the icon. It never changes what Crema does.</div>
+				<div class="sf-title">Shape</div>
+				<div class="sf-sub">Only the icon. It never changes what Crema does.</div>
 			</div>
 			<StSegment label="Shape" value={shape} options={shapeOptions} onChange={(v) => (shape = v as ContainerShape)} />
 		</div>
-		<div class="cs-row is-stacked">
+		<div class="sf-row is-stacked">
 			<div>
-				<div class="cs-title">Usually on</div>
-				<div class="cs-sub">Where Crema looks for it.</div>
+				<div class="sf-title">Usually on</div>
+				<div class="sf-sub">Where Crema looks for it.</div>
 			</div>
 			<StSegment
 				label="Usually on"
@@ -179,10 +179,10 @@
 				onChange={(v) => (usualScale = v as UsualScale)}
 			/>
 		</div>
-		<div class="cs-row is-stacked">
+		<div class="sf-row is-stacked">
 			<div>
-				<div class="cs-title">Usually holds</div>
-				<div class="cs-sub">Used only when no recipe step says what you're weighing.</div>
+				<div class="sf-title">Usually holds</div>
+				<div class="sf-sub">Used only when no recipe step says what you're weighing.</div>
 			</div>
 			<StSegment
 				label="Usually holds"
@@ -196,149 +196,28 @@
 				onChange={(v) => (holds = v as Holds)}
 			/>
 			{#if holds === 'other'}
-				<input class="cs-text is-wide" type="text" aria-label="What it usually holds" autocomplete="off" bind:value={otherContents} />
+				<input class="sf-text is-wide" type="text" aria-label="What it usually holds" autocomplete="off" bind:value={otherContents} />
 			{/if}
 		</div>
-		<div class="cs-row">
+		<div class="sf-row">
 			<div>
-				<label class="cs-title" for="{uid}-cap">Holds up to</label>
-				<div class="cs-sub" id="{uid}-cap-sub">Optional. Warns when you overfill.</div>
+				<label class="sf-title" for="{uid}-cap">Holds up to</label>
+				<div class="sf-sub" id="{uid}-cap-sub">Optional. Warns when you overfill.</div>
 			</div>
-			<span class="cs-num">
+			<span class="sf-num">
 				<input id="{uid}-cap" type="text" inputmode="decimal" aria-describedby="{uid}-cap-sub" bind:value={capacityText} />{unit}
 			</span>
 		</div>
 		{#if start}
-			<div class="cs-row">
+			<div class="sf-row">
 				<div>
-					<div class="cs-title">Delete {start.name}</div>
-					<div class="cs-sub">
+					<div class="sf-title">Delete {start.name}</div>
+					<div class="sf-sub">
 						If it's on a scale now, it's cleared. Backups keep a note that it was deleted, so restores don't bring it back.
 					</div>
 				</div>
-				<button type="button" class="cs-btn is-danger" onclick={remove}>Delete</button>
+				<button type="button" class="sf-btn is-danger" onclick={remove}>Delete</button>
 			</div>
 		{/if}
 	</div>
 </PhoneSheet>
-
-<style>
-	.cs-rows {
-		font-family: var(--font-sans);
-	}
-	.cs-row {
-		display: grid;
-		grid-template-columns: 1fr auto;
-		gap: 16px;
-		align-items: center;
-		min-height: 56px;
-		padding: 12px 0;
-		border-bottom: 1px solid rgba(var(--tint-rgb), 0.06);
-	}
-	.cs-row:last-child {
-		border-bottom: 0;
-	}
-	.cs-row.is-stacked {
-		grid-template-columns: minmax(0, 1fr);
-		gap: 10px;
-	}
-	.cs-title {
-		font-size: 15px;
-		font-weight: 500;
-		color: var(--fg-1);
-		overflow-wrap: anywhere;
-	}
-	.cs-sub {
-		margin-top: 2px;
-		font-size: 12.5px;
-		line-height: 1.4;
-		color: var(--fg-3);
-	}
-	.cs-row :global(.st-segment) {
-		flex-wrap: wrap;
-		justify-self: start;
-		border-radius: 22px;
-	}
-	.cs-row :global(.st-segment > button) {
-		min-height: 36px;
-		font-size: 13px;
-	}
-	.cs-text,
-	.cs-num input {
-		box-sizing: border-box;
-		min-height: 44px;
-		padding: 0 12px;
-		border: 1px solid var(--field-border);
-		border-radius: var(--radius-sm, 8px);
-		background: var(--bg-sunken, var(--bg-page));
-		color: var(--fg-1);
-		font: 16px var(--font-sans);
-	}
-	.cs-text {
-		width: min(200px, 46vw);
-	}
-	.cs-text.is-wide {
-		width: 100%;
-	}
-	.cs-num {
-		display: inline-flex;
-		align-items: center;
-		gap: 8px;
-		font: 14px var(--font-mono);
-		color: var(--fg-3);
-	}
-	.cs-num input {
-		width: 96px;
-		font-family: var(--font-mono);
-		text-align: right;
-	}
-	.cs-text:focus,
-	.cs-num input:focus {
-		outline: none;
-		border-color: var(--copper-400);
-	}
-	.cs-warn {
-		margin: 0 0 8px;
-		padding: 10px 12px;
-		border-radius: 12px;
-		background: rgba(var(--warning-rgb), 0.1);
-		color: var(--fg-2);
-		font: 13px/1.4 var(--font-sans);
-	}
-	.cs-error {
-		margin: 0 0 8px;
-		color: var(--danger);
-		font: 13px/1.4 var(--font-sans);
-	}
-	.cs-error:empty {
-		display: none;
-	}
-	.cs-foot {
-		display: flex;
-		justify-content: flex-end;
-		gap: 8px;
-	}
-	.cs-btn {
-		min-height: 44px;
-		padding: 0 18px;
-		border: 0;
-		border-radius: var(--radius-pill);
-		background: transparent;
-		box-shadow: inset 0 0 0 1px rgba(var(--tint-rgb), 0.16);
-		color: var(--fg-1);
-		font: 600 14px var(--font-sans);
-		cursor: pointer;
-	}
-	.cs-btn.is-filled {
-		background: var(--copper-500);
-		box-shadow: none;
-		color: var(--fg-on-accent);
-	}
-	.cs-btn.is-danger {
-		color: var(--danger);
-	}
-	.cs-btn:focus-visible {
-		outline: none;
-		box-shadow: var(--shadow-focus);
-	}
-</style>
