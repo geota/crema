@@ -6,16 +6,22 @@ import coffee.crema.beans.BeanLibrary
 import coffee.crema.beans.LibraryStore
 import coffee.crema.core.Bean
 import coffee.crema.core.CremaBridge
+import coffee.crema.core.HistoryApplied
 import coffee.crema.core.HistoryRecovery
 import coffee.crema.core.HistoryRole
+import coffee.crema.core.HistoryRowIn
+import coffee.crema.core.HistoryWrite
 import coffee.crema.core.NotificationSource
 import coffee.crema.core.ShotCaptureContext
 import coffee.crema.persist.SafeFile
 import coffee.crema.ui.coreJson
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.float
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -182,6 +188,37 @@ class RecipeCaptureJournalTest {
         }
     }
 
+    /** #1187: an older version's refusal left the item's sequence consumed.
+     * The next start sends the item again, once the store proves it never landed. */
+    @Test
+    fun `a capture refused before is sent again at the next start`() = runBlocking<Unit> {
+        seed()
+        val path = File(app.filesDir, "recipe-refused.db")
+        val db = HistoryDbBridge.createRecovery(path, HistoryDbBridge.options(HistoryRole.AUTHORITY), HistoryRecovery(emptyList(), "{}"))
+        val core = CremaBridge()
+        try {
+            core.onNotification(NotificationSource.DE1_STATE, byteArrayOf(2, 0), 0uL)
+            core.setWallClock(0uL, 100_000uL)
+            val item = lib.withRecipeCut { library, journal ->
+                val arm = core.recipeArmLocalJson("""{"facts":${RecipeCaptureCut(db, journal, library).facts(18f)},"at":{"monoMs":0,"wallMs":100000},
+                    "recipe":{"v":1,"id":"recipe:example","name":"Example drink","steps":[
+                    {"id":"s_shot0000","kind":"shot","profile":{"type":"profile","id":"profile:example","name":"Example"},"doseG":18,"yieldTarget":{"mode":"grams","value":36}}],"createdAt":1,"updatedAt":1},"arm":{},"validation":{}}""")
+                journal.persist(journal.prepare(obj(arm), 100_000))
+            }
+            // The older version's refusal: rolled back, the sequence consumed.
+            val envelope = item.envelope
+            val refused = db.now { it.apply(envelope.getValue("tab").jsonPrimitive.content, 1uL, 100_000L, HistoryWrite.Upsert(listOf(HistoryRowIn("[]", null, false)))) }
+            assertTrue(refused is HistoryApplied.Refused)
+            assertEquals("blocked", obj(db.now { it.recipeCaptureDelivery(item.raw) }).getValue("state").jsonPrimitive.content)
+            cut(db) { c -> assertEquals(item.raw, assertNotNull(c.recover()).item.raw) }
+            assertFalse(journalFile.exists())
+            assertEquals("committed", obj(db.now { it.recipeCaptureDelivery(item.raw) }).getValue("state").jsonPrimitive.content)
+        } finally {
+            db.closeAll()
+            core.close()
+        }
+    }
+
     /** Arm a two-shot run on [core] and complete its first shot. */
     private suspend fun armAndPull(db: HistoryDbBridge, core: CremaBridge) {
         core.onNotification(NotificationSource.DE1_STATE, byteArrayOf(2, 0), 0uL)
@@ -276,6 +313,162 @@ class RecipeCaptureJournalTest {
             fifo.close()
             core.close()
             db.closeAll()
+        }
+    }
+
+    /** #1187: an entry the core can't cut is set aside and its shot kept as
+     * a plain one. */
+    @Test
+    fun `an inbox entry the core cannot cut keeps its shot without the recipe`() = runBlocking<Unit> {
+        seed()
+        val db = HistoryDbBridge.createRecovery(File(app.filesDir, "uncut.db"),
+            HistoryDbBridge.options(HistoryRole.AUTHORITY), HistoryRecovery(emptyList(), "{}"))
+        val core = CremaBridge()
+        val inbox = RecipeCaptureInbox(File(app.filesDir, "uncut-inbox"))
+        val fifo = RecipeCaptureFifo(core, coreJson, inbox)
+        try {
+            armAndPull(db, core)
+            val entry = assertNotNull(core.recipeHeadEntryJson(assertNotNull(core.recipePendingCapture()),
+                coreJson.encodeToString(ShotCaptureContext.serializer(), physical(1u).shot)))
+            core.recipeAckEntryJson(entry)
+            // An aborted pull that no longer says it was: no capture can be made of it.
+            inbox.append(entry.replace("\"wasDiscarded\":true", "\"wasDiscarded\":false").also { assertTrue(it != entry) }, 18f, null)
+            val shot = obj(entry).getValue("capture").jsonObject.getValue("shot").jsonObject
+            val id = shot.getValue("id").jsonPrimitive.content
+            val receipt = cut(db) { c ->
+                fifo.drain(c, null, 102_000, unownedFor = { ordinary, _ -> kotlinx.serialization.json.buildJsonObject {
+                    put("rowJson", kotlinx.serialization.json.JsonPrimitive(ordinary.storedShotJson))
+                } })
+            }.single()
+            assertTrue(receipt.item.unowned)
+            val row = obj(db.now { it.get(listOf(id)) }.single().rowJson)
+            assertNull(row["run"])
+            assertEquals("1000", row.getValue("record").jsonObject.getValue("duration").jsonPrimitive.content)
+            assertEquals(1, row.getValue("record").jsonObject.getValue("samples").jsonArray.size)
+            assertEquals(0, inbox.size())
+            assertFalse(journalFile.exists())
+            val aside = Json.parseToJsonElement(File(app.filesDir, RecipeCaptureJournal.REFUSED_NAME).readText()).jsonArray.single().jsonObject
+            assertEquals(id, aside.getValue("entry").jsonObject.getValue("entry").jsonPrimitive.content.let(::obj).getValue("id").jsonPrimitive.content)
+        } finally {
+            fifo.close()
+            core.close()
+            db.closeAll()
+        }
+    }
+
+    private fun plan(row: String, before: Float, after: Float) =
+        """{"rowId":"$row","bag":{"beanId":"bean:example","weight":{"remaining":$before,"bagSize":40.0}},"debit":{"remaining":$after,"bagDebit":${before - after},"emptied":false}"""
+
+    /** A real capture's envelope, closing with an espresso and a hand brew from one bag. */
+    private fun RecipeCaptureCut.mixedClose(core: CremaBridge, shotBefore: Float = 40f): RecipeCaptureJournal.Item {
+        fun row(id: String, took: Float, brew: String = "") = JsonObject(mapOf("pulled" to JsonPrimitive(false), "row_json" to JsonPrimitive(
+            """{"formatVersion":1,"id":"$id","completedAt":100500,"bagDebit":$took,$brew"bean":{"beanId":"bean:example","name":"Example bag"},""" +
+                """"run":{"runId":"run:example","stepId":"s_shot0000","stepNo":1,"stepCount":1},"record":{"duration":1000,"samples":[]}}""")))
+        val arm = obj(core.recipeArmLocalJson("""{"facts":${facts(18f)},"at":{"monoMs":0,"wallMs":100000},
+            "recipe":{"v":1,"id":"recipe:example","name":"Example drink","steps":[
+            {"id":"s_shot0000","kind":"shot","profile":{"type":"profile","id":"profile:example","name":"Example"},"doseG":18,"yieldTarget":{"mode":"grams","value":36}}],"createdAt":1,"updatedAt":1},"arm":{},"validation":{}}"""))
+        return prepare(JsonObject(arm + mapOf(
+            "rows" to JsonArray(listOf(row("shot:example", 18f), row("brew:example", 12f, "\"brewMethod\":\"v60\","))),
+            "component_debit" to obj(plan("shot:example", shotBefore, shotBefore - 18f) + ""","doseG":18.0}"""),
+            "brew_debit" to obj(plan("brew:example", 22f, 10f) + "}"),
+        )), 100_500)
+    }
+
+    private fun taken(db: HistoryDbBridge) = db.now { it.get(listOf("shot:example", "brew:example")) }.associate {
+        val row = obj(it.rowJson)
+        assertNull(row["run"])
+        row.getValue("id").jsonPrimitive.content to row.getValue("bagDebit").jsonPrimitive.float
+    }
+
+    /** #1187: the app dies at each rename in turn while a refused close becomes plain shots. */
+    @Test
+    fun `a refused close keeps its espresso and its hand brew, each debited once`() = runBlocking<Unit> {
+        var at = 1
+        while (true) {
+            seed()
+            val db = HistoryDbBridge.createRecovery(File(app.filesDir, "recipe-mixed-$at.db"), HistoryDbBridge.options(HistoryRole.AUTHORITY), HistoryRecovery(emptyList(), "{}"))
+            val core = CremaBridge()
+            var step = 0
+            try {
+                cut(db) { c ->
+                    val item = c.mixedClose(core)
+                    RecipeCaptureCut.refuseForTest = { "Example refusal" }
+                    SafeFile.beforeRename = { if (++step >= at) throw IOException("killed at $at") }
+                    runCatching { c.commit(item) }
+                }
+                SafeFile.beforeRename = {}
+                cut(db) { it.recover() }
+                assertFalse(journalFile.exists())
+                val never = step < at
+                assertEquals(mapOf("shot:example" to 18f, "brew:example" to 12f), taken(db), "killed at $at")
+                assertEquals(10f, lib.load().beans.single().remaining, "killed at $at")
+                if (never) break
+            } finally {
+                SafeFile.beforeRename = {}
+                RecipeCaptureCut.refuseForTest = { null }
+                core.close()
+                db.closeAll()
+            }
+            at++
+        }
+        assertTrue(at > 5, "$at: every save was a kill once")
+    }
+
+    /** #1187: a bag that changed meanwhile isn't touched, and the rows don't claim it was. */
+    @Test
+    fun `a refused shot whose bag has another weight is kept without a debit`() = runBlocking<Unit> {
+        seed()
+        val db = HistoryDbBridge.createRecovery(File(app.filesDir, "recipe-moved.db"), HistoryDbBridge.options(HistoryRole.AUTHORITY), HistoryRecovery(emptyList(), "{}"))
+        val core = CremaBridge()
+        val said = mutableListOf<String>()
+        try {
+            RecipeCaptureCut.refuseForTest = { "Example refusal" }
+            lib.withRecipeCut { library, journal ->
+                val c = RecipeCaptureCut(db, journal, library, onRefused = said::add)
+                c.commit(c.mixedClose(core, shotBefore = 30f))
+            }
+            assertEquals(mapOf("shot:example" to 0f, "brew:example" to 0f), taken(db))
+            assertEquals(40f, lib.load().beans.single().remaining)
+            assertEquals(2, said.count { "without its bag update" in it }, "$said")
+        } finally {
+            RecipeCaptureCut.refuseForTest = { null }
+            core.close()
+            db.closeAll()
+        }
+    }
+
+    /** #1187: the set-aside file keeps the shots' entries longest, and never grows without end. */
+    @Test
+    fun `refused entries are kept up to a limit, the session's own going first`() {
+        val journal = RecipeCaptureJournal(journalFile)
+        fun ids() = Json.parseToJsonElement(File(app.filesDir, RecipeCaptureJournal.REFUSED_NAME).readText()).jsonArray
+            .map { it.jsonObject.getValue("id").jsonPrimitive.content }
+        fun aside(id: String, stateOnly: Boolean) = journal.setAside(id, 1, "Example refusal", JsonObject(emptyMap()), stateOnly)
+        aside("shot:0", false)
+        repeat(RecipeCaptureJournal.REFUSED_LIMIT + 5) { aside("state:$it", true) }
+        assertEquals(RecipeCaptureJournal.REFUSED_LIMIT, ids().size)
+        assertEquals(listOf("shot:0", "state:6"), ids().take(2))
+        repeat(RecipeCaptureJournal.REFUSED_LIMIT) { aside("shot:${it + 1}", false) }
+        assertEquals((1..RecipeCaptureJournal.REFUSED_LIMIT).map { "shot:$it" }, ids())
+    }
+
+    /** #1187: a plain shot whose rename failed must not outlive the capture
+     * it was to replace, or it would be delivered beside it. */
+    @Test
+    fun `a retired capture takes its unfinished replacement with it`() {
+        val journal = RecipeCaptureJournal(journalFile)
+        try {
+            val item = journal.persist(journal.prepare(obj("""{"rows":[]}"""), 1, "example"))
+            SafeFile.beforeRename = { throw IOException("killed") }
+            assertFails { journal.replace(item, obj("""{"rowJson":null}""")) }
+            SafeFile.beforeRename = {}
+            assertTrue(recipeJournalStaged(journalFile).exists())
+            assertEquals(item.raw, journal.read()?.raw)
+            journal.retire(item)
+            assertNull(journal.read())
+            assertFalse(recipeJournalPending(journalFile))
+        } finally {
+            SafeFile.beforeRename = {}
         }
     }
 

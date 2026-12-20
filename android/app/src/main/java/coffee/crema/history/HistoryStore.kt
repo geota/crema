@@ -1363,6 +1363,9 @@ class HistoryStore(
     /** Staged local-only transaction seam. No production owner calls this until
      * the UI library edits and row/series readers share the capture boundary.
      * Lock order: history writer, library save queue, authority source lock. */
+    /** A refused capture's reason, for the app's log. */
+    internal var recipeRefused: (String) -> Unit = ::persistLine
+
     internal suspend fun <T> withRecipeCaptureCut(
         library: LibraryStore,
         onRecovered: (RecipeCaptureJournal.Item) -> Unit = {},
@@ -1374,7 +1377,7 @@ class HistoryStore(
         try {
             library.withRecipeCut { cut, journal ->
                 a.source.lock.withThreadLock {
-                    val capture = RecipeCaptureCut(a.db, journal, cut, receipts::add, ordinaryIds::add)
+                    val capture = RecipeCaptureCut(a.db, journal, cut, receipts::add, ordinaryIds::add, recipeRefused)
                     val recovered = capture.recover(onRecovered)
                     block(capture, recovered)
                 }

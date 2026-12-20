@@ -411,6 +411,24 @@ class RecipeRunVmTest {
         assertTrue(run(vm).view?.runId == null || run(vm).view?.phase == RunPhase.Ended, "the run ended")
     }
 
+    /** #1187: the core keeps an ended run, and the next cup checkpoint names
+     * it. The store refused that, and every later capture waited behind it. */
+    @Test fun `a checkpoint after a recipe was ended early lands, and the next arm too`() {
+        val vm = session()
+        val doc = """{"v":1,"id":"recipe:example-ended","name":"Example","steps":[""" +
+            """{"id":"s_wait0000","kind":"wait","durationS":30,"advance":"manual"},$shotStep],"createdAt":1,"updatedAt":1}"""
+        vm.recipeRun.recipeDocJson = { id -> doc.takeIf { id == "recipe:example-ended" } }
+        assertTrue(arm(vm, "recipe:example-ended"))
+        assertTrue(act(vm, RunActionKind.Start))
+        assertTrue(act(vm, RunActionKind.Next), "on to the shot")
+        assertTrue(act(vm, RunActionKind.End), "ended before any shot")
+        val controller = VmHarness.library(vm)
+        VmHarness.onMain("the cup's checkpoint") { controller.recipeCheckpoint(60_000, System.currentTimeMillis()) }
+        assertFalse(controller.recipeLibraryBlockedForTest)
+        assertFalse(run(vm).stopped)
+        assertTrue(arm(vm, "recipe:example-ended"), "the next arm lands")
+    }
+
     @Test fun `a hand step that closes a recipe with a skipped shot sends the group's evidence`() {
         val vm = session()
         val wait = { id: String -> """{"id":"$id","kind":"wait","durationS":30,"advance":"manual"}""" }

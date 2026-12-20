@@ -288,15 +288,21 @@ test('actual dormant app boot recovers the prior journal, orders live core input
 		});
 		try {
 			await advance(100);
-			await expect(drive(app.localRecipeRunnerAction({ runId: failedRun, stepId: 's_shot0000', action: RunActionKind.MarkDone }))).rejects.toThrow('lost journal acknowledgement');
+			const answered = vi.spyOn(app as unknown as { applyCoreOutput(out: unknown): void }, 'applyCoreOutput');
+			const failed = await drive(app.localRecipeRunnerAction({ runId: failedRun, stepId: 's_shot0000', action: RunActionKind.MarkDone }).catch((e: unknown) => e));
+			expect(failed).toMatchObject({ message: 'lost journal acknowledgement' });
+			// What the core answered reached the app, saved or not (#1187).
+			expect(answered.mock.calls.map(([out]) => out)).toContain((failed as { output: { output: unknown } }).output.output);
+			answered.mockRestore();
 			const pending = (await drive(recipeJournal.read())) as CaptureItem;
 			expect(pending.capture.rows).toHaveLength(1);
 			expect(await drive(tab.client.once('recipeCaptureDelivery', pending))).toEqual({ state: 'ready' });
 			expect(await checkpoint()).toEqual(predecessor);
 			const ingress = vi.spyOn(raw, 'onNotification');
 			try {
-				await expect(drive(core.onNotification('De1State', new Uint8Array([4, 5]), await advance(100)))).rejects.toThrow('Local recipe input stopped');
-				expect(ingress).not.toHaveBeenCalled();
+				// The DE1 and the scales still reach the core (#1187); nothing is delivered.
+				await drive(core.onNotification('De1State', new Uint8Array([4, 5]), await advance(100)));
+				expect(ingress).toHaveBeenCalledTimes(1);
 				expect(await drive(recipeJournal.read())).toEqual(pending);
 				expect(library.getBean('bean:example')?.remaining).toBe(remainingBeforeFault);
 			} finally { ingress.mockRestore(); }

@@ -60,7 +60,7 @@
 
 use std::time::Duration;
 
-use de1_domain::{CremaProfile, CupChanges, profile_bounds::MAX_PROFILE_STEPS};
+use de1_domain::{CremaProfile, CupChanges, RunAction, profile_bounds::MAX_PROFILE_STEPS};
 use de1_protocol::MachineState;
 use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
@@ -371,6 +371,10 @@ pub(crate) struct ShotStarter {
     start: Option<Start>,
     purge_at: Option<Duration>,
     flow_entry: Option<FlowEntry>,
+    /// A start dropped where no output was at hand
+    /// ([`drop_left_start`](CremaCore::drop_left_start)): its end, for the
+    /// next output ([`report_left_start`](CremaCore::report_left_start)).
+    left: Vec<Event>,
 }
 
 impl CremaCore {
@@ -381,6 +385,18 @@ impl CremaCore {
         profile: &CremaProfile,
         qc: &CupChanges,
         now: Duration,
+    ) -> StartShotResult {
+        self.start_shot_for(profile, qc, now, None)
+    }
+
+    /// [`start_shot`](Self::start_shot), for the recipe step `binding` was
+    /// tapped on if it came from the runner.
+    pub(crate) fn start_shot_for(
+        &mut self,
+        profile: &CremaProfile,
+        qc: &CupChanges,
+        now: Duration,
+        binding: Option<RunAction>,
     ) -> StartShotResult {
         self.invalidate_prepared_state();
         self.clock = self.clock.max(now);
@@ -398,8 +414,8 @@ impl CremaCore {
         }
         // Accepted: this start replaces any earlier one, and its binding.
         // A refused start (AlreadyStarting) leaves the pending one bound.
-        // A runner Start binds itself after this returns.
-        self.recipe_shot_binding = None;
+        self.report_left_start(&mut out);
+        self.recipe_shot_binding = binding;
         // This cup's changes go over the start's Quick Controls (#659).
         let merged = self.cup_qc_over(Some(profile), qc);
         if self.stops_on_weight(profile, &merged) && !self.scale_link().is_fresh() {
@@ -575,8 +591,6 @@ impl CremaCore {
         if !self.recipe_start_still_bound(out) {
             return;
         }
-        // Dispatched: the start is the machine's now.
-        self.recipe_shot_binding = None;
         self.set_start_phase(
             Phase::Requested {
                 since: self.clock,
@@ -585,7 +599,12 @@ impl CremaCore {
             },
             out,
         );
-        let _ = self.issue_state_request(MachineState::Espresso, Initiator::Start, None, out);
+        let issued = self.issue_state_request(MachineState::Espresso, Initiator::Start, None, out);
+        if issued != Some(false) {
+            // Sent: the start is the machine's now. Held, it stays bound
+            // until the guard lets it out (`drive_held_request`).
+            self.recipe_shot_binding = None;
+        }
     }
 
     fn set_start_phase(&mut self, phase: Phase, out: &mut CoreOutput) {
@@ -603,6 +622,7 @@ impl CremaCore {
 
     /// End the pending start with `end`.
     fn end_start(&mut self, end: StartEnd, out: &mut CoreOutput) {
+        self.report_left_start(out);
         self.recipe_shot_binding = None;
         if self.starter.start.take().is_some() {
             let message = end.message();
@@ -691,14 +711,36 @@ impl CremaCore {
     /// holds (the run or the step was replaced, or the run deactivated)
     /// is cancelled before anything is sent: false then.
     fn recipe_start_still_bound(&mut self, out: &mut CoreOutput) -> bool {
-        if self.recipe_start_binding_holds(
-            self.recipe_shot_binding.as_ref(),
-            de1_domain::MachineSession::Shot,
-        ) {
+        if self.shot_binding_holds() {
             return true;
         }
-        self.cancel_start(out);
+        self.drop_left_start();
+        self.report_left_start(out);
         false
+    }
+
+    /// The runner's shot start, if one is bound, still addresses its step.
+    pub(crate) fn shot_binding_holds(&self) -> bool {
+        self.recipe_start_binding_holds(
+            self.recipe_shot_binding.as_ref(),
+            de1_domain::MachineSession::Shot,
+        )
+    }
+
+    /// The shot's half of [`drop_left_start`](Self::drop_left_start). Nothing
+    /// is bound for a plain Start, or once Espresso went out.
+    pub(crate) fn drop_left_shot_start(&mut self) {
+        if !self.shot_binding_holds() {
+            let mut ended = CoreOutput::default();
+            self.cancel_start(&mut ended);
+            self.starter.left = ended.events;
+        }
+    }
+
+    /// Tell the shells of a start dropped since the last output. It runs
+    /// before any new start's progress, and on the tick at the latest.
+    pub(crate) fn report_left_start(&mut self, out: &mut CoreOutput) {
+        out.events.append(&mut self.starter.left);
     }
 
     /// A start is running, at any stage.

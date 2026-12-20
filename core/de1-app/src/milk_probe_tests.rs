@@ -790,7 +790,7 @@ fn arm_step(core: &mut CremaCore, step: serde_json::Value) {
     .unwrap();
     core.user_session.recipe_attribution = true;
     let now = core.recipe_now(core.clock);
-    core.user_session.recipe_run = Some(de1_domain::RecipeRun::arm(
+    *core.user_session.recipe_run.for_test() = Some(de1_domain::RecipeRun::arm(
         doc,
         de1_domain::RunArm::default(),
         "run:1".to_owned(),

@@ -1,0 +1,49 @@
+//! The current recipe run, and the one way to change it.
+//!
+//! [`RunSlot`]'s run is private to this file, so every change goes through
+//! [`CremaCore::set_recipe_run`] or [`CremaCore::change_recipe_run`], and
+//! both then drop a runner's Start the run has left
+//! ([`drop_left_start`](CremaCore::drop_left_start)). A change that skipped
+//! that could leave a pour, a steam or a shot to begin on its own later,
+//! with no new tap.
+use de1_domain::RecipeRun;
+
+use crate::CremaCore;
+
+/// The current recipe run: read anywhere, changed only through [`CremaCore`].
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RunSlot(Option<RecipeRun>);
+
+impl RunSlot {
+    pub(crate) const fn as_ref(&self) -> Option<&RecipeRun> {
+        self.0.as_ref()
+    }
+
+    pub(crate) const fn is_some(&self) -> bool {
+        self.0.is_some()
+    }
+
+    /// Set a run up directly, past the rule above.
+    #[cfg(test)]
+    pub(crate) const fn for_test(&mut self) -> &mut Option<RecipeRun> {
+        &mut self.0
+    }
+}
+
+impl CremaCore {
+    /// Replace the recipe run, or clear it.
+    pub(crate) fn set_recipe_run(&mut self, run: Option<RecipeRun>) {
+        self.user_session.recipe_run.0 = run;
+        self.drop_left_start();
+    }
+
+    /// Change the recipe run in place; `None` when there is none.
+    pub(crate) fn change_recipe_run<R>(
+        &mut self,
+        change: impl FnOnce(&mut RecipeRun) -> R,
+    ) -> Option<R> {
+        let changed = self.user_session.recipe_run.0.as_mut().map(change)?;
+        self.drop_left_start();
+        Some(changed)
+    }
+}

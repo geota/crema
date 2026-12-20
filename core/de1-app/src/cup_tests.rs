@@ -886,7 +886,7 @@ fn armed(core: &mut CremaCore, steps: serde_json::Value) {
         "createdAt": 1, "updatedAt": 1
     }))
     .unwrap();
-    core.user_session.recipe_run = Some(de1_domain::RecipeRun::arm(
+    *core.user_session.recipe_run.for_test() = Some(de1_domain::RecipeRun::arm(
         doc,
         de1_domain::RunArm::default(),
         "run:example".into(),
@@ -926,7 +926,12 @@ fn a_kept_shot_while_a_recipe_is_parked_ends_the_cup() {
             "profile": {"type": "profile", "id": "a", "name": "A"},
             "doseG": 18, "yieldTarget": {"mode": "grams", "value": 36}}]),
     );
-    core.user_session.recipe_run.as_mut().unwrap().de1_slept();
+    core.user_session
+        .recipe_run
+        .for_test()
+        .as_mut()
+        .unwrap()
+        .de1_slept();
     let out = shot(&mut core, 1_000, 12_000);
     assert_eq!(disposition(&out), Some(ShotDisposition::Record));
     let (reason, cleared) = ended(&out).expect("a plain shot ends the cup");

@@ -91,6 +91,8 @@ class EraseAllDataTest {
         }
         File(files, "bean-images").mkdirs()
         File(files, "bean-images/bean_1").writeText(old)
+        // Shots history refused with their recipe (#1187).
+        File(files, coffee.crema.history.RecipeCaptureJournal.REFUSED_NAME).writeText(old)
         File(files, "relay-lost").mkdirs()
         File(files, "relay-lost/relay-v4-1700000000000.json").writeText(old)
         // A newer build's SQLite history, after a rollback (#310 P0).
@@ -163,6 +165,26 @@ class EraseAllDataTest {
             assertEquals(null to null, saved.thermometerAddress to saved.thermometerName)
         } finally {
             VmHarness.end(store)
+        }
+    }
+
+    /** The refused recipe entries hold shots: if they stay, the erase says so (#1187). */
+    @Test
+    fun eraseReportsRefusedRecipeEntriesItCouldNotDelete() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        // A directory with a file in it can't be deleted as a file.
+        val stuck = File(app.filesDir, coffee.crema.history.RecipeCaptureJournal.REFUSED_NAME).apply { mkdirs() }
+        File(stuck, "entry").writeText(old)
+        val store = ViewModelStore()
+        try {
+            val vm = VmHarness.build(store)
+            VmHarness.awaitStartupLoaded(vm)
+            val erased = vm.eraseAll()
+            VmHarness.onMain("the erase finished") { erased.join() }
+            assertTrue(VmHarness.log(vm).any { "Erase: couldn't delete ${stuck.name}" in it }, "${VmHarness.log(vm)}")
+        } finally {
+            VmHarness.end(store)
+            stuck.deleteRecursively()
         }
     }
 
