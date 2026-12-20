@@ -10596,6 +10596,36 @@ data class RunRef (
 	val stepCount: UInt
 )
 
+/// A small label after a row's name.
+@Serializable
+data class RunRowTag (
+	val text: String,
+	/// Drawn as a warning.
+	val warn: Boolean
+)
+
+/// What a History row says about the recipe it came from.
+@Serializable
+data class RunRowView (
+	/// The recipe's name when it ran.
+	val name: String,
+	/// The recipe's picked glyph, as [`crate::RecipeSummary::icon`].
+	val icon: String? = null,
+	/// The hand brew's method, for a recipe without a glyph.
+	val method: String? = null,
+	/// Who it was for, as the row says now.
+	val drinker: String? = null,
+	/// "1 of 3", "partial", "recipe deleted".
+	val tags: List<RunRowTag>,
+	/// What the steps did that the row doesn't show itself.
+	val parts: String? = null,
+	/// "A recipe run · no shot", "guided, before recipes".
+	val note: String? = null,
+	/// How long a run with no shot and no hand brew took; the other rows
+	/// have their own time.
+	val time: String? = null
+)
+
 /// Where a save came from.
 @Serializable
 enum class SaveOrigin(val string: String) {
