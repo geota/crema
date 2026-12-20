@@ -217,6 +217,7 @@ internal class MachineConfigController(
         configureIdleSleep(state.idleSleepMin)
         pushSchedule()
         pushScaleButtons(state)
+        pushSteamFromMilk(state)
         // The saved mains pin (#651): before any telemetry, so volume never
         // integrates on the host clock while a pin is set.
         runCatching { bridge.setLineFrequencyOverride(state.lineFreqOverride) }
@@ -229,6 +230,14 @@ internal class MachineConfigController(
     fun pushScaleButtons(state: MainUiState) {
         runCatching { bridge.setScaleButtons(scaleButtonsJson(state.scaleButtons)) }
             .onFailure { appendLog("Set scale buttons failed: ${it.message}") }
+    }
+
+    /** "Steam from milk weight" and "Learn from my stops" (#848) to the core. A
+     *  remote's own core sets no steam time and learns nothing: the hub does.
+     *  Runs with [pushCoreInputs] and on every edit. */
+    fun pushSteamFromMilk(state: MainUiState) = lane.route("Steam from milk weight") {
+        bridge.setSteamLearnFromStops(state.mirror == null && state.steamLearnFromStops)
+        bridge.setSteamFromMilk(state.mirror == null && state.steamFromMilk)
     }
 
     // ── Quick-Controls steam / hot-water ──────────────────────────────────────

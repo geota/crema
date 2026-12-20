@@ -184,7 +184,11 @@ import coffee.crema.ui.components.CremaValueUnit
 import coffee.crema.ui.components.Eyebrow
 import coffee.crema.ui.components.PhIcon
 import coffee.crema.ui.components.RoasterMarkAvatar
+import coffee.crema.ui.components.SteamRestingCard
+import coffee.crema.ui.components.SteamRunCard
+import coffee.crema.ui.components.hasSteamRestingCard
 import coffee.crema.ui.theme.CremaTheme
+import coffee.crema.ui.steamTimeShownS
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -417,7 +421,14 @@ fun BrewScreen(
                             remember(ui.history.version, bid) { vm.lastMachineShotOf(bid) }
                         }
                     } else null
-                    if (mode != null) {
+                    val steamRun = ui.steamMilk.view?.running.takeIf { ui.machineStateName == MachineState.Steam }
+                    if (mode != null && steamRun != null) {
+                        // Steam from milk weight (#848): when it stops, −5 s and Stop.
+                        LiveReadouts(vm.live) { live ->
+                            SteamRunCard(ui, steamRun, live.modeElapsedMs, wide = true, onStopSooner = vm.steamMilk::stopSooner, onStop = vm::stopShot)
+                        }
+                        Spacer(Modifier.weight(1f))
+                    } else if (mode != null) {
                         val t = rememberModeTargets(ui)
                         LiveReadouts(vm.live) { live ->
                             ModeCard(
@@ -452,6 +463,10 @@ fun BrewScreen(
                         // read as a mostly-empty box. The slack goes here, so
                         // Stop conditions and Last shot stay anchored to the
                         // column's bottom edge exactly where Phase leaves them.
+                        Spacer(Modifier.weight(1f))
+                    } else if (!running && ui.hasSteamRestingCard()) {
+                        // The phase preview yields its slot to the steam card.
+                        SteamRestingCard(ui, wide = true, onTopUp = vm.steamMilk::topUp, onCalibrate = vm.steamMilk::openCalibration)
                         Spacer(Modifier.weight(1f))
                     } else if (dialInShot != null && status == null) {
                         // Same wrap-plus-spacer treatment while the dial-in card
@@ -655,7 +670,7 @@ fun BrewScreen(
                     preFlush = ui.preFlush,
                     steamPurge = ui.steamPurge,
                     channels = ui.chartChannels,
-                    qcSteamTimeS = ui.qcSteamTimeS.toDouble(),
+                    qcSteamTimeS = ui.steamTimeShownS().toDouble(),
                     qcSteamFlowMlS = ui.qcSteamFlowMlS.toDouble(),
                     qcSteamTempC = ui.qcSteamTempC.toDouble(),
                     qcHotWaterTempC = ui.qcHotWaterTempC.toDouble(),
@@ -680,6 +695,7 @@ fun BrewScreen(
                     onSteamEco = vm::setSteamEco,
                     onPreFlush = vm::setPreFlush,
                     onSteamPurge = vm::setSteamPurge,
+                    steamLine = { coffee.crema.ui.components.SteamCardLine(ui, onCalibrate = { quickOpen = false; vm.steamMilk.openCalibration() }) },
                     onSteamTime = { vm.setQcSteamTime(it.toFloat()) },
                     onSteamFlow = { vm.setQcSteamFlow(it.toFloat()) },
                     onSteamTemp = { vm.setQcSteamTemp(it.toFloat()) },

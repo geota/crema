@@ -444,6 +444,7 @@ class MainViewModel @JvmOverloads constructor(
     /** The learned warm-ups (#671): device-local, never in a backup. */
     private val warmupModelStore = coffee.crema.settings.WarmupModelStore(app)
     private val milkLeadStore = coffee.crema.settings.MilkLeadStore(app)
+    private val steamCalibrationStore = coffee.crema.settings.SteamCalibrationStore(app)
     /** This cup (#662), saved until it ends; device-local, never in a backup. */
     private val cupStore = coffee.crema.settings.CupStore(app)
     /** Water accumulation and the maintenance readouts ([MaintenanceController]). */
@@ -979,12 +980,17 @@ class MainViewModel @JvmOverloads constructor(
      * stale against a start queued on the lane.
      */
     private val coreTicker by lazy {
-        CoreTicker(viewModelScope) {
-            kotlinx.coroutines.withContext(lane.dispatcher) {
-                lane.applyJson(bridge.onTick(SystemClock.elapsedRealtime().toULong()))
-                refreshWeightChip()
-            }
-        }
+        CoreTicker(viewModelScope) { coreTick() }
+    }
+
+    /** One tick. The wall clock goes with it: the core stamps a steam's end
+     *  and a dose capture with it, and has no clock of its own. */
+    @androidx.annotation.VisibleForTesting
+    internal suspend fun coreTick() = kotlinx.coroutines.withContext(lane.dispatcher) {
+        val now = SystemClock.elapsedRealtime().toULong()
+        bridge.setWallClock(now, System.currentTimeMillis().toULong())
+        lane.applyJson(bridge.onTick(now))
+        refreshWeightChip()
     }
 
     /** The core's wake hint (`WakeAt`, F16): one one-shot tick on the core
@@ -1137,6 +1143,7 @@ class MainViewModel @JvmOverloads constructor(
             cancelPendingScalePairing()
             ble.disconnect(); connection.disconnectScale(); grinder.disconnect()
             thermometerController.onRoleSwitch()
+            steamMilk.closeCalibration()
         },
         connectScale = { connectScale() },
         scaleAttachWanted = {
@@ -1639,6 +1646,17 @@ class MainViewModel @JvmOverloads constructor(
         onStatus = { line -> appendLog(line) },
     )
 
+    /** Steam from milk weight (#848): the view, the calibration and its store. */
+    internal val steamMilk = SteamMilkController(
+        scope = viewModelScope,
+        lane = lane,
+        bridge = bridge,
+        store = steamCalibrationStore,
+        uiState = { _ui.value },
+        updateUi = { transform -> _ui.update(transform) },
+        log = { appendLog(it) },
+    )
+
     private val thermometerController: ThermometerController = ThermometerController(
         scope = viewModelScope,
         lane = lane,
@@ -1739,6 +1757,7 @@ class MainViewModel @JvmOverloads constructor(
             // and an unarmed auto-stop if the core is ever rebuilt some other
             // way (geota/crema#56). Pure core state, no BLE.
             session.pushStopTargets()
+            steamMilk.onDe1Ready()
             // "Keep connected in the background" sets up Android's "nearby"
             // association once — a few seconds in, once the machine state is
             // known (it only runs on an idle machine).
@@ -1755,6 +1774,7 @@ class MainViewModel @JvmOverloads constructor(
             presence.linkIdleSleep(false)
             // A steam-timeout packet still queued was for this link (#847).
             lane.de1LinkLost()
+            steamMilk.onDe1Dropped()
             // The last state the DE1 reported is history once the link is
             // gone. Until the next connect's StateInfo seed read lands, the
             // Brew hero must say "syncing", not replay "Idle" from before the
@@ -2427,6 +2447,16 @@ class MainViewModel @JvmOverloads constructor(
                     kotlinx.coroutines.delay(GRINDER_SNAPSHOT_MIN_MS)
                 }
         }
+        // …and its steam from milk weight (#848), with the snapshot.
+        viewModelScope.launch {
+            _ui.state.map { s -> s.steamMilkSnapshot().takeIf { s.mirror == null } }
+                .distinctUntilChanged()
+                .conflate()
+                .collect {
+                    if (_ui.value.mirror == null) proxy.pushConfig()
+                    kotlinx.coroutines.delay(GRINDER_SNAPSHOT_MIN_MS)
+                }
+        }
         viewModelScope.launch {
             _ui.state.map { brewScaleSnapshot(it).takeIf { _ -> it.mirror == null } }
                 .distinctUntilChanged().collect { if (_ui.value.mirror == null) proxy.pushConfig() }
@@ -2526,6 +2556,10 @@ class MainViewModel @JvmOverloads constructor(
                 if (!coffee.crema.saver.SaverFolder(app).cleanupAtLoad()) {
                     notifyUser("Couldn't clear temporary screensaver photos; cleanup will be retried")
                 }
+                // The steam calibration (#848) before the settings, whose load
+                // starts the DE1's connect.
+                runCatching { steamMilk.seed() }
+                    .onFailure { appendLog("Steam calibration load failed: ${it.message}") }
                 library.loadLibrary()
                 loadPrefs()
                 // Grinder records and bag grinds (#488): once the library and the
@@ -4475,6 +4509,20 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
+    /** "Steam from milk weight" (#848): the core follows it ([steamMilk]). */
+    fun setSteamFromMilk(on: Boolean) = editOwnSetting(Setting.STEAM_FROM_MILK) {
+        _ui.update { it.copy(steamFromMilk = on) }
+        machineConfig.pushSteamFromMilk(_ui.value)
+        persistPrefs()
+    }
+
+    /** "Learn from my stops" (#848), opt-in. */
+    fun setSteamLearnFromStops(on: Boolean) = editOwnSetting(Setting.STEAM_LEARN_FROM_STOPS) {
+        _ui.update { it.copy(steamLearnFromStops = on) }
+        machineConfig.pushSteamFromMilk(_ui.value)
+        persistPrefs()
+    }
+
     // ── Auto-connect (per device) ─────────────────────────────────────────────
 
     /** "Forget" the remembered DE1: asks first (#618), on both shells. */
@@ -5446,6 +5494,8 @@ class MainViewModel @JvmOverloads constructor(
         lane.post { runCatching { bridge.loadWarmupModelJson(null) } }
         // Nor learned thermometer leads (#853).
         lane.post { runCatching { bridge.loadMilkLeadJson(null) } }
+        // Nor the steam calibration and its stops (#848).
+        steamMilk.eraseInMemory()
         // This cup goes with the rest (#662): the core starts an empty one.
         lane.post { runCatching { lane.applyJson(bridge.loadCupJson(null, android.os.SystemClock.elapsedRealtime().toULong())) } }
         // Every preference back to its default in memory too (barista name,
@@ -5544,6 +5594,7 @@ class MainViewModel @JvmOverloads constructor(
         flowCalibrationStore.erase()
         warmupModelStore.erase()
         milkLeadStore.erase()
+        steamCalibrationStore.erase()
         cupStore.erase()
         // Sign-ins are personal data too (review 05 P2-1), and so are the
         // sync logs, settings and cursors (final review 04 P3-3).
