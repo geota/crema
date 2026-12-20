@@ -212,7 +212,7 @@ fun SteamRunCard(
             if (run.appStop) {
                 if (run.puffing) StripPill("Purge", onStop)
                 else {
-                    StripPill("−5 s", onStopSooner, filled = false, enabled = run.canStopSooner)
+                    StripPill("−5 s", onStopSooner, enabled = run.canStopSooner)
                     StripPill("Stop", onStop)
                 }
             }
@@ -245,7 +245,7 @@ fun SteamDoneCard(done: SteamDone, wide: Boolean, unit: String, onTopUp: () -> U
     } else SteamStrip(tagged) {
         if (topUp == SteamTopUp.Set) {
             SteamTitle("Set to 5 s", wide = false)
-            SteamSub(again)
+            MonoMeta(again)
         } else {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SteamTitle(steamed, wide = false, Modifier.weight(1f))
@@ -301,19 +301,13 @@ private fun SteamStrip(modifier: Modifier, tint: Color? = null, content: @Compos
 
 /** A small pill on the phone's strip, with a 40 dp touch target. */
 @Composable
-private fun StripPill(label: String, onClick: () -> Unit, filled: Boolean = true, enabled: Boolean = true) {
-    val padding = PaddingValues(horizontal = 14.dp)
-    val text: @Composable () -> Unit = { Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1) }
-    if (filled) androidx.compose.material3.FilledTonalButton(
-        onClick, Modifier.height(40.dp), enabled = enabled, contentPadding = padding,
+private fun StripPill(label: String, onClick: () -> Unit, enabled: Boolean = true) {
+    androidx.compose.material3.FilledTonalButton(
+        onClick, Modifier.height(40.dp), enabled = enabled, contentPadding = PaddingValues(horizontal = 14.dp),
         colors = androidx.compose.material3.ButtonDefaults.filledTonalButtonColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerHighest, contentColor = MaterialTheme.colorScheme.onSurface,
         ),
-    ) { text() }
-    else androidx.compose.material3.OutlinedButton(
-        onClick, Modifier.height(40.dp), enabled = enabled, contentPadding = padding,
-        colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
-    ) { text() }
+    ) { Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1) }
 }
 
 @Composable

@@ -60,6 +60,9 @@ import kotlin.math.roundToInt
 
 private val FINISHES_C = listOf(55f, 60f, 65f)
 
+/** A number and its unit never wrap apart. */
+private fun unbroken(text: String) = text.replace(' ', '\u00A0')
+
 /** A bottom sheet on the phone, a dialog of [title] and a close button on the tablet. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -140,11 +143,11 @@ fun CalibrateSteamSheet(
         }
         CremaSettingsRow(
             "About how hot was it?",
-            "Your guess. Crema doesn’t measure the milk. Too hot to hold is about ${coffee.crema.ui.formatTempCompact(60f, tempUnit)}.",
+            "Your guess. Crema doesn’t measure the milk. Too hot to hold is about ${unbroken(coffee.crema.ui.formatTempCompact(60f, tempUnit))}.",
             stacked = true, last = true,
         ) {
             CremaSegmentedButton(
-                options = FINISHES_C.map { SegOption(it.toString(), finishText(it, tempUnit)) },
+                options = FINISHES_C.map { SegOption(it.toString(), unbroken(finishText(it, tempUnit))) },
                 value = draft.finishC.toString(),
                 onChange = { picked -> draft = draft.copy(finishC = picked.toFloat()) },
                 uniform = true,

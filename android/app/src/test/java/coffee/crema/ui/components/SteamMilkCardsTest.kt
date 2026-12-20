@@ -156,7 +156,7 @@ class SteamMilkCardsTest {
         val stop = SteamStopRecord(atMs = System.currentTimeMillis() + 60_000, steamingS = 36f, fromMilk = false, by = SteamStopBy.Machine)
         steam = steam.copy(view = steam.view!!.copy(status = SteamMilkStatus.NoMilk, milkG = null), lastStop = stop)
         shown("150 g in 36 s at 1.2 ml/s, so 142 g would steam for 34 s.")
-        compose.onNodeWithText("≈ 65 °C").performScrollTo().performClick()
+        compose.onNodeWithText("≈\u00A065\u00A0°C").performScrollTo().performClick()
         compose.onNodeWithText("Save").performScrollTo().performClick()
         assertEquals(listOf(Triple(150f, 36f, 65f) to CalibrationSource.Guided), saved.map { Triple(it.milkG, it.seconds, it.finishC) to it.source })
         assertEquals(listOf("closed"), taps)
