@@ -5416,6 +5416,20 @@ impl CremaBridge {
     pub fn pick_json(&self, request: String) -> Result<String, CremaError> {
         self.core().pick_json(&request).map_err(crema_err)
     }
+    /// The config snapshot's recipe fields for the remotes (§7.1):
+    /// `{ records }` in, a `RecipeRelayFields` JSON out.
+    pub fn recipe_relay_fields_json(&self, input: String) -> Result<String, CremaError> {
+        self.core()
+            .recipe_relay_fields_json(&input)
+            .map_err(crema_err)
+    }
+    /// A remote's `setActiveRecipe` on this hub: `{ id, remote, hub, records }`
+    /// in, a `RelayRecipePick` JSON out. It decides and changes nothing.
+    pub fn relay_recipe_pick_json(&self, input: String) -> Result<String, CremaError> {
+        self.core()
+            .relay_recipe_pick_json(&input)
+            .map_err(crema_err)
+    }
     pub fn recipe_arm_local_json(&self, request: String) -> Result<String, CremaError> {
         self.local_recipe(|c| c.recipe_arm_local_json(&request))
     }

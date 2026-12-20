@@ -9,6 +9,7 @@ import type {
 	RecipeEditorView,
 	RecipeFacts,
 	RecipeTemplateInfo,
+	RecipeUpdateDiff,
 	ShotProfile,
 	SuggestedName
 } from '#lib/core/crema-core.js';
@@ -163,6 +164,34 @@ export function saveAsRecipePlan(source: SaveSource, sessions: CapturedSession[]
 
 export function recipeFromPlan(plan: SavePlan, ticked: boolean[], id: string, now: number): RecipeDocJson {
 	return call<RecipeDocJson>('recipe_from_plan', { plan, ticked, id, now });
+}
+
+// ── Update … from this (§4.6) ──────────────────────────────────────────
+
+/** A stored run record: JSON the core reads; only these fields are used here. */
+export type RunRecordJson = Record<string, unknown> & {
+	recipeId: string;
+	recipeName?: string | null;
+	parts?: unknown;
+};
+
+/** The ids of the history rows a run's shots wrote. */
+export function runShotIds(run: RunRecordJson): string[] {
+	const parts: unknown[] = Array.isArray(run.parts) ? run.parts : [];
+	return parts.flatMap((p) => {
+		const id = (p as { shotId?: unknown } | null)?.shotId;
+		return typeof id === 'string' ? [id] : [];
+	});
+}
+
+/** What `run` did differently from `doc`; `shots` are its rows still in the history. */
+export function recipeUpdateDiff(doc: RecipeDocJson, run: RunRecordJson, shots: readonly unknown[]): RecipeUpdateDiff {
+	return call<RecipeUpdateDiff>('recipe_update_diff', { doc, run, shots, units: UNITS });
+}
+
+/** `doc` with the ticked rows written in, as one edit with one undo. */
+export function applyRecipeUpdate(doc: RecipeDocJson, diff: RecipeUpdateDiff, ticked: readonly boolean[]): RecipeEditResult {
+	return call<RecipeEditResult>('apply_recipe_update', { doc, diff, ticked, facts: recipeFacts(), units: UNITS });
 }
 
 // ── The Crema share file (§7.3) ────────────────────────────────────────

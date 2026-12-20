@@ -104,10 +104,12 @@ class RelayedVerbPrimaryDispatchTest {
         "setActiveBean" to "That bean isn\u2019t on",
         // Nothing dialled yet: the primary has nothing to save.
         "quickSave" to "Nothing to save",
+        // No hub arms a recipe for a remote until #859's shell half.
+        "setActiveRecipe" to "can\u2019t take a recipe from a remote yet",
     )
 
     /** What a refused fixture must leave as it was. */
-    private val unchanged: Map<String, (MainUiState) -> Any?> = mapOf("setActiveBean" to { it.activeBeanId })
+    private val unchanged: Map<String, (MainUiState) -> Any?> = mapOf("setActiveBean" to { it.activeBeanId }, "setActiveRecipe" to { it.activeRecipeId })
 
     @Before
     fun pairWithThePrimary() {

@@ -297,6 +297,10 @@ fn flags_ids_and_no_argument_verbs() {
         "malformed id"
     );
     assert_eq!(refused("setActiveProfile", "a\nb"), "malformed id");
+    ok("setActiveRecipe", "recipe:a");
+    assert_eq!(refused("setActiveRecipe", ""), "an id is required");
+    assert_eq!(refused("setActiveRecipe", &"x".repeat(129)), "malformed id");
+    assert_eq!(refused("setActiveRecipe", "a\nb"), "malformed id");
     assert_eq!(ok("setActiveBean", ""), C::SetActiveBean { id: None });
     assert_eq!(refused("setActiveBean", "a\u{0}b"), "malformed id");
     for v in [

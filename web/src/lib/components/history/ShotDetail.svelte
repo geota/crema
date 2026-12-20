@@ -104,6 +104,7 @@
 	import { phoneLayout } from '#lib/shell/phone.svelte.js';
 	import PhoneOverflowSheet, { type OverflowItem } from '#lib/shell/PhoneOverflowSheet.svelte';
 	import ArrowCounterClockwiseIcon from 'phosphor-svelte/lib/ArrowCounterClockwiseIcon';
+	import ArrowRightIcon from 'phosphor-svelte/lib/ArrowRightIcon';
 	import ArrowSquareOutIcon from 'phosphor-svelte/lib/ArrowSquareOutIcon';
 	import ArrowsOutIcon from 'phosphor-svelte/lib/ArrowsOutIcon';
 	import CaretDownIcon from 'phosphor-svelte/lib/CaretDownIcon';
@@ -132,6 +133,7 @@
 		onUpload = null,
 		onLogAgain = null,
 		onSaveAsRecipe = null,
+		updateRecipe = null,
 		onUnsavedChange = null,
 		onPinnedChange = null,
 		phoneMenuOpen = $bindable(false),
@@ -197,6 +199,12 @@
 		 * recipe boot is off).
 		 */
 		onSaveAsRecipe?: ((id: string) => void) | null;
+		/**
+		 * "Update … from this" (§4.6): opens the differences between this
+		 * row's run and its recipe. `null` = not offered (no run was kept,
+		 * or its recipe is gone or a built-in).
+		 */
+		updateRecipe?: { name: string; open: () => void } | null;
 		/**
 		 * Pin or unpin the shot (#311): a pinned shot keeps its raw capture past
 		 * the limit and is exempt from cleanup.
@@ -1514,6 +1522,17 @@
 					<CoffeeIcon aria-hidden="true" /> Start from shot
 				</button>
 			{/if}
+			{#if updateRecipe}
+				<button
+					type="button"
+					class="pshot-btn"
+					onclick={() => updateRecipe?.open()}
+					aria-label="Update {updateRecipe.name} from this"
+					data-testid="update-recipe-btn"
+				>
+					<ArrowRightIcon aria-hidden="true" /> Update…
+				</button>
+			{/if}
 			{#if onSaveAsRecipe}
 				<button type="button" class="pshot-btn" onclick={() => onSaveAsRecipe?.(shotId)} data-testid="save-as-recipe-btn">
 					Save as recipe…
@@ -1657,6 +1676,18 @@
 					)
 				]}
 			/>
+			{/if}
+			{#if updateRecipe}
+				<button
+					type="button"
+					class="st-btn st-btn-secondary"
+					onclick={() => updateRecipe?.open()}
+					title="Choose what this cup should change in the recipe"
+					data-testid="update-recipe-btn"
+				>
+					<ArrowRightIcon aria-hidden="true" />
+					Update {updateRecipe.name} from this
+				</button>
 			{/if}
 			{#if onSaveAsRecipe}
 				<button

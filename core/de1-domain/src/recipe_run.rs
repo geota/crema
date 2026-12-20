@@ -40,6 +40,8 @@
 //! close the run as Partial and end the cup too; the run then stays ended
 //! until it is armed again.
 
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use typeshare::typeshare;
@@ -52,6 +54,7 @@ use crate::container::{DeviceRole, TargetMode};
 use crate::cup_lines::weight;
 use crate::ids::new_run_id;
 use crate::recipe::{RecipeDoc, RecipeEntry, ShotStep, StepGroup, StepKind, WaterAmountKind};
+use crate::recipe_relay::{RecipeLastRun, needs_de1, relayed_run_view};
 use crate::recipe_rules::{
     CupDoseFrom, EndRule, MachineSession, ResolveCup, ResolvedRecipe, StepEnd, WeightRule,
     resolve_steps,
@@ -920,6 +923,10 @@ pub struct RecipeRun {
     /// proven): its close ends the recipe, never arms the next cup.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     rearm_held: bool,
+    /// The last run this recipe closed, for a remote (§7.1). Not in a
+    /// snapshot: a restarted hub has none until the next close.
+    #[serde(skip)]
+    last_run: Option<Arc<RecipeLastRun>>,
 }
 
 fn ms_u64(d: std::time::Duration) -> u64 {
@@ -978,6 +985,7 @@ impl RecipeRun {
             discarded: Vec::new(),
             detach: None,
             rearm_held: false,
+            last_run: None,
         }
     }
 
@@ -2499,12 +2507,25 @@ impl RecipeRun {
             final_weight_g: self.final_weight,
         };
         let events = vec![RunEvent::Closed(Box::new(closed)), RunEvent::CupEnded];
+        self.phase = if status == RunStatus::Complete {
+            RunPhase::Done
+        } else {
+            RunPhase::Ended
+        };
+        // A remote shows only runs that use the DE1 (O1).
+        let last_run = needs_de1(&self.doc).then(|| {
+            Arc::new(RecipeLastRun {
+                id: self.run_id.clone(),
+                view: relayed_run_view(self.view_local(now), None),
+            })
+        });
         if status == RunStatus::Complete && !self.rearm_held {
             self.rearm(now, at);
         } else {
             self.phase = RunPhase::Ended;
             self.end_reason = Some(reason.to_owned());
         }
+        self.last_run = last_run;
         events
     }
 
@@ -2577,7 +2598,9 @@ impl RecipeRun {
                     ..ResolveCup::default()
                 };
             }
+            let last_run = self.last_run.take();
             *self = Self::arm(self.doc.clone(), arm, new_run_id(), now);
+            self.last_run = last_run;
             self.carry_weights(weights);
         }
     }
@@ -2704,6 +2727,12 @@ impl RecipeRun {
 
     // ── The view ──
 
+    /// The last run this recipe closed, Done or partial, as it closed.
+    #[must_use]
+    pub fn last_run(&self) -> Option<Arc<RecipeLastRun>> {
+        self.last_run.clone()
+    }
+
     /// When the run wants its next tick, on the monotonic clock: a step
     /// timer's approach or end, the timeout, or the Done card's fade.
     #[must_use]
@@ -2766,7 +2795,10 @@ impl RecipeRun {
     /// The whole view (§3.2), anchored at `now`.
     #[must_use]
     pub fn view(&self, now: RunNow) -> RecipeRunView {
-        let now = self.local(now);
+        self.view_local(self.local(now))
+    }
+
+    fn view_local(&self, now: RunNow) -> RecipeRunView {
         let live = self.in_progress();
         let mut steps = step_views(&self.doc, &self.resolved, &[], &self.arm.units);
         for (i, v) in steps.iter_mut().enumerate() {
@@ -2821,7 +2853,7 @@ impl RecipeRun {
             current: match self.phase {
                 RunPhase::Armed => steps.get(self.first_runnable()).map(|s| s.id.clone()),
                 RunPhase::Running | RunPhase::Paused => Some(self.step_id(self.current)),
-                RunPhase::Done | RunPhase::Ended | RunPhase::Parked => None,
+                RunPhase::Done | RunPhase::Ended | RunPhase::Parked | RunPhase::Unknown => None,
             },
             steps,
             clock: RunClock {

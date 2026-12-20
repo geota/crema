@@ -43,6 +43,11 @@ pub enum RelayCommand {
         /// The profile id.
         id: String,
     },
+    /// Pick one of the hub's recipes.
+    SetActiveRecipe {
+        /// The recipe id.
+        id: String,
+    },
     /// Select the active bean, or none.
     SetActiveBean {
         /// The bean id.
@@ -234,6 +239,7 @@ impl From<RelayCommand> for app::RelayCommand {
             F::TareScale => Self::TareScale,
             F::TareDoseScale => Self::TareDoseScale,
             F::SetActiveProfile { id } => Self::SetActiveProfile { id },
+            F::SetActiveRecipe { id } => Self::SetActiveRecipe { id },
             F::SetActiveBean { id } => Self::SetActiveBean { id },
             F::SetActiveGrinder { id, name } => Self::SetActiveGrinder { id, name },
             F::SetStopOnWeight { on } => Self::SetStopOnWeight { on },
@@ -284,6 +290,7 @@ impl From<app::RelayCommand> for RelayCommand {
             A::TareScale => Self::TareScale,
             A::TareDoseScale => Self::TareDoseScale,
             A::SetActiveProfile { id } => Self::SetActiveProfile { id },
+            A::SetActiveRecipe { id } => Self::SetActiveRecipe { id },
             A::SetActiveBean { id } => Self::SetActiveBean { id },
             A::SetActiveGrinder { id, name } => Self::SetActiveGrinder { id, name },
             A::SetStopOnWeight { on } => Self::SetStopOnWeight { on },
@@ -371,7 +378,7 @@ mod tests {
             .as_deref(),
             Some("steam time out of range: 121.0")
         );
-        assert_eq!(relay_command_methods().len(), 14);
+        assert_eq!(relay_command_methods().len(), 15);
         assert_eq!(relay_machine_states().len(), 9);
     }
 }

@@ -888,6 +888,19 @@ data class ConfigSnapshot(
      *  "Set on ‹hub›", and never arms one of its own. Absent from a hub before
      *  #678, and then unknown on the remote, never "Off". */
     val machineSchedule: coffee.crema.core.MachineSchedule? = null,
+    // ── The hub's recipes (#859, recipes-unified §7.1): the core's
+    // `recipe_relay_fields`, embedded as they are. Kept as JSON so a value
+    // from a newer hub can't fail the whole snapshot: a remote reads them
+    // with the core's `recipe_relay_read`, never with a serializer. ─────────
+    /** The hub's pinned and recent recipes that need the DE1. Null from a hub
+     *  before #859, which doesn't know `setActiveRecipe` either. */
+    val recipeMenu: JsonElement? = null,
+    /** The hub's run, armed or in progress. */
+    val recipeRun: JsonElement? = null,
+    /** The last run that closed, until the next one does. */
+    val lastRun: JsonElement? = null,
+    /** Why the hub refuses every pick now. */
+    val pickLock: JsonElement? = null,
 )
 
 /**
