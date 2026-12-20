@@ -408,7 +408,7 @@ impl SteamFromMilk {
 
     /// The connected DE1's data: by serial, or this link's own for an
     /// unreadable one. `None` before the serial is read.
-    fn machine(&self) -> Option<&MachineSteam> {
+    pub(crate) fn machine(&self) -> Option<&MachineSteam> {
         match self.serial? {
             UNREADABLE_SERIAL => match &self.link_id {
                 Some(id) => self.unnamed_by_id.get(id),

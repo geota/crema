@@ -209,6 +209,17 @@ describe('common-settings mapping', () => {
 			expect(applyCommonToSettings(settingsToCommon(DEFAULT_SETTINGS), on).flowEstimateStop).toBe(false);
 		});
 
+		it('steam from milk is on and learning off until chosen, and both are shared', () => {
+			expect(DEFAULT_SETTINGS).toMatchObject({ steamFromMilk: true, steamLearnFromStops: false });
+			const unset = JSON.stringify(settingsToCommon(DEFAULT_SETTINGS));
+			expect(unset).not.toContain('steamFromMilk');
+			expect(unset).not.toContain('steamLearnFromStops');
+			const chosen: Settings = { ...DEFAULT_SETTINGS, steamFromMilk: false, steamLearnFromStops: true };
+			const common = JSON.parse(JSON.stringify(settingsToCommon(chosen)));
+			expect(applyCommonToSettings(common, DEFAULT_SETTINGS)).toMatchObject({ steamFromMilk: false, steamLearnFromStops: true });
+			expect(applyCommonToSettings(JSON.parse(unset), chosen)).toMatchObject({ steamFromMilk: true, steamLearnFromStops: false });
+		});
+
 		it('the wake / sleep schedule is shared, and unset reads as none', () => {
 			expect(DEFAULT_SETTINGS.machineSchedule).toBeNull();
 			expect(JSON.stringify(settingsToCommon(DEFAULT_SETTINGS))).not.toContain('machineSchedule');

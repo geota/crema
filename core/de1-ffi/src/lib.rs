@@ -5961,6 +5961,15 @@ impl CremaBridge {
         self.core().steam_calibration_points_json()
     }
 
+    /// The connected DE1's calibrated flows, each with its points and the time
+    /// `milk_g` grams steam for there, and how many stops are recorded
+    /// (#848): a `SteamCalibrationSummary` JSON for Settings. Read it again
+    /// after a point is added or removed, and on `SteamCalibrationChanged`
+    /// and `SteamStopRecorded`.
+    pub fn steam_calibration_summary_json(&self, milk_g: Option<f32>) -> String {
+        self.core().steam_calibration_summary_json(milk_g)
+    }
+
     /// Add a `CalibrationPoint` JSON to the connected DE1's steam
     /// calibration (#847). A JSON [`CoreOutput`].
     pub fn add_steam_calibration_point(&self, point_json: String) -> Result<String, CremaError> {

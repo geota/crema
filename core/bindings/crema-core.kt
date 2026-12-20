@@ -2523,6 +2523,13 @@ data class CommonSettings (
 	/// Written to the machine on change and re-seeded on connect. `None`
 	/// means "unset", read as `false` (firmware purges immediately on stop).
 	val steamTwoTap: Boolean? = null,
+	/// "Steam from milk weight" (#847): set the DE1's steam time from a milk
+	/// weigh. Default on (it does nothing without a calibration). `None` =
+	/// never set, read as on.
+	val steamFromMilk: Boolean? = null,
+	/// "Learn from my stops" (#848, A10): opt-in, a steam the user stops
+	/// before its timer is learned from. `None` = never set, read as off.
+	val steamLearnFromStops: Boolean? = null,
 	/// Fan-on temperature threshold, °C (MMR `FanThreshold`, clamped 0..=60
 	/// — de1app/Decenza's range). Re-seeded on every connect — the DE1
 	/// boots with a low firmware default and de1app rewrote it each
@@ -11685,6 +11692,26 @@ data class SteamCalibration (
 	/// Oldest first, at most [`MAX_POINTS`]. A saved point this build can't
 	/// read is dropped, not the document (#1095).
 	val points: List<CalibrationPoint>
+)
+
+/// One calibrated flow: "1.2 ml/s", "2 points · 142 g steams for 34 s".
+@Serializable
+data class SteamCalibrationFlow (
+	val flowMlS: Float,
+	/// The whole seconds the milk asked about steams for at this flow. None
+	/// without an amount, or with too little milk to steam.
+	val seconds: Float? = null,
+	/// Its points, oldest first.
+	val points: List<CalibrationPoint>
+)
+
+/// The connected DE1's steam calibration as Settings shows it.
+@Serializable
+data class SteamCalibrationSummary (
+	/// The calibrated flows, lowest first.
+	val flows: List<SteamCalibrationFlow>,
+	/// The stops recorded, at most 500.
+	val stops: UInt
 )
 
 /// The steam / hot-water targets the shells own in the DE1's combined
