@@ -718,16 +718,6 @@ class De1BleManager(
     private suspend fun <T> laned(block: suspend () -> T): T = gattLane.withLock { block() }
 
     /**
-     * How many settings packets (cuuid_0B, plain or idle-only) have gone to
-     * the link, retries not counted. Read and written only in [gattLane]. A
-     * failed packet's retry goes only while this is still its own number, so
-     * it never lands on top of a newer packet (#848). Counted as a packet
-     * goes, not as it is queued: an idle-only one may yet be held, and then
-     * the older packet's retry is still wanted.
-     */
-    private var settingsPacketsSent = 0L
-
-    /**
      * The state byte of the DE1's last StateInfo on this link, read or
      * notified, recorded as it arrives (a read: before it leaves [gattLane]).
      * The core hears it a moment later, on the core lane; an idle-only write
@@ -820,7 +810,7 @@ class De1BleManager(
      * `profileWriteAck`.
      *
      * Returns `true` once written, `false` when skipped (no link, firmware
-     * lock, a newer settings packet went first); a failed, timed-out or preempted write throws
+     * lock, a newer write of the setting was delivered); a failed, timed-out or preempted write throws
      * [De1WriteFailedException] or the transport's exception.
      */
     suspend fun writeCharacteristic(
@@ -841,6 +831,9 @@ class De1BleManager(
         /** Only for a durably claimed scheduled wake: recheck at transport
          * entry after the preemptible child starts, and never retry it. */
         beforeWrite: (() -> Boolean)? = null,
+        /** A setting write's place: skipped at its turn on the link once a
+         *  newer write of that setting was delivered (#1143, #848). */
+        order: SettingWriteOrder.Place? = null,
     ): Boolean {
         // Count the write BEFORE checking the gate (audit r2 LOW 3): a write
         // that passes the check is then always visible to the flash's drain,
@@ -882,15 +875,18 @@ class De1BleManager(
                             // asked at the write's turn on the link.
                             laned {
                                 val notIdle = target == WriteTarget.De1ShotSettingsWhenIdle && reportedState != DE1_IDLE
-                                if (device !== d || firmwareExclusive || notIdle || !runCatching { beforeWrite() }.getOrDefault(false)) {
+                                if (order?.skip() == true) {
+                                    onStatus("DE1 $target write skipped — a newer one was delivered")
+                                    sent = false
+                                } else if (device !== d || firmwareExclusive || notIdle || !runCatching { beforeWrite() }.getOrDefault(false)) {
                                     sent = false
                                 } else {
-                                    if (isSettingsPacket(target)) settingsPacketsSent++
                                     withTimeout(WRITE_TIMEOUT_MS) { transport.write(d, De1Uuids.SERVICE, De1Uuids.forWriteTarget(target), bytes) }
+                                    order?.delivered()
                                 }
                             }
                         } else {
-                            sent = writeWithOneRetry(d, target, bytes, inLane = true)
+                            sent = writeWithOneRetry(d, target, bytes, inLane = true, order = order)
                         }
                     }
                 }
@@ -1026,10 +1022,10 @@ class De1BleManager(
      * that just started (cohort review 02 P2-2). A state write that failed
      * outright is retried as before.
      *
-     * A settings packet's retry is dropped once a newer settings packet has
-     * gone to the link ([settingsPacketsSent]): it would put the old settings
-     * back, and the core would go on showing the new ones (#848). Returns
-     * false for that, true once written.
+     * A setting write, or its retry, is skipped once a newer write of that
+     * setting was delivered ([SettingWriteOrder]): it would put the old
+     * setting back, and the core would go on showing the new one (#848,
+     * #1143). Returns false for that, true once written.
      */
     private suspend fun writeWithOneRetry(
         d: BleTransport.DeviceHandle,
@@ -1037,20 +1033,26 @@ class De1BleManager(
         bytes: ByteArray,
         /** A non-urgent write: each attempt takes its turn in [gattLane]. */
         inLane: Boolean = false,
+        order: SettingWriteOrder.Place? = null,
     ): Boolean {
         val characteristic = De1Uuids.forWriteTarget(target)
         suspend fun write() = withTimeout(WRITE_TIMEOUT_MS) { transport.write(d, De1Uuids.SERVICE, characteristic, bytes) }
-        val settings = inLane && isSettingsPacket(target)
-        var number = 0L
-        val first = try {
-            if (inLane) {
-                laned {
-                    if (settings) number = ++settingsPacketsSent
-                    write()
-                }
+        // In the lane, so no other write goes between the answer and the write,
+        // or between the delivery and its record.
+        suspend fun writeUnlessOlder(): Boolean = laned {
+            if (order?.skip() == true) {
+                false
             } else {
                 write()
+                order?.delivered()
+                true
             }
+        }
+        val first = try {
+            if (inLane) {
+                return writeUnlessOlder().also { if (!it) onStatus("DE1 $target write skipped — a newer one was delivered") }
+            }
+            write()
             return true
         } catch (t: TimeoutCancellationException) {
             if (!retriesAfterTimeout(target)) throw t
@@ -1068,11 +1070,8 @@ class De1BleManager(
             write()
             return true
         }
-        val sent = laned {
-            // Asked at the retry's turn: a newer packet may go while it waits.
-            (!settings || number == settingsPacketsSent).also { if (it) write() }
-        }
-        if (!sent) onStatus("DE1 $target retry dropped — newer settings were sent")
+        val sent = writeUnlessOlder()
+        if (!sent) onStatus("DE1 $target retry dropped — a newer one was delivered")
         return sent
     }
 
@@ -1220,8 +1219,3 @@ internal fun profileWriteAckSource(target: WriteTarget): NotificationSource? = w
  */
 internal fun retriesAfterTimeout(target: WriteTarget): Boolean =
     target != WriteTarget.De1RequestedState
-
-/** Whether [target] is the steam / hot-water settings packet (cuuid_0B): each
- *  one carries every setting, so a newer one replaces an older one whole. */
-private fun isSettingsPacket(target: WriteTarget): Boolean =
-    target == WriteTarget.De1ShotSettings || target == WriteTarget.De1ShotSettingsWhenIdle

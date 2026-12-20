@@ -13,6 +13,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -42,7 +43,7 @@ class CoreLaneTest {
         scope = this,
         json = coreJson,
         log = { log += it },
-        writeDe1 = { target, _, urgent, _, guard -> if (guard?.invoke() == false) false else writeDe1(target, urgent) },
+        writeDe1 = { target, _, urgent, _, guard, _ -> if (guard?.invoke() == false) false else writeDe1(target, urgent) },
         writeScale = { scaleWrites += it.toList() },
         profileWriteFailed = { EMPTY },
         acceptPower = acceptPower,
@@ -142,7 +143,7 @@ class CoreLaneTest {
             scope = this,
             json = coreJson,
             log = { log += it },
-            writeDe1 = { _, _, _, _, guard ->
+            writeDe1 = { _, _, _, _, guard, _ ->
                 // The transport checks the guard at the head of its queue.
                 val wait = CompletableDeferred<Unit>().also { gate += it }
                 wait.await()
@@ -190,7 +191,7 @@ class CoreLaneTest {
             scope = this,
             json = coreJson,
             log = { log += it },
-            writeDe1 = { _, _, _, _, guard -> if (guard?.invoke() == false) false else false },
+            writeDe1 = { _, _, _, _, guard, _ -> if (guard?.invoke() == false) false else false },
             writeScale = {},
             profileWriteFailed = { EMPTY },
             shotSettingsWriteResult = { _, delivered -> reported += delivered; EMPTY },
@@ -228,7 +229,7 @@ class CoreLaneTest {
             scope = this,
             json = coreJson,
             log = { log += it },
-            writeDe1 = { target, _, urgent, _, guard ->
+            writeDe1 = { target, _, urgent, _, guard, _ ->
                 if (target == WriteTarget.De1MmrWrite) gate.await()
                 if (guard?.invoke() == false) {
                     false
@@ -275,7 +276,7 @@ class CoreLaneTest {
             scope = this,
             json = coreJson,
             log = { log += it },
-            writeDe1 = { target, _, urgent, _, guard ->
+            writeDe1 = { target, _, urgent, _, guard, _ ->
                 if (guard?.invoke() == false) false else { de1 += target to urgent; true }
             },
             writeScale = {},
@@ -298,114 +299,186 @@ class CoreLaneTest {
         assertEquals(listOf<Boolean?>(false), reported)
     }
 
-    /** One write at a time, each taking 100 ms of the link, as the BLE queue
-     *  does: a write joins the queue when it is handed over. */
-    private fun TestScope.queuedLane(landed: MutableList<String>, fails: (String) -> Boolean = { false }): CoreLane {
+    /** The BLE queue as `De1BleManager` runs it: one write at a time, 100 ms
+     *  each, a write's place and guard asked at its turn, and one retry
+     *  500 ms after a failure unless the write has a guard. */
+    private fun TestScope.queuedLane(
+        landed: MutableList<String>,
+        mmrResults: MutableList<String> = mutableListOf(),
+        packetResults: MutableList<Boolean?> = mutableListOf(),
+        fails: (String) -> Boolean = { false },
+    ): CoreLane {
         val link = kotlinx.coroutines.sync.Mutex()
         return CoreLane(
             scope = this,
             json = coreJson,
             log = { log += it },
-            writeDe1 = { target, bytes, _, _, guard ->
-                link.withLock {
-                    val name = "$target ${bytes.joinToString(" ")}"
+            writeDe1 = { target, bytes, _, _, guard, place ->
+                val name = "$target ${bytes.joinToString(" ")}"
+                suspend fun attempt(): Boolean = link.withLock {
+                    if (place?.skip() == true || guard?.invoke() == false) return@withLock false
                     delay(100)
-                    if (guard?.invoke() == false) return@CoreLane false
                     if (fails(name)) error("GATT failure")
+                    place?.delivered()
                     landed += name
                     true
+                }
+                try {
+                    attempt()
+                } catch (e: IllegalStateException) {
+                    if (guard != null) throw e
+                    delay(500)
+                    attempt()
                 }
             },
             writeScale = {},
             profileWriteFailed = { EMPTY },
+            mmrWriteResult = { bytes, ok -> mmrResults += "${bytes.joinToString(" ")} $ok"; EMPTY },
+            shotSettingsWriteResult = { _, delivered -> packetResults += delivered; EMPTY },
             dispatcher = StandardTestDispatcher(testScheduler),
         )
     }
 
-    /** #1143: an edit made while the connect sweep's writes go out is the
-     *  newer setting. Its packet and its registers land after the sweep's
-     *  own, as the core made them. */
+    private fun writes(vararg writes: Command) = CoreOutput(emptyList(), writes.toList())
+
+    private val idle = CoreOutput(
+        listOf(Event.MachineStateChanged(coffee.crema.core.EventMachineStateChangedInner(coffee.crema.core.MachineState.Idle, coffee.crema.core.SubState.Ready))),
+        emptyList(),
+    )
+
+    /** #1143: an edit made while the connect sweep's writes go out overtakes
+     *  the sweep's own write of that setting, which is then skipped. Its
+     *  register is answered as settled: a failure would send the old value
+     *  again. */
     @Test
-    fun `an edit during the connect sweep lands after the sweep's own write`() = runTest {
+    fun `the connect sweep's write of a setting is skipped once an edit of it landed`() = runTest {
         val landed = mutableListOf<String>()
-        val lane = queuedLane(landed)
+        val mmr = mutableListOf<String>()
+        val lane = queuedLane(landed, mmrResults = mmr)
         lane.applyOutput(
-            CoreOutput(
-                emptyList(),
-                listOf(
-                    write(WriteTarget.De1MmrWrite, 4, 1, 1, 1, 10),
-                    write(WriteTarget.De1MmrWrite, 4, 1, 1, 2, 20),
-                    write(WriteTarget.De1ShotSettings, 0, 100),
-                    write(WriteTarget.De1MmrWrite, 4, 1, 1, 3, 30),
-                ),
+            writes(
+                write(WriteTarget.De1MmrWrite, 4, 1, 1, 1, 10),
+                write(WriteTarget.De1MmrWrite, 4, 1, 1, 2, 20),
+                write(WriteTarget.De1ShotSettings, 0, 100),
+                write(WriteTarget.De1MmrWrite, 4, 1, 1, 3, 30),
+                write(WriteTarget.De1WaterLevels, 5),
             ),
         )
         runCurrent()
-        lane.applyOutput(CoreOutput(emptyList(), listOf(write(WriteTarget.De1ShotSettings, 0, 120))))
-        lane.applyOutput(CoreOutput(emptyList(), listOf(write(WriteTarget.De1MmrWrite, 4, 1, 1, 3, 33))))
-        lane.applyOutput(CoreOutput(emptyList(), listOf(write(WriteTarget.De1ShotSettings, 0, 125))))
+        lane.applyOutput(writes(write(WriteTarget.De1ShotSettings, 0, 120)))
+        lane.applyOutput(writes(write(WriteTarget.De1MmrWrite, 4, 1, 1, 3, 33)))
         advanceUntilIdle()
         assertEquals(
-            listOf("De1ShotSettings 0 100", "De1ShotSettings 0 120", "De1ShotSettings 0 125"),
-            landed.filter { "ShotSettings" in it },
+            listOf(
+                "De1MmrWrite 4 1 1 1 10",
+                "De1ShotSettings 0 120",
+                "De1MmrWrite 4 1 1 3 33",
+                "De1MmrWrite 4 1 1 2 20",
+                "De1WaterLevels 5",
+            ),
+            landed,
         )
-        assertEquals(
-            listOf("De1MmrWrite 4 1 1 3 30", "De1MmrWrite 4 1 1 3 33"),
-            landed.filter { "4 1 1 3" in it },
-        )
-        assertEquals(7, landed.size)
+        assertTrue("4 1 1 3 30 true" in mmr, "$mmr")
+        // Setting it back later is a newer write, whatever its value.
+        lane.applyOutput(writes(write(WriteTarget.De1ShotSettings, 0, 100)))
+        advanceUntilIdle()
+        assertEquals("De1ShotSettings 0 100", landed.last())
     }
 
-    /** The two settings-packet targets are one characteristic. */
+    /** A Bengle's wake table is several writes to one register: all go out,
+     *  and a newer table's entries replace the rest of the older one's. */
     @Test
-    fun `an idle-only settings packet keeps its place among the plain ones`() = runTest {
+    fun `a wake table's entries all go out, and an older table's don't follow them`() = runTest {
         val landed = mutableListOf<String>()
         val lane = queuedLane(landed)
-        lane.applyOutput(
-            CoreOutput(
-                listOf(Event.MachineStateChanged(coffee.crema.core.EventMachineStateChangedInner(coffee.crema.core.MachineState.Idle, coffee.crema.core.SubState.Ready))),
-                listOf(write(WriteTarget.De1WaterLevels, 5), write(WriteTarget.De1ShotSettingsWhenIdle, 0, 100)),
-            ),
-        )
-        runCurrent()
-        lane.applyOutput(CoreOutput(emptyList(), listOf(write(WriteTarget.De1ShotSettings, 0, 120))))
+        fun table(day: Int) = writes(*(1..3).map { write(WriteTarget.De1MmrWrite, 4, 1, 1, 9, day, it) }.toTypedArray())
+        lane.applyOutput(table(1))
+        advanceTimeBy(101)
+        lane.applyOutput(table(2))
         advanceUntilIdle()
-        assertEquals(listOf("De1WaterLevels 5", "De1ShotSettingsWhenIdle 0 100", "De1ShotSettings 0 120"), landed)
+        assertEquals(
+            listOf("1 1", "1 2", "2 1", "2 2", "2 3"),
+            landed.map { it.removePrefix("De1MmrWrite 4 1 1 9 ") },
+        )
     }
 
-    /** A failed write, or a dropped link, never holds the writes after it. */
+    /** The two settings-packet targets are one characteristic. A skipped
+     *  idle-only packet is "unknown" to the core, which then sends the
+     *  settings it wants now. */
     @Test
-    fun `a settings write that fails or is held lets the newer one go`() = runTest {
+    fun `an idle-only settings packet is skipped for a newer plain one`() = runTest {
+        val landed = mutableListOf<String>()
+        val results = mutableListOf<Boolean?>()
+        val lane = queuedLane(landed, packetResults = results)
+        lane.applyOutput(idle)
+        lane.applyOutput(writes(write(WriteTarget.De1WaterLevels, 5), write(WriteTarget.De1ShotSettingsWhenIdle, 0, 100)))
+        runCurrent()
+        lane.applyOutput(writes(write(WriteTarget.De1ShotSettings, 0, 120)))
+        advanceUntilIdle()
+        assertEquals(listOf("De1WaterLevels 5", "De1ShotSettings 0 120"), landed)
+        assertEquals(listOf<Boolean?>(null), results)
+    }
+
+    /** Only a delivered write replaces an older one: with the edit lost, the
+     *  sweep's value is better than none. */
+    @Test
+    fun `a setting write still goes out when the newer one failed or was held`() = runTest {
+        val landed = mutableListOf<String>()
+        val lane = queuedLane(landed, fails = { it == "De1ShotSettings 0 120" })
+        val sweep = writes(
+            *(1..9).map { write(WriteTarget.De1MmrWrite, 4, 1, 1, it, it) }.toTypedArray(),
+            write(WriteTarget.De1ShotSettings, 0, 100),
+        )
+        lane.applyOutput(sweep)
+        runCurrent()
+        lane.applyOutput(writes(write(WriteTarget.De1ShotSettings, 0, 120)))
+        advanceUntilIdle()
+        assertEquals("De1ShotSettings 0 100", landed.last(), "the newer one failed")
+        landed.clear()
+        lane.applyOutput(sweep)
+        runCurrent()
+        // No Idle reported: held.
+        lane.applyOutput(writes(write(WriteTarget.De1ShotSettingsWhenIdle, 0, 125)))
+        advanceUntilIdle()
+        assertEquals("De1ShotSettings 0 100", landed.last(), "the newer one was held")
+        assertEquals(10, landed.size)
+    }
+
+    /** #1148 review 1: a pour's settings packet and its request go out while
+     *  an older packet waits for its retry, and that retry is then skipped.
+     *  Waiting for it, the request could reach the DE1 after the core gave
+     *  it up, or Steam could start before the idle-only edit. */
+    @Test
+    fun `a batch with a settings packet and a request waits for no older packet`() = runTest {
+        for (packet in listOf(WriteTarget.De1ShotSettings, WriteTarget.De1ShotSettingsWhenIdle)) {
+            val landed = mutableListOf<String>()
+            val lane = queuedLane(landed, fails = { it.endsWith(" 100") })
+            lane.applyOutput(idle)
+            lane.applyOutput(writes(write(WriteTarget.De1ShotSettings, 0, 100)))
+            advanceTimeBy(101) // failed, its retry 500 ms away
+            lane.applyOutput(writes(write(packet, 0, 120), write(WriteTarget.De1RequestedState, 6)))
+            advanceTimeBy(201)
+            assertEquals(listOf("$packet 0 120", "De1RequestedState 6"), landed)
+            advanceUntilIdle()
+            assertEquals(2, landed.size, "the older packet's retry was skipped")
+        }
+    }
+
+    /** #1148 review 1: the old link's writes hold nothing up on the next
+     *  one, and what that link's DE1 took skips nothing there. */
+    @Test
+    fun `a new link's settings go out whatever the old link was doing`() = runTest {
         val landed = mutableListOf<String>()
         val lane = queuedLane(landed, fails = { it.endsWith(" 100") })
-        val older = CoreOutput(emptyList(), listOf(write(WriteTarget.De1MmrWrite, 4, 1, 1, 1, 1), write(WriteTarget.De1ShotSettings, 0, 100)))
-        lane.applyOutput(older)
-        runCurrent()
-        lane.applyOutput(CoreOutput(emptyList(), listOf(write(WriteTarget.De1ShotSettings, 0, 120))))
+        lane.applyOutput(writes(write(WriteTarget.De1WaterLevels, 5)))
         advanceUntilIdle()
-        assertEquals(listOf("De1MmrWrite 4 1 1 1 1", "De1ShotSettings 0 120"), landed)
-        landed.clear()
-        lane.applyOutput(older)
-        runCurrent()
+        lane.applyOutput(writes(write(WriteTarget.De1ShotSettings, 0, 100)))
+        advanceTimeBy(101) // waiting for its retry
         lane.de1LinkLost()
-        lane.applyOutput(CoreOutput(emptyList(), listOf(write(WriteTarget.De1ShotSettings, 0, 125))))
+        lane.applyOutput(writes(write(WriteTarget.De1ShotSettings, 0, 125), write(WriteTarget.De1WaterLevels, 5)))
+        advanceTimeBy(201)
+        assertEquals(listOf("De1WaterLevels 5", "De1ShotSettings 0 125", "De1WaterLevels 5"), landed)
         advanceUntilIdle()
-        assertEquals("De1ShotSettings 0 125", landed.last())
-    }
-
-    /** Only a write of the same setting waits: a request to the DE1 doesn't
-     *  queue behind the sweep. */
-    @Test
-    fun `a state request during the sweep waits for no more than the write in flight`() = runTest {
-        val landed = mutableListOf<String>()
-        val lane = queuedLane(landed)
-        lane.applyOutput(
-            CoreOutput(emptyList(), (1..5).map { write(WriteTarget.De1MmrWrite, 4, 1, 1, it, it) }),
-        )
-        runCurrent()
-        lane.applyOutput(CoreOutput(emptyList(), listOf(write(WriteTarget.De1RequestedState, 4))))
-        advanceUntilIdle()
-        assertEquals("De1RequestedState 4", landed[1])
     }
 
     /** B1-4 review 2: a wake or sleep the core prepared for admission goes
@@ -477,7 +550,7 @@ class CoreLaneTest {
             scope = this,
             json = coreJson,
             log = { log += it },
-            writeDe1 = { target, data, urgent, _, _ -> de1 += target to urgent; bytes += data.toList(); wedged.await() },
+            writeDe1 = { target, data, urgent, _, _, _ -> de1 += target to urgent; bytes += data.toList(); wedged.await() },
             writeScale = {},
             profileWriteFailed = { EMPTY },
             dispatcher = StandardTestDispatcher(testScheduler),
@@ -519,7 +592,7 @@ class CoreLaneTest {
             scope = this,
             json = coreJson,
             log = { log += it },
-            writeDe1 = { _, _, _, _, _ -> true },
+            writeDe1 = { _, _, _, _, _, _ -> true },
             writeScale = {},
             readState = { reads++ },
             profileWriteFailed = { EMPTY },

@@ -1856,23 +1856,23 @@ fn an_older_packet_landing_last_is_followed_by_the_wanted_one() {
     assert!(idle_only_bytes(&a).is_empty() && idle_only_bytes(&b).is_empty());
 }
 
-/// An edit made while the shell still sends the sweep's writes is a separate,
-/// later output: its packet is the one to land last (#1143). The sweep's own
-/// writes of the same settings must land before it, so a shell keeps the
-/// order of the outputs per setting; the core can't see the link's queue.
+/// #1143: Android skips an older packet once a newer one landed, and reports
+/// it as unknown. The core then sends the wanted packet once more, never the
+/// skipped one's values. "Not delivered" would put the steam time back to
+/// what the DE1 held before.
 #[test]
-fn an_edit_after_the_sweep_is_a_later_output_with_the_newer_packet() {
-    let mut core = connected(volume(150.0));
-    let sweep = core.connect_sweep(&sweep_settings(), 100);
-    let edit = core.set_steam_hotwater_targets(&SteamHotWaterTargets {
-        hot_water_temp_c: 90.0,
-        ..targets(volume(150.0))
-    });
-    assert_eq!(packets(&sweep).len(), 1);
-    let edited = packets(&edit);
-    assert_eq!(edited.len(), 1);
-    assert!((edited[0].hot_water_temp_c - 90.0).abs() < 0.01);
-    // Recorded as written: nothing would send it again if the sweep's older
-    // packet landed on top of it.
-    assert!(packets(&core.on_tick(1_000)).is_empty());
+fn a_packet_skipped_for_a_newer_one_is_not_sent_again() {
+    let mut core = connected(ratio(3.0));
+    let sweep = core.set_steam_time(30.0);
+    let stepper = core.set_steam_time(45.0);
+    let first = core.shot_settings_write_result(&idle_only_bytes(&stepper)[0], true);
+    assert!(idle_only_bytes(&first).is_empty());
+    let mut again = core.shot_settings_write_unknown(&idle_only_bytes(&sweep)[0]);
+    if idle_only_bytes(&again).is_empty() {
+        again = core.on_tick(1_000);
+    }
+    assert_eq!(idle_only_timeouts(&again), [45.0], "the wanted time");
+    let settled = core.shot_settings_write_result(&idle_only_bytes(&again)[0], true);
+    assert!(idle_only_bytes(&settled).is_empty());
+    assert!(idle_only_bytes(&core.on_tick(2_000)).is_empty(), "once");
 }
