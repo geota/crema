@@ -2479,6 +2479,7 @@ class MainViewModel @JvmOverloads constructor(
                             peers = ps.peers,
                             mirrorReconnecting = ps.mirrorReconnecting,
                             mirrorViewOnly = ps.mirrorViewOnly,
+                            hubClockKnown = ps.hubClockKnown,
                             pendingPairing = ps.pendingPairing,
                             pairingSecondsLeft = ps.pairingSecondsLeft,
                             pairingLockedSecondsLeft = ps.pairingLockedSecondsLeft,
@@ -2590,6 +2591,13 @@ class MainViewModel @JvmOverloads constructor(
                     runCatching { proxy.pushDoseFollow() }
                     kotlinx.coroutines.delay(GRINDER_SNAPSHOT_MIN_MS)
                 }
+        }
+        // Whether its DE1 starts from the app (#860): read once a link, so a
+        // snapshot sent before that gets a new one after it.
+        viewModelScope.launch {
+            _ui.state.map { it.startPolicy }
+                .distinctUntilChanged()
+                .collect { if (_ui.value.mirror == null) proxy.pushConfig() }
         }
         // …and its milk probe (#853), at the same pace.
         viewModelScope.launch {

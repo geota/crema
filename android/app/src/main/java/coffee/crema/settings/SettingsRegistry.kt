@@ -398,6 +398,8 @@ val SNAPSHOT_META: Set<String> = setOf(
     // The hub's recipes, run, last run and pick lock (#859): readouts of the
     // hub, never adopted. A pick is a command, not a setting.
     "recipeMenu", "recipeRun", "lastRun", "pickLock",
+    // Whether the hub's DE1 starts from the app (#860): a readout of it.
+    "startPolicy",
 )
 
 /** The setting a #203 [MachineCommand.Config] edits. Exhaustive, so a new

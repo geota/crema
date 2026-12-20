@@ -44,6 +44,7 @@ class ConfigSnapshotGoldenTest {
             mode = HotWaterMode.Time, timeS = 45f, basis = HotWaterBasis.NotApplicable,
             wireVolumeMl = 0f, wireTimeoutS = 45f,
         ),
+        startPolicy = coffee.crema.core.StartPolicy.AppStart,
         // #671: the hub's time to ready, for a remote's phone card.
         timeToReady = TimeToReadyView(
             status = TtrStatus.Estimating, secs = 170u, readyAtMs = 1_170_000L, headC = 80f, targetC = 88f,
@@ -116,6 +117,20 @@ class ConfigSnapshotGoldenTest {
         kotlin.test.assertEquals("Heating · ready in ~3 min", coffee.crema.ui.timeToReadyCopy(remote.timeToReady)?.phone)
         val older = MainUiState(mirror = MirroredSettings().applied(snapshot.copy(timeToReady = null), null, null)).effective()
         kotlin.test.assertNull(older.timeToReady)
+    }
+
+    /** #860: a remote's own core never reads the hub's GhcInfo. From an older hub, or with a policy this build doesn't know, it's unknown. */
+    @Test
+    fun `a remote reads from the hub whether its DE1 starts from the app`() {
+        fun shown(json: String) = MainUiState(
+            startPolicy = coffee.crema.core.StartPolicy.AppStart,
+            mirror = MirroredSettings().applied(coffee.crema.ui.coreJson.decodeFromString(ConfigSnapshot.serializer(), json), null, null),
+        ).effective().startPolicy
+        val sent = coffee.crema.ui.coreJson.encodeToString(ConfigSnapshot.serializer(), snapshot.copy(startPolicy = coffee.crema.core.StartPolicy.GroupHeadOnly))
+        kotlin.test.assertEquals(coffee.crema.core.StartPolicy.GroupHeadOnly, shown(sent))
+        kotlin.test.assertEquals(coffee.crema.core.StartPolicy.Unknown, shown(sent.replace("\"GroupHeadOnly\"", "\"Later\"")))
+        val older = coffee.crema.ui.coreJson.encodeToString(ConfigSnapshot.serializer(), snapshot.copy(startPolicy = null))
+        kotlin.test.assertEquals(coffee.crema.core.StartPolicy.Unknown, shown(older))
     }
 
     /** #678 item 5: a remote shows the hub's schedule read-only; a hub

@@ -407,9 +407,11 @@ internal fun HubRunFoot(vm: MainViewModel, ui: MainUiState, run: RecipeRunView, 
     val flow = hubRunWaitsFor(run)
     val hub = ui.remoteHubLabel()
     val atMachine = flow != null && ui.startPolicy == StartPolicy.GroupHeadOnly
-    val foot = runFoot(ui.showing(run).recipeRun, run.recipeId)
-    // An armed recipe that begins with steam starts here, and steams at the machine.
-    if (ui.hubTakesTaps() && foot != RunFoot.Arm && (!atMachine || foot == RunFoot.Start)) {
+    // From here an armed recipe only begins; its first flow is the next tap.
+    val foot = runFoot(ui.showing(run).recipeRun, run.recipeId).let { if (run.phase == RunPhase.Armed) RunFoot.Start else it }
+    // The hub takes a machine start only for a DE1 known to start from the app.
+    val offered = (foot != RunFoot.StartMachine && foot != RunFoot.StartSteam) || ui.startPolicy == StartPolicy.AppStart
+    if (ui.hubTakesTaps() && foot != RunFoot.Arm && offered) {
         return HubRunButton(vm, ui, run, foot, modifier)
     }
     Row(

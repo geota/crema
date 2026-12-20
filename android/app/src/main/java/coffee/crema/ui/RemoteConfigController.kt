@@ -120,6 +120,7 @@ internal class RemoteConfigController(
                 qcHotWaterTimeNoLimit = ui.qcHotWaterTimeNoLimit,
                 qcHotWaterRatio = ui.qcHotWaterRatio,
                 hotWaterTarget = ui.hotWaterTarget,
+                startPolicy = ui.startPolicy,
                 timeToReady = ui.timeToReady,
                 retention = hubRetention(),
                 qcFlushTimeS = ui.qcFlushTimeS,

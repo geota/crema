@@ -113,8 +113,14 @@ internal fun MainUiState.pickerDocRecipes(): List<DocRecipe> = if (mirror != nul
 /** The link to the hub is down: its run stands still here, and nothing sent arrives. */
 internal fun MainUiState.hubLinkDown(): Boolean = mirror?.reconnecting == true
 
-/** The hub takes this remote's taps on its run: the link is up, and it isn't view-only. */
-internal fun MainUiState.hubTakesTaps(): Boolean = !hubLinkDown() && !multiDevice.mirrorViewOnly
+/** The control methods that tap on the hub's run: none waits for a later session. */
+internal val RECIPE_TAPS = setOf("recipeStep", "endRecipe")
+
+/**
+ * The hub takes this remote's taps on its run: the link is up, it isn't
+ * view-only, and the hub's clock is known, which each tap's time is on.
+ */
+internal fun MainUiState.hubTakesTaps(): Boolean = !hubLinkDown() && !multiDevice.mirrorViewOnly && multiDevice.hubClockKnown
 
 /**
  * [kind] on the hub's run, for the run and step [at] a button showed, tapped

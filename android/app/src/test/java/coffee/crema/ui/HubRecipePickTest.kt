@@ -10,6 +10,7 @@ import coffee.crema.core.NotificationSource
 import coffee.crema.core.RecipeRelayFields
 import coffee.crema.core.RunActionKind
 import coffee.crema.core.RunPhase
+import coffee.crema.core.StartPolicy
 import coffee.crema.history.Stage2Rule
 import coffee.crema.machine.CommandOutcome
 import coffee.crema.persist.SafeFile
@@ -87,6 +88,9 @@ class HubRecipePickTest {
     private fun sent(vm: MainViewModel): RecipeRelayFields? =
         readHubRecipes(coreJson.decodeFromString(ConfigSnapshot.serializer(), VmHarness.remoteConfig(vm).configSnapshotJson()))
 
+    private fun policySent(vm: MainViewModel): StartPolicy? =
+        coreJson.decodeFromString(ConfigSnapshot.serializer(), VmHarness.remoteConfig(vm).configSnapshotJson()).startPolicy
+
     private fun act(vm: MainViewModel, kind: RunActionKind) =
         assertTrue(VmHarness.onMain("$kind") { vm.recipeRun.act(kind) }, "$kind")
 
@@ -119,13 +123,18 @@ class HubRecipePickTest {
         val vm = hub()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
         val got = CopyOnWriteArrayList<RecipeRelayFields?>()
+        val cups = CopyOnWriteArrayList<Float?>()
         try {
             val (client, server) = CodecFrameLink.pair(scope)
             val relay = assertNotNull(VmHarness.proxyController(vm).relayHub)
             scope.launch { relay.serve(server, TEST_PEER) }
             scope.launch {
                 client.incoming().collect { f ->
-                    if (f is Frame.Config) got += readHubRecipes(coreJson.decodeFromString(ConfigSnapshot.serializer(), f.json))
+                    if (f is Frame.Config) {
+                        val cfg = coreJson.decodeFromString(ConfigSnapshot.serializer(), f.json)
+                        got += readHubRecipes(cfg)
+                        cups += cfg.hotWaterTarget?.basisG
+                    }
                 }
             }
             val id = recipe(vm, "white", listOf(instruction))
@@ -134,11 +143,12 @@ class HubRecipePickTest {
             VmHarness.idleUntil("the armed run") { VmHarness.advance(50); got.last()?.recipeRun?.phase == RunPhase.Armed }
             act(vm, RunActionKind.Start)
             VmHarness.idleUntil("the run and its lock") { VmHarness.advance(50); got.last()?.let { it.recipeRun?.phase == RunPhase.Running && it.pickLock != null } == true }
-            // What else is sent meanwhile isn't the run's: the recipe's cup
-            // reaches the hot-water target in its own time.
-            val running = got.size
-            repeat(50) { VmHarness.advance(250) }
-            assertEquals(setOf(got[running - 1]), got.drop(running - 1).toSet(), "a running step alone changes nothing")
+            // The pick's own last change: the hot water follows the recipe's
+            // 36 g cup, which the core takes up a moment after the pick.
+            VmHarness.idleUntil("the recipe's cup") { VmHarness.advance(50); cups.lastOrNull() == 36f }
+            val settled = got.size
+            repeat(40) { VmHarness.advance(250) }
+            assertEquals(settled, got.size, "a running step alone sends nothing")
         } finally {
             scope.cancel()
         }
@@ -284,6 +294,12 @@ class HubRecipePickTest {
         tap(vm, "recipeStep", "$runId,s_cup00000,start")
         assertIs<CommandOutcome.Refused>(tap(vm, "recipeStep", "$runId,s_cup00000,startMachine"), "a hand step runs no flow")
         tap(vm, "recipeStep", "$runId,s_cup00000,next")
+        // Not known to start from the app: nobody here may be at the machine. The remote isn't offered it either.
+        assertEquals(StartPolicy.Unknown, policySent(vm))
+        assertEquals("Start this step at the DE1", assertIs<CommandOutcome.Refused>(tap(vm, "recipeStep", "$runId,s_shot0000,startMachine")).reason)
+        assertEquals(false, VmHarness.ownState(vm).shotStarting)
+        VmHarness.appStart(vm)
+        assertEquals(StartPolicy.AppStart, policySent(vm))
         de1(vm, 5)
         assertEquals("Finish steaming first", assertIs<CommandOutcome.Refused>(tap(vm, "recipeStep", "$runId,s_shot0000,startMachine")).reason)
         assertEquals(false, VmHarness.ownState(vm).shotStarting)
@@ -291,6 +307,8 @@ class HubRecipePickTest {
         assertEquals(CommandOutcome.Accepted, tap(vm, "recipeStep", "$runId,s_shot0000,startMachine"))
         VmHarness.idleUntil("the hub's shot start") { VmHarness.ownState(vm).shotStarting }
         assertTrue(VmHarness.ownState(vm).userMessages.any { it == "Example phone started a shot" }, "${VmHarness.ownState(vm).userMessages}")
+        // Tapped again: the first one is on its way.
+        assertEquals("It\u2019s already starting", assertIs<CommandOutcome.Refused>(tap(vm, "recipeStep", "$runId,s_shot0000,startMachine")).reason)
     }
 
     /** The store is busy for longer than the tap may take: a Stop sent right after it gets by, and the tap never acts. */

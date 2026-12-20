@@ -66,8 +66,8 @@ class RemoteRecipesTest {
         return JsonObject(run + mapOf("phase" to JsonPrimitive(phase), "current" to JsonPrimitive(current), "steps" to kotlinx.serialization.json.JsonArray(steps)))
     }
 
-    private fun snapshot(run: JsonElement? = null, lock: JsonElement? = null): ConfigSnapshot =
-        S.copy(recipeMenu = fields["recipeMenu"], recipeRun = run, pickLock = lock)
+    private fun snapshot(run: JsonElement? = null, lock: JsonElement? = null, policy: StartPolicy? = StartPolicy.AppStart): ConfigSnapshot =
+        S.copy(recipeMenu = fields["recipeMenu"], recipeRun = run, pickLock = lock, startPolicy = policy)
 
     /** A remote whose own Brew has a built-in recipe picked from before it was paired. */
     private fun remote(): Pair<MainViewModel, String> {
@@ -266,7 +266,6 @@ class RemoteRecipesTest {
         val runId = "run:two"
         fixture.push(snapshot(hubRun("running", "s_wait0001")))
         show(phone, vm)
-        edit(vm) { it.copy(startPolicy = StartPolicy.AppStart) }
         compose.onNodeWithText("$hub is making this. Taps here go to it.", useUnmergedTree = true).assertExists()
         // A remote can't pause: that has no wire form.
         compose.onNodeWithTag("recipe-act-pause").assertDoesNotExist()
@@ -282,16 +281,52 @@ class RemoteRecipesTest {
         assertTrue(fixture.handled.none { it.first == "machineState" || it.first == "startShot" }, "${fixture.handled}")
 
         // Only the group head starts it: the button to press there, and Skip stays here.
-        edit(vm) { it.copy(startPolicy = StartPolicy.GroupHeadOnly) }
+        fixture.push(snapshot(hubRun("running", "s_steam001"), policy = StartPolicy.GroupHeadOnly))
+        compose.waitForIdle()
         compose.onNodeWithTag("hub-run-main").assertDoesNotExist()
         compose.onNodeWithText("Press Steam on the group head", useUnmergedTree = true).assertExists()
 
+        // Not known to start from the app: the hub would refuse it, so it isn't offered.
+        fixture.push(snapshot(hubRun("running", "s_steam001"), policy = StartPolicy.Unknown))
+        compose.waitForIdle()
+        compose.onNodeWithTag("hub-run-main").assertDoesNotExist()
+        compose.onNodeWithText("Start Steam on $hub", useUnmergedTree = true).assertExists()
+
+        // No time from the hub yet: no tap could say when it was made.
+        fixture.push(snapshot(hubRun("running", "s_steam001")))
+        compose.waitForIdle()
+        compose.onNodeWithTag("hub-run-main").assertExists()
+        edit(vm) { it.copy(multiDevice = it.multiDevice.copy(hubClockKnown = false)) }
+        compose.onNodeWithTag("hub-run-main").assertDoesNotExist()
+        compose.onNodeWithTag("recipe-act-skip").assertDoesNotExist()
+        compose.onNodeWithText("Taps here go to it.", substring = true, useUnmergedTree = true).assertDoesNotExist()
+        edit(vm) { it.copy(multiDevice = it.multiDevice.copy(hubClockKnown = true)) }
+
         // Refused there: why, and nothing is left waiting.
-        edit(vm) { it.copy(startPolicy = StartPolicy.AppStart) }
         fixture.dispatch = { _, _ -> Result.failure(IllegalStateException("That has already moved on")) }
         compose.onNodeWithTag("hub-run-main").performClick()
         VmHarness.idleUntil("the refusal") { vm.ui.value.userMessages.any { it == "That has already moved on" } }
         VmHarness.idleUntil("the buttons back") { VmHarness.ownState(vm).mirror?.recipeTapping == false }
+    }
+
+    /** Armed, a recipe that begins with its shot only begins from here: the shot is the next tap, whoever may start it. */
+    @Test
+    fun `an armed recipe begins with a start that asks the machine for nothing`() {
+        val (vm, _) = remote()
+        fixture.push(snapshot())
+        assertTrue(vm.pickRecipe("recipe:white"))
+        VmHarness.idleUntil("the hub's answer") { VmHarness.ownState(vm).mirror?.pickedRecipe == "recipe:white" }
+        val run = hubRun("armed", null).jsonObject
+        val shotFirst = run.getValue("steps").jsonArray.filter { it.jsonObject["kind"] != JsonPrimitive("wait") }
+        assertEquals(JsonPrimitive("shot"), shotFirst.first().jsonObject["kind"])
+        val armed = JsonObject(run + ("steps" to kotlinx.serialization.json.JsonArray(shotFirst)))
+        fixture.push(snapshot(armed))
+        show(phone = false, vm)
+        for (policy in StartPolicy.entries) {
+            fixture.push(snapshot(armed, policy = policy))
+            compose.waitForIdle()
+            tap("hub-run-main", "recipeStep", "run:two,s_shot0001,start")
+        }
     }
 
     /** A second tap waits for the first one's answer. */
@@ -333,9 +368,11 @@ class RemoteRecipesTest {
 
         // On a machine step, where to start it.
         fixture.push(snapshot(hubRun("running", "s_steam001")))
-        edit(vm) { it.copy(startPolicy = StartPolicy.GroupHeadOnly) }
+        fixture.push(snapshot(hubRun("running", "s_steam001"), policy = StartPolicy.GroupHeadOnly))
+        compose.waitForIdle()
         compose.onNodeWithText("Press Steam on the group head", useUnmergedTree = true).assertExists()
-        edit(vm) { it.copy(startPolicy = StartPolicy.AppStart) }
+        fixture.push(snapshot(hubRun("running", "s_steam001"), policy = StartPolicy.AppStart))
+        compose.waitForIdle()
         compose.onNodeWithText("Start Steam on $hub", useUnmergedTree = true).assertExists()
 
         // Steaming already: nothing left to press.
