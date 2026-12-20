@@ -62,6 +62,12 @@ pub enum RelayCommand {
         /// The profile id.
         id: String,
     },
+    /// Pick one of the hub's recipes (recipes-unified §7.1): the hub arms it
+    /// through its pick gate. It never starts the machine or a step.
+    SetActiveRecipe {
+        /// The recipe id, from the hub's menu.
+        id: String,
+    },
     /// Select the active bean, or none.
     SetActiveBean {
         /// The bean id; `None` for no bean.
@@ -161,6 +167,7 @@ const CANCEL_MAINTENANCE: &str = "cancelMaintenance";
 const TARE_SCALE: &str = "tareScale";
 const TARE_DOSE_SCALE: &str = "tareDoseScale";
 const SET_ACTIVE_PROFILE: &str = "setActiveProfile";
+const SET_ACTIVE_RECIPE: &str = "setActiveRecipe";
 const SET_ACTIVE_BEAN: &str = "setActiveBean";
 const SET_STOP_ON_WEIGHT: &str = "setStopOnWeight";
 const SET_AUTO_TARE: &str = "setAutoTare";
@@ -175,13 +182,14 @@ const SAVE_COPY: &str = "copy:";
 const SAVE_AS_NEW: &str = "new:";
 
 /// Every method a hub accepts.
-pub const METHODS: [&str; 14] = [
+pub const METHODS: [&str; 15] = [
     START_SHOT,
     MACHINE_STATE,
     CANCEL_MAINTENANCE,
     TARE_SCALE,
     TARE_DOSE_SCALE,
     SET_ACTIVE_PROFILE,
+    SET_ACTIVE_RECIPE,
     SET_ACTIVE_BEAN,
     SET_STOP_ON_WEIGHT,
     SET_AUTO_TARE,
@@ -237,6 +245,7 @@ pub fn encode_command(cmd: &RelayCommand) -> Option<Wire> {
         RelayCommand::TareScale => wire(TARE_SCALE, ""),
         RelayCommand::TareDoseScale => wire(TARE_DOSE_SCALE, ""),
         RelayCommand::SetActiveProfile { id } => wire(SET_ACTIVE_PROFILE, id.as_str()),
+        RelayCommand::SetActiveRecipe { id } => wire(SET_ACTIVE_RECIPE, id.as_str()),
         // No bean travels as an empty argument.
         RelayCommand::SetActiveBean { id } => wire(SET_ACTIVE_BEAN, id.clone().unwrap_or_default()),
         // `<id>\n<name>`: the hub checks it is the same record (follow-up 19).
@@ -307,6 +316,9 @@ fn parse(method: &str, args: &str) -> Option<RelayCommand> {
             .find(|(name, _)| *name == args)
             .map(|(_, cmd)| cmd.clone()),
         SET_ACTIVE_PROFILE => Some(RelayCommand::SetActiveProfile {
+            id: args.to_owned(),
+        }),
+        SET_ACTIVE_RECIPE => Some(RelayCommand::SetActiveRecipe {
             id: args.to_owned(),
         }),
         SET_ACTIVE_BEAN => Some(RelayCommand::SetActiveBean {
@@ -435,7 +447,9 @@ static BOUNDS: LazyLock<(QuickControlBounds, StepRange)> = LazyLock::new(|| {
 #[must_use]
 pub fn refusal(cmd: &RelayCommand) -> Option<String> {
     match cmd {
-        RelayCommand::SetActiveProfile { id } => id_refusal(id),
+        RelayCommand::SetActiveProfile { id } | RelayCommand::SetActiveRecipe { id } => {
+            id_refusal(id)
+        }
         RelayCommand::SetActiveBean { id } => id.as_deref().and_then(id_refusal),
         RelayCommand::SetActiveGrinder { id: None, .. } => None,
         RelayCommand::SetActiveGrinder {

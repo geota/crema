@@ -20,14 +20,13 @@ use de1_domain::{
     AbortedGroundEffect, BrewDebitBag, BrewDebitPlan, BrewRecipe, BrewSessionSummary,
     CaptureAuthority, CaptureCheckpoint, CaptureRevision, ComponentDebitPlan, CupChanges, CupEvent,
     CupState, DeviceRole, FlowEnd, IssueTier, LiveBrewSummaryDraft, MachineSession, MigrateCtx,
-    OpenRunProjection, OwnedShot, OwnerRelease, ProfileChoice, RecipeDoc, RecipeEntry, RecipeFacts,
-    RecipeRun, RecipeRunView, ResumeFacts, RunAction, RunActionKind, RunArm, RunEvent, RunHolds,
-    RunNow, RunPhase, RunReading, ShotCaptureContext, ShotDisposition, StepGroup, StepKind,
-    StoredShot, migrate_recipe, new_run_id, validate_recipe,
+    OpenRunProjection, OwnedShot, OwnerRelease, PickLock, PickLockReason, ProfileChoice, RecipeDoc,
+    RecipeEntry, RecipeFacts, RecipeRun, RecipeRunView, ResumeFacts, RunAction, RunActionKind,
+    RunArm, RunEvent, RunHolds, RunNow, RunPhase, RunReading, ShotCaptureContext, ShotDisposition,
+    StepGroup, StepKind, StoredShot, migrate_recipe, new_run_id, validate_recipe,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use typeshare::typeshare;
 
 use de1_domain::session::ActiveMode;
 
@@ -36,26 +35,6 @@ use crate::{CaptureOwner, CoreOutput, CremaCore, Event, duration_to_ms, ms_to_du
 /// The refusal of a terminal recipe transition that needs the exact durable
 /// linked-group evidence of its cut; the shell fetches it and retries.
 pub const GROUP_EVIDENCE_REQUIRED: &str = "Exact durable linked group evidence is required";
-
-/// The actual state that refuses a pick, not a lock supplied by a shell.
-#[typeshare]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum PickLockReason {
-    Shot,
-    Steam,
-    Water,
-    Flush,
-    Brew,
-}
-
-#[typeshare]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PickLock {
-    pub reason: PickLockReason,
-    pub note: String,
-}
 
 /// A finalized attributed shot and its transition at that physical end.
 /// This Rust-only handoff is not yet bound to either shell. Consumers must
@@ -1327,15 +1306,13 @@ impl CremaCore {
         let machine_mode = self
             .last_state
             .and_then(|state| ActiveMode::of(state.state));
-        let (reason, note) = match machine_mode {
-            Some(ActiveMode::Espresso) => (PickLockReason::Shot, "Finish the current shot first"),
-            Some(ActiveMode::Steam | ActiveMode::SteamRinse) => {
-                (PickLockReason::Steam, "Finish steaming first")
-            }
-            Some(ActiveMode::HotWater) => (PickLockReason::Water, "Finish the hot water first"),
-            Some(ActiveMode::Flush) => (PickLockReason::Flush, "Finish flushing first"),
+        let reason = match machine_mode {
+            Some(ActiveMode::Espresso) => PickLockReason::Shot,
+            Some(ActiveMode::Steam | ActiveMode::SteamRinse) => PickLockReason::Steam,
+            Some(ActiveMode::HotWater) => PickLockReason::Water,
+            Some(ActiveMode::Flush) => PickLockReason::Flush,
             None if self.shot_started.is_some() || self.post_shot_settle.is_some() => {
-                (PickLockReason::Shot, "Finish the current shot first")
+                PickLockReason::Shot
             }
             None if !self.recipe_close_waits()
                 && self.user_session.recipe_run.as_ref().is_some_and(|run| {
@@ -1344,13 +1321,13 @@ impl CremaCore {
                         .is_some_and(|step| step.group() == StepGroup::Hand)
                 }) =>
             {
-                (PickLockReason::Brew, "Finish the current brew first")
+                PickLockReason::Brew
             }
             None => return None,
         };
         Some(PickLock {
             reason,
-            note: note.to_owned(),
+            note: reason.message().to_owned(),
         })
     }
 
@@ -1500,8 +1477,12 @@ impl CremaCore {
             .brew
             .as_ref()
             .map(|_| self.user_session.shot_selections.clone());
-        self.user_session.recipe_run =
-            Some(RecipeRun::arm(doc, arm, new_run_id(), self.recipe_now(now)));
+        self.replace_recipe_run(Some(RecipeRun::arm(
+            doc,
+            arm,
+            new_run_id(),
+            self.recipe_now(now),
+        )));
         self.drop_left_start();
         // The last run's step layer comes off through its record first, a
         // recipe with no Shot step included.
@@ -1988,7 +1969,7 @@ impl CremaCore {
         self.attribute_locally();
         self.user_session.recipe_reading_seq = snapshot.recipe_reading_seq;
         self.user_session.recipe_brew_selections = snapshot.recipe_brew_selections;
-        self.user_session.recipe_run = Some(run);
+        self.replace_recipe_run(Some(run));
         self.user_session.recipe_shot_profiles = snapshot.recipe_shot_profiles;
         self.user_session.recipe_armed_by = snapshot.recipe_armed_by;
         self.user_session.recipe_close_pending = snapshot.recipe_close_pending;
@@ -2064,7 +2045,7 @@ impl CremaCore {
         self.seed_session_cup(snapshot.cup);
         self.note_wall_clock(now, now_wall_ms);
         self.clock = self.clock.max(now);
-        self.user_session.recipe_run = None;
+        self.replace_recipe_run(None);
         let mut out = CoreOutput::default();
         if let Some(saved) = snapshot.run {
             match RecipeRun::resume(saved, at, facts) {
@@ -2116,12 +2097,12 @@ impl CremaCore {
                     sensor_lag_ms: duration_to_ms(lag),
                     ..RunArm::default()
                 };
-                self.user_session.recipe_run = Some(RecipeRun::arm(
+                self.replace_recipe_run(Some(RecipeRun::arm(
                     doc,
                     arm,
                     new_run_id(),
                     self.recipe_now(self.clock),
-                ));
+                )));
             }
             Err(e) => out.events.push(Event::DecodeError {
                 message: format!("brew_session_arm: bad recipe JSON: {e}"),
@@ -2160,7 +2141,7 @@ impl CremaCore {
     /// Drop the session without a summary (backing out or discarding).
     pub fn brew_session_cancel(&mut self) -> CoreOutput {
         if !self.user_session.recipe_attribution {
-            self.user_session.recipe_run = None;
+            self.replace_recipe_run(None);
         }
         CoreOutput::default()
     }
@@ -2233,7 +2214,7 @@ impl CremaCore {
                     step_index: u32::try_from(index).unwrap_or(u32::MAX),
                 }),
                 RunEvent::Closed(closed) => {
-                    self.user_session.recipe_run = None;
+                    self.replace_recipe_run(None);
                     if let RecipeEntry::Doc(doc) = &closed.record.recipe
                         && let Some(brew) = &doc.brew
                     {

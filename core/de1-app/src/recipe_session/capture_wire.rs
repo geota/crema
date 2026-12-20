@@ -490,6 +490,8 @@ impl CremaCore {
             self.user_session.recipe_reading_seq = None;
             self.user_session.recipe_brew_selections = None;
         }
+        self.user_session.recipe_last_run = None;
+        self.user_session.recipe_relayed_run = None;
         dropped
     }
     /// Arm locally against the supplied real history authority.
