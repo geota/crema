@@ -67,7 +67,7 @@
 {#if d.milkG != null}
 	<div class="ss-row">
 		<span class="ss-l">Milk</span>
-		<StStepper value={d.milkG} unit="g" step={5} min={10} max={1000} onCommit={(g) => onField({ type: 'milkG', content: { g } })} label="Milk" />
+		<StStepper value={d.milkG} unit="g" step={5} min={10} max={1000} onCommit={(g) => onField({ type: 'milkG', content: { g } })} label="Milk" labelHidden />
 	</div>
 	<div class="ss-row">
 		<span class="ss-l">Milk type</span>
@@ -76,7 +76,7 @@
 	<div class="ss-row">
 		<span class="ss-l">Finish</span>
 		<span class="about">≈</span>
-		<StStepper value={d.finishC ?? d.milkFinishC} unit="°C" min={40} max={75} onCommit={(c) => onField({ type: 'finishC', content: { c } })} label="Finish" />
+		<StStepper value={d.finishC ?? d.milkFinishC} unit="°C" min={40} max={75} onCommit={(c) => onField({ type: 'finishC', content: { c } })} label="Finish" labelHidden />
 		{#if d.finishC != null}<button class="ss-clear" onclick={() => onField({ type: 'finishC', content: {} })}>{milkName(milk)}’s {d.milkFinishC} °C</button>{/if}
 		<span class="src long">{d.finishC == null ? `${milkName(milk)}’s. ` : ''}Estimated, not measured</span>
 	</div>
@@ -94,7 +94,7 @@
 		<span class="ro">≈ {secondsText(worked.seconds ?? 0)}</span>
 		<span class="src long">From your calibration at {flowText(steam.view?.flowMlS)}</span>
 	{:else}
-		<StStepper value={d.steamS ?? machineS} unit="s" min={MIN_STEAM_S} max={steamTimeS.max} onCommit={(s) => onField({ type: 'steamS', content: { s } })} label="Steam time" />
+		<StStepper value={d.steamS ?? machineS} unit="s" min={MIN_STEAM_S} max={steamTimeS.max} onCommit={(s) => onField({ type: 'steamS', content: { s } })} label="Steam time" labelHidden />
 		{#if d.steamS != null}<button class="ss-clear" onclick={() => onField({ type: 'steamS', content: {} })}>Machine’s</button>{:else}<span class="src">Machine’s</span>{/if}
 		{#if !byMilk}<span class="src long">Up to 120 s</span>{/if}
 	{/if}
@@ -106,7 +106,7 @@
 </div>
 <div class="ss-row">
 	<span class="ss-l">Steam heater</span>
-	<StStepper value={d.steamTempC ?? machineC} unit="°C" min={steamTempC.min} max={steamTempC.max} onCommit={(c) => onField({ type: 'steamTempC', content: { c } })} label="Steam heater" />
+	<StStepper value={d.steamTempC ?? machineC} unit="°C" min={steamTempC.min} max={steamTempC.max} onCommit={(c) => onField({ type: 'steamTempC', content: { c } })} label="Steam heater" labelHidden />
 	{#if d.steamTempC != null}<button class="ss-clear" onclick={() => onField({ type: 'steamTempC', content: {} })}>Machine’s</button>{:else}<span class="src">Machine’s</span>{/if}
 </div>
 
