@@ -31,15 +31,6 @@ struct PickInput {
 }
 
 impl CremaCore {
-    /// Put `run` in the armed run's place. The last run the old one closed
-    /// stays for the remotes ([`Self::recipe_relay_fields`]).
-    pub(crate) fn replace_recipe_run(&mut self, run: Option<RecipeRun>) {
-        let old = std::mem::replace(&mut self.user_session.recipe_run, run);
-        if let Some(last) = old.and_then(|old| old.last_run()) {
-            self.user_session.recipe_last_run = Some(last);
-        }
-    }
-
     /// The snapshot's recipe fields: the hub's menu from its stored recipe
     /// `records`, and the run, the last run and the lock from this core's own
     /// state. Equal between two calls unless something a remote shows

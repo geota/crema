@@ -7,6 +7,7 @@ use std::time::Duration;
 mod capture_wire;
 mod origins;
 mod rowless_flow;
+mod run_slot;
 mod shot_prepare;
 
 pub use capture_wire::{
@@ -14,6 +15,7 @@ pub use capture_wire::{
 };
 pub(crate) use origins::ArmedBy;
 pub use origins::{ActionOrigin, HeadlessArm, RelayToken};
+pub(crate) use run_slot::RunSlot;
 pub(crate) use shot_prepare::PreparedShot;
 
 use de1_domain::{
@@ -570,11 +572,13 @@ impl CremaCore {
             return None;
         }
         let at = self.recipe_now(now);
-        let run = self.user_session.recipe_run.as_mut()?;
-        let was_armed = run.phase() == RunPhase::Armed;
-        let (claim, _) = run.flow_started_claim(kind, at);
+        let (claim, began) = self.change_recipe_run(|run| {
+            let was_armed = run.phase() == RunPhase::Armed;
+            let (claim, _) = run.flow_started_claim(kind, at);
+            (claim, was_armed && run.phase() != RunPhase::Armed)
+        })?;
         // A steam that may be a purge hasn't begun the run yet.
-        if claim.is_some() && was_armed && run.phase() != RunPhase::Armed {
+        if claim.is_some() && began {
             self.recipe_take_dose_reading();
         }
         claim
@@ -598,21 +602,23 @@ impl CremaCore {
     }
 
     fn recipe_lose_claim(&mut self, claim: &de1_domain::FlowClaim) {
-        let Some(run) = &mut self.user_session.recipe_run else {
+        let Some((previous, open)) = self.change_recipe_run(|run| {
+            let previous = run.open_projection().and_then(|open| {
+                open.shots
+                    .into_iter()
+                    .find(|owner| &owner.link == claim.run_ref())
+            });
+            run.flow_lost_claimed(claim, MachineSession::Shot);
+            (previous, run.open_projection())
+        }) else {
             return;
         };
-        let previous = run.open_projection().and_then(|open| {
-            open.shots
-                .into_iter()
-                .find(|owner| &owner.link == claim.run_ref())
-        });
-        run.flow_lost_claimed(claim, MachineSession::Shot);
         // Losing a first shot has no previous row to reconcile. Losing a
         // redo clears that step's positive result, but the old physical row
         // still exists and stays linked to this run.
         if !self.read_only
             && let Some(owner) = previous
-            && let Some(open) = run.open_projection()
+            && let Some(open) = open
             && !open.shots.contains(&owner)
         {
             let change = RecipeSessionChange {
@@ -677,7 +683,7 @@ impl CremaCore {
             return true;
         };
         let at = self.recipe_now(now);
-        let Some(run) = self.user_session.recipe_run.as_mut() else {
+        let Some(run) = self.user_session.recipe_run.as_ref() else {
             return false;
         };
         if shot.record.samples.is_empty() || disposition == ShotDisposition::SkipCleaning {
@@ -697,20 +703,19 @@ impl CremaCore {
                         if shot.as_run.as_ref().is_some_and(|ran| ran.profile.id != *id)))
         });
         let before = run.open_projection();
-        let mut events = run.flow_ended_claimed(
-            &claim,
-            &FlowEnd {
-                kind: MachineSession::Shot,
-                id: id.clone(),
-                kept: disposition == ShotDisposition::Record,
-                ran_s: Some(shot.record.duration.as_secs_f32()),
-                weighed_g: shot.final_weight,
-                finish_measured_c: None,
-                previous_profile,
-                started_ms: claim.started_ms(),
-            },
-            at,
-        );
+        let end = FlowEnd {
+            kind: MachineSession::Shot,
+            id: id.clone(),
+            kept: disposition == ShotDisposition::Record,
+            ran_s: Some(shot.record.duration.as_secs_f32()),
+            weighed_g: shot.final_weight,
+            finish_measured_c: None,
+            previous_profile,
+            started_ms: claim.started_ms(),
+        };
+        let mut events = self
+            .change_recipe_run(|run| run.flow_ended_claimed(&claim, &end, at))
+            .unwrap_or_default();
         let replaced_shots = replaced_shots(before, &events, &id);
         let brew_summary = live_brew_summary(
             &mut events,
@@ -1171,8 +1176,7 @@ impl CremaCore {
             return Err(RecipeActionError::refused(message));
         }
         let open_run = candidate.open_projection();
-        self.user_session.recipe_run = Some(candidate);
-        self.drop_left_start();
+        self.set_recipe_run(Some(candidate));
         self.clock = now;
         Ok(RecipeSessionChange {
             run_id: owner.link.run_id.clone(),
@@ -1229,12 +1233,15 @@ impl CremaCore {
         let mut recipe_name = None;
         if !physical_busy
             && self.user_session.recipe_attribution
-            && let Some(run) = &mut self.user_session.recipe_run
+            && let Some(run) = self.user_session.recipe_run.as_ref()
             && run.run_id() == discard.run_id
         {
             before = run.open_projection();
             recipe_name = Some(run.doc().name.clone());
-            events = run.shot_kept(&capture.shot.id, at);
+            events = self
+                .change_recipe_run(|run| run.shot_kept(&capture.shot.id, at))
+                .unwrap_or_default();
+            self.report_left_start(&mut out);
         }
         let link = events.iter().find_map(|event| match event {
             RunEvent::FlowCounted { flow_id, run_ref } if flow_id == &capture.shot.id => {
@@ -1477,13 +1484,8 @@ impl CremaCore {
             .brew
             .as_ref()
             .map(|_| self.user_session.shot_selections.clone());
-        self.replace_recipe_run(Some(RecipeRun::arm(
-            doc,
-            arm,
-            new_run_id(),
-            self.recipe_now(now),
-        )));
-        self.drop_left_start();
+        let run = RecipeRun::arm(doc, arm, new_run_id(), self.recipe_now(now));
+        self.set_recipe_run(Some(run));
         // The last run's step layer comes off through its record first, a
         // recipe with no Shot step included.
         self.recipe_unprepare();
@@ -1753,8 +1755,7 @@ impl CremaCore {
         {
             self.recipe_take_dose_reading();
         }
-        self.user_session.recipe_run = Some(candidate);
-        self.drop_left_start();
+        self.set_recipe_run(Some(candidate));
         if !session_only {
             // Closed: a close that was waiting has been made.
             self.user_session.recipe_close_pending = None;
@@ -1769,8 +1770,11 @@ impl CremaCore {
             self.cup_recipe_end_at(self.user_session.cup.changes, now, &mut output);
         }
         if !checkpoint {
+            // No output goes with it: a start's end not told yet stays for
+            // the next one.
             return Ok(RecipeHandChange::Observed(events));
         }
+        self.report_left_start(&mut output);
         Ok(RecipeHandChange::Checkpoint {
             change: Box::new(RecipeSessionChange {
                 run_id,
@@ -1969,10 +1973,10 @@ impl CremaCore {
         self.attribute_locally();
         self.user_session.recipe_reading_seq = snapshot.recipe_reading_seq;
         self.user_session.recipe_brew_selections = snapshot.recipe_brew_selections;
-        self.replace_recipe_run(Some(run));
         self.user_session.recipe_shot_profiles = snapshot.recipe_shot_profiles;
         self.user_session.recipe_armed_by = snapshot.recipe_armed_by;
         self.user_session.recipe_close_pending = snapshot.recipe_close_pending;
+        self.set_recipe_run(Some(run));
         // M10: a resume prepares nothing, so it uploads nothing with nobody
         // there; the step stays as it was prepared before (§3.14).
         self.recipe_resumed_prepared(snapshot.recipe_prepared);
@@ -2045,12 +2049,12 @@ impl CremaCore {
         self.seed_session_cup(snapshot.cup);
         self.note_wall_clock(now, now_wall_ms);
         self.clock = self.clock.max(now);
-        self.replace_recipe_run(None);
+        self.set_recipe_run(None);
         let mut out = CoreOutput::default();
         if let Some(saved) = snapshot.run {
             match RecipeRun::resume(saved, at, facts) {
                 Ok((run, events)) => {
-                    self.user_session.recipe_run = Some(run);
+                    self.set_recipe_run(Some(run));
                     self.map_legacy_run_events(events, now, &mut out);
                 }
                 Err(message) => out.events.push(Event::DecodeError {
@@ -2097,12 +2101,8 @@ impl CremaCore {
                     sensor_lag_ms: duration_to_ms(lag),
                     ..RunArm::default()
                 };
-                self.replace_recipe_run(Some(RecipeRun::arm(
-                    doc,
-                    arm,
-                    new_run_id(),
-                    self.recipe_now(self.clock),
-                )));
+                let run = RecipeRun::arm(doc, arm, new_run_id(), self.recipe_now(self.clock));
+                self.set_recipe_run(Some(run));
             }
             Err(e) => out.events.push(Event::DecodeError {
                 message: format!("brew_session_arm: bad recipe JSON: {e}"),
@@ -2141,7 +2141,7 @@ impl CremaCore {
     /// Drop the session without a summary (backing out or discarding).
     pub fn brew_session_cancel(&mut self) -> CoreOutput {
         if !self.user_session.recipe_attribution {
-            self.replace_recipe_run(None);
+            self.set_recipe_run(None);
         }
         CoreOutput::default()
     }
@@ -2158,7 +2158,7 @@ impl CremaCore {
         if self.user_session.recipe_attribution {
             return out;
         }
-        let Some(run) = self.user_session.recipe_run.as_mut() else {
+        let Some(run) = self.user_session.recipe_run.as_ref() else {
             return out;
         };
         if !allowed(run.phase()) {
@@ -2177,8 +2177,8 @@ impl CremaCore {
             step_id,
             action: kind,
         };
-        let events = run.action(&action, at);
-        self.map_legacy_run_events(events, now, &mut out);
+        let events = self.change_recipe_run(|run| run.action(&action, at));
+        self.map_legacy_run_events(events.unwrap_or_default(), now, &mut out);
         out
     }
 
@@ -2191,7 +2191,7 @@ impl CremaCore {
         for event in events {
             match event {
                 RunEvent::Started => {
-                    if let Some(run) = &self.user_session.recipe_run
+                    if let Some(run) = self.user_session.recipe_run.as_ref()
                         && let Some(brew) = &run.doc().brew
                     {
                         out.events.push(Event::BrewSessionStarted {
@@ -2214,7 +2214,7 @@ impl CremaCore {
                     step_index: u32::try_from(index).unwrap_or(u32::MAX),
                 }),
                 RunEvent::Closed(closed) => {
-                    self.replace_recipe_run(None);
+                    self.set_recipe_run(None);
                     if let RecipeEntry::Doc(doc) = &closed.record.recipe
                         && let Some(brew) = &doc.brew
                     {
@@ -2251,15 +2251,12 @@ impl CremaCore {
             return;
         }
         let at = self.recipe_now(now);
-        if let Some(run) = self.user_session.recipe_run.as_mut() {
-            let events = run.reading(
-                &RunReading {
-                    role: DeviceRole::CupScale,
-                    weight_g: weight,
-                    flow_g_s: Some(flow),
-                },
-                at,
-            );
+        let reading = RunReading {
+            role: DeviceRole::CupScale,
+            weight_g: weight,
+            flow_g_s: Some(flow),
+        };
+        if let Some(events) = self.change_recipe_run(|run| run.reading(&reading, at)) {
             self.map_legacy_run_events(events, now, out);
         }
     }
@@ -2269,8 +2266,7 @@ impl CremaCore {
             return;
         }
         let at = self.recipe_now(now);
-        if let Some(run) = self.user_session.recipe_run.as_mut() {
-            let events = run.tick_legacy_brew(at);
+        if let Some(events) = self.change_recipe_run(|run| run.tick_legacy_brew(at)) {
             self.map_legacy_run_events(events, now, out);
         }
     }
@@ -2308,7 +2304,7 @@ mod tests {
             "createdAt":1, "updatedAt":1
         }))
         .unwrap();
-        core.user_session.recipe_run = Some(RecipeRun::arm(
+        *core.user_session.recipe_run.for_test() = Some(RecipeRun::arm(
             doc,
             RunArm::default(),
             "run:example".into(),
@@ -2466,6 +2462,8 @@ mod tests {
         let doc = attributed_core(2)
             .user_session
             .recipe_run
+            .for_test()
+            .take()
             .unwrap()
             .doc()
             .clone();
@@ -2566,14 +2564,20 @@ mod tests {
             .row_json
             .clone();
         let at = core.recipe_now(ms_to_duration(13_100));
-        let events = core.user_session.recipe_run.as_mut().unwrap().action(
-            &RunAction {
-                run_id: owner.link.run_id.clone(),
-                step_id: Some(owner.link.step_id.clone()),
-                action: RunActionKind::Redo,
-            },
-            at,
-        );
+        let events = core
+            .user_session
+            .recipe_run
+            .for_test()
+            .as_mut()
+            .unwrap()
+            .action(
+                &RunAction {
+                    run_id: owner.link.run_id.clone(),
+                    step_id: Some(owner.link.step_id.clone()),
+                    action: RunActionKind::Redo,
+                },
+                at,
+            );
         assert!(!events.iter().any(|e| matches!(e, RunEvent::Refused { .. })));
         start_shot(&mut core, 14_000, true);
         let in_flow = session_commit(
@@ -2727,14 +2731,20 @@ mod tests {
             mono_ms: 1_000,
             wall_ms: 101_000,
         };
-        let started = core.user_session.recipe_run.as_mut().unwrap().action(
-            &RunAction {
-                run_id: arm.run_id.clone(),
-                step_id: None,
-                action: RunActionKind::Start,
-            },
-            at,
-        );
+        let started = core
+            .user_session
+            .recipe_run
+            .for_test()
+            .as_mut()
+            .unwrap()
+            .action(
+                &RunAction {
+                    run_id: arm.run_id.clone(),
+                    step_id: None,
+                    action: RunActionKind::Start,
+                },
+                at,
+            );
         assert!(started.iter().any(|e| matches!(e, RunEvent::Started)));
         let started = session_commit(
             core.recipe_local_checkpoint(at).unwrap(),
@@ -2945,7 +2955,7 @@ mod tests {
                 .unwrap(),
             Applied::Done(_)
         ));
-        let run = core.user_session.recipe_run.as_mut().unwrap();
+        let run = core.user_session.recipe_run.for_test().as_mut().unwrap();
         let at = RunNow {
             mono_ms: 1_000,
             wall_ms: 101_000,
@@ -4117,14 +4127,20 @@ mod tests {
             .row_json
             .clone();
         let at = core.recipe_now(ms_to_duration(13_100));
-        let events = core.user_session.recipe_run.as_mut().unwrap().action(
-            &RunAction {
-                run_id: owner.link.run_id.clone(),
-                step_id: Some(owner.link.step_id.clone()),
-                action: RunActionKind::Redo,
-            },
-            at,
-        );
+        let events = core
+            .user_session
+            .recipe_run
+            .for_test()
+            .as_mut()
+            .unwrap()
+            .action(
+                &RunAction {
+                    run_id: owner.link.run_id.clone(),
+                    step_id: Some(owner.link.step_id.clone()),
+                    action: RunActionKind::Redo,
+                },
+                at,
+            );
         assert!(!events.iter().any(|e| matches!(e, RunEvent::Refused { .. })));
         start_shot(&mut core, 14_000, true);
         let in_flow = session_commit(
@@ -4379,7 +4395,7 @@ mod tests {
             .clone();
 
         let at = core.recipe_now(ms_to_duration(13_100));
-        let run = core.user_session.recipe_run.as_mut().unwrap();
+        let run = core.user_session.recipe_run.for_test().as_mut().unwrap();
         let events = run.action(
             &RunAction {
                 run_id: old_owner.link.run_id.clone(),
@@ -4717,7 +4733,7 @@ mod tests {
             "steps": steps
         }))
         .unwrap();
-        core.user_session.recipe_run = Some(RecipeRun::arm(
+        *core.user_session.recipe_run.for_test() = Some(RecipeRun::arm(
             doc,
             RunArm::default(),
             "run:example".into(),
@@ -4841,7 +4857,7 @@ mod tests {
             .row_json
             .clone();
         let at = core.recipe_now(ms_to_duration(13_100));
-        let run = core.user_session.recipe_run.as_mut().unwrap();
+        let run = core.user_session.recipe_run.for_test().as_mut().unwrap();
         let events = run.action(
             &RunAction {
                 run_id: old_owner.link.run_id.clone(),
@@ -4949,7 +4965,7 @@ mod tests {
         let first = captured(&mut core);
         let old = first.open_run.unwrap().shots[0].clone();
         let at = core.recipe_now(ms_to_duration(13_100));
-        let run = core.user_session.recipe_run.as_mut().unwrap();
+        let run = core.user_session.recipe_run.for_test().as_mut().unwrap();
         let events = run.action(
             &RunAction {
                 run_id: old.link.run_id.clone(),
@@ -5145,7 +5161,12 @@ mod tests {
         core.recipe_shot_mint = || "shot:earlier-linked".into();
         let linked = completion_capture(&kept_shot(&mut core, 1_000)).unwrap();
         // The next cup was rearmed, then parked. Its physical shot is plain.
-        core.user_session.recipe_run.as_mut().unwrap().de1_slept();
+        core.user_session
+            .recipe_run
+            .for_test()
+            .as_mut()
+            .unwrap()
+            .de1_slept();
         start_shot(&mut core, 14_000, false);
         let mut plain_sample = SHOT_SAMPLE;
         plain_sample[17] = 6;
@@ -5203,7 +5224,7 @@ mod tests {
         assert!(prior.shot.run.is_some());
         let owner = prior.open_run.as_ref().unwrap().shots[0].clone();
         let at = core.recipe_now(ms_to_duration(13_100));
-        let run = core.user_session.recipe_run.as_mut().unwrap();
+        let run = core.user_session.recipe_run.for_test().as_mut().unwrap();
         let events = run.action(
             &RunAction {
                 run_id: owner.link.run_id.clone(),
@@ -5292,7 +5313,12 @@ mod tests {
     #[test]
     fn claimless_completion_with_an_empty_fifo_queues_with_its_own_identity() {
         let mut core = attributed_core(1);
-        core.user_session.recipe_run.as_mut().unwrap().de1_slept();
+        core.user_session
+            .recipe_run
+            .for_test()
+            .as_mut()
+            .unwrap()
+            .de1_slept();
         core.recipe_shot_mint = || "shot:plain-native".into();
         let done = kept_shot(&mut core, 1_000);
         let capture = completion_capture(&done).expect("an unowned identity");
@@ -5459,7 +5485,12 @@ mod tests {
     #[test]
     fn an_unowned_completion_is_checkpointed_by_a_native_head_behind_it() {
         let mut core = attributed_core(1);
-        core.user_session.recipe_run.as_mut().unwrap().de1_slept();
+        core.user_session
+            .recipe_run
+            .for_test()
+            .as_mut()
+            .unwrap()
+            .de1_slept();
         core.recipe_shot_mint = || "shot:plain-native".into();
         let capture =
             completion_capture(&kept_shot(&mut core, 1_000)).expect("an unowned identity");
@@ -5537,7 +5568,7 @@ mod tests {
         );
         assert!(!core.recipe_local_capture_active());
         assert!(!core.recipe_attributed_active());
-        assert!(core.user_session.recipe_run.is_none());
+        assert!(core.user_session.recipe_run.as_ref().is_none());
         assert_eq!(core.recipe_pending_kind(), None);
         let done = kept_shot(&mut core, 20_000);
         assert_eq!(completion_capture(&done), None);
@@ -5791,6 +5822,8 @@ mod tests {
             let doc = attributed_core(2)
                 .user_session
                 .recipe_run
+                .for_test()
+                .take()
                 .unwrap()
                 .doc()
                 .clone();
@@ -6387,7 +6420,7 @@ mod tests {
         let out = fresh.session_resume(&old.cup_json(), 0, 101_000).unwrap();
         assert!(out.commands.is_empty());
         assert_eq!(fresh.cup(), old.cup());
-        assert!(fresh.user_session.recipe_run.is_none());
+        assert!(fresh.user_session.recipe_run.as_ref().is_none());
 
         let mut raw: Value = serde_json::from_str(&old.session_state_json(0, 100_000)).unwrap();
         raw["run"] = serde_json::json!({"v": 99});
@@ -6399,7 +6432,7 @@ mod tests {
                 .any(|e| matches!(e, Event::DecodeError { .. }))
         );
         assert_eq!(fresh.cup(), old.cup());
-        assert!(fresh.user_session.recipe_run.is_none());
+        assert!(fresh.user_session.recipe_run.as_ref().is_none());
 
         raw["v"] = serde_json::json!(99);
         assert!(fresh.session_resume(&raw.to_string(), 0, 101_000).is_err());

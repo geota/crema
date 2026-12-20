@@ -641,7 +641,7 @@ struct UserSession {
     /// [`brew_session_arm`](CremaCore::brew_session_arm) and it is dropped on
     /// completion / cancel. Deliberately NOT reset with DE1 session
     /// state: a pourover survives a DE1 reconnect.
-    recipe_run: Option<de1_domain::RecipeRun>,
+    recipe_run: recipe_session::RunSlot,
     /// The last closed run of a recipe no longer armed
     /// ([`CremaCore::recipe_relay_fields`]); the armed one keeps its own.
     recipe_last_run: Option<std::sync::Arc<de1_domain::RecipeLastRun>>,
@@ -747,7 +747,7 @@ struct UserSession {
 impl Default for UserSession {
     fn default() -> Self {
         Self {
-            recipe_run: None,
+            recipe_run: recipe_session::RunSlot::default(),
             recipe_last_run: None,
             recipe_relayed_run: None,
             recipe_attribution: false,
@@ -1227,9 +1227,9 @@ pub struct CremaCore {
     pending_shot: Option<CompletedShot>,
     /// A physical shot start claimed by the unified runner (not a row ID).
     recipe_shot_claim: Option<de1_domain::FlowClaim>,
-    /// A runner shot Start not yet sent to the DE1 (waiting on its upload or
-    /// flush), bound to the run and step it was admitted for and checked
-    /// again before it goes (`origins`).
+    /// A runner shot Start whose Espresso hasn't gone out (waiting on its
+    /// upload or flush, or held behind the guard), bound to the run and step
+    /// it was admitted for and checked again before it goes (`origins`).
     recipe_shot_binding: Option<de1_domain::RunAction>,
     /// The same for a runner pour or steam Start held behind the guard.
     recipe_pour_binding: Option<de1_domain::RunAction>,
@@ -4405,6 +4405,7 @@ impl CremaCore {
         let now = ms_to_duration(now_ms);
         self.clock = self.clock.max(now);
         let mut out = CoreOutput::default();
+        self.report_left_start(&mut out);
         self.poll_scale_watch(now, &mut out);
         // The dose scale's watch, and its capture window, connected or not
         // (#664).

@@ -240,15 +240,13 @@ impl CremaCore {
                     .and_then(|id| self.recipe_step_profile(id))
                     .ok_or("This shot's profile wasn't saved with the recipe · Arm it again")?;
                 let qc = self.user_session.shell_qc;
-                let started = self.start_shot(&profile, &qc, now);
+                // Bound to the run and step until its Espresso goes out.
+                let started = self.start_shot_for(&profile, &qc, now, Some(action.clone()));
                 if !started.accepted {
                     return Err(started
                         .message
                         .unwrap_or_else(|| "The shot didn't start".to_owned()));
                 }
-                // Checked again before Espresso is asked for; cleared then,
-                // at the start's end, or by the next start.
-                self.recipe_shot_binding = Some(action.clone());
                 Ok(started.output)
             }
             // A steam's time is already on the DE1, or on its way ahead of

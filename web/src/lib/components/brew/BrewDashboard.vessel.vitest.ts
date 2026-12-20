@@ -10,7 +10,7 @@ vi.mock('$app/navigation', () => ({ goto: vi.fn(), beforeNavigate: vi.fn(), afte
 import { ContainerShape, MachineState, ScaleRole, StartPolicy, TargetMode, UsualScale, VesselSource, WeightChipShows, type MeasureView } from '#lib/core/crema-core.js';
 import { getBeanStore } from '#lib/bean/index.js';
 import { getProfileStore } from '#lib/profiles/index.js';
-import { getCremaUiState, NO_DOSE_SCALE, NO_VESSEL, type VesselView } from '#lib/state/ui-state.svelte.js';
+import { applyEvent, getCremaUiState, INITIAL_SNAPSHOT, NO_DOSE_SCALE, NO_VESSEL, type VesselView } from '#lib/state/ui-state.svelte.js';
 import type { CremaApp, UiSnapshot } from '#lib/state/index.js';
 import { fakeCupApp } from '#lib/testing/fake-cup.js';
 import { ReactiveBox } from '#lib/testing/reactive-box.svelte.js';
@@ -159,6 +159,61 @@ describe('Brew\'s weight tile with a container', () => {
 			shotInProgress: true
 		});
 		expect(p.text(p.target.querySelector('.crema-stopcond-live'))).toBe('20.0');
+	});
+
+	it.each([
+		['a volume stop', { volumeMl: 36 }],
+		['no stop set', {}]
+	])('Stop conditions leave the page while steam, hot water or a flush runs (%s)', async (_n, stops) => {
+		const p = await render({ stopTargets: stops as UiSnapshot['stopTargets'], dispensedVolume: 28 });
+		const card = () => [...p.target.querySelectorAll('.crema-target')].find((c) => /^Stop conditions/.test(p.text(c))) ?? null;
+		expect(card(), 'at rest').not.toBeNull();
+		for (const flow of [MachineState.Steam, MachineState.HotWater, MachineState.HotWaterRinse]) {
+			p.set({ machineStateName: flow });
+			expect(card(), flow).toBeNull();
+		}
+		p.set({ machineStateName: MachineState.Espresso, shotInProgress: true });
+		expect(card(), 'during a shot').not.toBeNull();
+	});
+
+	it.each([
+		[MachineState.Steam, 'Steaming'],
+		[MachineState.HotWater, 'Pouring'],
+		[MachineState.HotWaterRinse, 'Pouring']
+	])('at rest after %s, the volume row is still the last shot\'s', async (flow, substate) => {
+		type Event = Parameters<typeof applyEvent>[1];
+		const state = (s: MachineState, sub: string) => ({ type: 'MachineStateChanged', content: { state: s, substate: sub } }) as Event;
+		const telemetry = (ml: number) => ({
+			type: 'Telemetry',
+			content: {
+				elapsed: 0, group_pressure: 1, group_flow: 1, head_temp: 93, mix_temp: 92, steam_temp: 150, dispensed_volume: ml,
+				set_head_temp: 93, set_group_pressure: 9, set_group_flow: 0, counted_ml: 0
+			}
+		}) as Event;
+		const run = (from: UiSnapshot, ...events: Event[]) => events.reduce((s, e) => applyEvent(s, e), from);
+		const start = { ...INITIAL_SNAPSHOT, de1State: 'ready', stopTargets: { volumeMl: 36 } as UiSnapshot['stopTargets'] } as UiSnapshot;
+		const p = await render(start);
+		const row = () => {
+			const card = [...p.target.querySelectorAll('.crema-target')].find((c) => /^Stop conditions/.test(p.text(c)));
+			return card && [p.text(card.querySelector('.crema-stopcond-val')), card.querySelector<HTMLElement>('.crema-stopcond-bar span')!.style.width];
+		};
+		// The core counts the flow's water from 0, or on top of the shot's: neither shows.
+		const flowRuns = (s: UiSnapshot) => run(s, state(flow, substate), telemetry(41), state(MachineState.Idle, 'Ready'), telemetry(41));
+		let now = flowRuns(start);
+		p.set(now);
+		expect(row(), 'no shot yet').toEqual(['0 / 36ml', '0%']);
+
+		now = run(now, state(MachineState.Espresso, 'Heating'), { type: 'ShotStarted' } as Event, state(MachineState.Espresso, 'Pouring'), telemetry(18));
+		p.set(now);
+		expect(row(), 'during a shot').toEqual(['18 / 36ml', '50%']);
+		now = run(now, state(MachineState.Idle, 'Ready'), telemetry(18));
+		p.set(now);
+		expect(row(), 'after it').toEqual(['18 / 36ml', '50%']);
+
+		now = flowRuns(now);
+		p.set(now);
+		expect(now.dispensedVolume, 'the water readout keeps the flow\'s').toBe(41);
+		expect(row(), 'after the flow').toEqual(['18 / 36ml', '50%']);
 	});
 
 	it('a step counts to its target, and the line opens what went in', async () => {

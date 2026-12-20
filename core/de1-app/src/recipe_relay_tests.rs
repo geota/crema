@@ -46,7 +46,7 @@ fn arm(core: &mut CremaCore, doc: Value, run_id: &str, at_ms: u64) {
     let now = core.recipe_now(ms_to_duration(at_ms));
     core.clock = ms_to_duration(at_ms);
     let doc = RecipeDoc::from_value(doc).unwrap();
-    core.replace_recipe_run(Some(RecipeRun::arm(
+    core.set_recipe_run(Some(RecipeRun::arm(
         doc,
         RunArm::default(),
         run_id.into(),
@@ -57,7 +57,7 @@ fn arm(core: &mut CremaCore, doc: Value, run_id: &str, at_ms: u64) {
 fn act(core: &mut CremaCore, kind: RunActionKind, at_ms: u64) {
     let now = core.recipe_now(ms_to_duration(at_ms));
     core.clock = ms_to_duration(at_ms);
-    let run = core.user_session.recipe_run.as_mut().unwrap();
+    let run = core.user_session.recipe_run.as_ref().unwrap();
     let view = run.view(now);
     let step_id = (!matches!(
         kind,
@@ -69,7 +69,9 @@ fn act(core: &mut CremaCore, kind: RunActionKind, at_ms: u64) {
         step_id,
         action: kind,
     };
-    let events = run.action(&action, now);
+    let events = core
+        .change_recipe_run(|run| run.action(&action, now))
+        .unwrap();
     assert!(
         !events.iter().any(|e| matches!(e, RunEvent::Refused { .. })),
         "{kind:?}: {events:?}"
@@ -215,11 +217,7 @@ fn the_last_run_stays_until_the_next_one_closes() {
     act(&mut core, RunActionKind::End, 22_000);
     assert_eq!(last(&mut core).unwrap().id, "run:three");
     let now = core.recipe_now(ms_to_duration(23_000));
-    core.user_session
-        .recipe_run
-        .as_mut()
-        .unwrap()
-        .arm_again(now);
+    core.change_recipe_run(|run| run.arm_again(now)).unwrap();
     assert_eq!(last(&mut core).unwrap().id, "run:three", "armed again");
     core.user_session.recipe_attribution = true;
     core.recipe_retire_route();

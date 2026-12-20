@@ -1724,7 +1724,7 @@ fn run_on(core: &mut CremaCore, on: &str) {
         },
         at,
     );
-    core.user_session.recipe_run = Some(run);
+    *core.user_session.recipe_run.for_test() = Some(run);
 }
 
 #[test]
@@ -1748,7 +1748,7 @@ fn a_run_on_the_dose_scale_pours_water_not_beans() {
     weigh(&mut core, 180.0, 8_000);
     assert!(!core.dose_follow().above_range);
     // The run over, the next cup's beans fill the dose as before.
-    core.user_session.recipe_run = None;
+    *core.user_session.recipe_run.for_test() = None;
     weigh(&mut core, 0.0, 12_000);
     let out = weigh(&mut core, 18.0, 14_000);
     assert_eq!(follow_doses(&out), [18.0]);
@@ -1830,7 +1830,7 @@ fn a_dose_scale_that_comes_back_at_zero_stays_noted_for_the_run() {
     drop_and_read(&mut core, 42.0, 50_000);
     assert_eq!(scale_note(&core), Some(off));
     // The run over, nothing is said.
-    core.user_session.recipe_run = None;
+    *core.user_session.recipe_run.for_test() = None;
     assert!(core.run_scale_state().is_none());
 }
 

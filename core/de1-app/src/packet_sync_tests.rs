@@ -1213,7 +1213,7 @@ mod recipe_overlay {
     /// Arm `steps` as the attributed run, the one whose flows count.
     fn arm(core: &mut CremaCore, steps: Value) {
         core.user_session.recipe_attribution = true;
-        core.user_session.recipe_run = Some(RecipeRun::arm(
+        *core.user_session.recipe_run.for_test() = Some(RecipeRun::arm(
             doc(steps),
             RunArm::default(),
             "run:1".into(),
@@ -1222,7 +1222,11 @@ mod recipe_overlay {
     }
 
     fn run(core: &mut CremaCore) -> &mut RecipeRun {
-        core.user_session.recipe_run.as_mut().expect("a run")
+        core.user_session
+            .recipe_run
+            .for_test()
+            .as_mut()
+            .expect("a run")
     }
 
     /// A shot counted from start to end, with what the cup scale weighed:
