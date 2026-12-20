@@ -516,7 +516,7 @@
 		modeChipSubs({
 			mode: modeState,
 			elapsedS: modeElapsedSec,
-			targets: modeTargets,
+			targets: steamRun?.stopsAtS == null ? modeTargets : { ...modeTargets, steamTimeoutS: steamRun.stopsAtS },
 			hotWater: ui.hotWaterTarget ?? null,
 			tempUnit: prefs.tempUnit,
 			units: hotWaterUnits,
