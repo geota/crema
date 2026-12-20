@@ -271,6 +271,31 @@ fn a_top_up_is_five_seconds_for_one_steam() {
     );
 }
 
+/// A top-up's 5 s lapse after a minute (#1193 review): a Start steam of its
+/// own that never began offers no Try again, which could then run the full
+/// time. Brew's own steam still does.
+#[test]
+fn a_top_up_that_never_began_offers_no_try_again() {
+    let retries = |core: &mut CremaCore, at: u64| {
+        let _ = core.request_machine_state(MachineState::Steam);
+        let out = tick(core, at);
+        out.events
+            .iter()
+            .filter_map(|e| match e {
+                Event::FlowNotEntered { retry, .. } => Some(*retry),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut core = steamed();
+    let _ = top_up(&mut core);
+    assert_eq!(held(&core), Some(5));
+    assert_eq!(retries(&mut core, 50_000), [false]);
+    let _ = tick(&mut core, 103_000);
+    assert_eq!(held(&core), Some(32), "the top-up lapsed");
+    assert_eq!(retries(&mut core, 110_000), [true]);
+}
+
 #[test]
 fn a_top_up_asked_for_while_the_de1_is_busy_waits_for_idle() {
     let mut core = steamed();

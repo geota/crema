@@ -62,6 +62,8 @@
 //!     the group head steams for it: by milk, the calibrated time for the
 //!     milk weighed (else the step's grams); else the step's seconds, else
 //!     the user's time ([`crate::steam_milk`]). A time the user types wins.
+//!     The runner's Start is refused until an idle DE1 holds it
+//!     ([`CremaCore::steam_time_refusal`]).
 //!   - Its **heater temperature** stands in only once the run has started,
 //!     and only over a heater the user has on: it never lights one set to 0.
 //!     It goes back to the user's after the run's 20 minutes without
@@ -95,6 +97,10 @@ const IDLE_PENDING_MAX: usize = 8;
 /// timeout is in doubt: a shell that lost it no longer holds ordinary
 /// packets for the rest of the link (#1095).
 const IDLE_RESULT_DEADLINE: Duration = Duration::from_secs(30);
+
+/// How long an idle DE1 may take to hold a new steam time before a recipe's
+/// Start steam says it didn't. A write is confirmed well within a second.
+const STEAM_TIME_WAIT: Duration = Duration::from_secs(10);
 
 /// An idle-only packet waiting for its outcome.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -594,6 +600,51 @@ impl CremaCore {
             .map(f32::from)
     }
 
+    /// The DE1 is known to hold the steam time Crema wants on it now.
+    fn wanted_steam_time_held(&self) -> bool {
+        self.desired_shot_settings().is_some_and(|wanted| {
+            self.known_steam_timeout() == Some(f32::from(wanted.encode()[TIMEOUT_BYTE]))
+        })
+    }
+
+    /// Per-tick: how long an idle DE1 has gone without the wanted steam time,
+    /// whatever stops it (a refused, failed or unreported write).
+    pub(crate) fn watch_steam_time(&mut self) {
+        let idle = self
+            .last_state
+            .is_some_and(|s| s.state == MachineState::Idle);
+        self.steam_time_waits = (idle && self.link.settled && !self.wanted_steam_time_held())
+            .then(|| self.steam_time_waits.unwrap_or(self.clock));
+    }
+
+    /// Why a recipe's Steam step can't start now, if so: the DE1 takes a new
+    /// steam time only while idle, and Start would run the one it holds. If
+    /// it never takes the step's, the message names the ways on: a new link
+    /// writes it afresh, and the step can be skipped.
+    pub(crate) fn steam_time_refusal(&self) -> Option<&'static str> {
+        if !self.link.state_seen {
+            return Some("The DE1 isn’t connected");
+        }
+        match self.last_state.map(|s| s.state) {
+            Some(MachineState::Idle) => {}
+            Some(MachineState::Sleep | MachineState::GoingToSleep | MachineState::SchedIdle) => {
+                return Some("Wake the DE1 first");
+            }
+            _ => return Some("Wait until the DE1 is idle"),
+        }
+        if self.wanted_steam_time_held() {
+            return None;
+        }
+        let stuck = self
+            .steam_time_waits
+            .is_some_and(|since| self.clock.saturating_sub(since) >= STEAM_TIME_WAIT);
+        Some(if stuck {
+            "The DE1 didn’t take the steam time · Reconnect it, or skip this step"
+        } else {
+            "Setting the steam time · try again in a moment"
+        })
+    }
+
     /// A new link generation began (a drop or a teardown): what was written
     /// is forgotten (so the seed read's reply isn't foreign), the
     /// foreign-restore budget is back, and the target is told afresh.
@@ -605,6 +656,7 @@ impl CremaCore {
         self.settings_deferred = None;
         self.settings_landed = None;
         self.timeout_in_doubt = false;
+        self.steam_time_waits = None;
         // The steam time set from milk was the old link's machine's (#847).
         self.steam_milk.new_link(held, known);
         self.foreign_restore_used = false;

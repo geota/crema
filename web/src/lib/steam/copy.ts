@@ -7,6 +7,7 @@
 import { CalibrationSource, SteamMilkStatus, SteamNotSet, SteamTimeSource, type CalibrationPoint, type StepDetail, type SteamMilkNote, type SteamMilkView, type SteamRunView, type SteamStepTime, type SteamStepView } from '#lib/core/crema-core.js';
 import { settingCopy } from '#lib/core/setting-copy.js';
 import { convertTemp, formatWeight, type TempUnit, type WeightUnit } from '#lib/settings/index.js';
+import { steamStepOptions } from './step-options.js';
 
 /** Milk as its text: whole grams, or ounces. */
 export function milkText(grams: number | null | undefined, unit: WeightUnit): string {
@@ -106,18 +107,11 @@ export function noteText(note: SteamMilkNote, jug: string | null, flowMlS: numbe
 /** A recipe's Steam step as it is stored (#856). */
 export type SteamStepDetail = Extract<StepDetail, { type: 'steam' }>['content'];
 
-/** The milks a Steam step can name, by wire name; the first is the default. */
-export const STEP_MILKS = [
-	{ value: 'dairy', label: 'Dairy' },
-	{ value: 'dairyLowFat', label: 'Low-fat' },
-	{ value: 'oat', label: 'Oat' },
-	{ value: 'soy', label: 'Soy' },
-	{ value: 'almond', label: 'Almond' },
-	{ value: 'coconut', label: 'Coconut' }
-];
-
 /** A milk's name: one this Crema doesn't know reads as it is stored. */
-export const milkName = (milk: string | null | undefined): string => STEP_MILKS.find((m) => m.value === (milk ?? 'dairy'))?.label ?? milk!;
+export function milkName(milk: string | null | undefined): string {
+	const { milks } = steamStepOptions();
+	return milk == null ? milks[0].name : (milks.find((m) => m.id === milk)?.name ?? milk);
+}
 
 /** Whether the calibration gives a step its time, for its milk. */
 export const timedByMilk = (time: SteamStepTime): boolean => time.source === SteamTimeSource.Weighed || time.source === SteamTimeSource.Planned;

@@ -1,0 +1,304 @@
+package coffee.crema.ui
+
+import android.app.Application
+import android.os.SystemClock
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
+import androidx.lifecycle.ViewModelStore
+import coffee.crema.ble.De1BleManager
+import coffee.crema.ble.ScaleBleManager
+import coffee.crema.ble.SettingWriteOrder
+import coffee.crema.ble.profileWriteAckSource
+import coffee.crema.core.CalibrationPoint
+import coffee.crema.core.CalibrationSource
+import coffee.crema.core.ContainerDraft
+import coffee.crema.core.ContainerShape
+import coffee.crema.core.NotificationSource
+import coffee.crema.core.RunActionKind
+import coffee.crema.core.ScaleRole
+import coffee.crema.core.SteamTopUp
+import coffee.crema.core.StepStatus
+import coffee.crema.core.VesselSource
+import coffee.crema.core.WriteTarget
+import coffee.crema.history.Stage2Rule
+import coffee.crema.persist.SafeFile
+import coffee.crema.ui.phone.PhoneBrewScreen
+import coffee.crema.ui.screens.BrewScreen
+import coffee.crema.ui.theme.CremaTheme
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.junit.After
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * A recipe's Steam step on Brew (#856), both layouts, over a real VM and the
+ * real core: the milk poured sets its time, only Start steam starts it, and
+ * Top up stays with the cup while the DE1 is at rest.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(application = Application::class, sdk = [35], qualifiers = "w1280dp-h800dp-land")
+class RecipeSteamPageTest {
+    @get:Rule val compose = createComposeRule()
+    @get:Rule val stage2 = Stage2Rule(enabled = true)
+
+    private val store = ViewModelStore()
+    private lateinit var vm: MainViewModel
+    private lateinit var id: String
+    private val ui get() = VmHarness.ownState(vm)
+    private val run get() = ui.recipeRun
+
+    /** The machine states the app asked the DE1 for, by their wire number. */
+    private val asked = CopyOnWriteArrayList<Int>()
+
+    @Before fun open() = SafeFile.openAllForTest()
+
+    @After fun tearDown() = VmHarness.end(store)
+
+    private fun patch(edit: (MainUiState) -> MainUiState) {
+        (MainViewModel::class.java.getDeclaredField("_ui").apply { isAccessible = true }.get(vm) as UiStore).update(edit)
+        compose.waitForIdle()
+    }
+
+    private fun feed(source: NotificationSource, bytes: ByteArray) {
+        VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).onNotification(source, bytes, now()))
+        settle()
+    }
+
+    private fun now() = SystemClock.elapsedRealtime().toULong()
+
+    private fun settle() {
+        VmHarness.drainCoreLane(vm)
+        VmHarness.idle()
+        compose.waitForIdle()
+    }
+
+    private fun de1(state: Int, sub: Int) = feed(NotificationSource.DE1_STATE, byteArrayOf(state.toByte(), sub.toByte()))
+
+    private fun mmr(register: Int, value: Int) = feed(NotificationSource.DE1_MMR_READ, ByteArray(20).also {
+        it[0] = 4
+        it[1] = 0x80.toByte(); it[2] = (register shr 8).toByte(); it[3] = register.toByte()
+        for (i in 0..3) it[4 + i] = (value shr (8 * i)).toByte()
+    })
+
+    /** Brew on a calibrated DE1 without group head controls, with [steps]'s recipe picked and started. */
+    private fun brew(phone: Boolean, vararg steps: String) {
+        VmHarness.boot = AppBootKind.Recipes
+        vm = VmHarness.build(store)
+        VmHarness.awaitStartupLoaded(vm)
+        VmHarness.idleUntil("the recipe boot") { VmHarness.library(vm).recipeRouteReadyNow }
+        val write: suspend (WriteTarget, ByteArray, Boolean, () -> UInt?, (() -> Boolean)?, SettingWriteOrder.Place?) -> Boolean =
+            { target, data, _, ack, _, _ ->
+                // A profile's writes are acknowledged, as the radio does: steam waits for the profile.
+                val source = profileWriteAckSource(target)
+                val upload = ack()
+                if (source != null && upload != null) VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).onProfileWriteAck(source, data, now(), upload))
+                if (target == WriteTarget.De1RequestedState) asked += data[0].toInt()
+                true
+            }
+        CoreLane::class.java.getDeclaredField("writeDe1").apply { isAccessible = true }.set(VmHarness.coreLane(vm), write)
+        vm.saveContainer(null, ContainerDraft("Example jug", JUG_G.toFloat(), 350f, ContainerShape.Jug, usualContents = "milk"))
+        VmHarness.idleUntil("the jug") { vm.ui.value.containers.isNotEmpty() }
+        feed(NotificationSource.DE1_STATE, byteArrayOf(2, 0))
+        mmr(0x000C, 1)
+        mmr(0x381C, 0)
+        mmr(0x3830, 4242)
+        mmr(0x3828, 120) // 1.2 ml/s
+        feed(NotificationSource.DE1_SHOT_SETTINGS, byteArrayOf(0, 148.toByte(), 60, 80, 108, 60, 36, 92, 0))
+        VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).connectSweep("{}", now()))
+        settle()
+        assertNull(vm.steamMilk.addPoint(CalibrationPoint(flowMlS = 1.2f, milkG = 142f, seconds = 34f, finishC = 60f, atMs = 7, source = CalibrationSource.Guided)))
+        id = assertNotNull(VmHarness.guidedBrew(vm).docEdits.store("""{"v":1,"id":"recipe:example-drink","name":"Example drink","steps":[${steps.joinToString(",")}],"createdAt":1,"updatedAt":1}"""))
+        VmHarness.idle()
+        vm.pickRecipe(id)
+        compose.setContent { CremaTheme { if (phone) PhoneBrewScreen(vm, onNav = {}, onConnect = {}) else BrewScreen(vm, onNav = {}, onConnect = {}) } }
+        // The DE1's link, as its manager has it.
+        val ble = MainViewModel::class.java.getDeclaredField("ble").apply { isAccessible = true }.get(vm)
+        @Suppress("UNCHECKED_CAST")
+        (De1BleManager::class.java.getDeclaredField("_state").apply { isAccessible = true }.get(ble) as MutableStateFlow<De1BleManager.State>)
+            .value = De1BleManager.State.READY
+        patch { it.copy(bleState = De1BleManager.State.READY) }
+        compose.onNodeWithTag("recipe-main").assertTextContains("Start").performClick()
+        VmHarness.idleUntil("running") { run.live }
+        settle()
+    }
+
+    private fun there(tag: String) = compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
+
+    private fun seen(text: String) = assertTrue(
+        compose.onAllNodes(hasText(text, substring = true, ignoreCase = true), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty(), "shows \"$text\"",
+    )
+
+    private fun milkAndSteam(phone: Boolean) {
+        brew(phone, STEAM)
+        // Start only moved onto the step: the steam waits for its own press.
+        assertEquals("s_steam001", run.view?.current)
+        assertTrue(STEAM_STATE !in asked)
+        val scale = VesselScale(vm, now())
+        scale.hold(0.0)
+        repeat(2) { scale.hold(JUG_G) }
+        settle()
+        seen("Add 130 g milk")
+        seen("Oat")
+        compose.onNodeWithTag("recipe-act-skip").assertExists()
+        repeat(2) { scale.hold(JUG_G + 128) }
+        settle()
+        seen("Steam set · 28 s")
+        seen("128 g milk in Example jug")
+        assertEquals(28f, ui.steamMilk.view?.step?.time?.seconds)
+        compose.onNodeWithText("Wand in the milk, then start steam.").performScrollToIfPhone(phone).assertIsDisplayed()
+
+        VmHarness.advance(8_000)
+        compose.onNodeWithTag("recipe-main").assertTextContains("Start steam").performClick()
+        repeat(3) { settle(); VmHarness.advance(500) }
+        VmHarness.idleUntil("steam asked for") { STEAM_STATE in asked }
+        assertEquals(1, asked.count { it == STEAM_STATE })
+        de1(5, 7)
+        assertEquals(1, compose.onAllNodesWithTag("steam-run").fetchSemanticsNodes().size, "one steam card")
+        seen("128 g milk · stops at 28 s")
+        compose.onNodeWithTag("recipe-stop").assertTextContains("Stop")
+        assertTrue(!there("recipe-act-skip"))
+        VmHarness.advance(28_000)
+        de1(2, 0)
+        VmHarness.idleUntil("the recipe ended") { run.finished != null }
+        settle()
+        topUpOnlyAtRest()
+    }
+
+    private fun androidx.compose.ui.test.SemanticsNodeInteraction.performScrollToIfPhone(phone: Boolean) = if (phone) performScrollTo() else this
+
+    /** Top up and its Start steam would end hot water or a shot: they show only at rest. */
+    private fun topUpOnlyAtRest() {
+        assertTrue(there("steam-after"), "after the steam")
+        seen("Wipe the wand")
+        de1(6, 5)
+        assertTrue(!there("steam-after"), "during hot water")
+        de1(2, 0)
+        assertTrue(there("steam-after"), "after hot water")
+        for (starting in listOf(true, false)) {
+            patch { it.copy(shotStarting = starting, shotInProgress = !starting) }
+            assertTrue(!there("steam-after"), "during a shot")
+            patch { it.copy(shotStarting = false, shotInProgress = false) }
+        }
+        compose.onNode(hasText("Top up 5 s") and hasAnyAncestor(hasTestTag("steam-after"))).performScrollTo().performClick()
+        settle()
+        assertEquals(SteamTopUp.Set, ui.steamDone()?.topUp)
+        seen("Set to 5 s")
+        assertEquals(1, asked.count { it == STEAM_STATE }, "Top up only sets the time")
+        // A press that lands after a flow began asks for nothing.
+        de1(6, 5)
+        vm.tapRecipeTopUpSteam()
+        settle()
+        assertEquals(1, asked.count { it == STEAM_STATE })
+        de1(2, 0)
+        compose.onNode(hasText("Start steam") and hasAnyAncestor(hasTestTag("steam-after"))).performScrollTo().performClick()
+        VmHarness.idleUntil("steam asked for again") { asked.count { it == STEAM_STATE } == 2 }
+    }
+
+    @Test
+    fun `on the tablet the milk sets the time, Start steam starts it and Top up follows`() = milkAndSteam(phone = false)
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun `on the phone the milk sets the time, Start steam starts it and Top up follows`() = milkAndSteam(phone = true)
+
+    @Test
+    fun `the weight tile is the scale the jug is on`() {
+        brew(phone = false, STEAM, SERVE)
+        val jug = ui.containers.single().id
+        assertTrue(!there("recipe-run-dose"))
+        patch { it.copy(scales = it.scales.copy(doseScale = it.doseScale.copy(link = ScaleBleManager.State.READY))) }
+        assertTrue(there("recipe-run-dose"), "the only scale")
+        patch { it.copy(scales = it.scales.copy(cupScale = it.cupScale.copy(state = ScaleBleManager.State.READY))) }
+        assertTrue(there("recipe-run-weight"), "no jug on either")
+        val dose = LiveTelemetry().withVessel(ScaleRole.Dose, VesselView(jug, VesselSource.Recognised))
+        assertTrue(ui.milkOnDose(dose, cup = null))
+        val both = dose.withVessel(ScaleRole.Cup, VesselView(jug, VesselSource.Recognised))
+        assertTrue(!ui.milkOnDose(both, cup = null), "the cup scale's wins")
+        vm.recipeAct(RunActionKind.Skip)
+        VmHarness.idleUntil("skipped") { run.view?.current == "s_serve001" }
+        assertTrue(STEAM_STATE !in asked)
+    }
+
+    @Test
+    fun `a steam only the group head stops leaves End, never a second Start steam`() {
+        brew(phone = false, STEAM, SERVE)
+        mmr(0x381C, 3)
+        de1(5, 7)
+        assertEquals(false, ui.steamRun()?.appStop)
+        compose.onNodeWithTag("recipe-main").assertTextContains("End")
+    }
+
+    @Test
+    fun `a press on one Steam step never starts the next one`() {
+        brew(phone = false, STEAM, STEAM_2, SERVE)
+        val start = { compose.onNodeWithTag("recipe-main").assertTextContains("Start steam") }
+        val first = assertNotNull(run.view)
+        val shown = first.press
+        assertEquals("s_steam001", shown.stepId)
+        // Held down while the card moves to the next step: the release is no press.
+        start().performTouchInput { down(center) }
+        val moved = first.steps.map { it.copy(status = if (it.id == "s_steam002") StepStatus.Current else StepStatus.Done) }
+        patch { it.copy(recipeRun = it.recipeRun.copy(view = first.copy(current = "s_steam002", steps = moved))) }
+        start().performTouchInput { up() }
+        settle()
+        assertTrue(ui.userMessages.isEmpty(), "nothing was sent: ${ui.userMessages}")
+        vm.recipeAct(RunActionKind.Skip, "s_steam001")
+        VmHarness.idleUntil("skipped") { run.view?.current == "s_steam002" && !run.busy }
+        settle()
+        // A press already handed on when the step changed.
+        vm.recipeAct(RunActionKind.StartMachine, pressed = shown)
+        VmHarness.idleUntil("refused") { ui.userMessages.any { "That has already moved on" in it } && !run.busy }
+        settle()
+        assertTrue(STEAM_STATE !in asked)
+        assertEquals("s_steam002", run.view?.current)
+        // The step's own press goes, once its time is on the DE1.
+        repeat(3) { VmHarness.advance(1_000); settle() }
+        compose.onNodeWithTag("recipe-main").performClick()
+        VmHarness.idleUntil("steam asked for") { STEAM_STATE in asked || ui.userMessages.size > 1 }
+        assertTrue(STEAM_STATE in asked, "${ui.userMessages}")
+    }
+
+    @Test
+    fun `Skip waits while a top up steams on the next step`() {
+        brew(phone = false, STEAM, SERVE)
+        de1(5, 7)
+        VmHarness.advance(10_000)
+        de1(2, 0)
+        VmHarness.idleUntil("on to the next step") { run.view?.current == "s_serve001" }
+        settle()
+        compose.onNodeWithTag("recipe-act-skip").assertIsEnabled()
+        de1(5, 7)
+        compose.onNodeWithTag("recipe-act-skip").assertIsNotEnabled()
+        de1(2, 0)
+        compose.onNodeWithTag("recipe-act-skip").assertIsEnabled()
+    }
+
+    private companion object {
+        const val JUG_G = 226.0
+        const val STEAM_STATE = 5
+        const val STEAM = """{"id":"s_steam001","kind":"steam","milkG":130,"milk":"oat"}"""
+        const val STEAM_2 = """{"id":"s_steam002","kind":"steam","milkG":130,"milk":"oat"}"""
+        const val SERVE = """{"id":"s_serve001","kind":"instruction","label":"Serve","body":"Serve"}"""
+    }
+}

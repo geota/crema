@@ -4,6 +4,7 @@ import coffee.crema.ui.brewlog.StopContainer
 import coffee.crema.ui.brewlog.StopContent
 import coffee.crema.ui.onRecipeShot
 import coffee.crema.ui.rememberVessel
+import coffee.crema.ui.steamDone
 import coffee.crema.ui.steamRun
 import coffee.crema.ui.tileVessel
 import coffee.crema.ui.components.rememberVesselSheet
@@ -273,7 +274,10 @@ fun PhoneBrewScreen(
             // firmware timeout, measured temp, progress bar, and a Stop.
             val mode = if (running) null else modeLabel(ui.machineStateName)
             val steamRun = ui.steamRun()
-            if (mode != null && steamRun != null) {
+            // A recipe's step card or Done card has the steam itself (#856).
+            val recipeSteam = runnerRecipe != null && !recipeShot && (ui.recipeRun.live || ui.recipeRun.finished != null)
+            if (mode != null && steamRun != null && recipeSteam) Unit
+            else if (mode != null && steamRun != null) {
                 // Steam from milk weight (#848): when it stops, −5 s and Stop.
                 LiveReadouts(vm.live) { live ->
                     SteamRunCard(ui, steamRun, live.modeElapsedMs, wide = false, onStopSooner = vm.steamMilk::stopSooner, onStop = vm::stopShot)
@@ -300,7 +304,7 @@ fun PhoneBrewScreen(
                 }
             }
 
-            if (mode == null && !running && !recipeShot) SteamRestingCard(ui, wide = false, onTopUp = vm.steamMilk::topUp, onCalibrate = vm.steamMilk::openCalibration)
+            if (mode == null && !running && !recipeShot && !(recipeSteam && ui.steamDone() != null)) SteamRestingCard(ui, wide = false, onTopUp = vm.steamMilk::topUp, onCalibrate = vm.steamMilk::openCalibration)
 
             val guidedNow = coffee.crema.ui.brewlog.rememberGuidedNow(ui.guidedBrew.phase)
             if (runnerRecipe != null && !recipeShot) {
@@ -313,7 +317,7 @@ fun PhoneBrewScreen(
                 LiveReadouts(vm.live) { live ->
                     RunningBody(
                         ui = if (recipeShot) ui.onRecipeShot() else ui, live = live, modifier = Modifier.weight(1f),
-                        steps = { if (shotSteps != null) coffee.crema.ui.brewlog.RecipeShotSteps(shotSteps, phone = true) },
+                        steps = { if (shotSteps != null) coffee.crema.ui.brewlog.RecipeShotSteps(ui, shotSteps, phone = true) },
                         flowChip = { coffee.crema.ui.components.FlowCalChip(flowCalUi.view, compact = true, onOpen = vm.flowCal::open) },
                     )
                 }

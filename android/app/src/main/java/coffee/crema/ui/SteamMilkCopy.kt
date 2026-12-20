@@ -19,7 +19,7 @@ fun milkText(grams: Float?, unit: String): String =
 /** A steam time as its text: whole seconds. */
 fun steamSeconds(seconds: Float): String = "${seconds.roundToInt()} s"
 
-private fun flowText(mlS: Float?): String = fmt("%.1f ml/s", mlS ?: 0f)
+internal fun flowText(mlS: Float?): String = fmt("%.1f ml/s", mlS ?: 0f)
 
 /** The line under the Steam card's stepper. */
 data class SteamLine(
@@ -65,7 +65,7 @@ internal fun agoText(at: Long?, now: Long): String {
 }
 
 /** Milk that needs longer than the DE1's longest steam time. */
-private fun neededText(milkG: Float?, neededS: Float, unit: String): String =
+internal fun neededText(milkG: Float?, neededS: Float, unit: String): String =
     "${milkText(milkG, unit)} milk needs ${steamSeconds(neededS)}. ${steamSeconds(QcSteam.MAX_TIME_S.toFloat())} is the most."
 
 /** Brew's steam note: the time set for the milk, or why none was. */

@@ -11,6 +11,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.layout
@@ -120,10 +121,10 @@ fun PhoneProfilesScreen(
         .mapNotNull { m -> vm.defaultBrewRecipeFor(m)?.id }.toSet()
     // The editor opens in place over a VM-held draft: a pushed `recipe-edit`
     // route here on the phone (see RecipeEditorScreen).
+    var newRecipe by rememberSaveable { mutableStateOf(false) }
     val editRecipe: (BrewRecipe, Boolean) -> Unit = { r, isNew ->
         when {
             // The recipe boot (R11): the step editor over the stored document.
-            ui.recipeRun.onRecipes && isNew -> vm.newRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.PROFILES)
             ui.recipeRun.onRecipes -> vm.editRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.PROFILES, r.id)
             else -> vm.openRecipeEdit(coffee.crema.ui.brewlog.RecipeEditOwner.PROFILES, r, isNew)
         }
@@ -225,7 +226,8 @@ fun PhoneProfilesScreen(
                                 }
                                 CremaButton(
                                     onClick = {
-                                        editRecipe(newRecipeFor("pourover", System.currentTimeMillis()), true)
+                                        if (ui.recipeRun.onRecipes) newRecipe = true
+                                        else editRecipe(newRecipeFor("pourover", System.currentTimeMillis()), true)
                                     },
                                     variant = CremaButtonVariant.Text,
                                     icon = "plus",
@@ -402,6 +404,9 @@ fun PhoneProfilesScreen(
         )
     }
     coffee.crema.ui.recipes.RecipeImportSheet(vm)
+    if (newRecipe) coffee.crema.ui.recipes.NewRecipeSheet(
+        vm, coffee.crema.ui.recipes.RecipeDocOwner.PROFILES, onClose = { newRecipe = false }, onOpened = { onNav(coffee.crema.ui.brewlog.RECIPE_EDIT_ROUTE) },
+    )
 }
 
 // ── Profile card (proto .pp-card) ────────────────────────────────────────────

@@ -446,6 +446,29 @@ impl MilkKind {
         }
     }
 
+    /// The milks a Steam step offers; the first is the default.
+    pub(crate) const OFFERED: [Self; 6] = [
+        Self::Dairy,
+        Self::DairyLowFat,
+        Self::Oat,
+        Self::Soy,
+        Self::Almond,
+        Self::Coconut,
+    ];
+
+    /// Its name as both shells show it: an unknown one as it is stored.
+    pub(crate) fn name(&self) -> &str {
+        match self {
+            Self::Dairy => "Dairy",
+            Self::DairyLowFat => "Low-fat",
+            Self::Oat => "Oat",
+            Self::Soy => "Soy",
+            Self::Almond => "Almond",
+            Self::Coconut => "Coconut",
+            Self::Other(s) => s,
+        }
+    }
+
     /// The finish this milk is steamed to when the step names none, °C
     /// (`milk/02-design.md` decision 6): plant milks 55, the rest 60.
     #[must_use]

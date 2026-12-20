@@ -26,7 +26,9 @@ use crate::recipe_legacy::{
 };
 use crate::recipe_rules::{resolve_steps_json, step_end_json};
 use crate::recipe_store::recipe_store_load_json;
-use crate::recipe_templates::{recipe_from_template_json, recipe_templates_json};
+use crate::recipe_templates::{
+    recipe_from_template_json, recipe_templates_json, steam_step_options_json,
+};
 use crate::recipe_update::{apply_recipe_update_json, recipe_update_diff_json};
 use crate::recipe_validate::validate_recipe_json;
 use crate::recipe_view::{recipe_armed_view_json, recipe_doc_summary_json};
@@ -51,6 +53,7 @@ pub const RECIPE_CALL_FNS: &[&str] = &[
     "validate_recipe",
     "builtin_recipes",
     "recipe_templates",
+    "steam_step_options",
     "recipe_from_template",
     "resolve_steps",
     "step_end",
@@ -87,6 +90,7 @@ pub fn recipe_call(fn_name: &str, input_json: &str) -> Result<String, String> {
         // No input: the core's own files.
         "builtin_recipes" => no_input(input_json, crate::builtin_recipes_json),
         "recipe_templates" => no_input(input_json, recipe_templates_json),
+        "steam_step_options" => no_input(input_json, steam_step_options_json),
         "recipe_from_template" => recipe_from_template_json(input_json),
         "resolve_steps" => resolve_steps_json(input_json),
         "step_end" => step_end_json(input_json),
