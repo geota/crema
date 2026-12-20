@@ -3,6 +3,8 @@ package coffee.crema.ui
 import android.app.Application
 import android.os.SystemClock
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
@@ -13,6 +15,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
 import androidx.lifecycle.ViewModelStore
 import coffee.crema.ble.De1BleManager
 import coffee.crema.ble.ScaleBleManager
@@ -26,6 +29,7 @@ import coffee.crema.core.NotificationSource
 import coffee.crema.core.RunActionKind
 import coffee.crema.core.ScaleRole
 import coffee.crema.core.SteamTopUp
+import coffee.crema.core.StepStatus
 import coffee.crema.core.VesselSource
 import coffee.crema.core.WriteTarget
 import coffee.crema.history.Stage2Rule
@@ -245,10 +249,56 @@ class RecipeSteamPageTest {
         compose.onNodeWithTag("recipe-main").assertTextContains("End")
     }
 
+    @Test
+    fun `a press on one Steam step never starts the next one`() {
+        brew(phone = false, STEAM, STEAM_2, SERVE)
+        val start = { compose.onNodeWithTag("recipe-main").assertTextContains("Start steam") }
+        val first = assertNotNull(run.view)
+        val shown = first.press
+        assertEquals("s_steam001", shown.stepId)
+        // Held down while the card moves to the next step: the release is no press.
+        start().performTouchInput { down(center) }
+        val moved = first.steps.map { it.copy(status = if (it.id == "s_steam002") StepStatus.Current else StepStatus.Done) }
+        patch { it.copy(recipeRun = it.recipeRun.copy(view = first.copy(current = "s_steam002", steps = moved))) }
+        start().performTouchInput { up() }
+        settle()
+        assertTrue(ui.userMessages.isEmpty(), "nothing was sent: ${ui.userMessages}")
+        vm.recipeAct(RunActionKind.Skip, "s_steam001")
+        VmHarness.idleUntil("skipped") { run.view?.current == "s_steam002" && !run.busy }
+        settle()
+        // A press already handed on when the step changed.
+        vm.recipeAct(RunActionKind.StartMachine, pressed = shown)
+        VmHarness.idleUntil("refused") { ui.userMessages.any { "That has already moved on" in it } && !run.busy }
+        settle()
+        assertTrue(STEAM_STATE !in asked)
+        assertEquals("s_steam002", run.view?.current)
+        // The step's own press goes, once its time is on the DE1.
+        repeat(3) { VmHarness.advance(1_000); settle() }
+        compose.onNodeWithTag("recipe-main").performClick()
+        VmHarness.idleUntil("steam asked for") { STEAM_STATE in asked || ui.userMessages.size > 1 }
+        assertTrue(STEAM_STATE in asked, "${ui.userMessages}")
+    }
+
+    @Test
+    fun `Skip waits while a top up steams on the next step`() {
+        brew(phone = false, STEAM, SERVE)
+        de1(5, 7)
+        VmHarness.advance(10_000)
+        de1(2, 0)
+        VmHarness.idleUntil("on to the next step") { run.view?.current == "s_serve001" }
+        settle()
+        compose.onNodeWithTag("recipe-act-skip").assertIsEnabled()
+        de1(5, 7)
+        compose.onNodeWithTag("recipe-act-skip").assertIsNotEnabled()
+        de1(2, 0)
+        compose.onNodeWithTag("recipe-act-skip").assertIsEnabled()
+    }
+
     private companion object {
         const val JUG_G = 226.0
         const val STEAM_STATE = 5
         const val STEAM = """{"id":"s_steam001","kind":"steam","milkG":130,"milk":"oat"}"""
+        const val STEAM_2 = """{"id":"s_steam002","kind":"steam","milkG":130,"milk":"oat"}"""
         const val SERVE = """{"id":"s_serve001","kind":"instruction","label":"Serve","body":"Serve"}"""
     }
 }

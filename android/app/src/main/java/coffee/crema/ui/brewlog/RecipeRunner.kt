@@ -99,8 +99,10 @@ import coffee.crema.ui.components.Eyebrow
 import coffee.crema.ui.components.PhIcon
 import coffee.crema.ui.components.warningColor
 import coffee.crema.ui.convertWeight
+import coffee.crema.ui.flowRunning
 import coffee.crema.ui.fmt
 import coffee.crema.ui.formatWeight
+import coffee.crema.ui.press
 import coffee.crema.ui.screens.ChannelCard
 import coffee.crema.ui.theme.CremaTheme
 import coffee.crema.ui.theme.JetBrainsMono
@@ -202,6 +204,9 @@ private fun statusLabel(s: StepStatus): String? = when (s) {
     StepStatus.NotRun -> "Not run"
     else -> null
 }
+
+/** The actions that wait for a flow on the DE1 to end. */
+private val FLOW_WAITS = setOf(RunActionKind.Pause, RunActionKind.Skip)
 
 /** The current step's actions, as the core allows them. */
 internal fun stepActions(run: RecipeRunUi): List<Pair<RunActionKind, String>> {
@@ -634,7 +639,8 @@ private fun RunStepCard(vm: MainViewModel, ui: MainUiState, now: Long, modifier:
                                 CremaButton(
                                     onClick = { vm.recipeAct(kind) },
                                     variant = CremaButtonVariant.Text,
-                                    enabled = !run.busy,
+                                    // The core takes neither while the machine runs (web's runner).
+                                    enabled = !run.busy && !(kind in FLOW_WAITS && ui.flowRunning()),
                                     label = label,
                                     modifier = Modifier.testTag("recipe-act-${kind.string}"),
                                 )
@@ -801,18 +807,20 @@ internal fun RecipeRunnerControls(vm: MainViewModel, ui: MainUiState, recipe: co
                 )
             }
             RunFoot.End -> PillAction("stop", "End", tag = "recipe-main") { if (enabled) vm.recipeAct(RunActionKind.End) }
-            else -> key(foot == RunFoot.StartSteam) { StartBrewButton(
+            // Its run and step too: the next cup's Start, or the next step's, is another button.
+            else -> key(foot, run.view?.press) { StartBrewButton(
                 icon = if (foot == RunFoot.StartSteam) "cloud" else methodIcon(recipe.method),
                 enabled = enabled,
                 modifier = if (fill) Modifier.weight(1f) else Modifier,
                 label = if (foot == RunFoot.StartSteam) "Start steam" else "Start",
                 tag = "recipe-main",
                 onClick = {
+                    val pressed = run.view?.press
                     when (foot) {
                         RunFoot.Arm -> vm.recipeStart(recipe.id)
-                        RunFoot.Start -> vm.recipeAct(RunActionKind.Start)
+                        RunFoot.Start -> vm.recipeAct(RunActionKind.Start, pressed = pressed)
                         // A flow on the DE1: the core refuses it, a message.
-                        else -> vm.recipeAct(RunActionKind.StartMachine)
+                        else -> vm.recipeAct(RunActionKind.StartMachine, pressed = pressed)
                     }
                 },
             ) }

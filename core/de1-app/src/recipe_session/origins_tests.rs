@@ -67,7 +67,8 @@ fn authority() -> de1_domain::CaptureAuthority {
 fn synced(held: &CremaProfile) -> CremaCore {
     let mut core = CremaCore::new_app_start(1);
     let _ = core.on_notification(Source::De1State, &[2, 0], 0);
-    let _ = core.connect_sweep(&ConnectSweepSettings::default(), 10);
+    let sweep = core.connect_sweep(&ConnectSweepSettings::default(), 10);
+    let _ = steam_times(&mut core, &sweep, Some(true));
     let out = core.set_desired_profile_settling(
         Some(held),
         &CupChanges::default(),
@@ -76,6 +77,25 @@ fn synced(held: &CremaProfile) -> CremaCore {
     );
     ack(&mut core, &out, 30);
     core
+}
+
+/// The steam timeouts `out` writes to an idle DE1, seconds, each with its
+/// outcome reported (`None`: the shell lost it).
+fn steam_times(core: &mut CremaCore, out: &CoreOutput, delivered: Option<bool>) -> Vec<u8> {
+    let mut times = Vec::new();
+    for c in &out.commands {
+        if let Command::WriteCharacteristic {
+            target: WriteTarget::De1ShotSettingsWhenIdle,
+            data,
+        } = c
+        {
+            times.push(data[2]);
+            if let Some(delivered) = delivered {
+                let _ = core.shot_settings_write_result(data, delivered);
+            }
+        }
+    }
+    times
 }
 
 fn ack(core: &mut CremaCore, out: &CoreOutput, at_ms: u64) {
@@ -322,6 +342,89 @@ fn a_steam_starts_only_on_its_own_tap() {
     assert_eq!(again.unwrap_err(), "Finish steaming first");
     let _ = core.on_notification(Source::De1State, &[2, 0], 90_000);
     assert_eq!(statuses(&core)[1], StepStatus::Done);
+}
+
+/// A started recipe on its first step, 10 s of steam, on a DE1 in `state`.
+fn on_a_10_s_steam(state: MachineState) -> CremaCore {
+    let mut core = synced(&profile("profile:daily"));
+    let _ = core.on_notification(Source::De1State, &[requested_state(state), 0], 1_000);
+    let step = json!({"id": "s_milk0001", "kind": "steam", "steamS": 10});
+    arm_local(&mut core, json!([step, water()]), &profile("profile:latte"));
+    let begin = RunAction {
+        run_id: run_id(&core),
+        step_id: None,
+        action: RunActionKind::Start,
+    };
+    core.recipe_action(begin, &ActionOrigin::LocalTap, now(2_000), None, None)
+        .unwrap();
+    core.pending_recipe_handoffs.clear();
+    core
+}
+
+const SETTING_TIME: &str = "Setting the steam time · try again in a moment";
+const TIME_NOT_TAKEN: &str = "The DE1 didn’t take the steam time · Reconnect it, or skip this step";
+
+/// The DE1 takes a new steam time only while idle, and steams for the one it
+/// holds (#1193 review): a Steam step starts only once it holds the step's.
+#[test]
+fn a_steam_step_waits_for_its_own_time_on_the_de1() {
+    let steam = vec![requested_state(MachineState::Steam)];
+    for (state, why) in [
+        (MachineState::Sleep, "Wake the DE1 first"),
+        (MachineState::Descale, "Wait until the DE1 is idle"),
+    ] {
+        let mut core = on_a_10_s_steam(state);
+        let out = core.on_tick(3_000);
+        assert!(steam_times(&mut core, &out, None).is_empty(), "{state:?}");
+        let r = start(&mut core, "s_milk0001", &ActionOrigin::LocalTap, 3_100);
+        assert_eq!(r.unwrap_err(), why);
+        assert!(!core.request_held());
+
+        // Idle: the time goes out, and Start waits until it has landed.
+        let idle = core.on_notification(Source::De1State, &[2, 0], 4_000);
+        let r = start(&mut core, "s_milk0001", &ActionOrigin::LocalTap, 4_100);
+        assert_eq!(r.unwrap_err(), SETTING_TIME);
+        assert_eq!(steam_times(&mut core, &idle, Some(true)), [10]);
+        let out = start(&mut core, "s_milk0001", &ActionOrigin::LocalTap, 4_200).unwrap();
+        assert_eq!(flow_requests(&out), steam);
+    }
+}
+
+/// A steam time the DE1 never takes (each write refused, or its outcome
+/// lost) isn't an endless "try again": after 10 s the message names the ways
+/// on, and both work.
+#[test]
+fn a_steam_time_the_de1_never_takes_leaves_a_way_on() {
+    for outcome in [Some(false), None] {
+        let mut core = on_a_10_s_steam(MachineState::Idle);
+        for s in 3..50 {
+            let out = core.on_tick(s * 1_000);
+            let _ = steam_times(&mut core, &out, outcome);
+            let at = s * 1_000 + 100;
+            let r = start(&mut core, "s_milk0001", &ActionOrigin::LocalTap, at);
+            let why = if s < 13 { SETTING_TIME } else { TIME_NOT_TAKEN };
+            assert_eq!(r.unwrap_err(), why, "{outcome:?} at {s} s");
+        }
+        // A new link writes it afresh.
+        let mut again = on_a_10_s_steam(MachineState::Idle);
+        let out = again.on_tick(3_000);
+        let _ = steam_times(&mut again, &out, outcome);
+        let _ = again.de1_link_lost();
+        let r = start(&mut again, "s_milk0001", &ActionOrigin::LocalTap, 20_000);
+        assert_eq!(r.unwrap_err(), "The DE1 isn’t connected");
+        let _ = again.on_notification(Source::De1State, &[2, 0], 21_000);
+        let sweep = again.connect_sweep(&ConnectSweepSettings::default(), 21_100);
+        assert_eq!(steam_times(&mut again, &sweep, Some(true)), [10]);
+        assert!(start(&mut again, "s_milk0001", &ActionOrigin::LocalTap, 21_200).is_ok());
+        // Or the step is skipped.
+        let skip = RunAction {
+            action: RunActionKind::Skip,
+            ..start_action(&core, "s_milk0001")
+        };
+        core.recipe_action(skip, &ActionOrigin::LocalTap, now(51_000), None, None)
+            .unwrap();
+        assert_eq!(statuses(&core)[0], StepStatus::Skipped);
+    }
 }
 
 /// A steam Start held behind an upload goes once that is over, for its own

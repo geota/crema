@@ -958,9 +958,9 @@ class MainViewModel @JvmOverloads constructor(
         viewModelScope.launch { recipeRun.armAndStart(recipeId) }
     }
 
-    /** Take [kind] on the run, on [stepId] or the step it lands on. */
-    fun recipeAct(kind: coffee.crema.core.RunActionKind, stepId: String? = null) {
-        viewModelScope.launch { recipeRun.act(kind, stepId) }
+    /** Take [kind] on the run, on [stepId] or the step it lands on; with [pressed], only if the run is still there. */
+    fun recipeAct(kind: coffee.crema.core.RunActionKind, stepId: String? = null, pressed: RunPress? = null) {
+        viewModelScope.launch { recipeRun.act(kind, stepId, pressed) }
     }
 
     /** "↺ Not part of this recipe" on the offered machine step. */

@@ -360,7 +360,8 @@ struct FlowEntry {
     since: Duration,
     waits: bool,
     hinted: bool,
-    /// Not a recipe's machine Start (`CremaCore::recipe_flow_request`).
+    /// Offer Try again: not for a recipe's machine Start
+    /// (`CremaCore::recipe_flow_request`), nor a top-up's steam.
     retry: bool,
 }
 
@@ -629,7 +630,10 @@ impl CremaCore {
                 since: self.clock,
                 waits: self.start_policy().may_wait_for_press(),
                 hinted: false,
-                retry: !self.recipe_flow_request,
+                // A top-up's 5 s lapse: a later try would steam for the full
+                // time (#848).
+                retry: !self.recipe_flow_request
+                    && !(state == MachineState::Steam && self.steam_milk.timers.topping_up()),
             });
         }
     }

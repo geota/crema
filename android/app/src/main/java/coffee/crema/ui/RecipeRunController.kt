@@ -149,6 +149,12 @@ internal fun RecipeRunView.activeStep(): StepView? = when (phase) {
     else -> null
 }
 
+/** The run and step a button of the runner showed when it was pressed. */
+data class RunPress(val runId: String?, val stepId: String?)
+
+/** What a button shown now acts on. */
+internal val RecipeRunView.press: RunPress get() = RunPress(runId, activeStep()?.id)
+
 /** The run holds the saver back: `holds.saver` on the recipe boot, else the guided brew. */
 fun MainUiState.runHoldsSaver(): Boolean =
     if (recipeRun.onRecipes) recipeRun.view?.holds?.saver == true else guidedBrew.live
@@ -420,18 +426,21 @@ internal class RecipeRunController(
      * Take [kind] on the run: on [stepId], or on the step it lands on. Back,
      * Redo and Mark done go to the runner's entry; Start on a machine step to
      * [startMachine]; Detach to [detach]; the rest as a hand input. False
-     * when refused (with a message) or when it didn't land.
+     * when refused (with a message) or when it didn't land. With [pressed],
+     * the run and step a button showed, a press that lands after the run
+     * moved on does nothing.
      */
-    suspend fun act(kind: RunActionKind, stepId: String? = null): Boolean {
+    suspend fun act(kind: RunActionKind, stepId: String? = null, pressed: RunPress? = null): Boolean {
         if (kind == RunActionKind.Detach) return detach()
         val view = state().view ?: return false
         val step = stepId?.let { id -> view.steps.firstOrNull { it.id == id } } ?: view.activeStep()
         if (kind == RunActionKind.StartMachine || (kind == RunActionKind.Start && step?.startsWithRun == true)) {
-            return startMachine(step?.id)
+            return startMachine(step?.id, pressed)
         }
         return userOp {
             val s = uiFlow.value
             val v = s.recipeRun.view ?: return@userOp false
+            if (pressed != null && pressed != v.press) return@userOp refuse(MOVED_ON)
             val runId = v.runId ?: return@userOp false
             val target = stepId?.let { id -> v.steps.firstOrNull { it.id == id } } ?: v.activeStep()
             if (kind in RUNNER_ACTIONS) {
@@ -462,9 +471,10 @@ internal class RecipeRunController(
     }
 
     /** Start the step's machine flow (§3.7): the core's own start, as the Coffee button. */
-    private suspend fun startMachine(stepId: String?): Boolean = userOp {
+    private suspend fun startMachine(stepId: String?, pressed: RunPress?): Boolean = userOp {
         val s = uiFlow.value
         val v = s.recipeRun.view ?: return@userOp false
+        if (pressed != null && pressed != v.press) return@userOp refuse(MOVED_ON)
         val runId = v.runId ?: return@userOp false
         val step = stepId?.let { id -> v.steps.firstOrNull { it.id == id } } ?: v.activeStep()
         if (step == null || step.group != StepGroup.Machine || step.id != v.activeStep()?.id || v.phase !in START_PHASES) {
@@ -674,6 +684,9 @@ internal class RecipeRunController(
 
         /** The actions that name a step; the run's (Start, Pause, Resume, End) don't. */
         val STEP_ACTIONS = setOf(RunActionKind.Next, RunActionKind.Skip, RunActionKind.Back, RunActionKind.Redo, RunActionKind.MarkDone)
+
+        /** A press on a run or step since left, as web says it. */
+        const val MOVED_ON = "That has already moved on"
 
         /** Where Start may go to the machine. */
         val START_PHASES = setOf(RunPhase.Armed, RunPhase.Running)

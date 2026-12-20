@@ -813,6 +813,9 @@ pub struct CremaCore {
     /// one (#1095). A busy DE1 gets no packet built on it; an idle one gets
     /// the wanted packet idle-only, which settles it.
     timeout_in_doubt: bool,
+    /// Since when an idle DE1 hasn't been known to hold the steam time
+    /// Crema wants (see `packet_sync`), as of the last tick.
+    steam_time_waits: Option<Duration>,
     /// An ordinary packet waits while an idle-only one is unreported, since
     /// the DE1 may hold either timeout; `Some(flush)` drives it once the
     /// outcome is in (#1095: an eco flush behind the new time put the old
@@ -1700,6 +1703,7 @@ impl CremaCore {
             settings_deferred: None,
             settings_landed: None,
             timeout_in_doubt: false,
+            steam_time_waits: None,
             foreign_restore_used: false,
             last_hot_water_target: None,
             steam_eco_temp: de1_domain::STEAM_ECO_TEMPERATURE_C,
@@ -4445,6 +4449,7 @@ impl CremaCore {
         // The packet's backstop: a stale scale, or an input change no
         // notification has carried yet.
         self.drive_shot_settings(&mut out, false);
+        self.watch_steam_time();
         self.update_machine_error(now, &mut out);
         self.update_maintenance(now, &mut out);
         // A request waiting out the profile-download guard goes out.
