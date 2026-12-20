@@ -69,8 +69,9 @@ class SentSignalTest {
 
     @Test
     fun `a refused connection is not sent`() {
-        val dead = ServerSocket(0).use { it.localPort }
-        val e = failureOf("http://127.0.0.1:$dead/x")
+        // Port 1: nothing listens there, and a test server is never given it
+        // (it needs root). A port just freed can be another server's by now.
+        val e = failureOf("http://127.0.0.1:1/x")
         assertTrue("$e", e.requestNotSent())
         assertTrue("${e.unwrapNotSent()}", e.unwrapNotSent() is ConnectException)
     }
