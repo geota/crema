@@ -140,11 +140,13 @@ export class MachineReadout {
 
 	/**
 	 * The app starts steam on this DE1 and an app stop ends it: no group head
-	 * controller, and that has been read. The core's rule for
-	 * `SteamRunView.appStop`, for when no steam runs.
+	 * controller, and this connection has read that. The core's rule for
+	 * `SteamRunView.appStop`, for when no steam runs. A reconnect clears the
+	 * register but may keep the policy, so it needs both.
 	 */
 	get appStopsSteam(): boolean {
-		return this.startPolicy === StartPolicy.AppStart && !this.ghcPresent;
+		const read = this.snapshot.de1MachineInfo[MmrRegister.GhcInfo] != null;
+		return read && this.startPolicy === StartPolicy.AppStart && !this.ghcPresent;
 	}
 
 	/**

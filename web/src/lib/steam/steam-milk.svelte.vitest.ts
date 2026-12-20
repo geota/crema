@@ -7,12 +7,14 @@
 import '#lib/testing/dom-stubs.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
-import { CalibrationSource, ContainerShape, MachineState, SteamMilkStatus, SteamNotSet, SteamTopUp, UsualScale, type CalibrationPoint } from '#lib/core/crema-core.js';
+import { CalibrationSource, ContainerShape, MachineState, MmrRegister, RunPhase, SteamMilkStatus, SteamNotSet, SteamTopUp, UsualScale, type CalibrationPoint } from '#lib/core/crema-core.js';
 import { loadCore, type CremaCore } from '#lib/core/index.js';
 import { getSettingsStore } from '#lib/settings/index.js';
+import { getCremaUiState } from '#lib/state/ui-state.svelte.js';
 import { resetStorageStateForTest, storeHealth } from '#lib/utils/storage.js';
 import { resetSteamCalibrationStoreForTest, saveSteamCalibration, seedSteamCalibration, STEAM_CALIBRATION_KEY } from './calibration-store.js';
 import CalibrateSteamSheet from '#lib/components/steam/CalibrateSteamSheet.svelte';
+import SteamRunCard from '#lib/components/steam/SteamRunCard.svelte';
 import { getSteamMilkStore } from './store.svelte.js';
 
 const SERIAL = 4242;
@@ -398,11 +400,14 @@ describe("the calibration sheet's Steam button (X55)", () => {
 		await de1(STEAMING);
 		expect(label()).toBe('Stop');
 		pass(36_000);
-		button()!.click();
+		const stop = button()!;
+		stop.click();
 		expect(asked.mock.calls).toEqual([[MachineState.Steam], [MachineState.Idle]]);
 		await settle();
 		await de1(PUFFING);
 		expect(label()).toBe('Purge');
+		// A press held on Stop since before the puff went with that button.
+		expect(stop.isConnected).toBe(false);
 		button()!.click();
 		expect(asked.mock.calls).toEqual([[MachineState.Steam], [MachineState.Idle], [MachineState.Idle]]);
 		await settle();
@@ -437,6 +442,78 @@ describe("the calibration sheet's Steam button (X55)", () => {
 		expect(label()).toBe('Steam');
 	});
 
+	it('shows none on a reconnect that kept the policy, until GhcInfo is read again', async () => {
+		await load(SERIAL, 4);
+		await open();
+		const ui = getCremaUiState();
+		expect(ui.current.startPolicy).toBe('AppStart');
+		const { [MmrRegister.GhcInfo]: _, ...unread } = ui.current.de1MachineInfo;
+		ui.patch({ de1MachineInfo: unread });
+		expect(label()).toBeNull();
+		await feed('De1MmrRead', mmr(0x80381c, 4));
+		expect(label()).toBeNull();
+		await feed('De1MmrRead', mmr(0x80381c, 0));
+		expect(label()).toBe('Steam');
+	});
+
+	it('only starts a DE1 at rest', async () => {
+		await load(SERIAL);
+		const asked = await open();
+		const can = () => button()?.disabled === false;
+		// Asleep or on its schedule, the DE1 wakes for steam, as from Brew.
+		for (const rest of [0, 21, 2]) {
+			await de1([rest, 0]);
+			expect(can()).toBe(true);
+		}
+		// A shot, hot water, a flush, a descale, a clean, a refill.
+		for (const busy of [[4, 5], [6, 5], [15, 5], [10, 8], [18, 13], [17, 0]]) {
+			await de1(busy);
+			expect(label()).toBe('Steam');
+			expect(can()).toBe(false);
+			button()!.click();
+			await de1(IDLE);
+			await settle();
+			expect(can()).toBe(true);
+		}
+		const ui = getCremaUiState();
+		ui.patch({ shotStarting: true });
+		expect(can()).toBe(false);
+		ui.patch({ shotStarting: false });
+		expect(can()).toBe(true);
+		expect(asked).not.toHaveBeenCalled();
+	});
+
+	it('can’t start over a recipe run', async () => {
+		await load(SERIAL);
+		const phase = vi.spyOn(app as unknown as { localRecipeView: unknown }, 'localRecipeView', 'get');
+		for (const [p, can] of [[RunPhase.Running, false], [RunPhase.Paused, false], [RunPhase.Armed, true], [RunPhase.Done, true]] as const) {
+			phase.mockReturnValue({ runId: 'run', phase: p });
+			await open();
+			expect(button()?.disabled, p).toBe(!can);
+			unmount(sheet!);
+			sheet = null;
+		}
+	});
+
+	it.each([MachineState.HotWater, MachineState.HotWaterRinse, MachineState.Steam])('can’t start while %s is asked for and hasn’t begun', async (flow) => {
+		await load(SERIAL);
+		await open();
+		const ask = async (s: MachineState) => {
+			await (app as unknown as { requestMachineState(s: MachineState): Promise<void> }).requestMachineState(s);
+			await settle();
+		};
+		await ask(flow);
+		expect(button()?.disabled).toBe(true);
+		// Called off.
+		await ask(MachineState.Idle);
+		expect(button()?.disabled).toBe(false);
+		// Never begun: the core gives up after 5 s.
+		await ask(flow);
+		pass(5_100);
+		app.applyCoreOutput(await core.onTick(performance.now()));
+		expect(button()?.disabled).toBe(false);
+	});
+
 	it('can’t start while the link is being recovered, and goes with the DE1', async () => {
 		await load(SERIAL);
 		await open();
@@ -445,8 +522,23 @@ describe("the calibration sheet's Steam button (X55)", () => {
 		expect(label()).toBe('Steam');
 		expect(button()?.disabled).toBe(true);
 		link('ready');
+		await de1(IDLE);
 		expect(button()?.disabled).toBe(false);
 		link('disconnected');
 		expect(label()).toBeNull();
 	});
+});
+
+it.each([false, true])('Brew takes Stop away once the wand puffs, so a held press can’t purge (phone: %s)', (phone) => {
+	const run = { stopsAtS: 34, milkG: 142, appStop: true, canStopSooner: true, puffing: false };
+	const props = $state({ run, elapsedSec: 12, unit: 'g' as never, phone, onSooner: vi.fn(), onStop: vi.fn() });
+	const card = mount(SteamRunCard, { target: document.body, props });
+	flushSync();
+	const named = (name: string) => [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === name);
+	const stop = named('Stop')!;
+	props.run.puffing = true;
+	flushSync();
+	expect(named('Purge')).toBeTruthy();
+	expect(stop.isConnected).toBe(false);
+	unmount(card);
 });

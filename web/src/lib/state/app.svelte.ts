@@ -122,6 +122,7 @@ import { isAppStartedFlow } from './start-policy';
 import { forgetDeviceText } from '#lib/ble/device-copy.js';
 import { confirmAction } from '#lib/components/shared/confirm-dialog.svelte.js';
 import { CoreRecoveryWatch } from '#lib/core/recovery-watch.js';
+import { runLive } from '#lib/brew/recipe-run.svelte.js';
 import { CoreResetNotice } from '#lib/core/reset-notice.js';
 import { canReloadNow, reloadInputsOf } from '#lib/pwa/update-gate.js';
 import { getMaintenanceStore } from '#lib/maintenance/index.js';
@@ -1588,6 +1589,7 @@ export class CremaApp {
 				toast.info(event.content.message, 6000);
 			}
 			if (event.type === 'FlowNotEntered') {
+				this.#setFlowAsked(false);
 				// #653: the app's steam / water / flush never began. A recipe's
 				// Start offers no Try again: the runner's Start is its retry,
 				// through the core's admission (#1057).
@@ -1603,6 +1605,7 @@ export class CremaApp {
 			if (event.type === 'MachineStateChanged' && isAppStartedFlow(event.content.state)) {
 				// #653: a flow began (a late entry, or one at the group head):
 				// a Try again now would bounce it through Idle — take it down.
+				this.#setFlowAsked(false);
 				this.#dropFlowRetry();
 			}
 			if (event.type === 'StopNotHonoured') {
@@ -3944,6 +3947,7 @@ export class CremaApp {
 		this.#disposeEffects = null;
 		this.stopBrewTick();
 		this.idleSleep.stop();
+		clearTimeout(this.#flowAskedTimer);
 		this.clearScaleHeartbeat();
 		this.#clearDoseScaleHeartbeat();
 		// Retire the launch passes and their retries: a pass still waiting
@@ -4450,6 +4454,31 @@ export class CremaApp {
 	 *  happened while it was still loading the library. */
 	#machineRequests = 0;
 
+	/** Steam, hot water or a flush was asked for and hasn't begun yet. */
+	#flowAsked = $state(false);
+	#flowAskedTimer: ReturnType<typeof setTimeout> | undefined;
+
+	#setFlowAsked(asked: boolean): void {
+		clearTimeout(this.#flowAskedTimer);
+		this.#flowAsked = asked;
+		// The core waits 5 s for it, after up to 3 s behind a profile upload;
+		// a request it refused ends here too.
+		if (asked) this.#flowAskedTimer = setTimeout(() => (this.#flowAsked = false), 8_000);
+	}
+
+	/**
+	 * The DE1 is at rest: nothing runs, nothing asked for is about to start,
+	 * and no recipe run is live.
+	 */
+	get atRest(): boolean {
+		const ui = this.state.current;
+		const resting =
+			ui.machineStateName === MachineState.Idle ||
+			ui.machineStateName === MachineState.SchedIdle ||
+			ui.machineStateName === MachineState.Sleep;
+		return resting && !ui.shotInProgress && !ui.shotStarting && ui.maintenance === null && !this.#flowAsked && !runLive(this.localRecipeView);
+	}
+
 	async requestMachineState(state: MachineState): Promise<void> {
 		this.#machineRequests += 1;
 		// A sleep the app asked for is deliberate, not idle: it doesn't
@@ -4460,6 +4489,7 @@ export class CremaApp {
 		// another mode, during the sync or the pre-flush never ends in
 		// Espresso. The core holds the request through the firmware's
 		// profile-download guard (BC 9788201734) when it must.
+		this.#setFlowAsked(isAppStartedFlow(state));
 		this.applyCoreOutput(await this.core.requestMachineState(state));
 	}
 

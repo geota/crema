@@ -41,7 +41,10 @@
 			<button type="button" class="pmode-stop" disabled={!sooner.enabled} onclick={sooner.onTap}>−5 s</button>
 		{/if}
 		{#if onStop}
-			<button type="button" class="pmode-stop" onclick={onStop}>{stopLabel}</button>
+			<!-- A new button for each label: a press begun on Stop never lands on Purge. -->
+			{#key stopLabel}
+				<button type="button" class="pmode-stop" onclick={onStop}>{stopLabel}</button>
+			{/key}
 		{/if}
 	</div>
 	<div class="pmode-bar"><span style:width="{pct}%"></span></div>

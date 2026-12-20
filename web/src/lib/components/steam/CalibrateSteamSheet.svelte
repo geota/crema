@@ -46,7 +46,8 @@
 	const liveS = $derived(steaming ? Math.floor((app?.steamSteamingElapsedMs(nowMs) ?? 0) / 1000) : null);
 
 	// Brew's Steam chip and Stop, which this sheet covers (X55): the same
-	// requests under the same rules. None where only the group head does it.
+	// requests. None where only the group head does it. Steam waits for a DE1
+	// at rest, as the sheet opens over a shot or a recipe too.
 	const machine = getMachineReadout();
 	const link = $derived(app?.state.current.de1State ?? 'idle');
 	const inSteam = $derived(app?.state.current.machineStateName === MachineState.Steam);
@@ -139,12 +140,14 @@
 					</div>
 				</div>
 				<span class="sf-num">
-					<!-- Two buttons: a press begun on Stop never lands on Steam. -->
-					{#if control === 'Steam'}
-						<button type="button" class="sf-btn go" disabled={link !== 'ready'} onclick={() => void app?.requestMachineState(MachineState.Steam)}>Steam</button>
-					{:else if control}
-						<button type="button" class="sf-btn go" onclick={() => void app?.requestMachineState(MachineState.Idle)}>{control}</button>
-					{/if}
+					<!-- A new button for each: a press begun on Stop never lands on Purge, with the jug still on, or on Steam. -->
+					{#key control}
+						{#if control === 'Steam'}
+							<button type="button" class="sf-btn go" disabled={link !== 'ready' || !app?.atRest} onclick={() => void app?.requestMachineState(MachineState.Steam)}>Steam</button>
+						{:else if control}
+							<button type="button" class="sf-btn go" onclick={() => void app?.requestMachineState(MachineState.Idle)}>{control}</button>
+						{/if}
+					{/key}
 					<input
 						id="{uid}-time"
 						class={{ 'is-live': steaming }}
