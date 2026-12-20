@@ -480,6 +480,10 @@ describe("the calibration sheet's Steam button (X55)", () => {
 		expect(can()).toBe(false);
 		ui.patch({ shotStarting: false });
 		expect(can()).toBe(true);
+		// A descale held while the DE1 preheats.
+		ui.patch({ maintenance: {} as never });
+		expect(can()).toBe(false);
+		ui.patch({ maintenance: null });
 		expect(asked).not.toHaveBeenCalled();
 	});
 
@@ -521,7 +525,10 @@ describe("the calibration sheet's Steam button (X55)", () => {
 		link('reconnecting');
 		expect(label()).toBe('Steam');
 		expect(button()?.disabled).toBe(true);
+		app.applyCoreOutput(await core.de1LinkLost());
 		link('ready');
+		// Until the DE1 says what it does.
+		expect(button()?.disabled ?? true).toBe(true);
 		await de1(IDLE);
 		expect(button()?.disabled).toBe(false);
 		link('disconnected');

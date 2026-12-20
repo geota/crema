@@ -4467,8 +4467,8 @@ export class CremaApp {
 	}
 
 	/**
-	 * The DE1 is at rest: nothing runs, nothing asked for is about to start,
-	 * and no recipe run is live.
+	 * The DE1 is at rest (or asleep): no shot, flow or cycle runs or is about
+	 * to start, and no recipe run is live.
 	 */
 	get atRest(): boolean {
 		const ui = this.state.current;
@@ -4476,7 +4476,7 @@ export class CremaApp {
 			ui.machineStateName === MachineState.Idle ||
 			ui.machineStateName === MachineState.SchedIdle ||
 			ui.machineStateName === MachineState.Sleep;
-		return resting && !ui.shotInProgress && !ui.shotStarting && ui.maintenance === null && !this.#flowAsked && !runLive(this.localRecipeView);
+		return resting && !ui.shotStarting && ui.maintenance === null && !this.#flowAsked && !runLive(this.localRecipeView);
 	}
 
 	async requestMachineState(state: MachineState): Promise<void> {
