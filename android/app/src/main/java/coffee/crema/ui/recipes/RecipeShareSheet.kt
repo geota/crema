@@ -161,7 +161,7 @@ private fun Head(text: String) =
 
 /** A bordered group with a line between its rows. */
 @Composable
-private fun <T> Rows(modifier: Modifier, rows: List<T>, row: @Composable (T) -> Unit) {
+internal fun <T> Rows(modifier: Modifier, rows: List<T>, row: @Composable (T) -> Unit) {
     CremaCard(modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
         Column {
             rows.forEachIndexed { i, it ->

@@ -586,9 +586,10 @@ pub use recipe_edit::{
     recipe_dirty, recipe_dirty_json, recipe_edit, recipe_edit_json, recipe_editor_view_json,
 };
 pub use recipe_import::{
-    ImportChoices, ImportCoffee, ImportContainer, ImportGrinder, ImportLibraryFacts, ImportMatch,
-    ImportPreview, ImportResult, ImportWrite, RecipeFileLimits, import_profile_fingerprint,
-    recipe_file_limits_json, recipe_import_apply, recipe_import_apply_json, recipe_import_preview,
+    ImportChoice, ImportChoices, ImportCoffee, ImportContainer, ImportGrinder, ImportLibraryFacts,
+    ImportMatch, ImportOption, ImportPreview, ImportResult, ImportRow, ImportRowKind, ImportWrite,
+    RecipeFileLimits, import_profile_fingerprint, recipe_file_limits_json, recipe_import_apply,
+    recipe_import_apply_json, recipe_import_preview, recipe_import_preview_in,
     recipe_import_preview_json,
 };
 pub use recipe_lists::{

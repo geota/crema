@@ -7246,6 +7246,51 @@ export interface IdleDisplayInput {
 	saverShowing: boolean;
 }
 
+/** One of this library's that may be meant. */
+export interface ImportOption {
+	id: string;
+	name: string;
+}
+
+/** A reference the file leaves open: nothing is picked for the person. */
+export interface ImportChoice {
+	/** The [`ImportMatch::key`] the choice is sent back under. */
+	key: string;
+	options: ImportOption[];
+	/** What choosing none of them does: the choice `null`. */
+	none: string;
+}
+
+/** How a row turned out, for its icon and colour. */
+export enum ImportRowKind {
+	/** Found here, or carried as it is. */
+	Ok = "ok",
+	/** Added to the library. */
+	New = "new",
+	/** Needs a look. */
+	Warn = "warn",
+	/** Left out. */
+	Drop = "drop",
+	/** Kept or moved. */
+	Info = "info",
+}
+
+/** One row of "How it matched". */
+export interface ImportRow {
+	kind: ImportRowKind;
+	/** "Profile", "Step 4". */
+	what: string;
+	/** What the file has. */
+	theirs: string;
+	/** What becomes of it. */
+	ours: string;
+	/**
+	 * What the person has to choose before the import, with `ours` as the
+	 * question; `None` = there is nothing to choose.
+	 */
+	choice?: ImportChoice;
+}
+
 /** Which imported shots land. */
 export interface ImportedShotPlan {
 	/** Indexes into `incoming`, in order. */

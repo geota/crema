@@ -787,7 +787,7 @@
 		}
 	}
 
-	async function removeRecipe(r: BrewRecipe): Promise<void> {
+	async function removeRecipe(r: { id: string; name: string }): Promise<void> {
 		if (await confirmAction({ type: 'deleteRecipe' }, deleteRecipeText(r.name))) {
 			recipeStore.remove(r.id);
 		}
@@ -1005,7 +1005,7 @@
 					</button>
 				</div>
 			{/if}
-			{#if RECIPE_BOOT_ENABLED && recipeStore.docOnlyRows.length > 0}
+			{#if RECIPE_BOOT_ENABLED && recipeStore.docOnlyRows.length + recipeStore.unusableRows.length > 0}
 				<div class="pp-recipe-group" data-testid="doc-recipes">
 					<div class="pp-recipe-group-head">Drinks and mixed recipes</div>
 					<div class="pp-recipes-grid">
@@ -1027,6 +1027,24 @@
 									appBoot.kind === 'recipes',
 									() => [{ id: 'edit', icon: PencilSimpleIcon, label: 'Edit', onclick: () => editDoc(r.id) }, ...shareItems(r.id)],
 									r.method ?? 'espresso'
+								)}
+							</div>
+						{/each}
+						{#each recipeStore.unusableRows as r (r.id)}
+							{@const name = r.name || 'Untitled recipe'}
+							<!-- A recipe this build can't read: never made, opened or shared. -->
+							<div class="pp-recipe-card" data-scroll-key={r.id} data-testid="unusable-recipe-card">
+								<div class="pp-recipe-top">
+									<span class="pp-recipe-method"><MethodMark method="espresso" size={14} /></span>
+								</div>
+								<div class="pp-recipe-name">{name}</div>
+								<div class="pp-recipe-steps">{r.why}</div>
+								{@render recipeActions(
+									r.id,
+									name,
+									false,
+									() => [{ id: 'delete', icon: TrashIcon, label: 'Delete recipe', danger: true, onclick: () => void removeRecipe({ id: r.id, name }) }],
+									'espresso'
 								)}
 							</div>
 						{/each}
