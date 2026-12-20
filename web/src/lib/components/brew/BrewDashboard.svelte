@@ -1547,11 +1547,11 @@
 		flow: () => flowStop,
 		stopFlow: async () => (stoppable ? await stopShot() : cancelMode())
 	});
-	/** The big button stops a flow now, where the recipe hides Brew's own Stop. */
-	const footStops = $derived(onRecipes && (recipeRun.foot === 'stop' || recipeRun.foot === 'purge'));
 	/** The History row the finished recipe run wrote: its Done card's rating and notes. */
 	const recipeDoneRow = historyReads.watch(() => (recipeRun.finished ? runRow(recipeRun.finished.card.runId) : null), null);
 	const onRecipes = $derived(recipeRun.enabled);
+	/** The big button stops a flow now, where the recipe hides Brew's own Stop. */
+	const footStops = $derived(onRecipes && (recipeRun.foot === 'stop' || recipeRun.foot === 'purge'));
 	/** Manual shows while a recipe is selected, and while a brew runs or waits to be saved. */
 	const manual = $derived(selection.manual || !run.idle || recipeRun.armedOrLive);
 	/**
