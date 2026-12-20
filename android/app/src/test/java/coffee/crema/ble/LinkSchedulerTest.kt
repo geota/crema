@@ -576,29 +576,115 @@ class LinkSchedulerTest {
         }
     }
 
-    /** #1067: with no scan to pause, a direct attempt starts at once; a
-     *  background connect it withdraws still gets the pause to close in. */
+    /** #1154 review: the DE1 connects once the link it withdrew has closed.
+     *  Nordic can take 500 ms; a close that never ends costs it 1 s. */
     @Test
-    fun `a direct attempt leaves a withdrawn background connect time to close`() = runTest {
+    fun `an attempt waits for a withdrawn background connect to close, at most a second`() = runTest {
+        for ((closeMs, expected) in listOf(500L to 500L, 60_000L to LinkScheduler.CLOSE_WAIT_MS)) {
+            val r = rig()
+            r.scanRunning.value = false // no scan pause to wait for
+            runCurrent()
+            val pending = async {
+                r.scheduler.admit(LinkRequest(LinkRole.GRINDER, grinder, Admission.Pending), release = { delay(closeMs) }) {
+                    awaitCancellation()
+                }
+            }
+            runCurrent()
+            val asked = currentTime
+            var at = -1L
+            val done = CompletableDeferred<Unit>()
+            val de1Attempt = async {
+                r.scheduler.admit(LinkRequest(LinkRole.DE1, de1, Admission.Direct(LinkScheduler.ATTEMPT_MS))) {
+                    at = currentTime
+                    done.await()
+                }
+            }
+            advanceTimeBy(expected + 1)
+            assertEquals(asked + expected, at, "closing takes $closeMs ms")
+            pending.cancel()
+            done.complete(Unit)
+            de1Attempt.await()
+            advanceTimeBy(LinkScheduler.RELEASE_CAP_MS)
+            // With none left to close, it goes at once.
+            val before = currentTime
+            r.scheduler.admit(LinkRequest(LinkRole.DE1, de1, Admission.Direct(LinkScheduler.ATTEMPT_MS))) { at = currentTime }
+            assertEquals(before, at)
+        }
+    }
+
+    /** #1154 review: the slot is taken between the background connect's check
+     *  and its start: it doesn't start. */
+    @Test
+    fun `a background connect doesn't start once another attempt has taken the slot`() = runTest {
         val r = rig()
         r.scanRunning.value = false
         runCurrent()
+        val events = mutableListOf<String>()
         val pending = async {
-            r.scheduler.admit(LinkRequest(LinkRole.GRINDER, grinder, Admission.Pending)) { awaitCancellation() }
+            r.scheduler.admit(LinkRequest(LinkRole.GRINDER, grinder, Admission.Pending), release = { events += "closed" }) {
+                events += "armed"
+            }
         }
-        runCurrent()
-        var at = -1L
-        r.scheduler.admit(LinkRequest(LinkRole.DE1, de1, Admission.Direct(LinkScheduler.ATTEMPT_MS))) { at = currentTime }
-        assertEquals(LinkScheduler.PAUSE_MS, at)
-        pending.cancel()
-        runCurrent()
-        val before = currentTime
-        r.scheduler.admit(LinkRequest(LinkRole.DE1, de1, Admission.Direct(LinkScheduler.ATTEMPT_MS))) { at = currentTime }
-        assertEquals(before, at, "nothing to wait for")
+        val de1Attempt = async {
+            r.scheduler.admit(LinkRequest(LinkRole.DE1, de1, Admission.Direct(LinkScheduler.ATTEMPT_MS))) {
+                delay(1_000)
+                events += "DE1"
+            }
+        }
+        de1Attempt.await()
+        pending.await()
+        assertEquals(listOf("DE1", "armed"), events, "never started, so nothing to close")
+    }
+
+    /** #1154 review: the DE1 never waits for a background accessory's
+     *  discovery, whether it asked before the accessory linked or after. The
+     *  scan runs on, so it can be seen, and its turn withdraws the accessory. */
+    @Test
+    fun `the DE1 never waits for a background connect's discovery`() = runTest {
+        for (de1First in listOf(true, false)) {
+            val r = rig()
+            val link = CompletableDeferred<Unit>()
+            var released = 0
+            val pending = async {
+                r.scheduler.admit(LinkRequest(LinkRole.GRINDER, grinder, Admission.Pending), release = { released++ }) {
+                    link.await()
+                    currentCoroutineContext()[AdmittedLink]?.onLinkUp?.invoke()
+                    awaitCancellation() // its discovery stalls
+                }
+            }
+            runCurrent()
+            if (!de1First) {
+                link.complete(Unit)
+                runCurrent()
+                assertTrue(r.scheduler.scanPaused.value, "no DE1 waits: the grinder has the slot")
+            }
+            var at = -1L
+            val done = CompletableDeferred<Unit>()
+            val de1Attempt = async {
+                r.scheduler.admit(sighted(LinkRole.DE1, de1)) {
+                    at = currentTime
+                    done.await()
+                }
+            }
+            runCurrent()
+            link.complete(Unit)
+            runCurrent()
+            assertFalse(r.scheduler.scanPaused.value, "the scan looks for the DE1")
+            assertEquals(0, released, "the grinder's discovery goes on until then")
+            advanceTimeBy(3_000)
+            val seenAt = currentTime
+            r.scheduler.sighted(de1.address)
+            advanceTimeBy(LinkScheduler.PAUSE_MS + 1)
+            assertEquals(seenAt + LinkScheduler.PAUSE_MS, at)
+            assertEquals(1, released)
+            pending.cancel()
+            done.complete(Unit)
+            de1Attempt.await()
+        }
     }
 
     /** #1067: a background connect that links takes the slot for its
-     *  discovery and subscription, so the DE1 doesn't connect over them. */
+     *  discovery and subscription, so no other accessory connects over them. */
     @Test
     fun `a background connect holds the slot from link-up`() = runTest {
         val r = rig()
@@ -617,39 +703,39 @@ class LinkSchedulerTest {
         link.complete(Unit)
         runCurrent()
         assertTrue(r.scheduler.scanPaused.value, "the scan stops for its discovery")
-        var de1Ran = false
-        val de1Attempt = async { r.scheduler.admit(sighted(LinkRole.DE1, de1)) { de1Ran = true } }
+        var cupRan = false
+        val cupAttempt = async { r.scheduler.admit(sighted(LinkRole.CUP_SCALE, cup)) { cupRan = true } }
         runCurrent()
-        r.scheduler.sighted(de1.address)
+        r.scheduler.sighted(cup.address)
         advanceTimeBy(1_000)
-        assertFalse(de1Ran)
+        assertFalse(cupRan)
         setUp.complete(Unit)
         assertEquals("subscribed", pending.await())
         runCurrent()
-        assertTrue(de1Ran)
-        de1Attempt.await()
+        assertTrue(cupRan)
+        cupAttempt.await()
         assertFalse(r.scheduler.scanPaused.value)
     }
 
-    /** #1067: the link comes up just as the DE1 may go: the DE1 goes first. */
+    /** #1067: the link comes up just as the cup scale may go: the scale goes first. */
     @Test
     fun `a background connect that links leaves the slot to a device that can go`() = runTest {
         val r = rig()
-        val de1Attempt = async { r.scheduler.admit(sighted(LinkRole.DE1, de1)) { "linked" } }
+        val cupAttempt = async { r.scheduler.admit(sighted(LinkRole.CUP_SCALE, cup)) { "linked" } }
         runCurrent()
         var links = 0
         val pending = async {
             r.scheduler.admit(LinkRequest(LinkRole.GRINDER, grinder, Admission.Pending)) {
-                // Heard before its waiter wakes: the DE1 is next, no one holds the slot yet.
-                if (links++ == 0) r.scheduler.sighted(de1.address)
+                // Heard before its waiter wakes: the scale is next, no one holds the slot yet.
+                if (links++ == 0) r.scheduler.sighted(cup.address)
                 currentCoroutineContext()[AdmittedLink]?.onLinkUp?.invoke()
                 delay(2_000)
             }
         }
         advanceTimeBy(LinkScheduler.PAUSE_MS + 1)
-        assertTrue(de1Attempt.isCompleted)
+        assertTrue(cupAttempt.isCompleted)
         pending.await()
-        assertEquals(2, links, "armed again after the DE1")
+        assertEquals(2, links, "armed again after the scale")
     }
 
     /** #1067: a shot withdraws the grinder in its discovery, and the cup
@@ -696,13 +782,13 @@ class LinkSchedulerTest {
         }
         advanceTimeBy(60_001)
         val next = async {
-            r.scheduler.admit(LinkRequest(LinkRole.DE1, de1, Admission.Direct(LinkScheduler.ATTEMPT_MS))) { events += "DE1" }
+            r.scheduler.admit(LinkRequest(LinkRole.DOSE_SCALE, dose, Admission.Direct(LinkScheduler.ATTEMPT_MS))) { events += "dose" }
         }
         advanceTimeBy(LinkScheduler.ATTEMPT_MS)
         assertEquals(emptyList(), events)
         advanceTimeBy(1_000 + LinkScheduler.PAUSE_MS)
         next.await()
-        assertEquals(listOf("closed", "DE1"), events, "its link is closed before the DE1 goes")
+        assertEquals(listOf("closed", "dose"), events, "its link is closed before the next goes")
         assertTrue(stuck.await().exceptionOrNull() is BleLinkException)
     }
 

@@ -44,7 +44,8 @@ sealed interface Admission {
 
     /** The OS's background connect (autoConnect): while it waits for the
      *  device it holds no slot, and is withdrawn while another attempt does.
-     *  Once its link is up, the rest of it holds the slot (#1067). */
+     *  Once its link is up, the rest of it holds the slot, unless the DE1
+     *  wants it (#1067). */
     data object Pending : Admission
 }
 
@@ -100,8 +101,11 @@ class AdmittedLink(
  *  - **Background connects.** One that waits for its device ([Admission.Pending])
  *    is withdrawn while another attempt holds the slot, and armed again
  *    after: Nordic starts each with a direct connect of up to 10 s, which
- *    would share the initiator with the holder's (#1067). One whose link
- *    comes up takes the slot for its discovery and subscription.
+ *    would share the initiator with the holder's (#1067). The holder
+ *    connects once the withdrawn links have closed (at most [CLOSE_WAIT_MS]).
+ *    One whose link comes up takes the slot for its discovery and
+ *    subscription, but never from a waiting DE1, and gives it up when the DE1
+ *    asks: the scan runs on, and the DE1's turn withdraws it.
  *  - **Scan speed.** [lowLatency] while the app is in front or someone urgent
  *    waits; balanced in the background (decaid).
  *
@@ -127,6 +131,7 @@ internal class LinkScheduler<P : Any>(
     private val attemptMs: Long = ATTEMPT_MS,
     private val startWaitMs: Long = SharedScan.START_WAIT_MS,
     private val releaseCapMs: Long = RELEASE_CAP_MS,
+    private val closeWaitMs: Long = CLOSE_WAIT_MS,
 ) {
     private class Waiter(val request: LinkRequest, val seq: Long, now: Long) {
         val key = request.address.uppercase()
@@ -145,6 +150,9 @@ internal class LinkScheduler<P : Any>(
          *  back doesn't leave it waiting for good. */
         var downSince: Long = now
 
+        /** When a background connect's link came up, or null before. */
+        var linkedAt: Long? = null
+
         fun scanned(now: Long): Long = scannedMs + (scanningSince?.let { now - it } ?: 0L)
     }
 
@@ -153,11 +161,8 @@ internal class LinkScheduler<P : Any>(
     private val waiting = mutableListOf<Waiter>()
     private var holder: Waiter? = null
 
-    /** When [holder] took the slot. */
-    private var heldSince = 0L
-
-    /** Background connects now with the OS. */
-    private var armed = 0
+    /** Background connects now with the OS, or withdrawn and still closing. */
+    private val armed = mutableSetOf<Waiter>()
     private var shotActive = false
     private var shotSince = 0L
     private var foreground = true
@@ -253,6 +258,7 @@ internal class LinkScheduler<P : Any>(
             Waiter(request, seq++, nowMs()).also {
                 waiting += it
                 markScanLocked(it, scanRunning.value && pausedAt == null, it.downSince)
+                if (request.role == LinkRole.DE1) yieldToDe1Locked()
                 bumpLocked()
             }
         }
@@ -276,7 +282,10 @@ internal class LinkScheduler<P : Any>(
         }
         var started = false
         try {
-            if (settle > 0) delay(settle)
+            val takenAt = nowMs()
+            awaitWithdrawnClosed(takenAt + closeWaitMs)
+            val left = settle - (nowMs() - takenAt)
+            if (left > 0) delay(left)
             started = true
             val cap = (admission as? Admission.Direct)?.capMs ?: attemptMs
             val done = withTimeoutOrNull(cap) { Result(withContext(AdmittedLink(request.role)) { block() }) }
@@ -303,12 +312,13 @@ internal class LinkScheduler<P : Any>(
 
     /**
      * The OS's background connect. Waiting for its device, it holds no slot;
-     * when its link comes up it takes the slot ([pendingLinkUp]), capped from
-     * then like any attempt. It is withdrawn, its link closed by [release],
-     * while another attempt holds the slot (#1067) and, for the dose scale
-     * and the grinder, during a shot; it is armed again after. One that fails
-     * or is cancelled (Cancel, the user's Retry) closes its link the same way:
-     * a pending GATT left open would be rejoined, stalled, by the next connect.
+     * when its link comes up it takes the slot if the DE1 doesn't want it
+     * ([pendingLinkUp]). It is withdrawn, its link closed by [release], while
+     * another attempt holds the slot (#1067) and, for the dose scale and the
+     * grinder, during a shot; it is armed again after. From link-up it is
+     * capped like any attempt. One that fails or is cancelled (Cancel, the
+     * user's Retry) closes its link the same way: a pending GATT left open
+     * would be rejoined, stalled, by the next connect.
      */
     private suspend fun <T> admitPending(request: LinkRequest, release: suspend () -> Unit, block: suspend () -> T): T {
         val w = synchronized(lock) { Waiter(request, seq++, nowMs()) }
@@ -318,21 +328,14 @@ internal class LinkScheduler<P : Any>(
                 awaitPendingStop(w, stop = false)
                 var stopped = false
                 val done = coroutineScope {
-                    val attempt = async {
-                        synchronized(lock) { armed++ }
-                        try {
-                            withContext(link) { block() }
-                        } finally {
-                            synchronized(lock) { armed-- }
-                        }
-                    }
+                    val attempt = async { if (arm(w)) Result(withContext(link) { block() }) else null }
                     val watcher = launch {
                         awaitPendingStop(w, stop = true)
                         stopped = true
                         attempt.cancel()
                     }
                     try {
-                        Result(attempt.await())
+                        attempt.await()
                     } catch (c: CancellationException) {
                         if (!stopped) throw c
                         null
@@ -341,7 +344,9 @@ internal class LinkScheduler<P : Any>(
                     }
                 }
                 if (done != null) return done.value
-                if (synchronized(lock) { overranLocked(w, nowMs()) }) {
+                val (started, overran) = synchronized(lock) { (w in armed) to overranLocked(w, nowMs()) }
+                if (!started) continue
+                if (overran) {
                     throw BleLinkException("${request.address} did not finish connecting within ${attemptMs / 1000.0}s")
                 }
                 log("The ${request.role.name.lowercase()} background connect waits: a shot runs or another device connects")
@@ -356,34 +361,64 @@ internal class LinkScheduler<P : Any>(
         }
     }
 
+    /** Hand [w]'s background connect to the OS, unless it must wait after all:
+     *  the slot may have been taken since it was last asked. */
+    private fun arm(w: Waiter): Boolean = synchronized(lock) {
+        if (mustStopLocked(w, nowMs())) return@synchronized false
+        armed += w
+        true
+    }
+
     /** [w]'s background connect has its link: it takes the slot, unless
-     *  another attempt has it or can go now. That one then withdraws it. */
+     *  another attempt has it or can go now, or the DE1 waits for it, seen or
+     *  not. It then goes on without the slot until that one withdraws it. */
     private fun pendingLinkUp(w: Waiter) = synchronized(lock) {
         val now = nowMs()
-        if (holder != null || bestLocked(now) != null) return@synchronized
-        takeSlotLocked(w, now)
+        w.linkedAt = now
+        val wanted = bestLocked(now) != null || waiting.any { it.request.role == LinkRole.DE1 }
+        if (holder == null && !wanted) takeSlotLocked(w, now)
         bumpLocked()
     }
 
-    /** Until [w]'s background connect must stop (or may run): another attempt
-     *  holds the slot, a shot holds its role back, or it overran its cap. */
+    /** The DE1 asks for the radio: a background connect gives up the slot.
+     *  [awaitSlot] then runs the scan until the DE1 is seen. */
+    private fun yieldToDe1Locked() {
+        if (holder?.request?.admission is Admission.Pending) holder = null
+    }
+
+    /** Until [w]'s background connect must stop ([mustStopLocked]), or may run. */
     private suspend fun awaitPendingStop(w: Waiter, stop: Boolean) {
         while (true) {
             val seen = changes.value
             val left = synchronized(lock) {
                 val now = nowMs()
-                val shotHeld = shotHeldLocked(now, w.request.role)
-                if ((shotHeld || overranLocked(w, now) || (holder != null && holder !== w)) == stop) return
+                if (mustStopLocked(w, now) == stop) return
                 listOfNotNull(
                     if (shotActive) (shotSince + SHOT_HOLD_MAX_MS - now).takeIf { it > 0 } else null,
-                    if (holder === w) heldSince + attemptMs - now else null,
+                    w.linkedAt?.let { it + attemptMs - now },
                 ).minOrNull()
             }
             waitForChange(seen, left)
         }
     }
 
-    private fun overranLocked(w: Waiter, now: Long): Boolean = holder === w && now - heldSince >= attemptMs
+    /** Another attempt holds the slot, a shot holds [w]'s role back, or it
+     *  overran its cap. */
+    private fun mustStopLocked(w: Waiter, now: Long): Boolean =
+        (holder != null && holder !== w) || shotHeldLocked(now, w.request.role) || overranLocked(w, now)
+
+    private fun overranLocked(w: Waiter, now: Long): Boolean = w.linkedAt?.let { now - it >= attemptMs } == true
+
+    /** Until every withdrawn background connect has closed its link, or
+     *  [deadline]: a stuck close never holds the slot's owner for long. */
+    private suspend fun awaitWithdrawnClosed(deadline: Long) {
+        while (true) {
+            val seen = changes.value
+            val left = synchronized(lock) { if (armed.isEmpty()) 0L else deadline - nowMs() }
+            if (left <= 0) return
+            waitForChange(seen, left)
+        }
+    }
 
     /** Wait until [w] holds the slot; returns how long to let the paused scan settle. */
     private suspend fun awaitSlot(w: Waiter): Long {
@@ -396,8 +431,6 @@ internal class LinkScheduler<P : Any>(
                     waiting -= w
                     val pausedSince = pausedAt
                     val settle = when {
-                        // The background connects this withdraws close now.
-                        armed > 0 -> pauseMs
                         // Back to back: the scan has been stopped for a while.
                         pausedSince != null -> (pauseMs - (now - pausedSince)).coerceAtLeast(0)
                         scanRunning.value -> pauseMs
@@ -435,7 +468,6 @@ internal class LinkScheduler<P : Any>(
     /** [w] holds the slot from [now]: the scan stops. */
     private fun takeSlotLocked(w: Waiter, now: Long) {
         holder = w
-        heldSince = now
         if (pausedAt == null) {
             pausedAt = now
             // The others' scan clocks stop with the scan.
@@ -445,8 +477,10 @@ internal class LinkScheduler<P : Any>(
         updateSpeedLocked()
     }
 
-    /** [w] is done: the next may go, or the scan runs again. */
+    /** [w] is done and its link closed: the next may go, or the scan runs again. */
     private fun freeSlot(w: Waiter) = synchronized(lock) {
+        armed -= w
+        w.linkedAt = null
         if (holder === w) holder = null
         resumeScanIfIdleLocked(nowMs())
         bumpLocked()
@@ -549,6 +583,10 @@ internal class LinkScheduler<P : Any>(
 
         /** The longest a failed attempt's link close may hold the slot. */
         const val RELEASE_CAP_MS = 5_000L
+
+        /** The longest the slot's new owner waits for the background connects it
+         *  withdrew to close; Nordic can take 500 ms. */
+        const val CLOSE_WAIT_MS = 1_000L
 
         /** The longest a shot holds the dose scale and grinder back. */
         const val SHOT_HOLD_MAX_MS = 3 * 60_000L
