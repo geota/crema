@@ -109,11 +109,17 @@ import coffee.crema.ui.gate
 import coffee.crema.ui.liveGrinders
 import coffee.crema.ui.headerText
 import coffee.crema.ui.unsavedGrindExplanation
+import coffee.crema.ui.hubLinkDown
+import coffee.crema.ui.pickerDocRecipes
+import coffee.crema.ui.pickerHub
+import coffee.crema.ui.hubRunShown
+import coffee.crema.ui.hubShotSteps
+import coffee.crema.ui.runLive
 import coffee.crema.ui.remoteBrewCue
+import coffee.crema.ui.remoteHubLabel
 import coffee.crema.ui.activeProfile
 import coffee.crema.ui.MainViewModel
 import coffee.crema.ui.manualRecipe
-import coffee.crema.ui.runnableDocRecipes
 import coffee.crema.ui.runnerRecipe
 import coffee.crema.ui.brewPickLock
 import kotlin.math.roundToInt
@@ -174,6 +180,9 @@ fun PhoneBrewScreen(
     // Its shot shows on the espresso page (#856, X56), with the step's own targets.
     val shotSteps = coffee.crema.ui.brewlog.rememberRecipeShot(vm, ui, runnerRecipe)
     val recipeShot = shotSteps != null
+    // On a remote, the hub's run (#859). Its shot keeps the espresso page.
+    val hubRun = ui.hubRunShown()
+    val hubPage = hubRun?.takeIf { !manual && !running }
 
     var quickOpen by remember { mutableStateOf(false) }
     var devicesOpen by rememberDevicesSheetOpen(ui)
@@ -213,10 +222,11 @@ fun PhoneBrewScreen(
                     // Manual: "‹recipe› · ‹method›" over the bean line (§2).
                     title = manualRecipe?.let { "${it.name.trim()} · ${coffee.crema.brew.methodLabel(it.method)}" }
                         ?: runnerRecipe?.let { r -> listOfNotNull(r.name.trim().ifEmpty { "Untitled recipe" }, r.methodName).joinToString(" · ") }
+                        ?: hubRun?.recipeName?.trim()?.takeIf { it.isNotEmpty() }
                         ?: active?.name ?: "No profile loaded",
                     // Remembered (review #37): the lines do list scans + joins,
                     // and this strip recomposes on every UI-state change.
-                    beanLine = remember(
+                    beanLine = if (hubRun != null) listOfNotNull("On ${ui.remoteHubLabel()}", active?.name).joinToString(" · ") else remember(
                         ui.activeBeanId, ui.beans, ui.roasters, ui.mirroredBeanSummary,
                     ) { beanLine(ui) },
                     // "Grind 480 μm · Motto 80" (#488): the grind with its unsaved-grind
@@ -238,9 +248,10 @@ fun PhoneBrewScreen(
                     }
                     SwapDropdown(
                         ui = ui,
-                        recipes = recentRecipes,
-                        docRecipes = ui.runnableDocRecipes(),
-                        selectedRecipeId = runnerRecipe?.id ?: manualRecipe?.id,
+                        // A remote picks the hub's recipes, never its own (O1).
+                        recipes = if (ui.pickerHub() != null) emptyList() else recentRecipes,
+                        docRecipes = ui.pickerDocRecipes(),
+                        selectedRecipeId = runnerRecipe?.id ?: manualRecipe?.id ?: hubRun?.recipeId,
                         pickLock = ui.brewPickLock(),
                         onPickRecipe = { vm.pickRecipe(it); swapOpen = false },
                         onAllRecipes = { swapOpen = false; onNav(coffee.crema.ui.NavRestore.PROFILES_RECIPES) },
@@ -266,7 +277,7 @@ fun PhoneBrewScreen(
                 }
             }
             // Under the strip, as on the tablet: over it, it hid the profile's name.
-            if (!manual) coffee.crema.ui.components.CupChip(cupView, ui, vm, Modifier.padding(horizontal = 4.dp))
+            if (!manual && hubPage == null) coffee.crema.ui.components.CupChip(cupView, ui, vm, Modifier.padding(horizontal = 4.dp))
 
             EmptyBagBanner(ui, onSelectBag = vm::setActiveBean, Modifier.padding(vertical = 4.dp))
 
@@ -277,7 +288,8 @@ fun PhoneBrewScreen(
             val steamRun = ui.steamRun()
             // A recipe's step card or Done card has the steam itself (#856).
             val recipeSteam = runnerRecipe != null && !recipeShot && (ui.recipeRun.live || ui.recipeRun.finished != null)
-            if (mode != null && steamRun != null && recipeSteam) Unit
+            val hubSteam = hubPage != null && runLive(hubPage)
+            if (mode != null && steamRun != null && (recipeSteam || hubSteam)) Unit
             else if (mode != null && steamRun != null) {
                 // Steam from milk weight (#848): when it stops, −5 s and Stop.
                 LiveReadouts(vm.live) { live ->
@@ -308,7 +320,11 @@ fun PhoneBrewScreen(
             if (mode == null && !running && !recipeShot && !(recipeSteam && ui.steamDone() != null)) SteamRestingCard(ui, wide = false, onTopUp = vm.steamMilk::topUp, onCalibrate = vm.steamMilk::openCalibration)
 
             val guidedNow = coffee.crema.ui.brewlog.rememberGuidedNow(ui.guidedBrew.phase)
-            if (runnerRecipe != null && !recipeShot) {
+            // The espresso page has no banner of its own for a lost hub.
+            if (hubRun != null && hubPage == null && ui.hubLinkDown()) coffee.crema.ui.brewlog.HubRunBanner(ui)
+            if (hubPage != null) {
+                coffee.crema.ui.brewlog.HubRunBody(vm, ui, hubPage, wide = false, modifier = Modifier.weight(1f))
+            } else if (runnerRecipe != null && !recipeShot) {
                 // The recipe runner on the stage-2 boot (R12).
                 coffee.crema.ui.brewlog.RecipeRunnerBody(vm, ui, runnerRecipe, wide = false, modifier = Modifier.weight(1f), onNav = onNav)
             } else if (manualRecipe != null && !recipeShot) {
@@ -318,7 +334,7 @@ fun PhoneBrewScreen(
                 LiveReadouts(vm.live) { live ->
                     RunningBody(
                         ui = if (recipeShot) ui.onRecipeShot() else ui, live = live, modifier = Modifier.weight(1f),
-                        steps = { if (shotSteps != null) coffee.crema.ui.brewlog.RecipeShotSteps(ui, shotSteps, phone = true) },
+                        steps = { (shotSteps ?: ui.hubShotSteps())?.let { coffee.crema.ui.brewlog.RecipeShotSteps(ui, it, phone = true) } },
                         flowChip = { coffee.crema.ui.components.FlowCalChip(flowCalUi.view, compact = true, onOpen = vm.flowCal::open) },
                     )
                 }
@@ -404,7 +420,8 @@ fun PhoneBrewScreen(
             }
             // Stop also cancels a start still pending (05 F2).
             val stoppable = espressoActive || ui.shotStarting
-            if (!manual) CoffeeCta(
+            if (hubPage != null && !stoppable) coffee.crema.ui.brewlog.HubRunFoot(ui, hubPage, Modifier.fillMaxWidth())
+            else if (!manual) CoffeeCta(
                 running = stoppable,
                 uploading = ui.profileUploading,
                 enabled = connected,
@@ -702,14 +719,24 @@ private fun SwapDropdown(
                         DdBeanRow(b, ui, active = b.id == ui.activeBeanId, query = q) { onSelectBean(b.id) }
                     }
                     if (q.isEmpty()) {
-                        // Recipes, then Profiles (recipes-unified §5.2).
-                        DdSectionHead("Recipes", "All recipes →", onAllRecipes)
-                        recipeNotice()
-                        recipes.take(DD_RECENT).forEach { recipeRow(it) }
-                        // The selected one first, so the active row is always in view.
-                        docRecipes.sortedByDescending { it.id == selectedRecipeId }.take(DD_RECENT).forEach { docRow(it) }
-                        if (recipes.isEmpty() && docRecipes.isEmpty()) DdEmpty("No recipes yet — add one in the Library.")
-                        DdDivider()
+                        // Recipes, then Profiles (recipes-unified §5.2). On a
+                        // remote the hub's, all it sends (#859).
+                        val hub = ui.pickerHub()
+                        if (hub != null) {
+                            coffee.crema.ui.components.RemotePickerCaption(ui, Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                            if (docRecipes.isNotEmpty()) {
+                                Eyebrow("Recipes · on $hub", modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp))
+                                docRecipes.forEach { docRow(it) }
+                            }
+                        } else {
+                            DdSectionHead("Recipes", "All recipes →", onAllRecipes)
+                            recipeNotice()
+                            recipes.take(DD_RECENT).forEach { recipeRow(it) }
+                            // The selected one first, so the active row is always in view.
+                            docRecipes.sortedByDescending { it.id == selectedRecipeId }.take(DD_RECENT).forEach { docRow(it) }
+                            if (recipes.isEmpty() && docRecipes.isEmpty()) DdEmpty("No recipes yet — add one in the Library.")
+                        }
+                        if (hub == null || docRecipes.isNotEmpty()) DdDivider()
                         DdSectionHead("Profiles", "All profiles →", onAllProfiles)
                         visibleProfiles.take(DD_RECENT).forEach { profileRow(it) }
                         DdDivider()

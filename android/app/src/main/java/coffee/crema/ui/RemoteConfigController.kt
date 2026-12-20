@@ -54,6 +54,8 @@ internal class RemoteConfigController(
     /** A remote got the hub's model (#747): its core and its row take it. */
     private val onHubRetention: (coffee.crema.core.RetentionView?) -> Unit = {},
     private val editLibraryState: ((MainUiState) -> MainUiState) -> Unit = updateUi,
+    /** The hub's recipe fields, as its core builds them (#859); null when this device runs no recipes. */
+    private val hubRecipeFields: () -> kotlinx.serialization.json.JsonObject? = { null },
 ) {
     // ── The hub's snapshot ───────────────────────────────────────────────────
 
@@ -84,6 +86,7 @@ internal class RemoteConfigController(
         // snapshot at or below the last rev it applied.
         val ui = uiState()
         val rev = configRev++
+        val recipes = hubRecipeFields()
         json.encodeToString(
             ConfigSnapshot.serializer(),
             ConfigSnapshot(
@@ -150,6 +153,10 @@ internal class RemoteConfigController(
                 doseScale = doseScaleSnapshot(ui),
                 brewScale = brewScaleSnapshot(ui),
                 machineSchedule = ui.machineSchedule,
+                recipeMenu = recipes?.get("recipeMenu"),
+                recipeRun = recipes?.get("recipeRun"),
+                lastRun = recipes?.get("lastRun"),
+                pickLock = recipes?.get("pickLock"),
             ),
         )
     }.getOrDefault("")
@@ -213,9 +220,13 @@ internal class RemoteConfigController(
                 null
             }
         }
+        val recipes = runCatching { readHubRecipes(cfg) }.getOrElse {
+            appendLog("The hub's recipes are unreadable: ${it.javaClass.simpleName}")
+            null
+        }
         updateUi { s ->
             val m = s.mirror?.takeUnless { it.frozen || it.isStale(cfg.rev) } ?: return@updateUi s
-            s.copy(mirror = m.applied(cfg, overlay, cfg.activeProfileJson))
+            s.copy(mirror = m.applied(cfg, overlay, cfg.activeProfileJson, recipes))
         }
         // The remote's core follows the hub's values (§7.4).
         pushCoreInputs(effectiveState())

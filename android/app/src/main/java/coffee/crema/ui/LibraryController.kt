@@ -576,7 +576,7 @@ class LibraryController(
      * running) changed nothing: its message is returned, and the route goes
      * on (#1064). Null once armed.
      */
-    internal suspend fun armRecipe(request: (JsonObject) -> String, atMs: Long): String? {
+    internal suspend fun armRecipe(request: (JsonObject) -> String, atMs: Long, begin: () -> Boolean = { true }): String? {
         var refusal: String? = null
         recipeCut(preflight = {
             check(recipeRouteReady && !recipeArmUncertain && pendingRecipeTransition == null && !recipeTransitionUncertain)
@@ -584,6 +584,10 @@ class LibraryController(
         }) { cut, recovered ->
             val arm = pendingRecipeArm ?: run {
                 check(recovered == null)
+                if (!begin()) {
+                    refusal = HUB_RECIPE_BUSY
+                    return@recipeCut
+                }
                 val input = request(cut.facts())
                 val raw = try { bridge.recipeArmLocalOutcomeJson(input) } catch (e: Exception) {
                     recipeArmUncertain = true
