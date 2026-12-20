@@ -123,12 +123,19 @@ fun MainUiState.storedBrewSelection(): StoredBrewSelection = StoredBrewSelection
  * The picker lock (§4) on this device: a shot on the machine it shows (on a
  * remote, the hub's, from the relayed state) locks the profile rows; its own
  * guided brew locks every row. On a remote the hub's own lock comes first
- * ([hubPickLock]).
+ * ([hubPickLock]). On the recipe boot the core's gate decides ([gatePickLock]):
+ * anything being made locks every row, a run armed or between steps none.
  */
-fun MainUiState.brewPickLock(): BrewPickLock? = hubPickLock()
-    ?: brewPickLockInput().let { BrewSelectionRules.lock(it.shotRunning, it.guidedBrewRunning) }
-        // The hub takes no recipe during a shot.
-        ?.let { if (mirror != null) it.copy(recipesLocked = true) else it }
+fun MainUiState.brewPickLock(): BrewPickLock? = when {
+    mirror == null && recipeRun.onRecipes ->
+        recipeRun.pickLock ?: BrewSelectionRules.lock(shotInProgress || shotStarting, guidedBrewRunning = false)?.copy(recipesLocked = true)
+    // The hub takes no recipe during a shot.
+    mirror != null -> hubPickLock() ?: runningLock()?.copy(recipesLocked = true)
+    else -> runningLock()
+}
+
+/** The lock by [brewPickLockInput]: what a remote's pick meets on this hub, where a recipe in progress locks between its steps too (#859). */
+internal fun MainUiState.runningLock(): BrewPickLock? = brewPickLockInput().let { BrewSelectionRules.lock(it.shotRunning, it.guidedBrewRunning) }
 
 /**
  * What runs now, as the core's lock reads it: a shot on the machine this

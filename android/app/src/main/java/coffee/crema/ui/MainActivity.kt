@@ -612,6 +612,17 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 }
+                // A pick that ended a recipe between its steps (#1226), with Undo.
+                LaunchedEffect(ui.recipePickUndo) {
+                    val notice = ui.recipePickUndo ?: return@LaunchedEffect
+                    snackbarScope.launch {
+                        snackbarHostState.showUndoMessage(
+                            notice.message,
+                            onUndo = { viewModel.undoRecipePick(notice.seq) },
+                            onDrop = { viewModel.consumeRecipePickUndo(notice.seq) },
+                        )
+                    }
+                }
                 // A ↺ or Reset all from the "This cup" chip (#662), with Undo.
                 LaunchedEffect(ui.cupResetUndo) {
                     val notice = ui.cupResetUndo ?: return@LaunchedEffect

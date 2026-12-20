@@ -1,0 +1,368 @@
+package coffee.crema.ui
+
+import android.app.Application
+import android.os.SystemClock
+import androidx.lifecycle.ViewModelStore
+import coffee.crema.core.DeviceRole
+import coffee.crema.core.NotificationSource
+import coffee.crema.core.RunActionKind
+import coffee.crema.core.RunPhase
+import coffee.crema.history.Stage2Rule
+import coffee.crema.persist.SafeFile
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.After
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * Each row of recipes-unified §3.4's table on this device (#1226), over a real
+ * VM on the recipe boot and the real core: what a pick does to a run that is
+ * armed or between steps, and that none is made while something is being made.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(application = Application::class, sdk = [35])
+class RecipePicksVmTest {
+    @get:Rule val stage2 = Stage2Rule(enabled = true)
+    private val store = ViewModelStore()
+
+    @Before fun open() = SafeFile.openAllForTest()
+
+    @After fun close() = VmHarness.end(store)
+
+    /** Bags "a" (active) and "b" in this device's library, before the VM loads it. */
+    private fun writeTwoBags() =
+        java.io.File(VmHarness.app().filesDir, "beanLibrary.json").writeText(
+            coreJson.encodeToString(
+                coffee.crema.beans.BeanLibrary.serializer(),
+                coffee.crema.beans.BeanLibrary(
+                    listOf(
+                        coffee.crema.beans.newBean("Bag a", null, null, null, 0L).copy(id = "a", updatedAt = 1L),
+                        coffee.crema.beans.newBean("Bag b", null, null, null, 0L).copy(id = "b", updatedAt = 1L),
+                    ),
+                    activeBeanId = "a",
+                ),
+            ),
+        )
+
+    private fun session(): MainViewModel {
+        writeTwoBags()
+        VmHarness.boot = AppBootKind.Recipes
+        val vm = VmHarness.build(store)
+        VmHarness.awaitStartupLoaded(vm)
+        VmHarness.idleUntil("the recipe boot") { VmHarness.library(vm).recipeRouteReadyNow }
+        de1(vm, 2)
+        return vm
+    }
+
+    private fun de1(vm: MainViewModel, state: Int) {
+        VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).onNotification(
+            NotificationSource.DE1_STATE, byteArrayOf(state.toByte(), 0), SystemClock.elapsedRealtime().toULong(),
+        ))
+        VmHarness.drainCoreLane(vm)
+        VmHarness.idle()
+    }
+
+    private val instruction = """{"id":"s_cup00000","kind":"instruction","text":"Warm the cup"}"""
+
+    private fun shot(vm: MainViewModel) = VmHarness.ownState(vm).profiles.first().let {
+        """{"id":"s_shot0000","kind":"shot","profile":{"type":"profile","id":"${it.id}","name":"Example"},"doseG":18,"yieldTarget":{"mode":"grams","value":36}}"""
+    }
+
+    private fun store(vm: MainViewModel, slug: String, vararg steps: String): String {
+        val doc = """{"v":1,"id":"recipe:$slug","name":"Example $slug","steps":[${steps.joinToString(",")}],"createdAt":1,"updatedAt":1}"""
+        return assertNotNull(VmHarness.guidedBrew(vm).docEdits.store(doc)).also { VmHarness.idle() }
+    }
+
+    private fun state(vm: MainViewModel) = VmHarness.ownState(vm)
+    private fun run(vm: MainViewModel) = state(vm).recipeRun.view
+    private fun act(vm: MainViewModel, kind: RunActionKind) =
+        assertTrue(VmHarness.onMain("$kind") { vm.recipeRun.act(kind) }, "$kind")
+
+    private fun <T> tap(vm: MainViewModel, block: () -> T): T =
+        VmHarness.onMain("the pick") { block() }.also { VmHarness.drainCoreLane(vm); VmHarness.idle() }
+
+    /** Recipe "first" picked and armed: a hand step, then a shot. */
+    private fun armed(vm: MainViewModel): String = store(vm, "first", instruction, shot(vm)).also { id ->
+        tap(vm) { vm.pickRecipe(id) }
+        assertTrue(VmHarness.onMain("arm") { vm.recipeRun.arm(id, startOnPour = false) })
+        VmHarness.idle()
+        assertEquals(RunPhase.Armed, run(vm)?.phase)
+    }
+
+    /** "first" between its steps: the hand step done, the shot not started. */
+    private fun between(vm: MainViewModel): String = armed(vm).also {
+        act(vm, RunActionKind.Start)
+        act(vm, RunActionKind.Next)
+        VmHarness.drainCoreLane(vm)
+        VmHarness.idle()
+        assertEquals("s_shot0000", run(vm)?.current)
+        assertNull(state(vm).brewPickLock(), "the pickers are open")
+    }
+
+    private fun otherProfile(vm: MainViewModel) = state(vm).let { s -> s.profiles.last { it.id != s.activeProfileId }.id }
+
+    private fun awaitEnded(vm: MainViewModel, runId: String) {
+        VmHarness.idleUntil("the pick's message") { state(vm).recipePickUndo != null }
+        assertFalse(state(vm).recipeRun.armedOrLive, "ended")
+        VmHarness.idleUntil("the run's record") { status(vm, runId) != null }
+    }
+
+    private fun status(vm: MainViewModel, runId: String): String? =
+        VmHarness.onMain("the run") { VmHarness.library(vm).runJson(runId) }
+            ?.let { Json.parseToJsonElement(it).jsonObject["status"]?.jsonPrimitive?.content }
+
+    private fun undo(vm: MainViewModel) = tap(vm) { vm.undoRecipePick(assertNotNull(state(vm).recipePickUndo).seq) }
+
+    /** Nothing was asked of the machine, and no run is armed or in progress. */
+    private fun assertAtRest(vm: MainViewModel) {
+        assertFalse(state(vm).recipeRun.armedOrLive, "no run")
+        assertFalse(state(vm).shotStarting || state(vm).flowStarting, "nothing was started")
+    }
+
+    // ── Between steps ────────────────────────────────────────────────────
+
+    @Test fun `between steps, a recipe ends the run as Partial and is picked, and Undo puts the selection back alone`() {
+        val vm = session()
+        val second = store(vm, "second", shot(vm))
+        val first = between(vm)
+        val runId = run(vm)!!.runId!!
+        assertTrue(tap(vm) { vm.pickRecipe(second) })
+        awaitEnded(vm, runId)
+        assertEquals(second, state(vm).activeRecipeId)
+        assertEquals("partial", status(vm, runId))
+        assertEquals("Ended “Example first”", state(vm).recipePickUndo?.message)
+        assertAtRest(vm)
+
+        undo(vm)
+        assertEquals(first, state(vm).activeRecipeId)
+        assertNull(state(vm).recipePickUndo)
+        assertEquals("partial", status(vm, runId), "the run stays ended")
+        assertAtRest(vm)
+    }
+
+    @Test fun `between steps, a profile ends the run and leaves Manual, and Undo brings back the recipe and its profile`() {
+        val vm = session()
+        val first = between(vm)
+        val runId = run(vm)!!.runId!!
+        val before = state(vm).activeProfileId
+        val other = otherProfile(vm)
+        tap(vm) { vm.pickProfile(other) }
+        awaitEnded(vm, runId)
+        assertEquals(null to other, state(vm).let { it.activeRecipeId to it.activeProfileId })
+        assertEquals("partial", status(vm, runId))
+
+        undo(vm)
+        assertEquals(first to before, state(vm).let { it.activeRecipeId to it.activeProfileId })
+        assertAtRest(vm)
+    }
+
+    @Test fun `between steps, a profile loaded from the library ends the run, and Undo brings back the one before`() {
+        val vm = session()
+        val first = between(vm)
+        val runId = run(vm)!!.runId!!
+        val before = state(vm).activeProfileId
+        val other = otherProfile(vm)
+        assertTrue(tap(vm) { vm.loadProfile(other) })
+        awaitEnded(vm, runId)
+        assertEquals(first to other, state(vm).let { it.activeRecipeId to it.activeProfileId }, "a load leaves Manual on")
+
+        undo(vm)
+        assertEquals(first to before, state(vm).let { it.activeRecipeId to it.activeProfileId })
+        assertAtRest(vm)
+    }
+
+    @Test fun `between steps, Make again ends the run as a pick does`() {
+        val vm = session()
+        val second = store(vm, "second", shot(vm))
+        between(vm)
+        val runId = run(vm)!!.runId!!
+        assertTrue(tap(vm) { vm.mayMakeAgain(second) })
+        assertTrue(state(vm).recipeRun.live, "asking ends nothing")
+        assertTrue(tap(vm) { vm.makeAgain(second) })
+        awaitEnded(vm, runId)
+        assertEquals(second, state(vm).activeRecipeId)
+    }
+
+    @Test fun `the running recipe picked again goes on`() {
+        val vm = session()
+        val first = between(vm)
+        val runId = run(vm)?.runId
+        assertTrue(tap(vm) { vm.pickRecipe(first) })
+        assertEquals(runId to true, run(vm)?.runId to state(vm).recipeRun.live)
+        assertNull(state(vm).recipePickUndo)
+    }
+
+    @Test fun `Undo leaves alone what was picked since, and waits for a flow`() {
+        val vm = session()
+        val second = store(vm, "second", shot(vm))
+        val third = store(vm, "third", shot(vm))
+        between(vm)
+        tap(vm) { vm.pickRecipe(second) }
+        VmHarness.idleUntil("the pick's message") { state(vm).recipePickUndo != null }
+        tap(vm) { vm.pickRecipe(third) }
+        undo(vm)
+        assertEquals(third, state(vm).activeRecipeId)
+
+        assertTrue(VmHarness.onMain("arm") { vm.recipeRun.arm(third, startOnPour = false) })
+        tap(vm) { vm.pickRecipe(second) }
+        de1(vm, 5)
+        undo(vm)
+        assertEquals(second, state(vm).activeRecipeId)
+        assertEquals("Finish steaming first", vm.ui.value.userMessages.last())
+    }
+
+    // ── Armed ────────────────────────────────────────────────────────────
+
+    @Test fun `armed, a recipe is picked with Undo, and the left one no longer starts on a pour`() {
+        val vm = session()
+        val (left, other) = state(vm).builtinRecipes.filter { (it.steps?.size ?: 0) >= 2 }.map { it.id }
+        fun pour() = listOf(0f, 5f, 8f, 12f).forEach { g ->
+            vm.recipeRun.onReading(DeviceRole.CupScale, g, null)
+            VmHarness.advance(RecipeRunController.FEED_INTERVAL_MS + 50)
+            VmHarness.idleUntil("fed") { VmHarness.library(vm).recipeInputSettled }
+        }
+        tap(vm) { vm.pickRecipe(left) }
+        assertTrue(VmHarness.onMain("arm") { vm.recipeRun.arm(left) })
+        assertTrue(tap(vm) { vm.pickRecipe(other) })
+        assertEquals(other, state(vm).activeRecipeId)
+        assertNotNull(state(vm).recipePickUndo)
+        pour()
+        assertFalse(state(vm).recipeRun.live, "the left recipe stays still")
+
+        undo(vm)
+        assertEquals(left, state(vm).activeRecipeId)
+        assertFalse(state(vm).recipeRun.live, "Undo starts nothing")
+        pour()
+        assertEquals(left to true, run(vm)?.recipeId to state(vm).recipeRun.live, "as armed as before the pick")
+    }
+
+    @Test fun `armed, a profile or a library load ends the run, with Undo`() {
+        val vm = session()
+        for (load in listOf(false, true)) {
+            val first = armed(vm)
+            val before = state(vm).activeProfileId
+            val other = otherProfile(vm)
+            tap(vm) { if (load) vm.loadProfile(other) else vm.pickProfile(other) }
+            assertEquals(other, state(vm).activeProfileId)
+            VmHarness.idleUntil("the core ended it") { VmHarness.advance(100); vm.recipeRun.refresh(); !state(vm).recipeRun.armedOrLive }
+            undo(vm)
+            assertEquals(first to before, state(vm).let { it.activeRecipeId to it.activeProfileId })
+            assertAtRest(vm)
+        }
+    }
+
+    // ── A bag or a grinder ───────────────────────────────────────────────
+
+    /** Two bags with different linked profiles; the first is Brew's. */
+    private fun bags(vm: MainViewModel): String {
+        vm.updateBean("b", "") { it.copy(linkedProfileId = otherProfile(vm)) }
+        VmHarness.idle()
+        assertEquals("a", state(vm).activeBeanId)
+        return "b"
+    }
+
+    @Test fun `a bag or a grinder leaves the run as it is, before the first step and after it`() {
+        val vm = session()
+        val b = bags(vm)
+        val grinder = assertNotNull(vm.addGrinder("Example grinder")).id
+        armed(vm)
+        val runId = run(vm)?.runId
+        tap(vm) { vm.setActiveBean(b) }
+        assertEquals(b, state(vm).activeBeanId)
+        assertNull(state(vm).recipePickUndo)
+
+        tap(vm) { vm.setActiveBean("a") }
+        assertTrue(VmHarness.onMain("arm") { vm.recipeRun.arm("recipe:first", startOnPour = false) })
+        act(vm, RunActionKind.Start)
+        act(vm, RunActionKind.Next)
+        val live = run(vm)?.runId
+        assertNotEquals(null, runId)
+        tap(vm) { vm.setActiveBean(b) }
+        tap(vm) { vm.setActiveGrinder(grinder) }
+        assertEquals(b to grinder, state(vm).let { it.activeBeanId to it.activeGrinderId })
+        assertEquals(live to true, run(vm)?.runId to state(vm).recipeRun.live, "the shot has its own profile")
+        assertNull(state(vm).recipePickUndo)
+    }
+
+    @Test fun `a bag that changes a waiting bean's profile shot ends the run, and Undo picks the bag before`() {
+        val vm = session()
+        val b = bags(vm)
+        val id = store(vm, "house", instruction,
+            """{"id":"s_shot0000","kind":"shot","profile":{"type":"beanProfile","fallbackId":"${state(vm).profiles.first().id}","fallbackName":"Example"},"doseG":18,"yieldTarget":{"mode":"grams","value":36}}""")
+        tap(vm) { vm.pickRecipe(id) }
+        assertTrue(VmHarness.onMain("arm") { vm.recipeRun.arm(id, startOnPour = false) })
+        act(vm, RunActionKind.Start)
+        act(vm, RunActionKind.Next)
+        val runId = run(vm)!!.runId!!
+        val before = state(vm).activeProfileId
+        tap(vm) { vm.setActiveBean(b) }
+        awaitEnded(vm, runId)
+        assertEquals(b, state(vm).activeBeanId)
+        undo(vm)
+        assertEquals(Triple("a", before, id), state(vm).let { Triple(it.activeBeanId, it.activeProfileId, it.activeRecipeId) })
+        assertAtRest(vm)
+    }
+
+    // ── While something is being made ────────────────────────────────────
+
+    /** Every pick is refused with [message], and the selection and the run stay. */
+    private fun assertAllRefused(vm: MainViewModel, message: String, other: String, bag: String, grinder: String) {
+        val profile = otherProfile(vm)
+        fun now() = state(vm).let { listOf(it.activeRecipeId, it.activeProfileId, it.activeBeanId, it.activeGrinderId, it.recipeRun.view?.runId) }
+        val before = now()
+        val picks = listOf<Pair<String, () -> Any?>>(
+            "a recipe" to { vm.pickRecipe(other) },
+            "a profile" to { vm.pickProfile(profile) },
+            "a library load" to { vm.loadProfile(profile) },
+            "Make again" to { vm.makeAgain(other) },
+            "a bag" to { vm.setActiveBean(bag) },
+            "a grinder" to { vm.setActiveGrinder(grinder) },
+        )
+        for ((what, pick) in picks) {
+            val said = vm.ui.value.userMessages.size
+            tap(vm) { pick() }
+            assertEquals(before, now(), "$what during $message")
+            assertEquals(listOf(message), vm.ui.value.userMessages.drop(said), what)
+        }
+        assertEquals(message to true, state(vm).brewPickLock()?.let { it.note to it.recipesLocked }, "the rows say it")
+        assertNull(state(vm).recipePickUndo)
+    }
+
+    @Test fun `while the machine runs every pick is refused, between the steps of a recipe too`() {
+        val vm = session()
+        val bag = bags(vm)
+        val grinder = assertNotNull(vm.addGrinder("Example grinder")).id
+        val second = store(vm, "second", shot(vm))
+        between(vm)
+        for ((flow, message) in listOf(5 to "Finish steaming first", 6 to "Finish the hot water first", 4 to "Finish the current shot first")) {
+            de1(vm, flow)
+            assertAllRefused(vm, message, second, bag, grinder)
+            if (flow != 4) de1(vm, 2)
+        }
+    }
+
+    @Test fun `while the hand clock runs or is paused every pick is refused`() {
+        val vm = session()
+        val bag = bags(vm)
+        val grinder = assertNotNull(vm.addGrinder("Example grinder")).id
+        val second = store(vm, "second", shot(vm))
+        armed(vm)
+        act(vm, RunActionKind.Start)
+        assertAllRefused(vm, "Finish the current brew first", second, bag, grinder)
+        act(vm, RunActionKind.Pause)
+        assertEquals(RunPhase.Paused, run(vm)?.phase)
+        assertAllRefused(vm, "Finish the current brew first", second, bag, grinder)
+    }
+}
