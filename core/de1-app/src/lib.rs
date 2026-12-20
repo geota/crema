@@ -57,6 +57,7 @@ mod packet_sync_tests;
 mod power;
 mod profile_sync;
 mod recipe_pick;
+mod recipe_relay;
 mod recipe_session;
 #[cfg(test)]
 mod request_gate_tests;
@@ -142,10 +143,9 @@ pub use profile_sync::{
     ProfileSyncOutput, ProfileSyncStatus, RETRY_DELAYS as PROFILE_SYNC_RETRY_DELAYS,
 };
 pub use recipe_session::{
-    ActionOrigin, CAPTURE_ENTRY_VERSION, GROUP_EVIDENCE_REQUIRED, HeadlessArm, PickLock,
-    PickLockReason, RecipeActionError, RecipeCaptureEntry, RecipeCapturedShot, RecipeHandChange,
-    RecipeHandInput, RecipeSessionChange, RecipeShotHandoff, RelayToken,
-    recipe_entry_session_capture_json, recipe_entry_unowned_json,
+    ActionOrigin, CAPTURE_ENTRY_VERSION, GROUP_EVIDENCE_REQUIRED, HeadlessArm, RecipeActionError,
+    RecipeCaptureEntry, RecipeCapturedShot, RecipeHandChange, RecipeHandInput, RecipeSessionChange,
+    RecipeShotHandoff, RelayToken, recipe_entry_session_capture_json, recipe_entry_unowned_json,
 };
 pub use retention::{RetentionView, retention_shot_suffix};
 pub use scale_buttons::{BUTTON_DEBOUNCE, ButtonOutcome, ButtonRefusal, LCD_REDISABLE_DELAY};
@@ -642,6 +642,12 @@ struct UserSession {
     /// completion / cancel. Deliberately NOT reset with DE1 session
     /// state: a pourover survives a DE1 reconnect.
     recipe_run: recipe_session::RunSlot,
+    /// The last closed run of a recipe no longer armed
+    /// ([`CremaCore::recipe_relay_fields`]); the armed one keeps its own.
+    recipe_last_run: Option<std::sync::Arc<de1_domain::RecipeLastRun>>,
+    /// The run as last relayed to the remotes, so its clocks keep their
+    /// anchors.
+    recipe_relayed_run: Option<de1_domain::RecipeRunView>,
     /// Unified attribution is explicitly selected by the future gated arm
     /// path, never by the legacy facade or a portable import. Still unbound.
     recipe_attribution: bool,
@@ -742,6 +748,8 @@ impl Default for UserSession {
     fn default() -> Self {
         Self {
             recipe_run: recipe_session::RunSlot::default(),
+            recipe_last_run: None,
+            recipe_relayed_run: None,
             recipe_attribution: false,
             recipe_reading_seq: None,
             recipe_brew_selections: None,

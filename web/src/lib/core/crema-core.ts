@@ -7999,6 +7999,7 @@ export enum PickLockReason {
 	Brew = "brew",
 }
 
+/** Why every pick is refused now, and what to finish. */
 export interface PickLock {
 	reason: PickLockReason;
 	note: string;
@@ -9081,79 +9082,6 @@ export interface RecipeFacts {
 	device?: RecipeDeviceFacts;
 }
 
-/**
- * A shell's stored recipe library: its recipes plus the per-method
- * default pointer (web `lastUsed`, Android `lastUsedByMethod`).
- */
-export interface RecipeLibrary {
-	recipes: BrewRecipe[];
-	/** Method → the id of the recipe the Brew setup opens on. */
-	defaultByMethod: Record<string, string>;
-}
-
-/** [`migrate_recipe_library`]'s result. */
-export interface RecipeLibraryMigration {
-	/** The recipes to keep, in their stored order. */
-	recipes: BrewRecipe[];
-	/**
-	 * The pointers, with any pointer at a dropped recipe moved to the
-	 * method's default built-in (or removed when it has none).
-	 */
-	defaultByMethod: Record<string, string>;
-	/**
-	 * The ids that were dropped — empty means nothing changed and the
-	 * shell need not rewrite its store.
-	 */
-	droppedIds: string[];
-}
-
-/** The library's selections. Every field is required. */
-export interface RecipeLibraryQuery {
-	/** The search text; blank is no search. */
-	text: string;
-	/** A method chip's id, narrowing the list to that method's hand brews. */
-	method?: string;
-	/** The Built-in chip: list the built-ins. */
-	showBuiltins: boolean;
-	/** List hidden built-ins too ("Show hidden"). */
-	showHidden: boolean;
-}
-
-/** Library › Recipes as the shells draw it. */
-export interface RecipeLibraryView {
-	/** The rows to show, in order. */
-	ids: string[];
-	/**
-	 * One chip per method with recipes, in list order. The shells label
-	 * each method as they do elsewhere.
-	 */
-	methodChips: RecipeChip[];
-	/** The Built-in chip. */
-	builtinChip: RecipeChip;
-	/** Hidden built-ins ("Show hidden (n)"). */
-	hiddenCount: number;
-}
-
-/** Recipe organisation after the restore, when it changes. */
-export interface RecipeMetaPlan {
-	action: PlanAction;
-	/** Written in order, as [`RecipeMeta::defaults`]. */
-	defaults: Record<string, string>;
-	hiddenBuiltins: string[];
-}
-
-/** The picker's Recipes section. */
-export interface RecipePickerView {
-	/** The rows, in order: library ids, or the hub menu's on a paired remote. */
-	ids: string[];
-	/** "All recipes ›": the library holds more than the rows show. */
-	more: boolean;
-	/** No pinned or recent recipe: one "+ New recipe" line instead of rows. */
-	collapsed: boolean;
-	/** The rows are the hub's menu. */
-	fromHub: boolean;
-}
-
 /** A run's phase. */
 export enum RunPhase {
 	/** Selected and ready; nothing has run. */
@@ -9169,6 +9097,11 @@ export enum RunPhase {
 	 * (§3.12), so no flow counts for it until it is armed again.
 	 */
 	Parked = "parked",
+	/**
+	 * On a remote only: a phase of a newer hub's, which this build doesn't
+	 * know (`recipe_relay_read`). The run shows; nothing can be done on it.
+	 */
+	Unknown = "unknown",
 }
 
 /** What a [`RunScaleNote`] says of the run's scale. */
@@ -9288,6 +9221,87 @@ export interface RecipeRunView {
 	armedBy?: HeadlessSource;
 }
 
+/** The hub's last closed run. */
+export interface RecipeLastRun {
+	/** `run:<uuid-v7>`. */
+	id: string;
+	/** Its view as it closed: phase `Done`, or `Ended` for a partial run. */
+	view: RecipeRunView;
+}
+
+/**
+ * A shell's stored recipe library: its recipes plus the per-method
+ * default pointer (web `lastUsed`, Android `lastUsedByMethod`).
+ */
+export interface RecipeLibrary {
+	recipes: BrewRecipe[];
+	/** Method → the id of the recipe the Brew setup opens on. */
+	defaultByMethod: Record<string, string>;
+}
+
+/** [`migrate_recipe_library`]'s result. */
+export interface RecipeLibraryMigration {
+	/** The recipes to keep, in their stored order. */
+	recipes: BrewRecipe[];
+	/**
+	 * The pointers, with any pointer at a dropped recipe moved to the
+	 * method's default built-in (or removed when it has none).
+	 */
+	defaultByMethod: Record<string, string>;
+	/**
+	 * The ids that were dropped — empty means nothing changed and the
+	 * shell need not rewrite its store.
+	 */
+	droppedIds: string[];
+}
+
+/** The library's selections. Every field is required. */
+export interface RecipeLibraryQuery {
+	/** The search text; blank is no search. */
+	text: string;
+	/** A method chip's id, narrowing the list to that method's hand brews. */
+	method?: string;
+	/** The Built-in chip: list the built-ins. */
+	showBuiltins: boolean;
+	/** List hidden built-ins too ("Show hidden"). */
+	showHidden: boolean;
+}
+
+/** Library › Recipes as the shells draw it. */
+export interface RecipeLibraryView {
+	/** The rows to show, in order. */
+	ids: string[];
+	/**
+	 * One chip per method with recipes, in list order. The shells label
+	 * each method as they do elsewhere.
+	 */
+	methodChips: RecipeChip[];
+	/** The Built-in chip. */
+	builtinChip: RecipeChip;
+	/** Hidden built-ins ("Show hidden (n)"). */
+	hiddenCount: number;
+}
+
+/** Recipe organisation after the restore, when it changes. */
+export interface RecipeMetaPlan {
+	action: PlanAction;
+	/** Written in order, as [`RecipeMeta::defaults`]. */
+	defaults: Record<string, string>;
+	hiddenBuiltins: string[];
+}
+
+/** The picker's Recipes section. */
+export interface RecipePickerView {
+	/** The rows, in order: library ids, or the hub menu's on a paired remote. */
+	ids: string[];
+	/** "All recipes ›": the library holds more than the rows show. */
+	more: boolean;
+	/** No pinned or recent recipe: one "+ New recipe" line instead of rows. */
+	collapsed: boolean;
+	/** The rows are the hub's menu. */
+	fromHub: boolean;
+}
+
 /** A recipe's estimated run time ([`BrewRecipe::estimated_duration`]). */
 export interface RecipeTimeEstimate {
 	/** The sum of the step durations, milliseconds. */
@@ -9326,6 +9340,28 @@ export interface RecipeSummary {
 	chain?: ChainLink[];
 	/** The devices it needs (§2.5). */
 	needs?: DeviceRole[];
+}
+
+/**
+ * The recipe fields of the hub's config snapshot. The hub embeds them as
+ * they are, under these names.
+ */
+export interface RecipeRelayFields {
+	/**
+	 * The hub's pinned and recent recipes that need the DE1, at most
+	 * [`RECIPE_MENU_MAX`]. `None` = a hub from before relayed recipes: it
+	 * doesn't know `setActiveRecipe` either, so a remote offers none.
+	 */
+	recipeMenu?: RecipeSummary[];
+	/** The hub's run, armed or in progress. */
+	recipeRun?: RecipeRunView;
+	/**
+	 * The last run that closed, kept until the next one closes, so a remote
+	 * that was away still gets it.
+	 */
+	lastRun?: RecipeLastRun;
+	/** Why the hub refuses every pick now. */
+	pickLock?: PickLock;
 }
 
 /** A template in the New recipe sheet: its slug, name, cup and chain. */
@@ -13757,6 +13793,18 @@ export type RelayEvent =
 	| { type: "Failed", content: {
 	/** The `RelayError` name. */
 	error: string;
+}};
+
+/** What the hub answers a remote's recipe pick. */
+export type RelayRecipePick = 
+	/** Nothing changed; `message` is for the remote's user. */
+	| { kind: "refused", content: {
+	message: string;
+}}
+	/** The hub picks it, as its own picker would. */
+	| { kind: "allowed", content: {
+	runEffect: RunEffect;
+	offerUndo: boolean;
 }};
 
 /** What to do about a failed detail. */

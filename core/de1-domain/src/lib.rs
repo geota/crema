@@ -145,6 +145,7 @@ pub mod recipe_import;
 pub mod recipe_legacy;
 pub mod recipe_lists;
 pub mod recipe_pick;
+pub mod recipe_relay;
 pub mod recipe_save;
 pub mod recipe_share;
 
@@ -588,12 +589,17 @@ pub use recipe_import::{
 };
 pub use recipe_lists::{
     PHONE_PICKER_ROWS, PickerLayout, PickerRole, RECIPE_MENU_MAX, RecipeChip, RecipeLibraryQuery,
-    RecipeLibraryView, RecipePickerView, recipe_library_view, recipe_library_view_json,
-    recipe_menu, recipe_menu_json, recipe_picker_view, recipe_picker_view_json,
+    RecipeLibraryView, RecipePickerView, recipe_hub_menu, recipe_library_view,
+    recipe_library_view_json, recipe_menu, recipe_menu_json, recipe_picker_view,
+    recipe_picker_view_json,
 };
 pub use recipe_pick::{
-    HeadlessSource, PickFacts, PickOrigin, PickRefusal, PickRequest, PickRunFacts, PickTarget,
-    PickVerdict, RunEffect, pick_verdict,
+    HeadlessSource, PickFacts, PickLock, PickLockReason, PickOrigin, PickRefusal, PickRequest,
+    PickRunFacts, PickTarget, PickVerdict, RunEffect, pick_verdict,
+};
+pub use recipe_relay::{
+    RECIPE_FIELDS_MAX_BYTES, RecipeLastRun, RecipeRelayFields, RelayRecipePick, needs_de1,
+    recipe_relay_read, recipe_relay_read_json, recipe_relay_refusal, relayed_run_view,
 };
 pub use recipe_rules::{
     CupDoseFrom, EndRule, MachineSession, RECIPE_MAX_SHOTS, RECIPE_MAX_WATER_STEP_G,

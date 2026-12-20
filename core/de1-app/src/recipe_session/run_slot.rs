@@ -31,9 +31,13 @@ impl RunSlot {
 }
 
 impl CremaCore {
-    /// Replace the recipe run, or clear it.
+    /// Replace the recipe run, or clear it. The last run the old one closed
+    /// stays for the remotes ([`recipe_relay_fields`](Self::recipe_relay_fields)).
     pub(crate) fn set_recipe_run(&mut self, run: Option<RecipeRun>) {
-        self.user_session.recipe_run.0 = run;
+        let old = std::mem::replace(&mut self.user_session.recipe_run.0, run);
+        if let Some(last) = old.and_then(|old| old.last_run()) {
+            self.user_session.recipe_last_run = Some(last);
+        }
         self.drop_left_start();
     }
 

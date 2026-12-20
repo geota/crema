@@ -729,6 +729,9 @@ pub enum RunPhase {
     /// Still selected but not armed: the DE1 slept while it was armed
     /// (§3.12), so no flow counts for it until it is armed again.
     Parked,
+    /// On a remote only: a phase of a newer hub's, which this build doesn't
+    /// know (`recipe_relay_read`). The run shows; nothing can be done on it.
+    Unknown,
 }
 
 /// A clock as an anchor (§3.2): the shell's only arithmetic is
