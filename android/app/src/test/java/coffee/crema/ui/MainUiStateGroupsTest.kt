@@ -13,6 +13,8 @@ import coffee.crema.core.GrinderApplyTarget
 import coffee.crema.core.GrinderApplyView
 import coffee.crema.core.GrinderFollowView
 import coffee.crema.core.GrinderSyncSettings
+import coffee.crema.core.HotWaterMode
+import coffee.crema.core.MachineSchedule
 import coffee.crema.history.HistoryHealth
 import coffee.crema.history.LostChoices
 import coffee.crema.history.StorageLevel
@@ -194,6 +196,41 @@ class MainUiStateGroupsTest {
             "autoUpdateCheck" to true, "lastUpdateCheckAtMs" to 5L, "lastSeenLatestVersion" to "example",
         )
         checkGroup(DeviceSettingsUi::class, defaults, values) { ui, g -> ui.copy(deviceSettings = g) }
+    }
+
+    @Test
+    fun `the machine and shot settings' getters keep the old flat values and defaults`() {
+        // The old fields' defaults.
+        val defaults = mapOf(
+            "autoTare" to DefaultPrefs.autoTare, "stopOnWeight" to DefaultPrefs.stopOnWeight, "volumeStopWithScale" to DefaultPrefs.volumeStopWithScale,
+            "flowEstimateStop" to DefaultPrefs.flowEstimateStop, "steamFromMilk" to DefaultPrefs.steamFromMilk, "steamLearnFromStops" to DefaultPrefs.steamLearnFromStops,
+            "requireScale" to DefaultPrefs.requireScale, "steamEco" to DefaultPrefs.steamEco, "steamTwoTap" to DefaultPrefs.steamTwoTap,
+            "preFlush" to DefaultPrefs.preFlush, "steamPurge" to DefaultPrefs.steamPurge, "fanThresholdC" to DefaultPrefs.fanThresholdC,
+            "defaultDoseG" to DefaultPrefs.defaultDoseG, "defaultRatio" to DefaultPrefs.defaultRatio, "defaultBrewTempC" to DefaultPrefs.defaultBrewTempC,
+            "defaultPreinfuseS" to DefaultPrefs.defaultPreinfuseS, "qcSteamTimeS" to DefaultPrefs.qcSteamTimeS, "qcSteamFlowMlS" to DefaultPrefs.qcSteamFlowMlS,
+            "qcSteamTempC" to DefaultPrefs.qcSteamTempC, "qcHotWaterTempC" to DefaultPrefs.qcHotWaterTempC, "qcHotWaterVolumeMl" to DefaultPrefs.qcHotWaterVolumeMl,
+            "qcFlushTimeS" to DefaultPrefs.qcFlushTimeS, "qcFlushTempC" to DefaultPrefs.qcFlushTempC, "maxShotDurationS" to DefaultPrefs.maxShotDurationS,
+            "usbChargingMode" to DefaultPrefs.usbChargingMode,
+            "idleSleepMin" to DEFAULT_IDLE_SLEEP_MIN, "machineSchedule" to null, "waterRefillPointMm" to null, "waterWarnMl" to null,
+            "qcHotWaterMode" to HotWaterUi.defaults.mode, "qcHotWaterTimeS" to HotWaterUi.defaults.timeS,
+            "qcHotWaterTimeNoLimit" to HotWaterUi.defaults.timeNoLimit, "qcHotWaterRatio" to HotWaterUi.defaults.ratio,
+        )
+        val values = mapOf(
+            "autoTare" to !DefaultPrefs.autoTare, "stopOnWeight" to !DefaultPrefs.stopOnWeight, "volumeStopWithScale" to !DefaultPrefs.volumeStopWithScale,
+            "flowEstimateStop" to !DefaultPrefs.flowEstimateStop, "steamFromMilk" to !DefaultPrefs.steamFromMilk, "steamLearnFromStops" to !DefaultPrefs.steamLearnFromStops,
+            "requireScale" to !DefaultPrefs.requireScale, "steamEco" to !DefaultPrefs.steamEco, "steamTwoTap" to !DefaultPrefs.steamTwoTap,
+            "preFlush" to !DefaultPrefs.preFlush, "steamPurge" to !DefaultPrefs.steamPurge,
+            "fanThresholdC" to DefaultPrefs.fanThresholdC + 1f, "defaultDoseG" to DefaultPrefs.defaultDoseG + 2f, "defaultRatio" to DefaultPrefs.defaultRatio + 3f,
+            "defaultBrewTempC" to DefaultPrefs.defaultBrewTempC + 4f, "defaultPreinfuseS" to DefaultPrefs.defaultPreinfuseS + 5f, "qcSteamTimeS" to DefaultPrefs.qcSteamTimeS + 6f,
+            "qcSteamFlowMlS" to DefaultPrefs.qcSteamFlowMlS + 7f, "qcSteamTempC" to DefaultPrefs.qcSteamTempC + 8f, "qcHotWaterTempC" to DefaultPrefs.qcHotWaterTempC + 9f,
+            "qcHotWaterVolumeMl" to DefaultPrefs.qcHotWaterVolumeMl + 10f, "qcFlushTimeS" to DefaultPrefs.qcFlushTimeS + 11f, "qcFlushTempC" to DefaultPrefs.qcFlushTempC + 12f,
+            "maxShotDurationS" to DefaultPrefs.maxShotDurationS + 13f,
+            "usbChargingMode" to "smartHigh", "idleSleepMin" to DEFAULT_IDLE_SLEEP_MIN + 5,
+            "machineSchedule" to MachineSchedule(enabled = true), "waterRefillPointMm" to 11f, "waterWarnMl" to 222f,
+            "qcHotWaterMode" to HotWaterMode.entries.first { it != HotWaterUi.defaults.mode }, "qcHotWaterTimeS" to HotWaterUi.defaults.timeS + 21f,
+            "qcHotWaterTimeNoLimit" to !HotWaterUi.defaults.timeNoLimit, "qcHotWaterRatio" to HotWaterUi.defaults.ratio + 22f,
+        )
+        checkGroup(MachineSettingsUi::class, defaults, values) { ui, g -> ui.copy(machineSettings = g) }
     }
 
     private fun brewLibraryValues(ui: MainUiState): List<Any?> = listOf(

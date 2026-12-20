@@ -100,31 +100,31 @@ fun adopt(own: MainUiState, cfg: ConfigSnapshot, changes: Set<Setting>, hasBean:
     var s = own
     for (setting in changes) {
         s = when (setting) {
-            Setting.QC_STEAM_TEMP -> s.qc(QcField.STEAM_TEMP, cfg.qcSteamTempC) { copy(qcSteamTempC = it) }
-            Setting.QC_STEAM_TIME -> s.qc(QcField.STEAM_TIME, cfg.qcSteamTimeS) { copy(qcSteamTimeS = it) }
-            Setting.QC_STEAM_FLOW -> s.qc(QcField.STEAM_FLOW, cfg.qcSteamFlowMlS) { copy(qcSteamFlowMlS = it) }
-            Setting.QC_HOT_WATER_TEMP -> s.qc(QcField.HOT_WATER_TEMP, cfg.qcHotWaterTempC) { copy(qcHotWaterTempC = it) }
-            Setting.QC_HOT_WATER_VOLUME -> s.qc(QcField.HOT_WATER_VOLUME, cfg.qcHotWaterVolumeMl) { copy(qcHotWaterVolumeMl = it) }
+            Setting.QC_STEAM_TEMP -> s.qc(QcField.STEAM_TEMP, cfg.qcSteamTempC) { copy(machineSettings = machineSettings.copy(qcSteamTempC = it)) }
+            Setting.QC_STEAM_TIME -> s.qc(QcField.STEAM_TIME, cfg.qcSteamTimeS) { copy(machineSettings = machineSettings.copy(qcSteamTimeS = it)) }
+            Setting.QC_STEAM_FLOW -> s.qc(QcField.STEAM_FLOW, cfg.qcSteamFlowMlS) { copy(machineSettings = machineSettings.copy(qcSteamFlowMlS = it)) }
+            Setting.QC_HOT_WATER_TEMP -> s.qc(QcField.HOT_WATER_TEMP, cfg.qcHotWaterTempC) { copy(machineSettings = machineSettings.copy(qcHotWaterTempC = it)) }
+            Setting.QC_HOT_WATER_VOLUME -> s.qc(QcField.HOT_WATER_VOLUME, cfg.qcHotWaterVolumeMl) { copy(machineSettings = machineSettings.copy(qcHotWaterVolumeMl = it)) }
             // Carried ⟹ non-null (see `carries`); the core clamps the dose on push.
-            Setting.QC_HOT_WATER_MODE -> cfg.qcHotWaterMode?.let { s.copy(qcHotWaterMode = it) } ?: s
-            Setting.QC_HOT_WATER_TIME -> cfg.qcHotWaterTimeS?.let { s.copy(qcHotWaterTimeS = it) } ?: s
-            Setting.QC_HOT_WATER_TIME_NO_LIMIT -> cfg.qcHotWaterTimeNoLimit?.let { s.copy(qcHotWaterTimeNoLimit = it) } ?: s
-            Setting.QC_HOT_WATER_RATIO -> cfg.qcHotWaterRatio?.let { s.copy(qcHotWaterRatio = it) } ?: s
-            Setting.QC_FLUSH_TIME -> s.qc(QcField.FLUSH_TIME, cfg.qcFlushTimeS) { copy(qcFlushTimeS = it) }
-            Setting.QC_FLUSH_TEMP -> s.qc(QcField.FLUSH_TEMP, cfg.qcFlushTempC) { copy(qcFlushTempC = it) }
-            Setting.STEAM_ECO -> s.copy(steamEco = cfg.steamEco)
-            Setting.STEAM_TWO_TAP -> s.copy(steamTwoTap = cfg.steamTwoTap)
+            Setting.QC_HOT_WATER_MODE -> cfg.qcHotWaterMode?.let { s.copy(machineSettings = s.machineSettings.copy(qcHotWaterMode = it)) } ?: s
+            Setting.QC_HOT_WATER_TIME -> cfg.qcHotWaterTimeS?.let { s.copy(machineSettings = s.machineSettings.copy(qcHotWaterTimeS = it)) } ?: s
+            Setting.QC_HOT_WATER_TIME_NO_LIMIT -> cfg.qcHotWaterTimeNoLimit?.let { s.copy(machineSettings = s.machineSettings.copy(qcHotWaterTimeNoLimit = it)) } ?: s
+            Setting.QC_HOT_WATER_RATIO -> cfg.qcHotWaterRatio?.let { s.copy(machineSettings = s.machineSettings.copy(qcHotWaterRatio = it)) } ?: s
+            Setting.QC_FLUSH_TIME -> s.qc(QcField.FLUSH_TIME, cfg.qcFlushTimeS) { copy(machineSettings = machineSettings.copy(qcFlushTimeS = it)) }
+            Setting.QC_FLUSH_TEMP -> s.qc(QcField.FLUSH_TEMP, cfg.qcFlushTempC) { copy(machineSettings = machineSettings.copy(qcFlushTempC = it)) }
+            Setting.STEAM_ECO -> s.copy(machineSettings = s.machineSettings.copy(steamEco = cfg.steamEco))
+            Setting.STEAM_TWO_TAP -> s.copy(machineSettings = s.machineSettings.copy(steamTwoTap = cfg.steamTwoTap))
             // The machine write clamps to 0..60 (setFanThreshold).
-            Setting.FAN_THRESHOLD -> s.copy(fanThresholdC = cfg.fanThresholdC.coerceIn(0f, 60f))
-            Setting.WATER_REFILL_POINT -> s.copy(waterRefillPointMm = cfg.waterRefillPointMm.coerceIn(REFILL_POINT_MIN_MM, REFILL_POINT_MAX_MM))
-            Setting.STOP_ON_WEIGHT -> s.copy(stopOnWeight = cfg.stopOnWeight)
-            Setting.AUTO_TARE -> s.copy(autoTare = cfg.autoTare)
-            Setting.MAX_SHOT_DURATION -> if (cfg.maxShotDurationS.isFinite() && cfg.maxShotDurationS > 0f) s.copy(maxShotDurationS = cfg.maxShotDurationS) else s
-            Setting.VOLUME_STOP_WITH_SCALE -> s.copy(volumeStopWithScale = cfg.volumeStopWithScale)
-            Setting.REQUIRE_SCALE -> s.copy(requireScale = cfg.requireScale)
-            Setting.PRE_FLUSH -> s.copy(preFlush = cfg.preFlush)
-            Setting.STEAM_PURGE -> s.copy(steamPurge = cfg.steamPurge)
-            Setting.IDLE_SLEEP -> idleSleepChoices().let { c -> s.copy(idleSleepMin = c[idleSleepIndex(cfg.idleSleepMin, c)]) }
+            Setting.FAN_THRESHOLD -> s.copy(machineSettings = s.machineSettings.copy(fanThresholdC = cfg.fanThresholdC.coerceIn(0f, 60f)))
+            Setting.WATER_REFILL_POINT -> s.copy(machineSettings = s.machineSettings.copy(waterRefillPointMm = cfg.waterRefillPointMm.coerceIn(REFILL_POINT_MIN_MM, REFILL_POINT_MAX_MM)))
+            Setting.STOP_ON_WEIGHT -> s.copy(machineSettings = s.machineSettings.copy(stopOnWeight = cfg.stopOnWeight))
+            Setting.AUTO_TARE -> s.copy(machineSettings = s.machineSettings.copy(autoTare = cfg.autoTare))
+            Setting.MAX_SHOT_DURATION -> if (cfg.maxShotDurationS.isFinite() && cfg.maxShotDurationS > 0f) s.copy(machineSettings = s.machineSettings.copy(maxShotDurationS = cfg.maxShotDurationS)) else s
+            Setting.VOLUME_STOP_WITH_SCALE -> s.copy(machineSettings = s.machineSettings.copy(volumeStopWithScale = cfg.volumeStopWithScale))
+            Setting.REQUIRE_SCALE -> s.copy(machineSettings = s.machineSettings.copy(requireScale = cfg.requireScale))
+            Setting.PRE_FLUSH -> s.copy(machineSettings = s.machineSettings.copy(preFlush = cfg.preFlush))
+            Setting.STEAM_PURGE -> s.copy(machineSettings = s.machineSettings.copy(steamPurge = cfg.steamPurge))
+            Setting.IDLE_SLEEP -> idleSleepChoices().let { c -> s.copy(machineSettings = s.machineSettings.copy(idleSleepMin = c[idleSleepIndex(cfg.idleSleepMin, c)])) }
             // The hub's grind as text; a number is still held to the sanity bound.
             Setting.QC_GRIND -> when (val g = cfg.qcGrind?.trim()?.takeIf { it.isNotEmpty() }) {
                 null -> s.copy(qcGrind = null)

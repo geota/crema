@@ -4330,7 +4330,7 @@ class MainViewModel @JvmOverloads constructor(
 
     /** Smart-charging mode for the DE1's USB port. Persisted; the next minute's check applies it. */
     fun setUsbChargingMode(mode: String) {
-        _ui.update { it.copy(usbChargingMode = mode) }
+        _ui.update { it.copy(machineSettings = it.machineSettings.copy(usbChargingMode = mode)) }
         persistPrefs()
         session.usbChargerTick()
     }
@@ -4522,7 +4522,7 @@ class MainViewModel @JvmOverloads constructor(
      */
     fun setVolumeStopWithScale(on: Boolean) {
         editOwnSetting(Setting.VOLUME_STOP_WITH_SCALE) {
-            _ui.update { it.copy(volumeStopWithScale = on) }
+            _ui.update { it.copy(machineSettings = it.machineSettings.copy(volumeStopWithScale = on)) }
             runCatching { bridge.setVolumeStopWithScale(on) }.onFailure {
                 appendLog("Set volume-stop-with-scale failed: ${it.message}")
             }
@@ -4537,7 +4537,7 @@ class MainViewModel @JvmOverloads constructor(
      */
     fun setFlowEstimateStop(on: Boolean) {
         editOwnSetting(Setting.FLOW_ESTIMATE_STOP) {
-            _ui.update { it.copy(flowEstimateStop = on) }
+            _ui.update { it.copy(machineSettings = it.machineSettings.copy(flowEstimateStop = on)) }
             runCatching { bridge.setFlowEstimateStop(on) }.onFailure {
                 appendLog("Set flow-estimate stop failed: ${it.message}")
             }
@@ -4547,14 +4547,14 @@ class MainViewModel @JvmOverloads constructor(
 
     /** "Steam from milk weight" (#848): the core follows it ([steamMilk]). */
     fun setSteamFromMilk(on: Boolean) = editOwnSetting(Setting.STEAM_FROM_MILK) {
-        _ui.update { it.copy(steamFromMilk = on) }
+        _ui.update { it.copy(machineSettings = it.machineSettings.copy(steamFromMilk = on)) }
         machineConfig.pushSteamFromMilk(_ui.value)
         persistPrefs()
     }
 
     /** "Learn from my stops" (#848), opt-in. */
     fun setSteamLearnFromStops(on: Boolean) = editOwnSetting(Setting.STEAM_LEARN_FROM_STOPS) {
-        _ui.update { it.copy(steamLearnFromStops = on) }
+        _ui.update { it.copy(machineSettings = it.machineSettings.copy(steamLearnFromStops = on)) }
         machineConfig.pushSteamFromMilk(_ui.value)
         persistPrefs()
     }
@@ -4661,7 +4661,7 @@ class MainViewModel @JvmOverloads constructor(
      */
     fun setSteamEco(enabled: Boolean) {
         editOwnSetting(Setting.STEAM_ECO) {
-            _ui.update { it.copy(steamEco = enabled) }
+            _ui.update { it.copy(machineSettings = it.machineSettings.copy(steamEco = enabled)) }
             persistPrefs()
             val raw = runCatching {
                 bridge.enableSteamEcoMode(enabled, SystemClock.elapsedRealtime().toULong())
@@ -5123,7 +5123,7 @@ class MainViewModel @JvmOverloads constructor(
         editOwnSetting(Setting.IDLE_SLEEP) {
             val choices = idleSleepChoices()
             val snapped = choices[idleSleepIndex(minutes, choices)]
-            _ui.update { it.copy(idleSleepMin = snapped) }
+            _ui.update { it.copy(machineSettings = it.machineSettings.copy(idleSleepMin = snapped)) }
             persistPrefs()
             presence.configureIdleSleep(snapped)
         }
@@ -5175,7 +5175,7 @@ class MainViewModel @JvmOverloads constructor(
      */
     fun setMachineSchedule(schedule: coffee.crema.core.MachineSchedule) {
         editOwnSetting(Setting.MACHINE_SCHEDULE) {
-            _ui.update { it.copy(machineSchedule = schedule) }
+            _ui.update { it.copy(machineSettings = it.machineSettings.copy(machineSchedule = schedule)) }
             persistPrefs()
             presence.pushSchedule()
         }

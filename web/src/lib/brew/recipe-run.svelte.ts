@@ -328,7 +328,10 @@ export class RecipeRun {
 	async arm(recipeId: string, startOnPour = true): Promise<boolean> {
 		const app = this.#in.app();
 		const doc = getRecipeStore().docJson(recipeId);
-		if (!app?.localRecipesEnabled || !doc) return false;
+		if (!app?.localRecipesEnabled || !doc) {
+			toast.info("This recipe can't run here.");
+			return false;
+		}
 		const prefs = getSettingsStore().current;
 		const arm = {
 			cup: { scales: armScales(recipeWeighsOn(recipeId), this.#in.scaleConnected) },
@@ -336,7 +339,14 @@ export class RecipeRun {
 			startOnPour,
 			sensorLagMs: 0
 		};
-		await this.#do(() => app.armLocalRecipe(doc, arm, {}, shotProfiles(doc)));
+		let refused: string | null = null;
+		await this.#do(async () => {
+			refused = await app.armLocalRecipe(doc, arm, {}, shotProfiles(doc));
+		});
+		if (refused) {
+			toast.info(refused);
+			return false;
+		}
 		return true;
 	}
 
@@ -348,7 +358,10 @@ export class RecipeRun {
 	async armAndStart(recipeId: string): Promise<boolean> {
 		if (!(await this.arm(recipeId))) return false;
 		const v = this.view;
-		if (v?.phase !== RunPhase.Armed || v.recipeId !== recipeId) return false;
+		if (v?.phase !== RunPhase.Armed || v.recipeId !== recipeId) {
+			toast.info("This recipe can't run here.");
+			return false;
+		}
 		await this.act(RunActionKind.Start);
 		return true;
 	}
@@ -369,7 +382,7 @@ export class RecipeRun {
 		const onMachine = runLive(this.view) && this.current?.group === StepGroup.Machine && MACHINE_STEP_ACTIONS.has(action);
 		let refused: string | null = null;
 		await this.#do(async () => {
-			if (RUNNER_ACTIONS.has(action)) await app.localRecipeRunnerAction(req);
+			if (RUNNER_ACTIONS.has(action)) refused = await app.localRecipeRunnerAction(req);
 			else refused = await (onMachine ? app.localRecipeMachineStepAction(req) : app.localRecipeHandAction(req));
 		});
 		// The core refused, changing nothing: only a message.

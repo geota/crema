@@ -171,7 +171,7 @@ class MachineConfigControllerTest {
     @Test
     fun `core inputs follow the state they are given, not this device's own`() {
         val own = state.value
-        val shown = own.copy(idleSleepMin = own.idleSleepMin + 7)
+        val shown = own.copy(machineSettings = own.machineSettings.copy(idleSleepMin = own.idleSleepMin + 7))
         controller.pushCoreInputs(shown)
         assertSame(shown, pushed)
         // The packet goes first; its new hot-water target reaches the mirrors on the way.
