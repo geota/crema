@@ -98,7 +98,7 @@ internal fun SteamStepRows(
             keys = if (milks.any { it.id == milk }) milks else milks + SortKey(milk, milk),
             selectedKey = milk,
             onKeyChange = { onField(StepField.Milk(StepFieldMilkInner(it))) },
-            modifier = Modifier.testTag("recipe-step-milk"),
+            modifier = Modifier.testTag("recipe-step-milk-type"),
         )
         Stepper("Finish", d.finishC ?: d.milkFinishC, "°C", 40.0, 75.0, readOnly, about = true) { onField(StepField.FinishC(StepFieldFinishCInner(it))) }
         OwnOr(

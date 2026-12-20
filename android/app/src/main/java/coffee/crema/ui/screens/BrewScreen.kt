@@ -440,7 +440,7 @@ fun BrewScreen(
                     val steamRun = ui.steamRun()
                     if (shotSteps != null) {
                         // As tall as its steps; Stop conditions stay at the column's foot.
-                        Box(Modifier.weight(1f)) { coffee.crema.ui.brewlog.RecipeShotSteps(shotSteps, phone = false) }
+                        Box(Modifier.weight(1f)) { coffee.crema.ui.brewlog.RecipeShotSteps(ui, shotSteps, phone = false) }
                     } else if (mode != null && steamRun != null) {
                         // Steam from milk weight (#848): when it stops, −5 s and Stop.
                         LiveReadouts(vm.live) { live ->

@@ -4105,6 +4105,12 @@ class MainViewModel @JvmOverloads constructor(
         if (button != SheetSteam.Steam) stopShot() else if (now.sheetSteamReady()) steam()
     }
 
+    /** Start steam in a recipe's Top up: Brew's Steam, only on a DE1 at rest.
+     *  Hot water or a shot may have begun since it was drawn, and steam ends either. */
+    fun tapRecipeTopUpSteam() {
+        if (effectiveState().steamAtRest()) steam()
+    }
+
     /** Start hot water (see [steam]). */
     fun hotWater() = machine.execute(MachineCommand.StartHotWater)
 

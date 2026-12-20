@@ -131,7 +131,7 @@ class RecipeDocEditorScreenTest {
         compose.waitForIdle()
         tap("Example jug")
         assertEquals(jug.id, detail().vesselId)
-        compose.onNodeWithTag("recipe-step-milk").performScrollTo().performClick()
+        compose.onNodeWithTag("recipe-step-milk-type").performScrollTo().performClick()
         compose.waitForIdle()
         compose.onNodeWithText("Oat").performClick()
         compose.waitForIdle()

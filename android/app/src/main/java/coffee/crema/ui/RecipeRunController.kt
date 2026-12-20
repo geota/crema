@@ -136,6 +136,12 @@ internal fun MainUiState.recipeShotProfile(): coffee.crema.profiles.CremaProfile
         .copy(dose = cup.dose.value, yieldOut = cup.yieldG.value, brewTemp = cup.brewTemp.value)
 }
 
+/**
+ * The tap that starts a recipe on this step starts the machine too. A Steam
+ * step waits for its own Start steam, with the wand in the milk (#856).
+ */
+internal val StepView.startsWithRun: Boolean get() = group == StepGroup.Machine && kind != StepKindName.Steam
+
 /** The step the next input lands on: the first while armed, else the current one. */
 internal fun RecipeRunView.activeStep(): StepView? = when (phase) {
     RunPhase.Armed -> steps.firstOrNull()
@@ -420,7 +426,7 @@ internal class RecipeRunController(
         if (kind == RunActionKind.Detach) return detach()
         val view = state().view ?: return false
         val step = stepId?.let { id -> view.steps.firstOrNull { it.id == id } } ?: view.activeStep()
-        if (kind == RunActionKind.StartMachine || (kind == RunActionKind.Start && step?.group == StepGroup.Machine)) {
+        if (kind == RunActionKind.StartMachine || (kind == RunActionKind.Start && step?.startsWithRun == true)) {
             return startMachine(step?.id)
         }
         return userOp {
@@ -443,7 +449,8 @@ internal class RecipeRunController(
                 val step = target.id.takeIf { kind in STEP_ACTIONS }
                 return@userOp applyOrRefuse(library.recipeMachineStepAction(runId, step, kind.string, mono(), wallClock()))
             }
-            if (target.group != StepGroup.Hand) return@userOp refuse("Not on this step")
+            // Start moves a recipe onto its first step, a Steam step too.
+            if (target.group != StepGroup.Hand && kind != RunActionKind.Start) return@userOp refuse("Not on this step")
             val action = buildJsonObject {
                 put("runId", runId)
                 if (kind in STEP_ACTIONS) put("stepId", target.id)
@@ -463,8 +470,6 @@ internal class RecipeRunController(
         if (step == null || step.group != StepGroup.Machine || step.id != v.activeStep()?.id || v.phase !in START_PHASES) {
             return@userOp refuse("Not on this step")
         }
-        // Until the runner has its Steam card (#856).
-        if (step.kind == StepKindName.Steam) return@userOp refuse("Start the steam on the machine for now")
         // A flow on the DE1 or a shot starting: the core refuses it ("Finish
         // steaming first", "A shot is already starting"), a message only.
         val result = library.recipeStartMachine(runId, step.id, mono(), wallClock())

@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -60,6 +61,12 @@ import coffee.crema.core.RunPhase
 import coffee.crema.core.RunScaleNote
 import coffee.crema.core.RunScaleNoteKind
 import coffee.crema.core.StepClock
+import coffee.crema.core.StepDetail
+import coffee.crema.core.StepDetailSteamInner
+import coffee.crema.core.SteamStepView
+import coffee.crema.core.ScaleRole
+import coffee.crema.core.StartPolicy
+import coffee.crema.core.StepKindName
 import coffee.crema.core.StepGroup
 import coffee.crema.core.StepStatus
 import coffee.crema.core.StepView
@@ -68,7 +75,23 @@ import coffee.crema.ui.MainUiState
 import coffee.crema.ui.MainViewModel
 import coffee.crema.ui.RecipeRunUi
 import coffee.crema.ui.ShotSteps
+import coffee.crema.ui.SteamStepFacts
+import coffee.crema.ui.activeStep
+import coffee.crema.ui.milkOnDose
 import coffee.crema.ui.recipeShot
+import coffee.crema.ui.rememberModeTargets
+import coffee.crema.ui.rememberVessel
+import coffee.crema.ui.startsWithRun
+import coffee.crema.ui.steamAtRest
+import coffee.crema.core.steamAtTemperature
+import coffee.crema.ui.steamDone
+import coffee.crema.ui.steamRun
+import coffee.crema.ui.steamStepCard
+import coffee.crema.ui.stepMilkLine
+import coffee.crema.ui.tileVessel
+import coffee.crema.ui.components.SteamAfter
+import coffee.crema.ui.components.SteamRunCard
+import coffee.crema.ui.components.SteamStepBody
 import coffee.crema.ui.components.CremaButton
 import coffee.crema.ui.components.CremaButtonVariant
 import coffee.crema.ui.components.CremaCard
@@ -102,6 +125,10 @@ import coffee.crema.ui.theme.JetBrainsMono
  *   note when it drops or comes back.
  * - The big clock is the run's elapsed time; the steps list is as tall as its
  *   steps.
+ * - A Steam step (#856): the milk to pour, the time set for it, then the steam
+ *   itself; the minute after it, the wand and Top up 5 s wait under the next
+ *   step or on the Done card. The weight tile is the jug's milk, on the scale
+ *   the jug is on.
  * - While its shot runs Brew shows the espresso page instead (#856, X56),
  *   with [RecipeShotSteps]; after it, on a wide screen, that shot's curve
  *   stays under the step card until the run ends.
@@ -187,7 +214,7 @@ internal fun stepActions(run: RecipeRunUi): List<Pair<RunActionKind, String>> {
         (RunActionKind.Resume to "Resume").takeIf { hand && run.view?.phase == RunPhase.Paused },
         (RunActionKind.Back to "Back").takeIf { a.back },
         (RunActionKind.Redo to "Redo").takeIf { a.redo },
-        (RunActionKind.Skip to "Skip").takeIf { hand && a.skip },
+        (RunActionKind.Skip to "Skip").takeIf { (hand || step.kind == StepKindName.Steam) && a.skip },
         (RunActionKind.MarkDone to "Mark done").takeIf { a.markDone },
         (RunActionKind.Next to "Next").takeIf { hand && a.next },
     )
@@ -248,19 +275,19 @@ internal fun RecipeRunnerBody(
                 RunClockCard(run, now)
                 // As tall as its steps, scrolling only past the page: nothing
                 // stretches to the page height.
-                RunStepsCard(run, Modifier.weight(1f, fill = false).fillMaxWidth(), scroll = true)
+                RunStepsCard(ui, Modifier.weight(1f, fill = false).fillMaxWidth(), scroll = true)
             }
             Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
                     if (maxWidth >= TILE_BESIDE_MIN) {
                         Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                             RunWeightTile(vm, ui, Modifier.weight(1f))
-                            RunStepCard(vm, run, now, Modifier.weight(1.6f))
+                            RunStepCard(vm, ui, now, Modifier.weight(1.6f))
                         }
                     } else {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             RunWeightTile(vm, ui, Modifier.fillMaxWidth())
-                            RunStepCard(vm, run, now, Modifier.fillMaxWidth())
+                            RunStepCard(vm, ui, now, Modifier.fillMaxWidth())
                         }
                     }
                 }
@@ -275,9 +302,9 @@ internal fun RecipeRunnerBody(
         ) {
             RunClockCard(run, now)
             RunWeightTile(vm, ui, Modifier.fillMaxWidth())
-            RunStepCard(vm, run, now, Modifier.fillMaxWidth())
+            RunStepCard(vm, ui, now, Modifier.fillMaxWidth())
             StoppedLine(run)
-            RunStepsCard(run, Modifier.fillMaxWidth(), scroll = false)
+            RunStepsCard(ui, Modifier.fillMaxWidth(), scroll = false)
         }
     }
 }
@@ -291,9 +318,13 @@ private val TILE_BESIDE_MIN = 560.dp
 /** The weight and flow on the scale the run weighs on, against the step's target (web's WEIGHT tile). */
 @Composable
 private fun RunWeightTile(vm: MainViewModel, ui: MainUiState, modifier: Modifier) {
-    val onDose = ui.recipeRun.view.onDose
-    val target = ui.recipeRun.current?.target?.g
+    val steam = ui.recipeRun.steamStep
+    val target = ui.recipeRun.current?.target?.g ?: steam?.milkG
     LiveReadouts(vm.live) { live ->
+        val cup = if (steam == null) null else rememberVessel(ui, live, ScaleRole.Cup)
+        val onDose = if (steam == null) ui.recipeRun.view.onDose else ui.milkOnDose(live, cup)
+        // On a Steam step, the milk in the jug.
+        val jug = if (steam == null) null else if (onDose) rememberVessel(ui, live, ScaleRole.Dose) else ui.tileVessel(cup)
         // A dropped or quiet scale's last reading isn't the weight now, nor is its flow.
         val g = if (onDose) live.doseScaleWeightG.takeIf { ui.doseScale.connected } else live.scaleWeightG.takeIf { ui.scaleState == ScaleBleManager.State.READY }
         val flow = (if (onDose) live.doseScaleFlowGPerS else live.scaleFlowGPerS).takeIf { g != null }
@@ -301,10 +332,11 @@ private fun RunWeightTile(vm: MainViewModel, ui: MainUiState, modifier: Modifier
         ChannelCard(
             modifier.testTag(if (onDose) "recipe-run-dose" else "recipe-run-weight"),
             primLabel = if (onDose) "Dose scale" else "Weight", primIcon = "scales", primColor = CremaTheme.telemetry.weight,
-            primValue = weight.value, primUnit = weight.unit,
+            primValue = jug?.number ?: weight.value, primUnit = jug?.unit ?: weight.unit,
             secLabel = "Flow", secColor = CremaTheme.telemetry.weight2,
             secValue = flow?.let { fmt("%.1f", it) } ?: "—", secUnit = "g/s",
-            target = target?.let { "target ${formatWeight(it, ui.weightUnit)}" },
+            target = jug?.takeIf { it.muted }?.line ?: target?.let { "target ${formatWeight(it, ui.weightUnit)}" },
+            dimmed = jug?.muted == true,
         )
     }
 }
@@ -394,6 +426,7 @@ private fun RunDoneCard(vm: MainViewModel, ui: MainUiState, f: coffee.crema.ui.F
                 )
             }
             f.card.lines.forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
+            RunSteamAfter(vm, ui)
             listOfNotNull(f.card.resetLine, f.card.grindLine).forEach { Note(it) }
             if (row != null) {
                 coffee.crema.ui.components.CremaStarRating(
@@ -454,12 +487,13 @@ private fun RunClockCard(run: RecipeRunUi, now: Long) {
 }
 
 @Composable
-private fun RunStepsCard(run: RecipeRunUi, modifier: Modifier, scroll: Boolean) {
+private fun RunStepsCard(ui: MainUiState, modifier: Modifier, scroll: Boolean) {
+    val run = ui.recipeRun
     CremaCard(modifier.testTag("recipe-run-steps")) {
         Column(
             Modifier.fillMaxWidth().padding(vertical = 8.dp).then(if (scroll) Modifier.verticalScroll(rememberScrollState()) else Modifier),
         ) {
-            run.view?.steps.orEmpty().forEach { s -> RunStepRow(s, current = run.live && s.id == run.view?.current) }
+            run.view?.steps.orEmpty().forEach { s -> RunStepRow(s, current = run.live && s.id == run.view?.current, milk = ui.stepMilk(s)) }
         }
     }
 }
@@ -475,7 +509,7 @@ internal fun rememberRecipeShot(vm: MainViewModel, ui: MainUiState, recipe: coff
  * is one line and two show, so the whole chart fits under them.
  */
 @Composable
-internal fun RecipeShotSteps(shot: ShotSteps, phone: Boolean, modifier: Modifier = Modifier) {
+internal fun RecipeShotSteps(ui: MainUiState, shot: ShotSteps, phone: Boolean, modifier: Modifier = Modifier) {
     val at = shot.steps.indexOfFirst { it.id == shot.current }
     val list = rememberLazyListState(at.coerceAtLeast(0))
     LaunchedEffect(at) { if (at >= 0) list.animateScrollToItem(at) }
@@ -486,7 +520,7 @@ internal fun RecipeShotSteps(shot: ShotSteps, phone: Boolean, modifier: Modifier
             state = list,
         ) {
             itemsIndexed(shot.steps, key = { _, s -> s.id }) { i, s ->
-                ShotStepLine(s, current = i == at, if (phone) Modifier.height(line) else Modifier.padding(vertical = 7.dp), second = !phone)
+                ShotStepLine(s, current = i == at, if (phone) Modifier.height(line) else Modifier.padding(vertical = 7.dp), second = !phone, milk = ui.stepMilk(s))
             }
         }
     }
@@ -495,7 +529,7 @@ internal fun RecipeShotSteps(shot: ShotSteps, phone: Boolean, modifier: Modifier
 /** A step beside its shot: its number, label and key number, then "Now" or
  *  its outcome; with [second], a line for its profile or milk too. */
 @Composable
-private fun ShotStepLine(s: StepView, current: Boolean, inner: Modifier, second: Boolean) {
+private fun ShotStepLine(s: StepView, current: Boolean, inner: Modifier, second: Boolean, milk: String?) {
     val primary = MaterialTheme.colorScheme.primary
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     Row(
@@ -519,7 +553,7 @@ private fun ShotStepLine(s: StepView, current: Boolean, inner: Modifier, second:
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (second) s.secondary?.let {
+            if (second) (milk ?: s.secondary)?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
@@ -532,7 +566,7 @@ private fun StepTag(text: String, color: Color) =
     Text(text.uppercase(), style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, letterSpacing = 0.6.sp), color = color)
 
 @Composable
-private fun RunStepRow(s: StepView, current: Boolean) {
+private fun RunStepRow(s: StepView, current: Boolean, milk: String? = null) {
     val primary = MaterialTheme.colorScheme.primary
     Row(
         Modifier
@@ -548,15 +582,22 @@ private fun RunStepRow(s: StepView, current: Boolean) {
             s.primary?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            milk?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
         statusLabel(s.status)?.let { StepTag(it, MaterialTheme.colorScheme.onSurfaceVariant) }
     }
 }
 
 @Composable
-private fun RunStepCard(vm: MainViewModel, run: RecipeRunUi, now: Long, modifier: Modifier) {
+private fun RunStepCard(vm: MainViewModel, ui: MainUiState, now: Long, modifier: Modifier) {
+    val run = ui.recipeRun
     val view = run.view
     val current = run.current
+    val steam = run.steamStep
+    val steaming = steam != null && ui.steamRun() != null
+    val milk = ui.steamMilk.view?.step?.takeIf { steam != null && it.stepId == current?.id }
     CremaCard(modifier.testTag("recipe-run-card")) {
         Column(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp).semantics { liveRegion = LiveRegionMode.Polite },
@@ -575,7 +616,9 @@ private fun RunStepCard(vm: MainViewModel, run: RecipeRunUi, now: Long, modifier
                     // step's target: only a time left is shown.
                     val blind = note != null && note.kind != RunScaleNoteKind.Back
                     val timed = view?.stepClock?.counts == ClockCounts.Down
-                    if (!blind || timed) stepFigure(view?.stepClock, current.primary, now)?.let {
+                    if (steaming) RunSteaming(vm, ui)
+                    else if (steam != null && milk != null) RunSteamStep(vm, ui, steam, milk)
+                    else if (!blind || timed) stepFigure(view?.stepClock, current.primary, now)?.let {
                         Text(
                             it,
                             style = TextStyle(fontFamily = JetBrainsMono, fontSize = 28.sp, fontFeatureSettings = "tnum"),
@@ -583,7 +626,8 @@ private fun RunStepCard(vm: MainViewModel, run: RecipeRunUi, now: Long, modifier
                         )
                     }
                     if (!blind || timed) current.progress?.let { ProgressTrack(it.coerceIn(0f, 1f)) }
-                    val actions = stepActions(run)
+                    // A steam on its step has its own buttons.
+                    val actions = if (steaming) emptyList() else stepActions(run)
                     if (actions.isNotEmpty()) {
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             actions.forEach { (kind, label) ->
@@ -603,6 +647,7 @@ private fun RunStepCard(vm: MainViewModel, run: RecipeRunUi, now: Long, modifier
                     Note(runCaption(run))
                 }
             }
+            RunSteamAfter(vm, ui)
             // "↺ Not part of this recipe" (§3.9): a machine flow the run took,
             // for a moment after it ends.
             val offer = view?.detachOffer
@@ -617,6 +662,62 @@ private fun RunStepCard(vm: MainViewModel, run: RecipeRunUi, now: Long, modifier
             }
         }
     }
+}
+
+/** The live run's current step, when it is a Steam step. */
+private val RecipeRunUi.steamStep: StepDetailSteamInner? get() = (current?.detail as? StepDetail.Steam)?.content?.takeIf { live }
+
+private fun MainUiState.jugName(id: String?): String? = containers.firstOrNull { it.id == id }?.name
+
+/** "Oat · Small jug" for a Steam step: the core leaves its milk and jug to the shell's words. */
+private fun MainUiState.stepMilk(s: StepView): String? = (s.detail as? StepDetail.Steam)?.content?.let { stepMilkLine(it, jugName(it.vesselId)) }
+
+/** The Steam step that is current, before it steams (#856). */
+@Composable
+private fun RunSteamStep(vm: MainViewModel, ui: MainUiState, detail: StepDetailSteamInner, step: SteamStepView) {
+    val targetC = rememberModeTargets(ui).steamTempC
+    LiveReadouts(vm.live) { live ->
+        val card = steamStepCard(
+            step, detail,
+            SteamStepFacts(
+                jug = ui.jugName(step.containerId ?: detail.vesselId),
+                scale = ui.scaleState == ScaleBleManager.State.READY || ui.doseScale.connected,
+                fromMilk = ui.steamFromMilk,
+                heater = live.steamTemp?.takeIf { !steamAtTemperature(it, targetC) }?.let { it to targetC },
+                flowMlS = ui.steamMilk.view?.flowMlS,
+                unit = ui.weightUnit,
+                tempUnit = ui.tempUnit,
+            ),
+        )
+        SteamStepBody(
+            card, poured = (ui.steamMilk.view?.milkG ?: 0f) / (detail.milkG ?: 1f), groupHead = ui.startPolicy == StartPolicy.GroupHeadOnly,
+            onCalibrate = vm.steamMilk::openCalibration.takeIf { ui.mirror == null },
+        )
+    }
+}
+
+/** The steam running now, as Brew's card has it. */
+@Composable
+private fun RunSteaming(vm: MainViewModel, ui: MainUiState) {
+    val steam = ui.steamRun() ?: return
+    LiveReadouts(vm.live) { live ->
+        SteamRunCard(steam, live.modeElapsedMs, wide = true, ui.weightUnit, vm.steamMilk::stopSooner.takeIf { ui.mirror == null }, vm::stopShot, bare = true)
+    }
+}
+
+/**
+ * A steam off its step (a top up, the group head), then the minute after one.
+ * Its buttons start steam, which would end hot water or a shot, so they show
+ * only while the DE1 is at rest.
+ */
+@Composable
+private fun RunSteamAfter(vm: MainViewModel, ui: MainUiState) {
+    val running = ui.steamRun() != null && ui.recipeRun.steamStep == null
+    val done = ui.steamDone()?.takeIf { ui.steamAtRest() }
+    if (!running && done == null) return
+    HorizontalDivider(Modifier.padding(vertical = 6.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f))
+    if (running) RunSteaming(vm, ui)
+    else if (done != null) SteamAfter(done, onTopUp = vm.steamMilk::topUp, onStart = vm::tapRecipeTopUpSteam)
 }
 
 @Composable
@@ -636,21 +737,23 @@ private fun StoppedLine(run: RecipeRunUi) {
 }
 
 /** What the foot's big button does now. */
-internal enum class RunFoot { Arm, Start, StartMachine, Stop, Purge, End }
+internal enum class RunFoot { Arm, Start, StartMachine, StartSteam, Stop, Purge, End }
 
 /**
  * The big button (web's foot), one label, Start, until the run moves: Arm
  * arms [recipe] and starts it in the same tap; an armed run's Start starts
- * it (a machine step's start goes to the machine); a running machine step
- * starts its flow; otherwise End. All of it only with no flow to stop
+ * it (a Shot or Hot water step's start goes to the machine); a running
+ * machine step starts its flow, a Steam step with its own Start steam (#856);
+ * otherwise End. All of it only with no flow to stop
  * ([brewStop]), whatever the run or its step: this foot is in Brew's place.
  */
 internal fun runFoot(run: RecipeRunUi, recipeId: String): RunFoot {
     val view = run.view
     return when {
         view?.runId == null || view.recipeId != recipeId && !run.live -> RunFoot.Arm
-        view.phase == RunPhase.Armed -> if (view.steps.firstOrNull()?.group == StepGroup.Machine) RunFoot.StartMachine else RunFoot.Start
-        run.live && run.current?.group == StepGroup.Machine && run.current?.status == StepStatus.Current -> RunFoot.StartMachine
+        view.phase == RunPhase.Armed -> if (view.activeStep()?.startsWithRun == true) RunFoot.StartMachine else RunFoot.Start
+        run.live && run.current?.group == StepGroup.Machine && run.current?.status == StepStatus.Current ->
+            if (run.current?.kind == StepKindName.Steam) RunFoot.StartSteam else RunFoot.StartMachine
         run.live -> RunFoot.End
         else -> RunFoot.Arm
     }
@@ -667,6 +770,11 @@ internal fun MainUiState.brewStop(): RunFoot? = if (shotStarting) RunFoot.Stop e
     else -> null
 }
 
+/** The foot now: Brew's Stop, else [runFoot]. Under a steam only the group head stops, nothing starts one. */
+internal fun MainUiState.recipeFoot(recipeId: String): RunFoot = brewStop() ?: runFoot(recipeRun, recipeId).let {
+    if (it == RunFoot.StartSteam && machineStateName == MachineState.Steam) RunFoot.End else it
+}
+
 /** [brewStop] can be tapped: as on Brew, a shot's needs the DE1 ready, and the other flows' don't. */
 internal fun MainUiState.brewStopEnabled(): Boolean =
     bleState == De1BleManager.State.READY || !shotStarting && machineStateName != MachineState.Espresso
@@ -678,7 +786,7 @@ internal fun RecipeRunnerControls(vm: MainViewModel, ui: MainUiState, recipe: co
     val enabled = !run.busy && !run.stopped && run.onRecipes
     Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
         // Each label is its own button: a press never lands on one it didn't begin on.
-        when (val foot = ui.brewStop() ?: runFoot(run, recipe.id)) {
+        when (val foot = ui.recipeFoot(recipe.id)) {
             // Brew's Stop, whatever the runner is busy with.
             RunFoot.Stop, RunFoot.Purge -> key(foot) {
                 StartBrewButton(
@@ -693,11 +801,11 @@ internal fun RecipeRunnerControls(vm: MainViewModel, ui: MainUiState, recipe: co
                 )
             }
             RunFoot.End -> PillAction("stop", "End", tag = "recipe-main") { if (enabled) vm.recipeAct(RunActionKind.End) }
-            else -> StartBrewButton(
-                icon = methodIcon(recipe.method),
+            else -> key(foot == RunFoot.StartSteam) { StartBrewButton(
+                icon = if (foot == RunFoot.StartSteam) "cloud" else methodIcon(recipe.method),
                 enabled = enabled,
                 modifier = if (fill) Modifier.weight(1f) else Modifier,
-                label = "Start",
+                label = if (foot == RunFoot.StartSteam) "Start steam" else "Start",
                 tag = "recipe-main",
                 onClick = {
                     when (foot) {
@@ -707,7 +815,7 @@ internal fun RecipeRunnerControls(vm: MainViewModel, ui: MainUiState, recipe: co
                         else -> vm.recipeAct(RunActionKind.StartMachine)
                     }
                 },
-            )
+            ) }
         }
     }
 }
