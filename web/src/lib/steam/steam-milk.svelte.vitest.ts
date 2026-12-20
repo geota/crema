@@ -63,8 +63,8 @@ async function hold(grams: number, ms: number): Promise<void> {
 	await settle();
 }
 
-/** A page load: a fresh core and app, then the DE1 `serial` connects, Idle. Its GhcInfo reads `ghc`, or not at all. */
-async function load(serial: number, ghc: number | null = 0): Promise<void> {
+/** A page load: a fresh core and app, then the DE1 `serial` connects, Idle. Its GhcInfo reads `ghc`. */
+async function load(serial: number, ghc = 0): Promise<void> {
 	const { CremaApp } = await import('#lib/state/app.svelte.js');
 	const { De1Manager } = await import('#lib/ble/index.js');
 	vi.spyOn(De1Manager.prototype, 'writeCharacteristic').mockImplementation((async () => true) as never);
@@ -80,7 +80,7 @@ async function load(serial: number, ghc: number | null = 0): Promise<void> {
 	await de1(IDLE);
 	(app as unknown as { de1: { callbacks: { onState(s: string): void } } }).de1.callbacks.onState('ready');
 	await settle();
-	if (ghc !== null) await feed('De1MmrRead', mmr(0x80381c, ghc));
+	await feed('De1MmrRead', mmr(0x80381c, ghc));
 	await feed('De1MmrRead', mmr(0x803830, serial));
 	await (app as unknown as { setSteamFlow(v: number): Promise<void> }).setSteamFlow(1.5);
 	await core.connectScale('BOOKOO_SC', []);
@@ -412,7 +412,7 @@ describe("the calibration sheet's Steam button (X55)", () => {
 	});
 
 	// 4: a controller the app can start past, but whose steam it isn't known to stop.
-	it.each([3, 4, null])('shows no button with GhcInfo %s, at rest, steaming or puffing', async (ghc) => {
+	it.each([3, 4])('shows no button with GhcInfo %s, at rest, steaming or puffing', async (ghc) => {
 		await load(SERIAL, ghc);
 		const asked = await open();
 		for (const state of [IDLE, STEAMING, PUFFING, IDLE]) {
@@ -420,6 +420,21 @@ describe("the calibration sheet's Steam button (X55)", () => {
 			expect(label()).toBeNull();
 		}
 		expect(asked).not.toHaveBeenCalled();
+	});
+
+	it('shows none on the next DE1 until that one says it has no group head controls', async () => {
+		await load(SERIAL);
+		await open();
+		expect(label()).toBe('Steam');
+		app.applyCoreOutput(await core.reset());
+		link('disconnected');
+		link('ready');
+		for (const state of [IDLE, STEAMING, IDLE]) {
+			await de1(state);
+			expect(label()).toBeNull();
+		}
+		await feed('De1MmrRead', mmr(0x80381c, 0));
+		expect(label()).toBe('Steam');
 	});
 
 	it('can’t start while the link is being recovered, and goes with the DE1', async () => {
