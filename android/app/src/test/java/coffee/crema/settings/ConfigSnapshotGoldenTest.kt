@@ -8,6 +8,7 @@ import coffee.crema.core.TimeToReadyView
 import coffee.crema.core.TtrSource
 import coffee.crema.core.TtrStatus
 import coffee.crema.ui.effective
+import coffee.crema.ui.GrinderDeviceUi
 import coffee.crema.ui.MainUiState
 import coffee.crema.ui.coreJson
 import coffee.crema.ui.knownOnRemote
@@ -223,10 +224,12 @@ class ConfigSnapshotGoldenTest {
         )
         // Built from a live hub state that knows the serial's tail and the address.
         val ui = MainUiState(
-            connectedGrinderAddress = "AA:BB:CC:DD:EE:01",
-            rememberedGrinderAddress = "AA:BB:CC:DD:EE:01",
-            connectedGrinder = coffee.crema.ui.ConnectedGrinderUi(
-                status = coffee.crema.ui.GrinderLinkStatus.LIVE, model = "bookoo-motto-80", firmware = "1.3.11.1020", serialTail = "2355",
+            grinderDevice = GrinderDeviceUi(
+                connectedGrinderAddress = "AA:BB:CC:DD:EE:01",
+                rememberedGrinderAddress = "AA:BB:CC:DD:EE:01",
+                connectedGrinder = coffee.crema.ui.ConnectedGrinderUi(
+                    status = coffee.crema.ui.GrinderLinkStatus.LIVE, model = "bookoo-motto-80", firmware = "1.3.11.1020", serialTail = "2355",
+                ),
             ),
         )
         val built = coreJson.encodeToString(GrinderSnapshot.serializer(), coffee.crema.ui.grinderSnapshot(ui, null)!!)

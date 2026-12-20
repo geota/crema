@@ -121,35 +121,11 @@ data class MainUiState(
      *  (reconnect on drop + connect on launch). Distinct from the LIVE
      *  [de1BluetoothAddress], which is set only while actually connected. */
     val rememberedDe1Address: String? = null,
-    /** The remembered grinder (same rule as the scale's), and its advertised
-     *  name for the scan-free reconnect. */
-    val rememberedGrinderAddress: String? = null,
-    val rememberedGrinderName: String? = null,
     /** The remembered milk thermometer (#853; the same rule), its advertised
      *  name, and its link. No screen shows them yet. */
     val rememberedThermometerAddress: String? = null,
     val rememberedThermometerName: String? = null,
     val thermometer: ThermometerUi = ThermometerUi(),
-    /** The owned grinder record linked to the grinder at [grinderLinkedAddress]. */
-    val grinderLinkedAddress: String? = null,
-    val grinderLinkedId: String? = null,
-    /** The connected grinder's Bluetooth address while linked, else null. */
-    val connectedGrinderAddress: String? = null,
-    /** The connected grinder's link and identity (Devices → Grinder card). */
-    val connectedGrinder: ConnectedGrinderUi = ConnectedGrinderUi(),
-    /** "Show in Devices and the rail" (persisted, default off): see [showGrinderDevice]. */
-    val grinderInDevices: Boolean = false,
-    /** "Apply bag settings to the grinder" (persisted, default on, GW3). */
-    val grinderApplySettings: Boolean = true,
-    /** The last automatic grinder apply as the core words it (Brew's grind
-     *  note, with Undo); null when there is none or it was dropped. */
-    val grinderApply: coffee.crema.core.GrinderApplyView? = null,
-    /** The pick that apply was for: the note shows only while its bag and
-     *  grinder are still Brew's. */
-    val grinderApplyFor: coffee.crema.core.GrinderApplyTarget? = null,
-    /** What the connected, linked grinder is set to now (null with none):
-     *  Brew's Save plan reads it (#1099 review). */
-    val grinderLiveSettings: LinkedGrinderSettings? = null,
     /** "Smooth pressure curve" (persisted, shared, X8); null = never set, read as on. */
     val smoothPressure: Boolean? = null,
     /** The webhook settings (persisted, shared, #661). One field: this class
@@ -158,11 +134,6 @@ data class MainUiState(
     /** A route the app asked the nav host to open (the pill's "Set up" →
      *  `scale`); the host navigates and clears it. */
     val navRequest: String? = null,
-    /** Follow mode as the core reports it (`GrinderFollowChanged`): Brew's
-     *  grind follows the connected grinder's collar (grinder-ble §5). */
-    val grinderFollow: coffee.crema.core.GrinderFollowView = coffee.crema.core.GrinderFollowView(status = coffee.crema.core.FollowStatus.Off),
-    /** When follow mode went stale (wall clock, ms), for "last seen 12:03". */
-    val grinderFollowStaleSince: Long? = null,
     /** The DE1 is reconnecting (a remembered device between / during
      *  re-attempts) — the device rows show "Reconnecting…" and "Retry now". */
     val de1Reconnecting: Boolean = false,
@@ -638,6 +609,9 @@ data class MainUiState(
     val scales: ScalesUi = ScalesUi(),
     /** Steam from milk weight and this DE1's steam calibration (#848). */
     val steamMilk: SteamMilkUi = SteamMilkUi(),
+    /** The connected grinder and its settings (#880: grouped), read through
+     *  the same-named getters below. */
+    val grinderDevice: GrinderDeviceUi = GrinderDeviceUi(),
     /** Settings › Notifications (X37, #880: grouped). */
     val notifications: NotificationsUi = NotificationsUi(),
 ) {
@@ -675,6 +649,21 @@ data class MainUiState(
     val scaleModel get() = cupScale.model
     val scaleFirmware get() = cupScale.firmware
     val scaleSerial get() = cupScale.serial
+
+    // ── The connected grinder and its settings, read as before (#880) ──
+    val rememberedGrinderAddress get() = grinderDevice.rememberedGrinderAddress
+    val rememberedGrinderName get() = grinderDevice.rememberedGrinderName
+    val grinderLinkedAddress get() = grinderDevice.grinderLinkedAddress
+    val grinderLinkedId get() = grinderDevice.grinderLinkedId
+    val connectedGrinderAddress get() = grinderDevice.connectedGrinderAddress
+    val connectedGrinder get() = grinderDevice.connectedGrinder
+    val grinderInDevices get() = grinderDevice.grinderInDevices
+    val grinderApplySettings get() = grinderDevice.grinderApplySettings
+    val grinderApply get() = grinderDevice.grinderApply
+    val grinderApplyFor get() = grinderDevice.grinderApplyFor
+    val grinderLiveSettings get() = grinderDevice.grinderLiveSettings
+    val grinderFollow get() = grinderDevice.grinderFollow
+    val grinderFollowStaleSince get() = grinderDevice.grinderFollowStaleSince
 
     // ── The local brew library, read as before (#880) ──
     val activeRecipeId get() = brewLibrary.activeRecipeId
