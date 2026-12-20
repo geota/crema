@@ -54,12 +54,12 @@ export function activeStep(view: RecipeRunView | null | undefined): StepView | u
  * step the core points at (`view.current`, the first runnable one), never
  * `steps[0]`: a run whose first step can't run here starts on the next.
  * An armed run of another recipe than `recipeId` (Brew's selection) is
- * re-armed: the button starts what Brew shows. While a run is armed or live,
- * a flow Brew could stop (`flow`) makes it that Stop, whatever the step (a
- * steam begun at the group head on a hand step): Brew's own is hidden.
+ * re-armed: the button starts what Brew shows. A flow Brew could
+ * stop (`flow`) makes it that Stop, whatever the step, and with no run (a
+ * shot begun at the group head): Brew's own is hidden wherever this shows.
  */
 export function runFoot(view: RecipeRunView | null | undefined, recipeId?: string | null, flow: FlowStop = null): RunFoot {
-	return flow && runArmedOrLive(view) ? flow : restFoot(view, recipeId);
+	return flow ?? restFoot(view, recipeId);
 }
 
 /** {@link runFoot} with no flow to stop. */

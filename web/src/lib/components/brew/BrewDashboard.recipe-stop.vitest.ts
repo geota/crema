@@ -116,6 +116,18 @@ test("during a recipe the big button stops each flow, and a press never crosses 
 		app.state.patch({ de1State: 'ready' });
 		await drive(core.onNotification('De1MmrRead', ghcInfoReply(0), performance.now()));
 		await machine(2, 0);
+		// The recipe only picked, with no run: a shot begun at the machine.
+		expect(app.localRecipeView?.runId ?? null).toBeNull();
+		expect(label()).toBe('Start');
+		await machine(4, 5);
+		expect(label()).toBe('Stop');
+		expect(big().disabled).toBe(false);
+		await tap();
+		expect(asked.mock.calls).toEqual([[MachineState.Idle]]);
+		expect(app.localRecipeView?.runId ?? null).toBeNull();
+		await machine(2, 0);
+		expect(label()).toBe('Start');
+		asked.mockClear();
 		// On a hand step, a steam begun at the machine: Stop, then End again.
 		await tap();
 		expect(view().current).toBe('s_setup001');
