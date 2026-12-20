@@ -1789,10 +1789,7 @@
 		// The selected recipe, or one only the runner brews (a machine step, a tea; Android #1066).
 		const r = selection.runnerRecipe;
 		if (!r) return;
-		if (!(await recipeRun.armAndStart(r.id))) {
-			toast.info("This recipe can't run here.");
-			return;
-		}
+		if (!(await recipeRun.armAndStart(r.id))) return; // it has said why
 		// Its method's default follows what was made; a recipe with no dose line has none.
 		if (selection.recipe) recipeStore.touch(selection.recipe);
 	}

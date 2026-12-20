@@ -214,7 +214,7 @@ test('the main button acts on what it showed: a press begun on End never starts 
 		localRecipeHandAction: vi.fn(async () => null),
 		localRecipeMachineStepAction: vi.fn(async () => null),
 		localRecipeStartMachine: vi.fn(async () => null),
-		localRecipeRunnerAction: vi.fn(async () => {})
+		localRecipeRunnerAction: vi.fn(async () => null)
 	};
 	let run!: InstanceType<typeof RecipeRun>;
 	const stop = $effect.root(() => {
