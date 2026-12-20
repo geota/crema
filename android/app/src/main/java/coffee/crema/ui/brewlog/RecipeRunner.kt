@@ -486,37 +486,43 @@ internal fun RecipeShotSteps(shot: ShotSteps, phone: Boolean, modifier: Modifier
             state = list,
         ) {
             itemsIndexed(shot.steps, key = { _, s -> s.id }) { i, s ->
-                if (phone) ShotStepLine(s, current = i == at, Modifier.height(line)) else RunStepRow(s, current = i == at)
+                ShotStepLine(s, current = i == at, if (phone) Modifier.height(line) else Modifier.padding(vertical = 7.dp), second = !phone)
             }
         }
     }
 }
 
-/** A step in one line: its number, label and key number, then "Now" or its outcome. */
+/** A step beside its shot: its number, label and key number, then "Now" or
+ *  its outcome; with [second], a line for its profile or milk too. */
 @Composable
-private fun ShotStepLine(s: StepView, current: Boolean, modifier: Modifier) {
+private fun ShotStepLine(s: StepView, current: Boolean, inner: Modifier, second: Boolean) {
     val primary = MaterialTheme.colorScheme.primary
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     Row(
-        modifier
+        Modifier
             .fillMaxWidth()
             .background(if (current) primary.copy(alpha = 0.14f) else Color.Transparent)
             .then(if (current) Modifier.testTag("recipe-run-step-current") else Modifier)
+            .then(inner)
             .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text("${s.number}", style = MaterialTheme.typography.bodySmall, color = if (current) primary else muted)
-        Text(
-            buildAnnotatedString {
-                withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(s.label) }
-                s.primary?.let { withStyle(SpanStyle(color = muted)) { append("  $it") } }
-            },
-            Modifier.weight(1f),
-            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, lineHeight = 18.sp),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Column(Modifier.weight(1f)) {
+            Text(
+                buildAnnotatedString {
+                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(s.label) }
+                    s.primary?.let { withStyle(SpanStyle(color = muted)) { append("  $it") } }
+                },
+                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, lineHeight = 18.sp),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (second) s.secondary?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
         (if (current) "Now" else statusLabel(s.status))?.let { StepTag(it, if (current) primary else muted) }
     }
 }

@@ -9,6 +9,7 @@ import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.hasTextExactly
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -158,6 +159,11 @@ class RecipeShotPageTest {
         shotPage("pouring")
         targets()
         seen("Extraction")
+        // The current row: its number and NOW; the profile's name too where there is room.
+        fun inRow(text: String) = compose.onAllNodes(hasTextExactly(text) and hasAnyAncestor(hasTestTag("recipe-run-step-current")), useUnmergedTree = true)
+            .fetchSemanticsNodes().size
+        for (text in listOf("1", "Shot  17 → 31 g", "NOW")) assertEquals(1, inRow(text), text)
+        assertEquals(if (phone) 0 else 1, inRow(assertNotNull(run.view!!.steps.first().secondary)), "the profile")
         de1(2, 0)
         assertEquals(StepStatus.Done, run.view!!.steps.first().status)
         stepPage("after the shot", curve = !phone)
