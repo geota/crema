@@ -116,6 +116,11 @@ class HubPairingRequest internal constructor(
 
     /** For tests: the code entered is still waiting for the remote's PAKE_A. */
     internal val holdsPendingCode: Boolean get() = session.holdsPendingCode
+
+    /** For tests: [block] runs between the core refusing an early code and the code being held. */
+    internal fun beforeHold(block: suspend () -> Unit) {
+        session.beforeHold = block
+    }
 }
 
 /**
@@ -272,6 +277,9 @@ class SecureRelayAcceptor(
         /** For tests: a code is waiting for PAKE_A. */
         internal val holdsPendingCode: Boolean get() = synchronized(pendingLock) { pendingCode != null }
 
+        /** For tests: runs between the core refusing an early code and the code being held. */
+        internal var beforeHold: (suspend () -> Unit)? = null
+
         private enum class Entry { SENT, EARLY, REFUSED }
 
         internal suspend fun enterCode(code: String, canControl: Boolean): Boolean {
@@ -280,7 +288,11 @@ class SecureRelayAcceptor(
             return when (offer(w, code)) {
                 Entry.SENT -> true
                 Entry.EARLY -> {
+                    beforeHold?.invoke()
                     holdPending(code.toCharArray())
+                    // PAKE_A can have come in since the core was asked, with no
+                    // code here for it to find: nothing more would follow (#1015).
+                    onInboundHandled()
                     true
                 }
                 Entry.REFUSED -> false
