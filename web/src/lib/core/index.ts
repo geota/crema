@@ -1169,6 +1169,12 @@ export interface CremaCore {
 		nowMs: number
 	): Promise<CoreOutput>;
 	/**
+	 * Name the DE1 a new link is to (`CremaCore::set_de1_link_id`): the
+	 * browser's id for it, empty when not known. Before the link is said to be
+	 * ready; the core forgets it when the link ends.
+	 */
+	setDe1LinkId(id: string): Promise<void>;
+	/**
 	 * Set the scheduled wake / sleep (`CremaCore::set_machine_schedule`) at
 	 * local wall-clock `localMs` ({@link localNowMs}). A Bengle gets its
 	 * firmware wake windows in the output.
@@ -2068,6 +2074,9 @@ async function createCore(): Promise<CremaCore> {
 		},
 		async idleSleep(input, nowMs) {
 			return parseOutput(bridge.idle_sleep(JSON.stringify(input), nowMs));
+		},
+		async setDe1LinkId(id) {
+			bridge.set_de1_link_id(id);
 		},
 		async setMachineSchedule(schedule, localMs) {
 			return parseOutput(bridge.set_machine_schedule(JSON.stringify(schedule), localMs));

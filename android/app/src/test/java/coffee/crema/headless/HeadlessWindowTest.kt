@@ -237,8 +237,22 @@ class HeadlessWindowTest {
             admit(prepared = false)
         }
 
-        /** The core's side of the link: a drop ends an intent bound to it,
-         *  but a sent wake, which may go out once more on the next. */
+        /** The idle timer ran out: the core's own Sleep is on its way. */
+        fun idleSleep() {
+            inFlight = true
+            flight = true
+            writes += "sleep"
+        }
+
+        /** A schedule's sleep time: the core's newest ask, whatever stood. */
+        fun scheduledSleep() {
+            if (intent != null) end(PowerEnd.Superseded)
+            intent = Intent(++seq, sleep = true, guarded = false)
+            admit(prepared = false)
+        }
+
+        /** The core's side of the link: a drop ends a sleep bound to it; a
+         *  wake waits for the next (a sent one goes out once more). */
         fun link(ready: Boolean) {
             linkReady = ready
             if (ready) return
@@ -247,7 +261,7 @@ class HeadlessWindowTest {
             flight = null
             val i = intent ?: return
             if (!i.bound) return
-            if (i.sentOnLink && !i.sleep) {
+            if (!i.sleep) {
                 i.sentOnLink = false
                 i.bound = false
             } else {
@@ -1147,6 +1161,114 @@ class HeadlessWindowTest {
         assertEquals(HeadlessWindow.Phase.Waking, window.phase)
         report(asleep = false)
         assertEquals(HeadlessWindow.Phase.Awake, window.phase)
+    }
+
+    /** #1029 (1027b-10): Keep awake as the idle timer's Sleep is landing.
+     *  The Sleep's report doesn't end the window: the core wakes the DE1
+     *  again and the window follows it. [late]: the core had that report, and
+     *  sent the wake, before the window heard it. */
+    @Test
+    fun keep_awake_as_the_idle_sleep_lands_wakes_the_de1_again() {
+        for (late in listOf(false, true)) {
+            val port = FakePort()
+            val window = HeadlessWindow(port)
+            fun report(asleep: Boolean) {
+                port.report(asleep)
+                window.onMachineState(asleep)
+            }
+            window.start(WindowReason.WidgetWake, builtSession = true, appInFront = false)
+            port.link(true)
+            window.onLink(true)
+            report(true)
+            report(false)
+            port.idleSleep()
+            if (late) port.report(true)
+            window.keepAwake(window.windowId)
+            if (late) window.onMachineState(true) else report(true)
+            assertEquals(listOf("wake", "sleep", "wake"), port.writes, "late=$late")
+            assertEquals(HeadlessWindow.Phase.Waking, window.phase, "late=$late")
+            assertEquals(0, port.calls.count { it == "endSession" }, "late=$late")
+            report(false)
+            assertEquals(HeadlessWindow.Phase.Awake, window.phase, "late=$late")
+            // Answered: the next Sleep ends the window as before.
+            port.idleSleep()
+            report(true)
+            assertNull(window.phase, "late=$late")
+            assertEquals(1, port.calls.count { it == "endSession" }, "late=$late")
+        }
+    }
+
+    /** The same with the core holding the wake back for now (a write it
+     *  waits for): the window waits with it. */
+    @Test
+    fun keep_awake_held_back_as_the_idle_sleep_lands_keeps_the_window() {
+        awake()
+        port.idleSleep()
+        window.keepAwake(window.windowId)
+        port.fence = HeadlessOutcome.NOT_READY
+        report(asleep = true)
+        assertEquals(HeadlessWindow.Phase.Connecting, window.phase)
+        port.fence = null
+        // The core's next tick sends it.
+        port.report(true)
+        window.check()
+        assertEquals(listOf("wake", "sleep", "wake"), port.writes)
+        assertEquals(HeadlessWindow.Phase.Waking, window.phase)
+    }
+
+    /** A scheduled Sleep supersedes a Keep awake not sent yet, the DE1
+     *  already asleep: the Sleep's report is past, so the window ends here
+     *  rather than wait for another until its ceiling. */
+    @Test
+    fun a_scheduled_sleep_over_a_waiting_keep_awake_ends_the_window() {
+        awake()
+        port.idleSleep()
+        window.keepAwake(window.windowId)
+        port.fence = HeadlessOutcome.NOT_READY
+        report(asleep = true)
+        assertEquals(HeadlessWindow.Phase.Connecting, window.phase)
+        port.scheduledSleep()
+        window.check()
+        assertNull(window.phase)
+        assertNull(port.backstop)
+        assertEquals(1, port.calls.count { it == "endSession" })
+        assertEquals(listOf("wake", "sleep"), port.writes)
+    }
+
+    /** The same with Keep awake's wake already out: the window sees the DE1
+     *  wake and the scheduled Sleep land, then ends. */
+    @Test
+    fun a_scheduled_sleep_over_a_sent_keep_awake_is_seen_through() {
+        awake()
+        port.idleSleep()
+        window.keepAwake(window.windowId)
+        report(asleep = true)
+        assertEquals(HeadlessWindow.Phase.Waking, window.phase)
+        port.scheduledSleep()
+        window.check()
+        assertEquals(HeadlessWindow.Phase.Waking, window.phase)
+        report(asleep = false)
+        assertEquals(HeadlessWindow.Phase.Awake, window.phase)
+        report(asleep = true)
+        assertNull(window.phase)
+        assertEquals(listOf("wake", "sleep", "wake", "sleep"), port.writes)
+    }
+
+    /** Keep awake's wake went out, then Sleep now, all before the window
+     *  heard the idle Sleep's report: the Sleep still goes out once the wake
+     *  lands. */
+    @Test
+    fun a_sleep_now_behind_keep_awakes_wake_still_goes_out() {
+        awake()
+        port.idleSleep()
+        port.report(true)
+        window.keepAwake(window.windowId)
+        window.sleepNow(window.windowId)
+        window.onMachineState(true)
+        report(asleep = false)
+        assertEquals(listOf("wake", "sleep", "wake", "sleep"), port.writes)
+        report(asleep = true)
+        assertNull(window.phase)
     }
 
     /** Sleep now the core can't take yet (a profile upload's guard) waits in
