@@ -3,5 +3,5 @@
   to its other shots. Make again picks the recipe in Brew; nothing starts until
   you press Start. If the recipe was deleted, Save as recipe brings it back from
   the copy the cup kept (#1218). Android.
-- "Save as recipe…" in History's menus shows its icon instead of a question
-  mark. Android.
+- Five icons that showed as a question mark are drawn: Save as recipe and Tags in
+  History, no bean in the bean picker, and zoom and Restore on a bag. Android.

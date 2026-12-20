@@ -165,6 +165,9 @@ import com.adamglin.phosphoricons.regular.ArrowLineDown
 import com.adamglin.phosphoricons.regular.BookOpen
 import com.adamglin.phosphoricons.regular.CookingPot
 import com.adamglin.phosphoricons.regular.Plant
+import com.adamglin.phosphoricons.regular.MagnifyingGlassPlus
+import com.adamglin.phosphoricons.regular.Prohibit
+import com.adamglin.phosphoricons.regular.Tag
 import com.adamglin.phosphoricons.regular.ArrowRight
 import com.adamglin.phosphoricons.regular.BluetoothConnected
 import com.adamglin.phosphoricons.regular.BluetoothSlash
@@ -248,7 +251,18 @@ fun PhIcon(
     sizeDp: Int = 20,
     contentDescription: String? = name,
 ) {
-    val vector: ImageVector = when (name) {
+    Icon(
+        // An unknown name is a question mark, never a crash; IconNamesTest finds them.
+        imageVector = phIconVector(name) ?: PhosphorIcons.Regular.Question,
+        contentDescription = contentDescription,
+        modifier = modifier.size(sizeDp.dp),
+        tint = tint,
+    )
+}
+
+/** The glyph [name] draws; null when it isn't in this list. */
+internal fun phIconVector(name: String): ImageVector? {
+    return when (name) {
         "arrow-counter-clockwise" -> PhosphorIcons.Regular.ArrowCounterClockwise
         "arrow-down" -> PhosphorIcons.Regular.ArrowDown
         "arrow-left" -> PhosphorIcons.Regular.ArrowLeft
@@ -372,14 +386,13 @@ fun PhIcon(
         "image" -> PhosphorIcons.Regular.Image
         "list" -> PhosphorIcons.Regular.List
         "wifi-high" -> PhosphorIcons.Regular.WifiHigh
-        else -> PhosphorIcons.Regular.Question // unknown-name fallback
+        "archive-box" -> PhosphorIcons.Regular.Package
+        "magnifying-glass-plus" -> PhosphorIcons.Regular.MagnifyingGlassPlus
+        "prohibit" -> PhosphorIcons.Regular.Prohibit
+        "question" -> PhosphorIcons.Regular.Question
+        "tag" -> PhosphorIcons.Regular.Tag
+        else -> null
     }
-    Icon(
-        imageVector = vector,
-        contentDescription = contentDescription,
-        modifier = modifier.size(sizeDp.dp),
-        tint = tint,
-    )
 }
 
 /**

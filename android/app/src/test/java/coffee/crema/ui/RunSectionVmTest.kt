@@ -121,6 +121,24 @@ class RunSectionVmTest {
         assertEquals("Shot → 36 g, then Shot → 36 g, then Steam 130 g milk", v.madeAs)
     }
 
+    @Test fun `a run of a built-in isn't called deleted, and can be made again`() {
+        val vm = session()
+        val builtin = vm.ui.value.builtinRecipes.first()
+        val ofBuiltin = run.replace(""""recipeId":"$id"""", """"recipeId":"${builtin.id}"""").replace("run:1", "run:2")
+        val row = shot(1).copy(id = "shot-b", run = Json.parseToJsonElement("""{"runId":"run:2","stepId":"s_shot0001","stepNo":1,"stepCount":3}"""))
+        runBlocking {
+            val history = VmHarness.library(vm).historyStoreForTest
+            assertTrue(history.restoreRuns(listOf(ofBuiltin)))
+            assertTrue(history.save(listOf(shot(1), shot(2), row)))
+        }
+        VmHarness.idleUntil("the row") { VmHarness.library(vm).findShot("shot-b") != null }
+        val v = assertNotNull(section(vm, "shot-b")).view
+        assertFalse(v.deleted)
+        assertEquals(builtin.id, v.makeAgain)
+        assertTrue(VmHarness.onMain("make again") { vm.makeAgain(builtin.id) })
+        assertEquals(builtin.id, vm.ui.value.activeRecipeId)
+    }
+
     @Test fun `a brew from before recipes shows its stage marks`() {
         val s = assertNotNull(section(session(), "shot-old"))
         assertEquals(listOf("Step 1", "Step 2"), s.view.parts.map { it.title })
