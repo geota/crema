@@ -228,6 +228,15 @@ internal object VmHarness {
     }
 
     /**
+     * [idleUntil], moving the main looper's clock [stepMs] on each poll that
+     * finds [done] false: for work behind a delay on that clock (a mode
+     * switch's radio settle, a re-find, a redial's back-off) that also
+     * crosses real threads (sockets, IO) posting back to Main.
+     */
+    fun advanceUntil(what: String, stepMs: Long = 50, timeoutMs: Long = 10_000, done: () -> Boolean) =
+        idleUntil(what, timeoutMs) { done() || advance(stepMs).let { done() } }
+
+    /**
      * [idleUntil] for a remote's link to come up. The link redials after a
      * back-off on the main looper's clock, which [idleUntil] never moves: one
      * failed dial (a busy machine drops a loopback connect now and then) then

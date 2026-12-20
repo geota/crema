@@ -267,14 +267,7 @@ class PairingFlowTest {
 
     /** Wait on [done] while Main's virtual clock moves too: a mode switch
      *  waits out short delays (the radio settle) on it. */
-    private fun untilClock(what: String, done: () -> Boolean) {
-        val deadline = System.nanoTime() + 15_000_000_000L
-        while (!done()) {
-            VmHarness.advance(50)
-            check(System.nanoTime() < deadline) { "Timed out waiting for $what" }
-            Thread.sleep(5)
-        }
-    }
+    private fun untilClock(what: String, done: () -> Boolean) = VmHarness.advanceUntil(what, timeoutMs = 15_000, done = done)
 
     /** What [waitFor] prints when it times out: both sides' state and logs. */
     @Volatile private var dump: () -> String = { "" }

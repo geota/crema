@@ -67,7 +67,9 @@ class RecipeCaptureRefusedVmTest {
     }
     private fun settle(vm: MainViewModel, top: Double, ms: Int = 8000) {
         repeat(ms / 250) { VmHarness.advance(250); feed(vm, NotificationSource.SCALE_WEIGHT, packet(top)) }
-        repeat(20) { VmHarness.idle(); Thread.sleep(20) }
+        // The shot's end is handed over by now: wait out the recipe route's work on it.
+        val library = VmHarness.library(vm)
+        VmHarness.idleUntil("the recipe route's work") { library.recipeDrainIdleForTest && library.recipeWorkForTest?.isCompleted != false }
     }
     /** Wait until history shows [n] shots: the save runs on its own thread, and a busy machine takes its time. */
     private fun kept(vm: MainViewModel, n: Int, why: String = "") {
@@ -114,6 +116,9 @@ class RecipeCaptureRefusedVmTest {
         armed(vm)
         RecipeCaptureCut.refuseForTest = { error("Recipe capture blocked: Capture RPC sequence consumed without exact receipt") }
         repeat(2) { shot(vm, 12, 20.0); settle(vm, 20.0) }
+        VmHarness.idleUntil("the stuck capture, and a shot in the inbox behind it") {
+            journal.exists() && VmHarness.library(vm).recipeInboxKindsForTest.isNotEmpty()
+        }
         assertEquals(0, VmHarness.rows(vm).size)
         assertTrue(journal.exists())
         assertTrue(VmHarness.library(vm).recipeInboxKindsForTest.isNotEmpty())
