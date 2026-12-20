@@ -3,9 +3,11 @@ package coffee.crema.ui
 import coffee.crema.core.Container
 import coffee.crema.core.StepDetailSteamInner
 import coffee.crema.core.SteamNotSet
+import coffee.crema.core.SteamStepOptions
 import coffee.crema.core.SteamStepTime
 import coffee.crema.core.SteamStepView
 import coffee.crema.core.SteamTimeSource
+import coffee.crema.core.recipeCall
 
 /**
  * The words of a recipe's Steam step (#856), as drawn in
@@ -13,13 +15,13 @@ import coffee.crema.core.SteamTimeSource
  * `steam/copy.ts`.
  */
 
-/** The milks a Steam step can name, by wire name; the first is the default. */
-val STEP_MILKS = listOf(
-    "dairy" to "Dairy", "dairyLowFat" to "Low-fat", "oat" to "Oat", "soy" to "Soy", "almond" to "Almond", "coconut" to "Coconut",
-)
+/** What a Steam step offers, from the core: its milks, the milk it starts with and its shortest time. */
+val steamStepOptions: SteamStepOptions by lazy { coreJson.decodeFromString(SteamStepOptions.serializer(), recipeCall("steam_step_options", "{}")) }
 
 /** A milk's name: one this Crema doesn't know reads as it is stored. */
-fun milkName(milk: String?): String = (milk ?: "dairy").let { id -> STEP_MILKS.firstOrNull { it.first == id }?.second ?: id }
+fun milkName(milk: String?): String = with(steamStepOptions) {
+    if (milk == null) milks.first().name else milks.firstOrNull { it.id == milk }?.name ?: milk
+}
 
 /** Whether the calibration gives a step its time, for its milk. */
 val SteamStepTime.byMilk: Boolean get() = source == SteamTimeSource.Weighed || source == SteamTimeSource.Planned

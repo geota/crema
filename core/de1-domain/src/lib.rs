@@ -622,8 +622,8 @@ pub use recipe_store::{
     recipe_store_load_json,
 };
 pub use recipe_templates::{
-    RecipeTemplateInfo, TemplateCtx, recipe_from_template, recipe_from_template_json,
-    recipe_templates, recipe_templates_json,
+    MilkOption, RecipeTemplateInfo, SteamStepOptions, TemplateCtx, recipe_from_template,
+    recipe_from_template_json, recipe_templates, recipe_templates_json, steam_step_options,
 };
 pub use recipe_validate::{
     IssueCode, IssueTier, RecipeDeviceFacts, RecipeFacts, RecipeIssue, RecipeLibraryFacts,

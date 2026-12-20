@@ -32,7 +32,6 @@ import coffee.crema.core.StepView
 import coffee.crema.ui.HeatingAmber
 import coffee.crema.ui.MainUiState
 import coffee.crema.ui.QcSteam
-import coffee.crema.ui.STEP_MILKS
 import coffee.crema.ui.SteamLine
 import coffee.crema.ui.byMilk
 import coffee.crema.ui.components.CremaButton
@@ -49,14 +48,9 @@ import coffee.crema.ui.fmt
 import coffee.crema.ui.jugSub
 import coffee.crema.ui.milkName
 import coffee.crema.ui.steamSeconds
+import coffee.crema.ui.steamStepOptions
 import coffee.crema.ui.stepReason
 import coffee.crema.ui.theme.JetBrainsMono
-
-/** The milk a step gets when it is first set by milk: the flat white's. */
-private const val NEW_MILK_G = 130f
-
-/** A steam under 5 s is a purge: it would never count for the step. */
-private const val MIN_STEAM_S = 5.0
 
 /**
  * A Steam step's rows in its sheet (#856, design sections 1 to 5): by milk
@@ -82,7 +76,7 @@ internal fun SteamStepRows(
     CremaSegmentedButton(
         options = listOf(SegOption("milk", "By milk"), SegOption("time", "For a time")),
         value = if (milkG != null) "milk" else "time",
-        onChange = { how -> onField(StepField.MilkG(StepFieldMilkGInner(NEW_MILK_G.takeIf { how == "milk" }))) },
+        onChange = { how -> onField(StepField.MilkG(StepFieldMilkGInner(steamStepOptions.newMilkG.takeIf { how == "milk" }))) },
         modifier = Modifier.fillMaxWidth(),
         compact = true,
         enabled = !readOnly,
@@ -90,9 +84,9 @@ internal fun SteamStepRows(
     if (milkG != null) {
         Stepper("Milk", milkG, "g", 10.0, 1000.0, readOnly, step = 5.0) { onField(StepField.MilkG(StepFieldMilkGInner(it))) }
         RowLabel("Milk type")
-        val milk = d.milk ?: STEP_MILKS.first().first
+        val milk = d.milk ?: steamStepOptions.milks.first().id
         // A milk from a newer Crema stays in the list as it is.
-        val milks = STEP_MILKS.map { (id, name) -> SortKey(id, name) }
+        val milks = steamStepOptions.milks.map { SortKey(it.id, it.name) }
         CremaFilterDropdown(
             icon = "drop",
             keys = if (milks.any { it.id == milk }) milks else milks + SortKey(milk, milk),
@@ -117,7 +111,7 @@ internal fun SteamStepRows(
         Text("≈ ${steamSeconds(worked)}", style = TextStyle(fontFamily = JetBrainsMono, fontSize = 16.sp, fontWeight = FontWeight.Medium), color = MaterialTheme.colorScheme.onSurface)
         Note("From your calibration at ${flowText(flow)}")
     } else {
-        Stepper("Steam time", d.steamS ?: time?.seconds ?: ui.qcSteamTimeS, "s", MIN_STEAM_S, QcSteam.MAX_TIME_S, readOnly) { onField(StepField.SteamS(StepFieldSteamSInner(it))) }
+        Stepper("Steam time", d.steamS ?: time?.seconds ?: ui.qcSteamTimeS, "s", steamStepOptions.minSteamS.toDouble(), QcSteam.MAX_TIME_S, readOnly) { onField(StepField.SteamS(StepFieldSteamSInner(it))) }
         val most = "Up to ${steamSeconds(QcSteam.MAX_TIME_S.toFloat())}".takeIf { milkG == null }
         OwnOr(own = d.steamS != null, note = if (d.steamS == null) listOfNotNull("Machine’s", most).joinToString(". ") else most, reset = "Machine’s", readOnly = readOnly) {
             onField(StepField.SteamS(StepFieldSteamSInner(null)))
