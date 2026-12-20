@@ -1,5 +1,11 @@
 package coffee.crema.ui
 
+import org.robolectric.annotation.GraphicsMode
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.SemanticsActions
 import android.app.Application
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.testTag
@@ -462,6 +468,41 @@ class RunSectionVmTest {
 
     @Test @Config(qualifiers = "w411dp-h1600dp-xhdpi") fun `a phone's rows show the recipe`() = list(true)
     @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun `a tablet's rows show the recipe`() = list(false)
+
+    /** #1238: on a small tablet each row goes on two lines, as web's do; at 1280 dp on one. No name is cut short. */
+    private fun stacking(stacked: Boolean) {
+        list(false)
+        val named = hasTestTag("run-row-name") or hasTestTag("row-name")
+        // The four rows, each with its run read: both screens show them all.
+        compose.waitUntil(10_000) { VmHarness.idle(); compose.onAllNodes(named, useUnmergedTree = true).fetchSemanticsNodes().size == 4 }
+        compose.waitForIdle()
+        val names = compose.onAllNodes(named, useUnmergedTree = true).fetchSemanticsNodes()
+        val stars = compose.onAllNodesWithTag("row-stars", useUnmergedTree = true).fetchSemanticsNodes()
+        assertEquals(4, stars.size)
+        for (name in names) {
+            val text = name.config[SemanticsProperties.Text].joinToString()
+            val layout = mutableListOf<TextLayoutResult>()
+            name.config[SemanticsActions.GetTextLayoutResult].action?.invoke(layout)
+            assertFalse(layout.single().hasVisualOverflow, "“$text” is cut short")
+            // Its own row's stars: the nearest at or below the name's top (the row above's are above it).
+            val star = stars.filter { it.boundsInRoot.center.y >= name.boundsInRoot.top }.minBy { it.boundsInRoot.center.y - name.boundsInRoot.center.y }
+            // Stacked, the stars start under the name; on one line, after it.
+            assertEquals(stacked, star.boundsInRoot.left < name.boundsInRoot.right, "the stars of “$text” under its name")
+        }
+    }
+
+    // Real text measurement: legacy graphics measures text unlike a device.
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test @Config(qualifiers = "w1024dp-h768dp-land-mdpi") fun `on a small tablet each row goes on two lines`() = stacking(true)
+    // Real text measurement: legacy graphics measures text unlike a device.
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun `on a large tablet each row stays on one line`() = stacking(false)
+
+    @Test fun `rows stack below web's width, sooner with larger text`() {
+        assertTrue(coffee.crema.ui.screens.rowsStacked(320.dp, 1f))
+        assertFalse(coffee.crema.ui.screens.rowsStacked(480.dp, 1f))
+        assertTrue(coffee.crema.ui.screens.rowsStacked(480.dp, 1.15f))
+    }
 
     @Test @Config(qualifiers = "w411dp-h891dp-xhdpi") fun `on a phone the section opens the run's other shot and makes it again`() = walk(true)
     @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun `on a tablet the section opens the run's other shot and makes it again`() = walk(false)
