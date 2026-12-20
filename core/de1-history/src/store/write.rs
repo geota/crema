@@ -55,6 +55,18 @@ pub enum Write {
     Upsert(Vec<RowIn>),
     /// Backup run records merge before their shot rows.
     MergeRuns(Vec<String>),
+    /// [`Store::detach_from_run`].
+    DetachFromRun {
+        /// The shot.
+        shot_id: String,
+    },
+    /// [`Store::reattach_to_run`].
+    ReattachToRun {
+        /// The run it was taken out of.
+        run_id: String,
+        /// The shot.
+        shot_id: String,
+    },
     /// An indivisible local recipe capture, close and session checkpoint.
     RecipeCapture(Box<super::RecipeCaptureCommit>),
     /// [`Store::delete`].
@@ -569,6 +581,10 @@ fn write_in(
         Write::Upsert(rows) => upsert_in(tx, st, faults, rows),
         Write::MergeRuns(records) => {
             super::run::merge_runs_in(tx, st, faults, records).map(|(_, out)| out)
+        }
+        Write::DetachFromRun { shot_id } => super::run::detach_in(tx, st, faults, shot_id, rpc.2),
+        Write::ReattachToRun { run_id, shot_id } => {
+            super::run::reattach_in(tx, st, faults, run_id, shot_id, rpc.2)
         }
         Write::RecipeCapture(c) => super::recipe_capture::capture_in(tx, st, faults, c, rpc),
         Write::Delete(ids) => delete_in(tx, st, faults, ids, walking),

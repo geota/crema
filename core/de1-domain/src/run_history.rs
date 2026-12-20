@@ -94,7 +94,7 @@ fn part_index(value: &Value, step_id: &str) -> Result<usize, String> {
     Ok(i)
 }
 
-/// Outputs of a successful detach. Apply both in one store transaction.
+/// Outputs of a successful detach, or of its undo. Apply both in one store transaction.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct DetachRunShot {
     pub shot: Value,
@@ -163,15 +163,141 @@ pub fn detach_run_shot(
     }
     let detached_id = shot_id.to_owned();
     let updated = bumped(&run, now_ms)?;
+    // How the run ended before the first shot was taken out of it.
+    let status = detached_parts(&record)
+        .find_map(|p| p.pointer("/detachedFrom/runStatus").cloned())
+        .unwrap_or_else(|| record["status"].clone());
     let row = shot.as_object_mut().ok_or("Shot isn't an object")?;
-    row.remove("run");
-    row.remove("recipeName");
+    let link = row.remove("run");
+    let name = row.remove("recipeName");
+    record["parts"][i]["detachedFrom"] = json!({
+        "run": link,
+        "recipeName": name,
+        "status": record["parts"][i]["status"],
+        "runStatus": status,
+    });
     record["parts"][i]["shotId"] = Value::Null;
     record["parts"][i]["detachedShotId"] = json!(detached_id);
     record["parts"][i]["status"] = json!("notRun");
     record["status"] = json!("partial");
     record["updatedAt"] = json!(updated);
     Ok(DetachRunShot { shot, run: record })
+}
+
+/// The parts whose shot was taken out of the run.
+fn detached_parts(record: &Value) -> impl Iterator<Item = &Value> {
+    record["parts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| p.get("detachedShotId").is_some_and(|v| !v.is_null()))
+}
+
+/// The way back from [`detach_run_shot`]: the shot is linked again and its
+/// part is as it was. Both are changed as they are now, so a note on the
+/// shot or a late reading on the run stays. The run ends as it did before
+/// once none of its shots is out.
+///
+/// # Errors
+/// A shot that has been given a run or another recipe name since, a part
+/// that no longer says it was detached, or one that doesn't say what it was
+/// (detached by an older build).
+pub fn reattach_run_shot(
+    mut shot: Value,
+    mut record: Value,
+    now_ms: i64,
+) -> Result<DetachRunShot, String> {
+    let run = closed_record(&record)?;
+    if shot.get("runOnly").and_then(Value::as_bool) == Some(true)
+        || shot.get("brewMethod").and_then(Value::as_str).is_some()
+    {
+        return Err("This row cannot be put back as a shot".into());
+    }
+    if shot.get("run").is_some_and(|v| !v.is_null()) {
+        return Err("Shot is in a run already".into());
+    }
+    let shot_id = shot
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or("Missing shot id")?;
+    let step_id = detached_parts(&record)
+        .find(|p| p["detachedShotId"].as_str() == Some(shot_id))
+        .and_then(|p| p.get("stepId")?.as_str())
+        .ok_or("This run no longer says the shot was taken out")?;
+    let i = part_index(&record, step_id)?;
+    if !detached_at(&run, &record, i, shot_id) {
+        return Err("This step is no longer free".into());
+    }
+    let was = record["parts"][i]
+        .get("detachedFrom")
+        .cloned()
+        .ok_or("This run doesn't say where the shot was")?;
+    let link = was["run"].clone();
+    if RunRef::from_value(&link).is_none_or(|l| l.run_id != run.id || l.step_id != step_id) {
+        return Err("The shot's link is for another step".into());
+    }
+    let status = serde_json::from_value::<PartStatus>(was["status"].clone())
+        .ok()
+        .filter(|s| *s != PartStatus::NotRun)
+        .ok_or("Unreadable step status")?;
+    let run_status = was["runStatus"]
+        .as_str()
+        .filter(|s| matches!(*s, "complete" | "partial"))
+        .ok_or("Unreadable run status")?
+        .to_owned();
+    let name = was.get("recipeName").and_then(Value::as_str);
+    let now = shot.get("recipeName").and_then(Value::as_str);
+    if now.is_some() && now != name {
+        return Err("Shot has a different recipe name".into());
+    }
+    let updated = bumped(&run, now_ms)?;
+    let id = json!(shot_id);
+    let name = name.map(|n| json!(n));
+    let row = shot.as_object_mut().ok_or("Shot isn't an object")?;
+    row.insert("run".into(), link);
+    if let Some(name) = name {
+        row.insert("recipeName".into(), name);
+    }
+    let part = record["parts"][i]
+        .as_object_mut()
+        .ok_or("Step isn't an object")?;
+    part.remove("detachedShotId");
+    part.remove("detachedFrom");
+    part.insert("shotId".into(), id);
+    part.insert("status".into(), json!(status));
+    let others = detached_parts(&record).next().is_some();
+    record["status"] = if others {
+        json!("partial")
+    } else {
+        json!(run_status)
+    };
+    record["updatedAt"] = json!(updated);
+    Ok(DetachRunShot { shot, run: record })
+}
+
+/// Part `i` says that exactly this shot was taken out of it, and no other
+/// part owns or names the shot, even one this build can't read.
+fn detached_at(run: &RunRecord, record: &Value, i: usize, shot_id: &str) -> bool {
+    if run.status != RunStatus::Partial
+        || !matches!(&run.parts[i], RunPart::Known(p) if p.status == PartStatus::NotRun && matches!(p.detail, PartDetail::Shot { shot_id: None, .. }))
+        || record["parts"][i]
+            .get("detachedShotId")
+            .and_then(Value::as_str)
+            != Some(shot_id)
+    {
+        return false;
+    }
+    let Some(parts) = record["parts"].as_array() else {
+        return false;
+    };
+    let named = |key: &str| {
+        parts
+            .iter()
+            .filter(|p| p.get(key).and_then(Value::as_str) == Some(shot_id))
+            .count()
+    };
+    named("shotId") == 0 && named("detachedShotId") == 1
 }
 
 /// Clear a stale backup link only when the winning, readable run explicitly
@@ -183,9 +309,6 @@ pub fn clear_detached_run_ref(shot: &mut Value, record: &Value) -> bool {
     let Ok(run) = closed_record(record) else {
         return false;
     };
-    if run.status != RunStatus::Partial {
-        return false;
-    }
     let Some(link) = shot.get("run").and_then(RunRef::from_value) else {
         return false;
     };
@@ -205,28 +328,7 @@ pub fn clear_detached_run_ref(shot: &mut Value, record: &Value) -> bool {
     let Ok(i) = part_index(record, &link.step_id) else {
         return false;
     };
-    if !matches!(&run.parts[i], RunPart::Known(p) if p.status == PartStatus::NotRun && matches!(p.detail, PartDetail::Shot { shot_id: None, .. }))
-        || record["parts"][i]
-            .get("detachedShotId")
-            .and_then(Value::as_str)
-            != Some(shot_id)
-    {
-        return false;
-    }
-    // Do not clear an id that another part still owns, or if two markers
-    // disagree about its step (even if one part is opaque).
-    let Some(parts) = record["parts"].as_array() else {
-        return false;
-    };
-    if parts
-        .iter()
-        .any(|p| p.get("shotId").and_then(Value::as_str) == Some(shot_id))
-        || parts
-            .iter()
-            .filter(|p| p.get("detachedShotId").and_then(Value::as_str) == Some(shot_id))
-            .count()
-            != 1
-    {
+    if !detached_at(&run, record, i, shot_id) {
         return false;
     }
     let Some(row) = shot.as_object_mut() else {

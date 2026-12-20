@@ -176,6 +176,85 @@ pub(super) fn guard_shot_ref(
         .is_some_and(|record| de1_domain::clear_detached_run_ref(shot, &record)))
 }
 
+fn refused(why: impl Into<String>) -> Fail {
+    StoreError::Refused(why.into()).into()
+}
+
+/// A live shot's row.
+fn live_shot(tx: &Transaction<'_>, shot_id: &str) -> std::result::Result<Value, Fail> {
+    let raw: Option<String> = tx
+        .prepare_cached(
+            "SELECT row_json FROM shot WHERE id = ?1 AND hold_delete = 0 AND deleted_at IS NULL",
+        )?
+        .query_row([shot_id], |r| r.get(0))
+        .optional()?;
+    serde_json::from_str(&raw.ok_or_else(|| refused("Shot not found"))?)
+        .map_err(|e| refused(e.to_string()))
+}
+
+fn stored_run(tx: &Transaction<'_>, run_id: &str) -> std::result::Result<Value, Fail> {
+    let raw: Option<String> = tx
+        .prepare_cached("SELECT row_json FROM run WHERE id = ?1")?
+        .query_row([run_id], |r| r.get(0))
+        .optional()?;
+    serde_json::from_str(&raw.ok_or_else(|| refused("Run not found"))?)
+        .map_err(|e| refused(e.to_string()))
+}
+
+/// Both records of a detach or its undo.
+fn write_pair(
+    tx: &Transaction<'_>,
+    st: &mut TxState,
+    f: &Faults,
+    plan: &de1_domain::DetachRunShot,
+) -> std::result::Result<Outcome, Fail> {
+    let updated = plan.run.to_string();
+    let c = cols(&updated).map_err(refused)?;
+    if !put_run_in(tx, st, f, &c, &updated)? {
+        return Err(refused("Run changed before this"));
+    }
+    f.hit("detach.run")?;
+    upsert_in(tx, st, f, &[RowIn::new(plan.shot.to_string())])
+}
+
+pub(super) fn detach_in(
+    tx: &Transaction<'_>,
+    st: &mut TxState,
+    f: &Faults,
+    shot_id: &str,
+    now_ms: i64,
+) -> std::result::Result<Outcome, Fail> {
+    let shot = live_shot(tx, shot_id)?;
+    let link = shot
+        .get("run")
+        .and_then(de1_domain::RunRef::from_value)
+        .ok_or_else(|| refused("Shot has no recipe run"))?;
+    let record = stored_run(tx, &link.run_id)?;
+    let plan = de1_domain::detach_run_shot(shot, record, now_ms).map_err(refused)?;
+    write_pair(tx, st, f, &plan)
+}
+
+pub(super) fn reattach_in(
+    tx: &Transaction<'_>,
+    st: &mut TxState,
+    f: &Faults,
+    run_id: &str,
+    shot_id: &str,
+    now_ms: i64,
+) -> std::result::Result<Outcome, Fail> {
+    super::recipe_capture::guard_active_run(tx, run_id)?;
+    let shot = live_shot(tx, shot_id)?;
+    let record = stored_run(tx, run_id)?;
+    let plan = de1_domain::reattach_run_shot(shot, record, now_ms).map_err(refused)?;
+    let out = write_pair(tx, st, f, &plan)?;
+    // The row writer takes out a link that other evidence says is gone. Then
+    // the run must not say it owns the shot.
+    if live_shot(tx, shot_id)?.get("run") != plan.shot.get("run") {
+        return Err(refused("The shot can\u{2019}t be linked again"));
+    }
+    Ok(out)
+}
+
 impl Store {
     /// Restore in both Merge and Replace (§7.2): union by run id, with only
     /// strictly newer `updatedAt` replacing an existing record. Equal and
@@ -215,23 +294,20 @@ impl Store {
     /// or a store error. Neither record changes on failure.
     pub fn detach_from_run(&mut self, shot_id: &str, now_ms: i64) -> Result<Written> {
         let (out, st) = self.write("detach.commit", "detach.committed", |tx, st, f| {
-            let read: Option<String> = tx.prepare_cached("SELECT row_json FROM shot WHERE id = ?1 AND hold_delete = 0 AND deleted_at IS NULL")?
-                .query_row([shot_id], |r| r.get(0)).optional()?;
-            let raw = read.ok_or_else(|| StoreError::Refused("Shot not found".into()))?;
-            let shot: Value = serde_json::from_str(&raw).map_err(|e| StoreError::Refused(e.to_string()))?;
-            let link = shot.get("run").and_then(de1_domain::RunRef::from_value)
-                .ok_or_else(|| StoreError::Refused("Shot has no recipe run".into()))?;
-            let raw: Option<String> = tx.prepare_cached("SELECT row_json FROM run WHERE id = ?1")?.query_row([&link.run_id], |r| r.get(0)).optional()?;
-            let raw = raw.ok_or_else(|| StoreError::Refused("Run not found".into()))?;
-            let record = serde_json::from_str(&raw).map_err(|e| StoreError::Refused(e.to_string()))?;
-            let plan = de1_domain::detach_run_shot(shot, record, now_ms).map_err(StoreError::Refused)?;
-            let updated = plan.run.to_string();
-            let c = cols(&updated).map_err(StoreError::Refused)?;
-            if !put_run_in(tx, st, f, &c, &updated)? {
-                return Err(StoreError::Refused("Run changed before detach".into()).into());
-            }
-            f.hit("detach.run")?;
-            upsert_in(tx, st, f, &[RowIn::new(plan.shot.to_string())])
+            detach_in(tx, st, f, shot_id, now_ms)
+        })?;
+        Ok(out.written(&st))
+    }
+
+    /// The way back from [`Store::detach_from_run`], against both records as
+    /// they are now, in one transaction.
+    ///
+    /// # Errors
+    /// As [`Store::detach_from_run`], and a shot or run that changed so that
+    /// the shot's place isn't free any more. Neither record changes.
+    pub fn reattach_to_run(&mut self, run_id: &str, shot_id: &str, now_ms: i64) -> Result<Written> {
+        let (out, st) = self.write("detach.commit", "detach.committed", |tx, st, f| {
+            reattach_in(tx, st, f, run_id, shot_id, now_ms)
         })?;
         Ok(out.written(&st))
     }

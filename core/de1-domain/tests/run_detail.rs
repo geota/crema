@@ -315,3 +315,49 @@ fn a_guided_brew_from_before_recipes_shows_its_marks() {
     );
     assert_eq!(none.unwrap(), "null");
 }
+
+#[test]
+fn a_shot_that_can_be_taken_out_says_what_stays() {
+    let link = |step: &str| json!({"runId": "run:1", "stepId": step, "stepNo": 1, "stepCount": 2});
+    let linked = |id: &str, step: &str| {
+        let mut s = shot(36.0);
+        s["id"] = json!(id);
+        s["run"] = link(step);
+        s["recipeName"] = json!("Flat white");
+        s
+    };
+    let said = |parts: Value, shots: Value| -> Vec<Option<String>> {
+        let v = view(&json!({"run": run(&flat_white(), parts), "shots": shots}));
+        v.parts.into_iter().map(|p| p.take_out).collect()
+    };
+    let one = linked("shot:1", "s_shot0001");
+    assert_eq!(
+        said(parts(), json!([one])),
+        [
+            Some("Removed from Flat white \u{b7} the steam stays in the run".to_owned()),
+            None
+        ]
+    );
+    let mut three = parts();
+    three.as_array_mut().unwrap().extend([
+        json!({"kind": "shot", "stepId": "s_shot0002", "status": "done", "shotId": "shot:2"}),
+        json!({"kind": "water", "stepId": "s_water001", "status": "notRun"}),
+    ]);
+    assert_eq!(
+        said(three, json!([one]))[0].as_deref(),
+        Some("Removed from Flat white \u{b7} the steam and the other shot stay in the run")
+    );
+    let alone = json!([parts()[0]]);
+    assert_eq!(
+        said(alone, json!([one]))[0].as_deref(),
+        Some("Removed from Flat white")
+    );
+    // The history would refuse these, so they aren't offered.
+    let mut other = one.clone();
+    other["run"]["runId"] = json!("run:other");
+    let mut brew = one.clone();
+    brew["brewMethod"] = json!("v60");
+    for row in [shot(36.0), other, brew] {
+        assert_eq!(said(parts(), json!([row])), [None, None]);
+    }
+}

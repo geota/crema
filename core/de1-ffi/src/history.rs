@@ -1466,6 +1466,20 @@ impl HistoryDb {
             .map(Into::into)
     }
 
+    /// The way back from [`Self::detach_from_run`].
+    /// # Errors
+    /// A store error class; a shot or run that changed so that the shot's
+    /// place isn't free any more is refused, and neither is written.
+    pub fn reattach_to_run(
+        &self,
+        run_id: String,
+        shot_id: String,
+        now_ms: i64,
+    ) -> HResult<HistoryWritten> {
+        self.with(|s| s.reattach_to_run(&run_id, &shot_id, now_ms))
+            .map(Into::into)
+    }
+
     /// Append a measurement against the current closed record.
     /// # Errors
     /// A store error class; invalid measurement is refused.

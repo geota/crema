@@ -56,6 +56,7 @@ fn detach_keeps_history_and_unrelated_run_parts() {
     let mut expected = record();
     expected["parts"][0]["shotId"] = Value::Null;
     expected["parts"][0]["detachedShotId"] = json!("shot:example");
+    expected["parts"][0]["detachedFrom"] = json!({"run": shot()["run"], "recipeName": "Example drink", "status": "done", "runStatus": "complete"});
     expected["parts"][0]["status"] = json!("notRun");
     expected["status"] = json!("partial");
     expected["updatedAt"] = json!(21);
@@ -348,4 +349,246 @@ fn a_newer_explicit_owner_is_not_cleared_by_an_old_detach() {
         .unwrap();
     assert_eq!(row(&store), shot());
     assert_eq!(stored_run(&mut store), newer);
+}
+
+/// Two shots and a steam, all linked.
+fn two_shots(store: &mut Store) -> (Value, [Value; 2]) {
+    let mut rec = record();
+    rec["parts"].as_array_mut().unwrap().insert(
+        1,
+        json!({"kind":"shot","stepId":"s_shot2","status":"redone","shotId":"shot:second"}),
+    );
+    let mut second = shot();
+    second["id"] = json!("shot:second");
+    second["run"] = json!({"runId":"run:example","stepId":"s_shot2","stepNo":2,"stepCount":4});
+    seed(store, &rec);
+    store.upsert(&[RowIn::new(second.to_string())]).unwrap();
+    (rec, [shot(), second])
+}
+
+fn row_of(store: &mut Store, id: &str) -> Value {
+    let rows = store.get(&[id.into()]).unwrap();
+    serde_json::from_str(&rows[0].row_json).unwrap()
+}
+
+#[test]
+fn undo_puts_the_shot_and_the_run_back_as_they_were() {
+    let d = dir();
+    let mut store = create(&file(&d, "test.db"));
+    seed(&mut store, &record());
+    store.detach_from_run("shot:example", 30).unwrap();
+    let written = store
+        .reattach_to_run("run:example", "shot:example", 5)
+        .unwrap();
+    assert_eq!(written.change.upserted, ["shot:example"]);
+    assert_eq!(row(&store), shot());
+    assert_eq!(int(&store, "SELECT in_recipe FROM shot"), 1);
+    let mut expected = record();
+    expected["updatedAt"] = json!(31);
+    assert_eq!(stored_run(&mut store), expected);
+    assert!(store.derived_mismatches().unwrap().is_empty());
+    // And it can be taken out again.
+    store.detach_from_run("shot:example", 40).unwrap();
+    assert!(row(&store).get("run").is_none());
+}
+
+#[test]
+fn undo_keeps_what_was_edited_in_between() {
+    let d = dir();
+    let mut store = create(&file(&d, "test.db"));
+    seed(&mut store, &record());
+    store.detach_from_run("shot:example", 30).unwrap();
+    let mut edited = row(&store);
+    edited["metadata"] = json!({"notes":"A later note","rating":5});
+    store.upsert(&[RowIn::new(edited.to_string())]).unwrap();
+    store
+        .run_add_measurement("run:example", None, &measurement(), 35)
+        .unwrap();
+    let mut expected_run = stored_run(&mut store);
+    store
+        .reattach_to_run("run:example", "shot:example", 40)
+        .unwrap();
+    edited["run"] = shot()["run"].clone();
+    edited["recipeName"] = json!("Example drink");
+    assert_eq!(row(&store), edited);
+    expected_run["parts"][0] = record()["parts"][0].clone();
+    expected_run["status"] = json!("complete");
+    expected_run["updatedAt"] = json!(40);
+    assert_eq!(stored_run(&mut store), expected_run);
+}
+
+#[test]
+fn two_shots_taken_out_come_back_in_either_order() {
+    for order in [
+        ["shot:example", "shot:second"],
+        ["shot:second", "shot:example"],
+    ] {
+        let d = dir();
+        let mut store = create(&file(&d, "test.db"));
+        let (mut rec, rows) = two_shots(&mut store);
+        store.detach_from_run("shot:example", 30).unwrap();
+        store.detach_from_run("shot:second", 31).unwrap();
+        store.reattach_to_run("run:example", order[0], 32).unwrap();
+        // One is still out, so the run isn't whole.
+        assert_eq!(stored_run(&mut store)["status"], json!("partial"));
+        store.reattach_to_run("run:example", order[1], 33).unwrap();
+        rec["updatedAt"] = json!(33);
+        assert_eq!(stored_run(&mut store), rec, "{order:?}");
+        assert_eq!(row_of(&mut store, "shot:example"), rows[0]);
+        assert_eq!(row_of(&mut store, "shot:second"), rows[1]);
+    }
+}
+
+#[test]
+fn undo_failure_between_the_two_writes_rolls_back_both() {
+    for point in [
+        "run.row",
+        "detach.run",
+        "upsert.row",
+        "upsert.tags",
+        "detach.commit",
+    ] {
+        let d = dir();
+        let mut store = create(&file(&d, "test.db"));
+        seed(&mut store, &record());
+        store.detach_from_run("shot:example", 30).unwrap();
+        let (shot, run, seq) = (row(&store), stored_run(&mut store), store.write_seq());
+        store.faults().fail_at(point, 0);
+        assert!(
+            store
+                .reattach_to_run("run:example", "shot:example", 40)
+                .is_err(),
+            "{point}"
+        );
+        assert_eq!(row(&store), shot, "{point}");
+        assert_eq!(stored_run(&mut store), run, "{point}");
+        assert_eq!(store.write_seq(), seq, "{point}");
+    }
+}
+
+#[test]
+fn undo_is_refused_when_the_place_is_no_longer_free() {
+    type Change = fn(&mut Value, &mut Value);
+    let cases: [(&str, Change); 8] = [
+        ("the step has another shot", |_, run| {
+            run["parts"][0]["shotId"] = json!("shot:replacement");
+        }),
+        ("another step has the shot", |_, run| {
+            run["parts"][1]["shotId"] = json!("shot:example");
+        }),
+        ("the run doesn't say it was taken out", |_, run| {
+            run["parts"][0]["detachedShotId"] = Value::Null;
+        }),
+        ("an older build took it out", |_, run| {
+            run["parts"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("detachedFrom");
+        }),
+        ("the link is for another run", |_, run| {
+            run["parts"][0]["detachedFrom"]["run"]["runId"] = json!("run:other");
+        }),
+        ("the step's status can't be read", |_, run| {
+            run["parts"][0]["detachedFrom"]["status"] = json!("later");
+        }),
+        ("the shot has another run", |shot, _| {
+            shot["run"] = json!({"runId":"run:other","stepId":"s_shot","stepNo":1,"stepCount":1});
+        }),
+        ("the shot has another recipe's name", |shot, _| {
+            shot["recipeName"] = json!("Another drink");
+        }),
+    ];
+    for (why, change) in cases {
+        let d = dir();
+        let mut store = create(&file(&d, "test.db"));
+        seed(&mut store, &record());
+        store.detach_from_run("shot:example", 30).unwrap();
+        let (mut shot, mut run) = (row(&store), stored_run(&mut store));
+        change(&mut shot, &mut run);
+        run["updatedAt"] = json!(35);
+        store.put_run(&run.to_string()).unwrap();
+        store.upsert(&[RowIn::new(shot.to_string())]).unwrap();
+        let seq = store.write_seq();
+        assert!(
+            store
+                .reattach_to_run("run:example", "shot:example", 40)
+                .is_err(),
+            "{why}"
+        );
+        assert_eq!(row(&store), shot, "{why}");
+        assert_eq!(stored_run(&mut store), run, "{why}");
+        assert_eq!(store.write_seq(), seq, "{why}");
+    }
+}
+
+#[test]
+fn undo_is_refused_for_a_deleted_shot_and_for_one_that_is_in() {
+    let d = dir();
+    let mut store = create(&file(&d, "test.db"));
+    seed(&mut store, &record());
+    assert!(
+        store
+            .reattach_to_run("run:example", "shot:example", 30)
+            .is_err()
+    );
+    assert_eq!(stored_run(&mut store), record());
+    store.detach_from_run("shot:example", 30).unwrap();
+    let run = stored_run(&mut store);
+    store.delete(&["shot:example".into()]).unwrap();
+    assert!(
+        store
+            .reattach_to_run("run:example", "shot:example", 40)
+            .is_err()
+    );
+    assert_eq!(stored_run(&mut store), run);
+}
+
+#[test]
+fn a_backup_from_before_the_undo_does_not_take_the_shot_out_again() {
+    let d = dir();
+    let mut store = create(&file(&d, "test.db"));
+    seed(&mut store, &record());
+    store.detach_from_run("shot:example", 30).unwrap();
+    let backup = (row(&store), stored_run(&mut store));
+    store
+        .reattach_to_run("run:example", "shot:example", 40)
+        .unwrap();
+    let run = stored_run(&mut store);
+    store.merge_runs(&[backup.1.to_string()]).unwrap();
+    assert_eq!(stored_run(&mut store), run);
+    assert_eq!(row(&store), shot());
+}
+
+#[test]
+fn a_resent_detach_and_undo_are_applied_once() {
+    use de1_history::store::{Applied, Write};
+    let d = dir();
+    let mut store = create(&file(&d, "test.db"));
+    seed(&mut store, &record());
+    let out = Write::DetachFromRun {
+        shot_id: "shot:example".into(),
+    };
+    let back = Write::ReattachToRun {
+        run_id: "run:example".into(),
+        shot_id: "shot:example".into(),
+    };
+    let apply =
+        |store: &mut Store, seq: u64, w: &Write| store.apply("tab:example", seq, 30, w).unwrap();
+    assert!(matches!(apply(&mut store, 1, &out), Applied::Done(_)));
+    assert!(matches!(
+        apply(&mut store, 1, &out),
+        Applied::AlreadyApplied { .. }
+    ));
+    assert!(matches!(apply(&mut store, 2, &back), Applied::Done(_)));
+    assert!(matches!(
+        apply(&mut store, 2, &back),
+        Applied::AlreadyApplied { .. }
+    ));
+    assert_eq!(row(&store), shot());
+    // Refused for good: nothing written, and the next write isn't held up.
+    assert!(matches!(
+        apply(&mut store, 3, &back),
+        Applied::Refused { .. }
+    ));
+    assert!(matches!(apply(&mut store, 4, &out), Applied::Done(_)));
 }
