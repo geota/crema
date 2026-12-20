@@ -1218,6 +1218,26 @@ impl RecipeStep {
         }
     }
 
+    /// Whether this is a step from a newer Crema: one kept whole because it
+    /// has a kind, or requires something, this build doesn't know. A step of
+    /// a known kind that just won't decode is not.
+    pub(crate) fn is_newer(&self) -> bool {
+        let StepKind::Unknown(v) = &self.kind else {
+            return false;
+        };
+        let Some(kind) = v.get("kind").and_then(Value::as_str) else {
+            return false;
+        };
+        StepKindName::from_wire(kind).is_none()
+            || v.get("requires")
+                .and_then(Value::as_array)
+                .is_some_and(|tags| {
+                    tags.iter()
+                        .filter_map(Value::as_str)
+                        .any(|t| !KNOWN_STEP_TAGS.contains(&t))
+                })
+    }
+
     fn unknown(v: Value, fallback_id: &str) -> Self {
         let id = v
             .get("id")

@@ -807,7 +807,7 @@ class MainViewModel @JvmOverloads constructor(
             val result = coffee.crema.ui.recipes.RecipeShare.apply(
                 { f: String, j: String -> coffee.crema.core.recipeCall(f, j) }, preview,
                 recipeId = coffee.crema.core.newRecipeId(),
-                newProfileId = coffee.crema.core.newProfileId(),
+                newProfileIds = List(preview.profileCount) { coffee.crema.core.newProfileId() },
                 nowMs = System.currentTimeMillis(),
             ).getOrElse { notifyUser("Couldn’t import that recipe — ${it.message}"); return@launch }
             // Profiles first: a stored recipe never names a profile that isn't there yet.
@@ -893,6 +893,21 @@ class MainViewModel @JvmOverloads constructor(
         throw e
     } catch (_: Exception) {
         null
+    }
+
+    /** What [rows] say about the recipes they came from (§4.6, #1224), by row id. */
+    suspend fun runRows(rows: List<coffee.crema.history.ShotRow>): Map<String, coffee.crema.core.RunRowView> = try {
+        val units = coffee.crema.core.ViewUnits(weight = _ui.value.weightUnit, temp = _ui.value.tempUnit)
+        val recipes = guided.recipeDetailRows()
+        val ids = rows.mapNotNull { coffee.crema.ui.recipes.runIdOf(it.run) }.distinct()
+        val runs = if (ids.isEmpty()) emptyList() else library.runsJson(ids)
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            coffee.crema.ui.recipes.RunRows.views({ f, j -> coffee.crema.core.recipeCall(f, j) }, rows, runs, recipes, units)
+        }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        emptyMap()
     }
 
     private suspend fun coreShotRowOrNull(id: String): String? = try {

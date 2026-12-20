@@ -12,6 +12,7 @@ import type {
 	RecipeUpdateDiff,
 	RunDetailRecipe,
 	RunDetailView,
+	RunRowView,
 	ShotProfile,
 	SuggestedName
 } from '#lib/core/crema-core.js';
@@ -206,6 +207,15 @@ export function runDetailView(
 	return call<RunDetailView | null>('run_detail_view', { ...of, library, units: UNITS });
 }
 
+/** What each of `rows` says about its recipe in the History list (#1224), in their order; null = nothing. */
+export function runRowViews(
+	rows: readonly unknown[],
+	runs: readonly RunRecordJson[],
+	library: RunDetailRecipe[] | null
+): (RunRowView | null)[] {
+	return call<(RunRowView | null)[]>('run_row_views', { rows, runs, library, units: UNITS });
+}
+
 // ── The Crema share file (§7.3) ────────────────────────────────────────
 
 export interface ExportPlan {
@@ -226,7 +236,7 @@ export function recipeExportPlan(doc: RecipeDocJson): ExportPlan {
 
 /** One reference the import matches against this library. */
 export interface ImportMatch {
-	/** `profile`, `coffee`, `grinder` or `container:<step>`. */
+	/** `profile` (then `profile:2`, …), `coffee`, `grinder` or `container:<step>`. */
 	key: string;
 	/** The source's name for it. */
 	name?: string | null;
@@ -245,6 +255,8 @@ export interface ImportPreview {
 	matches: ImportMatch[];
 	clashes: string[];
 	unknownParts: string[];
+	/** What to say of the steps Crema will skip; null = it knows every step. */
+	skipNote?: string | null;
 	needsNewerCrema: boolean;
 	grind?: string | null;
 	steps: Record<string, unknown>[];
@@ -281,6 +293,9 @@ export function importLibrary(recipeNames: string[], recipeIds: string[]): unkno
 	};
 }
 
+/** Whether `m` is one of the recipe's profiles. */
+export const isProfileMatch = (m: ImportMatch): boolean => m.key === 'profile' || m.key.startsWith('profile:');
+
 export function importPreview(text: string, library: unknown): ImportPreview {
 	return call<ImportPreview>('recipe_import_preview', { text, library });
 }
@@ -290,7 +305,8 @@ export function importApply(
 	choices: {
 		recipeId: string;
 		nowMs: number;
-		newProfileId: string | null;
+		/** A fresh id for each profile match, in their order. */
+		newProfileIds: string[];
 		references: Record<string, string | null>;
 	}
 ): ImportResult {
