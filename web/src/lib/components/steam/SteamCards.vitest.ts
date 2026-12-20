@@ -216,6 +216,7 @@ describe('the calibration sheets', () => {
 		steam.draft = newDraft(0);
 		const add = vi.spyOn(steam, 'addPoint').mockResolvedValue('Calibrated at four flows already');
 		const c = render(CalibrateSteamSheet as never, { app: null });
+		expect(c.buttons().filter((b) => b?.startsWith('≈'))).toEqual(['≈ 55 °C', '≈ 60 °C', '≈ 65 °C']);
 		expect(c.button('Save').disabled).toBe(true);
 		const [milk, time] = [...document.querySelectorAll('input')] as HTMLInputElement[];
 		for (const [field, value] of [[milk, '150'], [time, '36']] as const) {
