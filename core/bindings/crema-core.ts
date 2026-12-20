@@ -10064,6 +10064,64 @@ export interface RunAction {
 	action: RunActionKind;
 }
 
+/** Some words of a line. The shells join them as they are. */
+export interface RunDetailText {
+	text: string;
+	/** What was asked, or what is missing: drawn quieter. */
+	quiet: boolean;
+}
+
+/** One step of the run. */
+export interface RunDetailPart {
+	/** Its place in the run, from 1. */
+	number: number;
+	/** The step's kind, for its tile; `None` = made on a newer Crema. */
+	kind?: StepKindName;
+	title: string;
+	/** What it did, against what was asked. */
+	value: RunDetailText[];
+	/** The second line: where a number came from, or why there is none. */
+	note?: string;
+	/** The history row its shot wrote, when that row was given. */
+	shotId?: string;
+}
+
+/** A recipe of the library, as far as Make again needs it. */
+export interface RunDetailRecipe {
+	id: string;
+	name?: string;
+	deletedAt?: number;
+	/** It needs a newer Crema: there, but it can't be made here. */
+	unreadable?: boolean;
+}
+
+/** The Recipe section of one history row. */
+export interface RunDetailView {
+	/** The recipe's name when it ran. */
+	name: string;
+	/** "Complete", "Partial"; `None` when the run doesn't say. */
+	status?: string;
+	/** Drawn as a warning. */
+	partial: boolean;
+	/** What follows the status: "3 min 10 s", "ended early". */
+	facts: string[];
+	parts: RunDetailPart[];
+	/** The recipe Make again arms; `None` hides it. */
+	makeAgain?: string;
+	/**
+	 * The recipe was deleted: the section says so and offers Save as recipe
+	 * from the run's copy.
+	 */
+	deleted: boolean;
+	/** When it was deleted, Unix ms, if the library still says. */
+	deletedAt?: number;
+	/**
+	 * The recipe as it was made ("Shot 18 → 36 g, then Steam 60 g milk"),
+	 * with [`Self::deleted`].
+	 */
+	madeAs?: string;
+}
+
 /**
  * Now, on both clocks: the core's monotonic ms (deadlines, the session
  * clock) and the wall clock (what the view's anchors and the record carry).
