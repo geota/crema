@@ -770,6 +770,10 @@ impl CremaCore {
         let timeout_s = self.machine_timeout(ActiveMode::Steam).as_secs_f32();
         let by_probe = cause == Some(StopCause::Auto(StopReason::MilkTemperature));
         let before_backstop = steaming.as_secs_f32() < timeout_s - TIMER_SLACK_S;
+        // Only a time the DE1 is known to hold can have ended it.
+        let timed_out = self
+            .known_steam_timeout()
+            .is_some_and(|t| steaming.as_secs_f32() >= t - TIMER_SLACK_S);
         let outcome = StopOutcome {
             end: if session.user_stopped || (cause.is_some() && !by_probe) {
                 SteamEnd::User
@@ -778,7 +782,7 @@ impl CremaCore {
             },
             // A dropped link hides whether the request arrived, and a steam
             // that ran to its timer ignored it (#1095).
-            stop_acknowledged: by_probe && !session.link_dropped && before_backstop,
+            stop_acknowledged: by_probe && !session.link_dropped && !timed_out,
         };
         let finish_c = session
             .stop

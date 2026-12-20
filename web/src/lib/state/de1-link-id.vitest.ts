@@ -2,6 +2,9 @@
  * #1029: the core keeps a wake across a link drop only for the same DE1, so
  * the shell names the DE1 of every new link, before it says the link is
  * ready. A real wasm core in a real `CremaApp`.
+ *
+ * These pin the id only: they call `onState` themselves, so they don't go
+ * through `De1Manager`'s `attach`, where the core is reset for another DE1.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';

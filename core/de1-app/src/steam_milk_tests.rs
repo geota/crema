@@ -1237,7 +1237,7 @@ mod steam_step {
         // The jug goes to the wand: the time stays, over a dropped link too.
         let _ = hold(&mut core, 0.0, 6_000, 8_000);
         assert_eq!(wanted(&core).0, 45.0);
-        core.steam_milk.new_link(None);
+        core.steam_milk.new_link(None, false);
         assert_eq!(wanted(&core).0, 25.0, "this link's DE1 isn't known yet");
         let _ = mmr(&mut core, MmrRegister::SerialNumber, SERIAL, 8_100);
         assert_eq!(wanted(&core).0, 45.0);

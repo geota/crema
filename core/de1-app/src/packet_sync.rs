@@ -580,18 +580,27 @@ impl CremaCore {
         true
     }
 
+    /// The steam timeout the DE1 is known to hold, seconds: none while it is
+    /// in doubt, or a write of it is still on its way.
+    pub(crate) fn known_steam_timeout(&self) -> Option<f32> {
+        self.steam_timeout_on_de1
+            .filter(|_| !self.timeout_in_doubt && self.idle_settings_pending.is_empty())
+            .map(f32::from)
+    }
+
     /// A new link generation began (a drop or a teardown): what was written
     /// is forgotten (so the seed read's reply isn't foreign), the
     /// foreign-restore budget is back, and the target is told afresh.
     pub(crate) fn packet_sync_new_generation(&mut self) {
         self.shot_settings_written = None;
+        let known = self.known_steam_timeout().is_some();
         let held = self.steam_timeout_on_de1.take().map(f32::from);
         self.idle_settings_pending.clear();
         self.settings_deferred = None;
         self.settings_landed = None;
         self.timeout_in_doubt = false;
         // The steam time set from milk was the old link's machine's (#847).
-        self.steam_milk.new_link(held);
+        self.steam_milk.new_link(held, known);
         self.foreign_restore_used = false;
         self.last_hot_water_target = None;
     }

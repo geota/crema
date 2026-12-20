@@ -198,6 +198,8 @@ struct LostLink {
     link_id: Option<String>,
     /// The steam timeout that DE1 held.
     timeout_s: Option<f32>,
+    /// Crema knew it, and wasn't in doubt.
+    timeout_known: bool,
 }
 
 /// The tracker (see the module docs). The switch and the persisted
@@ -280,13 +282,14 @@ impl SteamFromMilk {
     /// A new link generation (a drop or a teardown): everything bound to the
     /// DE1 goes, so the next link, maybe another machine, starts clean. A
     /// steam session survives a drop, and its facts with it: whose it was,
-    /// and the steam timeout that DE1 `held`.
-    pub(crate) fn new_link(&mut self, held: Option<f32>) {
+    /// and the steam timeout that DE1 `held`, if Crema `known` it to.
+    pub(crate) fn new_link(&mut self, held: Option<f32>, known: bool) {
         if self.steam_start.is_some() && self.steam_link.is_none() {
             self.steam_link = Some(LostLink {
                 serial: self.serial,
                 link_id: self.link_id.clone(),
                 timeout_s: held,
+                timeout_known: known,
             });
         }
         self.serial = None;
@@ -305,7 +308,7 @@ impl SteamFromMilk {
 
     /// [`CremaCore::reset`]: a new link, and no steam session either.
     pub(crate) fn link_lost(&mut self) {
-        self.new_link(None);
+        self.new_link(None, false);
         self.steam_stop = None;
         self.steam_start = None;
         self.steam_link = None;
@@ -907,9 +910,14 @@ impl CremaCore {
             }),
         };
         // Who stopped it, from the stop itself. A probe's the DE1 ignored until
-        // its own timer ended the steam is the machine's (#1095).
+        // its own timer ended the steam is the machine's (#1095), by a time
+        // the DE1 is known to have held.
         let steaming_s = steaming.as_secs_f32();
-        let timed_out = timeout_s.is_some_and(|t| steaming_s >= t - TIMER_SLACK_S);
+        let known_s = match &lost {
+            Some(link) => link.timeout_s.filter(|_| link.timeout_known),
+            None => self.known_steam_timeout(),
+        };
+        let timed_out = known_s.is_some_and(|t| steaming_s >= t - TIMER_SLACK_S);
         let by = match self.steam_milk.steam_stop.take() {
             Some(StopCause::Auto(StopReason::MilkTemperature)) if timed_out => SteamStopBy::Machine,
             Some(StopCause::Auto(StopReason::MilkTemperature)) => SteamStopBy::Probe,

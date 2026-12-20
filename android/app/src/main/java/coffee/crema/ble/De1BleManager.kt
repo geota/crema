@@ -960,11 +960,13 @@ class De1BleManager(
         if (firmwareExclusive) {
             nonFlashWritesInFlight.decrementAndGet()
             onStatus("DE1 $target write skipped — firmware update in progress")
+            order?.refused()
             return false
         }
         val d = device ?: run {
             nonFlashWritesInFlight.decrementAndGet()
             onStatus("Write ignored — DE1 not connected")
+            order?.refused()
             return false
         }
         var sent = true
@@ -998,6 +1000,9 @@ class De1BleManager(
                                     onStatus("DE1 $target write skipped — ${drop.why}")
                                     sent = false
                                 } else if (device !== d || firmwareExclusive || notIdle || !runCatching { beforeWrite() }.getOrDefault(false)) {
+                                    // The caller's own guard may not have been
+                                    // asked: say that nothing went (#1095).
+                                    order?.refused()
                                     sent = false
                                 } else {
                                     recordingDelivery(order) {
