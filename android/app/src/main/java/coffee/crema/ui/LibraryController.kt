@@ -1690,6 +1690,18 @@ class LibraryController(
     /** The run record [id] as stored, or null. */
     suspend fun runJson(id: String): String? = historyStore.runJson(id)
 
+    /** Shot [id] out of its recipe run ([HistoryStore.takeOutOfRun]). Throws with nothing changed. */
+    suspend fun takeOutOfRun(id: String) {
+        check(!restoreRunning()) { "A restore is running" }
+        historyStore.takeOutOfRun(id)
+    }
+
+    /** Its Undo ([HistoryStore.putBackInRun]). */
+    suspend fun putBackInRun(runId: String, id: String) {
+        check(!restoreRunning()) { "A restore is running" }
+        historyStore.putBackInRun(runId, id)
+    }
+
     /** The run records of [ids] as stored; a missing one is left out. */
     suspend fun runsJson(ids: List<String>): List<String> = historyStore.runsJson(ids)
 
@@ -3236,16 +3248,17 @@ class LibraryController(
 
         private suspend fun applyShotRows(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords): Int? {
             val replace = plan.mode == coffee.crema.core.RestoreMode.Replace
-            if (!historyStore.restoreRuns(records.parsed.runs)) return null
-            if (historyStore.usesSql) return applyShotsToStore(plan, records, replace)
+            var gone = emptyList<String>()
+            if (!historyStore.restoreRuns(records.parsed.runs) { gone = it }) return null
+            if (historyStore.usesSql) return applyShotsToStore(plan, records, replace, gone)
             // Series first, with no change to memory.
-            val first = coffee.crema.restore.nextShots(historyRows(), records.parsed.shots, plan.shots, replace, ::hasCurve, historyStore::rowFor)
+            val first = coffee.crema.restore.nextShots(historyRows(), records.parsed.shots, plan.shots, replace, hasCurve = ::hasCurve, rowOf = historyStore::rowFor)
             var failed = historyStore.writeSeriesOf(first.series)
             afterRestoreSeries?.invoke()
             // Then, over the rows as they are now: the legacy list is the file.
             var second = first
             editHistory { rows ->
-                second = coffee.crema.restore.nextShots(rows, records.parsed.shots, plan.shots, replace, ::hasCurve, historyStore::rowFor)
+                second = coffee.crema.restore.nextShots(rows, records.parsed.shots, plan.shots, replace, hasCurve = ::hasCurve, rowOf = historyStore::rowFor)
                 rows.with(second.next)
             }
             // Their heavy parts wait for the save (#310 P4a), staged only now: staged
@@ -3268,11 +3281,11 @@ class LibraryController(
          * instead keeps the union for good (its `runDeletes` skips ids still
          * listed), which loses nothing. The view takes the newest rows.
          */
-        private suspend fun applyShotsToStore(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords, replace: Boolean): Int? {
+        private suspend fun applyShotsToStore(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords, replace: Boolean, gone: List<String>): Int? {
             // Step 0 (M3): a row written after this is never in the wipe.
             restoreSeq = historyStore.restoreBegin()
             return coffee.crema.restore.restoreShots(
-                shotsDbRestore, plan, records, replace,
+                shotsDbRestore, plan, records, replace, gone,
                 afterSeries = { afterRestoreSeries?.invoke() },
                 beforeRemove = { beforeRestoreRemove?.invoke() },
             )

@@ -941,6 +941,42 @@ class HistoryFlipTest {
         }
     }
 
+    /** #1225: a captured recipe shot is the core's own row. */
+    @Test fun `a captured shot leaves its recipe and comes back, with only its link changed`() = runBlocking {
+        flipped(emptyList())
+        val link = """{"runId":"run:example","stepId":"s_shot0001","stepNo":1,"stepCount":2}"""
+        val raw = """{"formatVersion":3,"id":"shot:core","profileName":"Example profile","completedAt":1700000000000,"metadata":{"notes":"Sweet","rating":4,"dose":18,"yieldOut":36},
+            "record":{"duration":29400,"samples":[]},"recipeName":"Example drink","run":$link,"tags":[],"later":{"keep":true}}"""
+        val run = """{"id":"run:example","recipeId":"recipe:example","recipeName":"Example drink","recipe":{"v":1,"id":"recipe:example","name":"Example drink","createdAt":1,"updatedAt":1,"steps":[
+            {"id":"s_shot0001","kind":"shot","profile":{"type":"profile","id":"p-1","name":"Example profile"}},{"id":"s_steam001","kind":"steam","milkG":130}]},
+            "startedAt":1699999900000,"endedAt":1700000090000,"updatedAt":1700000090000,"status":"complete","endReason":"done","parts":[
+            {"kind":"shot","stepId":"s_shot0001","status":"done","shotId":"shot:core"},{"kind":"steam","stepId":"s_steam001","status":"done","weighedG":130,"ranS":33}]}"""
+        val bridge = HistoryDbBridge.openNow(historyDb, HistoryDbBridge.options(HistoryRole.AUTHORITY))
+        try {
+            bridge.now { it.mergeRuns(listOf(run)); it.upsert(listOf(coffee.crema.core.HistoryRowIn(raw))) }
+        } finally {
+            bridge.now { it.closeAll() }
+        }
+        val s = store()
+        s.boot()
+        fun truth() = coreJson.parseToJsonElement(s.truthRowJsonForTest("shot:core")!!) as kotlinx.serialization.json.JsonObject
+        val before = truth()
+        assertTrue(s.isNativeCaptureRow("shot:core"))
+
+        s.takeOutOfRun("shot:core")
+        assertEquals(kotlinx.serialization.json.JsonObject(before - "run" - "recipeName"), truth())
+        assertEquals(listOf(null, null, "Sweet"), s.row("shot:core")!!.let { listOf(it.run, it.recipeName, it.notes) })
+        assertEquals(listOf("run:example"), s.rows().filter { it.runOnly }.map { coffee.crema.ui.recipes.runIdOf(it.run) })
+        assertFailsWith<coffee.crema.core.HistoryDbException.Refused> { s.takeOutOfRun("shot:core") }
+
+        assertEquals(5, s.editNativeMetadata("shot:core") { it.copy(rating = 5) }!!.rating, "still edited while it is out")
+        s.putBackInRun("run:example", "shot:core")
+        assertEquals(before - "metadata", truth() - "metadata")
+        assertEquals(listOf(before["run"], "Example drink", 5), s.row("shot:core")!!.let { listOf(it.run, it.recipeName, it.rating) })
+        assertEquals(listOf("shot:core"), s.rows().map { it.id })
+        s.closeForTest()
+    }
+
     @Test fun `a failure after the copy says done never sends a write back to shots-db`() = runBlocking {
         stage1(shots("ad", 8))
         val old = bytesOfShotsDb()

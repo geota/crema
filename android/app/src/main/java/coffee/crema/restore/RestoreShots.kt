@@ -27,10 +27,11 @@ internal suspend fun restoreShots(
     plan: RestorePlan,
     records: RestoreRecords,
     replace: Boolean,
+    gone: Collection<String> = emptyList(),
     afterSeries: suspend () -> Unit = {},
     beforeRemove: suspend () -> Unit = {},
 ): Int? {
-    fun next(local: List<ShotRow>) = nextShots(local, records.parsed.shots, plan.shots, replace, to::hasCurve, to::rowFor)
+    fun next(local: List<ShotRow>) = nextShots(local, records.parsed.shots, plan.shots, replace, gone, to::hasCurve, to::rowFor)
     val first = next(to.rows())
     // Series first, before any row names them.
     var failed = to.writeSeries(first.series)

@@ -479,6 +479,26 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(recipeUndo) {
                     recipeUpdateSlot.follow(recipeUndo, onUndo = viewModel.recipeUpdates::undo, onDrop = viewModel.recipeUpdates::dropUndo)
                 }
+                // A shot taken out of its recipe (#1225): one Undo, the newest one's.
+                val takeOutSlot = remember(snackbarScope, snackbarHostState) {
+                    coffee.crema.ui.components.UndoMessageSlot(snackbarScope, snackbarHostState)
+                }
+                val takeOutUndo by viewModel.runTakeOut.undo.collectAsStateWithLifecycle()
+                LaunchedEffect(takeOutUndo) {
+                    takeOutSlot.follow(takeOutUndo, onUndo = viewModel.runTakeOut::undo, onDrop = viewModel.runTakeOut::drop)
+                }
+                val takeOutFailed by viewModel.runTakeOut.failed.collectAsStateWithLifecycle()
+                LaunchedEffect(takeOutFailed) {
+                    val notice = takeOutFailed ?: return@LaunchedEffect
+                    snackbarScope.launch {
+                        snackbarHostState.showActionMessage(
+                            notice.message,
+                            "Try again",
+                            onAction = { viewModel.runTakeOut.tryAgain(notice.seq) },
+                            onDrop = { viewModel.runTakeOut.dropFailed(notice.seq) },
+                        )
+                    }
+                }
                 // Flow calibration (#674): a change with Undo (Fixed, Relearn,
                 // an Auto change between shots).
                 val flowCalUi by viewModel.flowCal.ui.collectAsStateWithLifecycle()
