@@ -10515,6 +10515,64 @@ data class RunAction (
 	val action: RunActionKind
 )
 
+/// Some words of a line. The shells join them as they are.
+@Serializable
+data class RunDetailText (
+	val text: String,
+	/// What was asked, or what is missing: drawn quieter.
+	val quiet: Boolean
+)
+
+/// One step of the run.
+@Serializable
+data class RunDetailPart (
+	/// Its place in the run, from 1.
+	val number: UInt,
+	/// The step's kind, for its tile; `None` = made on a newer Crema.
+	val kind: StepKindName? = null,
+	val title: String,
+	/// What it did, against what was asked.
+	val value: List<RunDetailText>,
+	/// The second line: where a number came from, or why there is none.
+	val note: String? = null,
+	/// The history row its shot wrote, when that row was given.
+	val shotId: String? = null
+)
+
+/// A recipe of the library, as far as Make again needs it.
+@Serializable
+data class RunDetailRecipe (
+	val id: String,
+	val name: String? = null,
+	val deletedAt: Long? = null,
+	/// It needs a newer Crema: there, but it can't be made here.
+	val unreadable: Boolean? = null
+)
+
+/// The Recipe section of one history row.
+@Serializable
+data class RunDetailView (
+	/// The recipe's name when it ran.
+	val name: String,
+	/// "Complete", "Partial"; `None` when the run doesn't say.
+	val status: String? = null,
+	/// Drawn as a warning.
+	val partial: Boolean,
+	/// What follows the status: "3 min 10 s", "ended early".
+	val facts: List<String>,
+	val parts: List<RunDetailPart>,
+	/// The recipe Make again arms; `None` hides it.
+	val makeAgain: String? = null,
+	/// The recipe was deleted: the section says so and offers Save as recipe
+	/// from the run's copy.
+	val deleted: Boolean,
+	/// When it was deleted, Unix ms, if the library still says.
+	val deletedAt: Long? = null,
+	/// The recipe as it was made ("Shot 18 → 36 g, then Steam 60 g milk"),
+	/// with [`Self::deleted`].
+	val madeAs: String? = null
+)
+
 /// Now, on both clocks: the core's monotonic ms (deadlines, the session
 /// clock) and the wall clock (what the view's anchors and the record carry).
 @Serializable

@@ -158,6 +158,7 @@ pub mod recipe_validate;
 pub mod recipe_view;
 pub mod replay;
 pub mod retention_fit;
+pub mod run_detail;
 pub mod run_history;
 pub mod run_record;
 pub mod saver;
@@ -651,6 +652,10 @@ pub use recipe_view::{
 pub use replay::{
     ReplayMeta, ReplayMetaBean, ShotStartContext, fold_meta_jsonl, fold_meta_jsonl_json,
     shot_capture_context, shot_capture_context_json,
+};
+pub use run_detail::{
+    RunDetailPart, RunDetailRecipe, RunDetailText, RunDetailView, run_detail_view,
+    run_detail_view_json,
 };
 pub use run_history::{
     DetachRunShot, LegacyRunView, clear_detached_run_ref, detach_run_shot, legacy_run_view,
