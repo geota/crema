@@ -72,5 +72,5 @@ export {
 	type ShotCoffee
 } from './search';
 
-export { filterScopeKey, liveShot, selectedShot, shotStamp, type SelectionPin } from './selection';
+export { filterScopeKey, liveShot, selectedShot, shotStamp, shotTime, type SelectionPin } from './selection';
 

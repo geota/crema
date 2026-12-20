@@ -83,6 +83,8 @@
 	import { CHANNEL_META, drawnChannels, type ChartChannel } from '#lib/history/chart-readout.js';
 	import ChartModal from '#lib/components/shared/ChartModal.svelte';
 	import BeanPicker from './BeanPicker.svelte';
+	import RunSection from './RunSection.svelte';
+	import type { RunDetailView } from '#lib/core/crema-core.js';
 	import HeaderBlock from '#lib/components/brew/HeaderBlock.svelte';
 	import QuickStepper from '#lib/components/brew/QuickStepper.svelte';
 	import { doseProvenance } from '#lib/history/dose-edit.js';
@@ -104,7 +106,6 @@
 	import { phoneLayout } from '#lib/shell/phone.svelte.js';
 	import PhoneOverflowSheet, { type OverflowItem } from '#lib/shell/PhoneOverflowSheet.svelte';
 	import ArrowCounterClockwiseIcon from 'phosphor-svelte/lib/ArrowCounterClockwiseIcon';
-	import ArrowRightIcon from 'phosphor-svelte/lib/ArrowRightIcon';
 	import ArrowSquareOutIcon from 'phosphor-svelte/lib/ArrowSquareOutIcon';
 	import ArrowsOutIcon from 'phosphor-svelte/lib/ArrowsOutIcon';
 	import CaretDownIcon from 'phosphor-svelte/lib/CaretDownIcon';
@@ -134,6 +135,7 @@
 		onLogAgain = null,
 		onSaveAsRecipe = null,
 		updateRecipe = null,
+		recipeRun = null,
 		onUnsavedChange = null,
 		onPinnedChange = null,
 		phoneMenuOpen = $bindable(false),
@@ -205,6 +207,21 @@
 		 * or its recipe is gone or a built-in).
 		 */
 		updateRecipe?: { name: string; open: () => void } | null;
+		/**
+		 * The row's Recipe section (§4.6): what each step of its run asked and
+		 * did. `null` = not in a run, or the run can't be read.
+		 */
+		recipeRun?: {
+			view: RunDetailView;
+			shotTime: (id: string) => string | null;
+			openShot: (id: string) => void;
+			/** Whether Make again may pick now; says what to finish when not. */
+			mayMakeAgain: () => boolean;
+			/** Picks the recipe in Brew. Never starts anything. */
+			makeAgain: () => void;
+			/** Opens the recipe in the editor; null = a built-in, or gone. */
+			edit: { name: string; open: () => void } | null;
+		} | null;
 		/**
 		 * Pin or unpin the shot (#311): a pinned shot keeps its raw capture past
 		 * the limit and is exempt from cleanup.
@@ -876,6 +893,28 @@
 		void goto(resolve('/'));
 	}
 
+	/** Make again (§4.6): it leaves the page, so unsaved edits are discarded first. */
+	async function makeAgain(): Promise<void> {
+		if (!recipeRun?.mayMakeAgain()) return;
+		if (unsaved && !(await confirmDiscardChanges())) return;
+		discardEdits();
+		recipeRun?.makeAgain();
+	}
+	/** The Recipe section's ⋯: on a phone it rides the bar's ⋮ sheet. */
+	const recipeMenu = $derived.by(() => {
+		if (!recipeRun) return [];
+		const edit = recipeRun.edit;
+		const asNew = recipeRun.view.makeAgain != null ? onSaveAsRecipe : null;
+		return [
+			...(edit
+				? [{ id: 'edit-recipe', icon: 'ph-duotone ph-pencil-simple', label: `Edit ${edit.name}`, sub: 'This cup keeps the recipe as it was made.', onclick: edit.open }]
+				: []),
+			...(asNew
+				? [{ id: 'save-new-recipe', icon: 'ph-duotone ph-copy', label: 'Save as a new recipe…', sub: 'Its targets, not what was poured.', onclick: () => asNew(shotId) }]
+				: [])
+		];
+	});
+
 	/**
 	 * Share = hand someone the link to an uploaded copy. Copies it and offers
 	 * Open; falls back to opening when the clipboard is unavailable.
@@ -961,12 +1000,14 @@
 					sub: 'Community v2 (.shot.json)',
 					onclick: downloadCommunity
 				},
+				...recipeMenu,
 				...pinItem,
 				...del
 			];
 		}
 		return [
 			discard,
+			...recipeMenu,
 			{
 				id: 'load',
 				icon: ArrowCounterClockwiseIcon,
@@ -1338,6 +1379,22 @@
 	<span class="pshot-leg" style:color><i></i>{label}</span>
 {/snippet}
 
+{#snippet recipeSection(phone: boolean)}
+	{#if recipeRun}
+		<RunSection
+			view={recipeRun.view}
+			rowId={shotId}
+			{phone}
+			shotTime={recipeRun.shotTime}
+			onOpenShot={recipeRun.openShot}
+			onMakeAgain={() => void makeAgain()}
+			update={updateRecipe}
+			onSave={onSaveAsRecipe && (() => onSaveAsRecipe?.(shotId))}
+			menu={recipeMenu.map((m) => ({ icon: m.icon, title: m.label, sub: m.sub, onclick: m.onclick }))}
+		/>
+	{/if}
+{/snippet}
+
 {#if phoneLayout.current}
 	<!-- Android's `PhoneShotDetail`: the strip, the chart, the metrics, the
 	     quality report, the journal, and the two foot actions. The rest of the
@@ -1360,6 +1417,8 @@
 				{/if}
 				<CaretDownIcon aria-hidden="true" />
 			</button>
+
+			{@render recipeSection(true)}
 
 			{#if hasSamples(shot) && curveWaiting}
 				<div class="pshot-chart pshot-chart-empty" aria-busy={!loadFailed} data-testid="curve-loading">
@@ -1522,18 +1581,7 @@
 					<CoffeeIcon aria-hidden="true" /> Start from shot
 				</button>
 			{/if}
-			{#if updateRecipe}
-				<button
-					type="button"
-					class="pshot-btn"
-					onclick={() => updateRecipe?.open()}
-					aria-label="Update {updateRecipe.name} from this"
-					data-testid="update-recipe-btn"
-				>
-					<ArrowRightIcon aria-hidden="true" /> Update…
-				</button>
-			{/if}
-			{#if onSaveAsRecipe}
+			{#if onSaveAsRecipe && !recipeRun}
 				<button type="button" class="pshot-btn" onclick={() => onSaveAsRecipe?.(shotId)} data-testid="save-as-recipe-btn">
 					Save as recipe…
 				</button>
@@ -1677,19 +1725,7 @@
 				]}
 			/>
 			{/if}
-			{#if updateRecipe}
-				<button
-					type="button"
-					class="st-btn st-btn-secondary"
-					onclick={() => updateRecipe?.open()}
-					title="Choose what this cup should change in the recipe"
-					data-testid="update-recipe-btn"
-				>
-					<ArrowRightIcon aria-hidden="true" />
-					Update {updateRecipe.name} from this
-				</button>
-			{/if}
-			{#if onSaveAsRecipe}
+			{#if onSaveAsRecipe && !recipeRun}
 				<button
 					type="button"
 					class="st-btn st-btn-secondary"
@@ -1771,6 +1807,8 @@
 			/>
 		</div>
 	</div>
+
+	{@render recipeSection(false)}
 
 	<!-- Chart -->
 	{#if (hasSamples(shot) || brewSampleCountOf(shot) > 0) && curveWaiting}

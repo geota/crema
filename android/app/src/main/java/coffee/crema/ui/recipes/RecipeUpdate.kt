@@ -59,7 +59,7 @@ import java.util.Locale
  * is one save with one Undo.
  */
 
-private fun string(e: JsonElement?): String? = (e as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
+internal fun string(e: JsonElement?): String? = (e as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
 
 /** The run a history row's `run` link names. */
 internal fun runIdOf(link: JsonElement?): String? = string((link as? JsonObject)?.get("runId"))
