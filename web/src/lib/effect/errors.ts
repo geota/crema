@@ -106,3 +106,9 @@ export class GrinderConnectStepFailed extends Data.TaggedError('GrinderConnectSt
 	readonly step: string;
 	readonly cause: unknown;
 }> {}
+
+/** A step of the milk thermometer's connect program failed (`thermometerConnectProgram`). */
+export class ThermometerConnectStepFailed extends Data.TaggedError('ThermometerConnectStepFailed')<{
+	readonly step: string;
+	readonly cause: unknown;
+}> {}

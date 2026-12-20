@@ -56,6 +56,7 @@ export class CoreTicker {
 	#scale = false;
 	#doseScale = false;
 	#grinder = false;
+	#thermometer = false;
 
 	constructor(private readonly deps: CoreTickerDeps) {}
 
@@ -92,8 +93,14 @@ export class CoreTicker {
 		this.#follow();
 	}
 
+	/** Follow the milk thermometer's link state: its deadlines run on this clock (#854). */
+	onThermometerState(state: BleConnectionState): void {
+		this.#thermometer = TICKING.has(state);
+		this.#follow();
+	}
+
 	#follow(): void {
-		if (this.#de1 || this.#scale || this.#doseScale || this.#grinder) this.start();
+		if (this.#de1 || this.#scale || this.#doseScale || this.#grinder || this.#thermometer) this.start();
 		else this.stop();
 	}
 

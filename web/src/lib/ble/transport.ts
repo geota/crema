@@ -131,10 +131,17 @@ const GATT_CONNECT_TIMEOUT_MS = 20_000;
 /** Longest any other GATT operation (lookup, subscribe, read, write) may run. */
 const GATT_OP_TIMEOUT_MS = 10_000;
 
+/**
+ * Longest an optional subscribe may hold the queue ({@link
+ * BleDevice.startOptionalNotifications}): a stop waits behind it.
+ */
+const OPTIONAL_SUBSCRIBE_TIMEOUT_MS = 2_000;
+
 /** Exported for tests. */
 export const GATT_TIMEOUTS = {
 	connectMs: GATT_CONNECT_TIMEOUT_MS,
-	operationMs: GATT_OP_TIMEOUT_MS
+	operationMs: GATT_OP_TIMEOUT_MS,
+	optionalMs: OPTIONAL_SUBSCRIBE_TIMEOUT_MS
 } as const;
 
 /** A GATT operation that never settled within its time limit. */
@@ -828,6 +835,28 @@ export class BleDevice implements De1Transport {
 		this.subscriptions.set(characteristicUuid.toLowerCase(), {
 			serviceUuid,
 			characteristicUuid
+		});
+	}
+
+	/**
+	 * Subscribe to a characteristic the link works without — see
+	 * {@link De1Transport.startOptionalNotifications}. Not {@link bounded}: a
+	 * timeout there drops the link. Not recorded, so never replayed.
+	 */
+	startOptionalNotifications(
+		serviceUuid: string,
+		characteristicUuid: string,
+		guard: () => boolean
+	): Promise<boolean> {
+		return this.gattQueue.enqueue(async () => {
+			if (!guard()) return false;
+			this.assertLive();
+			await withGattTimeout(
+				this.subscribeRaw(serviceUuid, characteristicUuid),
+				OPTIONAL_SUBSCRIBE_TIMEOUT_MS,
+				'optional subscribe'
+			);
+			return true;
 		});
 	}
 
