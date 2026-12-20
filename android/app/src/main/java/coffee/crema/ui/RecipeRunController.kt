@@ -105,18 +105,28 @@ fun runLive(view: RecipeRunView?): Boolean =
 fun runArmedOrLive(view: RecipeRunView?): Boolean =
     view?.runId != null && (view.phase == RunPhase.Armed || runLive(view))
 
+/** A recipe's steps beside its shot; [current] is null with no run. */
+internal data class ShotSteps(val steps: List<StepView>, val current: String?)
+
 /**
  * A recipe's shot runs or is starting (#856, X56): Brew shows the espresso
- * page, with the recipe's steps in the Phase card's place.
+ * page, with these steps in the Phase card's place. They are the armed or live
+ * run's, or with none (a shot begun at the group head) the selected recipe's
+ * own ([preview]). Null: no shot, or a recipe without a Shot step.
  */
-internal fun MainUiState.recipeShot(): Boolean = recipeRun.onRecipes && recipeRun.armedOrLive && recipeRun.pullsShot &&
-    (shotStarting || shotInProgress || machineStateName == MachineState.Espresso)
+internal inline fun MainUiState.recipeShot(preview: () -> List<StepView>?): ShotSteps? {
+    if (!recipeRun.onRecipes || !(shotStarting || shotInProgress || machineStateName == MachineState.Espresso)) return null
+    val run = recipeRun.view?.takeIf { recipeRun.armedOrLive }
+    val steps = if (run != null) ShotSteps(run.steps, run.activeStep()?.id) else ShotSteps(preview().orEmpty(), null)
+    return steps.takeIf { s -> s.steps.any { it.kind == StepKindName.Shot } }
+}
 
 /** The live run has pulled a shot, and the chart still holds its curve. */
 internal fun MainUiState.recipeCurve(): Boolean =
     recipeRun.live && recipeRun.pullsShot && recipeRun.view?.runId == recipeRun.shotRunId
 
-/** The state the espresso cards show a recipe's shot from: its own cup's targets. */
+/** The state the espresso cards show a recipe's shot from: its own cup's
+ *  targets. With no run the DE1 pulls the picked profile, so they stay its. */
 internal fun MainUiState.onRecipeShot(): MainUiState = copy(resolvedCup = recipeRun.shotCup ?: resolvedCup)
 
 /** The same for the cards that read a profile's targets. */

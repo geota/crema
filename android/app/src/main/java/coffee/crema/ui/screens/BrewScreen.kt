@@ -5,7 +5,6 @@ import coffee.crema.ui.brewlog.StopContainer
 import coffee.crema.ui.brewlog.StopContent
 import coffee.crema.ui.onRecipeShot
 import coffee.crema.ui.recipeCurve
-import coffee.crema.ui.recipeShot
 import coffee.crema.ui.recipeShotProfile
 import coffee.crema.ui.weightChipInput
 import coffee.crema.ui.doseStepperLine
@@ -247,7 +246,8 @@ fun BrewScreen(
     // The recipe boot's runner brews any recipe, one only it can run too (#1066).
     val runnerRecipe = ui.runnerRecipe()
     // Its shot shows on the espresso page (#856, X56), with the step's own targets.
-    val recipeShot = runnerRecipe != null && ui.recipeShot()
+    val shotSteps = coffee.crema.ui.brewlog.rememberRecipeShot(vm, ui, runnerRecipe)
+    val recipeShot = shotSteps != null
     val shotUi = if (recipeShot) ui.onRecipeShot() else ui
     val shotProfile = if (recipeShot) ui.recipeShotProfile() else active
     // What shows only at rest goes as a recipe's shot starts.
@@ -438,9 +438,9 @@ fun BrewScreen(
                         }
                     } else null
                     val steamRun = ui.steamRun()
-                    if (recipeShot) {
+                    if (shotSteps != null) {
                         // As tall as its steps; Stop conditions stay at the column's foot.
-                        Box(Modifier.weight(1f)) { coffee.crema.ui.brewlog.RecipeShotSteps(ui.recipeRun, phone = false) }
+                        Box(Modifier.weight(1f)) { coffee.crema.ui.brewlog.RecipeShotSteps(shotSteps, phone = false) }
                     } else if (mode != null && steamRun != null) {
                         // Steam from milk weight (#848): when it stops, −5 s and Stop.
                         LiveReadouts(vm.live) { live ->

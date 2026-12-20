@@ -1077,7 +1077,6 @@ internal class MachineSessionController(
     private fun readRecipeShot(poured: Boolean = false) {
         val run = uiState().recipeRun
         val runId = run.view?.runId?.takeIf { run.armedOrLive && run.pullsShot }
-        if (runId == null && !poured) return
         val cup = if (runId != null && uiState().mirror == null) coreCup() else null
         updateUi { it.copy(recipeRun = it.recipeRun.copy(shotCup = cup, shotRunId = if (poured) runId else it.recipeRun.shotRunId)) }
         if (cup != null) readStopTargets()

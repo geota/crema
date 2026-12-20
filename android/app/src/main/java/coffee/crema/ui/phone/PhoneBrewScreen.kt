@@ -3,7 +3,6 @@ package coffee.crema.ui.phone
 import coffee.crema.ui.brewlog.StopContainer
 import coffee.crema.ui.brewlog.StopContent
 import coffee.crema.ui.onRecipeShot
-import coffee.crema.ui.recipeShot
 import coffee.crema.ui.rememberVessel
 import coffee.crema.ui.steamRun
 import coffee.crema.ui.tileVessel
@@ -172,7 +171,8 @@ fun PhoneBrewScreen(
     val runnerRecipe = ui.runnerRecipe()
     val manual = manualRecipe != null || runnerRecipe != null
     // Its shot shows on the espresso page (#856, X56), with the step's own targets.
-    val recipeShot = runnerRecipe != null && ui.recipeShot()
+    val shotSteps = coffee.crema.ui.brewlog.rememberRecipeShot(vm, ui, runnerRecipe)
+    val recipeShot = shotSteps != null
 
     var quickOpen by remember { mutableStateOf(false) }
     var devicesOpen by rememberDevicesSheetOpen(ui)
@@ -313,7 +313,7 @@ fun PhoneBrewScreen(
                 LiveReadouts(vm.live) { live ->
                     RunningBody(
                         ui = if (recipeShot) ui.onRecipeShot() else ui, live = live, modifier = Modifier.weight(1f),
-                        steps = { if (recipeShot) coffee.crema.ui.brewlog.RecipeShotSteps(ui.recipeRun, phone = true) },
+                        steps = { if (shotSteps != null) coffee.crema.ui.brewlog.RecipeShotSteps(shotSteps, phone = true) },
                         flowChip = { coffee.crema.ui.components.FlowCalChip(flowCalUi.view, compact = true, onOpen = vm.flowCal::open) },
                     )
                 }

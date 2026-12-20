@@ -67,7 +67,8 @@ import coffee.crema.ui.LiveReadouts
 import coffee.crema.ui.MainUiState
 import coffee.crema.ui.MainViewModel
 import coffee.crema.ui.RecipeRunUi
-import coffee.crema.ui.activeStep
+import coffee.crema.ui.ShotSteps
+import coffee.crema.ui.recipeShot
 import coffee.crema.ui.components.CremaButton
 import coffee.crema.ui.components.CremaButtonVariant
 import coffee.crema.ui.components.CremaCard
@@ -463,15 +464,19 @@ private fun RunStepsCard(run: RecipeRunUi, modifier: Modifier, scroll: Boolean) 
     }
 }
 
+/** The steps Brew shows beside [recipe]'s shot, or null when it shows another page. */
+@Composable
+internal fun rememberRecipeShot(vm: MainViewModel, ui: MainUiState, recipe: coffee.crema.ui.DocRecipe?): ShotSteps? =
+    recipe?.let { ui.recipeShot { remember(it.id, ui.brewLibrary) { vm.recipePreviewSteps(it.id) } } }
+
 /**
  * The recipe's steps beside its shot (#856, X56), in the Phase card's place on
  * the espresso page; the list follows the current step. On a phone each step
  * is one line and two show, so the whole chart fits under them.
  */
 @Composable
-internal fun RecipeShotSteps(run: RecipeRunUi, phone: Boolean, modifier: Modifier = Modifier) {
-    val steps = run.view?.steps.orEmpty()
-    val at = steps.indexOfFirst { it.id == run.view?.activeStep()?.id }
+internal fun RecipeShotSteps(shot: ShotSteps, phone: Boolean, modifier: Modifier = Modifier) {
+    val at = shot.steps.indexOfFirst { it.id == shot.current }
     val list = rememberLazyListState(at.coerceAtLeast(0))
     LaunchedEffect(at) { if (at >= 0) list.animateScrollToItem(at) }
     val line = with(LocalDensity.current) { 20.sp.toDp() } + 9.dp
@@ -480,7 +485,7 @@ internal fun RecipeShotSteps(run: RecipeRunUi, phone: Boolean, modifier: Modifie
             Modifier.fillMaxWidth().padding(vertical = if (phone) 4.dp else 8.dp).then(if (phone) Modifier.heightIn(max = line * 2) else Modifier),
             state = list,
         ) {
-            itemsIndexed(steps, key = { _, s -> s.id }) { i, s ->
+            itemsIndexed(shot.steps, key = { _, s -> s.id }) { i, s ->
                 if (phone) ShotStepLine(s, current = i == at, Modifier.height(line)) else RunStepRow(s, current = i == at)
             }
         }

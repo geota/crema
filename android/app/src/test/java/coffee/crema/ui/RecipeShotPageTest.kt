@@ -206,6 +206,43 @@ class RecipeShotPageTest {
         assertTrue(chart.bottom - chart.top >= 100.dp, "room for its axes: $chart")
     }
 
+    /** A shot from the group head with no run armed: the recipe's steps, none current. */
+    private fun groupHead(phone: Boolean) {
+        brew(phone) { shot -> listOf(shot("s_shot0001", 31), hand("s_serve001", "Serve")) }
+        // An earlier run's shot had the step's targets.
+        arm()
+        start()
+        pour()
+        de1(2, 0)
+        VmHarness.onMain("ended") { vm.recipeRun.act(RunActionKind.End) }
+        VmHarness.idleUntil("the recipe ended") { !run.armedOrLive }
+        val own = assertNotNull(ui.activeProfile()).yieldOut
+        pour()
+        assertTrue(!run.armedOrLive)
+        shotPage("from the group head")
+        seen("Serve")
+        assertTrue(!there("recipe-run-step-current"), "no step is current")
+        // The DE1 pulls the picked profile, so these are its targets.
+        seen(if (phone) "/ %.1f g".format(own) else "target %.1f g".format(own))
+        de1(2, 0)
+        compose.waitForIdle()
+        assertTrue(!there("recipe-shot-steps") && !there("recipe-curve"), "its page is back")
+    }
+
+    @Test
+    fun `a group-head shot with no run armed is on the espresso page on the tablet`() = groupHead(phone = false)
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun `a group-head shot with no run armed is on the espresso page on the phone`() = groupHead(phone = true)
+
+    @Test
+    fun `a group-head shot keeps the page of a recipe without a Shot step`() {
+        brew(phone = false) { listOf(hand("s_one00001", "Warm"), hand("s_serve001", "Serve")) }
+        pour()
+        assertTrue(!there("recipe-shot-steps") && there("recipe-run-ready"))
+    }
+
     /** The curve is the run's own shot's, whatever its step says. */
     @Test
     fun `a Shot step skipped shows no earlier shot's curve`() {
@@ -227,9 +264,7 @@ class RecipeShotPageTest {
     @Test
     fun `a start cancelled shows no earlier shot's curve, and keeps the run's own`() {
         brew(phone = false) { shot -> listOf(shot("s_shot0001", 31), shot("s_shot0002", 40), hand("s_serve001", "Serve")) }
-        // Before any run: not the recipe's shot, so its page stays.
         pour()
-        assertTrue(!there("recipe-shot-steps") && there("recipe-run-ready"))
         de1(2, 0)
         assertTrue(vm.live.value.shotTelemetry.isNotEmpty())
         arm()
