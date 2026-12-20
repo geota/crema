@@ -14,7 +14,6 @@ import { followOtherTabs, isJsonObject, readStore, writeStore } from '#lib/utils
 
 /** localStorage key for the persisted document. */
 export const STEAM_CALIBRATION_KEY = 'crema.steam-calibration.v1';
-/** The store's name in the storage notices. */
 
 /** The core calls the store needs. */
 export interface SteamCalibrationCore {
