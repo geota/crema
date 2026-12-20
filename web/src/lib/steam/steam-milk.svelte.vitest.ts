@@ -219,8 +219,8 @@ describe('Settings › Steam from milk weight', () => {
 			await steamFor(20_000);
 			// The example is the newest point's milk until a weigh sets a time.
 			expect(steam.summary.flows.map((f) => [f.flowMlS, f.seconds, f.points.length])).toEqual([
-				[expect.closeTo(0.8), 48, 1],
-				[expect.closeTo(1.2), 34, 1]
+				[expect.closeTo(1.2), 34, 1],
+				[expect.closeTo(0.8), 48, 1]
 			]);
 			expect(steam.summary.stops).toBe(1);
 			await steam.removePoint(2);
