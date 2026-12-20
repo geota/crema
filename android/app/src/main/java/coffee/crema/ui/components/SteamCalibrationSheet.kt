@@ -197,7 +197,7 @@ fun SteamPointsSheet(row: SteamCalibrationFlow, unit: String, tempUnit: String, 
                 last = i == row.points.lastIndex,
             ) { CremaButton({ onDelete(point.atMs) }, variant = CremaButtonVariant.Outlined, label = "Delete") }
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        if (wide) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp), horizontalArrangement = Arrangement.End) {
             CremaButton(onClose, label = "Done")
         }
@@ -241,5 +241,5 @@ fun SteamFromMilkRows(
     if (!gate.unknown) CremaSettingsRow(
         "Recorded stops", "Kept on this device for this DE1. It keeps the newest 500; after that each new stop drops the oldest.",
         last = true, gate = gate,
-    ) { CremaMonoReadout(stops.toString()) }
+    ) { CremaMonoReadout(stops.toString(), strong = true) }
 }
