@@ -30,8 +30,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -46,6 +49,7 @@ import coffee.crema.ui.SteamDone
 import coffee.crema.ui.SteamLine
 import coffee.crema.ui.SteamMilkUi
 import coffee.crema.ui.SteamNote
+import coffee.crema.ui.SteamStepCard
 import coffee.crema.ui.fmt
 import coffee.crema.ui.line
 import coffee.crema.ui.milkText
@@ -179,6 +183,8 @@ fun SteamRunCard(
     onStopSooner: (() -> Unit)?,
     onStop: () -> Unit,
     modifier: Modifier = Modifier,
+    /** Inside a recipe's step card (#856), which draws the surface: no card of its own. */
+    bare: Boolean = false,
 ) {
     val color = CremaTheme.telemetry.modeSteam
     val elapsedS = elapsedMs / 1000f
@@ -187,7 +193,7 @@ fun SteamRunCard(
     val counter = if (stopsAtS == null) fmt("%.1f", elapsedS) else fmt("%.1f / %.0f", elapsedS, stopsAtS)
     val tagged = modifier.testTag("steam-run")
     val puffLine = if (run.appStop) "The wand puffs until you purge it." else "The wand puffs until you purge it at the group head."
-    if (wide) SteamCard(tagged, eyebrow = "Mode") {
+    if (wide || bare) SteamCard(tagged, eyebrow = "Mode", bare) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                 PhIcon("cloud", sizeDp = 16, tint = color)
@@ -263,6 +269,66 @@ fun SteamDoneCard(done: SteamDone, wide: Boolean, unit: String, onTopUp: () -> U
     }
 }
 
+/**
+ * A recipe's Steam step on the runner's step card, before it steams (#856,
+ * design sections 6, 7 and 11): the milk to pour, the time set for it, or why
+ * none is, then the wand. [poured] is how much of the recipe's milk is in the
+ * jug, 0 to 1. Start steam, or the group head, starts it.
+ */
+@Composable
+fun SteamStepBody(card: SteamStepCard, poured: Float, groupHead: Boolean, onCalibrate: (() -> Unit)?, modifier: Modifier = Modifier) {
+    Column(modifier.fillMaxWidth().testTag("steam-step"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            when (card.kind) {
+                SteamStepCard.Kind.Set -> PhIcon("check", sizeDp = 16, tint = CremaTheme.telemetry.success)
+                SteamStepCard.Kind.NotSet -> PhIcon("warning", sizeDp = 16, tint = HeatingAmber)
+                else -> Unit
+            }
+            SteamTitle(card.title, wide = true)
+        }
+        if (card.kind == SteamStepCard.Kind.Weigh) SteamBar(
+            poured.coerceIn(0f, 1f), CremaTheme.telemetry.weight,
+            Modifier.semantics { contentDescription = "Milk in the jug"; progressBarRangeInfo = ProgressBarRangeInfo(poured.coerceIn(0f, 1f), 0f..1f) },
+        )
+        card.sub?.let {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(it, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (card.calibrate && onCalibrate != null) CalibrateLink(MaterialTheme.colorScheme.onSurfaceVariant, onCalibrate)
+            }
+        }
+        if (card.ready) Text(
+            if (groupHead) "Press Steam on the group head." else "Wand in the milk, then start steam.",
+            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface,
+        )
+    }
+}
+
+/**
+ * The minute after a recipe steamed (#856, design sections 9 to 11), on the
+ * Done card or under the next step: what was steamed, the wand, and Top up
+ * 5 s. Once the DE1 holds the 5 s, Start steam is here: the big button is the
+ * recipe's. Only for a DE1 at rest: both would end whatever it is doing.
+ */
+@Composable
+fun SteamAfter(done: SteamDone, onTopUp: () -> Unit, onStart: () -> Unit, modifier: Modifier = Modifier) {
+    Column(
+        modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }.testTag("steam-after"),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (done.topUp == SteamTopUp.Set) {
+            SteamTitle("Set to 5 s", wide = true)
+            SteamSub("Wand back in the milk.")
+            CremaButton(onStart, variant = CremaButtonVariant.Tonal, label = "Start steam")
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SteamTitle("Steamed ${steamSeconds(done.steamedS)}", wide = false, Modifier.weight(1f))
+                StripPill("Top up 5 s", onTopUp, enabled = done.topUp == SteamTopUp.Offered)
+            }
+            Text("Wipe the wand. The DE1 purged it.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+        }
+    }
+}
+
 @Composable
 private fun SteamTitle(text: String, wide: Boolean, modifier: Modifier = Modifier) = Text(
     text, modifier,
@@ -283,7 +349,11 @@ private fun MonoMeta(text: String, color: Color = MaterialTheme.colorScheme.onSu
 
 /** The tablet's card in the Brew column. */
 @Composable
-private fun SteamCard(modifier: Modifier, eyebrow: String = "Steam", content: @Composable ColumnScope.() -> Unit) {
+private fun SteamCard(modifier: Modifier, eyebrow: String = "Steam", bare: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+    if (bare) {
+        Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp), content = content)
+        return
+    }
     CremaCard(modifier.fillMaxWidth()) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Eyebrow(eyebrow)
@@ -317,8 +387,8 @@ private fun StripPill(label: String, onClick: () -> Unit, enabled: Boolean = tru
 }
 
 @Composable
-private fun SteamBar(fraction: Float, color: Color) {
-    Box(Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(999.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest)) {
+private fun SteamBar(fraction: Float, color: Color, modifier: Modifier = Modifier) {
+    Box(modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(999.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest)) {
         Box(Modifier.fillMaxWidth(fraction).fillMaxHeight().clip(RoundedCornerShape(999.dp)).background(color))
     }
 }

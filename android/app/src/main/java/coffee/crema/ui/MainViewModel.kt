@@ -734,6 +734,21 @@ class MainViewModel @JvmOverloads constructor(
     /** A new, blank recipe in the editor. */
     fun newRecipeDoc(owner: String): Boolean = guided.docEdits.openNew(owner)
 
+    /** The drink [template] in the editor (#856): the bag's own profile for its shot, else Brew's. Only a drink with a shot needs one. */
+    fun newRecipeFromTemplate(owner: String, template: coffee.crema.core.RecipeTemplateInfo): Boolean {
+        val s = effectiveState()
+        val profile = s.activeProfile() ?: s.profiles.firstOrNull()
+        if (profile == null && coffee.crema.core.StepKindName.Shot.string in template.kinds) {
+            notifyUser("Add a profile first: a drink needs one for its shot")
+            return false
+        }
+        val ctx = coffee.crema.core.TemplateCtx(
+            bagProfileLink = s.activeBag()?.linkedProfileId != null,
+            currentProfile = profile?.let { coffee.crema.core.ShotProfile(id = it.id, name = it.name, beanProfile = false) },
+        )
+        return guided.docEdits.openTemplate(owner, template.slug, ctx)
+    }
+
     /** Save the editor's recipe and close it. */
     fun saveRecipeDoc(): String? = guided.docEdits.save()
 
@@ -943,9 +958,9 @@ class MainViewModel @JvmOverloads constructor(
         viewModelScope.launch { recipeRun.armAndStart(recipeId) }
     }
 
-    /** Take [kind] on the run, on [stepId] or the step it lands on. */
-    fun recipeAct(kind: coffee.crema.core.RunActionKind, stepId: String? = null) {
-        viewModelScope.launch { recipeRun.act(kind, stepId) }
+    /** Take [kind] on the run, on [stepId] or the step it lands on; with [pressed], only if the run is still there. */
+    fun recipeAct(kind: coffee.crema.core.RunActionKind, stepId: String? = null, pressed: RunPress? = null) {
+        viewModelScope.launch { recipeRun.act(kind, stepId, pressed) }
     }
 
     /** "↺ Not part of this recipe" on the offered machine step. */
@@ -4088,6 +4103,12 @@ class MainViewModel @JvmOverloads constructor(
         val now = effectiveState()
         if (now.sheetSteam() != button) return
         if (button != SheetSteam.Steam) stopShot() else if (now.sheetSteamReady()) steam()
+    }
+
+    /** Start steam in a recipe's Top up: Brew's Steam, only on a DE1 at rest.
+     *  Hot water or a shot may have begun since it was drawn, and steam ends either. */
+    fun tapRecipeTopUpSteam() {
+        if (effectiveState().steamAtRest()) steam()
     }
 
     /** Start hot water (see [steam]). */

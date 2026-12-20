@@ -12,8 +12,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 
 /** A Bookoo as the cup scale on [vm]'s core, for the container tests (#670). Nothing is on a radio. */
-internal class VesselScale(private val vm: MainViewModel) {
-    private var clock = 0uL
+internal class VesselScale(private val vm: MainViewModel, private var clock: ULong = 0uL) {
 
     /** Each tare the app wrote, by the scale it went to. */
     val tares = java.util.concurrent.CopyOnWriteArrayList<ScaleRole>()

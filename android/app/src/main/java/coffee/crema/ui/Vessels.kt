@@ -6,7 +6,9 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import coffee.crema.beans.wireWeightUnit
+import coffee.crema.ble.ScaleBleManager
 import coffee.crema.core.Container
+import coffee.crema.core.ContainerShape
 import coffee.crema.core.EventVesselChangedInner
 import coffee.crema.core.MachineState
 import coffee.crema.core.MeasureView
@@ -67,6 +69,21 @@ val MainUiState.cupScaleBusy: Boolean
  *  the tile reads the shot's own weight, as Yield and Ratio do. */
 fun MainUiState.tileVessel(cup: VesselReadout?): VesselReadout? =
     cup.takeUnless { shotInProgress || machineStateName == MachineState.Espresso }
+
+/**
+ * A recipe's milk is on the dose scale (#856): the core weighs the jug on
+ * either. The jug weighed, else any jug; the cup scale's wins while it stands
+ * there ([cup] is that scale's readout).
+ */
+fun MainUiState.milkOnDose(live: LiveTelemetry, cup: VesselReadout?): Boolean {
+    if (scaleState != ScaleBleManager.State.READY && doseScale.connected) return true
+    val weighed = steamMilk.view?.let { it.containerId ?: it.step?.containerId }
+    fun jugOn(role: ScaleRole): Boolean {
+        val id = live.vessel(role).containerId ?: return false
+        return if (weighed != null) id == weighed else containers.any { it.id == id && it.shape == ContainerShape.Jug }
+    }
+    return jugOn(ScaleRole.Dose) && (!jugOn(ScaleRole.Cup) || cup?.muted == true)
+}
 
 /** The weight Yield and Ratio read between shots: what's in the container, as the tile
  *  shows it, or the scale's own with none on. Milk isn't coffee: it counts as an empty

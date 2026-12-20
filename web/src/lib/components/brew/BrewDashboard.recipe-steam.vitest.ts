@@ -20,7 +20,7 @@ import { flushSync, mount, unmount } from 'svelte';
 import WithAppContext from '#lib/testing/WithAppContext.svelte';
 import BrewDashboard from './BrewDashboard.svelte';
 import { NO_DOSE_SCALE, NO_VESSEL } from '#lib/state/ui-state.svelte.js';
-import { CalibrationSource, RunPhase, ScaleRole, VesselSource } from '#lib/core/crema-core.js';
+import { CalibrationSource, RunPhase, ScaleRole, VesselSource, type ConnectSweepSettings } from '#lib/core/crema-core.js';
 import type { CoreOutput, CremaCore } from '#lib/core/index.js';
 import { recipeJournal } from '#lib/history-db/recipe-capture.js';
 import { Env, openTab } from '#lib/history-db/test-kit.js';
@@ -73,6 +73,9 @@ test('a flat white: the milk sets the steam time, Start steam starts it, Top up 
 	explicitTicks(app);
 	const { core } = app as unknown as { core: CremaCore };
 	const apply = (out: CoreOutput) => (app as unknown as { applyCoreOutput: (out: CoreOutput) => void }).applyCoreOutput(out);
+	// A DE1 that takes each write, the idle-only ones while it is idle.
+	const { de1 } = app as unknown as { de1: { writeCharacteristic: (t: string, d: Uint8Array, guard?: () => boolean) => Promise<boolean> } };
+	vi.spyOn(de1, 'writeCharacteristic').mockImplementation(async (_target, _data, guard) => guard?.() ?? true);
 	getRecipeStore().putDoc(RECIPE);
 	getBrewSelectionStore().pickRecipe(RECIPE.id);
 	const host = document.body.appendChild(document.createElement('div'));
@@ -121,6 +124,7 @@ test('a flat white: the milk sets the steam time, Start steam starts it, Top up 
 		await feed('De1ShotSettings', new Uint8Array([0, 148, 12, 80, 108, 60, 36, 93, 0]));
 		await feed('De1MmrRead', ghcInfoReply(0));
 		await feed('De1MmrRead', mmrReply(0x803830, 4242));
+		apply(await drive(core.connectSweep({} as ConnectSweepSettings, performance.now())));
 		await drive(app.setSteamFlow(1.2));
 		await drive(core.connectScale('BOOKOO_SC', []));
 		apply(await drive(core.setContainers(beans.containers)));
@@ -154,6 +158,7 @@ test('a flat white: the milk sets the steam time, Start steam starts it, Top up 
 		const seconds = steam.view?.step?.time.seconds;
 		expect(seconds).toBe(28);
 
+		await vi.advanceTimersByTimeAsync(1_000);
 		await tap();
 		expect(started).toHaveBeenCalledTimes(2);
 		expect(started.mock.lastCall?.[0]).toMatchObject({ stepId: 's_steam001' });

@@ -13,8 +13,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use typeshare::typeshare;
 
-use crate::recipe::{RECIPE_DOC_V, RecipeDoc, migrated_step_id};
+use crate::recipe::{MilkKind, RECIPE_DOC_V, RecipeDoc, migrated_step_id};
 use crate::recipe_edit::ShotProfile;
+use crate::recipe_rules::STEAM_STEP_MIN_S;
 
 const TEMPLATES_JSON: &str = include_str!("../recipes/templates.json");
 
@@ -56,6 +57,55 @@ pub struct RecipeTemplateInfo {
     pub kinds: Vec<String>,
     /// Checked with a barista.
     pub checked: bool,
+}
+
+/// A milk a Steam step can name.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MilkOption {
+    /// Its wire name, the step's `milk`.
+    pub id: String,
+    pub name: String,
+}
+
+/// What the editor of a Steam step offers (#856).
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SteamStepOptions {
+    /// The milks; the first is the default.
+    pub milks: Vec<MilkOption>,
+    /// The milk a step gets when it is first set by milk, grams: the flat
+    /// white's.
+    pub new_milk_g: f32,
+    /// The shortest steam time, seconds: a shorter steam is a purge and never
+    /// counts for the step.
+    pub min_steam_s: u32,
+}
+
+#[must_use]
+pub fn steam_step_options() -> SteamStepOptions {
+    let flat_white = templates().iter().find(|t| t.slug == "flat-white");
+    let milk_g = flat_white.and_then(|t| t.steps.iter().find_map(|s| s.get("milkG")?.as_f64()));
+    SteamStepOptions {
+        milks: MilkKind::OFFERED
+            .iter()
+            .map(|m| MilkOption {
+                id: m.wire().to_owned(),
+                name: m.name().to_owned(),
+            })
+            .collect(),
+        #[allow(clippy::cast_possible_truncation)]
+        new_milk_g: milk_g.unwrap_or_default() as f32,
+        min_steam_s: STEAM_STEP_MIN_S,
+    }
+}
+
+/// [`steam_step_options`] as JSON.
+#[must_use]
+pub(crate) fn steam_step_options_json() -> String {
+    serde_json::to_string(&steam_step_options()).unwrap_or_default()
 }
 
 /// The templates, in the sheet's order.
@@ -177,6 +227,32 @@ mod tests {
     }
 
     /// Only a drink with a Shot needs a profile.
+    #[test]
+    fn a_steam_step_offers_its_milks_and_starts_at_the_flat_whites() {
+        let o = steam_step_options();
+        let names: Vec<_> = o
+            .milks
+            .iter()
+            .map(|m| (m.id.as_str(), m.name.as_str()))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("dairy", "Dairy"),
+                ("dairyLowFat", "Low-fat"),
+                ("oat", "Oat"),
+                ("soy", "Soy"),
+                ("almond", "Almond"),
+                ("coconut", "Coconut"),
+            ]
+        );
+        assert_eq!((o.new_milk_g, o.min_steam_s), (130.0, 5));
+        // Each is a milk the step knows, not one kept as a stranger's word.
+        for m in o.milks {
+            assert!(!matches!(MilkKind::from_wire(m.id), MilkKind::Other(_)));
+        }
+    }
+
     #[test]
     fn a_drink_with_no_shot_needs_no_profile() {
         let none = TemplateCtx {
