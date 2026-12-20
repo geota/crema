@@ -53,7 +53,7 @@ test("an armed run's Start now begins the first step that runs here", async () =
 	const { RecipeRun } = await import('./recipe-run.svelte');
 	let run!: InstanceType<typeof RecipeRun>;
 	const stop = $effect.root(() => {
-		run = new RecipeRun({ app: () => app, weighScaleConnected: () => false });
+		run = new RecipeRun({ app: () => app, scaleConnected: () => false });
 	});
 	try {
 		const core = (app as unknown as { core: import('#lib/core/index.js').CremaCore }).core;
