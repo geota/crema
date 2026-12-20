@@ -1191,6 +1191,41 @@ class HeadlessWindowTest {
         }
     }
 
+    /** The same with the core holding the wake back for now (a write it
+     *  waits for): the window waits with it. */
+    @Test
+    fun keep_awake_held_back_as_the_idle_sleep_lands_keeps_the_window() {
+        awake()
+        port.idleSleep()
+        window.keepAwake(window.windowId)
+        port.fence = HeadlessOutcome.NOT_READY
+        report(asleep = true)
+        assertEquals(HeadlessWindow.Phase.Connecting, window.phase)
+        port.fence = null
+        // The core's next tick sends it.
+        port.report(true)
+        window.check()
+        assertEquals(listOf("wake", "sleep", "wake"), port.writes)
+        assertEquals(HeadlessWindow.Phase.Waking, window.phase)
+    }
+
+    /** Keep awake's wake went out, then Sleep now, all before the window
+     *  heard the idle Sleep's report: the Sleep still goes out once the wake
+     *  lands. */
+    @Test
+    fun a_sleep_now_behind_keep_awakes_wake_still_goes_out() {
+        awake()
+        port.idleSleep()
+        port.report(true)
+        window.keepAwake(window.windowId)
+        window.sleepNow(window.windowId)
+        window.onMachineState(true)
+        report(asleep = false)
+        assertEquals(listOf("wake", "sleep", "wake", "sleep"), port.writes)
+        report(asleep = true)
+        assertNull(window.phase)
+    }
+
     /** Sleep now the core can't take yet (a profile upload's guard) waits in
      *  the core and goes out on the window's next admission, never asked
      *  again. */

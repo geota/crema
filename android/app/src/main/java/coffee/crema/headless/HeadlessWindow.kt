@@ -452,7 +452,7 @@ class HeadlessWindow(private val port: WindowPort) {
                 deadline = port.now() + WAKING_TIMEOUT_MS
             }
             Phase.Awake -> if (asleep) {
-                if (!wakeStands()) {
+                if (!askStands()) {
                     port.log("Headless window $windowId: the DE1 is asleep")
                     end()
                     return
@@ -460,7 +460,7 @@ class HeadlessWindow(private val port: WindowPort) {
                 // Keep awake, asked as the core's Sleep was landing: this is
                 // that Sleep's report, not the end. The core wakes the DE1
                 // again (drive sees it go out).
-                port.log("Headless window $windowId: the DE1 fell asleep before Keep awake, waking it")
+                port.log("Headless window $windowId: the DE1 fell asleep, $reason still stands")
                 phase = Phase.Connecting
                 deadline = port.now() + WAKING_TIMEOUT_MS
             }
@@ -469,9 +469,9 @@ class HeadlessWindow(private val port: WindowPort) {
         drive()
     }
 
-    /** The window's newest ask is a wake the DE1 hasn't answered yet, as the
-     *  core has it now (#1029 1027b-10). */
-    private fun wakeStands(): Boolean = !reason.sleep && intent?.let {
+    /** The DE1 hasn't answered the window's newest ask yet, as the core has
+     *  it now: a report that doesn't end it is older (#1029 1027b-10). */
+    private fun askStands(): Boolean = intent?.let {
         when (port.status(it)) {
             PowerStatus.Waiting, PowerStatus.Sent -> true
             else -> false
