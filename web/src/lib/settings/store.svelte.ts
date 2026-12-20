@@ -423,7 +423,7 @@ export interface Settings {
 	 */
 	grinderInDevices: boolean;
 	/**
-	 * Devices → Grinder's "Apply bag settings to the grinder" (A16): a bag
+	 * Devices → Grinder's "Apply bag and recipe settings to the grinder" (A16, #861): a bag
 	 * pick sets the grinder's preset and speeds, with an Undo on Brew. On by
 	 * default. Shared with Android (`CommonSettings.grinderApplySettings`,
 	 * unset when on), so a backup restores it on either shell.

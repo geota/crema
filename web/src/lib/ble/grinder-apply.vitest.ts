@@ -18,6 +18,11 @@ import { getSettingsStore } from '#lib/settings/index.js';
 import { getGrinderLinkStore } from '#lib/grinder/connected-link.svelte.js';
 import { getGrinderFollow } from '#lib/grinder/follow.svelte.js';
 import { grinderApplyNote } from '#lib/grinder/apply.js';
+import { getRecipeStore } from '#lib/brew/recipes.svelte.js';
+import { getBrewSelectionStore } from '#lib/brew/selection.svelte.js';
+import { pickBrewRecipe } from '#lib/brew/load-verdict.js';
+import { appBoot } from '#lib/state/app-boot.svelte.js';
+import { dismissToast, getToasts } from '#lib/components/shared/toast.svelte.js';
 import { resetBrewGrindForTest } from '#lib/brew/grind-session.svelte.js';
 import { quickSavePlan, runQuickSave, type QuickSaveDeps } from '#lib/brew/quick-save.js';
 import { effectiveCremaProfile, getProfileStore, newProfileId } from '#lib/profiles/index.js';
@@ -121,6 +126,7 @@ beforeEach(() => {
 	getSettingsStore().reset();
 	getGrinderFollow().reset();
 	resetBrewGrindForTest();
+	for (const t of getToasts()) dismissToast(t.id);
 });
 
 afterEach(async () => {
@@ -193,7 +199,7 @@ function note(app: Awaited<ReturnType<typeof connectedApp>>['app']) {
 	return grinderApplyNote(
 		app.state.current.grinderApply,
 		app.grinderApplyFor,
-		{ beanId: lib.activeBeanId, grinderId: lib.activeGrinderId },
+		{ beanId: lib.activeBeanId, grinderId: lib.activeGrinderId, recipeId: null },
 		() => void app.undoGrinderApply()
 	);
 }
@@ -320,5 +326,127 @@ describe("a bag pick sets the grinder (GW3)", () => {
 		const row = lib.getBean('bag-guji')!.grinds!.find((g) => g.grinderId === t.motto.id)!;
 		expect(row.grind).toBe('450');
 		expect(row.settings).toMatchObject({ grindRpm: 1250, feedRpm: 30 });
+	});
+});
+
+/** A pour-over recipe with `settings` for the Motto 80 (none: no grinder settings). */
+function recipe(id: string, settings?: Record<string, unknown>) {
+	const store = getRecipeStore();
+	const made = store.saveEdit({ ...store.builtins[0], id, name: 'Placeholder brew' });
+	const doc = store.doc(made.id)!;
+	store.putDoc({ ...doc, grinderSettings: settings ? [{ grinderModel: MOTTO, settings }] : [] });
+	return made.id;
+}
+
+/** Brew's messages that are about the grinder. */
+const messages = () =>
+	getToasts()
+		.filter((t) => /^(BOOKOO Motto|Grinder settings|Couldn't set)/.test(t.message))
+		.map((t) => t.message);
+
+describe('a recipe pick sets the grinder (#861)', () => {
+	// Only the recipe boot brews a recipe with grinder settings.
+	beforeEach(() => void (appBoot.kind = 'recipes'));
+	afterEach(() => void (appBoot.kind = null));
+
+	it('makes one submission, wins over the bag, says so on Brew, and Undo puts the grinder back', async () => {
+		const t = await connectedApp();
+		bag(t.motto, { grindRpm: 900 });
+		getBeanStore().setActiveBean('bag-guji');
+		await settle();
+		const id = recipe('recipe:one', { grindRpm: 1200 });
+		pickBrewRecipe(id);
+		await settle();
+		// At once, not at the grinder's next reading.
+		expect(t.grinder.settingWrites()).toEqual(['grindRpm=1200']);
+		await t.send(ok('grindRpm', 1200));
+		await t.readings(1200, 2);
+		expect(messages()).toEqual(['BOOKOO Motto 80 set to 1200 rpm']);
+		// Picked again: nothing more is sent, and the message stays.
+		pickBrewRecipe(id);
+		await settle();
+		await t.readings(1200, 2);
+		expect(t.grinder.settingWrites()).toEqual(['grindRpm=1200']);
+		const shown = getToasts().find((x) => x.message.startsWith('BOOKOO Motto'))!;
+		expect(shown.action?.label).toBe('Undo');
+		shown.action!.run();
+		await settle();
+		await t.readings(1200, 1);
+		expect(t.grinder.settingWrites().at(-1)).toBe('grindRpm=700');
+	});
+
+	it('a bag that fills nothing in does not hold the write back', async () => {
+		const t = await connectedApp();
+		getBeanStore().upsertBean({ ...blankBean('bag-plain'), name: 'Plain' });
+		getBeanStore().setActiveBean('bag-plain');
+		await settle();
+		pickBrewRecipe(recipe('recipe:plain', { grindRpm: 1200 }));
+		await settle();
+		await t.readings(700, 1);
+		expect(t.grinder.settingWrites()).toEqual(['grindRpm=1200']);
+	});
+
+	it('only a pick sends: not a restored selection, nor a save that selects its recipe', async () => {
+		const t = await connectedApp();
+		getBrewSelectionStore().pickRecipe(recipe('recipe:restored', { grindRpm: 1200 }));
+		await settle();
+		await t.readings(700, 3);
+		expect(t.grinder.settingWrites()).toEqual([]);
+		expect(messages()).toEqual([]);
+	});
+
+	it('a queued write is held back when Brew leaves the recipe, or the switch goes off, before it reaches the head', async () => {
+		for (const leave of [
+			() => getBrewSelectionStore().pickRecipe(recipe('recipe:next')),
+			() => getSettingsStore().set('grinderApplySettings', false)
+		]) {
+			const t = await connectedApp();
+			t.grinder.hold();
+			pickBrewRecipe(recipe('recipe:held', { grindRpm: 1200 }));
+			await settle();
+			await t.readings(700, 1);
+			expect(t.grinder.device.writeIf).toHaveBeenCalled();
+			// In the same task as the write: before the core can be told.
+			leave();
+			t.grinder.release();
+			await settle();
+			expect(t.grinder.settingWrites()).toEqual([]);
+			await core.disconnectGrinder();
+			getGrinderLinkStore().reload();
+		}
+	});
+
+	it('waits while it grinds, says so, and leaving the recipe ends it', async () => {
+		const t = await connectedApp();
+		await t.send(period(700).replace('IDLE', 'GRINDING'));
+		pickBrewRecipe(recipe('recipe:waits', { grindRpm: 1200 }));
+		await settle();
+		expect(messages()).toEqual(["BOOKOO Motto 80 is busy. It's set to 1200 rpm when it's idle."]);
+		getBrewSelectionStore().pickProfile('profile:placeholder');
+		await settle();
+		expect(messages()).toEqual([]);
+		await t.readings(700, 3);
+		// Dropped in the core, not only held back at the queue.
+		expect(t.grinder.device.writeIf).not.toHaveBeenCalled();
+	});
+
+	it('says why when the settings are not sent, and a recipe without any ends the message', async () => {
+		getSettingsStore().set('grinderApplySettings', false);
+		const t = await connectedApp();
+		const id = recipe('recipe:why', { grindRpm: 1200 });
+		pickBrewRecipe(id);
+		await settle();
+		expect(messages()).toEqual(["Grinder settings not sent: they're switched off in Devices › Grinder"]);
+		getSettingsStore().set('grinderApplySettings', true);
+		getBeanStore().setActiveGrinder(t.niche.id);
+		await settle();
+		expect(messages()).toEqual([]);
+		pickBrewRecipe(id);
+		await settle();
+		expect(messages()).toEqual(["Grinder settings not sent: they're for BOOKOO Motto 80"]);
+		pickBrewRecipe(recipe('recipe:silent'));
+		await settle();
+		expect(messages()).toEqual([]);
+		expect(t.grinder.settingWrites()).toEqual([]);
 	});
 });
