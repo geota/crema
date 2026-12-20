@@ -46,6 +46,20 @@ describe('the saver and the machine', () => {
 		expect(saver.visible).toBe(false);
 	});
 
+	it.each([
+		['a shot', MachineState.Espresso],
+		['steam', MachineState.Steam],
+		['hot water', MachineState.HotWater],
+		['a flush', MachineState.HotWaterRinse]
+	])('%s begun at the DE1 hides it', (_name, flow) => {
+		const { saver } = rig();
+		saver.show();
+		expect(saver.machineState(MachineState.Idle, flow, false)).toBe(SaverChange.Dismiss);
+		expect(saver.visible).toBe(false);
+		expect(saver.machineState(flow, MachineState.Idle, false)).toBe(SaverChange.Keep);
+		expect(saver.visible).toBe(false);
+	});
+
 	it("the schedule's wake leaves it up", () => {
 		const { saver } = rig();
 		saver.show();

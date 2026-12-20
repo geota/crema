@@ -85,7 +85,8 @@ export class ScreensaverState {
 	/**
 	 * A machine state report: `prev` is the state shown until now (null after
 	 * connect). Raises the saver on a sleep nobody in the app asked for, and
-	 * hides it when the machine wakes by someone's hand. Returns what changed.
+	 * hides it when someone wakes the machine or a shot or flow begins.
+	 * Returns what changed.
 	 */
 	machineState(prev: string | null, next: string, flashHolds: boolean): SaverChange {
 		const core = this.#core();
