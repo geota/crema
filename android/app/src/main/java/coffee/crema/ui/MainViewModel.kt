@@ -4085,7 +4085,7 @@ class MainViewModel @JvmOverloads constructor(
     /** The calibration sheet's button: Brew's Steam chip and Stop, only while
      *  [button] is still what it does. A shot may have begun since it was drawn. */
     fun tapSheetSteam(button: SheetSteam) {
-        val now = _ui.value
+        val now = effectiveState()
         if (now.sheetSteam() != button) return
         if (button != SheetSteam.Steam) stopShot() else if (now.sheetSteamReady()) steam()
     }
