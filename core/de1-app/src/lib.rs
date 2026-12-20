@@ -84,6 +84,7 @@ pub mod steam_milk;
 mod steam_milk_tests;
 #[cfg(test)]
 mod steam_rinse_tests;
+mod steam_settings;
 mod steam_timers;
 mod stop_control;
 mod sweep;
@@ -152,6 +153,7 @@ pub use shot_start::{
     StartRefusal, StartShotResult,
 };
 pub use steam_milk::{SteamMilkNote, SteamMilkStatus, SteamMilkView, SteamNotSet};
+pub use steam_settings::{SteamCalibrationFlow, SteamCalibrationSummary};
 pub use steam_timers::{SteamCalibrating, SteamRunView, SteamTopUp};
 pub use stop_control::AutoStopView;
 use stop_control::{FlowStop, NO_LEGS, StopLegs};

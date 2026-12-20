@@ -33,6 +33,7 @@ class CommonSettingsMappingTest {
         qcSteamTimeS = 30f, qcSteamFlowMlS = 1.6f, qcSteamTempC = 150f, qcHotWaterTempC = 85f, qcHotWaterVolumeMl = 200f,
         qcHotWaterMode = HotWaterMode.Time, qcHotWaterTimeS = 45f, qcHotWaterTimeNoLimit = true, qcHotWaterRatio = 2.5f,
         qcFlushTimeS = 6f, qcFlushTempC = 93f, grindAutoSave = true, grinderInDevices = true, grinderApplySettings = false, flowEstimateStop = true,
+        steamFromMilk = false, steamLearnFromStops = true,
         scaleButtons = listOf(
             coffee.crema.core.ButtonMapEntry(
                 model = "Skale II", role = coffee.crema.core.ScaleRole.Cup, button = 2u.toUByte(), long = false,

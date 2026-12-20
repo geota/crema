@@ -324,6 +324,9 @@ data class MainUiState(
     /** Opt-in: with no scale, stop at the weight target on the core's flow
      *  estimate (Settings → Shot behaviour). Default off. */
     val flowEstimateStop: Boolean = DefaultPrefs.flowEstimateStop,
+    /** "Steam from milk weight" and "Learn from my stops" (#848). */
+    val steamFromMilk: Boolean = DefaultPrefs.steamFromMilk,
+    val steamLearnFromStops: Boolean = DefaultPrefs.steamLearnFromStops,
     /** Opt-in: refuse to start a shot with a weight target while no scale is
      *  connected (geota/crema#29 — de1app/reaprime's block pattern). */
     val requireScale: Boolean = DefaultPrefs.requireScale,
