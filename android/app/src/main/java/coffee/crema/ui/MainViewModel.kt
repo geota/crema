@@ -1006,6 +1006,9 @@ class MainViewModel @JvmOverloads constructor(
     /** Recipe [recipeId]'s steps, for the runner before it is armed (null: none to show). */
     fun recipePreviewSteps(recipeId: String): List<coffee.crema.core.StepView>? = guided.docEdits.previewSteps(recipeId)
 
+    /** Recipe [recipeId] before it is armed, with this cup's dose (#861). */
+    fun recipeReadyView(recipeId: String): coffee.crema.core.RecipeRunView? = recipeRun.readyView(recipeId)
+
     /** The scale recipe [recipeId] weighs on (#877): the brew scale unless it chose the dose scale. */
     fun recipeWeighsOn(recipeId: String): coffee.crema.core.DeviceRole =
         guided.docEdits.preview(recipeId)?.weighOn ?: coffee.crema.core.DeviceRole.CupScale
