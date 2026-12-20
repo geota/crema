@@ -1281,6 +1281,9 @@ class MainViewModel @JvmOverloads constructor(
         // brew (brew-modes §4): the lock's note, else null.
         // A peer's profile pick asks the same verdict as a local load (#650).
         override fun profilePickLock(): String? = _ui.value.profileLoadVerdict().takeUnless { it.load }?.message
+        // As the other library writers say while a recipe capture holds the library.
+        override fun libraryHeld(): String? =
+            "A recipe shot is still being saved. Try again in a moment.".takeIf { _ui.recipeLibraryBlocked }
         override fun applyRecipePick(id: String, remote: String) = pickRecipeFor(id, remote)
     }
 
