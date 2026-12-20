@@ -18,6 +18,12 @@ data class SteamMilkUi(
     val points: List<CalibrationPoint> = emptyList(),
     /** The last steam this app session recorded, for the calibration sheet. */
     val lastStop: SteamStopRecord? = null,
+    /** Brew's note after a milk weigh: the time set, or why none was. */
+    val note: SteamNote? = null,
+    /** The steam running now; null outside one. */
+    val run: SteamRun? = null,
+    /** The steam that just ended, while Crema offers a top-up. */
+    val done: SteamDone? = null,
     /** The calibration sheet is open. */
     val sheetOpen: Boolean = false,
 ) {

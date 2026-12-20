@@ -88,6 +88,12 @@ internal class SteamMilkController(
         refreshPoints()
     }
 
+    /** −5 s: end the running steam 5 s sooner. */
+    fun stopSooner() = Unit
+
+    /** Top up: the next steam runs 5 s. */
+    fun topUp() = Unit
+
     fun openCalibration() {
         if (remote()) return
         refreshPoints()

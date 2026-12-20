@@ -265,7 +265,13 @@ fun PhoneBrewScreen(
             // steaming timer the web head pill shows: live elapsed vs the
             // firmware timeout, measured temp, progress bar, and a Stop.
             val mode = if (running) null else modeLabel(ui.machineStateName)
-            if (mode != null) {
+            val steamRun = ui.steamMilk.run.takeIf { ui.machineStateName == MachineState.Steam }
+            if (mode != null && steamRun != null) {
+                // Steam from milk weight (#848): when it stops, −5 s and Stop.
+                LiveReadouts(vm.live) { live ->
+                    SteamRunCard(steamRun, live.modeElapsedMs, wide = false, unit = ui.weightUnit, onStopSooner = vm.steamMilk::stopSooner, onStop = vm::stopShot)
+                }
+            } else if (mode != null) {
                 LiveReadouts(vm.live) { live ->
                     ModeStatusBanner(
                         label = mode,
@@ -286,6 +292,8 @@ fun PhoneBrewScreen(
                     )
                 }
             }
+
+            if (mode == null && !running) SteamRestingCard(ui, wide = false, onTopUp = vm.steamMilk::topUp, onCalibrate = vm.steamMilk::openCalibration)
 
             val guidedNow = coffee.crema.ui.brewlog.rememberGuidedNow(ui.guidedBrew.phase)
             if (runnerRecipe != null) {

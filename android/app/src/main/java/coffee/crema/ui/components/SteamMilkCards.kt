@@ -109,9 +109,20 @@ private fun rememberMinuteClock(since: Long?): Long {
     return now
 }
 
+/** Brew shows a steam card now, at rest: after a steam, or after a milk weigh. */
+fun SteamMilkUi.hasRestingCard(): Boolean = done != null || note != null
+
+/** Brew at rest: the steam that just ended, else the last milk weigh's note. */
+@Composable
+fun SteamRestingCard(ui: MainUiState, wide: Boolean, onTopUp: () -> Unit, onCalibrate: () -> Unit, modifier: Modifier = Modifier) {
+    val steam = ui.steamMilk
+    if (steam.done != null) SteamDoneCard(steam.done, wide, ui.weightUnit, onTopUp, modifier)
+    else if (steam.note != null) SteamNoteCard(steam.note, wide, ui.weightUnit, onCalibrate.takeIf { ui.mirror == null }, modifier)
+}
+
 /** The note on Brew: "Steam set · 34 s", or "Steam time not set" and why. */
 @Composable
-fun SteamNoteCard(note: SteamNote, wide: Boolean, unit: String, onCalibrate: () -> Unit, modifier: Modifier = Modifier) {
+fun SteamNoteCard(note: SteamNote, wide: Boolean, unit: String, onCalibrate: (() -> Unit)?, modifier: Modifier = Modifier) {
     val set = note.notSet == null
     val milk = note.milkG?.let { "${milkText(it, unit)} milk" }
     val icon: @Composable () -> Unit = {
@@ -121,7 +132,7 @@ fun SteamNoteCard(note: SteamNote, wide: Boolean, unit: String, onCalibrate: () 
         note.reason(unit)?.let { why ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(why, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (note.calibrate) CalibrateLink(MaterialTheme.colorScheme.onSurfaceVariant, onCalibrate)
+                if (note.calibrate && onCalibrate != null) CalibrateLink(MaterialTheme.colorScheme.onSurfaceVariant, onCalibrate)
             }
         }
     }
