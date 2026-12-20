@@ -34,6 +34,8 @@
 //!   weighs on the dose scale is under way, the pours on it are its water,
 //!   not beans: nothing is captured, the view doesn't ask for a tare, and
 //!   [`Event::DoseScaleReading`] carries the flow. The runner tares nothing.
+//!   A scale lost under such a run is the run view's note ([`RunScale`]):
+//!   lost, then back, or back with another zero when it was switched off.
 //! - **Writes.** Every dose-scale write is a [`Command::WriteDoseScale`],
 //!   held on a read-only mirror and during a firmware flash. The dose scale
 //!   gets no ratio write and is not in telemetry.
@@ -42,7 +44,7 @@ use std::time::Duration;
 
 use de1_domain::{
     ButtonAction, ButtonContext, CupField, DeviceRole, DoseSource, LockedCapture, RunPhase,
-    ScaleRole, cup_dose, offered_on_dose, quick_control_bounds, recipe_weighs_on,
+    RunScaleState, ScaleRole, cup_dose, offered_on_dose, quick_control_bounds, recipe_weighs_on,
     resolve_button_action,
 };
 use de1_scale::{ButtonPress, Scale, ScaleCapabilities, ScaleUuids};
@@ -61,6 +63,12 @@ pub const DOSE_CHANGE_G: f32 = 0.1;
 /// How long a capture no shot used counts as weighed, ms (30 min: people
 /// weigh, then wait for warm-up).
 pub const DOSE_WINDOW_MS: u64 = 30 * 60 * 1_000;
+/// How long the runner says the dose scale is back.
+const RUN_SCALE_BACK: Duration = Duration::from_secs(5);
+/// A dose scale that read at least this before it dropped, grams, and under
+/// half of it once back, was switched off: it has taken another zero with the
+/// water on it. Below it the difference is too small to matter.
+const REZEROED_MIN_G: f32 = 10.0;
 /// The fastest [`Event::DoseScaleReading`] rate, as a period, ms (5 Hz).
 pub const DOSE_READING_EVENT_MS: u64 = 200;
 
@@ -231,6 +239,23 @@ pub(crate) struct DoseFollow {
     last_reading_event: Option<Duration>,
     /// The last view sent, live weight aside.
     sent: Option<DoseFollowView>,
+    /// The scale under a recipe run that weighs on it (#877).
+    run_scale: RunScale,
+}
+
+/// The dose scale's link under one recipe run (#877), for the runner's note.
+#[derive(Debug, Clone, Default)]
+struct RunScale {
+    run_id: String,
+    /// Its last reading in the run, grams.
+    last_g: Option<f32>,
+    /// It is gone.
+    lost: bool,
+    /// It reads on since then.
+    back_at: Option<Duration>,
+    /// It came back reading this, when it had read that: for the rest of the
+    /// run.
+    rezeroed: Option<(f32, f32)>,
 }
 
 impl Default for DoseFollow {
@@ -254,6 +279,7 @@ impl Default for DoseFollow {
             // No dose scale has been seen: nothing to announce, so a
             // one-scale session's events are as before.
             sent: Some(DoseFollowView::default()),
+            run_scale: RunScale::default(),
         }
     }
 }
@@ -339,6 +365,7 @@ impl CremaCore {
     /// changes.
     pub fn disconnect_dose_scale(&mut self) -> CoreOutput {
         let was = self.dose_scale.codec.is_some();
+        self.run_scale_lost();
         self.dose_scale.disconnect();
         let follow = &mut self.dose_follow;
         follow.detector.clear();
@@ -375,6 +402,7 @@ impl CremaCore {
             return false;
         }
         self.disconnect_scale();
+        self.run_scale_lost();
         self.dose_scale.disconnect();
         // Each device comes back in the other slot: neither keeps its vessel
         // (#925 item b; the shell reads `active_vessel`).
@@ -813,6 +841,7 @@ impl CremaCore {
         self.dose_follow.quiet = false;
         // The vessel on the dose scale first (#669): dose follow reads its net.
         let raw = reading.weight_g;
+        self.run_scale_reading(raw, now);
         let g = self.vessel_on_dose_reading(raw, now, out);
         let first = out.events.len();
         self.on_dose_reading(g, now, out);
@@ -841,6 +870,70 @@ impl CremaCore {
             matches!(run.phase(), RunPhase::Running | RunPhase::Paused)
                 && recipe_weighs_on(run.doc()) == DeviceRole::DoseScale
         })
+    }
+
+    /// The [`RunScale`] of the run under way on this scale, cleared for a new
+    /// run; `None` with no such run.
+    fn run_scale(&mut self) -> Option<&mut RunScale> {
+        if !self.run_on_dose_scale() {
+            return None;
+        }
+        let run_id = self.user_session.recipe_run.as_ref()?.run_id();
+        let scale = &mut self.dose_follow.run_scale;
+        if scale.run_id != run_id {
+            *scale = RunScale {
+                run_id: run_id.to_owned(),
+                ..RunScale::default()
+            };
+        }
+        Some(scale)
+    }
+
+    /// The dose scale is going, if it was there.
+    fn run_scale_lost(&mut self) {
+        if self.dose_scale.codec.is_some()
+            && let Some(scale) = self.run_scale()
+        {
+            scale.lost = true;
+        }
+    }
+
+    /// The dose scale read `g` grams.
+    fn run_scale_reading(&mut self, g: f32, now: Duration) {
+        let Some(scale) = self.run_scale() else {
+            return;
+        };
+        if std::mem::take(&mut scale.lost) {
+            scale.back_at = Some(now);
+            if let Some(was) = scale
+                .last_g
+                .filter(|was| *was >= REZEROED_MIN_G && g < was / 2.0)
+            {
+                scale.rezeroed = Some((g, was));
+            }
+        }
+        scale.last_g = Some(g);
+    }
+
+    /// What the runner says of the dose scale now (#877).
+    pub(crate) fn run_scale_state(&self) -> Option<RunScaleState> {
+        let scale = &self.dose_follow.run_scale;
+        let run = self.user_session.recipe_run.as_ref()?;
+        if !self.run_on_dose_scale() || scale.run_id != run.run_id() {
+            return None;
+        }
+        if scale.lost {
+            return Some(RunScaleState::Lost {
+                last_g: scale.last_g,
+            });
+        }
+        if let Some((at_g, was_g)) = scale.rezeroed {
+            return Some(RunScaleState::Rezeroed { at_g, was_g });
+        }
+        scale
+            .back_at
+            .filter(|at| self.clock.saturating_sub(*at) < RUN_SCALE_BACK)
+            .map(|_| RunScaleState::Back)
     }
 
     /// One dose reading of `g` grams at `now`.
