@@ -9,6 +9,7 @@ mod cup_dose;
 #[cfg(test)]
 mod cup_dose_tests;
 mod origins;
+mod relayed;
 mod rowless_flow;
 mod run_slot;
 mod shot_prepare;

@@ -81,6 +81,12 @@ sealed class Frame {
          * ([grantsControl]): a missing or unknown scope never fails open (R6).
          */
         val scope: String,
+        /**
+         * The hub's `elapsedRealtime` as it sent this, as [Notify.t]: a remote
+         * can tell the hub's time (a recipe tap carries it) before the DE1 has
+         * sent anything. Null from a hub before it.
+         */
+        val t: Long? = null,
     ) : Frame() {
         /** Whether this Welcome grants control; any value but `"control"` is view-only. */
         val grantsControl: Boolean get() = scope == SCOPE_CONTROL
@@ -406,7 +412,7 @@ object FrameCodec {
     private fun List<RelayDeviceInfo>.toDevices(): List<DeviceInfo> = map { DeviceInfo(it.address, it.name, it.kind, it.state) }
 
     private fun Frame.toCore(): RelayFrame = when (this) {
-        is Frame.Welcome -> RelayFrame.Welcome(primaryName.out(), authority.out(), roster.toCore(), scope.out())
+        is Frame.Welcome -> RelayFrame.Welcome(primaryName.out(), authority.out(), roster.toCore(), scope.out(), t)
         is Frame.Roster -> RelayFrame.Roster(devices.toCore())
         is Frame.Attach -> RelayFrame.Attach(id, address.out())
         is Frame.Attached -> RelayFrame.Attached(id, address.out(), state.out())
@@ -431,7 +437,7 @@ object FrameCodec {
     }
 
     private fun RelayFrame.toFrame(): Frame = when (this) {
-        is RelayFrame.Welcome -> Frame.Welcome(primaryName, authority, roster.toDevices(), scope)
+        is RelayFrame.Welcome -> Frame.Welcome(primaryName, authority, roster.toDevices(), scope, t)
         is RelayFrame.Roster -> Frame.Roster(devices.toDevices())
         is RelayFrame.Attach -> Frame.Attach(id, address)
         is RelayFrame.Attached -> Frame.Attached(id, address, state)

@@ -60,12 +60,9 @@ pub enum ActionOrigin {
 pub struct RelayToken(());
 
 impl RelayToken {
-    /// The hub's relay decoder (§7.1) mints one per decoded command.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the hub's recipe relay decoder (M6) mints it")
-    )]
-    pub(crate) fn mint() -> Self {
+    /// The hub's relay decoder ([`super::relayed`], §7.1) mints one per
+    /// decoded command.
+    pub(super) fn mint() -> Self {
         Self(())
     }
 }

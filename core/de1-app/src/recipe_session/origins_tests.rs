@@ -1908,3 +1908,7 @@ fn a_refused_tap_says_what_to_do() {
     core.pending_recipe_handoffs.clear();
     tap(&mut core, &next, now(30_000)).unwrap();
 }
+
+/// A remote's taps ([`super::super::relayed`]), with the helpers above.
+#[path = "relayed_tests.rs"]
+mod relayed;

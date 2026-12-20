@@ -1,0 +1,331 @@
+//! A remote's recipe taps on the hub (§7.1, M6), through the real frame
+//! decode, arm, tick and state-report paths.
+use super::super::super::relayed::RELAY_TAP_MAX_AGE_MS;
+use super::*;
+
+const STEP: &str = "recipeStep";
+const END: &str = "endRecipe";
+const LATE: &str = "That tap came too late";
+const MOVED: &str = "That has already moved on";
+
+fn evidence(core: &CremaCore) -> de1_history::capture::RecipeCaptureGroupEvidence {
+    de1_history::capture::RecipeCaptureGroupEvidence {
+        stamp: de1_domain::CaptureRevision {
+            authority: authority(),
+            lineage: "local-test".into(),
+            revision: 1,
+        },
+        run_id: run_id(core),
+        has_linked_rows: false,
+    }
+}
+
+/// The frame as the hub got it, applied at `at`.
+fn frame(
+    core: &mut CremaCore,
+    method: &str,
+    args: &str,
+    at: u64,
+) -> Result<RecipeHandChange, RecipeActionError> {
+    let evidence = evidence(core);
+    let change = core.hub_apply_relay_command(method, args, now(at), None, Some(&evidence));
+    core.pending_recipe_handoffs.clear();
+    change
+}
+
+/// `recipeStep`'s args for `action` on the step shown, tapped at `tapped`.
+fn args(core: &CremaCore, action: &str, tapped: u64) -> String {
+    let step = core.recipe_run_view().unwrap().current.unwrap();
+    format!("{},{step},{action},{tapped}", run_id(core))
+}
+
+fn refusal(result: Result<RecipeHandChange, RecipeActionError>) -> String {
+    match result {
+        Err(RecipeActionError::Refused(message)) => message,
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+fn state(core: &CremaCore) -> String {
+    core.session_state_json(60_000, WALL0 + 60_000)
+}
+
+fn output(change: RecipeHandChange) -> CoreOutput {
+    match change {
+        RecipeHandChange::Machine(output) | RecipeHandChange::Checkpoint { output, .. } => output,
+        RecipeHandChange::Observed(_) => CoreOutput::default(),
+    }
+}
+
+fn three_steps() -> Value {
+    json!([hand_step("s_one00001"), water(), hand_step("s_two00001")])
+}
+
+/// Every tap does what the same tap does on the hub's own runner.
+#[test]
+fn a_remotes_tap_is_the_same_tap_on_the_hub() {
+    for (on, word, kind) in [
+        (0, "next", RunActionKind::Next),
+        (0, "skip", RunActionKind::Skip),
+        (1, "skip", RunActionKind::Skip),
+        (1, "back", RunActionKind::Back),
+        (2, "back", RunActionKind::Back),
+        (1, "startMachine", RunActionKind::StartMachine),
+        (0, "", RunActionKind::End),
+        (1, "", RunActionKind::End),
+    ] {
+        let mut here = running_on(&three_steps(), on);
+        let mut hub = running_on(&three_steps(), on);
+        let local = naming(&here, kind);
+        let local = here
+            .recipe_action(
+                local,
+                &ActionOrigin::LocalTap,
+                now(10_000),
+                None,
+                Some(&evidence(&here)),
+            )
+            .unwrap();
+        let (method, args) = if kind == RunActionKind::End {
+            (END, args(&hub, "x", 10_000).replace(",x,", ","))
+        } else {
+            (STEP, args(&hub, word, 10_000))
+        };
+        let relayed = frame(&mut hub, method, &args, 10_000)
+            .unwrap_or_else(|e| panic!("{word} on {on}: {e:?}"));
+        assert_eq!(statuses(&hub), statuses(&here), "{word} on {on}");
+        let (a, b) = (
+            hub.recipe_run_view().unwrap(),
+            here.recipe_run_view().unwrap(),
+        );
+        assert_eq!((a.phase, a.current), (b.phase, b.current), "{word} on {on}");
+        assert_eq!(
+            flow_requests(&output(relayed)),
+            flow_requests(&output(local)),
+            "{word} on {on}"
+        );
+    }
+}
+
+/// Redo names the done step before, as its button does.
+#[test]
+fn a_redo_names_the_step_to_redo() {
+    let mut hub = running_on(&three_steps(), 0);
+    let next = args(&hub, "next", 10_000);
+    frame(&mut hub, STEP, &next, 10_000).unwrap();
+    let redo = |step: &str, hub: &CremaCore| format!("{},{step},redo,10000", run_id(hub));
+    let other = redo("s_two00001", &hub);
+    assert_eq!(refusal(frame(&mut hub, STEP, &other, 10_000)), MOVED);
+    let done = redo("s_one00001", &hub);
+    frame(&mut hub, STEP, &done, 10_000).unwrap();
+    assert_eq!(
+        hub.recipe_run_view().unwrap().current.as_deref(),
+        Some("s_one00001")
+    );
+    // The same frame again has nothing left to redo.
+    let before = state(&hub);
+    refusal(frame(&mut hub, STEP, &done, 10_000));
+    assert_eq!(state(&hub), before);
+}
+
+/// A tap on a step or run since left is refused with that, whatever it asks,
+/// and changes nothing.
+#[test]
+fn a_tap_on_what_the_hub_has_left_is_refused() {
+    for word in ["next", "skip", "back", "done", "start", "startMachine", ""] {
+        let mut hub = running_on(&three_steps(), 0);
+        let (method, shown) = if word.is_empty() {
+            (END, args(&hub, "x", 10_000).replace(",x,", ","))
+        } else {
+            (STEP, args(&hub, word, 10_000))
+        };
+        let other_run = shown.replacen("run:", "run:0", 1);
+        let next = naming(&hub, RunActionKind::Next);
+        tap(&mut hub, &next, now(10_000)).unwrap();
+        hub.pending_recipe_handoffs.clear();
+        let before = state(&hub);
+        for stale in [shown, other_run] {
+            assert_eq!(
+                refusal(frame(&mut hub, method, &stale, 10_000)),
+                MOVED,
+                "{word}"
+            );
+            assert_eq!(state(&hub), before, "{word}");
+        }
+    }
+}
+
+/// The step is still current, but the link held the tap back: the machine
+/// doesn't start, and nothing else happens either.
+#[test]
+fn a_tap_the_link_held_back_is_refused() {
+    let taps = [
+        (1, "startMachine"),
+        (1, "skip"),
+        (0, "next"),
+        (2, "back"),
+        (0, ""),
+    ];
+    for (on, word) in taps {
+        for (tapped, acts) in [
+            (20_000, true),
+            (20_000 - RELAY_TAP_MAX_AGE_MS, true),
+            (20_000 - RELAY_TAP_MAX_AGE_MS - 1, false),
+            (0, false),
+            // Its reading of this hub's clock is off.
+            (20_000 + RELAY_TAP_MAX_AGE_MS, true),
+            (20_000 + RELAY_TAP_MAX_AGE_MS + 1, false),
+            (u64::MAX, false),
+        ] {
+            let mut hub = running_on(&three_steps(), on);
+            let (method, args) = if word.is_empty() {
+                (END, args(&hub, "x", tapped).replace(",x,", ","))
+            } else {
+                (STEP, args(&hub, word, tapped))
+            };
+            let before = state(&hub);
+            let result = frame(&mut hub, method, &args, 20_000);
+            if acts {
+                result.unwrap_or_else(|e| panic!("{word} tapped {tapped}: {e:?}"));
+            } else {
+                assert_eq!(refusal(result), LATE, "{word} tapped {tapped}");
+                assert_eq!(state(&hub), before, "{word} tapped {tapped}");
+            }
+        }
+    }
+}
+
+/// The clock moves on with every notification while a tap waits for the
+/// store. Within its age it counts as now; its age is measured on the clock,
+/// not on the time the shell read before the wait.
+#[test]
+fn a_tap_that_waited_for_the_store_counts_as_now() {
+    let mut hub = running_on(&three_steps(), 0);
+    let next = args(&hub, "next", 9_900);
+    let _ = hub.on_tick(10_500);
+    frame(&mut hub, STEP, &next, 9_950).unwrap();
+    assert_eq!(hub.clock, Duration::from_millis(10_500));
+    assert_eq!(hub.wall_ms_at(hub.clock), WALL0 + 10_500);
+
+    let mut hub = running_on(&three_steps(), 0);
+    let next = args(&hub, "next", 9_900);
+    let _ = hub.on_tick(15_000);
+    assert_eq!(refusal(frame(&mut hub, STEP, &next, 9_950)), LATE);
+}
+
+/// Start begins the recipe, and only that: a second one on a recipe that
+/// begins with steam doesn't open the steam.
+#[test]
+fn a_second_start_never_steams() {
+    let latte = profile("profile:latte");
+    let mut hub = synced(&profile("profile:daily"));
+    arm_local(&mut hub, json!([steam(), shot()]), &latte);
+    let start = format!("{},s_milk0001,start,2000", run_id(&hub));
+    // Not the step it would begin.
+    let other = format!("{},s_shot0001,start,2000", run_id(&hub));
+    assert_eq!(refusal(frame(&mut hub, STEP, &other, 2_000)), MOVED);
+    // Nor its steam, before the recipe has begun.
+    let flow = format!("{},s_milk0001,startMachine,2000", run_id(&hub));
+    assert_eq!(
+        refusal(frame(&mut hub, STEP, &flow, 2_000)),
+        "Start the recipe first, then the steam"
+    );
+    let begun = output(frame(&mut hub, STEP, &start, 2_000).unwrap());
+    assert!(flow_requests(&begun).is_empty());
+    assert_eq!(hub.recipe_run_view().unwrap().phase, RunPhase::Running);
+    let before = state(&hub);
+    assert_eq!(
+        refusal(frame(&mut hub, STEP, &start, 2_100)),
+        "It has already started"
+    );
+    assert_eq!(state(&hub), before);
+}
+
+/// The machine is asked for a flow by `startMachine` alone, on the current
+/// machine step alone, with nothing flowing.
+#[test]
+fn only_start_machine_on_its_own_step_asks_for_a_flow() {
+    let words = [
+        "next",
+        "skip",
+        "back",
+        "redo",
+        "done",
+        "start",
+        "startMachine",
+    ];
+    for on in 0..3 {
+        for word in words {
+            for step in ["s_one00001", "s_water001", "s_two00001", "s_none0001"] {
+                let mut hub = running_on(&three_steps(), on);
+                let args = format!("{},{step},{word},10000", run_id(&hub));
+                let sent = frame(&mut hub, STEP, &args, 10_000)
+                    .map(|c| flow_requests(&output(c)).len())
+                    .unwrap_or_default();
+                let starts = word == "startMachine" && on == 1 && step == "s_water001";
+                assert_eq!(sent, usize::from(starts), "{word} on {step}, at {on}");
+            }
+        }
+    }
+    let mut hub = running_on(&three_steps(), 1);
+    let _ = hub.on_notification(Source::De1State, &[5, 5], 10_100);
+    let start = args(&hub, "startMachine", 10_100);
+    assert_eq!(
+        refusal(frame(&mut hub, STEP, &start, 10_100)),
+        "Finish steaming first"
+    );
+}
+
+/// A recipe that doesn't use the DE1 stays on this device (O1), and a device
+/// that is itself a remote runs nothing.
+#[test]
+fn a_run_that_isnt_relayed_takes_no_remote_tap() {
+    let mut hub = running_on(
+        &json!([hand_step("s_one00001"), hand_step("s_two00001")]),
+        0,
+    );
+    let next = args(&hub, "next", 10_000);
+    let before = state(&hub);
+    assert_eq!(refusal(frame(&mut hub, STEP, &next, 10_000)), MOVED);
+    assert_eq!(state(&hub), before);
+
+    let mut mirror = running_on(&three_steps(), 1);
+    let start = args(&mirror, "startMachine", 10_000);
+    mirror.read_only = true;
+    assert_eq!(
+        refusal(frame(&mut mirror, STEP, &start, 10_000)),
+        "Start needs the local recipe run"
+    );
+}
+
+/// Over JSON: the transition as for a tap here, a refusal as a result, and an
+/// error for anything that isn't a recipe tap.
+#[test]
+fn the_shells_json_carries_the_frame() {
+    let mut hub = running_on(&three_steps(), 0);
+    hub.pending_recipe_handoffs.clear();
+    let request = |method: &str, args: &str| {
+        json!({
+            "facts": {
+                "authority": authority(), "expected": null, "marker": null,
+                "bags": [], "fallbackDoseG": null,
+            },
+            "at": now(10_000), "method": method, "args": args, "groupEvidence": null,
+        })
+        .to_string()
+    };
+    let next = args(&hub, "next", 10_000);
+    let late = args(&hub, "next", 1);
+    let mut send = |method: &str, args: &str| {
+        hub.hub_apply_relay_command_json(&request(method, args))
+            .map(|t| serde_json::from_str::<Value>(&t).unwrap())
+    };
+    assert_eq!(send(STEP, &late).unwrap(), json!({ "refused": LATE }));
+    assert_eq!(
+        send(STEP, "next").unwrap(),
+        json!({ "refused": "recipeStep takes <run>,<step>,<action>,<tapped ms>" })
+    );
+    let done = send(STEP, &next).unwrap();
+    assert!(done["capture"].is_object(), "{done}");
+    assert!(send("startShot", "").is_err());
+}

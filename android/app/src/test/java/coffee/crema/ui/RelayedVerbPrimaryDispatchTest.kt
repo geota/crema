@@ -107,10 +107,14 @@ class RelayedVerbPrimaryDispatchTest {
         // This hub is on the facade, which runs no recipes; one that does is
         // HubRecipePickTest's (#859).
         "setActiveRecipe" to "can\u2019t take a recipe from a remote",
+        // The hub's shell runs no recipe tap itself (#860).
+        "recipeStep" to "Do this on the device running the recipe",
+        "endRecipe" to "Do this on the device running the recipe",
     )
 
     /** What a refused fixture must leave as it was. */
-    private val unchanged: Map<String, (MainUiState) -> Any?> = mapOf("setActiveBean" to { it.activeBeanId }, "setActiveRecipe" to { it.activeRecipeId })
+    private val unchanged: Map<String, (MainUiState) -> Any?> = mapOf("setActiveBean" to { it.activeBeanId }, "setActiveRecipe" to { it.activeRecipeId },
+        "recipeStep" to { it.recipeRun }, "endRecipe" to { it.recipeRun })
 
     @Before
     fun pairWithThePrimary() {

@@ -1,7 +1,8 @@
 //! Property tests for the relayed-command codec.
 
 use de1_relay_app::{
-    Decoded, QcField, RelayCommand as C, decode_command, encode_command, jvm, refusal,
+    Decoded, QcField, RecipeStepAction, RecipeTap, RelayCommand as C, decode_command,
+    encode_command, jvm, refusal,
 };
 use proptest::prelude::*;
 
@@ -51,6 +52,26 @@ fn qc_field() -> impl Strategy<Value = QcField> {
     ])
 }
 
+fn recipe_tap() -> impl Strategy<Value = RecipeTap> {
+    (text(), text(), any::<u64>()).prop_map(|(run, step, tapped_ms)| RecipeTap {
+        run,
+        step,
+        tapped_ms,
+    })
+}
+
+fn recipe_step_action() -> impl Strategy<Value = RecipeStepAction> {
+    prop::sample::select(vec![
+        RecipeStepAction::Next,
+        RecipeStepAction::Skip,
+        RecipeStepAction::Back,
+        RecipeStepAction::Redo,
+        RecipeStepAction::Done,
+        RecipeStepAction::Start,
+        RecipeStepAction::StartMachine,
+    ])
+}
+
 fn command() -> impl Strategy<Value = C> {
     prop_oneof![
         prop::sample::select(vec![
@@ -70,6 +91,9 @@ fn command() -> impl Strategy<Value = C> {
             C::ResetCup { field: None },
         ]),
         text().prop_map(|id| C::SetActiveProfile { id }),
+        (recipe_tap(), recipe_step_action())
+            .prop_map(|(tap, action)| C::RecipeStep { tap, action }),
+        recipe_tap().prop_map(|tap| C::EndRecipe { tap }),
         opt_text().prop_map(|id| C::SetActiveBean { id }),
         (opt_text(), opt_text()).prop_map(|(id, name)| C::SetActiveGrinder { id, name }),
         any::<bool>().prop_map(|on| C::SetStopOnWeight { on }),

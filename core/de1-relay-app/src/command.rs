@@ -68,6 +68,20 @@ pub enum RelayCommand {
         /// The recipe id, from the hub's menu.
         id: String,
     },
+    /// A tap on the hub's recipe run (recipes-unified §7.1). The hub's core
+    /// decodes and applies it (`CremaCore::hub_apply_relay_command`); no
+    /// shell runs one.
+    RecipeStep {
+        /// The run and step shown when it was tapped, and when.
+        tap: RecipeTap,
+        /// What it asks of that step.
+        action: RecipeStepAction,
+    },
+    /// End the hub's recipe run as partial, from the step shown.
+    EndRecipe {
+        /// The run and step shown when it was tapped, and when.
+        tap: RecipeTap,
+    },
     /// Select the active bean, or none.
     SetActiveBean {
         /// The bean id; `None` for no bean.
@@ -124,6 +138,65 @@ pub enum RelayCommand {
     },
 }
 
+/// Where and when a remote's recipe tap was made: the hub acts on it only
+/// while that is still what its run shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecipeTap {
+    /// The run shown, `run:<uuid-v7>`.
+    pub run: String,
+    /// The step the tap means (for a Redo, the done step before).
+    pub step: String,
+    /// When it was made, ms on the **hub's** monotonic clock, as the remote
+    /// reads it from the hub's frames. A link can hold a frame back for tens
+    /// of seconds, so the hub refuses an old one.
+    pub tapped_ms: u64,
+}
+
+/// What a [`RelayCommand::RecipeStep`] asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecipeStepAction {
+    /// End the current hand step.
+    Next,
+    /// Skip the current step.
+    Skip,
+    /// Back to the previous step.
+    Back,
+    /// Redo the previous done step, or an unconfirmed one.
+    Redo,
+    /// Mark an unconfirmed step done.
+    Done,
+    /// Begin an armed recipe. Never a machine flow.
+    Start,
+    /// Start the current machine step's flow on the DE1. Its own word, so
+    /// that a second Start on a recipe that begins with steam never steams.
+    StartMachine,
+}
+
+/// The actions' wire names.
+const RECIPE_STEP_ACTIONS: [(&str, RecipeStepAction); 7] = [
+    ("next", RecipeStepAction::Next),
+    ("skip", RecipeStepAction::Skip),
+    ("back", RecipeStepAction::Back),
+    ("redo", RecipeStepAction::Redo),
+    ("done", RecipeStepAction::Done),
+    ("start", RecipeStepAction::Start),
+    ("startMachine", RecipeStepAction::StartMachine),
+];
+
+impl RecipeStepAction {
+    fn wire_name(self) -> &'static str {
+        match self {
+            Self::Next => "next",
+            Self::Skip => "skip",
+            Self::Back => "back",
+            Self::Redo => "redo",
+            Self::Done => "done",
+            Self::Start => "start",
+            Self::StartMachine => "startMachine",
+        }
+    }
+}
+
 /// The Quick Controls machine settings, each with its stepper's range.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QcField {
@@ -168,6 +241,10 @@ const TARE_SCALE: &str = "tareScale";
 const TARE_DOSE_SCALE: &str = "tareDoseScale";
 const SET_ACTIVE_PROFILE: &str = "setActiveProfile";
 const SET_ACTIVE_RECIPE: &str = "setActiveRecipe";
+const RECIPE_STEP: &str = "recipeStep";
+const END_RECIPE: &str = "endRecipe";
+/// Splits a recipe tap's arguments. A run id holds none; a step id may.
+const TAP_FIELD: char = ',';
 const SET_ACTIVE_BEAN: &str = "setActiveBean";
 const SET_STOP_ON_WEIGHT: &str = "setStopOnWeight";
 const SET_AUTO_TARE: &str = "setAutoTare";
@@ -182,7 +259,7 @@ const SAVE_COPY: &str = "copy:";
 const SAVE_AS_NEW: &str = "new:";
 
 /// Every method a hub accepts.
-pub const METHODS: [&str; 15] = [
+pub const METHODS: [&str; 17] = [
     START_SHOT,
     MACHINE_STATE,
     CANCEL_MAINTENANCE,
@@ -190,6 +267,8 @@ pub const METHODS: [&str; 15] = [
     TARE_DOSE_SCALE,
     SET_ACTIVE_PROFILE,
     SET_ACTIVE_RECIPE,
+    RECIPE_STEP,
+    END_RECIPE,
     SET_ACTIVE_BEAN,
     SET_STOP_ON_WEIGHT,
     SET_AUTO_TARE,
@@ -246,6 +325,22 @@ pub fn encode_command(cmd: &RelayCommand) -> Option<Wire> {
         RelayCommand::TareDoseScale => wire(TARE_DOSE_SCALE, ""),
         RelayCommand::SetActiveProfile { id } => wire(SET_ACTIVE_PROFILE, id.as_str()),
         RelayCommand::SetActiveRecipe { id } => wire(SET_ACTIVE_RECIPE, id.as_str()),
+        // `<run>,<step>,<action>,<tapped ms>`.
+        RelayCommand::RecipeStep { tap, action } => wire(
+            RECIPE_STEP,
+            format!(
+                "{},{},{},{}",
+                tap.run,
+                tap.step,
+                action.wire_name(),
+                tap.tapped_ms
+            ),
+        ),
+        // `<run>,<step>,<tapped ms>`.
+        RelayCommand::EndRecipe { tap } => wire(
+            END_RECIPE,
+            format!("{},{},{}", tap.run, tap.step, tap.tapped_ms),
+        ),
         // No bean travels as an empty argument.
         RelayCommand::SetActiveBean { id } => wire(SET_ACTIVE_BEAN, id.clone().unwrap_or_default()),
         // `<id>\n<name>`: the hub checks it is the same record (follow-up 19).
@@ -321,6 +416,8 @@ fn parse(method: &str, args: &str) -> Option<RelayCommand> {
         SET_ACTIVE_RECIPE => Some(RelayCommand::SetActiveRecipe {
             id: args.to_owned(),
         }),
+        RECIPE_STEP => recipe_step(args),
+        END_RECIPE => recipe_tap(args).map(|tap| RelayCommand::EndRecipe { tap }),
         SET_ACTIVE_BEAN => Some(RelayCommand::SetActiveBean {
             id: (!args.is_empty()).then(|| args.to_owned()),
         }),
@@ -343,10 +440,43 @@ fn parse_refusal(method: &str, args: &str) -> String {
         SET_STOP_ON_WEIGHT | SET_AUTO_TARE => format!("{method} needs true or false"),
         ADJUST_CUP => "adjustCup needs this cup's changes as JSON".to_owned(),
         RESET_CUP => "resetCup takes nothing or a cup value".to_owned(),
+        RECIPE_STEP => "recipeStep takes <run>,<step>,<action>,<tapped ms>".to_owned(),
+        END_RECIPE => "endRecipe takes <run>,<step>,<tapped ms>".to_owned(),
         QUICK_SAVE => "quickSave takes nothing, copy:<name> or new:<name>".to_owned(),
         _ if METHODS.contains(&method) => format!("{method} takes no arguments"),
         _ => format!("unknown relayed control: {}", jvm::take_utf16(method, 32)),
     }
+}
+
+/// `<run>,<step>,<action>,<tapped ms>`.
+fn recipe_step(args: &str) -> Option<RelayCommand> {
+    let (rest, tapped) = args.rsplit_once(TAP_FIELD)?;
+    let (place, action) = rest.rsplit_once(TAP_FIELD)?;
+    let (_, action) = RECIPE_STEP_ACTIONS.iter().find(|(n, _)| *n == action)?;
+    Some(RelayCommand::RecipeStep {
+        tap: tap_at(place, tapped)?,
+        action: *action,
+    })
+}
+
+/// `<run>,<step>,<tapped ms>`.
+fn recipe_tap(args: &str) -> Option<RecipeTap> {
+    let (place, tapped) = args.rsplit_once(TAP_FIELD)?;
+    tap_at(place, tapped)
+}
+
+/// `<run>,<step>` and the time, in digits only.
+fn tap_at(place: &str, tapped: &str) -> Option<RecipeTap> {
+    let (run, step) = place.split_once(TAP_FIELD)?;
+    let tapped_ms = tapped
+        .bytes()
+        .all(|b| b.is_ascii_digit())
+        .then(|| tapped.parse().ok())??;
+    Some(RecipeTap {
+        run: run.to_owned(),
+        step: step.to_owned(),
+        tapped_ms,
+    })
 }
 
 /// `` = none, `<id>\n<name>` = that grinder; a bare `<id>` (no name) is
@@ -450,6 +580,7 @@ pub fn refusal(cmd: &RelayCommand) -> Option<String> {
         RelayCommand::SetActiveProfile { id } | RelayCommand::SetActiveRecipe { id } => {
             id_refusal(id)
         }
+        RelayCommand::RecipeStep { tap, .. } | RelayCommand::EndRecipe { tap } => tap_refusal(tap),
         RelayCommand::SetActiveBean { id } => id.as_deref().and_then(id_refusal),
         RelayCommand::SetActiveGrinder { id: None, .. } => None,
         RelayCommand::SetActiveGrinder {
@@ -488,6 +619,15 @@ pub fn refusal(cmd: &RelayCommand) -> Option<String> {
         | RelayCommand::SetAutoTare { .. }
         | RelayCommand::ResetCup { .. } => None,
     }
+}
+
+/// A tap names a run and a step; a run id with a comma would read back as
+/// another one.
+fn tap_refusal(tap: &RecipeTap) -> Option<String> {
+    if tap.run.contains(TAP_FIELD) {
+        return Some("malformed id".to_owned());
+    }
+    id_refusal(&tap.run).or_else(|| id_refusal(&tap.step))
 }
 
 impl QcField {
