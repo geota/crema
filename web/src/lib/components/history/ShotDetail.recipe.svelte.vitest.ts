@@ -8,6 +8,7 @@ import { flushSync, mount, unmount } from 'svelte';
 import { initTestWasm } from '#lib/testing/test-init.js';
 import { legacyRunSection, runSection } from '#lib/history/run-detail.js';
 import type { ShotFields, StoredShot } from '#lib/history/index.js';
+import { builtinRecipes, getRecipeStore } from '#lib/brew/recipes.svelte.js';
 import type { RunRecordJson } from '#lib/brew/recipe-doc.js';
 import type { RunDetailRecipe } from '#lib/core/crema-core.js';
 import type { CremaApp } from '#lib/state/index.js';
@@ -147,6 +148,14 @@ describe('the Recipe section (§4.6)', () => {
 		expect(byTest('update-recipe-btn')).toBeNull();
 		byTest('run-save-as-recipe')!.click();
 		expect(onSaveAsRecipe).toHaveBeenCalledExactlyOnceWith('shot:a');
+	});
+
+	it("a run of a built-in isn't called deleted, and can be made again", () => {
+		const library = getRecipeStore().detailRows;
+		const { id, name } = builtinRecipes()[0];
+		const view = runSection({ ...run, recipeId: id, recipeName: name }, row, library)!;
+		expect(view.deleted).toBe(false);
+		expect(view.makeAgain).toBe(id);
 	});
 
 	it("an unreadable library hides Make again and doesn't call the recipe deleted", () => {
