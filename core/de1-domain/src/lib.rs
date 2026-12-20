@@ -597,8 +597,8 @@ pub use recipe_pick::{
     PickRunFacts, PickTarget, PickVerdict, RunEffect, pick_verdict,
 };
 pub use recipe_relay::{
-    RecipeLastRun, RecipeRelayFields, RelayRecipePick, recipe_relay_read, recipe_relay_read_json,
-    recipe_relay_refusal, relayed_run_view,
+    RECIPE_FIELDS_MAX_BYTES, RecipeLastRun, RecipeRelayFields, RelayRecipePick, needs_de1,
+    recipe_relay_read, recipe_relay_read_json, recipe_relay_refusal, relayed_run_view,
 };
 pub use recipe_rules::{
     CupDoseFrom, EndRule, MachineSession, RECIPE_MAX_SHOTS, RECIPE_MAX_WATER_STEP_G,

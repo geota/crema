@@ -9097,6 +9097,11 @@ export enum RunPhase {
 	 * (§3.12), so no flow counts for it until it is armed again.
 	 */
 	Parked = "parked",
+	/**
+	 * On a remote only: a phase of a newer hub's, which this build doesn't
+	 * know (`recipe_relay_read`). The run shows; nothing can be done on it.
+	 */
+	Unknown = "unknown",
 }
 
 /** What a [`RunScaleNote`] says of the run's scale. */

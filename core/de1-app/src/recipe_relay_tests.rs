@@ -228,6 +228,41 @@ fn the_last_run_stays_until_the_next_one_closes() {
     );
 }
 
+/// O1: a brew by hand isn't a remote's. It sends neither the run nor its
+/// last run, only the lock; a drink's last run stays through it.
+#[test]
+fn a_run_without_the_de1_stays_on_the_hub() {
+    let mut core = hub();
+    arm(&mut core, library().remove(0), "run:one", 1_000);
+    act(&mut core, RunActionKind::Start, 2_000);
+    act(&mut core, RunActionKind::End, 3_000);
+    arm(&mut core, hand_brew(), "run:two", 10_000);
+    act(&mut core, RunActionKind::Start, 11_000);
+    let fields = core.recipe_relay_fields(&library());
+    assert_eq!(fields.recipe_run, None);
+    assert_eq!(fields.pick_lock.unwrap().reason, PickLockReason::Brew);
+    assert_eq!(fields.last_run.unwrap().id, "run:one");
+    act(&mut core, RunActionKind::End, 12_000);
+    let fields = core.recipe_relay_fields(&library());
+    assert_eq!((fields.recipe_run, fields.pick_lock), (None, None));
+    assert_eq!(fields.last_run.unwrap().id, "run:one");
+}
+
+/// The hub's own recipe can be longer than a message may be.
+#[test]
+fn a_recipe_too_long_for_a_message_is_cut_to_fit() {
+    let mut core = hub();
+    let mut doc = drink("recipe:long", "Example long");
+    doc["steps"][0] = json!({"id": "s_warm0001", "kind": "instruction", "label": "Warm", "body": "long ".repeat(200_000)});
+    arm(&mut core, doc.clone(), "run:one", 1_000);
+    let text = core
+        .recipe_relay_fields_json(&json!({ "records": [doc] }).to_string())
+        .unwrap();
+    assert!(text.len() < RECIPE_FIELDS_MAX_BYTES, "{}", text.len());
+    let run = run_of(&mut core);
+    assert_eq!((run.steps.len(), run.steps[0].label.as_str()), (3, "Warm"));
+}
+
 fn pick(core: &CremaCore, id: &str) -> RelayRecipePick {
     let text = core
         .relay_recipe_pick_json(

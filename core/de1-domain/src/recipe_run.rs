@@ -54,7 +54,7 @@ use crate::container::{DeviceRole, TargetMode};
 use crate::cup_lines::weight;
 use crate::ids::new_run_id;
 use crate::recipe::{RecipeDoc, RecipeEntry, ShotStep, StepGroup, StepKind, WaterAmountKind};
-use crate::recipe_relay::{RecipeLastRun, relayed_run_view};
+use crate::recipe_relay::{RecipeLastRun, needs_de1, relayed_run_view};
 use crate::recipe_rules::{
     EndRule, MachineSession, ResolveCup, ResolvedRecipe, StepEnd, WeightRule, resolve_steps,
 };
@@ -2470,10 +2470,13 @@ impl RecipeRun {
         } else {
             RunPhase::Ended
         };
-        let last_run = Some(Arc::new(RecipeLastRun {
-            id: self.run_id.clone(),
-            view: relayed_run_view(self.view_local(now), None),
-        }));
+        // A remote shows only runs that use the DE1 (O1).
+        let last_run = needs_de1(&self.doc).then(|| {
+            Arc::new(RecipeLastRun {
+                id: self.run_id.clone(),
+                view: relayed_run_view(self.view_local(now), None),
+            })
+        });
         if status == RunStatus::Complete && !self.rearm_held {
             self.rearm(now, at);
         } else {
@@ -2803,7 +2806,7 @@ impl RecipeRun {
             current: match self.phase {
                 RunPhase::Armed => steps.get(self.first_runnable()).map(|s| s.id.clone()),
                 RunPhase::Running | RunPhase::Paused => Some(self.step_id(self.current)),
-                RunPhase::Done | RunPhase::Ended | RunPhase::Parked => None,
+                RunPhase::Done | RunPhase::Ended | RunPhase::Parked | RunPhase::Unknown => None,
             },
             steps,
             clock: RunClock {

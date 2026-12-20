@@ -22,18 +22,27 @@ use typeshare::typeshare;
 
 use crate::brew_selection::RecipeSummary;
 use crate::container::DeviceRole;
-use crate::recipe::{RecipeEntry, StepGroup};
+use crate::recipe::{RecipeDoc, RecipeEntry, StepGroup};
 use crate::recipe_lists::RECIPE_MENU_MAX;
 use crate::recipe_pick::{PickLock, PickLockReason, RunEffect};
 use crate::recipe_rules::{EndRule, StepEnd};
 use crate::recipe_view::{
-    ClockCounts, RecipePage, RecipeRunView, RunClock, StepActions, StepClock, StepStatus, StepView,
-    UNKNOWN_GLYPH, recipe_needs,
+    ClockCounts, RecipePage, RecipeRunView, RunClock, RunPhase, StepActions, StepClock, StepStatus,
+    StepView, UNKNOWN_GLYPH, recipe_needs,
 };
 
 /// Anchors closer than this are the same one: the hub reads its monotonic and
 /// wall clocks one after the other on every tick, so they jitter.
 const ANCHOR_SLACK_MS: u64 = 1_000;
+
+/// The most the recipe fields may take of a snapshot's message
+/// ([`RecipeRelayFields::fitted`]): a quarter of the relay's 1 MiB cap, over
+/// which the hub couldn't send the snapshot at all. A drink of 20 steps and
+/// its last run take about 40 KB.
+pub const RECIPE_FIELDS_MAX_BYTES: usize = 256 * 1024;
+
+/// What a text is cut to once the fields are over the limit, in characters.
+const CUT_TEXT_CHARS: usize = 300;
 
 /// The hub's last closed run.
 #[typeshare]
@@ -67,6 +76,78 @@ pub struct RecipeRelayFields {
     /// Why the hub refuses every pick now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pick_lock: Option<PickLock>,
+}
+
+impl RecipeRelayFields {
+    /// The fields in at most `max` bytes of the snapshot's message, so that a
+    /// recipe with very long texts or very many steps (neither has a limit)
+    /// never keeps the rest of the snapshot from a remote.
+    ///
+    /// What goes, in order, until they fit: the last run, the run's long
+    /// texts, the menu's, the run, and the menu's last rows. The lock stays.
+    #[must_use]
+    pub fn fitted(mut self, max: usize) -> Self {
+        let fits = |f: &Self| f.message_bytes() <= max;
+        if fits(&self) {
+            return self;
+        }
+        self.last_run = None;
+        if fits(&self) {
+            return self;
+        }
+        if let Some(run) = &mut self.recipe_run {
+            cut_run_texts(run);
+        }
+        if fits(&self) {
+            return self;
+        }
+        for row in self.recipe_menu.iter_mut().flatten() {
+            cut(&mut row.name);
+            row.chain.clear();
+        }
+        if fits(&self) {
+            return self;
+        }
+        self.recipe_run = None;
+        while !fits(&self) && self.recipe_menu.as_mut().is_some_and(|m| m.pop().is_some()) {}
+        self
+    }
+
+    /// Their size in the message: the snapshot is JSON in a JSON string, so
+    /// its quotes and backslashes count twice.
+    fn message_bytes(&self) -> usize {
+        serde_json::to_string(self)
+            .and_then(|json| serde_json::to_string(&json))
+            .map_or(usize::MAX, |text| text.len())
+    }
+}
+
+fn cut(text: &mut String) {
+    if let Some((at, _)) = text.char_indices().nth(CUT_TEXT_CHARS) {
+        text.truncate(at);
+        text.push('\u{2026}');
+    }
+}
+
+fn cut_run_texts(run: &mut RecipeRunView) {
+    cut(&mut run.recipe_name);
+    for step in &mut run.steps {
+        cut(&mut step.label);
+        for text in [
+            &mut step.prep,
+            &mut step.body,
+            &mut step.primary,
+            &mut step.secondary,
+            &mut step.refusal_note,
+            &mut step.note,
+        ] {
+            text.iter_mut().for_each(cut);
+        }
+        step.issues.iter_mut().for_each(|i| cut(&mut i.text));
+    }
+    if let Some(done) = &mut run.done {
+        done.lines.iter_mut().for_each(cut);
+    }
 }
 
 /// What the hub answers a remote's recipe pick.
@@ -162,6 +243,13 @@ fn settled_step_clock(c: StepClock, run: RunClock, last: Option<StepClock>) -> S
     }
 }
 
+/// Whether a remote lists, shows and picks this recipe (O1): one that needs
+/// the DE1. The others are made where they are picked.
+#[must_use]
+pub fn needs_de1(doc: &RecipeDoc) -> bool {
+    recipe_needs(doc).contains(&DeviceRole::De1)
+}
+
 /// Why a remote can't pick recipe `id` from the hub's `records`, or `None`:
 /// it isn't there (or is deleted), it needs a newer Crema, or nothing in it
 /// needs the DE1 (O1: those are made where they are picked). `hub` is the
@@ -177,13 +265,9 @@ pub fn recipe_relay_refusal(records: &[Value], id: &str, hub: &str) -> Option<St
     match entry {
         None => Some(format!("That recipe isn\u{2019}t on {hub}")),
         Some(RecipeEntry::Opaque(_)) => Some(format!("That recipe needs a newer Crema on {hub}")),
-        Some(RecipeEntry::Doc(doc)) => {
-            (!recipe_needs(&doc).contains(&DeviceRole::De1)).then(|| {
-                format!(
-                    "That recipe doesn\u{2019}t use the machine, so it can only be picked on {hub}"
-                )
-            })
-        }
+        Some(RecipeEntry::Doc(doc)) => (!needs_de1(&doc)).then(|| {
+            format!("That recipe doesn\u{2019}t use the machine, so it can only be picked on {hub}")
+        }),
     }
 }
 
@@ -204,9 +288,9 @@ fn text(v: &Value, key: &str) -> Option<String> {
 /// `fields` is an object with any of the snapshot's `recipeMenu`,
 /// `recipeRun`, `lastRun` and `pickLock`, as received. What this build can't
 /// read is dropped at the smallest level it can be: a step of an unknown kind
-/// keeps its words and shows as "made on a newer Crema"; a run is dropped
-/// only without its recipe, its steps or a phase this build knows. A lock
-/// always stays a lock.
+/// keeps its words and shows as "made on a newer Crema"; a run in an unknown
+/// phase shows its steps, with nothing to do on them; a run is dropped only
+/// without its recipe or its steps. A lock always stays a lock.
 #[must_use]
 pub fn recipe_relay_read(fields: &Value) -> RecipeRelayFields {
     RecipeRelayFields {
@@ -264,6 +348,18 @@ fn read_summary(v: &Value) -> Option<RecipeSummary> {
 }
 
 fn read_run(v: &Value) -> Option<RecipeRunView> {
+    let mut run = read_run_fields(v)?;
+    if run.phase == RunPhase::Unknown {
+        // What an action would do in that phase isn't known here.
+        for step in &mut run.steps {
+            step.actions = StepActions::default();
+        }
+        run.detach_offer = None;
+    }
+    Some(run)
+}
+
+fn read_run_fields(v: &Value) -> Option<RecipeRunView> {
     if let Ok(view) = serde_json::from_value(v.clone()) {
         return Some(view);
     }
@@ -271,7 +367,7 @@ fn read_run(v: &Value) -> Option<RecipeRunView> {
         run_id: text(v, "runId"),
         recipe_id: text(v, "recipeId")?,
         recipe_name: text(v, "recipeName").unwrap_or_default(),
-        phase: soft(v, "phase")?,
+        phase: soft(v, "phase").unwrap_or(RunPhase::Unknown),
         page: soft(v, "page").unwrap_or(RecipePage::Espresso),
         weighs_on: soft(v, "weighsOn").unwrap_or_default(),
         scale_note: soft(v, "scaleNote"),
@@ -347,9 +443,9 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::ResolveCup;
     use crate::recipe::StepKindName;
-    use crate::recipe_view::{RunPhase, ViewUnits, recipe_armed_view};
-    use crate::{RecipeDoc, ResolveCup};
+    use crate::recipe_view::{ViewUnits, recipe_armed_view};
 
     /// An armed drink's fields as a hub sends them.
     fn fields() -> Value {
@@ -397,7 +493,6 @@ mod tests {
         f["recipeRun"]["weighsOn"] = json!("bottomScale");
         f["recipeMenu"][0]["needs"] = json!(["de1", "frother"]);
         f["pickLock"]["reason"] = json!("frothing");
-        f["lastRun"]["view"]["phase"] = json!("composting");
         let read = recipe_relay_read(&f);
 
         let run = read.recipe_run.unwrap();
@@ -409,9 +504,77 @@ mod tests {
         assert_eq!((step.number, step.status), (2, StepStatus::Pending));
         assert_eq!(step.detail, None);
         assert_eq!(read.recipe_menu.unwrap()[0].needs, [DeviceRole::De1]);
-        assert_eq!(read.last_run, None, "no phase to draw it in");
         let lock = read.pick_lock.unwrap();
         assert_eq!(lock.note, "Finish steaming first", "still locked");
+    }
+
+    /// A phase of a newer hub's: the run and its steps show, as does the last
+    /// run, and nothing is offered on them.
+    #[test]
+    fn a_newer_hubs_phase_shows_the_run_with_nothing_to_do() {
+        let mut f = fields();
+        let offered =
+            json!({"next": true, "skip": true, "back": true, "redo": true, "markDone": true});
+        for run in ["/recipeRun", "/lastRun/view"] {
+            let run = f.pointer_mut(run).unwrap();
+            run["phase"] = json!("composting");
+            run["steps"][0]["actions"] = offered.clone();
+            run["detachOffer"] = json!({"runId": "run:zero", "stepId": "s_shot0001", "untilMs": 5});
+        }
+        let read = recipe_relay_read(&f);
+        for run in [read.recipe_run.unwrap(), read.last_run.unwrap().view] {
+            assert_eq!(
+                (run.phase, run.steps.len(), run.recipe_name.as_str()),
+                (RunPhase::Unknown, 2, "Example drink")
+            );
+            assert_eq!(run.steps[0].kind, Some(StepKindName::Shot));
+            assert_eq!(run.steps[0].actions, StepActions::default());
+            assert_eq!(run.detach_offer, None);
+        }
+    }
+
+    /// What goes first when a recipe is too big for the message, at the
+    /// limit itself; the lock and the snapshot around it always go out.
+    #[test]
+    fn oversized_fields_give_up_the_last_run_then_long_texts() {
+        let mut big: RecipeRelayFields = serde_json::from_value(fields()).unwrap();
+        // Quotes, which the message escapes twice, and characters of 3 bytes.
+        let long = "\"\u{2615}".repeat(2_000);
+        let run = big.recipe_run.as_mut().unwrap();
+        run.steps[0].body = Some(long.clone());
+        let whole = big.message_bytes();
+        let snapshot = json!({ "snapshot": serde_json::to_string(&big).unwrap() }).to_string();
+        assert_eq!(snapshot.len(), whole + r#"{"snapshot":}"#.len());
+        assert_eq!(big.clone().fitted(whole), big, "at the limit");
+
+        let no_last = RecipeRelayFields {
+            last_run: None,
+            ..big.clone()
+        };
+        assert_eq!(big.clone().fitted(whole - 1), no_last);
+        assert_eq!(big.clone().fitted(no_last.message_bytes()), no_last);
+
+        let cut = big.clone().fitted(no_last.message_bytes() - 1);
+        let run = cut.recipe_run.as_ref().unwrap();
+        let body = run.steps[0].body.as_ref().unwrap();
+        assert_eq!(body.chars().count(), CUT_TEXT_CHARS + 1);
+        assert!(body.ends_with('\u{2026}'));
+        assert_eq!(run.steps[1], no_last.recipe_run.as_ref().unwrap().steps[1]);
+        assert_eq!(cut.recipe_menu, big.recipe_menu);
+
+        // Too many steps for any text to matter, in the run and the menu.
+        let step = run.steps[0].clone();
+        big.recipe_run.as_mut().unwrap().steps = vec![step; 2_000];
+        let row = &mut big.recipe_menu.as_mut().unwrap()[0];
+        row.chain = vec![row.chain[0].clone(); 20_000];
+        let fitted = big.clone().fitted(RECIPE_FIELDS_MAX_BYTES);
+        assert!(fitted.message_bytes() <= RECIPE_FIELDS_MAX_BYTES);
+        assert_eq!(fitted.recipe_run, None);
+        assert_eq!(fitted.recipe_menu.as_ref().unwrap().len(), 1, "to pick it");
+        assert_eq!(fitted.pick_lock, big.pick_lock);
+        let least = big.fitted(200);
+        assert_eq!(least.recipe_menu, Some(vec![]));
+        assert!(least.pick_lock.is_some() && least.message_bytes() <= 200);
     }
 
     /// Any one value replaced by something this build can't read never fails
@@ -450,7 +613,7 @@ mod tests {
                 if path != "/pickLock" {
                     assert!(read.pick_lock.is_some(), "{path} = {odd}");
                 }
-                // Within the run, only its own name, phase and steps drop it.
+                // Within the run, only its recipe's id and its steps drop it.
                 if path.starts_with("/recipeRun/steps/") {
                     assert_eq!(read.recipe_run.unwrap().steps.len(), 2, "{path} = {odd}");
                 }

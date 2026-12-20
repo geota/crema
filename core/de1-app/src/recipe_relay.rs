@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use de1_domain::recipe_pick::{PickOrigin, PickRequest, PickTarget, PickVerdict};
 use de1_domain::{
-    RecipeRelayFields, RecipeRun, RelayRecipePick, recipe_hub_menu, recipe_relay_refusal,
-    relayed_run_view,
+    RECIPE_FIELDS_MAX_BYTES, RecipeRelayFields, RecipeRun, RelayRecipePick, needs_de1,
+    recipe_hub_menu, recipe_relay_refusal, relayed_run_view,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -35,9 +35,19 @@ impl CremaCore {
     /// `records`, and the run, the last run and the lock from this core's own
     /// state. Equal between two calls unless something a remote shows
     /// changed.
+    ///
+    /// A run of a recipe that doesn't use the DE1 stays here (O1); its lock
+    /// goes out, so a remote knows why it can't pick. Never more than
+    /// [`RECIPE_FIELDS_MAX_BYTES`].
     pub fn recipe_relay_fields(&mut self, records: &[Value]) -> RecipeRelayFields {
+        let shown = self
+            .user_session
+            .recipe_run
+            .as_ref()
+            .is_some_and(|run| needs_de1(run.doc()));
         let recipe_run = self
             .recipe_run_view()
+            .filter(|_| shown)
             .map(|view| relayed_run_view(view, self.user_session.recipe_relayed_run.as_ref()));
         self.user_session.recipe_relayed_run.clone_from(&recipe_run);
         let last_run = self
@@ -52,6 +62,7 @@ impl CremaCore {
             last_run: last_run.map(Arc::unwrap_or_clone),
             pick_lock: self.pick_lock(),
         }
+        .fitted(RECIPE_FIELDS_MAX_BYTES)
     }
 
     /// [`Self::recipe_relay_fields`] over JSON: `{ records }` in, the fields

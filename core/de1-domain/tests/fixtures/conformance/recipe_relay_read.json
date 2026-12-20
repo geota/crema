@@ -707,7 +707,7 @@
 			}
 		},
 		{
-			"name": "A phase this build doesn't know drops the run, not the rest",
+			"name": "A phase this build doesn't know keeps the run, with nothing to do on it",
 			"input": {
 				"recipeRun": {
 					"runId": "run:two",
@@ -851,6 +851,142 @@
 				}
 			},
 			"expected": {
+				"recipeRun": {
+					"runId": "run:two",
+					"recipeId": "recipe:white",
+					"recipeName": "Example white",
+					"phase": "unknown",
+					"page": "espresso",
+					"weighsOn": "cupScale",
+					"current": "s_wait0001",
+					"steps": [
+						{
+							"id": "s_wait0001",
+							"number": 1,
+							"group": "hand",
+							"kind": "wait",
+							"glyph": "wait",
+							"label": "Wait",
+							"labelIsDefault": true,
+							"prep": null,
+							"body": null,
+							"primary": "1:00",
+							"secondary": null,
+							"target": null,
+							"ends": {
+								"rule": {
+									"type": "timer",
+									"content": {
+										"s": 60
+									}
+								},
+								"stopPouring": null,
+								"expectedS": null,
+								"holdsForTap": true
+							},
+							"progress": null,
+							"status": "current",
+							"actions": {
+								"next": false,
+								"skip": false,
+								"back": false,
+								"redo": false,
+								"markDone": false
+							},
+							"refusalNote": null,
+							"note": null,
+							"issues": [],
+							"detail": {
+								"type": "hand",
+								"content": {
+									"kind": "wait",
+									"target": null,
+									"contents": null,
+									"durationS": 60,
+									"advance": "manual",
+									"vesselId": null
+								}
+							}
+						},
+						{
+							"id": "s_shot0001",
+							"number": 2,
+							"group": "machine",
+							"kind": "shot",
+							"glyph": "shot",
+							"label": "Shot",
+							"labelIsDefault": true,
+							"prep": null,
+							"body": null,
+							"primary": "18 → 36 g",
+							"secondary": "Example",
+							"target": null,
+							"ends": {
+								"rule": {
+									"type": "machineSession",
+									"content": {
+										"session": "shot",
+										"minS": null
+									}
+								},
+								"stopPouring": null,
+								"expectedS": null,
+								"holdsForTap": false
+							},
+							"progress": null,
+							"status": "pending",
+							"actions": {
+								"next": false,
+								"skip": false,
+								"back": false,
+								"redo": false,
+								"markDone": false
+							},
+							"refusalNote": null,
+							"note": null,
+							"issues": [],
+							"detail": {
+								"type": "shot",
+								"content": {
+									"profileId": "profile:example",
+									"profileName": "Example",
+									"beanProfile": false,
+									"doseG": 18.0,
+									"yieldTarget": {
+										"mode": "grams",
+										"value": 36.0
+									},
+									"tempOffsetC": null,
+									"preinfS": null
+								}
+							}
+						}
+					],
+					"clock": {
+						"elapsedMs": 0,
+						"atMs": 1796000021000,
+						"running": true
+					},
+					"stepClock": {
+						"remainingMs": 60000,
+						"atMs": 1796000021000,
+						"running": true,
+						"counts": "down"
+					},
+					"holds": {
+						"de1Awake": true,
+						"saver": true,
+						"screen": true,
+						"screenUntilMs": null,
+						"keepAlive": true,
+						"flashBlocked": true,
+						"reloadWaits": true
+					},
+					"nextWakeMs": null,
+					"done": null,
+					"detachOffer": null,
+					"startNote": null
+				},
 				"pickLock": {
 					"reason": "brew",
 					"note": "Finish the current brew first"

@@ -329,6 +329,51 @@ pub fn relay_frame_types() -> Vec<String> {
 mod tests {
     use super::*;
 
+    /// A hub's own recipe with no end of text and steps (an imported one
+    /// has no limit on either) leaves room in the relay's message for the
+    /// rest of the snapshot, as that message is really encoded (#859).
+    #[test]
+    fn an_oversized_recipe_leaves_room_for_the_snapshot() {
+        let body = "\u{1}\"\\\u{2615}".repeat(5_000);
+        let step = |i: usize| serde_json::json!({"id": format!("s_{i:08}"), "kind": "instruction", "label": body, "body": body});
+        let mut steps: Vec<_> = (0..40).map(step).collect();
+        steps.push(serde_json::json!({"id": "s_steam001", "kind": "steam", "milkG": 130}));
+        let record = serde_json::json!({"v": 1, "id": "recipe:d", "name": body, "createdAt": 1, "updatedAt": 1, "pinRank": 0, "steps": steps});
+        let view = de1_domain::recipe_armed_view(
+            &de1_domain::RecipeDoc::from_value(record.clone()).unwrap(),
+            &de1_domain::ResolveCup::default(),
+            &de1_domain::ViewUnits::default(),
+            Some("run:one".into()),
+        );
+        let whole = de1_domain::RecipeRelayFields {
+            recipe_menu: Some(de1_domain::recipe_hub_menu(&[record])),
+            recipe_run: Some(view.clone()),
+            last_run: Some(de1_domain::RecipeLastRun {
+                id: "run:zero".into(),
+                view,
+            }),
+            pick_lock: None,
+        };
+        let message = |fields: &de1_domain::RecipeRelayFields| {
+            let json = serde_json::to_string(fields).unwrap();
+            de1_relay_app::frame::encode_frame(&de1_relay_app::frame::Frame::Config { json }).len()
+        };
+        let max = de1_domain::RECIPE_FIELDS_MAX_BYTES;
+        assert!(
+            message(&whole) > de1_relay::MAX_MESSAGE_BYTES,
+            "too big to send as it is"
+        );
+        let fitted = whole.fitted(max);
+        assert!(message(&fitted) <= max + 64, "{}", message(&fitted));
+        assert_eq!(
+            fitted.recipe_run.unwrap().steps.len(),
+            41,
+            "the run still shows"
+        );
+        assert_eq!(fitted.last_run, None);
+        assert!(max * 4 <= de1_relay::MAX_MESSAGE_BYTES);
+    }
+
     #[test]
     fn a_frame_crosses_both_ways() {
         let frame = RelayFrame::Roster {
