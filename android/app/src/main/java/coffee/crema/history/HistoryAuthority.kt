@@ -6,6 +6,7 @@ import coffee.crema.core.HistoryHeavy
 import coffee.crema.core.HistoryLive
 import coffee.crema.core.HistoryRole
 import coffee.crema.core.HistoryRowIn
+import coffee.crema.core.HistoryWritten
 import coffee.crema.core.ShotSummary
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -86,7 +87,7 @@ internal class HistoryAuthority(
      * pull: a new one whose Visualizer id another row holds isn't stored
      * (N8), and its id comes back.
      */
-    fun write(rows: List<Pair<StoredShot, ShotSummary>>, profiles: Map<String, JsonObject> = emptyMap(), pulled: Set<String> = emptySet()): Set<String> {
+    fun write(rows: List<Pair<StoredShot, ShotSummary>>, profiles: Map<String, JsonObject> = emptyMap(), pulled: Set<String> = emptySet()): HistoryWritten {
         val ins = rows.map { (shot, summary) ->
             HistoryRowIn(
                 rowJson = tables.rowJson(shot, summary),
@@ -99,7 +100,7 @@ internal class HistoryAuthority(
             db.now { it.upsert(ins) }
         }
         send(written.change)
-        return written.duplicates.mapTo(HashSet()) { it.id }
+        return written
     }
 
     /** The live libraries (SPEC §5, §6): derived data the coffee scope, effective tags and method labels read. */
