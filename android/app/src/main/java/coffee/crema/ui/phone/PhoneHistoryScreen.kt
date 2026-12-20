@@ -98,6 +98,7 @@ import coffee.crema.history.isBrewLog
 import coffee.crema.ui.UploadPip
 import coffee.crema.ui.uploadPipFor
 import coffee.crema.ui.shareUploadedLink
+import coffee.crema.ui.recipes.runRowRoom
 
 /*
  * PhoneHistoryScreen — the handset shot log (port of
@@ -592,6 +593,7 @@ fun PhoneHistoryScreen(
                                 PhoneShotRow(
                                     shot = shot,
                                     recipe = runRows[shot.id],
+                                    linesKept = coffee.crema.ui.recipes.linesKept(shot, ui.recipeRun.onRecipes),
                                     syncing = shot.id in ui.sharing.uploadingShotIds,
                                     pip = uploadPipFor(ui.sharing.uploadTargets[shot.id].orEmpty()),
                                     weightUnit = ui.weightUnit,
@@ -698,10 +700,12 @@ private fun PhoneStatTile(label: String, value: String, modifier: Modifier = Mod
 
 // ── Shot row (proto .ph-row) ─────────────────────────────────────────────────
 @Composable
-private fun PhoneShotRow(
+internal fun PhoneShotRow(
     shot: HistoryRow,
-    /** What the row says about the recipe it came from; null = it came from none. */
+    /** What the row says about the recipe it came from; null = it came from none, or its run isn't read yet. */
     recipe: coffee.crema.core.RunRowView?,
+    /** The lines it keeps room for under its name ([coffee.crema.ui.recipes.linesKept]). */
+    linesKept: Int,
     syncing: Boolean,
     /** Cloud status across every enabled destination. */
     pip: UploadPip = UploadPip.Local,
@@ -745,7 +749,11 @@ private fun PhoneShotRow(
         } else {
             RowMethodMark(recipe?.method ?: shot.methodOf)
         }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        val line = if (recipe != null) coffee.crema.ui.recipes.runRowLine(recipe, shot) else shot.beanGrindLine
+        Column(
+            Modifier.weight(1f).runRowRoom(linesKept, recipe?.parts, line, 2.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 val marks = (if (shot.isManualLog) " · logged" else "") + if (shot.pinned) " · pinned" else ""
                 val nameStyle = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium)
@@ -769,14 +777,12 @@ private fun PhoneShotRow(
                 )
             }
             // Bean + the grind it was pulled at (issue #16); no line without either.
-            recipe?.parts?.let { coffee.crema.ui.recipes.RunRowParts(it) }
-            (if (recipe != null) coffee.crema.ui.recipes.runRowLine(recipe, shot) else shot.beanGrindLine)?.let {
-                Text(
-                    it,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
+            val lineStyle = MaterialTheme.typography.bodySmall
+            val lineColor = MaterialTheme.colorScheme.onSurfaceVariant
+            if (linesKept > 0) {
+                coffee.crema.ui.recipes.RunRowLines(recipe?.parts, line, lineStyle, lineColor)
+            } else if (line != null) {
+                Text(line, style = lineStyle, color = lineColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             // One glance-able journal line: the forward-looking plan when set,
             // else the tasting notes. Absent \u2192 no extra line (tablet parity).

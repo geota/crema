@@ -2,6 +2,7 @@ package coffee.crema.ui
 
 import android.app.Application
 import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertAny
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasText
@@ -22,6 +23,8 @@ import coffee.crema.ui.recipes.RunRows
 import coffee.crema.ui.recipes.RunSection
 import coffee.crema.ui.recipes.RunSectionActions
 import coffee.crema.ui.recipes.RunSectionCard
+import coffee.crema.ui.recipes.linesKept
+import coffee.crema.ui.recipes.tagWidths
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import org.junit.After
@@ -221,6 +224,44 @@ class RunSectionVmTest {
         assertEquals(448 until 500, RunRows.range(481, 499, 500))
         assertTrue(RunRows.range(0, 0, 0).isEmpty())
     }
+
+    @Test fun `tags give way only once the name has its characters`() {
+        assertEquals(listOf(50, 60), tagWidths(listOf(50, 60), room = 120, least = 26))
+        assertEquals(listOf(40, 48), tagWidths(listOf(50, 60), room = 88, least = 26))
+        assertEquals(listOf(0, 0), tagWidths(listOf(50, 60), room = 30, least = 26))
+        assertEquals(listOf(0), tagWidths(listOf(50), room = -10, least = 26))
+    }
+
+    /** A row is as tall before its run is read as after, with a steps' line or without. */
+    private fun heights(phone: Boolean) {
+        val vm = session()
+        val views = rows(vm, "shot-1", "shot-2")
+        val read = androidx.compose.runtime.mutableStateOf(false)
+        compose.setContent {
+            coffee.crema.ui.theme.CremaTheme {
+                androidx.compose.foundation.layout.Column {
+                    listOf("shot-1", "shot-2").forEach { row ->
+                        val shot = VmHarness.library(vm).findShot(row)!!
+                        val recipe = views.getValue(row).takeIf { read.value }
+                        androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.testTag(row)) {
+                            if (phone) coffee.crema.ui.phone.PhoneShotRow(shot, recipe, linesKept(shot, true), syncing = false, weightUnit = "g", onOpen = {})
+                            else coffee.crema.ui.screens.ShotRow(shot, recipe, linesKept(shot, true), selected = false, syncing = false, weightUnit = "g", onClick = {})
+                        }
+                    }
+                }
+            }
+        }
+        fun tall() = listOf("shot-1", "shot-2").map { compose.onNodeWithTag(it).fetchSemanticsNode().size.height }
+        val before = tall()
+        assertEquals(before[0], before[1])
+        read.value = true
+        compose.waitForIdle()
+        compose.onAllNodesWithTag("run-row-parts", useUnmergedTree = true).assertCountEquals(1)
+        assertEquals(before, tall())
+    }
+
+    @Test @Config(qualifiers = "w411dp-h891dp-xhdpi") fun `a phone row keeps its height when its run is read`() = heights(true)
+    @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun `a tablet row keeps its height when its run is read`() = heights(false)
 
     private fun list(phone: Boolean) {
         val vm = session()
