@@ -144,6 +144,7 @@ import coffee.crema.ui.components.CremaSplitButton
 import coffee.crema.ui.components.SplitMenuItem
 import coffee.crema.ui.components.CremaOverflowMenu
 import coffee.crema.ui.components.OverflowItem
+import coffee.crema.ui.recipes.historyShotTime
 import coffee.crema.ui.components.ShotQualityCard
 import coffee.crema.core.ShotQualityReport
 import coffee.crema.ui.theme.CremaTheme
@@ -308,6 +309,7 @@ fun HistoryScreen(
     val unsaved = edits.unsaved(draftRow)
     val selected = shotDetailShown(listedSelection, draftRow, unsaved)
     val updatable = coffee.crema.ui.recipes.rememberUpdatableRecipe(vm, selected, ui)
+    val runSection = coffee.crema.ui.recipes.rememberRunSection(vm, selected, ui)
     coffee.crema.ui.components.rememberConfirmLeave(dirty = unsaved, handleBack = unsaved, onLeave = { draftRow?.let { edits.discard(it.id) } })
     val leaveGuard = coffee.crema.ui.components.LocalLeaveGuard.current
     val pickShot: (String) -> Unit = { id ->
@@ -756,8 +758,24 @@ fun HistoryScreen(
                             },
                             onStartFromShot = { vm.startFromShot(selected.id) },
                             onSaveAsRecipe = { vm.startSaveAsRecipe(coffee.crema.ui.recipes.RecipeDocOwner.HISTORY, selected.id) }.takeIf { ui.recipeRun.onRecipes },
-                            updateRecipe = updatable,
-                            onUpdateRecipe = { vm.startRecipeUpdate(selected.id) },
+                            runSection = runSection,
+                            runActions = coffee.crema.ui.recipes.RunSectionActions(
+                                shotTime = ui::historyShotTime,
+                                // Held, so it shows also when the filters hide it.
+                                onOpenShot = { id ->
+                                    val go = { selectedId = id; heldShotId = id; reveal = id }
+                                    leaveGuard?.leaveThen(go) ?: go()
+                                },
+                                // Only picks; asked first, so a refusal costs no unsaved edits.
+                                onMakeAgain = { id ->
+                                    val go = { if (vm.makeAgain(id)) onNav("brew") }
+                                    if (vm.mayMakeAgain(id)) leaveGuard?.leaveThen(go) ?: go()
+                                },
+                                updateRecipe = updatable,
+                                onUpdateRecipe = { vm.startRecipeUpdate(selected.id) },
+                                onEditRecipe = { vm.editRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.HISTORY, it) },
+                                onSaveAsRecipe = { vm.startSaveAsRecipe(coffee.crema.ui.recipes.RecipeDocOwner.HISTORY, selected.id) },
+                            ),
                             onLoadOnBrew = { vm.loadProfileOnBrew(selected.profileName) },
                             onExport = { exportScope.launch { vm.shotFile(selected.id)?.let { (name, text) -> launchSave(name, text) } } },
                             hasCapture = selectedHasCapture,
@@ -1175,9 +1193,9 @@ private fun ShotDetail(
     onStartFromShot: (() -> Unit)? = null,
     /** Save as recipe (recipes-unified §6.1): the Includes sheet; null without the recipe boot. */
     onSaveAsRecipe: (() -> Unit)? = null,
-    /** "Update … from this" (recipes-unified §4.6): the name of the recipe this row's run can update; null = not offered. */
-    updateRecipe: String? = null,
-    onUpdateRecipe: () -> Unit = {},
+    /** The row's Recipe section (recipes-unified §4.6), and what its buttons do; null = not in a run. */
+    runSection: coffee.crema.ui.recipes.RunSection? = null,
+    runActions: coffee.crema.ui.recipes.RunSectionActions? = null,
     /** Brew rows (issue #10): re-open the Log-brew form seeded from this
      *  brew, dated now — the Brew Log's "Start from this shot" sibling. */
     onLogAgain: (() -> Unit)? = null,
@@ -1358,8 +1376,8 @@ private fun ShotDetail(
                         // "Log again" is the dial-in loop's sibling, and logged
                         // brews never touch Visualizer.
                         onLogAgain?.let { add(OverflowItem("arrow-counter-clockwise", "Log again", it)) }
-                        updateRecipe?.let { add(OverflowItem("arrow-right", "Update $it from this", onUpdateRecipe)) }
-                        onSaveAsRecipe?.let { add(OverflowItem("book-open", "Save as recipe…", it)) }
+                        // The Recipe section has its own.
+                        onSaveAsRecipe?.takeIf { runSection == null }?.let { add(OverflowItem("book-open", "Save as recipe…", it)) }
                         add(OverflowItem("download-simple", "Download shot", onExport))
                         onPinnedChange?.let { add(OverflowItem(if (shot.pinned) "push-pin-fill" else "push-pin", if (shot.pinned) "Unpin" else "Pin", { it(!shot.pinned) })) }
                         discardItem?.let(::add)
@@ -1369,8 +1387,7 @@ private fun ShotDetail(
                     // The full dial-in leads; the profile-only reload stays for
                     // users who want just the recipe (web SplitButton parity).
                     onStartFromShot?.let { add(OverflowItem("coffee", "Start from this shot", it)) }
-                    updateRecipe?.let { add(OverflowItem("arrow-right", "Update $it from this", onUpdateRecipe)) }
-                    onSaveAsRecipe?.let { add(OverflowItem("book-open", "Save as recipe…", it)) }
+                    onSaveAsRecipe?.takeIf { runSection == null }?.let { add(OverflowItem("book-open", "Save as recipe…", it)) }
                     add(OverflowItem("arrow-counter-clockwise", "Load profile only", onLoadOnBrew))
                     add(OverflowItem("download-simple", "Download shot", onExport))
                     // #645: the shot's raw BLE bytes, as web offers; greyed out without one.
@@ -1447,6 +1464,7 @@ private fun ShotDetail(
                 onDismiss = { changeBean = false },
             )
         }
+        if (runSection != null && runActions != null) coffee.crema.ui.recipes.RunSectionCard(runSection, runActions, phone = false)
         if (isBrew) {
             // Brew rows (issue #10): six method-shaped tiles — Method / Time /
             // Dose / Water|Yield / Ratio / Temp. No peak-anything: there is no
