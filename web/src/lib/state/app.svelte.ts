@@ -1339,7 +1339,7 @@ export class CremaApp {
 				void this.#queueRecipe(() => this.localRecipe!.exclusive(async (lease) => {
 					await lease.feed(() => raw.setShotSelections(JSON.parse(json)));
 					if (this.localRecipe!.attributed && this.localRecipe!.settled) await this.localRecipe!.checkpoint(lease, now(), null);
-				}), true).catch(() => {});
+				}), true, async () => raw.setShotSelections(JSON.parse(json))).catch(() => {});
 			}
 		});
 	}

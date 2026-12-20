@@ -313,6 +313,66 @@ class RecipeCaptureJournalTest {
         }
     }
 
+    /** #1187: an entry the core can't cut is set aside and its shot kept as
+     * a plain one. */
+    @Test
+    fun `an inbox entry the core cannot cut keeps its shot without the recipe`() = runBlocking<Unit> {
+        seed()
+        val db = HistoryDbBridge.createRecovery(File(app.filesDir, "uncut.db"),
+            HistoryDbBridge.options(HistoryRole.AUTHORITY), HistoryRecovery(emptyList(), "{}"))
+        val core = CremaBridge()
+        val inbox = RecipeCaptureInbox(File(app.filesDir, "uncut-inbox"))
+        val fifo = RecipeCaptureFifo(core, coreJson, inbox)
+        try {
+            armAndPull(db, core)
+            val entry = assertNotNull(core.recipeHeadEntryJson(assertNotNull(core.recipePendingCapture()),
+                coreJson.encodeToString(ShotCaptureContext.serializer(), physical(1u).shot)))
+            core.recipeAckEntryJson(entry)
+            // An aborted pull that no longer says it was: no capture can be made of it.
+            inbox.append(entry.replace("\"wasDiscarded\":true", "\"wasDiscarded\":false").also { assertTrue(it != entry) }, 18f, null)
+            val shot = obj(entry).getValue("capture").jsonObject.getValue("shot").jsonObject
+            val id = shot.getValue("id").jsonPrimitive.content
+            val receipt = cut(db) { c ->
+                fifo.drain(c, null, 102_000, unownedFor = { ordinary, _ -> kotlinx.serialization.json.buildJsonObject {
+                    put("rowJson", kotlinx.serialization.json.JsonPrimitive(ordinary.storedShotJson))
+                } })
+            }.single()
+            assertTrue(receipt.item.unowned)
+            val row = obj(db.now { it.get(listOf(id)) }.single().rowJson)
+            assertNull(row["run"])
+            assertEquals("1000", row.getValue("record").jsonObject.getValue("duration").jsonPrimitive.content)
+            assertEquals(1, row.getValue("record").jsonObject.getValue("samples").jsonArray.size)
+            assertEquals(0, inbox.size())
+            assertFalse(journalFile.exists())
+            val aside = Json.parseToJsonElement(File(app.filesDir, RecipeCaptureJournal.REFUSED_NAME).readText()).jsonArray.single().jsonObject
+            assertEquals(id, aside.getValue("entry").jsonObject.getValue("entry").jsonPrimitive.content.let(::obj).getValue("id").jsonPrimitive.content)
+        } finally {
+            fifo.close()
+            core.close()
+            db.closeAll()
+        }
+    }
+
+    /** #1187: a plain shot whose rename failed must not outlive the capture
+     * it was to replace, or it would be delivered beside it. */
+    @Test
+    fun `a retired capture takes its unfinished replacement with it`() {
+        val journal = RecipeCaptureJournal(journalFile)
+        try {
+            val item = journal.persist(journal.prepare(obj("""{"rows":[]}"""), 1, "example"))
+            SafeFile.beforeRename = { throw IOException("killed") }
+            assertFails { journal.replace(item, obj("""{"rowJson":null}""")) }
+            SafeFile.beforeRename = {}
+            assertTrue(recipeJournalStaged(journalFile).exists())
+            assertEquals(item.raw, journal.read()?.raw)
+            journal.retire(item)
+            assertNull(journal.read())
+            assertFalse(recipeJournalPending(journalFile))
+        } finally {
+            SafeFile.beforeRename = {}
+        }
+    }
+
     /** #1040 review 1: recovery takes the same steps as delivery. The inbox
      * entry a durable journal item was cut from goes before that item's
      * effects land, so a kill between the two can never deliver it again. */
