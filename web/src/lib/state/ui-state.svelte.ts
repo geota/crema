@@ -590,6 +590,8 @@ export interface DoseScaleView {
 	readonly remembered: boolean;
 	/** The latest dose-scale weight, grams; null when disconnected or stale. */
 	readonly weight: number | null;
+	/** The flow onto it, g/s, while a recipe run weighs on it (#877); else null. */
+	readonly flow: number | null;
 	/** That reading's net of the vessel on it (#670), or null with none on it. */
 	readonly net: number | null;
 	/** The dose follow as the core last reported it, or null before any. */
@@ -611,6 +613,7 @@ export const NO_DOSE_SCALE: DoseScaleView = {
 	model: null,
 	remembered: false,
 	weight: null,
+	flow: null,
 	net: null,
 	follow: null,
 	capabilities: null,
@@ -1855,13 +1858,14 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 			return { ...snapshot, vessels: { ...snapshot.vessels, [measure.scale]: { ...view, measure } } };
 		}
 		case 'DoseScaleReading': {
-			const { weight, net = null } = event.content;
+			const { weight, net = null, flow = null } = event.content;
 			const { follow } = snapshot.doseScale;
 			return {
 				...snapshot,
 				doseScale: {
 					...snapshot.doseScale,
 					weight,
+					flow,
 					net,
 					// `DoseFollowChanged` comes only when the status moves: the live
 					// weight it carries moves here, less the container (as the core reads it).
@@ -1877,14 +1881,14 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 		case 'DoseScaleStale':
 			return {
 				...snapshot,
-				doseScale: { ...snapshot.doseScale, weight: null },
+				doseScale: { ...snapshot.doseScale, weight: null, flow: null },
 				eventLog: appendLog(snapshot.eventLog, 'Dose scale stopped reporting')
 			};
 		case 'DoseScaleLinkDead':
 			// The app drops the link so the reconnect loop recovers it.
 			return {
 				...snapshot,
-				doseScale: { ...snapshot.doseScale, weight: null },
+				doseScale: { ...snapshot.doseScale, weight: null, flow: null },
 				eventLog: appendLog(
 					snapshot.eventLog,
 					event.content.reason === ScaleLinkDeadReason.Silent

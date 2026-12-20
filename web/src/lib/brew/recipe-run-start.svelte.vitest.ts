@@ -60,7 +60,7 @@ test('Start on a Shot step is accepted on the step\'s profile', async () => {
 	vi.spyOn(seam, 'applyCoreOutput').mockImplementation((o, ...rest) => { outs.push(o); return apply(o, ...rest); });
 	let run!: InstanceType<typeof RecipeRun>;
 	const stop = $effect.root(() => {
-		run = new RecipeRun({ app: () => app, weighScaleConnected: () => false });
+		run = new RecipeRun({ app: () => app, scaleConnected: () => false });
 	});
 	try {
 		await drive(core.onNotification('De1State', new Uint8Array([2, 0]), performance.now()));
