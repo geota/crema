@@ -69,6 +69,44 @@ class EarlyCodeEntryTest {
         }
     }
 
+    /** #1015: PAKE_A came in after the core refused the early code and before
+     *  the code was held. Nothing more followed, so the code waited in vain. */
+    @Test
+    fun `a PAKE_A that lands just before the code is held still pairs`() {
+        val rig = RelayRig(pakeAWaitMs = LONG_WAIT_MS).start()
+        val probe = WsRelayProbe(rig.port).start()
+        val hold = PakeAHold()
+        val client = HttpClients.webSocketClient()
+        try {
+            probe.tamper = hold.tamper
+            val dialer = PairingDialer(probe.url, "Kitchen tablet", RelayKeys.generate(), "Phone", rig.scope, storePin = { _, _, _ -> true }, client = client)
+            rig.trust.gate.open(System.currentTimeMillis().toULong())
+            dialer.start()
+            runBlocking {
+                eventually(what = "the code") { dialer.state.value is PairingState.ShowCode && rig.trust.requests.isNotEmpty() }
+                val request = rig.trust.requests.last()
+                var raced = false
+                request.beforeHold {
+                    val sent = probe.sentToHub.get()
+                    hold.release()
+                    eventually(what = "PAKE_A forwarded") { probe.sentToHub.get() > sent }
+                    // The hub handles it now. On a machine too slow for this the
+                    // test passes without the race; it never fails for it.
+                    kotlinx.coroutines.delay(500)
+                    raced = true
+                }
+                assertTrue(request.enterCode((dialer.state.value as PairingState.ShowCode).code, canControl = true))
+                assertTrue(raced, "the code was early")
+                eventually(what = "paired") { dialer.state.value is PairingState.Paired }
+            }
+        } finally {
+            hold.release()
+            probe.stop()
+            rig.stop()
+            client.close()
+        }
+    }
+
     /** A pending code is dropped when the hub user cancels, and never applied
      *  once the remote's PAKE_A arrives. */
     @Test

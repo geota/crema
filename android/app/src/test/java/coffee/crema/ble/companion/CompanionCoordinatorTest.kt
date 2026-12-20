@@ -33,6 +33,11 @@ class CompanionCoordinatorTest {
             disassociated += address to id
             system -= address
         }
+        override fun disassociateAll() {
+            if (failing) error("CDM exploded")
+            observing.clear()
+            system.clear()
+        }
     }
 
     private val de1 = "D9:B2:48:00:00:01"

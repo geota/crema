@@ -4,7 +4,7 @@
 //! The [`SteamFromMilk`] tracker reads the milk on the scales
 //! ([`VesselSlot::milk_weigh`](crate::vessel::VesselSlot::milk_weigh)),
 //! computes the steam time from this DE1's calibration
-//! ([`de1_domain::steam_seconds`]), and sets the DE1's steam timeout itself:
+//! ([`de1_domain::steam_time`]), and sets the DE1's steam timeout itself:
 //!
 //! - **Bound to the connected DE1.** Nothing is set until this link's serial
 //!   is read; a drop or a teardown forgets the time set, so one machine's
@@ -42,8 +42,8 @@
 //!   flowed, the milk (a fresh weigh only), the flow, the timeout the DE1
 //!   held and who stopped, from the stop itself: Crema's Stop, its milk
 //!   probe, or the machine (its timer or its button; the DE1 reports no
-//!   difference). The shells offer a learned point from it; the
-//!   `a + b × grams` model is fitted from them later.
+//!   difference). The shells offer a learned point from it, and the points
+//!   give the `a + b × grams` fit (#858).
 //! - **Brew's note (X52).** [`SteamMilkNote`] says what became of the last
 //!   weigh: the time set, once the DE1 holds it, or why none is.
 //! - **The card's own timers** (#848): −5 s, Top up 5 s and the calibration
@@ -64,8 +64,8 @@ use de1_domain::stop::{StopCause, StopState};
 use de1_domain::{
     AddPointError, CalibrationPoint, DEFAULT_FINISH_C, MAX_STOPS, MILK_MIN_G, MachineSteam,
     MilkProbeRecord, PendingSteam, STEAM_STEP_MIN_S, STEAM_TIME_MAX_S, SteamCalcError,
-    SteamCalibration, SteamCalibrationDoc, SteamStopBy, SteamStopRecord, StopReason, steam_seconds,
-    steam_seconds_needed,
+    SteamCalibration, SteamCalibrationDoc, SteamStopBy, SteamStopRecord, SteamTime, SteamTimeModel,
+    StopReason, steam_time, steam_time_needed,
 };
 use de1_protocol::MachineState;
 use serde::{Deserialize, Serialize};
@@ -166,6 +166,9 @@ pub struct SteamMilkView {
     /// What the milk needs, whole seconds, when that is over the 120 s the
     /// time stops at: "520 g milk needs 125 s".
     pub needed_s: Option<f32>,
+    /// What gave it, when there is one.
+    #[serde(default)]
+    pub model: Option<SteamTimeModel>,
     /// The steam flow set, ml/s, when known.
     pub flow_ml_s: Option<f32>,
     /// The time set from milk on the DE1, seconds.
@@ -195,6 +198,7 @@ impl SteamMilkView {
             container_id: None,
             seconds: None,
             needed_s: None,
+            model: None,
             flow_ml_s: None,
             applied_s: None,
             applied_milk_g: None,
@@ -231,9 +235,9 @@ struct StepMilk {
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct StepTime {
     seconds: f32,
-    /// Computed from milk (weighed or the step's grams), not the step's
-    /// own seconds.
-    by_milk: bool,
+    /// What gave it when it's computed from milk (weighed or the step's
+    /// grams); `None` for the step's own seconds.
+    by_milk: Option<SteamTimeModel>,
     /// From milk weighed for the step.
     weighed: bool,
 }
@@ -454,19 +458,19 @@ impl SteamFromMilk {
         let by_milk = pending.milk_g.and_then(|planned_g| {
             let set = &self.machine()?.calibration;
             let milk_g = weighed_g.unwrap_or(planned_g);
-            steam_seconds(milk_g, self.flow_ml_s?, pending.finish_c, set).ok()
+            steam_time(milk_g, self.flow_ml_s?, pending.finish_c, set).ok()
         });
-        if let Some(seconds) = by_milk {
+        if let Some(time) = by_milk {
             return Some(StepTime {
-                seconds: held(seconds),
-                by_milk: true,
+                seconds: held(time.seconds),
+                by_milk: Some(time.model),
                 weighed: weighed_g.is_some(),
             });
         }
         let seconds = pending.steam_s.filter(|s| s.is_finite() && *s > 0.0)?;
         Some(StepTime {
             seconds: held(seconds),
-            by_milk: false,
+            by_milk: None,
             weighed: false,
         })
     }
@@ -600,7 +604,7 @@ impl CremaCore {
     /// stretched, never one somebody chose.
     pub(crate) fn own_steam_timeout(&self, user_s: f32) -> f32 {
         match self.recipe_steam_time() {
-            Some(step) if step.by_milk => self.milk_backstop(Some(step.seconds), user_s),
+            Some(step) if step.by_milk.is_some() => self.milk_backstop(Some(step.seconds), user_s),
             Some(step) => self.milk_backstop(None, step.seconds),
             None => self.milk_backstop(self.steam_milk.override_s(), user_s),
         }
@@ -644,7 +648,10 @@ impl CremaCore {
     /// the jug an earlier step of the run steamed. Too little milk, or more
     /// than the jug holds, is not a weigh for it. Returns the milk and its
     /// time, for the card.
-    fn steam_milk_for_step(&mut self, weigh: Option<MilkWeigh>) -> (Option<f32>, Option<f32>) {
+    fn steam_milk_for_step(
+        &mut self,
+        weigh: Option<MilkWeigh>,
+    ) -> (Option<f32>, Option<SteamTime>) {
         let Some(w) = weigh else {
             self.steam_milk.weigh_gone = true;
             return (None, None);
@@ -669,11 +676,13 @@ impl CremaCore {
                 });
             }
         }
-        let seconds = self
-            .recipe_steam_time()
-            .filter(|t| t.by_milk)
-            .map(|t| t.seconds);
-        (Some(w.milk_g), seconds)
+        let time = self.recipe_steam_time().and_then(|t| {
+            Some(SteamTime {
+                seconds: t.seconds,
+                model: t.by_milk?,
+            })
+        });
+        (Some(w.milk_g), time)
     }
 
     /// The shell's guard held an idle-only packet: a time from milk the DE1
@@ -811,7 +820,7 @@ impl CremaCore {
         let steady = weigh.clone().filter(|w| w.steady);
         let container_id = weigh.as_ref().map(|w| w.container_id.clone());
         let mut milk_g = None;
-        let mut seconds = None;
+        let mut time = None;
         let mut needed_s = None;
         let before = self.steam_milk.override_s();
         let before_any = self.steam_time_override();
@@ -825,7 +834,7 @@ impl CremaCore {
             }
             SteamMilkStatus::Off
         } else if recipe {
-            (milk_g, seconds) = self.steam_milk_for_step(weigh);
+            (milk_g, time) = self.steam_milk_for_step(weigh);
             // The step lifts eco itself, once its run has started.
             self.steam_milk.lift_owed = false;
             SteamMilkStatus::Recipe
@@ -841,11 +850,12 @@ impl CremaCore {
         } else if let Some(w) = weigh {
             milk_g = Some(w.milk_g);
             needed_s = self.steam_seconds_over(&w, flow);
-            self.steam_milk_on_weigh(&w, flow, can_write, &mut seconds)
+            self.steam_milk_on_weigh(&w, flow, can_write, &mut time)
         } else {
             self.steam_milk.weigh_gone = true;
             SteamMilkStatus::NoMilk
         };
+        let seconds = time.map(|t| t.seconds);
         // The eco lift (A9): a new weigh that gave a time, on an idle DE1
         // with steam on. A weigh that gave none (stale, too little, too
         // much, uncalibrated) owes nothing.
@@ -889,6 +899,7 @@ impl CremaCore {
             container_id: container_id.filter(|_| milk_g.is_some()),
             seconds,
             needed_s,
+            model: time.map(|t| t.model),
             flow_ml_s: flow,
             applied_s: applied.map(|a| a.seconds),
             applied_milk_g: applied.map(|a| a.milk_g),
@@ -910,6 +921,7 @@ impl CremaCore {
         let moved = milk_moved
             || v.status != view.status
             || v.seconds != view.seconds
+            || v.model != view.model
             || v.flow_ml_s != view.flow_ml_s
             || v.applied_s != view.applied_s
             || v.applied_at_ms != view.applied_at_ms
@@ -929,9 +941,9 @@ impl CremaCore {
     /// longest steam time.
     fn steam_seconds_over(&self, w: &MilkWeigh, flow: Option<f32>) -> Option<f32> {
         let calibration = self.steam_milk.calibration();
-        steam_seconds_needed(w.milk_g, flow?, DEFAULT_FINISH_C, &calibration)
+        steam_time_needed(w.milk_g, flow?, DEFAULT_FINISH_C, &calibration)
             .ok()
-            .map(whole)
+            .map(|t| whole(t.seconds))
             .filter(|&s| {
                 w.steady && s > STEAM_TIME_MAX_S && w.capacity_g.is_none_or(|c| w.milk_g <= c)
             })
@@ -1034,7 +1046,7 @@ impl CremaCore {
         w: &MilkWeigh,
         flow: Option<f32>,
         can_write: bool,
-        seconds: &mut Option<f32>,
+        time: &mut Option<SteamTime>,
     ) -> SteamMilkStatus {
         if !w.steady {
             return SteamMilkStatus::Weighing;
@@ -1053,13 +1065,17 @@ impl CremaCore {
         let Some(flow) = flow else {
             return SteamMilkStatus::FlowNotCalibrated;
         };
-        let s = match steam_seconds(w.milk_g, flow, DEFAULT_FINISH_C, &calibration) {
-            Ok(s) => whole(s),
+        let found = match steam_time(w.milk_g, flow, DEFAULT_FINISH_C, &calibration) {
+            Ok(found) => found,
             Err(SteamCalcError::TooLittle) => return SteamMilkStatus::TooLittle,
             Err(SteamCalcError::NotCalibrated) => return SteamMilkStatus::NotCalibrated,
             Err(SteamCalcError::OutOfRange) => return SteamMilkStatus::FlowNotCalibrated,
         };
-        *seconds = Some(s);
+        let s = whole(found.seconds);
+        *time = Some(SteamTime {
+            seconds: s,
+            ..found
+        });
         if t.manual {
             return SteamMilkStatus::Manual;
         }
