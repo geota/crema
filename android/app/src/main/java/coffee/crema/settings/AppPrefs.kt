@@ -120,6 +120,12 @@ data class AppPrefs(
      *  weight the core estimates from the DE1's flow. Default OFF. Shared
      *  ([CommonSettings.flowEstimateStop], unset when off). */
     val flowEstimateStop: Boolean = false,
+    /** "Steam from milk weight" (#847): a milk weigh sets the steam time.
+     *  Default ON. Shared ([CommonSettings.steamFromMilk], unset when on). */
+    val steamFromMilk: Boolean = true,
+    /** Opt-in: "Learn from my stops" (#848). Default OFF. Shared
+     *  ([CommonSettings.steamLearnFromStops], unset when off). */
+    val steamLearnFromStops: Boolean = false,
     /** Opt-in: refuse to start a shot when stop-at-weight would arm (a weight
      *  target resolves) but no scale is connected — the de1app
      *  `start_espresso_only_if_scale_connected` / reaprime `blockOnNoScale`
@@ -446,6 +452,8 @@ fun AppPrefs.toCommonSettings(): CommonSettings = CommonSettings(
     volumeStopWithScale = volumeStopWithScale,
     // Unset when off, like a setting never chosen.
     flowEstimateStop = flowEstimateStop.takeIf { it },
+    steamFromMilk = steamFromMilk.takeIf { !it },
+    steamLearnFromStops = steamLearnFromStops.takeIf { it },
     requireScale = requireScale,
     steamEco = steamEco,
     steamTwoTap = steamTwoTap,
@@ -509,6 +517,8 @@ fun AppPrefs.withCommonSettings(cIn: CommonSettings): AppPrefs = sanitizeCommonS
     stopOnWeight = c.stopOnWeight,
     volumeStopWithScale = c.volumeStopWithScale!!,
     flowEstimateStop = c.flowEstimateStop == true,
+    steamFromMilk = c.steamFromMilk != false,
+    steamLearnFromStops = c.steamLearnFromStops == true,
     requireScale = c.requireScale!!,
     steamEco = c.steamEco,
     steamTwoTap = c.steamTwoTap!!,

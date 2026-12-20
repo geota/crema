@@ -284,9 +284,9 @@ pub struct SteamCalibration {
 }
 
 impl SteamCalibration {
-    /// One line per calibrated flow, by flow.
-    #[must_use]
-    pub fn flows(&self) -> Vec<FlowLine> {
+    /// The points that make an estimate, each with its `k`, by flow: the
+    /// flow to 0.1 ml/s, then its points oldest first.
+    fn by_flow(&self) -> Vec<(f32, Vec<(&CalibrationPoint, f32)>)> {
         let mut by_flow: BTreeMap<i32, Vec<(&CalibrationPoint, f32)>> = BTreeMap::new();
         for p in &self.points {
             if let Some(k) = p.k() {
@@ -299,7 +299,28 @@ impl SteamCalibration {
         #[allow(clippy::cast_precision_loss)]
         by_flow
             .into_iter()
-            .map(|(key, points)| FlowLine::of(key as f32 / 10.0, &points))
+            .map(|(key, points)| (key as f32 / 10.0, points))
+            .collect()
+    }
+
+    /// One line per calibrated flow, by flow.
+    #[must_use]
+    pub fn flows(&self) -> Vec<FlowLine> {
+        self.by_flow()
+            .into_iter()
+            .map(|(flow_ml_s, points)| FlowLine::of(flow_ml_s, &points))
+            .collect()
+    }
+
+    /// Each calibrated flow with its points, by flow: the rows of Settings.
+    #[must_use]
+    pub fn points_by_flow(&self) -> Vec<(f32, Vec<CalibrationPoint>)> {
+        self.by_flow()
+            .into_iter()
+            .map(|(flow_ml_s, points)| {
+                let points = points.into_iter().map(|(p, _)| p.clone()).collect();
+                (flow_ml_s, points)
+            })
             .collect()
     }
 
