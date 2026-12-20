@@ -288,7 +288,12 @@ test('actual dormant app boot recovers the prior journal, orders live core input
 		});
 		try {
 			await advance(100);
-			await expect(drive(app.localRecipeRunnerAction({ runId: failedRun, stepId: 's_shot0000', action: RunActionKind.MarkDone }))).rejects.toThrow('lost journal acknowledgement');
+			const answered = vi.spyOn(app as unknown as { applyCoreOutput(out: unknown): void }, 'applyCoreOutput');
+			const failed = await drive(app.localRecipeRunnerAction({ runId: failedRun, stepId: 's_shot0000', action: RunActionKind.MarkDone }).catch((e: unknown) => e));
+			expect(failed).toMatchObject({ message: 'lost journal acknowledgement' });
+			// What the core answered reached the app, saved or not (#1187).
+			expect(answered.mock.calls.map(([out]) => out)).toContain((failed as { output: { output: unknown } }).output.output);
+			answered.mockRestore();
 			const pending = (await drive(recipeJournal.read())) as CaptureItem;
 			expect(pending.capture.rows).toHaveLength(1);
 			expect(await drive(tab.client.once('recipeCaptureDelivery', pending))).toEqual({ state: 'ready' });

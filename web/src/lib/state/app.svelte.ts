@@ -1557,7 +1557,7 @@ export class CremaApp {
 	localRecipeRunnerAction(action: RunAction): Promise<string | null> {
 		if (!this.localRecipe) return Promise.reject(new Error('Local attributed recipes are disabled'));
 		return this.#queueRecipe(() => this.localRecipe!.exclusive(async (lease) => {
-			const result = await this.localRecipe!.runnerAction(lease, this.#recipeNow(), action, null);
+			const result = await this.#answered(this.localRecipe!.runnerAction(lease, this.#recipeNow(), action, null));
 			if ('refused' in result) return result.refused;
 			await this.#applyRecipeTransition(result);
 			return null;
