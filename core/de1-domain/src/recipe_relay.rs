@@ -372,6 +372,7 @@ fn read_run_fields(v: &Value) -> Option<RecipeRunView> {
         weighs_on: soft(v, "weighsOn").unwrap_or_default(),
         scale_note: soft(v, "scaleNote"),
         brew: soft(v, "brew"),
+        brew_note: text(v, "brewNote"),
         current: text(v, "current"),
         steps: v
             .get("steps")?
@@ -522,6 +523,7 @@ mod tests {
             run["steps"][0]["actions"] = offered.clone();
             run["brew"] = json!({"method": "pourover", "doseG": 16.2, "doseFrom": "scale",
                 "waterG": 270, "factor": 1.08});
+            run["brewNote"] = json!("Example note");
             run["detachOffer"] = json!({"runId": "run:zero", "stepId": "s_shot0001", "untilMs": 5});
         }
         let read = recipe_relay_read(&f);
@@ -534,6 +536,7 @@ mod tests {
             assert_eq!(run.steps[0].actions, StepActions::default());
             assert_eq!(run.detach_offer, None);
             assert_eq!(run.brew.map(|b| b.dose_g), Some(16.2));
+            assert_eq!(run.brew_note.as_deref(), Some("Example note"));
         }
     }
 

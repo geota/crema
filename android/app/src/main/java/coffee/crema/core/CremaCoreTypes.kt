@@ -9641,6 +9641,9 @@ data class RecipeRunView (
 	/// The hand brew for this cup: its dose and where that came from, its
 	/// water. `None` for a recipe without one.
 	val brew: ResolvedBrew? = null,
+	/// Before it starts, what this cup's own dose does to the hand brew
+	/// ([`recipe_brew_note`]).
+	val brewNote: String? = null,
 	/// The current step's id.
 	val current: String? = null,
 	val steps: List<StepView>,

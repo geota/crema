@@ -9232,6 +9232,11 @@ export interface RecipeRunView {
 	 * water. `None` for a recipe without one.
 	 */
 	brew?: ResolvedBrew;
+	/**
+	 * Before it starts, what this cup's own dose does to the hand brew
+	 * ([`recipe_brew_note`]).
+	 */
+	brewNote?: string;
 	/** The current step's id. */
 	current?: string;
 	steps: StepView[];

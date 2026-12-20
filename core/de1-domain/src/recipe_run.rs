@@ -61,8 +61,8 @@ use crate::recipe_rules::{
 };
 use crate::recipe_view::{
     ClockCounts, DetachOffer, DoneCard, RecipeRunView, RunClock, RunHolds, RunPhase, RunScaleNote,
-    RunScaleNoteKind, StepClock, StepStatus, ViewUnits, recipe_needs, recipe_page,
-    recipe_weighs_on, step_views,
+    RunScaleNoteKind, StepClock, StepStatus, ViewUnits, recipe_brew_dose_step, recipe_brew_note,
+    recipe_needs, recipe_page, recipe_weighs_on, step_views,
 };
 use crate::run_record::{
     PartDetail, PartRecord, PartStatus, RunPart, RunRecord, RunRef, RunStatus, WaterSource,
@@ -1024,12 +1024,7 @@ impl RecipeRun {
     /// after a Shot step it was that shot's.
     #[must_use]
     pub fn brew_dose_step(&self) -> Option<usize> {
-        self.doc.brew.as_ref()?;
-        self.doc
-            .steps
-            .iter()
-            .position(|s| s.group() == StepGroup::Hand || matches!(s.kind, StepKind::Shot(_)))
-            .filter(|i| self.is_hand(*i))
+        recipe_brew_dose_step(&self.doc)
     }
 
     /// Whether this cup's dose still goes to the hand brew (dual-scale.md
@@ -2850,6 +2845,9 @@ impl RecipeRun {
             weighs_on: recipe_weighs_on(&self.doc),
             scale_note: None,
             brew: self.resolved.brew.clone(),
+            brew_note: (self.phase == RunPhase::Armed)
+                .then(|| recipe_brew_note(&self.doc, &self.resolved, &self.arm.units))
+                .flatten(),
             current: match self.phase {
                 RunPhase::Armed => steps.get(self.first_runnable()).map(|s| s.id.clone()),
                 RunPhase::Running | RunPhase::Paused => Some(self.step_id(self.current)),

@@ -53,7 +53,8 @@ it('a picked machine-step recipe heads Brew, is listed, offers Start and opens i
 		setCupGrind: vi.fn(),
 		localRecipesEnabled: true,
 		localRecipeStopped: false,
-		localRecipeView: null
+		localRecipeView: null,
+		recipeReadyView: () => null
 	} as unknown as CremaApp;
 	const target = document.body.appendChild(document.createElement('div'));
 	component = mount(WithAppContext, {

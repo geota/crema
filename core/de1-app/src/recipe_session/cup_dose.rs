@@ -2,11 +2,41 @@
 //! this cup go to the armed recipe's hand brew, and lock when its hand steps
 //! begin. Only a ratio brew's water and its Bloom and Pour totals scale with
 //! it (`resolve_steps`). Nothing here writes to a scale or the DE1.
-use de1_domain::{DoseReading, RunPhase, StepKind, cup_dose};
+use de1_domain::{
+    CupDoseFrom, DoseReading, RecipeDoc, ResolveCup, RunPhase, StepKind, ViewUnits, cup_dose,
+    recipe_armed_view, recipe_brew_dose_step,
+};
 
 use crate::CremaCore;
 
+/// A recipe not armed yet, for [`CremaCore::recipe_ready_view_json`].
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReadyRequest {
+    doc: serde_json::Value,
+    #[serde(default)]
+    units: ViewUnits,
+}
+
 impl CremaCore {
+    /// The recipe picked on Brew, before Start arms it: its armed view with
+    /// the dose this cup would give it. `{ doc, units? }` in, a
+    /// `RecipeRunView` out with no run id.
+    ///
+    /// # Errors
+    /// On malformed input, or a recipe that needs a newer Crema.
+    pub fn recipe_ready_view_json(&self, request: &str) -> Result<String, String> {
+        let r: ReadyRequest = serde_json::from_str(request).map_err(|e| e.to_string())?;
+        let doc = RecipeDoc::from_value(r.doc).map_err(|e| e.to_string())?;
+        let cup = ResolveCup {
+            dose_g: recipe_brew_dose_step(&doc).and_then(|_| self.cup_brew_dose()),
+            dose_from: CupDoseFrom::Scale,
+            ..ResolveCup::default()
+        };
+        serde_json::to_string(&recipe_armed_view(&doc, &cup, &r.units, None))
+            .map_err(|e| e.to_string())
+    }
+
     fn unspent_reading(&self) -> Option<DoseReading> {
         self.user_session.cup.dose_reading.filter(|r| !r.spent)
     }
