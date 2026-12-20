@@ -255,6 +255,16 @@ export interface Settings {
 	 */
 	steamTwoTapStop: boolean;
 	/**
+	 * "Steam from milk weight" (#847): a milk weigh sets the steam time. On
+	 * by default. Shared (`CommonSettings.steamFromMilk`, unset when on).
+	 */
+	steamFromMilk: boolean;
+	/**
+	 * Opt-in: "Learn from my stops" (#848). Shared
+	 * (`CommonSettings.steamLearnFromStops`, unset when off).
+	 */
+	steamLearnFromStops: boolean;
+	/**
 	 * Fan-on temperature threshold, °C (MMR `FanThreshold`, 0..=60 —
 	 * de1app/Decenza's range; default 55 splits their 60 and reaprime's
 	 * 50). Re-seeded on every connect — the DE1 boots with a low firmware
@@ -482,6 +492,8 @@ const COMMON_KEYS = [
 	'idleSleepMin',
 	'machineSchedule',
 	'steamTwoTapStop',
+	'steamFromMilk',
+	'steamLearnFromStops',
 	'fanThresholdC',
 	'usbChargingMode',
 	'grinderModel',
@@ -597,6 +609,9 @@ export function settingsToCommon(s: Settings): CommonSettings {
 		requireScale: s.requireScale,
 		steamEco: s.steamEcoMode,
 		steamTwoTap: s.steamTwoTapStop,
+		// Unset at the default, like a setting never chosen.
+		steamFromMilk: s.steamFromMilk === false ? false : undefined,
+		steamLearnFromStops: s.steamLearnFromStops ? true : undefined,
 		fanThresholdC: s.fanThresholdC,
 		usbChargingMode: s.usbChargingMode,
 		preFlush: s.groupFlushBeforeShot,
@@ -734,6 +749,8 @@ export function applyCommonToSettings(cIn: CommonSettings, s: Settings): Setting
 		steamEcoMode: c.steamEco,
 		requireScale: c.requireScale,
 		steamTwoTapStop: c.steamTwoTap,
+		steamFromMilk: c.steamFromMilk !== false,
+		steamLearnFromStops: c.steamLearnFromStops === true,
 		fanThresholdC: c.fanThresholdC,
 		usbChargingMode: parseUsbChargingMode(c.usbChargingMode),
 		groupFlushBeforeShot: c.preFlush,

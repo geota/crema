@@ -68,9 +68,10 @@ class SettingsRegistryTest {
         // 119: the webhooks became shared session settings (B, #661).
         // 121: "Apply bag settings to the grinder" (C, grind-by-weight GW3).
         // 123: the remembered milk thermometer (C, #853).
-        assertEquals(123, Setting.entries.size)
+        // 125: steam from milk weight and learning from stops (B, #848).
+        assertEquals(125, Setting.entries.size)
         assertEquals(27, Setting.entries.count { it.group == SettingGroup.A_MACHINE })
-        assertEquals(18, Setting.entries.count { it.group == SettingGroup.B_SESSION })
+        assertEquals(20, Setting.entries.count { it.group == SettingGroup.B_SESSION })
         assertEquals(78, Setting.entries.count { it.group == SettingGroup.C_PERSONAL })
         for (s in Setting.entries) {
             if (s.group == SettingGroup.C_PERSONAL) {

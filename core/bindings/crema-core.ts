@@ -2643,6 +2643,17 @@ export interface CommonSettings {
 	 */
 	steamTwoTap?: boolean;
 	/**
+	 * "Steam from milk weight" (#847): set the DE1's steam time from a milk
+	 * weigh. Default on (it does nothing without a calibration). `None` =
+	 * never set, read as on.
+	 */
+	steamFromMilk?: boolean;
+	/**
+	 * "Learn from my stops" (#848, A10): opt-in, a steam the user stops
+	 * before its timer is learned from. `None` = never set, read as off.
+	 */
+	steamLearnFromStops?: boolean;
+	/**
 	 * Fan-on temperature threshold, °C (MMR `FanThreshold`, clamped 0..=60
 	 * — de1app/Decenza's range). Re-seeded on every connect — the DE1
 	 * boots with a low firmware default and de1app rewrote it each
@@ -11391,6 +11402,26 @@ export interface SteamCalibration {
 	 * read is dropped, not the document (#1095).
 	 */
 	points: CalibrationPoint[];
+}
+
+/** One calibrated flow: "1.2 ml/s", "2 points · 142 g steams for 34 s". */
+export interface SteamCalibrationFlow {
+	flowMlS: number;
+	/**
+	 * The whole seconds the milk asked about steams for at this flow. None
+	 * without an amount, or with too little milk to steam.
+	 */
+	seconds?: number;
+	/** Its points, oldest first. */
+	points: CalibrationPoint[];
+}
+
+/** The connected DE1's steam calibration as Settings shows it. */
+export interface SteamCalibrationSummary {
+	/** The calibrated flows, lowest first. */
+	flows: SteamCalibrationFlow[];
+	/** The stops recorded, at most 500. */
+	stops: number;
 }
 
 /**

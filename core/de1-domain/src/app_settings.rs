@@ -83,6 +83,15 @@ pub struct CommonSettings {
     /// Written to the machine on change and re-seeded on connect. `None`
     /// means "unset", read as `false` (firmware purges immediately on stop).
     pub steam_two_tap: Option<bool>,
+    /// "Steam from milk weight" (#847): set the DE1's steam time from a milk
+    /// weigh. Default on (it does nothing without a calibration). `None` =
+    /// never set, read as on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub steam_from_milk: Option<bool>,
+    /// "Learn from my stops" (#848, A10): opt-in, a steam the user stops
+    /// before its timer is learned from. `None` = never set, read as off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub steam_learn_from_stops: Option<bool>,
     /// Fan-on temperature threshold, °C (MMR `FanThreshold`, clamped 0..=60
     /// — de1app/Decenza's range). Re-seeded on every connect — the DE1
     /// boots with a low firmware default and de1app rewrote it each
@@ -270,6 +279,8 @@ impl Default for CommonSettings {
             require_scale: None,
             steam_eco: false,
             steam_two_tap: None,
+            steam_from_milk: None,
+            steam_learn_from_stops: None,
             fan_threshold_c: None,
             pre_flush: false,
             steam_purge: false,
@@ -770,6 +781,26 @@ mod tests {
             let back: CommonSettings =
                 serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
             assert_eq!(back.flow_estimate_stop, Some(on));
+        }
+    }
+
+    #[test]
+    fn the_steam_from_milk_switches_stay_unset_until_chosen_and_travel_both_ways() {
+        let c: CommonSettings = serde_json::from_str(r#"{"steamTwoTap":true}"#).unwrap();
+        // Unset reads as on and as off, so an old blob must not read `false`.
+        assert_eq!((c.steam_from_milk, c.steam_learn_from_stops), (None, None));
+        let json = serde_json::to_string(&c.sanitized()).unwrap();
+        assert!(!json.contains("steamFromMilk") && !json.contains("steamLearnFromStops"));
+        for on in [true, false] {
+            let c = CommonSettings {
+                steam_from_milk: Some(on),
+                steam_learn_from_stops: Some(!on),
+                ..CommonSettings::default()
+            };
+            let back: CommonSettings =
+                serde_json::from_str(&serde_json::to_string(&c.sanitized()).unwrap()).unwrap();
+            assert_eq!(back.steam_from_milk, Some(on));
+            assert_eq!(back.steam_learn_from_stops, Some(!on));
         }
     }
 

@@ -616,6 +616,28 @@ pub const SETTINGS: &[SettingSpec] = &[
     .common("steamPurge")
     .web(Real),
     row(
+        "STEAM_FROM_MILK",
+        Session,
+        ReadOnly,
+        AppPrefs,
+        NoneAvailable,
+        None,
+        &[],
+    )
+    .common("steamFromMilk")
+    .web(Real),
+    row(
+        "STEAM_LEARN_FROM_STOPS",
+        Session,
+        ReadOnly,
+        AppPrefs,
+        NoneAvailable,
+        None,
+        &[],
+    )
+    .common("steamLearnFromStops")
+    .web(Real),
+    row(
         "IDLE_SLEEP",
         Session,
         ReadOnly,
