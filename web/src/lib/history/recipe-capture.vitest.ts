@@ -982,6 +982,27 @@ test('a kill while a refused shot is being saved leaves it to the next start, on
 	} finally { said.mockRestore(); f.close(); }
 });
 
+test('a refused shot whose bag has another weight by then is kept, and the bag left alone (#1187)', async () => {
+	const f = await fixture();
+	const said = vi.spyOn(console, 'error').mockImplementation(() => {});
+	try {
+		const drain = await shootRefused(f, []);
+		f.failBefore('recipeCapturePlain');
+		await expect(drain()).rejects.toThrow('lost request');
+		const item = (await f.journal.read()) as CaptureItem;
+		const moved = structuredClone(item);
+		(moved.capture.component_debit as { bag: { weight: { remaining: number } } }).bag.weight.remaining = 30;
+		await f.journal.retire(item);
+		await f.journal.save(moved);
+		await f.reopen();
+		f.refuseApply('Example refusal');
+		await f.coordinator.exclusive((lease) => lease.resume(at, null));
+		expect(f.rows([String((JSON.parse(item.capture.rows[0].row_json) as { id: string }).id)])).toHaveLength(1);
+		expect(f.library.getBean('bean:example')?.remaining).toBe(40);
+		expect(await f.journal.read()).toBeNull();
+	} finally { said.mockRestore(); f.close(); }
+});
+
 test('a start the store refuses to save goes on, and its shot is kept without the recipe (#1187)', async () => {
 	const f = await fixture();
 	const said = vi.spyOn(console, 'error').mockImplementation(() => {});
