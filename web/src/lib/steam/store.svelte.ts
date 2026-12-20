@@ -103,6 +103,13 @@ export class SteamMilkStore {
 		this.draft = weighed(newDraft(Date.now()), this.view);
 		await this.#run((core) => core.setSteamCalibrating(true));
 	};
+	/**
+	 * A DE1 connected. Disconnect ended the core's calibration timer; a dropped
+	 * link doesn't. With the sheet still open, ask for it again.
+	 */
+	async connected(): Promise<void> {
+		if (this.draft && !this.view?.calibrating) await this.#run((core) => core.setSteamCalibrating(true));
+	}
 	closeSheet = async (): Promise<void> => {
 		if (!this.draft) return;
 		this.draft = null;

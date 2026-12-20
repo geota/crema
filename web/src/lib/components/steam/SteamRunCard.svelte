@@ -13,7 +13,6 @@
 	let {
 		run,
 		elapsedSec,
-		timeoutSec,
 		unit,
 		phone = false,
 		onSooner,
@@ -22,16 +21,16 @@
 		run: SteamRunView;
 		/** Seconds steam has flowed. */
 		elapsedSec: number;
-		/** The steam time on the DE1, until the core knows when this one stops. */
-		timeoutSec: number;
 		unit: WeightUnit;
 		phone?: boolean;
 		onSooner: () => void;
 		onStop: () => void;
 	} = $props();
 
-	const stopsAt = $derived(run.stopsAtS ?? timeoutSec);
-	const pct = $derived(stopsAt > 0 ? Math.min(100, (elapsedSec / stopsAt) * 100) : 0);
+	/** Null while the DE1's timer isn't known, as just after a dropped link. */
+	const stopsAt = $derived(run.stopsAtS ?? null);
+	const pct = $derived(stopsAt ? Math.min(100, (elapsedSec / stopsAt) * 100) : 0);
+	const text = $derived(runText(run, unit));
 </script>
 
 {#snippet lines()}
@@ -39,7 +38,7 @@
 		{#if !phone}<div class="sm-set">Lift the jug away</div>{/if}
 		<div class="sm-sub">The wand puffs until you purge it{run.appStop ? '.' : ' at the group head.'}</div>
 	{:else}
-		<div class="sm-sub">{runText(run, stopsAt, unit)}</div>
+		{#if text}<div class="sm-sub">{text}</div>{/if}
 		{#if !run.appStop}<div class="sm-do">Stop at the group head.</div>{/if}
 	{/if}
 {/snippet}
@@ -47,7 +46,7 @@
 {#if phone}
 	<PhoneModeBanner
 		label={run.puffing ? 'Lift the jug away' : 'Steaming'}
-		meta={run.puffing ? secondsText(stopsAt) : `${elapsedSec.toFixed(1)} / ${secondsText(stopsAt)}`}
+		meta={run.puffing ? secondsText(stopsAt ?? elapsedSec) : stopsAt === null ? `${elapsedSec.toFixed(1)} s` : `${elapsedSec.toFixed(1)} / ${secondsText(stopsAt)}`}
 		color="var(--mc-steam)"
 		{pct}
 		sooner={run.appStop && !run.puffing ? { enabled: run.canStopSooner, onTap: onSooner } : null}

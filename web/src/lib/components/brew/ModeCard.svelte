@@ -41,8 +41,8 @@
 		color: string;
 		/** Live elapsed seconds in the mode. */
 		elapsedSec: number;
-		/** The firmware timeout this mode runs against, seconds. */
-		targetSec: number;
+		/** The firmware timeout this mode runs against, seconds; null when it isn't known. */
+		targetSec: number | null;
 		/** Progress 0–100 toward [targetSec]. */
 		pct: number;
 		/** The mode's configured target, already in display units. */
@@ -64,7 +64,7 @@
 			</span>
 			<span class="crema-stopcond-val">
 				<span class="crema-stopcond-live">{elapsedSec.toFixed(1)}</span>
-				/ {targetSec.toFixed(0)}<em>s</em>
+				{#if targetSec !== null}/ {targetSec.toFixed(0)}{/if}<em>s</em>
 			</span>
 		</div>
 		<div class="crema-stopcond-bar">

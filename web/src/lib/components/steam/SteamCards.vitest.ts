@@ -107,7 +107,7 @@ describe('the steam card while steaming', () => {
 	const running = (r: SteamRunView, phone = false) => {
 		const onSooner = vi.fn();
 		const onStop = vi.fn();
-		return { ...render(SteamRunCard as never, { run: r, elapsedSec: 12, timeoutSec: 60, unit: 'g', phone, onSooner, onStop }), onSooner, onStop };
+		return { ...render(SteamRunCard as never, { run: r, elapsedSec: 12, unit: 'g', phone, onSooner, onStop }), onSooner, onStop };
 	};
 
 	it.each([false, true])('has −5 s and Stop (phone: %s)', (phone) => {
@@ -119,8 +119,12 @@ describe('the steam card while steaming', () => {
 		c.button('Stop').click();
 		expect(c.onStop).toHaveBeenCalledOnce();
 		expect(running(run({ canStopSooner: false }), phone).button('−5 s').disabled).toBe(true);
-		// No milk weighed: the DE1's own time, until the core knows better.
-		expect(running(run({ milkG: undefined, stopsAtS: undefined }), phone).text()).toContain('Stops at 60 s');
+		expect(running(run({ milkG: undefined }), phone).text()).toContain('Stops at 34 s');
+		// Just after a dropped link, the DE1's timer isn't known.
+		const unknown = running(run({ stopsAtS: undefined, canStopSooner: false }), phone).text();
+		expect(unknown).toContain('12.0 s');
+		expect(unknown).toContain('142 g milk');
+		expect(unknown).not.toMatch(/stops at|\//i);
 	});
 
 	it.each([false, true])('only purges once the timer has ended (phone: %s)', (phone) => {

@@ -2839,7 +2839,6 @@
 				<SteamRunCard
 					run={steamRun}
 					elapsedSec={modeElapsedSec}
-					timeoutSec={modeTargetSec}
 					unit={prefs.weightUnit}
 					phone
 					onSooner={steam.stopSooner}
@@ -3118,7 +3117,6 @@
 								<SteamRunCard
 									run={steamRun}
 									elapsedSec={modeElapsedSec}
-									timeoutSec={modeTargetSec}
 									unit={prefs.weightUnit}
 									onSooner={steam.stopSooner}
 									onStop={cancelMode}

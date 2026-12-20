@@ -293,6 +293,24 @@ describe('the calibration sheet', () => {
 		expect(steam.view?.calibrating ?? null).toBeNull();
 	});
 
+	it('asks the next DE1 for the 120 s again when it is still open', async () => {
+		await load(SERIAL);
+		await steam.openSheet();
+		const { onState } = (app as unknown as { de1: { callbacks: { onState(s: string): void } } }).de1.callbacks;
+		app.applyCoreOutput(await core.reset());
+		onState('disconnected');
+		expect(steam.view?.calibrating ?? null).toBeNull();
+		onState('ready');
+		await settle();
+		expect(steam.view?.calibrating).toBeTruthy();
+		await steam.closeSheet();
+		app.applyCoreOutput(await core.reset());
+		onState('disconnected');
+		onState('ready');
+		await settle();
+		expect(steam.view?.calibrating ?? null).toBeNull();
+	});
+
 	it('says why a point was refused', async () => {
 		await load(SERIAL);
 		expect(await steam.addPoint({ ...POINT, seconds: 0 })).toBe('Not a usable point');

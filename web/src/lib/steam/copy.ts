@@ -103,10 +103,12 @@ export function noteText(note: SteamMilkNote, jug: string | null, flowMlS: numbe
 	}
 }
 
-/** "142 g milk · stops at 34 s", without the milk when it wasn't weighed. */
-export function runText(run: SteamRunView, stopsAtS: number, unit: WeightUnit): string {
-	const stops = `tops at ${secondsText(stopsAtS)}`;
-	return run.milkG == null ? `S${stops}` : `${milkText(run.milkG, unit)} milk · s${stops}`;
+/** "142 g milk · stops at 34 s", without what isn't known. */
+export function runText(run: SteamRunView, unit: WeightUnit): string {
+	const milk = run.milkG == null ? null : `${milkText(run.milkG, unit)} milk`;
+	if (run.stopsAtS == null) return milk ?? '';
+	const at = `at ${secondsText(run.stopsAtS)}`;
+	return milk ? `${milk} · stops ${at}` : `Stops ${at}`;
 }
 
 /** "Add a flow"'s line: what Crema does between and outside the calibrated flows. */
