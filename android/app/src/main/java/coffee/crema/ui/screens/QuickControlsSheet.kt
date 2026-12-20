@@ -151,6 +151,8 @@ fun QuickControlsSheet(
     onSteamEco: (Boolean) -> Unit,
     onPreFlush: (Boolean) -> Unit,
     onSteamPurge: (Boolean) -> Unit,
+    /** The Steam card's milk line, under its chips (#848). */
+    steamLine: @Composable () -> Unit = {},
     onSteamTime: (Double) -> Unit,
     onSteamFlow: (Double) -> Unit,
     onSteamTemp: (Double) -> Unit,
@@ -440,8 +442,8 @@ fun QuickControlsSheet(
                 },
                 // 4 — Steam time | flow | temp.
                 { m ->
+                    Column(m, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     CremaStepper(
-                        modifier = m,
                         value = when (steamMode) { SteamMode.Flow -> qcSteamFlowMlS; SteamMode.Temp -> qcSteamTempC; SteamMode.Time -> qcSteamTimeS },
                         unit = when (steamMode) { SteamMode.Flow -> "ml/s"; SteamMode.Temp -> "°C"; SteamMode.Time -> "s" },
                         min = when (steamMode) { SteamMode.Flow -> QcSteam.MIN_FLOW_ML_S; SteamMode.Temp -> QcSteam.MIN_TEMP_C; SteamMode.Time -> QcSteam.MIN_TIME_S },
@@ -468,6 +470,8 @@ fun QuickControlsSheet(
                             )
                         },
                     )
+                    steamLine()
+                    }
                 },
                 // 5 — Hot water: temp | ‹mode› ▾ (spec §2.7). The mode lives in
                 // the label (a menu), the amount in the stepper's secondary line,

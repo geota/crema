@@ -619,6 +619,7 @@ private fun BrewDefaultsSection(vm: MainViewModel, ui: coffee.crema.ui.MainUiSta
         CremaSettingsRow("Two-tap steam stop", "First stop tap ends steaming without the wand's auto-purge; tap again to purge. Written to the machine.", gate = ui.gate(Setting.STEAM_TWO_TAP)) { CremaSwitch(ui.steamTwoTap, vm::setSteamTwoTap) }
         CremaSettingsRow("Steam eco", steamEcoSub(ui.tempUnit), last = true, gate = ui.gate(Setting.STEAM_ECO)) { CremaSwitch(ui.steamEco, vm::setSteamEco) }
     }
+    SettingsGroup("Steam from milk weight") { coffee.crema.ui.screens.SteamFromMilkSettings(ui, vm, wide = false) }
 }
 
 @Composable

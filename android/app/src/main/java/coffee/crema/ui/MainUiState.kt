@@ -49,10 +49,6 @@ data class MainUiState(
     val shotFrame: Int = 0,
     /** True between `ShotStarted` and `ShotCompleted` — drives resting↔extracting UI. */
     val shotInProgress: Boolean = false,
-    /** A planned restore waiting on the user's yes: the report. */
-    val restoreReport: RestoreReportUi? = null,
-    /** A restore a kill left part-way, by its backup's name: the notice with Dismiss. */
-    val interruptedRestore: String? = null,
     /** A de1app settings.tdb import waiting on the user's yes (#656). */
     val de1appImport: coffee.crema.settings.De1appImportReview.Changes? = null,
     /** Raw machine-state name (e.g. `"Espresso"`) for `==` comparisons, or null. */
@@ -208,47 +204,6 @@ data class MainUiState(
     /** Non-null when an Add grinder named one already owned (#488 follow-up
      *  18): MainActivity offers "Add another" (a second record of the model). */
     val addAnotherOffer: AddAnotherOffer? = null,
-    /** Non-null when a store file was unreadable at load and was kept aside
-     *  ("Couldn't read your shot history; …") — MainActivity shows it once in an
-     *  action snackbar whose "Share" sends the kept-aside copies. */
-    val keptAsideNotice: String? = null,
-    /** The stores whose saves are being refused: the banner stays up for these. */
-    val refusedStores: List<coffee.crema.persist.RefusedStore> = emptyList(),
-    /** The shot history's rows have landed (#310 P3a `ui.historyLoaded`): until
-     *  then History shows a skeleton, never the empty state. */
-    val historyLoaded: Boolean = false,
-    /** How the history's store is: a banner for lost or unavailable. */
-    val historyHealth: coffee.crema.history.HistoryHealth = coffee.crema.history.HistoryHealth.LOADING,
-    /** A lost store's choices: snapshot and old copy, with their dates and counts. */
-    val historyLost: coffee.crema.history.LostChoices? = null,
-    /** Why the history's store wouldn't open, or its migration failed (Settings). */
-    val historyError: String? = null,
-    /** Why the move to `history.db` didn't finish this launch (#310 A5), or null: Settings says so, and it tries again at the next launches. */
-    val historyFlipError: String? = null,
-    /** Shots whose row or curve couldn't be saved: a lasting banner while any remain. */
-    val historyUnsaved: Set<String> = emptySet(),
-    /** How full the device is (#310 P6a): a notice when getting full, a lasting banner when nearly full. */
-    val storageLevel: coffee.crema.history.StorageLevel = coffee.crema.history.StorageLevel.OK,
-    /** The getting-full notice was dismissed; it comes back only after the space recovers and runs low again. */
-    val storageNoticeDismissed: Boolean = false,
-    /** When this device last saved a backup file (a Drive copy is [drive]'s), for the backup reminder (#619). */
-    val fileBackupAtMs: Long? = null,
-    /** When the backup reminder was last dismissed. */
-    val backupReminderDismissedAtMs: Long? = null,
-    /**
-     * Free up space's backup is built and waits for the user to pick where to
-     * save it (#310 P6a, REVIEW-440 B1): the suggested file name. The save
-     * picker opens for it; nothing is deleted until the file is written.
-     */
-    val freeUpSave: String? = null,
-    /**
-     * The restore report's "Back up first" file is built and waits for the
-     * user to pick where to save it (#608): the suggested file name. The save
-     * picker opens for it; the report says whether it was saved.
-     */
-    val restoreSave: String? = null,
-    /** Free up space is backing up or deleting: the dialog's Delete stays disarmed. */
-    val freeUpRunning: Boolean = false,
     /**
      * Built-in profiles from the core (`builtinCremaProfiles()`), loaded once at
      * startup. The Brew header picker chooses from these until the profile
@@ -432,8 +387,6 @@ data class MainUiState(
      * A queue, not a single field, so two rapid notifications both surface.
      */
     val userMessages: List<String> = emptyList(),
-    /** The backups being built, by kind, with how far each is (#310 P2a). */
-    val backupProgress: Map<BackupKind, BackupProgress> = emptyMap(),
     /** Result of the last on-demand release check (Settings → About,
      *  issue #36) — null until the user taps Check. */
     val updateInfo: coffee.crema.update.UpdateInfo? = null,
@@ -607,9 +560,14 @@ data class MainUiState(
     /** The scales and their settings (#880: grouped), read through the
      *  same-named getters below. */
     val scales: ScalesUi = ScalesUi(),
+    /** Steam from milk weight and this DE1's steam calibration (#848). */
+    val steamMilk: SteamMilkUi = SteamMilkUi(),
     /** The connected grinder and its settings (#880: grouped), read through
      *  the same-named getters below. */
     val grinderDevice: GrinderDeviceUi = GrinderDeviceUi(),
+    /** The history store, storage, backup and restore state (#880: grouped),
+     *  read through the same-named getters below. */
+    val storedData: StoredDataUi = StoredDataUi(),
     /** Settings › Notifications (X37, #880: grouped). */
     val notifications: NotificationsUi = NotificationsUi(),
 ) {
@@ -662,6 +620,26 @@ data class MainUiState(
     val grinderLiveSettings get() = grinderDevice.grinderLiveSettings
     val grinderFollow get() = grinderDevice.grinderFollow
     val grinderFollowStaleSince get() = grinderDevice.grinderFollowStaleSince
+
+    // ── The stored data's state, read as before (#880) ──
+    val restoreReport get() = storedData.restoreReport
+    val interruptedRestore get() = storedData.interruptedRestore
+    val keptAsideNotice get() = storedData.keptAsideNotice
+    val refusedStores get() = storedData.refusedStores
+    val historyLoaded get() = storedData.historyLoaded
+    val historyHealth get() = storedData.historyHealth
+    val historyLost get() = storedData.historyLost
+    val historyError get() = storedData.historyError
+    val historyFlipError get() = storedData.historyFlipError
+    val historyUnsaved get() = storedData.historyUnsaved
+    val storageLevel get() = storedData.storageLevel
+    val storageNoticeDismissed get() = storedData.storageNoticeDismissed
+    val fileBackupAtMs get() = storedData.fileBackupAtMs
+    val backupReminderDismissedAtMs get() = storedData.backupReminderDismissedAtMs
+    val freeUpSave get() = storedData.freeUpSave
+    val restoreSave get() = storedData.restoreSave
+    val freeUpRunning get() = storedData.freeUpRunning
+    val backupProgress get() = storedData.backupProgress
 
     // ── The local brew library, read as before (#880) ──
     val activeRecipeId get() = brewLibrary.activeRecipeId

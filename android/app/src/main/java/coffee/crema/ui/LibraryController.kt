@@ -1082,7 +1082,7 @@ class LibraryController(
         scope.launch {
             val file = backupStamps.fileBackupAtMs
             val dismissed = backupStamps.reminderDismissedAtMs
-            updateUi { it.copy(fileBackupAtMs = file, backupReminderDismissedAtMs = dismissed) }
+            updateUi { it.copy(storedData = it.storedData.copy(fileBackupAtMs = file, backupReminderDismissedAtMs = dismissed)) }
         }
         // What the screens show of the whole history (#310 A3b): worked out off the
         // main thread whenever the store's rows change, the newest change winning.
@@ -1325,7 +1325,7 @@ class LibraryController(
 
     private suspend fun noteUnsaved() {
         val unsaved = historyUnsaved
-        if (uiState().historyUnsaved != unsaved) updateUi { it.copy(historyUnsaved = unsaved) }
+        if (uiState().historyUnsaved != unsaved) updateUi { it.copy(storedData = it.storedData.copy(historyUnsaved = unsaved)) }
         // The statfs after a save, off the main thread (PR #1014 review 14).
         val free = withContext(Dispatchers.IO) { historyStore.freeBytes() }
         storageLevelIs(free)
@@ -1348,17 +1348,17 @@ class LibraryController(
         val level = coffee.crema.history.StorageSpace.levelOf(freeBytes)
         val s = uiState()
         if (s.storageLevel == level) return
-        updateUi { it.copy(storageLevel = level, storageNoticeDismissed = it.storageNoticeDismissed && level != coffee.crema.history.StorageLevel.OK) }
+        updateUi { it.copy(storedData = it.storedData.copy(storageLevel = level, storageNoticeDismissed = it.storageNoticeDismissed && level != coffee.crema.history.StorageLevel.OK)) }
     }
 
     /** The user dismissed the getting-full notice. */
-    fun dismissStorageNotice() = updateUi { it.copy(storageNoticeDismissed = true) }
+    fun dismissStorageNotice() = updateUi { it.copy(storedData = it.storedData.copy(storageNoticeDismissed = true)) }
 
     /** Not now: the backup reminder stays away for another 14 days, and until there are newer shots (#619). */
     fun dismissBackupReminder() {
         val at = System.currentTimeMillis()
         backupStamps.noteDismissed(at)
-        updateUi { it.copy(backupReminderDismissedAtMs = at) }
+        updateUi { it.copy(storedData = it.storedData.copy(backupReminderDismissedAtMs = at)) }
     }
 
     /**
@@ -1451,7 +1451,7 @@ class LibraryController(
                     rows.with(merged.rows)
                 }
             }
-            updateUi { it.copy(historyLoaded = true, historyHealth = load.health, historyLost = historyStore.lostChoices, historyError = historyStore.lastError, historyFlipError = historyStore.flipError) }
+            updateUi { it.copy(storedData = it.storedData.copy(historyLoaded = true, historyHealth = load.health, historyLost = historyStore.lostChoices, historyError = historyStore.lastError, historyFlipError = historyStore.flipError)) }
             historySettled = when (load.health) {
                 // A damaged shots.json moved as nothing: its rows, pinned ones too, weren't read.
                 HistoryHealth.OK -> !historyStore.sourceDamaged
@@ -1520,7 +1520,7 @@ class LibraryController(
         val session = historyStore.rows()
         val load = historyStore.retry()
         if (load.health == before && load.health != HistoryHealth.LEGACY) {
-            updateUi { it.copy(historyError = historyStore.lastError) }
+            updateUi { it.copy(storedData = it.storedData.copy(historyError = historyStore.lastError)) }
             return
         }
         landed = CompletableDeferred()
@@ -2848,7 +2848,7 @@ class LibraryController(
             throw c
         } finally {
             taken?.releaseWalk()
-            updateUi { it.copy(backupProgress = it.backupProgress - kind) }
+            updateUi { it.copy(storedData = it.storedData.copy(backupProgress = it.backupProgress - kind)) }
         }
     }
 
@@ -2862,7 +2862,7 @@ class LibraryController(
                 snap, json, System.currentTimeMillis(), coffee.crema.BuildConfig.VERSION_NAME, deviceLabel(),
                 photos, backupTempFile(cache),
                 stop = { if (cancel.get()) throw BackupCancelled() },
-                onProgress = { p -> updateUi { it.copy(backupProgress = it.backupProgress + (kind to p)) } },
+                onProgress = { p -> updateUi { it.copy(storedData = it.storedData.copy(backupProgress = it.backupProgress + (kind to p))) } },
                 shotJson = backupShotJson,
             )
         }.fold(
@@ -3404,7 +3404,7 @@ class LibraryController(
     private fun noteFileBackup() {
         val at = System.currentTimeMillis()
         backupStamps.noteFileBackup(at)
-        updateUi { it.copy(fileBackupAtMs = at) }
+        updateUi { it.copy(storedData = it.storedData.copy(fileBackupAtMs = at)) }
     }
 
     /** Test seam: runs as a backup's walk starts, after its snapshot (REVIEW-440's probe holds it there). */
@@ -3602,7 +3602,7 @@ class LibraryController(
         val historyStayed = historyStore.erase()
         // A lost or unreadable store's banner goes with it, but not when a file stayed:
         // a restore still refuses then, and the banner says why.
-        if (historyStayed.isEmpty()) updateUi { it.copy(historyHealth = historyStore.health, historyLost = null, historyError = null, historyFlipError = null) }
+        if (historyStayed.isEmpty()) updateUi { it.copy(storedData = it.storedData.copy(historyHealth = historyStore.health, historyLost = null, historyError = null, historyFlipError = null)) }
         customProfileStore.erase()
         pinnedProfileStore.erase()
         hiddenProfileStore.erase()

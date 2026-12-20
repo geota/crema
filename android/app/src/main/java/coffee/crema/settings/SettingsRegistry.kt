@@ -126,10 +126,9 @@ enum class Setting(
     PRE_FLUSH(B, RO, AP, "preFlush", SNAP, "preFlush", true, listOf("$VM.setPreFlush(Boolean)")),
     STEAM_PURGE(B, RO, AP, "steamPurge", SNAP, "steamPurge", true, listOf("$VM.setSteamPurge(Boolean)")),
     /** Steam time from milk weight (#848): the device holding the DE1 sets
-     *  it; the snapshot doesn't carry these. Their rows come with the Android
-     *  steam screens. */
-    STEAM_FROM_MILK(B, RO, AP, "steamFromMilk", UNKNOWN, null, false, emptyList()),
-    STEAM_LEARN_FROM_STOPS(B, RO, AP, "steamLearnFromStops", UNKNOWN, null, false, emptyList()),
+     *  it; the snapshot doesn't carry these. */
+    STEAM_FROM_MILK(B, RO, AP, "steamFromMilk", UNKNOWN, null, false, listOf("$VM.setSteamFromMilk(Boolean)")),
+    STEAM_LEARN_FROM_STOPS(B, RO, AP, "steamLearnFromStops", UNKNOWN, null, false, listOf("$VM.setSteamLearnFromStops(Boolean)")),
     IDLE_SLEEP(B, RO, AP, "idleSleepMin", SNAP, "idleSleepMin", true, listOf("$VM.setIdleSleepMin(Int)")),
     /** The hub wakes and sleeps the machine, so its schedule is the one that
      *  counts; the snapshot doesn't carry it, so a remote can't show it. */
@@ -391,6 +390,8 @@ val SNAPSHOT_META: Set<String> = setOf(
     "doseFollow", "doseScale", "brewScale",
     // The hub's milk probe (#853): a readout, never adopted.
     "milkProbe",
+    // The hub's steam from milk weight (#848): a readout, never adopted.
+    "steamMilk",
     // The hub's learned weight estimate (#747): a readout of its model,
     // not a setting, never adopted.
     "retention",
