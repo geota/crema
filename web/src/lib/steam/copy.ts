@@ -5,6 +5,7 @@
  * the DE1.
  */
 import { CalibrationSource, SteamMilkStatus, SteamNotSet, type CalibrationPoint, type SteamMilkNote, type SteamMilkView, type SteamRunView } from '#lib/core/crema-core.js';
+import { settingCopy } from '#lib/core/setting-copy.js';
 import { convertTemp, formatWeight, type TempUnit, type WeightUnit } from '#lib/settings/index.js';
 
 /** Milk as its text: whole grams, or ounces. */
@@ -96,7 +97,7 @@ export function noteText(note: SteamMilkNote, jug: string | null, flowMlS: numbe
 		case SteamNotSet.OverCapacity:
 			return notSet(`${milk} is more than ${jug ?? 'the jug'} holds.`);
 		case SteamNotSet.NotCalibrated:
-			return notSet('This DE1 isn’t calibrated.', true);
+			return notSet(settingCopy('steamNotCalibrated').sub, true);
 		case SteamNotSet.FlowNotCalibrated:
 			return notSet(`${flowText(flowMlS)} isn’t calibrated.`, true);
 	}
@@ -111,7 +112,7 @@ export function runText(run: SteamRunView, stopsAtS: number, unit: WeightUnit): 
 /** "Add a flow"'s line: what Crema does between and outside the calibrated flows. */
 export function addFlowSub(flows: number[]): string {
 	if (flows.length === 0) return 'Steam a weighed jug once, and Crema works out the rest.';
-	if (flows.length === 1) return `Calibrated at ${flowText(flows[0])} only. At other flows, Crema keeps the time you set.`;
+	if (flows.length === 1) return settingCopy('steamOneFlow').sub.replace('{flow}', flows[0].toFixed(1));
 	return `Crema works out flows between ${Math.min(...flows).toFixed(1)} and ${flowText(Math.max(...flows))}. Outside them it leaves your own time alone.`;
 }
 

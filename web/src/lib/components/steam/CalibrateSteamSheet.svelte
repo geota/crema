@@ -7,6 +7,7 @@
 	 * draft; mounted once in the root layout.
 	 */
 	import { SteamCalibrating, SteamMilkStatus } from '#lib/core/crema-core.js';
+	import { settingCopy } from '#lib/core/setting-copy.js';
 	import PhoneSheet from '#lib/shell/PhoneSheet.svelte';
 	import { phoneLayout } from '#lib/shell/phone.svelte.js';
 	import StSegment from '#lib/components/settings/StSegment.svelte';
@@ -48,7 +49,7 @@
 		const where = jug ? ` in ${jug}` : '';
 		if (draft?.milkTyped === null && view?.status === SteamMilkStatus.Weighing) return `Weighing${where}.`;
 		if (draft?.milkTyped === null && draft.milkWeighedG !== null) return `Steady${where}.`;
-		return 'Put the jug of milk on the scale, or type the milk’s weight.';
+		return settingCopy('steamCalibrationMilk').sub;
 	});
 	const milkShown = $derived(draft?.milkTyped ?? (draft?.milkWeighedG == null ? '' : convertWeight(draft.milkWeighedG, unit).value));
 	const timeShown = $derived(

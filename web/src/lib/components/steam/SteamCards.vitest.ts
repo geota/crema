@@ -74,7 +74,7 @@ describe('the steam card at rest', () => {
 		[SteamNotSet.SteamOff, 'Steam is off.', false],
 		[SteamNotSet.TooLittle, '142 g milk is too little.', false],
 		[SteamNotSet.OverCapacity, '142 g is more than Small jug holds.', false],
-		[SteamNotSet.NotCalibrated, 'This DE1 isn’t calibrated. · Calibrate', true],
+		[SteamNotSet.NotCalibrated, "This DE1 isn't calibrated. · Calibrate", true],
 		[SteamNotSet.FlowNotCalibrated, '1.2 ml/s isn’t calibrated. · Calibrate', true]
 	])('says why none is set: %s', (notSet, reason, calibrates) => {
 		for (const phone of [false, true]) {
