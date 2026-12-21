@@ -1029,6 +1029,57 @@ fn a_detach_waits_for_nothing_and_takes_the_next_number() {
     );
 }
 
+/// Keeping a discarded shot numbers its capture like a detach: only with
+/// nothing waiting in the core, so the shell can store it behind its inbox.
+#[test]
+fn a_keep_waits_for_nothing_and_takes_the_next_number() {
+    let mut m = Model::new(15);
+    m.arm(&recipe(0));
+    m.aborted_shot();
+    while m.intake_step() {}
+    // Deliver up to the discarded shot, keeping its handle for Undo.
+    let mut kept = None;
+    while let Some(head) = m.durable.inbox.front().cloned() {
+        if matches!(
+            RecipeCaptureEntry::from_json(&head.entry).unwrap(),
+            RecipeCaptureEntry::Shot { .. }
+        ) {
+            let mut handle = RecipeShotHandoff::from_entry_json(&head.entry).unwrap();
+            let raw = handle.prepare_capture_json(&m.durable.facts()).unwrap();
+            m.durable.inbox[0].commit = Some(raw);
+            kept = Some(handle);
+        }
+        m.deliver_step();
+    }
+    let mut handle = kept.expect("the discarded shot");
+    let proof = m.durable.marker.clone().expect("its ground's marker");
+    // Something queued behind it: a checkpoint.
+    let at = m.at();
+    m.core
+        .recipe_checkpoint_local_json(&json!({"at": at}).to_string())
+        .unwrap();
+    assert!(m.core.recipe_waiting() > 0);
+    let keep = |m: &mut Model, handle: &mut RecipeShotHandoff| {
+        let at = m.at();
+        m.core
+            .recipe_keep_discard_json(handle, &json!({"at": at, "proof": proof}).to_string())
+    };
+    assert_eq!(
+        keep(&mut m, &mut handle),
+        Err(super::STILL_SAVING.to_owned())
+    );
+    while m.intake_step() {}
+    m.drain();
+    let last = m.ledger.numbers.last().copied().unwrap();
+    let out: Value = serde_json::from_str(&keep(&mut m, &mut handle).unwrap()).unwrap();
+    let capture: RecipeCaptureCommit = serde_json::from_value(out["capture"].clone()).unwrap();
+    assert_eq!(capture.checkpoint.stamp.revision, last + 1);
+    assert_eq!(
+        m.durable.store.write_recipe_entry(&capture).unwrap(),
+        RecipeEntryWrite::Written
+    );
+}
+
 /// A hand brew's debit is planned when its close is written, against the
 /// bag then: the entry holds the frozen draft, not a debit.
 #[test]
