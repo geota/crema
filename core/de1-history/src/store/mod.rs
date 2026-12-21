@@ -41,6 +41,7 @@ pub use crate::capture::{
     CaptureAuthority, CaptureCheckpoint, CaptureRevision, OpenRunProjection, OwnedShot,
     OwnerRelease, RecipeCaptureBagUpdate, RecipeCaptureCommit, RecipeCaptureDelivery,
     RecipeCaptureEffectMarker, RecipeCaptureJournalItem, RecipeCaptureLibraryEffects,
+    RecipeCapturePlain, RecipeEntryWrite,
 };
 pub use backup::{FlipInit, Recovery};
 pub use error::{Result, StoreError};

@@ -75,6 +75,7 @@ fn active() -> RecipeCaptureCommit {
         prior_abort: None,
         expected_library_effect: None,
         session_only: false,
+        run_only_if_no_rows: false,
     }
 }
 
