@@ -1,6 +1,7 @@
 package coffee.crema.ble.proxy
 
 import coffee.crema.ble.BleTransport
+import coffee.crema.waitUntil
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -359,13 +360,9 @@ class ProxySessionTest {
             // under load can trail stop() by a moment: the port must stop
             // accepting within 2 s, and stay closed. A listener left running
             // would keep accepting and fail this.
-            val deadline = System.nanoTime() + 2_000_000_000L
-            var accepted = true
-            while (accepted && System.nanoTime() < deadline) {
-                accepted = runCatching { java.net.Socket("127.0.0.1", port).close() }.isSuccess
-                if (accepted) Thread.sleep(20)
+            waitUntil("no listener left on :$port (round $it)", 2_000) {
+                runCatching { java.net.Socket("127.0.0.1", port).close() }.isFailure
             }
-            assertTrue(!accepted, "no listener left on :$port (round $it)")
         }
     }
 

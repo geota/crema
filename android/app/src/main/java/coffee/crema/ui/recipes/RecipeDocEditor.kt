@@ -91,6 +91,10 @@ import coffee.crema.ui.components.SortKey
 import coffee.crema.ui.components.rememberConfirmLeave
 import coffee.crema.ui.fmt
 import coffee.crema.ui.phone.components.CremaPhoneBackBar
+import coffee.crema.ui.CoreBounds
+import coffee.crema.ui.hi
+import coffee.crema.ui.inc
+import coffee.crema.ui.lo
 
 /*
  * The recipe editor (recipes-unified §6.2, R11): one column of rows drawn
@@ -148,6 +152,8 @@ fun RecipeDocEditorBody(vm: MainViewModel, d: RecipeDocDraft, modifier: Modifier
         // ── Hand brew.
         view.brew?.let { brew ->
             Eyebrow("Hand brew")
+            // The core's recipe editor table (#1240), as web's.
+            val rb = CoreBounds.recipe
             val methods = brewMethodPickerPresets()
             CremaFilterDropdown(
                 icon = "coffee",
@@ -159,7 +165,7 @@ fun RecipeDocEditorBody(vm: MainViewModel, d: RecipeDocDraft, modifier: Modifier
                 onKeyChange = { edits.apply(setBrew(BrewChange.Method(BrewChangeMethodInner(it)))) },
             )
             CremaStepper(
-                label = "Coffee", value = brew.doseG.toDouble(), unit = "g", step = 0.5, min = 1.0, max = 200.0,
+                label = "Coffee", value = brew.doseG.toDouble(), unit = "g", step = rb.brewDoseG.inc, min = rb.brewDoseG.lo, max = rb.brewDoseG.hi,
                 onChange = { edits.apply(setBrew(BrewChange.DoseG(BrewChangeDoseGInner(it.toFloat())))) },
                 style = CremaStepperStyle.Boxed, enabled = !ro,
             )
@@ -173,19 +179,19 @@ fun RecipeDocEditorBody(vm: MainViewModel, d: RecipeDocDraft, modifier: Modifier
             )
             when (val w = brew.water) {
                 is YieldTarget.Ratio -> CremaStepper(
-                    label = "Water", value = w.value.toDouble(), unit = "1:x", step = 0.5, min = 1.0, max = 30.0,
+                    label = "Water", value = w.value.toDouble(), unit = "1:x", step = rb.brewRatio.inc, min = rb.brewRatio.lo, max = rb.brewRatio.hi,
                     onChange = { edits.apply(setBrew(BrewChange.Water(BrewChangeWaterInner(YieldTarget.Ratio(it.toFloat()))))) },
                     style = CremaStepperStyle.Boxed, enabled = !ro,
                 )
                 is YieldTarget.Grams -> CremaStepper(
-                    label = "Water", value = w.value.toDouble(), unit = "g", step = 10.0, min = 1.0, max = 2000.0,
+                    label = "Water", value = w.value.toDouble(), unit = "g", step = rb.brewWaterG.inc, min = rb.brewWaterG.lo, max = rb.brewWaterG.hi,
                     fmt = { fmt("%.0f", it) },
                     onChange = { edits.apply(setBrew(BrewChange.Water(BrewChangeWaterInner(YieldTarget.Grams(it.toFloat()))))) },
                     style = CremaStepperStyle.Boxed, enabled = !ro,
                 )
             }
             CremaStepper(
-                label = "Temperature", value = (brew.tempC ?: 93f).toDouble(), unit = "°C", step = 1.0, min = 0.0, max = 100.0,
+                label = "Temperature", value = (brew.tempC ?: 93f).toDouble(), unit = "°C", step = rb.brewTempC.inc, min = rb.brewTempC.lo, max = rb.brewTempC.hi,
                 fmt = { fmt("%.0f", it) },
                 onChange = { edits.apply(setBrew(BrewChange.TempC(BrewChangeTempCInner(it.toFloat())))) },
                 style = CremaStepperStyle.Boxed, enabled = !ro,
@@ -306,34 +312,51 @@ internal fun rememberSteamStepTimes(vm: MainViewModel, ui: MainUiState): Map<Str
     }
 }
 
-/** One grinder model's settings in this recipe: its state, and the bag editor's fields. */
+/**
+ * One grinder model's settings in this recipe: its state, and the bag
+ * editor's fields. A model Crema can't set has no fields: its kept settings
+ * show as a line, with a Clear (X58(3)).
+ */
 @Composable
 private fun RecipeGrinderRow(vm: MainViewModel, ui: MainUiState, g: coffee.crema.core.RecipeGrinderView) {
     val linked = ui.grinders.firstOrNull { it.presetId == g.model && it.deletedAt == null && vm.connectedGrinderRecordId() == it.id }
+    val set = { next: String? ->
+        vm.recipeDocEdits.apply(RecipeEditOp.SetGrinderSettings(coffee.crema.core.RecipeEditOpSetGrinderSettingsInner(g.model, next)))
+    }
     Column(Modifier.fillMaxWidth().testTag("recipe-grinder-settings"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(g.name, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
+        val settable = g.settable
         Note(
             when {
+                settable == null -> "Crema can't set this grinder · not sent"
                 linked != null -> "Connected"
                 g.onDevices -> "Not connected"
                 else -> "Not on Devices · sent only to a grinder of this model"
             },
         )
-        coffee.crema.ui.beans.BagGrindSettings(
-            settings = g.settings.takeUnless { it is kotlinx.serialization.json.JsonNull },
-            settable = g.settable,
-            presetId = g.model,
-            label = g.name,
-            onChange = { next ->
-                vm.recipeDocEdits.apply(
-                    RecipeEditOp.SetGrinderSettings(coffee.crema.core.RecipeEditOpSetGrinderSettingsInner(g.model, next?.toString())),
+        if (settable == null) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(g.summary.orEmpty(), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                CremaButton(
+                    onClick = { set(null) },
+                    variant = CremaButtonVariant.Text,
+                    label = "Clear",
+                    modifier = Modifier.testTag("recipe-grinder-clear"),
                 )
-            },
-            presets = linked?.let { vm.grinderPresetsFor(it.id) },
-            canUseLive = linked != null,
-            live = { vm.grinderSettingsFor(linked?.id) },
-            indent = 0.dp,
-        )
+            }
+        } else {
+            coffee.crema.ui.beans.BagGrindSettings(
+                settings = g.settings.takeUnless { it is kotlinx.serialization.json.JsonNull },
+                settable = settable,
+                presetId = g.model,
+                label = g.name,
+                onChange = { next -> set(next?.toString()) },
+                presets = linked?.let { vm.grinderPresetsFor(it.id) },
+                canUseLive = linked != null,
+                live = { vm.grinderSettingsFor(linked?.id) },
+                indent = 0.dp,
+            )
+        }
     }
 }
 

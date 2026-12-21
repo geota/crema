@@ -4535,7 +4535,8 @@ export type Command =
 	/**
 	 * Stop the machine: write Idle to the requested-state characteristic
 	 * (`0x02`) now, on the urgent lane, ahead of anything queued. Only the
-	 * core emits it, and only while a flow session is open. A shell keeps at
+	 * core emits it: while a flow session is open, and for the user's Stop
+	 * to a machine that isn't asleep (X60). A shell keeps at
 	 * most one outstanding: a second is dropped while one is queued or in
 	 * flight.
 	 */
@@ -6553,6 +6554,11 @@ export type GrinderApplyStatus =
 export enum GrinderApplyReason {
 	/** Skipped: they are for another grinder model than the active one. */
 	OtherModel = "otherModel",
+	/**
+	 * Skipped: one of them has a value Crema can't read (an imported
+	 * file), so none is sent.
+	 */
+	Unreadable = "unreadable",
 	/** Skipped: the Off switch is off. */
 	SwitchedOff = "switchedOff",
 	/** Waiting: the grinder isn't connected. */
@@ -7976,6 +7982,17 @@ export interface ModeInfo {
 	name: string;
 }
 
+/** [`mode_tap`]'s input. */
+export interface ModeTapInput {
+	/** The button showed its run's Stop when it was touched. */
+	showedStop: boolean;
+	/**
+	 * How long ago the machine last left a run, ms, on the shell's
+	 * monotonic clock; `null` when no run has ended since the app started.
+	 */
+	sinceRunEndMs?: number;
+}
+
 /**
  * Everything the resolution consumes, all optional — a shell fills in
  * what it has. `machine_*` fields come from the DE1 itself (`None`
@@ -8880,6 +8897,59 @@ export interface RecipeDeviceFacts {
 }
 
 /**
+ * The recipe editor's ranges, a step's fields and a hand brew's: what
+ * both shells' steppers take, and what a recipe import fits a file's
+ * values to (#1240). Each is the wider of the two shells' former ranges,
+ * except where a field reaches the DE1: there it stops at what the core
+ * already sends or clamps for the machine (the shot's dose and yield, the
+ * Water step's amount, steam). A saved recipe is never rewritten to it.
+ */
+export interface RecipeEditorBounds {
+	/** A hand brew's coffee, g. */
+	brewDoseG: StepRange;
+	/** A hand brew's water, g. */
+	brewWaterG: StepRange;
+	/** A hand brew's water as a ratio (the `x` of 1:x). */
+	brewRatio: StepRange;
+	/** A hand brew's water temperature, °C. */
+	brewTempC: StepRange;
+	/** A pour's target, g. */
+	pourG: StepRange;
+	/** A wait, s. */
+	waitS: StepRange;
+	/** A Shot step's dose, g. */
+	shotDoseG: StepRange;
+	/** A Shot step's yield, g. */
+	shotYieldG: StepRange;
+	/** A Shot step's yield as a ratio of its dose. */
+	shotYieldRatio: StepRange;
+	/** A Shot step's temperature offset from its profile, °C. */
+	shotTempOffsetC: StepRange;
+	/** A Shot step's pre-infusion, s. */
+	shotPreinfS: StepRange;
+	/** A Water step's grams. */
+	waterG: StepRange;
+	/** A Water step's amount as a multiple of the shot. */
+	waterTimesShot: StepRange;
+	/** A Water step's temperature, °C. */
+	waterTempC: StepRange;
+	/** A Steam step's milk, g. */
+	milkG: StepRange;
+	/** A Steam step's finish temperature, °C. */
+	finishC: StepRange;
+	/**
+	 * A Steam step's time, s: from [`crate::recipe_rules::STEAM_STEP_MIN_S`]
+	 * (shorter is a purge) to what Crema steams for.
+	 */
+	steamS: StepRange;
+	/**
+	 * A Steam step's heater, °C, when on; `0` (off) is always allowed
+	 * ([`clamp_steam_temp`]).
+	 */
+	steamTempC: StepRange;
+}
+
+/**
  * The name the editor suggests from the steps (§6.1, drinks/30 §3.2): a
  * cleared name goes back to it, so a name is never empty.
  */
@@ -9086,6 +9156,17 @@ export type StepDetail =
 	value: number;
 	tempC?: number;
 	vesselId?: string;
+	/**
+	 * The most × the shot before it takes, from the yield the recipe
+	 * sets it (X68); `None` = the editor's range.
+	 */
+	timesShotMax?: number;
+	/**
+	 * "Runs as 250 g", when its grams are past what the machine is
+	 * sent: a value saved before the cap, or a shot's yield raised
+	 * since. The step keeps it.
+	 */
+	runsAs?: string;
 }}
 	| { type: "hand", content: {
 	kind: ManualKind;
@@ -9152,12 +9233,24 @@ export interface UsuallyView {
 export interface RecipeGrinderView {
 	/** The catalogue id the recipe keys its settings by. */
 	model: string;
-	/** The model's name ("BOOKOO Motto 80"). */
+	/**
+	 * The model's name ("BOOKOO Motto 80"); its id when Crema doesn't
+	 * know the model.
+	 */
 	name: string;
-	/** What it can be set to. */
-	settable: GrinderSettable;
+	/**
+	 * What it can be set to; `None`: Crema can't set this model. Its
+	 * settings are kept and never sent, and the row shows them with a
+	 * Clear (X58(3)).
+	 */
+	settable?: GrinderSettable;
 	/** The recipe's settings for it, as stored; `null` = none. */
 	settings: unknown;
+	/**
+	 * The stored settings as a person reads them ("preset 2, 600 rpm"),
+	 * for a model Crema can't set, which has no fields to show them in.
+	 */
+	summary?: string;
 	/** A grinder of this model is in Devices. */
 	onDevices: boolean;
 }
@@ -9227,8 +9320,8 @@ export interface RecipeFileLimits {
 }
 
 /**
- * What a recipe pick does to the grinder: at most one of the two is set.
- * Neither: the recipe has no grinder settings, so there is nothing to say.
+ * What a recipe pick does to the grinder: at most one of the three is set.
+ * None: the recipe has no grinder settings, so there is nothing to say.
  */
 export interface RecipeGrinderPick {
 	/** What to send. */
@@ -9238,6 +9331,12 @@ export interface RecipeGrinderPick {
 	 * active grinder: nothing is sent.
 	 */
 	otherModel?: string;
+	/**
+	 * Its settings for the active grinder's model (this name) have a value
+	 * Crema can't read, such as a negative speed (an imported file): none
+	 * of them is sent, rather than the rest filled in from the bag.
+	 */
+	unreadable?: string;
 }
 
 /** A run's phase. */
@@ -13813,6 +13912,16 @@ export enum MmrRegister {
 	 * [`target_milk_temp_raw`] and [`target_milk_temp_from_raw`].
 	 */
 	TargetMilkTemp = "TargetMilkTemp",
+}
+
+/** What a Brew button's tap does. */
+export enum ModeTap {
+	/** Stop the run (an Idle request). */
+	Stop = "stop",
+	/** Start the button's run. */
+	Start = "start",
+	/** Nothing: a run ended too recently for a start. */
+	Nothing = "nothing",
 }
 
 /** Why a run stopped before the end of its work, with the rows it applied kept. */

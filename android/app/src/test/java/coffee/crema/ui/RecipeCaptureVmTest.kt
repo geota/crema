@@ -915,10 +915,15 @@ class RecipeCaptureVmTest {
             // looper stays free meanwhile, so another consumer could start.
             VmHarness.deliverCoreOutput(vm, secondOut)
             VmHarness.drainCoreLane(vm)
-            val deadline = System.nanoTime() + 300_000_000L
-            while (System.nanoTime() < deadline) {
+            // The signal is out. A second consumer would start on the main
+            // looper: once it has run what was queued there, a few hops
+            // deep, any such round has begun.
+            val main = android.os.Handler(android.os.Looper.getMainLooper())
+            repeat(3) {
+                val ran = java.util.concurrent.CountDownLatch(1)
+                main.post { maxRounds = maxOf(maxRounds, controller.recipeRoundsInFlightForTest); ran.countDown() }
+                check(ran.await(10, java.util.concurrent.TimeUnit.SECONDS)) { "the main looper never ran" }
                 maxRounds = maxOf(maxRounds, controller.recipeRoundsInFlightForTest)
-                Thread.sleep(5)
             }
         } }
         VmHarness.deliverCoreOutput(vm, firstOut)
@@ -1098,8 +1103,16 @@ class RecipeCaptureVmTest {
         assertFails { controller.mutateBean(bagId) { ran = true; it.copy(name = "Should not run") } }
         assertFalse(ran, "no in-memory bag edit while a shot waits")
         assertNull(history.update(ordinary) { it.copy(pinned = true) }, "no ordinary edit of a stored row")
+        // The delete is past its ledger and the list's save, and waits for the
+        // capture to land: it watches the store's recipe cuts.
+        val cuts = coffee.crema.history.HistoryStore::class.java.getDeclaredField("recipeCuts")
+            .apply { isAccessible = true }.get(history) as kotlinx.coroutines.flow.MutableStateFlow<*>
+        val watching = cuts.subscriptionCount.value
+        val listSaved = java.util.concurrent.atomic.AtomicBoolean(false)
+        controller.deleteSavedForTest = { listSaved.set(true) }
         val delete = controller.deleteShot(first.id)
-        repeat(40) { VmHarness.idle(); Thread.sleep(10) }
+        VmHarness.idleUntil("the delete waiting for the capture") { listSaved.get() && cuts.subscriptionCount.value > watching }
+        controller.deleteSavedForTest = {}
         assertFalse(delete.isCompleted, "the delete waits for the capture")
         assertNotNull(history.truthRowJsonForTest(first.id), "its row is still in the store")
         SafeFile.beforeRename = {}

@@ -3,6 +3,7 @@ package coffee.crema.settings
 import android.content.Context
 import coffee.crema.persist.SafeFile
 import coffee.crema.persist.SafeLoad
+import coffee.crema.persist.eraseStore
 import coffee.crema.persist.inSaveOrder
 import coffee.crema.persist.loadItem
 import kotlinx.coroutines.Dispatchers
@@ -37,7 +38,7 @@ class MilkLeadStore(private val dir: File) {
 
     /** Delete the document and its backup copy (Erase all data). */
     suspend fun erase() {
-        inSaveOrder(file) { SafeFile.erase(file) }
+        inSaveOrder(file) { eraseStore(file) }
     }
 
     companion object {

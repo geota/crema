@@ -3,6 +3,8 @@ package coffee.crema.ble
 import android.content.ContextWrapper
 import coffee.crema.core.CremaBridge
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -12,6 +14,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import java.util.UUID
 import kotlin.test.Test
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
@@ -67,8 +70,11 @@ class ScaleReleaseTest {
         m.connect(Handle("AA:AA"), "BOOKOO_SC 1111")
         withTimeout(5_000) { t.linking.await() }
         m.disconnect()
-        Thread { Thread.sleep(200); t.release.complete(Unit) }.start()
-        assertTrue(withTimeout(5_000) { m.awaitRelease() })
+        // Waiting from here: the transport still holds the device.
+        val waiting = async(start = CoroutineStart.UNDISPATCHED) { m.awaitRelease() }
+        assertFalse(waiting.isCompleted, "awaitRelease waits for the transport")
+        t.release.complete(Unit)
+        assertTrue(withTimeout(5_000) { waiting.await() })
         assertTrue(t.released, "released before awaitRelease returned")
         m.close()
     }

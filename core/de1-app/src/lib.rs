@@ -1254,6 +1254,9 @@ pub struct CremaCore {
     /// with the owner Local, and retiring the route clears both.
     /// Carried across a reset, as the route outlives a reconnect.
     capture_owner: CaptureOwner,
+    /// The write-behind route (X66): the store's identity and the last
+    /// number given to an entry. Carried across a reset with the FIFO.
+    recipe_write_behind: Option<recipe_session::WriteBehind>,
     #[cfg(test)]
     recipe_shot_mint: fn() -> String,
     /// Rolling BLE-capture buffer + identity-keeper. Fed at the top of
@@ -1821,6 +1824,7 @@ impl CremaCore {
             pending_recipe_handoffs: VecDeque::new(),
             recipe_capture_seq: 0,
             capture_owner: CaptureOwner::Ordinary,
+            recipe_write_behind: None,
             #[cfg(test)]
             recipe_shot_mint: de1_domain::new_shot_id,
             capture: CaptureRecorder::default(),
@@ -4620,6 +4624,7 @@ impl CremaCore {
         let pending_recipe_handoffs = std::mem::take(&mut self.pending_recipe_handoffs);
         let recipe_capture_seq = self.recipe_capture_seq;
         let capture_owner = self.capture_owner;
+        let recipe_write_behind = self.recipe_write_behind.take();
         // No session survives a reset, so no stop is owed.
         out.commands.push(Command::CancelStop);
         self.stop_scale_timer_for_link_loss(&mut out);
@@ -4737,6 +4742,7 @@ impl CremaCore {
         self.pending_recipe_handoffs = pending_recipe_handoffs;
         self.recipe_capture_seq = recipe_capture_seq;
         self.capture_owner = capture_owner;
+        self.recipe_write_behind = recipe_write_behind;
         self.next_upload_id = next_upload_id;
         self.unknown_substates_reported = unknown_substates_reported;
         self.scale_buttons = scale_buttons;
@@ -11213,9 +11219,9 @@ mod tests {
     #[test]
     fn request_machine_state_emits_a_write_command() {
         let mut core = CremaCore::new();
-        let out = core.request_machine_state(MachineState::Idle);
+        let out = core.request_machine_state(MachineState::Steam);
         assert!(matches!(
-            out.commands.first(),
+            out.commands.last(),
             Some(Command::WriteCharacteristic {
                 target: WriteTarget::De1RequestedState,
                 ..

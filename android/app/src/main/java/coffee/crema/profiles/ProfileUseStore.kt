@@ -26,9 +26,9 @@ class ProfileUseStore(context: Context) {
         return next
     }
 
-    /** Forget every stamp (Erase all data). */
+    /** Forget every stamp (Erase all data): the whole file, which holds nothing else. */
     fun erase() {
-        prefs.edit().remove(KEY).apply()
+        prefs.edit().clear().apply()
     }
 
     private companion object {

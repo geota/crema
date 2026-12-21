@@ -57,7 +57,7 @@ internal class TestHubTrust(
     }
 
     override fun storePin(remoteId: String, remoteName: String, publicKey: ByteArray, canControl: Boolean): PinWrite? {
-        if (storeDelayMs > 0) Thread.sleep(storeDelayMs)
+        if (storeDelayMs > 0) Thread.sleep(storeDelayMs) // sleep-ok: a pin write slow on purpose (AC-47)
         duringStore()
         val previous = remotes[remoteId]
         remotes[remoteId] = RelayRemotePin(

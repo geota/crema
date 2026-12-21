@@ -240,8 +240,9 @@ class HubRecipePickTest {
             } finally {
                 StoreLock.mutex.unlock()
             }
+            // Its arm has run to its end (refused: given up), so nothing is left to arm it.
             VmHarness.idleUntil("the given-up pick to end") { !VmHarness.ownState(vm).recipeRun.busy }
-            repeat(10) { VmHarness.advance(100); Thread.sleep(5) }
+            VmHarness.advance(1_000)
             assertNull(run(vm)?.runId, "never armed later")
             assertNull(VmHarness.ownState(vm).activeRecipeId)
             // Nothing is stuck: the next pick is taken.
@@ -420,7 +421,7 @@ class HubRecipePickTest {
                 assertIs<Frame.ControlOk>(link.replies[1])
             }
             VmHarness.idleUntil("the given-up tap to end") { !VmHarness.ownState(vm).recipeRun.busy }
-            repeat(10) { VmHarness.advance(100); Thread.sleep(5) }
+            repeat(10) { VmHarness.advance(100); Thread.sleep(5) } // sleep-ok: proves nothing acts later; there is no state to wait for
             assertEquals("s_cup00000", run(vm)?.current, "never acts later")
             // Nothing is stuck: the next tap is taken.
             assertEquals(CommandOutcome.Accepted, tap(vm, "recipeStep", "$runId,s_cup00000,next"))
@@ -443,7 +444,7 @@ class HubRecipePickTest {
                 VmHarness.idle()
             }
             VmHarness.idleUntil("the given-up tap to end") { !VmHarness.ownState(vm).recipeRun.busy }
-            repeat(10) { VmHarness.advance(100); Thread.sleep(5) }
+            repeat(10) { VmHarness.advance(100); Thread.sleep(5) } // sleep-ok: proves nothing acts later; there is no state to wait for
             assertEquals(RunPhase.Running to "s_cup00000", run(vm)?.let { it.phase to it.current })
         } finally {
             link.scope.cancel()

@@ -1777,6 +1777,17 @@ pub fn bag_prompt_arm_ms() -> u32 {
     de1_domain::PROMPT_ARM_MS
 }
 
+/// What a Brew Steam, Hot water or Flush tap does (X60): a `ModeTapInput`
+/// JSON in, a `ModeTap` JSON out. A Stop always goes; a start does nothing
+/// for a second after a run ends. See [`de1_domain::mode_tap`].
+///
+/// # Errors
+/// On malformed input, or one missing a field.
+#[uniffi::export]
+pub fn mode_tap_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::mode_tap_json(&input_json).map_err(crema_err)
+}
+
 /// The profile library as a view model (#623): `{ profiles: ProfileRow[],
 /// hiddenIds: string[], query: ProfileLibraryQuery }` JSON in, a
 /// `ProfileLibraryView` JSON (ids in display order, status and facet chips)
@@ -3779,6 +3790,16 @@ pub fn profile_editor_bounds_json() -> String {
     de1_domain::profile_editor_bounds_json()
 }
 
+/// The recipe editor's ranges (`RecipeEditorBounds` JSON, #1240): both
+/// editors' steppers, and what an import fits a file to. Applied when the
+/// user edits a field, never to rewrite a saved recipe. See
+/// [`de1_domain::recipe_editor_bounds`].
+#[uniffi::export]
+#[must_use]
+pub fn recipe_editor_bounds_json() -> String {
+    de1_domain::recipe_editor_bounds_json()
+}
+
 /// How long a cup end's Undo lasts, ms (X20): a shell's Undo message for it
 /// goes after this at most ([`de1_domain::CUP_UNDO_WINDOW`]).
 #[uniffi::export]
@@ -5562,6 +5583,21 @@ impl CremaBridge {
     /// result, `{"refused": message}`: it changed nothing and sent nothing.
     pub fn recipe_action_outcome_json(&self, request: String) -> Result<String, CremaError> {
         self.recipe_output(self.local_recipe(|c| c.recipe_action_outcome_json(&request)))
+    }
+    /// Start on a machine step from this app's UI with no history facts
+    /// (X62, `{at, action}`): the same answer as
+    /// [`Self::recipe_action_outcome_json`]'s, without the history cut.
+    pub fn recipe_start_machine_outcome_json(&self, request: String) -> Result<String, CremaError> {
+        self.recipe_output(self.local_recipe(|c| c.recipe_start_machine_outcome_json(&request)))
+    }
+    /// A remote's Start on a machine step with no history facts (X62,
+    /// `{at, method, args}`): the same answer as
+    /// [`Self::hub_apply_relay_command_json`]'s for that frame.
+    pub fn hub_relay_start_machine_outcome_json(
+        &self,
+        request: String,
+    ) -> Result<String, CremaError> {
+        self.recipe_output(self.local_recipe(|c| c.hub_relay_start_machine_outcome_json(&request)))
     }
     /// Arm from MQTT, Home Assistant or the widget: arm-only (§3.8).
     pub fn recipe_arm_headless_json(&self, request: String) -> Result<String, CremaError> {
@@ -7881,9 +7917,12 @@ mod tests {
     #[test]
     fn request_machine_state_produces_a_write_command() {
         let bridge = CremaBridge::new();
-        let json = bridge.request_machine_state(MachineRequest::Idle);
+        let json = bridge.request_machine_state(MachineRequest::Steam);
         assert!(json.contains("\"commands\""));
         assert!(json.contains("WriteCharacteristic"));
+        // The user's Stop is the urgent-lane Stop command (X60).
+        let json = bridge.request_machine_state(MachineRequest::Idle);
+        assert!(json.contains("\"Stop\""), "{json}");
     }
 
     #[test]

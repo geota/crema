@@ -8,7 +8,11 @@ import coffee.crema.persist.SafeFile
 import coffee.crema.persist.SaveFloor
 import coffee.crema.persist.Stores
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Before
@@ -58,13 +62,14 @@ class MainThreadWaitsTest {
         val vm = VmHarness.build(store)
         VmHarness.idleUntil("the startup load") { vm.startupLoad.isCompleted && vm.ownStateLoads.all { it.isCompleted } }
         assertTrue(!VmHarness.library(vm).rowsReady, "the rows haven't landed yet")
-        // The IO read is let go from another thread once the backup waits; its
-        // landing then needs the main looper.
-        Thread {
-            Thread.sleep(200)
-            rows.complete(Unit)
-        }.start()
-        val backup = assertNotNull(VmHarness.backupBytes(vm), "a backup")
+        // The backup runs on Main until it first suspends: nothing before its
+        // wait for the rows does, so it is waiting on them when this returns.
+        val asked = CoroutineScope(Dispatchers.Unconfined).async(start = CoroutineStart.UNDISPATCHED) { vm.buildBackupZipBytes() }
+        assertTrue(!asked.isCompleted, "the backup waits for the rows")
+        // The IO read is let go now; its landing then needs the main looper.
+        rows.complete(Unit)
+        VmHarness.idleUntil("the backup") { asked.isCompleted }
+        val backup = assertNotNull(runBlocking { asked.await() }, "a backup")
         assertTrue(backup.isNotEmpty())
     }
 

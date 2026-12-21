@@ -45,6 +45,7 @@
 	import { stepEditLine } from '#lib/steam/copy.js';
 	import { jugName } from '#lib/steam/jug.js';
 	import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
+	import { recipeEditorBounds } from '#lib/core/bounds.js';
 	import BagGrindSettings from '#lib/components/beans/BagGrindSettings.svelte';
 	import RecipeShareSheet from './RecipeShareSheet.svelte';
 	import RecipeStepSheet from './RecipeStepSheet.svelte';
@@ -66,6 +67,9 @@
 		onSaved?: (doc: RecipeDocJson) => void;
 		onClose: () => void;
 	} = $props();
+
+	// The core's recipe editor table (#1240), as Android's.
+	const rb = recipeEditorBounds();
 
 	const recipes = getRecipeStore();
 	const beans = getBeanStore();
@@ -134,7 +138,8 @@
 	/**
 	 * The Grinder settings group (#861): the core's rows, with the connected
 	 * grinder's presets and settings. A single grinder of a model goes by its
-	 * own name.
+	 * own name. A model Crema can't set has no fields: its kept settings show
+	 * as a line, with a Clear (X58(3)).
 	 */
 	const app = $derived(appCtx?.()?.app ?? null);
 	/** The connected grinder's reading: the live settings follow it. */
@@ -151,7 +156,13 @@
 				name: mine.length === 1 ? mine[0].name : g.name,
 				live: linked?.live ?? null,
 				presets: linked ? (app?.grinderPresetsFor(linked.id) ?? null) : null,
-				state: linked ? 'Connected' : g.onDevices ? 'Not connected' : 'Not on Devices · sent only to a grinder of this model'
+				state: !g.settable
+					? "Crema can't set this grinder · not sent"
+					: linked
+						? 'Connected'
+						: g.onDevices
+							? 'Not connected'
+							: 'Not on Devices · sent only to a grinder of this model'
 			};
 		})
 	);
@@ -336,7 +347,7 @@
 					</StRow>
 					<StRow title="Coffee" sub="This recipe's. This cup's dose, weighed or typed, beats it.">
 						{#snippet control()}
-							<StStepper value={b.doseG} unit="g" step={0.5} decimals={1} min={1} max={100} label="Coffee" onCommit={(g) => apply({ type: 'setBrew', content: { change: { type: 'doseG', content: { g } } } })} />
+							<StStepper value={b.doseG} unit="g" step={rb.brewDoseG.step} decimals={1} min={rb.brewDoseG.min} max={rb.brewDoseG.max} label="Coffee" onCommit={(g) => apply({ type: 'setBrew', content: { change: { type: 'doseG', content: { g } } } })} />
 						{/snippet}
 					</StRow>
 					<StRow title="Water" sub={b.water.mode === 'ratio' ? `${Math.round(b.waterG)} g for this dose` : `1:${(b.waterG / b.doseG).toFixed(1)}`}>
@@ -351,16 +362,16 @@
 									onChange={(mode) => apply({ type: 'setBrew', content: { change: { type: 'waterMode', content: { mode: mode as YieldMode } } } })}
 								/>
 								{#if b.water.mode === 'grams'}
-									<StStepper value={b.water.value} unit="g" step={5} min={10} max={2000} label="Water" onCommit={(value) => apply({ type: 'setBrew', content: { change: { type: 'water', content: { water: { mode: 'grams', value } } } } })} />
+									<StStepper value={b.water.value} unit="g" step={rb.brewWaterG.step} min={rb.brewWaterG.min} max={rb.brewWaterG.max} label="Water" onCommit={(value) => apply({ type: 'setBrew', content: { change: { type: 'water', content: { water: { mode: 'grams', value } } } } })} />
 								{:else}
-									<StStepper value={b.water.value} unit="×" step={0.5} decimals={1} min={1} max={30} label="Ratio" onCommit={(value) => apply({ type: 'setBrew', content: { change: { type: 'water', content: { water: { mode: 'ratio', value } } } } })} />
+									<StStepper value={b.water.value} unit="×" step={rb.brewRatio.step} decimals={1} min={rb.brewRatio.min} max={rb.brewRatio.max} label="Ratio" onCommit={(value) => apply({ type: 'setBrew', content: { change: { type: 'water', content: { water: { mode: 'ratio', value } } } } })} />
 								{/if}
 							</div>
 						{/snippet}
 					</StRow>
 					<StRow title="Temperature" sub="The kettle: for the record, Crema doesn't heat it">
 						{#snippet control()}
-							<StStepper value={b.tempC ?? 94} unit="°C" min={40} max={100} label="Temperature" onCommit={(c) => apply({ type: 'setBrew', content: { change: { type: 'tempC', content: { c } } } })} />
+							<StStepper value={b.tempC ?? 94} unit="°C" step={rb.brewTempC.step} min={rb.brewTempC.min} max={rb.brewTempC.max} label="Temperature" onCommit={(c) => apply({ type: 'setBrew', content: { change: { type: 'tempC', content: { c } } } })} />
 						{/snippet}
 					</StRow>
 					<StRow title="Remove hand brew" sub="The steps stay; their weights stop following a dose">
@@ -459,15 +470,22 @@
 					{#each grinderRows as g (g.model)}
 						<div class="rde-gs" data-testid="recipe-grinder-settings">
 							<div class="rde-gs-text"><span class="st-row-title">{g.name}</span><span class="st-row-sub">{g.state}</span></div>
-							<BagGrindSettings
-								settings={g.settings ?? undefined}
-								settable={g.settable}
-								presetId={g.model}
-								presets={g.presets}
-								live={g.live}
-								label={g.name}
-								onChange={(next) => apply({ type: 'setGrinderSettings', content: { model: g.model, settingsJson: next ? JSON.stringify(next) : undefined } })}
-							/>
+							{#if g.settable}
+								<BagGrindSettings
+									settings={g.settings ?? undefined}
+									settable={g.settable}
+									presetId={g.model}
+									presets={g.presets}
+									live={g.live}
+									label={g.name}
+									onChange={(next) => apply({ type: 'setGrinderSettings', content: { model: g.model, settingsJson: next ? JSON.stringify(next) : undefined } })}
+								/>
+							{:else}
+								<div class="rde-gs-kept">
+									<span>{g.summary}</span>
+									<button class="rde-link" onclick={() => apply({ type: 'setGrinderSettings', content: { model: g.model } })} aria-label={`Clear the settings for ${g.name}`}>Clear</button>
+								</div>
+							{/if}
 						</div>
 					{/each}
 				</StGroup>
@@ -853,6 +871,14 @@
 	}
 	.rde-gs :global(.bgs) {
 		padding: 0;
+	}
+	.rde-gs-kept {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 10px;
+		flex: 1 1 100%;
+		color: var(--fg-2);
 	}
 	.rde-in {
 		font: inherit;

@@ -22,22 +22,31 @@ fn refusal_as_result(result: Result<String, RecipeActionError>) -> Result<String
     }
 }
 
-/// Facts from the current writable authority and one local library cut.
-/// The authoritative predecessor is supplied, never guessed by the core.
-#[derive(Debug, Deserialize)]
+/// Facts from one local library cut and, on the route that numbers at
+/// delivery, the current writable authority and its predecessor, supplied,
+/// never guessed by the core. A numbered entry (X66) carries its own
+/// number: then the facts are the library's alone.
+#[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct LocalFacts {
-    authority: CaptureAuthority,
+    #[serde(default)]
+    authority: Option<CaptureAuthority>,
+    #[serde(default)]
     expected: Option<CaptureRevision>,
+    #[serde(default)]
     marker: Option<RecipeCaptureEffectMarker>,
+    #[serde(default)]
     bags: Vec<BrewDebitBag>,
+    #[serde(default)]
     fallback_dose_g: Option<f32>,
 }
 impl LocalFacts {
     fn validate(&self) -> Result<(), String> {
-        if self.authority.epoch.trim().is_empty()
+        let authority = self.authority.as_ref();
+        if authority.is_some_and(|a| a.epoch.trim().is_empty())
+            || (authority.is_none() && self.expected.is_some())
             || self.expected.as_ref().is_some_and(|s| {
-                s.authority != self.authority
+                Some(&s.authority) != authority
                     || s.revision == 0
                     || s.lineage.trim().is_empty()
                     || s.revision == u64::MAX
@@ -45,7 +54,7 @@ impl LocalFacts {
             || self
                 .marker
                 .as_ref()
-                .is_some_and(|m| m.stamp.authority != self.authority)
+                .is_some_and(|m| authority.is_some_and(|a| &m.stamp.authority != a))
             || self.fallback_dose_g.is_some_and(|g| !g.is_finite())
         {
             return Err("Invalid local recipe authority or predecessor".into());
@@ -66,24 +75,47 @@ impl LocalFacts {
     fn bag(&self, bean: Option<&str>) -> Option<&BrewDebitBag> {
         self.bags.iter().find(|b| Some(b.bean_id.as_str()) == bean)
     }
+    /// The commit's predecessor and checkpoint: under the entry's own
+    /// number on the write-behind route (X66), else after the cut's.
     fn checkpoint(
         &self,
+        revision: Option<&CaptureRevision>,
         run_id: &str,
         open_run: Option<OpenRunProjection>,
         session_json: String,
-    ) -> CaptureCheckpoint {
-        CaptureCheckpoint {
-            stamp: CaptureRevision {
-                authority: self.authority.clone(),
-                lineage: self
-                    .expected
-                    .as_ref()
-                    .map_or_else(|| run_id.to_owned(), |s| s.lineage.clone()),
-                revision: self.expected.as_ref().map_or(1, |s| s.revision + 1),
+    ) -> Result<(Option<CaptureRevision>, CaptureCheckpoint), String> {
+        let (expected, stamp) = match (revision, &self.authority) {
+            // The library's marker may be a gone history's (after an erase):
+            // it only guards the library, so it doesn't hold up the entry.
+            (Some(own), None) => {
+                let expected = (own.revision > 1).then(|| CaptureRevision {
+                    revision: own.revision - 1,
+                    ..own.clone()
+                });
+                (expected, own.clone())
+            }
+            (None, Some(authority)) => (
+                self.expected.clone(),
+                CaptureRevision {
+                    authority: authority.clone(),
+                    lineage: self
+                        .expected
+                        .as_ref()
+                        .map_or_else(|| run_id.to_owned(), |s| s.lineage.clone()),
+                    revision: self.expected.as_ref().map_or(1, |s| s.revision + 1),
+                },
+            ),
+            (Some(_), Some(_)) => return Err("A numbered entry carries its own number".into()),
+            (None, None) => return Err("Missing local recipe authority".into()),
+        };
+        Ok((
+            expected,
+            CaptureCheckpoint {
+                stamp,
+                open_run,
+                session_json,
             },
-            open_run,
-            session_json,
-        }
+        ))
     }
 }
 fn closed_json(events: &[RunEvent]) -> Result<Option<String>, String> {
@@ -96,12 +128,26 @@ fn closed_json(events: &[RunEvent]) -> Result<Option<String>, String> {
         .transpose()
 }
 fn session_capture(
-    change: RecipeSessionChange,
+    mut change: RecipeSessionChange,
+    revision: Option<&CaptureRevision>,
     facts: &LocalFacts,
 ) -> Result<RecipeCaptureCommit, String> {
+    // A hand brew frozen at its close is debited against the bag now (X66).
+    // The bag is looked up by the brew's own bean, so it always matches.
+    if let Some(mut draft) = change.brew_draft.take() {
+        let (row, plan) = draft.finish(facts.bag(draft.bean_id()))?;
+        change.summary_row = Some(Box::new(row));
+        change.brew_debit = Some(plan);
+    }
+    let (expected, checkpoint) = facts.checkpoint(
+        revision,
+        &change.run_id,
+        change.open_run,
+        change.session_json,
+    )?;
     Ok(RecipeCaptureCommit {
-        expected: facts.expected.clone(),
-        checkpoint: facts.checkpoint(&change.run_id, change.open_run, change.session_json),
+        expected,
+        checkpoint,
         run_id: change.run_id,
         rows: change
             .summary_row
@@ -119,6 +165,7 @@ fn session_capture(
         aborted_ground: None,
         prior_abort: None,
         session_only: change.session_only,
+        run_only_if_no_rows: change.run_only_if_no_rows,
     })
 }
 
@@ -139,33 +186,19 @@ fn hand_events(events: &[RunEvent]) -> Vec<Value> {
         .collect()
 }
 
-fn transition_json(change: RecipeHandChange, facts: &LocalFacts) -> Result<String, String> {
-    match change {
-        RecipeHandChange::Observed(events) => encode(
-            &json!({"capture":null,"output":CoreOutput::default(),"events":hand_events(&events)}),
-        ),
-        RecipeHandChange::Machine(output) => {
-            encode(&json!({"capture":null,"output":output,"events":[]}))
-        }
-        RecipeHandChange::Checkpoint { change, output } => {
-            let events = hand_events(&change.events);
-            encode(
-                &json!({"capture":session_capture(*change, facts)?,"output":output,"events":events}),
-            )
-        }
-    }
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AtFacts {
-    facts: LocalFacts,
+    #[serde(default)]
+    facts: Option<LocalFacts>,
     at: RunNow,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ArmRequest {
-    facts: LocalFacts,
+    /// None on the write-behind route (X66).
+    #[serde(default)]
+    facts: Option<LocalFacts>,
     at: RunNow,
     recipe: Value,
     arm: RunArm,
@@ -179,7 +212,9 @@ struct ArmRequest {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct HeadlessArmRequest {
-    facts: LocalFacts,
+    /// None on the write-behind route (X66).
+    #[serde(default)]
+    facts: Option<LocalFacts>,
     at: RunNow,
     source: de1_domain::HeadlessSource,
     recipe: Value,
@@ -198,7 +233,9 @@ struct ResumeRequest {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct DetachRequest {
-    facts: LocalFacts,
+    /// None on the write-behind route (X66).
+    #[serde(default)]
+    facts: Option<LocalFacts>,
     at: RunNow,
     action: RunAction,
     shot_id: String,
@@ -241,7 +278,9 @@ impl From<HandInput> for RecipeHandInput {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct HandRequest {
-    facts: LocalFacts,
+    /// None on the write-behind route (X66).
+    #[serde(default)]
+    facts: Option<LocalFacts>,
     at: RunNow,
     input: HandInput,
     #[serde(default)]
@@ -250,7 +289,9 @@ struct HandRequest {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RunnerActionRequest {
-    facts: LocalFacts,
+    /// None on the write-behind route (X66).
+    #[serde(default)]
+    facts: Option<LocalFacts>,
     at: RunNow,
     action: RunAction,
     group_evidence: Option<RecipeCaptureGroupEvidence>,
@@ -259,16 +300,46 @@ struct RunnerActionRequest {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RelayedRequest {
-    facts: LocalFacts,
+    /// None on the write-behind route (X66).
+    #[serde(default)]
+    facts: Option<LocalFacts>,
     at: RunNow,
     method: String,
     args: String,
     group_evidence: Option<RecipeCaptureGroupEvidence>,
 }
+/// Start on a machine step, with no history facts (X62): it changes no
+/// checkpoint and debits nothing, so the shell needn't take its history cut.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StartMachineRequest {
+    at: RunNow,
+    action: RunAction,
+}
+/// A remote's Start on a machine step, as the `control` frame came (X62).
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RelayedStartRequest {
+    at: RunNow,
+    method: String,
+    args: String,
+}
+/// A Start's answer, as [`transition_json`] gives it: a Start moves no
+/// checkpoint, so it never has a capture.
+fn start_json(change: RecipeHandChange) -> Result<String, RecipeActionError> {
+    match change {
+        RecipeHandChange::Machine(output) => Ok(encode(
+            &json!({"capture":null,"output":output,"events":[]}),
+        )?),
+        _ => Err("A Start changed the run".into()),
+    }
+}
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct KeepRequest {
-    facts: LocalFacts,
+    /// None on the write-behind route (X66).
+    #[serde(default)]
+    facts: Option<LocalFacts>,
     at: RunNow,
     proof: RecipeCaptureEffectMarker,
 }
@@ -280,6 +351,8 @@ struct KeepRequest {
 pub struct RecipeShotHandoff {
     capture: RecipeCapturedShot,
     prepared: Option<RecipeCaptureEffectMarker>,
+    /// Its number in the store's order (X66), if the entry had one.
+    revision: Option<CaptureRevision>,
 }
 impl RecipeShotHandoff {
     /// The handle a durable inbox entry delivers through: the same
@@ -290,9 +363,12 @@ impl RecipeShotHandoff {
     /// Not a stored attributed shot entry.
     pub fn from_entry_json(entry_json: &str) -> Result<Self, String> {
         match RecipeCaptureEntry::from_json(entry_json)? {
-            RecipeCaptureEntry::Shot { capture, .. } => Ok(Self {
+            RecipeCaptureEntry::Shot {
+                capture, revision, ..
+            } => Ok(Self {
                 capture: *capture,
                 prepared: None,
+                revision,
             }),
             _ => Err("Not an attributed shot entry".into()),
         }
@@ -302,6 +378,7 @@ impl RecipeShotHandoff {
         Self {
             capture,
             prepared: None,
+            revision: None,
         }
     }
     /// Read only; never reconstruct a new row from this view.
@@ -320,7 +397,7 @@ impl RecipeShotHandoff {
             return Err("Physical capture already prepared".into());
         }
         let mut candidate = self.capture.clone();
-        let capture = physical_capture(&mut candidate, &facts, None)?;
+        let capture = physical_capture(&mut candidate, self.revision.as_ref(), &facts, None)?;
         let json = encode(&capture)?;
         self.prepared = Some(RecipeCaptureEffectMarker {
             stamp: capture.checkpoint.stamp.clone(),
@@ -341,7 +418,9 @@ pub fn recipe_entry_session_capture_json(
     let facts: LocalFacts = parse(facts_json)?;
     facts.validate()?;
     match RecipeCaptureEntry::from_json(entry_json)? {
-        RecipeCaptureEntry::Session { change, .. } => encode(&session_capture(*change, &facts)?),
+        RecipeCaptureEntry::Session {
+            change, revision, ..
+        } => encode(&session_capture(*change, revision.as_ref(), &facts)?),
         _ => Err("Not a session entry".into()),
     }
 }
@@ -359,6 +438,7 @@ pub fn recipe_entry_unowned_json(entry_json: &str) -> Result<String, String> {
 
 fn physical_capture(
     shot: &mut RecipeCapturedShot,
+    revision: Option<&CaptureRevision>,
     facts: &LocalFacts,
     proof: Option<RecipeCaptureEffectMarker>,
 ) -> Result<RecipeCaptureCommit, String> {
@@ -404,9 +484,15 @@ fn physical_capture(
     }
     let has_effect =
         ground.is_some() || shot.component_debit.is_some() || shot.brew_debit.is_some();
+    let (expected, checkpoint) = facts.checkpoint(
+        revision,
+        &run_id,
+        shot.open_run.clone(),
+        shot.session_json.clone(),
+    )?;
     Ok(RecipeCaptureCommit {
-        expected: facts.expected.clone(),
-        checkpoint: facts.checkpoint(&run_id, shot.open_run.clone(), shot.session_json.clone()),
+        expected,
+        checkpoint,
         run_id,
         rows,
         closed_run_json: closed_json(&shot.events)?,
@@ -418,6 +504,7 @@ fn physical_capture(
         prior_abort: proof,
         expected_library_effect: has_effect.then(|| facts.marker.clone()).flatten(),
         session_only: aborted,
+        run_only_if_no_rows: false,
     })
 }
 
@@ -430,7 +517,7 @@ impl CremaCore {
         match self.pending_recipe_handoffs.front()? {
             PendingRecipeHandoff::Shot(p) if !p.session_json.is_empty() => Some("shot".into()),
             PendingRecipeHandoff::Unowned(_) => Some("unowned".into()),
-            PendingRecipeHandoff::Session(c, _) if !c.session_json.is_empty() => {
+            PendingRecipeHandoff::Session(c, ..) if !c.session_json.is_empty() => {
                 Some("session".into())
             }
             _ => None,
@@ -495,6 +582,7 @@ impl CremaCore {
         let dropped = u32::try_from(self.pending_recipe_handoffs.len()).unwrap_or(u32::MAX);
         self.pending_recipe_handoffs.clear();
         self.capture_owner = CaptureOwner::Ordinary;
+        self.recipe_write_behind = None;
         if std::mem::take(&mut self.user_session.recipe_attribution) {
             self.set_recipe_run(None);
             self.user_session.recipe_reading_seq = None;
@@ -504,24 +592,146 @@ impl CremaCore {
         self.user_session.recipe_relayed_run = None;
         dropped
     }
-    /// Arm locally against the supplied real history authority.
+    /// Open the write-behind route (X66) over JSON,
+    /// `{authority, checkpoint, at}`: the store's identity and its last
+    /// checkpoint (or `null`), read once the shell's inbox is fully written.
+    /// From here every tap queues its change as a numbered entry and takes
+    /// no history facts. See [`Self::recipe_open_route`].
+    ///
+    /// # Errors
+    /// As [`Self::recipe_open_route`]; the route stays closed.
+    pub fn recipe_open_route_json(&mut self, request: &str) -> Result<(), String> {
+        let r: OpenRouteRequest = parse(request)?;
+        self.recipe_open_route(r.authority, r.checkpoint.as_ref(), r.at)
+    }
+    /// The history authority a change is captured under: the route's on
+    /// the write-behind route, which takes no history facts (X66), else the
+    /// shell cut's. Checked before anything changes.
+    fn recipe_cut_authority(&self, facts: Option<&LocalFacts>) -> Result<CaptureAuthority, String> {
+        if let Some(facts) = facts {
+            facts.validate()?;
+        }
+        match (&self.recipe_write_behind, facts) {
+            (Some(route), None) => Ok(route.authority.clone()),
+            (
+                None,
+                Some(LocalFacts {
+                    authority: Some(authority),
+                    ..
+                }),
+            ) => Ok(authority.clone()),
+            (Some(_), Some(_)) => Err("The write-behind route takes no history facts".into()),
+            (None, _) => Err("Missing local recipe authority".into()),
+        }
+    }
+    /// Group evidence must be of the cut it came with (and of the tap's run,
+    /// where given). The write-behind route needs none and reads none.
+    fn recipe_cut_evidence(
+        facts: Option<&LocalFacts>,
+        evidence: Option<&RecipeCaptureGroupEvidence>,
+        run_id: Option<&str>,
+    ) -> Result<(), String> {
+        let (Some(facts), Some(g)) = (facts, evidence) else {
+            return Ok(());
+        };
+        if facts.expected.as_ref() != Some(&g.stamp) || run_id.is_some_and(|id| g.run_id != id) {
+            return Err("Linked group evidence changed".into());
+        }
+        Ok(())
+    }
+    /// A change's capture: on the write-behind route it is queued as the
+    /// next numbered entry, for the shell to write afterwards, and there is
+    /// none now (X66); otherwise it is captured against the shell's cut.
+    fn recipe_emit(
+        &mut self,
+        change: RecipeSessionChange,
+        facts: Option<&LocalFacts>,
+    ) -> Result<Option<RecipeCaptureCommit>, String> {
+        match facts {
+            Some(facts) if self.recipe_write_behind.is_none() => {
+                session_capture(change, None, facts).map(Some)
+            }
+            None if self.recipe_write_behind.is_some() => {
+                self.queue_session_handoff(change);
+                Ok(None)
+            }
+            _ => Err("History facts don't fit this route".into()),
+        }
+    }
+    /// A change's capture inline, as the change that edits stored rows
+    /// needs: on the write-behind route under the next number, with nothing
+    /// waiting ahead of it ([`Self::recipe_nothing_waiting`]).
+    fn recipe_capture_now(
+        &mut self,
+        change: RecipeSessionChange,
+        facts: Option<&LocalFacts>,
+    ) -> Result<RecipeCaptureCommit, String> {
+        if facts.is_some() {
+            return self
+                .recipe_emit(change, facts)?
+                .ok_or_else(|| "No capture".to_owned());
+        }
+        let revision = self.recipe_number_next(&change.run_id);
+        session_capture(change, revision.as_ref(), &LocalFacts::default())
+    }
+    /// A runner change as the shells take it: `capture` is the change's
+    /// capture, `null` when there is none now (an observation, a machine
+    /// command, or the write-behind route); `note` is for the shell's log.
+    fn recipe_transition_json(
+        &mut self,
+        change: RecipeHandChange,
+        facts: Option<&LocalFacts>,
+    ) -> Result<String, String> {
+        match change {
+            RecipeHandChange::Observed(events) => encode(
+                &json!({"capture":null,"output":CoreOutput::default(),"events":hand_events(&events)}),
+            ),
+            RecipeHandChange::Machine(output) => {
+                encode(&json!({"capture":null,"output":output,"events":[]}))
+            }
+            RecipeHandChange::Checkpoint { change, output } => {
+                let events = hand_events(&change.events);
+                let note = change.note.clone();
+                let capture = self.recipe_emit(*change, facts)?;
+                let mut out = json!({"capture":capture,"output":output,"events":events});
+                if let Some(note) = note {
+                    out["note"] = note.into();
+                }
+                encode(&out)
+            }
+        }
+    }
+    /// The frozen cup bag a hand brew's close debits, from the cut's facts;
+    /// none on the write-behind route, where the debit waits for delivery.
+    fn recipe_brew_bag<'f>(&self, facts: Option<&'f LocalFacts>) -> Option<&'f BrewDebitBag> {
+        let bean = self
+            .user_session
+            .recipe_brew_selections
+            .as_ref()
+            .and_then(|s| s.bean.as_ref())
+            .and_then(|b| b.bean_id.as_deref());
+        facts.and_then(|f| f.bag(bean))
+    }
+    /// Arm locally against the supplied real history authority, or the
+    /// write-behind route's.
     pub fn recipe_arm_local_json(&mut self, request: &str) -> Result<String, String> {
         let r: ArmRequest = parse(request)?;
-        r.facts.validate()?;
+        let authority = self.recipe_cut_authority(r.facts.as_ref())?;
         let recipe = RecipeDoc::from_value(r.recipe).map_err(|e| e.to_string())?;
         let change = self.recipe_attributed_arm_with_profiles(
             recipe,
             r.arm,
             r.shot_profiles,
             &r.validation,
-            &r.facts.authority,
+            &authority,
             r.at,
         )?;
-        encode(&session_capture(change, &r.facts)?)
+        encode(&self.recipe_emit(change, r.facts.as_ref())?)
     }
     /// [`Self::recipe_arm_local_json`] with an expected refusal (a flow on
-    /// the DE1, a recipe already running: [`Self::recipe_arm_refusal`]) as
-    /// an ordinary result, `{"refused": message}`; any other error stays one.
+    /// the DE1, a recipe already running, saves that keep failing:
+    /// [`Self::recipe_arm_refusal`]) as an ordinary result,
+    /// `{"refused": message}`; any other error stays one.
     pub fn recipe_arm_local_outcome_json(&mut self, request: &str) -> Result<String, String> {
         if let Some(refusal) = self.recipe_arm_refusal() {
             return encode(&json!({ "refused": refusal }));
@@ -531,7 +741,7 @@ impl CremaCore {
     /// Arm from MQTT, Home Assistant or the widget: arm-only (§3.8).
     pub fn recipe_arm_headless_json(&mut self, request: &str) -> Result<String, String> {
         let r: HeadlessArmRequest = parse(request)?;
-        r.facts.validate()?;
+        let authority = self.recipe_cut_authority(r.facts.as_ref())?;
         let recipe = RecipeDoc::from_value(r.recipe).map_err(|e| e.to_string())?;
         let change = self.recipe_arm_headless(
             super::HeadlessArm {
@@ -541,31 +751,38 @@ impl CremaCore {
                 shot_profiles: r.shot_profiles,
             },
             &r.validation,
-            &r.facts.authority,
+            &authority,
             r.at,
         )?;
-        encode(&session_capture(change, &r.facts)?)
+        encode(&self.recipe_emit(change, r.facts.as_ref())?)
     }
     /// Persist a discrete local checkpoint after selection/other state edits.
-    pub fn recipe_checkpoint_local_json(&self, request: &str) -> Result<String, String> {
+    pub fn recipe_checkpoint_local_json(&mut self, request: &str) -> Result<String, String> {
         let r: AtFacts = parse(request)?;
-        r.facts.validate()?;
-        encode(&session_capture(
-            self.recipe_local_checkpoint(r.at)?,
-            &r.facts,
-        )?)
+        self.recipe_cut_authority(r.facts.as_ref())?;
+        let change = self.recipe_local_checkpoint(r.at)?;
+        encode(&self.recipe_emit(change, r.facts.as_ref())?)
     }
-    /// Checked restore of the exact durable local checkpoint only.
+    /// Checked restore of the exact durable local checkpoint only, on the
+    /// route that numbers at delivery. The write-behind route resumes as it
+    /// opens ([`Self::recipe_open_route`]).
     pub fn recipe_resume_local_json(&mut self, request: &str) -> Result<String, String> {
         let r: ResumeRequest = parse(request)?;
         r.facts.validate()?;
+        if self.recipe_write_behind.is_some() {
+            return Err("The write-behind route resumes as it opens".into());
+        }
         let expected = r
             .facts
             .expected
             .as_ref()
             .ok_or("Missing restore predecessor")?;
         let change = self.recipe_resume_local(&r.checkpoint, expected, r.at)?;
-        encode(&change.map(|c| session_capture(c, &r.facts)).transpose()?)
+        encode(
+            &change
+                .map(|c| session_capture(c, None, &r.facts))
+                .transpose()?,
+        )
     }
     /// The sealed head as its durable inbox entry, without taking it: the
     /// shell stores this exactly, then calls [`Self::recipe_ack_entry_json`].
@@ -640,12 +857,20 @@ impl CremaCore {
         {
             return Err("The recipe head is not that completion's shot".into());
         }
-        Ok(self
-            .take_recipe_captured_shot(ctx)
-            .map(|capture| RecipeShotHandoff {
-                capture,
+        let Some(entry) = self.recipe_head_entry(Some(capture_id), Some(&ctx)) else {
+            return Ok(None);
+        };
+        self.recipe_ack_entry(&entry)?;
+        match entry {
+            RecipeCaptureEntry::Shot {
+                capture, revision, ..
+            } => Ok(Some(RecipeShotHandoff {
+                capture: *capture,
                 prepared: None,
-            }))
+                revision,
+            })),
+            _ => Ok(None),
+        }
     }
     /// The unowned head of completion `capture_id`, as the ordinary
     /// `StoredShot` JSON for the shell's ordinary row path.
@@ -674,12 +899,21 @@ impl CremaCore {
         if !self.recipe_attributed_active() {
             return Err("Not a local attributed capture".into());
         }
-        encode(
-            &self
-                .take_recipe_session_change()
-                .map(|c| session_capture(c, &facts))
-                .transpose()?,
-        )
+        let Some(entry @ RecipeCaptureEntry::Session { .. }) = self.recipe_head_entry(None, None)
+        else {
+            return encode(&None::<RecipeCaptureCommit>);
+        };
+        let RecipeCaptureEntry::Session {
+            change, revision, ..
+        } = &entry
+        else {
+            unreachable!("matched above")
+        };
+        // Built before the entry leaves the queue: a capture that can't be
+        // built (facts on a numbered entry) must not cost the entry.
+        let capture = session_capture((**change).clone(), revision.as_ref(), &facts)?;
+        self.recipe_ack_entry(&entry)?;
+        encode(&capture)
     }
     /// Hand input to the current actual runner. Select the *frozen* cup bag
     /// from the current local library cut, never the next selected bag.
@@ -693,52 +927,32 @@ impl CremaCore {
     }
     fn recipe_hand_input_wire(&mut self, request: &str) -> Result<String, RecipeActionError> {
         let r: HandRequest = parse(request)?;
-        r.facts.validate()?;
-        if r.group_evidence
-            .as_ref()
-            .is_some_and(|g| r.facts.expected.as_ref() != Some(&g.stamp))
-        {
-            return Err("Linked group evidence changed".into());
-        }
-        let bean = self
-            .user_session
-            .recipe_brew_selections
-            .as_ref()
-            .and_then(|s| s.bean.as_ref())
-            .and_then(|b| b.bean_id.as_deref());
-        let bag = r.facts.bag(bean);
-        transition_json(
-            self.recipe_live_hand_input_with_evidence(
-                r.input.into(),
-                r.at,
-                bag,
-                r.group_evidence.as_ref(),
-            )?,
-            &r.facts,
-        )
-        .map_err(RecipeActionError::Failed)
+        self.recipe_cut_authority(r.facts.as_ref())?;
+        let facts = r.facts.as_ref();
+        Self::recipe_cut_evidence(facts, r.group_evidence.as_ref(), None)?;
+        let change = self.recipe_live_hand_input_with_evidence(
+            r.input.into(),
+            r.at,
+            self.recipe_brew_bag(facts),
+            r.group_evidence.as_ref(),
+        )?;
+        self.recipe_transition_json(change, facts)
+            .map_err(RecipeActionError::Failed)
     }
     /// Actual navigation/recovery action on the runner, including machine
     /// steps. No synthetic flow start or physical command is sent.
     pub fn recipe_runner_action_json(&mut self, request: &str) -> Result<String, String> {
         let r: RunnerActionRequest = parse(request)?;
-        r.facts.validate()?;
-        if r.group_evidence.as_ref().is_some_and(|g| {
-            r.facts.expected.as_ref() != Some(&g.stamp) || g.run_id != r.action.run_id
-        }) {
-            return Err("Linked group evidence changed".into());
-        }
-        let bean = self
-            .user_session
-            .recipe_brew_selections
-            .as_ref()
-            .and_then(|s| s.bean.as_ref())
-            .and_then(|b| b.bean_id.as_deref());
-        let bag = r.facts.bag(bean);
-        transition_json(
-            self.recipe_live_runner_action(r.action, r.at, bag, r.group_evidence.as_ref())?,
-            &r.facts,
-        )
+        self.recipe_cut_authority(r.facts.as_ref())?;
+        let facts = r.facts.as_ref();
+        Self::recipe_cut_evidence(facts, r.group_evidence.as_ref(), Some(&r.action.run_id))?;
+        let change = self.recipe_live_runner_action(
+            r.action,
+            r.at,
+            self.recipe_brew_bag(facts),
+            r.group_evidence.as_ref(),
+        )?;
+        self.recipe_transition_json(change, facts)
     }
     /// A run action from this app's UI, Start included (§3.7, §3.10): the
     /// origin is always a local tap; a relayed one never comes through a
@@ -753,35 +967,76 @@ impl CremaCore {
     }
     fn recipe_action_wire(&mut self, request: &str) -> Result<String, RecipeActionError> {
         let r: RunnerActionRequest = parse(request)?;
-        r.facts.validate()?;
-        if r.group_evidence.as_ref().is_some_and(|g| {
-            r.facts.expected.as_ref() != Some(&g.stamp) || g.run_id != r.action.run_id
-        }) {
-            return Err("Linked group evidence changed".into());
+        self.recipe_cut_authority(r.facts.as_ref())?;
+        let facts = r.facts.as_ref();
+        Self::recipe_cut_evidence(facts, r.group_evidence.as_ref(), Some(&r.action.run_id))?;
+        let change = self.recipe_action(
+            r.action,
+            &super::ActionOrigin::LocalTap,
+            r.at,
+            self.recipe_brew_bag(facts),
+            r.group_evidence.as_ref(),
+        )?;
+        self.recipe_transition_json(change, facts)
+            .map_err(RecipeActionError::Failed)
+    }
+    /// Start on a machine step from this app's UI, with no history facts
+    /// (X62, `{at, action}`). The answer is [`Self::recipe_action_outcome_json`]'s
+    /// for the same Start: a Start moves no checkpoint and debits nothing, so
+    /// it needn't wait for the shell's history cut. A finished shot still
+    /// queued for saving ([`Self::recipe_pending_kind`]) keeps its place: the
+    /// new flow's capture goes behind it. While saves keep failing it is
+    /// refused with the waiting line (X66).
+    ///
+    /// # Errors
+    /// Any action but `startMachine`, or a failed change.
+    pub fn recipe_start_machine_outcome_json(&mut self, request: &str) -> Result<String, String> {
+        refusal_as_result(self.recipe_start_machine_wire(request))
+    }
+    fn recipe_start_machine_wire(&mut self, request: &str) -> Result<String, RecipeActionError> {
+        let r: StartMachineRequest = parse(request)?;
+        if r.action.action != RunActionKind::StartMachine {
+            return Err("Not a Start on a machine step".into());
         }
-        let bean = self
-            .user_session
-            .recipe_brew_selections
-            .as_ref()
-            .and_then(|s| s.bean.as_ref())
-            .and_then(|b| b.bean_id.as_deref());
-        let bag = r.facts.bag(bean);
-        transition_json(
-            self.recipe_action(
-                r.action,
-                &super::ActionOrigin::LocalTap,
-                r.at,
-                bag,
-                r.group_evidence.as_ref(),
-            )?,
-            &r.facts,
-        )
-        .map_err(RecipeActionError::Failed)
+        if let Some(refusal) = self.recipe_saves_refusal() {
+            return Err(RecipeActionError::refused(refusal));
+        }
+        start_json(self.recipe_action(
+            r.action,
+            &super::ActionOrigin::LocalTap,
+            r.at,
+            None,
+            None,
+        )?)
+    }
+    /// A remote's Start on a machine step (`recipeStep …,startMachine,…`),
+    /// with no history facts (X62, `{at, method, args}`): the answer is
+    /// [`Self::hub_apply_relay_command_json`]'s for the same frame.
+    ///
+    /// # Errors
+    /// Any other frame (the shell sends those with its cut), or a failed
+    /// change.
+    pub fn hub_relay_start_machine_outcome_json(
+        &mut self,
+        request: &str,
+    ) -> Result<String, String> {
+        refusal_as_result(self.hub_relay_start_machine_wire(request))
+    }
+    fn hub_relay_start_machine_wire(&mut self, request: &str) -> Result<String, RecipeActionError> {
+        let r: RelayedStartRequest = parse(request)?;
+        if !super::relayed::is_relayed_start_machine(&r.method, &r.args) {
+            return Err("Not a remote's Start on a machine step".into());
+        }
+        if let Some(refusal) = self.recipe_saves_refusal() {
+            return Err(RecipeActionError::refused(refusal));
+        }
+        start_json(self.hub_apply_relay_command(&r.method, &r.args, r.at, None, None)?)
     }
     /// A remote's `recipeStep` or `endRecipe` on this hub
     /// ([`Self::hub_apply_relay_command`]) over JSON: the frame's method and
-    /// args with this cut's facts in, the transition out as for a tap here,
-    /// or `{"refused": message}` for the remote's user.
+    /// args with this cut's facts in (none on the write-behind route), the
+    /// transition out as for a tap here, or `{"refused": message}` for the
+    /// remote's user.
     ///
     /// # Errors
     /// The message of a failed change; the shell halts recipe input on it.
@@ -790,50 +1045,54 @@ impl CremaCore {
     }
     fn hub_apply_relay_command_wire(&mut self, request: &str) -> Result<String, RecipeActionError> {
         let r: RelayedRequest = parse(request)?;
-        r.facts.validate()?;
+        self.recipe_cut_authority(r.facts.as_ref())?;
+        let facts = r.facts.as_ref();
         // That the evidence is the current run's comes after the tap's own
         // run check: a stale tap is a refusal, not a broken cut.
-        if r.group_evidence
-            .as_ref()
-            .is_some_and(|g| r.facts.expected.as_ref() != Some(&g.stamp))
-        {
-            return Err("Linked group evidence changed".into());
-        }
-        let bean = self
-            .user_session
-            .recipe_brew_selections
-            .as_ref()
-            .and_then(|s| s.bean.as_ref())
-            .and_then(|b| b.bean_id.as_deref());
-        let bag = r.facts.bag(bean);
-        transition_json(
-            self.hub_apply_relay_command(&r.method, &r.args, r.at, bag, r.group_evidence.as_ref())?,
-            &r.facts,
-        )
-        .map_err(RecipeActionError::Failed)
+        Self::recipe_cut_evidence(facts, r.group_evidence.as_ref(), None)?;
+        let change = self.hub_apply_relay_command(
+            &r.method,
+            &r.args,
+            r.at,
+            self.recipe_brew_bag(facts),
+            r.group_evidence.as_ref(),
+        )?;
+        self.recipe_transition_json(change, facts)
+            .map_err(RecipeActionError::Failed)
     }
-    /// Exact active detach; never an independent row edit.
+    /// Exact active detach; never an independent row edit. On the
+    /// write-behind route it goes only when nothing waits to be saved, and
+    /// its capture takes the next number (X66).
     pub fn recipe_detach_local_outcome_json(&mut self, request: &str) -> Result<String, String> {
         refusal_as_result(self.recipe_detach_wire(request))
     }
     fn recipe_detach_wire(&mut self, request: &str) -> Result<String, RecipeActionError> {
         let r: DetachRequest = parse(request)?;
-        r.facts.validate()?;
+        self.recipe_cut_authority(r.facts.as_ref())?;
         let change = self.recipe_detach_active_shot(&r.action, &r.shot_id, r.at.mono_ms)?;
-        Ok(encode(&session_capture(change, &r.facts)?)?)
+        Ok(encode(&self.recipe_capture_now(change, r.facts.as_ref())?)?)
     }
     /// Only after the original ground receipt and its library marker have
     /// been durably acknowledged. A stale Undo keeps the ordinary raw row,
-    /// never an old recipe checkpoint or a second ground effect.
+    /// never an old recipe checkpoint or a second ground effect. On the
+    /// write-behind route it goes only when nothing waits to be saved, its
+    /// facts are the library's alone, and its capture takes the next number
+    /// (X66).
     pub fn recipe_keep_discard_json(
         &mut self,
         handle: &mut RecipeShotHandoff,
         request: &str,
     ) -> Result<String, String> {
         let r: KeepRequest = parse(request)?;
-        r.facts.validate()?;
+        let facts = r.facts.unwrap_or_default();
+        facts.validate()?;
+        let authority = match (&self.recipe_write_behind, &facts.authority) {
+            (Some(route), None) => route.authority.clone(),
+            (None, Some(authority)) => authority.clone(),
+            _ => return Err("History facts don't fit this route".into()),
+        };
         if handle.prepared.as_ref() != Some(&r.proof)
-            || r.proof.stamp.authority != r.facts.authority
+            || r.proof.stamp.authority != authority
             || !handle.capture.was_discarded
         {
             return Err("Discard's original ground receipt changed".into());
@@ -843,10 +1102,25 @@ impl CremaCore {
         let result = if shot.shot.run.is_none() {
             json!({"capture":null,"ordinaryRowJson":shot.shot.to_json().map_err(|e| e.to_string())?,"output":output})
         } else {
-            json!({"capture":physical_capture(&mut shot, &r.facts, Some(r.proof))?,"ordinaryRowJson":null,"output":output})
+            let run_id = shot
+                .shot
+                .run
+                .as_ref()
+                .map(|r| r.run_id.clone())
+                .unwrap_or_default();
+            let revision = self.recipe_number_next(&run_id);
+            json!({"capture":physical_capture(&mut shot, revision.as_ref(), &facts, Some(r.proof))?,"ordinaryRowJson":null,"output":output})
         };
         handle.capture = shot;
         handle.prepared = None; // the original discard can never be kept twice
         encode(&result)
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct OpenRouteRequest {
+    authority: CaptureAuthority,
+    checkpoint: Option<CaptureCheckpoint>,
+    at: RunNow,
 }

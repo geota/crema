@@ -46,7 +46,8 @@ class LanRelayPortTest {
         runCatching { Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 1_000) } }.isSuccess
 
     private fun assertNothingLeaked() {
-        Thread.sleep(300) // CIO's jobs run on Dispatchers.IO
+        // sleep-ok: TODO CIO's jobs run on Dispatchers.IO after stop(), and nothing marks their end; needs LanRelayServer to join its engine's jobs on stop
+        Thread.sleep(300)
         assertEquals(emptyList(), uncaught.toList(), "uncaught exceptions")
         runTest { }
     }

@@ -173,8 +173,30 @@ impl CremaCore {
         {
             return Err(moved_on());
         }
+        // A remote's Redo is for the step it shows. The run would read one
+        // on a later step as the done step before, which the hub's own Redo
+        // means: a tap from before a Mark done there would undo it.
+        if kind == RunActionKind::Redo
+            && run
+                .current_index()
+                .is_none_or(|i| run.doc().steps[i].id != tap.step)
+        {
+            return Err(moved_on());
+        }
         Ok(())
     }
+}
+
+/// Whether `method` and `args` are a well-formed remote Start on a machine
+/// step: the one relayed tap that needs no history cut (X62).
+pub(super) fn is_relayed_start_machine(method: &str, args: &str) -> bool {
+    matches!(
+        decode_command(method, args),
+        Decoded::Valid(RelayCommand::RecipeStep {
+            action: RecipeStepAction::StartMachine,
+            ..
+        })
+    )
 }
 
 fn run_action(action: RecipeStepAction) -> RunActionKind {

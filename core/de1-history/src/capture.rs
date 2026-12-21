@@ -106,6 +106,12 @@ pub struct RecipeCaptureCommit {
     /// transaction before advancing the receipt.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub session_only: bool,
+    /// The close's run-only row goes in only if the run has no row in
+    /// History when this lands (X66). The store decides inside its own
+    /// write: when the run has one, the row is left out and the stored run
+    /// record names no summary row.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub run_only_if_no_rows: bool,
 }
 
 /// The one immutable outstanding local capture in the shell's durable
@@ -144,6 +150,34 @@ pub enum RecipeCaptureDelivery {
     Blocked {
         reason: String,
     },
+}
+
+/// What the store made of a numbered recipe entry (X66): written, or a
+/// verdict, in one transaction. Only [`Self::NotYet`] is retried.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(
+    tag = "state",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum RecipeEntryWrite {
+    /// Written now.
+    Written,
+    /// Its number is already used: written before, or set aside before.
+    AlreadyWritten,
+    /// An earlier number isn't written yet, or an earlier abort waits for
+    /// its library acknowledgement: send it again later, in order.
+    NotYet { reason: String },
+    /// The store will never take it. Its number is used up and its new
+    /// shots were written as plain rows with no recipe (#1197), in the same
+    /// transaction; the shell applies `plain`'s bag debits.
+    SetAside {
+        reason: String,
+        plain: RecipeCapturePlain,
+    },
+    /// It belongs to a history that is gone (erased, or restored over):
+    /// nothing is written, not even a plain shot.
+    Discarded,
 }
 
 /// Device-local marker stored atomically with affected bean weights, never

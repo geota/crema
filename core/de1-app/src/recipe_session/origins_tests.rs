@@ -1948,3 +1948,168 @@ fn a_refused_tap_says_what_to_do() {
 /// A remote's taps ([`super::super::relayed`]), with the helpers above.
 #[path = "relayed_tests.rs"]
 mod relayed;
+
+// ── Start without the history cut (X62) ─────────────────────────────────
+
+/// The facts a shell's history cut gives, for a core that has saved nothing.
+fn facts_json() -> Value {
+    json!({"authority": {"generation": 1, "epoch": "epoch:test"},
+           "expected": null, "marker": null, "bags": [], "fallbackDoseG": null})
+}
+
+/// The answer to a Start on `step` of a fresh `[shot, water]` run, through
+/// the cut's entry and then the facts-free one, each on its own core; the
+/// run's random id reads "RUN". `run` names another run.
+fn start_answers(step: &str, run: Option<&str>, action: &str) -> [Result<String, String>; 2] {
+    let latte = profile("profile:latte");
+    [true, false].map(|with_facts| {
+        let mut core = synced(&profile("profile:daily"));
+        arm_local(&mut core, json!([shot(), water()]), &latte);
+        let id = run_id(&core);
+        let action = json!({"runId": run.unwrap_or(&id), "stepId": step, "action": action});
+        let at = json!({"monoMs": 1_000, "wallMs": WALL0 + 1_000});
+        let answer = if with_facts {
+            core.recipe_action_outcome_json(
+                &json!({"facts": facts_json(), "at": at, "action": action}).to_string(),
+            )
+        } else {
+            core.recipe_start_machine_outcome_json(&json!({"at": at, "action": action}).to_string())
+        };
+        answer.map(|a| a.replace(&id, "RUN"))
+    })
+}
+
+/// X62: Start needs no history facts, and its answer is the one the cut's
+/// entry gives, a start or a refusal alike.
+#[test]
+fn a_start_without_the_cut_answers_as_with_it() {
+    let started = start_answers("s_shot0001", None, "startMachine");
+    assert_eq!(started[0], started[1]);
+    let out: Value = serde_json::from_str(started[1].as_ref().unwrap()).unwrap();
+    assert!(
+        out["capture"].is_null() && out.get("refused").is_none(),
+        "{out}"
+    );
+    assert!(
+        !out["output"]["commands"].as_array().unwrap().is_empty(),
+        "the shot's start goes out"
+    );
+    // A step the run isn't on, and another run, are refused alike.
+    for (step, run) in [("s_water001", None), ("s_shot0001", Some("run:another"))] {
+        let refused = start_answers(step, run, "startMachine");
+        assert_eq!(refused[0], refused[1], "{step} {run:?}");
+        let out: Value = serde_json::from_str(refused[1].as_ref().unwrap()).unwrap();
+        assert!(out["refused"].is_string(), "{step} {run:?}: {out}");
+    }
+    // Any other action needs the cut.
+    let skip = start_answers("s_shot0001", None, "skip");
+    assert!(
+        skip[1]
+            .as_ref()
+            .is_err_and(|e| e == "Not a Start on a machine step"),
+        "{skip:?}"
+    );
+}
+
+/// X62: a Start while the shot before it is still queued for saving loses
+/// nothing. The shot stays first in the queue, with its step, through the
+/// next flow.
+#[test]
+fn a_start_behind_a_shot_still_saving_loses_nothing() {
+    let latte = profile("profile:latte");
+    let mut core = synced(&profile("profile:daily"));
+    arm_local(&mut core, json!([shot(), water()]), &latte);
+    shoot(&mut core, 1_000, 26_000);
+    assert_eq!(
+        core.pending_recipe_handoffs.len(),
+        1,
+        "the shot waits to be saved"
+    );
+    assert_eq!(
+        core.recipe_run_view().unwrap().current.as_deref(),
+        Some("s_water001")
+    );
+
+    let action = json!({"runId": run_id(&core), "stepId": "s_water001", "action": "startMachine"});
+    let at = json!({"monoMs": 28_000, "wallMs": WALL0 + 28_000});
+    let answer = core
+        .recipe_start_machine_outcome_json(&json!({"at": at, "action": action}).to_string())
+        .unwrap();
+    let answer: Value = serde_json::from_str(&answer).unwrap();
+    assert!(answer.get("refused").is_none(), "{answer}");
+    let output: CoreOutput = serde_json::from_value(answer["output"].clone()).unwrap();
+    assert_eq!(
+        flow_requests(&output),
+        [requested_state(MachineState::HotWater)]
+    );
+
+    // The water runs and ends before the shell saves the shot.
+    let _ = core.on_notification(Source::De1State, &[6, 5], 29_000);
+    let _ = core.on_notification(Source::De1State, &[2, 0], 40_000);
+    let _ = core.on_tick(41_000);
+    let saved = core
+        .take_recipe_captured_shot(crate::ShotCaptureContext::default())
+        .expect("the shot is still there to save");
+    let owners = saved
+        .open_run
+        .as_ref()
+        .map(|r| r.shots.clone())
+        .unwrap_or_default();
+    assert!(
+        owners.iter().any(|o| o.link.step_id == "s_shot0001"),
+        "and still the shot step's: {owners:?}"
+    );
+}
+
+/// X62: a remote's Start needs no history facts either, and gets the answer
+/// the cut's entry gives for the same frame; any other frame needs the cut.
+#[test]
+fn a_remotes_start_without_the_cut_answers_as_with_it() {
+    let latte = profile("profile:latte");
+    let answers = [true, false].map(|with_facts| {
+        let mut core = synced(&profile("profile:daily"));
+        arm_local(&mut core, json!([shot(), water()]), &latte);
+        // The shot is pulled; the remote starts the water.
+        shoot(&mut core, 1_000, 26_000);
+        let id = run_id(&core);
+        let at = json!({"monoMs": 28_000, "wallMs": WALL0 + 28_000});
+        let frame = |action: &str| format!("{id},s_water001,{action},27900");
+        let request = |action: &str| {
+            let mut r = json!({"at": at, "method": "recipeStep", "args": frame(action)});
+            if with_facts {
+                r["facts"] = facts_json();
+                r["groupEvidence"] = Value::Null;
+            }
+            r.to_string()
+        };
+        let start = if with_facts {
+            core.hub_apply_relay_command_json(&request("startMachine"))
+        } else {
+            core.hub_relay_start_machine_outcome_json(&request("startMachine"))
+        };
+        let other =
+            (!with_facts).then(|| core.hub_relay_start_machine_outcome_json(&request("skip")));
+        (start.map(|a| a.replace(&id, "RUN")), other)
+    });
+    assert_eq!(answers[0].0, answers[1].0);
+    let out: Value = serde_json::from_str(answers[1].0.as_ref().unwrap()).unwrap();
+    assert!(
+        out.get("refused").is_none() && out["capture"].is_null(),
+        "{out}"
+    );
+    let output: CoreOutput = serde_json::from_value(out["output"].clone()).unwrap();
+    assert_eq!(
+        flow_requests(&output),
+        [requested_state(MachineState::HotWater)]
+    );
+    assert!(
+        answers[1]
+            .1
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .is_err_and(|e| e == "Not a remote's Start on a machine step"),
+        "{:?}",
+        answers[1].1
+    );
+}

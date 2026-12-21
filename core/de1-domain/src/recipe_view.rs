@@ -152,6 +152,13 @@ pub enum StepDetail {
         value: f32,
         temp_c: Option<f32>,
         vessel_id: Option<String>,
+        /// The most × the shot before it takes, from the yield the recipe
+        /// sets it (X68); `None` = the editor's range.
+        times_shot_max: Option<f32>,
+        /// "Runs as 250 g", when its grams are past what the machine is
+        /// sent: a value saved before the cap, or a shot's yield raised
+        /// since. The step keeps it.
+        runs_as: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
     Hand {
@@ -225,7 +232,12 @@ pub(crate) fn mmss(s: u32) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
-fn detail(step: &RecipeStep) -> Option<StepDetail> {
+fn detail(
+    step: &RecipeStep,
+    r: &ResolvedStep,
+    shot_out_g: Option<f32>,
+    u: &ViewUnits,
+) -> Option<StepDetail> {
     Some(match &step.kind {
         StepKind::Shot(s) => {
             let (profile_id, profile_name, bean_profile) = match &s.profile {
@@ -267,6 +279,16 @@ fn detail(step: &RecipeStep) -> Option<StepDetail> {
                 value,
                 temp_c: w.temp_c,
                 vessel_id: w.vessel_id.clone(),
+                times_shot_max: shot_out_g.and_then(crate::hot_water::times_shot_max),
+                runs_as: r
+                    .water_g
+                    .filter(|g| *g > crate::hot_water::HOT_WATER_MAX_ML)
+                    .map(|_| {
+                        format!(
+                            "Runs as {}",
+                            weight(crate::hot_water::HOT_WATER_MAX_ML, &u.weight)
+                        )
+                    }),
             }
         }
         StepKind::Manual(m) => StepDetail::Hand {
@@ -355,6 +377,7 @@ fn step_view(
     index: usize,
     step: &RecipeStep,
     r: &ResolvedStep,
+    shot_out_g: Option<f32>,
     issues: &[RecipeIssue],
     u: &ViewUnits,
 ) -> StepView {
@@ -409,7 +432,7 @@ fn step_view(
             .filter(|i| i.step_id.as_deref() == Some(step.id.as_str()))
             .cloned()
             .collect(),
-        detail: detail(step),
+        detail: detail(step, r, shot_out_g, u),
     }
 }
 
@@ -421,11 +444,19 @@ pub fn step_views(
     issues: &[RecipeIssue],
     units: &ViewUnits,
 ) -> Vec<StepView> {
+    // The yield the last Shot before each step sets, for × the shot.
+    let mut shot_out_g = None;
     doc.steps
         .iter()
         .zip(&resolved.steps)
         .enumerate()
-        .map(|(i, (s, r))| step_view(i, s, r, issues, units))
+        .map(|(i, (s, r))| {
+            let view = step_view(i, s, r, shot_out_g, issues, units);
+            if matches!(s.kind, StepKind::Shot(_)) {
+                shot_out_g = r.shot_out_g;
+            }
+            view
+        })
         .collect()
 }
 
@@ -589,19 +620,26 @@ pub struct UsuallyView {
 pub struct RecipeGrinderView {
     /// The catalogue id the recipe keys its settings by.
     pub model: String,
-    /// The model's name ("BOOKOO Motto 80").
+    /// The model's name ("BOOKOO Motto 80"); its id when Crema doesn't
+    /// know the model.
     pub name: String,
-    /// What it can be set to.
-    pub settable: GrinderSettable,
+    /// What it can be set to; `None`: Crema can't set this model. Its
+    /// settings are kept and never sent, and the row shows them with a
+    /// Clear (X58(3)).
+    pub settable: Option<GrinderSettable>,
     /// The recipe's settings for it, as stored; `null` = none.
     #[typeshare(serialized_as = "Json")]
     pub settings: serde_json::Value,
+    /// The stored settings as a person reads them ("preset 2, 600 rpm"),
+    /// for a model Crema can't set, which has no fields to show them in.
+    pub summary: Option<String>,
     /// A grinder of this model is in Devices.
     pub on_devices: bool,
 }
 
-/// The models the group shows: those in Devices, then the others the recipe
-/// has settings for, each only when Crema can set it. Empty: no group.
+/// The models the group shows: those in Devices that Crema can set, then
+/// every other model the recipe has settings for, so they can be seen and
+/// cleared, Crema able to set it or not (X58(3)). Empty: no group.
 fn recipe_grinders(doc: &RecipeDoc, facts: &RecipeFacts) -> Vec<RecipeGrinderView> {
     let devices: &[String] = facts
         .library
@@ -614,26 +652,74 @@ fn recipe_grinders(doc: &RecipeDoc, facts: &RecipeFacts) -> Vec<RecipeGrinderVie
         if out.iter().any(|g| &g.model == model) {
             continue;
         }
-        let (Some(settable), Some(entry)) =
-            (grinder_settable_for(Some(model)), catalogue_entry(model))
-        else {
+        let settings = doc
+            .grinder_settings
+            .iter()
+            .find(|g| &g.grinder_model == model)
+            .map(|g| &g.settings);
+        let entry = catalogue_entry(model);
+        let settable = grinder_settable_for(Some(model)).filter(|_| entry.is_some());
+        if settable.is_none() && settings.is_none() {
             continue;
-        };
+        }
         out.push(RecipeGrinderView {
             model: model.clone(),
-            name: entry.name(),
+            name: entry.map_or_else(|| model.clone(), |e| e.name()),
+            summary: settings
+                .filter(|_| settable.is_none())
+                .map(settings_summary),
             settable,
-            settings: doc
-                .grinder_settings
-                .iter()
-                .find(|g| &g.grinder_model == model)
-                .map_or(serde_json::Value::Null, |g| {
-                    serde_json::Value::Object(g.settings.clone())
-                }),
+            settings: settings.map_or(serde_json::Value::Null, |s| {
+                serde_json::Value::Object(s.clone())
+            }),
             on_devices: devices.contains(model),
         });
     }
     out
+}
+
+/// A recipe's stored settings for one grinder as a person reads them:
+/// "preset ‘Espresso’, 600 rpm, feed 40 rpm", then any other value by its
+/// key. Empty settings read "No values".
+fn settings_summary(settings: &serde_json::Map<String, serde_json::Value>) -> String {
+    use serde_json::Value as V;
+    let plain = |v: &V| match v {
+        V::String(s) => s.clone(),
+        other => other.to_string(),
+    };
+    let preset = |p: &V| {
+        let name = p
+            .get("name")
+            .and_then(V::as_str)
+            .map(str::trim)
+            .filter(|n| !n.is_empty());
+        match (name, p.get("index").and_then(V::as_i64)) {
+            (Some(name), _) => format!("preset \u{2018}{name}\u{2019}"),
+            (None, Some(-1)) => "manual mode".to_owned(),
+            (None, Some(i)) => format!("preset {}", i + 1),
+            (None, None) => format!("preset {}", plain(p)),
+        }
+    };
+    let mut parts: Vec<String> = Vec::new();
+    for key in ["preset", "grindRpm", "feedRpm"] {
+        if let Some(v) = settings.get(key) {
+            parts.push(match key {
+                "preset" => preset(v),
+                "grindRpm" => format!("{} rpm", plain(v)),
+                _ => format!("feed {} rpm", plain(v)),
+            });
+        }
+    }
+    for (key, v) in settings {
+        if !matches!(key.as_str(), "preset" | "grindRpm" | "feedRpm") {
+            parts.push(format!("{key} {}", plain(v)));
+        }
+    }
+    if parts.is_empty() {
+        "No values".to_owned()
+    } else {
+        parts.join(", ")
+    }
 }
 
 /// The Details group.
@@ -1144,6 +1230,42 @@ mod tests {
         assert_eq!(note(ratio(), None, CupDoseFrom::Recipe, "g"), None);
     }
 
+    /// X68: a Water step's × the shot stops where the shot before it
+    /// reaches 250 g; past that, its row says what runs, and keeps its value.
+    #[test]
+    fn a_water_step_knows_its_cap_and_says_what_runs() {
+        let water = |yield_g: f32, times: f32| {
+            let doc = RecipeDoc::from_value(json!({
+                "v": 1, "id": "recipe:w", "name": "Long black", "createdAt": 1, "updatedAt": 1,
+                "steps": [
+                    {"id": "s_shot0001", "kind": "shot", "profile": {"type": "profile", "id": "p", "name": "Adaptive"},
+                     "doseG": 18, "yieldTarget": {"mode": "grams", "value": yield_g}},
+                    {"id": "s_water001", "kind": "water", "amount": {"mode": "timesShot", "value": times}}
+                ]
+            }))
+            .unwrap();
+            let resolved = resolve_steps(&doc, &ResolveCup::default());
+            let views = step_views(&doc, &resolved, &[], &ViewUnits::default());
+            let Some(StepDetail::Water {
+                times_shot_max,
+                runs_as,
+                value,
+                ..
+            }) = views[1].detail.clone()
+            else {
+                panic!("a Water step")
+            };
+            (times_shot_max, runs_as, value)
+        };
+        assert_eq!(water(60.0, 4.0), (Some(4.1), None, 4.0));
+        // The shot's yield raised since: the step keeps 6 × and says so.
+        assert_eq!(
+            water(60.0, 6.0),
+            (Some(4.1), Some("Runs as 250 g".to_owned()), 6.0)
+        );
+        assert_eq!(water(36.0, 6.0), (Some(6.0), None, 6.0));
+    }
+
     fn drink() -> RecipeDoc {
         RecipeDoc::from_value(json!({
             "v": 1, "id": "recipe:d", "name": " Flat white ", "createdAt": 1, "updatedAt": 1,
@@ -1249,16 +1371,24 @@ mod tests {
         assert_eq!(got["grinders"][0]["name"], "BOOKOO Motto 80");
         assert_eq!(got["grinders"][0]["settings"], serde_json::Value::Null);
         assert_eq!(got["grinders"][0]["onDevices"], true);
-        // Only in the recipe: shown, so it can be cleared.
+        // Only in the recipe: shown, so it can be cleared, Crema able to
+        // set the model (fields) or not (a summary, X58(3)).
         let theirs = doc(serde_json::json!([
             {"grinderModel": "niche-zero", "settings": {"grindRpm": 600}},
             {"grinderModel": MOTTO, "settings": {"grindRpm": 1200, "later": 1}}
         ]));
         let got = view(&theirs, serde_json::json!(["niche-zero"]));
-        assert_eq!(got["grinders"].as_array().unwrap().len(), 1);
-        assert_eq!(got["grinders"][0]["onDevices"], false);
+        let rows = got["grinders"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["name"], "Niche Zero");
+        assert_eq!(rows[0]["settable"], serde_json::Value::Null);
+        assert_eq!(rows[0]["summary"], "600 rpm");
+        assert_eq!(rows[0]["onDevices"], true);
+        assert_eq!(rows[1]["onDevices"], false);
+        assert!(rows[1]["settable"].is_object());
+        assert_eq!(rows[1]["summary"], serde_json::Value::Null);
         assert_eq!(
-            got["grinders"][0]["settings"],
+            rows[1]["settings"],
             serde_json::json!({"grindRpm": 1200, "later": 1})
         );
         // Cleared: the other model's entry stays, and the row goes.
@@ -1269,10 +1399,44 @@ mod tests {
             &crate::recipe_edit::recipe_edit_json(&input.to_string()).unwrap(),
         )
         .unwrap();
-        assert_eq!(out["view"]["grinders"], serde_json::json!([]));
+        assert_eq!(out["view"]["grinders"].as_array().unwrap().len(), 1);
         assert_eq!(
             out["doc"]["grinderSettings"][0]["grinderModel"],
             "niche-zero"
+        );
+        // The one Crema can't set clears too, and the group goes.
+        let input = serde_json::json!({"doc": out["doc"], "op": {"type": "setGrinderSettings",
+            "content": {"model": "niche-zero", "settingsJson": null}},
+            "facts": {"library": {"grinderModels": ["niche-zero"]}}});
+        let out: serde_json::Value = serde_json::from_str(
+            &crate::recipe_edit::recipe_edit_json(&input.to_string()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(out["view"]["grinders"], serde_json::json!([]));
+        assert_eq!(out["doc"]["grinderSettings"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn a_model_crema_does_not_know_shows_by_its_id_with_what_it_keeps() {
+        let input = serde_json::json!({"doc": {"v": 1, "id": "recipe:placeholder",
+            "name": "Placeholder", "steps": [{"id": "s_shot0001", "kind": "shot"}],
+            "grinderSettings": [{"grinderModel": "example-grinder",
+                "settings": {"feedRpm": 30, "preset": {"index": 1, "name": " "}, "dial": "4.5"}}],
+            "createdAt": 1, "updatedAt": 1}, "facts": {}});
+        let got: serde_json::Value = serde_json::from_str(
+            &crate::recipe_edit::recipe_editor_view_json(&input.to_string()).unwrap(),
+        )
+        .unwrap();
+        let row = &got["grinders"][0];
+        assert_eq!(row["name"], "example-grinder");
+        assert_eq!(row["settable"], serde_json::Value::Null);
+        assert_eq!(row["summary"], "preset 2, feed 30 rpm, dial 4.5");
+        let empty = serde_json::Map::new();
+        assert_eq!(super::settings_summary(&empty), "No values");
+        let manual = serde_json::json!({"preset": {"index": -1}});
+        assert_eq!(
+            super::settings_summary(manual.as_object().unwrap()),
+            "manual mode"
         );
     }
 }

@@ -30,7 +30,7 @@ use crate::grinder::{Grinder, active_grinder};
 use crate::grinder_catalogue::catalogue_entry;
 use crate::grinder_settings::{
     GrinderApplyTarget, GrinderSyncSettings, coerce_grinder_settings, grinder_settable_for,
-    resolve_grinder_settings,
+    grinder_settings_well_formed, resolve_grinder_settings,
 };
 use crate::recipe::RecipeDoc;
 use crate::recipe_pick::PickOrigin;
@@ -53,8 +53,8 @@ pub struct RecipeGrinderInput {
     pub active_grinder_id: Option<String>,
 }
 
-/// What a recipe pick does to the grinder: at most one of the two is set.
-/// Neither: the recipe has no grinder settings, so there is nothing to say.
+/// What a recipe pick does to the grinder: at most one of the three is set.
+/// None: the recipe has no grinder settings, so there is nothing to say.
 #[typeshare]
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -66,6 +66,11 @@ pub struct RecipeGrinderPick {
     /// active grinder: nothing is sent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub other_model: Option<String>,
+    /// Its settings for the active grinder's model (this name) have a value
+    /// Crema can't read, such as a negative speed (an imported file): none
+    /// of them is sent, rather than the rest filled in from the bag.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unreadable: Option<String>,
 }
 
 /// Whether a person picked it.
@@ -89,6 +94,20 @@ pub fn recipe_grinder_apply(doc: &RecipeDoc, input: &RecipeGrinderInput) -> Reci
     if !picked_by_a_person(&input.origin) {
         return none;
     }
+    let settable = |model: &str| grinder_settable_for(Some(model)).is_some();
+    let grinder = active_grinder(&input.grinders, input.active_grinder_id.as_deref());
+    let model = grinder.and_then(|g| g.preset_id.as_deref());
+    if let Some(model) = model.filter(|m| settable(m))
+        && doc.grinder_settings.iter().any(|g| {
+            g.grinder_model == model
+                && !grinder_settings_well_formed(&Value::Object(g.settings.clone()))
+        })
+    {
+        return RecipeGrinderPick {
+            unreadable: catalogue_entry(model).map(|g| g.name()),
+            ..none
+        };
+    }
     let held: Vec<(&str, GrinderSyncSettings)> = doc
         .grinder_settings
         .iter()
@@ -98,11 +117,9 @@ pub fn recipe_grinder_apply(doc: &RecipeDoc, input: &RecipeGrinderInput) -> Reci
             Some((g.grinder_model.as_str(), settings))
         })
         .collect();
-    let settable = |model: &str| grinder_settable_for(Some(model)).is_some();
     let Some(shown) = held.iter().find(|(m, _)| settable(m)) else {
         return none;
     };
-    let grinder = active_grinder(&input.grinders, input.active_grinder_id.as_deref());
     let ours = grinder.and_then(|g| {
         let model = g.preset_id.as_deref()?;
         let (_, settings) = held.iter().find(|(m, _)| *m == model && settable(m))?;
@@ -141,6 +158,7 @@ pub fn recipe_grinder_apply(doc: &RecipeDoc, input: &RecipeGrinderInput) -> Reci
             settings,
         }),
         other_model: None,
+        unreadable: None,
     }
 }
 

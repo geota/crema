@@ -13,6 +13,8 @@ import coffee.crema.ui.grinderApplyNote
 import coffee.crema.ui.grinderRailDot
 import coffee.crema.ui.probeButtonLine
 import coffee.crema.ui.probeRailDot
+import coffee.crema.ui.components.recordPressShown
+import coffee.crema.ui.components.rememberPressShown
 import coffee.crema.ui.components.SteamProbeLine
 import coffee.crema.ui.components.steamProbeControls
 import coffee.crema.ui.LiveReadouts
@@ -658,9 +660,10 @@ fun BrewScreen(
                     scaleConnected = scaleConnected,
                     showStop = espressoActive || ui.shotStarting,
                     onPower = { if (ui.machineStateName == MachineState.Sleep) vm.wake() else vm.sleep() },
-                    onSteam = { if (ui.machineStateName == MachineState.Steam) vm.stopShot() else vm.steam() },
-                    onHotWater = { if (ui.machineStateName == MachineState.HotWater) vm.stopShot() else vm.hotWater() },
-                    onFlush = vm::flush,
+                    // X60: each acts on what it showed when touched (Stop or its start).
+                    onSteam = { stop -> vm.modeTap(MachineState.Steam, stop) },
+                    onHotWater = { stop -> vm.modeTap(MachineState.HotWater, stop) },
+                    onFlush = { stop -> vm.modeTap(MachineState.HotWaterRinse, stop) },
                     // Gated start: upload the active profile, await completion, guard,
                     // then Espresso (vm.startShot). Stop is a direct Idle request,
                     // and also cancels a start still pending (05 F2).
@@ -2623,9 +2626,10 @@ private fun BrewFoot(
     /** The Steam button's line while a milk probe is in charge (#857). */
     steamProbeSub: String? = null,
     onPower: () -> Unit,
-    onSteam: () -> Unit,
-    onHotWater: () -> Unit,
-    onFlush: () -> Unit,
+    /** Steam, Hot water and Flush: true when the chip showed its run's Stop at the touch (X60). */
+    onSteam: (Boolean) -> Unit,
+    onHotWater: (Boolean) -> Unit,
+    onFlush: (Boolean) -> Unit,
     onCoffee: () -> Unit,
     /** Manual (brew-modes §3): its controls in place of Coffee, with Steam and Flush hidden. */
     manualControls: (@Composable () -> Unit)? = null,
@@ -2696,11 +2700,11 @@ private fun BrewFoot(
                 val steamHot = steamAtTemperature(steamTemp, targets.steamTempC)
                 val groupHot = groupAtTemperature(machineSubstate)
                 if (manualControls == null) {
-                    ModeChip("Steam", steamSub, "cloud", CremaTheme.telemetry.modeSteam, active = steaming, enabled = connected, atTemperature = steamHot, onTap = onSteam)
+                    ModeChip("Steam", steamSub, "cloud", CremaTheme.telemetry.modeSteam, active = steaming, enabled = connected, atTemperature = steamHot, tag = "brew-steam", onTap = onSteam)
                 }
-                ModeChip("Hot water", waterSub, "drop", CremaTheme.telemetry.modeWater, active = dispensing, enabled = connected, atTemperature = groupHot, onTap = onHotWater)
+                ModeChip("Hot water", waterSub, "drop", CremaTheme.telemetry.modeWater, active = dispensing, enabled = connected, atTemperature = groupHot, tag = "brew-water", onTap = onHotWater)
                 if (manualControls == null) {
-                    ModeChip("Flush", flushSub, "sparkle", CremaTheme.telemetry.modeFlush, active = flushing, enabled = connected, atTemperature = groupHot, onTap = onFlush)
+                    ModeChip("Flush", flushSub, "sparkle", CremaTheme.telemetry.modeFlush, active = flushing, enabled = connected, atTemperature = groupHot, tag = "brew-flush", onTap = onFlush)
                     if (coffeePlace != null) coffeePlace() else CoffeeButton(running = showStop, uploading = profileUploading, enabled = connected, onClick = onCoffee)
                 } else {
                     manualControls()
@@ -2809,8 +2813,11 @@ private fun ModeChip(
      *  pressable: the DE1 queues the request and heats. Two greys with
      *  opposite meanings would be worse than none. */
     atTemperature: Boolean,
-    onTap: () -> Unit,
+    tag: String,
+    /** True when the chip showed its run's Stop (`active`) at the touch (X60). */
+    onTap: (Boolean) -> Unit,
 ) {
+    val shown = rememberPressShown(showsStop = active)
     val border = if (active) modeColor else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)
     val bg = modeColor.copy(alpha = if (active) 0.20f else 0.14f)
     Row(
@@ -2822,7 +2829,9 @@ private fun ModeChip(
             .clip(RoundedCornerShape(999.dp))
             .background(bg)
             .border(1.5.dp, border, RoundedCornerShape(999.dp))
-            .clickable(enabled = enabled, onClick = onTap)
+            .testTag(tag)
+            .recordPressShown(shown)
+            .clickable(enabled = enabled) { onTap(shown.take()) }
             .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),

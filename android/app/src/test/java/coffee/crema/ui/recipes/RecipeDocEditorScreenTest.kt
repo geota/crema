@@ -101,6 +101,108 @@ class RecipeDocEditorScreenTest {
         assertEquals(listOf("Sample shot recipe"), vm.ui.value.brewLibrary.docRecipes.map { it.name })
     }
 
+    /** X68: water × the shot stops where a 60 g shot reaches 250 g; past it, the step keeps its value and says what runs. */
+    @Test
+    fun `water times the shot stops at 4_1 after a 60 g shot, and past it says it runs as 250 g`() {
+        val vm = vm()
+        vm.setActiveProfile(VmHarness.ownState(vm).profiles.first().id)
+        assertTrue(vm.newRecipeDoc(RecipeDocOwner.PROFILES))
+        compose.setContent { CremaTheme { RecipeDocEditorSheet(vm, owner = RecipeDocOwner.PROFILES) } }
+        compose.waitForIdle()
+        compose.onNodeWithTag("recipe-doc-add-shot").performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("recipe-doc-step-done").performScrollTo().performClick()
+        compose.waitForIdle()
+        val shot = vm.recipeDocEdit.value!!.view.steps.single().id
+        fun set(id: String, f: coffee.crema.core.StepField) =
+            vm.recipeDocEdits.apply(coffee.crema.core.RecipeEditOp.SetStepField(coffee.crema.core.RecipeEditOpSetStepFieldInner(id, f)))
+        set(shot, coffee.crema.core.StepField.ShotYield(coffee.crema.core.StepFieldShotYieldInner(coffee.crema.core.YieldTarget.Grams(60f))))
+        vm.recipeDocEdits.apply(coffee.crema.core.RecipeEditOp.AddStep(coffee.crema.core.RecipeEditOpAddStepInner(coffee.crema.core.StepKindName.Water)))
+        val water = vm.recipeDocEdit.value!!.view.steps.last().id
+        set(water, coffee.crema.core.StepField.WaterAmount(coffee.crema.core.StepFieldWaterAmountInner(coffee.crema.core.WaterMode.TimesShot, 4f)))
+        compose.waitForIdle()
+        compose.onNodeWithTag("recipe-doc-step-$water").performScrollTo().performClick()
+        compose.waitForIdle()
+        fun inSheet(m: androidx.compose.ui.test.SemanticsMatcher) = compose.onNode(m and hasAnyAncestor(hasTestTag("recipe-doc-step-sheet")), useUnmergedTree = true)
+        inSheet(androidx.compose.ui.test.hasContentDescription("plus")).performScrollTo().performClick()
+        compose.waitForIdle()
+        assertTrue(""""value":4.1""" in vm.recipeDocEdit.value!!.doc.toString(), vm.recipeDocEdit.value!!.doc.toString())
+        inSheet(hasText("Runs as 250 g")).assertDoesNotExist()
+
+        // The shot's yield raised since: the step keeps its value and says what runs.
+        set(water, coffee.crema.core.StepField.WaterAmount(coffee.crema.core.StepFieldWaterAmountInner(coffee.crema.core.WaterMode.TimesShot, 6f)))
+        compose.waitForIdle()
+        inSheet(hasText("Runs as 250 g")).performScrollTo().assertExists()
+        assertTrue(""""value":6.0""" in vm.recipeDocEdit.value!!.doc.toString())
+    }
+
+    /** #1274: a dose saved above the range survives a look and a save, and says what runs. */
+    @Test
+    fun `a saved 35 g dose survives open, blur and save, and says it runs as 30 g`() {
+        val vm = vm()
+        vm.setActiveProfile(VmHarness.ownState(vm).profiles.first().id)
+        assertTrue(vm.newRecipeDoc(RecipeDocOwner.PROFILES))
+        compose.setContent { CremaTheme { RecipeDocEditorSheet(vm, owner = RecipeDocOwner.PROFILES) } }
+        compose.waitForIdle()
+        compose.onNodeWithTag("recipe-doc-add-shot").performScrollTo().performClick()
+        compose.waitForIdle()
+        val id = vm.recipeDocEdit.value!!.view.steps.single().id
+        vm.recipeDocEdits.apply(
+            coffee.crema.core.RecipeEditOp.SetStepField(
+                coffee.crema.core.RecipeEditOpSetStepFieldInner(
+                    id,
+                    coffee.crema.core.StepField.ShotDoseG(coffee.crema.core.StepFieldShotDoseGInner(35f)),
+                ),
+            ),
+        )
+        compose.waitForIdle()
+        fun inSheet(text: String) = compose.onNode(hasText(text) and hasAnyAncestor(hasTestTag("recipe-doc-step-sheet")), useUnmergedTree = true)
+        inSheet("Runs as 30 g").performScrollTo().assertExists()
+        inSheet("35.0").performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onNode(hasSetTextAction() and hasText("35") and hasAnyAncestor(hasTestTag("recipe-doc-step-sheet"))).performImeAction()
+        compose.waitForIdle()
+        assertTrue(""""doseG":35.0""" in vm.recipeDocEdit.value!!.doc.toString(), "a look is no edit")
+        inSheet("Runs as 30 g").assertExists()
+
+        compose.onNodeWithTag("recipe-doc-step-done").performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("recipe-doc-name")), useUnmergedTree = true)
+            .performScrollTo().performTextInput("Sample dose recipe")
+        compose.onNodeWithTag("recipe-doc-save").assertIsEnabled().performClick()
+        compose.waitForIdle()
+        VmHarness.idle()
+        val saved = vm.ui.value.brewLibrary.docRecipes.single { it.name == "Sample dose recipe" }
+        assertTrue(vm.openRecipeDoc(RecipeDocOwner.PROFILES, saved.id))
+        assertTrue(""""doseG":35.0""" in vm.recipeDocEdit.value!!.doc.toString(), "saved as it was")
+    }
+
+    /** #1274 review: a shot's ratio yield (an imported 1:2) shows and edits as a ratio, as on web. */
+    @Test
+    fun `a ratio yield stays a ratio in the step sheet`() {
+        val vm = vm()
+        vm.setActiveProfile(VmHarness.ownState(vm).profiles.first().id)
+        assertTrue(vm.newRecipeDoc(RecipeDocOwner.PROFILES))
+        compose.setContent { CremaTheme { RecipeDocEditorSheet(vm, owner = RecipeDocOwner.PROFILES) } }
+        compose.waitForIdle()
+        compose.onNodeWithTag("recipe-doc-add-shot").performScrollTo().performClick()
+        compose.waitForIdle()
+        val id = vm.recipeDocEdit.value!!.view.steps.single().id
+        vm.recipeDocEdits.apply(
+            coffee.crema.core.RecipeEditOp.SetStepField(
+                coffee.crema.core.RecipeEditOpSetStepFieldInner(
+                    id,
+                    coffee.crema.core.StepField.ShotYield(coffee.crema.core.StepFieldShotYieldInner(coffee.crema.core.YieldTarget.Ratio(2f))),
+                ),
+            ),
+        )
+        compose.waitForIdle()
+        compose.onNode(hasText("× dose") and hasAnyAncestor(hasTestTag("recipe-doc-step-sheet")), useUnmergedTree = true).performScrollTo().assertExists()
+        compose.onNode(hasText("Follow the profile") and hasAnyAncestor(hasTestTag("recipe-doc-step-sheet")), useUnmergedTree = true).assertExists()
+        val stored = vm.recipeDocEdit.value!!.doc.toString()
+        assertTrue(""""yieldTarget":{"mode":"ratio","value":2.0""" in stored, stored)
+    }
+
     /** #861: with a Motto 80 in Devices, a recipe keeps a preset and speeds for it. */
     @Test
     fun `a recipe keeps grinder settings for a Motto 80 in Devices`() {
@@ -126,6 +228,27 @@ class RecipeDocEditorScreenTest {
         val stored = vm.recipeDocEdit.value!!.doc.toString()
         assertTrue(""""grinderModel":"bookoo-motto-80"""" in stored && """"grindRpm":1200""" in stored, stored)
         assertEquals(listOf("bookoo-motto-80"), vm.recipeDocEdit.value!!.grinderModels())
+    }
+
+    /** X58(3): settings for a grinder Crema can't set stay visible, as a line, and Clear removes them. */
+    @Test
+    fun `settings for a grinder Crema can't set show with a Clear`() {
+        val vm = vm()
+        vm.setActiveProfile(VmHarness.ownState(vm).profiles.first().id)
+        assertTrue(vm.newRecipeDoc(RecipeDocOwner.PROFILES))
+        vm.recipeDocEdits.apply(
+            coffee.crema.core.RecipeEditOp.SetGrinderSettings(coffee.crema.core.RecipeEditOpSetGrinderSettingsInner("niche-zero", "{\"grindRpm\":600}")),
+        )
+        compose.setContent { CremaTheme { RecipeDocEditorSheet(vm, owner = RecipeDocOwner.PROFILES) } }
+        compose.waitForIdle()
+        compose.onNodeWithTag("recipe-grinder-settings", useUnmergedTree = true).performScrollTo().assertExists()
+        compose.onNodeWithText("Niche Zero", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("Crema can't set this grinder · not sent", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("600 rpm", useUnmergedTree = true).assertExists()
+        compose.onNodeWithTag("recipe-grinder-clear").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(emptyList(), vm.recipeDocEdit.value!!.grinderModels())
+        compose.onNodeWithTag("recipe-grinder-settings").assertDoesNotExist()
     }
 
     /** #856: a milk drink opens with its Steam step, whose sheet sets its milk, jug and time. */

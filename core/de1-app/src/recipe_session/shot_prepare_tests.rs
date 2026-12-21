@@ -1445,6 +1445,7 @@ fn the_history_store_accepts_the_close() {
             prior_abort: None,
             expected_library_effect: None,
             session_only: change.session_only,
+            run_only_if_no_rows: change.run_only_if_no_rows,
         }
     }
 

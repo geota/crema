@@ -317,11 +317,11 @@ internal class RemoteFixture(private val store: ViewModelStore) {
          *  fields while a save is renaming the file read as the last value. */
         fun savedPrefs(): AppPrefs {
             val file = File(VmHarness.app().filesDir, "prefs.json")
-            repeat(50) {
-                runCatching { return coffee.crema.settings.decodePrefs(coreJson, file.readText()) }
-                Thread.sleep(5)
-            }
-            return coffee.crema.settings.decodePrefs(coreJson, file.readText())
+            fun read() = coffee.crema.settings.decodePrefs(coreJson, file.readText())
+            var prefs: AppPrefs? = null
+            // A miss is a save's rename in flight: read again until it lands.
+            runCatching { coffee.crema.waitUntil("prefs.json whole", 250) { runCatching { read() }.getOrNull()?.also { prefs = it } != null } }
+            return prefs ?: read()
         }
 
         /** The bean library's active bean on disk. */

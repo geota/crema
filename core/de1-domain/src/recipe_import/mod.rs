@@ -1,6 +1,7 @@
 //! Pure preview/apply for foreign recipe files (§7.3). No command, selected
 //! recipe, or current machine setting is changed by an import.
 
+mod fit;
 mod rows;
 mod sources;
 
@@ -31,6 +32,24 @@ struct ProfileRef {
     /// The Shot steps that use it name this id (a Crema share file); `None`
     /// = every Shot step (the outside formats have one profile).
     source_id: Option<String>,
+    /// The embedded profile's fingerprint as the file has it, before it is
+    /// fitted to the editor's ranges ([`fit`]): a profile Crema already has
+    /// (a built-in tea at 105 °C) still matches it.
+    fingerprint: Option<String>,
+    /// What fitting it changed, said when it is added as a new profile.
+    changed: Vec<ImportRow>,
+}
+
+impl ProfileRef {
+    fn new(name: &str, embedded: Option<CremaProfile>, source_id: Option<&str>) -> Self {
+        Self {
+            name: name.to_owned(),
+            fingerprint: embedded.as_ref().map(import_profile_fingerprint),
+            embedded,
+            source_id: source_id.map(str::to_owned),
+            changed: Vec::new(),
+        }
+    }
 }
 
 /// A normalized reference and the source values that depend on it.
@@ -95,6 +114,8 @@ struct Draft {
     facts: Vec<ImportRow>,
     /// What doesn't come along.
     left_out: Vec<ImportRow>,
+    /// The values moved inside the editors' ranges ([`fit`]).
+    changed: Vec<ImportRow>,
     /// The steps from a newer Crema, by number and name: kept as they are,
     /// skipped when it runs.
     newer_steps: Vec<(usize, Option<String>)>,
@@ -126,6 +147,7 @@ impl Draft {
             required: HashSet::new(),
             facts: Vec::new(),
             left_out: Vec::new(),
+            changed: Vec::new(),
             newer_steps: Vec::new(),
             grinder_settings: Vec::new(),
             extra: serde_json::Map::new(),
@@ -392,7 +414,7 @@ fn find_matches(d: &Draft, l: &ImportLibraryFacts) -> Vec<ImportMatch> {
         Vec::new()
     };
     for (i, p) in d.profiles.iter().enumerate() {
-        let fp = p.embedded.as_ref().map(import_profile_fingerprint);
+        let fp = p.fingerprint.clone();
         let mut candidates: Vec<String> = local
             .iter()
             .filter(|(local, _)| fp.as_ref() == Some(local))
@@ -485,10 +507,11 @@ fn parse_source(original: &str, units: &ViewUnits) -> Result<Draft, String> {
     if original.len() > IMPORT_MAX_BYTES {
         return Err(TOO_LARGE.to_owned());
     }
-    let draft = read_source(original, units)?;
+    let mut draft = read_source(original, units)?;
     if draft.steps.len() > IMPORT_MAX_STEPS {
         return Err(TOO_MANY_STEPS.to_owned());
     }
+    fit::fit_draft(&mut draft, units);
     if !fits(&draft) {
         return Err("This recipe has parts Crema can\u{2019}t read".into());
     }

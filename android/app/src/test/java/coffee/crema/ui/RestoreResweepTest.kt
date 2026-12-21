@@ -55,6 +55,8 @@ class RestoreResweepTest {
         VmHarness.idle()
         assertEquals(volume, VmHarness.ownState(vm).hotWaterDose(), "restored")
         val bridge = VmHarness.bridge(vm)
+        // The push is the core's call in its turn on the lane (#1256).
+        VmHarness.drainCoreLane(vm)
         val target = coreJson.decodeFromString(HotWaterTarget.serializer(), bridge.hotWaterTargetJson())
         assertEquals(HotWaterMode.Volume to 220f, target.mode to target.volumeMl, "pushed to the core")
         // A settled link would have started the desired profile's upload.

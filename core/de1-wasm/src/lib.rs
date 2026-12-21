@@ -1364,6 +1364,16 @@ pub fn bag_prompt_arm_ms() -> u32 {
     de1_domain::PROMPT_ARM_MS
 }
 
+/// What a Brew Steam, Hot water or Flush tap does (X60): a `ModeTapInput`
+/// JSON in, a `ModeTap` JSON out. See `de1_domain::mode_tap`.
+///
+/// # Errors
+/// Throws on malformed input, or one missing a field.
+#[wasm_bindgen(js_name = modeTapJson)]
+pub fn mode_tap_json(input_json: &str) -> Result<String, String> {
+    de1_domain::mode_tap_json(input_json)
+}
+
 /// The profile library as a view model (#623): `{ profiles, hiddenIds, query }`
 /// JSON in, a `ProfileLibraryView` JSON out. See
 /// `de1_domain::profile_library_view`.
@@ -4565,6 +4575,14 @@ pub fn profile_editor_bounds_json() -> String {
     de1_domain::profile_editor_bounds_json()
 }
 
+/// The recipe editor's ranges (`RecipeEditorBounds` JSON, #1240): both
+/// editors' steppers, and what an import fits a file to. Applied when the
+/// user edits a field, never to rewrite a saved recipe.
+#[wasm_bindgen(js_name = recipeEditorBoundsJson)]
+pub fn recipe_editor_bounds_json() -> String {
+    de1_domain::recipe_editor_bounds_json()
+}
+
 /// The settings registry (`SettingSpec` rows as JSON), for the web's
 /// registry test (#663).
 #[wasm_bindgen(js_name = settingsRegistryJson)]
@@ -5093,6 +5111,14 @@ impl CremaBridge {
         self.state()
             .local_recipe_core()?
             .recipe_action_outcome_json(request)
+    }
+    /// Start on a machine step with no history facts (X62, `{at, action}`):
+    /// the same answer as [`Self::recipe_action_outcome_json`]'s, so the
+    /// shell needn't take its history cut for it.
+    pub fn recipe_start_machine_outcome_json(&self, request: &str) -> Result<String, String> {
+        self.state()
+            .local_recipe_core()?
+            .recipe_start_machine_outcome_json(request)
     }
     /// Take a shot out of the live run. An expected refusal is an ordinary
     /// result, `{"refused": message}`: it changed nothing.
@@ -7353,9 +7379,12 @@ mod tests {
     #[test]
     fn request_machine_state_produces_a_write_command() {
         let bridge = CremaBridge::new();
-        let json = bridge.request_machine_state(MachineRequest::Idle);
+        let json = bridge.request_machine_state(MachineRequest::Steam);
         assert!(json.contains("\"commands\""));
         assert!(json.contains("WriteCharacteristic"));
+        // The user's Stop is the urgent-lane Stop command (X60).
+        let json = bridge.request_machine_state(MachineRequest::Idle);
+        assert!(json.contains("\"Stop\""), "{json}");
     }
 
     #[test]
