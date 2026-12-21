@@ -277,8 +277,9 @@ class LibraryController(
 
     /** Shot-history persistence — a JSON file in filesDir. */
     private val historyStore = HistoryStore(app, json).also { store ->
-        // The core's held heads are part of the one recipe fence (#1047 R2).
-        store.recipeHeadPending = { bridge.recipePendingKind() != null }
+        // What waits in the core, numbered and not yet in the inbox, is part
+        // of the one recipe fence (#1047 R2, X66).
+        store.recipeHeadPending = { bridge.recipeWaiting() > 0u || bridge.recipePendingKind() != null }
         store.recipeRefused = { appendLog(it) }
     }
 

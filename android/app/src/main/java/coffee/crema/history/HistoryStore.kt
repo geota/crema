@@ -1424,8 +1424,8 @@ class HistoryStore(
         refreshReads()
     }
 
-    /** A head the core still holds, not yet in the inbox: set by the recipe
-     * route's owner (#1047 R2). */
+    /** Entries the core still holds, not yet in the inbox: set by the recipe
+     * route's owner (#1047 R2, X66). */
     @Volatile internal var recipeHeadPending: () -> Boolean = { false }
 
     /** The one recipe writer fence, the core's held heads included. */
