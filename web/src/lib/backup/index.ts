@@ -74,6 +74,7 @@ import type {
 } from '#lib/core/crema-core.js';
 import { archiveLayout, photoMember } from './layout';
 import { recipeCapturePending } from '#lib/history-db/recipe-capture.js';
+import { backupSections, type BackupSection } from '#lib/stores/registry.js';
 
 /** localStorage key for the user's custom profiles (a `CremaProfile[]`). Mirror
  *  of `profiles/store`'s `CUSTOM_KEY` — read directly so the bundle carries the
@@ -387,6 +388,82 @@ async function captureMark(history: ReturnType<typeof getHistorySource>): Promis
 	return JSON.stringify((await history.recipeCheckpoint?.())?.stamp ?? null);
 }
 
+/** What the "nothing to back up" check reads; the lists it may not need, as calls. */
+export interface HeldForBackup {
+	customProfiles: readonly unknown[];
+	beans: readonly unknown[];
+	roasters: readonly unknown[];
+	grinders: () => readonly unknown[];
+	containers: () => readonly unknown[];
+	/** The shots' count. */
+	shots: number;
+	runs: readonly string[] | undefined;
+	recipes: readonly unknown[];
+	customMethods: readonly unknown[];
+	profileMeta: { pinned: readonly string[]; hiddenBuiltins: readonly string[] };
+	recipeMeta: { defaults: Readonly<Record<string, string>>; hiddenBuiltins: readonly string[] };
+	settings: () => Settings;
+}
+
+/**
+ * Whether `section` holds something worth a backup on its own. A section the
+ * check doesn't count answers false: a device holding only that has nothing to
+ * back up (`#lib/stores/registry` names them).
+ */
+export function backupHolds(section: BackupSection, held: HeldForBackup): boolean {
+	switch (section) {
+		case 'profiles':
+			return held.customProfiles.length > 0;
+		case 'beans':
+			return held.beans.length > 0;
+		case 'roasters':
+			return held.roasters.length > 0;
+		case 'grinders':
+			return held.grinders().length > 0;
+		case 'containers':
+			return held.containers().length > 0;
+		case 'shots':
+			return held.shots > 0;
+		case 'runs':
+			return !!held.runs?.length;
+		case 'recipes':
+			return held.recipes.length > 0;
+		case 'customMethods':
+			return held.customMethods.length > 0;
+		case 'profileMeta':
+			return held.profileMeta.pinned.length > 0 || held.profileMeta.hiddenBuiltins.length > 0;
+		case 'recipeMeta':
+			return Object.keys(held.recipeMeta.defaults).length > 0 || held.recipeMeta.hiddenBuiltins.length > 0;
+		case 'settings':
+			return !settingsAreDefault(held.settings());
+		// Not counted: they ride along with a backup the others start. Each
+		// is a gap the registry declares (a device holding only it backs up
+		// nothing).
+		case 'maintenance':
+		case 'visualizerPrefs':
+		case 'flowCalibration':
+		case 'deletedShots':
+			return false;
+		// A photo is a bag's, so the bag already counts.
+		case 'photos':
+			return false;
+		default:
+			return unknownSection(section);
+	}
+}
+
+function unknownSection(section: never): never {
+	throw new Error(`No backup rule for section ${String(section)}`);
+}
+
+/** No section of the registry's holds anything: the "nothing to back up" check. */
+export function nothingToBackUp(held: HeldForBackup): boolean {
+	const sections = backupSections();
+	// The settings last, as before: theirs is the one check that calls the core.
+	const last = sections.filter((s) => s === 'settings');
+	return ![...sections.filter((s) => s !== 'settings'), ...last].some((section) => backupHolds(section, held));
+}
+
 /** The rest of {@link backupParts}, around the shots it took. */
 async function backupPartsAround(
 	shots: ExportShots,
@@ -405,26 +482,25 @@ async function backupPartsAround(
 	// The user's own brew methods, tombstones included (`kind:"brewMethod"`).
 	const customMethods = getCustomMethodStore().backupMethods();
 
-	// "Nothing to back up" only when EVERYTHING the bundle carries is empty/default —
-	// not just the four data types. Customised settings (theme, units, …) and
-	// pinned / hidden built-in profiles are backup-worthy on their own, even with no
-	// custom profiles / beans / shots yet.
-	const noData =
-		customProfiles.length === 0 &&
-		beans.length === 0 &&
-		roasters.length === 0 &&
-		getBeanStore().allGrinders.length === 0 &&
-		getBeanStore().allContainers.length === 0 &&
-		shots.total === 0 &&
-		!runs?.length &&
-		recipes.length === 0 &&
-		customMethods.length === 0;
-	const noProfileOrg =
-		meta.pinned.length === 0 &&
-		meta.hiddenBuiltins.length === 0 &&
-		Object.keys(recipeMeta.defaults).length === 0 &&
-		recipeMeta.hiddenBuiltins.length === 0;
-	if (noData && noProfileOrg && settingsAreDefault(settings.current)) {
+	// "Nothing to back up" only when no section the bundle carries holds
+	// anything — not just the four data types. Customised settings (theme,
+	// units, …) and pinned / hidden built-in profiles are backup-worthy on their
+	// own, even with no custom profiles / beans / shots yet.
+	const held: HeldForBackup = {
+		customProfiles,
+		beans,
+		roasters,
+		grinders: () => getBeanStore().allGrinders,
+		containers: () => getBeanStore().allContainers,
+		shots: shots.total,
+		runs,
+		recipes,
+		customMethods,
+		profileMeta: meta,
+		recipeMeta,
+		settings: () => settings.current
+	};
+	if (nothingToBackUp(held)) {
 		await shots.close();
 		return null;
 	}
