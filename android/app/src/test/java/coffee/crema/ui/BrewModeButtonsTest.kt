@@ -4,7 +4,9 @@ import android.app.Application
 import android.os.SystemClock
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.lifecycle.ViewModelStore
 import coffee.crema.ble.De1BleManager
@@ -178,6 +180,53 @@ class BrewModeButtonsTest {
         assertTrue(STEAM in asked || steamHeld(), "the Steam it showed: $asked")
         if (STEAM !in asked) assertTrue(asked.isEmpty(), "no Stop on its own: $asked")
     }
+
+    /** An accessibility or keyboard click: no press of its own. */
+    private fun accessibilityClick(tag: String) {
+        chip(tag).performSemanticsAction(SemanticsActions.OnClick)
+        settle()
+    }
+
+    private fun aCancelledPressLeavesNothing(phone: Boolean) {
+        brew(phone)
+        // A press begun on Start, dragged off and released: no click.
+        chip("brew-steam").performTouchInput {
+            down(center)
+            moveBy(androidx.compose.ui.geometry.Offset(0f, height * 4f))
+            up()
+        }
+        settle()
+        assertTrue(asked.isEmpty(), "a cancelled press does nothing: $asked")
+        // Steam started at the group head; the chip's Stop, by accessibility.
+        de1(STEAM, 0)
+        accessibilityClick("brew-steam")
+        assertEquals(listOf(IDLE), asked, "the Stop it shows now, not the cancelled press's Start")
+    }
+
+    @Test
+    fun `on the tablet a cancelled press leaves nothing, so a later accessibility Stop stops`() = aCancelledPressLeavesNothing(phone = false)
+
+    @Test
+    fun `on the phone a cancelled press leaves nothing, so a later accessibility Stop stops`() = aCancelledPressLeavesNothing(phone = true)
+
+    private fun aFinishedPressLeavesNothing(phone: Boolean) {
+        brew(phone)
+        de1(STEAM, 0)
+        de1(IDLE, 0)
+        // A press on Start inside the second's hold: it ends, and does nothing.
+        chip("brew-steam").performClick()
+        settle()
+        assertTrue(asked.isEmpty(), "held: $asked")
+        de1(STEAM, 0)
+        accessibilityClick("brew-steam")
+        assertEquals(listOf(IDLE), asked, "the Stop it shows now, not the last press's Start")
+    }
+
+    @Test
+    fun `on the tablet a finished press leaves nothing for the next click`() = aFinishedPressLeavesNothing(phone = false)
+
+    @Test
+    fun `on the phone a finished press leaves nothing for the next click`() = aFinishedPressLeavesNothing(phone = true)
 
     private companion object {
         const val IDLE = 2

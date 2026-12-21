@@ -87,8 +87,15 @@ describe("Brew's mode chips (X60)", () => {
 		return { chip, sent };
 	}
 
-	const down = (b: HTMLElement) => b.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
-	const up = (b: HTMLElement) => b.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+	const down = (b: HTMLElement) => b.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, buttons: 1 }));
+	/** A release on the chip: the browser's pointerup, then its click. */
+	const up = (b: HTMLElement) => {
+		b.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+		b.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+	};
+	/** A click with no press of its own: a keyboard's (`detail` 0), or a pointer click whose press was cleared. */
+	const keyClick = (b: HTMLElement) => b.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 0 }));
+	const bareClick = (b: HTMLElement) => b.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
 
 	it('a press begun on Stop stops, though the steam ended under the finger', async () => {
 		const { chip, sent } = await render({ machineStateName: MachineState.Steam });
@@ -127,5 +134,45 @@ describe("Brew's mode chips (X60)", () => {
 		down(chip('Hot water'));
 		up(chip('Hot water'));
 		expect(sent()).toEqual([MachineState.Idle, MachineState.HotWater]);
+	});
+
+	it('a press begun on Stop, dragged off and back before the release, stops (#1271 review)', async () => {
+		const { chip, sent } = await render({ machineStateName: MachineState.Steam });
+		const steam = chip('Steam');
+		down(steam);
+		steam.dispatchEvent(new PointerEvent('pointerleave', { buttons: 1 }));
+		state.applyEvent(machine(MachineState.Idle));
+		// The steam ended more than a second ago: a start would go.
+		state.patch({ runEndedAt: performance.now() - 2_000 });
+		chip('Steam').dispatchEvent(new PointerEvent('pointerenter', { buttons: 1 }));
+		up(chip('Steam'));
+		expect(sent()).toEqual([MachineState.Idle]);
+	});
+
+	for (const [how, end] of [
+		['released off the chip', (b: HTMLElement) => document.body.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }))],
+		['cancelled', (b: HTMLElement) => b.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true }))],
+		['left by the focus', (b: HTMLElement) => b.dispatchEvent(new FocusEvent('blur'))]
+	] as const) {
+		it(`a press ${how} leaves nothing: a later click acts on what the chip shows (#1271 review)`, async () => {
+			const { chip, sent } = await render({});
+			down(chip('Steam'));
+			end(chip('Steam'));
+			// Steam started at the group head; the chip shows Stop.
+			state.applyEvent(machine(MachineState.Steam));
+			bareClick(chip('Steam'));
+			keyClick(chip('Steam'));
+			expect(sent()).toEqual([MachineState.Idle, MachineState.Idle]);
+		});
+	}
+
+	it('a finished press leaves nothing for the next click', async () => {
+		const { chip, sent } = await render({ runEndedAt: performance.now() - 200 });
+		// A press on Start inside the second's hold: it ends, and does nothing.
+		down(chip('Steam'));
+		up(chip('Steam'));
+		state.applyEvent(machine(MachineState.Steam));
+		bareClick(chip('Steam'));
+		expect(sent()).toEqual([MachineState.Idle]);
 	});
 });

@@ -627,11 +627,21 @@ class CoreLaneTest {
 
     @Test
     fun `the stop byte is the core's Idle request`() {
+        val bridge = coffee.crema.core.CremaBridge()
+        // To a sleeping machine the core's Idle is a wake, a plain write of its Idle byte.
+        bridge.onNotification(coffee.crema.core.NotificationSource.DE1_STATE, byteArrayOf(0, 0), 1uL)
         val out = coreJson.decodeFromString(
             CoreOutput.serializer(),
-            coffee.crema.core.CremaBridge().requestMachineState(coffee.crema.core.MachineRequest.IDLE),
+            bridge.requestMachineState(coffee.crema.core.MachineRequest.IDLE),
         )
         assertEquals(listOf(write(WriteTarget.De1RequestedState, 2)), out.commands)
+        // Awake, the user's Idle is the urgent lane's Stop (X60).
+        bridge.onNotification(coffee.crema.core.NotificationSource.DE1_STATE, byteArrayOf(2, 0), 2uL)
+        val stop = coreJson.decodeFromString(
+            CoreOutput.serializer(),
+            bridge.requestMachineState(coffee.crema.core.MachineRequest.IDLE),
+        )
+        assertEquals(listOf<Command>(Command.Stop), stop.commands)
     }
 
     private companion object {

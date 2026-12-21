@@ -17,7 +17,12 @@
 	 *
 	 * A tap acts on what the chip showed when it was touched (X60): a run
 	 * can end, or start at the group head, between the touch and the
-	 * release. A keyboard click acts on what the focused chip shows.
+	 * release. The rule: what the chip showed is saved when a press begins
+	 * and used only by the click that ends that same press, a drag off and
+	 * back included. A press released off the chip, cancelled, or left by
+	 * the focus leaves nothing behind. A click with no press of its own (a
+	 * keyboard or an accessibility action) acts on what the chip shows at
+	 * that moment.
 	 */
 	import Icon from '#lib/icons/Icon.svelte';
 	import XIcon from 'phosphor-svelte/lib/XIcon';
@@ -61,13 +66,31 @@
 		onTap?: (showedStop: boolean) => void;
 	} = $props();
 
-	/** What the chip showed at pointer-down; a pointer click acts on that alone. */
-	let pressedActive: boolean | null = null;
+	let chip: HTMLButtonElement;
+
+	/** What the chip showed when the press under way began; `null` with none. */
+	let pressShowed: boolean | null = null;
+
+	function pressDown(): void {
+		pressShowed = active;
+		// Released off the chip, the press is over with no click to end it.
+		window.addEventListener('pointerup', pressUp, { capture: true, once: true });
+	}
+
+	function pressUp(e: PointerEvent): void {
+		if (!(chip && e.target instanceof Node && chip.contains(e.target))) forget();
+	}
+
+	/** The press is over: nothing of it is kept. */
+	function forget(): void {
+		pressShowed = null;
+		window.removeEventListener('pointerup', pressUp, { capture: true });
+	}
 
 	function click(e: MouseEvent): void {
-		const keyboard = e.detail === 0;
-		const showed = keyboard ? active : (pressedActive ?? active);
-		pressedActive = null;
+		// A keyboard or accessibility click (`detail` 0) has no press of its own.
+		const showed = e.detail !== 0 && pressShowed !== null ? pressShowed : active;
+		forget();
 		onTap?.(showed);
 	}
 </script>
@@ -83,12 +106,10 @@
 	class:is-cold={!atTemperature}
 	disabled={!ready}
 	aria-label={active ? `Cancel ${label}` : `Start ${label}`}
-	onpointerdown={() => (pressedActive = active)}
-	onpointercancel={() => (pressedActive = null)}
-	onpointerleave={(e) => {
-		// Dragged off while held; a touch leaves only after its release.
-		if (e.buttons) pressedActive = null;
-	}}
+	bind:this={chip}
+	onpointerdown={pressDown}
+	onpointercancel={forget}
+	onblur={forget}
 	onclick={click}
 >
 	<Icon name={icon} weight="duotone" aria-hidden="true" />

@@ -4686,7 +4686,8 @@ sealed class Command {
 	data class WriteGrinder(val content: CommandWriteGrinderInner): Command()
 	/// Stop the machine: write Idle to the requested-state characteristic
 	/// (`0x02`) now, on the urgent lane, ahead of anything queued. Only the
-	/// core emits it, and only while a flow session is open. A shell keeps at
+	/// core emits it: while a flow session is open, and for the user's Stop
+	/// to a machine that isn't asleep (X60). A shell keeps at
 	/// most one outstanding: a second is dropped while one is queued or in
 	/// flight.
 	@Serializable
