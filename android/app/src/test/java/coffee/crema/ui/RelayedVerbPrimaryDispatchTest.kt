@@ -152,7 +152,18 @@ class RelayedVerbPrimaryDispatchTest {
     }
 
     /** Send [text] as the secondary and return the primary's one reply. */
-    private fun relay(text: String): Frame {
+    /** [text] with a start's tapped time made now on this hub's clock (X61):
+     *  a fixture's own would be long past. */
+    private fun tappedNow(text: String): String {
+        val control = FrameCodec.decode(text) as? Frame.Control ?: return text
+        if (withSampleTap(control.method, control.args).second == null) return text
+        val now = android.os.SystemClock.elapsedRealtime().toString()
+        val args = if (control.method == "startShot") now else "${control.args.substringBefore(',')},$now"
+        return FrameCodec.encode(control.copy(args = args))
+    }
+
+    private fun relay(fixture: String): Frame {
+        val text = tappedNow(fixture)
         val before = replies.size
         scope.launch { client.sendRaw(text) }
         // The reply can wait on work off the main looper (the core lane, a

@@ -81,7 +81,8 @@ class RelayCommandCoreParityTest {
             "recipeStep" to "", "recipeStep" to "run:r,s_a,next", "recipeStep" to "run:r,s_a,next,+1", "recipeStep" to "run:r,s_a,pause,1",
             "recipeStep" to "run:r,a,next,b,skip,007", "recipeStep" to "run:r,s_a,next,18446744073709551616", "recipeStep" to ",s_a,next,1",
             "endRecipe" to "run:r,1", "endRecipe" to "run:r,s_a,1", "endRecipe" to "run:r,a\nb,1", "endRecipe" to "run:r,s_a,18446744073709551615",
-            "setActiveBean" to "a\u0000b", "startShot" to "x", "handoff" to "", "writeMmr" to "0x803828",
+            "setActiveBean" to "a\u0000b", "startShot" to "x", "startShot" to "", "startShot" to "007", "startShot" to "18446744073709551616",
+            "machineState" to "STEAM", "machineState" to "HOT_WATER,", "machineState" to "ESPRESSO", "machineState" to "IDLE,1", "machineState" to "STEAM,1,2", "handoff" to "", "writeMmr" to "0x803828",
             "quickSave" to "x", "quickSave" to "new: ", "quickSave" to "copy:" + "n".repeat(129), "m".repeat(40) to "",
         )
         for ((method, args) in cases) assertSameDecode(method, args)
@@ -106,7 +107,12 @@ class RelayCommandCoreParityTest {
                         else -> text(if (random.nextInt(20) == 0) 140 else 8)
                     }
                 }.joinToString(",")
-                "machineState" -> if (random.nextBoolean()) MachineRequest.entries.random(random).name else text(40)
+                "machineState" -> when (random.nextInt(3)) {
+                    0 -> MachineRequest.entries.random(random).name
+                    1 -> "${MachineRequest.entries.random(random).name},${if (random.nextBoolean()) random.nextLong(0, 1_000_000).toString() else text(6)}"
+                    else -> text(40)
+                }
+                "startShot" -> if (random.nextBoolean()) random.nextLong(0, 1_000_000).toString() else text(8)
                 else -> text(if (random.nextInt(10) == 0) 140 else 40)
             }
             assertSameDecode(method, args)
@@ -177,7 +183,9 @@ class RelayCommandCoreParityTest {
         }
     }.joinToString("", "\"", if (length > 80) "…\" ($length)" else "\"")
 
-    /** This shell's codec and refusal rules before PLAN 65, verbatim but for names. */
+    /** This shell's codec and refusal rules before PLAN 65, verbatim but for
+     *  names, and for X61's tapped starts (`startShot <ms>`, `STEAM,<ms>`,
+     *  `HOT_WATER,<ms>`, no ESPRESSO). */
     private object Oracle {
         /** The recipe taps' words; they came with the core's codec (#860), the rest before it. */
         val STEP_ACTIONS = mapOf(
@@ -186,8 +194,10 @@ class RelayCommandCoreParityTest {
             "startMachine" to RelayRecipeStepAction.START_MACHINE,
         )
 
-        fun encode(cmd: MachineCommand.Relayable): MachineCommandCodec.Wire? = when (cmd) {
-            MachineCommand.StartShot -> MachineCommandCodec.Wire(START_SHOT, "")
+        fun encode(cmd: MachineCommand.Relayable, tappedMs: ULong = 0u): MachineCommandCodec.Wire? = when (cmd) {
+            MachineCommand.StartShot -> MachineCommandCodec.Wire(START_SHOT, "$tappedMs")
+            MachineCommand.StartSteam, MachineCommand.StartHotWater ->
+                MachineCommandCodec.Wire(MACHINE_STATE, "${(cmd as MachineCommand.StateRequest).request.name},$tappedMs")
             is MachineCommand.StateRequest -> MachineCommandCodec.Wire(MACHINE_STATE, cmd.request.name)
             MachineCommand.CancelMaintenance -> MachineCommandCodec.Wire(CANCEL_MAINTENANCE, "")
             MachineCommand.TareScale -> MachineCommandCodec.Wire(TARE_SCALE, "")
@@ -218,7 +228,12 @@ class RelayCommandCoreParityTest {
 
         fun decode(method: String, args: String): MachineCommandCodec.Decoded {
             val command = parse(method, args) ?: return MachineCommandCodec.Decoded.Invalid(parseRefusal(method, args))
-            return refusal(command)?.let { MachineCommandCodec.Decoded.Invalid(it) } ?: MachineCommandCodec.Decoded.Valid(command)
+            val tapped = when (method) {
+                START_SHOT -> args.tapped()
+                MACHINE_STATE -> args.substringAfter(',', "").tapped()
+                else -> null
+            }
+            return refusal(command)?.let { MachineCommandCodec.Decoded.Invalid(it) } ?: MachineCommandCodec.Decoded.Valid(command, tapped)
         }
 
         val METHODS: Set<String> = setOf(
@@ -229,14 +244,19 @@ class RelayCommandCoreParityTest {
 
         private val stateRequests: Map<String, MachineCommand.Relayable> = buildMap {
             for (cmd in listOf(
-                MachineCommand.Stop, MachineCommand.Sleep, MachineCommand.StartSteam, MachineCommand.StartHotWater,
+                MachineCommand.Stop, MachineCommand.Sleep,
                 MachineCommand.StartFlush, MachineCommand.StartSteamRinse, MachineCommand.StartDescale,
                 MachineCommand.StartClean,
             )) put(cmd.request.name, cmd)
-            put(MachineRequest.ESPRESSO.name, MachineCommand.StartShot)
         }
 
-        val RELAYABLE_STATES: Set<String> get() = stateRequests.keys
+        /** X61: the starts that carry their tapped time, `<state>,<ms>`. */
+        private val tappedStates: Map<String, MachineCommand.Relayable> =
+            listOf(MachineCommand.StartSteam, MachineCommand.StartHotWater).associateBy { it.request.name }
+
+        val RELAYABLE_STATES: Set<String> get() = stateRequests.keys + tappedStates.keys
+
+        private fun String.tapped(): ULong? = takeIf { t -> t.isNotEmpty() && t.all { it in '0'..'9' } }?.toULongOrNull()
 
         fun refusal(cmd: MachineCommand.Relayable): String? = when (cmd) {
             is MachineCommand.SetActiveProfile -> idRefusal(cmd.id)
@@ -314,7 +334,7 @@ class RelayCommandCoreParityTest {
         }
 
         private fun parse(method: String, args: String): MachineCommand.Relayable? = when (method) {
-            START_SHOT -> MachineCommand.StartShot.takeIf { args.isEmpty() }
+            START_SHOT -> MachineCommand.StartShot.takeIf { args.tapped() != null }
             CANCEL_MAINTENANCE -> MachineCommand.CancelMaintenance.takeIf { args.isEmpty() }
             TARE_SCALE -> MachineCommand.TareScale.takeIf { args.isEmpty() }
             TARE_DOSE_SCALE -> MachineCommand.TareDoseScale.takeIf { args.isEmpty() }
@@ -323,7 +343,11 @@ class RelayCommandCoreParityTest {
             } else {
                 coffee.crema.core.CupField.entries.firstOrNull { it.string == args }?.let { MachineCommand.ResetCup(it) }
             }
-            MACHINE_STATE -> stateRequests[args]
+            MACHINE_STATE -> if (',' in args) {
+                tappedStates[args.substringBefore(',')]?.takeIf { args.substringAfter(',').tapped() != null }
+            } else {
+                stateRequests[args]
+            }
             SET_ACTIVE_PROFILE -> MachineCommand.SetActiveProfile(args)
             SET_ACTIVE_RECIPE -> MachineCommand.SetActiveRecipe(args)
             RECIPE_STEP, END_RECIPE -> recipeTap(method, args)
@@ -350,6 +374,9 @@ class RelayCommandCoreParityTest {
         }
 
         private fun parseRefusal(method: String, args: String): String = when {
+            method == START_SHOT && args.isEmpty() -> START_WITHOUT_TIME
+            method == START_SHOT -> "startShot takes <tapped ms>"
+            method == MACHINE_STATE && args in tappedStates -> START_WITHOUT_TIME
             method == MACHINE_STATE -> "machine state not relayable: ${args.take(32)}"
             method == SET_STOP_ON_WEIGHT || method == SET_AUTO_TARE -> "$method needs true or false"
             method == ADJUST_CUP -> "adjustCup needs this cup's changes as JSON"
@@ -392,6 +419,7 @@ class RelayCommandCoreParityTest {
         private fun Double.within(range: ClosedFloatingPointRange<Double>): Boolean = isFinite() && this in range
 
         private const val START_SHOT = "startShot"
+        private const val START_WITHOUT_TIME = "Update Crema on this device to start the machine from it"
         private const val MACHINE_STATE = "machineState"
         private const val CANCEL_MAINTENANCE = "cancelMaintenance"
         private const val TARE_SCALE = "tareScale"

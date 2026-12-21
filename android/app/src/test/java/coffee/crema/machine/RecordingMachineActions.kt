@@ -23,6 +23,10 @@ internal class RecordingMachineActions(
     /** The thread each one ran on. */
     val threads = CopyOnWriteArrayList<String>()
 
+    /** What [relayStartRefusal] answers, and the times it was asked with. */
+    var startRefusal: String? = null
+    val startTaps = CopyOnWriteArrayList<ULong>()
+
     /** Config shown (the visible half). */
     val shown = CopyOnWriteArrayList<MachineCommand.Config>()
 
@@ -58,6 +62,10 @@ internal class RecordingMachineActions(
     }
 
     override fun applyStartShot(): CommandOutcome = startShot.also { ran("startShot") }
+    override fun relayStartRefusal(tappedMs: ULong): String? {
+        startTaps += tappedMs
+        return startRefusal
+    }
     override fun applyMachineState(request: MachineRequest) = ran("machineState($request)")
     override fun applyCancelMaintenance() = ran("cancelMaintenance")
     override fun applyTareScale() = ran("tareScale")

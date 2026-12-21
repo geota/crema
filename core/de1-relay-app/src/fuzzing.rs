@@ -10,8 +10,7 @@ use crate::{Decoded, decode_command, encode_command, refusal};
 /// Invariants, as asserts:
 /// - no panic;
 /// - an accepted command passes [`refusal`] and has a wire form;
-/// - its wire form decodes to a command with the same wire form (the one
-///   alias, `machineState ESPRESSO`, re-encodes as `startShot`).
+/// - its wire form decodes to a command with the same wire form.
 pub fn decode(data: &[u8]) -> Decoded {
     let text = String::from_utf8_lossy(data);
     let (method, args) = text.split_once('\0').unwrap_or((&text, ""));

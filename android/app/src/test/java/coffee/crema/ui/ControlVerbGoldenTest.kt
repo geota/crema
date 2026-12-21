@@ -40,8 +40,9 @@ class ControlVerbGoldenTest {
     @Test
     fun `every relayable command has a sample that round-trips`() {
         val decoded = RELAYED_VERB_SAMPLES.filter { it.send != null }.map { s ->
-            val cmd = assertIs<MachineCommandCodec.Decoded.Valid>(MachineCommandCodec.decode(s.method, s.args), s.fixture).command
-            assertEquals(MachineCommandCodec.Wire(s.method, s.args), MachineCommandCodec.encode(cmd), "${s.fixture} re-encodes")
+            val valid = assertIs<MachineCommandCodec.Decoded.Valid>(MachineCommandCodec.decode(s.method, s.args), s.fixture)
+            val cmd = valid.command
+            assertEquals(MachineCommandCodec.Wire(s.method, s.args), MachineCommandCodec.encode(cmd, valid.tappedMs ?: 0u), "${s.fixture} re-encodes")
             cmd::class
         }.toSet()
         val relayable = MachineCommand.Relayable::class.leaves()
@@ -55,7 +56,8 @@ class ControlVerbGoldenTest {
 
     @Test
     fun `every machine state the UI relays has a sample`() {
-        val sampled = RELAYED_VERB_SAMPLES.filter { it.method == "machineState" }.map { it.args }.toSet()
+        // A start's tapped time follows its state (X61).
+        val sampled = RELAYED_VERB_SAMPLES.filter { it.method == "machineState" }.map { it.args.substringBefore(',') }.toSet()
         assertEquals(MachineCommandCodec.RELAYABLE_STATES, sampled)
     }
 
@@ -89,12 +91,13 @@ class ControlVerbGoldenTest {
     /** `control/` holds exactly the live verbs' fixtures, and the retired
      *  take-over has none any more (relay v4 R2, AC-41). */
     @Test
-    fun `control holds the 40 live fixtures and no retired ones`() {
+    fun `control holds the 39 live fixtures and no retired ones`() {
         // 21: relay v4 R4 removed the seven read-only Quick Controls verbs' 8 fixtures;
         // 26: #488 added setActiveGrinder (2) and quickSave (3); 27: a text grind (setQcGrind.text).
         // 30: #663's adjustCup (grams, no pre-infusion, ratio, dose only) and resetCup (2).
         // 31: #667's tareDoseScale. 32: #859's setActiveRecipe. 40: #860's recipeStep (7) and endRecipe.
-        assertEquals(40, Golden.list("control").size, "${Golden.list("control").sorted()}")
+        // 39: X61 retired an older build's machineState ESPRESSO, which carries no tapped time.
+        assertEquals(39, Golden.list("control").size, "${Golden.list("control").sorted()}")
         assertEquals(emptySet(), Golden.list("control/retired"))
     }
 }

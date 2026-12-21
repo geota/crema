@@ -3,6 +3,8 @@ package coffee.crema.ui
 import android.app.Application
 import androidx.lifecycle.ViewModelStore
 import coffee.crema.ble.proxy.DeviceInfo
+import coffee.crema.ble.proxy.Frame
+import coffee.crema.ble.proxy.FrameCodec
 import coffee.crema.ble.proxy.Golden
 import coffee.crema.ble.proxy.TestHubServer
 import coffee.crema.ble.proxy.RelayHub
@@ -20,6 +22,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 /**
@@ -121,15 +124,22 @@ class RelayedVerbSecondaryWireTest {
             VmHarness.idleUntil("${sample.fixture} on the wire") { controlTexts().size > before }
             val sent = controlTexts()
             assertEquals(before + 1, sent.size, "${sample.fixture} sent more than one control")
+            // A start's tapped time is this remote's reading of the hub's clock (X61).
+            val control = assertIs<Frame.Control>(FrameCodec.decode(sent.last()))
+            val (args, tapped) = withSampleTap(control.method, control.args)
+            if (tapped != null) {
+                val hubNow = android.os.SystemClock.elapsedRealtime()
+                assertTrue(tapped in (hubNow - 5_000)..hubNow, "${sample.fixture} tapped at $tapped, the hub's clock reads $hubNow")
+            }
             assertEquals(
                 Golden.require("control/${sample.fixture}.json"),
-                sent.last().replaceFirst(CORRELATION_ID, "\"id\":1"),
+                FrameCodec.encode(Frame.Control(1, control.method, args)),
                 "${sample.fixture}: the secondary's wire form differs from the golden fixture",
             )
         }
         // And the primary's hub decoded every one of them back to the same verb.
         VmHarness.idleUntil("the primary to handle every control") { handled.size == senders.size }
-        assertEquals(senders.map { it.method to it.args }, handled.toList())
+        assertEquals(senders.map { it.method to it.args }, handled.map { (m, a) -> m to withSampleTap(m, a).first })
     }
 
     /** AC-15: the Quick Controls machine settings (steam, hot water, flush)
@@ -203,6 +213,5 @@ class RelayedVerbSecondaryWireTest {
     private companion object {
         /** ProxyController.applyModeLocked's settle delay (150 ms), with margin. */
         const val MODE_SWITCH_SETTLE_MS = 200L
-        val CORRELATION_ID = Regex("\"id\":\\d+")
     }
 }
