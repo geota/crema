@@ -164,6 +164,7 @@ class RemoteRecipesTest {
         assertTrue(vm.ui.value.runHoldsSaver() && vm.ui.value.runHoldsScreen())
         compose.onNodeWithTag("hub-run-foot").assertExists()
         val ticking = clock()
+        // sleep-ok: the run's clock reads the wall clock (System.currentTimeMillis): a second of it must pass
         Thread.sleep(1_100)
         compose.mainClock.advanceTimeBy(500)
         compose.waitForIdle()
@@ -177,20 +178,14 @@ class RemoteRecipesTest {
         compose.onNodeWithText("To stop, use the DE1.", useUnmergedTree = true).assertExists()
         compose.onNodeWithTag("hub-run-foot").assertDoesNotExist()
         val still = clock()
+        // sleep-ok: the wall clock moves a second, and the stopped clock must not follow it
         Thread.sleep(1_100)
         compose.mainClock.advanceTimeBy(500)
         compose.waitForIdle()
         assertEquals(still, clock())
     }
 
-    private fun untilClock(what: String, done: () -> Boolean) {
-        val deadline = System.nanoTime() + 20_000_000_000L
-        while (!done()) {
-            check(System.nanoTime() < deadline) { "timed out waiting for $what" }
-            VmHarness.advance(250)
-            Thread.sleep(10)
-        }
-    }
+    private fun untilClock(what: String, done: () -> Boolean) = VmHarness.advanceUntil(what, stepMs = 250, timeoutMs = 20_000, done = done)
 
     /** A remote watching the hub's run as the link goes, back on a relay that sends [config] on attach. */
     private fun backAfterALostLink(config: String): MainViewModel {

@@ -12,6 +12,10 @@ import coffee.crema.core.SubState
 import coffee.crema.core.WriteTarget
 import coffee.crema.ui.CoreLane
 import coffee.crema.ui.coreJson
+import coffee.crema.waitUntil
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -26,6 +30,8 @@ import java.util.Collections
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -121,21 +127,37 @@ class De1SubscriptionTest {
         }
     }
 
-    private fun manager(transport: BleTransport, status: MutableList<String>) = De1BleManager(
+    private fun manager(
+        transport: BleTransport,
+        status: MutableList<String>,
+        dispatcher: CoroutineDispatcher = Dispatchers.Default,
+    ) = De1BleManager(
         transport = transport,
         bridge = CremaBridge(), // the host build of the core (cargoBuildHostCore)
         recorder = BleSessionRecorder(ContextWrapper(null)),
         onCoreOutput = {},
         onStatus = { status += it },
+        dispatcher = dispatcher,
     )
 
-    private fun awaitState(m: De1BleManager, want: De1BleManager.State, timeoutMs: Long): Boolean {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline) {
-            if (m.state.value == want) return true
-            Thread.sleep(10)
+    private fun awaitState(m: De1BleManager, want: De1BleManager.State, timeoutMs: Long): Boolean =
+        runCatching { waitUntil("the state $want", timeoutMs) { m.state.value == want } }.isSuccess
+
+    /**
+     * The manager's jobs on one thread of their own, so a test can wait until
+     * every job that can run has run ([settle]): what a test waits for before
+     * it asserts that something did not happen.
+     */
+    private class OneThread : AutoCloseable {
+        private val pool = ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS, LinkedBlockingQueue())
+        val dispatcher = pool.asCoroutineDispatcher()
+
+        /** Nothing is queued behind a task that ran last: every job is parked or done. */
+        fun settle() = waitUntil("the manager's jobs to settle") { pool.submit<Boolean> { pool.queue.isEmpty() }.get() }
+
+        override fun close() {
+            pool.shutdownNow()
         }
-        return false
     }
 
     @Test
@@ -509,40 +531,38 @@ class De1SubscriptionTest {
 
     private fun FakeTransport.bengleEnables() = enabled.toList().count { it == De1Uuids.BENGLE_SAMPLE }
 
-    private fun await(what: String, timeoutMs: Long = 10_000, ok: () -> Boolean) {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (!ok()) {
-            check(System.currentTimeMillis() < deadline) { "timed out waiting for $what" }
-            Thread.sleep(10)
-        }
-    }
+    private fun await(what: String, timeoutMs: Long = 10_000, ok: () -> Boolean) = waitUntil(what, timeoutMs, ok)
 
-    private fun linked(t: FakeTransport, status: MutableList<String> = Collections.synchronizedList(mutableListOf())): De1BleManager {
-        val m = manager(t, status)
+    private fun linked(
+        t: FakeTransport,
+        status: MutableList<String> = Collections.synchronizedList(mutableListOf()),
+        dispatcher: CoroutineDispatcher = Dispatchers.Default,
+    ): De1BleManager {
+        val m = manager(t, status, dispatcher)
         m.connect(Handle())
         assertTrue(awaitState(m, De1BleManager.State.READY, 5_000))
         return m
     }
 
     @Test
-    fun `a classic DE1 is never asked for the Bengle's sample`() {
+    fun `a classic DE1 is never asked for the Bengle's sample`() = OneThread().use { one ->
         val t = FakeTransport(failing = emptySet())
-        val m = linked(t)
+        val m = linked(t, dispatcher = one.dispatcher)
         for (model in 0u..127u) m.onMachineModel(model)
-        Thread.sleep(200)
+        one.settle()
         assertEquals(table, t.enabled.toList(), "the table, and nothing more")
         assertFalse(De1Uuids.BENGLE_SAMPLE in t.observed)
         m.close()
     }
 
     @Test
-    fun `a Bengle adds its sample once per link, beside the classic one`() {
+    fun `a Bengle adds its sample once per link, beside the classic one`() = OneThread().use { one ->
         val t = FakeTransport(failing = emptySet())
-        val m = linked(t)
+        val m = linked(t, dispatcher = one.dispatcher)
         repeat(3) { m.onMachineModel(BENGLE) }
         await("the subscription") { De1Uuids.BENGLE_SAMPLE in t.observed }
         m.onMachineModel(BENGLE)
-        Thread.sleep(200)
+        one.settle()
         assertEquals(table + De1Uuids.BENGLE_SAMPLE, t.enabled.toList())
         assertTrue(De1Uuids.SHOT_SAMPLE in t.observed)
 
@@ -551,7 +571,7 @@ class De1SubscriptionTest {
         t.enabled.clear()
         t.drop()
         await("the reconnect", 30_000) { t.enabled.size == table.size && m.state.value == De1BleManager.State.READY }
-        Thread.sleep(200)
+        one.settle()
         assertEquals(table, t.enabled.toList())
         m.onMachineModel(BENGLE)
         await("the second subscription") { t.bengleEnables() == 1 }
@@ -573,12 +593,12 @@ class De1SubscriptionTest {
 
     /** #854's review: nothing shares the link with a steam or a shot. */
     @Test
-    fun `the Bengle's subscribe waits until the DE1 is at rest`() {
+    fun `the Bengle's subscribe waits until the DE1 is at rest`() = OneThread().use { one ->
         val t = FakeTransport(failing = emptySet())
         t.stateByte = 5 // Steam
-        val m = linked(t)
+        val m = linked(t, dispatcher = one.dispatcher)
         m.onMachineModel(BENGLE)
-        Thread.sleep(300)
+        one.settle()
         assertEquals(0, t.bengleEnables())
         t.stateByte = 2
         runBlocking { m.readState() }

@@ -39,6 +39,7 @@ class VmSavesDrainTest {
         val first = VmHarness.build(ViewModelStore().also(stores::add))
         VmHarness.awaitStartupLoaded(first)
         // Slow each prefs write, so the later saves queue behind the first.
+        // sleep-ok: a slow disk on purpose, so the later saves queue behind the first
         SafeFile.beforeRename = { tmp -> if (tmp.name.startsWith(SettingsStore.FILE_NAME)) Thread.sleep(150) }
         for (mode in listOf("light", "dark", "system")) first.setThemeMode(mode)
         stores.removeAt(0).clear()

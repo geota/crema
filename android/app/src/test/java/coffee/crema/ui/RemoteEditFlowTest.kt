@@ -139,9 +139,10 @@ class RemoteEditFlowTest {
         vm.setStopOnWeight(true)
         vm.setQcGrind(14f)
         vm.startShot()
-        VmHarness.idle()
-        Thread.sleep(200)
-        VmHarness.idle()
+        // Each of the four is refused here, with the notice, before anything could be sent.
+        VmHarness.idleUntil("the four refusals") {
+            vm.ui.value.userMessages.count { it == "View only — Kitchen tablet hasn’t allowed changes from this device" } >= 4
+        }
         assertTrue(fixture.endpoint.received.none { "\"type\":\"control\"" in it }, "nothing on the wire")
         assertTrue(vm.ui.value.userMessages.count { it == "View only — Kitchen tablet hasn’t allowed changes from this device" } >= 4, "${vm.ui.value.userMessages}")
     }
@@ -165,14 +166,7 @@ class RemoteEditFlowTest {
 
     /** Advance the main looper's clock in steps, letting socket and IO
      *  threads post back, until [done] holds. */
-    private fun untilClock(what: String, done: () -> Boolean) {
-        val deadline = System.nanoTime() + 20_000_000_000L
-        while (!done()) {
-            check(System.nanoTime() < deadline) { "timed out waiting for $what" }
-            VmHarness.advance(250)
-            Thread.sleep(10)
-        }
-    }
+    private fun untilClock(what: String, done: () -> Boolean) = VmHarness.advanceUntil(what, stepMs = 250, timeoutMs = 20_000, done = done)
 
     /** AC-21: each accepted relayed edit puts its golden frame on the wire,
      *  shows PENDING with the edited value while the hub works, then VIA_HUB

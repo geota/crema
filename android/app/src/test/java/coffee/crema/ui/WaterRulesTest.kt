@@ -62,7 +62,8 @@ class WaterRulesTest {
             if (counts) {
                 VmHarness.idleUntil("state $code counts", 5_000) { countedLitres(vm) > before }
             } else {
-                Thread.sleep(200) // the lane has applied it by now
+                // The lane runs in order: once a no-op queued now has run, it has applied them.
+                VmHarness.drainCoreLane(vm)
                 VmHarness.idle()
                 assertEquals(before, countedLitres(vm), "state $code")
             }

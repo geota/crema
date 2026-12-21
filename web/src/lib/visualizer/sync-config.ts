@@ -341,7 +341,15 @@ export function canDeleteRemote(
  * state (cursors, premium cache, log, lastSyncAt) is deliberately excluded.
  */
 export function visualizerSyncPrefs(): VisualizerSyncPrefs {
-	const c = readSyncConfig();
+	return syncPrefsOf(readSyncConfig());
+}
+
+/** Whether `p` are a fresh install's preferences ({@link DEFAULT_SYNC_CONFIG}'s). */
+export function visualizerSyncPrefsAreDefault(p: VisualizerSyncPrefs): boolean {
+	return JSON.stringify(p) === JSON.stringify(syncPrefsOf(DEFAULT_SYNC_CONFIG));
+}
+
+function syncPrefsOf(c: VisualizerSyncConfig): VisualizerSyncPrefs {
 	return {
 		autoUpload: c.autoUpload,
 		privacy: c.privacy,

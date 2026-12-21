@@ -142,10 +142,19 @@ describe('RecipeDocEditor', () => {
 			expect(stored(doc.id) ?? []).toEqual([]);
 		});
 
-		it("keeps the note for a model it can't show", () => {
-			const root = open(withSettings('niche-zero', { grindRpm: 600 }));
+		it("shows settings for a grinder Crema can't set, with a Clear (X58(3))", () => {
+			const doc = withSettings('niche-zero', { grindRpm: 600 });
+			const root = open(doc);
+			expect(group(root)).toHaveLength(1);
+			expect(group(root)[0].textContent).toContain('Niche Zero');
+			expect(group(root)[0].textContent).toContain("Crema can't set this grinder");
+			expect(group(root)[0].textContent).toContain('600 rpm');
+			expect(root.querySelector('.rde-issues')).toBeNull();
+			group(root)[0].querySelector<HTMLButtonElement>('button[aria-label="Clear the settings for Niche Zero"]')!.click();
+			flushSync();
 			expect(group(root)).toHaveLength(0);
-			expect(root.querySelector('.rde-issues')!.textContent).toContain("isn't in Devices");
+			saveBtn(root).click();
+			expect(stored(doc.id) ?? []).toEqual([]);
 		});
 	});
 

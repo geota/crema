@@ -755,14 +755,7 @@ class ProxyControllerModeTest {
 
     /** Run the controller's scope until [done] holds, for work that crosses
      *  a real socket (the relay server's bind). */
-    private fun runUntil(what: String, done: () -> Boolean) {
-        val deadline = System.nanoTime() + 10_000_000_000L
-        while (!done()) {
-            check(System.nanoTime() < deadline) { "Timed out waiting for $what" }
-            scheduler.runCurrent()
-            Thread.sleep(5)
-        }
-    }
+    private fun runUntil(what: String, done: () -> Boolean) = coffee.crema.waitUntil(what) { done() || scheduler.runCurrent().let { done() } }
 
     /** Owner decision (validation P1b): the hub binds its last relay port
      *  again, so a remote's saved host:port reaches it after a restart. A
@@ -813,10 +806,10 @@ class ProxyControllerModeTest {
                 onRefused = { reason, _, _ -> refusals += reason },
                 onWelcome = { _, _ -> welcomed.set(true) },
             )
-            val until = System.nanoTime() + 1_500_000_000L
-            while (System.nanoTime() < until) {
-                scheduler.runCurrent()
-                Thread.sleep(10)
+            // The remote met the closed port and dialed again, while the hub loads.
+            runUntil("the remote's second dial") {
+                org.robolectric.shadows.ShadowLog.getLogsForTag("ReconnectingClientLink")
+                    .any { "127.0.0.1:$port" in it.msg && "(attempt 2)" in it.msg }
             }
             assertTrue(log.none { "LAN relay listening" in it }, "not serving while loading: $log")
             assertEquals(emptyList(), refusals.toList(), "no refusal while loading")

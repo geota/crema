@@ -75,12 +75,5 @@ class HubKeyChangedTest {
         assertEquals(listOf("Kitchen tablet"), vm.ui.value.multiDevice.pairedHubs.map { it.name }, "the old pin stays until the user acts")
     }
 
-    private fun untilClock(what: String, done: () -> Boolean) {
-        val deadline = System.nanoTime() + 30_000_000_000L
-        while (!done()) {
-            VmHarness.advance(250)
-            check(System.nanoTime() < deadline) { "Timed out waiting for $what" }
-            Thread.sleep(5)
-        }
-    }
+    private fun untilClock(what: String, done: () -> Boolean) = VmHarness.advanceUntil(what, stepMs = 250, timeoutMs = 30_000, done = done)
 }

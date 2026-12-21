@@ -48,16 +48,20 @@ class RemoteToStandaloneTest {
     /** Wait for the role, moving the virtual clock (the switch's settle
      *  delay) while the commit's saves finish on their real threads; the
      *  VM's log goes in a failure. */
-    private fun waitRole(vm: MainViewModel, expected: String) {
-        val deadline = System.nanoTime() + 10_000_000_000L
-        while (role(vm) != expected) {
-            if (System.nanoTime() > deadline) {
-                throw AssertionError("still ${role(vm)}; log: ${VmHarness.log(vm).take(25).joinToString(" | ")}")
-            }
-            VmHarness.advance(50)
-            Thread.sleep(5)
+    private fun waitRole(vm: MainViewModel, expected: String) = until(vm, "the role $expected") { role(vm) == expected }
+
+    /** [VmHarness.advanceUntil] in [stepMs] steps; the role and the VM's log go in a failure. */
+    private fun until(vm: MainViewModel, what: String, stepMs: Long = 50, done: () -> Boolean) {
+        try {
+            VmHarness.advanceUntil(what, stepMs, done = done)
+        } catch (e: IllegalStateException) {
+            throw AssertionError("${e.message}: still ${role(vm)}; log: ${VmHarness.log(vm).take(25).joinToString(" | ")}", e)
         }
     }
+
+    /** The controller's mode lock: free once every switch queued on it has run. */
+    private fun modeLock(vm: MainViewModel) = ProxyController::class.java.getDeclaredField("modeMutex")
+        .apply { isAccessible = true }.get(VmHarness.proxyController(vm)) as kotlinx.coroutines.sync.Mutex
 
     /** A remote with P that received S (with a custom profile) and has an
      *  edit still pending at the hub. */
@@ -246,10 +250,11 @@ class RemoteToStandaloneTest {
         vm.switchToNormal()
         VmHarness.idle()
         val shown = vm.ui.value.qcSteamTempC
+        fun dropped() = VmHarness.log(vm).count { "Config snapshot dropped: leaving the remote role" in it }
+        val droppedBefore = dropped()
         fixture.hubConfig = coreJson.encodeToString(ConfigSnapshot.serializer(), S.copy(qcSteamTempC = 120f))
         fixture.hub.pushConfig(fixture.hubConfig)
-        Thread.sleep(200)
-        VmHarness.idle()
+        VmHarness.idleUntil("the snapshot to reach the remote") { dropped() > droppedBefore }
         assertEquals(shown, vm.ui.value.qcSteamTempC)
         assertEquals(S.qcSteamTempC, VmHarness.ownState(vm).mirror!!.snapshot!!.qcSteamTempC, "the frozen slice")
     }
@@ -281,7 +286,10 @@ class RemoteToStandaloneTest {
         fixture.revoke()
         VmHarness.advance(400)
         waitRole(vm, "normal")
-        Thread.sleep(200)
+        // Every switch queued behind the commit (the Denied's, if it came in
+        // time) has run once the mode lock is free: a Denied later than the
+        // switch finds no session and changes nothing.
+        until(vm, "the switches queued behind the commit") { !modeLock(vm).isLocked }
         VmHarness.advance(400)
         VmHarness.idle()
         assertEquals(listOf("normal"), switches.map { it.first }, "one switch")
@@ -301,7 +309,7 @@ class RemoteToStandaloneTest {
         fixture.revoke() // the Denied's switch queues behind it
         VmHarness.idleUntil("the revoke") { VmHarness.log(vm).any { "Mirror refused by the hub" in it } }
         waitRole(vm, "primary")
-        Thread.sleep(200)
+        until(vm, "the Denied's switch to be skipped") { VmHarness.log(vm).any { "Mode switch to normal skipped" in it } }
         VmHarness.advance(400)
         VmHarness.idle()
         assertEquals("primary", role(vm), "still the hub")
@@ -320,10 +328,14 @@ class RemoteToStandaloneTest {
         VmHarness.idle()
         assertNotNull(vm.ui.value.adoptPrompt)
         fixture.restart()
-        // Past the re-find delay, letting the socket threads post back.
-        repeat(((REFIND_DELAY_MS + 2_000) / 250).toInt()) {
-            VmHarness.advance(250)
-            Thread.sleep(5)
+        // Past the re-find delay: the remote has seen the candidate, and its
+        // session, unwelcomed since the drop, has stalled, so the re-find has
+        // checked its conditions with the candidate there.
+        val pc = VmHarness.proxyController(vm)
+        val session = ProxyController::class.java.getDeclaredField("session").apply { isAccessible = true }
+        fun stalled() = session.get(pc)?.let { it.javaClass.getDeclaredMethod("getStalled").invoke(it) as Boolean } == true
+        until(vm, "the candidate seen and the session stalled", stepMs = 250) {
+            pc.state.value.peers.any { it.port == fixture.endpoint.port } && stalled()
         }
         assertTrue(switches.isEmpty(), "no re-find switch: $switches")
         assertNotNull(vm.ui.value.adoptPrompt, "the confirmation stays")
@@ -346,8 +358,8 @@ class RemoteToStandaloneTest {
         val sent = fixture.handled.size
         val messages = vm.ui.value.userMessages.size
         vm.setStopOnWeight(false)
-        Thread.sleep(200)
-        VmHarness.idle()
+        // The refusal is the edit's whole outcome: nothing was shown or sent before it.
+        VmHarness.idleUntil("the edit's refusal") { "Leaving Kitchen tablet" in vm.ui.value.userMessages.drop(messages) }
         assertEquals(S.stopOnWeight, vm.ui.value.stopOnWeight, "nothing shown")
         assertEquals(sent, fixture.handled.size, "nothing sent")
         assertEquals(listOf("Leaving Kitchen tablet"), vm.ui.value.userMessages.drop(messages))
@@ -376,10 +388,9 @@ class RemoteToStandaloneTest {
             .apply { isAccessible = true }
         sessionField.set(pc, ctor.newInstance(host, port + 1, ProxyController.MirrorTrust.UNATTENDED, true, null))
         pc.refuseCurrentSessionForTest("HostMismatch", authenticated = false)
-        repeat(60) {
-            VmHarness.advance(100)
-            Thread.sleep(10)
-        }
+        assertTrue(VmHarness.log(vm).any { "refused (HostMismatch) — held, going back on release" in it }, "the refusal was held")
+        // Past the re-find delay on the main clock: nothing it starts may switch while held.
+        VmHarness.advance(REFIND_DELAY_MS + 1_000)
         VmHarness.idle()
         assertEquals(epochBefore, pc.modeEpoch, "no switch while held")
         assertTrue(switches.isEmpty(), "$switches")
@@ -407,9 +418,8 @@ class RemoteToStandaloneTest {
         val port = session.javaClass.getDeclaredMethod("getPort").invoke(session) as Int
         ProxyController::class.java.declaredMethods.single { it.name == "requestRefindSwitch" }
             .apply { isAccessible = true }.invoke(pc, host, port + 1, true, session)
-        repeat(10) {
-            VmHarness.advance(100)
-            Thread.sleep(10)
+        until(vm, "the queued switch to be dropped") {
+            VmHarness.log(vm).any { "Re-find: held — dropping a queued switch" in it } && !modeLock(vm).isLocked
         }
         VmHarness.idle()
         assertEquals(epochBefore, pc.modeEpoch, "the dropped switch didn't count")
@@ -446,9 +456,9 @@ class RemoteToStandaloneTest {
         vm.resolveAdoption(useHub = true) // queued behind it
         VmHarness.idle()
         modeLock.unlock()
-        repeat(20) {
-            VmHarness.advance(100)
-            Thread.sleep(10)
+        // Both ran: the switch, then the stale commit, which logs its skip.
+        until(vm, "the switch and the stale commit", stepMs = 100) {
+            role(vm) == "secondary" && VmHarness.log(vm).any { "Mode switch to normal skipped" in it } && !modeLock.isLocked
         }
         VmHarness.idle()
         assertEquals("secondary", role(vm))
@@ -477,10 +487,7 @@ class RemoteToStandaloneTest {
         // enough that an attach snapshot would otherwise arrive first).
         fixture.hubConfig = ""
         vm.switchToSecondary("127.0.0.1", fixture.endpoint.port)
-        repeat(20) {
-            VmHarness.advance(100)
-            Thread.sleep(10)
-        }
+        until(vm, "the switch", stepMs = 100) { pc.modeEpoch > epochBefore && role(vm) == "secondary" && !modeLock(vm).isLocked }
         VmHarness.idle()
         assertTrue(pc.modeEpoch > epochBefore, "a switch ran")
         assertEquals("secondary", role(vm))
@@ -527,9 +534,9 @@ class RemoteToStandaloneTest {
         val epochBefore = pc.modeEpoch
         val messages = vm.ui.value.userMessages.size
         vm.resolveAdoption(useHub = true)
-        repeat(20) {
-            VmHarness.advance(100)
-            Thread.sleep(10)
+        // The commit's stale path says so last.
+        until(vm, "the commit refused for the flash", stepMs = 100) {
+            "Couldn't leave Kitchen tablet — try again" in vm.ui.value.userMessages.drop(messages) && !modeLock(vm).isLocked
         }
         VmHarness.idle()
         assertEquals(epochBefore, pc.modeEpoch, "no switch ran")

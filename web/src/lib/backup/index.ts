@@ -36,10 +36,18 @@ import {
 import { getProfileStore } from '#lib/profiles/index.js';
 import { getRecipeStore, type RecipeBackupMeta } from '#lib/brew/recipes.svelte.js';
 import { getCustomMethodStore } from '#lib/brew/custom-methods.svelte.js';
-import { getMaintenanceStore } from '#lib/maintenance/index.js';
-import { flowCalibrationForBackup, restoreFlowCalibration } from '#lib/state/flow-calibration-store.js';
+import { getMaintenanceStore, maintenanceIsFresh } from '#lib/maintenance/index.js';
+import {
+	flowCalibrationForBackup,
+	flowCalibrationRowCount,
+	restoreFlowCalibration
+} from '#lib/state/flow-calibration-store.js';
 import { deletedShots } from '#lib/history/deleted-shots.js';
-import { visualizerSyncPrefs, applyVisualizerSyncPrefs } from '#lib/visualizer/sync-config.js';
+import {
+	visualizerSyncPrefs,
+	visualizerSyncPrefsAreDefault,
+	applyVisualizerSyncPrefs
+} from '#lib/visualizer/sync-config.js';
 import { getBeanImageStore, refForBean } from '#lib/bean/image-storage.js';
 import { webhookUrlVerdict } from '#lib/services/webhook-url.js';
 import { strToU8, strFromU8 } from 'fflate';
@@ -403,12 +411,16 @@ export interface HeldForBackup {
 	profileMeta: { pinned: readonly string[]; hiddenBuiltins: readonly string[] };
 	recipeMeta: { defaults: Readonly<Record<string, string>>; hiddenBuiltins: readonly string[] };
 	settings: () => Settings;
+	maintenance: () => MaintenanceState;
+	visualizerPrefs: () => VisualizerSyncPrefs;
+	/** The flow-calibration ledger's rows, across machines. */
+	flowCalibrationRows: () => number;
+	deletedShots: () => readonly unknown[];
 }
 
 /**
- * Whether `section` holds something worth a backup on its own. A section the
- * check doesn't count answers false: a device holding only that has nothing to
- * back up (`#lib/stores/registry` names them).
+ * Whether `section` holds something worth a backup on its own: something a
+ * fresh install doesn't have, so a fresh install has nothing to back up.
  */
 export function backupHolds(section: BackupSection, held: HeldForBackup): boolean {
 	switch (section) {
@@ -436,14 +448,14 @@ export function backupHolds(section: BackupSection, held: HeldForBackup): boolea
 			return Object.keys(held.recipeMeta.defaults).length > 0 || held.recipeMeta.hiddenBuiltins.length > 0;
 		case 'settings':
 			return !settingsAreDefault(held.settings());
-		// Not counted: they ride along with a backup the others start. Each
-		// is a gap the registry declares (a device holding only it backs up
-		// nothing).
 		case 'maintenance':
+			return !maintenanceIsFresh(held.maintenance());
 		case 'visualizerPrefs':
+			return !visualizerSyncPrefsAreDefault(held.visualizerPrefs());
 		case 'flowCalibration':
+			return held.flowCalibrationRows() > 0;
 		case 'deletedShots':
-			return false;
+			return held.deletedShots().length > 0;
 		// A photo is a bag's, so the bag already counts.
 		case 'photos':
 			return false;
@@ -498,7 +510,11 @@ async function backupPartsAround(
 		customMethods,
 		profileMeta: meta,
 		recipeMeta,
-		settings: () => settings.current
+		settings: () => settings.current,
+		maintenance: () => getMaintenanceStore().current,
+		visualizerPrefs: visualizerSyncPrefs,
+		flowCalibrationRows: flowCalibrationRowCount,
+		deletedShots
 	};
 	if (nothingToBackUp(held)) {
 		await shots.close();
