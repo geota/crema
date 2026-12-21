@@ -138,6 +138,9 @@ export class RecipeLeaseUnavailable extends Error {
  * the exclusive writer lease before activation. Never use the generic write
  * outbox or its row-only fallback for these captures.
  */
+/** A Start while the core still holds a completion (the core's own words for hand input). */
+export const STILL_SAVING = 'Still saving what just finished · Try again in a moment';
+
 export class RecipeCaptureCoordinator {
 	#staged: { item: RecipeJournalItem; durable: boolean } | null = null;
 	#heldShot: RecipeShotHandoff | null = null;
@@ -263,11 +266,13 @@ export class RecipeCaptureCoordinator {
 	 *
 	 * No lease and no history facts (X62): a Start moves no checkpoint and
 	 * debits nothing, so it waits for no save and no other writer. It is
-	 * refused while a capture couldn't be saved ([halted], [blocked]): the
-	 * shot couldn't be kept.
+	 * refused while a capture couldn't be saved ([halted], [blocked]), and
+	 * while the core still holds a completion this page hasn't stored (an
+	 * intake that failed, its read refused): that shot isn't kept yet.
 	 */
 	startMachine(at: At, action: RunAction): RecipeHandResult | RecipeRefusal {
 		if (this.#halted || this.#blocked) throw new Error('Recipe capture is waiting to be saved; reload to recover');
+		if (this.core.recipe_pending_kind()) return { refused: STILL_SAVING };
 		const result = JSON.parse(this.core.recipe_start_machine_outcome_json(JSON.stringify({ at, action }))) as RecipeHandResult | RecipeRefusal;
 		if (!('refused' in result) && result.capture) throw new Error('A machine Start changed the recipe checkpoint');
 		return result;
