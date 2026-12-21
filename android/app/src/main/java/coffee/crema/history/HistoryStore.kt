@@ -3263,7 +3263,9 @@ class HistoryStore(
         tooNew = false
         stage2Marker = null
         gone(FILE_NAME, eraseStore(file))
-        seriesDir.listFiles()?.forEach { gone("$SERIES_DIR/${it.name}", eraseStore(it)) }
+        // A folder that can't be listed isn't erased (#1015).
+        val seriesFiles = seriesDir.listFiles()
+        if (seriesFiles == null) gone(SERIES_DIR, !seriesDir.exists()) else seriesFiles.forEach { gone("$SERIES_DIR/${it.name}", eraseStore(it)) }
         // False also when there's none: what's left on disk tells.
         runCatching { context.deleteDatabase(NEXT_DB_NAME) }
         gone(NEXT_DB_NAME, !dbFile.exists())

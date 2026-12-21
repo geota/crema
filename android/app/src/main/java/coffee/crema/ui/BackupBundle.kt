@@ -9,6 +9,8 @@ import coffee.crema.core.exportBackupBundle
 import coffee.crema.history.ShotRow
 import coffee.crema.history.StoredShot
 import coffee.crema.maintenance.defaultMaintenanceState
+import coffee.crema.persist.BackupSection
+import coffee.crema.persist.Store
 import coffee.crema.settings.AppPrefs
 import coffee.crema.settings.toCommonSettings
 import coffee.crema.visualizer.DEFAULT_VISUALIZER_SYNC_PREFS
@@ -37,6 +39,55 @@ import kotlinx.serialization.json.put
  * envelope's shapes on the way out, the store types and the settings / blob
  * defaults on the way in. The wipe/merge apply lives in [LibraryController].
  */
+
+/**
+ * What the "nothing to back up" check reads. A backup goes out when any
+ * section a store fills ([Store.backupSections]) [holds] something, so a store
+ * with a section is never left out of the check. The same answer as web's for
+ * the same state (issue 06 F2): every row counts, tombstones included, as the
+ * backup carries them (#1015: a container's deletion alone is backed up).
+ */
+internal class BackupGate(
+    private val customs: List<String>,
+    private val state: MainUiState,
+    private val pinned: Set<String>,
+    private val hidden: Set<String>,
+    private val userRecipes: List<JsonElement>,
+    private val hasShots: Boolean,
+    private val hasRuns: Boolean,
+    private val prefs: AppPrefs,
+    private val json: Json,
+) {
+    /** Whether [section] holds something worth a backup on its own. */
+    fun holds(section: BackupSection): Boolean = when (section) {
+        BackupSection.PROFILES -> customs.isNotEmpty()
+        BackupSection.BEANS -> state.beans.withTombstones().isNotEmpty()
+        BackupSection.ROASTERS -> state.roasters.withTombstones().isNotEmpty()
+        BackupSection.GRINDERS -> state.grinders.isNotEmpty()
+        BackupSection.CONTAINERS -> state.containers.withTombstones().isNotEmpty()
+        BackupSection.SHOTS -> hasShots
+        BackupSection.RUNS -> hasRuns
+        BackupSection.RECIPES -> userRecipes.isNotEmpty()
+        BackupSection.CUSTOM_METHODS -> state.customMethods.isNotEmpty()
+        // Pinned or hidden built-ins are worth a backup on their own.
+        BackupSection.PROFILE_META -> pinned.isNotEmpty() || hidden.isNotEmpty()
+        BackupSection.RECIPE_META -> state.lastRecipeByMethod.isNotEmpty() || state.hiddenBuiltinRecipes.isNotEmpty()
+        // Settings as a fresh install leaves them don't count, by the core's rule: a
+        // first launch fills the hot-water fields, so they never equal the raw defaults.
+        BackupSection.SETTINGS -> !coffee.crema.core.commonIsPristine(
+            json.encodeToString(CommonSettings.serializer(), prefs.toCommonSettings()),
+        ) || prefs.qcGrind != null
+        // Not on their own, as on web: a new install has its maintenance log and
+        // sync preferences, and the photos and the deleted-shots list go with
+        // the bags and shots they belong to. The flow calibration is the DE1's.
+        BackupSection.MAINTENANCE, BackupSection.VISUALIZER_PREFS, BackupSection.FLOW_CALIBRATION,
+        BackupSection.DELETED_SHOTS, BackupSection.PHOTOS,
+        -> false
+    }
+
+    /** Whether a backup made now holds anything. */
+    fun holdsAnything(): Boolean = Store.backupSections.any(::holds)
+}
 
 /**
  * Everything the backup reads from controller and VM state, captured on the
