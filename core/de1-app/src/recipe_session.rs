@@ -13,6 +13,8 @@ mod relayed;
 mod rowless_flow;
 mod run_slot;
 mod shot_prepare;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod write_behind_tests;
 
 pub use capture_wire::{
     RecipeShotHandoff, recipe_entry_session_capture_json, recipe_entry_unowned_json,
@@ -40,8 +42,36 @@ use de1_domain::session::ActiveMode;
 use crate::{CaptureOwner, CoreOutput, CremaCore, Event, duration_to_ms, ms_to_duration};
 
 /// The refusal of a terminal recipe transition that needs the exact durable
-/// linked-group evidence of its cut; the shell fetches it and retries.
+/// linked-group evidence of its cut; the shell fetches it and retries. Not
+/// on the write-behind route, where a close sends its run-only row for the
+/// store to decide (X66).
 pub const GROUP_EVIDENCE_REQUIRED: &str = "Exact durable linked group evidence is required";
+
+/// A change that must follow what is still being saved, refused rather than
+/// kept waiting (X62, X66).
+pub const STILL_SAVING: &str = "Still saving what just finished \u{b7} Try again in a moment";
+
+/// The one line both shells show while entries wait to be saved (X66): `n`
+/// is the core's queue ([`CremaCore::recipe_waiting`]) plus the shell's
+/// inbox entries not yet written. `None` when nothing waits.
+#[must_use]
+pub fn recipe_waiting_line(n: u32) -> Option<String> {
+    (n > 0).then(|| format!("{n} waiting to be saved"))
+}
+
+/// The write-behind route (X66). Every durable change is queued as an entry
+/// numbered here, in the store's order; the shell writes them afterwards.
+/// Nothing of it is persisted: the store and the shell's inbox are the
+/// record, and the route opens only once the inbox is written, from the
+/// store's last checkpoint.
+#[derive(Debug, Clone)]
+pub(crate) struct WriteBehind {
+    authority: CaptureAuthority,
+    /// The last number given, starting from the store's own.
+    last: Option<CaptureRevision>,
+    /// While the shell's writes keep failing, how many wait to be saved.
+    failing: Option<u32>,
+}
 
 /// A finalized attributed shot and its transition at that physical end.
 /// This Rust-only handoff is not yet bound to either shell. Consumers must
@@ -202,6 +232,8 @@ pub(crate) struct PendingRecipeShot {
     replaced_shots: Vec<OwnedShot>,
     brew_summary: Option<LiveBrewSummaryDraft>,
     discard_at_stop: Option<DiscardedRecipeShot>,
+    /// Its number in the store's order (X66).
+    revision: Option<CaptureRevision>,
 }
 
 /// A run ownership change or a whole-run summary close. It shares the same
@@ -221,6 +253,18 @@ pub struct RecipeSessionChange {
     pub brew_debit: Option<BrewDebitPlan>,
     /// A discrete checkpoint without a new row, close, or owner release.
     pub session_only: bool,
+    /// A hand brew's summary, frozen at the close and finished against the
+    /// bag when the entry is delivered (X66): then `summary_row` and
+    /// `brew_debit` stay empty until delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brew_draft: Option<LiveBrewSummaryDraft>,
+    /// `summary_row` is a run-only row the store adds only if the run has
+    /// no row in History by then (X66).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub run_only_if_no_rows: bool,
+    /// What the shell logs about this change, never stored.
+    #[serde(skip)]
+    pub note: Option<String>,
 }
 
 /// Dormant hand-side inputs to the same attributed runner. Machine flow
@@ -321,12 +365,13 @@ pub(crate) struct PendingUnownedShot {
 pub(crate) enum PendingRecipeHandoff {
     Shot(Box<PendingRecipeShot>),
     Unowned(Box<PendingUnownedShot>),
-    /// A rowless change and its native identity.
-    Session(Box<RecipeSessionChange>, String),
+    /// A rowless change, its native identity and its number (X66).
+    Session(Box<RecipeSessionChange>, String, Option<CaptureRevision>),
 }
 
-/// Version of [`RecipeCaptureEntry`]'s stored form.
-pub const CAPTURE_ENTRY_VERSION: u32 = 2;
+/// Version of [`RecipeCaptureEntry`]'s stored form. Version 3 adds the
+/// entry's number (X66); version 2 entries, with none, still read.
+pub const CAPTURE_ENTRY_VERSION: u32 = 3;
 
 /// One completion exactly as the shell's durable capture inbox stores it
 /// before the native FIFO lets it go. Delivery prepares it later, in inbox
@@ -349,6 +394,10 @@ pub enum RecipeCaptureEntry {
         capture_id: u32,
         ctx: ShotCaptureContext,
         capture: Box<RecipeCapturedShot>,
+        /// Its number in the store's order, given when it was queued
+        /// (X66); none on the route that numbers at delivery.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<CaptureRevision>,
     },
     /// A claimless recordable shot for the ordinary row path.
     Unowned {
@@ -365,6 +414,9 @@ pub enum RecipeCaptureEntry {
         /// Minted when the change was queued.
         id: String,
         change: Box<RecipeSessionChange>,
+        /// As for a shot.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<CaptureRevision>,
     },
 }
 
@@ -374,6 +426,15 @@ impl RecipeCaptureEntry {
     pub fn id(&self) -> &str {
         match self {
             Self::Shot { id, .. } | Self::Unowned { id, .. } | Self::Session { id, .. } => id,
+        }
+    }
+
+    /// Its number in the store's order (X66), if it was given one.
+    #[must_use]
+    pub fn revision(&self) -> Option<&CaptureRevision> {
+        match self {
+            Self::Shot { revision, .. } | Self::Session { revision, .. } => revision.as_ref(),
+            Self::Unowned { .. } => None,
         }
     }
 
@@ -398,7 +459,7 @@ impl RecipeCaptureEntry {
         let v = match &entry {
             Self::Shot { v, .. } | Self::Unowned { v, .. } | Self::Session { v, .. } => *v,
         };
-        if v != CAPTURE_ENTRY_VERSION {
+        if v != CAPTURE_ENTRY_VERSION && v != 2 {
             return Err(format!("Unsupported capture entry version {v}"));
         }
         Ok(entry)
@@ -419,7 +480,7 @@ impl PendingRecipeHandoff {
         match self {
             Self::Shot(shot) => &shot.id,
             Self::Unowned(shot) => &shot.id,
-            Self::Session(_, id) => id,
+            Self::Session(_, id, _) => id,
         }
     }
 
@@ -437,7 +498,7 @@ impl PendingRecipeHandoff {
         match self {
             Self::Shot(shot) => !shot.session_json.is_empty(),
             Self::Unowned(_) => true,
-            Self::Session(change, _) => !change.session_json.is_empty(),
+            Self::Session(change, ..) => !change.session_json.is_empty(),
         }
     }
 
@@ -448,7 +509,7 @@ impl PendingRecipeHandoff {
                 shot.open_run = open_run;
             }
             Self::Unowned(_) => {}
-            Self::Session(change, _) => {
+            Self::Session(change, ..) => {
                 change.session_json = session_json;
                 change.open_run = open_run;
             }
@@ -465,6 +526,26 @@ struct DiscardedRecipeShot {
     /// The weigh the shot began with: keeping the shot uses it up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reading_seq: Option<u64>,
+}
+
+/// The run-only row of a run closing with no shot owned (X66), with the
+/// record naming it. The store adds it only if the run has no row by then.
+/// When the recipe doesn't allow one, the run closes without it, and the
+/// reason is the note the shell logs.
+fn run_only_close(
+    record: &mut de1_domain::RunRecord,
+    duration_ms: u64,
+) -> (Option<StoredShot>, Option<String>) {
+    record.summary_shot_id = Some(de1_domain::new_shot_id());
+    let row = record.run_only_row_for_empty_group(Duration::from_millis(duration_ms));
+    if row.is_none() {
+        record.summary_shot_id = None;
+        return (
+            None,
+            Some("No proven run-only summary: the run closed without one".into()),
+        );
+    }
+    (row, None)
 }
 
 const SESSION_VERSION: u32 = 1;
@@ -638,6 +719,9 @@ impl CremaCore {
                 summary_row: None,
                 brew_debit: None,
                 session_only: false,
+                brew_draft: None,
+                run_only_if_no_rows: false,
+                note: None,
             };
             self.queue_session_handoff(change);
         }
@@ -758,6 +842,7 @@ impl CremaCore {
         self.refresh_armed_recipe_brew_selections();
         let flow_cal_draft = self.take_flow_cal_shot_draft();
         let capture_id = self.next_recipe_capture_id();
+        let revision = self.recipe_number_next(&claim.run_ref().run_id);
         self.pending_recipe_handoffs
             .push_back(PendingRecipeHandoff::Shot(Box::new(PendingRecipeShot {
                 capture_id,
@@ -772,17 +857,143 @@ impl CremaCore {
                 replaced_shots,
                 brew_summary,
                 discard_at_stop,
+                revision,
             })));
         true
     }
 
-    /// Queue a rowless change under a fresh native identity.
+    /// Queue a rowless change under a fresh native identity, and on the
+    /// write-behind route its number (X66).
     pub(crate) fn queue_session_handoff(&mut self, change: RecipeSessionChange) {
+        let revision = self.recipe_number_next(&change.run_id);
         self.pending_recipe_handoffs
             .push_back(PendingRecipeHandoff::Session(
                 Box::new(change),
                 de1_domain::new_handoff_id(),
+                revision,
             ));
+    }
+
+    /// The next number in the store's order, on the write-behind route: the
+    /// same lineage as the last, or a new one named after `run_id` when the
+    /// store has none yet, as the store numbers them.
+    pub(crate) fn recipe_number_next(&mut self, run_id: &str) -> Option<CaptureRevision> {
+        let route = self.recipe_write_behind.as_mut()?;
+        let next = route.last.as_ref().map_or_else(
+            || CaptureRevision {
+                authority: route.authority.clone(),
+                lineage: run_id.to_owned(),
+                revision: 1,
+            },
+            |last| CaptureRevision {
+                revision: last.revision + 1,
+                ..last.clone()
+            },
+        );
+        route.last = Some(next.clone());
+        Some(next)
+    }
+
+    /// Whether the write-behind route is open (X66).
+    #[must_use]
+    pub fn recipe_write_behind(&self) -> bool {
+        self.recipe_write_behind.is_some()
+    }
+
+    /// How many entries wait in the core's queue (X66). The shell adds its
+    /// inbox entries not yet written: an entry leaves this queue when the
+    /// shell has stored it, so it is never counted twice.
+    #[must_use]
+    pub fn recipe_waiting(&self) -> u32 {
+        u32::try_from(self.pending_recipe_handoffs.len()).unwrap_or(u32::MAX)
+    }
+
+    /// The shell's word after each round of writes (X66): whether they keep
+    /// failing, and how many wait. While they fail no recipe arms and no
+    /// recipe Start goes to the machine, each refused with the waiting line.
+    /// Back to "ok" when the route opens again.
+    pub fn recipe_set_saves_failing(&mut self, failing: bool, waiting: u32) {
+        if let Some(route) = self.recipe_write_behind.as_mut() {
+            route.failing = failing.then_some(waiting.max(1));
+        }
+    }
+
+    /// The refusal while saves keep failing (X66), if they do.
+    #[must_use]
+    pub(crate) fn recipe_saves_refusal(&self) -> Option<String> {
+        let waiting = self.recipe_write_behind.as_ref()?.failing?;
+        recipe_waiting_line(waiting)
+    }
+
+    /// A change that edits stored rows (detach, keep) goes straight to the
+    /// store under the shell's cut, so nothing may wait ahead of it there
+    /// (X66): refused, not kept waiting.
+    pub(crate) fn recipe_nothing_waiting(&self) -> Result<(), RecipeActionError> {
+        if self.pending_recipe_handoffs.is_empty() {
+            Ok(())
+        } else {
+            Err(RecipeActionError::refused(STILL_SAVING))
+        }
+    }
+
+    /// Open the write-behind route (X66) from the store's identity and its
+    /// last checkpoint, once the shell's inbox is fully written: the next
+    /// number follows the store's, and the run comes back as the store has
+    /// it. A checkpoint with no attributed run opens the route with none.
+    /// What the resumed run's close changes is queued as the first entry.
+    ///
+    /// # Errors
+    /// Not a fresh local session, a checkpoint of another identity, or a run
+    /// that can't be resumed (nothing changes: the route stays closed).
+    pub fn recipe_open_route(
+        &mut self,
+        authority: CaptureAuthority,
+        checkpoint: Option<&CaptureCheckpoint>,
+        at: RunNow,
+    ) -> Result<(), String> {
+        if self.read_only
+            || self.user_session.recipe_attribution
+            || self.user_session.recipe_run.is_some()
+            || !self.pending_recipe_handoffs.is_empty()
+            || authority.epoch.trim().is_empty()
+        {
+            return Err("The route opens on a fresh local session".into());
+        }
+        if checkpoint.is_some_and(|c| {
+            c.stamp.authority != authority
+                || c.stamp.lineage.trim().is_empty()
+                || c.stamp.revision == 0
+        }) {
+            return Err("Local recipe checkpoint authority or revision changed".into());
+        }
+        let resumable = checkpoint.filter(|c| {
+            serde_json::from_str::<Value>(&c.session_json).is_ok_and(|v| {
+                v.get("attributed").and_then(Value::as_bool) == Some(true)
+                    && v.get("run").is_some_and(|r| !r.is_null())
+            })
+        });
+        self.recipe_write_behind = Some(WriteBehind {
+            authority,
+            last: checkpoint.map(|c| c.stamp.clone()),
+            failing: None,
+        });
+        let resumed = match resumable {
+            Some(c) => self.recipe_resume_local(c, &c.stamp, at),
+            None => Ok(None),
+        };
+        match resumed {
+            Ok(change) => {
+                self.capture_owner = CaptureOwner::Local;
+                if let Some(change) = change {
+                    self.queue_session_handoff(change);
+                }
+                Ok(())
+            }
+            Err(e) => {
+                self.recipe_write_behind = None;
+                Err(e)
+            }
+        }
     }
 
     fn next_recipe_capture_id(&mut self) -> u32 {
@@ -862,6 +1073,9 @@ impl CremaCore {
                 summary_row: None,
                 brew_debit: None,
                 session_only: true,
+                brew_draft: None,
+                run_only_if_no_rows: false,
+                note: None,
             };
             self.queue_session_handoff(change);
             self.seal_recipe_handoff(now);
@@ -953,6 +1167,7 @@ impl CremaCore {
                         ground_planned: false,
                         discard_at_stop: pending.discard_at_stop.clone(),
                     }),
+                    revision: pending.revision.clone(),
                 })
             }
             (PendingRecipeHandoff::Unowned(pending), Some(ctx)) => {
@@ -967,11 +1182,12 @@ impl CremaCore {
                     shot: Box::new(shot),
                 })
             }
-            (PendingRecipeHandoff::Session(change, id), None) => {
+            (PendingRecipeHandoff::Session(change, id, revision), None) => {
                 Some(RecipeCaptureEntry::Session {
                     v: CAPTURE_ENTRY_VERSION,
                     id: id.clone(),
                     change: change.clone(),
+                    revision: revision.clone(),
                 })
             }
             _ => None,
@@ -990,13 +1206,14 @@ impl CremaCore {
         };
         let want = shot.checkpoint.as_deref()?;
         match queued.next()? {
-            PendingRecipeHandoff::Session(change, id)
+            PendingRecipeHandoff::Session(change, id, revision)
                 if id == want && !change.session_json.is_empty() =>
             {
                 Some(RecipeCaptureEntry::Session {
                     v: CAPTURE_ENTRY_VERSION,
                     id: id.clone(),
                     change: change.clone(),
+                    revision: revision.clone(),
                 })
             }
             _ => None,
@@ -1137,7 +1354,9 @@ impl CremaCore {
         {
             return Err("Not a live recipe detach".into());
         }
-        if !self.pending_recipe_handoffs.is_empty() {
+        if self.recipe_write_behind.is_some() {
+            self.recipe_nothing_waiting()?;
+        } else if !self.pending_recipe_handoffs.is_empty() {
             return Err(RecipeActionError::refused(
                 "Drain the earlier recipe capture first",
             ));
@@ -1198,6 +1417,9 @@ impl CremaCore {
             summary_row: None,
             brew_debit: None,
             session_only: false,
+            brew_draft: None,
+            run_only_if_no_rows: false,
+            note: None,
         })
     }
 
@@ -1229,6 +1451,9 @@ impl CremaCore {
             || self.read_only
         {
             return Err("Not the original live discarded shot".into());
+        }
+        if self.recipe_write_behind.is_some() && !self.pending_recipe_handoffs.is_empty() {
+            return Err(STILL_SAVING.into());
         }
         if !self.pending_recipe_handoffs.is_empty() {
             return Err("Drain the earlier recipe capture first".into());
@@ -1317,7 +1542,7 @@ impl CremaCore {
             {
                 Some("Finish the current recipe first".to_owned())
             }
-            None => None,
+            None => self.recipe_saves_refusal(),
         }
     }
 
@@ -1474,9 +1699,14 @@ impl CremaCore {
         source: Option<de1_domain::HeadlessSource>,
     ) -> Result<RecipeSessionChange, String> {
         shot_prepare::check_shot_profiles(&doc, &shot_profiles)?;
+        // On the write-behind route the arm queues behind what waits (X66).
         if self.read_only
             || authority.epoch.trim().is_empty()
-            || !self.pending_recipe_handoffs.is_empty()
+            || (self.recipe_write_behind.is_none() && !self.pending_recipe_handoffs.is_empty())
+            || self
+                .recipe_write_behind
+                .as_ref()
+                .is_some_and(|route| &route.authority != authority)
         {
             return Err("Recipe arm requires the local history authority".into());
         }
@@ -1679,10 +1909,9 @@ impl CremaCore {
             return Err(RecipeActionError::refused(lock.note));
         }
         self.recipe_input_is_local()?;
-        if !self.pending_recipe_handoffs.is_empty() {
-            return Err(RecipeActionError::refused(
-                "Still saving what just finished \u{b7} Try again in a moment",
-            ));
+        // On the write-behind route a change queues behind what waits (X66).
+        if self.recipe_write_behind.is_none() && !self.pending_recipe_handoffs.is_empty() {
+            return Err(RecipeActionError::refused(STILL_SAVING));
         }
         // A reading or a tick keeps its place: one from before the clock
         // would feed the run out of order.
@@ -1753,6 +1982,9 @@ impl CremaCore {
         let next = candidate.open_projection();
         let mut summary_row = None;
         let mut brew_debit = None;
+        let mut brew_draft = None;
+        let mut run_only_if_no_rows = false;
+        let mut note = None;
         let closed = events.iter_mut().find_map(|event| match event {
             RunEvent::Closed(closed) => Some(closed),
             _ => None,
@@ -1767,12 +1999,29 @@ impl CremaCore {
                 let mut draft = closed
                     .live_brew_draft(selections)
                     .ok_or("Cannot capture the actual hand brew")?;
-                let (row, plan) = draft.finish(bag)?;
-                if !closed.record.matches_live_brew_row(&row, &plan) {
-                    return Err("Invalid live hand-brew summary".into());
+                if self.recipe_write_behind.is_some() {
+                    // Its debit is planned when the entry is written, against
+                    // the bag then (X66).
+                    brew_draft = Some(draft);
+                } else {
+                    let (row, plan) = draft.finish(bag)?;
+                    if !closed.record.matches_live_brew_row(&row, &plan) {
+                        return Err("Invalid live hand-brew summary".into());
+                    }
+                    summary_row = Some(Box::new(row));
+                    brew_debit = Some(plan);
                 }
-                summary_row = Some(Box::new(row));
-                brew_debit = Some(plan);
+            } else if before.as_ref().is_none_or(|old| old.shots.is_empty())
+                && self.recipe_write_behind.is_some()
+            {
+                // No shot is owned: the run gets its light run-only row if it
+                // has no row in History when this lands, which only the store
+                // knows then, rows written just before included (X66). A
+                // redo whose row stays linked keeps the run out of it.
+                let (row, why) = run_only_close(&mut closed.record, closed.duration_ms);
+                run_only_if_no_rows = row.is_some();
+                summary_row = row.map(Box::new);
+                note = why;
             } else if before.as_ref().is_none_or(|old| old.shots.is_empty()) {
                 // MarkDone can close an interrupted redo whose old row still
                 // represents the durable group but no longer owns a part.
@@ -1855,6 +2104,9 @@ impl CremaCore {
                 summary_row,
                 brew_debit,
                 session_only,
+                brew_draft,
+                run_only_if_no_rows,
+                note,
             }),
             output,
         })
@@ -1869,7 +2121,7 @@ impl CremaCore {
     pub fn recipe_local_checkpoint(&self, at: RunNow) -> Result<RecipeSessionChange, String> {
         if self.read_only
             || !self.user_session.recipe_attribution
-            || !self.pending_recipe_handoffs.is_empty()
+            || (self.recipe_write_behind.is_none() && !self.pending_recipe_handoffs.is_empty())
         {
             return Err("No ordered local recipe checkpoint available".into());
         }
@@ -1887,6 +2139,9 @@ impl CremaCore {
             summary_row: None,
             brew_debit: None,
             session_only: true,
+            brew_draft: None,
+            run_only_if_no_rows: false,
+            note: None,
         })
     }
 
@@ -1950,6 +2205,8 @@ impl CremaCore {
         let next = run.open_projection();
         let mut releases = Vec::new();
         let mut summary_row = None;
+        let mut run_only_if_no_rows = false;
+        let mut note = None;
         let mut closed = events.iter_mut().find_map(|e| match e {
             RunEvent::Closed(closed) => Some(closed),
             _ => None,
@@ -1972,6 +2229,12 @@ impl CremaCore {
                     .recovered_brew_row(selections)
                     .ok_or("Resume close has no proven hand-brew summary")?;
                 summary_row = Some(Box::new(row));
+            } else if old.shots.is_empty() && self.recipe_write_behind.is_some() {
+                // As a live close: the store decides (X66).
+                let (row, why) = run_only_close(&mut closed.record, closed.duration_ms);
+                run_only_if_no_rows = row.is_some();
+                summary_row = row.map(Box::new);
+                note = why;
             } else if old.shots.is_empty() {
                 closed.record.summary_shot_id = Some(de1_domain::new_shot_id());
                 let row = closed
@@ -2060,6 +2323,9 @@ impl CremaCore {
             summary_row,
             brew_debit: None,
             session_only,
+            brew_draft: None,
+            run_only_if_no_rows,
+            note,
         }))
     }
 
@@ -2480,6 +2746,7 @@ mod tests {
             prior_abort: None,
             expected_library_effect: None,
             session_only: false,
+            run_only_if_no_rows: false,
             closed_run_json: capture.events.into_iter().find_map(|e| match e {
                 RunEvent::Closed(closed) => Some(serde_json::to_string(&closed.record).unwrap()),
                 _ => None,
@@ -2519,6 +2786,7 @@ mod tests {
             prior_abort: None,
             expected_library_effect: None,
             session_only: change.session_only,
+            run_only_if_no_rows: change.run_only_if_no_rows,
         }
     }
 

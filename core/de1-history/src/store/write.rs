@@ -607,7 +607,7 @@ fn write_in(
         Write::ReattachToRun { run_id, shot_id } => {
             super::run::reattach_in(tx, st, faults, run_id, shot_id, rpc.2)
         }
-        Write::RecipeCapture(c) => super::recipe_capture::capture_in(tx, st, faults, c, rpc),
+        Write::RecipeCapture(c) => super::recipe_capture::capture_in(tx, st, faults, c, Some(rpc)),
         Write::Delete(ids) => delete_in(tx, st, faults, ids, walking),
         Write::SetLive(live) => Ok(Outcome {
             kinds: set_live_in(tx, st, live)?,

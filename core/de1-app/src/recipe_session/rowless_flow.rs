@@ -45,6 +45,9 @@ impl CremaCore {
             summary_row: None,
             brew_debit: None,
             session_only: true,
+            brew_draft: None,
+            run_only_if_no_rows: false,
+            note: None,
         });
         self.seal_recipe_handoff(now);
     }
@@ -155,6 +158,9 @@ impl CremaCore {
             summary_row,
             brew_debit: None,
             session_only,
+            brew_draft: None,
+            run_only_if_no_rows: false,
+            note: None,
         });
         self.seal_recipe_handoff(now);
     }
@@ -219,6 +225,9 @@ impl CremaCore {
             summary_row: None,
             brew_debit: None,
             session_only: true,
+            brew_draft: None,
+            run_only_if_no_rows: false,
+            note: None,
         });
         self.seal_recipe_handoff(now);
     }

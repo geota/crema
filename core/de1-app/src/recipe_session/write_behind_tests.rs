@@ -1,0 +1,901 @@
+//! The write-behind route (X66) against the real store: every durable
+//! change is a numbered entry, written afterwards, in order, once.
+//!
+//! The model runs random taps and shots through the shell's consumer as
+//! each shell runs it (core queue, inbox, store, library), and kills the
+//! app between any two of its steps: the core and the consumer's memory go,
+//! the store, the inbox and the library stay. After a restart the inbox is
+//! written first, then the route opens from the store. Whatever the kills,
+//! every shot that reached the inbox has exactly one row and one debit, the
+//! numbers have no gap, and delivering any entry again, in any order,
+//! changes nothing.
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use de1_domain::{BrewDebitBag, CaptureCheckpoint, ShotCaptureContext};
+use de1_history::capture::{RecipeCaptureCommit, RecipeCaptureEffectMarker};
+use de1_history::store::{
+    OpenOptions, RecipeCaptureLibraryEffects, RecipeEntryWrite, Role, RowIn, Store,
+};
+use serde_json::{Value, json};
+
+use super::{RecipeCaptureEntry, RecipeShotHandoff, recipe_waiting_line};
+use crate::{CremaCore, Source};
+
+const BEAN: &str = "bean:example";
+const BAG_G: f32 = 1_000.0;
+
+const SHOT_SAMPLE: [u8; 19] = [
+    0x12, 0x34, 0x90, 0x00, 0x28, 0x00, 0x5C, 0x80, 0x00, 0x58, 0x00, 0x5A, 0x00, 0x5D, 0x00, 0x60,
+    0x40, 0x03, 0x96,
+];
+
+/// A small deterministic generator, so a failing seed replays.
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+    fn chance(&mut self, percent: u64) -> bool {
+        self.below(100) < percent
+    }
+}
+
+/// One inbox entry, with the commit built for it once: a retry after a
+/// kill sends the same bytes, which the library marker depends on.
+#[derive(Clone)]
+struct Inboxed {
+    entry: String,
+    commit: Option<String>,
+}
+
+/// What survives a kill: the store, the shell's inbox and the library
+/// (one bag and its marker, saved together).
+struct Durable {
+    dir: tempfile::TempDir,
+    store: Store,
+    /// Bumped by an erase: each history is its own file.
+    history: u32,
+    inbox: VecDeque<Inboxed>,
+    bag: f32,
+    marker: Option<RecipeCaptureEffectMarker>,
+}
+
+/// What the test knows, outside the app.
+#[derive(Default)]
+struct Ledger {
+    /// Shots whose entries reached the inbox, by id: attributed or not.
+    shots: BTreeMap<String, bool>,
+    /// Every commit the store took, for delivering again at the end.
+    written: Vec<RecipeCaptureCommit>,
+    /// The numbers the store used in the current history, in order.
+    numbers: Vec<u64>,
+    /// Debits applied to the bag: by shot id, grams.
+    debits: BTreeMap<String, f32>,
+    set_aside: u32,
+    discarded: u32,
+    /// Run-only rows the store kept, and left out.
+    run_only: (u32, u32),
+}
+
+struct Model {
+    rng: Rng,
+    durable: Durable,
+    ledger: Ledger,
+    core: CremaCore,
+    /// The consumer's memory: whether the inbox head is written.
+    head_written: bool,
+    /// A verdict was given: the route reopens once everything is written.
+    reseed: bool,
+    /// How often, in percent, the store refuses an entry it would take.
+    refusals: u64,
+    now: u64,
+}
+
+/// Two drinks: one that begins with its espresso, and one that begins and
+/// ends by hand around it, which can close with no shot owned.
+fn recipe(variant: u64) -> Value {
+    let shot = |id: &str| {
+        json!({"id": id, "kind": "shot",
+               "profile": {"type":"profile", "id":"profile:example", "name":"Example"},
+               "doseG": 18, "yieldTarget": {"mode":"grams", "value": 36}})
+    };
+    let note = |id: &str| json!({"id": id, "kind": "instruction", "text": "Swirl"});
+    let steps = if variant == 0 {
+        json!([
+            shot("s_shot0000"),
+            note("s_note0001"),
+            shot("s_shot0001"),
+            note("s_note0002")
+        ])
+    } else {
+        json!([note("s_note0000"), shot("s_shot0001"), note("s_note0002")])
+    };
+    json!({"v": 1, "id": "recipe:example", "name": "Example drink", "createdAt": 1, "updatedAt": 1,
+           "steps": steps})
+}
+
+fn ctx(now: u64) -> String {
+    serde_json::to_string(&ShotCaptureContext {
+        completed_at: 1_790_000_000_000 + now,
+        ..ShotCaptureContext::default()
+    })
+    .unwrap()
+}
+
+impl Durable {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(
+            dir.path().join("history-0.db"),
+            OpenOptions::new(Role::Authority).create(1),
+        )
+        .unwrap();
+        Self {
+            dir,
+            store,
+            history: 0,
+            inbox: VecDeque::new(),
+            bag: BAG_G,
+            marker: None,
+        }
+    }
+
+    fn facts(&self) -> String {
+        json!({"bags": [BrewDebitBag {
+                   bean_id: BEAN.into(),
+                   weight: de1_domain::BagWeight { remaining: self.bag, bag_size: BAG_G },
+               }],
+               "marker": self.marker,
+               "fallbackDoseG": 18.0})
+        .to_string()
+    }
+}
+
+impl Model {
+    fn new(seed: u64) -> Self {
+        let mut model = Self {
+            rng: Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1),
+            durable: Durable::new(),
+            ledger: Ledger::default(),
+            core: CremaCore::new(),
+            head_written: false,
+            reseed: false,
+            refusals: 0,
+            now: 1_000,
+        };
+        model.restart();
+        model
+    }
+
+    fn tick(&mut self) -> u64 {
+        self.now += 50 + self.rng.below(500);
+        self.now
+    }
+
+    fn at(&mut self) -> Value {
+        let now = self.tick();
+        json!({"monoMs": now, "wallMs": 1_790_000_000_000_u64 + now})
+    }
+
+    /// A kill: the core and the consumer's memory go; the store, the inbox
+    /// and the library stay. Then the app starts again.
+    fn restart(&mut self) {
+        let mut core = CremaCore::new();
+        core.on_notification(Source::De1State, &[2, 0], self.now);
+        core.set_wall_clock(self.now, 1_790_000_000_000 + self.now);
+        core.set_shot_selections(de1_domain::ShotSelections {
+            bean: Some(
+                serde_json::from_value(json!({"beanId": BEAN, "name": "Example bean"})).unwrap(),
+            ),
+            ..Default::default()
+        });
+        self.core = core;
+        self.head_written = false;
+        self.reseed = false;
+        // The inbox is written before the route opens.
+        while self.deliver_step() {}
+        self.open_route();
+    }
+
+    fn open_route(&mut self) {
+        let authority = self
+            .durable
+            .store
+            .prepare_recipe_capture_authority()
+            .unwrap();
+        let checkpoint: Option<CaptureCheckpoint> =
+            self.durable.store.recipe_capture_checkpoint().unwrap();
+        let at = self.at();
+        self.core
+            .recipe_open_route_json(
+                &json!({"authority": authority, "checkpoint": checkpoint, "at": at}).to_string(),
+            )
+            .unwrap();
+    }
+
+    /// Erase: a new history with a new identity. What waits goes with it:
+    /// the core's queue with the route, and the inbox, but for a numbered
+    /// head already on its way to the store, which the store discards.
+    fn erase(&mut self) {
+        self.core.recipe_retire_route();
+        let in_flight = self
+            .durable
+            .inbox
+            .front()
+            .filter(|head| head.commit.is_some())
+            .cloned();
+        self.durable.inbox.clear();
+        self.durable.inbox.extend(in_flight);
+        // Their rows went with the old history.
+        self.ledger.shots.clear();
+        // The bag's debits stay: the library isn't history.
+        let spent: f32 = self.ledger.debits.values().sum();
+        self.ledger.debits.clear();
+        self.ledger.debits.insert("before erase".into(), spent);
+        self.durable.history += 1;
+        let path = self
+            .durable
+            .dir
+            .path()
+            .join(format!("history-{}.db", self.durable.history));
+        self.durable.store =
+            Store::open(path, OpenOptions::new(Role::Authority).create(1)).unwrap();
+        self.durable.marker = None;
+        self.ledger.numbers.clear();
+        self.head_written = false;
+        while self.deliver_step() {}
+        self.open_route();
+    }
+
+    fn run_step(&self) -> Option<(String, String, bool)> {
+        let run = self.core.user_session.recipe_run.as_ref()?;
+        let step = run
+            .active_index()
+            .and_then(|i| run.doc().steps.get(i))
+            .map(|s| s.id.clone())?;
+        let machine = step.starts_with("s_shot");
+        Some((run.run_id().to_owned(), step, machine))
+    }
+
+    /// One thing a person or the machine does.
+    fn tap(&mut self) {
+        match self.rng.below(10) {
+            0 | 1 => {
+                let at = self.at();
+                let variant = self.rng.below(2);
+                let raw = self
+                    .core
+                    .recipe_arm_local_outcome_json(
+                        &json!({"at": at, "recipe": recipe(variant), "arm": {}, "validation": {}})
+                            .to_string(),
+                    )
+                    .unwrap();
+                let _: Value = serde_json::from_str(&raw).unwrap();
+            }
+            2 | 3 => self.shot(),
+            4 => self.lost_shot(),
+            _ => {
+                let Some((run_id, step, machine)) = self.run_step() else {
+                    return;
+                };
+                let kinds: &[&str] = if machine {
+                    &["skip", "end", "pause", "resume", "redo", "back", "markDone"]
+                } else {
+                    &["next", "skip", "end", "back", "markDone", "start"]
+                };
+                let kind = kinds[usize::try_from(self.rng.below(kinds.len() as u64)).unwrap()];
+                let at = self.at();
+                let raw = self
+                    .core
+                    .recipe_action_outcome_json(
+                        &json!({"at": at, "action": {"runId": run_id, "stepId": step, "action": kind}})
+                            .to_string(),
+                    )
+                    .unwrap();
+                let out: Value = serde_json::from_str(&raw).unwrap();
+                // On this route a change never comes back as a capture.
+                assert!(out.get("capture").is_none_or(Value::is_null), "{out}");
+            }
+        }
+    }
+
+    /// An espresso whose link drops mid-shot: the core resets, and the
+    /// machine is idle when it comes back.
+    fn lost_shot(&mut self) {
+        let start = self.tick();
+        self.core.on_notification(Source::De1State, &[4, 5], start);
+        self.core
+            .on_notification(Source::De1ShotSample, &SHOT_SAMPLE, start + 250);
+        self.core.reset();
+        self.now = start + 1_000;
+        self.core
+            .on_notification(Source::De1State, &[2, 0], self.now);
+    }
+
+    /// An espresso pulled at the group head.
+    fn shot(&mut self) {
+        let start = self.tick();
+        self.core.on_notification(Source::De1State, &[4, 5], start);
+        self.core
+            .on_notification(Source::De1ShotSample, &SHOT_SAMPLE, start + 250);
+        self.now = start + 12_000;
+        self.core
+            .on_notification(Source::De1State, &[2, 0], self.now);
+    }
+
+    /// The consumer takes the core's head into the inbox, as one durable
+    /// write (an unowned shot with its checkpoint, together), and only then
+    /// lets the core release it.
+    fn intake_step(&mut self) -> bool {
+        let capture = self.core.recipe_pending_capture();
+        let ctx = capture.map(|_| ctx(self.now));
+        let Some(entry) = self
+            .core
+            .recipe_head_entry_json(capture, ctx.as_deref())
+            .unwrap()
+        else {
+            return false;
+        };
+        let companion = self.core.recipe_head_companion_json().unwrap();
+        for raw in std::iter::once(&entry).chain(companion.as_ref()) {
+            let parsed = RecipeCaptureEntry::from_json(raw).unwrap();
+            match &parsed {
+                RecipeCaptureEntry::Shot { capture, .. } => {
+                    self.ledger.shots.insert(capture.shot.id.clone(), true);
+                }
+                RecipeCaptureEntry::Unowned { shot, .. } => {
+                    self.ledger.shots.insert(shot.id.clone(), false);
+                }
+                RecipeCaptureEntry::Session { .. } => {}
+            }
+            self.durable.inbox.push_back(Inboxed {
+                entry: raw.clone(),
+                commit: None,
+            });
+        }
+        match &companion {
+            Some(companion) => self.core.recipe_ack_pair_json(&entry, companion).unwrap(),
+            None => self.core.recipe_ack_entry_json(&entry).unwrap(),
+        }
+        true
+    }
+
+    /// One step of writing the inbox head: build its commit once, write
+    /// it, settle its library effects, let it go. Each is its own durable
+    /// step, so a kill can fall between any two.
+    fn deliver_step(&mut self) -> bool {
+        let Some(head) = self.durable.inbox.front().cloned() else {
+            return false;
+        };
+        let entry = RecipeCaptureEntry::from_json(&head.entry).unwrap();
+        if let RecipeCaptureEntry::Unowned { shot, .. } = &entry {
+            // The ordinary row path, keyed by the shot's id.
+            self.durable
+                .store
+                .upsert(&[RowIn::new(shot.to_json().unwrap())])
+                .unwrap();
+            self.durable.inbox.pop_front();
+            return true;
+        }
+        let Some(raw) = head.commit else {
+            let commit = match &entry {
+                RecipeCaptureEntry::Shot { .. } => {
+                    let mut handoff = RecipeShotHandoff::from_entry_json(&head.entry).unwrap();
+                    handoff.prepare_capture_json(&self.durable.facts())
+                }
+                _ => super::recipe_entry_session_capture_json(&head.entry, &self.durable.facts()),
+            };
+            let mut commit: RecipeCaptureCommit = match commit {
+                Ok(raw) => serde_json::from_str(&raw).unwrap(),
+                // Built against another history's identity: a late entry.
+                Err(e) => panic!("{e}"),
+            };
+            assert_eq!(Some(&commit.checkpoint.stamp), entry.revision());
+            // Now and then the store refuses an entry mid-queue.
+            if self.rng.chance(self.refusals) {
+                commit.closed_run_json = Some("{}".into());
+            }
+            self.durable.inbox[0].commit = Some(serde_json::to_string(&commit).unwrap());
+            return true;
+        };
+        let commit: RecipeCaptureCommit = serde_json::from_str(&raw).unwrap();
+        if !self.head_written {
+            match self.durable.store.write_recipe_entry(&commit).unwrap() {
+                RecipeEntryWrite::Written => {
+                    self.note_number(&commit);
+                    self.ledger.written.push(commit.clone());
+                    if commit.run_only_if_no_rows {
+                        self.check_run_only(&commit);
+                    }
+                }
+                RecipeEntryWrite::AlreadyWritten => {}
+                RecipeEntryWrite::SetAside { plain, .. } => {
+                    self.note_number(&commit);
+                    self.ledger.set_aside += 1;
+                    // The plain shots' debits, applied with the verdict.
+                    for part in &plain.parts {
+                        if let (Some(row), Some(debit)) = (&part.row_json, &part.debit) {
+                            let id = serde_json::from_str::<Value>(row).unwrap()["id"]
+                                .as_str()
+                                .unwrap()
+                                .to_owned();
+                            assert_eq!(debit.before, self.durable.bag);
+                            self.ledger
+                                .debits
+                                .insert(id, debit.before - debit.remaining);
+                            self.durable.bag = debit.remaining;
+                        }
+                    }
+                    self.reseed = true;
+                    self.durable.inbox.pop_front();
+                    return true;
+                }
+                RecipeEntryWrite::Discarded => {
+                    self.ledger.discarded += 1;
+                    if let RecipeCaptureEntry::Shot { capture, .. } = &entry {
+                        self.ledger.shots.remove(&capture.shot.id);
+                    }
+                    self.durable.inbox.pop_front();
+                    return true;
+                }
+                RecipeEntryWrite::NotYet { reason } => panic!("the head waits: {reason}"),
+            }
+            self.head_written = true;
+            return true;
+        }
+        match self
+            .durable
+            .store
+            .recipe_entry_library_effects(
+                &commit,
+                self.durable.marker.as_ref(),
+                &serde_json::from_value::<Vec<BrewDebitBag>>(
+                    serde_json::from_str::<Value>(&self.durable.facts()).unwrap()["bags"].clone(),
+                )
+                .unwrap(),
+            )
+            .unwrap()
+        {
+            RecipeCaptureLibraryEffects::Apply { marker, updates } => {
+                for update in updates {
+                    assert_eq!(update.before.remaining, self.durable.bag);
+                    // The machine shot's debit comes before a hand brew's.
+                    let id = commit
+                        .component_debit
+                        .as_ref()
+                        .map(|d| d.row_id.clone())
+                        .filter(|id| !self.ledger.debits.contains_key(id))
+                        .or_else(|| commit.brew_debit.as_ref().map(|d| d.row_id.clone()))
+                        .expect("a debit plan");
+                    assert!(
+                        self.ledger
+                            .debits
+                            .insert(id, update.before.remaining - update.remaining)
+                            .is_none(),
+                        "one debit per shot"
+                    );
+                    self.durable.bag = update.remaining;
+                }
+                // Saved with the weights, in one write.
+                self.durable.marker = Some(marker);
+            }
+            RecipeCaptureLibraryEffects::AlreadyApplied | RecipeCaptureLibraryEffects::NoChange => {
+            }
+            RecipeCaptureLibraryEffects::Blocked { reason } => panic!("blocked: {reason}"),
+        }
+        self.durable.inbox.pop_front();
+        self.head_written = false;
+        true
+    }
+
+    /// The store kept the run-only row only for a run with no row: else
+    /// the stored record names none.
+    fn check_run_only(&mut self, commit: &RecipeCaptureCommit) {
+        let row: Value = serde_json::from_str(&commit.rows[0].row_json).unwrap();
+        let id = row["id"].as_str().unwrap().to_owned();
+        let record: Value =
+            serde_json::from_str(&self.durable.store.get_run(&commit.run_id).unwrap().unwrap())
+                .unwrap();
+        let kept = !self
+            .durable
+            .store
+            .get(std::slice::from_ref(&id))
+            .unwrap()
+            .is_empty();
+        let others = self
+            .durable
+            .store
+            .raw()
+            .query_row(
+                "SELECT COUNT(*) FROM shot WHERE id != ?1 AND instr(row_json, ?2) > 0",
+                (&id, &commit.run_id),
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap();
+        if kept {
+            assert_eq!(record["summaryShotId"].as_str(), Some(id.as_str()));
+            assert_eq!(others, 0, "a run-only row beside the run's own rows");
+            self.ledger.run_only.0 += 1;
+        } else {
+            assert!(record.get("summaryShotId").is_none(), "{record}");
+            assert!(others > 0, "a run with no row lost its run-only row");
+            self.ledger.run_only.1 += 1;
+        }
+    }
+
+    fn note_number(&mut self, commit: &RecipeCaptureCommit) {
+        let n = commit.checkpoint.stamp.revision;
+        assert_eq!(
+            n,
+            self.ledger.numbers.last().map_or(1, |last| last + 1),
+            "no gap in entry numbers"
+        );
+        self.ledger.numbers.push(n);
+    }
+
+    /// The route reopens after a verdict, once nothing waits: the run comes
+    /// back as the store has it.
+    fn reseed_if_quiet(&mut self) {
+        if self.reseed && self.durable.inbox.is_empty() && self.core.recipe_waiting() == 0 {
+            self.core.recipe_retire_route();
+            self.reseed = false;
+            self.open_route();
+        }
+    }
+
+    fn drain(&mut self) {
+        while self.intake_step() || self.deliver_step() {}
+        self.reseed_if_quiet();
+        while self.intake_step() || self.deliver_step() {}
+    }
+
+    /// Every shot that reached the inbox has exactly one row; every
+    /// attributed one debited the bag once, and the debits add up.
+    fn check(&mut self) {
+        let ids: Vec<String> = self.ledger.shots.keys().cloned().collect();
+        let rows = self.durable.store.get(&ids).unwrap();
+        let found: BTreeSet<String> = rows
+            .iter()
+            .map(|r| {
+                serde_json::from_str::<Value>(&r.row_json).unwrap()["id"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect();
+        assert_eq!(found, ids.iter().cloned().collect(), "one row per shot");
+        let spent: f32 = self.ledger.debits.values().sum();
+        assert!((BAG_G - spent - self.durable.bag).abs() < 0.01);
+        for (id, attributed) in &self.ledger.shots {
+            if *attributed {
+                assert!(self.ledger.debits.contains_key(id), "{id} debited once");
+            }
+        }
+    }
+}
+
+#[test]
+fn kills_at_every_step_leave_one_row_and_one_debit_per_shot_and_no_gap() {
+    let mut totals = (0, 0, 0, 0);
+    let mut run_only = (0, 0);
+    for seed in 1..=60 {
+        let mut m = Model::new(seed);
+        m.refusals = 4;
+        for _ in 0..400 {
+            match m.rng.below(20) {
+                0 => m.restart(),
+                1 if m.rng.chance(15) => m.erase(),
+                2..=8 => m.tap(),
+                9..=12 => {
+                    m.intake_step();
+                }
+                _ => {
+                    m.deliver_step();
+                    m.reseed_if_quiet();
+                }
+            }
+        }
+        m.drain();
+        assert!(m.durable.inbox.is_empty() && m.core.recipe_waiting() == 0);
+        m.check();
+        totals.0 += m.ledger.shots.len();
+        run_only.0 += m.ledger.run_only.0;
+        run_only.1 += m.ledger.run_only.1;
+        totals.1 += m.ledger.written.len();
+        totals.2 += m.ledger.set_aside;
+        totals.3 += m.ledger.discarded;
+
+        // Every entry the store took, again, newest first and shuffled:
+        // nothing changes.
+        let seq = m.durable.store.write_seq();
+        let checkpoint = m.durable.store.recipe_capture_checkpoint().unwrap();
+        let mut again = m.ledger.written.clone();
+        again.reverse();
+        for i in (1..again.len()).rev() {
+            let j = usize::try_from(m.rng.below(i as u64 + 1)).unwrap();
+            again.swap(i, j);
+        }
+        for commit in &again {
+            let out = m.durable.store.write_recipe_entry(commit).unwrap();
+            assert!(
+                matches!(
+                    out,
+                    RecipeEntryWrite::AlreadyWritten | RecipeEntryWrite::Discarded
+                ),
+                "{out:?}"
+            );
+        }
+        assert_eq!(m.durable.store.write_seq(), seq);
+        assert_eq!(
+            m.durable.store.recipe_capture_checkpoint().unwrap(),
+            checkpoint
+        );
+    }
+    // The model reached every kind of outcome.
+    let (shots, written, set_aside, discarded) = totals;
+    assert!(
+        shots > 100 && written > 500 && set_aside > 10 && discarded > 0,
+        "shots {shots}, written {written}, set aside {set_aside}, discarded {discarded}"
+    );
+    // Run-only rows both kept and left out for a run that had a row.
+    assert!(run_only.0 > 0 && run_only.1 > 0, "{run_only:?}");
+}
+
+#[test]
+fn waiting_is_counted_once_and_named_in_one_line() {
+    let mut m = Model::new(7);
+    for _ in 0..3 {
+        m.shot();
+    }
+    let queued = m.core.recipe_waiting();
+    assert!(queued >= 3);
+    m.intake_step();
+    let inbox = u32::try_from(m.durable.inbox.len()).unwrap();
+    assert!(inbox >= 1);
+    // An entry leaves the core's queue as the inbox takes it.
+    assert_eq!(m.core.recipe_waiting() + inbox, queued);
+    assert_eq!(recipe_waiting_line(0), None);
+    assert_eq!(
+        recipe_waiting_line(3).as_deref(),
+        Some("3 waiting to be saved")
+    );
+}
+
+impl Model {
+    fn act(&mut self, kind: &str) -> Value {
+        let (run_id, step, _) = self.run_step().expect("a run");
+        let at = self.at();
+        let raw = self
+            .core
+            .recipe_action_outcome_json(
+                &json!({"at": at, "action": {"runId": run_id, "stepId": step, "action": kind}})
+                    .to_string(),
+            )
+            .unwrap();
+        serde_json::from_str(&raw).unwrap()
+    }
+
+    fn arm(&mut self, recipe: &Value) -> Value {
+        let at = self.at();
+        let raw = self
+            .core
+            .recipe_arm_local_outcome_json(
+                &json!({"at": at, "recipe": recipe, "arm": {}, "validation": {}}).to_string(),
+            )
+            .unwrap();
+        serde_json::from_str(&raw).unwrap()
+    }
+}
+
+/// A tap goes at once while earlier entries wait: nothing is "still
+/// saving" on this route, and each change is its own numbered entry.
+#[test]
+fn taps_queue_behind_what_waits_each_under_the_next_number() {
+    let mut m = Model::new(11);
+    assert_eq!(m.arm(&recipe(1)), Value::Null);
+    assert!(m.act("start").get("refused").is_none());
+    m.shot();
+    // Nothing is taken into the inbox yet: the tap goes anyway.
+    assert!(
+        m.core.recipe_waiting() >= 3,
+        "the arm, the start and the shot wait"
+    );
+    let out = m.act("next");
+    assert!(out.get("refused").is_none(), "{out}");
+    while m.intake_step() {}
+    let numbers: Vec<u64> = m
+        .durable
+        .inbox
+        .iter()
+        .filter_map(|i| {
+            RecipeCaptureEntry::from_json(&i.entry)
+                .unwrap()
+                .revision()
+                .map(|r| r.revision)
+        })
+        .collect();
+    assert_eq!(
+        numbers,
+        (1..=u64::try_from(numbers.len()).unwrap()).collect::<Vec<_>>()
+    );
+    assert!(
+        numbers.len() >= 4,
+        "arm, start, the shot's checkpoint, next: {numbers:?}"
+    );
+    m.drain();
+    assert!(m.durable.inbox.is_empty());
+}
+
+/// History facts belong to the other route, and their absence to this one.
+#[test]
+fn each_route_takes_only_its_own_facts() {
+    let mut m = Model::new(12);
+    let at = m.at();
+    let facts = json!({"authority": {"generation": 1, "epoch": "epoch:example"}, "expected": null,
+                       "marker": null, "bags": [], "fallbackDoseG": null});
+    let refused = m.core.recipe_arm_local_json(
+        &json!({"facts": facts, "at": at, "recipe": recipe(1), "arm": {}, "validation": {}})
+            .to_string(),
+    );
+    assert_eq!(
+        refused.unwrap_err(),
+        "The write-behind route takes no history facts"
+    );
+    assert!(
+        m.core.user_session.recipe_run.as_ref().is_none(),
+        "nothing changed"
+    );
+
+    let mut old = CremaCore::new();
+    old.on_notification(Source::De1State, &[2, 0], 0);
+    old.recipe_set_local_capture(true);
+    let missing = old.recipe_arm_local_json(
+        &json!({"at": at, "recipe": recipe(1), "arm": {}, "validation": {}}).to_string(),
+    );
+    assert_eq!(missing.unwrap_err(), "Missing local recipe authority");
+}
+
+/// While writes keep failing, no recipe arms and no recipe Start goes to
+/// the machine; both say what waits. The route opening again clears it.
+#[test]
+fn saves_that_keep_failing_stop_a_new_recipe_until_the_route_reopens() {
+    let mut m = Model::new(13);
+    m.core.recipe_set_saves_failing(true, 2);
+    assert_eq!(
+        m.core.recipe_arm_refusal().as_deref(),
+        Some("2 waiting to be saved")
+    );
+    assert_eq!(
+        m.arm(&recipe(0)),
+        json!({"refused": "2 waiting to be saved"})
+    );
+    m.core.recipe_set_saves_failing(false, 0);
+    assert_eq!(m.arm(&recipe(1)), Value::Null);
+    m.act("start");
+    m.act("next");
+    m.core.recipe_set_saves_failing(true, 1);
+    let (run_id, step, machine) = m.run_step().unwrap();
+    assert!(machine);
+    let at = m.at();
+    let raw = m
+        .core
+        .recipe_start_machine_outcome_json(
+            &json!({"at": at, "action": {"runId": run_id, "stepId": step, "action": "startMachine"}})
+                .to_string(),
+        )
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&raw).unwrap(),
+        json!({"refused": "1 waiting to be saved"})
+    );
+    // Other taps still go: they only add to what waits.
+    assert!(m.act("skip").get("refused").is_none());
+    m.drain();
+    m.core.recipe_retire_route();
+    m.open_route();
+    assert_eq!(m.core.recipe_saves_refusal(), None);
+}
+
+/// A detach edits a stored row, so it goes straight to the store under the
+/// next number, and only when nothing waits ahead of it.
+#[test]
+fn a_detach_waits_for_nothing_and_takes_the_next_number() {
+    let mut m = Model::new(14);
+    m.arm(&recipe(0));
+    m.shot();
+    let (run_id, _, _) = m.run_step().unwrap();
+    let shot_id = m
+        .core
+        .user_session
+        .recipe_run
+        .as_ref()
+        .unwrap()
+        .open_projection()
+        .unwrap()
+        .shots[0]
+        .id
+        .clone();
+    let detach = |m: &mut Model| {
+        let at = m.at();
+        let raw = m
+            .core
+            .recipe_detach_local_outcome_json(
+                &json!({"at": at, "action": {"runId": run_id, "stepId": "s_shot0000", "action": "detach"},
+                        "shotId": shot_id})
+                    .to_string(),
+            )
+            .unwrap();
+        serde_json::from_str::<Value>(&raw).unwrap()
+    };
+    assert_eq!(detach(&mut m), json!({"refused": super::STILL_SAVING}));
+    while m.intake_step() {}
+    m.drain();
+    let last = m.ledger.numbers.last().copied().unwrap();
+    let capture: RecipeCaptureCommit = serde_json::from_value(detach(&mut m)).unwrap();
+    assert_eq!(capture.checkpoint.stamp.revision, last + 1);
+    assert_eq!(
+        m.durable.store.write_recipe_entry(&capture).unwrap(),
+        RecipeEntryWrite::Written
+    );
+}
+
+/// A hand brew's debit is planned when its close is written, against the
+/// bag then: the entry holds the frozen draft, not a debit.
+#[test]
+fn a_hand_brew_is_debited_when_its_close_is_written() {
+    let mut m = Model::new(15);
+    let brew = json!({"v": 1, "id": "recipe:brew", "name": "Example pour", "createdAt": 1, "updatedAt": 1,
+        "brew": {"method": "pourover", "doseG": 18, "water": {"mode": "grams", "value": 270}},
+        "steps": [{"id": "s_pour0001", "kind": "pour", "target": {"mode": "total", "g": 270, "on": "cupScale"},
+                   "advance": "manual"}]});
+    assert_eq!(m.arm(&brew), Value::Null);
+    assert!(m.act("start").get("refused").is_none());
+    let out = m.act("end");
+    assert!(
+        out.get("refused").is_none() && out["capture"].is_null(),
+        "{out}"
+    );
+    while m.intake_step() {}
+    let close = m.durable.inbox.back().unwrap().entry.clone();
+    let RecipeCaptureEntry::Session { change, .. } = RecipeCaptureEntry::from_json(&close).unwrap()
+    else {
+        panic!("a session entry")
+    };
+    assert!(
+        change.brew_draft.is_some() && change.summary_row.is_none() && change.brew_debit.is_none()
+    );
+    // The bag moved meanwhile: the close debits what it holds now.
+    m.durable.bag = 500.0;
+    let before = m.durable.bag;
+    m.drain();
+    let debit = m
+        .ledger
+        .written
+        .last()
+        .unwrap()
+        .brew_debit
+        .clone()
+        .expect("a brew debit");
+    assert_eq!(debit.bag.as_ref().map(|b| b.weight.remaining), Some(before));
+}
+
+/// A stored entry of the previous version still reads, with no number.
+#[test]
+fn a_version_two_entry_still_reads() {
+    let mut m = Model::new(16);
+    m.arm(&recipe(1));
+    while m.intake_step() {}
+    let mut entry: Value = serde_json::from_str(&m.durable.inbox[0].entry).unwrap();
+    entry["v"] = 2.into();
+    entry.as_object_mut().unwrap().remove("revision");
+    let read = RecipeCaptureEntry::from_json(&entry.to_string()).unwrap();
+    assert!(read.revision().is_none());
+    entry["v"] = 4.into();
+    assert!(RecipeCaptureEntry::from_json(&entry.to_string()).is_err());
+}
