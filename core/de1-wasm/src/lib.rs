@@ -5094,6 +5094,14 @@ impl CremaBridge {
             .local_recipe_core()?
             .recipe_action_outcome_json(request)
     }
+    /// Start on a machine step with no history facts (X62, `{at, action}`):
+    /// the same answer as [`Self::recipe_action_outcome_json`]'s, so the
+    /// shell needn't take its history cut for it.
+    pub fn recipe_start_machine_outcome_json(&self, request: &str) -> Result<String, String> {
+        self.state()
+            .local_recipe_core()?
+            .recipe_start_machine_outcome_json(request)
+    }
     /// Take a shot out of the live run. An expected refusal is an ordinary
     /// result, `{"refused": message}`: it changed nothing.
     pub fn recipe_detach_local_outcome_json(&self, request: &str) -> Result<String, String> {
