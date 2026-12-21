@@ -91,6 +91,10 @@ import coffee.crema.ui.components.SortKey
 import coffee.crema.ui.components.rememberConfirmLeave
 import coffee.crema.ui.fmt
 import coffee.crema.ui.phone.components.CremaPhoneBackBar
+import coffee.crema.ui.CoreBounds
+import coffee.crema.ui.hi
+import coffee.crema.ui.inc
+import coffee.crema.ui.lo
 
 /*
  * The recipe editor (recipes-unified §6.2, R11): one column of rows drawn
@@ -148,6 +152,8 @@ fun RecipeDocEditorBody(vm: MainViewModel, d: RecipeDocDraft, modifier: Modifier
         // ── Hand brew.
         view.brew?.let { brew ->
             Eyebrow("Hand brew")
+            // The core's recipe editor table (#1240), as web's.
+            val rb = CoreBounds.recipe
             val methods = brewMethodPickerPresets()
             CremaFilterDropdown(
                 icon = "coffee",
@@ -159,7 +165,7 @@ fun RecipeDocEditorBody(vm: MainViewModel, d: RecipeDocDraft, modifier: Modifier
                 onKeyChange = { edits.apply(setBrew(BrewChange.Method(BrewChangeMethodInner(it)))) },
             )
             CremaStepper(
-                label = "Coffee", value = brew.doseG.toDouble(), unit = "g", step = 0.5, min = 1.0, max = 200.0,
+                label = "Coffee", value = brew.doseG.toDouble(), unit = "g", step = rb.brewDoseG.inc, min = rb.brewDoseG.lo, max = rb.brewDoseG.hi,
                 onChange = { edits.apply(setBrew(BrewChange.DoseG(BrewChangeDoseGInner(it.toFloat())))) },
                 style = CremaStepperStyle.Boxed, enabled = !ro,
             )
@@ -173,19 +179,19 @@ fun RecipeDocEditorBody(vm: MainViewModel, d: RecipeDocDraft, modifier: Modifier
             )
             when (val w = brew.water) {
                 is YieldTarget.Ratio -> CremaStepper(
-                    label = "Water", value = w.value.toDouble(), unit = "1:x", step = 0.5, min = 1.0, max = 30.0,
+                    label = "Water", value = w.value.toDouble(), unit = "1:x", step = rb.brewRatio.inc, min = rb.brewRatio.lo, max = rb.brewRatio.hi,
                     onChange = { edits.apply(setBrew(BrewChange.Water(BrewChangeWaterInner(YieldTarget.Ratio(it.toFloat()))))) },
                     style = CremaStepperStyle.Boxed, enabled = !ro,
                 )
                 is YieldTarget.Grams -> CremaStepper(
-                    label = "Water", value = w.value.toDouble(), unit = "g", step = 10.0, min = 1.0, max = 2000.0,
+                    label = "Water", value = w.value.toDouble(), unit = "g", step = rb.brewWaterG.inc, min = rb.brewWaterG.lo, max = rb.brewWaterG.hi,
                     fmt = { fmt("%.0f", it) },
                     onChange = { edits.apply(setBrew(BrewChange.Water(BrewChangeWaterInner(YieldTarget.Grams(it.toFloat()))))) },
                     style = CremaStepperStyle.Boxed, enabled = !ro,
                 )
             }
             CremaStepper(
-                label = "Temperature", value = (brew.tempC ?: 93f).toDouble(), unit = "°C", step = 1.0, min = 0.0, max = 100.0,
+                label = "Temperature", value = (brew.tempC ?: 93f).toDouble(), unit = "°C", step = rb.brewTempC.inc, min = rb.brewTempC.lo, max = rb.brewTempC.hi,
                 fmt = { fmt("%.0f", it) },
                 onChange = { edits.apply(setBrew(BrewChange.TempC(BrewChangeTempCInner(it.toFloat())))) },
                 style = CremaStepperStyle.Boxed, enabled = !ro,

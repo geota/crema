@@ -280,7 +280,7 @@
 					}
 				],
 				"name": "Example profile",
-				"needsNewerCrema": true,
+				"needsNewerCrema": false,
 				"rows": [
 					{
 						"choice": null,
@@ -299,16 +299,23 @@
 					{
 						"choice": null,
 						"kind": "drop",
-						"ours": "not carried: it cleans the group",
-						"theirs": "3 s",
-						"what": "Flush"
+						"ours": "not carried: the machine’s is used",
+						"theirs": "2.5 ml/s",
+						"what": "Steam flow"
 					},
 					{
 						"choice": null,
-						"kind": "warn",
-						"ours": "needs a newer Crema: kept, but it can’t be made here",
-						"theirs": "steam",
-						"what": "To make it"
+						"kind": "drop",
+						"ours": "not carried: a Crema recipe has no jug setting",
+						"theirs": "size s · auto",
+						"what": "Jug"
+					},
+					{
+						"choice": null,
+						"kind": "drop",
+						"ours": "not carried: it cleans the group",
+						"theirs": "3 s",
+						"what": "Flush"
 					}
 				],
 				"source": "app {\nprofile {Example profile}\nprofile_title {Example profile}\nprofile_filename example.tcl\ngrinder_dose_weight 18\ngrinder_setting 5.2\nsteam_disabled 0\nsteam_flow 250\nsteam_temperature 155\nsteam_timeout 37\nflush_seconds 3\nhotwater_flow 7.0\nwater_temperature 85\nwater_volume 120\n}\nskin {\nworkflow latte\njug_size s\njug_auto 1\nwf_grind_show 1\n}\n",
@@ -325,22 +332,43 @@
 						"yieldTarget": null
 					},
 					{
-						"disabled": false,
-						"flowMlPerSec": 2.5,
-						"jugAuto": "1",
-						"jugSize": "s",
 						"kind": "steam",
 						"steamS": 37.0,
 						"steamTempC": 155.0
 					}
 				],
-				"summary": null
+				"summary": {
+					"chain": [
+						{
+							"glyph": "shot",
+							"stepId": "s_uzabs4gv",
+							"text": "18 g"
+						},
+						{
+							"glyph": "milk",
+							"stepId": "s_uz5pvnrk",
+							"text": "37 s"
+						}
+					],
+					"doseG": 0.0,
+					"estimated": null,
+					"icon": null,
+					"id": "recipe:import",
+					"method": "",
+					"name": "Example profile",
+					"needs": [
+						"de1"
+					],
+					"stepCount": 2,
+					"tempC": null,
+					"waterG": 0.0
+				}
 			},
 			"input": {
 				"library": {},
 				"text": "app {\nprofile {Example profile}\nprofile_title {Example profile}\nprofile_filename example.tcl\ngrinder_dose_weight 18\ngrinder_setting 5.2\nsteam_disabled 0\nsteam_flow 250\nsteam_temperature 155\nsteam_timeout 37\nflush_seconds 3\nhotwater_flow 7.0\nwater_temperature 85\nwater_volume 120\n}\nskin {\nworkflow latte\njug_size s\njug_auto 1\nwf_grind_show 1\n}\n"
 			},
-			"name": "DSx2 latte retains unarmable Steam"
+			"name": "DSx2 latte steams, its flow and jug named as left out"
 		},
 		{
 			"expected": {
@@ -619,9 +647,16 @@
 					},
 					{
 						"choice": null,
+						"kind": "drop",
+						"ours": "not carried: the machine’s is used",
+						"theirs": "2.5 ml/s",
+						"what": "Steam flow"
+					},
+					{
+						"choice": null,
 						"kind": "warn",
 						"ours": "needs a newer Crema: kept, but it can’t be made here",
-						"theirs": "its own water flow, steam",
+						"theirs": "its own water flow",
 						"what": "To make it"
 					}
 				],
@@ -664,8 +699,6 @@
 						}
 					},
 					{
-						"flowMlPerSec": 2.5,
-						"heaterOff": null,
 						"kind": "steam",
 						"milkG": 125.0,
 						"sourceVessel": {
