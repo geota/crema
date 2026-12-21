@@ -1639,15 +1639,16 @@ export class CremaApp {
 	 * core's refusal, which changes nothing, or `null` when it started.
 	 *
 	 * It keeps its order and loses only the wait (X62): behind this page's
-	 * recipe input already queued (an End, a machine notification), as
-	 * before; with nothing queued, at once, without the writer lease, so it
-	 * never waits for a save. Refused as that queue refuses a closing page or
+	 * recipe input already queued (an End, a machine notification) it goes
+	 * as before, in the queue and under the writer lease, so a Start behind
+	 * an End the lease refused is refused too; with nothing queued, at once,
+	 * without the lease, so it never waits for a save. Refused as that queue refuses a closing page or
 	 * stopped recipe input, and while a capture couldn't be saved.
 	 * Only this tab runs the recipe app (`APP_OWNER_LOCK`).
 	 */
 	localRecipeStartMachine(action: RunAction): Promise<string | null> {
 		if (!this.localRecipe) return Promise.reject(new Error('Local attributed recipes are disabled'));
-		if (this.#recipeQueued > 0) return this.#queueRecipe(async () => this.#startMachineNow(action));
+		if (this.#recipeQueued > 0) return this.#queueRecipe(() => this.localRecipe!.exclusive(async () => this.#startMachineNow(action)));
 		if (this.#disposed) return Promise.reject(new Error('Crema is closing'));
 		if (this.#recipeFailed) return Promise.reject(new Error('Local recipe input stopped; reload to recover'));
 		try {
