@@ -63,22 +63,26 @@ export const appProfileGates: ProfilePickGates = {
 
 /** What running a command needs from the app. */
 export interface CommandTarget {
-	/** The one-way wake (`true`) or sleep: `null` when asked, or why not. */
-	hubPower(wake: boolean): Promise<string | null>;
+	/**
+	 * The one-way wake (`true`) or sleep: `null` once written, or why not.
+	 * `authorized` is checked again just before the write.
+	 */
+	hubPower(wake: boolean, authorized: () => boolean): Promise<string | null>;
 }
 
 /** Run `command`: `null` when it ran, or why it was refused. */
 export async function runHubCommand(
 	command: MqttCommand,
 	target: CommandTarget,
-	gates: ProfilePickGates = appProfileGates
+	gates: ProfilePickGates = appProfileGates,
+	authorized: () => boolean = () => true
 ): Promise<string | null> {
 	try {
 		switch (command.type) {
 			case 'WakeIfAsleep':
-				return await target.hubPower(true);
+				return await target.hubPower(true, authorized);
 			case 'SleepIfIdle':
-				return await target.hubPower(false);
+				return await target.hubPower(false, authorized);
 			case 'SelectProfile':
 				return pickProfileFromHub(command.content.id, gates);
 		}

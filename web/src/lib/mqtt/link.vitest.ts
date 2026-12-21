@@ -209,6 +209,18 @@ describe('MqttLink', () => {
 		expect(c.published.map((p) => JSON.parse(p.payload).type)).toEqual(['command_refused']);
 	});
 
+	it('hands the core the bytes as received: broken UTF-8 and long payloads are refused', async () => {
+		r.host.state = MachineState.Sleep;
+		r.host.readiness = MqttReadiness.Asleep;
+		const c = await connected(r);
+		c.published = [];
+		c.emit('message', `crema/${ID}/power/set`, new Uint8Array([0x4f, 0xff, 0x4e]), { retain: false });
+		c.emit('message', `crema/${ID}/power/set`, new TextEncoder().encode(`ON${' '.repeat(10_000)}`), { retain: false });
+		await vi.waitFor(() => expect(c.published).toHaveLength(2));
+		expect(r.ran).toEqual([]);
+		expect(c.published.map((p) => JSON.parse(p.payload).reason)).toEqual(["The message isn't valid UTF-8", 'The message is too long']);
+	});
+
 	it('retries from 2 s, doubling to 60 s', async () => {
 		expect([0, 1, 2, 3, 4, 5, 6, 20].map(retryDelayS)).toEqual([2, 4, 8, 16, 32, 60, 60, 60]);
 		await connected(r);

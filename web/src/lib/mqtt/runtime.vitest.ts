@@ -56,6 +56,8 @@ describe('MqttRuntime', () => {
 	let opts: MqttConnectOptions[];
 	let snap: UiSnapshot;
 	let powered: boolean[];
+	let authority: (() => boolean)[];
+	let settings: MqttSettingsStore;
 	let runtime: MqttRuntime;
 	let detach: () => void;
 
@@ -64,8 +66,9 @@ describe('MqttRuntime', () => {
 		clients = [];
 		opts = [];
 		powered = [];
+		authority = [];
 		snap = de1(1234);
-		const settings = {
+		settings = {
 			current: { ...DEFAULT_MQTT_SETTINGS, enabled: true, url: 'ws://192.168.1.10:1884', publish: { ...DEFAULT_PUBLISH, commands: true } }
 		} as unknown as MqttSettingsStore;
 		const vault: PasswordVault = { load: async () => 'tq7m-kd2x-9fhw-p4cz-r8ne', save: async () => {}, forget: () => {} };
@@ -87,7 +90,7 @@ describe('MqttRuntime', () => {
 				log: () => {}
 			},
 			firmware: { running: false, holdsLink: false },
-			hubPower: async (wake: boolean) => (powered.push(wake), null)
+			hubPower: async (wake: boolean, authorized: () => boolean) => (powered.push(wake), authority.push(authorized), null)
 		} as unknown as CremaApp;
 		detach = runtime.attach(app);
 	});
@@ -135,6 +138,26 @@ describe('MqttRuntime', () => {
 		expect(next.lastState('5678')).toMatchObject({ connected: true });
 		await command(next, '5678');
 		expect(powered).toEqual([true]);
+	});
+
+	it("ends a command's authority when commands go off or the broker link drops", async () => {
+		const c = await linked(1);
+		await command(c, '1234');
+		const [first] = authority;
+		expect(first()).toBe(true);
+		// The broker link drops: whatever this command still has queued is void,
+		// even once the link is back.
+		c.emit('close');
+		expect(first()).toBe(false);
+		await vi.advanceTimersByTimeAsync(2_000);
+		const again = await linked(2);
+		expect(first()).toBe(false);
+		await command(again, '1234');
+		const second = authority[1];
+		expect(second()).toBe(true);
+		// Commands turned off.
+		(settings as { current: object }).current = { ...settings.current, publish: { ...settings.current.publish, commands: false } };
+		expect(second()).toBe(false);
 	});
 
 	it('keeps the last id for availability while no DE1 is connected', async () => {

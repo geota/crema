@@ -181,6 +181,15 @@ export class MqttLink {
 	status = $state.raw<MqttLinkStatus>({ kind: 'off' });
 	lastCommand = $state.raw<MqttLastCommand | null>(null);
 
+	/**
+	 * The broker session now up, or `null` with none: a command's authority
+	 * lasts only while the session it came on does, so a drop and reconnect
+	 * ends it too.
+	 */
+	get session(): number | null {
+		return this.#connected ? this.#session : null;
+	}
+
 	readonly #connect: MqttConnect;
 	readonly #host: MqttLinkHost;
 	readonly #clock: MqttLinkClock;
@@ -190,6 +199,8 @@ export class MqttLink {
 	#generation = 0;
 	#attempt = 0;
 	#connected = false;
+	/** Bumped at each connect: a session the broker link had. */
+	#session = 0;
 	#authRefused = false;
 	#retryTimer: unknown = null;
 	#tick: unknown = null;
@@ -294,6 +305,7 @@ export class MqttLink {
 		client.on('connect', () => {
 			if (generation !== this.#generation) return;
 			this.#connected = true;
+			this.#session += 1;
 			this.#attempt = 0;
 			this.#onConnected(client, config);
 		});
@@ -404,8 +416,10 @@ export class MqttLink {
 	}
 
 	async #onMessage(client: MqttClientLike, config: MqttLinkConfig, topic: string, payload: Uint8Array, retained: boolean): Promise<void> {
-		// Past the core's cap only the length matters: it refuses unread.
-		const text = new TextDecoder().decode(payload.subarray(0, MAX_PAYLOAD + 1));
+		// The bytes as received, undecoded: the core alone decodes them,
+		// strictly. Past its cap only the length matters, so at most one byte
+		// more crosses the bridge, for the core to refuse unread.
+		const bytes = Array.from(payload.subarray(0, MAX_PAYLOAD + 1));
 		const pinned = this.#host.pinned();
 		let inbound: MqttInbound;
 		try {
@@ -415,7 +429,7 @@ export class MqttLink {
 				inputs: this.#host.inputs(this.#clock.now()),
 				pinned,
 				topic,
-				payload: text,
+				payload: bytes,
 				retained
 			});
 		} catch (e) {

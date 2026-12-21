@@ -6270,14 +6270,15 @@ impl CremaBridge {
     /// The one-way wake at the core's `now_ms` (`performance.now()`): a write
     /// only to a DE1 still asleep, so it never stops a shot the way the power
     /// button's Idle would. For a hub's MQTT `WakeIfAsleep` (#828). JSON
-    /// `{"outcome": HeadlessOutcome, "output": CoreOutput}`. See
+    /// `{"outcome": HeadlessOutcome, "intent": number | null, "output":
+    /// CoreOutput}`; the intent is for [`Self::cancel_power`]. See
     /// `CremaCore::headless_wake`.
     pub fn headless_wake(&self, now_ms: f64, unattended: bool) -> String {
-        let (outcome, out) = self.state().core.headless_wake(
+        headless_json(self.state().core.headless_wake_until(
             std::time::Duration::from_millis(monotonic_ms(now_ms)),
             unattended,
-        );
-        headless_json(outcome, out)
+            None,
+        ))
     }
 
     /// The one-way sleep at the core's `now_ms`: a write only to a DE1 still
@@ -6285,11 +6286,17 @@ impl CremaBridge {
     /// (#828). JSON as [`Self::headless_wake`]. See
     /// `CremaCore::headless_sleep`.
     pub fn headless_sleep(&self, now_ms: f64) -> String {
-        let (outcome, out) = self
-            .state()
-            .core
-            .headless_sleep(std::time::Duration::from_millis(monotonic_ms(now_ms)));
-        headless_json(outcome, out)
+        headless_json(
+            self.state()
+                .core
+                .headless_sleep_until(std::time::Duration::from_millis(monotonic_ms(now_ms)), None),
+        )
+    }
+
+    /// The asker withdraws power intent `intent`: nothing of it goes out
+    /// after. Another intent is left alone. See `CremaCore::cancel_power`.
+    pub fn cancel_power(&self, intent: u32) {
+        self.state().core.cancel_power(intent);
     }
 
     /// Cancel the maintenance cycle the core is following (a Descale / Clean
@@ -7347,9 +7354,16 @@ impl CremaBridge {
 /// (`{"events":[],"commands":[]}`): the shell sees no events/commands for that
 /// tick — degraded, not dead.
 /// A headless ask's answer: `{"outcome": …, "output": <CoreOutput>}`.
-fn headless_json(outcome: de1_app::HeadlessOutcome, out: CoreOutput) -> String {
-    let outcome = serde_json::to_string(&outcome).unwrap_or_else(|_| r#""Gone""#.to_string());
-    format!(r#"{{"outcome":{outcome},"output":{}}}"#, json(out))
+fn headless_json(answer: de1_app::HeadlessAnswer) -> String {
+    let outcome =
+        serde_json::to_string(&answer.outcome).unwrap_or_else(|_| r#""Gone""#.to_string());
+    let intent = answer
+        .intent
+        .map_or_else(|| "null".to_string(), |i| i.to_string());
+    format!(
+        r#"{{"outcome":{outcome},"intent":{intent},"output":{}}}"#,
+        json(answer.out)
+    )
 }
 
 fn json(output: CoreOutput) -> String {
@@ -7502,6 +7516,9 @@ mod tests {
             assert_eq!(v["outcome"], "NotReady", "{answer}");
             assert!(v["output"]["commands"].is_array(), "{answer}");
             assert!(!answer.contains("WriteCharacteristic"), "{answer}");
+            // It waits as an intent its asker can withdraw.
+            let intent = v["intent"].as_u64().expect("an intent id");
+            bridge.cancel_power(u32::try_from(intent).unwrap());
         }
     }
 

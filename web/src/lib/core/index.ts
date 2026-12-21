@@ -343,6 +343,8 @@ export type HeadlessOutcome = 'Sent' | 'AlreadyThere' | 'NotReady' | 'FirmwareUp
 /** A headless ask's answer: what it did, and the core's output to apply. */
 export interface HeadlessAnswer {
 	outcome: HeadlessOutcome;
+	/** The power intent it became, for `cancelPower`; `null` when none stands. */
+	intent: number | null;
 	output: CoreOutput;
 }
 
@@ -1170,6 +1172,8 @@ export interface CremaCore {
 	headlessWake(nowMs: number, unattended: boolean): Promise<HeadlessAnswer>;
 	/** The one-way sleep: a write only to a DE1 still resting. `CremaCore::headless_sleep` (#828). */
 	headlessSleep(nowMs: number): Promise<HeadlessAnswer>;
+	/** The asker withdraws power intent `intent`: nothing of it goes out after. `CremaCore::cancel_power`. */
+	cancelPower(intent: number): Promise<void>;
 	/**
 	 * Cancel the maintenance cycle the core is following — a Descale /
 	 * Clean / AirPurge held for preheat on old DE1 firmware (< 1356 or
@@ -2137,6 +2141,9 @@ async function createCore(): Promise<CremaCore> {
 		},
 		async headlessSleep(nowMs) {
 			return JSON.parse(bridge.headless_sleep(nowMs)) as HeadlessAnswer;
+		},
+		async cancelPower(intent) {
+			bridge.cancel_power(intent);
 		},
 		async cancelMaintenance() {
 			return parseOutput(bridge.cancel_maintenance());

@@ -145,6 +145,24 @@ export class MqttRuntime {
 		}, ID_POLL_MS);
 	}
 
+	/**
+	 * Whether a command taken now may still be written: commands still on,
+	 * the same link config and broker session, and the same DE1 (spec,
+	 * Commands: nothing from MQTT outlives the switch or the link).
+	 */
+	#authority(app: CremaApp): () => boolean {
+		const running = this.#running;
+		const session = this.link.session;
+		return () =>
+			session !== null &&
+			this.#app === app &&
+			this.#running === running &&
+			this.link.session === session &&
+			this.#settings().current.enabled &&
+			this.#settings().current.publish.commands &&
+			this.#bound(app);
+	}
+
 	/** The connected DE1 is the one the link runs for. */
 	#bound(app: CremaApp): boolean {
 		return this.#machineId !== null && de1MachineId(app) === this.#machineId;
@@ -202,7 +220,7 @@ export class MqttRuntime {
 				if (!app) return "Crema isn't ready";
 				// Never drive a DE1 other than the one these topics name.
 				if (!this.#bound(app)) return "The DE1 isn't connected";
-				return runHubCommand(command, app);
+				return runHubCommand(command, app, undefined, this.#authority(app));
 			},
 			log: (line) => this.#app?.state.log(line),
 			localNetworkDenied: async () => {
