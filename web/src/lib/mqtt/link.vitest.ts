@@ -181,7 +181,7 @@ describe('MqttLink', () => {
 		await message(c, `crema/${ID}/power/set`, 'ON', true);
 		expect(r.ran).toEqual([]);
 		await message(c, `crema/${ID}/power/set`, 'ON', false);
-		expect(r.ran).toEqual([{ type: 'Wake' }]);
+		expect(r.ran).toEqual([{ type: 'WakeIfAsleep' }]);
 		expect(r.link.lastCommand).toMatchObject({ text: 'power ON', refused: false });
 	});
 

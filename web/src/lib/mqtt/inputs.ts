@@ -9,12 +9,12 @@
 import {
 	MachineState,
 	MqttReadiness,
+	SubState,
 	TtrStatus,
 	type MqttCompletedShot,
 	type MqttInputs,
 	type MqttLastShot,
-	type MqttLiveSample,
-	type SubState
+	type MqttLiveSample
 } from '#lib/core/crema-core.js';
 import type { UiSnapshot } from '#lib/state/ui-state.svelte.js';
 
@@ -56,7 +56,7 @@ export function mqttReadiness(connected: boolean, state: MachineState | null, su
 		case MachineState.HotWaterRinse:
 			return MqttReadiness.Flushing;
 		default:
-			return substate === 'Heating' ? MqttReadiness.Heating : MqttReadiness.Ready;
+			return substate === SubState.Heating ? MqttReadiness.Heating : MqttReadiness.Ready;
 	}
 }
 

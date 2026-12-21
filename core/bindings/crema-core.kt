@@ -8707,7 +8707,6 @@ data class MqttRefusalRequest (
 	val settings: MqttSettings,
 	val machineId: String,
 	val topic: String,
-	val payload: String,
 	val reason: String
 )
 
@@ -15017,18 +15016,23 @@ data class MqttCommandSelectProfileInner (
 	val id: String
 )
 
-/// A command to run, through the LAN remote's request path.
+/// A command to run.
 @Serializable
 sealed class MqttCommand {
-	/// Wake the sleeping DE1.
+	/// Wake the DE1 if it is still asleep when written: only through
+	/// `CremaCore::headless_wake`, never the LAN remote's Wake (the same
+	/// write as Stop), which would end a shot started since the parse.
 	@Serializable
-	@SerialName("Wake")
-	object Wake: MqttCommand()
-	/// Put the idle DE1 to sleep.
+	@SerialName("WakeIfAsleep")
+	object WakeIfAsleep: MqttCommand()
+	/// Put the DE1 to sleep if it is still resting when written: only
+	/// through `CremaCore::headless_sleep`, never the LAN remote's Sleep,
+	/// which would end a shot started since the parse.
 	@Serializable
-	@SerialName("Sleep")
-	object Sleep: MqttCommand()
-	/// Select this pinned profile.
+	@SerialName("SleepIfIdle")
+	object SleepIfIdle: MqttCommand()
+	/// Select this pinned profile, through the LAN remote's request path
+	/// and its gates.
 	@Serializable
 	@SerialName("SelectProfile")
 	data class SelectProfile(val content: MqttCommandSelectProfileInner): MqttCommand()

@@ -94,7 +94,8 @@ fn check_root(field: &str, root: &str) -> Result<(), String> {
 }
 
 /// The machine's id in topics and entity ids: the DE1's serial when known,
-/// else a hash of its BLE address. Lowercase letters, digits, `_` and `-`
+/// else a hash of its BLE address. A serial of zeros is unknown (older DE1s
+/// report 0), so two of them never share `crema/0/…`. Lowercase letters, digits, `_` and `-`
 /// only, as Home Assistant's discovery topics allow. `None` with neither.
 #[must_use]
 pub fn machine_id(serial: Option<&str>, ble_address: Option<&str>) -> Option<String> {
@@ -108,7 +109,10 @@ pub fn machine_id(serial: Option<&str>, ble_address: Option<&str>) -> Option<Str
             _ => '_',
         })
         .collect();
-    if serial.bytes().any(|b| b.is_ascii_alphanumeric()) {
+    if serial
+        .bytes()
+        .any(|b| b.is_ascii_alphanumeric() && b != b'0')
+    {
         return Some(serial);
     }
     let address: String = ble_address?

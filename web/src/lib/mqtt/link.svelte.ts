@@ -67,6 +67,7 @@ export interface MqttConnectOptions {
 	timerVariant: 'native';
 	log: () => void;
 	will: { topic: string; payload: string; qos: 0 | 1; retain: boolean };
+	properties: { maximumPacketSize: number };
 }
 
 /** Open a client (production: `mqtt.connect`, loaded on demand). */
@@ -136,6 +137,10 @@ const realClock: MqttLinkClock = {
 /** The first retry, and the most a retry waits (spec: 2 s to 60 s). */
 export const FIRST_RETRY_S = 2;
 export const MAX_RETRY_S = 60;
+/** The longest payload the core reads (`de1_mqtt::MAX_PAYLOAD`); longer is refused unread. */
+export const MAX_PAYLOAD = 256;
+/** The largest packet the broker may send this client (MQTT 5): commands are tiny. */
+const MAX_PACKET = 4096;
 /** How often the core's diff runs while connected. */
 const TICK_MS = 1000;
 /** CONNACK codes for a bad username or password, or not authorised (3.1.1: 4, 5; 5: 0x86, 0x87). */
@@ -162,9 +167,9 @@ function announced(memory: MqttMemory): MqttMemory {
 /** What the hub asked, in a few words. */
 function commandText(command: MqttCommand, pinned: readonly MqttPinnedProfile[]): string {
 	switch (command.type) {
-		case 'Wake':
+		case 'WakeIfAsleep':
 			return 'power ON';
-		case 'Sleep':
+		case 'SleepIfIdle':
 			return 'power OFF';
 		case 'SelectProfile':
 			return `profile ${pinned.find((p) => p.id === command.content.id)?.name ?? command.content.id}`;
@@ -270,7 +275,9 @@ export class MqttLink {
 				// mqtt.js's worker timers need a blob: worker, which the CSP refuses.
 				timerVariant: 'native',
 				log: () => {},
-				will: { topic: will.topic, payload: will.payload, qos: will.qos === 1 ? 1 : 0, retain: will.retain }
+				will: { topic: will.topic, payload: will.payload, qos: will.qos === 1 ? 1 : 0, retain: will.retain },
+				// The broker drops anything bigger rather than send it here.
+				properties: { maximumPacketSize: MAX_PACKET }
 			});
 		} catch (e) {
 			if (generation !== this.#generation) return;
@@ -395,7 +402,8 @@ export class MqttLink {
 	}
 
 	async #onMessage(client: MqttClientLike, config: MqttLinkConfig, topic: string, payload: Uint8Array, retained: boolean): Promise<void> {
-		const text = new TextDecoder().decode(payload);
+		// Past the core's cap only the length matters: it refuses unread.
+		const text = new TextDecoder().decode(payload.subarray(0, MAX_PAYLOAD + 1));
 		const pinned = this.#host.pinned();
 		let inbound: MqttInbound;
 		try {
@@ -428,7 +436,6 @@ export class MqttLink {
 						settings: config.settings,
 						machineId: config.machineId,
 						topic,
-						payload: text,
 						reason: refusal
 					});
 					if (p && this.#client === client) this.#send(client, p);

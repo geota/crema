@@ -4,7 +4,6 @@
  * lock (or the recipe boot's gate) and never ends a recipe run.
  */
 import { describe, expect, it } from 'vitest';
-import { MachineState } from '#lib/core/crema-core.js';
 import { ENDS_RECIPE, NO_SUCH_PROFILE, pickProfileFromHub, runHubCommand, type ProfilePickGates } from './commands.ts';
 
 function gates(over: Partial<ProfilePickGates> = {}): ProfilePickGates & { picked: string[] } {
@@ -51,16 +50,22 @@ describe('pickProfileFromHub', () => {
 });
 
 describe('runHubCommand', () => {
-	it('sends power as the power button does', async () => {
-		const asked: MachineState[] = [];
-		const target = { requestMachineState: async (s: MachineState) => void asked.push(s) };
-		expect(await runHubCommand({ type: 'Wake' }, target, gates())).toBeNull();
-		expect(await runHubCommand({ type: 'Sleep' }, target, gates())).toBeNull();
-		expect(asked).toEqual([MachineState.Idle, MachineState.Sleep]);
+	it('sends power through the one-way asks, never the power button', async () => {
+		const asked: boolean[] = [];
+		const target = { hubPower: async (wake: boolean) => (asked.push(wake), null) };
+		expect(await runHubCommand({ type: 'WakeIfAsleep' }, target, gates())).toBeNull();
+		expect(await runHubCommand({ type: 'SleepIfIdle' }, target, gates())).toBeNull();
+		expect(asked).toEqual([true, false]);
+		expect('requestMachineState' in target).toBe(false);
+	});
+
+	it("passes on the core's refusal", async () => {
+		const target = { hubPower: async () => "This browser doesn't control the DE1" };
+		expect(await runHubCommand({ type: 'WakeIfAsleep' }, target, gates())).toBe("This browser doesn't control the DE1");
 	});
 
 	it('says so when the DE1 write fails', async () => {
-		const target = { requestMachineState: async () => Promise.reject(new Error('GATT')) };
-		expect(await runHubCommand({ type: 'Sleep' }, target, gates())).toBe("Couldn't reach the DE1");
+		const target = { hubPower: async () => Promise.reject(new Error('GATT')) };
+		expect(await runHubCommand({ type: 'SleepIfIdle' }, target, gates())).toBe("Couldn't reach the DE1");
 	});
 });

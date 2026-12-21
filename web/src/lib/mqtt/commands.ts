@@ -3,8 +3,10 @@
  * `parse_mqtt_command` let it through, run behind the gates a LAN remote's
  * command meets on a hub (#828; Android's `MachineCommands.run` for a peer).
  *
- *  - Power: the same machine request as the power button. The core already
- *    let ON through only for a sleeping DE1, and OFF only for an idle one.
+ *  - Power: the core's one-way headless wake or sleep (`WakeIfAsleep`,
+ *    `SleepIfIdle`), which checks the DE1 again when it writes: never the
+ *    power button's request, whose Idle is Stop's write and would end a
+ *    shot started since the parse (#1294).
  *  - Profile: the pick lock a remote's pick meets (a shot, or a guided brew
  *    on this browser), then Brew's own profile pick. On the recipe boot the
  *    core's pick gate decides, as for every pick, with origin `headless`
@@ -13,7 +15,7 @@
  *
  * Each answers `null` when the command ran, or why it was refused.
  */
-import { HeadlessSource, MachineState, PickTarget, type MqttCommand } from '#lib/core/crema-core.js';
+import { HeadlessSource, PickTarget, type MqttCommand } from '#lib/core/crema-core.js';
 import { brewPickLock, getBrewSelectionStore } from '#lib/brew/selection.svelte.js';
 import { currentPickLockInput } from '#lib/brew/load-verdict.js';
 import { recipeBootGate } from '#lib/brew/pick-gate.js';
@@ -61,7 +63,8 @@ export const appProfileGates: ProfilePickGates = {
 
 /** What running a command needs from the app. */
 export interface CommandTarget {
-	requestMachineState(state: MachineState): Promise<void>;
+	/** The one-way wake (`true`) or sleep: `null` when asked, or why not. */
+	hubPower(wake: boolean): Promise<string | null>;
 }
 
 /** Run `command`: `null` when it ran, or why it was refused. */
@@ -72,12 +75,10 @@ export async function runHubCommand(
 ): Promise<string | null> {
 	try {
 		switch (command.type) {
-			case 'Wake':
-				await target.requestMachineState(MachineState.Idle);
-				return null;
-			case 'Sleep':
-				await target.requestMachineState(MachineState.Sleep);
-				return null;
+			case 'WakeIfAsleep':
+				return await target.hubPower(true);
+			case 'SleepIfIdle':
+				return await target.hubPower(false);
 			case 'SelectProfile':
 				return pickProfileFromHub(command.content.id, gates);
 		}

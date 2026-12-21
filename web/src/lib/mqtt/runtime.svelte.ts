@@ -4,6 +4,12 @@
  * stops the {@link MqttLink}. Only while the tab is open; and never when this
  * browser is a remote of a hub (the web has no remote mode yet: when it gets
  * one, `attach` must not be called for it).
+ *
+ * The link is bound to the DE1 it was started for. While a different DE1 is
+ * connected (or none), its topics read the machine as disconnected and its
+ * commands are refused, and the link restarts under the connected DE1's id
+ * within a few seconds. With no DE1 connected it keeps the last id, so Home
+ * Assistant sees Crema online and the DE1 disconnected.
  */
 import { MmrRegister, type MqttCompletedShot, type MqttLastShot, type MqttMachine, type MqttPinnedProfile } from '#lib/core/crema-core.js';
 import { mqttMachineId } from '#lib/wasm/de1_wasm.js';
@@ -24,7 +30,7 @@ import { getMqttSettings, WEB_USERNAME, type MqttSettingsStore } from './setting
 /** Why the link isn't running although MQTT is on. */
 export type MqttWaiting = 'password' | 'de1' | 'address' | null;
 
-/** How often to look for the DE1's id while waiting for it. */
+/** How often to check which DE1 is connected. */
 const ID_POLL_MS = 3000;
 
 /** The DE1's id for the topics: its serial, else this browser's id for it; `null` until the DE1 has said which. */
@@ -51,9 +57,11 @@ export class MqttRuntime {
 	readonly #settings: () => MqttSettingsStore;
 	readonly #vault: PasswordVault;
 	#app: CremaApp | null = null;
+	/** The id the link runs with: the DE1 it was started for. */
 	#machineId: string | null = null;
 	#idPoll: ReturnType<typeof setInterval> | null = null;
 	#lastShot: MqttLastShot | null = null;
+	#machine: MqttMachine | null = null;
 	#completedShot: MqttCompletedShot | null = null;
 	/** The config the link runs with, to restart only on a change. */
 	#running = '';
@@ -106,14 +114,13 @@ export class MqttRuntime {
 		if (!verdict.ok) return this.#wait('address');
 		const password = s.signIn === 'none' ? null : await this.#vault.load();
 		if (s.signIn !== 'none' && !password) return this.#wait('password');
+		// The connected DE1's id; with none connected, the last one's, for its
+		// availability only (`#bound` keeps its commands and numbers out).
 		const machineId = de1MachineId(app) ?? this.#machineId;
-		if (!machineId) {
-			this.#wait('de1');
-			this.#pollForId();
-			return;
-		}
+		this.#pollForId();
+		if (!machineId) return this.#wait('de1');
+		if (machineId !== this.#machineId) this.#machine = null;
 		this.#machineId = machineId;
-		this.#stopPolling();
 		this.waiting = null;
 		const username = s.signIn === 'generated' ? WEB_USERNAME : s.signIn === 'own' ? s.username : undefined;
 		// Compared without the password, so it never sits in a string we keep.
@@ -129,11 +136,18 @@ export class MqttRuntime {
 		this.#running = '';
 	}
 
+	/** Restart under the connected DE1's id once it differs from the link's. */
 	#pollForId(): void {
 		if (this.#idPoll !== null) return;
 		this.#idPoll = setInterval(() => {
-			if (this.#app && de1MachineId(this.#app)) void this.apply();
+			const id = this.#app ? de1MachineId(this.#app) : null;
+			if (id !== null && id !== this.#machineId) void this.apply();
 		}, ID_POLL_MS);
+	}
+
+	/** The connected DE1 is the one the link runs for. */
+	#bound(app: CremaApp): boolean {
+		return this.#machineId !== null && de1MachineId(app) === this.#machineId;
 	}
 
 	#stopPolling(): void {
@@ -146,7 +160,8 @@ export class MqttRuntime {
 			inputs: (nowMs) => {
 				const app = this.#app;
 				if (!app) throw new Error('not attached');
-				const snap = app.state.current;
+				// Another DE1, or none: this machine's topics read it disconnected.
+				const snap = this.#bound(app) ? app.state.current : { ...app.state.current, de1State: 'idle' as const };
 				let readout = null;
 				try {
 					readout = getMaintenanceStore().readout;
@@ -169,17 +184,24 @@ export class MqttRuntime {
 					.all.filter((p) => p.pinned)
 					.map((p) => ({ id: p.id, name: p.name })),
 			machine: (): MqttMachine => {
-				const snap = this.#app?.state.current;
-				const model = decentModelName(snap?.de1MachineInfo[MmrRegister.MachineModel]);
-				return {
+				// The bound DE1's model and firmware, kept while it's away so
+				// the device in Home Assistant doesn't change under it.
+				const app = this.#app;
+				if (!app || !this.#bound(app)) return this.#machine ?? { cremaVersion: __APP_VERSION__ };
+				const snap = app.state.current;
+				const model = decentModelName(snap.de1MachineInfo[MmrRegister.MachineModel]);
+				this.#machine = {
 					variant: model?.startsWith('DE1') ? model.slice(3) || undefined : undefined,
-					firmware: snap?.de1Firmware ?? undefined,
+					firmware: snap.de1Firmware ?? undefined,
 					cremaVersion: __APP_VERSION__
 				};
+				return this.#machine;
 			},
 			run: async (command) => {
 				const app = this.#app;
 				if (!app) return "Crema isn't ready";
+				// Never drive a DE1 other than the one these topics name.
+				if (!this.#bound(app)) return "The DE1 isn't connected";
 				return runHubCommand(command, app);
 			},
 			log: (line) => this.#app?.state.log(line),

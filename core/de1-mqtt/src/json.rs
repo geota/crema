@@ -76,7 +76,6 @@ pub struct MqttRefusalRequest {
     pub settings: MqttSettings,
     pub machine_id: String,
     pub topic: String,
-    pub payload: String,
     pub reason: String,
 }
 
@@ -209,7 +208,6 @@ pub fn mqtt_command_refused_json(request_json: &str) -> Result<String, String> {
         &r.settings,
         &r.machine_id,
         &r.topic,
-        r.payload.as_bytes(),
         &r.reason,
     )?)
 }

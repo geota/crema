@@ -4,7 +4,7 @@
  * gone, and the live numbers only while something is made.
  */
 import { describe, expect, it } from 'vitest';
-import { MachineState, MqttReadiness, TtrStatus, type TimeToReadyView } from '#lib/core/crema-core.js';
+import { MachineState, MqttReadiness, SubState, TtrStatus, type TimeToReadyView } from '#lib/core/crema-core.js';
 import { INITIAL_SNAPSHOT, type TelemetrySample, type UiSnapshot } from '#lib/state/ui-state.svelte.js';
 import { mqttInputs, mqttReadiness, type MqttShellFacts } from './inputs.ts';
 
@@ -30,9 +30,9 @@ describe('mqttReadiness', () => {
 		expect(mqttReadiness(false, MachineState.Idle, null)).toBe(MqttReadiness.NotConnected);
 		expect(mqttReadiness(true, null, null)).toBe(MqttReadiness.Syncing);
 		expect(mqttReadiness(true, MachineState.Sleep, null)).toBe(MqttReadiness.Asleep);
-		expect(mqttReadiness(true, MachineState.Idle, 'Heating')).toBe(MqttReadiness.Heating);
-		expect(mqttReadiness(true, MachineState.Idle, 'Ready')).toBe(MqttReadiness.Ready);
-		expect(mqttReadiness(true, MachineState.Espresso, 'Pouring')).toBe(MqttReadiness.Brewing);
+		expect(mqttReadiness(true, MachineState.Idle, SubState.Heating)).toBe(MqttReadiness.Heating);
+		expect(mqttReadiness(true, MachineState.Idle, SubState.Ready)).toBe(MqttReadiness.Ready);
+		expect(mqttReadiness(true, MachineState.Espresso, SubState.Pouring)).toBe(MqttReadiness.Brewing);
 		expect(mqttReadiness(true, MachineState.Steam, null)).toBe(MqttReadiness.Steaming);
 		expect(mqttReadiness(true, MachineState.HotWater, null)).toBe(MqttReadiness.Water);
 		expect(mqttReadiness(true, MachineState.HotWaterRinse, null)).toBe(MqttReadiness.Flushing);
@@ -43,7 +43,7 @@ describe('mqttInputs', () => {
 	it('carries the machine while the DE1 is connected', () => {
 		const ttr = { status: TtrStatus.Estimating, secs: 240, priorRows: 0 } as TimeToReadyView;
 		const i = mqttInputs(
-			snap({ de1State: 'ready', machineStateName: MachineState.Idle, machineSubstate: 'Heating', latestTelemetry: TELEMETRY, timeToReady: ttr, activeProfileName: 'Blooming', scaleState: 'ready' }),
+			snap({ de1State: 'ready', machineStateName: MachineState.Idle, machineSubstate: SubState.Heating, latestTelemetry: TELEMETRY, timeToReady: ttr, activeProfileName: 'Blooming', scaleState: 'ready' }),
 			FACTS
 		);
 		expect(i).toMatchObject({

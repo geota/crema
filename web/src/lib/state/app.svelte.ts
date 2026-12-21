@@ -4773,6 +4773,23 @@ export class CremaApp {
 		return resting && !ui.shotStarting && ui.maintenance === null && !this.#flowAsked && !runLive(this.localRecipeView);
 	}
 
+	/**
+	 * A hub's power command over MQTT (#828): the core's one-way wake or
+	 * sleep, which checks the DE1 again when it writes, never the power
+	 * button's request (whose Idle is Stop's write). `null` when asked: sent,
+	 * already so, or waiting for the core to send it. Otherwise why not.
+	 */
+	async hubPower(wake: boolean): Promise<string | null> {
+		const now = performance.now();
+		const answer = wake ? await this.core.headlessWake(now, false) : await this.core.headlessSleep(now);
+		this.applyCoreOutput(answer.output);
+		if (answer.outcome === 'ReadOnly') return "This browser doesn't control the DE1";
+		if (answer.outcome === 'Gone') return 'Another power request replaced it';
+		// A sleep the hub asked for is deliberate, as the power button's is.
+		if (!wake && answer.outcome !== 'AlreadyThere') getScreensaver().appSleepRequested();
+		return null;
+	}
+
 	async requestMachineState(state: MachineState): Promise<void> {
 		this.#machineRequests += 1;
 		// A sleep the app asked for is deliberate, not idle: it doesn't
