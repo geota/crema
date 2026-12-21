@@ -556,7 +556,8 @@ class HistoryIndexTest {
             write = kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
                 other.save(listOf(StoredShot(id = "during-erase", completedAtMs = 1_900_000_000_000L, durationMs = 1)))
             }
-            Thread.sleep(200)
+            // No seam shows the write parked on the stores' one lock (HistoryStore's private Mutex, taken after a hop).
+            Thread.sleep(200) // sleep-ok: TODO only time passing lets a broken shared lock show; needs a main-code seam
             assertFalse(write!!.isCompleted, "the write waits for the erase: the stores share one lock")
             assertFalse(sqliteDir.exists(), "nothing made history-sqlite/ again mid-erase")
         }

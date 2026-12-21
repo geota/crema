@@ -105,7 +105,7 @@ class ShotCaptureVmTest {
 
     @Test
     fun `Off, a replay, a remote and a shot already gone keep nothing`() {
-        val vm = vmWith(listOf(shot("a", 1_000)))
+        val vm = vmWith(listOf(shot("a", 1_000), shot("b", 2_000)))
         val lib = VmHarness.library(vm)
         vm.setBleSessionsKeep(coffee.crema.ble.BleSessionRecorder.SESSIONS_OFF)
         VmHarness.idle()
@@ -118,10 +118,10 @@ class ShotCaptureVmTest {
         setUi(vm) { it.copy(mirror = null) }
         // Not in the history (deleted, or Erase all, before this write ran): no file.
         lib.saveShotCapture("gone", slice)
-        VmHarness.idle()
-        Thread.sleep(200)
-        VmHarness.idle()
-        assertEquals(emptySet(), captures.ids())
+        // One that is kept, after them: its capture on disk says every one before it has been decided.
+        lib.saveShotCapture("b", slice)
+        VmHarness.idleUntil("the kept capture written") { "b" in captures.ids() }
+        assertEquals(setOf("b"), captures.ids())
     }
 
     @Test

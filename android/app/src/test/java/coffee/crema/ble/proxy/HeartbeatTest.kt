@@ -78,7 +78,7 @@ class HeartbeatTest {
             quiet = if (done()) quiet + 1 else 0
             if (quiet >= rounds) return
             check(System.nanoTime() < deadline) { "Timed out waiting for $what" }
-            Thread.sleep(5)
+            Thread.sleep(5) // sleep-ok: the poll interval
         }
     }
 

@@ -88,7 +88,7 @@ internal class MachineSessionController(
     /** The DE1 link's connection priority: HIGH for the shot window. */
     private val setLinkPriority: suspend (Boolean) -> Unit,
     /** The library records a completed shot ([LibraryController.captureCompletedShot]). */
-    private val captureCompletedShot: (Long, Float?, Float?, Float?, Long, String, ShotDisposition, Float?, UInt, UInt?) -> Unit,
+    private val captureCompletedShot: (Long, Float?, Float?, Float?, Long, String, ShotDisposition, Float?, UInt, UInt?, ShotStartClaim?) -> Unit,
     /** Keep a completed shot's replayable capture ([LibraryController.saveShotCapture], #645). */
     private val saveShotCapture: (id: String, jsonl: String, atStart: coffee.crema.core.ShotStartContext?, toMs: Long) -> Unit = { _, _, _, _ -> },
     /** Show the core's hot-water target (a hub tells its remotes). */
@@ -287,6 +287,9 @@ internal class MachineSessionController(
             // doesn't carry: the profile and the brew params as the shot
             // starts (#872, web's `brewParamsAtShotStart`).
             shotStartContext = shotStartContextOf(uiState())
+            // Whether it is a remote's copy of the hub's shot, and the hub's
+            // run and step it is for (#860), as it starts.
+            shotStartClaim = uiState().shotStartClaim()
             // Entering a shot: flip the resting↔extracting flag and zero the
             // per-shot counters so the Brew timer / phase / volume restart.
             // The readouts first: nothing sees a running shot over the last
@@ -579,6 +582,7 @@ internal class MachineSessionController(
                 c.sample_count,
                 // The native identity of the recipe handoff it queued, if any.
                 c.recipe_capture,
+                shotStartClaim,
             )
             // The shot's replayable capture (#645): the core's slice for its
             // span, kept beside the row once the row's save has run.
@@ -592,6 +596,7 @@ internal class MachineSessionController(
             }
             shotStartedAtElapsed = null
             shotStartContext = null
+            shotStartClaim = null
             // The water flush is [MaintenanceController]'s own handler.
             // Freeze this shot's event trail to disk while it is still in
             // the rolling buffer. A "stop at weight didn't work" report
@@ -877,6 +882,8 @@ internal class MachineSessionController(
     /** When the running shot started, on the notification clock; null between shots. */
     /** The at-start context frozen on ShotStarted for the capture's line (#872). */
     private var shotStartContext: coffee.crema.core.ShotStartContext? = null
+    /** What the running shot was as it started ([shotStartClaim]); null when this device didn't see it start. */
+    private var shotStartClaim: ShotStartClaim? = null
 
     private var shotStartedAtElapsed: Long? = null
     private fun wallMs(): ULong = System.currentTimeMillis().toULong()

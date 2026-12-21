@@ -9152,12 +9152,24 @@ export interface UsuallyView {
 export interface RecipeGrinderView {
 	/** The catalogue id the recipe keys its settings by. */
 	model: string;
-	/** The model's name ("BOOKOO Motto 80"). */
+	/**
+	 * The model's name ("BOOKOO Motto 80"); its id when Crema doesn't
+	 * know the model.
+	 */
 	name: string;
-	/** What it can be set to. */
-	settable: GrinderSettable;
+	/**
+	 * What it can be set to; `None`: Crema can't set this model. Its
+	 * settings are kept and never sent, and the row shows them with a
+	 * Clear (X58(3)).
+	 */
+	settable?: GrinderSettable;
 	/** The recipe's settings for it, as stored; `null` = none. */
 	settings: unknown;
+	/**
+	 * The stored settings as a person reads them ("preset 2, 600 rpm"),
+	 * for a model Crema can't set, which has no fields to show them in.
+	 */
+	summary?: string;
 	/** A grinder of this model is in Devices. */
 	onDevices: boolean;
 }

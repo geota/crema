@@ -126,6 +126,7 @@ class SpoofedKidPickTest {
         runBlocking { eventually(what = "the spoofer refused") { lines.any { "remote log: Hub refused the session" in it } } }
         // Past the first re-find back-off (5 s). Waiting for something not to
         // happen: a slow machine can only make a second dial later, not sooner.
+        // sleep-ok: TODO the back-off is a fixed 5 s (REFIND_BACKOFF_MS) and its end leaves no trace when it dials nothing; needs an injectable back-off or a "re-find checked" event in ProxyController
         Thread.sleep(REFIND_BACKOFF_MS.first() + 2_000)
         val dials = lines.count { "remote log: Multi-device: SECONDARY → ws://127.0.0.1:${rig.port}" in it }
         assertEquals(1, dials, "the spoofer was dialed once, for the pick")

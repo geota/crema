@@ -589,19 +589,26 @@ pub struct UsuallyView {
 pub struct RecipeGrinderView {
     /// The catalogue id the recipe keys its settings by.
     pub model: String,
-    /// The model's name ("BOOKOO Motto 80").
+    /// The model's name ("BOOKOO Motto 80"); its id when Crema doesn't
+    /// know the model.
     pub name: String,
-    /// What it can be set to.
-    pub settable: GrinderSettable,
+    /// What it can be set to; `None`: Crema can't set this model. Its
+    /// settings are kept and never sent, and the row shows them with a
+    /// Clear (X58(3)).
+    pub settable: Option<GrinderSettable>,
     /// The recipe's settings for it, as stored; `null` = none.
     #[typeshare(serialized_as = "Json")]
     pub settings: serde_json::Value,
+    /// The stored settings as a person reads them ("preset 2, 600 rpm"),
+    /// for a model Crema can't set, which has no fields to show them in.
+    pub summary: Option<String>,
     /// A grinder of this model is in Devices.
     pub on_devices: bool,
 }
 
-/// The models the group shows: those in Devices, then the others the recipe
-/// has settings for, each only when Crema can set it. Empty: no group.
+/// The models the group shows: those in Devices that Crema can set, then
+/// every other model the recipe has settings for, so they can be seen and
+/// cleared, Crema able to set it or not (X58(3)). Empty: no group.
 fn recipe_grinders(doc: &RecipeDoc, facts: &RecipeFacts) -> Vec<RecipeGrinderView> {
     let devices: &[String] = facts
         .library
@@ -614,26 +621,74 @@ fn recipe_grinders(doc: &RecipeDoc, facts: &RecipeFacts) -> Vec<RecipeGrinderVie
         if out.iter().any(|g| &g.model == model) {
             continue;
         }
-        let (Some(settable), Some(entry)) =
-            (grinder_settable_for(Some(model)), catalogue_entry(model))
-        else {
+        let settings = doc
+            .grinder_settings
+            .iter()
+            .find(|g| &g.grinder_model == model)
+            .map(|g| &g.settings);
+        let entry = catalogue_entry(model);
+        let settable = grinder_settable_for(Some(model)).filter(|_| entry.is_some());
+        if settable.is_none() && settings.is_none() {
             continue;
-        };
+        }
         out.push(RecipeGrinderView {
             model: model.clone(),
-            name: entry.name(),
+            name: entry.map_or_else(|| model.clone(), |e| e.name()),
+            summary: settings
+                .filter(|_| settable.is_none())
+                .map(settings_summary),
             settable,
-            settings: doc
-                .grinder_settings
-                .iter()
-                .find(|g| &g.grinder_model == model)
-                .map_or(serde_json::Value::Null, |g| {
-                    serde_json::Value::Object(g.settings.clone())
-                }),
+            settings: settings.map_or(serde_json::Value::Null, |s| {
+                serde_json::Value::Object(s.clone())
+            }),
             on_devices: devices.contains(model),
         });
     }
     out
+}
+
+/// A recipe's stored settings for one grinder as a person reads them:
+/// "preset ‘Espresso’, 600 rpm, feed 40 rpm", then any other value by its
+/// key. Empty settings read "No values".
+fn settings_summary(settings: &serde_json::Map<String, serde_json::Value>) -> String {
+    use serde_json::Value as V;
+    let plain = |v: &V| match v {
+        V::String(s) => s.clone(),
+        other => other.to_string(),
+    };
+    let preset = |p: &V| {
+        let name = p
+            .get("name")
+            .and_then(V::as_str)
+            .map(str::trim)
+            .filter(|n| !n.is_empty());
+        match (name, p.get("index").and_then(V::as_i64)) {
+            (Some(name), _) => format!("preset \u{2018}{name}\u{2019}"),
+            (None, Some(-1)) => "manual mode".to_owned(),
+            (None, Some(i)) => format!("preset {}", i + 1),
+            (None, None) => format!("preset {}", plain(p)),
+        }
+    };
+    let mut parts: Vec<String> = Vec::new();
+    for key in ["preset", "grindRpm", "feedRpm"] {
+        if let Some(v) = settings.get(key) {
+            parts.push(match key {
+                "preset" => preset(v),
+                "grindRpm" => format!("{} rpm", plain(v)),
+                _ => format!("feed {} rpm", plain(v)),
+            });
+        }
+    }
+    for (key, v) in settings {
+        if !matches!(key.as_str(), "preset" | "grindRpm" | "feedRpm") {
+            parts.push(format!("{key} {}", plain(v)));
+        }
+    }
+    if parts.is_empty() {
+        "No values".to_owned()
+    } else {
+        parts.join(", ")
+    }
 }
 
 /// The Details group.
@@ -1249,16 +1304,24 @@ mod tests {
         assert_eq!(got["grinders"][0]["name"], "BOOKOO Motto 80");
         assert_eq!(got["grinders"][0]["settings"], serde_json::Value::Null);
         assert_eq!(got["grinders"][0]["onDevices"], true);
-        // Only in the recipe: shown, so it can be cleared.
+        // Only in the recipe: shown, so it can be cleared, Crema able to
+        // set the model (fields) or not (a summary, X58(3)).
         let theirs = doc(serde_json::json!([
             {"grinderModel": "niche-zero", "settings": {"grindRpm": 600}},
             {"grinderModel": MOTTO, "settings": {"grindRpm": 1200, "later": 1}}
         ]));
         let got = view(&theirs, serde_json::json!(["niche-zero"]));
-        assert_eq!(got["grinders"].as_array().unwrap().len(), 1);
-        assert_eq!(got["grinders"][0]["onDevices"], false);
+        let rows = got["grinders"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["name"], "Niche Zero");
+        assert_eq!(rows[0]["settable"], serde_json::Value::Null);
+        assert_eq!(rows[0]["summary"], "600 rpm");
+        assert_eq!(rows[0]["onDevices"], true);
+        assert_eq!(rows[1]["onDevices"], false);
+        assert!(rows[1]["settable"].is_object());
+        assert_eq!(rows[1]["summary"], serde_json::Value::Null);
         assert_eq!(
-            got["grinders"][0]["settings"],
+            rows[1]["settings"],
             serde_json::json!({"grindRpm": 1200, "later": 1})
         );
         // Cleared: the other model's entry stays, and the row goes.
@@ -1269,10 +1332,44 @@ mod tests {
             &crate::recipe_edit::recipe_edit_json(&input.to_string()).unwrap(),
         )
         .unwrap();
-        assert_eq!(out["view"]["grinders"], serde_json::json!([]));
+        assert_eq!(out["view"]["grinders"].as_array().unwrap().len(), 1);
         assert_eq!(
             out["doc"]["grinderSettings"][0]["grinderModel"],
             "niche-zero"
+        );
+        // The one Crema can't set clears too, and the group goes.
+        let input = serde_json::json!({"doc": out["doc"], "op": {"type": "setGrinderSettings",
+            "content": {"model": "niche-zero", "settingsJson": null}},
+            "facts": {"library": {"grinderModels": ["niche-zero"]}}});
+        let out: serde_json::Value = serde_json::from_str(
+            &crate::recipe_edit::recipe_edit_json(&input.to_string()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(out["view"]["grinders"], serde_json::json!([]));
+        assert_eq!(out["doc"]["grinderSettings"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn a_model_crema_does_not_know_shows_by_its_id_with_what_it_keeps() {
+        let input = serde_json::json!({"doc": {"v": 1, "id": "recipe:placeholder",
+            "name": "Placeholder", "steps": [{"id": "s_shot0001", "kind": "shot"}],
+            "grinderSettings": [{"grinderModel": "example-grinder",
+                "settings": {"feedRpm": 30, "preset": {"index": 1, "name": " "}, "dial": "4.5"}}],
+            "createdAt": 1, "updatedAt": 1}, "facts": {}});
+        let got: serde_json::Value = serde_json::from_str(
+            &crate::recipe_edit::recipe_editor_view_json(&input.to_string()).unwrap(),
+        )
+        .unwrap();
+        let row = &got["grinders"][0];
+        assert_eq!(row["name"], "example-grinder");
+        assert_eq!(row["settable"], serde_json::Value::Null);
+        assert_eq!(row["summary"], "preset 2, feed 30 rpm, dial 4.5");
+        let empty = serde_json::Map::new();
+        assert_eq!(super::settings_summary(&empty), "No values");
+        let manual = serde_json::json!({"preset": {"index": -1}});
+        assert_eq!(
+            super::settings_summary(manual.as_object().unwrap()),
+            "manual mode"
         );
     }
 }
