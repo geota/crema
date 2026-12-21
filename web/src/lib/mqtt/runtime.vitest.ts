@@ -114,6 +114,8 @@ describe('MqttRuntime', () => {
 			firmware: { running: false, holdsLink: false },
 			de1LinkId: () => linkId,
 			// As the app's: nothing is asked once the authority has ended.
+			hubPickBlocked: async () => null,
+			hubPickBlockedNow: () => null,
 			hubPower: async (wake: boolean, authorized: () => boolean) => {
 				authority.push(authorized);
 				if (!authorized()) return 'Commands are off in Crema';
@@ -261,6 +263,20 @@ describe('MqttRuntime', () => {
 		expect(ids[0]).not.toBe(ids[1]);
 		expect(ids.join()).not.toContain('shared');
 		detach = () => {};
+	});
+
+	it("never sends one broker's shot to the next (#1295 review)", async () => {
+		const c = await linked(1);
+		runtime.noteShot({ id: 'first-broker-shot', effects: { disposition: 'Record', recordedHere: true, replay: false }, endedAt: '2026-12-21T07:00:00Z', yieldG: 36 } as unknown as MqttCompletedShot);
+		await vi.advanceTimersByTimeAsync(1500);
+		expect(c.published.some((p) => p.payload.includes('first-broker-shot'))).toBe(true);
+		// Another broker, same DE1.
+		await vault.save(PASSWORD, false, 'ws://192.168.1.99:1884/');
+		settings.set({ url: 'ws://192.168.1.99:1884' });
+		const next = await linked(2);
+		await vi.advanceTimersByTimeAsync(1500);
+		expect(next.published.some((p) => p.payload.includes('first-broker-shot'))).toBe(false);
+		expect(next.published.some((p) => p.payload.includes('2026-12-21T07:00:00Z'))).toBe(false);
 	});
 
 	it('publishes only a shot that finished while connected, for the bound DE1 (#1295 review)', async () => {

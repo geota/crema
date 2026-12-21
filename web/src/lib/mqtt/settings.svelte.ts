@@ -138,12 +138,18 @@ export class MqttSettingsStore {
 		for (const l of this.#listeners) l();
 	}
 
-	/** Change some fields and save. */
+	/**
+	 * Change some fields and save. Field-level: the change goes over the
+	 * record as stored now, never over this tab's copy, so an edit here can't
+	 * put back a field another tab just changed (commands turned off in one
+	 * tab stay off when another saves a different field, #1295 review).
+	 */
 	update(change: Partial<Omit<MqttShellSettings, 'publish'>> & { publish?: Partial<MqttSettings> }): void {
+		const stored = this.#read();
 		const next = mqttSettingsOf({
-			...this.current,
+			...stored,
 			...change,
-			publish: { ...this.current.publish, ...change.publish }
+			publish: { ...stored.publish, ...change.publish }
 		});
 		this.current = next;
 		writeStore(MQTT_SETTINGS_KEY, next);

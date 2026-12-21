@@ -70,6 +70,10 @@ export interface CommandTarget {
 	 * `authorized` is checked again just before the write.
 	 */
 	hubPower(wake: boolean, authorized: () => boolean): Promise<string | null>;
+	/** Why a profile pick can't go to the DE1 now (it would be queued, deferred or retried), or `null`. */
+	hubPickBlocked(): Promise<string | null>;
+	/** The same checks with no await, repeated at the pick itself. */
+	hubPickBlockedNow(): string | null;
 }
 
 /** Run `command`: `null` when it ran, or why it was refused. */
@@ -85,10 +89,15 @@ export async function runHubCommand(
 				return await target.hubPower(true, authorized);
 			case 'SleepIfIdle':
 				return await target.hubPower(false, authorized);
-			case 'SelectProfile':
+			case 'SelectProfile': {
+				// Applied now or refused (#1295 review): nothing from MQTT
+				// waits in the profile sync without its authority.
+				const blocked = await target.hubPickBlocked();
+				if (blocked !== null) return blocked;
 				// The same live authority as power, at the pick itself.
 				if (!authorized()) return COMMANDS_OFF;
-				return pickProfileFromHub(command.content.id, gates);
+				return target.hubPickBlockedNow() ?? pickProfileFromHub(command.content.id, gates);
+			}
 		}
 	} catch {
 		return "Couldn't reach the DE1";

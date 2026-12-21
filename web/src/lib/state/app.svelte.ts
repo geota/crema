@@ -416,10 +416,14 @@ export interface ReplayCaptureOptions {
 type OrderedCompletion = { event: ShotCompletedEvent; context: ShotCompletionContext; active: ActiveShotData | null };
 type OrdinaryCompletion = OrderedCompletion & { prepared: PreparedOrdinaryShot };
 
+/** A hub's profile pick refused because the DE1 is still taking another change (#1295 review). */
+const HUB_PICK_WAIT = 'The DE1 is still taking another change; try again';
+
 /**
  * The orchestrator. One instance per app. The screen reads {@link state} and
  * calls the action methods; it never touches the core or the BLE layer.
  */
+
 export class CremaApp {
 	/** The reactive UI state — the screen renders `app.state.current`. */
 	readonly state = getCremaUiState();
@@ -4820,6 +4824,31 @@ export class CremaApp {
 			ui.machineStateName === MachineState.SchedIdle ||
 			ui.machineStateName === MachineState.Sleep;
 		return resting && !ui.shotStarting && ui.maintenance === null && !this.#flowAsked && !runLive(this.localRecipeView);
+	}
+
+	/**
+	 * Why a hub's profile pick (#828) can't go to the DE1 now, or `null`. An
+	 * MQTT pick is applied at once or refused, never handed to the profile
+	 * sync to queue, defer or retry without its authority: refused while the
+	 * DE1 isn't ready (it would wait for the next connect), while recipe work
+	 * is queued ahead of it, or while an upload is running or waiting for its
+	 * retry (#1295 review). The async part reads the core's sync status;
+	 * {@link hubPickBlockedNow} repeats the rest at the pick itself.
+	 */
+	async hubPickBlocked(): Promise<string | null> {
+		const now = this.hubPickBlockedNow();
+		if (now !== null) return now;
+		const sync = await this.core.profileSyncStatus();
+		if (sync.uploading || sync.retrying) return HUB_PICK_WAIT;
+		return this.hubPickBlockedNow();
+	}
+
+	/** {@link hubPickBlocked}'s checks that need no await, for the pick itself. */
+	hubPickBlockedNow(): string | null {
+		const ui = this.state.current;
+		if (ui.de1State !== 'ready') return "The DE1 isn't connected";
+		if (this.#recipeQueued > 0 || ui.profileUploadProgress !== null) return HUB_PICK_WAIT;
+		return null;
 	}
 
 	/**

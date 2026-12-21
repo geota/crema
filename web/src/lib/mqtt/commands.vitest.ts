@@ -50,9 +50,28 @@ describe('pickProfileFromHub', () => {
 });
 
 describe('runHubCommand', () => {
+	/** Nothing holds a pick back. */
+	const free = { hubPickBlocked: async () => null, hubPickBlockedNow: () => null };
+
+	it('applies a profile pick now or refuses it, never leaves it to wait (#1295 review)', async () => {
+		const pick = { type: 'SelectProfile', content: { id: 'p-1' } } as const;
+		// It would wait for the next connect, recipe work or an upload: refused.
+		for (const why of ["The DE1 isn't connected", 'The DE1 is still taking another change; try again']) {
+			const g = gates();
+			const target = { ...free, hubPower: async () => null, hubPickBlocked: async () => why };
+			expect(await runHubCommand(pick, target, g, () => true)).toBe(why);
+			expect(g.picked).toEqual([]);
+		}
+		// Something queued while the sync status was read: checked again at the pick.
+		const g = gates();
+		const late = { ...free, hubPower: async () => null, hubPickBlockedNow: () => 'The DE1 is still taking another change; try again' };
+		expect(await runHubCommand(pick, late, g, () => true)).toBe('The DE1 is still taking another change; try again');
+		expect(g.picked).toEqual([]);
+	});
+
 	it('sends power through the one-way asks, never the power button', async () => {
 		const asked: boolean[] = [];
-		const target = { hubPower: async (wake: boolean) => (asked.push(wake), null) };
+		const target = { ...free, hubPower: async (wake: boolean) => (asked.push(wake), null) };
 		expect(await runHubCommand({ type: 'WakeIfAsleep' }, target, gates())).toBeNull();
 		expect(await runHubCommand({ type: 'SleepIfIdle' }, target, gates())).toBeNull();
 		expect(asked).toEqual([true, false]);
@@ -60,13 +79,13 @@ describe('runHubCommand', () => {
 	});
 
 	it("passes on the core's refusal", async () => {
-		const target = { hubPower: async () => "This browser doesn't control the DE1" };
+		const target = { ...free, hubPower: async () => "This browser doesn't control the DE1" };
 		expect(await runHubCommand({ type: 'WakeIfAsleep' }, target, gates())).toBe("This browser doesn't control the DE1");
 	});
 
 	it('a profile pick meets the same live authority as power, at the pick (#1295 review)', async () => {
 		const g = gates();
-		const target = { hubPower: async () => null };
+		const target = { ...free, hubPower: async () => null };
 		const pick = { type: 'SelectProfile', content: { id: 'p-1' } } as const;
 		expect(await runHubCommand(pick, target, g, () => false)).toBe(COMMANDS_OFF);
 		expect(g.picked).toEqual([]);
@@ -75,7 +94,7 @@ describe('runHubCommand', () => {
 	});
 
 	it('says so when the DE1 write fails', async () => {
-		const target = { hubPower: async () => Promise.reject(new Error('GATT')) };
+		const target = { ...free, hubPower: async () => Promise.reject(new Error('GATT')) };
 		expect(await runHubCommand({ type: 'SleepIfIdle' }, target, gates())).toBe("Couldn't reach the DE1");
 	});
 });

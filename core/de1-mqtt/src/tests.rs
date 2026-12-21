@@ -1072,3 +1072,28 @@ fn the_json_bridges_round_trip() {
     assert!(mqtt_settings_check_json(r##"{"baseTopic":"#"}"##).is_err());
     assert!(mqtt_publications_json("{").is_err());
 }
+
+#[test]
+fn only_a_mac_is_normalised_anything_else_is_hashed_verbatim() {
+    let mac = machine_id(None, Some("aa:bb:cc:dd:ee:ff")).unwrap();
+    assert_eq!(machine_id(None, Some("AA-BB-CC-DD-EE-FF")).unwrap(), mac);
+    assert_eq!(machine_id(None, Some("aabbccddeeff")).unwrap(), mac);
+    // Chromium's opaque ids: case and non-hex characters count.
+    let a = machine_id(None, Some("qQ3+aB/cDeF0GhIjKlMnOp==")).unwrap();
+    assert_ne!(
+        machine_id(None, Some("Qq3+Ab/CdEf0gHiJkLmNoP==")).unwrap(),
+        a
+    );
+    assert_ne!(
+        machine_id(None, Some("qQ3/aB+cDeF0GhIjKlMnOp==")).unwrap(),
+        a
+    );
+    assert_ne!(
+        machine_id(None, Some("xQ3+aB/cDeF0GhIjKlMnOp==")).unwrap(),
+        a
+    );
+    assert!(check_machine_id(&a).is_ok());
+    // Not a MAC, though only its hex digits would be.
+    assert_ne!(machine_id(None, Some("aa:bb:cc:dd:ee:ff:00")).unwrap(), mac);
+    assert_eq!(machine_id(None, Some("")), None);
+}

@@ -175,6 +175,9 @@ export class MqttRuntime {
 		// Compared without the password, so it never sits in a string we keep.
 		const key = JSON.stringify({ url: verdict.url, signIn: s.signIn, username, publish: s.publish, machineId });
 		if (key === this.#running && !restart && this.link.status.kind !== 'off') return;
+		// A new broker connection starts with no shots: one made for the
+		// last broker (or connection) is never sent to this one (#1295 review).
+		if (key !== this.#running || restart) this.#forgetShots();
 		this.#running = key;
 		this.link.start({ url: verdict.url, username, password: password ?? undefined, settings: s.publish, machineId });
 	}

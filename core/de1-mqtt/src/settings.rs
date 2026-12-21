@@ -115,16 +115,47 @@ pub fn machine_id(serial: Option<&str>, ble_address: Option<&str>) -> Option<Str
     {
         return Some(serial);
     }
-    let address: String = ble_address?
-        .chars()
-        .filter(char::is_ascii_hexdigit)
-        .map(|c| c.to_ascii_uppercase())
-        .collect();
-    if address.is_empty() {
+    let address = ble_address?;
+    // Nothing to tell one DE1 from another by.
+    if !address.bytes().any(|b| b.is_ascii_alphanumeric()) {
         return None;
     }
-    let digest = Sha256::digest(address.as_bytes());
+    // Only a real MAC (Android's) is normalised, so `aa:bb:…` and
+    // `AABB…` are one DE1. Anything else, such as Chromium's opaque Base64
+    // device id, is hashed verbatim: case and every character count, so two
+    // DE1s never share an id (#1295 review).
+    let key = mac_hex(address).unwrap_or_else(|| address.to_owned());
+    let digest = Sha256::digest(key.as_bytes());
     Some(digest.iter().take(6).map(|b| format!("{b:02x}")).collect())
+}
+
+/// `address` as 12 uppercase hex digits when it is a MAC address
+/// (`AA:BB:CC:DD:EE:FF`, `-` separators, or the 12 digits alone).
+fn mac_hex(address: &str) -> Option<String> {
+    let b = address.as_bytes();
+    let hex: Vec<u8> = match b.len() {
+        12 => b.to_vec(),
+        17 => {
+            let sep = b[2];
+            if !matches!(sep, b':' | b'-') || (2..17).step_by(3).any(|i| b[i] != sep) {
+                return None;
+            }
+            b.iter()
+                .enumerate()
+                .filter(|(i, _)| i % 3 != 2)
+                .map(|(_, c)| *c)
+                .collect()
+        }
+        _ => return None,
+    };
+    if !hex.iter().all(u8::is_ascii_hexdigit) {
+        return None;
+    }
+    Some(
+        hex.iter()
+            .map(|c| char::from(c.to_ascii_uppercase()))
+            .collect(),
+    )
 }
 
 /// The plain topic `leaf` of this machine: `<base>/<id>/<leaf>`.
