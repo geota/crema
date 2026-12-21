@@ -279,7 +279,10 @@ class LibraryController(
     private val historyStore = HistoryStore(app, json).also { store ->
         // What waits in the core, numbered and not yet in the inbox, is part
         // of the one recipe fence (#1047 R2, X66).
-        store.recipeHeadPending = { bridge.recipeWaiting() > 0u || bridge.recipePendingKind() != null }
+        store.recipeHeadPending = {
+            bridge.recipeWaiting() > 0u || bridge.recipePendingKind() != null ||
+                recipeFifoDelegate.isInitialized() && recipeFifo.holds
+        }
         store.recipeRefused = { appendLog(it) }
     }
 
@@ -564,7 +567,10 @@ class LibraryController(
         checkRecipeRoute()
         if (!begin()) return JsonObject(mapOf("refused" to JsonPrimitive(HUB_RECIPE_BUSY)))
         val result = json.parseToJsonElement(apply())
-        intakeNow()
+        // A command for the DE1 (a machine step's Start) goes out as soon as
+        // the caller has the answer: its intake doesn't hold it up.
+        val commands = ((result as? JsonObject)?.get("output") as? JsonObject)?.get("commands") as? JsonArray
+        if (commands.isNullOrEmpty()) intakeNow() else scope.launch { intakeNow() }
         signalRecipeDrain()
         return result as? JsonObject ?: JsonObject(emptyMap())
     }
@@ -804,7 +810,8 @@ class LibraryController(
      */
     private suspend fun intakeNow() {
         if (!recipeRouteOpen || !recipeRouteReady || !recipeFifoDelegate.isInitialized()) return
-        withContext(kotlinx.coroutines.Dispatchers.IO) { intakeRecipeHeads() }
+        // Never cancelled halfway: the tap's answer follows it.
+        withContext(NonCancellable + kotlinx.coroutines.Dispatchers.IO) { intakeRecipeHeads() }
     }
 
     /** Producers only signal; the consumer alone decides what to do. */
@@ -826,7 +833,8 @@ class LibraryController(
             check(recipeConsumer == null) { "Recipe drain consumer already started" }
             recipeConsumer = consumer
             // Work queued before the route was ready is drained at once.
-            if (recipeContexts.isNotEmpty() || recipeInbox.size() > 0) consumer.wake.trySend(Unit)
+            // So is what the route's open queued (a resumed run's change).
+            if (recipeContexts.isNotEmpty() || recipeInbox.size() > 0 || bridge.recipeWaiting() > 0u) consumer.wake.trySend(Unit)
         }
         consumer.job = scope.launch { consumeRecipeSignals(consumer) }
     }

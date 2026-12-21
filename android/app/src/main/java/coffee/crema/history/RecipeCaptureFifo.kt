@@ -57,9 +57,13 @@ internal class RecipeCaptureFifo(
     /** The head's shot handle, built in this process: Undo keeps it. */
     private var built: Pair<String, RecipeShotHandoff>? = null
     /** A commit numbered for a write now that the inbox doesn't hold yet. */
-    private var held: JsonObject? = null
+    @Volatile private var held: JsonObject? = null
     /** A kept discard's plain row (the run had moved on), until it lands. */
-    private var keptOrdinary: String? = null
+    @Volatile private var keptOrdinary: String? = null
+
+    /** A change only this process holds, not yet in the inbox or the store:
+     * part of the recipe fence, as what the core holds is. */
+    val holds: Boolean get() = held != null || keptOrdinary != null
     private var closed = false
 
     /** Nothing waits: none in the core, the inbox or held here. */
@@ -183,7 +187,8 @@ internal class RecipeCaptureFifo(
         // holds is written first, making room.
         synchronized(this) {
             keptOrdinary?.let { raw -> cut.keepOrdinaryRaw(raw); keptOrdinary = null }
-            if (inbox.size() < inbox.capacity) storeHeld()
+            // Nor does a failed store of it stop what is ahead of it.
+            if (inbox.size() < inbox.capacity) runCatching { storeHeld() }
         }
         var done = 0
         while (true) {

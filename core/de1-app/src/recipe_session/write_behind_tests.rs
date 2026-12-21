@@ -1112,6 +1112,17 @@ fn a_reopen_waits_for_what_is_queued() {
     assert_eq!(m.core.recipe_waiting(), waiting, "the queued change stays");
     while m.intake_step() {}
     m.drain();
+    // Nor while a flow runs on the machine: the run's resume would refuse
+    // it once the route was retired.
+    let now = m.now;
+    m.core.on_notification(Source::De1State, &[4, 5], now);
+    let request = m.open_request();
+    assert_eq!(m.core.recipe_reopen_route_json(&request), Ok(false));
+    assert!(m.core.recipe_run_view().is_some(), "the run stays");
+    let now = m.now + 1_000;
+    m.core.on_notification(Source::De1State, &[2, 0], now);
+    while m.intake_step() {}
+    m.drain();
     let request = m.open_request();
     assert_eq!(m.core.recipe_reopen_route_json(&request), Ok(true));
 }

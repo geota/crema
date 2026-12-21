@@ -607,15 +607,24 @@ impl CremaCore {
     /// Reopen the write-behind route after a verdict (X66 item 6), as
     /// [`Self::recipe_open_route_json`] takes it, in one step and only while
     /// nothing waits here: a change queued between the shell's look and a
-    /// retirement would be dropped with it. False, changing nothing, while
-    /// something waits; the shell asks again once it is written.
+    /// retirement would be dropped with it. Nor while a flow runs on the
+    /// machine, which the run's resume refuses. False, changing nothing,
+    /// then; the shell asks again after its next round.
     ///
     /// # Errors
     /// An unreadable request changes nothing; a refused open leaves the
     /// route closed.
     pub fn recipe_reopen_route_json(&mut self, request: &str) -> Result<bool, String> {
         let r: OpenRouteRequest = parse(request)?;
-        if !self.pending_recipe_handoffs.is_empty() {
+        // What the run's resume refuses once the route is retired: a flow
+        // on the machine, or a shot still settling.
+        let machine_busy = self
+            .last_state
+            .and_then(|s| ActiveMode::of(s.state))
+            .is_some()
+            || self.shot_started.is_some()
+            || self.post_shot_settle.is_some();
+        if !self.pending_recipe_handoffs.is_empty() || machine_busy {
             return Ok(false);
         }
         self.recipe_retire_route();
