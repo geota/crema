@@ -231,6 +231,10 @@
 					<StStepper value={d.doseG ?? 18} unit="g" step={rb.shotDoseG.step} decimals={1} min={rb.shotDoseG.min} max={rb.shotDoseG.max} onCommit={(g) => onField({ type: 'shotDoseG', content: { g } })} label="Dose" />
 					{#if d.doseG != null}<button class="ss-clear" onclick={() => onField({ type: 'shotDoseG', content: {} })}>Profile's</button>{/if}
 				</div>
+				{#if d.doseG != null && d.doseG > rb.shotDoseG.max}
+					<!-- A dose saved above the range is kept; the brew clamps it (#1274). -->
+					<p class="ss-issue" data-tier="info" data-testid="ss-dose-runs-as">Runs as {rb.shotDoseG.max} g</p>
+				{/if}
 				<div class="ss-row">
 					<span class="ss-l">Yield</span>
 					<StSegment

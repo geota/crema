@@ -101,6 +101,47 @@ class RecipeDocEditorScreenTest {
         assertEquals(listOf("Sample shot recipe"), vm.ui.value.brewLibrary.docRecipes.map { it.name })
     }
 
+    /** #1274: a dose saved above the range survives a look and a save, and says what runs. */
+    @Test
+    fun `a saved 35 g dose survives open, blur and save, and says it runs as 30 g`() {
+        val vm = vm()
+        vm.setActiveProfile(VmHarness.ownState(vm).profiles.first().id)
+        assertTrue(vm.newRecipeDoc(RecipeDocOwner.PROFILES))
+        compose.setContent { CremaTheme { RecipeDocEditorSheet(vm, owner = RecipeDocOwner.PROFILES) } }
+        compose.waitForIdle()
+        compose.onNodeWithTag("recipe-doc-add-shot").performScrollTo().performClick()
+        compose.waitForIdle()
+        val id = vm.recipeDocEdit.value!!.view.steps.single().id
+        vm.recipeDocEdits.apply(
+            coffee.crema.core.RecipeEditOp.SetStepField(
+                coffee.crema.core.RecipeEditOpSetStepFieldInner(
+                    id,
+                    coffee.crema.core.StepField.ShotDoseG(coffee.crema.core.StepFieldShotDoseGInner(35f)),
+                ),
+            ),
+        )
+        compose.waitForIdle()
+        fun inSheet(text: String) = compose.onNode(hasText(text) and hasAnyAncestor(hasTestTag("recipe-doc-step-sheet")), useUnmergedTree = true)
+        inSheet("Runs as 30 g").performScrollTo().assertExists()
+        inSheet("35.0").performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onNode(hasSetTextAction() and hasText("35") and hasAnyAncestor(hasTestTag("recipe-doc-step-sheet"))).performImeAction()
+        compose.waitForIdle()
+        assertTrue(""""doseG":35.0""" in vm.recipeDocEdit.value!!.doc.toString(), "a look is no edit")
+        inSheet("Runs as 30 g").assertExists()
+
+        compose.onNodeWithTag("recipe-doc-step-done").performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("recipe-doc-name")), useUnmergedTree = true)
+            .performScrollTo().performTextInput("Sample dose recipe")
+        compose.onNodeWithTag("recipe-doc-save").assertIsEnabled().performClick()
+        compose.waitForIdle()
+        VmHarness.idle()
+        val saved = vm.ui.value.brewLibrary.docRecipes.single { it.name == "Sample dose recipe" }
+        assertTrue(vm.openRecipeDoc(RecipeDocOwner.PROFILES, saved.id))
+        assertTrue(""""doseG":35.0""" in vm.recipeDocEdit.value!!.doc.toString(), "saved as it was")
+    }
+
     /** #1274 review: a shot's ratio yield (an imported 1:2) shows and edits as a ratio, as on web. */
     @Test
     fun `a ratio yield stays a ratio in the step sheet`() {

@@ -311,6 +311,8 @@ private fun ShotFields(vm: MainViewModel, detail: StepDetail.Shot, ro: Boolean, 
     }
     val b = CoreBounds.recipe
     OptionalStepper("Dose", s.doseG, "g", b.shotDoseG.inc, b.shotDoseG.lo, b.shotDoseG.hi, 18f, ro) { field(StepField.ShotDoseG(StepFieldShotDoseGInner(it))) }
+    // A dose saved above the range is kept; the brew clamps it (#1274).
+    s.doseG?.takeIf { it > b.shotDoseG.hi }?.let { Note("Runs as ${fmt("%.0f", b.shotDoseG.hi)} g") }
     // A ratio yield (an imported 1:2 shot) is edited as a ratio, as on web; Set starts grams.
     when (val y = s.yieldTarget) {
         is YieldTarget.Ratio ->

@@ -6,4 +6,5 @@
 - **The recipe editors take the same ranges on web and Android** — and a value
   sent to the machine stops where the machine's own controls do: a shot's dose
   5–30 g, a Water step 20–250 g or up to 6 × the shot. A saved recipe outside
-  them keeps its values.
+  them keeps its values, and opening a field without changing it no longer
+  changes it. A saved dose above 30 g says "Runs as 30 g", as the shot does.
