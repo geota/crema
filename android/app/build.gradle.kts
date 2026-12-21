@@ -317,6 +317,14 @@ android {
 
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        // HiveMQ's client (#827) and Netty: version stamps each module ships
+        // its own copy of, GraalVM native-image configs, CDI and Dagger
+        // metadata. Nothing reads them on Android.
+        resources.excludes += "/META-INF/io.netty.versions.properties"
+        resources.excludes += "/META-INF/INDEX.LIST"
+        resources.excludes += "/META-INF/native-image/**"
+        resources.excludes += "/META-INF/beans.xml"
+        resources.excludes += "/META-INF/com.google.dagger_dagger.version"
     }
 }
 
@@ -450,6 +458,14 @@ dependencies {
     implementation("io.ktor:ktor-client-okhttp:$ktor")
     implementation("io.ktor:ktor-client-websockets:$ktor")
 
+    // Home automation (#827): HiveMQ's MQTT 5 client, Apache-2.0, as are
+    // what it pulls (RxJava 2, Netty 4.1 over TCP, JCTools, Dagger). MQTT 5
+    // for Retain Handling 2 on the command topics and the Maximum Packet
+    // Size; Paho's Android service is unmaintained. Pinned exactly: bump
+    // deliberately and rerun the MQTT tests and the release size check.
+    // Plain TCP only for now; no WebSocket module.
+    implementation("com.hivemq:hivemq-mqtt-client:1.4.2")
+
     // JVM unit tests for pure shell logic (no device / FFI). kotlin-test mapped
     // onto the JUnit 4 runner AGP's unit-test task uses.
     testImplementation("org.jetbrains.kotlin:kotlin-test-junit:2.5.0")
@@ -464,6 +480,10 @@ dependencies {
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
     testImplementation("io.ktor:ktor-client-mock:$ktor")
     testImplementation("com.squareup.okhttp3:mockwebserver3:5.5.1")
+    // Netty's MQTT codec (#827), on the Netty version HiveMQ's client pulls:
+    // a small broker in the test JVM reads exactly what the adapter sends
+    // (MQTT 5 CONNECT, the will, Retain Handling 2, the DISCONNECT reason).
+    testImplementation("io.netty:netty-codec-mqtt:4.1.140.Final")
     // The desktop JNA jar (same version as the @aar above) carries the host
     // libjnidispatch, so JVM tests can load the HOST build of the Rust core
     // (cargoBuildHostCore below) — MainUiState's defaults and MainViewModel
