@@ -2,6 +2,8 @@ package coffee.crema.settings
 
 import coffee.crema.core.SawModelLoad
 import coffee.crema.persist.SafeFile
+import coffee.crema.persist.StoreHealth
+import coffee.crema.persist.Stores
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -62,6 +64,23 @@ class FlowCalibrationStoreTest {
         )
         assertEquals(bad, stored().readText())
         assertFalse(quarantined().exists())
+    }
+
+    /** A restore's plan is told the ledger's health (#1273), as on web: one the seed kept aside stays damaged for the session. */
+    @Test
+    fun theSeedRecordsTheLedgersHealth() = runTest {
+        val store = store()
+        store.seed({ ABSENT }, {})
+        assertEquals(StoreHealth.ABSENT, Stores.health(stored()))
+        stored().writeText(ledger)
+        store.seed({ """{"type":"Loaded"}""" }, {})
+        assertEquals(StoreHealth.OK, Stores.health(stored()))
+        val bad = """{"unreadable":true}"""
+        stored().writeText(bad)
+        store.seed({ """{"type":"Corrupt","content":{"raw":${JsonPrimitive(bad)},"error":"invalid shape"}}""" }, {})
+        assertEquals(StoreHealth.DAMAGED, Stores.health(stored()))
+        store.seed({ ABSENT }, {})
+        assertEquals(StoreHealth.DAMAGED, Stores.health(stored()), "for the session")
     }
 
     @Test

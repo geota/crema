@@ -4,7 +4,10 @@ import android.content.Context
 import coffee.crema.core.SawModelLoad
 import coffee.crema.persist.SafeFile
 import coffee.crema.persist.SafeLoad
+import coffee.crema.persist.StoreHealth
+import coffee.crema.persist.Stores
 import coffee.crema.persist.eraseStore
+import coffee.crema.persist.healthOf
 import coffee.crema.persist.inSaveOrder
 import coffee.crema.persist.loadItem
 import kotlinx.coroutines.Dispatchers
@@ -40,8 +43,13 @@ class FlowCalibrationStore(private val dir: File) {
 
     suspend fun load(): String? = withContext(Dispatchers.IO) { loadNow() }
 
-    private fun loadNow(): String? =
-        (loadItem(file, what = null, open = true) { Json.parseToJsonElement(it); it } as? SafeLoad.Loaded)?.value
+    private fun loadNow(): String? {
+        val outcome = loadItem(file, what = null, open = true) { Json.parseToJsonElement(it); it }
+        // Its health for a restore's plan, as web reports it: a ledger the seed
+        // kept aside stays damaged for the session.
+        if (Stores.health(file) != StoreHealth.DAMAGED) Stores.noteHealth(file, healthOf(outcome))
+        return (outcome as? SafeLoad.Loaded)?.value
+    }
 
     /** Whether the blob landed; ordinary learning saves may retry on the next shot. */
     suspend fun save(json: String): Boolean = inSaveOrder(file) {
@@ -96,6 +104,7 @@ class FlowCalibrationStore(private val dir: File) {
             // Any throw below leaves saves refused: fail closed.
             seeded = false
             val outcome = SawModelStore.decode(loadIntoCore(blob ?: loadNow()))
+            if (outcome is SawModelLoad.Corrupt) Stores.noteHealth(file, StoreHealth.DAMAGED)
             val kept = outcome !is SawModelLoad.Corrupt || runCatching {
                 SafeFile.write(quarantine, outcome.content.raw, keepBackup = false)
                 file.delete()

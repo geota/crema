@@ -179,7 +179,7 @@ class StoreRegistryVmTest {
     fun `a restore is told the health of every store the registry reports, damaged ones too`() {
         val reported = Store.restoreHealth
         assertEquals(
-            listOf("shots", "beans", "profiles", "recipes", "customMethods", "recipeMeta", "settings", "maintenance", "profileMeta", "profileMeta"),
+            listOf("shots", "beans", "profiles", "recipes", "customMethods", "recipeMeta", "settings", "maintenance", "profileMeta", "profileMeta", "flowCalibration"),
             reported.map { it.restore!!.health },
         )
         // Each one's file unreadable, the history's aside (it has its own tests).

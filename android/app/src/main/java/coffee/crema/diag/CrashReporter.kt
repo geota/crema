@@ -48,6 +48,12 @@ object CrashReporter {
         runCatching { rustLog(ctx).writeText("") }
     }
 
+    /** Erase all data: every crash report and the Rust panic log. The names that stayed. */
+    fun erase(ctx: Context): List<String> =
+        listOf(reportFile(ctx), File(dir(ctx), "last-crash.txt.tmp"), rustLog(ctx))
+            .filterNot { runCatching { it.delete() || !it.exists() }.getOrDefault(false) }
+            .map { "diag/${it.name}" }
+
     /**
      * A user-shareable diagnostics snapshot built on demand — for a bug report
      * when the app *misbehaved* but didn't crash (so there's no pending report).
