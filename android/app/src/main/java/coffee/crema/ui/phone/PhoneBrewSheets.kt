@@ -584,6 +584,7 @@ private fun QcCell(
                         fullKeyboard = fullKeyboard,
                         initialText = blank?.editText,
                         onText = onText,
+                        commitUnchanged = blank != null,
                     ) {
                         Text(
                             blank?.text ?: fmt(value),

@@ -7,7 +7,7 @@
 	 * stops steam (#857) the finish is measured and the time is its backstop.
 	 */
 	import CaretRightIcon from 'phosphor-svelte/lib/CaretRightIcon';
-	import { quickControlBounds } from '#lib/core/bounds.js';
+	import { recipeEditorBounds } from '#lib/core/bounds.js';
 	import type { Container, StepField, SteamStepTime } from '#lib/core/crema-core.js';
 	import StSegment from '#lib/components/settings/StSegment.svelte';
 	import StSelect from '#lib/components/settings/StSelect.svelte';
@@ -38,9 +38,10 @@
 		onChooseJug: () => void;
 	} = $props();
 
-	const { milks: offered, newMilkG, minSteamS } = steamStepOptions();
+	const { milks: offered, newMilkG } = steamStepOptions();
 	const steam = getSteamMilkStore();
-	const { steamTimeS, steamTempC } = quickControlBounds();
+	// The core's recipe editor table (#1240), as Android's.
+	const rb = recipeEditorBounds();
 	const prefs = $derived(getSettingsStore().current);
 	const byMilk = $derived(d.milkG != null);
 	const milk = $derived(d.milk ?? offered[0].id);
@@ -71,7 +72,7 @@
 {#if d.milkG != null}
 	<div class="ss-row">
 		<span class="ss-l">Milk</span>
-		<StStepper value={d.milkG} unit="g" step={5} min={10} max={1000} onCommit={(g) => onField({ type: 'milkG', content: { g } })} label="Milk" labelHidden />
+		<StStepper value={d.milkG} unit="g" step={rb.milkG.step} min={rb.milkG.min} max={rb.milkG.max} onCommit={(g) => onField({ type: 'milkG', content: { g } })} label="Milk" labelHidden />
 	</div>
 	<div class="ss-row">
 		<span class="ss-l">Milk type</span>
@@ -80,7 +81,7 @@
 	<div class="ss-row">
 		<span class="ss-l">Finish</span>
 		{#if !measured}<span class="about">≈</span>{/if}
-		<StStepper value={d.finishC ?? d.milkFinishC} unit="°C" min={40} max={75} onCommit={(c) => onField({ type: 'finishC', content: { c } })} label="Finish" labelHidden />
+		<StStepper value={d.finishC ?? d.milkFinishC} unit="°C" step={rb.finishC.step} min={rb.finishC.min} max={rb.finishC.max} onCommit={(c) => onField({ type: 'finishC', content: { c } })} label="Finish" labelHidden />
 		{#if d.finishC != null}<button class="ss-clear" onclick={() => onField({ type: 'finishC', content: {} })}>{milkName(milk)}’s {d.milkFinishC} °C</button>{/if}
 		{#if measured}<span class="src long measured">Measured by {probeName(measured.source)} <BetaChip label="Alpha" small /></span>
 		{:else}<span class="src long">{d.finishC == null ? `${milkName(milk)}’s. ` : ''}Estimated, not measured</span>{/if}
@@ -102,7 +103,7 @@
 		<span class="ro">≈ {secondsText(worked.seconds ?? 0)}</span>
 		<span class="src long">From your calibration at {flowText(steam.view?.flowMlS)}</span>
 	{:else}
-		<StStepper value={d.steamS ?? machineS} unit="s" min={minSteamS} max={steamTimeS.max} onCommit={(s) => onField({ type: 'steamS', content: { s } })} label="Steam time" labelHidden />
+		<StStepper value={d.steamS ?? machineS} unit="s" step={rb.steamS.step} min={rb.steamS.min} max={rb.steamS.max} onCommit={(s) => onField({ type: 'steamS', content: { s } })} label="Steam time" labelHidden />
 		{#if d.steamS != null}<button class="ss-clear" onclick={() => onField({ type: 'steamS', content: {} })}>Machine’s</button>{:else}<span class="src">Machine’s</span>{/if}
 		{#if !byMilk}<span class="src long">Up to 120 s</span>{/if}
 	{/if}
@@ -114,7 +115,7 @@
 </div>
 <div class="ss-row">
 	<span class="ss-l">Steam heater</span>
-	<StStepper value={d.steamTempC ?? machineC} unit="°C" min={steamTempC.min} max={steamTempC.max} onCommit={(c) => onField({ type: 'steamTempC', content: { c } })} label="Steam heater" labelHidden />
+	<StStepper value={d.steamTempC ?? machineC} unit="°C" step={rb.steamTempC.step} min={rb.steamTempC.min} max={rb.steamTempC.max} onCommit={(c) => onField({ type: 'steamTempC', content: { c } })} label="Steam heater" labelHidden />
 	{#if d.steamTempC != null}<button class="ss-clear" onclick={() => onField({ type: 'steamTempC', content: {} })}>Machine’s</button>{:else}<span class="src">Machine’s</span>{/if}
 </div>
 

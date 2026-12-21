@@ -56,6 +56,10 @@ import coffee.crema.ui.steamSeconds
 import coffee.crema.ui.steamStepOptions
 import coffee.crema.ui.stepReason
 import coffee.crema.ui.theme.JetBrainsMono
+import coffee.crema.ui.CoreBounds
+import coffee.crema.ui.hi
+import coffee.crema.ui.inc
+import coffee.crema.ui.lo
 
 /**
  * A Steam step's rows in its sheet (#856, design sections 1 to 5): by milk
@@ -89,7 +93,7 @@ internal fun SteamStepRows(
         enabled = !readOnly,
     )
     if (milkG != null) {
-        Stepper("Milk", milkG, "g", 10.0, 1000.0, readOnly, step = 5.0) { onField(StepField.MilkG(StepFieldMilkGInner(it))) }
+        Stepper("Milk", milkG, "g", CoreBounds.recipe.milkG.lo, CoreBounds.recipe.milkG.hi, readOnly, step = CoreBounds.recipe.milkG.inc) { onField(StepField.MilkG(StepFieldMilkGInner(it))) }
         RowLabel("Milk type")
         val milk = d.milk ?: steamStepOptions.milks.first().id
         // A milk from a newer Crema stays in the list as it is.
@@ -101,7 +105,7 @@ internal fun SteamStepRows(
             onKeyChange = { onField(StepField.Milk(StepFieldMilkInner(it))) },
             modifier = Modifier.testTag("recipe-step-milk-type"),
         )
-        Stepper("Finish", d.finishC ?: d.milkFinishC, "°C", 40.0, 75.0, readOnly, about = measured == null) { onField(StepField.FinishC(StepFieldFinishCInner(it))) }
+        Stepper("Finish", d.finishC ?: d.milkFinishC, "°C", CoreBounds.recipe.finishC.lo, CoreBounds.recipe.finishC.hi, readOnly, step = CoreBounds.recipe.finishC.inc, about = measured == null) { onField(StepField.FinishC(StepFieldFinishCInner(it))) }
         OwnOr(
             own = d.finishC != null,
             note = if (measured != null) "Measured by ${probeName(measured.source)}" else if (d.finishC == null) "${milkName(milk)}’s. Estimated, not measured" else "Estimated, not measured",
@@ -124,7 +128,7 @@ internal fun SteamStepRows(
         Text("≈ ${steamSeconds(worked)}", style = TextStyle(fontFamily = JetBrainsMono, fontSize = 16.sp, fontWeight = FontWeight.Medium), color = MaterialTheme.colorScheme.onSurface)
         Note("From your calibration at ${flowText(flow)}")
     } else {
-        Stepper("Steam time", d.steamS ?: time?.seconds ?: ui.qcSteamTimeS, "s", steamStepOptions.minSteamS.toDouble(), QcSteam.MAX_TIME_S, readOnly) { onField(StepField.SteamS(StepFieldSteamSInner(it))) }
+        Stepper("Steam time", d.steamS ?: time?.seconds ?: ui.qcSteamTimeS, "s", CoreBounds.recipe.steamS.lo, CoreBounds.recipe.steamS.hi, readOnly, step = CoreBounds.recipe.steamS.inc) { onField(StepField.SteamS(StepFieldSteamSInner(it))) }
         val most = "Up to ${steamSeconds(QcSteam.MAX_TIME_S.toFloat())}".takeIf { milkG == null }
         OwnOr(own = d.steamS != null, note = if (d.steamS == null) listOfNotNull("Machine’s", most).joinToString(". ") else most, reset = "Machine’s", readOnly = readOnly) {
             onField(StepField.SteamS(StepFieldSteamSInner(null)))
@@ -137,7 +141,7 @@ internal fun SteamStepRows(
         )
         if (why.calibrate) CremaButton(onCalibrate, variant = CremaButtonVariant.Text, label = "Calibrate")
     }
-    Stepper("Steam heater", d.steamTempC ?: ui.qcSteamTempC, "°C", QcSteam.MIN_TEMP_C, QcSteam.MAX_TEMP_C, readOnly) { onField(StepField.SteamTempC(StepFieldSteamTempCInner(it))) }
+    Stepper("Steam heater", d.steamTempC ?: ui.qcSteamTempC, "°C", CoreBounds.recipe.steamTempC.lo, CoreBounds.recipe.steamTempC.hi, readOnly, step = CoreBounds.recipe.steamTempC.inc) { onField(StepField.SteamTempC(StepFieldSteamTempCInner(it))) }
     OwnOr(own = d.steamTempC != null, note = "Machine’s".takeIf { d.steamTempC == null }, reset = "Machine’s", readOnly = readOnly) {
         onField(StepField.SteamTempC(StepFieldSteamTempCInner(null)))
     }

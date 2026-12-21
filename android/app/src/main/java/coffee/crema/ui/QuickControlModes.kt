@@ -3,9 +3,12 @@ package coffee.crema.ui
 import coffee.crema.core.BrewDefaultsBounds
 import coffee.crema.core.ProfileEditorBounds
 import coffee.crema.core.QuickControlBounds
+import coffee.crema.core.RecipeEditorBounds
+import coffee.crema.core.StepRange
 import coffee.crema.core.brewDefaultsBoundsJson
 import coffee.crema.core.profileEditorBoundsJson
 import coffee.crema.core.quickControlBoundsJson
+import coffee.crema.core.recipeEditorBoundsJson
 
 /*
  * Quick-Controls / brew-sheet per-stepper "mode" — which sub-value each combined
@@ -117,7 +120,23 @@ internal object CoreBounds {
     val editor: ProfileEditorBounds by lazy {
         boundsJson.decodeFromString(ProfileEditorBounds.serializer(), load("profile editor ranges", ::profileEditorBoundsJson))
     }
+
+    /** The recipe editor's ranges (#1240): a step's fields and a hand brew's,
+     *  the same on web, and what an import fits a file to. They apply when a
+     *  field is edited; a saved recipe outside them shows its own values. */
+    val recipe: RecipeEditorBounds by lazy {
+        boundsJson.decodeFromString(RecipeEditorBounds.serializer(), load("recipe editor ranges", ::recipeEditorBoundsJson))
+    }
 }
+
+/** A table range's lowest value, for a stepper. */
+internal val StepRange.lo: Double get() = min.toDouble()
+
+/** A table range's highest value, for a stepper. */
+internal val StepRange.hi: Double get() = max.toDouble()
+
+/** A table range's step, for a stepper. */
+internal val StepRange.inc: Double get() = step.toDouble()
 
 /**
  * Quick-Controls steam values, read from the core's table ([CoreBounds]). The

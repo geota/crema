@@ -597,6 +597,44 @@ class CoreLaneTest {
         assertEquals(listOf(WriteTarget.De1MmrRequest to false, WriteTarget.De1RequestedState to false), de1)
     }
 
+    /** X60, #1271 review: the urgent Stop overtakes the queue, so a machine-state
+     *  write queued before it is dropped as it leaves the queue; one queued after goes. */
+    @Test
+    fun `a Stop drops the machine-state writes queued before it`() = runTest {
+        val slow = CompletableDeferred<Unit>()
+        val written = mutableListOf<Byte>()
+        val lane = CoreLane(
+            scope = this,
+            json = coreJson,
+            log = { log += it },
+            writeDe1 = { target, data, urgent, _, guard, _ ->
+                // A plain write waits behind a slow GATT op (an upload); its guard runs at the head.
+                if (!urgent) slow.await()
+                if (guard?.invoke() == false) {
+                    false
+                } else {
+                    if (target == WriteTarget.De1RequestedState) written += data.single()
+                    true
+                }
+            },
+            writeScale = {},
+            profileWriteFailed = { EMPTY },
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        lane.applyOutput(CoreOutput(emptyList(), listOf(write(WriteTarget.De1RequestedState, 5))))
+        runCurrent()
+        lane.applyOutput(CoreOutput(emptyList(), listOf(Command.Stop)))
+        runCurrent()
+        assertEquals(listOf<Byte>(2), written, "the Stop goes first, on the urgent lane")
+        slow.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf<Byte>(2), written, "the queued Steam is dropped: Idle is the last state written")
+        assertTrue(log.any { it == "Machine-state write 5 dropped: a Stop came after it" }, log.toString())
+        lane.applyOutput(CoreOutput(emptyList(), listOf(write(WriteTarget.De1RequestedState, 5))))
+        advanceUntilIdle()
+        assertEquals(listOf<Byte>(2, 5), written, "a start asked after the Stop goes")
+    }
+
     @Test
     fun `a stop command is urgent, one at a time, and cancelled by a cancel`() = runTest {
         val wedged = CompletableDeferred<Boolean>()
@@ -660,11 +698,21 @@ class CoreLaneTest {
 
     @Test
     fun `the stop byte is the core's Idle request`() {
+        val bridge = coffee.crema.core.CremaBridge()
+        // To a sleeping machine the core's Idle is a wake, a plain write of its Idle byte.
+        bridge.onNotification(coffee.crema.core.NotificationSource.DE1_STATE, byteArrayOf(0, 0), 1uL)
         val out = coreJson.decodeFromString(
             CoreOutput.serializer(),
-            coffee.crema.core.CremaBridge().requestMachineState(coffee.crema.core.MachineRequest.IDLE),
+            bridge.requestMachineState(coffee.crema.core.MachineRequest.IDLE),
         )
         assertEquals(listOf(write(WriteTarget.De1RequestedState, 2)), out.commands)
+        // Awake, the user's Idle is the urgent lane's Stop (X60).
+        bridge.onNotification(coffee.crema.core.NotificationSource.DE1_STATE, byteArrayOf(2, 0), 2uL)
+        val stop = coreJson.decodeFromString(
+            CoreOutput.serializer(),
+            bridge.requestMachineState(coffee.crema.core.MachineRequest.IDLE),
+        )
+        assertEquals(listOf<Command>(Command.Stop), stop.commands)
     }
 
     private companion object {

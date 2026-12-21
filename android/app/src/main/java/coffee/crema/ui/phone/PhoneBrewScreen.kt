@@ -7,6 +7,8 @@ import coffee.crema.ui.rememberVessel
 import coffee.crema.ui.steamDone
 import coffee.crema.ui.steamRun
 import coffee.crema.ui.tileVessel
+import coffee.crema.ui.components.recordPressShown
+import coffee.crema.ui.components.rememberPressShown
 import coffee.crema.ui.components.rememberVesselSheet
 import coffee.crema.ui.vesselsHere
 import coffee.crema.ui.components.VesselSheets
@@ -412,9 +414,10 @@ fun PhoneBrewScreen(
                     targetsKnown = !ui.awaitingHubValues,
                     tempUnit = ui.tempUnit,
                     connected = connected,
-                    onSteam = { if (ui.machineStateName == MachineState.Steam) vm.stopShot() else vm.steam() },
-                    onWater = { if (ui.machineStateName == MachineState.HotWater) vm.stopShot() else vm.hotWater() },
-                    onFlush = vm::flush,
+                    // X60: each acts on what it showed when touched (Stop or its start).
+                    onSteam = { stop -> vm.modeTap(MachineState.Steam, stop) },
+                    onWater = { stop -> vm.modeTap(MachineState.HotWater, stop) },
+                    onFlush = { stop -> vm.modeTap(MachineState.HotWaterRinse, stop) },
                     steamTemp = live.steamTemp,
                     steamProbeSub = ui.probeButtonLine(phone = true),
                     machineSubstate = ui.machineSubstate,
@@ -1926,9 +1929,10 @@ private fun ModeCluster(
     targetsKnown: Boolean,
     tempUnit: String,
     connected: Boolean,
-    onSteam: () -> Unit,
-    onWater: () -> Unit,
-    onFlush: () -> Unit,
+    /** Steam, Water and Flush: true when the pill showed its run's Stop at the touch (X60). */
+    onSteam: (Boolean) -> Unit,
+    onWater: (Boolean) -> Unit,
+    onFlush: (Boolean) -> Unit,
     /** Live steam-boiler reading + wire substate — drive the pill glyphs. */
     steamTemp: Float?,
     machineSubstate: String?,
@@ -1956,7 +1960,7 @@ private fun ModeCluster(
             else "${deg(targets.steamTempC)} · ${targets.steamTimeoutS.toInt()}s",
             "cloud", tel.modeSteam,
             active = steaming,
-            enabled = connected, atTemperature = steamHot, onTap = onSteam, modifier = Modifier.weight(1f),
+            enabled = connected, atTemperature = steamHot, onTap = onSteam, modifier = Modifier.weight(1f).testTag("brew-steam"),
         )
         ModePill(
             "Water",
@@ -1965,7 +1969,7 @@ private fun ModeCluster(
             else hotWaterTarget?.let { "${hotWaterCompactAmount(it)} · ${deg(targets.hotWaterTempC)}" } ?: deg(targets.hotWaterTempC),
             "drop", tel.modeWater,
             active = dispensing,
-            enabled = connected, atTemperature = groupHot, onTap = onWater, modifier = Modifier.weight(1f),
+            enabled = connected, atTemperature = groupHot, onTap = onWater, modifier = Modifier.weight(1f).testTag("brew-water"),
         )
         ModePill(
             "Flush",
@@ -1974,7 +1978,7 @@ private fun ModeCluster(
             else "${targets.flushTimeS.toInt()}s purge",
             "sparkle", tel.modeFlush,
             active = flushing,
-            enabled = connected, atTemperature = groupHot, onTap = onFlush, modifier = Modifier.weight(1f),
+            enabled = connected, atTemperature = groupHot, onTap = onFlush, modifier = Modifier.weight(1f).testTag("brew-flush"),
         )
     }
 }
@@ -2057,16 +2061,18 @@ private fun ModePill(
     /** Heater up to temperature — dims the GLYPH only. `enabled` already
      *  greys the whole pill for "not pressable"; a cold heater IS pressable. */
     atTemperature: Boolean,
-    onTap: () -> Unit, modifier: Modifier = Modifier,
+    /** True when the pill showed its run's Stop (`active`) at the touch (X60). */
+    onTap: (Boolean) -> Unit, modifier: Modifier = Modifier,
 ) {
+    val shown = rememberPressShown(showsStop = active)
     val bg = color.copy(alpha = 0.16f).blendOverSurface(MaterialTheme.colorScheme.surfaceContainer)
     Surface(
-        onClick = onTap,
+        onClick = { onTap(shown.take()) },
         enabled = enabled,
         shape = RoundedCornerShape(12.dp),
         color = bg,
         border = if (active) androidx.compose.foundation.BorderStroke(1.5.dp, color) else null,
-        modifier = modifier.alpha(if (enabled) 1f else 0.55f),
+        modifier = modifier.alpha(if (enabled) 1f else 0.55f).recordPressShown(shown),
     ) {
         Column(
             Modifier.padding(vertical = 9.dp, horizontal = 4.dp),
