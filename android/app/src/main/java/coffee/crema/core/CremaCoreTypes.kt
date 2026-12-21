@@ -8625,7 +8625,9 @@ data class MqttCommandRequest (
 	val pinned: List<MqttPinnedProfile>,
 	val topic: String,
 	/// The message as received, UTF-8.
-	val payload: String
+	val payload: String,
+	/// The broker flagged it retained.
+	val retained: Boolean
 )
 
 /// The machine, for the device block.
@@ -15035,6 +15037,12 @@ data class MqttInboundRefusedInner (
 	val publication: Publication
 )
 
+/// Generated type representing the anonymous struct variant `Ignored` of the `MqttInbound` Rust enum
+@Serializable
+data class MqttInboundIgnoredInner (
+	val reason: String
+)
+
 /// What one received message asks.
 @Serializable
 sealed class MqttInbound {
@@ -15051,6 +15059,10 @@ sealed class MqttInbound {
 	@Serializable
 	@SerialName("Refused")
 	data class Refused(val content: MqttInboundRefusedInner): MqttInbound()
+	/// Not run, and nothing to publish: log the reason. A retained command.
+	@Serializable
+	@SerialName("Ignored")
+	data class Ignored(val content: MqttInboundIgnoredInner): MqttInbound()
 	/// Home Assistant came online: publish discovery and the state again.
 	@Serializable
 	@SerialName("HomeAssistantOnline")

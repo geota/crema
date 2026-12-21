@@ -63,6 +63,8 @@ pub struct MqttCommandRequest {
     pub topic: String,
     /// The message as received, UTF-8.
     pub payload: String,
+    /// The broker flagged it retained.
+    pub retained: bool,
 }
 
 /// [`mqtt_machine_id_json`]'s request.
@@ -179,5 +181,6 @@ pub fn parse_mqtt_command_json(request_json: &str) -> Result<String, String> {
         &r.pinned,
         &r.topic,
         r.payload.as_bytes(),
+        r.retained,
     )?)
 }

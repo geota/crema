@@ -8312,6 +8312,8 @@ export interface MqttCommandRequest {
 	topic: string;
 	/** The message as received, UTF-8. */
 	payload: string;
+	/** The broker flagged it retained. */
+	retained: boolean;
 }
 
 /** The machine, for the device block. */
@@ -14170,6 +14172,10 @@ export type MqttInbound =
 	| { type: "Refused", content: {
 	reason: string;
 	publication: Publication;
+}}
+	/** Not run, and nothing to publish: log the reason. A retained command. */
+	| { type: "Ignored", content: {
+	reason: string;
 }}
 	/** Home Assistant came online: publish discovery and the state again. */
 	| { type: "HomeAssistantOnline", content?: undefined }

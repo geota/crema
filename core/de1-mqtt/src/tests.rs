@@ -464,6 +464,7 @@ fn command(now: &MqttInputs, leaf: &str, payload: &str) -> MqttInbound {
         &pinned(),
         &format!("crema/{ID}/{leaf}"),
         payload.as_bytes(),
+        false,
     )
     .unwrap()
 }
@@ -584,30 +585,33 @@ fn nothing_runs_past_the_gates() {
                     commands,
                     ..settings()
                 };
-                for leaf in ["power/set", "profile/set"] {
-                    for payload in payloads {
-                        let topic = format!("crema/{ID}/{leaf}");
-                        let inbound =
-                            parse_mqtt_command(&s, ID, &now, &pinned(), &topic, payload).unwrap();
-                        let MqttInbound::Run { command } = inbound else {
-                            continue;
-                        };
-                        runs += 1;
-                        let case = format!("{state:?} {readiness:?} {leaf} {payload:?}");
-                        assert!(commands && connected && !firmware_update, "{case}");
-                        assert_ne!(readiness, MqttReadiness::Syncing, "{case}");
-                        let asleep =
-                            matches!(state, MachineState::Sleep | MachineState::GoingToSleep);
-                        let idle = matches!(state, MachineState::Idle | MachineState::SchedIdle);
-                        match command {
-                            MqttCommand::Wake => assert!(asleep, "{case}"),
-                            MqttCommand::Sleep => {
-                                assert!(idle && !readiness.making(), "{case}");
-                            }
-                            MqttCommand::SelectProfile { id } => {
-                                assert_eq!(id, "p-2", "{case}");
-                                assert!((asleep || idle) && !readiness.making(), "{case}");
-                            }
+                for (leaf, payload, retained) in ["power/set", "profile/set"]
+                    .into_iter()
+                    .flat_map(|leaf| payloads.map(|p| (leaf, p)))
+                    .flat_map(|(leaf, p)| [(leaf, p, false), (leaf, p, true)])
+                {
+                    let topic = format!("crema/{ID}/{leaf}");
+                    let inbound =
+                        parse_mqtt_command(&s, ID, &now, &pinned(), &topic, payload, retained)
+                            .unwrap();
+                    let MqttInbound::Run { command } = inbound else {
+                        continue;
+                    };
+                    runs += 1;
+                    let case = format!("{state:?} {readiness:?} {leaf} {payload:?}");
+                    assert!(!retained, "a retained message ran: {case}");
+                    assert!(commands && connected && !firmware_update, "{case}");
+                    assert_ne!(readiness, MqttReadiness::Syncing, "{case}");
+                    let asleep = matches!(state, MachineState::Sleep | MachineState::GoingToSleep);
+                    let idle = matches!(state, MachineState::Idle | MachineState::SchedIdle);
+                    match command {
+                        MqttCommand::Wake => assert!(asleep, "{case}"),
+                        MqttCommand::Sleep => {
+                            assert!(idle && !readiness.making(), "{case}");
+                        }
+                        MqttCommand::SelectProfile { id } => {
+                            assert_eq!(id, "p-2", "{case}");
+                            assert!((asleep || idle) && !readiness.making(), "{case}");
                         }
                     }
                 }
@@ -658,6 +662,7 @@ fn commands_are_refused_while_off_disconnected_updating_or_syncing() {
         &pinned(),
         "crema/de1-0042/power/set",
         b"OFF",
+        false,
     )
     .unwrap();
     assert_eq!(refused(&inbound), Some("Commands are off in Crema"));
@@ -705,7 +710,8 @@ fn other_topics_are_not_commands() {
         "crema/de1-0042/command",
         "crema/de1-0042/shot/set",
     ] {
-        let inbound = parse_mqtt_command(&settings(), ID, &idle, &pinned(), topic, b"ON").unwrap();
+        let inbound =
+            parse_mqtt_command(&settings(), ID, &idle, &pinned(), topic, b"ON", false).unwrap();
         assert_eq!(inbound, MqttInbound::NotOurs, "{topic}");
     }
     let birth = parse_mqtt_command(
@@ -715,9 +721,42 @@ fn other_topics_are_not_commands() {
         &pinned(),
         "homeassistant/status",
         b"online",
+        true,
     )
     .unwrap();
+    // Retained on Home Assistant's status topic is how it says so.
     assert_eq!(birth, MqttInbound::HomeAssistantOnline);
+}
+
+/// A retained `ON` left on the broker is replayed on every connect: it
+/// would wake the DE1 each time with nobody asking. Never run, whatever
+/// the state, and nothing published.
+#[test]
+fn a_retained_command_never_runs() {
+    let asleep = at(MachineState::Sleep, MqttReadiness::Asleep);
+    let idle = at(MachineState::Idle, MqttReadiness::Ready);
+    for (now, leaf, payload) in [
+        (&asleep, "power/set", "ON"),
+        (&idle, "power/set", "OFF"),
+        (&idle, "profile/set", "Other Profile"),
+        (&asleep, "power/set", "garbage"),
+    ] {
+        let topic = format!("crema/{ID}/{leaf}");
+        let inbound = parse_mqtt_command(
+            &settings(),
+            ID,
+            now,
+            &pinned(),
+            &topic,
+            payload.as_bytes(),
+            true,
+        )
+        .unwrap();
+        assert!(
+            matches!(inbound, MqttInbound::Ignored { .. }),
+            "{leaf} {payload}: {inbound:?}"
+        );
+    }
 }
 
 #[test]
@@ -784,6 +823,7 @@ fn the_json_bridges_round_trip() {
         "pinned": pinned(),
         "topic": "crema/de1-0042/power/set",
         "payload": "ON",
+        "retained": false,
     });
     let inbound = parse_mqtt_command_json(&command.to_string()).unwrap();
     assert_eq!(

@@ -2,6 +2,17 @@
 //! Nothing else is ever offered: no shot, steam, water, flush, tare or
 //! recipe step start, which need someone at the machine.
 //!
+//! Two rules keep a broker from running the machine unasked:
+//! - **A power ON never reaches an awake DE1.** A LAN remote's wake is the
+//!   same write as its stop (`machineState IDLE`), so passing ON on would
+//!   end the shot, steam, water or flush under way. ON wakes only a DE1
+//!   that reads asleep; on any other it does nothing.
+//! - **A retained command is never run.** The broker replays a retained
+//!   message to every new subscriber, so a stale `ON` left on
+//!   `power/set` would wake the DE1 each time Crema connects. The shells
+//!   also subscribe with MQTT 5's Retain Handling 2 where they can, so the
+//!   broker doesn't send them at all.
+//!
 //! [`parse_mqtt_command`] reads one message on a subscribed topic and says
 //! what to do. It refuses what this module can tell is refused (commands
 //! off, a busy or updating DE1, a profile that isn't pinned) and the shell
@@ -45,6 +56,8 @@ pub enum MqttInbound {
         reason: String,
         publication: Publication,
     },
+    /// Not run, and nothing to publish: log the reason. A retained command.
+    Ignored { reason: String },
     /// Home Assistant came online: publish discovery and the state again.
     HomeAssistantOnline,
     /// Not a topic this module reads.
@@ -79,7 +92,8 @@ pub fn mqtt_subscriptions(
 }
 
 /// What the message `payload` on `topic` asks, given the DE1's state now
-/// and the pinned profiles.
+/// and the pinned profiles. `retained`: the broker flagged it retained (a
+/// replay of a stored message, not one sent now).
 ///
 /// # Errors
 ///
@@ -91,6 +105,7 @@ pub fn parse_mqtt_command(
     pinned: &[MqttPinnedProfile],
     topic_name: &str,
     payload: &[u8],
+    retained: bool,
 ) -> Result<MqttInbound, String> {
     settings.check()?;
     check_machine_id(machine_id)?;
@@ -110,6 +125,12 @@ pub fn parse_mqtt_command(
     } else {
         return Ok(MqttInbound::NotOurs);
     };
+    // Before any other check: a stored command is nobody asking now.
+    if retained {
+        return Ok(MqttInbound::Ignored {
+            reason: format!("A retained message on {leaf} is never run"),
+        });
+    }
     let refuse = |reason: &str| {
         let echo: String = text.chars().take(MAX_ECHO).collect();
         MqttInbound::Refused {
