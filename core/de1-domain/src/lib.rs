@@ -126,6 +126,7 @@ pub mod maintenance;
 pub mod milk_lead;
 pub mod milk_stop;
 mod mirror_run;
+pub mod mode_tap;
 pub mod mode_targets;
 pub mod oauth_callback;
 pub mod pour_averages;
@@ -536,6 +537,7 @@ pub use mirror_run::{
     MirrorShot, is_mirror_run_id, mirror_run_id, mirror_run_record, mirror_run_record_json,
     mirror_shot_ref, mirror_shot_ref_json,
 };
+pub use mode_tap::{MODE_START_HOLD_MS, ModeTap, ModeTapInput, mode_tap, mode_tap_json};
 pub use mode_targets::{
     ModeTargetInputs, ModeTargets, READY_TOLERANCE_C, group_at_temperature, resolve_mode_targets,
     steam_at_temperature,

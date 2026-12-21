@@ -100,6 +100,11 @@ internal class CoreLane(
      */
     private val pendingStopWrite = AtomicReference<Job?>(null)
 
+    /** Bumped by each `Command.Stop`: a requested-state write queued before it
+     *  never leaves the queue after it, so a Steam waiting behind an upload
+     *  can't overtake the person's Stop on the urgent lane and start (X60). */
+    private val stopGeneration = java.util.concurrent.atomic.AtomicInteger(0)
+
     /** Which profile writes may still go out and be acked (cohort review 2026-10-28, #2 N2). */
     private val profileWrites = ProfileWriteGenerations()
 
@@ -290,6 +295,9 @@ internal class CoreLane(
     /** `Command.Stop`: write Idle now on the urgent lane, unless one is
      *  already queued or in flight. */
     private fun executeStop() {
+        // Every machine-state write queued before this Stop is dropped as it
+        // leaves the queue, even when this Stop rides one already in flight.
+        stopGeneration.incrementAndGet()
         if (pendingStopWrite.get()?.isActive == true) {
             log("Stop write already in flight — not stacking another")
             return
@@ -392,6 +400,9 @@ internal class CoreLane(
         val profileBatch = profileWrites.begin(batch.map { it.content.target }, uploadId)
         if (profileWrites.unnamed(profileBatch)) log(UNNAMED_PROFILE_BATCH_LOG)
         val places = batch.map { settingOrder.place(it.content.target, it.content.data) }
+        // The Stops so far: a machine-state write of this batch goes only if
+        // none comes before it leaves the queue (X60).
+        val stops = stopGeneration.get()
         scope.launch {
             executeInOrder(batch.zip(places)) { (c, place) ->
                 val profile = profileBatch?.takeIf { isProfileWriteTarget(c.content.target) }
@@ -406,7 +417,7 @@ internal class CoreLane(
                     val idleOnly = c.content.target == WriteTarget.De1ShotSettingsWhenIdle
                     // The idle guard held it: surely not written.
                     var held = false
-                    val guard = if (powerGuard != null && c.content.target == WriteTarget.De1RequestedState) {
+                    val inner = if (powerGuard != null && c.content.target == WriteTarget.De1RequestedState) {
                         { (beforeDe1Write?.invoke() ?: true) && powerGuard() }
                     } else if (idleOnly) {
                         // A steam-timeout change (#847): only to a DE1 still
@@ -418,6 +429,16 @@ internal class CoreLane(
                         }
                     } else {
                         beforeDe1Write
+                    }
+                    // A machine-state write queued before a Stop is dropped (X60).
+                    val guard: (() -> Boolean)? = if (c.content.target != WriteTarget.De1RequestedState) {
+                        inner
+                    } else {
+                        {
+                            (stopGeneration.get() == stops).also {
+                                if (!it) log("Machine-state write ${c.content.data.firstOrNull()} dropped: a Stop came after it")
+                            } && (inner?.invoke() ?: true)
+                        }
                     }
                     // A write prepared for this link's DE1 never reaches the
                     // next one: a packet built on A carries A's timeout and

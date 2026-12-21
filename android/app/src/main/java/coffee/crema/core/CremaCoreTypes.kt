@@ -4686,7 +4686,8 @@ sealed class Command {
 	data class WriteGrinder(val content: CommandWriteGrinderInner): Command()
 	/// Stop the machine: write Idle to the requested-state characteristic
 	/// (`0x02`) now, on the urgent lane, ahead of anything queued. Only the
-	/// core emits it, and only while a flow session is open. A shell keeps at
+	/// core emits it: while a flow session is open, and for the user's Stop
+	/// to a machine that isn't asleep (X60). A shell keeps at
 	/// most one outstanding: a second is dropped while one is queued or in
 	/// flight.
 	@Serializable
@@ -8263,6 +8264,16 @@ data class ModeInfo (
 	val id: UByte,
 	/// A human-readable name for the mode, suitable for a button label.
 	val name: String
+)
+
+/// [`mode_tap`]'s input.
+@Serializable
+data class ModeTapInput (
+	/// The button showed its run's Stop when it was touched.
+	val showedStop: Boolean,
+	/// How long ago the machine last left a run, ms, on the shell's
+	/// monotonic clock; `null` when no run has ended since the app started.
+	val sinceRunEndMs: Double? = null
 )
 
 /// Everything the resolution consumes, all optional — a shell fills in
@@ -14743,6 +14754,20 @@ enum class MmrRegister(val string: String) {
 	/// [`target_milk_temp_raw`] and [`target_milk_temp_from_raw`].
 	@SerialName("TargetMilkTemp")
 	TargetMilkTemp("TargetMilkTemp"),
+}
+
+/// What a Brew button's tap does.
+@Serializable
+enum class ModeTap(val string: String) {
+	/// Stop the run (an Idle request).
+	@SerialName("stop")
+	Stop("stop"),
+	/// Start the button's run.
+	@SerialName("start")
+	Start("start"),
+	/// Nothing: a run ended too recently for a start.
+	@SerialName("nothing")
+	Nothing("nothing"),
 }
 
 /// Why a run stopped before the end of its work, with the rows it applied kept.

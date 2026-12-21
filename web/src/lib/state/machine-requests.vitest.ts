@@ -49,6 +49,13 @@ async function setup() {
 			return true;
 		}
 	);
+	// The urgent lane's Stop, recorded as the Idle byte it writes.
+	const urgent: number[] = [];
+	vi.spyOn(De1Manager.prototype, 'writeStop').mockImplementation(async (guard: () => boolean) => {
+		if (!guard()) return false;
+		urgent.push(STOP);
+		return true;
+	});
 	const core = await loadCore();
 	core.reset();
 	await core.setDesiredProfile(null, 0);
@@ -69,7 +76,7 @@ async function setup() {
 	const profiles = getProfileStore();
 	await profiles.ensureLoaded();
 	const profile = profiles.all.find((p) => p.segments.length <= 20 && brewTempRange(p).max > 0)!;
-	return { app, core, internals, requests, profile };
+	return { app, core, internals, requests, urgent, profile };
 }
 
 describe('state requests wait out the profile-download guard (F16a, web)', () => {
@@ -88,13 +95,14 @@ describe('state requests wait out the profile-download guard (F16a, web)', () =>
 		expect(requests).toEqual([STEAM]);
 	});
 
-	it('Stop is never held', async () => {
-		const { app, requests, profile } = await setup();
+	it('Stop is never held: it goes on the urgent lane, ahead of the upload (X60)', async () => {
+		const { app, requests, urgent, profile } = await setup();
 		await app.setDesiredProfile(profile);
 		await vi.advanceTimersByTimeAsync(500); // the core's settle, then the upload
 		requests.length = 0;
 		await app.requestMachineState('Idle' as never);
-		expect(requests).toEqual([STOP]);
+		expect(urgent).toEqual([STOP]);
+		expect(requests).toEqual([]);
 	});
 
 	it('the wake tick outlasts the link going and a hidden tab (#706)', async () => {
