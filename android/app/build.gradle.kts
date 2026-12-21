@@ -347,7 +347,7 @@ dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2026.12.00")
     implementation(composeBom)
 
-    implementation("androidx.core:core-ktx:1.19.1")
+    implementation("androidx.core:core-ktx:1.20.0")
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.0")
@@ -435,7 +435,7 @@ dependencies {
     // Server + client sessions are both `WebSocketSession`, so ONE
     // `KtorWsFrameLink` backs both. The same framed protocol later serves the
     // PWA (M4) and a cloud relay (M5); the JSON frames ride as WS text.
-    val ktor = "3.6.2"
+    val ktor = "3.6.3"
     implementation("io.ktor:ktor-server-core:$ktor")
     implementation("io.ktor:ktor-server-cio:$ktor")
     implementation("io.ktor:ktor-server-websockets:$ktor")
