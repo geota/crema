@@ -27,6 +27,7 @@ use rusqlite::backup::{Backup, StepResult};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior};
 
 use super::error::{Result, Source, StoreError, error_of};
+use super::write::RowIn;
 use super::{Claim, JournalMode, OpenOptions, Role, Store, file_key};
 use crate::schema::APPLICATION_ID;
 
@@ -59,6 +60,12 @@ pub struct FlipInit {
     /// step can go on in this file (S13). Opaque; `None` when it has none.
     pub p3_migration: Option<String>,
 }
+
+/// `meta.migration`'s state while the row upgrade's copy is being written.
+pub const UPGRADING: &str = "upgrading";
+
+/// `meta.row_shape` once every row is in the core's shape (the row upgrade).
+pub const ROW_SHAPE_CORE: &str = "core";
 
 /// `meta.migration`'s state, when the file has one.
 fn migration_state(conn: &Connection) -> rusqlite::Result<Option<String>> {
@@ -273,6 +280,123 @@ impl Store {
         dst.close().map_err(|(_, e)| error_of(&e, Source::Session))
     }
 
+    /// The row upgrade's copy (Android, #1262): [`Store::copy_to`] from this
+    /// finished truth file, then, on the copy and in one transaction, its
+    /// `generation` and `meta.migration = {state: 'upgrading',
+    /// sourceGeneration, sourceSeq}`. An `upgrading` file is no build's truth:
+    /// the shell's probe reads it as a leftover, overwritten in place by the
+    /// next try. A crash between the copy and its transaction leaves a
+    /// finished copy whose `generation` isn't its file's, which no scan takes
+    /// as the truth either. The copy is closed when this returns.
+    ///
+    /// # Errors
+    /// As [`Store::copy_to`]; [`StoreError::Refused`] from a file that isn't
+    /// a finished truth file.
+    pub fn upgrade_copy_to(
+        &self,
+        dest: &Path,
+        vfs: Option<&str>,
+        journal: JournalMode,
+        generation: u32,
+    ) -> Result<()> {
+        self.usable()?;
+        let sql = |e: rusqlite::Error| error_of(&e, Source::Session);
+        if self.info.role != Role::Authority || !finished_truth(&self.conn).map_err(sql)? {
+            return Err(StoreError::Refused(
+                "the row upgrade copies only a finished truth file".into(),
+            ));
+        }
+        let (source_seq, source_generation) = seq_and_generation(&self.conn).map_err(sql)?;
+        let _claim = Claim::take(file_key(dest, vfs)?)?;
+        let dst = self.copy_into(dest, vfs, journal)?;
+        self.faults.hit("upgrade.copied")?;
+        let migration = serde_json::json!({
+            "state": UPGRADING,
+            "sourceGeneration": source_generation,
+            "sourceSeq": source_seq,
+        })
+        .to_string();
+        let run = || -> std::result::Result<(), StoreError> {
+            let tx =
+                Transaction::new_unchecked(&dst, TransactionBehavior::Immediate).map_err(sql)?;
+            for (k, v) in [
+                ("generation", generation.to_string()),
+                ("migration", migration.clone()),
+            ] {
+                tx.execute(
+                    "INSERT INTO meta (key, value) VALUES (?1, ?2) \
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    (k, v),
+                )
+                .map_err(sql)?;
+            }
+            tx.execute("DELETE FROM meta WHERE key = 'row_shape'", [])
+                .map_err(sql)?;
+            self.faults.hit("upgrade.mark.commit")?;
+            tx.commit().map_err(sql)
+        };
+        run()?;
+        dst.close().map_err(|(_, e)| error_of(&e, Source::Session))
+    }
+
+    /// One batch of the row upgrade (Android, #1262), in one transaction:
+    /// each of `rows` (a row in the core's shape) written over the row with
+    /// its id, as [`Store::upsert`] writes it, and that row's `shot_heavy`
+    /// removed, its parts now in the row. Only on an `upgrading` file. An id
+    /// the file doesn't hold isn't added: it comes back.
+    ///
+    /// # Errors
+    /// [`StoreError::Refused`] on any other file, or for a row that isn't
+    /// JSON with an id; a SQLite error class, with the batch rolled back.
+    pub fn upgrade_rows(&mut self, rows: &[String]) -> Result<Vec<String>> {
+        self.usable()?;
+        let sql = |e: rusqlite::Error| error_of(&e, Source::Session);
+        if self.info.role != Role::Authority
+            || migration_state(&self.conn).map_err(sql)?.as_deref() != Some(UPGRADING)
+        {
+            return Err(StoreError::Refused(
+                "rows are upgraded only in the upgrade's copy".into(),
+            ));
+        }
+        let (missing, _) = self.write("upgrade.commit", "upgrade.committed", |tx, st, f| {
+            let mut missing = Vec::new();
+            let mut present = Vec::new();
+            for (i, raw) in rows.iter().enumerate() {
+                let value: serde_json::Value = serde_json::from_str(raw)
+                    .map_err(|e| StoreError::Refused(format!("row {i}: not JSON: {e}")))?;
+                let id = value
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| StoreError::Refused(format!("row {i}: no id")))?
+                    .to_owned();
+                let rid: Option<i64> = tx
+                    .prepare_cached("SELECT rid FROM shot WHERE id = ?1")?
+                    .query_row([&id], |r| r.get(0))
+                    .optional()?;
+                match rid {
+                    Some(rid) => present.push((
+                        rid,
+                        RowIn {
+                            row_json: raw.clone(),
+                            heavy: None,
+                            pulled: false,
+                        },
+                    )),
+                    None => missing.push(id),
+                }
+            }
+            let ins: Vec<RowIn> = present.iter().map(|(_, r)| r.clone()).collect();
+            super::write::upsert_in(tx, st, f, &ins)?;
+            for (rid, _) in &present {
+                tx.prepare_cached("DELETE FROM shot_heavy WHERE rid = ?1")?
+                    .execute([rid])?;
+            }
+            f.hit("upgrade.row")?;
+            Ok(missing)
+        })?;
+        Ok(missing)
+    }
+
     /// The backup copy itself; `dest`'s claim is the caller's.
     fn copy_into(
         &self,
@@ -361,7 +485,9 @@ impl Store {
     /// `copying` to `done`, in one transaction, then a checkpoint, so the
     /// shell's done-record and marker, written after, never name a file that
     /// isn't `done` on disk. Only on an `authority` file whose migration is
-    /// `copying`; on one already `done` it does nothing.
+    /// `copying`, or `upgrading` (the row upgrade's copy, which also gets
+    /// `meta.row_shape = core` in the same transaction); on one already
+    /// `done` it does nothing.
     ///
     /// # Errors
     /// [`StoreError::Refused`] on any other file; a SQLite error class.
@@ -378,11 +504,12 @@ impl Store {
             .as_deref()
             .and_then(|r| serde_json::from_str(r).ok())
             .ok_or_else(|| StoreError::Refused("no migration record".into()))?;
-        match m.get("state").and_then(|s| s.as_str()) {
+        let upgrading = match m.get("state").and_then(|s| s.as_str()) {
             Some("done") => return Ok(()),
-            Some("copying") => {}
+            Some("copying") => false,
+            Some(UPGRADING) => true,
             other => return Err(StoreError::Refused(format!("migration state {other:?}"))),
-        }
+        };
         m["state"] = "done".into();
         m["doneAtMs"] = done_at_ms.into();
         let text = m.to_string();
@@ -393,6 +520,16 @@ impl Store {
             [&text],
         )
         .map_err(sql)?;
+        // The row upgrade's pass: the file says, with `done`, that its rows
+        // are in the core's shape.
+        if upgrading {
+            tx.execute(
+                "INSERT INTO meta (key, value) VALUES ('row_shape', ?1) \
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                [ROW_SHAPE_CORE],
+            )
+            .map_err(sql)?;
+        }
         self.faults.hit("flip.done.commit")?;
         tx.commit().map_err(sql)?;
         // The commit is durable under `synchronous = FULL`; the checkpoint
