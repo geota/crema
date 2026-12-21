@@ -18,7 +18,7 @@ With a stop owed, the link up and the machine flowing, a `Stop` goes out within 
 
 ### `NoStrayStop` (I2)
 
-No `Stop` with no session open, and none from the core once the machine winds down (the honoured-to-flowing re-send comes with a flowing state).
+No `Stop` with no session open, except the user's own Stop tap (X60: the user's Stop is always a `Stop`), and none from the core once the machine winds down (the honoured-to-flowing re-send comes with a flowing state).
 
 ### `NoRequestOverForeignFlow` (I3)
 
