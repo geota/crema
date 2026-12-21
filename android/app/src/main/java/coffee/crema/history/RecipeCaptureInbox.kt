@@ -236,7 +236,8 @@ internal class RecipeCaptureInbox(private val dir: File) {
     fun prependLegacy(id: String, progress: JsonObject) {
         val stored = entries()
         if (stored.any { it.id == id }) return
-        check(stored.size < capacity) { "Recipe capture inbox is full" }
+        // No capacity check: the item was taken from this inbox, so it
+        // had its place, and the inbox can't drain until it is written.
         val seq = (stored.firstOrNull()?.seq ?: 1) - 1
         check(seq >= 0) { "No room ahead of the recipe inbox's head" }
         val file = fileOf(seq, id)
@@ -259,9 +260,12 @@ internal class RecipeCaptureInbox(private val dir: File) {
     @Synchronized
     fun remove(id: String) {
         val top = dir.listFiles() ?: return
-        top.filter { it.name.endsWith("-$id.json") }.forEach { Files.deleteIfExists(it.toPath()) }
+        // Exactly this id: the name is its sequence number, a dash, the id
+        // (one id may end another, as an older journal's does its source's).
+        fun named(f: File) = f.name.substringAfter('-') == "$id.json"
+        top.filter(::named).forEach { Files.deleteIfExists(it.toPath()) }
         for (pair in top.filter { it.name.endsWith(PAIR) && it.isDirectory }) {
-            pair.listFiles()?.filter { it.name.endsWith("-$id.json") }?.forEach { Files.deleteIfExists(it.toPath()) }
+            pair.listFiles()?.filter(::named)?.forEach { Files.deleteIfExists(it.toPath()) }
             if (pair.listFiles()?.isEmpty() == true) Files.deleteIfExists(pair.toPath())
         }
     }

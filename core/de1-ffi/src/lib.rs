@@ -5560,6 +5560,12 @@ impl CremaBridge {
     pub fn recipe_open_route_json(&self, request: String) -> Result<(), CremaError> {
         self.local_recipe(|c| c.recipe_open_route_json(&request))
     }
+    /// Reopen the write-behind route after a verdict (X66 item 6), in one
+    /// step and only while nothing waits in the core; false while something
+    /// does.
+    pub fn recipe_reopen_route_json(&self, request: String) -> Result<bool, CremaError> {
+        self.local_recipe(|c| c.recipe_reopen_route_json(&request))
+    }
     /// Recipe changes queued in the core, not yet taken into the inbox.
     pub fn recipe_waiting(&self) -> u32 {
         if self.read_only.load(Ordering::Relaxed) {

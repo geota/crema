@@ -322,6 +322,75 @@ class RecipeEntryDeliveryTest {
         }
     }
 
+    private fun plainRow(id: String, debit: Float) = buildJsonObject {
+        put("autoTare", true); put("bagDebit", debit)
+        put("bean", buildJsonObject { put("beanId", "bean:example"); put("name", "Example bag") })
+        put("completedAt", 102_000); put("deletedAt", JsonNull); put("formatVersion", 3); put("id", id)
+        put("metadata", buildJsonObject {
+            for (k in listOf("beans", "dose", "extractionYield", "grinderSetting", "nextPlan", "notes", "rating", "tds", "waterG", "yieldOut")) put(k, JsonNull)
+        })
+        put("profile", JsonNull)
+        put("record", buildJsonObject { put("duration", 12_000); put("samples", kotlinx.serialization.json.JsonArray(emptyList())) })
+        put("stopOnWeight", true); put("stopReason", JsonNull); put("visualizerId", JsonNull)
+    }.toString()
+
+    /** An older version's journal item from a refused capture: its other
+     * shots ("then") each land once, across a kill between them, and the
+     * inbox entry it was made from (left by a kill before that version
+     * removed it) is never delivered again. */
+    @Test
+    fun `an older version's refused capture lands every shot once, and its source entry goes`() = runBlocking<Unit> {
+        seed()
+        val db = db("legacy-chain")
+        val core = core()
+        val inbox = RecipeCaptureInbox(File(app.filesDir, "legacy-chain-inbox"))
+        val fifo = RecipeCaptureFifo(core, coreJson, inbox).also { closing += it }
+        val journal = File(app.filesDir, LegacyRecipeJournal.FILE_NAME)
+        try {
+            inbox.append("""{"v":2,"id":"handoff:example-src","kind":"session"}""", null, null)
+            val first = buildJsonObject {
+                put("rowJson", plainRow("shot:example-a", 18f))
+                put("debit", buildJsonObject { put("beanId", "bean:example"); put("before", 40f); put("remaining", 22f) })
+                put("present", JsonNull)
+                put("then", kotlinx.serialization.json.JsonArray(listOf(buildJsonObject {
+                    put("rowJson", plainRow("shot:example-b", 18f))
+                    put("debit", buildJsonObject { put("beanId", "bean:example"); put("before", 22f); put("remaining", 4f) })
+                })))
+            }
+            journal.writeText("""{"tab":"android-unowned:handoff:example-src","seq":1,"atMs":100000,"unowned":$first}""")
+            fifo.adoptLegacyJournal(app.filesDir)
+            assertEquals(listOf("journal-handoffexample-src"), inbox.entries().map { it.id }, "its source entry is gone")
+            // Killed as the second shot is recorded: the first has landed.
+            SafeFile.beforeRename = { if (it.path.contains("legacy-chain-inbox")) throw IOException("killed") }
+            assertFails { cut(db) { fifo.deliver(it, 100_000) } }
+            SafeFile.beforeRename = {}
+            assertEquals(22f, remaining())
+            assertEquals(1, cut(db) { fifo.deliver(it, 100_000) })
+            assertEquals(4f, remaining(), "each shot's debit once")
+            for (id in listOf("shot:example-a", "shot:example-b")) {
+                assertNotNull(db.now { it.get(listOf(id)) }.singleOrNull(), id)
+            }
+            assertTrue(inbox.entries().isEmpty())
+        } finally {
+            SafeFile.beforeRename = {}
+            journal.delete()
+            db.closeAll()
+        }
+    }
+
+    /** A change numbered for a write now (a detach) is turned down while
+     * the inbox is full: it would be held behind entries that can't drain
+     * past it. The core isn't asked, so nothing is numbered. */
+    @Test
+    fun `a change numbered now waits while the inbox is full`() {
+        val inbox = RecipeCaptureInbox(File(app.filesDir, "full-inbox")).apply { capacity = 1 }
+        val fifo = RecipeCaptureFifo(core(), coreJson, inbox).also { closing += it }
+        inbox.append("""{"v":2,"id":"handoff:example-full","kind":"session"}""", null, null)
+        val reply = obj(fifo.numberNow { error("the core is not asked") })
+        assertEquals(coffee.crema.core.recipeStillSaving(), reply.getValue("refused").jsonPrimitive.content)
+        assertEquals(1, inbox.size())
+    }
+
     /** #1047 R4: an unowned shot and its checkpoint are stored in one
      * write. A kill before the pair lands leaves neither; once it lands both
      * are there, in order. What delivery records replaces an entry's file

@@ -294,6 +294,12 @@ class LibraryController(
     }
     private val recipeFifoDelegate = lazy { RecipeCaptureFifo(bridge, json, recipeInbox) }
     private val recipeFifo by recipeFifoDelegate
+
+    /** Under the FIFO's lock, then the route's: the one order the two are
+     * taken in (intake holds the FIFO's and asks for the route's). */
+    private inline fun <T> fifoThenRoute(block: () -> T): T =
+        if (recipeFifoDelegate.isInitialized()) synchronized(recipeFifo) { synchronized(recipeRouteLock, block) }
+        else synchronized(recipeRouteLock, block)
     // Each context is keyed by its native completion identity
     // (`ShotCompleted.recipe_capture`), so only that completion's head takes it.
     private val recipeContexts = LinkedHashMap<UInt, RecipePhysicalContext>()
@@ -457,7 +463,7 @@ class LibraryController(
                 uiStore.blockRecipeCut(owner)
                 throw e
             } finally {
-                synchronized(recipeRouteLock) {
+                fifoThenRoute {
                     if (recipeFifoDelegate.isInitialized()) {
                         if (recipeRouteClosing) recipeFifo.close()
                         else if (expireRecipeDiscard) recipeFifo.expireDiscard()
@@ -501,13 +507,16 @@ class LibraryController(
     /** The core opens the write-behind route from the store's identity and
      * last checkpoint: from here every completion and tap is queued as a
      * numbered entry for the one consumer. */
-    private fun openRecipeRoute(cut: RecipeEntryCut, monoMs: Long, atMs: Long) {
+    private fun openRecipeRoute(cut: RecipeEntryCut, monoMs: Long, atMs: Long) =
+        bridge.recipeOpenRouteJson(routeRequest(cut, monoMs, atMs))
+
+    private fun routeRequest(cut: RecipeEntryCut, monoMs: Long, atMs: Long): String {
         val (authority, checkpoint) = cut.route()
-        bridge.recipeOpenRouteJson(buildJsonObject {
+        return buildJsonObject {
             put("authority", authority)
             put("checkpoint", checkpoint)
             put("at", buildJsonObject { put("monoMs", monoMs); put("wallMs", atMs) })
-        }.toString())
+        }.toString()
     }
 
     /** The route is open and has recovered: it takes input. */
@@ -542,6 +551,7 @@ class LibraryController(
         checkRecipeRoute()
         if (!begin()) return HUB_RECIPE_BUSY
         val raw = bridge.recipeArmLocalOutcomeJson(request())
+        intakeNow()
         signalRecipeDrain()
         // Armed: JSON null; refused: `{"refused": message}`.
         return ((json.parseToJsonElement(raw) as? JsonObject)?.get("refused") as? JsonPrimitive)?.content
@@ -550,10 +560,11 @@ class LibraryController(
     /** A tap on the run: the core applies it and queues what changed as a
      * numbered entry, which the consumer writes afterwards (X66). [begin] is
      * asked right before the core is: false gives it up, as a refusal. */
-    private fun recipeTransition(begin: () -> Boolean = { true }, apply: () -> String): JsonObject {
+    private suspend fun recipeTransition(begin: () -> Boolean = { true }, apply: () -> String): JsonObject {
         checkRecipeRoute()
         if (!begin()) return JsonObject(mapOf("refused" to JsonPrimitive(HUB_RECIPE_BUSY)))
         val result = json.parseToJsonElement(apply())
+        intakeNow()
         signalRecipeDrain()
         return result as? JsonObject ?: JsonObject(emptyMap())
     }
@@ -666,6 +677,7 @@ class LibraryController(
         val state = uiState()
         if (state.mirror == null && !state.multiDevice.replayPrimary && bridge.recipePendingKind() != null) {
             signalRecipeDrain()
+            scope.launch { intakeNow() }
         }
     }
 
@@ -728,7 +740,7 @@ class LibraryController(
         // Every completion the route saw is stored before it lets go; the
         // next route delivers it.
         if (recipeFifoDelegate.isInitialized()) intakeRecipeHeads()
-        synchronized(recipeRouteLock) {
+        fifoThenRoute {
             if (!uiStore.recipeCutInFlight && recipeFifoDelegate.isInitialized()) recipeFifo.close()
         }
         // Later completions are ordinary again, and the attribution and run
@@ -781,6 +793,18 @@ class LibraryController(
             check(recipeContexts.put(capture, context) == null) { "Recipe completion $capture delivered twice" }
         }
         signalRecipeDrain()
+        scope.launch { intakeNow() }
+    }
+
+    /**
+     * Intake now, on the caller's turn (the consumer contract): what the
+     * core just queued is in the inbox before the tap is answered, not
+     * after whatever the consumer is writing meanwhile. A failure leaves it
+     * in the core for the consumer's next round.
+     */
+    private suspend fun intakeNow() {
+        if (!recipeRouteOpen || !recipeRouteReady || !recipeFifoDelegate.isInitialized()) return
+        withContext(kotlinx.coroutines.Dispatchers.IO) { intakeRecipeHeads() }
     }
 
     /** Producers only signal; the consumer alone decides what to do. */
@@ -879,9 +903,13 @@ class LibraryController(
     private suspend fun reseedRecipeRoute() {
         if (!recipeReseed) return
         recipeCut(preflight = { check(recipeRouteReady) }) { cut ->
-            if (!recipeFifo.inputSettled || synchronized(recipeRouteLock) { recipeContexts.isNotEmpty() }) return@recipeCut
-            bridge.recipeRetireRoute()
-            openRecipeRoute(cut, android.os.SystemClock.elapsedRealtime(), System.currentTimeMillis())
+            if (synchronized(recipeRouteLock) { recipeContexts.isNotEmpty() }) return@recipeCut
+            // One step in the core, only while nothing waits there either:
+            // a change queued meanwhile is never dropped with the old route.
+            val reopened = recipeFifo.reseedIfQuiet {
+                bridge.recipeReopenRouteJson(routeRequest(cut, android.os.SystemClock.elapsedRealtime(), System.currentTimeMillis()))
+            }
+            if (!reopened) return@recipeCut
             recipeReseed = false
             appendLog("Recipe route reopened from history after a change it refused")
         }
@@ -6207,6 +6235,9 @@ class LibraryController(
                     }
                 }.onFailure {
                     appendLog("Recipe Keep blocked: ${it.message}")
+                    // Something is still being saved: Undo stays, to try again (X66 item 4).
+                    val saving = coffee.crema.core.recipeStillSaving()
+                    if (it.message?.contains(saving) == true) notify(saving)
                     // Kept by the core already: its shot is written with what waits.
                     if (!recipeFifo.canKeepDiscard) updateUi { s -> s.copy(discardToastMessage = null) }
                 }
@@ -6241,7 +6272,7 @@ class LibraryController(
 
     /** The discard snackbar timed out / was dismissed — drop the held shot. */
     fun consumeDiscardToast() {
-        if (recipeRouteOpen && recipeFifoDelegate.isInitialized()) synchronized(recipeRouteLock) {
+        if (recipeRouteOpen && recipeFifoDelegate.isInitialized()) fifoThenRoute {
             if (uiStore.recipeCutInFlight) expireRecipeDiscard = true else recipeFifo.expireDiscard()
         }
         discardedShot = null

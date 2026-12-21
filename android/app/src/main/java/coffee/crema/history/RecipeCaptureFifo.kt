@@ -58,13 +58,19 @@ internal class RecipeCaptureFifo(
     private var built: Pair<String, RecipeShotHandoff>? = null
     /** A commit numbered for a write now that the inbox doesn't hold yet. */
     private var held: JsonObject? = null
+    /** A kept discard's plain row (the run had moved on), until it lands. */
+    private var keptOrdinary: String? = null
     private var closed = false
 
     /** Nothing waits: none in the core, the inbox or held here. */
     val inputSettled get() = !closed && held == null && core.recipePendingKind() == null && inbox.size() == 0
 
-    /** The last discarded shot can still be kept (its handle and ground proof are here). */
-    val canKeepDiscard get() = !closed && undo != null
+    /** The last discarded shot can still be kept (its handle and ground proof
+     * are here), or a Keep of it is still to land. */
+    val canKeepDiscard get() = !closed && (undo != null || keptOrdinary != null)
+
+    /** Room in the inbox for a change numbered now: else the core's would wait behind a full one. */
+    private fun checkRoom() = check(inbox.size() < inbox.capacity) { coffee.crema.core.recipeStillSaving() }
 
     /**
      * Intake: store every sealed native head in the inbox, oldest first, and
@@ -118,6 +124,9 @@ internal class RecipeCaptureFifo(
     fun numberNow(change: () -> String): String {
         check(!closed) { "Recipe FIFO is closed" }
         storeHeld()
+        if (inbox.size() >= inbox.capacity) {
+            return buildJsonObject { put("refused", coffee.crema.core.recipeStillSaving()) }.toString()
+        }
         val raw = change()
         val reply = Json.parseToJsonElement(raw)
         if (reply is JsonObject && "refused" !in reply) {
@@ -141,12 +150,15 @@ internal class RecipeCaptureFifo(
     fun adoptLegacyJournal(filesDir: File) {
         val envelope = LegacyRecipeJournal.read(filesDir)
         if (envelope != null) {
-            val id = "journal-" + envelope.getValue("tab").jsonPrimitive.content.substringAfter(':')
-                .filter { it.isLetterOrDigit() || it == '-' }
+            // The inbox entry it was made from, which that version removed
+            // only once the journal was durable: a kill between left both.
+            val source = envelope.getValue("tab").jsonPrimitive.content.substringAfter(':')
+            val id = "journal-" + source.filter { it.isLetterOrDigit() || it == '-' }
             val capture = envelope["capture"] as? JsonObject
             val progress = if (capture != null) buildJsonObject { put("commit", capture) }
             else buildJsonObject { put("unowned", envelope.getValue("unowned").jsonObject) }
             inbox.prependLegacy(id, progress)
+            inbox.remove(source)
         }
         LegacyRecipeJournal.remove(filesDir)
     }
@@ -167,7 +179,12 @@ internal class RecipeCaptureFifo(
         unownedFor: (RecipeOrdinaryShot, RecipeEntryCut) -> JsonObject = { _, _ -> error("No unowned delivery") },
     ): Int {
         check(!closed) { "Recipe FIFO is closed" }
-        synchronized(this) { storeHeld() }
+        // Numbered after everything the inbox holds: when it is full, what it
+        // holds is written first, making room.
+        synchronized(this) {
+            keptOrdinary?.let { raw -> cut.keepOrdinaryRaw(raw); keptOrdinary = null }
+            if (inbox.size() < inbox.capacity) storeHeld()
+        }
         var done = 0
         while (true) {
             val head = inbox.head() ?: return done
@@ -197,8 +214,10 @@ internal class RecipeCaptureFifo(
             }
             return cut.landUnowned(frozen, atMs)
         }
-        // An older version's unowned journal item.
-        (progress?.get("unowned") as? JsonObject)?.let { return cut.landUnowned(it, atMs) }
+        // An older version's unowned journal item, with the rest of its chain.
+        (progress?.get("unowned") as? JsonObject)?.let { first ->
+            return cut.landUnowned(first, atMs) { next -> entry = inbox.update(entry, buildJsonObject { put("unowned", next) }) }
+        }
         val commit = progress?.get("commit") as? JsonObject ?: build(cut, entry).also { commit ->
             entry = inbox.update(entry, buildJsonObject { put("commit", commit) })
         }
@@ -254,8 +273,10 @@ internal class RecipeCaptureFifo(
     @Synchronized
     fun keepDiscard(cut: RecipeEntryCut, monoMs: Long, atMs: Long): Kept {
         check(!closed) { "Recipe FIFO is closed" }
+        keptOrdinary?.let { raw -> return Kept(null, cut.keepOrdinaryRaw(raw)).also { keptOrdinary = null } }
         val original = checkNotNull(undo) { "No acknowledged physical discard" }
         storeHeld()
+        checkRoom()
         val raw = core.recipeKeepDiscardJson(original.handle,
             """{"proof":${original.proof},"at":{"monoMs":$monoMs,"wallMs":$atMs}}""")
         // The original discard can never be kept twice.
@@ -268,7 +289,21 @@ internal class RecipeCaptureFifo(
             storeHeld()
             return Kept(capture, null)
         }
-        return Kept(null, cut.keepOrdinaryRaw(result.getValue("ordinaryRowJson").jsonPrimitive.content))
+        // Kept until it lands: a failed write is retried, by Undo or delivery.
+        val ordinary = result.getValue("ordinaryRowJson").jsonPrimitive.content.also { keptOrdinary = it }
+        return Kept(null, cut.keepOrdinaryRaw(ordinary)).also { keptOrdinary = null }
+    }
+
+    /**
+     * After a verdict, reopen the route from the store (X66 item 6) when
+     * nothing waits here: [reopen] is the core's, which also checks its own
+     * queue in the same step. Under intake's lock, so no change numbered on
+     * the old route is stored meanwhile. Whether it reopened.
+     */
+    @Synchronized
+    fun reseedIfQuiet(reopen: () -> Boolean): Boolean {
+        if (closed || held != null || keptOrdinary != null || inbox.size() > 0) return false
+        return reopen()
     }
 
     internal data class Kept(val capture: JsonObject?, val ordinaryId: String?)

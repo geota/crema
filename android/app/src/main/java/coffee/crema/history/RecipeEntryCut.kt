@@ -284,11 +284,42 @@ internal class RecipeEntryCut(
         (unowned["debit"] as? JsonObject)?.let(library::checkUnownedDebit)
     }
 
-    /** An unowned shot: its debit, then its row. Each is idempotent. */
-    fun landUnowned(unowned: JsonObject, atMs: Long): Receipt {
-        (unowned["debit"] as? JsonObject)?.let { library.applyUnownedDebit(it, atMs) }
-        unownedRow(unowned)?.let(::landOrdinaryRow)
+    /**
+     * An unowned shot: its debit, then its row. Each is idempotent. An older
+     * version's item from a refused capture carries its other shots
+     * (`then`): each follows in its turn, its debit only while its bag
+     * stands where the debit found it, and [record] keeps the one in hand,
+     * so a kill resumes there, as that version did.
+     */
+    fun landUnowned(first: JsonObject, atMs: Long, record: (JsonObject) -> Unit = {}): Receipt {
+        var unowned = first
+        while (true) {
+            (unowned["debit"] as? JsonObject)?.let { library.applyUnownedDebit(it, atMs) }
+            unownedRow(unowned)?.let(::landOrdinaryRow)
+            val rest = (unowned["then"] as? JsonArray).orEmpty()
+            if (rest.isEmpty()) break
+            unowned = buildJsonObject {
+                val part = ownDebit(rest.first().jsonObject)
+                put("rowJson", part["rowJson"] ?: JsonNull)
+                put("debit", part["debit"] ?: JsonNull)
+                put("present", unowned["present"] ?: JsonNull)
+                if (rest.size > 1) put("then", JsonArray(rest.drop(1)))
+            }
+            record(unowned)
+        }
         return Receipt(unowned = unowned).also(onReceipt)
+    }
+
+    /** A refused capture's shot with its debit, while its bag still stands
+     * where the debit found it; else the shot, with nothing taken. */
+    private fun ownDebit(part: JsonObject): JsonObject {
+        val debit = part["debit"] as? JsonObject ?: return part
+        if (runCatching { library.checkUnownedDebit(debit) }.isSuccess) return part
+        onRefused("Recipe shot saved without its bag update: the bag's weight had changed")
+        return buildJsonObject {
+            put("rowJson", unownedRow(part)?.let { JsonPrimitive(JsonObject(state(it) + ("bagDebit" to JsonPrimitive(0))).toString()) } ?: JsonNull)
+            put("debit", JsonNull)
+        }
     }
 
     /** A stale keep is a raw ordinary row, never a new ground effect. The

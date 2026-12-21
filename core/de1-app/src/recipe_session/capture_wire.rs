@@ -604,6 +604,24 @@ impl CremaCore {
         let r: OpenRouteRequest = parse(request)?;
         self.recipe_open_route(r.authority, r.checkpoint.as_ref(), r.at)
     }
+    /// Reopen the write-behind route after a verdict (X66 item 6), as
+    /// [`Self::recipe_open_route_json`] takes it, in one step and only while
+    /// nothing waits here: a change queued between the shell's look and a
+    /// retirement would be dropped with it. False, changing nothing, while
+    /// something waits; the shell asks again once it is written.
+    ///
+    /// # Errors
+    /// An unreadable request changes nothing; a refused open leaves the
+    /// route closed.
+    pub fn recipe_reopen_route_json(&mut self, request: &str) -> Result<bool, String> {
+        let r: OpenRouteRequest = parse(request)?;
+        if !self.pending_recipe_handoffs.is_empty() {
+            return Ok(false);
+        }
+        self.recipe_retire_route();
+        self.recipe_open_route(r.authority, r.checkpoint.as_ref(), r.at)?;
+        Ok(true)
+    }
     /// The history authority a change is captured under: the route's on
     /// the write-behind route, which takes no history facts (X66), else the
     /// shell cut's. Checked before anything changes.

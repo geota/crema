@@ -238,6 +238,18 @@ impl Model {
         self.open_route();
     }
 
+    fn open_request(&mut self) -> String {
+        let authority = self
+            .durable
+            .store
+            .prepare_recipe_capture_authority()
+            .unwrap();
+        let checkpoint: Option<CaptureCheckpoint> =
+            self.durable.store.recipe_capture_checkpoint().unwrap();
+        let at = self.at();
+        json!({"authority": authority, "checkpoint": checkpoint, "at": at}).to_string()
+    }
+
     fn open_route(&mut self) {
         let authority = self
             .durable
@@ -712,10 +724,11 @@ impl Model {
     /// The route reopens after a verdict, once nothing waits: the run comes
     /// back as the store has it.
     fn reseed_if_quiet(&mut self) {
-        if self.reseed && self.durable.inbox.is_empty() && self.core.recipe_waiting() == 0 {
-            self.core.recipe_retire_route();
-            self.reseed = false;
-            self.open_route();
+        if self.reseed && self.durable.inbox.is_empty() {
+            let request = self.open_request();
+            if self.core.recipe_reopen_route_json(&request).unwrap() {
+                self.reseed = false;
+            }
         }
     }
 
@@ -1078,6 +1091,29 @@ fn a_keep_waits_for_nothing_and_takes_the_next_number() {
         m.durable.store.write_recipe_entry(&capture).unwrap(),
         RecipeEntryWrite::Written
     );
+}
+
+/// The reopen after a verdict drops nothing: while a change waits in the
+/// core it changes nothing, and once that is written it reopens.
+#[test]
+fn a_reopen_waits_for_what_is_queued() {
+    let mut m = Model::new(15);
+    m.arm(&recipe(0));
+    while m.intake_step() {}
+    m.drain();
+    let at = m.at();
+    m.core
+        .recipe_checkpoint_local_json(&json!({"at": at}).to_string())
+        .unwrap();
+    let waiting = m.core.recipe_waiting();
+    assert!(waiting > 0);
+    let request = m.open_request();
+    assert_eq!(m.core.recipe_reopen_route_json(&request), Ok(false));
+    assert_eq!(m.core.recipe_waiting(), waiting, "the queued change stays");
+    while m.intake_step() {}
+    m.drain();
+    let request = m.open_request();
+    assert_eq!(m.core.recipe_reopen_route_json(&request), Ok(true));
 }
 
 /// A hand brew's debit is planned when its close is written, against the
