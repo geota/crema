@@ -12,7 +12,6 @@ import org.robolectric.annotation.Config
 import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
-import kotlin.test.fail
 
 /**
  * Final review 05 N-1 / N-2 and 04 P3-3: "Erase all data" deletes every store
@@ -119,13 +118,7 @@ class EraseAllDataTest {
 
         vm.eraseAll()
         val done = MainViewModel.ERASED
-        val deadline = System.currentTimeMillis() + 20_000
-        while (done !in vm.ui.value.userMessages) {
-            if (System.currentTimeMillis() > deadline) fail("erase did not finish")
-            shadowOf(Looper.getMainLooper()).idle()
-            Thread.sleep(20)
-        }
-        shadowOf(Looper.getMainLooper()).idle()
+        VmHarness.idleUntil("the erase", 20_000) { done in vm.ui.value.userMessages }
 
         val leftovers = files.walkTopDown().filter { it.isFile && it.readText().contains(old) }.map { it.name }.toList()
         assertEquals(emptyList(), leftovers, "files still holding pre-erase data")
@@ -239,6 +232,7 @@ class EraseAllDataTest {
         val safeFile = coffee.crema.persist.SafeFile
         val previousAfterLoad = safeFile.afterLoad
         fun prefs() = File(app.filesDir, "prefs.json").takeIf { it.exists() }?.readText().orEmpty()
+        val lock = countingStoreLock()
         try {
             val vm = VmHarness.build(first)
             shadowOf(Looper.getMainLooper()).idle()
@@ -274,7 +268,9 @@ class EraseAllDataTest {
             VmHarness.idle()
             val before = VmHarness.restoredCount(back)
             back.restoreBackupFromText(jsonlOf(backup), MainViewModel.RestoreMode.WIPE)
-            repeat(20) { VmHarness.idle(); Thread.sleep(5) }
+            // The new ViewModel's startup load and its history's wait at the
+            // lock the erase holds; the restore waits for those loads.
+            VmHarness.idleUntil("the new ViewModel's loads at the store lock") { lock.waiting.get() >= 2 }
             assertTrue(!back.startupLoad.isCompleted, "the new ViewModel loaded beside the erase")
             assertEquals(before, VmHarness.restoredCount(back), "a restore ran beside the erase")
             release.complete(Unit)
@@ -319,7 +315,8 @@ class EraseAllDataTest {
             kotlin.test.assertTrue(lock.tryLock(), "the lock is free")
             val before = VmHarness.restoredCount(vm)
             vm.restoreBackupFromText(jsonlOf(backup), MainViewModel.RestoreMode.WIPE)
-            repeat(20) { VmHarness.idle(); Thread.sleep(5) }
+            // Its run is counted running as it takes the lock, in one step.
+            VmHarness.idleUntil("the restore's run at the lock") { vm.restoreRunning }
             assertEquals(before, VmHarness.restoredCount(vm), "a restore ran while the lock was held")
             lock.unlock()
             VmHarness.awaitRestored(vm, before)
@@ -327,6 +324,26 @@ class EraseAllDataTest {
         } finally {
             VmHarness.end(store)
         }
+    }
+
+    /** The store lock, counting the callers waiting on it now. */
+    private class CountingMutex(private val inner: kotlinx.coroutines.sync.Mutex = kotlinx.coroutines.sync.Mutex()) :
+        kotlinx.coroutines.sync.Mutex by inner {
+        val waiting = java.util.concurrent.atomic.AtomicInteger()
+
+        override suspend fun lock(owner: Any?) {
+            waiting.incrementAndGet()
+            try {
+                inner.lock(owner)
+            } finally {
+                waiting.decrementAndGet()
+            }
+        }
+    }
+
+    /** Put a [CountingMutex] in as [coffee.crema.persist.StoreLock]'s (its teardown, `resetForTest`, puts a plain one back). */
+    private fun countingStoreLock(): CountingMutex = CountingMutex().also {
+        coffee.crema.persist.StoreLock::class.java.getDeclaredField("mutex").apply { isAccessible = true }.set(null, it)
     }
 
     private fun jsonlOf(zip: ByteArray): String = java.util.zip.ZipInputStream(java.io.ByteArrayInputStream(zip)).use { z ->

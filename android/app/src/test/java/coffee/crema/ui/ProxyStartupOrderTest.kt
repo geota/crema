@@ -47,13 +47,11 @@ class ProxyStartupOrderTest {
         val store = ViewModelStore()
         val vm = build(store)
         val listening = Regex("LAN relay listening on :(\\d+)")
-        val deadline = System.nanoTime() + 10_000_000_000L
-        while (vm.liveStore.value.eventLog.none { listening.containsMatchIn(it) }) {
-            check(System.nanoTime() < deadline) { "the relay never listened: ${vm.liveStore.value.eventLog}" }
-            shadowOf(Looper.getMainLooper()).idle()
-            Thread.sleep(5)
+        try {
+            VmHarness.idleUntil("the relay to listen") { vm.liveStore.value.eventLog.any { listening.containsMatchIn(it) } }
+        } catch (e: IllegalStateException) {
+            throw IllegalStateException("${e.message}: ${vm.liveStore.value.eventLog}", e)
         }
-        shadowOf(Looper.getMainLooper()).idle()
         val log = vm.liveStore.value.eventLog
         val port = log.firstNotNullOf { listening.find(it) }.groupValues[1].toInt()
 

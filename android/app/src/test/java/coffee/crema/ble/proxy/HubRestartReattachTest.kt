@@ -36,17 +36,6 @@ class HubRestartReattachTest {
         endpoints.forEach { runCatching { it.kill() } }
     }
 
-    /** Advance the main looper's clock by [ms] in steps, letting socket
-     *  threads post back between them. */
-    private fun advanceStepped(ms: Long, step: Long = 250) {
-        var left = ms
-        while (left > 0) {
-            VmHarness.advance(minOf(step, left))
-            Thread.sleep(10)
-            left -= step
-        }
-    }
-
     /** One lifetime of the hub: the same key (and pin for [remote]) each time, a new port. */
     private fun lifetime(remote: coffee.crema.core.RelayKeys, configSource: () -> String = { "" }): Pair<TestHubServer, RelayHub> =
         TestHubServer.relay(remote, "Kitchen tablet", hubKeys, configSource = configSource)
@@ -85,7 +74,10 @@ class HubRestartReattachTest {
         val (second, secondHub) = lifetime(remote, configSource = { coffee.crema.settings.v4SnapshotJson(rev = 0) { it.copy(qcGrind = "12", primaryName = "Kitchen tablet") } })
         peers.value = listOf(Peer("nsd-second-lifetime", "Kitchen tablet", "primary", holdsDe1 = false, host = "127.0.0.1", port = second.port))
 
-        advanceStepped(REFIND_DELAY_MS + 500)
+        // The re-find's clock, on the main looper: the session stalls and
+        // the re-find dials the new port. The dial and its Welcome cross
+        // real sockets, which idleUntilLinked waits for.
+        VmHarness.advance(REFIND_DELAY_MS + 500)
         VmHarness.idleUntilLinked("the second lifetime's welcome") { secondHub.remotes().isNotEmpty() && !vm.ui.value.multiDevice.mirrorReconnecting }
         assertEquals("secondary", proxy.state.value.role, "no role change")
         assertEquals(second.port, vm.ui.value.multiDevice.proxyPrimaryPort, "the new port is the target now")

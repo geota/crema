@@ -3,7 +3,9 @@ package coffee.crema.ble.proxy
 import android.app.Application
 import androidx.lifecycle.ViewModelStore
 import coffee.crema.core.RelayKeys
+import coffee.crema.net.HttpClients
 import coffee.crema.ui.VmHarness
+import io.ktor.client.plugins.api.createClientPlugin
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -16,6 +18,7 @@ import org.robolectric.annotation.Config
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 
@@ -53,13 +56,20 @@ class HubLoadingAdmitsTest {
 
         val refusals = CopyOnWriteArrayList<String>()
         val welcomed = AtomicBoolean(false)
-        val link = ReconnectingClientLink("ws://127.0.0.1:$port${LanRelayServer.PATH}", remoteScope, remote, hubKeys.publicKey())
+        // Every dial the remote starts (the WebSocket upgrade's request).
+        val dials = AtomicInteger()
+        val client = HttpClients.webSocketClient().config {
+            install(createClientPlugin("CountDials") { onRequest { _, _ -> dials.incrementAndGet() } })
+        }
+        val link = ReconnectingClientLink("ws://127.0.0.1:$port${LanRelayServer.PATH}", remoteScope, remote, hubKeys.publicKey(), client)
         ProxyTransport(
             link, remoteScope,
             onRefused = { reason, _, _ -> refusals += reason },
             onWelcome = { _, _ -> welcomed.set(true) },
         )
-        Thread.sleep(1_500)
+        // Two dials have ended before the prefs load (the third started after
+        // the second's back-off), while the hub runs what it can on Main.
+        VmHarness.idleUntil("the remote's third dial") { dials.get() >= 3 }
         assertEquals(emptyList(), refusals.toList(), "no refusal before the prefs load")
         assertFalse(welcomed.get())
 

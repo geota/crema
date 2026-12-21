@@ -69,16 +69,15 @@ class SaveCancellationTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val one = scope.launch { first() }
         assertTrue(writing.await(10, TimeUnit.SECONDS), "the first save never reached its write")
+        // Undispatched, it runs to its first wait before this returns: every
+        // store's save is in its NonCancellable part by then (in the queue, or
+        // on the way to it on another thread), so the cancel finds it asked for.
         val two = scope.launch(start = CoroutineStart.UNDISPATCHED) { second() }
-        Thread.sleep(50) // let it reach the queue on another thread, where it has one
         scope.cancel()
         release.countDown()
         listOf(one, two).joinAll()
         // A cancelled job can finish before its NonCancellable work: wait for that.
-        repeat(200) {
-            if (done(file)) return@runBlocking
-            Thread.sleep(10)
-        }
+        coffee.crema.waitUntil("the second save to land in $file") { done(file) }
     }
 
     private var marker = "second"

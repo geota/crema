@@ -38,11 +38,10 @@ class AdoptionTest {
     }
 
     private fun waitNormal(vm: MainViewModel) {
-        val deadline = System.nanoTime() + 10_000_000_000L
-        while (VmHarness.proxyController(vm).state.value.role != "normal") {
-            if (System.nanoTime() > deadline) throw AssertionError("log: ${VmHarness.log(vm).take(25).joinToString(" | ")}")
-            VmHarness.advance(50)
-            Thread.sleep(5)
+        try {
+            VmHarness.advanceUntil("the normal role") { VmHarness.proxyController(vm).state.value.role == "normal" }
+        } catch (e: IllegalStateException) {
+            throw AssertionError("${e.message}; log: ${VmHarness.log(vm).take(25).joinToString(" | ")}", e)
         }
     }
 
