@@ -91,6 +91,54 @@ pub fn mqtt_subscriptions(
     Ok(topics)
 }
 
+/// The `command_refused` event for a command the shell refused after
+/// [`parse_mqtt_command`] let it through: the LAN remote's own gates (a
+/// guided brew holds the profile pick, the profile is gone). The same event
+/// as the module's own refusals. `None` for a topic that isn't a command
+/// topic.
+///
+/// # Errors
+///
+/// When the settings or the machine id aren't valid.
+pub fn mqtt_command_refused(
+    settings: &MqttSettings,
+    machine_id: &str,
+    topic_name: &str,
+    payload: &[u8],
+    reason: &str,
+) -> Result<Option<Publication>, String> {
+    settings.check()?;
+    check_machine_id(machine_id)?;
+    let leaf = ["power/set", "profile/set"]
+        .into_iter()
+        .find(|leaf| topic_name == topic(settings, machine_id, leaf));
+    let text = String::from_utf8_lossy(payload);
+    Ok(leaf.map(|leaf| refusal(settings, machine_id, leaf, text.trim(), reason)))
+}
+
+/// The `command_refused` event: the command, its payload (cut to
+/// [`MAX_ECHO`] characters) and why.
+fn refusal(
+    settings: &MqttSettings,
+    machine_id: &str,
+    leaf: &str,
+    text: &str,
+    reason: &str,
+) -> Publication {
+    let echo: String = text.chars().take(MAX_ECHO).collect();
+    Publication::event(
+        topic(settings, machine_id, "event"),
+        json!({
+            "type": "command_refused",
+            "event_type": "command_refused",
+            "command": leaf,
+            "payload": echo,
+            "reason": reason,
+        })
+        .to_string(),
+    )
+}
+
 /// What the message `payload` on `topic` asks, given the DE1's state now
 /// and the pinned profiles. `retained`: the broker flagged it retained (a
 /// replay of a stored message, not one sent now).
@@ -131,22 +179,9 @@ pub fn parse_mqtt_command(
             reason: format!("A retained message on {leaf} is never run"),
         });
     }
-    let refuse = |reason: &str| {
-        let echo: String = text.chars().take(MAX_ECHO).collect();
-        MqttInbound::Refused {
-            reason: reason.to_string(),
-            publication: Publication::event(
-                topic(settings, machine_id, "event"),
-                json!({
-                    "type": "command_refused",
-                    "event_type": "command_refused",
-                    "command": leaf,
-                    "payload": echo,
-                    "reason": reason,
-                })
-                .to_string(),
-            ),
-        }
+    let refuse = |reason: &str| MqttInbound::Refused {
+        reason: reason.to_string(),
+        publication: refusal(settings, machine_id, leaf, text, reason),
     };
     if !settings.commands {
         return Ok(refuse("Commands are off in Crema"));

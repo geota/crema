@@ -7383,6 +7383,14 @@ pub fn parse_mqtt_command_json(request_json: &str) -> Result<String, String> {
     de1_mqtt::parse_mqtt_command_json(request_json)
 }
 
+/// An `MqttRefusalRequest` in; the `command_refused` publication for a
+/// command the shell's own gates refused, or `null` for a topic that isn't a
+/// command topic.
+#[wasm_bindgen(js_name = mqttCommandRefused)]
+pub fn mqtt_command_refused_json(request_json: &str) -> Result<String, String> {
+    de1_mqtt::mqtt_command_refused_json(request_json)
+}
+
 /// The broker password Crema makes, from 20 bytes of
 /// `crypto.getRandomValues`, as `xxxx-xxxx-xxxx-xxxx-xxxx`.
 #[wasm_bindgen(js_name = formatBrokerPassword)]

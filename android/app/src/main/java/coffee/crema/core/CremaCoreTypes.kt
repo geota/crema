@@ -8650,7 +8650,6 @@ data class MqttDiscoveryRequest (
 	val pinned: List<MqttPinnedProfile>
 )
 
-/// [`mqtt_machine_id_json`]'s request.
 @Serializable
 data class MqttMachineIdRequest (
 	val serial: String? = null,
@@ -8699,6 +8698,17 @@ data class MqttPublished (
 	val memory: MqttMemory,
 	/// When to call again for a change the throttle held back.
 	val dueAtMs: Long? = null
+)
+
+/// [`mqtt_machine_id_json`]'s request.
+/// A command the shell refused after [`parse_mqtt_command`] let it through.
+@Serializable
+data class MqttRefusalRequest (
+	val settings: MqttSettings,
+	val machineId: String,
+	val topic: String,
+	val payload: String,
+	val reason: String
 )
 
 /// The settings and the machine they publish for.

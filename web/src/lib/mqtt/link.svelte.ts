@@ -1,0 +1,473 @@
+/**
+ * `#lib/mqtt/link.js` — this tab's connection to the user's MQTT broker
+ * (#828, spec "Where it lives › Web"). The core says what to publish and what
+ * a received message asks; this owns the socket, the timers and the retries.
+ *
+ *  - MQTT 5 over WebSocket (`mqtt.js`, loaded on first use). The will marks
+ *    Crema offline when the tab goes; a Disconnect says so itself.
+ *  - On connect: `online`, the discovery set (or its removal with discovery
+ *    off), then the subscriptions. The command topics are subscribed with
+ *    Retain Handling 2, so the broker doesn't replay a stored command, and
+ *    every message's retain flag goes to the core, which never runs a
+ *    retained one either way.
+ *  - Every second the core's `mqtt_publications` diff: the state (throttled),
+ *    the live numbers when opted in, a finished shot once, a machine error
+ *    once.
+ *  - A lost or refused connection retries after 2 s, doubling to 60 s. A
+ *    wrong password keeps retrying at that pace, so a broker isn't hammered.
+ *
+ * The password is passed to the client and nowhere else: never to the core,
+ * never to a log line (`mqtt.js`'s own logging is off).
+ */
+import {
+	haDiscovery,
+	haDiscoveryRemoval,
+	mqttCommandRefused,
+	mqttOnline,
+	mqttPublications,
+	mqttSubscriptions,
+	mqttWill,
+	parseMqttCommand
+} from '#lib/wasm/de1_wasm.js';
+import type {
+	MqttCommand,
+	MqttInbound,
+	MqttInputs,
+	MqttMachine,
+	MqttMemory,
+	MqttPinnedProfile,
+	MqttPublished,
+	MqttSettings,
+	Publication
+} from '#lib/core/crema-core.js';
+
+/** The part of an `mqtt.js` client the link uses. */
+export interface MqttClientLike {
+	on(event: 'connect', cb: () => void): unknown;
+	on(event: 'message', cb: (topic: string, payload: Uint8Array, packet: { retain?: boolean }) => void): unknown;
+	on(event: 'error', cb: (error: Error & { code?: number }) => void): unknown;
+	on(event: 'close', cb: () => void): unknown;
+	publish(topic: string, payload: string, opts: { qos: 0 | 1; retain: boolean }): unknown;
+	subscribe(topics: Record<string, { qos: 0 | 1; rh?: number }>): unknown;
+	end(force?: boolean, opts?: object, cb?: () => void): unknown;
+}
+
+/** The connect options the link sets. */
+export interface MqttConnectOptions {
+	protocolVersion: 5;
+	clientId: string;
+	username?: string;
+	password?: string;
+	clean: true;
+	keepalive: number;
+	reconnectPeriod: 0;
+	connectTimeout: number;
+	queueQoSZero: false;
+	resubscribe: false;
+	timerVariant: 'native';
+	log: () => void;
+	will: { topic: string; payload: string; qos: 0 | 1; retain: boolean };
+}
+
+/** Open a client (production: `mqtt.connect`, loaded on demand). */
+export type MqttConnect = (url: string, opts: MqttConnectOptions) => Promise<MqttClientLike>;
+
+/** What the link needs from the app. */
+export interface MqttLinkHost {
+	/** The machine and Crema now. */
+	inputs(nowMs: number): MqttInputs;
+	/** The profiles the select lists. */
+	pinned(): MqttPinnedProfile[];
+	/** The device's model, firmware and Crema's version. */
+	machine(): MqttMachine;
+	/**
+	 * Run a command the core let through, behind the LAN remote's gates.
+	 * `null` when it ran, or why it was refused.
+	 */
+	run(command: MqttCommand): Promise<string | null>;
+	/** A line for the event log. Never a username or password. */
+	log(line: string): void;
+	/** Whether this browser denied local-network access (Chrome's prompt). */
+	localNetworkDenied?(): Promise<boolean>;
+}
+
+/** Where to connect and as whom. */
+export interface MqttLinkConfig {
+	readonly url: string;
+	readonly username?: string;
+	readonly password?: string;
+	readonly settings: MqttSettings;
+	readonly machineId: string;
+}
+
+/** Why the link is waiting to retry. */
+export type MqttRetryReason = 'unreachable' | 'wrongPassword' | 'blocked';
+
+export type MqttLinkStatus =
+	| { readonly kind: 'off' }
+	| { readonly kind: 'connecting' }
+	| { readonly kind: 'connected'; readonly entities: number }
+	| { readonly kind: 'retrying'; readonly reason: MqttRetryReason; readonly inS: number };
+
+/** The last command from the hub, for the status line. */
+export interface MqttLastCommand {
+	readonly text: string;
+	readonly atMs: number;
+	readonly refused: boolean;
+}
+
+/** The clock and timers, replaceable in a test. */
+export interface MqttLinkClock {
+	now(): number;
+	setTimeout(fn: () => void, ms: number): unknown;
+	clearTimeout(handle: unknown): void;
+	setInterval(fn: () => void, ms: number): unknown;
+	clearInterval(handle: unknown): void;
+}
+
+const realClock: MqttLinkClock = {
+	now: () => Date.now(),
+	setTimeout: (fn, ms) => setTimeout(fn, ms),
+	clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+	setInterval: (fn, ms) => setInterval(fn, ms),
+	clearInterval: (h) => clearInterval(h as ReturnType<typeof setInterval>)
+};
+
+/** The first retry, and the most a retry waits (spec: 2 s to 60 s). */
+export const FIRST_RETRY_S = 2;
+export const MAX_RETRY_S = 60;
+/** How often the core's diff runs while connected. */
+const TICK_MS = 1000;
+/** CONNACK codes for a bad username or password, or not authorised (3.1.1: 4, 5; 5: 0x86, 0x87). */
+const AUTH_CODES = new Set([4, 5, 0x86, 0x87]);
+
+/** The delay before retry number `attempt` (0-based), seconds. */
+export function retryDelayS(attempt: number): number {
+	return Math.min(MAX_RETRY_S, FIRST_RETRY_S * 2 ** Math.min(attempt, 10));
+}
+
+function call<T>(fn: (json: string) => string, request: unknown): T {
+	return JSON.parse(fn(JSON.stringify(request))) as T;
+}
+
+function words(e: unknown): string {
+	return typeof e === 'string' ? e : e instanceof Error ? e.message : 'unknown error';
+}
+
+/** `memory` with only what was announced once (the shot, the error): the state goes out again. */
+function announced(memory: MqttMemory): MqttMemory {
+	return { shotId: memory.shotId, machineError: memory.machineError };
+}
+
+/** What the hub asked, in a few words. */
+function commandText(command: MqttCommand, pinned: readonly MqttPinnedProfile[]): string {
+	switch (command.type) {
+		case 'Wake':
+			return 'power ON';
+		case 'Sleep':
+			return 'power OFF';
+		case 'SelectProfile':
+			return `profile ${pinned.find((p) => p.id === command.content.id)?.name ?? command.content.id}`;
+	}
+}
+
+export class MqttLink {
+	status = $state.raw<MqttLinkStatus>({ kind: 'off' });
+	lastCommand = $state.raw<MqttLastCommand | null>(null);
+
+	readonly #connect: MqttConnect;
+	readonly #host: MqttLinkHost;
+	readonly #clock: MqttLinkClock;
+	#config: MqttLinkConfig | null = null;
+	#client: MqttClientLike | null = null;
+	/** Bumped by every open and stop: a callback from an older client does nothing. */
+	#generation = 0;
+	#attempt = 0;
+	#connected = false;
+	#authRefused = false;
+	#retryTimer: unknown = null;
+	#tick: unknown = null;
+	#memory: MqttMemory = {};
+	/** The discovery request last published, to republish when it changes. */
+	#discoveryKey = '';
+
+	constructor(connect: MqttConnect, host: MqttLinkHost, clock: MqttLinkClock = realClock) {
+		this.#connect = connect;
+		this.#host = host;
+		this.#clock = clock;
+	}
+
+	/** Connect with `config`, replacing any connection. */
+	start(config: MqttLinkConfig): void {
+		this.#close();
+		this.#config = config;
+		this.#attempt = 0;
+		void this.#open();
+	}
+
+	/**
+	 * Disconnect. Crema reads offline at once (the will only fires on a lost
+	 * connection). `remove`: take the entities out of Home Assistant too
+	 * (turning MQTT off), not just mark them unavailable.
+	 */
+	async stop(remove: boolean): Promise<void> {
+		const client = this.#connected ? this.#client : null;
+		const config = this.#config;
+		// Kept from #close's forced end: it gets a goodbye first.
+		if (client) this.#client = null;
+		this.#close();
+		this.#config = null;
+		this.status = { kind: 'off' };
+		if (!client || !config) return;
+		const target = { settings: config.settings, machineId: config.machineId };
+		try {
+			if (remove && config.settings.discovery) {
+				for (const p of call<Publication[]>(haDiscoveryRemoval, target)) this.#send(client, p);
+			}
+			this.#send(client, call<Publication>(mqttWill, target));
+		} catch (e) {
+			this.#host.log(`MQTT: couldn't say goodbye (${words(e)})`);
+		}
+		await new Promise<void>((resolve) => client.end(false, {}, resolve));
+	}
+
+	/** Drop the client and the timers without a word to the broker. */
+	#close(): void {
+		this.#generation++;
+		this.#connected = false;
+		if (this.#retryTimer !== null) this.#clock.clearTimeout(this.#retryTimer);
+		if (this.#tick !== null) this.#clock.clearInterval(this.#tick);
+		this.#retryTimer = null;
+		this.#tick = null;
+		const client = this.#client;
+		this.#client = null;
+		client?.end(true);
+	}
+
+	async #open(): Promise<void> {
+		const config = this.#config;
+		if (!config) return;
+		const generation = ++this.#generation;
+		this.status = { kind: 'connecting' };
+		this.#authRefused = false;
+		let client: MqttClientLike;
+		try {
+			const target = { settings: config.settings, machineId: config.machineId };
+			const will = call<Publication>(mqttWill, target);
+			client = await this.#connect(config.url, {
+				protocolVersion: 5,
+				// Fixed per DE1: a reconnect takes over a half-open session
+				// instead of leaving it to publish "offline" after this one.
+				clientId: `crema-web-${config.machineId}`,
+				username: config.username,
+				password: config.password,
+				clean: true,
+				keepalive: 30,
+				reconnectPeriod: 0,
+				connectTimeout: 10_000,
+				queueQoSZero: false,
+				resubscribe: false,
+				// mqtt.js's worker timers need a blob: worker, which the CSP refuses.
+				timerVariant: 'native',
+				log: () => {},
+				will: { topic: will.topic, payload: will.payload, qos: will.qos === 1 ? 1 : 0, retain: will.retain }
+			});
+		} catch (e) {
+			if (generation !== this.#generation) return;
+			this.#host.log(`MQTT: couldn't start the client (${words(e)})`);
+			this.#retry(generation);
+			return;
+		}
+		if (generation !== this.#generation) {
+			client.end(true);
+			return;
+		}
+		this.#client = client;
+		client.on('connect', () => {
+			if (generation !== this.#generation) return;
+			this.#connected = true;
+			this.#attempt = 0;
+			this.#onConnected(client, config);
+		});
+		client.on('message', (topic, payload, packet) => {
+			if (generation !== this.#generation) return;
+			void this.#onMessage(client, config, topic, payload, packet.retain === true);
+		});
+		client.on('error', (error) => {
+			if (generation !== this.#generation) return;
+			if (typeof error.code === 'number' && AUTH_CODES.has(error.code)) this.#authRefused = true;
+		});
+		client.on('close', () => {
+			if (generation !== this.#generation) return;
+			this.#connected = false;
+			if (this.#tick !== null) this.#clock.clearInterval(this.#tick);
+			this.#tick = null;
+			this.#client = null;
+			client.end(true);
+			this.#retry(generation);
+		});
+	}
+
+	#retry(generation: number): void {
+		const delay = retryDelayS(this.#attempt++);
+		const reason: MqttRetryReason = this.#authRefused ? 'wrongPassword' : 'unreachable';
+		this.status = { kind: 'retrying', reason, inS: delay };
+		this.#host.log(reason === 'wrongPassword' ? 'MQTT: the broker refused the sign-in' : `MQTT: can't reach the broker, retrying in ${delay} s`);
+		if (reason === 'unreachable' && this.#host.localNetworkDenied) {
+			void this.#host.localNetworkDenied().then((denied) => {
+				if (denied && generation === this.#generation && this.status.kind === 'retrying') {
+					this.status = { kind: 'retrying', reason: 'blocked', inS: delay };
+				}
+			}, () => undefined);
+		}
+		this.#retryTimer = this.#clock.setTimeout(() => {
+			this.#retryTimer = null;
+			if (generation === this.#generation) void this.#open();
+		}, delay * 1000);
+	}
+
+	#onConnected(client: MqttClientLike, config: MqttLinkConfig): void {
+		const target = { settings: config.settings, machineId: config.machineId };
+		try {
+			this.#send(client, call<Publication>(mqttOnline, target));
+			const entities = this.#publishDiscovery(client, config);
+			// Retain Handling 2: the broker sends nothing stored at subscribe.
+			// A command topic's stored message would be a stale command; Home
+			// Assistant's status needs none, as discovery was just published.
+			const topics = call<string[]>(mqttSubscriptions, target);
+			if (topics.length > 0) client.subscribe(Object.fromEntries(topics.map((t) => [t, { qos: 0 as const, rh: 2 }])));
+			this.status = { kind: 'connected', entities };
+			this.#host.log(`MQTT: connected, ${entities} entities published`);
+		} catch (e) {
+			this.#host.log(`MQTT: couldn't publish (${words(e)})`);
+		}
+		// The state goes out at once, then on the core's throttle. The shot
+		// and the error already announced stay announced.
+		this.#memory = announced(this.#memory);
+		this.#publishDiff(client, config);
+		this.#tick = this.#clock.setInterval(() => {
+			if (this.#client === client && this.#connected) this.#publishDiff(client, config);
+		}, TICK_MS);
+	}
+
+	/** The discovery set (or its removal with discovery off). The entity count. */
+	#publishDiscovery(client: MqttClientLike, config: MqttLinkConfig): number {
+		const request = {
+			settings: config.settings,
+			machineId: config.machineId,
+			machine: this.#host.machine(),
+			pinned: this.#host.pinned()
+		};
+		this.#discoveryKey = JSON.stringify(request);
+		const set = config.settings.discovery
+			? call<Publication[]>(haDiscovery, request)
+			: call<Publication[]>(haDiscoveryRemoval, { settings: config.settings, machineId: config.machineId });
+		for (const p of set) this.#send(client, p);
+		return set.filter((p) => p.payload.length > 0).length;
+	}
+
+	#publishDiff(client: MqttClientLike, config: MqttLinkConfig): void {
+		try {
+			if (config.settings.discovery) {
+				const key = JSON.stringify({
+					settings: config.settings,
+					machineId: config.machineId,
+					machine: this.#host.machine(),
+					pinned: this.#host.pinned()
+				});
+				// A pin, a rename or the DE1's firmware changed: the select's options move.
+				if (key !== this.#discoveryKey) {
+					const entities = this.#publishDiscovery(client, config);
+					if (this.status.kind === 'connected') this.status = { kind: 'connected', entities };
+				}
+			}
+			const out = call<MqttPublished>(mqttPublications, {
+				settings: config.settings,
+				machineId: config.machineId,
+				memory: this.#memory,
+				inputs: this.#host.inputs(this.#clock.now())
+			});
+			this.#memory = out.memory;
+			for (const p of out.publications) this.#send(client, p);
+		} catch (e) {
+			this.#host.log(`MQTT: couldn't publish (${words(e)})`);
+		}
+	}
+
+	async #onMessage(client: MqttClientLike, config: MqttLinkConfig, topic: string, payload: Uint8Array, retained: boolean): Promise<void> {
+		const text = new TextDecoder().decode(payload);
+		const pinned = this.#host.pinned();
+		let inbound: MqttInbound;
+		try {
+			inbound = call<MqttInbound>(parseMqttCommand, {
+				settings: config.settings,
+				machineId: config.machineId,
+				inputs: this.#host.inputs(this.#clock.now()),
+				pinned,
+				topic,
+				payload: text,
+				retained
+			});
+		} catch (e) {
+			this.#host.log(`MQTT: couldn't read a message (${words(e)})`);
+			return;
+		}
+		switch (inbound.type) {
+			case 'Run': {
+				const what = commandText(inbound.content.command, pinned);
+				const refusal = await this.#host.run(inbound.content.command);
+				if (refusal === null) {
+					this.lastCommand = { text: what, atMs: this.#clock.now(), refused: false };
+					this.#host.log(`MQTT: ${what} from your hub`);
+					return;
+				}
+				this.lastCommand = { text: `${what} refused: ${refusal}`, atMs: this.#clock.now(), refused: true };
+				this.#host.log(`MQTT: refused ${what} (${refusal})`);
+				try {
+					const p = call<Publication | null>(mqttCommandRefused, {
+						settings: config.settings,
+						machineId: config.machineId,
+						topic,
+						payload: text,
+						reason: refusal
+					});
+					if (p && this.#client === client) this.#send(client, p);
+				} catch (e) {
+					this.#host.log(`MQTT: couldn't publish (${words(e)})`);
+				}
+				return;
+			}
+			case 'Refused':
+				this.lastCommand = { text: `refused: ${inbound.content.reason}`, atMs: this.#clock.now(), refused: true };
+				this.#host.log(`MQTT: refused a command (${inbound.content.reason})`);
+				this.#send(client, inbound.content.publication);
+				return;
+			case 'Ignored':
+				this.#host.log(`MQTT: ${inbound.content.reason}`);
+				return;
+			case 'HomeAssistantOnline':
+				// Home Assistant restarted: announce again, and the state with it.
+				try {
+					this.#publishDiscovery(client, config);
+					this.#memory = announced(this.#memory);
+					this.#publishDiff(client, config);
+				} catch (e) {
+					this.#host.log(`MQTT: couldn't publish (${words(e)})`);
+				}
+				return;
+			case 'Unchanged':
+			case 'NotOurs':
+				return;
+		}
+	}
+
+	#send(client: MqttClientLike, p: Publication): void {
+		client.publish(p.topic, p.payload, { qos: p.qos === 1 ? 1 : 0, retain: p.retain });
+	}
+}
+
+/** The production client: `mqtt.js`, loaded the first time it's needed. */
+export const connectMqtt: MqttConnect = async (url, opts) => {
+	const { connect } = await import('mqtt');
+	return connect(url, opts) as unknown as MqttClientLike;
+};

@@ -770,6 +770,37 @@ fn a_refusal_echoes_at_most_64_characters() {
     assert_eq!(payload["payload"].as_str().unwrap().len(), 64);
 }
 
+#[test]
+fn a_shell_refusal_is_the_same_event_as_the_cores() {
+    let idle = inputs();
+    let topic = format!("crema/{ID}/profile/set");
+    let MqttInbound::Refused {
+        publication: core, ..
+    } = command(&idle, "profile/set", "")
+    else {
+        panic!("not refused");
+    };
+    let shell = mqtt_command_refused(&settings(), ID, &topic, b"  ", "No profile name")
+        .unwrap()
+        .unwrap();
+    assert_eq!(shell, core);
+    let long = "y".repeat(500);
+    let cut = mqtt_command_refused(&settings(), ID, &topic, long.as_bytes(), "Finish the brew")
+        .unwrap()
+        .unwrap();
+    let payload: Value = serde_json::from_str(&cut.payload).unwrap();
+    assert_eq!(payload["payload"].as_str().unwrap().len(), 64);
+    assert_eq!(payload["reason"], "Finish the brew");
+    assert_eq!(cut.topic, format!("crema/{ID}/event"));
+    // Not a command topic: nothing to publish.
+    let state = format!("crema/{ID}/state");
+    assert_eq!(
+        mqtt_command_refused(&settings(), ID, &state, b"ON", "x").unwrap(),
+        None
+    );
+    assert!(mqtt_command_refused(&settings(), "BAD ID", &topic, b"ON", "x").is_err());
+}
+
 // ----- password -----
 
 #[test]

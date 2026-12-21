@@ -8334,7 +8334,6 @@ export interface MqttDiscoveryRequest {
 	pinned: MqttPinnedProfile[];
 }
 
-/** [`mqtt_machine_id_json`]'s request. */
 export interface MqttMachineIdRequest {
 	serial?: string;
 	bleAddress?: string;
@@ -8378,6 +8377,18 @@ export interface MqttPublished {
 	memory: MqttMemory;
 	/** When to call again for a change the throttle held back. */
 	dueAtMs?: number;
+}
+
+/**
+ * [`mqtt_machine_id_json`]'s request.
+ * A command the shell refused after [`parse_mqtt_command`] let it through.
+ */
+export interface MqttRefusalRequest {
+	settings: MqttSettings;
+	machineId: string;
+	topic: string;
+	payload: string;
+	reason: string;
 }
 
 /** The settings and the machine they publish for. */

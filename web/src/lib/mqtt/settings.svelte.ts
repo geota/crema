@@ -1,0 +1,136 @@
+/**
+ * `#lib/mqtt/settings.js` — this browser's MQTT settings (#828): whether it
+ * publishes, the broker address, how it signs in, and what it publishes.
+ *
+ * Device-local, like the webhook URL: a broker on this Wi-Fi is this
+ * browser's own business. Never in a backup (`#lib/stores/registry`), so a
+ * restore leaves MQTT off, as on Android, and never relayed. The password is
+ * not here: `./credentials` keeps it.
+ */
+import type { MqttSettings } from '#lib/core/crema-core.js';
+import { mqttSettingsCheck } from '#lib/wasm/de1_wasm.js';
+import { readStore, writeStore } from '#lib/utils/storage.js';
+
+/** How this browser signs in to the broker (B4). */
+export type MqttSignIn = 'generated' | 'own' | 'none';
+
+/** The username a password Crema makes goes with, on web (the core's `USERNAME_WEB`). */
+export const WEB_USERNAME = 'crema-web';
+
+export interface MqttShellSettings {
+	/** Publish while this tab is open (the Connect / Disconnect choice). */
+	readonly enabled: boolean;
+	/** The broker's WebSocket address (`./broker-url`). */
+	readonly url: string;
+	readonly signIn: MqttSignIn;
+	/** The username for an own sign-in; `crema-web` for a generated one. */
+	readonly username: string;
+	/** Keep the password on this browser, wrapped (`./credentials`). */
+	readonly remember: boolean;
+	/** What the core publishes and whether commands run (B5: off). */
+	readonly publish: MqttSettings;
+}
+
+/** The core's defaults (`MqttSettings::default`). */
+export const DEFAULT_PUBLISH: MqttSettings = Object.freeze({
+	baseTopic: 'crema',
+	discovery: true,
+	discoveryPrefix: 'homeassistant',
+	entityPrefix: 'decent_de1_',
+	live: false,
+	commands: false,
+	includeNames: true
+});
+
+export const DEFAULT_MQTT_SETTINGS: MqttShellSettings = Object.freeze({
+	enabled: false,
+	url: '',
+	signIn: 'generated',
+	username: '',
+	remember: false,
+	publish: DEFAULT_PUBLISH
+});
+
+/** The localStorage key. `crema.`-prefixed, so a factory reset removes it. */
+export const MQTT_SETTINGS_KEY = 'crema.mqtt.v1';
+
+const SIGN_INS: readonly MqttSignIn[] = ['generated', 'own', 'none'];
+
+function bool(v: unknown, fallback: boolean): boolean {
+	return typeof v === 'boolean' ? v : fallback;
+}
+
+function text(v: unknown, fallback: string, max: number): string {
+	return typeof v === 'string' && v.length <= max ? v : fallback;
+}
+
+/** Why the core refuses `settings` (a bad base topic or prefix), or `null`. */
+export function publishSettingsProblem(settings: MqttSettings): string | null {
+	try {
+		mqttSettingsCheck(JSON.stringify(settings));
+		return null;
+	} catch (e) {
+		return typeof e === 'string' ? e : e instanceof Error ? e.message : 'Not valid';
+	}
+}
+
+/** Any stored value, read field by field; anything unknown is the default. */
+export function mqttSettingsOf(raw: unknown): MqttShellSettings {
+	const d = DEFAULT_MQTT_SETTINGS;
+	if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return d;
+	const r = raw as Record<string, unknown>;
+	const p = (r.publish !== null && typeof r.publish === 'object' && !Array.isArray(r.publish) ? r.publish : {}) as Record<string, unknown>;
+	const dp = DEFAULT_PUBLISH;
+	const publish: MqttSettings = {
+		baseTopic: text(p.baseTopic, dp.baseTopic, 64),
+		discovery: bool(p.discovery, dp.discovery),
+		discoveryPrefix: text(p.discoveryPrefix, dp.discoveryPrefix, 64),
+		entityPrefix: text(p.entityPrefix, dp.entityPrefix, 64),
+		live: bool(p.live, dp.live),
+		commands: bool(p.commands, dp.commands),
+		includeNames: bool(p.includeNames, dp.includeNames)
+	};
+	return {
+		enabled: bool(r.enabled, d.enabled),
+		url: text(r.url, d.url, 2048),
+		signIn: SIGN_INS.includes(r.signIn as MqttSignIn) ? (r.signIn as MqttSignIn) : d.signIn,
+		username: text(r.username, d.username, 256),
+		remember: bool(r.remember, d.remember),
+		// A hand-edited topic the core refuses reads as the defaults.
+		publish: publishSettingsProblem(publish) === null ? publish : dp
+	};
+}
+
+/** This browser's MQTT settings, reactive. */
+export class MqttSettingsStore {
+	current = $state.raw<MqttShellSettings>(DEFAULT_MQTT_SETTINGS);
+
+	constructor() {
+		const read = readStore<unknown>(MQTT_SETTINGS_KEY, { what: 'home automation settings' });
+		this.current = mqttSettingsOf(read.kind === 'loaded' ? read.value : null);
+	}
+
+	/** Change some fields and save. */
+	update(change: Partial<Omit<MqttShellSettings, 'publish'>> & { publish?: Partial<MqttSettings> }): void {
+		const next = mqttSettingsOf({
+			...this.current,
+			...change,
+			publish: { ...this.current.publish, ...change.publish }
+		});
+		this.current = next;
+		writeStore(MQTT_SETTINGS_KEY, next);
+	}
+}
+
+let store: MqttSettingsStore | null = null;
+
+/** The one store for this tab. */
+export function getMqttSettings(): MqttSettingsStore {
+	store ??= new MqttSettingsStore();
+	return store;
+}
+
+/** Test seam: forget the store so the next read loads again. */
+export function resetMqttSettingsForTest(): void {
+	store = null;
+}

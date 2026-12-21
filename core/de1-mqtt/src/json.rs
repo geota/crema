@@ -6,8 +6,8 @@ use typeshare::typeshare;
 
 use crate::{
     MqttInputs, MqttMachine, MqttMemory, MqttPinnedProfile, MqttSettings, ha_discovery,
-    ha_discovery_removal, machine_id, mqtt_online, mqtt_publications, mqtt_subscriptions,
-    mqtt_will, parse_mqtt_command,
+    ha_discovery_removal, machine_id, mqtt_command_refused, mqtt_online, mqtt_publications,
+    mqtt_subscriptions, mqtt_will, parse_mqtt_command,
 };
 
 fn read<T: DeserializeOwned>(json: &str) -> Result<T, String> {
@@ -68,6 +68,18 @@ pub struct MqttCommandRequest {
 }
 
 /// [`mqtt_machine_id_json`]'s request.
+/// A command the shell refused after [`parse_mqtt_command`] let it through.
+#[typeshare]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MqttRefusalRequest {
+    pub settings: MqttSettings,
+    pub machine_id: String,
+    pub topic: String,
+    pub payload: String,
+    pub reason: String,
+}
+
 #[typeshare]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -182,5 +194,22 @@ pub fn parse_mqtt_command_json(request_json: &str) -> Result<String, String> {
         &r.topic,
         r.payload.as_bytes(),
         r.retained,
+    )?)
+}
+
+/// JSON twin of [`mqtt_command_refused`]: an [`MqttRefusalRequest`] in, the
+/// publication or `null` out.
+///
+/// # Errors
+///
+/// A malformed request, or invalid settings or machine id.
+pub fn mqtt_command_refused_json(request_json: &str) -> Result<String, String> {
+    let r: MqttRefusalRequest = read(request_json)?;
+    write(&mqtt_command_refused(
+        &r.settings,
+        &r.machine_id,
+        &r.topic,
+        r.payload.as_bytes(),
+        &r.reason,
     )?)
 }

@@ -142,6 +142,7 @@ import type { AppRuntime } from '#lib/effect/runtime.js';
 import { runtimePromise } from '#lib/effect/bridge.js';
 import { UploadQueue } from '#lib/services/upload-queue.js';
 import { Webhooks } from '#lib/services/webhooks.js';
+import { getMqttRuntime } from '#lib/mqtt/runtime.svelte.js';
 import { profileWriteAck } from '#lib/services/profile-sync.js';
 import { CalibrationRefusedError, calibrationRefusalIn } from '#lib/calibration/refusal.js';
 import { replayCaptureProgram } from '#lib/services/replay.js';
@@ -2143,6 +2144,7 @@ export class CremaApp {
 							claim: (id) => this.core.claimShotGrind(id)
 						},
 						fireWebhook: (eventType, payload) => this.fireWebhook(eventType, payload),
+						mqttShot: (shot) => getMqttRuntime().noteShot(shot),
 						runtime: this.runtime,
 						ordinaryLibraryEffect: this.localRecipe ? (effect) => this.localRecipe!.ordinaryLibraryEffect(effect) : undefined
 					};
