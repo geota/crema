@@ -33,7 +33,8 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use de1_history::capture::{
-    RecipeCaptureEffectsInput, RecipeCaptureGroundAck, RecipeCaptureJournalItem,
+    RecipeCaptureCommit, RecipeCaptureEffectsInput, RecipeCaptureGroundAck,
+    RecipeCaptureJournalItem, RecipeEntryEffectsInput, RecipeEntryGroundAck,
 };
 use de1_history::store::{
     self, Applied, CoffeeFacet, Destination, Duplicate, ExportWalk, Facets, FileInfo, FlipInit,
@@ -1601,6 +1602,30 @@ impl HistoryDb {
             s.require_recipe_capture_compatibility()?;
             s.acknowledge_aborted_ground(&a.item, &a.marker)
         })
+    }
+
+    /// Write one numbered recipe entry's commit (X66), or the store's verdict
+    /// on it: `{"state": "written" | "alreadyWritten" | "notYet" |
+    /// "setAside" | "discarded", ...}`. The caller writes its inbox head
+    /// only, and settles its effects before the next.
+    pub fn recipe_entry_write(&self, commit_json: String) -> HResult<String> {
+        let commit: RecipeCaptureCommit = capture_input(&commit_json)?;
+        self.with(|s| capture_json(&s.write_recipe_entry(&commit)?))
+    }
+
+    /// A written entry's library effects, `{commit, marker, bags}`.
+    pub fn recipe_entry_effects(&self, input_json: String) -> HResult<String> {
+        let a: RecipeEntryEffectsInput = capture_input(&input_json)?;
+        self.with(|s| {
+            capture_json(&s.recipe_entry_library_effects(&a.commit, a.marker.as_ref(), &a.bags)?)
+        })
+    }
+
+    /// A written entry's spent grounds, `{commit, marker}`, after the marker
+    /// and weights are saved; idempotent, after a kill too.
+    pub fn recipe_entry_ack_ground(&self, input_json: String) -> HResult<()> {
+        let a: RecipeEntryGroundAck = capture_input(&input_json)?;
+        self.with(|s| s.acknowledge_entry_ground(&a.commit, &a.marker))
     }
 
     /// A tab's last applied seq; 0 for one the store doesn't know.
