@@ -558,6 +558,24 @@ test('shots completing while the consumer is blocked on a failed cut keep their 
 	} finally { save.mockRestore(); f.close(); }
 });
 
+test('a Start asks for no lease, and is refused while a capture waits to be saved (X62)', async () => {
+	const f = await fixture();
+	const save = vi.spyOn(f.journal, 'save').mockRejectedValueOnce(new Error('save failed'));
+	const start = { runId: 'run:example', stepId: 's_shot0001', action: 'startMachine' } as unknown as Parameters<RecipeCaptureCoordinator['startMachine']>[1];
+	try {
+		// Nothing waits: no run, so the core's own refusal, with no lease asked for.
+		expect(f.coordinator.startMachine(at, start)).toHaveProperty('refused');
+		await blockedBehindA(f, () => {});
+		expect(f.coordinator.blocked).toBe(true);
+		// The shot couldn't be kept: refused before the core is asked.
+		expect(() => f.coordinator.startMachine(at, start)).toThrow('Recipe capture is waiting to be saved');
+		await f.coordinator.exclusive((lease) => lease.retry());
+		await f.coordinator.exclusive((lease) => lease.drain(null, 18, () => {}));
+		expect(f.coordinator.blocked).toBe(false);
+		expect(f.coordinator.startMachine(at, start)).toHaveProperty('refused');
+	} finally { save.mockRestore(); f.close(); }
+});
+
 test('shots queued behind a blocked consumer survive a process kill', async () => {
 	const f = await fixture();
 	const save = vi.spyOn(f.journal, 'save').mockRejectedValueOnce(new Error('save failed'));

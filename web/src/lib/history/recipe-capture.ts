@@ -20,7 +20,7 @@ function sameRevision(a: CaptureRevision | null, b: CaptureRevision | null): boo
 }
 export type RecipeCore = Pick<CremaBridge, 'recipe_attributed_active' | 'recipe_pending_kind' | 'recipe_pending_capture' | 'recipe_run_view_json' |
 	'recipe_arm_local_outcome_json' | 'recipe_checkpoint_local_json' | 'recipe_resume_local_json' | 'recipe_head_entry_json' | 'recipe_ack_entry_json' |
-	'recipe_head_companion_json' | 'recipe_ack_pair_json' | 'recipe_pending_head_id' | 'recipe_hand_input_outcome_json' | 'recipe_action_outcome_json' | 'recipe_detach_local_outcome_json' | 'recipe_keep_discard_json' |
+	'recipe_head_companion_json' | 'recipe_ack_pair_json' | 'recipe_pending_head_id' | 'recipe_hand_input_outcome_json' | 'recipe_action_outcome_json' | 'recipe_start_machine_outcome_json' | 'recipe_detach_local_outcome_json' | 'recipe_keep_discard_json' |
 	'recipe_set_local_capture'>;
 /** The core's refusal of a terminal transition that needs group evidence
  * (`GROUP_EVIDENCE_REQUIRED` in recipe_session.rs). */
@@ -260,14 +260,17 @@ export class RecipeCaptureCoordinator {
 	 * The core's typed refusal ("Finish the current shot first") changes
 	 * nothing and sends nothing, so it is only a message here: `refused`,
 	 * never a halt. A thrown error is a failure, as for any action.
+	 *
+	 * No lease and no history facts (X62): a Start moves no checkpoint and
+	 * debits nothing, so it waits for no save and no other writer. It is
+	 * refused while a capture couldn't be saved ([halted], [blocked]): the
+	 * shot couldn't be kept.
 	 */
-	async startMachine(lease: RecipeCaptureLease, at: At, action: RunAction, fallbackDoseG: number | null): Promise<RecipeHandResult | RecipeRefusal> {
-		return lease.input<RecipeHandResult | RecipeRefusal>(fallbackDoseG, (facts) => {
-			const result = JSON.parse(this.core.recipe_action_outcome_json(JSON.stringify({ facts, at, action }))) as RecipeHandResult | RecipeRefusal;
-			if ('refused' in result) return { capture: null, output: result };
-			if (result.capture) throw new Error('A machine Start changed the recipe checkpoint');
-			return { capture: null, output: result };
-		});
+	startMachine(at: At, action: RunAction): RecipeHandResult | RecipeRefusal {
+		if (this.#halted || this.#blocked) throw new Error('Recipe capture is waiting to be saved; reload to recover');
+		const result = JSON.parse(this.core.recipe_start_machine_outcome_json(JSON.stringify({ at, action }))) as RecipeHandResult | RecipeRefusal;
+		if (!('refused' in result) && result.capture) throw new Error('A machine Start changed the recipe checkpoint');
+		return result;
 	}
 
 	/** The group proof belongs to this exact cut: obtain it after recovery

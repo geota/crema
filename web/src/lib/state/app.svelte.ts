@@ -1634,15 +1634,25 @@ export class CremaApp {
 	 * Start the run's machine step (`startMachine`, §3.7, #808): the core
 	 * starts its flow, a Shot on the step's frozen profile. Returns the
 	 * core's refusal, which changes nothing, or `null` when it started.
+	 *
+	 * At once (X62): not behind the recipe input queue or the writer lease,
+	 * so it never waits for a save. Refused as that queue refuses a closing
+	 * page or stopped recipe input, and while a capture couldn't be saved.
+	 * Only this tab runs the recipe app (`APP_OWNER_LOCK`).
 	 */
 	localRecipeStartMachine(action: RunAction): Promise<string | null> {
 		if (!this.localRecipe) return Promise.reject(new Error('Local attributed recipes are disabled'));
-		return this.#queueRecipe(() => this.localRecipe!.exclusive(async (lease) => {
-			const result = await this.#answered(this.localRecipe!.startMachine(lease, this.#recipeNow(), action, null));
-			if ('refused' in result) return result.refused;
-			await this.#applyRecipeTransition(result);
-			return null;
-		}));
+		if (this.#disposed) return Promise.reject(new Error('Crema is closing'));
+		if (this.#recipeFailed) return Promise.reject(new Error('Local recipe input stopped; reload to recover'));
+		try {
+			const result = this.localRecipe.startMachine(this.#recipeNow(), action);
+			if ('refused' in result) return Promise.resolve(result.refused);
+			this.#applyRecipeOutput(result);
+			this.#syncLocalRecipeTick();
+			return Promise.resolve(null);
+		} catch (e) {
+			return Promise.reject(e);
+		}
 	}
 
 	/** Back, Redo or Mark done; the core's refusal (it changed nothing) is returned as its message. */
