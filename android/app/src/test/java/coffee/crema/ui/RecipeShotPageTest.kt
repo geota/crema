@@ -274,7 +274,7 @@ class RecipeShotPageTest {
         stepPage("skipped", curve = false)
     }
 
-    /** Run [during] with the store taken, as while another write lands: a tap or a save waits for it. */
+    /** Run [during] with the store taken, as while another write lands: a save waits for it, a tap doesn't (X66). */
     private fun whileStoreBusy(during: () -> Unit) {
         VmHarness.idleUntil("the store") { coffee.crema.persist.StoreLock.mutex.tryLock() }
         try { during() } finally { coffee.crema.persist.StoreLock.mutex.unlock() }
@@ -292,7 +292,7 @@ class RecipeShotPageTest {
     }
 
     @Test
-    fun `a tap isn't lost when the core's clock moves on while it waits for the store`() {
+    fun `a tap goes through while the store is busy, and is written after`() {
         brew(phone = false, steps)
         arm()
         compose.onNodeWithTag("recipe-main").performClick()
@@ -303,18 +303,18 @@ class RecipeShotPageTest {
             val told = ui.userMessages
             whileStoreBusy {
                 vm.recipeAct(kind)
-                settle()
-                assertTrue(run.busy, "$kind waits")
+                VmHarness.idleUntil("$kind answered") { !run.busy && run.view?.current == then }
                 tick()
+                assertTrue(!VmHarness.library(vm).recipeInputSettled, "$kind waits to be written")
             }
-            VmHarness.idleUntil("$kind answered") { !run.busy }
-            assertEquals(then, run.view?.current, "$kind: ${ui.userMessages}")
             assertEquals(told, ui.userMessages)
+            VmHarness.idleUntil("$kind written") { VmHarness.library(vm).recipeInputSettled }
+            assertEquals(then, run.view?.current, "$kind: ${ui.userMessages}")
         }
     }
 
     @Test
-    fun `Next right after hot water waits for the pour to be saved, then ends the recipe`() {
+    fun `Next right after hot water ends the recipe while the pour is still being saved`() {
         brew(phone = false) { shot -> listOf(shot("s_shot0001", 31), hand("s_serve001", "Serve")) }
         arm()
         start()
@@ -327,11 +327,10 @@ class RecipeShotPageTest {
             assertTrue(!VmHarness.library(vm).recipeInputSettled, "still saving")
             told = ui.userMessages
             vm.recipeAct(RunActionKind.Next)
-            settle()
-            tick()
-            assertTrue(run.live && run.busy, "Next waits: ${ui.userMessages}")
+            VmHarness.idleUntil("Next answered") { !run.busy && !run.live }
+            assertTrue(!VmHarness.library(vm).recipeInputSettled, "the pour still waits")
         }
-        VmHarness.idleUntil("Next answered") { !run.busy }
+        VmHarness.idleUntil("all written") { VmHarness.library(vm).recipeInputSettled }
         assertTrue(!run.live, "the recipe ended: ${ui.userMessages}")
         assertTrue(ui.userMessages.none { "busy" in it }, "${ui.userMessages - told.toSet()}")
     }
@@ -347,14 +346,14 @@ class RecipeShotPageTest {
             // The recipe's hot water, poured at the group head meanwhile: done
             // by the tap's turn, or still running.
             val done = kind == RunActionKind.Next || kind == RunActionKind.Skip
-            whileStoreBusy {
-                vm.recipeAct(kind)
-                settle()
-                de1(6, 5)
-                VmHarness.advance(10_000)
-                if (done) de1(2, 0)
-                assertEquals(if (done) "s_shot0001" else "s_water001", run.view?.current)
-            }
+            // The button as shown before the machine moved the run on.
+            val shown = assertNotNull(run.view?.press)
+            de1(6, 5)
+            VmHarness.advance(10_000)
+            if (done) de1(2, 0)
+            settle()
+            assertEquals(if (done) "s_shot0001" else "s_water001", run.view?.current)
+            vm.recipeAct(kind, pressed = shown)
             VmHarness.idleUntil("$kind answered") { !run.busy }
             assertEquals(told + 1, ui.userMessages.count { it == "That has already moved on" }, "$kind: ${ui.userMessages}")
             if (!done) de1(2, 0)

@@ -11,7 +11,7 @@ import coffee.crema.core.RunPhase
 import coffee.crema.core.ShotDisposition
 import coffee.crema.core.StepGroup
 import coffee.crema.history.HistoryStore
-import coffee.crema.history.RecipeCaptureJournal
+import coffee.crema.history.LegacyRecipeJournal
 import coffee.crema.history.Stage2Rule
 import coffee.crema.persist.SafeFile
 import kotlinx.serialization.json.Json
@@ -122,7 +122,7 @@ class RecipeRunVmTest {
 
     @Test fun `a failed recipe boot stops the runner and never falls back to the facade`() {
         // A journal the route can't recover: the route's open fails.
-        File(VmHarness.app().filesDir, RecipeCaptureJournal.FILE_NAME).writeText("{not a journal")
+        File(VmHarness.app().filesDir, LegacyRecipeJournal.FILE_NAME).writeText("{not a journal")
         val vm = session(boot = AppBootKind.Recipes)
         assertEquals(AppBootKind.Recipes, run(vm).boot, "the boot stays the recipe boot")
         assertTrue(run(vm).stopped)
@@ -170,7 +170,8 @@ class RecipeRunVmTest {
         val ended = run(vm).view
         assertTrue(ended == null || !runLive(ended), "ended: ${ended?.phase}")
         assertFalse(run(vm).stopped)
-        assertTrue(VmHarness.library(vm).recipeInputSettled)
+        // What the taps changed is written afterwards (X66).
+        VmHarness.idleUntil("written") { VmHarness.library(vm).recipeInputSettled }
     }
 
     @Test fun `the ready card lists the recipe's steps before the arm, and the armed run's after`() {
@@ -556,7 +557,8 @@ class RecipeRunVmTest {
         // The start's log line lands from the core lane: wait for it.
         VmHarness.idleUntil("the core's shot start ran") { vm.live.value.eventLog.any { "weight stop is off for this shot" in it } }
         assertFalse(run(vm).stopped)
-        assertTrue(VmHarness.library(vm).recipeInputSettled)
+        // What the taps changed is written afterwards (X66).
+        VmHarness.idleUntil("written") { VmHarness.library(vm).recipeInputSettled }
 
         // The shot runs on the machine and lands on the run's step.
         core.setShotSelections("""{"bean":{"name":"Example bag"}}""")

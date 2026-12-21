@@ -62,8 +62,7 @@ import coffee.crema.history.HistoryStore
 import coffee.crema.history.RecipeCaptureFifo
 import coffee.crema.history.RecipePhysicalContext
 import coffee.crema.history.RecipeCompletionFacts
-import coffee.crema.history.RecipeCaptureCut
-import coffee.crema.history.RecipeCaptureJournal
+import coffee.crema.history.RecipeEntryCut
 import coffee.crema.history.effectiveGrindSetting
 import coffee.crema.machine.CommandOutcome
 import coffee.crema.beans.savedGrind
@@ -315,22 +314,15 @@ class LibraryController(
     @Volatile private var recipeRounds = 0
     // Earlier heads may finish before a later head blocks the cut. Keep their
     // physical post-processing receipts until the whole UI cut can publish.
-    private val recipePresentation = mutableListOf<RecipeCaptureCut.Receipt>()
+    private val recipePresentation = mutableListOf<RecipeEntryCut.Receipt>()
     private val recipeRouteLock = Any()
     private var recipeRouteClosing = false
     @Volatile private var recipeRouteReady = false
-    private var pendingRecipeResume: RecipeArm? = null
-    private var recipeResumeUncertain = false
     private var expireRecipeDiscard = false
-    private data class RecipeArm(val raw: String, val atMs: Long, var item: RecipeCaptureJournal.Item? = null)
-    private var pendingRecipeArm: RecipeArm? = null
-    private var recipeArmUncertain = false
-    private data class RecipeTransition(val key: String, val raw: String, val atMs: Long,
-        var item: RecipeCaptureJournal.Item? = null, var answered: Boolean = false)
-    /** Takes what the core answered to a transition whose save failed. */
-    internal var recipeAnswered: (JsonObject) -> Unit = {}
-    private var pendingRecipeTransition: RecipeTransition? = null
-    private var recipeTransitionUncertain = false
+    // A verdict (set aside, discarded) leaves the core's run ahead of the
+    // store's: the route reopens once nothing waits, re-seeding the run from
+    // the store (X66 item 6).
+    @Volatile private var recipeReseed = false
     @androidx.annotation.VisibleForTesting
     @Volatile internal var recipeWorkForTest: Job? = null
         private set
@@ -416,7 +408,7 @@ class LibraryController(
         preflight: () -> Unit = {},
         route: Boolean = true,
         spaceRetry: () -> Boolean = { false },
-        block: (RecipeCaptureCut, RecipeCaptureCut.Receipt?) -> T,
+        block: (RecipeEntryCut) -> T,
     ): T {
         val result = try {
             recipeCutOnce(preflight, route, block)
@@ -429,13 +421,13 @@ class LibraryController(
     }
 
     /** One exclusive UI + history + primary library writer cut. The gate's
-     * original UI snapshot survives a failed first flush as well as capture.
-     * Pending recovery precedes that flush, and no UI library is published
-     * until the durable cut has finished. */
+     * original UI snapshot survives a failed first flush as well as a
+     * write, and no UI library is published until the durable cut has
+     * finished. */
     private suspend fun <T> recipeCutOnce(
         preflight: () -> Unit = {},
         route: Boolean = true,
-        block: (RecipeCaptureCut, RecipeCaptureCut.Receipt?) -> T,
+        block: (RecipeEntryCut) -> T,
     ): T = coffee.crema.persist.StoreLock.mutex.withLock {
         val owner = synchronized(recipeRouteLock) {
             val state = uiState()
@@ -445,10 +437,7 @@ class LibraryController(
         }
         withContext(NonCancellable) {
             try {
-                // A recovered item's inbox entry goes before its effects land,
-                // as in delivery (#1040 review 1).
-                val (result, snapshot) = historyStore.withRecipeCaptureCut(library, { recipeInbox.remove(it.sourceId) }) { cut, recovered ->
-                    if (recovered != null) owner.flushed = true
+                val (result, snapshot) = historyStore.withRecipeEntryCut(library) { cut ->
                     if (!owner.flushed) {
                         // The retained owner advances only after its ORIGINAL
                         // snapshot passes epoch and marker admission. It may
@@ -456,7 +445,7 @@ class LibraryController(
                         cut.flushBeforeCapture(owner.snapshot) { admitted -> owner.snapshot = admitted }
                         owner.flushed = true
                     }
-                    block(cut, recovered) to cut.librarySnapshot()
+                    block(cut) to cut.librarySnapshot()
                 }
                 beforeRecipeCutReleaseForTest?.invoke()
                 // A cut that stopped at a held head, or left any backlog,
@@ -479,10 +468,12 @@ class LibraryController(
         }
     }
 
-    /** Open the route once startup has loaded (the stage-2 boot, [AppBoot]),
-     * with recovery before arming or other native input. A recovered process
-     * cannot synthesize Undo. A failure leaves the route closed or stopped;
-     * the boot never falls back to the facade around it. */
+    /** Open the route once startup has loaded (the stage-2 boot, [AppBoot]):
+     * everything the inbox holds is written first, then the core opens the
+     * write-behind route from the store's identity and last checkpoint and
+     * resumes the run as the store has it (X66). A recovered process cannot
+     * synthesize Undo. A failure leaves the route closed or stopped; the
+     * boot never falls back to the facade around it. */
     internal suspend fun enableRecipeRoute(
         monoMs: Long = android.os.SystemClock.elapsedRealtime(),
         atMs: Long = System.currentTimeMillis(),
@@ -490,57 +481,33 @@ class LibraryController(
         awaitRows()
         check(historyStore.supportsRuns && uiState().mirror == null && !uiState().multiDevice.replayPrimary)
         synchronized(recipeRouteLock) {
-            check(!recipeRouteClosing && !recipeRouteReady && !recipeResumeUncertain)
+            check(!recipeRouteClosing && !recipeRouteReady)
             recipeRouteOpen = true
         }
-        recipeCut(spaceRetry = { !recipeResumeUncertain }) { cut, recovered ->
-            val held = pendingRecipeResume
-            if (held != null) {
-                if (recovered != null) check(held.item?.sourceId == recovered.item.sourceId)
-                else {
-                    val item = held.item ?: cut.prepare(json.parseToJsonElement(held.raw).jsonObject, held.atMs).also { held.item = it }
-                    cut.commit(item)
-                }
-                pendingRecipeResume = null
-            } else {
-                // Completions stored before a kill are delivered first, in
-                // order, so the checkpoint read next already includes them.
-                recipeFifo.drain(cut, recovered, atMs, recipePresentation::add, ::unownedDelivery)
-                // A rebuilt owner reads only the durable checkpoint after exact
-                // journal recovery. It never recreates a prior physical Undo.
-                val checkpoint = cut.checkpoint()
-                if (checkpoint != null) {
-                    val facts = cut.facts()
-                    val input = """{"facts":$facts,"checkpoint":$checkpoint,"at":{"monoMs":$monoMs,"wallMs":$atMs}}"""
-                    val raw = try { bridge.recipeResumeLocalJson(input) } catch (e: Exception) {
-                        recipeResumeUncertain = true
-                        throw e
-                    }
-                    if (raw != "null") {
-                        val resume = RecipeArm(raw, atMs).also { pendingRecipeResume = it }
-                        val item = cut.prepare(json.parseToJsonElement(raw).jsonObject, atMs).also { resume.item = it }
-                        cut.commit(item)
-                        pendingRecipeResume = null
-                    }
-                }
-            }
+        recipeCut(spaceRetry = { true }) { cut ->
+            // What a kill left is written first, in order, so the
+            // checkpoint read next already includes it.
+            recipeFifo.adoptLegacyJournal(app.filesDir)
+            recipeFifo.deliver(cut, atMs, recipePresentation::add, ::unownedDelivery)
+            check(recipeInbox.size() == 0) { "A recipe change waits for an earlier one's acknowledgement" }
+            openRecipeRoute(cut, monoMs, atMs)
+            recipeReseed = false
         }
-        // From here every recordable completion carries a native identity
-        // and queues for the one consumer, never the ordinary slot.
-        bridge.recipeSetLocalCapture(true)
         recipeRouteReady = true
         startRecipeConsumer()
     }
 
-    /** Whether the open route stopped: a native reply was lost or a delivery
-     * is waiting for its durable acknowledgement. Only a restart recovers it;
-     * no recipe input runs meanwhile. */
-    internal val recipeRouteStopped: Boolean
-        get() = recipeRouteOpen &&
-            (recipeResumeUncertain || recipeArmUncertain || recipeTransitionUncertain || uiStore.recipeLibraryHeld)
-
-    /** The library waits for a capture's durable acknowledgement (no cut in flight). */
-    internal val recipeLibraryHeld: Boolean get() = uiStore.recipeLibraryHeld
+    /** The core opens the write-behind route from the store's identity and
+     * last checkpoint: from here every completion and tap is queued as a
+     * numbered entry for the one consumer. */
+    private fun openRecipeRoute(cut: RecipeEntryCut, monoMs: Long, atMs: Long) {
+        val (authority, checkpoint) = cut.route()
+        bridge.recipeOpenRouteJson(buildJsonObject {
+            put("authority", authority)
+            put("checkpoint", checkpoint)
+            put("at", buildJsonObject { put("monoMs", monoMs); put("wallMs", atMs) })
+        }.toString())
+    }
 
     /** The route is open and has recovered: it takes input. */
     internal val recipeRouteReadyNow: Boolean get() = recipeRouteOpen && recipeRouteReady
@@ -549,251 +516,146 @@ class LibraryController(
     internal val historySupportsRuns: Boolean get() = historyStore.supportsRuns
 
     /** The route takes a new input now: ready, not stopped, and nothing
-     * waiting to be delivered first (a completion, a held arm or transition). */
+     * waiting to be written (a completion, a numbered change). */
     internal val recipeInputSettled: Boolean
-        get() = recipeRouteReady && !recipeRouteStopped && pendingRecipeArm == null && pendingRecipeTransition == null &&
+        get() = recipeRouteReady &&
             !uiStore.recipeLibraryBlocked && recipeFifoDelegate.isInitialized() && recipeFifo.inputSettled &&
             synchronized(recipeRouteLock) { recipeContexts.isEmpty() }
 
-    /** A transition refused before it began: what just ended isn't saved yet ([awaitRecipeSaved]). */
-    internal class RecipeStillSaving : IllegalStateException("What just ended is still being saved")
-
-    /** Bumped after each delivery round, when [recipeSaving] may have changed. */
-    private val recipeRoundsDone = MutableStateFlow(0)
-
-    /** A flow that ended is on its way to History: an input now would be refused as busy. */
-    private val recipeSaving: Boolean
-        get() = recipeRouteReady && !recipeRouteStopped && recipeFifoDelegate.isInitialized() &&
-            (!recipeFifo.inputSettled || synchronized(recipeRouteLock) { recipeContexts.isNotEmpty() })
-
-    /** Wait until what just ended is saved, for at most [ms]; the input after it checks for itself. */
-    internal suspend fun awaitRecipeSaved(ms: Long) {
-        if (recipeSaving) kotlinx.coroutines.withTimeoutOrNull(ms) { recipeRoundsDone.first { !recipeSaving } }
+    /** A tap goes to the core now: the route is open and recovered, and the
+     * store isn't being restored. Saves failing stop no tap: what it changes
+     * waits behind them; only a new recipe is refused (X66 item 6). */
+    private fun checkRecipeRoute() = synchronized(recipeRouteLock) {
+        val state = uiState()
+        check(recipeRouteOpen && !recipeRouteClosing && recipeRouteReady && !restoreRunning() && state.mirror == null && !state.multiDevice.replayPrimary)
     }
 
     /**
-     * Arm through the route: [request] builds the arm from this cut's facts.
-     * The core's expected refusal (a flow on the DE1, a recipe already
-     * running) changed nothing: its message is returned, and the route goes
-     * on (#1064). Null once armed.
+     * Arm through the route: the core queues the arm as a numbered entry
+     * and the consumer writes it afterwards; [request] takes no history
+     * facts (X66). The core's expected refusal (a flow on the DE1, a recipe
+     * already running, saves failing) changed nothing: its message is
+     * returned, and the route goes on (#1064). Null once armed.
      */
-    internal suspend fun armRecipe(request: (JsonObject) -> String, atMs: Long, begin: () -> Boolean = { true }): String? {
-        var refusal: String? = null
-        recipeCut(preflight = {
-            check(recipeRouteReady && !recipeArmUncertain && pendingRecipeTransition == null && !recipeTransitionUncertain)
-            check(recipeFifo.inputSettled && recipeContexts.isEmpty())
-        }) { cut, recovered ->
-            val arm = pendingRecipeArm ?: run {
-                check(recovered == null)
-                if (!begin()) {
-                    refusal = HUB_RECIPE_BUSY
-                    return@recipeCut
-                }
-                val input = request(cut.facts())
-                val raw = try { bridge.recipeArmLocalOutcomeJson(input) } catch (e: Exception) {
-                    recipeArmUncertain = true
-                    throw e
-                }
-                (json.parseToJsonElement(raw).jsonObject["refused"] as? JsonPrimitive)?.let {
-                    refusal = it.content
-                    return@recipeCut
-                }
-                RecipeArm(raw, atMs).also { pendingRecipeArm = it }
-            }
-            if (recovered != null) check(arm.item?.sourceId == recovered.item.sourceId)
-            else {
-                val item = arm.item ?: cut.prepare(json.parseToJsonElement(arm.raw).jsonObject, arm.atMs).also { arm.item = it }
-                cut.commit(item)
-            }
-            pendingRecipeArm = null
-        }
-        return refusal
+    internal suspend fun armRecipe(request: () -> String, begin: () -> Boolean = { true }): String? {
+        checkRecipeRoute()
+        if (!begin()) return HUB_RECIPE_BUSY
+        val raw = bridge.recipeArmLocalOutcomeJson(request())
+        signalRecipeDrain()
+        // Armed: JSON null; refused: `{"refused": message}`.
+        return ((json.parseToJsonElement(raw) as? JsonObject)?.get("refused") as? JsonPrimitive)?.content
     }
 
-    /** Discrete non-physical transitions use the same UI/history/library cut
-     * as captured shots. Retain the full native reply before parsing or I/O;
-     * only the original action may retry an uncertain delivery. [begin] is
-     * asked right before the core is: false gives it up, as a refusal. Never
-     * by a throw: one inside the cut holds the library until a restart. */
-    private suspend fun recipeTransition(
-        key: String,
-        atMs: Long,
-        captureOf: (JsonObject) -> JsonObject?,
-        request: (RecipeCaptureCut) -> String,
-        begin: () -> Boolean = { true },
-        apply: (RecipeCaptureCut, String) -> String,
-    ): JsonObject {
-        return try { recipeCut(preflight = {
-            check(recipeRouteReady && pendingRecipeArm == null && !recipeArmUncertain && !recipeTransitionUncertain)
-            if (!recipeFifo.inputSettled || recipeContexts.isNotEmpty()) throw RecipeStillSaving()
-            check(pendingRecipeTransition?.key.let { it == null || it == key }) { "An earlier recipe transition is awaiting acknowledgement" }
-        }) { cut, recovered ->
-            val held = pendingRecipeTransition ?: run {
-                check(recovered == null) { "An earlier recipe capture must be reconciled first" }
-                val input = request(cut) // a failed authoritative read has not taken native input yet
-                if (!begin()) return@recipeCut JsonObject(mapOf("refused" to JsonPrimitive(HUB_RECIPE_BUSY)))
-                val raw = try { apply(cut, input) } catch (e: Exception) {
-                    recipeTransitionUncertain = true
-                    throw e
-                }
-                RecipeTransition(key, raw, atMs).also { pendingRecipeTransition = it }
-            }
-            val result = json.parseToJsonElement(held.raw).jsonObject
-            // An observed input (a reading, a tick) changes no durable
-            // checkpoint: there is nothing to commit.
-            val capture = captureOf(result)
-            if (recovered != null) check(held.item?.sourceId == recovered.item.sourceId)
-            else if (capture != null) {
-                val item = held.item ?: cut.prepare(capture, held.atMs).also { held.item = it }
-                cut.commit(item)
-            }
-            pendingRecipeTransition = null
-            // A retry of a failed save: the app has had the answer.
-            if (held.answered) JsonObject(result - "output" - "events") else result
-        } } catch (e: Exception) {
-            // The core changed even though the save failed (#1187): its
-            // answer reaches the app now, once; a retry only saves.
-            pendingRecipeTransition?.takeIf { it.key == key && !it.answered }?.let {
-                it.answered = true
-                recipeAnswered(json.parseToJsonElement(it.raw).jsonObject)
-            }
-            throw e
-        }
+    /** A tap on the run: the core applies it and queues what changed as a
+     * numbered entry, which the consumer writes afterwards (X66). [begin] is
+     * asked right before the core is: false gives it up, as a refusal. */
+    private fun recipeTransition(begin: () -> Boolean = { true }, apply: () -> String): JsonObject {
+        checkRecipeRoute()
+        if (!begin()) return JsonObject(mapOf("refused" to JsonPrimitive(HUB_RECIPE_BUSY)))
+        val result = json.parseToJsonElement(apply())
+        signalRecipeDrain()
+        return result as? JsonObject ?: JsonObject(emptyMap())
     }
+
+    private fun at(monoMs: Long, atMs: Long) = buildJsonObject { put("monoMs", monoMs); put("wallMs", atMs) }
 
     /** The runner's own actions (Back, Redo, Mark done). Closing the run ends
      * this cup, so the answer may carry a command (a Bookoo Ultra gets the
-     * profile's dose back): it goes out with the rest of the answer. Terminal MarkDone uses native proof from the exact held
-     * authority, not the display cache, visible row count, or an inferred
-     * open group. The core's refusal ("Finish steaming first") comes back as
+     * profile's dose back): it goes out with the rest of the answer. The
+     * core's refusal ("Finish steaming first") comes back as
      * `{"refused": message}`: it changed nothing, and the route goes on. */
     internal suspend fun recipeRunnerAction(runId: String, stepId: String, action: String, monoMs: Long, atMs: Long): JsonObject {
         check(action in setOf("back", "redo", "markDone"))
-        val key = "runner:$runId:$stepId:$action"
-        return recipeTransition(key, atMs, captureOf@{ result ->
-            if (result["refused"] != null) return@captureOf null
-            result.getValue("capture").jsonObject
-        }, request = { cut ->
-            buildJsonObject {
-                put("facts", cut.facts())
-                put("at", buildJsonObject { put("monoMs", monoMs); put("wallMs", atMs) })
+        return recipeTransition {
+            bridge.recipeActionOutcomeJson(buildJsonObject {
+                put("at", at(monoMs, atMs))
                 put("action", buildJsonObject { put("runId", runId); put("stepId", stepId); put("action", action) })
-                if (action == "markDone") put("groupEvidence", cut.groupEvidence())
-            }.toString()
-        }, apply = { _, input -> bridge.recipeActionOutcomeJson(input) })
+            }.toString())
+        }
     }
 
     /**
      * A hand input on the run ([input]: an action, a reading or a tick, the
-     * core's `HandInput`). An observed reading or tick commits nothing; a
-     * step change commits its checkpoint. [key] names the input, so only the
-     * same input retries a delivery whose acknowledgement was lost. A close
-     * the core can't prove without this cut's linked-group evidence is
-     * refused unchanged, then sent again with it. The core's expected
-     * refusal ("Finish steaming first") comes back as `{"refused": message}`:
-     * it changed nothing, and the route goes on (#1064).
+     * core's `HandInput`). The core's expected refusal ("Finish steaming
+     * first") comes back as `{"refused": message}`: it changed nothing, and
+     * the route goes on (#1064).
      */
-    internal suspend fun recipeHandInput(key: String, input: JsonObject, monoMs: Long, atMs: Long): JsonObject =
-        recipeTransition(key, atMs, { it["capture"] as? JsonObject }, request = { cut ->
-            buildJsonObject {
-                put("facts", cut.facts())
-                put("at", buildJsonObject { put("monoMs", monoMs); put("wallMs", atMs) })
-                put("input", input)
-            }.toString()
-        }, apply = { cut, request ->
-            try {
-                bridge.recipeHandInputOutcomeJson(request)
-            } catch (e: coffee.crema.core.CremaException) {
-                if (e.message?.contains(coffee.crema.core.recipeGroupEvidenceRequired()) != true) throw e
-                val withEvidence = JsonObject(json.parseToJsonElement(request).jsonObject + ("groupEvidence" to cut.groupEvidence()))
-                bridge.recipeHandInputOutcomeJson(withEvidence.toString())
-            }
-        })
+    internal suspend fun recipeHandInput(input: JsonObject, monoMs: Long, atMs: Long): JsonObject = recipeTransition {
+        bridge.recipeHandInputOutcomeJson(buildJsonObject {
+            put("at", at(monoMs, atMs))
+            put("input", input)
+        }.toString())
+    }
 
-    /**
-     * Skip, End, Pause or Resume on a machine step (`recipe_action`, rule E
-     * of #839): the runner's, with its contract. The cut's linked-group
-     * evidence goes with it, so a close can be proven.
-     */
+    /** Skip, End, Pause or Resume on a machine step (`recipe_action`, rule E
+     * of #839): the runner's, with its contract. */
     internal suspend fun recipeMachineStepAction(runId: String, stepId: String?, action: String, monoMs: Long, atMs: Long): JsonObject {
         check(action in setOf("skip", "end", "pause", "resume"))
-        return recipeTransition("machine:$runId:${stepId.orEmpty()}:$action", atMs, { it["capture"] as? JsonObject }, request = { cut ->
-            buildJsonObject {
-                put("facts", cut.facts())
-                put("at", buildJsonObject { put("monoMs", monoMs); put("wallMs", atMs) })
+        return recipeTransition {
+            bridge.recipeActionOutcomeJson(buildJsonObject {
+                put("at", at(monoMs, atMs))
                 put("action", buildJsonObject {
                     put("runId", runId)
                     stepId?.let { put("stepId", it) }
                     put("action", action)
                 })
-                put("groupEvidence", cut.groupEvidence())
-            }.toString()
-        }, apply = { _, input -> bridge.recipeActionOutcomeJson(input) })
+            }.toString())
+        }
     }
 
     /**
      * Start the named machine step on the DE1 (`recipe_action` with
      * `startMachine`, §3.7, #808): the core's own start path for that flow,
      * as the Coffee button. The returned output carries its commands; the
-     * caller delivers it on the core lane.
+     * caller delivers it on the core lane. Start changes no checkpoint (the
+     * run moves when the machine reports the flow): a refusal ("Finish the
+     * current shot first") is only a message.
      */
-    internal suspend fun recipeStartMachine(runId: String, stepId: String, monoMs: Long, atMs: Long): JsonObject =
-        recipeTransition("start:$runId:$stepId", atMs, { it["capture"] as? JsonObject }, request = { cut ->
-            buildJsonObject {
-                put("facts", cut.facts())
-                put("at", buildJsonObject { put("monoMs", monoMs); put("wallMs", atMs) })
-                put("action", buildJsonObject { put("runId", runId); put("stepId", stepId); put("action", "startMachine") })
-            }.toString()
-            // Start changes no checkpoint (the run moves when the machine
-            // reports the flow): a refusal ("Finish the current shot first")
-            // is only a message.
-        }, apply = { _, input -> bridge.recipeActionOutcomeJson(input) })
+    internal suspend fun recipeStartMachine(runId: String, stepId: String, monoMs: Long, atMs: Long): JsonObject = recipeTransition {
+        bridge.recipeActionOutcomeJson(buildJsonObject {
+            put("at", at(monoMs, atMs))
+            put("action", buildJsonObject { put("runId", runId); put("stepId", stepId); put("action", "startMachine") })
+        }.toString())
+    }
 
     /**
      * A remote's tap on the run (`hub_apply_relay_command`, §7.1): its frame,
-     * for the core to decode, check and apply. The key leaves out the time it
-     * was tapped, its last field, so the same tap made again retries a
-     * delivery whose save failed. [begin] is asked once the store
-     * is this tap's, right before the core gets it: false gives it up.
-     * [now] is read then too, last, so the tap's age counts the wait for
-     * the store and the reads under it.
+     * for the core to decode, check and apply. [begin] is asked right before
+     * the core gets it: false gives it up. [now] is read then too, so the
+     * tap's age is the core's to judge.
      */
-    internal suspend fun recipeRelayedTap(method: String, args: String, atMs: Long, now: () -> Pair<Long, Long>, begin: () -> Boolean): JsonObject =
-        recipeTransition("relay:$method:${args.substringBeforeLast(',')}", atMs, { it["capture"] as? JsonObject }, request = { cut ->
-            val facts = cut.facts()
-            val evidence = cut.groupEvidence()
+    internal suspend fun recipeRelayedTap(method: String, args: String, now: () -> Pair<Long, Long>, begin: () -> Boolean): JsonObject =
+        recipeTransition(begin) {
             val (monoMs, wallMs) = now()
-            buildJsonObject {
-                put("facts", facts)
-                put("at", buildJsonObject { put("monoMs", monoMs); put("wallMs", wallMs) })
+            bridge.hubApplyRelayCommandJson(buildJsonObject {
+                put("at", at(monoMs, wallMs))
                 put("method", method)
                 put("args", args)
-                put("groupEvidence", evidence)
-            }.toString()
-        }, begin = begin, apply = { _, input -> bridge.hubApplyRelayCommandJson(input) })
+            }.toString())
+        }
 
     /** "↺ Not part of this recipe" (§3.9): take [shotId], the flow of the
      * offered machine step, out of the run. Its row stays; its run link goes.
-     * The core refuses before it changes anything ("Finish steaming first"):
-     * `{"refused": message}`, and the route goes on. */
-    internal suspend fun recipeDetach(runId: String, stepId: String, shotId: String, monoMs: Long, atMs: Long): JsonObject =
-        recipeTransition("detach:$runId:$stepId", atMs, { it.takeUnless { r -> "refused" in r } }, request = { cut ->
-            buildJsonObject {
-                put("facts", cut.facts())
-                put("at", buildJsonObject { put("monoMs", monoMs); put("wallMs", atMs) })
+     * The change edits a stored row, so the core numbers it for a write now,
+     * only with nothing of its own waiting ("Still saving…"); it is stored
+     * behind the inbox's entries and written in order. The core refuses
+     * before it changes anything: `{"refused": message}`. */
+    internal suspend fun recipeDetach(runId: String, stepId: String, shotId: String, monoMs: Long, atMs: Long): JsonObject = recipeTransition {
+        recipeFifo.numberNow {
+            bridge.recipeDetachLocalOutcomeJson(buildJsonObject {
+                put("at", at(monoMs, atMs))
                 put("action", buildJsonObject { put("runId", runId); put("stepId", stepId); put("action", "detach") })
                 put("shotId", shotId)
-            }.toString()
-        }, apply = { _, input -> bridge.recipeDetachLocalOutcomeJson(input) })
+            }.toString())
+        }
+    }
 
     /** Checkpoint the live native session (the cup and the run) in history:
      * after a cup change on an attributed run, and after a genuine reset/lost
      * first flow, which has no positive row release (never a fabricated shot). */
-    internal suspend fun recipeCheckpoint(monoMs: Long, atMs: Long, key: String = "loss-checkpoint"): JsonObject =
-        recipeTransition(key, atMs, { it }, request = { cut ->
-            val facts = cut.facts()
-            """{"facts":$facts,"at":{"monoMs":$monoMs,"wallMs":$atMs}}"""
-        }, apply = { _, input -> bridge.recipeCheckpointLocalJson(input) })
+    internal suspend fun recipeCheckpoint(monoMs: Long, atMs: Long): JsonObject = recipeTransition {
+        bridge.recipeCheckpointLocalJson(buildJsonObject { put("at", at(monoMs, atMs)) }.toString())
+    }
 
     /** Reset/loss can enqueue a native rowless head without a ShotCompleted
      * event. Called after the actual CoreLane output application; only the
@@ -801,18 +663,16 @@ class LibraryController(
     internal fun afterCoreOutputApplied() {
         if (!recipeRouteOpen || !recipeRouteReady) return
         val state = uiState()
-        if (state.mirror == null && !state.multiDevice.replayPrimary && bridge.recipePendingKind() == "session") {
+        if (state.mirror == null && !state.multiDevice.replayPrimary && bridge.recipePendingKind() != null) {
             signalRecipeDrain()
         }
     }
 
-    internal suspend fun drainRecipeCaptures(atMs: Long): List<RecipeCaptureCut.Receipt> {
-        return recipeCut(preflight = {
-            check(recipeRouteReady && pendingRecipeArm == null && !recipeArmUncertain && pendingRecipeTransition == null && !recipeTransitionUncertain)
-        }, spaceRetry = { true }) { cut, recovered ->
-            recipeFifo.drain(cut, recovered, atMs, recipePresentation::add, ::unownedDelivery)
+    /** Write what the inbox holds, in order; returns how many were written. */
+    internal suspend fun drainRecipeCaptures(atMs: Long): Int =
+        recipeCut(preflight = { check(recipeRouteReady) }, spaceRetry = { true }) { cut ->
+            recipeFifo.deliver(cut, atMs, recipePresentation::add, ::unownedDelivery)
         }
-    }
 
     /**
      * Until no recipe capture waits: delivered by the route's consumer, or by
@@ -826,18 +686,19 @@ class LibraryController(
     }
 
     /**
-     * Boot recovery, whatever the route (#1040 review 2): a capture a kill
-     * left in the journal or the inbox is delivered at startup, in delivery
-     * order, before the fenced library opens to ordinary writers. A failure
-     * leaves it fenced; the next start or the route tries again.
+     * Boot recovery, whatever the route (#1040 review 2): what a kill left
+     * in the inbox (or an older version's journal) is written at startup,
+     * in order, before the fenced library opens to ordinary writers. A
+     * failure leaves it fenced; the next start or the route tries again.
      */
     internal suspend fun recoverRecipeCapturesAtBoot() {
         if (!coffee.crema.history.recipeCapturePending(app.filesDir)) return
         awaitRows()
         if (!historyStore.supportsRuns) return
         try {
-            recipeCut(route = false, spaceRetry = { true }) { cut, recovered ->
-                recipeFifo.drain(cut, recovered, System.currentTimeMillis(), recipePresentation::add, ::unownedDelivery)
+            recipeCut(route = false, spaceRetry = { true }) { cut ->
+                recipeFifo.adoptLegacyJournal(app.filesDir)
+                recipeFifo.deliver(cut, System.currentTimeMillis(), recipePresentation::add, ::unownedDelivery)
             }
             val receipts = recipePresentation.toList()
             recipePresentation.clear()
@@ -969,7 +830,7 @@ class LibraryController(
                     var delivered = 0
                     if (deliver) {
                         try {
-                            delivered = drainRecipeCaptures(System.currentTimeMillis()).size
+                            delivered = drainRecipeCaptures(System.currentTimeMillis())
                             // Every receipt here, unowned ones included, is durable already.
                             val receipts = recipePresentation.toList()
                             recipePresentation.clear()
@@ -984,11 +845,35 @@ class LibraryController(
                         }
                     }
                 } while ((taken > 0 || delivered > 0) && bridge.recipePendingKind() != null)
+                if (!blocked) reseedRecipeRoute()
             } finally {
+                // Saves failing stop a new recipe (X66 item 6): the core
+                // refuses an arm, and a Start, with the waiting line.
+                runCatching { bridge.recipeSetSavesFailing(blocked, recipeWaiting()) }
                 recipeRounds--
                 afterRecipeRound()
-                recipeRoundsDone.update { it + 1 }
             }
+        }
+    }
+
+    /** Changes waiting to be written: the core's queue and the inbox. */
+    private fun recipeWaiting(): UInt =
+        bridge.recipeWaiting() + (runCatching { recipeInbox.size() }.getOrDefault(0)).toUInt()
+
+    /**
+     * After a verdict (an entry set aside or discarded) the core's run is
+     * ahead of the store's. Once nothing waits, the route reopens from the
+     * store, which re-seeds the run as stored (X66 item 6); until then later
+     * entries of the same run may be set aside too.
+     */
+    private suspend fun reseedRecipeRoute() {
+        if (!recipeReseed) return
+        recipeCut(preflight = { check(recipeRouteReady) }) { cut ->
+            if (!recipeFifo.inputSettled || synchronized(recipeRouteLock) { recipeContexts.isNotEmpty() }) return@recipeCut
+            recipeReseed = false
+            bridge.recipeRetireRoute()
+            openRecipeRoute(cut, android.os.SystemClock.elapsedRealtime(), System.currentTimeMillis())
+            appendLog("Recipe route reopened from history after a change it refused")
         }
     }
 
@@ -1002,7 +887,7 @@ class LibraryController(
      * cut's own library. The dose is the one the core recorded, else the
      * fallback frozen at completion, never one resolved again now.
      */
-    private fun unownedDelivery(shot: coffee.crema.history.RecipeOrdinaryShot, cut: RecipeCaptureCut): JsonObject {
+    private fun unownedDelivery(shot: coffee.crema.history.RecipeOrdinaryShot, cut: RecipeEntryCut): JsonObject {
         val facts = checkNotNull(shot.context.event) { "Unowned completion has no event facts" }
         val effects = shotEffects(facts.disposition, recordedHere = true, replay = false)
         val raw = json.parseToJsonElement(shot.storedShotJson).jsonObject
@@ -1041,9 +926,9 @@ class LibraryController(
     }
 
     /** An unowned shot's kept-shot effects, after its row and debit landed. */
-    private fun presentUnownedReceipt(receipt: RecipeCaptureCut.Receipt) {
+    private fun presentUnownedReceipt(unowned: JsonObject) {
         // A refused capture with no shot to show (#1187).
-        val p = receipt.item.ordinary["present"] as? JsonObject ?: return
+        val p = unowned["present"] as? JsonObject ?: return
         fun num(k: String) = (p[k] as? JsonPrimitive)?.floatOrNull
         val disposition = json.decodeFromJsonElement(ShotDisposition.serializer(), p.getValue("disposition"))
         val effects = shotEffects(disposition, recordedHere = true, replay = false)
@@ -1082,10 +967,11 @@ class LibraryController(
         scope.launch { persistFlowCalibration() }
     }
 
-    private fun presentRecipeReceipt(receipt: RecipeCaptureCut.Receipt) {
-        if (receipt.item.unowned) return presentUnownedReceipt(receipt)
+    private fun presentRecipeReceipt(receipt: RecipeEntryCut.Receipt) {
+        if (receipt.refused != null) recipeReseed = true
+        if (receipt.unowned != null) return presentUnownedReceipt(receipt.unowned)
         if (receipt.refused != null) return
-        val capture = receipt.item.capture
+        val capture = receipt.capture ?: return
         val ground = capture["aborted_ground"] as? JsonObject
         val physical = capture["component_debit"] as? JsonObject ?: ground?.get("plan") as? JsonObject
         val rawRows = (capture["rows"] as? JsonArray).orEmpty().map { row ->
@@ -1597,6 +1483,8 @@ class LibraryController(
         landed = CompletableDeferred()
         _rowsReadyFlow.value = false
         land(load, landed, merge = true, session = session)
+        // What waits to be written goes again, into the store that opened.
+        synchronized(recipeRouteLock) { recipeConsumer }?.retry?.trySend(Unit)
     }
 
     /** What the user chose for a lost store: each is explicit (SPEC §6). */
@@ -3737,7 +3625,7 @@ class LibraryController(
         // none outlives the data it would land in (#1033 D).
         Eraser.RECIPE_CAPTURES -> withContext(Dispatchers.IO) {
             recipeInbox.clear()
-            val refused = java.io.File(app.filesDir, RecipeCaptureJournal.REFUSED_NAME)
+            val refused = java.io.File(app.filesDir, RecipeEntryCut.REFUSED_NAME)
             if (coffee.crema.persist.SafeFile.erase(refused)) emptyList() else listOf(refused.name)
         }
         Eraser.BEAN_LIBRARY -> library.erase().also { if (it.isEmpty()) uiStore.resetLibraryStamp(library.loadSnapshot()) }
@@ -6287,19 +6175,18 @@ class LibraryController(
 
     /** Undo an aborted-shot discard: persist the held shot after all. */
     fun undoDiscardShot() {
-        if (recipeRouteOpen && (recipeFifo.canKeepDiscard || recipeFifo.keepPending)) {
+        if (recipeRouteOpen && recipeFifoDelegate.isInitialized() && recipeFifo.canKeepDiscard) {
             if (uiStore.recipeCutInFlight) return
             recipeWorkForTest = scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 val now = System.currentTimeMillis()
-                runCatching { recipeCut(preflight = {
-                    check(pendingRecipeTransition == null && !recipeTransitionUncertain && pendingRecipeArm == null)
-                }) { cut, recovered ->
-                    recipeFifo.keepDiscard(cut, recovered, android.os.SystemClock.elapsedRealtime(), now)
+                runCatching { recipeCut { cut ->
+                    // Its capture is stored behind what waits, and written in order.
+                    recipeFifo.keepDiscard(cut, android.os.SystemClock.elapsedRealtime(), now).also {
+                        recipeFifo.deliver(cut, now, recipePresentation::add, ::unownedDelivery)
+                    }
                 } }.onSuccess { result ->
-                    // A refused keep (#1187) lands its shot as a plain row.
-                    val plain = result.receipt?.item?.takeIf { it.unowned }?.let { coffee.crema.history.unownedRow(it.ordinary) }
-                    val id = result.ordinaryId ?: plain?.let { json.parseToJsonElement(it).jsonObject.getValue("id").jsonPrimitive.content }
-                        ?: (result.receipt?.item?.takeUnless { it.unowned }?.capture?.get("rows") as? JsonArray)
+                    // A set-aside keep (#1187) keeps its shot as a plain row with the same id.
+                    val id = result.ordinaryId ?: (result.capture?.get("rows") as? JsonArray)
                         ?.firstOrNull()?.jsonObject?.get("row_json")?.jsonPrimitive?.content
                         ?.let { json.parseToJsonElement(it).jsonObject.getValue("id").jsonPrimitive.content }
                     val row = id?.let(::findShot)
@@ -6308,7 +6195,12 @@ class LibraryController(
                             lastShot = LastShot(row.durationMs, row.yieldG, row.peakPressure, row.peakTemp, row.completedAtMs, row.id)) }
                         kept(row, shotEffects(ShotDisposition.Record, recordedHere = true, replay = false))
                     }
-                }.onFailure { appendLog("Recipe Keep blocked: ${it.message}") }
+                }.onFailure {
+                    appendLog("Recipe Keep blocked: ${it.message}")
+                    // Kept by the core already: its shot is written with what waits.
+                    if (!recipeFifo.canKeepDiscard) updateUi { s -> s.copy(discardToastMessage = null) }
+                }
+                signalRecipeDrain()
             }
             return
         }

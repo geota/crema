@@ -212,9 +212,9 @@ class HubRecipePickTest {
         assertNull(VmHarness.ownState(vm).activeRecipeId)
     }
 
-    /** The store is busy for longer than the pick may take: the same remote's Stop, sent right after it, isn't held up by it. */
+    /** The store is busy: a pick doesn't wait for it, and the same remote's Stop right after it is answered too (X66). */
     @Test
-    fun `a pick held up by the store lets a Stop by and is never armed later`() {
+    fun `a pick goes through while the store is busy, and a Stop right after it too`() {
         val vm = hub()
         val id = recipe(vm, "white")
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -225,27 +225,21 @@ class HubRecipePickTest {
             scope.launch { relay.serve(server, TEST_PEER) }
             scope.launch { client.incoming().collect { f -> if (f is Frame.ControlOk || f is Frame.ControlErr) replies += f } }
             VmHarness.idle()
-            assertTrue(StoreLock.mutex.tryLock(), "the store is free to hold")
-            try {
+            storeHeld {
                 scope.launch {
                     client.send(Frame.Control(1, "setActiveRecipe", id))
                     client.send(Frame.Control(2, "machineState", "IDLE"))
                 }
                 VmHarness.idle()
-                // No time passes: a Stop never waits for the pick (#860).
+                // No time passes: neither waits for the store.
                 VmHarness.idleUntil("both answers, with the store still held") { replies.size == 2 }
-                assertEquals(HUB_RECIPE_BUSY, assertIs<Frame.ControlErr>(replies[0]).reason)
+                assertIs<Frame.ControlOk>(replies[0])
                 assertIs<Frame.ControlOk>(replies[1])
-            } finally {
-                StoreLock.mutex.unlock()
+                assertNotNull(run(vm)?.runId, "armed at once")
             }
-            // Its arm has run to its end (refused: given up), so nothing is left to arm it.
-            VmHarness.idleUntil("the given-up pick to end") { !VmHarness.ownState(vm).recipeRun.busy }
-            VmHarness.advance(1_000)
-            assertNull(run(vm)?.runId, "never armed later")
-            assertNull(VmHarness.ownState(vm).activeRecipeId)
-            // Nothing is stuck: the next pick is taken.
-            assertEquals(CommandOutcome.Accepted, pick(vm, id))
+            // The arm is written once the store is free.
+            VmHarness.idleUntil("the arm written") { VmHarness.library(vm).recipeInputSettled }
+            assertNotNull(run(vm)?.runId)
         } finally {
             scope.cancel()
         }
@@ -349,7 +343,8 @@ class HubRecipePickTest {
 
     /** With the store held, as a save holding it would. */
     private fun <T> storeHeld(block: () -> T): T {
-        assertTrue(StoreLock.mutex.tryLock(), "the store is free to hold")
+        // What the route wrote before is written first.
+        VmHarness.idleUntil("the store is free to hold") { StoreLock.mutex.tryLock() }
         try {
             return block()
         } finally {
@@ -364,54 +359,30 @@ class HubRecipePickTest {
         return runId
     }
 
-    /** A Stop never waits behind a tap the store holds up: the tap is given up at once, and never acts later. */
+    /** A tap doesn't wait for a busy store (X66), and a Stop right after it is answered too. */
     @Test
-    fun `a stop goes straight past a tap the store holds up`() {
+    fun `a tap and a stop go through while the store is busy`() {
         val vm = hub()
         val runId = armedAndBegun(vm)
         val link = link(vm)
         try {
             storeHeld {
                 send(link, Frame.Control(1, "recipeStep", "$runId,s_cup00000,next,${SystemClock.elapsedRealtime()}"), Frame.Control(2, "machineState", "IDLE"))
-                // No time passes: the Stop is answered without the tap's wait.
+                // No time passes: neither waits for the store.
                 VmHarness.idleUntil("both answers, with the store still held") { link.replies.size == 2 }
-                assertEquals(HUB_RECIPE_BUSY, assertIs<Frame.ControlErr>(link.replies[0]).reason)
+                assertIs<Frame.ControlOk>(link.replies[0])
                 assertIs<Frame.ControlOk>(link.replies[1])
+                assertTrue(run(vm)?.current != "s_cup00000", "the tap moved the run")
             }
-            VmHarness.idleUntil("the given-up tap to end") { !VmHarness.ownState(vm).recipeRun.busy }
-            repeat(10) { VmHarness.advance(100); Thread.sleep(5) } // sleep-ok: proves nothing acts later; there is no state to wait for
-            assertEquals("s_cup00000", run(vm)?.current, "never acts later")
-            // Nothing is stuck: the next tap is taken.
-            assertEquals(CommandOutcome.Accepted, tap(vm, "recipeStep", "$runId,s_cup00000,next"))
+            VmHarness.idleUntil("the tap written") { VmHarness.library(vm).recipeInputSettled }
         } finally {
             link.scope.cancel()
         }
     }
 
-    /** A remote that goes takes its taps with it: the one waiting for the store, and the ones behind it. */
+    /** A tap is judged on arrival, however long the store stays busy (X66). */
     @Test
-    fun `taps from a remote that has gone never act`() {
-        val vm = hub()
-        val runId = armedAndBegun(vm)
-        val link = link(vm)
-        try {
-            storeHeld {
-                val now = SystemClock.elapsedRealtime()
-                send(link, Frame.Control(1, "recipeStep", "$runId,s_cup00000,next,$now"), Frame.Control(2, "endRecipe", "$runId,s_cup00000,$now"))
-                link.scope.launch { link.client.close() }
-                VmHarness.idle()
-            }
-            VmHarness.idleUntil("the given-up tap to end") { !VmHarness.ownState(vm).recipeRun.busy }
-            repeat(10) { VmHarness.advance(100); Thread.sleep(5) } // sleep-ok: proves nothing acts later; there is no state to wait for
-            assertEquals(RunPhase.Running to "s_cup00000", run(vm)?.let { it.phase to it.current })
-        } finally {
-            link.scope.cancel()
-        }
-    }
-
-    /** A tap's age counts the time it waited for the store here, whatever the core's clock last read. */
-    @Test
-    fun `a tap that waited for the store until too late is refused`() {
+    fun `a tap is applied on arrival while the store is busy`() {
         val vm = hub()
         val runId = armedAndBegun(vm)
         VmHarness.advance(5_000)
@@ -422,8 +393,8 @@ class HubRecipePickTest {
                 VmHarness.advance(300)
             }
             VmHarness.idleUntil("its answer") { link.replies.size == 1 }
-            assertEquals("That tap came too late", assertIs<Frame.ControlErr>(link.replies[0]).reason)
-            assertEquals("s_cup00000", run(vm)?.current)
+            assertIs<Frame.ControlOk>(link.replies[0])
+            assertTrue(run(vm)?.current != "s_cup00000", "the tap moved the run")
         } finally {
             link.scope.cancel()
         }

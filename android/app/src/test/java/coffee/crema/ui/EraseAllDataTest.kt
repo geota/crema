@@ -91,7 +91,7 @@ class EraseAllDataTest {
         File(files, "bean-images").mkdirs()
         File(files, "bean-images/bean_1").writeText(old)
         // Shots history refused with their recipe (#1187).
-        File(files, coffee.crema.history.RecipeCaptureJournal.REFUSED_NAME).writeText(old)
+        File(files, coffee.crema.history.RecipeEntryCut.REFUSED_NAME).writeText(old)
         File(files, "relay-lost").mkdirs()
         File(files, "relay-lost/relay-v4-1700000000000.json").writeText(old)
         // A newer build's SQLite history, after a rollback (#310 P0).
@@ -166,7 +166,7 @@ class EraseAllDataTest {
     fun eraseReportsRefusedRecipeEntriesItCouldNotDelete() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         // A directory with a file in it can't be deleted as a file.
-        val stuck = File(app.filesDir, coffee.crema.history.RecipeCaptureJournal.REFUSED_NAME).apply { mkdirs() }
+        val stuck = File(app.filesDir, coffee.crema.history.RecipeEntryCut.REFUSED_NAME).apply { mkdirs() }
         File(stuck, "entry").writeText(old)
         val store = ViewModelStore()
         try {

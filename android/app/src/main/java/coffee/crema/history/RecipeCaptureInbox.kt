@@ -32,13 +32,16 @@ import java.nio.file.NoSuchFileException
  *    already holds (a lost acknowledgement) is a no-op: it is acknowledged
  *    again, never stored twice. Delivery never takes an entry whose head the
  *    core still holds.
- * 2. Delivery takes the oldest entry, prepares its journal item under the
- *    cut, and removes the entry once that item is durable: the journal item
- *    names this entry's id, so recovery removes an entry whose journal item
- *    survived a kill before the entry was removed.
+ * 2. Delivery takes the oldest entry only, builds what it writes once and
+ *    records it in the entry ([update]: the commit, an unowned shot's row
+ *    and debit, a set-aside's plain debits still to apply), writes and
+ *    settles it, and only then removes it (X66). A kill resumes from what
+ *    the entry records, never from something built again.
  *
  * Each entry carries its own completion's frozen context (fallback dose and
- * completion facts), never one resolved again at delivery.
+ * completion facts), never one resolved again at delivery. An entry the core
+ * didn't queue (a commit a detach or Keep numbered for a write now, or an
+ * older version's journal item) is kind `commit`, its commit recorded.
  */
 internal class RecipeCaptureInbox(private val dir: File) {
     /** One stored completion: the core's entry and its frozen context. */
@@ -54,6 +57,8 @@ internal class RecipeCaptureInbox(private val dir: File) {
         val kind: String = coreJson.getValue("kind").jsonPrimitive.content
         val captureId: UInt? = (coreJson["captureId"] as? JsonPrimitive)?.longOrNull?.toUInt()
         val fallbackDoseG: Float? = (envelope["fallbackDoseG"] as? JsonPrimitive)?.floatOrNull
+        /** What delivery has fixed so far, recorded with the entry ([update]). */
+        val progress: JsonObject? = envelope["progress"] as? JsonObject
         val event: RecipeCompletionFacts? = (envelope["event"] as? JsonObject)?.let { e ->
             fun f(key: String) = (e[key] as? JsonPrimitive)?.floatOrNull
             RecipeCompletionFacts(
@@ -96,7 +101,12 @@ internal class RecipeCaptureInbox(private val dir: File) {
         .sortedBy { it.name }
 
     /** A completion as intake stores it. */
-    class Head(val coreEntry: String, val fallbackDoseG: Float?, val event: RecipeCompletionFacts?) {
+    class Head(
+        val coreEntry: String,
+        val fallbackDoseG: Float?,
+        val event: RecipeCompletionFacts?,
+        val progress: JsonObject? = null,
+    ) {
         val id: String = Json.parseToJsonElement(coreEntry).jsonObject.getValue("id").jsonPrimitive.content
             .also { check(it.isNotBlank() && '/' !in it) { "Recipe head has no native identity" } }
 
@@ -113,6 +123,7 @@ internal class RecipeCaptureInbox(private val dir: File) {
                     put("disposition", e.disposition.name)
                 }
             } ?: JsonNull)
+            progress?.let { put("progress", it) }
         }.toString()
     }
 
@@ -188,6 +199,60 @@ internal class RecipeCaptureInbox(private val dir: File) {
         SafeFile.beforeRename(tmp)
         if (!tmp.renameTo(pair)) throw IOException("couldn't rename ${tmp.name} over ${pair.name}")
     }
+
+    /**
+     * Record [progress] in [entry]'s own file, in one durable rename; returns
+     * the entry as stored now. Only delivery calls it, on the head.
+     */
+    @Synchronized
+    fun update(entry: Entry, progress: JsonObject): Entry {
+        val file = entryFiles().singleOrNull { it.name == fileOf(entry.seq, entry.id).name }
+            ?: throw IOException("Recipe inbox entry ${entry.id} is gone")
+        val raw = JsonObject(Json.parseToJsonElement(entry.raw).jsonObject + ("progress" to progress)).toString()
+        val tmp = File(file.parentFile, "${file.name}.tmp")
+        writeSynced(tmp, raw)
+        SafeFile.beforeRename(tmp)
+        if (!tmp.renameTo(file)) throw IOException("couldn't rename ${tmp.name} over ${file.name}")
+        return Entry(entry.id, entry.seq, raw)
+    }
+
+    /**
+     * Store [commit], a change the core numbered for a write now (a detach,
+     * a kept discard), behind every entry here: its number follows theirs.
+     */
+    @Synchronized
+    fun appendCommit(commit: JsonObject): Entry {
+        val id = "commit-" + java.util.UUID.randomUUID()
+        appendAll(listOf(commitHead(id, commit)))
+        return entries().first { it.id == id }
+    }
+
+    /**
+     * Store an older version's journal item [progress] ahead of every entry
+     * here, under [id]: it was taken from the inbox before them. Already
+     * stored under that id is a no-op.
+     */
+    @Synchronized
+    fun prependLegacy(id: String, progress: JsonObject) {
+        val stored = entries()
+        if (stored.any { it.id == id }) return
+        check(stored.size < capacity) { "Recipe capture inbox is full" }
+        val seq = (stored.firstOrNull()?.seq ?: 1) - 1
+        check(seq >= 0) { "No room ahead of the recipe inbox's head" }
+        val file = fileOf(seq, id)
+        val tmp = staged(file)
+        writeSynced(tmp, Head(coreEntryOf(id), null, null, progress).raw())
+        SafeFile.beforeRename(tmp)
+        if (!tmp.renameTo(file)) throw IOException("couldn't rename ${tmp.name} over ${file.name}")
+    }
+
+    private fun coreEntryOf(id: String) = buildJsonObject {
+        put("id", id)
+        put("kind", "commit")
+    }.toString()
+
+    private fun commitHead(id: String, commit: JsonObject) =
+        Head(coreEntryOf(id), null, null, buildJsonObject { put("commit", commit) })
 
     /** Remove a delivered entry (absent already is fine: recovery may repeat it).
      * The other entry of its pair stays, alone in the pair's directory. */

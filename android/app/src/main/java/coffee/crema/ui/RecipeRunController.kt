@@ -222,8 +222,6 @@ internal class RecipeRunController(
     private val monoClock: () -> Long = SystemClock::elapsedRealtime,
     private val wallClock: () -> Long = System::currentTimeMillis,
 ) {
-    init { library.recipeAnswered = ::applyResult }
-
     private fun state(): RecipeRunUi = uiFlow.value.recipeRun
 
     private fun update(transform: (RecipeRunUi) -> RecipeRunUi) =
@@ -273,7 +271,7 @@ internal class RecipeRunController(
     }
 
     /** The route is open and the runner may take input. */
-    private fun ready(): Boolean = state().onRecipes && !bootFailed && !library.recipeRouteStopped && library.recipeRouteReadyNow
+    private fun ready(): Boolean = state().onRecipes && !bootFailed && library.recipeRouteReadyNow
 
     // ── The view and the holds ──────────────────────────────────────────
 
@@ -294,7 +292,7 @@ internal class RecipeRunController(
     fun refresh() {
         if (!state().onRecipes) return
         val raw = runCatching { bridge.recipeRunViewJson() }.getOrElse { return }
-        val stopped = bootFailed || library.recipeRouteStopped
+        val stopped = bootFailed
         // Before the run's own change: a machine flow moves the lock alone.
         val lock = gatePickLock(bridge::pickJson)
         if (lock != state().pickLock) update { it.copy(pickLock = lock) }
@@ -379,16 +377,15 @@ internal class RecipeRunController(
         val arm = armJson(s, startOnPour, recipeWeighsOn(recipeId))
         // A flow on the DE1: the core refuses the arm with a message ("Finish
         // steaming first"), and the route goes on (#1064).
-        val refusal = library.armRecipe({ facts ->
+        val refusal = library.armRecipe({
             buildJsonObject {
-                put("facts", facts)
                 putJsonObject("at") { put("monoMs", mono); put("wallMs", wall) }
                 put("recipe", kotlinx.serialization.json.Json.parseToJsonElement(doc))
                 put("arm", arm)
                 putJsonObject("validation") {}
                 put("shotProfiles", shotProfiles(doc))
             }.toString()
-        }, wall, begin)
+        }, begin)
         refusal?.let { return@userOp refuse(it, tell) }
         true
     }
@@ -466,16 +463,9 @@ internal class RecipeRunController(
             return startMachine(step?.id, pressed)
         }
         val shown = pressed ?: view.press
-        return userOp {
-            try {
-                take(kind, stepId, shown)
-            } catch (e: LibraryController.RecipeStillSaving) {
-                // A shot or a pour just ended: the tap waits for its save, as
-                // web's queue does, then acts only on what it showed.
-                library.awaitRecipeSaved(SAVE_WAIT_MS)
-                take(kind, stepId, shown)
-            }
-        }
+        // A tap never waits for a save: what it changes queues behind
+        // what waits (X66).
+        return userOp { take(kind, stepId, shown) }
     }
 
     /** Send [kind] to the core, for the run and step [shown]. */
@@ -500,13 +490,13 @@ internal class RecipeRunController(
         if (target.group != StepGroup.Hand && kind != RunActionKind.Start) return refuse("Not on this step")
         val action = buildJsonObject {
             put("runId", runId)
-            // The step shown: the core refuses the tap if the run left it
-            // while this waited for the store.
+            // The step shown: the core refuses the tap if the run has
+            // left it since.
             if (kind != RunActionKind.Start) put("stepId", target.id)
             put("action", kind.string)
         }
         val input = buildJsonObject { put("kind", "action"); put("action", action) }
-        return applyOrRefuse(library.recipeHandInput("hand:$runId:${target.id}:${kind.string}", input, mono(), wallClock()))
+        return applyOrRefuse(library.recipeHandInput(input, mono(), wallClock()))
     }
 
     /**
@@ -515,11 +505,7 @@ internal class RecipeRunController(
      * [begin] is as [arm]'s.
      */
     suspend fun relayedTap(method: String, args: String, tell: (String) -> Unit, begin: () -> Boolean): Boolean = userOp(tell) {
-        val send = suspend { library.recipeRelayedTap(method, args, wallClock(), { mono() to wallClock() }, begin) }
-        val result = try { send() } catch (e: LibraryController.RecipeStillSaving) {
-            library.awaitRecipeSaved(SAVE_WAIT_MS)
-            send()
-        }
+        val result = library.recipeRelayedTap(method, args, { mono() to wallClock() }, begin)
         (result["refused"] as? JsonPrimitive)?.content?.let { return@userOp refuse(it, tell) }
         applyResult(result)
         true
@@ -569,8 +555,8 @@ internal class RecipeRunController(
         scope.launch {
             ops.withLock {
                 checkpointQueued.set(false)
-                if (!library.recipeInputSettled) return@withLock
-                runCatching { library.recipeCheckpoint(mono(), wallClock(), key = "cup-checkpoint") }
+                // Queued behind what waits, never dropped while a save waits (X66).
+                runCatching { library.recipeCheckpoint(mono(), wallClock()) }
                     .onFailure { e -> if (e is CancellationException) throw e else log("Recipe checkpoint failed: ${e.message}") }
                 refresh()
             }
@@ -605,11 +591,7 @@ internal class RecipeRunController(
 
     private fun failed(e: Exception, tell: (String) -> Unit) {
         log("Recipe input failed: ${e.message}")
-        if (library.recipeRouteStopped || library.recipeLibraryHeld) {
-            tell("The recipe stopped and is waiting to be saved. Restart Crema to finish it.")
-        } else {
-            tell(HUB_RECIPE_BUSY)
-        }
+        tell(HUB_RECIPE_BUSY)
     }
 
     /** A transition's ordinary output goes to the core lane; its cues play. */
@@ -684,8 +666,8 @@ internal class RecipeRunController(
         val step = view.activeStep() ?: return false
         // A tick reaches any step (the run's timeout); only a hand step
         // takes readings. While a flow runs on the DE1 the core refuses
-        // both, changing nothing (#1064).
-        if (!ready() || !library.recipeInputSettled) return false
+        // both, changing nothing (#1064). Neither waits for a save (X66).
+        if (!ready()) return false
         val mono = mono()
         val reading = pendingReading.getAndSet(null)?.takeIf { !hasLeft(view) && step.group == StepGroup.Hand && it.role == weighsOn(view) }
         val input = when {
@@ -700,7 +682,7 @@ internal class RecipeRunController(
         }
         if (!ops.tryLock()) return true
         try {
-            val result = library.recipeHandInput("hand:observe", input, mono, wallClock())
+            val result = library.recipeHandInput(input, mono, wallClock())
             if (result["refused"] != null) return false
             if (reading != null && input["kind"]?.jsonPrimitive?.content == "reading") {
                 lastFedWeight = reading.weightG
@@ -711,7 +693,6 @@ internal class RecipeRunController(
             throw e
         } catch (e: Exception) {
             log("Recipe reading not fed: ${e.message}")
-            if (library.recipeRouteStopped) notify("The recipe stopped and is waiting to be saved. Restart Crema to finish it.")
         } finally {
             ops.unlock()
             refresh()
@@ -752,7 +733,6 @@ internal class RecipeRunController(
         const val MOVED_ON = "That has already moved on"
 
         /** The longest a tap waits for what just ended to be saved. */
-        const val SAVE_WAIT_MS = 3_000L
 
         /** Where Start may go to the machine. */
         val START_PHASES = setOf(RunPhase.Armed, RunPhase.Running)
