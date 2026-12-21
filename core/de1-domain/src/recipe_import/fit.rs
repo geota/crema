@@ -17,8 +17,10 @@ use super::{Draft, ImportRow, ImportRowKind};
 use crate::bounds::{profile_editor_bounds, recipe_editor_bounds};
 use crate::crema_profile::CremaProfile;
 use crate::cup_lines::{num, temp, weight};
-use crate::hot_water::StepRange;
+use crate::effective_profile::brew_temp_range;
+use crate::hot_water::{HOT_WATER_MAX_ML, StepRange, times_shot_max};
 use crate::profile::{ExitMetric, Pump};
+use crate::profile_bounds::MAX_TEMPERATURE_C;
 use crate::recipe_view::ViewUnits;
 
 /// The hottest profile step an import keeps, °C: Decent's own profiles'
@@ -127,6 +129,8 @@ pub(super) fn fit_draft(d: &mut Draft, units: &ViewUnits) {
             _ => {}
         }
     }
+    // The yield the last Shot sets, for × the shot (X68).
+    let mut shot_out_g: Option<f32> = None;
     for (i, step) in d.steps.iter_mut().enumerate() {
         let n = i + 1;
         let what = |field: &str| format!("Step {n} {field}");
@@ -157,6 +161,15 @@ pub(super) fn fit_draft(d: &mut Draft, units: &ViewUnits) {
                     }
                     _ => {}
                 }
+                #[allow(clippy::cast_possible_truncation)]
+                let number = |v: &Value| v.as_f64().map(|v| v as f32).filter(|v| *v > 0.0);
+                shot_out_g = match step["yieldTarget"]["mode"].as_str() {
+                    Some("grams") => number(&step["yieldTarget"]["value"]),
+                    Some("ratio") => number(&step["yieldTarget"]["value"])
+                        .zip(number(&step["doseG"]))
+                        .map(|(r, d)| r * d),
+                    _ => None,
+                };
             }
             Some("water") => {
                 f.fit_json(
@@ -172,7 +185,32 @@ pub(super) fn fit_draft(d: &mut Draft, units: &ViewUnits) {
                         f.fit_json(&what("water"), a, "value", &b.water_g, Unit::Grams)
                     }
                     Some("timesShot") => {
+                        let before = f.rows.len();
                         f.fit_json(&what("water"), a, "value", &b.water_times_shot, Unit::Times);
+                        #[allow(clippy::cast_possible_truncation)]
+                        if let Some(x) = a["value"].as_f64().map(|x| x as f32)
+                            && let Some(max) = shot_out_g.and_then(times_shot_max)
+                            && x > max + NOISE
+                        {
+                            // One row for the step's water: the file's value
+                            // and what Crema keeps.
+                            let theirs = f.rows.get(before).map_or_else(
+                                || show(x, Unit::Times, f.units),
+                                |r| r.theirs.clone(),
+                            );
+                            f.rows.truncate(before);
+                            f.rows.push(ImportRow::new(
+                                ImportRowKind::Warn,
+                                &what("water"),
+                                theirs,
+                                format!(
+                                    "{}: {}, the most Crema pours",
+                                    show(max, Unit::Times, f.units),
+                                    show(HOT_WATER_MAX_ML, Unit::Grams, f.units)
+                                ),
+                            ));
+                            a["value"] = json!(max);
+                        }
                     }
                     _ => {}
                 }
@@ -243,6 +281,57 @@ pub(super) fn fit_draft(d: &mut Draft, units: &ViewUnits) {
         if let Some(profile) = &mut p.embedded {
             fit_profile(&mut f, profile);
             p.changed = std::mem::take(&mut f.rows);
+        }
+    }
+    fit_temp_offsets(d, units);
+}
+
+/// A Shot step's temperature offset within what the runner takes on the
+/// profile the file brings for it: no step past the DE1's 100 °C, as the
+/// profile's own range has it ([`brew_temp_range`]). The runner refuses a
+/// brew temperature past that whole, and runs the profile's own (#1274
+/// review), so the offset stops where it would run. One row per step: a
+/// change the editor's range already made is said once, with the file's
+/// value.
+fn fit_temp_offsets(d: &mut Draft, units: &ViewUnits) {
+    for (i, step) in d.steps.iter_mut().enumerate() {
+        #[allow(clippy::cast_possible_truncation)]
+        let Some(offset) = step["tempOffsetC"].as_f64().map(|v| v as f32) else {
+            continue;
+        };
+        let from = super::sources::crema_profile_id(step);
+        let Some(profile) = d
+            .profiles
+            .iter()
+            .find(|p| p.source_id.is_none() || p.source_id.as_deref() == from)
+            .and_then(|p| p.embedded.as_ref())
+        else {
+            continue;
+        };
+        let range = brew_temp_range(profile);
+        let hi = (range.max.min(MAX_TEMPERATURE_C) - range.anchor).max(0.0);
+        let lo = (range.min - range.anchor).min(0.0);
+        let to = offset.clamp(lo, hi);
+        if (to - offset).abs() <= NOISE {
+            continue;
+        }
+        step["tempOffsetC"] = json!(to);
+        let what = format!("Step {} temperature offset", i + 1);
+        let ours = format!(
+            "{}: the {} \u{201c}{}\u{201d} takes",
+            show(to, Unit::Degrees, units),
+            if to < offset { "most" } else { "least" },
+            profile.name
+        );
+        if let Some(row) = d.changed.iter_mut().find(|r| r.what == what) {
+            row.ours = ours;
+        } else {
+            d.changed.push(ImportRow::new(
+                ImportRowKind::Warn,
+                &what,
+                show(offset, Unit::Degrees, units),
+                ours,
+            ));
         }
     }
 }

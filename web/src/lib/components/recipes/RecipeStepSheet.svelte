@@ -278,7 +278,7 @@
 							{ value: WaterMode.Grams, label: 'g' },
 							{ value: WaterMode.TimesShot, label: '× the shot' }
 						]}
-						onChange={(m) => onField({ type: 'waterAmount', content: { mode: m as WaterMode, value: m === WaterMode.Grams ? 100 : 3 } })}
+						onChange={(m) => onField({ type: 'waterAmount', content: { mode: m as WaterMode, value: m === WaterMode.Grams ? 100 : Math.min(3, d.timesShotMax ?? 3) } })}
 					/>
 					<StStepper
 						value={d.value}
@@ -286,11 +286,15 @@
 						step={d.mode === WaterMode.Grams ? rb.waterG.step : rb.waterTimesShot.step}
 						decimals={d.mode === WaterMode.Grams ? 0 : 1}
 						min={d.mode === WaterMode.Grams ? rb.waterG.min : rb.waterTimesShot.min}
-						max={d.mode === WaterMode.Grams ? rb.waterG.max : rb.waterTimesShot.max}
+						max={d.mode === WaterMode.Grams ? rb.waterG.max : (d.timesShotMax ?? rb.waterTimesShot.max)}
 						onCommit={(value) => onField({ type: 'waterAmount', content: { mode: d.mode, value } })}
 						label="Water"
 					/>
 				</div>
+				{#if d.runsAs}
+					<!-- Past what the machine is sent; the step keeps its value (X68). -->
+					<p class="ss-issue" data-tier="info" data-testid="ss-water-runs-as">{d.runsAs}</p>
+				{/if}
 				<div class="ss-row">
 					<span class="ss-l">Temperature</span>
 					<StStepper value={d.tempC ?? 90} unit="°C" step={rb.waterTempC.step} min={rb.waterTempC.min} max={rb.waterTempC.max} onCommit={(c) => onField({ type: 'waterTempC', content: { c } })} label="Water temperature" />

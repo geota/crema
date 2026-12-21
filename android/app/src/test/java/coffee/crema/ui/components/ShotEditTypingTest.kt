@@ -80,6 +80,23 @@ class ShotEditTypingTest {
         assertEquals(listOf(30.0), changes, "a real edit clamps")
     }
 
+    /** #1274 review: a field that takes negatives keeps a typed minus. */
+    @Test
+    fun `a typed minus is kept, -5 commits -5`() {
+        val changes = mutableListOf<Double>()
+        compose.setContent {
+            CremaTheme {
+                CremaStepper(value = 2.0, unit = "°C", onChange = { changes += it }, step = 0.5, min = -10.0, max = 10.0)
+            }
+        }
+        compose.onNodeWithText("2.0").performClick()
+        compose.waitForIdle()
+        compose.onNode(hasSetTextAction()).performTextReplacement("-5")
+        compose.onNode(hasSetTextAction()).performImeAction()
+        compose.waitForIdle()
+        assertEquals(listOf(-5.0), changes)
+    }
+
     @Test
     fun `a tag typed before Done reaches the draft`() {
         val typed = mutableListOf<String>()

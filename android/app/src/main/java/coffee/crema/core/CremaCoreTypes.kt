@@ -9514,7 +9514,14 @@ data class StepDetailWaterInner (
 	/// Grams, or the × of the shot.
 	val value: Float,
 	val tempC: Float? = null,
-	val vesselId: String? = null
+	val vesselId: String? = null,
+	/// The most × the shot before it takes, from the yield the recipe
+	/// sets it (X68); `None` = the editor's range.
+	val timesShotMax: Float? = null,
+	/// "Runs as 250 g", when its grams are past what the machine is
+	/// sent: a value saved before the cap, or a shot's yield raised
+	/// since. The step keeps it.
+	val runsAs: String? = null
 )
 
 /// Generated type representing the anonymous struct variant `Hand` of the `StepDetail` Rust enum

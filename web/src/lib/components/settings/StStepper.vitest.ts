@@ -58,3 +58,18 @@ it('a stored value outside the range survives a look: opened and left, it commit
 	input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
 	expect(onCommit).toHaveBeenCalledWith(30);
 });
+
+it('a typed minus is kept: -5 commits -5 (#1274 review)', async () => {
+	const target = document.createElement('div');
+	document.body.appendChild(target);
+	const onCommit = vi.fn();
+	component = mount(StStepper, { target, props: { value: 2, label: 'Offset', unit: ' °C', min: -10, max: 10, onCommit } });
+	flushSync();
+	target.querySelector<HTMLButtonElement>('button[aria-label^="Edit Offset"]')!.click();
+	await tick();
+	const input = target.querySelector<HTMLInputElement>('input[aria-label^="Offset"]')!;
+	input.value = '-5';
+	input.dispatchEvent(new Event('input', { bubbles: true }));
+	input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+	expect(onCommit).toHaveBeenCalledWith(-5);
+});

@@ -1366,7 +1366,11 @@ fn an_unreadable_grinder_setting_is_said() {
 fn changed(p: &ImportPreview) -> Vec<(String, String, String)> {
     p.rows
         .iter()
-        .filter(|r| r.ours.contains("Crema takes") || r.ours.starts_with("off: the heater"))
+        .filter(|r| {
+            r.ours.contains("Crema takes")
+                || r.ours.contains("Crema pours")
+                || r.ours.contains("\u{201d} takes")
+        })
         .map(|r| (r.what.clone(), r.theirs.clone(), r.ours.clone()))
         .collect()
 }
@@ -1570,4 +1574,86 @@ fn a_profile_crema_has_matches_before_it_is_fitted() {
     assert!(!changed(&p).is_empty(), "{:#?}", p.rows);
     let r = recipe_import_apply(&p, &choices()).unwrap();
     assert!(r.profiles[0].segments.iter().all(|s| s.temp <= 105.0));
+}
+
+/// X68: a Water step's × the shot stops where the shot the recipe sets
+/// reaches 250 g, what the machine is sent: after a 60 g shot, 4.1 ×.
+#[test]
+fn an_import_caps_water_times_the_shot_at_what_the_machine_pours() {
+    let steps = json!([
+        {"id": "s_1", "kind": "shot", "profile": {"type": "profile", "id": "p-a", "name": "A"},
+            "doseG": 20.0, "yieldTarget": {"mode": "grams", "value": 60.0}},
+        {"id": "s_2", "kind": "water", "amount": {"mode": "timesShot", "value": 6}},
+        {"id": "s_3", "kind": "shot", "profile": {"type": "profile", "id": "p-a", "name": "A"},
+            "doseG": 20.0, "yieldTarget": {"mode": "ratio", "value": 2.0}},
+        {"id": "s_4", "kind": "water", "amount": {"mode": "timesShot", "value": 3}},
+        {"id": "s_5", "kind": "water", "amount": {"mode": "timesShot", "value": 9}}
+    ]);
+    let p = recipe_import_preview(crema_file(steps).as_bytes(), &ImportLibraryFacts::default())
+        .unwrap();
+    let water: Vec<_> = changed(&p)
+        .into_iter()
+        .filter(|(what, ..)| what.ends_with("water"))
+        .collect();
+    assert_eq!(
+        water,
+        [
+            row(
+                "Step 2 water",
+                "6\u{d7} the shot",
+                "4.1\u{d7} the shot: 250 g, the most Crema pours"
+            ),
+            // Past the editor's 6 ×, and past 250 g after a 40 g shot: one row.
+            row(
+                "Step 5 water",
+                "9\u{d7} the shot",
+                "6\u{d7} the shot: the most Crema takes"
+            ),
+        ]
+    );
+    assert_eq!(p.steps[1]["amount"]["value"], 4.1_f32);
+    assert_eq!(p.steps[3]["amount"]["value"], 3);
+}
+
+/// #1274 review: an offset that takes the profile past 100 °C, which the
+/// runner refuses whole (it runs the profile's own temperature), stops
+/// where it runs, and the preview says so: +15 on a 96 °C profile is +4.
+#[test]
+fn an_import_keeps_a_temperature_offset_where_the_profile_runs() {
+    let mut hot = profile();
+    hot["steps"][0]["temperature"] = json!(96);
+    let file = |offset: f32| {
+        json!({"id": 3, "name": "Example drink", "profileTitle": "Example profile",
+            "profileJson": hot.to_string(), "doseG": 18, "tempOffsetC": offset})
+    };
+    let p = recipe_import_preview(
+        file(15.0).to_string().as_bytes(),
+        &ImportLibraryFacts::default(),
+    )
+    .unwrap();
+    let offset: Vec<_> = changed(&p)
+        .into_iter()
+        .filter(|(what, ..)| what.ends_with("temperature offset"))
+        .collect();
+    assert_eq!(
+        offset,
+        [row(
+            "Step 1 temperature offset",
+            "15 \u{b0}C",
+            "4 \u{b0}C: the most \u{201c}Example profile\u{201d} takes"
+        )]
+    );
+    assert_eq!(p.steps[0]["tempOffsetC"], 4.0);
+    // Within it: kept, nothing said.
+    let p = recipe_import_preview(
+        file(3.0).to_string().as_bytes(),
+        &ImportLibraryFacts::default(),
+    )
+    .unwrap();
+    assert!(
+        changed(&p)
+            .iter()
+            .all(|(what, ..)| !what.ends_with("temperature offset"))
+    );
+    assert_eq!(p.steps[0]["tempOffsetC"], 3.0);
 }

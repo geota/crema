@@ -1335,7 +1335,13 @@ fun TapToEditValue(
     BasicTextField(
         value = text,
         onValueChange = { new ->
-            text = if (parse != null) new else new.filter { it.isDigit() || it == '.' || it == ',' }
+            text = when {
+                parse != null -> new
+                // A field that takes negatives keeps a leading minus (#1274 review).
+                min < 0 && new.trimStart().startsWith('-') ->
+                    "-" + new.trimStart().drop(1).filter { it.isDigit() || it == '.' || it == ',' }
+                else -> new.filter { it.isDigit() || it == '.' || it == ',' }
+            }
             onTyping?.let { report ->
                 (typedValue(text, parse) as? TypedValue.Number)?.let { n -> report(if (clampTyped) n.value.coerceIn(min, max) else n.value) }
             }

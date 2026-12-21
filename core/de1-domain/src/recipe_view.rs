@@ -152,6 +152,13 @@ pub enum StepDetail {
         value: f32,
         temp_c: Option<f32>,
         vessel_id: Option<String>,
+        /// The most × the shot before it takes, from the yield the recipe
+        /// sets it (X68); `None` = the editor's range.
+        times_shot_max: Option<f32>,
+        /// "Runs as 250 g", when its grams are past what the machine is
+        /// sent: a value saved before the cap, or a shot's yield raised
+        /// since. The step keeps it.
+        runs_as: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
     Hand {
@@ -225,7 +232,12 @@ pub(crate) fn mmss(s: u32) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
-fn detail(step: &RecipeStep) -> Option<StepDetail> {
+fn detail(
+    step: &RecipeStep,
+    r: &ResolvedStep,
+    shot_out_g: Option<f32>,
+    u: &ViewUnits,
+) -> Option<StepDetail> {
     Some(match &step.kind {
         StepKind::Shot(s) => {
             let (profile_id, profile_name, bean_profile) = match &s.profile {
@@ -267,6 +279,16 @@ fn detail(step: &RecipeStep) -> Option<StepDetail> {
                 value,
                 temp_c: w.temp_c,
                 vessel_id: w.vessel_id.clone(),
+                times_shot_max: shot_out_g.and_then(crate::hot_water::times_shot_max),
+                runs_as: r
+                    .water_g
+                    .filter(|g| *g > crate::hot_water::HOT_WATER_MAX_ML)
+                    .map(|_| {
+                        format!(
+                            "Runs as {}",
+                            weight(crate::hot_water::HOT_WATER_MAX_ML, &u.weight)
+                        )
+                    }),
             }
         }
         StepKind::Manual(m) => StepDetail::Hand {
@@ -355,6 +377,7 @@ fn step_view(
     index: usize,
     step: &RecipeStep,
     r: &ResolvedStep,
+    shot_out_g: Option<f32>,
     issues: &[RecipeIssue],
     u: &ViewUnits,
 ) -> StepView {
@@ -409,7 +432,7 @@ fn step_view(
             .filter(|i| i.step_id.as_deref() == Some(step.id.as_str()))
             .cloned()
             .collect(),
-        detail: detail(step),
+        detail: detail(step, r, shot_out_g, u),
     }
 }
 
@@ -421,11 +444,19 @@ pub fn step_views(
     issues: &[RecipeIssue],
     units: &ViewUnits,
 ) -> Vec<StepView> {
+    // The yield the last Shot before each step sets, for × the shot.
+    let mut shot_out_g = None;
     doc.steps
         .iter()
         .zip(&resolved.steps)
         .enumerate()
-        .map(|(i, (s, r))| step_view(i, s, r, issues, units))
+        .map(|(i, (s, r))| {
+            let view = step_view(i, s, r, shot_out_g, issues, units);
+            if matches!(s.kind, StepKind::Shot(_)) {
+                shot_out_g = r.shot_out_g;
+            }
+            view
+        })
         .collect()
 }
 
@@ -1197,6 +1228,42 @@ mod tests {
             "Coffee 0.57 oz weighed for this cup. Targets \u{d7} 1.08 from the recipe\u{2019}s 0.53 oz: bloom 1.73 oz, total 9.52 oz."
         );
         assert_eq!(note(ratio(), None, CupDoseFrom::Recipe, "g"), None);
+    }
+
+    /// X68: a Water step's × the shot stops where the shot before it
+    /// reaches 250 g; past that, its row says what runs, and keeps its value.
+    #[test]
+    fn a_water_step_knows_its_cap_and_says_what_runs() {
+        let water = |yield_g: f32, times: f32| {
+            let doc = RecipeDoc::from_value(json!({
+                "v": 1, "id": "recipe:w", "name": "Long black", "createdAt": 1, "updatedAt": 1,
+                "steps": [
+                    {"id": "s_shot0001", "kind": "shot", "profile": {"type": "profile", "id": "p", "name": "Adaptive"},
+                     "doseG": 18, "yieldTarget": {"mode": "grams", "value": yield_g}},
+                    {"id": "s_water001", "kind": "water", "amount": {"mode": "timesShot", "value": times}}
+                ]
+            }))
+            .unwrap();
+            let resolved = resolve_steps(&doc, &ResolveCup::default());
+            let views = step_views(&doc, &resolved, &[], &ViewUnits::default());
+            let Some(StepDetail::Water {
+                times_shot_max,
+                runs_as,
+                value,
+                ..
+            }) = views[1].detail.clone()
+            else {
+                panic!("a Water step")
+            };
+            (times_shot_max, runs_as, value)
+        };
+        assert_eq!(water(60.0, 4.0), (Some(4.1), None, 4.0));
+        // The shot's yield raised since: the step keeps 6 × and says so.
+        assert_eq!(
+            water(60.0, 6.0),
+            (Some(4.1), Some("Runs as 250 g".to_owned()), 6.0)
+        );
+        assert_eq!(water(36.0, 6.0), (Some(6.0), None, 6.0));
     }
 
     fn drink() -> RecipeDoc {

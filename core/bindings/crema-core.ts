@@ -9144,6 +9144,17 @@ export type StepDetail =
 	value: number;
 	tempC?: number;
 	vesselId?: string;
+	/**
+	 * The most × the shot before it takes, from the yield the recipe
+	 * sets it (X68); `None` = the editor's range.
+	 */
+	timesShotMax?: number;
+	/**
+	 * "Runs as 250 g", when its grams are past what the machine is
+	 * sent: a value saved before the cap, or a shot's yield raised
+	 * since. The step keeps it.
+	 */
+	runsAs?: string;
 }}
 	| { type: "hand", content: {
 	kind: ManualKind;

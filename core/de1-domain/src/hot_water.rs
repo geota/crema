@@ -57,6 +57,18 @@ pub const HOT_WATER_RATIO_MIN: f32 = 0.5;
 /// See [`HOT_WATER_RATIO_MIN`].
 pub const HOT_WATER_RATIO_MAX: f32 = 6.0;
 const RATIO_STEP: f32 = 0.5;
+
+/// The most a Water step may take of a shot that yields `shot_g`, as a
+/// multiple, to a tenth, so that it stays within [`HOT_WATER_MAX_ML`]: the
+/// grams the machine is sent (X68). Within the ratio range; `None` for no
+/// yield.
+#[must_use]
+pub fn times_shot_max(shot_g: f32) -> Option<f32> {
+    (shot_g.is_finite() && shot_g > 0.0).then(|| {
+        ((HOT_WATER_MAX_ML / shot_g * 10.0).floor() / 10.0)
+            .clamp(HOT_WATER_RATIO_MIN, HOT_WATER_RATIO_MAX)
+    })
+}
 const VOLUME_STEP_ML: f32 = 10.0;
 const TIME_STEP_S: f32 = 5.0;
 

@@ -337,7 +337,7 @@ private fun WaterFields(detail: StepDetail.Water, ro: Boolean, field: (StepField
         value = w.mode.string,
         onChange = { m ->
             val mode = WaterMode.entries.first { it.string == m }
-            field(StepField.WaterAmount(StepFieldWaterAmountInner(mode, if (mode == WaterMode.Grams) 100f else 2f)))
+            field(StepField.WaterAmount(StepFieldWaterAmountInner(mode, if (mode == WaterMode.Grams) 100f else minOf(2f, w.timesShotMax ?: 2f))))
         },
         compact = true,
         enabled = !ro,
@@ -351,11 +351,15 @@ private fun WaterFields(detail: StepDetail.Water, ro: Boolean, field: (StepField
         )
     } else {
         CremaStepper(
-            label = "Water", value = w.value.toDouble(), unit = "× shot", step = b.waterTimesShot.inc, min = b.waterTimesShot.lo, max = b.waterTimesShot.hi,
+            label = "Water", value = w.value.toDouble(), unit = "× shot", step = b.waterTimesShot.inc, min = b.waterTimesShot.lo,
+            // The most the shot before it takes, from the core (X68).
+            max = w.timesShotMax?.toDouble() ?: b.waterTimesShot.hi,
             onChange = { field(StepField.WaterAmount(StepFieldWaterAmountInner(WaterMode.TimesShot, it.toFloat()))) },
             style = CremaStepperStyle.Boxed, enabled = !ro,
         )
     }
+    // Past what the machine is sent; the step keeps its value (X68).
+    w.runsAs?.let { Note(it) }
     OptionalStepper("Temperature", w.tempC, "°C", b.waterTempC.inc, b.waterTempC.lo, b.waterTempC.hi, 90f, ro) { field(StepField.WaterTempC(StepFieldWaterTempCInner(it))) }
 }
 

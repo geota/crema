@@ -101,6 +101,41 @@ class RecipeDocEditorScreenTest {
         assertEquals(listOf("Sample shot recipe"), vm.ui.value.brewLibrary.docRecipes.map { it.name })
     }
 
+    /** X68: water × the shot stops where a 60 g shot reaches 250 g; past it, the step keeps its value and says what runs. */
+    @Test
+    fun `water times the shot stops at 4_1 after a 60 g shot, and past it says it runs as 250 g`() {
+        val vm = vm()
+        vm.setActiveProfile(VmHarness.ownState(vm).profiles.first().id)
+        assertTrue(vm.newRecipeDoc(RecipeDocOwner.PROFILES))
+        compose.setContent { CremaTheme { RecipeDocEditorSheet(vm, owner = RecipeDocOwner.PROFILES) } }
+        compose.waitForIdle()
+        compose.onNodeWithTag("recipe-doc-add-shot").performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("recipe-doc-step-done").performScrollTo().performClick()
+        compose.waitForIdle()
+        val shot = vm.recipeDocEdit.value!!.view.steps.single().id
+        fun set(id: String, f: coffee.crema.core.StepField) =
+            vm.recipeDocEdits.apply(coffee.crema.core.RecipeEditOp.SetStepField(coffee.crema.core.RecipeEditOpSetStepFieldInner(id, f)))
+        set(shot, coffee.crema.core.StepField.ShotYield(coffee.crema.core.StepFieldShotYieldInner(coffee.crema.core.YieldTarget.Grams(60f))))
+        vm.recipeDocEdits.apply(coffee.crema.core.RecipeEditOp.AddStep(coffee.crema.core.RecipeEditOpAddStepInner(coffee.crema.core.StepKindName.Water)))
+        val water = vm.recipeDocEdit.value!!.view.steps.last().id
+        set(water, coffee.crema.core.StepField.WaterAmount(coffee.crema.core.StepFieldWaterAmountInner(coffee.crema.core.WaterMode.TimesShot, 4f)))
+        compose.waitForIdle()
+        compose.onNodeWithTag("recipe-doc-step-$water").performScrollTo().performClick()
+        compose.waitForIdle()
+        fun inSheet(m: androidx.compose.ui.test.SemanticsMatcher) = compose.onNode(m and hasAnyAncestor(hasTestTag("recipe-doc-step-sheet")), useUnmergedTree = true)
+        inSheet(androidx.compose.ui.test.hasContentDescription("plus")).performScrollTo().performClick()
+        compose.waitForIdle()
+        assertTrue(""""value":4.1""" in vm.recipeDocEdit.value!!.doc.toString(), vm.recipeDocEdit.value!!.doc.toString())
+        inSheet(hasText("Runs as 250 g")).assertDoesNotExist()
+
+        // The shot's yield raised since: the step keeps its value and says what runs.
+        set(water, coffee.crema.core.StepField.WaterAmount(coffee.crema.core.StepFieldWaterAmountInner(coffee.crema.core.WaterMode.TimesShot, 6f)))
+        compose.waitForIdle()
+        inSheet(hasText("Runs as 250 g")).performScrollTo().assertExists()
+        assertTrue(""""value":6.0""" in vm.recipeDocEdit.value!!.doc.toString())
+    }
+
     /** #1274: a dose saved above the range survives a look and a save, and says what runs. */
     @Test
     fun `a saved 35 g dose survives open, blur and save, and says it runs as 30 g`() {
