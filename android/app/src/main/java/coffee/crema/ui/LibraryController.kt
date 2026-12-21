@@ -515,8 +515,8 @@ class LibraryController(
     /** The history store runs on its stage-2 authority (the boot selector's input). */
     internal val historySupportsRuns: Boolean get() = historyStore.supportsRuns
 
-    /** The route takes a new input now: ready, not stopped, and nothing
-     * waiting to be written (a completion, a numbered change). */
+    /** Everything the route took is written: ready, and nothing waiting
+     * (a completion, a numbered change). No input waits for this (X66). */
     internal val recipeInputSettled: Boolean
         get() = recipeRouteReady &&
             !uiStore.recipeLibraryBlocked && recipeFifoDelegate.isInitialized() && recipeFifo.inputSettled &&
@@ -845,7 +845,16 @@ class LibraryController(
                         }
                     }
                 } while ((taken > 0 || delivered > 0) && bridge.recipePendingKind() != null)
-                if (!blocked) reseedRecipeRoute()
+                if (!blocked) {
+                    try {
+                        reseedRecipeRoute()
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // The route closed meanwhile, or the store failed: the next round tries again.
+                        appendLog("Recipe route not reopened: ${e.message}")
+                    }
+                }
             } finally {
                 // Saves failing stop a new recipe (X66 item 6): the core
                 // refuses an arm, and a Start, with the waiting line.
@@ -870,9 +879,9 @@ class LibraryController(
         if (!recipeReseed) return
         recipeCut(preflight = { check(recipeRouteReady) }) { cut ->
             if (!recipeFifo.inputSettled || synchronized(recipeRouteLock) { recipeContexts.isNotEmpty() }) return@recipeCut
-            recipeReseed = false
             bridge.recipeRetireRoute()
             openRecipeRoute(cut, android.os.SystemClock.elapsedRealtime(), System.currentTimeMillis())
+            recipeReseed = false
             appendLog("Recipe route reopened from history after a change it refused")
         }
     }

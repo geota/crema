@@ -92,7 +92,8 @@ class ReplaceCoreRowsVmTest {
         assertTrue(ended == null || !runLive(ended), "ended: ${ended?.phase}")
         // The cup's checkpoint closes it in history, as the app's does.
         VmHarness.onMain("the cup's checkpoint") { library.recipeCheckpoint(60_000, System.currentTimeMillis()) }
-        VmHarness.idle()
+        // The end and the checkpoint are written afterwards (X66).
+        VmHarness.idleUntil("written") { library.recipeInputSettled }
         return VmHarness.rows(vm).first { it.run != null }.id
     }
 

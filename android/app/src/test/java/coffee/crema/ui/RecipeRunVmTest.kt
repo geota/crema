@@ -425,6 +425,7 @@ class RecipeRunVmTest {
         assertTrue(act(vm, RunActionKind.End), "ended before any shot")
         val controller = VmHarness.library(vm)
         VmHarness.onMain("the cup's checkpoint") { controller.recipeCheckpoint(60_000, System.currentTimeMillis()) }
+        VmHarness.idleUntil("written") { controller.recipeInputSettled }
         assertFalse(controller.recipeLibraryBlockedForTest)
         assertFalse(run(vm).stopped)
         assertTrue(arm(vm, "recipe:example-ended"), "the next arm lands")
