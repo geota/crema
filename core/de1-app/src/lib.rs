@@ -11218,9 +11218,9 @@ mod tests {
     #[test]
     fn request_machine_state_emits_a_write_command() {
         let mut core = CremaCore::new();
-        let out = core.request_machine_state(MachineState::Idle);
+        let out = core.request_machine_state(MachineState::Steam);
         assert!(matches!(
-            out.commands.first(),
+            out.commands.last(),
             Some(Command::WriteCharacteristic {
                 target: WriteTarget::De1RequestedState,
                 ..

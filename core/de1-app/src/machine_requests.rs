@@ -53,8 +53,9 @@
 //! **Request gate** (`.scratch/machine-control/DESIGN.md` §3.7). Every
 //! machine-state write, the user's and the core's, goes through
 //! [`CremaCore::request_state`], the only place one is built (bar the firmware
-//! flash's own Sleep). A mirror sends none. Idle with a flow session open is
-//! [`Command::Stop`], which a shell sends on its urgent lane; a session closing,
+//! flash's own Sleep). A mirror sends none. Idle with a flow session open, and
+//! the user's Idle to a machine that isn't asleep, is [`Command::Stop`], which
+//! a shell sends on its urgent lane; a session closing,
 //! a link drop and a reset send [`Command::CancelStop`]. The core alone never
 //! bounces a flow through Idle, never sleeps a session, and runs maintenance
 //! only from Idle or Sleep; a start may bounce its own flush and the flow that
@@ -423,8 +424,9 @@ impl CremaCore {
     ///   on a known `AppStart`
     ///   ([`StartPolicy::core_may_start`](de1_domain::StartPolicy::core_may_start));
     ///   the user's and a start's go out under every policy (#808).
-    /// - Idle with a flow session open is [`Command::Stop`]; with none, a
-    ///   plain write.
+    /// - Idle with a flow session open is [`Command::Stop`], and so is the
+    ///   user's Idle with none (X60), unless the machine sleeps: that Idle
+    ///   is a wake, a plain write.
     /// - Sleep with a session open only from the user (the power button).
     /// - A maintenance cycle only from Idle or Sleep.
     /// - A flow state from Idle is written; from anything else it goes via
@@ -567,7 +569,17 @@ impl CremaCore {
         }
         let current = self.last_state.map(|info| info.state);
         let session_open = self.session.is_some();
-        if state == MachineState::Idle && session_open {
+        // The user's Stop goes on the urgent lane, ahead of a profile upload
+        // or anything else queued, with a session open or not: the run may
+        // have ended under the finger, and a Stop is never delayed (X60).
+        // Idle to a sleeping machine is a wake, a plain write.
+        let asleep = matches!(
+            current,
+            Some(MachineState::Sleep | MachineState::GoingToSleep)
+        );
+        if state == MachineState::Idle
+            && (session_open || (initiator == Initiator::User && !asleep))
+        {
             out.commands.push(Command::Stop);
             self.note_state_written(state);
             return true;

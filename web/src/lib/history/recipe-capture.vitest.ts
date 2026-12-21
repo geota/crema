@@ -6,7 +6,7 @@ import { BeanLibraryStore } from '#lib/bean/store.svelte.js';
 import { RECIPE_CAPTURE_LOCK, RECIPE_REFUSED_LIMIT, createRecipeInbox, createRecipeRefused, isUnownedItem, recipeBacklog, type CaptureCommit, type CaptureItem, type LocalFacts, type UnownedItem } from '#lib/history-db/recipe-capture.js';
 import type { OnceName } from '#lib/history-db/protocol.js';
 import { FakeLocks } from '#lib/history-db/test-kit.js';
-import { RecipeCaptureCoordinator, RecipeInputUnsaved, type KeptCapture } from './recipe-capture.js';
+import { RecipeCaptureCoordinator, RecipeInputUnsaved, STILL_SAVING, type KeptCapture } from './recipe-capture.js';
 
 // The history test bundle (`pnpm wasm:history:test`), loaded at run time
 // so type-checking never needs it built.
@@ -556,6 +556,46 @@ test('shots completing while the consumer is blocked on a failed cut keep their 
 		expect(await f.journal.read()).toBeNull();
 		expect(await f.inbox.entries()).toEqual([]);
 	} finally { save.mockRestore(); f.close(); }
+});
+
+test('a Start asks for no lease, and is refused while a capture waits to be saved (X62)', async () => {
+	const f = await fixture();
+	const save = vi.spyOn(f.journal, 'save').mockRejectedValueOnce(new Error('save failed'));
+	const start = { runId: 'run:example', stepId: 's_shot0001', action: 'startMachine' } as unknown as Parameters<RecipeCaptureCoordinator['startMachine']>[1];
+	try {
+		// Nothing waits: no run, so the core's own refusal, with no lease asked for.
+		expect(f.coordinator.startMachine(at, start)).toHaveProperty('refused');
+		await blockedBehindA(f, () => {});
+		expect(f.coordinator.blocked).toBe(true);
+		// The shot couldn't be kept: refused before the core is asked.
+		expect(() => f.coordinator.startMachine(at, start)).toThrow('Recipe capture is waiting to be saved');
+		await f.coordinator.exclusive((lease) => lease.retry());
+		await f.coordinator.exclusive((lease) => lease.drain(null, 18, () => {}));
+		expect(f.coordinator.blocked).toBe(false);
+		expect(f.coordinator.startMachine(at, start)).toHaveProperty('refused');
+	} finally { save.mockRestore(); f.close(); }
+});
+
+test('a Start is refused while the core still holds a completion this page hasn\'t stored (X62)', async () => {
+	const f = await fixture();
+	const start = { runId: 'run:example', stepId: 's_shot0001', action: 'startMachine' } as unknown as Parameters<RecipeCaptureCoordinator['startMachine']>[1];
+	try {
+		await f.coordinator.ordinaryLibraryEffect(() => f.library.upsertBean({ ...blankBean('bean:example'), name: 'Example bag', bagSize: 60, remaining: 60 }));
+		f.core.set_shot_selections(JSON.stringify({ bean: { beanId: 'bean:example', name: 'Example bag' } }));
+		f.core.on_notification(NotificationSource.De1State, new Uint8Array([2, 0]), 0);
+		f.core.recipe_set_local_capture(true);
+		f.core.set_cup_dose_reading(18, 1, 100_001);
+		// A shot ends and its intake hasn't run (its read refused, say): the
+		// shell's own flags are clear, the core still holds it.
+		const a = pull(f.core, 1_000, 3);
+		expect(f.core.recipe_pending_kind()).toBeTruthy();
+		expect(f.coordinator.blocked || f.coordinator.halted).toBe(false);
+		expect(f.coordinator.startMachine(at, start)).toEqual({ refused: STILL_SAVING });
+		await f.coordinator.exclusive((lease) => lease.drain({ ctx: { completedAt: 113_000 }, capture: a, content: recordContent }, 18, () => {}));
+		expect(f.core.recipe_pending_kind()).toBeUndefined();
+		// Stored: the Start reaches the core again (no run here: its refusal).
+		expect(f.coordinator.startMachine(at, start)).not.toEqual({ refused: STILL_SAVING });
+	} finally { f.close(); }
 });
 
 test('shots queued behind a blocked consumer survive a process kill', async () => {

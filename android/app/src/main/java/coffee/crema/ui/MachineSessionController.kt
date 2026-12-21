@@ -223,11 +223,14 @@ internal class MachineSessionController(
                 // #653: a flow began (the late entry, or one at the group
                 // head): a "Try again" now would bounce it through Idle.
                 val flowBegan = c.state.isAppStartedFlow() && prev.machineStateName != c.state
+                // X60: a run ended (into Idle, Sleep or anything not a run).
+                val runEnded = prev.machineStateName?.isAppStartedFlow() == true && !c.state.isAppStartedFlow()
                 prev.copy(
                     machineState = "${c.state.string} / ${c.substate.string}",
                     machineStateName = c.state,
                     machineSubstate = c.substate.string,
                     modeStartedAtMs = started,
+                    runEndedAtMs = if (runEnded) SystemClock.elapsedRealtime() else prev.runEndedAtMs,
                     flowRetryOffer = if (flowBegan) null else prev.flowRetryOffer,
                     // Kept through the Idle a flow is bounced through (from Sleep, or
                     // another flow). Any other state ends it, as does a new link's first.
