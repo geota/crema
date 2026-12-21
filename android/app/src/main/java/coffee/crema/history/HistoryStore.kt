@@ -1597,6 +1597,14 @@ class HistoryStore(
         runCatching { a.db.now { it.runsAfter("", 1u).isNotEmpty() } }.getOrDefault(true)
     }
 
+    /** Write run record [record] (a remote's copy of the hub's run, #860). An
+     *  older version never replaces a later one, and an equal one stays.
+     *  Whether it was written. */
+    suspend fun putRun(record: String): Boolean = lockedOnIo {
+        val a = auth?.takeIf { mode == Mode.AUTH } ?: return@lockedOnIo false
+        a.source.lock.withThreadLock { a.db.now { it.putRun(record) } }
+    }
+
     /** The run record [id] as stored (a Save as recipe reads its recipe), or null. */
     suspend fun runJson(id: String): String? = withContext(Dispatchers.IO) {
         val a = auth?.takeIf { mode == Mode.AUTH } ?: return@withContext null
