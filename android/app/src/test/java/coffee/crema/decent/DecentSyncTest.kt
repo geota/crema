@@ -584,13 +584,9 @@ class DecentSyncTest {
     }
 
     /** The real store saves on Dispatchers.IO: run the test dispatcher until [done] (real time, bounded). */
-    private fun TestScope.settle(done: () -> Boolean) {
-        repeat(500) {
-            advanceUntilIdle()
-            if (done()) return
-            Thread.sleep(10)
-        }
-        throw AssertionError("never settled")
+    private fun TestScope.settle(done: () -> Boolean) = coffee.crema.waitUntil("the store to settle", timeoutMs = 5_000) {
+        advanceUntilIdle()
+        done()
     }
 
     @Test

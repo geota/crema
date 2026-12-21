@@ -70,8 +70,9 @@ class SeriesLoadGateTest {
         assertNull(VmHarness.shotsJson(vm))
         assertTrue(vm.ui.value.userMessages.last().startsWith("Shot data is still loading"))
 
-        val backup = CoroutineScope(Dispatchers.Default).async { vm.buildBackupZipBytes() }
-        Thread.sleep(200)
+        // Started here, the backup runs until it first suspends: nothing before
+        // its wait for the rows does, so it is waiting on them when this returns.
+        val backup = CoroutineScope(Dispatchers.Unconfined).async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { vm.buildBackupZipBytes() }
         VmHarness.idle()
         assertFalse(backup.isCompleted, "the backup waits for the rows")
 

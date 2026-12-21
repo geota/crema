@@ -90,9 +90,12 @@ class RecipeStuckUpgradeVmTest {
         .map { Waiting(it.completedAtMs, it.profileName.orEmpty(), it.bean?.beanId.orEmpty()) }
 
     /** Every waiting shot is in History once, with its own facts, and nothing waits. */
+    /** Every waiting shot is in History, and nothing waits in the inbox. */
+    private fun allBack(vm: MainViewModel, waiting: List<Waiting>) =
+        shown(vm).count { it in waiting } == waiting.size && VmHarness.library(vm).recipeInboxKindsForTest.isEmpty()
+
     private fun assertAllBack(vm: MainViewModel, waiting: List<Waiting>, at: String) {
-        val all = { shown(vm).count { it in waiting } == waiting.size && VmHarness.library(vm).recipeInboxKindsForTest.isEmpty() }
-        runCatching { VmHarness.idleUntil("every waiting shot, $at", done = all) }
+        runCatching { VmHarness.idleUntil("every waiting shot, $at") { allBack(vm, waiting) } }
         for (w in waiting) assertEquals("$w, $at: ${shown(vm)}", 1, shown(vm).count { it == w })
         assertEquals("no row twice, $at", VmHarness.rows(vm).size, VmHarness.rows(vm).map { it.id }.distinct().size)
         assertFalse("recipes run, $at", run(vm).stopped)
@@ -149,13 +152,16 @@ class RecipeStuckUpgradeVmTest {
     private fun killed(at: Int): Boolean {
         landed = 0
         val waiting = plant("main-yield-edited")
-        var step = 0
-        val dead = { if (++step >= at) throw java.io.IOException("Example kill at $at") }
+        val step = java.util.concurrent.atomic.AtomicInteger()
+        val dead = { if (step.incrementAndGet() >= at) throw java.io.IOException("Example kill at $at") }
         SafeFile.beforeRename = { dead() }
         RecipeCaptureCut.refuseForTest = { dead(); null }
-        runCatching { session().also { repeat(5) { VmHarness.idle(); Thread.sleep(10) } } }
+        // Until the kill, or, short of it, the update's whole work: every shot back.
+        runCatching { session() }.onSuccess { vm ->
+            VmHarness.idleUntil("the kill at step $at, or the update's end") { step.get() >= at || allBack(vm, waiting) }
+        }
         VmHarness.end(stores.last())
-        val reached = step >= at
+        val reached = step.get() >= at
         heal()
         assertAllBack(session(), waiting, "after a kill at step $at")
         VmHarness.end(stores.last())

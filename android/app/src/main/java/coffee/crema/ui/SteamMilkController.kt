@@ -91,15 +91,14 @@ internal class SteamMilkController(
     /** Remove the connected DE1's point made at [atMs]. */
     fun removePoint(atMs: Long) {
         if (remote()) return
-        lane.route("Remove steam calibration point") { bridge.removeSteamCalibrationPoint(atMs) }
-        refreshPoints()
+        lane.route("Remove steam calibration point", then = ::refreshPoints) { bridge.removeSteamCalibrationPoint(atMs) }
     }
 
     /** −5 s: end the running steam 5 s sooner. */
-    fun stopSooner() = lane.route("Stop steam 5 s sooner", bridge::steamStopSooner)
+    fun stopSooner() = lane.route("Stop steam 5 s sooner") { bridge.steamStopSooner() }
 
     /** Top up: the next steam runs 5 s. */
-    fun topUp() = lane.route("Top up steam", bridge::steamTopUp)
+    fun topUp() = lane.route("Top up steam") { bridge.steamTopUp() }
 
     fun openCalibration() {
         if (remote() || uiState().steamMilk.sheetOpen) return

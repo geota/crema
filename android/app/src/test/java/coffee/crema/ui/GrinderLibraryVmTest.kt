@@ -594,6 +594,9 @@ class GrinderLibraryVmTest {
             VmHarness.idleUntil("the prefs") { VmHarness.prefsLoaded(held) && held.startupLoad.isCompleted }
             assertFalse(held.ui.value.historyLoaded, "the rows' load is held")
             held.importBeanconquerorUri(Uri.fromFile(zip))
+            // The import reads the file on IO before it waits for the rows, and nothing says when it
+            // is waiting (no seam in main code); a gate let go early only makes this test weaker.
+            // sleep-ok: TODO a marker for the import waiting on the rows needs a main-code seam
             repeat(20) { VmHarness.idle(); Thread.sleep(10) }
             gate.complete(Unit)
             VmHarness.idleUntil("the import") { held.ui.value.status.contains("Already imported") || held.ui.value.status.startsWith("Imported") }

@@ -1,7 +1,6 @@
 package coffee.crema.persist
 
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Rule
@@ -28,14 +27,17 @@ class SaveOrderTest {
     @Test
     fun `an erase after a save leaves nothing`() = runBlocking {
         val target = tmp.newFile("store.json")
+        // The save is held until the erase has been asked for behind it.
+        val queued = java.util.concurrent.CountDownLatch(1)
         val save = launch(start = CoroutineStart.UNDISPATCHED) {
             inSaveOrder(target) {
-                Thread.sleep(20)
+                queued.await(10, java.util.concurrent.TimeUnit.SECONDS)
                 saveItem(target, "[1]")
             }
         }
+        // Undispatched: it takes its place in the queue before this returns.
         val erase = launch(start = CoroutineStart.UNDISPATCHED) { inSaveOrder(target) { eraseStore(target) } }
-        delay(1)
+        queued.countDown()
         save.join()
         erase.join()
         assertEquals(false, target.exists())

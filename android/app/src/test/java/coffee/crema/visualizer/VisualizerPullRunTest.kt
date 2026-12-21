@@ -72,10 +72,15 @@ class VisualizerPullRunTest {
 
     /** Holds every list request until completed, when set. */
     @Volatile private var listGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+    /** List requests that reached the server, held or not. */
+    private val listsAsked = java.util.concurrent.atomic.AtomicInteger()
 
     private val engine = MockEngine { req ->
         val url = req.url
-        if (url.encodedPath == "/api/shots") listGate?.await()
+        if (url.encodedPath == "/api/shots") {
+            listsAsked.incrementAndGet()
+            listGate?.await()
+        }
         requests += "${req.method.value} ${url.encodedPath}${url.encodedQuery.takeIf { it.isNotEmpty() }?.let { "?$it" }.orEmpty()}"
         val headers = headersOf(HttpHeaders.ContentType, "application/json")
         val path = url.encodedPath
@@ -421,7 +426,7 @@ class VisualizerPullRunTest {
         val v = sync(VisualizerState(pullCursorEpoch = 1))
         listGate = kotlinx.coroutines.CompletableDeferred()
         val first = CoroutineScope(Dispatchers.Default).launch { v.pullRun(emptyList()) }
-        repeat(200) { if (requests.isEmpty()) Thread.sleep(10) }
+        coffee.crema.waitUntil("the first run's listing, held") { listsAsked.get() > 0 }
         val sent = requests.size
         // Bounded: without the lock, the second run would wait on the gate too.
         val second = runBlocking { kotlinx.coroutines.withTimeoutOrNull(5_000) { v.pullRun(emptyList()) } }

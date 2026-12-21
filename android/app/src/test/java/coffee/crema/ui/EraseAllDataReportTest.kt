@@ -12,7 +12,6 @@ import org.robolectric.annotation.Config
 import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
-import kotlin.test.fail
 
 /**
  * #428: Erase all data says what it couldn't remove, as the web's factory
@@ -42,13 +41,7 @@ class EraseAllDataReportTest {
         try {
             org.junit.Assume.assumeFalse("a read-only directory's files can't be deleted here (not root)", probe.delete())
             vm.eraseAll()
-            val deadline = System.currentTimeMillis() + 20_000
-            while (vm.ui.value.userMessages.none { it.startsWith("Erase all data couldn't delete") }) {
-                if (System.currentTimeMillis() > deadline) fail("erase did not finish: ${vm.ui.value.userMessages}")
-                shadowOf(Looper.getMainLooper()).idle()
-                Thread.sleep(20)
-            }
-            shadowOf(Looper.getMainLooper()).idle()
+            VmHarness.idleUntil("the erase's report", 20_000) { vm.ui.value.userMessages.any { it.startsWith("Erase all data couldn't delete") } }
             assertTrue(MainViewModel.ERASED !in vm.ui.value.userMessages, "not passed off as done")
         } finally {
             held.setWritable(true)

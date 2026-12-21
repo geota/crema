@@ -48,13 +48,11 @@ import { getHistorySource } from '#lib/history-source/source.js';
 import { getProfileStore } from '#lib/profiles/index.js';
 import type { CremaProfile } from '#lib/profiles/model.js';
 import { getRecipeStore, type RecipeRow } from '#lib/brew/recipes.svelte.js';
-import { BUILTIN_LAST_USED_KEY, RECIPES_KEY } from '#lib/brew/recipe-library-load.js';
 import { getCustomMethodStore, isCustomMethodId } from '#lib/brew/custom-methods.svelte.js';
 import type { BrewRecipe, CustomBrewMethod, DeletedShot } from '#lib/core/crema-core.js';
 import { getSettingsStore, settingsToCommon } from '#lib/settings/index.js';
 import { getMaintenanceStore } from '#lib/maintenance/index.js';
 import {
-	FLOW_CALIBRATION_KEY,
 	flowCalibrationRowCount,
 	readFlowCalibrationBlob,
 	type FlowCalibrationRestoreResult
@@ -64,6 +62,7 @@ import { visualizerSyncPrefs } from '#lib/visualizer/sync-config.js';
 import { dequeueEntry } from '#lib/services/queue-store.js';
 import { cancelUnboundTombstone, releaseRemoteOut } from '#lib/visualizer/upload-marks.js';
 import { storeHealth } from '#lib/utils/storage.js';
+import { restoreHealthLines } from '#lib/stores/registry.js';
 import { assertImportSize, unzipImportSync } from '#lib/utils/import-limits.js';
 import {
 	BACKUP_READ_LIMITS,
@@ -393,23 +392,13 @@ export async function buildLocalState(locks: LockManagerLike | undefined = defau
 	// The ledger is read when it's asked for: a key storage won't read refuses
 	// the plan, so a restore never writes over rows it couldn't see (#697).
 	readFlowCalibrationBlob();
-	const health: { store: string; health: string }[] = (
-		[
-			['beans', 'crema.beans.v1'],
-			['profiles', 'crema.profiles.custom.v1'],
-			['recipes', RECIPES_KEY],
-			['customMethods', 'crema.brewMethods.custom.v1'],
-			['settings', 'crema.settings.v1'],
-			['maintenance', 'crema.maintenance.v2'],
-			['profileMeta', 'crema.profiles.builtinOverrides.v1'],
-			['profileMeta', 'crema.profiles.hiddenBuiltins.v1'],
-			['recipeMeta', BUILTIN_LAST_USED_KEY],
-			['recipeMeta', 'crema.brewRecipes.hiddenBuiltins.v1'],
-			['flowCalibration', FLOW_CALIBRATION_KEY]
-		] as const
-	).map(([store, key]) => ({ store, health: storeHealth(key) }));
-	// The rows' health is the history store's: `crema-history`, or the old copy on the legacy backend.
-	health.unshift({ store: 'shots', health: history.rowsHealth() });
+	// In the registry's order, which the core's first refusal goes by. The
+	// rows' health is the history store's: `crema-history`, or the old copy on
+	// the legacy backend.
+	const health: { store: string; health: string }[] = restoreHealthLines().map((line) => ({
+		store: line.store,
+		health: line.from === 'historyRows' ? history.rowsHealth() : storeHealth(line.name)
+	}));
 	const ledger = readDeletedShots();
 	return {
 		shell: 'web',

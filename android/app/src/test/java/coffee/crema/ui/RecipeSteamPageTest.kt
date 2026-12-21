@@ -88,8 +88,12 @@ class RecipeSteamPageTest {
     private fun now() = SystemClock.elapsedRealtime().toULong()
 
     private fun settle() {
-        VmHarness.drainCoreLane(vm)
-        VmHarness.idle()
+        // Twice: what main hands the lane (the DE1's echo of a write the
+        // lane made) is applied before anything is read from the core.
+        repeat(2) {
+            VmHarness.drainCoreLane(vm)
+            VmHarness.idle()
+        }
         compose.waitForIdle()
     }
 

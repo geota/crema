@@ -9600,12 +9600,18 @@ data class UsuallyView (
 data class RecipeGrinderView (
 	/// The catalogue id the recipe keys its settings by.
 	val model: String,
-	/// The model's name ("BOOKOO Motto 80").
+	/// The model's name ("BOOKOO Motto 80"); its id when Crema doesn't
+	/// know the model.
 	val name: String,
-	/// What it can be set to.
-	val settable: GrinderSettable,
+	/// What it can be set to; `None`: Crema can't set this model. Its
+	/// settings are kept and never sent, and the row shows them with a
+	/// Clear (X58(3)).
+	val settable: GrinderSettable? = null,
 	/// The recipe's settings for it, as stored; `null` = none.
 	val settings: kotlinx.serialization.json.JsonElement,
+	/// The stored settings as a person reads them ("preset 2, 600 rpm"),
+	/// for a model Crema can't set, which has no fields to show them in.
+	val summary: String? = null,
 	/// A grinder of this model is in Devices.
 	val onDevices: Boolean
 )

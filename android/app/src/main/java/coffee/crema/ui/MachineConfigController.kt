@@ -256,10 +256,9 @@ internal class MachineConfigController(
             hotWaterTempC = ui.qcHotWaterTempC,
             hotWater = ui.hotWaterDose(),
         )
-        lane.route("Set steam/hot-water") {
+        lane.route("Set steam/hot-water", then = ::refreshHotWaterTarget) {
             bridge.setSteamHotwaterTargets(json.encodeToString(SteamHotWaterTargets.serializer(), targets))
         }
-        refreshHotWaterTarget()
     }
 
     /** Re-read the core's hot-water target after an input change of this
@@ -302,12 +301,8 @@ internal class MachineConfigController(
                 appendLog("Heater voltage $volts ignored (only 120 / 230 allowed)")
                 return
             }
-            val raw = runCatching { bridge.setHeaterVoltage(volts.toUByte()) }.getOrElse {
-                appendLog("Set heater voltage failed: ${it.message}")
-                return
-            }
-            lane.deliver(raw)
-            runCatching { bridge.readMmr(MmrReg.HEATER_VOLTAGE) }.getOrNull()?.let(lane::deliver)
+            lane.route("Set heater voltage") { bridge.setHeaterVoltage(volts.toUByte()) }
+            lane.route("Read heater voltage") { bridge.readMmr(MmrReg.HEATER_VOLTAGE) }
         }
     }
 

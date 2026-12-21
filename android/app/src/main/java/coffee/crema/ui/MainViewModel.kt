@@ -314,9 +314,9 @@ class MainViewModel @JvmOverloads constructor(
             proxy.transport.setShotActive(high)
             ble.setConnectionPriority(high = high)
         },
-        captureCompletedShot = { durationMs, yieldG, peakPressure, peakTemp, completedAtMs, id, disposition, peakWeightG, sampleCount, recipeCapture ->
+        captureCompletedShot = { durationMs, yieldG, peakPressure, peakTemp, completedAtMs, id, disposition, peakWeightG, sampleCount, recipeCapture, atStart ->
             library.captureCompletedShot(durationMs, yieldG, peakPressure, peakTemp, completedAtMs, id, disposition, peakWeightG = peakWeightG,
-                sampleCount = sampleCount, recipeCapture = recipeCapture)
+                sampleCount = sampleCount, recipeCapture = recipeCapture, atStart = atStart)
         },
         saveShotCapture = { id, jsonl, atStart, toMs -> library.saveShotCapture(id, jsonl, atStart, toMs) },
         setHotWaterTarget = { machineConfig.setHotWaterTarget(it) },
@@ -2656,6 +2656,12 @@ class MainViewModel @JvmOverloads constructor(
                     kotlinx.coroutines.delay(GRINDER_SNAPSHOT_MIN_MS)
                 }
         }
+        // A remote keeps its copy of each run the hub closes (#860).
+        viewModelScope.launch {
+            _ui.state.map { it.mirror?.snapshot?.lastRun }
+                .distinctUntilChanged()
+                .collect { last -> if (last != null) runCatching { library.keepMirrorRun(last) }.onFailure { appendLog("Mirror run failed: ${it.message}") } }
+        }
         // …and its milk probe (#853), at the same pace.
         viewModelScope.launch {
             _ui.state.map { it.milkProbe.takeIf { _ -> it.mirror == null } }
@@ -4959,13 +4965,8 @@ class MainViewModel @JvmOverloads constructor(
         editOwnSetting(Setting.STEAM_ECO) {
             _ui.update { it.copy(machineSettings = it.machineSettings.copy(steamEco = enabled)) }
             persistPrefs()
-            val raw = runCatching {
-                bridge.enableSteamEcoMode(enabled, SystemClock.elapsedRealtime().toULong())
-            }.getOrElse {
-                appendLog("Set steam eco failed: ${it.message}")
-                return
-            }
-            lane.deliver(raw)
+            val at = SystemClock.elapsedRealtime().toULong()
+            lane.route("Set steam eco") { bridge.enableSteamEcoMode(enabled, at) }
         }
     }
 
@@ -5727,12 +5728,8 @@ class MainViewModel @JvmOverloads constructor(
      *  register so the UI reflects what the machine accepted. */
     fun setCupWarmerTemp(tempC: Int) {
         editOwnSetting(Setting.CUP_WARMER_TEMP) {
-            val raw = runCatching { bridge.setCupWarmerTemperature(tempC.coerceIn(0, 80).toUByte()) }.getOrElse {
-                appendLog("Set cup warmer temp failed: ${it.message}")
-                return
-            }
-            lane.deliver(raw)
-            runCatching { bridge.readMmr(MmrReg.CUP_WARMER_TEMP) }.getOrNull()?.let(lane::deliver)
+            lane.route("Set cup warmer temp") { bridge.setCupWarmerTemperature(tempC.coerceIn(0, 80).toUByte()) }
+            lane.route("Read cup warmer temp") { bridge.readMmr(MmrReg.CUP_WARMER_TEMP) }
         }
     }
 
@@ -5937,31 +5934,52 @@ class MainViewModel @JvmOverloads constructor(
         notifyUser(eraseNotice(left))
     }
 
-    /** [eraseStored] under the lock: what couldn't be deleted. */
+    /** [eraseStored] under the lock: each of the registry's erase calls in order, then
+     *  every copy left in `filesDir`. What couldn't be deleted. */
     private suspend fun eraseStoredLocked(freshMaintenance: coffee.crema.core.MaintenanceState): List<String> {
-        val historyStayed = library.eraseStoredData()
-        eraseHeldForTest()
-        guided.eraseStoredData()
-        settings.erase()
-        maintenance.eraseStored(freshMaintenance)
-        sawModelStore.erase()
-        flowCalibrationStore.erase()
-        warmupModelStore.erase()
-        milkLeadStore.erase()
-        milkStopStore.erase()
-        steamCalibrationStore.erase()
-        cupStore.erase()
-        // Sign-ins are personal data too (review 05 P2-1), and so are the
-        // sync logs, settings and cursors (final review 04 P3-3).
-        visualizer.eraseAll()
-        decent.eraseAll()
-        drive.eraseAll()
-        // The relay key store, relay-lost/ and the v3 pairing file (SR-3a).
-        proxy.eraseRelayData()
-        val saverStayed = saver.eraseLocked()
+        coffee.crema.persist.Stores.takeEraseLeft()
+        val stayed = mutableListOf<String>()
+        for (eraser in coffee.crema.persist.Store.erasers) {
+            stayed += eraseOne(eraser, freshMaintenance)
+            if (eraser == LIBRARY_ERASERS.last()) eraseHeldForTest()
+        }
         return kotlinx.coroutines.withContext(Dispatchers.IO) {
-            bleRecorder.eraseCaptures()
-            historyStayed + saverStayed + coffee.crema.persist.SafeFile.eraseCopiesIn(getApplication<Application>().filesDir)
+            // A store file an erase call left reports itself too (#1015): once.
+            val left = coffee.crema.persist.Stores.takeEraseLeft().filterNot { n -> stayed.any { it == n || it.endsWith("/$n") } }
+            (stayed + left + coffee.crema.persist.SafeFile.eraseCopiesIn(getApplication<Application>().filesDir)).distinct()
+        }
+    }
+
+    /** One of Erase all data's calls ([coffee.crema.persist.Eraser]): what it couldn't delete. */
+    private suspend fun eraseOne(eraser: coffee.crema.persist.Eraser, freshMaintenance: coffee.crema.core.MaintenanceState): List<String> {
+        val none = emptyList<String>()
+        return when (eraser) {
+            coffee.crema.persist.Eraser.RECIPE_CAPTURES, coffee.crema.persist.Eraser.BEAN_LIBRARY,
+            coffee.crema.persist.Eraser.SHOT_HISTORY, coffee.crema.persist.Eraser.CUSTOM_PROFILES,
+            coffee.crema.persist.Eraser.PINNED_PROFILES, coffee.crema.persist.Eraser.HIDDEN_PROFILES,
+            coffee.crema.persist.Eraser.DELETED_SHOTS, coffee.crema.persist.Eraser.PROFILE_USE,
+            coffee.crema.persist.Eraser.BEAN_PHOTOS, coffee.crema.persist.Eraser.SHOT_DIAG,
+            coffee.crema.persist.Eraser.SHOT_CAPTURES,
+            -> library.eraseStored(eraser)
+            coffee.crema.persist.Eraser.RECIPES -> none.also { guided.eraseStoredData() }
+            coffee.crema.persist.Eraser.SETTINGS -> none.also { settings.erase() }
+            coffee.crema.persist.Eraser.MAINTENANCE -> none.also { maintenance.eraseStored(freshMaintenance) }
+            coffee.crema.persist.Eraser.SAW_MODEL -> none.also { sawModelStore.erase() }
+            coffee.crema.persist.Eraser.FLOW_CALIBRATION -> none.also { flowCalibrationStore.erase() }
+            coffee.crema.persist.Eraser.WARMUP_MODEL -> none.also { warmupModelStore.erase() }
+            coffee.crema.persist.Eraser.MILK_LEAD -> none.also { milkLeadStore.erase() }
+            coffee.crema.persist.Eraser.MILK_STOP -> none.also { milkStopStore.erase() }
+            coffee.crema.persist.Eraser.STEAM_CALIBRATION -> none.also { steamCalibrationStore.erase() }
+            coffee.crema.persist.Eraser.CUP -> none.also { cupStore.erase() }
+            // Sign-ins are personal data too (review 05 P2-1), and so are the
+            // sync logs, settings and cursors (final review 04 P3-3).
+            coffee.crema.persist.Eraser.VISUALIZER -> none.also { visualizer.eraseAll() }
+            coffee.crema.persist.Eraser.DECENT -> none.also { decent.eraseAll() }
+            coffee.crema.persist.Eraser.DRIVE -> none.also { drive.eraseAll() }
+            // The relay key store, relay-lost/ and the v3 pairing file (SR-3a).
+            coffee.crema.persist.Eraser.RELAY -> none.also { proxy.eraseRelayData() }
+            coffee.crema.persist.Eraser.SCREENSAVER -> saver.eraseLocked()
+            coffee.crema.persist.Eraser.BLE_CAPTURES -> none.also { kotlinx.coroutines.withContext(Dispatchers.IO) { bleRecorder.eraseCaptures() } }
         }
     }
 
@@ -6142,9 +6160,10 @@ class MainViewModel @JvmOverloads constructor(
      *  weight, as the core offers it, becomes this cup's dose. */
     fun useCupWeightAsDose() {
         if (_ui.value.multiDevice.proxyRole == "secondary") return
-        lane.route("Use cup weight as dose") {
-            bridge.useCupWeightAsDose(android.os.SystemClock.elapsedRealtime().toULong(), System.currentTimeMillis().toULong())
-        }
+        // When it was tapped, not when its turn on the lane comes.
+        val at = android.os.SystemClock.elapsedRealtime().toULong()
+        val wall = System.currentTimeMillis().toULong()
+        lane.route("Use cup weight as dose") { bridge.useCupWeightAsDose(at, wall) }
     }
 
     /** Connect a dose scale beside the cup scale (#665): a scan that passes
@@ -6322,18 +6341,8 @@ class MainViewModel @JvmOverloads constructor(
         }
 
         /** The stores a backup's counts can't see: when one is newly kept aside
-         *  as damaged, Drive keeps the daily backup from before it. */
-        val PRE_DAMAGE_STORES = listOf(
-            coffee.crema.beans.LibraryStore.FILE_NAME,
-            coffee.crema.profiles.CustomProfileStore.FILE_NAME,
-            coffee.crema.brew.RecipeFileStore.FILE_NAME,
-            coffee.crema.brew.RecipeLibraryStore.LIBRARY_FILE,
-            coffee.crema.brew.RecipeLibraryStore.METHODS_FILE,
-            coffee.crema.settings.SettingsStore.FILE_NAME,
-            coffee.crema.profiles.PinnedProfileStore.FILE_NAME,
-            coffee.crema.profiles.HiddenProfileStore.FILE_NAME,
-            coffee.crema.maintenance.MaintenanceStore.FILE_NAME,
-        )
+         *  as damaged, Drive keeps the daily backup from before it ([coffee.crema.persist.Store.drivePin]). */
+        val PRE_DAMAGE_STORES: List<String> get() = coffee.crema.persist.Store.drivePinFiles
 
         /**
          * Tests set this before building a VM to hold its startup load until

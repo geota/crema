@@ -165,14 +165,30 @@ internal class CoreLane(
         }
     }
 
-    /** Route a core-output-producing machine write through the shared command
-     *  path, logging (not throwing) on failure. */
-    fun route(label: String, block: () -> String) {
-        val raw = runCatching { block() }.getOrElse {
-            log("$label failed: ${it.message}")
-            return
+    /**
+     * Call the core with [block] on the lane and apply its output there at
+     * once, logging (not throwing) on failure; then run [then] on the lane.
+     *
+     * The call waits its turn behind the work already on the lane, so the
+     * outputs apply in the order the core made them (#1256). Were it made on
+     * the caller and only its output queued, a lane block that calls the core
+     * and applies at once (a tick, the connect sweep) could apply its newer
+     * output first, and an older settings packet would land last. [block]
+     * runs on the lane: it reads nothing that only the Main thread may.
+     * [then] is for a caller that reads the core once the call was made.
+     */
+    fun route(label: String, then: (() -> Unit)? = null, block: () -> String) {
+        scope.launch(dispatcher) {
+            // The link the core makes this output on: its writes go to no later one.
+            val link = de1Link
+            runCatching { block() }
+                .onFailure { log("$label failed: ${it.message}") }
+                .onSuccess { raw ->
+                    runCatching { applyJson(raw, link = link) }
+                        .onFailure { log("Core output application failed: ${failureLabel(it)}") }
+                }
+            then?.let { runCatching(it).onFailure { log("$label: ${failureLabel(it)}") } }
         }
-        deliver(raw)
     }
 
     /** Apply [raw] now, on the caller — which must already be on the lane.
