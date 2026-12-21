@@ -11,7 +11,7 @@
 //! changes nothing.
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use de1_domain::{BrewDebitBag, CaptureCheckpoint, ShotCaptureContext};
+use de1_domain::{BrewDebitBag, CaptureCheckpoint, ShotCaptureContext, ShotDisposition};
 use de1_history::capture::{RecipeCaptureCommit, RecipeCaptureEffectMarker, RecipeCapturePlain};
 use de1_history::store::{
     OpenOptions, RecipeCaptureLibraryEffects, RecipeEntryWrite, Role, RowIn, Store,
@@ -38,8 +38,10 @@ impl Rng {
         self.0 ^= self.0 << 17;
         self.0
     }
+    /// xorshift64*: the scrambled high bits, as the raw low bits of
+    /// successive draws are correlated.
     fn below(&mut self, n: u64) -> u64 {
-        self.next() % n
+        (self.next().wrapping_mul(0x2545_F491_4F6C_DD1D) >> 32) % n
     }
     fn chance(&mut self, percent: u64) -> bool {
         self.below(100) < percent
@@ -87,6 +89,8 @@ struct Ledger {
     restores: (u32, u32),
     /// Plain shots whose debit a kill took before it was applied.
     debit_lost: BTreeSet<String>,
+    /// Shots stopped at once, discarded with their grounds debited.
+    aborted: u32,
 }
 
 /// The ids of a set-aside's plain shots that carry a debit.
@@ -277,7 +281,7 @@ impl Model {
             .join(format!("history-{}.db", self.durable.history));
         self.durable.store =
             Store::open(path, OpenOptions::new(Role::Authority).create(1)).unwrap();
-        self.durable.marker = None;
+        // The library keeps its marker: it is the old history's now.
         self.ledger.numbers.clear();
         self.ledger.backup = None;
         self.head_written = false;
@@ -293,8 +297,25 @@ impl Model {
             && self.run_step().is_none()
     }
 
-    /// A backup, which waits for nothing here: it is only taken when quiet.
+    /// As a person does before a backup or a restore: end the run, and
+    /// wait until everything is written.
+    fn settle(&mut self) {
+        if self.run_step().is_some() {
+            let (run_id, step, _) = self.run_step().unwrap();
+            let at = self.at();
+            self.core
+                .recipe_action_outcome_json(
+                    &json!({"at": at, "action": {"runId": run_id, "stepId": step, "action": "end"}})
+                        .to_string(),
+                )
+                .unwrap();
+        }
+        self.drain();
+    }
+
+    /// A backup, once everything is written.
     fn backup(&mut self) {
+        self.settle();
         if !self.quiet() {
             return;
         }
@@ -316,6 +337,7 @@ impl Model {
     /// route's barrier. The store keeps its identity and its numbers, so
     /// entries after it go on from where the store is.
     fn restore(&mut self, replace: bool) {
+        self.settle();
         if !self.quiet() {
             return;
         }
@@ -366,7 +388,7 @@ impl Model {
 
     /// One thing a person or the machine does.
     fn tap(&mut self) {
-        match self.rng.below(10) {
+        match self.rng.below(11) {
             0 | 1 => {
                 let at = self.at();
                 let variant = self.rng.below(2);
@@ -381,6 +403,7 @@ impl Model {
             }
             2 | 3 => self.shot(),
             4 => self.lost_shot(),
+            5 => self.aborted_shot(),
             _ => {
                 let Some((run_id, step, machine)) = self.run_step() else {
                     return;
@@ -419,6 +442,18 @@ impl Model {
             .on_notification(Source::De1State, &[2, 0], self.now);
     }
 
+    /// An espresso stopped at once: the shot is discarded, but its
+    /// grounds are spent.
+    fn aborted_shot(&mut self) {
+        let start = self.tick();
+        self.core.on_notification(Source::De1State, &[4, 5], start);
+        self.core
+            .on_notification(Source::De1ShotSample, &SHOT_SAMPLE, start + 250);
+        self.now = start + 1_000;
+        self.core
+            .on_notification(Source::De1State, &[2, 0], self.now);
+    }
+
     /// An espresso pulled at the group head.
     fn shot(&mut self) {
         let start = self.tick();
@@ -449,6 +484,12 @@ impl Model {
         for raw in std::iter::once(&entry).chain(companion.as_ref()) {
             let parsed = RecipeCaptureEntry::from_json(raw).unwrap();
             match &parsed {
+                // A discarded abort has no row; its grounds are debited.
+                RecipeCaptureEntry::Shot { capture, .. }
+                    if capture.disposition == ShotDisposition::DiscardAborted =>
+                {
+                    self.ledger.aborted += 1;
+                }
                 RecipeCaptureEntry::Shot { capture, .. } => {
                     self.ledger.shots.insert(capture.shot.id.clone(), true);
                 }
@@ -558,7 +599,7 @@ impl Model {
             self.head_written = true;
             return true;
         }
-        match self
+        let effects = self
             .durable
             .store
             .recipe_entry_library_effects(
@@ -569,8 +610,13 @@ impl Model {
                 )
                 .unwrap(),
             )
-            .unwrap()
-        {
+            .unwrap();
+        // A ground's proof, there unless the entry was set aside.
+        let proven = matches!(
+            effects,
+            RecipeCaptureLibraryEffects::Apply { .. } | RecipeCaptureLibraryEffects::AlreadyApplied
+        );
+        match effects {
             RecipeCaptureLibraryEffects::Apply { marker, updates } => {
                 for update in updates {
                     assert_eq!(update.before.remaining, self.durable.bag);
@@ -581,6 +627,12 @@ impl Model {
                         .map(|d| d.row_id.clone())
                         .filter(|id| !self.ledger.debits.contains_key(id))
                         .or_else(|| commit.brew_debit.as_ref().map(|d| d.row_id.clone()))
+                        .or_else(|| {
+                            commit
+                                .aborted_ground
+                                .as_ref()
+                                .map(|g| g.plan.row_id.clone())
+                        })
                         .expect("a debit plan");
                     assert!(
                         self.ledger
@@ -597,6 +649,15 @@ impl Model {
             RecipeCaptureLibraryEffects::AlreadyApplied | RecipeCaptureLibraryEffects::NoChange => {
             }
             RecipeCaptureLibraryEffects::Blocked { reason } => panic!("blocked: {reason}"),
+        }
+        // Spent grounds are acknowledged before the head goes, whether the
+        // weights were saved just now or before a kill.
+        if proven && commit.aborted_ground.is_some() {
+            let marker = self.durable.marker.clone().expect("the ground's marker");
+            self.durable
+                .store
+                .acknowledge_entry_ground(&commit, &marker)
+                .unwrap();
         }
         self.durable.inbox.pop_front();
         self.head_written = false;
@@ -694,6 +755,7 @@ fn kills_at_every_step_leave_one_row_and_one_debit_per_shot_and_no_gap() {
     let mut totals = (0, 0, 0, 0);
     let mut run_only = (0, 0);
     let mut restores = (0, 0);
+    let mut aborted = 0;
     for seed in 1..=60 {
         let mut m = Model::new(seed);
         m.refusals = 4;
@@ -727,6 +789,7 @@ fn kills_at_every_step_leave_one_row_and_one_debit_per_shot_and_no_gap() {
         totals.1 += m.ledger.written.len();
         totals.2 += m.ledger.set_aside;
         totals.3 += m.ledger.discarded;
+        aborted += m.ledger.aborted;
 
         // Every entry the store took, again, newest first and shuffled:
         // nothing changes.
@@ -764,6 +827,8 @@ fn kills_at_every_step_leave_one_row_and_one_debit_per_shot_and_no_gap() {
     assert!(run_only.0 > 0 && run_only.1 > 0, "{run_only:?}");
     // Restores by Merge and by Replace between the taps.
     assert!(restores.0 > 5 && restores.1 > 5, "{restores:?}");
+    // Shots stopped at once, their grounds debited and acknowledged.
+    assert!(aborted > 10, "{aborted}");
 }
 
 #[test]
@@ -1085,4 +1150,28 @@ fn a_take_that_fails_keeps_the_entry() {
         m.ledger.numbers,
         (1..=m.ledger.numbers.len() as u64).collect::<Vec<_>>()
     );
+}
+
+/// The old takes leave numbered entries alone: only the inbox's take
+/// keeps an entry's number.
+#[test]
+fn the_old_takes_leave_numbered_entries_alone() {
+    let mut m = Model::new(19);
+    assert_eq!(m.arm(&recipe(0)), Value::Null);
+    m.shot();
+    let waiting = m.core.recipe_waiting();
+    assert!(waiting >= 2, "the arm and the shot");
+    assert!(m.core.take_recipe_session_change().is_none());
+    assert!(
+        m.core
+            .take_recipe_captured_shot(ShotCaptureContext::default())
+            .is_none()
+    );
+    assert_eq!(m.core.recipe_waiting(), waiting);
+    m.drain();
+    assert_eq!(
+        m.ledger.numbers,
+        (1..=m.ledger.numbers.len() as u64).collect::<Vec<_>>()
+    );
+    m.check();
 }

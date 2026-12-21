@@ -1289,6 +1289,11 @@ impl CremaCore {
         &mut self,
         ctx: ShotCaptureContext,
     ) -> Option<RecipeCapturedShot> {
+        // A numbered entry goes only through the inbox's take, which keeps
+        // its number (X66).
+        if self.recipe_write_behind.is_some() {
+            return None;
+        }
         let capture_id = match self.pending_recipe_handoffs.front()? {
             PendingRecipeHandoff::Shot(p) => p.capture_id,
             _ => return None,
@@ -1305,6 +1310,9 @@ impl CremaCore {
     /// as shot captures. Neither take can skip a different kind at its head.
     /// Callers must commit and acknowledge each handoff in order.
     pub fn take_recipe_session_change(&mut self) -> Option<RecipeSessionChange> {
+        if self.recipe_write_behind.is_some() {
+            return None;
+        }
         let entry = self.recipe_head_entry(None, None)?;
         self.recipe_ack_entry(&entry).ok()?;
         match entry {

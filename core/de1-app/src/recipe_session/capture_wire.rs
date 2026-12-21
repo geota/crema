@@ -85,14 +85,9 @@ impl LocalFacts {
         session_json: String,
     ) -> Result<(Option<CaptureRevision>, CaptureCheckpoint), String> {
         let (expected, stamp) = match (revision, &self.authority) {
+            // The library's marker may be a gone history's (after an erase):
+            // it only guards the library, so it doesn't hold up the entry.
             (Some(own), None) => {
-                if self
-                    .marker
-                    .as_ref()
-                    .is_some_and(|m| m.stamp.authority != own.authority)
-                {
-                    return Err("Invalid local recipe authority or predecessor".into());
-                }
                 let expected = (own.revision > 1).then(|| CaptureRevision {
                     revision: own.revision - 1,
                     ..own.clone()

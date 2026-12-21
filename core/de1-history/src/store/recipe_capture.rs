@@ -1716,8 +1716,10 @@ impl Store {
     /// nothing kept, so an erase never brings a shot back.
     ///
     /// The caller writes one entry at a time, the head of its inbox, and
-    /// settles its library effects ([`Store::recipe_entry_library_effects`])
-    /// before the next: only the latest receipt proves an entry's debit.
+    /// settles its library effects ([`Store::recipe_entry_library_effects`],
+    /// then [`Store::acknowledge_entry_ground`] for spent grounds, after a
+    /// kill too) before the next: only the latest receipt proves an entry's
+    /// debit.
     ///
     /// # Errors
     /// Not a compatible authority, or a store failure: send it again.
