@@ -31,3 +31,30 @@ it('announces the current idle duration and labels its editable number', async (
 	input!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
 	expect(onCommit).toHaveBeenCalledWith(203);
 });
+
+it('a stored value outside the range survives a look: opened and left, it commits nothing (#1274)', async () => {
+	const target = document.createElement('div');
+	document.body.appendChild(target);
+	const onCommit = vi.fn();
+	component = mount(StStepper, { target, props: { value: 45, label: 'Dose', unit: ' g', min: 5, max: 30, onCommit } });
+	flushSync();
+	const open = async () => {
+		target.querySelector<HTMLButtonElement>('button[aria-label^="Edit Dose"]')!.click();
+		await tick();
+		return target.querySelector<HTMLInputElement>('input[aria-label^="Dose"]')!;
+	};
+	let input = await open();
+	expect(input.value).toBe('45');
+	input.dispatchEvent(new FocusEvent('blur'));
+	flushSync();
+	input = await open();
+	input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+	flushSync();
+	expect(onCommit).not.toHaveBeenCalled();
+	// A real edit still lands inside the range.
+	input = await open();
+	input.value = '50';
+	input.dispatchEvent(new Event('input', { bubbles: true }));
+	input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+	expect(onCommit).toHaveBeenCalledWith(30);
+});

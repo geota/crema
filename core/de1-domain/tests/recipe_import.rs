@@ -438,6 +438,35 @@ fn decenza_milk_steams_and_heater_off_does_not() {
     assert!(s.vessel_id.is_none());
     assert_eq!(s.vessel_snapshot.as_ref().unwrap().empty_g, None);
 
+    // A time past the editor's: the milk's weight times it on a calibrated
+    // machine, so the preview says the file's time is only the fallback
+    // (#1274 review).
+    let file = json!({"id":2,"name":"Example drink","profileTitle":"Example profile","steam":{"hasMilk":true,"milkWeightG":130,"durationSec":150}});
+    let p =
+        recipe_import_preview(file.to_string().as_bytes(), &ImportLibraryFacts::default()).unwrap();
+    let row = p
+        .rows
+        .iter()
+        .find(|r| r.what == "Step 2 steam time")
+        .unwrap();
+    assert_eq!(
+        (row.theirs.as_str(), row.ours.as_str()),
+        (
+            "150 s",
+            "120 s: the most Crema takes; used only when the milk\u{2019}s weight gives no time (a calibrated machine times it by the milk)"
+        )
+    );
+    // Without milk the time is the time.
+    let file = json!({"id":2,"name":"Example drink","profileTitle":"Example profile","steam":{"hasMilk":true,"durationSec":150}});
+    let p =
+        recipe_import_preview(file.to_string().as_bytes(), &ImportLibraryFacts::default()).unwrap();
+    let row = p
+        .rows
+        .iter()
+        .find(|r| r.what == "Step 2 steam time")
+        .unwrap();
+    assert_eq!(row.ours, "120 s: the most Crema takes");
+
     for steam in [
         json!({"hasMilk":false,"heaterOff":true}),
         json!({"hasMilk":true,"heaterOff":true,"pitcherName":"Example pitcher"}),
@@ -1363,11 +1392,15 @@ fn an_import_keeps_steps_inside_the_editors_bounds_and_says_so() {
         changed(&p),
         [
             row("Step 1 milk", "5 g", "10 g: the least Crema takes"),
-            row("Step 1 steam time", "121 s", "120 s: the most Crema takes"),
+            row(
+                "Step 1 steam time",
+                "121 s",
+                "120 s: the most Crema takes; used only when the milk\u{2019}s weight gives no time (a calibrated machine times it by the milk)"
+            ),
             row(
                 "Step 1 steam heater",
                 "130 \u{b0}C",
-                "off: the heater doesn\u{2019}t go that low"
+                "135 \u{b0}C: the least Crema takes"
             ),
             row(
                 "Step 2 temperature",
@@ -1387,7 +1420,7 @@ fn an_import_keeps_steps_inside_the_editors_bounds_and_says_so() {
             &s[0]["steamTempC"],
             &s[0]["finishC"]
         ),
-        (&json!(120.0), &json!(10.0), &json!(0.0), &json!(60.0))
+        (&json!(120.0), &json!(10.0), &json!(135.0), &json!(60.0))
     );
     assert_eq!(s[1]["amount"]["value"], 250.0);
     assert_eq!(s[2]["durationS"], 43200);
@@ -1414,6 +1447,23 @@ fn an_import_keeps_steps_inside_the_editors_bounds_and_says_so() {
         )]
     );
     assert_eq!(p.steps[1]["steamS"], 120.0);
+
+    // A DSx2 latte's heater below the range (#1274 review): a step never
+    // turns the heater off, so the preview says what will run, the least
+    // Crema takes, not "off", and the step keeps it.
+    let source = DSX2
+        .replace("workflow espresso", "workflow latte")
+        .replace("steam_temperature 155", "steam_temperature 120");
+    let p = recipe_import_preview(source.as_bytes(), &library).unwrap();
+    assert_eq!(
+        changed(&p),
+        [row(
+            "Step 2 steam heater",
+            "120 \u{b0}C",
+            "135 \u{b0}C: the least Crema takes"
+        )]
+    );
+    assert_eq!(p.steps[1]["steamTempC"], 135.0);
 }
 
 /// #1240: a profile the file brings is kept inside the profile editor's

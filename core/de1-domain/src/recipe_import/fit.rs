@@ -7,13 +7,14 @@
 //!
 //! An unset value stays unset: `0` where it means "none" (a profile's
 //! ratio, tank temperature or volume limit), and a field the file leaves out.
-//! Steam temperature follows the stepper and the machine
-//! ([`clamp_steam_temp`]): below the range it is off.
+//! A Steam step's heater is fitted to the stepper's range too. A step never
+//! turns the heater off (the runner keeps the machine's own for `0`), so a
+//! heater below the range is the least it takes, not off (#1274 review).
 
 use serde_json::{Value, json};
 
 use super::{Draft, ImportRow, ImportRowKind};
-use crate::bounds::{clamp_steam_temp, profile_editor_bounds, recipe_editor_bounds};
+use crate::bounds::{profile_editor_bounds, recipe_editor_bounds};
 use crate::crema_profile::CremaProfile;
 use crate::cup_lines::{num, temp, weight};
 use crate::hot_water::StepRange;
@@ -23,6 +24,9 @@ use crate::recipe_view::ViewUnits;
 /// The hottest profile step an import keeps, °C: Decent's own profiles'
 /// (#1240).
 const IMPORT_MAX_SEGMENT_TEMP_C: f32 = 105.0;
+
+/// Said after a Steam step's fitted time when the step has milk.
+const MILK_TIMES_IT: &str = "; used only when the milk\u{2019}s weight gives no time (a calibrated machine times it by the milk)";
 
 /// How far outside a range a value may be and still be in it.
 const NOISE: f32 = 0.001;
@@ -70,8 +74,6 @@ impl Fitter<'_> {
         let to_shown = show(to, unit, self.units);
         let ours = if to > from {
             format!("{to_shown}: the least Crema takes")
-        } else if to == 0.0 {
-            "off: the heater doesn\u{2019}t go that low".to_owned()
         } else {
             format!("{to_shown}: the most Crema takes")
         };
@@ -178,6 +180,7 @@ pub(super) fn fit_draft(d: &mut Draft, units: &ViewUnits) {
             Some("steam") => {
                 f.fit_json(&what("milk"), step, "milkG", &b.milk_g, Unit::Grams);
                 f.fit_json(&what("finish"), step, "finishC", &b.finish_c, Unit::Celsius);
+                let before = f.rows.len();
                 f.fit_json(
                     &what("steam time"),
                     step,
@@ -185,12 +188,29 @@ pub(super) fn fit_draft(d: &mut Draft, units: &ViewUnits) {
                     &b.steam_s,
                     Unit::Seconds,
                 );
+                // With milk, a calibrated machine times the step by the milk's
+                // weight: the file's time is only the fallback (#1274 review).
+                if step["milkG"].as_f64().is_some_and(|g| g > 0.0)
+                    && let Some(row) = f.rows.get_mut(before)
+                {
+                    row.ours.push_str(MILK_TIMES_IT);
+                }
                 #[allow(clippy::cast_possible_truncation)]
                 if let Some(c) = step["steamTempC"].as_f64().map(|c| c as f32) {
-                    let to = clamp_steam_temp(c, c);
-                    if to != c {
-                        f.said(&what("steam heater"), c, to, Unit::Celsius);
-                        step["steamTempC"] = json!(to);
+                    // 0 is "the machine's own"; anything below it is too.
+                    if c > 0.0 {
+                        let to = f.fit(&what("steam heater"), c, &b.steam_temp_c, Unit::Celsius);
+                        if to != c {
+                            step["steamTempC"] = json!(to);
+                        }
+                    } else if c < 0.0 {
+                        f.rows.push(ImportRow::new(
+                            ImportRowKind::Warn,
+                            &what("steam heater"),
+                            show(c, Unit::Celsius, f.units),
+                            "the machine\u{2019}s own".to_owned(),
+                        ));
+                        step["steamTempC"] = json!(0.0);
                     }
                 }
             }

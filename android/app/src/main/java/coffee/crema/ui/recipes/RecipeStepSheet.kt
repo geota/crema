@@ -311,8 +311,17 @@ private fun ShotFields(vm: MainViewModel, detail: StepDetail.Shot, ro: Boolean, 
     }
     val b = CoreBounds.recipe
     OptionalStepper("Dose", s.doseG, "g", b.shotDoseG.inc, b.shotDoseG.lo, b.shotDoseG.hi, 18f, ro) { field(StepField.ShotDoseG(StepFieldShotDoseGInner(it))) }
-    val yieldG = (s.yieldTarget as? YieldTarget.Grams)?.value
-    OptionalStepper("Yield", yieldG, "g", b.shotYieldG.inc, b.shotYieldG.lo, b.shotYieldG.hi, 36f, ro) { g -> field(StepField.ShotYield(StepFieldShotYieldInner(g?.let { YieldTarget.Grams(it) }))) }
+    // A ratio yield (an imported 1:2 shot) is edited as a ratio, as on web; Set starts grams.
+    when (val y = s.yieldTarget) {
+        is YieldTarget.Ratio ->
+            OptionalStepper("Yield", y.value, "× dose", b.shotYieldRatio.inc, b.shotYieldRatio.lo, b.shotYieldRatio.hi, 2f, ro) { r ->
+                field(StepField.ShotYield(StepFieldShotYieldInner(r?.let { YieldTarget.Ratio(it) })))
+            }
+        else ->
+            OptionalStepper("Yield", (y as? YieldTarget.Grams)?.value, "g", b.shotYieldG.inc, b.shotYieldG.lo, b.shotYieldG.hi, 36f, ro) { g ->
+                field(StepField.ShotYield(StepFieldShotYieldInner(g?.let { YieldTarget.Grams(it) })))
+            }
+    }
     OptionalStepper("Temperature offset", s.tempOffsetC, "°C", b.shotTempOffsetC.inc, b.shotTempOffsetC.lo, b.shotTempOffsetC.hi, 0f, ro) { field(StepField.TempOffsetC(StepFieldTempOffsetCInner(it))) }
     OptionalStepper("Pre-infusion", s.preinfS, "s", b.shotPreinfS.inc, b.shotPreinfS.lo, b.shotPreinfS.hi, 8f, ro) { field(StepField.PreinfS(StepFieldPreinfSInner(it))) }
 }

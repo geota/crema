@@ -101,6 +101,32 @@ class RecipeDocEditorScreenTest {
         assertEquals(listOf("Sample shot recipe"), vm.ui.value.brewLibrary.docRecipes.map { it.name })
     }
 
+    /** #1274 review: a shot's ratio yield (an imported 1:2) shows and edits as a ratio, as on web. */
+    @Test
+    fun `a ratio yield stays a ratio in the step sheet`() {
+        val vm = vm()
+        vm.setActiveProfile(VmHarness.ownState(vm).profiles.first().id)
+        assertTrue(vm.newRecipeDoc(RecipeDocOwner.PROFILES))
+        compose.setContent { CremaTheme { RecipeDocEditorSheet(vm, owner = RecipeDocOwner.PROFILES) } }
+        compose.waitForIdle()
+        compose.onNodeWithTag("recipe-doc-add-shot").performScrollTo().performClick()
+        compose.waitForIdle()
+        val id = vm.recipeDocEdit.value!!.view.steps.single().id
+        vm.recipeDocEdits.apply(
+            coffee.crema.core.RecipeEditOp.SetStepField(
+                coffee.crema.core.RecipeEditOpSetStepFieldInner(
+                    id,
+                    coffee.crema.core.StepField.ShotYield(coffee.crema.core.StepFieldShotYieldInner(coffee.crema.core.YieldTarget.Ratio(2f))),
+                ),
+            ),
+        )
+        compose.waitForIdle()
+        compose.onNode(hasText("× dose") and hasAnyAncestor(hasTestTag("recipe-doc-step-sheet")), useUnmergedTree = true).performScrollTo().assertExists()
+        compose.onNode(hasText("Follow the profile") and hasAnyAncestor(hasTestTag("recipe-doc-step-sheet")), useUnmergedTree = true).assertExists()
+        val stored = vm.recipeDocEdit.value!!.doc.toString()
+        assertTrue(""""yieldTarget":{"mode":"ratio","value":2.0""" in stored, stored)
+    }
+
     /** #861: with a Motto 80 in Devices, a recipe keeps a preset and speeds for it. */
     @Test
     fun `a recipe keeps grinder settings for a Motto 80 in Devices`() {
