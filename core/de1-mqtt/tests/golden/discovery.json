@@ -1,0 +1,851 @@
+[
+  {
+    "config": {
+      "availability": [
+        {
+          "topic": "crema/de1-0042/availability"
+        },
+        {
+          "topic": "crema/de1-0042/state",
+          "value_template": "{{ 'online' if value_json.connected else 'offline' }}"
+        }
+      ],
+      "availability_mode": "all",
+      "command_topic": "crema/de1-0042/power/set",
+      "default_entity_id": "switch.decent_de1_power",
+      "device": {
+        "identifiers": [
+          "crema_de1-0042"
+        ],
+        "manufacturer": "Decent Espresso",
+        "model": "DE1PRO",
+        "name": "DE1",
+        "sw_version": "1352"
+      },
+      "icon": "mdi:power",
+      "name": "Power",
+      "origin": {
+        "name": "Crema",
+        "support_url": "https://github.com/geota/crema",
+        "sw_version": "0.9.0"
+      },
+      "payload_off": "OFF",
+      "payload_on": "ON",
+      "state_off": "OFF",
+      "state_on": "ON",
+      "state_topic": "crema/de1-0042/state",
+      "unique_id": "crema_de1-0042_power",
+      "value_template": "{{ 'OFF' if value_json.readiness == 'asleep' else 'ON' }}"
+    },
+    "qos": 1,
+    "retain": true,
+    "topic": "homeassistant/switch/crema_de1-0042/power/config"
+  },
+  {
+    "config": {
+      "availability_topic": "crema/de1-0042/availability",
+      "command_topic": "crema/de1-0042/profile/set",
+      "default_entity_id": "select.decent_de1_profile_select",
+      "device": {
+        "identifiers": [
+          "crema_de1-0042"
+        ],
+        "manufacturer": "Decent Espresso",
+        "model": "DE1PRO",
+        "name": "DE1",
+        "sw_version": "1352"
+      },
+      "icon": "mdi:coffee",
+      "name": "Profile select",
+      "options": [
+        "Example Profile",
+        "Other Profile"
+      ],
+      "origin": {
+        "name": "Crema",
+        "support_url": "https://github.com/geota/crema",
+        "sw_version": "0.9.0"
+      },
+      "state_topic": "crema/de1-0042/state",
+      "unique_id": "crema_de1-0042_profile_select",
+      "value_template": "{{ value_json.profile | default(None) }}"
+    },
+    "qos": 1,
+    "retain": true,
+    "topic": "homeassistant/select/crema_de1-0042/profile_select/config"
+  },
+  {
+    "config": {
+      "availability": [
+        {
+          "topic": "crema/de1-0042/availability"
+        },
+        {
+          "topic": "crema/de1-0042/state",
+          "value_template": "{{ 'online' if value_json.connected else 'offline' }}"
+        }
+      ],
+      "availability_mode": "all",
+      "default_entity_id": "sensor.decent_de1_machine_state",
+      "device": {
+        "identifiers": [
+          "crema_de1-0042"
+        ],
+        "manufacturer": "Decent Espresso",
+        "model": "DE1PRO",
+        "name": "DE1",
+        "sw_version": "1352"
+      },
+      "icon": "mdi:coffee-maker",
+      "name": "Machine state",
+      "origin": {
+        "name": "Crema",
+        "support_url": "https://github.com/geota/crema",
+        "sw_version": "0.9.0"
+      },
+      "state_topic": "crema/de1-0042/state",
+      "unique_id": "crema_de1-0042_machine_state",
+      "value_template": "{{ value_json.state | default(None) }}"
+    },
+    "qos": 1,
+    "retain": true,
+    "topic": "homeassistant/sensor/crema_de1-0042/machine_state/config"
+  },
+  {
+    "config": {
+      "availability": [
+        {
+          "topic": "crema/de1-0042/availability"
+        },
+        {
+          "topic": "crema/de1-0042/state",
+          "value_template": "{{ 'online' if value_json.connected else 'offline' }}"
+        }
+      ],
+      "availability_mode": "all",
+      "default_entity_id": "sensor.decent_de1_machine_substate",
+      "device": {
+        "identifiers": [
+          "crema_de1-0042"
+        ],
+        "manufacturer": "Decent Espresso",
+        "model": "DE1PRO",
+        "name": "DE1",
+        "sw_version": "1352"
+      },
+      "name": "Machine substate",
+      "origin": {
+        "name": "Crema",
+        "support_url": "https://github.com/geota/crema",
+        "sw_version": "0.9.0"
+      },
+      "state_topic": "crema/de1-0042/state",
+      "unique_id": "crema_de1-0042_machine_substate",
+      "value_template": "{{ value_json.substate | default(None) }}"
+    },
+    "qos": 1,
+    "retain": true,
+    "topic": "homeassistant/sensor/crema_de1-0042/machine_substate/config"
+  },
+  {
+    "config": {
+      "availability_topic": "crema/de1-0042/availability",
+      "default_entity_id": "sensor.decent_de1_readiness",
+      "device": {
+        "identifiers": [
+          "crema_de1-0042"
+        ],
+        "manufacturer": "Decent Espresso",
+        "model": "DE1PRO",
+        "name": "DE1",
+        "sw_version": "1352"
+      },
+      "device_class": "enum",
+      "name": "Readiness",
+      "options": [
+        "not-connected",
+        "syncing",
+        "asleep",
+        "heating",
+        "ready",
+        "brewing",
+        "steaming",
+        "water",
+        "flushing"
+      ],
+      "origin": {
+        "name": "Crema",
+        "support_url": "https://github.com/geota/crema",
+        "sw_version": "0.9.0"
+      },
+      "state_topic": "crema/de1-0042/state",
+      "unique_id": "crema_de1-0042_readiness",
+      "value_template": "{{ value_json.readiness | default(None) }}"
+    },
+    "qos": 1,
+    "retain": true,
+    "topic": "homeassistant/sensor/crema_de1-0042/readiness/config"
+  },
+  {
+    "config": {
+      "availability": [
+        {
+          "topic": "crema/de1-0042/availability"
+        },
+        {
+          "topic": "crema/de1-0042/state",
+          "value_template": "{{ 'online' if value_json.connected else 'offline' }}"
+        }
+      ],
+      "availability_mode": "all",
+      "default_entity_id": "sensor.decent_de1_ready_in",
+      "device": {
+        "identifiers": [
+          "crema_de1-0042"
+        ],
+        "manufacturer": "Decent Espresso",
+        "model": "DE1PRO",
+        "name": "DE1",
+        "sw_version": "1352"
+      },
+      "device_class": "duration",
+      "name": "Ready in",
+      "origin": {
+        "name": "Crema",
+        "support_url": "https://github.com/geota/crema",
+        "sw_version": "0.9.0"
+      },
+      "state_topic": "crema/de1-0042/state",
+      "unique_id": "crema_de1-0042_ready_in",
+      "unit_of_measurement": "s",
+      "value_template": "{{ value_json.ready_in_s | default(None) }}"
+    },
+    "qos": 1,
+    "retain": true,
+    "topic": "homeassistant/sensor/crema_de1-0042/ready_in/config"
+  },
+  {
+    "config": {
+      "availability": [
+        {
+          "topic": "crema/de1-0042/availability"
+        },
+        {
+          "topic": "crema/de1-0042/state",
+          "value_template": "{{ 'online' if value_json.connected else 'offline' }}"
+        }
+      ],
+      "availability_mode": "all",
+      "default_entity_id": "sensor.decent_de1_group_temperature",
+      "device": {
+        "identifiers": [
+          "crema_de1-0042"
+        ],
+        "manufacturer": "Decent Espresso",
+        "model": "DE1PRO",
+        "name": "DE1",
+        "sw_version": "1352"
+      },
+      "device_class": "temperature",
+      "name": "Group temperature",
+      "origin": {
+        "name": "Crema",
+        "support_url": "https://github.com/geota/crema",
+        "sw_version": "0.9.0"
+      },
+      "state_class": "measurement",
+      "state_topic": "crema/de1-0042/state",
+      "unique_id": "crema_de1-0042_group_temperature",
+      "unit_of_measurement": "°C",
+      "value_template": "{{ value_json.group_c | default(None) }}"
+    },
+    "qos": 1,
+    "retain": true,
+    "topic": "homeassistant/sensor/crema_de1-0042/group_temperature/config"
+  },
+  {
+    "config": {
+      "availability": [
+        {
+          "topic": "crema/de1-0042/availability"
+        },
+        {
+          "topic": "crema/de1-0042/state",
+          "value_template": "{{ 'online' if value_json.connected else 'offline' }}"
+        }
+      ],
+      "availability_mode": "all",
+      "default_entity_id": "sensor.decent_de1_steam_temperature",
+      "device": {
+        "identifiers": [
+          "crema_de1-0042"
+        ],
+        "manufacturer": "Decent Espresso",
+        "model": "DE1PRO",
+        "name": "DE1",
+        "sw_version": "1352"
+      },
+      "device_class": "temperature",
+      "name": "Steam temperature",
+      "origin": {
+        "name": "Crema",
+        "support_url": "https://github.com/geota/crema",
+        "sw_version": "0.9.0"
+      },
+      "state_class": "measurement",
+      "state_topic": "crema/de1-0042/state",
+      "unique_id": "crema_de1-0042_steam_temperature",
+      "unit_of_measurement": "°C",
+      "value_template": "{{ value_json.steam_c | default(None) }}"
+    },
+    "qos": 1,
+    "retain": true,
+    "topic": "homeassistant/sensor/crema_de1-0042/steam_temperature/config"
+  },
+  {
+    "config": {
+      "availability": [
+        {
+          "topic": "crema/de1-0042/availability"
+        },
+        {
+          "topic": "crema/de1-0042/state",
+          "value_template": "{{ 'online' if value_json.connected else 'offline' }}"
+        }
+      ],
+      "availability_mode": "all",
+      "default_entity_id": "sensor.decent_de1_water_level",
+      "device": {
+        "identifiers": [
+          "crema_de1-0042"
+        ],
+        "manufacturer": "Decent Espresso",
+        "model": "DE1PRO",
+        "name": "DE1",
+        "sw_version": "1352"
+      },
+      "icon": "mdi:water",
+      "name": "Water level",
+      "origin": {
+        "name": "Crema",
+        "support_url": "https://github.com/geota/crema",
+        "sw_version": "0.9.0"
+      },
+      "state_class": "measurement",
+      "state_topic": "crema/de1-0042/state",
+      "unique_id": "crema_de1-0042_water_level",
+      "unit_of_measurement": "mm",
+      "value_template": "{{ value_json.tank_mm | default(None) }}"
+    },
+    "qos": 1,
+    "retain": true,
+    "topic": "homeassistant/sensor/crema_de1-0042/water_level/config"
+  },
+  {
+    "config": {
+      "availability": [
+        {
+          "topic": "crema/de1-0042/availability"
+        },
+        {
+          "topic": "crema/de1-0042/state",
+          "value_template": "{{ 'online' if value_json.connected else 'offline' }}"
+        }
+      ],
+      "availability_mode": "all",
+      "default_entity_id": "sensor.decent_de1_water_tank",
+      "device": {
+        "identifiers": [
+          "crema_de1-0042"
+        ],
+        "manufacturer": "Decent Espresso",
+        "model": "DE1PRO",
+        "name": "DE1",
+        "sw_version": "1352"
+      },
+      "device_class": "volume_storage",
+      "name": "Water tank",
+      "origin": {
+        "name": "Crema",
+        "support_url": "https://github.com/geota/crema",
+        "sw_version": "0.9.0"
+      },
+      "state_class": "measurement",
+      "state_topic": "crema/de1-0042/state",
+      "unique_id": "crema_de1-0042_water_tank",
+      "unit_of_measurement": "mL",
+      "value_template": "{{ value_json.tank_ml | default(None) }}"
+    },
+    "qos": 1,
+    "retain": true,
+    "topic": "homeassistant/sensor/crema_de1-0042/water_tank/config"
+  },
+  {
+    "config": {
+      "availability_topic": "crema/de1-0042/availability",
+      "default_entity_id": "sensor.decent_de1_profile",
+      "device": {
+        "identifiers": [
+          "crema_de1-0042"
+        ],
+        "manufacturer": "Decent Espresso",
+        "model": "DE1PRO",
+        "name": "DE1",
+        "sw_version": "1352"
+      },
+      "icon": "mdi:coffee",
+      "name": "Profile",
+      "origin": {
+        "name": "Crema",
+        "support_url": "https://github.com/geota/crema",
+        "sw_version": "0.9.0"
+      },
+      "state_topic": "crema/de1-0042/state",
+      "unique_id": "crema_de1-0042_profile",
+      "value_template": "{{ value_json.profile | default(None) }}"
+    },
+    "qos": 1,
+    "retain": true,
+    "topic": "homeassistant/sensor/crema_de1-0042/profile/config"
+  },
+  {
+    "config": {
+      "availability_topic": "crema/de1-0042/availability",
+      "default_entity_id": "sensor.decent_de1_bean",
+      "device": {
+        "identifiers": [
+          "crema_de1-0042"
+        ],
+        "manufacturer": "Decent Espresso",
+        "model": "DE1PRO",
+        "name": "DE1",
+        "sw_version": "1352"
+      },
+      "icon": "mdi:seed",
+      "name": "Bean",
+      "origin": {
+        "name": "Crema",
+        "support_url": "https://github.com/geota/crema",
+        "sw_version": "0.9.0"
+      },
+      "state_topic": "crema/de1-0042/state",
+      "unique_id": "crema_de1-0042_bean",
+      "value_template": "{{ value_json.bean | default(None) }}"
+    },
+    "qos": 1,
+    "retain": true,
+    "topic": "homeassistant/sensor/crema_de1-0042/bean/config"
+  },
+  {
+    "config": {
+      "availability": [
+        {
+          "topic": "crema/de1-0042/availability"
+        },
+        {
+          "topic": "crema/de1-0042/state",
+          "value_template": "{{ 'online' if value_json.connected else 'offline' }}"
+        }
+      ],
+      "availability_mode": "all",
+      "default_entity_id": "binary_sensor.decent_de1_shot_running",
+      "device": {
+        "identifiers": [
+          "crema_de1-0042"
+        ],
+        "manufacturer": "Decent Espresso",
+        "model": "DE1PRO",
+        "name": "DE1",
+        "sw_version": "1352"
+      },
+      "device_class": "running",
+      "name": "Shot running",
+      "origin": {
+        "name": "Crema",
+        "support_url": "https://github.com/geota/crema",
+        "sw_version": "0.9.0"
+      },
+      "state_topic": "crema/de1-0042/state",
+      "unique_id": "crema_de1-0042_shot_running",
+      "value_template": "{{ 'ON' if value_json.shot_running else 'OFF' }}"
+    },
+    "qos": 1,
+    "retain": true,
+    "topic": "homeassistant/binary_sensor/crema_de1-0042/shot_running/config"
+  },
+  {
+    "config": {
+      "availability_topic": "crema/de1-0042/availability",
+      "default_entity_id": "sensor.decent_de1_last_shot_yield",
+      "device": {
+        "identifiers": [
+          "crema_de1-0042"
+        ],
+        "manufacturer": "Decent Espresso",
+        "model": "DE1PRO",
+        "name": "DE1",
+        "sw_version": "1352"
+      },
+      "device_class": "weight",
+      "name": "Last shot yield",
+      "origin": {
+        "name": "Crema",
+        "support_url": "https://github.com/geota/crema",
+        "sw_version": "0.9.0"
+      },
+      "state_topic": "crema/de1-0042/state",
+      "unique_id": "crema_de1-0042_last_shot_yield",
+      "unit_of_measurement": "g",
+      "value_template": "{{ value_json.last_shot.yield_g if value_json.last_shot else None }}"
+    },
+    "qos": 1,
+    "retain": true,
+    "topic": "homeassistant/sensor/crema_de1-0042/last_shot_yield/config"
+  },
+  {
+    "config": {
+      "availability_topic": "crema/de1-0042/availability",
+      "default_entity_id": "sensor.decent_de1_last_shot_duration",
+      "device": {
+        "identifiers": [
+          "crema_de1-0042"
+        ],
+        "manufacturer": "Decent Espresso",
+        "model": "DE1PRO",
+        "name": "DE1",
+        "sw_version": "1352"
+      },
+      "device_class": "duration",
+      "name": "Last shot duration",
+      "origin": {
+        "name": "Crema",
+        "support_url": "https://github.com/geota/crema",
+        "sw_version": "0.9.0"
+      },
+      "state_topic": "crema/de1-0042/state",
+      "unique_id": "crema_de1-0042_last_shot_duration",
+      "unit_of_measurement": "s",
+      "value_template": "{{ value_json.last_shot.duration_s if value_json.last_shot else None }}"
+    },
+    "qos": 1,
+    "retain": true,
+    "topic": "homeassistant/sensor/crema_de1-0042/last_shot_duration/config"
+  },
+  {
+    "config": {
+      "availability_topic": "crema/de1-0042/availability",
+      "default_entity_id": "sensor.decent_de1_last_shot",
+      "device": {
+        "identifiers": [
+          "crema_de1-0042"
+        ],
+        "manufacturer": "Decent Espresso",
+        "model": "DE1PRO",
+        "name": "DE1",
+        "sw_version": "1352"
+      },
+      "device_class": "timestamp",
+      "name": "Last shot",
+      "origin": {
+        "name": "Crema",
+        "support_url": "https://github.com/geota/crema",
+        "sw_version": "0.9.0"
+      },
+      "state_topic": "crema/de1-0042/state",
+      "unique_id": "crema_de1-0042_last_shot",
+      "value_template": "{{ value_json.last_shot.ended_at if value_json.last_shot else None }}"
+    },
+    "qos": 1,
+    "retain": true,
+    "topic": "homeassistant/sensor/crema_de1-0042/last_shot/config"
+  },
+  {
+    "config": {
+      "availability_topic": "crema/de1-0042/availability",
+      "default_entity_id": "sensor.decent_de1_shots_today",
+      "device": {
+        "identifiers": [
+          "crema_de1-0042"
+        ],
+        "manufacturer": "Decent Espresso",
+        "model": "DE1PRO",
+        "name": "DE1",
+        "sw_version": "1352"
+      },
+      "icon": "mdi:counter",
+      "name": "Shots today",
+      "origin": {
+        "name": "Crema",
+        "support_url": "https://github.com/geota/crema",
+        "sw_version": "0.9.0"
+      },
+      "state_class": "measurement",
+      "state_topic": "crema/de1-0042/state",
+      "unique_id": "crema_de1-0042_shots_today",
+      "value_template": "{{ value_json.shots_today | default(None) }}"
+    },
+    "qos": 1,
+    "retain": true,
+    "topic": "homeassistant/sensor/crema_de1-0042/shots_today/config"
+  },
+  {
+    "config": {
+      "availability_topic": "crema/de1-0042/availability",
+      "default_entity_id": "sensor.decent_de1_shots_week",
+      "device": {
+        "identifiers": [
+          "crema_de1-0042"
+        ],
+        "manufacturer": "Decent Espresso",
+        "model": "DE1PRO",
+        "name": "DE1",
+        "sw_version": "1352"
+      },
+      "icon": "mdi:counter",
+      "name": "Shots this week",
+      "origin": {
+        "name": "Crema",
+        "support_url": "https://github.com/geota/crema",
+        "sw_version": "0.9.0"
+      },
+      "state_class": "measurement",
+      "state_topic": "crema/de1-0042/state",
+      "unique_id": "crema_de1-0042_shots_week",
+      "value_template": "{{ value_json.shots_week | default(None) }}"
+    },
+    "qos": 1,
+    "retain": true,
+    "topic": "homeassistant/sensor/crema_de1-0042/shots_week/config"
+  },
+  {
+    "config": {
+      "availability_topic": "crema/de1-0042/availability",
+      "default_entity_id": "sensor.decent_de1_shots_month",
+      "device": {
+        "identifiers": [
+          "crema_de1-0042"
+        ],
+        "manufacturer": "Decent Espresso",
+        "model": "DE1PRO",
+        "name": "DE1",
+        "sw_version": "1352"
+      },
+      "icon": "mdi:counter",
+      "name": "Shots this month",
+      "origin": {
+        "name": "Crema",
+        "support_url": "https://github.com/geota/crema",
+        "sw_version": "0.9.0"
+      },
+      "state_class": "measurement",
+      "state_topic": "crema/de1-0042/state",
+      "unique_id": "crema_de1-0042_shots_month",
+      "value_template": "{{ value_json.shots_month | default(None) }}"
+    },
+    "qos": 1,
+    "retain": true,
+    "topic": "homeassistant/sensor/crema_de1-0042/shots_month/config"
+  },
+  {
+    "config": {
+      "availability_topic": "crema/de1-0042/availability",
+      "default_entity_id": "sensor.decent_de1_espresso_count",
+      "device": {
+        "identifiers": [
+          "crema_de1-0042"
+        ],
+        "manufacturer": "Decent Espresso",
+        "model": "DE1PRO",
+        "name": "DE1",
+        "sw_version": "1352"
+      },
+      "icon": "mdi:counter",
+      "name": "Espresso count",
+      "origin": {
+        "name": "Crema",
+        "support_url": "https://github.com/geota/crema",
+        "sw_version": "0.9.0"
+      },
+      "state_class": "total_increasing",
+      "state_topic": "crema/de1-0042/state",
+      "unique_id": "crema_de1-0042_espresso_count",
+      "value_template": "{{ value_json.espresso_count | default(None) }}"
+    },
+    "qos": 1,
+    "retain": true,
+    "topic": "homeassistant/sensor/crema_de1-0042/espresso_count/config"
+  },
+  {
+    "config": {
+      "availability_topic": "crema/de1-0042/availability",
+      "default_entity_id": "binary_sensor.decent_de1_descale_due",
+      "device": {
+        "identifiers": [
+          "crema_de1-0042"
+        ],
+        "manufacturer": "Decent Espresso",
+        "model": "DE1PRO",
+        "name": "DE1",
+        "sw_version": "1352"
+      },
+      "device_class": "problem",
+      "name": "Descale due",
+      "origin": {
+        "name": "Crema",
+        "support_url": "https://github.com/geota/crema",
+        "sw_version": "0.9.0"
+      },
+      "state_topic": "crema/de1-0042/state",
+      "unique_id": "crema_de1-0042_descale_due",
+      "value_template": "{{ value_json.descale_due | default(None) }}"
+    },
+    "qos": 1,
+    "retain": true,
+    "topic": "homeassistant/binary_sensor/crema_de1-0042/descale_due/config"
+  },
+  {
+    "config": {
+      "availability_topic": "crema/de1-0042/availability",
+      "default_entity_id": "binary_sensor.decent_de1_filter_due",
+      "device": {
+        "identifiers": [
+          "crema_de1-0042"
+        ],
+        "manufacturer": "Decent Espresso",
+        "model": "DE1PRO",
+        "name": "DE1",
+        "sw_version": "1352"
+      },
+      "device_class": "problem",
+      "name": "Filter due",
+      "origin": {
+        "name": "Crema",
+        "support_url": "https://github.com/geota/crema",
+        "sw_version": "0.9.0"
+      },
+      "state_topic": "crema/de1-0042/state",
+      "unique_id": "crema_de1-0042_filter_due",
+      "value_template": "{{ value_json.filter_due | default(None) }}"
+    },
+    "qos": 1,
+    "retain": true,
+    "topic": "homeassistant/binary_sensor/crema_de1-0042/filter_due/config"
+  },
+  {
+    "config": {
+      "availability_topic": "crema/de1-0042/availability",
+      "default_entity_id": "binary_sensor.decent_de1_de1_connected",
+      "device": {
+        "identifiers": [
+          "crema_de1-0042"
+        ],
+        "manufacturer": "Decent Espresso",
+        "model": "DE1PRO",
+        "name": "DE1",
+        "sw_version": "1352"
+      },
+      "device_class": "connectivity",
+      "name": "DE1 connected",
+      "origin": {
+        "name": "Crema",
+        "support_url": "https://github.com/geota/crema",
+        "sw_version": "0.9.0"
+      },
+      "state_topic": "crema/de1-0042/state",
+      "unique_id": "crema_de1-0042_de1_connected",
+      "value_template": "{{ 'ON' if value_json.connected else 'OFF' }}"
+    },
+    "qos": 1,
+    "retain": true,
+    "topic": "homeassistant/binary_sensor/crema_de1-0042/de1_connected/config"
+  },
+  {
+    "config": {
+      "availability_topic": "crema/de1-0042/availability",
+      "default_entity_id": "binary_sensor.decent_de1_scale_connected",
+      "device": {
+        "identifiers": [
+          "crema_de1-0042"
+        ],
+        "manufacturer": "Decent Espresso",
+        "model": "DE1PRO",
+        "name": "DE1",
+        "sw_version": "1352"
+      },
+      "device_class": "connectivity",
+      "name": "Scale connected",
+      "origin": {
+        "name": "Crema",
+        "support_url": "https://github.com/geota/crema",
+        "sw_version": "0.9.0"
+      },
+      "state_topic": "crema/de1-0042/state",
+      "unique_id": "crema_de1-0042_scale_connected",
+      "value_template": "{{ 'ON' if value_json.scale_connected else 'OFF' }}"
+    },
+    "qos": 1,
+    "retain": true,
+    "topic": "homeassistant/binary_sensor/crema_de1-0042/scale_connected/config"
+  },
+  {
+    "config": {
+      "availability_topic": "crema/de1-0042/availability",
+      "default_entity_id": "event.decent_de1_shot",
+      "device": {
+        "identifiers": [
+          "crema_de1-0042"
+        ],
+        "manufacturer": "Decent Espresso",
+        "model": "DE1PRO",
+        "name": "DE1",
+        "sw_version": "1352"
+      },
+      "event_types": [
+        "shot_completed"
+      ],
+      "icon": "mdi:coffee-to-go",
+      "name": "Shot",
+      "origin": {
+        "name": "Crema",
+        "support_url": "https://github.com/geota/crema",
+        "sw_version": "0.9.0"
+      },
+      "state_topic": "crema/de1-0042/shot",
+      "unique_id": "crema_de1-0042_shot"
+    },
+    "qos": 1,
+    "retain": true,
+    "topic": "homeassistant/event/crema_de1-0042/shot/config"
+  },
+  {
+    "config": {
+      "availability_topic": "crema/de1-0042/availability",
+      "default_entity_id": "event.decent_de1_machine_error",
+      "device": {
+        "identifiers": [
+          "crema_de1-0042"
+        ],
+        "manufacturer": "Decent Espresso",
+        "model": "DE1PRO",
+        "name": "DE1",
+        "sw_version": "1352"
+      },
+      "event_types": [
+        "machine_error",
+        "command_refused"
+      ],
+      "icon": "mdi:alert-circle",
+      "name": "Machine event",
+      "origin": {
+        "name": "Crema",
+        "support_url": "https://github.com/geota/crema",
+        "sw_version": "0.9.0"
+      },
+      "state_topic": "crema/de1-0042/event",
+      "unique_id": "crema_de1-0042_machine_error"
+    },
+    "qos": 1,
+    "retain": true,
+    "topic": "homeassistant/event/crema_de1-0042/machine_error/config"
+  }
+]

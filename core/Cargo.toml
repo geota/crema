@@ -10,6 +10,7 @@ members = [
     "de1-device",
     "de1-grinder",
     "de1-thermometer",
+    "de1-mqtt",
     "de1-domain",
     "de1-app",
     "de1-relay",
