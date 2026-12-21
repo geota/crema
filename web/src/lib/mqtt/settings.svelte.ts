@@ -101,13 +101,41 @@ export function mqttSettingsOf(raw: unknown): MqttShellSettings {
 	};
 }
 
-/** This browser's MQTT settings, reactive. */
+/**
+ * This browser's MQTT settings, reactive. One value for every tab: a change
+ * in one tab reaches the others at once (the `storage` event), so turning
+ * commands off in any tab turns them off in the tab that runs MQTT.
+ */
 export class MqttSettingsStore {
 	current = $state.raw<MqttShellSettings>(DEFAULT_MQTT_SETTINGS);
 
+	readonly #listeners = new Set<() => void>();
+
 	constructor() {
+		this.current = this.#read();
+		if (typeof window !== 'undefined') {
+			// Another tab saved them (or cleared storage: `key` null).
+			window.addEventListener('storage', (e) => {
+				if (e.key !== null && e.key !== MQTT_SETTINGS_KEY) return;
+				this.current = this.#read();
+				this.#notify();
+			});
+		}
+	}
+
+	#read(): MqttShellSettings {
 		const read = readStore<unknown>(MQTT_SETTINGS_KEY, { what: 'home automation settings' });
-		this.current = mqttSettingsOf(read.kind === 'loaded' ? read.value : null);
+		return mqttSettingsOf(read.kind === 'loaded' ? read.value : null);
+	}
+
+	/** Hear every change, this tab's and other tabs'. Returns the unsubscribe. */
+	onChange(listener: () => void): () => void {
+		this.#listeners.add(listener);
+		return () => this.#listeners.delete(listener);
+	}
+
+	#notify(): void {
+		for (const l of this.#listeners) l();
 	}
 
 	/** Change some fields and save. */
@@ -119,6 +147,7 @@ export class MqttSettingsStore {
 		});
 		this.current = next;
 		writeStore(MQTT_SETTINGS_KEY, next);
+		this.#notify();
 	}
 }
 

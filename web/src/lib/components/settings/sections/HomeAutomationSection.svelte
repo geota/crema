@@ -12,7 +12,7 @@
 	import { onMount } from 'svelte';
 	import LockIcon from 'phosphor-svelte/lib/LockIcon';
 	import { brokerUrlVerdict } from '#lib/mqtt/broker-url.js';
-	import { generateBrokerPassword, passwordVault } from '#lib/mqtt/credentials.js';
+	import { generateBrokerPassword, passwordVault, type KeptPassword } from '#lib/mqtt/credentials.js';
 	import { getMqttRuntime } from '#lib/mqtt/runtime.svelte.js';
 	import { getMqttSettings, publishSettingsProblem, WEB_USERNAME, type MqttSignIn } from '#lib/mqtt/settings.svelte.js';
 	import { mqttStatusLine } from '#lib/mqtt/status-line.js';
@@ -27,70 +27,80 @@
 	const runtime = getMqttRuntime();
 	const s = $derived(store.current);
 
-	/** The address being typed; saved on change. */
+	/**
+	 * The address, username and password being typed: drafts until Connect.
+	 * Nothing reconnects while they are edited, and a password goes only to
+	 * the broker Connect confirmed it for (#1295 review).
+	 */
 	let url = $state(store.current.url);
 	const verdict = $derived(brokerUrlVerdict(url));
+	let username = $state(store.current.username);
+	/** An own password typed here, not yet kept; `null` until typed. */
+	let typed = $state<string | null>(null);
 	let baseTopic = $state(store.current.publish.baseTopic);
 	const baseProblem = $derived(publishSettingsProblem({ ...s.publish, baseTopic }));
 
-	/** The password, read from the vault; never written anywhere else. */
-	let password = $state<string | null>(null);
+	/** The kept password and the broker it is for, read from the vault; never written anywhere else. */
+	let kept = $state<KeptPassword | null>(null);
+	const password = $derived(kept?.password ?? null);
 	let shown = $state(false);
+
+	/** Something typed or made that Connect hasn't confirmed: Connect shows again. */
+	const unconfirmed = $derived(
+		url.trim() !== s.url ||
+			(s.signIn === 'own' && (username.trim() !== s.username || typed !== null)) ||
+			(s.signIn !== 'none' && (kept === null || !verdict.ok || kept.broker !== verdict.url))
+	);
 
 	/** A clock for the retry countdown. */
 	let now = $state(Date.now());
 	onMount(() => {
-		void passwordVault.load().then((p) => {
-			password = p;
-			if (p === null && store.current.signIn === 'generated') void newPassword();
+		void passwordVault.peek().then(async (k) => {
+			kept = k;
+			if (k === null && store.current.signIn === 'generated') await newPassword();
 		});
 		const tick = setInterval(() => (now = Date.now()), 1000);
 		return () => clearInterval(tick);
 	});
 
 	const line = $derived(mqttStatusLine(runtime.link.status, runtime.waiting, s.url, runtime.link.lastCommand, s.enabled, now));
-	const linked = $derived(s.enabled);
+	const linked = $derived(s.enabled && !unconfirmed);
 
-	/** Restart the link when something it runs with changed. */
-	function apply(): void {
-		void runtime.apply();
-	}
-
-	async function keep(next: string, remember = store.current.remember): Promise<boolean> {
+	/** Keep `next` for `broker` (`null`: not confirmed for any yet). */
+	async function keep(next: string, broker: string | null, remember = store.current.remember): Promise<boolean> {
 		try {
-			await passwordVault.save(next, remember);
-			password = next;
+			await passwordVault.save(next, remember, broker);
+			kept = { broker, password: next };
 			return true;
 		} catch {
 			toast.error('This browser can’t encrypt the password, so it’s kept for this tab only.');
-			await passwordVault.save(next, false);
-			password = next;
+			await passwordVault.save(next, false, broker);
+			kept = { broker, password: next };
 			if (remember) store.update({ remember: false });
 			return false;
 		}
 	}
 
+	/** A new password, shown here; used once Connect confirms it for a broker. */
 	async function newPassword(): Promise<void> {
-		await keep(generateBrokerPassword());
+		await keep(generateBrokerPassword(), null);
 		shown = false;
-		apply();
 	}
 
 	async function chooseSignIn(signIn: MqttSignIn): Promise<void> {
 		if (signIn === s.signIn) return;
-		store.update({ signIn });
 		// A password made for one sign-in isn't the other's.
 		passwordVault.forget();
-		password = null;
-		if (signIn === 'generated') await keep(generateBrokerPassword());
+		kept = null;
+		typed = null;
+		if (signIn === 'generated') await keep(generateBrokerPassword(), null);
 		shown = false;
-		apply();
+		store.update({ signIn });
 	}
 
 	async function setRemember(remember: boolean): Promise<void> {
+		if (kept !== null) await keep(kept.password, kept.broker, remember);
 		store.update({ remember });
-		if (password !== null) await keep(password, remember);
-		apply();
 	}
 
 	async function copyPassword(): Promise<void> {
@@ -104,32 +114,39 @@
 		}
 	}
 
-	function saveUrl(): void {
-		store.update({ url: url.trim() });
-		apply();
-	}
-
 	function saveBaseTopic(): void {
 		if (baseProblem !== null) return;
 		store.update({ publish: { baseTopic } });
-		apply();
 	}
 
 	function publish(change: Parameters<typeof store.update>[0]['publish']): void {
 		store.update({ publish: change });
-		apply();
 	}
 
-	function connect(): void {
-		saveUrl();
-		store.update({ enabled: true });
-		apply();
+	/**
+	 * Confirm the address and the sign-in shown, and connect: the password
+	 * is kept for this broker now, and only for it.
+	 */
+	async function connect(): Promise<void> {
+		if (!verdict.ok) return;
+		if (s.signIn !== 'none') {
+			const next = s.signIn === 'own' ? (typed ?? kept?.password ?? null) : (kept?.password ?? null);
+			if (next === null || next.length === 0) {
+				toast.error('Enter the password first.');
+				return;
+			}
+			await keep(next, verdict.url);
+			typed = null;
+		}
+		store.update({ url: url.trim(), username: s.signIn === 'own' ? username.trim() : s.username, enabled: true });
+		// The same settings with a new password still connect again.
+		void runtime.apply(false, true);
 	}
 
 	function disconnect(): void {
+		// Turning it off takes the entities out of Home Assistant (spec,
+		// "Turning it off"): the runtime does it on the change.
 		store.update({ enabled: false });
-		// Turning it off takes the entities out of Home Assistant (spec, "Turning it off").
-		void runtime.apply(true);
 	}
 
 	const SIGN_INS: readonly { id: MqttSignIn; title: string; sub: string }[] = [
@@ -182,7 +199,6 @@
 				spellcheck="false"
 				autocomplete="off"
 				bind:value={url}
-				onchange={saveUrl}
 			/>
 		{/snippet}
 		{#snippet hint()}
@@ -220,11 +236,7 @@
 								placeholder="Username"
 								autocomplete="off"
 								spellcheck="false"
-								value={s.username}
-								onchange={(e) => {
-									store.update({ username: e.currentTarget.value.trim() });
-									apply();
-								}}
+								bind:value={username}
 							/>
 							<input
 								class="ha-input"
@@ -232,15 +244,8 @@
 								aria-label="Password"
 								placeholder="Password"
 								autocomplete="off"
-								value={password ?? ''}
-								onchange={async (e) => {
-									const next = e.currentTarget.value;
-									if (next.length === 0) {
-										passwordVault.forget();
-										password = null;
-									} else await keep(next);
-									apply();
-								}}
+								value={typed ?? password ?? ''}
+								oninput={(e) => (typed = e.currentTarget.value)}
 							/>
 						</span>
 					{/if}

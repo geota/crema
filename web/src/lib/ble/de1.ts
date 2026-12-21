@@ -522,8 +522,8 @@ export class De1Manager {
 	 * synthesise a profile header / frame ack for bytes that never reached
 	 * the DE1 (cohort review 02 P0-2).
 	 *
-	 * `guard`, when given, is checked when the write reaches the head of the
-	 * GATT queue; a refusal sends nothing and resolves `false` (the caller's
+	 * `guard`, when given, is checked at the write itself, after every await
+	 * of its queued step ({@link De1Transport.writeIf}); a refusal sends nothing and resolves `false` (the caller's
 	 * guard knows it refused). `settled` hears the write's result inside the
 	 * same queued step, so a failure is recorded before the next queued write
 	 * checks its guard. The profile upload passes its generation rule through

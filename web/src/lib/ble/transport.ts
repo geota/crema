@@ -894,15 +894,17 @@ export class BleDevice implements De1Transport {
 		data: Uint8Array,
 		withResponse = true
 	): Promise<void> {
-		return this.gattQueue.enqueue(() =>
-			this.writeNow(serviceUuid, characteristicUuid, data, withResponse)
-		);
+		return this.gattQueue.enqueue(async () => {
+			await this.writeNow(serviceUuid, characteristicUuid, data, withResponse);
+		});
 	}
 
 	/**
-	 * Write `data` only if `guard()` still holds when the write's queued step
-	 * starts — see {@link De1Transport.writeIf}. Resolves `false` (nothing
-	 * sent) when the guard refuses.
+	 * Write `data` only if `guard()` still holds at the write itself — see
+	 * {@link De1Transport.writeIf}. The guard runs after every await of the
+	 * step (the characteristic lookup included), immediately before
+	 * `writeValue`, so nothing it reads can change between its yes and the
+	 * write. Resolves `false` (nothing sent) when the guard refuses.
 	 */
 	writeIf(
 		serviceUuid: string,
@@ -913,21 +915,23 @@ export class BleDevice implements De1Transport {
 		withResponse = true
 	): Promise<boolean> {
 		return this.gattQueue.enqueue(async () => {
-			if (!guard()) return false;
+			let written: boolean;
 			try {
-				await this.writeNow(serviceUuid, characteristicUuid, data, withResponse);
+				written = await this.writeNow(serviceUuid, characteristicUuid, data, withResponse, guard);
 			} catch (error) {
 				settled?.(false);
 				throw error;
 			}
-			settled?.(true);
-			return true;
+			// A refusal is the guard's own answer: its caller knows.
+			if (written) settled?.(true);
+			return written;
 		});
 	}
 
 	/**
 	 * Write `data` ahead of every queued write, only if `guard()` still holds
-	 * when it starts — see {@link De1Transport.writeUrgent}.
+	 * at the write itself (as {@link writeIf}) — see
+	 * {@link De1Transport.writeUrgent}.
 	 */
 	writeUrgent(
 		serviceUuid: string,
@@ -935,31 +939,33 @@ export class BleDevice implements De1Transport {
 		data: Uint8Array,
 		guard: () => boolean
 	): Promise<boolean> {
-		return this.gattQueue.enqueueFront(async () => {
-			if (!guard()) return false;
-			await this.writeNow(serviceUuid, characteristicUuid, data, true);
-			return true;
-		});
+		return this.gattQueue.enqueueFront(() => this.writeNow(serviceUuid, characteristicUuid, data, true, guard));
 	}
 
 	/**
-	 * The un-queued body of {@link write} and {@link writeIf}: resolve the
-	 * characteristic (cached after the first lookup) and write, bounded like
-	 * every GATT step. Callers run it inside one queued step (V3 #10: the two
-	 * had separate copies that could drift).
+	 * The un-queued body of {@link write}, {@link writeIf} and
+	 * {@link writeUrgent}: resolve the characteristic (cached after the
+	 * first lookup) and write, bounded like every GATT step. Callers run it
+	 * inside one queued step (V3 #10: the copies could drift).
+	 *
+	 * `guard`, when given, is the last thing before the write: after every
+	 * await, with nothing between its answer and `writeValue`. Resolves
+	 * `false` when it refuses (nothing sent), `true` once written.
 	 */
 	private writeNow(
 		serviceUuid: string,
 		characteristicUuid: string,
 		data: Uint8Array,
-		withResponse: boolean
-	): Promise<void> {
+		withResponse: boolean,
+		guard?: () => boolean
+	): Promise<boolean> {
 		return this.bounded('write', async () => {
 			this.assertLive();
 			let characteristic = this.characteristics.get(characteristicUuid.toLowerCase());
 			if (characteristic === undefined) {
 				characteristic = await this.resolveCharacteristic(serviceUuid, characteristicUuid);
 			}
+			if (guard !== undefined && !guard()) return false;
 			// `writeValueWithResponse` is the equivalent of the Android
 			// transport's acknowledged write; copy into a fresh buffer for a
 			// clean ArrayBuffer. `withResponse = false` for characteristics
@@ -970,6 +976,7 @@ export class BleDevice implements De1Transport {
 			} else {
 				await characteristic.writeValueWithoutResponse(buffer);
 			}
+			return true;
 		});
 	}
 

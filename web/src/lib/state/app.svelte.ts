@@ -4823,6 +4823,15 @@ export class CremaApp {
 	}
 
 	/**
+	 * This tab's own DE1 link: the browser's id for the device it is
+	 * connected (or connecting) to, or `null`. Never read from storage other
+	 * tabs share, so a tab never takes another tab's DE1 for its own.
+	 */
+	de1LinkId(): string | null {
+		return this.de1.identity()?.id ?? null;
+	}
+
+	/**
 	 * A hub's power command over MQTT (#828): the core's one-way wake or
 	 * sleep, which checks the DE1 again when it writes, never the power
 	 * button's request (whose Idle is Stop's write). `null` when asked: sent,

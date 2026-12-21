@@ -10,6 +10,11 @@
  * commands are refused, and the link restarts under the connected DE1's id
  * within a few seconds. With no DE1 connected it keeps the last id, so Home
  * Assistant sees Crema online and the DE1 disconnected.
+ *
+ * The id is this tab's own: from the DE1 this tab's Bluetooth link is
+ * connected to, never from storage other tabs share. Settings changed in
+ * any tab apply here at once, and while they are being applied (a
+ * remembered password unwrapping) every command is refused.
  */
 import { MmrRegister, type MqttCompletedShot, type MqttLastShot, type MqttMachine, type MqttPinnedProfile } from '#lib/core/crema-core.js';
 import { mqttMachineId } from '#lib/wasm/de1_wasm.js';
@@ -19,7 +24,6 @@ import { getBeanStore } from '#lib/bean/store.svelte.js';
 import { getMaintenanceStore } from '#lib/maintenance/store.svelte.js';
 import { getProfileStore } from '#lib/profiles/index.js';
 import { decentModelName } from '#lib/decent/shot-record.js';
-import { readLastDevices } from '#lib/ble/launch-reconnect.js';
 import { brokerUrlVerdict } from './broker-url.ts';
 import { passwordVault, type PasswordVault } from './credentials.ts';
 import { mqttInputs } from './inputs.ts';
@@ -33,7 +37,11 @@ export type MqttWaiting = 'password' | 'de1' | 'address' | null;
 /** How often to check which DE1 is connected. */
 const ID_POLL_MS = 3000;
 
-/** The DE1's id for the topics: its serial, else this browser's id for it; `null` until the DE1 has said which. */
+/**
+ * The DE1's id for the topics: its serial, else this browser's id for the
+ * device this tab's link is connected to; `null` until the DE1 has said
+ * which. Never another tab's DE1 (#1295 review).
+ */
 export function de1MachineId(app: CremaApp): string | null {
 	const snap = app.state.current;
 	if (snap.de1State !== 'ready') return null;
@@ -41,7 +49,7 @@ export function de1MachineId(app: CremaApp): string | null {
 	// Not read yet: wait, so the id doesn't change once it is.
 	if (!(MmrRegister.SerialNumber in info)) return null;
 	const serial = info[MmrRegister.SerialNumber];
-	const ble = readLastDevices().de1?.id ?? null;
+	const ble = app.de1LinkId();
 	const request = { serial: serial != null && serial > 0 ? String(serial) : null, bleAddress: ble };
 	try {
 		return JSON.parse(mqttMachineId(JSON.stringify(request))) as string;
@@ -66,6 +74,11 @@ export class MqttRuntime {
 	/** The config the link runs with, to restart only on a change. */
 	#running = '';
 	#applying: Promise<void> = Promise.resolve();
+	/** Applies queued or running: every command is refused meanwhile. */
+	#pending = 0;
+	/** Whether MQTT was on at the last settings change: turning it off removes the entities. */
+	#wasEnabled = false;
+	#unsubscribe: (() => void) | null = null;
 
 	constructor(connect: MqttConnect = connectMqtt, settings: () => MqttSettingsStore = getMqttSettings, vault: PasswordVault = passwordVault) {
 		this.#settings = settings;
@@ -76,31 +89,61 @@ export class MqttRuntime {
 	/** Start publishing for `app` when the settings say so. Returns the detach. */
 	attach(app: CremaApp): () => void {
 		this.#app = app;
+		this.#wasEnabled = this.#settings().current.enabled;
+		// Every change, from this tab or another, applies at once. Turning
+		// MQTT off (anywhere) takes the entities out of Home Assistant.
+		this.#unsubscribe = this.#settings().onChange(() => {
+			const enabled = this.#settings().current.enabled;
+			const remove = this.#wasEnabled && !enabled;
+			this.#wasEnabled = enabled;
+			void this.apply(remove);
+		});
 		void this.apply();
 		return () => {
+			this.#unsubscribe?.();
+			this.#unsubscribe = null;
 			this.#app = null;
 			this.#stopPolling();
 			void this.link.stop(false);
 			this.#running = '';
+			this.#forgetShots();
 		};
 	}
 
-	/** A shot this tab finished whose webhook fires: the `shot` topic and the state's last shot. */
+	/**
+	 * A shot this tab finished whose webhook fires: the `shot` topic and the
+	 * state's last shot. Only one that finished while the link is connected,
+	 * for the DE1 it publishes: a shot from while MQTT was off, or from
+	 * another DE1, is never announced later (#1295 review).
+	 */
 	noteShot(shot: MqttCompletedShot): void {
+		const app = this.#app;
+		if (!app || this.link.status.kind !== 'connected' || !this.#bound(app)) return;
 		this.#completedShot = shot;
 		this.#lastShot = { yieldG: shot.yieldG, durationS: shot.durationS, profile: shot.profile, endedAt: shot.endedAt };
+	}
+
+	#forgetShots(): void {
+		this.#completedShot = null;
+		this.#lastShot = null;
 	}
 
 	/**
 	 * Bring the link in line with the settings: start, restart or stop it.
 	 * `remove`: when stopping, take the entities out of Home Assistant too.
+	 * `restart`: connect again even if nothing it compares changed (Connect
+	 * with a new password).
 	 */
-	apply(remove = false): Promise<void> {
-		this.#applying = this.#applying.then(() => this.#apply(remove)).catch(() => undefined);
+	apply(remove = false, restart = false): Promise<void> {
+		this.#pending += 1;
+		this.#applying = this.#applying
+			.then(() => this.#apply(remove, restart))
+			.catch(() => undefined)
+			.finally(() => (this.#pending -= 1));
 		return this.#applying;
 	}
 
-	async #apply(remove: boolean): Promise<void> {
+	async #apply(remove: boolean, restart: boolean): Promise<void> {
 		const s = this.#settings().current;
 		const app = this.#app;
 		if (!app || !s.enabled) {
@@ -108,24 +151,30 @@ export class MqttRuntime {
 			this.#stopPolling();
 			if (this.#running !== '' || this.link.status.kind !== 'off') await this.link.stop(remove);
 			this.#running = '';
+			this.#forgetShots();
 			return;
 		}
 		const verdict = brokerUrlVerdict(s.url);
 		if (!verdict.ok) return this.#wait('address');
-		const password = s.signIn === 'none' ? null : await this.#vault.load();
+		// Only the password confirmed for this broker: a new address gets
+		// none until Connect confirms the sign-in for it.
+		const password = s.signIn === 'none' ? null : await this.#vault.load(verdict.url);
 		if (s.signIn !== 'none' && !password) return this.#wait('password');
 		// The connected DE1's id; with none connected, the last one's, for its
 		// availability only (`#bound` keeps its commands and numbers out).
 		const machineId = de1MachineId(app) ?? this.#machineId;
 		this.#pollForId();
 		if (!machineId) return this.#wait('de1');
-		if (machineId !== this.#machineId) this.#machine = null;
+		if (machineId !== this.#machineId) {
+			this.#machine = null;
+			this.#forgetShots();
+		}
 		this.#machineId = machineId;
 		this.waiting = null;
 		const username = s.signIn === 'generated' ? WEB_USERNAME : s.signIn === 'own' ? s.username : undefined;
 		// Compared without the password, so it never sits in a string we keep.
-		const key = JSON.stringify({ url: verdict.url, signIn: s.signIn, username, remember: s.remember, publish: s.publish, machineId });
-		if (key === this.#running && this.link.status.kind !== 'off') return;
+		const key = JSON.stringify({ url: verdict.url, signIn: s.signIn, username, publish: s.publish, machineId });
+		if (key === this.#running && !restart && this.link.status.kind !== 'off') return;
 		this.#running = key;
 		this.link.start({ url: verdict.url, username, password: password ?? undefined, settings: s.publish, machineId });
 	}
@@ -134,6 +183,7 @@ export class MqttRuntime {
 		this.waiting = why;
 		if (this.link.status.kind !== 'off') await this.link.stop(false);
 		this.#running = '';
+		this.#forgetShots();
 	}
 
 	/** Restart under the connected DE1's id once it differs from the link's. */
@@ -146,15 +196,18 @@ export class MqttRuntime {
 	}
 
 	/**
-	 * Whether a command taken now may still be written: commands still on,
+	 * Whether a command taken now may still run or be written: commands
+	 * still on (as any tab last set them), no settings change being applied,
 	 * the same link config and broker session, and the same DE1 (spec,
-	 * Commands: nothing from MQTT outlives the switch or the link).
+	 * Commands: nothing from MQTT outlives the switch or the link). The one
+	 * check every command meets, at execution.
 	 */
 	#authority(app: CremaApp): () => boolean {
 		const running = this.#running;
 		const session = this.link.session;
 		return () =>
 			session !== null &&
+			this.#pending === 0 &&
 			this.#app === app &&
 			this.#running === running &&
 			this.link.session === session &&
