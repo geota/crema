@@ -30,6 +30,14 @@ data class KeptAside(
 /** How a store's load went. A store nothing has loaded yet is [LOADING]. */
 enum class StoreHealth { LOADING, OK, ABSENT, DAMAGED, UNAVAILABLE }
 
+/** The health a load's [outcome] gives its store. */
+fun healthOf(outcome: SafeLoad<*>): StoreHealth = when (outcome) {
+    SafeLoad.Absent -> StoreHealth.ABSENT
+    is SafeLoad.Loaded -> StoreHealth.OK
+    is SafeLoad.Corrupt -> StoreHealth.DAMAGED
+    is SafeLoad.Unavailable -> StoreHealth.UNAVAILABLE
+}
+
 /** A store whose saves are being refused, for the banner. */
 data class RefusedStore(val what: String, val file: File)
 
@@ -55,12 +63,7 @@ object Stores {
 
     internal fun record(target: File, what: String, outcome: SafeLoad<*>) {
         whats[target.path] = what
-        health[target.path] = when (outcome) {
-            SafeLoad.Absent -> StoreHealth.ABSENT
-            is SafeLoad.Loaded -> StoreHealth.OK
-            is SafeLoad.Corrupt -> StoreHealth.DAMAGED
-            is SafeLoad.Unavailable -> StoreHealth.UNAVAILABLE
-        }
+        health[target.path] = healthOf(outcome)
         val refused = SafeFile.isBlocked(target)
         _refused.update { list ->
             val others = list.filterNot { it.file == target }
@@ -71,6 +74,11 @@ object Stores {
     /** [target]'s health, for a store that isn't one file read through [loadStore] (`shots.db`). */
     internal fun recordHealth(target: File, what: String, value: StoreHealth) {
         whats[target.path] = what
+        health[target.path] = value
+    }
+
+    /** [target]'s health, for a store with no user-facing name: a restore reads it, a backup's gaps don't list it. */
+    internal fun noteHealth(target: File, value: StoreHealth) {
         health[target.path] = value
     }
 

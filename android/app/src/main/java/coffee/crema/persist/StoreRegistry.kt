@@ -103,6 +103,9 @@ enum class Eraser {
     RECIPES,
     SETTINGS,
 
+    /** After [SETTINGS], whose erase disarms the wake: the rest of its file. */
+    WAKE_ALARM,
+
     MAINTENANCE,
     SAW_MODEL,
     FLOW_CALIBRATION,
@@ -117,6 +120,7 @@ enum class Eraser {
     RELAY,
     SCREENSAVER,
     BLE_CAPTURES,
+    CRASH_REPORTS,
 }
 
 private fun files(vararg names: String) = names.map { StorePath(StoreRoot.FILES, it) }
@@ -159,7 +163,7 @@ enum class Store(
     BEAN_LIBRARY(
         files("beanLibrary.json"),
         backup = setOf(BackupSection.BEANS, BackupSection.ROASTERS, BackupSection.GRINDERS, BackupSection.CONTAINERS),
-        restore = RestoreRule(RestoreStep.BEANS, health = "beans", writtenBy = setOf(PlanPart.BEANS, PlanPart.ROASTERS, PlanPart.CONTAINERS)),
+        restore = RestoreRule(RestoreStep.BEANS, health = "beans", writtenBy = setOf(PlanPart.BEANS, PlanPart.ROASTERS, PlanPart.GRINDERS, PlanPart.CONTAINERS)),
         erase = Eraser.BEAN_LIBRARY,
         health = true,
         drivePin = true,
@@ -232,8 +236,9 @@ enum class Store(
     FLOW_CALIBRATION(
         files("flowCalibration.json", "flowCalibration.corrupt.json"),
         backup = setOf(BackupSection.FLOW_CALIBRATION),
-        restore = RestoreRule(RestoreStep.SETTINGS),
+        restore = RestoreRule(RestoreStep.SETTINGS, health = "flowCalibration"),
         erase = Eraser.FLOW_CALIBRATION,
+        health = true,
     ),
     VISUALIZER(
         files("visualizer.json"),
@@ -311,14 +316,23 @@ enum class Store(
     ),
     WAKE_ALARM(
         prefs("classic-wake-alarm"),
-        erase = null,
-        why = "the scheduled wake: the settings' erase disarms it",
+        erase = Eraser.WAKE_ALARM,
+        why = "the scheduled wake and the DE1 it was armed for, on this device",
     ),
     STOLEN_SERIALS(files("stolenSerials.json"), erase = null, why = "a cache of Decent's public list"),
     RELAY_PORT(files("relayPort"), erase = null, why = "the port this hub bound last, so a remote's saved address still reaches it"),
     RESTORE_MARKER(files("restore-pending.json"), erase = null, why = "a restore's own record, which it finishes or clears"),
     RESTORE_STAGE(listOf(StorePath(StoreRoot.NO_BACKUP, "restore-photos", dir = true)), erase = null, why = "a picked backup's photos, staged for its restore"),
-    DIAG(dirs("diag"), erase = null, why = "crash reports and the boot marker safe mode reads"),
+    CRASH_REPORTS(
+        listOf("diag/last-crash.txt", "diag/last-crash.txt.tmp", "diag/rust-panic.log").map { StorePath(StoreRoot.FILES, it) },
+        erase = Eraser.CRASH_REPORTS,
+        why = "crash reports, for a bug report the user shares",
+    ),
+    BOOT_MARKER(
+        files("diag/boot-in-progress"),
+        erase = null,
+        why = "safe mode's boot marker: it holds no data, and a crash in this boot must still reach safe mode",
+    ),
     NOTIFICATION_SWITCHES(prefs("crema_notifications"), erase = null, why = "which notifications are on, on this device"),
     BACKUP_STAMPS(prefs("crema.backup"), erase = null, why = "when this device last saved a backup, for the reminder"),
     FIRMWARE_MARKER(prefs("crema.firmware"), erase = null, why = "a firmware update's marker, for recovery after a failed flash"),
