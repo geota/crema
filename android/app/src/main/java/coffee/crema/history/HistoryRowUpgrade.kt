@@ -4,6 +4,7 @@ import coffee.crema.core.HistoryDbException
 import coffee.crema.core.HistoryFtsCheck
 import coffee.crema.core.HistoryJournalMode
 import coffee.crema.core.HistoryRole
+import coffee.crema.core.HistoryRowIn
 import coffee.crema.ui.TelemetrySample
 import coffee.crema.visualizer.wireSample
 import coffee.crema.visualizer.wireShotJson
@@ -21,9 +22,8 @@ import java.util.Collections
  * rewrites every such row in the core's shape, the one the core writes and a
  * backup carries (`wireShotJson(forBackup = true)`): the curve, profile and
  * brew series in the row. It runs once, at open, before the store's rows
- * reach anyone and before the store takes a write: until it ends, the store
- * is blocked, so a write goes to stage 2's journal, which the truth file
- * takes at the end, whichever it is.
+ * reach anyone, and only with nothing waiting to be saved. Until it
+ * ends the store is blocked, so a write goes to stage 2's journal.
  *
  * As the flip did, it keeps the old data as a copy:
  * 1. The truth file, generation n, is copied into generation n+1 (or the
@@ -40,12 +40,18 @@ import java.util.Collections
  *    series n's `shot_heavy`'s; no `shot_heavy` left; the derived columns,
  *    `integrity_check` and the search index's check; and n not written
  *    since the copy.
- * 4. Pass: `done` with `row_shape = core` in the file, then the
- *    done-record, then the marker, each naming n+1. Fail: the copy is
- *    deleted at once, the store goes on with n, and a later boot tries
- *    again (after running short of space, only once there is more).
+ * 4. The switch, in one hold of the store's lock: stage 2's journal (the
+ *    writes made during steps 1 to 3) lands in n through the flat writer it
+ *    was written for; the rows it wrote are brought into the copy in the
+ *    core's shape and checked as in step 3; then `done` with
+ *    `row_shape = core` in the file, the done-record, the marker, each
+ *    naming n+1, and the store attaches it. A flat journal line never meets
+ *    a core row. Fail: the copy is deleted at once, the store goes on with
+ *    n, and a later boot tries again (after running short of space, only
+ *    once there is more).
  *
- * Generation n and `shot-series/` are never written: they are the old copy.
+ * Generation n and `shot-series/` are not written by steps 1 to 3, and n
+ * only by the journal at the switch: they are the old copy.
  * A kill anywhere leaves n the truth (the marker names it until the end) or
  * n+1 finished, and nothing lost either way.
  */
@@ -106,61 +112,146 @@ internal class HistoryRowUpgrade(
     /** What step 2 did: the rows it rewrote, and those that went without a part the old copy keeps. */
     private class Rewrite(val rows: Map<String, Rewritten>, val curveless: List<String>, val profileless: List<String>)
 
-    fun run(): UpgradeOutcome = try {
-        runOrFail()
+    /** What [prepare] left for [finish]: the copy, open, rewritten and verified, not yet done. */
+    private var copy: HistoryDbBridge? = null
+    private var generation = 0
+    private var rewrite: Rewrite? = null
+
+    /**
+     * Steps 1 to 3, outside the store's lock: the copy, its rows rewritten,
+     * verified. Null when it passed and [finish] may switch; else why not
+     * (the copy deleted already).
+     */
+    fun prepare(): UpgradeOutcome.Failed? = guard { prepareOrFail(); null } as UpgradeOutcome.Failed?
+
+    /**
+     * Step 4, under the store's lock, which the store holds from before it
+     * drained stage 2's journal into generation n until it attaches the
+     * truth: the rows that drain wrote ([late], by id) brought into the copy
+     * in the core's shape and checked, then `done`, the done-record and the
+     * marker. A flat journal line never meets a core row.
+     */
+    fun finish(late: Collection<String>): UpgradeOutcome = checkNotNull(guard { finishOrFail(late) })
+
+    /** The try ends without a switch: [why] it couldn't, the copy deleted. */
+    fun abandon(why: String): UpgradeOutcome.Failed {
+        runCatching { copy?.now { it.closeAll() } }
+        copy = null
+        dropCopy()
+        return UpgradeOutcome.Failed(why)
+    }
+
+    private inline fun guard(block: () -> UpgradeOutcome?): UpgradeOutcome? = try {
+        block()
     } catch (e: SimulatedCrash) {
+        // A kill (tests): the process's files close with it, the copy's included.
+        runCatching { copy?.now { it.closeAll() } }
+        copy = null
         throw e
     } catch (e: Failure) {
+        closeCopy()
         dropCopy()
         UpgradeOutcome.Failed(e.message ?: "the row upgrade failed", e.needBytes)
     } catch (e: Throwable) {
+        closeCopy()
         dropCopy()
         // Out of space part-way, though the check passed: not again until there's more than there was.
         val short = SpaceReserve.isOutOfSpace(e)
         UpgradeOutcome.Failed("${e.javaClass.simpleName}: ${e.message}", if (short) maxOf(need, freeAtStart + MARGIN_BYTES) else 0)
     }
 
+    private fun closeCopy() {
+        if (doneGeneration != null) return
+        runCatching { copy?.now { it.closeAll() } }
+        copy = null
+    }
+
     /** A try that failed before its copy said done: the copy and its sidecars deleted at once, for the space they hold. Never the truth. */
     private fun dropCopy() {
         if (doneGeneration != null) return
         val f = made ?: return
-        for (suffix in listOf("", "-wal", "-shm", "-journal")) java.io.File(f.path + suffix).delete()
+        deleteFile(f)
     }
 
-    private fun runOrFail(): UpgradeOutcome {
+    private fun prepareOrFail() {
         need = spaceNeeded()
         freeAtStart = freeSpace()
         if (freeAtStart < need) fail("Not enough free space to update the shot history ($need bytes needed, $freeAtStart free)", need)
-        val generation = target()
+        generation = target()
         val file = files.db(generation)
         val sourceSeq = from.now { it.writeSeq() }
         made = file
         from.now { it.upgradeCopyTo(file.path, HistoryJournalMode.WAL, generation.toUInt()) }
         crash(UpgradeFault.AFTER_COPY)
         duringForTest?.invoke()
-        val copy = try {
+        val c = try {
             HistoryDbBridge.openNow(file, HistoryDbBridge.options(HistoryRole.AUTHORITY))
         } catch (e: HistoryDbException) {
             fail("the copy didn't open: ${e.javaClass.simpleName}: ${e.message}")
         }
-        var passed = false
-        try {
-            val sourceIds = idsOf(from)
-            val rewrite = rewrite(copy, sourceIds)
-            crash(UpgradeFault.AFTER_CONVERT)
-            verify(copy, sourceIds, rewrite.rows, sourceSeq)?.let { fail("Verify failed: $it") }
-            copy.now { it.setMigrationDone(now()) }
-            doneGeneration = generation
-            crash(UpgradeFault.AFTER_DONE)
-            files.writeDone(generation, now())
-            crash(UpgradeFault.AFTER_DONE_RECORD)
-            files.writeMarker(Stage2Marker(STAGE2_DONE, generation = generation, atMs = now()))
-            crash(UpgradeFault.AFTER_MARKER)
-            passed = true
-            return UpgradeOutcome.Done(generation, copy, rewrite.rows.size, rewrite.curveless, rewrite.profileless)
-        } finally {
-            if (!passed) runCatching { copy.now { it.closeAll() } }
+        copy = c
+        val sourceIds = idsOf(from)
+        val r = rewrite(c, sourceIds)
+        crash(UpgradeFault.AFTER_CONVERT)
+        verify(c, sourceIds, r.rows, sourceSeq)?.let { fail("Verify failed: $it") }
+        rewrite = r
+    }
+
+    private fun finishOrFail(late: Collection<String>): UpgradeOutcome {
+        val c = copy ?: fail("the copy isn't ready")
+        val r = rewrite ?: fail("the copy isn't ready")
+        val caught = if (late.isEmpty()) Rewrite(emptyMap(), emptyList(), emptyList()) else catchUp(c, late.toSortedSet())
+        c.now { it.setMigrationDone(now()) }
+        doneGeneration = generation
+        crash(UpgradeFault.AFTER_DONE)
+        files.writeDone(generation, now())
+        crash(UpgradeFault.AFTER_DONE_RECORD)
+        files.writeMarker(Stage2Marker(STAGE2_DONE, generation = generation, atMs = now()))
+        crash(UpgradeFault.AFTER_MARKER)
+        copy = null
+        return UpgradeOutcome.Done(generation, c, r.rows.size + caught.rows.size, r.curveless + caught.curveless, r.profileless + caught.profileless)
+    }
+
+    /**
+     * The rows [ids] that stage 2's journal wrote into generation n after the
+     * copy, into the copy as n holds them now: each in the core's shape (a
+     * row the core wrote as it is), one n no longer holds removed; then each
+     * checked as step 3 checks a row.
+     */
+    private fun catchUp(c: HistoryDbBridge, ids: Set<String>): Rewrite {
+        val out = HashMap<String, Rewritten>()
+        val curveless = ArrayList<String>()
+        val profileless = ArrayList<String>()
+        for (chunk in ids.toList().chunked(batch)) {
+            val theirs = from.now { it.get(chunk) }.associate { it.id to it.rowJson }
+            val gone = chunk.filter { it !in theirs }
+            if (gone.isNotEmpty()) c.now { it.delete(gone) }
+            val flat = theirs.filterValues { !isNativeRow(it) }.keys.toList()
+            val heavy = if (flat.isEmpty()) emptyMap() else from.now { it.heavy(flat) }.associateBy { it.id }
+            val rows = theirs.map { (id, raw) ->
+                if (!isNativeRow(raw)) {
+                    val (row, rewritten) = convert(id, raw, heavy[id], curveless, profileless)
+                    out[id] = rewritten
+                    row
+                } else {
+                    raw
+                }
+            }
+            if (rows.isNotEmpty()) c.now { it.upsert(rows.map { HistoryRowIn(rowJson = it, heavy = null, pulled = false) }) }
+            val mine = c.now { it.get(chunk) }.associate { it.id to it.rowJson }
+            for (id in gone) if (id in mine) fail("Verify failed: row $id is still in the copy after its delete")
+            c.now { it.heavy(chunk) }.firstOrNull { it.id in out }?.let { fail("Verify failed: row ${it.id} kept its heavy parts outside the row") }
+            for ((id, source) in theirs) {
+                val stored = mine[id] ?: fail("Verify failed: row $id didn't land in the copy")
+                val r = out[id]
+                if (r == null) {
+                    if (stored != source) fail("Verify failed: row $id differs from the truth file's")
+                } else {
+                    checkRewritten(id, stored, source, heavy[id], r)?.let { fail("Verify failed: $it") }
+                }
+            }
         }
+        return Rewrite(out, curveless, profileless)
     }
 
     /**
@@ -239,35 +330,45 @@ internal class HistoryRowUpgrade(
             val sent = ArrayList<String>(rows.size)
             for (r in rows) {
                 if (UpgradeFault.SKIP_ROW in FAULTS && out.isEmpty() && sent.isEmpty()) continue
-                val samples = when (val s = series.peek(r.id)) {
-                    is SeriesRead.Found -> s.samples
-                    SeriesRead.Absent -> emptyList()
-                    SeriesRead.Corrupt -> emptyList<TelemetrySample>().also { curveless += r.id }
-                    is SeriesRead.Unavailable -> fail("the curve of ${r.id} couldn't be read: ${s.error}")
-                }
-                val h = heavy[r.id]
-                val whole = tables.decodeRow(r.rowJson).shot.copy(
-                    samples = samples,
-                    profile = tables.decodeProfile(h?.profileJson),
-                    brewSeries = tables.decodeBrewSeries(h?.brewSeriesJson),
-                )
-                var row = wireShotJson(whole, forBackup = true).toString()
-                var profileLeft = false
-                if (whole.profile != null && runCatching { tables.decodeRow(row) }.isFailure) {
-                    val bare = wireShotJson(whole.copy(profile = null), forBackup = true).toString()
-                    if (runCatching { tables.decodeRow(bare) }.isSuccess) {
-                        row = bare
-                        profileLeft = true
-                        profileless += r.id
-                    }
-                }
-                out[r.id] = Rewritten(samples, profileLeft)
+                val (row, rewritten) = convert(r.id, r.rowJson, heavy[r.id], curveless, profileless)
+                out[r.id] = rewritten
                 sent += row
             }
             val missing = copy.now { it.upgradeRows(sent) }
             if (missing.isNotEmpty()) fail("${missing.size} rows left the copy while it was written")
         }
         return Rewrite(out, curveless, profileless)
+    }
+
+    /**
+     * Flat row [id] ([rowJson], its `shot_heavy` parts [h], its curve from
+     * `shot-series/`) in the core's shape. A curve file that won't decode goes
+     * on [curveless], a profile the core can't read on [profileless], each
+     * left out of the row; a curve that can't be read now fails the try.
+     */
+    private fun convert(id: String, rowJson: String, h: coffee.crema.core.HistoryHeavyRow?, curveless: MutableList<String>, profileless: MutableList<String>): Pair<String, Rewritten> {
+        val samples = when (val s = series.peek(id)) {
+            is SeriesRead.Found -> s.samples
+            SeriesRead.Absent -> emptyList()
+            SeriesRead.Corrupt -> emptyList<TelemetrySample>().also { curveless += id }
+            is SeriesRead.Unavailable -> fail("the curve of $id couldn't be read: ${s.error}")
+        }
+        val whole = tables.decodeRow(rowJson).shot.copy(
+            samples = samples,
+            profile = tables.decodeProfile(h?.profileJson),
+            brewSeries = tables.decodeBrewSeries(h?.brewSeriesJson),
+        )
+        var row = wireShotJson(whole, forBackup = true).toString()
+        var profileLeft = false
+        if (whole.profile != null && runCatching { tables.decodeRow(row) }.isFailure) {
+            val bare = wireShotJson(whole.copy(profile = null), forBackup = true).toString()
+            if (runCatching { tables.decodeRow(bare) }.isSuccess) {
+                row = bare
+                profileLeft = true
+                profileless += id
+            }
+        }
+        return row to Rewritten(samples, profileLeft)
     }
 
     /** Step 3. Null when it passes, else which check failed. */
@@ -339,6 +440,31 @@ internal class HistoryRowUpgrade(
     }
 
     companion object {
+        /**
+         * An earlier try's copy above generation [from] that a kill or a
+         * force-stop left (not done: never the truth), deleted, so the space
+         * it holds counts as free when the upgrade measures it. A finished
+         * copy, a newer build's or one that won't open is left as it is.
+         */
+        fun dropLeftovers(files: Stage2Files, from: Int) {
+            var g = from + 1
+            while (true) {
+                val f = files.db(g)
+                when (files.probe(f)) {
+                    FileProbe.Absent -> return
+                    FileProbe.Leftover -> {
+                        deleteFile(f)
+                        return
+                    }
+                    is FileProbe.Finished, is FileProbe.TooNew, is FileProbe.Unreadable -> g++
+                }
+            }
+        }
+
+        private fun deleteFile(f: java.io.File) {
+            for (suffix in listOf("", "-wal", "-shm", "-journal")) java.io.File(f.path + suffix).delete()
+        }
+
         /** Free space kept beyond the estimate, at the least: the store and the app go on writing. */
         const val MARGIN_BYTES = 64L * 1024 * 1024
 

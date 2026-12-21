@@ -252,7 +252,7 @@ class HistoryRowUpgradeTest {
 
     @Test fun `a shot saved while the upgrade runs lands in the new file`() = runBlocking<Unit> {
         plantFixture()
-        val late = HistoryFixtures.rows(1, samplesPer = 12, start = 1_800_000_000_000L).single().copy(id = "saved-meanwhile")
+        val late = HistoryFixtures.rows(1, samplesPer = 12, start = 1_800_000_000_000L).single().copy(id = "saved-meanwhile", profile = readableProfile())
         val s = store()
         HistoryRowUpgrade.duringForTest = {
             HistoryRowUpgrade.duringForTest = null
@@ -457,6 +457,8 @@ class HistoryRowUpgradeTest {
         val s = boot()
         assertEquals("after it", s.row(after.id)?.notes, "the line after it landed")
         assertEquals(refused, File(sqliteDir, Stage2Files.REFUSED_NAME).readText(), "the refused line, kept")
+        assertEquals(1, s.takeRefusedChanges(), "said, for History's notice")
+        assertEquals(0, s.takeRefusedChanges(), "once")
         assertEquals(1, markerGeneration(), "and the upgrade went ahead: ${s.lastError}")
     }
 
@@ -511,6 +513,56 @@ class HistoryRowUpgradeTest {
         s.closeForTest()
         val again = boot()
         assertWhole(again, fixtureShots() + pulled)
+    }
+
+    @Test fun `a rating and a delete made during the copy survive the switch`() = runBlocking<Unit> {
+        plantFixture()
+        val rated = fixtureShots()[7]
+        val deleted = fixtureShots()[8]
+        val s = store()
+        HistoryRowUpgrade.duringForTest = {
+            HistoryRowUpgrade.duringForTest = null
+            // Blocked: both wait in stage 2's journal, a flat line and a delete.
+            runBlocking {
+                s.save(listOf(rated.copy(rating = 4)))
+                s.delete(listOf(deleted.id))
+            }
+        }
+        s.loadAll()
+        assertEquals(1, markerGeneration(), "switched: ${s.lastError}")
+        assertTrue(!File(sqliteDir, Stage2Files.REFUSED_NAME).exists(), "nothing set aside")
+        assertEquals(0, s.takeRefusedChanges())
+        val expected = fixtureShots().filter { it.id != deleted.id }.map { if (it.id == rated.id) it.copy(rating = 4) else it }
+        assertWhole(s, expected)
+        s.closeForTest()
+        val again = boot()
+        assertWhole(again, expected)
+        again.closeForTest()
+        // n took the journal at the switch; the copy holds each row in the core's shape.
+        assertTrue(whole(1).values.all { isNativeRow(it.first) })
+    }
+
+    @Test fun `a copy a force-stop left doesn't count against the space the upgrade needs`() = runBlocking<Unit> {
+        plantFixture()
+        // The space the upgrade needs, as it records it when short.
+        var free = 1L
+        HistoryStore.freeSpaceForTest = { free }
+        boot().closeForTest()
+        val need = coreJson.decodeFromString(Stage2Marker.serializer(), marker.readText()).upgradeNeedBytes
+        assertTrue(need > 0)
+        // Just that much, and a force-stop just after the copy: its file stays.
+        free = need
+        HistoryRowUpgrade.FAULTS += UpgradeFault.AFTER_COPY
+        val killed = store()
+        assertTrue(runCatching { killed.loadAll() }.exceptionOrNull() is SimulatedCrash, "killed")
+        killed.closeForTest()
+        assertTrue(db(1).exists(), "the interrupted copy")
+        val leftover = db(1).length() + File(db(1).path + "-wal").length()
+        // Its space is the difference: free once it's gone.
+        HistoryStore.freeSpaceForTest = { if (db(1).exists()) need - leftover else need }
+        val s = boot()
+        assertEquals(1, markerGeneration(), "the copy gone, then upgraded: ${s.lastError}")
+        assertWhole(s, fixtureShots())
     }
 
     /** [id]'s series file, as the store names it. */

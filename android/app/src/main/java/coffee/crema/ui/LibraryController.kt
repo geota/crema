@@ -1457,6 +1457,10 @@ class LibraryController(
         merge: Boolean,
         session: List<ShotRow> = emptyList(),
     ): Int {
+        // A change the store's journal couldn't land and set aside is said, not only logged (#1262).
+        historyStore.takeRefusedChanges().takeIf { it > 0 }?.let { n ->
+            notify(if (n == 1) "1 change couldn't be saved" else "$n changes couldn't be saved")
+        }
         var madeHere: List<ShotRow> = emptyList()
         var newer: List<ShotRow> = emptyList()
         var dropped = 0
