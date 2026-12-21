@@ -7853,6 +7853,109 @@ fn json(output: CoreOutput) -> String {
         .unwrap_or_else(|_| r#"{"events":[],"commands":[]}"#.to_string())
 }
 
+// ----- MQTT (de1-mqtt, #826): JSON bridges; the shell owns the connection and the credentials -----
+
+/// An `MqttSettings` JSON in; `null`, or the reason they aren't valid as the error.
+///
+/// # Errors
+///
+/// Returns a [`CremaError`] on malformed input or settings that aren't valid.
+#[uniffi::export]
+pub fn mqtt_settings_check_json(settings_json: String) -> Result<String, CremaError> {
+    de1_mqtt::mqtt_settings_check_json(&settings_json).map_err(CremaError::from)
+}
+
+/// An `MqttMachineIdRequest` in; the machine id as a JSON string, or `null`.
+///
+/// # Errors
+///
+/// Returns a [`CremaError`] on malformed input or settings that aren't valid.
+#[uniffi::export]
+pub fn mqtt_machine_id_json(request_json: String) -> Result<String, CremaError> {
+    de1_mqtt::mqtt_machine_id_json(&request_json).map_err(CremaError::from)
+}
+
+/// An `MqttPublicationsRequest` in; an `MqttPublished` out: the messages to publish now, the memory for the next call, and when to call again.
+///
+/// # Errors
+///
+/// Returns a [`CremaError`] on malformed input or settings that aren't valid.
+#[uniffi::export]
+pub fn mqtt_publications_json(request_json: String) -> Result<String, CremaError> {
+    de1_mqtt::mqtt_publications_json(&request_json).map_err(CremaError::from)
+}
+
+/// An `MqttTarget` in; the retained `online` `Publication` for each connect.
+///
+/// # Errors
+///
+/// Returns a [`CremaError`] on malformed input or settings that aren't valid.
+#[uniffi::export]
+pub fn mqtt_online_json(target_json: String) -> Result<String, CremaError> {
+    de1_mqtt::mqtt_online_json(&target_json).map_err(CremaError::from)
+}
+
+/// An `MqttTarget` in; the last will `Publication` to connect with.
+///
+/// # Errors
+///
+/// Returns a [`CremaError`] on malformed input or settings that aren't valid.
+#[uniffi::export]
+pub fn mqtt_will_json(target_json: String) -> Result<String, CremaError> {
+    de1_mqtt::mqtt_will_json(&target_json).map_err(CremaError::from)
+}
+
+/// An `MqttDiscoveryRequest` in; Home Assistant's discovery `Publication`s.
+///
+/// # Errors
+///
+/// Returns a [`CremaError`] on malformed input or settings that aren't valid.
+#[uniffi::export]
+pub fn ha_discovery_json(request_json: String) -> Result<String, CremaError> {
+    de1_mqtt::ha_discovery_json(&request_json).map_err(CremaError::from)
+}
+
+/// An `MqttTarget` in; the `Publication`s that remove this machine from Home Assistant.
+///
+/// # Errors
+///
+/// Returns a [`CremaError`] on malformed input or settings that aren't valid.
+#[uniffi::export]
+pub fn ha_discovery_removal_json(target_json: String) -> Result<String, CremaError> {
+    de1_mqtt::ha_discovery_removal_json(&target_json).map_err(CremaError::from)
+}
+
+/// An `MqttTarget` in; the topics to subscribe to.
+///
+/// # Errors
+///
+/// Returns a [`CremaError`] on malformed input or settings that aren't valid.
+#[uniffi::export]
+pub fn mqtt_subscriptions_json(target_json: String) -> Result<String, CremaError> {
+    de1_mqtt::mqtt_subscriptions_json(&target_json).map_err(CremaError::from)
+}
+
+/// An `MqttCommandRequest` in; an `MqttInbound`: what the message asks.
+///
+/// # Errors
+///
+/// Returns a [`CremaError`] on malformed input or settings that aren't valid.
+#[uniffi::export]
+pub fn parse_mqtt_command_json(request_json: String) -> Result<String, CremaError> {
+    de1_mqtt::parse_mqtt_command_json(&request_json).map_err(CremaError::from)
+}
+
+/// The broker password Crema makes, from 20 bytes of the platform's secure
+/// random source (`SecureRandom`), as `xxxx-xxxx-xxxx-xxxx-xxxx`.
+///
+/// # Errors
+///
+/// Returns a [`CremaError`] unless there are exactly 20 bytes.
+#[uniffi::export]
+pub fn format_broker_password(bytes: Vec<u8>) -> Result<String, CremaError> {
+    de1_mqtt::format_broker_password(&bytes).map_err(CremaError::from)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

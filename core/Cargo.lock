@@ -426,6 +426,7 @@ dependencies = [
  "de1-app",
  "de1-domain",
  "de1-history",
+ "de1-mqtt",
  "de1-protocol",
  "de1-relay",
  "de1-relay-app",
@@ -482,6 +483,18 @@ dependencies = [
  "wasm-bindgen-futures",
  "wasm-bindgen-test",
  "web-sys",
+]
+
+[[package]]
+name = "de1-mqtt"
+version = "0.1.0"
+dependencies = [
+ "de1-domain",
+ "de1-protocol",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "typeshare-annotation",
 ]
 
 [[package]]
@@ -546,6 +559,7 @@ dependencies = [
  "de1-app",
  "de1-domain",
  "de1-history",
+ "de1-mqtt",
  "de1-protocol",
  "de1-relay",
  "getrandom",

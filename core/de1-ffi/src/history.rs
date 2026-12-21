@@ -2164,6 +2164,40 @@ impl HistoryDb {
         self.with(|s| s.put_heavy(&rows))
     }
 
+    /// The row upgrade's copy (Android, #1262): this finished truth file
+    /// into `dest`, marked `upgrading` as generation `generation`. Closed
+    /// when this returns; open it as `authority` to go on.
+    ///
+    /// # Errors
+    /// As [`HistoryDb::copy_to`]; `Refused` from a file that isn't a
+    /// finished truth file.
+    pub fn upgrade_copy_to(
+        &self,
+        dest: String,
+        journal: HistoryJournalMode,
+        generation: u32,
+    ) -> HResult<()> {
+        self.with(|s| {
+            s.upgrade_copy_to(
+                std::path::Path::new(&dest),
+                None,
+                journal.into(),
+                generation,
+            )
+        })
+    }
+
+    /// One batch of the row upgrade, in one transaction: each row, in the
+    /// core's shape, over the row with its id, and that row's `shot_heavy`
+    /// removed. Returns the ids the file doesn't hold. Only on an
+    /// `upgrading` file.
+    ///
+    /// # Errors
+    /// `Refused` on any other file; a store error class.
+    pub fn upgrade_rows(&self, rows: Vec<String>) -> HResult<Vec<String>> {
+        self.with(|s| s.upgrade_rows(&rows))
+    }
+
     /// `meta.late_ids`: rows that arrived with no series (step 9).
     ///
     /// # Errors

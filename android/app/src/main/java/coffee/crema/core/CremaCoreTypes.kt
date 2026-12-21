@@ -8329,6 +8329,388 @@ data class ModeTargets (
 	val flushTimeS: Float
 )
 
+/// The MQTT settings the core reads. No credentials: the shells keep the
+/// broker address, the username and the password, and the core never sees
+/// them.
+@Serializable
+data class MqttSettings (
+	/// The root of every plain topic: `<base>/<machine id>/…`.
+	val baseTopic: String,
+	/// Home Assistant discovery, on by default.
+	val discovery: Boolean,
+	/// Where Home Assistant reads discovery configs, and its status topic.
+	val discoveryPrefix: String,
+	/// The start of each entity's id, the `prefix` of the community card
+	/// (`DeastinY/decent-de1-card`), so it finds them with no YAML.
+	val entityPrefix: String,
+	/// `…/live` during a shot, steam, water and flush: opt-in.
+	val live: Boolean,
+	/// Commands from the broker (power, profile): off until the user turns
+	/// them on (B5).
+	val commands: Boolean,
+	/// Bean and profile names in what Crema publishes.
+	val includeNames: Boolean
+)
+
+/// DE1 substate. Discriminants match the firmware enum (see protocol §4.2):
+/// `0..=20` are operational substates, `200..=217` are error codes.
+@Serializable
+enum class SubState(val string: String) {
+	@SerialName("Ready")
+	Ready("Ready"),
+	@SerialName("Heating")
+	Heating("Heating"),
+	@SerialName("FinalHeating")
+	FinalHeating("FinalHeating"),
+	@SerialName("Stabilising")
+	Stabilising("Stabilising"),
+	@SerialName("Preinfusion")
+	Preinfusion("Preinfusion"),
+	@SerialName("Pouring")
+	Pouring("Pouring"),
+	@SerialName("Ending")
+	Ending("Ending"),
+	@SerialName("Steaming")
+	Steaming("Steaming"),
+	@SerialName("DescaleInit")
+	DescaleInit("DescaleInit"),
+	@SerialName("DescaleFillGroup")
+	DescaleFillGroup("DescaleFillGroup"),
+	@SerialName("DescaleReturn")
+	DescaleReturn("DescaleReturn"),
+	@SerialName("DescaleGroup")
+	DescaleGroup("DescaleGroup"),
+	@SerialName("DescaleSteam")
+	DescaleSteam("DescaleSteam"),
+	@SerialName("CleanInit")
+	CleanInit("CleanInit"),
+	@SerialName("CleanFillGroup")
+	CleanFillGroup("CleanFillGroup"),
+	@SerialName("CleanSoak")
+	CleanSoak("CleanSoak"),
+	@SerialName("CleanGroup")
+	CleanGroup("CleanGroup"),
+	/// The refill kit gave up on a refill (de1app's "Have we given up on a
+	/// refill?"): the tank still needs water. Not the `Refill` machine
+	/// state, which shares the value `0x11`. Earlier builds called this
+	/// `Refill`; the alias keeps reading that name (decaid `ac3e433d`).
+	@SerialName("RefillStopped")
+	RefillStopped("RefillStopped"),
+	@SerialName("PausedSteam")
+	PausedSteam("PausedSteam"),
+	@SerialName("UserNotPresent")
+	UserNotPresent("UserNotPresent"),
+	@SerialName("Puffing")
+	Puffing("Puffing"),
+	/// Died with a NaN.
+	@SerialName("ErrorNaN")
+	ErrorNaN("ErrorNaN"),
+	/// Died with an infinity.
+	@SerialName("ErrorInf")
+	ErrorInf("ErrorInf"),
+	/// Generic firmware error.
+	@SerialName("ErrorGeneric")
+	ErrorGeneric("ErrorGeneric"),
+	/// Accelerometer not responding or unlocked.
+	@SerialName("ErrorAcc")
+	ErrorAcc("ErrorAcc"),
+	/// Temperature sensor error.
+	@SerialName("ErrorTSensor")
+	ErrorTSensor("ErrorTSensor"),
+	/// Pressure sensor error.
+	@SerialName("ErrorPSensor")
+	ErrorPSensor("ErrorPSensor"),
+	/// Water-level sensor error.
+	@SerialName("ErrorWLevel")
+	ErrorWLevel("ErrorWLevel"),
+	/// DIP switches forced an error state.
+	@SerialName("ErrorDip")
+	ErrorDip("ErrorDip"),
+	/// An assertion failed.
+	@SerialName("ErrorAssertion")
+	ErrorAssertion("ErrorAssertion"),
+	/// An unsafe value was assigned.
+	@SerialName("ErrorUnsafe")
+	ErrorUnsafe("ErrorUnsafe"),
+	/// An invalid parameter was supplied.
+	@SerialName("ErrorInvalidParm")
+	ErrorInvalidParm("ErrorInvalidParm"),
+	/// External flash access error.
+	@SerialName("ErrorFlash")
+	ErrorFlash("ErrorFlash"),
+	/// Out of memory.
+	@SerialName("ErrorOom")
+	ErrorOom("ErrorOom"),
+	/// A realtime deadline was missed.
+	@SerialName("ErrorDeadline")
+	ErrorDeadline("ErrorDeadline"),
+	/// Current out of bounds (too high).
+	@SerialName("ErrorHiCurrent")
+	ErrorHiCurrent("ErrorHiCurrent"),
+	/// Not enough current.
+	@SerialName("ErrorLoCurrent")
+	ErrorLoCurrent("ErrorLoCurrent"),
+	/// Boot pressure test failed (no water?).
+	@SerialName("ErrorBootFill")
+	ErrorBootFill("ErrorBootFill"),
+	/// Front power switch is off.
+	@SerialName("ErrorNoAc")
+	ErrorNoAc("ErrorNoAc"),
+	/// A byte this build doesn't know, from [`StateInfo::parse`]. The
+	/// discriminant is outside the firmware's ranges and is never a decoded
+	/// value: [`TryFrom`] still rejects unknown bytes for strict callers. It
+	/// sits below `200` so it never reads as an error.
+	@SerialName("Unknown")
+	Unknown("Unknown"),
+}
+
+/// Crema's readiness, as the state topic and Home Assistant read it: the
+/// five-way readiness the shells show, plus what the machine is making.
+@Serializable
+enum class MqttReadiness(val string: String) {
+	@SerialName("not-connected")
+	NotConnected("not-connected"),
+	@SerialName("syncing")
+	Syncing("syncing"),
+	@SerialName("asleep")
+	Asleep("asleep"),
+	@SerialName("heating")
+	Heating("heating"),
+	@SerialName("ready")
+	Ready("ready"),
+	@SerialName("brewing")
+	Brewing("brewing"),
+	@SerialName("steaming")
+	Steaming("steaming"),
+	@SerialName("water")
+	Water("water"),
+	@SerialName("flushing")
+	Flushing("flushing"),
+}
+
+/// The last shot, as the state topic carries it.
+@Serializable
+data class MqttLastShot (
+	val yieldG: Float? = null,
+	val durationS: Float? = null,
+	val profile: String? = null,
+	/// ISO-8601 UTC.
+	val endedAt: String
+)
+
+/// What the shell should do with a just-completed shot — decided at the
+/// core boundary so both shells classify identically (previously each
+/// re-implemented the aborted rule and the cleaning-profile lookup).
+/// 
+/// The *mechanics* stay shell-side: `DiscardAborted` is held behind an
+/// undo toast (live side effects — bean debit, webhook — still run,
+/// because the dose was physically ground); `SkipCleaning` records
+/// nothing at all (nothing was ground — machine maintenance runs in the
+/// DE1's Espresso state, so a cleaning/backflush profile would otherwise
+/// be recorded as a shot; Decenza #1325, `maincontroller.cpp:1841-1853`).
+@Serializable
+enum class ShotDisposition(val string: String) {
+	/// A real shot — persist the history row, sync, capture.
+	@SerialName("Record")
+	Record("Record"),
+	/// An aborted pull (short AND light) — discard behind an undo.
+	@SerialName("DiscardAborted")
+	DiscardAborted("DiscardAborted"),
+	/// A cleaning/backflush run — record nothing.
+	@SerialName("SkipCleaning")
+	SkipCleaning("SkipCleaning"),
+}
+
+/// What [`shot_effects`] reads.
+@Serializable
+data class ShotEffectsInput (
+	/// The core's classification of the completion (`ShotCompleted`'s
+	/// `disposition`).
+	val disposition: ShotDisposition,
+	/// This device recorded the shot: the hub, or a device on its own. A
+	/// remote watching the hub's shot passes `false`.
+	val recordedHere: Boolean,
+	/// The shot is a replay of a capture, not a live pull.
+	val replay: Boolean
+)
+
+/// A shot that just completed, for `…/shot`.
+@Serializable
+data class MqttCompletedShot (
+	/// The history row's id: one publication per shot.
+	val id: String,
+	/// `ShotCompleted`'s facts: only a shot whose webhook fires publishes,
+	/// so never a replay or a remote's copy.
+	val effects: ShotEffectsInput,
+	/// ISO-8601 UTC.
+	val endedAt: String,
+	val profile: String? = null,
+	val bean: String? = null,
+	val doseG: Float? = null,
+	val yieldG: Float? = null,
+	val durationS: Float? = null,
+	val ratio: Float? = null,
+	val stopReason: String? = null
+)
+
+/// One live sample, for `…/live`.
+@Serializable
+data class MqttLiveSample (
+	/// Seconds into the shot, steam, water or flush.
+	val t: Float,
+	val pressure: Float? = null,
+	val flow: Float? = null,
+	val weight: Float? = null,
+	val groupC: Float? = null
+)
+
+/// What the shell knows now, from its snapshot.
+@Serializable
+data class MqttInputs (
+	/// The shell's monotonic clock, ms.
+	val nowMs: Long,
+	/// The DE1 is connected.
+	val connected: Boolean,
+	/// The DE1's state, `None` before the first. Published as de1app
+	/// names it (`Sleep`, `Idle`, `Espresso`, `Steam`, `HotWater`, …).
+	val state: MachineState? = null,
+	/// Its substate, published in snake case (`ready`, `heating`,
+	/// `final_heating`, `pouring`, …).
+	val substate: SubState? = null,
+	val readiness: MqttReadiness,
+	/// A firmware flash holds the DE1: `machine_state` reads `updating`
+	/// and commands are refused.
+	val firmwareUpdate: Boolean,
+	val groupC: Float? = null,
+	val steamC: Float? = null,
+	val tankMl: Float? = null,
+	val tankPct: Float? = null,
+	/// The water level in mm, the community card's default.
+	val tankMm: Float? = null,
+	/// Time to ready, s.
+	val readyInS: Float? = null,
+	val profile: String? = null,
+	val bean: String? = null,
+	val scaleConnected: Boolean,
+	val lastShot: MqttLastShot? = null,
+	/// From history, when the shell has it.
+	val shotsToday: UInt? = null,
+	val shotsWeek: UInt? = null,
+	val shotsMonth: UInt? = null,
+	val espressoCount: UInt? = null,
+	/// From maintenance tracking, when the shell has it.
+	val descaleDue: Boolean? = null,
+	val filterDue: Boolean? = null,
+	/// The machine error showing now, if any.
+	val machineError: String? = null,
+	/// The shot that just completed, until the shell drops it.
+	val completedShot: MqttCompletedShot? = null,
+	/// The newest live sample, while something pours.
+	val live: MqttLiveSample? = null
+)
+
+/// A pinned profile, as the profile select lists it.
+@Serializable
+data class MqttPinnedProfile (
+	val id: String,
+	val name: String
+)
+
+/// [`parse_mqtt_command_json`]'s request.
+@Serializable
+data class MqttCommandRequest (
+	val settings: MqttSettings,
+	val machineId: String,
+	val inputs: MqttInputs,
+	val pinned: List<MqttPinnedProfile>,
+	val topic: String,
+	/// The message's bytes as received, undecoded: the core alone decodes
+	/// them, strictly. A shell passes at most the first `MAX_PAYLOAD + 1`
+	/// bytes, so a longer message is refused without the bridge reading
+	/// it all.
+	val payload: List<UByte>,
+	/// The broker flagged it retained.
+	val retained: Boolean
+)
+
+/// The machine, for the device block.
+@Serializable
+data class MqttMachine (
+	/// The model after "DE1" (`PRO`, `XL`, …), if known.
+	val variant: String? = null,
+	/// The DE1's firmware version, if known.
+	val firmware: String? = null,
+	/// Crema's own version, for each config's `origin`.
+	val cremaVersion: String
+)
+
+/// [`ha_discovery_json`]'s request.
+@Serializable
+data class MqttDiscoveryRequest (
+	val settings: MqttSettings,
+	val machineId: String,
+	val machine: MqttMachine,
+	val pinned: List<MqttPinnedProfile>
+)
+
+/// [`mqtt_machine_id_json`]'s request.
+@Serializable
+data class MqttMachineIdRequest (
+	val serial: String? = null,
+	val bleAddress: String? = null
+)
+
+/// What the last call published, for the next one to diff against.
+@Serializable
+data class MqttMemory (
+	/// The state payload last published.
+	val state: String? = null,
+	val stateAtMs: Long? = null,
+	val liveAtMs: Long? = null,
+	/// The id of the last shot published.
+	val shotId: String? = null,
+	/// The machine error last published, while it shows.
+	val machineError: String? = null
+)
+
+/// [`mqtt_publications_json`]'s request.
+@Serializable
+data class MqttPublicationsRequest (
+	val settings: MqttSettings,
+	val machineId: String,
+	/// The last answer's memory; the default after a (re)connect.
+	val memory: MqttMemory? = null,
+	val inputs: MqttInputs
+)
+
+/// One message for the shell to publish.
+@Serializable
+data class Publication (
+	val topic: String,
+	/// UTF-8; empty removes a retained message.
+	val payload: String,
+	val retain: Boolean,
+	/// 0 or 1.
+	val qos: UByte
+)
+
+/// [`mqtt_publications`]' answer.
+@Serializable
+data class MqttPublished (
+	val publications: List<Publication>,
+	/// For the next call.
+	val memory: MqttMemory,
+	/// When to call again for a change the throttle held back.
+	val dueAtMs: Long? = null
+)
+
+/// The settings and the machine they publish for.
+@Serializable
+data class MqttTarget (
+	val settings: MqttSettings,
+	val machineId: String
+)
+
 /// The request pacer: a GCRA bucket of [`PACE_BURST`] with one token every
 /// [`PACE_INTERVAL_MS`], plus a rate-limit cooldown. Persist it every tenth
 /// request and when a run stops.
@@ -11045,118 +11427,6 @@ data class SaverLine (
 	val tone: SaverTone
 )
 
-/// DE1 substate. Discriminants match the firmware enum (see protocol §4.2):
-/// `0..=20` are operational substates, `200..=217` are error codes.
-@Serializable
-enum class SubState(val string: String) {
-	@SerialName("Ready")
-	Ready("Ready"),
-	@SerialName("Heating")
-	Heating("Heating"),
-	@SerialName("FinalHeating")
-	FinalHeating("FinalHeating"),
-	@SerialName("Stabilising")
-	Stabilising("Stabilising"),
-	@SerialName("Preinfusion")
-	Preinfusion("Preinfusion"),
-	@SerialName("Pouring")
-	Pouring("Pouring"),
-	@SerialName("Ending")
-	Ending("Ending"),
-	@SerialName("Steaming")
-	Steaming("Steaming"),
-	@SerialName("DescaleInit")
-	DescaleInit("DescaleInit"),
-	@SerialName("DescaleFillGroup")
-	DescaleFillGroup("DescaleFillGroup"),
-	@SerialName("DescaleReturn")
-	DescaleReturn("DescaleReturn"),
-	@SerialName("DescaleGroup")
-	DescaleGroup("DescaleGroup"),
-	@SerialName("DescaleSteam")
-	DescaleSteam("DescaleSteam"),
-	@SerialName("CleanInit")
-	CleanInit("CleanInit"),
-	@SerialName("CleanFillGroup")
-	CleanFillGroup("CleanFillGroup"),
-	@SerialName("CleanSoak")
-	CleanSoak("CleanSoak"),
-	@SerialName("CleanGroup")
-	CleanGroup("CleanGroup"),
-	/// The refill kit gave up on a refill (de1app's "Have we given up on a
-	/// refill?"): the tank still needs water. Not the `Refill` machine
-	/// state, which shares the value `0x11`. Earlier builds called this
-	/// `Refill`; the alias keeps reading that name (decaid `ac3e433d`).
-	@SerialName("RefillStopped")
-	RefillStopped("RefillStopped"),
-	@SerialName("PausedSteam")
-	PausedSteam("PausedSteam"),
-	@SerialName("UserNotPresent")
-	UserNotPresent("UserNotPresent"),
-	@SerialName("Puffing")
-	Puffing("Puffing"),
-	/// Died with a NaN.
-	@SerialName("ErrorNaN")
-	ErrorNaN("ErrorNaN"),
-	/// Died with an infinity.
-	@SerialName("ErrorInf")
-	ErrorInf("ErrorInf"),
-	/// Generic firmware error.
-	@SerialName("ErrorGeneric")
-	ErrorGeneric("ErrorGeneric"),
-	/// Accelerometer not responding or unlocked.
-	@SerialName("ErrorAcc")
-	ErrorAcc("ErrorAcc"),
-	/// Temperature sensor error.
-	@SerialName("ErrorTSensor")
-	ErrorTSensor("ErrorTSensor"),
-	/// Pressure sensor error.
-	@SerialName("ErrorPSensor")
-	ErrorPSensor("ErrorPSensor"),
-	/// Water-level sensor error.
-	@SerialName("ErrorWLevel")
-	ErrorWLevel("ErrorWLevel"),
-	/// DIP switches forced an error state.
-	@SerialName("ErrorDip")
-	ErrorDip("ErrorDip"),
-	/// An assertion failed.
-	@SerialName("ErrorAssertion")
-	ErrorAssertion("ErrorAssertion"),
-	/// An unsafe value was assigned.
-	@SerialName("ErrorUnsafe")
-	ErrorUnsafe("ErrorUnsafe"),
-	/// An invalid parameter was supplied.
-	@SerialName("ErrorInvalidParm")
-	ErrorInvalidParm("ErrorInvalidParm"),
-	/// External flash access error.
-	@SerialName("ErrorFlash")
-	ErrorFlash("ErrorFlash"),
-	/// Out of memory.
-	@SerialName("ErrorOom")
-	ErrorOom("ErrorOom"),
-	/// A realtime deadline was missed.
-	@SerialName("ErrorDeadline")
-	ErrorDeadline("ErrorDeadline"),
-	/// Current out of bounds (too high).
-	@SerialName("ErrorHiCurrent")
-	ErrorHiCurrent("ErrorHiCurrent"),
-	/// Not enough current.
-	@SerialName("ErrorLoCurrent")
-	ErrorLoCurrent("ErrorLoCurrent"),
-	/// Boot pressure test failed (no water?).
-	@SerialName("ErrorBootFill")
-	ErrorBootFill("ErrorBootFill"),
-	/// Front power switch is off.
-	@SerialName("ErrorNoAc")
-	ErrorNoAc("ErrorNoAc"),
-	/// A byte this build doesn't know, from [`StateInfo::parse`]. The
-	/// discriminant is outside the firmware's ranges and is never a decoded
-	/// value: [`TryFrom`] still rejects unknown bytes for strict callers. It
-	/// sits below `200` so it never reads as an error.
-	@SerialName("Unknown")
-	Unknown("Unknown"),
-}
-
 /// Inputs that the saver needs from the shell's machine snapshot. No reading
 /// means no claim about the machine's state.
 @Serializable
@@ -11674,42 +11944,6 @@ data class ShotEffects (
 	/// When kept: offer the shot to the armed upload destinations (each
 	/// keeps its own gates).
 	val upload: Boolean
-)
-
-/// What the shell should do with a just-completed shot — decided at the
-/// core boundary so both shells classify identically (previously each
-/// re-implemented the aborted rule and the cleaning-profile lookup).
-/// 
-/// The *mechanics* stay shell-side: `DiscardAborted` is held behind an
-/// undo toast (live side effects — bean debit, webhook — still run,
-/// because the dose was physically ground); `SkipCleaning` records
-/// nothing at all (nothing was ground — machine maintenance runs in the
-/// DE1's Espresso state, so a cleaning/backflush profile would otherwise
-/// be recorded as a shot; Decenza #1325, `maincontroller.cpp:1841-1853`).
-@Serializable
-enum class ShotDisposition(val string: String) {
-	/// A real shot — persist the history row, sync, capture.
-	@SerialName("Record")
-	Record("Record"),
-	/// An aborted pull (short AND light) — discard behind an undo.
-	@SerialName("DiscardAborted")
-	DiscardAborted("DiscardAborted"),
-	/// A cleaning/backflush run — record nothing.
-	@SerialName("SkipCleaning")
-	SkipCleaning("SkipCleaning"),
-}
-
-/// What [`shot_effects`] reads.
-@Serializable
-data class ShotEffectsInput (
-	/// The core's classification of the completion (`ShotCompleted`'s
-	/// `disposition`).
-	val disposition: ShotDisposition,
-	/// This device recorded the shot: the hub, or a device on its own. A
-	/// remote watching the hub's shot passes `false`.
-	val recordedHere: Boolean,
-	/// The shot is a replay of a capture, not a live pull.
-	val replay: Boolean
 )
 
 /// Where a shot's grinder observation came from.
@@ -14768,6 +15002,83 @@ enum class ModeTap(val string: String) {
 	/// Nothing: a run ended too recently for a start.
 	@SerialName("nothing")
 	Nothing("nothing"),
+}
+
+/// Generated type representing the anonymous struct variant `SelectProfile` of the `MqttCommand` Rust enum
+@Serializable
+data class MqttCommandSelectProfileInner (
+	val id: String
+)
+
+/// A command to run.
+@Serializable
+sealed class MqttCommand {
+	/// Wake the DE1 if it is still asleep when written: only through
+	/// `CremaCore::headless_wake`, never the LAN remote's Wake (the same
+	/// write as Stop), which would end a shot started since the parse.
+	@Serializable
+	@SerialName("WakeIfAsleep")
+	object WakeIfAsleep: MqttCommand()
+	/// Put the DE1 to sleep if it is still resting when written: only
+	/// through `CremaCore::headless_sleep`, never the LAN remote's Sleep,
+	/// which would end a shot started since the parse.
+	@Serializable
+	@SerialName("SleepIfIdle")
+	object SleepIfIdle: MqttCommand()
+	/// Select this pinned profile, through the LAN remote's request path
+	/// and its gates.
+	@Serializable
+	@SerialName("SelectProfile")
+	data class SelectProfile(val content: MqttCommandSelectProfileInner): MqttCommand()
+}
+
+/// Generated type representing the anonymous struct variant `Run` of the `MqttInbound` Rust enum
+@Serializable
+data class MqttInboundRunInner (
+	val command: MqttCommand
+)
+
+/// Generated type representing the anonymous struct variant `Refused` of the `MqttInbound` Rust enum
+@Serializable
+data class MqttInboundRefusedInner (
+	val reason: String,
+	val publication: Publication
+)
+
+/// Generated type representing the anonymous struct variant `Ignored` of the `MqttInbound` Rust enum
+@Serializable
+data class MqttInboundIgnoredInner (
+	val reason: String
+)
+
+/// What one received message asks.
+@Serializable
+sealed class MqttInbound {
+	/// Run it.
+	@Serializable
+	@SerialName("Run")
+	data class Run(val content: MqttInboundRunInner): MqttInbound()
+	/// Already so (power ON on an awake DE1, OFF on a sleeping one, the
+	/// active profile): nothing to do and nothing to say.
+	@Serializable
+	@SerialName("Unchanged")
+	object Unchanged: MqttInbound()
+	/// Refused: publish `publication` and change nothing.
+	@Serializable
+	@SerialName("Refused")
+	data class Refused(val content: MqttInboundRefusedInner): MqttInbound()
+	/// Not run, and nothing to publish: log the reason. A retained command.
+	@Serializable
+	@SerialName("Ignored")
+	data class Ignored(val content: MqttInboundIgnoredInner): MqttInbound()
+	/// Home Assistant came online: publish discovery and the state again.
+	@Serializable
+	@SerialName("HomeAssistantOnline")
+	object HomeAssistantOnline: MqttInbound()
+	/// Not a topic this module reads.
+	@Serializable
+	@SerialName("NotOurs")
+	object NotOurs: MqttInbound()
 }
 
 /// Why a run stopped before the end of its work, with the rows it applied kept.

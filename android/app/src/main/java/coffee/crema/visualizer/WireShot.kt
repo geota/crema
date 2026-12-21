@@ -34,6 +34,20 @@ fun shotFinalWeight(shot: StoredShot): Float? {
     return weights.lastOrNull() ?: weights.maxOrNull() ?: shot.yieldG
 }
 
+/**
+ * [s] as the core's shape holds it ([wireShotJson]'s sample): a frame not
+ * known is frame 0, and an overlay channel at 0 is no signal (null). A backup
+ * writes every sample so, and so do history rows in the core's shape (#1262):
+ * a curve read back is checked against this.
+ */
+fun wireSample(s: coffee.crema.ui.TelemetrySample): coffee.crema.ui.TelemetrySample = s.copy(
+    frameNumber = s.frameNumber ?: 0,
+    weight = s.weight?.takeIf { it != 0f },
+    weightFlow = s.weightFlow?.takeIf { it != 0f },
+    resistance = s.resistance?.takeIf { it != 0f },
+    resistanceWeight = s.resistanceWeight?.takeIf { it != 0f },
+)
+
 /** Assemble the Rust wire `StoredShot` JSON for [shot]. Its grinder is the
  *  shot's own [StoredShot.grinderModel]: none is none, never the Settings
  *  grinder (REVIEW-FINAL S3).
