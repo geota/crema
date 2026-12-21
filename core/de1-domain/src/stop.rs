@@ -1292,6 +1292,98 @@ mod tests {
         assert!(jitter_stops_no_later(config, 128.0) > 5_000);
     }
 
+    /// Whether `config` with the kept-history backlog stops no later than
+    /// without it on `readings` (weighed, arrives) of a 4 g/s pour from
+    /// `from` g at 10 s, over targets `from + 2` to `from + 14` g; and how
+    /// many runs.
+    fn stops_no_later(
+        config: StopConfig,
+        from: f32,
+        readings: impl Fn() -> Vec<(u64, u64)>,
+        case: &str,
+    ) -> usize {
+        let cup = |t: u64| from + 4.0 * (ms(t).as_secs_f32() - 10.0);
+        let mut runs = 0;
+        for over in 0..120_u8 {
+            let target = from + 2.0 + f32::from(over) * 0.1;
+            let main = cup_at_stop_on(false, config, target, readings().into_iter(), cup);
+            let kept = cup_at_stop_on(true, config, target, readings().into_iter(), cup);
+            let (Some((main, _)), Some((kept, _))) = (main, kept) else {
+                panic!("no stop on {target} g: {case}");
+            };
+            runs += 1;
+            assert!(
+                kept <= main + 1e-4,
+                "{kept} g against {main} g: {case}, {target} g"
+            );
+        }
+        runs
+    }
+
+    /// #1166 review round 2: a 10 Hz scale that, after a gap, sends two
+    /// readings per notification every 200 ms. The first pair after the gap
+    /// read as a backlog and the later pairs merged, and hot water stopped
+    /// 0.74 g later than main.
+    #[test]
+    fn paired_notifications_after_a_gap_stop_no_later_than_main() {
+        let hot = StopConfig::hot_water(Duration::from_millis(380));
+        let espresso = StopConfig {
+            weight_lead: Duration::from_millis(750),
+            ..immediate_config()
+        };
+        for config in [hot, espresso] {
+            for first in [10_200, 10_300, 10_400, 10_500] {
+                for late in [5, 15, 40, 85] {
+                    let readings = || {
+                        let before = (0..=20_u64).map(|n| 8_000 + 100 * n).map(|t| (t, t));
+                        let after = (0..150_u64).map(|k| {
+                            let weighed = first + 100 * k;
+                            // Each pair arrives with its second reading.
+                            (
+                                weighed,
+                                if k % 2 == 0 {
+                                    weighed + 100 - late.min(99)
+                                } else {
+                                    weighed
+                                },
+                            )
+                        });
+                        before.chain(after).collect::<Vec<_>>()
+                    };
+                    let case = format!("first {first}, {late} ms apart");
+                    stops_no_later(config, 128.0, readings, &case);
+                }
+            }
+        }
+    }
+
+    /// #1166 review round 2: a 4 Hz scale pauses 900 ms, then weighs every
+    /// 100 ms. The live readings read as a backlog of the old pace and were
+    /// back-dated for 600 ms, and hot water stopped 1.2 g later than main.
+    #[test]
+    fn a_faster_pace_after_a_pause_stops_no_later_than_main() {
+        let hot = StopConfig::hot_water(Duration::from_millis(380));
+        let espresso = StopConfig {
+            weight_lead: Duration::from_millis(750),
+            ..immediate_config()
+        };
+        for config in [hot, espresso] {
+            for own in [200, 250] {
+                for pause in [700, 900, 1_000] {
+                    for pace in [50, 80, 100] {
+                        let readings = || {
+                            let before = (0..=12_u64).map(|n| 10_000 - own * (12 - n));
+                            let after = (0..200_u64).map(|k| 10_000 + pause + pace * k);
+                            before.chain(after).map(|t| (t, t)).collect::<Vec<_>>()
+                        };
+                        let case = format!("{own} ms, {pause} ms pause, then every {pace} ms");
+                        stops_no_later(config, 128.0, readings, &case);
+                    }
+                }
+            }
+        }
+    }
+
     /// #1166 review: OffsetMedian keeps main's rule. Its weight is the
     /// median of the window, which a spaced backlog doesn't move: a 5 Hz
     /// backlog stopped 1.6 g later than main.

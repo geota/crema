@@ -98,12 +98,13 @@ pub struct FlowEstimator {
     /// its arrival; a backlog can push the older ones back past zero.
     samples: VecDeque<Sample>,
     /// The backlog of a stall that cleared the window
-    /// ([`Self::reset_after_stall`]), or of any stall with
-    /// [`Self::with_kept_backlogs`], until a reading comes at the scale's
+    /// ([`Self::reset_after_stall`]), until a reading comes at the scale's
     /// own pace.
     backlog: Option<Backlog>,
     /// A stall that keeps the window opens a backlog too (#1166).
     kept_backlogs: bool,
+    /// The backlog of a stall that kept the window, while it lasts.
+    kept: Option<KeptBacklog>,
     /// Readings the window took since it was cleared or the scale relinked:
     /// only those tell how often this link's scale weighs.
     on_link: usize,
@@ -117,6 +118,37 @@ struct Sample {
     grams: f32,
     /// It stands for more than one.
     merged: bool,
+}
+
+/// The readings a scale took during a stall that kept the window, and
+/// sends after it (#1166). Its readings are the window's newest samples;
+/// each new one rebuilds them ([`FlowEstimator::place_kept`]).
+///
+/// - It opens only on a stall: a wait of more than [`STALL_INTERVALS`] of
+///   the scale's intervals.
+/// - A reading is the backlog's only when it comes in under half the
+///   interval after the one before, as Decenza counts fast arrivals. The
+///   first one that doesn't ends it, and none opens again without a new
+///   stall.
+/// - It holds at most as many readings as the scale can have weighed since
+///   the last one before the stall: that time over the interval, plus one.
+///   (A backlog drains while the scale weighs on, so its count grows with
+///   the time, not the stall's length alone.) One more, and they were live
+///   readings at a new pace: they all go back to their arrival times, and
+///   the backlog ends.
+/// - Until two readings have come fast, the readings stand as they arrived
+///   (merged as any others): a single fast reading is a notification that
+///   carried two, not a backlog.
+#[derive(Debug, Clone)]
+struct KeptBacklog {
+    /// The scale's interval on this link, ms.
+    interval_ms: i64,
+    /// When the last sample before the stall was placed, ms.
+    since_ms: i64,
+    /// Its readings, (arrival ms, grams), the one that ended the stall first.
+    readings: Vec<(i64, f32)>,
+    /// How many of the window's newest samples are its readings.
+    in_window: usize,
 }
 
 /// The readings a scale took during a stall and sends after it.
@@ -157,6 +189,7 @@ impl FlowEstimator {
             samples: VecDeque::with_capacity(WINDOW),
             backlog: None,
             kept_backlogs: false,
+            kept: None,
             on_link: 0,
         }
     }
@@ -185,6 +218,7 @@ impl FlowEstimator {
     pub fn reset(&mut self) {
         self.samples.clear();
         self.backlog = None;
+        self.kept = None;
         self.on_link = 0;
     }
 
@@ -193,6 +227,7 @@ impl FlowEstimator {
     /// the scale weighs ([`INTERVAL_FROM_SAMPLES`]).
     pub(crate) fn relinked(&mut self) {
         self.backlog = None;
+        self.kept = None;
         self.on_link = 0;
     }
 
@@ -231,32 +266,29 @@ impl FlowEstimator {
     }
 
     /// The backlog of a stall that keeps the window, if the reading at
-    /// `now_ms` ends one (#1166). Stricter than on a cleared window, where
-    /// the history is gone either way: a reading is the backlog's only when
-    /// it comes in under half the scale's interval, as Decenza counts fast
-    /// arrivals, and the interval is the scale's mean gap on this link
-    /// ([`Self::link_interval_ms`]). A live scale's readings come late by
-    /// less than half its interval, so after a pause they come in as live,
-    /// however they jitter.
-    fn kept_backlog_at(&self, now_ms: i64) -> Option<Backlog> {
+    /// `now_ms` ends one (#1166): see [`KeptBacklog`]. Stricter than on a
+    /// cleared window, where the history is gone either way.
+    fn kept_backlog_at(&self, now_ms: i64) -> Option<KeptBacklog> {
         let interval_ms = self.link_interval_ms()?;
         let since_ms = self.samples.back()?.at_ms;
         let bursts = self.samples.iter().filter(|s| s.merged).count() * 2 > self.samples.len();
-        let stall = now_ms.saturating_sub(since_ms) > interval_ms.saturating_mul(STALL_INTERVALS);
-        (stall && !bursts).then_some(Backlog {
+        let stall_ms = now_ms.saturating_sub(since_ms);
+        let stall = stall_ms > interval_ms.saturating_mul(STALL_INTERVALS)
+            && stall_ms >= SAME_READING_WITHIN_MS;
+        (stall && !bursts).then(|| KeptBacklog {
             interval_ms,
-            fast_ms: interval_ms / 2,
             since_ms,
-            sent: 1,
+            readings: Vec::new(),
+            in_window: 0,
         })
     }
 
     /// How often the scale weighs, ms, from this link's readings in the
-    /// window: their mean gap, leaving out any stall (over
-    /// [`STALL_INTERVALS`] times the median). A mean, so a scale whose
-    /// readings alternate late and on time (140 and 60 ms) weighs every
-    /// 100 ms, where a median takes one of the two. None under
-    /// [`INTERVAL_FROM_SAMPLES`] of them.
+    /// window: their mean gap, leaving out gaps of 1.5 times the median or
+    /// more (a stall, or notifications missed at the link's start). A mean
+    /// of the rest, so a scale whose readings alternate late and on time
+    /// (140 and 60 ms) weighs every 100 ms, where a median takes one of the
+    /// two. None under [`INTERVAL_FROM_SAMPLES`] of them.
     fn link_interval_ms(&self) -> Option<i64> {
         let n = self.on_link.min(self.samples.len());
         if n < INTERVAL_FROM_SAMPLES {
@@ -269,8 +301,11 @@ impl FlowEstimator {
             .map(|(a, b)| b.at_ms.saturating_sub(a.at_ms))
             .collect();
         gaps.sort_unstable();
-        let most = gaps[gaps.len() / 2].saturating_mul(STALL_INTERVALS);
-        let paced: Vec<i64> = gaps.into_iter().filter(|g| *g <= most).collect();
+        let median = gaps[gaps.len() / 2];
+        let paced: Vec<i64> = gaps
+            .into_iter()
+            .filter(|g| g.saturating_mul(2) < median.saturating_mul(3))
+            .collect();
         let count = i64::try_from(paced.len()).ok()?;
         Some(paced.iter().sum::<i64>() / count).filter(|i| *i > 0)
     }
@@ -287,11 +322,13 @@ impl FlowEstimator {
             grams: weight,
             merged: false,
         };
+        if self.kept_reading(weight, now_ms) {
+            return self.estimate(weight);
+        }
         let backlog = self.backlog_gap(now_ms);
         // A stall that keeps the window: the readings after this one may be
-        // its backlog. This one comes in as it arrived.
-        // OffsetMedian keeps main's rule: its weight is the window's
-        // median, which spacing the backlog doesn't move.
+        // its backlog. OffsetMedian keeps main's rule: its weight is the
+        // window's median, which spacing the backlog doesn't move.
         let opens =
             if self.kept_backlogs && self.algorithm == FlowAlgorithm::TheilSen && backlog.is_none()
             {
@@ -322,13 +359,92 @@ impl FlowEstimator {
         while self.samples.len() > WINDOW {
             self.samples.pop_front();
         }
-        if opens.is_some() {
-            self.backlog = opens;
+        if let Some(mut kept) = opens {
+            // This reading ended the stall: the backlog's first.
+            kept.readings.push((now_ms, weight));
+            kept.in_window = 1;
+            self.kept = Some(kept);
         }
+        self.estimate(weight)
+    }
+
+    fn estimate(&self, weight: f32) -> Estimate {
         match self.algorithm {
             FlowAlgorithm::OffsetMedian => self.offset_median_estimate(weight),
             FlowAlgorithm::TheilSen => self.theil_sen_estimate(weight),
         }
+    }
+
+    /// The reading at `now_ms`, if it is more of a kept backlog: it joins
+    /// it and the backlog's samples are placed again. A reading at the
+    /// scale's pace ends the backlog instead, and comes in as any other.
+    fn kept_reading(&mut self, weight: f32, now_ms: i64) -> bool {
+        let Some(mut kept) = self.kept.take() else {
+            return false;
+        };
+        let last = kept.readings.last().map_or(kept.since_ms, |r| r.0);
+        if now_ms.saturating_sub(last) >= kept.interval_ms / 2 {
+            return false;
+        }
+        kept.readings.push((now_ms, weight));
+        self.on_link += 1;
+        let weighed = now_ms.saturating_sub(kept.since_ms) / kept.interval_ms + 1;
+        let live = i64::try_from(kept.readings.len()).unwrap_or(i64::MAX) > weighed;
+        // Two fast readings make it a backlog; more than the stall could
+        // have weighed make them live, at their arrival times.
+        let spaced = kept.readings.len() >= 3 && !live;
+        self.place_kept(&mut kept, spaced);
+        if !live {
+            self.kept = Some(kept);
+        }
+        true
+    }
+
+    /// The backlog's readings in the window again: `spaced` at the scale's
+    /// interval back from the newest, which stays at its arrival, else as
+    /// they arrived, merged as any others. A spaced reading is never later
+    /// than its arrival, nor sooner than one interval after the sample
+    /// before it, so never before it was weighed.
+    fn place_kept(&mut self, kept: &mut KeptBacklog, spaced: bool) {
+        let keep = self.samples.len().saturating_sub(kept.in_window);
+        self.samples.truncate(keep);
+        let newest = kept.readings.last().map_or(0, |r| r.0);
+        let n = kept.readings.len();
+        let mut before = kept.since_ms;
+        let mut placed: Vec<Sample> = Vec::with_capacity(n);
+        for (i, &(arrived, grams)) in kept.readings.iter().enumerate() {
+            if spaced {
+                let back = i64::try_from(n - 1 - i).unwrap_or(i64::MAX);
+                let at = newest
+                    .saturating_sub(back.saturating_mul(kept.interval_ms))
+                    .max(before.saturating_add(kept.interval_ms))
+                    .min(arrived);
+                before = at;
+                placed.push(Sample {
+                    at_ms: at,
+                    grams,
+                    merged: false,
+                });
+            } else if let Some(last) = placed
+                .last_mut()
+                .filter(|s| arrived.saturating_sub(s.at_ms) < SAME_READING_WITHIN_MS)
+            {
+                last.grams = grams;
+                last.merged = true;
+            } else {
+                placed.push(Sample {
+                    at_ms: arrived,
+                    grams,
+                    merged: false,
+                });
+            }
+        }
+        kept.in_window = placed.len();
+        self.samples.extend(placed);
+        while self.samples.len() > WINDOW {
+            self.samples.pop_front();
+        }
+        kept.in_window = kept.in_window.min(self.samples.len());
     }
 
     /// How much sooner than the scale's own interval the reading at `now_ms`
@@ -482,6 +598,66 @@ mod tests {
     /// Helper: a `Duration` of `ms` milliseconds.
     fn ms(ms: u64) -> Duration {
         Duration::from_millis(ms)
+    }
+
+    /// #1166 review round 2: no reading is placed before it was weighed. A
+    /// new link that missed two notifications (0, 100, 200, 300, 600 ms)
+    /// read every 150 ms, and a reading weighed at 1,100 ms that came 40 ms
+    /// late, before one on time, was placed at 1,050 ms. Also a burst of
+    /// three after the stall, which spacing at 150 ms placed 100 ms before
+    /// it was weighed.
+    #[test]
+    fn a_kept_backlog_never_places_a_reading_before_it_was_weighed() {
+        for late in [10, 40, 45, 49, 100] {
+            for missed in [0, 1, 2] {
+                let mut estimator =
+                    FlowEstimator::new(FlowAlgorithm::TheilSen).with_kept_backlogs();
+                let start: Vec<i64> = (0..5 - missed).map(|n| n * 100).collect();
+                let mut weighed: Vec<i64> = start.clone();
+                weighed.push(600);
+                weighed.extend([1_100, 1_200, 1_300, 1_400]);
+                for &w in &weighed {
+                    // `late` past 50 ms: a burst, the three after the
+                    // stall arriving together at 1,300 ms.
+                    let arrives = match (w, late > 50) {
+                        (1_100, false) => w + late,
+                        (1_100 | 1_200, true) => 1_300 - (1_300 - w) / 20,
+                        _ => w,
+                    };
+                    estimator.update(w as f32 / 100.0, ms(arrives.unsigned_abs()));
+                    // A merged sample is main's rule: the newer weight at the
+                    // earlier reading's time.
+                    for s in estimator.samples.iter().filter(|s| !s.merged) {
+                        let was = (s.grams * 100.0).round() as i64;
+                        assert!(
+                            s.at_ms >= was,
+                            "{late} ms late, {missed} missed: weighed {was}, placed {}",
+                            s.at_ms
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// #1166 review round 2: a backlog reading is never placed sooner than
+    /// one interval after the sample before it. Four readings 350 to 380 ms
+    /// after a 10 Hz scale's last fit its count, but spaced back from the
+    /// newest the first would sit 80 ms after the last before the stall.
+    #[test]
+    fn a_kept_backlog_keeps_an_interval_after_the_sample_before() {
+        let mut estimator = FlowEstimator::new(FlowAlgorithm::TheilSen).with_kept_backlogs();
+        for t in (8_000..=10_000).step_by(100) {
+            estimator.update(t as f32 / 1000.0, ms(t));
+        }
+        for t in [10_350, 10_360, 10_370, 10_380] {
+            estimator.update(t as f32 / 1000.0, ms(t));
+        }
+        let times: Vec<i64> = estimator.samples.iter().map(|s| s.at_ms).collect();
+        assert!(
+            times.ends_with(&[10_000, 10_100, 10_200, 10_300, 10_380]),
+            "{times:?}"
+        );
     }
 
     /// The median report interval ignores one long gap: 100 ms readings with
