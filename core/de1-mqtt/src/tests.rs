@@ -107,6 +107,20 @@ fn a_machine_id_is_the_serial_else_a_hash_of_the_address() {
     assert!(check_machine_id(&a).is_ok());
     assert_eq!(machine_id(None, None), None);
     assert_eq!(machine_id(Some("###"), Some("::")), None);
+    // Older DE1s report serial 0: unknown, so the address decides and two of
+    // them don't share `crema/0/…`.
+    for zero in ["0", " 0 ", "000"] {
+        assert_eq!(
+            machine_id(Some(zero), Some("aa:bb:cc:dd:ee:ff")).unwrap(),
+            a
+        );
+    }
+    assert_ne!(
+        machine_id(Some("0"), Some("aa:bb:cc:dd:ee:ff")),
+        machine_id(Some("0"), Some("11:22:33:44:55:66"))
+    );
+    assert_eq!(machine_id(Some("0"), None), None);
+    assert_eq!(machine_id(Some("100"), None).as_deref(), Some("100"));
     assert!(check_machine_id("a/b").is_err());
     assert!(check_machine_id("").is_err());
 }
@@ -500,7 +514,7 @@ fn power_wakes_a_sleeping_de1_and_sleeps_an_idle_one() {
     assert_eq!(
         command(&asleep, "power/set", "ON"),
         MqttInbound::Run {
-            command: MqttCommand::Wake
+            command: MqttCommand::WakeIfAsleep
         }
     );
     assert_eq!(command(&asleep, "power/set", "OFF"), MqttInbound::Unchanged);
@@ -508,7 +522,7 @@ fn power_wakes_a_sleeping_de1_and_sleeps_an_idle_one() {
     assert_eq!(
         command(&idle, "power/set", " off\n"),
         MqttInbound::Run {
-            command: MqttCommand::Sleep
+            command: MqttCommand::SleepIfIdle
         }
     );
     assert_eq!(command(&idle, "power/set", "ON"), MqttInbound::Unchanged);
@@ -605,8 +619,8 @@ fn nothing_runs_past_the_gates() {
                     let asleep = matches!(state, MachineState::Sleep | MachineState::GoingToSleep);
                     let idle = matches!(state, MachineState::Idle | MachineState::SchedIdle);
                     match command {
-                        MqttCommand::Wake => assert!(asleep, "{case}"),
-                        MqttCommand::Sleep => {
+                        MqttCommand::WakeIfAsleep => assert!(asleep, "{case}"),
+                        MqttCommand::SleepIfIdle => {
                             assert!(idle && !readiness.making(), "{case}");
                         }
                         MqttCommand::SelectProfile { id } => {
@@ -760,14 +774,130 @@ fn a_retained_command_never_runs() {
 }
 
 #[test]
-fn a_refusal_echoes_at_most_64_characters() {
-    let idle = inputs();
-    let long = "x".repeat(10_000);
-    let MqttInbound::Refused { publication, .. } = command(&idle, "profile/set", &long) else {
-        panic!("not refused");
+fn a_refusal_never_echoes_the_payload() {
+    // A pinned name refused mid-shot, with names off: the event says which
+    // command and why, and nothing of what was sent.
+    let s = MqttSettings {
+        include_names: false,
+        ..settings()
     };
-    let payload: Value = serde_json::from_str(&publication.payload).unwrap();
-    assert_eq!(payload["payload"].as_str().unwrap().len(), 64);
+    let brewing = at(MachineState::Espresso, MqttReadiness::Brewing);
+    for (leaf, payload) in [
+        ("profile/set", "Other Profile"),
+        ("profile/set", "Secret blend"),
+        ("power/set", "Secret blend"),
+    ] {
+        let topic = format!("crema/{ID}/{leaf}");
+        let inbound = parse_mqtt_command(
+            &s,
+            ID,
+            &brewing,
+            &pinned(),
+            &topic,
+            payload.as_bytes(),
+            false,
+        )
+        .unwrap();
+        let MqttInbound::Refused {
+            reason,
+            publication,
+        } = inbound
+        else {
+            panic!("{leaf} {payload}: not refused");
+        };
+        assert!(!reason.contains(payload), "{reason}");
+        assert!(
+            !publication.payload.contains(payload),
+            "{}",
+            publication.payload
+        );
+        let event: Value = serde_json::from_str(&publication.payload).unwrap();
+        let mut keys: Vec<&str> = event
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["command", "event_type", "reason", "type"]);
+    }
+}
+
+#[test]
+fn a_payload_over_256_bytes_is_refused_unread() {
+    let idle = at(MachineState::Idle, MqttReadiness::Ready);
+    let padded = format!("{}OFF", " ".repeat(MAX_PAYLOAD));
+    assert_eq!(
+        refused(&command(&idle, "power/set", &padded)),
+        Some("The message is too long")
+    );
+    let exact = format!("{}OFF", " ".repeat(MAX_PAYLOAD - 3));
+    assert_eq!(
+        command(&idle, "power/set", &exact),
+        MqttInbound::Run {
+            command: MqttCommand::SleepIfIdle
+        }
+    );
+    // Home Assistant's status: too long is not "online".
+    let status = format!("online{}", " ".repeat(MAX_PAYLOAD));
+    let inbound = parse_mqtt_command(
+        &settings(),
+        ID,
+        &idle,
+        &pinned(),
+        "homeassistant/status",
+        status.as_bytes(),
+        false,
+    )
+    .unwrap();
+    assert_eq!(inbound, MqttInbound::NotOurs);
+}
+
+#[test]
+fn only_ascii_whitespace_is_trimmed_and_a_name_matches_exactly() {
+    let idle = at(MachineState::Idle, MqttReadiness::Ready);
+    assert_eq!(
+        command(&idle, "profile/set", "\tOther Profile\r\n"),
+        MqttInbound::Run {
+            command: MqttCommand::SelectProfile { id: "p-2".into() }
+        }
+    );
+    for lookalike in [
+        "Other Profile\u{00A0}",
+        "\u{2003}Other Profile",
+        "Other  Profile",
+        "other profile",
+    ] {
+        assert_eq!(
+            refused(&command(&idle, "profile/set", lookalike)),
+            Some("Unknown profile: not one of the pinned profiles"),
+            "{lookalike:?}"
+        );
+    }
+    assert_eq!(
+        refused(&command(&idle, "power/set", "OFF\u{00A0}")),
+        Some("Send ON or OFF")
+    );
+}
+
+#[test]
+fn power_never_maps_to_the_remotes_plain_wake_or_sleep() {
+    // The remote path's Wake is Stop's write; MQTT's power commands carry
+    // their write-time check in their names and their wire form.
+    let asleep = at(MachineState::Sleep, MqttReadiness::Asleep);
+    let idle = at(MachineState::Idle, MqttReadiness::Ready);
+    for (now, payload, want) in [
+        (&asleep, "ON", "WakeIfAsleep"),
+        (&idle, "OFF", "SleepIfIdle"),
+    ] {
+        let MqttInbound::Run { command: c } = command(now, "power/set", payload) else {
+            panic!("{payload}: not run");
+        };
+        let wire = serde_json::to_value(&c).unwrap();
+        assert_eq!(wire["type"], want);
+        assert!(serde_json::from_value::<MqttCommand>(json!({"type": "Wake"})).is_err());
+        assert!(serde_json::from_value::<MqttCommand>(json!({"type": "Sleep"})).is_err());
+    }
 }
 
 // ----- password -----
@@ -828,7 +958,7 @@ fn the_json_bridges_round_trip() {
     let inbound = parse_mqtt_command_json(&command.to_string()).unwrap();
     assert_eq!(
         inbound,
-        r#"{"type":"Run","content":{"command":{"type":"Wake"}}}"#
+        r#"{"type":"Run","content":{"command":{"type":"WakeIfAsleep"}}}"#
     );
     assert_eq!(
         mqtt_machine_id_json(r#"{"serial":"DE1-7"}"#).unwrap(),

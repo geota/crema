@@ -2,22 +2,37 @@
 //! Nothing else is ever offered: no shot, steam, water, flush, tare or
 //! recipe step start, which need someone at the machine.
 //!
-//! Two rules keep a broker from running the machine unasked:
+//! Three rules keep a broker from running the machine unasked:
 //! - **A power ON never reaches an awake DE1.** A LAN remote's wake is the
 //!   same write as its stop (`machineState IDLE`), so passing ON on would
 //!   end the shot, steam, water or flush under way. ON wakes only a DE1
 //!   that reads asleep; on any other it does nothing.
+//! - **Power goes through the one-way headless asks, never the LAN
+//!   remote's Wake or Sleep.** The DE1 can change between this parse and
+//!   the write: a shot can start. So [`MqttCommand::WakeIfAsleep`] and
+//!   [`MqttCommand::SleepIfIdle`] are checked again when written, by
+//!   `CremaCore::headless_wake` (writes only to a DE1 still asleep) and
+//!   `CremaCore::headless_sleep` (only to one still resting). There is no
+//!   plain wake or sleep here for a shell to map to the remote path.
 //! - **A retained command is never run.** The broker replays a retained
 //!   message to every new subscriber, so a stale `ON` left on
 //!   `power/set` would wake the DE1 each time Crema connects. The shells
 //!   also subscribe with MQTT 5's Retain Handling 2 where they can, so the
-//!   broker doesn't send them at all.
+//!   broker doesn't send them at all. A message published with the retain
+//!   flag to a live subscription arrives with it cleared (MQTT 3.1.1 and
+//!   5 §3.3.1.3): it is a command sent now, and runs like any other.
+//!
+//! A payload is at most [`MAX_PAYLOAD`] bytes, and only ASCII whitespace
+//! around it is trimmed: a profile name must then match a pinned one
+//! exactly. A refusal names the command and why, never the payload, so a
+//! profile name never reaches the event topic.
 //!
 //! [`parse_mqtt_command`] reads one message on a subscribed topic and says
 //! what to do. It refuses what this module can tell is refused (commands
 //! off, a busy or updating DE1, a profile that isn't pinned) and the shell
-//! publishes the refusal. What it lets through goes into the same request
-//! path as a LAN remote's, whose gates still apply.
+//! publishes the refusal. A profile pick it lets through goes into the same
+//! request path as a LAN remote's, whose gates still apply; power goes
+//! through the headless asks above.
 
 use de1_protocol::MachineState;
 use serde::{Deserialize, Serialize};
@@ -28,16 +43,21 @@ use crate::discovery::{MqttPinnedProfile, ha_status_topic, select_options};
 use crate::publish::{MqttInputs, MqttReadiness, Publication};
 use crate::settings::{MqttSettings, check_machine_id, topic};
 
-/// A command to run, through the LAN remote's request path.
+/// A command to run.
 #[typeshare]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "content")]
 pub enum MqttCommand {
-    /// Wake the sleeping DE1.
-    Wake,
-    /// Put the idle DE1 to sleep.
-    Sleep,
-    /// Select this pinned profile.
+    /// Wake the DE1 if it is still asleep when written: only through
+    /// `CremaCore::headless_wake`, never the LAN remote's Wake (the same
+    /// write as Stop), which would end a shot started since the parse.
+    WakeIfAsleep,
+    /// Put the DE1 to sleep if it is still resting when written: only
+    /// through `CremaCore::headless_sleep`, never the LAN remote's Sleep,
+    /// which would end a shot started since the parse.
+    SleepIfIdle,
+    /// Select this pinned profile, through the LAN remote's request path
+    /// and its gates.
     SelectProfile { id: String },
 }
 
@@ -64,8 +84,8 @@ pub enum MqttInbound {
     NotOurs,
 }
 
-/// The longest payload echoed back in a refusal.
-const MAX_ECHO: usize = 64;
+/// The longest payload read, in bytes. A longer one is refused unread.
+pub const MAX_PAYLOAD: usize = 256;
 
 /// The topics to subscribe to with these settings: the two command topics
 /// only while commands are on, and Home Assistant's status while discovery
@@ -109,10 +129,9 @@ pub fn parse_mqtt_command(
 ) -> Result<MqttInbound, String> {
     settings.check()?;
     check_machine_id(machine_id)?;
-    let text = String::from_utf8_lossy(payload);
-    let text = text.trim();
     if topic_name == ha_status_topic(settings) {
-        return Ok(if settings.discovery && text == "online" {
+        let text = (payload.len() <= MAX_PAYLOAD).then(|| ascii_trimmed(payload));
+        return Ok(if settings.discovery && text.as_deref() == Some("online") {
             MqttInbound::HomeAssistantOnline
         } else {
             MqttInbound::NotOurs
@@ -131,23 +150,15 @@ pub fn parse_mqtt_command(
             reason: format!("A retained message on {leaf} is never run"),
         });
     }
-    let refuse = |reason: &str| {
-        let echo: String = text.chars().take(MAX_ECHO).collect();
-        MqttInbound::Refused {
-            reason: reason.to_string(),
-            publication: Publication::event(
-                topic(settings, machine_id, "event"),
-                json!({
-                    "type": "command_refused",
-                    "event_type": "command_refused",
-                    "command": leaf,
-                    "payload": echo,
-                    "reason": reason,
-                })
-                .to_string(),
-            ),
-        }
+    let refuse = |reason: &str| MqttInbound::Refused {
+        reason: reason.to_string(),
+        publication: refusal(settings, machine_id, leaf, reason),
     };
+    if payload.len() > MAX_PAYLOAD {
+        return Ok(refuse("The message is too long"));
+    }
+    let text = ascii_trimmed(payload);
+    let text = text.as_str();
     if !settings.commands {
         return Ok(refuse("Commands are off in Crema"));
     }
@@ -167,7 +178,7 @@ pub fn parse_mqtt_command(
     if leaf == "power/set" {
         return Ok(match text.to_ascii_uppercase().as_str() {
             "ON" if asleep => MqttInbound::Run {
-                command: MqttCommand::Wake,
+                command: MqttCommand::WakeIfAsleep,
             },
             // Awake already. A remote's wake is the same write as its
             // stop, so passing it on would end what the DE1 is making.
@@ -175,7 +186,7 @@ pub fn parse_mqtt_command(
             "OFF" if asleep => MqttInbound::Unchanged,
             "OFF" if busy => refuse("Not while the DE1 is busy"),
             "OFF" => MqttInbound::Run {
-                command: MqttCommand::Sleep,
+                command: MqttCommand::SleepIfIdle,
             },
             _ => refuse("Send ON or OFF"),
         });
@@ -185,6 +196,7 @@ pub fn parse_mqtt_command(
     }
     let Some(profile) = select_options(pinned)
         .into_iter()
+        // Exactly the option the select advertises (the trimmed name).
         .find(|p| p.name.trim() == text)
     else {
         return Ok(refuse("Unknown profile: not one of the pinned profiles"));
@@ -200,4 +212,27 @@ pub fn parse_mqtt_command(
             id: profile.id.clone(),
         },
     })
+}
+
+/// `payload` as text, with only ASCII whitespace trimmed around it: a
+/// lookalike space (U+00A0) stays, so the name doesn't match.
+fn ascii_trimmed(payload: &[u8]) -> String {
+    String::from_utf8_lossy(payload)
+        .trim_matches(|c: char| c.is_ascii_whitespace())
+        .to_owned()
+}
+
+/// The `command_refused` event: the command and why. Never the payload, so
+/// a profile name never reaches the event topic.
+fn refusal(settings: &MqttSettings, machine_id: &str, leaf: &str, reason: &str) -> Publication {
+    Publication::event(
+        topic(settings, machine_id, "event"),
+        json!({
+            "type": "command_refused",
+            "event_type": "command_refused",
+            "command": leaf,
+            "reason": reason,
+        })
+        .to_string(),
+    )
 }

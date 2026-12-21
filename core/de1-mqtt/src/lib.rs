@@ -22,7 +22,7 @@ mod password;
 mod publish;
 mod settings;
 
-pub use command::{MqttCommand, MqttInbound, mqtt_subscriptions, parse_mqtt_command};
+pub use command::{MAX_PAYLOAD, MqttCommand, MqttInbound, mqtt_subscriptions, parse_mqtt_command};
 pub use discovery::{
     MAX_SELECT_OPTIONS, MqttMachine, MqttPinnedProfile, ha_discovery, ha_discovery_removal,
     ha_status_topic,

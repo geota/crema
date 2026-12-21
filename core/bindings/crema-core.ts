@@ -14146,13 +14146,24 @@ export enum ModeTap {
 	Nothing = "nothing",
 }
 
-/** A command to run, through the LAN remote's request path. */
+/** A command to run. */
 export type MqttCommand = 
-	/** Wake the sleeping DE1. */
-	| { type: "Wake", content?: undefined }
-	/** Put the idle DE1 to sleep. */
-	| { type: "Sleep", content?: undefined }
-	/** Select this pinned profile. */
+	/**
+	 * Wake the DE1 if it is still asleep when written: only through
+	 * `CremaCore::headless_wake`, never the LAN remote's Wake (the same
+	 * write as Stop), which would end a shot started since the parse.
+	 */
+	| { type: "WakeIfAsleep", content?: undefined }
+	/**
+	 * Put the DE1 to sleep if it is still resting when written: only
+	 * through `CremaCore::headless_sleep`, never the LAN remote's Sleep,
+	 * which would end a shot started since the parse.
+	 */
+	| { type: "SleepIfIdle", content?: undefined }
+	/**
+	 * Select this pinned profile, through the LAN remote's request path
+	 * and its gates.
+	 */
 	| { type: "SelectProfile", content: {
 	id: string;
 }};
