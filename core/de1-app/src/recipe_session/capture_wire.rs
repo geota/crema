@@ -908,14 +908,17 @@ impl CremaCore {
         else {
             return encode(&None::<RecipeCaptureCommit>);
         };
-        self.recipe_ack_entry(&entry)?;
         let RecipeCaptureEntry::Session {
             change, revision, ..
-        } = entry
+        } = &entry
         else {
             unreachable!("matched above")
         };
-        encode(&session_capture(*change, revision.as_ref(), &facts)?)
+        // Built before the entry leaves the queue: a capture that can't be
+        // built (facts on a numbered entry) must not cost the entry.
+        let capture = session_capture((**change).clone(), revision.as_ref(), &facts)?;
+        self.recipe_ack_entry(&entry)?;
+        encode(&capture)
     }
     /// Hand input to the current actual runner. Select the *frozen* cup bag
     /// from the current local library cut, never the next selected bag.

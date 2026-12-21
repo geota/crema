@@ -1343,6 +1343,17 @@ fn landed_receipt(
     }))
 }
 
+/// Whether the store's last receipt is `c`'s own, set aside.
+fn set_aside_receipt(
+    conn: &Connection,
+    c: &RecipeCaptureCommit,
+) -> std::result::Result<bool, Fail> {
+    let hash = fingerprint(c)?;
+    Ok(read_receipt(conn)?.is_some_and(|r| {
+        r.set_aside && r.checkpoint.stamp == c.checkpoint.stamp && r.fingerprint == hash
+    }))
+}
+
 fn library_effects(
     conn: &Connection,
     c: &RecipeCaptureCommit,
@@ -1351,6 +1362,11 @@ fn library_effects(
     bags: &[de1_domain::BrewDebitBag],
 ) -> std::result::Result<RecipeCaptureLibraryEffects, Fail> {
     use RecipeCaptureLibraryEffects::{AlreadyApplied, Apply, Blocked, NoChange};
+    // A set-aside entry, delivered again after a kill: its plain debits
+    // were the shell's to apply with the verdict, and it has no others.
+    if item.is_none() && set_aside_receipt(conn, c)? {
+        return Ok(NoChange);
+    }
     if landed_receipt(conn, c, item)?.is_none() {
         return Ok(Blocked {
             reason: "No exact committed capture receipt".into(),
@@ -1698,6 +1714,10 @@ impl Store {
     /// entry aside for good and uses its number up, its new shots kept as
     /// plain rows; an entry from a history that is gone is discarded with
     /// nothing kept, so an erase never brings a shot back.
+    ///
+    /// The caller writes one entry at a time, the head of its inbox, and
+    /// settles its library effects ([`Store::recipe_entry_library_effects`])
+    /// before the next: only the latest receipt proves an entry's debit.
     ///
     /// # Errors
     /// Not a compatible authority, or a store failure: send it again.

@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use de1_domain::{BrewDebitBag, CaptureCheckpoint, ShotCaptureContext};
-use de1_history::capture::{RecipeCaptureCommit, RecipeCaptureEffectMarker};
+use de1_history::capture::{RecipeCaptureCommit, RecipeCaptureEffectMarker, RecipeCapturePlain};
 use de1_history::store::{
     OpenOptions, RecipeCaptureLibraryEffects, RecipeEntryWrite, Role, RowIn, Store,
 };
@@ -85,6 +85,24 @@ struct Ledger {
     backup: Option<(Vec<String>, BTreeMap<String, bool>)>,
     /// Restores by Merge and by Replace.
     restores: (u32, u32),
+    /// Plain shots whose debit a kill took before it was applied.
+    debit_lost: BTreeSet<String>,
+}
+
+/// The ids of a set-aside's plain shots that carry a debit.
+fn plain_debited(plain: &RecipeCapturePlain) -> Vec<String> {
+    plain
+        .parts
+        .iter()
+        .filter(|p| p.debit.is_some())
+        .filter_map(|p| p.row_json.as_deref())
+        .map(|row| {
+            serde_json::from_str::<Value>(row).unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect()
 }
 
 struct Model {
@@ -94,6 +112,9 @@ struct Model {
     core: CremaCore,
     /// The consumer's memory: whether the inbox head is written.
     head_written: bool,
+    /// The consumer's memory: a set-aside head's plain shots, whose debits
+    /// it applies before letting the head go.
+    plain_pending: Option<RecipeCapturePlain>,
     /// A verdict was given: the route reopens once everything is written.
     reseed: bool,
     /// How often, in percent, the store refuses an entry it would take.
@@ -169,6 +190,7 @@ impl Model {
             ledger: Ledger::default(),
             core: CremaCore::new(),
             head_written: false,
+            plain_pending: None,
             reseed: false,
             refusals: 0,
             now: 1_000,
@@ -201,6 +223,11 @@ impl Model {
         });
         self.core = core;
         self.head_written = false;
+        // Known gap until the debit table (PRs 4–6): a kill between a
+        // set-aside and its plain debits loses those debits.
+        for id in self.plain_pending.take().iter().flat_map(plain_debited) {
+            self.ledger.debit_lost.insert(id);
+        }
         self.reseed = false;
         // The inbox is written before the route opens.
         while self.deliver_step() {}
@@ -254,6 +281,7 @@ impl Model {
         self.ledger.numbers.clear();
         self.ledger.backup = None;
         self.head_written = false;
+        self.plain_pending = None;
         while self.deliver_step() {}
         self.open_route();
     }
@@ -404,7 +432,9 @@ impl Model {
 
     /// The consumer takes the core's head into the inbox, as one durable
     /// write (an unowned shot with its checkpoint, together), and only then
-    /// lets the core release it.
+    /// lets the core release it. A shot counts from here: before intake it
+    /// lives only in the core's memory, as today's FIFO, and the shells take
+    /// it in the same lane step that queued it.
     fn intake_step(&mut self) -> bool {
         let capture = self.core.recipe_pending_capture();
         let ctx = capture.map(|_| ctx(self.now));
@@ -478,6 +508,25 @@ impl Model {
             return true;
         };
         let commit: RecipeCaptureCommit = serde_json::from_str(&raw).unwrap();
+        if let Some(plain) = self.plain_pending.take() {
+            // The plain shots' debits, applied after the verdict.
+            for part in &plain.parts {
+                if let (Some(row), Some(debit)) = (&part.row_json, &part.debit) {
+                    let id = serde_json::from_str::<Value>(row).unwrap()["id"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned();
+                    assert_eq!(debit.before, self.durable.bag);
+                    self.ledger
+                        .debits
+                        .insert(id, debit.before - debit.remaining);
+                    self.durable.bag = debit.remaining;
+                }
+            }
+            self.durable.inbox.pop_front();
+            self.head_written = false;
+            return true;
+        }
         if !self.head_written {
             match self.durable.store.write_recipe_entry(&commit).unwrap() {
                 RecipeEntryWrite::Written => {
@@ -491,22 +540,9 @@ impl Model {
                 RecipeEntryWrite::SetAside { plain, .. } => {
                     self.note_number(&commit);
                     self.ledger.set_aside += 1;
-                    // The plain shots' debits, applied with the verdict.
-                    for part in &plain.parts {
-                        if let (Some(row), Some(debit)) = (&part.row_json, &part.debit) {
-                            let id = serde_json::from_str::<Value>(row).unwrap()["id"]
-                                .as_str()
-                                .unwrap()
-                                .to_owned();
-                            assert_eq!(debit.before, self.durable.bag);
-                            self.ledger
-                                .debits
-                                .insert(id, debit.before - debit.remaining);
-                            self.durable.bag = debit.remaining;
-                        }
-                    }
                     self.reseed = true;
-                    self.durable.inbox.pop_front();
+                    self.head_written = true;
+                    self.plain_pending = Some(plain);
                     return true;
                 }
                 RecipeEntryWrite::Discarded => {
@@ -646,7 +682,7 @@ impl Model {
         let spent: f32 = self.ledger.debits.values().sum();
         assert!((BAG_G - spent - self.durable.bag).abs() < 0.01);
         for (id, attributed) in &self.ledger.shots {
-            if *attributed {
+            if *attributed && !self.ledger.debit_lost.contains(id) {
                 assert!(self.ledger.debits.contains_key(id), "{id} debited once");
             }
         }
@@ -1029,4 +1065,24 @@ fn a_remote_tap_is_applied_once_whatever_its_session_does() {
     assert_eq!(m.core.recipe_waiting(), after);
     m.drain();
     assert!(m.durable.inbox.is_empty());
+}
+
+/// A take with the old route's facts can't build a numbered entry's
+/// capture; the entry stays queued rather than being lost.
+#[test]
+fn a_take_that_fails_keeps_the_entry() {
+    let mut m = Model::new(18);
+    assert_eq!(m.arm(&recipe(1)), Value::Null);
+    let waiting = m.core.recipe_waiting();
+    assert!(waiting > 0);
+    let facts = json!({"authority": m.durable.store.prepare_recipe_capture_authority().unwrap(),
+                       "expected": null, "marker": null, "bags": [], "fallbackDoseG": null});
+    assert!(m.core.recipe_take_session_json(&facts.to_string()).is_err());
+    assert_eq!(m.core.recipe_waiting(), waiting);
+    m.drain();
+    assert!(m.durable.inbox.is_empty() && m.core.recipe_waiting() == 0);
+    assert_eq!(
+        m.ledger.numbers,
+        (1..=m.ledger.numbers.len() as u64).collect::<Vec<_>>()
+    );
 }

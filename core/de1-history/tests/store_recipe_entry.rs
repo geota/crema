@@ -219,15 +219,18 @@ fn a_refused_entry_is_set_aside_with_its_shot_and_uses_up_its_number() {
         (after.open_run, after.session_json),
         (before.open_run, before.session_json)
     );
-    // It proves nothing for the library, and comes back as a no-op.
+    // It proves nothing for the recipe, and comes back as a no-op: a kill
+    // before the inbox lets go of it doesn't block the consumer, as its
+    // library effects settle with nothing (its plain debit went with the
+    // verdict).
     assert!(!s.recipe_capture_committed(&refused).unwrap());
-    assert!(matches!(
-        s.recipe_entry_library_effects(&refused, None, &[]).unwrap(),
-        RecipeCaptureLibraryEffects::Blocked { .. }
-    ));
     let seq = s.write_seq();
     assert_eq!(write(&mut s, &refused), RecipeEntryWrite::AlreadyWritten);
     assert_eq!(s.write_seq(), seq);
+    assert_eq!(
+        s.recipe_entry_library_effects(&refused, None, &[]).unwrap(),
+        RecipeCaptureLibraryEffects::NoChange
+    );
 
     // The next number is not held up by it.
     assert_eq!(
