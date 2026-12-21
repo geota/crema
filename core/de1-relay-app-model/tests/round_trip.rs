@@ -74,13 +74,13 @@ fn recipe_step_action() -> impl Strategy<Value = RecipeStepAction> {
 
 fn command() -> impl Strategy<Value = C> {
     prop_oneof![
+        any::<u64>().prop_map(|tapped_ms| C::StartShot { tapped_ms }),
+        any::<u64>().prop_map(|tapped_ms| C::StartSteam { tapped_ms }),
+        any::<u64>().prop_map(|tapped_ms| C::StartHotWater { tapped_ms }),
         prop::sample::select(vec![
-            C::StartShot,
             C::Stop,
             C::Wake,
             C::Sleep,
-            C::StartSteam,
-            C::StartHotWater,
             C::StartFlush,
             C::StartSteamRinse,
             C::StartDescale,

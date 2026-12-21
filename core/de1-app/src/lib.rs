@@ -2029,6 +2029,11 @@ impl CremaCore {
             self.preheat_link_lost = true;
         }
         self.scale.disconnect();
+        // The weight leg keeps its history across a relink, but tells the
+        // scale's pace again from the new link's readings (#1166).
+        if let Some(flow_stop) = self.auto_stop.as_mut() {
+            flow_stop.stop.scale_relinked();
+        }
         // No readings, no vessel (#669): the shell knows the scale went.
         let _ = self.vessel_cup_link_lost();
         self.cup_offer.relinked();

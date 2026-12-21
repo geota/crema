@@ -35,13 +35,50 @@ fn s(t: &str) -> Option<String> {
 
 #[test]
 fn machine_states() {
-    assert_eq!(ok("machineState", "ESPRESSO"), C::StartShot);
+    assert_eq!(
+        ok("machineState", "STEAM,12"),
+        C::StartSteam { tapped_ms: 12 }
+    );
+    assert_eq!(
+        ok("machineState", "HOT_WATER,0"),
+        C::StartHotWater { tapped_ms: 0 }
+    );
     assert_eq!(ok("machineState", "IDLE"), C::Stop);
     assert_eq!(ok("machineState", "SLEEP"), C::Sleep);
     assert_eq!(ok("machineState", "STEAM_RINSE"), C::StartSteamRinse);
     assert_eq!(encode_command(&C::Wake), w("machineState", "IDLE"));
-    assert_eq!(encode_command(&C::StartShot), w("startShot", ""));
-    for bad in ["", "espresso", "SCHEDULED_IDLE", "REFILL"] {
+    assert_eq!(
+        encode_command(&C::StartShot { tapped_ms: 7 }),
+        w("startShot", "7")
+    );
+    assert_eq!(
+        encode_command(&C::StartSteam {
+            tapped_ms: u64::MAX
+        }),
+        w("machineState", &format!("STEAM,{}", u64::MAX))
+    );
+    // X61: a start says when it was tapped. An older build's, without, is
+    // refused with words its user can act on; nothing else takes a time.
+    let update = "Update Crema on this device to start the machine from it";
+    assert_eq!(refused("machineState", "STEAM"), update);
+    assert_eq!(refused("machineState", "HOT_WATER"), update);
+    assert_eq!(refused("startShot", ""), update);
+    for bad in [
+        "",
+        "espresso",
+        "ESPRESSO",
+        "ESPRESSO,1",
+        "SCHEDULED_IDLE",
+        "REFILL",
+        "IDLE,1",
+        "FLUSH,1",
+        "STEAM,",
+        "STEAM,-1",
+        "STEAM, 1",
+        "STEAM,1,2",
+        "STEAM,18446744073709551616",
+        "HOT_WATER,1x",
+    ] {
         refused("machineState", bad);
     }
     assert_eq!(
@@ -304,12 +341,15 @@ fn flags_ids_and_no_argument_verbs() {
     assert_eq!(refused("setActiveRecipe", "a\nb"), "malformed id");
     assert_eq!(ok("setActiveBean", ""), C::SetActiveBean { id: None });
     assert_eq!(refused("setActiveBean", "a\u{0}b"), "malformed id");
-    for v in [
-        "startShot",
-        "cancelMaintenance",
-        "tareScale",
-        "tareDoseScale",
-    ] {
+    assert_eq!(ok("startShot", "0"), C::StartShot { tapped_ms: 0 });
+    for bad in ["x", "-1", " 1", "1.5", "123456789012345678901"] {
+        assert_eq!(
+            refused("startShot", bad),
+            "startShot takes <tapped ms>",
+            "{bad:?}"
+        );
+    }
+    for v in ["cancelMaintenance", "tareScale", "tareDoseScale"] {
         ok(v, "");
         assert_eq!(refused(v, "x"), format!("{v} takes no arguments"));
     }

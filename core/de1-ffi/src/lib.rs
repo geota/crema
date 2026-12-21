@@ -5608,6 +5608,14 @@ impl CremaBridge {
     pub fn hub_apply_relay_command_json(&self, request: String) -> Result<String, CremaError> {
         self.recipe_output(self.local_recipe(|c| c.hub_apply_relay_command_json(&request)))
     }
+    /// Why this hub doesn't run a remote's plain Coffee, Steam or Hot water
+    /// tapped at `tapped_ms` on this hub's clock (X61), asked right before
+    /// it would run at `at_mono_ms`; `None` to run it.
+    pub fn hub_relay_start_refusal(&self, tapped_ms: u64, at_mono_ms: u64) -> Option<String> {
+        self.core()
+            .hub_relay_start_refusal(tapped_ms, at_mono_ms)
+            .map(str::to_owned)
+    }
     /// [`Self::recipe_action_json`] with an expected refusal as an ordinary
     /// result, `{"refused": message}`: it changed nothing and sent nothing.
     pub fn recipe_action_outcome_json(&self, request: String) -> Result<String, CremaError> {

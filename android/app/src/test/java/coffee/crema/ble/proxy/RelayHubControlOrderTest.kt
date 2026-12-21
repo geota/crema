@@ -135,7 +135,7 @@ class RelayHubControlOrderTest {
             }
             // A setting then a start, repeatedly: a swap would start on the old value.
             sendInOrder(hub, 40) { i ->
-                if (i % 2 == 1) Frame.Control(i.toLong(), "setQcGrind", "$i.0") else Frame.Control(i.toLong(), "startShot", "")
+                if (i % 2 == 1) Frame.Control(i.toLong(), "setQcGrind", "$i.0") else Frame.Control(i.toLong(), "startShot", "1")
             }
             val expected = (1..40).map { i ->
                 if (i % 2 == 1) "commit(${MachineCommand.SetGrind("$i.0")})" else "startShot"
@@ -217,7 +217,7 @@ class RelayHubControlOrderTest {
             val rx = CopyOnWriteArrayList<Frame>()
             io.launch { client.incoming().collect { rx += it } }
             awaitWelcome(rx)
-            client.send(Frame.Control(1, "startShot", ""))
+            client.send(Frame.Control(1, "startShot", "1"))
             withTimeout(5_000) { while (rx.none { it is Frame.ControlOk || it is Frame.ControlErr }) delay(5) }
             assertEquals(listOf<Frame>(Frame.ControlOk(1)), rx.filter { it is Frame.ControlOk || it is Frame.ControlErr })
             assertEquals(listOf("startShot"), actions.applied.toList())

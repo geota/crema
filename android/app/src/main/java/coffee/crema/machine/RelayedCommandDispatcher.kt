@@ -51,10 +51,12 @@ class RelayedCommandDispatcher(
         } catch (e: Throwable) {
             return refused(method, e.message ?: "control failed")
         }
-        val cmd = when (decoded) {
+        val valid = when (decoded) {
             is MachineCommandCodec.Decoded.Invalid -> return refused(method, decoded.reason)
-            is MachineCommandCodec.Decoded.Valid -> decoded.command
+            is MachineCommandCodec.Decoded.Valid -> decoded
         }
+        val cmd = valid.command
+        val tappedMs = valid.tappedMs
         when (cmd) {
             is MachineCommand.SetActiveRecipe ->
                 return recipe(method, origin, "See if the recipe is ready on ${hostName()}") { machine.pickRecipe(cmd, origin) }
@@ -62,7 +64,7 @@ class RelayedCommandDispatcher(
                 return recipe(method, origin, "Check the recipe on ${hostName()}") { machine.tapRecipe(cmd) }
             else -> Unit
         }
-        return order.withLock { withContext(lane) { run(method, cmd, origin) } }
+        return order.withLock { withContext(lane) { run(method, cmd, origin, tappedMs) } }
     }
 
     /**
@@ -116,16 +118,20 @@ class RelayedCommandDispatcher(
     /** Everything here runs inside one catch: a throw anywhere before or in
      *  the command becomes a refusal for this control instead of ending the
      *  peer's session. After the command ran, nothing can turn it into one. */
-    private fun run(method: String, cmd: MachineCommand.Relayable, origin: CommandOrigin): CommandOutcome = try {
-        runChecked(method, cmd, origin)
+    private fun run(method: String, cmd: MachineCommand.Relayable, origin: CommandOrigin, tappedMs: ULong?): CommandOutcome = try {
+        runChecked(method, cmd, origin, tappedMs)
     } catch (e: CancellationException) {
         throw e
     } catch (e: Throwable) {
         refused(method, e.message ?: "control failed")
     }
 
-    private fun runChecked(method: String, cmd: MachineCommand.Relayable, origin: CommandOrigin): CommandOutcome {
+    private fun runChecked(method: String, cmd: MachineCommand.Relayable, origin: CommandOrigin, tappedMs: ULong?): CommandOutcome {
         machine.notePeerActivity()
+        // A remote's Coffee, Steam or Hot water (X61): late, or while this
+        // hub's recipe runs, it is refused. Asked here, in its turn and right
+        // before it runs, so a wait for the lane counts towards its age.
+        if (tappedMs != null) machine.relayStartRefusal(tappedMs)?.let { return refused(method, it) }
         // A selection from the peer's own library that this one lacks would
         // leave the primary with no profile (or a dangling bean): refuse it
         // and change nothing here.
