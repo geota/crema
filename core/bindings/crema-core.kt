@@ -8624,8 +8624,11 @@ data class MqttCommandRequest (
 	val inputs: MqttInputs,
 	val pinned: List<MqttPinnedProfile>,
 	val topic: String,
-	/// The message as received, UTF-8.
-	val payload: String,
+	/// The message's bytes as received, undecoded: the core alone decodes
+	/// them, strictly. A shell passes at most the first `MAX_PAYLOAD + 1`
+	/// bytes, so a longer message is refused without the bridge reading
+	/// it all.
+	val payload: List<UByte>,
 	/// The broker flagged it retained.
 	val retained: Boolean
 )

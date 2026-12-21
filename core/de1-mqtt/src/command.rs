@@ -22,10 +22,14 @@
 //!   flag to a live subscription arrives with it cleared (MQTT 3.1.1 and
 //!   5 §3.3.1.3): it is a command sent now, and runs like any other.
 //!
-//! A payload is at most [`MAX_PAYLOAD`] bytes, and only ASCII whitespace
-//! around it is trimmed: a profile name must then match a pinned one
-//! exactly. A refusal names the command and why, never the payload, so a
-//! profile name never reaches the event topic.
+//! A payload is at most [`MAX_PAYLOAD`] bytes of valid UTF-8 (anything else
+//! is refused, never repaired into U+FFFD), and only ASCII whitespace around
+//! it is trimmed: a profile name must then match a pinned one exactly. A
+//! refusal names the command and why, never the payload, so a profile name
+//! never reaches the event topic. While the DE1 is busy a pick is refused
+//! before the name is looked up, so the reason never tells a pinned name
+//! from an unknown one. The cap runs on the bytes here; the shells check
+//! the size before they call the bridge, which decodes the whole payload.
 //!
 //! [`parse_mqtt_command`] reads one message on a subscribed topic and says
 //! what to do. It refuses what this module can tell is refused (commands
@@ -153,8 +157,10 @@ pub fn parse_mqtt_command(
     settings.check()?;
     check_machine_id(machine_id)?;
     if topic_name == ha_status_topic(settings) {
-        let text = (payload.len() <= MAX_PAYLOAD).then(|| ascii_trimmed(payload));
-        return Ok(if settings.discovery && text.as_deref() == Some("online") {
+        let text = (payload.len() <= MAX_PAYLOAD)
+            .then(|| ascii_trimmed(payload))
+            .flatten();
+        return Ok(if settings.discovery && text == Some("online") {
             MqttInbound::HomeAssistantOnline
         } else {
             MqttInbound::NotOurs
@@ -180,8 +186,9 @@ pub fn parse_mqtt_command(
     if payload.len() > MAX_PAYLOAD {
         return Ok(refuse("The message is too long"));
     }
-    let text = ascii_trimmed(payload);
-    let text = text.as_str();
+    let Some(text) = ascii_trimmed(payload) else {
+        return Ok(refuse("The message isn't valid UTF-8"));
+    };
     if !settings.commands {
         return Ok(refuse("Commands are off in Crema"));
     }
@@ -217,6 +224,11 @@ pub fn parse_mqtt_command(
     if text.is_empty() {
         return Ok(refuse("No profile name"));
     }
+    // Before the lookup: a pinned and an unknown name get the same answer
+    // mid-shot, so a broker client can't probe which names are pinned.
+    if busy {
+        return Ok(refuse("Not while the DE1 is busy"));
+    }
     let Some(profile) = select_options(pinned)
         .into_iter()
         // Exactly the option the select advertises (the trimmed name).
@@ -224,9 +236,6 @@ pub fn parse_mqtt_command(
     else {
         return Ok(refuse("Unknown profile: not one of the pinned profiles"));
     };
-    if busy {
-        return Ok(refuse("Not while the DE1 is busy"));
-    }
     if now.profile.as_deref().map(str::trim) == Some(text) {
         return Ok(MqttInbound::Unchanged);
     }
@@ -238,11 +247,12 @@ pub fn parse_mqtt_command(
 }
 
 /// `payload` as text, with only ASCII whitespace trimmed around it: a
-/// lookalike space (U+00A0) stays, so the name doesn't match.
-fn ascii_trimmed(payload: &[u8]) -> String {
-    String::from_utf8_lossy(payload)
-        .trim_matches(|c: char| c.is_ascii_whitespace())
-        .to_owned()
+/// lookalike space (U+00A0) stays, so the name doesn't match. `None` for
+/// invalid UTF-8, which is never repaired: a U+FFFD could match a name.
+fn ascii_trimmed(payload: &[u8]) -> Option<&str> {
+    std::str::from_utf8(payload)
+        .ok()
+        .map(|text| text.trim_matches(|c: char| c.is_ascii_whitespace()))
 }
 
 /// The `command_refused` event: the command and why. Never the payload, so
