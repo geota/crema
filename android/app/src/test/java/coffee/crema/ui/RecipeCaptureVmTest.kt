@@ -1049,8 +1049,10 @@ class RecipeCaptureVmTest {
 
     /** X62 (#1278 review): Start on the water step goes while the espresso
      *  before it is still being saved (the store held, as a slow save holds
-     *  it), its completion [delivered] to the shell or still on its way. The
-     *  espresso lands with its own step and run, the water on its own step. */
+     *  it) once its completion is in the shell's inbox; while it was still
+     *  on its way ([delivered] false), the core holding it, Start was
+     *  refused first. The espresso lands with its own step and run, the
+     *  water on its own step. */
     private fun startBehindShotInShell(delivered: Boolean) {
         val vm = setup(stepCount = 1, after = waterStep)
         val controller = VmHarness.library(vm)
@@ -1061,21 +1063,25 @@ class RecipeCaptureVmTest {
         assertEquals("s_water001", view()["current"]?.jsonPrimitive?.content)
         assertTrue(coffee.crema.persist.StoreLock.mutex.tryLock(), "the store is free to hold")
         try {
-            if (delivered) {
-                VmHarness.deliverCoreOutput(vm, shot)
-                VmHarness.drainCoreLane(vm)
-                VmHarness.idleUntil("the espresso queued for saving") { controller.recipeInboxKindsForTest == listOf("shot") }
-            } else assertEquals("shot", core.recipePendingKind(), "the espresso's completion is on its way")
-            assertTrue(VmHarness.rows(vm).isEmpty(), "the espresso isn't saved yet")
-
-            val answer = obj(assertNotNull(VmHarness.onMain("Start on the water step") {
+            fun start() = obj(assertNotNull(VmHarness.onMain("Start on the water step") {
                 controller.recipeStartMachine(runId, "s_water001", 14_000, 114_000)()
             }))
+            if (!delivered) {
+                // The core still holds it, not yet in the shell's inbox: not kept yet, so no Start.
+                assertEquals("shot", core.recipePendingKind(), "the espresso's completion is on its way")
+                assertEquals(LibraryController.STILL_SAVING, start()["refused"]?.jsonPrimitive?.content)
+            }
+            VmHarness.deliverCoreOutput(vm, shot)
+            VmHarness.drainCoreLane(vm)
+            VmHarness.idleUntil("the espresso queued for saving") { controller.recipeInboxKindsForTest == listOf("shot") }
+            assertNull(core.recipePendingKind())
+            assertTrue(VmHarness.rows(vm).isEmpty(), "the espresso isn't saved yet")
+
+            val answer = start()
             assertNull(answer["refused"], "$answer")
             VmHarness.deliverCoreOutput(vm, answer.getValue("output").toString())
             VmHarness.deliverCoreOutput(vm, core.onNotification(NotificationSource.DE1_STATE, byteArrayOf(6, 5), 15_000uL))
             VmHarness.deliverCoreOutput(vm, core.onNotification(NotificationSource.DE1_STATE, byteArrayOf(2, 0), 30_000uL))
-            if (!delivered) VmHarness.deliverCoreOutput(vm, shot)
             VmHarness.drainCoreLane(vm)
         } finally {
             coffee.crema.persist.StoreLock.mutex.unlock()
@@ -1097,7 +1103,7 @@ class RecipeCaptureVmTest {
         assertEquals(listOf("done", "done"), parts.indices.map { part(it, "status") }, "the water on its own step")
     }
 
-    @Test fun `a Start while the espresso's completion is on its way loses nothing`() = startBehindShotInShell(delivered = false)
+    @Test fun `a Start while the espresso's completion is on its way is refused, then goes`() = startBehindShotInShell(delivered = false)
 
     @Test fun `a Start while the espresso waits to be saved loses nothing`() = startBehindShotInShell(delivered = true)
 

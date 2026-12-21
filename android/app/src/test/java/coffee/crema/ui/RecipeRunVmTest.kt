@@ -547,7 +547,7 @@ class RecipeRunVmTest {
 
     /** A session armed on a water recipe on a DE1 that starts from the app,
      *  its requested states recorded in [asked]. */
-    private fun armedOnWater(asked: MutableList<Int>): MainViewModel {
+    private fun armedOnWater(asked: MutableList<Int>, prep: Boolean = false): MainViewModel {
         val vm = session()
         VmHarness.appStart(vm)
         val write: suspend (coffee.crema.core.WriteTarget, ByteArray, Boolean, () -> UInt?, (() -> Boolean)?, coffee.crema.ble.SettingWriteOrder.Place?) -> Boolean =
@@ -557,8 +557,18 @@ class RecipeRunVmTest {
             }
         CoreLane::class.java.getDeclaredField("writeDe1").apply { isAccessible = true }.set(VmHarness.coreLane(vm), write)
         val water = """{"id":"s_water001","kind":"water","amount":{"mode":"grams","value":120}}"""
-        vm.recipeRun.recipeDocJson = { id -> """{"v":1,"id":"$id","name":"Example water","steps":[$water],"createdAt":1,"updatedAt":1}""".takeIf { id == "recipe:example-water" } }
+        val steps = if (prep) """{"id":"s_setup001","kind":"instruction","body":"Prepare the cup"},$water""" else water
+        vm.recipeRun.recipeDocJson = { id -> """{"v":1,"id":"$id","name":"Example water","steps":[$steps],"createdAt":1,"updatedAt":1}""".takeIf { id == "recipe:example-water" } }
         assertTrue(arm(vm, "recipe:example-water"))
+        return vm
+    }
+
+    /** Started, and moved onto the water step: the run is live, nothing poured. */
+    private fun onWaterStep(asked: MutableList<Int>): MainViewModel {
+        val vm = armedOnWater(asked, prep = true)
+        assertTrue(act(vm, RunActionKind.Start))
+        assertTrue(act(vm, RunActionKind.Next))
+        VmHarness.idleUntil("on the water step") { run(vm).view?.current == "s_water001" && run(vm).view?.phase == RunPhase.Running }
         return vm
     }
 
@@ -589,6 +599,41 @@ class RecipeRunVmTest {
             end
         }
         VmHarness.idleUntil("End once the store is free") { ended.isCompleted }
+    }
+
+    /** X62: Start keeps its order and loses only the wait. An End queued
+     *  behind the store (a pick's, say) goes first; the Start after it waits
+     *  its turn and finds the run ended: no water. */
+    @Test fun `a Start behind a queued End waits its turn and is refused`() {
+        val asked = mutableListOf<Int>()
+        val vm = onWaterStep(asked)
+        val (end, start) = storeHeld {
+            val end = vm.viewModelScope.async { vm.recipeRun.act(RunActionKind.End) }
+            VmHarness.idle()
+            val start = vm.viewModelScope.async { vm.recipeRun.act(RunActionKind.StartMachine) }
+            repeat(10) { VmHarness.idle(); Thread.sleep(10) }
+            assertFalse(start.isCompleted, "Start waits its turn behind End")
+            end to start
+        }
+        VmHarness.idleUntil("End, then Start") { end.isCompleted && start.isCompleted }
+        assertTrue(VmHarness.onMain("End") { end.await() }, "End went")
+        assertFalse(VmHarness.onMain("Start") { start.await() }, "Start refused")
+        VmHarness.drainCoreLane(vm)
+        assertTrue(synchronized(asked) { HOT_WATER !in asked }, "no water: $asked")
+    }
+
+    /** X62: an espresso begun at the group head reaches the core as the DE1
+     *  reports it (no queue in the shell), so a Start after it, the store
+     *  held, sees the shot and is refused: no water during extraction. */
+    @Test fun `a Start after an espresso began at the group head is refused`() {
+        val asked = mutableListOf<Int>()
+        val vm = onWaterStep(asked)
+        storeHeld {
+            VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).onNotification(NotificationSource.DE1_STATE, byteArrayOf(4, 5), SystemClock.elapsedRealtime().toULong()))
+            assertFalse(VmHarness.onMain("Start, the store held", timeoutMs = 10_000) { vm.recipeRun.act(RunActionKind.StartMachine) }, "refused")
+            VmHarness.drainCoreLane(vm)
+        }
+        assertTrue(synchronized(asked) { HOT_WATER !in asked }, "no water: $asked")
     }
 
     /** X62 keeps Start's other checks: none goes out during a restore. */
