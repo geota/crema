@@ -66,10 +66,11 @@ fn a_stop_writes_the_idle_byte() {
     assert_eq!(byte(MachineState::Idle), 0x02);
 }
 
-/// A Stop tap during a flow is `Command::Stop`, the urgent lane; with no flow
-/// it's a plain Idle write.
+/// The user's Stop is `Command::Stop`, the urgent lane, with a flow running
+/// or not: the run may have ended under the finger (X60). To a sleeping
+/// machine Idle is a wake, a plain write.
 #[test]
-fn the_users_stop_is_a_stop_command_only_while_a_flow_runs() {
+fn the_users_stop_is_a_stop_command_unless_the_machine_sleeps() {
     let mut core = connected();
     report(&mut core, POURING, 2_000);
     let out = core.request_machine_state(MachineState::Idle);
@@ -78,8 +79,40 @@ fn the_users_stop_is_a_stop_command_only_while_a_flow_runs() {
 
     let mut core = connected();
     let out = core.request_machine_state(MachineState::Idle);
-    assert_eq!(stops(&out), 0);
-    assert_eq!(plain_writes(&out), [byte(MachineState::Idle)]);
+    assert_eq!(stops(&out), 1);
+    assert!(plain_writes(&out).is_empty());
+
+    for asleep in [[0, 0], [1, 0]] {
+        let mut core = connected();
+        report(&mut core, asleep, 2_000);
+        let out = core.request_machine_state(MachineState::Idle);
+        assert_eq!(stops(&out), 0, "{asleep:?}");
+        assert_eq!(plain_writes(&out), [byte(MachineState::Idle)], "{asleep:?}");
+    }
+}
+
+/// A Stop held down while the steam ends, released as a profile upload
+/// begins: the session has closed, and the Stop still goes on the urgent
+/// lane, ahead of the upload's writes, never held (#1271 review).
+#[test]
+fn a_stop_after_the_session_closed_is_not_held_behind_an_upload() {
+    let mut core = connected();
+    report(&mut core, STEAM, 2_000);
+    report(&mut core, IDLE, 3_000);
+    let _upload = core
+        .upload_profile(
+            &de1_domain::to_wire(&blank_profile(&BrewDefaults::default())),
+            Duration::from_millis(3_100),
+        )
+        .expect("an upload");
+    let out = core.request_machine_state(MachineState::Idle);
+    assert_eq!(stops(&out), 1, "{:?}", out.commands);
+    assert!(plain_writes(&out).is_empty());
+    assert!(
+        !out.events
+            .iter()
+            .any(|e| matches!(e, Event::MachineRequestHeld { .. }))
+    );
 }
 
 /// The core's own stop and its retries are `Command::Stop` too, hot water

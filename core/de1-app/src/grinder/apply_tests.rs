@@ -115,7 +115,7 @@ fn pick(core: &mut CremaCore, target: GrinderApplyTarget, now: u64) -> CoreOutpu
     core.grinder_pick_recipe(
         RecipeGrinderPick {
             target: Some(target),
-            other_model: None,
+            ..RecipeGrinderPick::default()
         },
         now,
     )
@@ -1547,8 +1547,8 @@ fn a_recipe_set_that_isnt_sent_says_why() {
     // For another model.
     let mut core = recipe_ready();
     let other = RecipeGrinderPick {
-        target: None,
         other_model: Some("BOOKOO Motto 80".into()),
+        ..RecipeGrinderPick::default()
     };
     let out = core.grinder_pick_recipe(other.clone(), 500);
     assert_eq!(
@@ -1558,6 +1558,25 @@ fn a_recipe_set_that_isnt_sent_says_why() {
             "Grinder settings not sent: they're for BOOKOO Motto 80".into()
         )
     );
+    // A value it can't read: none sent, and the one waiting before is dropped.
+    let mut core = recipe_ready();
+    feed(&mut core, &reading("GRINDING", 900, 40, -1), 450);
+    pick(&mut core, recipe_target(rpm(Some(1_200), None)), 460);
+    let unreadable = RecipeGrinderPick {
+        unreadable: Some("BOOKOO Motto 80".into()),
+        ..RecipeGrinderPick::default()
+    };
+    let mut out = core.grinder_pick_recipe(unreadable, 500);
+    assert_eq!(applies(&out)[0].status, GrinderApplyStatus::Dropped);
+    out.events.remove(0);
+    assert_eq!(
+        skipped(&out),
+        (
+            Some(GrinderApplyReason::Unreadable),
+            "Grinder settings not sent: the recipe has a value Crema can't read".into()
+        )
+    );
+    assert!(setting_writes(&feed(&mut core, &idle(900), 600)).is_empty());
     // No grinder settings: silent. A mirror: silent too.
     let out = core.grinder_pick_recipe(RecipeGrinderPick::default(), 600);
     assert_eq!(out, CoreOutput::default());

@@ -133,6 +133,9 @@ pub enum GrinderApplyStatus {
 pub enum GrinderApplyReason {
     /// Skipped: they are for another grinder model than the active one.
     OtherModel,
+    /// Skipped: one of them has a value Crema can't read (an imported
+    /// file), so none is sent.
+    Unreadable,
     /// Skipped: the Off switch is off.
     SwitchedOff,
     /// Waiting: the grinder isn't connected.
@@ -508,6 +511,10 @@ impl CremaCore {
             (None, Some(model)) => Some((
                 GrinderApplyReason::OtherModel,
                 format!("Grinder settings not sent: they're for {model}"),
+            )),
+            (None, None) if pick.unreadable.is_some() => Some((
+                GrinderApplyReason::Unreadable,
+                "Grinder settings not sent: the recipe has a value Crema can't read".to_owned(),
             )),
             _ => None,
         };

@@ -173,6 +173,9 @@ export function useStepper(opts: UseStepperOptions): Stepper {
 
 	let editing = $state(false);
 	let draft = $state('');
+	/** The text the edit opened with: left as it was, it is no edit, so a
+	 * stored value outside the range is never clamped by a look (#1274). */
+	let opened = '';
 	let inputEl = $state<HTMLInputElement | null>(null);
 
 	function beginEdit(): void {
@@ -184,6 +187,7 @@ export function useStepper(opts: UseStepperOptions): Stepper {
 			: editText
 				? editText(shown)
 				: String(Number(shown.toFixed(effectiveDecimals)));
+		opened = draft;
 		editing = true;
 		queueMicrotask(() => {
 			inputEl?.focus();
@@ -195,7 +199,8 @@ export function useStepper(opts: UseStepperOptions): Stepper {
 		editing = false;
 		// An emptied field is no edit (not 0).
 		const text = String(draft).trim();
-		if (text === '') return;
+		// A blank start commits its offered value as it is.
+		if (text === '' || (!opts.blank?.() && text === opened.trim())) return;
 		const parse = opts.parse?.();
 		const n = parse ? parse(text) : Number(draft);
 		if (n === null || !Number.isFinite(n)) {

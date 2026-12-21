@@ -45,6 +45,7 @@
 	import { stepEditLine } from '#lib/steam/copy.js';
 	import { jugName } from '#lib/steam/jug.js';
 	import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
+	import { recipeEditorBounds } from '#lib/core/bounds.js';
 	import BagGrindSettings from '#lib/components/beans/BagGrindSettings.svelte';
 	import RecipeShareSheet from './RecipeShareSheet.svelte';
 	import RecipeStepSheet from './RecipeStepSheet.svelte';
@@ -66,6 +67,9 @@
 		onSaved?: (doc: RecipeDocJson) => void;
 		onClose: () => void;
 	} = $props();
+
+	// The core's recipe editor table (#1240), as Android's.
+	const rb = recipeEditorBounds();
 
 	const recipes = getRecipeStore();
 	const beans = getBeanStore();
@@ -343,7 +347,7 @@
 					</StRow>
 					<StRow title="Coffee" sub="This recipe's. This cup's dose, weighed or typed, beats it.">
 						{#snippet control()}
-							<StStepper value={b.doseG} unit="g" step={0.5} decimals={1} min={1} max={100} label="Coffee" onCommit={(g) => apply({ type: 'setBrew', content: { change: { type: 'doseG', content: { g } } } })} />
+							<StStepper value={b.doseG} unit="g" step={rb.brewDoseG.step} decimals={1} min={rb.brewDoseG.min} max={rb.brewDoseG.max} label="Coffee" onCommit={(g) => apply({ type: 'setBrew', content: { change: { type: 'doseG', content: { g } } } })} />
 						{/snippet}
 					</StRow>
 					<StRow title="Water" sub={b.water.mode === 'ratio' ? `${Math.round(b.waterG)} g for this dose` : `1:${(b.waterG / b.doseG).toFixed(1)}`}>
@@ -358,16 +362,16 @@
 									onChange={(mode) => apply({ type: 'setBrew', content: { change: { type: 'waterMode', content: { mode: mode as YieldMode } } } })}
 								/>
 								{#if b.water.mode === 'grams'}
-									<StStepper value={b.water.value} unit="g" step={5} min={10} max={2000} label="Water" onCommit={(value) => apply({ type: 'setBrew', content: { change: { type: 'water', content: { water: { mode: 'grams', value } } } } })} />
+									<StStepper value={b.water.value} unit="g" step={rb.brewWaterG.step} min={rb.brewWaterG.min} max={rb.brewWaterG.max} label="Water" onCommit={(value) => apply({ type: 'setBrew', content: { change: { type: 'water', content: { water: { mode: 'grams', value } } } } })} />
 								{:else}
-									<StStepper value={b.water.value} unit="×" step={0.5} decimals={1} min={1} max={30} label="Ratio" onCommit={(value) => apply({ type: 'setBrew', content: { change: { type: 'water', content: { water: { mode: 'ratio', value } } } } })} />
+									<StStepper value={b.water.value} unit="×" step={rb.brewRatio.step} decimals={1} min={rb.brewRatio.min} max={rb.brewRatio.max} label="Ratio" onCommit={(value) => apply({ type: 'setBrew', content: { change: { type: 'water', content: { water: { mode: 'ratio', value } } } } })} />
 								{/if}
 							</div>
 						{/snippet}
 					</StRow>
 					<StRow title="Temperature" sub="The kettle: for the record, Crema doesn't heat it">
 						{#snippet control()}
-							<StStepper value={b.tempC ?? 94} unit="°C" min={40} max={100} label="Temperature" onCommit={(c) => apply({ type: 'setBrew', content: { change: { type: 'tempC', content: { c } } } })} />
+							<StStepper value={b.tempC ?? 94} unit="°C" step={rb.brewTempC.step} min={rb.brewTempC.min} max={rb.brewTempC.max} label="Temperature" onCommit={(c) => apply({ type: 'setBrew', content: { change: { type: 'tempC', content: { c } } } })} />
 						{/snippet}
 					</StRow>
 					<StRow title="Remove hand brew" sub="The steps stay; their weights stop following a dose">

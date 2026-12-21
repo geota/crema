@@ -98,7 +98,7 @@ pub(super) fn format_label(format: &str) -> &'static str {
 }
 
 /// `parts` with a middle dot between.
-fn dots(parts: impl IntoIterator<Item = String>) -> String {
+pub(super) fn dots(parts: impl IntoIterator<Item = String>) -> String {
     parts.into_iter().collect::<Vec<_>>().join(" \u{b7} ")
 }
 
@@ -183,6 +183,27 @@ pub(super) fn decaid_settings(v: &Value, units: &ViewUnits) -> Vec<ImportRow> {
         )
     })
     .collect()
+}
+
+/// The file's grinder settings for a model Crema sets, when one of their
+/// values can't be read: picking the recipe sends none of them
+/// ([`crate::recipe_grinder_apply`]).
+fn unreadable_grinder_settings(d: &Draft) -> Vec<ImportRow> {
+    d.grinder_settings
+        .iter()
+        .filter(|g| !crate::grinder_settings::grinder_settings_well_formed(&g["settings"]))
+        .filter_map(|g| {
+            let model = g["grinderModel"].as_str()?;
+            crate::grinder_settings::grinder_settable_for(Some(model))?;
+            let name = crate::grinder_catalogue::catalogue_entry(model)?.name();
+            Some(ImportRow::new(
+                Warn,
+                "Grinder settings",
+                name,
+                "a value Crema can\u{2019}t read: none of them is sent",
+            ))
+        })
+        .collect()
 }
 
 /// What a tag in `requires` stands for, in words.
@@ -359,6 +380,11 @@ fn profile_rows(d: &Draft, l: &ImportLibraryFacts, matches: &[ImportMatch]) -> V
                 ImportRow { ours, ..row }
             }
         });
+        // What fitting it changed matters only when the file's copy is
+        // added: one of yours is used as it is.
+        if yours.is_none() {
+            rows.extend(p.changed.iter().cloned());
+        }
     }
     rows
 }
@@ -412,6 +438,7 @@ pub(super) fn import_rows(
             },
         );
     }
+    rows.extend(unreadable_grinder_settings(d));
     if let Some(grind) = &d.grind {
         let on = d.grinder.as_ref().and_then(|g| g.name.as_ref());
         rows.push(ImportRow::new(
@@ -462,6 +489,7 @@ pub(super) fn import_rows(
             "kept as it is, skipped when run here",
         ));
     }
+    rows.extend(d.changed.iter().cloned());
     rows.extend(d.left_out.iter().cloned());
     rows.extend(gate(d));
     rows

@@ -589,16 +589,19 @@ fn a_custom_profile_comes_back_from_a_crema_file_as_it_was() {
 }
 
 /// Review of #1227: the Decenza row said "one shot, steam" of a recipe whose
-/// notes it left out, and which comes back as "Needs a newer Crema".
+/// notes it left out. Since #1241 its steam comes back as a Steam step, so
+/// the row no longer warns of "Needs a newer Crema".
 #[test]
 fn the_decenza_row_names_what_it_leaves_out() {
     let steam = json!({"id": "s_steam001", "kind": "steam", "steamS": 28});
-    let (detail, _) = made(&recipe(&[shot(&json!({})), steam]), "decenza");
+    let (detail, file) = made(&recipe(&[shot(&json!({})), steam]), "decenza");
     assert!(detail.contains("notes"), "{detail}");
     assert!(detail.contains("grinder"), "{detail}");
-    assert!(detail.contains("Needs a newer Crema"), "{detail}");
-    let (detail, _) = made(&recipe(&[shot(&json!({}))]), "decenza");
     assert!(!detail.contains("newer"), "{detail}");
+    let back = imported(&file.unwrap());
+    assert_eq!(back["steps"][1]["kind"], "steam");
+    assert_eq!(back["steps"][1]["steamS"], 28.0);
+    assert_eq!(back["requires"], json!([]), "{back}");
 }
 
 /// Crema steams for 120 s at most; a longer time can come from a file.

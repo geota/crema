@@ -527,6 +527,13 @@ export interface UiSnapshot {
 	 */
 	readonly idleSince: number | null;
 
+	/**
+	 * When the machine last left a run (a shot, steam, hot water or a flush),
+	 * on `performance.now()`, or `null` when none has ended this session.
+	 * Brew's Steam, Hot water and Flush start nothing for a second after (X60).
+	 */
+	readonly runEndedAt: number | null;
+
 	// ---- Capture replay (developer tool) ---------------------------------
 	//
 	// State for the Settings → Advanced "Replay a capture" developer control:
@@ -901,6 +908,7 @@ export const INITIAL_SNAPSHOT: UiSnapshot = {
 	machineError: null,
 	maintenance: null,
 	idleSince: null,
+	runEndedAt: null,
 	replay: null,
 	grinder: NO_GRINDER,
 	thermometer: NO_THERMOMETER,
@@ -1031,6 +1039,11 @@ export function substateLabel(substate: SubState): string {
 	return substate === SubState.RefillStopped ? 'Refill stopped' : substate;
 }
 
+/** A run: a shot, steam, hot water or a flush (the core's `is_flow_state`). */
+function isRun(state: MachineState | null): boolean {
+	return state === 'Espresso' || state === 'Steam' || state === 'HotWater' || state === 'HotWaterRinse';
+}
+
 /**
  * Fold one core `Event` into a snapshot, returning the next snapshot.
  *
@@ -1080,6 +1093,8 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 			// idle-elapsed readout can count up from it. Only re-stamp on the
 			// transition *into* rest, not on every notification while resting.
 			const enteringRest = resting && snapshot.idleSince === null;
+			// X60: a run ended (into Idle, Sleep or anything not a run).
+			const runEnded = isRun(snapshot.machineStateName) && !isRun(stateName);
 			return {
 				...snapshot,
 				machineState,
@@ -1089,6 +1104,7 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 				...(espressoEntering ? { shotInProgress: true } : null),
 				...(enteringRest ? { idleSince: performance.now() } : null),
 				...(resting ? null : { idleSince: null }),
+				...(runEnded ? { runEndedAt: performance.now() } : null),
 				eventLog: appendLog(snapshot.eventLog, `MachineState -> ${machineState}`)
 			};
 		}

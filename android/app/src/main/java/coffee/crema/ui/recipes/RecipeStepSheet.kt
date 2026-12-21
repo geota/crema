@@ -75,6 +75,10 @@ import coffee.crema.ui.components.Eyebrow
 import coffee.crema.ui.components.PhIcon
 import coffee.crema.ui.components.SegOption
 import coffee.crema.ui.fmt
+import coffee.crema.ui.CoreBounds
+import coffee.crema.ui.hi
+import coffee.crema.ui.inc
+import coffee.crema.ui.lo
 
 /*
  * A step's sheet (recipes-unified §6.2). A hand step: Kind, Say, Target (Add
@@ -241,7 +245,8 @@ private fun HandFields(detail: StepDetail.Hand, ro: Boolean, field: (StepField) 
     )
     if (target != null) {
         CremaStepper(
-            label = if (target.mode == TargetMode.Total) "To" else "Add", value = target.g.toDouble(), unit = "g", step = 5.0, min = 1.0, max = 3000.0,
+            label = if (target.mode == TargetMode.Total) "To" else "Add", value = target.g.toDouble(), unit = "g",
+            step = CoreBounds.recipe.pourG.inc, min = CoreBounds.recipe.pourG.lo, max = CoreBounds.recipe.pourG.hi,
             fmt = { fmt("%.0f", it) },
             onChange = { field(StepField.Target(StepFieldTargetInner(target.copy(g = it.toFloat())))) },
             style = CremaStepperStyle.Boxed, enabled = !ro,
@@ -260,7 +265,9 @@ private fun HandFields(detail: StepDetail.Hand, ro: Boolean, field: (StepField) 
     }
     if (time != null) {
         CremaStepper(
-            label = "Seconds", value = time.toDouble(), unit = "s", step = 5.0, min = 1.0, max = 43_200.0,
+            // "No time" is its own button, so the stepper starts at 1 s.
+            label = "Seconds", value = time.toDouble(), unit = "s",
+            step = CoreBounds.recipe.waitS.inc, min = maxOf(1.0, CoreBounds.recipe.waitS.lo), max = CoreBounds.recipe.waitS.hi,
             fmt = { fmt("%.0f", it) },
             onChange = { field(StepField.DurationS(StepFieldDurationSInner(it.toInt().coerceAtLeast(1).toUInt()))) },
             style = CremaStepperStyle.Boxed, enabled = !ro,
@@ -302,41 +309,58 @@ private fun ShotFields(vm: MainViewModel, detail: StepDetail.Shot, ro: Boolean, 
             if (!ro) PhIcon("caret-right", sizeDp = 18, contentDescription = null)
         }
     }
-    OptionalStepper("Dose", s.doseG, "g", 0.5, 5.0, 40.0, 18f, ro) { field(StepField.ShotDoseG(StepFieldShotDoseGInner(it))) }
-    val yieldG = (s.yieldTarget as? YieldTarget.Grams)?.value
-    OptionalStepper("Yield", yieldG, "g", 1.0, 5.0, 200.0, 36f, ro) { g -> field(StepField.ShotYield(StepFieldShotYieldInner(g?.let { YieldTarget.Grams(it) }))) }
-    OptionalStepper("Temperature offset", s.tempOffsetC, "°C", 0.5, -10.0, 10.0, 0f, ro) { field(StepField.TempOffsetC(StepFieldTempOffsetCInner(it))) }
-    OptionalStepper("Pre-infusion", s.preinfS, "s", 1.0, 0.0, 60.0, 8f, ro) { field(StepField.PreinfS(StepFieldPreinfSInner(it))) }
+    val b = CoreBounds.recipe
+    OptionalStepper("Dose", s.doseG, "g", b.shotDoseG.inc, b.shotDoseG.lo, b.shotDoseG.hi, 18f, ro) { field(StepField.ShotDoseG(StepFieldShotDoseGInner(it))) }
+    // A dose saved above the range is kept; the brew clamps it (#1274).
+    s.doseG?.takeIf { it > b.shotDoseG.hi }?.let { Note("Runs as ${fmt("%.0f", b.shotDoseG.hi)} g") }
+    // A ratio yield (an imported 1:2 shot) is edited as a ratio, as on web; Set starts grams.
+    when (val y = s.yieldTarget) {
+        is YieldTarget.Ratio ->
+            OptionalStepper("Yield", y.value, "× dose", b.shotYieldRatio.inc, b.shotYieldRatio.lo, b.shotYieldRatio.hi, 2f, ro) { r ->
+                field(StepField.ShotYield(StepFieldShotYieldInner(r?.let { YieldTarget.Ratio(it) })))
+            }
+        else ->
+            OptionalStepper("Yield", (y as? YieldTarget.Grams)?.value, "g", b.shotYieldG.inc, b.shotYieldG.lo, b.shotYieldG.hi, 36f, ro) { g ->
+                field(StepField.ShotYield(StepFieldShotYieldInner(g?.let { YieldTarget.Grams(it) })))
+            }
+    }
+    OptionalStepper("Temperature offset", s.tempOffsetC, "°C", b.shotTempOffsetC.inc, b.shotTempOffsetC.lo, b.shotTempOffsetC.hi, 0f, ro) { field(StepField.TempOffsetC(StepFieldTempOffsetCInner(it))) }
+    OptionalStepper("Pre-infusion", s.preinfS, "s", b.shotPreinfS.inc, b.shotPreinfS.lo, b.shotPreinfS.hi, 8f, ro) { field(StepField.PreinfS(StepFieldPreinfSInner(it))) }
 }
 
 @Composable
 private fun WaterFields(detail: StepDetail.Water, ro: Boolean, field: (StepField) -> Unit) {
     val w = detail.content
+    val b = CoreBounds.recipe
     CremaSegmentedButton(
         options = listOf(SegOption(WaterMode.Grams.string, "Grams"), SegOption(WaterMode.TimesShot.string, "× shot")),
         value = w.mode.string,
         onChange = { m ->
             val mode = WaterMode.entries.first { it.string == m }
-            field(StepField.WaterAmount(StepFieldWaterAmountInner(mode, if (mode == WaterMode.Grams) 100f else 2f)))
+            field(StepField.WaterAmount(StepFieldWaterAmountInner(mode, if (mode == WaterMode.Grams) 100f else minOf(2f, w.timesShotMax ?: 2f))))
         },
         compact = true,
         enabled = !ro,
     )
     if (w.mode == WaterMode.Grams) {
         CremaStepper(
-            label = "Water", value = w.value.toDouble(), unit = "g", step = 5.0, min = 10.0, max = 250.0,
+            label = "Water", value = w.value.toDouble(), unit = "g", step = b.waterG.inc, min = b.waterG.lo, max = b.waterG.hi,
             fmt = { fmt("%.0f", it) },
             onChange = { field(StepField.WaterAmount(StepFieldWaterAmountInner(WaterMode.Grams, it.toFloat()))) },
             style = CremaStepperStyle.Boxed, enabled = !ro,
         )
     } else {
         CremaStepper(
-            label = "Water", value = w.value.toDouble(), unit = "× shot", step = 0.5, min = 0.5, max = 10.0,
+            label = "Water", value = w.value.toDouble(), unit = "× shot", step = b.waterTimesShot.inc, min = b.waterTimesShot.lo,
+            // The most the shot before it takes, from the core (X68).
+            max = w.timesShotMax?.toDouble() ?: b.waterTimesShot.hi,
             onChange = { field(StepField.WaterAmount(StepFieldWaterAmountInner(WaterMode.TimesShot, it.toFloat()))) },
             style = CremaStepperStyle.Boxed, enabled = !ro,
         )
     }
-    OptionalStepper("Temperature", w.tempC, "°C", 1.0, 40.0, 100.0, 90f, ro) { field(StepField.WaterTempC(StepFieldWaterTempCInner(it))) }
+    // Past what the machine is sent; the step keeps its value (X68).
+    w.runsAs?.let { Note(it) }
+    OptionalStepper("Temperature", w.tempC, "°C", b.waterTempC.inc, b.waterTempC.lo, b.waterTempC.hi, 90f, ro) { field(StepField.WaterTempC(StepFieldWaterTempCInner(it))) }
 }
 
 /** A value the step may leave to the profile or the machine: "Use its own" or a stepper. */
