@@ -243,8 +243,6 @@ export const STORES: readonly StoreEntry[] = [
 		kind: 'localStorage',
 		name: 'crema.maintenance.v2',
 		what: 'maintenance counters',
-		// Gap: the "nothing to back up" check doesn't count this section, so a
-		// device holding only maintenance counters backs up nothing (`backupHolds`).
 		backup: { sections: ['maintenance'] },
 		restore: { health: 'maintenance', from: 'key' },
 		reset: 'removed',
@@ -254,8 +252,6 @@ export const STORES: readonly StoreEntry[] = [
 		kind: 'localStorage',
 		name: 'crema.visualizer.sync.v1',
 		what: 'Visualizer sync preferences and log',
-		// Gap: the "nothing to back up" check doesn't count this section, so a
-		// device holding only Visualizer sync preferences backs up nothing (`backupHolds`).
 		backup: { sections: ['visualizerPrefs'] },
 		restore: null,
 		reset: 'removed',
@@ -265,8 +261,6 @@ export const STORES: readonly StoreEntry[] = [
 		kind: 'localStorage',
 		name: 'crema.flow-calibration.v1',
 		what: 'the flow-calibration ledger (#673)',
-		// Gap: the "nothing to back up" check doesn't count this section, so a
-		// device holding only a flow-calibration ledger backs up nothing (`backupHolds`).
 		backup: { sections: ['flowCalibration'] },
 		restore: { health: 'flowCalibration', from: 'key' },
 		reset: 'removed',
@@ -277,8 +271,6 @@ export const STORES: readonly StoreEntry[] = [
 		name: 'crema.history.deletedShot:',
 		prefix: true,
 		what: 'the deleted-shots ledger, one key per shot (#944)',
-		// Gap: the "nothing to back up" check doesn't count this section, so a
-		// device holding only a deleted-shots ledger backs up nothing (`backupHolds`).
 		backup: { sections: ['deletedShots'] },
 		// The plan gets `deletedShotsUnavailable` from the ledger's read instead.
 		restore: null,

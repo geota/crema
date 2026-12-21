@@ -1,8 +1,7 @@
 /**
  * The backup's "nothing to back up" check against the store registry: a device
  * holding only one section's data backs up, for every section the check
- * counts, and for the ones it doesn't (the gaps the registry declares) a
- * device holding only that has nothing to back up.
+ * counts, and a fresh install has nothing to back up.
  */
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { initTestWasm } from '#lib/testing/test-init.js';
@@ -14,10 +13,14 @@ import { blankProfile } from '#lib/profiles/model.js';
 import { getSettingsStore } from '#lib/settings/index.js';
 import { getRecipeStore } from '#lib/brew/recipes.svelte.js';
 import { getCustomMethodStore } from '#lib/brew/custom-methods.svelte.js';
-import { getMaintenanceStore } from '#lib/maintenance/index.js';
+import { getMaintenanceStore, maintenanceIsFresh } from '#lib/maintenance/index.js';
 import { updateSyncConfig, visualizerSyncPrefs } from '#lib/visualizer/sync-config.js';
 import { deletedShots, recordDeletedShots, resetDeletedShotsForTest } from '#lib/history/deleted-shots.js';
-import { flowCalibrationForBackup, resetFlowCalibrationStoreForTest } from '#lib/state/flow-calibration-store.js';
+import {
+	flowCalibrationForBackup,
+	flowCalibrationRowCount,
+	resetFlowCalibrationStoreForTest
+} from '#lib/state/flow-calibration-store.js';
 import { BrewMethodStyle } from '#lib/core/crema-core.js';
 import { backupHolds, buildBackupJsonl, nothingToBackUp, type HeldForBackup } from '#lib/backup/index.js';
 import { backupSections, type BackupSection } from './registry';
@@ -127,19 +130,19 @@ const SECTIONS: Record<BackupSection, { counted: boolean; seed: (() => void) | n
 	},
 	// SQLite history only: the check's rule is tested below.
 	runs: { counted: true, seed: null },
-	// Gaps the registry declares: carried, but not counted.
 	maintenance: {
-		counted: false,
+		counted: true,
 		seed: () => getMaintenanceStore().addCountedMl(5_000),
 		seeded: () => (getMaintenanceStore().current.totalLitres ?? 0) > 0
 	},
 	visualizerPrefs: {
-		counted: false,
-		seed: () => void updateSyncConfig({ includeNotes: false, autoUpload: true }),
-		seeded: () => visualizerSyncPrefs().includeNotes === false
+		counted: true,
+		// Notes are off by default.
+		seed: () => void updateSyncConfig({ includeNotes: true }),
+		seeded: () => visualizerSyncPrefs().includeNotes === true
 	},
 	flowCalibration: {
-		counted: false,
+		counted: true,
 		seed: () =>
 			localStorage.setItem(
 				'crema.flow-calibration.v1',
@@ -148,7 +151,7 @@ const SECTIONS: Record<BackupSection, { counted: boolean; seed: (() => void) | n
 		seeded: () => flowCalibrationForBackup() != null
 	},
 	deletedShots: {
-		counted: false,
+		counted: true,
 		seed: () => recordDeletedShots([{ completedAt: 1_700_000_000_500, beanName: 'Placeholder bag' }], 1),
 		seeded: () => deletedShots().length > 0
 	},
@@ -169,7 +172,11 @@ const NOTHING: HeldForBackup = {
 	customMethods: [],
 	profileMeta: { pinned: [], hiddenBuiltins: [] },
 	recipeMeta: { defaults: {}, hiddenBuiltins: [] },
-	settings: () => getSettingsStore().current
+	settings: () => getSettingsStore().current,
+	maintenance: () => getMaintenanceStore().current,
+	visualizerPrefs: visualizerSyncPrefs,
+	flowCalibrationRows: () => 0,
+	deletedShots: () => []
 };
 
 describe('nothing to back up, section by section', () => {
@@ -183,7 +190,7 @@ describe('nothing to back up, section by section', () => {
 	for (const section of backupSections()) {
 		const { counted, seed, seeded } = SECTIONS[section];
 		if (!seed) continue;
-		it(`a device with only ${section} ${counted ? 'backs up' : 'has nothing to back up (a declared gap)'}`, async () => {
+		it(`a device with only ${section} ${counted ? 'backs up' : 'has nothing to back up'}`, async () => {
 			seed();
 			if (seeded) expect(seeded(), `${section} seeded`).toBe(true);
 			const built = await buildBackupJsonl();
@@ -198,6 +205,34 @@ describe('nothing to back up, section by section', () => {
 		expect(nothingToBackUp({ ...NOTHING, runs: [] })).toBe(true);
 	});
 
+	it('maintenance counts once it differs from a fresh install', () => {
+		const store = getMaintenanceStore();
+		expect(maintenanceIsFresh(store.current)).toBe(true);
+		expect(backupHolds('maintenance', NOTHING)).toBe(false);
+		// A task marked done moves one stamp off the fresh install's moment.
+		const stamps = { ...store.current, cleanAtMs: store.current.cleanAtMs - 60_000 };
+		expect(backupHolds('maintenance', { ...NOTHING, maintenance: () => stamps })).toBe(true);
+		store.setCleanInterval(24);
+		expect(backupHolds('maintenance', NOTHING)).toBe(true);
+	});
+
+	it('the Visualizer preferences count once they differ from the defaults', () => {
+		updateSyncConfig({ autoUpload: true, includeNotes: false });
+		expect(backupHolds('visualizerPrefs', NOTHING)).toBe(false);
+		updateSyncConfig({ privacy: 'private' });
+		expect(backupHolds('visualizerPrefs', NOTHING)).toBe(true);
+	});
+
+	it('the flow ledger and the deleted shots count once they have entries', () => {
+		expect(backupHolds('flowCalibration', { ...NOTHING, flowCalibrationRows: () => 1 })).toBe(true);
+		expect(backupHolds('deletedShots', { ...NOTHING, deletedShots: () => [{}] })).toBe(true);
+		localStorage.setItem(
+			'crema.flow-calibration.v1',
+			JSON.stringify({ machines: { '1790': { rows: [], nextSeq: 1, checks: {} } } })
+		);
+		expect(nothingToBackUp({ ...NOTHING, flowCalibrationRows: flowCalibrationRowCount })).toBe(true);
+	});
+
 	it('no section the check counts goes uncounted, and none it skips is counted', () => {
 		for (const section of backupSections()) {
 			expect(backupHolds(section, NOTHING), section).toBe(false);
@@ -206,6 +241,6 @@ describe('nothing to back up, section by section', () => {
 			backupSections()
 				.filter((s) => !SECTIONS[s].counted)
 				.sort()
-		).toEqual(['deletedShots', 'flowCalibration', 'maintenance', 'photos', 'visualizerPrefs']);
+		).toEqual(['photos']);
 	});
 });
