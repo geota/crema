@@ -36,6 +36,8 @@ data class MultiDeviceUi(
     /** This secondary was granted **view-only** (mirror, not control) by the host
      *  (issue 02) — its control attempts are refused, so the UI can say "view-only". */
     val mirrorViewOnly: Boolean = false,
+    /** On a remote, the hub's clock is known: without it a tap on its run can't say when it was made (#860). */
+    val hubClockKnown: Boolean = false,
     /** The hub's code-entry dialog (relay v4): a remote asks to pair. Non-null ⟺
      *  the Activity shows "Pair ‹remote›?" with the 6-digit field and the scope. */
     val pendingPairing: PairingPrompt? = null,

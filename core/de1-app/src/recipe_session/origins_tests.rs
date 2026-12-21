@@ -314,6 +314,38 @@ fn start_on_a_headless_machine_starts_the_steps_flow() {
     assert_eq!(statuses(&core)[0], StepStatus::Done);
 }
 
+/// #1249 review 8: an armed recipe whose first step doesn't run here (a
+/// kind from a newer Crema) starts on its Hot water in one tap, exactly as
+/// one that begins with Hot water; the skipped step takes no Start.
+#[test]
+fn a_first_step_that_doesnt_run_here_starts_the_next_ones_water_in_one_tap() {
+    let latte = profile("profile:latte");
+    let newer = json!({"id": "s_newer001", "kind": "exampleFutureKind"});
+    for steps in [json!([water()]), json!([newer, water()])] {
+        let mut core = synced(&profile("profile:daily"));
+        arm_local(&mut core, steps.clone(), &latte);
+        let view = core.recipe_run_view().unwrap();
+        assert_eq!(view.phase, RunPhase::Armed);
+        assert_eq!(view.current.as_deref(), Some("s_water001"), "{steps}");
+        if view.steps.len() == 2 {
+            assert!(
+                start(&mut core, "s_newer001", &ActionOrigin::LocalTap, 1_500).is_err(),
+                "the step that doesn't run here takes no Start"
+            );
+        }
+        let out = start(&mut core, "s_water001", &ActionOrigin::LocalTap, 2_000).unwrap();
+        assert_eq!(
+            flow_requests(&out),
+            vec![requested_state(MachineState::HotWater)],
+            "{steps}"
+        );
+        let _ = core.on_notification(Source::De1State, &[6, 5], 3_000);
+        let running = core.recipe_run_view().unwrap();
+        assert_eq!(running.phase, RunPhase::Running);
+        assert_eq!(running.current.as_deref(), Some("s_water001"), "{steps}");
+    }
+}
+
 /// Steam takes a tap of its own (#856): never the Start that begins the
 /// recipe, nor the end of the step before it. Its Start asks for Steam once,
 /// and the steam counts for the step.

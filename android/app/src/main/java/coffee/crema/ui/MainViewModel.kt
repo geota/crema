@@ -1119,6 +1119,20 @@ class MainViewModel @JvmOverloads constructor(
         viewModelScope.launch { recipeRun.act(kind, stepId, pressed) }
     }
 
+    /**
+     * Take [kind] on the hub's run from this remote (#860), for the run and
+     * step the button [pressed] showed. The hub's core decides; its run shows
+     * what came of it, and a refusal is a message.
+     */
+    fun hubRecipeAct(kind: coffee.crema.core.RunActionKind, pressed: RunPress) {
+        if (_ui.value.mirror?.recipeTapping != false) return
+        val tappedMs = proxy.hubNowMs() ?: return notifyUser(coffee.crema.machine.RelayMachine.UNREACHABLE)
+        val tap = hubTap(kind, pressed, tappedMs) ?: return
+        val waiting = { on: Boolean -> _ui.update { it.copy(mirror = it.mirror?.copy(recipeTapping = on)) } }
+        waiting(true)
+        machine.execute(tap) { waiting(false) }
+    }
+
     /** "↺ Not part of this recipe" on the offered machine step. */
     fun recipeDetach() {
         viewModelScope.launch { recipeRun.detach() }
@@ -1285,6 +1299,7 @@ class MainViewModel @JvmOverloads constructor(
         override fun libraryHeld(): String? =
             "A recipe shot is still being saved. Try again in a moment.".takeIf { _ui.recipeLibraryBlocked }
         override fun applyRecipePick(id: String, remote: String) = pickRecipeFor(id, remote)
+        override fun applyRecipeTap(tap: MachineCommand.Control) = tapRecipeFor(tap)
     }
 
     /**
@@ -2544,6 +2559,7 @@ class MainViewModel @JvmOverloads constructor(
                             peers = ps.peers,
                             mirrorReconnecting = ps.mirrorReconnecting,
                             mirrorViewOnly = ps.mirrorViewOnly,
+                            hubClockKnown = ps.hubClockKnown,
                             pendingPairing = ps.pendingPairing,
                             pairingSecondsLeft = ps.pairingSecondsLeft,
                             pairingLockedSecondsLeft = ps.pairingLockedSecondsLeft,
@@ -2655,6 +2671,13 @@ class MainViewModel @JvmOverloads constructor(
                     runCatching { proxy.pushDoseFollow() }
                     kotlinx.coroutines.delay(GRINDER_SNAPSHOT_MIN_MS)
                 }
+        }
+        // Whether its DE1 starts from the app (#860): read once a link, so a
+        // snapshot sent before that gets a new one after it.
+        viewModelScope.launch {
+            _ui.state.map { it.startPolicy }
+                .distinctUntilChanged()
+                .collect { if (_ui.value.mirror == null) proxy.pushConfig() }
         }
         // A remote keeps its copy of each run the hub closes (#860).
         viewModelScope.launch {
@@ -3020,21 +3043,40 @@ class MainViewModel @JvmOverloads constructor(
             locked = _ui.value.runningLock()?.takeIf { it.recipesLocked }?.note,
             pick = bridge::relayRecipePickJson,
         )?.let { return RecipePick.refused(it) }
-        // Armed or given up, whichever comes first; never one after the other.
-        val arming = java.util.concurrent.atomic.AtomicReference<Boolean?>(null)
-        val begin = { arming.compareAndSet(null, true) || arming.get() == true }
+        return askedByRemote { tell, begin ->
+            // Never by the cup on the scale: whoever picked isn't at it.
+            (recipeRun.arm(id, startOnPour = false, tell = tell, begin = begin) && begin()).also { armed ->
+                if (armed) {
+                    selectRecipe(id, _ui.value.brewRecipes.firstOrNull { it.id == id && it.deletedAt == null })
+                    // A remote is the hub's remote control: its pick sets this grinder.
+                    grinderController.applyRecipeSettings(id, guided.recipeDocJson(id), coffee.crema.core.PickOrigin.Relay(remote))
+                }
+            }
+        }
+    }
+
+    /** A remote's tap on this hub's run ([MachineActions.applyRecipeTap]). */
+    private fun tapRecipeFor(tap: MachineCommand.Control): RecipePick {
+        val wire = coffee.crema.machine.MachineCommandCodec.encode(tap)
+        if (wire == null || !_ui.value.recipeRun.onRecipes) return RecipePick.refused("${deviceLabel()} can’t take a recipe from a remote")
+        return askedByRemote(said = relayedTapSaid(tap, _ui.value.recipeRun.view)) { tell, begin ->
+            recipeRun.relayedTap(wire.method, wire.args, tell, begin)
+        }
+    }
+
+    /**
+     * Run what a remote asked of the recipe route ([ask], whether it was
+     * done): begun or given up, whichever comes first, and never one after
+     * the other.
+     */
+    private fun askedByRemote(said: String? = null, ask: suspend (tell: (String) -> Unit, begin: () -> Boolean) -> Boolean): RecipePick {
+        val begun = java.util.concurrent.atomic.AtomicReference<Boolean?>(null)
         val answer = viewModelScope.async {
             var why: String? = null
-            // Never by the cup on the scale: whoever picked isn't at it.
-            if (!recipeRun.arm(id, startOnPour = false, tell = { why = it }, begin = begin) || !begin()) {
-                return@async CommandOutcome.Refused(why ?: HUB_RECIPE_BUSY)
-            }
-            selectRecipe(id, _ui.value.brewRecipes.firstOrNull { it.id == id && it.deletedAt == null })
-            // A remote is the hub's remote control: its pick sets this grinder.
-            grinderController.applyRecipeSettings(id, guided.recipeDocJson(id), coffee.crema.core.PickOrigin.Relay(remote))
-            CommandOutcome.Accepted
+            if (ask({ why = it }) { begun.compareAndSet(null, true) || begun.get() == true }) CommandOutcome.Accepted
+            else CommandOutcome.Refused(why ?: HUB_RECIPE_BUSY)
         }
-        return RecipePick(answer) { arming.compareAndSet(null, false) }
+        return RecipePick(answer, said) { begun.compareAndSet(null, false) }
     }
 
     /** Make [id] Brew's recipe; [recipe] is it as the guided engine brews it, when it can. */

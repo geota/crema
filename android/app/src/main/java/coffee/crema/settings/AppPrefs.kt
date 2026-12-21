@@ -901,6 +901,13 @@ data class ConfigSnapshot(
     val lastRun: JsonElement? = null,
     /** Why the hub refuses every pick now. */
     val pickLock: JsonElement? = null,
+    /** Whether the hub's DE1 starts from the app (#860): a remote's own
+     *  read-only core never says, and the hub takes its machine starts only
+     *  when it does. Null from an older hub, which takes none. */
+    val startPolicy: coffee.crema.core.StartPolicy? = null,
+    /** This hub takes a remote's taps on its run (#860). An older hub that
+     *  sends its run takes none: its remotes show it with nothing to tap. */
+    val recipeTaps: Boolean? = null,
 )
 
 /**

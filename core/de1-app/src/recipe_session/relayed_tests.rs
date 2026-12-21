@@ -107,24 +107,43 @@ fn a_remotes_tap_is_the_same_tap_on_the_hub() {
     }
 }
 
-/// Redo names the done step before, as its button does.
+/// A remote's Redo names the step it showed, which must still be the one the
+/// run is on: never the done step before, which the hub's own Redo means.
 #[test]
-fn a_redo_names_the_step_to_redo() {
+fn a_redo_names_the_step_on_screen() {
     let mut hub = running_on(&three_steps(), 0);
     let next = args(&hub, "next", 10_000);
     frame(&mut hub, STEP, &next, 10_000).unwrap();
     let redo = |step: &str, hub: &CremaCore| format!("{},{step},redo,10000", run_id(hub));
-    let other = redo("s_two00001", &hub);
-    assert_eq!(refusal(frame(&mut hub, STEP, &other, 10_000)), MOVED);
-    let done = redo("s_one00001", &hub);
-    frame(&mut hub, STEP, &done, 10_000).unwrap();
-    assert_eq!(
-        hub.recipe_run_view().unwrap().current.as_deref(),
-        Some("s_one00001")
-    );
-    // The same frame again has nothing left to redo.
     let before = state(&hub);
-    refusal(frame(&mut hub, STEP, &done, 10_000));
+    for step in ["s_one00001", "s_two00001"] {
+        let tap = redo(step, &hub);
+        assert_eq!(
+            refusal(frame(&mut hub, STEP, &tap, 10_000)),
+            MOVED,
+            "{step}"
+        );
+        assert_eq!(state(&hub), before, "{step}");
+    }
+}
+
+/// A Redo for a lost step that the hub has marked done since: it would redo
+/// that step again, undoing the hub's own Mark done.
+#[test]
+fn a_redo_on_a_step_since_marked_done_is_refused() {
+    let steps = json!([hand_step("s_one00001"), shot(), hand_step("s_two00001")]);
+    let mut hub = running_on(&steps, 1);
+    // A shot with no telemetry.
+    let _ = hub.on_notification(Source::De1State, &[4, 5], 10_100);
+    let _ = hub.on_notification(Source::De1State, &[2, 0], 23_000);
+    hub.pending_recipe_handoffs.clear();
+    assert_eq!(statuses(&hub)[1], StepStatus::Unconfirmed);
+    let redo = args(&hub, "redo", 23_100);
+    let done = args(&hub, "done", 23_100);
+    frame(&mut hub, STEP, &done, 23_100).unwrap();
+    assert_eq!(statuses(&hub)[1], StepStatus::Done);
+    let before = state(&hub);
+    assert_eq!(refusal(frame(&mut hub, STEP, &redo, 23_200)), MOVED);
     assert_eq!(state(&hub), before);
 }
 

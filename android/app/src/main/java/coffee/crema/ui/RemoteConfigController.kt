@@ -120,6 +120,7 @@ internal class RemoteConfigController(
                 qcHotWaterTimeNoLimit = ui.qcHotWaterTimeNoLimit,
                 qcHotWaterRatio = ui.qcHotWaterRatio,
                 hotWaterTarget = ui.hotWaterTarget,
+                startPolicy = ui.startPolicy,
                 timeToReady = ui.timeToReady,
                 retention = hubRetention(),
                 qcFlushTimeS = ui.qcFlushTimeS,
@@ -155,6 +156,8 @@ internal class RemoteConfigController(
                 machineSchedule = ui.machineSchedule,
                 recipeMenu = recipes?.get("recipeMenu"),
                 recipeRun = recipes?.get("recipeRun"),
+                // This build takes a remote's taps wherever it sends its recipes.
+                recipeTaps = true.takeIf { recipes != null },
                 lastRun = recipes?.get("lastRun"),
                 pickLock = recipes?.get("pickLock"),
             ),

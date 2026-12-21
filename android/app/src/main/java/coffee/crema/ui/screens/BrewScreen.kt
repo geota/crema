@@ -684,7 +684,7 @@ fun BrewScreen(
                             )
                         }
                     },
-                    coffeePlace = hubPage?.takeIf { !espressoActive && !ui.shotStarting }?.let { run -> { coffee.crema.ui.brewlog.HubRunFoot(ui, run) } },
+                    coffeePlace = hubPage?.takeIf { !espressoActive && !ui.shotStarting }?.let { run -> { coffee.crema.ui.brewlog.HubRunFoot(vm, ui, run) } },
                     // A temporary message's strip sits on top of this bar.
                     modifier = Modifier.messageAnchor(MessageAnchorSlot.Controls),
                 )
