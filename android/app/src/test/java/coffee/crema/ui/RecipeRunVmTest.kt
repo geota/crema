@@ -594,7 +594,7 @@ class RecipeRunVmTest {
             VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).onNotification(NotificationSource.DE1_STATE, byteArrayOf(6, 5), SystemClock.elapsedRealtime().toULong()))
             VmHarness.idleUntil("the run running") { run(vm).view?.phase == RunPhase.Running }
             val end = vm.viewModelScope.async { vm.recipeRun.act(RunActionKind.End) }
-            repeat(10) { VmHarness.idle(); Thread.sleep(10) }
+            repeat(10) { VmHarness.idle(); Thread.sleep(10) } // sleep-ok: proves End still waits; there is no state to wait for
             assertFalse(end.isCompleted, "End waits for the store")
             end
         }
@@ -611,7 +611,7 @@ class RecipeRunVmTest {
             val end = vm.viewModelScope.async { vm.recipeRun.act(RunActionKind.End) }
             VmHarness.idle()
             val start = vm.viewModelScope.async { vm.recipeRun.act(RunActionKind.StartMachine) }
-            repeat(10) { VmHarness.idle(); Thread.sleep(10) }
+            repeat(10) { VmHarness.idle(); Thread.sleep(10) } // sleep-ok: proves Start still waits; there is no state to wait for
             assertFalse(start.isCompleted, "Start waits its turn behind End")
             end to start
         }
