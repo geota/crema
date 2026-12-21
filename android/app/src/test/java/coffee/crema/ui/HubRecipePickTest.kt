@@ -428,6 +428,25 @@ class HubRecipePickTest {
         }
     }
 
+    /** X62: a remote's Start on a machine step waits for no save: it goes
+     *  while the store is held. One on a step the run has left is refused. */
+    @Test
+    fun `a remote's Start goes while a save holds the store, and one on a step since left is refused`() {
+        val vm = hub()
+        val runId = armedAndBegun(vm)
+        tap(vm, "recipeStep", "$runId,s_cup00000,next")
+        assertEquals("s_shot0000", run(vm)?.current)
+        VmHarness.appStart(vm)
+        storeHeld {
+            fun start(step: String) = VmHarness.onMain("Start $step, the store held", timeoutMs = 10_000) {
+                VmHarness.proxyController(vm).handleRelayedControl("recipeStep", "$runId,$step,startMachine,${SystemClock.elapsedRealtime()}", "remote-1", "Example phone")
+            }
+            assertEquals(RecipeRunController.MOVED_ON, assertIs<CommandOutcome.Refused>(start("s_cup00000")).reason)
+            assertEquals(CommandOutcome.Accepted, start("s_shot0000"))
+            VmHarness.idleUntil("the hub's shot start, the store still held") { VmHarness.ownState(vm).shotStarting }
+        }
+    }
+
     /** This hub says it takes a remote's taps on its run. */
     @Test
     fun `the hub says it takes taps on its run`() {

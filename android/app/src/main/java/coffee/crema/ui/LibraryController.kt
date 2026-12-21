@@ -731,22 +731,54 @@ class LibraryController(
     }
 
     /**
-     * Start the named machine step on the DE1 (`recipe_action` with
-     * `startMachine`, §3.7, #808): the core's own start path for that flow,
-     * as the Coffee button. The returned output carries its commands; the
-     * caller delivers it on the core lane.
+     * Start the named machine step on the DE1 (`startMachine`, §3.7, #808):
+     * the core's own start path for that flow, as the Coffee button.
+     *
+     * No history cut (X62): a Start moves no checkpoint and debits nothing,
+     * so it doesn't wait for the store, a save in progress or a shot still
+     * being saved. It is refused, as before, while a restore runs, on a
+     * mirror or a replaying primary, while the route is closed (an erase),
+     * not yet recovered or stopped, and while history refuses saves: the
+     * shot couldn't be saved (a throw, as [recipeCut]'s). The returned call
+     * is the core's, for the caller to make on the core lane.
      */
-    internal suspend fun recipeStartMachine(runId: String, stepId: String, monoMs: Long, atMs: Long): JsonObject =
-        recipeTransition("start:$runId:$stepId", atMs, { it["capture"] as? JsonObject }, request = { cut ->
-            buildJsonObject {
-                put("facts", cut.facts())
-                put("at", buildJsonObject { put("monoMs", monoMs); put("wallMs", atMs) })
-                put("action", buildJsonObject { put("runId", runId); put("stepId", stepId); put("action", "startMachine") })
-            }.toString()
-            // Start changes no checkpoint (the run moves when the machine
-            // reports the flow): a refusal ("Finish the current shot first")
-            // is only a message.
-        }, apply = { _, input -> bridge.recipeActionOutcomeJson(input) })
+    internal fun recipeStartMachine(runId: String, stepId: String, monoMs: Long, atMs: Long): () -> String? {
+        checkStartable()
+        val request = buildJsonObject {
+            put("at", buildJsonObject { put("monoMs", monoMs); put("wallMs", atMs) })
+            put("action", buildJsonObject { put("runId", runId); put("stepId", stepId); put("action", "startMachine") })
+        }.toString()
+        return { bridge.recipeStartMachineOutcomeJson(request) }
+    }
+
+    /**
+     * A remote's Start on a machine step (`recipeStep …,startMachine,…`), as
+     * [recipeStartMachine] with no history cut (X62); [now] and [begin] as
+     * [recipeRelayedTap]'s, asked when the call is made. The call gives null
+     * when [begin] gave the tap up.
+     */
+    internal fun recipeRelayedStart(method: String, args: String, now: () -> Pair<Long, Long>, begin: () -> Boolean): () -> String? {
+        checkStartable()
+        return call@{
+            if (!begin()) return@call null
+            val (monoMs, wallMs) = now()
+            bridge.hubRelayStartMachineOutcomeJson(buildJsonObject {
+                put("at", buildJsonObject { put("monoMs", monoMs); put("wallMs", wallMs) })
+                put("method", method)
+                put("args", args)
+            }.toString())
+        }
+    }
+
+    /** What [recipeCut] checks before it takes the store, but the store:
+     *  the same failure (a throw) when a Start can't go. */
+    private fun checkStartable() = synchronized(recipeRouteLock) {
+        val state = uiState()
+        check(recipeRouteOpen && !recipeRouteClosing && recipeRouteReady && !restoreRunning() && state.mirror == null && !state.multiDevice.replayPrimary)
+        check(pendingRecipeArm == null && pendingRecipeTransition == null && !recipeRouteStopped) { "The recipe route is waiting on an earlier save" }
+        // The owner's rule: a shot that couldn't be saved isn't started.
+        check(!historyStore.savesRefused) { "History refuses saves" }
+    }
 
     /**
      * A remote's tap on the run (`hub_apply_relay_command`, §7.1): its frame,

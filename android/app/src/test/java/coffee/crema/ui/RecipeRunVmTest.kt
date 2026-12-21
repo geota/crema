@@ -3,6 +3,7 @@ package coffee.crema.ui
 import android.app.Application
 import android.os.SystemClock
 import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewModelScope
 import coffee.crema.core.BrewMode
 import coffee.crema.core.DeviceRole
 import coffee.crema.core.NotificationSource
@@ -14,6 +15,7 @@ import coffee.crema.history.HistoryStore
 import coffee.crema.history.RecipeCaptureJournal
 import coffee.crema.history.Stage2Rule
 import coffee.crema.persist.SafeFile
+import kotlinx.coroutines.async
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.jsonArray
@@ -46,6 +48,9 @@ import kotlin.test.assertTrue
 class RecipeRunVmTest {
     @get:Rule val stage2 = Stage2Rule(enabled = true)
     private val viewModels = ViewModelStore()
+
+    /** The DE1's requested state for hot water (`MachineState::HotWater`). */
+    private val HOT_WATER = 6
     private var reopened: ViewModelStore? = null
 
     @Before fun open() = SafeFile.openAllForTest()
@@ -535,6 +540,87 @@ class RecipeRunVmTest {
             assertEquals("s_water001", view.press.stepId, "$id: the press names the water step")
             assertTrue(act(vm, RunActionKind.StartMachine), "$id: the core takes it")
             VmHarness.end(store)
+        }
+    }
+
+    // ── Start waits for no save (X62) ─────────────────────────────────────
+
+    /** A session armed on a water recipe on a DE1 that starts from the app,
+     *  its requested states recorded in [asked]. */
+    private fun armedOnWater(asked: MutableList<Int>): MainViewModel {
+        val vm = session()
+        VmHarness.appStart(vm)
+        val write: suspend (coffee.crema.core.WriteTarget, ByteArray, Boolean, () -> UInt?, (() -> Boolean)?, coffee.crema.ble.SettingWriteOrder.Place?) -> Boolean =
+            { target, data, _, _, _, _ ->
+                if (target == coffee.crema.core.WriteTarget.De1RequestedState) synchronized(asked) { asked += data[0].toInt() }
+                true
+            }
+        CoreLane::class.java.getDeclaredField("writeDe1").apply { isAccessible = true }.set(VmHarness.coreLane(vm), write)
+        val water = """{"id":"s_water001","kind":"water","amount":{"mode":"grams","value":120}}"""
+        vm.recipeRun.recipeDocJson = { id -> """{"v":1,"id":"$id","name":"Example water","steps":[$water],"createdAt":1,"updatedAt":1}""".takeIf { id == "recipe:example-water" } }
+        assertTrue(arm(vm, "recipe:example-water"))
+        return vm
+    }
+
+    /** With the store held, as a save holding it would. */
+    private fun <T> storeHeld(block: () -> T): T {
+        assertTrue(coffee.crema.persist.StoreLock.mutex.tryLock(), "the store is free to hold")
+        try {
+            return block()
+        } finally {
+            coffee.crema.persist.StoreLock.mutex.unlock()
+        }
+    }
+
+    /** X62: Start reaches the DE1 while a save holds the store; End still
+     *  waits for the store, and goes once it is free. */
+    @Test fun `Start goes to the machine while a save holds the store, and End waits for it`() {
+        val asked = mutableListOf<Int>()
+        val vm = armedOnWater(asked)
+        val ended = storeHeld {
+            assertTrue(VmHarness.onMain("Start, the store held", timeoutMs = 10_000) { vm.recipeRun.act(RunActionKind.StartMachine) }, "the core took it")
+            VmHarness.idleUntil("the hot water asked for") { synchronized(asked) { HOT_WATER in asked } }
+            // The DE1 pours: the run is on its water step, where End is the runner's, under the store.
+            VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).onNotification(NotificationSource.DE1_STATE, byteArrayOf(6, 5), SystemClock.elapsedRealtime().toULong()))
+            VmHarness.idleUntil("the run running") { run(vm).view?.phase == RunPhase.Running }
+            val end = vm.viewModelScope.async { vm.recipeRun.act(RunActionKind.End) }
+            repeat(10) { VmHarness.idle(); Thread.sleep(10) }
+            assertFalse(end.isCompleted, "End waits for the store")
+            end
+        }
+        VmHarness.idleUntil("End once the store is free") { ended.isCompleted }
+    }
+
+    /** X62 keeps Start's other checks: none goes out during a restore. */
+    @Test fun `Start during a restore is refused`() {
+        val asked = mutableListOf<Int>()
+        val vm = armedOnWater(asked)
+        LibraryController::class.java.getDeclaredField("restoreRunning").apply { isAccessible = true }
+            .set(VmHarness.library(vm), { true })
+        assertFalse(act(vm, RunActionKind.StartMachine), "refused")
+        VmHarness.drainCoreLane(vm)
+        VmHarness.idle()
+        assertEquals(emptyList(), synchronized(asked) { asked.toList() })
+        assertEquals(RunPhase.Armed, run(vm).view?.phase)
+    }
+
+    /** X62, the owner's rule: while history refuses saves, Start stays
+     *  refused, since its shot couldn't be saved. Only the wait went. */
+    @Test fun `Start is refused while history refuses saves`() {
+        val asked = mutableListOf<Int>()
+        val vm = armedOnWater(asked)
+        val history = LibraryController::class.java.getDeclaredField("historyStore").apply { isAccessible = true }.get(VmHarness.library(vm))
+        val mode = HistoryStore::class.java.getDeclaredField("mode").apply { isAccessible = true }
+        val before = mode.get(history)
+        mode.set(history, before.javaClass.enumConstants.first { (it as Enum<*>).name == "BLOCKED" })
+        try {
+            assertTrue((history as HistoryStore).savesRefused)
+            assertFalse(act(vm, RunActionKind.StartMachine), "refused")
+            VmHarness.drainCoreLane(vm)
+            VmHarness.idle()
+            assertEquals(emptyList(), synchronized(asked) { asked.toList() })
+        } finally {
+            mode.set(history, before)
         }
     }
 

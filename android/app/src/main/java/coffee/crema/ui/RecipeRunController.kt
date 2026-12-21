@@ -26,6 +26,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.nullable
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -512,10 +514,14 @@ internal class RecipeRunController(
     /**
      * A remote's tap on this hub's run (§7.1), as its frame: the core checks
      * its run, step and age, and applies it. [tell] gets why not, and
-     * [begin] is as [arm]'s.
+     * [begin] is as [arm]'s. A Start on a machine step ([start]) waits for
+     * no save (X62); every other tap takes the history cut.
      */
-    suspend fun relayedTap(method: String, args: String, tell: (String) -> Unit, begin: () -> Boolean): Boolean = userOp(tell) {
-        val send = suspend { library.recipeRelayedTap(method, args, wallClock(), { mono() to wallClock() }, begin) }
+    suspend fun relayedTap(method: String, args: String, tell: (String) -> Unit, begin: () -> Boolean, start: Boolean = false): Boolean = userOp(tell) {
+        val send = suspend {
+            if (start) startOnLane(library.recipeRelayedStart(method, args, { mono() to wallClock() }, begin))
+            else library.recipeRelayedTap(method, args, wallClock(), { mono() to wallClock() }, begin)
+        }
         val result = try { send() } catch (e: LibraryController.RecipeStillSaving) {
             library.awaitRecipeSaved(SAVE_WAIT_MS)
             send()
@@ -537,10 +543,20 @@ internal class RecipeRunController(
         }
         // A flow on the DE1 or a shot starting: the core refuses it ("Finish
         // steaming first", "A shot is already starting"), a message only.
-        val result = library.recipeStartMachine(runId, step.id, mono(), wallClock())
+        val result = startOnLane(library.recipeStartMachine(runId, step.id, mono(), wallClock()))
         (result["refused"] as? JsonPrimitive)?.content?.let { return@userOp refuse(it) }
         applyResult(result)
         true
+    }
+
+    /** Make a Start's [call] to the core on the lane and apply its output there
+     *  at once, in the order the core made it (#1256): the answer without it,
+     *  or a refusal when [call] gave the tap up (null). */
+    private suspend fun startOnLane(call: () -> String?): JsonObject = withContext(lane.dispatcher) {
+        val raw = call() ?: return@withContext JsonObject(mapOf("refused" to JsonPrimitive(HUB_RECIPE_BUSY)))
+        val result = Json.parseToJsonElement(raw).jsonObject
+        (result["output"] as? JsonObject)?.let { lane.applyJson(it.toString()) }
+        JsonObject(result - "output")
     }
 
     /** "↺ Not part of this recipe" (§3.9): the offered step's flow leaves the run. */

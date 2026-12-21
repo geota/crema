@@ -3053,8 +3053,10 @@ class MainViewModel @JvmOverloads constructor(
     private fun tapRecipeFor(tap: MachineCommand.Control): RecipePick {
         val wire = coffee.crema.machine.MachineCommandCodec.encode(tap)
         if (wire == null || !_ui.value.recipeRun.onRecipes) return RecipePick.refused("${deviceLabel()} can’t take a recipe from a remote")
+        // A Start on a machine step waits for no save (X62).
+        val start = (tap as? MachineCommand.RecipeStep)?.action == coffee.crema.core.RelayRecipeStepAction.START_MACHINE
         return askedByRemote(said = relayedTapSaid(tap, _ui.value.recipeRun.view)) { tell, begin ->
-            recipeRun.relayedTap(wire.method, wire.args, tell, begin)
+            recipeRun.relayedTap(wire.method, wire.args, tell, begin, start)
         }
     }
 
