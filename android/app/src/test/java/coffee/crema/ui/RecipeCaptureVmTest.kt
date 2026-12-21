@@ -1074,7 +1074,7 @@ class RecipeCaptureVmTest {
             if (!delivered) {
                 // The core still holds it, not yet in the shell's inbox: not kept yet, so no Start.
                 assertEquals("shot", core.recipePendingKind(), "the espresso's completion is on its way")
-                assertEquals(LibraryController.STILL_SAVING, start()["refused"]?.jsonPrimitive?.content)
+                assertEquals("Still saving what just finished \u00b7 Try again in a moment", start()["refused"]?.jsonPrimitive?.content, "the core's refusal")
             }
             VmHarness.deliverCoreOutput(vm, shot)
             VmHarness.drainCoreLane(vm)

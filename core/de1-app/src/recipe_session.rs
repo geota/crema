@@ -43,6 +43,10 @@ use crate::{CaptureOwner, CoreOutput, CremaCore, Event, duration_to_ms, ms_to_du
 /// linked-group evidence of its cut; the shell fetches it and retries.
 pub const GROUP_EVIDENCE_REQUIRED: &str = "Exact durable linked group evidence is required";
 
+/// A change that must follow what is still being saved, refused rather than
+/// kept waiting (X62, X66).
+pub const STILL_SAVING: &str = "Still saving what just finished \u{b7} Try again in a moment";
+
 /// A finalized attributed shot and its transition at that physical end.
 /// This Rust-only handoff is not yet bound to either shell. Consumers must
 /// persist the row, affected run and checkpoint together, not as a plain shot.
@@ -1680,9 +1684,7 @@ impl CremaCore {
         }
         self.recipe_input_is_local()?;
         if !self.pending_recipe_handoffs.is_empty() {
-            return Err(RecipeActionError::refused(
-                "Still saving what just finished \u{b7} Try again in a moment",
-            ));
+            return Err(RecipeActionError::refused(STILL_SAVING));
         }
         // A reading or a tick keeps its place: one from before the clock
         // would feed the run out of order.

@@ -804,12 +804,21 @@ impl CremaCore {
         )
         .map_err(RecipeActionError::Failed)
     }
+    /// A Start waits for no save, but not for a completion the shell hasn't
+    /// stored yet (on its way to the inbox, or its intake failed): that shot
+    /// isn't kept, so nothing starts.
+    fn recipe_start_after_saved(&self) -> Result<(), RecipeActionError> {
+        if self.recipe_pending_kind().is_some() {
+            return Err(RecipeActionError::refused(super::STILL_SAVING));
+        }
+        Ok(())
+    }
     /// Start on a machine step from this app's UI, with no history facts
     /// (X62, `{at, action}`). The answer is [`Self::recipe_action_outcome_json`]'s
     /// for the same Start: a Start moves no checkpoint and debits nothing, so
-    /// it needn't wait for the shell's history cut. A finished shot still
-    /// queued for saving ([`Self::recipe_pending_kind`]) keeps its place: the
-    /// new flow's capture goes behind it.
+    /// it needn't wait for the shell's history cut. While a finished shot
+    /// is still queued for the shell ([`Self::recipe_pending_kind`]) it is
+    /// refused with [`super::STILL_SAVING`].
     ///
     /// # Errors
     /// Any action but `startMachine`, or a failed change.
@@ -821,6 +830,7 @@ impl CremaCore {
         if r.action.action != RunActionKind::StartMachine {
             return Err("Not a Start on a machine step".into());
         }
+        self.recipe_start_after_saved()?;
         start_json(self.recipe_action(
             r.action,
             &super::ActionOrigin::LocalTap,
@@ -847,6 +857,7 @@ impl CremaCore {
         if !super::relayed::is_relayed_start_machine(&r.method, &r.args) {
             return Err("Not a remote's Start on a machine step".into());
         }
+        self.recipe_start_after_saved()?;
         start_json(self.hub_apply_relay_command(&r.method, &r.args, r.at, None, None)?)
     }
     /// A remote's `recipeStep` or `endRecipe` on this hub

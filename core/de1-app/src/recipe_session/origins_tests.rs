@@ -2011,9 +2011,9 @@ fn a_start_without_the_cut_answers_as_with_it() {
     );
 }
 
-/// X62: a Start while the shot before it is still queued for saving loses
-/// nothing. The shot stays first in the queue, with its step, through the
-/// next flow.
+/// X62: a Start while the shot before it is still queued for the shell is
+/// refused, as that shot isn't kept yet; once the shell has taken it, the
+/// Start goes and the shot is still the shot step's.
 #[test]
 fn a_start_behind_a_shot_still_saving_loses_nothing() {
     let latte = profile("profile:latte");
@@ -2032,9 +2032,18 @@ fn a_start_behind_a_shot_still_saving_loses_nothing() {
 
     let action = json!({"runId": run_id(&core), "stepId": "s_water001", "action": "startMachine"});
     let at = json!({"monoMs": 28_000, "wallMs": WALL0 + 28_000});
-    let answer = core
-        .recipe_start_machine_outcome_json(&json!({"at": at, "action": action}).to_string())
-        .unwrap();
+    let request = json!({"at": at, "action": action}).to_string();
+    let answer = core.recipe_start_machine_outcome_json(&request).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&answer).unwrap(),
+        json!({"refused": super::super::STILL_SAVING})
+    );
+    assert_eq!(core.pending_recipe_handoffs.len(), 1, "nothing changed");
+
+    let saved = core
+        .take_recipe_captured_shot(crate::ShotCaptureContext::default())
+        .expect("the shot is still there to save");
+    let answer = core.recipe_start_machine_outcome_json(&request).unwrap();
     let answer: Value = serde_json::from_str(&answer).unwrap();
     assert!(answer.get("refused").is_none(), "{answer}");
     let output: CoreOutput = serde_json::from_value(answer["output"].clone()).unwrap();
@@ -2042,14 +2051,6 @@ fn a_start_behind_a_shot_still_saving_loses_nothing() {
         flow_requests(&output),
         [requested_state(MachineState::HotWater)]
     );
-
-    // The water runs and ends before the shell saves the shot.
-    let _ = core.on_notification(Source::De1State, &[6, 5], 29_000);
-    let _ = core.on_notification(Source::De1State, &[2, 0], 40_000);
-    let _ = core.on_tick(41_000);
-    let saved = core
-        .take_recipe_captured_shot(crate::ShotCaptureContext::default())
-        .expect("the shot is still there to save");
     let owners = saved
         .open_run
         .as_ref()
@@ -2069,8 +2070,10 @@ fn a_remotes_start_without_the_cut_answers_as_with_it() {
     let answers = [true, false].map(|with_facts| {
         let mut core = synced(&profile("profile:daily"));
         arm_local(&mut core, json!([shot(), water()]), &latte);
-        // The shot is pulled; the remote starts the water.
+        // The shot is pulled and taken by the shell; the remote starts the
+        // water.
         shoot(&mut core, 1_000, 26_000);
+        let _ = core.take_recipe_captured_shot(crate::ShotCaptureContext::default());
         let id = run_id(&core);
         let at = json!({"monoMs": 28_000, "wallMs": WALL0 + 28_000});
         let frame = |action: &str| format!("{id},s_water001,{action},27900");

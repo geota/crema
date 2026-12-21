@@ -555,12 +555,6 @@ class LibraryController(
             !uiStore.recipeLibraryBlocked && recipeFifoDelegate.isInitialized() && recipeFifo.inputSettled &&
             synchronized(recipeRouteLock) { recipeContexts.isEmpty() }
 
-    /** A transition refused before it began: what just ended isn't saved yet ([awaitRecipeSaved]). */
-    internal companion object StartRefusals {
-        /** A Start while the core still holds a completion (the core's words for hand input). */
-        const val STILL_SAVING = "Still saving what just finished \u00b7 Try again in a moment"
-    }
-
     internal class RecipeStillSaving : IllegalStateException("What just ended is still being saved")
 
     /** Bumped after each delivery round, when [recipeSaving] may have changed. */
@@ -746,8 +740,8 @@ class LibraryController(
      * mirror or a replaying primary, while the route is closed (an erase),
      * not yet recovered or stopped, and while history refuses saves: the
      * shot couldn't be saved (a throw, as [recipeCut]'s). The returned call
-     * is the core's, for the caller to make on the core lane; it refuses
-     * while the core still holds a completion not yet stored ([startOrStillSaving]).
+     * is the core's, for the caller to make on the core lane; the core
+     * refuses it while it still holds a completion not yet stored.
      */
     internal fun recipeStartMachine(runId: String, stepId: String, monoMs: Long, atMs: Long): () -> String? {
         checkStartable()
@@ -755,15 +749,8 @@ class LibraryController(
             put("at", buildJsonObject { put("monoMs", monoMs); put("wallMs", atMs) })
             put("action", buildJsonObject { put("runId", runId); put("stepId", stepId); put("action", "startMachine") })
         }.toString()
-        return { startOrStillSaving { bridge.recipeStartMachineOutcomeJson(request) } }
+        return { bridge.recipeStartMachineOutcomeJson(request) }
     }
-
-    /** The core's Start, unless the core still holds a completion the shell
-     *  hasn't stored in its inbox (on its way, or its intake failed): that
-     *  shot isn't kept yet, so nothing starts. The old cut's refusal; asked
-     *  when the call is made, on the lane. */
-    private inline fun startOrStillSaving(start: () -> String): String =
-        if (bridge.recipePendingKind() != null) buildJsonObject { put("refused", STILL_SAVING) }.toString() else start()
 
     /**
      * A remote's Start on a machine step (`recipeStep …,startMachine,…`), as
@@ -776,13 +763,11 @@ class LibraryController(
         return call@{
             if (!begin()) return@call null
             val (monoMs, wallMs) = now()
-            startOrStillSaving {
-                bridge.hubRelayStartMachineOutcomeJson(buildJsonObject {
-                    put("at", buildJsonObject { put("monoMs", monoMs); put("wallMs", wallMs) })
-                    put("method", method)
-                    put("args", args)
-                }.toString())
-            }
+            bridge.hubRelayStartMachineOutcomeJson(buildJsonObject {
+                put("at", buildJsonObject { put("monoMs", monoMs); put("wallMs", wallMs) })
+                put("method", method)
+                put("args", args)
+            }.toString())
         }
     }
 
