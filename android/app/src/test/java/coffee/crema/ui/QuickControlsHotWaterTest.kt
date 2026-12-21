@@ -165,7 +165,10 @@ class QuickControlsHotWaterTest {
         VmHarness.awaitStartupLoaded(vm)
         val start = VmHarness.ownState(vm).hotWaterDose()
         assertEquals(HotWaterMode.Ratio, start.mode, "a fresh install: ratio")
-        fun coreTarget() = coreJson.decodeFromString(HotWaterTarget.serializer(), assertNotNull(VmHarness.bridge(vm).hotWaterTargetJson()))
+        // The push is the core's call in its turn on the lane (#1256).
+        fun coreTarget() = VmHarness.drainCoreLane(vm).let {
+            coreJson.decodeFromString(HotWaterTarget.serializer(), assertNotNull(VmHarness.bridge(vm).hotWaterTargetJson()))
+        }
 
         vm.setHotWaterDose(start.copy(mode = HotWaterMode.Volume))
         VmHarness.idle()
