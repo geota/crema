@@ -4,6 +4,7 @@ import android.content.Context
 import coffee.crema.core.SawModelLoad
 import coffee.crema.persist.SafeFile
 import coffee.crema.persist.SafeLoad
+import coffee.crema.persist.eraseStore
 import coffee.crema.persist.inSaveOrder
 import coffee.crema.persist.loadItem
 import kotlinx.coroutines.Dispatchers
@@ -74,8 +75,8 @@ class FlowCalibrationStore(private val dir: File) {
     /** Delete the ledger, its backup and any quarantined copy (Erase all data). */
     suspend fun erase() {
         inSaveOrder(file) {
-            if (SafeFile.erase(file)) seeded = true
-            SafeFile.erase(quarantine)
+            if (eraseStore(file)) seeded = true
+            eraseStore(quarantine)
         }
     }
 
