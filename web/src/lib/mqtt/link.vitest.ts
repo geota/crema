@@ -247,6 +247,10 @@ describe('MqttLink', () => {
 	it('never writes the password to a log line', async () => {
 		const c = await connected(r);
 		await message(c, `crema/${ID}/power/set`, 'ON', true);
+		await message(c, `crema/${ID}/power/set`, 'ON', false);
+		r.host.refusal = 'Not now';
+		await message(c, `crema/${ID}/power/set`, 'ON', false);
+		c.emit('error', Object.assign(new Error('Not authorized'), { code: 0x86 }));
 		c.emit('close');
 		await r.link.stop(false);
 		expect(r.logs.length).toBeGreaterThan(0);
