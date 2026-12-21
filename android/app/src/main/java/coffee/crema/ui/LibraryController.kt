@@ -3074,15 +3074,6 @@ class LibraryController(
     /** `history.db`'s `write_seq` when this restore's step 7 began (M3), or null on `shots.db`. */
     @Volatile private var restoreSeq: ULong? = null
 
-    /**
-     * Whether step 7 writes the backup's row for [id] the core's way (#1262):
-     * the backup's own row whole, its curve inline, never as a flat row over
-     * a row the store holds in the core's shape (#1035). Every other row goes
-     * the flat way, as before. (A backup's shot lines are all in the core's
-     * portable shape, ordinary shots too, so the line can't say which writer.)
-     */
-    private fun writesCore(id: String): Boolean = historyStore.isNativeCaptureRow(id)
-
     /** The shots a plan writes whole: in Replace all of them; in Merge, all but its fills. */
     private fun writesWhole(plan: coffee.crema.core.RestorePlan): (String) -> Boolean {
         if (plan.mode == coffee.crema.core.RestoreMode.Replace) return { true }
@@ -3093,20 +3084,15 @@ class LibraryController(
     /**
      * Step 7 on P3a's `shots.db` (#310 R1a), or on `history.db` (A5): the store's memory, and the store under it.
      *
-     * A row step 7 writes the core's way ([writesCore]) stays out of the
-     * ordinary edit and the flat writer: the backup's own row (or, for a
-     * Merge's fill, its curve) is written raw at the merge, and memory then
-     * follows what landed (#1262). An ordinary edit the store refuses stops
-     * the restore, with why: never a skipped row reported as restored.
+     * On `history.db` every row is written in the core's shape (#1262): a
+     * shot the plan writes whole patches the backup's own row, so a field
+     * this app doesn't model comes back as the backup holds it; a Merge's
+     * fill patches the row here with the backup's curve. An edit the store
+     * refuses stops the restore, with why: never a skipped row reported as
+     * restored.
      */
     private fun shotsDbRestore(records: coffee.crema.restore.RestoreRecords, plan: coffee.crema.core.RestorePlan) = object : coffee.crema.history.ShotsRestore {
-        /** The core-shaped writes staged, by id. */
-        private val coreWrites = java.util.concurrent.ConcurrentHashMap<String, HistoryStore.CoreWrite>()
         private val whole = writesWhole(plan)
-        /** Each row's writer, decided once: a row that lands the core's way reads so from then on. */
-        private val core = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
-
-        private fun core(id: String) = core.getOrPut(id) { writesCore(id) }
 
         override suspend fun rows(): List<ShotRow> = allShots()
 
@@ -3114,8 +3100,7 @@ class LibraryController(
 
         override fun rowFor(shot: coffee.crema.history.StoredShot): ShotRow = historyStore.rowFor(shot)
 
-        override suspend fun writeSeries(shots: List<coffee.crema.history.StoredShot>): Int =
-            historyStore.writeSeriesOf(shots.filterNot { core(it.id) })
+        override suspend fun writeSeries(shots: List<coffee.crema.history.StoredShot>): Int = historyStore.writeSeriesOf(shots)
 
         override suspend fun settle(next: (List<ShotRow>) -> coffee.crema.restore.NextShots): coffee.crema.restore.NextShots {
             var out: coffee.crema.restore.NextShots? = null
@@ -3123,12 +3108,8 @@ class LibraryController(
             // reads from now, not batch by batch as the merges land. Uploads aren't paused
             // by a restore, and a Replace's bound row must never read as unbound
             // (REVIEW-467 N3). A row the plan leaves out stays in the store: only the
-            // named remove takes one (rule 1). A core-shaped write stays as it is here
-            // until it lands.
-            val why = historyStore.editOrWhy { rows ->
-                val here = rows.associateBy { it.id }
-                rowsForEdit(rows).with(next(rows).also { out = it }.next.mapNotNull { if (core(it.id)) here[it.id] else it })
-            }
+            // named remove takes one (rule 1).
+            val why = historyStore.editOrWhy { rows -> rowsForEdit(rows).with(next(rows).also { out = it }.next) }
             why?.let { throw coffee.crema.restore.RestoreRefusal("the history refused the backup’s shots ($it)") }
             val settled = checkNotNull(out)
             beforeRestoreRows?.invoke()
@@ -3136,19 +3117,11 @@ class LibraryController(
         }
 
         override fun stage(shot: coffee.crema.history.StoredShot) {
-            if (!core(shot.id)) { historyStore.stage(shot); return }
-            val theirs = records.parsed.shotRows[shot.id]?.takeIf { coffee.crema.history.isNativeRow(it) }
-            // A fill takes only the backup's curve, when it has one in the core's shape.
-            if (!whole(shot.id)) theirs?.let { coreWrites[shot.id] = HistoryStore.CoreWrite(it, curveOnly = true) }
-            else coreWrites[shot.id] = HistoryStore.CoreWrite(theirs
-                ?: throw coffee.crema.restore.RestoreRefusal("the backup has no copy in the core’s shape of a recipe shot recorded here (${shot.id})"))
+            historyStore.stage(shot)
+            if (whole(shot.id)) records.parsed.shotRows[shot.id]?.let { historyStore.stageBase(shot.id, it) }
         }
 
-        override suspend fun merge(rows: List<ShotRow>): Boolean {
-            val (raw, flat) = rows.partition { core(it.id) }
-            historyStore.restoreCoreRows(raw.mapNotNull { r -> coreWrites[r.id]?.let { r.id to it } }.toMap())
-            return persistHistoryAll(flat)
-        }
+        override suspend fun merge(rows: List<ShotRow>): Boolean = persistHistoryAll(rows)
 
         // The plan named them, less the rows still listed: the backup's ids are already out. On
         // history.db only rows made before the run began go (M3, #310 A5).
@@ -3290,9 +3263,7 @@ class LibraryController(
         override suspend fun shotsRefusal(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords): String? {
             if (!historyStore.usesSql) return null
             // First, every time: step 7 can't write or remove a row while a capture is on its way in.
-            historyStore.recipeBacklogRefusal()?.let { return it }
-            val written = with(plan.shots) { overwrite + revive + add }.filter(::writesCore)
-            return historyStore.coreRowsRefusal(written.associateWith { records.parsed.shotRows[it] })
+            return historyStore.recipeBacklogRefusal()
         }
 
         /** The deleted-shots ledger (#944, X28), after the history: the backup's
@@ -5794,7 +5765,7 @@ class LibraryController(
         // update below, which refuses it. Whatever the route: a session that
         // boots the facade on a history with recipe shots (a remote, the
         // build switch off) still saves their notes (#1086).
-        if (historyStore.isNativeCaptureRow(id)) return saveNativeShotEdits(id, shot, target, draft, freshBean)
+        if (historyStore.isRecipeRow(id)) return saveNativeShotEdits(id, shot, target, draft, freshBean)
         if (shot.isManualLog && target.completedAtMs != shot.completedAtMs &&
             brewDateError(target.completedAtMs, nowMs) != null
         ) return refusal
@@ -5968,7 +5939,7 @@ class LibraryController(
      * raw patch succeeds. Whatever the route, as [saveShotEdits] (#1086): the
      * flat update refuses the row. False for any other row. */
     private fun editNativeIfEnabled(id: String, transform: (ShotRow) -> ShotRow, after: () -> Unit = {}): Boolean {
-        if (!historyStore.isNativeCaptureRow(id)) return false
+        if (!historyStore.isRecipeRow(id)) return false
         // A capture waiting to be saved fences the library: declined, as the
         // sheet's Save is, never a crash on the UI thread (#1096 review).
         if (uiStore.recipeLibraryBlocked) {
@@ -6170,7 +6141,8 @@ class LibraryController(
      * the physical pull, not the attribution.
      */
     fun setShotBean(id: String, beanId: String?) {
-        if (!historyStore.ordinaryRowsWritable(listOf(id))) return
+        // A recipe shot's bag is a recorded fact (#1034); a capture on its way in fences any change.
+        if (historyStore.isRecipeRow(id) || historyStore.rowsRefusal(listOf(id)) != null) return
         val s = uiState()
         val shot = findShot(id) ?: return
         val oldBeanId = shot.bean?.beanId

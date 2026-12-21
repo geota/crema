@@ -367,9 +367,12 @@ internal object VmHarness {
     /** Every id the VM's history store holds on its truth file: `history.db` on stage 2, `shots.db` on stage 1 (#482). */
     fun truthIds(vm: MainViewModel): Set<String> = library(vm).historyStoreForTest.truthIdsForTest()
 
-    /** [key] of [id]'s row as the VM's history store holds it on its truth file, or null (#482). */
+    /** [key] of [id]'s row as the VM's history store holds it on its truth file, or null (#482): by the app's field names, whichever shape holds the row (the core's, #1262, or the flat one). */
     fun truthField(vm: MainViewModel, id: String, key: String): String? =
-        library(vm).historyStoreForTest.truthRowJsonForTest(id)?.let { coreJson.parseToJsonElement(it).jsonObject[key]?.jsonPrimitive?.content }
+        library(vm).historyStoreForTest.truthRowJsonForTest(id)?.let { raw ->
+            val shot = coffee.crema.history.HistoryTables(coreJson).decodeRow(raw).shot.copy(samples = emptyList(), profile = null, brewSeries = null)
+            coreJson.encodeToJsonElement(coffee.crema.history.StoredShot.serializer(), shot).jsonObject[key]?.jsonPrimitive?.content
+        }
 
     fun library(vm: MainViewModel): LibraryController {
         val field = MainViewModel::class.java.declaredFields.singleOrNull { it.type == LibraryController::class.java }

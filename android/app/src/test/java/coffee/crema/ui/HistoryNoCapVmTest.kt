@@ -76,6 +76,7 @@ class HistoryNoCapVmTest {
         VmHarness.end(store)
         HistoryStore.faults.clear()
         HistoryStore.freeSpaceForTest = null
+        HistoryStore.stage2Enabled = HistoryStore.STAGE2_IN_BUILD
         SeriesFiles.beforeWrite = {}
         coffee.crema.drive.DriveSync.uploadForTest = null
         coffee.crema.visualizer.VisualizerSync.holdLoadForTest = null
@@ -183,6 +184,8 @@ class HistoryNoCapVmTest {
 
     @Test
     fun aCurveThatCantBeWrittenStaysInMemoryShowsTheBannerAndLandsLater() {
+        // Stage 1's files: on history.db a curve goes in its row (#1262), with no series file to fail.
+        HistoryStore.stage2Enabled = false
         plant(light(320))
         val vm = vm()
         val library = VmHarness.library(vm)

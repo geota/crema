@@ -1,0 +1,344 @@
+package coffee.crema.history
+
+import android.app.Application
+import androidx.test.core.app.ApplicationProvider
+import coffee.crema.core.HistoryRole
+import coffee.crema.core.HistoryRowIn
+import coffee.crema.core.ShotBean
+import coffee.crema.persist.SafeFile
+import coffee.crema.ui.coreJson
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.ParameterizedRobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.File
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlin.test.fail
+
+/**
+ * Every edit the flat editor makes today lands on a row in the core's shape
+ * (#1262): each field, through the store's own edit ([HistoryStore.update],
+ * then a flush) and through [HistoryStore.editNativeMetadata], read back from
+ * `history.db`. The rest of the row stays as it was, a key this app doesn't
+ * model included. A recipe shot takes its annotations, never its facts (#1034).
+ */
+@RunWith(ParameterizedRobolectricTestRunner::class)
+@Config(application = Application::class, sdk = [35])
+class CoreRowEditsTest(private val field: String) {
+    @get:org.junit.Rule val hang = HangWatch()
+    @get:org.junit.Rule val stage2 = Stage2Rule(enabled = true)
+
+    /** One edit: [edit] of the row, and [read] of the field it changes. */
+    class FieldEdit(val edit: (ShotRow) -> ShotRow, val read: (ShotMeta) -> Any?, val annotation: Boolean)
+
+    companion object {
+        private const val RECIPE_RUN = """{"id":"run:example","recipeId":"recipe:example","recipeName":"Example recipe","recipe":{"v":99},"startedAt":10,"endedAt":20,"updatedAt":20,"status":"complete","parts":[{"kind":"shot","stepId":"s_example","status":"done","shotId":"machine"}]}"""
+
+        private val bean = ShotBean(beanId = "bean-edit", name = "Example Lot 7", roasterName = "Example Roaster", roastedOn = "2026-11-02", tags = listOf("washed"), grinderSetting = "12")
+
+        private fun annotation(edit: (ShotRow) -> ShotRow, read: (ShotMeta) -> Any?) = FieldEdit(edit, read, annotation = true)
+
+        private fun fact(edit: (ShotRow) -> ShotRow, read: (ShotMeta) -> Any?) = FieldEdit(edit, read, annotation = false)
+
+        /** The flat editor's edit set ([ShotEditDraft.applyTo]), and the sync stamps and pin the app writes. */
+        val EDITS: Map<String, FieldEdit> = linkedMapOf(
+            "rating" to annotation({ it.copy(rating = 4) }, { it.rating }),
+            "notes" to annotation({ it.copy(notes = "Edited note") }, { it.notes }),
+            "nextPlan" to annotation({ it.copy(nextPlan = "Grind finer") }, { it.nextPlan }),
+            "tags" to annotation({ it.copy(tags = listOf("sour", "retry")) }, { it.tags }),
+            "grind" to annotation({ it.copy(grindSetting = "4.5", grindRpm = 900) }, { it.grindSetting to it.grindRpm }),
+            "barista" to annotation({ it.copy(barista = "Example Barista") }, { it.barista }),
+            "drinker" to annotation({ it.copy(drinker = "Example Drinker") }, { it.drinker }),
+            "privacy" to annotation({ it.copy(privacy = "private") }, { it.privacy }),
+            "pinned" to annotation({ it.copy(pinned = true) }, { it.pinned }),
+            "visualizerId" to annotation({ it.copy(visualizerId = "vis-edit") }, { it.visualizerId }),
+            "decentId" to annotation({ it.copy(decentId = "decent-edit") }, { it.decentId }),
+            "visualizerUpdatedAt" to annotation({ it.copy(visualizerUpdatedAt = 1_800_000_123_000L) }, { it.visualizerUpdatedAt }),
+            "grinder" to fact({ it.copy(grinderModel = "Example Grinder", grinderId = "grinder-edit") }, { it.grinderModel to it.grinderId }),
+            "bean" to fact({ it.copy(bean = bean) }, { it.bean }),
+            "dose" to fact({ it.copy(doseG = 19.5f, doseSource = "typed") }, { it.doseG to it.doseSource }),
+            "waterG" to fact({ it.copy(waterG = 250f) }, { it.waterG }),
+            "yieldG" to fact({ it.copy(yieldG = 41.5f) }, { it.yieldG }),
+            "brewTempC" to fact({ it.copy(brewTempC = 91.5f) }, { it.brewTempC }),
+            "durationMs" to fact({ it.copy(durationMs = 31_000) }, { it.durationMs }),
+            "completedAtMs" to fact({ it.copy(completedAtMs = it.completedAtMs - 60_000) }, { it.completedAtMs }),
+            "bagDebitG" to fact({ it.copy(bagDebitG = 19.5f) }, { it.bagDebitG }),
+        )
+
+        @JvmStatic
+        @ParameterizedRobolectricTestRunner.Parameters(name = "{0}")
+        fun fields(): List<Array<Any>> = EDITS.keys.map { arrayOf<Any>(it) }
+    }
+
+    private val app = ApplicationProvider.getApplicationContext<Application>()
+    private val filesDir get() = app.filesDir
+    private val sqliteDir get() = File(filesDir, HistoryStore.SQLITE_DIR)
+    private val marker get() = File(filesDir, HistoryStore.SQLITE_MARKER_NAME)
+    private val stores = mutableListOf<HistoryStore>()
+    private val tables = HistoryTables(coreJson)
+    private val edit get() = EDITS.getValue(field)
+
+    private fun store() = HistoryStore(app, coreJson, 7).also { stores += it }
+
+    @Before fun clean() {
+        SafeFile.openAllForTest()
+        HistoryStore.rowUpgradeEnabled = true
+        HistoryStore.faults.clear()
+        runBlocking { store().erase() }
+        File(filesDir, "shot-series").deleteRecursively()
+    }
+
+    @After fun tidy() {
+        HistoryStore.rowUpgradeEnabled = HistoryStore.ROW_UPGRADE_IN_BUILD
+        runBlocking { stores.forEach { it.closeForTest() } }
+        SafeFile.resetForTest()
+    }
+
+    private fun truthFile(): File {
+        val g = coreJson.decodeFromString(Stage2Marker.serializer(), marker.readText()).generation
+        return File(sqliteDir, if (g == 0) "history.db" else "history-$g.db")
+    }
+
+    /** [block] on the truth file, opened as the store opens it. The store must be closed. */
+    private fun <T> onTruth(block: (coffee.crema.core.HistoryDb) -> T): T {
+        val b = HistoryDbBridge.openNow(truthFile(), HistoryDbBridge.options(HistoryRole.AUTHORITY))
+        try {
+            return b.now { block(it) }
+        } finally {
+            b.now { it.closeAll() }
+        }
+    }
+
+    private fun raw(id: String): JsonObject = onTruth { db -> parseRow(db.get(listOf(id)).single().rowJson) }
+
+    /**
+     * Two shots saved on an upgraded `history.db`: a machine shot and a manual
+     * log, each then given a key this app doesn't model. With [run], the
+     * machine shot is a recipe capture's. Their rows, whole, as stored.
+     */
+    private fun seeded(run: JsonObject? = null): List<StoredShot> = runBlocking {
+        val machine = HistoryFixtures.rows(1, samplesPer = 12, start = 1_800_000_000_000L).single()
+            .copy(id = "machine", run = run, recipeName = run?.let { "Example recipe" })
+        val manual = StoredShot(
+            id = "manual", completedAtMs = 1_800_000_100_000L, durationMs = 180_000, doseG = 15f, yieldG = 240f,
+            brewMethod = "v60", waterG = 240f, brewTempC = 94f, notes = "Manual log",
+        )
+        val s = store()
+        s.loadAll()
+        // A recipe run that holds the machine shot, so the core keeps its link.
+        if (run != null) assertTrue(s.restoreRuns(listOf(RECIPE_RUN)))
+        assertTrue(s.save(listOf(machine, manual)))
+        s.closeForTest()
+        onTruth { db ->
+            val rows = db.get(listOf(machine.id, manual.id))
+            assertEquals(2, rows.size)
+            for (r in rows) assertTrue(isNativeRow(r.rowJson), "${r.id}: in the core's shape")
+            // A key this app doesn't model, at the top and inside an object it does.
+            db.upsert(
+                rows.map {
+                    val raw = parseRow(it.rowJson)
+                    val metadata = JsonObject(raw.getValue("metadata").jsonObject + ("futureNested" to JsonPrimitive("opaque")))
+                    HistoryRowIn(JsonObject(raw + ("future" to JsonPrimitive("opaque")) + ("metadata" to metadata)).toString(), null, false)
+                },
+            )
+        }
+        onTruth { db -> db.get(listOf(machine.id, manual.id)).map { tables.decodeRow(it.rowJson).shot } }
+    }
+
+    /** [id]'s row on the truth file holds [want] whole, with the edit's field as [want] has it, and its unknown key. */
+    private fun assertLanded(id: String, want: StoredShot) {
+        val raw = raw(id)
+        assertTrue(isNativeRow(raw), "$field: $id still in the core's shape")
+        assertEquals(JsonPrimitive("opaque"), raw["future"], "$field: $id keeps the key this app doesn't model")
+        assertEquals(JsonPrimitive("opaque"), raw.getValue("metadata").jsonObject["futureNested"], "$field: $id keeps the one inside its metadata")
+        val got = tables.decodeRow(raw.toString()).shot
+        assertEquals(edit.read(want), edit.read(got), "$field: $id's field as written")
+        FlatHistoryFixture.mismatch(got, want)?.let { fail("$field: the rest of $id's row: $it") }
+    }
+
+    @Test fun `the store's edit lands on a row in the core's shape`() = runBlocking {
+        val before = seeded()
+        val s = store()
+        s.loadAll()
+        val wants = before.map { shot ->
+            val row = assertNotNull(s.update(shot.id, edit.edit), "${shot.id}: editable")
+            row.joined(shot)
+        }
+        assertTrue(s.flush(), "$field: written")
+        // As memory holds it: the edit, the rest as stored.
+        for (w in wants) assertEquals(edit.read(w), edit.read(assertNotNull(s.row(w.id))), "$field: ${w.id} in memory")
+        s.closeForTest()
+        for (w in wants) assertLanded(w.id, w)
+        // And as a relaunch reads it.
+        val again = store()
+        again.loadAll()
+        for (w in wants) assertEquals(edit.read(w), edit.read(assertNotNull(again.row(w.id))), "$field: ${w.id} after a relaunch")
+    }
+
+    @Test fun `editNativeMetadata lands the same edit`() = runBlocking {
+        val before = seeded()
+        val s = store()
+        s.loadAll()
+        val wants = before.map { shot ->
+            val row = assertNotNull(s.editNativeMetadata(shot.id, edit.edit), "${shot.id}: edited")
+            assertEquals(edit.read(edit.edit(shot.toRow(summaryOf(shot, coreJson)))), edit.read(row), "$field: ${shot.id} as returned")
+            edit.edit(shot.toRow(summaryOf(shot, coreJson))).joined(shot)
+        }
+        s.closeForTest()
+        for (w in wants) assertLanded(w.id, w)
+    }
+
+    @Test fun `a recipe shot takes an annotation and refuses a fact, either way`() = runBlocking {
+        val run = coreJson.parseToJsonElement("""{"runId":"run:example","stepId":"s_example","stepNo":1,"stepCount":1}""").jsonObject
+        val before = seeded(run).first { it.id == "machine" }
+        val s = store()
+        s.loadAll()
+        if (edit.annotation) {
+            assertNotNull(s.editNativeMetadata(before.id, edit.edit))
+            assertNotNull(s.update(before.id, edit.edit))
+            assertTrue(s.flush())
+            s.closeForTest()
+            assertLanded(before.id, edit.edit(before.toRow(summaryOf(before, coreJson))).joined(before))
+        } else {
+            s.closeForTest()
+            val stored = raw(before.id)
+            val reopened = store()
+            reopened.loadAll()
+            assertFailsWith<IllegalStateException> { reopened.editNativeMetadata(before.id, edit.edit) }
+            assertNull(reopened.update(before.id, edit.edit), "$field: the store's edit refuses it")
+            assertTrue(reopened.flush())
+            reopened.closeForTest()
+            assertEquals(stored, raw(before.id), "$field: the recipe shot's row unchanged")
+        }
+    }
+}
+
+/**
+ * The core writer's own rules (#1262): a profile the core can't read is left
+ * out, as a backup's restore leaves it; a write it refuses is never
+ * journaled, and a journal line it refuses at a launch is kept aside, not
+ * holding the rest back.
+ */
+@RunWith(org.robolectric.RobolectricTestRunner::class)
+@Config(application = Application::class, sdk = [35])
+class CoreRowWriterTest {
+    @get:org.junit.Rule val hang = HangWatch()
+    @get:org.junit.Rule val stage2 = Stage2Rule(enabled = true)
+
+    private val app = ApplicationProvider.getApplicationContext<Application>()
+    private val sqliteDir get() = File(app.filesDir, HistoryStore.SQLITE_DIR)
+    private val marker get() = File(app.filesDir, HistoryStore.SQLITE_MARKER_NAME)
+    private val stores = mutableListOf<HistoryStore>()
+    private val run = """{"id":"run:example","recipeId":"recipe:example","recipeName":"Example recipe","recipe":{"v":99},"startedAt":10,"endedAt":20,"updatedAt":20,"status":"complete","parts":[{"kind":"shot","stepId":"s_example","status":"done","shotId":"captured"}]}"""
+
+    private fun store() = HistoryStore(app, coreJson, 7).also { stores += it }
+
+    @Before fun clean() {
+        SafeFile.openAllForTest()
+        HistoryStore.rowUpgradeEnabled = true
+        runBlocking { store().erase() }
+        File(app.filesDir, "shot-series").deleteRecursively()
+    }
+
+    @After fun tidy() {
+        HistoryStore.rowUpgradeEnabled = HistoryStore.ROW_UPGRADE_IN_BUILD
+        runBlocking { stores.forEach { it.closeForTest() } }
+        SafeFile.resetForTest()
+    }
+
+    private fun truthRaw(id: String): String {
+        val g = coreJson.decodeFromString(Stage2Marker.serializer(), marker.readText()).generation
+        val b = HistoryDbBridge.openNow(File(sqliteDir, if (g == 0) "history.db" else "history-$g.db"), HistoryDbBridge.options(HistoryRole.AUTHORITY))
+        try {
+            return b.now { it.get(listOf(id)).single().rowJson }
+        } finally {
+            b.now { it.closeAll() }
+        }
+    }
+
+    /** A recipe shot ("captured") and an ordinary one ("plain"), saved; closed. */
+    private fun seeded(): Pair<StoredShot, StoredShot> = runBlocking {
+        val link = coreJson.parseToJsonElement("""{"runId":"run:example","stepId":"s_example","stepNo":1,"stepCount":1}""")
+        val (a, b) = HistoryFixtures.rows(2, samplesPer = 8, start = 1_800_000_000_000L)
+        val captured = a.copy(id = "captured", run = link, recipeName = "Example recipe", doseG = 18f)
+        val plain = b.copy(id = "plain")
+        val s = store()
+        s.loadAll()
+        assertTrue(s.restoreRuns(listOf(run)))
+        assertTrue(s.save(listOf(captured, plain)))
+        s.closeForTest()
+        captured to plain
+    }
+
+    @Test fun `a profile the core can't read is left out, and the rest of the shot lands`() = runBlocking {
+        seeded()
+        val odd = HistoryFixtures.rows(1, samplesPer = 8, start = 1_800_000_500_000L).single().copy(id = "odd", profile = HistoryFixtures.unreadableProfile(3))
+        val s = store()
+        s.loadAll()
+        assertTrue(s.save(listOf(odd)))
+        val got = assertNotNull(s.loadShot(odd.id))
+        kotlin.test.assertNull(got.profile, "left out")
+        FlatHistoryFixture.mismatch(got, odd.copy(profile = null))?.let { fail(it) }
+        s.closeForTest()
+        assertTrue(isNativeRow(truthRaw(odd.id)))
+    }
+
+    @Test fun `a recipe shot's fact written whole is refused, not journaled, and memory keeps the stored row`() = runBlocking {
+        val (captured, _) = seeded()
+        val before = truthRaw(captured.id)
+        val s = store()
+        s.loadAll()
+        kotlin.test.assertFalse(s.save(listOf(captured.copy(doseG = 1f))), "refused")
+        assertEquals(18f, assertNotNull(s.row(captured.id)).doseG, "memory: the stored row")
+        kotlin.test.assertFalse(File(sqliteDir, Stage2Files.PENDING_NAME).exists(), "nothing journaled to be refused again")
+        s.closeForTest()
+        assertEquals(before, truthRaw(captured.id))
+    }
+
+    @Test fun `a row that reads back different isn't taken as saved, and its journal line lands it at the next launch`() = runBlocking {
+        val (_, plain) = seeded()
+        val s = store()
+        s.loadAll()
+        // What lands isn't what was written: the store must not take it as saved.
+        HistoryAuthority.afterUpsert = { db, ids ->
+            if (plain.id in ids) db.now { it.upsert(listOf(HistoryRowIn(coffee.crema.visualizer.wireShotJson(plain.copy(notes = "not what was written"), forBackup = true).toString(), null, false))) }
+        }
+        try {
+            kotlin.test.assertFalse(s.save(listOf(plain.copy(notes = "written"))), "not saved")
+        } finally {
+            HistoryAuthority.afterUpsert = { _, _ -> }
+        }
+        assertTrue(File(sqliteDir, Stage2Files.PENDING_NAME).readText().contains("written"), "journaled")
+        s.closeForTest()
+        val again = store()
+        again.loadAll()
+        assertEquals("written", assertNotNull(again.loadShot(plain.id)).notes, "the journal landed it")
+        again.closeForTest()
+    }
+
+    @Test fun `a journal line refused at a launch is kept aside and the rest lands`() = runBlocking {
+        val (captured, plain) = seeded()
+        val before = truthRaw(captured.id)
+        fun put(s: StoredShot) = coreJson.encodeToString(JournalEntry.serializer(), JournalEntry(put = s.copy(samples = emptyList(), profile = null, brewSeries = null))) + "\n"
+        val refusedLine = put(captured.copy(doseG = 1f))
+        File(sqliteDir, Stage2Files.PENDING_NAME).writeText(refusedLine + put(plain.copy(notes = "edited in the journal")))
+        val s = store()
+        s.loadAll()
+        assertEquals("edited in the journal", assertNotNull(s.row(plain.id)).notes, "the line after it landed")
+        assertEquals(18f, assertNotNull(s.row(captured.id)).doseG)
+        s.closeForTest()
+        kotlin.test.assertFalse(File(sqliteDir, Stage2Files.PENDING_NAME).exists(), "the journal merged")
+        assertEquals(refusedLine, File(sqliteDir, Stage2Files.REFUSED_NAME).readText(), "the refused line, kept")
+        assertEquals(before, truthRaw(captured.id))
+    }
+}

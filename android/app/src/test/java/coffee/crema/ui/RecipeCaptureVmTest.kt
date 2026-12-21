@@ -1136,7 +1136,7 @@ class RecipeCaptureVmTest {
         val controller = VmHarness.library(vm)
         finish(vm, 1_000uL, 12_000uL, ShotDisposition.Record)
         val row = VmHarness.rows(vm).single()
-        assertTrue(controller.historyStoreForTest.isNativeCaptureRow(row.id))
+        assertTrue(controller.historyStoreForTest.isRecipeRow(row.id))
         val raw = obj(assertNotNull(controller.historyStoreForTest.truthRowJsonForTest(row.id)))
         vm.editShot(row.id) { it.copy(rating = 5, notes = "Example sheet note") }
         // A capture waiting when the write runs (#1082 review): refused, and
@@ -1179,7 +1179,7 @@ class RecipeCaptureVmTest {
         finish(vm, 1_000uL, 12_000uL, ShotDisposition.Record)
         val row = VmHarness.rows(vm).single()
         VmHarness.onMain("close the route") { controller.closeRecipeRoute() }
-        assertTrue(history.isNativeCaptureRow(row.id))
+        assertTrue(history.isRecipeRow(row.id))
         vm.editShot(row.id) { it.copy(notes = "Example closed-route note") }
         assertEquals(coffee.crema.history.ShotSaveResult.Saved, VmHarness.onMain("the save") { vm.saveShotEditsNow(row.id) })
         assertNull(vm.shotEdits.draftFor(row.id), "saved: the draft goes")
