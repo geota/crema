@@ -128,6 +128,27 @@ class RecipeDocEditorScreenTest {
         assertEquals(listOf("bookoo-motto-80"), vm.recipeDocEdit.value!!.grinderModels())
     }
 
+    /** X58(3): settings for a grinder Crema can't set stay visible, as a line, and Clear removes them. */
+    @Test
+    fun `settings for a grinder Crema can't set show with a Clear`() {
+        val vm = vm()
+        vm.setActiveProfile(VmHarness.ownState(vm).profiles.first().id)
+        assertTrue(vm.newRecipeDoc(RecipeDocOwner.PROFILES))
+        vm.recipeDocEdits.apply(
+            coffee.crema.core.RecipeEditOp.SetGrinderSettings(coffee.crema.core.RecipeEditOpSetGrinderSettingsInner("niche-zero", "{\"grindRpm\":600}")),
+        )
+        compose.setContent { CremaTheme { RecipeDocEditorSheet(vm, owner = RecipeDocOwner.PROFILES) } }
+        compose.waitForIdle()
+        compose.onNodeWithTag("recipe-grinder-settings", useUnmergedTree = true).performScrollTo().assertExists()
+        compose.onNodeWithText("Niche Zero", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("Crema can't set this grinder · not sent", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("600 rpm", useUnmergedTree = true).assertExists()
+        compose.onNodeWithTag("recipe-grinder-clear").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(emptyList(), vm.recipeDocEdit.value!!.grinderModels())
+        compose.onNodeWithTag("recipe-grinder-settings").assertDoesNotExist()
+    }
+
     /** #856: a milk drink opens with its Steam step, whose sheet sets its milk, jug and time. */
     @Test
     fun `New recipe starts a flat white, and its Steam step takes a jug, a milk and a time`() {
