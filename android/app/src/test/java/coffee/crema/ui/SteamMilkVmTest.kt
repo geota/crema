@@ -86,7 +86,14 @@ class SteamMilkVmTest {
 
     private val point = CalibrationPoint(flowMlS = 1.2f, milkG = 150f, seconds = 36f, finishC = 60f, atMs = 7, source = CalibrationSource.Guided)
     private val file get() = File(VmHarness.app().filesDir, SteamCalibrationStore.FILE_NAME)
-    private fun saved() = file.takeIf { it.exists() }?.readText().orEmpty()
+    /** The file as saved, or "" while there is none. The save swaps it in by
+     *  rename without this read taking its lock, so a read in that gap finds
+     *  no file: that is "not saved yet" to a caller that polls, not a failure. */
+    private fun saved() = try {
+        file.readText()
+    } catch (_: java.io.FileNotFoundException) {
+        ""
+    }
 
     @Test
     fun `a point and a stop come back after a relaunch, for their own DE1 only`() {
@@ -249,7 +256,8 @@ class SteamMilkVmTest {
         val vm = launch()
         serial(vm, SERIAL)
         fun calibrating() = settle(vm).let { vm.ui.value.steamMilk.view?.calibrating }
-        fun reset() = VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).reset())
+        // The drop comes after the timer's routed call has had its turn on the lane.
+        fun reset() = settle(vm).also { VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).reset()) }
         vm.steamMilk.openCalibration()
         reset()
         assertNull(calibrating())

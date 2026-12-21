@@ -3050,15 +3050,48 @@ class LibraryController(
     /** `history.db`'s `write_seq` when this restore's step 7 began (M3), or null on `shots.db`. */
     @Volatile private var restoreSeq: ULong? = null
 
-    /** Step 7 on P3a's `shots.db` (#310 R1a), or on `history.db` (A5): the store's memory, and the store under it. */
-    private val shotsDbRestore = object : coffee.crema.history.ShotsRestore {
+    /**
+     * Whether step 7 writes the backup's row for [id] the core's way (#1262):
+     * the backup's own row whole, its curve inline, never as a flat row over
+     * a row the store holds in the core's shape (#1035). Every other row goes
+     * the flat way, as before. (A backup's shot lines are all in the core's
+     * portable shape, ordinary shots too, so the line can't say which writer.)
+     */
+    private fun writesCore(id: String): Boolean = historyStore.isNativeCaptureRow(id)
+
+    /** The shots a plan writes whole: in Replace all of them; in Merge, all but its fills. */
+    private fun writesWhole(plan: coffee.crema.core.RestorePlan): (String) -> Boolean {
+        if (plan.mode == coffee.crema.core.RestoreMode.Replace) return { true }
+        val whole = with(plan.shots) { (overwrite + revive + add).toHashSet() }
+        return { it in whole }
+    }
+
+    /**
+     * Step 7 on P3a's `shots.db` (#310 R1a), or on `history.db` (A5): the store's memory, and the store under it.
+     *
+     * A row step 7 writes the core's way ([writesCore]) stays out of the
+     * ordinary edit and the flat writer: the backup's own row (or, for a
+     * Merge's fill, its curve) is written raw at the merge, and memory then
+     * follows what landed (#1262). An ordinary edit the store refuses stops
+     * the restore, with why: never a skipped row reported as restored.
+     */
+    private fun shotsDbRestore(records: coffee.crema.restore.RestoreRecords, plan: coffee.crema.core.RestorePlan) = object : coffee.crema.history.ShotsRestore {
+        /** The core-shaped writes staged, by id. */
+        private val coreWrites = java.util.concurrent.ConcurrentHashMap<String, HistoryStore.CoreWrite>()
+        private val whole = writesWhole(plan)
+        /** Each row's writer, decided once: a row that lands the core's way reads so from then on. */
+        private val core = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
+        private fun core(id: String) = core.getOrPut(id) { writesCore(id) }
+
         override suspend fun rows(): List<ShotRow> = allShots()
 
         override fun hasCurve(row: ShotRow): Boolean = this@LibraryController.hasCurve(row)
 
         override fun rowFor(shot: coffee.crema.history.StoredShot): ShotRow = historyStore.rowFor(shot)
 
-        override suspend fun writeSeries(shots: List<coffee.crema.history.StoredShot>): Int = historyStore.writeSeriesOf(shots)
+        override suspend fun writeSeries(shots: List<coffee.crema.history.StoredShot>): Int =
+            historyStore.writeSeriesOf(shots.filterNot { core(it.id) })
 
         override suspend fun settle(next: (List<ShotRow>) -> coffee.crema.restore.NextShots): coffee.crema.restore.NextShots {
             var out: coffee.crema.restore.NextShots? = null
@@ -3066,18 +3099,32 @@ class LibraryController(
             // reads from now, not batch by batch as the merges land. Uploads aren't paused
             // by a restore, and a Replace's bound row must never read as unbound
             // (REVIEW-467 N3). A row the plan leaves out stays in the store: only the
-            // named remove takes one (rule 1).
-            editHistory { rows -> rows.with(next(rows).also { out = it }.next) }
+            // named remove takes one (rule 1). A core-shaped write stays as it is here
+            // until it lands.
+            val why = historyStore.editOrWhy { rows ->
+                val here = rows.associateBy { it.id }
+                rowsForEdit(rows).with(next(rows).also { out = it }.next.mapNotNull { if (core(it.id)) here[it.id] else it })
+            }
+            why?.let { throw coffee.crema.restore.RestoreRefusal("the history refused the backup’s shots ($it)") }
             val settled = checkNotNull(out)
             beforeRestoreRows?.invoke()
             return settled
         }
 
         override fun stage(shot: coffee.crema.history.StoredShot) {
-            historyStore.stage(shot)
+            if (!core(shot.id)) { historyStore.stage(shot); return }
+            val theirs = records.parsed.shotRows[shot.id]?.takeIf { coffee.crema.history.isNativeRow(it) }
+            // A fill takes only the backup's curve, when it has one in the core's shape.
+            if (!whole(shot.id)) theirs?.let { coreWrites[shot.id] = HistoryStore.CoreWrite(it, curveOnly = true) }
+            else coreWrites[shot.id] = HistoryStore.CoreWrite(theirs
+                ?: throw coffee.crema.restore.RestoreRefusal("the backup has no copy in the core’s shape of a recipe shot recorded here (${shot.id})"))
         }
 
-        override suspend fun merge(rows: List<ShotRow>): Boolean = persistHistoryAll(rows)
+        override suspend fun merge(rows: List<ShotRow>): Boolean {
+            val (raw, flat) = rows.partition { core(it.id) }
+            historyStore.restoreCoreRows(raw.mapNotNull { r -> coreWrites[r.id]?.let { r.id to it } }.toMap())
+            return persistHistoryAll(flat)
+        }
 
         // The plan named them, less the rows still listed: the backup's ids are already out. On
         // history.db only rows made before the run began go (M3, #310 A5).
@@ -3223,6 +3270,15 @@ class LibraryController(
         override suspend fun applyShots(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords): Int? =
             applyShotRows(plan, records)
 
+        /** The backup's rows step 7 writes over rows held in the core's shape, checked before step 1 (#1262). */
+        override suspend fun shotsRefusal(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords): String? {
+            if (!historyStore.usesSql) return null
+            // First, every time: step 7 can't write or remove a row while a capture is on its way in.
+            historyStore.recipeBacklogRefusal()?.let { return it }
+            val written = with(plan.shots) { overwrite + revive + add }.filter(::writesCore)
+            return historyStore.coreRowsRefusal(written.associateWith { records.parsed.shotRows[it] })
+        }
+
         /** The deleted-shots ledger (#944, X28), after the history: the backup's
          *  entries are added to this device's, in either mode. */
         override suspend fun applyDeletedShots(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords): Boolean {
@@ -3269,7 +3325,7 @@ class LibraryController(
             // Step 0 (M3): a row written after this is never in the wipe.
             restoreSeq = historyStore.restoreBegin()
             return coffee.crema.restore.restoreShots(
-                shotsDbRestore, plan, records, replace, gone,
+                shotsDbRestore(records, plan), plan, records, replace, gone,
                 afterSeries = { afterRestoreSeries?.invoke() },
                 beforeRemove = { beforeRestoreRemove?.invoke() },
             )
@@ -5080,6 +5136,8 @@ class LibraryController(
         peakWeightG: Float? = null,
         sampleCount: UInt,
         recipeCapture: UInt? = null,
+        /** What the shot was as it started (#860): null when this device didn't see it start. */
+        atStart: ShotStartClaim? = null,
     ) {
         // What the completion does is the core's rule (REVIEW-CORE M4): only
         // the device that records the shot acts on it. A remote's mirror copy
@@ -5087,6 +5145,9 @@ class LibraryController(
         // debits its own copy of the hub's bag, uploads or auto-saves; a replay
         // touches nothing real but still uploads.
         val s = effectiveState()
+        // A remote's copy of the hub's shot, as it was when the shot started:
+        // a link that went or came back meanwhile changes neither (#860).
+        val mirrored = atStart?.mirrorCopy ?: (s.mirror != null)
         // Explicit synthetic route only: native allocated identity and exact
         // physical handoff replace the legacy assembly/debit, never both.
         // The event's own native identity decides: it names the handoff this
@@ -5097,7 +5158,7 @@ class LibraryController(
         // too, so none waits in the core's one-shot ordinary slot. No
         // identity: nothing recordable was queued (a cleaning run, no
         // telemetry, or no route), and the ordinary take below applies.
-        if (recipeCapture != null && recipeRouteOpen && s.mirror == null && !s.multiDevice.replayPrimary) {
+        if (recipeCapture != null && recipeRouteOpen && !mirrored && !s.multiDevice.replayPrimary) {
             val ctx = ShotCaptureContext(completedAt = now, id = shotId, barista = s.baristaName.trim().ifEmpty { null },
                 machine = liveMachine(), replay = false, mirrorCopy = false)
             val fallback = s.profiles.firstOrNull { it.id == s.activeProfileId }?.dose
@@ -5105,7 +5166,7 @@ class LibraryController(
             queueRecipeCompletion(recipeCapture, RecipePhysicalContext(ctx, fallback, facts))
             return
         }
-        val effects = shotEffects(disposition, recordedHere = s.mirror == null, replay = s.multiDevice.replayPrimary)
+        val effects = shotEffects(disposition, recordedHere = !mirrored, replay = s.multiDevice.replayPrimary)
         // SkipCleaning: machine maintenance runs in the DE1's Espresso state, so a
         // cleaning/backflush profile would be recorded as a shot — skip the
         // capture entirely (no history row, no Visualizer, no bean debit;
@@ -5142,13 +5203,49 @@ class LibraryController(
             replay = s.multiDevice.replayPrimary,
             // A remote's copy of the hub's shot carries the mirror-copy mark
             // (#488 follow-up 51): a History move of it then moves nothing.
-            mirrorCopy = s.mirror != null,
+            mirrorCopy = mirrored,
+            // And the hub's run and step it was pulled for (#860).
+            mirrorRun = atStart?.run?.takeIf { mirrored },
         )
         assembling()
         val assembled = runCatching {
             bridge.takeStoredShot(json.encodeToString(ShotCaptureContext.serializer(), ctx))
         }.onFailure { appendLog("Shot assembly failed: ${it.message}") }.getOrNull()
         recordAssembledShot(assembled, s, effects, durationMs, yieldG, peakPressure, peakTemp, peakWeightG)
+        // A shot of a run the hub has closed already: its record gets the link.
+        if (ctx.mirrorRun != null) s.mirror?.snapshot?.lastRun?.let { last -> scope.launch { keepMirrorRun(last) } }
+    }
+
+    private val mirrorRunLock = kotlinx.coroutines.sync.Mutex()
+
+    /**
+     * Keep this remote's copy of the hub's closed run [last] (#860, §7.1):
+     * the core's `mirror_run_record` over the copies of its shots here, and
+     * the copy stored already. Only once one of its shots is here: a run this
+     * device was away for gets no row. Nothing is written when the stored
+     * copy says it all, as after every reconnect.
+     */
+    suspend fun keepMirrorRun(last: JsonElement) = mirrorRunLock.withLock {
+        val hubId = ((last as? JsonObject)?.get("id") as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return@withLock
+        // The copy's id, as the core's `mirror_run_id` makes it: the shots here name it.
+        val id = "mirror:$hubId"
+        val shots = historyRows()
+            .mapNotNull { row -> (row.run as? JsonObject)?.let { row to it } }
+            .filter { (_, run) -> (run["runId"] as? JsonPrimitive)?.content == id }
+            .sortedBy { (row, _) -> row.completedAtMs }
+            .map { (row, run) -> buildJsonObject { put("stepId", run["stepId"] ?: JsonPrimitive("")); put("shotId", row.id) } }
+        if (shots.isEmpty()) return@withLock
+        val stored = historyStore.runJson(id)
+        val input = buildJsonObject {
+            put("lastRun", last)
+            put("shots", JsonArray(shots))
+            put("seenAtMs", System.currentTimeMillis())
+            if (stored != null) put("stored", json.parseToJsonElement(stored))
+        }
+        val record = runCatching { coffee.crema.core.recipeCall("mirror_run_record", input.toString()) }
+            .onFailure { appendLog("Mirror run failed: ${it.message}") }.getOrNull() ?: return@withLock
+        if (json.parseToJsonElement(record) == JsonNull) return@withLock
+        if (!historyStore.putRun(record)) appendLog("Mirror run $id wasn't written")
     }
 
     /** Record a shot the core assembled ([captureCompletedShot]'s ordinary

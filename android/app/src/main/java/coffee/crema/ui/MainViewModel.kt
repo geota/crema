@@ -314,9 +314,9 @@ class MainViewModel @JvmOverloads constructor(
             proxy.transport.setShotActive(high)
             ble.setConnectionPriority(high = high)
         },
-        captureCompletedShot = { durationMs, yieldG, peakPressure, peakTemp, completedAtMs, id, disposition, peakWeightG, sampleCount, recipeCapture ->
+        captureCompletedShot = { durationMs, yieldG, peakPressure, peakTemp, completedAtMs, id, disposition, peakWeightG, sampleCount, recipeCapture, atStart ->
             library.captureCompletedShot(durationMs, yieldG, peakPressure, peakTemp, completedAtMs, id, disposition, peakWeightG = peakWeightG,
-                sampleCount = sampleCount, recipeCapture = recipeCapture)
+                sampleCount = sampleCount, recipeCapture = recipeCapture, atStart = atStart)
         },
         saveShotCapture = { id, jsonl, atStart, toMs -> library.saveShotCapture(id, jsonl, atStart, toMs) },
         setHotWaterTarget = { machineConfig.setHotWaterTarget(it) },
@@ -1281,6 +1281,9 @@ class MainViewModel @JvmOverloads constructor(
         // brew (brew-modes §4): the lock's note, else null.
         // A peer's profile pick asks the same verdict as a local load (#650).
         override fun profilePickLock(): String? = _ui.value.profileLoadVerdict().takeUnless { it.load }?.message
+        // As the other library writers say while a recipe capture holds the library.
+        override fun libraryHeld(): String? =
+            "A recipe shot is still being saved. Try again in a moment.".takeIf { _ui.recipeLibraryBlocked }
         override fun applyRecipePick(id: String, remote: String) = pickRecipeFor(id, remote)
     }
 
@@ -2652,6 +2655,12 @@ class MainViewModel @JvmOverloads constructor(
                     runCatching { proxy.pushDoseFollow() }
                     kotlinx.coroutines.delay(GRINDER_SNAPSHOT_MIN_MS)
                 }
+        }
+        // A remote keeps its copy of each run the hub closes (#860).
+        viewModelScope.launch {
+            _ui.state.map { it.mirror?.snapshot?.lastRun }
+                .distinctUntilChanged()
+                .collect { last -> if (last != null) runCatching { library.keepMirrorRun(last) }.onFailure { appendLog("Mirror run failed: ${it.message}") } }
         }
         // …and its milk probe (#853), at the same pace.
         viewModelScope.launch {
@@ -4986,13 +4995,8 @@ class MainViewModel @JvmOverloads constructor(
         editOwnSetting(Setting.STEAM_ECO) {
             _ui.update { it.copy(machineSettings = it.machineSettings.copy(steamEco = enabled)) }
             persistPrefs()
-            val raw = runCatching {
-                bridge.enableSteamEcoMode(enabled, SystemClock.elapsedRealtime().toULong())
-            }.getOrElse {
-                appendLog("Set steam eco failed: ${it.message}")
-                return
-            }
-            lane.deliver(raw)
+            val at = SystemClock.elapsedRealtime().toULong()
+            lane.route("Set steam eco") { bridge.enableSteamEcoMode(enabled, at) }
         }
     }
 
@@ -5754,12 +5758,8 @@ class MainViewModel @JvmOverloads constructor(
      *  register so the UI reflects what the machine accepted. */
     fun setCupWarmerTemp(tempC: Int) {
         editOwnSetting(Setting.CUP_WARMER_TEMP) {
-            val raw = runCatching { bridge.setCupWarmerTemperature(tempC.coerceIn(0, 80).toUByte()) }.getOrElse {
-                appendLog("Set cup warmer temp failed: ${it.message}")
-                return
-            }
-            lane.deliver(raw)
-            runCatching { bridge.readMmr(MmrReg.CUP_WARMER_TEMP) }.getOrNull()?.let(lane::deliver)
+            lane.route("Set cup warmer temp") { bridge.setCupWarmerTemperature(tempC.coerceIn(0, 80).toUByte()) }
+            lane.route("Read cup warmer temp") { bridge.readMmr(MmrReg.CUP_WARMER_TEMP) }
         }
     }
 
@@ -6169,9 +6169,10 @@ class MainViewModel @JvmOverloads constructor(
      *  weight, as the core offers it, becomes this cup's dose. */
     fun useCupWeightAsDose() {
         if (_ui.value.multiDevice.proxyRole == "secondary") return
-        lane.route("Use cup weight as dose") {
-            bridge.useCupWeightAsDose(android.os.SystemClock.elapsedRealtime().toULong(), System.currentTimeMillis().toULong())
-        }
+        // When it was tapped, not when its turn on the lane comes.
+        val at = android.os.SystemClock.elapsedRealtime().toULong()
+        val wall = System.currentTimeMillis().toULong()
+        lane.route("Use cup weight as dose") { bridge.useCupWeightAsDose(at, wall) }
     }
 
     /** Connect a dose scale beside the cup scale (#665): a scan that passes

@@ -79,6 +79,39 @@ class CoreLaneTest {
         assertEquals(listOf("before", "event", "after"), order)
     }
 
+    /** #1256: a routed call waits its turn, so outputs apply in the order the
+     *  core made them. The lane is busy (a slow handler, or work queued) when
+     *  an edit is routed, and a lane block already waiting calls the core and
+     *  applies at once, as a tick does. Made on the caller, the edit's output
+     *  was the older one but applied last. */
+    @Test
+    fun `routed outputs apply in the order the core made them`() = runTest {
+        val lane = lane()
+        var made = 0
+        fun core() = coreJson.encodeToString(
+            CoreOutput.serializer(),
+            CoreOutput(listOf(Event.DecodeError(EventDecodeErrorInner("output ${++made}"))), emptyList()),
+        )
+        val applied = mutableListOf<String>()
+        lane.on<Event.DecodeError> { applied += it.content.message }
+        lane.post { lane.applyJson(core()) } // a tick, waiting behind the busy lane
+        var after = ""
+        lane.route("an edit", then = { after = applied.last() }) { core() }
+        advanceUntilIdle()
+        assertEquals(listOf("output 1", "output 2"), applied)
+        assertEquals("output 2", after, "then runs once the routed output applied")
+    }
+
+    @Test
+    fun `a routed call that fails is logged, and then still runs`() = runTest {
+        val lane = lane()
+        var then = 0
+        lane.route("A write", then = { then++ }) { error("unplugged") }
+        advanceUntilIdle()
+        assertEquals(listOf("A write failed: unplugged"), log)
+        assertEquals(1, then)
+    }
+
     @Test
     fun `a bad payload or a failing handler is logged and the lane goes on`() = runTest {
         val lane = lane()
