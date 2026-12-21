@@ -516,6 +516,28 @@ class RecipeRunVmTest {
         assertFalse(VmHarness.ownState(vm).flowStarting, "no steam was asked for")
     }
 
+    /** #1249 review 8: an armed recipe whose first step doesn't run here (a
+     *  kind from a newer Crema) offers its Hot water step's Start exactly as
+     *  one that begins with it: the same foot, label and press, one tap. The
+     *  core's request is `a_first_step_that_doesnt_run_here_starts_the_next_ones_water_in_one_tap`. */
+    @Test fun `a recipe whose first step doesn't run here offers its Hot water as one that begins with it`() {
+        val water = """{"id":"s_water001","kind":"water","amount":{"mode":"grams","value":120}}"""
+        val newer = """{"id":"s_newer001","kind":"exampleFutureKind"}"""
+        for ((id, steps) in listOf("recipe:example-water" to water, "recipe:example-newer" to "$newer,$water")) {
+            val store = ViewModelStore()
+            val vm = session(store = store)
+            vm.recipeRun.recipeDocJson = { asked -> """{"v":1,"id":"$asked","name":"Example water","steps":[$steps],"createdAt":1,"updatedAt":1}""".takeIf { asked == id } }
+            assertTrue(arm(vm, id), id)
+            val view = assertNotNull(run(vm).view, id)
+            assertEquals("s_water001", view.current, "$id: the first step that runs")
+            // RecipeRunnerControls: StartMachine reads "Start" and sends StartMachine on the press.
+            assertEquals(coffee.crema.ui.brewlog.RunFoot.StartMachine, coffee.crema.ui.brewlog.runFoot(run(vm), id), "$id: one tap starts the machine")
+            assertEquals("s_water001", view.press.stepId, "$id: the press names the water step")
+            assertTrue(act(vm, RunActionKind.StartMachine), "$id: the core takes it")
+            VmHarness.end(store)
+        }
+    }
+
     @Test fun `Start on a machine step goes to the machine, and its flow can be taken out of the recipe`() {
         val vm = session()
         val core = VmHarness.bridge(vm)

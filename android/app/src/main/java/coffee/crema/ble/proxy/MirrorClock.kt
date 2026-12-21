@@ -31,6 +31,10 @@ internal class MirrorClock(private val now: () -> Long) {
         return last
     }
 
+    /** The primary's clock now, never ahead of it; null before it sent a time this session. */
+    @Synchronized
+    fun remoteNow(): Long? = offset?.let { now() - it }
+
     @Synchronized
     fun reset() {
         offset = null

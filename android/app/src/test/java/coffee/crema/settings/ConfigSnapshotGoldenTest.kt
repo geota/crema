@@ -12,6 +12,8 @@ import coffee.crema.ui.GrinderDeviceUi
 import coffee.crema.ui.MainUiState
 import coffee.crema.ui.coreJson
 import coffee.crema.ui.knownOnRemote
+import coffee.crema.ui.runStartPolicy
+import coffee.crema.ui.sheetSteam
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -44,6 +46,8 @@ class ConfigSnapshotGoldenTest {
             mode = HotWaterMode.Time, timeS = 45f, basis = HotWaterBasis.NotApplicable,
             wireVolumeMl = 0f, wireTimeoutS = 45f,
         ),
+        startPolicy = coffee.crema.core.StartPolicy.AppStart,
+        recipeTaps = true,
         // #671: the hub's time to ready, for a remote's phone card.
         timeToReady = TimeToReadyView(
             status = TtrStatus.Estimating, secs = 170u, readyAtMs = 1_170_000L, headC = 80f, targetC = 88f,
@@ -116,6 +120,24 @@ class ConfigSnapshotGoldenTest {
         kotlin.test.assertEquals("Heating · ready in ~3 min", coffee.crema.ui.timeToReadyCopy(remote.timeToReady)?.phone)
         val older = MainUiState(mirror = MirroredSettings().applied(snapshot.copy(timeToReady = null), null, null)).effective()
         kotlin.test.assertNull(older.timeToReady)
+    }
+
+    /** #860: a remote's own core never reads the hub's GhcInfo. From an older hub, or with a policy this build doesn't know, it's unknown. */
+    @Test
+    fun `a remote reads from the hub whether its DE1 starts from the app`() {
+        fun shown(json: String) = MainUiState(
+            startPolicy = coffee.crema.core.StartPolicy.AppStart,
+            mirror = MirroredSettings().applied(coffee.crema.ui.coreJson.decodeFromString(ConfigSnapshot.serializer(), json), null, null),
+        ).effective()
+        val sent = coffee.crema.ui.coreJson.encodeToString(ConfigSnapshot.serializer(), snapshot.copy(startPolicy = coffee.crema.core.StartPolicy.GroupHeadOnly))
+        kotlin.test.assertEquals(coffee.crema.core.StartPolicy.GroupHeadOnly, shown(sent).runStartPolicy())
+        kotlin.test.assertEquals(coffee.crema.core.StartPolicy.Unknown, shown(sent.replace("\"GroupHeadOnly\"", "\"Later\"")).runStartPolicy())
+        val older = coffee.crema.ui.coreJson.encodeToString(ConfigSnapshot.serializer(), snapshot.copy(startPolicy = null))
+        kotlin.test.assertEquals(coffee.crema.core.StartPolicy.Unknown, shown(older).runStartPolicy())
+        // Only the runner: a remote never reads the hub's GhcInfo, so Settings and the Steam sheet keep to this device's own.
+        val paired = MainUiState(mirror = MirroredSettings().applied(snapshot.copy(startPolicy = coffee.crema.core.StartPolicy.AppStart), null, null)).effective()
+        kotlin.test.assertEquals("Not read", coffee.crema.ui.screens.ghcStatus(paired).first)
+        kotlin.test.assertNull(paired.sheetSteam())
     }
 
     /** #678 item 5: a remote shows the hub's schedule read-only; a hub

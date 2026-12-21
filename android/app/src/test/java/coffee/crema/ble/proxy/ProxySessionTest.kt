@@ -108,6 +108,47 @@ class ProxySessionTest {
         }
     }
 
+    /** A tap on the hub's run was made on what that session showed: it never goes out on the next one. */
+    @Test
+    fun `a tap ends with its session and never goes out on the next`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val link = ScriptedSessionLink()
+            val known = CopyOnWriteArrayList<Boolean>()
+            val proxy = ProxyTransport(link, scope, requestTimeoutMs = 10_000, onHubClock = { known += it }, now = { 5_000 })
+            suspend fun tap() = withTimeout(1_000) { proxy.sendControl("recipeStep", "run:r,s_a,next,1", thisSession = true) }
+            assertTrue(tap() is ControlReply.NotSent, "no session yet")
+
+            link.start(1)
+            link.receive(welcome().copy(t = 900))
+            waitFor { known.lastOrNull() == true }
+            assertEquals(900L, proxy.hubNowMs())
+            // The link is gone, and its end not yet heard of.
+            link.drop()
+            assertTrue(tap() is ControlReply.NotSent)
+            link.start(2)
+            waitFor { known.lastOrNull() == false }
+            assertEquals(null, proxy.hubNowMs())
+            assertTrue(tap() is ControlReply.NotSent, "not welcomed yet")
+            welcomeOn(link)
+            delay(100)
+            assertTrue(link.sent.none { it.second is Frame.Control }, "${link.sent}")
+
+            // On a session that is up it goes out as any control.
+            val sent = scope.async { proxy.sendControl("recipeStep", "run:r,s_a,next,2", thisSession = true) }
+            waitFor { link.sent.any { it.second is Frame.Control } }
+            link.receive(Frame.ControlOk((link.sent.last().second as Frame.Control).id))
+            assertTrue(sent.await() is ControlReply.Ok)
+            // That hub sends no time: still unknown until a notification.
+            assertEquals(null, proxy.hubNowMs())
+            link.receive(Frame.Notify(addr, service.toString(), stateChar.toString(), "0200", 700))
+            waitFor { known.lastOrNull() == true }
+            assertEquals(listOf(true, false, true), known.toList())
+        } finally {
+            scope.cancel()
+        }
+    }
+
     @Test
     fun `a terminal refusal fails requests at once`() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
