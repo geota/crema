@@ -5,7 +5,6 @@ import coffee.crema.security.SecretBox
 import coffee.crema.security.SecretCipher
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
@@ -47,6 +46,8 @@ class DriveSessionTest {
     @org.junit.Before fun openStoreSaves() = coffee.crema.persist.SafeFile.openAllForTest()
 
     private val job = SupervisorJob()
+    /** The sync's dispatcher: idle once every call has run as far as it can. */
+    private val lane = coffee.crema.TrackedDispatcher()
     private val notices = CopyOnWriteArrayList<String>()
     private val uploads = CopyOnWriteArrayList<String>()
     private val grants = AtomicInteger()
@@ -72,7 +73,7 @@ class DriveSessionTest {
     }
 
     private fun reopen() = DriveSync(
-        store, json, CoroutineScope(job + Dispatchers.Default), "cid",
+        store, json, CoroutineScope(job + lane), "cid",
         notify = { notices += it },
         backupZip = {
             BackupZip(java.io.File.createTempFile("backup", ".zip").apply { writeBytes(ByteArray(1)) }, coffee.crema.core.BackupCounts(1u, 1u))
@@ -105,6 +106,12 @@ class DriveSessionTest {
         job.cancel()
         dir.deleteRecursively()
     }
+
+    /** The backup is in its token refresh, held at the test's gate. */
+    private fun awaitRefresh() = coffee.crema.waitUntil("the refresh") { grants.get() == 1 }
+
+    /** The disconnect is stored: the state folds from the store's save. */
+    private fun awaitDisconnected(s: DriveSync) = coffee.crema.waitUntil("the disconnect") { !s.state.value.connected }
 
     private fun settle() = runBlocking { repeat(4) { job.children.toList().forEach { it.join() } } }
 
@@ -230,7 +237,9 @@ class DriveSessionTest {
         val s = sync(DriveState(tokens = stale))
         s.backupNow()
         s.backupNow()
-        Thread.sleep(100)
+        // One holds the refresh; the other has run up to its wait for it.
+        awaitRefresh()
+        lane.awaitIdle("the second backup to wait on the refresh")
         gate.complete(Unit)
         settle()
         assertEquals("one refresh between them", 1, grants.get())
@@ -247,9 +256,9 @@ class DriveSessionTest {
         }
         val s = sync(DriveState(tokens = stale))
         s.backupNow()
-        Thread.sleep(100)
+        awaitRefresh()
         s.disconnect(quiet = true)
-        Thread.sleep(100)
+        awaitDisconnected(s)
         gate.complete(Unit)
         settle()
         assertNull("the disconnect stands", stored().tokens)
@@ -265,9 +274,9 @@ class DriveSessionTest {
         }
         val s = sync(DriveState(tokens = stale))
         s.backupNow()
-        Thread.sleep(100)
+        awaitRefresh()
         s.disconnect(quiet = true)
-        Thread.sleep(100)
+        awaitDisconnected(s)
         gate.complete(Unit)
         settle()
         assertFalse(stored().needsReconnect)

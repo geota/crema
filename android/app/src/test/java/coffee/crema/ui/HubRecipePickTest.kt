@@ -239,8 +239,9 @@ class HubRecipePickTest {
             } finally {
                 StoreLock.mutex.unlock()
             }
+            // Its arm has run to its end (refused: given up), so nothing is left to arm it.
             VmHarness.idleUntil("the given-up pick to end") { !VmHarness.ownState(vm).recipeRun.busy }
-            repeat(10) { VmHarness.advance(100); Thread.sleep(5) }
+            VmHarness.advance(1_000)
             assertNull(run(vm)?.runId, "never armed later")
             assertNull(VmHarness.ownState(vm).activeRecipeId)
             // Nothing is stuck: the next pick is taken.

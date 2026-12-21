@@ -139,8 +139,19 @@ class SecureAcceptorLimitsTest {
         dialer.start()
         runBlocking { eventually(what = "the code request") { rig.trust.requests.isNotEmpty() && dialer.state.value is PairingState.ShowCode } }
         val shown = dialer.state.value as PairingState.ShowCode
-        val flood = (1..6).map { RawWsClient(rig.port).also { Thread.sleep(50) } }
-        Thread.sleep(300)
+        // Each newcomer, held or making room, before the next: the first three
+        // fill the cap beside the pairing session, and each one after evicts
+        // the oldest flood session, never the pairing one.
+        assertEquals(1, rig.acceptor.sessionCount, "the pairing session alone")
+        val flood = mutableListOf<RawWsClient>()
+        repeat(6) { n ->
+            flood += RawWsClient(rig.port)
+            if (n < 3) {
+                runBlocking { eventually(what = "${n + 1} flood sessions held") { rig.acceptor.sessionCount == n + 2 } }
+            } else {
+                assertEquals(4408, flood[n - 3].awaitClose(timeoutMs = 4_000), "flood session ${n - 2} evicted")
+            }
+        }
         // The same connection, not a retry after an eviction: the same code and still one request.
         assertEquals(shown.code, (dialer.state.value as? PairingState.ShowCode)?.code, "the pairing session is still waiting")
         assertEquals(1, rig.trust.requests.size, "no second request: ${rig.trust.requests.size}")

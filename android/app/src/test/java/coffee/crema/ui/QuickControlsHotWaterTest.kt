@@ -165,12 +165,16 @@ class QuickControlsHotWaterTest {
         VmHarness.awaitStartupLoaded(vm)
         val start = VmHarness.ownState(vm).hotWaterDose()
         assertEquals(HotWaterMode.Ratio, start.mode, "a fresh install: ratio")
-        fun coreTarget() = coreJson.decodeFromString(HotWaterTarget.serializer(), assertNotNull(VmHarness.bridge(vm).hotWaterTargetJson()))
+        // The push is the core's call in its turn on the lane (#1256).
+        fun coreTarget() = VmHarness.drainCoreLane(vm).let {
+            coreJson.decodeFromString(HotWaterTarget.serializer(), assertNotNull(VmHarness.bridge(vm).hotWaterTargetJson()))
+        }
 
         vm.setHotWaterDose(start.copy(mode = HotWaterMode.Volume))
         VmHarness.idle()
         assertEquals(HotWaterMode.Volume, vm.ui.value.qcHotWaterMode)
-        assertEquals(HotWaterMode.Volume, coreTarget().mode, "pushed to the core")
+        // The push runs on the core lane (#1272): one idle() can return before it lands.
+        VmHarness.idleUntil("pushed to the core") { coreTarget().mode == HotWaterMode.Volume }
         // The readout is the core's answer, which comes back through the core
         // lane's thread: one idle() can return before it lands (CI on #344, #379).
         VmHarness.idleUntil("the readout follows the core's target") { vm.ui.value.hotWaterTarget?.mode == HotWaterMode.Volume }
@@ -180,7 +184,7 @@ class QuickControlsHotWaterTest {
         vm.setHotWaterDose(vm.ui.value.hotWaterDose().copy(mode = HotWaterMode.Ratio))
         VmHarness.idle()
         assertEquals(start, vm.ui.value.hotWaterDose(), "back to ratio is still 1:${start.ratio}, the volume kept")
-        assertEquals(HotWaterMode.Ratio, coreTarget().mode)
+        VmHarness.idleUntil("ratio pushed to the core") { coreTarget().mode == HotWaterMode.Ratio }
         VmHarness.idleUntil("ratio saved") { savedPrefs().qcHotWaterMode == HotWaterMode.Ratio }
     }
 }

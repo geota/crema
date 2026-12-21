@@ -134,6 +134,25 @@ class WakeAlarmsTest {
         }
     }
 
+    /** Erase all data (#1273): neither alarm stays armed, and nothing of the DE1, the schedule or the latch is kept. */
+    @Test
+    fun erase_cancels_both_alarms_and_keeps_nothing() {
+        WakeAlarms.arm(app, plan())
+        WakeAlarms.saveLatch(app, ScheduleLatch(wake = 1L, sleep = 2L))
+        WakeAlarms.noteUnattendedWake(app, capMin = 30)
+        assertEquals(1, wakeAlarms.size)
+        assertEquals(1, backstops.size)
+
+        assertTrue(WakeAlarms.erase(app))
+
+        assertTrue(wakeAlarms.isEmpty(), "the wake")
+        assertTrue(backstops.isEmpty(), "the backstop")
+        assertEquals(emptyMap(), app.getSharedPreferences(WakeAlarms.FILE, 0).all, "the file")
+        assertFalse(WakeAlarms.classic(app, address), "the DE1 it was armed for")
+        assertNull(WakeAlarms.armed(app))
+        assertNull(WakeAlarms.backstopAt(app))
+    }
+
     /** A hub arms as a normal device does. */
     @Test
     fun a_hub_arms() {

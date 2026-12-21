@@ -153,13 +153,7 @@ class VisualizerSessionTest {
      * slow the machine: a fixed sleep let a slow CI runner open the gate before
      * the sign-in had stored its tokens, and the test then saw a different order.
      */
-    private fun waitFor(what: String, done: () -> Boolean) {
-        val deadline = System.nanoTime() + 10_000_000_000L
-        while (!done()) {
-            if (System.nanoTime() > deadline) throw AssertionError("timed out waiting for $what")
-            Thread.sleep(2)
-        }
-    }
+    private fun waitFor(what: String, done: () -> Boolean) = coffee.crema.waitUntil(what, done = done)
 
     private fun CompletableDeferred<Unit>.waitFor(what: String) {
         runBlocking { withTimeoutOrNull(10_000) { await() } } ?: throw AssertionError("timed out waiting for $what")
@@ -182,7 +176,9 @@ class VisualizerSessionTest {
         val s = sync(VisualizerState(tokens = expired))
         s.uploadShot(shot("a").row(), silent = true)
         s.uploadShot(shot("b").row(), silent = true)
-        Thread.sleep(100)
+        // Both are past their attempt mark, the last step before the token: one
+        // holds the refresh, the other waits on it.
+        waitFor("both uploads at the token") { grants.get() == 1 && stored().uploadAttempted.keys == setOf("a", "b") }
         gate.complete(Unit)
         settle()
         assertEquals("one refresh between them", 1, grants.get())

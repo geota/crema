@@ -30,6 +30,14 @@ data class KeptAside(
 /** How a store's load went. A store nothing has loaded yet is [LOADING]. */
 enum class StoreHealth { LOADING, OK, ABSENT, DAMAGED, UNAVAILABLE }
 
+/** The health a load's [outcome] gives its store. */
+fun healthOf(outcome: SafeLoad<*>): StoreHealth = when (outcome) {
+    SafeLoad.Absent -> StoreHealth.ABSENT
+    is SafeLoad.Loaded -> StoreHealth.OK
+    is SafeLoad.Corrupt -> StoreHealth.DAMAGED
+    is SafeLoad.Unavailable -> StoreHealth.UNAVAILABLE
+}
+
 /** A store whose saves are being refused, for the banner. */
 data class RefusedStore(val what: String, val file: File)
 
@@ -55,12 +63,7 @@ object Stores {
 
     internal fun record(target: File, what: String, outcome: SafeLoad<*>) {
         whats[target.path] = what
-        health[target.path] = when (outcome) {
-            SafeLoad.Absent -> StoreHealth.ABSENT
-            is SafeLoad.Loaded -> StoreHealth.OK
-            is SafeLoad.Corrupt -> StoreHealth.DAMAGED
-            is SafeLoad.Unavailable -> StoreHealth.UNAVAILABLE
-        }
+        health[target.path] = healthOf(outcome)
         val refused = SafeFile.isBlocked(target)
         _refused.update { list ->
             val others = list.filterNot { it.file == target }
@@ -71,6 +74,11 @@ object Stores {
     /** [target]'s health, for a store that isn't one file read through [loadStore] (`shots.db`). */
     internal fun recordHealth(target: File, what: String, value: StoreHealth) {
         whats[target.path] = what
+        health[target.path] = value
+    }
+
+    /** [target]'s health, for a store with no user-facing name: a restore reads it, a backup's gaps don't list it. */
+    internal fun noteHealth(target: File, value: StoreHealth) {
         health[target.path] = value
     }
 
@@ -86,10 +94,29 @@ object Stores {
         _refused.update { list -> list.filterNot { it.file == target } }
     }
 
+    /** Store files an erase couldn't delete since [takeEraseLeft] last took them. */
+    private val eraseLeft = Collections.synchronizedList(mutableListOf<String>())
+
+    /**
+     * [target] stayed through an erase (#1015): it is reported with what
+     * else stayed, and a store this session had loaded can't be read now.
+     * Memory is empty and the file still holds the old data, so a restore
+     * refuses the store rather than write over it, as the history does
+     * (#1127), and a backup says it's missing.
+     */
+    internal fun eraseFailed(target: File) {
+        eraseLeft += target.name
+        health.computeIfPresent(target.path) { _, _ -> StoreHealth.UNAVAILABLE }
+    }
+
+    /** The store files erases left since the last call, by name. */
+    fun takeEraseLeft(): List<String> = synchronized(eraseLeft) { eraseLeft.toList().also { eraseLeft.clear() } }
+
     /** Test seam: forget everything between tests. */
     internal fun resetForTest() {
         health.clear()
         whats.clear()
+        eraseLeft.clear()
         _refused.value = emptyList()
     }
 }
@@ -317,5 +344,10 @@ suspend fun <T> inSaveOrder(target: File, block: () -> T): T =
 /** [SafeFile.erase], logging a file that could not be deleted; true when gone. */
 fun eraseStore(target: File): Boolean =
     SafeFile.erase(target).also { gone ->
-        if (gone) Stores.forget(target) else persistLog("couldn't erase every copy of ${target.name}")
+        if (gone) {
+            Stores.forget(target)
+        } else {
+            persistLog("couldn't erase every copy of ${target.name}")
+            Stores.eraseFailed(target)
+        }
     }

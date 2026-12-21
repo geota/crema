@@ -134,7 +134,8 @@
 	/**
 	 * The Grinder settings group (#861): the core's rows, with the connected
 	 * grinder's presets and settings. A single grinder of a model goes by its
-	 * own name.
+	 * own name. A model Crema can't set has no fields: its kept settings show
+	 * as a line, with a Clear (X58(3)).
 	 */
 	const app = $derived(appCtx?.()?.app ?? null);
 	/** The connected grinder's reading: the live settings follow it. */
@@ -151,7 +152,13 @@
 				name: mine.length === 1 ? mine[0].name : g.name,
 				live: linked?.live ?? null,
 				presets: linked ? (app?.grinderPresetsFor(linked.id) ?? null) : null,
-				state: linked ? 'Connected' : g.onDevices ? 'Not connected' : 'Not on Devices · sent only to a grinder of this model'
+				state: !g.settable
+					? "Crema can't set this grinder · not sent"
+					: linked
+						? 'Connected'
+						: g.onDevices
+							? 'Not connected'
+							: 'Not on Devices · sent only to a grinder of this model'
 			};
 		})
 	);
@@ -459,15 +466,22 @@
 					{#each grinderRows as g (g.model)}
 						<div class="rde-gs" data-testid="recipe-grinder-settings">
 							<div class="rde-gs-text"><span class="st-row-title">{g.name}</span><span class="st-row-sub">{g.state}</span></div>
-							<BagGrindSettings
-								settings={g.settings ?? undefined}
-								settable={g.settable}
-								presetId={g.model}
-								presets={g.presets}
-								live={g.live}
-								label={g.name}
-								onChange={(next) => apply({ type: 'setGrinderSettings', content: { model: g.model, settingsJson: next ? JSON.stringify(next) : undefined } })}
-							/>
+							{#if g.settable}
+								<BagGrindSettings
+									settings={g.settings ?? undefined}
+									settable={g.settable}
+									presetId={g.model}
+									presets={g.presets}
+									live={g.live}
+									label={g.name}
+									onChange={(next) => apply({ type: 'setGrinderSettings', content: { model: g.model, settingsJson: next ? JSON.stringify(next) : undefined } })}
+								/>
+							{:else}
+								<div class="rde-gs-kept">
+									<span>{g.summary}</span>
+									<button class="rde-link" onclick={() => apply({ type: 'setGrinderSettings', content: { model: g.model } })} aria-label={`Clear the settings for ${g.name}`}>Clear</button>
+								</div>
+							{/if}
 						</div>
 					{/each}
 				</StGroup>
@@ -853,6 +867,14 @@
 	}
 	.rde-gs :global(.bgs) {
 		padding: 0;
+	}
+	.rde-gs-kept {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 10px;
+		flex: 1 1 100%;
+		color: var(--fg-2);
 	}
 	.rde-in {
 		font: inherit;
