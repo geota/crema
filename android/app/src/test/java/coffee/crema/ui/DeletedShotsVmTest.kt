@@ -290,8 +290,10 @@ class DeletedShotsVmTest {
         try {
             val written = checkNotNull(vm.deleteShot(gone.id))
             VmHarness.idleUntil("the ledger write held") { held.count == 0L }
-            // Give the delete every chance to run ahead of the ledger.
-            repeat(20) { VmHarness.idle(); Thread.sleep(10) }
+            VmHarness.idle()
+            // The delete waits for the ledger before it touches the row at all:
+            // its first step, taking the row from every reader, hasn't run.
+            assertTrue(gone.id in shots(vm).map { it.id }, "the row stays listed until the ledger is on disk")
             assertTrue(gone.id in VmHarness.truthIds(vm), "the row stays on disk until the ledger is")
             release.countDown()
             VmHarness.onMain("the delete written") { written.join() }
@@ -317,11 +319,12 @@ class DeletedShotsVmTest {
         try {
             // Also on Visualizer: a delete that fails here removes nothing there (#1082 review).
             val written = checkNotNull(vm.deleteShot("shot-1", alsoOnVisualizer = true))
+            // The delete's whole work: its undo, the notice, and no tombstone.
             VmHarness.onMain("the failed delete") { written.join() }
         } finally {
             coffee.crema.persist.SafeFile.beforeRename = {}
         }
-        repeat(20) { VmHarness.idle(); Thread.sleep(10) }
+        VmHarness.idle()
         assertTrue(vm.visualizer.shotTombstones.isEmpty(), "no tombstone, so no remote delete")
         assertTrue("shot-1" in VmHarness.truthIds(vm), "the row stays on the disk")
         assertEquals(listOf("shot-1"), shots(vm).map { it.id }, "and back in the list")

@@ -385,6 +385,8 @@ class RelayedVerbPrimaryDispatchTest {
         vm.setQcHotWaterVolume(200f)
         VmHarness.idle()
         assertEquals(ratio.copy(mode = HotWaterMode.Volume, volumeMl = 200f), vm.ui.value.hotWaterDose())
+        // The push is the core's call in its turn on the lane (#1256).
+        VmHarness.drainCoreLane(vm)
         val target = coreJson.decodeFromString(HotWaterTarget.serializer(), VmHarness.bridge(vm).hotWaterTargetJson())
         assertEquals(HotWaterMode.Volume to 200f, target.mode to target.volumeMl, "pushed")
         assertTrue(VmHarness.log(vm).any { it.contains("Hot-water volume 200 ml: switched to volume mode") }, "logged")

@@ -9,6 +9,8 @@ import coffee.crema.core.exportBackupBundle
 import coffee.crema.history.ShotRow
 import coffee.crema.history.StoredShot
 import coffee.crema.maintenance.defaultMaintenanceState
+import coffee.crema.persist.BackupSection
+import coffee.crema.persist.Store
 import coffee.crema.settings.AppPrefs
 import coffee.crema.settings.toCommonSettings
 import coffee.crema.visualizer.DEFAULT_VISUALIZER_SYNC_PREFS
@@ -37,6 +39,80 @@ import kotlinx.serialization.json.put
  * envelope's shapes on the way out, the store types and the settings / blob
  * defaults on the way in. The wipe/merge apply lives in [LibraryController].
  */
+
+/**
+ * What the "nothing to back up" check reads. A backup goes out when any
+ * section a store fills ([Store.backupSections]) [holds] something, so a store
+ * with a section is never left out of the check. The same answer as web's for
+ * the same state (issue 06 F2): every row counts, tombstones included, as the
+ * backup carries them (#1015: a container's deletion alone is backed up).
+ */
+internal class BackupGate(
+    private val customs: List<String>,
+    private val state: MainUiState,
+    private val pinned: Set<String>,
+    private val hidden: Set<String>,
+    private val userRecipes: List<JsonElement>,
+    private val hasShots: Boolean,
+    private val hasRuns: Boolean,
+    private val prefs: AppPrefs,
+    private val json: Json,
+    private val visualizerPrefs: VisualizerSyncPrefs = DEFAULT_VISUALIZER_SYNC_PREFS,
+    /** The flow-calibration ledger (#673), the core's blob, or null. */
+    private val flowCalibration: String? = null,
+    private val deletedShots: List<coffee.crema.core.DeletedShot> = emptyList(),
+) {
+    /** Whether [section] holds something worth a backup on its own. */
+    fun holds(section: BackupSection): Boolean = when (section) {
+        BackupSection.PROFILES -> customs.isNotEmpty()
+        BackupSection.BEANS -> state.beans.withTombstones().isNotEmpty()
+        BackupSection.ROASTERS -> state.roasters.withTombstones().isNotEmpty()
+        BackupSection.GRINDERS -> state.grinders.isNotEmpty()
+        BackupSection.CONTAINERS -> state.containers.withTombstones().isNotEmpty()
+        BackupSection.SHOTS -> hasShots
+        BackupSection.RUNS -> hasRuns
+        BackupSection.RECIPES -> userRecipes.isNotEmpty()
+        BackupSection.CUSTOM_METHODS -> state.customMethods.isNotEmpty()
+        // Pinned or hidden built-ins are worth a backup on their own.
+        BackupSection.PROFILE_META -> pinned.isNotEmpty() || hidden.isNotEmpty()
+        BackupSection.RECIPE_META -> state.lastRecipeByMethod.isNotEmpty() || state.hiddenBuiltinRecipes.isNotEmpty()
+        // Settings as a fresh install leaves them don't count, by the core's rule: a
+        // first launch fills the hot-water fields, so they never equal the raw defaults.
+        BackupSection.SETTINGS -> !coffee.crema.core.commonIsPristine(
+            json.encodeToString(CommonSettings.serializer(), prefs.toCommonSettings()),
+        ) || prefs.qcGrind != null
+        // Each once it holds something a new install doesn't, as on web.
+        BackupSection.MAINTENANCE -> !maintenanceIsFresh(state.maintenance, json)
+        BackupSection.VISUALIZER_PREFS -> visualizerPrefs != DEFAULT_VISUALIZER_SYNC_PREFS
+        BackupSection.FLOW_CALIBRATION -> coffee.crema.settings.FlowCalibrationStore.rowCount(flowCalibration) > 0
+        BackupSection.DELETED_SHOTS -> deletedShots.isNotEmpty()
+        // A photo is a bag's, so the bag already counts.
+        BackupSection.PHOTOS -> false
+    }
+
+    /** Whether a backup made now holds anything. */
+    fun holdsAnything(): Boolean = Store.backupSections.any(::holds)
+}
+
+/** The "last done" stamps, which a new install sets to the moment it starts. */
+private val MAINTENANCE_STAMPS = setOf("cleanAtMs", "filterAtMs", "descaleAtMs", "screenAtMs")
+
+/**
+ * Whether [state] is as a new install leaves it ([defaultMaintenanceState]):
+ * nothing counted, the default intervals and reminders. Its stamps aren't
+ * compared with the default's, as a new install stamps them with its own
+ * "now", but they must all be that one moment: a task marked done since moves
+ * one. Web's `maintenanceIsFresh`.
+ */
+internal fun maintenanceIsFresh(state: MaintenanceState, json: Json): Boolean {
+    val stamps = listOfNotNull(state.cleanAtMs, state.filterAtMs, state.descaleAtMs, state.screenAtMs)
+    if (stamps.toSet().size > 1) return false
+    // An absent field, null and an empty list all read as unset.
+    fun fields(s: MaintenanceState) = json.encodeToJsonElement(MaintenanceState.serializer(), s).jsonObject
+        .filterKeys { it !in MAINTENANCE_STAMPS }
+        .filterValues { it !is JsonNull && !(it is JsonArray && it.isEmpty()) }
+    return fields(state) == fields(defaultMaintenanceState(0L))
+}
 
 /**
  * Everything the backup reads from controller and VM state, captured on the

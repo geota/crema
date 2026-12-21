@@ -156,6 +156,7 @@ import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import coffee.crema.core.ShotMachine
+import coffee.crema.persist.Eraser
 
 /*
  * The library controller — profiles (built-in + custom + editor), the bean
@@ -2852,26 +2853,19 @@ class LibraryController(
     private fun backupSnapshot(quiet: Boolean = false, hasRuns: Boolean): BackupSnapshot? {
         val customs = customProfilesJson
         val s = uiState()
-        // "Nothing to back up" only when EVERYTHING the bundle carries is empty /
-        // default — not just the four data types. Customised settings (theme,
-        // units, …) and pinned / hidden built-ins are backup-worthy on their own,
-        // even with no custom profiles / beans / shots. Match web's
-        // `settingsAreDefault` gate so the same app state gives the same answer on
-        // both shells (issue 06 F2; web previously said "back up", Android "nothing").
         // Brew recipes: every stored row, verbatim — built-ins are bundled.
         val userRecipes = recipeRows()
         // Every row the store holds (#310 A3b), each read whole one at a time by the walk.
         val shots = historyRows()
-        val noData = customs.isEmpty() && s.beans.isEmpty() && s.roasters.isEmpty() && s.grinders.isEmpty() && s.containers.isEmpty() && shots.isEmpty() &&
-            userRecipes.isEmpty() && s.customMethods.isEmpty() && !hasRuns
-        val noProfileOrg = pinnedIds.isEmpty() && hiddenIds.isEmpty() &&
-            s.lastRecipeByMethod.isEmpty() && s.hiddenBuiltinRecipes.isEmpty()
-        // As a fresh install leaves them, by the core's rule: a first launch fills
-        // the hot-water fields, so they never equal the raw defaults.
-        val settingsDefault = coffee.crema.core.commonIsPristine(
-            json.encodeToString(coffee.crema.core.CommonSettings.serializer(), currentPrefs().toCommonSettings()),
-        ) && currentPrefs().qcGrind == null
-        if (noData && noProfileOrg && settingsDefault) {
+        // "Nothing to back up" only when no section the stores fill holds anything ([BackupGate]).
+        // The flow-calibration ledger (#673): the core's copy, seeded at startup.
+        val flowCalibration = runCatching { bridge.flowCalibrationJson() }.getOrNull()
+        val visualizerPrefs = visualizer.backupPrefs()
+        val gate = BackupGate(
+            customs, s, pinnedIds, hiddenIds, userRecipes, hasShots = shots.isNotEmpty(), hasRuns = hasRuns, prefs = currentPrefs(), json = json,
+            visualizerPrefs = visualizerPrefs, flowCalibration = flowCalibration, deletedShots = deletedShots,
+        )
+        if (!gate.holdsAnything()) {
             if (!quiet) notify("Nothing to back up yet")
             return null
         }
@@ -2879,12 +2873,11 @@ class LibraryController(
         val missingCurves = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
         val full: (ShotRow) -> coffee.crema.history.StoredShot = { historyStore.loadFull(it, missingCurves) }
         return BackupSnapshot(
-            customs, s, pinnedIds, hiddenIds, currentPrefs(), visualizer.backupPrefs(), userRecipes,
+            customs, s, pinnedIds, hiddenIds, currentPrefs(), visualizerPrefs, userRecipes,
             shots = shots,
             full = full,
             missingCurves = missingCurves,
-            // The flow-calibration ledger (#673): the core's copy, seeded at startup.
-            flowCalibration = runCatching { bridge.flowCalibrationJson() }.getOrNull(),
+            flowCalibration = flowCalibration,
             // The deleted-shots ledger (#944, X28); loaded before a backup is built.
             deletedShots = deletedShots,
             // On history.db (#310 A5) the backup walks the store's export walk, which holds a
@@ -3205,6 +3198,15 @@ class LibraryController(
         override suspend fun remove(named: List<String>, backupIds: Set<String>) = historyStore.restoreRemove(named, backupIds, restoreSeq)
     }
 
+    /** [store]'s health, as a restore's plan is told it. */
+    private fun restoreHealthOf(store: coffee.crema.persist.Store): coffee.crema.core.LocalHealth = when (store) {
+        // A lost store takes no restore until the user chooses its way back (the banner):
+        // a merge would only go to the journal (#408 N3).
+        coffee.crema.persist.Store.SHOT_HISTORY ->
+            if (historyStore.health == HistoryHealth.LOST) coffee.crema.core.LocalHealth.Unavailable else coreHealth(historyStore.storeHealth)
+        else -> coreHealth(coffee.crema.persist.Stores.health(java.io.File(app.filesDir, store.healthFile)))
+    }
+
     /** The stores a restore writes, through the library's state. */
     fun restoreSink(deps: RestoreDeps): coffee.crema.restore.RestoreSink = object : coffee.crema.restore.RestoreSink {
         override suspend fun localState(): coffee.crema.core.LocalState {
@@ -3212,10 +3214,6 @@ class LibraryController(
             // Merge leaves out a backup shot deleted here whose row is gone (#956).
             deletedShotsLoaded.await()
             val s = uiState()
-            fun health(store: String, file: String) = coffee.crema.core.LocalStoreHealth(
-                store,
-                coreHealth(coffee.crema.persist.Stores.health(java.io.File(app.filesDir, file))),
-            )
             // Every row, past the view's cap too: the plan must know them (#310 P3a).
             val shots = allShots()
             val deleted = visualizer.deletedShotIds() - shots.mapTo(HashSet()) { it.id }
@@ -3225,23 +3223,10 @@ class LibraryController(
                 historyCapacity = historyStore.capacity?.toUInt(),
                 machineBusy = deps.machineBusy(),
                 runs = if (historyStore.supportsRuns) emptyList() else null,
-                health = listOf(
-                    // A lost store takes no restore until the user chooses its way back (the banner):
-                    // a merge would only go to the journal (#408 N3).
-                    coffee.crema.core.LocalStoreHealth(
-                        "shots",
-                        if (historyStore.health == HistoryHealth.LOST) coffee.crema.core.LocalHealth.Unavailable else coreHealth(historyStore.storeHealth),
-                    ),
-                    health("beans", LibraryStore.FILE_NAME),
-                    health("profiles", CustomProfileStore.FILE_NAME),
-                    health("recipes", coffee.crema.brew.RecipeLibraryStore.LIBRARY_FILE),
-                    health("customMethods", coffee.crema.brew.RecipeLibraryStore.METHODS_FILE),
-                    health("recipeMeta", coffee.crema.brew.RecipeLibraryStore.META_FILE),
-                    health("settings", coffee.crema.settings.SettingsStore.FILE_NAME),
-                    health("maintenance", coffee.crema.maintenance.MaintenanceStore.FILE_NAME),
-                    health("profileMeta", PinnedProfileStore.FILE_NAME),
-                    health("profileMeta", HiddenProfileStore.FILE_NAME),
-                ),
+                // Each store the registry reports to a restore, in its order.
+                health = coffee.crema.persist.Store.restoreHealth.map { store ->
+                    coffee.crema.core.LocalStoreHealth(store.restore!!.health!!, restoreHealthOf(store))
+                },
                 // Bag tombstones too, named, so Replace keeps them (#488 review S5).
                 beans = s.beans.withTombstones().map { it.id },
                 deletedBeans = s.beans.withTombstones().filter { it.deletedAt != null }.map { it.id },
@@ -3781,42 +3766,51 @@ class LibraryController(
     }
 
     /**
-     * The disk half of [eraseAll]: delete each library store's file and every
-     * copy of it (`.bak`, `.tmp`, `.corrupt-*`) rather than saving an empty
-     * value, which would keep the full old file as `.bak` (final review 05
-     * N-1), plus the bag photos and the last-shot diagnostic (review 05 P2-1).
+     * The disk half of [eraseAll], the library's share of Erase all data:
+     * [eraseStored] for each of [LIBRARY_ERASERS], in order.
      */
-    suspend fun eraseStoredData(): List<String> {
+    suspend fun eraseStoredData(): List<String> = LIBRARY_ERASERS.flatMap { eraseStored(it) }
+
+    /**
+     * One of the library's erase calls ([LIBRARY_ERASERS]): delete each store's file
+     * and every copy of it (`.bak`, `.tmp`, `.corrupt-*`) rather than saving
+     * an empty value, which would keep the full old file as `.bak` (final
+     * review 05 N-1), plus the bag photos and the last-shot diagnostic
+     * (review 05 P2-1). Returns what it couldn't delete; a store file that
+     * stays is reported by [coffee.crema.persist.eraseStore] too.
+     */
+    suspend fun eraseStored(eraser: Eraser): List<String> = when (eraser) {
         // Every completion the recipe route stored ([eraseAll] closed it):
         // none outlives the data it would land in (#1033 D).
-        val refusedStayed = withContext(Dispatchers.IO) {
+        Eraser.RECIPE_CAPTURES -> withContext(Dispatchers.IO) {
             recipeInbox.clear()
             val refused = java.io.File(app.filesDir, RecipeCaptureJournal.REFUSED_NAME)
             if (coffee.crema.persist.SafeFile.erase(refused)) emptyList() else listOf(refused.name)
         }
-        val libraryStayed = library.erase()
-        if (libraryStayed.isEmpty()) uiStore.resetLibraryStamp(library.loadSnapshot())
-        val historyStayed = historyStore.erase()
+        Eraser.BEAN_LIBRARY -> library.erase().also { if (it.isEmpty()) uiStore.resetLibraryStamp(library.loadSnapshot()) }
         // A lost or unreadable store's banner goes with it, but not when a file stayed:
         // a restore still refuses then, and the banner says why.
-        if (historyStayed.isEmpty()) updateUi { it.copy(storedData = it.storedData.copy(historyHealth = historyStore.health, historyLost = null, historyError = null, historyFlipError = null)) }
-        customProfileStore.erase()
-        pinnedProfileStore.erase()
-        hiddenProfileStore.erase()
-        synchronized(ledgerLock) {
-            deletedShots = emptyList()
-            ledgerPending.clear()
+        Eraser.SHOT_HISTORY -> historyStore.erase().also { stayed ->
+            if (stayed.isEmpty()) updateUi { it.copy(storedData = it.storedData.copy(historyHealth = historyStore.health, historyLost = null, historyError = null, historyFlipError = null)) }
         }
-        deletedShotStore.erase()
-        deletedShotsUnavailable = false
-        withContext(Dispatchers.IO) { profileUseStore.erase() }
-        withContext(Dispatchers.IO) {
-            BeanImageStore.deleteAll(app)
-            coffee.crema.diag.ShotDiag.clear(app)
-            // The shots' replayable captures, the whole directory (#645).
-            shotCaptures.erase()
+        Eraser.CUSTOM_PROFILES -> emptyList<String>().also { customProfileStore.erase() }
+        Eraser.PINNED_PROFILES -> emptyList<String>().also { pinnedProfileStore.erase() }
+        Eraser.HIDDEN_PROFILES -> emptyList<String>().also { hiddenProfileStore.erase() }
+        Eraser.DELETED_SHOTS -> {
+            synchronized(ledgerLock) {
+                deletedShots = emptyList()
+                ledgerPending.clear()
+            }
+            deletedShotStore.erase()
+            deletedShotsUnavailable = false
+            emptyList()
         }
-        return refusedStayed + libraryStayed + historyStayed
+        Eraser.PROFILE_USE -> emptyList<String>().also { withContext(Dispatchers.IO) { profileUseStore.erase() } }
+        Eraser.BEAN_PHOTOS -> emptyList<String>().also { withContext(Dispatchers.IO) { BeanImageStore.deleteAll(app) } }
+        Eraser.SHOT_DIAG -> emptyList<String>().also { withContext(Dispatchers.IO) { coffee.crema.diag.ShotDiag.clear(app) } }
+        // The shots' replayable captures, the whole directory (#645).
+        Eraser.SHOT_CAPTURES -> emptyList<String>().also { withContext(Dispatchers.IO) { shotCaptures.erase() } }
+        else -> error("$eraser isn't the library's to erase")
     }
 
     // ── Visualizer sync hooks (pull/backfill/synced stamps) ──────────────────
@@ -5210,6 +5204,8 @@ class LibraryController(
         peakWeightG: Float? = null,
         sampleCount: UInt,
         recipeCapture: UInt? = null,
+        /** What the shot was as it started (#860): null when this device didn't see it start. */
+        atStart: ShotStartClaim? = null,
     ) {
         // What the completion does is the core's rule (REVIEW-CORE M4): only
         // the device that records the shot acts on it. A remote's mirror copy
@@ -5217,6 +5213,9 @@ class LibraryController(
         // debits its own copy of the hub's bag, uploads or auto-saves; a replay
         // touches nothing real but still uploads.
         val s = effectiveState()
+        // A remote's copy of the hub's shot, as it was when the shot started:
+        // a link that went or came back meanwhile changes neither (#860).
+        val mirrored = atStart?.mirrorCopy ?: (s.mirror != null)
         // Explicit synthetic route only: native allocated identity and exact
         // physical handoff replace the legacy assembly/debit, never both.
         // The event's own native identity decides: it names the handoff this
@@ -5227,7 +5226,7 @@ class LibraryController(
         // too, so none waits in the core's one-shot ordinary slot. No
         // identity: nothing recordable was queued (a cleaning run, no
         // telemetry, or no route), and the ordinary take below applies.
-        if (recipeCapture != null && recipeRouteOpen && s.mirror == null && !s.multiDevice.replayPrimary) {
+        if (recipeCapture != null && recipeRouteOpen && !mirrored && !s.multiDevice.replayPrimary) {
             val ctx = ShotCaptureContext(completedAt = now, id = shotId, barista = s.baristaName.trim().ifEmpty { null },
                 machine = liveMachine(), replay = false, mirrorCopy = false)
             val fallback = s.profiles.firstOrNull { it.id == s.activeProfileId }?.dose
@@ -5235,7 +5234,7 @@ class LibraryController(
             queueRecipeCompletion(recipeCapture, RecipePhysicalContext(ctx, fallback, facts))
             return
         }
-        val effects = shotEffects(disposition, recordedHere = s.mirror == null, replay = s.multiDevice.replayPrimary)
+        val effects = shotEffects(disposition, recordedHere = !mirrored, replay = s.multiDevice.replayPrimary)
         // SkipCleaning: machine maintenance runs in the DE1's Espresso state, so a
         // cleaning/backflush profile would be recorded as a shot — skip the
         // capture entirely (no history row, no Visualizer, no bean debit;
@@ -5272,13 +5271,49 @@ class LibraryController(
             replay = s.multiDevice.replayPrimary,
             // A remote's copy of the hub's shot carries the mirror-copy mark
             // (#488 follow-up 51): a History move of it then moves nothing.
-            mirrorCopy = s.mirror != null,
+            mirrorCopy = mirrored,
+            // And the hub's run and step it was pulled for (#860).
+            mirrorRun = atStart?.run?.takeIf { mirrored },
         )
         assembling()
         val assembled = runCatching {
             bridge.takeStoredShot(json.encodeToString(ShotCaptureContext.serializer(), ctx))
         }.onFailure { appendLog("Shot assembly failed: ${it.message}") }.getOrNull()
         recordAssembledShot(assembled, s, effects, durationMs, yieldG, peakPressure, peakTemp, peakWeightG)
+        // A shot of a run the hub has closed already: its record gets the link.
+        if (ctx.mirrorRun != null) s.mirror?.snapshot?.lastRun?.let { last -> scope.launch { keepMirrorRun(last) } }
+    }
+
+    private val mirrorRunLock = kotlinx.coroutines.sync.Mutex()
+
+    /**
+     * Keep this remote's copy of the hub's closed run [last] (#860, §7.1):
+     * the core's `mirror_run_record` over the copies of its shots here, and
+     * the copy stored already. Only once one of its shots is here: a run this
+     * device was away for gets no row. Nothing is written when the stored
+     * copy says it all, as after every reconnect.
+     */
+    suspend fun keepMirrorRun(last: JsonElement) = mirrorRunLock.withLock {
+        val hubId = ((last as? JsonObject)?.get("id") as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return@withLock
+        // The copy's id, as the core's `mirror_run_id` makes it: the shots here name it.
+        val id = "mirror:$hubId"
+        val shots = historyRows()
+            .mapNotNull { row -> (row.run as? JsonObject)?.let { row to it } }
+            .filter { (_, run) -> (run["runId"] as? JsonPrimitive)?.content == id }
+            .sortedBy { (row, _) -> row.completedAtMs }
+            .map { (row, run) -> buildJsonObject { put("stepId", run["stepId"] ?: JsonPrimitive("")); put("shotId", row.id) } }
+        if (shots.isEmpty()) return@withLock
+        val stored = historyStore.runJson(id)
+        val input = buildJsonObject {
+            put("lastRun", last)
+            put("shots", JsonArray(shots))
+            put("seenAtMs", System.currentTimeMillis())
+            if (stored != null) put("stored", json.parseToJsonElement(stored))
+        }
+        val record = runCatching { coffee.crema.core.recipeCall("mirror_run_record", input.toString()) }
+            .onFailure { appendLog("Mirror run failed: ${it.message}") }.getOrNull() ?: return@withLock
+        if (json.parseToJsonElement(record) == JsonNull) return@withLock
+        if (!historyStore.putRun(record)) appendLog("Mirror run $id wasn't written")
     }
 
     /** Record a shot the core assembled ([captureCompletedShot]'s ordinary
@@ -6544,6 +6579,12 @@ internal fun rpmEditGrind(shot: coffee.crema.history.ShotMeta, rpm: Int?): coffe
 /** [bean] without its legacy grind when [edit] drops it ([rpmEditGrind]). */
 internal fun rpmEditBean(bean: coffee.crema.core.ShotBean?, edit: coffee.crema.core.RpmEditGrind): coffee.crema.core.ShotBean? =
     if (edit.clearBeanGrind) bean?.copy(grinderSetting = null) else bean
+
+/** The library's erase calls ([LibraryController.eraseStored]), in [Eraser] order. */
+internal val LIBRARY_ERASERS: List<Eraser> = listOf(
+    Eraser.RECIPE_CAPTURES, Eraser.BEAN_LIBRARY, Eraser.SHOT_HISTORY, Eraser.CUSTOM_PROFILES, Eraser.PINNED_PROFILES,
+    Eraser.HIDDEN_PROFILES, Eraser.DELETED_SHOTS, Eraser.PROFILE_USE, Eraser.BEAN_PHOTOS, Eraser.SHOT_DIAG, Eraser.SHOT_CAPTURES,
+)
 
 /** The speed a shot keeps when its grind is edited to [grind] (core
  *  `grind_edit_rpm`, web's `grindEditSpeed`): one typed in the grind

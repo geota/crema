@@ -139,7 +139,7 @@ internal object VmHarness {
                 }
                 return
             }
-            Thread.sleep(5)
+            Thread.sleep(5) // sleep-ok: the poll interval
         }
     }
 
@@ -223,9 +223,18 @@ internal object VmHarness {
             idle()
             if (done()) return
             check(System.nanoTime() < deadline) { "Timed out after ${timeoutMs}ms waiting for $what" }
-            Thread.sleep(5)
+            Thread.sleep(5) // sleep-ok: the poll interval
         }
     }
+
+    /**
+     * [idleUntil], moving the main looper's clock [stepMs] on each poll that
+     * finds [done] false: for work behind a delay on that clock (a mode
+     * switch's radio settle, a re-find, a redial's back-off) that also
+     * crosses real threads (sockets, IO) posting back to Main.
+     */
+    fun advanceUntil(what: String, stepMs: Long = 50, timeoutMs: Long = 10_000, done: () -> Boolean) =
+        idleUntil(what, timeoutMs) { done() || advance(stepMs).let { done() } }
 
     /**
      * [idleUntil] for a remote's link to come up. The link redials after a
@@ -350,6 +359,10 @@ internal object VmHarness {
     /** The VM's [LibraryController], found by type. */
     /** The history's rows, newest first: the store's (#310 A3b). The UI state holds no list of them. */
     fun rows(vm: MainViewModel): List<coffee.crema.history.ShotRow> = library(vm).historyRows()
+
+    /** The run record [id] as the store holds it, or null. */
+    fun truthRun(vm: MainViewModel, id: String): String? =
+        kotlinx.coroutines.runBlocking { library(vm).historyStoreForTest.runJson(id) }
 
     /** Every id the VM's history store holds on its truth file: `history.db` on stage 2, `shots.db` on stage 1 (#482). */
     fun truthIds(vm: MainViewModel): Set<String> = library(vm).historyStoreForTest.truthIdsForTest()
@@ -499,7 +512,7 @@ internal object VmHarness {
         val deadline = System.nanoTime() + timeoutMs * 1_000_000
         while (vms.any { it.restoreRunning } && System.nanoTime() < deadline) {
             idle()
-            Thread.sleep(5)
+            Thread.sleep(5) // sleep-ok: the poll interval
         }
         idle()
     }

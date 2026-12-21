@@ -2,6 +2,7 @@ package coffee.crema.ble
 
 import android.content.ContextWrapper
 import coffee.crema.core.CremaBridge
+import coffee.crema.waitUntil
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -15,6 +16,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import java.util.Collections
 import java.util.UUID
@@ -81,14 +83,13 @@ class ScaleOwnershipTest {
         releases = releases,
     )
 
-    private fun <S> await(state: StateFlow<S>, want: S, timeoutMs: Long = 10_000): Boolean {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline) {
-            if (state.value == want) return true
-            Thread.sleep(10)
-        }
-        return false
-    }
+    private fun <S> await(state: StateFlow<S>, want: S, timeoutMs: Long = 10_000): Boolean =
+        runCatching { waitUntil("the state $want", timeoutMs) { state.value == want } }.isSuccess
+
+    /** [m]'s last Disconnect has run to its end: the cancelled session
+     *  (whatever its late attempt did) and the transport release after it. */
+    private fun awaitReleased(m: ScaleBleManager) =
+        assertTrue(runBlocking { m.awaitRelease() }, "the release ran to its end")
 
     private val bookoo = Handle("BOOKOO_SC 1111", "AA:AA:AA:AA:AA:01")
 
@@ -101,12 +102,11 @@ class ScaleOwnershipTest {
         m.state.onEach { seen += it }.launchIn(watcher)
         try {
             m.connect(bookoo, "BOOKOO_SC 1111")
-            val deadline = System.currentTimeMillis() + 5_000
-            while (t.connects.get() < 1 && System.currentTimeMillis() < deadline) Thread.sleep(5)
+            waitUntil("the first connect", 5_000) { t.connects.get() >= 1 }
             m.disconnect()
             val cancelledAt = seen.size
             t.late.complete(Unit) // the stack answers the abandoned connect now
-            Thread.sleep(500)
+            awaitReleased(m) // the abandoned attempt has ended
             assertEquals(ScaleBleManager.State.DISCONNECTED, m.state.value)
             val after = seen.drop(cancelledAt)
             assertFalse(ScaleBleManager.State.READY in after, "states after Cancel: $after")
@@ -127,7 +127,7 @@ class ScaleOwnershipTest {
             m.disconnect()
             m.connect(bookoo, "BOOKOO_SC 1111")
             assertTrue(await(m.state, ScaleBleManager.State.READY))
-            Thread.sleep(600) // past any release still to come
+            awaitReleased(m) // past any release still to come
             assertEquals(ScaleBleManager.State.READY, m.state.value, t.events.toString())
             val events = t.events.toList()
             assertTrue(events.indexOf("released") < events.indexOf("connect 2"), "release first: $events")
@@ -150,7 +150,7 @@ class ScaleOwnershipTest {
             cup.disconnect()
             dose.connect(bookoo, "BOOKOO_SC 1111")
             assertTrue(await(dose.state, ScaleBleManager.State.READY))
-            Thread.sleep(600)
+            awaitReleased(cup) // past any release still to come
             assertEquals(ScaleBleManager.State.READY, dose.state.value, t.events.toString())
             val events = t.events.toList()
             assertTrue(events.indexOf("released") < events.indexOf("connect 2"), "release first: $events")
@@ -184,13 +184,12 @@ class ScaleOwnershipTest {
         val m = scale(t, AddressReleases(waitMs = 200))
         try {
             m.connect(bookoo, "BOOKOO_SC 1111")
-            val deadline = System.currentTimeMillis() + 5_000
-            while (t.connects.get() < 1 && System.currentTimeMillis() < deadline) Thread.sleep(5)
+            waitUntil("the first connect", 5_000) { t.connects.get() >= 1 }
             m.disconnect()
             m.connect(bookoo, "BOOKOO_SC 1111")
             assertTrue(await(m.state, ScaleBleManager.State.READY), t.events.toString())
             t.late.complete(Unit)
-            Thread.sleep(500)
+            awaitReleased(m) // the abandoned attempt's cleanup and the release have run
             assertEquals(ScaleBleManager.State.READY, m.state.value, t.events.toString())
             val events = t.events.toList()
             assertFalse("released" in events.drop(events.indexOf("connect 2")), "no release after the new connect: $events")

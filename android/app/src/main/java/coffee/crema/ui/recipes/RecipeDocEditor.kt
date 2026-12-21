@@ -306,34 +306,51 @@ internal fun rememberSteamStepTimes(vm: MainViewModel, ui: MainUiState): Map<Str
     }
 }
 
-/** One grinder model's settings in this recipe: its state, and the bag editor's fields. */
+/**
+ * One grinder model's settings in this recipe: its state, and the bag
+ * editor's fields. A model Crema can't set has no fields: its kept settings
+ * show as a line, with a Clear (X58(3)).
+ */
 @Composable
 private fun RecipeGrinderRow(vm: MainViewModel, ui: MainUiState, g: coffee.crema.core.RecipeGrinderView) {
     val linked = ui.grinders.firstOrNull { it.presetId == g.model && it.deletedAt == null && vm.connectedGrinderRecordId() == it.id }
+    val set = { next: String? ->
+        vm.recipeDocEdits.apply(RecipeEditOp.SetGrinderSettings(coffee.crema.core.RecipeEditOpSetGrinderSettingsInner(g.model, next)))
+    }
     Column(Modifier.fillMaxWidth().testTag("recipe-grinder-settings"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(g.name, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
+        val settable = g.settable
         Note(
             when {
+                settable == null -> "Crema can't set this grinder · not sent"
                 linked != null -> "Connected"
                 g.onDevices -> "Not connected"
                 else -> "Not on Devices · sent only to a grinder of this model"
             },
         )
-        coffee.crema.ui.beans.BagGrindSettings(
-            settings = g.settings.takeUnless { it is kotlinx.serialization.json.JsonNull },
-            settable = g.settable,
-            presetId = g.model,
-            label = g.name,
-            onChange = { next ->
-                vm.recipeDocEdits.apply(
-                    RecipeEditOp.SetGrinderSettings(coffee.crema.core.RecipeEditOpSetGrinderSettingsInner(g.model, next?.toString())),
+        if (settable == null) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(g.summary.orEmpty(), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                CremaButton(
+                    onClick = { set(null) },
+                    variant = CremaButtonVariant.Text,
+                    label = "Clear",
+                    modifier = Modifier.testTag("recipe-grinder-clear"),
                 )
-            },
-            presets = linked?.let { vm.grinderPresetsFor(it.id) },
-            canUseLive = linked != null,
-            live = { vm.grinderSettingsFor(linked?.id) },
-            indent = 0.dp,
-        )
+            }
+        } else {
+            coffee.crema.ui.beans.BagGrindSettings(
+                settings = g.settings.takeUnless { it is kotlinx.serialization.json.JsonNull },
+                settable = settable,
+                presetId = g.model,
+                label = g.name,
+                onChange = { next -> set(next?.toString()) },
+                presets = linked?.let { vm.grinderPresetsFor(it.id) },
+                canUseLive = linked != null,
+                live = { vm.grinderSettingsFor(linked?.id) },
+                indent = 0.dp,
+            )
+        }
     }
 }
 
