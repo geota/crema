@@ -2,10 +2,12 @@ package coffee.crema.drive
 
 import android.app.Application
 import android.content.ContextWrapper
+import coffee.crema.TrackedDispatcher
+import coffee.crema.awaitChildren
+import coffee.crema.waitUntil
 import coffee.crema.security.SecretBox
 import coffee.crema.security.SecretCipher
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -55,6 +57,8 @@ class DriveOwnStateTest {
     )
     private val store = DriveStore(context, json, box)
     private val job = SupervisorJob()
+    /** The sync's dispatcher: idle once every call has run as far as it can. */
+    private val lane = TrackedDispatcher()
     private val notices = CopyOnWriteArrayList<String>()
     private val exchanged = CopyOnWriteArrayList<String>()
     private val zips = AtomicInteger()
@@ -64,7 +68,7 @@ class DriveOwnStateTest {
         lastBackupSuccessAtMs = 88L,
     )
 
-    private fun sync(scope: CoroutineScope = CoroutineScope(job + Dispatchers.Default)) = DriveSync(
+    private fun sync(scope: CoroutineScope = CoroutineScope(job + lane)) = DriveSync(
         store, json, scope, "cid",
         notify = { notices += it },
         backupZip = {
@@ -95,15 +99,13 @@ class DriveOwnStateTest {
 
     private fun stored(): DriveState = runBlocking { store.load() }
 
-    private fun waitFor(what: String, done: () -> Boolean) {
-        repeat(1000) {
-            if (done()) return
-            Thread.sleep(10)
-        }
-        throw AssertionError("timed out: $what")
-    }
+    private fun waitFor(what: String, done: () -> Boolean) = waitUntil(what, done = done)
 
-    private fun settle() = Thread.sleep(150)
+    /** The calls so far have run as far as they can: up to the load gate. */
+    private fun parked() = lane.awaitIdle("the calls to reach the load gate")
+
+    /** The calls so far have finished, and whatever they started. */
+    private fun finished() = job.awaitChildren("the calls to finish")
 
     @Test
     fun `drive_cold_redirect_keeps_state`() {
@@ -112,11 +114,11 @@ class DriveOwnStateTest {
         val s = sync()
 
         s.handleCallback("code", "some-state", null)
-        settle()
+        parked()
         assertArrayEquals("nothing is written before the load", before, file.readBytes())
 
         runBlocking { s.load() }
-        settle()
+        finished()
         assertArrayEquals("no handshake is pending: the redirect isn't ours", before, file.readBytes())
         assertEquals(emptyList<String>(), notices.toList())
         assertEquals(true, s.state.value.connected)
@@ -129,7 +131,7 @@ class DriveOwnStateTest {
         val s = sync()
 
         s.handleCallback("code", "csrf", null)
-        settle()
+        parked()
         assertEquals(emptyList<String>(), exchanged.toList())
         runBlocking { s.load() }
         waitFor("connected") { s.state.value.connected }
@@ -150,7 +152,7 @@ class DriveOwnStateTest {
 
         s.handleCallback("code", "evil", null)
         s.handleCallback(null, null, "access_denied")
-        settle()
+        finished()
 
         assertArrayEquals(before, file.readBytes())
         assertEquals(emptyList<String>(), notices.toList())
@@ -176,7 +178,7 @@ class DriveOwnStateTest {
         val s = sync()
 
         s.autoBackupIfDue(true)
-        settle()
+        parked()
         assertEquals(0, zips.get())
 
         runBlocking { s.load() }
@@ -204,8 +206,8 @@ class DriveOwnStateTest {
     fun `erase waits for the load`() {
         seed(saved)
         val s = sync()
-        val erase = CoroutineScope(job + Dispatchers.Default).launch { s.eraseAll() }
-        settle()
+        val erase = CoroutineScope(job + lane).launch { s.eraseAll() }
+        parked()
         assertFalse(erase.isCompleted)
         assertTrue(file.exists())
 
@@ -223,7 +225,8 @@ class DriveOwnStateTest {
         runBlocking { s.load() }
 
         s.notePossibleAbandon()
-        Thread.sleep(1_700)
+        // Its grace wait, had it judged this one, ends inside this.
+        finished()
 
         assertEquals("csrf", stored().pendingState)
         assertEquals(emptyList<String>(), notices.toList())

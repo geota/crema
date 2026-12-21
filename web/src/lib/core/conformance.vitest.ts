@@ -194,15 +194,22 @@ describe('conformance suite', () => {
 
 	it('names a binding that went missing', () => {
 		const dir = resolve(FIXTURES, 'conformance');
-		const fns = readdirSync(dir)
-			.filter((f) => f.endsWith('.json'))
-			.map((f) => (JSON.parse(readFileSync(join(dir, f), 'utf8')) as VectorFile).fn);
-		expect(fns.length).toBeGreaterThan(0);
-		for (const fn of fns) {
-			const without: Dispatch = (f) => (f === fn ? undefined : dispatch(f));
-			expect(() => replay(dir, without)).toThrow(
-				new RegExp(`${fn}\\.json: fn \`${fn}\` is not dispatched`)
-			);
+		const files = readdirSync(dir).filter((f) => f.endsWith('.json'));
+		expect(files.length).toBeGreaterThan(0);
+		// Each file alone: replaying the whole folder once per function made
+		// this quadratic, and it timed out on CI as the vectors grew.
+		for (const file of files) {
+			const text = readFileSync(join(dir, file), 'utf8');
+			const fn = (JSON.parse(text) as VectorFile).fn;
+			const one = scratch({ [file]: text });
+			try {
+				const without: Dispatch = (f) => (f === fn ? undefined : dispatch(f));
+				expect(() => replay(one, without)).toThrow(
+					new RegExp(`${file.replace('.', '\\.')}: fn \`${fn}\` is not dispatched`)
+				);
+			} finally {
+				rmSync(one, { recursive: true });
+			}
 		}
 	});
 

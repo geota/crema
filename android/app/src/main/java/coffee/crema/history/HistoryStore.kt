@@ -1597,6 +1597,14 @@ class HistoryStore(
         runCatching { a.db.now { it.runsAfter("", 1u).isNotEmpty() } }.getOrDefault(true)
     }
 
+    /** Write run record [record] (a remote's copy of the hub's run, #860). An
+     *  older version never replaces a later one, and an equal one stays.
+     *  Whether it was written. */
+    suspend fun putRun(record: String): Boolean = lockedOnIo {
+        val a = auth?.takeIf { mode == Mode.AUTH } ?: return@lockedOnIo false
+        a.source.lock.withThreadLock { a.db.now { it.putRun(record) } }
+    }
+
     /** The run record [id] as stored (a Save as recipe reads its recipe), or null. */
     suspend fun runJson(id: String): String? = withContext(Dispatchers.IO) {
         val a = auth?.takeIf { mode == Mode.AUTH } ?: return@withContext null
@@ -3263,7 +3271,9 @@ class HistoryStore(
         tooNew = false
         stage2Marker = null
         gone(FILE_NAME, eraseStore(file))
-        seriesDir.listFiles()?.forEach { gone("$SERIES_DIR/${it.name}", eraseStore(it)) }
+        // A folder that can't be listed isn't erased (#1015).
+        val seriesFiles = seriesDir.listFiles()
+        if (seriesFiles == null) gone(SERIES_DIR, !seriesDir.exists()) else seriesFiles.forEach { gone("$SERIES_DIR/${it.name}", eraseStore(it)) }
         // False also when there's none: what's left on disk tells.
         runCatching { context.deleteDatabase(NEXT_DB_NAME) }
         gone(NEXT_DB_NAME, !dbFile.exists())

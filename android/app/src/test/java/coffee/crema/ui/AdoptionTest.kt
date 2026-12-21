@@ -38,11 +38,10 @@ class AdoptionTest {
     }
 
     private fun waitNormal(vm: MainViewModel) {
-        val deadline = System.nanoTime() + 10_000_000_000L
-        while (VmHarness.proxyController(vm).state.value.role != "normal") {
-            if (System.nanoTime() > deadline) throw AssertionError("log: ${VmHarness.log(vm).take(25).joinToString(" | ")}")
-            VmHarness.advance(50)
-            Thread.sleep(5)
+        try {
+            VmHarness.advanceUntil("the normal role") { VmHarness.proxyController(vm).state.value.role == "normal" }
+        } catch (e: IllegalStateException) {
+            throw AssertionError("${e.message}; log: ${VmHarness.log(vm).take(25).joinToString(" | ")}", e)
         }
     }
 
@@ -71,7 +70,8 @@ class AdoptionTest {
         assertEquals(hubDose, VmHarness.ownState(vm).hotWaterDose(), "adopted")
         val saved = savedPrefs()
         assertEquals(listOf(HotWaterMode.Time, 45f, true, 2.5f), listOf(saved.qcHotWaterMode, saved.qcHotWaterTimeS, saved.qcHotWaterTimeNoLimit, saved.qcHotWaterRatio))
-        // Pushed: the core's target is the adopted time dose.
+        // Pushed: the core's target is the adopted time dose, once the lane made the call (#1256).
+        VmHarness.drainCoreLane(vm)
         val target = coreJson.decodeFromString(HotWaterTarget.serializer(), VmHarness.bridge(vm).hotWaterTargetJson())
         assertEquals(HotWaterMode.Time, target.mode)
         assertEquals(target, vm.ui.value.hotWaterTarget)

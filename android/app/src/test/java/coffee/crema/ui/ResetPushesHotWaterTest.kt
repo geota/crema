@@ -44,7 +44,10 @@ class ResetPushesHotWaterTest {
         return vm
     }
 
-    private fun coreTarget(vm: MainViewModel) = coreJson.decodeFromString(HotWaterTarget.serializer(), VmHarness.bridge(vm).hotWaterTargetJson())
+    /** The core's target once the lane made the calls queued before (#1256). */
+    private fun coreTarget(vm: MainViewModel) = VmHarness.drainCoreLane(vm).let {
+        coreJson.decodeFromString(HotWaterTarget.serializer(), VmHarness.bridge(vm).hotWaterTargetJson())
+    }
 
     private fun assertResetAndPushed(vm: MainViewModel, what: String, saved: () -> Boolean = ::savedRatio) {
         assertEquals(HotWaterUi.defaults, VmHarness.ownState(vm).hotWaterDose(), "$what: ratio 1:3")

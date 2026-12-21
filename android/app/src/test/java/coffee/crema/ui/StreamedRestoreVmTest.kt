@@ -509,9 +509,12 @@ class StreamedRestoreVmTest {
         vm.startRestoreFile(second, "second", MainViewModel.RestoreMode.WIPE)
         VmHarness.idleUntil("the second report") { vm.ui.value.restoreReport != null }
         // The second report replaced the first's hold; the run still holds its stage.
-        // (Deletes run on IO: give a wrong release time to land.)
-        val deleted = (1..20).any { Thread.sleep(100); !firstStage.exists() }
-        assertTrue(!deleted, "the running restore's stage was deleted")
+        // Stage deletes run one at a time on their own IO lane: once a no-op
+        // queued now has run there, a wrong release's delete has too.
+        val cleanup = MainViewModel::class.java.getDeclaredField("stageCleanup").apply { isAccessible = true }.get(vm)
+            as kotlinx.coroutines.CoroutineDispatcher
+        kotlinx.coroutines.runBlocking(cleanup) {}
+        assertTrue(firstStage.exists(), "the running restore's stage was deleted")
 
         val before = vm.ui.value.userMessages.size
         go.complete(Unit)
@@ -546,11 +549,7 @@ class StreamedRestoreVmTest {
         // On Main.immediate each runs on this thread until it first suspends;
         // the looper isn't idled in between, so a first that waits for Main still waits.
         vm.viewModelScope.launch { first = vm.newRestoreStage() }
-        val deadline = System.nanoTime() + 10_000_000_000L
-        while (stages.listFiles()?.toSet().orEmpty().minus(before).isEmpty()) {
-            check(System.nanoTime() < deadline) { "the first stage was never made" }
-            Thread.sleep(5)
-        }
+        coffee.crema.waitUntil("the first stage") { stages.listFiles()?.toSet().orEmpty().minus(before).isNotEmpty() }
         vm.viewModelScope.launch { second = vm.newRestoreStage() }
         VmHarness.idleUntil("both stages") { first != null && second != null }
         assertTrue(first != second, "two stages")

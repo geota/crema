@@ -2,6 +2,7 @@ package coffee.crema.ble
 
 import android.content.ContextWrapper
 import coffee.crema.core.CremaBridge
+import coffee.crema.waitUntil
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -72,14 +73,8 @@ class ConnectTimeoutRetryTest {
             byteArrayOf(2, 0)
     }
 
-    private fun <S> await(state: StateFlow<S>, want: S, timeoutMs: Long = 10_000): Boolean {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline) {
-            if (state.value == want) return true
-            Thread.sleep(10)
-        }
-        return false
-    }
+    private fun <S> await(state: StateFlow<S>, want: S, timeoutMs: Long = 10_000): Boolean =
+        runCatching { waitUntil("the state $want", timeoutMs) { state.value == want } }.isSuccess
 
     private fun scale(t: BleTransport, status: MutableList<String>, slot: ScaleSlot = ScaleSlot.CUP, attemptMs: Long = 20_000) =
         ScaleBleManager(
@@ -177,10 +172,10 @@ class ConnectTimeoutRetryTest {
         try {
             m.autoReconnectEnabled = true
             m.connect(Handle("BOOKOO_SC 1111", "AA:AA:AA:AA:AA:01"), "BOOKOO_SC 1111")
-            val deadline = System.currentTimeMillis() + 10_000
-            while (t.connects.get() < 2 && System.currentTimeMillis() < deadline) Thread.sleep(10)
+            waitUntil("the second connect") { t.connects.get() >= 2 }
             assertEquals(2, t.connects.get())
-            Thread.sleep(50)
+            // Attempt 2 runs (and hangs) as a re-connect: the Retry abandons it.
+            assertEquals(ReconnectKicker.Phase.RETRYING, m.reconnectPhase)
             assertEquals(ReconnectKicker.Result.KICKED, m.kickReconnect(ReconnectTrigger.USER_RETRY))
             assertTrue(await(m.state, ScaleBleManager.State.READY), status.joinToString("\n"))
             assertEquals(3, t.connects.get())
@@ -202,8 +197,7 @@ class ConnectTimeoutRetryTest {
         try {
             m.autoReconnectEnabled = true
             m.connect(Handle("BOOKOO_SC 1111", "AA:AA:AA:AA:AA:01"), "BOOKOO_SC 1111")
-            val deadline = System.currentTimeMillis() + 10_000
-            while (t.connects.get() < 1 && System.currentTimeMillis() < deadline) Thread.sleep(10)
+            waitUntil("the first connect") { t.connects.get() >= 1 }
             assertEquals(ReconnectKicker.Result.RESET_PENDING, m.kickReconnect(ReconnectTrigger.FOREGROUND))
             assertTrue(await(m.state, ScaleBleManager.State.READY), status.joinToString("\n"))
             assertEquals(2, t.requests.size, "${t.requests}")
@@ -258,8 +252,7 @@ class ConnectTimeoutRetryTest {
         try {
             m.autoReconnectEnabled = true
             m.connect(Handle("BOOKOO_SC 1111", "AA:AA:AA:AA:AA:01"), "BOOKOO_SC 1111")
-            val deadline = System.currentTimeMillis() + 10_000
-            while (m.reconnectPhase != ReconnectKicker.Phase.WAITING && System.currentTimeMillis() < deadline) Thread.sleep(5)
+            waitUntil("the backoff") { m.reconnectPhase == ReconnectKicker.Phase.WAITING }
             assertEquals(ReconnectKicker.Phase.WAITING, m.reconnectPhase)
             assertEquals(ReconnectKicker.Result.KICKED, m.kickReconnect(ReconnectTrigger.USER_RETRY))
             assertTrue(await(m.state, ScaleBleManager.State.READY), status.joinToString("\n"))
@@ -279,8 +272,7 @@ class ConnectTimeoutRetryTest {
         try {
             m.autoReconnectEnabled = true
             m.connect(Handle("BOOKOO_SC 1111", "AA:AA:AA:AA:AA:01"), "BOOKOO_SC 1111")
-            val deadline = System.currentTimeMillis() + 15_000
-            while ((t.requests.size < 3 || m.reconnectPhase != ReconnectKicker.Phase.WAITING) && System.currentTimeMillis() < deadline) Thread.sleep(5)
+            waitUntil("the third attempt's backoff", 15_000) { t.requests.size >= 3 && m.reconnectPhase == ReconnectKicker.Phase.WAITING }
             assertEquals(3, t.requests.size, "${t.requests}")
             // Miss 2 waited the full look and no direct try followed.
             assertEquals(Admission.Sighted(LinkScheduler.SIGHTING_WAIT_MS), t.requests[2].admission)

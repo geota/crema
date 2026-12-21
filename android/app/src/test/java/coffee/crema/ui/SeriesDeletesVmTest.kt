@@ -91,15 +91,16 @@ class SeriesDeletesVmTest {
                 conn.close()
             }
         }
-        repeat(100) {
-            try {
-                return rowsFile.readText()
+        var text: String? = null
+        coffee.crema.waitUntil("the rows file whole", 500) {
+            text = try {
+                rowsFile.readText()
             } catch (_: java.io.FileNotFoundException) {
-                if (!SafeFile.backupOf(rowsFile).exists() && !rowsFile.exists()) return ""
-                Thread.sleep(5)
+                if (!SafeFile.backupOf(rowsFile).exists() && !rowsFile.exists()) "" else null
             }
+            text != null
         }
-        return rowsFile.readText()
+        return text!!
     }
 
     @Test

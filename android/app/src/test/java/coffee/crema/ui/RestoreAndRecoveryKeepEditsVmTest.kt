@@ -129,11 +129,7 @@ class RestoreAndRecoveryKeepEditsVmTest {
             ran = true
             vm.deleteShot("s2")
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                var waited = 0
-                while (dbField("s2", "id") != null || library.findShot("s2") != null) {
-                    Thread.sleep(20); waited += 20
-                    if (waited > 5_000) break
-                }
+                coffee.crema.waitUntil("s2's delete to land") { dbField("s2", "id") == null && library.findShot("s2") == null }
             }
         }
         try {
