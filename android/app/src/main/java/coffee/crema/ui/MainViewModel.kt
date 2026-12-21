@@ -314,9 +314,9 @@ class MainViewModel @JvmOverloads constructor(
             proxy.transport.setShotActive(high)
             ble.setConnectionPriority(high = high)
         },
-        captureCompletedShot = { durationMs, yieldG, peakPressure, peakTemp, completedAtMs, id, disposition, peakWeightG, sampleCount, recipeCapture ->
+        captureCompletedShot = { durationMs, yieldG, peakPressure, peakTemp, completedAtMs, id, disposition, peakWeightG, sampleCount, recipeCapture, atStart ->
             library.captureCompletedShot(durationMs, yieldG, peakPressure, peakTemp, completedAtMs, id, disposition, peakWeightG = peakWeightG,
-                sampleCount = sampleCount, recipeCapture = recipeCapture)
+                sampleCount = sampleCount, recipeCapture = recipeCapture, atStart = atStart)
         },
         saveShotCapture = { id, jsonl, atStart, toMs -> library.saveShotCapture(id, jsonl, atStart, toMs) },
         setHotWaterTarget = { machineConfig.setHotWaterTarget(it) },
@@ -2655,6 +2655,12 @@ class MainViewModel @JvmOverloads constructor(
                     runCatching { proxy.pushDoseFollow() }
                     kotlinx.coroutines.delay(GRINDER_SNAPSHOT_MIN_MS)
                 }
+        }
+        // A remote keeps its copy of each run the hub closes (#860).
+        viewModelScope.launch {
+            _ui.state.map { it.mirror?.snapshot?.lastRun }
+                .distinctUntilChanged()
+                .collect { last -> if (last != null) runCatching { library.keepMirrorRun(last) }.onFailure { appendLog("Mirror run failed: ${it.message}") } }
         }
         // …and its milk probe (#853), at the same pace.
         viewModelScope.launch {
