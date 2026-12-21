@@ -339,6 +339,9 @@ impl CremaCore {
             summary_row,
             brew_debit: None,
             session_only: false,
+            brew_draft: None,
+            run_only_if_no_rows: false,
+            note: None,
         });
         self.seal_recipe_handoff(now);
     }
