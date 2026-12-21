@@ -34,20 +34,12 @@ fn fixtures() -> Vec<(String, String, String)> {
 #[test]
 fn every_fixture_round_trips() {
     let all = fixtures();
-    assert_eq!(all.len(), 40, "{all:?}");
+    assert_eq!(all.len(), 39, "{all:?}");
     for (name, method, args) in all {
         let Decoded::Valid(cmd) = decode_command(&method, &args) else {
             panic!("{name}: {method}({args:?}) is refused");
         };
         let wire = encode_command(&cmd).unwrap_or_else(|| panic!("{name}: no wire form"));
-        // The one alias: an older build's Espresso button starts a shot.
-        if (method.as_str(), args.as_str()) == ("machineState", "ESPRESSO") {
-            assert_eq!(
-                (wire.method.as_str(), wire.args.as_str()),
-                ("startShot", "")
-            );
-            continue;
-        }
         assert_eq!(
             (wire.method, wire.args),
             (method, args),
@@ -64,7 +56,8 @@ fn the_fixtures_cover_every_method_and_state() {
     let states: BTreeSet<_> = all
         .iter()
         .filter(|(_, m, _)| m == "machineState")
-        .map(|(_, _, a)| a.as_str())
+        // A start's time (X61) follows its state.
+        .map(|(_, _, a)| a.split(',').next().unwrap_or_default())
         .collect();
     assert_eq!(states, relayable_states().collect());
 }

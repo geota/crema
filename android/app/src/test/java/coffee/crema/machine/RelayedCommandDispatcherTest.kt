@@ -172,32 +172,60 @@ class RelayedCommandDispatcherTest {
     @Test
     fun `a refused start goes back to the sender and is not announced`() {
         actions.startShot = CommandOutcome.Refused("A shot is already starting")
-        assertEquals(CommandOutcome.Refused("A shot is already starting"), dispatch("startShot"))
+        assertEquals(CommandOutcome.Refused("A shot is already starting"), dispatch("startShot", "1"))
         assertTrue(announced.isEmpty(), "$announced")
 
         actions.startShot = CommandOutcome.Accepted
-        assertEquals(CommandOutcome.Accepted, dispatch("startShot"))
+        assertEquals(CommandOutcome.Accepted, dispatch("startShot", "1"))
         assertEquals(listOf("Phone started a shot"), announced.toList())
     }
 
+    /** X61: an older build's raw Espresso, and a start with no tapped time,
+     *  run nothing: their age can't be told. */
     @Test
-    fun `an older build's raw espresso runs the guarded start`() {
-        assertEquals(CommandOutcome.Accepted, dispatch("machineState", "ESPRESSO"))
-        assertEquals(listOf("startShot"), actions.applied.toList())
+    fun `an older build's raw espresso or untimed start runs nothing`() {
+        for ((method, args) in listOf("machineState" to "ESPRESSO", "startShot" to "", "machineState" to "STEAM", "machineState" to "HOT_WATER")) {
+            assertIs<CommandOutcome.Refused>(dispatch(method, args), "$method $args")
+        }
+        assertEquals(emptyList(), actions.applied.toList())
+        assertEquals(emptyList(), actions.startTaps.toList(), "refused before the hub is asked")
+    }
+
+    /** X61: the hub asks about a remote's Coffee, Steam and Hot water with
+     *  their tapped time, in their turn; what it refuses runs nothing and is
+     *  announced to nobody, and nothing else is asked about. */
+    @Test
+    fun `a remote's start is run only once the hub takes its tap`() {
+        actions.startRefusal = "Start it from the recipe"
+        for ((method, args) in listOf("startShot" to "5", "machineState" to "STEAM,6", "machineState" to "HOT_WATER,7")) {
+            assertEquals(CommandOutcome.Refused("Start it from the recipe"), dispatch(method, args), "$method $args")
+        }
+        assertEquals(listOf(5uL, 6uL, 7uL), actions.startTaps.toList())
+        assertEquals(emptyList(), actions.applied.toList(), "nothing ran")
+        assertTrue(announced.isEmpty(), "$announced")
+        // Every other command, a Stop and the other flows included, runs as before.
+        for ((method, args) in listOf("machineState" to "IDLE", "machineState" to "FLUSH", "machineState" to "STEAM_RINSE", "tareScale" to "")) {
+            assertEquals(CommandOutcome.Accepted, dispatch(method, args), "$method $args")
+        }
+        assertEquals(3, actions.startTaps.size, "asked only about the starts")
+
+        actions.startRefusal = null
+        assertEquals(CommandOutcome.Accepted, dispatch("machineState", "STEAM,8"))
+        assertEquals(listOf("machineState(STEAM)"), actions.applied.filter { "STEAM)" in it })
     }
 
     /** No relayed machine state reaches a raw Espresso write, and only the
      *  states the Android UI requests are run at all. */
     @Test
     fun `no relayed machine state is a raw espresso or a state the UI can't send`() {
-        val uiStates = setOf("SLEEP", "IDLE", "ESPRESSO", "STEAM", "HOT_WATER", "FLUSH", "STEAM_RINSE", "DESCALE", "CLEAN")
+        val uiStates = setOf("SLEEP", "IDLE", "STEAM", "HOT_WATER", "FLUSH", "STEAM_RINSE", "DESCALE", "CLEAN")
         for (state in MachineRequest.entries.map { it.name }) {
-            val outcome = dispatch("machineState", state)
+            // A start carries its tapped time (X61).
+            val outcome = dispatch("machineState", if (state == "STEAM" || state == "HOT_WATER") "$state,1" else state)
             if (state in uiStates) assertEquals(CommandOutcome.Accepted, outcome, state)
             else assertIs<CommandOutcome.Refused>(outcome, state)
         }
-        assertTrue("machineState(ESPRESSO)" !in actions.applied, "${actions.applied}")
-        assertEquals(1, actions.applied.count { it == "startShot" }, "ESPRESSO ran the guarded start once")
+        assertTrue(actions.applied.none { "ESPRESSO" in it || it == "startShot" }, "${actions.applied}")
         assertEquals(uiStates.size, actions.applied.size, "${actions.applied}")
     }
 
@@ -237,7 +265,7 @@ class RelayedCommandDispatcherTest {
     @Test
     fun `a throw outside the command becomes a refusal`() {
         actions.throwing += "notePeerActivity"
-        assertEquals(CommandOutcome.Refused("notePeerActivity failed"), dispatch("startShot"))
+        assertEquals(CommandOutcome.Refused("notePeerActivity failed"), dispatch("startShot", "1"))
         actions.throwing.clear()
 
         actions.throwing += "hasProfile" // unknownReference
@@ -263,7 +291,7 @@ class RelayedCommandDispatcherTest {
     @Test
     fun `a failed announcement after the command ran is still accepted`() {
         announceThrows = true
-        assertEquals(CommandOutcome.Accepted, dispatch("startShot"))
+        assertEquals(CommandOutcome.Accepted, dispatch("startShot", "1"))
         assertEquals(listOf("startShot"), actions.applied.toList(), "the command ran once")
         assertTrue(logged.any { "announcing it failed" in it }, "$logged")
         announceThrows = false

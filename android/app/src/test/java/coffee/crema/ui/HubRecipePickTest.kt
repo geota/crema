@@ -30,6 +30,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -261,6 +262,47 @@ class HubRecipePickTest {
         assertEquals("This recipe can't run here.", assertIs<CommandOutcome.Refused>(pick(vm, id)).reason)
         assertEquals(shown, VmHarness.ownState(vm).userMessages)
         assertNull(VmHarness.ownState(vm).activeRecipeId)
+    }
+
+    // ── A remote's plain starts (X61) ──
+
+    /** A remote's plain [method] start ([state] for a machineState one), tapped [agoMs] ago on this hub's clock. */
+    private fun plainStart(vm: MainViewModel, method: String, state: String?, agoMs: Long = 0): CommandOutcome = VmHarness.onMain("$method $state") {
+        val at = SystemClock.elapsedRealtime() - agoMs
+        VmHarness.proxyController(vm).handleRelayedControl(method, if (state == null) "$at" else "$state,$at", "remote-1", "Example phone")
+    }
+
+    private val plainStarts = listOf("startShot" to null, "machineState" to "STEAM", "machineState" to "HOT_WATER")
+
+    /** X61 through this hub's own wiring: a remote's Coffee, Steam and Hot
+     *  water are refused while its recipe runs or is paused, and once late;
+     *  an armed recipe refuses none. */
+    @Test
+    fun `a remote's plain start waits for no running recipe, and none comes late`() {
+        val vm = hub()
+        VmHarness.advance(5_000) // a tap 3.5 s ago is on the clock
+        for ((method, state) in plainStarts) {
+            assertEquals(CommandOutcome.Refused("That tap came too late"), plainStart(vm, method, state, agoMs = 3_500), "$method $state")
+        }
+        assertEquals(CommandOutcome.Accepted, pick(vm, recipe(vm, "white", listOf(instruction))))
+        assertEquals(RunPhase.Armed, run(vm)?.phase)
+        val armed = plainStart(vm, "machineState", "HOT_WATER")
+        assertEquals(CommandOutcome.Accepted, armed, "an armed recipe refuses no plain start")
+        assertEquals(CommandOutcome.Accepted, VmHarness.onMain("stop") { VmHarness.proxyController(vm).handleRelayedControl("machineState", "IDLE", "remote-1", "Example phone") })
+        de1(vm, 2)
+
+        val runId = assertNotNull(run(vm)?.runId)
+        assertEquals(CommandOutcome.Accepted, tap(vm, "recipeStep", "$runId,s_cup00000,start"))
+        assertEquals(RunPhase.Running, run(vm)?.phase)
+        for ((method, state) in plainStarts) {
+            assertEquals(CommandOutcome.Refused("Start it from the recipe"), plainStart(vm, method, state), "$method $state while running")
+        }
+        act(vm, RunActionKind.Pause)
+        assertEquals(RunPhase.Paused, run(vm)?.phase)
+        for ((method, state) in plainStarts) {
+            assertEquals(CommandOutcome.Refused("Start it from the recipe"), plainStart(vm, method, state), "$method $state while paused")
+        }
+        assertFalse(VmHarness.ownState(vm).shotStarting, "no shot was started")
     }
 
     // ── Taps on the run (#860) ──

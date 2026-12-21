@@ -7344,16 +7344,7 @@ impl CremaBridge {
     }
 }
 
-/// Serialize a [`CoreOutput`] to JSON for the shell. `CoreOutput` is flat plain
-/// data, so serialization is infallible in practice.
-///
-/// RS1: a panic here would abort the entire wasm module (and poison the ffi
-/// mutex in the sibling crate). The only realistic failure is a non-finite
-/// `f32` in a telemetry event — which today's parsers never emit, but the
-/// boundary must not crash on. So fall back to an empty `CoreOutput`
-/// (`{"events":[],"commands":[]}`): the shell sees no events/commands for that
-/// tick — degraded, not dead.
-/// A headless ask's answer: `{"outcome": …, "output": <CoreOutput>}`.
+/// A headless ask's answer: `{"outcome": …, "intent": …, "output": <CoreOutput>}`.
 fn headless_json(answer: de1_app::HeadlessAnswer) -> String {
     let outcome =
         serde_json::to_string(&answer.outcome).unwrap_or_else(|_| r#""Gone""#.to_string());
@@ -7366,6 +7357,15 @@ fn headless_json(answer: de1_app::HeadlessAnswer) -> String {
     )
 }
 
+/// Serialize a [`CoreOutput`] to JSON for the shell. `CoreOutput` is flat plain
+/// data, so serialization is infallible in practice.
+///
+/// RS1: a panic here would abort the entire wasm module (and poison the ffi
+/// mutex in the sibling crate). The only realistic failure is a non-finite
+/// `f32` in a telemetry event — which today's parsers never emit, but the
+/// boundary must not crash on. So fall back to an empty `CoreOutput`
+/// (`{"events":[],"commands":[]}`): the shell sees no events/commands for that
+/// tick — degraded, not dead.
 fn json(output: CoreOutput) -> String {
     output
         .to_json()

@@ -31,7 +31,14 @@
 //! - one at a time, and never longer than its tap is fresh.
 //!
 //! Pause, Resume and "Not part of this recipe" have no wire form.
-use de1_domain::{BrewDebitBag, MOVED_ON, RunAction, RunActionKind, RunNow, needs_de1};
+//!
+//! A remote's plain Coffee, Steam and Hot water (X61) carry the time they
+//! were tapped too, and the hub's shell asks
+//! [`CremaCore::hub_relay_start_refusal`] right before it runs one: refused
+//! while this hub's recipe is running or paused, where the remote's step
+//! button names its step, and when as late as a tap would be. Every other
+//! command, and every start made on the hub, is as before.
+use de1_domain::{BrewDebitBag, MOVED_ON, RunAction, RunActionKind, RunNow, RunPhase, needs_de1};
 use de1_relay_app::command::{RecipeStepAction, RecipeTap};
 use de1_relay_app::{Decoded, RelayCommand, decode_command};
 
@@ -46,6 +53,19 @@ pub const RELAY_TAP_MAX_AGE_MS: u64 = 3_000;
 /// How far ahead of the hub's clock a tap may be: what a remote's reading of
 /// that clock can be off by. Further ahead, its age means nothing.
 pub const RELAY_TAP_MAX_AHEAD_MS: u64 = 1_000;
+
+/// A tap older than [`RELAY_TAP_MAX_AGE_MS`], or further ahead than
+/// [`RELAY_TAP_MAX_AHEAD_MS`].
+pub const RELAY_TAP_TOO_LATE: &str = "That tap came too late";
+
+/// A remote's plain start while this hub's recipe runs (X61).
+pub const RELAY_START_FROM_RECIPE: &str = "Start it from the recipe";
+
+/// `tapped_ms` is too old, or too far ahead, at `now_ms`.
+fn tap_too_late(tapped_ms: u64, now_ms: u64) -> bool {
+    now_ms.saturating_sub(tapped_ms) > RELAY_TAP_MAX_AGE_MS
+        || tapped_ms.saturating_sub(now_ms) > RELAY_TAP_MAX_AHEAD_MS
+}
 
 impl CremaCore {
     /// Decode a remote's `recipeStep` or `endRecipe` and apply it to this
@@ -82,10 +102,8 @@ impl CremaCore {
                 at.wall_ms + late_ms
             },
         };
-        if now.mono_ms.saturating_sub(tap.tapped_ms) > RELAY_TAP_MAX_AGE_MS
-            || tap.tapped_ms.saturating_sub(now.mono_ms) > RELAY_TAP_MAX_AHEAD_MS
-        {
-            return Err(RecipeActionError::refused("That tap came too late"));
+        if tap_too_late(tap.tapped_ms, now.mono_ms) {
+            return Err(RecipeActionError::refused(RELAY_TAP_TOO_LATE));
         }
         self.relay_tap_is_current(&tap, kind)?;
         let action = RunAction {
@@ -100,6 +118,27 @@ impl CremaCore {
             .saturating_add(RELAY_TAP_MAX_AGE_MS);
         let origin = ActionOrigin::Relayed(RelayToken::mint(fresh_until));
         self.recipe_action(action, &origin, now, bag, group_evidence)
+    }
+
+    /// Why this hub doesn't run a remote's plain Coffee, Steam or Hot water
+    /// tapped at `tapped_ms` on its clock (X61), asked right before it would
+    /// run at `at_mono_ms` (the core's clock if that is later), or `None` to
+    /// run it:
+    /// - while a recipe the remote sees (one that uses the DE1) is running or
+    ///   paused here: [`RELAY_START_FROM_RECIPE`]. An armed recipe doesn't
+    ///   refuse it;
+    /// - when the tap is as late as a recipe tap would be refused for:
+    ///   [`RELAY_TAP_TOO_LATE`].
+    #[must_use]
+    pub fn hub_relay_start_refusal(&self, tapped_ms: u64, at_mono_ms: u64) -> Option<&'static str> {
+        let recipe_runs = self.user_session.recipe_run.as_ref().is_some_and(|run| {
+            matches!(run.phase(), RunPhase::Running | RunPhase::Paused) && needs_de1(run.doc())
+        });
+        if recipe_runs {
+            return Some(RELAY_START_FROM_RECIPE);
+        }
+        let now_ms = at_mono_ms.max(duration_to_ms(self.clock));
+        tap_too_late(tapped_ms, now_ms).then_some(RELAY_TAP_TOO_LATE)
     }
 
     /// The tap's run is the one this hub relays, and a start or a Redo
@@ -121,6 +160,16 @@ impl CremaCore {
         if matches!(kind, RunActionKind::Start | RunActionKind::StartMachine)
             && let Some(i) = run.active_index()
             && run.doc().steps[i].id != tap.step
+        {
+            return Err(moved_on());
+        }
+        // A remote's Redo is for the step it shows. The run would read one
+        // on a later step as the done step before, which the hub's own Redo
+        // means: a tap from before a Mark done there would undo it.
+        if kind == RunActionKind::Redo
+            && run
+                .current_index()
+                .is_none_or(|i| run.doc().steps[i].id != tap.step)
         {
             return Err(moved_on());
         }
