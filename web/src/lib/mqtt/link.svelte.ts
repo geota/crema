@@ -108,7 +108,8 @@ export type MqttLinkStatus =
 	| { readonly kind: 'off' }
 	| { readonly kind: 'connecting' }
 	| { readonly kind: 'connected'; readonly entities: number }
-	| { readonly kind: 'retrying'; readonly reason: MqttRetryReason; readonly inS: number };
+	/** `inS`: the wait; `atMs`: when the next try starts, on the link's clock. */
+	| { readonly kind: 'retrying'; readonly reason: MqttRetryReason; readonly inS: number; readonly atMs: number };
 
 /** The last command from the hub, for the status line. */
 export interface MqttLastCommand {
@@ -318,12 +319,13 @@ export class MqttLink {
 	#retry(generation: number): void {
 		const delay = retryDelayS(this.#attempt++);
 		const reason: MqttRetryReason = this.#authRefused ? 'wrongPassword' : 'unreachable';
-		this.status = { kind: 'retrying', reason, inS: delay };
+		const atMs = this.#clock.now() + delay * 1000;
+		this.status = { kind: 'retrying', reason, inS: delay, atMs };
 		this.#host.log(reason === 'wrongPassword' ? 'MQTT: the broker refused the sign-in' : `MQTT: can't reach the broker, retrying in ${delay} s`);
 		if (reason === 'unreachable' && this.#host.localNetworkDenied) {
 			void this.#host.localNetworkDenied().then((denied) => {
 				if (denied && generation === this.#generation && this.status.kind === 'retrying') {
-					this.status = { kind: 'retrying', reason: 'blocked', inS: delay };
+					this.status = { kind: 'retrying', reason: 'blocked', inS: delay, atMs };
 				}
 			}, () => undefined);
 		}

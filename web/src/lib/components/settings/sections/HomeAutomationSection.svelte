@@ -1,0 +1,499 @@
+<script lang="ts">
+	/**
+	 * Settings › Sharing › Home automation (#828): this browser publishes the
+	 * DE1 to an MQTT broker on this Wi-Fi while the tab is open. Board 4 with
+	 * board 1's hero and "What is published", board 2's sign-in choices, and
+	 * one "Commands from your hub" switch (B4, B5).
+	 *
+	 * The password lives in `#lib/mqtt/credentials` (this tab session, or
+	 * wrapped on this browser with Remember); it never reaches the core, a
+	 * log or a backup.
+	 */
+	import { onMount } from 'svelte';
+	import LockIcon from 'phosphor-svelte/lib/LockIcon';
+	import { brokerUrlVerdict } from '#lib/mqtt/broker-url.js';
+	import { generateBrokerPassword, passwordVault } from '#lib/mqtt/credentials.js';
+	import { getMqttRuntime } from '#lib/mqtt/runtime.svelte.js';
+	import { getMqttSettings, publishSettingsProblem, WEB_USERNAME, type MqttSignIn } from '#lib/mqtt/settings.svelte.js';
+	import { mqttStatusLine } from '#lib/mqtt/status-line.js';
+	import { toast } from '#lib/components/shared/toast.svelte.js';
+	import StSectionHead from '../StSectionHead.svelte';
+	import StGroup from '../StGroup.svelte';
+	import StRow from '../StRow.svelte';
+	import StToggle from '../StToggle.svelte';
+	import StButton from '../StButton.svelte';
+
+	const store = getMqttSettings();
+	const runtime = getMqttRuntime();
+	const s = $derived(store.current);
+
+	/** The address being typed; saved on change. */
+	let url = $state(store.current.url);
+	const verdict = $derived(brokerUrlVerdict(url));
+	let baseTopic = $state(store.current.publish.baseTopic);
+	const baseProblem = $derived(publishSettingsProblem({ ...s.publish, baseTopic }));
+
+	/** The password, read from the vault; never written anywhere else. */
+	let password = $state<string | null>(null);
+	let shown = $state(false);
+
+	/** A clock for the retry countdown. */
+	let now = $state(Date.now());
+	onMount(() => {
+		void passwordVault.load().then((p) => {
+			password = p;
+			if (p === null && store.current.signIn === 'generated') void newPassword();
+		});
+		const tick = setInterval(() => (now = Date.now()), 1000);
+		return () => clearInterval(tick);
+	});
+
+	const line = $derived(mqttStatusLine(runtime.link.status, runtime.waiting, s.url, runtime.link.lastCommand, s.enabled, now));
+	const linked = $derived(s.enabled);
+
+	/** Restart the link when something it runs with changed. */
+	function apply(): void {
+		void runtime.apply();
+	}
+
+	async function keep(next: string, remember = store.current.remember): Promise<boolean> {
+		try {
+			await passwordVault.save(next, remember);
+			password = next;
+			return true;
+		} catch {
+			toast.error('This browser can’t encrypt the password, so it’s kept for this tab only.');
+			await passwordVault.save(next, false);
+			password = next;
+			if (remember) store.update({ remember: false });
+			return false;
+		}
+	}
+
+	async function newPassword(): Promise<void> {
+		await keep(generateBrokerPassword());
+		shown = false;
+		apply();
+	}
+
+	async function chooseSignIn(signIn: MqttSignIn): Promise<void> {
+		if (signIn === s.signIn) return;
+		store.update({ signIn });
+		// A password made for one sign-in isn't the other's.
+		passwordVault.forget();
+		password = null;
+		if (signIn === 'generated') await keep(generateBrokerPassword());
+		shown = false;
+		apply();
+	}
+
+	async function setRemember(remember: boolean): Promise<void> {
+		store.update({ remember });
+		if (password !== null) await keep(password, remember);
+		apply();
+	}
+
+	async function copyPassword(): Promise<void> {
+		if (password === null) return;
+		try {
+			await navigator.clipboard.writeText(password);
+			toast.success('Password copied');
+		} catch {
+			toast.error('Couldn’t copy: select the password and copy it instead.');
+			shown = true;
+		}
+	}
+
+	function saveUrl(): void {
+		store.update({ url: url.trim() });
+		apply();
+	}
+
+	function saveBaseTopic(): void {
+		if (baseProblem !== null) return;
+		store.update({ publish: { baseTopic } });
+		apply();
+	}
+
+	function publish(change: Parameters<typeof store.update>[0]['publish']): void {
+		store.update({ publish: change });
+		apply();
+	}
+
+	function connect(): void {
+		saveUrl();
+		store.update({ enabled: true });
+		apply();
+	}
+
+	function disconnect(): void {
+		store.update({ enabled: false });
+		// Turning it off takes the entities out of Home Assistant (spec, "Turning it off").
+		void runtime.apply(true);
+	}
+
+	const SIGN_INS: readonly { id: MqttSignIn; title: string; sub: string }[] = [
+		{ id: 'generated', title: 'Crema makes a password', sub: 'A long random password. You paste it into the broker once; nobody types it.' },
+		{ id: 'own', title: 'I already have a username and password', sub: 'For a broker you set up yourself.' },
+		{ id: 'none', title: 'No sign-in', sub: 'Only for a broker that allows anonymous clients on your own network.' }
+	];
+</script>
+
+<StSectionHead
+	eyebrow="Third-party"
+	title="Home automation"
+	sub="Publish the DE1 to your own MQTT broker from this browser, while this tab is open. For an always-on link, use Crema on an Android tablet."
+/>
+
+<div class={['ha-hero', `is-${line.tone}`]} role="status">
+	<span class="ha-dot" aria-hidden="true"></span>
+	<div class="ha-hero-text">
+		<span class="ha-hero-title">{line.title}</span>
+		{#if line.detail}<span class="ha-hero-detail">{line.detail}</span>{/if}
+	</div>
+	{#if linked}
+		<StButton label="Disconnect" onClick={disconnect} />
+	{:else}
+		<StButton label="Connect" variant="primary" disabled={!verdict.ok} onClick={connect} />
+	{/if}
+</div>
+
+<StGroup title="1 · Set up your broker" sub="On this Wi-Fi: straight to the broker's WebSocket port. No certificate, no extra software. Not encrypted on your network.">
+	<div class="ha-card">
+		<ol class="ha-steps">
+			<li>Home Assistant › Settings › Add-ons › Mosquitto broker › Configuration › Network: check that the WebSocket port <code>1884</code> is on.</li>
+			<li>Paste Home Assistant's address with <code>ws://</code> and the port: <code>ws://192.168.1.10:1884</code> or <code>ws://homeassistant.local:1884</code>.</li>
+			<li>Connect. Chrome asks once to let this site reach devices on your local network: choose Allow.</li>
+		</ol>
+	</div>
+</StGroup>
+
+<StGroup title="2 · Connect">
+	<StRow
+		title="Broker address"
+		sub="ws:// only for an address on your network; mqtt:// can't work in a browser. On this path the password crosses your Wi-Fi unencrypted."
+	>
+		{#snippet control()}
+			<input
+				type="url"
+				class={['ha-input', 'ha-url', { 'is-invalid': url.trim().length > 0 && !verdict.ok }]}
+				placeholder="ws://192.168.1.10:1884"
+				aria-label="Broker address"
+				spellcheck="false"
+				autocomplete="off"
+				bind:value={url}
+				onchange={saveUrl}
+			/>
+		{/snippet}
+		{#snippet hint()}
+			{#if url.trim().length > 0 && !verdict.ok}<span class="ha-err">{verdict.reason}</span>{/if}
+		{/snippet}
+	</StRow>
+
+	<div class="ha-signin" role="radiogroup" aria-label="Sign-in">
+		{#each SIGN_INS as c (c.id)}
+			<label class={['ha-choice', { 'is-on': s.signIn === c.id }]}>
+				<input type="radio" name="mqtt-signin" checked={s.signIn === c.id} onchange={() => chooseSignIn(c.id)} />
+				<span class="ha-choice-body">
+					<span class="ha-choice-title">{c.title}</span>
+					<span class="ha-choice-sub">{c.sub}</span>
+					{#if c.id === 'generated' && s.signIn === 'generated'}
+						<span class="ha-pw">
+							<span class="ha-pw-text">
+								{WEB_USERNAME} · {password === null ? '…' : shown ? password : '•'.repeat(password.length)}
+							</span>
+						</span>
+						<span class="ha-actions">
+							<StButton label={shown ? 'Hide' : 'Show'} icon={shown ? 'eye-slash' : 'eye'} onClick={() => (shown = !shown)} />
+							<StButton label="Copy" icon="copy" disabled={password === null} onClick={copyPassword} />
+							<StButton label="Make a new password" icon="arrows-clockwise" onClick={newPassword} />
+						</span>
+						<ol class="ha-steps">
+							<li>In Home Assistant: Settings › People › Users › Add user. Name <code>{WEB_USERNAME}</code>, paste the password, turn on "Can only log in from the local network", leave Administrator off.</li>
+							<li>Or add it to the Mosquitto add-on's <code>logins</code>.</li>
+						</ol>
+					{:else if c.id === 'own' && s.signIn === 'own'}
+						<span class="ha-own">
+							<input
+								class="ha-input"
+								aria-label="Username"
+								placeholder="Username"
+								autocomplete="off"
+								spellcheck="false"
+								value={s.username}
+								onchange={(e) => {
+									store.update({ username: e.currentTarget.value.trim() });
+									apply();
+								}}
+							/>
+							<input
+								class="ha-input"
+								type="password"
+								aria-label="Password"
+								placeholder="Password"
+								autocomplete="off"
+								value={password ?? ''}
+								onchange={async (e) => {
+									const next = e.currentTarget.value;
+									if (next.length === 0) {
+										passwordVault.forget();
+										password = null;
+									} else await keep(next);
+									apply();
+								}}
+							/>
+						</span>
+					{/if}
+				</span>
+			</label>
+		{/each}
+	</div>
+
+	{#if s.signIn !== 'none'}
+		<StRow
+			title="Remember on this browser"
+			sub="Off: forgotten when the tab closes. On: kept encrypted with a key this browser won't hand out. It still stops a casual look, not someone with this computer's files."
+		>
+			{#snippet control()}
+				<StToggle on={s.remember} onChange={setRemember} label="Remember the sign-in" />
+			{/snippet}
+		</StRow>
+	{/if}
+	<div class="ha-lock">
+		<LockIcon aria-hidden="true" />
+		<span>This tab session only, or encrypted on this browser if you tick Remember. Never in backups or exports, never sent to your other devices.</span>
+	</div>
+</StGroup>
+
+<StGroup title="What is published">
+	<StRow
+		title="Home Assistant discovery"
+		sub="The DE1 appears in Home Assistant by itself, with the entity names the DE1 dashboard card expects. Off: plain topics, for openHAB, Node-RED or your own YAML."
+	>
+		{#snippet control()}
+			<StToggle on={s.publish.discovery} onChange={(v) => publish({ discovery: v })} label="Home Assistant discovery" />
+		{/snippet}
+	</StRow>
+	<StRow title="Live numbers during shots" sub="Pressure, flow and weight once a second. Off: state and shot results only.">
+		{#snippet control()}
+			<StToggle on={s.publish.live} onChange={(v) => publish({ live: v })} label="Live numbers during shots" />
+		{/snippet}
+	</StRow>
+	<StRow title="Include bean and profile names">
+		{#snippet control()}
+			<StToggle on={s.publish.includeNames} onChange={(v) => publish({ includeNames: v })} label="Include bean and profile names" />
+		{/snippet}
+	</StRow>
+	<StRow title="Base topic" sub={`Followed by the DE1's id: ${baseTopic || 'crema'}/<id>/state.`}>
+		{#snippet control()}
+			<input
+				class={['ha-input', 'ha-topic', { 'is-invalid': baseProblem !== null }]}
+				aria-label="Base topic"
+				spellcheck="false"
+				autocomplete="off"
+				bind:value={baseTopic}
+				onchange={saveBaseTopic}
+			/>
+		{/snippet}
+		{#snippet hint()}
+			{#if baseProblem !== null}<span class="ha-err">{baseProblem}</span>{/if}
+		{/snippet}
+	</StRow>
+</StGroup>
+
+<StGroup title="Commands from your hub">
+	<StRow
+		title="Allow commands from your hub"
+		sub="Wake and sleep the DE1, and pick one of your pinned profiles. Refused mid-shot, like a remote's pick. Nothing that pours: shots, steam, water and flush stay at the machine."
+	>
+		{#snippet control()}
+			<StToggle on={s.publish.commands} onChange={(v) => publish({ commands: v })} label="Allow commands from your hub" />
+		{/snippet}
+	</StRow>
+</StGroup>
+<p class="ha-foot">Works while this tab is open and connected to the DE1.</p>
+
+<style>
+	.ha-hero {
+		display: flex;
+		gap: 16px;
+		align-items: center;
+		padding: 18px 20px;
+		margin-bottom: 24px;
+		border-radius: var(--radius-lg, 14px);
+		background: var(--bg-surface);
+		border: 1px solid rgba(var(--tint-rgb), 0.06);
+	}
+	.ha-hero.is-ok {
+		border-color: color-mix(in srgb, var(--success) 35%, transparent);
+	}
+	.ha-hero.is-bad {
+		border-color: color-mix(in srgb, var(--danger) 35%, transparent);
+	}
+	.ha-dot {
+		width: 10px;
+		height: 10px;
+		border-radius: 50%;
+		flex: none;
+		background: var(--fg-3);
+		box-shadow: 0 0 0 4px rgba(var(--tint-rgb), 0.08);
+	}
+	.is-ok .ha-dot {
+		background: var(--success);
+		box-shadow: 0 0 0 4px color-mix(in srgb, var(--success) 20%, transparent);
+	}
+	.is-bad .ha-dot {
+		background: var(--danger);
+		box-shadow: 0 0 0 4px color-mix(in srgb, var(--danger) 20%, transparent);
+	}
+	.ha-hero-text {
+		flex: 1;
+		min-width: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 3px;
+	}
+	.ha-hero-title {
+		font-size: 15px;
+		font-weight: 600;
+		color: var(--fg-1);
+	}
+	.ha-hero-detail {
+		font-family: var(--font-mono);
+		font-size: 11px;
+		color: var(--fg-3);
+		overflow-wrap: anywhere;
+	}
+	.ha-card {
+		padding: 16px 20px;
+	}
+	.ha-steps {
+		margin: 0;
+		padding-left: 20px;
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+		font-size: 13px;
+		line-height: 1.5;
+		color: var(--fg-2);
+	}
+	.ha-steps code,
+	.ha-pw-text {
+		font-family: var(--font-mono);
+		font-size: 12px;
+	}
+	.ha-steps code {
+		padding: 1px 6px;
+		border-radius: 5px;
+		background: rgba(var(--tint-rgb), 0.08);
+		overflow-wrap: anywhere;
+	}
+	.ha-input {
+		width: 220px;
+		max-width: 100%;
+		padding: 6px 10px;
+		font-family: var(--font-mono);
+		font-size: 12px;
+		color: var(--fg-1);
+		background: rgba(var(--tint-rgb), 0.06);
+		border: 1px solid rgba(var(--tint-rgb), 0.12);
+		border-radius: 6px;
+		outline: none;
+	}
+	.ha-input:focus {
+		border-color: rgba(var(--tint-rgb), 0.4);
+	}
+	.ha-input.is-invalid {
+		border-color: var(--danger);
+	}
+	.ha-url {
+		width: 320px;
+	}
+	.ha-topic {
+		width: 160px;
+	}
+	.ha-err {
+		color: var(--danger);
+	}
+	.ha-signin {
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+		padding: 14px 16px;
+		border-top: 1px solid rgba(var(--tint-rgb), 0.05);
+	}
+	.ha-choice {
+		display: flex;
+		gap: 12px;
+		align-items: flex-start;
+		padding: 12px 14px;
+		border-radius: var(--radius-md);
+		border: 1px solid rgba(var(--tint-rgb), 0.08);
+		cursor: pointer;
+	}
+	.ha-choice.is-on {
+		border-color: color-mix(in srgb, var(--copper-500) 55%, transparent);
+		background: rgba(var(--tint-rgb), 0.03);
+	}
+	.ha-choice input[type='radio'] {
+		margin-top: 3px;
+		accent-color: var(--copper-500);
+	}
+	.ha-choice-body {
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+		min-width: 0;
+		flex: 1;
+	}
+	.ha-choice-title {
+		font-size: 14px;
+		font-weight: 600;
+		color: var(--fg-1);
+	}
+	.ha-choice-sub {
+		font-size: 12px;
+		line-height: 1.45;
+		color: var(--fg-3);
+		margin-top: -6px;
+	}
+	.ha-pw {
+		display: flex;
+		align-items: center;
+		padding: 10px 12px;
+		border-radius: 8px;
+		background: rgba(var(--tint-rgb), 0.06);
+		overflow-wrap: anywhere;
+		color: var(--fg-1);
+	}
+	.ha-actions,
+	.ha-own {
+		display: flex;
+		gap: 8px;
+		flex-wrap: wrap;
+	}
+	.ha-lock {
+		display: flex;
+		gap: 10px;
+		align-items: center;
+		margin: 0 16px 14px;
+		padding: 12px 16px;
+		border-radius: 12px;
+		font-size: 12px;
+		line-height: 1.45;
+		color: var(--fg-2);
+		background: color-mix(in srgb, var(--success) 7%, transparent);
+		border: 1px solid color-mix(in srgb, var(--success) 22%, transparent);
+	}
+	.ha-lock :global(svg) {
+		flex: none;
+		color: var(--success);
+		width: 18px;
+		height: 18px;
+	}
+	.ha-foot {
+		margin: 8px 0 0;
+		font-size: 12px;
+		color: var(--fg-3);
+	}
+</style>

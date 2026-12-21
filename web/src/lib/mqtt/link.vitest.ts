@@ -213,10 +213,10 @@ describe('MqttLink', () => {
 		expect([0, 1, 2, 3, 4, 5, 6, 20].map(retryDelayS)).toEqual([2, 4, 8, 16, 32, 60, 60, 60]);
 		await connected(r);
 		r.clients[0].emit('close');
-		expect(r.link.status).toEqual({ kind: 'retrying', reason: 'unreachable', inS: 2 });
+		expect(r.link.status).toMatchObject({ kind: 'retrying', reason: 'unreachable', inS: 2 });
 		r.clock.advance(2000);
 		(await opened(r, 2)).emit('close');
-		expect(r.link.status).toEqual({ kind: 'retrying', reason: 'unreachable', inS: 4 });
+		expect(r.link.status).toMatchObject({ kind: 'retrying', reason: 'unreachable', inS: 4 });
 	});
 
 	it('says when the broker refuses the sign-in, and keeps retrying', async () => {
@@ -224,7 +224,7 @@ describe('MqttLink', () => {
 		await opened(r, 1);
 		r.clients[0].emit('error', Object.assign(new Error('Connection refused: Not authorized'), { code: 0x87 }));
 		r.clients[0].emit('close');
-		expect(r.link.status).toEqual({ kind: 'retrying', reason: 'wrongPassword', inS: 2 });
+		expect(r.link.status).toMatchObject({ kind: 'retrying', reason: 'wrongPassword', inS: 2 });
 		r.clock.advance(2000);
 		await opened(r, 2);
 	});
