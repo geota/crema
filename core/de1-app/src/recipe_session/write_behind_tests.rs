@@ -81,6 +81,10 @@ struct Ledger {
     discarded: u32,
     /// Run-only rows the store kept, and left out.
     run_only: (u32, u32),
+    /// The last backup: the store's rows, and which shots they are.
+    backup: Option<(Vec<String>, BTreeMap<String, bool>)>,
+    /// Restores by Merge and by Replace.
+    restores: (u32, u32),
 }
 
 struct Model {
@@ -248,8 +252,77 @@ impl Model {
             Store::open(path, OpenOptions::new(Role::Authority).create(1)).unwrap();
         self.durable.marker = None;
         self.ledger.numbers.clear();
+        self.ledger.backup = None;
         self.head_written = false;
         while self.deliver_step() {}
+        self.open_route();
+    }
+
+    /// Nothing waits and no run is live: what backup and restore need.
+    fn quiet(&self) -> bool {
+        self.durable.inbox.is_empty()
+            && self.core.recipe_waiting() == 0
+            && self.run_step().is_none()
+    }
+
+    /// A backup, which waits for nothing here: it is only taken when quiet.
+    fn backup(&mut self) {
+        if !self.quiet() {
+            return;
+        }
+        let rows: Vec<String> = self
+            .durable
+            .store
+            .raw()
+            .prepare("SELECT row_json FROM shot ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        self.ledger.backup = Some((rows, self.ledger.shots.clone()));
+    }
+
+    /// Restore the last backup, by Merge or by Replace, as the shells do:
+    /// refused unless nothing waits and no run is live, and behind the
+    /// route's barrier. The store keeps its identity and its numbers, so
+    /// entries after it go on from where the store is.
+    fn restore(&mut self, replace: bool) {
+        if !self.quiet() {
+            return;
+        }
+        let Some((rows, shots)) = self.ledger.backup.clone() else {
+            return;
+        };
+        self.core.recipe_retire_route();
+        let stamp = self.durable.store.recipe_capture_checkpoint().unwrap();
+        let begin = self.durable.store.restore_begin().unwrap();
+        let rows: Vec<RowIn> = rows.into_iter().map(RowIn::new).collect();
+        self.durable.store.restore_batch(&rows).unwrap();
+        self.ledger.shots.extend(shots.clone());
+        if replace {
+            let wipe: Vec<String> = self
+                .durable
+                .store
+                .ids_created_before(begin, 0, u32::MAX)
+                .unwrap()
+                .into_iter()
+                .map(|r| r.id)
+                .filter(|id| !shots.contains_key(id))
+                .collect();
+            self.durable.store.delete(&wipe).unwrap();
+            for id in &wipe {
+                self.ledger.shots.remove(id);
+            }
+            self.ledger.restores.1 += 1;
+        } else {
+            self.ledger.restores.0 += 1;
+        }
+        assert_eq!(
+            self.durable.store.recipe_capture_checkpoint().unwrap(),
+            stamp,
+            "a restore leaves the recipe's place alone"
+        );
         self.open_route();
     }
 
@@ -584,6 +657,7 @@ impl Model {
 fn kills_at_every_step_leave_one_row_and_one_debit_per_shot_and_no_gap() {
     let mut totals = (0, 0, 0, 0);
     let mut run_only = (0, 0);
+    let mut restores = (0, 0);
     for seed in 1..=60 {
         let mut m = Model::new(seed);
         m.refusals = 4;
@@ -591,6 +665,11 @@ fn kills_at_every_step_leave_one_row_and_one_debit_per_shot_and_no_gap() {
             match m.rng.below(20) {
                 0 => m.restart(),
                 1 if m.rng.chance(15) => m.erase(),
+                1 if m.rng.chance(30) => m.backup(),
+                1 => {
+                    let replace = m.rng.chance(50);
+                    m.restore(replace);
+                }
                 2..=8 => m.tap(),
                 9..=12 => {
                     m.intake_step();
@@ -607,6 +686,8 @@ fn kills_at_every_step_leave_one_row_and_one_debit_per_shot_and_no_gap() {
         totals.0 += m.ledger.shots.len();
         run_only.0 += m.ledger.run_only.0;
         run_only.1 += m.ledger.run_only.1;
+        restores.0 += m.ledger.restores.0;
+        restores.1 += m.ledger.restores.1;
         totals.1 += m.ledger.written.len();
         totals.2 += m.ledger.set_aside;
         totals.3 += m.ledger.discarded;
@@ -645,6 +726,8 @@ fn kills_at_every_step_leave_one_row_and_one_debit_per_shot_and_no_gap() {
     );
     // Run-only rows both kept and left out for a run that had a row.
     assert!(run_only.0 > 0 && run_only.1 > 0, "{run_only:?}");
+    // Restores by Merge and by Replace between the taps.
+    assert!(restores.0 > 5 && restores.1 > 5, "{restores:?}");
 }
 
 #[test]
@@ -898,4 +981,52 @@ fn a_version_two_entry_still_reads() {
     assert!(read.revision().is_none());
     entry["v"] = 4.into();
     assert!(RecipeCaptureEntry::from_json(&entry.to_string()).is_err());
+}
+
+/// A remote's tap at the hub: applied once, at once, with no facts, or
+/// refused. The same frame again, as a remote whose session ended mid-tap
+/// resends it, moves nothing and queues nothing; nor does an End that
+/// arrives after the run is over.
+#[test]
+fn a_remote_tap_is_applied_once_whatever_its_session_does() {
+    let mut m = Model::new(17);
+    assert_eq!(m.arm(&recipe(1)), Value::Null);
+    assert!(m.act("start").get("refused").is_none());
+    let (run_id, step, _) = m.run_step().unwrap();
+    let send = |m: &mut Model, method: &str, args: &str| -> Value {
+        let at = m.at();
+        let raw = m
+            .core
+            .hub_apply_relay_command_json(
+                &json!({"at": at, "method": method, "args": args}).to_string(),
+            )
+            .unwrap();
+        serde_json::from_str(&raw).unwrap()
+    };
+    let tapped = m.now;
+    let next = format!("{run_id},{step},next,{tapped}");
+    let waiting = m.core.recipe_waiting();
+    let first = send(&mut m, "recipeStep", &next);
+    assert!(
+        first.get("refused").is_none() && first["capture"].is_null(),
+        "{first}"
+    );
+    assert_eq!(m.core.recipe_waiting(), waiting + 1, "queued once");
+    let moved_on = m.run_step().unwrap().1;
+    assert_ne!(moved_on, step);
+    for _ in 0..2 {
+        let again = send(&mut m, "recipeStep", &next);
+        assert!(again.get("refused").is_some(), "{again}");
+        assert_eq!(m.core.recipe_waiting(), waiting + 1);
+        assert_eq!(m.run_step().unwrap().1, moved_on);
+    }
+    // The hub ends the run; the remote's own End comes after it.
+    let end = format!("{run_id},{moved_on},{}", m.now);
+    assert!(m.act("end").get("refused").is_none());
+    let after = m.core.recipe_waiting();
+    let late = send(&mut m, "endRecipe", &end);
+    assert!(late.get("refused").is_some(), "{late}");
+    assert_eq!(m.core.recipe_waiting(), after);
+    m.drain();
+    assert!(m.durable.inbox.is_empty());
 }
