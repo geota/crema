@@ -1,9 +1,11 @@
 /**
  * Start on a machine step waits for no save (X62) on web: it goes while
  * another writer holds the recipe lock, where End still waits for it, and
- * only the tab that owns the recipe app can press it. Its own file: the local
+ * only the tab that owns the recipe app has a run to press it on. Its own file: the local
  * recipe session is one per module load.
  */
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { RunActionKind } from '#lib/core/crema-core.js';
 import type { CremaCore } from '#lib/core/index.js';
@@ -24,7 +26,7 @@ vi.mock('#lib/history-db/start.js', async (importOriginal) => ({
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
-test('Start goes while another writer holds the recipe lock; End waits; no other tab can press it', async () => {
+test('Start goes while another writer holds the recipe lock; End waits; a second tab has no run to start', async () => {
 	journalFile();
 	const disk = memoryDisk();
 	const env = new Env({ engine: (ctx) => disk.engine(ctx), onKill: (ctx) => disk.kill(ctx), recipeJournal: () => recipeJournal.read() });
@@ -73,6 +75,30 @@ test('Start goes while another writer holds the recipe lock; End waits; no other
 		await drive(run.act(RunActionKind.Start));
 		await drive(run.act(RunActionKind.Next));
 		expect(run.current?.id).toBe('s_shot0001');
+		expect(app.localRecipeView?.phase).toBe('running');
+
+		// A second tab, booted while this one's run is live, through the real
+		// boot (fresh modules: its own page): it can't own the recipe app,
+		// so it gets no core to resume the run into and no recipe Start.
+		const here = navigator.locks;
+		vi.resetModules();
+		Object.defineProperty(navigator, 'locks', { configurable: true, value: env.locks.forCtx('tab-second') });
+		try {
+			// Its own core module, loaded as vitest.setup.ts loads the suite's.
+			const { initSync } = await import('#lib/wasm/de1_wasm.js');
+			initSync({ module: readFileSync(path.resolve('src/lib/wasm/de1_wasm_bg.wasm')) });
+			// The recipe boot switched on, as for this tab.
+			vi.stubEnv('VITE_RECIPE_BOOT', '1');
+			const second = await import('#lib/state/app-boot.svelte.js');
+			expect(second.RECIPE_BOOT_ENABLED).toBe(true);
+			const { OpenElsewhereError } = await import('#lib/state/boot-admission.js');
+			await expect(drive(second.createBootedApp(null))).rejects.toBeInstanceOf(OpenElsewhereError);
+			expect(second.bootedRecipeApp()).toBeNull();
+		} finally {
+			vi.unstubAllEnvs();
+			Object.defineProperty(navigator, 'locks', { configurable: true, value: here });
+		}
+		expect(env.locks.held.some((h) => h.name === APP_OWNER_LOCK && h.ctx === tab.ctx)).toBe(true);
 
 		// Another writer holds the recipe lock past the lease's wait, as a
 		// long save would.
@@ -99,10 +125,6 @@ test('Start goes while another writer holds the recipe lock; End waits; no other
 		await drive(ended!);
 		expect(toasts().map((t) => t.message)).not.toContain('Local recipe input stopped; reload to recover');
 
-		// A second tab can't own the recipe app, so it boots without one and
-		// has no recipe Start to press (`OpenElsewhereError`).
-		const owns = await drive(env.locks.forCtx('tab-other').request(APP_OWNER_LOCK, { mode: 'exclusive', ifAvailable: true }, (lock) => lock !== null));
-		expect(owns).toBe(false);
 	} finally {
 		stop();
 		app.dispose?.();
