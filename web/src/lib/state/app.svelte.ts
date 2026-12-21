@@ -703,6 +703,8 @@ export class CremaApp {
 	 */
 	private brewParamsAtShotStart: ShotStartBrewParams | null = null;
 	#recipeInput = Promise.resolve();
+	/** Recipe inputs queued and not yet settled: a Start goes behind them (X62). */
+	#recipeQueued = 0;
 	#disposeEffects: (() => void) | null = null;
 	#recipeFailed = false;
 	/** Each completion the core may still hold a shot for, by its native
@@ -1271,6 +1273,7 @@ export class CremaApp {
 			if (live) refused.catch(() => {});
 			return refused;
 		}
+		this.#recipeQueued++;
 		const next = this.#recipeInput.then(async () => {
 			if (this.#recipeFailed) {
 				if (stopped) return stopped();
@@ -1295,7 +1298,7 @@ export class CremaApp {
 				throw e;
 			}
 		});
-		this.#recipeInput = next.then(() => {}, () => {});
+		this.#recipeInput = next.then(() => {}, () => {}).finally(() => { this.#recipeQueued--; });
 		return next;
 	}
 
@@ -1638,15 +1641,36 @@ export class CremaApp {
 	 * Start the run's machine step (`startMachine`, §3.7, #808): the core
 	 * starts its flow, a Shot on the step's frozen profile. Returns the
 	 * core's refusal, which changes nothing, or `null` when it started.
+	 *
+	 * It keeps its order and loses only the wait (X62): behind this page's
+	 * recipe input already queued (an End, a machine notification) it goes
+	 * as before, in the queue and under the writer lease, so a Start behind
+	 * an End the lease refused is refused too; with nothing queued, at once,
+	 * without the lease, so it never waits for a save. Refused as that queue refuses a closing page or
+	 * stopped recipe input, and while a capture couldn't be saved.
+	 * Only this tab runs the recipe app (`APP_OWNER_LOCK`).
 	 */
 	localRecipeStartMachine(action: RunAction): Promise<string | null> {
 		if (!this.localRecipe) return Promise.reject(new Error('Local attributed recipes are disabled'));
-		return this.#queueRecipe(() => this.localRecipe!.exclusive(async (lease) => {
-			const result = await this.#answered(this.localRecipe!.startMachine(lease, this.#recipeNow(), action, null));
-			if ('refused' in result) return result.refused;
-			await this.#applyRecipeTransition(result);
-			return null;
-		}));
+		if (this.#recipeQueued > 0) return this.#queueRecipe(() => this.localRecipe!.exclusive(async () => this.#startMachineNow(action)));
+		if (this.#disposed) return Promise.reject(new Error('Crema is closing'));
+		if (this.#recipeFailed) return Promise.reject(new Error('Local recipe input stopped; reload to recover'));
+		try {
+			const refused = this.#startMachineNow(action);
+			this.#syncLocalRecipeTick();
+			return Promise.resolve(refused);
+		} catch (e) {
+			return Promise.reject(e);
+		}
+	}
+
+	/** The core's Start now, its output applied; its refusal, or null. Takes
+	 * no lease: a Start writes nothing to History. */
+	#startMachineNow(action: RunAction): string | null {
+		const result = this.localRecipe!.startMachine(this.#recipeNow(), action);
+		if ('refused' in result) return result.refused;
+		this.#applyRecipeOutput(result);
+		return null;
 	}
 
 	/** Back, Redo or Mark done; the core's refusal (it changed nothing) is returned as its message. */
