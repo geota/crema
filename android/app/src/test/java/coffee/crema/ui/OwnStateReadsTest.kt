@@ -48,6 +48,9 @@ class OwnStateReadsTest {
             // Turn off schedule (B1-swipe) edits this device's own schedule,
             // the one its alarm armed; a remote never arms one.
             "turnOffSchedule" to setOf("machineSchedule"),
+            // MQTT (#827) runs only on the device that holds the DE1 (a remote
+            // waits): the machine it names, publishes and drives is its own.
+            "mqttPort" to setOf("de1MachineInfo", "activeProfileId", "activeBeanId"),
         ),
         "FirmwareController.kt" to mapOf(
             // The holder's own machine reads.
