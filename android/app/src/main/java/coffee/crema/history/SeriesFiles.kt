@@ -74,6 +74,36 @@ internal class SeriesFiles(val dir: File, private val json: Json) {
         return SeriesRead.Absent
     }
 
+    /**
+     * [id]'s series as [read] finds it, with nothing moved, kept aside or
+     * renamed whatever the outcome: the row upgrade (#1262) reads the old
+     * copy and leaves `shot-series/` as it is.
+     */
+    fun peek(id: String): SeriesRead {
+        val gz = gzFile(id)
+        try {
+            if (gz.exists()) {
+                val text = GZIPInputStream(gz.readBytes().inputStream()).use { it.readBytes() }.toString(Charsets.UTF_8)
+                return runCatching { SeriesRead.Found(json.decodeFromString(serializer, text), gz) }.getOrElse { SeriesRead.Corrupt }
+            }
+        } catch (e: java.util.zip.ZipException) {
+            return SeriesRead.Corrupt
+        } catch (e: java.io.EOFException) {
+            return SeriesRead.Corrupt
+        } catch (e: java.io.IOException) {
+            return SeriesRead.Unavailable(e.message ?: "read failed")
+        }
+        for (f in listOf(jsonFile(id), legacyFile(id)).distinctBy { it.name }) {
+            when (val outcome = SafeFile.peek(f) { json.decodeFromString(serializer, it) }) {
+                is SafeLoad.Loaded -> return SeriesRead.Found(outcome.value, f)
+                is SafeLoad.Corrupt -> return SeriesRead.Corrupt
+                is SafeLoad.Unavailable -> return SeriesRead.Unavailable(outcome.error)
+                SafeLoad.Absent -> Unit
+            }
+        }
+        return SeriesRead.Absent
+    }
+
     /** The size of [id]'s old-copy series file (`.json`, or the pre-rename name), 0 when there's none. */
     fun sourceLength(id: String): Long = maxOf(jsonFile(id).length(), legacyFile(id).length())
 

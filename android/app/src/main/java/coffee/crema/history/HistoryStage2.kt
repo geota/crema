@@ -41,6 +41,10 @@ internal data class Stage2Marker(
     val nextTryAtMs: Long = 0,
     val lastError: String? = null,
     val atMs: Long = 0,
+    /** The row upgrade's tries that failed on this truth file (#1262), and when it may try again. */
+    val upgradeFailures: Int = 0,
+    val upgradeNextTryAtMs: Long = 0,
+    val upgradeError: String? = null,
 )
 
 /** `history-sqlite/done.json`: a second record of `done` (M8). */

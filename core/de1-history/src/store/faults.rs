@@ -52,6 +52,13 @@ pub const POINTS: &[&str] = &[
     "flip.promote.commit",
     "flip.promote.committed",
     "flip.done.commit",
+    // The row upgrade (Android, #1262): after its copy, around the mark,
+    // and in its batch.
+    "upgrade.copied",
+    "upgrade.mark.commit",
+    "upgrade.commit",
+    "upgrade.committed",
+    "upgrade.row",
     // Late rows (SPEC §11 steps 8 and 9).
     "late.commit",
     "late.committed",

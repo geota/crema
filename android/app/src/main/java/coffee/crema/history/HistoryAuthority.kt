@@ -174,6 +174,12 @@ internal class HistoryAuthority(
             SOURCES.entries.removeAll { it.value.first === db }
         }
 
+        /** [db] is no longer this process's holder of its file: closed (the row upgrade's old copy, #1262). */
+        fun closeHeld(db: HistoryDbBridge) {
+            release(db)
+            runCatching { db.now { it.closeAll() } }
+        }
+
         /** Erase (S11): every truth file this process holds, closed under the core's lock, before anything goes. */
         fun closeEveryHeld() {
             val all = synchronized(HELD) { HELD.values.toList().also { HELD.clear(); SOURCES.clear() } }
