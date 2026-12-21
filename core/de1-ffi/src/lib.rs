@@ -3790,6 +3790,16 @@ pub fn profile_editor_bounds_json() -> String {
     de1_domain::profile_editor_bounds_json()
 }
 
+/// The recipe editor's ranges (`RecipeEditorBounds` JSON, #1240): both
+/// editors' steppers, and what an import fits a file to. Applied when the
+/// user edits a field, never to rewrite a saved recipe. See
+/// [`de1_domain::recipe_editor_bounds`].
+#[uniffi::export]
+#[must_use]
+pub fn recipe_editor_bounds_json() -> String {
+    de1_domain::recipe_editor_bounds_json()
+}
+
 /// How long a cup end's Undo lasts, ms (X20): a shell's Undo message for it
 /// goes after this at most ([`de1_domain::CUP_UNDO_WINDOW`]).
 #[uniffi::export]

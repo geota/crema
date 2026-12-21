@@ -100,11 +100,14 @@ describe('the share sheet', () => {
 		pick('decenza');
 		expect(texts('file')).toEqual(['Example flat white.decenza.json']);
 		expect(texts('item').at(-1)).toBe('Left out pitcher');
-		expect(texts('format')[2]).toContain('back in Crema, it says “Needs a newer Crema”');
+		// Its steam comes back as a Steam step (#1241).
+		expect(texts('format')[2]).not.toContain('newer Crema');
 		button('save')!.click();
 		const [name, blob] = downloadBlob.mock.calls[0];
 		expect(name).toBe('Example flat white.decenza.json');
-		expect(importPreview(await blob.text(), importLibrary([], [])).format).toBe('decenza');
+		const back = importPreview(await blob.text(), importLibrary([], []));
+		expect(back.format).toBe('decenza');
+		expect(back.needsNewerCrema).toBe(false);
 		expect(onClose).toHaveBeenCalledOnce();
 	});
 

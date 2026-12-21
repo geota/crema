@@ -1291,6 +1291,8 @@ fun TapToEditValue(
      * (PR #1014 review 8). Null: only the commit counts.
      */
     onTyping: ((Double) -> Unit)? = null,
+    /** A blank start: Done on its offered text commits it as it is. */
+    commitUnchanged: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     var editing by remember { mutableStateOf(false) }
@@ -1309,19 +1311,21 @@ fun TapToEditValue(
     // gets an initial onFocusChanged(false) on attach, before requestFocus lands,
     // which would otherwise immediately revert out of edit mode.
     var hadFocus by remember { mutableStateOf(false) }
-    var text by remember {
-        mutableStateOf(
-            when {
-                parse != null && initialText != null -> initialText
-                parse != null && editText != null -> editText(value)
-                value == kotlin.math.floor(value) -> fmt("%.0f", value)
-                else -> (kotlin.math.round(value * 100) / 100.0).toString()
-            },
-        )
+    val opened = remember {
+        when {
+            parse != null && initialText != null -> initialText
+            parse != null && editText != null -> editText(value)
+            value == kotlin.math.floor(value) -> fmt("%.0f", value)
+            else -> (kotlin.math.round(value * 100) / 100.0).toString()
+        }
     }
+    var text by remember { mutableStateOf(opened) }
     fun commit() {
         if (!editing) return
         editing = false
+        // Left as it opened, it is no edit: a stored value outside the range
+        // is never clamped by a look (#1274).
+        if (!commitUnchanged && text.trim() == opened.trim()) return
         when (val typed = typedValue(text, parse, acceptText = onText != null)) {
             is TypedValue.Number -> onCommit(if (clampTyped) typed.value.coerceIn(min, max) else typed.value)
             is TypedValue.Text -> onText?.invoke(typed.text)
@@ -1331,7 +1335,13 @@ fun TapToEditValue(
     BasicTextField(
         value = text,
         onValueChange = { new ->
-            text = if (parse != null) new else new.filter { it.isDigit() || it == '.' || it == ',' }
+            text = when {
+                parse != null -> new
+                // A field that takes negatives keeps a leading minus (#1274 review).
+                min < 0 && new.trimStart().startsWith('-') ->
+                    "-" + new.trimStart().drop(1).filter { it.isDigit() || it == '.' || it == ',' }
+                else -> new.filter { it.isDigit() || it == '.' || it == ',' }
+            }
             onTyping?.let { report ->
                 (typedValue(text, parse) as? TypedValue.Number)?.let { n -> report(if (clampTyped) n.value.coerceIn(min, max) else n.value) }
             }
@@ -2293,6 +2303,7 @@ fun CremaStepper(
                         initialText = blank?.editText,
                         onText = onText,
                         onTyping = if (commitAsTyped) { x: Double -> onChange(typed(x)) } else null,
+                        commitUnchanged = blank != null,
                         editStyle = CremaTheme.readout.readoutSm,
                         enabled = enabled,
                     ) {
@@ -2357,6 +2368,7 @@ fun CremaStepper(
                         initialText = blank?.editText,
                         onText = onText,
                         onTyping = if (commitAsTyped) { x: Double -> onChange(typed(x)) } else null,
+                        commitUnchanged = blank != null,
                         editStyle = TextStyle(fontFamily = JetBrainsMono, fontSize = style.valueSize),
                         enabled = enabled,
                     ) {

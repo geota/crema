@@ -6554,6 +6554,11 @@ export type GrinderApplyStatus =
 export enum GrinderApplyReason {
 	/** Skipped: they are for another grinder model than the active one. */
 	OtherModel = "otherModel",
+	/**
+	 * Skipped: one of them has a value Crema can't read (an imported
+	 * file), so none is sent.
+	 */
+	Unreadable = "unreadable",
 	/** Skipped: the Off switch is off. */
 	SwitchedOff = "switchedOff",
 	/** Waiting: the grinder isn't connected. */
@@ -8892,6 +8897,59 @@ export interface RecipeDeviceFacts {
 }
 
 /**
+ * The recipe editor's ranges, a step's fields and a hand brew's: what
+ * both shells' steppers take, and what a recipe import fits a file's
+ * values to (#1240). Each is the wider of the two shells' former ranges,
+ * except where a field reaches the DE1: there it stops at what the core
+ * already sends or clamps for the machine (the shot's dose and yield, the
+ * Water step's amount, steam). A saved recipe is never rewritten to it.
+ */
+export interface RecipeEditorBounds {
+	/** A hand brew's coffee, g. */
+	brewDoseG: StepRange;
+	/** A hand brew's water, g. */
+	brewWaterG: StepRange;
+	/** A hand brew's water as a ratio (the `x` of 1:x). */
+	brewRatio: StepRange;
+	/** A hand brew's water temperature, °C. */
+	brewTempC: StepRange;
+	/** A pour's target, g. */
+	pourG: StepRange;
+	/** A wait, s. */
+	waitS: StepRange;
+	/** A Shot step's dose, g. */
+	shotDoseG: StepRange;
+	/** A Shot step's yield, g. */
+	shotYieldG: StepRange;
+	/** A Shot step's yield as a ratio of its dose. */
+	shotYieldRatio: StepRange;
+	/** A Shot step's temperature offset from its profile, °C. */
+	shotTempOffsetC: StepRange;
+	/** A Shot step's pre-infusion, s. */
+	shotPreinfS: StepRange;
+	/** A Water step's grams. */
+	waterG: StepRange;
+	/** A Water step's amount as a multiple of the shot. */
+	waterTimesShot: StepRange;
+	/** A Water step's temperature, °C. */
+	waterTempC: StepRange;
+	/** A Steam step's milk, g. */
+	milkG: StepRange;
+	/** A Steam step's finish temperature, °C. */
+	finishC: StepRange;
+	/**
+	 * A Steam step's time, s: from [`crate::recipe_rules::STEAM_STEP_MIN_S`]
+	 * (shorter is a purge) to what Crema steams for.
+	 */
+	steamS: StepRange;
+	/**
+	 * A Steam step's heater, °C, when on; `0` (off) is always allowed
+	 * ([`clamp_steam_temp`]).
+	 */
+	steamTempC: StepRange;
+}
+
+/**
  * The name the editor suggests from the steps (§6.1, drinks/30 §3.2): a
  * cleared name goes back to it, so a name is never empty.
  */
@@ -9098,6 +9156,17 @@ export type StepDetail =
 	value: number;
 	tempC?: number;
 	vesselId?: string;
+	/**
+	 * The most × the shot before it takes, from the yield the recipe
+	 * sets it (X68); `None` = the editor's range.
+	 */
+	timesShotMax?: number;
+	/**
+	 * "Runs as 250 g", when its grams are past what the machine is
+	 * sent: a value saved before the cap, or a shot's yield raised
+	 * since. The step keeps it.
+	 */
+	runsAs?: string;
 }}
 	| { type: "hand", content: {
 	kind: ManualKind;
@@ -9251,8 +9320,8 @@ export interface RecipeFileLimits {
 }
 
 /**
- * What a recipe pick does to the grinder: at most one of the two is set.
- * Neither: the recipe has no grinder settings, so there is nothing to say.
+ * What a recipe pick does to the grinder: at most one of the three is set.
+ * None: the recipe has no grinder settings, so there is nothing to say.
  */
 export interface RecipeGrinderPick {
 	/** What to send. */
@@ -9262,6 +9331,12 @@ export interface RecipeGrinderPick {
 	 * active grinder: nothing is sent.
 	 */
 	otherModel?: string;
+	/**
+	 * Its settings for the active grinder's model (this name) have a value
+	 * Crema can't read, such as a negative speed (an imported file): none
+	 * of them is sent, rather than the rest filled in from the bag.
+	 */
+	unreadable?: string;
 }
 
 /** A run's phase. */

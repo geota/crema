@@ -362,7 +362,9 @@
 									"mode": "grams",
 									"tempC": 85.0,
 									"value": 120.0,
-									"vesselId": null
+									"vesselId": null,
+									"timesShotMax": 6.0,
+									"runsAs": null
 								},
 								"type": "water"
 							},
@@ -2023,7 +2025,9 @@
 									"mode": "grams",
 									"tempC": 85.0,
 									"value": 120.0,
-									"vesselId": null
+									"vesselId": null,
+									"timesShotMax": 6.0,
+									"runsAs": null
 								},
 								"type": "water"
 							},

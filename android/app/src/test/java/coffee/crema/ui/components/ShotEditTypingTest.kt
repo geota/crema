@@ -7,6 +7,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import coffee.crema.ui.theme.CremaTheme
@@ -55,6 +56,45 @@ class ShotEditTypingTest {
         compose.onNode(hasSetTextAction()).performTextReplacement("20.5")
         compose.waitForIdle()
         assertEquals(emptyList(), changes)
+    }
+
+    /** #1274: a stored value outside the range survives a look; a real edit still clamps. */
+    @Test
+    fun `opened and left as it was, a value outside the range commits nothing`() {
+        val changes = mutableListOf<Double>()
+        compose.setContent {
+            CremaTheme {
+                CremaStepper(value = 45.0, unit = "g", onChange = { changes += it }, step = 0.1, min = 5.0, max = 30.0)
+            }
+        }
+        compose.onNodeWithText("45.0").performClick()
+        compose.waitForIdle()
+        compose.onNode(hasSetTextAction()).performImeAction()
+        compose.waitForIdle()
+        assertEquals(emptyList(), changes, "a look is no edit")
+        compose.onNodeWithText("45.0").performClick()
+        compose.waitForIdle()
+        compose.onNode(hasSetTextAction()).performTextReplacement("50")
+        compose.onNode(hasSetTextAction()).performImeAction()
+        compose.waitForIdle()
+        assertEquals(listOf(30.0), changes, "a real edit clamps")
+    }
+
+    /** #1274 review: a field that takes negatives keeps a typed minus. */
+    @Test
+    fun `a typed minus is kept, -5 commits -5`() {
+        val changes = mutableListOf<Double>()
+        compose.setContent {
+            CremaTheme {
+                CremaStepper(value = 2.0, unit = "°C", onChange = { changes += it }, step = 0.5, min = -10.0, max = 10.0)
+            }
+        }
+        compose.onNodeWithText("2.0").performClick()
+        compose.waitForIdle()
+        compose.onNode(hasSetTextAction()).performTextReplacement("-5")
+        compose.onNode(hasSetTextAction()).performImeAction()
+        compose.waitForIdle()
+        assertEquals(listOf(-5.0), changes)
     }
 
     @Test
