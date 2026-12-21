@@ -71,7 +71,8 @@ class AdoptionTest {
         assertEquals(hubDose, VmHarness.ownState(vm).hotWaterDose(), "adopted")
         val saved = savedPrefs()
         assertEquals(listOf(HotWaterMode.Time, 45f, true, 2.5f), listOf(saved.qcHotWaterMode, saved.qcHotWaterTimeS, saved.qcHotWaterTimeNoLimit, saved.qcHotWaterRatio))
-        // Pushed: the core's target is the adopted time dose.
+        // Pushed: the core's target is the adopted time dose, once the lane made the call (#1256).
+        VmHarness.drainCoreLane(vm)
         val target = coreJson.decodeFromString(HotWaterTarget.serializer(), VmHarness.bridge(vm).hotWaterTargetJson())
         assertEquals(HotWaterMode.Time, target.mode)
         assertEquals(target, vm.ui.value.hotWaterTarget)
