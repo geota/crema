@@ -143,6 +143,7 @@ import { runtimePromise } from '#lib/effect/bridge.js';
 import { UploadQueue } from '#lib/services/upload-queue.js';
 import { Webhooks } from '#lib/services/webhooks.js';
 import { getMqttRuntime } from '#lib/mqtt/runtime.svelte.js';
+import { mqttLink } from '#lib/mqtt/link-constants.js';
 import { profileWriteAck } from '#lib/services/profile-sync.js';
 import { CalibrationRefusedError, calibrationRefusalIn } from '#lib/calibration/refusal.js';
 import { replayCaptureProgram } from '#lib/services/replay.js';
@@ -4838,7 +4839,7 @@ export class CremaApp {
 	 * already so, or waiting for the core to send it. Otherwise why not.
 	 */
 	async hubPower(wake: boolean, authorized: () => boolean): Promise<string | null> {
-		if (!authorized()) return 'Commands are off in Crema';
+		if (!authorized()) return mqttLink().commandsOff;
 		const now = performance.now();
 		const answer = wake ? await this.core.headlessWake(now, false) : await this.core.headlessSleep(now);
 		const intent = answer.intent;
@@ -4862,7 +4863,7 @@ export class CremaApp {
 				withdraw();
 				this.applyCoreOutput(answer.output);
 				if (answer.outcome === 'FirmwareUpdate') return 'The DE1 is updating its firmware';
-				return wake ? "The DE1 isn't ready for a wake" : 'Not while the DE1 is busy';
+				return wake ? "The DE1 isn't ready for a wake" : mqttLink().busy;
 			case 'Sent':
 				break;
 		}

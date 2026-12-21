@@ -151,7 +151,7 @@ class MqttPowerTest {
     @Test fun `nothing is asked once commands are off`() = runTest {
         val core = FakeCore()
         val lane = FakeLane()
-        assertEquals(MqttPower.COMMANDS_OFF, power(core, lane) { 0x00 }.run(wake = true) { false })
+        assertEquals(mqttLink.commandsOff, power(core, lane) { 0x00 }.run(wake = true) { false })
         assertEquals(0, lane.delivered)
         assertTrue(core.cancelled.isEmpty())
     }

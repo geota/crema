@@ -195,7 +195,7 @@ class MqttControllerTest {
         runCurrent()
         assertEquals(0, r.power.wakes)
         assertEquals("The DE1 isn't connected", r.clients.single().published.last().payload)
-        advanceTimeBy(MqttController.ID_POLL_MS + 1)
+        advanceTimeBy(mqttLink.idPollMs.toLong() + 1)
         runCurrent()
         assertEquals("crema-de1-b", r.clients.last().options.clientId)
     }
@@ -225,7 +225,7 @@ class MqttControllerTest {
         r.controller.start()
         runCurrent()
         r.port.holds = false
-        advanceTimeBy(MqttController.ID_POLL_MS + 1)
+        advanceTimeBy(mqttLink.idPollMs.toLong() + 1)
         runCurrent()
         assertEquals(MqttWaiting.Remote, r.controller.waiting.value)
         assertEquals(MqttLinkStatus.Off, r.controller.link.status.value)

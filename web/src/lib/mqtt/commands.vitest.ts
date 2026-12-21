@@ -4,7 +4,8 @@
  * lock (or the recipe boot's gate) and never ends a recipe run.
  */
 import { describe, expect, it } from 'vitest';
-import { COMMANDS_OFF, ENDS_RECIPE, NO_SUCH_PROFILE, pickProfileFromHub, runHubCommand, type ProfilePickGates } from './commands.ts';
+import { mqttLink } from './link-constants.ts';
+import { ENDS_RECIPE, NO_SUCH_PROFILE, pickProfileFromHub, runHubCommand, type ProfilePickGates } from './commands.ts';
 
 function gates(over: Partial<ProfilePickGates> = {}): ProfilePickGates & { picked: string[] } {
 	const picked: string[] = [];
@@ -68,7 +69,7 @@ describe('runHubCommand', () => {
 		const g = gates();
 		const target = { hubPower: async () => null };
 		const pick = { type: 'SelectProfile', content: { id: 'p-1' } } as const;
-		expect(await runHubCommand(pick, target, g, () => false)).toBe(COMMANDS_OFF);
+		expect(await runHubCommand(pick, target, g, () => false)).toBe(mqttLink().commandsOff);
 		expect(g.picked).toEqual([]);
 		expect(await runHubCommand(pick, target, g, () => true)).toBeNull();
 		expect(g.picked).toEqual(['p-1']);

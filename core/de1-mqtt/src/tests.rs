@@ -1072,3 +1072,31 @@ fn the_json_bridges_round_trip() {
     assert!(mqtt_settings_check_json(r##"{"baseTopic":"#"}"##).is_err());
     assert!(mqtt_publications_json("{").is_err());
 }
+
+#[test]
+fn the_link_constants_are_the_crate_limits_and_the_spec_timings() {
+    let c = mqtt_link_constants();
+    assert_eq!(c.max_payload as usize, MAX_PAYLOAD);
+    assert_eq!(c.password_bytes as usize, PASSWORD_CHARS);
+    assert_eq!(
+        (
+            c.max_packet,
+            c.keep_alive_s,
+            c.connect_timeout_s,
+            c.id_poll_ms
+        ),
+        (4096, 30, 10, 3_000)
+    );
+    assert_eq!(c.commands_off, "Commands are off in Crema");
+    assert_eq!(c.busy, "Not while the DE1 is busy");
+    let json: serde_json::Value = serde_json::from_str(&mqtt_link_constants_json()).unwrap();
+    assert_eq!(json["maxPayload"], 256);
+    assert_eq!(json["commandsOff"], "Commands are off in Crema");
+}
+
+#[test]
+fn a_retry_waits_two_seconds_doubling_to_a_minute() {
+    let waits: Vec<u32> = (0..8).map(mqtt_retry_delay_s).collect();
+    assert_eq!(waits, [2, 4, 8, 16, 32, 60, 60, 60]);
+    assert_eq!(mqtt_retry_delay_s(u32::MAX), 60);
+}

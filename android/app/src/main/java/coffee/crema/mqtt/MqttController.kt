@@ -62,7 +62,7 @@ class MqttController internal constructor(
     connector: MqttConnector,
     core: MqttCoreBridges = MqttCore,
     private val now: () -> Long = System::currentTimeMillis,
-    private val idPollMs: Long = ID_POLL_MS,
+    private val idPollMs: Long = mqttLink.idPollMs.toLong(),
 ) {
     private val _settings = MutableStateFlow(MqttShellSettings())
     val settings: StateFlow<MqttShellSettings> = _settings.asStateFlow()
@@ -252,15 +252,10 @@ class MqttController internal constructor(
             return when (command) {
                 MqttCommand.WakeIfAsleep -> power.run(wake = true, authorized = allowed)
                 MqttCommand.SleepIfIdle -> power.run(wake = false, authorized = allowed)
-                is MqttCommand.SelectProfile -> if (allowed()) port.pickProfile(command.content.id) else MqttPower.COMMANDS_OFF
+                is MqttCommand.SelectProfile -> if (allowed()) port.pickProfile(command.content.id) else mqttLink.commandsOff
             }
         }
 
         override fun log(line: String) = port.log(line)
-    }
-
-    companion object {
-        /** How often to check which DE1 is connected. */
-        const val ID_POLL_MS = 3000L
     }
 }

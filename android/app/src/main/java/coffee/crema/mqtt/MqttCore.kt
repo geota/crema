@@ -59,7 +59,7 @@ open class MqttCoreBridges {
         payload: ByteArray,
         retained: Boolean,
     ): MqttInbound {
-        require(payload.size <= MqttLink.MAX_PAYLOAD + 1) { "payload not capped" }
+        require(payload.size <= mqttLink.maxPayload.toInt() + 1) { "payload not capped" }
         val request = MqttCommandRequest(settings, machineId, inputs, pinned, topic, payload.map { it.toUByte() }, retained)
         val json = coreJson.encodeToString(MqttCommandRequest.serializer(), request)
         return coreJson.decodeFromString(MqttInbound.serializer(), coffee.crema.core.parseMqttCommandJson(json))
@@ -86,3 +86,11 @@ open class MqttCoreBridges {
 
 /** The real bridges. */
 object MqttCore : MqttCoreBridges()
+
+/**
+ * The limits, timings and refusals both shells' MQTT links keep to, from
+ * the core (#652: one copy, in `de1_mqtt`), read once.
+ */
+val mqttLink: coffee.crema.core.MqttLinkConstants by lazy {
+    coreJson.decodeFromString(coffee.crema.core.MqttLinkConstants.serializer(), coffee.crema.core.mqttLinkConstantsJson())
+}

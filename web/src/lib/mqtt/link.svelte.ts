@@ -29,6 +29,7 @@ import {
 	mqttWill,
 	parseMqttCommand
 } from '#lib/wasm/de1_wasm.js';
+import { mqttLink, retryDelayS } from './link-constants.ts';
 import type {
 	MqttCommand,
 	MqttInbound,
@@ -135,22 +136,12 @@ const realClock: MqttLinkClock = {
 	clearInterval: (h) => clearInterval(h as ReturnType<typeof setInterval>)
 };
 
-/** The first retry, and the most a retry waits (spec: 2 s to 60 s). */
-export const FIRST_RETRY_S = 2;
-export const MAX_RETRY_S = 60;
-/** The longest payload the core reads (`de1_mqtt::MAX_PAYLOAD`); longer is refused unread. */
-export const MAX_PAYLOAD = 256;
-/** The largest packet the broker may send this client (MQTT 5): commands are tiny. */
-const MAX_PACKET = 4096;
 /** How often the core's diff runs while connected. */
 const TICK_MS = 1000;
 /** CONNACK codes for a bad username or password, or not authorised (3.1.1: 4, 5; 5: 0x86, 0x87). */
 const AUTH_CODES = new Set([4, 5, 0x86, 0x87]);
 
-/** The delay before retry number `attempt` (0-based), seconds. */
-export function retryDelayS(attempt: number): number {
-	return Math.min(MAX_RETRY_S, FIRST_RETRY_S * 2 ** Math.min(attempt, 10));
-}
+export { retryDelayS };
 
 function call<T>(fn: (json: string) => string, request: unknown): T {
 	return JSON.parse(fn(JSON.stringify(request))) as T;
@@ -279,9 +270,9 @@ export class MqttLink {
 				username: config.username,
 				password: config.password,
 				clean: true,
-				keepalive: 30,
+				keepalive: mqttLink().keepAliveS,
 				reconnectPeriod: 0,
-				connectTimeout: 10_000,
+				connectTimeout: mqttLink().connectTimeoutS * 1000,
 				queueQoSZero: false,
 				resubscribe: false,
 				// mqtt.js's worker timers need a blob: worker, which the CSP refuses.
@@ -289,7 +280,7 @@ export class MqttLink {
 				log: () => {},
 				will: { topic: will.topic, payload: will.payload, qos: will.qos === 1 ? 1 : 0, retain: will.retain },
 				// The broker drops anything bigger rather than send it here.
-				properties: { maximumPacketSize: MAX_PACKET }
+				properties: { maximumPacketSize: mqttLink().maxPacket }
 			});
 		} catch (e) {
 			if (generation !== this.#generation) return;
@@ -419,7 +410,7 @@ export class MqttLink {
 		// The bytes as received, undecoded: the core alone decodes them,
 		// strictly. Past its cap only the length matters, so at most one byte
 		// more crosses the bridge, for the core to refuse unread.
-		const bytes = Array.from(payload.subarray(0, MAX_PAYLOAD + 1));
+		const bytes = Array.from(payload.subarray(0, mqttLink().maxPayload + 1));
 		const pinned = this.#host.pinned();
 		let inbound: MqttInbound;
 		try {

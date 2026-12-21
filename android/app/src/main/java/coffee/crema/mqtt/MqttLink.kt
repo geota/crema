@@ -203,9 +203,9 @@ class MqttLink(
                     clientId = "crema-${cfg.machineId}",
                     username = cfg.username,
                     password = cfg.password,
-                    keepAliveS = KEEP_ALIVE_S,
+                    keepAliveS = mqttLink.keepAliveS.toInt(),
                     will = will,
-                    maxPacket = MAX_PACKET,
+                    maxPacket = mqttLink.maxPacket.toInt(),
                 ),
                 events(gen),
             )
@@ -254,7 +254,8 @@ class MqttLink(
         override fun onMessage(topic: String, payload: ByteArray, retained: Boolean) {
             // Past the core's cap only the length matters: at most one byte
             // more crosses the bridge, for the core to refuse unread.
-            val bytes = if (payload.size > MAX_PAYLOAD + 1) payload.copyOf(MAX_PAYLOAD + 1) else payload
+            val cap = mqttLink.maxPayload.toInt() + 1
+            val bytes = if (payload.size > cap) payload.copyOf(cap) else payload
             scope.launch(dispatcher) {
                 val c = client
                 val cfg = config
@@ -402,21 +403,11 @@ class MqttLink(
     }
 
     companion object {
-        const val FIRST_RETRY_S = 2
-        const val MAX_RETRY_S = 60
-        const val KEEP_ALIVE_S = 30
-
-        /** The longest payload the core reads (`de1_mqtt::MAX_PAYLOAD`); longer is refused unread. */
-        const val MAX_PAYLOAD = 256
-
-        /** The largest packet the broker may send this client (MQTT 5): commands are tiny. */
-        const val MAX_PACKET = 4096
-
         /** How often the core's diff runs while connected. */
         const val TICK_MS = 1000L
 
-        /** The delay before retry number [attempt] (0-based), seconds. */
-        fun retryDelayS(attempt: Int): Int = minOf(MAX_RETRY_S, FIRST_RETRY_S shl minOf(attempt, 10))
+        /** The delay before retry number [attempt] (0-based), seconds: the core's back-off. */
+        fun retryDelayS(attempt: Int): Int = coffee.crema.core.mqttRetryDelayS(attempt.coerceAtLeast(0).toUInt()).toInt()
 
         /** What the hub asked, in a few words. */
         fun commandText(command: MqttCommand, pinned: List<MqttPinnedProfile>): String = when (command) {

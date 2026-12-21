@@ -60,7 +60,7 @@ class MqttCoreTest {
     }
 
     @Test fun `a payload past the cap is refused unread`() {
-        val bytes = ByteArray(MqttLink.MAX_PAYLOAD + 1) { ' '.code.toByte() }.also { it[0] = 'O'.code.toByte(); it[1] = 'N'.code.toByte() }
+        val bytes = ByteArray(mqttLink.maxPayload.toInt() + 1) { ' '.code.toByte() }.also { it[0] = 'O'.code.toByte(); it[1] = 'N'.code.toByte() }
         assertIs<MqttInbound.Refused>(MqttCore.parse(settings, machineId, inputs(MachineState.Sleep), emptyList(), powerTopic(), bytes, false))
     }
 

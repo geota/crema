@@ -40,8 +40,8 @@ internal class HiveMqttClient(
         .serverHost(options.host)
         .serverPort(options.port)
         .transportConfig()
-        .socketConnectTimeout(CONNECT_TIMEOUT_S, TimeUnit.SECONDS)
-        .mqttConnectTimeout(CONNECT_TIMEOUT_S, TimeUnit.SECONDS)
+        .socketConnectTimeout(mqttLink.connectTimeoutS.toLong(), TimeUnit.SECONDS)
+        .mqttConnectTimeout(mqttLink.connectTimeoutS.toLong(), TimeUnit.SECONDS)
         .applyTransportConfig()
         .addDisconnectedListener { ctx ->
             // A drop of a session that was up, not one this side ended.
@@ -137,8 +137,6 @@ internal class HiveMqttClient(
     }
 
     internal companion object {
-        const val CONNECT_TIMEOUT_S = 10L
-
         fun qosOf(p: Publication): MqttQos = if (p.qos.toInt() == 0) MqttQos.AT_MOST_ONCE else MqttQos.AT_LEAST_ONCE
 
         /** A refused sign-in is the password; anything else is the broker not reached. */

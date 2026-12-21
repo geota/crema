@@ -29,13 +29,13 @@ import { passwordVault, type PasswordVault } from './credentials.ts';
 import { mqttInputs } from './inputs.ts';
 import { connectMqtt, MqttLink, type MqttConnect, type MqttLinkHost } from './link.svelte.ts';
 import { runHubCommand } from './commands.ts';
+import { mqttLink } from './link-constants.ts';
 import { getMqttSettings, WEB_USERNAME, type MqttSettingsStore } from './settings.svelte.ts';
 
 /** Why the link isn't running although MQTT is on. */
 export type MqttWaiting = 'password' | 'de1' | 'address' | null;
 
 /** How often to check which DE1 is connected. */
-const ID_POLL_MS = 3000;
 
 /**
  * The DE1's id for the topics: its serial, else this browser's id for the
@@ -192,7 +192,7 @@ export class MqttRuntime {
 		this.#idPoll = setInterval(() => {
 			const id = this.#app ? de1MachineId(this.#app) : null;
 			if (id !== null && id !== this.#machineId) void this.apply();
-		}, ID_POLL_MS);
+		}, mqttLink().idPollMs);
 	}
 
 	/**

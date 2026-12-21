@@ -108,14 +108,11 @@ class MqttCredentialStore(
     }
 }
 
-/** The bytes of a password Crema makes (the core's `PASSWORD_CHARS`). */
-private const val PASSWORD_BYTES = 20
-
 /**
  * A new broker password from [random] (the platform's `SecureRandom`), in
  * the core's format (`xxxx-xxxx-xxxx-xxxx-xxxx`, 100 bits).
  */
 fun generateBrokerPassword(random: SecureRandom = SecureRandom()): String {
-    val bytes = ByteArray(PASSWORD_BYTES).also(random::nextBytes)
+    val bytes = ByteArray(mqttLink.passwordBytes.toInt()).also(random::nextBytes)
     return coffee.crema.core.formatBrokerPassword(bytes)
 }

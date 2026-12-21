@@ -56,7 +56,7 @@ internal class MqttPower(
 
     /** Null when it went out (or the DE1 already was so), else why not. */
     suspend fun run(wake: Boolean, authorized: () -> Boolean): String? {
-        if (!authorized()) return COMMANDS_OFF
+        if (!authorized()) return mqttLink.commandsOff
         return if (wake) wake(authorized) else sleep(authorized)
     }
 
@@ -89,11 +89,11 @@ internal class MqttPower(
         ) {
             intent?.let(core::cancel)
             apply(asked.output)
-            return refusal(asked, wake = false) ?: BUSY
+            return refusal(asked, wake = false) ?: mqttLink.busy
         }
         if (!authorized()) {
             core.cancel(intent)
-            return COMMANDS_OFF
+            return mqttLink.commandsOff
         }
         val token = "mqtt-${++tokens}"
         val admitted = core.admitSleep(intent, token, now())
@@ -117,7 +117,7 @@ internal class MqttPower(
         HeadlessOutcome.READ_ONLY -> "This device doesn't control the DE1"
         HeadlessOutcome.GONE -> "Another power request replaced it"
         HeadlessOutcome.FIRMWARE_UPDATE -> "The DE1 is updating its firmware"
-        HeadlessOutcome.NOT_READY, HeadlessOutcome.BUSY -> if (wake) "The DE1 isn't ready for a wake" else BUSY
+        HeadlessOutcome.NOT_READY, HeadlessOutcome.BUSY -> if (wake) "The DE1 isn't ready for a wake" else mqttLink.busy
     }
 
     /**
@@ -148,8 +148,5 @@ internal class MqttPower(
 
         /** How long a write may wait in the queue (behind a profile upload) before it is dropped. */
         const val WRITE_WAIT_MS = 10_000L
-
-        const val COMMANDS_OFF = "Commands are off in Crema"
-        const val BUSY = "Not while the DE1 is busy"
     }
 }

@@ -162,7 +162,7 @@ class MqttLinkTest {
         events.onMessage("crema/de1-test/power/set", ByteArray(10_000) { 'A'.code.toByte() }, retained = false)
         events.onMessage("crema/de1-test/power/set", "ON".toByteArray(), retained = true)
         runCurrent()
-        assertEquals(listOf(MqttLink.MAX_PAYLOAD + 1, 2), r.core.parsed.map { it.first.size })
+        assertEquals(listOf(mqttLink.maxPayload.toInt() + 1, 2), r.core.parsed.map { it.first.size })
         assertEquals(listOf(false, true), r.core.parsed.map { it.second })
     }
 
