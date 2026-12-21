@@ -55,7 +55,7 @@ class RecipeCaptureVmTest {
         controller.recipeDrainIdleForTest && controller.recipeWorkForTest?.isCompleted != false
     }
 
-    private fun setup(stepCount: Int = 2, arm: Boolean = true): MainViewModel {
+    private fun setup(stepCount: Int = 2, arm: Boolean = true, after: String = ""): MainViewModel {
         val bean = newBean("Example bag", null, null, null, 1).copy(id = bagId, remaining = 40f, bagSize = 40f)
         File(VmHarness.app().filesDir, LibraryStore.FILE_NAME).writeText(coreJson.encodeToString(BeanLibrary.serializer(), BeanLibrary(beans = listOf(bean), activeBeanId = bagId)))
         val vm = VmHarness.build(viewModels)
@@ -74,7 +74,7 @@ class RecipeCaptureVmTest {
         val stale = VmHarness.onMain("pre-arm ordinary snapshot") { store.loadSnapshot() }
         val steps = (0 until stepCount).joinToString(",") { i ->
             """{"id":"s_shot000$i","kind":"shot","profile":{"type":"profile","id":"profile:example","name":"Example"},"doseG":18,"yieldTarget":{"mode":"grams","value":36}}"""
-        }
+        } + after
         VmHarness.onMain("arm through actual controller") {
             controller.armRecipe({ facts ->
                 """{"facts":$facts,"at":{"monoMs":0,"wallMs":100000},"recipe":{"v":1,"id":"recipe:example","name":"Example drink","steps":[$steps],"createdAt":1,"updatedAt":1},"arm":{},"validation":{}}"""
@@ -1045,6 +1045,78 @@ class RecipeCaptureVmTest {
     /** #1040 review 3: a full inbox refuses the next head, which waits in
      * the core; the retry delivers first, then takes the head that waited,
      * until neither moves. */
+    private val waterStep = """,{"id":"s_water001","kind":"water","amount":{"mode":"grams","value":120}}"""
+
+    /** X62 (#1278 review): Start on the water step goes while the espresso
+     *  before it is still being saved (the store held, as a slow save holds
+     *  it), its completion [delivered] to the shell or still on its way. The
+     *  espresso lands with its own step and run, the water on its own step. */
+    private fun startBehindShotInShell(delivered: Boolean) {
+        val vm = setup(stepCount = 1, after = waterStep)
+        val controller = VmHarness.library(vm)
+        val core = VmHarness.bridge(vm)
+        fun view() = obj(core.recipeRunViewJson())
+        val runId = view().getValue("runId").jsonPrimitive.content
+        val shot = pull(vm, 1_000uL, 12_000uL)
+        assertEquals("s_water001", view()["current"]?.jsonPrimitive?.content)
+        assertTrue(coffee.crema.persist.StoreLock.mutex.tryLock(), "the store is free to hold")
+        try {
+            if (delivered) {
+                VmHarness.deliverCoreOutput(vm, shot)
+                VmHarness.drainCoreLane(vm)
+                VmHarness.idleUntil("the espresso queued for saving") { controller.recipeInboxKindsForTest == listOf("shot") }
+            } else assertEquals("shot", core.recipePendingKind(), "the espresso's completion is on its way")
+            assertTrue(VmHarness.rows(vm).isEmpty(), "the espresso isn't saved yet")
+
+            val answer = obj(assertNotNull(VmHarness.onMain("Start on the water step") {
+                controller.recipeStartMachine(runId, "s_water001", 14_000, 114_000)()
+            }))
+            assertNull(answer["refused"], "$answer")
+            VmHarness.deliverCoreOutput(vm, answer.getValue("output").toString())
+            VmHarness.deliverCoreOutput(vm, core.onNotification(NotificationSource.DE1_STATE, byteArrayOf(6, 5), 15_000uL))
+            VmHarness.deliverCoreOutput(vm, core.onNotification(NotificationSource.DE1_STATE, byteArrayOf(2, 0), 30_000uL))
+            if (!delivered) VmHarness.deliverCoreOutput(vm, shot)
+            VmHarness.drainCoreLane(vm)
+        } finally {
+            coffee.crema.persist.StoreLock.mutex.unlock()
+        }
+        controller.retryRecipeCompletionForTest(131_000)
+        waitWork(controller)
+        assertNull(core.recipePendingKind(), "everything handed on")
+        assertEquals(0, controller.recipeContextCountForTest)
+        assertTrue(controller.recipeInboxKindsForTest.isEmpty(), "and saved")
+        val row = VmHarness.rows(vm).single()
+        assertEquals("s_shot0000", stepOf(row), "the espresso keeps its own step")
+        assertEquals(runId, assertNotNull(row.run).jsonObject.getValue("runId").jsonPrimitive.content, "and its own run")
+        val saved = obj(VmHarness.onMain("the run") { controller.runsJson(listOf(runId)) }.single())
+        assertEquals("complete", saved.getValue("status").jsonPrimitive.content)
+        val parts = saved.getValue("parts").jsonArray.map { it.jsonObject }
+        fun part(i: Int, key: String) = parts[i].getValue(key).jsonPrimitive.content
+        assertEquals(listOf("shot" to "s_shot0000", "water" to "s_water001"), parts.indices.map { part(it, "kind") to part(it, "stepId") })
+        assertEquals(row.id, part(0, "shotId"), "the shot part is the espresso")
+        assertEquals(listOf("done", "done"), parts.indices.map { part(it, "status") }, "the water on its own step")
+    }
+
+    @Test fun `a Start while the espresso's completion is on its way loses nothing`() = startBehindShotInShell(delivered = false)
+
+    @Test fun `a Start while the espresso waits to be saved loses nothing`() = startBehindShotInShell(delivered = true)
+
+    /** A capture outage (the inbox can't take the espresso) stops the
+     *  route: Start is refused, as the shot couldn't be kept. */
+    @Test fun `a Start while the espresso can't be stored is refused`() {
+        val vm = setup(stepCount = 1, after = waterStep)
+        val controller = VmHarness.library(vm)
+        val core = VmHarness.bridge(vm)
+        val runId = obj(core.recipeRunViewJson()).getValue("runId").jsonPrimitive.content
+        controller.setRecipeInboxCapacityForTest(0)
+        VmHarness.deliverCoreOutput(vm, pull(vm, 1_000uL, 12_000uL))
+        VmHarness.drainCoreLane(vm)
+        waitWork(controller)
+        assertEquals(1, controller.recipeContextCountForTest, "the espresso's completion is in the shell")
+        val refused = runCatching { VmHarness.onMain("Start on the water step") { controller.recipeStartMachine(runId, "s_water001", 14_000, 114_000) } }
+        assertTrue(refused.isFailure, "refused: $refused")
+    }
+
     @Test fun `a full inbox delivers first and then takes the head that waited`() {
         val vm = setup()
         val controller = VmHarness.library(vm)
