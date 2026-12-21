@@ -1252,7 +1252,8 @@ class HistoryStore(
      */
     private fun nothingPending(): Boolean =
         stage2.pending.let { !it.exists() || it.length() == 0L } &&
-            // X66 PR 2 swaps this for the core's numbered capture entries.
+            // The core's numbered entries not yet in the inbox (X66), the
+            // inbox's, and an older version's journal.
             !recipeBacklog()
 
     /**
