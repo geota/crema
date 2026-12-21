@@ -8310,8 +8310,13 @@ export interface MqttCommandRequest {
 	inputs: MqttInputs;
 	pinned: MqttPinnedProfile[];
 	topic: string;
-	/** The message as received, UTF-8. */
-	payload: string;
+	/**
+	 * The message's bytes as received, undecoded: the core alone decodes
+	 * them, strictly. A shell passes at most the first `MAX_PAYLOAD + 1`
+	 * bytes, so a longer message is refused without the bridge reading
+	 * it all.
+	 */
+	payload: number[];
 	/** The broker flagged it retained. */
 	retained: boolean;
 }

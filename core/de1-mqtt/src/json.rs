@@ -61,8 +61,11 @@ pub struct MqttCommandRequest {
     pub inputs: MqttInputs,
     pub pinned: Vec<MqttPinnedProfile>,
     pub topic: String,
-    /// The message as received, UTF-8.
-    pub payload: String,
+    /// The message's bytes as received, undecoded: the core alone decodes
+    /// them, strictly. A shell passes at most the first `MAX_PAYLOAD + 1`
+    /// bytes, so a longer message is refused without the bridge reading
+    /// it all.
+    pub payload: Vec<u8>,
     /// The broker flagged it retained.
     pub retained: bool,
 }
@@ -180,7 +183,7 @@ pub fn parse_mqtt_command_json(request_json: &str) -> Result<String, String> {
         &r.inputs,
         &r.pinned,
         &r.topic,
-        r.payload.as_bytes(),
+        &r.payload,
         r.retained,
     )?)
 }

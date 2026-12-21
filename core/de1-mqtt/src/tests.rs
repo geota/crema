@@ -880,6 +880,67 @@ fn only_ascii_whitespace_is_trimmed_and_a_name_matches_exactly() {
     );
 }
 
+/// Raw bytes on a command topic, otherwise as `command`.
+fn command_bytes(now: &MqttInputs, leaf: &str, payload: &[u8]) -> MqttInbound {
+    parse_mqtt_command(
+        &settings(),
+        ID,
+        now,
+        &pinned(),
+        &format!("crema/{ID}/{leaf}"),
+        payload,
+        false,
+    )
+    .unwrap()
+}
+
+#[test]
+fn invalid_utf8_is_refused_never_repaired() {
+    // A pinned name with U+FFFD in it: lossy decoding would turn the broken
+    // bytes into that character and pick it.
+    let pins = vec![MqttPinnedProfile {
+        id: "p-r".into(),
+        name: "Blend \u{FFFD}".into(),
+    }];
+    let idle = at(MachineState::Idle, MqttReadiness::Ready);
+    let topic = format!("crema/{ID}/profile/set");
+    let inbound =
+        parse_mqtt_command(&settings(), ID, &idle, &pins, &topic, b"Blend \xff", false).unwrap();
+    assert_eq!(refused(&inbound), Some("The message isn't valid UTF-8"));
+    // Its valid spelling is the pin.
+    let valid = "Blend \u{FFFD}".as_bytes();
+    assert!(matches!(
+        parse_mqtt_command(&settings(), ID, &idle, &pins, &topic, valid, false).unwrap(),
+        MqttInbound::Run { .. }
+    ));
+    let asleep = at(MachineState::Sleep, MqttReadiness::Asleep);
+    assert_eq!(
+        refused(&command_bytes(&asleep, "power/set", b"O\xffN")),
+        Some("The message isn't valid UTF-8")
+    );
+    // Home Assistant's status: broken bytes are not "online".
+    let status = parse_mqtt_command(
+        &settings(),
+        ID,
+        &idle,
+        &pinned(),
+        "homeassistant/status",
+        b"online\xff",
+        false,
+    )
+    .unwrap();
+    assert_eq!(status, MqttInbound::NotOurs);
+}
+
+#[test]
+fn mid_shot_a_pinned_and_an_unknown_name_get_the_same_answer() {
+    let brewing = at(MachineState::Espresso, MqttReadiness::Brewing);
+    let pinned_name = command(&brewing, "profile/set", "Other Profile");
+    let unknown = command(&brewing, "profile/set", "Not A Pinned Name");
+    assert_eq!(refused(&pinned_name), Some("Not while the DE1 is busy"));
+    assert_eq!(pinned_name, unknown);
+}
+
 #[test]
 fn power_never_maps_to_the_remotes_plain_wake_or_sleep() {
     // The remote path's Wake is Stop's write; MQTT's power commands carry
@@ -952,7 +1013,7 @@ fn the_json_bridges_round_trip() {
         "inputs": at(MachineState::Sleep, MqttReadiness::Asleep),
         "pinned": pinned(),
         "topic": "crema/de1-0042/power/set",
-        "payload": "ON",
+        "payload": b"ON",
         "retained": false,
     });
     let inbound = parse_mqtt_command_json(&command.to_string()).unwrap();
@@ -960,6 +1021,15 @@ fn the_json_bridges_round_trip() {
         inbound,
         r#"{"type":"Run","content":{"command":{"type":"WakeIfAsleep"}}}"#
     );
+    // Bytes cross undecoded, so broken UTF-8 reaches the core's strict check.
+    let mut broken = command.clone();
+    broken["payload"] = json!([b'O', 0xff, b'N']);
+    let inbound: MqttInbound =
+        serde_json::from_str(&parse_mqtt_command_json(&broken.to_string()).unwrap()).unwrap();
+    assert_eq!(refused(&inbound), Some("The message isn't valid UTF-8"));
+    // A byte that isn't one is malformed.
+    broken["payload"] = json!([256]);
+    assert!(parse_mqtt_command_json(&broken.to_string()).is_err());
     assert_eq!(
         mqtt_machine_id_json(r#"{"serial":"DE1-7"}"#).unwrap(),
         r#""de1-7""#
