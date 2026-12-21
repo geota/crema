@@ -5963,6 +5963,9 @@ class MainViewModel @JvmOverloads constructor(
             -> library.eraseStored(eraser)
             coffee.crema.persist.Eraser.RECIPES -> none.also { guided.eraseStoredData() }
             coffee.crema.persist.Eraser.SETTINGS -> none.also { settings.erase() }
+            coffee.crema.persist.Eraser.WAKE_ALARM -> kotlinx.coroutines.withContext(Dispatchers.IO) {
+                if (coffee.crema.headless.WakeAlarms.erase(getApplication())) none else listOf(coffee.crema.headless.WakeAlarms.FILE)
+            }
             coffee.crema.persist.Eraser.MAINTENANCE -> none.also { maintenance.eraseStored(freshMaintenance) }
             coffee.crema.persist.Eraser.SAW_MODEL -> none.also { sawModelStore.erase() }
             coffee.crema.persist.Eraser.FLOW_CALIBRATION -> none.also { flowCalibrationStore.erase() }
@@ -5980,6 +5983,7 @@ class MainViewModel @JvmOverloads constructor(
             coffee.crema.persist.Eraser.RELAY -> none.also { proxy.eraseRelayData() }
             coffee.crema.persist.Eraser.SCREENSAVER -> saver.eraseLocked()
             coffee.crema.persist.Eraser.BLE_CAPTURES -> none.also { kotlinx.coroutines.withContext(Dispatchers.IO) { bleRecorder.eraseCaptures() } }
+            coffee.crema.persist.Eraser.CRASH_REPORTS -> kotlinx.coroutines.withContext(Dispatchers.IO) { coffee.crema.diag.CrashReporter.erase(getApplication()) }
         }
     }
 

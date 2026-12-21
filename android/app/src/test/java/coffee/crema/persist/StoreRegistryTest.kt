@@ -5,6 +5,7 @@ import coffee.crema.MainSources
 import coffee.crema.core.Container
 import coffee.crema.core.ContainerShape
 import coffee.crema.core.UsualScale
+import coffee.crema.maintenance.defaultMaintenanceState
 import coffee.crema.settings.AppPrefs
 import coffee.crema.ui.BackupGate
 import coffee.crema.ui.BackupSnapshot
@@ -121,7 +122,14 @@ class StoreRegistryTest {
             shots: Boolean = false,
             runs: Boolean = false,
             prefs: AppPrefs = AppPrefs(),
-        ) = BackupGate(customs, state, pinned, emptySet(), if (recipes) listOf(JsonPrimitive("{}")) else emptyList(), shots, runs, prefs, coreJson)
+            visualizer: coffee.crema.core.VisualizerSyncPrefs = DEFAULT_VISUALIZER_SYNC_PREFS,
+            flow: String? = null,
+            deleted: List<coffee.crema.core.DeletedShot> = emptyList(),
+        ) = BackupGate(
+            customs, state, pinned, emptySet(), if (recipes) listOf(JsonPrimitive("{}")) else emptyList(), shots, runs, prefs, coreJson,
+            visualizer, flow, deleted,
+        )
+        val fresh = defaultMaintenanceState(1_700_000_000_000L)
 
         // A device with only one section's data: by the section.
         val only = mapOf(
@@ -138,8 +146,15 @@ class StoreRegistryTest {
             BackupSection.PROFILE_META to gate(pinned = setOf("builtin:a")),
             BackupSection.RECIPE_META to gate(MainUiState(brewLibrary = BrewLibraryUi(hiddenBuiltinRecipes = setOf("recipe:a")))),
             BackupSection.SETTINGS to gate(prefs = AppPrefs(themeMode = "light")),
+            // Each once it differs from a new install (#1273), as on web.
+            BackupSection.MAINTENANCE to gate(MainUiState(maintenance = fresh.copy(totalLitres = 5.0))),
+            BackupSection.VISUALIZER_PREFS to gate(visualizer = DEFAULT_VISUALIZER_SYNC_PREFS.copy(includeNotes = true)),
+            BackupSection.FLOW_CALIBRATION to gate(flow = """{"machines":{"1790":{"rows":[{"seq":1}],"nextSeq":2,"checks":{}}}}"""),
+            BackupSection.DELETED_SHOTS to gate(deleted = listOf(coffee.crema.core.DeletedShot(completedAt = 1L, beanName = "placeholder bag", deletedAt = 2L))),
         )
         assertFalse(gate().holdsAnything(), "a new install has nothing to back up")
+        assertFalse(gate(MainUiState(maintenance = fresh)).holdsAnything(), "nor with its maintenance log stamped now")
+        assertFalse(gate(flow = """{"machines":{"1790":{"rows":[],"nextSeq":1,"checks":{}}}}""").holdsAnything(), "nor with a ledger that has no rows")
         for (section in Store.backupSections) {
             val alone = only[section]
             if (alone == null) {
@@ -160,5 +175,38 @@ class StoreRegistryTest {
         )
         val walked = setOf(BackupSection.SHOTS, BackupSection.RUNS, BackupSection.PHOTOS)
         assertEquals(emptyList(), (Store.backupSections - walked).map { it.key }.filterNot { it in envelope }, "a section the envelope leaves out")
+    }
+
+    @Test
+    fun `a maintenance log counts once it differs from a new install`() {
+        val fresh = defaultMaintenanceState(1_700_000_000_000L)
+        assertTrue(coffee.crema.ui.maintenanceIsFresh(fresh, coreJson), "stamped at its own now")
+        assertTrue(coffee.crema.ui.maintenanceIsFresh(defaultMaintenanceState(0L), coreJson))
+        val changed = mapOf(
+            "a task marked done" to fresh.copy(cleanAtMs = fresh.cleanAtMs - 60_000),
+            "water counted" to fresh.copy(totalLitres = 0.5),
+            "a shot counted" to fresh.copy(shotCount = 1u),
+            "an interval changed" to fresh.copy(cleanIntervalHours = fresh.cleanIntervalHours + 24),
+            "a reminder off" to fresh.copy(filterEnabled = false),
+        )
+        for ((what, state) in changed) assertFalse(coffee.crema.ui.maintenanceIsFresh(state, coreJson), what)
+    }
+
+    /** Each part of a restore plan names, for Drive's pre-damage copy, every store holding the section it writes (#1273: a grinders-only restore named none). */
+    @Test
+    fun `a plan part that writes a section names every store that holds it`() {
+        val partOf = mapOf(
+            BackupSection.PROFILES to PlanPart.PROFILES, BackupSection.BEANS to PlanPart.BEANS,
+            BackupSection.ROASTERS to PlanPart.ROASTERS, BackupSection.GRINDERS to PlanPart.GRINDERS,
+            BackupSection.CONTAINERS to PlanPart.CONTAINERS, BackupSection.RECIPES to PlanPart.RECIPES,
+            BackupSection.CUSTOM_METHODS to PlanPart.CUSTOM_METHODS, BackupSection.RECIPE_META to PlanPart.RECIPE_META,
+            BackupSection.PROFILE_META to PlanPart.PROFILE_META, BackupSection.SETTINGS to PlanPart.SETTINGS,
+            BackupSection.MAINTENANCE to PlanPart.MAINTENANCE,
+        )
+        assertEquals(PlanPart.entries.toSet(), partOf.values.toSet(), "a plan part with no section")
+        val missing = Store.entries.flatMap { store ->
+            store.backup.mapNotNull(partOf::get).filterNot { it in store.restore?.writtenBy.orEmpty() }.map { "$store: $it" }
+        }
+        assertEquals(emptyList(), missing, "a store a plan part writes that it doesn't name")
     }
 }

@@ -57,6 +57,10 @@ internal class BackupGate(
     private val hasRuns: Boolean,
     private val prefs: AppPrefs,
     private val json: Json,
+    private val visualizerPrefs: VisualizerSyncPrefs = DEFAULT_VISUALIZER_SYNC_PREFS,
+    /** The flow-calibration ledger (#673), the core's blob, or null. */
+    private val flowCalibration: String? = null,
+    private val deletedShots: List<coffee.crema.core.DeletedShot> = emptyList(),
 ) {
     /** Whether [section] holds something worth a backup on its own. */
     fun holds(section: BackupSection): Boolean = when (section) {
@@ -77,16 +81,37 @@ internal class BackupGate(
         BackupSection.SETTINGS -> !coffee.crema.core.commonIsPristine(
             json.encodeToString(CommonSettings.serializer(), prefs.toCommonSettings()),
         ) || prefs.qcGrind != null
-        // Not on their own, as on web: a new install has its maintenance log and
-        // sync preferences, and the photos and the deleted-shots list go with
-        // the bags and shots they belong to. The flow calibration is the DE1's.
-        BackupSection.MAINTENANCE, BackupSection.VISUALIZER_PREFS, BackupSection.FLOW_CALIBRATION,
-        BackupSection.DELETED_SHOTS, BackupSection.PHOTOS,
-        -> false
+        // Each once it holds something a new install doesn't, as on web.
+        BackupSection.MAINTENANCE -> !maintenanceIsFresh(state.maintenance, json)
+        BackupSection.VISUALIZER_PREFS -> visualizerPrefs != DEFAULT_VISUALIZER_SYNC_PREFS
+        BackupSection.FLOW_CALIBRATION -> coffee.crema.settings.FlowCalibrationStore.rowCount(flowCalibration) > 0
+        BackupSection.DELETED_SHOTS -> deletedShots.isNotEmpty()
+        // A photo is a bag's, so the bag already counts.
+        BackupSection.PHOTOS -> false
     }
 
     /** Whether a backup made now holds anything. */
     fun holdsAnything(): Boolean = Store.backupSections.any(::holds)
+}
+
+/** The "last done" stamps, which a new install sets to the moment it starts. */
+private val MAINTENANCE_STAMPS = setOf("cleanAtMs", "filterAtMs", "descaleAtMs", "screenAtMs")
+
+/**
+ * Whether [state] is as a new install leaves it ([defaultMaintenanceState]):
+ * nothing counted, the default intervals and reminders. Its stamps aren't
+ * compared with the default's, as a new install stamps them with its own
+ * "now", but they must all be that one moment: a task marked done since moves
+ * one. Web's `maintenanceIsFresh`.
+ */
+internal fun maintenanceIsFresh(state: MaintenanceState, json: Json): Boolean {
+    val stamps = listOfNotNull(state.cleanAtMs, state.filterAtMs, state.descaleAtMs, state.screenAtMs)
+    if (stamps.toSet().size > 1) return false
+    // An absent field, null and an empty list all read as unset.
+    fun fields(s: MaintenanceState) = json.encodeToJsonElement(MaintenanceState.serializer(), s).jsonObject
+        .filterKeys { it !in MAINTENANCE_STAMPS }
+        .filterValues { it !is JsonNull && !(it is JsonArray && it.isEmpty()) }
+    return fields(state) == fields(defaultMaintenanceState(0L))
 }
 
 /**

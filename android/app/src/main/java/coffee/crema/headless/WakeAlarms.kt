@@ -275,6 +275,23 @@ internal object WakeAlarms {
         pi.cancel()
     }
 
+    /**
+     * Erase all data: neither alarm stays armed, and nothing is kept of the
+     * DE1 it was armed for, the schedule or the latch. True when the file is
+     * empty; a later prefs save starts it again, as on a new install.
+     */
+    @Synchronized
+    fun erase(context: Context): Boolean {
+        runCatching { cancel(context) }
+        runCatching {
+            backstopIntent(context, PendingIntent.FLAG_NO_CREATE)?.let { pi ->
+                runCatching { alarms(context)?.cancel(pi) }
+                pi.cancel()
+            }
+        }
+        return runCatching { file(context).edit().clear().commit() }.getOrDefault(false)
+    }
+
     /** The prefs as committed: never a backup, a migration or a default. */
     private fun committedPlan(context: Context): Plan? {
         val read = SafeFile.peek(File(context.filesDir, SettingsStore.FILE_NAME)) { decodePrefs(coreJson, it) }

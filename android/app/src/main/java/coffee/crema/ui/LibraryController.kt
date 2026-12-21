@@ -2784,7 +2784,13 @@ class LibraryController(
         // Every row the store holds (#310 A3b), each read whole one at a time by the walk.
         val shots = historyRows()
         // "Nothing to back up" only when no section the stores fill holds anything ([BackupGate]).
-        val gate = BackupGate(customs, s, pinnedIds, hiddenIds, userRecipes, hasShots = shots.isNotEmpty(), hasRuns = hasRuns, prefs = currentPrefs(), json = json)
+        // The flow-calibration ledger (#673): the core's copy, seeded at startup.
+        val flowCalibration = runCatching { bridge.flowCalibrationJson() }.getOrNull()
+        val visualizerPrefs = visualizer.backupPrefs()
+        val gate = BackupGate(
+            customs, s, pinnedIds, hiddenIds, userRecipes, hasShots = shots.isNotEmpty(), hasRuns = hasRuns, prefs = currentPrefs(), json = json,
+            visualizerPrefs = visualizerPrefs, flowCalibration = flowCalibration, deletedShots = deletedShots,
+        )
         if (!gate.holdsAnything()) {
             if (!quiet) notify("Nothing to back up yet")
             return null
@@ -2793,12 +2799,11 @@ class LibraryController(
         val missingCurves = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
         val full: (ShotRow) -> coffee.crema.history.StoredShot = { historyStore.loadFull(it, missingCurves) }
         return BackupSnapshot(
-            customs, s, pinnedIds, hiddenIds, currentPrefs(), visualizer.backupPrefs(), userRecipes,
+            customs, s, pinnedIds, hiddenIds, currentPrefs(), visualizerPrefs, userRecipes,
             shots = shots,
             full = full,
             missingCurves = missingCurves,
-            // The flow-calibration ledger (#673): the core's copy, seeded at startup.
-            flowCalibration = runCatching { bridge.flowCalibrationJson() }.getOrNull(),
+            flowCalibration = flowCalibration,
             // The deleted-shots ledger (#944, X28); loaded before a backup is built.
             deletedShots = deletedShots,
             // On history.db (#310 A5) the backup walks the store's export walk, which holds a
