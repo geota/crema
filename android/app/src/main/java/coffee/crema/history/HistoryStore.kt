@@ -500,7 +500,7 @@ class HistoryStore(
             when (val s = stage2.state()) {
                 is Stage2State.Done -> {
                     onStage2 = true
-                    if (s.rebuilt) rebuildStage2Marker(s.generation)
+                    if (s.rebuilt) rebuildStage2Marker(s.generation) else realignDoneRecord(s.generation)
                     openAuth(s.generation)
                     return
                 }
@@ -955,6 +955,8 @@ class HistoryStore(
     private fun mergePending(db: SQLiteDatabase) {
         if (!pendingFile.exists()) return
         val entries = journalEntries()
+        // A line that kept its curve writes it first; one that won't keeps the journal for the next launch.
+        for (e in entries) e.put?.let(::journalCurveLanded)
         tables.write(db) {
             for (e in entries) {
                 e.delete?.let { id ->
@@ -1201,32 +1203,54 @@ class HistoryStore(
             lostAuth("The shot history's database $problem.")
             return
         }
+        // Attached first: late rows and stage 2's journal land in generation n, in the
+        // shape they were written for, so nothing flat is ever replayed into the upgrade's file.
+        attachAuth(generation, db, forceLate = false)
         if (rowUpgradeDue(db)) {
-            // Not the store's yet: the upgrade copies it first, and until it ends a
+            // Not the store's for now: the upgrade copies it first, and until it ends a
             // write waits in stage 2's journal (#1262).
-            HistoryAuthority.hold(f, db)
-            STAGE2_IN_PROCESS = stage2.marker.absolutePath
+            auth?.detach()
+            auth = null
             pendingUpgrade = generation to db
             mode = Mode.BLOCKED
             health = HistoryHealth.OK
             lastError = null
-            return
         }
-        attachAuth(generation, db, forceLate = false)
     }
 
     /** The truth file opened at boot and not attached, while the row upgrade runs on it. */
     private var pendingUpgrade: Pair<Int, HistoryDbBridge>? = null
 
-    /** Whether [db], the truth file just opened, is due the row upgrade: on, writable, not yet in the core's shape, and past any backoff. */
+    /**
+     * Whether [db], the truth file just opened, is due the row upgrade: on,
+     * writable, not yet in the core's shape, past any backoff, and no recipe
+     * capture on its way in. A capture is stamped with its file's generation:
+     * one waiting when the truth moves to the next would be refused, so the
+     * upgrade waits for a boot with none (#1262).
+     */
     private fun rowUpgradeDue(db: HistoryDbBridge): Boolean {
-        if (!rowUpgradeEnabled) return false
+        if (!rowUpgradeEnabled || !nothingPending()) return false
         return runCatching {
+            val m = (stage2.readMarker() as? coffee.crema.persist.SafeLoad.Loaded)?.value
             db.now { it.health() }.writable &&
                 db.now { it.metaValue(ROW_SHAPE_KEY) } != ROW_SHAPE_CORE &&
-                ((stage2.readMarker() as? coffee.crema.persist.SafeLoad.Loaded)?.value?.upgradeNextTryAtMs ?: 0L) <= now()
+                (m?.upgradeNextTryAtMs ?: 0L) <= now() &&
+                // Short of space last time: not until there's what it needed.
+                freeSpace() >= (m?.upgradeNeedBytes ?: 0L)
         }.getOrDefault(false)
     }
+
+    /**
+     * Nothing waiting to be saved, so the row upgrade may start (#1262): stage
+     * 2's journal drained into the truth file (a line that didn't land stays,
+     * and the upgrade waits for a boot that lands it), and no recipe capture
+     * on its way in (one is stamped with its file's generation, which the
+     * upgrade moves on from).
+     */
+    private fun nothingPending(): Boolean =
+        stage2.pending.let { !it.exists() || it.length() == 0L } &&
+            // X66 PR 2 swaps this for the core's numbered capture entries.
+            !recipeBacklog()
 
     /**
      * The row upgrade (#1262), outside the lock: the store is blocked meanwhile,
@@ -1259,13 +1283,22 @@ class HistoryStore(
                 is UpgradeOutcome.Failed -> {
                     val done = upgrade.doneGeneration
                     if (done != null) {
-                        // The copy said done before what failed: it is the truth, as the flip's would be.
+                        // The copy said done before what failed. It becomes the truth only once
+                        // the marker names it: a write to it before then would be lost to a boot
+                        // that reads the marker (still n).
                         persistLine("the row upgrade failed after its copy was done (${out.why}): on to ${stage2.db(done).name}")
                         HistoryAuthority.closeHeld(db)
                         rebuildStage2Marker(done)
-                        openAuth(done)
+                        if (markerNames(done)) {
+                            openAuth(done)
+                        } else {
+                            // Stay on n, blocked: writes wait in stage 2's journal, and the next start
+                            // opens n (the marker's) and tries again. The done-record goes back to n too.
+                            runCatching { stage2.writeDone(generation, now()) }.onFailure { persistLine("stage 2 done-record: ${it.message}") }
+                            unavailable("There isn't enough space to finish updating the shot history. Free some space, then restart Crema.")
+                        }
                     } else {
-                        rowUpgradeFailed(out.why)
+                        rowUpgradeFailed(out.why, out.needBytes)
                         attachAuth(generation, db, forceLate = false)
                     }
                 }
@@ -1273,15 +1306,19 @@ class HistoryStore(
         }
     }
 
-    /** The row upgrade didn't pass: the truth file stays, and the marker keeps the backoff. */
-    private fun rowUpgradeFailed(why: String) {
+    /** The row upgrade didn't pass: the truth file stays, and the marker keeps the backoff and the space it ran short of ([needBytes], or 0). */
+    private fun rowUpgradeFailed(why: String, needBytes: Long = 0) {
         persistLine("the row upgrade failed: $why")
         val m = (stage2.readMarker() as? coffee.crema.persist.SafeLoad.Loaded)?.value ?: return
         val failures = m.upgradeFailures + 1
         val next = if (failures < 3) 0L else now() + DAY_MS
-        runCatching { stage2.writeMarker(m.copy(upgradeFailures = failures, upgradeNextTryAtMs = next, upgradeError = why)) }
+        runCatching { stage2.writeMarker(m.copy(upgradeFailures = failures, upgradeNextTryAtMs = next, upgradeError = why, upgradeNeedBytes = needBytes)) }
             .onFailure { persistLine("stage 2 marker: ${it.message}") }
     }
+
+    /** Whether the marker, as a boot reads it, names [generation] done. */
+    private fun markerNames(generation: Int): Boolean =
+        (stage2.readMarker() as? coffee.crema.persist.SafeLoad.Loaded)?.let { it.recoveredFrom == null && it.value.state == STAGE2_DONE && it.value.generation == generation } == true
 
     /** [db] is open and checked: late rows, the stage-2 journal, then the store reads and writes it. */
     private fun attachAuth(generation: Int, db: HistoryDbBridge, forceLate: Boolean) {
@@ -1303,19 +1340,48 @@ class HistoryStore(
     private fun mergePendingAuth(a: HistoryAuthority) {
         if (!stage2.pending.exists()) return
         for (e in journalEntries()) {
-            e.delete?.let { id -> a.deleteNow(listOf(id)) }
-            val row = e.put ?: continue
-            val held = a.db.now { it.get(listOf(row.id)) }.firstOrNull()?.let { r ->
-                runCatching { tables.decodeRow(r.rowJson) }.getOrNull()?.let { d ->
-                    val (p, b) = a.heavy(row.id)
-                    d.copy(shot = d.shot.copy(profile = p, brewSeries = b))
+            try {
+                e.delete?.let { id -> a.deleteNow(listOf(id)) }
+                val row = e.put?.let(::journalCurveLanded) ?: continue
+                val held = a.db.now { it.get(listOf(row.id)) }.firstOrNull()?.let { r ->
+                    runCatching { tables.decodeRow(r.rowJson) }.getOrNull()?.let { d ->
+                        val (p, b) = a.heavy(row.id)
+                        d.copy(shot = d.shot.copy(profile = p, brewSeries = b))
+                    }
                 }
+                val fill = e.fillProfile?.takeIf { held?.shot?.profile == null }
+                a.write(listOf(row.copy(samples = emptyList()) to journaledSummary(row, held)), fill?.let { mapOf(row.id to it) }.orEmpty())
+            } catch (x: SimulatedCrash) {
+                throw x
+            } catch (x: Throwable) {
+                // A failure of the moment (the disk, the file): the journal stays whole for the next
+                // launch, in order, as its lines put and delete by id. A line refused for what it
+                // holds would be refused at every launch: kept aside, so the lines after it land.
+                if (journalLineRetried(x)) throw x
+                persistLine("stage 2 journal: ${e.id} not written (${x.message}); kept in ${Stage2Files.REFUSED_NAME}")
+                runCatching { File(stage2.pending.parentFile, Stage2Files.REFUSED_NAME).appendText(json.encodeToString(JournalEntry.serializer(), e) + "\n") }
+                    .onFailure { throw x }
             }
-            val fill = e.fillProfile?.takeIf { held?.shot?.profile == null }
-            a.write(listOf(row.copy(samples = emptyList()) to journaledSummary(row, held)), fill?.let { mapOf(row.id to it) }.orEmpty())
         }
         if (!stage2.pending.delete()) runCatching { SafeFile.write(stage2.pending, "", keepBackup = false) }
         journaled = emptySet()
+    }
+
+    /** Whether [x], a journal line's failure, is of the moment (I/O, the database, space), so the line is tried again at the next launch. */
+    private fun journalLineRetried(x: Throwable): Boolean = generateSequence(x) { it.cause }.take(16).any {
+        it is java.io.IOException || it is HistoryDbException || it is android.database.SQLException
+    }
+
+    /**
+     * [row], a journal line's put, with its curve on disk: a line that kept its
+     * curve (its series file didn't write when it was journaled) writes it now,
+     * and the curve goes on as the series file. Throws when it still won't write.
+     */
+    private fun journalCurveLanded(row: StoredShot): StoredShot {
+        if (row.samples.isEmpty()) return row
+        if (!series.write(row.id, row.samples)) throw java.io.IOException("the curve of ${row.id} couldn't be written")
+        onDisk += row.id
+        return row
     }
 
     /** The rows from `history.db`, as [sqlLoad] reads `shots.db`'s. */
@@ -1345,6 +1411,19 @@ class HistoryStore(
         lostChoices = authChoices()
     }
 
+    /**
+     * The marker, read whole, names [generation]: a done-record naming
+     * another (a row upgrade whose marker write failed after its done-record's,
+     * or a kill between them) is written again to match, so a marker lost
+     * later isn't rebuilt from it onto a file the store hasn't written since.
+     */
+    private fun realignDoneRecord(generation: Int) {
+        val d = (stage2.readDone() as? coffee.crema.persist.SafeLoad.Loaded)?.value ?: return
+        if (d.state == STAGE2_DONE && d.generation != generation) {
+            runCatching { stage2.writeDone(generation, now()) }.onFailure { persistLine("stage 2 done-record: ${it.message}") }
+        }
+    }
+
     /** The marker or done-record was missing: both written again from what the files say (S9). */
     private fun rebuildStage2Marker(generation: Int) {
         // Each on its own: a done-record that won't write still leaves the marker (REVIEW-475 N2).
@@ -1352,6 +1431,7 @@ class HistoryStore(
             if ((stage2.readDone() as? coffee.crema.persist.SafeLoad.Loaded)?.value?.state != STAGE2_DONE) stage2.writeDone(generation, now())
         }.onFailure { persistLine("stage 2 done-record rebuild: ${it.message}") }
         runCatching {
+            stage2.keepDamagedMarkerAside { persistLine("stage 2 marker: $it") }
             stage2.writeMarker(Stage2Marker(STAGE2_DONE, generation = generation, atMs = now()))
         }.onFailure { persistLine("stage 2 marker rebuild: ${it.message}") }
     }
@@ -2760,7 +2840,8 @@ class HistoryStore(
         }
         val ok = landed { writeRows(writes, curveless = curveless) } || writes.map { one ->
             // The batch failed (a full disk, say): each row alone, as it may fit, then the journal.
-            landed { writeRows(listOf(one), curveless = curveless) } || journalRow(one.shot).let { false }
+            // A curve that didn't reach its file goes in the line too, so a kill can't leave the row without it.
+            landed { writeRows(listOf(one), curveless = curveless) } || journalRow(one.shot, keepCurve = one.row.id in curveless).let { false }
         }.all { it }
         helper?.handler?.quarantined?.let {
             // SQLite found the file damaged mid-session and its handler kept it aside.
@@ -2917,17 +2998,18 @@ class HistoryStore(
         for (row in fresh) {
             val st = staged[row.id]
             val shot = st?.let(row::joined) ?: row.light()
-            if (shot.samples.isNotEmpty() && series.write(row.id, shot.samples)) onDisk += row.id
-            journalRow(shot)
+            val curveOnDisk = shot.samples.isEmpty() || series.write(row.id, shot.samples).also { if (it) onDisk += row.id }
+            // A curve that didn't reach its file goes in the line, so a kill can't leave the row without it.
+            journalRow(shot, keepCurve = !curveOnDisk)
             seen[row.id] = row
             if (st != null) journaledStage[row.id] = st
         }
         return false
     }
 
-    /** Append [row] (without its series) to `history-pending.jsonl` as a `put`. True when it's on disk. */
-    private fun journalRow(row: StoredShot, fillProfile: JsonObject? = null): Boolean =
-        appendJournal(JournalEntry(put = row.copy(samples = emptyList()), fillProfile = fillProfile)).also { if (it) journaled = journaled + row.id }
+    /** Append [row] (without its series, unless [keepCurve]) to `history-pending.jsonl` as a `put`. True when it's on disk. */
+    private fun journalRow(row: StoredShot, fillProfile: JsonObject? = null, keepCurve: Boolean = false): Boolean =
+        appendJournal(JournalEntry(put = if (keepCurve) row else row.copy(samples = emptyList()), fillProfile = fillProfile)).also { if (it) journaled = journaled + row.id }
 
     /** Append a `delete` line for each of [ids]: a delete made while the store was out of reach (S1). */
     private fun journalDeletes(ids: Collection<String>) {

@@ -15,14 +15,27 @@ import kotlin.test.assertNotNull
 object FlatHistoryFixture {
     const val ROWS = 24
 
-    /** The shots it holds, as that build saved them: each machine shot's profile a built-in, as the core captures it. */
+    /**
+     * The shots it holds, as that build saved them: each machine shot's
+     * profile a built-in, as the core captures it. Every sixth curve is in an
+     * older build's form: no frame numbers, and a scale and resistance
+     * reading 0 at the start.
+     */
     fun shots(): List<StoredShot> {
         val builtins = (coreJson.parseToJsonElement(coffee.crema.core.builtinCremaProfiles()) as JsonArray)
             .map { coreJson.parseToJsonElement(coffee.crema.core.cremaProfileToWire(it.toString())) as JsonObject }
         return HistoryFixtures.rows(ROWS, samplesPer = 24, start = 1_790_000_000_000L).mapIndexed { i, s ->
-            if (s.profile == null) s else s.copy(profile = builtins[i % builtins.size])
+            val profiled = if (s.profile == null) s else s.copy(profile = builtins[i % builtins.size])
+            if (i % 6 != 3) profiled else profiled.copy(samples = profiled.samples.mapIndexed { k, x -> oldForm(x, k == 0) })
         }
     }
+
+    private fun oldForm(s: coffee.crema.ui.TelemetrySample, first: Boolean) = s.copy(
+        frameNumber = null,
+        weight = if (first) 0f else s.weight,
+        weightFlow = if (first) 0f else s.weightFlow,
+        resistance = if (first) 0f else s.resistance,
+    )
 
     /** Its files into [filesDir], as a device holding it has them. */
     fun plant(filesDir: File) {
@@ -41,7 +54,8 @@ object FlatHistoryFixture {
      * match, else what differs.
      */
     fun mismatch(got: StoredShot, expected: StoredShot): String? = when {
-        got.samples != expected.samples -> "${expected.id}: curve (${got.samples.size} samples, ${expected.samples.size} expected)"
+        // As the core's shape holds a sample (wireSample: frame null is 0, a channel at 0 is none).
+        got.samples.map { coffee.crema.visualizer.wireSample(it) } != expected.samples.map { coffee.crema.visualizer.wireSample(it) } -> "${expected.id}: curve (${got.samples.size} samples, ${expected.samples.size} expected)"
         got.profile != expected.profile -> "${expected.id}: profile"
         got.brewSeries != expected.brewSeries -> "${expected.id}: brew series"
         else -> HistoryRowUpgrade.diff(bare(got), bare(expected))?.let { "${expected.id}: $it" }

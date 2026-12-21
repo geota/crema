@@ -118,6 +118,11 @@ internal class HistoryAuthority(
         runCatching { db.now { it.closeAll() } }
     }
 
+    /** This authority is done with, its file left open and held: the row upgrade (#1262) takes it over. */
+    fun detach() = synchronized(HELD) {
+        SOURCES.entries.removeAll { it.value.first === db }
+    }
+
     companion object {
         /** Rows per page of a load. */
         const val PAGE = 500

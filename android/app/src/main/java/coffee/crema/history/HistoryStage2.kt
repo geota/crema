@@ -45,6 +45,8 @@ internal data class Stage2Marker(
     val upgradeFailures: Int = 0,
     val upgradeNextTryAtMs: Long = 0,
     val upgradeError: String? = null,
+    /** Free space the row upgrade ran short of: it doesn't try again until there is this much. */
+    val upgradeNeedBytes: Long = 0,
 )
 
 /** `history-sqlite/done.json`: a second record of `done` (M8). */
@@ -126,6 +128,16 @@ internal class Stage2Files(filesDir: File, private val json: Json) {
     fun readDone(): SafeLoad<DoneRecord> = SafeFile.peek(done) { json.decodeFromString(DoneRecord.serializer(), it) }
 
     fun writeMarker(m: Stage2Marker) = SafeFile.write(marker, json.encodeToString(Stage2Marker.serializer(), m))
+
+    /**
+     * Loads the marker as a store loads its file: a damaged one is kept aside
+     * as `<name>.corrupt-<ms>` (SPEC §11: "renamed aside at most, never
+     * deleted"). For a rebuild, before it writes over the marker: the `.bak`
+     * one write leaves would be gone after the next (the row upgrade's two).
+     */
+    fun keepDamagedMarkerAside(log: (String) -> Unit) {
+        SafeFile.load(marker, log) { json.decodeFromString(Stage2Marker.serializer(), it) }
+    }
 
     fun writeDone(generation: Int, atMs: Long) =
         SafeFile.write(done, json.encodeToString(DoneRecord.serializer(), DoneRecord(STAGE2_DONE, generation, atMs)))
@@ -221,6 +233,8 @@ internal class Stage2Files(filesDir: File, private val json: Json) {
     companion object {
         const val DB_NAME = "history.db"
         const val PENDING_NAME = "pending.jsonl"
+        /** Journal lines refused at a launch for what they hold: kept, never replayed, so the lines after them land. */
+        const val REFUSED_NAME = "pending-refused.jsonl"
         const val SNAPSHOT_NAME = "history-snapshot.db"
         const val PREVIOUS_SNAPSHOT_NAME = "history-snapshot-1.db"
         private val GENERATION = Regex("history-(\\d+)\\.db")

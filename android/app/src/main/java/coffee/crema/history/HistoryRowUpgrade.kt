@@ -5,6 +5,7 @@ import coffee.crema.core.HistoryFtsCheck
 import coffee.crema.core.HistoryJournalMode
 import coffee.crema.core.HistoryRole
 import coffee.crema.ui.TelemetrySample
+import coffee.crema.visualizer.wireSample
 import coffee.crema.visualizer.wireShotJson
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -40,9 +41,9 @@ import java.util.Collections
  *    `integrity_check` and the search index's check; and n not written
  *    since the copy.
  * 4. Pass: `done` with `row_shape = core` in the file, then the
- *    done-record, then the marker, each naming n+1. Fail: the copy stays
- *    `upgrading`, the store goes on with n, and the next boot tries again,
- *    overwriting the copy in place.
+ *    done-record, then the marker, each naming n+1. Fail: the copy is
+ *    deleted at once, the store goes on with n, and a later boot tries
+ *    again (after running short of space, only once there is more).
  *
  * Generation n and `shot-series/` are never written: they are the old copy.
  * A kill anywhere leaves n the truth (the marker names it until the end) or
@@ -70,8 +71,8 @@ internal sealed interface UpgradeOutcome {
      */
     class Done(val generation: Int, val db: HistoryDbBridge, val rewritten: Int, val curveless: List<String>, val profileless: List<String>) : UpgradeOutcome
 
-    /** Didn't pass: generation n stays the truth. */
-    data class Failed(val why: String) : UpgradeOutcome
+    /** Didn't pass: generation n stays the truth. [needBytes]: ran short of space, and needs this much free before it tries again; else 0. */
+    data class Failed(val why: String, val needBytes: Long = 0) : UpgradeOutcome
 }
 
 internal class HistoryRowUpgrade(
@@ -88,9 +89,16 @@ internal class HistoryRowUpgrade(
     @Volatile var doneGeneration: Int? = null
         private set
 
-    private class Failure(why: String) : Exception(why)
+    private class Failure(why: String, val needBytes: Long = 0) : Exception(why)
 
-    private fun fail(why: String): Nothing = throw Failure(why)
+    private fun fail(why: String, needBytes: Long = 0): Nothing = throw Failure(why, needBytes)
+
+    /** The copy this try made, until it says done: deleted when the try fails, so a failed try leaves no file behind. */
+    private var made: java.io.File? = null
+
+    /** What this try's space check asked for, and the free space it found. */
+    private var need = 0L
+    private var freeAtStart = 0L
 
     /** A row the upgrade rewrote: the curve its series file held, and whether its profile, which the core can't read, was left out. */
     private class Rewritten(val samples: List<TelemetrySample>, val profileLeft: Boolean)
@@ -103,18 +111,30 @@ internal class HistoryRowUpgrade(
     } catch (e: SimulatedCrash) {
         throw e
     } catch (e: Failure) {
-        UpgradeOutcome.Failed(e.message ?: "the row upgrade failed")
+        dropCopy()
+        UpgradeOutcome.Failed(e.message ?: "the row upgrade failed", e.needBytes)
     } catch (e: Throwable) {
-        UpgradeOutcome.Failed("${e.javaClass.simpleName}: ${e.message}")
+        dropCopy()
+        // Out of space part-way, though the check passed: not again until there's more than there was.
+        val short = SpaceReserve.isOutOfSpace(e)
+        UpgradeOutcome.Failed("${e.javaClass.simpleName}: ${e.message}", if (short) maxOf(need, freeAtStart + MARGIN_BYTES) else 0)
+    }
+
+    /** A try that failed before its copy said done: the copy and its sidecars deleted at once, for the space they hold. Never the truth. */
+    private fun dropCopy() {
+        if (doneGeneration != null) return
+        val f = made ?: return
+        for (suffix in listOf("", "-wal", "-shm", "-journal")) java.io.File(f.path + suffix).delete()
     }
 
     private fun runOrFail(): UpgradeOutcome {
-        // The copy is about the truth file's size again, and each curve goes into its row uncompressed.
-        val need = from.now { it.sizeBytes() }.toLong() * 2 + seriesBytes()
-        if (freeSpace() < need) fail("Not enough free space to update the shot history ($need bytes needed)")
+        need = spaceNeeded()
+        freeAtStart = freeSpace()
+        if (freeAtStart < need) fail("Not enough free space to update the shot history ($need bytes needed, $freeAtStart free)", need)
         val generation = target()
         val file = files.db(generation)
         val sourceSeq = from.now { it.writeSeq() }
+        made = file
         from.now { it.upgradeCopyTo(file.path, HistoryJournalMode.WAL, generation.toUInt()) }
         crash(UpgradeFault.AFTER_COPY)
         duringForTest?.invoke()
@@ -143,10 +163,35 @@ internal class HistoryRowUpgrade(
         }
     }
 
-    /** The curves' bytes once in their rows: a `.series.gz` grows about tenfold. */
-    private fun seriesBytes(): Long = series.dir.listFiles()?.sumOf { f ->
-        if (f.name.endsWith(SeriesFiles.GZ)) f.length() * 10 else f.length() * 2
+    /**
+     * Free space the upgrade needs: the copy (the truth file again); each
+     * curve in its row, uncompressed and in the core's longer JSON (twice its
+     * series' JSON); the WAL and the pages a rewritten row frees before they
+     * are reused (the truth file again); and a margin.
+     */
+    private fun spaceNeeded(): Long {
+        val db = from.now { it.sizeBytes() }.toLong()
+        val rows = db * 2 + curveBytes() * 2
+        return rows + maxOf(MARGIN_BYTES, rows / 10)
+    }
+
+    /** The curves' JSON, uncompressed: a `.series.gz` says its size in its last four bytes (mod 4 GiB), a `.json` is it. */
+    private fun curveBytes(): Long = series.dir.listFiles()?.sumOf { f ->
+        when {
+            f.name.endsWith(SeriesFiles.GZ) -> gzipSize(f) ?: (f.length() * 10)
+            f.name.endsWith(".json") -> f.length()
+            else -> 0L
+        }
     } ?: 0L
+
+    private fun gzipSize(f: java.io.File): Long? = runCatching {
+        java.io.RandomAccessFile(f, "r").use { r ->
+            if (r.length() < 18) return@use null
+            r.seek(r.length() - 4)
+            val b = ByteArray(4).also { r.readFully(it) }
+            (b[0].toLong() and 0xff) or ((b[1].toLong() and 0xff) shl 8) or ((b[2].toLong() and 0xff) shl 16) or ((b[3].toLong() and 0xff) shl 24)
+        }
+    }.getOrNull()
 
     /** The copy's generation: the first above n whose file is free or an earlier try's leftover. */
     private fun target(): Int {
@@ -279,7 +324,8 @@ internal class HistoryRowUpgrade(
         if (UpgradeFault.ALTER_BREW in FAULTS && shot.brewSeries != null) shot = shot.copy(brewSeries = shot.brewSeries?.copy(samples = emptyList()))
         val flat = tables.decodeRow(source).shot
         val profile = if (r.profileLeft) null else tables.decodeProfile(heavy?.profileJson)
-        if (shot.samples != r.samples) return "the curve of $id differs from its series file (${shot.samples.size} samples, ${r.samples.size} in the file)"
+        // As the core's shape holds a sample: a frame not known is 0, a channel at 0 is none.
+        if (shot.samples != r.samples.map(::wireSample)) return "the curve of $id differs from its series file (${shot.samples.size} samples, ${r.samples.size} in the file)"
         if (shot.profile != profile) return "the profile of $id differs from the truth file's"
         if (shot.brewSeries != tables.decodeBrewSeries(heavy?.brewSeriesJson)) return "the brew series of $id differs from the truth file's"
         diff(bare(shot), bare(flat))?.let { return "row $id differs in $it" }
@@ -293,6 +339,9 @@ internal class HistoryRowUpgrade(
     }
 
     companion object {
+        /** Free space kept beyond the estimate, at the least: the store and the app go on writing. */
+        const val MARGIN_BYTES = 64L * 1024 * 1024
+
         /** Rows per batch: each carries its curve, so fewer than the flip's. */
         const val BATCH = 100
 

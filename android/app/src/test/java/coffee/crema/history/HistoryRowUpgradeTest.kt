@@ -315,6 +315,204 @@ class HistoryRowUpgradeTest {
         assertTrue(oldCopy().first.getValue("odd-profile").second != null, "with the profile")
     }
 
+    /** [shot] as a flat row on generation 0, as the build before wrote it: its row, `shot_heavy` parts and series file. */
+    private fun plantFlat(shot: StoredShot) {
+        val tables = HistoryTables(coreJson)
+        assertTrue(SeriesFiles(seriesDir, coreJson).write(shot.id, shot.samples))
+        val b = HistoryDbBridge.openNow(db(0), HistoryDbBridge.options(HistoryRole.AUTHORITY))
+        try {
+            b.now {
+                it.upsert(listOf(HistoryRowIn(tables.rowJson(shot.copy(samples = emptyList()), summaryOf(shot, coreJson)), coffee.crema.core.HistoryHeavy(tables.profileJson(shot), tables.brewSeriesJson(shot)), false)))
+            }
+        } finally {
+            b.now { it.closeAll() }
+        }
+    }
+
+    @Test fun `a recipe capture on its way in holds the upgrade until a boot with none`() = runBlocking<Unit> {
+        plantFixture()
+        // A capture's journal (unreadable counts as pending): it is stamped with generation 0, which the upgrade would move on from.
+        val journal = File(filesDir, RecipeCaptureJournal.FILE_NAME).apply { writeText("{") }
+        boot().closeForTest()
+        assertEquals(0, markerGeneration(), "held while the capture waits")
+        assertTrue(!db(1).exists())
+        assertTrue(journal.delete())
+        val s = boot()
+        assertEquals(1, markerGeneration(), "then upgraded: ${s.lastError}")
+        assertWhole(s, fixtureShots())
+    }
+
+    @Test fun `a damaged marker is kept aside, not lost under the upgrade's writes`() = runBlocking<Unit> {
+        plantFixture()
+        val damaged = ByteArray(marker.length().toInt())
+        marker.writeBytes(damaged)
+        val s = boot()
+        assertEquals(1, markerGeneration(), "rebuilt from the done-record, then upgraded: ${s.lastError}")
+        val kept = filesDir.listFiles().orEmpty().filter { it.name.startsWith(marker.name + ".corrupt-") }
+        assertEquals(1, kept.size, "the damaged marker, kept aside")
+        assertContentEquals(damaged, kept.single().readBytes())
+    }
+
+    /** A profile the core reads, as a capture's is. */
+    private fun readableProfile() = fixtureShots().first { it.profile != null }.profile
+
+    private val journal get() = File(sqliteDir, Stage2Files.PENDING_NAME)
+
+    private fun line(e: JournalEntry) = coreJson.encodeToString(JournalEntry.serializer(), e) + "\n"
+
+    @Test fun `curves in an older build's form, with no frame numbers, upgrade`() = runBlocking<Unit> {
+        plantFixture()
+        val old = fixtureShots().filter { s -> s.samples.isNotEmpty() && s.samples.all { it.frameNumber == null } }
+        assertTrue(old.isNotEmpty(), "the fixture holds them")
+        val s = boot()
+        assertEquals(1, markerGeneration(), "upgraded: ${s.lastError}")
+        for (shot in old) {
+            val got = s.loadFull(assertNotNull(s.loadRows().firstOrNull { it.id == shot.id })).samples
+            // The core's shape (a backup's) has no "frame not known" and no channel at 0: frame 0, and none.
+            assertEquals(shot.samples.map { coffee.crema.visualizer.wireSample(it) }, got, shot.id)
+        }
+    }
+
+    @Test fun `a damaged series file over an intact json curve upgrades with the json's curve, as the store reads it`() = runBlocking<Unit> {
+        plantFixture()
+        val shot = fixtureShots().first { it.samples.isNotEmpty() }
+        val files = SeriesFiles(seriesDir, coreJson)
+        // The .json the migration copied from, still there, and its .series.gz gone bad.
+        files.jsonFile(shot.id).writeText(coreJson.encodeToString(kotlinx.serialization.builtins.ListSerializer(coffee.crema.ui.TelemetrySample.serializer()), shot.samples))
+        series(shot.id).writeBytes(byteArrayOf(1, 2, 3))
+        assertEquals(shot.samples, (files.peek(shot.id) as SeriesRead.Found).samples, "a peek finds the json")
+        val s = boot()
+        assertEquals(1, markerGeneration(), "upgraded: ${s.lastError}")
+        assertNull(FlatHistoryFixture.mismatch(s.loadFull(assertNotNull(s.loadRows().firstOrNull { it.id == shot.id })), shot), "the curve is the json's")
+        // The live reader finds the same, in one read.
+        assertEquals(shot.samples, (SeriesFiles(seriesDir, coreJson).read(shot.id) as SeriesRead.Found).samples)
+    }
+
+    @Test fun `a marker that won't write after done keeps the store off the new file, and nothing is lost`() = runBlocking<Unit> {
+        plantFixture()
+        // Out of space for the marker, its repair included, once the copy says done.
+        SafeFile.beforeRename = { if (it.name.startsWith(marker.name)) throw java.io.IOException("No space left on device") }
+        val s = boot()
+        assertEquals(HistoryHealth.UNAVAILABLE, s.health, "blocked, with the storage notice")
+        assertEquals(0, markerGeneration(), "the marker still names n")
+        assertEquals(0, coreJson.decodeFromString(DoneRecord.serializer(), doneRecord.readText()).generation, "the done-record back to n")
+        // Space again, and in this session a capture, an edit and a delete: they wait in the journal, never in n+1.
+        SafeFile.beforeRename = {}
+        val captured = HistoryFixtures.rows(1, samplesPer = 10, start = 1_800_000_000_000L).single().copy(id = "captured-blocked", profile = readableProfile())
+        s.save(listOf(captured))
+        val edited = fixtureShots()[2]
+        s.save(listOf(edited.copy(notes = "edited while blocked")))
+        val deleted = fixtureShots()[4]
+        s.delete(listOf(deleted.id))
+        s.closeForTest()
+        // The next start: n, its journal, then the upgrade again.
+        val again = boot()
+        assertEquals(HistoryHealth.OK, again.health, again.lastError)
+        assertTrue(markerGeneration() > 1, "upgraded again, to a generation above the unused copy")
+        val expected = fixtureShots().filter { it.id != deleted.id }.map { if (it.id == edited.id) it.copy(notes = "edited while blocked") else it } + captured
+        assertWhole(again, expected)
+    }
+
+    @Test fun `stage 2's journal lands in n before the upgrade starts`() = runBlocking<Unit> {
+        plantFixture()
+        val edited = fixtureShots()[1]
+        journal.writeText(line(JournalEntry(put = edited.copy(samples = emptyList(), notes = "journaled before"))))
+        val s = boot()
+        assertEquals(1, markerGeneration(), "drained, then upgraded in the same boot: ${s.lastError}")
+        assertTrue(!journal.exists() || journal.length() == 0L)
+        assertWhole(s, fixtureShots().map { if (it.id == edited.id) it.copy(notes = "journaled before") else it })
+    }
+
+    @Test fun `a journal that can't drain holds the upgrade, and its line keeps the curve`() = runBlocking<Unit> {
+        plantFixture()
+        // A line that kept its curve (its series file didn't write), and the disk still full.
+        val pulled = HistoryFixtures.rows(1, samplesPer = 14, start = 1_800_000_000_000L).single().copy(id = "pulled-full", profile = readableProfile())
+        journal.writeText(line(JournalEntry(put = pulled)))
+        SeriesFiles.beforeWrite = { throw java.io.IOException("No space left on device") }
+        try {
+            boot().closeForTest()
+        } finally {
+            SeriesFiles.beforeWrite = {}
+        }
+        assertEquals(0, markerGeneration(), "held while the journal can't drain")
+        assertTrue(journal.readText().contains(pulled.id), "the line stays")
+        val s = boot()
+        assertEquals(1, markerGeneration(), "drained, then upgraded: ${s.lastError}")
+        assertWhole(s, fixtureShots() + pulled)
+    }
+
+    @Test fun `a journal line refused for what it holds is kept aside and the lines after it land`() = runBlocking<Unit> {
+        plantFixture()
+        // A row the core wrote, which the flat writer refuses to replace.
+        val native = HistoryFixtures.rows(1, samplesPer = 6, start = 1_800_000_000_000L).single().copy(id = "native-row", profile = FlatHistoryFixture.shots().first { it.profile != null }.profile)
+        val b = HistoryDbBridge.openNow(db(0), HistoryDbBridge.options(HistoryRole.AUTHORITY))
+        try {
+            b.now { it.upsert(listOf(HistoryRowIn(wireShotJson(native, forBackup = true).toString(), null, false))) }
+        } finally {
+            b.now { it.closeAll() }
+        }
+        val after = fixtureShots()[5]
+        val refused = line(JournalEntry(put = native.copy(samples = emptyList(), notes = "flat edit")))
+        journal.writeText(refused + line(JournalEntry(put = after.copy(samples = emptyList(), notes = "after it"))))
+        val s = boot()
+        assertEquals("after it", s.row(after.id)?.notes, "the line after it landed")
+        assertEquals(refused, File(sqliteDir, Stage2Files.REFUSED_NAME).readText(), "the refused line, kept")
+        assertEquals(1, markerGeneration(), "and the upgrade went ahead: ${s.lastError}")
+    }
+
+    @Test fun `short of space, the upgrade waits for more, and a disk that fills part-way leaves no copy`() = runBlocking<Unit> {
+        plantFixture()
+        var free = 1L
+        HistoryStore.freeSpaceForTest = { free }
+        boot().closeForTest()
+        val need = coreJson.decodeFromString(Stage2Marker.serializer(), marker.readText()).upgradeNeedBytes
+        assertTrue(need > HistoryRowUpgrade.MARGIN_BYTES, "the space it needs, recorded: $need")
+        assertEquals(1, coreJson.decodeFromString(Stage2Marker.serializer(), marker.readText()).upgradeFailures)
+        // Not tried again until there's that much.
+        free = need - 1
+        boot().closeForTest()
+        assertEquals(1, coreJson.decodeFromString(Stage2Marker.serializer(), marker.readText()).upgradeFailures, "not tried")
+        // Enough by the estimate, but the disk fills part-way: the copy goes at once.
+        free = need
+        HistoryRowUpgrade.duringForTest = {
+            HistoryRowUpgrade.duringForTest = null
+            throw android.database.sqlite.SQLiteFullException("database or disk is full")
+        }
+        boot().closeForTest()
+        assertTrue(!db(1).exists() && !File(db(1).path + "-wal").exists(), "the failed copy deleted")
+        val m = coreJson.decodeFromString(Stage2Marker.serializer(), marker.readText())
+        assertEquals(0, m.generation)
+        assertTrue(m.upgradeNeedBytes > need, "more than it had: ${m.upgradeNeedBytes}")
+        // With the space, it passes.
+        free = Long.MAX_VALUE / 2
+        val s = boot()
+        assertEquals(1, markerGeneration(), s.lastError)
+        assertWhole(s, fixtureShots())
+    }
+
+    @Test fun `a shot pulled while the upgrade runs on a full disk keeps its curve`() = runBlocking<Unit> {
+        plantFixture()
+        val pulled = HistoryFixtures.rows(1, samplesPer = 16, start = 1_800_000_000_000L).single().copy(id = "pulled-meanwhile", profile = readableProfile())
+        val s = store()
+        HistoryRowUpgrade.duringForTest = {
+            HistoryRowUpgrade.duringForTest = null
+            // Its curve won't write, but the journal's line will.
+            SeriesFiles.beforeWrite = { throw java.io.IOException("No space left on device") }
+            runBlocking { s.save(listOf(pulled)) }
+        }
+        try {
+            s.loadAll()
+        } finally {
+            SeriesFiles.beforeWrite = {}
+        }
+        // Killed now, before any retry: the journal's line holds the curve.
+        val kept = journal.readLines().filter { it.isNotBlank() }.map { coreJson.decodeFromString(JournalEntry.serializer(), it) }.filter { it.put?.id == pulled.id }
+        assertTrue(kept.any { it.put!!.samples == pulled.samples }, "the line keeps the curve")
+        s.closeForTest()
+        val again = boot()
+        assertWhole(again, fixtureShots() + pulled)
+    }
+
     /** [id]'s series file, as the store names it. */
     private fun series(id: String): File = SeriesFiles(seriesDir, coreJson).gzFile(id)
 

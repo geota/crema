@@ -54,6 +54,7 @@ class StoreRegistryTest {
         "history-snapshot.db" to "inside history-sqlite",
         "history-snapshot-1.db" to "inside history-sqlite",
         "pending.jsonl" to "inside history-sqlite",
+        "pending-refused.jsonl" to "inside history-sqlite",
     )
 
     private val sources = MainSources.kotlinFiles().filterNot { it.first.endsWith("persist/StoreRegistry.kt") }
