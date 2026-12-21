@@ -1364,6 +1364,16 @@ pub fn bag_prompt_arm_ms() -> u32 {
     de1_domain::PROMPT_ARM_MS
 }
 
+/// What a Brew Steam, Hot water or Flush tap does (X60): a `ModeTapInput`
+/// JSON in, a `ModeTap` JSON out. See `de1_domain::mode_tap`.
+///
+/// # Errors
+/// Throws on malformed input, or one missing a field.
+#[wasm_bindgen(js_name = modeTapJson)]
+pub fn mode_tap_json(input_json: &str) -> Result<String, String> {
+    de1_domain::mode_tap_json(input_json)
+}
+
 /// The profile library as a view model (#623): `{ profiles, hiddenIds, query }`
 /// JSON in, a `ProfileLibraryView` JSON out. See
 /// `de1_domain::profile_library_view`.
@@ -7361,9 +7371,12 @@ mod tests {
     #[test]
     fn request_machine_state_produces_a_write_command() {
         let bridge = CremaBridge::new();
-        let json = bridge.request_machine_state(MachineRequest::Idle);
+        let json = bridge.request_machine_state(MachineRequest::Steam);
         assert!(json.contains("\"commands\""));
         assert!(json.contains("WriteCharacteristic"));
+        // The user's Stop is the urgent-lane Stop command (X60).
+        let json = bridge.request_machine_state(MachineRequest::Idle);
+        assert!(json.contains("\"Stop\""), "{json}");
     }
 
     #[test]

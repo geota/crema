@@ -413,6 +413,10 @@ export class CremaApp {
 	);
 	/** Which profile writes may still go out and be acked (#2 N2). */
 	readonly #profileWrites = new ProfileWriteGenerations();
+	/** Bumped by each `Command::Stop`: a requested-state write queued before
+	 * it never leaves the queue after it, so a Steam waiting behind an upload
+	 * can't overtake the person's Stop on the urgent lane and start (X60). */
+	#stopGeneration = 0;
 	/** Bumped when the DE1 link goes: an idle-only packet queued on the old
 	 * link never reaches the next one (#847). */
 	#de1Link = 0;
@@ -2387,7 +2391,9 @@ export class CremaApp {
 				break;
 			case 'Stop':
 				// The core says this is a stop: the urgent lane, ahead of the
-				// queue, one at a time.
+				// queue, one at a time. Every machine-state write queued before
+				// it is dropped as it reaches the head of the queue.
+				this.#stopGeneration++;
 				await this.#stopLane.stop();
 				break;
 			case 'CancelStop':
@@ -2424,7 +2430,7 @@ export class CremaApp {
 				// The guard held it: surely not written (else the outcome is
 				// unknown, #1095).
 				let held = false;
-				const guard =
+				const stateGuard =
 					profileBatch !== null
 						? () => {
 								skipped = !this.#profileWrites.mayWrite(profileBatch);
@@ -2445,6 +2451,18 @@ export class CremaApp {
 										return ok;
 									}
 								: undefined;
+				// A machine-state write queued before a Stop is dropped (X60).
+				const requested = command.content.target === WriteTarget.De1RequestedState;
+				const stopGeneration = this.#stopGeneration;
+				const guard = requested
+					? () => {
+							if (stopGeneration !== this.#stopGeneration) {
+								this.state.log(`Machine-state write ${command.content.data[0]} dropped: a Stop came after it`);
+								return false;
+							}
+							return stateGuard?.() ?? true;
+						}
+					: stateGuard;
 				// The result is recorded inside the queued step (`settled`), so a
 				// failure stops this batch before its next write checks the guard.
 				let outcome: ProfileWriteOutcome | null = null;

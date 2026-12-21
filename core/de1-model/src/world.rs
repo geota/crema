@@ -433,10 +433,13 @@ pub struct Coverage {
     pub verdicts_adopted: u32,
 }
 
-/// Who a command came from, for I3.
+/// Who a command came from, for I2 and I3.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Who {
     User,
+    /// The user's own Stop tap: with no session it is still a Stop (X60),
+    /// so I2 allows it.
+    StopTap,
     Core,
 }
 
@@ -1947,7 +1950,7 @@ impl World {
             Op::AppStart { yield_g } => self.app_start(yield_g),
             Op::UserStop => {
                 let out = self.core.request_machine_state(MachineState::Idle);
-                self.ingest(out, Who::User);
+                self.ingest(out, Who::StopTap);
             }
             Op::AppRequest(state) => {
                 self.user_flow = Some(state);
@@ -3598,7 +3601,9 @@ impl World {
             && self
                 .heard_sub
                 .is_some_and(de1_domain::session::is_wind_down);
-        if mode.is_none() {
+        // The user's Stop tap is always a Stop, session or not (X60); any
+        // other Stop with no session is stray.
+        if mode.is_none() && who != Who::StopTap {
             self.violate(Invariant::NoStrayStop, "Stop with no session".into());
         }
         if who == Who::Core && winding {
@@ -4518,6 +4523,22 @@ mod tests {
         world.armed_weight = Some(39.0);
         world.check_early(StopReason::Weight, 36.0);
         assert!(world.violations.is_empty(), "{:?}", world.violations);
+    }
+
+    /// I2 (X60): the user's own Stop tap with no session is allowed; a Stop
+    /// the core makes with no session, or a plain user request's, is stray.
+    #[test]
+    fn i2_allows_only_the_users_stop_tap_with_no_session() {
+        let mut world = World::new(De1Params::default(), 0.0, 5_000, false, false);
+        assert!(world.heard.and_then(ActiveMode::of).is_none(), "no session");
+        world.watch_stop(Who::StopTap);
+        assert!(world.violations.is_empty(), "{:?}", world.violations);
+        for who in [Who::Core, Who::User] {
+            world.watch_stop(who);
+            assert_eq!(world.violations.len(), 1, "{who:?}: {:?}", world.violations);
+            assert_eq!(world.violations[0].invariant, Invariant::NoStrayStop);
+            world.violations.clear();
+        }
     }
 
     #[test]

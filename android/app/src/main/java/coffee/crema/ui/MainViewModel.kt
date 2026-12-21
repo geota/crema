@@ -4419,6 +4419,36 @@ class MainViewModel @JvmOverloads constructor(
     /** Start a group-head flush / rinse (see [steam]). */
     fun flush() = machine.execute(MachineCommand.StartFlush)
 
+    /**
+     * Brew's Steam, Hot water or Flush button (X60): it does what it showed
+     * when it was touched, [showedStop] for its run's Stop. The core's
+     * `mode_tap` decides: a Stop always goes at once, and a start does
+     * nothing for a second after a run ends. [mode] is the button's run.
+     */
+    fun modeTap(mode: coffee.crema.core.MachineState, showedStop: Boolean) {
+        val since = _ui.value.runEndedAtMs?.let { (android.os.SystemClock.elapsedRealtime() - it).toDouble() }
+        val input = coffee.crema.core.ModeTapInput(showedStop = showedStop, sinceRunEndMs = since)
+        val tap = runCatching {
+            json.decodeFromString(
+                coffee.crema.core.ModeTap.serializer(),
+                coffee.crema.core.modeTapJson(json.encodeToString(coffee.crema.core.ModeTapInput.serializer(), input)),
+            )
+        }.getOrElse {
+            appendLog("Brew button: the core's answer failed (${it.message})")
+            if (showedStop) coffee.crema.core.ModeTap.Stop else coffee.crema.core.ModeTap.Nothing
+        }
+        when (tap) {
+            coffee.crema.core.ModeTap.Stop -> stopShot()
+            coffee.crema.core.ModeTap.Start -> when (mode) {
+                coffee.crema.core.MachineState.Steam -> steam()
+                coffee.crema.core.MachineState.HotWater -> hotWater()
+                coffee.crema.core.MachineState.HotWaterRinse -> flush()
+                else -> Unit
+            }
+            coffee.crema.core.ModeTap.Nothing -> appendLog("Brew ${mode.string}: not started, a run ended under a second ago")
+        }
+    }
+
     /** The "Try again" on a steam / hot water / flush that never began (#653):
      *  ask for the same flow again, through the same gate. */
     fun retryFlow(seq: Long) {
