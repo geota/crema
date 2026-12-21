@@ -132,7 +132,9 @@ class RecipeCaptureVmTest {
         var ran = false
         assertFails { controller.mutateBean(bagId) { ran = true; it.copy(name = "Should not run") } }
         assertFalse(ran, "the ordinary edit lambda itself is fenced")
-        assertFails { vm.setActiveBean(null) }
+        // A bag pick is refused with a message, never thrown from the click.
+        VmHarness.onMain("the bag pick") { vm.setActiveBean(null) }
+        assertEquals("A recipe shot is still being saved. Try again in a moment.", vm.ui.value.userMessages.last())
         assertEquals(bagId, VmHarness.ownState(vm).activeBeanId)
         SafeFile.beforeRename = { if (it.name == "${file.name}.tmp") throw IOException("uncertain bag rename") }
         controller.retryRecipeCompletionForTest(102_000)
