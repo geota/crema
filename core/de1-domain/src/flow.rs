@@ -47,8 +47,10 @@ const SAME_READING_WITHIN_MS: i64 = 50;
 /// connection events). On a window the stall has just cleared, their arrival
 /// times read as a burst of flow, so there they are spaced at the scale's own
 /// interval, as de1app and Decenza space a batch (`device_scale.tcl`,
-/// `weightprocessor.cpp`; #1111). On a window that keeps its history, spacing
-/// them made other stops worse, so it is left alone.
+/// `weightprocessor.cpp`; #1111). The weight leg's windows do the same on a
+/// window that keeps its history ([`FlowEstimator::with_kept_backlogs`],
+/// #1166), moving only the backlog's own readings: moving the ones from
+/// before the stall too made other stops earlier.
 const STALL_INTERVALS: i64 = 3;
 /// Readings the window needs before its median gap says how often the scale
 /// weighs: a connection's first few can come at any spacing.
@@ -95,9 +97,12 @@ pub struct FlowEstimator {
     /// its arrival; a backlog can push the older ones back past zero.
     samples: VecDeque<Sample>,
     /// The backlog of a stall that cleared the window
-    /// ([`Self::reset_after_stall`]), until a reading comes at the scale's
+    /// ([`Self::reset_after_stall`]), or of any stall with
+    /// [`Self::with_kept_backlogs`], until a reading comes at the scale's
     /// own pace.
     backlog: Option<Backlog>,
+    /// A stall that keeps the window opens a backlog too (#1166).
+    kept_backlogs: bool,
 }
 
 /// One reading in the window, or several merged into one
@@ -144,7 +149,21 @@ impl FlowEstimator {
             algorithm,
             samples: VecDeque::with_capacity(WINDOW),
             backlog: None,
+            kept_backlogs: false,
         }
+    }
+
+    /// The same estimator, where a stall that keeps the window opens a
+    /// backlog too, not only one that cleared it (#1166). Its queued
+    /// readings are spaced at the scale's own interval back from the newest,
+    /// as on a cleared window, and the readings before the stall stay where
+    /// they arrived, so the slope across the stall never reads faster than
+    /// the pour. The weight leg's windows only: the flow readout, the dose
+    /// scale and the saved yield keep their readings as they arrive.
+    #[must_use]
+    pub(crate) fn with_kept_backlogs(mut self) -> FlowEstimator {
+        self.kept_backlogs = true;
+        self
     }
 
     /// The algorithm in use.
@@ -200,10 +219,19 @@ impl FlowEstimator {
             grams: weight,
             merged: false,
         };
-        if let Some(push_back) = self.backlog_gap(now_ms) {
-            // The older samples move back, so that this one stays at its
-            // arrival and none is in the future.
-            for older in &mut self.samples {
+        let backlog = self.backlog_gap(now_ms);
+        // A stall that keeps the window: the readings after this one may be
+        // its backlog. This one comes in as it arrived.
+        let opens = if self.kept_backlogs && backlog.is_none() {
+            self.backlog_at(now_ms)
+        } else {
+            None
+        };
+        if let Some((push_back, since_ms)) = backlog {
+            // The backlog's older samples move back, so that this one stays
+            // at its arrival and none is in the future. The readings from
+            // before the stall stay where they arrived.
+            for older in self.samples.iter_mut().filter(|s| s.at_ms > since_ms) {
                 older.at_ms = older.at_ms.saturating_sub(push_back);
             }
             self.samples.push_back(sample);
@@ -220,6 +248,9 @@ impl FlowEstimator {
         while self.samples.len() > WINDOW {
             self.samples.pop_front();
         }
+        if opens.is_some() {
+            self.backlog = opens;
+        }
         match self.algorithm {
             FlowAlgorithm::OffsetMedian => self.offset_median_estimate(weight),
             FlowAlgorithm::TheilSen => self.theil_sen_estimate(weight),
@@ -227,15 +258,15 @@ impl FlowEstimator {
     }
 
     /// How much sooner than the scale's own interval the reading at `now_ms`
-    /// arrived, when it is more of a stall's backlog. The first one that
-    /// isn't ends the backlog.
-    fn backlog_gap(&mut self, now_ms: i64) -> Option<i64> {
+    /// arrived, when it is more of a stall's backlog, and when the stall
+    /// began. The first one that isn't ends the backlog.
+    fn backlog_gap(&mut self, now_ms: i64) -> Option<(i64, i64)> {
         let gap_ms = now_ms.saturating_sub(self.samples.back()?.at_ms);
         if let Some(backlog) = self.backlog.as_mut()
             && backlog.holds(now_ms, gap_ms)
         {
             backlog.sent += 1;
-            return Some(backlog.interval_ms - gap_ms);
+            return Some((backlog.interval_ms - gap_ms, backlog.since_ms));
         }
         self.backlog = None;
         None
