@@ -371,6 +371,156 @@ class MainViewModel @JvmOverloads constructor(
         )
     }
 
+    /** MQTT's own thread: the link, its timers and the controller run one at a time here. */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val mqttDispatcher = Dispatchers.Default.limitedParallelism(1)
+
+    /**
+     * MQTT to the user's own broker (#827): publishes the DE1 and takes the
+     * hub's commands (behind the switch, off by default). It runs in this
+     * session, so in a headless window too. The password stays in the shell.
+     */
+    internal val mqtt: coffee.crema.mqtt.MqttController by lazy {
+        coffee.crema.mqtt.MqttController(
+            scope = viewModelScope,
+            dispatcher = mqttDispatcher,
+            port = mqttPort,
+            power = coffee.crema.mqtt.MqttPower(
+                core = mqttPowerCore,
+                deliver = { output, guard, written -> lane.deliver(output, guard, written) },
+                apply = { output -> lane.deliver(output) },
+                latestState = { ble.latestStateByte },
+                now = { android.os.SystemClock.elapsedRealtime() },
+            ),
+            settingsStore = coffee.crema.mqtt.MqttSettingsStore(getApplication(), json),
+            secretStore = coffee.crema.mqtt.MqttCredentialStore(getApplication(), json),
+            connector = coffee.crema.mqtt.MqttConnectors.default,
+        )
+    }
+
+    /** The core's one-way power asks, for MQTT. */
+    private val mqttPowerCore = object : coffee.crema.mqtt.MqttPowerCore {
+        override fun wake(nowMs: Long) = bridge.headlessWake(nowMs.toULong(), false, null)
+
+        override fun askSleep(nowMs: Long) = bridge.askHeadlessSleep(nowMs.toULong(), null)
+
+        override fun admitSleep(intent: UInt, token: String, nowMs: Long) = bridge.admitHeadlessSleep(intent, token, nowMs.toULong())
+
+        override fun acceptSleep(token: String, nowMs: Long) = bridge.acceptHeadlessSleep(token, nowMs.toULong())
+
+        override fun cancel(intent: UInt) {
+            runCatching { bridge.cancelPower(intent) }.onFailure { appendLog("MQTT: couldn't withdraw a power request (${it.javaClass.simpleName})") }
+        }
+    }
+
+    /** What MQTT reads from this session. */
+    private val mqttPort = object : coffee.crema.mqtt.MqttSessionPort {
+        override fun holdsDe1() = webhooksSendHere()
+
+        override fun machineId(): String? {
+            val st = _ui.value
+            if (st.bleState != De1BleManager.State.READY) return null
+            // Not read yet: wait, so the id doesn't change once it is.
+            if (MmrRegister.SerialNumber !in st.de1MachineInfo) return null
+            val serial = st.de1MachineInfo[MmrRegister.SerialNumber]?.takeIf { it != 0u }?.toString()
+            val request = coffee.crema.core.MqttMachineIdRequest(serial = serial, bleAddress = ble.connectedAddress)
+            return runCatching {
+                json.decodeFromString<String?>(
+                    coffee.crema.core.mqttMachineIdJson(json.encodeToString(coffee.crema.core.MqttMachineIdRequest.serializer(), request)),
+                )
+            }.getOrNull()
+        }
+
+        override fun inputs(nowMs: Long, bound: Boolean): coffee.crema.core.MqttInputs {
+            val st = _ui.value
+            val live = _live.value
+            val connected = bound && st.bleState == De1BleManager.State.READY
+            val mm = live.waterLevelMm
+            val fw = firmware.ui.value
+            val last = st.lastShot?.takeIf { it.id != null && it.completedAtMs > 0 }
+            return coffee.crema.mqtt.mqttInputs(
+                coffee.crema.mqtt.MqttFacts(
+                    nowMs = nowMs,
+                    connected = connected,
+                    state = st.machineStateName,
+                    substate = st.machineSubstate,
+                    firmwareUpdate = fw.running || fw.holdsLink,
+                    groupC = live.headTemp,
+                    steamC = live.steamTemp,
+                    tankMm = mm,
+                    tankMl = mm?.let { coffee.crema.core.waterTankMl(it).toFloat() },
+                    tankPct = mm?.let { coffee.crema.core.waterTankPercent(it).toFloat() },
+                    timeToReady = st.timeToReady,
+                    profile = st.profiles.firstOrNull { it.id == st.activeProfileId }?.name,
+                    bean = st.activeBeanId?.let { id -> st.beans.firstOrNull { it.id == id }?.name },
+                    scaleConnected = st.scaleState == ScaleBleManager.State.READY,
+                    lastShot = last?.let {
+                        coffee.crema.core.MqttLastShot(
+                            yieldG = it.yieldG,
+                            durationS = it.durationMs / 1000f,
+                            endedAt = java.time.Instant.ofEpochMilli(it.completedAtMs).toString(),
+                        )
+                    },
+                    descaleDue = st.maintenanceReadout?.let { !it.descaleOk },
+                    filterDue = st.maintenanceReadout?.let { !it.filterOk },
+                    machineError = st.machineError,
+                    // The `shot` topic needs the shot's completion, which
+                    // LibraryController owns (X66 rewrite): later.
+                    completedShot = null,
+                    elapsedS = live.shotElapsedMs / 1000f,
+                    pressure = live.pressure,
+                    flow = live.flow,
+                    weight = live.scaleWeightG,
+                ),
+            )
+        }
+
+        override fun pinned(): List<coffee.crema.core.MqttPinnedProfile> =
+            _ui.value.profiles.filter { it.pinned }.map { coffee.crema.core.MqttPinnedProfile(it.id, it.name) }
+
+        override fun machine(): coffee.crema.core.MqttMachine {
+            val st = _ui.value
+            val model = coffee.crema.decent.decentModelName(st.de1MachineInfo[MmrRegister.MachineModel])
+            return coffee.crema.core.MqttMachine(
+                variant = model?.takeIf { it.startsWith("DE1") }?.removePrefix("DE1")?.trim()?.takeIf { it.isNotEmpty() },
+                firmware = st.de1Firmware,
+                cremaVersion = coffee.crema.BuildConfig.VERSION_NAME,
+            )
+        }
+
+        override suspend fun pickProfile(id: String): String? = withContext(Dispatchers.Main.immediate) { pickProfileFromHub(id) }
+
+        override fun log(line: String) = appendLog(line)
+    }
+
+    /**
+     * A profile pick from the hub (#827), as a remote's pick on this hub:
+     * its gates (a shot, a guided brew), then the pick. On the recipe boot
+     * the core's pick gate decides too, with origin `headless` (`mqtt`); a
+     * pick that would end a recipe run is refused, since nobody at the
+     * machine chose to end it. Null when picked, or why not.
+     */
+    private fun pickProfileFromHub(id: String): String? {
+        val st = _ui.value
+        if (st.profiles.none { it.id == id }) return "That profile isn’t on this device"
+        if (recipePicks.decides) {
+            val request = coffee.crema.core.PickRequest(
+                target = coffee.crema.core.PickTarget.Profile,
+                id = id,
+                origin = coffee.crema.core.PickOrigin.Headless(coffee.crema.core.HeadlessSource.Mqtt),
+            )
+            when (val v = pickVerdict(request, bridge::pickJson)) {
+                is coffee.crema.core.PickVerdict.Refused -> return v.content.message
+                is coffee.crema.core.PickVerdict.Allowed -> {
+                    if (st.shotStarting) st.brewPickLock()?.let { return it.note }
+                    if (v.content.runEffect is coffee.crema.core.RunEffect.Ended) return "Finish the recipe first"
+                }
+            }
+        }
+        val outcome = proxy.runForHub(MachineCommand.SetActiveProfile(id))
+        return (outcome as? CommandOutcome.Refused)?.reason
+    }
+
     /**
      * The UI state the screens collect: the effective projection of [_ui]
      * ([effective]: on a remote, the hub's mirrored values laid over this
@@ -2120,6 +2270,8 @@ class MainViewModel @JvmOverloads constructor(
         afterFirstForeground { if (proxy.state.value.role != "normal") localNetwork.ask() }
         // Seed the recipe library from disk and keep the custom-method labels current.
         guided.load()
+        // MQTT starts once its settings and password load, if it is on (#827).
+        mqtt.start()
         // Temporary backup files a killed process left (#310 P2a).
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) { sweepBackupTemp(app.cacheDir, keepMs = 0) }
     }
@@ -6051,6 +6203,7 @@ class MainViewModel @JvmOverloads constructor(
             coffee.crema.persist.Eraser.VISUALIZER -> none.also { visualizer.eraseAll() }
             coffee.crema.persist.Eraser.DECENT -> none.also { decent.eraseAll() }
             coffee.crema.persist.Eraser.DRIVE -> none.also { drive.eraseAll() }
+            coffee.crema.persist.Eraser.MQTT -> mqtt.eraseStored()
             // The relay key store, relay-lost/ and the v3 pairing file (SR-3a).
             coffee.crema.persist.Eraser.RELAY -> none.also { proxy.eraseRelayData() }
             coffee.crema.persist.Eraser.SCREENSAVER -> saver.eraseLocked()
@@ -6346,6 +6499,8 @@ class MainViewModel @JvmOverloads constructor(
         if (window.live) coffee.crema.headless.WindowActionReceiver.cancelBackstop(getApplication())
         // Unregister the power receiver + stop the keep-alive service (#65).
         bgConnection.close()
+        // The broker hears the connection drop; its will says Crema went offline.
+        mqtt.link.closeNow()
         teardownAfterQuitWrite(ProcessScope.main, quitWrite, QUIT_WRITE_BUDGET_MS + QUIT_TEARDOWN_SLACK_MS) {
             presence.clearQuitSleep()
             // Adapter watcher off, scans cancelled, both device links down…

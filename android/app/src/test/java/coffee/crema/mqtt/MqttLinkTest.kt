@@ -1,0 +1,260 @@
+package coffee.crema.mqtt
+
+import coffee.crema.core.MqttCommand
+import coffee.crema.core.MqttInbound
+import coffee.crema.core.MqttInboundRefusedInner
+import coffee.crema.core.MqttInboundRunInner
+import coffee.crema.core.MqttInputs
+import coffee.crema.core.MqttMachine
+import coffee.crema.core.MqttMemory
+import coffee.crema.core.MqttPinnedProfile
+import coffee.crema.core.MqttPublished
+import coffee.crema.core.MqttReadiness
+import coffee.crema.core.MqttSettings
+import coffee.crema.core.Publication
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * The broker link (#827) against a fake client and fake core bridges: the
+ * size check before the bridge, the retained flag passed on, the authority
+ * a command carries (its broker session, commands on), and the retry.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class MqttLinkTest {
+    private val settings = MqttShellSettings.DEFAULT_PUBLISH.copy(commands = true)
+
+    private class FakeClient(val events: MqttClientEvents, var fail: MqttFailure? = null) : MqttClientPort {
+        val published = mutableListOf<Publication>()
+        val subscribed = mutableListOf<String>()
+        var closed = false
+        var disconnected = false
+
+        override suspend fun connect() {
+            fail?.let { throw MqttConnectException(it) }
+        }
+
+        override fun publish(publication: Publication) {
+            published += publication
+        }
+
+        override fun subscribe(topics: List<String>) {
+            subscribed += topics
+        }
+
+        override suspend fun disconnect() {
+            disconnected = true
+        }
+
+        override fun close() {
+            closed = true
+        }
+    }
+
+    /** The core's answers, without the bridge: what the link hands it is recorded. */
+    private class FakeCore : MqttCoreBridges() {
+        val parsed = mutableListOf<Pair<ByteArray, Boolean>>()
+        var answer: MqttInbound = MqttInbound.Run(MqttInboundRunInner(MqttCommand.WakeIfAsleep))
+        val refusals = mutableListOf<String>()
+
+        private fun p(topic: String, payload: String = "x") = Publication(topic, payload, retain = true, qos = 1u)
+
+        override fun will(settings: MqttSettings, machineId: String) = p("will", "offline")
+
+        override fun online(settings: MqttSettings, machineId: String) = p("online", "online")
+
+        override fun subscriptions(settings: MqttSettings, machineId: String) = listOf("crema/$machineId/power/set")
+
+        override fun discovery(settings: MqttSettings, machineId: String, machine: MqttMachine, pinned: List<MqttPinnedProfile>) =
+            listOf(p("config-1"), p("config-2"))
+
+        override fun discoveryRemoval(settings: MqttSettings, machineId: String) = listOf(p("config-1", ""))
+
+        override fun publications(settings: MqttSettings, machineId: String, memory: MqttMemory, inputs: MqttInputs) =
+            MqttPublished(emptyList(), memory)
+
+        override fun parse(
+            settings: MqttSettings,
+            machineId: String,
+            inputs: MqttInputs,
+            pinned: List<MqttPinnedProfile>,
+            topic: String,
+            payload: ByteArray,
+            retained: Boolean,
+        ): MqttInbound {
+            parsed += payload to retained
+            return answer
+        }
+
+        override fun refused(settings: MqttSettings, machineId: String, topic: String, reason: String): Publication {
+            refusals += reason
+            return p("event", reason)
+        }
+    }
+
+    private class Host : MqttLinkHost {
+        val ran = mutableListOf<MqttCommand>()
+        var authorizedAtRun: (() -> Boolean)? = null
+        var answer: String? = null
+        val lines = mutableListOf<String>()
+
+        override fun inputs(nowMs: Long) = MqttInputs(
+            nowMs = nowMs, connected = true, readiness = MqttReadiness.Ready, firmwareUpdate = false, scaleConnected = false,
+        )
+
+        override fun pinned() = emptyList<MqttPinnedProfile>()
+
+        override fun machine() = MqttMachine(cremaVersion = "test")
+
+        override suspend fun run(command: MqttCommand, authorized: () -> Boolean): String? {
+            ran += command
+            authorizedAtRun = authorized
+            return answer
+        }
+
+        override fun log(line: String) {
+            lines += line
+        }
+    }
+
+    private class Rig(scope: TestScope, fail: MqttFailure? = null) {
+        val core = FakeCore()
+        val host = Host()
+        val clients = mutableListOf<FakeClient>()
+        val options = mutableListOf<MqttClientOptions>()
+        val dispatcher = StandardTestDispatcher(scope.testScheduler)
+        val link = MqttLink(scope.backgroundScope, dispatcher, { o, e -> options += o; FakeClient(e, fail).also { clients += it } }, host, core) {
+            scope.testScheduler.currentTime
+        }
+    }
+
+    private fun config(s: MqttSettings = settings) =
+        MqttLinkConfig("broker.local", 1883, null, "crema", "pw-placeholder", s, "de1-test")
+
+    @Test fun `on connect it says online, publishes discovery and subscribes`() = runTest {
+        val r = Rig(this)
+        r.link.start(config())
+        runCurrent()
+        val c = r.clients.single()
+        assertEquals(listOf("online", "config-1", "config-2"), c.published.map { it.topic })
+        assertEquals(listOf("crema/de1-test/power/set"), c.subscribed)
+        assertEquals(MqttLinkStatus.Connected(2), r.link.status.value)
+        assertEquals("will", r.options.single().will.topic)
+    }
+
+    @Test fun `a message is cut to one byte past the cap before the bridge, and its retained flag passed on`() = runTest {
+        val r = Rig(this)
+        r.core.answer = MqttInbound.NotOurs
+        r.link.start(config())
+        runCurrent()
+        val events = r.clients.single().events
+        events.onMessage("crema/de1-test/power/set", ByteArray(10_000) { 'A'.code.toByte() }, retained = false)
+        events.onMessage("crema/de1-test/power/set", "ON".toByteArray(), retained = true)
+        runCurrent()
+        assertEquals(listOf(MqttLink.MAX_PAYLOAD + 1, 2), r.core.parsed.map { it.first.size })
+        assertEquals(listOf(false, true), r.core.parsed.map { it.second })
+    }
+
+    @Test fun `a command's authority ends when the broker link drops, and stays ended after a reconnect`() = runTest {
+        val r = Rig(this)
+        r.link.start(config())
+        runCurrent()
+        r.clients.single().events.onMessage("crema/de1-test/power/set", "ON".toByteArray(), retained = false)
+        runCurrent()
+        val authorized = r.host.authorizedAtRun!!
+        assertTrue(authorized())
+        r.clients.single().events.onLost()
+        // Ends at once, before the link's own thread hears of it.
+        assertFalse(authorized())
+        advanceTimeBy(MqttLink.retryDelayS(0) * 1000L + 1)
+        runCurrent()
+        assertIs<MqttLinkStatus.Connected>(r.link.status.value)
+        assertFalse(authorized())
+    }
+
+    @Test fun `a command taken with commands on loses its authority when they go off`() = runTest {
+        val r = Rig(this)
+        r.link.start(config())
+        runCurrent()
+        r.clients.single().events.onMessage("crema/de1-test/power/set", "ON".toByteArray(), retained = false)
+        runCurrent()
+        val authorized = r.host.authorizedAtRun!!
+        r.link.start(config(settings.copy(commands = false)))
+        runCurrent()
+        assertFalse(authorized())
+    }
+
+    @Test fun `a refused command publishes the core's refusal event, without the payload`() = runTest {
+        val r = Rig(this)
+        r.host.answer = "Not while the DE1 is busy"
+        r.link.start(config())
+        runCurrent()
+        r.clients.single().events.onMessage("crema/de1-test/power/set", "ON".toByteArray(), retained = false)
+        runCurrent()
+        assertEquals(listOf("Not while the DE1 is busy"), r.core.refusals)
+        assertEquals("event", r.clients.single().published.last().topic)
+        assertTrue(r.link.lastCommand.value!!.refused)
+    }
+
+    @Test fun `the core's own refusal is published as it says`() = runTest {
+        val r = Rig(this)
+        r.core.answer = MqttInbound.Refused(MqttInboundRefusedInner("too long", Publication("event", "{}", false, 0u)))
+        r.link.start(config())
+        runCurrent()
+        r.clients.single().events.onMessage("crema/de1-test/power/set", "ON".toByteArray(), retained = false)
+        runCurrent()
+        assertTrue(r.host.ran.isEmpty())
+        assertEquals("event", r.clients.single().published.last().topic)
+    }
+
+    @Test fun `a wrong password retries with a growing wait, capped`() = runTest {
+        val r = Rig(this, fail = MqttFailure.WrongPassword)
+        r.link.start(config())
+        runCurrent()
+        val first = r.link.status.value
+        assertIs<MqttLinkStatus.Retrying>(first)
+        assertEquals(MqttRetryReason.WrongPassword, first.reason)
+        assertEquals(2, first.inS)
+        advanceTimeBy(2_001)
+        runCurrent()
+        assertEquals(4, (r.link.status.value as MqttLinkStatus.Retrying).inS)
+        assertEquals(60, MqttLink.retryDelayS(20))
+    }
+
+    @Test fun `an untrusted certificate stops trying until the user trusts it`() = runTest {
+        val r = Rig(this, fail = MqttFailure.CertificateUntrusted)
+        r.link.start(config())
+        advanceUntilIdle()
+        assertIs<MqttLinkStatus.Untrusted>(r.link.status.value)
+        assertEquals(1, r.clients.size)
+    }
+
+    @Test fun `turning MQTT off removes the entities and says offline`() = runTest {
+        val r = Rig(this)
+        r.link.start(config())
+        runCurrent()
+        r.link.stop(remove = true)
+        runCurrent()
+        val c = r.clients.single()
+        assertEquals(listOf("config-1", "will"), c.published.drop(3).map { it.topic })
+        assertTrue(c.disconnected)
+        assertEquals(MqttLinkStatus.Off, r.link.status.value)
+        assertNull(r.link.session)
+    }
+
+    @Test fun `the config never prints the password`() {
+        assertFalse("pw-placeholder" in config().toString())
+        assertFalse("pw-placeholder" in MqttSecret(password = "pw-placeholder").toString())
+    }
+}

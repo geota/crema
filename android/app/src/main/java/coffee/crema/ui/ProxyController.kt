@@ -320,6 +320,19 @@ class ProxyController(
         lane = commandLane,
     )
 
+    /**
+     * A profile pick from the home automation hub (MQTT, #827), run as a
+     * remote's on this device: the same checks (a profile this device has,
+     * the pick lock, the config loaded), then the pick. Main thread.
+     */
+    fun runForHub(cmd: MachineCommand.SetActiveProfile): CommandOutcome {
+        localMachine.unknownReference(cmd, deviceLabel())?.let { return CommandOutcome.Refused(it) }
+        return localMachine.run(cmd, homeAutomationOrigin)
+    }
+
+    /** The origin a command from MQTT runs under: not a paired remote, so no relay token. */
+    private val homeAutomationOrigin = CommandOrigin(id = null, name = "Home automation")
+
     /** The hub tells every remote [text] (a relay `event` frame, shown as a
      *  note there): what a scale-button press did. No-op off the hub. */
     fun broadcastEvent(text: String) {

@@ -117,6 +117,9 @@ enum class Eraser {
     VISUALIZER,
     DECENT,
     DRIVE,
+
+    /** The broker password (#827); after [SETTINGS], whose erase turns MQTT off. */
+    MQTT,
     RELAY,
     SCREENSAVER,
     BLE_CAPTURES,
@@ -289,6 +292,7 @@ enum class Store(
     CUP(files("cup.json"), erase = Eraser.CUP, why = "the cup on the scale now"),
     DECENT(files("decent.json"), erase = Eraser.DECENT, health = true, why = "a sign-in and its sync state, on this device"),
     DRIVE(files("drive.json"), erase = Eraser.DRIVE, health = true, why = "a sign-in and its sync state, on this device"),
+    MQTT(files("mqtt.json", "mqtt-settings.json"), erase = Eraser.MQTT, why = "the broker sign-in (the password sealed) and its settings, on this device"),
     RELAY_KEY(
         files("relay-v4.json"),
         erase = Eraser.RELAY,

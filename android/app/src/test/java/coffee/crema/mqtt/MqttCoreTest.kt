@@ -1,0 +1,92 @@
+package coffee.crema.mqtt
+
+import coffee.crema.core.MachineState
+import coffee.crema.core.MqttCommand
+import coffee.crema.core.MqttInbound
+import coffee.crema.core.MqttMachine
+import coffee.crema.core.MqttMemory
+import coffee.crema.core.MqttPinnedProfile
+import coffee.crema.core.MqttReadiness
+import coffee.crema.ui.coreJson
+import java.security.SecureRandom
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+/**
+ * The real `de1-mqtt` bridges from Kotlin (#827): the requests encode as the
+ * core reads them (the payload's bytes undecoded), and every answer decodes.
+ */
+class MqttCoreTest {
+    private val settings = MqttShellSettings.DEFAULT_PUBLISH.copy(commands = true)
+    private val machineId: String = coreJson.decodeFromString<String?>(
+        coffee.crema.core.mqttMachineIdJson("""{"serial":"4242","bleAddress":null}"""),
+    )!!
+
+    private fun inputs(state: MachineState?) = mqttInputs(
+        MqttFacts(
+            nowMs = 1_000, connected = true, state = state, substate = null, firmwareUpdate = false,
+            groupC = 92f, steamC = null, tankMm = null, tankMl = null, tankPct = null, timeToReady = null,
+            profile = "Placeholder Profile", bean = null, scaleConnected = false, lastShot = null,
+            descaleDue = null, filterDue = null, machineError = null, completedShot = null,
+            elapsedS = 0f, pressure = null, flow = null, weight = null,
+        ),
+    )
+
+    private fun powerTopic(): String = MqttCore.subscriptions(settings, machineId).first { it.endsWith("power/set") }
+
+    @Test fun `the connect set decodes`() {
+        assertEquals("offline", MqttCore.will(settings, machineId).payload)
+        assertTrue(MqttCore.online(settings, machineId).retain)
+        assertTrue(MqttCore.subscriptions(settings, machineId).isNotEmpty())
+        val machine = MqttMachine(cremaVersion = "0.0.0-test")
+        val pinned = listOf(MqttPinnedProfile("p-1", "Placeholder Profile"))
+        assertTrue(MqttCore.discovery(settings, machineId, machine, pinned).isNotEmpty())
+        assertTrue(MqttCore.discoveryRemoval(settings, machineId).all { it.payload.isEmpty() })
+        val out = MqttCore.publications(settings, machineId, MqttMemory(), inputs(MachineState.Idle))
+        assertTrue(out.publications.isNotEmpty())
+    }
+
+    @Test fun `power ON on a sleeping DE1 runs the one-way wake`() {
+        val answer = MqttCore.parse(settings, machineId, inputs(MachineState.Sleep), emptyList(), powerTopic(), "ON".toByteArray(), false)
+        assertEquals(MqttCommand.WakeIfAsleep, assertIs<MqttInbound.Run>(answer).content.command)
+    }
+
+    @Test fun `broken UTF-8 is refused, never repaired`() {
+        val bytes = byteArrayOf('O'.code.toByte(), 0xff.toByte(), 'N'.code.toByte())
+        assertIs<MqttInbound.Refused>(MqttCore.parse(settings, machineId, inputs(MachineState.Sleep), emptyList(), powerTopic(), bytes, false))
+    }
+
+    @Test fun `a payload past the cap is refused unread`() {
+        val bytes = ByteArray(MqttLink.MAX_PAYLOAD + 1) { ' '.code.toByte() }.also { it[0] = 'O'.code.toByte(); it[1] = 'N'.code.toByte() }
+        assertIs<MqttInbound.Refused>(MqttCore.parse(settings, machineId, inputs(MachineState.Sleep), emptyList(), powerTopic(), bytes, false))
+    }
+
+    @Test fun `a retained command is never run`() {
+        val answer = MqttCore.parse(settings, machineId, inputs(MachineState.Sleep), emptyList(), powerTopic(), "ON".toByteArray(), true)
+        assertIs<MqttInbound.Ignored>(answer)
+    }
+
+    @Test fun `the shell's refusal becomes an event naming no payload`() {
+        val event = assertNotNull(MqttCore.refused(settings, machineId, powerTopic(), "Not while the DE1 is busy"))
+        assertTrue("Not while the DE1 is busy" in event.payload)
+    }
+
+    @Test fun `the readiness follows Brew's`() {
+        assertEquals(MqttReadiness.Asleep, inputs(MachineState.Sleep).readiness)
+        assertEquals(MqttReadiness.Brewing, inputs(MachineState.Espresso).readiness)
+    }
+
+    @Test fun `a generated password has the core's format`() {
+        val password = generateBrokerPassword(SecureRandom())
+        assertTrue(Regex("^[a-z0-9]{4}(-[a-z0-9]{4}){4}$").matches(password), password.length.toString())
+    }
+
+    @Test fun `settings the core refuses read as the defaults`() {
+        val bad = MqttShellSettings(publish = settings.copy(baseTopic = "a/#"))
+        assertEquals(MqttShellSettings.DEFAULT_PUBLISH, bad.checked().publish)
+        assertEquals(settings, MqttShellSettings(publish = settings).checked().publish)
+    }
+}
