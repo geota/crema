@@ -1,0 +1,800 @@
+use de1_domain::{ShotDisposition, ShotEffectsInput};
+use de1_protocol::{MachineState, SubState};
+use serde_json::{Value, json};
+
+use crate::*;
+
+const ID: &str = "de1-0042";
+
+fn settings() -> MqttSettings {
+    MqttSettings {
+        commands: true,
+        ..MqttSettings::default()
+    }
+}
+
+fn inputs() -> MqttInputs {
+    MqttInputs {
+        now_ms: 10_000,
+        connected: true,
+        state: Some(MachineState::Idle),
+        substate: Some(SubState::Ready),
+        readiness: MqttReadiness::Ready,
+        firmware_update: false,
+        group_c: Some(92.26),
+        steam_c: Some(140.8),
+        tank_ml: Some(1_102.4),
+        tank_pct: Some(61.6),
+        tank_mm: Some(31.2),
+        ready_in_s: None,
+        profile: Some("Example Profile".into()),
+        bean: Some("Example Bean".into()),
+        scale_connected: true,
+        last_shot: Some(MqttLastShot {
+            yield_g: Some(39.64),
+            duration_s: Some(31.2),
+            profile: Some("Example Profile".into()),
+            ended_at: "2026-11-28T07:41:12Z".into(),
+        }),
+        shots_today: Some(2),
+        shots_week: Some(9),
+        shots_month: Some(30),
+        espresso_count: Some(812),
+        descale_due: Some(false),
+        filter_due: Some(true),
+        machine_error: None,
+        completed_shot: None,
+        live: None,
+    }
+}
+
+fn pinned() -> Vec<MqttPinnedProfile> {
+    vec![
+        MqttPinnedProfile {
+            id: "p-1".into(),
+            name: "Example Profile".into(),
+        },
+        MqttPinnedProfile {
+            id: "p-2".into(),
+            name: "Other Profile".into(),
+        },
+    ]
+}
+
+fn machine() -> MqttMachine {
+    MqttMachine {
+        variant: Some("PRO".into()),
+        firmware: Some("1352".into()),
+        crema_version: "0.9.0".into(),
+    }
+}
+
+fn topics(publications: &[Publication]) -> Vec<&str> {
+    publications.iter().map(|p| p.topic.as_str()).collect()
+}
+
+// ----- settings and ids -----
+
+#[test]
+fn settings_refuse_topics_that_break_on_a_broker() {
+    assert!(MqttSettings::default().check().is_ok());
+    for bad in [
+        "", "a/+/b", "home/#", "$SYS", "/crema", "crema/", "a//b", "a\u{0}b",
+    ] {
+        let s = MqttSettings {
+            base_topic: bad.into(),
+            ..MqttSettings::default()
+        };
+        assert!(s.check().is_err(), "{bad:?}");
+    }
+    let s = MqttSettings {
+        entity_prefix: "Decent DE1".into(),
+        ..MqttSettings::default()
+    };
+    assert!(s.check().is_err());
+    assert!(mqtt_publications(&s, ID, &MqttMemory::default(), &inputs()).is_err());
+}
+
+#[test]
+fn a_machine_id_is_the_serial_else_a_hash_of_the_address() {
+    assert_eq!(
+        machine_id(Some(" DE1 #42 "), None).as_deref(),
+        Some("de1__42")
+    );
+    let a = machine_id(None, Some("aa:bb:cc:dd:ee:ff")).unwrap();
+    assert_eq!(machine_id(Some("  "), Some("AABBCCDDEEFF")).unwrap(), a);
+    assert_eq!(a.len(), 12);
+    assert!(check_machine_id(&a).is_ok());
+    assert_eq!(machine_id(None, None), None);
+    assert_eq!(machine_id(Some("###"), Some("::")), None);
+    assert!(check_machine_id("a/b").is_err());
+    assert!(check_machine_id("").is_err());
+}
+
+// ----- the plain topics -----
+
+#[test]
+fn the_state_rounds_so_idle_drift_does_not_republish() {
+    let state: Value = serde_json::from_str(&state_payload(&settings(), &inputs())).unwrap();
+    assert_eq!(state["group_c"], json!(92.5));
+    assert_eq!(state["steam_c"], json!(141.0));
+    assert_eq!(state["tank_ml"], json!(1102.0));
+    assert_eq!(state["state"], json!("Idle"));
+    assert_eq!(state["substate"], json!("ready"));
+    assert_eq!(state["readiness"], json!("ready"));
+    assert!(state.get("ready_in_s").is_none());
+    assert_eq!(state["last_shot"]["yield_g"], json!(39.6));
+    let mut drift = inputs();
+    drift.group_c = Some(92.4);
+    assert_eq!(
+        state_payload(&settings(), &drift),
+        state_payload(&settings(), &inputs())
+    );
+}
+
+#[test]
+fn a_firmware_flash_reads_updating() {
+    let mut now = inputs();
+    now.firmware_update = true;
+    now.substate = Some(SubState::FinalHeating);
+    let state: Value = serde_json::from_str(&state_payload(&settings(), &now)).unwrap();
+    assert_eq!(state["state"], json!("updating"));
+    assert_eq!(state["substate"], json!("final_heating"));
+}
+
+#[test]
+fn names_stay_out_when_the_user_says_so() {
+    let s = MqttSettings {
+        include_names: false,
+        ..settings()
+    };
+    let state = state_payload(&s, &inputs());
+    assert!(!state.contains("Example"), "{state}");
+}
+
+#[test]
+fn the_state_goes_out_at_most_once_a_second() {
+    let s = settings();
+    let first = mqtt_publications(&s, ID, &MqttMemory::default(), &inputs()).unwrap();
+    assert_eq!(topics(&first.publications), ["crema/de1-0042/state"]);
+    assert!(first.publications[0].retain);
+    assert_eq!(first.publications[0].qos, 1);
+
+    // The same state: nothing.
+    let mut now = inputs();
+    now.now_ms += 100;
+    let same = mqtt_publications(&s, ID, &first.memory, &now).unwrap();
+    assert!(same.publications.is_empty());
+    assert_eq!(same.due_at_ms, None);
+
+    // A change 300 ms later waits for the second, and says when.
+    now.now_ms = 10_300;
+    now.readiness = MqttReadiness::Heating;
+    let held = mqtt_publications(&s, ID, &first.memory, &now).unwrap();
+    assert!(held.publications.is_empty());
+    assert_eq!(held.due_at_ms, Some(11_000));
+    assert_eq!(held.memory, first.memory);
+
+    now.now_ms = 11_000;
+    let sent = mqtt_publications(&s, ID, &held.memory, &now).unwrap();
+    assert_eq!(topics(&sent.publications), ["crema/de1-0042/state"]);
+    assert!(sent.publications[0].payload.contains("\"heating\""));
+}
+
+#[test]
+fn a_reconnect_sends_the_state_again() {
+    let s = settings();
+    let first = mqtt_publications(&s, ID, &MqttMemory::default(), &inputs()).unwrap();
+    let again = mqtt_publications(&s, ID, &MqttMemory::default(), &inputs()).unwrap();
+    assert_eq!(again.publications, first.publications);
+}
+
+fn shot(replay: bool, recorded_here: bool) -> MqttCompletedShot {
+    MqttCompletedShot {
+        id: "shot-1".into(),
+        effects: ShotEffectsInput {
+            disposition: ShotDisposition::Record,
+            recorded_here,
+            replay,
+        },
+        ended_at: "2026-11-28T07:41:12Z".into(),
+        profile: Some("Example Profile".into()),
+        bean: None,
+        dose_g: Some(18.0),
+        yield_g: Some(39.64),
+        duration_s: Some(31.2),
+        ratio: Some(2.2),
+        stop_reason: Some("weight".into()),
+    }
+}
+
+#[test]
+fn a_shot_publishes_once_and_never_a_replay_or_a_remotes_copy() {
+    let s = settings();
+    let base = mqtt_publications(&s, ID, &MqttMemory::default(), &inputs()).unwrap();
+    let mut now = inputs();
+    now.completed_shot = Some(shot(false, true));
+    let out = mqtt_publications(&s, ID, &base.memory, &now).unwrap();
+    assert_eq!(topics(&out.publications), ["crema/de1-0042/shot"]);
+    assert!(!out.publications[0].retain);
+    let payload: Value = serde_json::from_str(&out.publications[0].payload).unwrap();
+    assert_eq!(payload["event_type"], json!("shot_completed"));
+    assert_eq!(payload["yield_g"], json!(39.6));
+    // The same shot again: nothing.
+    let again = mqtt_publications(&s, ID, &out.memory, &now).unwrap();
+    assert!(again.publications.is_empty());
+
+    for (replay, here) in [(true, true), (false, false)] {
+        now.completed_shot = Some(shot(replay, here));
+        let out = mqtt_publications(&s, ID, &base.memory, &now).unwrap();
+        assert!(out.publications.is_empty(), "replay {replay}, here {here}");
+    }
+}
+
+#[test]
+fn a_machine_error_publishes_once_per_episode() {
+    let s = settings();
+    let base = mqtt_publications(&s, ID, &MqttMemory::default(), &inputs()).unwrap();
+    let mut now = inputs();
+    now.machine_error = Some("Water tank empty".into());
+    let out = mqtt_publications(&s, ID, &base.memory, &now).unwrap();
+    assert_eq!(topics(&out.publications), ["crema/de1-0042/event"]);
+    assert!(
+        mqtt_publications(&s, ID, &out.memory, &now)
+            .unwrap()
+            .publications
+            .is_empty()
+    );
+    now.machine_error = None;
+    let cleared = mqtt_publications(&s, ID, &out.memory, &now).unwrap();
+    now.machine_error = Some("Water tank empty".into());
+    let back = mqtt_publications(&s, ID, &cleared.memory, &now).unwrap();
+    assert_eq!(topics(&back.publications), ["crema/de1-0042/event"]);
+}
+
+#[test]
+fn live_is_opt_in_and_at_most_once_a_second() {
+    let mut now = inputs();
+    now.readiness = MqttReadiness::Brewing;
+    now.live = Some(MqttLiveSample {
+        t: 4.04,
+        pressure: Some(8.96),
+        flow: Some(2.04),
+        weight: Some(10.0),
+        group_c: Some(92.0),
+    });
+    let off = mqtt_publications(&settings(), ID, &MqttMemory::default(), &now).unwrap();
+    assert!(!topics(&off.publications).contains(&"crema/de1-0042/live"));
+    let s = MqttSettings {
+        live: true,
+        ..settings()
+    };
+    let on = mqtt_publications(&s, ID, &MqttMemory::default(), &now).unwrap();
+    assert!(topics(&on.publications).contains(&"crema/de1-0042/live"));
+    now.now_ms += 500;
+    let soon = mqtt_publications(&s, ID, &on.memory, &now).unwrap();
+    assert!(!topics(&soon.publications).contains(&"crema/de1-0042/live"));
+    now.now_ms += 500;
+    let later = mqtt_publications(&s, ID, &on.memory, &now).unwrap();
+    assert!(topics(&later.publications).contains(&"crema/de1-0042/live"));
+    // Not while idle.
+    now.readiness = MqttReadiness::Ready;
+    let idle = mqtt_publications(&s, ID, &MqttMemory::default(), &now).unwrap();
+    assert!(!topics(&idle.publications).contains(&"crema/de1-0042/live"));
+}
+
+#[test]
+fn availability_is_retained_with_a_will() {
+    let online = mqtt_online(&settings(), ID).unwrap();
+    let will = mqtt_will(&settings(), ID).unwrap();
+    assert_eq!(online.topic, "crema/de1-0042/availability");
+    assert_eq!(will.topic, online.topic);
+    assert_eq!(
+        (online.payload.as_str(), will.payload.as_str()),
+        ("online", "offline")
+    );
+    assert!(online.retain && will.retain);
+}
+
+// ----- discovery -----
+
+/// The golden file: every discovery config, as Home Assistant reads it.
+/// `UPDATE_GOLDEN=1 cargo test -p de1-mqtt` rewrites it after a deliberate
+/// change.
+#[test]
+fn discovery_matches_its_golden_file() {
+    let publications = ha_discovery(&settings(), ID, &machine(), &pinned()).unwrap();
+    let got: Vec<Value> = publications
+        .iter()
+        .map(|p| {
+            json!({
+                "topic": p.topic,
+                "retain": p.retain,
+                "qos": p.qos,
+                "config": if p.payload.is_empty() {
+                    Value::Null
+                } else {
+                    serde_json::from_str::<Value>(&p.payload).unwrap()
+                },
+            })
+        })
+        .collect();
+    let got = serde_json::to_string_pretty(&got).unwrap() + "\n";
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden/discovery.json");
+    if std::env::var_os("UPDATE_GOLDEN").is_some() {
+        std::fs::write(path, &got).unwrap();
+    }
+    let want = std::fs::read_to_string(path).unwrap();
+    assert_eq!(
+        got, want,
+        "run with UPDATE_GOLDEN=1 after a deliberate change"
+    );
+}
+
+#[test]
+fn discovery_names_entities_as_the_community_card_reads_them() {
+    let publications = ha_discovery(&settings(), ID, &machine(), &pinned()).unwrap();
+    let ids: Vec<String> = publications
+        .iter()
+        .filter(|p| !p.payload.is_empty())
+        .map(|p| {
+            let config: Value = serde_json::from_str(&p.payload).unwrap();
+            config["default_entity_id"].as_str().unwrap().to_string()
+        })
+        .collect();
+    for card in [
+        "sensor.decent_de1_machine_state",
+        "sensor.decent_de1_machine_substate",
+        "sensor.decent_de1_group_temperature",
+        "sensor.decent_de1_water_level",
+        "sensor.decent_de1_profile",
+        "binary_sensor.decent_de1_shot_running",
+    ] {
+        assert!(
+            ids.iter().any(|id| id == card),
+            "{card} missing from {ids:?}"
+        );
+    }
+    assert!(publications.iter().all(|p| p.retain && p.qos == 1));
+    assert!(
+        publications
+            .iter()
+            .all(|p| p.topic.starts_with("homeassistant/") && p.topic.contains("/crema_de1-0042/"))
+    );
+}
+
+#[test]
+fn discovery_off_removes_every_config_and_keeps_the_plain_topics() {
+    let off = MqttSettings {
+        discovery: false,
+        ..settings()
+    };
+    let on = ha_discovery(&settings(), ID, &machine(), &pinned()).unwrap();
+    let removal = ha_discovery(&off, ID, &machine(), &pinned()).unwrap();
+    assert_eq!(removal, ha_discovery_removal(&settings(), ID).unwrap());
+    assert_eq!(topics(&removal), topics(&on));
+    assert!(removal.iter().all(|p| p.payload.is_empty() && p.retain));
+    // The plain topics don't change.
+    let state = mqtt_publications(&off, ID, &MqttMemory::default(), &inputs()).unwrap();
+    assert_eq!(topics(&state.publications), ["crema/de1-0042/state"]);
+    assert_eq!(
+        state.publications,
+        mqtt_publications(&settings(), ID, &MqttMemory::default(), &inputs())
+            .unwrap()
+            .publications
+    );
+    assert!(
+        !mqtt_subscriptions(&off, ID)
+            .unwrap()
+            .contains(&"homeassistant/status".to_string())
+    );
+}
+
+fn config(publications: &[Publication], object: &str) -> Option<Value> {
+    let p = publications
+        .iter()
+        .find(|p| p.topic.ends_with(&format!("/{object}/config")))
+        .unwrap();
+    (!p.payload.is_empty()).then(|| serde_json::from_str(&p.payload).unwrap())
+}
+
+#[test]
+fn with_commands_off_no_control_is_announced() {
+    let off = MqttSettings {
+        commands: false,
+        ..settings()
+    };
+    let publications = ha_discovery(&off, ID, &machine(), &pinned()).unwrap();
+    assert_eq!(config(&publications, "power"), None);
+    assert_eq!(config(&publications, "profile_select"), None);
+    let on = ha_discovery(&settings(), ID, &machine(), &pinned()).unwrap();
+    assert!(config(&on, "power").is_some());
+}
+
+#[test]
+fn the_profile_select_lists_each_pinned_name_once_up_to_twenty() {
+    let many: Vec<MqttPinnedProfile> = (0..30)
+        .map(|n| MqttPinnedProfile {
+            id: format!("p-{n}"),
+            name: format!("Profile {}", n % 25),
+        })
+        .chain([MqttPinnedProfile {
+            id: "blank".into(),
+            name: "  ".into(),
+        }])
+        .collect();
+    let publications = ha_discovery(&settings(), ID, &machine(), &many).unwrap();
+    let options = config(&publications, "profile_select").unwrap()["options"].clone();
+    let options = options.as_array().unwrap();
+    assert_eq!(options.len(), MAX_SELECT_OPTIONS);
+    assert_eq!(options[0], json!("Profile 0"));
+    // No pins: Home Assistant refuses an empty select, so it goes.
+    let none = ha_discovery(&settings(), ID, &machine(), &[]).unwrap();
+    assert_eq!(config(&none, "profile_select"), None);
+    // Names off: no names to list.
+    let unnamed = MqttSettings {
+        include_names: false,
+        ..settings()
+    };
+    let publications = ha_discovery(&unnamed, ID, &machine(), &pinned()).unwrap();
+    assert_eq!(config(&publications, "profile_select"), None);
+    assert_eq!(config(&publications, "bean"), None);
+}
+
+#[test]
+fn machine_entities_need_the_de1_connected_too() {
+    let publications = ha_discovery(&settings(), ID, &machine(), &pinned()).unwrap();
+    let temp = config(&publications, "group_temperature").unwrap();
+    assert_eq!(temp["availability_mode"], json!("all"));
+    assert_eq!(temp["availability"].as_array().unwrap().len(), 2);
+    let connected = config(&publications, "de1_connected").unwrap();
+    assert_eq!(
+        connected["availability_topic"],
+        json!("crema/de1-0042/availability")
+    );
+}
+
+// ----- commands -----
+
+fn command(now: &MqttInputs, leaf: &str, payload: &str) -> MqttInbound {
+    parse_mqtt_command(
+        &settings(),
+        ID,
+        now,
+        &pinned(),
+        &format!("crema/{ID}/{leaf}"),
+        payload.as_bytes(),
+    )
+    .unwrap()
+}
+
+fn refused(inbound: &MqttInbound) -> Option<&str> {
+    match inbound {
+        MqttInbound::Refused {
+            reason,
+            publication,
+        } => {
+            assert_eq!(publication.topic, "crema/de1-0042/event");
+            assert!(!publication.retain);
+            let payload: Value = serde_json::from_str(&publication.payload).unwrap();
+            assert_eq!(payload["type"], json!("command_refused"));
+            assert_eq!(payload["reason"], json!(reason));
+            Some(reason)
+        }
+        _ => None,
+    }
+}
+
+fn at(state: MachineState, readiness: MqttReadiness) -> MqttInputs {
+    MqttInputs {
+        state: Some(state),
+        readiness,
+        ..inputs()
+    }
+}
+
+#[test]
+fn power_wakes_a_sleeping_de1_and_sleeps_an_idle_one() {
+    let asleep = at(MachineState::Sleep, MqttReadiness::Asleep);
+    assert_eq!(
+        command(&asleep, "power/set", "ON"),
+        MqttInbound::Run {
+            command: MqttCommand::Wake
+        }
+    );
+    assert_eq!(command(&asleep, "power/set", "OFF"), MqttInbound::Unchanged);
+    let idle = at(MachineState::Idle, MqttReadiness::Ready);
+    assert_eq!(
+        command(&idle, "power/set", " off\n"),
+        MqttInbound::Run {
+            command: MqttCommand::Sleep
+        }
+    );
+    assert_eq!(command(&idle, "power/set", "ON"), MqttInbound::Unchanged);
+    assert_eq!(
+        refused(&command(&idle, "power/set", "TOGGLE")),
+        Some("Send ON or OFF")
+    );
+}
+
+/// ON on an awake DE1 never goes out: a remote's wake is the same write
+/// as its stop, and it would end what the DE1 is making.
+#[test]
+fn power_on_never_stops_what_the_de1_is_making() {
+    for (state, readiness) in [
+        (MachineState::Espresso, MqttReadiness::Brewing),
+        (MachineState::Steam, MqttReadiness::Steaming),
+        (MachineState::HotWater, MqttReadiness::Water),
+        (MachineState::HotWaterRinse, MqttReadiness::Flushing),
+        (MachineState::Descale, MqttReadiness::Ready),
+        (MachineState::Clean, MqttReadiness::Ready),
+    ] {
+        let now = at(state, readiness);
+        assert_eq!(
+            command(&now, "power/set", "ON"),
+            MqttInbound::Unchanged,
+            "{state:?}"
+        );
+        assert_eq!(
+            refused(&command(&now, "power/set", "OFF")),
+            Some("Not while the DE1 is busy"),
+            "{state:?}"
+        );
+        assert_eq!(
+            refused(&command(&now, "profile/set", "Other Profile")),
+            Some("Not while the DE1 is busy"),
+            "{state:?}"
+        );
+    }
+}
+
+/// Every state, readiness, connection, switch and payload: a command runs
+/// only when commands are on, the DE1 is connected, not updating or
+/// syncing, and then only a wake on a sleeping DE1, a sleep on an idle one
+/// making nothing, or a pinned profile while it makes nothing.
+#[test]
+fn nothing_runs_past_the_gates() {
+    let payloads: [&[u8]; 9] = [
+        b"ON",
+        b"OFF",
+        b"on",
+        b"",
+        b"\xff\xfe",
+        b"Other Profile",
+        b"Example Profile",
+        b"ON\0",
+        b"stop",
+    ];
+    let mut runs = 0;
+    for code in 0..=22_u8 {
+        let Ok(state) = MachineState::try_from(code) else {
+            continue;
+        };
+        for readiness in MqttReadiness::ALL {
+            for (connected, firmware_update, commands) in
+                (0..8).map(|n| (n & 1 == 1, n & 2 == 2, n & 4 == 4))
+            {
+                let now = MqttInputs {
+                    connected,
+                    firmware_update,
+                    readiness,
+                    ..at(state, readiness)
+                };
+                let s = MqttSettings {
+                    commands,
+                    ..settings()
+                };
+                for leaf in ["power/set", "profile/set"] {
+                    for payload in payloads {
+                        let topic = format!("crema/{ID}/{leaf}");
+                        let inbound =
+                            parse_mqtt_command(&s, ID, &now, &pinned(), &topic, payload).unwrap();
+                        let MqttInbound::Run { command } = inbound else {
+                            continue;
+                        };
+                        runs += 1;
+                        let case = format!("{state:?} {readiness:?} {leaf} {payload:?}");
+                        assert!(commands && connected && !firmware_update, "{case}");
+                        assert_ne!(readiness, MqttReadiness::Syncing, "{case}");
+                        let asleep =
+                            matches!(state, MachineState::Sleep | MachineState::GoingToSleep);
+                        let idle = matches!(state, MachineState::Idle | MachineState::SchedIdle);
+                        match command {
+                            MqttCommand::Wake => assert!(asleep, "{case}"),
+                            MqttCommand::Sleep => {
+                                assert!(idle && !readiness.making(), "{case}");
+                            }
+                            MqttCommand::SelectProfile { id } => {
+                                assert_eq!(id, "p-2", "{case}");
+                                assert!((asleep || idle) && !readiness.making(), "{case}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(runs > 20, "{runs}");
+}
+
+#[test]
+fn a_profile_is_picked_by_its_pinned_name_exactly() {
+    let idle = at(MachineState::Idle, MqttReadiness::Ready);
+    assert_eq!(
+        command(&idle, "profile/set", "Other Profile"),
+        MqttInbound::Run {
+            command: MqttCommand::SelectProfile { id: "p-2".into() }
+        }
+    );
+    assert_eq!(
+        command(&idle, "profile/set", "Example Profile"),
+        MqttInbound::Unchanged
+    );
+    assert!(refused(&command(&idle, "profile/set", "other profile")).is_some());
+    assert!(refused(&command(&idle, "profile/set", "Unpinned")).is_some());
+    assert_eq!(
+        refused(&command(&idle, "profile/set", "")),
+        Some("No profile name")
+    );
+    // Asleep: a pick is fine, as from a remote.
+    let asleep = at(MachineState::Sleep, MqttReadiness::Asleep);
+    assert!(matches!(
+        command(&asleep, "profile/set", "Other Profile"),
+        MqttInbound::Run { .. }
+    ));
+}
+
+#[test]
+fn commands_are_refused_while_off_disconnected_updating_or_syncing() {
+    let idle = at(MachineState::Idle, MqttReadiness::Ready);
+    let off = MqttSettings {
+        commands: false,
+        ..settings()
+    };
+    let inbound = parse_mqtt_command(
+        &off,
+        ID,
+        &idle,
+        &pinned(),
+        "crema/de1-0042/power/set",
+        b"OFF",
+    )
+    .unwrap();
+    assert_eq!(refused(&inbound), Some("Commands are off in Crema"));
+    assert!(
+        mqtt_subscriptions(&off, ID)
+            .unwrap()
+            .iter()
+            .all(|t| !t.ends_with("/set"))
+    );
+
+    let mut updating = idle.clone();
+    updating.firmware_update = true;
+    let mut gone = idle.clone();
+    gone.connected = false;
+    let mut unknown = idle.clone();
+    unknown.state = None;
+    let mut syncing = idle.clone();
+    syncing.readiness = MqttReadiness::Syncing;
+    for (now, reason) in [
+        (&updating, "The DE1 is updating its firmware"),
+        (&gone, "The DE1 isn't connected"),
+        (&unknown, "The DE1 isn't connected"),
+        (&syncing, "Crema is still connecting to the DE1"),
+    ] {
+        for (leaf, payload) in [
+            ("power/set", "ON"),
+            ("power/set", "OFF"),
+            ("profile/set", "Other Profile"),
+        ] {
+            assert_eq!(
+                refused(&command(now, leaf, payload)),
+                Some(reason),
+                "{leaf} {payload}"
+            );
+        }
+    }
+}
+
+#[test]
+fn other_topics_are_not_commands() {
+    let idle = inputs();
+    for topic in [
+        "crema/de1-0042/state",
+        "crema/other/power/set",
+        "crema/de1-0042/command",
+        "crema/de1-0042/shot/set",
+    ] {
+        let inbound = parse_mqtt_command(&settings(), ID, &idle, &pinned(), topic, b"ON").unwrap();
+        assert_eq!(inbound, MqttInbound::NotOurs, "{topic}");
+    }
+    let birth = parse_mqtt_command(
+        &settings(),
+        ID,
+        &idle,
+        &pinned(),
+        "homeassistant/status",
+        b"online",
+    )
+    .unwrap();
+    assert_eq!(birth, MqttInbound::HomeAssistantOnline);
+}
+
+#[test]
+fn a_refusal_echoes_at_most_64_characters() {
+    let idle = inputs();
+    let long = "x".repeat(10_000);
+    let MqttInbound::Refused { publication, .. } = command(&idle, "profile/set", &long) else {
+        panic!("not refused");
+    };
+    let payload: Value = serde_json::from_str(&publication.payload).unwrap();
+    assert_eq!(payload["payload"].as_str().unwrap().len(), 64);
+}
+
+// ----- password -----
+
+#[test]
+fn a_password_is_twenty_unambiguous_characters_in_groups_of_four() {
+    let bytes: Vec<u8> = (0..20).map(|n| n * 13).collect();
+    let password = format_broker_password(&bytes).unwrap();
+    assert_eq!(password.len(), 24);
+    let groups: Vec<&str> = password.split('-').collect();
+    assert_eq!(groups.len(), 5);
+    assert!(groups.iter().all(|g| g.len() == 4));
+    assert!(
+        password
+            .chars()
+            .all(|c| c == '-' || PASSWORD_ALPHABET.contains(&(c as u8)))
+    );
+    for lookalike in ['0', '1', 'l', 'o'] {
+        assert!(!PASSWORD_ALPHABET.contains(&(lookalike as u8)));
+    }
+    assert_eq!(
+        format_broker_password(&[0; 20]).unwrap(),
+        "2222-2222-2222-2222-2222"
+    );
+    assert_eq!(
+        format_broker_password(&[255; 20]).unwrap(),
+        "zzzz-zzzz-zzzz-zzzz-zzzz"
+    );
+    assert!(format_broker_password(&[0; 19]).is_err());
+    assert!(format_broker_password(&[0; 21]).is_err());
+    let mut distinct = PASSWORD_ALPHABET.to_vec();
+    distinct.sort_unstable();
+    distinct.dedup();
+    assert_eq!(distinct.len(), 32);
+}
+
+// ----- JSON bridges -----
+
+#[test]
+fn the_json_bridges_round_trip() {
+    let request = json!({
+        "settings": settings(),
+        "machineId": ID,
+        "inputs": inputs(),
+    });
+    let out: MqttPublished =
+        serde_json::from_str(&mqtt_publications_json(&request.to_string()).unwrap()).unwrap();
+    assert_eq!(topics(&out.publications), ["crema/de1-0042/state"]);
+    let command = json!({
+        "settings": settings(),
+        "machineId": ID,
+        "inputs": at(MachineState::Sleep, MqttReadiness::Asleep),
+        "pinned": pinned(),
+        "topic": "crema/de1-0042/power/set",
+        "payload": "ON",
+    });
+    let inbound = parse_mqtt_command_json(&command.to_string()).unwrap();
+    assert_eq!(
+        inbound,
+        r#"{"type":"Run","content":{"command":{"type":"Wake"}}}"#
+    );
+    assert_eq!(
+        mqtt_machine_id_json(r#"{"serial":"DE1-7"}"#).unwrap(),
+        r#""de1-7""#
+    );
+    assert_eq!(mqtt_settings_check_json("{}").unwrap(), "null");
+    assert!(mqtt_settings_check_json(r##"{"baseTopic":"#"}"##).is_err());
+    assert!(mqtt_publications_json("{").is_err());
+}

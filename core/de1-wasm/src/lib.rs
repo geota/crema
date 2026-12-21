@@ -7327,6 +7327,69 @@ fn json(output: CoreOutput) -> String {
         .unwrap_or_else(|_| r#"{"events":[],"commands":[]}"#.to_string())
 }
 
+// ----- MQTT (de1-mqtt, #826): JSON bridges; the shell owns the connection and the credentials -----
+
+/// An `MqttSettings` JSON in; `null`, or the reason they aren't valid as the error.
+#[wasm_bindgen(js_name = mqttSettingsCheck)]
+pub fn mqtt_settings_check_json(settings_json: &str) -> Result<String, String> {
+    de1_mqtt::mqtt_settings_check_json(settings_json)
+}
+
+/// An `MqttMachineIdRequest` in; the machine id as a JSON string, or `null`.
+#[wasm_bindgen(js_name = mqttMachineId)]
+pub fn mqtt_machine_id_json(request_json: &str) -> Result<String, String> {
+    de1_mqtt::mqtt_machine_id_json(request_json)
+}
+
+/// An `MqttPublicationsRequest` in; an `MqttPublished` out: the messages to publish now, the memory for the next call, and when to call again.
+#[wasm_bindgen(js_name = mqttPublications)]
+pub fn mqtt_publications_json(request_json: &str) -> Result<String, String> {
+    de1_mqtt::mqtt_publications_json(request_json)
+}
+
+/// An `MqttTarget` in; the retained `online` `Publication` for each connect.
+#[wasm_bindgen(js_name = mqttOnline)]
+pub fn mqtt_online_json(target_json: &str) -> Result<String, String> {
+    de1_mqtt::mqtt_online_json(target_json)
+}
+
+/// An `MqttTarget` in; the last will `Publication` to connect with.
+#[wasm_bindgen(js_name = mqttWill)]
+pub fn mqtt_will_json(target_json: &str) -> Result<String, String> {
+    de1_mqtt::mqtt_will_json(target_json)
+}
+
+/// An `MqttDiscoveryRequest` in; Home Assistant's discovery `Publication`s.
+#[wasm_bindgen(js_name = haDiscovery)]
+pub fn ha_discovery_json(request_json: &str) -> Result<String, String> {
+    de1_mqtt::ha_discovery_json(request_json)
+}
+
+/// An `MqttTarget` in; the `Publication`s that remove this machine from Home Assistant.
+#[wasm_bindgen(js_name = haDiscoveryRemoval)]
+pub fn ha_discovery_removal_json(target_json: &str) -> Result<String, String> {
+    de1_mqtt::ha_discovery_removal_json(target_json)
+}
+
+/// An `MqttTarget` in; the topics to subscribe to.
+#[wasm_bindgen(js_name = mqttSubscriptions)]
+pub fn mqtt_subscriptions_json(target_json: &str) -> Result<String, String> {
+    de1_mqtt::mqtt_subscriptions_json(target_json)
+}
+
+/// An `MqttCommandRequest` in; an `MqttInbound`: what the message asks.
+#[wasm_bindgen(js_name = parseMqttCommand)]
+pub fn parse_mqtt_command_json(request_json: &str) -> Result<String, String> {
+    de1_mqtt::parse_mqtt_command_json(request_json)
+}
+
+/// The broker password Crema makes, from 20 bytes of
+/// `crypto.getRandomValues`, as `xxxx-xxxx-xxxx-xxxx-xxxx`.
+#[wasm_bindgen(js_name = formatBrokerPassword)]
+pub fn format_broker_password(bytes: &[u8]) -> Result<String, String> {
+    de1_mqtt::format_broker_password(bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

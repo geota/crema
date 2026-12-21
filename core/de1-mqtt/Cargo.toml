@@ -1,0 +1,22 @@
+[package]
+name = "de1-mqtt"
+version = "0.1.0"
+description = "Sans-IO MQTT for Crema: topics, payloads, Home Assistant discovery and command parsing"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+# `shot_effects`: the `…/shot` topic reuses the webhook's gate.
+de1-domain = { path = "../de1-domain" }
+de1-protocol = { path = "../de1-protocol" }
+serde.workspace = true
+serde_json.workspace = true
+# A machine id from a BLE address, when the DE1's serial isn't known.
+sha2 = "0.11"
+# The #[typeshare] attribute only: the macro crate, without the runtime crate's chrono (RUSTSEC-2026-0543).
+typeshare = { package = "typeshare-annotation", version = "1.0.5" }
+
+[lints]
+workspace = true

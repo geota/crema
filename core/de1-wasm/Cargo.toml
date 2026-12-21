@@ -28,6 +28,8 @@ wasm-opt = ['-O']
 [dependencies]
 de1-app = { path = "../de1-app" }
 de1-domain = { path = "../de1-domain" }
+# MQTT topics, discovery and commands (#826), as JSON bridges.
+de1-mqtt = { path = "../de1-mqtt" }
 de1-protocol = { path = "../de1-protocol" }
 serde_json = { workspace = true }
 wasm-bindgen = "0.2.121"

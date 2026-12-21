@@ -8051,6 +8051,340 @@ export interface ModeTargets {
 }
 
 /**
+ * The MQTT settings the core reads. No credentials: the shells keep the
+ * broker address, the username and the password, and the core never sees
+ * them.
+ */
+export interface MqttSettings {
+	/** The root of every plain topic: `<base>/<machine id>/…`. */
+	baseTopic: string;
+	/** Home Assistant discovery, on by default. */
+	discovery: boolean;
+	/** Where Home Assistant reads discovery configs, and its status topic. */
+	discoveryPrefix: string;
+	/**
+	 * The start of each entity's id, the `prefix` of the community card
+	 * (`DeastinY/decent-de1-card`), so it finds them with no YAML.
+	 */
+	entityPrefix: string;
+	/** `…/live` during a shot, steam, water and flush: opt-in. */
+	live: boolean;
+	/**
+	 * Commands from the broker (power, profile): off until the user turns
+	 * them on (B5).
+	 */
+	commands: boolean;
+	/** Bean and profile names in what Crema publishes. */
+	includeNames: boolean;
+}
+
+/**
+ * DE1 substate. Discriminants match the firmware enum (see protocol §4.2):
+ * `0..=20` are operational substates, `200..=217` are error codes.
+ */
+export enum SubState {
+	Ready = "Ready",
+	Heating = "Heating",
+	FinalHeating = "FinalHeating",
+	Stabilising = "Stabilising",
+	Preinfusion = "Preinfusion",
+	Pouring = "Pouring",
+	Ending = "Ending",
+	Steaming = "Steaming",
+	DescaleInit = "DescaleInit",
+	DescaleFillGroup = "DescaleFillGroup",
+	DescaleReturn = "DescaleReturn",
+	DescaleGroup = "DescaleGroup",
+	DescaleSteam = "DescaleSteam",
+	CleanInit = "CleanInit",
+	CleanFillGroup = "CleanFillGroup",
+	CleanSoak = "CleanSoak",
+	CleanGroup = "CleanGroup",
+	/**
+	 * The refill kit gave up on a refill (de1app's "Have we given up on a
+	 * refill?"): the tank still needs water. Not the `Refill` machine
+	 * state, which shares the value `0x11`. Earlier builds called this
+	 * `Refill`; the alias keeps reading that name (decaid `ac3e433d`).
+	 */
+	RefillStopped = "RefillStopped",
+	PausedSteam = "PausedSteam",
+	UserNotPresent = "UserNotPresent",
+	Puffing = "Puffing",
+	/** Died with a NaN. */
+	ErrorNaN = "ErrorNaN",
+	/** Died with an infinity. */
+	ErrorInf = "ErrorInf",
+	/** Generic firmware error. */
+	ErrorGeneric = "ErrorGeneric",
+	/** Accelerometer not responding or unlocked. */
+	ErrorAcc = "ErrorAcc",
+	/** Temperature sensor error. */
+	ErrorTSensor = "ErrorTSensor",
+	/** Pressure sensor error. */
+	ErrorPSensor = "ErrorPSensor",
+	/** Water-level sensor error. */
+	ErrorWLevel = "ErrorWLevel",
+	/** DIP switches forced an error state. */
+	ErrorDip = "ErrorDip",
+	/** An assertion failed. */
+	ErrorAssertion = "ErrorAssertion",
+	/** An unsafe value was assigned. */
+	ErrorUnsafe = "ErrorUnsafe",
+	/** An invalid parameter was supplied. */
+	ErrorInvalidParm = "ErrorInvalidParm",
+	/** External flash access error. */
+	ErrorFlash = "ErrorFlash",
+	/** Out of memory. */
+	ErrorOom = "ErrorOom",
+	/** A realtime deadline was missed. */
+	ErrorDeadline = "ErrorDeadline",
+	/** Current out of bounds (too high). */
+	ErrorHiCurrent = "ErrorHiCurrent",
+	/** Not enough current. */
+	ErrorLoCurrent = "ErrorLoCurrent",
+	/** Boot pressure test failed (no water?). */
+	ErrorBootFill = "ErrorBootFill",
+	/** Front power switch is off. */
+	ErrorNoAc = "ErrorNoAc",
+	/**
+	 * A byte this build doesn't know, from [`StateInfo::parse`]. The
+	 * discriminant is outside the firmware's ranges and is never a decoded
+	 * value: [`TryFrom`] still rejects unknown bytes for strict callers. It
+	 * sits below `200` so it never reads as an error.
+	 */
+	Unknown = "Unknown",
+}
+
+/**
+ * Crema's readiness, as the state topic and Home Assistant read it: the
+ * five-way readiness the shells show, plus what the machine is making.
+ */
+export enum MqttReadiness {
+	NotConnected = "not-connected",
+	Syncing = "syncing",
+	Asleep = "asleep",
+	Heating = "heating",
+	Ready = "ready",
+	Brewing = "brewing",
+	Steaming = "steaming",
+	Water = "water",
+	Flushing = "flushing",
+}
+
+/** The last shot, as the state topic carries it. */
+export interface MqttLastShot {
+	yieldG?: number;
+	durationS?: number;
+	profile?: string;
+	/** ISO-8601 UTC. */
+	endedAt: string;
+}
+
+/**
+ * What the shell should do with a just-completed shot — decided at the
+ * core boundary so both shells classify identically (previously each
+ * re-implemented the aborted rule and the cleaning-profile lookup).
+ * 
+ * The *mechanics* stay shell-side: `DiscardAborted` is held behind an
+ * undo toast (live side effects — bean debit, webhook — still run,
+ * because the dose was physically ground); `SkipCleaning` records
+ * nothing at all (nothing was ground — machine maintenance runs in the
+ * DE1's Espresso state, so a cleaning/backflush profile would otherwise
+ * be recorded as a shot; Decenza #1325, `maincontroller.cpp:1841-1853`).
+ */
+export enum ShotDisposition {
+	/** A real shot — persist the history row, sync, capture. */
+	Record = "Record",
+	/** An aborted pull (short AND light) — discard behind an undo. */
+	DiscardAborted = "DiscardAborted",
+	/** A cleaning/backflush run — record nothing. */
+	SkipCleaning = "SkipCleaning",
+}
+
+/** What [`shot_effects`] reads. */
+export interface ShotEffectsInput {
+	/**
+	 * The core's classification of the completion (`ShotCompleted`'s
+	 * `disposition`).
+	 */
+	disposition: ShotDisposition;
+	/**
+	 * This device recorded the shot: the hub, or a device on its own. A
+	 * remote watching the hub's shot passes `false`.
+	 */
+	recordedHere: boolean;
+	/** The shot is a replay of a capture, not a live pull. */
+	replay: boolean;
+}
+
+/** A shot that just completed, for `…/shot`. */
+export interface MqttCompletedShot {
+	/** The history row's id: one publication per shot. */
+	id: string;
+	/**
+	 * `ShotCompleted`'s facts: only a shot whose webhook fires publishes,
+	 * so never a replay or a remote's copy.
+	 */
+	effects: ShotEffectsInput;
+	/** ISO-8601 UTC. */
+	endedAt: string;
+	profile?: string;
+	bean?: string;
+	doseG?: number;
+	yieldG?: number;
+	durationS?: number;
+	ratio?: number;
+	stopReason?: string;
+}
+
+/** One live sample, for `…/live`. */
+export interface MqttLiveSample {
+	/** Seconds into the shot, steam, water or flush. */
+	t: number;
+	pressure?: number;
+	flow?: number;
+	weight?: number;
+	groupC?: number;
+}
+
+/** What the shell knows now, from its snapshot. */
+export interface MqttInputs {
+	/** The shell's monotonic clock, ms. */
+	nowMs: number;
+	/** The DE1 is connected. */
+	connected: boolean;
+	/**
+	 * The DE1's state, `None` before the first. Published as de1app
+	 * names it (`Sleep`, `Idle`, `Espresso`, `Steam`, `HotWater`, …).
+	 */
+	state?: MachineState;
+	/**
+	 * Its substate, published in snake case (`ready`, `heating`,
+	 * `final_heating`, `pouring`, …).
+	 */
+	substate?: SubState;
+	readiness: MqttReadiness;
+	/**
+	 * A firmware flash holds the DE1: `machine_state` reads `updating`
+	 * and commands are refused.
+	 */
+	firmwareUpdate: boolean;
+	groupC?: number;
+	steamC?: number;
+	tankMl?: number;
+	tankPct?: number;
+	/** The water level in mm, the community card's default. */
+	tankMm?: number;
+	/** Time to ready, s. */
+	readyInS?: number;
+	profile?: string;
+	bean?: string;
+	scaleConnected: boolean;
+	lastShot?: MqttLastShot;
+	/** From history, when the shell has it. */
+	shotsToday?: number;
+	shotsWeek?: number;
+	shotsMonth?: number;
+	espressoCount?: number;
+	/** From maintenance tracking, when the shell has it. */
+	descaleDue?: boolean;
+	filterDue?: boolean;
+	/** The machine error showing now, if any. */
+	machineError?: string;
+	/** The shot that just completed, until the shell drops it. */
+	completedShot?: MqttCompletedShot;
+	/** The newest live sample, while something pours. */
+	live?: MqttLiveSample;
+}
+
+/** A pinned profile, as the profile select lists it. */
+export interface MqttPinnedProfile {
+	id: string;
+	name: string;
+}
+
+/** [`parse_mqtt_command_json`]'s request. */
+export interface MqttCommandRequest {
+	settings: MqttSettings;
+	machineId: string;
+	inputs: MqttInputs;
+	pinned: MqttPinnedProfile[];
+	topic: string;
+	/** The message as received, UTF-8. */
+	payload: string;
+}
+
+/** The machine, for the device block. */
+export interface MqttMachine {
+	/** The model after "DE1" (`PRO`, `XL`, …), if known. */
+	variant?: string;
+	/** The DE1's firmware version, if known. */
+	firmware?: string;
+	/** Crema's own version, for each config's `origin`. */
+	cremaVersion: string;
+}
+
+/** [`ha_discovery_json`]'s request. */
+export interface MqttDiscoveryRequest {
+	settings: MqttSettings;
+	machineId: string;
+	machine: MqttMachine;
+	pinned: MqttPinnedProfile[];
+}
+
+/** [`mqtt_machine_id_json`]'s request. */
+export interface MqttMachineIdRequest {
+	serial?: string;
+	bleAddress?: string;
+}
+
+/** What the last call published, for the next one to diff against. */
+export interface MqttMemory {
+	/** The state payload last published. */
+	state?: string;
+	stateAtMs?: number;
+	liveAtMs?: number;
+	/** The id of the last shot published. */
+	shotId?: string;
+	/** The machine error last published, while it shows. */
+	machineError?: string;
+}
+
+/** [`mqtt_publications_json`]'s request. */
+export interface MqttPublicationsRequest {
+	settings: MqttSettings;
+	machineId: string;
+	/** The last answer's memory; the default after a (re)connect. */
+	memory?: MqttMemory;
+	inputs: MqttInputs;
+}
+
+/** One message for the shell to publish. */
+export interface Publication {
+	topic: string;
+	/** UTF-8; empty removes a retained message. */
+	payload: string;
+	retain: boolean;
+	/** 0 or 1. */
+	qos: number;
+}
+
+/** [`mqtt_publications`]' answer. */
+export interface MqttPublished {
+	publications: Publication[];
+	/** For the next call. */
+	memory: MqttMemory;
+	/** When to call again for a change the throttle held back. */
+	dueAtMs?: number;
+}
+
+/** The settings and the machine they publish for. */
+export interface MqttTarget {
+	settings: MqttSettings;
+	machineId: string;
+}
+
+/**
  * The request pacer: a GCRA bucket of [`PACE_BURST`] with one token every
  * [`PACE_INTERVAL_MS`], plus a rate-limit cooldown. Persist it every tenth
  * request and when a run stops.
@@ -10602,83 +10936,6 @@ export interface SaverLine {
 }
 
 /**
- * DE1 substate. Discriminants match the firmware enum (see protocol §4.2):
- * `0..=20` are operational substates, `200..=217` are error codes.
- */
-export enum SubState {
-	Ready = "Ready",
-	Heating = "Heating",
-	FinalHeating = "FinalHeating",
-	Stabilising = "Stabilising",
-	Preinfusion = "Preinfusion",
-	Pouring = "Pouring",
-	Ending = "Ending",
-	Steaming = "Steaming",
-	DescaleInit = "DescaleInit",
-	DescaleFillGroup = "DescaleFillGroup",
-	DescaleReturn = "DescaleReturn",
-	DescaleGroup = "DescaleGroup",
-	DescaleSteam = "DescaleSteam",
-	CleanInit = "CleanInit",
-	CleanFillGroup = "CleanFillGroup",
-	CleanSoak = "CleanSoak",
-	CleanGroup = "CleanGroup",
-	/**
-	 * The refill kit gave up on a refill (de1app's "Have we given up on a
-	 * refill?"): the tank still needs water. Not the `Refill` machine
-	 * state, which shares the value `0x11`. Earlier builds called this
-	 * `Refill`; the alias keeps reading that name (decaid `ac3e433d`).
-	 */
-	RefillStopped = "RefillStopped",
-	PausedSteam = "PausedSteam",
-	UserNotPresent = "UserNotPresent",
-	Puffing = "Puffing",
-	/** Died with a NaN. */
-	ErrorNaN = "ErrorNaN",
-	/** Died with an infinity. */
-	ErrorInf = "ErrorInf",
-	/** Generic firmware error. */
-	ErrorGeneric = "ErrorGeneric",
-	/** Accelerometer not responding or unlocked. */
-	ErrorAcc = "ErrorAcc",
-	/** Temperature sensor error. */
-	ErrorTSensor = "ErrorTSensor",
-	/** Pressure sensor error. */
-	ErrorPSensor = "ErrorPSensor",
-	/** Water-level sensor error. */
-	ErrorWLevel = "ErrorWLevel",
-	/** DIP switches forced an error state. */
-	ErrorDip = "ErrorDip",
-	/** An assertion failed. */
-	ErrorAssertion = "ErrorAssertion",
-	/** An unsafe value was assigned. */
-	ErrorUnsafe = "ErrorUnsafe",
-	/** An invalid parameter was supplied. */
-	ErrorInvalidParm = "ErrorInvalidParm",
-	/** External flash access error. */
-	ErrorFlash = "ErrorFlash",
-	/** Out of memory. */
-	ErrorOom = "ErrorOom",
-	/** A realtime deadline was missed. */
-	ErrorDeadline = "ErrorDeadline",
-	/** Current out of bounds (too high). */
-	ErrorHiCurrent = "ErrorHiCurrent",
-	/** Not enough current. */
-	ErrorLoCurrent = "ErrorLoCurrent",
-	/** Boot pressure test failed (no water?). */
-	ErrorBootFill = "ErrorBootFill",
-	/** Front power switch is off. */
-	ErrorNoAc = "ErrorNoAc",
-	/**
-	 * A byte this build doesn't know, from [`StateInfo::parse`]. The
-	 * discriminant is outside the firmware's ranges and is never a decoded
-	 * value: [`TryFrom`] still rejects unknown bytes for strict callers. It
-	 * sits below `200` so it never reads as an error.
-	 */
-	Unknown = "Unknown",
-}
-
-/**
  * Inputs that the saver needs from the shell's machine snapshot. No reading
  * means no claim about the machine's state.
  */
@@ -11296,43 +11553,6 @@ export interface ShotEffects {
 	 * keeps its own gates).
 	 */
 	upload: boolean;
-}
-
-/**
- * What the shell should do with a just-completed shot — decided at the
- * core boundary so both shells classify identically (previously each
- * re-implemented the aborted rule and the cleaning-profile lookup).
- * 
- * The *mechanics* stay shell-side: `DiscardAborted` is held behind an
- * undo toast (live side effects — bean debit, webhook — still run,
- * because the dose was physically ground); `SkipCleaning` records
- * nothing at all (nothing was ground — machine maintenance runs in the
- * DE1's Espresso state, so a cleaning/backflush profile would otherwise
- * be recorded as a shot; Decenza #1325, `maincontroller.cpp:1841-1853`).
- */
-export enum ShotDisposition {
-	/** A real shot — persist the history row, sync, capture. */
-	Record = "Record",
-	/** An aborted pull (short AND light) — discard behind an undo. */
-	DiscardAborted = "DiscardAborted",
-	/** A cleaning/backflush run — record nothing. */
-	SkipCleaning = "SkipCleaning",
-}
-
-/** What [`shot_effects`] reads. */
-export interface ShotEffectsInput {
-	/**
-	 * The core's classification of the completion (`ShotCompleted`'s
-	 * `disposition`).
-	 */
-	disposition: ShotDisposition;
-	/**
-	 * This device recorded the shot: the hub, or a device on its own. A
-	 * remote watching the hub's shot passes `false`.
-	 */
-	recordedHere: boolean;
-	/** The shot is a replay of a capture, not a live pull. */
-	replay: boolean;
 }
 
 /** Where a shot's grinder observation came from. */
@@ -13923,6 +14143,38 @@ export enum ModeTap {
 	/** Nothing: a run ended too recently for a start. */
 	Nothing = "nothing",
 }
+
+/** A command to run, through the LAN remote's request path. */
+export type MqttCommand = 
+	/** Wake the sleeping DE1. */
+	| { type: "Wake", content?: undefined }
+	/** Put the idle DE1 to sleep. */
+	| { type: "Sleep", content?: undefined }
+	/** Select this pinned profile. */
+	| { type: "SelectProfile", content: {
+	id: string;
+}};
+
+/** What one received message asks. */
+export type MqttInbound = 
+	/** Run it. */
+	| { type: "Run", content: {
+	command: MqttCommand;
+}}
+	/**
+	 * Already so (power ON on an awake DE1, OFF on a sleeping one, the
+	 * active profile): nothing to do and nothing to say.
+	 */
+	| { type: "Unchanged", content?: undefined }
+	/** Refused: publish `publication` and change nothing. */
+	| { type: "Refused", content: {
+	reason: string;
+	publication: Publication;
+}}
+	/** Home Assistant came online: publish discovery and the state again. */
+	| { type: "HomeAssistantOnline", content?: undefined }
+	/** Not a topic this module reads. */
+	| { type: "NotOurs", content?: undefined };
 
 /** Why a run stopped before the end of its work, with the rows it applied kept. */
 export enum PartialReason {

@@ -1,0 +1,44 @@
+//! # de1-mqtt
+//!
+//! Sans-IO MQTT for Crema (`planning/specs/mqtt-home-assistant.md`): what to
+//! publish on the plain topics and when, Home Assistant discovery, and the
+//! commands Crema takes from a broker. The shells own the connection and
+//! the credentials; the core never sees them.
+//!
+//! - [`mqtt_publications`]: the `…/state`, `…/live`, `…/shot` and
+//!   `…/event` messages, diffed against the last call and throttled.
+//! - [`mqtt_online`] and [`mqtt_will`]: `…/availability`.
+//! - [`ha_discovery`] and [`ha_discovery_removal`]: Home Assistant's
+//!   configs, with entity ids the community card reads.
+//! - [`mqtt_subscriptions`] and [`parse_mqtt_command`]: power and a pinned
+//!   profile, off until the user turns commands on (B5).
+//! - [`format_broker_password`]: the password Crema makes (B4).
+//!
+//! Each has a `_json` twin for the FFI and wasm bridges.
+
+mod command;
+mod discovery;
+mod password;
+mod publish;
+mod settings;
+
+pub use command::{MqttCommand, MqttInbound, mqtt_subscriptions, parse_mqtt_command};
+pub use discovery::{
+    MAX_SELECT_OPTIONS, MqttMachine, MqttPinnedProfile, ha_discovery, ha_discovery_removal,
+    ha_status_topic,
+};
+pub use password::{
+    PASSWORD_ALPHABET, PASSWORD_CHARS, USERNAME_ANDROID, USERNAME_WEB, format_broker_password,
+};
+pub use publish::{
+    LIVE_EVERY_MS, MqttCompletedShot, MqttInputs, MqttLastShot, MqttLiveSample, MqttMemory,
+    MqttPublished, MqttReadiness, Publication, STATE_EVERY_MS, mqtt_online, mqtt_publications,
+    mqtt_will, state_payload,
+};
+pub use settings::{MqttSettings, check_machine_id, machine_id, topic};
+
+mod json;
+pub use json::*;
+
+#[cfg(test)]
+mod tests;
