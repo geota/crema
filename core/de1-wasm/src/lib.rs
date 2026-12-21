@@ -7363,9 +7363,12 @@ mod tests {
     #[test]
     fn request_machine_state_produces_a_write_command() {
         let bridge = CremaBridge::new();
-        let json = bridge.request_machine_state(MachineRequest::Idle);
+        let json = bridge.request_machine_state(MachineRequest::Steam);
         assert!(json.contains("\"commands\""));
         assert!(json.contains("WriteCharacteristic"));
+        // The user's Stop is the urgent-lane Stop command (X60).
+        let json = bridge.request_machine_state(MachineRequest::Idle);
+        assert!(json.contains("\"Stop\""), "{json}");
     }
 
     #[test]
