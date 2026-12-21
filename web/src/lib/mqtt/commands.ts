@@ -33,6 +33,8 @@ export interface ProfilePickGates {
 	pick(id: string): void;
 }
 
+/** Refused when commands went off (or the link they came on) before the command ran. */
+export const COMMANDS_OFF = 'Commands are off in Crema';
 /** Refused when the pick would end the recipe someone is making. */
 export const ENDS_RECIPE = 'Finish the recipe first';
 /** Refused when the profile went away between the select's list and the pick. */
@@ -84,6 +86,8 @@ export async function runHubCommand(
 			case 'SleepIfIdle':
 				return await target.hubPower(false, authorized);
 			case 'SelectProfile':
+				// The same live authority as power, at the pick itself.
+				if (!authorized()) return COMMANDS_OFF;
 				return pickProfileFromHub(command.content.id, gates);
 		}
 	} catch {

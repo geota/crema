@@ -13,7 +13,10 @@ use de1_relay_app as app;
 #[derive(Debug, Clone, PartialEq, uniffi::Enum)]
 pub enum RelayCommand {
     /// Start a shot through the hub's start sequence.
-    StartShot,
+    StartShot {
+        /// When it was tapped, on the hub's clock (ms).
+        tapped_ms: u64,
+    },
     /// End whatever the machine is doing.
     Stop,
     /// Wake a sleeping machine (Stop's wire form).
@@ -21,9 +24,15 @@ pub enum RelayCommand {
     /// Put the machine to sleep.
     Sleep,
     /// Start steam.
-    StartSteam,
+    StartSteam {
+        /// When it was tapped, on the hub's clock (ms).
+        tapped_ms: u64,
+    },
     /// Start hot water.
-    StartHotWater,
+    StartHotWater {
+        /// When it was tapped, on the hub's clock (ms).
+        tapped_ms: u64,
+    },
     /// Start a group flush.
     StartFlush,
     /// Start a steam rinse.
@@ -293,12 +302,12 @@ impl From<RelayCommand> for app::RelayCommand {
     fn from(c: RelayCommand) -> Self {
         use RelayCommand as F;
         match c {
-            F::StartShot => Self::StartShot,
+            F::StartShot { tapped_ms } => Self::StartShot { tapped_ms },
             F::Stop => Self::Stop,
             F::Wake => Self::Wake,
             F::Sleep => Self::Sleep,
-            F::StartSteam => Self::StartSteam,
-            F::StartHotWater => Self::StartHotWater,
+            F::StartSteam { tapped_ms } => Self::StartSteam { tapped_ms },
+            F::StartHotWater { tapped_ms } => Self::StartHotWater { tapped_ms },
             F::StartFlush => Self::StartFlush,
             F::StartSteamRinse => Self::StartSteamRinse,
             F::StartDescale => Self::StartDescale,
@@ -368,12 +377,12 @@ impl From<app::RelayCommand> for RelayCommand {
     fn from(c: app::RelayCommand) -> Self {
         use app::RelayCommand as A;
         match c {
-            A::StartShot => Self::StartShot,
+            A::StartShot { tapped_ms } => Self::StartShot { tapped_ms },
             A::Stop => Self::Stop,
             A::Wake => Self::Wake,
             A::Sleep => Self::Sleep,
-            A::StartSteam => Self::StartSteam,
-            A::StartHotWater => Self::StartHotWater,
+            A::StartSteam { tapped_ms } => Self::StartSteam { tapped_ms },
+            A::StartHotWater { tapped_ms } => Self::StartHotWater { tapped_ms },
             A::StartFlush => Self::StartFlush,
             A::StartSteamRinse => Self::StartSteamRinse,
             A::StartDescale => Self::StartDescale,
@@ -482,6 +491,6 @@ mod tests {
             Some("steam time out of range: 121.0")
         );
         assert_eq!(relay_command_methods().len(), 17);
-        assert_eq!(relay_machine_states().len(), 9);
+        assert_eq!(relay_machine_states().len(), 8);
     }
 }

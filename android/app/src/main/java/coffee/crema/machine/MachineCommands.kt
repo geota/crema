@@ -57,6 +57,10 @@ interface MachineActions {
      *  profile, the step cap, a required scale missing). */
     fun applyStartShot(): CommandOutcome
 
+    /** Why a remote's start tapped at [tappedMs] on this hub's clock isn't
+     *  run now (X61: the core's `hub_relay_start_refusal`), or null. */
+    fun relayStartRefusal(tappedMs: ULong): String?
+
     /** A user's machine-state request: cancels a pending shot start, then writes. */
     fun applyMachineState(request: MachineRequest)
 
@@ -210,6 +214,9 @@ class LocalMachine(
     fun pickRecipe(cmd: MachineCommand.SetActiveRecipe, origin: CommandOrigin): RecipePick =
         if (!actions.configReady()) RecipePick.refused("${hostName()} is starting up")
         else actions.applyRecipePick(cmd.id, origin.id.orEmpty())
+
+    /** Why a peer's start tapped at [tappedMs] isn't run now, or null (X61). */
+    fun relayStartRefusal(tappedMs: ULong): String? = actions.relayStartRefusal(tappedMs)
 
     /** A peer's tap on the recipe run: checked and applied by the core. */
     fun tapRecipe(tap: MachineCommand.Control): RecipePick =

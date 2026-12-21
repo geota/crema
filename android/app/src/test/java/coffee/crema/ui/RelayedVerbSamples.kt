@@ -22,6 +22,19 @@ internal data class RelayedVerbSample(
     val send: ((MainViewModel) -> Unit)?,
 )
 
+/** The tapped time a start's fixture carries (X61). */
+internal const val TAPPED_SAMPLE_MS = 123_456L
+
+/** [args] of [method] with a start's tapped time, a remote's reading of the
+ *  hub's clock, as [TAPPED_SAMPLE_MS], and the time it replaced (null for
+ *  anything that isn't a start). */
+internal fun withSampleTap(method: String, args: String): Pair<String, Long?> = when {
+    method == "startShot" -> TAPPED_SAMPLE_MS.toString() to args.toLongOrNull()
+    method == "machineState" && args.substringBefore(',') in setOf("STEAM", "HOT_WATER") && ',' in args ->
+        "${args.substringBefore(',')},$TAPPED_SAMPLE_MS" to args.substringAfter(',').toLongOrNull()
+    else -> args to null
+}
+
 /** A built-in profile (core/de1-domain/profiles/builtin.json), so the primary
  *  can actually select it. */
 internal const val SAMPLE_PROFILE_ID = "019e5fb5-63b5-7333-a2ac-34b9f4f0e604"
@@ -35,17 +48,15 @@ internal val RELAYED_VERB_SAMPLES: List<RelayedVerbSample> = listOf(
     // Machine control (MachineCommand.Control): forwarded, nothing applied locally.
     RelayedVerbSample("machineState.SLEEP", "machineState", "SLEEP") { it.sleep() },
     RelayedVerbSample("machineState.IDLE", "machineState", "IDLE") { it.stopShot() },
-    // The debug panel's raw Espresso before the command seam. This build keeps
-    // it on the device holding the machine; a primary runs an older build's
-    // as a guarded StartShot.
-    RelayedVerbSample("machineState.ESPRESSO", "machineState", "ESPRESSO", send = null),
-    RelayedVerbSample("machineState.STEAM", "machineState", "STEAM") { it.steam() },
-    RelayedVerbSample("machineState.HOT_WATER", "machineState", "HOT_WATER") { it.hotWater() },
+    // X61: a start says when it was tapped, on the hub's clock. A remote's
+    // own reading stands in for 123456 ([TAPPED_SAMPLE_MS]).
+    RelayedVerbSample("machineState.STEAM", "machineState", "STEAM,$TAPPED_SAMPLE_MS") { it.steam() },
+    RelayedVerbSample("machineState.HOT_WATER", "machineState", "HOT_WATER,$TAPPED_SAMPLE_MS") { it.hotWater() },
     RelayedVerbSample("machineState.FLUSH", "machineState", "FLUSH") { it.flush() },
     RelayedVerbSample("machineState.STEAM_RINSE", "machineState", "STEAM_RINSE") { it.startSteamRinse() },
     RelayedVerbSample("machineState.DESCALE", "machineState", "DESCALE") { it.startDescale() },
     RelayedVerbSample("machineState.CLEAN", "machineState", "CLEAN") { it.startClean() },
-    RelayedVerbSample("startShot", "startShot", "") { it.startShot() },
+    RelayedVerbSample("startShot", "startShot", "$TAPPED_SAMPLE_MS") { it.startShot() },
     RelayedVerbSample("cancelMaintenance", "cancelMaintenance", "") { it.cancelMaintenance() },
     RelayedVerbSample("tareScale", "tareScale", "") { it.tareScale() },
     // #667: the hub's dose scale, tared from a remote.

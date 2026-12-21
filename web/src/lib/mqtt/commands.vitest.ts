@@ -4,7 +4,7 @@
  * lock (or the recipe boot's gate) and never ends a recipe run.
  */
 import { describe, expect, it } from 'vitest';
-import { ENDS_RECIPE, NO_SUCH_PROFILE, pickProfileFromHub, runHubCommand, type ProfilePickGates } from './commands.ts';
+import { COMMANDS_OFF, ENDS_RECIPE, NO_SUCH_PROFILE, pickProfileFromHub, runHubCommand, type ProfilePickGates } from './commands.ts';
 
 function gates(over: Partial<ProfilePickGates> = {}): ProfilePickGates & { picked: string[] } {
 	const picked: string[] = [];
@@ -62,6 +62,16 @@ describe('runHubCommand', () => {
 	it("passes on the core's refusal", async () => {
 		const target = { hubPower: async () => "This browser doesn't control the DE1" };
 		expect(await runHubCommand({ type: 'WakeIfAsleep' }, target, gates())).toBe("This browser doesn't control the DE1");
+	});
+
+	it('a profile pick meets the same live authority as power, at the pick (#1295 review)', async () => {
+		const g = gates();
+		const target = { hubPower: async () => null };
+		const pick = { type: 'SelectProfile', content: { id: 'p-1' } } as const;
+		expect(await runHubCommand(pick, target, g, () => false)).toBe(COMMANDS_OFF);
+		expect(g.picked).toEqual([]);
+		expect(await runHubCommand(pick, target, g, () => true)).toBeNull();
+		expect(g.picked).toEqual(['p-1']);
 	});
 
 	it('says so when the DE1 write fails', async () => {

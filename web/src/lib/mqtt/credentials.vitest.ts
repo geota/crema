@@ -21,35 +21,57 @@ describe('the password vault', () => {
 
 	it('keeps it for this tab session by default', async () => {
 		const vault = createPasswordVault(box);
-		await vault.save('abcd-efgh', false);
-		expect(sessionStorage.getItem(SESSION_PASSWORD_KEY)).toBe('abcd-efgh');
+		await vault.save('abcd-efgh', false, 'ws://broker.local:1884');
+		expect(sessionStorage.getItem(SESSION_PASSWORD_KEY)).toContain('abcd-efgh');
 		expect(localStorage.getItem(REMEMBERED_PASSWORD_KEY)).toBeNull();
-		expect(await vault.load()).toBe('abcd-efgh');
+		expect(await vault.load('ws://broker.local:1884')).toBe('abcd-efgh');
 	});
 
 	it('wraps it on this browser with Remember, and only there', async () => {
 		const vault = createPasswordVault(box);
-		await vault.save('abcd-efgh', false);
-		await vault.save('abcd-efgh', true);
+		await vault.save('abcd-efgh', false, 'ws://broker.local:1884');
+		await vault.save('abcd-efgh', true, 'ws://broker.local:1884');
 		expect(sessionStorage.getItem(SESSION_PASSWORD_KEY)).toBeNull();
 		const stored = localStorage.getItem(REMEMBERED_PASSWORD_KEY);
 		expect(stored).toMatch(/^sb1:/);
 		expect(stored).not.toContain('abcd-efgh');
-		expect(await vault.load()).toBe('abcd-efgh');
+		expect(await vault.load('ws://broker.local:1884')).toBe('abcd-efgh');
+	});
+
+	it('gives the password only to the broker it was confirmed for (#1295 review)', async () => {
+		for (const remember of [false, true]) {
+			const vault = createPasswordVault(box);
+			await vault.save('abcd-efgh', remember, 'ws://broker.local:1884');
+			expect(await vault.load('ws://other.local:1884')).toBeNull();
+			expect(await vault.load('ws://broker.local:1884')).toBe('abcd-efgh');
+			// Made and shown, not yet confirmed for any broker: none gets it.
+			await vault.save('wxyz-2345', remember, null);
+			expect(await vault.load('ws://broker.local:1884')).toBeNull();
+			expect(await vault.peek()).toEqual({ broker: null, password: 'wxyz-2345' });
+			vault.forget();
+		}
+	});
+
+	it('reads anything else kept there as nothing', async () => {
+		const vault = createPasswordVault(box);
+		sessionStorage.setItem(SESSION_PASSWORD_KEY, 'abcd-efgh');
+		expect(await vault.peek()).toBeNull();
+		sessionStorage.setItem(SESSION_PASSWORD_KEY, JSON.stringify({ broker: 7, password: 'abcd-efgh' }));
+		expect(await vault.peek()).toBeNull();
 	});
 
 	it('stores nothing when the box cannot wrap', async () => {
 		const vault = createPasswordVault({ ...box, wrap: async () => Promise.reject(new Error('no key')) });
-		await expect(vault.save('abcd-efgh', true)).rejects.toThrow('no key');
+		await expect(vault.save('abcd-efgh', true, 'ws://broker.local:1884')).rejects.toThrow('no key');
 		expect(localStorage.getItem(REMEMBERED_PASSWORD_KEY)).toBeNull();
 	});
 
 	it('forgets it everywhere', async () => {
 		const vault = createPasswordVault(box);
-		await vault.save('abcd-efgh', true);
+		await vault.save('abcd-efgh', true, 'ws://broker.local:1884');
 		sessionStorage.setItem(SESSION_PASSWORD_KEY, 'x');
 		vault.forget();
-		expect(await vault.load()).toBeNull();
+		expect(await vault.peek()).toBeNull();
 	});
 });
 

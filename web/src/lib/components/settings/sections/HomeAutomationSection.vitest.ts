@@ -9,7 +9,7 @@ import '#lib/testing/dom-stubs.js';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, tick, unmount } from 'svelte';
 import { initTestWasm } from '#lib/testing/test-init.js';
-import { MQTT_SETTINGS_KEY, resetMqttSettingsForTest } from '#lib/mqtt/settings.svelte.js';
+import { getMqttSettings, MQTT_SETTINGS_KEY, resetMqttSettingsForTest } from '#lib/mqtt/settings.svelte.js';
 import { SESSION_PASSWORD_KEY, REMEMBERED_PASSWORD_KEY } from '#lib/mqtt/credentials.js';
 import HomeAutomationSection from './HomeAutomationSection.svelte';
 
@@ -45,13 +45,18 @@ describe('HomeAutomationSection', () => {
 		return b;
 	}
 
+	/** The password kept in this tab session. */
+	function kept(): string {
+		return (JSON.parse(sessionStorage.getItem(SESSION_PASSWORD_KEY)!) as { password: string }).password;
+	}
+
 	function pwText(): string {
 		return document.querySelector('.ha-pw-text')?.textContent?.trim() ?? '';
 	}
 
 	it('makes a password for this tab and shows it masked until asked', async () => {
 		await render();
-		const password = sessionStorage.getItem(SESSION_PASSWORD_KEY)!;
+		const password = kept();
 		expect(password).toMatch(/^[a-z0-9]{4}(-[a-z0-9]{4})+$/);
 		expect(localStorage.getItem(REMEMBERED_PASSWORD_KEY)).toBeNull();
 		expect(pwText()).toContain('crema-web');
@@ -76,9 +81,31 @@ describe('HomeAutomationSection', () => {
 		expect(button('Connect').disabled).toBe(false);
 	});
 
+	it('keeps a made password for no broker until Connect, then for that broker only (#1295 review)', async () => {
+		await render();
+		expect(JSON.parse(sessionStorage.getItem(SESSION_PASSWORD_KEY)!)).toMatchObject({ broker: null });
+		const input = document.querySelector<HTMLInputElement>('input[aria-label="Broker address"]')!;
+		input.value = 'ws://192.168.1.10:1884';
+		input.dispatchEvent(new Event('input'));
+		input.dispatchEvent(new Event('change'));
+		flushSync();
+		// Typing saves nothing and connects nothing.
+		expect(localStorage.getItem(MQTT_SETTINGS_KEY) ?? '').not.toContain('192.168.1.10');
+		button('Connect').click();
+		await vi.waitFor(() => expect(JSON.parse(sessionStorage.getItem(SESSION_PASSWORD_KEY)!)).toMatchObject({ broker: 'ws://192.168.1.10:1884/' }));
+		await vi.waitFor(() => expect(localStorage.getItem(MQTT_SETTINGS_KEY)).toContain('192.168.1.10'));
+		// A new address is a draft again: Connect shows, the password stays with the old broker.
+		input.value = 'ws://192.168.1.99:1884';
+		input.dispatchEvent(new Event('input'));
+		flushSync();
+		expect(button('Connect').disabled).toBe(false);
+		expect(JSON.parse(sessionStorage.getItem(SESSION_PASSWORD_KEY)!)).toMatchObject({ broker: 'ws://192.168.1.10:1884/' });
+		getMqttSettings().update({ enabled: false });
+	});
+
 	it('forgets the password for no sign-in, and never saves it with the settings', async () => {
 		await render();
-		const password = sessionStorage.getItem(SESSION_PASSWORD_KEY)!;
+		const password = kept();
 		const none = [...document.querySelectorAll<HTMLInputElement>('input[name="mqtt-signin"]')][2];
 		none.click();
 		await vi.waitFor(() => expect(sessionStorage.getItem(SESSION_PASSWORD_KEY)).toBeNull());

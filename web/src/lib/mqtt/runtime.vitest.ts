@@ -11,7 +11,25 @@ import type { CremaApp } from '#lib/state/index.js';
 import type { MqttClientLike, MqttConnectOptions } from './link.svelte.ts';
 import { MqttRuntime } from './runtime.svelte.ts';
 import { DEFAULT_MQTT_SETTINGS, DEFAULT_PUBLISH, type MqttSettingsStore } from './settings.svelte.ts';
-import type { PasswordVault } from './credentials.ts';
+import { createPasswordVault, type PasswordVault } from './credentials.ts';
+import type { MqttCompletedShot } from '#lib/core/crema-core.js';
+
+/** The settings store, as one tab sees it: `set` is a change from any tab. */
+class FakeSettings {
+	listeners = new Set<() => void>();
+	constructor(public current: MqttSettingsStore['current']) {}
+	onChange(l: () => void): () => void {
+		this.listeners.add(l);
+		return () => this.listeners.delete(l);
+	}
+	set(change: Partial<MqttSettingsStore['current']>): void {
+		this.current = { ...this.current, ...change };
+		for (const l of this.listeners) l();
+	}
+}
+
+const BROKER = 'ws://192.168.1.10:1884';
+const PASSWORD = 'tq7m-kd2x-9fhw-p4cz-r8ne';
 
 class FakeClient implements MqttClientLike {
 	handlers = new Map<string, ((...args: never[]) => void)[]>();
@@ -57,21 +75,25 @@ describe('MqttRuntime', () => {
 	let snap: UiSnapshot;
 	let powered: boolean[];
 	let authority: (() => boolean)[];
-	let settings: MqttSettingsStore;
+	let settings: FakeSettings;
 	let runtime: MqttRuntime;
 	let detach: () => void;
+	let vault: PasswordVault;
+	let linkId: string | null;
 
-	beforeEach(() => {
+	beforeEach(async () => {
 		vi.useFakeTimers();
 		clients = [];
 		opts = [];
 		powered = [];
 		authority = [];
 		snap = de1(1234);
-		settings = {
-			current: { ...DEFAULT_MQTT_SETTINGS, enabled: true, url: 'ws://192.168.1.10:1884', publish: { ...DEFAULT_PUBLISH, commands: true } }
-		} as unknown as MqttSettingsStore;
-		const vault: PasswordVault = { load: async () => 'tq7m-kd2x-9fhw-p4cz-r8ne', save: async () => {}, forget: () => {} };
+		linkId = 'link-a';
+		settings = new FakeSettings({ ...DEFAULT_MQTT_SETTINGS, enabled: true, url: BROKER, publish: { ...DEFAULT_PUBLISH, commands: true } });
+		sessionStorage.clear();
+		localStorage.clear();
+		vault = createPasswordVault({ wrap: async (p) => p, unwrap: async (p) => p });
+		await vault.save(PASSWORD, false, `${BROKER}/`);
 		runtime = new MqttRuntime(
 			async (_url, o) => {
 				opts.push(o);
@@ -79,8 +101,8 @@ describe('MqttRuntime', () => {
 				clients.push(c);
 				return c;
 			},
-			() => settings,
-			vault
+			() => settings as unknown as MqttSettingsStore,
+			{ load: (b) => vault.load(b), peek: () => vault.peek(), save: (p, r, b) => vault.save(p, r, b), forget: () => vault.forget() }
 		);
 		const app = {
 			state: {
@@ -90,7 +112,14 @@ describe('MqttRuntime', () => {
 				log: () => {}
 			},
 			firmware: { running: false, holdsLink: false },
-			hubPower: async (wake: boolean, authorized: () => boolean) => (powered.push(wake), authority.push(authorized), null)
+			de1LinkId: () => linkId,
+			// As the app's: nothing is asked once the authority has ended.
+			hubPower: async (wake: boolean, authorized: () => boolean) => {
+				authority.push(authorized);
+				if (!authorized()) return 'Commands are off in Crema';
+				powered.push(wake);
+				return null;
+			}
 		} as unknown as CremaApp;
 		detach = runtime.attach(app);
 	});
@@ -156,8 +185,105 @@ describe('MqttRuntime', () => {
 		const second = authority[1];
 		expect(second()).toBe(true);
 		// Commands turned off.
-		(settings as { current: object }).current = { ...settings.current, publish: { ...settings.current.publish, commands: false } };
+		settings.current = { ...settings.current, publish: { ...settings.current.publish, commands: false } };
 		expect(second()).toBe(false);
+	});
+
+	it('connects with the password confirmed for this broker, and never sends it to another (#1295 review)', async () => {
+		await linked(1);
+		expect(opts[0].password).toBe(PASSWORD);
+		// The address changes (in any tab): the old password stays behind.
+		settings.set({ url: 'ws://192.168.1.99:1884' });
+		await vi.advanceTimersByTimeAsync(0);
+		expect(runtime.waiting).toBe('password');
+		expect(opts).toHaveLength(1);
+		// Connect confirms the sign-in for the new broker.
+		await vault.save(PASSWORD, false, 'ws://192.168.1.99:1884/');
+		await runtime.apply(false, true);
+		expect(opts).toHaveLength(2);
+		expect(opts[1].password).toBe(PASSWORD);
+	});
+
+	it('refuses every command while settings are being applied, and once commands go off in any tab (#1295 review)', async () => {
+		const c = await linked(1);
+		// A remembered password still unwrapping while a change applies.
+		let release: () => void = () => {};
+		const slow = new Promise<void>((r) => (release = r));
+		const load = vault.load;
+		vault.load = async (b) => {
+			await slow;
+			return load(b);
+		};
+		settings.set({ publish: { ...settings.current.publish, includeNames: false } });
+		await command(c, '1234');
+		expect(powered).toEqual([]);
+		release();
+		vault.load = load;
+		const next = await linked(2);
+		await command(next, '1234');
+		expect(powered).toEqual([true]);
+		// Another tab turns commands off: refused here at once.
+		settings.set({ publish: { ...settings.current.publish, commands: false } });
+		await command(next, '1234');
+		expect(powered).toEqual([true]);
+	});
+
+	it("takes a serial-less DE1's id from this tab's own link, never another tab's (#1295 review)", async () => {
+		await linked(1);
+		detach();
+		// Two tabs, each connected to its own DE1 without a serial, and the
+		// shared last-device record naming a third.
+		localStorage.setItem('crema.ble.lastDevices.v1', JSON.stringify({ de1: { id: 'link-shared', name: 'DE1' } }));
+		snap = de1(0);
+		const ids: string[] = [];
+		for (const tab of ['link-a', 'link-b']) {
+			const n = clients.length;
+			const r = new MqttRuntime(
+				async (_url, o) => {
+					opts.push(o);
+					const c = new FakeClient();
+					clients.push(c);
+					return c;
+				},
+				() => settings as unknown as MqttSettingsStore,
+				vault
+			);
+			const off = r.attach({
+				state: { current: snap, log: () => {} },
+				firmware: { running: false, holdsLink: false },
+				de1LinkId: () => tab,
+				hubPower: async () => null
+			} as unknown as CremaApp);
+			await vi.waitFor(() => expect(clients.length).toBe(n + 1));
+			ids.push(opts.at(-1)!.clientId);
+			off();
+		}
+		expect(ids[0]).not.toBe(ids[1]);
+		expect(ids.join()).not.toContain('shared');
+		detach = () => {};
+	});
+
+	it('publishes only a shot that finished while connected, for the bound DE1 (#1295 review)', async () => {
+		const shot = (id: string): MqttCompletedShot =>
+			({ id, effects: { disposition: 'Record', recordedHere: true, replay: false }, endedAt: '2026-12-21T07:00:00Z', yieldG: 36 }) as unknown as MqttCompletedShot;
+		// Off: a shot made now is never announced later.
+		settings.set({ enabled: false });
+		await vi.advanceTimersByTimeAsync(0);
+		runtime.noteShot(shot('off-shot'));
+		settings.set({ enabled: true });
+		const c = await linked(2);
+		await vi.advanceTimersByTimeAsync(1500);
+		expect(c.published.some((p) => p.payload.includes('off-shot'))).toBe(false);
+		// Connected and bound: announced.
+		runtime.noteShot(shot('live-shot'));
+		await vi.advanceTimersByTimeAsync(1500);
+		expect(c.published.some((p) => p.payload.includes('live-shot'))).toBe(true);
+		// Another DE1: the cache goes with the old one.
+		snap = de1(5678);
+		await vi.advanceTimersByTimeAsync(3500);
+		const next = await linked(3);
+		await vi.advanceTimersByTimeAsync(1500);
+		expect(next.published.some((p) => p.payload.includes('live-shot'))).toBe(false);
 	});
 
 	it('keeps the last id for availability while no DE1 is connected', async () => {
