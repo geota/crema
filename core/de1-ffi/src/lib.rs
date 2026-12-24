@@ -1788,6 +1788,17 @@ pub fn mode_tap_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::mode_tap_json(&input_json).map_err(crema_err)
 }
 
+/// What a tap on Brew's Coffee button does (#1299): a `CoffeeTapInput` JSON
+/// in, a `CoffeeTap` JSON out. A sleeping DE1 is only woken. See
+/// [`de1_domain::coffee_tap`].
+///
+/// # Errors
+/// On malformed input, or one missing a field.
+#[uniffi::export]
+pub fn coffee_tap_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::coffee_tap_json(&input_json).map_err(crema_err)
+}
+
 /// The profile library as a view model (#623): `{ profiles: ProfileRow[],
 /// hiddenIds: string[], query: ProfileLibraryQuery }` JSON in, a
 /// `ProfileLibraryView` JSON (ids in display order, status and facet chips)

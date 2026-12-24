@@ -2419,6 +2419,29 @@ data class ChainLink (
 	val text: String? = null
 )
 
+/// What Brew's Coffee button shows: Stop before Wake, Wake before Coffee.
+@Serializable
+enum class CoffeeButton(val string: String) {
+	/// A shot runs or is starting.
+	@SerialName("stop")
+	Stop("stop"),
+	/// The DE1 is asleep.
+	@SerialName("wake")
+	Wake("wake"),
+	/// Neither: a tap starts a shot.
+	@SerialName("coffee")
+	Coffee("coffee"),
+}
+
+/// [`coffee_tap`]'s input.
+@Serializable
+data class CoffeeTapInput (
+	/// What the button showed when it was touched.
+	val showed: CoffeeButton,
+	/// The DE1 is asleep now.
+	val asleep: Boolean
+)
+
 /// One wake time.
 @Serializable
 data class WakeTime (
@@ -13854,6 +13877,23 @@ sealed class CaptureKeep {
 	@Serializable
 	@SerialName("All")
 	object All: CaptureKeep()
+}
+
+/// What a tap on Brew's Coffee button does.
+@Serializable
+enum class CoffeeTap(val string: String) {
+	/// Stop the shot, or cancel its start.
+	@SerialName("stop")
+	Stop("stop"),
+	/// Wake the DE1, and start nothing.
+	@SerialName("wake")
+	Wake("wake"),
+	/// Start a shot.
+	@SerialName("start")
+	Start("start"),
+	/// Nothing: the DE1 is already awake.
+	@SerialName("nothing")
+	Nothing("nothing"),
 }
 
 /// The direction of an exit comparison. Lowercase wire spelling

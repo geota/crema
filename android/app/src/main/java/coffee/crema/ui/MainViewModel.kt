@@ -4537,6 +4537,31 @@ class MainViewModel @JvmOverloads constructor(
         machine.execute(MachineCommand.StartShot)
     }
 
+    /**
+     * Brew's Coffee button (#1299): it does what it [showed] when it was
+     * touched. The core's `coffee_tap` decides: a sleeping DE1 is only woken,
+     * so no start check (a missing scale, say) gets in the way.
+     */
+    fun coffeeTap(showed: coffee.crema.core.CoffeeButton) {
+        val asleep = _ui.value.machineStateName == coffee.crema.core.MachineState.Sleep
+        val input = coffee.crema.core.CoffeeTapInput(showed = showed, asleep = asleep)
+        val tap = runCatching {
+            json.decodeFromString(
+                coffee.crema.core.CoffeeTap.serializer(),
+                coffee.crema.core.coffeeTapJson(json.encodeToString(coffee.crema.core.CoffeeTapInput.serializer(), input)),
+            )
+        }.getOrElse {
+            appendLog("Coffee button: the core's answer failed (${it.message})")
+            if (showed == coffee.crema.core.CoffeeButton.Stop) coffee.crema.core.CoffeeTap.Stop else coffee.crema.core.CoffeeTap.Nothing
+        }
+        when (tap) {
+            coffee.crema.core.CoffeeTap.Stop -> stopShot()
+            coffee.crema.core.CoffeeTap.Wake -> wake()
+            coffee.crema.core.CoffeeTap.Start -> startShot()
+            coffee.crema.core.CoffeeTap.Nothing -> appendLog("Coffee button: the DE1 is already awake")
+        }
+    }
+
     /** The ✕ on Brew's "Can't start shot" card. */
     fun dismissShotStartError() = _ui.update { it.copy(shotStartError = null, shotStartConnect = false) }
 

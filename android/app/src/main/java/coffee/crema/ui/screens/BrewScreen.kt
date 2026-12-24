@@ -1,5 +1,7 @@
 package coffee.crema.ui.screens
 
+import coffee.crema.ui.coffeeButton
+import coffee.crema.core.CoffeeButton
 import coffee.crema.ui.steamRun
 import coffee.crema.ui.brewlog.StopContainer
 import coffee.crema.ui.brewlog.StopContent
@@ -658,7 +660,7 @@ fun BrewScreen(
                     waterLevelUnit = ui.waterLevelUnit,
                     connected = connected,
                     scaleConnected = scaleConnected,
-                    showStop = espressoActive || ui.shotStarting,
+                    coffeeShows = ui.coffeeButton(),
                     onPower = { if (ui.machineStateName == MachineState.Sleep) vm.wake() else vm.sleep() },
                     // X60: each acts on what it showed when touched (Stop or its start).
                     onSteam = { stop -> vm.modeTap(MachineState.Steam, stop) },
@@ -667,7 +669,7 @@ fun BrewScreen(
                     // Gated start: upload the active profile, await completion, guard,
                     // then Espresso (vm.startShot). Stop is a direct Idle request,
                     // and also cancels a start still pending (05 F2).
-                    onCoffee = { if (espressoActive || ui.shotStarting) vm.stopShot() else vm.startShot() },
+                    onCoffee = vm::coffeeTap,
                     // Manual (§3): Steam and Flush go, Hot water stays, and
                     // Coffee becomes Start brew (the session's controls while it runs).
                     manualControls = runnerRecipe?.let { r -> { coffee.crema.ui.brewlog.RecipeRunnerControls(vm, ui, r) } } ?: manualRecipe?.let { r ->
@@ -2622,7 +2624,7 @@ private fun BrewFoot(
     connected: Boolean,
     scaleConnected: Boolean,
     /** The Coffee button reads Stop: a shot runs or a start is pending. */
-    showStop: Boolean,
+    coffeeShows: CoffeeButton,
     /** The Steam button's line while a milk probe is in charge (#857). */
     steamProbeSub: String? = null,
     onPower: () -> Unit,
@@ -2630,7 +2632,7 @@ private fun BrewFoot(
     onSteam: (Boolean) -> Unit,
     onHotWater: (Boolean) -> Unit,
     onFlush: (Boolean) -> Unit,
-    onCoffee: () -> Unit,
+    onCoffee: (CoffeeButton) -> Unit,
     /** Manual (brew-modes §3): its controls in place of Coffee, with Steam and Flush hidden. */
     manualControls: (@Composable () -> Unit)? = null,
     /** In place of Coffee alone: what the hub's run waits for, on a remote (#859). */
@@ -2705,7 +2707,7 @@ private fun BrewFoot(
                 ModeChip("Hot water", waterSub, "drop", CremaTheme.telemetry.modeWater, active = dispensing, enabled = connected, atTemperature = groupHot, tag = "brew-water", onTap = onHotWater)
                 if (manualControls == null) {
                     ModeChip("Flush", flushSub, "sparkle", CremaTheme.telemetry.modeFlush, active = flushing, enabled = connected, atTemperature = groupHot, tag = "brew-flush", onTap = onFlush)
-                    if (coffeePlace != null) coffeePlace() else CoffeeButton(running = showStop, uploading = profileUploading, enabled = connected, onClick = onCoffee)
+                    if (coffeePlace != null) coffeePlace() else CoffeeCta(shows = coffeeShows, uploading = profileUploading, enabled = connected, onTap = onCoffee)
                 } else {
                     manualControls()
                 }
@@ -2817,7 +2819,7 @@ private fun ModeChip(
     /** True when the chip showed its run's Stop (`active`) at the touch (X60). */
     onTap: (Boolean) -> Unit,
 ) {
-    val shown = rememberPressShown(showsStop = active)
+    val shown = rememberPressShown(active)
     val border = if (active) modeColor else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)
     val bg = modeColor.copy(alpha = if (active) 0.20f else 0.14f)
     Row(
@@ -2851,20 +2853,24 @@ private fun ModeChip(
 }
 
 @Composable
-private fun CoffeeButton(running: Boolean, uploading: Boolean, enabled: Boolean, onClick: () -> Unit) {
+private fun CoffeeCta(shows: CoffeeButton, uploading: Boolean, enabled: Boolean, onTap: (CoffeeButton) -> Unit) {
+    val running = shows == CoffeeButton.Stop
+    val shown = rememberPressShown(shows)
     val bg = if (running) StopContainer else MaterialTheme.colorScheme.primary
     val fg = if (running) StopContent else MaterialTheme.colorScheme.onPrimary
     // Tappable to start (Coffee) or stop (Stop); inert while a profile uploads
     // outside a start. Stop always stays tappable.
-    val clickable = enabled && (running || !uploading)
-    val label = when { running -> "Stop"; uploading -> "Uploading…"; else -> "Coffee" }
-    val icon = when { running -> "stop"; uploading -> "arrows-clockwise"; else -> "coffee" }
+    val clickable = enabled && (shows != CoffeeButton.Coffee || !uploading)
+    val label = when { running -> "Stop"; shows == CoffeeButton.Wake -> "Wake"; uploading -> "Uploading…"; else -> "Coffee" }
+    val icon = when { running -> "stop"; shows == CoffeeButton.Wake -> "sun"; uploading -> "arrows-clockwise"; else -> "coffee" }
     Row(
         modifier = Modifier
             .height(56.dp)
             .clip(RoundedCornerShape(999.dp))
             .background(if (clickable || running) bg else bg.copy(alpha = 0.4f))
-            .clickable(enabled = clickable, onClick = onClick)
+            .testTag("brew-coffee")
+            .recordPressShown(shown)
+            .clickable(enabled = clickable) { onTap(shown.take()) }
             .padding(horizontal = 24.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
