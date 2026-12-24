@@ -31,7 +31,7 @@ async function bootRecipes(verdict: PickVerdict | null, flowRunning?: boolean) {
 	});
 	// A run between its steps, on a hand step.
 	const localRecipeView = { runId: 'run:1', recipeId: 'recipe:run', recipeName: 'Example', phase: RunPhase.Running, current: 's_hand', steps: [{ id: 's_hand', group: StepGroup.Hand }], flowRunning };
-	const app = { pickVerdict, commitPick, localRecipeView: localRecipeView as typeof localRecipeView | null };
+	const app = { pickVerdict, commitPick, resolveBagSelection: () => null, localRecipeView: localRecipeView as typeof localRecipeView | null };
 	await createBootedApp(null, {
 		enabled: true,
 		history: async () => ({ client: {}, choice: { stage: 2 } }),

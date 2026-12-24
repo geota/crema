@@ -259,9 +259,14 @@ export function bagGrindsToFix(bean: Bean): string[] {
 /** The core's inputs with the shell's {@link Bean} (`null` where the core reads absent). */
 type WithBag<T extends { bag?: unknown }> = Omit<T, 'bag'> & { bag?: Bean };
 
-/** A bag selection as one change, with its Undo. */
-export function resolveBagSelection(input: WithBag<BagSelectInput>): BagSelection {
-	return JSON.parse(resolveBagSelectionJson(JSON.stringify(input))) as BagSelection;
+/**
+ * A bag selection as one change, with its Undo. `core` asks the running core
+ * (the recipe boot's, whose armed recipe may keep its profile, #1307); `null`
+ * or none falls back to the rule without a run.
+ */
+export function resolveBagSelection(input: WithBag<BagSelectInput>, core?: (json: string) => string | null): BagSelection {
+	const json = JSON.stringify(input);
+	return JSON.parse(core?.(json) ?? resolveBagSelectionJson(json)) as BagSelection;
 }
 
 /**
