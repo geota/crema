@@ -105,12 +105,14 @@ internal class RecipePicks(
     /** As [pick], but the refusal is returned for the caller to show; null once made. */
     fun tryPick(request: PickRequest, name: String, make: () -> Unit): String? {
         val before = selection()
+        run.refresh()
         val left = state().recipeRun.view
         when (val answer = run.commitPick(request)) {
             is PickAnswer.Refused -> return answer.message
             is PickAnswer.Allowed -> {
                 make()
-                if (answer.undo) offer(if (runLive(left)) "Ended “${left?.recipeName.orEmpty()}”" else "Picked “$name”", before, selection())
+                // A parked run (the DE1 slept) stays parked: nothing was left.
+                if (answer.undo && runArmedOrLive(left)) offer(if (runLive(left)) "Ended “${left?.recipeName.orEmpty()}”" else "Picked “$name”", before, selection())
             }
         }
         return null

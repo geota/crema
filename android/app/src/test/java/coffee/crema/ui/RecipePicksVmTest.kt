@@ -279,6 +279,17 @@ class RecipePicksVmTest {
         assertAtRest(vm)
     }
 
+    @Test fun `a pick over a recipe the DE1's sleep parked offers no Undo`() {
+        val vm = session()
+        val second = store(vm, "second", shot(vm))
+        armed(vm)
+        de1(vm, 0)
+        assertEquals(RunPhase.Parked, run(vm)?.phase)
+        assertTrue(tap(vm) { vm.pickRecipe(second) })
+        assertEquals(second, state(vm).activeRecipeId)
+        assertNull(state(vm).recipePickUndo)
+    }
+
     // ── A Save, and "Start from this shot" ───────────────────────────────
 
     private fun saveCopy(vm: MainViewModel, name: String): String {
