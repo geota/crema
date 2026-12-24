@@ -81,6 +81,8 @@ internal const val HOME_AUTOMATION_SUB =
 private const val DISCOVERY_SUB =
     "The DE1 appears in Home Assistant by itself, with the entity names the DE1 dashboard card expects. Off: plain topics, for openHAB, Node-RED or your own YAML."
 
+private const val COMMANDS_WENT_OFF = "Commands are off for this broker. Turn them on again if you want them here."
+
 internal const val TAG_MQTT_MASTER = "mqtt-master"
 internal const val TAG_MQTT_COMMANDS = "mqtt-commands"
 internal const val TAG_MQTT_DISCOVERY = "mqtt-discovery"
@@ -188,21 +190,86 @@ private fun MqttHero(vm: MainViewModel, s: MqttShellSettings, line: MqttStatusLi
             }
         }
     }
-    CremaCard(
-        Modifier.fillMaxWidth().padding(horizontal = if (dense) 16.dp else 0.dp, vertical = if (dense) 8.dp else 0.dp),
-        shape = MaterialTheme.shapes.large,
-        border = BorderStroke(1.dp, if (line.tone == MqttTone.Idle) MaterialTheme.colorScheme.outlineVariant else tone.copy(alpha = 0.35f)),
-    ) {
-        if (dense) {
-            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                words(Modifier.fillMaxWidth())
-                Box(Modifier.align(Alignment.End)) { actions() }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        CremaCard(
+            Modifier.fillMaxWidth().padding(horizontal = if (dense) 16.dp else 0.dp, vertical = if (dense) 8.dp else 0.dp),
+            shape = MaterialTheme.shapes.large,
+            border = BorderStroke(1.dp, if (line.tone == MqttTone.Idle) MaterialTheme.colorScheme.outlineVariant else tone.copy(alpha = 0.35f)),
+        ) {
+            if (dense) {
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    words(Modifier.fillMaxWidth())
+                    Box(Modifier.align(Alignment.End)) { actions() }
+                }
+            } else {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+                    words(Modifier.weight(1f).padding(end = 16.dp))
+                    actions()
+                }
             }
-        } else {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-                words(Modifier.weight(1f).padding(end = 16.dp))
-                actions()
-            }
+        }
+        Box(Modifier.padding(horizontal = if (dense) 16.dp else 0.dp)) { CertificateQuestion(vm) }
+    }
+}
+
+/**
+ * "Compare the certificate", while the link waits for that answer; it closes
+ * by itself when the link moves on. Trusting a changed certificate is never
+ * the default button.
+ */
+@Composable
+private fun CertificateQuestion(vm: MainViewModel) {
+    val status by vm.mqtt.link.status.collectAsStateWithLifecycle()
+    val question = status as? MqttLinkStatus.Untrusted ?: return
+    var open by remember(question) { mutableStateOf(false) }
+    CremaButton(onClick = { open = true }, variant = CremaButtonVariant.Outlined, label = "Compare the certificate")
+    if (!open) return
+    val close = { open = false }
+    val trust = {
+        open = false
+        vm.mqtt.trust(question)
+    }
+    val how = "Compare it with the fingerprint on the broker itself: openssl x509 -noout -fingerprint -sha256 -in your certificate file."
+    val at = "${question.host}:${question.port}"
+    val before = question.trusted
+    if (before == null) {
+        CremaConfirmDialog(
+            title = "Trust this certificate?",
+            body = "Android can’t vouch for the certificate $at shows. That is usual for a self-signed one. Nothing was sent yet. $how",
+            confirmLabel = "Trust",
+            cancelLabel = "Not now",
+            onConfirm = trust,
+            onDismiss = close,
+            extra = { Fingerprint("SHA-256", question.fingerprint) },
+        )
+    } else {
+        CremaConfirmDialog(
+            title = "The certificate changed",
+            body = "$at shows another certificate than the one you trusted. If you didn’t replace it, something else may be answering for your broker. Nothing was sent. $how",
+            confirmLabel = "Don’t trust it",
+            cancelLabel = "Trust the new one",
+            onConfirm = close,
+            onDismiss = close,
+            onCancel = trust,
+            extra = {
+                Fingerprint("Trusted before (SHA-256)", before)
+                Fingerprint("Now (SHA-256)", question.fingerprint)
+            },
+        )
+    }
+}
+
+@Composable
+private fun Fingerprint(label: String, fingerprint: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Small(label)
+        SelectionContainer {
+            // Four rows of eight pairs, to compare by eye.
+            Text(
+                fingerprint.split(':').chunked(8).joinToString("\n") { it.joinToString(":") },
+                style = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMono),
+                color = MaterialTheme.colorScheme.onSurface,
+            )
         }
     }
 }
@@ -228,10 +295,13 @@ private fun signInLine(s: MqttShellSettings): String = when (s.signIn) {
     MqttSignIn.None -> "No sign-in: anyone on your network can use this broker."
 }
 
-private fun encryptionLine(s: MqttShellSettings): String = when {
-    !s.tls -> "Not encrypted. Plain TCP only on your own network."
-    s.trustedFingerprint != null -> "TLS with the broker’s certificate you trusted (SHA-256 ${shortFingerprint(s.trustedFingerprint)})."
-    else -> "TLS with a certificate Android trusts."
+private fun encryptionLine(s: MqttShellSettings): String {
+    val trusted = s.trustedFingerprint
+    return when {
+        !s.tls -> "Not encrypted. Plain TCP only on your own network."
+        trusted != null -> "TLS with the broker’s certificate you trusted (SHA-256 ${shortFingerprint(trusted)})."
+        else -> "TLS. A certificate Android doesn’t trust is only used once you confirm its fingerprint."
+    }
 }
 
 /** `4F:1A…9C`: enough to tell two apart in a line; the trust question shows it whole. */
@@ -332,7 +402,7 @@ internal fun MqttSetupContent(vm: MainViewModel, setup: MqttSetup, state: MqttSe
         when (state.step) {
             MqttSetupStep.Find -> FindStep(setup, state)
             MqttSetupStep.SignIn -> SignInStep(vm, setup, state)
-            MqttSetupStep.Connect -> ConnectStep(vm, s)
+            MqttSetupStep.Connect -> ConnectStep(vm, s, state.commandsWentOff)
         }
         state.problem?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
@@ -469,18 +539,23 @@ private fun SignInStep(vm: MainViewModel, setup: MqttSetup, state: MqttSetupStat
 }
 
 @Composable
-private fun ConnectStep(vm: MainViewModel, s: MqttShellSettings) {
+private fun ConnectStep(vm: MainViewModel, s: MqttShellSettings, commandsWentOff: Boolean) {
     val line = rememberMqttLine(vm, s)
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         Box(Modifier.size(10.dp).background(toneColor(line.tone), CircleShape))
         StatusWords(line)
     }
+    CertificateQuestion(vm)
     Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = MaterialTheme.shapes.medium) {
         Column {
             CremaSettingsRow("Home Assistant discovery") {
                 CremaSwitch(s.publish.discovery, { on -> vm.mqtt.update { it.copy(publish = it.publish.copy(discovery = on)) } })
             }
-            CremaSettingsRow("Let your hub wake and sleep the DE1", "Off until you turn it on.", last = true) { CommandsSwitch(vm, s) }
+            CremaSettingsRow(
+                "Let your hub wake and sleep the DE1",
+                if (commandsWentOff && !s.publish.commands) COMMANDS_WENT_OFF else "Off until you turn it on.",
+                last = true,
+            ) { CommandsSwitch(vm, s) }
         }
     }
 }

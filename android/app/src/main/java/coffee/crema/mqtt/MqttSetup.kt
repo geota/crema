@@ -30,14 +30,19 @@ data class MqttSetupState(
     val username: String = "",
     /** The password Crema made, as shown; null until it is made. */
     val made: String? = null,
-    /** An own password as typed; null keeps the one kept for this broker. */
+    /** An own password as typed; null or empty keeps the one this broker has. */
     val typed: String? = null,
-    /** An own password is already kept, so the field may stay empty. */
+    /** This broker already has an own password, so the field may stay empty. */
     val hasKept: Boolean = false,
+    /** Connect turned commands off: they were allowed for another broker. */
+    val commandsWentOff: Boolean = false,
     /** Why the step can't go on. */
     val problem: String? = null,
     val busy: Boolean = false,
 ) {
+    /** The broker the draft names. */
+    val broker: MqttBroker get() = MqttShellSettings(host = host, port = port.toIntOrNull() ?: 0, tls = tls).broker
+
     val addressProblem: String?
         get() = mqttHostProblem(host.trim()) ?: if (port.toIntOrNull() in 1..65535) null else "The port is a number from 1 to 65535."
 
@@ -87,16 +92,6 @@ class MqttSetup(
             signIn = s.signIn,
             username = s.username,
         )
-        scope.launch {
-            val kept = controller.keptPassword()
-            _state.update {
-                it?.copy(
-                    hasKept = kept != null && s.signIn == MqttSignIn.Own,
-                    made = it.made ?: kept.takeIf { s.signIn == MqttSignIn.Generated },
-                )
-            }
-            if (step == MqttSetupStep.SignIn) ensureMade()
-        }
         enter(step)
     }
 
@@ -109,7 +104,7 @@ class MqttSetup(
     fun pick(broker: MqttFoundBroker) {
         // Encrypted where it answers there.
         val tls = MqttShellSettings.DEFAULT_TLS_PORT in broker.ports
-        edit {
+        address {
             it.copy(
                 picked = broker, manual = false, host = broker.host, tls = tls,
                 port = (if (tls) MqttShellSettings.DEFAULT_TLS_PORT else broker.ports.first()).toString(),
@@ -119,20 +114,20 @@ class MqttSetup(
 
     fun enterAddress() = edit { it.copy(manual = true, picked = null) }
 
-    fun setHost(text: String) = edit {
+    fun setHost(text: String) = address {
         // A pasted "host:port" fills both.
         val at = text.trim().split(':')
         val port = at.getOrNull(1)?.takeIf { p -> at.size == 2 && p.isNotEmpty() && p.all(Char::isDigit) }
         if (port == null) it.copy(host = text) else it.copy(host = at[0], port = port, tls = port.toIntOrNull() == MqttShellSettings.DEFAULT_TLS_PORT || it.tls)
     }
 
-    fun setPort(text: String) = edit { it.copy(port = text.filter(Char::isDigit).take(5)) }
+    fun setPort(text: String) = address { it.copy(port = text.filter(Char::isDigit).take(5)) }
 
-    fun setTls(on: Boolean) = edit { it.copy(tls = on, port = it.port.toIntOrNull()?.let { p -> swappedPort(p, on).toString() } ?: it.port) }
+    fun setTls(on: Boolean) = address { it.copy(tls = on, port = it.port.toIntOrNull()?.let { p -> swappedPort(p, on).toString() } ?: it.port) }
 
     fun setSignIn(signIn: MqttSignIn) {
-        edit { it.copy(signIn = signIn) }
-        ensureMade()
+        edit { it.copy(signIn = signIn, made = null, hasKept = false) }
+        readPassword()
     }
 
     fun setUsername(text: String) = edit { it.copy(username = text) }
@@ -152,7 +147,6 @@ class MqttSetup(
         if (s.step != MqttSetupStep.Find || !s.canNext) return
         edit { it.copy(step = MqttSetupStep.SignIn) }
         enter(MqttSetupStep.SignIn)
-        ensureMade()
     }
 
     fun back() {
@@ -173,41 +167,53 @@ class MqttSetup(
         edit { it.copy(busy = true) }
         scope.launch {
             val password = when (s.signIn) {
-                MqttSignIn.Generated -> s.made
-                MqttSignIn.Own -> s.typed?.takeIf { it.isNotEmpty() } ?: controller.keptPassword().takeIf { s.hasKept }
-                MqttSignIn.None -> null
+                MqttSignIn.Generated -> s.made?.let(MqttPasswordChoice::Made)
+                MqttSignIn.Own -> s.typed?.takeIf { it.isNotEmpty() }?.let(MqttPasswordChoice::Typed) ?: MqttPasswordChoice.Kept
+                MqttSignIn.None -> MqttPasswordChoice.None
             }
-            val problem = when {
-                s.signIn == MqttSignIn.Own && s.username.isBlank() -> "Enter the username."
-                s.signIn != MqttSignIn.None && password.isNullOrEmpty() -> "Enter the password."
-                !controller.connect(password) {
+            val noPassword = if (s.signIn == MqttSignIn.Own) "Enter the password." else "Make a new password for this broker."
+            val result = when {
+                s.signIn == MqttSignIn.Own && s.username.isBlank() -> null
+                password == null -> MqttConnectResult.NoPassword
+                else -> controller.connect(password) {
                     it.copy(
                         host = s.host.trim(), port = s.port.toInt(), tls = s.tls,
                         foundHere = s.picked != null || (it.foundHere && it.host == s.host.trim()), signIn = s.signIn,
                         username = if (s.signIn == MqttSignIn.Own) s.username.trim() else it.username,
                     )
-                } -> "This device couldn’t store the password safely, so nothing was changed. Try again."
-                else -> null
+                }
             }
             _state.update {
-                if (problem != null) it?.copy(busy = false, problem = problem)
-                else it?.copy(busy = false, problem = null, step = MqttSetupStep.Connect, typed = null, hasKept = s.signIn == MqttSignIn.Own)
+                when (result) {
+                    is MqttConnectResult.Connecting ->
+                        it?.copy(busy = false, problem = null, step = MqttSetupStep.Connect, typed = null, commandsWentOff = result.commandsWentOff)
+                    MqttConnectResult.NoPassword -> it?.copy(busy = false, problem = noPassword)
+                    MqttConnectResult.NotStored ->
+                        it?.copy(busy = false, problem = "This device couldn’t store the password safely, so nothing was changed. Try again.")
+                    null -> it?.copy(busy = false, problem = "Enter the username.")
+                }
             }
         }
     }
 
-    private fun ensureMade() {
+    /** The password this broker already has, or the one Crema makes for it, for the sign-in step. */
+    private fun readPassword() {
         val s = _state.value ?: return
-        if (s.signIn != MqttSignIn.Generated || s.made != null) return
         scope.launch {
-            val made = controller.madePassword(fresh = false, makePassword)
-            _state.update { it?.copy(made = it.made ?: made) }
+            val kept = if (s.signIn == MqttSignIn.None) null else controller.keptPassword(s.signIn, s.broker)
+            val made = if (s.signIn == MqttSignIn.Generated) kept ?: controller.madePassword(fresh = false, makePassword) else null
+            _state.update {
+                // Read for a draft that has moved on: not this one's.
+                if (it == null || it.broker != s.broker || it.signIn != s.signIn) it
+                else it.copy(made = it.made ?: made, hasKept = kept != null && s.signIn == MqttSignIn.Own)
+            }
         }
     }
 
     private fun enter(step: MqttSetupStep) {
         searching?.cancel()
         searching = null
+        if (step == MqttSetupStep.SignIn) readPassword()
         if (step != MqttSetupStep.Find) return
         searching = scope.launch {
             launch {
@@ -216,6 +222,12 @@ class MqttSetup(
             }
             search().collect { list -> _state.update { it?.copy(found = list, nothingFound = it.nothingFound && list.isEmpty()) } }
         }
+    }
+
+    /** Change where the broker is: a password shown or typed for one broker isn't another's. */
+    private fun address(change: (MqttSetupState) -> MqttSetupState) = edit {
+        val next = change(it)
+        if (next.broker == it.broker) next else next.copy(made = null, typed = null, hasKept = false)
     }
 
     private fun edit(change: (MqttSetupState) -> MqttSetupState) = _state.update { it?.let(change)?.copy(problem = null) }

@@ -160,6 +160,58 @@ class MqttSetupTest {
         assertEquals("Enter the password.", r.state.problem)
     }
 
+    @Test fun `another address gets a new password, and the old one is back with its broker`() = runTest {
+        val broker = MqttBroker("broker.local", 1883, tls = false)
+        val r = Rig(this, MqttShellSettings(host = "broker.local"), MqttSecret("pw-made-0", broker))
+        fun shownFor(host: String): String? {
+            r.setup.setHost(host)
+            assertNull(r.state.made)
+            r.setup.next()
+            runCurrent()
+            return r.state.made.also { r.setup.back() }
+        }
+        r.setup.open()
+        assertEquals("pw-made-1", shownFor("other.local"))
+        assertEquals("pw-made-0", shownFor("broker.local"))
+        assertEquals("pw-made-1", shownFor("third.local"))
+    }
+
+    @Test fun `an own password is typed again for another address`() = runTest {
+        val broker = MqttBroker("broker.local", 1883, tls = false)
+        val r = Rig(this, MqttShellSettings(host = "broker.local", signIn = MqttSignIn.Own, username = "placeholder"), MqttSecret("pw-own", broker))
+        r.setup.open(MqttSetupStep.SignIn)
+        runCurrent()
+        r.setup.setTyped("pw-typed-here")
+        r.setup.back()
+        r.setup.setHost("other.local")
+        r.setup.next()
+        runCurrent()
+        assertFalse(r.state.hasKept)
+        assertNull(r.state.typed)
+        r.setup.connect()
+        runCurrent()
+        assertEquals("Enter the password.", r.state.problem)
+        assertEquals(broker, r.secrets.broker)
+        assertEquals("broker.local", r.controller.settings.value.host)
+        // From plain to TLS on the same host it may stay.
+        r.setup.open(tls = true)
+        r.setup.next()
+        runCurrent()
+        assertTrue(r.state.hasKept)
+    }
+
+    @Test fun `the last step says commands went off for the new broker`() = runTest {
+        val s = MqttShellSettings(host = "broker.local")
+        val r = Rig(this, s.copy(publish = s.publish.copy(commands = true)))
+        r.setup.open()
+        r.setup.setHost("other.local")
+        r.setup.setSignIn(MqttSignIn.None)
+        r.setup.connect()
+        runCurrent()
+        assertTrue(r.state.commandsWentOff)
+        assertFalse(r.controller.settings.value.publish.commands)
+    }
+
     @Test fun `another encryption takes its usual port along, and an unusual one stays`() = runTest {
         val r = Rig(this, MqttShellSettings(host = "broker.local", port = 1883))
         r.setup.open(tls = true)

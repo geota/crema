@@ -51,6 +51,12 @@ data class MqttSecret(
     /** The password for [broker], or null when none was confirmed for it. */
     fun passwordFor(broker: MqttBroker): String? = password.takeIf { this.broker == broker }
 
+    /**
+     * The password if the user, setting up [broker], may keep it: it stays
+     * with its host (the core's rule), and Connect then confirms it there.
+     */
+    fun carriedTo(broker: MqttBroker): String? = password?.takeIf { this.broker != null && MqttCore.carry(this.broker, broker).password }
+
     /** Never the password. */
     override fun toString(): String = "MqttSecret(kept=${password != null}, pending=${pending != null}, lost=$lost, unopened=${unopened != null})"
 }

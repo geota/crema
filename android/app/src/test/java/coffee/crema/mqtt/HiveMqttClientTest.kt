@@ -22,6 +22,7 @@ import io.netty.handler.codec.mqtt.MqttQoS
 import io.netty.handler.codec.mqtt.MqttReasonCodeAndPropertiesVariableHeader
 import io.netty.handler.codec.mqtt.MqttSubscribeMessage
 import io.netty.handler.codec.mqtt.MqttSubscriptionOption
+import io.netty.handler.ssl.SslContext
 import java.net.ServerSocket
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -45,7 +46,7 @@ import kotlinx.coroutines.runBlocking
  */
 class HiveMqttClientTest {
     /** Records what the client sends; answers CONNECT with [connAck], or holds it while [holdConnAck]. */
-    private class Broker {
+    internal class Broker(tls: SslContext? = null) {
         val received = LinkedBlockingQueue<MqttMessage>()
         val channels = CopyOnWriteArrayList<Channel>()
         @Volatile var connAck: MqttConnectReturnCode = MqttConnectReturnCode.CONNECTION_ACCEPTED
@@ -57,6 +58,7 @@ class HiveMqttClientTest {
             .childHandler(object : ChannelInitializer<SocketChannel>() {
                 override fun initChannel(ch: SocketChannel) {
                     channels += ch
+                    tls?.let { ch.pipeline().addLast(it.newHandler(ch.alloc())) }
                     ch.pipeline().addLast(MqttDecoder(), MqttEncoder.INSTANCE, object : SimpleChannelInboundHandler<MqttMessage>() {
                         override fun channelRead0(ctx: ChannelHandlerContext, msg: MqttMessage) {
                             received += io.netty.util.ReferenceCountUtil.retain(msg) // kept past this read: the handler releases it
@@ -247,13 +249,6 @@ class HiveMqttClientTest {
         val closed = ServerSocket(0).use { it.localPort }
         assertEquals(MqttFailure.Unreachable, assertFailsWith<MqttConnectException> { HiveMqttClient(options(port = closed), events).connect() }.failure)
         assertNull(events.lost.poll(200, TimeUnit.MILLISECONDS))
-    }
-
-    @Test
-    fun `a TLS broker is refused before any connection, until TLS trust is built`() = runBlocking {
-        val e = assertFailsWith<MqttConnectException> { HiveMqttClient(options(tls = MqttTls(null)), events).connect() }
-        assertEquals(MqttFailure.Unreachable, e.failure)
-        assertNull(broker.next(MqttMessageType.CONNECT, timeoutMs = 300))
     }
 
     @Test

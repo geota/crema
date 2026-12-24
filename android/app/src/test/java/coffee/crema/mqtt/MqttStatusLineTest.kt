@@ -41,7 +41,7 @@ class MqttStatusLineTest {
     }
 
     @Test fun `a certificate not trusted is never called connected`() {
-        assertEquals("Certificate changed since you trusted it", line(MqttLinkStatus.Untrusted("AA", changed = true)).title)
-        assertEquals(MqttTone.Bad, line(MqttLinkStatus.Untrusted("AA", changed = false)).tone)
+        assertEquals("Certificate changed since you trusted it", line(MqttLinkStatus.Untrusted("broker.local", 8883, "AA", trusted = "BB")).title)
+        assertEquals(MqttTone.Bad, line(MqttLinkStatus.Untrusted("broker.local", 8883, "AA", trusted = null)).tone)
     }
 }
