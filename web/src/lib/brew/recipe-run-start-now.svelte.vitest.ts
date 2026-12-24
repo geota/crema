@@ -26,7 +26,7 @@ vi.mock('#lib/history-db/start.js', async (importOriginal) => ({
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
-test('Start goes while another writer holds the recipe lock; End waits; a second tab has no run to start', async () => {
+test('Start and End go while another writer holds the recipe lock; a second tab has no run to start', async () => {
 	journalFile();
 	const disk = memoryDisk();
 	const env = new Env({ engine: (ctx) => disk.engine(ctx), onKill: (ctx) => disk.kill(ctx), recipeJournal: () => recipeJournal.read() });
@@ -100,29 +100,25 @@ test('Start goes while another writer holds the recipe lock; End waits; a second
 		}
 		expect(env.locks.held.some((h) => h.name === APP_OWNER_LOCK && h.ctx === tab.ctx)).toBe(true);
 
-		// Another writer holds the recipe lock past the lease's wait, as a
-		// long save would.
+		// Another writer holds the recipe lock past the consumer's wait, as
+		// a long save would.
 		let release!: () => void;
 		const held = new Promise<void>((done) => { release = done; });
 		const elsewhere = env.locks.forCtx('tab-elsewhere');
 		void elsewhere.request(RECIPE_CAPTURE_LOCK, { mode: 'exclusive' }, () => held);
 		await drive(Promise.resolve());
-		let ended: Promise<unknown> | null = null;
 		try {
 			outs.length = 0;
 			expect(await drive(run.startMachine())).toBe(true);
 			const events = outs.flatMap((o) => (o as { events?: { type: string }[] }).events ?? []);
 			expect(events.map((e) => e.type)).toContain('ShotStartProgress');
-			// End needs the lock: it waits while another writer holds it.
-			let settled = false;
-			ended = run.act(RunActionKind.End).finally(() => { settled = true; });
-			await vi.advanceTimersByTimeAsync(500);
-			expect(settled).toBe(false);
-			expect(run.current?.id).toBe('s_shot0001');
+			const before = performance.now();
+			await drive(run.act(RunActionKind.End));
+			expect(performance.now() - before).toBeLessThan(50);
+			expect(app.localRecipeView?.phase).not.toBe('running');
 		} finally {
 			release();
 		}
-		await drive(ended!);
 		expect(toasts().map((t) => t.message)).not.toContain('Local recipe input stopped; reload to recover');
 
 	} finally {

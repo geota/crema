@@ -90,11 +90,9 @@ import {
 	type ShotBean as HistoryShotBean,
 	type StoredShot
 } from '#lib/history/index.js';
-import { coerceStoredShot } from '#lib/history/store.svelte.js';
-import { captureContext, commitAttributedShotCompletion, commitShotCompletion, prepareOrdinaryShot, type PreparedOrdinaryShot, type ShotCompletedEvent, type ShotCompletionContext } from '#lib/history/shot-persistence.js';
-import { RecipeCaptureCoordinator, RecipeInputUnsaved, RecipeLeaseUnavailable, type RecipeCaptureLease, type RecipeCompletion, type RecipeHandInput, type RecipeHandResult, type RecipeRefusal } from '#lib/history/recipe-capture.js';
-import type { CaptureCommit } from '#lib/history-db/recipe-capture.js';
-import { requireLocalRecipeWriterAdmission } from '#lib/history-db/recipe-capture.js';
+import { captureContext, commitShotCompletion, prepareOrdinaryShot, recipeShotPresenter, type ShotCompletedEvent, type ShotCompletionContext } from '#lib/history/shot-persistence.js';
+import { RecipeCaptureCoordinator, type RecipeHandInput, type RecipeHandResult, type RecipeRefusal } from '#lib/history/recipe-capture.js';
+import { recipeChangesHeld, requireLocalRecipeWriterAdmission } from '#lib/history-db/recipe-capture.js';
 import { runWeighsOn } from '#lib/brew/recipe-scale.js';
 import { bootHistoryDb } from '#lib/history-db/start.js';
 import { isCremaJsonl, shotsFromCremaJsonl } from '#lib/history/crema-jsonl.js';
@@ -415,7 +413,6 @@ export interface ReplayCaptureOptions {
 }
 
 type OrderedCompletion = { event: ShotCompletedEvent; context: ShotCompletionContext; active: ActiveShotData | null };
-type OrdinaryCompletion = OrderedCompletion & { prepared: PreparedOrdinaryShot };
 
 /**
  * The orchestrator. One instance per app. The screen reads {@link state} and
@@ -722,22 +719,12 @@ export class CremaApp {
 	 */
 	private brewParamsAtShotStart: ShotStartBrewParams | null = null;
 	#recipeInput = Promise.resolve();
-	/** Recipe inputs queued and not yet settled: a Start goes behind them (X62). */
-	#recipeQueued = 0;
 	#disposeEffects: (() => void) | null = null;
 	#recipeFailed = false;
-	/** Each completion the core may still hold a shot for, by its native
-	 * identity, with the facts frozen then: {@link #saveStoppedShots}. */
-	#recipeCompletions = new Map<number, OrderedCompletion & { facts: RecipeCompletion }>();
-	#stoppedSave = Promise.resolve();
-	#stoppedRetry: ReturnType<typeof setTimeout> | null = null;
-	#lastStoppedSave: string | null = null;
 	/** Settles once {@link dispose} has run and this page's recipe input,
 	 * in flight or queued, has stopped (1c: the app owner goes then). */
 	readonly recipeStopped: Promise<void>;
 	#recipeStoppedNow!: () => void;
-	/** How long live input first waits before asking for a lease again. */
-	static recipeLeaseRetryMs = 50;
 	/** Bumped after every recipe input, so screens re-read `localRecipeView`. */
 	#recipeRev = $state(0);
 	/**
@@ -746,7 +733,6 @@ export class CremaApp {
 	 * shot can begin at the machine while another page is open.
 	 */
 	shotRecipeRun = $state<string | null>(null);
-	#lastRecipeOutage: string | null = null;
 	#recipeOutputs = new WeakSet<CoreOutput>();
 	/** The outputs carrying a hub's power write, and how to check and settle it. */
 	#hubWrites = new WeakMap<CoreOutput, HubWrite>();
@@ -769,15 +755,20 @@ export class CremaApp {
 		// the ordered ingress, rather than a second core or a test-only runner.
 		if (localRecipe) {
 			core = this.core = this.#recipeIngress(core);
-			localRecipe.onRefused = (e) => this.state.log(e.message);
-			for (const e of localRecipe.refusals.splice(0)) this.state.log(e.message);
+			localRecipe.onLog = (line) => this.state.log(line);
+			for (const line of localRecipe.early.splice(0)) this.state.log(line);
+			localRecipe.adopt = (ids) => getHistoryStore().adoptRecipeCaptureRows(ids);
+			localRecipe.afterRound = () => {
+				this.#recipeShotStored();
+				if (!this.#disposed) this.#syncLocalRecipeTick();
+			};
 		}
 		// The Reload goes through the update offer's idle gate (final review
 		// 03 P3-2): never mid-shot, mid-steam, mid-brew or mid-flash.
 		this.coreResetNotice = new CoreResetNotice({
 			canReload: () =>
 				canReloadNow(
-					reloadInputsOf(this.state.current, getGuidedBrewStore().phase, this.firmware?.running ?? false)
+					reloadInputsOf(this.state.current, getGuidedBrewStore().phase, this.firmware?.running ?? false, recipeChangesHeld())
 				),
 			show: (apply, closed) => {
 				const id = toast.action(
@@ -812,7 +803,7 @@ export class CremaApp {
 			reload: () => location.reload()
 		});
 		this.#coreRecovery = new CoreRecoveryWatch(core.panicRecoveries?.bind(core), (count) => {
-			if (this.localRecipe) { this.#recipeFailed = true; this.stopBrewTick(); }
+			if (this.localRecipe) this.#stopRecipeInput();
 			this.state.log(`Core reset after an internal error (reset #${count})`);
 			// The fresh core runs no upload and numbers uploads from 1 again:
 			// no old batch may write, ack or report into it (C2 P3-1).
@@ -840,7 +831,7 @@ export class CremaApp {
 		// failures that follow are not logged (V2 P3-2), so this line and the
 		// panic before it stay in the diagnostics export.
 		core.onCoreStopped?.((reason) => {
-			if (this.localRecipe) { this.#recipeFailed = true; this.stopBrewTick(); }
+			if (this.localRecipe) this.#stopRecipeInput();
 			this.state.log(
 				`Core stopped after repeated internal errors; reload required${reason ? ` (${reason})` : ''}`
 			);
@@ -1283,68 +1274,32 @@ export class CremaApp {
 		if (this.localRecipe) this.#syncLocalRecipeTick();
 	}
 
-	/** Same-page FIFO for real notification/tick and explicit runner inputs.
-	 * A failure may leave a sealed core handoff or journal; never run later
-	 * input against it. The production ordinary boot does not use this lane. */
-	#queueRecipe<T>(work: () => Promise<T>, live = false, stopped: (() => Promise<T>) | null = null): Promise<T> {
+	/** One input at a time, in order: each reaches the core, and what it
+	 * answers reaches the app, before the next. Nothing in here waits for a
+	 * save (X66). `device`: goes on after recipe input has stopped. */
+	#queueRecipe<T>(work: () => T | Promise<T>, device = false): Promise<T> {
 		// Torn down: no new input. What was queued before still runs, and
 		// `recipeStopped` waits for it.
-		if (this.#disposed) {
-			const refused = Promise.reject(new Error('Crema is closing'));
-			if (live) refused.catch(() => {});
-			return refused;
-		}
-		this.#recipeQueued++;
-		const next = this.#recipeInput.then(async () => {
-			if (this.#recipeFailed) {
-				if (stopped) return stopped();
-				throw new Error('Local recipe input stopped; reload to recover');
-			}
-			// Live input keeps feeding the core while delivery is blocked;
-			// an explicit recipe action waits for the reload that delivers.
-			if (!live && this.localRecipe?.blocked) throw new Error('Recipe capture is waiting to be saved; reload to recover');
-			try {
-				const result = await this.#leasedRecipe(work, live);
+		const next = this.#disposed ? Promise.reject(new Error('Crema is closing')) : this.#recipeInput.then(async () => {
+			if (this.#recipeFailed && !device) throw new Error('Local recipe input stopped; reload to recover');
+			try { return await work(); }
+			finally {
+				this.localRecipe!.wake();
 				this.#syncLocalRecipeTick();
-				return result;
-			} catch (e) {
-				// A lease never granted ran nothing and changed nothing (#1063
-				// review 2): an explicit action is refused, input goes on.
-				if (e instanceof RecipeLeaseUnavailable || this.#disposed) throw e;
-				this.#recipeFailed = true;
-				this.#recipeRev++;
-				this.stopBrewTick();
-				this.state.log(`Local recipe input stopped: ${describeError(e)}`);
-				this.#saveStoppedShots();
-				throw e;
 			}
 		});
-		this.#recipeInput = next.then(() => {}, () => {}).finally(() => { this.#recipeQueued--; });
+		if (!this.#disposed) this.#recipeInput = next.then(() => {}, () => {});
+		// Live inputs have callers that don't look.
+		if (device) next.catch(() => {});
 		return next;
 	}
 
-	/** Run `work`, whose first step asks for the recipe lease. Live input
-	 * whose lease another writer kept past the wait (the daily history
-	 * snapshot's copy) asks again, in its place in the FIFO, so no later
-	 * input overtakes it and none is dropped (#1063 review 2). */
-	async #leasedRecipe<T>(work: () => Promise<T>, live: boolean): Promise<T> {
-		for (let wait = CremaApp.recipeLeaseRetryMs; ; wait = Math.min(wait * 2, 1_000)) {
-			try { return await work(); }
-			catch (e) {
-				if (!live || !(e instanceof RecipeLeaseUnavailable) || this.#disposed) throw e;
-				this.#recipeOutage(e);
-				await new Promise((resolve) => setTimeout(resolve, wait));
-			}
-		}
-	}
-
-	/** A failed intake or delivery: the completions wait in the core or the
-	 * inbox and the live input goes on. Only an uncertain core mutation stops it. */
-	#recipeOutage(e: unknown): void {
-		if (this.localRecipe?.halted) throw e;
-		const message = describeError(e);
-		if (message !== this.#lastRecipeOutage) this.state.log(`Recipe capture outage: ${message}`);
-		this.#lastRecipeOutage = message;
+	/** The core was reset, or failed on an input: its run is lost, and no
+	 * recipe input goes on until a reload. */
+	#stopRecipeInput(): void {
+		this.#recipeFailed = true;
+		this.#recipeRev++;
+		this.stopBrewTick();
 	}
 
 	#recipeNow(monoMs = performance.now(), wallMs = Date.now()): RunNow {
@@ -1387,7 +1342,7 @@ export class CremaApp {
 			setDoseFillEnabled: (enabled: boolean) => cup(() => raw.setDoseFillEnabled(enabled), now()),
 			setDesiredProfile: (...args: Parameters<CremaCore['setDesiredProfile']>) => this.#orderedRecipeInput(() => raw.setDesiredProfile(...args), (result) => result.output, this.#recipeNow(args[1]), { device: true }),
 			// Scale lifecycle shares the weight notifications' FIFO: a reading
-			// queued behind a journal commit runs against the scale state it
+			// queued behind another input runs against the scale state it
 			// arrived with, never after a later disconnect. A
 			// teardown clears the slot's readings: a discrete checkpoint.
 			connectScale: (...args: Parameters<CremaCore['connectScale']>) => this.#orderedRecipeInput(() => raw.connectScale(...args), noOutput, now(), { device: true }),
@@ -1400,132 +1355,85 @@ export class CremaApp {
 				const json = JSON.stringify(selections);
 				if (json === this.#lastRecipeSelections) return;
 				this.#lastRecipeSelections = json;
-				void this.#queueRecipe(() => this.localRecipe!.exclusive(async (lease) => {
-					await lease.feed(() => raw.setShotSelections(JSON.parse(json)));
-					if (this.localRecipe!.attributed && this.localRecipe!.settled) await this.localRecipe!.checkpoint(lease, now(), null);
-				}), true, async () => raw.setShotSelections(JSON.parse(json))).catch(() => {});
+				void this.#queueRecipe(() => {
+					raw.setShotSelections(JSON.parse(json));
+					this.#checkpointRecipe(now());
+				}, true).catch(() => {});
 			}
 		});
 	}
 
-	async #adoptRecipe(capture: CaptureCommit): Promise<void> {
-		if (capture.rows.length) await getHistoryStore().adoptRecipeCaptureRows(capture.rows.map((r) => String(JSON.parse(r.row_json).id)));
+	/** The run and the cup as they are now, saved with the run: a restart
+	 * resumes both. One the core has none for is only logged. */
+	#checkpointRecipe(at: RunNow): void {
+		if (this.#recipeFailed || !this.localRecipe!.attributed) return;
+		try { this.localRecipe!.checkpoint(at); }
+		catch (e) { this.state.log(`Recipe checkpoint failed: ${describeError(e)}`); }
 	}
 
 	#orderedRecipeInput<T>(perform: () => Promise<T>, outputOf: (result: T) => CoreOutput, at: RunNow, { tick = false, discrete = false, device = false } = {}): Promise<T> {
 		return this.#queueRecipe(async () => {
-			const recipe = this.localRecipe!;
-			const ordinary: OrdinaryCompletion[] = [];
-			const result = await recipe.exclusive(async (lease) => {
-				// The raw core sees every live input, even while a delivery is
-				// blocked: its completions queue there until a drain takes them in.
-				const result = await lease.feed(perform);
-				const output = outputOf(result);
-				const completions: OrderedCompletion[] = [];
-				this.applyCoreOutput(output, completions);
-				this.#recipeOutputs.add(output); // the existing caller may fold it again
-				this.#holdCompletions(completions);
-				if (completions.length > 1) throw new Error('Multiple physical completions in one local recipe input');
-				let physical = false;
-				for (const completion of completions) {
-					const { event, context, active } = completion;
-					physical = await commitAttributedShotCompletion(event, context, recipe, lease, (out) => this.applyCoreOutput(out), active, (work) => this.#queueRecipe(work), (e) => this.#recipeOutage(e));
-					if (!physical) ordinary.push({ ...completion, prepared: prepareOrdinaryShot(context, active) });
-				}
-				// Rowless FIFO heads (e.g. a lost former owner) need no fake
-				// physical metadata. A shot without its completion fails closed.
-				await lease.drain(null, null, async ({ capture }) => { if (capture) await this.#adoptRecipe(capture); }).catch((e) => this.#recipeOutage(e));
-				if (this.#recipeFailed) throw new Error('Local recipe engine stopped; reload');
-				if (recipe.settled) this.#recipeCompletions.clear();
-				if (recipe.settled && recipe.attributed && (discrete || output.events.some((e) => e.type === 'ShotStarted') ||
-					(!physical && output.events.some((e) => e.type === 'CupChanged' || e.type === 'CupEnded')))) {
-					await recipe.checkpoint(lease, at, null);
-				}
-				// The core disables the legacy brew runner in attributed mode. Feed
-				// its actual smoothed scale reading or tick into the ordered hand ABI
-				// only when its view names a hand step, never a machine-flow action.
-				const reading = this.#runReading(output);
-				if ((reading || tick) && recipe.settled && this.#hasHandRecipeStep() && !this.state.current.shotInProgress &&
-					!isAppStartedFlow(this.state.current.machineStateName)) {
-					// Refused, it is nothing: the next one goes.
-					await this.#handRecipe(lease, at, reading ?? { kind: 'tick' });
-				}
-				for (const shot of ordinary) {
-					if (shot.event.content.disposition === 'Record' && shot.prepared.captured) {
-						const record = coerceStoredShot(shot.prepared.captured);
-						if (record?.record.samples.length) {
-							lease.stageOrdinary(JSON.stringify(shot.prepared.captured));
-							shot.prepared.staged = record;
-						}
-					}
-				}
-				return result;
-			});
-			// A genuinely unowned shot (e.g. parked recipe) uses the existing
-			// ordinary row path with its frozen raw handoff and fresh admission.
-			for (const shot of ordinary) {
-				if (shot.prepared.staged) {
-					const history = getHistoryStore();
-					await history.adoptRecipeCaptureRows([shot.prepared.staged.id]);
-					if (!history.get(shot.prepared.staged.id)) throw new Error('Ordinary shot journaled; await history recovery');
-				}
-				await recipe.ordinaryLibraryEffect(() => commitShotCompletion(shot.event, shot.context, shot.prepared));
+			let result: T;
+			try { result = await perform(); }
+			catch (e) {
+				if (!this.#recipeFailed) this.state.log(`Local recipe input stopped: ${describeError(e)}`);
+				this.#stopRecipeInput();
+				throw e;
 			}
-			if (outputOf(result).events.some((e) => e.type === 'ShotCompleted') && !this.state.current.shotInProgress) shotFinished();
+			const output = outputOf(result);
+			const completions: OrderedCompletion[] = [];
+			this.applyCoreOutput(output, completions);
+			this.#recipeOutputs.add(output); // the existing caller may fold it again
+			for (const completion of completions) this.#recipeShotFinished(completion);
+			const own = completions.some((c) => c.event.content.recipe_capture != null);
+			if (discrete || output.events.some((e) => e.type === 'ShotStarted') || (!own && output.events.some((e) => e.type === 'CupChanged' || e.type === 'CupEnded'))) {
+				this.#checkpointRecipe(at);
+			}
+			// The core disables the legacy brew runner in attributed mode. Feed
+			// its actual smoothed scale reading or tick into the ordered hand ABI
+			// only when its view names a hand step, never a machine-flow action.
+			const reading = this.#runReading(output);
+			if ((reading || tick) && !this.#recipeFailed && this.#hasHandRecipeStep() && !this.state.current.shotInProgress &&
+				!isAppStartedFlow(this.state.current.machineStateName)) {
+				// Refused, it is nothing: the next one goes.
+				this.#recipeAnswer(this.localRecipe!.hand(at, reading ?? { kind: 'tick' }));
+			}
+			if (completions.length && !this.state.current.shotInProgress) {
+				this.#recipeShotUnsaved = true;
+				void this.localRecipe!.take().then(() => this.#recipeShotStored());
+			}
 			return result;
-		}, true, device ? () => this.#stoppedRecipeInput(perform, outputOf) : null);
+		}, device);
 	}
 
-	/**
-	 * A DE1 or scale message after recipe input has stopped: only the core
-	 * and the screen take it, with no checkpoint or delivery. A shot that
-	 * ends now is saved as a plain one ({@link #saveStoppedShots}).
-	 */
-	async #stoppedRecipeInput<T>(perform: () => Promise<T>, outputOf: (result: T) => CoreOutput): Promise<T> {
-		const result = await perform();
-		const output = outputOf(result);
-		const completions: OrderedCompletion[] = [];
-		this.applyCoreOutput(output, completions);
-		this.#recipeOutputs.add(output); // the existing caller may fold it again
-		this.#holdCompletions(completions);
-		for (const { event, context, active } of completions) {
-			// A core that was reset gives no identity: an ordinary shot.
-			if (event.content.recipe_capture != null) continue;
-			await this.localRecipe!.ordinaryLibraryEffect(() => commitShotCompletion(event, context, prepareOrdinaryShot(context, active)))
+	/** A finished shot not yet known to be stored: its hold stays. */
+	#recipeShotUnsaved = false;
+	/** Let a finished shot's hold go once nothing is only in this page's
+	 * memory: a restore or a reload waits for that. Asked again after each
+	 * of the write-behind's rounds. */
+	#recipeShotStored(): void {
+		if (!this.#recipeShotUnsaved || this.localRecipe!.holdsChanges || this.state.current.shotInProgress) return;
+		this.#recipeShotUnsaved = false;
+		shotFinished();
+	}
+
+	/** A finished shot: the write-behind writes it with the facts of its own
+	 * completion, then shows it. One with no native identity (a cleaning
+	 * run, or a core that was reset) is an ordinary shot. */
+	#recipeShotFinished({ event, context, active }: OrderedCompletion): void {
+		const recipe = this.localRecipe!;
+		const capture = event.content.recipe_capture ?? null;
+		if (capture === null) {
+			const prepared = prepareOrdinaryShot(context, active);
+			void recipe.ordinaryLibraryEffect(() => commitShotCompletion(event, context, prepared))
 				.catch((e) => this.state.log(`Recipe shot not stored: ${describeError(e)}`));
+			return;
 		}
-		this.#saveStoppedShots();
-		if (completions.length && !this.state.current.shotInProgress) shotFinished();
-		return result;
-	}
-
-	#holdCompletions(completions: readonly OrderedCompletion[]): void {
-		for (const completion of completions) {
-			const { event, active } = completion;
-			const capture = event.content.recipe_capture ?? null;
-			if (capture === null) continue;
-			const facts = { ctx: captureContext(active), capture, content: event.content, fallbackDoseG: active?.dose ?? null };
-			this.#recipeCompletions.set(capture, { ...completion, facts });
-		}
-	}
-
-	/** Recipe input has stopped: save what shots the core still holds, beside
-	 * the input FIFO so the machine's messages never wait for it. One that
-	 * can't be saved yet is tried again. */
-	#saveStoppedShots(retryMs = 250): void {
-		const recipe = this.localRecipe;
-		if (!recipe) return;
-		if (this.#stoppedRetry) clearTimeout(this.#stoppedRetry);
-		this.#stoppedRetry = null;
-		this.#stoppedSave = this.#stoppedSave.then(() => recipe.saveStopped((capture) => this.#recipeCompletions.get(capture)?.facts, (capture, shot) => {
-			const { event, context, active } = this.#recipeCompletions.get(capture)!;
-			commitShotCompletion(event, context, { active, captured: shot });
-		})).catch((e) => {
-			const message = describeError(e);
-			if (message !== this.#lastStoppedSave) this.state.log(`Recipe shot not saved yet: ${message}`);
-			this.#lastStoppedSave = message;
-			if (!this.#disposed && !this.#stoppedRetry) this.#stoppedRetry = setTimeout(() => this.#saveStoppedShots(Math.min(retryMs * 2, 30_000)), retryMs);
-		});
+		recipe.completed(
+			{ ctx: captureContext(active), capture, content: event.content, fallbackDoseG: active?.dose ?? null },
+			recipeShotPresenter(event, context, recipe, (out) => this.applyCoreOutput(out), active, (work) => this.#queueRecipe(work)),
+			(captured) => commitShotCompletion(event, context, { active, captured })
+		);
 	}
 
 	get localRecipeView(): RecipeRunView | null {
@@ -1594,53 +1502,33 @@ export class CremaApp {
 		return !!view && [RunPhase.Armed, RunPhase.Running, RunPhase.Paused].includes(view.phase) && step?.group === StepGroup.Hand;
 	}
 
-	/** An action's own answer. When its capture couldn't be saved the core
-	 * has still changed: what it said reaches the app before the failure does. */
-	async #answered<T extends RecipeHandResult | RecipeRefusal>(action: Promise<T>): Promise<T> {
-		try { return await action; }
-		catch (e) {
-			if (e instanceof RecipeInputUnsaved) this.#applyRecipeOutput(e.output as RecipeHandResult);
-			throw e;
-		}
-	}
-
-	/** A hand input; the core's typed refusal of an action (it changed nothing) comes back as its message. */
-	async #handRecipe(lease: RecipeCaptureLease, at: RunNow, input: RecipeHandInput): Promise<string | null> {
-		const result = await this.#answered(this.localRecipe!.hand(lease, at, input, null));
+	/** Apply an answer of the core's; its typed refusal (it changed nothing) comes back as its message. */
+	#recipeAnswer(result: RecipeHandResult | RecipeRefusal): string | null {
 		if ('refused' in result) return result.refused;
-		await this.#applyRecipeTransition(result);
-		return null;
-	}
-
-	async #applyRecipeTransition(result: RecipeHandResult): Promise<void> {
-		if (result.capture) await this.#adoptRecipe(result.capture);
-		this.#applyRecipeOutput(result);
-	}
-
-	#applyRecipeOutput(result: RecipeHandResult): void {
+		if (result.note) this.state.log(result.note);
 		this.applyCoreOutput(result.output);
 		for (const event of result.events) {
 			const cue = event as { kind?: string; cue?: 'approach' | 'boundary' };
 			if (cue.kind === 'cue' && cue.cue) playBrewCue(cue.cue);
 		}
+		return null;
+	}
+
+	/** A tap on the recipe runner: the core answers it at once. */
+	#recipeTap(tap: (recipe: RecipeCaptureCoordinator) => string | null): Promise<string | null> {
+		if (!this.localRecipe) return Promise.reject(new Error('Local attributed recipes are disabled'));
+		return this.#queueRecipe(() => tap(this.localRecipe!));
 	}
 
 	/** Explicit local recipe actions, the runner's (`RecipeRun`). Arm a recipe;
 	 * the core's refusal (it changed nothing) is returned as its message. */
 	armLocalRecipe(recipeJson: string, arm: unknown, validation: RecipeFacts, shotProfiles: Record<string, unknown> = {}): Promise<string | null> {
-		if (!this.localRecipe) return Promise.reject(new Error('Local attributed recipes are disabled'));
-		return this.#queueRecipe(() => this.localRecipe!.exclusive(async (lease) => {
-			const armed = await this.localRecipe!.arm(lease, this.#recipeNow(), recipeJson, arm, validation, null, shotProfiles);
-			if ('refused' in armed) return armed.refused;
-			await this.#adoptRecipe(armed);
-			return null;
-		}));
+		return this.#recipeTap((recipe) => recipe.arm(this.#recipeNow(), recipeJson, arm, validation, shotProfiles)?.refused ?? null);
 	}
 
 	/** A run or hand-step action; the core's refusal (it changed nothing) is returned as its message. */
 	localRecipeHandAction(action: RunAction): Promise<string | null> {
-		if (!this.localRecipe) return Promise.reject(new Error('Local attributed recipes are disabled'));
-		return this.#queueRecipe(() => this.localRecipe!.exclusive((lease) => this.#handRecipe(lease, this.#recipeNow(), { kind: 'action', action })));
+		return this.#recipeTap((recipe) => this.#recipeAnswer(recipe.hand(this.#recipeNow(), { kind: 'action', action })));
 	}
 
 	/**
@@ -1649,74 +1537,28 @@ export class CremaApp {
 	 * changed nothing and is returned as its message.
 	 */
 	localRecipeMachineStepAction(action: RunAction): Promise<string | null> {
-		if (!this.localRecipe) return Promise.reject(new Error('Local attributed recipes are disabled'));
-		return this.#queueRecipe(() => this.localRecipe!.exclusive(async (lease) => {
-			const result = await this.#answered(this.localRecipe!.machineStepAction(lease, this.#recipeNow(), action, null));
-			if ('refused' in result) return result.refused;
-			await this.#applyRecipeTransition(result);
-			return null;
-		}));
+		return this.localRecipeRunnerAction(action);
 	}
 
 	/**
 	 * Start the run's machine step (`startMachine`, §3.7, #808): the core
 	 * starts its flow, a Shot on the step's frozen profile. Returns the
-	 * core's refusal, which changes nothing, or `null` when it started.
-	 *
-	 * It keeps its order and loses only the wait (X62): behind this page's
-	 * recipe input already queued (an End, a machine notification) it goes
-	 * as before, in the queue and under the writer lease, so a Start behind
-	 * an End the lease refused is refused too; with nothing queued, at once,
-	 * without the lease, so it never waits for a save. Refused as that queue refuses a closing page or
-	 * stopped recipe input, and while a capture couldn't be saved.
-	 * Only this tab runs the recipe app (`APP_OWNER_LOCK`).
+	 * core's refusal, which changes nothing, or `null` when it started. It
+	 * goes behind the input already queued (an End, a machine notification),
+	 * and is refused while saves keep failing.
 	 */
 	localRecipeStartMachine(action: RunAction): Promise<string | null> {
-		if (!this.localRecipe) return Promise.reject(new Error('Local attributed recipes are disabled'));
-		if (this.#recipeQueued > 0) return this.#queueRecipe(() => this.localRecipe!.exclusive(async () => this.#startMachineNow(action)));
-		if (this.#disposed) return Promise.reject(new Error('Crema is closing'));
-		if (this.#recipeFailed) return Promise.reject(new Error('Local recipe input stopped; reload to recover'));
-		try {
-			const refused = this.#startMachineNow(action);
-			this.#syncLocalRecipeTick();
-			return Promise.resolve(refused);
-		} catch (e) {
-			return Promise.reject(e);
-		}
-	}
-
-	/** The core's Start now, its output applied; its refusal, or null. Takes
-	 * no lease: a Start writes nothing to History. */
-	#startMachineNow(action: RunAction): string | null {
-		const result = this.localRecipe!.startMachine(this.#recipeNow(), action);
-		if ('refused' in result) return result.refused;
-		this.#applyRecipeOutput(result);
-		return null;
+		return this.localRecipeRunnerAction(action);
 	}
 
 	/** Back, Redo or Mark done; the core's refusal (it changed nothing) is returned as its message. */
 	localRecipeRunnerAction(action: RunAction): Promise<string | null> {
-		if (!this.localRecipe) return Promise.reject(new Error('Local attributed recipes are disabled'));
-		return this.#queueRecipe(() => this.localRecipe!.exclusive(async (lease) => {
-			const result = await this.#answered(this.localRecipe!.runnerAction(lease, this.#recipeNow(), action, null));
-			if ('refused' in result) return result.refused;
-			await this.#applyRecipeTransition(result);
-			return null;
-		}));
+		return this.#recipeTap((recipe) => this.#recipeAnswer(recipe.action(this.#recipeNow(), action)));
 	}
 
 	/** Take a shot out of the run; the core's refusal (it changed nothing) is returned as its message. */
 	detachLocalRecipeShot(action: RunAction, shotId: string): Promise<string | null> {
-		if (!this.localRecipe) return Promise.reject(new Error('Local attributed recipes are disabled'));
-		return this.#queueRecipe(() => this.localRecipe!.exclusive(async (lease) => {
-			const capture = await this.localRecipe!.detach(lease, this.#recipeNow(), action, shotId, null);
-			if ('refused' in capture) return capture.refused;
-			await this.#adoptRecipe(capture);
-			// Released owners' old rows stay present; adopt their exact updated
-			// authority representation, not a TypeScript link rewrite.
-			await getHistoryStore().adoptRecipeCaptureRows([shotId]);
-			return null;
-		}));
+		return this.#recipeTap((recipe) => recipe.detach(this.#recipeNow(), action, shotId)?.refused ?? null);
 	}
 
 	// ---- CoreOutput plumbing ----------------------------------------------
@@ -4301,10 +4143,9 @@ export class CremaApp {
 		this.thermometer.disconnect();
 		this.#clearScaleRetry('scale');
 		this.#clearScaleRetry('dose-scale');
-		this.localRecipe?.dispose();
-		// New input is refused from now on; what was queued finishes first.
-		if (this.#stoppedRetry) clearTimeout(this.#stoppedRetry);
-		void this.#recipeInput.then(() => this.#stoppedSave).then(() => this.#recipeStoppedNow());
+		// New input is refused from now on; what was queued finishes first,
+		// then the write in hand.
+		void this.#recipeInput.then(() => this.localRecipe?.close()).catch(() => {}).then(() => this.#recipeStoppedNow());
 	}
 
 	/** Set by {@link dispose}: no launch pass or retry runs after it. */
@@ -5038,18 +4879,15 @@ export async function createLocalRecipeApp(runtime: AppRuntime | null = null): P
 	const library = getBeanLibraryStoreForRecovery();
 	const recipe = new RecipeCaptureCoordinator(core.recipeCore, boot.client, library);
 	try {
-		// Recovered, then the idempotent load migration in the same exclusive
-		// lease: no ordinary library writer (another tab's bag debit) can run
-		// between its read of the library and its replacement.
-		await recipe.exclusive(async (lease) => {
-			await lease.resume({ monoMs: Math.floor(performance.now()), wallMs: Date.now() }, null);
-			await lease.exclusiveLibraryEffect(() => { runGrinderMigration(library); });
-		});
-		// Between leases this page's ordinary writers are admitted (1c).
-		await recipe.holdWhileIdle();
+		// Recovered, then the idempotent load migration with no ordinary
+		// library writer (another tab's bag debit) between its read of the
+		// library and its replacement; then the recipe route opens. While
+		// nothing waits to be written, this page's ordinary writers are
+		// admitted (1c).
+		await recipe.open({ monoMs: Math.floor(performance.now()), wallMs: Date.now() }, () => { runGrinderMigration(library); });
 		await getHistoryStore().whenReady();
 		return await createAppWithCore(core, runtime, recipe);
-	} catch (e) { recipe.dispose(); throw e; }
+	} catch (e) { await recipe.close(); throw e; }
 }
 
 async function createAppWithCore(core: CremaCore, runtime: AppRuntime | null, recipe: RecipeCaptureCoordinator | null): Promise<CremaApp> {

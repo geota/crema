@@ -115,18 +115,37 @@ test('a shot around a recipe is always kept', async () => {
 		// The store refuses the checkpoint a shot's start sends.
 		const once = tab.client.once.bind(tab.client);
 		let refused = 0;
+		const verdicts: string[] = [];
 		vi.spyOn(tab.client, 'once').mockImplementation((async (name: OnceName, arg?: unknown) => {
-			if (name === 'recipeCaptureApply' && !refused) {
+			if (name === 'recipeEntryWrite' && !refused) {
 				refused++;
-				return { outcome: 'refused', reason: 'Example refusal' };
+				const verdict = await once<{ state: string }>(name, { ...(arg as object), rows: [{ row_json: '{}', heavy: null, pulled: false }] });
+				verdicts.push(verdict.state);
+				return verdict;
 			}
 			return once(name, arg);
 		}) as typeof tab.client.once);
 		await shoot();
 		expect(refused).toBe(1);
-		expect(app.state.current.eventLog.some((l) => l.text.includes('Recipe capture refused: Example refusal'))).toBe(true);
+		expect(verdicts).toEqual(['setAside']);
+		expect(app.state.current.eventLog.some((l) => l.text.includes('Recipe capture refused: '))).toBe(true);
 		expect(app.localRecipeStopped).toBe(false);
 		expect(await kept()).toBe(before + 3);
+
+		// The disk is full: the shot is only in this page's memory, and its
+		// hold on the machine stays, so no restore or reload goes over it.
+		const { recipeInbox } = await import('#lib/history-db/recipe-capture.js');
+		const { shotIsOpen } = await import('#lib/restore/tab-safety.js');
+		const append = vi.spyOn(recipeInbox, 'append').mockRejectedValue(new Error('disk full'));
+		expect(shotIsOpen()).toBe(false);
+		await shoot();
+		expect(await kept()).toBe(before + 3);
+		expect(app.state.current.shotInProgress).toBe(false);
+		expect(shotIsOpen()).toBe(true);
+		append.mockRestore();
+		await settle(30_000);
+		expect(await kept()).toBe(before + 4);
+		expect(shotIsOpen()).toBe(false);
 	} finally {
 		app.dispose();
 	}

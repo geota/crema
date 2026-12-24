@@ -1,7 +1,7 @@
 /**
  * Which writer admission this page takes at load (PR 1c). An ordinary page
  * holds shared admission (`holdOrdinaryRecipeWriter`) for its whole life;
- * the recipe app must not, or its own exclusive capture lease is never
+ * the recipe app must not, or its own exclusive capture lock is never
  * available. So `+layout.ts` decides before it takes any admission, from the
  * history marker (`crema.history.sqlite` says `done`: stage 2 is the truth),
  * or with no such marker from the OPFS done-record the history boot would
@@ -10,7 +10,7 @@
  * - **ordinary**: admission is taken at load, as before. Always, while the
  *   recipe boot's switch (`VITE_RECIPE_BOOT`) is off.
  * - **recipes**: none is taken at load. The recipe boot runs under its own
- *   leases. If the history store turns out unavailable on this load, the
+ *   lock. If the history store turns out unavailable on this load, the
  *   facade boots instead and takes admission late (`takeOrdinaryAdmission`).
  */
 import { opfsDoneRecordReader, readDoneRecord, readMarker, type DoneRecordReader, type MarkerStorage } from '#lib/history-db/marker.js';

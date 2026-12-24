@@ -39,7 +39,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use de1_history::capture::{
-    RecipeCaptureEffectsInput, RecipeCaptureGroundAck, RecipeCaptureJournalItem,
+    RecipeCaptureCommit, RecipeCaptureEffectsInput, RecipeCaptureGroundAck,
+    RecipeCaptureJournalItem, RecipeEntryEffectsInput, RecipeEntryGroundAck,
 };
 use de1_history::store::{Destination, OpenOptions, Role, Store, StoreError};
 use de1_history::{Anchor, HistoryQuery, Live};
@@ -621,6 +622,37 @@ impl HistoryDb {
             s.require_recipe_capture_compatibility()?;
             s.acknowledge_aborted_ground(&a.item, &a.marker)
         })
+    }
+
+    /// Write one numbered recipe entry's commit (X66), or the store's verdict
+    /// on it: `{"state": "written" | "alreadyWritten" | "notYet" |
+    /// "setAside" | "discarded", ...}`. The caller writes its inbox head
+    /// only, and settles its effects before the next.
+    #[wasm_bindgen(js_name = recipeEntryWrite)]
+    pub fn recipe_entry_write(&self, commit_json: &str) -> Promise {
+        let commit = match parse::<RecipeCaptureCommit>(commit_json) {
+            Ok(commit) => commit,
+            Err(e) => return Promise::reject(&e),
+        };
+        self.slot(move |s| s.write_recipe_entry(&commit))
+    }
+
+    /// A written entry's library effects, `{commit, marker, bags}`.
+    #[wasm_bindgen(js_name = recipeEntryEffects)]
+    pub fn recipe_entry_effects(&self, input_json: &str) -> Result<String, JsValue> {
+        let a: RecipeEntryEffectsInput = parse(input_json)?;
+        self.sync(|s| s.recipe_entry_library_effects(&a.commit, a.marker.as_ref(), &a.bags))
+    }
+
+    /// A written entry's spent grounds, `{commit, marker}`, after the marker
+    /// and weights are saved; idempotent, after a kill too.
+    #[wasm_bindgen(js_name = recipeEntryAckGround)]
+    pub fn recipe_entry_ack_ground(&self, input_json: &str) -> Promise {
+        let a = match parse::<RecipeEntryGroundAck>(input_json) {
+            Ok(a) => a,
+            Err(e) => return Promise::reject(&e),
+        };
+        self.slot(move |s| s.acknowledge_entry_ground(&a.commit, &a.marker))
     }
 
     /// The tab's last applied seq.

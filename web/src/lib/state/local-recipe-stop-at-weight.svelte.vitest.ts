@@ -57,7 +57,7 @@ test('stop at weight works, and shots are kept, while a recipe cannot be saved (
 	const core = (app as unknown as { core: CremaCore }).core;
 	getRecipeStore().putDoc(RECIPE_FIXTURE);
 
-	/** The input whose own save loses its reply is reported; no other fails. */
+	/** No input fails for a save's sake. */
 	const failed: string[] = [];
 	const hear = (source: 'De1State' | 'De1ShotSample' | 'ScaleWeight', bytes: Uint8Array) =>
 		drive(core.onNotification(source, bytes, performance.now()).catch((e: Error) => { failed.push(e.message); }));
@@ -94,10 +94,11 @@ test('stop at weight works, and shots are kept, while a recipe cannot be saved (
 		try { return await drive(run.armAndStart(RECIPE_FIXTURE.id)); }
 		finally { stop(); await settle(); }
 	};
-	let answer: (() => Promise<unknown>) | null = null;
+	const verdicts: string[] = [];
+	let answer: ((commit: unknown) => Promise<unknown>) | null = null;
 	const once = tab.client.once.bind(tab.client);
 	vi.spyOn(tab.client, 'once').mockImplementation((async (name: OnceName, arg?: unknown) =>
-		name === 'recipeCaptureApply' && answer ? answer() : once(name, arg)) as typeof tab.client.once);
+		name === 'recipeEntryWrite' && answer ? answer(arg) : once(name, arg)) as typeof tab.client.once);
 	try {
 		app.state.patch({ de1State: 'ready' });
 		await drive(core.onNotification('De1MmrRead', ghcInfoReply(0), performance.now()));
@@ -110,25 +111,35 @@ test('stop at weight works, and shots are kept, while a recipe cannot be saved (
 		const before = await kept();
 
 		// The store refuses every capture.
-		answer = async () => ({ outcome: 'refused', reason: 'Example refusal' });
+		answer = async (commit) => {
+			const verdict = await once<{ state: string }>('recipeEntryWrite', { ...(commit as object), run_id: 'run:another' });
+			verdicts.push(verdict.state);
+			return verdict;
+		};
 		expect(await shoot()).toBe(StopReason.Weight);
 		expect(app.localRecipeStopped).toBe(false);
 		expect(await kept()).toBe(before + 1);
-		expect(app.state.current.eventLog.some((l) => l.text.includes('Recipe capture refused: Example refusal'))).toBe(true);
+		expect(app.state.current.eventLog.some((l) => l.text.includes('Recipe capture refused: '))).toBe(true);
+		expect(new Set(verdicts)).toEqual(new Set(['setAside']));
 		expect((await drive(recipeRefused.entries())).length).toBeGreaterThan(0);
 		expect(await drive(recipeJournal.read())).toBeNull();
 
-		// Its reply is lost: recipes stop, the machine's messages don't.
+		// Its replies are lost: the shots wait, and nothing stops.
 		answer = async () => { throw new Error('lost reply'); };
 		app.state.patch({ lastStopReason: null });
 		expect(await shoot()).toBe(StopReason.Weight);
-		expect(app.localRecipeStopped).toBe(true);
-		expect(failed).toEqual(['lost reply']);
+		expect(app.localRecipeStopped).toBe(false);
 		app.state.patch({ lastStopReason: null });
 		expect(await shoot()).toBe(StopReason.Weight);
-		expect(failed).toHaveLength(1);
-		// Both shots wait for the next start.
+		expect(failed).toEqual([]);
+		expect(app.state.current.eventLog.some((l) => l.text.includes('Recipe capture outage: lost reply'))).toBe(true);
 		expect((await drive(recipeInbox.entries())).filter((e) => e.core.includes('"shot"'))).toHaveLength(2);
+		// Back again: both are saved by the consumer's own next try.
+		answer = null;
+		const rows = await kept();
+		await vi.advanceTimersByTimeAsync(30_000);
+		expect(await kept()).toBe(rows + 2);
+		expect(await drive(recipeInbox.entries())).toEqual([]);
 	} finally {
 		app.dispose();
 	}

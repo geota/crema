@@ -180,7 +180,8 @@ describe('a shot, for the reload', () => {
 		machineStateName: MachineState.Idle,
 		shotInProgress: false,
 		guidedBrewLive: false,
-		firmwareBusy: false
+		firmwareBusy: false,
+		recipeUnsaved: false
 	};
 	const blocked = (inputs: Partial<ReloadInputs>, more: { flash?: boolean; shotOpen?: boolean } = {}) =>
 		reloadBlocked({ inputs: { ...parked, ...inputs }, flash: more.flash ?? false, shotOpen: more.shotOpen ?? false });
@@ -199,6 +200,9 @@ describe('a shot, for the reload', () => {
 		await settle();
 		expect(busy.held).toBe(false);
 		expect(blocked({}, { shotOpen: shotIsOpen() })).toBe(false);
+		// A recipe change not yet saved, whatever became of the link.
+		expect(blocked({ recipeUnsaved: true })).toBe(true);
+		expect(blocked({ link: 'down', recipeUnsaved: true })).toBe(true);
 	});
 
 	it('lets the hold go when the session ends with the shot unfinished', async () => {
