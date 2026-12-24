@@ -1,0 +1,1 @@
+- **Wake only wakes.** A Wake that arrives late, from a button, the screensaver, the scale or a paired device, no longer stops a shot, steam or water that has begun meanwhile. A paired device needs this version of Crema too, or its Wake is refused.

@@ -122,7 +122,6 @@ class RelayHubControlOrderTest {
             val dispatcher = RelayedCommandDispatcher(
                 machine = LocalMachine(actions, notify = {}),
                 hostName = { "Tablet" },
-                machineIdle = { false },
                 announce = { _, _ -> },
                 log = {},
                 lane = laneExecutor.asCoroutineDispatcher(),
@@ -157,7 +156,6 @@ class RelayHubControlOrderTest {
         val dispatcher = RelayedCommandDispatcher(
             machine = LocalMachine(actions, notify = {}),
             hostName = { check(hostNameCalls++ > 0) { "hostName failed" }; "Tablet" },
-            machineIdle = { false },
             announce = { _, _ -> },
             log = {},
             lane = Dispatchers.Default,
@@ -198,7 +196,6 @@ class RelayHubControlOrderTest {
         val dispatcher = RelayedCommandDispatcher(
             machine = LocalMachine(actions, notify = {}),
             hostName = { "Tablet" },
-            machineIdle = { false },
             announce = { _, _ -> error("announce failed") },
             log = {},
             lane = Dispatchers.Default,

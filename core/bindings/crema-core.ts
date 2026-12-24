@@ -14227,8 +14227,8 @@ export enum ModeTap {
 export type MqttCommand = 
 	/**
 	 * Wake the DE1 if it is still asleep when written: only through
-	 * `CremaCore::headless_wake`, never the LAN remote's Wake (the same
-	 * write as Stop), which would end a shot started since the parse.
+	 * `CremaCore::headless_wake`, never Stop's Idle, which would end a
+	 * shot started since the parse.
 	 */
 	| { type: "WakeIfAsleep", content?: undefined }
 	/**

@@ -63,6 +63,15 @@ internal class RecordingMachineActions(
         return startRefusal
     }
     override fun applyMachineState(request: MachineRequest) = ran("machineState($request)")
+
+    /** Whether [applyWake] finds the DE1 asleep. */
+    var asleep = true
+
+    override fun applyWake(): Boolean {
+        ran("wake")
+        return asleep
+    }
+
     override fun applyCancelMaintenance() = ran("cancelMaintenance")
     override fun applyTareScale() = ran("tareScale")
     override fun applyTareDoseScale() = ran("tareDoseScale")

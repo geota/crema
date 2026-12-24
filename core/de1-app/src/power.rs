@@ -3,7 +3,8 @@
 //! It is the only thing that writes power.
 //!
 //! Every wake or sleep Crema asks for by itself or for the user goes through
-//! [`PowerIntent`]: the power button and a notification or widget
+//! [`PowerIntent`]: every Wake button ([`CremaCore::request_wake`]), the
+//! power button's sleep, and a notification or widget
 //! ([`PowerSource::User`]), a headless window's wake nobody watches
 //! ([`PowerSource::Unattended`]), a schedule occurrence
 //! ([`PowerSource::Schedule`]) and the idle-sleep timer
@@ -407,6 +408,35 @@ impl CremaCore {
         self.ask_power(action, PowerSource::User, deadline, false)
     }
 
+    /// A Stop, a start or a cancel after a wake someone asked for: that wake
+    /// goes no further (#1301). A schedule's own wake stands.
+    pub(crate) fn drop_attended_wake(&mut self) {
+        if !self.read_only
+            && self.power_intent.is_some_and(|i| {
+                i.action == PowerAction::Wake
+                    && matches!(i.source, PowerSource::User | PowerSource::Unattended)
+            })
+        {
+            self.end_power(PowerEnd::Superseded);
+        }
+    }
+
+    /// Before a user's new Wake: a command that went out and showed nothing
+    /// within [`POWER_EFFECT_WAIT`] was lost, so it no longer counts as
+    /// sent, and this tap writes again.
+    pub(crate) fn forget_lost_power(&mut self) {
+        let on_its_way = self
+            .power_flight
+            .is_some_and(|f| f.link == self.link.generation && self.clock < f.until);
+        if self.read_only || on_its_way {
+            return;
+        }
+        self.link.headless_written = false;
+        if let Some(intent) = self.power_intent.as_mut() {
+            intent.sent_on = None;
+        }
+    }
+
     /// The request carrying intent `id` went out (`sent`), or is held
     /// behind the upload guard (it goes out, or is dropped, with the
     /// release), or was refused (`None`: it ends).
@@ -695,6 +725,32 @@ impl CremaCore {
         if !on {
             self.invalidate_prepared_state();
         }
+    }
+
+    /// [`accept_power`](Self::accept_power), by a shell whose link can know
+    /// the machine's state before the core does (the web's reports wait
+    /// their turn): `latest`, the state byte the link last reported. Refused
+    /// when it isn't where the command makes sense, however old the core's
+    /// own report is.
+    pub fn accept_power_at(&mut self, token: &str, now: Duration, latest: Option<u8>) -> bool {
+        let there = match (self.prepared_target(token), latest) {
+            (Some(MachineState::Sleep), Some(byte)) => [
+                MachineState::Idle,
+                MachineState::SchedIdle,
+                MachineState::Refill,
+            ]
+            .iter()
+            .any(|s| *s as u8 == byte),
+            (Some(_), Some(byte)) => [MachineState::Sleep, MachineState::GoingToSleep]
+                .iter()
+                .any(|s| *s as u8 == byte),
+            _ => false,
+        };
+        if !there {
+            self.invalidate_prepared_state();
+            return false;
+        }
+        self.accept_power(token, now)
     }
 
     /// The shell's final admission, at transport entry, for the power write

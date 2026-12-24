@@ -2281,7 +2281,7 @@
 			sub: modeReady ? undefined : 'Connect the DE1 first',
 			disabled: !modeReady,
 			dividerAbove: true,
-			onclick: () => void app?.requestMachineState(asleep ? MachineState.Idle : MachineState.Sleep)
+			onclick: () => void (asleep ? app?.wakeMachine() : app?.requestMachineState(MachineState.Sleep))
 		});
 		return items;
 	});
@@ -2652,7 +2652,7 @@
 			tap = showed === CoffeeButton.Stop ? CoffeeTap.Stop : CoffeeTap.Nothing;
 		}
 		if (tap === CoffeeTap.Stop) return stopShot();
-		if (tap === CoffeeTap.Wake) return void app.requestMachineState(MachineState.Idle);
+		if (tap === CoffeeTap.Wake) return void app.wakeMachine();
 		if (tap === CoffeeTap.Start) return startShot();
 	}
 

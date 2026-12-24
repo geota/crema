@@ -1359,6 +1359,17 @@ internal class MachineSessionController(
         writeMachineState(state)
     }
 
+    /** A user's Wake, here or from a peer: the core's one-way wake (#1301).
+     *  False when the DE1 is already awake. */
+    fun applyWake(): Boolean {
+        val answer = runCatching { bridge.requestWake() }.getOrElse {
+            appendLog("requestWake failed: ${it.message}")
+            return true
+        }
+        lane.deliver(answer.output)
+        return answer.outcome != coffee.crema.core.HeadlessOutcome.ALREADY_THERE
+    }
+
     /** The asked-for flow never began. One that did, or a new link, ends the wait with its state report. */
     private fun flowNotStarting() = updateUi { it.copy(flowStarting = false) }
 

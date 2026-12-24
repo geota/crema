@@ -429,6 +429,7 @@ impl CremaCore {
         // tapped during an upload) would go out and then be stopped by the
         // shot's Espresso.
         self.drop_held_request();
+        self.drop_attended_wake();
         // A start is the user doing something (the idle-sleep timer).
         self.idle_sleep.note_activity();
         self.starter.start = Some(Start {

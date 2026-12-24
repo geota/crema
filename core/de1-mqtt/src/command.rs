@@ -4,12 +4,12 @@
 //! recipe step start, which need someone at the machine.
 //!
 //! Three rules keep a broker from running the machine unasked:
-//! - **A power ON never reaches an awake DE1.** A LAN remote's wake is the
-//!   same write as its stop (`machineState IDLE`), so passing ON on would
-//!   end the shot, steam, water or flush under way. ON wakes only a DE1
+//! - **A power ON never reaches an awake DE1.** Stop's write (Idle)
+//!   also wakes a sleeping DE1, so passing ON on as that would end the
+//!   shot, steam, water or flush under way. ON wakes only a DE1
 //!   that reads asleep; on any other it does nothing.
-//! - **Power goes through the one-way headless asks, never the LAN
-//!   remote's Wake or Sleep.** The DE1 can change between this parse and
+//! - **Power goes through the one-way headless asks, never the
+//!   user's Stop or Sleep.** The DE1 can change between this parse and
 //!   the write: a shot can start. So [`MqttCommand::WakeIfAsleep`] and
 //!   [`MqttCommand::SleepIfIdle`] are checked again when written, by
 //!   `CremaCore::headless_wake` (writes only to a DE1 still asleep) and
@@ -54,8 +54,8 @@ use crate::settings::{MqttSettings, check_machine_id, topic};
 #[serde(tag = "type", content = "content")]
 pub enum MqttCommand {
     /// Wake the DE1 if it is still asleep when written: only through
-    /// `CremaCore::headless_wake`, never the LAN remote's Wake (the same
-    /// write as Stop), which would end a shot started since the parse.
+    /// `CremaCore::headless_wake`, never Stop's Idle, which would end a
+    /// shot started since the parse.
     WakeIfAsleep,
     /// Put the DE1 to sleep if it is still resting when written: only
     /// through `CremaCore::headless_sleep`, never the LAN remote's Sleep,

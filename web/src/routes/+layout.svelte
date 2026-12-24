@@ -413,7 +413,7 @@
 	function onSaverTap(): void {
 		const a = app;
 		tapSaver(saver, getSettingsStore().current.wakeMachineWithSaver, a?.state.current ?? null, () => {
-			void a?.requestMachineState(MachineState.Idle).catch(() => undefined);
+			void a?.wakeMachine().catch(() => undefined);
 		});
 		displayClock.activity();
 	}

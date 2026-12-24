@@ -2201,6 +2201,10 @@ export class CremaApp {
 			: null;
 		const hub = this.#hubWrites.get(output) ?? null;
 		this.#hubWrites.delete(output);
+		// A wake or sleep the core prepared: its write is admitted by the core
+		// as it leaves the queue.
+		const admission = output.events.find((e) => e.type === 'PowerAdmission');
+		const powerToken = admission?.type === 'PowerAdmission' ? admission.content.token : null;
 		let hubWrite = false;
 		for (const command of output.commands) {
 			const forHub: boolean =
@@ -2209,7 +2213,7 @@ export class CremaApp {
 				command.type === 'WriteCharacteristic' &&
 				command.content.target === WriteTarget.De1RequestedState;
 			hubWrite ||= forHub;
-			void this.executeCommand(command, batch, applyGate, forHub ? hub : null);
+			void this.executeCommand(command, batch, applyGate, forHub ? hub : null, powerToken);
 		}
 		// Nothing to write after all: the hub hears it wasn't sent.
 		if (hub !== null && !hubWrite) hub.settle(false);
@@ -2420,7 +2424,8 @@ export class CremaApp {
 		command: Command,
 		batch: ProfileWriteBatch | null = null,
 		applyGate: (() => boolean) | null = null,
-		hub: HubWrite | null = null
+		hub: HubWrite | null = null,
+		powerToken: string | null = null
 	): Promise<void> {
 		switch (command.type) {
 			case 'WriteScale': {
@@ -2535,7 +2540,16 @@ export class CremaApp {
 								return false;
 							}
 							if (hubGuard !== null && !hubGuard()) return false;
-							return stateGuard?.() ?? true;
+							if (stateGuard && !stateGuard()) return false;
+							// Last: the core counts what it admits as written.
+							if (
+								powerToken !== null &&
+								!this.core.acceptPower(powerToken, performance.now(), this.de1.latestMachineStateByte())
+							) {
+								this.state.log(`Machine-state write ${command.content.data[0]} dropped: the DE1 moved on`);
+								return false;
+							}
+							return true;
 						}
 					: stateGuard;
 				// The result is recorded inside the queued step (`settled`), so a
@@ -3763,7 +3777,7 @@ export class CremaApp {
 			shotInProgress: snap.shotInProgress,
 			shotElapsedSec: last ? last.elapsed / 1000 : null,
 			onSetUp: () => void goto(`${devicesHref('scale')}#scale-buttons`),
-			onWake: () => void this.requestMachineState(MachineState.Idle).catch(() => undefined)
+			onWake: () => void this.wakeMachine().catch(() => undefined)
 		});
 	}
 
@@ -4789,8 +4803,7 @@ export class CremaApp {
 	/**
 	 * Ask the DE1 to enter a machine state — most usefully Sleep or Idle.
 	 * One byte gets written to the RequestedState characteristic
-	 * (cuuid_02). Idle also stops a running shot and wakes the machine
-	 * from sleep. Other requestable states (Espresso, Steam, HotWater,
+	 * (cuuid_02). Idle is Stop; a Wake is {@link wakeMachine}. Other requestable states (Espresso, Steam, HotWater,
 	 * Flush, Descale, Clean) are normally triggered by on-machine touch
 	 * buttons; the shell exposes them for completeness.
 	 */
@@ -4880,6 +4893,16 @@ export class CremaApp {
 		// A sleep the hub asked for is deliberate, as the power button's is.
 		if (!wake) getScreensaver().appSleepRequested();
 		return null;
+	}
+
+	/**
+	 * Wake the DE1: what every Wake button, the screensaver and the scale's
+	 * pill ask. The core writes it only while the DE1 still sleeps, checked
+	 * again as it leaves the GATT queue, so a late one never stops what has
+	 * begun since, and it leaves a pending shot start alone (#1301).
+	 */
+	async wakeMachine(): Promise<void> {
+		this.applyCoreOutput((await this.core.requestWake()).output);
 	}
 
 	async requestMachineState(state: MachineState): Promise<void> {

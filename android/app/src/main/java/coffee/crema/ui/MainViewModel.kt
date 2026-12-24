@@ -1384,6 +1384,7 @@ class MainViewModel @JvmOverloads constructor(
         override fun relayStartRefusal(tappedMs: ULong): String? =
             bridge.hubRelayStartRefusal(tappedMs, android.os.SystemClock.elapsedRealtime().coerceAtLeast(0).toULong())
         override fun applyMachineState(request: MachineRequest) = session.applyMachineState(request)
+        override fun applyWake() = session.applyWake()
         override fun applyCancelMaintenance() = session.applyCancelMaintenance()
         override fun applyTareScale() = scaleController.applyTareScale()
         override fun applyTareDoseScale() = scaleController.applyTareDoseScale()
@@ -4810,8 +4811,8 @@ class MainViewModel @JvmOverloads constructor(
         dismissUpgradeBanner = ::dismissUpgradeNotice,
     )
 
-    /** Wake a sleeping DE1 (the request also stops anything running, so a
-     *  mirror sends it only while it shows the machine asleep). */
+    /** Wake a sleeping DE1: every Wake control, the screensaver and the scale
+     *  button's pill. It never stops anything (#1301). */
     fun wake() = machine.execute(MachineCommand.Wake)
 
     /** Put the DE1 to sleep. Marked here too, for a mirror's own screensaver. */
