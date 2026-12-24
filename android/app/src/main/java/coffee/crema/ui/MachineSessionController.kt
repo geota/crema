@@ -83,6 +83,8 @@ internal class MachineSessionController(
     private val effectiveState: () -> MainUiState,
     private val appendLog: (String) -> Unit,
     private val notify: (String) -> Unit,
+    /** A hub tells its remotes (a no-op elsewhere). */
+    private val tellRemotes: (String) -> Unit,
     /** Presence's half of a state report, before the new state is shown. */
     private val onMachineState: (prev: MachineState?, state: MachineState, mode: Boolean) -> Unit,
     /** The DE1 link's connection priority: HIGH for the shot window. */
@@ -517,6 +519,12 @@ internal class MachineSessionController(
             // The machine ignores Crema's stop: the user must press it.
             appendLog("Stop not honoured: ${event.content.message}")
             notify(event.content.message)
+        }
+        lane.on<Event.WakeExpired> { event ->
+            appendLog(event.content.message)
+            notify(event.content.message)
+            // One of them may have asked (#1301).
+            tellRemotes(event.content.message)
         }
         lane.on<Event.StopTriggered> { event ->
             appendLog(
@@ -1357,6 +1365,17 @@ internal class MachineSessionController(
         // Before the write: its output may already end the wait. A remote's core watches none.
         updateUi { it.copy(flowStarting = flow != null && it.mirror == null && it.machineStateName != flow) }
         writeMachineState(state)
+    }
+
+    /** A user's Wake, here or from a peer: the core's one-way wake (#1301).
+     *  False when the DE1 is already awake. */
+    fun applyWake(): Boolean {
+        val answer = runCatching { bridge.requestWake() }.getOrElse {
+            appendLog("requestWake failed: ${it.message}")
+            return true
+        }
+        lane.deliver(answer.output)
+        return answer.outcome != coffee.crema.core.HeadlessOutcome.ALREADY_THERE
     }
 
     /** The asked-for flow never began. One that did, or a new link, ends the wait with its state report. */

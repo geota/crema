@@ -62,12 +62,11 @@ sealed interface MachineCommand {
         override val request get() = MachineRequest.IDLE
     }
 
-    /** Wake a sleeping machine. The same DE1 request as [Stop], so a mirror
-     *  sends it only while its view shows the machine asleep. */
-    data object Wake : StateRequest {
-        override val request get() = MachineRequest.IDLE
+    /** Wake a sleeping machine, one way: the device holding it writes it only
+     *  while the DE1 still sleeps, never as [Stop]'s Idle (#1301). */
+    data object Wake : Control {
         override fun senderRefusal(machineState: String?): String? =
-            if (machineState in ASLEEP) null else "The machine isn’t asleep"
+            if (machineState in ASLEEP) null else NOT_ASLEEP
     }
 
     data object Sleep : StateRequest {

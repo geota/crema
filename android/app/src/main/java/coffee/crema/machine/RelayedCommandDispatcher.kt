@@ -26,9 +26,6 @@ class RelayedCommandDispatcher(
     private val machine: LocalMachine,
     /** This primary's name, for a refusal the secondary shows. */
     private val hostName: () -> String,
-    /** Whether the machine reads idle or asleep: words a relayed IDLE as a
-     *  wake rather than a stop. */
-    private val machineIdle: () -> Boolean,
     /** Tell the other mirrors and this primary's user who drove the machine. */
     private val announce: (text: String, origin: CommandOrigin) -> Unit,
     private val log: (String) -> Unit,
@@ -136,7 +133,7 @@ class RelayedCommandDispatcher(
     /** The predicate of "<who> …" for a command worth announcing, else null. */
     private fun phrase(cmd: MachineCommand.Relayable): String? = when (cmd) {
         MachineCommand.StartShot -> "started a shot"
-        MachineCommand.Stop -> if (machineIdle()) "woke the machine" else "stopped the machine"
+        MachineCommand.Stop -> "stopped the machine"
         MachineCommand.Wake -> "woke the machine"
         MachineCommand.Sleep -> "put the machine to sleep"
         MachineCommand.StartSteam, MachineCommand.StartSteamRinse -> "started steam"
