@@ -1082,6 +1082,8 @@ class MainViewModel @JvmOverloads constructor(
 
     /** Whether Make again (§4.6) may pick recipe [id] now; says what to finish when not. Picks nothing. */
     fun mayMakeAgain(id: String): Boolean {
+        // A remote's pick is the hub's to answer, never by a run held here.
+        if (_ui.value.mirror != null) return true
         val refusal = recipePicks.refusal(recipeRequest(id, coffee.crema.core.PickOrigin.MakeAgain)) ?: return true
         notifyUser(refusal)
         return false
@@ -2361,7 +2363,7 @@ class MainViewModel @JvmOverloads constructor(
         // fields stay equal while a step only runs.
         viewModelScope.launch {
             _ui.state
-                .filter { it.multiDevice.proxyRole == "primary" && it.recipeRun.onRecipes }
+                .filter { it.multiDevice.proxyRole == "primary" && it.runsRecipes }
                 .map { s -> listOf(s.recipeRun.view, s.brewLibrary.docRecipes, s.brewLibrary.brewRecipes, s.machineStateName, s.shotStarting, s.shotInProgress) }
                 .distinctUntilChanged()
                 .conflate()
@@ -3158,7 +3160,7 @@ class MainViewModel @JvmOverloads constructor(
 
     /** This hub's recipe fields for its remotes, or null when it runs no recipes. */
     private fun ownRecipeFields(): kotlinx.serialization.json.JsonObject? {
-        if (!_ui.value.recipeRun.onRecipes) return null
+        if (!_ui.value.runsRecipes) return null
         return runCatching { hubRecipeFields(guided.recipes.libraryRows, bridge::recipeRelayFieldsJson) }
             .getOrElse { appendLog("Recipes for remotes failed: ${it.message}"); null }
     }
@@ -3166,7 +3168,7 @@ class MainViewModel @JvmOverloads constructor(
     /** [remote]'s pick of this hub's recipe [id] ([MachineActions.applyRecipePick]). */
     private fun pickRecipeFor(id: String, remote: String): RecipePick {
         val hub = deviceLabel()
-        if (!_ui.value.recipeRun.onRecipes) return RecipePick.refused("$hub can’t take a recipe from a remote")
+        if (!_ui.value.runsRecipes) return RecipePick.refused("$hub can’t take a recipe from a remote")
         hubPickRefusal(
             id, remote, hub, guided.recipes.libraryRows,
             locked = _ui.value.runningLock()?.takeIf { it.recipesLocked }?.note,
@@ -3187,7 +3189,7 @@ class MainViewModel @JvmOverloads constructor(
     /** A remote's tap on this hub's run ([MachineActions.applyRecipeTap]). */
     private fun tapRecipeFor(tap: MachineCommand.Control): RecipePick {
         val wire = coffee.crema.machine.MachineCommandCodec.encode(tap)
-        if (wire == null || !_ui.value.recipeRun.onRecipes) return RecipePick.refused("${deviceLabel()} can’t take a recipe from a remote")
+        if (wire == null || !_ui.value.runsRecipes) return RecipePick.refused("${deviceLabel()} can’t take a recipe from a remote")
         return askedByRemote(said = relayedTapSaid(tap, _ui.value.recipeRun.view)) { tell ->
             recipeRun.relayedTap(wire.method, wire.args, tell)
         }

@@ -2,6 +2,8 @@ package coffee.crema.ui
 
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import android.app.Application
@@ -45,6 +47,8 @@ internal object VmHarness {
      * The boot the next [build] takes (R12's selector, [AppBoot]): the facade
      * by default, so the tests written for it keep it; a recipe-runner test
      * sets [AppBootKind.Recipes], or null for the selector's own choice.
+     * A session that starts as a remote or a replay takes the selector's own
+     * choice instead of the facade: only the build switch gives it that (#860).
      * Reset by [end]. Activity-made sessions take the facade too.
      */
     @Volatile var boot: AppBootKind? = AppBootKind.Facade
@@ -62,13 +66,19 @@ internal object VmHarness {
      *  provider, say): the same set-up before and the same tracking after. */
     fun buildWith(make: () -> MainViewModel): MainViewModel {
         val owner = recordOwner()
-        AppBoot.forcedForTest = boot
+        AppBoot.forcedForTest = boot.takeUnless { it == AppBootKind.Facade && startsAsRemoteOrReplay() }
         RelayKeyStore.backendForTests = keystore
         // One restore per process: a test's last one never outlives it.
         coffee.crema.restore.RestoreEngine.resetForTest()
         settleEnded()
         return make().also { built += it; ownerOf[it] = owner ?: "an unnamed test" }
     }
+
+    private fun startsAsRemoteOrReplay(): Boolean = runCatching {
+        val prefs = coreJson.parseToJsonElement(File(app().filesDir, "prefs.json").readText()) as JsonObject
+        fun value(key: String) = (prefs[key] as? JsonPrimitive)?.content
+        value("proxyRole") == "secondary" || value("replayPrimary") == "true"
+    }.getOrDefault(false)
 
     /** The ViewModels built and not yet settled by [settleEnded]. */
     private val built = java.util.concurrent.CopyOnWriteArrayList<MainViewModel>()

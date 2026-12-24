@@ -824,7 +824,7 @@ class LibraryController(
     }
 
     /** Try what waits now, not at the consumer's own next retry. */
-    private fun retryRecipeDrain() {
+    internal fun retryRecipeDrain() {
         synchronized(recipeRouteLock) { recipeConsumer }?.retry?.trySend(Unit)
     }
 
