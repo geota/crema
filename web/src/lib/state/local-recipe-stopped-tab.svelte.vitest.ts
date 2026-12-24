@@ -1,7 +1,7 @@
 /**
- * Two tabs (#1187): another tab takes the recipe over, so this tab's recipe
- * input stops at its next finished shot. That shot, and every later one, is
- * saved as a plain shot with its own bag debit. Its own file: the local
+ * Two tabs (#1187): another tab moves this tab's run on. The next shot here is
+ * saved as a plain one with its own bag debit, the run is read back from
+ * history, and the shots after it are saved as ever. Its own file: the local
  * recipe session is one per module load.
  */
 import { vi } from 'vitest';
@@ -19,23 +19,22 @@ import type { CremaCore } from '#lib/core/index.js';
 import { getBeanStore } from '#lib/bean/index.js';
 import { blankBean } from '#lib/bean/model.js';
 import { BeanLibraryStore } from '#lib/bean/store.svelte.js';
-import { RecipeCaptureCoordinator } from '#lib/history/recipe-capture.js';
-import { recipeInbox, recipeJournal, type CaptureCheckpoint } from '#lib/history-db/recipe-capture.js';
+import { RECIPE_CAPTURE_LOCK, recipeInbox, recipeJournal } from '#lib/history-db/recipe-capture.js';
 import { Env, openTab } from '#lib/history-db/test-kit.js';
 import { freshStorage } from '#lib/history/idb-test-kit.js';
 import { freshFile, memoryDetails, memoryDisk } from '#lib/history-source/sqlite-kit.js';
-import { RECIPE_FIXTURE, SAMPLE, drive, explicitTicks, journalFile } from '#lib/state/local-recipe-kit.js';
+import { RECIPE_FIXTURE, SAMPLE, drive, explicitTicks, journalFile, saved } from '#lib/state/local-recipe-kit.js';
 import { ghcInfoReply } from '#lib/testing/mmr-replies.js';
 import { getProfileStore } from '#lib/profiles/index.js';
 import { blankProfile } from '#lib/profiles/model.js';
 import { getRecipeStore } from '#lib/brew/recipes.svelte.js';
 import { RecipeRun } from '#lib/brew/recipe-run.svelte.js';
-import { CremaBridge } from '#lib/wasm/de1_wasm.js';
+import { CremaBridge, recipeEntrySessionCaptureJson } from '#lib/wasm/de1_wasm.js';
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
-test('the shots of a tab whose recipe another tab took over are saved, each with its debit', async () => {
+test('the shots of a tab whose recipe another tab moved on are saved, each with its debit', async () => {
 	journalFile();
 	const disk = memoryDisk();
 	const env = new Env({ engine: (ctx) => disk.engine(ctx), onKill: (ctx) => disk.kill(ctx), recipeJournal: () => recipeJournal.read() });
@@ -64,7 +63,7 @@ test('the shots of a tab whose recipe another tab took over are saved, each with
 	getRecipeStore().putDoc(RECIPE_FIXTURE);
 
 	const settle = (ms = 200) => drive(new Promise<void>((r) => setTimeout(r, ms)));
-	/** Stopping recipe input is reported to the input that met it. */
+	/** No input fails for it. */
 	const failed: string[] = [];
 	const hear = (source: 'De1State' | 'De1ShotSample', bytes: Uint8Array) =>
 		drive(core.onNotification(source, bytes, performance.now()).catch((e: Error) => { failed.push(e.message); }));
@@ -86,7 +85,6 @@ test('the shots of a tab whose recipe another tab took over are saved, each with
 		return (await drive(tab.client.read<{ rowJson: string }[]>('get', all.map((r) => r.id)))).map((r) => JSON.parse(r.rowJson) as { run?: unknown; bagDebit?: number });
 	};
 	const other = new CremaBridge();
-	const second = new RecipeCaptureCoordinator(other, tab.client, new BeanLibraryStore());
 	try {
 		app.state.patch({ de1State: 'ready' });
 		await drive(core.onNotification('De1MmrRead', ghcInfoReply(0), performance.now()));
@@ -104,14 +102,18 @@ test('the shots of a tab whose recipe another tab took over are saved, each with
 		// The other tab gets its turn between two of this tab's messages. It
 		// restores the run and moves it on.
 		await machine(4, 5);
+		await saved(app);
 		const at = { monoMs: 0, wallMs: Date.now() };
-		const taken = second.exclusive(async (lease) => {
-			await lease.resume(at, null);
-			await second.checkpoint(lease, at, null);
+		const taken = env.locks.forCtx('other-tab').request(RECIPE_CAPTURE_LOCK, { mode: 'exclusive' }, async () => {
+			const authority = await tab.client.once('recipeCaptureAuthority');
+			other.recipe_open_route_json(JSON.stringify({ authority, checkpoint: await tab.client.once('recipeCaptureCheckpoint'), at }));
+			if (!other.recipe_pending_kind()) other.recipe_checkpoint_local_json(JSON.stringify({ at }));
+			const commit: unknown = JSON.parse(recipeEntrySessionCaptureJson(other.recipe_head_entry_json(undefined, undefined), JSON.stringify({ marker: null, bags: [], fallbackDoseG: null })));
+			expect(await tab.client.once('recipeEntryWrite', commit)).toMatchObject({ state: 'written' });
 		});
+		await vi.advanceTimersByTimeAsync(50);
+		// Its own idle hold goes when it next writes.
 		await hear('De1ShotSample', SAMPLE);
-		await drive(taken);
-		const advanced = await drive(tab.client.once<CaptureCheckpoint>('recipeCaptureCheckpoint'));
 
 		for (let i = 0; i < 48; i++) {
 			await vi.advanceTimersByTimeAsync(250);
@@ -119,27 +121,24 @@ test('the shots of a tab whose recipe another tab took over are saved, each with
 		}
 		await machine(2, 0);
 		await settle(3000);
-		expect(app.localRecipeStopped).toBe(true);
-		expect(failed).toEqual(['Local recipe checkpoint changed; reload before taking a completion']);
+		await drive(taken);
+		expect(app.localRecipeStopped).toBe(false);
 		const first = await rows();
 		expect(first).toHaveLength(before.length + 1);
 		expect(getBeanStore().getBean('bean:example')?.remaining).toBe(42);
 
-		// The next one, while the other tab is open and admitted to write.
-		expect(await drive(second.holdWhileIdle())).toBe(true);
+		expect(app.state.current.eventLog.some((l) => l.text.includes('Recipe route reopened from history'))).toBe(true);
 		await shoot();
 		const both = await rows();
 		expect(both).toHaveLength(before.length + 2);
-		expect(both.filter((r) => r.bagDebit === 18 && !r.run)).toHaveLength(2);
+		expect(both.filter((r) => r.bagDebit === 18)).toHaveLength(2);
+		expect(both.filter((r) => !r.run)).toHaveLength(before.length + 1);
 		expect(getBeanStore().getBean('bean:example')?.remaining).toBe(24);
 		expect(new BeanLibraryStore().getBean('bean:example')?.remaining).toBe(24);
-		expect(failed).toHaveLength(1);
-		// The other tab's run is untouched, and nothing waits.
-		expect(await drive(tab.client.once('recipeCaptureCheckpoint'))).toEqual(advanced);
+		expect(failed).toEqual([]);
 		expect(await drive(recipeInbox.entries())).toEqual([]);
 		expect(await drive(recipeJournal.read())).toBeNull();
 	} finally {
-		second.dispose();
 		other.free();
 		app.dispose();
 	}

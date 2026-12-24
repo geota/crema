@@ -115,16 +115,20 @@ test('a shot around a recipe is always kept', async () => {
 		// The store refuses the checkpoint a shot's start sends.
 		const once = tab.client.once.bind(tab.client);
 		let refused = 0;
+		const verdicts: string[] = [];
 		vi.spyOn(tab.client, 'once').mockImplementation((async (name: OnceName, arg?: unknown) => {
-			if (name === 'recipeCaptureApply' && !refused) {
+			if (name === 'recipeEntryWrite' && !refused) {
 				refused++;
-				return { outcome: 'refused', reason: 'Example refusal' };
+				const verdict = await once<{ state: string }>(name, { ...(arg as object), rows: [{ row_json: '{}', heavy: null, pulled: false }] });
+				verdicts.push(verdict.state);
+				return verdict;
 			}
 			return once(name, arg);
 		}) as typeof tab.client.once);
 		await shoot();
 		expect(refused).toBe(1);
-		expect(app.state.current.eventLog.some((l) => l.text.includes('Recipe capture refused: Example refusal'))).toBe(true);
+		expect(verdicts).toEqual(['setAside']);
+		expect(app.state.current.eventLog.some((l) => l.text.includes('Recipe capture refused: '))).toBe(true);
 		expect(app.localRecipeStopped).toBe(false);
 		expect(await kept()).toBe(before + 3);
 	} finally {

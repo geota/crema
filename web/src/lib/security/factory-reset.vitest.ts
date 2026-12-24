@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
 import { CREMA_DATABASES, factoryResetLocalData } from './factory-reset';
 import { getCaptureStore } from '#lib/capture/store.js';
@@ -102,6 +102,43 @@ describe('factoryResetLocalData', () => {
 			expect(result.databasesFailed, 'run the reset again').toEqual(['crema-saver']);
 		} finally {
 			off();
+		}
+	});
+
+	it('no recipe change is stored after the erase, and one still being stored is reported (X66)', async () => {
+		const { recipeInbox, recipeRefused, resumeRecipeWritesForTest } = await import('#lib/history-db/recipe-capture.js');
+		const head = (id: string) => ({ core: JSON.stringify({ kind: 'session', id }), fallbackDoseG: null, content: null });
+		const files = new Set<string>();
+		let end!: (e: Error) => void;
+		const hung = new Promise<never>((_, reject) => { end = reject; });
+		const root = {
+			getFileHandle: async (name: string, o?: { create?: boolean }) => {
+				if (!files.has(name) && !o?.create) throw new DOMException('missing', 'NotFoundError');
+				files.add(name);
+				return { getFile: async () => ({ text: async () => '' }), createWritable: () => hung };
+			},
+			removeEntry: async (name: string) => {
+				if (!files.delete(name)) throw new DOMException('gone', 'NotFoundError');
+			}
+		};
+		const had = Object.getOwnPropertyDescriptor(navigator, 'storage');
+		Object.defineProperty(navigator, 'storage', { configurable: true, value: { getDirectory: async () => root } });
+		let writing: Promise<void> | undefined;
+		resumeRecipeWritesForTest(); // the resets above stopped them
+		try {
+			writing = recipeInbox.append(head('handoff:a')).catch(() => {});
+			await vi.waitFor(() => expect(files.has('crema-recipe-inbox.v1.json')).toBe(true));
+			const result = await factoryResetLocalData({ privateFiles: async () => root as unknown as FileSystemDirectoryHandle, deleteTimeoutMs: 20 });
+			expect(result.databasesFailed).toEqual(['crema-recipe-inbox.v1.json']);
+			expect([...files]).toEqual([]);
+			await expect(recipeRefused.keep({ id: 'handoff:b', at: 1, reason: 'Example refusal', entry: {}, stateOnly: true })).rejects.toThrow('being erased');
+			expect([...files]).toEqual([]);
+		} finally {
+			end(new Error('over'));
+			await writing;
+			resumeRecipeWritesForTest();
+			if (had) Object.defineProperty(navigator, 'storage', had);
+			else Reflect.deleteProperty(navigator, 'storage');
 		}
 	});
 

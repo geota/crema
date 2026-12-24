@@ -1,8 +1,8 @@
 /**
  * A capture failure is no refusal (Codex review of #1057, C): End on an
- * imported recipe whose later step this app doesn't know can't prove a
- * run-only summary. That error halts recipe input on its existing path,
- * so no row is silently lost; it is never shown as an ordinary message.
+ * imported recipe whose later step this app doesn't know has no run-only
+ * summary, and history refuses such a close. That is logged, never shown as
+ * an ordinary message.
  * Its own file: the local recipe session is one per module load.
  */
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
@@ -11,7 +11,7 @@ import { recipeJournal } from '#lib/history-db/recipe-capture.js';
 import { Env, openTab } from '#lib/history-db/test-kit.js';
 import { freshStorage } from '#lib/history/idb-test-kit.js';
 import { freshFile, memoryDetails, memoryDisk } from '#lib/history-source/sqlite-kit.js';
-import { drive, explicitTicks, journalFile } from '#lib/state/local-recipe-kit.js';
+import { drive, explicitTicks, journalFile, saved } from '#lib/state/local-recipe-kit.js';
 
 const { bootHistoryDb } = vi.hoisted(() => ({ bootHistoryDb: vi.fn() }));
 vi.mock('#lib/history-db/start.js', async (importOriginal) => ({
@@ -28,7 +28,7 @@ const RECIPE = { v: 1, id: 'recipe:imported-shake', name: 'Imported', createdAt:
 	{ id: 's_shake001', group: 'hand', kind: 'shake' }
 ] };
 
-test('End that cannot be captured halts recipe input and shows no refusal', async () => {
+test('an End that history refuses is logged, and stops no recipe input', async () => {
 	journalFile();
 	const disk = memoryDisk();
 	const env = new Env({ engine: (ctx) => disk.engine(ctx), onKill: (ctx) => disk.kill(ctx), recipeJournal: () => recipeJournal.read() });
@@ -63,9 +63,18 @@ test('End that cannot be captured halts recipe input and shows no refusal', asyn
 		await drive(run.act(RunActionKind.Start));
 		expect(run.phase).toBe(RunPhase.Running);
 		const before = toasts().length;
-		await expect(drive(run.act(RunActionKind.End))).rejects.toThrow('No proven run-only summary');
-		expect(app.localRecipeStopped).toBe(true);
-		expect(toasts().slice(before).some((t) => t.message.includes('No proven run-only summary'))).toBe(false);
+		// The End is answered at once, and no input stops for what becomes of it.
+		await drive(run.act(RunActionKind.End));
+		expect(app.localRecipeView?.phase).not.toBe(RunPhase.Running);
+		await saved(app);
+		expect(app.localRecipeStopped).toBe(false);
+		expect(toasts().slice(before)).toEqual([]);
+		// History refuses a close with no row of its own: the log says so, and
+		// the run is back as history has it.
+		const log = app.state.current.eventLog.map((l) => l.text);
+		expect(log.some((l) => l.includes('No proven run-only summary'))).toBe(true);
+		expect(log.some((l) => l.startsWith('Recipe capture refused: '))).toBe(true);
+		expect(app.localRecipeView?.phase).toBe(RunPhase.Running);
 	} finally {
 		stop();
 		app.dispose?.();
