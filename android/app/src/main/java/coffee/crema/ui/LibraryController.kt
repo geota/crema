@@ -134,6 +134,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.onTimeout
 import coffee.crema.history.deleting
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -309,9 +310,10 @@ class LibraryController(
     // The one drain consumer, started with the route and stopped on close.
     // Producers only signal; a conflated channel keeps a signal sent while a
     // round runs, so it always goes round again. Only the consumer decides
-    // whether it is blocked: after a failed round it waits for the explicit retry.
+    // whether it is blocked: after a failed round it waits for a retry, its
+    // own timer's or an explicit one.
     // Two conflated signals: a wake from any producer, and the explicit
-    // retry, which is the only way past a failed round. Guarded by
+    // retry, which goes past a failed round at once. Guarded by
     // [recipeRouteLock]; one consumer per open route.
     private class RecipeConsumer(
         val wake: kotlinx.coroutines.channels.Channel<Unit>,
@@ -558,7 +560,7 @@ class LibraryController(
         intakeNow()
         signalRecipeDrain()
         // Armed: JSON null; refused: `{"refused": message}`.
-        return ((json.parseToJsonElement(raw) as? JsonObject)?.get("refused") as? JsonPrimitive)?.content
+        return ((json.parseToJsonElement(raw) as? JsonObject)?.get("refused") as? JsonPrimitive)?.content?.also { retryRecipeDrain() }
     }
 
     /** A tap on the run: the core applies it and queues what changed as a
@@ -626,14 +628,15 @@ class LibraryController(
      * as the Coffee button. The returned output carries its commands; the
      * caller delivers it on the core lane. Start changes no checkpoint (the
      * run moves when the machine reports the flow): a refusal ("Finish the
-     * current shot first") is only a message.
+     * current shot first") is only a message, and has what waits tried
+     * again: it may be why.
      */
     internal suspend fun recipeStartMachine(runId: String, stepId: String, monoMs: Long, atMs: Long): JsonObject = recipeTransition {
         bridge.recipeActionOutcomeJson(buildJsonObject {
             put("at", at(monoMs, atMs))
             put("action", buildJsonObject { put("runId", runId); put("stepId", stepId); put("action", "startMachine") })
         }.toString())
-    }
+    }.also { if ("refused" in it) retryRecipeDrain() }
 
     /**
      * A remote's tap on the run (`hub_apply_relay_command`, §7.1): its frame,
@@ -818,12 +821,14 @@ class LibraryController(
         synchronized(recipeRouteLock) { recipeConsumer }?.wake?.trySend(Unit)
     }
 
-    /** The explicit retry after a failed round: the only way past a block. */
-    @androidx.annotation.VisibleForTesting
-    @Suppress("UNUSED_PARAMETER")
-    internal fun retryRecipeCompletionForTest(atMs: Long) {
+    /** Try what waits now, not at the consumer's own next retry. */
+    private fun retryRecipeDrain() {
         synchronized(recipeRouteLock) { recipeConsumer }?.retry?.trySend(Unit)
     }
+
+    @androidx.annotation.VisibleForTesting
+    @Suppress("UNUSED_PARAMETER")
+    internal fun retryRecipeCompletionForTest(atMs: Long) = retryRecipeDrain()
 
     private fun startRecipeConsumer() {
         val conflated = kotlinx.coroutines.channels.Channel.CONFLATED
@@ -838,17 +843,27 @@ class LibraryController(
         consumer.job = scope.launch { consumeRecipeSignals(consumer) }
     }
 
-    /** The consumer loop: receive, drain one round, present its receipts. */
+    /** The consumer loop: receive, drain one round, present its receipts.
+     * After a round that failed it tries again by itself, at
+     * [RECIPE_RETRY_DELAYS_MS]: a store or a disk that recovers says so to
+     * nobody, and until a round succeeds no recipe arms or starts. */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     private suspend fun consumeRecipeSignals(consumer: RecipeConsumer) {
-        // The consumer's own state: after a failed round it is blocked, and
-        // only the explicit retry runs another; a wake is dropped, never spun
-        // on (the retry drains everything waiting).
+        // The consumer's own state: after a failed delivery it is blocked,
+        // and only a retry delivers again; a wake only takes in, never spins
+        // on the store (the retry drains everything waiting).
         var blocked = false
+        // Failed tries in a row, and when the next one is due. A time, not a
+        // delay from the last signal: wakes keep coming and don't put it off.
+        var failures = 0
+        var retryAt: Long? = null
         while (true) {
             val retried = kotlinx.coroutines.selects.select<Boolean?> {
                 consumer.wake.onReceiveCatching { if (it.isClosed) null else false }
                 consumer.retry.onReceiveCatching { if (it.isClosed) null else true }
+                retryAt?.let { at -> onTimeout((at - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0)) { true } }
             } ?: break
+            var reseedFailed = false
             recipeRounds++
             try {
                 // Until neither moves (#1040 review 3): intake, then delivery,
@@ -884,6 +899,7 @@ class LibraryController(
                         throw e
                     } catch (e: Exception) {
                         // The route closed meanwhile, or the store failed: the next round tries again.
+                        reseedFailed = true
                         appendLog("Recipe route not reopened: ${e.message}")
                     }
                 }
@@ -891,7 +907,15 @@ class LibraryController(
                 // Saves failing stop a new recipe (X66 item 6): the core
                 // refuses an arm, and a Start, with the waiting line. A full
                 // disk fails the inbox first, with nothing there to deliver.
-                runCatching { bridge.recipeSetSavesFailing(blocked || recipeIntakeFailed, recipeWaiting()) }
+                val failing = blocked || recipeIntakeFailed
+                runCatching { bridge.recipeSetSavesFailing(failing, recipeWaiting()) }
+                if (!failing && !reseedFailed) {
+                    failures = 0
+                    retryAt = null
+                } else if (retried || retryAt == null) {
+                    retryAt = android.os.SystemClock.elapsedRealtime() + RECIPE_RETRY_DELAYS_MS[failures.coerceAtMost(RECIPE_RETRY_DELAYS_MS.lastIndex)]
+                    failures++
+                }
                 recipeRounds--
                 afterRecipeRound()
             }
@@ -1534,7 +1558,7 @@ class LibraryController(
         _rowsReadyFlow.value = false
         land(load, landed, merge = true, session = session)
         // What waits to be written goes again, into the store that opened.
-        synchronized(recipeRouteLock) { recipeConsumer }?.retry?.trySend(Unit)
+        retryRecipeDrain()
     }
 
     /** What the user chose for a lost store: each is explicit (SPEC §6). */
@@ -6514,3 +6538,6 @@ internal fun uniqueName(name: String, taken: MutableSet<String>): String {
     return candidate
 }
 
+/** When the recipe consumer tries again after a round that failed, the last
+ *  one over and over (the core's `profile_sync::RETRY_DELAYS`). */
+internal val RECIPE_RETRY_DELAYS_MS = listOf(3_000L, 10_000L, 30_000L)

@@ -889,7 +889,7 @@ class RecipeCaptureVmTest {
         assertTrue(assertNotNull(remaining(vm)) < before - kept.toFloat(), "the aborted pull's ground coffee is debited too")
     }
 
-    @Test fun `a completion signalled while a failed round blocks waits for the explicit retry`() {
+    @Test fun `a completion signalled while a failed round blocks waits for the retry`() {
         val vm = setup()
         val controller = VmHarness.library(vm)
         val core = VmHarness.bridge(vm)
@@ -905,7 +905,7 @@ class RecipeCaptureVmTest {
         VmHarness.deliverCoreOutput(vm, later)
         VmHarness.drainCoreLane(vm)
         waitWork(controller)
-        assertEquals(1, written.size, "no round runs past a failed one without the explicit retry")
+        assertEquals(1, written.size, "a signal delivers nothing past a failed round before the retry")
         assertNull(core.recipePendingKind())
         // The blocked first shot and the later one, both stored durably.
         assertEquals(listOf("shot", "shot"), controller.recipeInboxKindsForTest)

@@ -647,10 +647,60 @@ class RecipeRunVmTest {
         nothingAsked(vm, asked)
 
         mend()
-        library.retryRecipeCompletionForTest(0)
-        VmHarness.idleUntil("written") { library.recipeInputSettled && library.recipeDrainIdleForTest }
+        // The refused Start has it tried again at once; else its own timer does.
+        VmHarness.advanceUntil("written") { library.recipeInputSettled && library.recipeDrainIdleForTest }
         assertTrue(act(vm, RunActionKind.StartMachine), "${vm.ui.value.userMessages}")
         VmHarness.idleUntil("the hot water asked for") { hotWater in asked }
+    }
+
+    /** One failed write, and the store works again: nothing tells the
+     *  consumer, which writes the change once and takes a Start again. */
+    @Test fun `a delivery that failed once is tried again by itself, and Start goes`() {
+        val vm = session()
+        val library = VmHarness.library(vm)
+        onWaterStep(vm)
+        VmHarness.idleUntil("settled") { library.recipeInputSettled && library.recipeDrainIdleForTest }
+        val written = java.util.concurrent.CopyOnWriteArrayList<String>()
+        var fail = true
+        RecipeEntryCut.refuseForTest = { commit ->
+            if (fail) { fail = false; error("Example disk full") }
+            written += commit.toString()
+            false
+        }
+        assertTrue(act(vm, RunActionKind.Pause))
+        VmHarness.idleUntil("the failed round") { !fail && library.recipeDrainIdleForTest }
+        assertTrue(library.recipeLibraryBlockedForTest)
+        assertEquals(emptyList(), written.toList())
+        VmHarness.advanceUntil("the change written") { library.recipeInputSettled && library.recipeDrainIdleForTest }
+        assertEquals(1, written.size, "written once")
+        assertTrue(act(vm, RunActionKind.Resume))
+        val asked = VmHarness.de1Requests(vm)
+        assertTrue(act(vm, RunActionKind.StartMachine), "${vm.ui.value.userMessages}")
+        VmHarness.idleUntil("the hot water asked for") { hotWater in asked }
+    }
+
+    /** The tries come 3, 10, then every 30 s after the last, and a tap
+     *  between them doesn't put the next one off. */
+    @Test fun `the consumer's own tries back off, and taps don't delay them`() {
+        val vm = session()
+        val library = VmHarness.library(vm)
+        onWaterStep(vm)
+        VmHarness.idleUntil("settled") { library.recipeInputSettled && library.recipeDrainIdleForTest }
+        val tries = java.util.concurrent.atomic.AtomicInteger()
+        RecipeEntryCut.refuseForTest = { tries.incrementAndGet(); error("Example disk full") }
+        fun tried(n: Int) {
+            VmHarness.idleUntil("try $n") { tries.get() >= n && library.recipeDrainIdleForTest }
+            assertEquals(n, tries.get())
+        }
+        assertTrue(act(vm, RunActionKind.Pause))
+        tried(1)
+        for ((i, wait) in listOf(3_000L, 10_000L, 30_000L, 30_000L).withIndex()) {
+            VmHarness.advance(wait - 1_000)
+            assertTrue(act(vm, if (i % 2 == 0) RunActionKind.Resume else RunActionKind.Pause))
+            tried(i + 1)
+            VmHarness.advance(1_000)
+            tried(i + 2)
+        }
     }
 
     @Test fun `Start is refused while the store takes no saves`() = startWaitsForSaves(
