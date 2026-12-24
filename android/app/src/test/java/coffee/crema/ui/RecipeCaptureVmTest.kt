@@ -92,7 +92,7 @@ class RecipeCaptureVmTest {
         // The arm is written afterwards, by the consumer (X66).
         waitWork(controller)
         // The session-only cut has no effect marker change, but its old epoch is fenced.
-        assertFalse(VmHarness.onMain("stale pre-arm save") { store.save(stale) })
+        assertFalse(VmHarness.onMain("stale pre-arm save") { store.save(stale) { stale.library.beans } })
         core.setShotSelections("""{"bean":{"beanId":"$bagId","name":"Example bag"}}""")
         core.setCupDoseReading(18f, 1uL, 100_001uL)
         return vm
@@ -160,7 +160,7 @@ class RecipeCaptureVmTest {
         assertEquals(22f, remaining(vm))
         assertNotNull(VmHarness.ownState(vm).discardToastMessage)
         assertFalse(pending())
-        assertFalse(VmHarness.onMain("pre-capture library snapshot") { LibraryStore(VmHarness.app(), coreJson).save(old) })
+        assertFalse(VmHarness.onMain("pre-capture library snapshot") { LibraryStore(VmHarness.app(), coreJson).save(old) { old.library.beans } })
         val marker = obj(file.readText()).getValue("recipeCaptureMarker")
         controller.mutateBean(bagId) { it.copy(name = "Renamed bag") }
         VmHarness.idleUntil("ordinary marked save") { file.readText().contains("Renamed bag") }
@@ -267,7 +267,7 @@ class RecipeCaptureVmTest {
         assertEquals(original.marker, newer.marker)
         assertTrue(original.epoch != newer.epoch)
         val edited = newer.copy(library = newer.library.copy(beans = newer.library.beans.map { it.copy(name = "Newer bag", remaining = 31f) }))
-        assertTrue(VmHarness.onMain("save ordinary newer owner edit") { store.save(edited) })
+        assertTrue(VmHarness.onMain("save ordinary newer owner edit") { store.save(edited) { edited.library.beans } })
         val raw = file.readText()
         // The checkpoint waits to be written (X66); the consumer's cut is refused.
         VmHarness.onMain("checkpoint") { controller.recipeCheckpoint(1, 100_001) }
@@ -307,7 +307,7 @@ class RecipeCaptureVmTest {
             failedWrites++
             throw IOException("synthetic library flush failure")
         } }
-        controller.mutateBean(bagId) { it.copy(name = "Admitted bag", remaining = 33f) }
+        controller.updateBean(bagId, "") { it.copy(name = "Admitted bag", remaining = 33f) }
         VmHarness.onMain("checkpoint") { controller.recipeCheckpoint(1, 100_001) }
         waitWork(controller)
         assertTrue(controller.recipeLibraryBlockedForTest)

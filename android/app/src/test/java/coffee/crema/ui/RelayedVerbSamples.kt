@@ -47,6 +47,8 @@ internal const val SAMPLE_GRINDER_NAME = "Niche Zero"
 internal val RELAYED_VERB_SAMPLES: List<RelayedVerbSample> = listOf(
     // Machine control (MachineCommand.Control): forwarded, nothing applied locally.
     RelayedVerbSample("machineState.SLEEP", "machineState", "SLEEP") { it.sleep() },
+    // Sent only while the machine sleeps: its own test.
+    RelayedVerbSample("wake", "wake", "", send = null),
     RelayedVerbSample("machineState.IDLE", "machineState", "IDLE") { it.stopShot() },
     // X61: a start says when it was tapped, on the hub's clock. A remote's
     // own reading stands in for 123456 ([TAPPED_SAMPLE_MS]).

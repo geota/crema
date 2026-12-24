@@ -2981,6 +2981,13 @@ data class EventPowerAdmissionInner (
 	val token: String
 )
 
+/// Generated type representing the anonymous struct variant `WakeExpired` of the `Event` Rust enum
+@Serializable
+data class EventWakeExpiredInner (
+	/// The sentence to show.
+	val message: String
+)
+
 /// Generated type representing the anonymous struct variant `IdleSleepBlocked` of the `Event` Rust enum
 @Serializable
 data class EventIdleSleepBlockedInner (
@@ -3989,6 +3996,12 @@ sealed class Event {
 	@Serializable
 	@SerialName("PowerAdmission")
 	data class PowerAdmission(val content: EventPowerAdmissionInner): Event()
+	/// A Wake someone tapped ([`CremaCore::request_wake`](crate::CremaCore::request_wake))
+	/// ran out with the DE1 still not awake. Show `message`; a hub tells its
+	/// remotes too, one of which may have asked.
+	@Serializable
+	@SerialName("WakeExpired")
+	data class WakeExpired(val content: EventWakeExpiredInner): Event()
 	/// The idle-sleep timer ("Sleep after") sent Sleep — see
 	/// [`de1_domain::idle_sleep`]. Once per countdown: a Sleep is never
 	/// retried. The shells log it; the Sleep report that follows raises the
@@ -8602,15 +8615,21 @@ data class MqttCompletedShot (
 	/// `ShotCompleted`'s facts: only a shot whose webhook fires publishes,
 	/// so never a replay or a remote's copy.
 	val effects: ShotEffectsInput,
-	/// ISO-8601 UTC.
-	val endedAt: String,
+	/// When it finished, Unix epoch ms.
+	val completedAtMs: Long,
+	/// The recorded shot's own profile and bag, never the ones active now.
 	val profile: String? = null,
 	val bean: String? = null,
 	val doseG: Float? = null,
+	/// The weighed yield; an estimate isn't one.
 	val yieldG: Float? = null,
 	val durationS: Float? = null,
-	val ratio: Float? = null,
-	val stopReason: String? = null
+	/// The stored shot's `stop_reason`, as it is stored (`Weight`, …).
+	val stopReason: String? = null,
+	/// The stored shot's `stop_estimated`.
+	val stopEstimated: Boolean,
+	/// The stored shot's `stop_by_scale_button`.
+	val stopByScaleButton: Boolean
 )
 
 /// One live sample, for `…/live`.
@@ -8663,7 +8682,9 @@ data class MqttInputs (
 	val filterDue: Boolean? = null,
 	/// The machine error showing now, if any.
 	val machineError: String? = null,
-	/// The shot that just completed, until the shell drops it.
+	/// The shot that just completed. The shell passes it once, while the
+	/// broker link it finished on is up: one that ended while the broker
+	/// was away is dropped, never sent late.
 	val completedShot: MqttCompletedShot? = null,
 	/// The newest live sample, while something pours.
 	val live: MqttLiveSample? = null
@@ -15130,8 +15151,8 @@ data class MqttCommandSelectProfileInner (
 @Serializable
 sealed class MqttCommand {
 	/// Wake the DE1 if it is still asleep when written: only through
-	/// `CremaCore::headless_wake`, never the LAN remote's Wake (the same
-	/// write as Stop), which would end a shot started since the parse.
+	/// `CremaCore::headless_wake`, never Stop's Idle, which would end a
+	/// shot started since the parse.
 	@Serializable
 	@SerialName("WakeIfAsleep")
 	object WakeIfAsleep: MqttCommand()

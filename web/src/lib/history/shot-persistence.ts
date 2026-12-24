@@ -229,7 +229,7 @@ export function commitShotCompletion(
 		// the Undo.
 		const bagDebit = debitShotBag(beanId, dose, effects.debit);
 		countShotUpkeep(captured, dose, effects.debit);
-		if (effects.webhook) fireShotWebhook(event, activeShot, dose, ctx, capturedId, effectsInput);
+		if (effects.webhook) fireShotWebhook(event, activeShot, dose, ctx, captured, effectsInput);
 		// Freeze everything the undo needs — by the time the user taps it
 		// the active-shot store is cleared and a new shot may be underway.
 		const frozenMeta = atShotStartMeta(activeShot);
@@ -277,7 +277,7 @@ export function commitShotCompletion(
 	if (record) {
 		getHistoryStore().setBagDebit(record.id, debitShotBag(beanId, dose, effects.debit));
 		countShotUpkeep(captured, dose, effects.debit);
-		if (effects.webhook) fireShotWebhook(event, activeShot, dose, ctx, record.id, effectsInput);
+		if (effects.webhook) fireShotWebhook(event, activeShot, dose, ctx, captured, effectsInput);
 		if (effects.autoSave) autoSaveGrind(record);
 		// Visualizer push — fire-and-forget; recoverable failures land in the
 		// retry queue. Runs on the app runtime (T-22) so it sees ShotSync /
@@ -341,7 +341,7 @@ export function recipeShotPresenter(
 		const effectsInput: ShotEffectsInput = { disposition: undo ? ShotDisposition.DiscardAborted : ShotDisposition.Record, recordedHere: true, replay: false };
 		const effects = shotEffects(effectsInput);
 		countShotUpkeep(physical, dose, effects.debit);
-		if (effects.webhook) fireShotWebhook(event, active, dose, ctx, String(physical.id), effectsInput);
+		if (effects.webhook) fireShotWebhook(event, active, dose, ctx, physical, effectsInput);
 		const id = String(physical.id);
 		/** This shot's row as written: the capture's, or a plain one if history refused that. */
 		const recordOf = ({ capture, unowned }: Pick<KeptCapture, 'capture' | 'unowned'>): StoredShot | null => {
@@ -405,7 +405,7 @@ function presentUnownedShot(unowned: UnownedDelivery, ctx: ShotCompletionContext
 	const event: ShotCompletedEvent = { type: 'ShotCompleted', content: present.content };
 	if (present.emptied && present.beanId) void promptBagEmpty(present.beanId);
 	countShotUpkeep(shot, present.doseG, effects.debit);
-	if (effects.webhook) fireShotWebhook(event, null, present.doseG, ctx, String(shot.id), effectsInput);
+	if (effects.webhook) fireShotWebhook(event, null, present.doseG, ctx, shot, effectsInput);
 	const id = String(shot.id);
 	if (!effects.offerUndo) {
 		const record = coerceStoredShot(shot);
@@ -624,14 +624,14 @@ function debitShotBag(beanId: string | null, dose: number | null, debit: boolean
 /**
  * The `shotCompleted` webhook (gated by the user's settings inside
  * `fireWebhook`), and the same shot for MQTT's `shot` topic (#828), which the
- * core publishes once per `shotId`.
+ * core publishes once per shot, with the profile and bag it `recorded`.
  */
 function fireShotWebhook(
 	event: ShotCompletedEvent,
 	activeShot: ActiveShotData | null,
 	dose: number | null,
 	ctx: ShotCompletionContext,
-	shotId: string | null,
+	recorded: Record<string, unknown> | null,
 	effectsInput: ShotEffectsInput
 ): void {
 	const { snapshot, fireWebhook } = ctx;
@@ -652,16 +652,20 @@ function fireShotWebhook(
 		peakTemp: event.content.peak_temp ?? null,
 		brewRatio
 	});
-	if (shotId !== null && shotId.length > 0) {
+	const shot = recorded as Partial<StoredShot> | null;
+	if (shot?.id && typeof shot.completedAt === 'number') {
 		ctx.mqttShot?.({
-			id: shotId,
+			id: shot.id,
 			effects: effectsInput,
-			endedAt: new Date().toISOString(),
-			profile: profileName ?? undefined,
+			completedAtMs: shot.completedAt,
+			profile: shot.profileName ?? undefined,
+			bean: shot.bean?.name,
 			doseG: dose ?? undefined,
 			yieldG: finalWeight ?? undefined,
 			durationS: Number.isFinite(event.content.duration) ? event.content.duration / 1000 : undefined,
-			ratio: brewRatio ?? undefined
+			stopReason: typeof shot.stopReason === 'string' ? shot.stopReason : undefined,
+			stopEstimated: shot.stopEstimated === true,
+			stopByScaleButton: shot.stopByScaleButton === true
 		});
 	}
 }
