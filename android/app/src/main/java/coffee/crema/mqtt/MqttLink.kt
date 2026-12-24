@@ -49,11 +49,14 @@ sealed interface MqttLinkStatus {
     data class Retrying(val reason: MqttRetryReason, val inS: Int, val atMs: Long) : MqttLinkStatus
 
     /**
-     * The broker's certificate isn't trusted: nothing more is tried until the
-     * user trusts [fingerprint] (`changed`: a different one was trusted
-     * before, "Certificate changed since you trusted it").
+     * The certificate the broker at [host] and [port] showed isn't trusted:
+     * nothing was sent, and nothing more is tried until the user trusts
+     * [fingerprint]. [trusted] is the one trusted before, if any
+     * ("Certificate changed since you trusted it").
      */
-    data class Untrusted(val fingerprint: String, val changed: Boolean) : MqttLinkStatus
+    data class Untrusted(val host: String, val port: Int, val fingerprint: String, val trusted: String?) : MqttLinkStatus {
+        val changed: Boolean get() = trusted != null
+    }
 }
 
 /** The last command from the hub, for the status line. */
@@ -273,7 +276,7 @@ class MqttLink(
                 MqttFailure.Unreachable -> retry(gen, MqttRetryReason.Unreachable)
                 MqttFailure.CertificateUntrusted, MqttFailure.CertificateChanged -> {
                     val changed = failure.failure == MqttFailure.CertificateChanged
-                    _status.value = MqttLinkStatus.Untrusted(failure.fingerprint.orEmpty(), changed)
+                    _status.value = MqttLinkStatus.Untrusted(cfg.host, cfg.port, failure.fingerprint.orEmpty(), cfg.tls?.trustedFingerprint)
                     host.log(if (changed) "MQTT: the broker's certificate changed since it was trusted" else "MQTT: the broker's certificate isn't trusted yet")
                 }
             }

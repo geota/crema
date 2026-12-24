@@ -484,6 +484,8 @@ dependencies {
     // a small broker in the test JVM reads exactly what the adapter sends
     // (MQTT 5 CONNECT, the will, Retain Handling 2, the DISCONNECT reason).
     testImplementation("io.netty:netty-codec-mqtt:4.1.140.Final")
+    // TLS for that broker (#827); the client already ships it.
+    testImplementation("io.netty:netty-handler:4.1.140.Final")
     // The desktop JNA jar (same version as the @aar above) carries the host
     // libjnidispatch, so JVM tests can load the HOST build of the Rust core
     // (cargoBuildHostCore below) — MainUiState's defaults and MainViewModel

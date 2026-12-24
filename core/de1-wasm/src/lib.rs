@@ -7438,6 +7438,12 @@ pub fn mqtt_settings_check_json(settings_json: &str) -> Result<String, String> {
     de1_mqtt::mqtt_settings_check_json(settings_json)
 }
 
+/// An `MqttBrokerChange` in; an `MqttBrokerCarry` out: what another broker keeps.
+#[wasm_bindgen(js_name = mqttBrokerCarry)]
+pub fn mqtt_broker_carry_json(request_json: &str) -> Result<String, String> {
+    de1_mqtt::mqtt_broker_carry_json(request_json)
+}
+
 /// An `MqttMachineIdRequest` in; the machine id as a JSON string, or `null`.
 #[wasm_bindgen(js_name = mqttMachineId)]
 pub fn mqtt_machine_id_json(request_json: &str) -> Result<String, String> {

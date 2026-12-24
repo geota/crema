@@ -399,6 +399,23 @@ class MainViewModel @JvmOverloads constructor(
         )
     }
 
+    /** The Home automation page's setup sheet (#827). */
+    internal val mqttSetup: coffee.crema.mqtt.MqttSetup by lazy {
+        val finder = coffee.crema.mqtt.MqttFinder(getApplication<Application>())
+        coffee.crema.mqtt.MqttSetup(viewModelScope, mqtt, finder::search)
+    }
+
+    /** Open it once Crema may use the local network, which the search and the broker both need. */
+    internal fun openMqttSetup(step: coffee.crema.mqtt.MqttSetupStep = coffee.crema.mqtt.MqttSetupStep.Find, tls: Boolean? = null) =
+        localNetwork.withAccess { mqttSetup.open(step, tls) }
+
+    /** The broker password on the clipboard: marked sensitive, and gone after a minute. */
+    internal fun copyBrokerPassword(password: String) = secretClipboard.copy(password)
+
+    /** Crema is in front again: a copied password past its minute goes now. */
+    internal fun clearCopiedPassword() = secretClipboard.onFront()
+    private val secretClipboard by lazy { coffee.crema.mqtt.SecretClipboard(getApplication<Application>(), viewModelScope) }
+
     /** What MQTT reads from this session. */
     private val mqttPort = object : coffee.crema.mqtt.MqttSessionPort {
         override fun holdsDe1() = webhooksSendHere()

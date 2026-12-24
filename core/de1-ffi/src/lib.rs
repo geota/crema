@@ -7868,6 +7868,16 @@ pub fn mqtt_settings_check_json(settings_json: String) -> Result<String, CremaEr
     de1_mqtt::mqtt_settings_check_json(&settings_json).map_err(CremaError::from)
 }
 
+/// An `MqttBrokerChange` in; an `MqttBrokerCarry` out: what another broker keeps.
+///
+/// # Errors
+///
+/// Returns a [`CremaError`] on malformed input.
+#[uniffi::export]
+pub fn mqtt_broker_carry_json(request_json: String) -> Result<String, CremaError> {
+    de1_mqtt::mqtt_broker_carry_json(&request_json).map_err(CremaError::from)
+}
+
 /// An `MqttMachineIdRequest` in; the machine id as a JSON string, or `null`.
 ///
 /// # Errors

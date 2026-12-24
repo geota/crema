@@ -35,7 +35,7 @@ enum class MqttFailure { Unreachable, WrongPassword, CertificateUntrusted, Certi
 
 class MqttConnectException(
     val failure: MqttFailure,
-    /** The broker certificate's SHA-256 fingerprint, for the two certificate failures. */
+    /** The refused certificate's SHA-256 fingerprint, for the two certificate failures. */
     val fingerprint: String? = null,
     cause: Throwable? = null,
 ) : Exception("MQTT connect failed: $failure", cause)
