@@ -150,7 +150,7 @@
 		type QuickSaveDeps,
 		type QuickSaveUndo
 	} from '#lib/brew/quick-save.js';
-	import { loadProfile, pickBrewProfile, pickBrewRecipe, profileLoadVerdict } from '#lib/brew/load-verdict.js';
+	import { loadProfile, loadSaved, pickBrewProfile, pickBrewRecipe, pickDialIn, pickSavedRecipe, profileLoadVerdict, SaveOrigin } from '#lib/brew/load-verdict.js';
 	import { keepToastsAbove } from '#lib/components/shared/toast-inset.svelte.js';
 	import { getCremaAppContext } from '#lib/shell/app-context.js';
 	import { getActiveShotStore, getBrewContext, getMachineReadout } from '#lib/state/index.js';
@@ -825,7 +825,11 @@
 		bake: effectiveCremaProfile,
 		newId: newProfileId,
 		// The core ends this cup as saved to the copy before it is picked.
-		beforeActivate: (copy) => void app?.cupSaved(copy)
+		beforeActivate: (copy) => void app?.cupSaved(copy),
+		pickCopy: (copy, make) => {
+			const plan = loadSaved(copy.id, copy.name, SaveOrigin.QuickControls, make);
+			return plan.load ? null : (plan.note ?? '');
+		}
 	};
 	/** The last Save's message: a newer Save replaces it, so an older Undo can't linger. */
 	let quickSaveToast: number | null = null;
@@ -1191,6 +1195,7 @@
 			dialInShot(shot, new Date(shot.completedAt).toLocaleDateString()),
 			live
 		);
+		if (plan.apply && !(await pickDialIn(plan))) return;
 		await applyDialInPlan(plan, {
 			activateBean,
 			activateGrinder: (id) => beanLibrary.setActiveGrinder(id),
@@ -1712,7 +1717,7 @@
 		if (isBuiltinRecipe(r.id)) {
 			const copy = recipeStore.duplicate(r.id);
 			if (!copy) return;
-			selection.pickRecipe(copy.id);
+			pickSavedRecipe(copy.id);
 			openRecipeEditor(copy, false);
 		} else {
 			openRecipeEditor(r, false);
@@ -1723,7 +1728,7 @@
 		const saved = recipeStore.saveEdit(r);
 		recipeEditing = null;
 		recipeEditingNew = false;
-		if (!pickLock?.recipesLocked) selection.pickRecipe(saved.id);
+		pickSavedRecipe(saved.id);
 	}
 
 	/** Manual's big button: Start brew, Start now (armed), Finish, Save brew…. */

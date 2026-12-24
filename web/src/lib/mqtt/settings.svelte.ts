@@ -9,6 +9,7 @@
  */
 import type { MqttSettings } from '#lib/core/crema-core.js';
 import { mqttSettingsCheck } from '#lib/wasm/de1_wasm.js';
+import { brokerCarry } from './broker-carry.ts';
 import { readStore, writeStore } from '#lib/utils/storage.js';
 
 /** How this browser signs in to the broker (B4). */
@@ -105,6 +106,16 @@ export function mqttSettingsOf(raw: unknown): MqttShellSettings {
 }
 
 /**
+ * `next` after `was`, with commands off when it names another broker or
+ * stops signing in: they were allowed for the one before (#827).
+ */
+function commandsForBroker(was: MqttShellSettings, next: MqttShellSettings): MqttShellSettings {
+	if (!next.publish.commands || (was.url === next.url && was.signIn === next.signIn)) return next;
+	if (brokerCarry(was.url, next.url, was.signIn !== 'none', next.signIn !== 'none').commands) return next;
+	return { ...next, publish: { ...next.publish, commands: false } };
+}
+
+/**
  * This browser's MQTT settings, reactive. One value for every tab: a change
  * in one tab reaches the others at once (the `storage` event), so turning
  * commands off in any tab turns them off in the tab that runs MQTT.
@@ -161,11 +172,12 @@ export class MqttSettingsStore {
 	 */
 	update(change: Partial<Omit<MqttShellSettings, 'publish'>> & { publish?: Partial<MqttSettings> }): void {
 		const stored = this.#read();
-		const next = mqttSettingsOf({
+		const asked = mqttSettingsOf({
 			...stored,
 			...change,
 			publish: { ...stored.publish, ...change.publish }
 		});
+		const next = commandsForBroker(stored, asked);
 		this.current = next;
 		const saved = writeStore(MQTT_SETTINGS_KEY, next) === 'ok';
 		// Saved: the record says it. Not saved: what is off here stays off,
@@ -173,7 +185,7 @@ export class MqttSettingsStore {
 		const held = (was: boolean, set: boolean | undefined): boolean => !saved && (set === undefined ? was : !set);
 		this.#heldOff = {
 			enabled: held(this.#heldOff.enabled, change.enabled),
-			commands: held(this.#heldOff.commands, change.publish?.commands)
+			commands: held(this.#heldOff.commands, next === asked ? change.publish?.commands : false)
 		};
 		this.#notify();
 	}

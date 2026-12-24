@@ -647,6 +647,11 @@ impl CremaCore {
         self.request_guard.held.is_some()
     }
 
+    /// The state the held request asks for.
+    pub(crate) fn held_state(&self) -> Option<MachineState> {
+        self.request_guard.held.map(|held| held.state)
+    }
+
     /// The held request is dropped (the link is gone, the machine moved
     /// on, it waited too long, or something supersedes it): the power intent
     /// it carries ends with it.

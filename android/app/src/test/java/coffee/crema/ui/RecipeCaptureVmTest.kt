@@ -407,6 +407,35 @@ class RecipeCaptureVmTest {
         }
     }
 
+    /** X67: an edit still waiting for room on the disk isn't undone in memory by a capture that lands the same shot's row. */
+    @Test fun `an upload's id that couldn't be saved outlives the Redo that releases its shot`() {
+        val vm = setup()
+        val controller = VmHarness.library(vm)
+        val core = VmHarness.bridge(vm)
+        val history = controller.historyStoreForTest
+        val runId = obj(core.recipeRunViewJson()).getValue("runId").jsonPrimitive.content
+        finish(vm, 1_000uL, 12_000uL, ShotDisposition.Record)
+        val shot = VmHarness.rows(vm).single()
+        coffee.crema.history.HistoryStore.faults += coffee.crema.history.MigrationFault.DISK_FULL
+        try {
+            assertNotNull(history.update(shot.id) { it.copy(visualizerId = "vis-example") })
+            assertFalse(kotlinx.coroutines.runBlocking { history.flush() }, "the disk is full: journaled")
+        } finally {
+            coffee.crema.history.HistoryStore.faults -= coffee.crema.history.MigrationFault.DISK_FULL
+        }
+        VmHarness.onMain("redo") { controller.recipeRunnerAction(runId, "s_shot0000", "redo", 13_100, 113_100) }
+        core.onNotification(NotificationSource.DE1_STATE, byteArrayOf(4, 5), 14_000uL)
+        val reset = core.reset()
+        core.onNotification(NotificationSource.DE1_STATE, byteArrayOf(2, 0), 15_000uL)
+        VmHarness.deliverCoreOutput(vm, reset)
+        VmHarness.drainCoreLane(vm)
+        waitWork(controller)
+        assertFalse(controller.recipeLibraryBlockedForTest, "the release landed")
+        assertEquals("vis-example", assertNotNull(history.row(shot.id)).visualizerId, "in memory")
+        assertTrue(kotlinx.coroutines.runBlocking { history.flush() })
+        assertEquals("vis-example", obj(assertNotNull(history.truthRowJsonForTest(shot.id))).getValue("visualizerId").jsonPrimitive.content)
+    }
+
     @Test fun `actual shot event behind rowless head retains its own frozen context through delayed and failed drains`() {
         val vm = setup()
         val controller = VmHarness.library(vm)
@@ -1163,7 +1192,10 @@ class RecipeCaptureVmTest {
         var ran = false
         assertFails { controller.mutateBean(bagId) { ran = true; it.copy(name = "Should not run") } }
         assertFalse(ran, "no in-memory bag edit while a shot waits")
-        assertNull(history.update(ordinary) { it.copy(pinned = true) }, "no ordinary edit of a stored row")
+        val was = history.truthRowJsonForTest(ordinary)
+        assertNotNull(history.update(ordinary) { it.copy(pinned = true) }, "an edit of a stored row is kept in memory")
+        assertFalse(kotlinx.coroutines.runBlocking { history.flush() })
+        assertEquals(was, history.truthRowJsonForTest(ordinary), "and not written while a shot waits")
         // The delete is past its ledger and the list's save, and waits for the
         // capture to land: it watches the store's recipe cuts.
         val cuts = coffee.crema.history.HistoryStore::class.java.getDeclaredField("recipeCuts")
@@ -1183,7 +1215,7 @@ class RecipeCaptureVmTest {
         assertNull(history.truthRowJsonForTest(first.id))
         assertNull(core.recipePendingKind())
         assertFalse(controller.recipeLibraryBlockedForTest)
-        assertNotNull(history.update(ordinary) { it.copy(pinned = true) }, "edits go through again")
+        VmHarness.idleUntil("the edit") { history.truthRowJsonForTest(ordinary) != was }
         assertEquals(listOf("s_shot0001"), VmHarness.rows(vm).filter { it.id != ordinary }.map { stepOf(it) })
     }
 
@@ -1197,23 +1229,13 @@ class RecipeCaptureVmTest {
         val controller = VmHarness.library(vm)
         finish(vm, 1_000uL, 12_000uL, ShotDisposition.Record)
         val row = VmHarness.rows(vm).single()
-        assertTrue(controller.historyStoreForTest.isNativeCaptureRow(row.id))
+        assertTrue(controller.historyStoreForTest.isRecipeRow(row.id))
         val raw = obj(assertNotNull(controller.historyStoreForTest.truthRowJsonForTest(row.id)))
         vm.editShot(row.id) { it.copy(rating = 5, notes = "Example sheet note") }
-        // A capture waiting when the write runs (#1082 review): refused, and
-        // the draft stays for the next Save, nothing written.
         val history = controller.historyStoreForTest
-        val heads = history.recipeHeadPending
-        history.recipeHeadPending = { true }
-        try {
-            assertEquals(coffee.crema.history.ShotSaveResult.Refused, VmHarness.onMain("the refused save") { vm.saveShotEditsNow(row.id) })
-        } finally {
-            history.recipeHeadPending = heads
-        }
-        assertNotNull(vm.shotEdits.draftFor(row.id), "the draft stays")
-        assertEquals(raw, obj(assertNotNull(history.truthRowJsonForTest(row.id))), "nothing written")
         assertEquals(coffee.crema.history.ShotSaveResult.Saved, VmHarness.onMain("the save") { vm.saveShotEditsNow(row.id) })
         assertNull(vm.shotEdits.draftFor(row.id), "saved: the draft goes")
+        VmHarness.idleUntil("the save's write") { obj(assertNotNull(history.truthRowJsonForTest(row.id))) != raw }
         val patched = obj(assertNotNull(controller.historyStoreForTest.truthRowJsonForTest(row.id)))
         assertEquals(raw - "metadata", patched - "metadata", "only the metadata changed")
         assertEquals("Example sheet note", patched.getValue("metadata").jsonObject.getValue("notes").jsonPrimitive.content)
@@ -1240,10 +1262,11 @@ class RecipeCaptureVmTest {
         finish(vm, 1_000uL, 12_000uL, ShotDisposition.Record)
         val row = VmHarness.rows(vm).single()
         VmHarness.onMain("close the route") { controller.closeRecipeRoute() }
-        assertTrue(history.isNativeCaptureRow(row.id))
+        assertTrue(history.isRecipeRow(row.id))
         vm.editShot(row.id) { it.copy(notes = "Example closed-route note") }
         assertEquals(coffee.crema.history.ShotSaveResult.Saved, VmHarness.onMain("the save") { vm.saveShotEditsNow(row.id) })
         assertNull(vm.shotEdits.draftFor(row.id), "saved: the draft goes")
+        VmHarness.idleUntil("the save's write") { "Example closed-route note" in assertNotNull(history.truthRowJsonForTest(row.id)) }
         val patched = obj(assertNotNull(history.truthRowJsonForTest(row.id)))
         assertEquals("Example closed-route note", patched.getValue("metadata").jsonObject.getValue("notes").jsonPrimitive.content)
         VmHarness.onMain("a rating from the list") { controller.updateShot(row.id, 4, "Example closed-route note") }
@@ -1252,9 +1275,8 @@ class RecipeCaptureVmTest {
         assertEquals(4, VmHarness.rows(vm).single().rating)
     }
 
-    /** #1096 review: a quick rating hands the native patch the notes the
-     * list showed. A Save that lands first keeps its notes: the rating
-     * writes only what it changes. */
+    /** #1096 review: a quick rating hands over the notes the list showed. A
+     * Save next to it keeps its notes: the rating changes only itself. */
     @Test fun `a quick rating never puts back notes a Save landed meanwhile`() {
         val vm = setup()
         val controller = VmHarness.library(vm)
@@ -1263,38 +1285,137 @@ class RecipeCaptureVmTest {
         val row = VmHarness.rows(vm).single()
         vm.editShot(row.id) { it.copy(notes = "Example first note") }
         assertEquals(coffee.crema.history.ShotSaveResult.Saved, VmHarness.onMain("the first save") { vm.saveShotEditsNow(row.id) })
-        // The rating's patch is held until the Save has landed.
-        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
-        controller.beforeNativeEditForTest = { gate.await() }
         VmHarness.onMain("a rating from the list") { controller.updateShot(row.id, 4, "Example first note") }
-        controller.beforeNativeEditForTest = {}
         vm.editShot(row.id) { it.copy(notes = "Example second note") }
-        assertEquals(coffee.crema.history.ShotSaveResult.Saved, VmHarness.onMain("the Save that lands first") { vm.saveShotEditsNow(row.id) })
-        gate.complete(Unit)
-        VmHarness.idleUntil("the rating's native patch") { controller.recipeWorkForTest?.isCompleted != false }
+        assertEquals(coffee.crema.history.ShotSaveResult.Saved, VmHarness.onMain("the Save right after") { vm.saveShotEditsNow(row.id) })
+        VmHarness.idleUntil("both written") { assertNotNull(history.truthRowJsonForTest(row.id)).let { "Example second note" in it && "\"rating\"" in it } }
         val metadata = obj(assertNotNull(history.truthRowJsonForTest(row.id))).getValue("metadata").jsonObject
         assertEquals("Example second note", metadata.getValue("notes").jsonPrimitive.content)
         assertEquals("4", metadata.getValue("rating").jsonPrimitive.content)
     }
 
-    /** #1096 review: with a capture waiting to be saved, the library is
-     * fenced; a Pin on a recipe shot from a facade session is declined with
-     * a message, never a crash on the UI thread. */
-    @Test fun `a fenced library declines a recipe shot's pin with the route closed`() {
+    private fun journal(): String = File(VmHarness.app().filesDir, coffee.crema.history.HistoryStore.SQLITE_DIR).walk()
+        .filter { it.isFile && it.name == coffee.crema.history.Stage2Files.PENDING_NAME }.joinToString("") { it.readText() }
+
+    /** A recipe's shot and an ordinary one stored, and a second recipe shot whose write fails: what waits. */
+    private fun shotsBehindAFailedWrite(vm: MainViewModel): Pair<String, String> {
+        val controller = VmHarness.library(vm)
+        finish(vm, 1_000uL, 12_000uL, ShotDisposition.Record)
+        val captured = VmHarness.rows(vm).single().id
+        val ordinary = "shot:ordinary-example"
+        VmHarness.onMain("an ordinary shot") {
+            controller.historyStoreForTest.save(listOf(coffee.crema.history.StoredShot(id = ordinary, completedAtMs = 50_000, durationMs = 30_000, doseG = 18f)))
+        }
+        SafeFile.beforeRename = { if (recording(it)) throw IOException("synthetic write failure") }
+        finish(vm, 20_000uL, 12_000uL, ShotDisposition.Record)
+        assertTrue(controller.historyStoreForTest.recipeBacklog(), "a recipe shot waits")
+        return captured to ordinary
+    }
+
+    /** Every kind of edit of the two shots, as the app makes them. */
+    private fun editBoth(vm: MainViewModel, captured: String, ordinary: String) {
+        val controller = VmHarness.library(vm)
+        VmHarness.onMain("the edits") {
+            for (id in listOf(captured, ordinary)) {
+                controller.updateShot(id, 4, "")
+                controller.setShotNextPlan(id, "Example plan")
+                controller.setShotPinned(id, true)
+                controller.markShotSynced(id, "vis-$id")
+            }
+        }
+        for (id in listOf(captured, ordinary)) {
+            vm.editShot(id) { it.copy(notes = "Example note") }
+            assertEquals(coffee.crema.history.ShotSaveResult.Saved, VmHarness.onMain("Save") { vm.saveShotEditsNow(id) })
+        }
+    }
+
+    private fun assertEdited(row: coffee.crema.history.ShotRow?, what: String) {
+        assertNotNull(row, what)
+        assertEquals(listOf(4, "Example note", "Example plan", true, "vis-${row.id}"),
+            listOf(row.rating, row.notes, row.nextPlan, row.pinned, row.visualizerId), what)
+    }
+
+    private fun stored(vm: MainViewModel, id: String) = assertNotNull(VmHarness.library(vm).historyStoreForTest.truthRowJsonForTest(id))
+
+    private fun awaitWritten(vm: MainViewModel, vararg ids: String) {
+        for (id in ids) VmHarness.idleUntil("$id's edits written") {
+            stored(vm, id).let { raw -> listOf("Example note", "Example plan", "vis-$id", "\"pinned\":true").all { it in raw } }
+        }
+    }
+
+    @Test fun `edits made while saves fail show at once and are written once a recipe entry is`() {
         val vm = setup()
         val controller = VmHarness.library(vm)
+        val (captured, ordinary) = shotsBehindAFailedWrite(vm)
+        val before = listOf(captured, ordinary).map { stored(vm, it) }
+        editBoth(vm, captured, ordinary)
+        for (id in listOf(captured, ordinary)) assertEdited(controller.findShot(id), "shown")
+        VmHarness.idleUntil("both in the journal") { journal().let { "vis-$captured" in it && "vis-$ordinary" in it } }
+        assertEquals(before, listOf(captured, ordinary).map { stored(vm, it) }, "not written past the entry")
+        assertTrue(controller.historyUnsaved.isEmpty(), "waiting its turn isn't a failed save")
+        SafeFile.beforeRename = {}
+        controller.retryRecipeCompletionForTest(140_000)
+        waitWork(controller)
+        awaitWritten(vm, captured, ordinary)
+        for (id in listOf(captured, ordinary)) assertEdited(controller.findShot(id), "after")
+        VmHarness.idleUntil("the journal retired") { journal().isEmpty() }
+        assertEquals(4f, remaining(vm), "each recipe shot took its dose once")
+    }
+
+    @Test fun `edits made while saves fail outlive a kill`() {
+        val vm = setup()
+        val (captured, ordinary) = shotsBehindAFailedWrite(vm)
+        editBoth(vm, captured, ordinary)
+        VmHarness.idleUntil("both in the journal") { journal().let { j -> listOf(captured, ordinary).all { id -> j.lines().any { id in it && "Example note" in it } } } }
+        VmHarness.end(viewModels)
+        // Still failing at the next start: the edits show, and still wait.
+        val second = VmHarness.build(viewModels)
+        VmHarness.awaitStartupLoaded(second)
+        val controller = VmHarness.library(second)
+        assertTrue(controller.historyStoreForTest.recipeBacklog())
+        for (id in listOf(captured, ordinary)) {
+            assertEdited(controller.findShot(id), "shown after the kill")
+            assertFalse("Example note" in stored(second, id), "not written past the entry")
+        }
+        VmHarness.end(viewModels)
+        // The start after that writes the entry, then the edits.
+        SafeFile.beforeRename = {}
+        val third = VmHarness.build(viewModels)
+        VmHarness.awaitStartupLoaded(third)
+        awaitWritten(third, captured, ordinary)
+        for (id in listOf(captured, ordinary)) assertEdited(VmHarness.library(third).findShot(id), "after")
+    }
+
+    @Test fun `an edit the journal can't take either while saves fail is said to be unsaved`() {
+        val vm = setup()
+        val controller = VmHarness.library(vm)
+        val (captured, _) = shotsBehindAFailedWrite(vm)
+        val file = File(File(VmHarness.app().filesDir, coffee.crema.history.HistoryStore.SQLITE_DIR), coffee.crema.history.Stage2Files.PENDING_NAME)
+        assertTrue(file.mkdirs(), "nothing can be appended to it")
+        VmHarness.onMain("a rating") { controller.updateShot(captured, 4, "") }
+        VmHarness.idleUntil("the banner") { vm.ui.value.historyUnsaved == setOf(captured) }
+        assertTrue(file.delete())
+        SafeFile.beforeRename = {}
+        controller.retryRecipeCompletionForTest(140_000)
+        waitWork(controller)
+        VmHarness.idleUntil("written, and the banner gone") { "\"rating\"" in stored(vm, captured) && vm.ui.value.historyUnsaved.isEmpty() }
+    }
+
+    @Test fun `a new dose waits for the recipe shot ahead of it, and moves the bag once`() {
+        val vm = setup()
+        val controller = VmHarness.library(vm)
+        val (_, ordinary) = shotsBehindAFailedWrite(vm)
         val history = controller.historyStoreForTest
-        finish(vm, 1_000uL, 12_000uL, ShotDisposition.Record)
-        val row = VmHarness.rows(vm).single()
-        SafeFile.beforeRename = { if (recording(it)) throw IOException("uncertain journal rename") }
-        finish(vm, 20_000uL, 12_000uL, ShotDisposition.Record)
-        assertTrue(controller.recipeLibraryBlockedForTest, "a capture waits: the library is fenced")
-        VmHarness.onMain("close the route") { controller.closeRecipeRoute() }
-        val raw = history.truthRowJsonForTest(row.id)
-        VmHarness.onMain("pin") { controller.setShotPinned(row.id, true) }
+        assertNotNull(history.update(ordinary) { it.copy(bean = coffee.crema.core.ShotBean(beanId = bagId, name = "Example bag"), bagDebitG = 18f) })
+        vm.editShotDose(assertNotNull(controller.findShot(ordinary)), 16f)
+        val save = vm.saveShotEdits(ordinary)
         VmHarness.idle()
-        assertEquals(raw, history.truthRowJsonForTest(row.id), "nothing written")
-        assertTrue(vm.ui.value.userMessages.any { it.contains("still being saved") }, "${vm.ui.value.userMessages}")
+        assertFalse(save.isCompleted, "the bag is the waiting shot's first")
+        SafeFile.beforeRename = {}
+        controller.retryRecipeCompletionForTest(140_000)
+        VmHarness.idleUntil("the save") { VmHarness.advance(20); save.isCompleted }
+        assertEquals(16f, assertNotNull(controller.findShot(ordinary)).doseG)
+        assertEquals(6f, remaining(vm), "two recipe shots out, two grams back")
     }
 
     /** #1059: a shot reaches the inbox with too little room left for its

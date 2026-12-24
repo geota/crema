@@ -5477,6 +5477,13 @@ impl CremaBridge {
     pub fn pick_json(&self, request: String) -> Result<String, CremaError> {
         self.core().pick_json(&request).map_err(crema_err)
     }
+    /// Make a pick (X69): `{ request: PickRequest, at }` JSON in; the gate's
+    /// answer and what to send out, `{ verdict, output }`. An allowed pick
+    /// has ended the run it leaves; the shell makes the selection next.
+    /// `{"refused": message}` when the run's End was refused: nothing changed.
+    pub fn commit_pick_json(&self, request: String) -> Result<String, CremaError> {
+        self.recipe_output(self.local_recipe(|c| c.commit_pick_json(&request)))
+    }
     /// The config snapshot's recipe fields for the remotes (§7.1):
     /// `{ records }` in, a `RecipeRelayFields` JSON out.
     pub fn recipe_relay_fields_json(&self, input: String) -> Result<String, CremaError> {
@@ -7871,6 +7878,16 @@ fn json(output: CoreOutput) -> String {
 #[uniffi::export]
 pub fn mqtt_settings_check_json(settings_json: String) -> Result<String, CremaError> {
     de1_mqtt::mqtt_settings_check_json(&settings_json).map_err(CremaError::from)
+}
+
+/// An `MqttBrokerChange` in; an `MqttBrokerCarry` out: what another broker keeps.
+///
+/// # Errors
+///
+/// Returns a [`CremaError`] on malformed input.
+#[uniffi::export]
+pub fn mqtt_broker_carry_json(request_json: String) -> Result<String, CremaError> {
+    de1_mqtt::mqtt_broker_carry_json(&request_json).map_err(CremaError::from)
 }
 
 /// An `MqttMachineIdRequest` in; the machine id as a JSON string, or `null`.

@@ -19,15 +19,17 @@ import kotlinx.coroutines.future.await
 /**
  * [MqttClientPort] on HiveMQ's MQTT 5 client (#827): one connection, clean
  * start, no automatic reconnect (the link retries itself), the will and the
- * Maximum Packet Size from [MqttClientOptions]. Plain TCP only: TLS, with
- * the fingerprint the user trusted, comes with the setup page and its own
- * security review; until then a TLS broker is refused, never connected to
- * unchecked.
+ * Maximum Packet Size from [MqttClientOptions]. With TLS the CONNECT, and the
+ * sign-in in it, goes out only once [BrokerTrustManager] accepted the
+ * broker's certificate; there is no falling back to plain TCP.
  */
 internal class HiveMqttClient(
     private val options: MqttClientOptions,
     private val events: MqttClientEvents,
+    trustManager: (trusted: String?) -> BrokerTrustManager = ::BrokerTrustManager,
 ) : MqttClientPort {
+    private val trust: BrokerTrustManager? = options.tls?.let { trustManager(it.trustedFingerprint) }
+
     /** Set once by [disconnect] or [close]: nothing is reported after it, and a late CONNACK is dropped. */
     private val ended = AtomicBoolean(false)
 
@@ -42,6 +44,18 @@ internal class HiveMqttClient(
         .transportConfig()
         .socketConnectTimeout(mqttLink.connectTimeoutS.toLong(), TimeUnit.SECONDS)
         .mqttConnectTimeout(mqttLink.connectTimeoutS.toLong(), TimeUnit.SECONDS)
+        .let { b ->
+            if (trust == null) {
+                b
+            } else {
+                // Here, not on the client's own builder: after a transport config that one drops it, and connects in the clear.
+                // No host name verifier of our own: the client then has the engine check the name ("HTTPS").
+                b.sslConfig()
+                    .trustManagerFactory(trust.factory())
+                    .handshakeTimeout(mqttLink.connectTimeoutS.toLong(), TimeUnit.SECONDS)
+                    .applySslConfig()
+            }
+        }
         .applyTransportConfig()
         .addDisconnectedListener { ctx ->
             // A drop of a session that was up, not one this side ended.
@@ -50,7 +64,8 @@ internal class HiveMqttClient(
         .buildAsync()
 
     override suspend fun connect() {
-        if (options.tls != null) throw MqttConnectException(MqttFailure.Unreachable)
+        // Whatever the library made of the builder: a TLS broker never gets a sign-in in the clear.
+        if ((options.tls != null) != client.config.sslConfig.isPresent) throw MqttConnectException(MqttFailure.Unreachable)
         val will = options.will
         val connect = client.connectWith()
             .cleanStart(true)
@@ -84,7 +99,9 @@ internal class HiveMqttClient(
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            throw failureOf(e)
+            val refused = trust?.refused ?: throw failureOf(e)
+            val failure = if (options.tls?.trustedFingerprint == null) MqttFailure.CertificateUntrusted else MqttFailure.CertificateChanged
+            throw MqttConnectException(failure, refused, e)
         }
         up.set(true)
     }

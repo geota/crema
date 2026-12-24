@@ -31,6 +31,11 @@ data class MqttSecret(
     /** The broker it was confirmed for: it is sent to no other. */
     val broker: MqttBroker? = null,
     /**
+     * A password Crema made and showed, not confirmed for a broker yet: kept
+     * so it's still the one the user pasted after Crema restarts. Never sent.
+     */
+    val pending: String? = null,
+    /**
      * The kept password was lost (the key is gone: a reinstall, an
      * invalidated key): "Sign in again", and MQTT stays off.
      */
@@ -46,8 +51,14 @@ data class MqttSecret(
     /** The password for [broker], or null when none was confirmed for it. */
     fun passwordFor(broker: MqttBroker): String? = password.takeIf { this.broker == broker }
 
+    /**
+     * The password if the user, setting up [broker], may keep it: it stays
+     * with its host (the core's rule), and Connect then confirms it there.
+     */
+    fun carriedTo(broker: MqttBroker): String? = password?.takeIf { this.broker != null && MqttCore.carry(this.broker, broker).password }
+
     /** Never the password. */
-    override fun toString(): String = "MqttSecret(kept=${password != null}, lost=$lost, unopened=${unopened != null})"
+    override fun toString(): String = "MqttSecret(kept=${password != null}, pending=${pending != null}, lost=$lost, unopened=${unopened != null})"
 }
 
 /** Persistence for [MqttSecret]: an interface so the controller is testable in memory. */
@@ -67,14 +78,20 @@ interface MqttSecretStore {
  * user's own may start with [SecretBox.PREFIX].
  */
 internal fun MqttSecret.sealedWith(box: SecretBox): MqttSecret =
-    copy(password = password?.let(box::wrap) ?: unopened)
+    copy(password = password?.let(box::wrap) ?: unopened, pending = pending?.let(box::wrap))
 
 /** The in-memory form, and whether to save it again (a plaintext or lost one). */
 internal fun MqttSecret.openedWith(box: SecretBox): Pair<MqttSecret, Boolean> {
+    // One that doesn't open is made again; it was never in use.
+    val made = (box.openOrNull(pending) as? SecretBox.Opened.Value)?.value
+    return copy(pending = made).openedPassword(box)
+}
+
+private fun MqttSecret.openedPassword(box: SecretBox): Pair<MqttSecret, Boolean> {
     val stored = password ?: return this to false
     return when (val o = box.open(stored)) {
         is SecretBox.Opened.Value -> copy(password = o.value) to o.migrate
-        SecretBox.Opened.Lost -> MqttSecret(lost = true) to true
+        SecretBox.Opened.Lost -> MqttSecret(pending = pending, lost = true) to true
         SecretBox.Opened.Unavailable -> copy(password = null, unopened = stored) to false
     }
 }

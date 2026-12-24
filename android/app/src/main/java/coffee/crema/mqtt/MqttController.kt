@@ -17,6 +17,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /** The last shot this device recorded, and when it finished (wall clock). */
 data class MqttRecordedShot(val completedAtMs: Long, val shot: MqttLastShot)
@@ -40,6 +41,28 @@ interface MqttSessionPort {
 
     /** A line for the event log. Never a username or password. */
     fun log(line: String)
+}
+
+/** The password the setup's Connect goes with. */
+sealed interface MqttPasswordChoice {
+    data object None : MqttPasswordChoice
+
+    /** The one already kept, if it may go to this broker. */
+    data object Kept : MqttPasswordChoice
+
+    // Plain classes: a password never prints.
+    class Typed(val text: String) : MqttPasswordChoice
+
+    class Made(val text: String) : MqttPasswordChoice
+}
+
+sealed interface MqttConnectResult {
+    data class Connecting(val commandsWentOff: Boolean) : MqttConnectResult
+
+    /** The kept or shown password isn't this broker's. */
+    data object NoPassword : MqttConnectResult
+
+    data object NotStored : MqttConnectResult
 }
 
 /** Why the link isn't running although MQTT is on. */
@@ -87,10 +110,13 @@ class MqttController internal constructor(
 
     private var secret = MqttSecret()
 
-    /** Counts kept passwords: a new one restarts the link, and never sits in [running]. */
-    @Volatile private var passwordRevision = 0
+    /** Counts the starts the user asked for: each restarts the link, so a new password does without sitting in [running]. */
+    @Volatile private var startRevision = 0
     private val loaded = CompletableDeferred<Unit>()
     private val saveLock = Mutex()
+
+    /** Orders the password's writes, apart from [applyLock]: showing a new one doesn't wait for a connect. */
+    private val secretLock = Mutex()
 
     /** The id the link runs with: the DE1 it was started for. */
     @Volatile private var machineId: String? = null
@@ -118,36 +144,102 @@ class MqttController internal constructor(
 
     /** Change the settings (the page's rows), save them, and apply. [remove]: on turning off, take the entities out of Home Assistant. */
     fun update(remove: Boolean = false, change: (MqttShellSettings) -> MqttShellSettings) {
-        scope.launch(dispatcher) {
-            loaded.await()
-            // In force before anything that waits: a connect under way holds
-            // the apply lock, and "off" mustn't queue behind it.
-            val next = _settings.updateAndGet { change(it).checked() }
-            // Nor may that connect still publish what these no longer allow.
-            if (!next.enabled || machineId?.let { configKey(next, it) } != running) link.abandonConnect()
-            // The settings as they are by then: a later save never lands first.
-            val saved = saveLock.withLock { settingsStore.save(_settings.value) }
-            if (!saved) port.log("MQTT: couldn't save the settings")
-            apply(remove = remove && !next.enabled)
-        }
+        scope.launch(dispatcher) { updateNow(remove, change) }
+    }
+
+    private suspend fun updateNow(remove: Boolean = false, change: (MqttShellSettings) -> MqttShellSettings) {
+        loaded.await()
+        // In force before anything that waits: a connect under way holds
+        // the apply lock, and "off" mustn't queue behind it.
+        val next = _settings.updateAndGet { change(it).following(it) }
+        // Nor may that connect still publish what these no longer allow.
+        if (!next.enabled || machineId?.let { configKey(next, it) } != running) link.abandonConnect()
+        // The settings as they are by then: a later save never lands first.
+        val saved = saveLock.withLock { settingsStore.save(_settings.value) }
+        if (!saved) port.log("MQTT: couldn't save the settings")
+        apply(remove = remove && !next.enabled)
     }
 
     /**
-     * Keep [password] (sealed) for [broker], the one the user confirmed it
-     * for, then apply. False when it couldn't be stored.
+     * The setup's Connect: the broker and sign-in [change] names are the ones
+     * the user confirmed, so the password is kept (sealed) for that broker,
+     * MQTT goes on, and the link starts again even if nothing else changed.
+     * Nothing changes unless this returns [MqttConnectResult.Connecting].
      */
-    suspend fun keepPassword(password: String, broker: MqttBroker): Boolean {
-        val next = MqttSecret(password = password, broker = broker)
-        val saved = secretStore.save(next)
-        applyLock.withLock {
-            if (saved) {
-                secret = next
-                passwordRevision++
-                _passwordLost.value = false
+    suspend fun connect(password: MqttPasswordChoice, change: (MqttShellSettings) -> MqttShellSettings): MqttConnectResult = withContext(dispatcher) {
+        loaded.await()
+        val was = _settings.value
+        val next = change(was).following(was)
+        val text = when (password) {
+            MqttPasswordChoice.None -> null
+            MqttPasswordChoice.Kept -> carriedPassword(next.signIn, next.broker) ?: return@withContext MqttConnectResult.NoPassword
+            is MqttPasswordChoice.Typed -> password.text
+            // Shown in the setup: the one waiting, or the one this broker already has.
+            is MqttPasswordChoice.Made -> password.text
+                .takeIf { it == secret.pending || it == carriedPassword(next.signIn, next.broker) }
+                ?: return@withContext MqttConnectResult.NoPassword
+        }
+        if (!keep(if (text == null) MqttSecret() else MqttSecret(password = text, broker = next.broker))) return@withContext MqttConnectResult.NotStored
+        startRevision++
+        update { change(it).copy(enabled = true) }
+        MqttConnectResult.Connecting(commandsWentOff = was.publish.commands && !next.publish.commands)
+    }
+
+    /**
+     * Trust the certificate [question] shows, for its broker only, and connect
+     * again. Nothing is saved once the question is closed: MQTT went off or
+     * was erased, or the broker, or what it shows, changed meanwhile.
+     */
+    fun trust(question: MqttLinkStatus.Untrusted) {
+        scope.launch(dispatcher) {
+            if (link.status.value !== question) return@launch
+            val open = { s: MqttShellSettings -> s.enabled && s.tls && s.broker.host == question.host && s.port == question.port }
+            if (!open(_settings.value)) return@launch
+            updateNow { if (open(it)) it.copy(trusted = MqttTrust(question.host, question.port, question.fingerprint)) else it }
+        }
+    }
+
+    /** Try the broker again now, from the start. */
+    fun reconnect() {
+        scope.launch(dispatcher) {
+            startRevision++
+            apply()
+        }
+    }
+
+    /** The kept password, for the setup to offer at [broker] with [signIn]; null when it has to be typed or made again. */
+    suspend fun keptPassword(signIn: MqttSignIn, broker: MqttBroker): String? = withContext(dispatcher) {
+        loaded.await()
+        carriedPassword(signIn, broker)
+    }
+
+    /** One made by Crema isn't the user's own, nor the other way round. */
+    private fun carriedPassword(signIn: MqttSignIn, broker: MqttBroker): String? =
+        if (signIn == _settings.value.signIn) secret.carriedTo(broker) else null
+
+    /**
+     * The password Crema made for the setup, until Connect confirms it: the
+     * one shown before, or a new one ([fresh]). The one in use stays in use.
+     */
+    suspend fun madePassword(fresh: Boolean, make: () -> String): String = withContext(dispatcher) {
+        loaded.await()
+        secret.pending?.takeUnless { fresh } ?: make().also { made ->
+            // Not stored: still shown and usable, but forgotten if Crema stops first.
+            if (!keep(secret.copy(pending = made))) {
+                secret = secret.copy(pending = made)
+                port.log("MQTT: couldn't store the new password")
             }
         }
-        apply()
-        return saved
+    }
+
+    /** Store [next] and use it from now on. False, and unchanged, when it couldn't be stored. */
+    private suspend fun keep(next: MqttSecret): Boolean = secretLock.withLock {
+        secretStore.save(next).also { saved ->
+            if (saved) {
+                secret = next
+                _passwordLost.value = next.lost
+            }
+        }
     }
 
     /** Bring the link in line with the settings, the password and the DE1. */
@@ -191,7 +283,7 @@ class MqttController internal constructor(
 
     /** What a running link was started with, without the password: another one restarts it. */
     private fun configKey(s: MqttShellSettings, id: String): String =
-        listOf(s.broker, s.trustedFingerprint, s.signIn, s.signInUsername, passwordRevision, s.publish, id).toString()
+        listOf(s.broker, s.trustedFingerprint, s.signIn, s.signInUsername, startRevision, s.publish, id).toString()
 
     /** Stop for good (the session ends): Crema reads offline at once. */
     suspend fun stop() {
@@ -216,7 +308,10 @@ class MqttController internal constructor(
         }
         val left = mutableListOf<String>()
         if (!settingsStore.erase()) left += MqttSettingsStore.FILE_NAME
-        if (!secretStore.erase()) left += MqttCredentialStore.FILE_NAME
+        secretLock.withLock {
+            secret = MqttSecret()
+            if (!secretStore.erase()) left += MqttCredentialStore.FILE_NAME
+        }
         return left
     }
 

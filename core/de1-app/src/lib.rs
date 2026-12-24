@@ -666,6 +666,10 @@ struct UserSession {
     /// The Shot step the core prepared on the DE1 (§3.6): its profile is the
     /// desired one, with the step's values, until the run ends.
     recipe_prepared: Option<recipe_session::PreparedShot>,
+    /// The last body the shell sent for the prepared step's profile. The
+    /// step runs its frozen one; this is what comes back when the layer
+    /// comes off, so an edit saved meanwhile isn't undone (`shot_prepare`).
+    recipe_sent_profile: Option<CremaProfile>,
     /// The headless source that armed the run, if one did (§3.8).
     recipe_armed_by: Option<recipe_session::ArmedBy>,
     /// A pick of another profile asked to end the run, once its flows are
@@ -758,6 +762,7 @@ impl Default for UserSession {
             recipe_brew_selections: None,
             recipe_shot_profiles: std::collections::BTreeMap::new(),
             recipe_prepared: None,
+            recipe_sent_profile: None,
             recipe_armed_by: None,
             recipe_end_requested: false,
             recipe_close_pending: None,

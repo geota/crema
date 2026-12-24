@@ -1162,3 +1162,65 @@ fn a_retry_waits_two_seconds_doubling_to_a_minute() {
     assert_eq!(waits, [2, 4, 8, 16, 32, 60, 60, 60]);
     assert_eq!(mqtt_retry_delay_s(u32::MAX), 60);
 }
+
+#[test]
+fn a_password_and_commands_stay_with_their_broker() {
+    let at = |host: &str, port, tls| MqttBrokerAddress {
+        host: host.into(),
+        port,
+        tls,
+        path: None,
+    };
+    let carry = |from: Option<MqttBrokerAddress>, to| {
+        let c = mqtt_broker_carry(&MqttBrokerChange {
+            from,
+            to,
+            signed_in: true,
+            signs_in: true,
+        });
+        assert_eq!(c.password, c.commands);
+        c.password
+    };
+    let plain = at("broker.local", 1883, false);
+    let tls = at("broker.local", 8883, true);
+    assert!(carry(Some(plain.clone()), plain.clone()));
+    assert!(carry(Some(plain.clone()), at(" Broker.LOCAL", 1883, false)));
+    // Encrypted from now on, on whichever port.
+    assert!(carry(Some(plain.clone()), tls.clone()));
+    assert!(carry(Some(plain.clone()), at("broker.local", 1883, true)));
+    // In the clear after TLS, another port, another host, or none before.
+    assert!(!carry(Some(tls.clone()), plain.clone()));
+    assert!(!carry(Some(tls.clone()), at("broker.local", 1883, false)));
+    assert!(!carry(Some(tls.clone()), at("broker.local", 8884, true)));
+    assert!(!carry(Some(plain.clone()), at("broker.local", 1884, false)));
+    assert!(!carry(Some(plain.clone()), at("other.local", 1883, false)));
+    assert!(!carry(Some(plain.clone()), at("other.local", 8883, true)));
+    assert!(!carry(None, plain.clone()));
+    // Another path is another broker behind the same proxy.
+    let path = MqttBrokerAddress {
+        path: Some("/other".into()),
+        ..plain.clone()
+    };
+    assert!(!carry(Some(plain.clone()), path.clone()));
+    // Moving to TLS too.
+    let path_tls = MqttBrokerAddress {
+        port: 8883,
+        tls: true,
+        ..path.clone()
+    };
+    assert!(!carry(Some(plain), path_tls.clone()));
+    assert!(carry(Some(path), path_tls));
+}
+
+#[test]
+fn commands_go_off_when_crema_stops_signing_in() {
+    let at = r#"{"host":"broker.local","port":1883,"tls":false}"#;
+    let carry = |signed_in: bool, signs_in: bool| {
+        let json =
+            format!(r#"{{"from":{at},"to":{at},"signedIn":{signed_in},"signsIn":{signs_in}}}"#);
+        mqtt_broker_carry_json(&json).unwrap()
+    };
+    assert_eq!(carry(true, false), r#"{"password":true,"commands":false}"#);
+    assert_eq!(carry(false, false), r#"{"password":true,"commands":true}"#);
+    assert_eq!(carry(false, true), r#"{"password":true,"commands":true}"#);
+}

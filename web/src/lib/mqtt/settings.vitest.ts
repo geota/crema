@@ -26,7 +26,8 @@ describe('MqttSettingsStore', () => {
 
 	it("never writes back a field another tab changed", () => {
 		const a = new MqttSettingsStore();
-		a.update({ enabled: true, url: 'ws://192.168.1.10:1884', publish: { commands: true } });
+		a.update({ enabled: true, url: 'ws://192.168.1.10:1884' });
+		a.update({ publish: { commands: true } });
 		// Tab B loaded the record with commands on.
 		const b = new MqttSettingsStore();
 		expect(b.current.publish.commands).toBe(true);
@@ -40,7 +41,8 @@ describe('MqttSettingsStore', () => {
 
 	it('keeps MQTT and commands off after a failed save, until turned on again (#1295 review)', () => {
 		const s = new MqttSettingsStore();
-		s.update({ enabled: true, url: 'ws://192.168.1.10:1884', publish: { commands: true } });
+		s.update({ enabled: true, url: 'ws://192.168.1.10:1884' });
+		s.update({ publish: { commands: true } });
 		const old = JSON.parse(localStorage.getItem(MQTT_SETTINGS_KEY)!) as unknown;
 		const disk = fullDisk();
 		s.update({ publish: { commands: false } });
@@ -59,6 +61,30 @@ describe('MqttSettingsStore', () => {
 		// Saved, so another tab's later choice counts again.
 		otherTabSaved(old);
 		expect(s.current).toMatchObject({ enabled: true, publish: { commands: true } });
+	});
+
+	it('turns commands off for another broker, and holds that through a failed save (#827)', () => {
+		const s = new MqttSettingsStore();
+		s.update({ url: 'ws://broker.local:1884' });
+		s.update({ publish: { commands: true } });
+		const old = JSON.parse(localStorage.getItem(MQTT_SETTINGS_KEY)!) as unknown;
+		// The same broker, encrypted from now on: still allowed.
+		s.update({ url: 'wss://broker.local:8884' });
+		expect(s.current.publish.commands).toBe(true);
+		const disk = fullDisk();
+		s.update({ url: 'ws://other.local:1884' });
+		expect(s.current.publish.commands).toBe(false);
+		disk.mockRestore();
+		otherTabSaved(old);
+		expect(s.current.publish.commands).toBe(false);
+	});
+
+	it('takes another path for another broker, also from ws to wss (#827)', () => {
+		const s = new MqttSettingsStore();
+		s.update({ url: 'ws://broker.local:1884/one' });
+		s.update({ publish: { commands: true } });
+		s.update({ url: 'wss://broker.local:8884/two' });
+		expect(s.current.publish.commands).toBe(false);
 	});
 
 	it('turns each back on only when the user does (#1295 review)', () => {

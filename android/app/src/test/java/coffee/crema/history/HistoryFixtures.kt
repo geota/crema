@@ -40,7 +40,25 @@ internal object HistoryFixtures {
         )
     }
 
+    /**
+     * A profile as the core captures one (a built-in, in the wire shape the
+     * core reads), its title and target weight from [seed]: a row in the
+     * core's shape holds only a profile the core can read (#1262).
+     */
     fun profile(seed: Int) = JsonObject(
+        wireBuiltins[seed.mod(wireBuiltins.size)] + mapOf(
+            "title" to JsonPrimitive("Profile $seed"),
+            "target_weight" to JsonPrimitive(36.0 + seed % 4),
+        ),
+    )
+
+    private val wireBuiltins: List<JsonObject> by lazy {
+        (coffee.crema.ui.coreJson.parseToJsonElement(coffee.crema.core.builtinCremaProfiles()) as JsonArray)
+            .map { coffee.crema.ui.coreJson.parseToJsonElement(coffee.crema.core.cremaProfileToWire(it.toString())) as JsonObject }
+    }
+
+    /** A profile the core can't read (its steps lack the pump and the rest): an older or foreign shape. */
+    fun unreadableProfile(seed: Int) = JsonObject(
         mapOf(
             "title" to JsonPrimitive("Profile $seed"),
             "steps" to JsonArray(List(3) { s -> JsonObject(mapOf("name" to JsonPrimitive("step $s"), "pressure" to JsonPrimitive(6 + s))) }),

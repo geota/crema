@@ -66,6 +66,7 @@ use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
 
 use crate::machine_requests::{Initiator, MAX_HOLD};
+use crate::profile_sync::DesiredFrom;
 use crate::{CoreOutput, CremaCore, Event, ms_to_duration};
 
 /// How long a start waits for the DE1 to hold its profile.
@@ -379,21 +380,24 @@ pub(crate) struct ShotStarter {
 
 impl CremaCore {
     /// Start an espresso shot with `profile` and the Quick Controls overrides
-    /// `qc` — see the module docs.
+    /// `qc` — see the module docs. `profile` is the saved one, as the shell's
+    /// library has it.
     pub fn start_shot(
         &mut self,
         profile: &CremaProfile,
         qc: &CupChanges,
         now: Duration,
     ) -> StartShotResult {
-        self.start_shot_for(profile, qc, now, None)
+        self.start_shot_for(profile, Some(profile), qc, now, None)
     }
 
     /// [`start_shot`](Self::start_shot), for the recipe step `binding` was
-    /// tapped on if it came from the runner.
+    /// tapped on if it came from the runner. `saved` is the shell's saved
+    /// profile, `None` when `profile` came from the core's own state.
     pub(crate) fn start_shot_for(
         &mut self,
         profile: &CremaProfile,
+        saved: Option<&CremaProfile>,
         qc: &CupChanges,
         now: Duration,
         binding: Option<crate::recipe_session::StartBinding>,
@@ -446,7 +450,13 @@ impl CremaCore {
         // A start doesn't wait for the dial's settle (`DESIGN.md` §3.10),
         // and is the user there: a profile a resume restored uploads now.
         self.profile_sync.attended();
-        let desired = self.set_desired_profile_settling(Some(profile), qc, self.clock, false);
+        let desired = self.set_desired_profile_as(
+            Some(profile),
+            qc,
+            self.clock,
+            false,
+            DesiredFrom::Pick { saved },
+        );
         out.events.extend(desired.events);
         out.commands.extend(desired.commands);
         let status = self.profile_sync_status();
@@ -754,6 +764,18 @@ impl CremaCore {
     /// flush request.
     pub(crate) fn start_under_way(&self) -> bool {
         self.start_running() || self.request_held() || self.starter.flow_entry.is_some()
+    }
+
+    /// What the start on its way makes, if one is
+    /// ([`start_under_way`](Self::start_under_way)). A held power request
+    /// makes nothing.
+    pub(crate) fn starting_mode(&self) -> Option<de1_domain::session::ActiveMode> {
+        if self.start_running() {
+            return Some(de1_domain::session::ActiveMode::Espresso);
+        }
+        self.held_state()
+            .or_else(|| self.starter.flow_entry.map(|entry| entry.state))
+            .and_then(de1_domain::session::ActiveMode::of)
     }
 
     /// A start is past its sync stage: the profile sync must not upload.

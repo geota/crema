@@ -2386,6 +2386,19 @@ impl RecipeRun {
         }
     }
 
+    /// Leave an armed run for another pick (X69). Nothing was made, so it
+    /// ends with no close: no record, no History row and no debit. Whether
+    /// it did: a run in any other phase is left as it is.
+    pub fn disarm(&mut self) -> bool {
+        if self.phase != RunPhase::Armed {
+            return false;
+        }
+        self.phase = RunPhase::Ended;
+        self.end_reason = Some(end_reason::ENDED.to_owned());
+        self.flow = None;
+        true
+    }
+
     /// The run as JSON for the session blob (§3.14), written on every
     /// discrete change: no weight series, and its times on its own clock
     /// with when it was written on both.
@@ -2903,6 +2916,7 @@ impl RecipeRun {
                     .then(|| "Lift the cup or tare to start on the pour".to_owned())
             },
             armed_by: None,
+            flow_running: false,
         }
     }
 

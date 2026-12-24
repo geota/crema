@@ -301,6 +301,16 @@ pub enum RecipeActionError {
     Failed(String),
 }
 
+/// What `mode` refuses a pick for.
+pub(crate) fn mode_lock(mode: ActiveMode) -> PickLockReason {
+    match mode {
+        ActiveMode::Espresso => PickLockReason::Shot,
+        ActiveMode::Steam | ActiveMode::SteamRinse => PickLockReason::Steam,
+        ActiveMode::HotWater => PickLockReason::Water,
+        ActiveMode::Flush => PickLockReason::Flush,
+    }
+}
+
 impl RecipeActionError {
     pub(crate) fn refused(message: impl Into<String>) -> Self {
         Self::Refused(message.into())
@@ -1554,6 +1564,14 @@ impl CremaCore {
         }
     }
 
+    /// What runs on the DE1, a shot still settling its result included: the
+    /// run takes no input until it is over. A start only asked for, and a
+    /// hand clock, are none.
+    fn flow_lock(&self) -> Option<PickLock> {
+        self.pick_lock()
+            .filter(|lock| lock.reason != PickLockReason::Brew)
+    }
+
     /// Whether any selection may change right now. A hand clock locks only
     /// once started; an armed or parked recipe does not. Physical machine
     /// activity always wins, including a shot still settling its result.
@@ -1563,10 +1581,7 @@ impl CremaCore {
             .last_state
             .and_then(|state| ActiveMode::of(state.state));
         let reason = match machine_mode {
-            Some(ActiveMode::Espresso) => PickLockReason::Shot,
-            Some(ActiveMode::Steam | ActiveMode::SteamRinse) => PickLockReason::Steam,
-            Some(ActiveMode::HotWater) => PickLockReason::Water,
-            Some(ActiveMode::Flush) => PickLockReason::Flush,
+            Some(mode) => mode_lock(mode),
             None if self.shot_started.is_some() || self.post_shot_settle.is_some() => {
                 PickLockReason::Shot
             }
@@ -1594,6 +1609,7 @@ impl CremaCore {
             let view = RecipeRunView {
                 armed_by: self.recipe_armed_by(r.run_id()),
                 scale_note: self.run_scale_state().map(|s| r.dose_scale_note(s)),
+                flow_running: self.flow_lock().is_some(),
                 ..r.view(self.recipe_now(self.clock))
             };
             if !self.recipe_close_waits() {
@@ -1910,10 +1926,7 @@ impl CremaCore {
             at
         };
         // A flow on the DE1 says which ("Finish steaming first").
-        if let Some(lock) = self
-            .pick_lock()
-            .filter(|lock| lock.reason != PickLockReason::Brew)
-        {
+        if let Some(lock) = self.flow_lock() {
             return Err(RecipeActionError::refused(lock.note));
         }
         self.recipe_input_is_local()?;

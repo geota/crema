@@ -39,6 +39,7 @@ use de1_domain::{
     resolve_cup, switch_yield_mode,
 };
 
+use crate::profile_sync::DesiredFrom;
 use crate::{CoreOutput, CremaCore, Event};
 
 /// A `Cleaning` or `Calibrate` profile: it sets the cup aside.
@@ -433,7 +434,13 @@ impl CremaCore {
             .or_else(|| self.profile_sync.desired_profile().map(|(p, _)| p.clone()));
         if let Some(profile) = profile {
             let shell = self.user_session.shell_qc;
-            let o = self.set_desired_profile_settling(Some(&profile), &shell, now, true);
+            let o = self.set_desired_profile_as(
+                Some(&profile),
+                &shell,
+                now,
+                true,
+                DesiredFrom::Pick { saved },
+            );
             out.events.extend(o.events);
             out.commands.extend(o.commands);
         }
@@ -626,7 +633,8 @@ impl CremaCore {
             return;
         };
         let shell = self.user_session.shell_qc;
-        let o = self.set_desired_profile_as(Some(&profile), &shell, now, true, false);
+        let o =
+            self.set_desired_profile_as(Some(&profile), &shell, now, true, DesiredFrom::Refresh);
         out.events.extend(o.events);
         out.commands.extend(o.commands);
     }

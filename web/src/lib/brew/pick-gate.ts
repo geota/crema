@@ -1,6 +1,7 @@
 /**
  * The pick gate on the recipe boot (recipes-unified §3.4): the core's
- * `pick`, which reads its own lock and run, decides every pick there. The old
+ * `pick`, which reads its own lock and run, says there what a pick may do
+ * (`recipe-picks.ts` makes one). The old
  * facade keeps its rules (`brew_pick_lock`, `profile_load_verdict`), fed by
  * the shell, since its guided brews don't run on the core.
  *
@@ -28,7 +29,7 @@ export interface GateAnswer {
 	endsRun: boolean;
 }
 
-const CANT_CHECK = "Couldn't check what's running";
+export const CANT_CHECK = "Couldn't check what's running";
 
 export function gateAnswer(verdict: PickVerdict | null): GateAnswer {
 	if (verdict == null) return { allowed: false, message: CANT_CHECK, refusal: null, endsRun: false };
@@ -61,11 +62,11 @@ export function recipeBootPickLock(): BrewPickLock | null | undefined {
 }
 
 /**
- * A physical flow (a shot, steam, hot water, flush) runs, by the core's
- * gate: the run's Pause and Skip wait for it (the core refuses them then).
- * False on the facade.
+ * A physical flow (a shot, steam, hot water, flush) runs, by the core's view
+ * of the run: its Pause and Skip wait for it (the core refuses them then). A
+ * start still waiting for the group head is none, though the gate refuses
+ * picks from its tap on. False on the facade.
  */
 export function recipeFlowRunning(): boolean {
-	const a = recipeBootGate({ target: PickTarget.Recipe, id: '', origin: { kind: 'picker' } });
-	return a !== undefined && !a.allowed && a.refusal != null && a.refusal !== PickRefusal.Brew;
+	return bootedRecipeApp()?.localRecipeView?.flowRunning ?? false;
 }

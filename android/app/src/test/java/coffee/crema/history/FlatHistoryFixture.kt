@@ -62,4 +62,14 @@ object FlatHistoryFixture {
     }
 
     private fun bare(s: StoredShot) = s.copy(samples = emptyList(), profile = null, brewSeries = null)
+
+    /**
+     * [got] holds [expected], shot for shot in order, by [mismatch]'s rules:
+     * what the core's shape holds another way (the peaks it works out from
+     * the curve, a rating of 0, a null for an empty list) aside.
+     */
+    fun assertSameShots(expected: List<StoredShot>, got: List<StoredShot>, what: String) {
+        kotlin.test.assertEquals(expected.map { it.id }, got.map { it.id }, "$what: the shots")
+        for ((e, g) in expected.zip(got)) mismatch(g, e)?.let { kotlin.test.fail("$what: $it") }
+    }
 }

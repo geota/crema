@@ -8068,6 +8068,35 @@ export interface ModeTargets {
 	flushTimeS: number;
 }
 
+/** Where a broker is. */
+export interface MqttBrokerAddress {
+	host: string;
+	port: number;
+	/** Whether the connection is encrypted. */
+	tls: boolean;
+	/** The WebSocket path, on web. */
+	path?: string;
+}
+
+/** What the new broker keeps from the old one. */
+export interface MqttBrokerCarry {
+	/** The kept password may go to it; else it is typed again, or a new one made. */
+	password: boolean;
+	/** The commands switch stays as it is; else it goes off. */
+	commands: boolean;
+}
+
+/** [`mqtt_broker_carry`]'s request: the broker and sign-in before and after. */
+export interface MqttBrokerChange {
+	/** The broker confirmed before; `None` with none. */
+	from?: MqttBrokerAddress;
+	to: MqttBrokerAddress;
+	/** Whether Crema signed in (with a password) before. */
+	signedIn: boolean;
+	/** Whether it signs in now. */
+	signsIn: boolean;
+}
+
 /**
  * The MQTT settings the core reads. No credentials: the shells keep the
  * broker address, the username and the password, and the core never sees
@@ -9918,6 +9947,12 @@ export interface RecipeRunView {
 	 * "Armed by Home Assistant · Undo". `None` for a local arm.
 	 */
 	armedBy?: HeadlessSource;
+	/**
+	 * A shot, steam, hot water or a flush runs on the DE1, or a shot is
+	 * still settling: Pause and Skip wait for it. A start only asked for
+	 * doesn't count. It says nothing about whether a pick is allowed.
+	 */
+	flowRunning?: boolean;
 }
 
 /** The hub's last closed run. */

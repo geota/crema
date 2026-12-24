@@ -164,6 +164,12 @@ class MainActivity : ComponentActivity() {
         if (gatePassed) enterForeground()
     }
 
+    /** In front, over another app or beside it: the clipboard can be read again. */
+    override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
+        super.onTopResumedActivityChanged(isTopResumedActivity)
+        if (isTopResumedActivity && gatePassed) viewModel.clearCopiedPassword()
+    }
+
     override fun onUserInteraction() {
         super.onUserInteraction()
         if (gatePassed) viewModel.noteDisplayActivity()

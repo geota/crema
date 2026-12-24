@@ -66,6 +66,7 @@ class HistoryRowUpgradeTest {
         HistoryRowUpgrade.duringForTest = null
         HistoryRowUpgrade.batch = HistoryRowUpgrade.BATCH
         HistoryStore.freeSpaceForTest = null
+        HistoryAuthority.afterUpsert = { _, _ -> }
         runBlocking { stores.forEach { it.closeForTest() } }
         SafeFile.resetForTest()
     }
@@ -292,11 +293,9 @@ class HistoryRowUpgradeTest {
 
     @Test fun `a curve file that won't decode and a profile the core can't read are left out, and the old copy keeps both`() = runBlocking<Unit> {
         plantFixture()
-        // A shot whose profile the core can't read (no pump on its steps), saved by the flat writer.
-        HistoryStore.rowUpgradeEnabled = false
-        val odd = HistoryFixtures.rows(1, samplesPer = 6, start = 1_800_000_000_000L).single().copy(id = "odd-profile", profile = HistoryFixtures.profile(9))
-        store().also { it.loadAll(); it.save(listOf(odd)); it.closeForTest() }
-        HistoryStore.rowUpgradeEnabled = true
+        // A shot whose profile the core can't read (no pump on its steps), a flat row as the build before wrote it.
+        val odd = HistoryFixtures.rows(1, samplesPer = 6, start = 1_800_000_000_000L).single().copy(id = "odd-profile", profile = HistoryFixtures.unreadableProfile(9))
+        plantFlat(odd)
         // And a curve file that has gone bad.
         val damaged = fixtureShots().first { it.samples.isNotEmpty() }
         val gz = series(damaged.id).also { assertTrue(it.exists(), "its curve file") }
@@ -431,14 +430,14 @@ class HistoryRowUpgradeTest {
 
     @Test fun `a journal that can't drain holds the upgrade, and its line keeps the curve`() = runBlocking<Unit> {
         plantFixture()
-        // A line that kept its curve (its series file didn't write), and the disk still full.
+        // A line that kept its curve (its series file didn't write), and the truth file failing to take it.
         val pulled = HistoryFixtures.rows(1, samplesPer = 14, start = 1_800_000_000_000L).single().copy(id = "pulled-full", profile = readableProfile())
         journal.writeText(line(JournalEntry(put = pulled)))
-        SeriesFiles.beforeWrite = { throw java.io.IOException("No space left on device") }
+        HistoryAuthority.afterUpsert = { _, _ -> throw java.io.IOException("No space left on device") }
         try {
             boot().closeForTest()
         } finally {
-            SeriesFiles.beforeWrite = {}
+            HistoryAuthority.afterUpsert = { _, _ -> }
         }
         assertEquals(0, markerGeneration(), "held while the journal can't drain")
         assertTrue(journal.readText().contains(pulled.id), "the line stays")
@@ -449,16 +448,21 @@ class HistoryRowUpgradeTest {
 
     @Test fun `a journal line refused for what it holds is kept aside and the lines after it land`() = runBlocking<Unit> {
         plantFixture()
-        // A row the core wrote, which the flat writer refuses to replace.
-        val native = HistoryFixtures.rows(1, samplesPer = 6, start = 1_800_000_000_000L).single().copy(id = "native-row", profile = FlatHistoryFixture.shots().first { it.profile != null }.profile)
-        val b = HistoryDbBridge.openNow(db(0), HistoryDbBridge.options(HistoryRole.AUTHORITY))
-        try {
-            b.now { it.upsert(listOf(HistoryRowIn(wireShotJson(native, forBackup = true).toString(), null, false))) }
-        } finally {
-            b.now { it.closeAll() }
+        // A recipe shot the core writer saved before the upgrade (the rest flat), and a line that edits one of its recorded facts (#1034).
+        HistoryStore.rowUpgradeEnabled = false
+        val link = coreJson.parseToJsonElement("""{"runId":"run:example","stepId":"s_example","stepNo":1,"stepCount":1}""")
+        val run = """{"id":"run:example","recipeId":"recipe:example","recipeName":"Example recipe","recipe":{"v":99},"startedAt":10,"endedAt":20,"updatedAt":20,"status":"complete","parts":[{"kind":"shot","stepId":"s_example","status":"done","shotId":"captured"}]}"""
+        val captured = HistoryFixtures.rows(1, samplesPer = 6, start = 1_800_000_000_000L).single()
+            .copy(id = "captured", run = link, recipeName = "Example recipe", doseG = 18f, profile = readableProfile())
+        store().also { st ->
+            st.loadAll()
+            assertTrue(st.restoreRuns(listOf(run)))
+            assertTrue(st.save(listOf(captured)))
+            st.closeForTest()
         }
+        HistoryStore.rowUpgradeEnabled = true
         val after = fixtureShots()[5]
-        val refused = line(JournalEntry(put = native.copy(samples = emptyList(), notes = "flat edit")))
+        val refused = line(JournalEntry(put = captured.copy(samples = emptyList(), doseG = 1f)))
         journal.writeText(refused + line(JournalEntry(put = after.copy(samples = emptyList(), notes = "after it"))))
         val s = boot()
         assertEquals("after it", s.row(after.id)?.notes, "the line after it landed")
@@ -466,6 +470,7 @@ class HistoryRowUpgradeTest {
         assertEquals(1, s.takeRefusedChanges(), "said, for History's notice")
         assertEquals(0, s.takeRefusedChanges(), "once")
         assertEquals(1, markerGeneration(), "and the upgrade went ahead: ${s.lastError}")
+        assertEquals(18f, s.row(captured.id)?.doseG, "the recorded fact as captured")
     }
 
     @Test fun `short of space, the upgrade waits for more, and a disk that fills part-way leaves no copy`() = runBlocking<Unit> {
@@ -513,9 +518,9 @@ class HistoryRowUpgradeTest {
         } finally {
             SeriesFiles.beforeWrite = {}
         }
-        // Killed now, before any retry: the journal's line holds the curve.
-        val kept = journal.readLines().filter { it.isNotBlank() }.map { coreJson.decodeFromString(JournalEntry.serializer(), it) }.filter { it.put?.id == pulled.id }
-        assertTrue(kept.any { it.put!!.samples == pulled.samples }, "the line keeps the curve")
+        // The journal's line kept the curve, and the switch put it in the row: no series file needed.
+        assertEquals(1, markerGeneration(), "switched: ${s.lastError}")
+        assertWhole(s, fixtureShots() + pulled)
         s.closeForTest()
         val again = boot()
         assertWhole(again, fixtureShots() + pulled)
@@ -584,8 +589,8 @@ class HistoryRowUpgradeTest {
         assertWhole(s, fixtureShots())
     }
 
-    @Test fun `the upgrade stays off in this build`() {
-        assertEquals(false, HistoryStore.ROW_UPGRADE_IN_BUILD, "it turns on with the writer that keeps rows in the core's shape")
+    @Test fun `the upgrade is on in this build`() {
+        assertEquals(true, HistoryStore.ROW_UPGRADE_IN_BUILD, "with the one writer, which keeps rows in the core's shape")
     }
 
 }
