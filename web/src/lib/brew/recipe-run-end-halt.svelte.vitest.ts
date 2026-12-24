@@ -1,8 +1,9 @@
 /**
  * A capture failure is no refusal (Codex review of #1057, C): End on an
  * imported recipe whose later step this app doesn't know has no run-only
- * summary, and history refuses such a close. That is logged, never shown as
- * an ordinary message.
+ * summary, and history refuses such a close. The reason is logged, never shown
+ * as an ordinary message; the person is told once, in the core's plain words,
+ * that the record couldn't be saved (#1323).
  * Its own file: the local recipe session is one per module load.
  */
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
@@ -28,7 +29,7 @@ const RECIPE = { v: 1, id: 'recipe:imported-shake', name: 'Imported', createdAt:
 	{ id: 's_shake001', group: 'hand', kind: 'shake' }
 ] };
 
-test('an End that history refuses is logged, and stops no recipe input', async () => {
+test('an End that history refuses is logged and said once, and stops no recipe input', async () => {
 	journalFile();
 	const disk = memoryDisk();
 	const env = new Env({ engine: (ctx) => disk.engine(ctx), onKill: (ctx) => disk.kill(ctx), recipeJournal: () => recipeJournal.read() });
@@ -68,7 +69,7 @@ test('an End that history refuses is logged, and stops no recipe input', async (
 		expect(app.localRecipeView?.phase).not.toBe(RunPhase.Running);
 		await saved(app);
 		expect(app.localRecipeStopped).toBe(false);
-		expect(toasts().slice(before)).toEqual([]);
+		expect(toasts().slice(before).map((t) => t.message)).toEqual(['The recipe’s record couldn’t be saved']);
 		// History refuses a close with no row of its own: the log says so, and
 		// the run is back as history has it.
 		const log = app.state.current.eventLog.map((l) => l.text);
