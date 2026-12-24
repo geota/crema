@@ -8361,6 +8361,8 @@ export interface MqttLinkConstants {
 	connectTimeoutS: number;
 	/** [`ID_POLL_MS`]. */
 	idPollMs: number;
+	/** [`STABLE_SESSION_S`]. */
+	stableSessionS: number;
 	/** Random bytes a shell draws for a password Crema makes ([`PASSWORD_CHARS`]). */
 	passwordBytes: number;
 	/** [`COMMANDS_OFF`]. */

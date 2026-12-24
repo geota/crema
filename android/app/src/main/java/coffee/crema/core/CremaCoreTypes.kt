@@ -8672,6 +8672,8 @@ data class MqttLinkConstants (
 	val connectTimeoutS: UInt,
 	/// [`ID_POLL_MS`].
 	val idPollMs: UInt,
+	/// [`STABLE_SESSION_S`].
+	val stableSessionS: UInt,
 	/// Random bytes a shell draws for a password Crema makes ([`PASSWORD_CHARS`]).
 	val passwordBytes: UInt,
 	/// [`COMMANDS_OFF`].

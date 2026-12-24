@@ -72,6 +72,7 @@ class MqttController internal constructor(
     connector: MqttConnector,
     core: MqttCoreBridges = MqttCore,
     private val now: () -> Long = System::currentTimeMillis,
+    elapsed: () -> Long = android.os.SystemClock::elapsedRealtime,
     private val idPollMs: Long = mqttLink.idPollMs.toLong(),
 ) {
     private val _settings = MutableStateFlow(MqttShellSettings())
@@ -100,7 +101,7 @@ class MqttController internal constructor(
     private val applyLock = Mutex()
     private var idPoll: Job? = null
 
-    val link = MqttLink(scope, dispatcher, connector, host(), core, now)
+    val link = MqttLink(scope, dispatcher, connector, host(), core, now, elapsed)
 
     /** Load the settings and the password, then start if MQTT is on. */
     fun start() {
@@ -122,6 +123,8 @@ class MqttController internal constructor(
             // In force before anything that waits: a connect under way holds
             // the apply lock, and "off" mustn't queue behind it.
             val next = _settings.updateAndGet { change(it).checked() }
+            // Nor may that connect still publish what these no longer allow.
+            if (!next.enabled || machineId?.let { configKey(next, it) } != running) link.abandonConnect()
             // The settings as they are by then: a later save never lands first.
             val saved = saveLock.withLock { settingsStore.save(_settings.value) }
             if (!saved) port.log("MQTT: couldn't save the settings")
@@ -202,6 +205,7 @@ class MqttController internal constructor(
     /** Erase all data: off, and nothing kept. The files that remain, if any. */
     suspend fun eraseStored(): List<String> {
         _settings.value = MqttShellSettings()
+        link.abandonConnect()
         applyLock.withLock {
             stopPolling()
             link.stop(remove = false)

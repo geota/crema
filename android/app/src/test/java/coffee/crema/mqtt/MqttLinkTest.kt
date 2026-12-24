@@ -12,6 +12,7 @@ import coffee.crema.core.MqttPublished
 import coffee.crema.core.MqttReadiness
 import coffee.crema.core.MqttSettings
 import coffee.crema.core.Publication
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -107,6 +108,9 @@ class MqttLinkTest {
         val ran = mutableListOf<MqttCommand>()
         var authorizedAtRun: (() -> Boolean)? = null
         var answer: String? = null
+
+        /** Set: a command waits for it. */
+        var gate: CompletableDeferred<Unit>? = null
         val lines = mutableListOf<String>()
 
         override fun inputs(nowMs: Long) = MqttInputs(
@@ -117,6 +121,7 @@ class MqttLinkTest {
 
         override suspend fun run(command: MqttCommand, authorized: () -> Boolean): String? {
             ran += command
+            gate?.await()
             authorizedAtRun = authorized
             return answer
         }
@@ -132,9 +137,7 @@ class MqttLinkTest {
         val clients = mutableListOf<FakeClient>()
         val options = mutableListOf<MqttClientOptions>()
         val dispatcher = StandardTestDispatcher(scope.testScheduler)
-        val link = MqttLink(scope.backgroundScope, dispatcher, { o, e -> options += o; FakeClient(e, fail).also { clients += it } }, host, core) {
-            scope.testScheduler.currentTime
-        }
+        val link = MqttLink(scope.backgroundScope, dispatcher, { o, e -> options += o; FakeClient(e, fail).also { clients += it } }, host, core, { scope.testScheduler.currentTime }, { scope.testScheduler.currentTime })
     }
 
     private fun config(s: MqttSettings = settings) =
@@ -228,6 +231,51 @@ class MqttLinkTest {
         runCurrent()
         assertEquals(4, (r.link.status.value as MqttLinkStatus.Retrying).inS)
         assertEquals(60, MqttLink.retryDelayS(20))
+    }
+
+    @Test fun `a flood is cut to what may wait, and a command that waited too long is refused`() = runTest {
+        val r = Rig(this)
+        r.link.start(config())
+        runCurrent()
+        val events = r.clients.single().events
+        fun on() = events.onMessage("crema/de1-test/power/set", "ON".toByteArray(), retained = false)
+        r.core.answer = MqttInbound.NotOurs
+        repeat(1_000) { on() }
+        runCurrent()
+        // The reader takes the first; the rest of what fits waits behind it.
+        assertEquals(MqttLink.INBOX + 1, r.core.parsed.size)
+        assertEquals(1, r.host.lines.count { "dropped" in it })
+        // One at the DE1, one behind it for longer than a command may wait.
+        r.core.answer = MqttInbound.Run(MqttInboundRunInner(MqttCommand.WakeIfAsleep))
+        r.host.gate = CompletableDeferred()
+        on()
+        runCurrent()
+        on()
+        advanceTimeBy(MqttLink.MAX_WAIT_MS + 1)
+        r.host.gate?.complete(Unit)
+        runCurrent()
+        assertEquals(1, r.host.ran.size)
+        assertEquals(listOf(MqttLink.TOO_LATE), r.core.refusals)
+        on()
+        runCurrent()
+        assertEquals(2, r.host.ran.size)
+    }
+
+    @Test fun `only a session that lasted a minute starts the waits over`() = runTest {
+        val r = Rig(this)
+        r.link.start(config())
+        runCurrent()
+        fun dropAfter(ms: Long): Int {
+            advanceTimeBy(ms)
+            r.clients.last().events.onLost()
+            runCurrent()
+            val inS = assertIs<MqttLinkStatus.Retrying>(r.link.status.value).inS
+            advanceTimeBy(inS * 1000L)
+            runCurrent()
+            return inS
+        }
+        assertEquals(listOf(2, 4, 8), listOf(dropAfter(5_000), dropAfter(5_000), dropAfter(59_999)))
+        assertEquals(2, dropAfter(60_000))
     }
 
     @Test fun `an untrusted certificate stops trying until the user trusts it`() = runTest {

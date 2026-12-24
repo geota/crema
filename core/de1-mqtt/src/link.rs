@@ -21,6 +21,9 @@ pub const ID_POLL_MS: u32 = 3_000;
 pub const FIRST_RETRY_S: u32 = 2;
 /// The longest wait before connecting again (s).
 pub const MAX_RETRY_S: u32 = 60;
+/// How long a session must last (s) before a drop starts the waits over at
+/// [`FIRST_RETRY_S`]: a broker that keeps dropping Crema isn't asked every 2 s.
+pub const STABLE_SESSION_S: u32 = 60;
 /// The refusal when commands went off, or the link a command came on
 /// ended, before the command ran.
 pub const COMMANDS_OFF: &str = "Commands are off in Crema";
@@ -46,6 +49,8 @@ pub struct MqttLinkConstants {
     pub connect_timeout_s: u32,
     /// [`ID_POLL_MS`].
     pub id_poll_ms: u32,
+    /// [`STABLE_SESSION_S`].
+    pub stable_session_s: u32,
     /// Random bytes a shell draws for a password Crema makes ([`PASSWORD_CHARS`]).
     pub password_bytes: u32,
     /// [`COMMANDS_OFF`].
@@ -65,6 +70,7 @@ pub fn mqtt_link_constants() -> MqttLinkConstants {
         keep_alive_s: KEEP_ALIVE_S,
         connect_timeout_s: CONNECT_TIMEOUT_S,
         id_poll_ms: ID_POLL_MS,
+        stable_session_s: STABLE_SESSION_S,
         password_bytes: u32::try_from(PASSWORD_CHARS).unwrap_or(u32::MAX),
         commands_off: COMMANDS_OFF.to_owned(),
         busy: BUSY.to_owned(),

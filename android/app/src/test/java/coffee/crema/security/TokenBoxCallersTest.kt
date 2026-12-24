@@ -6,6 +6,9 @@ import coffee.crema.decent.DecentStore
 import coffee.crema.drive.DriveState
 import coffee.crema.drive.DriveStore
 import coffee.crema.drive.DriveTokenSet
+import coffee.crema.mqtt.MqttCredentialStore
+import coffee.crema.mqtt.MqttSecret
+import coffee.crema.mqtt.sealedWith
 import coffee.crema.visualizer.TokenSet
 import coffee.crema.visualizer.VisualizerAccount
 import coffee.crema.visualizer.VisualizerState
@@ -55,6 +58,18 @@ class TokenBoxCallersTest {
     }
 
     private fun file(name: String) = File(dir, name)
+
+    @Test
+    fun `a broker password that looks sealed is sealed all the same`() = runBlocking {
+        val typed = "sb1:pw-placeholder"
+        val store = MqttCredentialStore(context, json, box)
+        assertTrue(store.save(MqttSecret(password = typed)))
+        assertFalse("pw-placeholder" in file("mqtt.json").readText())
+        assertEquals(typed, store.load().password)
+        // One the keystore couldn't open is written back as it was.
+        val sealed = MqttSecret(password = typed).sealedWith(box).password
+        assertEquals(sealed, MqttSecret(unopened = sealed).sealedWith(box).password)
+    }
 
     private fun loseKey() {
         keystore.keys.remove(DeviceSecretBox.TOKEN_ALIAS)

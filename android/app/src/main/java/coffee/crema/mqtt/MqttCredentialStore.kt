@@ -61,9 +61,13 @@ interface MqttSecretStore {
     suspend fun erase(): Boolean
 }
 
-/** The at-rest form: the password sealed (or the unopened one kept). Idempotent. */
+/**
+ * The at-rest form: the password sealed (or the unopened one kept). Always
+ * sealed, whatever it looks like: [password] is plaintext in memory, and the
+ * user's own may start with [SecretBox.PREFIX].
+ */
 internal fun MqttSecret.sealedWith(box: SecretBox): MqttSecret =
-    copy(password = password?.let { if (SecretBox.isWrapped(it)) it else box.wrap(it) } ?: unopened)
+    copy(password = password?.let(box::wrap) ?: unopened)
 
 /** The in-memory form, and whether to save it again (a plaintext or lost one). */
 internal fun MqttSecret.openedWith(box: SecretBox): Pair<MqttSecret, Boolean> {

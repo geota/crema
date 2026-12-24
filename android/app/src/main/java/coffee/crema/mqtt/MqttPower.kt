@@ -50,6 +50,12 @@ internal class MqttPower(
     /** The DE1 state byte this link heard last ([coffee.crema.ble.De1BleManager.latestStateByte]). */
     private val latestState: () -> Int?,
     private val now: () -> Long,
+    /**
+     * A sleep is accepted and about to be written: a deliberate one, so the
+     * DE1's Sleep report doesn't raise the screensaver. Told before the write,
+     * so that report can't come first.
+     */
+    private val sleepAccepted: () -> Unit,
     private val writeWaitMs: Long = WRITE_WAIT_MS,
 ) {
     private var tokens = 0L
@@ -106,7 +112,9 @@ internal class MqttPower(
             apply(admitted.output)
             return null
         }
-        val written = write(admitted.output, SLEEP_FROM, authorized) { core.acceptSleep(token, now()) }
+        val written = write(admitted.output, SLEEP_FROM, authorized) {
+            core.acceptSleep(token, now()).also { if (it) sleepAccepted() }
+        }
         core.cancel(intent)
         return if (written) null else "The DE1 got busy before the sleep went out"
     }

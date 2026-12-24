@@ -150,12 +150,14 @@ class MqttControllerTest {
                 apply = {},
                 latestState = { 0x00 },
                 now = { 0L },
+                sleepAccepted = {},
             ),
             settingsStore = settingsStore,
             secretStore = secrets,
             connector = { o, e -> Client(e, o, gate).also { clients += it } },
             core = core,
             now = { scope.testScheduler.currentTime },
+            elapsed = { scope.testScheduler.currentTime },
         )
     }
 
@@ -263,6 +265,24 @@ class MqttControllerTest {
         assertFalse(r.controller.settings.value.publish.commands)
         assertFalse(r.settingsStore.value.publish.commands)
         r.gate?.complete(Unit)
+    }
+
+    @Test fun `a CONNACK after MQTT went off publishes nothing`() = runTest {
+        for (change in listOf<(MqttShellSettings) -> MqttShellSettings>({ it.copy(enabled = false) }, { it.copy(host = "other.local") })) {
+            val r = Rig(this, on)
+            val connack = CompletableDeferred<Unit>()
+            r.gate = connack
+            r.controller.start()
+            runCurrent()
+            // The save is slow too: the change holds before it lands.
+            r.settingsStore.gate = CompletableDeferred()
+            r.controller.update(change = change)
+            runCurrent()
+            connack.complete(Unit)
+            runCurrent()
+            assertTrue(r.clients.single().published.isEmpty())
+            assertEquals(MqttLinkStatus.Off, r.controller.link.status.value)
+        }
     }
 
     @Test fun `any change of the settings ends a command waiting for its write`() = runTest {

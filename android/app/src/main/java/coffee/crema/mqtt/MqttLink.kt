@@ -11,6 +11,7 @@ import coffee.crema.ui.CoreLane.Companion.failureLabel
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -18,6 +19,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 
 /*
  * The broker link (#827), the Android twin of the web's `link.svelte.ts`:
@@ -98,6 +100,8 @@ class MqttLink(
     private val host: MqttLinkHost,
     private val core: MqttCoreBridges = MqttCore,
     private val now: () -> Long = System::currentTimeMillis,
+    /** A clock that never jumps, for a message's age and a session's length (ms). */
+    private val elapsed: () -> Long = android.os.SystemClock::elapsedRealtime,
 ) {
     private val _status = MutableStateFlow<MqttLinkStatus>(MqttLinkStatus.Off)
     val status: StateFlow<MqttLinkStatus> = _status.asStateFlow()
@@ -112,6 +116,12 @@ class MqttLink(
     private var generation = 0
     private var attempt = 0
     private var connected = false
+    private var connectedAt = 0L
+
+    /** What the session up now has still to read. */
+    private var inbox: Channel<Message>? = null
+
+    private class Message(val topic: String, val payload: ByteArray, val retained: Boolean, val arrivedAt: Long)
 
     /** Bumped at each connect. */
     @Volatile private var sessionCount = 0
@@ -171,6 +181,17 @@ class MqttLink(
     }
 
     /**
+     * Give up a connect under way, or the wait for the next one, at once: its
+     * settings no longer hold, so a CONNACK that still comes publishes
+     * nothing. A session that is up stays, for [stop] or [start] to end.
+     */
+    suspend fun abandonConnect() = withContext(dispatcher) {
+        if (connected || config == null) return@withContext
+        close()
+        _status.value = MqttLinkStatus.Off
+    }
+
+    /**
      * The session ends (its scope is gone): drop the connection now, from
      * any thread. The broker publishes the will.
      */
@@ -190,6 +211,10 @@ class MqttLink(
         tickJob?.cancel()
         retryJob = null
         tickJob = null
+        // Closed, not cancelled: a command at its write runs on, to withdraw
+        // its power request. What still waits is dropped unread.
+        inbox?.close()
+        inbox = null
         val c = client
         client = null
         c?.close()
@@ -199,6 +224,7 @@ class MqttLink(
         val cfg = config ?: return
         val gen = ++generation
         _status.value = MqttLinkStatus.Connecting
+        val messages = Channel<Message>(INBOX)
         val c: MqttClientPort
         try {
             val will = core.will(cfg.settings, cfg.machineId)
@@ -216,7 +242,7 @@ class MqttLink(
                     will = will,
                     maxPacket = mqttLink.maxPacket.toInt(),
                 ),
-                events(gen),
+                events(gen, messages),
             )
         } catch (e: Exception) {
             host.log("MQTT: couldn't start the client (${failureLabel(e)})")
@@ -234,7 +260,8 @@ class MqttLink(
         } catch (e: Exception) {
             MqttConnectException(MqttFailure.Unreachable, cause = e)
         }
-        if (gen != generation) {
+        // Given up meanwhile ([abandonConnect], [closeNow]): nothing goes out.
+        if (gen != generation || client !== c) {
             c.close()
             return
         }
@@ -256,21 +283,27 @@ class MqttLink(
         sessionCount++
         if (reachedAtMs == null) reachedAtMs = now()
         sessionUp = true
-        attempt = 0
+        connectedAt = elapsed()
+        inbox = messages
         onConnected(c, cfg, gen)
+        // One at a time, in the order they came.
+        scope.launch(dispatcher) {
+            for (m in messages) if (gen == generation && client === c && connected) onMessage(c, cfg, m)
+        }
     }
 
-    private fun events(gen: Int) = object : MqttClientEvents {
+    private fun events(gen: Int, messages: Channel<Message>) = object : MqttClientEvents {
+        private val dropped = AtomicBoolean(false)
+
         override fun onMessage(topic: String, payload: ByteArray, retained: Boolean) {
             // Past the core's cap only the length matters: at most one byte
             // more crosses the bridge, for the core to refuse unread.
             val cap = mqttLink.maxPayload.toInt() + 1
             val bytes = if (payload.size > cap) payload.copyOf(cap) else payload
-            scope.launch(dispatcher) {
-                val c = client
-                val cfg = config
-                if (gen != generation || c == null || cfg == null || !connected) return@launch
-                onMessage(c, cfg, topic, bytes, retained)
+            val sent = messages.trySend(Message(topic, bytes, retained, elapsed()))
+            // Said once a session: a flood mustn't fill the event log too.
+            if (sent.isFailure && !sent.isClosed && dropped.compareAndSet(false, true)) {
+                host.log("MQTT: too many messages at once, some were dropped")
             }
         }
 
@@ -280,9 +313,12 @@ class MqttLink(
             scope.launch(dispatcher) {
                 if (gen != generation) return@launch
                 val c = client
+                if (connected && elapsed() - connectedAt >= mqttLink.stableSessionS.toLong() * 1000L) attempt = 0
                 connected = false
                 tickJob?.cancel()
                 tickJob = null
+                messages.close()
+                inbox = null
                 client = null
                 c?.close()
                 retry(gen, MqttRetryReason.Unreachable)
@@ -359,9 +395,10 @@ class MqttLink(
         }
     }
 
-    private suspend fun onMessage(c: MqttClientPort, cfg: MqttLinkConfig, topic: String, payload: ByteArray, retained: Boolean) {
+    private suspend fun onMessage(c: MqttClientPort, cfg: MqttLinkConfig, message: Message) {
+        val topic = message.topic
         val inbound = try {
-            core.parse(cfg.settings, cfg.machineId, host.inputs(now()), emptyList(), topic, payload, retained)
+            core.parse(cfg.settings, cfg.machineId, host.inputs(now()), emptyList(), topic, message.payload, message.retained)
         } catch (e: Exception) {
             host.log("MQTT: couldn't read a message (${failureLabel(e)})")
             return
@@ -373,7 +410,7 @@ class MqttLink(
                 val session = this.session
                 val authorized = { session != null && this.session == session && config === cfg && cfg.settings.commands }
                 val refusal = try {
-                    host.run(command, authorized)
+                    if (elapsed() - message.arrivedAt > MAX_WAIT_MS) TOO_LATE else host.run(command, authorized)
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -413,6 +450,13 @@ class MqttLink(
     companion object {
         /** How often the core's diff runs while connected. */
         const val TICK_MS = 1000L
+
+        /** How many messages wait their turn; more are dropped. A hub sends one at a time. */
+        const val INBOX = 16
+
+        /** How long a command may wait its turn: later, the DE1 may no longer be as the hub saw it. */
+        const val MAX_WAIT_MS = 5_000L
+        const val TOO_LATE = "It waited too long"
 
         /** The delay before retry number [attempt] (0-based), seconds: the core's back-off. */
         fun retryDelayS(attempt: Int): Int = coffee.crema.core.mqttRetryDelayS(attempt.coerceAtLeast(0).toUInt()).toInt()

@@ -56,12 +56,16 @@ class MqttPowerTest {
         }
     }
 
+    /** How many writes had gone out at each mark of a deliberate sleep. */
+    private val marked = mutableListOf<Int>()
+
     private fun power(core: FakeCore, lane: FakeLane, state: () -> Int?) = MqttPower(
         core = core,
         deliver = lane::deliver,
         apply = { lane.applied += it },
         latestState = state,
         now = { 1000L },
+        sleepAccepted = { marked += lane.written.size },
     )
 
     @Test fun `a wake goes out to a DE1 still asleep, and its intent is withdrawn after`() = runTest {
@@ -94,6 +98,7 @@ class MqttPowerTest {
         assertTrue(lane.written.isEmpty())
         // Never accepted at transport entry, and withdrawn.
         assertTrue(core.accepted.isEmpty())
+        assertTrue(marked.isEmpty())
         assertEquals(listOf(8u), core.cancelled)
     }
 
@@ -103,6 +108,8 @@ class MqttPowerTest {
         assertNull(power(core, lane) { 0x02 }.run(wake = false) { true })
         assertEquals(listOf("sleep"), lane.written)
         assertEquals(1, core.accepted.size)
+        // Marked as deliberate just before it went out.
+        assertEquals(listOf(0), marked)
         assertEquals(listOf(8u), core.cancelled)
     }
 
@@ -159,7 +166,7 @@ class MqttPowerTest {
     @Test fun `a write that never reaches its turn is given up and dropped when it does`() = runTest {
         val core = FakeCore()
         var held: (() -> Boolean)? = null
-        val p = MqttPower(core, deliver = { _, guard, _ -> held = guard }, apply = {}, latestState = { 0x00 }, now = { 0L }, writeWaitMs = 10)
+        val p = MqttPower(core, deliver = { _, guard, _ -> held = guard }, apply = {}, latestState = { 0x00 }, now = { 0L }, sleepAccepted = {}, writeWaitMs = 10)
         assertEquals("The DE1 changed before the wake went out", p.run(wake = true) { true })
         assertEquals(listOf(7u), core.cancelled)
         // Its turn comes after the wait ended: nothing goes.

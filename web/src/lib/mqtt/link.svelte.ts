@@ -187,6 +187,7 @@ export class MqttLink {
 	#generation = 0;
 	#attempt = 0;
 	#connected = false;
+	#connectedAt = 0;
 	/** Bumped at each connect: a session the broker link had. */
 	#session = 0;
 	#authRefused = false;
@@ -294,7 +295,7 @@ export class MqttLink {
 			if (generation !== this.#generation) return;
 			this.#connected = true;
 			this.#session += 1;
-			this.#attempt = 0;
+			this.#connectedAt = this.#clock.now();
 			this.#onConnected(client, config);
 		});
 		client.on('message', (topic, payload, packet) => {
@@ -307,6 +308,9 @@ export class MqttLink {
 		});
 		client.on('close', () => {
 			if (generation !== this.#generation) return;
+			// Only a session that lasted starts the waits over: a broker that
+			// keeps dropping Crema isn't asked again every 2 s.
+			if (this.#connected && this.#clock.now() - this.#connectedAt >= mqttLink().stableSessionS * 1000) this.#attempt = 0;
 			this.#connected = false;
 			if (this.#tick !== null) this.#clock.clearInterval(this.#tick);
 			this.#tick = null;

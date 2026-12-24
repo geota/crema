@@ -1148,6 +1148,7 @@ fn the_link_constants_are_the_crate_limits_and_the_spec_timings() {
     assert_eq!(c.busy, "Not while the DE1 is busy");
     let json: serde_json::Value = serde_json::from_str(&mqtt_link_constants_json()).unwrap();
     assert_eq!(json["maxPayload"], 256);
+    assert_eq!(json["stableSessionS"], 60);
     assert_eq!(json["commandsOff"], "Commands are off in Crema");
     assert_eq!(
         json["noPicks"],

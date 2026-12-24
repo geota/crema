@@ -391,6 +391,7 @@ class MainViewModel @JvmOverloads constructor(
                 apply = { output -> lane.deliver(output) },
                 latestState = { ble.latestStateByte },
                 now = { android.os.SystemClock.elapsedRealtime() },
+                sleepAccepted = { presence.markAppSleepRequest() },
             ),
             settingsStore = coffee.crema.mqtt.MqttSettingsStore(getApplication(), json),
             secretStore = coffee.crema.mqtt.MqttCredentialStore(getApplication(), json),

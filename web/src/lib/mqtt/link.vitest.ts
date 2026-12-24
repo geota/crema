@@ -245,6 +245,25 @@ describe('MqttLink', () => {
 		expect(r.link.status).toMatchObject({ kind: 'retrying', reason: 'unreachable', inS: 4 });
 	});
 
+	it('starts the waits over only after a session that lasted a minute', async () => {
+		await connected(r);
+		r.clock.advance(5_000);
+		r.clients[0].emit('close');
+		expect(r.link.status).toMatchObject({ kind: 'retrying', inS: 2 });
+		r.clock.advance(2_000);
+		const second = await opened(r, 2);
+		second.emit('connect');
+		r.clock.advance(59_999);
+		second.emit('close');
+		expect(r.link.status).toMatchObject({ kind: 'retrying', inS: 4 });
+		r.clock.advance(4_000);
+		const third = await opened(r, 3);
+		third.emit('connect');
+		r.clock.advance(60_000);
+		third.emit('close');
+		expect(r.link.status).toMatchObject({ kind: 'retrying', inS: 2 });
+	});
+
 	it('says when the broker refuses the sign-in, and keeps retrying', async () => {
 		r.link.start({ url: 'ws://192.168.1.10:1884', username: 'crema-web', password: PASSWORD, settings, machineId: ID });
 		await opened(r, 1);
