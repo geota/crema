@@ -16,13 +16,12 @@
  * any tab apply here at once, and while they are being applied (a
  * remembered password unwrapping) every command is refused.
  */
-import { MmrRegister, type MqttCompletedShot, type MqttLastShot, type MqttMachine, type MqttPinnedProfile } from '#lib/core/crema-core.js';
+import { MmrRegister, type MqttCompletedShot, type MqttLastShot, type MqttMachine } from '#lib/core/crema-core.js';
 import { mqttMachineId } from '#lib/wasm/de1_wasm.js';
 import type { CremaApp } from '#lib/state/index.js';
 import { waterTankMl, waterTankPercent } from '#lib/state/ui-state.svelte.js';
 import { getBeanStore } from '#lib/bean/store.svelte.js';
 import { getMaintenanceStore } from '#lib/maintenance/store.svelte.js';
-import { getProfileStore } from '#lib/profiles/index.js';
 import { decentModelName } from '#lib/decent/shot-record.js';
 import { brokerUrlVerdict } from './broker-url.ts';
 import { passwordVault, type PasswordVault } from './credentials.ts';
@@ -175,6 +174,9 @@ export class MqttRuntime {
 		// Compared without the password, so it never sits in a string we keep.
 		const key = JSON.stringify({ url: verdict.url, signIn: s.signIn, username, publish: s.publish, machineId });
 		if (key === this.#running && !restart && this.link.status.kind !== 'off') return;
+		// A new broker connection starts with no shots: one made for the
+		// last broker (or connection) is never sent to this one (#1295 review).
+		if (key !== this.#running || restart) this.#forgetShots();
 		this.#running = key;
 		this.link.start({ url: verdict.url, username, password: password ?? undefined, settings: s.publish, machineId });
 	}
@@ -250,10 +252,6 @@ export class MqttRuntime {
 					tank: { ml: waterTankMl(snap.waterLevel), pct: waterTankPercent(snap.waterLevel), mm: snap.waterLevel }
 				});
 			},
-			pinned: (): MqttPinnedProfile[] =>
-				getProfileStore()
-					.all.filter((p) => p.pinned)
-					.map((p) => ({ id: p.id, name: p.name })),
 			machine: (): MqttMachine => {
 				// The bound DE1's model and firmware, kept while it's away so
 				// the device in Home Assistant doesn't change under it.
@@ -273,7 +271,7 @@ export class MqttRuntime {
 				if (!app) return "Crema isn't ready";
 				// Never drive a DE1 other than the one these topics name.
 				if (!this.#bound(app)) return "The DE1 isn't connected";
-				return runHubCommand(command, app, undefined, this.#authority(app));
+				return runHubCommand(command, app, this.#authority(app));
 			},
 			log: (line) => this.#app?.state.log(line),
 			localNetworkDenied: async () => {

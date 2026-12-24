@@ -4835,13 +4835,16 @@ export class CremaApp {
 	/**
 	 * A hub's power command over MQTT (#828): the core's one-way wake or
 	 * sleep, which checks the DE1 again when it writes, never the power
-	 * button's request (whose Idle is Stop's write). `null` when asked: sent,
-	 * already so, or waiting for the core to send it. Otherwise why not.
+	 * button's request (whose Idle is Stop's write). `null` when sent or
+	 * already so. Otherwise why not.
+	 *
+	 * The wake is unattended: a hub can send it with nobody home, so with
+	 * "Sleep after" set to Never the core still sleeps the DE1 after its cap.
 	 */
 	async hubPower(wake: boolean, authorized: () => boolean): Promise<string | null> {
 		if (!authorized()) return mqttLink().commandsOff;
 		const now = performance.now();
-		const answer = wake ? await this.core.headlessWake(now, false) : await this.core.headlessSleep(now);
+		const answer = wake ? await this.core.headlessWake(now, true) : await this.core.headlessSleep(now);
 		const intent = answer.intent;
 		// Nothing a hub asked stays in the core: once written, dropped or
 		// refused, its intent goes, so it can't go out later on its own (on

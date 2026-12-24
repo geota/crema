@@ -1,66 +1,21 @@
 /**
  * `#lib/mqtt/commands.js` — a command from the hub, after the core's
- * `parse_mqtt_command` let it through, run behind the gates a LAN remote's
- * command meets on a hub (#828; Android's `MachineCommands.run` for a peer).
+ * `parse_mqtt_command` let it through (#828): power, through the core's
+ * one-way headless wake or sleep (`WakeIfAsleep`, `SleepIfIdle`), which
+ * checks the DE1 again when it writes. Never the power button's request,
+ * whose Idle is Stop's write and would end a shot started since the parse
+ * (#1294).
  *
- *  - Power: the core's one-way headless wake or sleep (`WakeIfAsleep`,
- *    `SleepIfIdle`), which checks the DE1 again when it writes: never the
- *    power button's request, whose Idle is Stop's write and would end a
- *    shot started since the parse (#1294).
- *  - Profile: the pick lock a remote's pick meets (a shot, or a guided brew
- *    on this browser), then Brew's own profile pick. On the recipe boot the
- *    core's pick gate decides, as for every pick, with origin `headless`
- *    (`mqtt`); a pick that would end a recipe run armed or between steps is
- *    refused, since nobody at the machine chose to end it.
+ * Profile picks aren't offered (`MqttSettings.profilePicks` is off): an
+ * upload can be deferred or retried after commands go off, so they wait for
+ * a core pick that carries its authority to the write.
  *
  * Each answers `null` when the command ran, or why it was refused.
  */
-import { HeadlessSource, PickTarget, type MqttCommand } from '#lib/core/crema-core.js';
-import { brewPickLock, getBrewSelectionStore } from '#lib/brew/selection.svelte.js';
-import { currentPickLockInput } from '#lib/brew/load-verdict.js';
-import { recipeBootGate } from '#lib/brew/pick-gate.js';
-import { getProfileStore } from '#lib/profiles/index.js';
-import { mqttLink } from './link-constants.ts';
+import type { MqttCommand } from '#lib/core/crema-core.js';
 
-/** What a profile pick from the hub needs. */
-export interface ProfilePickGates {
-	/** Whether this browser has the profile. */
-	has(id: string): boolean;
-	/** On the recipe boot, the core's gate; `undefined` on the facade. */
-	gate(id: string): { allowed: boolean; message: string | null; endsRun: boolean } | undefined;
-	/** On the facade, the pick lock's note, or `null`. */
-	lockNote(): string | null;
-	/** Make the pick. */
-	pick(id: string): void;
-}
-
-/** Refused when the pick would end the recipe someone is making. */
-export const ENDS_RECIPE = 'Finish the recipe first';
-/** Refused when the profile went away between the select's list and the pick. */
-export const NO_SUCH_PROFILE = 'That profile isn’t on this browser';
-
-/** A profile pick from the hub: `null` when picked, or why not. */
-export function pickProfileFromHub(id: string, gates: ProfilePickGates): string | null {
-	if (!gates.has(id)) return NO_SUCH_PROFILE;
-	const gate = gates.gate(id);
-	if (gate !== undefined) {
-		if (!gate.allowed) return gate.message ?? "Couldn't check what's running";
-		if (gate.endsRun) return ENDS_RECIPE;
-	} else {
-		const note = gates.lockNote();
-		if (note !== null) return note;
-	}
-	gates.pick(id);
-	return null;
-}
-
-/** The app's gates. */
-export const appProfileGates: ProfilePickGates = {
-	has: (id) => getProfileStore().get(id) !== undefined,
-	gate: (id) => recipeBootGate({ target: PickTarget.Profile, id, origin: { kind: 'headless', content: HeadlessSource.Mqtt } }),
-	lockNote: () => brewPickLock(currentPickLockInput())?.note ?? null,
-	pick: (id) => getBrewSelectionStore().pickProfile(id)
-};
+/** Refused where picks aren't offered; the core refuses them first. */
+export const NO_PICKS = 'Crema doesn’t take profile picks from a hub';
 
 /** What running a command needs from the app. */
 export interface CommandTarget {
@@ -72,12 +27,7 @@ export interface CommandTarget {
 }
 
 /** Run `command`: `null` when it ran, or why it was refused. */
-export async function runHubCommand(
-	command: MqttCommand,
-	target: CommandTarget,
-	gates: ProfilePickGates = appProfileGates,
-	authorized: () => boolean = () => true
-): Promise<string | null> {
+export async function runHubCommand(command: MqttCommand, target: CommandTarget, authorized: () => boolean): Promise<string | null> {
 	try {
 		switch (command.type) {
 			case 'WakeIfAsleep':
@@ -85,9 +35,7 @@ export async function runHubCommand(
 			case 'SleepIfIdle':
 				return await target.hubPower(false, authorized);
 			case 'SelectProfile':
-				// The same live authority as power, at the pick itself.
-				if (!authorized()) return mqttLink().commandsOff;
-				return pickProfileFromHub(command.content.id, gates);
+				return NO_PICKS;
 		}
 	} catch {
 		return "Couldn't reach the DE1";

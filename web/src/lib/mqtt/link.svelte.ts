@@ -36,7 +36,6 @@ import type {
 	MqttInputs,
 	MqttMachine,
 	MqttMemory,
-	MqttPinnedProfile,
 	MqttPublished,
 	MqttSettings,
 	Publication
@@ -78,12 +77,10 @@ export type MqttConnect = (url: string, opts: MqttConnectOptions) => Promise<Mqt
 export interface MqttLinkHost {
 	/** The machine and Crema now. */
 	inputs(nowMs: number): MqttInputs;
-	/** The profiles the select lists. */
-	pinned(): MqttPinnedProfile[];
 	/** The device's model, firmware and Crema's version. */
 	machine(): MqttMachine;
 	/**
-	 * Run a command the core let through, behind the LAN remote's gates.
+	 * Run a command the core let through.
 	 * `null` when it ran, or why it was refused.
 	 */
 	run(command: MqttCommand): Promise<string | null>;
@@ -157,14 +154,14 @@ function announced(memory: MqttMemory): MqttMemory {
 }
 
 /** What the hub asked, in a few words. */
-function commandText(command: MqttCommand, pinned: readonly MqttPinnedProfile[]): string {
+function commandText(command: MqttCommand): string {
 	switch (command.type) {
 		case 'WakeIfAsleep':
 			return 'power ON';
 		case 'SleepIfIdle':
 			return 'power OFF';
 		case 'SelectProfile':
-			return `profile ${pinned.find((p) => p.id === command.content.id)?.name ?? command.content.id}`;
+			return 'profile pick';
 	}
 }
 
@@ -368,7 +365,8 @@ export class MqttLink {
 			settings: config.settings,
 			machineId: config.machineId,
 			machine: this.#host.machine(),
-			pinned: this.#host.pinned()
+			// Picks aren't offered (`./commands`), so there is no select to fill.
+			pinned: []
 		};
 		this.#discoveryKey = JSON.stringify(request);
 		const set = config.settings.discovery
@@ -385,9 +383,9 @@ export class MqttLink {
 					settings: config.settings,
 					machineId: config.machineId,
 					machine: this.#host.machine(),
-					pinned: this.#host.pinned()
+					pinned: []
 				});
-				// A pin, a rename or the DE1's firmware changed: the select's options move.
+				// The DE1's model or firmware changed: the device's facts move.
 				if (key !== this.#discoveryKey) {
 					const entities = this.#publishDiscovery(client, config);
 					if (this.status.kind === 'connected') this.status = { kind: 'connected', entities };
@@ -411,14 +409,13 @@ export class MqttLink {
 		// strictly. Past its cap only the length matters, so at most one byte
 		// more crosses the bridge, for the core to refuse unread.
 		const bytes = Array.from(payload.subarray(0, mqttLink().maxPayload + 1));
-		const pinned = this.#host.pinned();
 		let inbound: MqttInbound;
 		try {
 			inbound = call<MqttInbound>(parseMqttCommand, {
 				settings: config.settings,
 				machineId: config.machineId,
 				inputs: this.#host.inputs(this.#clock.now()),
-				pinned,
+				pinned: [],
 				topic,
 				payload: bytes,
 				retained
@@ -429,7 +426,7 @@ export class MqttLink {
 		}
 		switch (inbound.type) {
 			case 'Run': {
-				const what = commandText(inbound.content.command, pinned);
+				const what = commandText(inbound.content.command);
 				const refusal = await this.#host.run(inbound.content.command);
 				if (refusal === null) {
 					this.lastCommand = { text: what, atMs: this.#clock.now(), refused: false };

@@ -70,7 +70,6 @@ pub struct MqttCommandRequest {
     pub retained: bool,
 }
 
-/// [`mqtt_machine_id_json`]'s request.
 /// A command the shell refused after [`parse_mqtt_command`] let it through.
 #[typeshare]
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -82,6 +81,7 @@ pub struct MqttRefusalRequest {
     pub reason: String,
 }
 
+/// [`mqtt_machine_id_json`]'s request.
 #[typeshare]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]

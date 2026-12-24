@@ -80,7 +80,7 @@ function fakeClock(): MqttLinkClock & { advance(ms: number): void; nowMs: number
 }
 
 function inputs(state: MachineState, readiness: MqttReadiness, nowMs: number): MqttInputs {
-	return { nowMs, connected: true, state, readiness, firmwareUpdate: false, scaleConnected: false };
+	return { nowMs, connected: true, state, readiness, firmwareUpdate: false, scaleConnected: false, profile: 'Example Profile' };
 }
 
 interface Rig {
@@ -104,7 +104,6 @@ function rig(): Rig {
 		readiness: MqttReadiness.Asleep,
 		refusal: null as string | null,
 		inputs: (now: number) => inputs(host.state, host.readiness, now),
-		pinned: () => [{ id: 'p1', name: 'Blooming' }],
 		machine: () => ({ variant: 'PRO', firmware: '1352', cremaVersion: '0.0.5' }),
 		run: async (c: MqttCommand) => {
 			ran.push(c);
@@ -171,7 +170,7 @@ describe('MqttLink', () => {
 		expect(c.topics()).toContain(`crema/${ID}/state`);
 		expect(c.subscribed).toHaveLength(1);
 		const subs = c.subscribed[0];
-		expect(Object.keys(subs).sort()).toEqual([`crema/${ID}/power/set`, `crema/${ID}/profile/set`, 'homeassistant/status'].sort());
+		expect(Object.keys(subs).sort()).toEqual([`crema/${ID}/power/set`, 'homeassistant/status'].sort());
 		for (const opt of Object.values(subs)) expect(opt.rh).toBe(2);
 		expect(r.link.status).toMatchObject({ kind: 'connected' });
 	});
@@ -186,17 +185,32 @@ describe('MqttLink', () => {
 	});
 
 	it('publishes the hub gate\'s refusal as a command_refused event', async () => {
-		r.host.state = MachineState.Idle;
-		r.host.readiness = MqttReadiness.Ready;
-		r.host.refusal = 'Finish the current brew first';
+		r.host.refusal = "The DE1 isn't ready for a wake";
 		const c = await connected(r);
 		c.published = [];
-		await message(c, `crema/${ID}/profile/set`, 'Blooming', false);
-		expect(r.ran).toEqual([{ type: 'SelectProfile', content: { id: 'p1' } }]);
+		await message(c, `crema/${ID}/power/set`, 'ON', false);
+		expect(r.ran).toEqual([{ type: 'WakeIfAsleep' }]);
 		const event = c.published.find((p) => p.topic === `crema/${ID}/event`);
 		expect(event).toBeDefined();
-		expect(JSON.parse(event!.payload)).toMatchObject({ type: 'command_refused', command: 'profile/set', reason: 'Finish the current brew first' });
+		expect(JSON.parse(event!.payload)).toMatchObject({ type: 'command_refused', command: 'power/set', reason: "The DE1 isn't ready for a wake" });
 		expect(r.link.lastCommand?.refused).toBe(true);
+	});
+
+	it('offers no profile pick: no select, no subscription, and one sent anyway is refused', async () => {
+		r.host.state = MachineState.Idle;
+		r.host.readiness = MqttReadiness.Ready;
+		const c = await connected(r);
+		const select = c.published.filter((p) => p.topic.endsWith('/profile_select/config'));
+		expect(select.map((p) => p.payload)).toEqual(['']);
+		expect(Object.keys(c.subscribed[0])).not.toContain(`crema/${ID}/profile/set`);
+		// The current profile is still published.
+		expect(c.published.find((p) => p.topic.endsWith('/sensor/crema_' + ID + '/profile/config'))?.payload).not.toBe('');
+		const state = c.published.find((p) => p.topic === `crema/${ID}/state`);
+		expect(JSON.parse(state!.payload)).toMatchObject({ profile: 'Example Profile' });
+		c.published = [];
+		await message(c, `crema/${ID}/profile/set`, 'Other Profile', false);
+		expect(r.ran).toEqual([]);
+		expect(c.published.map((p) => JSON.parse(p.payload))).toMatchObject([{ type: 'command_refused', command: 'profile/set' }]);
 	});
 
 	it("publishes the core's refusal without running anything", async () => {

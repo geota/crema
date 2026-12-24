@@ -10,11 +10,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useCoreFakeTimers, useRealCoreTimers } from '#lib/testing/core-clock.js';
 import type { CoreOutput } from '#lib/core/crema-core.js';
+import { getSettingsStore } from '#lib/settings/store.svelte.js';
 import { ghcInfoReply } from '#lib/testing/mmr-replies.js';
 
 const SLEEP = 0;
 const IDLE = 2;
 const ESPRESSO = 4;
+/** The core's `UNATTENDED_SLEEP_CAP_MIN`. */
+const UNATTENDED_CAP_MIN = 120;
 
 function modelReply(): Uint8Array {
 	const packet = new Uint8Array(20);
@@ -93,6 +96,23 @@ describe('a hub power command', () => {
 		await t.state(SLEEP);
 		expect(await t.app.hubPower(true, () => true)).toBeNull();
 		expect(t.requests).toEqual([SLEEP, IDLE]);
+	});
+
+	it('is unattended: the DE1 sleeps after the cap even with "Sleep after" set to Never', async () => {
+		// The idle timer runs on the wall clock: it moves with the fake one.
+		const t0 = Date.now() - performance.now();
+		vi.spyOn(Date, 'now').mockImplementation(() => t0 + performance.now());
+		const t = await setup(SLEEP);
+		getSettingsStore().set('idleSleepMin', 0);
+		t.app.idleSleep.start();
+		expect(await t.app.hubPower(true, () => true)).toBeNull();
+		expect(t.requests).toEqual([IDLE]);
+		await t.state(IDLE);
+		await vi.advanceTimersByTimeAsync((UNATTENDED_CAP_MIN - 2) * 60_000);
+		expect(t.requests).toEqual([IDLE]);
+		await vi.advanceTimersByTimeAsync(4 * 60_000);
+		expect(t.requests).toEqual([IDLE, SLEEP]);
+		t.app.idleSleep.stop();
 	});
 
 	it('is dropped at the queue head when the link already reports a shot', async () => {

@@ -147,7 +147,7 @@ fn entities(
                 }),
             },
             // Home Assistant refuses a select with no options.
-            commands && names && !options.is_empty(),
+            commands && settings.profile_picks && names && !options.is_empty(),
         ),
         (
             sensor(
@@ -460,7 +460,7 @@ fn device(machine_id: &str, machine: &MqttMachine) -> Value {
 
 /// Home Assistant's discovery configs for this machine: one retained
 /// message per entity, and an empty one for each entity these settings
-/// leave out (no commands, no names, no pins), so it goes away. With
+/// leave out (no commands, no picks, no names, no pins), so it goes away. With
 /// discovery off, [`ha_discovery_removal`].
 ///
 /// # Errors
