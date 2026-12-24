@@ -1015,6 +1015,7 @@ class HistoryStore(
         // The new rows replace the old with no gap: readers run outside the lock, and a
         // row missing for a moment would read as gone, or as having no curve (#419 M1).
         replaceRows(rows.associateBy { it.id })
+        adoptJournal(profiled)
         settleLatest()
         withProfile += profiled
         withProfile.retainAll(profiled)
@@ -1366,6 +1367,7 @@ class HistoryStore(
         val wrote = LinkedHashSet<String>()
         for (e in journalEntries()) {
             try {
+                diskFullForTest()
                 e.delete?.let { id -> a.deleteNow(listOf(id)).also { wrote += id } }
                 val row = e.put ?: continue
                 // The curve, in the line or in its series file, goes into the row now (#1262).
@@ -2252,6 +2254,35 @@ class HistoryStore(
     /** Rows taken ([accept]) that the store hasn't written and didn't load: the shots made here since it last opened. */
     fun unwritten(): List<ShotRow> = latest.values.filter { !stored.containsKey(it.id) && it.id !in deleting }
 
+    /**
+     * A journal its replay couldn't land (the disk still full, say) holds
+     * edits that still wait, as they did before the app was killed: each
+     * row's lines, in order, make its entry in [latest] again, its heavy
+     * parts staged. So what lands next takes the edit with it, and [settle]
+     * never retires one memory doesn't hold. A row memory already has an
+     * edit of keeps that one, which is newer. A row whose last line deletes
+     * it has no edit waiting. [profiled]: the rows stored with a profile.
+     */
+    private fun adoptJournal(profiled: Set<String>) {
+        val waiting = LinkedHashMap<String, StoredShot>()
+        for (e in journalEntries()) {
+            e.delete?.let(waiting::remove)
+            val put = e.put ?: continue
+            waiting[put.id] = keepingStored(put, waiting[put.id], e.fillProfile?.takeIf { put.id !in profiled })
+        }
+        for ((id, line) in waiting) {
+            journaled = journaled + id
+            if (latest.containsKey(id)) continue
+            val held = stored[id]
+            // The line's curve, or the one its series file kept for it; a row stored with a curve needs neither.
+            val samples = line.samples.ifEmpty { if (held?.summary.hasCurve()) emptyList() else (series.peek(id) as? SeriesRead.Found)?.samples.orEmpty() }
+            // The run link is the core's: as stored.
+            val shot = line.copy(samples = samples, run = if (held != null) held.run else line.run, recipeName = if (held != null) held.recipeName else line.recipeName)
+            if (samples.isNotEmpty() || shot.profile != null || shot.brewSeries != null) staged.putIfAbsent(id, shot)
+            latest.putIfAbsent(id, shot.toRow(summaryFor(shot)))
+        }
+    }
+
     /** [latest]'s entries a load found as the store now holds them: nothing more to land. */
     private fun settleLatest() {
         if (latest.isEmpty()) return
@@ -2739,6 +2770,12 @@ class HistoryStore(
     fun pauseDeletes() = Unit
     fun resumeDeletes() = Unit
 
+    /** Rows a save dropped because the core writer refuses what they hold ([CoreRowRefused]), until [takeRefusedRows] takes them. */
+    private val refusedRows: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /** Those of [ids] a save has refused since the last call: not saved, and not waiting to be. */
+    fun takeRefusedRows(ids: Collection<String>): Set<String> = ids.filterTo(HashSet(), refusedRows::remove)
+
     private fun upsertLocked(rows: List<ShotRow>): Boolean {
         val changed = rows.filter { row -> row.id !in deleting && (staged.containsKey(row.id) || !unchanged(row)) }
         // A row found as the store holds it, or being deleted, has nothing more to land (#310 A3a).
@@ -2786,7 +2823,10 @@ class HistoryStore(
             } catch (e: CoreRowRefused) {
                 persistLine("history: ${one.row.id} not written: ${e.message}")
                 // Not [settle]d: a line journaled before this one holds an edit that may still land.
+                // Its staged parts go too: kept, they'd have every later save of the row refused.
                 synchronized(edits) { if (latest.remove(one.row.id) != null) bumpVersion() }
+                one.staging?.let { staged.remove(one.row.id, it) }
+                refusedRows += one.row.id
                 false
             } catch (e: Throwable) {
                 journalRow(one.shot).let { false }
@@ -2814,7 +2854,7 @@ class HistoryStore(
     }
 
     private fun writeRows(writes: List<Write>, profiles: Map<String, JsonObject> = emptyMap(), curveless: Set<String> = emptySet()) {
-        if (fault(MigrationFault.DISK_FULL) != null) throw android.database.sqlite.SQLiteFullException("disk full (test)")
+        diskFullForTest()
         if (mode == Mode.AUTH) {
             // history.db: the rows and their heavy parts in one transaction, under the source's lock (M10, #310 A5).
             val a = checkNotNull(auth) { "the shot history's database is closed" }
@@ -3265,6 +3305,12 @@ class HistoryStore(
         else -> null
     }
 
+    /** Test seam: [rowJson] straight into `history.db`, as an older build could have left it. */
+    @androidx.annotation.VisibleForTesting
+    internal fun truthUpsertForTest(rowJson: String) {
+        checkNotNull(auth).db.now { it.upsert(listOf(HistoryRowIn(rowJson, null, false))) }
+    }
+
     /** Test seam: every id the truth file holds now (`shots.db` or `history.db`), as [truthRowJsonForTest] reads them (#482). */
     @androidx.annotation.VisibleForTesting
     internal fun truthIdsForTest(): Set<String> = when (mode) {
@@ -3541,6 +3587,10 @@ class HistoryStore(
     private fun freeSpace(): Long = freeSpaceForTest?.invoke() ?: context.filesDir.usableSpace
 
     private fun now() = System.currentTimeMillis()
+
+    private fun diskFullForTest() {
+        if (fault(MigrationFault.DISK_FULL) != null) throw android.database.sqlite.SQLiteFullException("disk full (test)")
+    }
 
     private fun fault(f: MigrationFault): MigrationFault? = f.takeIf { it in faults }
 

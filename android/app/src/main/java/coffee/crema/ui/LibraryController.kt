@@ -3087,12 +3087,15 @@ class LibraryController(
      * On `history.db` every row is written in the core's shape (#1262): a
      * shot the plan writes whole patches the backup's own row, so a field
      * this app doesn't model comes back as the backup holds it; a Merge's
-     * fill patches the row here with the backup's curve. An edit the store
-     * refuses stops the restore, with why: never a skipped row reported as
-     * restored.
+     * fill patches the row here with the backup's curve. An edit fenced by a
+     * capture stops the restore, with why. A row the core writer refuses is
+     * left out and said ([refused]): the others still land.
      */
-    private fun shotsDbRestore(records: coffee.crema.restore.RestoreRecords, plan: coffee.crema.core.RestorePlan) = object : coffee.crema.history.ShotsRestore {
+    private inner class RestoringShots(private val records: coffee.crema.restore.RestoreRecords, plan: coffee.crema.core.RestorePlan) : coffee.crema.history.ShotsRestore {
         private val whole = writesWhole(plan)
+
+        /** The shots the history wouldn't take. */
+        val refused = mutableSetOf<String>()
 
         override suspend fun rows(): List<ShotRow> = allShots()
 
@@ -3121,7 +3124,14 @@ class LibraryController(
             if (whole(shot.id)) records.parsed.shotRows[shot.id]?.let { historyStore.stageBase(shot.id, it) }
         }
 
-        override suspend fun merge(rows: List<ShotRow>): Boolean = persistHistoryAll(rows)
+        override suspend fun merge(rows: List<ShotRow>): Boolean {
+            if (persistHistoryAll(rows)) return true
+            // A row the history refuses for what it holds is refused each time: said at the end,
+            // and the rest lands. False only for rows still waiting (the disk).
+            val no = historyStore.takeRefusedRows(rows.map { it.id })
+            refused += no
+            return no.isNotEmpty() && persistHistoryAll(rows)
+        }
 
         // The plan named them, less the rows still listed: the backup's ids are already out. On
         // history.db only rows made before the run began go (M3, #310 A5).
@@ -3311,11 +3321,18 @@ class LibraryController(
         private suspend fun applyShotsToStore(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords, replace: Boolean, gone: List<String>): Int? {
             // Step 0 (M3): a row written after this is never in the wipe.
             restoreSeq = historyStore.restoreBegin()
+            val to = RestoringShots(records, plan)
             return coffee.crema.restore.restoreShots(
-                shotsDbRestore(records, plan), plan, records, replace, gone,
+                to, plan, records, replace, gone,
                 afterSeries = { afterRestoreSeries?.invoke() },
                 beforeRemove = { beforeRestoreRemove?.invoke() },
-            )
+            ).also {
+                val n = to.refused.size
+                if (n > 0) {
+                    appendLog("The history refused $n of the backup's shots: ${to.refused.take(5).joinToString()}")
+                    notify(if (n == 1) "1 shot in the backup couldn't be restored" else "$n shots in the backup couldn't be restored")
+                }
+            }
         }
 
         override suspend fun applySingletons(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords): coffee.crema.restore.SingletonRestoreResult {

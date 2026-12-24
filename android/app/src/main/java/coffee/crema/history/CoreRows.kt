@@ -125,10 +125,14 @@ internal fun storedWhole(tables: HistoryTables, series: SeriesFiles, id: String,
  * What [after] changes in [before], a recipe shot's, beyond its annotations
  * and sync ids (#1034), or null when nothing else: its recorded facts stay as
  * the capture wrote them. The run link and recipe name aside: the core keeps
- * those itself.
+ * those itself. A curve [before] lacks is no change: a restore or a pull may
+ * fill it, and with it a length of 0, never put another over one there.
  */
 internal fun recipeFactChange(before: StoredShot, after: StoredShot): String? {
+    val fills = before.samples.isEmpty() && after.samples.isNotEmpty()
     val kept = after.copy(
+        samples = if (fills) before.samples else after.samples,
+        durationMs = if (fills && before.durationMs == 0L) before.durationMs else after.durationMs,
         rating = before.rating, notes = before.notes, nextPlan = before.nextPlan,
         barista = before.barista, drinker = before.drinker, pinned = before.pinned,
         privacy = before.privacy, tags = before.tags, grindSetting = before.grindSetting,

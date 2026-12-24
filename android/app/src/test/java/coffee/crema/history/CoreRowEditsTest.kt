@@ -461,4 +461,69 @@ class CoreRowWriterTest {
             s.closeForTest()
         }
     }
+
+    @Test fun `an upload's id still waiting after a relaunch on a full disk outlives the pin that lands`() = runBlocking {
+        val (captured, _) = seeded()
+        val s = store()
+        s.loadAll()
+        assertNotNull(s.update(captured.id) { it.copy(visualizerId = "vis-example") })
+        kotlin.test.assertFalse(diskFull { s.flush() }, "journaled")
+        s.closeForTest()
+        val full = store()
+        diskFull { full.loadAll() }
+        assertEquals("vis-example", assertNotNull(full.row(captured.id)).visualizerId, "still waiting, and shown")
+        assertEquals(setOf(captured.id), full.journaled)
+        assertNotNull(full.editNativeMetadata(captured.id) { it.copy(pinned = true) })
+        full.closeForTest()
+        val again = store()
+        again.loadAll()
+        val row = assertNotNull(again.row(captured.id))
+        assertEquals("vis-example" to true, row.visualizerId to row.pinned, "after another restart")
+    }
+
+    @Test fun `a shot still waiting after a relaunch on a full disk is shown whole and lands with its later edit`() = runBlocking<Unit> {
+        val (_, plain) = seeded()
+        val profile = coreJson.parseToJsonElement(coffee.crema.core.cremaProfileToWire((coreJson.parseToJsonElement(coffee.crema.core.builtinCremaProfiles()) as kotlinx.serialization.json.JsonArray)[0].toString())).jsonObject
+        val pulled = HistoryFixtures.rows(1, samplesPer = 14, start = 1_800_000_500_000L).single().copy(id = "waiting", profile = profile)
+        val s = store()
+        s.loadAll()
+        diskFull { s.save(listOf(pulled)) }
+        s.closeForTest()
+        val want = pulled.copy(notes = "Example note")
+        // A second line for it, light, as the journal may hold: over the first, not in its place.
+        val light = JournalEntry(put = want.copy(samples = emptyList(), profile = null, brewSeries = null))
+        File(sqliteDir, Stage2Files.PENDING_NAME).appendText(coreJson.encodeToString(JournalEntry.serializer(), light) + "\n")
+        val full = store()
+        diskFull { full.loadAll() }
+        FlatHistoryFixture.mismatch(assertNotNull(full.loadShot(pulled.id), "shown"), want)?.let { fail(it) }
+        assertEquals(setOf(pulled.id, plain.id, "captured"), full.rows().map { it.id }.toSet())
+        assertTrue(full.flush(), "space again")
+        kotlin.test.assertFalse(File(sqliteDir, Stage2Files.PENDING_NAME).exists(), "its lines retired")
+        full.closeForTest()
+        val again = store()
+        again.loadAll()
+        FlatHistoryFixture.mismatch(assertNotNull(again.loadShot(pulled.id)), want)?.let { fail(it) }
+    }
+
+    @Test fun `a recipe shot takes a curve it lacks, never another over its own`() = runBlocking {
+        seeded()
+        val link = coreJson.parseToJsonElement("""{"runId":"run:example","stepId":"s_example","stepNo":1,"stepCount":1}""")
+        val curve = HistoryFixtures.rows(1, samplesPer = 9, start = 1_800_000_000_000L).single().samples
+        val s = store()
+        s.loadAll()
+        val bare = StoredShot(id = "bare", completedAtMs = 1_800_000_900_000L, durationMs = 0, doseG = 18f, run = link, recipeName = "Example recipe")
+        assertTrue(s.restoreRuns(listOf(run.replace("run:example", "run:bare").replace("captured", "bare"))))
+        val own = bare.copy(run = coreJson.parseToJsonElement(link.toString().replace("run:example", "run:bare")))
+        assertTrue(s.save(listOf(own)))
+        assertTrue(s.isRecipeRow("bare"))
+        // The curve, and with it the length the row lacks; nothing else.
+        kotlin.test.assertFalse(s.save(listOf(own.copy(samples = curve, doseG = 1f))), "a fact with it: refused")
+        assertEquals(0, assertNotNull(s.loadShot("bare")).samples.size, "and nothing of it stays in memory")
+        assertTrue(s.save(listOf(own.copy(samples = curve, durationMs = 29_000))))
+        assertEquals(9 to 29_000L, assertNotNull(s.loadShot("bare")).let { it.samples.size to it.durationMs.toLong() })
+        kotlin.test.assertFalse(s.save(listOf(own.copy(samples = curve.drop(1), durationMs = 29_000))), "another curve: refused")
+        assertEquals(9, assertNotNull(s.loadShot("bare")).samples.size)
+        assertNotNull(s.editNativeMetadata("bare") { it.copy(pinned = true) }, "still edited after a refusal")
+        s.closeForTest()
+    }
 }
