@@ -114,8 +114,6 @@ describe('MqttRuntime', () => {
 			firmware: { running: false, holdsLink: false },
 			de1LinkId: () => linkId,
 			// As the app's: nothing is asked once the authority has ended.
-			hubPickBlocked: async () => null,
-			hubPickBlockedNow: () => null,
 			hubPower: async (wake: boolean, authorized: () => boolean) => {
 				authority.push(authorized);
 				if (!authorized()) return 'Commands are off in Crema';

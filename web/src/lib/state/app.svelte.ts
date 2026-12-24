@@ -416,14 +416,10 @@ export interface ReplayCaptureOptions {
 type OrderedCompletion = { event: ShotCompletedEvent; context: ShotCompletionContext; active: ActiveShotData | null };
 type OrdinaryCompletion = OrderedCompletion & { prepared: PreparedOrdinaryShot };
 
-/** A hub's profile pick refused because the DE1 is still taking another change (#1295 review). */
-const HUB_PICK_WAIT = 'The DE1 is still taking another change; try again';
-
 /**
  * The orchestrator. One instance per app. The screen reads {@link state} and
  * calls the action methods; it never touches the core or the BLE layer.
  */
-
 export class CremaApp {
 	/** The reactive UI state — the screen renders `app.state.current`. */
 	readonly state = getCremaUiState();
@@ -4827,31 +4823,6 @@ export class CremaApp {
 	}
 
 	/**
-	 * Why a hub's profile pick (#828) can't go to the DE1 now, or `null`. An
-	 * MQTT pick is applied at once or refused, never handed to the profile
-	 * sync to queue, defer or retry without its authority: refused while the
-	 * DE1 isn't ready (it would wait for the next connect), while recipe work
-	 * is queued ahead of it, or while an upload is running or waiting for its
-	 * retry (#1295 review). The async part reads the core's sync status;
-	 * {@link hubPickBlockedNow} repeats the rest at the pick itself.
-	 */
-	async hubPickBlocked(): Promise<string | null> {
-		const now = this.hubPickBlockedNow();
-		if (now !== null) return now;
-		const sync = await this.core.profileSyncStatus();
-		if (sync.uploading || sync.retrying) return HUB_PICK_WAIT;
-		return this.hubPickBlockedNow();
-	}
-
-	/** {@link hubPickBlocked}'s checks that need no await, for the pick itself. */
-	hubPickBlockedNow(): string | null {
-		const ui = this.state.current;
-		if (ui.de1State !== 'ready') return "The DE1 isn't connected";
-		if (this.#recipeQueued > 0 || ui.profileUploadProgress !== null) return HUB_PICK_WAIT;
-		return null;
-	}
-
-	/**
 	 * This tab's own DE1 link: the browser's id for the device it is
 	 * connected (or connecting) to, or `null`. Never read from storage other
 	 * tabs share, so a tab never takes another tab's DE1 for its own.
@@ -4863,13 +4834,16 @@ export class CremaApp {
 	/**
 	 * A hub's power command over MQTT (#828): the core's one-way wake or
 	 * sleep, which checks the DE1 again when it writes, never the power
-	 * button's request (whose Idle is Stop's write). `null` when asked: sent,
-	 * already so, or waiting for the core to send it. Otherwise why not.
+	 * button's request (whose Idle is Stop's write). `null` when sent or
+	 * already so. Otherwise why not.
+	 *
+	 * The wake is unattended: a hub can send it with nobody home, so with
+	 * "Sleep after" set to Never the core still sleeps the DE1 after its cap.
 	 */
 	async hubPower(wake: boolean, authorized: () => boolean): Promise<string | null> {
 		if (!authorized()) return 'Commands are off in Crema';
 		const now = performance.now();
-		const answer = wake ? await this.core.headlessWake(now, false) : await this.core.headlessSleep(now);
+		const answer = wake ? await this.core.headlessWake(now, true) : await this.core.headlessSleep(now);
 		const intent = answer.intent;
 		// Nothing a hub asked stays in the core: once written, dropped or
 		// refused, its intent goes, so it can't go out later on its own (on

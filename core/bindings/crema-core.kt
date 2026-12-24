@@ -8345,9 +8345,14 @@ data class MqttSettings (
 	val entityPrefix: String,
 	/// `…/live` during a shot, steam, water and flush: opt-in.
 	val live: Boolean,
-	/// Commands from the broker (power, profile): off until the user turns
-	/// them on (B5).
+	/// Commands from the broker (power, and profile picks where the shell
+	/// offers them): off until the user turns them on (B5).
 	val commands: Boolean,
+	/// Whether this shell offers profile picks from the broker: the select
+	/// and its `profile/set` topic. Not a user's choice. Off until a shell can
+	/// keep a pick's authority up to the profile's write, so a deferred or
+	/// retried upload can't outlive the commands switch (#828).
+	val profilePicks: Boolean,
 	/// Bean and profile names in what Crema publishes.
 	val includeNames: Boolean
 )
@@ -8653,6 +8658,7 @@ data class MqttDiscoveryRequest (
 	val pinned: List<MqttPinnedProfile>
 )
 
+/// [`mqtt_machine_id_json`]'s request.
 @Serializable
 data class MqttMachineIdRequest (
 	val serial: String? = null,
@@ -8703,7 +8709,6 @@ data class MqttPublished (
 	val dueAtMs: Long? = null
 )
 
-/// [`mqtt_machine_id_json`]'s request.
 /// A command the shell refused after [`parse_mqtt_command`] let it through.
 @Serializable
 data class MqttRefusalRequest (

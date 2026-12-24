@@ -39,6 +39,7 @@ export const DEFAULT_PUBLISH: MqttSettings = Object.freeze({
 	entityPrefix: 'decent_de1_',
 	live: false,
 	commands: false,
+	profilePicks: false,
 	includeNames: true
 });
 
@@ -88,6 +89,8 @@ export function mqttSettingsOf(raw: unknown): MqttShellSettings {
 		entityPrefix: text(p.entityPrefix, dp.entityPrefix, 64),
 		live: bool(p.live, dp.live),
 		commands: bool(p.commands, dp.commands),
+		// Not a choice: never read from what was stored.
+		profilePicks: dp.profilePicks,
 		includeNames: bool(p.includeNames, dp.includeNames)
 	};
 	return {
@@ -105,9 +108,16 @@ export function mqttSettingsOf(raw: unknown): MqttShellSettings {
  * This browser's MQTT settings, reactive. One value for every tab: a change
  * in one tab reaches the others at once (the `storage` event), so turning
  * commands off in any tab turns them off in the tab that runs MQTT.
+ *
+ * It fails closed: MQTT or commands turned off here stay off in this tab
+ * even when the save fails, whatever the stored record still says, until the
+ * user turns them on here (#1295 review).
  */
 export class MqttSettingsStore {
 	current = $state.raw<MqttShellSettings>(DEFAULT_MQTT_SETTINGS);
+
+	/** Turned off here, but the record may still say on: the save failed. */
+	#heldOff = { enabled: false, commands: false };
 
 	readonly #listeners = new Set<() => void>();
 
@@ -125,7 +135,12 @@ export class MqttSettingsStore {
 
 	#read(): MqttShellSettings {
 		const read = readStore<unknown>(MQTT_SETTINGS_KEY, { what: 'home automation settings' });
-		return mqttSettingsOf(read.kind === 'loaded' ? read.value : null);
+		const stored = mqttSettingsOf(read.kind === 'loaded' ? read.value : null);
+		return {
+			...stored,
+			enabled: stored.enabled && !this.#heldOff.enabled,
+			publish: { ...stored.publish, commands: stored.publish.commands && !this.#heldOff.commands }
+		};
 	}
 
 	/** Hear every change, this tab's and other tabs'. Returns the unsubscribe. */
@@ -152,7 +167,14 @@ export class MqttSettingsStore {
 			publish: { ...stored.publish, ...change.publish }
 		});
 		this.current = next;
-		writeStore(MQTT_SETTINGS_KEY, next);
+		const saved = writeStore(MQTT_SETTINGS_KEY, next) === 'ok';
+		// Saved: the record says it. Not saved: what is off here stays off,
+		// and only this change turning it on lifts that.
+		const held = (was: boolean, set: boolean | undefined): boolean => !saved && (set === undefined ? was : !set);
+		this.#heldOff = {
+			enabled: held(this.#heldOff.enabled, change.enabled),
+			commands: held(this.#heldOff.commands, change.publish?.commands)
+		};
 		this.#notify();
 	}
 }

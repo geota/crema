@@ -9,6 +9,7 @@ const ID: &str = "de1-0042";
 fn settings() -> MqttSettings {
     MqttSettings {
         commands: true,
+        profile_picks: true,
         ..MqttSettings::default()
     }
 }
@@ -423,6 +424,37 @@ fn with_commands_off_no_control_is_announced() {
     assert_eq!(config(&publications, "profile_select"), None);
     let on = ha_discovery(&settings(), ID, &machine(), &pinned()).unwrap();
     assert!(config(&on, "power").is_some());
+}
+
+/// A shell that doesn't offer picks (#828): no select, no subscription, and
+/// a message that comes anyway is refused. Power and the profile's own state
+/// stay.
+#[test]
+fn without_picks_offered_only_the_current_profile_is_published() {
+    assert!(!MqttSettings::default().profile_picks);
+    let s = MqttSettings {
+        profile_picks: false,
+        ..settings()
+    };
+    let publications = ha_discovery(&s, ID, &machine(), &pinned()).unwrap();
+    assert_eq!(config(&publications, "profile_select"), None);
+    assert!(config(&publications, "profile").is_some());
+    assert!(config(&publications, "power").is_some());
+    let state: Value = serde_json::from_str(&state_payload(&s, &inputs())).unwrap();
+    assert_eq!(state["profile"], json!("Example Profile"));
+    let topics = mqtt_subscriptions(&s, ID).unwrap();
+    assert!(topics.contains(&format!("crema/{ID}/power/set")));
+    assert!(!topics.contains(&format!("crema/{ID}/profile/set")));
+    let idle = at(MachineState::Idle, MqttReadiness::Ready);
+    let topic = format!("crema/{ID}/profile/set");
+    let pick = |retained| {
+        parse_mqtt_command(&s, ID, &idle, &pinned(), &topic, b"Other Profile", retained).unwrap()
+    };
+    assert_eq!(
+        refused(&pick(false)),
+        Some("Crema doesn't take profile picks from a hub")
+    );
+    assert!(matches!(pick(true), MqttInbound::Ignored { .. }));
 }
 
 #[test]
