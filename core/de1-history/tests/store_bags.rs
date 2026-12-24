@@ -408,6 +408,50 @@ fn an_aborted_pull_kept_on_another_bag_moves_what_it_took() {
 }
 
 #[test]
+fn a_late_write_of_a_deleted_shot_moves_no_bag() {
+    type Delete = fn(&mut Store);
+    let ways: [(&str, Delete); 3] = [
+        ("deleted", |s| {
+            put(s, &new(SHOT, A, 18.0));
+            s.delete(&[SHOT.into()]).unwrap();
+        }),
+        ("held for a backup", |s| {
+            put(s, &new(SHOT, A, 18.0));
+            s.portable_export_begin().unwrap();
+            s.delete(&[SHOT.into()]).unwrap();
+        }),
+        ("deleted before its row was written", |s| {
+            s.add_debit(SHOT, Some(A), Some(18.0)).unwrap();
+            s.delete(&[SHOT.into()]).unwrap();
+        }),
+    ];
+    for (how, delete) in ways {
+        for (bean, dose, says) in [
+            (Some(A), 18.0, Some(18.0)),
+            (Some(A), 40.0, Some(18.0)),
+            (Some(B), 8.0, Some(0.0)),
+            (None, 18.0, None),
+        ] {
+            let (_d, mut s) = store(100.0, 100.0);
+            delete(&mut s);
+            assert_eq!(weights(&mut s), (82.0, 100.0), "{how}");
+            let late = taking(plain(SHOT, bean, Some(dose)), "new", None);
+            put(&mut s, &late);
+            assert_eq!(weights(&mut s), (82.0, 100.0), "{how}: {late}");
+            assert_eq!(debit(&mut s, SHOT), says, "{how}: {late}");
+            assert_eq!(receipts(&s), vec![], "{how}: the row says it");
+        }
+    }
+    // B gave nothing, so a smaller dose gives it nothing back.
+    let (_d, mut s) = store(100.0, 100.0);
+    put(&mut s, &new(SHOT, A, 18.0));
+    s.delete(&[SHOT.into()]).unwrap();
+    put(&mut s, &new(SHOT, B, 18.0));
+    put(&mut s, &edit(SHOT, Some(B), Some(8.0)));
+    assert_eq!(weights(&mut s), (82.0, 100.0));
+}
+
+#[test]
 fn a_write_that_comes_back_after_a_delete_is_not_charged_again() {
     let (_d, mut s) = store(100.0, 100.0);
     let sent = new(SHOT, A, 18.0);

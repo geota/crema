@@ -608,6 +608,40 @@ fn an_aborted_pull_is_undone_and_followed_with_no_acknowledgement() {
     }
 }
 
+/// An older version wrote an aborted pull in a file that holds the bags, and
+/// was killed before it saved the library: its proof waits under a library
+/// that still has the file's id. The next entries are written all the same.
+/// That one dose stays on the bag.
+#[test]
+fn an_older_versions_proof_under_the_same_library_holds_nothing_up() {
+    let mut m = Model::taking(15);
+    m.arm(&recipe(0));
+    m.aborted_shot();
+    while m.intake_step() {}
+    loop {
+        let raw = m.durable.inbox[0].commit.clone();
+        let commit = raw.map(|raw| serde_json::from_str::<RecipeCaptureCommit>(&raw).unwrap());
+        let Some(commit) = commit.filter(|c| c.aborted_ground.is_some()) else {
+            assert!(m.deliver_step());
+            continue;
+        };
+        let out = m.durable.store.write_recipe_entry(&commit).unwrap();
+        assert_eq!(out, RecipeEntryWrite::Written);
+        m.note_number(&commit);
+        break;
+    }
+    m.durable.inbox.pop_front();
+    let known = m.durable.library.as_ref().unwrap().id.clone();
+    m.restart();
+    assert_eq!(m.durable.library.as_ref().unwrap().id, known);
+    assert_eq!(m.durable.bag, BAG_G);
+    m.arm(&recipe(0));
+    m.shot();
+    m.drain();
+    assert!(m.durable.inbox.is_empty());
+    assert_eq!(m.durable.bag, BAG_G - 18.0);
+}
+
 /// An aborted pull an older version charged has a proof and no receipt: a
 /// row for it, or a second debit, takes nothing.
 #[test]

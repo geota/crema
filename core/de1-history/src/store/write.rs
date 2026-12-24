@@ -547,6 +547,9 @@ pub(crate) fn delete_in(
             })
             .optional()?;
         let Some((rid, row_json, held)) = found else {
+            if own_debits {
+                bags::mark_deleted(tx, id)?;
+            }
             continue;
         };
         faults.hit("delete.row")?;

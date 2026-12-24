@@ -444,10 +444,22 @@ impl Model {
         self.twin.delete(std::slice::from_ref(&id)).unwrap();
         if self.rng.chance(40) {
             // Its line couldn't be removed: it comes back, and is paid.
+            // It may be an older one, from before its bag or dose changed.
             let mut v = last;
+            if self.rng.chance(50) {
+                v = self.shot(&id, "new");
+                self.saw("comes back older");
+            }
             v["debitNow"] = json!({"kind": "new", "doseG": 18.0});
+            self.deliver();
+            let before = self.bags.clone();
             self.queue(Line::Row(v));
             self.deliver();
+            for (bean, w) in &self.bags {
+                assert_eq!(before.get(bean).unwrap_or(w), w, "{bean} was paid");
+            }
+            // What it took is off a bag it may not name any more.
+            self.same_again();
             self.saw("comes back");
         }
     }
@@ -684,6 +696,7 @@ fn the_bags_are_right_after_any_kill() {
         "undo",
         "delete waiting",
         "comes back",
+        "comes back older",
         "bag deleted",
         "new bag",
         "merge",

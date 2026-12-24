@@ -511,28 +511,52 @@ fn edit_debit(
     Ok(debit)
 }
 
-/// What a shot with no row took: `(bag, grams)`.
-type Receipt = (Option<String>, Option<f32>);
+/// What a shot with no row took.
+struct Receipt {
+    bean_id: Option<String>,
+    grams: Option<f32>,
+    /// Someone deleted the shot: a write of it is a late one. An aborted
+    /// pull's is its Undo.
+    deleted: bool,
+}
+
+impl Receipt {
+    /// What a deleted row leaves.
+    fn of_deleted(row_json: &str) -> Self {
+        let row = serde_json::from_str(row_json).unwrap_or(Value::Null);
+        let row = RowBag::of(&row);
+        Receipt {
+            bean_id: row.bean_id,
+            grams: row.bag_debit,
+            deleted: true,
+        }
+    }
+}
 
 fn receipt(conn: &Connection, shot_id: &str) -> rusqlite::Result<Option<Receipt>> {
-    conn.prepare_cached("SELECT bean_id, grams FROM shot_debit WHERE shot_id = ?1")?
+    conn.prepare_cached("SELECT bean_id, grams, deleted FROM shot_debit WHERE shot_id = ?1")?
         .query_row([shot_id], |r| {
-            Ok((r.get(0)?, r.get::<_, Option<f64>>(1)?.map(narrow)))
+            Ok(Receipt {
+                bean_id: r.get(0)?,
+                grams: r.get::<_, Option<f64>>(1)?.map(narrow),
+                deleted: r.get(2)?,
+            })
         })
         .optional()
 }
 
-fn put_receipt(
-    tx: &Transaction<'_>,
-    shot_id: &str,
-    bean_id: Option<&str>,
-    grams: Option<f32>,
-) -> rusqlite::Result<()> {
+fn put_receipt(tx: &Transaction<'_>, shot_id: &str, receipt: &Receipt) -> rusqlite::Result<()> {
     tx.prepare_cached(
-        "INSERT INTO shot_debit (shot_id, bean_id, grams) VALUES (?1, ?2, ?3) \
-         ON CONFLICT(shot_id) DO UPDATE SET bean_id = excluded.bean_id, grams = excluded.grams",
+        "INSERT INTO shot_debit (shot_id, bean_id, grams, deleted) VALUES (?1, ?2, ?3, ?4) \
+         ON CONFLICT(shot_id) DO UPDATE SET bean_id = excluded.bean_id, \
+         grams = excluded.grams, deleted = excluded.deleted",
     )?
-    .execute((shot_id, bean_id, grams.map(exact)))
+    .execute((
+        shot_id,
+        &receipt.bean_id,
+        receipt.grams.map(exact),
+        receipt.deleted,
+    ))
     .map(|_| ())
 }
 
@@ -543,9 +567,14 @@ pub(super) fn leave_receipt(
     shot_id: &str,
     row_json: &str,
 ) -> rusqlite::Result<()> {
-    let row = serde_json::from_str(row_json).unwrap_or(Value::Null);
-    let row = RowBag::of(&row);
-    put_receipt(tx, shot_id, row.bean_id.as_deref(), row.bag_debit)
+    put_receipt(tx, shot_id, &Receipt::of_deleted(row_json))
+}
+
+/// A shot deleted before its row was written: its receipt, if it has one.
+pub(super) fn mark_deleted(tx: &Transaction<'_>, shot_id: &str) -> rusqlite::Result<()> {
+    tx.prepare_cached("UPDATE shot_debit SET deleted = 1 WHERE shot_id = ?1")?
+        .execute([shot_id])
+        .map(|_| ())
 }
 
 fn has_row(conn: &Connection, shot_id: &str) -> rusqlite::Result<bool> {
@@ -559,7 +588,8 @@ fn has_row(conn: &Connection, shot_id: &str) -> rusqlite::Result<bool> {
 /// | The shot has | A row that takes |
 /// |---|---|
 /// | a row | takes the difference |
-/// | a receipt | is paid; on another bag, what it took moves with it |
+/// | an aborted pull's receipt | is its Undo: on another bag, what it took moves with it |
+/// | a deleted shot's receipt | is late: no bag moves, whatever it names |
 /// | an abort proof | is paid |
 /// | nothing, and is new | takes its dose |
 /// | nothing, and is an edit | takes nothing |
@@ -574,10 +604,11 @@ pub(super) fn settle_row(
     was_held: bool,
     take: Option<Take>,
 ) -> std::result::Result<bool, Fail> {
-    let paid = if stored.is_none() {
-        receipt(tx, shot_id)?
-    } else {
-        None
+    // A row held for a backup is a deleted one that isn't gone yet.
+    let paid = match stored {
+        None => receipt(tx, shot_id)?,
+        Some(held) if was_held => Some(Receipt::of_deleted(held)),
+        Some(_) => None,
     };
     // From here the row says it.
     if paid.is_some() || was_held {
@@ -589,7 +620,7 @@ pub(super) fn settle_row(
     }
     let new = RowBag::of(row);
     let debit = match (stored, take) {
-        (Some(stored), take) => {
+        (Some(stored), take) if !was_held || take.is_none() => {
             let old = serde_json::from_str(stored).unwrap_or(Value::Null);
             let old = RowBag::of(&old);
             if take.is_some() {
@@ -598,12 +629,14 @@ pub(super) fn settle_row(
                 old.bag_debit
             }
         }
-        (None, None) => return Ok(false),
-        (None, Some(take)) => match paid {
-            Some((bean_id, taken)) if bean_id == new.bean_id => taken.or(new.bag_debit),
-            Some((bean_id, taken)) => {
+        (_, None) => return Ok(false),
+        (_, Some(take)) => match paid {
+            Some(paid) if paid.bean_id == new.bean_id => paid.grams.or(new.bag_debit),
+            // Nothing of it came from this bag, so no edit gives it any back.
+            Some(paid) if paid.deleted => new.bean_id.is_some().then_some(0.0),
+            Some(paid) => {
                 let dose = new.dose_g.or(take.dose_g);
-                move_bag(tx, st, bean_id.as_deref(), taken, dose, &new)?
+                move_bag(tx, st, paid.bean_id.as_deref(), paid.grams, dose, &new)?
             }
             None if take.kind == Kind::Edit
                 || super::recipe_capture::has_ground_proof(tx, shot_id)? =>
@@ -641,8 +674,8 @@ pub(super) fn add_debit_in(
     if shot_id.trim().is_empty() {
         return Err(StoreError::Refused("a debit needs its shot's id".into()).into());
     }
-    if let Some((_, taken)) = receipt(tx, shot_id)? {
-        st.bags.note(shot_id, taken);
+    if let Some(paid) = receipt(tx, shot_id)? {
+        st.bags.note(shot_id, paid.grams);
         return Ok(());
     }
     if has_row(tx, shot_id)? || super::recipe_capture::has_ground_proof(tx, shot_id)? {
@@ -656,7 +689,12 @@ pub(super) fn add_debit_in(
         debit: true,
     });
     leave_at(tx, st, bean_id, out.remaining)?;
-    put_receipt(tx, shot_id, bean_id, out.bag_debit)?;
+    let taken = Receipt {
+        bean_id: bean_id.map(str::to_owned),
+        grams: out.bag_debit,
+        deleted: false,
+    };
+    put_receipt(tx, shot_id, &taken)?;
     st.next();
     st.bags.note(shot_id, out.bag_debit);
     Ok(())
@@ -733,7 +771,12 @@ fn settle_waiting(
             leave_at(tx, st, Some(bean_id), left)?;
         }
         if !row {
-            put_receipt(tx, &debit.shot_id, Some(bean_id), Some(debit.grams))?;
+            let taken = Receipt {
+                bean_id: Some(bean_id.to_owned()),
+                grams: Some(debit.grams),
+                deleted: false,
+            };
+            put_receipt(tx, &debit.shot_id, &taken)?;
         }
     }
     Ok(())
@@ -744,6 +787,9 @@ fn reconcile_in(
     st: &mut TxState,
     library: &LibraryBags,
 ) -> std::result::Result<HistoryBags, Fail> {
+    // No abort proof waits for a library any more. An older build may have
+    // left one, also under a library that still has its id.
+    super::recipe_capture::acknowledge_all_ground(tx)?;
     let theirs = clean(&library.bags);
     let weights: Vec<_> = theirs.iter().map(|(id, w)| bag(id, *w)).collect();
     let taken_over = serde_json::to_string(&(&library.id, weights))
@@ -785,7 +831,6 @@ fn reconcile_in(
     if library.id.is_none() {
         settle_waiting(tx, st, &theirs, &library.waiting)?;
     }
-    super::recipe_capture::acknowledge_all_ground(tx)?;
     st.next();
     Ok(HistoryBags {
         id,
@@ -881,8 +926,9 @@ impl Store {
     }
 
     /// A shot with no row used `dose_g` of its bag: an aborted pull, or one
-    /// deleted before its row was written. Charged once: a shot with a row, a
-    /// receipt or an abort proof is paid.
+    /// deleted before its row was written ([`Store::delete`] it afterwards,
+    /// so that a late write of it is known as one). Charged once: a shot with
+    /// a row, a receipt or an abort proof is paid.
     ///
     /// # Errors
     /// [`StoreError::BagsNotReady`] before [`Store::reconcile_bags`]; a
