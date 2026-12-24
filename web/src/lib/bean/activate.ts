@@ -38,6 +38,7 @@ import { PickTarget, type PickOrigin, type SelectionChange } from '#lib/core/cre
 import { currentPickLockInput, profileLoadVerdict } from '#lib/brew/load-verdict.js';
 import { whenRecipeChangesSaved } from '#lib/history-db/recipe-capture.js';
 import { recipeBootPick } from '#lib/brew/recipe-picks.js';
+import { bootedRecipeApp } from '#lib/state/app-boot.svelte.js';
 
 /** The bag's newest grind per grinder; none when the history can't say yet. */
 async function bagLastGrinds(beanId: string): Promise<LastGrind[]> {
@@ -94,6 +95,24 @@ export async function activateBean(id: string, origin: PickOrigin = { kind: 'pic
 	return selectBag(id);
 }
 
+/**
+ * Undo making the new bag `id` active (quick add): back to `previous`, only
+ * while `id` is still the active bag. A pick like any other to the core's
+ * gate, but only the bag goes back: the new one brought nothing with it.
+ */
+export function undoNewBag(id: string, previous: string | null): void {
+	const library = getBeanStore();
+	if (library.activeBeanId !== id) return;
+	const linked = (bag: string | null) => (bag ? (library.getBean(bag)?.linkedProfileId ?? null) : null);
+	const select = () => library.setActiveBean(previous);
+	const pick = recipeBootPick(
+		{ target: PickTarget.Bag, id: previous ?? '', origin: { kind: 'picker' }, bagChangesProfile: linked(previous) !== linked(id) },
+		(previous && library.getBean(previous)?.name) ?? '',
+		select
+	);
+	if (pick === undefined) select();
+}
+
 /** Select bag `id`, with its linked profile and grind, as {@link activateBean} describes. */
 async function selectBag(id: string): Promise<void> {
 	const library = getBeanStore();
@@ -130,7 +149,7 @@ async function selectBag(id: string): Promise<void> {
 		// Follow mode (spec grinder-ble §5.3): onto the followed grinder the
 		// bag's grind is the collar's target, in the message, not Brew's.
 		followedGrinderId: getGrinderFollow().followedGrinderId ?? undefined
-	});
+	}, (json) => bootedRecipeApp()?.resolveBagSelection(json) ?? null);
 
 	// The core's words, verbatim (REVIEW-FINAL-2 SF4): the one message with
 	// its Undo, then the passing notices (a missing linked profile, a profile

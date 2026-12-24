@@ -7,8 +7,9 @@
 	 * `BeanQuickAdd` — the 10-second new-bag popover. Mounts as a modal
 	 * over the library; the user types Name + Roaster + Roasted-on +
 	 * Bag size, and on Save the store's `quickAdd` saves it from the core's
-	 * blank bag (#621) and makes it **active**, so the brew page picks it up
-	 * at once; a toast says so, with Undo (back to the bag that was active).
+	 * blank bag (#621), and the ordinary bag pick makes it **active**, so the
+	 * brew page picks it up at once; a toast says so, with Undo (back to the
+	 * bag that was active). Refused, the bag is added and stays unselected.
 	 * It's not made a favourite.
 	 *
 	 * For everything else the design's full editor (`/beans/[id]/edit`)
@@ -22,6 +23,7 @@
 		type Bean,
 		type Roaster
 	} from '#lib/bean/index.js';
+	import { activateBean, undoNewBag } from '#lib/bean/activate.js';
 	import { toast } from '#lib/components/shared/toast.svelte.js';
 	import QuickStepper from '#lib/components/brew/QuickStepper.svelte';
 	import RoasterAutocomplete from './RoasterAutocomplete.svelte';
@@ -71,15 +73,18 @@
 			return;
 		}
 		if (isRoasterMissing) return;
-		const { bean, previousActiveId } = library.quickAdd(name.trim(), {
+		const previous = library.activeBeanId;
+		const bean = library.quickAdd(name.trim(), {
 			roasterName: roasterName.trim(),
 			roastedOn: roastedOn || null,
 			bagSize
 		});
-		toast.action('Added and made active', 'Undo', () => {
-			// Only while it's still the active bag: a later pick stands.
-			if (library.activeBeanId === bean.id) library.setActiveBean(previousActiveId);
-		});
+		// The same pick as every other bag (#1307): refused while something is
+		// being made, with what to finish. The bag is added all the same.
+		void activateBean(bean.id);
+		if (library.activeBeanId === bean.id) {
+			toast.action('Added and made active', 'Undo', () => undoNewBag(bean.id, previous));
+		} else toast.success('Added');
 		const persisted = library.getBean(bean.id);
 		if (persisted) onCreated?.(persisted);
 		onClose();
