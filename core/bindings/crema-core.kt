@@ -13396,6 +13396,183 @@ data class WeightChipView (
 	val shows: WeightChipShows
 )
 
+/// What a button or a tap does. All of them open Crema.
+@Serializable
+enum class WidgetAction(val string: String) {
+	@SerialName("openBrew")
+	OpenBrew("openBrew"),
+	@SerialName("openHistory")
+	OpenHistory("openHistory"),
+	/// The last shot, to rate it.
+	@SerialName("rateShot")
+	RateShot("rateShot"),
+}
+
+/// One button.
+@Serializable
+data class WidgetButton (
+	val label: String,
+	val action: WidgetAction,
+	/// The filled one.
+	val primary: Boolean
+)
+
+/// The clock times of a snapshot, in the device's locale.
+@Serializable
+data class WidgetClock (
+	/// The last shot's end: "8:04", "yesterday 8:04".
+	val lastShot: String? = null,
+	/// When it should be ready: "7:42".
+	val ready: String? = null
+)
+
+/// What one size shows, top to bottom. Empty fields aren't drawn.
+@Serializable
+data class WidgetPanel (
+	/// The small capitals over a readout: "Heating · ready in".
+	val eyebrow: String,
+	/// The state word: "Ready".
+	val title: String,
+	/// Beside the title at the right: "group 92.0 °C".
+	val corner: String,
+	/// The profile, in the serif face.
+	val name: String,
+	/// The running clock, from [`WidgetView::started_at_ms`].
+	val timer: Boolean,
+	/// The big readout, and its unit: "~3" "min".
+	val value: String,
+	val unit: String,
+	/// The amount in the cup, and what it is against: "31.2" "/ 40.0 g".
+	val amount: String,
+	val amountUnit: String,
+	/// Whether [`WidgetView::progress`] shows.
+	val bar: Boolean,
+	val lines: List<String>,
+	val buttons: List<WidgetButton>
+)
+
+/// What runs now: a shot, steam, hot water or a flush.
+@Serializable
+data class WidgetRun (
+	/// Unix ms.
+	val startedAtMs: Long,
+	/// The scale's weight; none without a scale.
+	val weightG: Float? = null,
+	val volumeMl: Float? = null,
+	val targetG: Float? = null,
+	val targetMl: Float? = null,
+	val targetS: Float? = null,
+	val bar: Float? = null,
+	val flow: Float? = null
+)
+
+/// The last finished shot, as history has it.
+@Serializable
+data class WidgetShot (
+	val id: String,
+	/// Unix ms.
+	val endedAtMs: Long,
+	val doseG: Float? = null,
+	val yieldG: Float? = null,
+	val durationS: Float,
+	val peakBar: Float? = null,
+	val profile: String? = null,
+	val bean: String? = null,
+	val grind: String? = null,
+	/// 1 to 5; none or 0 when not rated yet.
+	val rating: UByte? = null
+)
+
+/// The device's display units, as its settings store them.
+@Serializable
+data class WidgetUnits (
+	/// `"F"`, else Celsius.
+	val temp: String,
+	/// `"oz"`, else grams.
+	val weight: String,
+	/// `"psi"`, else bar.
+	val pressure: String,
+	/// `"floz"`, else ml.
+	val volume: String
+)
+
+/// All the widget knows of Crema.
+@Serializable
+data class WidgetSnapshot (
+	/// When the app wrote it, Unix ms.
+	val capturedAtMs: Long,
+	/// When the DE1 was last connected, Unix ms ([`widget_record`] keeps it).
+	val seenAtMs: Long? = null,
+	/// The DE1's link is ready, or the hub's on a remote.
+	val connected: Boolean,
+	val state: MachineState? = null,
+	val substate: SubState? = null,
+	/// The fault the core surfaces.
+	val machineError: String? = null,
+	val firmwareUpdate: Boolean,
+	val groupC: Float? = null,
+	val steamC: Float? = null,
+	val tankMl: Float? = null,
+	val timeToReady: TimeToReadyView? = null,
+	/// When it should be ready, Unix ms.
+	val readyAtMs: Long? = null,
+	/// The usual warm-up from the temperature now, seconds.
+	val warmupS: UInt? = null,
+	/// The next shot.
+	val profile: String? = null,
+	val bean: String? = null,
+	/// Days off roast.
+	val beanDays: Int? = null,
+	val grind: String? = null,
+	val doseG: Float? = null,
+	val yieldG: Float? = null,
+	val run: WidgetRun? = null,
+	val lastShot: WidgetShot? = null,
+	val units: WidgetUnits,
+	/// The app's theme setting: `"light"`, `"dark"`, else the system's.
+	val theme: String
+)
+
+/// A colour role.
+@Serializable
+enum class WidgetTone(val string: String) {
+	@SerialName("normal")
+	Normal("normal"),
+	/// Ready.
+	@SerialName("good")
+	Good("good"),
+	/// Heating.
+	@SerialName("warm")
+	Warm("warm"),
+	@SerialName("warning")
+	Warning("warning"),
+	/// Out of date.
+	@SerialName("muted")
+	Muted("muted"),
+}
+
+/// The widget, ready to draw.
+@Serializable
+data class WidgetView (
+	val tone: WidgetTone,
+	/// The snapshot is too old to show live values from.
+	val stale: Boolean,
+	/// 0 to 1.
+	val progress: Float? = null,
+	/// The running clock's start, Unix ms.
+	val startedAtMs: Long? = null,
+	/// What a tap outside the buttons does.
+	val tap: WidgetAction,
+	/// 2×1.
+	val small: WidgetPanel,
+	/// 2×2.
+	val medium: WidgetPanel,
+	/// 4×2.
+	val large: WidgetPanel,
+	/// When to draw it again with no new snapshot, Unix ms.
+	val redrawAtMs: Long? = null
+)
+
 /// The bean / grinder journal fields Visualizer's native detail flattens
 /// onto the shot row (`bean_brand`, `bean_type`, …). All optional — the
 /// pull materialises a local bean snapshot only from what's present.

@@ -122,6 +122,7 @@ enum class Eraser {
     MQTT,
     RELAY,
     SCREENSAVER,
+    WIDGET,
     BLE_CAPTURES,
     CRASH_REPORTS,
 }
@@ -330,6 +331,11 @@ enum class Store(
         prefs("classic-wake-alarm"),
         erase = Eraser.WAKE_ALARM,
         why = "the scheduled wake and the DE1 it was armed for, on this device",
+    ),
+    WIDGET(
+        listOf(StorePath(StoreRoot.NO_BACKUP, "widget.json")),
+        erase = Eraser.WIDGET,
+        why = "what the home-screen widget last showed, on this device",
     ),
     STOLEN_SERIALS(files("stolenSerials.json"), erase = null, why = "a cache of Decent's public list"),
     RELAY_PORT(files("relayPort"), erase = null, why = "the port this hub bound last, so a remote's saved address still reaches it"),

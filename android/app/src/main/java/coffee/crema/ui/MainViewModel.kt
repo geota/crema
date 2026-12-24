@@ -5616,6 +5616,7 @@ class MainViewModel @JvmOverloads constructor(
         viewModelScope.launch(Dispatchers.IO) { coffee.crema.headless.WakeAlarms.rearm(getApplication()) }
         coffee.crema.MachineNotices.revokeIfMachineChanged(getApplication(), noticeMachine())
         window.check()
+        widgetWriter.start()
         // The dose scale (#665): "Fill Brew's dose" to the core, then its link.
         _ui.update { it.copy(scales = it.scales.copy(doseScale = it.doseScale.copy(fillBrew = p.doseScaleFillBrew))) }
         lane.route("Dose fill") { bridge.setDoseFillEnabled(p.doseScaleFillBrew) }
@@ -5882,6 +5883,30 @@ class MainViewModel @JvmOverloads constructor(
             owner.endSession(coffee.crema.SessionEnd.HeadlessDone)
         }
         afterWindowEndPostedForTest?.invoke()
+    }
+
+    /** The home-screen widget's snapshots (#824), headless too. */
+    private val widgetWriter by lazy {
+        coffee.crema.widget.WidgetSnapshotWriter(
+            context = getApplication(),
+            scope = viewModelScope,
+            changes = ui,
+            ready = { devicesHydrated },
+            shotsReady = { library.rowsReady },
+        ) {
+            val fw = firmware.ui.value
+            coffee.crema.widget.widgetSnapshotOf(
+                effectiveState(),
+                _live.value,
+                coffee.crema.widget.WidgetFacts(
+                    nowMs = System.currentTimeMillis(),
+                    elapsedMs = SystemClock.elapsedRealtime(),
+                    firmwareUpdate = fw.running || fw.holdsLink,
+                    warmupModel = bridge::warmupModelJson,
+                    shot = library::findShot,
+                ),
+            )
+        }
     }
 
     /** Test seam: runs right after a window's end posts the session's end. */
@@ -6204,6 +6229,7 @@ class MainViewModel @JvmOverloads constructor(
             // The relay key store, relay-lost/ and the v3 pairing file (SR-3a).
             coffee.crema.persist.Eraser.RELAY -> none.also { proxy.eraseRelayData() }
             coffee.crema.persist.Eraser.SCREENSAVER -> saver.eraseLocked()
+            coffee.crema.persist.Eraser.WIDGET -> coffee.crema.widget.WidgetStore.erase(getApplication())
             coffee.crema.persist.Eraser.BLE_CAPTURES -> none.also { kotlinx.coroutines.withContext(Dispatchers.IO) { bleRecorder.eraseCaptures() } }
             coffee.crema.persist.Eraser.CRASH_REPORTS -> kotlinx.coroutines.withContext(Dispatchers.IO) { coffee.crema.diag.CrashReporter.erase(getApplication()) }
         }
@@ -6496,6 +6522,10 @@ class MainViewModel @JvmOverloads constructor(
         if (window.live) coffee.crema.headless.WindowActionReceiver.cancelBackstop(getApplication())
         // Unregister the power receiver + stop the keep-alive service (#65).
         bgConnection.close()
+        // The widget stops showing this session's machine (#824).
+        if (coffee.crema.widget.WidgetStore.placed.value) {
+            ProcessScope.io.launch { coffee.crema.widget.WidgetStore.disconnected(getApplication()) }
+        }
         // The broker hears the connection drop; its will says Crema went offline.
         mqtt.link.closeNow()
         teardownAfterQuitWrite(ProcessScope.main, quitWrite, QUIT_WRITE_BUDGET_MS + QUIT_TEARDOWN_SLACK_MS) {

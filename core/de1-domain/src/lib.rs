@@ -207,6 +207,7 @@ pub mod water;
 pub mod webhook;
 pub mod weight_chip;
 pub mod weight_gate;
+pub mod widget;
 pub mod yield_target;
 
 pub use archive_plan::{
@@ -824,7 +825,7 @@ pub use wake_schedule::{
 };
 pub use warmup::{
     TimeToReadyView, TtrCopy, TtrSource, TtrStatus, WarmupModel, WarmupRow, time_to_ready_copy,
-    time_to_ready_copy_json,
+    time_to_ready_copy_json, typical_warmup_s,
 };
 pub use water::{WaterEvent, WaterMonitor, WaterRecord, WaterSessionKind};
 pub use webhook::{
@@ -837,6 +838,11 @@ pub use weight_chip::{
     WeightChipView, weight_chip_json,
 };
 pub use weight_gate::{WeightSpikeGate, WeightVerdict};
+pub use widget::{
+    WidgetAction, WidgetButton, WidgetClock, WidgetPanel, WidgetRun, WidgetShot, WidgetSnapshot,
+    WidgetTone, WidgetUnits, WidgetView, widget_record, widget_record_json, widget_view,
+    widget_view_json,
+};
 pub use yield_target::{
     FALLBACK_RATIO, YieldMode, YieldTarget, resolve_yield_g, resolve_yield_g_json,
     switch_yield_mode, switch_yield_mode_json,
