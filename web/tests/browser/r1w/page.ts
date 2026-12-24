@@ -19,8 +19,8 @@ import { clientPort } from '../../../src/lib/history-source/port.ts';
 import { idbDetails } from '../../../src/lib/history-source/details.ts';
 import initCore, { CremaBridge, NotificationSource } from '../../../src/lib/wasm/de1_wasm.js';
 import { RecipeCaptureCoordinator } from '../../../src/lib/history/recipe-capture.ts';
-import { recipeInbox, holdOrdinaryRecipeWriter, type CaptureCommit, type EntryProgress, type CaptureMarker, type BagUpdate, type LibraryFacts } from '../../../src/lib/history-db/recipe-capture.ts';
-import type { OnceName } from '../../../src/lib/history-db/protocol.ts';
+import { recipeInbox, holdOrdinaryRecipeWriter, type CaptureCommit, type EntryProgress, type LibraryFacts } from '../../../src/lib/history-db/recipe-capture.ts';
+import type { BagOf, HistoryBags, OnceName, ReadName } from '../../../src/lib/history-db/protocol.ts';
 import type { ExportShots, RestoreShotsInput } from '../../../src/lib/history-source/types.ts';
 
 const g = Number(new URLSearchParams(location.search).get('g') ?? 0);
@@ -50,14 +50,14 @@ const summarize = (s: StoredShot): ShotSummary =>
 // Stage 2 finds `crema-history` there; this profile is the test's own, so make it.
 const details = idbDetails(new HistoryDb({ expectExisting: () => false }));
 
-/** Stop after the `at`th upsert lands, until `go`. */
+/** Stop after the `at`th write of rows lands, until `go`: a restore's own kind, or an upsert. */
 const gate = { at: 0, n: 0, paused: false, go: () => {} };
 const base = clientPort(client);
 const port: HistoryDbPort = {
 	...base,
 	async write(w: Write) {
 		const out = await base.write(w);
-		if (w.kind === 'upsert' && gate.at > 0 && ++gate.n === gate.at) {
+		if ((w.kind === 'upsert' || w.kind === 'restore') && gate.at > 0 && ++gate.n === gate.at) {
 			gate.paused = true;
 			await new Promise<void>((r) => (gate.go = r));
 			gate.paused = false;
@@ -72,12 +72,14 @@ const err = (e: unknown) => ({ ok: false, code: (e as { code?: string }).code ??
 let cut: ExportShots | null = null;
 
 // R6 fault boundaries use the real core, history client/owner, and OPFS
-// inbox. This isolated test profile's synthetic library uses one checked
-// localStorage envelope; BeanLibraryStore itself is exercised in Vitest.
+// inbox. This isolated test profile's synthetic library is one localStorage
+// envelope, a copy of history.db's weights with its id (X70); BeanLibraryStore
+// itself is exercised in Vitest.
 const RECIPE_LIBRARY = 'recipe-test-library';
-const initialLibrary: LibraryFacts = { marker: null, bags: [{ beanId: 'bean:example', weight: { remaining: 40, bagSize: 40 } }] };
-const recipeFacts = (): LibraryFacts => JSON.parse(localStorage.getItem(RECIPE_LIBRARY) ?? JSON.stringify(initialLibrary));
-let recipePhase: 'record' | 'apply' | 'marker' | 'ack' | null = null;
+const recipeLibrary = (): { id: string | null; bags: BagOf[] } =>
+	JSON.parse(localStorage.getItem(RECIPE_LIBRARY) ?? '{"id":null,"bags":[{"beanId":"bean:example","weight":{"remaining":40,"bagSize":40}}]}');
+const recipeFacts = (): LibraryFacts => ({ marker: null, bags: recipeLibrary().bags });
+let recipePhase: 'record' | 'take' | 'copy' | null = null;
 let recipePaused = false;
 async function pauseRecipe() { recipePaused = true; await new Promise<void>(() => {}); }
 async function createRecipeCoordinator() {
@@ -85,35 +87,37 @@ async function createRecipeCoordinator() {
 	const core = new CremaBridge();
 	const history = {
 		async once<T>(name: OnceName, arg?: unknown): Promise<T> {
-			const aborted = !!(name === 'recipeEntryWrite' && (arg as CaptureCommit & { aborted_ground?: unknown }).aborted_ground);
-			if (recipePhase === 'marker' && name === 'recipeEntryAckGround') await pauseRecipe();
 			const out = await client.once<T>(name, arg);
-			if ((recipePhase === 'apply' && aborted) || (recipePhase === 'ack' && name === 'recipeEntryAckGround')) await pauseRecipe();
+			if (recipePhase === 'take' && name === 'recipeEntryTake' && (arg as CaptureCommit).aborted_ground) await pauseRecipe();
 			return out;
 		},
+		read: <T>(name: ReadName, ...args: unknown[]) => client.read<T>(name, ...args),
 		capture: (row: string) => client.capture(row)
 	};
 	const library = {
 		recipeCaptureFacts: recipeFacts,
-		saveRecipeCaptureEffects(expected: LibraryFacts, marker: CaptureMarker, updates: BagUpdate[]) {
-			const facts = recipeFacts();
-			if (JSON.stringify(facts) !== JSON.stringify(expected)) throw new Error('Library changed');
-			const bags = facts.bags.map((b) => {
-				const change = updates.find((u) => u.beanId === b.beanId);
-				return change ? { ...b, weight: { ...b.weight, remaining: change.remaining } } : b;
-			});
-			localStorage.setItem(RECIPE_LIBRARY, JSON.stringify({ marker, bags }));
-		},
+		storedBags: recipeLibrary,
+		takeHistoryBags: (held: HistoryBags) => localStorage.setItem(RECIPE_LIBRARY, JSON.stringify(held)),
+		// No bag enters, leaves or is weighed here.
+		holdBags: () => {},
+		bagsToTell: null,
+		bagsTold: () => {},
+		bagsAreHistorys: () => {},
+		onBagsMoved: () => {},
+		onBagsStored: () => {},
 		// Only a recipe's own shot here: none lands without one.
-		unownedDebitPlan: () => null,
-		takesUnownedDebit: () => false,
-		applyUnownedDebit: () => {}
+		unownedDebitPlan: () => null
 	};
 	const inbox = {
 		...recipeInbox,
 		async update(id: string, progress: EntryProgress) {
 			await recipeInbox.update(id, progress);
-			if (recipePhase === 'record' && 'commit' in progress && (progress.commit as CaptureCommit & { aborted_ground?: unknown }).aborted_ground) await pauseRecipe();
+			if (recipePhase === 'record' && 'commit' in progress && progress.commit.aborted_ground) await pauseRecipe();
+		},
+		async remove(id: string) {
+			const progress = (await recipeInbox.entries()).find((e) => e.id === id)?.progress;
+			if (recipePhase === 'copy' && progress && 'commit' in progress && progress.commit.aborted_ground) await pauseRecipe();
+			await recipeInbox.remove(id);
 		}
 	};
 	return { core, coordinator: new RecipeCaptureCoordinator(core, history, library, inbox) };
@@ -148,6 +152,8 @@ const r1w = {
 		return progress && 'commit' in progress ? progress.commit : null;
 	},
 	recipeFacts,
+	/** What history.db holds the bag at. */
+	recipeHeld: async () => (await client.read<HistoryBags | null>('bags'))?.bags[0]?.weight.remaining ?? null,
 	recipeCheckpoint: () => client.once('recipeCaptureCheckpoint'),
 	async recipeRecover() {
 		const { core, coordinator } = await createRecipeCoordinator();

@@ -243,6 +243,70 @@ test('a shot deleted before it could be stored has still used its coffee, once',
 	p.kill();
 });
 
+/** No write of this page goes, and no journal is read in: a shot is only in the journal. Until the returned call. */
+function storeAway(p: Page, inbox: string[]): () => void {
+	inbox.push('entry');
+	const write = vi.spyOn(p.tab.client, 'write').mockRejectedValue(new Error('store down'));
+	return () => {
+		inbox.length = 0;
+		write.mockRestore();
+	};
+}
+
+test('a shot deleted while it is only in the journal has still used its coffee', async () => {
+	const { open, weights, stored, inbox } = await setup();
+	const p = await open();
+	const back = storeAway(p, inbox);
+	p.store.recordCaptured(captured(shot('shot:1')), NEW);
+	await advance(500);
+	p.store.delete('shot:1');
+	await advance(500);
+	expect(await stored(p, 'shot:1')).toBeNull();
+	back();
+	await advance(90_000);
+	expect(await stored(p, 'shot:1')).toBeNull();
+	expect(await weights(p)).toEqual([82, 82, 82]);
+	p.kill();
+});
+
+test('a dose changed before the shot has landed is the one it takes', async () => {
+	const { open, weights, stored, inbox } = await setup();
+	const p = await open();
+	const back = storeAway(p, inbox);
+	p.store.recordCaptured(captured(shot('shot:1')), NEW);
+	await advance(500);
+	saveShotEdits('shot:1', { dose: 20 }, { history: p.store, beans: p.library }, { mark: () => {}, visualizer: () => {}, decent: () => {}, bagEmptied: () => {} });
+	await advance(500);
+	expect(await stored(p, 'shot:1')).toBeNull();
+	p.kill();
+	back();
+	const next = await open();
+	await advance(2_000);
+	expect(await stored(next, 'shot:1')).toMatchObject({ bagDebit: 20 });
+	expect(await weights(next)).toEqual([80, 80, 80]);
+	next.kill();
+});
+
+test('journaled shots found before the two agree: the ones that take wait there, the others land', async () => {
+	const { open, held, weights, stored } = await setup();
+	(await open()).kill();
+	const { appendPending, pendingTakes } = await import('#lib/history-db/pending.js');
+	appendPending(localStorage, JSON.stringify({ ...shot('shot:1'), debitNow: NEW }));
+	appendPending(localStorage, JSON.stringify(shot('shot:2')));
+	const p = await open([], false);
+	await advance(2_000);
+	expect(await stored(p, 'shot:1')).toBeNull();
+	expect(await stored(p, 'shot:2')).toBeTruthy();
+	expect(pendingTakes(localStorage)).toBe(true);
+	expect(await held(p)).toBe(100);
+	await drive(p.bags.reconcile());
+	await advance(2_000);
+	expect(await stored(p, 'shot:1')).toMatchObject({ bagDebit: 18 });
+	expect(pendingTakes(localStorage)).toBe(false);
+	expect(await weights(p)).toEqual([82, 82, 82]);
+	p.kill();
+});
+
 test('an aborted pull takes its coffee once, its Undo none', async () => {
 	const { open, weights, stored } = await setup();
 	const p = await open();

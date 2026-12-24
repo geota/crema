@@ -19,8 +19,7 @@
 import type { BeanLibraryStore } from '#lib/bean/store.svelte.js';
 import type { HistoryDbClient } from '#lib/history-db/client.js';
 import type { BagMoves, BagOf, HistoryBags as Held, LibraryBags, SetBags, WaitingDebit } from '#lib/history-db/protocol.js';
-import type { CaptureCommit, RecipeInboxEntry, RecipeJournalItem } from '#lib/history-db/recipe-capture.js';
-import { isUnownedItem } from '#lib/history-db/recipe-capture.js';
+import type { CaptureCommit, RecipeInboxEntry } from '#lib/history-db/recipe-capture.js';
 
 type Client = Pick<HistoryDbClient, 'once' | 'read'> & Partial<Pick<HistoryDbClient, 'onChange' | 'onBagsNotReady' | 'resendWrites'>>;
 type Library = Pick<BeanLibraryStore, 'storedBags' | 'takeHistoryBags' | 'holdBags' | 'bagsToTell' | 'bagsTold' | 'bagsAreHistorys' | 'onBagsMoved' | 'onBagsStored'>;
@@ -240,21 +239,20 @@ function frozenDebits(commit: CaptureCommit): WaitingDebit[] {
 
 /**
  * The debits an older version froze for the head of its inbox and may not
- * have charged yet, or charged with no row (design section 7). Its journal,
- * from before the inbox, is the head when it is there. Of a shot with no
+ * have charged yet, or charged with no row (design section 7). Of a shot with no
  * recipe, and of what was set aside, each part left is one debit: written,
  * as nothing in the store tells that an aborted one was.
  */
-export function waitingDebits(journal: RecipeJournalItem | null, inbox: readonly RecipeInboxEntry[]): WaitingDebit[] {
+export function waitingDebits(inbox: readonly RecipeInboxEntry[]): WaitingDebit[] {
 	const [head] = inbox;
-	const progress = journal ? (isUnownedItem(journal) ? { unowned: journal.unowned } : { commit: journal.capture }) : head?.progress;
+	const progress = head?.progress;
 	if (!progress) return [];
 	if ('commit' in progress) return frozenDebits(progress.commit);
 	const { unowned } = progress;
 	return [unowned, ...(unowned.then ?? [])].flatMap(({ rowJson, debit }, i) => {
 		if (!debit) return [];
 		return [{
-			shotId: shotIdOf(rowJson) ?? (i === 0 ? shotIdOf(unowned.present.shotJson) : null) ?? `aside:${head?.id ?? journal!.tab}:${i}`,
+			shotId: shotIdOf(rowJson) ?? (i === 0 ? shotIdOf(unowned.present.shotJson) : null) ?? `aside:${head.id}:${i}`,
 			beanId: debit.beanId,
 			before: debit.before,
 			grams: Math.fround(debit.before) - Math.fround(debit.remaining),

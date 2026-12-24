@@ -872,6 +872,25 @@ test.each([[false, false], [true, false], [true, true]])('an older version\'s jo
 	} finally { await f.close(); }
 });
 
+test.each([[100], [82], [64]])('what an older version set aside is charged once, its bag left at %s g', async (weight) => {
+	const f = await fixture();
+	try {
+		await olderLibrary(f, 60);
+		localStorage.setItem(LIBRARY, localStorage.getItem(LIBRARY)!.replace('"bagSize":60', '"bagSize":100').replace('"remaining":60', `"remaining":${weight}`));
+		// That version pays its parts one by one: an aborted pull, with no row, and a shot.
+		const row = { ...ordinary, id: 'shot:second', metadata: { dose: 18 }, bagDebit: 18 };
+		await f.inbox.adopt('entry:old', { unowned: {
+			rowJson: null, debit: { beanId: 'bean:example', before: 100, remaining: 82 }, present: { shotJson: JSON.stringify({ id: 'shot:first' }) },
+			then: [{ rowJson: JSON.stringify(row), debit: { beanId: 'bean:example', before: 82, remaining: 64 } }]
+		} } as never);
+		await f.kill();
+		await f.open();
+		expect([left(f), await f.held()]).toEqual([64, 64]);
+		expect(f.rows(['shot:second'])).toMatchObject([{ bagDebit: 18 }]);
+		expect(await f.inbox.entries()).toEqual([]);
+	} finally { await f.close(); }
+});
+
 // ── Edits of written rows, and Undo ────────────────────────────────────────
 
 test('a detach and an Undo are refused while anything is being saved, and the Undo stays good', async () => {
@@ -1027,7 +1046,7 @@ test('an Undo whose run has moved on keeps the shot as a plain row, with no seco
 		f.core.on_notification(NotificationSource.De1ShotSample, sample, performance.now());
 		const result = f.coordinator.keepDiscard(undo!, mono(), () => {}) as { ordinary: Promise<Record<string, unknown>> | null };
 		expect((await result.ordinary)?.run).toBeUndefined();
-		expect(f.rows([String(physical!.id)])).toHaveLength(1);
+		expect(f.rows([String(physical!.id)]), 'with what it took').toMatchObject([{ bagDebit: 18 }]);
 		expect(left(f)).toBe(42);
 	} finally { await f.close(); }
 });
@@ -1198,6 +1217,34 @@ test('an older version run in between is right about the bags it saved', async (
 		await f.open();
 		expect([left(f), await f.held()]).toEqual([30, 30]);
 		expect(stored().bagsId).toEqual(expect.any(String));
+	} finally { await f.close(); }
+});
+
+test('an older version that brought a bag back to its first weight is right too', async () => {
+	const f = await fixture();
+	try {
+		await olderLibrary(f, 60);
+		await f.open();
+		select(f);
+		await shot(f, 3);
+		expect(stored().beans[0].remaining).toBe(42);
+		await f.kill();
+		olderBuildSaves(60);
+		await f.open();
+		expect([left(f), await f.held()]).toEqual([60, 60]);
+	} finally { await f.close(); }
+});
+
+test('a new bag history could not be told of is told before a shot takes from it', async () => {
+	const f = await fixture();
+	try {
+		await f.open();
+		f.fail('setBags', 'before');
+		bag(f);
+		await settle();
+		expect(await f.held()).toBeUndefined();
+		await shot(f, 3);
+		expect([left(f), await f.held()]).toEqual([42, 42]);
 	} finally { await f.close(); }
 });
 

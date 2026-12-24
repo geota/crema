@@ -163,7 +163,7 @@ export class RecipeCaptureCoordinator {
 		private readonly journal: Pick<typeof recipeJournal, 'read' | 'remove'> = recipeJournal
 	) {
 		requireLocalRecipeWriterAdmission();
-		this.bags = new HistoryBags(history, library, async () => waitingDebits(await journal.read(), await inbox.entries()));
+		this.bags = new HistoryBags(history, library, async () => waitingDebits(await inbox.entries()));
 		this.bags.onLog = (line) => this.onLog(line);
 	}
 
