@@ -433,6 +433,8 @@ export interface CremaCore {
 	 * it reads, never writes. Optional so test fakes needn't carry it.
 	 */
 	pick?(requestJson: string): string;
+	/** What selecting a bag changes, with the core's own run (#1307): a `BagSelectInput` JSON in, a `BagSelection` JSON out. */
+	resolveBagSelection?(inputJson: string): string;
 	/**
 	 * A recipe not armed yet with the dose this cup would give it: `{ doc,
 	 * units? }` JSON in, a `RecipeRunView` JSON out. Synchronous: it only reads.
@@ -1571,6 +1573,9 @@ async function createCore(): Promise<CremaCore> {
 		},
 		pick(requestJson) {
 			return bridge.pick_json(requestJson);
+		},
+		resolveBagSelection(inputJson) {
+			return bridge.resolve_bag_selection_json(inputJson);
 		},
 		recipeReadyView(requestJson) {
 			return bridge.recipe_ready_view_json(requestJson);

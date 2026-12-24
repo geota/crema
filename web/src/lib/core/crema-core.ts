@@ -926,8 +926,8 @@ export enum SelectionNoticeKind {
 	/** The bag's linked profile isn't in this library: nothing was loaded. */
 	LinkedProfileMissing = "linkedProfileMissing",
 	/**
-	 * A shot or a guided brew is in progress: the linked profile wasn't
-	 * loaded.
+	 * A shot or a guided brew is in progress, or an armed recipe keeps its
+	 * own: the linked profile wasn't loaded.
 	 */
 	ProfileNotLoaded = "profileNotLoaded",
 }
