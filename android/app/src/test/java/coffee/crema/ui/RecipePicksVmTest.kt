@@ -96,9 +96,11 @@ class RecipePicksVmTest {
         return VmHarness.onMain("arm") { vm.recipeRun.arm(id, startOnPour) }
     }
 
-    /** A pick, as a person makes it: after what the last action cut has landed in the library. */
+    /** A pick, as a person makes it: after what the last action changed is written, so no write begins under it. */
     private fun <T> tap(vm: MainViewModel, block: () -> T): T {
-        VmHarness.idleUntil("the library takes writes") { !VmHarness.library(vm).recipeLibraryBlockedForTest }
+        VmHarness.idleUntil("nothing waits to be written") {
+            VmHarness.library(vm).recipeInputSettled && VmHarness.bridge(vm).recipeWaiting() == 0u
+        }
         return VmHarness.onMain("the pick") { block() }.also { VmHarness.drainCoreLane(vm); VmHarness.idle() }
     }
 
@@ -403,7 +405,9 @@ class RecipePicksVmTest {
         act(vm, RunActionKind.Next)
         val runId = run(vm)!!.runId!!
         val before = state(vm).activeProfileId
-        tap(vm) { vm.setActiveBean(b) }
+        // The run's end and the new bag are one step: nothing comes between them.
+        val left = tap(vm) { vm.setActiveBean(b); state(vm).let { it.activeBeanId to it.recipeRun.armedOrLive } }
+        assertEquals(b to false, left)
         awaitEnded(vm, runId)
         assertEquals(b, state(vm).activeBeanId)
         undo(vm)
