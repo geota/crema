@@ -79,6 +79,14 @@ describe('MqttSettingsStore', () => {
 		expect(s.current.publish.commands).toBe(false);
 	});
 
+	it('takes another path for another broker, also from ws to wss (#827)', () => {
+		const s = new MqttSettingsStore();
+		s.update({ url: 'ws://broker.local:1884/one' });
+		s.update({ publish: { commands: true } });
+		s.update({ url: 'wss://broker.local:8884/two' });
+		expect(s.current.publish.commands).toBe(false);
+	});
+
 	it('turns each back on only when the user does (#1295 review)', () => {
 		const s = new MqttSettingsStore();
 		s.update({ enabled: true, publish: { commands: true } });

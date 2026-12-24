@@ -411,6 +411,9 @@ class MainViewModel @JvmOverloads constructor(
 
     /** The broker password on the clipboard: marked sensitive, and gone after a minute. */
     internal fun copyBrokerPassword(password: String) = secretClipboard.copy(password)
+
+    /** Crema is in front again: a copied password past its minute goes now. */
+    internal fun clearCopiedPassword() = secretClipboard.onFront()
     private val secretClipboard by lazy { coffee.crema.mqtt.SecretClipboard(getApplication<Application>(), viewModelScope) }
 
     /** What MQTT reads from this session. */

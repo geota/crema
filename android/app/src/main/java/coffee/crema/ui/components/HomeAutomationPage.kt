@@ -534,7 +534,7 @@ private fun SignInStep(vm: MainViewModel, setup: MqttSetup, state: MqttSetupStat
     }
     if (state.signIn != MqttSignIn.None) {
         if (!state.tls) Small("Without TLS the password crosses your network unencrypted.")
-        LockLine("Sealed by this device’s Android Keystore. Never in backups, logs or Bluetooth captures, never sent to your other devices. A copy leaves the clipboard after a minute.")
+        LockLine("Sealed by this device’s Android Keystore. Never in backups, logs or Bluetooth captures, never sent to your other devices. A copy on the clipboard is cleared after a minute, or when you come back to Crema.")
     }
 }
 
@@ -553,7 +553,11 @@ private fun ConnectStep(vm: MainViewModel, s: MqttShellSettings, commandsWentOff
             }
             CremaSettingsRow(
                 "Let your hub wake and sleep the DE1",
-                if (commandsWentOff && !s.publish.commands) COMMANDS_WENT_OFF else "Off until you turn it on.",
+                when {
+                    s.publish.commands -> "On: your hub can wake it and put it to sleep, never mid-shot."
+                    commandsWentOff -> COMMANDS_WENT_OFF
+                    else -> "Off until you turn it on."
+                },
                 last = true,
             ) { CommandsSwitch(vm, s) }
         }

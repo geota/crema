@@ -43,16 +43,18 @@ pub struct MqttBrokerCarry {
     pub commands: bool,
 }
 
-/// What `change` carries over. The password stays with its host: at the same
-/// port with the same encryption, or moving from plain to TLS. Commands stay
+/// What `change` carries over. The password stays with its host and path: at
+/// the same port with the same encryption, or moving from plain to TLS. Commands stay
 /// with that broker too, unless Crema stops signing in to it.
 #[must_use]
 pub fn mqtt_broker_carry(change: &MqttBrokerChange) -> MqttBrokerCarry {
     let to = &change.to;
     let password = change.from.as_ref().is_some_and(|from| {
         let same_host = from.host.trim().eq_ignore_ascii_case(to.host.trim());
-        let same_place = (from.port, from.tls, &from.path) == (to.port, to.tls, &to.path);
-        same_host && (same_place || (!from.tls && to.tls))
+        // Another path is another broker behind the same proxy, encrypted or not.
+        let same_path = from.path == to.path;
+        let same_port = (from.port, from.tls) == (to.port, to.tls);
+        same_host && same_path && (same_port || (!from.tls && to.tls))
     });
     MqttBrokerCarry {
         password,

@@ -72,6 +72,26 @@ class HomeAutomationPageTest {
     }
 
     @Test
+    fun `the last step never calls a switch that is on off`() {
+        val vm = VmHarness.build(store)
+        VmHarness.idle()
+        vm.mqttSetup.open(MqttSetupStep.Connect)
+        compose.setContent {
+            CremaTheme {
+                val state by vm.mqttSetup.state.collectAsStateWithLifecycle()
+                val s by vm.mqtt.settings.collectAsStateWithLifecycle()
+                state?.let { MqttSetupContent(vm, vm.mqttSetup, it, s) }
+            }
+        }
+        compose.onNodeWithText("Off until you turn it on.").assertExists()
+        compose.onNodeWithTag(TAG_MQTT_COMMANDS).performScrollTo().performClick()
+        VmHarness.idleUntil("commands on") { vm.mqtt.settings.value.publish.commands }
+        compose.waitForIdle()
+        compose.onNodeWithTag(TAG_MQTT_COMMANDS).assertIsOn()
+        compose.onNodeWithText("Off until you turn it on.").assertDoesNotExist()
+    }
+
+    @Test
     fun `the sign-in step shows the password Crema made, and Copy marks it sensitive`() {
         val vm = VmHarness.build(store)
         VmHarness.idle()

@@ -1201,7 +1201,15 @@ fn a_password_and_commands_stay_with_their_broker() {
         path: Some("/other".into()),
         ..plain.clone()
     };
-    assert!(!carry(Some(plain), path));
+    assert!(!carry(Some(plain.clone()), path.clone()));
+    // Moving to TLS too.
+    let path_tls = MqttBrokerAddress {
+        port: 8883,
+        tls: true,
+        ..path.clone()
+    };
+    assert!(!carry(Some(plain), path_tls.clone()));
+    assert!(carry(Some(path), path_tls));
 }
 
 #[test]

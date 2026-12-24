@@ -1,5 +1,6 @@
 package coffee.crema.mqtt
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,6 +25,8 @@ class MqttSetupTest {
     private class Rig(scope: TestScope, settings: MqttShellSettings = MqttShellSettings(), secret: MqttSecret = MqttSecret()) {
         var stored = settings
         var secrets = secret
+        /** Set: storing a password waits for it. */
+        var storing: CompletableDeferred<Unit>? = null
         val found = MutableStateFlow<List<MqttFoundBroker>>(emptyList())
         private var made = 0
         val controller = MqttController(
@@ -54,7 +57,11 @@ class MqttSetupTest {
             },
             secretStore = object : MqttSecretStore {
                 override suspend fun load() = secrets
-                override suspend fun save(secret: MqttSecret) = true.also { secrets = secret }
+                override suspend fun save(secret: MqttSecret): Boolean {
+                    storing?.await()
+                    secrets = secret
+                    return true
+                }
                 override suspend fun erase() = true
             },
             connector = { _, _ -> error("no DE1, no link") },
@@ -215,6 +222,61 @@ class MqttSetupTest {
         runCurrent()
         assertTrue(r.state.commandsWentOff)
         assertFalse(r.controller.settings.value.publish.commands)
+    }
+
+    /** A setup whose Connect is waiting for the password to be stored, commands allowed for the broker before. */
+    private fun TestScope.connecting(): Rig {
+        val s = MqttShellSettings(host = "broker.local")
+        val r = Rig(this, s.copy(publish = s.publish.copy(commands = true)))
+        r.setup.open()
+        r.setup.setHost("other.local")
+        r.setup.next()
+        runCurrent()
+        r.storing = CompletableDeferred()
+        r.setup.connect()
+        runCurrent()
+        assertTrue(r.state.busy)
+        return r
+    }
+
+    /** That Connect still went through, as the page shows it. */
+    private fun TestScope.assertWentThrough(r: Rig) {
+        r.storing?.complete(Unit)
+        runCurrent()
+        val s = r.controller.settings.value
+        assertEquals("other.local" to true, s.host to s.enabled)
+        assertFalse(s.publish.commands)
+        assertEquals("pw-made-1", r.secrets.passwordFor(s.broker))
+    }
+
+    @Test fun `Back while it connects stays back, with the search running once`() = runTest {
+        val r = connecting()
+        r.setup.back()
+        runCurrent()
+        assertFalse(r.state.busy)
+        assertWentThrough(r)
+        assertEquals(MqttSetupStep.Find, r.state.step)
+        assertEquals(1, r.found.subscriptionCount.value)
+        // On again from here, to the end, and the search stops.
+        r.setup.next()
+        runCurrent()
+        r.setup.connect()
+        runCurrent()
+        assertEquals(MqttSetupStep.Connect, r.state.step)
+        assertEquals(0, r.found.subscriptionCount.value)
+    }
+
+    @Test fun `Close while it connects stays closed, and a sheet opened since isn't moved`() = runTest {
+        val closed = connecting()
+        closed.setup.close()
+        assertWentThrough(closed)
+        assertNull(closed.setup.state.value)
+        val reopened = connecting()
+        reopened.setup.close()
+        reopened.setup.open()
+        assertWentThrough(reopened)
+        assertEquals(MqttSetupStep.Find, reopened.state.step)
+        assertEquals(1, reopened.found.subscriptionCount.value)
     }
 
     @Test fun `another encryption takes its usual port along, and an unusual one stays`() = runTest {

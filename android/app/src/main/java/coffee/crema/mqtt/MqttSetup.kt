@@ -87,10 +87,18 @@ class MqttSetup(
     val state: StateFlow<MqttSetupState?> = _state.asStateFlow()
     private var searching: Job? = null
 
+    /**
+     * Counts the drafts: any change, step or closing is another one, so what
+     * was sent for an earlier draft (Connect) no longer moves the sheet. That
+     * Connect itself still counts; the page shows the settings it made.
+     */
+    private var draft = 0
+
     /** Open the sheet at [step] with the settings as they are; [tls] asks for another encryption, and its usual port. */
     fun open(step: MqttSetupStep = MqttSetupStep.Find, tls: Boolean? = null) {
         val s = controller.settings.value
         val changed = tls != null && tls != s.tls
+        draft++
         _state.value = MqttSetupState(
             step = step,
             manual = s.host.isNotEmpty(),
@@ -104,6 +112,7 @@ class MqttSetup(
     }
 
     fun close() {
+        draft++
         searching?.cancel()
         searching = null
         _state.value = null
@@ -148,7 +157,7 @@ class MqttSetup(
     fun next() {
         val s = _state.value ?: return
         if (s.step != MqttSetupStep.Find || !s.canNext) return
-        address { it.withPortFromHost().copy(step = MqttSetupStep.SignIn) }
+        address { it.withPortFromHost() }
         enter(MqttSetupStep.SignIn)
     }
 
@@ -158,7 +167,6 @@ class MqttSetup(
             MqttSetupStep.SignIn -> MqttSetupStep.Find
             else -> return
         }
-        edit { it.copy(step = to) }
         enter(to)
     }
 
@@ -168,6 +176,7 @@ class MqttSetup(
         if (s.busy) return
         s.addressProblem?.let { why -> return edit { it.copy(problem = why) } }
         edit { it.copy(busy = true) }
+        val sent = draft
         scope.launch {
             val password = when (s.signIn) {
                 MqttSignIn.Generated -> s.made?.let(MqttPasswordChoice::Made)
@@ -186,16 +195,17 @@ class MqttSetup(
                     )
                 }
             }
-            _state.update {
-                when (result) {
-                    is MqttConnectResult.Connecting ->
-                        it?.copy(busy = false, problem = null, step = MqttSetupStep.Connect, typed = null, commandsWentOff = result.commandsWentOff)
-                    MqttConnectResult.NoPassword -> it?.copy(busy = false, problem = noPassword)
-                    MqttConnectResult.NotStored ->
-                        it?.copy(busy = false, problem = "This device couldn’t store the password safely, so nothing was changed. Try again.")
-                    null -> it?.copy(busy = false, problem = "Enter the username.")
+            if (sent != draft) return@launch
+            val problem = when (result) {
+                is MqttConnectResult.Connecting -> {
+                    edit { it.copy(typed = null, commandsWentOff = result.commandsWentOff) }
+                    return@launch enter(MqttSetupStep.Connect)
                 }
+                MqttConnectResult.NoPassword -> noPassword
+                MqttConnectResult.NotStored -> "This device couldn’t store the password safely, so nothing was changed. Try again."
+                null -> "Enter the username."
             }
+            _state.update { it?.copy(busy = false, problem = problem) }
         }
     }
 
@@ -213,7 +223,9 @@ class MqttSetup(
         }
     }
 
+    /** Go to [step]: the one way the sheet moves, so the search runs on the first step only. */
     private fun enter(step: MqttSetupStep) {
+        edit { it.copy(step = step) }
         searching?.cancel()
         searching = null
         if (step == MqttSetupStep.SignIn) readPassword()
@@ -233,7 +245,11 @@ class MqttSetup(
         if (next.broker == it.broker) next else next.copy(made = null, typed = null, hasKept = false)
     }
 
-    private fun edit(change: (MqttSetupState) -> MqttSetupState) = _state.update { it?.let(change)?.copy(problem = null) }
+    /** Change the draft; one being connected is no longer this one. */
+    private fun edit(change: (MqttSetupState) -> MqttSetupState) {
+        draft++
+        _state.update { it?.copy(busy = false, problem = null)?.let(change) }
+    }
 
     private companion object {
         /** The spec's 5 s before "Enter an address instead" becomes the main button. */
