@@ -884,8 +884,8 @@ enum class SelectionNoticeKind(val string: String) {
 	/// The bag's linked profile isn't in this library: nothing was loaded.
 	@SerialName("linkedProfileMissing")
 	LinkedProfileMissing("linkedProfileMissing"),
-	/// A shot or a guided brew is in progress: the linked profile wasn't
-	/// loaded.
+	/// A shot or a guided brew is in progress, or an armed recipe keeps its
+	/// own: the linked profile wasn't loaded.
 	@SerialName("profileNotLoaded")
 	ProfileNotLoaded("profileNotLoaded"),
 }

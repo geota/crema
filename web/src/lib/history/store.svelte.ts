@@ -152,6 +152,8 @@ import {
 } from './migrate';
 import { clearLight, heldSampleCount, lightSummary, markLight, markLoaded } from './light-rows';
 import { HistoryDbTooNew, SqliteRows, sqliteJournal, type RowJournal, type SqliteClient } from './sqlite-rows';
+import { dropEdit, editBetween, editText, keepEdit, keptEdit, keptEdits, withEdit, type RowEdit } from './edit-journal';
+import { recipeChangesWaiting } from '#lib/history-db/recipe-capture.js';
 import type { RunRecordJson } from '#lib/brew/recipe-doc.js';
 import type { DetailsStore } from '#lib/history-source/details.js';
 import type { JournalStorage } from '#lib/history-db/pending.js';
@@ -212,6 +214,10 @@ const MAX_RECORDS = 300;
  * ended by then has stuck, and an upload shouldn't wait on it for good.
  */
 const SERIES_WAIT_MS = 30_000;
+/** How often edits waiting behind a recipe change are tried again. */
+const WAITING_RETRY_MS = 1000;
+/** The same, when the store failed for a reason of its own (full, most likely). */
+const FAILED_RETRY_MS = 30_000;
 /** How long {@link HistoryStore.whenReady} waits before gated callers skip. */
 export const READY_TIMEOUT_MS = 30_000;
 /** After this, the skeleton says the history is still loading. */
@@ -585,6 +591,15 @@ export class HistoryStore {
 	private pulled = new Set<string>();
 	/** Ids removed from memory whose delete hasn't landed: another tab's news mustn't bring them back. */
 	private removing = new Set<string>();
+	/**
+	 * Edits of stored rows the store couldn't take yet, by id: the fields
+	 * changed, and the text the journal keeps them as (`null`: it couldn't,
+	 * and memory is the only copy). `adopted` ones a page before this left.
+	 */
+	private waitingEdits = new Map<string, { edit: RowEdit; text: string | null; adopted: boolean }>();
+	/** The owner refused this tab's last write: a recipe change goes first. */
+	private ownerBusy = false;
+	private waitingRetry: ReturnType<typeof setTimeout> | null = null;
 	private snapshotting = false;
 	/** The day this tab last tried the snapshot. */
 	private snapshotTried: string | null = null;
@@ -836,7 +851,10 @@ export class HistoryStore {
 	/** Whether closing the tab now would lose something. */
 	get hasUnsaved(): boolean {
 		if (this.unsavedIds.length > 0) return true;
-		if (this.mode === 'idb') return this.dirtyRowIds().length > 0 || this.dirtyDetails.size > 0;
+		if (this.mode === 'idb') {
+			// An edit the journal holds waits its turn: a reload keeps it (#1315).
+			return this.dirtyDetails.size > 0 || this.dirtyRowIds().some((id) => !this.editIsKept(id));
+		}
 		// Made before the rows loaded: only the row is in the journal, the curve
 		// is in memory (S1). Blocked, every new shot is in `unsavedIds`.
 		return this.mode === 'booting' && this.bootJournal.size > 0;
@@ -1248,8 +1266,9 @@ export class HistoryStore {
 			this.setSummary(s.id, curveless);
 			this.light(s.id, curveless);
 		}
-		const rows = loadedRows.filter((s) => !madeIds.has(s.id));
-		for (const s of rows) this.written.set(s.id, s);
+		const asStored = loadedRows.filter((s) => !madeIds.has(s.id));
+		for (const s of asStored) this.written.set(s.id, s);
+		const rows = this.putEditsBack(asStored);
 		const held = new Set([...rows.map((s) => s.id), ...madeIds]);
 		// The journal: rows a write couldn't take before.
 		const journal: StoredShot[] = [];
@@ -1696,6 +1715,11 @@ export class HistoryStore {
 		const offStatus = s2.client.onStatus(() => {
 			if (this.stage2 === s2) this.maybeFollow();
 		});
+		const offBusy = s2.client.onRecipeBusy(() => {
+			if (this.stage2 !== s2) return;
+			this.ownerBusy = true;
+			this.keepEdits();
+		});
 		const onStorage = (e: StorageEvent) => {
 			if (e.key === MARKER_KEY && this.stage2 === s2) this.maybeFollow();
 		};
@@ -1703,6 +1727,7 @@ export class HistoryStore {
 		this.unlistenClient = () => {
 			offChange();
 			offStatus();
+			offBusy();
 			if (typeof window !== 'undefined') window.removeEventListener('storage', onStorage);
 		};
 	}
@@ -1867,7 +1892,8 @@ export class HistoryStore {
 			const rec = found.get(s.id);
 			// A row whose heavy parts wait to be written, or are being written,
 			// keeps memory's copy: the store's would drop them (#420 N1).
-			if (dirty.has(s.id) || this.dirtyDetails.has(s.id) || this.writingDetails.has(s.id)) {
+			const waiting = rec ? this.waitingEdits.get(s.id) : undefined;
+			if ((dirty.has(s.id) && !waiting) || this.dirtyDetails.has(s.id) || this.writingDetails.has(s.id)) {
 				next.push(s);
 				continue;
 			}
@@ -1900,7 +1926,8 @@ export class HistoryStore {
 				this.light(s.id, summary);
 			}
 			this.written.set(s.id, row);
-			next.push(row);
+			// A waiting edit goes on top of what landed before it (#1315).
+			next.push(waiting ? withEdit(row, waiting.edit) : row);
 			changed = true;
 		}
 		for (const [id, rec] of found) {
@@ -1926,6 +1953,8 @@ export class HistoryStore {
 		this.summaries.delete(id);
 		this.dirtyDetails.delete(id);
 		this.unlight(id);
+		if (this.stage2) dropEdit(this.stage2.storage, id);
+		this.waitingEdits.delete(id);
 	}
 
 	private post(ids: readonly string[], seq: number): void {
@@ -1964,9 +1993,103 @@ export class HistoryStore {
 		if (this.mode === 'booting') {
 			for (const id of this.journalNew(false)) this.bootJournal.add(id);
 		}
+		if (this.ownerBusy || this.waitingEdits.size > 0 || recipeChangesWaiting()) this.keepEdits();
 		this.settleView();
 		this.scheduleFlush();
 		return true;
+	}
+
+	/**
+	 * Edits of stored rows not written yet go in the pending journal, whatever
+	 * edited them (#1315): a recipe change is written first, and a reload
+	 * meanwhile would lose them. Written by {@link flush} once it has landed.
+	 */
+	private keepEdits(): void {
+		const storage = this.stage2?.storage;
+		if (!storage || this.mode !== 'idb') return;
+		const byId = this.byId();
+		for (const id of this.dirtyRowIds()) {
+			const base = this.written.get(id);
+			if (!base || !this.stored.has(id)) continue;
+			const edit = editBetween(base, byId.get(id)!);
+			// The curve or recipe a pull brought isn't kept here, so neither is the
+			// mark that the row is current with it: the next pull brings both again.
+			if (edit && this.dirtyDetails.has(id)) delete edit.set.visualizerUpdatedAt;
+			const text = edit && editText(edit);
+			const was = this.waitingEdits.get(id);
+			if (!edit || !text) {
+				this.editDone(id);
+				continue;
+			}
+			if (was?.text === text) continue;
+			const kept = keepEdit(storage, id, text);
+			// What an earlier edit left there isn't this row any more.
+			if (!kept) dropEdit(storage, id);
+			this.waitingEdits.set(id, { edit, text: kept ? text : null, adopted: false });
+			if (!kept) this.markUnsaved([id]);
+			else if (was && was.text === null && !this.dirtyDetails.has(id)) this.clearUnsaved([id]);
+		}
+		this.retryWaiting();
+	}
+
+	/** Whether a reload would find this row's edit in the journal. */
+	private editIsKept(id: string): boolean {
+		return this.waitingEdits.get(id)?.text != null;
+	}
+
+	/** `id`'s edit is in the store, or undone: its journal entry goes. */
+	private editDone(id: string): void {
+		const was = this.waitingEdits.get(id);
+		if (!was) return;
+		this.waitingEdits.delete(id);
+		if (this.stage2 && was.text !== null && keptEdit(this.stage2.storage, id) === was.text) dropEdit(this.stage2.storage, id);
+		if (was.text === null && !this.dirtyDetails.has(id)) this.clearUnsaved([id]);
+	}
+
+	/** Looks again shortly while edits wait: nothing else may come to save them. */
+	private retryWaiting(): void {
+		if (this.waitingRetry || this.waitingEdits.size === 0) return;
+		this.waitingRetry = setTimeout(() => {
+			this.waitingRetry = null;
+			if (this.mode === 'idb' && this.waitingEdits.size > 0) this.scheduleFlush();
+		}, this.ownerBusy || recipeChangesWaiting() ? WAITING_RETRY_MS : FAILED_RETRY_MS);
+	}
+
+	/** The journal's edits over the `rows` just loaded; one whose shot is gone goes too. */
+	private putEditsBack(rows: StoredShot[]): StoredShot[] {
+		const storage = this.stage2?.storage;
+		if (!storage) return rows;
+		const kept = keptEdits(storage);
+		for (const id of kept.keys()) if (!this.stored.has(id)) dropEdit(storage, id);
+		return rows.map((s) => {
+			const k = kept.get(s.id);
+			if (!k) return s;
+			const next = withEdit(s, k.edit);
+			if (!editBetween(s, next)) {
+				// It landed, and the page went before its entry did.
+				dropEdit(storage, s.id);
+				return s;
+			}
+			this.waitingEdits.set(s.id, { ...k, adopted: true });
+			return next;
+		});
+	}
+
+	/**
+	 * Edits a page before this left, whose entry another tab has written or
+	 * replaced since: that tab's is the newer one, so this tab's goes.
+	 */
+	private dropTakenEdits(): void {
+		const storage = this.stage2?.storage;
+		if (!storage) return;
+		const taken = [...this.waitingEdits].filter(([id, w]) => w.adopted && keptEdit(storage, id) !== w.text).map(([id]) => id);
+		if (taken.length === 0) return;
+		for (const id of taken) {
+			this.waitingEdits.delete(id);
+			this.heard.add(id);
+		}
+		this.shots = this.shots.map((s) => (taken.includes(s.id) ? (this.written.get(s.id) ?? s) : s)).sort(byDateThenId);
+		this.applyHeard();
 	}
 
 	private scheduleFlush(): void {
@@ -2004,8 +2127,17 @@ export class HistoryStore {
 		if (this.mode !== 'idb' || !this.db) return;
 		// Rows that changed, and rows whose curve still isn't stored, whatever
 		// changed: an unsaved curve goes with every later save (M1).
-		const ids = [...new Set([...this.dirtyRowIds(), ...this.dirtyDetails, ...this.unsavedIds])];
-		if (ids.length === 0) return;
+		this.dropTakenEdits();
+		let ids = [...new Set([...this.dirtyRowIds(), ...this.dirtyDetails, ...this.unsavedIds])];
+		if (this.sqlite && recipeChangesWaiting()) {
+			// The owner would refuse them until the recipe change is in (#1315).
+			this.keepEdits();
+			ids = ids.filter((id) => !this.waitingEdits.has(id));
+		}
+		if (ids.length === 0) {
+			this.retryWaiting();
+			return;
+		}
 		const byId = this.byId();
 		const writes: ShotWrite[] = [];
 		for (const id of ids) {
@@ -2082,8 +2214,12 @@ export class HistoryStore {
 					lighten.add(id);
 				} else if (storeHeldMore(w.shot, got.details)) bring.set(id, got.details);
 			}
-			if (now.get(id) === w.shot) this.written.set(id, w.shot);
+			if (now.get(id) === w.shot) {
+				this.written.set(id, w.shot);
+				this.editDone(id);
+			}
 		}
+		this.ownerBusy = false;
 		if (savedCurves.length > 0) this.clearUnsaved(savedCurves);
 		if (bring.size > 0 || lighten.size > 0) {
 			// The store kept heavy parts memory didn't hold: memory shows them
@@ -2171,8 +2307,12 @@ export class HistoryStore {
 			for (const w of rowsOnly) {
 				this.stored.add(w.shot.id);
 				if (!this.summaries.has(w.shot.id) && w.summary) this.setSummary(w.shot.id, w.summary);
-				if (now.get(w.shot.id) === w.shot) this.written.set(w.shot.id, w.shot);
+				if (now.get(w.shot.id) === w.shot) {
+					this.written.set(w.shot.id, w.shot);
+					this.editDone(w.shot.id);
+				}
 			}
+			this.ownerBusy = false;
 			this.lastSeq = Math.max(this.lastSeq, r.seq);
 			this.post(
 				rowsOnly.map((w) => w.shot.id),
@@ -2184,6 +2324,7 @@ export class HistoryStore {
 				return;
 			}
 			for (const w of writes) if (!this.stored.has(w.shot.id)) this.journal.add(w.shot, w.summary ?? summarize(w.shot));
+			this.keepEdits();
 		}
 		const lost = withHeavy
 			.filter((w) => (heldSampleCount(w.shot) ?? 0) > 0 || (w.shot.brewSeries?.samples.length ?? 0) > 0 || w.shot.profile != null)

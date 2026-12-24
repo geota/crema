@@ -27,6 +27,10 @@ import { getRecipeStore } from '#lib/brew/recipes.svelte.js';
 import { RecipeRun, runArmedOrLive, runLive } from '#lib/brew/recipe-run.svelte.js';
 import { getBrewSelectionStore } from '#lib/brew/selection.svelte.js';
 import { brewRecipe, loadProfile, pickBrewProfile, pickBrewRecipe, pickDialIn, pickSavedRecipe } from '#lib/brew/load-verdict.js';
+import { activateBean } from '#lib/bean/activate.js';
+import { getBeanStore } from '#lib/bean/store.svelte.js';
+import { blankBean } from '#lib/bean/model.js';
+import { getBrewGrind } from '#lib/brew/grind-session.svelte.js';
 import { dismissToast, getToasts } from '#lib/components/shared/toast.svelte.js';
 
 /** A hand step, then a shot: between them, the shot step is current and not started. */
@@ -150,6 +154,40 @@ test('a pick ends the run it leaves, armed or between steps, with an Undo that o
 		expect(pickBrewProfile('profile:example')).toBe(true);
 		expect(runArmedOrLive(view())).toBe(false);
 		expect(selection.recipeId).toBeNull();
+		clearToasts();
+
+		// A bag linked to another profile, over an armed recipe that names its
+		// own (#1307): the bag and its grind apply, the recipe stays as it was.
+		selection.pickRecipe(EXAMPLE.id);
+		profiles.setActive('profile:example');
+		expect(await drive(run.arm(EXAMPLE.id, true))).toBe(true);
+		await settle();
+		const beans = getBeanStore();
+		const grinder = beans.addGrinder('Example grinder')!;
+		beans.setActiveGrinder(grinder.id);
+		beans.upsertBean({
+			...blankBean('bean:linked'),
+			name: 'Example bag',
+			linkedProfileId: 'profile:other',
+			grinds: [{ grinderId: grinder.id, grinderName: grinder.name, grind: '14', starred: true }]
+		});
+		clearToasts();
+		const armedRun = view()!.runId;
+		await drive(activateBean('bean:linked'));
+		await settle();
+		expect([beans.activeBeanId, getBrewGrind().value]).toEqual(['bean:linked', '14']);
+		expect([selection.recipeId, profiles.activeId]).toEqual([EXAMPLE.id, 'profile:example']);
+		expect(view()).toMatchObject({ runId: armedRun, phase: RunPhase.Armed });
+		expect(told().map((t) => t.message).sort()).toEqual([
+			'Example bag: Example grinder at 14',
+			'Recipe keeps its profile \u2014 \u201cOther profile\u201d not loaded'
+		]);
+		// With no recipe armed, the same pick loads it.
+		pickBrewRecipe(OTHER.id);
+		beans.setActiveBean(null);
+		await drive(activateBean('bean:linked'));
+		expect(profiles.activeId).toBe('profile:other');
+		profiles.setActive('profile:example');
 		clearToasts();
 
 		selection.pickRecipe(OTHER.id);

@@ -700,6 +700,16 @@ export const STORES: readonly StoreEntry[] = [
 	},
 	{
 		kind: 'localStorage',
+		name: 'crema.history.sqlite.edit.',
+		prefix: true,
+		what: 'edits of stored shots waiting for the SQLite history, one key per shot',
+		backup: { not: 'edits waiting for the store' },
+		restore: null,
+		reset: 'removedUnlessSqliteStays',
+		health: false
+	},
+	{
+		kind: 'localStorage',
 		name: 'crema.restore.pending',
 		what: "a restore's marker and the deletes it owes",
 		backup: { not: "about this device's restore" },

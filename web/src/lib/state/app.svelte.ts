@@ -1454,6 +1454,14 @@ export class CremaApp {
 		}
 	}
 	/**
+	 * What selecting a bag changes (`resolveBagSelection`), decided by the
+	 * core with its own run: an armed recipe that names its own profile keeps
+	 * it (#1307). `null` when this core can't be asked.
+	 */
+	resolveBagSelection(inputJson: string): string | null {
+		return this.core.resolveBagSelection?.(inputJson) ?? null;
+	}
+	/**
 	 * Make the pick `request` (X69): the core's gate decides it and ends the
 	 * run it leaves, then `make` changes the selection in the same turn. Not
 	 * in recipe input's queue, so nothing can start between the two. What the

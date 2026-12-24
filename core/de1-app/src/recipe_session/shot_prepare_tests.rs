@@ -2134,3 +2134,63 @@ fn a_pick_after_a_relaunch_uploads_the_profile_already_shown() {
     sent += uploads(&core.on_tick(64_000));
     assert_eq!(sent, 1);
 }
+
+/// A bag linked to another profile, picked while a recipe is armed (#1307).
+#[test]
+fn a_bag_pick_loads_its_linked_profile_only_when_no_armed_step_names_its_own() {
+    let latte = profile("profile:latte");
+    let pick = |core: &CremaCore| -> Value {
+        let mut bag: Value = serde_json::from_str(
+            &de1_domain::blank_bean_json(r#"{"id":"bean:new","nowMs":1}"#).unwrap(),
+        )
+        .unwrap();
+        bag["name"] = json!("Example bag");
+        bag["linkedProfileId"] = json!("profile:daily");
+        bag["grinds"] = json!([{"grinderId": "grinder:a", "grinderName": "Example grinder", "grind": "14", "starred": true}]);
+        let input = json!({
+            "bag": bag,
+            "activeBeanId": "bean:old", "activeProfileId": "profile:latte",
+            "linkedProfileName": "Daily", "grinders": [{"id": "grinder:a", "name": "Example grinder"}],
+        });
+        serde_json::from_str(&core.resolve_bag_selection_json(&input.to_string()).unwrap()).unwrap()
+    };
+    let loads = |out: &Value| out["change"]["profileId"]["value"] == "profile:daily";
+    let own = json!([shot("s_shot0001", "profile:latte", 45.0)]);
+    let armed = |steps: &Value, profiles: &[(&str, &CremaProfile)]| {
+        let mut core = synced(&latte);
+        arm(&mut core, steps.clone(), profiles);
+        let _ = core.on_tick(1_000);
+        core
+    };
+
+    // It names its own: the grinder and grind apply, the profile stays.
+    let core = armed(&own, &[("s_shot0001", &latte)]);
+    let out = pick(&core);
+    assert!(!loads(&out), "{out}");
+    assert_eq!(out["message"], "Example bag: Example grinder at 14");
+    assert_eq!(
+        out["notices"],
+        json!([{"kind": "profileNotLoaded",
+                "text": "Recipe keeps its profile \u{2014} \u{201c}Daily\u{201d} not loaded"}])
+    );
+    assert_eq!(phase(&core), RunPhase::Armed);
+
+    // A recipe with no Shot step, or one on the bean's profile, holds none.
+    assert!(loads(&pick(&armed(&json!([water()]), &[]))));
+    let mut bean = own.clone();
+    bean[0]["profile"] =
+        json!({"type": "beanProfile", "fallbackId": "profile:latte", "fallbackName": "Latte"});
+    assert!(loads(&pick(&armed(&bean, &[("s_shot0001", &latte)]))));
+
+    // No run, or one that was left.
+    assert!(loads(&pick(&synced(&latte))));
+    let mut left = armed(&own, &[("s_shot0001", &latte)]);
+    let request = PickRequest {
+        target: PickTarget::Profile,
+        id: "profile:latte".into(),
+        origin: PickOrigin::Picker,
+        bag_changes_profile: None,
+    };
+    left.commit_pick(&request, now(2_000)).unwrap();
+    assert!(loads(&pick(&left)));
+}
