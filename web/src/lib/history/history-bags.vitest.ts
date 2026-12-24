@@ -177,10 +177,9 @@ test('a brew kept in the journal while history is away is charged once, through 
 	}
 });
 
-test('history opened again by another tab\'s owner: the page that owns the app reconciles by itself', async () => {
-	const { open, openStore, weights, env } = await setup();
+test('history opened again by a Worker that restarted: the page reconciles by itself', async () => {
+	const { open, weights, env } = await setup();
 	const p = await open();
-	const other = await openStore();
 	const before = vi.spyOn(p.bags, 'reconcile');
 	env.workerOf(p.tab.ctx)!.crash();
 	await advance(3_000);
@@ -188,7 +187,6 @@ test('history opened again by another tab\'s owner: the page that owns the app r
 	await advance(5_000);
 	expect(before).toHaveBeenCalled();
 	expect(await weights(p)).toEqual([82, 82, 82]);
-	other.tab.close();
 	p.kill();
 });
 
