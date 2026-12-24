@@ -77,7 +77,7 @@ import {
 import { freezeOverlay } from '#lib/restore/freeze-overlay.svelte.js';
 import { isBrewLog } from './model';
 import type { UiSnapshot } from '#lib/state/ui-state.svelte.js';
-import { RecipeInputUnsaved, type RecipeCaptureCoordinator, type RecipeCaptureLease } from './recipe-capture.js';
+import type { DiscardUndo, KeptCapture, RecipeCaptureCoordinator, RecipePresenter, RecipeRefusal } from './recipe-capture.js';
 import type { UnownedDelivery } from '#lib/history-db/recipe-capture.js';
 import { ordinaryLibraryWritable, whenOrdinaryLibraryWritable } from '#lib/history-db/recipe-capture.js';
 import type { CoreOutput } from '#lib/core/crema-core.js';
@@ -152,8 +152,8 @@ export interface ShotCompletionContext {
 	 * runtime) skips the push, same fire-and-forget non-fatal posture as before.
 	 */
 	readonly runtime: AppRuntime | null;
-	/** Dormant attributed boot: its unowned ordinary Undo must re-admit its
-	 * non-debit library edits too, after the toast's asynchronous lifetime. */
+	/** The recipe app: an unowned shot's Undo waits for the library's
+	 * admission, after the toast's asynchronous lifetime. */
 	ordinaryLibraryEffect?(effect: () => void): Promise<void>;
 }
 
@@ -166,10 +166,10 @@ export interface ShotCompletionContext {
  * Clears the `ActiveShot` store; the orchestrator handles its own
  * timer / brewParams clears since they're orchestrator-owned state.
  */
-export type PreparedOrdinaryShot = { active: ActiveShotData | null; captured: Record<string, unknown> | null; staged?: StoredShot };
+export type PreparedOrdinaryShot = { active: ActiveShotData | null; captured: Record<string, unknown> | null };
 
-/** Take an ordinary fallback while the ordered core lease still owns the
- * physical handoff. Its legacy effects run only after shared admission. */
+/** Take a shot the recipe route doesn't own (its core was reset) at once;
+ * its effects run once the library is admitted. */
 export function prepareOrdinaryShot(ctx: ShotCompletionContext, active: ActiveShotData | null): PreparedOrdinaryShot {
 	return { active, captured: ctx.takeStoredShot(captureContext(active)) };
 }
@@ -272,7 +272,7 @@ export function commitShotCompletion(
 		clearActive();
 		return;
 	}
-	const record = prepared?.staged ?? (captured ? getHistoryStore().recordCaptured(captured) : null);
+	const record = captured ? getHistoryStore().recordCaptured(captured) : null;
 
 	if (record) {
 		getHistoryStore().setBagDebit(record.id, debitShotBag(beanId, dose, effects.debit));
@@ -305,126 +305,111 @@ export function commitShotCompletion(
 }
 
 /**
- * Ordered R6 completion, called only with the exclusive local writer lease.
- * Not activated by the legacy `ShotCompleted` dispatcher. The authority has
- * already written the full rows and applied the ground/brew bag effects;
- * this path may project the rows and run only the ordinary non-debit effects.
+ * What shows a recipe page's finished shot once the write-behind has written
+ * it (X66): its row and its bag's debit have landed, so only the other
+ * effects run here, from the facts of its own completion. `now` runs an
+ * Undo's keep in the recipe input's order.
  */
-export async function commitAttributedShotCompletion(
+export function recipeShotPresenter(
 	event: ShotCompletedEvent,
 	ctx: ShotCompletionContext,
 	coordinator: RecipeCaptureCoordinator,
-	lease: RecipeCaptureLease,
 	applyOutput: (output: CoreOutput) => void,
-	active = getActiveShotStore().current,
-	queue: (work: () => Promise<void>) => Promise<void> = (work) => work(),
-	outage: (e: unknown) => void = (e) => { throw e; }
-): Promise<boolean> {
-	if (restoreFrozen()) throw new Error('Cannot capture a recipe during restore');
-	let physicalCaptured = false;
+	active: ActiveShotData | null,
+	now: <T>(work: () => T) => Promise<T>
+): RecipePresenter {
 	const meta = atShotStartMeta(active);
-	const fallback = active?.dose ?? null;
 	const fromMs = ctx.shotStartedAtMs === null ? null : ctx.shotStartedAtMs - CAPTURE_LEAD_MS;
 	const toMs = ctx.lastNotificationAtMs ?? performance.now();
-	const keepEffects = (record: StoredShot, effects: ShotEffects, libraryPermit?: RecipeCaptureLease, slice = true) => {
-		if (effects.autoSave) {
-			if (libraryPermit) libraryPermit.libraryEffect(() => autoSaveGrind(record));
-			else autoSaveGrind(record);
-		}
+	const keepEffects = (record: StoredShot, effects: ShotEffects) => {
+		if (effects.autoSave) coordinator.libraryEffect(() => autoSaveGrind(record));
 		if (effects.upload && ctx.runtime) {
 			registerUploadBatch(record.id, autoUploadDestinations());
 			ctx.runtime.runFork(pushShotToVisualizer(record.id));
 			ctx.runtime.runFork(pushShotToDecent(record.id));
 		}
-		if (slice && fromMs !== null) void persistCaptureSlice(record, meta, fromMs, toMs, ctx.sliceJsonl);
+		if (fromMs !== null) void persistCaptureSlice(record, meta, fromMs, toMs, ctx.sliceJsonl);
 	};
-	const own = event.content.recipe_capture ?? null;
-	await lease.drain({ ctx: captureContext(active), capture: own, content: event.content, fallbackDoseG: fallback }, fallback, async (kept) => {
-		const { capture, physical, undo, emptied } = kept;
-		// An earlier completion delivered now presents with its own facts.
-		const shotEvent: ShotCompletedEvent = kept.completion === own || !kept.content ? event : { type: 'ShotCompleted', content: kept.content as ShotCompletedEvent['content'] };
-		if (kept.unowned) {
-			physicalCaptured = true;
-			await presentUnownedShot(kept.unowned, kept.completion === own, ctx, lease, keepEffects);
+	return ({ capture, unowned, physical, undo, emptied }) => {
+		if (unowned) {
+			presentUnownedShot(unowned, ctx, keepEffects);
 			return;
 		}
-		if (!capture) return;
-		const rows = capture.rows.map((r) => JSON.parse(r.row_json) as Record<string, unknown>);
-		if (rows.length) await getHistoryStore().adoptRecipeCaptureRows(rows.map((r) => String(r.id)));
 		for (const beanId of emptied) void promptBagEmpty(beanId);
 		if (!physical) return;
-		physicalCaptured = true;
 		const dose = recordedDose(physical, active);
 		const effectsInput: ShotEffectsInput = { disposition: undo ? ShotDisposition.DiscardAborted : ShotDisposition.Record, recordedHere: true, replay: false };
 		const effects = shotEffects(effectsInput);
 		countShotUpkeep(physical, dose, effects.debit);
-		if (effects.webhook) fireShotWebhook(shotEvent, active, dose, ctx, String(physical.id), effectsInput);
+		if (effects.webhook) fireShotWebhook(event, active, dose, ctx, String(physical.id), effectsInput);
+		const id = String(physical.id);
+		/** This shot's row as written: the capture's, or a plain one if history refused that. */
+		const recordOf = ({ capture, unowned }: Pick<KeptCapture, 'capture' | 'unowned'>): StoredShot | null => {
+			const rows = [...(capture?.rows.map((r) => r.row_json) ?? []), ...(unowned?.rowJson ? [unowned.rowJson] : [])];
+			const row = rows.map((r) => JSON.parse(r) as Record<string, unknown>).find((r) => r.id === id);
+			return row ? coerceStoredShot(row) : null;
+		};
 		if (!undo) {
-			const row = rows.find((r) => r.id === physical.id);
-			const record = row && coerceStoredShot(row);
-			if (record) keepEffects(record, effects, lease);
+			const record = recordOf({ capture, unowned });
+			if (record) keepEffects(record, effects);
 			return;
 		}
-		const id = String(physical.id);
 		ctx.shotGrind?.release(id);
-		let keeping = false;
-		toast.action(`Aborted shot discarded (${(shotEvent.content.duration / 1000).toFixed(1)} s)`, 'Undo', () => {
-			keeping = true;
-			void queue(async () => {
-				const result = await coordinator.exclusive((lease) => lease.keepDiscard(undo, { monoMs: Math.floor(performance.now()), wallMs: Date.now() }, fallback)).catch((e) => {
-					// The core took the Undo even if its save failed: the app still hears it.
-					if (e instanceof RecipeInputUnsaved) applyOutput((e.output as { output: CoreOutput }).output);
-					throw e;
-				});
-				const kept = result.capture?.rows.map((r) => JSON.parse(r.row_json) as Record<string, unknown>) ??
-					(result.ordinaryRowJson ? [JSON.parse(result.ordinaryRowJson) as Record<string, unknown>] : []);
-				if (kept.length) await getHistoryStore().adoptRecipeCaptureRows(kept.map((r) => String(r.id)));
-				const row = kept.find((r) => r.id === id);
-				const record = row && coerceStoredShot(row);
-				if (record) await coordinator.ordinaryLibraryEffect(() => {
-					// Refresh the actual singleton used by autoSaveGrind, after the
-					// authority row wait and under the new checked shared admission.
-					getBeanStore().recipeCaptureFacts();
-					ctx.shotGrind?.claim(id);
-					keepEffects(record, effects);
-				});
-				applyOutput(result.output as CoreOutput);
-			}).catch(() => toast.error('Cannot keep the discarded recipe shot')).finally(() => undo.free());
-		}, 8000, 'info', { onDismiss: () => { if (!keeping) undo.free(); } });
-	}).catch(outage);
-	// A completion with a native identity is the inbox's, delivered or not.
-	return own !== null || physicalCaptured;
+		const kept = (record: StoredShot | null) => {
+			if (!record) return;
+			ctx.shotGrind?.claim(id);
+			keepEffects(record, effects);
+		};
+		const keep = async (): Promise<RecipeRefusal | null> => {
+			const result = await now(() => {
+				const at = { monoMs: Math.floor(performance.now()), wallMs: Date.now() };
+				const result = coordinator.keepDiscard(undo, at, (written) => kept(recordOf(written)));
+				if (!('refused' in result)) applyOutput(result.output);
+				return result;
+			});
+			if ('refused' in result) return result;
+			const row = await result.ordinary;
+			if (row) await coordinator.ordinaryLibraryEffect(() => kept(coerceStoredShot(row)));
+			return null;
+		};
+		offerDiscardUndo(`Aborted shot discarded (${(event.content.duration / 1000).toFixed(1)} s)`, undo, keep);
+	};
+}
+
+/** The Undo of a discarded recipe shot. Refused while something is still
+ * being saved, it says so and stays on offer: nothing else has the shot. */
+function offerDiscardUndo(message: string, undo: DiscardUndo, keep: () => Promise<RecipeRefusal | null>): void {
+	let taken = false;
+	toast.action(message, 'Undo', () => {
+		taken = true;
+		void keep().then((refusal) => {
+			if (refusal) offerDiscardUndo(refusal.refused, undo, keep);
+		}).catch(() => {
+			undo.free();
+			toast.error('Cannot keep the discarded recipe shot');
+		});
+	}, 8000, 'info', { onDismiss: () => { if (!taken) undo.free(); } });
 }
 
 /**
- * An unowned (claimless) shot the local recipe journal delivered: its row
- * and bag debit already landed. Only the kept-shot effects run here, from
- * the facts its envelope froze; the capture slice only for this
- * completion's own shot (`own`), whose capture window is the one in hand.
- * An aborted pull offers its Undo, which keeps the delivered row as an
- * ordinary write with fresh admission and no second debit.
+ * An unowned (claimless) shot the write-behind delivered: its row and bag
+ * debit already landed. Only the kept-shot effects run here, from the facts
+ * frozen with its delivery. An aborted pull offers its Undo, which keeps the
+ * delivered row as an ordinary write with fresh admission and no second debit.
  */
-async function presentUnownedShot(
-	unowned: UnownedDelivery,
-	own: boolean,
-	ctx: ShotCompletionContext,
-	lease: RecipeCaptureLease,
-	keepEffects: (record: StoredShot, effects: ShotEffects, libraryPermit?: RecipeCaptureLease, slice?: boolean) => void
-): Promise<void> {
+function presentUnownedShot(unowned: UnownedDelivery, ctx: ShotCompletionContext, keepEffects: (record: StoredShot, effects: ShotEffects) => void): void {
 	const present = unowned.present as { shotJson: string; content: ShotCompletedEvent['content']; doseG: number | null; beanId: string | null; emptied: boolean };
 	const shot = JSON.parse(present.shotJson) as Record<string, unknown>;
 	const effectsInput: ShotEffectsInput = { disposition: ShotDisposition[present.content.disposition ?? 'Record'], recordedHere: true, replay: false };
 	const effects = shotEffects(effectsInput);
 	const event: ShotCompletedEvent = { type: 'ShotCompleted', content: present.content };
-	const landed = [unowned, ...(unowned.then ?? [])].flatMap(({ rowJson }) => rowJson === null ? [] : [String((JSON.parse(rowJson) as { id: unknown }).id)]);
-	if (landed.length) await getHistoryStore().adoptRecipeCaptureRows(landed);
 	if (present.emptied && present.beanId) void promptBagEmpty(present.beanId);
 	countShotUpkeep(shot, present.doseG, effects.debit);
 	if (effects.webhook) fireShotWebhook(event, null, present.doseG, ctx, String(shot.id), effectsInput);
 	const id = String(shot.id);
 	if (!effects.offerUndo) {
 		const record = coerceStoredShot(shot);
-		if (record) keepEffects(record, effects, lease, own);
+		if (record) keepEffects(record, effects);
 		return;
 	}
 	ctx.shotGrind?.release(id);
@@ -433,7 +418,7 @@ async function presentUnownedShot(
 			const record = getHistoryStore().recordCaptured(shot);
 			if (!record) return;
 			ctx.shotGrind?.claim(id);
-			keepEffects(record, effects, undefined, own);
+			keepEffects(record, effects);
 		};
 		if (ctx.ordinaryLibraryEffect) void ctx.ordinaryLibraryEffect(keep).catch(() => toast.error('Cannot keep the discarded shot'));
 		else keep();
@@ -492,7 +477,7 @@ export async function commitFrozenShots(
 	if (!(await getHistoryStore().readyWithin())) return;
 	// Tabs reloading together each see the same stash: one at a time, so a
 	// kept shot is recorded and uploaded once. Without Web Locks, as before.
-	// Fenced (the recipe app's lease, a capture): asked again each time the
+	// Fenced (the recipe app is writing a capture): asked again each time the
 	// library is admitted, in this session (#1063 review 2.3).
 	for (;;) {
 		let fenced = false;
@@ -515,8 +500,8 @@ function commitFrozenShotsNow(runtime: AppRuntime | null): boolean {
 	if (restoreFrozen()) return true;
 	if (!peekFrozenShots().length) return true;
 	// Each row and its bag debit together, or neither (#1063 review 3): while
-	// the recipe app's lease or a capture fences the library, the stash
-	// waits. All of it runs in this one task, so no lease starts between.
+	// a recipe capture fences the library, the stash waits. All of it runs
+	// in this one task, so no capture starts between.
 	if (!ordinaryLibraryWritable()) return false;
 	const done: unknown[] = [];
 	for (const shot of peekFrozenShots()) {

@@ -158,6 +158,105 @@ class RecipeEntryDeliveryTest {
         }
     }
 
+    /** A hand brew with an espresso last: started, poured, and at its shot. */
+    private fun armBrewThenShot(core: CremaBridge) {
+        val reply = Json.parseToJsonElement(core.recipeArmLocalOutcomeJson("""{"at":{"monoMs":0,"wallMs":100000},
+            "recipe":{"v":1,"id":"recipe:example","name":"Example drink","brew":{"method":"pourover","doseG":15,"water":{"mode":"grams","value":250}},"steps":[
+            {"id":"s_pour0000","kind":"pour","target":{"mode":"total","g":250},"advance":"manual"},
+            {"id":"s_shot0000","kind":"shot","profile":{"type":"profile","id":"profile:example","name":"Example"},"doseG":18,"yieldTarget":{"mode":"grams","value":36}}],"createdAt":1,"updatedAt":1},"arm":{},"validation":{}}"""))
+        assertEquals(JsonNull, reply, "armed")
+        act(core, "start", 100)
+        act(core, "next", 900, "s_pour0000")
+    }
+
+    private fun act(core: CremaBridge, kind: String, monoMs: Long, stepId: String? = null) {
+        val reply = obj(core.recipeActionOutcomeJson("""{"at":{"monoMs":$monoMs,"wallMs":${100_000 + monoMs}},
+            "action":{"runId":${obj(core.recipeRunViewJson()!!).getValue("runId")},"stepId":${stepId?.let(::JsonPrimitive)},"action":"$kind"}}"""))
+        assertNull(reply["refused"], "$kind: $reply")
+    }
+
+    /** Keeping the last step's shot closes the hand brew too, whose debit
+     * follows the abort's ground: its commit is made against the library's
+     * marker and bags, or the store never settles it. */
+    @Test
+    fun `keeping a discarded last shot debits the hand brew it closes, across a restart`() = runBlocking<Unit> {
+        seed()
+        var db = db("keep-brew")
+        val core = core()
+        val dir = File(app.filesDir, "keep-brew-inbox")
+        val fifo = RecipeCaptureFifo(core, coreJson, RecipeCaptureInbox(dir)).also { closing += it }
+        try {
+            open(db, core)
+            armBrewThenShot(core)
+            pull(core, seconds = 1)
+            fifo.intake(::physical) {}
+            cut(db) { fifo.deliver(it, 102_000) }
+            assertEquals(22f, remaining(), "the abort's ground")
+            assertTrue(fifo.canKeepDiscard)
+
+            val commit = assertNotNull(cut(db) { fifo.keepDiscard(it, 2_100, 102_100) }.capture)
+            assertTrue(commit["brew_debit"] is JsonObject, "the keep closes the brew")
+
+            // Killed before it is written: the next process settles it.
+            db = reopen("keep-brew", db)
+            val next = core()
+            val after = RecipeCaptureFifo(next, coreJson, RecipeCaptureInbox(dir)).also { closing += it }
+            assertEquals(1, cut(db) { after.deliver(it, 103_000) })
+            assertEquals(7f, remaining(), "then the brew's 15 g, once")
+            assertFalse(RecipeCaptureInbox.pending(dir))
+
+            // Later recipe saves aren't held up.
+            open(db, next)
+            arm(next)
+            val stored = after.intake(::physical) {}
+            assertTrue(stored > 0)
+            assertEquals(stored, cut(db) { after.deliver(it, 104_000) })
+            assertFalse(RecipeCaptureInbox.pending(dir))
+            assertEquals(7f, remaining())
+        } finally {
+            db.closeAll()
+        }
+    }
+
+    /** X66 item 4: the library's facts would go stale under what is written
+     * first, so Keep waits for it, and Undo stays good. */
+    @Test
+    fun `a keep is refused while an entry waits, and works once it is written`() = runBlocking<Unit> {
+        seed()
+        val db = db("keep-waits")
+        val core = core()
+        val inbox = RecipeCaptureInbox(File(app.filesDir, "keep-waits-inbox"))
+        val fifo = RecipeCaptureFifo(core, coreJson, inbox).also { closing += it }
+        try {
+            open(db, core)
+            armBrewThenShot(core)
+            pull(core, seconds = 1)
+            fifo.intake(::physical) {}
+            cut(db) { fifo.deliver(it, 102_000) }
+
+            suspend fun refused(where: String) {
+                val said = assertFails { cut(db) { fifo.keepDiscard(it, 2_200, 102_200) } }
+                assertTrue(said.message.orEmpty().contains(coffee.crema.core.recipeStillSaving()), "$where: $said")
+                assertTrue(fifo.canKeepDiscard, where)
+            }
+            act(core, "pause", 2_100, "s_shot0000")
+            assertNotNull(core.recipePendingKind())
+            refused("in the core")
+            fifo.intake(::physical) {}
+            assertNull(core.recipePendingKind())
+            assertTrue(inbox.size() > 0)
+            refused("in the inbox")
+
+            cut(db) { fifo.deliver(it, 102_300) }
+            val kept = cut(db) { c -> fifo.keepDiscard(c, 2_400, 102_400).also { assertEquals(1, fifo.deliver(c, 102_400)) } }
+            assertNotNull(kept.capture)
+            assertFalse(fifo.canKeepDiscard)
+            assertEquals(0, inbox.size())
+        } finally {
+            db.closeAll()
+        }
+    }
+
     /** A kill after the commit was recorded: the next process writes that
      * very commit, once; it can't offer Undo for a discard it never saw. */
     @Test

@@ -270,7 +270,7 @@ export class RecipeRun {
 	get enabled(): boolean {
 		return this.#in.app()?.localRecipesEnabled ?? false;
 	}
-	/** Recipe input stopped (a capture waits to be saved): only a reload recovers. */
+	/** Recipe input stopped (the core was reset or failed): only a reload recovers. */
 	get stopped(): boolean {
 		return this.#in.app()?.localRecipeStopped ?? false;
 	}

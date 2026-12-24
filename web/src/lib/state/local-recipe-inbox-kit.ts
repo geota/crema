@@ -25,8 +25,8 @@ async function page() {
 }
 
 /**
- * A's cut fails; B and C are pulled through the live ingress behind it, and
- * all three are stored in the inbox, none delivered. The page is killed;
+ * A can't be written; B and C are pulled through the live ingress behind it,
+ * and all three are stored in the inbox, none delivered. The page is killed;
  * `next` boots next and delivers them: the recipe page, or an ordinary page
  * whose boot recovery runs before its writer admission (#1040 review 2).
  */
@@ -65,16 +65,14 @@ export async function blockedInboxAfterKill(bootHistoryDb: Mock, next: 'the reci
 	try {
 		first.core.setShotSelections({ bean: { beanId: 'bean:example', name: 'Example bag' } });
 		await drive(first.core.onNotification('De1State', new Uint8Array([2, 0]), await advance(10)));
-		// A's cut fails. The live input goes on: B and C reach the core, and
-		// all three completions are stored in the inbox, none delivered.
-		const save = vi.spyOn(recipeJournal, 'save').mockRejectedValueOnce(new Error('save failed'));
+		// A can't be written. The live input goes on: B and C reach the core,
+		// and all three completions are stored in the inbox, none delivered.
+		const save = vi.spyOn(recipeInbox, 'update').mockRejectedValue(new Error('save failed'));
 		const ingress = vi.spyOn(first.raw, 'onNotification');
 		const log = vi.spyOn(first.app.state, 'log');
-		try {
-			await pull(3);
-			await pull(4);
-			await pull(5);
-		} finally { save.mockRestore(); }
+		await pull(3);
+		await pull(4);
+		await pull(5);
 		expect(ingress).toHaveBeenCalledTimes(9);
 		expect(log.mock.calls.filter(([line]) => line.startsWith('Recipe capture outage')).map(([line]) => line)).toEqual(['Recipe capture outage: save failed']);
 		expect(log.mock.calls.some(([line]) => line.includes('input stopped'))).toBe(false);
@@ -90,6 +88,8 @@ export async function blockedInboxAfterKill(bootHistoryDb: Mock, next: 'the reci
 		// Kill the page before any retry; a fresh boot delivers the inbox.
 		first.app.dispose();
 		live = false;
+		await drive(first.app.recipeStopped);
+		save.mockRestore();
 		vi.resetModules();
 		let library = first.library;
 		if (next === 'the recipe page') {

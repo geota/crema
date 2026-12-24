@@ -6254,7 +6254,7 @@ class LibraryController(
             recipeWorkForTest = scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 val now = System.currentTimeMillis()
                 runCatching { recipeCut { cut ->
-                    // Its capture is stored behind what waits, and written in order.
+                    // Refused while anything waits; else stored, and written now.
                     recipeFifo.keepDiscard(cut, android.os.SystemClock.elapsedRealtime(), now).also {
                         recipeFifo.deliver(cut, now, recipePresentation::add, ::unownedDelivery)
                     }

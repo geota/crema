@@ -465,6 +465,13 @@ pub fn recipe_entry_session_capture_json(
     de1_app::recipe_entry_session_capture_json(entry_json, facts_json)
 }
 
+/// A change refused because what just finished is still being saved. From
+/// the core, so both shells say it alike.
+#[wasm_bindgen(js_name = recipeStillSaving)]
+pub fn recipe_still_saving() -> String {
+    de1_app::STILL_SAVING.to_owned()
+}
+
 /// A stored capture inbox unowned entry's ordinary `StoredShot` JSON.
 #[wasm_bindgen(js_name = recipeEntryUnownedJson)]
 pub fn recipe_entry_unowned_json(entry_json: &str) -> Result<String, String> {
@@ -5087,12 +5094,46 @@ impl CremaBridge {
             .recipe_take_unowned_json(capture_id, ctx)?
             .unwrap_or_else(|| "null".into()))
     }
-    /// The local capture route takes ownership of every recordable completion.
     /// Retire the local route (attribution with it); the count of queued
     /// completions it never took in, now dropped.
     pub fn recipe_retire_route(&self) -> Result<u32, String> {
         Ok(self.state().local_recipe_core()?.recipe_retire_route())
     }
+    /// Open the write-behind route (X66), `{authority, checkpoint, at}`, once
+    /// the inbox is fully written: from here taps take no history facts and
+    /// every change is queued as a numbered entry.
+    pub fn recipe_open_route_json(&self, request: &str) -> Result<(), String> {
+        self.state()
+            .local_recipe_core()?
+            .recipe_open_route_json(request)
+    }
+    /// Reopen the write-behind route after a verdict (X66 item 6), in one
+    /// step and only while nothing waits in the core; false while something
+    /// does.
+    pub fn recipe_reopen_route_json(&self, request: &str) -> Result<bool, String> {
+        self.state()
+            .local_recipe_core()?
+            .recipe_reopen_route_json(request)
+    }
+    /// Recipe changes queued in the core, not yet taken into the inbox.
+    pub fn recipe_waiting(&self) -> u32 {
+        let s = self.state();
+        if s.stashed.is_some() {
+            0
+        } else {
+            s.core.recipe_waiting()
+        }
+    }
+    /// After each consumer round: whether saves keep failing, and how many
+    /// changes wait (the core's and the inbox's). While failing, no recipe
+    /// arms and no recipe Start goes to the machine.
+    pub fn recipe_set_saves_failing(&self, failing: bool, waiting: u32) -> Result<(), String> {
+        self.state()
+            .local_recipe_core()?
+            .recipe_set_saves_failing(failing, waiting);
+        Ok(())
+    }
+    /// The local capture route takes ownership of every recordable completion.
     pub fn recipe_set_local_capture(&self, enabled: bool) -> Result<(), String> {
         self.state()
             .local_recipe_core()?

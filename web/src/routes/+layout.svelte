@@ -54,6 +54,7 @@
 	import { installStorageNotices } from '#lib/shell/storage-notices.js';
 	import { installVisualizerNotices } from '#lib/shell/visualizer-notices.js';
 	import { startHistoryDb, stopHistoryDb } from '#lib/history-db/start.js';
+	import { recipeChangesHeld, recipeChangesWaiting } from '#lib/history-db/recipe-capture.js';
 	import { useStage2Seam } from '#lib/history-source/stage2.js';
 	import {
 		freezeCremaWrites,
@@ -149,7 +150,8 @@
 		return reloadInputsOf(
 			app?.state.current ?? null,
 			recipeHolds?.reloadWaits ? 'running' : getGuidedBrewStore().phase,
-			app?.firmware.running ?? false
+			app?.firmware.running ?? false,
+			recipeChangesWaiting()
 		);
 	}
 
@@ -160,7 +162,9 @@
 
 	/** Whether a frozen tab's reload would interrupt the machine or lose a shot. */
 	function machineRunning(): boolean {
-		return reloadBlocked({ inputs: reloadInputs(), flash: flashRunning(), shotOpen: shotIsOpen() });
+		// What the inbox holds is written after the reload; only what this page
+		// alone has would be lost, and a restore elsewhere mustn't wait on history.
+		return reloadBlocked({ inputs: { ...reloadInputs(), recipeUnsaved: recipeChangesHeld() }, flash: flashRunning(), shotOpen: shotIsOpen() });
 	}
 	let stopShotFinished: (() => void) | null = null;
 

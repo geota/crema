@@ -25,7 +25,7 @@ vi.mock('#lib/history-db/start.js', async (importOriginal) => ({
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
-test('with a slow snapshot holding the lock, a Start behind a refused End is refused too', async () => {
+test('with a slow snapshot holding the lock, End ends the run at once, and a Start behind it is refused', async () => {
 	journalFile();
 	const disk = memoryDisk();
 	const env = new Env({ engine: (ctx) => disk.engine(ctx), onKill: (ctx) => disk.kill(ctx), recipeJournal: () => recipeJournal.read() });
@@ -91,11 +91,11 @@ test('with a slow snapshot holding the lock, a Start behind a refused End is ref
 		await onShot();
 		outs.length = 0;
 		const one = await lockedFor(6_000, () => [run.act(RunActionKind.End), run.startMachine()]);
-		// Both refused, as before X62: the lease the End couldn't get, Start
-		// couldn't either. Nothing poured from the recipe being left.
-		expect(one).toEqual([{ e: 'Error: Another local writer is active' }, { e: 'Error: Another local writer is active' }]);
+		// No tap waits for the lock (X66): the End is taken, so nothing pours
+		// from the recipe being left.
+		expect(one).toEqual([{ v: undefined }, { v: false }]);
 		expect(started()).toBe(false);
-		expect(app.localRecipeView?.phase).toBe('running');
+		expect(app.localRecipeView?.phase).not.toBe('running');
 	} finally {
 		stop();
 		app.dispose?.();

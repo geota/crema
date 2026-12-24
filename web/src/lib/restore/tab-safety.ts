@@ -279,13 +279,13 @@ export interface ReloadState {
 /**
  * Whether a frozen tab must wait to reload: the update gate's rule (a shot, a
  * hot-water stop by weight, steam, a guided brew, a start's sync, a link coming
- * back), plus a shot not yet recorded and a flash. A down link counts as idle,
+ * back), plus a shot not yet recorded, a recipe change not yet saved and a flash. A down link counts as idle,
  * as the gate counts it, so a DE1 switched off mid-shot can't freeze a tab for
  * good; but not for a flash waiting on its power cycle, or a guided brew, which
  * runs on the scale alone.
  */
 export function reloadBlocked(s: ReloadState): boolean {
-	if (s.flash || s.inputs.guidedBrewLive) return true;
+	if (s.flash || s.inputs.guidedBrewLive || s.inputs.recipeUnsaved) return true;
 	if (s.inputs.link === 'down') return false;
 	return s.shotOpen || !canReloadNow(s.inputs);
 }
