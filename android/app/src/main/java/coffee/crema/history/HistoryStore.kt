@@ -345,6 +345,23 @@ class HistoryStore(
     @Volatile var journaled: Set<String> = emptySet()
         private set
 
+    /** Rows the journal couldn't take either (the disk is full): only memory holds their change. */
+    @Volatile private var onlyInMemory: Set<String> = emptySet()
+
+    /**
+     * Changes to stored rows that wait for a recipe entry to be written
+     * first ([rowsRefusal]): each id with the version its journal line
+     * holds, or null when the line didn't write. They stay in [latest], and
+     * go in once the entry has ([changesWaitForRecipe]).
+     */
+    private val behindRecipe = ConcurrentHashMap<String, java.util.Optional<ShotRow>>()
+
+    /** Whether changes wait for a recipe entry that no longer does: a [flush] writes them now. */
+    val changesWaitForRecipe: Boolean get() = behindRecipe.isNotEmpty() && !recipeBacklog()
+
+    /** Rows whose curve or change couldn't be saved, for the banner. One that waits its turn behind a recipe entry, safe in the journal, isn't. */
+    val notSaved: Set<String> get() = unsavedCurves + (journaled - behindRecipe.keys) + onlyInMemory
+
     /** This session's move found `shots.json` damaged (kept aside): an unread row may be a pinned one. */
     @Volatile var sourceDamaged: Boolean = false
         private set
@@ -1366,7 +1383,10 @@ class HistoryStore(
     private fun mergePendingAuth(a: HistoryAuthority): Set<String> {
         if (!stage2.pending.exists()) return emptySet()
         val wrote = LinkedHashSet<String>()
-        for (e in journalEntries()) {
+        val entries = journalEntries()
+        val held = linesBehindRecipe(a, entries)
+        for (e in entries) {
+            if (e.id in held) continue
             try {
                 diskFullForTest()
                 e.delete?.let { id -> a.deleteNow(listOf(id)).also { wrote += id } }
@@ -1389,9 +1409,23 @@ class HistoryStore(
                 refusedChanges.incrementAndGet()
             }
         }
-        if (!stage2.pending.delete()) runCatching { SafeFile.write(stage2.pending, "", keepBackup = false) }
+        if (held.isNotEmpty()) retireLines(stage2.pending, entries.mapNotNullTo(HashSet()) { it.id } - held)
+        else if (!stage2.pending.delete()) runCatching { SafeFile.write(stage2.pending, "", keepBackup = false) }
         journaled = emptySet()
         return wrote
+    }
+
+    /**
+     * The ids whose lines wait at this open, as [rowsRefusal] has their
+     * writes wait: changes to rows `history.db` holds, while a recipe entry
+     * is still to be written. The entry may have written its shot before a
+     * kill, and finds it as it wrote it only if nothing changed it since.
+     * [adoptJournal] puts them back in memory.
+     */
+    private fun linesBehindRecipe(a: HistoryAuthority, entries: List<JournalEntry>): Set<String> {
+        if (entries.isEmpty() || !recipeBacklog()) return emptySet()
+        val puts = entries.filter { it.id != null }.associateBy { it.id!! }.filterValues { it.put != null }.keys.toList()
+        return a.db.now { it.get(puts) }.mapTo(HashSet()) { it.id }
     }
 
     /** Journal lines set aside since [takeRefusedChanges] last took them: each is a change the user made that didn't land. */
@@ -1680,31 +1714,6 @@ class HistoryStore(
 
     /** Whether [after] changes [before] only in a recipe shot's annotations and sync ids (#1034): its recorded facts stay as the capture wrote them. */
     internal fun nativeEditable(before: ShotRow, after: ShotRow): Boolean = recipeFactChange(before.light(), after.light()) == null
-
-    /**
-     * Edit row [id] as stored, under the store's and the source's locks
-     * (#1086, #1262): [transform] of the row as `history.db` holds it, written
-     * through the core writer ([HistoryAuthority.write]), which patches only
-     * the fields it changes and reads the row back. An edit of it still
-     * waiting to be saved lands first ([landPending]). A recipe shot takes only
-     * [nativeEditable]'s fields. The row as written, or null when the store
-     * isn't on `history.db` or holds no such row.
-     */
-    internal suspend fun editNativeMetadata(id: String, transform: (ShotRow) -> ShotRow): ShotRow? = lockedOnIo {
-        check(!recipeBacklog()) { "Recipe capture is pending" }
-        val a = auth?.takeIf { mode == Mode.AUTH } ?: return@lockedOnIo null
-        landPending(id)
-        val actual = a.db.now { it.get(listOf(id)) }.firstOrNull() ?: return@lockedOnIo null
-        val decoded = tables.decodeRow(actual.rowJson)
-        val before = decoded.shot.toRow(decoded.summary ?: unknownSeriesSummary(decoded.shot))
-        val after = transform(before)
-        if (isRecipeRun(before.run)) check(nativeEditable(before, after)) { "A recipe shot's recorded facts can't be edited" }
-        if (after != before) {
-            writeRows(listOf(Write(after, after.light(), staging = null, summary = after.summary)))
-            refreshReads()
-        }
-        row(id)
-    }
 
     /** An edit of [id] still waiting lands first: what comes next works on the stored row. Throws when it can't. */
     private fun landPending(id: String) {
@@ -2146,7 +2155,9 @@ class HistoryStore(
     /**
      * Why a change to [ids] can't be written now, or null: a recipe capture
      * still on its way in fences every change to a row the store holds
-     * (#1047 R2). A new row (an ordinary shot) still lands.
+     * (#1047 R2). A new row (an ordinary shot) still lands. Memory takes the
+     * change all the same, and it is written once the capture has landed
+     * ([keepBehindRecipe]); only a restore stops for it ([editOrWhy]).
      */
     internal fun rowsRefusal(ids: Collection<String>): String? =
         if (mode == Mode.AUTH && ids.any { stored.containsKey(it) } && recipeBacklog()) "Recipe capture is pending" else null
@@ -2161,19 +2172,14 @@ class HistoryStore(
      * (REVIEW-467 N1). Rows being deleted aren't taken. True: kept for the
      * callers that pass it on to [save].
      */
-    fun accept(rows: List<ShotRow>): Boolean = acceptOrWhy(rows) == null
-
-    /** [accept], or why the store refused [rows] (and took none). */
-    private fun acceptOrWhy(rows: List<ShotRow>): String? {
-        val changing = rows.filter { seen[it.id] !== it && stored[it.id] != it && it.id !in deleting }
-        rowsRefusal(changing.map { it.id })?.let { return it }
+    fun accept(rows: List<ShotRow>): Boolean {
         var any = false
         for (r in rows) {
             if (seen[r.id] === r || r.id in deleting) continue
             if (latest.put(r.id, r) !== r) any = true
         }
         if (any) bumpVersion()
-        return null
+        return true
     }
 
     /**
@@ -2183,7 +2189,7 @@ class HistoryStore(
      * row (or is deleting it).
      */
     fun update(id: String, transform: (ShotRow) -> ShotRow): ShotRow? = synchronized(edits) {
-        if (id in deleting || rowsRefusal(listOf(id)) != null) return null
+        if (id in deleting) return null
         val prev = latest[id] ?: stored[id] ?: return null
         val next = transform(prev)
         // A recipe shot's recorded facts stay as the capture wrote them (#1034): the core writer would refuse them.
@@ -2211,21 +2217,29 @@ class HistoryStore(
      * deleted, or rows never written (REVIEW-470 N2). Returns the list it made.
      */
     fun edit(edit: (List<ShotRow>) -> List<ShotRow>): List<ShotRow> = synchronized(edits) {
-        var after: List<ShotRow> = emptyList()
-        if (editOrWhy { edit(it).also { a -> after = a } } != null) rows() else after
+        val before = rows()
+        edit(before).also { land(before, it) }
     }
 
-    /** [edit], or why the store refused it: then nothing changed. */
+    /** [edit] for a restore, or why it can't go on: a recipe capture waits, and the edit changes a stored row. Then nothing changed. */
     fun editOrWhy(edit: (List<ShotRow>) -> List<ShotRow>): String? = synchronized(edits) {
         val before = rows()
         val after = edit(before)
+        rowsRefusal(changedOf(before, after).filter { seen[it.id] !== it && stored[it.id] != it && it.id !in deleting }.map { it.id })?.let { return it }
+        land(before, after)
+        null
+    }
+
+    private fun changedOf(before: List<ShotRow>, after: List<ShotRow>): List<ShotRow> {
         val was = HashMap<String, ShotRow>(before.size * 2).apply { for (r in before) put(r.id, r) }
-        val changed = after.filter { was[it.id] !== it }
-        acceptOrWhy(changed)?.let { return it }
+        return after.filter { was[it.id] !== it }
+    }
+
+    private fun land(before: List<ShotRow>, after: List<ShotRow>) {
+        accept(changedOf(before, after))
         val kept = after.mapTo(HashSet(after.size * 2)) { it.id }
         val gone = before.filter { it.id !in kept }.map { it.id }
         if (gone.isNotEmpty()) dropLocked(gone)
-        null
     }
 
     /**
@@ -2277,7 +2291,9 @@ class HistoryStore(
             // The run link is the core's: as stored.
             val shot = line.copy(samples = samples, run = if (held != null) held.run else line.run, recipeName = if (held != null) held.recipeName else line.recipeName)
             if (samples.isNotEmpty() || shot.profile != null || shot.brewSeries != null) staged.putIfAbsent(id, shot)
-            latest.putIfAbsent(id, shot.toRow(summaryFor(shot)))
+            val row = shot.toRow(summaryFor(shot))
+            latest.putIfAbsent(id, row)
+            if (rowsRefusal(listOf(id)) != null) behindRecipe[id] = java.util.Optional.of(row)
         }
     }
 
@@ -2303,7 +2319,6 @@ class HistoryStore(
      * from here.
      */
     fun stage(shot: StoredShot): ShotRow {
-        check(rowsRefusal(listOf(shot.id)) == null) { "Recipe capture is pending" }
         // A curve read from disk a moment ago ([loadShot]) is on disk already: it needn't be written again.
         val read = synchronized(recent) { recent[shot.id] }
         val given = if (read != null && read.samples === shot.samples && shot.samples.isNotEmpty()) shot.copy(samples = emptyList()) else shot
@@ -2738,6 +2753,8 @@ class HistoryStore(
 
     private fun forgetMemory(id: String) {
         latest.remove(id)
+        behindRecipe.remove(id)
+        onlyInMemory = onlyInMemory - id
         wrote(id)
         deleted += id
         unreadNow.remove(id)
@@ -2781,7 +2798,7 @@ class HistoryStore(
             val writing = changed.mapTo(HashSet()) { it.id }
             val asStored = rows.filter { it.id !in writing && latest.remove(it.id, it) }
             // An edit journaled here, then undone: its line would bring it back.
-            settle(asStored.filter { it.id in journaled }.associateBy { it.id })
+            settle(asStored.filter { it.id in journaled || it.id in onlyInMemory }.associateBy { it.id })
             if (asStored.isNotEmpty()) bumpVersion()
         }
         if (changed.isEmpty()) return true
@@ -2793,8 +2810,14 @@ class HistoryStore(
 
     /** Write [changed] to `shots.db`, series first; a batch that fails goes a row at a time, then to the journal. */
     private fun writeLocked(changed: List<ShotRow>): Boolean {
-        // A recipe capture still on its way in fences a change to a row here (#1047 R2).
-        if (rowsRefusal(changed.map { it.id }) != null) return false
+        // A recipe capture still on its way in fences a change to a row here (#1047 R2): kept, and the rest lands.
+        if (rowsRefusal(changed.map { it.id }) != null) {
+            val (waits, free) = changed.partition { stored.containsKey(it.id) }
+            waits.forEach(::keepBehindRecipe)
+            if (free.isNotEmpty()) writeLocked(free)
+            return false
+        }
+        for (row in changed) behindRecipe.remove(row.id)
         val shots = changed.map { row -> staged[row.id].let { st -> Triple(row, st?.let(row::joined) ?: row.light(), st) } }
         // Series first, so a row never names a file that isn't there. On history.db the curve goes in the row (#1262).
         val curveless = HashSet<String>()
@@ -2839,6 +2862,15 @@ class HistoryStore(
         }
         if (ok) maybeSnapshot()
         return ok && curveless.isEmpty()
+    }
+
+    /** [row]'s change waits for a recipe entry to be written: in memory, and in the journal so a kill keeps it. A version there already isn't written again. */
+    private fun keepBehindRecipe(row: ShotRow) {
+        // Only its summary is to be worked out again: that is done from the row at the next load, too.
+        if (!latest.containsKey(row.id) && !staged.containsKey(row.id)) return
+        if (behindRecipe[row.id]?.orElse(null) === row) return
+        val kept = journalRow(staged[row.id]?.let(row::joined) ?: row.light())
+        behindRecipe[row.id] = java.util.Optional.ofNullable(row.takeIf { kept })
     }
 
     /** [block] ran without throwing. A [SimulatedCrash] (tests) ends the process, as a real one would. */
@@ -2946,6 +2978,8 @@ class HistoryStore(
     private fun settle(rows: Map<String, ShotRow?>) {
         for ((id, row) in rows) if (row == null) latest.remove(id) else latest.remove(id, row)
         journaled = journaled - rows.keys
+        onlyInMemory = onlyInMemory - rows.keys
+        for (id in rows.keys) behindRecipe.remove(id)
         retireJournal(rows.keys)
     }
 
@@ -3024,7 +3058,10 @@ class HistoryStore(
      */
     private fun journalRow(row: StoredShot): Boolean {
         val curveOnDisk = row.samples.isEmpty() || series.write(row.id, row.samples).also { if (it) onDisk += row.id }
-        return appendJournal(JournalEntry(put = if (curveOnDisk) row.copy(samples = emptyList()) else row)).also { if (it) journaled = journaled + row.id }
+        return appendJournal(JournalEntry(put = if (curveOnDisk) row.copy(samples = emptyList()) else row)).also {
+            if (it) journaled = journaled + row.id
+            onlyInMemory = if (it) onlyInMemory - row.id else onlyInMemory + row.id
+        }
     }
 
     /** Append a `delete` line for each of [ids]: a delete made while the store was out of reach (S1). */
@@ -3053,7 +3090,9 @@ class HistoryStore(
         }
 
     /** Drop the journal's lines for [ids], which the store now has (or has deleted) as they are. */
-    private fun retireJournal(ids: Set<String>) {
+    private fun retireJournal(ids: Set<String>) = retireLines(pendingFile, ids)
+
+    private fun retireLines(pendingFile: File, ids: Set<String>) {
         if (ids.isEmpty() || !pendingFile.exists()) return
         runCatching {
             val lines = pendingFile.readLines().filter { it.isNotBlank() }
@@ -3490,6 +3529,8 @@ class HistoryStore(
         unreadableSeries = emptySet()
         unsavedCurves = emptySet()
         journaled = emptySet()
+        onlyInMemory = emptySet()
+        behindRecipe.clear()
         lostChoices = null
         snapshotDay = null
         // The next save starts a new, empty store.

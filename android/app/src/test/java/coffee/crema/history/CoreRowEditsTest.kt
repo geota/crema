@@ -28,7 +28,7 @@ import kotlin.test.fail
 /**
  * Every edit the flat editor makes today lands on a row in the core's shape
  * (#1262): each field, through the store's own edit ([HistoryStore.update],
- * then a flush) and through [HistoryStore.editNativeMetadata], read back from
+ * then a flush) and through [editLanded], read back from
  * `history.db`. The rest of the row stays as it was, a key this app doesn't
  * model included. A recipe shot takes its annotations, never its facts (#1034).
  */
@@ -185,12 +185,12 @@ class CoreRowEditsTest(private val field: String) {
         for (w in wants) assertEquals(edit.read(w), edit.read(assertNotNull(again.row(w.id))), "$field: ${w.id} after a relaunch")
     }
 
-    @Test fun `editNativeMetadata lands the same edit`() = runBlocking {
+    @Test fun `an edit of a loaded row lands the same`() = runBlocking {
         val before = seeded()
         val s = store()
         s.loadAll()
         val wants = before.map { shot ->
-            val row = assertNotNull(s.editNativeMetadata(shot.id, edit.edit), "${shot.id}: edited")
+            val row = assertNotNull(s.editLanded(shot.id, edit.edit), "${shot.id}: edited")
             assertEquals(edit.read(edit.edit(shot.toRow(summaryOf(shot, coreJson)))), edit.read(row), "$field: ${shot.id} as returned")
             edit.edit(shot.toRow(summaryOf(shot, coreJson))).joined(shot)
         }
@@ -204,7 +204,7 @@ class CoreRowEditsTest(private val field: String) {
         val s = store()
         s.loadAll()
         if (edit.annotation) {
-            assertNotNull(s.editNativeMetadata(before.id, edit.edit))
+            assertNotNull(s.editLanded(before.id, edit.edit))
             assertNotNull(s.update(before.id, edit.edit))
             assertTrue(s.flush())
             s.closeForTest()
@@ -214,7 +214,7 @@ class CoreRowEditsTest(private val field: String) {
             val stored = raw(before.id)
             val reopened = store()
             reopened.loadAll()
-            assertFailsWith<IllegalStateException> { reopened.editNativeMetadata(before.id, edit.edit) }
+            assertFailsWith<IllegalStateException> { reopened.editLanded(before.id, edit.edit) }
             assertNull(reopened.update(before.id, edit.edit), "$field: the store's edit refuses it")
             assertTrue(reopened.flush())
             reopened.closeForTest()
@@ -384,7 +384,7 @@ class CoreRowWriterTest {
         s.loadAll()
         assertNotNull(s.update(captured.id) { it.copy(visualizerId = "vis-example") })
         kotlin.test.assertFalse(diskFull { s.flush() }, "journaled")
-        val pinned = assertNotNull(s.editNativeMetadata(captured.id) { it.copy(pinned = true) })
+        val pinned = assertNotNull(s.editLanded(captured.id) { it.copy(pinned = true) })
         assertEquals("vis-example" to true, pinned.visualizerId to pinned.pinned, "in memory")
         s.closeForTest()
         val again = store()
@@ -424,6 +424,32 @@ class CoreRowWriterTest {
         val again = store()
         again.loadAll()
         assertEquals(setOf(captured.id, plain.id), again.rows().map { it.id }.toSet(), "after a restart")
+    }
+
+    @Test fun `at a launch with a recipe entry waiting, only the journal's changes to stored rows wait`() = runBlocking {
+        val (captured, plain) = seeded()
+        val made = StoredShot(id = "made", completedAtMs = 1_800_000_700_000L, durationMs = 28_000)
+        val s = store()
+        s.loadAll()
+        s.update(captured.id) { it.copy(notes = "Example note") }
+        kotlin.test.assertFalse(diskFull { s.save(listOf(s.stage(made)) + listOfNotNull(s.row(captured.id))) }, "journaled")
+        s.closeForTest()
+        File(sqliteDir, Stage2Files.PENDING_NAME).appendText(coreJson.encodeToString(JournalEntry.serializer(), JournalEntry(delete = plain.id)) + "\n")
+        val waiting = store().apply { recipeHeadPending = { true } }
+        waiting.loadAll()
+        assertEquals(setOf(captured.id, "made"), waiting.rows().map { it.id }.toSet(), "the delete and the new shot went in")
+        assertNotNull(waiting.truthRowJsonForTest("made"))
+        assertEquals("Example note", assertNotNull(waiting.row(captured.id)).notes, "shown")
+        kotlin.test.assertFalse("Example note" in assertNotNull(waiting.truthRowJsonForTest(captured.id)), "not written past the entry")
+        assertEquals(emptySet(), waiting.notSaved)
+        kotlin.test.assertFalse(waiting.changesWaitForRecipe)
+        waiting.recipeHeadPending = { false }
+        assertTrue(waiting.changesWaitForRecipe)
+        assertTrue(waiting.flush())
+        assertTrue("Example note" in assertNotNull(waiting.truthRowJsonForTest(captured.id)))
+        kotlin.test.assertFalse(waiting.changesWaitForRecipe)
+        kotlin.test.assertFalse(File(sqliteDir, Stage2Files.PENDING_NAME).exists())
+        waiting.closeForTest()
     }
 
     @Test fun `a lost history restored from its snapshot or its old copy shows its shots at once`() = runBlocking<Unit> {
@@ -473,7 +499,7 @@ class CoreRowWriterTest {
         diskFull { full.loadAll() }
         assertEquals("vis-example", assertNotNull(full.row(captured.id)).visualizerId, "still waiting, and shown")
         assertEquals(setOf(captured.id), full.journaled)
-        assertNotNull(full.editNativeMetadata(captured.id) { it.copy(pinned = true) })
+        assertNotNull(full.editLanded(captured.id) { it.copy(pinned = true) })
         full.closeForTest()
         val again = store()
         again.loadAll()
@@ -523,7 +549,14 @@ class CoreRowWriterTest {
         assertEquals(9 to 29_000L, assertNotNull(s.loadShot("bare")).let { it.samples.size to it.durationMs.toLong() })
         kotlin.test.assertFalse(s.save(listOf(own.copy(samples = curve.drop(1), durationMs = 29_000))), "another curve: refused")
         assertEquals(9, assertNotNull(s.loadShot("bare")).samples.size)
-        assertNotNull(s.editNativeMetadata("bare") { it.copy(pinned = true) }, "still edited after a refusal")
+        assertNotNull(s.editLanded("bare") { it.copy(pinned = true) }, "still edited after a refusal")
         s.closeForTest()
     }
+}
+
+/** The row [id] changed by [edit] and written, as the app's edits go; throws when the store refuses it or can't write it now. */
+internal suspend fun HistoryStore.editLanded(id: String, edit: (ShotRow) -> ShotRow): ShotRow? {
+    checkNotNull(update(id, edit)) { "refused" }
+    check(flush()) { "not written" }
+    return row(id)
 }

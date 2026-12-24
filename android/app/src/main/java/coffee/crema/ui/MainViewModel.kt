@@ -1299,7 +1299,7 @@ class MainViewModel @JvmOverloads constructor(
         override fun profilePickLock(): String? = _ui.value.profileLoadVerdict().takeUnless { it.load }?.message
         // As the other library writers say while a recipe capture holds the library.
         override fun libraryHeld(): String? =
-            "A recipe shot is still being saved. Try again in a moment.".takeIf { _ui.recipeLibraryBlocked }
+            STILL_SAVING.takeIf { _ui.recipeLibraryBlocked }
         override fun applyRecipePick(id: String, remote: String) = pickRecipeFor(id, remote)
         override fun applyRecipeTap(tap: MachineCommand.Control) = tapRecipeFor(tap)
     }

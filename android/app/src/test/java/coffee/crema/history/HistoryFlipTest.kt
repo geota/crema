@@ -179,7 +179,7 @@ class HistoryFlipTest {
         // app doesn't model ("future") stays, whichever way the edit comes.
         val beforeJson = kotlinx.serialization.json.Json.parseToJsonElement(raws.getValue(machine.id)) as kotlinx.serialization.json.JsonObject
         fun truth() = kotlinx.serialization.json.Json.parseToJsonElement(assertNotNull(reopened.truthRowJsonForTest(machine.id))) as kotlinx.serialization.json.JsonObject
-        val metadata = assertNotNull(reopened.editNativeMetadata(machine.id) { it.copy(notes = "Native annotation", pinned = true) })
+        val metadata = assertNotNull(reopened.editLanded(machine.id) { it.copy(notes = "Native annotation", pinned = true) })
         assertEquals("Native annotation", metadata.notes)
         assertEquals(beforeJson - setOf("metadata", "pinned"), truth() - setOf("metadata", "pinned"))
         assertNotNull(reopened.update(machine.id) { it.copy(bagDebitG = 1f) })
@@ -986,7 +986,7 @@ class HistoryFlipTest {
         assertEquals(listOf("run:example"), s.rows().filter { it.runOnly }.map { coffee.crema.ui.recipes.runIdOf(it.run) })
         assertFailsWith<coffee.crema.core.HistoryDbException.Refused> { s.takeOutOfRun("shot:core") }
 
-        assertEquals(5, s.editNativeMetadata("shot:core") { it.copy(rating = 5) }!!.rating, "still edited while it is out")
+        assertEquals(5, s.editLanded("shot:core") { it.copy(rating = 5) }!!.rating, "still edited while it is out")
         s.putBackInRun("run:example", "shot:core")
         assertEquals(before - "metadata", truth() - "metadata")
         assertEquals(listOf(before["run"], "Example drink", 5), s.row("shot:core")!!.let { listOf(it.run, it.recipeName, it.rating) })

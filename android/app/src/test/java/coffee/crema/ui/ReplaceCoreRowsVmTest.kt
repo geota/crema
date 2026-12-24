@@ -312,6 +312,19 @@ class ReplaceCoreRowsVmTest {
         assertEquals(1, VmHarness.whole(vm, id).samples.size)
     }
 
+    @Test fun `a note typed as the cup's checkpoint is queued lands`() {
+        val vm = session()
+        val id = recipeShot(vm)
+        val library = VmHarness.library(vm)
+        repeat(20) { n ->
+            VmHarness.onMain("a change to write, then the note") {
+                library.recipeCheckpoint(70_000L + n, System.currentTimeMillis())
+                library.updateShot(id, 0, "Note $n")
+            }
+            VmHarness.idleUntil("note $n") { coreNote(vm, id) == "Note $n" }
+        }
+    }
+
     @Test fun `a shot the history refuses in a Merge is said, and the rest of the backup lands`() {
         val vm = session()
         val id = recipeShot(vm)
