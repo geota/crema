@@ -5753,7 +5753,7 @@ class LibraryController(
         // A bag's weight can't change while a recipe entry waits to be written (it may debit
         // the same bag): wait for it, or say so and keep the draft.
         if ((target.bean?.beanId != shot.bean?.beanId || target.doseG != shot.doseG) && !awaitBagsWritable()) {
-            notify(STILL_SAVING)
+            notify(RECIPE_HOLDS_LIBRARY)
             return refusal
         }
         val effects = coffee.crema.history.ShotEditEffects.between(shot, target)
@@ -5846,7 +5846,7 @@ class LibraryController(
                 } catch (e: IllegalStateException) {
                     // A recipe entry took the library since the wait above.
                     appendLog("The bag can't change now: ${e.message}")
-                    notify(STILL_SAVING)
+                    notify(RECIPE_HOLDS_LIBRARY)
                     refused = true
                 }
             }
@@ -5880,7 +5880,7 @@ class LibraryController(
     }
 
     /** Whether a bag's weight can't change now, and so neither does its shot: said when so. */
-    private fun bagsHeld(): Boolean = (historyStore.recipeBacklog() || uiStore.recipeLibraryBlocked).also { if (it) notify(STILL_SAVING) }
+    private fun bagsHeld(): Boolean = (historyStore.recipeBacklog() || uiStore.recipeLibraryBlocked).also { if (it) notify(RECIPE_HOLDS_LIBRARY) }
 
     /** A recipe-captured row's annotation edit (#1034), in memory at once and
      * written as any edit is: a recipe entry still to be written holds it
@@ -6492,7 +6492,7 @@ internal fun uniqueName(name: String, taken: MutableSet<String>): String {
 }
 
 /** A change to a bag or the library that can't be made while a recipe entry waits to be written. */
-internal const val STILL_SAVING = "A recipe shot is still being saved. Try again in a moment."
+internal const val RECIPE_HOLDS_LIBRARY = "A recipe shot is still being saved. Try again in a moment."
 
 /** How long a Save that moves a bag's weight waits for the recipe entries ahead of it. */
 private const val BAGS_WAIT_MS = 10_000L
