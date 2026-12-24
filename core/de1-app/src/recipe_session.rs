@@ -301,6 +301,16 @@ pub enum RecipeActionError {
     Failed(String),
 }
 
+/// What `mode` refuses a pick for.
+pub(crate) fn mode_lock(mode: ActiveMode) -> PickLockReason {
+    match mode {
+        ActiveMode::Espresso => PickLockReason::Shot,
+        ActiveMode::Steam | ActiveMode::SteamRinse => PickLockReason::Steam,
+        ActiveMode::HotWater => PickLockReason::Water,
+        ActiveMode::Flush => PickLockReason::Flush,
+    }
+}
+
 impl RecipeActionError {
     pub(crate) fn refused(message: impl Into<String>) -> Self {
         Self::Refused(message.into())
@@ -1563,10 +1573,7 @@ impl CremaCore {
             .last_state
             .and_then(|state| ActiveMode::of(state.state));
         let reason = match machine_mode {
-            Some(ActiveMode::Espresso) => PickLockReason::Shot,
-            Some(ActiveMode::Steam | ActiveMode::SteamRinse) => PickLockReason::Steam,
-            Some(ActiveMode::HotWater) => PickLockReason::Water,
-            Some(ActiveMode::Flush) => PickLockReason::Flush,
+            Some(mode) => mode_lock(mode),
             None if self.shot_started.is_some() || self.post_shot_settle.is_some() => {
                 PickLockReason::Shot
             }

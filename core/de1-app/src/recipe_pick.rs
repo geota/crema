@@ -3,11 +3,16 @@
 //! reads its facts from the core, never from the caller: the lock from
 //! [`CremaCore::pick_lock`], the run from the session's recipe run.
 //!
-//! The gate decides and writes nothing. The shells apply an allowed pick as
-//! they do today and show a refusal's message.
-use de1_domain::recipe_pick::{PickFacts, PickRequest, PickRunFacts, PickVerdict, pick_verdict};
+//! [`CremaCore::pick`] decides and writes nothing. [`CremaCore::commit_pick`]
+//! also ends the run an allowed pick leaves (X69); the shell then makes the
+//! selection.
+use de1_domain::recipe_pick::{
+    PickFacts, PickRequest, PickRunFacts, PickVerdict, RunEffect, pick_verdict,
+};
+use de1_domain::{RunAction, RunActionKind, RunNow, RunPhase};
 
-use crate::CremaCore;
+use crate::recipe_session::{ActionOrigin, RecipeActionError, RecipeHandChange, mode_lock};
+use crate::{CoreOutput, CremaCore, ms_to_duration};
 
 impl CremaCore {
     /// What the gate reads now.
@@ -19,7 +24,11 @@ impl CremaCore {
             PickRunFacts::of(run.doc(), view.phase, &statuses)
         });
         PickFacts {
-            making: self.pick_lock().map(|lock| lock.reason.into()),
+            making: self
+                .pick_lock()
+                .map(|lock| lock.reason)
+                .or_else(|| self.starting_mode().map(mode_lock))
+                .map(Into::into),
             run,
         }
     }
@@ -29,6 +38,101 @@ impl CremaCore {
     #[must_use]
     pub fn pick(&self, request: &PickRequest) -> PickVerdict {
         pick_verdict(request, &self.pick_facts())
+    }
+
+    /// Decide a pick as [`Self::pick`] does, and end the run an allowed one
+    /// leaves: a run only armed is disarmed, with no History row and no
+    /// debit (nothing was made); a started one gets its End, as its own
+    /// button does, and its entry is queued. The shell makes the selection
+    /// next, in the same turn. It sends nothing to the machine, the scale
+    /// or the grinder by itself.
+    ///
+    /// # Errors
+    /// The run couldn't be ended: nothing changed and the pick isn't made.
+    /// Ending a started run needs the write-behind route (X66).
+    pub fn commit_pick(
+        &mut self,
+        request: &PickRequest,
+        at: RunNow,
+    ) -> Result<(PickVerdict, CoreOutput), RecipeActionError> {
+        let verdict = self.pick(request);
+        let mut out = CoreOutput::default();
+        let PickVerdict::Allowed { run_effect, .. } = &verdict else {
+            return Ok((verdict, out));
+        };
+        if matches!(run_effect, RunEffect::Ended { .. }) {
+            out = self.leave_run(at)?;
+        }
+        // Somebody chose: a profile restored at a relaunch may upload now.
+        self.profile_sync.attended();
+        self.emit_wake(&mut out);
+        Ok((verdict, self.gate_read_only(out)))
+    }
+
+    /// End the run a pick leaves. A parked one counts for nothing until it is
+    /// armed again, so it stays.
+    fn leave_run(&mut self, at: RunNow) -> Result<CoreOutput, RecipeActionError> {
+        let mut out = CoreOutput::default();
+        let Some(run) = self.user_session.recipe_run.as_ref() else {
+            return Ok(out);
+        };
+        if self.read_only || !self.user_session.recipe_attribution {
+            return Err("This run isn't the recipe runner's to end".into());
+        }
+        let step = run
+            .active_index()
+            .and_then(|i| run.doc().steps.get(i))
+            .map(|step| step.id.clone());
+        match run.phase() {
+            RunPhase::Armed => {
+                let now = self.clock.max(ms_to_duration(at.mono_ms));
+                self.note_wall_clock(now, at.wall_ms);
+                self.clock = now;
+                self.recipe_disarm(&mut out);
+            }
+            RunPhase::Running | RunPhase::Paused => {
+                if !self.recipe_write_behind() {
+                    return Err("Ending a recipe with a pick needs the write-behind route".into());
+                }
+                let end = RunAction {
+                    run_id: run.run_id().to_owned(),
+                    step_id: step,
+                    action: RunActionKind::End,
+                };
+                // The close, its row and its debit are in the change, not in
+                // the output.
+                if let RecipeHandChange::Checkpoint { change, output } =
+                    self.recipe_action(end, &ActionOrigin::LocalTap, at, None, None)?
+                {
+                    self.queue_session_handoff(*change);
+                    out = output;
+                }
+            }
+            RunPhase::Parked | RunPhase::Done | RunPhase::Ended | RunPhase::Unknown => {}
+        }
+        Ok(out)
+    }
+
+    /// [`Self::commit_pick`] over JSON: `{ request, at }` in,
+    /// `{ verdict, output }` out, or `{ refused }` with the message when the
+    /// run's End was refused.
+    ///
+    /// # Errors
+    /// A malformed request, or a run that couldn't be ended. Nothing changed.
+    pub fn commit_pick_json(&mut self, request_json: &str) -> Result<String, String> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct CommitRequest {
+            request: PickRequest,
+            at: RunNow,
+        }
+        let r: CommitRequest = serde_json::from_str(request_json).map_err(|e| e.to_string())?;
+        let answer = match self.commit_pick(&r.request, r.at) {
+            Ok((verdict, output)) => serde_json::json!({ "verdict": verdict, "output": output }),
+            Err(RecipeActionError::Refused(message)) => serde_json::json!({ "refused": message }),
+            Err(error) => return Err(error.to_string()),
+        };
+        serde_json::to_string(&answer).map_err(|e| e.to_string())
     }
 
     /// [`Self::pick`] over JSON: a [`PickRequest`] in, a [`PickVerdict`] out.

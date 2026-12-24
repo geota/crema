@@ -330,7 +330,8 @@ fn a_remotes_pick_goes_through_the_pick_gate() {
     }
 
     let mut core = hub();
-    arm(&mut core, library().remove(0), "run:one", 1_000);
+    let armed = || drink("recipe:armed", "Example armed");
+    arm(&mut core, armed(), "run:one", 1_000);
     let ended = |partial| RelayRecipePick::Allowed {
         run_effect: RunEffect::Ended { partial },
         offer_undo: true,
@@ -349,10 +350,24 @@ fn a_remotes_pick_goes_through_the_pick_gate() {
     );
     act(&mut core, RunActionKind::Next, 3_000);
     let before = core.session_state_json(3_000, WALL + 3_000);
-    assert_eq!(pick(&core, "recipe:white"), ended(true), "between steps");
+    assert_eq!(
+        pick(&core, "recipe:white"),
+        refused("Finish the current brew first"),
+        "between steps: a remote never ends a started recipe (X69)"
+    );
     assert_eq!(
         core.session_state_json(3_000, WALL + 3_000),
         before,
         "the answer changes nothing"
+    );
+    // The recipe already armed is picked already.
+    let mut core = hub();
+    arm(&mut core, library().remove(0), "run:one", 1_000);
+    assert_eq!(
+        pick(&core, "recipe:white"),
+        RelayRecipePick::Allowed {
+            run_effect: RunEffect::None,
+            offer_undo: false
+        }
     );
 }

@@ -229,7 +229,7 @@ impl ProfileSync {
         self.settle_at = None;
     }
 
-    /// The user acted (a start): a restored desired profile may upload.
+    /// The user acted (a start or a pick): a restored desired profile may upload.
     pub(crate) fn attended(&mut self) {
         self.quiet = None;
     }

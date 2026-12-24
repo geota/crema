@@ -755,6 +755,18 @@ impl CremaCore {
         self.start_running() || self.request_held() || self.starter.flow_entry.is_some()
     }
 
+    /// What the start on its way makes, if one is
+    /// ([`start_under_way`](Self::start_under_way)). A held power request
+    /// makes nothing.
+    pub(crate) fn starting_mode(&self) -> Option<de1_domain::session::ActiveMode> {
+        if self.start_running() {
+            return Some(de1_domain::session::ActiveMode::Espresso);
+        }
+        self.held_state()
+            .or_else(|| self.starter.flow_entry.map(|entry| entry.state))
+            .and_then(de1_domain::session::ActiveMode::of)
+    }
+
     /// A start is past its sync stage: the profile sync must not upload.
     pub(crate) fn start_past_sync(&self) -> bool {
         self.starter
