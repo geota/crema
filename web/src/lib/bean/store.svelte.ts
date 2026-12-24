@@ -266,6 +266,19 @@ function bagWeight(bean: Bean): BagWeight {
 	return { remaining: bean.remaining, bagSize: bean.bagSize };
 }
 
+/** One bag's weight, set: a debit, a typed number, an import or a restore. */
+interface BagWeightSet extends BagWeight {
+	beanId: string;
+}
+
+/** The weights `beans` carry, as sets. */
+function weightsOf(beans: readonly Bean[]): BagWeightSet[] {
+	return beans.map((b) => ({ beanId: b.id, ...bagWeight(b) }));
+}
+
+/** A bag's fields an ordinary edit may change: all but its weight. */
+type BeanPatch = Partial<Omit<Bean, keyof BagWeight>>;
+
 export class BeanLibraryStore {
 	private readonly initial = readLibrary();
 	private envelope = $state.raw<LibraryEnvelope>(this.initial.env);
@@ -430,20 +443,25 @@ export class BeanLibraryStore {
 	saveRecipeCaptureEffects(expected: LibraryFacts, marker: CaptureMarker, updates: BagUpdate[]): void {
 		const facts = this.recipeCaptureFacts();
 		if (JSON.stringify(facts) !== JSON.stringify(expected)) throw new Error('Local recipe library changed');
-		const next = new Map<string, number>();
+		const next = new Map<string, BagWeightSet>();
 		for (const update of updates) {
 			const bean = this.getBean(update.beanId);
 			if (!bean || next.has(bean.id) || Math.fround(bean.remaining) !== Math.fround(update.before.remaining) ||
 				Math.fround(bean.bagSize) !== Math.fround(update.before.bagSize) || !Number.isFinite(update.remaining)) {
 				throw new Error('Local recipe bag changed');
 			}
-			next.set(bean.id, update.remaining);
+			next.set(bean.id, { beanId: bean.id, remaining: update.remaining, bagSize: bean.bagSize });
 		}
-		const now = Date.now();
-		const envelope = { ...this.envelope, recipeEffect: marker, beans: this.envelope.beans.map((b) =>
-			next.has(b.id) ? { ...b, remaining: next.get(b.id)!, updatedAt: now } : b) };
-		if (!writeJsonChecked(LIBRARY_KEY, envelope)) throw new Error('Local recipe library save failed');
-		this.envelope = envelope;
+		this.saveSettledWeights([...next.values()], marker);
+	}
+
+	/**
+	 * Recipe settling's save: the bags' new weights, and `marker` in the same
+	 * write. Throws, with the library in memory as it was, when it isn't stored.
+	 */
+	private saveSettledWeights(sets: readonly BagWeightSet[], marker = this.envelope.recipeEffect): void {
+		const next = { ...this.envelope, recipeEffect: marker, beans: this.stamped(sets) };
+		if (!this.saveLibrary(next, sets, 'storedOnly')) throw new Error('Local recipe library save failed');
 	}
 
 	/**
@@ -482,16 +500,55 @@ export class BeanLibraryStore {
 		if (!bean || !Number.isFinite(debit.remaining) || debit.remaining < 0) throw new Error('Unowned debit names a missing bag');
 		if (Math.fround(bean.remaining) === Math.fround(debit.remaining)) return;
 		if (Math.fround(bean.remaining) !== Math.fround(debit.before)) throw new Error('Unowned debit bag weight changed');
-		const now = Date.now();
-		const envelope = { ...this.envelope, beans: this.envelope.beans.map((b) =>
-			b.id === bean.id ? { ...b, remaining: debit.remaining, updatedAt: now } : b) };
-		if (!writeJsonChecked(LIBRARY_KEY, envelope)) throw new Error('Local recipe library save failed');
-		this.envelope = envelope;
+		this.saveSettledWeights([{ beanId: bean.id, remaining: debit.remaining, bagSize: bean.bagSize }]);
 	}
 
-	private persist(): void {
-		writeJson(LIBRARY_KEY, this.envelope);
+	/**
+	 * The one way the library is saved, and so the one way a bag's weight
+	 * changes (X70). A bag already here keeps the weight it has, whatever its
+	 * row in `next` says, unless `sets` names it: an ordinary save, even of an
+	 * old copy of a bag, can't change a weight. A bag that enters the library
+	 * (a deleted one that comes back too) has its row's weight.
+	 *
+	 * With `storedOnly` memory follows only a save that landed; otherwise it
+	 * always does, as an edit stands for the session when storage is full.
+	 * Whether it was stored.
+	 */
+	private saveLibrary(
+		next: LibraryEnvelope,
+		sets: readonly BagWeightSet[] = [],
+		mode: 'always' | 'storedOnly' = 'always'
+	): boolean {
+		const weights = new Map<string, BagWeight>();
+		for (const b of this.beans) weights.set(b.id, bagWeight(b));
+		for (const { beanId, remaining, bagSize } of sets) weights.set(beanId, { remaining, bagSize });
+		const beans = next.beans.map((b) => {
+			const w = b.deletedAt == null ? weights.get(b.id) : undefined;
+			return !w || (w.remaining === b.remaining && w.bagSize === b.bagSize) ? b : { ...b, ...w };
+		});
+		const envelope = { ...next, beans };
+		if (mode === 'always') this.envelope = envelope;
+		const stored = writeJsonChecked(LIBRARY_KEY, envelope);
+		if (stored) this.envelope = envelope;
+		return stored;
 	}
+
+	/** Set what a debit or a move left in each bag, in one save. No answer, or no bag, sets nothing. */
+	private setRemaining(...bags: [Bean | null, number | null | undefined][]): void {
+		assertOrdinaryLibraryWriter();
+		const sets = bags.flatMap(([bag, remaining]) =>
+			bag && remaining != null ? [{ beanId: bag.id, remaining, bagSize: bag.bagSize }] : []
+		);
+		if (sets.length > 0) this.saveLibrary({ ...this.envelope, beans: this.stamped(sets) }, sets);
+	}
+
+	/** The bag rows with those `sets` names stamped as edited now. */
+	private stamped(sets: readonly BagWeightSet[]): Bean[] {
+		const ids = new Set(sets.map((s) => s.beanId));
+		const now = Date.now();
+		return this.envelope.beans.map((b) => (ids.has(b.id) && b.deletedAt == null ? { ...b, updatedAt: now } : b));
+	}
+
 	private persistActive(): void {
 		writeJson(ACTIVE_KEY, this.activeId);
 	}
@@ -503,17 +560,17 @@ export class BeanLibraryStore {
 	 *  "replace from backup" restore, which writes the bundle fresh after. */
 	clearAll(): void {
 		assertOrdinaryLibraryWriter();
-		this.envelope = { ...emptyLibrary(), recipeEffect: this.envelope.recipeEffect };
+		this.saveLibrary({ ...emptyLibrary(), recipeEffect: this.envelope.recipeEffect });
 		this.activeId = null;
 		this.activeGrinderPtr = null;
-		this.persist();
 		this.persistActive();
 		this.persistActiveGrinder();
 	}
 
 	/**
 	 * A restore's library: beans and roasters in one write, after memory, so an
-	 * edit made while it lands stacks on the restored state. `clearActive` for a
+	 * edit made while it lands stacks on the restored state. `beans` are all the
+	 * bags there are, with the weights they get. `clearActive` for a
 	 * Replace whose backup lacks the active bean. Whether it was stored.
 	 */
 	restoreLibrary(
@@ -525,8 +582,7 @@ export class BeanLibraryStore {
 		containers: Container[] = this.allContainers
 	): boolean {
 		assertOrdinaryLibraryWriter();
-		this.envelope = { ...this.envelope, beans, roasters, grinders, containers };
-		let stored = writeJsonChecked(LIBRARY_KEY, this.envelope);
+		let stored = this.saveLibrary({ ...this.envelope, beans, roasters, grinders, containers }, weightsOf(beans));
 		if (clearActive && this.activeId !== null) {
 			this.activeId = null;
 			stored = writeJsonChecked(ACTIVE_KEY, null) && stored;
@@ -540,7 +596,10 @@ export class BeanLibraryStore {
 
 	// ── Bean CRUD ────────────────────────────────────────────────────
 
-	/** Insert a new bean (must have a unique id; replaces if id collides). */
+	/**
+	 * Insert a new bean, with its own weight. One whose id is here already
+	 * replaces that row but its weight, as every ordinary save ({@link saveLibrary}).
+	 */
 	upsertBean(bean: Bean): void {
 		assertOrdinaryLibraryWriter();
 		const now = Date.now();
@@ -554,12 +613,11 @@ export class BeanLibraryStore {
 						...this.envelope.beans.slice(idx + 1)
 					]
 				: [next, ...this.envelope.beans];
-		this.envelope = { ...this.envelope, beans };
-		this.persist();
+		this.saveLibrary({ ...this.envelope, beans });
 	}
 
-	/** Patch one or more fields on a bean. No-op if the id is unknown. */
-	updateBean(id: string, patch: Partial<Bean>): void {
+	/** Patch one or more fields on a bean, its weight excepted. No-op if the id is unknown. */
+	updateBean(id: string, patch: BeanPatch): void {
 		assertOrdinaryLibraryWriter();
 		const idx = this.envelope.beans.findIndex((b) => b.id === id);
 		if (idx < 0) return;
@@ -569,15 +627,14 @@ export class BeanLibraryStore {
 			id, // never let the patch swap the id
 			updatedAt: Date.now()
 		};
-		this.envelope = {
+		this.saveLibrary({
 			...this.envelope,
 			beans: [
 				...this.envelope.beans.slice(0, idx),
 				updated,
 				...this.envelope.beans.slice(idx + 1)
 			]
-		};
-		this.persist();
+		});
 	}
 
 	/**
@@ -607,8 +664,7 @@ export class BeanLibraryStore {
 		const beans = this.envelope.beans.flatMap((b) =>
 			b.id !== id ? [b] : keep(b) ? [beanTombstone(b, now)] : []
 		);
-		this.envelope = { ...this.envelope, beans };
-		this.persist();
+		this.saveLibrary({ ...this.envelope, beans });
 		if (this.activeId === id) {
 			this.activeId = null;
 			this.persistActive();
@@ -633,17 +689,18 @@ export class BeanLibraryStore {
 
 	/**
 	 * Store an editor's Save (`mergeBeanEdit`'s result) as it is, its
-	 * `updatedAt` included. A row deleted meanwhile stays deleted: `false`.
+	 * `updatedAt` included. Its weight is taken only with `setWeight`, when the
+	 * person changed Remaining or the size. A row deleted meanwhile stays
+	 * deleted: `false`.
 	 */
-	saveEditedBean(bean: Bean): boolean {
+	saveEditedBean(bean: Bean, setWeight: boolean): boolean {
 		assertOrdinaryLibraryWriter();
 		const idx = this.envelope.beans.findIndex((b) => b.id === bean.id);
 		if (idx < 0) return false;
-		this.envelope = {
+		this.saveLibrary({
 			...this.envelope,
 			beans: [...this.envelope.beans.slice(0, idx), bean, ...this.envelope.beans.slice(idx + 1)]
-		};
-		this.persist();
+		}, setWeight ? weightsOf([bean]) : []);
 		return true;
 	}
 
@@ -670,7 +727,7 @@ export class BeanLibraryStore {
 	 * (last-write-wins), so a re-import of the same `.zip` is
 	 * idempotent rather than producing two beans / roasters with the
 	 * same id (which would break Svelte's `each` key invariant on
-	 * `/beans`). Roasters are still de-duped by id only — callers that
+	 * `/beans`), its weight included. Roasters are still de-duped by id only — callers that
 	 * want name-level merging should resolve via `findRoasterByName`
 	 * first.
 	 */
@@ -679,7 +736,7 @@ export class BeanLibraryStore {
 		if (beans.length === 0 && roasters.length === 0) return;
 		const incomingBeanIds = new Set(beans.map((b) => b.id));
 		const incomingRoasterIds = new Set(roasters.map((r) => r.id));
-		this.envelope = {
+		this.saveLibrary({
 			...this.envelope,
 			beans: [
 				...beans,
@@ -689,8 +746,7 @@ export class BeanLibraryStore {
 				...this.envelope.roasters.filter((r) => !incomingRoasterIds.has(r.id)),
 				...roasters
 			]
-		};
-		this.persist();
+		}, weightsOf(beans));
 	}
 
 	/**
@@ -716,7 +772,7 @@ export class BeanLibraryStore {
 				} satisfies ShotDebitInput)
 			)
 		) as ShotDebit;
-		if (bean && out.remaining != null) this.updateBean(bean.id, { remaining: out.remaining });
+		this.setRemaining([bean, out.remaining]);
 		return out;
 	}
 
@@ -764,8 +820,7 @@ export class BeanLibraryStore {
 				} satisfies ShotBagMoveInput)
 			)
 		) as ShotBagMove;
-		if (from && plan.fromRemaining != null) this.updateBean(from.id, { remaining: plan.fromRemaining });
-		if (to && plan.toRemaining != null) this.updateBean(to.id, { remaining: plan.toRemaining });
+		this.setRemaining([from, plan.fromRemaining], [to, plan.toRemaining]);
 		return plan;
 	}
 
@@ -831,8 +886,7 @@ export class BeanLibraryStore {
 				emptied = to.remaining > 0 && next === 0;
 			}
 		}
-		if (from && plan.fromRemaining != null) this.updateBean(from.id, { remaining: plan.fromRemaining });
-		if (to && toRemaining != null) this.updateBean(to.id, { remaining: toRemaining });
+		this.setRemaining([from, plan.fromRemaining], [to, toRemaining]);
 		return { moves: true, bagDebit, emptiedBagId: emptied && to ? to.id : null };
 	}
 
@@ -865,7 +919,7 @@ export class BeanLibraryStore {
 		] as const;
 		const taken = resettled_bag_debit(...row);
 		const next = resettle_remaining(...row);
-		if (next !== undefined) this.updateBean(bean.id, { remaining: next });
+		this.setRemaining([bean, next]);
 		return taken;
 	}
 
@@ -883,8 +937,7 @@ export class BeanLibraryStore {
 						...this.envelope.roasters.slice(idx + 1)
 					]
 				: [next, ...this.envelope.roasters];
-		this.envelope = { ...this.envelope, roasters };
-		this.persist();
+		this.saveLibrary({ ...this.envelope, roasters });
 	}
 
 	updateRoaster(id: string, patch: Partial<Roaster>): void {
@@ -897,15 +950,14 @@ export class BeanLibraryStore {
 			id,
 			updatedAt: Date.now()
 		};
-		this.envelope = {
+		this.saveLibrary({
 			...this.envelope,
 			roasters: [
 				...this.envelope.roasters.slice(0, idx),
 				updated,
 				...this.envelope.roasters.slice(idx + 1)
 			]
-		};
-		this.persist();
+		});
 	}
 
 	/** {@link saveEditedBean} for a roaster editor's Save. */
@@ -913,15 +965,14 @@ export class BeanLibraryStore {
 		assertOrdinaryLibraryWriter();
 		const idx = this.envelope.roasters.findIndex((r) => r.id === roaster.id);
 		if (idx < 0) return false;
-		this.envelope = {
+		this.saveLibrary({
 			...this.envelope,
 			roasters: [
 				...this.envelope.roasters.slice(0, idx),
 				roaster,
 				...this.envelope.roasters.slice(idx + 1)
 			]
-		};
-		this.persist();
+		});
 		return true;
 	}
 
@@ -955,8 +1006,7 @@ export class BeanLibraryStore {
 		const beans = this.envelope.beans.map((b) =>
 			detached.has(b.id) ? { ...b, roasterId: null, updatedAt: now } : b
 		);
-		this.envelope = { ...this.envelope, beans, roasters: this.roastersAfter(plan, now) };
-		this.persist();
+		this.saveLibrary({ ...this.envelope, beans, roasters: this.roastersAfter(plan, now) });
 		return plan;
 	}
 
@@ -998,8 +1048,7 @@ export class BeanLibraryStore {
 		const beans = this.envelope.beans.flatMap((b) =>
 			!gone.has(b.id) ? [b] : kept.has(b.id) ? [beanTombstone(b, now)] : []
 		);
-		this.envelope = { ...this.envelope, beans, roasters: this.roastersAfter(plan, now) };
-		this.persist();
+		this.saveLibrary({ ...this.envelope, beans, roasters: this.roastersAfter(plan, now) });
 		const next = plan.activeBeanIdAfter ?? null;
 		if (next !== this.activeId) {
 			this.activeId = next;
@@ -1110,8 +1159,7 @@ export class BeanLibraryStore {
 	}
 
 	private putContainers(containers: Container[]): void {
-		this.envelope = { ...this.envelope, containers };
-		this.persist();
+		this.saveLibrary({ ...this.envelope, containers });
 	}
 
 	// ── Grinders (#488) ──────────────────────────────────────────────
@@ -1123,8 +1171,7 @@ export class BeanLibraryStore {
 		const kept = this.allGrinders.map((g) => byId.get(g.id) ?? g);
 		const known = new Set(kept.map((g) => g.id));
 		const added = rows.filter((g) => !known.has(g.id));
-		this.envelope = { ...this.envelope, grinders: [...kept, ...added] };
-		this.persist();
+		this.saveLibrary({ ...this.envelope, grinders: [...kept, ...added] });
 	}
 
 	/**
@@ -1352,8 +1399,7 @@ export class BeanLibraryStore {
 		if (changed) {
 			const updated = new Map(m.updatedBeans.map((b) => [b.id, b as Bean]));
 			const beans = this.envelope.beans.map((b) => updated.get(b.id) ?? b);
-			this.envelope = { ...this.envelope, beans, grinders: [...this.allGrinders, ...m.newGrinders] };
-			this.persist();
+			this.saveLibrary({ ...this.envelope, beans, grinders: [...this.allGrinders, ...m.newGrinders] });
 		}
 		if (m.grindersMigrated) {
 			const next = m.activeGrinderId ?? null;
@@ -1376,7 +1422,8 @@ export class BeanLibraryStore {
 	 * Store a bean record exactly as the sync produced it (insert or replace by
 	 * id) — WITHOUT re-stamping `updatedAt`. A pull is not a local edit: the
 	 * core's reconcile hands back the stamp the row must keep, and a fresh one
-	 * here would make the next sync push every pulled bag straight back.
+	 * here would make the next sync push every pulled bag straight back. A bag
+	 * already here keeps its weight ({@link saveLibrary}).
 	 */
 	replaceBean(bean: Bean): void {
 		assertOrdinaryLibraryWriter();
@@ -1385,8 +1432,7 @@ export class BeanLibraryStore {
 			idx >= 0
 				? [...this.envelope.beans.slice(0, idx), bean, ...this.envelope.beans.slice(idx + 1)]
 				: [bean, ...this.envelope.beans];
-		this.envelope = { ...this.envelope, beans };
-		this.persist();
+		this.saveLibrary({ ...this.envelope, beans });
 	}
 
 	/** The roaster counterpart of {@link replaceBean}: stored as given, `updatedAt` untouched. */
@@ -1401,8 +1447,7 @@ export class BeanLibraryStore {
 						...this.envelope.roasters.slice(idx + 1)
 					]
 				: [roaster, ...this.envelope.roasters];
-		this.envelope = { ...this.envelope, roasters };
-		this.persist();
+		this.saveLibrary({ ...this.envelope, roasters });
 	}
 }
 

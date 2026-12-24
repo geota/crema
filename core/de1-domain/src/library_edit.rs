@@ -22,7 +22,7 @@
 //! onto the stored rows in one Save, and a row auto-saved meanwhile stays.
 //!
 //! A bag's size and remaining ([`edited_remaining`], REVIEW-CORE H6): a
-//! first size fills the bag; a bag that had a size keeps its remaining.
+//! first size fills the bag; any other edit keeps its remaining.
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -147,9 +147,9 @@ fn grams(v: f32) -> f32 {
 /// [`merge_bean_edit`]):
 ///
 /// 1. Remaining set by the user in this editor: it stands.
-/// 2. A new bag, or one that had no size before: the size (a first size
-///    fills the bag; a remaining of 0 would read as empty).
-/// 3. A bag that had a size: its remaining as it was. A half-used bag keeps
+/// 2. A new bag, or a first size for one that had none: the size (it fills
+///    the bag; a remaining of 0 would read as empty).
+/// 3. A bag that had a size, or still has none: its remaining as it was. A half-used bag keeps
 ///    what it has left, and a bag that **ran out stays empty** when its size
 ///    is corrected: a resize is a correction, not a refill. A refill is set
 ///    on Remaining (or a Duplicate, which starts full).
@@ -161,7 +161,7 @@ pub fn edited_remaining(edit: &RemainingEdit) -> f32 {
         return grams(edit.remaining);
     }
     match edit.base.as_ref() {
-        Some(b) if grams(b.bag_size) > 0.0 => grams(b.remaining),
+        Some(b) if grams(b.bag_size) > 0.0 || grams(edit.bag_size) == 0.0 => grams(b.remaining),
         _ => grams(edit.bag_size),
     }
 }
@@ -374,6 +374,16 @@ mod tests {
         assert_eq!(
             remaining_after(Some(sized(0.0, 0.0)), 250.0, 0.0, false),
             250.0
+        );
+    }
+
+    /// Bag debits design, section 2: a rename of a bag with no size used to
+    /// reset what it had left.
+    #[test]
+    fn a_bag_that_still_has_no_size_keeps_its_remaining() {
+        assert_eq!(
+            remaining_after(Some(sized(0.0, 90.0)), 0.0, 90.0, false),
+            90.0
         );
     }
 
