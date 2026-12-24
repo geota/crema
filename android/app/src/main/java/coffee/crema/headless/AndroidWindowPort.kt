@@ -17,6 +17,8 @@ internal class AndroidWindowPort(
     private val deliver: (String, (() -> Boolean)?) -> Unit,
     private val notificationAuthorized: (coffee.crema.ShotSleepReceipt) -> Boolean,
     private val leg: BackgroundConnectionController,
+    /** The DE1 state byte the link reported last, which can be ahead of the core's. */
+    private val latestState: () -> UByte?,
     /** "Keep awake" as use, for the core's idle timer. */
     private val keepAwake: () -> Unit,
     private val preflight: () -> Preflight,
@@ -65,7 +67,7 @@ internal class AndroidWindowPort(
      *  newer ask or state report can invalidate it while queued. */
     private fun deliverGuarded(output: String, token: String, receipt: coffee.crema.ShotSleepReceipt?) {
         deliver(output) {
-            (receipt == null || notificationAuthorized(receipt)) && bridge.acceptHeadlessSleep(token, now().toULong())
+            (receipt == null || notificationAuthorized(receipt)) && bridge.acceptPower(token, now().toULong(), latestState())
         }
     }
 

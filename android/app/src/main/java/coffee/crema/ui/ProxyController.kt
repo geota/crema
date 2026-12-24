@@ -309,7 +309,6 @@ class ProxyController(
     private val relayedCommands = RelayedCommandDispatcher(
         machine = localMachine,
         hostName = { deviceLabel() },
-        machineIdle = { machineStateName() in IDLE_STATES },
         // "Who's driving" (issue 11, loose model): the other mirrors and this
         // primary learn who drove the machine; the originator already knows.
         announce = { text, origin ->
@@ -1901,10 +1900,6 @@ class ProxyController(
         else -> null
     }
 }
-
-/** Machine states that read as idle or asleep: a relayed IDLE in one of them
- *  is worded as a wake rather than a stop. `Idle` covers warm-up/ready. */
-internal val IDLE_STATES = setOf("Sleep", "GoingToSleep", "Idle", "SchedIdle")
 
 /** The `ControlErr` reason a primary gives while a firmware flash holds the DE1. */
 internal const val FIRMWARE_BUSY_REASON = "DE1 is updating firmware"

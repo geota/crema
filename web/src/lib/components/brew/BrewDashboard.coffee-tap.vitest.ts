@@ -42,6 +42,7 @@ describe("Brew's Coffee button (#1299)", () => {
 			...patch
 		});
 		const requestMachineState = vi.fn();
+		const wakeMachine = vi.fn(async () => {});
 		const startShot = vi.fn();
 		const stopShot = vi.fn();
 		const app = {
@@ -52,6 +53,7 @@ describe("Brew's Coffee button (#1299)", () => {
 			weightChip: () => 'Scale',
 			state,
 			requestMachineState,
+			wakeMachine,
 			setBrewParamsSnapshot: vi.fn(),
 			steamSteamingElapsedMs: () => 0,
 			startShot,
@@ -69,7 +71,7 @@ describe("Brew's Coffee button (#1299)", () => {
 			return [...target.querySelectorAll<HTMLButtonElement>('.crema-bigbtn')].find((b) => /Coffee|Wake|Stop/.test(b.textContent ?? ''))!;
 		};
 		const sent = () => requestMachineState.mock.calls.map((c) => c[0]);
-		return { button, sent, startShot, stopShot };
+		return { button, sent, wakeMachine, startShot, stopShot };
 	}
 
 	const down = (b: HTMLElement) => b.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, buttons: 1 }));
@@ -80,21 +82,23 @@ describe("Brew's Coffee button (#1299)", () => {
 	};
 
 	it('shows Wake while the DE1 sleeps, and one tap only wakes it', async () => {
-		const { button, sent, startShot } = await render({ machineStateName: MachineState.Sleep });
+		const { button, sent, wakeMachine, startShot } = await render({ machineStateName: MachineState.Sleep });
 		expect(button().textContent?.trim()).toBe('Wake');
 		down(button());
 		up(button());
-		expect(sent()).toEqual([MachineState.Idle]);
+		expect(wakeMachine).toHaveBeenCalledTimes(1);
+		expect(sent()).toEqual([]);
 		expect(startShot).not.toHaveBeenCalled();
 	});
 
 	it('does nothing for a Wake touched as the DE1 woke', async () => {
-		const { button, sent, startShot } = await render({ machineStateName: MachineState.Sleep });
+		const { button, sent, wakeMachine, startShot } = await render({ machineStateName: MachineState.Sleep });
 		down(button());
 		state.applyEvent(machine(MachineState.Idle));
 		expect(button().textContent?.trim()).toBe('Coffee');
 		up(button());
 		expect(sent()).toEqual([]);
+		expect(wakeMachine).not.toHaveBeenCalled();
 		expect(startShot).not.toHaveBeenCalled();
 	});
 

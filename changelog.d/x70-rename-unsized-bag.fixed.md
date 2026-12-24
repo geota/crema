@@ -1,0 +1,1 @@
+- Renaming or editing a bag that has no bag size no longer resets its remaining coffee to 0. Android, web.

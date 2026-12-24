@@ -6,8 +6,7 @@
 //! - [`CremaCore::headless_wake`] writes a wake only to a machine whose last
 //!   reported state on this link is Sleep or GoingToSleep. An awake machine
 //!   gets no write at all, so an unattended wake can never stop a shot,
-//!   steam or a maintenance cycle the way the power button's Idle (Stop's
-//!   wire form) would.
+//!   steam or a maintenance cycle the way Stop's Idle would.
 //! - [`CremaCore::headless_sleep`] writes Sleep only to a resting machine
 //!   (Idle, SchedIdle, or a Refill the firmware sleeps from directly) with
 //!   nothing in progress: no shot starting, no shot session, nothing
@@ -35,10 +34,9 @@
 //! instead of never (X36), and [`CremaCore::idle_sleep_due_ms`] says when
 //! the timer will sleep it.
 //!
-//! The split follows the power button's two directions
-//! ([`CremaCore::button_wake_sleep`]), each made one-way. The wake goes to
-//! Idle as the power button's does: a widget or notification wake is the
-//! user's, not the schedule's SchedIdle.
+//! The wake goes to Idle, not the schedule's SchedIdle: it is the user's,
+//! and every Wake button's is the same one
+//! ([`CremaCore::request_wake`], #1301).
 
 use std::time::Duration;
 
@@ -118,6 +116,32 @@ impl CremaCore {
             PowerSource::User
         };
         self.headless_ask(now, PowerAction::Wake, source, false, None, until)
+    }
+
+    /// A user's Wake, whatever button, screen or device it comes from
+    /// (#1301): the one-way wake, attended. It is written only to a DE1
+    /// still asleep at the write, else nothing goes out and nothing is
+    /// stopped: Stop's Idle ([`CremaCore::request_machine_state`]) is never
+    /// a Wake. It waits as any ask does, and a Stop, a sleep or a start
+    /// after it drops it
+    /// ([`drop_attended_wake`](Self::drop_attended_wake)). Refused while a
+    /// firmware flash holds the DE1, as every user request is.
+    pub fn request_wake(&mut self) -> HeadlessAnswer {
+        if let Some(out) = self.refuse_if_firmware_locked("request_wake") {
+            return HeadlessAnswer {
+                outcome: HeadlessOutcome::FirmwareUpdate,
+                intent: None,
+                out,
+            };
+        }
+        self.idle_sleep.note_activity();
+        self.forget_lost_power();
+        let mut answer = self.headless_wake_until(self.clock, false, None);
+        if let Some(id) = answer.intent {
+            self.note_wake_tapped(id);
+        }
+        self.emit_wake(&mut answer.out);
+        answer
     }
 
     /// Put an idle DE1 to sleep, one way, at the core's `now`: see the
@@ -259,7 +283,12 @@ impl CremaCore {
         let deadline = PowerDeadline::Core(until.unwrap_or(self.clock + POWER_ASK_TTL));
         let Some(id) = self.ask_power(action, source, deadline, guarded) else {
             return HeadlessAnswer {
-                outcome: HeadlessOutcome::ReadOnly,
+                outcome: if self.read_only {
+                    HeadlessOutcome::ReadOnly
+                } else {
+                    // A held start wakes it: this ask adds nothing.
+                    HeadlessOutcome::NotReady
+                },
                 intent: None,
                 out,
             };

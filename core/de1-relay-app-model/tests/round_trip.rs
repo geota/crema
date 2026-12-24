@@ -131,14 +131,13 @@ fn command() -> impl Strategy<Value = C> {
 
 proptest! {
     /// A command a sender may build (no refusal) and send (a wire form)
-    /// decodes back to itself. Two forms are shared: Wake sends Stop's, and
-    /// "no grinder" sends no name whatever it holds.
+    /// decodes back to itself, except that "no grinder" sends no name
+    /// whatever it holds.
     #[test]
     fn sendable_commands_round_trip(cmd in command()) {
         if refusal(&cmd).is_none() && let Some(wire) = encode_command(&cmd) {
             let back = decode_command(&wire.method, &wire.args);
             let expected = match &cmd {
-                C::Wake => C::Stop,
                 C::SetActiveGrinder { id: None, .. } => C::SetActiveGrinder { id: None, name: None },
                 other => other.clone(),
             };

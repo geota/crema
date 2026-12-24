@@ -216,8 +216,8 @@
 	let remainingTouched = $state(false);
 	/**
 	 * Remaining as shown and saved, by the core's rule (`edited_remaining`):
-	 * a new bag, or one with no size before, starts full at its size; a bag
-	 * that had a size keeps what it has left, so a resize never refills one
+	 * a new bag, or one given its first size, starts full at that size; any
+	 * other bag keeps what it has left, so a resize never refills one
 	 * that ran out (GEN2: nor resets a half-used one). Save leaves it to the
 	 * stored bag's (its debits) unless it changed here.
 	 */
@@ -548,7 +548,9 @@
 				toast.error(`Could not save the bag: ${e instanceof Error ? e.message : String(e)}`);
 				return;
 			}
-			if (!sameRecord(merged, stored)) library.saveEditedBean(merged);
+			// Remaining and the size are set only when the person changed one here.
+			const setWeight = remainingTouched || draftRecord.bagSize !== base.bagSize;
+			if (!sameRecord(merged, stored)) library.saveEditedBean(merged, setWeight);
 			saveStaged(merged);
 			saved = true;
 			// The photos this Save replaced or removed, and those picked and dropped.

@@ -199,6 +199,7 @@ class RelayCommandCoreParityTest {
             MachineCommand.StartSteam, MachineCommand.StartHotWater ->
                 MachineCommandCodec.Wire(MACHINE_STATE, "${(cmd as MachineCommand.StateRequest).request.name},$tappedMs")
             is MachineCommand.StateRequest -> MachineCommandCodec.Wire(MACHINE_STATE, cmd.request.name)
+            MachineCommand.Wake -> MachineCommandCodec.Wire(WAKE, "")
             MachineCommand.CancelMaintenance -> MachineCommandCodec.Wire(CANCEL_MAINTENANCE, "")
             MachineCommand.TareScale -> MachineCommandCodec.Wire(TARE_SCALE, "")
             MachineCommand.TareDoseScale -> MachineCommandCodec.Wire(TARE_DOSE_SCALE, "")
@@ -237,7 +238,7 @@ class RelayCommandCoreParityTest {
         }
 
         val METHODS: Set<String> = setOf(
-            START_SHOT, MACHINE_STATE, CANCEL_MAINTENANCE, TARE_SCALE, TARE_DOSE_SCALE, SET_ACTIVE_PROFILE, SET_ACTIVE_RECIPE, RECIPE_STEP, END_RECIPE,
+            START_SHOT, MACHINE_STATE, WAKE, CANCEL_MAINTENANCE, TARE_SCALE, TARE_DOSE_SCALE, SET_ACTIVE_PROFILE, SET_ACTIVE_RECIPE, RECIPE_STEP, END_RECIPE,
             SET_ACTIVE_BEAN, SET_STOP_ON_WEIGHT, SET_AUTO_TARE, ADJUST_CUP, RESET_CUP,
             SET_ACTIVE_GRINDER, QUICK_SAVE, SET_QC_GRIND,
         )
@@ -335,6 +336,7 @@ class RelayCommandCoreParityTest {
 
         private fun parse(method: String, args: String): MachineCommand.Relayable? = when (method) {
             START_SHOT -> MachineCommand.StartShot.takeIf { args.tapped() != null }
+            WAKE -> MachineCommand.Wake.takeIf { args.isEmpty() }
             CANCEL_MAINTENANCE -> MachineCommand.CancelMaintenance.takeIf { args.isEmpty() }
             TARE_SCALE -> MachineCommand.TareScale.takeIf { args.isEmpty() }
             TARE_DOSE_SCALE -> MachineCommand.TareDoseScale.takeIf { args.isEmpty() }
@@ -421,6 +423,7 @@ class RelayCommandCoreParityTest {
         private const val START_SHOT = "startShot"
         private const val START_WITHOUT_TIME = "Update Crema on this device to start the machine from it"
         private const val MACHINE_STATE = "machineState"
+        private const val WAKE = "wake"
         private const val CANCEL_MAINTENANCE = "cancelMaintenance"
         private const val TARE_SCALE = "tareScale"
         private const val TARE_DOSE_SCALE = "tareDoseScale"
