@@ -104,10 +104,15 @@ class MqttSetupTest {
         val r = Rig(this)
         r.setup.open()
         r.setup.enterAddress()
-        r.setup.setHost("broker.local:1884")
-        assertEquals("broker.local" to "1884", r.state.host to r.state.port)
+        // Typed letter by letter, it is split only at Next.
+        val typed = "broker.local:1884"
+        for (n in 1..typed.length) r.setup.setHost(typed.take(n))
+        assertEquals(typed, r.state.host)
+        assertFalse(r.state.copy(host = "broker.local:").canNext)
+        assertFalse(r.state.copy(host = "broker.local:99999").canNext)
         r.setup.next()
         runCurrent()
+        assertEquals("broker.local" to "1884", r.state.host to r.state.port)
         r.setup.close()
         assertEquals(MqttShellSettings(), r.controller.settings.value)
         r.setup.open(MqttSetupStep.SignIn)

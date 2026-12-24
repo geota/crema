@@ -44,7 +44,15 @@ data class MqttSetupState(
     val broker: MqttBroker get() = MqttShellSettings(host = host, port = port.toIntOrNull() ?: 0, tls = tls).broker
 
     val addressProblem: String?
-        get() = mqttHostProblem(host.trim()) ?: if (port.toIntOrNull() in 1..65535) null else "The port is a number from 1 to 65535."
+        get() = withPortFromHost().let { mqttHostProblem(it.host.trim()) ?: if (it.port.toIntOrNull() in 1..65535) null else "The port is a number from 1 to 65535." }
+
+    /** A "host:port" in the host field fills both, once the user moves on: not while it's typed. */
+    internal fun withPortFromHost(): MqttSetupState {
+        val at = host.trim().split(':')
+        // More colons are an IPv6 address.
+        if (at.size != 2) return this
+        return copy(host = at[0], port = at[1], tls = tls || at[1].toIntOrNull() == MqttShellSettings.DEFAULT_TLS_PORT)
+    }
 
     val canNext: Boolean get() = (manual || picked != null) && addressProblem == null
 
@@ -114,12 +122,7 @@ class MqttSetup(
 
     fun enterAddress() = edit { it.copy(manual = true, picked = null) }
 
-    fun setHost(text: String) = address {
-        // A pasted "host:port" fills both.
-        val at = text.trim().split(':')
-        val port = at.getOrNull(1)?.takeIf { p -> at.size == 2 && p.isNotEmpty() && p.all(Char::isDigit) }
-        if (port == null) it.copy(host = text) else it.copy(host = at[0], port = port, tls = port.toIntOrNull() == MqttShellSettings.DEFAULT_TLS_PORT || it.tls)
-    }
+    fun setHost(text: String) = address { it.copy(host = text) }
 
     fun setPort(text: String) = address { it.copy(port = text.filter(Char::isDigit).take(5)) }
 
@@ -145,7 +148,7 @@ class MqttSetup(
     fun next() {
         val s = _state.value ?: return
         if (s.step != MqttSetupStep.Find || !s.canNext) return
-        edit { it.copy(step = MqttSetupStep.SignIn) }
+        address { it.withPortFromHost().copy(step = MqttSetupStep.SignIn) }
         enter(MqttSetupStep.SignIn)
     }
 
