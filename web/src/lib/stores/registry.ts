@@ -521,6 +521,24 @@ export const STORES: readonly StoreEntry[] = [
 	},
 	{
 		kind: 'localStorage',
+		name: 'crema.mqtt.v1',
+		what: 'the home automation settings',
+		backup: { not: "device-local: this browser's broker (#828)" },
+		restore: null,
+		reset: 'removed',
+		health: true
+	},
+	{
+		kind: 'localStorage',
+		name: 'crema.mqtt.remembered.v1',
+		what: 'the MQTT broker password, wrapped',
+		backup: { not: 'a credential' },
+		restore: null,
+		reset: 'removed',
+		health: false
+	},
+	{
+		kind: 'localStorage',
 		name: 'crema.steam-calibration.v1',
 		what: 'the steam calibration and recorded stops (#848)',
 		backup: { not: 'device-local: no backup carries it' },
@@ -790,6 +808,15 @@ export const STORES: readonly StoreEntry[] = [
 		kind: 'sessionStorage',
 		name: 'crema.drive.token.v1',
 		what: 'the Google Drive session token',
+		backup: { not: 'a credential' },
+		restore: null,
+		reset: 'removed',
+		health: false
+	},
+	{
+		kind: 'sessionStorage',
+		name: 'crema.mqtt.session.v1',
+		what: 'the MQTT broker password for this tab',
 		backup: { not: 'a credential' },
 		restore: null,
 		reset: 'removed',

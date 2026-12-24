@@ -337,6 +337,17 @@ export type NotificationSource =
  * {@link loadCore}. Methods that take raw bytes / produce a `CoreOutput`
  * mirror the bridge surface; `reset` is passed through.
  */
+/** What a headless wake or sleep did (`de1_app::HeadlessOutcome`). */
+export type HeadlessOutcome = 'Sent' | 'AlreadyThere' | 'NotReady' | 'FirmwareUpdate' | 'Busy' | 'ReadOnly' | 'Gone';
+
+/** A headless ask's answer: what it did, and the core's output to apply. */
+export interface HeadlessAnswer {
+	outcome: HeadlessOutcome;
+	/** The power intent it became, for `cancelPower`; `null` when none stands. */
+	intent: number | null;
+	output: CoreOutput;
+}
+
 export interface CremaCore {
 	/** Exact ordered capture surface on this same guarded bridge. No second core. */
 	readonly recipeCore?: import('#lib/history/recipe-capture.js').RecipeCore;
@@ -1152,6 +1163,17 @@ export interface CremaCore {
 	 * buttons; the shell exposes them for completeness.
 	 */
 	requestMachineState(state: import('./crema-core').MachineState): Promise<CoreOutput>;
+	/**
+	 * The one-way wake at the core's `nowMs` (`performance.now()`): a write
+	 * only to a DE1 still asleep, so it never stops a shot as the power
+	 * button's Idle would. An ask: it may wait for the link and goes out when
+	 * the core admits it. `CremaCore::headless_wake` (#828).
+	 */
+	headlessWake(nowMs: number, unattended: boolean): Promise<HeadlessAnswer>;
+	/** The one-way sleep: a write only to a DE1 still resting. `CremaCore::headless_sleep` (#828). */
+	headlessSleep(nowMs: number): Promise<HeadlessAnswer>;
+	/** The asker withdraws power intent `intent`: nothing of it goes out after. `CremaCore::cancel_power`. */
+	cancelPower(intent: number): Promise<void>;
 	/**
 	 * Cancel the maintenance cycle the core is following — a Descale /
 	 * Clean / AirPurge held for preheat on old DE1 firmware (< 1356 or
@@ -2113,6 +2135,15 @@ async function createCore(): Promise<CremaCore> {
 				throw new Error(`Machine state ${state} is not requestable from the host`);
 			}
 			return parseOutput(bridge.request_machine_state(req));
+		},
+		async headlessWake(nowMs, unattended) {
+			return JSON.parse(bridge.headless_wake(nowMs, unattended)) as HeadlessAnswer;
+		},
+		async headlessSleep(nowMs) {
+			return JSON.parse(bridge.headless_sleep(nowMs)) as HeadlessAnswer;
+		},
+		async cancelPower(intent) {
+			bridge.cancel_power(intent);
 		},
 		async cancelMaintenance() {
 			return parseOutput(bridge.cancel_maintenance());

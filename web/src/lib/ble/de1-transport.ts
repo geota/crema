@@ -124,8 +124,10 @@ export interface De1Transport {
 	write(serviceUuid: string, characteristicUuid: string, data: Uint8Array): Promise<void>;
 
 	/**
-	 * Write `data` only if `guard()` still holds when the write reaches the
-	 * head of the serial GATT queue. Resolves `true` once written, `false`
+	 * Write `data` only if `guard()` still holds at the write itself: the
+	 * guard is the last thing before the GATT write, after every await of
+	 * the queued step (the characteristic lookup included), so nothing it
+	 * reads can change between its yes and the write. Resolves `true` once written, `false`
 	 * when the guard refused (nothing was sent); rejects like {@link write}.
 	 * `settled`, when given, hears the result (`true` written, `false`
 	 * failed) inside the same queued step, before the next queued write's
@@ -144,7 +146,8 @@ export interface De1Transport {
 
 	/**
 	 * Write `data` ahead of every write still queued (one in flight still
-	 * goes first), only if `guard()` holds when it starts. Resolves `false`
+	 * goes first), only if `guard()` holds at the write itself (as
+	 * {@link writeIf}). Resolves `false`
 	 * when the guard refused. The core's `Command::Stop` rides it; its
 	 * `Command::CancelStop` makes the guard refuse. Optional: without it the
 	 * stop queues like any write.

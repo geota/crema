@@ -45,6 +45,7 @@
 	import WaterSection from '#lib/components/settings/sections/WaterSection.svelte';
 	import DisplaySection from '#lib/components/settings/sections/DisplaySection.svelte';
 	import SharingSection from '#lib/components/settings/sections/SharingSection.svelte';
+	import HomeAutomationSection from '#lib/components/settings/sections/HomeAutomationSection.svelte';
 	import AdvancedSection from '#lib/components/settings/sections/AdvancedSection.svelte';
 	import CalibrationSection from '#lib/components/settings/sections/CalibrationSection.svelte';
 	import AboutSection from '#lib/components/settings/sections/AboutSection.svelte';
@@ -53,7 +54,7 @@
 	import CaretRightIcon from 'phosphor-svelte/lib/CaretRightIcon';
 	import { page } from '$app/state';
 	import { phoneLayout } from '#lib/shell/phone.svelte.js';
-	import { leaveSection, openSection } from '#lib/shell/phone-nav.js';
+	import { leaveSection, leaveSubpage, openSection } from '#lib/shell/phone-nav.js';
 	import { usePhoneBar } from '#lib/shell/phone-bar.svelte.js';
 	import SlidersHorizontalIcon from 'phosphor-svelte/lib/SlidersHorizontalIcon';
 	import { recallView } from '#lib/state/view-memory.js';
@@ -84,7 +85,13 @@
 		{ id: 'advanced', label: 'Advanced', icon: 'wrench', group: '', sub: 'Telemetry, diagnostics, resets' },
 		{ id: 'about', label: 'About', icon: 'info', group: '', sub: 'Version, licenses' }
 	] as const;
-	type SectionId = (typeof SECTIONS)[number]['id'];
+	/** Pages opened from a section, not in the nav: the nav marks their parent. */
+	const SUBPAGES = [{ id: 'home-automation', label: 'Home automation', parent: 'sharing' }] as const;
+	type SectionId = (typeof SECTIONS)[number]['id'] | (typeof SUBPAGES)[number]['id'];
+	/** The nav entry a page belongs to. */
+	function navOf(id: SectionId): SectionId {
+		return SUBPAGES.find((p) => p.id === id)?.parent ?? id;
+	}
 
 	/**
 	 * The currently shown section. Seed from `location.hash` so deep links
@@ -92,7 +99,7 @@
 	 * open the right pane directly. Falls back to Machine for any
 	 * unknown / absent hash. SSR-safe via the `typeof window` guard.
 	 */
-	const SECTION_IDS = SECTIONS.map((s) => s.id) as readonly string[];
+	const SECTION_IDS = [...SECTIONS.map((s) => s.id), ...SUBPAGES.map((p) => p.id)] as readonly string[];
 	function hashSection(): SectionId {
 		if (typeof window === 'undefined') return 'machine';
 		const h = window.location.hash.replace(/^#/, '');
@@ -129,8 +136,11 @@
 	usePhoneBar(() =>
 		phoneSection
 			? {
-					title: SECTIONS.find((s) => s.id === phoneSection)?.label ?? 'Settings',
-					back: { label: 'Back to Settings', onBack: leaveSection },
+					title: [...SECTIONS, ...SUBPAGES].find((s) => s.id === phoneSection)?.label ?? 'Settings',
+					back:
+						navOf(phoneSection) === phoneSection
+							? { label: 'Back to Settings', onBack: leaveSection }
+							: { label: 'Back to Sharing', onBack: () => leaveSubpage(navOf(phoneSection)) },
 					actions: []
 				}
 			: { actions: [] }
@@ -219,8 +229,8 @@
 						type="button"
 						class="st-nav-item"
 						data-section={s.id}
-						class:is-active={active === s.id}
-						aria-current={active === s.id && !phoneLayout.current ? 'page' : undefined}
+						class:is-active={navOf(active) === s.id}
+						aria-current={navOf(active) === s.id && !phoneLayout.current ? 'page' : undefined}
 						onclick={() => pick(s.id)}
 					>
 						<Icon
@@ -252,7 +262,9 @@
 			{:else if shown === 'display'}
 				<DisplaySection />
 			{:else if shown === 'sharing'}
-				<SharingSection />
+				<SharingSection openHomeAutomation={() => pick('home-automation')} />
+			{:else if shown === 'home-automation'}
+				<HomeAutomationSection />
 			{:else if shown === 'calibration'}
 				<CalibrationSection {app} />
 			{:else if shown === 'advanced'}

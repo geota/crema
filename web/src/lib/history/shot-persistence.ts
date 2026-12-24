@@ -30,7 +30,7 @@ import { toast } from '#lib/components/shared/toast.svelte.js';
 import { promptBagEmpty } from '#lib/bean/bag-empty-prompt.js';
 import { getProfileStore } from '#lib/profiles/index.js';
 import { getActiveShotStore, type ActiveShotData } from '#lib/state/active-shot.svelte.js';
-import type { ShotCaptureContext, ShotEffects, ShotEffectsInput, ShotStartContext } from '#lib/core/crema-core.js';
+import type { MqttCompletedShot, ShotCaptureContext, ShotEffects, ShotEffectsInput, ShotStartContext } from '#lib/core/crema-core.js';
 import { ShotDisposition } from '#lib/core/crema-core.js';
 import { appendSyncLog, directionPushes, readSyncConfig } from '#lib/visualizer/index.js';
 import { uploadsHeld } from '#lib/visualizer/sync-config.js';
@@ -128,6 +128,8 @@ export interface ShotCompletionContext {
 	sliceJsonl(fromMs: number, toMs: number): Promise<string>;
 	/** Fire a webhook (gated by user prefs inside the callback). */
 	fireWebhook(eventType: string, payload: object): void;
+	/** The finished shot for MQTT's `shot` topic (#828), when its webhook fires. */
+	mqttShot?(shot: MqttCompletedShot): void;
 	/**
 	 * The core's assembly of the shot that just completed (F10,
 	 * `CremaCore.takeStoredShot`) — one-shot, so the commit takes it once,
@@ -190,11 +192,12 @@ export function commitShotCompletion(
 	// What the completion does — debit, webhook, auto-save, upload — is the
 	// core's one rule (REVIEW-CORE M4, `shot_effects`). The web records every
 	// shot it sees (it is never a remote); a replay touches no bag.
-	const effects = shotEffects({
+	const effectsInput: ShotEffectsInput = {
 		disposition: ShotDisposition[disposition],
 		recordedHere: true,
 		replay: activeShot?.source === 'replay'
-	});
+	};
+	const effects = shotEffects(effectsInput);
 	// The core assembled the shot (F10): its own record — frames, scale
 	// overlays, the as-run profile and values, the stop reason, and the
 	// bag, profile, grinder and grind it froze at shot start — plus what
@@ -226,7 +229,7 @@ export function commitShotCompletion(
 		// the Undo.
 		const bagDebit = debitShotBag(beanId, dose, effects.debit);
 		countShotUpkeep(captured, dose, effects.debit);
-		if (effects.webhook) fireShotWebhook(event, activeShot, dose, ctx.snapshot, ctx.fireWebhook);
+		if (effects.webhook) fireShotWebhook(event, activeShot, dose, ctx, capturedId, effectsInput);
 		// Freeze everything the undo needs — by the time the user taps it
 		// the active-shot store is cleared and a new shot may be underway.
 		const frozenMeta = atShotStartMeta(activeShot);
@@ -274,7 +277,7 @@ export function commitShotCompletion(
 	if (record) {
 		getHistoryStore().setBagDebit(record.id, debitShotBag(beanId, dose, effects.debit));
 		countShotUpkeep(captured, dose, effects.debit);
-		if (effects.webhook) fireShotWebhook(event, activeShot, dose, ctx.snapshot, ctx.fireWebhook);
+		if (effects.webhook) fireShotWebhook(event, activeShot, dose, ctx, record.id, effectsInput);
 		if (effects.autoSave) autoSaveGrind(record);
 		// Visualizer push — fire-and-forget; recoverable failures land in the
 		// retry queue. Runs on the app runtime (T-22) so it sees ShotSync /
@@ -352,9 +355,10 @@ export async function commitAttributedShotCompletion(
 		if (!physical) return;
 		physicalCaptured = true;
 		const dose = recordedDose(physical, active);
-		const effects = shotEffects({ disposition: undo ? ShotDisposition.DiscardAborted : ShotDisposition.Record, recordedHere: true, replay: false });
+		const effectsInput: ShotEffectsInput = { disposition: undo ? ShotDisposition.DiscardAborted : ShotDisposition.Record, recordedHere: true, replay: false };
+		const effects = shotEffects(effectsInput);
 		countShotUpkeep(physical, dose, effects.debit);
-		if (effects.webhook) fireShotWebhook(shotEvent, active, dose, ctx.snapshot, ctx.fireWebhook);
+		if (effects.webhook) fireShotWebhook(shotEvent, active, dose, ctx, String(physical.id), effectsInput);
 		if (!undo) {
 			const row = rows.find((r) => r.id === physical.id);
 			const record = row && coerceStoredShot(row);
@@ -409,13 +413,14 @@ async function presentUnownedShot(
 ): Promise<void> {
 	const present = unowned.present as { shotJson: string; content: ShotCompletedEvent['content']; doseG: number | null; beanId: string | null; emptied: boolean };
 	const shot = JSON.parse(present.shotJson) as Record<string, unknown>;
-	const effects = shotEffects({ disposition: ShotDisposition[present.content.disposition ?? 'Record'], recordedHere: true, replay: false });
+	const effectsInput: ShotEffectsInput = { disposition: ShotDisposition[present.content.disposition ?? 'Record'], recordedHere: true, replay: false };
+	const effects = shotEffects(effectsInput);
 	const event: ShotCompletedEvent = { type: 'ShotCompleted', content: present.content };
 	const landed = [unowned, ...(unowned.then ?? [])].flatMap(({ rowJson }) => rowJson === null ? [] : [String((JSON.parse(rowJson) as { id: unknown }).id)]);
 	if (landed.length) await getHistoryStore().adoptRecipeCaptureRows(landed);
 	if (present.emptied && present.beanId) void promptBagEmpty(present.beanId);
 	countShotUpkeep(shot, present.doseG, effects.debit);
-	if (effects.webhook) fireShotWebhook(event, null, present.doseG, ctx.snapshot, ctx.fireWebhook);
+	if (effects.webhook) fireShotWebhook(event, null, present.doseG, ctx, String(shot.id), effectsInput);
 	const id = String(shot.id);
 	if (!effects.offerUndo) {
 		const record = coerceStoredShot(shot);
@@ -631,14 +636,20 @@ function debitShotBag(beanId: string | null, dose: number | null, debit: boolean
 	return out.bagDebit ?? null;
 }
 
-/** The `shotCompleted` webhook (gated by the user's settings inside `fireWebhook`). */
+/**
+ * The `shotCompleted` webhook (gated by the user's settings inside
+ * `fireWebhook`), and the same shot for MQTT's `shot` topic (#828), which the
+ * core publishes once per `shotId`.
+ */
 function fireShotWebhook(
 	event: ShotCompletedEvent,
 	activeShot: ActiveShotData | null,
 	dose: number | null,
-	snapshot: UiSnapshot,
-	fireWebhook: (eventType: string, payload: object) => void
+	ctx: ShotCompletionContext,
+	shotId: string | null,
+	effectsInput: ShotEffectsInput
 ): void {
+	const { snapshot, fireWebhook } = ctx;
 	const finalWeight = event.content.final_weight ?? null;
 	// Core-owned ratio math (review #42) — same guard rule as the history
 	// stats (`de1_domain::brew_ratio`: positive dose, finite quotient).
@@ -646,8 +657,9 @@ function fireShotWebhook(
 		finalWeight !== null && dose !== null ? (brew_ratio(dose, finalWeight) ?? null) : null;
 	const profiles = getProfileStore();
 	const activeProfile = profiles.activeId ? profiles.get(profiles.activeId) : undefined;
+	const profileName = activeShot?.profileName ?? snapshot.activeProfileName;
 	fireWebhook('shotCompleted', {
-		profileName: activeShot?.profileName ?? snapshot.activeProfileName,
+		profileName,
 		profileId: activeProfile?.id ?? null,
 		duration: event.content.duration,
 		finalWeight,
@@ -655,6 +667,18 @@ function fireShotWebhook(
 		peakTemp: event.content.peak_temp ?? null,
 		brewRatio
 	});
+	if (shotId !== null && shotId.length > 0) {
+		ctx.mqttShot?.({
+			id: shotId,
+			effects: effectsInput,
+			endedAt: new Date().toISOString(),
+			profile: profileName ?? undefined,
+			doseG: dose ?? undefined,
+			yieldG: finalWeight ?? undefined,
+			durationS: Number.isFinite(event.content.duration) ? event.content.duration / 1000 : undefined,
+			ratio: brewRatio ?? undefined
+		});
+	}
 }
 
 /**

@@ -6267,6 +6267,38 @@ impl CremaBridge {
         json(self.state().core.request_machine_state(state.into()))
     }
 
+    /// The one-way wake at the core's `now_ms` (`performance.now()`): a write
+    /// only to a DE1 still asleep, so it never stops a shot the way the power
+    /// button's Idle would. For a hub's MQTT `WakeIfAsleep` (#828). JSON
+    /// `{"outcome": HeadlessOutcome, "intent": number | null, "output":
+    /// CoreOutput}`; the intent is for [`Self::cancel_power`]. See
+    /// `CremaCore::headless_wake`.
+    pub fn headless_wake(&self, now_ms: f64, unattended: bool) -> String {
+        headless_json(self.state().core.headless_wake_until(
+            std::time::Duration::from_millis(monotonic_ms(now_ms)),
+            unattended,
+            None,
+        ))
+    }
+
+    /// The one-way sleep at the core's `now_ms`: a write only to a DE1 still
+    /// resting, with nothing in progress. For a hub's MQTT `SleepIfIdle`
+    /// (#828). JSON as [`Self::headless_wake`]. See
+    /// `CremaCore::headless_sleep`.
+    pub fn headless_sleep(&self, now_ms: f64) -> String {
+        headless_json(
+            self.state()
+                .core
+                .headless_sleep_until(std::time::Duration::from_millis(monotonic_ms(now_ms)), None),
+        )
+    }
+
+    /// The asker withdraws power intent `intent`: nothing of it goes out
+    /// after. Another intent is left alone. See `CremaCore::cancel_power`.
+    pub fn cancel_power(&self, intent: u32) {
+        self.state().core.cancel_power(intent);
+    }
+
     /// Cancel the maintenance cycle the core is following (a Descale / Clean
     /// / AirPurge held for preheat on old firmware, or one running) — see
     /// `CremaCore::cancel_maintenance`. Returns a `CoreOutput` JSON string.
@@ -7312,6 +7344,19 @@ impl CremaBridge {
     }
 }
 
+/// A headless ask's answer: `{"outcome": …, "intent": …, "output": <CoreOutput>}`.
+fn headless_json(answer: de1_app::HeadlessAnswer) -> String {
+    let outcome =
+        serde_json::to_string(&answer.outcome).unwrap_or_else(|_| r#""Gone""#.to_string());
+    let intent = answer
+        .intent
+        .map_or_else(|| "null".to_string(), |i| i.to_string());
+    format!(
+        r#"{{"outcome":{outcome},"intent":{intent},"output":{}}}"#,
+        json(answer.out)
+    )
+}
+
 /// Serialize a [`CoreOutput`] to JSON for the shell. `CoreOutput` is flat plain
 /// data, so serialization is infallible in practice.
 ///
@@ -7383,6 +7428,14 @@ pub fn parse_mqtt_command_json(request_json: &str) -> Result<String, String> {
     de1_mqtt::parse_mqtt_command_json(request_json)
 }
 
+/// An `MqttRefusalRequest` in; the `command_refused` publication for a
+/// command the shell's own gates refused, or `null` for a topic that isn't a
+/// command topic.
+#[wasm_bindgen(js_name = mqttCommandRefused)]
+pub fn mqtt_command_refused_json(request_json: &str) -> Result<String, String> {
+    de1_mqtt::mqtt_command_refused_json(request_json)
+}
+
 /// The broker password Crema makes, from 20 bytes of
 /// `crypto.getRandomValues`, as `xxxx-xxxx-xxxx-xxxx-xxxx`.
 #[wasm_bindgen(js_name = formatBrokerPassword)]
@@ -7448,6 +7501,25 @@ mod tests {
         // The user's Stop is the urgent-lane Stop command (X60).
         let json = bridge.request_machine_state(MachineRequest::Idle);
         assert!(json.contains("\"Stop\""), "{json}");
+    }
+
+    #[test]
+    fn a_headless_wake_writes_nothing_to_a_de1_not_known_asleep() {
+        // Unlike the power button's Idle (Stop's write), the one-way asks
+        // wait for a state report: nothing goes out on an unknown DE1.
+        let bridge = CremaBridge::new();
+        for answer in [
+            bridge.headless_wake(1_000.0, false),
+            bridge.headless_sleep(1_000.0),
+        ] {
+            let v: serde_json::Value = serde_json::from_str(&answer).unwrap();
+            assert_eq!(v["outcome"], "NotReady", "{answer}");
+            assert!(v["output"]["commands"].is_array(), "{answer}");
+            assert!(!answer.contains("WriteCharacteristic"), "{answer}");
+            // It waits as an intent its asker can withdraw.
+            let intent = v["intent"].as_u64().expect("an intent id");
+            bridge.cancel_power(u32::try_from(intent).unwrap());
+        }
     }
 
     #[test]

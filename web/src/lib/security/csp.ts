@@ -61,6 +61,11 @@ export const CSP_DIRECTIVES: CspDirectives = {
 	// accepted for a no-server, local-first app with no script-injection
 	// sink and no third-party scripts beyond the pinned GIS client
 	// (review 05 notes). Plaintext http: stays blocked.
-	'connect-src': ['self', 'https:'],
+	// `ws:` and `wss:` are for home automation (#828): MQTT over WebSocket
+	// to the user's own broker, whose host can't be listed either. `ws:`
+	// reaches only a private or `.local` address from this https page (the
+	// app refuses any other, `#lib/mqtt/broker-url`, and Chrome blocks it as
+	// mixed content), so it adds no reach that `https:` doesn't already give.
+	'connect-src': ['self', 'https:', 'ws:', 'wss:'],
 	'base-uri': ['self']
 };

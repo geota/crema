@@ -82,6 +82,7 @@
 	import { retryPendingDecentUploads } from '#lib/decent/upload.js';
 	import { getGuidedBrewStore } from '#lib/brew/session.svelte.js';
 	import { getSettingsStore } from '#lib/settings/index.js';
+	import { getMqttRuntime } from '#lib/mqtt/runtime.svelte.js';
 	import { installServiceWorker, type Handle as ServiceWorkerHandle } from '#lib/pwa/register.js';
 	import { canReloadNow, reloadInputsOf, type ReloadInputs } from '#lib/pwa/update-gate.js';
 	import CoreLoadFailed from '#lib/shell/CoreLoadFailed.svelte';
@@ -108,6 +109,7 @@
 	afterNavigate(() => displayClock.activity());
 
 	let app = $state<CremaApp | null>(null);
+	let stopMqtt: (() => void) | null = null;
 	let runtime = $state<AppRuntime | null>(null);
 	let services = $state<CremaServices | null>(null);
 	let loadState = $state<CoreLoadState>('loading');
@@ -311,6 +313,9 @@
 			app = await createBootedApp(runtime);
 			loadState = 'ready';
 			retryDecent();
+			// Home automation (#828): publishes to the user's broker while this
+			// tab is open, when it's set up.
+			stopMqtt = getMqttRuntime().attach(app);
 		} catch (err) {
 			if (err instanceof OpenElsewhereError) elsewhere = true;
 			loadState = 'failed';
@@ -463,6 +468,7 @@
 		if (onPageShow) window.removeEventListener('pageshow', onPageShow);
 		// The app's own teardown: on the recipe boot its owner goes once its
 		// queued input has finished (#1063 review 2.4).
+		stopMqtt?.();
 		app?.dispose();
 		void runtime?.dispose();
 	});

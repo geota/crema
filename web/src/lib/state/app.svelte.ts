@@ -142,6 +142,7 @@ import type { AppRuntime } from '#lib/effect/runtime.js';
 import { runtimePromise } from '#lib/effect/bridge.js';
 import { UploadQueue } from '#lib/services/upload-queue.js';
 import { Webhooks } from '#lib/services/webhooks.js';
+import { getMqttRuntime } from '#lib/mqtt/runtime.svelte.js';
 import { profileWriteAck } from '#lib/services/profile-sync.js';
 import { CalibrationRefusedError, calibrationRefusalIn } from '#lib/calibration/refusal.js';
 import { replayCaptureProgram } from '#lib/services/replay.js';
@@ -340,6 +341,23 @@ const SCALE_LOW_BATTERY_PCT = 25;
 
 /** The RequestedState byte for Sleep (`de1_protocol::requested_state`). */
 const REQUESTED_SLEEP = 0;
+
+/** StateInfo bytes a hub's wake goes out to: Sleep, GoingToSleep (`de1_protocol::MachineState`). */
+const HUB_WAKE_FROM: ReadonlySet<number> = new Set([0, 1]);
+/** StateInfo bytes a hub's sleep goes out from: Idle, SchedIdle (the MQTT parse's "idle"). */
+const HUB_SLEEP_FROM: ReadonlySet<number> = new Set([2, 21]);
+
+/**
+ * A hub's power write (#828) on its way to the GATT queue: checked again at
+ * the queue's head against the latest state the link reported and the
+ * hub's authority, and its result handed back.
+ */
+interface HubWrite {
+	readonly wake: boolean;
+	/** Commands still on, the broker link still up, the same DE1. */
+	readonly authorized: () => boolean;
+	readonly settle: (written: boolean) => void;
+}
 
 /**
  * States a Sleep goes out from: resting (as the core's power fence admits
@@ -729,6 +747,8 @@ export class CremaApp {
 	shotRecipeRun = $state<string | null>(null);
 	#lastRecipeOutage: string | null = null;
 	#recipeOutputs = new WeakSet<CoreOutput>();
+	/** The outputs carrying a hub's power write, and how to check and settle it. */
+	#hubWrites = new WeakMap<CoreOutput, HubWrite>();
 	#lastRecipeSelections: string | null = null;
 
 	constructor(
@@ -2143,6 +2163,7 @@ export class CremaApp {
 							claim: (id) => this.core.claimShotGrind(id)
 						},
 						fireWebhook: (eventType, payload) => this.fireWebhook(eventType, payload),
+						mqttShot: (shot) => getMqttRuntime().noteShot(shot),
 						runtime: this.runtime,
 						ordinaryLibraryEffect: this.localRecipe ? (effect) => this.localRecipe!.ordinaryLibraryEffect(effect) : undefined
 					};
@@ -2177,9 +2198,20 @@ export class CremaApp {
 		const applyGate = output.commands.some((c) => c.type === 'WriteGrinder' && c.content.apply)
 			? this.#grinderApplyGate()
 			: null;
+		const hub = this.#hubWrites.get(output) ?? null;
+		this.#hubWrites.delete(output);
+		let hubWrite = false;
 		for (const command of output.commands) {
-			void this.executeCommand(command, batch, applyGate);
+			const forHub: boolean =
+				hub !== null &&
+				!hubWrite &&
+				command.type === 'WriteCharacteristic' &&
+				command.content.target === WriteTarget.De1RequestedState;
+			hubWrite ||= forHub;
+			void this.executeCommand(command, batch, applyGate, forHub ? hub : null);
 		}
+		// Nothing to write after all: the hub hears it wasn't sent.
+		if (hub !== null && !hubWrite) hub.settle(false);
 	}
 
 	/**
@@ -2386,7 +2418,8 @@ export class CremaApp {
 	private async executeCommand(
 		command: Command,
 		batch: ProfileWriteBatch | null = null,
-		applyGate: (() => boolean) | null = null
+		applyGate: (() => boolean) | null = null,
+		hub: HubWrite | null = null
 	): Promise<void> {
 		switch (command.type) {
 			case 'WriteScale': {
@@ -2478,12 +2511,29 @@ export class CremaApp {
 				// A machine-state write queued before a Stop is dropped (X60).
 				const requested = command.content.target === WriteTarget.De1RequestedState;
 				const stopGeneration = this.#stopGeneration;
+				// A hub's power write (#828): still authorized, and the DE1 still
+				// where it was, by the latest report this link delivered, which
+				// can be ahead of the core's (a shot started at the machine).
+				const hubGuard =
+					hub === null
+						? null
+						: () => {
+								if (!hub.authorized()) {
+									this.state.log('Hub power write dropped: commands went off or the broker link went');
+									return false;
+								}
+								const latest = this.de1.latestMachineStateByte();
+								const ok = latest !== null && (hub.wake ? HUB_WAKE_FROM : HUB_SLEEP_FROM).has(latest);
+								if (!ok) this.state.log(`Hub power write dropped: the DE1 reports state ${latest ?? 'none'} now`);
+								return ok && idleLink === this.#de1Link;
+							};
 				const guard = requested
 					? () => {
 							if (stopGeneration !== this.#stopGeneration) {
 								this.state.log(`Machine-state write ${command.content.data[0]} dropped: a Stop came after it`);
 								return false;
 							}
+							if (hubGuard !== null && !hubGuard()) return false;
 							return stateGuard?.() ?? true;
 						}
 					: stateGuard;
@@ -2507,6 +2557,7 @@ export class CremaApp {
 					guard,
 					settled
 				);
+				hub?.settle(delivered);
 				// A Bengle's wake-schedule push lands once all its writes did.
 				if (command.content.target === WriteTarget.De1MmrWrite) {
 					this.applyCoreOutput(await this.core.onMmrWriteResult(data, delivered));
@@ -4769,6 +4820,65 @@ export class CremaApp {
 			ui.machineStateName === MachineState.SchedIdle ||
 			ui.machineStateName === MachineState.Sleep;
 		return resting && !ui.shotStarting && ui.maintenance === null && !this.#flowAsked && !runLive(this.localRecipeView);
+	}
+
+	/**
+	 * This tab's own DE1 link: the browser's id for the device it is
+	 * connected (or connecting) to, or `null`. Never read from storage other
+	 * tabs share, so a tab never takes another tab's DE1 for its own.
+	 */
+	de1LinkId(): string | null {
+		return this.de1.identity()?.id ?? null;
+	}
+
+	/**
+	 * A hub's power command over MQTT (#828): the core's one-way wake or
+	 * sleep, which checks the DE1 again when it writes, never the power
+	 * button's request (whose Idle is Stop's write). `null` when sent or
+	 * already so. Otherwise why not.
+	 *
+	 * The wake is unattended: a hub can send it with nobody home, so with
+	 * "Sleep after" set to Never the core still sleeps the DE1 after its cap.
+	 */
+	async hubPower(wake: boolean, authorized: () => boolean): Promise<string | null> {
+		if (!authorized()) return 'Commands are off in Crema';
+		const now = performance.now();
+		const answer = wake ? await this.core.headlessWake(now, true) : await this.core.headlessSleep(now);
+		const intent = answer.intent;
+		// Nothing a hub asked stays in the core: once written, dropped or
+		// refused, its intent goes, so it can't go out later on its own (on
+		// a later link, after an upload) once commands are off.
+		const withdraw = (): void => {
+			if (intent !== null) void this.core.cancelPower(intent).catch(() => undefined);
+		};
+		switch (answer.outcome) {
+			case 'ReadOnly':
+				return "This browser doesn't control the DE1";
+			case 'Gone':
+				return 'Another power request replaced it';
+			case 'AlreadyThere':
+				this.applyCoreOutput(answer.output);
+				return null;
+			case 'NotReady':
+			case 'Busy':
+			case 'FirmwareUpdate':
+				withdraw();
+				this.applyCoreOutput(answer.output);
+				if (answer.outcome === 'FirmwareUpdate') return 'The DE1 is updating its firmware';
+				return wake ? "The DE1 isn't ready for a wake" : 'Not while the DE1 is busy';
+			case 'Sent':
+				break;
+		}
+		let settle: (written: boolean) => void = () => {};
+		const result = new Promise<boolean>((resolve) => (settle = resolve));
+		this.#hubWrites.set(answer.output, { wake, authorized, settle });
+		this.applyCoreOutput(answer.output);
+		const written = await result;
+		withdraw();
+		if (!written) return wake ? 'The DE1 changed before the wake went out' : 'The DE1 got busy before the sleep went out';
+		// A sleep the hub asked for is deliberate, as the power button's is.
+		if (!wake) getScreensaver().appSleepRequested();
+		return null;
 	}
 
 	async requestMachineState(state: MachineState): Promise<void> {
