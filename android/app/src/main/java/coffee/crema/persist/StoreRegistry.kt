@@ -292,7 +292,15 @@ enum class Store(
     CUP(files("cup.json"), erase = Eraser.CUP, why = "the cup on the scale now"),
     DECENT(files("decent.json"), erase = Eraser.DECENT, health = true, why = "a sign-in and its sync state, on this device"),
     DRIVE(files("drive.json"), erase = Eraser.DRIVE, health = true, why = "a sign-in and its sync state, on this device"),
-    MQTT(files("mqtt.json", "mqtt-settings.json"), erase = Eraser.MQTT, why = "the broker sign-in (the password sealed) and its settings, on this device"),
+    MQTT(files("mqtt.json"), erase = Eraser.MQTT, why = "the broker password, sealed on this device"),
+    MQTT_SETTINGS(
+        files("mqtt-settings.json"),
+        backup = setOf(BackupSection.SETTINGS),
+        // Written after the settings; a damaged one never stops a restore.
+        restore = RestoreRule(RestoreStep.SETTINGS, writtenBy = setOf(PlanPart.SETTINGS)),
+        erase = Eraser.MQTT,
+        health = true,
+    ),
     RELAY_KEY(
         files("relay-v4.json"),
         erase = Eraser.RELAY,

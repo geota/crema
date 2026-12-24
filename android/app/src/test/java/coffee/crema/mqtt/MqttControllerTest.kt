@@ -243,6 +243,41 @@ class MqttControllerTest {
         assertTrue(r.written.isEmpty())
     }
 
+    @Test fun `a restore stops the link, connects to nothing, and turns nothing on (#1296)`() = runTest {
+        val r = Rig(this, on)
+        r.controller.start()
+        runCurrent()
+        assertEquals(1, r.clients.size)
+        // The same broker and sign-in, so the kept password would do.
+        assertTrue(r.controller.restore(on.copy(tls = false)))
+        runCurrent()
+        assertEquals(MqttLinkStatus.Off, r.controller.link.status.value)
+        assertEquals(1, r.clients.size)
+        assertFalse(r.settingsStore.value.enabled)
+        assertTrue(r.settingsStore.value.publish.commands)
+        assertEquals(password, r.secrets.value.password)
+
+        // Another broker: commands go off, and the same one again doesn't bring them back.
+        r.controller.restore(on.copy(host = "other.local"))
+        assertFalse(r.settingsStore.value.publish.commands)
+        r.controller.restore(on.copy(host = "other.local"))
+        assertFalse(r.settingsStore.value.publish.commands)
+        r.controller.restore(on)
+        runCurrent()
+        assertFalse(r.settingsStore.value.publish.commands)
+        assertEquals(1, r.clients.size)
+    }
+
+    @Test fun `a restore forgets a password kept for another kind of sign-in, and says what it couldn't store`() = runTest {
+        val r = Rig(this, on)
+        r.controller.start()
+        assertTrue(r.controller.restore(on.copy(signIn = MqttSignIn.Own, username = "placeholder-user")))
+        assertNull(r.secrets.value.password)
+        r.settingsStore.saves = false
+        assertFalse(r.controller.restore(on.copy(signIn = MqttSignIn.Own)))
+        assertFalse(r.controller.settings.value.enabled)
+    }
+
     @Test fun `off holds at once and after a failed save, until turned on again`() = runTest {
         val r = Rig(this, on)
         r.controller.start()
