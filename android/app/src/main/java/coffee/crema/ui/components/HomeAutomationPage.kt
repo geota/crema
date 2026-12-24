@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -165,6 +164,7 @@ private fun rememberMqttLine(vm: MainViewModel, s: MqttShellSettings): MqttStatu
 @Composable
 private fun MqttHero(vm: MainViewModel, s: MqttShellSettings, line: MqttStatusLine, setUp: Boolean) {
     val dense = LocalSettingsRowDense.current
+    val waiting by vm.mqtt.waiting.collectAsStateWithLifecycle()
     val tone = toneColor(line.tone)
     val words: @Composable (Modifier) -> Unit = { modifier ->
         Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -177,7 +177,8 @@ private fun MqttHero(vm: MainViewModel, s: MqttShellSettings, line: MqttStatusLi
             if (!setUp) {
                 CremaButton(onClick = { vm.openMqttSetup() }, label = "Set up")
             } else {
-                if (s.enabled) CremaButton(onClick = vm.mqtt::reconnect, variant = CremaButtonVariant.Outlined, icon = "plugs-connected", label = "Test")
+                // While it waits for the DE1 or a password, trying the broker does nothing.
+                if (s.enabled && waiting == null) CremaButton(onClick = vm.mqtt::reconnect, variant = CremaButtonVariant.Outlined, icon = "plugs-connected", label = "Test")
                 CremaSwitch(
                     s.enabled,
                     // Off takes the entities out of Home Assistant (spec, "Turning it off").
@@ -360,7 +361,7 @@ internal fun MqttSetupContent(vm: MainViewModel, setup: MqttSetup, state: MqttSe
 
 @Composable
 private fun FindStep(setup: MqttSetup, state: MqttSetupState) {
-    Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    if (state.found.isNotEmpty()) Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         state.found.forEach { b -> Choice(b.name, foundLine(b), b == state.picked, { setup.pick(b) }) }
     }
     Small(
