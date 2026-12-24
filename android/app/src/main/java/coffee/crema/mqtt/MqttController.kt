@@ -17,6 +17,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /** The last shot this device recorded, and when it finished (wall clock). */
 data class MqttRecordedShot(val completedAtMs: Long, val shot: MqttLastShot)
@@ -87,10 +88,13 @@ class MqttController internal constructor(
 
     private var secret = MqttSecret()
 
-    /** Counts kept passwords: a new one restarts the link, and never sits in [running]. */
-    @Volatile private var passwordRevision = 0
+    /** Counts the starts the user asked for: each restarts the link, so a new password does without sitting in [running]. */
+    @Volatile private var startRevision = 0
     private val loaded = CompletableDeferred<Unit>()
     private val saveLock = Mutex()
+
+    /** Orders the password's writes, apart from [applyLock]: showing a new one doesn't wait for a connect. */
+    private val secretLock = Mutex()
 
     /** The id the link runs with: the DE1 it was started for. */
     @Volatile private var machineId: String? = null
@@ -133,21 +137,54 @@ class MqttController internal constructor(
     }
 
     /**
-     * Keep [password] (sealed) for [broker], the one the user confirmed it
-     * for, then apply. False when it couldn't be stored.
+     * The setup's Connect: the broker and sign-in [change] names are the ones
+     * the user confirmed, so [password] is kept (sealed) for that broker, MQTT
+     * goes on, and the link starts again even if nothing else changed. False,
+     * with nothing changed, when the password couldn't be stored.
      */
-    suspend fun keepPassword(password: String, broker: MqttBroker): Boolean {
-        val next = MqttSecret(password = password, broker = broker)
-        val saved = secretStore.save(next)
-        applyLock.withLock {
+    suspend fun connect(password: String?, change: (MqttShellSettings) -> MqttShellSettings): Boolean = withContext(dispatcher) {
+        loaded.await()
+        val broker = change(_settings.value).checked().broker
+        if (!keep(if (password == null) MqttSecret() else MqttSecret(password = password, broker = broker))) return@withContext false
+        startRevision++
+        update { change(it).copy(enabled = true) }
+        true
+    }
+
+    /** Try the broker again now, from the start. */
+    fun reconnect() {
+        scope.launch(dispatcher) {
+            startRevision++
+            apply()
+        }
+    }
+
+    /** The password the user confirmed for the broker, to show in the setup; null with none. */
+    suspend fun keptPassword(): String? = withContext(dispatcher) {
+        loaded.await()
+        secret.password
+    }
+
+    /**
+     * The password Crema made for the setup, until Connect confirms it: the
+     * one shown before, or a new one ([fresh]). The one in use stays in use.
+     */
+    suspend fun madePassword(fresh: Boolean, make: () -> String): String = withContext(dispatcher) {
+        loaded.await()
+        secret.pending?.takeUnless { fresh } ?: make().also { made ->
+            // Not stored: still shown and usable, but forgotten if Crema stops first.
+            if (!keep(secret.copy(pending = made))) port.log("MQTT: couldn't store the new password")
+        }
+    }
+
+    /** Store [next] and use it from now on. False, and unchanged, when it couldn't be stored. */
+    private suspend fun keep(next: MqttSecret): Boolean = secretLock.withLock {
+        secretStore.save(next).also { saved ->
             if (saved) {
                 secret = next
-                passwordRevision++
-                _passwordLost.value = false
+                _passwordLost.value = next.lost
             }
         }
-        apply()
-        return saved
     }
 
     /** Bring the link in line with the settings, the password and the DE1. */
@@ -191,7 +228,7 @@ class MqttController internal constructor(
 
     /** What a running link was started with, without the password: another one restarts it. */
     private fun configKey(s: MqttShellSettings, id: String): String =
-        listOf(s.broker, s.trustedFingerprint, s.signIn, s.signInUsername, passwordRevision, s.publish, id).toString()
+        listOf(s.broker, s.trustedFingerprint, s.signIn, s.signInUsername, startRevision, s.publish, id).toString()
 
     /** Stop for good (the session ends): Crema reads offline at once. */
     suspend fun stop() {
@@ -216,7 +253,10 @@ class MqttController internal constructor(
         }
         val left = mutableListOf<String>()
         if (!settingsStore.erase()) left += MqttSettingsStore.FILE_NAME
-        if (!secretStore.erase()) left += MqttCredentialStore.FILE_NAME
+        secretLock.withLock {
+            secret = MqttSecret()
+            if (!secretStore.erase()) left += MqttCredentialStore.FILE_NAME
+        }
         return left
     }
 

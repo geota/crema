@@ -60,9 +60,11 @@ class MqttControllerTest {
     private class Secrets(var value: MqttSecret) : MqttSecretStore {
         override suspend fun load() = value
 
+        var saves = true
+
         override suspend fun save(secret: MqttSecret): Boolean {
-            value = secret
-            return true
+            if (saves) value = secret
+            return saves
         }
 
         override suspend fun erase(): Boolean {
@@ -285,6 +287,31 @@ class MqttControllerTest {
         }
     }
 
+    @Test fun `a password shown in the setup stays out of use until Connect`() = runTest {
+        val r = Rig(this, on)
+        r.controller.start()
+        runCurrent()
+        assertEquals("pw-made-1", r.controller.madePassword(fresh = false) { "pw-made-1" })
+        assertEquals("pw-made-1", r.controller.madePassword(fresh = false) { "pw-made-2" })
+        assertEquals("pw-made-3", r.controller.madePassword(fresh = true) { "pw-made-3" })
+        // A restart of the link still signs in with the one in use.
+        r.controller.reconnect()
+        runCurrent()
+        assertEquals(listOf(password, password), r.clients.map { it.options.password })
+        assertEquals(password, r.secrets.value.password)
+        // Not stored: nothing changes, neither the broker nor the password.
+        r.secrets.saves = false
+        assertFalse(r.controller.connect("pw-made-3") { it.copy(host = "other.local") })
+        runCurrent()
+        assertEquals("broker.local", r.controller.settings.value.host)
+        assertEquals(2, r.clients.size)
+        r.secrets.saves = true
+        assertTrue(r.controller.connect("pw-made-3") { it.copy(host = "other.local") })
+        runCurrent()
+        assertEquals("other.local" to "pw-made-3", r.clients.last().options.let { it.host to it.password })
+        assertNull(r.secrets.value.pending)
+    }
+
     @Test fun `any change of the settings ends a command waiting for its write`() = runTest {
         val r = Rig(this, on)
         r.controller.start()
@@ -304,7 +331,7 @@ class MqttControllerTest {
         val r = Rig(this, on)
         r.controller.start()
         runCurrent()
-        assertTrue(r.controller.keepPassword("pw-placeholder-2", broker))
+        assertTrue(r.controller.connect("pw-placeholder-2") { it })
         runCurrent()
         assertEquals(listOf(password, "pw-placeholder-2"), r.clients.map { it.options.password })
         // Nothing changed: no restart.
@@ -327,7 +354,7 @@ class MqttControllerTest {
             assertEquals(1, r.clients.size)
             assertEquals(MqttLinkStatus.Off, r.controller.link.status.value)
             // Confirmed for the new one.
-            r.controller.keepPassword(password, r.controller.settings.value.broker)
+            r.controller.connect(password) { it }
             runCurrent()
             assertEquals(2, r.clients.size)
         }

@@ -1,0 +1,234 @@
+package coffee.crema.mqtt
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+/** The three steps of the setup sheet (spec, "User flows"). */
+enum class MqttSetupStep { Find, SignIn, Connect }
+
+/** What the setup sheet shows: a draft, in force only once Connect is tapped. */
+data class MqttSetupState(
+    val step: MqttSetupStep = MqttSetupStep.Find,
+    val found: List<MqttFoundBroker> = emptyList(),
+    /** The search has run a while and found nothing. */
+    val nothingFound: Boolean = false,
+    /** "Enter an address instead". */
+    val manual: Boolean = false,
+    /** The listed broker picked. */
+    val picked: MqttFoundBroker? = null,
+    val host: String = "",
+    val port: String = MqttShellSettings.DEFAULT_PORT.toString(),
+    val tls: Boolean = false,
+    val signIn: MqttSignIn = MqttSignIn.Generated,
+    val username: String = "",
+    /** The password Crema made, as shown; null until it is made. */
+    val made: String? = null,
+    /** An own password as typed; null keeps the one kept for this broker. */
+    val typed: String? = null,
+    /** An own password is already kept, so the field may stay empty. */
+    val hasKept: Boolean = false,
+    /** Why the step can't go on. */
+    val problem: String? = null,
+    val busy: Boolean = false,
+) {
+    val addressProblem: String?
+        get() = mqttHostProblem(host.trim()) ?: if (port.toIntOrNull() in 1..65535) null else "The port is a number from 1 to 65535."
+
+    val canNext: Boolean get() = (manual || picked != null) && addressProblem == null
+
+    /** Never a password. */
+    override fun toString(): String = "MqttSetupState($step, $host:$port, tls=$tls, $signIn)"
+}
+
+/** Why [host] can't be a broker's host name or address, or null. */
+fun mqttHostProblem(host: String): String? = when {
+    host.isEmpty() -> "Enter the broker’s host name or address."
+    "://" in host || '/' in host -> "Only the host name or address, like homeassistant.local or 192.168.1.10."
+    '@' in host -> "The username and password go in the next step."
+    host.length > 253 || !host.all { it.isLetterOrDigit() || it in ".-_:%" } -> "That isn’t a host name or address."
+    else -> null
+}
+
+/**
+ * First-time setup and later changes of the broker (#827): find it, sign in,
+ * connect. Everything here is a draft: the link in use, its password and the
+ * settings stay as they are until [connect]. The search runs only while the
+ * first step is open.
+ */
+class MqttSetup(
+    private val scope: CoroutineScope,
+    private val controller: MqttController,
+    private val search: () -> Flow<List<MqttFoundBroker>>,
+    private val makePassword: () -> String = { generateBrokerPassword() },
+) {
+    private val _state = MutableStateFlow<MqttSetupState?>(null)
+
+    /** The open sheet, or null. */
+    val state: StateFlow<MqttSetupState?> = _state.asStateFlow()
+    private var searching: Job? = null
+
+    /** Open the sheet at [step] with the settings as they are; [tls] asks for another encryption, and its usual port. */
+    fun open(step: MqttSetupStep = MqttSetupStep.Find, tls: Boolean? = null) {
+        val s = controller.settings.value
+        val changed = tls != null && tls != s.tls
+        _state.value = MqttSetupState(
+            step = step,
+            manual = s.host.isNotEmpty(),
+            host = s.host,
+            port = (if (changed) swappedPort(s.port, tls == true) else s.port).toString(),
+            tls = tls ?: s.tls,
+            signIn = s.signIn,
+            username = s.username,
+        )
+        scope.launch {
+            val kept = controller.keptPassword()
+            _state.update {
+                it?.copy(
+                    hasKept = kept != null && s.signIn == MqttSignIn.Own,
+                    made = it.made ?: kept.takeIf { s.signIn == MqttSignIn.Generated },
+                )
+            }
+            if (step == MqttSetupStep.SignIn) ensureMade()
+        }
+        enter(step)
+    }
+
+    fun close() {
+        searching?.cancel()
+        searching = null
+        _state.value = null
+    }
+
+    fun pick(broker: MqttFoundBroker) {
+        // Encrypted where it answers there.
+        val tls = MqttShellSettings.DEFAULT_TLS_PORT in broker.ports
+        edit {
+            it.copy(
+                picked = broker, manual = false, host = broker.host, tls = tls,
+                port = (if (tls) MqttShellSettings.DEFAULT_TLS_PORT else broker.ports.first()).toString(),
+            )
+        }
+    }
+
+    fun enterAddress() = edit { it.copy(manual = true, picked = null) }
+
+    fun setHost(text: String) = edit {
+        // A pasted "host:port" fills both.
+        val at = text.trim().split(':')
+        val port = at.getOrNull(1)?.takeIf { p -> at.size == 2 && p.isNotEmpty() && p.all(Char::isDigit) }
+        if (port == null) it.copy(host = text) else it.copy(host = at[0], port = port, tls = port.toIntOrNull() == MqttShellSettings.DEFAULT_TLS_PORT || it.tls)
+    }
+
+    fun setPort(text: String) = edit { it.copy(port = text.filter(Char::isDigit).take(5)) }
+
+    fun setTls(on: Boolean) = edit { it.copy(tls = on, port = it.port.toIntOrNull()?.let { p -> swappedPort(p, on).toString() } ?: it.port) }
+
+    fun setSignIn(signIn: MqttSignIn) {
+        edit { it.copy(signIn = signIn) }
+        ensureMade()
+    }
+
+    fun setUsername(text: String) = edit { it.copy(username = text) }
+
+    fun setTyped(text: String) = edit { it.copy(typed = text) }
+
+    /** "Make a new password": shown now, used once Connect is tapped. */
+    fun newPassword() {
+        scope.launch {
+            val made = controller.madePassword(fresh = true, makePassword)
+            edit { it.copy(made = made) }
+        }
+    }
+
+    fun next() {
+        val s = _state.value ?: return
+        if (s.step != MqttSetupStep.Find || !s.canNext) return
+        edit { it.copy(step = MqttSetupStep.SignIn) }
+        enter(MqttSetupStep.SignIn)
+        ensureMade()
+    }
+
+    fun back() {
+        val to = when (_state.value?.step) {
+            MqttSetupStep.Connect -> MqttSetupStep.SignIn
+            MqttSetupStep.SignIn -> MqttSetupStep.Find
+            else -> return
+        }
+        edit { it.copy(step = to) }
+        enter(to)
+    }
+
+    /** Confirm the broker and the sign-in shown, and connect. Only now does a password belong to this broker. */
+    fun connect() {
+        val s = _state.value ?: return
+        if (s.busy) return
+        s.addressProblem?.let { why -> return edit { it.copy(problem = why) } }
+        edit { it.copy(busy = true) }
+        scope.launch {
+            val password = when (s.signIn) {
+                MqttSignIn.Generated -> s.made
+                MqttSignIn.Own -> s.typed?.takeIf { it.isNotEmpty() } ?: controller.keptPassword().takeIf { s.hasKept }
+                MqttSignIn.None -> null
+            }
+            val problem = when {
+                s.signIn == MqttSignIn.Own && s.username.isBlank() -> "Enter the username."
+                s.signIn != MqttSignIn.None && password.isNullOrEmpty() -> "Enter the password."
+                !controller.connect(password) {
+                    it.copy(
+                        host = s.host.trim(), port = s.port.toInt(), tls = s.tls,
+                        foundHere = s.picked != null || (it.foundHere && it.host == s.host.trim()), signIn = s.signIn,
+                        username = if (s.signIn == MqttSignIn.Own) s.username.trim() else it.username,
+                    )
+                } -> "This device couldn’t store the password safely, so nothing was changed. Try again."
+                else -> null
+            }
+            _state.update {
+                if (problem != null) it?.copy(busy = false, problem = problem)
+                else it?.copy(busy = false, problem = null, step = MqttSetupStep.Connect, typed = null, hasKept = s.signIn == MqttSignIn.Own)
+            }
+        }
+    }
+
+    private fun ensureMade() {
+        val s = _state.value ?: return
+        if (s.signIn != MqttSignIn.Generated || s.made != null) return
+        scope.launch {
+            val made = controller.madePassword(fresh = false, makePassword)
+            _state.update { it?.copy(made = it.made ?: made) }
+        }
+    }
+
+    private fun enter(step: MqttSetupStep) {
+        searching?.cancel()
+        searching = null
+        if (step != MqttSetupStep.Find) return
+        searching = scope.launch {
+            launch {
+                delay(NOTHING_AFTER_MS)
+                _state.update { if (it != null && it.found.isEmpty()) it.copy(nothingFound = true) else it }
+            }
+            search().collect { list -> _state.update { it?.copy(found = list, nothingFound = it.nothingFound && list.isEmpty()) } }
+        }
+    }
+
+    private fun edit(change: (MqttSetupState) -> MqttSetupState) = _state.update { it?.let(change)?.copy(problem = null) }
+
+    private companion object {
+        /** The spec's 5 s before "Enter an address instead" becomes the main button. */
+        const val NOTHING_AFTER_MS = 5_000L
+
+        /** The usual port for [tls] when [port] is the usual one for the other; any other port stays. */
+        fun swappedPort(port: Int, tls: Boolean): Int = when {
+            tls && port == MqttShellSettings.DEFAULT_PORT -> MqttShellSettings.DEFAULT_TLS_PORT
+            !tls && port == MqttShellSettings.DEFAULT_TLS_PORT -> MqttShellSettings.DEFAULT_PORT
+            else -> port
+        }
+    }
+}

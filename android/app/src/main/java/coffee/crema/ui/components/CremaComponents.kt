@@ -187,6 +187,7 @@ import com.adamglin.phosphoricons.duotone.FileZip
 import com.adamglin.phosphoricons.duotone.FileCode
 import com.adamglin.phosphoricons.regular.UploadSimple
 import com.adamglin.phosphoricons.regular.ListBullets
+import com.adamglin.phosphoricons.regular.Lock
 import com.adamglin.phosphoricons.regular.CoffeeBean
 import com.adamglin.phosphoricons.regular.ChartLine
 import com.adamglin.phosphoricons.regular.Scales
@@ -336,6 +337,7 @@ internal fun phIconVector(name: String): ImageVector? {
         "drop" -> PhosphorIcons.Regular.Drop
         "drop-half" -> PhosphorIcons.Regular.DropHalf
         "thermometer" -> PhosphorIcons.Regular.Thermometer
+        "lock" -> PhosphorIcons.Regular.Lock
         "share-network" -> PhosphorIcons.Regular.ShareNetwork
         "warning" -> PhosphorIcons.Regular.Warning
         "wrench" -> PhosphorIcons.Regular.Wrench

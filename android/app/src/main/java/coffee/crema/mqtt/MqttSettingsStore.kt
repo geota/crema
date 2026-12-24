@@ -47,6 +47,8 @@ data class MqttShellSettings(
     /** The broker's host name or address. */
     val host: String = "",
     val port: Int = DEFAULT_PORT,
+    /** The setup's search listed it, rather than the user typing its address. */
+    val foundHere: Boolean = false,
     /** TLS, trusting the system CAs or [trustedFingerprint]. */
     val tls: Boolean = false,
     /** The SHA-256 fingerprint of a self-signed certificate the user trusted (`AA:BB:…`). */
