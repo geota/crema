@@ -237,11 +237,7 @@ class RecipePicksVmTest {
     @Test fun `armed, a recipe is picked with Undo, and the left one no longer starts on a pour`() {
         val vm = session()
         val (left, other) = state(vm).builtinRecipes.filter { (it.steps?.size ?: 0) >= 2 }.map { it.id }
-        fun pour() = listOf(0f, 5f, 8f, 12f).forEach { g ->
-            vm.recipeRun.onReading(DeviceRole.CupScale, g, null)
-            VmHarness.advance(RecipeRunController.FEED_INTERVAL_MS + 50)
-            VmHarness.idleUntil("fed") { VmHarness.library(vm).recipeInputSettled }
-        }
+        fun pour() = listOf(0f, 5f, 8f, 12f).forEach { g -> VmHarness.feedRecipe(vm, DeviceRole.CupScale, g) }
         tap(vm) { vm.pickRecipe(left) }
         assertTrue(arm(vm, left))
         assertTrue(tap(vm) { vm.pickRecipe(other) })

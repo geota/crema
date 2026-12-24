@@ -133,13 +133,12 @@ interface MachineActions {
 
 /**
  * A peer's recipe pick, or its tap on the run, on its way to the core.
- * [giveUp] ends the wait for [answer]: true when the core hadn't been asked
- * yet, and now never will be; false when it is too late to take back. [said]
- * is what to announce once it is accepted ("started steam"), if anything.
+ * [answer] is the core's; [said] is what to announce once it is accepted
+ * ("started steam"), if anything.
  */
-class RecipePick(val answer: Deferred<CommandOutcome>, val said: String? = null, val giveUp: () -> Boolean) {
+class RecipePick(val answer: Deferred<CommandOutcome>, val said: String? = null) {
     companion object {
-        fun refused(why: String) = RecipePick(CompletableDeferred(CommandOutcome.Refused(why))) { true }
+        fun refused(why: String) = RecipePick(CompletableDeferred(CommandOutcome.Refused(why)))
     }
 }
 
