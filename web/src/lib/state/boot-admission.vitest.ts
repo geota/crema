@@ -509,6 +509,26 @@ test('a page with no marker but a done-record checks ownership before recovery o
 	}
 });
 
+/** #1323: a refused change found at an ordinary page's boot is said there too. */
+test('a recovery tells the person what history refused', async () => {
+	const page = await stage2Page(null);
+	await preloadBoot();
+	await drive(plantJournal({ tab: 'recipe:example', seq: 1, atMs: 1, capture: { checkpoint: { stamp: { lineage: 'example' } } } } as never));
+	try {
+		const { RecipeCaptureCoordinator: Coordinator } = await import('#lib/history/recipe-capture.js');
+		vi.spyOn(Coordinator.prototype, 'deliverBacklog').mockImplementation(async function (this: InstanceType<typeof Coordinator>) {
+			this.onRefused('Example line');
+			return 1;
+		});
+		const { recoverRecipeCaptureAtBoot } = await import('#lib/history/recipe-boot.js');
+		expect(await drive(recoverRecipeCaptureAtBoot())).toBe(1);
+		const { getToasts } = await import('#lib/components/shared/toast.svelte.js');
+		expect(getToasts().map((t) => t.message)).toEqual(['Example line']);
+	} finally {
+		await page.close();
+	}
+});
+
 /** #1059: a page that predicted an ordinary boot (no marker, no
  * done-record) and whose recovery finds stage 2 anyway, while another tab
  * owns the recipe app: that owner delivers its own backlog. This page

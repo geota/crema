@@ -2,7 +2,6 @@ import { RecipeShotHandoff, recipeEntrySessionCaptureJson, recipeEntryUnownedJso
 import { ShotDisposition } from '#lib/core/crema-core.js';
 import type { CoreOutput, DeviceRole, PickRequest, PickVerdict, RecipeFacts, RecipeRunView, RunAction, RunNow, ShotCaptureContext, ShotEffects } from '#lib/core/crema-core.js';
 import type { BeanLibraryStore } from '#lib/bean/store.svelte.js';
-import { toast } from '#lib/components/shared/toast.svelte.js';
 import type { HistoryDbClient } from '#lib/history-db/client.js';
 import {
 	recipeInbox, recipeJournal, recipeRefused, isUnownedItem, journalSourceId, RECIPE_CAPTURE_LOCK, enterLocalRecipeWriter, runCommittedLibraryEffect, requireLocalRecipeWriterAdmission,
@@ -147,6 +146,9 @@ export class RecipeCaptureCoordinator {
 	};
 	/** Logged before the app was there to take it (at boot). */
 	readonly early: string[] = [];
+	/** Tells the person of a change history refused, in the core's words
+	 * (#1323). Set before the boot delivers anything: one may be there. */
+	onRefused: (line: string) => void = (line) => this.onLog(line);
 	/** The app re-reads the rows a change wrote. */
 	adopt: (ids: string[]) => Promise<void> = async () => {};
 	/** After each round: the run may have been reopened from the store. */
@@ -554,7 +556,7 @@ export class RecipeCaptureCoordinator {
 	#sayRefused(commit: CaptureCommit, plain: PlainCapture): void {
 		try {
 			const line = this.core.recipe_refused_line(JSON.stringify({ commit, plain }));
-			if (line) toast.error(line);
+			if (line) this.onRefused(line);
 		} catch (e) { this.onLog(`Refused recipe change not shown: ${message(e)}`); }
 	}
 
