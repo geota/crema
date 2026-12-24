@@ -89,6 +89,7 @@ import {
 } from './model';
 import { getBeanImageStore } from './image-storage';
 import { planRoasterDelete } from './roaster-delete';
+import type { BagOf, HistoryBags } from '#lib/history-db/protocol.js';
 import { assertOrdinaryLibraryWriter, type CaptureMarker, type LibraryFacts, type BagUpdate, type UnownedDebit } from '#lib/history-db/recipe-capture.js';
 
 // ── localStorage keys (versioned envelope) ─────────────────────────────
@@ -168,6 +169,12 @@ const NO_CONTAINERS: Container[] = [];
 interface LibraryEnvelope {
 	/** Local-only receipt marker: never copied into a portable backup. */
 	recipeEffect?: CaptureMarker;
+	/**
+	 * Which history.db the bags' weights were copied from (X70): with that
+	 * file, it is right about them; with another, or no id, this library is.
+	 * Local-only, like the marker. An older build drops it with its first save.
+	 */
+	bagsId?: string;
 	schemaVersion: number;
 	beans: Bean[];
 	roasters: Roaster[];
@@ -244,7 +251,7 @@ function libraryOf(env: LibraryEnvelope): LibraryEnvelope {
 	const grinders = dedupById(coerced(Array.isArray(env.grinders) ? env.grinders : [], coerceGrinder));
 	const containers = dedupById(coerced(Array.isArray(env.containers) ? env.containers : [], coerceContainer));
 	keepSkippedRows(LIBRARY_KEY, skipped, LIBRARY_WHAT);
-	return { schemaVersion: LIBRARY_SCHEMA, beans, roasters, grinders, containers, recipeEffect: env.recipeEffect };
+	return { schemaVersion: LIBRARY_SCHEMA, beans, roasters, grinders, containers, recipeEffect: env.recipeEffect, bagsId: typeof env.bagsId === 'string' ? env.bagsId : undefined };
 }
 
 // ── BeanLibraryStore ───────────────────────────────────────────────────
@@ -264,6 +271,24 @@ export interface BagDebit {
 /** A bag's weight as the core's debit rules read it. */
 function bagWeight(bean: Bean): BagWeight {
 	return { remaining: bean.remaining, bagSize: bean.bagSize };
+}
+
+/** Weights are the core's `f32`: 18.1 and 18.100000381469727 are one. */
+function sameWeight(a: BagWeight, b: BagWeight): boolean {
+	return Math.fround(a.remaining) === Math.fround(b.remaining) && Math.fround(a.bagSize) === Math.fround(b.bagSize);
+}
+
+/** `beans` with the weights in `weights`, for those it has. */
+export function beansWeighing(beans: Bean[], weights: ReadonlyMap<string, BagWeight>): Bean[] {
+	return beans.map((b) => {
+		const w = b.deletedAt == null ? weights.get(b.id) : undefined;
+		return !w || sameWeight(w, b) ? b : { ...b, remaining: w.remaining, bagSize: w.bagSize };
+	});
+}
+
+/** The live bags' weights, as history.db takes them. */
+export function bagsOf(beans: readonly Bean[]): BagOf[] {
+	return beans.flatMap((b) => (b.deletedAt == null ? [{ beanId: b.id, weight: bagWeight(b) }] : []));
 }
 
 /** One bag's weight, set: a debit, a typed number, an import or a restore. */
@@ -296,6 +321,23 @@ export class BeanLibraryStore {
 	 * Shared with other tabs through {@link FIRST_UPLOADS_KEY}.
 	 */
 	private readonly firstUploads = new Set<string>();
+	/**
+	 * Who holds the bags' weights (X70). `history`: history.db, and a save here
+	 * keeps the weights last {@link held}; one before the two have agreed keeps
+	 * them as they are. `library`: this library, as always without history.db.
+	 */
+	private holder: 'library' | 'history' = 'library';
+	/** history.db's weights as last answered, and its id. */
+	private held: { id: string; weights: Map<string, BagWeight> } | null = null;
+	/** Whether the library is stored with {@link held}'s id. */
+	private idStored = false;
+	/** Bags that entered or left the library since history.db last heard. */
+	private readonly entered = new Set<string>();
+	private readonly left = new Set<string>();
+	/** Bags entered or left: history.db is to hear, before a shot takes. */
+	onBagsMoved: () => void = () => {};
+	/** The library was stored with this id for the first time. */
+	onBagsStored: (id: string) => void = () => {};
 
 	/** Whether bag `id`'s first upload is running, in this tab or another. */
 	private firstUploadRunning(id: string): boolean {
@@ -305,7 +347,9 @@ export class BeanLibraryStore {
 	constructor() {
 		// Another tab's debit or edit is taken, not written back over (#333).
 		followOtherTabs(LIBRARY_KEY, isLibraryEnvelope, (v) => {
-			this.envelope = libraryOf(v as LibraryEnvelope);
+			const before = this.beans;
+			this.envelope = this.withHeld(libraryOf(v as LibraryEnvelope));
+			this.noteBags(before);
 		});
 		followOtherTabs(ACTIVE_KEY, isIdOrNull, (v) => {
 			this.activeId = v as string | null;
@@ -432,11 +476,131 @@ export class BeanLibraryStore {
 		if ((read !== 'loaded' && read !== 'absent') || storeHealth(LIBRARY_KEY) === 'damaged') {
 			throw new Error('Cannot read the local recipe library');
 		}
-		this.envelope = env;
+		this.envelope = this.withHeld(env);
 		return {
-			marker: env.recipeEffect ?? null,
+			// A take has no marker: its bags change in its own transaction.
+			marker: this.holder === 'history' ? null : (env.recipeEffect ?? null),
 			bags: this.beans.map((b) => ({ beanId: b.id, weight: bagWeight(b) }))
 		};
+	}
+
+	// ── The weights in history.db (X70) ──────────────────────────────
+
+	/** Whether history.db holds the weights: a shot takes there, with its row. */
+	get historyHoldsBags(): boolean {
+		return this.holder === 'history';
+	}
+
+	/** From now on they are history.db's: set at boot, before anything can take. */
+	bagsAreHistorys(): void {
+		this.holder = 'history';
+	}
+
+	/** They are this library's: a page that doesn't take in history.db. */
+	bagsAreOwn(): void {
+		this.holder = 'library';
+		this.held = null;
+	}
+
+	/**
+	 * The library as stored, for the reconcile: never memory, whose id may not
+	 * have been saved. Throws when it can't be read: then the two can't agree.
+	 */
+	storedBags(): { id: string | null; bags: BagOf[] } {
+		const { env, read } = readLibrary();
+		if ((read !== 'loaded' && read !== 'absent') || storeHealth(LIBRARY_KEY) === 'damaged') {
+			throw new Error('Cannot read the bean library');
+		}
+		return { id: env.bagsId ?? null, bags: bagsOf(env.beans) };
+	}
+
+	/**
+	 * Take history.db's weights, all of them, with its id, in one save; the
+	 * library is written only if something differs. `storedId` is the id the
+	 * library was read with, when that is known.
+	 */
+	takeHistoryBags({ id, bags }: HistoryBags, storedId?: string | null): void {
+		if (this.held?.id !== id) this.idStored = false;
+		if (storedId === id) this.idStored = true;
+		this.bagsAreHistorys();
+		this.held = { id, weights: new Map(bags.map((b) => [b.beanId, { ...b.weight }])) };
+		// What it hasn't heard of yet stands as it is here.
+		for (const bean of this.beans) {
+			if (this.held.weights.has(bean.id) && !this.entered.has(bean.id)) continue;
+			this.entered.add(bean.id);
+			this.held.weights.set(bean.id, bagWeight(bean));
+		}
+		const changed = this.beans.flatMap((b) => {
+			const w = this.held!.weights.get(b.id)!;
+			return sameWeight(w, b) ? [] : [{ beanId: b.id, ...w }];
+		});
+		if (!this.idStored || changed.length > 0) {
+			this.saveLibrary({ ...this.envelope, beans: this.stamped(changed) });
+		}
+	}
+
+	/**
+	 * History.db has just been set to `bags` (`all`: and to no other): the next
+	 * save, the caller's own, puts them here.
+	 */
+	holdBags(bags: readonly BagOf[], all = false): void {
+		if (!this.held) return;
+		if (all) this.held.weights.clear();
+		for (const b of bags) {
+			this.held.weights.set(b.beanId, { ...b.weight });
+			this.entered.delete(b.beanId);
+			this.left.delete(b.beanId);
+		}
+	}
+
+	/** What history.db hasn't heard: the bags that entered, and those that left. */
+	get bagsToTell(): { bags: BagOf[]; forget: string[] } | null {
+		if (this.entered.size === 0 && this.left.size === 0) return null;
+		const bags = bagsOf(this.beans.filter((b) => this.entered.has(b.id)));
+		if (bags.length < this.entered.size) {
+			// One that never got stored is gone again.
+			this.entered.clear();
+			for (const b of bags) this.entered.add(b.beanId);
+		}
+		return bags.length || this.left.size ? { bags, forget: [...this.left] } : null;
+	}
+
+	/** history.db has heard `told`. */
+	bagsTold(told: { bags: BagOf[]; forget: string[] }): void {
+		for (const b of told.bags) this.entered.delete(b.beanId);
+		for (const id of told.forget) this.left.delete(id);
+	}
+
+	/** `env` with the weights held; what it says about them is a copy. */
+	private withHeld(env: LibraryEnvelope): LibraryEnvelope {
+		const held = this.held;
+		if (!held) return env;
+		return { ...env, beans: beansWeighing(env.beans, held.weights) };
+	}
+
+	/** After `before` became the bags there are now: which entered with a weight of their own, and which left. */
+	private noteBags(before: readonly Bean[]): void {
+		const held = this.held;
+		if (!held) return;
+		const was = new Set(before.map((b) => b.id));
+		const now = new Set(this.beans.map((b) => b.id));
+		let moved = false;
+		for (const b of this.beans) {
+			const w = held.weights.get(b.id);
+			if (w && sameWeight(w, b)) continue;
+			held.weights.set(b.id, bagWeight(b));
+			this.entered.add(b.id);
+			this.left.delete(b.id);
+			moved = true;
+		}
+		for (const id of was) {
+			if (now.has(id)) continue;
+			held.weights.delete(id);
+			this.entered.delete(id);
+			this.left.add(id);
+			moved = true;
+		}
+		if (moved) this.onBagsMoved();
 	}
 
 	/** One checked storage replacement, not per-bag updates or a separate marker key. */
@@ -510,6 +674,9 @@ export class BeanLibraryStore {
 	 * old copy of a bag, can't change a weight. A bag that enters the library
 	 * (a deleted one that comes back too) has its row's weight.
 	 *
+	 * Where history.db holds the weights, what it last said is the weight of
+	 * every bag it knows, and `sets` counts for no other: they went there first.
+	 *
 	 * With `storedOnly` memory follows only a save that landed; otherwise it
 	 * always does, as an edit stands for the session when storage is full.
 	 * Whether it was stored.
@@ -519,23 +686,32 @@ export class BeanLibraryStore {
 		sets: readonly BagWeightSet[] = [],
 		mode: 'always' | 'storedOnly' = 'always'
 	): boolean {
+		const before = this.beans;
 		const weights = new Map<string, BagWeight>();
-		for (const b of this.beans) weights.set(b.id, bagWeight(b));
-		for (const { beanId, remaining, bagSize } of sets) weights.set(beanId, { remaining, bagSize });
-		const beans = next.beans.map((b) => {
-			const w = b.deletedAt == null ? weights.get(b.id) : undefined;
-			return !w || (w.remaining === b.remaining && w.bagSize === b.bagSize) ? b : { ...b, ...w };
-		});
-		const envelope = { ...next, beans };
+		for (const b of before) weights.set(b.id, this.held?.weights.get(b.id) ?? bagWeight(b));
+		if (this.holder === 'library') {
+			for (const { beanId, remaining, bagSize } of sets) weights.set(beanId, { remaining, bagSize });
+		}
+		const beans = beansWeighing(next.beans, weights);
+		// A weight set here and not in history.db makes this library the right one.
+		const bagsId = this.held?.id ?? (this.holder === 'library' && sets.length > 0 ? undefined : this.envelope.bagsId);
+		const envelope = { ...next, beans, bagsId };
 		if (mode === 'always') this.envelope = envelope;
 		const stored = writeJsonChecked(LIBRARY_KEY, envelope);
 		if (stored) this.envelope = envelope;
+		if (this.envelope === envelope) this.noteBags(before);
+		if (stored && this.held && !this.idStored) {
+			this.idStored = true;
+			this.onBagsStored(this.held.id);
+		}
 		return stored;
 	}
 
 	/** Set what a debit or a move left in each bag, in one save. No answer, or no bag, sets nothing. */
 	private setRemaining(...bags: [Bean | null, number | null | undefined][]): void {
 		assertOrdinaryLibraryWriter();
+		// There the shot's row takes, and the copy follows.
+		if (this.holder === 'history') return;
 		const sets = bags.flatMap(([bag, remaining]) =>
 			bag && remaining != null ? [{ beanId: bag.id, remaining, bagSize: bag.bagSize }] : []
 		);

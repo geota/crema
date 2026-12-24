@@ -1,16 +1,17 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { CremaBridge, NotificationSource, recipeEntrySessionCaptureJson, recipeStillSaving } from '#lib/wasm/de1_wasm.js';
-import { historyWasm, type WasmDb } from '#lib/history-source/sqlite-kit.js';
+import { callDb, historyWasm, type WasmDb } from '#lib/history-source/sqlite-kit.js';
 import { blankBean } from '#lib/bean/model.js';
 import { BeanLibraryStore } from '#lib/bean/store.svelte.js';
 import type { RecipeFacts, RunAction } from '#lib/core/crema-core.js';
 import {
 	RECIPE_CAPTURE_LOCK, RECIPE_REFUSED_LIMIT, createRecipeInbox, createRecipeRefused, ordinaryLibraryWritable, recipeCapturePending,
-	type CaptureCheckpoint, type CaptureCommit, type RecipeJournalItem
+	type CaptureCheckpoint, type CaptureCommit, type PlainCapture, type RecipeJournalItem
 } from '#lib/history-db/recipe-capture.js';
-import type { OnceName } from '#lib/history-db/protocol.js';
+import type { Applied, BagDebit, BagMoves, BagOf, ChangeSet, HistoryBags, OnceName, SetBags, Write } from '#lib/history-db/protocol.js';
 import { FakeLocks } from '#lib/history-db/test-kit.js';
 import { installRestoreListener, resetTabSafetyForTest } from '#lib/restore/tab-safety.js';
+import { setBags } from './history-bags.js';
 import { RecipeCaptureCoordinator, type KeptCapture, type RecipeCompletionContent } from './recipe-capture.js';
 
 // The history test bundle (`pnpm wasm:history:test`), loaded at run time
@@ -57,30 +58,42 @@ async function fixture(capacity?: number) {
 		throw new Error(when === 'before' ? 'lost request' : 'lost acknowledgement');
 	};
 	let stuck: Promise<void> | null = null;
+	/** The owner's own number for a write of no tab (`#ownWrite`). */
+	let own = 0;
+	const apply = async (write: Write | { kind: 'setBags'; set: SetBags }): Promise<BagMoves> => {
+		const applied = await callDb(db, 'apply', { tab: 'bags', seq: ++own, atMs: 1, write }).catch((e: unknown) => { own--; throw e; }) as Applied;
+		if (applied.outcome !== 'done') throw new Error(JSON.stringify(applied));
+		return applied.written.bags!;
+	};
+	const upsert = async (rowJson: string) => (await callDb(db, 'upsert', [{ rowJson }]) as { bags: BagMoves }).bags;
+	const changed = new Set<(change: ChangeSet) => void>();
 	const history = {
-		async capture(rowJson: string): Promise<'written'> { await db.upsert(JSON.stringify([{ rowJson }])); return 'written'; },
+		onChange(listener: (change: ChangeSet) => void): () => void { changed.add(listener); return () => changed.delete(listener); },
+		async capture(rowJson: string): Promise<'written'> { await upsert(rowJson); return 'written'; },
+		async read<T>(name: string): Promise<T> {
+			fault(name as OnceName, 'before');
+			return await callDb(db, name) as T;
+		},
 		async once<T>(name: OnceName, arg?: unknown): Promise<T> {
 			await stuck;
 			fault(name, 'before');
 			names.push(name);
 			let out: unknown;
-			if (name === 'recipeEntryWrite' && refuse !== null) {
-				// The store's verdict: the shots land as plain rows with it.
-				const plain = JSON.parse((db as unknown as Record<string, (a: string) => string>).recipeCapturePlain(JSON.stringify({ tab: 'recipe:refused', seq: 1, atMs: 1, capture: arg }))) as { parts: { rowJson: string | null }[] };
-				for (const { rowJson } of plain.parts) if (rowJson) await db.upsert(JSON.stringify([{ rowJson }]));
-				out = { state: 'setAside', reason: refuse, plain };
+			if (name === 'recipeEntryTake' && refuse !== null) {
+				// The store's verdict: the shots land as plain rows with it, paid.
+				const plain = await callDb(db, 'recipeCapturePlain', { tab: 'recipe:refused', seq: 1, atMs: 1, capture: arg }) as PlainCapture;
+				let bags: BagMoves = { bags: [], emptied: [], debits: [] };
+				for (const { rowJson } of plain.parts) if (rowJson) bags = await upsert(JSON.stringify({ ...JSON.parse(rowJson), debitNow: { kind: 'new', doseG: (arg as CaptureCommit).component_debit?.doseG ?? null } }));
+				out = { state: 'done', write: { state: 'setAside', reason: refuse, plain: { ...plain, parts: plain.parts.map((p) => ({ ...p, debit: null })) } }, ground: null, bags };
 				refuse = null;
-			} else if (name === 'recipeUnownedRow') {
+			} else if (name === 'setBags') out = await apply({ kind: 'setBags', set: arg as SetBags });
+			else if (name === 'recipeUnownedDebit') out = await apply({ kind: 'addDebit', ...(arg as BagDebit) });
+			else if (name === 'recipeUnownedRow') {
 				// As the owner: a row already there is left alone.
 				const { rowJson } = arg as { rowJson: string };
 				const { id } = JSON.parse(rowJson) as { id: string };
-				if (!(JSON.parse(db.get(JSON.stringify([id]))) as unknown[]).length) await db.upsert(JSON.stringify([{ rowJson }]));
-				out = 'written';
-			} else {
-				const method = (db as unknown as Record<string, (arg?: string) => unknown>)[name];
-				const result = await (arg === undefined ? method.call(db) : method.call(db, JSON.stringify(arg)));
-				out = typeof result === 'string' ? JSON.parse(result) : result;
-			}
+				out = (JSON.parse(db.get(JSON.stringify([id]))) as unknown[]).length ? { bags: [], emptied: [], debits: [] } : await upsert(rowJson);
+			} else out = await callDb(db, name, arg);
 			fault(name, 'after');
 			return out as T;
 		}
@@ -111,6 +124,8 @@ async function fixture(capacity?: number) {
 		history, inbox, refused, names, log, told,
 		get core() { return now.core; }, get library() { return now.library; }, get coordinator() { return now.coordinator; },
 		rows: (ids: string[]) => (JSON.parse(db.get(JSON.stringify(ids))) as { rowJson: string }[]).map((r) => JSON.parse(r.rowJson) as Record<string, unknown>),
+		/** The bag's weight in history.db. */
+		held: async () => (await callDb(db, 'bags') as HistoryBags | null)?.bags.find((b: BagOf) => b.beanId === 'bean:example')?.weight.remaining,
 		checkpoint: () => history.once<CaptureCheckpoint | null>('recipeCaptureCheckpoint'),
 		revision: async () => (await f.checkpoint())?.stamp.revision ?? 0,
 		fail(name: OnceName, when: Fault['when'], times = 1) { faults.push({ name, when, times }); },
@@ -130,6 +145,7 @@ async function fixture(capacity?: number) {
 			db.close(); db.free();
 			file = `web-recipe-${++id}.db`;
 			db = await create();
+			own = 0;
 		},
 		async open() {
 			const done = now.coordinator.open(mono(), () => {});
@@ -209,6 +225,31 @@ function bag(f: Fixture, remaining = 60): void {
 	f.library.upsertBean({ ...blankBean('bean:example'), name: 'Example bag', bagSize: 60, remaining });
 	f.core.set_shot_selections(JSON.stringify({ bean: { beanId: 'bean:example', name: 'Example bag' } }));
 }
+/** A shot with no recipe that used 10 g. */
+const ordinary = { formatVersion: 3, id: 'shot:ordinary', completedAt: 1, metadata: { dose: 10 }, bean: { beanId: 'bean:example', name: 'Example bag', tags: [] }, record: { duration: 1, samples: [] } };
+const LIBRARY = 'crema.beans.v1';
+const stored = () => JSON.parse(localStorage.getItem(LIBRARY)!) as { bagsId?: string; beans: { id: string; remaining: number }[] };
+/** The library as a build from before X70 saves it: no id, and its own weight if it debited. */
+function olderBuildSaves(remaining?: number): void {
+	const { bagsId: _none, ...env } = stored();
+	if (remaining !== undefined) env.beans[0].remaining = remaining;
+	localStorage.setItem(LIBRARY, JSON.stringify(env));
+}
+/** Until the returned call, the library can't be saved. */
+function fullStorage(): () => void {
+	const set = localStorage.setItem.bind(localStorage);
+	const spy = vi.spyOn(localStorage, 'setItem').mockImplementation((key, value) => {
+		if (key === LIBRARY) throw new DOMException('full', 'QuotaExceededError');
+		set(key, value);
+	});
+	return () => spy.mockRestore();
+}
+const select = (f: Fixture) => f.core.set_shot_selections(JSON.stringify({ bean: { beanId: 'bean:example', name: 'Example bag' } }));
+/** A library from before X70, there before this version's first start. */
+async function olderLibrary(f: Fixture, remaining: number): Promise<void> {
+	localStorage.setItem(LIBRARY, JSON.stringify({ schemaVersion: 1, beans: [{ ...blankBean('bean:example'), name: 'Example bag', bagSize: 60, remaining }], roasters: [] }));
+	await f.kill();
+}
 const left = (f: Fixture) => f.library.getBean('bean:example')?.remaining;
 const frameOf = (row: Record<string, unknown>) => (row.record as { samples: { sample: { frameNumber: number } }[] }).samples[0].sample.frameNumber;
 const idOf = (k: KeptCapture) => String(k.physical?.id ?? (JSON.parse(k.unowned!.rowJson!) as { id: string }).id);
@@ -255,7 +296,7 @@ test('a failed save is tried again after 3 s, 10 s, then every 30 s, and taps in
 		const tries: number[] = [];
 		const once = f.history.once;
 		vi.spyOn(f.history, 'once').mockImplementation(async (name: OnceName, arg?: unknown) => {
-			if (name === 'recipeEntryWrite') { tries.push(performance.now()); throw new Error('store down'); }
+			if (name === 'recipeEntryTake') { tries.push(performance.now()); throw new Error('store down'); }
 			return once(name, arg) as never;
 		});
 		const start = performance.now();
@@ -279,7 +320,7 @@ test.each(['delivery', 'intake'] as const)('while %s fails a new arm and a machi
 		await armed(f);
 		tap(f, 'start');
 		await settle();
-		if (what === 'delivery') f.fail('recipeEntryWrite', 'before', Infinity);
+		if (what === 'delivery') f.fail('recipeEntryTake', 'before', Infinity);
 		else f.failInbox(Infinity);
 		expect(tap(f, 'next')).not.toHaveProperty('refused');
 		await settle();
@@ -341,7 +382,7 @@ test('shots that end while saving fails keep their own dose and identity, and al
 		await settle();
 		const rows = f.rows(kept.map(idOf));
 		expect(kept.map((k) => frameOf(JSON.parse(k.unowned!.rowJson!)))).toEqual([3, 4, 5]);
-		expect(kept.map((k) => (JSON.parse(k.unowned!.rowJson!) as { bagDebit: number }).bagDebit)).toEqual([16, 18, 20]);
+		expect(rows.map((r) => r.bagDebit).sort()).toEqual([16, 18, 20]);
 		expect(rows).toHaveLength(3);
 		expect(left(f)).toBe(6);
 	} finally { await f.close(); }
@@ -351,10 +392,13 @@ test('shots that end while saving fails keep their own dose and identity, and al
  * record to after its last write. */
 const kills: Record<string, (f: Fixture) => void> = {
 	'before what it writes is recorded': (f) => { vi.spyOn(f.inbox, 'update').mockRejectedValue(new Error('killed')); },
-	'before the store has it': (f) => f.fail('recipeEntryWrite', 'before', Infinity),
-	'after the store has it': (f) => f.fail('recipeEntryWrite', 'after', Infinity),
-	'before its bag is debited': (f) => f.fail('recipeEntryEffects', 'before', Infinity),
-	'after its bag is debited': (f) => { vi.spyOn(f.inbox, 'remove').mockRejectedValue(new Error('killed')); }
+	'before the store has it': (f) => f.fail('recipeEntryTake', 'before', Infinity),
+	'after the store has it': (f) => f.fail('recipeEntryTake', 'after', Infinity),
+	'before the library has the new weight': (f) => {
+		f.fail('bags' as OnceName, 'before', Infinity);
+		vi.spyOn(f.inbox, 'remove').mockRejectedValue(new Error('killed'));
+	},
+	'after the library has the new weight': (f) => { vi.spyOn(f.inbox, 'remove').mockRejectedValue(new Error('killed')); }
 };
 test.each(Object.keys(kills))('a page killed %s saves the shot once and debits it once', async (where) => {
 	const f = await fixture();
@@ -381,6 +425,7 @@ test.each(Object.keys(kills))('a page killed %s saves the shot once and debits i
 		expect(rows[0].run).toBeTruthy();
 		expect(rows[0].bagDebit).toBe(18);
 		expect(left(f)).toBe(42);
+		expect(await f.held()).toBe(42);
 	} finally { vi.restoreAllMocks(); await f.close(); }
 });
 
@@ -393,12 +438,14 @@ test.each([['recipeUnownedRow', 'before'], ['recipeUnownedRow', 'after']] as con
 		complete(f, await pull(f, 3));
 		await settle();
 		const ids = await inboxShots(f);
-		expect(left(f)).toBe(22);
+		// Its row and its grams land together.
+		expect(await f.held()).toBe(when === 'before' ? 40 : 22);
 		await f.kill();
 		f.heal();
 		await f.open();
 		expect(f.rows(ids).map((r) => r.bagDebit)).toEqual([18]);
 		expect(left(f)).toBe(22);
+		expect(await f.held()).toBe(22);
 		expect(await f.inbox.entries()).toEqual([]);
 	} finally { await f.close(); }
 });
@@ -525,15 +572,15 @@ test('a claimless shot and its checkpoint, killed once stored, are both written 
 	} finally { vi.restoreAllMocks(); await f.close(); }
 });
 
-test.each(['before', 'after'] as const)('an aborted shot killed %s its ground is acknowledged is debited once', async (when) => {
+test.each(['before', 'after'] as const)('an aborted shot killed %s its ground is written is debited once', async (when) => {
 	const f = await fixture();
 	try {
 		await onShotStep(f);
-		f.fail('recipeEntryAckGround', when, Infinity);
+		f.fail('recipeEntryTake', when, Infinity);
 		complete(f, await pull(f, 3, 1_000), [], aborted);
 		await settle();
-		expect(left(f)).toBe(42);
-		expect(await f.inbox.entries(), 'kept until acknowledged').not.toEqual([]);
+		expect(await f.held()).toBe(when === 'before' ? 60 : 42);
+		expect(await f.inbox.entries(), 'kept until answered').not.toEqual([]);
 		await f.kill();
 		f.heal();
 		await f.open();
@@ -699,7 +746,7 @@ test('an older version\'s entry the core can\'t prepare is set aside, its shot k
 	try {
 		await onShotStep(f);
 		const capture = await pull(f, 3);
-		f.fail('recipeEntryWrite', 'before', Infinity);
+		f.fail('recipeEntryTake', 'before', Infinity);
 		vi.spyOn(f.inbox, 'update').mockRejectedValue(new Error('killed'));
 		complete(f, capture);
 		await settle();
@@ -722,27 +769,26 @@ test('an older version\'s entry the core can\'t prepare is set aside, its shot k
 	} finally { vi.restoreAllMocks(); await f.close(); }
 });
 
-test('a refused shot whose bag has another weight by then is kept, and the bag left alone', async () => {
+test('a shot worked out from another weight is worked out again, and takes from the bag as it is', async () => {
 	const f = await fixture();
 	try {
 		await onShotStep(f);
 		const capture = await pull(f, 3);
-		// Written down, then the store is out while the bag is weighed again.
-		f.fail('recipeEntryWrite', 'before');
+		// Written down, then the store is out for a moment while another shot lands.
+		f.fail('recipeEntryTake', 'before');
 		const kept: KeptCapture[] = [];
 		complete(f, capture, kept);
 		await settle();
 		const ids = await inboxShots(f);
-		const facts = f.library.recipeCaptureFacts.bind(f.library);
-		const takes = vi.spyOn(f.library, 'takesUnownedDebit').mockReturnValue(false);
-		f.refuseWrite('Example refusal');
+		await f.history.capture(JSON.stringify({ ...ordinary, debitNow: { kind: 'new', doseG: null } }));
+		expect(await f.held()).toBe(50);
 		await pass(3_000);
-		expect(takes).toHaveBeenCalled();
-		expect(facts().bags[0].weight.remaining).toBe(60);
 		expect(kept).toHaveLength(1);
-		expect(f.rows(ids)).toHaveLength(1);
-		expect(f.log).toContain("Recipe shot saved without its bag update: the bag's weight had changed");
-	} finally { vi.restoreAllMocks(); await f.close(); }
+		expect(f.rows(ids).map((r) => r.bagDebit)).toEqual([18]);
+		expect(f.names.filter((n) => n === 'recipeEntryTake').length).toBeGreaterThan(4);
+		expect(await f.held()).toBe(32);
+		expect(left(f)).toBe(32);
+	} finally { await f.close(); }
 });
 
 test('a change from an erased history is discarded, and brings no shot back', async () => {
@@ -750,7 +796,7 @@ test('a change from an erased history is discarded, and brings no shot back', as
 	try {
 		await onShotStep(f);
 		const capture = await pull(f, 3);
-		f.fail('recipeEntryWrite', 'before');
+		f.fail('recipeEntryTake', 'before');
 		const kept: KeptCapture[] = [];
 		complete(f, capture, kept);
 		await settle();
@@ -800,12 +846,12 @@ test('refused entries are kept up to a limit, the session\'s own going first (#1
 
 // ── What an older version left ─────────────────────────────────────────────
 
-test.each([false, true])('an older version\'s journal is written once, before the rest of the inbox (already in history: %s)', async (landed) => {
+test.each([[false, false], [true, false], [true, true]])('an older version\'s journal is written once, before the rest of the inbox (already in history: %s, bag already debited: %s)', async (landed, paid) => {
 	const f = await fixture();
 	try {
 		await onShotStep(f);
 		const capture = await pull(f, 3);
-		f.fail('recipeEntryWrite', 'before', Infinity);
+		f.fail('recipeEntryTake', 'before', Infinity);
 		complete(f, capture);
 		await settle();
 		const [entry] = await f.inbox.entries();
@@ -815,12 +861,14 @@ test.each([false, true])('an older version\'s journal is written once, before th
 		f.heal();
 		// That version cut the entry into its journal and left the source.
 		if (landed) expect(await f.history.once('recipeEntryWrite', commit)).toMatchObject({ state: 'written' });
+		olderBuildSaves(paid ? 42 : 60);
 		f.plantJournal({ tab: `recipe:${entry.id}`, seq: 1, atMs: Date.now(), capture: commit });
 		await f.open();
 		expect(f.journal).toBeNull();
 		expect(await f.inbox.entries()).toEqual([]);
 		expect(f.rows(ids)).toHaveLength(1);
 		expect(left(f)).toBe(42);
+		expect(await f.held()).toBe(42);
 	} finally { await f.close(); }
 });
 
@@ -871,7 +919,7 @@ async function onLastShot(f: Fixture): Promise<void> {
 	expect(await f.inbox.entries()).toEqual([]);
 }
 
-test.each([false, true])('an Undo that also closes a hand brew debits it once, and nothing waits behind it (killed before its effects: %s)', async (killed) => {
+test.each([false, true])('an Undo that also closes a hand brew debits it once, and nothing waits behind it (killed once it is stored: %s)', async (killed) => {
 	const f = await fixture();
 	try {
 		await onLastShot(f);
@@ -880,7 +928,7 @@ test.each([false, true])('an Undo that also closes a hand brew debits it once, a
 		await settle();
 		const { undo, physical } = kept.find((k) => k.undo)!;
 		expect(left(f), 'the aborted ground is spent').toBe(42);
-		if (killed) f.fail('recipeEntryEffects', 'before', Infinity);
+		if (killed) f.fail('recipeEntryTake', 'after', Infinity);
 		const result = f.coordinator.keepDiscard(undo!, mono(), (k) => { kept.push(k); });
 		expect(result).not.toHaveProperty('refused');
 		f.coordinator.wake();
@@ -890,7 +938,7 @@ test.each([false, true])('an Undo that also closes a hand brew debits it once, a
 			f.heal();
 			await f.open();
 		}
-		expect(f.log).toEqual(killed ? ['Recipe capture outage: lost request'] : []);
+		expect(f.log).toEqual(killed ? ['Recipe capture outage: lost acknowledgement'] : []);
 		expect(await f.inbox.entries()).toEqual([]);
 		expect(f.rows([String(physical!.id)])).toHaveLength(1);
 		expect(left(f), 'and the hand brew\'s 15 g').toBe(27);
@@ -911,7 +959,7 @@ test('an Undo is refused while a change waits in the inbox, and is good once it 
 		complete(f, await pull(f, 3, 1_000), kept, aborted);
 		await settle();
 		const { undo, physical } = kept.find((k) => k.undo)!;
-		f.fail('recipeEntryWrite', 'before', Infinity);
+		f.fail('recipeEntryTake', 'before', Infinity);
 		f.coordinator.checkpoint(mono());
 		f.coordinator.wake();
 		await settle();
@@ -942,7 +990,7 @@ test('a detach of a shot whose own entry still waits is written after it, in ord
 		tap(f, 'next');
 		await settle();
 		const capture = await pull(f, 3);
-		f.fail('recipeEntryWrite', 'before', Infinity);
+		f.fail('recipeEntryTake', 'before', Infinity);
 		complete(f, capture);
 		await settle();
 		const [shotId] = await inboxShots(f);
@@ -996,17 +1044,17 @@ test('ordinary library writes wait while a change is written, and go on after', 
 		f.coordinator.wake();
 		await settle();
 		expect(ordinaryLibraryWritable()).toBe(false);
-		expect(() => f.library.debitBean('bean:example', 37)).toThrow('Local recipe capture is committing');
-		const edit = f.coordinator.ordinaryLibraryEffect(() => void f.library.debitBean('bean:example', 1));
+		expect(() => f.library.toggleFavourite('bean:example')).toThrow('Local recipe capture is committing');
+		const edit = f.coordinator.ordinaryLibraryEffect(() => f.library.toggleFavourite('bean:example'));
 		await settle();
-		expect(left(f)).toBe(40);
+		expect(f.library.getBean('bean:example')?.favourite).toBe(false);
 		free();
 		await Promise.all([edit, settle()]);
-		expect(left(f)).toBe(39);
+		expect(f.library.getBean('bean:example')?.favourite).toBe(true);
 	} finally { await f.close(); }
 });
 
-test('a library change after a wait goes on the bag as another tab left it', async () => {
+test('a library change after a wait goes on the bag as another tab left it, and its weight stays history\'s', async () => {
 	const f = await fixture();
 	try {
 		await f.open();
@@ -1018,12 +1066,12 @@ test('a library change after a wait goes on the bag as another tab left it', asy
 		const edit = f.coordinator.ordinaryLibraryEffect(() => {
 			f.library.storeBagFromCore({ ...f.library.getBean('bean:example')!, name: 'Renamed bag' });
 		});
-		// Another tab's debit, with no storage event delivered here.
-		const key = 'crema.beans.v1';
-		localStorage.setItem(key, localStorage.getItem(key)!.replace('"remaining":40', '"remaining":22'));
+		// Another tab's edit, with no storage event delivered here.
+		const env = stored();
+		localStorage.setItem(LIBRARY, JSON.stringify({ ...env, beans: env.beans.map((b) => ({ ...b, favourite: true, remaining: 22 })) }));
 		free();
 		await Promise.all([edit, settle()]);
-		expect(f.library.getBean('bean:example')).toMatchObject({ name: 'Renamed bag', remaining: 22 });
+		expect(f.library.getBean('bean:example')).toMatchObject({ name: 'Renamed bag', favourite: true, remaining: 40 });
 	} finally { await f.close(); }
 });
 
@@ -1074,19 +1122,167 @@ test('a backup waits for a change that is only in this page\'s memory', async ()
 	}
 });
 
-test('a library save that fails leaves the bag as it was, and is tried again', async () => {
+// ── The library as a copy of history's weights (X70) ───────────────────────
+
+test('a library that can\'t be saved takes its bags from history at each start, and is saved once it can be', async () => {
 	const f = await fixture();
 	try {
 		await onShotStep(f);
+		const heal = fullStorage();
+		await shot(f, 3);
+		expect(left(f), 'shown').toBe(42);
+		expect(stored().beans[0].remaining, 'not saved').toBe(60);
+		await f.kill();
+		await f.open();
+		expect(left(f)).toBe(42);
+		select(f);
+		await shot(f, 4);
+		expect(left(f)).toBe(24);
+		heal();
+		await f.kill();
+		await f.open();
+		expect(left(f)).toBe(24);
+		expect(stored().beans[0].remaining).toBe(24);
+		expect(await f.held()).toBe(24);
+	} finally { vi.restoreAllMocks(); await f.close(); }
+});
+
+test('storage full from the first start on: a shot is still charged once through restarts', async () => {
+	const f = await fixture();
+	try {
+		await olderLibrary(f, 60);
+		const heal = fullStorage();
+		await f.open();
+		select(f);
+		await shot(f, 3);
+		expect(await f.held()).toBe(42);
+		for (let i = 0; i < 2; i++) {
+			await f.kill();
+			await f.open();
+			expect(left(f)).toBe(42);
+			expect(stored().bagsId, 'history\'s id was never saved').toBeUndefined();
+		}
+		heal();
+		await f.kill();
+		await f.open();
+		expect(stored()).toMatchObject({ bagsId: expect.any(String), beans: [{ remaining: 42 }] });
+		expect(await f.held()).toBe(42);
+	} finally { vi.restoreAllMocks(); await f.close(); }
+});
+
+test.each(['before', 'after'] as const)('a page killed %s the first reconcile is answered keeps each weight', async (when) => {
+	const f = await fixture();
+	try {
+		await olderLibrary(f, 40);
+		f.fail('reconcileBags', when, Infinity);
+		await expect(f.open()).rejects.toThrow(/lost/);
+		expect(stored().beans[0].remaining).toBe(40);
+		await f.kill();
+		f.heal();
+		await f.open();
+		expect([left(f), await f.held(), stored().beans[0].remaining]).toEqual([40, 40, 40]);
+		select(f);
+		await shot(f, 3);
+		expect(await f.held()).toBe(22);
+	} finally { await f.close(); }
+});
+
+test('an older version run in between is right about the bags it saved', async () => {
+	const f = await fixture();
+	try {
+		await onShotStep(f);
+		await shot(f, 3);
+		expect(left(f)).toBe(42);
+		await f.kill();
+		olderBuildSaves(30);
+		await f.open();
+		expect([left(f), await f.held()]).toEqual([30, 30]);
+		expect(stored().bagsId).toEqual(expect.any(String));
+	} finally { await f.close(); }
+});
+
+test('an older version that debited nothing leaves history\'s weights as they were', async () => {
+	const f = await fixture();
+	try {
+		await onShotStep(f);
+		await shot(f, 3);
+		await f.kill();
+		olderBuildSaves();
+		await f.open();
+		expect([left(f), await f.held()]).toEqual([42, 42]);
+	} finally { await f.close(); }
+});
+
+test('a library that can\'t be read stops the start, and nothing takes', async () => {
+	const f = await fixture();
+	try {
+		await onShotStep(f);
+		const text = localStorage.getItem(LIBRARY)!;
+		await f.kill();
+		localStorage.setItem(LIBRARY, '{broken');
+		await expect(f.open()).rejects.toThrow('Cannot read');
+		expect(await f.held()).toBe(60);
+		await f.kill();
+		localStorage.setItem(LIBRARY, text);
+		await f.open();
+		expect(left(f)).toBe(60);
+	} finally { await f.close(); }
+});
+
+test('a bag that comes and one that goes are told to history before a shot takes', async () => {
+	const f = await fixture();
+	try {
+		await f.open();
+		await settle();
+		const free = f.stick();
+		bag(f);
 		const capture = await pull(f, 3);
-		const store = vi.spyOn(localStorage, 'setItem').mockImplementationOnce(() => { throw new Error('unavailable'); });
 		complete(f, capture);
 		await settle();
-		expect(store).toHaveBeenCalled();
-		store.mockRestore();
-		expect(left(f)).toBe(60);
-		await pass(3_000);
-		expect(left(f)).toBe(42);
-		expect(await f.inbox.entries()).toEqual([]);
-	} finally { vi.restoreAllMocks(); await f.close(); }
+		free();
+		await settle();
+		expect([left(f), await f.held()]).toEqual([42, 42]);
+		f.library.deleteBean('bean:example');
+		await settle();
+		expect(await f.held()).toBeUndefined();
+	} finally { await f.close(); }
+});
+
+test('a rename, a sync and a grind change move no weight', async () => {
+	const f = await fixture();
+	try {
+		await onShotStep(f);
+		const old = f.library.getBean('bean:example')!;
+		await shot(f, 3);
+		f.library.upsertBean({ ...old, name: 'Renamed bag' });
+		f.library.storeBagFromCore({ ...old, name: 'Synced bag' });
+		await settle();
+		expect([left(f), await f.held(), stored().beans[0].remaining]).toEqual([42, 42, 42]);
+	} finally { await f.close(); }
+});
+
+test('a typed weight is history\'s first, and waits for no shot to be charged after it', async () => {
+	const f = await fixture();
+	try {
+		await onShotStep(f);
+		const set = (remaining: number, waiting = false) => setBags(
+			f.library,
+			[{ beanId: 'bean:example', weight: { remaining, bagSize: 60 } }],
+			() => void f.library.saveEditedBean({ ...f.library.getBean('bean:example')!, remaining }, true),
+			{ landTakes: async () => !waiting, takesWaiting: waiting }
+		);
+		expect(await set(50, true)).toBe('waiting');
+		expect([left(f), await f.held()]).toEqual([60, 60]);
+		expect(await set(50)).toBe('set');
+		expect([left(f), await f.held(), stored().beans[0].remaining]).toEqual([50, 50, 50]);
+		// An answer that was lost: it landed, and the copy shows it.
+		f.fail('setBags', 'after');
+		expect(await set(45)).toBe('unavailable');
+		await settle();
+		expect([left(f), await f.held()]).toEqual([45, 45]);
+		f.fail('setBags', 'before');
+		expect(await set(10)).toBe('unavailable');
+		await settle();
+		expect([left(f), await f.held()]).toEqual([45, 45]);
+	} finally { await f.close(); }
 });

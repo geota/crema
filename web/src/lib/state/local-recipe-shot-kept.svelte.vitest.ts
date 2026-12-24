@@ -16,7 +16,7 @@ vi.mock('#lib/history-db/start.js', async (importOriginal) => ({
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import { RunActionKind, RunPhase, StepStatus } from '#lib/core/crema-core.js';
 import type { CremaCore } from '#lib/core/index.js';
-import { recipeJournal } from '#lib/history-db/recipe-capture.js';
+import { recipeJournal, type EntryTaken } from '#lib/history-db/recipe-capture.js';
 import { Env, openTab } from '#lib/history-db/test-kit.js';
 import { freshStorage } from '#lib/history/idb-test-kit.js';
 import { freshFile, memoryDetails, memoryDisk } from '#lib/history-source/sqlite-kit.js';
@@ -117,10 +117,10 @@ test('a shot around a recipe is always kept', async () => {
 		let refused = 0;
 		const verdicts: string[] = [];
 		vi.spyOn(tab.client, 'once').mockImplementation((async (name: OnceName, arg?: unknown) => {
-			if (name === 'recipeEntryWrite' && !refused) {
+			if (name === 'recipeEntryTake' && !refused) {
 				refused++;
-				const verdict = await once<{ state: string }>(name, { ...(arg as object), rows: [{ row_json: '{}', heavy: null, pulled: false }] });
-				verdicts.push(verdict.state);
+				const verdict = await once<EntryTaken>(name, { ...(arg as object), rows: [{ row_json: '{}', heavy: null, pulled: false }] });
+				verdicts.push(verdict.state === 'done' ? verdict.write.state : verdict.state);
 				return verdict;
 			}
 			return once(name, arg);

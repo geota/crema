@@ -98,6 +98,19 @@ describe('BeanImportDialog: an Android bean export (F11b)', () => {
 		expect(getBeanStore().getBean('bean:android-2')?.name).toBe('House (edited here)');
 		expect(getBeanStore().beans).toHaveLength(2);
 	});
+
+	it('a bag here whose weight can\'t be set now is left as it is and named; the new one goes in (X70)', async () => {
+		const [halo] = readFileSync(FIXTURE, 'utf8').split('\n').filter((l) => l.includes('"kind":"bean"')).map((l) => JSON.parse(l) as Bean);
+		getBeanStore().bulkAdd([{ ...halo, name: 'Halo (older here)', remaining: 7, updatedAt: halo.updatedAt - 1 }], []);
+		getBeanStore().bagsAreHistorys();
+		try {
+			await importFixture();
+			await settle(() => document.body.textContent!.includes('Not updated'));
+			expect(document.body.textContent).toMatch(/Not updated: Halo Hambela\. History isn’t available/);
+			expect(getBeanStore().getBean('bean:android-1')).toMatchObject({ name: 'Halo (older here)', remaining: 7 });
+			expect(getBeanStore().getBean('bean:android-2')).toBeTruthy();
+		} finally { getBeanStore().bagsAreOwn(); }
+	});
 });
 
 describe('the import menus say which rule applies (REVIEW-FINAL-2 N8)', () => {

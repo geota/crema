@@ -17,10 +17,13 @@
  *   on a `storage` event for the prefix, and before `ready`.
  * - **An entry goes only after its own commit**, and only if it still holds
  *   what the drain read: a newer write of the same key waits for the next one.
+ * - **A debit can stand in for a row** (X70): the coffee of a shot with no row
+ *   (an aborted pull, one deleted before its row was written). It has the
+ *   shot's key, so a row kept later takes its place, and pays for the shot.
  * - An entry that isn't JSON stays, and each drain reports it (N5).
  */
 import { PENDING_KEY_PREFIX } from './names.js';
-import type { Drained, JournalEntry } from './protocol.js';
+import type { BagDebit, Drained, JournalEntry } from './protocol.js';
 
 export interface JournalStorage {
 	getItem(key: string): string | null;
@@ -33,9 +36,12 @@ export interface JournalStorage {
 /** The row's key. */
 export const pendingKey = (id: string): string => PENDING_KEY_PREFIX + id;
 
-const idOf = (rowJson: string): string => String(JSON.parse(rowJson).id);
+const idOf = (e: JournalEntry): string => (e.debit ? e.debit.shotId : String(JSON.parse(e.row!).id));
 
-/** The text an entry is kept as: `{v: 1, row, tab?, wseq?}`. */
+/** Whether an entry's shot still has to take from its bag. */
+const takes = (e: JournalEntry): boolean => !!e.debit || JSON.parse(e.row!).debitNow != null;
+
+/** The text an entry is kept as: `{v: 1, row | debit, tab?, wseq?}`. */
 export function entryText(entry: JournalEntry): string {
 	return JSON.stringify({ v: 1, ...entry });
 }
@@ -47,13 +53,14 @@ export function entryText(entry: JournalEntry): string {
 export function parseEntry(text: string): JournalEntry | null {
 	try {
 		const v = JSON.parse(text);
-		if (v && typeof v === 'object' && v.v === 1 && typeof v.row === 'string') {
-			const e: JournalEntry = { row: v.row };
+		const debit = v?.debit as BagDebit | undefined;
+		if (v && typeof v === 'object' && v.v === 1 && (typeof v.row === 'string' || typeof debit?.shotId === 'string')) {
+			const e: JournalEntry = debit ? { debit } : { row: v.row };
 			if (typeof v.tab === 'string' && Number.isInteger(v.wseq) && v.wseq > 0) {
 				e.tab = v.tab;
 				e.wseq = v.wseq;
 			}
-			idOf(e.row);
+			idOf(e);
 			return e;
 		}
 		if (v && typeof v === 'object' && 'id' in v) return { row: text };
@@ -63,18 +70,27 @@ export function parseEntry(text: string): JournalEntry | null {
 	return null;
 }
 
+/** Whether an entry still takes from a bag: a weight set now would be charged for it after. */
+export function pendingTakes(storage: JournalStorage): boolean {
+	return pendingEntries(storage).some(({ value }) => {
+		const e = parseEntry(value);
+		return e !== null && takes(e);
+	});
+}
+
 /**
- * Keeps `rowJson` (a shot row with an `id`) until an owner takes it, with the
- * write it was given, if any. Throws when storage refuses it. Returns the key
- * and the text it holds, for {@link removeIfUnchanged}.
+ * Keeps `kept` (a shot row with an `id`, or a debit) until an owner takes it,
+ * with the write it was given, if any. Throws when storage refuses it. Returns
+ * the key and the text it holds, for {@link removeIfUnchanged}.
  */
 export function appendPending(
 	storage: JournalStorage,
-	rowJson: string,
+	kept: string | BagDebit,
 	write?: { tab: string; wseq: number }
 ): { id: string; key: string; text: string } {
-	const id = idOf(rowJson);
-	const text = entryText(write ? { row: rowJson, ...write } : { row: rowJson });
+	const entry: JournalEntry = { ...(typeof kept === 'string' ? { row: kept } : { debit: kept }), ...write };
+	const id = idOf(entry);
+	const text = entryText(entry);
 	storage.setItem(pendingKey(id), text);
 	return { id, key: pendingKey(id), text };
 }
@@ -122,14 +138,14 @@ export async function drainPending(
 	const read: { key: string; value: string; entry: JournalEntry }[] = [];
 	for (const e of pendingEntries(storage)) {
 		const entry = parseEntry(e.value);
-		if (entry && pendingKey(idOf(entry.row)) === e.key) read.push({ ...e, entry });
+		if (entry && pendingKey(idOf(entry)) === e.key) read.push({ ...e, entry });
 		else unreadable(e.key);
 	}
 	if (read.length === 0) return NOTHING_DRAINED;
 	const done = await insert(read.map((r) => r.entry));
 	const took = new Set([...done.inserted, ...done.present, ...done.applied]);
 	for (const r of read) {
-		if (took.has(idOf(r.entry.row))) removeIfUnchanged(storage, r.key, r.value);
+		if (took.has(idOf(r.entry))) removeIfUnchanged(storage, r.key, r.value);
 	}
 	return done;
 }

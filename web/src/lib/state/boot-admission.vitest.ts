@@ -283,7 +283,7 @@ test('the recipe app admits each ordinary write kind while no change is written,
 			// The bean store's synchronous write, a short ordinary library
 			// effect, and the history owner's row write.
 			library.upsertBean({ ...blankBean('bean:example'), name: 'Example bag', bagSize: 40, remaining: 40 });
-			await drive(recipe.ordinaryLibraryEffect(() => void library.debitBean('bean:example', 10)));
+			await drive(recipe.ordinaryLibraryEffect(() => library.updateBean('bean:example', { notes: 'first' })));
 			expect(await drive(page.tab.client.capture(row('shot:ordinary-a', 1)))).toBe('written');
 			expect(page.busy.count).toBe(0);
 			// While a change is written: none of them.
@@ -291,24 +291,24 @@ test('the recipe app admits each ordinary write kind while no change is written,
 			expect(await drive(app.armLocalRecipe(RECIPE, {}, {}))).toBeNull();
 			await until(() => stuck.asked > 0);
 			expect(page.holds(), 'the idle hold is let go to write').toBe(0);
-			expect(() => library.debitBean('bean:example', 29)).toThrow('committing');
-			const effect = recipe.ordinaryLibraryEffect(() => void library.debitBean('bean:example', 5));
+			expect(() => library.updateBean('bean:example', { notes: 'refused' })).toThrow('committing');
+			const effect = recipe.ordinaryLibraryEffect(() => library.updateBean('bean:example', { notes: 'second' }));
 			const late = page.tab.client.capture(row('shot:ordinary-b', 2));
 			await vi.advanceTimersByTimeAsync(50);
 			expect(page.busy.count, 'the history owner was refused').toBeGreaterThan(0);
-			expect(library.getBean('bean:example')?.remaining).toBe(30);
+			expect(library.getBean('bean:example')?.notes).toBe('first');
 			// The write fails, and the change waits: still fenced.
 			stuck.fail();
 			await vi.advanceTimersByTimeAsync(500);
 			expect(recipe.holdingIdle, 'not under a backlog').toBe(false);
-			expect(library.getBean('bean:example')?.remaining).toBe(30);
+			expect(library.getBean('bean:example')?.notes).toBe('first');
 			// Written by the consumer's own next try: all of them go.
 			await until(() => recipe.holdingIdle, 5_000);
 			await drive(effect);
-			expect(library.getBean('bean:example')?.remaining).toBe(25);
+			expect(library.getBean('bean:example')?.notes).toBe('second');
 			expect(await drive(late), 'the refused row lands after').toBe('written');
-			library.debitBean('bean:example', 5);
-			expect(library.getBean('bean:example')?.remaining).toBe(20);
+			library.updateBean('bean:example', { notes: 'third' });
+			expect(library.getBean('bean:example')).toMatchObject({ notes: 'third', remaining: 40 });
 		} finally { app.dispose(); }
 	} finally { await page.close(); }
 });
@@ -322,7 +322,7 @@ function stickWrites(page: Awaited<ReturnType<typeof stage2Page>>): { asked: num
 	const once = page.tab.client.once.bind(page.tab.client);
 	const stuck = { asked: 0, fail: () => {} };
 	vi.spyOn(page.tab.client, 'once').mockImplementation((async (name: OnceName, arg?: unknown) => {
-		if (name === 'recipeEntryWrite' && !stuck.asked++) await new Promise((_, reject) => { stuck.fail = () => reject(new Error('store down')); });
+		if (name === 'recipeEntryTake' && !stuck.asked++) await new Promise((_, reject) => { stuck.fail = () => reject(new Error('store down')); });
 		return once(name, arg);
 	}) as typeof once);
 	return stuck;

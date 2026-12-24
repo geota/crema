@@ -285,6 +285,18 @@ describe('the bag editor keeps a draft', () => {
 		await tick();
 		expect(library.getBean('bean:a')!.remaining).toBe(201);
 	});
+
+	it('where history holds the weights and can\'t be used, all but the weight is saved, and the person is told (X70)', async () => {
+		const root = mountEditor(BeanEditPage, { bean: bag() });
+		library.bagsAreHistorys();
+		onTestFinished(() => library.bagsAreOwn());
+		type(inputWith(root, 'Guji'), 'Guji Natural');
+		root.querySelector<HTMLButtonElement>('button[aria-label="Increase Remaining"]')!.click();
+		flushSync();
+		button(root, 'Save').click();
+		await vi.waitFor(() => expect(getToasts().map((t) => t.message)).toContain('History isn’t available, so the bag’s weight can’t be changed.'));
+		expect(library.getBean('bean:a')).toMatchObject({ name: 'Guji Natural', remaining: 200 });
+	});
 });
 
 describe('the bag editor over changes made elsewhere (REVIEW-497 probes)', () => {

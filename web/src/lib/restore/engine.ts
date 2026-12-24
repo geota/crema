@@ -40,10 +40,11 @@ import { getBeanStore } from '#lib/bean/index.js';
 import { coerceBean, coerceRoaster, type Bean, type Roaster } from '#lib/bean/model.js';
 import { coerceGrinder, type Grinder } from '#lib/bean/grinder.js';
 import { coerceContainer, type Container } from '#lib/bean/container.js';
-import { runGrinderMigration } from '#lib/bean/store.svelte.js';
+import { bagsOf, runGrinderMigration } from '#lib/bean/store.svelte.js';
+import { BAG_NOT_SET, bagsSettable, setBags } from '#lib/history/history-bags.js';
 import { getBeanImageStore, refForBean } from '#lib/bean/image-storage.js';
 import type { StoredShot } from '#lib/history/index.js';
-import { coerceStoredShot } from '#lib/history/store.svelte.js';
+import { coerceStoredShot, getHistoryStore } from '#lib/history/store.svelte.js';
 import { getHistorySource } from '#lib/history-source/source.js';
 import { recipeCapturePending } from '#lib/history-db/recipe-capture.js';
 import { getProfileStore } from '#lib/profiles/index.js';
@@ -879,6 +880,9 @@ async function holdingRestore(
 
 	// Again: the backup's rows take a while to read.
 	await refuseWhileRecipeWaits();
+	// The bags' weights can be set: no shot waits to take from one after (X70).
+	const settable = await bagsSettable(getBeanStore(), getHistoryStore());
+	if (settable !== 'set') throw new Error(`${BAG_NOT_SET[settable]} Nothing was changed.`);
 	let started = false;
 	const free = await machineFree(locks, () => {
 		markRestoringHere(true);
@@ -995,16 +999,23 @@ async function applyPlan(
 	// grinder. Then the library migration, so bags from an older app get
 	// their saved grinds.
 	if (
-		!(await step('beans', () => {
+		!(await step('beans', async () => {
 			const beans = getBeanStore();
-			const ok = beans.restoreLibrary(
-				keepLocalGrinds(nextRows(beans.allBeans, records.beans, plan.beans), beans.allBeans, plan.beansKeepGrinds),
-				nextRows(beans.allRoasters, records.roasters, plan.roasters),
-				plan.clearActiveBean,
-				nextRows(beans.allGrinders, records.grinders, plan.grinders),
-				plan.clearActiveGrinder,
-				nextRows(beans.allContainers, records.containers, plan.containers)
-			);
+			const next = () =>
+				keepLocalGrinds(nextRows(beans.allBeans, records.beans, plan.beans), beans.allBeans, plan.beansKeepGrinds);
+			let ok = false;
+			// All the weights there are, in history.db first where it holds them.
+			const set = await setBags(beans, bagsOf(next()), () => {
+				ok = beans.restoreLibrary(
+					next(),
+					nextRows(beans.allRoasters, records.roasters, plan.roasters),
+					plan.clearActiveBean,
+					nextRows(beans.allGrinders, records.grinders, plan.grinders),
+					plan.clearActiveGrinder,
+					nextRows(beans.allContainers, records.containers, plan.containers)
+				);
+			}, getHistoryStore(), true);
+			if (set !== 'set') return false;
 			// The settings grinder the restore brings, when it applies them
 			// (step 8): an older backup's grinder becomes the active one.
 			const common = records.settings?.common as { grinderModel?: unknown } | undefined;

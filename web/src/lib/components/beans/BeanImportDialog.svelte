@@ -31,11 +31,13 @@
 		readArchiveFiles,
 		type ArchiveApplyPlan,
 		type ArchiveTarget,
+		type BagsLeft,
 		type ReadArchive
 	} from '#lib/bean/archive-import.js';
 	import type { CoreImportedShot } from '#lib/bean/imported-shot.js';
 	import { ArchiveFormat } from '#lib/core/crema-core.js';
-	import { runGrinderMigration } from '#lib/bean/store.svelte.js';
+	import { bagsOf, runGrinderMigration } from '#lib/bean/store.svelte.js';
+	import { BAG_NOT_SET, setBags } from '#lib/history/history-bags.js';
 	import { getHistoryStore, historyDroppedNotice } from '#lib/history/index.js';
 	import FileDropZone from '#lib/components/shared/FileDropZone.svelte';
 
@@ -55,6 +57,7 @@
 		shotsDropped: number;
 		duplicatesSkipped: number;
 		photosStored: number;
+		left: BagsLeft | null;
 	} | null>(null);
 	/**
 	 * Per-bean commit progress. `total` is the number of beans the
@@ -106,13 +109,25 @@
 			// Every row, deleted ones too: a shot deleted here stays deleted.
 			return historyShotKeys();
 		},
-		writeRecords(grinders, beans, roasters) {
-			library.putImportedGrinders(grinders);
-			// bulkAdd upserts by id, so the updated rows replace their library ones.
-			library.bulkAdd(beans, roasters);
-			// Bags from an older app get their saved grinds; a first import
-			// with no grinder records creates them from the names.
-			runGrinderMigration(library);
+		async writeRecords(grinders, beans, roasters) {
+			const write = (rows: Bean[]) => {
+				library.putImportedGrinders(grinders);
+				// bulkAdd upserts by id, so the updated rows replace their library ones.
+				library.bulkAdd(rows, roasters);
+				// Bags from an older app get their saved grinds; a first import
+				// with no grinder records creates them from the names.
+				runGrinderMigration(library);
+			};
+			// A bag here already gets the file's weight, where weights are held.
+			const here = beans.filter((b) => b.deletedAt == null && library.getBean(b.id));
+			if (here.length === 0) {
+				write(beans);
+				return null;
+			}
+			const set = await setBags(library, bagsOf(here), () => write(beans), history);
+			if (set === 'set') return null;
+			write(beans.filter((b) => !here.includes(b)));
+			return { beans: here, why: BAG_NOT_SET[set] };
 		},
 		insertShots(shots) {
 			const { kept, dropped } = history.insertMany(shots);
@@ -207,7 +222,8 @@
 				shotsImported: out.shotsImported,
 				shotsDropped: out.shotsDropped,
 				duplicatesSkipped: out.duplicatesSkipped,
-				photosStored: out.photosStored
+				photosStored: out.photosStored,
+				left: out.left
 			};
 			pending = null;
 			step = 'done';
@@ -412,6 +428,11 @@
 				{/if}
 				{#if committed.duplicatesSkipped > 0}
 					<div>Skipped {committed.duplicatesSkipped} duplicate bean{committed.duplicatesSkipped === 1 ? '' : 's'}.</div>
+				{/if}
+				{#if committed.left}
+					<div>
+						Not updated: {committed.left.beans.map((b) => b.name).join(', ')}. {committed.left.why}
+					</div>
 				{/if}
 			</div>
 			<button class="bd-btn bd-btn-primary" onclick={onClose}>Done</button>
