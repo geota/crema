@@ -1,7 +1,6 @@
 package coffee.crema.history
 
 import coffee.crema.core.HistoryChangeSet
-import coffee.crema.core.HistoryHeavy
 import coffee.crema.core.HistoryRole
 import coffee.crema.core.HistoryRowIn
 import coffee.crema.restore.NextShots
@@ -70,8 +69,8 @@ internal enum class SourceFault {
  * Every call that spans more than one store call (release, delete, a merge
  * batch, a wipe batch) runs under [lock]. A5's writers take it too, so no
  * write lands between a release's read of the held ids and their removal.
- * The `row_json` is P3a's ([HistoryTables.rowJson]), so a row reads back the
- * same from either store.
+ * A restore writes each row in the core's shape (#1262, [coreRow]); a row
+ * either shape holds reads back through [HistoryTables.decodeRow].
  */
 internal class SqliteHistorySource private constructor(
     private val db: HistoryDbBridge,
@@ -88,23 +87,6 @@ internal class SqliteHistorySource private constructor(
 
     /** Rows deleted while a walk was open whose details wait for the walk's end. */
     private val deferred: MutableSet<String> = ConcurrentHashMap.newKeySet()
-
-    // A held row is omitted by native get(). Observe its actual shape before
-    // the delete, then retain that protection until the core releases the hold.
-    private val nativeHeld = HashSet<String>()
-
-    /** Refuse even a partial flat replacement before a side file or row can be
-     * changed. Read the actual current authority under the same source gate. */
-    fun requireOrdinaryRows(ids: Collection<String>) = lock.withLock {
-        if (ids.isEmpty()) return@withLock
-        val actual = db.now { it.get(ids.distinct()) }
-        check(actual.none { isNativeRow(it.rowJson) }) { "Native recipe history is read-only in this build" }
-        val held = ids.filter { it in nativeHeld && actual.none { row -> row.id == it } }
-        if (held.isNotEmpty()) {
-            val hidden = db.now { it.syncProjection() }.rows.filter { it.held }.mapTo(HashSet()) { it.id }
-            check(held.none { it in hidden }) { "Held native recipe history is read-only in this build" }
-        }
-    }
 
     companion object {
         /** [db] as a source, releasing the holds a closed or killed session left (S6). Blocking. */
@@ -127,7 +109,6 @@ internal class SqliteHistorySource private constructor(
     private fun decode(rowJson: String): ShotRow? =
         runCatching { tables.decodeRow(rowJson).let { it.shot.toRow(it.summary ?: unknownSeriesSummary(it.shot)) } }.getOrNull()
 
-    private fun encode(row: ShotRow): String = tables.rowJson(row.light(), row.summary)
 
     // ── Export (S6) ──────────────────────────────────────────────────────────
 
@@ -225,7 +206,6 @@ internal class SqliteHistorySource private constructor(
         val back = db.now { it.get(candidates) }.mapTo(HashSet()) { it.id }
         val orphaned = candidates.filterNot { it in back }
         if (orphaned.isNotEmpty()) details.delete(orphaned)
-        nativeHeld.removeAll(orphaned.toSet())
         removed
     }
 
@@ -239,7 +219,6 @@ internal class SqliteHistorySource private constructor(
     /** [delete] on the calling thread, for a caller on IO (the store's writes, under its lock). */
     fun deleteNow(ids: List<String>): HistoryChangeSet? = lock.withLock {
         if (ids.isEmpty()) return@withLock null
-        if (walks > 0) nativeHeld += db.now { it.get(ids) }.filter { isNativeRow(it.rowJson) }.map { it.id }
         val change = db.now { it.delete(ids) }
         if (walks == 0) details.delete(ids) else deferred += ids
         change
@@ -289,7 +268,8 @@ internal class SqliteHistorySource private constructor(
 
     /** Step 7 on this store, from [beginSeq]: rows written after it are never in the wipe. */
     inner class Restore(val beginSeq: ULong) : ShotsRestore {
-        private val heavy = ConcurrentHashMap<String, HistoryHeavy>()
+        /** Each staged shot, whole as the backup gives it: its row is written in the core's shape (#1262). */
+        private val whole = ConcurrentHashMap<String, StoredShot>()
 
         override suspend fun rows(): List<ShotRow> = withContext(Dispatchers.IO) { allRows() }
 
@@ -297,29 +277,30 @@ internal class SqliteHistorySource private constructor(
 
         override fun rowFor(shot: StoredShot): ShotRow = details.rowFor(shot)
 
-        override suspend fun writeSeries(shots: List<StoredShot>): Int = withContext(Dispatchers.IO) {
-            lock.withLock {
-                requireOrdinaryRows(shots.map { it.id })
-                details.write(shots)
-            }
-        }
+        /** The curve goes in the row, with the merge (#1262): nothing to write before it. */
+        override suspend fun writeSeries(shots: List<StoredShot>): Int = 0
 
         override suspend fun settle(next: (List<ShotRow>) -> NextShots): NextShots = next(rows())
 
         override fun stage(shot: StoredShot) {
-            // A backup row without a profile or brew series keeps the stored one (P3 spec §7, #419 N1).
-            lock.withLock {
-                requireOrdinaryRows(listOf(shot.id))
-                heavy[shot.id] = HistoryHeavy(tables.profileJson(shot), tables.brewSeriesJson(shot))
-            }
+            // A backup row without a curve, a profile or a brew series keeps the stored one (P3 spec §7, #419 N1).
+            whole.merge(shot.id, shot) { old, new -> keepingStored(new, old) }
         }
 
         override suspend fun merge(rows: List<ShotRow>): Boolean = withContext(Dispatchers.IO) {
             try {
                 crash(SourceFault.BEFORE_MERGE_BATCH)
-                val batch = rows.map { HistoryRowIn(encode(it), heavy[it.id]) }
                 lock.withLock {
-                    requireOrdinaryRows(rows.map { it.id })
+                    val here = db.now { it.get(rows.map { r -> r.id }) }.associate { r -> r.id to parseRow(r.rowJson) }
+                    val batch = rows.map { row ->
+                        val stored = here[row.id]
+                        val before = stored?.let { st ->
+                            if (isNativeRow(st)) tables.decodeRow(st.toString()).shot
+                            else decode(st.toString())?.let(details::full)
+                        }
+                        val shot = whole[row.id]?.let { w -> row.joined(w) } ?: row.light()
+                        HistoryRowIn(coreRow(tables, stored?.takeIf { isNativeRow(it) }, keepingStored(shot, before)).raw, null)
+                    }
                     db.now { it.restoreBatch(batch) }
                 }
                 true

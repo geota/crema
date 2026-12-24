@@ -121,7 +121,7 @@ class HistoryUpgradeTest {
         assertTrue(s.onHistoryDb, "$what: on history.db (${s.flipError ?: s.lastError})")
         assertEquals(rows.map { it.id }.toSet(), load.view.map { it.id }.toSet(), "$what: every shot")
         val whole = load.view.map { it.joined(assertNotNullShot(s.loadShot(it.id), it.id)) }.sortedWith(HistoryStore.ORDER)
-        assertEquals(rows.distinctBy { it.id }.sortedWith(HistoryStore.ORDER), whole, "$what: every field, profile and series")
+        FlatHistoryFixture.assertSameShots(rows.distinctBy { it.id }.sortedWith(HistoryStore.ORDER), whole, "$what: every field, profile and series")
         s.closeForTest()
     }
 

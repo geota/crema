@@ -1,0 +1,45 @@
+{
+	"fn": "is_own_run",
+	"cases": [
+		{
+			"name": "A run of this device's own",
+			"input": {
+				"run": {
+					"runId": "run:one",
+					"stepId": "s_shot0001",
+					"stepNo": 1,
+					"stepCount": 2
+				}
+			},
+			"expected": true
+		},
+		{
+			"name": "A remote's copy of its hub's run",
+			"input": {
+				"run": {
+					"runId": "mirror:run:one",
+					"stepId": "s_shot0001",
+					"stepNo": 1,
+					"stepCount": 2
+				}
+			},
+			"expected": false
+		},
+		{
+			"name": "A row in no run",
+			"input": {
+				"run": null
+			},
+			"expected": false
+		},
+		{
+			"name": "A link with no run id is none",
+			"input": {
+				"run": {
+					"stepId": "s_shot0001"
+				}
+			},
+			"expected": false
+		}
+	]
+}

@@ -55,6 +55,15 @@ pub fn is_mirror_run_id(run_id: &str) -> bool {
         .is_some_and(|hub| !hub.trim().is_empty())
 }
 
+/// Whether a history row's `run` link is to a run of this device's own,
+/// whose capture wrote the row: its recorded facts (bag, dose, yield, curve)
+/// stay as they are, and only its annotations are edited (#1034). A copy of a
+/// hub's shot, and a row in no run, is edited as any shot.
+#[must_use]
+pub fn is_own_run(run: Option<&RunRef>) -> bool {
+    run.is_some_and(|r| !is_mirror_run_id(&r.run_id))
+}
+
 /// The run (by its copy's id) and step a shot starting now on the hub is
 /// for: the first Shot step still to do, as the hub counts it (§3.9). One
 /// whose flow was lost is still to do. `None` when no run is open or it has
@@ -248,6 +257,17 @@ pub fn mirror_shot_ref_json(input_json: &str) -> Result<String, String> {
     let fields: Value = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
     let run = recipe_relay_read(&fields).recipe_run;
     to_json(&run.as_ref().and_then(mirror_shot_ref))
+}
+
+/// [`is_own_run`] over JSON: `{ run }`, the row's link as stored, in; a
+/// boolean out. A link that doesn't read is none ([`RunRef::from_value`]).
+///
+/// # Errors
+/// The input isn't JSON.
+pub fn is_own_run_json(input_json: &str) -> Result<String, String> {
+    let input: Value = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
+    let run = input.get("run").and_then(RunRef::from_value);
+    to_json(&is_own_run(run.as_ref()))
 }
 
 #[derive(Deserialize)]

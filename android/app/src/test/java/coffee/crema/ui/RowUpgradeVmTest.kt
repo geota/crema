@@ -63,19 +63,15 @@ class RowUpgradeVmTest {
 
     private fun generation(): Int = coreJson.decodeFromString(Stage2Marker.serializer(), marker.readText()).generation
 
-    /**
-     * Every shot of [vm] loaded whole, against the fixture's. [upgradedOnly]:
-     * those rows only were in the core's shape; a row a restore wrote is in
-     * the shape the writer picks (#1263's choice, until the flat writer goes).
-     */
-    private fun assertWhole(vm: MainViewModel, what: String, upgradedOnly: Set<String> = emptySet()) {
+    /** Every shot of [vm] loaded whole, against the fixture's, each in the core's shape in the truth file. */
+    private fun assertWhole(vm: MainViewModel, what: String) {
         val history = VmHarness.library(vm).historyStoreForTest
         val rows = VmHarness.rows(vm).associateBy { it.id }
         val expected = FlatHistoryFixture.shots()
         assertEquals(expected.map { it.id }.toSet(), rows.keys, "$what: every shot")
         for (e in expected) assertNull(FlatHistoryFixture.mismatch(history.loadFull(assertNotNull(rows[e.id])), e), what)
         // Each in the core's shape in the truth file.
-        for (e in expected.filter { it.id !in upgradedOnly }) assertTrue(isNativeRow(assertNotNull(history.truthRowJsonForTest(e.id), e.id)), "$what: ${e.id} in the core's shape")
+        for (e in expected) assertTrue(isNativeRow(assertNotNull(history.truthRowJsonForTest(e.id), e.id)), "$what: ${e.id} in the core's shape")
     }
 
     @Test
@@ -101,12 +97,13 @@ class RowUpgradeVmTest {
 
         // Replace, after a delete and an edit: the backup's shots as they were.
         val deleted = FlatHistoryFixture.shots()[3].id
-        VmHarness.library(upgraded).deleteShot(deleted)
-        VmHarness.idleUntil("the delete") { VmHarness.rows(upgraded).none { it.id == deleted } }
+        val delete = VmHarness.library(upgraded).deleteShot(deleted)
+        // Landed, not only gone from the list: a restore meanwhile leaves out a row still being deleted.
+        VmHarness.idleUntil("the delete") { delete.isCompleted && VmHarness.rows(upgraded).none { it.id == deleted } }
         VmHarness.restore(upgraded, backup, MainViewModel.RestoreMode.WIPE)
-        assertWhole(upgraded, "replaced", upgradedOnly = setOf(deleted))
+        assertWhole(upgraded, "replaced")
         assertEquals(1, generation(), "still the upgraded file")
 
-        assertWhole(relaunch(), "relaunched", upgradedOnly = setOf(deleted))
+        assertWhole(relaunch(), "relaunched")
     }
 }
