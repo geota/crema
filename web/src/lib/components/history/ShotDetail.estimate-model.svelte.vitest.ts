@@ -1,7 +1,7 @@
 /**
  * Shot detail names the learned retention behind a no-scale estimate (#675,
- * spec §9.6.8): "≈ 35.2 g est. · learned from 12 weighed shots", the suffix
- * from the core. With the standard values it is "≈ 35.2 g est." as before.
+ * spec §9.6.8): "35.2 g est. · learned from 12 weighed shots", the suffix
+ * from the core. With the standard values it is "35.2 g est." as before.
  */
 import '#lib/testing/dom-stubs.js';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -75,14 +75,15 @@ describe('the estimate model in shot detail', () => {
 	it('names the weighed shots behind a learned estimate', async () => {
 		phoneLayout.current = false;
 		expect(await show(shot({ estimateModelShots: 12 }))).toContain(
-			'≈ 35.2 g est. · learned from 12 weighed shots'
+			'35.2 g est. · learned from 12 weighed shots'
 		);
 	});
 
 	it('shows the plain estimate with the standard values', async () => {
 		phoneLayout.current = false;
 		const text = await show(shot());
-		expect(text).toContain('≈ 35.2 g est.');
+		expect(text).toContain('35.2 g est.');
+		expect(text).not.toContain('≈');
 		expect(text).not.toContain('learned from');
 	});
 
@@ -90,7 +91,7 @@ describe('the estimate model in shot detail', () => {
 		phoneLayout.current = true;
 		await show(shot({ estimateModelShots: 12 }));
 		expect(document.querySelector('[data-testid="estimate-model"]')?.textContent?.trim()).toBe(
-			'≈ 35.2 g est. · learned from 12 weighed shots'
+			'35.2 g est. · learned from 12 weighed shots'
 		);
 		unmount(host!);
 		host = null;

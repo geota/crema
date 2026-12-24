@@ -82,7 +82,7 @@
 			const est = method && method !== 'espresso' ? null : estimatedYieldOf(shot);
 			if (est == null) return '—';
 			const m = convertWeight(est, settings.current.weightUnit);
-			return `≈${m.value}${m.unit} est.`;
+			return `${m.value}${m.unit} est.`;
 		}
 		const m = convertWeight(grams, settings.current.weightUnit);
 		return `${m.value}${m.unit}`;

@@ -3061,7 +3061,7 @@ data class EventTelemetryInner (
 	/// what the puck and group keep. Only during a shot no scale speaks
 	/// for (none connected, or none has reported), seen from its start
 	/// and with a dose; `None` otherwise. **An estimate, never a scale
-	/// weight**: shells show it marked as one ("≈ 36 g est.").
+	/// weight**: shells show it marked as one ("36 g est.").
 	val estimated_weight: Float? = null,
 	/// The water this sample adds to the filter / descale counters, ml —
 	/// the volume integrator's increment (gap-capped at

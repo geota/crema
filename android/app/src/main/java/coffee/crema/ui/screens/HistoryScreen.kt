@@ -1099,7 +1099,7 @@ internal fun ShotRow(
             } else {
                 val est = shot.shownEstimateG?.let { convertWeight(it, weightUnit) }
                 if (est != null) {
-                    RowMetric("\u2248${est.value}", est.unit, "Yield est.")
+                    RowMetric(est.value, est.unit, "Yield est.")
                 } else {
                     val rowYield = convertWeight(shot.yieldG, weightUnit)
                     RowMetric(rowYield.value, shot.yieldG?.let { rowYield.unit }, "Yield")
@@ -1659,7 +1659,7 @@ private fun ShotDetail(
             MetricCard("Peak wt", mPeakWt.value, peakWt?.let { mPeakWt.unit }, Modifier.weight(1f))
             val est = shot.shownEstimateG?.let { convertWeight(it, weightUnit) }
             if (est != null) {
-                MetricCard("Yield est.", "\u2248${est.value}", est.unit, Modifier.weight(1f))
+                MetricCard("Yield est.", est.value, est.unit, Modifier.weight(1f))
             } else {
                 MetricCard("Yield", mYield.value, shot.yieldG?.let { mYield.unit }, Modifier.weight(1f))
             }

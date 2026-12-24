@@ -99,7 +99,7 @@ class RetentionRowTest {
     @Test
     fun theShotLineNamesTheWeighedShots() {
         val shot = StoredShot(id = "s", completedAtMs = 1, durationMs = 30_000, estimatedYieldG = 35.2f, estimateModelShots = 12)
-        assertEquals("≈ 35.2 g est. · learned from 12 weighed shots", shot.estimateModelLine("g", " · learned from 12 weighed shots"))
+        assertEquals("35.2 g est. · learned from 12 weighed shots", shot.estimateModelLine("g", " · learned from 12 weighed shots"))
         assertNull(shot.estimateModelLine("g", ""), "no line with the standard values")
         assertNull(shot.copy(yieldG = 36f).estimateModelLine("g", " · learned from 12 weighed shots"), "a weighed shot")
     }
