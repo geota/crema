@@ -118,8 +118,10 @@ class LibraryStore(private val context: Context, private val json: Json) {
     }
 
     /** Ordinary UI saves carry their captured marker AND cut epoch. The
-     * current marker is never fetched for a previously built snapshot. */
-    internal suspend fun save(snapshot: Snapshot): Boolean = saveStore(file, WHAT, keepBackup = snapshot.marker == null) {
+     * current marker is never fetched for a previously built snapshot. The
+     * bags' weights are [held]'s, read as the save runs: an older snapshot
+     * that lands late can't undo one ([savedOver]). */
+    internal suspend fun save(snapshot: Snapshot, held: () -> List<Bean>): Boolean = saveStore(file, WHAT, keepBackup = snapshot.marker == null) {
         check(epoch.get() == snapshot.epoch) { "A newer recipe library cut owns this file" }
         check(!coffee.crema.history.recipeCapturePending(context.filesDir)) { "Recipe capture is pending" }
         val raw = readRecipePrimary(file)
@@ -127,7 +129,7 @@ class LibraryStore(private val context: Context, private val json: Json) {
         val actual = primary?.get(MARKER)?.takeUnless { it == JsonNull }?.jsonObject
         check(actual == snapshot.marker) { "Recipe library marker changed" }
         check(snapshot.marker == null || raw != null) { "Recipe library primary is missing" }
-        encodeLocal(snapshot.library, actual)
+        encodeLocal(snapshot.library.copy(beans = snapshot.library.beans.savedOver(held())), actual)
     }
 
     private fun encodeLocal(library: BeanLibrary, marker: JsonObject?): String {
@@ -231,9 +233,15 @@ class LibraryStore(private val context: Context, private val json: Json) {
             val now = bean.remaining ?: 0f
             if (now == remaining && bean.remaining != null) return
             check(now == before) { "Unowned debit bag weight changed" }
-            val next = library.copy(beans = library.beans.map { if (it.id == id) it.copy(remaining = remaining, updatedAt = atMs) else it })
-            SafeFile.write(file, encodeLocal(next, marker), keepBackup = marker == null)
+            saveWeights(listOf(bean.weightSet(remaining)), marker, atMs, keepBackup = marker == null)
+        }
+
+        /** The cut's save: the bags' new weights and [nextMarker] in one rename. */
+        private fun saveWeights(sets: List<BagWeightSet>, nextMarker: JsonObject?, atMs: Long, keepBackup: Boolean) {
+            val next = library.copy(beans = library.beans.stampedFor(sets, atMs).savedOver(library.beans, sets))
+            SafeFile.write(file, encodeLocal(next, nextMarker), keepBackup = keepBackup)
             library = next
+            marker = nextMarker
         }
 
         fun apply(plan: JsonObject, atMs: Long) {
@@ -242,20 +250,18 @@ class LibraryStore(private val context: Context, private val json: Json) {
             val byId = updates.associateBy { it.getValue("beanId").jsonPrimitive.content }
             check(byId.size == updates.size) { "Duplicate recipe bag effect" }
             val seen = mutableSetOf<String>()
-            val next = library.copy(beans = library.beans.map { bean ->
-                val update = byId[bean.id] ?: return@map bean
+            val sets = library.beans.mapNotNull { bean ->
+                val update = byId[bean.id] ?: return@mapNotNull null
                 check(bean.deletedAt == null && seen.add(bean.id)) { "Missing or duplicate recipe bag" }
                 val before = update.getValue("before").jsonObject
                 check(before.getValue("remaining").jsonPrimitive.float == (bean.remaining ?: 0f) &&
                     before.getValue("bagSize").jsonPrimitive.float == (bean.bagSize ?: 0f)) { "Recipe bag weight changed" }
                 val remaining = update.getValue("remaining").jsonPrimitive.float
                 check(remaining.isFinite() && remaining >= 0f) { "Invalid recipe bag update" }
-                bean.copy(remaining = remaining, updatedAt = atMs)
-            })
+                bean.weightSet(remaining)
+            }
             check(seen == byId.keys) { "Recipe effect names a missing bag" }
-            SafeFile.write(file, encodeLocal(next, nextMarker), keepBackup = false)
-            library = next
-            marker = nextMarker
+            saveWeights(sets, nextMarker, atMs, keepBackup = false)
         }
     }
 
