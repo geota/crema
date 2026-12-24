@@ -400,6 +400,7 @@ fn read_run_fields(v: &Value) -> Option<RecipeRunView> {
         detach_offer: soft(v, "detachOffer"),
         start_note: text(v, "startNote"),
         armed_by: soft(v, "armedBy"),
+        flow_running: soft(v, "flowRunning").unwrap_or_default(),
     })
 }
 

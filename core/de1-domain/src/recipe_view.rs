@@ -1032,6 +1032,11 @@ pub struct RecipeRunView {
     /// "Armed by Home Assistant · Undo". `None` for a local arm.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub armed_by: Option<HeadlessSource>,
+    /// A shot, steam, hot water or a flush runs on the DE1, or a shot is
+    /// still settling: Pause and Skip wait for it. A start only asked for
+    /// doesn't count. It says nothing about whether a pick is allowed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flow_running: bool,
 }
 
 /// Where a headless arm came from (§3.8): the pick verdict's source. A
@@ -1085,6 +1090,7 @@ pub fn recipe_armed_view(
         detach_offer: None,
         start_note: None,
         armed_by: None,
+        flow_running: false,
     }
 }
 

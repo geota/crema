@@ -9918,6 +9918,12 @@ export interface RecipeRunView {
 	 * "Armed by Home Assistant · Undo". `None` for a local arm.
 	 */
 	armedBy?: HeadlessSource;
+	/**
+	 * A shot, steam, hot water or a flush runs on the DE1, or a shot is
+	 * still settling: Pause and Skip wait for it. A start only asked for
+	 * doesn't count. It says nothing about whether a pick is allowed.
+	 */
+	flowRunning?: boolean;
 }
 
 /** The hub's last closed run. */

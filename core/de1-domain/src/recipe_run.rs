@@ -2916,6 +2916,7 @@ impl RecipeRun {
                     .then(|| "Lift the cup or tare to start on the pour".to_owned())
             },
             armed_by: None,
+            flow_running: false,
         }
     }
 

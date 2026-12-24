@@ -381,6 +381,21 @@ fn idle_enough(state: MachineState) -> bool {
     )
 }
 
+/// Who changes the desired profile.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum DesiredFrom<'a> {
+    /// The shell picked (or re-sent) it, or a start runs it: another profile
+    /// may end this cup and the recipe. `saved` is the saved profile the
+    /// shell sent with it, which comes back when a recipe's values come off;
+    /// `None` when the core took the body from its own state, where a
+    /// recipe step's values may be in it.
+    Pick { saved: Option<&'a CremaProfile> },
+    /// The cup's own refresh re-adopts what is desired: never a pick, so a
+    /// cup an Undo restored on another profile isn't ended by the profile
+    /// still desired (#740).
+    Refresh,
+}
+
 impl CremaCore {
     /// Tell the core which profile the DE1 should hold: the library
     /// `profile` (`None` = no active profile) with the Quick Controls
@@ -414,7 +429,7 @@ impl CremaCore {
     }
 
     /// [`set_desired_profile`](Self::set_desired_profile), with or without
-    /// the [`DESIRED_SETTLE`] wait: a shot start uploads at once.
+    /// the [`DESIRED_SETTLE`] wait. `profile` is the shell's saved one.
     pub(crate) fn set_desired_profile_settling(
         &mut self,
         profile: Option<&CremaProfile>,
@@ -422,31 +437,34 @@ impl CremaCore {
         now: Duration,
         settle: bool,
     ) -> CoreOutput {
-        self.set_desired_profile_as(profile, qc, now, settle, true)
+        self.set_desired_profile_as(
+            profile,
+            qc,
+            now,
+            settle,
+            DesiredFrom::Pick { saved: profile },
+        )
     }
 
-    /// [`set_desired_profile_settling`](Self::set_desired_profile_settling);
-    /// `pick`: the shell picked (or re-sent) `profile`, which may end this
-    /// cup. The cup's own refresh re-adopts the desired profile without
-    /// `pick`, so a cup an Undo restored on another profile isn't ended by
-    /// the profile still desired (#740).
+    /// [`set_desired_profile_settling`](Self::set_desired_profile_settling),
+    /// for whoever `from` says.
     pub(crate) fn set_desired_profile_as(
         &mut self,
         profile: Option<&CremaProfile>,
         qc: &CupChanges,
         now: Duration,
         settle: bool,
-        pick: bool,
+        from: DesiredFrom<'_>,
     ) -> CoreOutput {
         self.clock = self.clock.max(now);
         let mut out = CoreOutput::default();
         // A recipe Shot step due now is prepared first, so this change
         // comes after it.
         self.drive_recipe_prepare(&mut out);
-        let profile = if pick {
+        let profile = if let DesiredFrom::Pick { saved } = from {
             // A pick of another profile ends the recipe; its own profile id
             // adopts the prepared step's pinned body (`shot_prepare`).
-            self.recipe_profile_picked(profile);
+            self.recipe_profile_picked(profile, saved);
             profile.map(|p| self.recipe_pinned(p))
         } else {
             // The cup's own refresh re-adopts what is desired now (the
@@ -460,7 +478,7 @@ impl CremaCore {
         // This cup (#659): another profile ends it, a maintenance one sets it
         // aside; its changes go over the shell's Quick Controls.
         self.user_session.shell_qc = *qc;
-        if pick {
+        if matches!(from, DesiredFrom::Pick { .. }) {
             self.cup_profile_picked(profile, &mut out);
         }
         let qc = self.cup_qc(profile);

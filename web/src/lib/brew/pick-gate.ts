@@ -61,11 +61,11 @@ export function recipeBootPickLock(): BrewPickLock | null | undefined {
 }
 
 /**
- * A physical flow (a shot, steam, hot water, flush) runs, by the core's
- * gate: the run's Pause and Skip wait for it (the core refuses them then).
- * False on the facade.
+ * A physical flow (a shot, steam, hot water, flush) runs, by the core's view
+ * of the run: its Pause and Skip wait for it (the core refuses them then). A
+ * start still waiting for the group head is none, though the gate refuses
+ * picks from its tap on. False on the facade.
  */
 export function recipeFlowRunning(): boolean {
-	const a = recipeBootGate({ target: PickTarget.Recipe, id: '', origin: { kind: 'picker' } });
-	return a !== undefined && !a.allowed && a.refusal != null && a.refusal !== PickRefusal.Brew;
+	return bootedRecipeApp()?.localRecipeView?.flowRunning ?? false;
 }

@@ -124,12 +124,18 @@ impl CremaCore {
     }
 
     /// A pick of `profile`: another profile than the prepared step's ends
-    /// the run (see the module docs). The step's own is kept for when the
-    /// layer comes off.
-    pub(crate) fn recipe_profile_picked(&mut self, profile: Option<&CremaProfile>) {
+    /// the run (see the module docs). `saved`, the body the shell sent for
+    /// the step's own, is kept for when the layer comes off.
+    pub(crate) fn recipe_profile_picked(
+        &mut self,
+        profile: Option<&CremaProfile>,
+        saved: Option<&CremaProfile>,
+    ) {
         if let (Some(prepared), Some(profile)) = (&self.user_session.recipe_prepared, profile) {
             if prepared.profile_id == profile.id {
-                self.user_session.recipe_sent_profile = Some(profile.clone());
+                if let Some(saved) = saved {
+                    self.user_session.recipe_sent_profile = Some(saved.clone());
+                }
             } else {
                 self.user_session.recipe_end_requested = true;
             }

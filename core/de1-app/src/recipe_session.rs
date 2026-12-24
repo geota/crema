@@ -1564,6 +1564,14 @@ impl CremaCore {
         }
     }
 
+    /// What runs on the DE1, a shot still settling its result included: the
+    /// run takes no input until it is over. A start only asked for, and a
+    /// hand clock, are none.
+    fn flow_lock(&self) -> Option<PickLock> {
+        self.pick_lock()
+            .filter(|lock| lock.reason != PickLockReason::Brew)
+    }
+
     /// Whether any selection may change right now. A hand clock locks only
     /// once started; an armed or parked recipe does not. Physical machine
     /// activity always wins, including a shot still settling its result.
@@ -1601,6 +1609,7 @@ impl CremaCore {
             let view = RecipeRunView {
                 armed_by: self.recipe_armed_by(r.run_id()),
                 scale_note: self.run_scale_state().map(|s| r.dose_scale_note(s)),
+                flow_running: self.flow_lock().is_some(),
                 ..r.view(self.recipe_now(self.clock))
             };
             if !self.recipe_close_waits() {
@@ -1917,10 +1926,7 @@ impl CremaCore {
             at
         };
         // A flow on the DE1 says which ("Finish steaming first").
-        if let Some(lock) = self
-            .pick_lock()
-            .filter(|lock| lock.reason != PickLockReason::Brew)
-        {
+        if let Some(lock) = self.flow_lock() {
             return Err(RecipeActionError::refused(lock.note));
         }
         self.recipe_input_is_local()?;
