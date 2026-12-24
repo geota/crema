@@ -54,7 +54,7 @@
 	import { formatWeight, getSettingsStore } from '#lib/settings/index.js';
 	import { getCremaAppContext } from '#lib/shell/app-context.js';
 	import { toast } from '#lib/components/shared/toast.svelte.js';
-	import { currentPickLockInput, SaveOrigin, saveLoadPlan, showSaved } from '#lib/brew/load-verdict.js';
+	import { loadSaved, SaveOrigin, showSaved } from '#lib/brew/load-verdict.js';
 	import { confirmDiscardChanges, guardUnsavedChanges } from '#lib/beans/unsaved-guard.js';
 	import { phoneLayout } from '#lib/shell/phone.svelte.js';
 	import { usePhoneBar } from '#lib/shell/phone-bar.svelte.js';
@@ -345,9 +345,8 @@
 				}
 			: merged(draft);
 		store.save(toSave);
-		const plan = saveLoadPlan(origin, currentPickLockInput());
-		if (plan.load) store.setActive(toSave.id);
-		else if (plan.offerLoadNow && store.activeId !== toSave.id) showSaved(toSave.name, toSave.id, plan);
+		const plan = loadSaved(toSave.id, toSave.name, origin);
+		if (!plan.load && plan.offerLoadNow && store.activeId !== toSave.id) showSaved(toSave.name, toSave.id, plan);
 		// The active profile changed: it is the core's desired profile again,
 		// and the core's profile sync puts the edited bytes on the DE1.
 		if (app && store.activeId === toSave.id) void app.setDesiredProfile(toSave);

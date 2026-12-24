@@ -926,8 +926,8 @@ export enum SelectionNoticeKind {
 	/** The bag's linked profile isn't in this library: nothing was loaded. */
 	LinkedProfileMissing = "linkedProfileMissing",
 	/**
-	 * A shot or a guided brew is in progress: the linked profile wasn't
-	 * loaded.
+	 * A shot or a guided brew is in progress, or an armed recipe keeps its
+	 * own: the linked profile wasn't loaded.
 	 */
 	ProfileNotLoaded = "profileNotLoaded",
 }
@@ -8066,6 +8066,35 @@ export interface ModeTargets {
 	flushTempC: number;
 	/** Flush duration, seconds. No machine-side value exists — QC → default. */
 	flushTimeS: number;
+}
+
+/** Where a broker is. */
+export interface MqttBrokerAddress {
+	host: string;
+	port: number;
+	/** Whether the connection is encrypted. */
+	tls: boolean;
+	/** The WebSocket path, on web. */
+	path?: string;
+}
+
+/** What the new broker keeps from the old one. */
+export interface MqttBrokerCarry {
+	/** The kept password may go to it; else it is typed again, or a new one made. */
+	password: boolean;
+	/** The commands switch stays as it is; else it goes off. */
+	commands: boolean;
+}
+
+/** [`mqtt_broker_carry`]'s request: the broker and sign-in before and after. */
+export interface MqttBrokerChange {
+	/** The broker confirmed before; `None` with none. */
+	from?: MqttBrokerAddress;
+	to: MqttBrokerAddress;
+	/** Whether Crema signed in (with a password) before. */
+	signedIn: boolean;
+	/** Whether it signs in now. */
+	signsIn: boolean;
 }
 
 /**

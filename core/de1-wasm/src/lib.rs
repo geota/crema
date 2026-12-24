@@ -5001,6 +5001,11 @@ impl CremaBridge {
     pub fn pick_json(&self, request: &str) -> Result<String, String> {
         self.state().core.pick_json(request)
     }
+    /// What selecting a bag changes, with the run this core holds (#1307): a
+    /// `BagSelectInput` JSON in, a `BagSelection` JSON out.
+    pub fn resolve_bag_selection_json(&self, input: &str) -> Result<String, String> {
+        self.state().core.resolve_bag_selection_json(input)
+    }
     /// Make a pick (X69): `{ request: PickRequest, at }` JSON in; the gate's
     /// answer and what to send out, `{ verdict, output }`. An allowed pick
     /// has ended the run it leaves; the shell makes the selection next.
@@ -7436,6 +7441,12 @@ fn json(output: CoreOutput) -> String {
 #[wasm_bindgen(js_name = mqttSettingsCheck)]
 pub fn mqtt_settings_check_json(settings_json: &str) -> Result<String, String> {
     de1_mqtt::mqtt_settings_check_json(settings_json)
+}
+
+/// An `MqttBrokerChange` in; an `MqttBrokerCarry` out: what another broker keeps.
+#[wasm_bindgen(js_name = mqttBrokerCarry)]
+pub fn mqtt_broker_carry_json(request_json: &str) -> Result<String, String> {
+    de1_mqtt::mqtt_broker_carry_json(request_json)
 }
 
 /// An `MqttMachineIdRequest` in; the machine id as a JSON string, or `null`.

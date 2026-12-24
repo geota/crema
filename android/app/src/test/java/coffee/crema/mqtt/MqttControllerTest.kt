@@ -36,6 +36,8 @@ import kotlin.test.assertTrue
 class MqttControllerTest {
     private val password = "pw-placeholder-7f3k"
 
+    private fun typed(text: String) = MqttPasswordChoice.Typed(text)
+
     private val broker = MqttBroker("broker.local", 1883, tls = false)
 
     private class Settings(var value: MqttShellSettings) : MqttShellSettingsStore {
@@ -60,9 +62,11 @@ class MqttControllerTest {
     private class Secrets(var value: MqttSecret) : MqttSecretStore {
         override suspend fun load() = value
 
+        var saves = true
+
         override suspend fun save(secret: MqttSecret): Boolean {
-            value = secret
-            return true
+            if (saves) value = secret
+            return saves
         }
 
         override suspend fun erase(): Boolean {
@@ -111,9 +115,15 @@ class MqttControllerTest {
         override fun check(settings: MqttSettings): String? = null
     }
 
-    private class Client(val events: MqttClientEvents, val options: MqttClientOptions, val gate: CompletableDeferred<Unit>? = null) : MqttClientPort {
+    private class Client(val events: MqttClientEvents, val options: MqttClientOptions, val gate: CompletableDeferred<Unit>? = null, val shows: String? = null) : MqttClientPort {
         val published = mutableListOf<Publication>()
-        override suspend fun connect() { gate?.await() }
+        override suspend fun connect() {
+            gate?.await()
+            val pin = options.tls?.trustedFingerprint
+            if (options.tls != null && shows != null && shows != pin) {
+                throw MqttConnectException(if (pin == null) MqttFailure.CertificateUntrusted else MqttFailure.CertificateChanged, shows)
+            }
+        }
         override fun publish(publication: Publication) { published += publication }
         override fun subscribe(topics: List<String>) {}
         override suspend fun disconnect() {}
@@ -129,7 +139,9 @@ class MqttControllerTest {
         override fun cancel(intent: UInt) {}
     }
 
-    private inner class Rig(scope: TestScope, settings: MqttShellSettings) {
+    private inner class Rig(scope: TestScope, settings: MqttShellSettings, broker: MqttBroker = this.broker) {
+        /** The certificate fingerprint a TLS broker shows. */
+        var shows: String? = null
         val port = Port()
         val core = Core()
         val power = PowerCore()
@@ -154,7 +166,7 @@ class MqttControllerTest {
             ),
             settingsStore = settingsStore,
             secretStore = secrets,
-            connector = { o, e -> Client(e, o, gate).also { clients += it } },
+            connector = { o, e -> Client(e, o, gate, shows).also { clients += it } },
             core = core,
             now = { scope.testScheduler.currentTime },
             elapsed = { scope.testScheduler.currentTime },
@@ -285,6 +297,159 @@ class MqttControllerTest {
         }
     }
 
+    @Test fun `a password shown in the setup stays out of use until Connect`() = runTest {
+        val r = Rig(this, on)
+        r.controller.start()
+        runCurrent()
+        assertEquals("pw-made-1", r.controller.madePassword(fresh = false) { "pw-made-1" })
+        assertEquals("pw-made-1", r.controller.madePassword(fresh = false) { "pw-made-2" })
+        assertEquals("pw-made-3", r.controller.madePassword(fresh = true) { "pw-made-3" })
+        // A restart of the link still signs in with the one in use.
+        r.controller.reconnect()
+        runCurrent()
+        assertEquals(listOf(password, password), r.clients.map { it.options.password })
+        assertEquals(password, r.secrets.value.password)
+        // Not stored: nothing changes, neither the broker nor the password.
+        r.secrets.saves = false
+        assertEquals(MqttConnectResult.NotStored, r.controller.connect(MqttPasswordChoice.Made("pw-made-3")) { it.copy(host = "other.local") })
+        runCurrent()
+        assertEquals("broker.local", r.controller.settings.value.host)
+        assertEquals(2, r.clients.size)
+        r.secrets.saves = true
+        assertTrue(r.controller.connect(MqttPasswordChoice.Made("pw-made-3")) { it.copy(host = "other.local") } is MqttConnectResult.Connecting)
+        runCurrent()
+        assertEquals("other.local" to "pw-made-3", r.clients.last().options.let { it.host to it.password })
+        assertNull(r.secrets.value.pending)
+    }
+
+    // ── What stays with its broker ───────────────────────────────────────
+
+    @Test fun `a kept password goes to no other broker, whatever the setup asks`() = runTest {
+        val made = Rig(this, on)
+        made.controller.start()
+        runCurrent()
+        val kept = MqttPasswordChoice.Kept
+        for (move in listOf<(MqttShellSettings) -> MqttShellSettings>({ it.copy(host = "other.local") }, { it.copy(port = 1884) }, { it.copy(host = "other.local", port = 8883, tls = true) })) {
+            assertEquals(MqttConnectResult.NoPassword, made.controller.connect(kept, move))
+            // Nor the one shown in the setup.
+            assertEquals(MqttConnectResult.NoPassword, made.controller.connect(MqttPasswordChoice.Made(password), move))
+        }
+        // A password Crema made isn't the user's own.
+        assertEquals(MqttConnectResult.NoPassword, made.controller.connect(kept) { it.copy(signIn = MqttSignIn.Own, username = "placeholder") })
+        runCurrent()
+        assertEquals(1, made.clients.size)
+        assertEquals("broker.local", made.controller.settings.value.host)
+        // The same host, encrypted from now on, may keep it; then never in the clear again.
+        assertTrue(made.controller.connect(kept) { it.copy(port = 8883, tls = true) } is MqttConnectResult.Connecting)
+        runCurrent()
+        assertEquals(password, made.clients.last().options.password)
+        assertEquals(MqttConnectResult.NoPassword, made.controller.connect(kept) { it.copy(port = 1883, tls = false) })
+    }
+
+    @Test fun `commands go off with another broker or no sign-in, on every path`() = runTest {
+        val r = Rig(this, on)
+        r.controller.start()
+        runCurrent()
+        fun allow() {
+            r.controller.update { it.copy(publish = it.publish.copy(commands = true)) }
+            runCurrent()
+            assertTrue(r.controller.settings.value.publish.commands)
+        }
+        allow()
+        // The same broker again, and encrypted: they stay.
+        assertEquals(MqttConnectResult.Connecting(commandsWentOff = false), r.controller.connect(typed("pw-2")) { it.copy(port = 8883, tls = true) })
+        runCurrent()
+        assertTrue(r.controller.settings.value.publish.commands)
+        assertEquals(MqttConnectResult.Connecting(commandsWentOff = true), r.controller.connect(typed("pw-3")) { it.copy(host = "other.local") })
+        runCurrent()
+        assertFalse(r.controller.settings.value.publish.commands)
+        assertFalse(r.clients.last().options.host == "broker.local")
+        allow()
+        assertEquals(MqttConnectResult.Connecting(commandsWentOff = true), r.controller.connect(MqttPasswordChoice.None) { it.copy(signIn = MqttSignIn.None) })
+        runCurrent()
+        assertFalse(r.controller.settings.value.publish.commands)
+        allow()
+        // Not only the setup: any change of the address.
+        r.controller.update { it.copy(host = "third.local") }
+        runCurrent()
+        assertFalse(r.controller.settings.value.publish.commands)
+    }
+
+    // ── The certificate question ─────────────────────────────────────────
+
+    private val tls = on.copy(port = 8883, tls = true)
+
+    private fun TestScope.asked(shows: String, trusted: MqttTrust? = null): Pair<Rig, MqttLinkStatus.Untrusted> {
+        val r = Rig(this, tls.copy(trusted = trusted), broker = tls.broker)
+        r.shows = shows
+        r.controller.start()
+        runCurrent()
+        return r to r.controller.link.status.value as MqttLinkStatus.Untrusted
+    }
+
+    @Test fun `trust saves the certificate for its broker and connects, and another one asks again`() = runTest {
+        val (r, question) = asked("AA:01")
+        assertFalse(question.changed)
+        // It waits for the answer, without trying again.
+        testScheduler.advanceTimeBy(600_000)
+        runCurrent()
+        assertEquals(1, r.clients.size)
+        r.controller.trust(question)
+        runCurrent()
+        assertEquals(MqttTrust("broker.local", 8883, "AA:01"), r.settingsStore.value.trusted)
+        assertTrue(r.controller.link.status.value is MqttLinkStatus.Connected)
+        // The broker shows another: the old and the new are both there to compare.
+        r.shows = "BB:02"
+        r.controller.reconnect()
+        runCurrent()
+        val changed = r.controller.link.status.value as MqttLinkStatus.Untrusted
+        assertEquals("BB:02" to "AA:01", changed.fingerprint to changed.trusted)
+        assertEquals("AA:01", r.settingsStore.value.trusted?.fingerprint)
+    }
+
+    @Test fun `a certificate trusted for another broker counts for nothing`() = runTest {
+        for (other in listOf(MqttTrust("other.local", 8883, "AA:01"), MqttTrust("broker.local", 8884, "AA:01"))) {
+            val (r, question) = asked("AA:01", trusted = other)
+            assertFalse(question.changed)
+            assertNull(r.clients.last().options.tls?.trustedFingerprint)
+        }
+    }
+
+    @Test fun `a late Trust saves nothing once MQTT is off, erased or moved`() = runTest {
+        val ends = listOf<suspend (Rig) -> Unit>(
+            { it.controller.update { s -> s.copy(enabled = false) } },
+            { it.controller.eraseStored() },
+            { it.controller.update { s -> s.copy(host = "other.local") } },
+            { it.controller.update { s -> s.copy(port = 8884) } },
+            { it.controller.update { s -> s.copy(tls = false) } },
+        )
+        for (end in ends) {
+            val (r, question) = asked("AA:01")
+            end(r)
+            runCurrent()
+            assertTrue(r.controller.link.status.value !== question)
+            r.controller.trust(question)
+            runCurrent()
+            assertNull(r.controller.settings.value.trusted)
+            assertNull(r.settingsStore.value.trusted)
+        }
+        // The broker shows another certificate by now: the answer was about the old one.
+        val (moved, old) = asked("AA:01")
+        moved.shows = "BB:02"
+        moved.controller.reconnect()
+        runCurrent()
+        moved.controller.trust(old)
+        runCurrent()
+        assertNull(moved.settingsStore.value.trusted)
+        assertEquals("BB:02", (moved.controller.link.status.value as MqttLinkStatus.Untrusted).fingerprint)
+        // Tapped before the change got through: still nothing.
+        val (r, question) = asked("AA:01")
+        r.controller.update { it.copy(enabled = false) }
+        r.controller.trust(question)
+        runCurrent()
+        assertNull(r.settingsStore.value.trusted)
+    }
+
     @Test fun `any change of the settings ends a command waiting for its write`() = runTest {
         val r = Rig(this, on)
         r.controller.start()
@@ -304,7 +469,7 @@ class MqttControllerTest {
         val r = Rig(this, on)
         r.controller.start()
         runCurrent()
-        assertTrue(r.controller.keepPassword("pw-placeholder-2", broker))
+        assertTrue(r.controller.connect(typed("pw-placeholder-2")) { it } is MqttConnectResult.Connecting)
         runCurrent()
         assertEquals(listOf(password, "pw-placeholder-2"), r.clients.map { it.options.password })
         // Nothing changed: no restart.
@@ -327,7 +492,7 @@ class MqttControllerTest {
             assertEquals(1, r.clients.size)
             assertEquals(MqttLinkStatus.Off, r.controller.link.status.value)
             // Confirmed for the new one.
-            r.controller.keepPassword(password, r.controller.settings.value.broker)
+            r.controller.connect(typed(password)) { it }
             runCurrent()
             assertEquals(2, r.clients.size)
         }

@@ -44,7 +44,7 @@ import { summarize as summarizeShot } from './summary';
 /** What the adapter uses of a stage-2 client. */
 export type SqliteClient = Pick<
 	HistoryDbClient,
-	'read' | 'write' | 'status' | 'onStatus' | 'onChange' | 'importLate' | 'recover' | 'snapshot' | 'snapshotInfo'
+	'read' | 'write' | 'status' | 'onStatus' | 'onChange' | 'onRecipeBusy' | 'importLate' | 'recover' | 'snapshot' | 'snapshotInfo'
 >;
 
 /** How long `open` waits for the owner to answer before the store is `unavailable`. */
@@ -73,6 +73,7 @@ export function unavailableClient(why: string): SqliteClient {
 		status: { health: 'unavailable', reason: STAGE_UNKNOWN, message: `Shot history isn't available this time (${why}).`, owner: null, ownerHere: false },
 		onStatus: () => () => {},
 		onChange: () => () => {},
+		onRecipeBusy: () => () => {},
 		read: refuse,
 		write: refuse,
 		importLate: refuse,

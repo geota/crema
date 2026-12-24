@@ -1,6 +1,7 @@
 package coffee.crema.mqtt
 
 import android.content.Context
+import coffee.crema.core.MqttBrokerCarry
 import coffee.crema.core.MqttSettings
 import coffee.crema.persist.SafeLoad
 import coffee.crema.persist.eraseStore
@@ -47,10 +48,12 @@ data class MqttShellSettings(
     /** The broker's host name or address. */
     val host: String = "",
     val port: Int = DEFAULT_PORT,
-    /** TLS, trusting the system CAs or [trustedFingerprint]. */
+    /** The setup's search listed it, rather than the user typing its address. */
+    val foundHere: Boolean = false,
+    /** TLS, trusting the system CAs or the certificate in [trusted]. */
     val tls: Boolean = false,
-    /** The SHA-256 fingerprint of a self-signed certificate the user trusted (`AA:BB:…`). */
-    val trustedFingerprint: String? = null,
+    /** The certificate the user trusted by its fingerprint, and for which broker. */
+    val trusted: MqttTrust? = null,
     val signIn: MqttSignIn = MqttSignIn.Generated,
     /** The username for an own sign-in; [GENERATED_USERNAME] for a generated one. */
     val username: String = "",
@@ -59,6 +62,9 @@ data class MqttShellSettings(
 ) {
     /** The broker these settings name. */
     val broker: MqttBroker get() = MqttBroker(host.trim().lowercase(java.util.Locale.ROOT), port, tls)
+
+    /** The fingerprint the user trusted for this broker, or null: one trusted for another host or port doesn't count. */
+    val trustedFingerprint: String? get() = trusted?.takeIf { tls && it.host == broker.host && it.port == port }?.fingerprint
 
     /** The username this sign-in sends, or null. */
     val signInUsername: String?
@@ -98,11 +104,25 @@ internal fun MqttShellSettings.checked(core: MqttCoreBridges = MqttCore): MqttSh
     return copy(
         host = host.takeIf { it.length <= MAX_HOST } ?: d.host,
         port = port.takeIf { it in 1..65535 } ?: d.port,
-        trustedFingerprint = trustedFingerprint?.takeIf { it.length <= MAX_FINGERPRINT },
+        trusted = trusted?.takeIf { it.host.length <= MAX_HOST && it.fingerprint.length <= MAX_FINGERPRINT },
         username = username.takeIf { it.length <= MAX_USERNAME } ?: d.username,
         // Picks aren't a choice: never taken from what was stored.
         publish = (publish.takeIf { core.check(it) == null } ?: d.publish).copy(profilePicks = d.publish.profilePicks),
     )
+}
+
+/** What moving from [was]'s broker and sign-in to these keeps (the core's rule). */
+internal fun MqttShellSettings.carriedFrom(was: MqttShellSettings): MqttBrokerCarry =
+    MqttCore.carry(was.broker.takeIf { it.host.isNotEmpty() }, broker, was.signIn != MqttSignIn.None, signIn != MqttSignIn.None)
+
+/**
+ * These settings after [was], checked: another broker, or no sign-in any
+ * more, turns commands off. They were allowed for the one before (#827).
+ */
+internal fun MqttShellSettings.following(was: MqttShellSettings): MqttShellSettings {
+    val next = checked()
+    if (!next.publish.commands || (was.broker == next.broker && was.signIn == next.signIn) || next.carriedFrom(was).commands) return next
+    return next.copy(publish = next.publish.copy(commands = false))
 }
 
 private const val MAX_HOST = 253

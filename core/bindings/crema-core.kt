@@ -884,8 +884,8 @@ enum class SelectionNoticeKind(val string: String) {
 	/// The bag's linked profile isn't in this library: nothing was loaded.
 	@SerialName("linkedProfileMissing")
 	LinkedProfileMissing("linkedProfileMissing"),
-	/// A shot or a guided brew is in progress: the linked profile wasn't
-	/// loaded.
+	/// A shot or a guided brew is in progress, or an armed recipe keeps its
+	/// own: the linked profile wasn't loaded.
 	@SerialName("profileNotLoaded")
 	ProfileNotLoaded("profileNotLoaded"),
 }
@@ -8350,6 +8350,38 @@ data class ModeTargets (
 	val flushTempC: Float,
 	/// Flush duration, seconds. No machine-side value exists — QC → default.
 	val flushTimeS: Float
+)
+
+/// Where a broker is.
+@Serializable
+data class MqttBrokerAddress (
+	val host: String,
+	val port: UInt,
+	/// Whether the connection is encrypted.
+	val tls: Boolean,
+	/// The WebSocket path, on web.
+	val path: String? = null
+)
+
+/// What the new broker keeps from the old one.
+@Serializable
+data class MqttBrokerCarry (
+	/// The kept password may go to it; else it is typed again, or a new one made.
+	val password: Boolean,
+	/// The commands switch stays as it is; else it goes off.
+	val commands: Boolean
+)
+
+/// [`mqtt_broker_carry`]'s request: the broker and sign-in before and after.
+@Serializable
+data class MqttBrokerChange (
+	/// The broker confirmed before; `None` with none.
+	val from: MqttBrokerAddress? = null,
+	val to: MqttBrokerAddress,
+	/// Whether Crema signed in (with a password) before.
+	val signedIn: Boolean,
+	/// Whether it signs in now.
+	val signsIn: Boolean
 )
 
 /// The MQTT settings the core reads. No credentials: the shells keep the

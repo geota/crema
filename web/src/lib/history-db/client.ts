@@ -243,6 +243,7 @@ export class HistoryDbClient {
 	#drainAgain = false;
 	readonly #statusListeners = new Set<(s: ClientStatus) => void>();
 	readonly #changeListeners = new Set<(c: ChangeSet) => void>();
+	readonly #busyListeners = new Set<() => void>();
 	readonly #unlisten: (() => void)[] = [];
 
 	constructor(o: ClientOptions) {
@@ -265,6 +266,12 @@ export class HistoryDbClient {
 		this.#diagnostics.push(line);
 		if (this.#diagnostics.length > 50) this.#diagnostics.shift();
 		console.warn(`history-db: ${line}`);
+	}
+
+	/** The owner refused a write because a recipe change goes first (`recipeBusy`): it's sent again, and may be given up. */
+	onRecipeBusy(f: () => void): () => void {
+		this.#busyListeners.add(f);
+		return () => this.#busyListeners.delete(f);
 	}
 
 	onStatus(f: (s: ClientStatus) => void): () => void {
@@ -576,6 +583,7 @@ export class HistoryDbClient {
 				// as a no-op that consumes the seq (`#giveUp`).
 				p.answered = true;
 				p.lastError = r.error;
+				if (r.error.code === 'recipeBusy') for (const f of this.#busyListeners) f();
 				// A given-up write's no-op failed too: the write hasn't landed.
 				if (p.origin) {
 					p.origin.lastError ??= r.error;

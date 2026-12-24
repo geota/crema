@@ -140,6 +140,9 @@ import coffee.crema.ui.components.decentAccountSummary
  * "render the structure, wire the source later" policy the PWA uses.
  */
 
+/** Sharing › Home automation (#827): a page of its own under Sharing. */
+internal const val HOME_AUTOMATION = "home-automation"
+
 private val SETTINGS_SECTIONS = listOf(
     Triple("machine", "sliders-horizontal", "Machine"),
     Triple("notifications", "bell", "Notifications"),
@@ -211,7 +214,7 @@ fun SettingsScreen(
                     Text("Settings", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.onSurface)
                 }
                 SETTINGS_SECTIONS.forEach { (id, icon, label) ->
-                    SetNavItem(icon, label, active == id) { active = id }
+                    SetNavItem(icon, label, active == id || (id == "sharing" && active == HOME_AUTOMATION)) { active = id }
                 }
             }
             Box(Modifier.width(1.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant))
@@ -1082,14 +1085,21 @@ fun SettingsScreen(
                                 )
                                 OtherIntegrationCard(
                                     icon = "house",
-                                    title = "Home Assistant",
-                                    sub = "Expose shot events as MQTT topics.",
+                                    title = "Home automation",
+                                    sub = "Publish the DE1 to your MQTT broker: Home Assistant, openHAB, Node-RED.",
                                     buttonIcon = "gear-six",
-                                    buttonLabel = "Configure in Advanced",
+                                    buttonLabel = "Open",
                                     modifier = Modifier.weight(1f).fillMaxHeight(),
+                                    onClick = { active = HOME_AUTOMATION },
                                 )
                             }
                         }
+                    }
+                    HOME_AUTOMATION -> {
+                        androidx.activity.compose.BackHandler { active = "sharing" }
+                        CremaButton(onClick = { active = "sharing" }, variant = CremaButtonVariant.Text, icon = "arrow-left", label = "Sharing")
+                        SetHead("Third-party", "Home automation", coffee.crema.ui.components.HOME_AUTOMATION_SUB)
+                        coffee.crema.ui.components.HomeAutomationPage(vm, ui) { title, content -> SetGroup(title, content) }
                     }
                     "calibration" -> {
                         SetHead("Accuracy", "Calibration", "Advanced — only adjust against a known reference.")
@@ -1917,6 +1927,8 @@ private fun OtherIntegrationCard(
     buttonIcon: String,
     buttonLabel: String,
     modifier: Modifier = Modifier,
+    /** Null: not built yet, so its button is disabled. */
+    onClick: (() -> Unit)? = null,
 ) {
     CremaCard(modifier) {
         Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1924,7 +1936,7 @@ private fun OtherIntegrationCard(
             Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
             Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.weight(1f))
-            CremaButton(onClick = {}, variant = CremaButtonVariant.Outlined, icon = buttonIcon, label = buttonLabel, enabled = false)
+            CremaButton(onClick = { onClick?.invoke() }, variant = CremaButtonVariant.Outlined, icon = buttonIcon, label = buttonLabel, enabled = onClick != null)
         }
     }
 }

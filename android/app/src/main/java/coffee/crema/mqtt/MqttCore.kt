@@ -1,5 +1,8 @@
 package coffee.crema.mqtt
 
+import coffee.crema.core.MqttBrokerAddress
+import coffee.crema.core.MqttBrokerCarry
+import coffee.crema.core.MqttBrokerChange
 import coffee.crema.core.MqttCommandRequest
 import coffee.crema.core.MqttDiscoveryRequest
 import coffee.crema.core.MqttInbound
@@ -75,6 +78,14 @@ open class MqttCoreBridges {
     open fun check(settings: MqttSettings): String? =
         runCatching { coffee.crema.core.mqttSettingsCheckJson(coreJson.encodeToString(MqttSettings.serializer(), settings)) }
             .exceptionOrNull()?.let { it.message ?: "Settings the core refuses" }
+
+    /** What moving from the broker [from] (null: none yet) to [to] keeps of the password and the commands switch. */
+    fun carry(from: MqttBroker?, to: MqttBroker, signedIn: Boolean = true, signsIn: Boolean = true): MqttBrokerCarry {
+        fun address(b: MqttBroker) = MqttBrokerAddress(host = b.host, port = b.port.toUInt(), tls = b.tls)
+        val change = MqttBrokerChange(from = from?.let(::address), to = address(to), signedIn = signedIn, signsIn = signsIn)
+        val json = coffee.crema.core.mqttBrokerCarryJson(coreJson.encodeToString(MqttBrokerChange.serializer(), change))
+        return coreJson.decodeFromString(MqttBrokerCarry.serializer(), json)
+    }
 
     private fun target(settings: MqttSettings, machineId: String): String =
         coreJson.encodeToString(MqttTarget.serializer(), MqttTarget(settings, machineId))

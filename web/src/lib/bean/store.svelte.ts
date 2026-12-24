@@ -1056,14 +1056,13 @@ export class BeanLibraryStore {
 
 	/**
 	 * Quick add (#621): save a new bag from the core's blank bag with what the
-	 * popover took, and make it the active bag. Not a favourite. Returns the
-	 * bag and the bag that was active before, for the "Added and made active ·
-	 * Undo" toast ({@link setActiveBean} back to it).
+	 * popover took. Not a favourite, and not selected: the caller makes it
+	 * active with the ordinary bag pick (`activateBean`).
 	 */
 	quickAdd(
 		name: string,
 		opts: { roasterName?: string; roastedOn?: string | null; bagSize?: number } = {}
-	): { bean: Bean; previousActiveId: string | null } {
+	): Bean {
 		assertOrdinaryLibraryWriter();
 		const bean = blankBean();
 		bean.name = name.trim() || 'New bean';
@@ -1076,10 +1075,8 @@ export class BeanLibraryStore {
 			bean.bagSize = opts.bagSize;
 			bean.remaining = opts.bagSize;
 		}
-		const previousActiveId = this.activeId;
 		this.upsertBean(bean);
-		this.setActiveBean(bean.id);
-		return { bean, previousActiveId };
+		return bean;
 	}
 
 	// ── Containers (#670) ────────────────────────────────────────────

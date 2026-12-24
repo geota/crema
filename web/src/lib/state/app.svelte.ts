@@ -1441,12 +1441,6 @@ export class CremaApp {
 		return this.localRecipe?.view ?? null;
 	}
 	/**
-	 * An armed run whose recipe was left for another pick (#1226, as Android's
-	 * `leaveArmed`). The core keeps it until the next arm replaces it, so its
-	 * pour must not start it. Null: none is.
-	 */
-	recipeLeftRunId: string | null = null;
-	/**
 	 * The pick gate (§3.4) on the core's own lock and run. Reactive to recipe
 	 * input; `null` when the core can't answer (callers refuse then).
 	 */
@@ -1458,6 +1452,42 @@ export class CremaApp {
 		} catch {
 			return null;
 		}
+	}
+	/**
+	 * What selecting a bag changes (`resolveBagSelection`), decided by the
+	 * core with its own run: an armed recipe that names its own profile keeps
+	 * it (#1307). `null` when this core can't be asked.
+	 */
+	resolveBagSelection(inputJson: string): string | null {
+		return this.core.resolveBagSelection?.(inputJson) ?? null;
+	}
+	/**
+	 * Make the pick `request` (X69): the core's gate decides it and ends the
+	 * run it leaves, then `make` changes the selection in the same turn. Not
+	 * in recipe input's queue, so nothing can start between the two. What the
+	 * core queued is saved after `make`, which may write the bean library:
+	 * the save fences that. Refused, nothing changed and `make` isn't called;
+	 * `null` when the core can't answer, which refuses too.
+	 */
+	commitPick(request: PickRequest, make: () => void): PickVerdict | RecipeRefusal | null {
+		const recipe = this.localRecipe;
+		if (!recipe || this.#disposed) return null;
+		let answer: ReturnType<RecipeCaptureCoordinator['commitPick']>;
+		try {
+			answer = recipe.commitPick(this.#recipeNow(), request);
+		} catch (e) {
+			this.state.log(`Pick not made: ${describeError(e)}`);
+			return null;
+		}
+		if ('refused' in answer) return answer;
+		try {
+			this.applyCoreOutput(answer.output);
+			if (answer.verdict.kind === 'allowed') make();
+		} finally {
+			recipe.wake();
+			this.#syncLocalRecipeTick();
+		}
+		return answer.verdict;
 	}
 	/**
 	 * Recipe document `docJson` before Start arms it, with the dose this cup
@@ -1489,8 +1519,6 @@ export class CremaApp {
 		const role = runWeighsOn(view);
 		const dose = role === DeviceRole.DoseScale;
 		if (dose && view?.phase === RunPhase.Armed) return null;
-		// An armed run left for another pick takes no reading: a pour would start it.
-		if (view?.phase === RunPhase.Armed && view.runId === this.recipeLeftRunId) return null;
 		const e = output.events.find((e) => e.type === (dose ? 'DoseScaleReading' : 'ScaleReading'));
 		if (e?.type !== 'DoseScaleReading' && e?.type !== 'ScaleReading') return null;
 		return { kind: 'reading', role, weightG: e.content.weight, flowGS: e.content.flow };

@@ -382,6 +382,15 @@ export function whenOrdinaryLibraryWritable(): Promise<void> {
 	if (ordinaryLibraryWritable()) return Promise.resolve();
 	return new Promise((resolve) => { writableWaiters.add(resolve); });
 }
+/** Settles once no recipe change waits and ordinary library writes go again,
+ * at once if so now: for a write that follows a pick. Right after the pick
+ * the library may still look writable, as the fence comes up in a moment. */
+export async function whenRecipeChangesSaved(): Promise<void> {
+	while (recipeChangesWaiting() || !ordinaryLibraryWritable()) {
+		if (ordinaryLibraryWritable()) await new Promise((r) => setTimeout(r, 0));
+		else await whenOrdinaryLibraryWritable();
+	}
+}
 export function runCommittedLibraryEffect(effect: () => void): void {
 	if (!localCapture || committedLibraryEffect) throw new Error('Committed effect requires the local recipe writer');
 	committedLibraryEffect = true;
