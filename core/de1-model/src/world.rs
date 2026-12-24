@@ -3855,6 +3855,10 @@ impl World {
         if self.read_only && (drives_machine || (who == Who::Core && !out.commands.is_empty())) {
             self.violate(Invariant::MirrorNeverWrites, format!("{:?}", out.commands));
         }
+        let pours_water = out.commands.iter().any(|c| {
+            matches!(c, Command::WriteCharacteristic { target: WriteTarget::De1RequestedState, data }
+                if data.first() == Some(&requested_state(MachineState::HotWater)))
+        });
         for event in &out.events {
             self.watch_event(event);
         }
@@ -3932,9 +3936,11 @@ impl World {
                             Some(Write {
                                 idle_only: target == WriteTarget::De1ShotSettingsWhenIdle,
                                 // The core holds an ordinary packet while an
-                                // idle-only one is unreported (#1095): none is
-                                // built behind one, so only a reorder races.
-                                raced: false,
+                                // idle-only one is unreported (#1095), but a
+                                // hot-water pour's goes anyway, for its dose:
+                                // the core marks the two raced and settles
+                                // the timeout on the next Idle (#1192).
+                                raced: pours_water && self.lane.holds_idle_only(),
                                 requested: None,
                                 settings: Some(data),
                                 profile: None,
@@ -4190,6 +4196,10 @@ impl World {
                 let water_leg = match *reason {
                     StopReason::FlowEstimate => true,
                     StopReason::Volume => self.limit_free,
+                    // The user's max time, coming before the water leg a
+                    // blind shot waits for: a sooner stop than that leg's
+                    // own is no later than it may be (#1192).
+                    StopReason::MaxTime => self.blind_due,
                     _ => false,
                 };
                 let late_tolerance = if water_leg {
