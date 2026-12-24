@@ -9,6 +9,7 @@ const ID: &str = "de1-0042";
 fn settings() -> MqttSettings {
     MqttSettings {
         commands: true,
+        profile_picks: true,
         ..MqttSettings::default()
     }
 }
@@ -423,6 +424,37 @@ fn with_commands_off_no_control_is_announced() {
     assert_eq!(config(&publications, "profile_select"), None);
     let on = ha_discovery(&settings(), ID, &machine(), &pinned()).unwrap();
     assert!(config(&on, "power").is_some());
+}
+
+/// A shell that doesn't offer picks (#828): no select, no subscription, and
+/// a message that comes anyway is refused. Power and the profile's own state
+/// stay.
+#[test]
+fn without_picks_offered_only_the_current_profile_is_published() {
+    assert!(!MqttSettings::default().profile_picks);
+    let s = MqttSettings {
+        profile_picks: false,
+        ..settings()
+    };
+    let publications = ha_discovery(&s, ID, &machine(), &pinned()).unwrap();
+    assert_eq!(config(&publications, "profile_select"), None);
+    assert!(config(&publications, "profile").is_some());
+    assert!(config(&publications, "power").is_some());
+    let state: Value = serde_json::from_str(&state_payload(&s, &inputs())).unwrap();
+    assert_eq!(state["profile"], json!("Example Profile"));
+    let topics = mqtt_subscriptions(&s, ID).unwrap();
+    assert!(topics.contains(&format!("crema/{ID}/power/set")));
+    assert!(!topics.contains(&format!("crema/{ID}/profile/set")));
+    let idle = at(MachineState::Idle, MqttReadiness::Ready);
+    let topic = format!("crema/{ID}/profile/set");
+    let pick = |retained| {
+        parse_mqtt_command(&s, ID, &idle, &pinned(), &topic, b"Other Profile", retained).unwrap()
+    };
+    assert_eq!(
+        refused(&pick(false)),
+        Some("Crema doesn't take profile picks from a hub")
+    );
+    assert!(matches!(pick(true), MqttInbound::Ignored { .. }));
 }
 
 #[test]
@@ -961,6 +993,40 @@ fn power_never_maps_to_the_remotes_plain_wake_or_sleep() {
     }
 }
 
+#[test]
+fn a_shell_refusal_is_the_same_event_as_the_cores() {
+    let idle = inputs();
+    let topic = format!("crema/{ID}/profile/set");
+    let MqttInbound::Refused {
+        publication: core, ..
+    } = command(&idle, "profile/set", "")
+    else {
+        panic!("not refused");
+    };
+    let shell = mqtt_command_refused(&settings(), ID, &topic, "No profile name")
+        .unwrap()
+        .unwrap();
+    assert_eq!(shell, core);
+    let event: Value = serde_json::from_str(
+        &mqtt_command_refused(&settings(), ID, &topic, "Finish the brew")
+            .unwrap()
+            .unwrap()
+            .payload,
+    )
+    .unwrap();
+    assert_eq!(
+        event,
+        json!({"type": "command_refused", "event_type": "command_refused", "command": "profile/set", "reason": "Finish the brew"})
+    );
+    // Not a command topic: nothing to publish.
+    let state = format!("crema/{ID}/state");
+    assert_eq!(
+        mqtt_command_refused(&settings(), ID, &state, "x").unwrap(),
+        None
+    );
+    assert!(mqtt_command_refused(&settings(), "BAD ID", &topic, "x").is_err());
+}
+
 // ----- password -----
 
 #[test]
@@ -1037,4 +1103,29 @@ fn the_json_bridges_round_trip() {
     assert_eq!(mqtt_settings_check_json("{}").unwrap(), "null");
     assert!(mqtt_settings_check_json(r##"{"baseTopic":"#"}"##).is_err());
     assert!(mqtt_publications_json("{").is_err());
+}
+
+#[test]
+fn only_a_mac_is_normalised_anything_else_is_hashed_verbatim() {
+    let mac = machine_id(None, Some("aa:bb:cc:dd:ee:ff")).unwrap();
+    assert_eq!(machine_id(None, Some("AA-BB-CC-DD-EE-FF")).unwrap(), mac);
+    assert_eq!(machine_id(None, Some("aabbccddeeff")).unwrap(), mac);
+    // Chromium's opaque ids: case and non-hex characters count.
+    let a = machine_id(None, Some("qQ3+aB/cDeF0GhIjKlMnOp==")).unwrap();
+    assert_ne!(
+        machine_id(None, Some("Qq3+Ab/CdEf0gHiJkLmNoP==")).unwrap(),
+        a
+    );
+    assert_ne!(
+        machine_id(None, Some("qQ3/aB+cDeF0GhIjKlMnOp==")).unwrap(),
+        a
+    );
+    assert_ne!(
+        machine_id(None, Some("xQ3+aB/cDeF0GhIjKlMnOp==")).unwrap(),
+        a
+    );
+    assert!(check_machine_id(&a).is_ok());
+    // Not a MAC, though only its hex digits would be.
+    assert_ne!(machine_id(None, Some("aa:bb:cc:dd:ee:ff:00")).unwrap(), mac);
+    assert_eq!(machine_id(None, Some("")), None);
 }

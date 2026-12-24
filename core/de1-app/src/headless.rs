@@ -123,15 +123,25 @@ impl CremaCore {
     /// Put an idle DE1 to sleep, one way, at the core's `now`: see the
     /// module docs. Unguarded: the core sends it itself once admitted.
     pub fn headless_sleep(&mut self, now: Duration) -> (HeadlessOutcome, CoreOutput) {
+        self.headless_sleep_until(now, None).pair()
+    }
+
+    /// [`headless_sleep`](Self::headless_sleep) standing until the core's
+    /// `until` (default [`POWER_ASK_TTL`] from `now`), with the intent it
+    /// became, so its asker can withdraw it ([`CremaCore::cancel_power`]).
+    pub fn headless_sleep_until(
+        &mut self,
+        now: Duration,
+        until: Option<Duration>,
+    ) -> HeadlessAnswer {
         self.headless_ask(
             now,
             PowerAction::Sleep,
             PowerSource::User,
             false,
             None,
-            None,
+            until,
         )
-        .pair()
     }
 
     /// Ask a guarded one-way sleep standing until the core's `until`

@@ -294,6 +294,7 @@ function watchingSetup() {
 		ble,
 		recorder,
 		characteristic,
+		service,
 		drop: () => {
 			gatt.connected = false;
 			target.dispatchEvent(new Event('gattserverdisconnected'));
@@ -918,6 +919,29 @@ describe('BleDevice write and writeIf share one body (V3 #10)', () => {
 		await expect(t.ble.writeIf('a000', 'a00d', new Uint8Array([1]), () => false)).resolves.toBe(false);
 		expect(t.characteristic.writeValueWithResponse).not.toHaveBeenCalled();
 		t.ble.disconnect();
+	});
+
+	it('the guard is the last thing before the write: a change during the lookup refuses it (#1295 review)', async () => {
+		for (const urgent of [false, true]) {
+			const t = watchingSetup();
+			t.script.ok = true;
+			await t.ble.connectGatt();
+			// The first write of a link looks the characteristic up; the
+			// DE1 reports a new state while it does.
+			let stillAsleep = true;
+			t.service.getCharacteristic.mockImplementationOnce(async () => {
+				stillAsleep = false;
+				return t.characteristic;
+			});
+			const settled = vi.fn();
+			const written = urgent
+				? t.ble.writeUrgent('a000', 'a00d', new Uint8Array([2]), () => stillAsleep)
+				: t.ble.writeIf('a000', 'a00d', new Uint8Array([2]), () => stillAsleep, settled);
+			await expect(written).resolves.toBe(false);
+			expect(t.characteristic.writeValueWithResponse).not.toHaveBeenCalled();
+			expect(settled).not.toHaveBeenCalled();
+			t.ble.disconnect();
+		}
 	});
 
 	it('writeIf is bounded like write(): a hung write times out, settles false and drops the link', async () => {

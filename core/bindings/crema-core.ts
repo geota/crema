@@ -8070,10 +8070,17 @@ export interface MqttSettings {
 	/** `…/live` during a shot, steam, water and flush: opt-in. */
 	live: boolean;
 	/**
-	 * Commands from the broker (power, profile): off until the user turns
-	 * them on (B5).
+	 * Commands from the broker (power, and profile picks where the shell
+	 * offers them): off until the user turns them on (B5).
 	 */
 	commands: boolean;
+	/**
+	 * Whether this shell offers profile picks from the broker: the select
+	 * and its `profile/set` topic. Not a user's choice. Off until a shell can
+	 * keep a pick's authority up to the profile's write, so a deferred or
+	 * retried upload can't outlive the commands switch (#828).
+	 */
+	profilePicks: boolean;
 	/** Bean and profile names in what Crema publishes. */
 	includeNames: boolean;
 }
@@ -8383,6 +8390,14 @@ export interface MqttPublished {
 	memory: MqttMemory;
 	/** When to call again for a change the throttle held back. */
 	dueAtMs?: number;
+}
+
+/** A command the shell refused after [`parse_mqtt_command`] let it through. */
+export interface MqttRefusalRequest {
+	settings: MqttSettings;
+	machineId: string;
+	topic: string;
+	reason: string;
 }
 
 /** The settings and the machine they publish for. */

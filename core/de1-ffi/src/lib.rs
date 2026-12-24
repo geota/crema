@@ -7930,6 +7930,18 @@ pub fn parse_mqtt_command_json(request_json: String) -> Result<String, CremaErro
     de1_mqtt::parse_mqtt_command_json(&request_json).map_err(CremaError::from)
 }
 
+/// An `MqttRefusalRequest` in; the `command_refused` publication for a
+/// command the shell's own gates refused, or `null` for a topic that isn't a
+/// command topic.
+///
+/// # Errors
+///
+/// Returns a [`CremaError`] on malformed input or settings that aren't valid.
+#[uniffi::export]
+pub fn mqtt_command_refused_json(request_json: String) -> Result<String, CremaError> {
+    de1_mqtt::mqtt_command_refused_json(&request_json).map_err(CremaError::from)
+}
+
 /// The broker password Crema makes, from 20 bytes of the platform's secure
 /// random source (`SecureRandom`), as `xxxx-xxxx-xxxx-xxxx-xxxx`.
 ///

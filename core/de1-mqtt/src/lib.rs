@@ -11,7 +11,8 @@
 //! - [`ha_discovery`] and [`ha_discovery_removal`]: Home Assistant's
 //!   configs, with entity ids the community card reads.
 //! - [`mqtt_subscriptions`] and [`parse_mqtt_command`]: power and a pinned
-//!   profile, off until the user turns commands on (B5).
+//!   profile (where the shell offers picks), off until the user turns
+//!   commands on (B5).
 //! - [`format_broker_password`]: the password Crema makes (B4).
 //!
 //! Each has a `_json` twin for the FFI and wasm bridges.
@@ -22,7 +23,10 @@ mod password;
 mod publish;
 mod settings;
 
-pub use command::{MAX_PAYLOAD, MqttCommand, MqttInbound, mqtt_subscriptions, parse_mqtt_command};
+pub use command::{
+    MAX_PAYLOAD, MqttCommand, MqttInbound, mqtt_command_refused, mqtt_subscriptions,
+    parse_mqtt_command,
+};
 pub use discovery::{
     MAX_SELECT_OPTIONS, MqttMachine, MqttPinnedProfile, ha_discovery, ha_discovery_removal,
     ha_status_topic,
