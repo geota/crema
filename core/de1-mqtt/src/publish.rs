@@ -7,7 +7,8 @@
 //! (re)connect it passes [`MqttMemory::default`], so everything retained goes
 //! out again.
 
-use de1_domain::{ShotEffectsInput, shot_effects};
+use de1_domain::visualizer_wire::format_iso_datetime_ms;
+use de1_domain::{ShotEffectsInput, brew_ratio, shot_effects};
 use de1_protocol::{MachineState, SubState};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -130,15 +131,22 @@ pub struct MqttCompletedShot {
     /// `ShotCompleted`'s facts: only a shot whose webhook fires publishes,
     /// so never a replay or a remote's copy.
     pub effects: ShotEffectsInput,
-    /// ISO-8601 UTC.
-    pub ended_at: String,
+    /// When it finished, Unix epoch ms.
+    #[typeshare(serialized_as = "U64")]
+    pub completed_at_ms: u64,
+    /// The recorded shot's own profile and bag, never the ones active now.
     pub profile: Option<String>,
     pub bean: Option<String>,
     pub dose_g: Option<f32>,
+    /// The weighed yield; an estimate isn't one.
     pub yield_g: Option<f32>,
     pub duration_s: Option<f32>,
-    pub ratio: Option<f32>,
+    /// The stored shot's `stop_reason`, as it is stored (`Weight`, …).
     pub stop_reason: Option<String>,
+    /// The stored shot's `stop_estimated`.
+    pub stop_estimated: bool,
+    /// The stored shot's `stop_by_scale_button`.
+    pub stop_by_scale_button: bool,
 }
 
 /// One live sample, for `…/live`.
@@ -196,7 +204,9 @@ pub struct MqttInputs {
     pub filter_due: Option<bool>,
     /// The machine error showing now, if any.
     pub machine_error: Option<String>,
-    /// The shot that just completed, until the shell drops it.
+    /// The shot that just completed. The shell passes it once, while the
+    /// broker link it finished on is up: one that ended while the broker
+    /// was away is dropped, never sent late.
     pub completed_shot: Option<MqttCompletedShot>,
     /// The newest live sample, while something pours.
     pub live: Option<MqttLiveSample>,
@@ -423,18 +433,33 @@ fn shot_payload(settings: &MqttSettings, shot: &MqttCompletedShot) -> String {
             Value::Null
         }
     };
+    let stop = if shot.stop_by_scale_button {
+        Some("scale_button".to_string())
+    } else {
+        shot.stop_reason.as_deref().map(|r| {
+            if shot.stop_estimated {
+                "estimated_weight".to_string()
+            } else {
+                snake(r)
+            }
+        })
+    };
+    let ratio = shot
+        .dose_g
+        .zip(shot.yield_g)
+        .and_then(|(dose, yield_g)| brew_ratio(dose, yield_g));
     json!({
         // Home Assistant's event entity reads its type from here.
         "event_type": "shot_completed",
         "id": shot.id,
-        "ended_at": shot.ended_at,
+        "ended_at": format_iso_datetime_ms(i64::try_from(shot.completed_at_ms).unwrap_or(i64::MAX)),
         "profile": name(&shot.profile),
         "bean": name(&shot.bean),
         "dose_g": opt(shot.dose_g.map(tenth)),
         "yield_g": opt(shot.yield_g.map(tenth)),
         "duration_s": opt(shot.duration_s.map(tenth)),
-        "ratio": opt(shot.ratio.map(tenth)),
-        "stop_reason": shot.stop_reason,
+        "ratio": opt(ratio.map(tenth)),
+        "stop_reason": stop,
     })
     .to_string()
 }

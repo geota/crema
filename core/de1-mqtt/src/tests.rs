@@ -212,15 +212,65 @@ fn shot(replay: bool, recorded_here: bool) -> MqttCompletedShot {
             recorded_here,
             replay,
         },
-        ended_at: "2026-11-28T07:41:12Z".into(),
+        completed_at_ms: 1_795_851_672_000,
         profile: Some("Example Profile".into()),
-        bean: None,
+        bean: Some("Example Bag".into()),
         dose_g: Some(18.0),
         yield_g: Some(39.64),
         duration_s: Some(31.2),
-        ratio: Some(2.2),
-        stop_reason: Some("weight".into()),
+        stop_reason: Some("Weight".into()),
+        stop_estimated: false,
+        stop_by_scale_button: false,
     }
+}
+
+#[test]
+fn the_shot_message_is_the_specs_and_hides_names_when_asked() {
+    let payload = |s: &MqttSettings, shot: MqttCompletedShot| -> Value {
+        let mut now = inputs();
+        now.completed_shot = Some(shot);
+        let out = mqtt_publications(s, ID, &MqttMemory::default(), &now).unwrap();
+        let p = out
+            .publications
+            .iter()
+            .find(|p| p.topic.ends_with("/shot"))
+            .unwrap();
+        assert!(!p.retain);
+        serde_json::from_str(&p.payload).unwrap()
+    };
+    let mut s = settings();
+    s.include_names = true;
+    let mut want = json!({
+        "event_type": "shot_completed",
+        "id": "shot-1",
+        "ended_at": "2026-11-28T07:41:12.000Z",
+        "profile": "Example Profile",
+        "bean": "Example Bag",
+        "dose_g": 18.0,
+        "yield_g": 39.6,
+        "duration_s": 31.2,
+        "ratio": 2.2,
+        "stop_reason": "weight",
+    });
+    assert_eq!(payload(&s, shot(false, true)), want);
+    s.include_names = false;
+    want["profile"] = Value::Null;
+    want["bean"] = Value::Null;
+    assert_eq!(payload(&s, shot(false, true)), want);
+
+    let stop = |reason: Option<&str>, estimated, scale_button| {
+        let shot = MqttCompletedShot {
+            stop_reason: reason.map(Into::into),
+            stop_estimated: estimated,
+            stop_by_scale_button: scale_button,
+            ..shot(false, true)
+        };
+        payload(&s, shot)["stop_reason"].clone()
+    };
+    assert_eq!(stop(Some("MaxTime"), false, false), "max_time");
+    assert_eq!(stop(Some("Weight"), true, false), "estimated_weight");
+    assert_eq!(stop(None, false, true), "scale_button");
+    assert_eq!(stop(None, false, false), Value::Null);
 }
 
 #[test]

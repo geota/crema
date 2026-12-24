@@ -1,6 +1,7 @@
 package coffee.crema.mqtt
 
 import coffee.crema.core.MqttCommand
+import coffee.crema.core.MqttCompletedShot
 import coffee.crema.core.MqttInputs
 import coffee.crema.core.MqttLastShot
 import coffee.crema.core.MqttMachine
@@ -356,6 +357,15 @@ class MqttController internal constructor(
     private fun stopPolling() {
         idPoll?.cancel()
         idPoll = null
+    }
+
+    /**
+     * A shot this device finished whose webhook fires: the `shot` topic, for
+     * the DE1 it ran on. One the broker can't take now is never sent later
+     * ([MqttLink.publishShot]).
+     */
+    fun noteShot(shot: MqttCompletedShot) {
+        scope.launch(dispatcher) { if (port.holdsDe1() && bound()) link.publishShot(shot) }
     }
 
     /** The connected DE1 is the one the link runs for. */

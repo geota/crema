@@ -220,6 +220,8 @@ class LibraryController(
     private val appendLog: (String) -> Unit,
     /** Send a webhook event (#661): the sender decides whether it goes out. */
     private val fireWebhook: (String, JsonObject) -> Unit = { _, _ -> },
+    /** The same finished shot for MQTT's `shot` topic (#827), when its webhook fires. */
+    private val mqttShot: (coffee.crema.core.MqttCompletedShot) -> Unit = {},
     /** A bag pick's grinder settings, for the core to send (GW3). */
     private val applyGrinderSettings: (coffee.crema.core.GrinderApplyTarget) -> Unit = {},
     /** What a grinder record's grinder is set to now, while connected and linked (GW3). */
@@ -1023,11 +1025,7 @@ class LibraryController(
         }
         if (effects.debit) onShotGround(shot.grinderId, dose)
         if (p["emptied"]?.jsonPrimitive?.content == "true") uiState().beans.firstOrNull { it.id == shot.bean?.beanId }?.let(::onBagEmptied)
-        if (effects.webhook) {
-            val ratio = if (dose != null && yieldG != null) coffee.crema.core.brewRatio(dose, yieldG) else null
-            fireWebhook("shotCompleted", coffee.crema.net.shotCompletedPayload(shot.profileName, shot.profileId, durationMs, yieldG,
-                shot.peakPressure, shot.peakTemp, ratio))
-        }
+        if (effects.webhook) announceShot(shot, ShotEffectsInput(disposition, recordedHere = true, replay = false), dose, durationMs, yieldG)
         if (effects.offerUndo) {
             discardedShot = shot to effects
             runCatching { bridge.releaseShotGrind(shot.id) }
@@ -1041,6 +1039,30 @@ class LibraryController(
         }
         scope.launch { persistSawModel() }
         scope.launch { persistFlowCalibration() }
+    }
+
+    /** The finished [shot]'s webhook (#661) and MQTT's `shot` topic (#827), which share the core's gate ([facts]). */
+    private fun announceShot(shot: StoredShot, facts: ShotEffectsInput, dose: Float?, durationMs: Long, yieldG: Float?) {
+        val ratio = if (dose != null && yieldG != null) coffee.crema.core.brewRatio(dose, yieldG) else null
+        fireWebhook(
+            "shotCompleted",
+            coffee.crema.net.shotCompletedPayload(shot.profileName, shot.profileId, durationMs, yieldG, shot.peakPressure, shot.peakTemp, ratio),
+        )
+        mqttShot(
+            coffee.crema.core.MqttCompletedShot(
+                id = shot.id,
+                effects = facts,
+                completedAtMs = shot.completedAtMs,
+                profile = shot.profileName,
+                bean = shot.bean?.name,
+                doseG = dose,
+                yieldG = yieldG,
+                durationS = durationMs / 1000f,
+                stopReason = shot.stopReason,
+                stopEstimated = shot.stopEstimated,
+                stopByScaleButton = shot.stopByScaleButton,
+            ),
+        )
     }
 
     private fun presentRecipeReceipt(receipt: RecipeEntryCut.Receipt) {
@@ -1063,9 +1085,8 @@ class LibraryController(
             val debit = physical["debit"] as? JsonObject
             val emptied = debit?.get("emptied")?.jsonPrimitive?.content == "true"
             if (emptied) uiState().beans.firstOrNull { it.id == shot.bean?.beanId }?.let(::onBagEmptied)
-            fireWebhook("shotCompleted", coffee.crema.net.shotCompletedPayload(shot.profileName, shot.profileId,
-                shot.durationMs, shot.yieldG, shot.peakPressure, shot.peakTemp,
-                if (dose != null && shot.yieldG != null) coffee.crema.core.brewRatio(dose, shot.yieldG) else null))
+            val disposition = if (ground != null) ShotDisposition.DiscardAborted else ShotDisposition.Record
+            announceShot(shot, ShotEffectsInput(disposition, recordedHere = true, replay = false), dose, shot.durationMs, shot.yieldG)
         }
         if (ground != null && receipt.abortProof != null && recipeFifo.canKeepDiscard) {
             discardedShot = null
@@ -5159,7 +5180,8 @@ class LibraryController(
             queueRecipeCompletion(recipeCapture, RecipePhysicalContext(ctx, fallback, facts))
             return
         }
-        val effects = shotEffects(disposition, recordedHere = !mirrored, replay = s.multiDevice.replayPrimary)
+        val facts = ShotEffectsInput(disposition, recordedHere = !mirrored, replay = s.multiDevice.replayPrimary)
+        val effects = shotEffects(facts.disposition, facts.recordedHere, facts.replay)
         // SkipCleaning: machine maintenance runs in the DE1's Espresso state, so a
         // cleaning/backflush profile would be recorded as a shot — skip the
         // capture entirely (no history row, no Visualizer, no bean debit;
@@ -5204,7 +5226,7 @@ class LibraryController(
         val assembled = runCatching {
             bridge.takeStoredShot(json.encodeToString(ShotCaptureContext.serializer(), ctx))
         }.onFailure { appendLog("Shot assembly failed: ${it.message}") }.getOrNull()
-        recordAssembledShot(assembled, s, effects, durationMs, yieldG, peakPressure, peakTemp, peakWeightG)
+        recordAssembledShot(assembled, s, facts, effects, durationMs, yieldG, peakPressure, peakTemp, peakWeightG)
         // A shot of a run the hub has closed already: its record gets the link.
         if (ctx.mirrorRun != null) s.mirror?.snapshot?.lastRun?.let { last -> scope.launch { keepMirrorRun(last) } }
     }
@@ -5246,6 +5268,7 @@ class LibraryController(
     private fun recordAssembledShot(
         assembled: String?,
         s: MainUiState,
+        facts: ShotEffectsInput,
         effects: coffee.crema.core.ShotEffects,
         durationMs: Long,
         yieldG: Float?,
@@ -5285,13 +5308,7 @@ class LibraryController(
         if (effects.debit) onShotGround(captured.grinderId, dose)
         val shot = captured.copy(bagDebitG = bagDebit)
         // Its webhook (#661), an aborted pull's too: the core's rule says whether this device sends it.
-        if (effects.webhook) {
-            val ratio = if (dose != null && yieldG != null) coffee.crema.core.brewRatio(dose, yieldG) else null
-            fireWebhook(
-                "shotCompleted",
-                coffee.crema.net.shotCompletedPayload(shot.profileName, shot.profileId, durationMs, yieldG, peakPressure, peakTemp, ratio),
-            )
-        }
+        if (effects.webhook) announceShot(shot, facts, dose, durationMs, yieldG)
         // Aborted-shot auto-discard (Decenza abortedshotclassifier.h:19-25,
         // validated over 882 shots): under 10 s of flow AND under 5 g in the
         // cup is an aborted pull, not a shot — it would only pollute history

@@ -1,6 +1,7 @@
 package coffee.crema.mqtt
 
 import coffee.crema.core.MqttCommand
+import coffee.crema.core.MqttCompletedShot
 import coffee.crema.core.MqttInbound
 import coffee.crema.core.MqttInputs
 import coffee.crema.core.MqttMachine
@@ -121,6 +122,9 @@ class MqttLink(
     private var connected = false
     private var connectedAt = 0L
 
+    /** When the session up now began, on the shots' (wall) clock. */
+    private var connectedAtMs = 0L
+
     /** What the session up now has still to read. */
     private var inbox: Channel<Message>? = null
 
@@ -192,6 +196,17 @@ class MqttLink(
         if (connected || config == null) return@withContext
         close()
         _status.value = MqttLinkStatus.Off
+    }
+
+    /**
+     * Publish a shot that just finished, now or never: one that finished
+     * while the broker was away is dropped, also when it is heard of only
+     * once the broker is back.
+     */
+    suspend fun publishShot(shot: MqttCompletedShot) = withContext(dispatcher) {
+        val c = client ?: return@withContext
+        val cfg = config ?: return@withContext
+        if (connected && sessionUp && shot.completedAtMs >= connectedAtMs) publishDiff(c, cfg, shot)
     }
 
     /**
@@ -287,6 +302,7 @@ class MqttLink(
         if (reachedAtMs == null) reachedAtMs = now()
         sessionUp = true
         connectedAt = elapsed()
+        connectedAtMs = now()
         inbox = messages
         onConnected(c, cfg, gen)
         // One at a time, in the order they came.
@@ -383,14 +399,14 @@ class MqttLink(
 
     private fun discoveryKeyOf(cfg: MqttLinkConfig, machine: MqttMachine) = "${cfg.settings}|${cfg.machineId}|$machine"
 
-    private fun publishDiff(c: MqttClientPort, cfg: MqttLinkConfig) {
+    private fun publishDiff(c: MqttClientPort, cfg: MqttLinkConfig, completedShot: MqttCompletedShot? = null) {
         try {
             if (cfg.settings.discovery && discoveryKeyOf(cfg, host.machine()) != discoveryKey) {
                 // The DE1's model or firmware changed: the device's facts move.
                 val entities = publishDiscovery(c, cfg)
                 if (_status.value is MqttLinkStatus.Connected) _status.value = MqttLinkStatus.Connected(entities)
             }
-            val out = core.publications(cfg.settings, cfg.machineId, memory, host.inputs(now()))
+            val out = core.publications(cfg.settings, cfg.machineId, memory, host.inputs(now()).copy(completedShot = completedShot))
             memory = out.memory
             out.publications.forEach(c::publish)
         } catch (e: Exception) {

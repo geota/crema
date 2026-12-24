@@ -8289,15 +8289,21 @@ export interface MqttCompletedShot {
 	 * so never a replay or a remote's copy.
 	 */
 	effects: ShotEffectsInput;
-	/** ISO-8601 UTC. */
-	endedAt: string;
+	/** When it finished, Unix epoch ms. */
+	completedAtMs: number;
+	/** The recorded shot's own profile and bag, never the ones active now. */
 	profile?: string;
 	bean?: string;
 	doseG?: number;
+	/** The weighed yield; an estimate isn't one. */
 	yieldG?: number;
 	durationS?: number;
-	ratio?: number;
+	/** The stored shot's `stop_reason`, as it is stored (`Weight`, …). */
 	stopReason?: string;
+	/** The stored shot's `stop_estimated`. */
+	stopEstimated: boolean;
+	/** The stored shot's `stop_by_scale_button`. */
+	stopByScaleButton: boolean;
 }
 
 /** One live sample, for `…/live`. */
@@ -8354,7 +8360,11 @@ export interface MqttInputs {
 	filterDue?: boolean;
 	/** The machine error showing now, if any. */
 	machineError?: string;
-	/** The shot that just completed, until the shell drops it. */
+	/**
+	 * The shot that just completed. The shell passes it once, while the
+	 * broker link it finished on is up: one that ended while the broker
+	 * was away is dropped, never sent late.
+	 */
 	completedShot?: MqttCompletedShot;
 	/** The newest live sample, while something pours. */
 	live?: MqttLiveSample;
