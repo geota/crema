@@ -12,11 +12,12 @@
  *   bundled; restore unzips them and replays each back into IndexedDB keyed by
  *   the bean id.
  *
- * Excluded from the bundle: Visualizer OAuth tokens (separate storage) and any
- * per-device state. The web has no persisted BLE address (Web Bluetooth
- * re-pairs each session), so the whole settings bundle is portable; it's tagged
- * `_shell: 'web'` so a restore only re-applies settings on a matching shell
- * (the cross-shell DATA still restores either way).
+ * Excluded from the bundle: Visualizer OAuth tokens and the MQTT broker
+ * password (separate storage), and any per-device state. The web has no
+ * persisted BLE address (Web Bluetooth re-pairs each session), so the whole
+ * settings bundle is portable; it's tagged `_shell: 'web'` so a restore only
+ * re-applies settings on a matching shell (the cross-shell DATA still
+ * restores either way).
  */
 
 import { exportBackupBundle, guardRestoredVisualizerPrefs, webhookRestoreHoldJson } from '#lib/wasm/de1_wasm.js';
@@ -49,6 +50,7 @@ import {
 	applyVisualizerSyncPrefs
 } from '#lib/visualizer/sync-config.js';
 import { getBeanImageStore, refForBean } from '#lib/bean/image-storage.js';
+import { getMqttSettings, mqttForBackup, type MqttBackup } from '#lib/mqtt/settings.svelte.js';
 import { webhookUrlVerdict } from '#lib/services/webhook-url.js';
 import { strToU8, strFromU8 } from 'fflate';
 import { writeZip } from '#lib/utils/zip.js';
@@ -411,6 +413,8 @@ export interface HeldForBackup {
 	profileMeta: { pinned: readonly string[]; hiddenBuiltins: readonly string[] };
 	recipeMeta: { defaults: Readonly<Record<string, string>>; hiddenBuiltins: readonly string[] };
 	settings: () => Settings;
+	/** The MQTT settings a backup carries (#1296), or `null` when never set up. */
+	mqtt: () => MqttBackup | null;
 	maintenance: () => MaintenanceState;
 	visualizerPrefs: () => VisualizerSyncPrefs;
 	/** The flow-calibration ledger's rows, across machines. */
@@ -447,7 +451,7 @@ export function backupHolds(section: BackupSection, held: HeldForBackup): boolea
 		case 'recipeMeta':
 			return Object.keys(held.recipeMeta.defaults).length > 0 || held.recipeMeta.hiddenBuiltins.length > 0;
 		case 'settings':
-			return !settingsAreDefault(held.settings());
+			return held.mqtt() !== null || !settingsAreDefault(held.settings());
 		case 'maintenance':
 			return !maintenanceIsFresh(held.maintenance());
 		case 'visualizerPrefs':
@@ -511,6 +515,7 @@ async function backupPartsAround(
 		profileMeta: meta,
 		recipeMeta,
 		settings: () => settings.current,
+		mqtt: mqttForBackup,
 		maintenance: () => getMaintenanceStore().current,
 		visualizerPrefs: visualizerSyncPrefs,
 		flowCalibrationRows: flowCalibrationRowCount,
@@ -521,6 +526,7 @@ async function backupPartsAround(
 		return null;
 	}
 
+	const mqtt = mqttForBackup();
 	const envelope = {
 		...(runs?.length ? { runs } : {}),
 		profiles: rowStrings(customProfiles),
@@ -542,7 +548,9 @@ async function backupPartsAround(
 		settings: {
 			common: settingsToCommon(settings.current),
 			_shell: 'web',
-			...settingsPlatformExtras(settings.current)
+			...settingsPlatformExtras(settings.current),
+			// The MQTT settings (#1296), never the password; re-applied only on web.
+			...(mqtt && { mqtt })
 		},
 		// Profile organisation — pinned + hidden built-in ids (cross-shell) plus
 		// the web-native overrides superset. Custom-profile pins ride in the
@@ -859,6 +867,13 @@ export function applyHeldRestoreChanges(held: HeldRestoreChanges): void {
 	}
 }
 
+/** The backup's MQTT settings (#1296), left off; a merge keeps the ones set up here. */
+function restoreMqtt(mqtt: unknown, replace: boolean): boolean {
+	if (mqtt === null || typeof mqtt !== 'object') return true;
+	if (!replace && mqttForBackup() !== null) return true;
+	return getMqttSettings().restore(mqtt);
+}
+
 /**
  * The settings-like lines a restore applies at step 8, by the plan. A backup's
  * webhook and wider Visualizer sharing are never applied here: they come back
@@ -888,7 +903,8 @@ export function webSingletons(): { sink: SingletonSink; held: () => HeldRestoreC
 						if (key in settings) next[key] = settings[key];
 					}
 				}
-				return store.replaceAll(keepWebhook(next, before) as unknown as typeof store.current);
+				const saved = store.replaceAll(keepWebhook(next, before) as unknown as typeof store.current);
+				return (!extras || restoreMqtt(settings.mqtt, replace)) && saved;
 			}
 			if (!extras) return true;
 			// A line from before `common`: the recognised keys, over this device's.

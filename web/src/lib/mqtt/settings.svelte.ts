@@ -3,13 +3,15 @@
  * publishes, the broker address, how it signs in, and what it publishes.
  *
  * Device-local, like the webhook URL: a broker on this Wi-Fi is this
- * browser's own business. Never in a backup (`#lib/stores/registry`), so a
- * restore leaves MQTT off, as on Android, and never relayed. The password is
- * not here: `./credentials` keeps it.
+ * browser's own business. A backup carries them for this shell only, and a
+ * restore leaves MQTT off (#1296), as on Android. Never relayed. The password
+ * is not here: `./credentials` keeps it.
  */
 import type { MqttSettings } from '#lib/core/crema-core.js';
 import { mqttSettingsCheck } from '#lib/wasm/de1_wasm.js';
 import { brokerCarry } from './broker-carry.ts';
+import { brokerUrlVerdict } from './broker-url.ts';
+import { passwordVault } from './credentials.ts';
 import { readStore, writeStore } from '#lib/utils/storage.js';
 
 /** How this browser signs in to the broker (B4). */
@@ -105,6 +107,31 @@ export function mqttSettingsOf(raw: unknown): MqttShellSettings {
 	};
 }
 
+/** What a backup carries (#1296), by name: a new field stays out until it is listed. */
+export type MqttBackup = Pick<MqttShellSettings, 'url' | 'signIn' | 'username' | 'publish'>;
+
+/**
+ * The settings for a backup, or `null` when MQTT was never set up here.
+ * Never the password, and nothing that is a decision for this browser:
+ * whether MQTT is on, and whether the password is remembered.
+ */
+export function mqttForBackup(s: MqttShellSettings = getMqttSettings().current): MqttBackup | null {
+	const d = DEFAULT_MQTT_SETTINGS;
+	const backup: MqttBackup = {
+		// An address the page would refuse can hold a sign-in, and a query a token: left out.
+		url: brokerUrlVerdict(s.url).ok ? s.url.trim().split(/[?#]/)[0] : '',
+		signIn: s.signIn,
+		username: s.username,
+		publish: s.publish
+	};
+	const unset =
+		backup.url === d.url &&
+		backup.signIn === d.signIn &&
+		backup.username === d.username &&
+		(Object.keys(d.publish) as (keyof MqttSettings)[]).every((k) => backup.publish[k] === d.publish[k]);
+	return unset ? null : backup;
+}
+
 /**
  * `next` after `was`, with commands off when it names another broker or
  * stops signing in: they were allowed for the one before (#827).
@@ -169,8 +196,9 @@ export class MqttSettingsStore {
 	 * record as stored now, never over this tab's copy, so an edit here can't
 	 * put back a field another tab just changed (commands turned off in one
 	 * tab stay off when another saves a different field, #1295 review).
+	 * False when the save failed.
 	 */
-	update(change: Partial<Omit<MqttShellSettings, 'publish'>> & { publish?: Partial<MqttSettings> }): void {
+	update(change: Partial<Omit<MqttShellSettings, 'publish'>> & { publish?: Partial<MqttSettings> }): boolean {
 		const stored = this.#read();
 		const asked = mqttSettingsOf({
 			...stored,
@@ -188,6 +216,27 @@ export class MqttSettingsStore {
 			commands: held(this.#heldOff.commands, next === asked ? change.publish?.commands : false)
 		};
 		this.#notify();
+		return saved;
+	}
+
+	/**
+	 * A backup's settings, over this browser's (#1296): MQTT goes off and
+	 * nothing connects, and commands stay on only if they are on here for the
+	 * same broker, so a restore turns neither on. A password kept for another
+	 * kind of sign-in is forgotten, as on the page. False when the save failed.
+	 */
+	restore(raw: unknown): boolean {
+		const was = this.#read();
+		const { url, signIn, username, publish } = mqttSettingsOf(raw);
+		const saved = this.update({
+			enabled: false,
+			url,
+			signIn,
+			username,
+			publish: { ...publish, commands: publish.commands && was.publish.commands }
+		});
+		if (signIn !== was.signIn) passwordVault.forget();
+		return saved;
 	}
 }
 

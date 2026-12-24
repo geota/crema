@@ -523,7 +523,8 @@ export const STORES: readonly StoreEntry[] = [
 		kind: 'localStorage',
 		name: 'crema.mqtt.v1',
 		what: 'the home automation settings',
-		backup: { not: "device-local: this browser's broker (#828)" },
+		// A web backup's own part of the settings line; the password isn't in it (#1296).
+		backup: { sections: ['settings'] },
 		restore: null,
 		reset: 'removed',
 		health: true
