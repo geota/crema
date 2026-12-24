@@ -196,7 +196,7 @@ pub fn parse_mqtt_command(
         return Ok(refuse("Commands are off in Crema"));
     }
     if leaf == "profile/set" && !settings.profile_picks {
-        return Ok(refuse("Crema doesn't take profile picks from a hub"));
+        return Ok(refuse(crate::link::NO_PICKS));
     }
     if now.firmware_update {
         return Ok(refuse("The DE1 is updating its firmware"));

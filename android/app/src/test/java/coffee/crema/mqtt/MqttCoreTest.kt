@@ -54,6 +54,17 @@ class MqttCoreTest {
         assertEquals(MqttCommand.WakeIfAsleep, assertIs<MqttInbound.Run>(answer).content.command)
     }
 
+    @Test fun `no profile pick is offered, and one sent anyway is refused`() {
+        assertTrue(MqttCore.subscriptions(settings, machineId).none { it.endsWith("profile/set") })
+        val select = MqttCore.discovery(settings, machineId, MqttMachine(cremaVersion = "0.0.0-test"), listOf(MqttPinnedProfile("p-1", "Placeholder Profile")))
+            .single { "profile_select" in it.topic }
+        assertEquals("", select.payload)
+        val topic = powerTopic().replace("power/set", "profile/set")
+        assertIs<MqttInbound.Refused>(MqttCore.parse(settings, machineId, inputs(MachineState.Idle), emptyList(), topic, "Other Profile".toByteArray(), false))
+        // Never turned on by what was stored.
+        assertEquals(false, MqttShellSettings(publish = settings.copy(profilePicks = true)).checked().publish.profilePicks)
+    }
+
     @Test fun `broken UTF-8 is refused, never repaired`() {
         val bytes = byteArrayOf('O'.code.toByte(), 0xff.toByte(), 'N'.code.toByte())
         assertIs<MqttInbound.Refused>(MqttCore.parse(settings, machineId, inputs(MachineState.Sleep), emptyList(), powerTopic(), bytes, false))

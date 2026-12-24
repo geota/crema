@@ -113,8 +113,6 @@ class MqttLinkTest {
             nowMs = nowMs, connected = true, readiness = MqttReadiness.Ready, firmwareUpdate = false, scaleConnected = false,
         )
 
-        override fun pinned() = emptyList<MqttPinnedProfile>()
-
         override fun machine() = MqttMachine(cremaVersion = "test")
 
         override suspend fun run(command: MqttCommand, authorized: () -> Boolean): String? {

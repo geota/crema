@@ -5,9 +5,9 @@ import coffee.crema.core.MqttInbound
 import coffee.crema.core.MqttInputs
 import coffee.crema.core.MqttMachine
 import coffee.crema.core.MqttMemory
-import coffee.crema.core.MqttPinnedProfile
 import coffee.crema.core.MqttSettings
 import coffee.crema.core.Publication
+import coffee.crema.ui.CoreLane.Companion.failureLabel
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -28,6 +28,9 @@ import kotlinx.coroutines.withContext
  *
  * Everything here runs on [dispatcher], one thread at a time: the client's
  * callbacks only post to it.
+ *
+ * A failure is logged by its class only ([failureLabel]): an exception's
+ * message can carry what it failed on, the sign-in included.
  */
 
 /** Why the link waits to retry, or stopped. */
@@ -58,9 +61,6 @@ data class MqttLastCommand(val text: String, val atMs: Long, val refused: Boolea
 interface MqttLinkHost {
     /** The machine and Crema now. */
     fun inputs(nowMs: Long): MqttInputs
-
-    /** The profiles the select lists. */
-    fun pinned(): List<MqttPinnedProfile>
 
     /** The device's model, firmware and Crema's version. */
     fun machine(): MqttMachine
@@ -117,6 +117,13 @@ class MqttLink(
     @Volatile private var sessionCount = 0
 
     @Volatile private var sessionUp = false
+
+    /**
+     * When this start's broker was first reached, on the link's clock; null
+     * before. A reconnect to the same broker keeps it, a new start doesn't.
+     */
+    @Volatile var reachedAtMs: Long? = null
+        private set
     private var retryJob: Job? = null
     private var tickJob: Job? = null
     private var memory = MqttMemory()
@@ -134,6 +141,7 @@ class MqttLink(
     /** Connect with [config], replacing any connection. */
     suspend fun start(config: MqttLinkConfig) = withContext(dispatcher) {
         close()
+        reachedAtMs = null
         this@MqttLink.config = config
         attempt = 0
         open()
@@ -149,6 +157,7 @@ class MqttLink(
         val cfg = config
         if (c != null) client = null
         close()
+        reachedAtMs = null
         config = null
         _status.value = MqttLinkStatus.Off
         if (c == null || cfg == null) return@withContext
@@ -156,7 +165,7 @@ class MqttLink(
             if (remove && cfg.settings.discovery) core.discoveryRemoval(cfg.settings, cfg.machineId).forEach(c::publish)
             c.publish(core.will(cfg.settings, cfg.machineId))
         } catch (e: Exception) {
-            host.log("MQTT: couldn't say goodbye (${words(e)})")
+            host.log("MQTT: couldn't say goodbye (${failureLabel(e)})")
         }
         runCatching { c.disconnect() }
     }
@@ -210,7 +219,7 @@ class MqttLink(
                 events(gen),
             )
         } catch (e: Exception) {
-            host.log("MQTT: couldn't start the client (${words(e)})")
+            host.log("MQTT: couldn't start the client (${failureLabel(e)})")
             retry(gen, MqttRetryReason.Unreachable)
             return
         }
@@ -245,6 +254,7 @@ class MqttLink(
         }
         connected = true
         sessionCount++
+        if (reachedAtMs == null) reachedAtMs = now()
         sessionUp = true
         attempt = 0
         onConnected(c, cfg, gen)
@@ -306,7 +316,7 @@ class MqttLink(
             _status.value = MqttLinkStatus.Connected(entities)
             host.log("MQTT: connected, $entities entities published")
         } catch (e: Exception) {
-            host.log("MQTT: couldn't publish (${words(e)})")
+            host.log("MQTT: couldn't publish (${failureLabel(e)})")
         }
         // The state goes out at once, then on the core's throttle. The shot
         // and the error already announced stay announced.
@@ -324,21 +334,20 @@ class MqttLink(
     /** The discovery set (or its removal with discovery off). The entity count. */
     private fun publishDiscovery(c: MqttClientPort, cfg: MqttLinkConfig): Int {
         val machine = host.machine()
-        val pinned = host.pinned()
-        discoveryKey = discoveryKeyOf(cfg, machine, pinned)
-        val set = if (cfg.settings.discovery) core.discovery(cfg.settings, cfg.machineId, machine, pinned)
+        discoveryKey = discoveryKeyOf(cfg, machine)
+        // Picks aren't offered (MqttSettings.profilePicks), so there is no select to fill.
+        val set = if (cfg.settings.discovery) core.discovery(cfg.settings, cfg.machineId, machine, emptyList())
         else core.discoveryRemoval(cfg.settings, cfg.machineId)
         set.forEach(c::publish)
         return set.count { it.payload.isNotEmpty() }
     }
 
-    private fun discoveryKeyOf(cfg: MqttLinkConfig, machine: MqttMachine, pinned: List<MqttPinnedProfile>) =
-        "${cfg.settings}|${cfg.machineId}|$machine|$pinned"
+    private fun discoveryKeyOf(cfg: MqttLinkConfig, machine: MqttMachine) = "${cfg.settings}|${cfg.machineId}|$machine"
 
     private fun publishDiff(c: MqttClientPort, cfg: MqttLinkConfig) {
         try {
-            if (cfg.settings.discovery && discoveryKeyOf(cfg, host.machine(), host.pinned()) != discoveryKey) {
-                // A pin, a rename or the DE1's firmware changed: the select's options move.
+            if (cfg.settings.discovery && discoveryKeyOf(cfg, host.machine()) != discoveryKey) {
+                // The DE1's model or firmware changed: the device's facts move.
                 val entities = publishDiscovery(c, cfg)
                 if (_status.value is MqttLinkStatus.Connected) _status.value = MqttLinkStatus.Connected(entities)
             }
@@ -346,22 +355,21 @@ class MqttLink(
             memory = out.memory
             out.publications.forEach(c::publish)
         } catch (e: Exception) {
-            host.log("MQTT: couldn't publish (${words(e)})")
+            host.log("MQTT: couldn't publish (${failureLabel(e)})")
         }
     }
 
     private suspend fun onMessage(c: MqttClientPort, cfg: MqttLinkConfig, topic: String, payload: ByteArray, retained: Boolean) {
-        val pinned = host.pinned()
         val inbound = try {
-            core.parse(cfg.settings, cfg.machineId, host.inputs(now()), pinned, topic, payload, retained)
+            core.parse(cfg.settings, cfg.machineId, host.inputs(now()), emptyList(), topic, payload, retained)
         } catch (e: Exception) {
-            host.log("MQTT: couldn't read a message (${words(e)})")
+            host.log("MQTT: couldn't read a message (${failureLabel(e)})")
             return
         }
         when (inbound) {
             is MqttInbound.Run -> {
                 val command = inbound.content.command
-                val what = commandText(command, pinned)
+                val what = commandText(command)
                 val session = this.session
                 val authorized = { session != null && this.session == session && config === cfg && cfg.settings.commands }
                 val refusal = try {
@@ -381,7 +389,7 @@ class MqttLink(
                 try {
                     core.refused(cfg.settings, cfg.machineId, topic, refusal)?.let { if (client === c) c.publish(it) }
                 } catch (e: Exception) {
-                    host.log("MQTT: couldn't publish (${words(e)})")
+                    host.log("MQTT: couldn't publish (${failureLabel(e)})")
                 }
             }
             is MqttInbound.Refused -> {
@@ -396,7 +404,7 @@ class MqttLink(
                 memory = MqttMemory(shotId = memory.shotId, machineError = memory.machineError)
                 publishDiff(c, cfg)
             } catch (e: Exception) {
-                host.log("MQTT: couldn't publish (${words(e)})")
+                host.log("MQTT: couldn't publish (${failureLabel(e)})")
             }
             MqttInbound.Unchanged, MqttInbound.NotOurs -> {}
         }
@@ -410,15 +418,10 @@ class MqttLink(
         fun retryDelayS(attempt: Int): Int = coffee.crema.core.mqttRetryDelayS(attempt.coerceAtLeast(0).toUInt()).toInt()
 
         /** What the hub asked, in a few words. */
-        fun commandText(command: MqttCommand, pinned: List<MqttPinnedProfile>): String = when (command) {
+        fun commandText(command: MqttCommand): String = when (command) {
             MqttCommand.WakeIfAsleep -> "power ON"
             MqttCommand.SleepIfIdle -> "power OFF"
-            is MqttCommand.SelectProfile -> {
-                val id = command.content.id
-                "profile ${pinned.firstOrNull { it.id == id }?.name ?: id}"
-            }
+            is MqttCommand.SelectProfile -> "profile pick"
         }
-
-        private fun words(e: Throwable): String = e.message ?: e.javaClass.simpleName
     }
 }

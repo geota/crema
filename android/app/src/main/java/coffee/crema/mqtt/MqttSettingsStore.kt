@@ -20,6 +20,13 @@ import java.io.File
  * Never relayed. The password is not here: [MqttCredentialStore] keeps it.
  */
 
+/**
+ * A broker a password was confirmed for (#1295's rule): it goes to no other
+ * host or port, and never in the clear after a TLS sign-in.
+ */
+@Serializable
+data class MqttBroker(val host: String, val port: Int, val tls: Boolean)
+
 /** How this device signs in to the broker (B4). */
 @Serializable
 enum class MqttSignIn {
@@ -50,6 +57,9 @@ data class MqttShellSettings(
     /** What the core publishes and whether commands run (B5: off). */
     val publish: MqttSettings = DEFAULT_PUBLISH,
 ) {
+    /** The broker these settings name. */
+    val broker: MqttBroker get() = MqttBroker(host.trim().lowercase(java.util.Locale.ROOT), port, tls)
+
     /** The username this sign-in sends, or null. */
     val signInUsername: String?
         get() = when (signIn) {
@@ -73,6 +83,7 @@ data class MqttShellSettings(
             entityPrefix = "decent_de1_",
             live = false,
             commands = false,
+            profilePicks = false,
             includeNames = true,
         )
     }
@@ -89,7 +100,8 @@ internal fun MqttShellSettings.checked(core: MqttCoreBridges = MqttCore): MqttSh
         port = port.takeIf { it in 1..65535 } ?: d.port,
         trustedFingerprint = trustedFingerprint?.takeIf { it.length <= MAX_FINGERPRINT },
         username = username.takeIf { it.length <= MAX_USERNAME } ?: d.username,
-        publish = publish.takeIf { core.check(it) == null } ?: d.publish,
+        // Picks aren't a choice: never taken from what was stored.
+        publish = (publish.takeIf { core.check(it) == null } ?: d.publish).copy(profilePicks = d.publish.profilePicks),
     )
 }
 
@@ -105,24 +117,56 @@ interface MqttShellSettingsStore {
     suspend fun erase(): Boolean
 }
 
-class MqttSettingsStore(private val context: Context, private val json: Json) : MqttShellSettingsStore {
+/**
+ * What was turned off while its save failed (#1295's rule): the file may
+ * still say on, so a load reads it as off until a save lands or the user
+ * turns it on. For the process: a new session loads the file again.
+ */
+internal class MqttHeldOff {
+    private var enabled = false
+    private var commands = false
+
+    /** [settings] was saved, or not ([saved]). */
+    @Synchronized fun noteSave(settings: MqttShellSettings, saved: Boolean) {
+        enabled = !saved && !settings.enabled
+        commands = !saved && !settings.publish.commands
+    }
+
+    /** What a load may believe of [stored]. */
+    @Synchronized fun over(stored: MqttShellSettings): MqttShellSettings = stored.copy(
+        enabled = stored.enabled && !enabled,
+        publish = stored.publish.copy(commands = stored.publish.commands && !commands),
+    )
+}
+
+class MqttSettingsStore internal constructor(
+    private val context: Context,
+    private val json: Json,
+    private val heldOff: MqttHeldOff,
+) : MqttShellSettingsStore {
+    constructor(context: Context, json: Json) : this(context, json, processHeldOff)
+
     private val file get() = File(context.filesDir, FILE_NAME)
 
     override suspend fun load(): MqttShellSettings = withContext(Dispatchers.IO) {
         when (val outcome = loadStore(file, WHAT) { json.decodeFromString(MqttShellSettings.serializer(), it) }) {
-            is SafeLoad.Loaded -> outcome.value.checked()
+            is SafeLoad.Loaded -> heldOff.over(outcome.value.checked())
             SafeLoad.Absent, is SafeLoad.Corrupt, is SafeLoad.Unavailable -> MqttShellSettings()
         }
     }
 
     override suspend fun save(settings: MqttShellSettings): Boolean = withContext(Dispatchers.IO) {
         saveStore(file, WHAT) { json.encodeToString(MqttShellSettings.serializer(), settings) }
+            .also { heldOff.noteSave(settings, it) }
     }
 
-    override suspend fun erase(): Boolean = withContext(Dispatchers.IO) { eraseStore(file) }
+    override suspend fun erase(): Boolean = withContext(Dispatchers.IO) {
+        eraseStore(file).also { heldOff.noteSave(MqttShellSettings(), it) }
+    }
 
     internal companion object {
         const val FILE_NAME = "mqtt-settings.json"
         const val WHAT = "MQTT settings"
+        private val processHeldOff = MqttHeldOff()
     }
 }

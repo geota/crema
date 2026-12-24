@@ -28,6 +28,8 @@ import java.security.SecureRandom
 data class MqttSecret(
     /** The broker password; null when none is kept. */
     val password: String? = null,
+    /** The broker it was confirmed for: it is sent to no other. */
+    val broker: MqttBroker? = null,
     /**
      * The kept password was lost (the key is gone: a reinstall, an
      * invalidated key): "Sign in again", and MQTT stays off.
@@ -41,6 +43,9 @@ data class MqttSecret(
      */
     @Transient val unopened: String? = null,
 ) {
+    /** The password for [broker], or null when none was confirmed for it. */
+    fun passwordFor(broker: MqttBroker): String? = password.takeIf { this.broker == broker }
+
     /** Never the password. */
     override fun toString(): String = "MqttSecret(kept=${password != null}, lost=$lost, unopened=${unopened != null})"
 }

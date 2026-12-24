@@ -386,7 +386,7 @@ class MainViewModel @JvmOverloads constructor(
             dispatcher = mqttDispatcher,
             port = mqttPort,
             power = coffee.crema.mqtt.MqttPower(
-                core = mqttPowerCore,
+                core = coffee.crema.mqtt.MqttPowerBridge(bridge) { appendLog(it) },
                 deliver = { output, guard, written -> lane.deliver(output, guard, written) },
                 apply = { output -> lane.deliver(output) },
                 latestState = { ble.latestStateByte },
@@ -396,21 +396,6 @@ class MainViewModel @JvmOverloads constructor(
             secretStore = coffee.crema.mqtt.MqttCredentialStore(getApplication(), json),
             connector = coffee.crema.mqtt.MqttConnectors.default,
         )
-    }
-
-    /** The core's one-way power asks, for MQTT. */
-    private val mqttPowerCore = object : coffee.crema.mqtt.MqttPowerCore {
-        override fun wake(nowMs: Long) = bridge.headlessWake(nowMs.toULong(), false, null)
-
-        override fun askSleep(nowMs: Long) = bridge.askHeadlessSleep(nowMs.toULong(), null)
-
-        override fun admitSleep(intent: UInt, token: String, nowMs: Long) = bridge.admitHeadlessSleep(intent, token, nowMs.toULong())
-
-        override fun acceptSleep(token: String, nowMs: Long) = bridge.acceptHeadlessSleep(token, nowMs.toULong())
-
-        override fun cancel(intent: UInt) {
-            runCatching { bridge.cancelPower(intent) }.onFailure { appendLog("MQTT: couldn't withdraw a power request (${it.javaClass.simpleName})") }
-        }
     }
 
     /** What MQTT reads from this session. */
@@ -431,13 +416,24 @@ class MainViewModel @JvmOverloads constructor(
             }.getOrNull()
         }
 
-        override fun inputs(nowMs: Long, bound: Boolean): coffee.crema.core.MqttInputs {
+        override fun lastShot(): coffee.crema.mqtt.MqttRecordedShot? =
+            _ui.value.lastShot?.takeIf { it.id != null && it.completedAtMs > 0 }?.let {
+                coffee.crema.mqtt.MqttRecordedShot(
+                    completedAtMs = it.completedAtMs,
+                    shot = coffee.crema.core.MqttLastShot(
+                        yieldG = it.yieldG,
+                        durationS = it.durationMs / 1000f,
+                        endedAt = java.time.Instant.ofEpochMilli(it.completedAtMs).toString(),
+                    ),
+                )
+            }
+
+        override fun inputs(nowMs: Long, bound: Boolean, lastShot: coffee.crema.core.MqttLastShot?): coffee.crema.core.MqttInputs {
             val st = _ui.value
             val live = _live.value
             val connected = bound && st.bleState == De1BleManager.State.READY
             val mm = live.waterLevelMm
             val fw = firmware.ui.value
-            val last = st.lastShot?.takeIf { it.id != null && it.completedAtMs > 0 }
             return coffee.crema.mqtt.mqttInputs(
                 coffee.crema.mqtt.MqttFacts(
                     nowMs = nowMs,
@@ -454,13 +450,7 @@ class MainViewModel @JvmOverloads constructor(
                     profile = st.profiles.firstOrNull { it.id == st.activeProfileId }?.name,
                     bean = st.activeBeanId?.let { id -> st.beans.firstOrNull { it.id == id }?.name },
                     scaleConnected = st.scaleState == ScaleBleManager.State.READY,
-                    lastShot = last?.let {
-                        coffee.crema.core.MqttLastShot(
-                            yieldG = it.yieldG,
-                            durationS = it.durationMs / 1000f,
-                            endedAt = java.time.Instant.ofEpochMilli(it.completedAtMs).toString(),
-                        )
-                    },
+                    lastShot = lastShot,
                     descaleDue = st.maintenanceReadout?.let { !it.descaleOk },
                     filterDue = st.maintenanceReadout?.let { !it.filterOk },
                     machineError = st.machineError,
@@ -475,9 +465,6 @@ class MainViewModel @JvmOverloads constructor(
             )
         }
 
-        override fun pinned(): List<coffee.crema.core.MqttPinnedProfile> =
-            _ui.value.profiles.filter { it.pinned }.map { coffee.crema.core.MqttPinnedProfile(it.id, it.name) }
-
         override fun machine(): coffee.crema.core.MqttMachine {
             val st = _ui.value
             val model = coffee.crema.decent.decentModelName(st.de1MachineInfo[MmrRegister.MachineModel])
@@ -488,37 +475,7 @@ class MainViewModel @JvmOverloads constructor(
             )
         }
 
-        override suspend fun pickProfile(id: String): String? = withContext(Dispatchers.Main.immediate) { pickProfileFromHub(id) }
-
         override fun log(line: String) = appendLog(line)
-    }
-
-    /**
-     * A profile pick from the hub (#827), as a remote's pick on this hub:
-     * its gates (a shot, a guided brew), then the pick. On the recipe boot
-     * the core's pick gate decides too, with origin `headless` (`mqtt`); a
-     * pick that would end a recipe run is refused, since nobody at the
-     * machine chose to end it. Null when picked, or why not.
-     */
-    private fun pickProfileFromHub(id: String): String? {
-        val st = _ui.value
-        if (st.profiles.none { it.id == id }) return "That profile isn’t on this device"
-        if (recipePicks.decides) {
-            val request = coffee.crema.core.PickRequest(
-                target = coffee.crema.core.PickTarget.Profile,
-                id = id,
-                origin = coffee.crema.core.PickOrigin.Headless(coffee.crema.core.HeadlessSource.Mqtt),
-            )
-            when (val v = pickVerdict(request, bridge::pickJson)) {
-                is coffee.crema.core.PickVerdict.Refused -> return v.content.message
-                is coffee.crema.core.PickVerdict.Allowed -> {
-                    if (st.shotStarting) st.brewPickLock()?.let { return it.note }
-                    if (v.content.runEffect is coffee.crema.core.RunEffect.Ended) return "Finish the recipe first"
-                }
-            }
-        }
-        val outcome = proxy.runForHub(MachineCommand.SetActiveProfile(id))
-        return (outcome as? CommandOutcome.Refused)?.reason
     }
 
     /**

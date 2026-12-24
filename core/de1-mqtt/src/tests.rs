@@ -1149,6 +1149,10 @@ fn the_link_constants_are_the_crate_limits_and_the_spec_timings() {
     let json: serde_json::Value = serde_json::from_str(&mqtt_link_constants_json()).unwrap();
     assert_eq!(json["maxPayload"], 256);
     assert_eq!(json["commandsOff"], "Commands are off in Crema");
+    assert_eq!(
+        json["noPicks"],
+        "Crema doesn't take profile picks from a hub"
+    );
 }
 
 #[test]

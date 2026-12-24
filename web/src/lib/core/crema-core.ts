@@ -8367,6 +8367,8 @@ export interface MqttLinkConstants {
 	commandsOff: string;
 	/** [`BUSY`]. */
 	busy: string;
+	/** [`NO_PICKS`]. */
+	noPicks: string;
 }
 
 /** [`mqtt_machine_id_json`]'s request. */
