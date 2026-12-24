@@ -30,7 +30,7 @@ class MqttCoreTest {
             nowMs = 1_000, connected = true, state = state, substate = null, firmwareUpdate = false,
             groupC = 92f, steamC = null, tankMm = null, tankMl = null, tankPct = null, timeToReady = null,
             profile = "Placeholder Profile", bean = null, scaleConnected = false, lastShot = null,
-            descaleDue = null, filterDue = null, machineError = null, completedShot = null,
+            descaleDue = null, filterDue = null, machineError = null,
             elapsedS = 0f, pressure = null, flow = null, weight = null,
         ),
     )

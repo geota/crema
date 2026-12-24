@@ -15,7 +15,6 @@ const FACTS: MqttShellFacts = {
 	descaleDue: false,
 	filterDue: true,
 	lastShot: null,
-	completedShot: null,
 	tank: { ml: 1200, pct: 60, mm: 25 }
 };
 

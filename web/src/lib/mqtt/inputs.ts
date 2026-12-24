@@ -11,7 +11,6 @@ import {
 	MqttReadiness,
 	SubState,
 	TtrStatus,
-	type MqttCompletedShot,
 	type MqttInputs,
 	type MqttLastShot,
 	type MqttLiveSample
@@ -30,8 +29,6 @@ export interface MqttShellFacts {
 	readonly filterDue: boolean | null;
 	/** The last shot this tab finished, for the state topic. */
 	readonly lastShot: MqttLastShot | null;
-	/** The last shot this tab finished, for the `shot` topic (once per id). */
-	readonly completedShot: MqttCompletedShot | null;
 	/** The tank in ml and percent, and its depth in mm. */
 	readonly tank: { readonly ml: number | null; readonly pct: number | null; readonly mm: number | null };
 }
@@ -111,7 +108,6 @@ export function mqttInputs(s: UiSnapshot, f: MqttShellFacts): MqttInputs {
 		descaleDue: f.descaleDue ?? undefined,
 		filterDue: f.filterDue ?? undefined,
 		machineError: connected ? (s.machineError ?? undefined) : undefined,
-		completedShot: f.completedShot ?? undefined,
 		live: liveSample(s, connected && making)
 	};
 }
