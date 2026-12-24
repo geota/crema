@@ -14,6 +14,8 @@ import coffee.crema.beans.newBean
 import coffee.crema.beans.newRoaster
 import coffee.crema.core.BackupCounts
 import coffee.crema.core.profilesToExportJson as coreProfilesToExport
+import coffee.crema.mqtt.forBackup
+import coffee.crema.mqtt.mqttSettingsFromBackup
 import java.io.File
 import coffee.crema.drive.BackupZip
 import coffee.crema.core.Bean
@@ -224,6 +226,8 @@ class LibraryController(
     private val grinderSettingsFor: (String?) -> coffee.crema.core.GrinderSyncSettings? = { null },
     /** The current prefs snapshot (the backup's portable-settings source). */
     private val currentPrefs: () -> AppPrefs,
+    /** This device's MQTT: its settings go in a backup, never the password (#1296). */
+    private val mqtt: () -> coffee.crema.mqtt.MqttController,
     /** Persist the learned SAW drip model (bridge + SawModelStore; VM). */
     private val persistSawModel: suspend () -> Unit,
     /** Persist the flow-calibration ledger (#673; bridge + FlowCalibrationStore; VM). */
@@ -2778,9 +2782,10 @@ class LibraryController(
         // The flow-calibration ledger (#673): the core's copy, seeded at startup.
         val flowCalibration = runCatching { bridge.flowCalibrationJson() }.getOrNull()
         val visualizerPrefs = visualizer.backupPrefs()
+        val mqttSettings = mqtt().settings.value.forBackup(json)
         val gate = BackupGate(
             customs, s, pinnedIds, hiddenIds, userRecipes, hasShots = shots.isNotEmpty(), hasRuns = hasRuns, prefs = currentPrefs(), json = json,
-            visualizerPrefs = visualizerPrefs, flowCalibration = flowCalibration, deletedShots = deletedShots,
+            visualizerPrefs = visualizerPrefs, flowCalibration = flowCalibration, deletedShots = deletedShots, mqtt = mqttSettings,
         )
         if (!gate.holdsAnything()) {
             if (!quiet) notify("Nothing to back up yet")
@@ -2797,6 +2802,7 @@ class LibraryController(
             flowCalibration = flowCalibration,
             // The deleted-shots ledger (#944, X28); loaded before a backup is built.
             deletedShots = deletedShots,
+            mqtt = mqttSettings,
             // On history.db (#310 A5) the backup walks the store's export walk, which holds a
             // delete made during it (S6), each row read whole here, its missing curves counted.
             source = historyStore.backupSource(full),
@@ -2834,6 +2840,7 @@ class LibraryController(
             awaitRows()
             // Nor before the deleted-shots ledger (#944): unloaded reads as empty.
             deletedShotsLoaded.await()
+            mqtt().awaitLoaded()
             if (cancel.get()) {
                 notify("Backup cancelled: nothing was saved.")
                 return null
@@ -2957,7 +2964,7 @@ class LibraryController(
      * when there's nothing to back up, or before the rows are in.
      */
     suspend fun backupMark(): String? {
-        if (!rowsReady || !deletedShotsLoaded.isCompleted) return null
+        if (!rowsReady || !deletedShotsLoaded.isCompleted || !mqtt().isLoaded) return null
         val snap = backupSnapshot(quiet = true, hasRuns = historyStore.hasRunRecords()) ?: return null
         return withContext(Dispatchers.Default) {
             snap.history.writeMark()?.let { backupMark(it, backupEnvelope(snap, json).toString(), photosOf(snap)) }
@@ -3322,6 +3329,7 @@ class LibraryController(
                     }
                 } ?: p.prefs?.takeIf { extras }
                 if (target != null) ok = deps.restoreSettings(target.keepingWebhook(now)) && ok
+                if (extras) p.mqtt?.let { ok = restoreMqtt(it, plan.mode == coffee.crema.core.RestoreMode.Replace) && ok }
             }
             if (plan.maintenance == coffee.crema.core.PlanAction.Apply) {
                 p.maintenance?.let { ok = deps.restoreMaintenance(it) && ok }
@@ -3342,6 +3350,13 @@ class LibraryController(
                 }
             }
             return coffee.crema.restore.SingletonRestoreResult(ok, flowCalibrationKept)
+        }
+
+        /** The backup's MQTT settings (#1296), left off; a merge keeps the ones set up here. */
+        private suspend fun restoreMqtt(backup: JsonObject, replace: Boolean): Boolean {
+            mqtt().awaitLoaded()
+            if (!replace && mqtt().settings.value.forBackup(json) != null) return true
+            return mqtt().restore(mqttSettingsFromBackup(backup, json))
         }
 
         override suspend fun runDeletes(deletes: coffee.crema.restore.MarkerDeletes): Boolean {

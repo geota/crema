@@ -992,8 +992,8 @@ test('ordinary library writes wait while a change is written, and go on after', 
 		f.coordinator.wake();
 		await settle();
 		expect(ordinaryLibraryWritable()).toBe(false);
-		expect(() => f.library.updateBean('bean:example', { remaining: 3 })).toThrow('Local recipe capture is committing');
-		const edit = f.coordinator.ordinaryLibraryEffect(() => f.library.updateBean('bean:example', { remaining: 39 }));
+		expect(() => f.library.debitBean('bean:example', 37)).toThrow('Local recipe capture is committing');
+		const edit = f.coordinator.ordinaryLibraryEffect(() => void f.library.debitBean('bean:example', 1));
 		await settle();
 		expect(left(f)).toBe(40);
 		free();

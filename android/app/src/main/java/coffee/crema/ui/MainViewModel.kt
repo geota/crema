@@ -791,6 +791,7 @@ class MainViewModel @JvmOverloads constructor(
         applyGrinderSettings = { target -> grinderController.applyBagSettings(target) },
         grinderSettingsFor = { id -> grinderController.liveSettingsFor(id) },
         currentPrefs = { currentPrefs() },
+        mqtt = { mqtt },
         persistSawModel = {
             runCatching { sawModelStore.save(bridge.sawModelJson()) }
                 .onFailure { appendLog("SAW model save failed: ${it.message}") }

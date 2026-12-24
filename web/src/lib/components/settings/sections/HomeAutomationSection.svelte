@@ -279,7 +279,7 @@
 	{/if}
 	<div class="ha-lock">
 		<LockIcon aria-hidden="true" />
-		<span>This tab session only, or encrypted on this browser if you tick Remember. Never in backups or exports, never sent to your other devices.</span>
+		<span>The password: this tab session only, or encrypted on this browser if you tick Remember. Never in backups or exports, never sent to your other devices.</span>
 	</div>
 </StGroup>
 
