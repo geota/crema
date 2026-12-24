@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
@@ -2749,6 +2750,26 @@ class HistoryStore(
             }
         }
         return true
+    }
+
+    /** How long a restore waits for owed deletes. A test shortens it. */
+    @androidx.annotation.VisibleForTesting
+    @Volatile internal var deletesWaitMs = 10_000L
+
+    /** Whether a row is hidden by a delete that hasn't landed yet ([forget], then [delete]). */
+    internal fun deletesOwed(): Boolean = deleting.isNotEmpty()
+
+    /**
+     * A restore's first step: the deletes already asked for land before it
+     * reads or writes a row (#1313). No save takes a row being deleted
+     * ([accept]), so a backup's row written before then would be left out
+     * without a word. Bounded, and not waited for behind a recipe capture: the
+     * restore holds the store lock its delivery needs. The restore asks
+     * [deletesOwed] before it changes anything, and stops if one is left.
+     */
+    internal suspend fun awaitDeletes() {
+        if (!deletesOwed() || recipeBacklog()) return
+        withContext(Dispatchers.IO) { withTimeoutOrNull(deletesWaitMs) { versionFlow.first { !deletesOwed() } } }
     }
 
     private fun forgetMemory(id: String) {

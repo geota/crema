@@ -3110,6 +3110,9 @@ class LibraryController(
 
     /** The stores a restore writes, through the library's state. */
     fun restoreSink(deps: RestoreDeps): coffee.crema.restore.RestoreSink = object : coffee.crema.restore.RestoreSink {
+        /** What the backup holds is what History shows afterwards: a delete still owed lands first (#1313). */
+        override suspend fun restoreStarts() = historyStore.awaitDeletes()
+
         override suspend fun localState(): coffee.crema.core.LocalState {
             awaitRows()
             // Merge leaves out a backup shot deleted here whose row is gone (#956).
@@ -3232,9 +3235,10 @@ class LibraryController(
 
         /** The backup's rows step 7 writes over rows held in the core's shape, checked before step 1 (#1262). */
         override suspend fun shotsRefusal(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords): String? {
-            if (!historyStore.usesSql) return null
             // First, every time: step 7 can't write or remove a row while a capture is on its way in.
-            return historyStore.recipeBacklogRefusal()
+            historyStore.recipeBacklogRefusal()?.let { return it }
+            // Nor bring back a row whose delete is still to land (#1313).
+            return if (historyStore.deletesOwed()) "a deleted shot is still being removed; try again in a moment" else null
         }
 
         /** The deleted-shots ledger (#944, X28), after the history: the backup's
