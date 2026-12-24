@@ -979,24 +979,46 @@ fn saves_that_keep_failing_stop_a_new_recipe_until_the_route_reopens() {
     m.core.recipe_set_saves_failing(true, 1);
     let (run_id, step, machine) = m.run_step().unwrap();
     assert!(machine);
-    let at = m.at();
-    let raw = m
-        .core
-        .recipe_start_machine_outcome_json(
-            &json!({"at": at, "action": {"runId": run_id, "stepId": step, "action": "startMachine"}})
-                .to_string(),
-        )
-        .unwrap();
-    assert_eq!(
-        serde_json::from_str::<Value>(&raw).unwrap(),
-        json!({"refused": "1 waiting to be saved"})
-    );
+    // Whichever way a Start comes in: this device's tap, or a remote's.
+    let refused = json!({"refused": "1 waiting to be saved"});
+    assert_eq!(m.act("startMachine"), refused);
+    let relayed = |m: &mut Model| -> Value {
+        let at = m.at();
+        let args = format!("{run_id},{step},startMachine,{}", at["monoMs"]);
+        let frame = json!({"at": at, "method": "recipeStep", "args": args});
+        let raw = m.core.hub_apply_relay_command_json(&frame.to_string());
+        serde_json::from_str(&raw.unwrap()).unwrap()
+    };
+    assert_eq!(relayed(&mut m), refused);
     // Other taps still go: they only add to what waits.
     assert!(m.act("skip").get("refused").is_none());
     m.drain();
     m.core.recipe_retire_route();
     m.open_route();
     assert_eq!(m.core.recipe_saves_refusal(), None);
+}
+
+/// X66: a Start waits for nothing that is only on its way to the shell: the
+/// shot before it keeps its place in the queue. (The old route refuses it:
+/// `a_start_behind_a_shot_still_saving_loses_nothing`.)
+#[test]
+fn a_start_goes_while_the_shot_before_it_waits_to_be_saved() {
+    let mut m = Model::new(15);
+    m.arm(&json!({"v": 1, "id": "recipe:example", "name": "Example drink", "createdAt": 1, "updatedAt": 1,
+        "steps": [recipe(0)["steps"][0], {"id": "s_water001", "kind": "water", "amount": {"mode": "grams", "value": 120}}]}));
+    m.drain();
+    m.shot();
+    assert_eq!(m.core.recipe_waiting(), 1, "the shot waits");
+    let (run_id, step, _) = m.run_step().unwrap();
+    let at = m.at();
+    let action = json!({"runId": run_id, "stepId": step, "action": "startMachine"});
+    let raw = m
+        .core
+        .recipe_start_machine_outcome_json(&json!({"at": at, "action": action}).to_string());
+    let started: Value = serde_json::from_str(&raw.unwrap()).unwrap();
+    assert!(started.get("refused").is_none(), "{started}");
+    assert!(!started["output"]["commands"].as_array().unwrap().is_empty());
+    assert_eq!(m.core.recipe_waiting(), 1, "a Start queues nothing");
 }
 
 /// A detach edits a stored row, so it goes straight to the store under the

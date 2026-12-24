@@ -359,14 +359,12 @@ internal class RecipeRunController(
      * Arm [recipeId] for this cup from the doc-JSON seam. False when it can't
      * run here (no doc, a blocking issue, a run in progress, a flow on the
      * machine), with a message, which [tell] shows: here, or on the remote
-     * that picked it (#859). [begin] is asked once the store is this arm's,
-     * right before the core arms: false gives it up.
+     * that picked it (#859).
      */
     suspend fun arm(
         recipeId: String,
         startOnPour: Boolean = true,
         tell: (String) -> Unit = notify,
-        begin: () -> Boolean = { true },
     ): Boolean = userOp(tell) {
         val s = uiFlow.value
         if (s.recipeRun.live) return@userOp refuse("Finish the current recipe first", tell)
@@ -377,7 +375,7 @@ internal class RecipeRunController(
         val arm = armJson(s, startOnPour, recipeWeighsOn(recipeId))
         // A flow on the DE1: the core refuses the arm with a message ("Finish
         // steaming first"), and the route goes on (#1064).
-        val refusal = library.armRecipe({
+        val refusal = library.armRecipe {
             buildJsonObject {
                 putJsonObject("at") { put("monoMs", mono); put("wallMs", wall) }
                 put("recipe", kotlinx.serialization.json.Json.parseToJsonElement(doc))
@@ -385,7 +383,7 @@ internal class RecipeRunController(
                 putJsonObject("validation") {}
                 put("shotProfiles", shotProfiles(doc))
             }.toString()
-        }, begin)
+        }
         refusal?.let { return@userOp refuse(it, tell) }
         true
     }
@@ -501,11 +499,10 @@ internal class RecipeRunController(
 
     /**
      * A remote's tap on this hub's run (§7.1), as its frame: the core checks
-     * its run, step and age, and applies it. [tell] gets why not, and
-     * [begin] is as [arm]'s.
+     * its run, step and age, and applies it. [tell] gets why not.
      */
-    suspend fun relayedTap(method: String, args: String, tell: (String) -> Unit, begin: () -> Boolean): Boolean = userOp(tell) {
-        val result = library.recipeRelayedTap(method, args, { mono() to wallClock() }, begin)
+    suspend fun relayedTap(method: String, args: String, tell: (String) -> Unit): Boolean = userOp(tell) {
+        val result = library.recipeRelayedTap(method, args) { mono() to wallClock() }
         (result["refused"] as? JsonPrimitive)?.content?.let { return@userOp refuse(it, tell) }
         applyResult(result)
         true
@@ -594,7 +591,6 @@ internal class RecipeRunController(
         tell(HUB_RECIPE_BUSY)
     }
 
-    /** A transition's ordinary output goes to the core lane; its cues play. */
     /** Apply [result], or show the core's refusal (it changed nothing); whether it was applied. */
     private fun applyOrRefuse(result: JsonObject): Boolean {
         (result["refused"] as? JsonPrimitive)?.content?.let { return refuse(it) }
@@ -602,6 +598,7 @@ internal class RecipeRunController(
         return true
     }
 
+    /** A transition's ordinary output goes to the core lane; its cues play. */
     private fun applyResult(result: JsonObject) {
         (result["output"] as? JsonObject)?.let { out ->
             val events = out["events"] as? JsonArray
@@ -619,6 +616,17 @@ internal class RecipeRunController(
     private data class Reading(val role: DeviceRole, val weightG: Float, val flowGS: Float?)
 
     private val pendingReading = AtomicReference<Reading?>(null)
+
+    /** Test seam: the pump has a reading to take for the run's step, which it
+     *  does once its spacing's delay has passed. */
+    @androidx.annotation.VisibleForTesting
+    internal val readingWaitsForTest: Boolean
+        get() = pendingReading.get() != null && ready() && state().view?.activeStep() != null
+
+    /** Test seam: a tap or a reading is with the core, on a thread of its own. */
+    @androidx.annotation.VisibleForTesting
+    internal val inputTakenForTest: Boolean get() = ops.isLocked
+
     private val wake = Channel<Unit>(Channel.CONFLATED)
     private var pumpJob: Job? = null
     private var lastFedWeight: Float? = null
@@ -731,8 +739,6 @@ internal class RecipeRunController(
 
         /** A press on a run or step since left, as web says it. */
         const val MOVED_ON = "That has already moved on"
-
-        /** The longest a tap waits for what just ended to be saved. */
 
         /** Where Start may go to the machine. */
         val START_PHASES = setOf(RunPhase.Armed, RunPhase.Running)

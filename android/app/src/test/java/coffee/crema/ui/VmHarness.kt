@@ -316,6 +316,44 @@ internal object VmHarness {
         return out!!.getOrThrow()
     }
 
+    /**
+     * A scale reading to the recipe runner, waited for until the core has it.
+     * The runner feeds one reading each [RecipeRunController.FEED_INTERVAL_MS]
+     * on the main looper's clock, counted from when the core's answer to the
+     * last one came back from its real thread. So this waits for that answer,
+     * then moves the clock until the runner took this one: a fixed advance can
+     * run out while the answer is still on its way, and nothing then moves the
+     * clock again (a device's clock always does).
+     */
+    fun feedRecipe(vm: MainViewModel, role: coffee.crema.core.DeviceRole, g: Float, flow: Float? = null) {
+        vm.recipeRun.onReading(role, g, flow)
+        settleRecipeFeed(vm)
+    }
+
+    /** Until the recipe runner has fed the core what the scales read. The
+     *  clock moves only for the runner's spacing, never while it waits on the core. */
+    fun settleRecipeFeed(vm: MainViewModel) {
+        advance(RecipeRunController.FEED_INTERVAL_MS + 50)
+        idleUntil("the runner fed the reading") {
+            val runner = vm.recipeRun
+            if (!runner.inputTakenForTest && runner.readingWaitsForTest) advance(50)
+            !runner.inputTakenForTest && !runner.readingWaitsForTest
+        }
+        idleUntil("the reading's changes written") { library(vm).recipeInputSettled }
+    }
+
+    /** Record the states [vm] asks the DE1 for from here on (its requested-state writes), in order. */
+    fun de1Requests(vm: MainViewModel): List<Int> {
+        val asked = java.util.concurrent.CopyOnWriteArrayList<Int>()
+        val write: suspend (coffee.crema.core.WriteTarget, ByteArray, Boolean, () -> UInt?, (() -> Boolean)?, coffee.crema.ble.SettingWriteOrder.Place?) -> Boolean =
+            { target, data, _, _, _, _ ->
+                if (target == coffee.crema.core.WriteTarget.De1RequestedState) asked += data[0].toInt()
+                true
+            }
+        CoreLane::class.java.getDeclaredField("writeDe1").apply { isAccessible = true }.set(coreLane(vm), write)
+        return asked
+    }
+
     /** The VM's [ProxyController], found by type rather than by field name. */
     fun proxyController(vm: MainViewModel): ProxyController {
         val field = MainViewModel::class.java.declaredFields.singleOrNull { it.type == ProxyController::class.java }

@@ -65,7 +65,7 @@ class RelayedCommandDispatcherTest {
 
     /** #859: a recipe pick answers once the recipe is armed, and holds no other peer's command meanwhile. */
     @Test
-    fun `a relayed recipe pick answers when the hub armed it, and a Stop doesn't wait for it`() {
+    fun `a relayed recipe pick answers when the hub armed it, and another remote's Stop doesn't wait for it`() {
         assertEquals(CommandOutcome.Accepted, dispatch("setActiveRecipe", "recipe:r"))
         assertEquals("recipePick(recipe:r, phone-1)", actions.applied.single())
         assertEquals(1, actions.peerActivity)
@@ -78,14 +78,10 @@ class RelayedCommandDispatcherTest {
             val pick = launch(start = CoroutineStart.UNDISPATCHED) { answered = dispatcher.dispatch("setActiveRecipe", "recipe:r", phone) }
             assertEquals(CommandOutcome.Accepted, dispatcher.dispatch("machineState", "IDLE", CommandOrigin("phone-2", "Other phone")))
             assertEquals(null, answered, "the pick still waits")
-            // It never answers: given up, and the remote hears it wasn't taken.
+            actions.recipePick.complete(CommandOutcome.Accepted)
             pick.join()
-            assertEquals(CommandOutcome.Refused(coffee.crema.ui.HUB_RECIPE_BUSY), answered)
-            assertEquals(1, actions.recipePicksGivenUp)
+            assertEquals(CommandOutcome.Accepted, answered)
         }
-        // Too late to give up: nobody knows yet, and it isn't called taken.
-        actions.recipePickWaits = false
-        assertIs<CommandOutcome.Unknown>(dispatch("setActiveRecipe", "recipe:r"))
     }
 
     @Test

@@ -316,14 +316,6 @@ struct StartMachineRequest {
     at: RunNow,
     action: RunAction,
 }
-/// A remote's Start on a machine step, as the `control` frame came (X62).
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct RelayedStartRequest {
-    at: RunNow,
-    method: String,
-    args: String,
-}
 /// A Start's answer, as [`transition_json`] gives it: a Start moves no
 /// checkpoint, so it never has a capture.
 fn start_json(change: RecipeHandChange) -> Result<String, RecipeActionError> {
@@ -1010,10 +1002,9 @@ impl CremaCore {
     /// Start on a machine step from this app's UI, with no history facts
     /// (X62, `{at, action}`). The answer is [`Self::recipe_action_outcome_json`]'s
     /// for the same Start: a Start moves no checkpoint and debits nothing, so
-    /// it needn't wait for the shell's history cut. A finished shot still
-    /// queued for saving ([`Self::recipe_pending_kind`]) keeps its place: the
-    /// new flow's capture goes behind it. While saves keep failing it is
-    /// refused with the waiting line (X66).
+    /// it needn't wait for the shell's history cut. On the old route it is
+    /// refused ([`super::STILL_SAVING`]) while a finished shot is still
+    /// queued for the shell ([`Self::recipe_pending_kind`]).
     ///
     /// # Errors
     /// Any action but `startMachine`, or a failed change.
@@ -1025,8 +1016,10 @@ impl CremaCore {
         if r.action.action != RunActionKind::StartMachine {
             return Err("Not a Start on a machine step".into());
         }
-        if let Some(refusal) = self.recipe_saves_refusal() {
-            return Err(RecipeActionError::refused(refusal));
+        // The old route: a completion the shell hasn't stored yet (on its
+        // way, or its intake failed) isn't kept, so nothing starts.
+        if self.recipe_write_behind.is_none() {
+            self.recipe_nothing_waiting()?;
         }
         start_json(self.recipe_action(
             r.action,
@@ -1035,29 +1028,6 @@ impl CremaCore {
             None,
             None,
         )?)
-    }
-    /// A remote's Start on a machine step (`recipeStep …,startMachine,…`),
-    /// with no history facts (X62, `{at, method, args}`): the answer is
-    /// [`Self::hub_apply_relay_command_json`]'s for the same frame.
-    ///
-    /// # Errors
-    /// Any other frame (the shell sends those with its cut), or a failed
-    /// change.
-    pub fn hub_relay_start_machine_outcome_json(
-        &mut self,
-        request: &str,
-    ) -> Result<String, String> {
-        refusal_as_result(self.hub_relay_start_machine_wire(request))
-    }
-    fn hub_relay_start_machine_wire(&mut self, request: &str) -> Result<String, RecipeActionError> {
-        let r: RelayedStartRequest = parse(request)?;
-        if !super::relayed::is_relayed_start_machine(&r.method, &r.args) {
-            return Err("Not a remote's Start on a machine step".into());
-        }
-        if let Some(refusal) = self.recipe_saves_refusal() {
-            return Err(RecipeActionError::refused(refusal));
-        }
-        start_json(self.hub_apply_relay_command(&r.method, &r.args, r.at, None, None)?)
     }
     /// A remote's `recipeStep` or `endRecipe` on this hub
     /// ([`Self::hub_apply_relay_command`]) over JSON: the frame's method and

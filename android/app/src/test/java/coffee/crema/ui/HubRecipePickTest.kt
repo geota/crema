@@ -422,6 +422,64 @@ class HubRecipePickTest {
         }
     }
 
+    /** #1261: a remote's Start, then its Stop, or its link gone, with the store
+     *  held: the Start's request is out before the Stop's, and nothing goes
+     *  out once the store is free. */
+    @Test
+    fun `nothing a remote started goes out after its Stop or its link's end, whatever the store does`() {
+        val vm = hub()
+        VmHarness.appStart(vm)
+        for (stops in listOf(true, false)) {
+            val water = """{"id":"s_water000","kind":"water","amount":{"mode":"grams","value":120}}"""
+            assertEquals(CommandOutcome.Accepted, pick(vm, recipe(vm, if (stops) "stopped" else "gone", listOf(instruction, water))))
+            val runId = assertNotNull(run(vm)?.runId)
+            tap(vm, "recipeStep", "$runId,s_cup00000,start")
+            assertEquals(CommandOutcome.Accepted, tap(vm, "recipeStep", "$runId,s_cup00000,next"))
+            val asked = VmHarness.de1Requests(vm)
+            val link = link(vm)
+            try {
+                storeHeld {
+                    val start = Frame.Control(1, "recipeStep", "$runId,s_water000,startMachine,${SystemClock.elapsedRealtime()}")
+                    if (stops) send(link, start, Frame.Control(2, "machineState", "IDLE")) else send(link, start)
+                    VmHarness.idleUntil("the answers, with the store still held") { link.replies.size == if (stops) 2 else 1 }
+                    link.replies.forEach { assertIs<Frame.ControlOk>(it) }
+                    if (!stops) link.scope.launch { link.client.close() }
+                    VmHarness.drainCoreLane(vm)
+                    VmHarness.idleUntil("the DE1 asked: $asked") { asked.lastOrNull() == if (stops) 2 else 6 }
+                }
+                val before = asked.toList()
+                VmHarness.idleUntil("all written") { VmHarness.library(vm).recipeInputSettled }
+                VmHarness.advance(2_000)
+                VmHarness.drainCoreLane(vm)
+                VmHarness.idle()
+                assertEquals(before, asked.toList(), "nothing more goes out")
+            } finally {
+                link.scope.cancel()
+            }
+            de1(vm, 2)
+            act(vm, RunActionKind.End)
+        }
+    }
+
+    /** #1259: history refuses a remote's End for good. The core had answered
+     *  the tap; the run then comes back as history has it, and ends again. */
+    @Test
+    fun `an End history refuses for good brings the run back as saved`() {
+        val vm = hub()
+        val runId = armedAndBegun(vm)
+        VmHarness.idleUntil("the arm and Start written") { VmHarness.library(vm).recipeInputSettled }
+        try {
+            coffee.crema.history.RecipeEntryCut.refuseForTest = { true }
+            assertEquals(CommandOutcome.Accepted, tap(vm, "endRecipe", "$runId,s_cup00000"))
+            VmHarness.idleUntil("the run back") { run(vm)?.let { it.runId == runId && it.phase == RunPhase.Running } == true }
+        } finally {
+            coffee.crema.history.RecipeEntryCut.refuseForTest = { false }
+        }
+        assertEquals(CommandOutcome.Accepted, tap(vm, "endRecipe", "$runId,s_cup00000"))
+        VmHarness.idleUntil("written") { VmHarness.library(vm).recipeInputSettled }
+        assertFalse(runLive(run(vm)), "ended")
+    }
+
     /** A tap is judged on arrival, however long the store stays busy (X66). */
     @Test
     fun `a tap is applied on arrival while the store is busy`() {

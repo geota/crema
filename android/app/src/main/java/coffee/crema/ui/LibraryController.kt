@@ -333,6 +333,8 @@ class LibraryController(
     // store's: the route reopens once nothing waits, re-seeding the run from
     // the store (X66 item 6).
     @Volatile private var recipeReseed = false
+    /** The last intake left a change in the core: the inbox couldn't take it. */
+    @Volatile private var recipeIntakeFailed = false
     @androidx.annotation.VisibleForTesting
     @Volatile internal var recipeWorkForTest: Job? = null
         private set
@@ -550,9 +552,8 @@ class LibraryController(
      * already running, saves failing) changed nothing: its message is
      * returned, and the route goes on (#1064). Null once armed.
      */
-    internal suspend fun armRecipe(request: () -> String, begin: () -> Boolean = { true }): String? {
+    internal suspend fun armRecipe(request: () -> String): String? {
         checkRecipeRoute()
-        if (!begin()) return HUB_RECIPE_BUSY
         val raw = bridge.recipeArmLocalOutcomeJson(request())
         intakeNow()
         signalRecipeDrain()
@@ -561,11 +562,9 @@ class LibraryController(
     }
 
     /** A tap on the run: the core applies it and queues what changed as a
-     * numbered entry, which the consumer writes afterwards (X66). [begin] is
-     * asked right before the core is: false gives it up, as a refusal. */
-    private suspend fun recipeTransition(begin: () -> Boolean = { true }, apply: () -> String): JsonObject {
+     * numbered entry, which the consumer writes afterwards (X66). */
+    private suspend fun recipeTransition(apply: () -> String): JsonObject {
         checkRecipeRoute()
-        if (!begin()) return JsonObject(mapOf("refused" to JsonPrimitive(HUB_RECIPE_BUSY)))
         val result = json.parseToJsonElement(apply())
         // A command for the DE1 (a machine step's Start) goes out as soon as
         // the caller has the answer: its intake doesn't hold it up.
@@ -638,12 +637,11 @@ class LibraryController(
 
     /**
      * A remote's tap on the run (`hub_apply_relay_command`, §7.1): its frame,
-     * for the core to decode, check and apply. [begin] is asked right before
-     * the core gets it: false gives it up. [now] is read then too, so the
-     * tap's age is the core's to judge.
+     * for the core to decode, check and apply. [now] is read as the core
+     * gets it, so the tap's age is the core's to judge.
      */
-    internal suspend fun recipeRelayedTap(method: String, args: String, now: () -> Pair<Long, Long>, begin: () -> Boolean): JsonObject =
-        recipeTransition(begin) {
+    internal suspend fun recipeRelayedTap(method: String, args: String, now: () -> Pair<Long, Long>): JsonObject =
+        recipeTransition {
             val (monoMs, wallMs) = now()
             bridge.hubApplyRelayCommandJson(buildJsonObject {
                 put("at", at(monoMs, wallMs))
@@ -775,10 +773,11 @@ class LibraryController(
                 // Storing a head the inbox already holds is a no-op.
                 if (!releaseReserveFor(e)) throw e
                 intake()
-            }
+            }.also { recipeIntakeFailed = false }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
+            recipeIntakeFailed = true
             appendLog("Recipe capture outage: ${e.message}")
             0
         }
@@ -890,8 +889,9 @@ class LibraryController(
                 }
             } finally {
                 // Saves failing stop a new recipe (X66 item 6): the core
-                // refuses an arm, and a Start, with the waiting line.
-                runCatching { bridge.recipeSetSavesFailing(blocked, recipeWaiting()) }
+                // refuses an arm, and a Start, with the waiting line. A full
+                // disk fails the inbox first, with nothing there to deliver.
+                runCatching { bridge.recipeSetSavesFailing(blocked || recipeIntakeFailed, recipeWaiting()) }
                 recipeRounds--
                 afterRecipeRound()
             }
