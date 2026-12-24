@@ -238,6 +238,18 @@ impl Model {
         self.open_route();
     }
 
+    fn open_request(&mut self) -> String {
+        let authority = self
+            .durable
+            .store
+            .prepare_recipe_capture_authority()
+            .unwrap();
+        let checkpoint: Option<CaptureCheckpoint> =
+            self.durable.store.recipe_capture_checkpoint().unwrap();
+        let at = self.at();
+        json!({"authority": authority, "checkpoint": checkpoint, "at": at}).to_string()
+    }
+
     fn open_route(&mut self) {
         let authority = self
             .durable
@@ -712,10 +724,11 @@ impl Model {
     /// The route reopens after a verdict, once nothing waits: the run comes
     /// back as the store has it.
     fn reseed_if_quiet(&mut self) {
-        if self.reseed && self.durable.inbox.is_empty() && self.core.recipe_waiting() == 0 {
-            self.core.recipe_retire_route();
-            self.reseed = false;
-            self.open_route();
+        if self.reseed && self.durable.inbox.is_empty() {
+            let request = self.open_request();
+            if self.core.recipe_reopen_route_json(&request).unwrap() {
+                self.reseed = false;
+            }
         }
     }
 
@@ -966,24 +979,46 @@ fn saves_that_keep_failing_stop_a_new_recipe_until_the_route_reopens() {
     m.core.recipe_set_saves_failing(true, 1);
     let (run_id, step, machine) = m.run_step().unwrap();
     assert!(machine);
-    let at = m.at();
-    let raw = m
-        .core
-        .recipe_start_machine_outcome_json(
-            &json!({"at": at, "action": {"runId": run_id, "stepId": step, "action": "startMachine"}})
-                .to_string(),
-        )
-        .unwrap();
-    assert_eq!(
-        serde_json::from_str::<Value>(&raw).unwrap(),
-        json!({"refused": "1 waiting to be saved"})
-    );
+    // Whichever way a Start comes in: this device's tap, or a remote's.
+    let refused = json!({"refused": "1 waiting to be saved"});
+    assert_eq!(m.act("startMachine"), refused);
+    let relayed = |m: &mut Model| -> Value {
+        let at = m.at();
+        let args = format!("{run_id},{step},startMachine,{}", at["monoMs"]);
+        let frame = json!({"at": at, "method": "recipeStep", "args": args});
+        let raw = m.core.hub_apply_relay_command_json(&frame.to_string());
+        serde_json::from_str(&raw.unwrap()).unwrap()
+    };
+    assert_eq!(relayed(&mut m), refused);
     // Other taps still go: they only add to what waits.
     assert!(m.act("skip").get("refused").is_none());
     m.drain();
     m.core.recipe_retire_route();
     m.open_route();
     assert_eq!(m.core.recipe_saves_refusal(), None);
+}
+
+/// X66: a Start waits for nothing that is only on its way to the shell: the
+/// shot before it keeps its place in the queue. (The old route refuses it:
+/// `a_start_behind_a_shot_still_saving_loses_nothing`.)
+#[test]
+fn a_start_goes_while_the_shot_before_it_waits_to_be_saved() {
+    let mut m = Model::new(15);
+    m.arm(&json!({"v": 1, "id": "recipe:example", "name": "Example drink", "createdAt": 1, "updatedAt": 1,
+        "steps": [recipe(0)["steps"][0], {"id": "s_water001", "kind": "water", "amount": {"mode": "grams", "value": 120}}]}));
+    m.drain();
+    m.shot();
+    assert_eq!(m.core.recipe_waiting(), 1, "the shot waits");
+    let (run_id, step, _) = m.run_step().unwrap();
+    let at = m.at();
+    let action = json!({"runId": run_id, "stepId": step, "action": "startMachine"});
+    let raw = m
+        .core
+        .recipe_start_machine_outcome_json(&json!({"at": at, "action": action}).to_string());
+    let started: Value = serde_json::from_str(&raw.unwrap()).unwrap();
+    assert!(started.get("refused").is_none(), "{started}");
+    assert!(!started["output"]["commands"].as_array().unwrap().is_empty());
+    assert_eq!(m.core.recipe_waiting(), 1, "a Start queues nothing");
 }
 
 /// A detach edits a stored row, so it goes straight to the store under the
@@ -1027,6 +1062,91 @@ fn a_detach_waits_for_nothing_and_takes_the_next_number() {
         m.durable.store.write_recipe_entry(&capture).unwrap(),
         RecipeEntryWrite::Written
     );
+}
+
+/// Keeping a discarded shot numbers its capture like a detach: only with
+/// nothing waiting in the core, so the shell can store it behind its inbox.
+#[test]
+fn a_keep_waits_for_nothing_and_takes_the_next_number() {
+    let mut m = Model::new(15);
+    m.arm(&recipe(0));
+    m.aborted_shot();
+    while m.intake_step() {}
+    // Deliver up to the discarded shot, keeping its handle for Undo.
+    let mut kept = None;
+    while let Some(head) = m.durable.inbox.front().cloned() {
+        if matches!(
+            RecipeCaptureEntry::from_json(&head.entry).unwrap(),
+            RecipeCaptureEntry::Shot { .. }
+        ) {
+            let mut handle = RecipeShotHandoff::from_entry_json(&head.entry).unwrap();
+            let raw = handle.prepare_capture_json(&m.durable.facts()).unwrap();
+            m.durable.inbox[0].commit = Some(raw);
+            kept = Some(handle);
+        }
+        m.deliver_step();
+    }
+    let mut handle = kept.expect("the discarded shot");
+    let proof = m.durable.marker.clone().expect("its ground's marker");
+    // Something queued behind it: a checkpoint.
+    let at = m.at();
+    m.core
+        .recipe_checkpoint_local_json(&json!({"at": at}).to_string())
+        .unwrap();
+    assert!(m.core.recipe_waiting() > 0);
+    let keep = |m: &mut Model, handle: &mut RecipeShotHandoff| {
+        let at = m.at();
+        m.core
+            .recipe_keep_discard_json(handle, &json!({"at": at, "proof": proof}).to_string())
+    };
+    assert_eq!(
+        keep(&mut m, &mut handle),
+        Err(super::STILL_SAVING.to_owned())
+    );
+    while m.intake_step() {}
+    m.drain();
+    let last = m.ledger.numbers.last().copied().unwrap();
+    let out: Value = serde_json::from_str(&keep(&mut m, &mut handle).unwrap()).unwrap();
+    let capture: RecipeCaptureCommit = serde_json::from_value(out["capture"].clone()).unwrap();
+    assert_eq!(capture.checkpoint.stamp.revision, last + 1);
+    assert_eq!(
+        m.durable.store.write_recipe_entry(&capture).unwrap(),
+        RecipeEntryWrite::Written
+    );
+}
+
+/// The reopen after a verdict drops nothing: while a change waits in the
+/// core it changes nothing, and once that is written it reopens.
+#[test]
+fn a_reopen_waits_for_what_is_queued() {
+    let mut m = Model::new(15);
+    m.arm(&recipe(0));
+    while m.intake_step() {}
+    m.drain();
+    let at = m.at();
+    m.core
+        .recipe_checkpoint_local_json(&json!({"at": at}).to_string())
+        .unwrap();
+    let waiting = m.core.recipe_waiting();
+    assert!(waiting > 0);
+    let request = m.open_request();
+    assert_eq!(m.core.recipe_reopen_route_json(&request), Ok(false));
+    assert_eq!(m.core.recipe_waiting(), waiting, "the queued change stays");
+    while m.intake_step() {}
+    m.drain();
+    // Nor while a flow runs on the machine: the run's resume would refuse
+    // it once the route was retired.
+    let now = m.now;
+    m.core.on_notification(Source::De1State, &[4, 5], now);
+    let request = m.open_request();
+    assert_eq!(m.core.recipe_reopen_route_json(&request), Ok(false));
+    assert!(m.core.recipe_run_view().is_some(), "the run stays");
+    let now = m.now + 1_000;
+    m.core.on_notification(Source::De1State, &[2, 0], now);
+    while m.intake_step() {}
+    m.drain();
+    let request = m.open_request();
+    assert_eq!(m.core.recipe_reopen_route_json(&request), Ok(true));
 }
 
 /// A hand brew's debit is planned when its close is written, against the

@@ -268,6 +268,10 @@ impl CremaCore {
         {
             return Err(lock.note);
         }
+        // The next shot couldn't be saved either (X66), whoever taps.
+        if let Some(refusal) = self.recipe_saves_refusal() {
+            return Err(refusal);
+        }
         let run = self
             .user_session
             .recipe_run

@@ -2419,6 +2419,29 @@ data class ChainLink (
 	val text: String? = null
 )
 
+/// What Brew's Coffee button shows: Stop before Wake, Wake before Coffee.
+@Serializable
+enum class CoffeeButton(val string: String) {
+	/// A shot runs or is starting.
+	@SerialName("stop")
+	Stop("stop"),
+	/// The DE1 is asleep.
+	@SerialName("wake")
+	Wake("wake"),
+	/// Neither: a tap starts a shot.
+	@SerialName("coffee")
+	Coffee("coffee"),
+}
+
+/// [`coffee_tap`]'s input.
+@Serializable
+data class CoffeeTapInput (
+	/// What the button showed when it was touched.
+	val showed: CoffeeButton,
+	/// The DE1 is asleep now.
+	val asleep: Boolean
+)
+
 /// One wake time.
 @Serializable
 data class WakeTime (
@@ -3038,7 +3061,7 @@ data class EventTelemetryInner (
 	/// what the puck and group keep. Only during a shot no scale speaks
 	/// for (none connected, or none has reported), seen from its start
 	/// and with a dose; `None` otherwise. **An estimate, never a scale
-	/// weight**: shells show it marked as one ("≈ 36 g est.").
+	/// weight**: shells show it marked as one ("36 g est.").
 	val estimated_weight: Float? = null,
 	/// The water this sample adds to the filter / descale counters, ml —
 	/// the volume integrator's increment (gap-capped at
@@ -13912,6 +13935,23 @@ sealed class CaptureKeep {
 	@Serializable
 	@SerialName("All")
 	object All: CaptureKeep()
+}
+
+/// What a tap on Brew's Coffee button does.
+@Serializable
+enum class CoffeeTap(val string: String) {
+	/// Stop the shot, or cancel its start.
+	@SerialName("stop")
+	Stop("stop"),
+	/// Wake the DE1, and start nothing.
+	@SerialName("wake")
+	Wake("wake"),
+	/// Start a shot.
+	@SerialName("start")
+	Start("start"),
+	/// Nothing: the DE1 is already awake.
+	@SerialName("nothing")
+	Nothing("nothing"),
 }
 
 /// The direction of an exit comparison. Lowercase wire spelling

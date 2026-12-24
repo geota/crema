@@ -3169,9 +3169,9 @@ class MainViewModel @JvmOverloads constructor(
             locked = _ui.value.runningLock()?.takeIf { it.recipesLocked }?.note,
             pick = bridge::relayRecipePickJson,
         )?.let { return RecipePick.refused(it) }
-        return askedByRemote { tell, begin ->
+        return askedByRemote { tell ->
             // Never by the cup on the scale: whoever picked isn't at it.
-            (recipeRun.arm(id, startOnPour = false, tell = tell, begin = begin) && begin()).also { armed ->
+            recipeRun.arm(id, startOnPour = false, tell = tell).also { armed ->
                 if (armed) {
                     selectRecipe(id, _ui.value.brewRecipes.firstOrNull { it.id == id && it.deletedAt == null })
                     // A remote is the hub's remote control: its pick sets this grinder.
@@ -3185,24 +3185,18 @@ class MainViewModel @JvmOverloads constructor(
     private fun tapRecipeFor(tap: MachineCommand.Control): RecipePick {
         val wire = coffee.crema.machine.MachineCommandCodec.encode(tap)
         if (wire == null || !_ui.value.recipeRun.onRecipes) return RecipePick.refused("${deviceLabel()} can’t take a recipe from a remote")
-        return askedByRemote(said = relayedTapSaid(tap, _ui.value.recipeRun.view)) { tell, begin ->
-            recipeRun.relayedTap(wire.method, wire.args, tell, begin)
+        return askedByRemote(said = relayedTapSaid(tap, _ui.value.recipeRun.view)) { tell ->
+            recipeRun.relayedTap(wire.method, wire.args, tell)
         }
     }
 
-    /**
-     * Run what a remote asked of the recipe route ([ask], whether it was
-     * done): begun or given up, whichever comes first, and never one after
-     * the other.
-     */
-    private fun askedByRemote(said: String? = null, ask: suspend (tell: (String) -> Unit, begin: () -> Boolean) -> Boolean): RecipePick {
-        val begun = java.util.concurrent.atomic.AtomicReference<Boolean?>(null)
+    /** Ask the recipe route what a remote asked ([ask]: whether it was done); its answer is the core's. */
+    private fun askedByRemote(said: String? = null, ask: suspend (tell: (String) -> Unit) -> Boolean): RecipePick {
         val answer = viewModelScope.async {
             var why: String? = null
-            if (ask({ why = it }) { begun.compareAndSet(null, true) || begun.get() == true }) CommandOutcome.Accepted
-            else CommandOutcome.Refused(why ?: HUB_RECIPE_BUSY)
+            if (ask { why = it }) CommandOutcome.Accepted else CommandOutcome.Refused(why ?: HUB_RECIPE_BUSY)
         }
-        return RecipePick(answer, said) { begun.compareAndSet(null, false) }
+        return RecipePick(answer, said)
     }
 
     /** Make [id] Brew's recipe; [recipe] is it as the guided engine brews it, when it can. */
@@ -4659,6 +4653,31 @@ class MainViewModel @JvmOverloads constructor(
         // it's refused too).
         _ui.update { it.copy(shotStartError = null) }
         machine.execute(MachineCommand.StartShot)
+    }
+
+    /**
+     * Brew's Coffee button (#1299): it does what it [showed] when it was
+     * touched. The core's `coffee_tap` decides: a sleeping DE1 is only woken,
+     * so no start check (a missing scale, say) gets in the way.
+     */
+    fun coffeeTap(showed: coffee.crema.core.CoffeeButton) {
+        val asleep = _ui.value.machineStateName == coffee.crema.core.MachineState.Sleep
+        val input = coffee.crema.core.CoffeeTapInput(showed = showed, asleep = asleep)
+        val tap = runCatching {
+            json.decodeFromString(
+                coffee.crema.core.CoffeeTap.serializer(),
+                coffee.crema.core.coffeeTapJson(json.encodeToString(coffee.crema.core.CoffeeTapInput.serializer(), input)),
+            )
+        }.getOrElse {
+            appendLog("Coffee button: the core's answer failed (${it.message})")
+            if (showed == coffee.crema.core.CoffeeButton.Stop) coffee.crema.core.CoffeeTap.Stop else coffee.crema.core.CoffeeTap.Nothing
+        }
+        when (tap) {
+            coffee.crema.core.CoffeeTap.Stop -> stopShot()
+            coffee.crema.core.CoffeeTap.Wake -> wake()
+            coffee.crema.core.CoffeeTap.Start -> startShot()
+            coffee.crema.core.CoffeeTap.Nothing -> appendLog("Coffee button: the DE1 is already awake")
+        }
     }
 
     /** The ✕ on Brew's "Can't start shot" card. */

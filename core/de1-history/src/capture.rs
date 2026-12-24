@@ -279,6 +279,25 @@ pub struct RecipeCaptureEffectsInput {
     pub bags: Vec<de1_domain::BrewDebitBag>,
 }
 
+/// A numbered entry's library effects (X66): its commit, as written, with
+/// the library's marker and bags now.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RecipeEntryEffectsInput {
+    pub commit: RecipeCaptureCommit,
+    pub marker: Option<RecipeCaptureEffectMarker>,
+    pub bags: Vec<de1_domain::BrewDebitBag>,
+}
+
+/// A numbered entry's spent grounds, acknowledged after the marker and
+/// weights are saved (X66).
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RecipeEntryGroundAck {
+    pub commit: RecipeCaptureCommit,
+    pub marker: RecipeCaptureEffectMarker,
+}
+
 /// Exact physical-abort library acknowledgement after saving the marker.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

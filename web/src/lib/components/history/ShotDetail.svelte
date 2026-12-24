@@ -688,7 +688,7 @@
 		}
 		const parts: string[] = [`${(shot.record.duration / 1000).toFixed(0)} s`];
 		if (yieldOut != null) parts.push(`${yieldM.value} ${yieldM.unit}`, ratioLabel(shot));
-		else if (estimateM) parts.push(`≈ ${estimateM.value} ${estimateM.unit} est.${estimateSuffix}`);
+		else if (estimateM) parts.push(`${estimateM.value} ${estimateM.unit} est.${estimateSuffix}`);
 		return parts.join(' · ');
 	});
 	const beanTitle = $derived.by(() => {
@@ -1484,14 +1484,14 @@
 						<span class="pshot-tile-l">Peak temp</span>
 					</div>
 					<div class="pshot-tile">
-						<span class="pshot-tile-v" style:color="var(--tel-weight)">{yieldOut != null ? `${yieldM.value}${yieldM.unit}` : estimateM ? `≈${estimateM.value}${estimateM.unit}` : '—'}</span>
+						<span class="pshot-tile-v" style:color="var(--tel-weight)">{yieldOut != null ? `${yieldM.value}${yieldM.unit}` : estimateM ? `${estimateM.value}${estimateM.unit}` : '—'}</span>
 						<span class="pshot-tile-l">{estimateM ? 'Yield est.' : 'Yield'}</span>
 					</div>
 				</div>
 				{#if estimateM && estimateSuffix}
 					<!-- The learned retention behind the estimate (#675). -->
 					<p class="pshot-more" data-testid="estimate-model">
-						≈ {estimateM.value} {estimateM.unit} est.{estimateSuffix}
+						{estimateM.value} {estimateM.unit} est.{estimateSuffix}
 					</p>
 				{/if}
 				<!-- Figures the wide strip shows and Android's four tiles don't. -->

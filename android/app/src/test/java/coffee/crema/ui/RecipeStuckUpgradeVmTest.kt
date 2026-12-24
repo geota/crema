@@ -39,7 +39,7 @@ class RecipeStuckUpgradeVmTest {
     }
 
     private fun heal() {
-        RecipeCaptureCut.refuseForTest = { null }
+        RecipeEntryCut.refuseForTest = { false }
         SafeFile.beforeRename = {}
     }
 
@@ -100,7 +100,7 @@ class RecipeStuckUpgradeVmTest {
         assertEquals("no row twice, $at", VmHarness.rows(vm).size, VmHarness.rows(vm).map { it.id }.distinct().size)
         assertFalse("recipes run, $at", run(vm).stopped)
         assertFalse("the library is open, $at", VmHarness.library(vm).recipeLibraryBlockedForTest)
-        assertFalse("the journal is clear, $at", File(files, RecipeCaptureJournal.FILE_NAME).exists())
+        assertFalse("the journal is clear, $at", File(files, LegacyRecipeJournal.FILE_NAME).exists())
         // Each took its dose from the bag once.
         assertEquals("the bag, $at", bag(waiting), vm.ui.value.beans.first { it.id == "bean:example-a" }.remaining)
     }
@@ -155,7 +155,7 @@ class RecipeStuckUpgradeVmTest {
         val step = java.util.concurrent.atomic.AtomicInteger()
         val dead = { if (step.incrementAndGet() >= at) throw java.io.IOException("Example kill at $at") }
         SafeFile.beforeRename = { dead() }
-        RecipeCaptureCut.refuseForTest = { dead(); null }
+        RecipeEntryCut.refuseForTest = { dead(); false }
         // Until the kill, or, short of it, the update's whole work: every shot back.
         runCatching { session() }.onSuccess { vm ->
             VmHarness.idleUntil("the kill at step $at, or the update's end") { step.get() >= at || allBack(vm, waiting) }

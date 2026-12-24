@@ -2,6 +2,7 @@ package coffee.crema.ui
 
 import android.app.Application
 import android.os.SystemClock
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.semantics.SemanticsActions
@@ -28,6 +29,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -228,7 +231,46 @@ class BrewModeButtonsTest {
     @Test
     fun `on the phone a finished press leaves nothing for the next click`() = aFinishedPressLeavesNothing(phone = true)
 
+    private fun aSleepingMachineIsOnlyWoken(phone: Boolean) {
+        brew(phone)
+        // The check that got in the way: a start needs a scale, and none is connected.
+        VmHarness.bridge(vm).setStartSettings(false, true, false)
+        de1(SLEEP, 0)
+        chip("brew-coffee").assertTextContains("Wake")
+        chip("brew-coffee").performClick()
+        settle()
+        assertEquals(listOf(IDLE), asked, "one wake, no shot")
+        assertNull(vm.ui.value.shotStartError, "no scale message")
+        assertFalse(vm.ui.value.shotStarting)
+        de1(IDLE, 0)
+        chip("brew-coffee").assertTextContains("Coffee")
+    }
+
+    @Test
+    fun `on the tablet Coffee shows Wake while the DE1 sleeps, and one tap only wakes it`() = aSleepingMachineIsOnlyWoken(phone = false)
+
+    @Test
+    fun `on the phone Coffee shows Wake while the DE1 sleeps, and one tap only wakes it`() = aSleepingMachineIsOnlyWoken(phone = true)
+
+    private fun aWakeTouchedAsItWokeDoesNothing(phone: Boolean) {
+        brew(phone)
+        de1(SLEEP, 0)
+        chip("brew-coffee").performTouchInput { down(center) }
+        de1(IDLE, 0)
+        chip("brew-coffee").performTouchInput { up() }
+        settle()
+        assertTrue(asked.isEmpty(), "neither an Idle nor a shot: $asked")
+        assertFalse(vm.ui.value.shotStarting, "no shot begins")
+    }
+
+    @Test
+    fun `on the tablet a Wake touched as the DE1 woke does nothing`() = aWakeTouchedAsItWokeDoesNothing(phone = false)
+
+    @Test
+    fun `on the phone a Wake touched as the DE1 woke does nothing`() = aWakeTouchedAsItWokeDoesNothing(phone = true)
+
     private companion object {
+        const val SLEEP = 0
         const val IDLE = 2
         const val STEAM = 5
         const val HOT_WATER = 6

@@ -13,7 +13,6 @@ import coffee.crema.core.duplicateBeanJson
 import coffee.crema.core.duplicateRoasterJson
 import coffee.crema.core.roasterTombstoneJson
 import coffee.crema.core.setBeanFrozenJson
-import coffee.crema.history.RecipeCaptureJournal
 import coffee.crema.history.readRecipePrimary
 import coffee.crema.persist.SaveFloor
 import coffee.crema.persist.eraseStore
@@ -73,7 +72,8 @@ data class BeanLibrary(
 /** File-backed JSON persistence for [BeanLibrary] (`filesDir/beanLibrary.json`). */
 class LibraryStore(private val context: Context, private val json: Json) {
     private val file get() = File(context.filesDir, FILE_NAME)
-    private val journalFile get() = File(context.filesDir, RecipeCaptureJournal.FILE_NAME)
+    // An older version's recipe journal (X66 removed it): erase still clears one.
+    private val journalFile get() = File(context.filesDir, coffee.crema.history.LegacyRecipeJournal.FILE_NAME)
 
     private fun decode(raw: String): BeanLibrary = json.decodeFromJsonElement(
         BeanLibrary.serializer(), JsonObject(Json.parseToJsonElement(raw).jsonObject - MARKER),
@@ -162,12 +162,12 @@ class LibraryStore(private val context: Context, private val json: Json) {
     /** Capture and ordinary file writers are mutually exclusive. This is not yet
      * the UI writer gate: no production code may write through this cut until
      * it also holds that gate and the history authority gate. */
-    internal suspend fun <T> withRecipeCut(block: (RecipeCut, RecipeCaptureJournal) -> T): T {
+    internal suspend fun <T> withRecipeCut(block: (RecipeCut) -> T): T {
         check(SaveFloor.admit(file, WHAT)) { "Bean library has not loaded" }
         return withContext(NonCancellable) {
             inSaveOrder(file) {
                 val before = epoch.getAndIncrement()
-                block(strictCut(before, before + 1), RecipeCaptureJournal(journalFile))
+                block(strictCut(before, before + 1))
             }
         }
     }
@@ -188,7 +188,6 @@ class LibraryStore(private val context: Context, private val json: Json) {
          * Only a validated owner may retry with the epoch taken by this cut.
          * A refused CAS cannot acquire a new epoch for its stale bytes. */
         fun flushBeforeCapture(snapshot: Snapshot, admitted: (Snapshot) -> Unit) {
-            check(!coffee.crema.history.recipeJournalPending(journalFile)) { "Recover the recipe receipt before flushing UI" }
             check(!snapshot.pending && snapshot.epoch == beforeEpoch && snapshot.marker == marker) { "UI library cut changed" }
             admitted(snapshot.copy(epoch = cutEpoch))
             if (snapshot.library == library) return

@@ -232,7 +232,7 @@
 		{:else}
 			{#if estimateM}
 				<div class="hi-row-metric-val" title="Estimated from the machine's flow; no scale">
-					≈{estimateM.value}<em>{estimateM.unit}</em>
+					{estimateM.value}<em>{estimateM.unit}</em>
 				</div>
 				<div class="hi-row-metric-l">yield est.</div>
 			{:else}

@@ -105,8 +105,7 @@ class DoseScaleBrewScreenTest {
 
     private fun settle(vm: MainViewModel) {
         VmHarness.settleCup(vm)
-        VmHarness.advance(RecipeRunController.FEED_INTERVAL_MS + 50)
-        VmHarness.idleUntil("the runner settled") { VmHarness.library(vm).recipeInputSettled }
+        VmHarness.settleRecipeFeed(vm)
         compose.waitForIdle()
     }
 
