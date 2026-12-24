@@ -141,6 +141,6 @@ internal fun recipeFactChange(before: StoredShot, after: StoredShot): String? {
     return HistoryRowUpgrade.diff(kept, before)
 }
 
-/** Whether [run], a row's run link, names a recipe run of this device's (`run:…`), not a mirror's copy of a hub's (`mirror:…`). */
+/** Whether [run], a row's run link, is to a recipe run captured here, so its recorded facts stay: the core's `is_own_run`. A mirror's copy of a hub's run isn't. */
 internal fun isRecipeRun(run: JsonElement?): Boolean =
-    ((run as? JsonObject)?.get("runId") as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.content?.startsWith("run:") == true
+    run is JsonObject && coffee.crema.core.recipeCall("is_own_run", JsonObject(mapOf("run" to run)).toString()) == "true"

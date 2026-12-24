@@ -246,6 +246,7 @@ class CoreRowWriterTest {
     @Before fun clean() {
         SafeFile.openAllForTest()
         HistoryStore.rowUpgradeEnabled = true
+        HistoryStore.faults.clear()
         runBlocking { store().erase() }
         File(app.filesDir, "shot-series").deleteRecursively()
     }
@@ -340,5 +341,124 @@ class CoreRowWriterTest {
         kotlin.test.assertFalse(File(sqliteDir, Stage2Files.PENDING_NAME).exists(), "the journal merged")
         assertEquals(refusedLine, File(sqliteDir, Stage2Files.REFUSED_NAME).readText(), "the refused line, kept")
         assertEquals(before, truthRaw(captured.id))
+    }
+
+    /** [block] with no room for a transaction on history.db: SQLite says the disk is full, the journal still writes. */
+    private suspend fun <T> diskFull(block: suspend () -> T): T {
+        HistoryStore.faults += MigrationFault.DISK_FULL
+        try {
+            return block()
+        } finally {
+            HistoryStore.faults -= MigrationFault.DISK_FULL
+        }
+    }
+
+    private suspend fun curveSurvivesAFullDisk(id: String) {
+        seeded()
+        val pulled = HistoryFixtures.rows(1, samplesPer = 14, start = 1_800_000_500_000L).single().copy(id = id, profile = null)
+        val s = store()
+        s.loadAll()
+        kotlin.test.assertFalse(diskFull { s.save(listOf(pulled)) }, "not saved")
+        s.closeForTest()
+        val again = store()
+        again.loadAll()
+        FlatHistoryFixture.mismatch(assertNotNull(again.loadShot(id), "the journal landed it"), pulled)?.let { fail(it) }
+    }
+
+    @Test fun `a shot pulled on a full disk keeps its curve through a kill`() = runBlocking {
+        curveSurvivesAFullDisk("pulled-full")
+    }
+
+    @Test fun `and with no room for its series file either`() = runBlocking {
+        SeriesFiles.beforeWrite = { throw java.io.IOException("No space left on device") }
+        try {
+            curveSurvivesAFullDisk("pulled-fuller")
+        } finally {
+            SeriesFiles.beforeWrite = {}
+        }
+    }
+
+    @Test fun `a pin after an upload's id waited in the journal keeps both after a restart`() = runBlocking {
+        val (captured, _) = seeded()
+        val s = store()
+        s.loadAll()
+        assertNotNull(s.update(captured.id) { it.copy(visualizerId = "vis-example") })
+        kotlin.test.assertFalse(diskFull { s.flush() }, "journaled")
+        val pinned = assertNotNull(s.editNativeMetadata(captured.id) { it.copy(pinned = true) })
+        assertEquals("vis-example" to true, pinned.visualizerId to pinned.pinned, "in memory")
+        s.closeForTest()
+        val again = store()
+        again.loadAll()
+        val row = assertNotNull(again.row(captured.id))
+        assertEquals("vis-example" to true, row.visualizerId to row.pinned, "after a restart")
+    }
+
+    @Test fun `an edit that couldn't be saved and was undone stays undone after a restart`() = runBlocking {
+        val (_, plain) = seeded()
+        val s = store()
+        s.loadAll()
+        val was = assertNotNull(s.row(plain.id)).notes
+        s.update(plain.id) { it.copy(notes = "Example slip") }
+        kotlin.test.assertFalse(diskFull { s.flush() }, "journaled")
+        s.update(plain.id) { it.copy(notes = was) }
+        assertTrue(s.flush())
+        s.closeForTest()
+        val again = store()
+        again.loadAll()
+        assertEquals(was, assertNotNull(again.row(plain.id)).notes)
+    }
+
+    @Test fun `a run's own row that goes while its edit waits in the journal stays gone after a restart`() = runBlocking {
+        val (captured, plain) = seeded()
+        val s = store()
+        s.loadAll()
+        // A step that isn't a shot ran too, so the run keeps a row of its own once its shot is out.
+        assertTrue(s.restoreRuns(listOf(run.replace(""""updatedAt":20""", """"updatedAt":30""").replace(""","shotId":"captured"}]""", ""","shotId":"captured"},{"kind":"steam","stepId":"s_steam","status":"done","ranS":30}]"""))))
+        s.takeOutOfRun(captured.id)
+        val own = s.rows().single { it.runOnly }
+        s.update(own.id) { it.copy(notes = "Example note") }
+        kotlin.test.assertFalse(diskFull { s.flush() }, "journaled")
+        s.putBackInRun("run:example", captured.id)
+        assertEquals(setOf(captured.id, plain.id), s.rows().map { it.id }.toSet())
+        s.closeForTest()
+        val again = store()
+        again.loadAll()
+        assertEquals(setOf(captured.id, plain.id), again.rows().map { it.id }.toSet(), "after a restart")
+    }
+
+    @Test fun `a lost history restored from its snapshot or its old copy shows its shots at once`() = runBlocking<Unit> {
+        fun lose() = sqliteDir.listFiles()!!.filter { it.name.matches(Regex("history(-\\d+)?\\.db(-wal|-shm)?")) }.forEach { it.delete() }
+        for (choice in listOf("snapshot", "old copy")) {
+            runBlocking { store().erase() }
+            if (choice == "old copy") {
+                // The old copy is what the first flip left: shots.db.
+                HistoryStore.stage2Enabled = false
+                val flat = store()
+                flat.loadAll()
+                assertTrue(flat.save(HistoryFixtures.rows(2, samplesPer = 8, start = 1_800_000_000_000L)))
+                flat.closeForTest()
+                HistoryStore.stage2Enabled = true
+                store().also { it.loadAll(); it.closeForTest() }
+            } else {
+                val (_, plain) = seeded()
+                // The next day's first save takes the snapshot, both shots in it.
+                assertTrue(File(sqliteDir, Stage2Files.SNAPSHOT_NAME).setLastModified(System.currentTimeMillis() - 86_400_000L))
+                val next = store()
+                next.loadAll()
+                next.update(plain.id) { it.copy(notes = "Example note") }
+                assertTrue(next.flush())
+                next.closeForTest()
+            }
+            lose()
+            val s = store()
+            assertEquals(HistoryHealth.LOST, s.loadAll().health, choice)
+            assertEquals(2, s.lostChoices.let { if (choice == "snapshot") it?.snapshotRows else it?.oldCopyRows }, "$choice: offered")
+            val load = if (choice == "snapshot") s.restoreSnapshot() else s.recoverOldCopy()
+            assertEquals(HistoryHealth.OK, load.health, choice)
+            assertEquals(2, load.view.size, "$choice: in view")
+            assertTrue(s.onHistoryDb, "$choice: open")
+            for (row in load.view) assertTrue(assertNotNull(s.loadShot(row.id)).samples.isNotEmpty(), "$choice: ${row.id}'s curve")
+            s.closeForTest()
+        }
     }
 }

@@ -389,6 +389,35 @@ class RecipeCaptureVmTest {
         }
     }
 
+    /** X67: an edit still waiting for room on the disk isn't undone in memory by a capture that lands the same shot's row. */
+    @Test fun `an upload's id that couldn't be saved outlives the Redo that releases its shot`() {
+        val vm = setup()
+        val controller = VmHarness.library(vm)
+        val core = VmHarness.bridge(vm)
+        val history = controller.historyStoreForTest
+        val runId = obj(core.recipeRunViewJson()).getValue("runId").jsonPrimitive.content
+        finish(vm, 1_000uL, 12_000uL, ShotDisposition.Record)
+        val shot = VmHarness.rows(vm).single()
+        coffee.crema.history.HistoryStore.faults += coffee.crema.history.MigrationFault.DISK_FULL
+        try {
+            assertNotNull(history.update(shot.id) { it.copy(visualizerId = "vis-example") })
+            assertFalse(kotlinx.coroutines.runBlocking { history.flush() }, "the disk is full: journaled")
+        } finally {
+            coffee.crema.history.HistoryStore.faults -= coffee.crema.history.MigrationFault.DISK_FULL
+        }
+        VmHarness.onMain("redo") { controller.recipeRunnerAction(runId, "s_shot0000", "redo", 13_100, 113_100) }
+        core.onNotification(NotificationSource.DE1_STATE, byteArrayOf(4, 5), 14_000uL)
+        val reset = core.reset()
+        core.onNotification(NotificationSource.DE1_STATE, byteArrayOf(2, 0), 15_000uL)
+        VmHarness.deliverCoreOutput(vm, reset)
+        VmHarness.drainCoreLane(vm)
+        waitWork(controller)
+        assertFalse(controller.recipeLibraryBlockedForTest, "the release landed")
+        assertEquals("vis-example", assertNotNull(history.row(shot.id)).visualizerId, "in memory")
+        assertTrue(kotlinx.coroutines.runBlocking { history.flush() })
+        assertEquals("vis-example", obj(assertNotNull(history.truthRowJsonForTest(shot.id))).getValue("visualizerId").jsonPrimitive.content)
+    }
+
     @Test fun `actual shot event behind rowless head retains its own frozen context through delayed and failed drains`() {
         val vm = setup()
         val controller = VmHarness.library(vm)

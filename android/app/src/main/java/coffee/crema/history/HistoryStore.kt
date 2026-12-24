@@ -414,25 +414,30 @@ class HistoryStore(
     suspend fun loadAll(): HistoryLoad = withContext(Dispatchers.IO) {
         holdOpen?.await()
         var flip = false
-        var upgrade = false
         val first = lock.withLock {
             guarded {
                 openLocked(force = false)
                 flip = flipDue()
-                upgrade = pendingUpgrade != null
-                if (flip || upgrade) HistoryLoad(emptyList(), 0, health) else loadOpened()
+                if (flip) HistoryLoad(emptyList(), 0, health) else loadOpened()
             }.also { refreshReads() }
         }
-        if (upgrade) {
-            runRowUpgrade()
-            return@withContext lock.withLock { guarded { loadOpened() }.also { refreshReads() } }
-        }
-        if (!flip) return@withContext first
+        if (!flip) return@withContext upgraded(first)
         // The flip (#310 A5): its own steps take the lock, a batch at a time, so a
         // capture still lands in shots.db meanwhile (M9). Then the rows, from
         // whichever store is the truth now.
         runFlip()
         lock.withLock { guarded { loadOpened() }.also { refreshReads() } }
+    }
+
+    /**
+     * [opened], what an open gave, once the row upgrade it left due has run:
+     * until then the store is blocked and its load empty. Every open of
+     * `history.db` ends here (a boot's, a retry's, a recovery's), outside the lock.
+     */
+    private suspend fun upgraded(opened: HistoryLoad): HistoryLoad {
+        if (lock.withLock { pendingUpgrade } == null) return opened
+        runRowUpgrade()
+        return lock.withLock { guarded { loadOpened() }.also { refreshReads() } }
     }
 
     private fun loadOpened(): HistoryLoad = when (mode) {
@@ -455,7 +460,6 @@ class HistoryStore(
 
     /** Try again: a failed migration (Settings), or a store that wouldn't open (the banner, resume). */
     suspend fun retry(): HistoryLoad = withContext(Dispatchers.IO) {
-        var upgrade = false
         val first = lock.withLock {
             if (health == HistoryHealth.LOST) return@withLock HistoryLoad(emptyList(), 0, health)
             closeDb()
@@ -463,13 +467,10 @@ class HistoryStore(
             mode = Mode.UNOPENED
             guarded {
                 openLocked(force = true)
-                upgrade = pendingUpgrade != null
                 loadOpened()
             }.also { refreshReads() }
         }
-        if (!upgrade) return@withContext first
-        runRowUpgrade()
-        lock.withLock { guarded { loadOpened() }.also { refreshReads() } }
+        upgraded(first)
     }
 
     /** Open for a save or a delete that came before any load (tests plant rows this way). */
@@ -1607,6 +1608,12 @@ class HistoryStore(
         landNativeRows(a, ids)
     }
 
+    /**
+     * Rows the core wrote itself (a capture's, a run's own) as `history.db`
+     * holds them now. An edit still waiting for one stored before hasn't
+     * landed with it: it stays in [latest], under the row's new link, and so
+     * does its journal line ([settle]).
+     */
     private fun landNativeRows(a: HistoryAuthority, ids: List<String>) {
         val rows = a.db.now { it.get(ids) }.map { tables.decodeRow(it.rowJson) }
         synchronized(edits) {
@@ -1615,9 +1622,9 @@ class HistoryStore(
                 val display = shot.toRow(row.summary ?: unknownSeriesSummary(shot))
                 wrote(shot.id)
                 deleted.remove(shot.id)
-                stored[shot.id] = display
+                val old = stored.put(shot.id, display)
                 seen[shot.id] = display
-                latest.remove(shot.id)
+                if (old != null) relinkPending(old, display) else settle(mapOf(shot.id to latest[shot.id]))
                 if (row.native) {
                     if (row.summary.hasCurve()) inlineCurves += shot.id else inlineCurves.remove(shot.id)
                     if (row.inlineProfile) withProfile += shot.id
@@ -1627,6 +1634,13 @@ class HistoryStore(
         }
         a.send(null)
         refreshReads()
+    }
+
+    /** The core moved a row's run link from [old]'s to [now]'s: an edit of it still in [latest] takes the link, and nothing else. */
+    private fun relinkPending(old: ShotRow, now: ShotRow) {
+        val pending = latest[now.id] ?: return
+        if (pending.run != old.run) return
+        latest.replace(now.id, pending, pending.copy(run = now.run, recipeName = if (pending.recipeName == old.recipeName) now.recipeName else pending.recipeName))
     }
 
     /** A head the core still holds, not yet in the inbox: set by the recipe
@@ -1671,21 +1685,30 @@ class HistoryStore(
      * Edit row [id] as stored, under the store's and the source's locks
      * (#1086, #1262): [transform] of the row as `history.db` holds it, written
      * through the core writer ([HistoryAuthority.write]), which patches only
-     * the fields it changes and reads the row back. A recipe shot takes only
+     * the fields it changes and reads the row back. An edit of it still
+     * waiting to be saved lands first ([landPending]). A recipe shot takes only
      * [nativeEditable]'s fields. The row as written, or null when the store
      * isn't on `history.db` or holds no such row.
      */
     internal suspend fun editNativeMetadata(id: String, transform: (ShotRow) -> ShotRow): ShotRow? = lockedOnIo {
         check(!recipeBacklog()) { "Recipe capture is pending" }
         val a = auth?.takeIf { mode == Mode.AUTH } ?: return@lockedOnIo null
+        landPending(id)
         val actual = a.db.now { it.get(listOf(id)) }.firstOrNull() ?: return@lockedOnIo null
         val decoded = tables.decodeRow(actual.rowJson)
         val before = decoded.shot.toRow(decoded.summary ?: unknownSeriesSummary(decoded.shot))
         val after = transform(before)
         if (isRecipeRun(before.run)) check(nativeEditable(before, after)) { "A recipe shot's recorded facts can't be edited" }
-        if (after != before) a.write(listOf(HistoryAuthority.Write(after.light())))
-        landNativeRows(a, listOf(id))
+        if (after != before) {
+            writeRows(listOf(Write(after, after.light(), staging = null, summary = after.summary)))
+            refreshReads()
+        }
         row(id)
+    }
+
+    /** An edit of [id] still waiting lands first: what comes next works on the stored row. Throws when it can't. */
+    private fun landPending(id: String) {
+        row(id)?.let { check(upsertLocked(listOf(it))) { "The shot's edits didn't land" } }
     }
 
     /** Check off Main; a failed read must not make a nonempty store appear empty. */
@@ -1751,8 +1774,7 @@ class HistoryStore(
         ensureOpenLocked()
         val a = checkNotNull(auth?.takeIf { mode == Mode.AUTH }) { "No recipe history here" }
         check(!recipeBacklog()) { "Recipe capture is pending" }
-        // An edit of the shot still in memory lands first: the core works on the stored row.
-        row(id)?.let { check(upsertLocked(listOf(it))) { "The shot's edits didn't land" } }
+        landPending(id)
         val change = a.source.lock.withThreadLock { a.db.now(write) }.change
         checkpointed { a.db.now { it.checkpoint() } }
         landRunChange(a, change.upserted, change.deleted)
@@ -1770,6 +1792,7 @@ class HistoryStore(
         val had = gone.filter { stored.containsKey(it) }
         for (id in had) forgetMemory(id)
         if (had.isNotEmpty()) bumpVersion()
+        settle(gone.associateWith { null })
         if (ids.isEmpty()) return
         val made = ids.filterNot { stored.containsKey(it) }
         // One at a time: a row that can't be read hides only itself.
@@ -1792,10 +1815,7 @@ class HistoryStore(
                 val name = (raw["recipeName"] as? JsonPrimitive)?.takeIf { it.isString }?.content
                 val next = old.copy(run = run, recipeName = name)
                 stored[actual.id] = next
-                val pending = latest[actual.id]
-                if (pending != null && pending.run == old.run) {
-                    latest.replace(actual.id, pending, pending.copy(run = run, recipeName = if (pending.recipeName == old.recipeName) name else pending.recipeName))
-                }
+                relinkPending(old, next)
                 seen[actual.id] = next
                 changed = true
             }
@@ -1832,7 +1852,7 @@ class HistoryStore(
      * Then the done-record and the marker name it.
      */
     private suspend fun recoverAuth(fill: (HistoryDbBridge) -> Unit): HistoryLoad = withContext(Dispatchers.IO) {
-        lock.withLock {
+        val opened = lock.withLock {
             try {
                 closeAuth()
                 val g = stage2.nextGeneration()
@@ -1868,6 +1888,7 @@ class HistoryStore(
             }
             if (mode == Mode.AUTH) authLoad() else HistoryLoad(emptyList(), 0, health)
         }
+        upgraded(opened)
     }
 
     /** Rows and their heavy parts into a recovery file, a batch per transaction. */
@@ -2723,9 +2744,10 @@ class HistoryStore(
         // A row found as the store holds it, or being deleted, has nothing more to land (#310 A3a).
         if (latest.isNotEmpty() && changed.size < rows.size) {
             val writing = changed.mapTo(HashSet()) { it.id }
-            var any = false
-            for (r in rows) if (r.id !in writing && latest.remove(r.id, r)) any = true
-            if (any) bumpVersion()
+            val asStored = rows.filter { it.id !in writing && latest.remove(it.id, it) }
+            // An edit journaled here, then undone: its line would bring it back.
+            settle(asStored.filter { it.id in journaled }.associateBy { it.id })
+            if (asStored.isNotEmpty()) bumpVersion()
         }
         if (changed.isEmpty()) return true
         return writeLocked(changed)
@@ -2756,7 +2778,6 @@ class HistoryStore(
         val ok = landed { writeRows(writes, curveless = curveless) } || writes.map { one ->
             // The batch failed (a full disk, say): each row alone, as it may fit, then the journal.
             // A row the core writer refuses would be refused again: not journaled, and memory goes back to the stored row.
-            // A curve that didn't reach its file goes in the line too, so a kill can't leave the row without it.
             try {
                 writeRows(listOf(one), curveless = curveless)
                 true
@@ -2764,10 +2785,11 @@ class HistoryStore(
                 throw e
             } catch (e: CoreRowRefused) {
                 persistLine("history: ${one.row.id} not written: ${e.message}")
+                // Not [settle]d: a line journaled before this one holds an edit that may still land.
                 synchronized(edits) { if (latest.remove(one.row.id) != null) bumpVersion() }
                 false
             } catch (e: Throwable) {
-                journalRow(one.shot, keepCurve = one.row.id in curveless).let { false }
+                journalRow(one.shot).let { false }
             }
         }.all { it }
         // A restore's base is for its own write: landed or journaled, it's done with.
@@ -2810,8 +2832,8 @@ class HistoryStore(
             if (dups.isNotEmpty()) {
                 // Another row already holds its Visualizer id: not stored, so not in memory either (N8).
                 persistLine("${dups.size} pulled shots were already here under another id: kept once")
+                settle(dups.associateWith { null })
                 for (id in dups) {
-                    latest.remove(id)
                     staged.remove(id)
                     pulled.remove(id)
                 }
@@ -2859,8 +2881,6 @@ class HistoryStore(
             deleted.remove(id)
             stored[id] = w.row.copy(summary = w.summary)
             seen[id] = w.row
-            // Landed: after [stored] has it, so a reader never misses it (#310 A3a).
-            latest.remove(id, w.row)
             if (w.shot.profile != null) withProfile += id
             // On history.db the curve is in the row now (#1262).
             if (mode == Mode.AUTH) { if (w.summary.hasCurve()) inlineCurves += id else inlineCurves.remove(id) }
@@ -2871,13 +2891,24 @@ class HistoryStore(
                 journaledStage.remove(id)
             }
             dirtySummary.remove(id)
-            journaled = journaled - id
             pulled.remove(id)
         }
         withProfile += profiled
+        // Landed: after [stored] has them, so a reader never misses one (#310 A3a).
+        settle(writes.associate { it.row.id to it.row })
         bumpVersion()
-        // These rows landed: an older journal line for one would undo them at the next launch (M3).
-        retireJournal(writes.mapTo(HashSet()) { it.row.id })
+    }
+
+    /**
+     * The one way a row stops waiting to be saved: each of [rows], by id with
+     * the edit that is settled (null: any), leaves [latest], and its journal
+     * line goes with it. A line left behind would undo, at the next launch,
+     * whatever landed since (M3). An edit that hasn't landed keeps both.
+     */
+    private fun settle(rows: Map<String, ShotRow?>) {
+        for ((id, row) in rows) if (row == null) latest.remove(id) else latest.remove(id, row)
+        journaled = journaled - rows.keys
+        retireJournal(rows.keys)
     }
 
     /**
@@ -2940,18 +2971,23 @@ class HistoryStore(
         for (row in fresh) {
             val st = staged[row.id]
             val shot = st?.let(row::joined) ?: row.light()
-            val curveOnDisk = shot.samples.isEmpty() || series.write(row.id, shot.samples).also { if (it) onDisk += row.id }
-            // A curve that didn't reach its file goes in the line, so a kill can't leave the row without it.
-            journalRow(shot, keepCurve = !curveOnDisk)
+            journalRow(shot)
             seen[row.id] = row
             if (st != null) journaledStage[row.id] = st
         }
         return false
     }
 
-    /** Append [row] (without its series, unless [keepCurve]) to `history-pending.jsonl` as a `put`. True when it's on disk. */
-    private fun journalRow(row: StoredShot, fillProfile: JsonObject? = null, keepCurve: Boolean = false): Boolean =
-        appendJournal(JournalEntry(put = if (keepCurve) row else row.copy(samples = emptyList()), fillProfile = fillProfile)).also { if (it) journaled = journaled + row.id }
+    /**
+     * Append [row] to `history-pending.jsonl` as a `put`. True when it's on
+     * disk. Its curve goes to its `.series.gz` first (compressed: the disk may
+     * be full), or in the line when the file won't write, so a kill never
+     * leaves the row without it.
+     */
+    private fun journalRow(row: StoredShot): Boolean {
+        val curveOnDisk = row.samples.isEmpty() || series.write(row.id, row.samples).also { if (it) onDisk += row.id }
+        return appendJournal(JournalEntry(put = if (curveOnDisk) row.copy(samples = emptyList()) else row)).also { if (it) journaled = journaled + row.id }
+    }
 
     /** Append a `delete` line for each of [ids]: a delete made while the store was out of reach (S1). */
     private fun journalDeletes(ids: Collection<String>) {
