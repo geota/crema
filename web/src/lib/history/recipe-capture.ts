@@ -606,15 +606,6 @@ export class RecipeCaptureCoordinator {
 		} catch (e) { this.onLog(`Refused recipe change not shown: ${message(e)}`); }
 	}
 
-	/** A refused capture's shot with its debit, as long as its bag still
-	 * stands where the debit found it; else the shot, with nothing taken. */
-	#ownDebit({ rowJson, debit }: PlainPart): PlainPart {
-		this.library.recipeCaptureFacts();
-		if (!debit || this.library.takesUnownedDebit(debit)) return { rowJson, debit };
-		this.onLog("Recipe shot saved without its bag update: the bag's weight had changed");
-		return { rowJson: rowJson && JSON.stringify({ ...JSON.parse(rowJson) as object, bagDebit: 0 }), debit: null };
-	}
-
 	/** What presenting an unowned shot needs, frozen with its delivery. */
 	#presentation(shot: Record<string, unknown>, content: RecipeCompletionContent, fallbackDoseG: number | null): UnownedFacts {
 		return {

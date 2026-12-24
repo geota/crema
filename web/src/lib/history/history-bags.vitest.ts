@@ -238,6 +238,11 @@ test('a shot deleted before it could be stored has still used its coffee, once',
 	await advance(2_000);
 	expect(await stored(p, 'shot:1')).toBeNull();
 	expect(await weights(p)).toEqual([82, 82, 82]);
+	// Charged, then deleted: a late write of it, by now on another bag, moves neither.
+	await drive(p.tab.client.write({ kind: 'upsert', rows: [{ rowJson: JSON.stringify({ ...shot('shot:1', 18, 'b'), debitNow: { kind: 'edit', doseG: null } }) }] }));
+	await advance(500);
+	expect(await weights(p)).toEqual([82, 82, 82]);
+	expect(await weights(p, 'b')).toEqual([50, 50, 50]);
 	p.kill();
 });
 
