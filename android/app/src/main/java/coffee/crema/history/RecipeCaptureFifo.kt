@@ -73,9 +73,6 @@ internal class RecipeCaptureFifo(
      * are here), or a Keep of it is still to land. */
     val canKeepDiscard get() = !closed && (undo != null || keptOrdinary != null)
 
-    /** Room in the inbox for a change numbered now: else the core's would wait behind a full one. */
-    private fun checkRoom() = check(inbox.size() < inbox.capacity) { coffee.crema.core.recipeStillSaving() }
-
     /**
      * Intake: store every sealed native head in the inbox, oldest first, and
      * only then let the core release it. Needs no cut and never waits on
@@ -269,9 +266,11 @@ internal class RecipeCaptureFifo(
     fun discardSnapshot(): JsonObject? = undo?.handle?.snapshotJson()?.let { Json.parseToJsonElement(it).jsonObject }
 
     /**
-     * Keep the last discarded shot after all. Its capture takes the next
-     * number, so the core refuses while anything of its own waits; it is
-     * stored behind the inbox's entries, for delivery to write in order.
+     * Keep the last discarded shot after all. Its commit is made now, against
+     * the library's marker and bags (it may close a hand brew, with a debit
+     * of its own), and anything written before it would leave those stale: so
+     * it is refused while the core or the inbox holds a change, and Undo
+     * stays good (X66 item 4). Its capture is stored for delivery to write.
      * Returns that commit, or the id of the plain row kept now (a shot with
      * no recipe).
      */
@@ -281,9 +280,9 @@ internal class RecipeCaptureFifo(
         keptOrdinary?.let { raw -> return Kept(null, cut.keepOrdinaryRaw(raw)).also { keptOrdinary = null } }
         val original = checkNotNull(undo) { "No acknowledged physical discard" }
         storeHeld()
-        checkRoom()
+        check(inbox.size() == 0 && core.recipePendingKind() == null) { coffee.crema.core.recipeStillSaving() }
         val raw = core.recipeKeepDiscardJson(original.handle,
-            """{"proof":${original.proof},"at":{"monoMs":$monoMs,"wallMs":$atMs}}""")
+            """{"proof":${original.proof},"at":{"monoMs":$monoMs,"wallMs":$atMs},"facts":${cut.facts()}}""")
         // The original discard can never be kept twice.
         undo = null
         original.handle.close()
