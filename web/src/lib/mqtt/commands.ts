@@ -13,9 +13,7 @@
  * Each answers `null` when the command ran, or why it was refused.
  */
 import type { MqttCommand } from '#lib/core/crema-core.js';
-
-/** Refused where picks aren't offered; the core refuses them first. */
-export const NO_PICKS = 'Crema doesn’t take profile picks from a hub';
+import { mqttLink } from './link-constants.js';
 
 /** What running a command needs from the app. */
 export interface CommandTarget {
@@ -35,7 +33,8 @@ export async function runHubCommand(command: MqttCommand, target: CommandTarget,
 			case 'SleepIfIdle':
 				return await target.hubPower(false, authorized);
 			case 'SelectProfile':
-				return NO_PICKS;
+				// Not offered; the core refuses one first.
+				return mqttLink().noPicks;
 		}
 	} catch {
 		return "Couldn't reach the DE1";

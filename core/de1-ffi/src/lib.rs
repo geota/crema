@@ -7964,6 +7964,22 @@ pub fn format_broker_password(bytes: Vec<u8>) -> Result<String, CremaError> {
     de1_mqtt::format_broker_password(&bytes).map_err(CremaError::from)
 }
 
+/// The limits, timings and refusals both shells' MQTT links keep to (an
+/// `MqttLinkConstants` JSON). See [`de1_mqtt::mqtt_link_constants`].
+#[uniffi::export]
+#[must_use]
+pub fn mqtt_link_constants_json() -> String {
+    de1_mqtt::mqtt_link_constants_json()
+}
+
+/// Seconds before the next MQTT connect after `attempt` failed tries in a
+/// row. See [`de1_mqtt::mqtt_retry_delay_s`].
+#[uniffi::export]
+#[must_use]
+pub fn mqtt_retry_delay_s(attempt: u32) -> u32 {
+    de1_mqtt::mqtt_retry_delay_s(attempt)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -14,15 +14,13 @@
  * `crema.*` key.
  */
 import { formatBrokerPassword } from '#lib/wasm/de1_wasm.js';
+import { mqttLink } from './link-constants.ts';
 import { secretBox as defaultBox, type SecretBox } from '#lib/security/secret-box.js';
 
 /** sessionStorage: the password for this tab session. */
 export const SESSION_PASSWORD_KEY = 'crema.mqtt.session.v1';
 /** localStorage: the password wrapped by the secret box ("Remember"). */
 export const REMEMBERED_PASSWORD_KEY = 'crema.mqtt.remembered.v1';
-
-/** The bytes of a password Crema makes (the core's `PASSWORD_CHARS`). */
-const PASSWORD_BYTES = 20;
 
 function session(): Storage | null {
 	try {
@@ -42,7 +40,7 @@ function local(): Storage | null {
 
 /** A new password from `crypto.getRandomValues`, in the core's format (`xxxx-xxxx-xxxx-xxxx-xxxx`). */
 export function generateBrokerPassword(): string {
-	return formatBrokerPassword(crypto.getRandomValues(new Uint8Array(PASSWORD_BYTES)));
+	return formatBrokerPassword(crypto.getRandomValues(new Uint8Array(mqttLink().passwordBytes)));
 }
 
 /**

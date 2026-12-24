@@ -70,7 +70,7 @@ class BackupExclusionTest {
 
     @Test
     fun `the account tokens and the v3 pairing file stay excluded`() {
-        val required = listOf("visualizer.json", "decent.json", "drive.json", "proxy-pairing.json").flatMap(::withSiblings)
+        val required = listOf("visualizer.json", "decent.json", "drive.json", "mqtt.json", "proxy-pairing.json").flatMap(::withSiblings)
         for (section in listOf("cloud-backup", "device-transfer")) {
             val excluded = excludedFiles(section)
             for (path in required) assertTrue("$section doesn't exclude $path", path in excluded)

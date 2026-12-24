@@ -8364,6 +8364,33 @@ export interface MqttDiscoveryRequest {
 	pinned: MqttPinnedProfile[];
 }
 
+/** [`mqtt_link_constants`]' answer. */
+export interface MqttLinkConstants {
+	/**
+	 * The longest command payload the core reads ([`MAX_PAYLOAD`]): a
+	 * shell passes at most one byte more, and longer is refused unread.
+	 */
+	maxPayload: number;
+	/** [`MAX_PACKET`]. */
+	maxPacket: number;
+	/** [`KEEP_ALIVE_S`]. */
+	keepAliveS: number;
+	/** [`CONNECT_TIMEOUT_S`]. */
+	connectTimeoutS: number;
+	/** [`ID_POLL_MS`]. */
+	idPollMs: number;
+	/** [`STABLE_SESSION_S`]. */
+	stableSessionS: number;
+	/** Random bytes a shell draws for a password Crema makes ([`PASSWORD_CHARS`]). */
+	passwordBytes: number;
+	/** [`COMMANDS_OFF`]. */
+	commandsOff: string;
+	/** [`BUSY`]. */
+	busy: string;
+	/** [`NO_PICKS`]. */
+	noPicks: string;
+}
+
 /** [`mqtt_machine_id_json`]'s request. */
 export interface MqttMachineIdRequest {
 	serial?: string;

@@ -7453,6 +7453,21 @@ pub fn format_broker_password(bytes: &[u8]) -> Result<String, String> {
     de1_mqtt::format_broker_password(bytes)
 }
 
+/// The limits, timings and refusals both shells' MQTT links keep to (an
+/// `MqttLinkConstants` JSON).
+#[wasm_bindgen(js_name = mqttLinkConstants)]
+#[must_use]
+pub fn mqtt_link_constants_json() -> String {
+    de1_mqtt::mqtt_link_constants_json()
+}
+
+/// Seconds before the next MQTT connect after `attempt` failed tries in a row.
+#[wasm_bindgen(js_name = mqttRetryDelayS)]
+#[must_use]
+pub fn mqtt_retry_delay_s(attempt: u32) -> u32 {
+    de1_mqtt::mqtt_retry_delay_s(attempt)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

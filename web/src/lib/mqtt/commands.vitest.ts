@@ -3,7 +3,7 @@
  * the one-way asks with its authority, and a profile pick is never run.
  */
 import { describe, expect, it } from 'vitest';
-import { NO_PICKS, runHubCommand } from './commands.ts';
+import { runHubCommand } from './commands.ts';
 
 const on = () => true;
 
@@ -26,7 +26,7 @@ describe('runHubCommand', () => {
 
 	it('never runs a profile pick', async () => {
 		const target = { hubPower: async () => null };
-		expect(await runHubCommand({ type: 'SelectProfile', content: { id: 'p-1' } }, target, on)).toBe(NO_PICKS);
+		expect(await runHubCommand({ type: 'SelectProfile', content: { id: 'p-1' } }, target, on)).toBe("Crema doesn't take profile picks from a hub");
 	});
 
 	it('says so when the DE1 write fails', async () => {

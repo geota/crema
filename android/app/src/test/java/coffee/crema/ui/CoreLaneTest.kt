@@ -579,6 +579,29 @@ class CoreLaneTest {
         assertEquals(emptyList(), de1)
     }
 
+    /** #827: an MQTT wake or sleep learns once whether its write went out. */
+    @Test
+    fun `a power write's asker is told once whether it went out`() = runTest {
+        val lane = lane(acceptPower = { true })
+        val output = CoreOutput(
+            listOf(Event.PowerAdmission(coffee.crema.core.EventPowerAdmissionInner("power-1-1"))),
+            listOf(write(WriteTarget.De1RequestedState, 0x00)),
+        )
+        val told = mutableListOf<Boolean>()
+        lane.applyOutput(output, beforeDe1Write = { true }, settle = CoreLane.PowerSettle { told += it })
+        advanceUntilIdle()
+        lane.applyOutput(output, beforeDe1Write = { false }, settle = CoreLane.PowerSettle { told += it })
+        advanceUntilIdle()
+        // No machine-state write in the output: nothing went out.
+        lane.applyOutput(CoreOutput(emptyList(), listOf(write(WriteTarget.De1ShotSettings, 0x01))), settle = CoreLane.PowerSettle { told += it })
+        advanceUntilIdle()
+        // An output that doesn't decode.
+        lane.applyJson("{", settle = CoreLane.PowerSettle { told += it })
+        advanceUntilIdle()
+        assertEquals(listOf(true, false, false, false), told)
+        assertEquals(listOf(WriteTarget.De1RequestedState to false, WriteTarget.De1ShotSettings to false), de1)
+    }
+
     @Test
     fun `scale writes go out on their own, DE1 writes in order`() = runTest {
         val lane = lane()

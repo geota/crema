@@ -8681,6 +8681,32 @@ data class MqttDiscoveryRequest (
 	val pinned: List<MqttPinnedProfile>
 )
 
+/// [`mqtt_link_constants`]' answer.
+@Serializable
+data class MqttLinkConstants (
+	/// The longest command payload the core reads ([`MAX_PAYLOAD`]): a
+	/// shell passes at most one byte more, and longer is refused unread.
+	val maxPayload: UInt,
+	/// [`MAX_PACKET`].
+	val maxPacket: UInt,
+	/// [`KEEP_ALIVE_S`].
+	val keepAliveS: UInt,
+	/// [`CONNECT_TIMEOUT_S`].
+	val connectTimeoutS: UInt,
+	/// [`ID_POLL_MS`].
+	val idPollMs: UInt,
+	/// [`STABLE_SESSION_S`].
+	val stableSessionS: UInt,
+	/// Random bytes a shell draws for a password Crema makes ([`PASSWORD_CHARS`]).
+	val passwordBytes: UInt,
+	/// [`COMMANDS_OFF`].
+	val commandsOff: String,
+	/// [`BUSY`].
+	val busy: String,
+	/// [`NO_PICKS`].
+	val noPicks: String
+)
+
 /// [`mqtt_machine_id_json`]'s request.
 @Serializable
 data class MqttMachineIdRequest (

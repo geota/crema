@@ -6,8 +6,8 @@ use typeshare::typeshare;
 
 use crate::{
     MqttInputs, MqttMachine, MqttMemory, MqttPinnedProfile, MqttSettings, ha_discovery,
-    ha_discovery_removal, machine_id, mqtt_command_refused, mqtt_online, mqtt_publications,
-    mqtt_subscriptions, mqtt_will, parse_mqtt_command,
+    ha_discovery_removal, machine_id, mqtt_command_refused, mqtt_link_constants, mqtt_online,
+    mqtt_publications, mqtt_subscriptions, mqtt_will, parse_mqtt_command,
 };
 
 fn read<T: DeserializeOwned>(json: &str) -> Result<T, String> {
@@ -213,4 +213,10 @@ pub fn mqtt_command_refused_json(request_json: &str) -> Result<String, String> {
         &r.topic,
         &r.reason,
     )?)
+}
+
+/// [`mqtt_link_constants`] as JSON (an `MqttLinkConstants`).
+#[must_use]
+pub fn mqtt_link_constants_json() -> String {
+    write(&mqtt_link_constants()).unwrap_or_else(|_| "{}".into())
 }

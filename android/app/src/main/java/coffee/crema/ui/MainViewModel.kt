@@ -371,6 +371,114 @@ class MainViewModel @JvmOverloads constructor(
         )
     }
 
+    /** MQTT's own thread: the link, its timers and the controller run one at a time here. */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val mqttDispatcher = Dispatchers.Default.limitedParallelism(1)
+
+    /**
+     * MQTT to the user's own broker (#827): publishes the DE1 and takes the
+     * hub's commands (behind the switch, off by default). It runs in this
+     * session, so in a headless window too. The password stays in the shell.
+     */
+    internal val mqtt: coffee.crema.mqtt.MqttController by lazy {
+        coffee.crema.mqtt.MqttController(
+            scope = viewModelScope,
+            dispatcher = mqttDispatcher,
+            port = mqttPort,
+            power = coffee.crema.mqtt.MqttPower(
+                core = coffee.crema.mqtt.MqttPowerBridge(bridge) { appendLog(it) },
+                deliver = { output, guard, written -> lane.deliver(output, guard, written) },
+                apply = { output -> lane.deliver(output) },
+                latestState = { ble.latestStateByte },
+                now = { android.os.SystemClock.elapsedRealtime() },
+                sleepAccepted = { presence.markAppSleepRequest() },
+            ),
+            settingsStore = coffee.crema.mqtt.MqttSettingsStore(getApplication(), json),
+            secretStore = coffee.crema.mqtt.MqttCredentialStore(getApplication(), json),
+            connector = coffee.crema.mqtt.MqttConnectors.default,
+        )
+    }
+
+    /** What MQTT reads from this session. */
+    private val mqttPort = object : coffee.crema.mqtt.MqttSessionPort {
+        override fun holdsDe1() = webhooksSendHere()
+
+        override fun machineId(): String? {
+            val st = _ui.value
+            if (st.bleState != De1BleManager.State.READY) return null
+            // Not read yet: wait, so the id doesn't change once it is.
+            if (MmrRegister.SerialNumber !in st.de1MachineInfo) return null
+            val serial = st.de1MachineInfo[MmrRegister.SerialNumber]?.takeIf { it != 0u }?.toString()
+            val request = coffee.crema.core.MqttMachineIdRequest(serial = serial, bleAddress = ble.connectedAddress)
+            return runCatching {
+                json.decodeFromString<String?>(
+                    coffee.crema.core.mqttMachineIdJson(json.encodeToString(coffee.crema.core.MqttMachineIdRequest.serializer(), request)),
+                )
+            }.getOrNull()
+        }
+
+        override fun lastShot(): coffee.crema.mqtt.MqttRecordedShot? =
+            _ui.value.lastShot?.takeIf { it.id != null && it.completedAtMs > 0 }?.let {
+                coffee.crema.mqtt.MqttRecordedShot(
+                    completedAtMs = it.completedAtMs,
+                    shot = coffee.crema.core.MqttLastShot(
+                        yieldG = it.yieldG,
+                        durationS = it.durationMs / 1000f,
+                        endedAt = java.time.Instant.ofEpochMilli(it.completedAtMs).toString(),
+                    ),
+                )
+            }
+
+        override fun inputs(nowMs: Long, bound: Boolean, lastShot: coffee.crema.core.MqttLastShot?): coffee.crema.core.MqttInputs {
+            val st = _ui.value
+            val live = _live.value
+            val connected = bound && st.bleState == De1BleManager.State.READY
+            val mm = live.waterLevelMm
+            val fw = firmware.ui.value
+            return coffee.crema.mqtt.mqttInputs(
+                coffee.crema.mqtt.MqttFacts(
+                    nowMs = nowMs,
+                    connected = connected,
+                    state = st.machineStateName,
+                    substate = st.machineSubstate,
+                    firmwareUpdate = fw.running || fw.holdsLink,
+                    groupC = live.headTemp,
+                    steamC = live.steamTemp,
+                    tankMm = mm,
+                    tankMl = mm?.let { coffee.crema.core.waterTankMl(it).toFloat() },
+                    tankPct = mm?.let { coffee.crema.core.waterTankPercent(it).toFloat() },
+                    timeToReady = st.timeToReady,
+                    profile = st.profiles.firstOrNull { it.id == st.activeProfileId }?.name,
+                    bean = st.activeBeanId?.let { id -> st.beans.firstOrNull { it.id == id }?.name },
+                    scaleConnected = st.scaleState == ScaleBleManager.State.READY,
+                    lastShot = lastShot,
+                    descaleDue = st.maintenanceReadout?.let { !it.descaleOk },
+                    filterDue = st.maintenanceReadout?.let { !it.filterOk },
+                    machineError = st.machineError,
+                    // The `shot` topic needs the shot's completion, which
+                    // LibraryController owns (X66 rewrite): later.
+                    completedShot = null,
+                    elapsedS = live.shotElapsedMs / 1000f,
+                    pressure = live.pressure,
+                    flow = live.flow,
+                    weight = live.scaleWeightG,
+                ),
+            )
+        }
+
+        override fun machine(): coffee.crema.core.MqttMachine {
+            val st = _ui.value
+            val model = coffee.crema.decent.decentModelName(st.de1MachineInfo[MmrRegister.MachineModel])
+            return coffee.crema.core.MqttMachine(
+                variant = model?.takeIf { it.startsWith("DE1") }?.removePrefix("DE1")?.trim()?.takeIf { it.isNotEmpty() },
+                firmware = st.de1Firmware,
+                cremaVersion = coffee.crema.BuildConfig.VERSION_NAME,
+            )
+        }
+
+        override fun log(line: String) = appendLog(line)
+    }
+
     /**
      * The UI state the screens collect: the effective projection of [_ui]
      * ([effective]: on a remote, the hub's mirrored values laid over this
@@ -2122,6 +2230,8 @@ class MainViewModel @JvmOverloads constructor(
         afterFirstForeground { if (proxy.state.value.role != "normal") localNetwork.ask() }
         // Seed the recipe library from disk and keep the custom-method labels current.
         guided.load()
+        // MQTT starts once its settings and password load, if it is on (#827).
+        mqtt.start()
         // Temporary backup files a killed process left (#310 P2a).
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) { sweepBackupTemp(app.cacheDir, keepMs = 0) }
     }
@@ -6072,6 +6182,7 @@ class MainViewModel @JvmOverloads constructor(
             coffee.crema.persist.Eraser.VISUALIZER -> none.also { visualizer.eraseAll() }
             coffee.crema.persist.Eraser.DECENT -> none.also { decent.eraseAll() }
             coffee.crema.persist.Eraser.DRIVE -> none.also { drive.eraseAll() }
+            coffee.crema.persist.Eraser.MQTT -> mqtt.eraseStored()
             // The relay key store, relay-lost/ and the v3 pairing file (SR-3a).
             coffee.crema.persist.Eraser.RELAY -> none.also { proxy.eraseRelayData() }
             coffee.crema.persist.Eraser.SCREENSAVER -> saver.eraseLocked()
@@ -6367,6 +6478,8 @@ class MainViewModel @JvmOverloads constructor(
         if (window.live) coffee.crema.headless.WindowActionReceiver.cancelBackstop(getApplication())
         // Unregister the power receiver + stop the keep-alive service (#65).
         bgConnection.close()
+        // The broker hears the connection drop; its will says Crema went offline.
+        mqtt.link.closeNow()
         teardownAfterQuitWrite(ProcessScope.main, quitWrite, QUIT_WRITE_BUDGET_MS + QUIT_TEARDOWN_SLACK_MS) {
             presence.clearQuitSleep()
             // Adapter watcher off, scans cancelled, both device links down…
