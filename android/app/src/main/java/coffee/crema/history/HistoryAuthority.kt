@@ -118,6 +118,11 @@ internal class HistoryAuthority(
         runCatching { db.now { it.closeAll() } }
     }
 
+    /** This authority is done with, its file left open and held: the row upgrade (#1262) takes it over. */
+    fun detach() = synchronized(HELD) {
+        SOURCES.entries.removeAll { it.value.first === db }
+    }
+
     companion object {
         /** Rows per page of a load. */
         const val PAGE = 500
@@ -172,6 +177,12 @@ internal class HistoryAuthority(
         private fun release(db: HistoryDbBridge) = synchronized(HELD) {
             HELD.entries.removeAll { it.value === db }
             SOURCES.entries.removeAll { it.value.first === db }
+        }
+
+        /** [db] is no longer this process's holder of its file: closed (the row upgrade's old copy, #1262). */
+        fun closeHeld(db: HistoryDbBridge) {
+            release(db)
+            runCatching { db.now { it.closeAll() } }
         }
 
         /** Erase (S11): every truth file this process holds, closed under the core's lock, before anything goes. */

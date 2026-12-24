@@ -43,7 +43,7 @@ pub use crate::capture::{
     RecipeCaptureEffectMarker, RecipeCaptureJournalItem, RecipeCaptureLibraryEffects,
     RecipeCapturePlain, RecipeEntryWrite,
 };
-pub use backup::{FlipInit, Recovery};
+pub use backup::{FlipInit, ROW_SHAPE_CORE, Recovery, UPGRADING};
 pub use error::{Result, StoreError};
 pub use export::{ExportWalk, PortableExportWalk, RidId};
 pub use faults::Faults;
