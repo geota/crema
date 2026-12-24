@@ -14,11 +14,14 @@
 //!   profile (where the shell offers picks), off until the user turns
 //!   commands on (B5).
 //! - [`format_broker_password`]: the password Crema makes (B4).
+//! - [`mqtt_broker_carry`]: what another broker keeps of the password and the
+//!   commands switch.
 //! - [`mqtt_link_constants`] and [`mqtt_retry_delay_s`]: the limits,
 //!   timings and refusals both shells' links keep to.
 //!
 //! Each has a `_json` twin for the FFI and wasm bridges.
 
+mod broker;
 mod command;
 mod discovery;
 mod link;
@@ -26,6 +29,7 @@ mod password;
 mod publish;
 mod settings;
 
+pub use broker::{MqttBrokerAddress, MqttBrokerCarry, MqttBrokerChange, mqtt_broker_carry};
 pub use command::{
     MAX_PAYLOAD, MqttCommand, MqttInbound, mqtt_command_refused, mqtt_subscriptions,
     parse_mqtt_command,

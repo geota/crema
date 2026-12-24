@@ -5,9 +5,10 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use typeshare::typeshare;
 
 use crate::{
-    MqttInputs, MqttMachine, MqttMemory, MqttPinnedProfile, MqttSettings, ha_discovery,
-    ha_discovery_removal, machine_id, mqtt_command_refused, mqtt_link_constants, mqtt_online,
-    mqtt_publications, mqtt_subscriptions, mqtt_will, parse_mqtt_command,
+    MqttBrokerChange, MqttInputs, MqttMachine, MqttMemory, MqttPinnedProfile, MqttSettings,
+    ha_discovery, ha_discovery_removal, machine_id, mqtt_broker_carry, mqtt_command_refused,
+    mqtt_link_constants, mqtt_online, mqtt_publications, mqtt_subscriptions, mqtt_will,
+    parse_mqtt_command,
 };
 
 fn read<T: DeserializeOwned>(json: &str) -> Result<T, String> {
@@ -109,6 +110,15 @@ pub fn mqtt_settings_check_json(settings_json: &str) -> Result<String, String> {
 pub fn mqtt_machine_id_json(request_json: &str) -> Result<String, String> {
     let r: MqttMachineIdRequest = read(request_json)?;
     write(&machine_id(r.serial.as_deref(), r.ble_address.as_deref()))
+}
+
+/// [`mqtt_broker_carry`]: an `MqttBrokerCarry`.
+///
+/// # Errors
+///
+/// Malformed JSON.
+pub fn mqtt_broker_carry_json(request_json: &str) -> Result<String, String> {
+    write(&mqtt_broker_carry(&read::<MqttBrokerChange>(request_json)?))
 }
 
 /// [`mqtt_publications`]: an `MqttPublished`.
