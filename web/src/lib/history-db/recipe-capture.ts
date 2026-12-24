@@ -49,7 +49,8 @@ export function isUnownedItem(item: RecipeJournalItem): item is UnownedItem {
 export type EntryWrite = { state: 'written' | 'alreadyWritten' | 'discarded' } | { state: 'notYet'; reason: string } |
 	{ state: 'setAside'; reason: string; plain: PlainCapture };
 /** A capture's shots with no recipe, and why any was left out. */
-export interface PlainCapture { parts: PlainPart[]; leftOut: string[] }
+/** `shotLost`: one of its new shots could not be kept. */
+export interface PlainCapture { parts: PlainPart[]; leftOut: string[]; shotLost?: boolean }
 export type LibraryEffects = { state: 'noChange' | 'alreadyApplied' } |
 	{ state: 'apply'; marker: CaptureMarker; updates: BagUpdate[] } |
 	{ state: 'blocked'; reason: string };

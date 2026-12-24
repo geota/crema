@@ -786,6 +786,7 @@ class MainViewModel @JvmOverloads constructor(
         updateUi = { transform -> _ui.update(transform) },
         editRows = { rows, rest -> _ui.edit(rows, rest) },
         notify = { notifyUser(it) },
+        tellRemotes = { proxy.broadcastEvent(it) },
         appendLog = { appendLog(it) },
         fireWebhook = { type, payload -> webhooks.fire(type, payload) },
         applyGrinderSettings = { target -> grinderController.applyBagSettings(target) },

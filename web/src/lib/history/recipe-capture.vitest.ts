@@ -8,6 +8,7 @@ import {
 	RECIPE_CAPTURE_LOCK, RECIPE_REFUSED_LIMIT, createRecipeInbox, createRecipeRefused, ordinaryLibraryWritable, recipeCapturePending,
 	type CaptureCheckpoint, type CaptureCommit, type RecipeJournalItem
 } from '#lib/history-db/recipe-capture.js';
+import { dismissToast, getToasts } from '#lib/components/shared/toast.svelte.js';
 import type { OnceName } from '#lib/history-db/protocol.js';
 import { FakeLocks } from '#lib/history-db/test-kit.js';
 import { installRestoreListener, resetTabSafetyForTest } from '#lib/restore/tab-safety.js';
@@ -21,6 +22,7 @@ type Db = WasmDb & {
 };
 let locks = new FakeLocks();
 beforeEach(() => {
+	for (const t of getToasts()) dismissToast(t.id);
 	// One controlled clock: the consumer's retries run only when a test moves it.
 	vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] });
 	localStorage.clear();
@@ -629,6 +631,8 @@ test('a refused shot is saved without its recipe, debited once, set aside for a 
 		expect(left(f)).toBe(42);
 		expect(kept[0].unowned?.present).toMatchObject({ beanId: 'bean:example', doseG: 18, content: { duration: 12_000 } });
 		expect(await f.refused.entries()).toMatchObject([{ reason: 'Example refusal', stateOnly: false }]);
+		// The person is told, in the core's words (#1323).
+		expect(getToasts().map((t) => t.message)).toEqual(['The recipe’s record couldn’t be saved. What it made is in History']);
 		expect(await f.inbox.entries()).toEqual([]);
 		// Reopened from history, the run is on the step history last had.
 		await shot(f, 4, kept);

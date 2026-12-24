@@ -2,6 +2,7 @@ import { RecipeShotHandoff, recipeEntrySessionCaptureJson, recipeEntryUnownedJso
 import { ShotDisposition } from '#lib/core/crema-core.js';
 import type { CoreOutput, DeviceRole, PickRequest, PickVerdict, RecipeFacts, RecipeRunView, RunAction, RunNow, ShotCaptureContext, ShotEffects } from '#lib/core/crema-core.js';
 import type { BeanLibraryStore } from '#lib/bean/store.svelte.js';
+import { toast } from '#lib/components/shared/toast.svelte.js';
 import type { HistoryDbClient } from '#lib/history-db/client.js';
 import {
 	recipeInbox, recipeJournal, recipeRefused, isUnownedItem, journalSourceId, RECIPE_CAPTURE_LOCK, enterLocalRecipeWriter, runCommittedLibraryEffect, requireLocalRecipeWriterAdmission,
@@ -14,7 +15,7 @@ import { restoreFrozen } from '#lib/restore/tab-safety.js';
 
 type At = RunNow;
 export type RecipeCore = Pick<CremaBridge, 'recipe_attributed_active' | 'recipe_pending_kind' | 'recipe_pending_capture' | 'recipe_pending_head_id' | 'recipe_run_view_json' |
-	'recipe_open_route_json' | 'recipe_reopen_route_json' | 'recipe_waiting' | 'recipe_set_saves_failing' |
+	'recipe_open_route_json' | 'recipe_reopen_route_json' | 'recipe_refused_line' | 'recipe_waiting' | 'recipe_set_saves_failing' |
 	'recipe_arm_local_outcome_json' | 'recipe_checkpoint_local_json' | 'recipe_hand_input_outcome_json' | 'recipe_action_outcome_json' | 'commit_pick_json' | 'recipe_detach_local_outcome_json' | 'recipe_keep_discard_json' |
 	'recipe_head_entry_json' | 'recipe_ack_entry_json' | 'recipe_head_companion_json' | 'recipe_ack_pair_json'>;
 export type RecipeHandInput = { kind: 'action'; action: RunAction } | { kind: 'reading'; role: DeviceRole; weightG: number; flowGS?: number } | { kind: 'tick' };
@@ -528,7 +529,8 @@ export class RecipeCaptureCoordinator {
 	/** The store's definite no (#1187): the change is set aside, never
 	 * deleted, and each shot it holds lands as a plain one. The store wrote
 	 * their rows with its verdict; their debits follow, one by one. */
-	async #setAside(entry: RecipeInboxEntry, commit: CaptureCommit, reason: string, { parts, leftOut }: PlainCapture): Promise<KeptCapture> {
+	async #setAside(entry: RecipeInboxEntry, commit: CaptureCommit, reason: string, plain: PlainCapture): Promise<KeptCapture> {
+		const { parts, leftOut } = plain;
 		this.#reseed = true;
 		await this.#keepRefused(entry.id, commit, reason, !parts.length && !leftOut.length);
 		for (const why of leftOut) this.onLog(why);
@@ -543,8 +545,17 @@ export class RecipeCaptureCoordinator {
 				(own || !row) && debit !== null && debit.before > 0 && debit.remaining <= 0);
 		}
 		await this.inbox.update(entry.id, { unowned });
+		this.#sayRefused(commit, plain);
 		this.#letBuiltGo();
 		return this.#landUnowned(entry, unowned);
+	}
+
+	/** Tell the person, in the core's words and once per recipe (#1323). */
+	#sayRefused(commit: CaptureCommit, plain: PlainCapture): void {
+		try {
+			const line = this.core.recipe_refused_line(JSON.stringify({ commit, plain }));
+			if (line) toast.error(line);
+		} catch (e) { this.onLog(`Refused recipe change not shown: ${message(e)}`); }
 	}
 
 	/** A refused capture's shot with its debit, as long as its bag still

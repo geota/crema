@@ -214,6 +214,8 @@ class LibraryController(
     private val editRows: EditRows,
     /** Surface a user-facing message (the VM's snackbar channel). */
     private val notify: (String) -> Unit,
+    /** Show a message on this hub's paired remotes; nothing off the hub. */
+    private val tellRemotes: (String) -> Unit = {},
     /** Append to the session event log. */
     private val appendLog: (String) -> Unit,
     /** Send a webhook event (#661): the sender decides whether it goes out. */
@@ -285,6 +287,15 @@ class LibraryController(
                 recipeFifoDelegate.isInitialized() && recipeFifo.holds
         }
         store.recipeRefused = { appendLog(it) }
+        // The core words it, once per recipe (#1323); the remotes may have
+        // been told that the recipe ended, so they get the same note.
+        store.recipeSetAside = { change ->
+            scope.launch {
+                runCatching { bridge.recipeRefusedLine(change.toString()) }
+                    .onFailure { appendLog("Refused recipe change not shown: ${it.message}") }
+                    .getOrNull()?.let { notify(it); tellRemotes(it) }
+            }
+        }
     }
 
     // The local recipe route (recipes-unified R12): opened by the stage-2
