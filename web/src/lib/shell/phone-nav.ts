@@ -76,6 +76,12 @@ export function leaveSection(): void {
 	else void goto(resolve('/settings'), { replace: true, reset: false });
 }
 
+/** Leave a page opened from a section (Sharing › Home automation) for that section. */
+export function leaveSubpage(parent: string): void {
+	if (page.state.fromSettingsList) history.back();
+	else void goto(`${resolve('/settings')}#${parent}`, { replace: true, reset: false });
+}
+
 /** Attachment: take focus on mount, so a screen reader announces the new screen. */
 export function focusOnMount(node: HTMLElement): void {
 	node.focus({ preventScroll: true });

@@ -41,14 +41,10 @@ internal class RecordingMachineActions(
     /** What a peer's recipe pick answers, when it does. */
     var recipePick: kotlinx.coroutines.CompletableDeferred<CommandOutcome> = kotlinx.coroutines.CompletableDeferred(CommandOutcome.Accepted)
 
-    /** What giving the pick up answers: whether it wasn't being armed yet. */
-    var recipePickWaits = true
-    var recipePicksGivenUp = 0
-
     override fun applyRecipePick(id: String, remote: String): RecipePick {
         applied += "recipePick($id, $remote)"
         threads += Thread.currentThread().name
-        return RecipePick(recipePick) { recipePicksGivenUp++; recipePickWaits }
+        return RecipePick(recipePick)
     }
 
     private fun maybeThrow(hook: String) {

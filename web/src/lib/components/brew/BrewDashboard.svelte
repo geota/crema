@@ -4,10 +4,12 @@
 		resolveModeTargets as wasmResolveModeTargets,
 		steam_at_temperature as wasmSteamAtTemperature,
 		group_at_temperature as wasmGroupAtTemperature,
+		coffeeTapJson,
 		modeTapJson,
 	} from '#lib/wasm/de1_wasm.js';
-	import type { GrinderSyncSettings, ModeTapInput, ModeTargetInputs, ModeTargets } from '#lib/core/crema-core.js';
-	import { ModeTap } from '#lib/core/crema-core.js';
+	import type { CoffeeTapInput, GrinderSyncSettings, ModeTapInput, ModeTargetInputs, ModeTargets } from '#lib/core/crema-core.js';
+	import { PressShown } from '#lib/brew/press-shown.js';
+	import { CoffeeButton, CoffeeTap, ModeTap } from '#lib/core/crema-core.js';
 	import { onMount, tick, untrack } from 'svelte';
 	import Icon from '#lib/icons/Icon.svelte';
 	import ArrowCounterClockwiseIcon from 'phosphor-svelte/lib/ArrowCounterClockwiseIcon';
@@ -39,7 +41,7 @@
 	 * four readouts, the Yield / Ratio cards and the chart all read the live
 	 * `UiSnapshot`. The **control** side (the Quick Sheet steppers, favorites
 	 * selection and the Start / Stop button) drives the real DE1 through the
-	 * orchestrator — `toggleRun` runs / stops a shot (`app.startShot` /
+	 * orchestrator — `tapCoffee` wakes the DE1, or runs / stops a shot (`app.startShot` /
 	 * `app.stopShot`, with lazy profile re-upload + optional group flush), and
 	 * the steppers edit the live Quick-Sheet params.
 	 *
@@ -1302,13 +1304,13 @@
 	/**
 	 * Weight readout, in the chosen weight unit. With no scale weight, the
 	 * core's flow estimate (no scale connected) stands in, marked as an
-	 * estimate ("≈ 36.0 g est.") so it's never read as a scale weight.
+	 * estimate ("36.0 g est.") so it's never read as a scale weight.
 	 */
 	const weightM = $derived.by(() => {
 		const est = weight == null && !pinnedSample ? ui.estimatedWeight : null;
 		if (est == null) return convertWeight(weight, prefs.weightUnit);
 		const m = convertWeight(est, prefs.weightUnit);
-		return { value: `≈ ${m.value}`, unit: `${m.unit} est.` };
+		return { value: m.value, unit: `${m.unit} est.` };
 	});
 	/** The container on the cup scale, as its readout shows it (#670). */
 	const cupVessel = $derived(vesselReadout(ScaleRole.Cup, ui, beanLibrary.allContainers, prefs.weightUnit));
@@ -2629,9 +2631,33 @@
 		await app?.stopShot();
 	}
 
-	async function toggleRun(): Promise<void> {
+	/** What the Coffee button shows (#1299): Stop, then Wake while the DE1 sleeps. */
+	const coffeeShows = $derived(
+		stoppable ? CoffeeButton.Stop : ui.machineStateName === MachineState.Sleep ? CoffeeButton.Wake : CoffeeButton.Coffee
+	);
+	const coffeePress = new PressShown(() => coffeeShows);
+
+	/**
+	 * The Coffee button's tap (#1299): it does what it showed when touched.
+	 * The core's `coffee_tap` decides: a sleeping DE1 is only woken, so no
+	 * start check (a missing scale, say) gets in the way.
+	 */
+	async function tapCoffee(showed: CoffeeButton): Promise<void> {
 		if (!app) return;
-		if (stoppable) return stopShot();
+		const input: CoffeeTapInput = { showed, asleep: ui.machineStateName === MachineState.Sleep };
+		let tap: CoffeeTap;
+		try {
+			tap = JSON.parse(coffeeTapJson(JSON.stringify(input))) as CoffeeTap;
+		} catch {
+			tap = showed === CoffeeButton.Stop ? CoffeeTap.Stop : CoffeeTap.Nothing;
+		}
+		if (tap === CoffeeTap.Stop) return stopShot();
+		if (tap === CoffeeTap.Wake) return void app.requestMachineState(MachineState.Idle);
+		if (tap === CoffeeTap.Start) return startShot();
+	}
+
+	async function startShot(): Promise<void> {
+		if (!app) return;
 		// `startShot` claims the start synchronously, so the button reads Stop
 		// before this returns; the orchestrator refuses a second start anyway.
 		shotStartError = null;
@@ -2823,11 +2849,14 @@
 	<button
 		class="crema-bigbtn"
 		class:running={stoppable}
-		class:is-syncing={profileSyncing && !stoppable}
+		class:is-syncing={profileSyncing && coffeeShows === CoffeeButton.Coffee}
 		disabled={!modeReady}
-		onclick={toggleRun}
+		onpointerdown={coffeePress.down}
+		onpointercancel={coffeePress.forget}
+		onblur={coffeePress.forget}
+		onclick={(e) => void tapCoffee(coffeePress.take(e))}
 	>
-		{#if profileSyncing && !stoppable}
+		{#if profileSyncing && coffeeShows === CoffeeButton.Coffee}
 			<!-- Sync pip — visible only while a profile upload
 			     is in flight on the Coffee leg (not while the
 			     shot is already running). Spinner glyph + the
@@ -2838,13 +2867,15 @@
 			<span>Syncing to DE1…</span>
 		{:else}
 			{#if !phoneLayout.current}
-				<Icon cls={'ph-fill ph-' + (stoppable ? 'stop' : 'coffee')} aria-hidden="true" />
+				<Icon cls={'ph-fill ph-' + (stoppable ? 'stop' : coffeeShows === CoffeeButton.Wake ? 'sun' : 'coffee')} aria-hidden="true" />
 			{:else if stoppable}
 				<StopIcon aria-hidden="true" />
+			{:else if coffeeShows === CoffeeButton.Wake}
+				<SunIcon weight="fill" aria-hidden="true" />
 			{:else}
 				<CoffeeIcon aria-hidden="true" />
 			{/if}
-			<span>{stoppable ? 'Stop' : 'Coffee'}</span>
+			<span>{stoppable ? 'Stop' : coffeeShows === CoffeeButton.Wake ? 'Wake' : 'Coffee'}</span>
 		{/if}
 	</button>
 {/snippet}

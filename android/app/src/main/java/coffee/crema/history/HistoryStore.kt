@@ -1251,7 +1251,8 @@ class HistoryStore(
      */
     private fun nothingPending(): Boolean =
         stage2.pending.let { !it.exists() || it.length() == 0L } &&
-            // X66 PR 2 swaps this for the core's numbered capture entries.
+            // The core's numbered entries not yet in the inbox (X66), the
+            // inbox's, and an older version's journal.
             !recipeBacklog()
 
     /**
@@ -1572,20 +1573,18 @@ class HistoryStore(
     /** A refused capture's reason, for the app's log. */
     internal var recipeRefused: (String) -> Unit = ::persistLine
 
-    internal suspend fun <T> withRecipeCaptureCut(
+    internal suspend fun <T> withRecipeEntryCut(
         library: LibraryStore,
-        onRecovered: (RecipeCaptureJournal.Item) -> Unit = {},
-        block: (RecipeCaptureCut, RecipeCaptureCut.Receipt?) -> T,
+        block: (RecipeEntryCut) -> T,
     ): T = lockedOnIo {
         val a = checkNotNull(auth?.takeIf { mode == Mode.AUTH }) { "No writable recipe history authority" }
-        val receipts = mutableListOf<RecipeCaptureCut.Receipt>()
+        val receipts = mutableListOf<RecipeEntryCut.Receipt>()
         val ordinaryIds = mutableListOf<String>()
         try {
-            library.withRecipeCut { cut, journal ->
+            library.withRecipeCut { cut ->
                 a.source.lock.withThreadLock {
-                    val capture = RecipeCaptureCut(a.db, journal, cut, receipts::add, ordinaryIds::add, recipeRefused)
-                    val recovered = capture.recover(onRecovered)
-                    block(capture, recovered)
+                    block(RecipeEntryCut(a.db, cut, java.io.File(context.filesDir, RecipeEntryCut.REFUSED_NAME),
+                        receipts::add, ordinaryIds::add, recipeRefused))
                 }
             }
         } finally {
@@ -1596,9 +1595,8 @@ class HistoryStore(
         }
     }
 
-    private fun landRecipeReceipts(a: HistoryAuthority, receipts: List<RecipeCaptureCut.Receipt>, ordinaryIds: List<String>) {
-        val ids = (receipts.filterNot { it.item.unowned }.flatMap { receipt ->
-            val c = receipt.item.capture
+    private fun landRecipeReceipts(a: HistoryAuthority, receipts: List<RecipeEntryCut.Receipt>, ordinaryIds: List<String>) {
+        val ids = (receipts.filter { it.refused == null }.mapNotNull { it.capture }.flatMap { c ->
             val added = (c["rows"] as? JsonArray).orEmpty().map { row ->
                 Json.parseToJsonElement(row.jsonObject.getValue("row_json").jsonPrimitive.content).jsonObject.getValue("id").jsonPrimitive.content
             }
@@ -1645,8 +1643,8 @@ class HistoryStore(
         latest.replace(now.id, pending, pending.copy(run = now.run, recipeName = if (pending.recipeName == old.recipeName) now.recipeName else pending.recipeName))
     }
 
-    /** A head the core still holds, not yet in the inbox: set by the recipe
-     * route's owner (#1047 R2). */
+    /** Entries the core still holds, not yet in the inbox: set by the recipe
+     * route's owner (#1047 R2, X66). */
     @Volatile internal var recipeHeadPending: () -> Boolean = { false }
 
     /** The one recipe writer fence, the core's held heads included. */

@@ -23,19 +23,19 @@ import kotlinx.serialization.json.JsonObject
  *  it has a yield. Shown marked as an estimate, never as the yield. */
 val ShotMeta.shownEstimateG: Float? get() = estimatedYieldG?.takeIf { yieldG == null && it > 0f }
 
-/** "≈36.0g est." for [ShotMeta.shownEstimateG], or null. */
+/** "36.0g est." for [ShotMeta.shownEstimateG], or null. */
 fun ShotMeta.estimateLabel(weightUnit: String): String? = shownEstimateG?.let {
     val m = coffee.crema.ui.convertWeight(it, weightUnit)
-    "\u2248${m.value}${m.unit} est."
+    "${m.value}${m.unit} est."
 }
 
-/** "≈ 35.2 g est. · learned from 12 weighed shots" (#675, §9.6.8) for a
+/** "35.2 g est. · learned from 12 weighed shots" (#675, §9.6.8) for a
  *  shot whose estimate a learned retention made; [suffix] is the core's
  *  (empty with the standard values, and then no line). */
 fun ShotMeta.estimateModelLine(weightUnit: String, suffix: String): String? =
     shownEstimateG?.takeIf { suffix.isNotEmpty() }?.let {
         val m = coffee.crema.ui.convertWeight(it, weightUnit)
-        "\u2248 ${m.value} ${m.unit} est.$suffix"
+        "${m.value} ${m.unit} est.$suffix"
     }
 
 /** What a [StoredShot] and a [ShotRow] share: everything but the heavy parts. */

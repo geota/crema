@@ -2419,6 +2419,29 @@ data class ChainLink (
 	val text: String? = null
 )
 
+/// What Brew's Coffee button shows: Stop before Wake, Wake before Coffee.
+@Serializable
+enum class CoffeeButton(val string: String) {
+	/// A shot runs or is starting.
+	@SerialName("stop")
+	Stop("stop"),
+	/// The DE1 is asleep.
+	@SerialName("wake")
+	Wake("wake"),
+	/// Neither: a tap starts a shot.
+	@SerialName("coffee")
+	Coffee("coffee"),
+}
+
+/// [`coffee_tap`]'s input.
+@Serializable
+data class CoffeeTapInput (
+	/// What the button showed when it was touched.
+	val showed: CoffeeButton,
+	/// The DE1 is asleep now.
+	val asleep: Boolean
+)
+
 /// One wake time.
 @Serializable
 data class WakeTime (
@@ -3038,7 +3061,7 @@ data class EventTelemetryInner (
 	/// what the puck and group keep. Only during a shot no scale speaks
 	/// for (none connected, or none has reported), seen from its start
 	/// and with a dose; `None` otherwise. **An estimate, never a scale
-	/// weight**: shells show it marked as one ("≈ 36 g est.").
+	/// weight**: shells show it marked as one ("36 g est.").
 	val estimated_weight: Float? = null,
 	/// The water this sample adds to the filter / descale counters, ml —
 	/// the volume integrator's increment (gap-capped at
@@ -8345,9 +8368,14 @@ data class MqttSettings (
 	val entityPrefix: String,
 	/// `…/live` during a shot, steam, water and flush: opt-in.
 	val live: Boolean,
-	/// Commands from the broker (power, profile): off until the user turns
-	/// them on (B5).
+	/// Commands from the broker (power, and profile picks where the shell
+	/// offers them): off until the user turns them on (B5).
 	val commands: Boolean,
+	/// Whether this shell offers profile picks from the broker: the select
+	/// and its `profile/set` topic. Not a user's choice. Off until a shell can
+	/// keep a pick's authority up to the profile's write, so a deferred or
+	/// retried upload can't outlive the commands switch (#828).
+	val profilePicks: Boolean,
 	/// Bean and profile names in what Crema publishes.
 	val includeNames: Boolean
 )
@@ -8702,6 +8730,15 @@ data class MqttPublished (
 	val memory: MqttMemory,
 	/// When to call again for a change the throttle held back.
 	val dueAtMs: Long? = null
+)
+
+/// A command the shell refused after [`parse_mqtt_command`] let it through.
+@Serializable
+data class MqttRefusalRequest (
+	val settings: MqttSettings,
+	val machineId: String,
+	val topic: String,
+	val reason: String
 )
 
 /// The settings and the machine they publish for.
@@ -13840,6 +13877,23 @@ sealed class CaptureKeep {
 	@Serializable
 	@SerialName("All")
 	object All: CaptureKeep()
+}
+
+/// What a tap on Brew's Coffee button does.
+@Serializable
+enum class CoffeeTap(val string: String) {
+	/// Stop the shot, or cancel its start.
+	@SerialName("stop")
+	Stop("stop"),
+	/// Wake the DE1, and start nothing.
+	@SerialName("wake")
+	Wake("wake"),
+	/// Start a shot.
+	@SerialName("start")
+	Start("start"),
+	/// Nothing: the DE1 is already awake.
+	@SerialName("nothing")
+	Nothing("nothing"),
 }
 
 /// The direction of an exit comparison. Lowercase wire spelling

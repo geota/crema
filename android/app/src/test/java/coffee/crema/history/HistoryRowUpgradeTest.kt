@@ -330,8 +330,14 @@ class HistoryRowUpgradeTest {
 
     @Test fun `a recipe capture on its way in holds the upgrade until a boot with none`() = runBlocking<Unit> {
         plantFixture()
-        // A capture's journal (unreadable counts as pending): it is stamped with generation 0, which the upgrade would move on from.
-        val journal = File(filesDir, RecipeCaptureJournal.FILE_NAME).apply { writeText("{") }
+        // Changes the core numbered and holds (X66), as the recipe route
+        // tells the store: stamped with generation 0, which the upgrade
+        // would move on from.
+        store().apply { recipeHeadPending = { true } }.also { it.loadAll() }.closeForTest()
+        assertEquals(0, markerGeneration(), "held while the core's changes wait")
+        assertTrue(!db(1).exists())
+        // An older version's journal (unreadable counts as pending).
+        val journal = File(filesDir, LegacyRecipeJournal.FILE_NAME).apply { writeText("{") }
         boot().closeForTest()
         assertEquals(0, markerGeneration(), "held while the capture waits")
         assertTrue(!db(1).exists())

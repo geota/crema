@@ -1,4 +1,5 @@
-//! Commands from the broker: power on and off, and picking a pinned profile.
+//! Commands from the broker: power on and off, and picking a pinned profile
+//! where the shell offers picks ([`MqttSettings::profile_picks`]).
 //! Nothing else is ever offered: no shot, steam, water, flush, tare or
 //! recipe step start, which need someone at the machine.
 //!
@@ -33,7 +34,7 @@
 //!
 //! [`parse_mqtt_command`] reads one message on a subscribed topic and says
 //! what to do. It refuses what this module can tell is refused (commands
-//! off, a busy or updating DE1, a profile that isn't pinned) and the shell
+//! off, picks not offered, a busy or updating DE1, a profile that isn't pinned) and the shell
 //! publishes the refusal. A profile pick it lets through goes into the same
 //! request path as a LAN remote's, whose gates still apply; power goes
 //! through the headless asks above.
@@ -91,9 +92,9 @@ pub enum MqttInbound {
 /// The longest payload read, in bytes. A longer one is refused unread.
 pub const MAX_PAYLOAD: usize = 256;
 
-/// The topics to subscribe to with these settings: the two command topics
-/// only while commands are on, and Home Assistant's status while discovery
-/// is.
+/// The topics to subscribe to with these settings: the command topics only
+/// while commands are on (`profile/set` only where picks are offered), and
+/// Home Assistant's status while discovery is.
 ///
 /// # Errors
 ///
@@ -107,12 +108,37 @@ pub fn mqtt_subscriptions(
     let mut topics = Vec::new();
     if settings.commands {
         topics.push(topic(settings, machine_id, "power/set"));
-        topics.push(topic(settings, machine_id, "profile/set"));
+        if settings.profile_picks {
+            topics.push(topic(settings, machine_id, "profile/set"));
+        }
     }
     if settings.discovery {
         topics.push(ha_status_topic(settings));
     }
     Ok(topics)
+}
+
+/// The `command_refused` event for a command the shell refused after
+/// [`parse_mqtt_command`] let it through: the LAN remote's own gates (a
+/// guided brew holds the profile pick, the profile is gone). The same event
+/// as the module's own refusals. `None` for a topic that isn't a command
+/// topic. Like those, it never carries the payload.
+///
+/// # Errors
+///
+/// When the settings or the machine id aren't valid.
+pub fn mqtt_command_refused(
+    settings: &MqttSettings,
+    machine_id: &str,
+    topic_name: &str,
+    reason: &str,
+) -> Result<Option<Publication>, String> {
+    settings.check()?;
+    check_machine_id(machine_id)?;
+    let leaf = ["power/set", "profile/set"]
+        .into_iter()
+        .find(|leaf| topic_name == topic(settings, machine_id, leaf));
+    Ok(leaf.map(|leaf| refusal(settings, machine_id, leaf, reason)))
 }
 
 /// What the message `payload` on `topic` asks, given the DE1's state now
@@ -168,6 +194,9 @@ pub fn parse_mqtt_command(
     };
     if !settings.commands {
         return Ok(refuse("Commands are off in Crema"));
+    }
+    if leaf == "profile/set" && !settings.profile_picks {
+        return Ok(refuse("Crema doesn't take profile picks from a hub"));
     }
     if now.firmware_update {
         return Ok(refuse("The DE1 is updating its firmware"));

@@ -54,7 +54,7 @@ pub struct RetentionView {
 
 /// What a stored shot's estimate line adds for its model (#675, §9.6.8):
 /// " · learned from 12 weighed shots" when a learned retention made it, else
-/// nothing ("≈ 36 g est." as before).
+/// nothing ("36 g est." as before).
 #[must_use]
 pub fn retention_shot_suffix(estimate_model_shots: Option<u32>) -> String {
     match estimate_model_shots {

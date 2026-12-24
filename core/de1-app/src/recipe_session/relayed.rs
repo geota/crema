@@ -187,18 +187,6 @@ impl CremaCore {
     }
 }
 
-/// Whether `method` and `args` are a well-formed remote Start on a machine
-/// step: the one relayed tap that needs no history cut (X62).
-pub(super) fn is_relayed_start_machine(method: &str, args: &str) -> bool {
-    matches!(
-        decode_command(method, args),
-        Decoded::Valid(RelayCommand::RecipeStep {
-            action: RecipeStepAction::StartMachine,
-            ..
-        })
-    )
-}
-
 fn run_action(action: RecipeStepAction) -> RunActionKind {
     match action {
         RecipeStepAction::Next => RunActionKind::Next,

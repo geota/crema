@@ -2535,6 +2535,24 @@ export interface ChainLink {
 	text?: string;
 }
 
+/** What Brew's Coffee button shows: Stop before Wake, Wake before Coffee. */
+export enum CoffeeButton {
+	/** A shot runs or is starting. */
+	Stop = "stop",
+	/** The DE1 is asleep. */
+	Wake = "wake",
+	/** Neither: a tap starts a shot. */
+	Coffee = "coffee",
+}
+
+/** [`coffee_tap`]'s input. */
+export interface CoffeeTapInput {
+	/** What the button showed when it was touched. */
+	showed: CoffeeButton;
+	/** The DE1 is asleep now. */
+	asleep: boolean;
+}
+
 /** One wake time. */
 export interface WakeTime {
 	/** Hour, 0–23. */
@@ -3269,7 +3287,7 @@ export type Event =
 	 * what the puck and group keep. Only during a shot no scale speaks
 	 * for (none connected, or none has reported), seen from its start
 	 * and with a dose; `None` otherwise. **An estimate, never a scale
-	 * weight**: shells show it marked as one ("≈ 36 g est.").
+	 * weight**: shells show it marked as one ("36 g est.").
 	 */
 	estimated_weight?: number;
 	/**
@@ -8070,10 +8088,17 @@ export interface MqttSettings {
 	/** `…/live` during a shot, steam, water and flush: opt-in. */
 	live: boolean;
 	/**
-	 * Commands from the broker (power, profile): off until the user turns
-	 * them on (B5).
+	 * Commands from the broker (power, and profile picks where the shell
+	 * offers them): off until the user turns them on (B5).
 	 */
 	commands: boolean;
+	/**
+	 * Whether this shell offers profile picks from the broker: the select
+	 * and its `profile/set` topic. Not a user's choice. Off until a shell can
+	 * keep a pick's authority up to the profile's write, so a deferred or
+	 * retried upload can't outlive the commands switch (#828).
+	 */
+	profilePicks: boolean;
 	/** Bean and profile names in what Crema publishes. */
 	includeNames: boolean;
 }
@@ -8383,6 +8408,14 @@ export interface MqttPublished {
 	memory: MqttMemory;
 	/** When to call again for a change the throttle held back. */
 	dueAtMs?: number;
+}
+
+/** A command the shell refused after [`parse_mqtt_command`] let it through. */
+export interface MqttRefusalRequest {
+	settings: MqttSettings;
+	machineId: string;
+	topic: string;
+	reason: string;
 }
 
 /** The settings and the machine they publish for. */
@@ -13350,6 +13383,18 @@ export type CaptureKeep =
 }}
 	/** Every capture: nothing is deleted by count. */
 	| { kind: "All", details?: undefined };
+
+/** What a tap on Brew's Coffee button does. */
+export enum CoffeeTap {
+	/** Stop the shot, or cancel its start. */
+	Stop = "stop",
+	/** Wake the DE1, and start nothing. */
+	Wake = "wake",
+	/** Start a shot. */
+	Start = "start",
+	/** Nothing: the DE1 is already awake. */
+	Nothing = "nothing",
+}
 
 /**
  * The direction of an exit comparison. Lowercase wire spelling

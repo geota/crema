@@ -92,7 +92,8 @@ class ReplaceCoreRowsVmTest {
         assertTrue(ended == null || !runLive(ended), "ended: ${ended?.phase}")
         // The cup's checkpoint closes it in history, as the app's does.
         VmHarness.onMain("the cup's checkpoint") { library.recipeCheckpoint(60_000, System.currentTimeMillis()) }
-        VmHarness.idle()
+        // The end and the checkpoint are written afterwards (X66).
+        VmHarness.idleUntil("written") { library.recipeInputSettled }
         return VmHarness.rows(vm).first { it.run != null }.id
     }
 
@@ -197,6 +198,8 @@ class ReplaceCoreRowsVmTest {
         val id = recipeShot(vm)
         flatShot(vm, "shot-old", 1_600_000_000_000)
         val library = VmHarness.library(vm)
+        // Nothing of the recipe route on its way: an edit meanwhile is turned down.
+        VmHarness.idleUntil("written") { library.recipeInputSettled && !library.recipeLibraryBlockedForTest }
         VmHarness.onMain("note") { library.updateShot(id, 0, "In the backup") }
         VmHarness.idleUntil("the note") { coreNote(vm, id) == "In the backup" }
         // The backup also holds an older flat shot this device never had.

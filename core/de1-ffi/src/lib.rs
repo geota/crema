@@ -522,6 +522,20 @@ pub fn recipe_group_evidence_required() -> String {
     de1_app::GROUP_EVIDENCE_REQUIRED.to_owned()
 }
 
+/// The one line for `n` recipe changes waiting to be saved (X66): "N
+/// waiting to be saved", or none at 0. From the core, so both shells say it
+/// alike.
+#[uniffi::export]
+pub fn recipe_waiting_line(n: u32) -> Option<String> {
+    de1_app::recipe_waiting_line(n)
+}
+
+/// A change refused because what just finished is still being saved.
+#[uniffi::export]
+pub fn recipe_still_saving() -> String {
+    de1_app::STILL_SAVING.to_owned()
+}
+
 /// Mint a fresh stored-shot id — a UUID v7 carrying the `shot:` prefix, the
 /// same minter the web wasm bridge uses. Exposed so Android stops producing
 /// zero-entropy `shot:<epoch-ms>` ids (two shots finishing in the same
@@ -1786,6 +1800,17 @@ pub fn bag_prompt_arm_ms() -> u32 {
 #[uniffi::export]
 pub fn mode_tap_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::mode_tap_json(&input_json).map_err(crema_err)
+}
+
+/// What a tap on Brew's Coffee button does (#1299): a `CoffeeTapInput` JSON
+/// in, a `CoffeeTap` JSON out. A sleeping DE1 is only woken. See
+/// [`de1_domain::coffee_tap`].
+///
+/// # Errors
+/// On malformed input, or one missing a field.
+#[uniffi::export]
+pub fn coffee_tap_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::coffee_tap_json(&input_json).map_err(crema_err)
 }
 
 /// The profile library as a view model (#623): `{ profiles: ProfileRow[],
@@ -5540,6 +5565,35 @@ impl CremaBridge {
     pub fn recipe_retire_route(&self) -> Result<u32, CremaError> {
         self.local_recipe(|c| Ok(c.recipe_retire_route()))
     }
+    /// Open the write-behind route (X66), `{authority, checkpoint, at}`,
+    /// once the inbox is fully written: from here taps take no history facts
+    /// and every change is queued as a numbered entry.
+    pub fn recipe_open_route_json(&self, request: String) -> Result<(), CremaError> {
+        self.local_recipe(|c| c.recipe_open_route_json(&request))
+    }
+    /// Reopen the write-behind route after a verdict (X66 item 6), in one
+    /// step and only while nothing waits in the core; false while something
+    /// does.
+    pub fn recipe_reopen_route_json(&self, request: String) -> Result<bool, CremaError> {
+        self.local_recipe(|c| c.recipe_reopen_route_json(&request))
+    }
+    /// Recipe changes queued in the core, not yet taken into the inbox.
+    pub fn recipe_waiting(&self) -> u32 {
+        if self.read_only.load(Ordering::Relaxed) {
+            0
+        } else {
+            self.core().recipe_waiting()
+        }
+    }
+    /// After each consumer round: whether saves keep failing, and how many
+    /// changes wait (the core's and the inbox's). While failing, no recipe
+    /// arms and no recipe Start goes to the machine.
+    pub fn recipe_set_saves_failing(&self, failing: bool, waiting: u32) -> Result<(), CremaError> {
+        self.local_recipe(|c| {
+            c.recipe_set_saves_failing(failing, waiting);
+            Ok(())
+        })
+    }
     pub fn recipe_set_local_capture(&self, enabled: bool) -> Result<(), CremaError> {
         self.local_recipe(|c| {
             c.recipe_set_local_capture(enabled);
@@ -5583,21 +5637,6 @@ impl CremaBridge {
     /// result, `{"refused": message}`: it changed nothing and sent nothing.
     pub fn recipe_action_outcome_json(&self, request: String) -> Result<String, CremaError> {
         self.recipe_output(self.local_recipe(|c| c.recipe_action_outcome_json(&request)))
-    }
-    /// Start on a machine step from this app's UI with no history facts
-    /// (X62, `{at, action}`): the same answer as
-    /// [`Self::recipe_action_outcome_json`]'s, without the history cut.
-    pub fn recipe_start_machine_outcome_json(&self, request: String) -> Result<String, CremaError> {
-        self.recipe_output(self.local_recipe(|c| c.recipe_start_machine_outcome_json(&request)))
-    }
-    /// A remote's Start on a machine step with no history facts (X62,
-    /// `{at, method, args}`): the same answer as
-    /// [`Self::hub_apply_relay_command_json`]'s for that frame.
-    pub fn hub_relay_start_machine_outcome_json(
-        &self,
-        request: String,
-    ) -> Result<String, CremaError> {
-        self.recipe_output(self.local_recipe(|c| c.hub_relay_start_machine_outcome_json(&request)))
     }
     /// Arm from MQTT, Home Assistant or the widget: arm-only (§3.8).
     pub fn recipe_arm_headless_json(&self, request: String) -> Result<String, CremaError> {
@@ -7900,6 +7939,18 @@ pub fn mqtt_subscriptions_json(target_json: String) -> Result<String, CremaError
 #[uniffi::export]
 pub fn parse_mqtt_command_json(request_json: String) -> Result<String, CremaError> {
     de1_mqtt::parse_mqtt_command_json(&request_json).map_err(CremaError::from)
+}
+
+/// An `MqttRefusalRequest` in; the `command_refused` publication for a
+/// command the shell's own gates refused, or `null` for a topic that isn't a
+/// command topic.
+///
+/// # Errors
+///
+/// Returns a [`CremaError`] on malformed input or settings that aren't valid.
+#[uniffi::export]
+pub fn mqtt_command_refused_json(request_json: String) -> Result<String, CremaError> {
+    de1_mqtt::mqtt_command_refused_json(&request_json).map_err(CremaError::from)
 }
 
 /// The broker password Crema makes, from 20 bytes of the platform's secure

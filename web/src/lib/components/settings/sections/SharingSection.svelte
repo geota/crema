@@ -596,6 +596,9 @@
 			driveBusy = false;
 		}
 	}
+
+	/** Opens Settings › Sharing › Home automation (#828). */
+	let { openHomeAutomation }: { openHomeAutomation: () => void } = $props();
 </script>
 
 <StSectionHead
@@ -966,10 +969,10 @@
 		</div>
 		<div class="st-otherint-card">
 			<HouseIcon weight="duotone" aria-hidden="true" />
-			<div class="st-otherint-title">Home Assistant</div>
-			<div class="st-otherint-sub">Expose shot events as MQTT topics.</div>
-			<button type="button" class="st-btn st-btn-secondary" disabled>
-				<GearIcon aria-hidden="true" />Configure in Advanced
+			<div class="st-otherint-title">Home automation</div>
+			<div class="st-otherint-sub">Publish the DE1 to your MQTT broker: Home Assistant, openHAB, Node-RED.</div>
+			<button type="button" class="st-btn st-btn-secondary" onclick={openHomeAutomation}>
+				<GearIcon aria-hidden="true" />Set up
 			</button>
 		</div>
 	</div>

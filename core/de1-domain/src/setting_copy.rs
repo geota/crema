@@ -34,7 +34,7 @@ pub struct SettingCopy {
 const FLOW_ESTIMATE_STOP: (&str, &str) = (
     "Stop on estimated weight without a scale",
     "With no scale connected, estimate the cup from the machine's flow, less what the \
-     puck and group hold back, and stop at the weight target, shown as ≈ g est. Until \
+     puck and group hold back, and stop at the weight target. It shows as “est.” Until \
      enough shots are weighed with a scale, it stops a little late to be safe. A dose \
      entered lower than the real one can still stop early. The volume limit then follows \
      Volume stop with scale.",
