@@ -1,6 +1,9 @@
 package coffee.crema.ui
 
+import coffee.crema.beans.BagWeightSet
 import coffee.crema.beans.LibraryStore
+import coffee.crema.beans.savedOver
+import coffee.crema.beans.stampedFor
 import coffee.crema.core.Bean
 import coffee.crema.core.Container
 import coffee.crema.core.Grinder
@@ -113,8 +116,21 @@ fun <T> Rows<T>.with(next: List<T>): Rows<T> = EditOf(next)
 @Suppress("UNUSED_PARAMETER")
 fun <T> Rows<T>.with(stale: RowView<T>): Rows<T> = error("unreachable")
 
-/** Everything [UiStore.edit] can change, at once. The shot history isn't here: its rows are the store's (#310 A3b). */
-data class LibraryRows(val beans: BeanRows, val roasters: RoasterRows, val grinders: GrinderRows, val containers: ContainerRows)
+/**
+ * Everything [UiStore.edit] can change, at once. The shot history isn't here: its rows are the store's (#310 A3b).
+ * A bag already in the library changes weight only through [sets] ([savedOver]).
+ */
+data class LibraryRows(
+    val beans: BeanRows,
+    val roasters: RoasterRows,
+    val grinders: GrinderRows,
+    val containers: ContainerRows,
+    val sets: List<BagWeightSet> = emptyList(),
+)
+
+/** These rows with what a debit or a move left in each bag of [sets], stamped at [atMs]. */
+internal fun LibraryRows.setting(sets: List<BagWeightSet>, atMs: Long): LibraryRows =
+    if (sets.isEmpty()) this else copy(beans = beans.with(beans.stampedFor(sets, atMs)), sets = this.sets + sets)
 
 /** Change rows in one atomic write: see [UiStore.edit]. */
 typealias EditRows = (rows: (LibraryRows) -> LibraryRows, rest: (MainUiState) -> MainUiState) -> Unit
@@ -211,7 +227,7 @@ class UiStore(initial: MainUiState) {
         flow.update { current ->
             val edited = rows(LibraryRows(current.beans.forEdit(), current.roasters.forEdit(), current.grinders.forEdit(), current.containers.forEdit()))
             rest(current).copy(
-                beans = beanViewOf((edited.beans as EditOf<Bean>).rows),
+                beans = beanViewOf((edited.beans as EditOf<Bean>).rows.savedOver(current.beans.withTombstones(), edited.sets)),
                 roasters = roasterViewOf((edited.roasters as EditOf<Roaster>).rows),
                 grinders = edited.grinders.forState(),
                 containers = containerViewOf((edited.containers as EditOf<Container>).rows),
