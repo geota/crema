@@ -36,7 +36,7 @@ import {
 } from './grinder';
 import { PickTarget, type PickOrigin, type SelectionChange } from '#lib/core/crema-core.js';
 import { currentPickLockInput, profileLoadVerdict } from '#lib/brew/load-verdict.js';
-import { recipeBootGate } from '#lib/brew/pick-gate.js';
+import { whenRecipeChangesSaved } from '#lib/history-db/recipe-capture.js';
 import { recipeBootPick } from '#lib/brew/recipe-picks.js';
 
 /** The bag's newest grind per grinder; none when the history can't say yet. */
@@ -83,12 +83,13 @@ export async function activateBean(id: string, origin: PickOrigin = { kind: 'pic
 	// Shot step after the first step ends the run, with Undo (#1226).
 	if (bean != null && before !== id) {
 		const current = before ? library.beans.find((b) => b.id === before) : undefined;
+		let made: Promise<void> | undefined;
 		const pick = recipeBootPick(
 			{ target: PickTarget.Bag, id, origin, bagChangesProfile: (bean.linkedProfileId ?? null) !== (current?.linkedProfileId ?? null) },
 			bean.name,
-			() => selectBag(id)
+			() => (made = selectBag(id))
 		);
-		if (pick) return pick.made;
+		if (pick !== undefined) return made;
 	}
 	return selectBag(id);
 }
@@ -106,6 +107,8 @@ async function selectBag(id: string): Promise<void> {
 	const linked = linkedId ? profiles.get(linkedId) : undefined;
 	const linkedMissing = linkedId != null && !linked;
 	const history = await bagLastGrinds(id);
+	// The grinder is the library's, which waits while a recipe this pick ended is saved.
+	await whenRecipeChangesSaved();
 	// Another bag picked meanwhile: that selection is the one that counts.
 	if (library.activeBeanId !== id) return;
 	// What runs as the change lands (after the history read).
@@ -158,15 +161,14 @@ async function selectBag(id: string): Promise<void> {
  */
 export async function selectGrinder(id: string | null): Promise<void> {
 	const library = getBeanStore();
+	const select = () => library.setActiveGrinder(id);
 	// On the recipe boot the core's gate decides first (§3.4); a grinder never touches the run.
-	if (id !== library.activeGrinderId) {
-		const gate = recipeBootGate({ target: PickTarget.Grinder, id: id ?? '', origin: { kind: 'picker' } });
-		if (gate && !gate.allowed) {
-			toast.info(gate.message ?? "Couldn't change the grinder");
-			return;
-		}
-	}
-	library.setActiveGrinder(id);
+	const pick =
+		id !== library.activeGrinderId
+			? recipeBootPick({ target: PickTarget.Grinder, id: id ?? '', origin: { kind: 'picker' } }, '', select)
+			: undefined;
+	if (pick === false) return;
+	if (pick === undefined) select();
 	const bag = library.activeBean;
 	if (!bag) return;
 	const history = await bagLastGrinds(bag.id);

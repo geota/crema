@@ -1,6 +1,6 @@
 import { RecipeShotHandoff, recipeEntrySessionCaptureJson, recipeEntryUnownedJson, recipeStillSaving, shotEffectsJson, type CremaBridge } from '#lib/wasm/de1_wasm.js';
 import { ShotDisposition } from '#lib/core/crema-core.js';
-import type { CoreOutput, DeviceRole, RecipeFacts, RecipeRunView, RunAction, RunNow, ShotCaptureContext, ShotEffects } from '#lib/core/crema-core.js';
+import type { CoreOutput, DeviceRole, PickRequest, PickVerdict, RecipeFacts, RecipeRunView, RunAction, RunNow, ShotCaptureContext, ShotEffects } from '#lib/core/crema-core.js';
 import type { BeanLibraryStore } from '#lib/bean/store.svelte.js';
 import type { HistoryDbClient } from '#lib/history-db/client.js';
 import {
@@ -15,7 +15,7 @@ import { restoreFrozen } from '#lib/restore/tab-safety.js';
 type At = RunNow;
 export type RecipeCore = Pick<CremaBridge, 'recipe_attributed_active' | 'recipe_pending_kind' | 'recipe_pending_capture' | 'recipe_pending_head_id' | 'recipe_run_view_json' |
 	'recipe_open_route_json' | 'recipe_reopen_route_json' | 'recipe_waiting' | 'recipe_set_saves_failing' |
-	'recipe_arm_local_outcome_json' | 'recipe_checkpoint_local_json' | 'recipe_hand_input_outcome_json' | 'recipe_action_outcome_json' | 'recipe_detach_local_outcome_json' | 'recipe_keep_discard_json' |
+	'recipe_arm_local_outcome_json' | 'recipe_checkpoint_local_json' | 'recipe_hand_input_outcome_json' | 'recipe_action_outcome_json' | 'commit_pick_json' | 'recipe_detach_local_outcome_json' | 'recipe_keep_discard_json' |
 	'recipe_head_entry_json' | 'recipe_ack_entry_json' | 'recipe_head_companion_json' | 'recipe_ack_pair_json'>;
 export type RecipeHandInput = { kind: 'action'; action: RunAction } | { kind: 'reading'; role: DeviceRole; weightG: number; flowGS?: number } | { kind: 'tick' };
 /** `note`: for the app's log. */
@@ -175,6 +175,12 @@ export class RecipeCaptureCoordinator {
 	 * own, its Start included. */
 	action(at: At, action: RunAction): RecipeHandResult | RecipeRefusal {
 		return this.#refusedNow(JSON.parse(this.core.recipe_action_outcome_json(JSON.stringify({ at, action }))) as RecipeHandResult | RecipeRefusal);
+	}
+
+	/** Make a pick (X69): the core's gate decides it, and an allowed one has
+	 * ended the run it leaves, its entry queued. Refused, nothing changed. */
+	commitPick(at: At, request: PickRequest): { verdict: PickVerdict; output: CoreOutput } | RecipeRefusal {
+		return JSON.parse(this.core.commit_pick_json(JSON.stringify({ request, at }))) as { verdict: PickVerdict; output: CoreOutput } | RecipeRefusal;
 	}
 
 	/** Take a shot out of the run. It edits stored rows, so the core refuses

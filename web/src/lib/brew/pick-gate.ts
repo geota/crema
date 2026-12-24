@@ -1,6 +1,7 @@
 /**
  * The pick gate on the recipe boot (recipes-unified §3.4): the core's
- * `pick`, which reads its own lock and run, decides every pick there. The old
+ * `pick`, which reads its own lock and run, says there what a pick may do
+ * (`recipe-picks.ts` makes one). The old
  * facade keeps its rules (`brew_pick_lock`, `profile_load_verdict`), fed by
  * the shell, since its guided brews don't run on the core.
  *
@@ -28,7 +29,7 @@ export interface GateAnswer {
 	endsRun: boolean;
 }
 
-const CANT_CHECK = "Couldn't check what's running";
+export const CANT_CHECK = "Couldn't check what's running";
 
 export function gateAnswer(verdict: PickVerdict | null): GateAnswer {
 	if (verdict == null) return { allowed: false, message: CANT_CHECK, refusal: null, endsRun: false };
