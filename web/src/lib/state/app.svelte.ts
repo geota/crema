@@ -1725,6 +1725,7 @@ export class CremaApp {
 				// The machine ignores Crema's stop: the user must press it.
 				toast.error(event.content.message, 15_000);
 			}
+			if (event.type === 'WakeExpired') toast.info(event.content.message, 6000);
 			if (event.type === 'MachineRequestHeld') {
 				// The user's request waits for the profile to load (up to 3 s).
 				toast.info(REQUEST_HELD_TEXT, 2500);

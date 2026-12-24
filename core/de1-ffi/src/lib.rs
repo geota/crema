@@ -6877,10 +6877,14 @@ impl CremaBridge {
     }
 
     /// The final admission of a power write at transport entry. See
-    /// `CremaCore::accept_power`.
-    pub fn accept_power(&self, token: String, now_ms: u64) -> bool {
-        self.core()
-            .accept_power(&token, std::time::Duration::from_millis(now_ms))
+    /// `latest_state`: the state byte the link last reported, which can be
+    /// ahead of the core's. `CremaCore::accept_power_at`.
+    pub fn accept_power(&self, token: String, now_ms: u64, latest_state: Option<u8>) -> bool {
+        self.core().accept_power_at(
+            &token,
+            std::time::Duration::from_millis(now_ms),
+            latest_state,
+        )
     }
 
     /// What became of power intent `intent`. See `CremaCore::power_status`.

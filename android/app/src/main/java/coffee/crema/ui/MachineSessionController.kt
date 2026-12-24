@@ -83,6 +83,8 @@ internal class MachineSessionController(
     private val effectiveState: () -> MainUiState,
     private val appendLog: (String) -> Unit,
     private val notify: (String) -> Unit,
+    /** A hub tells its remotes (a no-op elsewhere). */
+    private val tellRemotes: (String) -> Unit,
     /** Presence's half of a state report, before the new state is shown. */
     private val onMachineState: (prev: MachineState?, state: MachineState, mode: Boolean) -> Unit,
     /** The DE1 link's connection priority: HIGH for the shot window. */
@@ -517,6 +519,12 @@ internal class MachineSessionController(
             // The machine ignores Crema's stop: the user must press it.
             appendLog("Stop not honoured: ${event.content.message}")
             notify(event.content.message)
+        }
+        lane.on<Event.WakeExpired> { event ->
+            appendLog(event.content.message)
+            notify(event.content.message)
+            // One of them may have asked (#1301).
+            tellRemotes(event.content.message)
         }
         lane.on<Event.StopTriggered> { event ->
             appendLog(

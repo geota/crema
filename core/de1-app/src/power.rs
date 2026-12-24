@@ -198,6 +198,9 @@ pub(crate) struct PowerIntent {
     sent_on: Option<u32>,
     /// How many times its command went out.
     sends: u8,
+    /// A Wake someone tapped: its running out is said
+    /// ([`Event::WakeExpired`]).
+    tapped: bool,
 }
 
 /// The last wake or sleep command written, until the machine shows its
@@ -232,7 +235,12 @@ pub(crate) struct PowerAuthority {
     pub(crate) transport_admission: bool,
     /// The last transport token's number.
     tokens: u32,
+    /// A tapped Wake ran out: [`Event::WakeExpired`] is owed.
+    wake_expired: bool,
 }
+
+/// What [`Event::WakeExpired`] says.
+const WAKE_EXPIRED: &str = "The DE1 didn’t wake. Try again.";
 
 /// What [`CremaCore::admit_power`] found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -362,8 +370,31 @@ impl CremaCore {
 
     /// Record a new intent, superseding whatever stood (see the module
     /// docs). `guarded`: see the module docs. Its id; `None`, recording
-    /// nothing, on a read-only mirror.
+    /// nothing, on a read-only mirror, or for a wake while a start tapped
+    /// from Sleep is held: that start wakes the machine itself, and a wake
+    /// never cancels one.
     pub(crate) fn ask_power(
+        &mut self,
+        action: PowerAction,
+        source: PowerSource,
+        deadline: PowerDeadline,
+        guarded: bool,
+    ) -> Option<u32> {
+        if action == PowerAction::Wake && self.held_start_wakes() {
+            return None;
+        }
+        self.record_power(action, source, deadline, guarded)
+    }
+
+    /// A held request carries the wake that stands.
+    fn held_start_wakes(&self) -> bool {
+        self.power_intent
+            .is_some_and(|i| i.action == PowerAction::Wake && self.holds_request_of(i.id))
+    }
+
+    /// [`ask_power`](Self::ask_power), or the intent a user's own request
+    /// carries, which replaces a held one.
+    fn record_power(
         &mut self,
         action: PowerAction,
         source: PowerSource,
@@ -383,12 +414,14 @@ impl CremaCore {
             link: self.current_link(),
             sent_on: None,
             sends: 0,
+            tapped: false,
         };
         if let Some(p) = prev.filter(|p| p.action == action) {
             // The same direction again: what already went out for it counts.
             next.link = p.link.or(next.link);
             next.sent_on = p.sent_on;
             next.sends = p.sends;
+            next.tapped = p.tapped;
         }
         self.end_power(PowerEnd::Superseded);
         self.power_seq = self.power_seq.wrapping_add(1);
@@ -405,7 +438,7 @@ impl CremaCore {
     /// carries it ([`power_request_issued`](Self::power_request_issued)).
     pub(crate) fn ask_user_power(&mut self, action: PowerAction) -> Option<u32> {
         let deadline = PowerDeadline::Core(self.clock + POWER_ASK_TTL);
-        self.ask_power(action, PowerSource::User, deadline, false)
+        self.record_power(action, PowerSource::User, deadline, false)
     }
 
     /// A Stop, a start or a cancel after a wake someone asked for: that wake
@@ -418,6 +451,33 @@ impl CremaCore {
             })
         {
             self.end_power(PowerEnd::Superseded);
+        }
+    }
+
+    /// Intent `id` is a Wake someone tapped.
+    pub(crate) fn note_wake_tapped(&mut self, id: u32) {
+        if let Some(intent) = self.power_intent.as_mut().filter(|i| i.id == id) {
+            intent.tapped = true;
+        }
+    }
+
+    /// When a tapped Wake runs out, just past its deadline: a tick then says
+    /// so on time.
+    pub(crate) fn tapped_wake_deadline(&self) -> Option<Duration> {
+        self.power_intent
+            .filter(|i| i.tapped)
+            .and_then(|i| match i.deadline {
+                PowerDeadline::Core(until) => Some(until + Duration::from_millis(1)),
+                PowerDeadline::Local { .. } => None,
+            })
+    }
+
+    /// Say that a tapped Wake ran out, once.
+    pub(crate) fn say_wake_expired(&mut self, out: &mut CoreOutput) {
+        if std::mem::take(&mut self.power_auth.wake_expired) {
+            out.events.push(Event::WakeExpired {
+                message: WAKE_EXPIRED.to_owned(),
+            });
         }
     }
 
@@ -643,7 +703,9 @@ impl CremaCore {
         prepare: Option<&str>,
         out: &mut CoreOutput,
     ) -> Admit {
-        let (intent, link, target) = match self.power_fence(local_ms) {
+        let fence = self.power_fence(local_ms);
+        self.say_wake_expired(out);
+        let (intent, link, target) = match fence {
             Ok(admitted) => admitted,
             Err(admit) => return admit,
         };
@@ -727,21 +789,25 @@ impl CremaCore {
         }
     }
 
-    /// [`accept_power`](Self::accept_power), by a shell whose link can know
-    /// the machine's state before the core does (the web's reports wait
-    /// their turn): `latest`, the state byte the link last reported. Refused
-    /// when it isn't where the command makes sense, however old the core's
-    /// own report is.
+    /// [`accept_power`](Self::accept_power) with `latest`, the state byte the
+    /// link last reported, which it can know before the core does (a report
+    /// waits its turn). Refused when it isn't where the command makes sense,
+    /// however old the core's own report is, or isn't known yet: the intent
+    /// stands, and goes out from the next report or tick that finds it so. A
+    /// token another preparation replaced changes nothing.
     pub fn accept_power_at(&mut self, token: &str, now: Duration, latest: Option<u8>) -> bool {
-        let there = match (self.prepared_target(token), latest) {
-            (Some(MachineState::Sleep), Some(byte)) => [
+        let Some(target) = self.prepared_target(token) else {
+            return false;
+        };
+        let there = match (target, latest) {
+            (MachineState::Sleep, Some(byte)) => [
                 MachineState::Idle,
                 MachineState::SchedIdle,
                 MachineState::Refill,
             ]
             .iter()
             .any(|s| *s as u8 == byte),
-            (Some(_), Some(byte)) => [MachineState::Sleep, MachineState::GoingToSleep]
+            (_, Some(byte)) => [MachineState::Sleep, MachineState::GoingToSleep]
                 .iter()
                 .any(|s| *s as u8 == byte),
             _ => false,
@@ -793,6 +859,7 @@ impl CremaCore {
             }
         });
         if expired {
+            self.power_auth.wake_expired |= self.power_intent.is_some_and(|i| i.tapped);
             self.end_power(PowerEnd::Expired);
         }
     }

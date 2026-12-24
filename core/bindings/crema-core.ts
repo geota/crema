@@ -3190,6 +3190,15 @@ export type Event =
 	token: string;
 }}
 	/**
+	 * A Wake someone tapped ([`CremaCore::request_wake`](crate::CremaCore::request_wake))
+	 * ran out with the DE1 still not awake. Show `message`; a hub tells its
+	 * remotes too, one of which may have asked.
+	 */
+	| { type: "WakeExpired", content: {
+	/** The sentence to show. */
+	message: string;
+}}
+	/**
 	 * The idle-sleep timer ("Sleep after") sent Sleep — see
 	 * [`de1_domain::idle_sleep`]. Once per countdown: a Sleep is never
 	 * retried. The shells log it; the Sleep report that follows raises the

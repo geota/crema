@@ -136,7 +136,12 @@ impl CremaCore {
         }
         self.idle_sleep.note_activity();
         self.forget_lost_power();
-        self.headless_wake_until(self.clock, false, None)
+        let mut answer = self.headless_wake_until(self.clock, false, None);
+        if let Some(id) = answer.intent {
+            self.note_wake_tapped(id);
+        }
+        self.emit_wake(&mut answer.out);
+        answer
     }
 
     /// Put an idle DE1 to sleep, one way, at the core's `now`: see the
@@ -278,7 +283,12 @@ impl CremaCore {
         let deadline = PowerDeadline::Core(until.unwrap_or(self.clock + POWER_ASK_TTL));
         let Some(id) = self.ask_power(action, source, deadline, guarded) else {
             return HeadlessAnswer {
-                outcome: HeadlessOutcome::ReadOnly,
+                outcome: if self.read_only {
+                    HeadlessOutcome::ReadOnly
+                } else {
+                    // A held start wakes it: this ask adds nothing.
+                    HeadlessOutcome::NotReady
+                },
                 intent: None,
                 out,
             };

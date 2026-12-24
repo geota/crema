@@ -46,7 +46,7 @@ async function setup() {
 	const requests: number[] = [];
 	const held: (() => void)[] = [];
 	let hold = false;
-	let latest = SLEEP;
+	let latest: number | null = SLEEP;
 	vi.spyOn(De1Manager.prototype, 'latestMachineStateByte').mockImplementation(() => latest);
 	vi.spyOn(De1Manager.prototype, 'writeCharacteristic').mockImplementation(
 		async (target: string, data: Uint8Array, guard?: () => boolean) => {
@@ -83,7 +83,11 @@ async function setup() {
 		stops,
 		state,
 		/** The link reports `s`; the core hasn't read it yet. */
-		ahead: (s: number) => (latest = s),
+		ahead: (s: number | null) => (latest = s),
+		tick: async () => {
+			internals.applyCoreOutput(await core.onTick(performance.now()));
+			await vi.advanceTimersByTimeAsync(10);
+		},
 		hold: () => (hold = true),
 		release: async () => {
 			await vi.waitFor(() => expect(held.length).toBeGreaterThan(0));
@@ -112,6 +116,39 @@ describe('a wake on the web', () => {
 		await t.state(ESPRESSO);
 		await vi.advanceTimersByTimeAsync(3_000);
 		expect(t.requests).toEqual([]);
+	});
+
+	it('goes out once the link knows the state, when it did not yet', async () => {
+		const t = await setup();
+		t.ahead(null);
+		await t.app.wakeMachine();
+		await vi.advanceTimersByTimeAsync(10);
+		expect(t.requests).toEqual([]);
+		t.ahead(SLEEP);
+		await t.tick();
+		expect(t.requests).toEqual([IDLE]);
+	});
+
+	it('is written once for two taps behind a blocked queue', async () => {
+		const t = await setup();
+		t.hold();
+		await t.app.wakeMachine();
+		await t.app.wakeMachine();
+		await t.release();
+		expect(t.requests).toEqual([IDLE]);
+	});
+
+	it('that runs out says so', async () => {
+		const { toast } = await import('#lib/components/shared/toast.svelte.js');
+		const info = vi.spyOn(toast, 'info');
+		const t = await setup();
+		await t.app.wakeMachine();
+		await vi.advanceTimersByTimeAsync(59_000);
+		await t.tick();
+		expect(info).not.toHaveBeenCalledWith('The DE1 didn’t wake. Try again.', expect.anything());
+		await vi.advanceTimersByTimeAsync(2_000);
+		await t.tick();
+		expect(info).toHaveBeenCalledWith('The DE1 didn’t wake. Try again.', 6000);
 	});
 
 	it('sends nothing to a running DE1', async () => {

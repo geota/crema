@@ -229,7 +229,8 @@ class MainViewModel @JvmOverloads constructor(
         shotSettingsWriteResult = { data, delivered ->
             if (delivered == null) bridge.shotSettingsWriteUnknown(data) else bridge.shotSettingsWriteResult(data, delivered)
         },
-        acceptPower = { token -> bridge.acceptPower(token, SystemClock.elapsedRealtime().toULong()) },
+        // The link can know the DE1 pours before the core has read it.
+        acceptPower = { token -> bridge.acceptPower(token, SystemClock.elapsedRealtime().toULong(), latestDe1State()) },
         faults = faults,
         afterOutputApplied = {
             library.afterCoreOutputApplied()
@@ -242,6 +243,9 @@ class MainViewModel @JvmOverloads constructor(
     @androidx.annotation.VisibleForTesting
     @Volatile
     internal var de1WritesForTest: ((coffee.crema.core.WriteTarget, ByteArray, Boolean) -> Unit)? = null
+
+    /** The DE1 state byte the link reported last, ahead of the core's. */
+    private fun latestDe1State(): UByte? = ble.latestStateByte?.toUByte()
 
     /** A DE1 link for tests: takes each write instead of the BLE manager,
      *  running its transport-entry check as the manager does ([CoreLane]'s
@@ -307,6 +311,7 @@ class MainViewModel @JvmOverloads constructor(
         effectiveState = { effectiveState() },
         appendLog = { appendLog(it) },
         notify = { notifyUser(it) },
+        tellRemotes = { proxy.broadcastEvent(it) },
         onMachineState = { prev, state, mode -> presence.onMachineState(prev, state, mode) },
         setLinkPriority = { high ->
             // The shot window: the dose scale and the grinder wait to connect
@@ -2194,6 +2199,7 @@ class MainViewModel @JvmOverloads constructor(
             bridge = bridge,
             deliver = { raw, guard -> lane.deliver(raw, beforeDe1Write = guard) },
             notificationAuthorized = { receipt -> notificationSleepAuthorized(receipt) },
+            latestState = { latestDe1State() },
             leg = bgConnection,
             keepAwake = { presence.idleActivity(coffee.crema.core.IdleActivity.Command) },
             preflight = { windowPreflight() },

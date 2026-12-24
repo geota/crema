@@ -17,6 +17,7 @@ use de1_domain::{
 use de1_protocol::{MachineState, requested_state};
 
 use crate::headless::HeadlessOutcome;
+use crate::power::PowerAction;
 use crate::{Command, CoreOutput, CremaCore, Event, Source, WriteTarget};
 
 const SLEEP: u8 = 0;
@@ -239,6 +240,125 @@ fn a_new_tap_writes_again_once_a_wake_was_lost() {
     }
 }
 
+/// A start tapped from Sleep during an upload is held, and carries its own
+/// wake. A Wake after it, here or from a remote (the hub runs this same
+/// call), adds nothing and leaves it.
+#[test]
+fn a_wake_leaves_a_held_start_alone() {
+    for state in [MachineState::Steam, MachineState::HotWater] {
+        for how in ASKS {
+            // The scale's button is the shell's Wake too, once asleep.
+            let mut core = linked(SLEEP);
+            let up = upload(&mut core, 2_000);
+            let held = core.request_machine_state(state);
+            assert!(requested(&held).is_empty(), "held behind the upload");
+            assert!(ask(&mut core, how, 2_100).commands.is_empty());
+            let mut wrote: Vec<u8> = complete(&mut core, &up, 2_300)
+                .iter()
+                .flat_map(requested)
+                .collect();
+            wrote.extend(requested(&core.on_tick(2_900)));
+            assert_eq!(
+                wrote,
+                [IDLE, requested_state(state)],
+                "{state:?} after {how:?}"
+            );
+        }
+    }
+}
+
+fn expiries(out: &CoreOutput) -> Vec<&str> {
+    out.events
+        .iter()
+        .filter_map(|e| match e {
+            Event::WakeExpired { message } => Some(message.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A tapped Wake that ran out says so once, on the tick the core asks for,
+/// whether it never went out or the DE1 never woke.
+#[test]
+fn a_tapped_wake_that_runs_out_says_so_once() {
+    for sent in [false, true] {
+        let mut core = linked(SLEEP);
+        core.on_tick(2_000);
+        if !sent {
+            core.idle_sleep(IdleSleepInput::Link { ready: false }, 2_000);
+        }
+        let out = core.request_wake().out;
+        assert_eq!(requested(&out).len(), usize::from(sent));
+        assert!(expiries(&core.on_tick(61_900)).is_empty());
+        // `WakeAt` asks for the tick that says it.
+        let due = core.tapped_wake_deadline().expect("a deadline");
+        assert_eq!(due, ms(62_001));
+        let out = core.on_tick(62_001);
+        assert_eq!(expiries(&out), ["The DE1 didn’t wake. Try again."]);
+        assert!(expiries(&core.on_tick(63_000)).is_empty());
+    }
+}
+
+/// Nothing to say of one that woke the DE1, was dropped by something newer,
+/// or that nobody tapped.
+#[test]
+fn only_a_tapped_wake_that_runs_out_is_said() {
+    type Act = fn(&mut CremaCore);
+    let acts: [Act; 4] = [
+        |c| {
+            c.request_wake();
+            report(c, IDLE, 3_000);
+        },
+        |c| {
+            c.request_wake();
+            let _ = c.request_machine_state(MachineState::Sleep);
+        },
+        |c| {
+            c.headless_wake(ms(2_000), true);
+        },
+        |c| {
+            c.headless_wake(ms(2_000), false);
+        },
+    ];
+    for (n, act) in acts.iter().enumerate() {
+        let mut core = linked(SLEEP);
+        core.on_tick(2_000);
+        act(&mut core);
+        for at in [30_000, 62_500, 70_000, 130_000] {
+            assert!(expiries(&core.on_tick(at)).is_empty(), "{n} at {at}");
+        }
+    }
+}
+
+/// Two taps while the link's queue is blocked: one write, whichever token
+/// comes first.
+#[test]
+fn two_taps_behind_a_blocked_link_write_once() {
+    let mut core = linked(SLEEP);
+    core.set_power_transport_admission(true);
+    let tokens: Vec<_> = (0..2)
+        .filter_map(|_| admission(&core.request_wake().out))
+        .collect();
+    assert_eq!(tokens.len(), 2);
+    let went = tokens
+        .iter()
+        .filter(|t| core.accept_power_at(t, ms(2_000), Some(SLEEP)))
+        .count();
+    assert_eq!(went, 1);
+}
+
+/// Right after connecting the link may not know the state yet: the write is
+/// refused, and goes out once it does.
+#[test]
+fn a_wake_refused_on_an_unknown_state_goes_out_once_it_is_known() {
+    let mut core = linked(SLEEP);
+    core.set_power_transport_admission(true);
+    let token = admission(&core.request_wake().out).expect("a token");
+    assert!(!core.accept_power_at(&token, ms(2_000), None));
+    let token = admission(&core.on_tick(2_100)).expect("asked again");
+    assert!(core.accept_power_at(&token, ms(2_100), Some(SLEEP)));
+}
+
 /// Admission by the state the link knows, ahead of the core's.
 #[test]
 fn the_links_latest_state_refuses_a_queued_wake() {
@@ -410,11 +530,18 @@ impl Rig {
                     return;
                 }
                 let starting = self.core.shot_starting();
+                // A held start; a held Sleep yields to a wake.
+                let held = self.core.request_held()
+                    && self
+                        .core
+                        .power_intent()
+                        .is_none_or(|i| i.action == PowerAction::Wake);
                 self.now += 600;
                 let out = ask(&mut self.core, how, self.now);
                 self.asked = true;
                 assert!(!stops(&out), "a wake sent Stop: {trace}");
                 assert_eq!(self.core.shot_starting(), starting, "{trace}");
+                assert!(self.core.request_held() || !held, "a start lost: {trace}");
                 self.carry(&out, trace);
             }
             4 => {

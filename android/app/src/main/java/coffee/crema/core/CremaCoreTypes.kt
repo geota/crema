@@ -2981,6 +2981,13 @@ data class EventPowerAdmissionInner (
 	val token: String
 )
 
+/// Generated type representing the anonymous struct variant `WakeExpired` of the `Event` Rust enum
+@Serializable
+data class EventWakeExpiredInner (
+	/// The sentence to show.
+	val message: String
+)
+
 /// Generated type representing the anonymous struct variant `IdleSleepBlocked` of the `Event` Rust enum
 @Serializable
 data class EventIdleSleepBlockedInner (
@@ -3989,6 +3996,12 @@ sealed class Event {
 	@Serializable
 	@SerialName("PowerAdmission")
 	data class PowerAdmission(val content: EventPowerAdmissionInner): Event()
+	/// A Wake someone tapped ([`CremaCore::request_wake`](crate::CremaCore::request_wake))
+	/// ran out with the DE1 still not awake. Show `message`; a hub tells its
+	/// remotes too, one of which may have asked.
+	@Serializable
+	@SerialName("WakeExpired")
+	data class WakeExpired(val content: EventWakeExpiredInner): Event()
 	/// The idle-sleep timer ("Sleep after") sent Sleep — see
 	/// [`de1_domain::idle_sleep`]. Once per countdown: a Sleep is never
 	/// retried. The shells log it; the Sleep report that follows raises the

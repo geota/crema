@@ -2026,6 +2026,8 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 			};
 		case 'GroupHeadStartUnchecked':
 			return snapshot;
+		case 'WakeExpired':
+			return { ...snapshot, eventLog: appendLog(snapshot.eventLog, event.content.message) };
 		case 'MachineRequestDropped':
 			return {
 				...snapshot,

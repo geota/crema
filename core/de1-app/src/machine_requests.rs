@@ -642,6 +642,13 @@ impl CremaCore {
         }
     }
 
+    /// The request waiting out the guard carries power intent `intent`.
+    pub(crate) fn holds_request_of(&self, intent: u32) -> bool {
+        self.request_guard
+            .held
+            .is_some_and(|held| held.intent == Some(intent))
+    }
+
     /// A request is waiting out the guard.
     pub(crate) fn request_held(&self) -> bool {
         self.request_guard.held.is_some()
@@ -749,6 +756,11 @@ impl CremaCore {
         };
         // A grinder's handshake held by a firmware flash (#969).
         let guard = match (guard, self.held_handshake_deadline()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        // A tapped Wake that ran out is said on time (#1301).
+        let guard = match (guard, self.tapped_wake_deadline()) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
