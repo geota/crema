@@ -20,6 +20,9 @@ use de1_history::store::{
 };
 use serde_json::{Value, json};
 
+/// The same model where history.db holds the bags (X70).
+mod bags;
+
 use super::{RecipeCaptureEntry, RecipeShotHandoff, recipe_waiting_line};
 use crate::{CremaCore, Source};
 
@@ -68,6 +71,8 @@ struct Durable {
     inbox: VecDeque<Inboxed>,
     bag: f32,
     marker: Option<RecipeCaptureEffectMarker>,
+    /// The library file, where history.db holds the bags (X70).
+    library: Option<bags::Library>,
 }
 
 /// What the test knows, outside the app.
@@ -180,6 +185,7 @@ impl Durable {
             inbox: VecDeque::new(),
             bag: BAG_G,
             marker: None,
+            library: None,
         }
     }
 
@@ -242,6 +248,7 @@ impl Model {
             self.ledger.debit_lost.insert(id);
         }
         self.reseed = false;
+        self.reconcile_library();
         // The inbox is written before the route opens.
         while self.deliver_step() {}
         self.open_route();
@@ -308,6 +315,7 @@ impl Model {
         self.ledger.backup = None;
         self.head_written = false;
         self.plain_pending = None;
+        self.reconcile_library();
         while self.deliver_step() {}
         self.open_route();
     }
@@ -601,6 +609,11 @@ impl Model {
             return false;
         };
         let entry = RecipeCaptureEntry::from_json(&head.entry).unwrap();
+        if self.durable.library.is_some()
+            && (head.commit.is_some() || matches!(entry, RecipeCaptureEntry::Unowned { .. }))
+        {
+            return self.take_step(&entry, &head);
+        }
         if let RecipeCaptureEntry::Unowned { shot, .. } = &entry {
             // The ordinary row path, keyed by the shot's id.
             self.durable

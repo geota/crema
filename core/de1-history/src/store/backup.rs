@@ -386,7 +386,7 @@ impl Store {
                 }
             }
             let ins: Vec<RowIn> = present.iter().map(|(_, r)| r.clone()).collect();
-            super::write::upsert_in(tx, st, f, &ins)?;
+            super::write::upsert_whole_in(tx, st, f, &ins)?;
             for (rid, _) in &present {
                 tx.prepare_cached("DELETE FROM shot_heavy WHERE rid = ?1")?
                     .execute([rid])?;
@@ -563,6 +563,8 @@ impl Store {
         let tx =
             Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate).map_err(sql)?;
         super::recipe_capture::invalidate_authority(&tx).map_err(sql)?;
+        // The library's weights are newer than the snapshot's (X70).
+        super::bags::forget_all(&tx).map_err(sql)?;
         for (k, v) in [
             ("generation", generation.to_string()),
             ("late_baseline", init.late_baseline.clone()),
@@ -585,6 +587,7 @@ impl Store {
         .map_err(sql)?;
         tx.commit().map_err(sql)?;
         self.info.generation = generation;
+        self.bags_ready = false;
         Ok(())
     }
 
