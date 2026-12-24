@@ -2048,7 +2048,7 @@ class HistoryStore(
         var changed = false
         // In place: a write landing meanwhile keeps its fields (#419 N3).
         stored.computeIfPresent(id) { _, prev ->
-            if (!series.unwrittenSince(id, count)) return@computeIfPresent prev
+            if (!fileStillTells(id, count)) return@computeIfPresent prev
             // A file that won't decode is unknown even under a "no curve" summary: it's there.
             if (!prev.summarisedCurve && !(unreadable && prev.summary.sampleCount == 0u)) prev
             else prev.copy(summary = prev.summary.copy(sampleCount = null)).also { changed = true }
@@ -2057,6 +2057,10 @@ class HistoryStore(
         dirtySummary += id
         bumpVersion()
     }
+
+    /** Whether a read of [id]'s series file, begun at [count], still says something about the row: no curve was
+     *  written since, to the file or, on `history.db`, into the row (#1327). */
+    private fun fileStillTells(id: String, count: Long): Boolean = id !in inlineCurves && series.unwrittenSince(id, count)
 
     /** Changes to rows past the cap that are in memory and not yet written ([flushHidden]). */
     private val pendingHidden = ConcurrentHashMap<String, ShotRow>()
@@ -2454,7 +2458,7 @@ class HistoryStore(
                     var changed = false
                     stored.computeIfPresent(row.id) { _, prev ->
                         // As in [curveNotFound]: a curve written since the read has its own summary.
-                        if (!series.unwrittenSince(row.id, count)) return@computeIfPresent prev
+                        if (!fileStillTells(row.id, count)) return@computeIfPresent prev
                         changed = true
                         prev.copy(summary = summaryOf(prev.withHeavy(read.samples, null, heavyBrew), json).let { s ->
                             if (heavyBrew == null) s.copy(brewSampleCount = prev.summary.brewSampleCount) else s
@@ -2970,11 +2974,12 @@ class HistoryStore(
             wrote(id)
             // Written again (a restore's revive, say): a missing read of it is "can't read now" again (#419 F1).
             deleted.remove(id)
+            // On history.db the curve is in the row now (#1262). Said before [stored] has the row: a read of
+            // its old file must not touch the new summary ([fileStillTells]).
+            if (mode == Mode.AUTH) { if (w.summary.hasCurve()) inlineCurves += id else inlineCurves.remove(id) }
             stored[id] = w.row.copy(summary = w.summary)
             seen[id] = w.row
             if (w.shot.profile != null) withProfile += id
-            // On history.db the curve is in the row now (#1262).
-            if (mode == Mode.AUTH) { if (w.summary.hasCurve()) inlineCurves += id else inlineCurves.remove(id) }
             if (w.staging != null) {
                 // Its heavy parts are in the store now; a curve that didn't write stays staged for the next save.
                 synchronized(recent) { recent.remove(id) }
