@@ -61,6 +61,8 @@ internal class BackupGate(
     /** The flow-calibration ledger (#673), the core's blob, or null. */
     private val flowCalibration: String? = null,
     private val deletedShots: List<coffee.crema.core.DeletedShot> = emptyList(),
+    /** The MQTT settings a backup carries (#1296), or null when never set up. */
+    private val mqtt: JsonObject? = null,
 ) {
     /** Whether [section] holds something worth a backup on its own. */
     fun holds(section: BackupSection): Boolean = when (section) {
@@ -80,7 +82,7 @@ internal class BackupGate(
         // first launch fills the hot-water fields, so they never equal the raw defaults.
         BackupSection.SETTINGS -> !coffee.crema.core.commonIsPristine(
             json.encodeToString(CommonSettings.serializer(), prefs.toCommonSettings()),
-        ) || prefs.qcGrind != null
+        ) || prefs.qcGrind != null || mqtt != null
         // Each once it holds something a new install doesn't, as on web.
         BackupSection.MAINTENANCE -> !maintenanceIsFresh(state.maintenance, json)
         BackupSection.VISUALIZER_PREFS -> visualizerPrefs != DEFAULT_VISUALIZER_SYNC_PREFS
@@ -144,6 +146,8 @@ internal class BackupSnapshot(
     val flowCalibration: String? = null,
     /** The deleted-shots ledger (#944, X28): a restored or new device won't re-import these. */
     val deletedShots: List<coffee.crema.core.DeletedShot> = emptyList(),
+    /** The MQTT settings a backup carries (#1296), never the password, or null when never set up. */
+    val mqtt: JsonObject? = null,
 ) {
     private val base: coffee.crema.history.HistorySource by lazy { source ?: coffee.crema.history.ShotsDbSource(shots, full) }
     private var opened: Pair<String?, coffee.crema.history.ShotWalk>? = null
@@ -320,6 +324,8 @@ internal fun backupEnvelope(snap: BackupSnapshot, json: Json): JsonObject {
             portable.qcGrind?.let { put("qcGrind", it) }
             // The mains pin (#651), re-applied only on Android, as web's own.
             put("lineFrequencyHz", portable.lineFrequencyOverride)
+            // The MQTT settings (#1296), re-applied only on Android.
+            snap.mqtt?.let { put("mqtt", it) }
         },
     )
     // Profile organisation — pinned + hidden BUILT-IN ids (cross-shell; custom
@@ -408,6 +414,8 @@ data class ParsedBackup(
     val qcGrind: String?,
     /** The Android backup's mains pin (#651), or null (none, or another shell's). */
     val lineFrequencyHz: Float? = null,
+    /** The Android backup's MQTT settings (#1296), as written, or null (none, or another shell's). */
+    val mqtt: JsonObject? = null,
     val profileMeta: JsonObject?,
     val maintenance: MaintenanceState?,
     val visualizerPrefs: VisualizerSyncPrefs?,
@@ -461,6 +469,7 @@ private fun parseImportPlan(plan: JsonObject, json: Json, nowMs: Long): ParsedBa
     var commonRaw: JsonObject? = null
     var qcGrind: String? = null
     var lineFrequencyHz: Float? = null
+    var mqtt: JsonObject? = null
     obj("settings")?.let { settings ->
         val shell = (settings["_shell"] as? JsonPrimitive)?.content
         val commonObj = settings["common"] as? JsonObject
@@ -476,6 +485,7 @@ private fun parseImportPlan(plan: JsonObject, json: Json, nowMs: Long): ParsedBa
                 qcGrind = coffee.crema.beans.grindTextOf(settings["qcGrind"] as? JsonPrimitive)
                 lineFrequencyHz = (settings["lineFrequencyHz"] as? JsonPrimitive)?.content?.toFloatOrNull()
                     ?.takeIf { it == 0f || it == 50f || it == 60f }
+                mqtt = settings["mqtt"] as? JsonObject
             }
         } else if (shell == null || shell == "android") {
             // Pre-unification Android backup — a flat AppPrefs settings line.
@@ -496,6 +506,7 @@ private fun parseImportPlan(plan: JsonObject, json: Json, nowMs: Long): ParsedBa
         commonRaw = commonRaw,
         qcGrind = qcGrind,
         lineFrequencyHz = lineFrequencyHz,
+        mqtt = mqtt,
         profileMeta = obj("profileMeta"),
         maintenance = obj("maintenance")?.let { decodeFilled(json, MaintenanceState.serializer(), defaultMaintenanceState(nowMs), it) },
         visualizerPrefs = obj("visualizerPrefs")?.let { decodeFilled(json, VisualizerSyncPrefs.serializer(), DEFAULT_VISUALIZER_SYNC_PREFS, it) },

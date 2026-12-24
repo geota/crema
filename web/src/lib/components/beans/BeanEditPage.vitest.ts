@@ -237,7 +237,7 @@ describe('the bag editor keeps a draft', () => {
 	}
 
 	it('resizing a bag that ran out leaves it empty: a resize is not a refill (REVIEW-CORE H6)', async () => {
-		library.upsertBean({ ...bag(), remaining: 0 });
+		library.saveEditedBean({ ...bag(), remaining: 0 }, true);
 		const root = mountEditor(BeanEditPage, { bean: library.getBean('bean:a')! });
 		button(root, '340g').click();
 		flushSync();
@@ -251,7 +251,7 @@ describe('the bag editor keeps a draft', () => {
 	});
 
 	it('a bag with no size before starts full at its first size', async () => {
-		library.upsertBean({ ...bag(), bagSize: 0, remaining: 0 });
+		library.saveEditedBean({ ...bag(), bagSize: 0, remaining: 0 }, true);
 		const root = mountEditor(BeanEditPage, { bean: library.getBean('bean:a')! });
 		button(root, '340g').click();
 		flushSync();
@@ -260,6 +260,17 @@ describe('the bag editor keeps a draft', () => {
 		await tick();
 		await tick();
 		expect(library.getBean('bean:a')!.remaining).toBe(340);
+	});
+
+	it('renaming a bag with no size keeps what it has left (X70)', async () => {
+		library.saveEditedBean({ ...bag(), bagSize: 0, remaining: 90 }, true);
+		const root = mountEditor(BeanEditPage, { bean: library.getBean('bean:a')! });
+		type(inputWith(root, 'Guji'), 'Renamed');
+		expect(shownRemaining(root)).toBe('90');
+		button(root, 'Save').click();
+		await tick();
+		await tick();
+		expect(library.getBean('bean:a')).toMatchObject({ name: 'Renamed', bagSize: 0, remaining: 90 });
 	});
 
 	it('Remaining set in the editor stands over a resize', async () => {

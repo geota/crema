@@ -229,7 +229,8 @@ class MainViewModel @JvmOverloads constructor(
         shotSettingsWriteResult = { data, delivered ->
             if (delivered == null) bridge.shotSettingsWriteUnknown(data) else bridge.shotSettingsWriteResult(data, delivered)
         },
-        acceptPower = { token -> bridge.acceptPower(token, SystemClock.elapsedRealtime().toULong()) },
+        // The link can know the DE1 pours before the core has read it.
+        acceptPower = { token -> bridge.acceptPower(token, SystemClock.elapsedRealtime().toULong(), latestDe1State()) },
         faults = faults,
         afterOutputApplied = {
             library.afterCoreOutputApplied()
@@ -242,6 +243,9 @@ class MainViewModel @JvmOverloads constructor(
     @androidx.annotation.VisibleForTesting
     @Volatile
     internal var de1WritesForTest: ((coffee.crema.core.WriteTarget, ByteArray, Boolean) -> Unit)? = null
+
+    /** The DE1 state byte the link reported last, ahead of the core's. */
+    private fun latestDe1State(): UByte? = ble.latestStateByte?.toUByte()
 
     /** A DE1 link for tests: takes each write instead of the BLE manager,
      *  running its transport-entry check as the manager does ([CoreLane]'s
@@ -307,6 +311,7 @@ class MainViewModel @JvmOverloads constructor(
         effectiveState = { effectiveState() },
         appendLog = { appendLog(it) },
         notify = { notifyUser(it) },
+        tellRemotes = { proxy.broadcastEvent(it) },
         onMachineState = { prev, state, mode -> presence.onMachineState(prev, state, mode) },
         setLinkPriority = { high ->
             // The shot window: the dose scale and the grinder wait to connect
@@ -472,9 +477,6 @@ class MainViewModel @JvmOverloads constructor(
                     descaleDue = st.maintenanceReadout?.let { !it.descaleOk },
                     filterDue = st.maintenanceReadout?.let { !it.filterOk },
                     machineError = st.machineError,
-                    // The `shot` topic needs the shot's completion, which
-                    // LibraryController owns (X66 rewrite): later.
-                    completedShot = null,
                     elapsedS = live.shotElapsedMs / 1000f,
                     pressure = live.pressure,
                     flow = live.flow,
@@ -789,9 +791,11 @@ class MainViewModel @JvmOverloads constructor(
         tellRemotes = { proxy.broadcastEvent(it) },
         appendLog = { appendLog(it) },
         fireWebhook = { type, payload -> webhooks.fire(type, payload) },
+        mqttShot = { mqtt.noteShot(it) },
         applyGrinderSettings = { target -> grinderController.applyBagSettings(target) },
         grinderSettingsFor = { id -> grinderController.liveSettingsFor(id) },
         currentPrefs = { currentPrefs() },
+        mqtt = { mqtt },
         persistSawModel = {
             runCatching { sawModelStore.save(bridge.sawModelJson()) }
                 .onFailure { appendLog("SAW model save failed: ${it.message}") }
@@ -1402,6 +1406,7 @@ class MainViewModel @JvmOverloads constructor(
         override fun relayStartRefusal(tappedMs: ULong): String? =
             bridge.hubRelayStartRefusal(tappedMs, android.os.SystemClock.elapsedRealtime().coerceAtLeast(0).toULong())
         override fun applyMachineState(request: MachineRequest) = session.applyMachineState(request)
+        override fun applyWake() = session.applyWake()
         override fun applyCancelMaintenance() = session.applyCancelMaintenance()
         override fun applyTareScale() = scaleController.applyTareScale()
         override fun applyTareDoseScale() = scaleController.applyTareDoseScale()
@@ -2194,6 +2199,7 @@ class MainViewModel @JvmOverloads constructor(
             bridge = bridge,
             deliver = { raw, guard -> lane.deliver(raw, beforeDe1Write = guard) },
             notificationAuthorized = { receipt -> notificationSleepAuthorized(receipt) },
+            latestState = { latestDe1State() },
             leg = bgConnection,
             keepAwake = { presence.idleActivity(coffee.crema.core.IdleActivity.Command) },
             preflight = { windowPreflight() },
@@ -4828,8 +4834,8 @@ class MainViewModel @JvmOverloads constructor(
         dismissUpgradeBanner = ::dismissUpgradeNotice,
     )
 
-    /** Wake a sleeping DE1 (the request also stops anything running, so a
-     *  mirror sends it only while it shows the machine asleep). */
+    /** Wake a sleeping DE1: every Wake control, the screensaver and the scale
+     *  button's pill. It never stops anything (#1301). */
     fun wake() = machine.execute(MachineCommand.Wake)
 
     /** Put the DE1 to sleep. Marked here too, for a mirror's own screensaver. */

@@ -97,9 +97,8 @@ class RowUpgradeVmTest {
 
         // Replace, after a delete and an edit: the backup's shots as they were.
         val deleted = FlatHistoryFixture.shots()[3].id
-        val delete = VmHarness.library(upgraded).deleteShot(deleted)
-        // Landed, not only gone from the list: a restore meanwhile leaves out a row still being deleted.
-        VmHarness.idleUntil("the delete") { delete.isCompleted && VmHarness.rows(upgraded).none { it.id == deleted } }
+        VmHarness.library(upgraded).deleteShot(deleted)
+        VmHarness.idleUntil("the delete") { VmHarness.rows(upgraded).none { it.id == deleted } }
         VmHarness.restore(upgraded, backup, MainViewModel.RestoreMode.WIPE)
         assertWhole(upgraded, "replaced")
         assertEquals(1, generation(), "still the upgraded file")

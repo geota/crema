@@ -1,6 +1,7 @@
 package coffee.crema.mqtt
 
 import coffee.crema.core.MqttCommand
+import coffee.crema.core.MqttCompletedShot
 import coffee.crema.core.MqttInputs
 import coffee.crema.core.MqttLastShot
 import coffee.crema.core.MqttMachine
@@ -147,7 +148,8 @@ class MqttController internal constructor(
         scope.launch(dispatcher) { updateNow(remove, change) }
     }
 
-    private suspend fun updateNow(remove: Boolean = false, change: (MqttShellSettings) -> MqttShellSettings) {
+    /** Whether the settings were saved. */
+    private suspend fun updateNow(remove: Boolean = false, change: (MqttShellSettings) -> MqttShellSettings): Boolean {
         loaded.await()
         // In force before anything that waits: a connect under way holds
         // the apply lock, and "off" mustn't queue behind it.
@@ -158,6 +160,25 @@ class MqttController internal constructor(
         val saved = saveLock.withLock { settingsStore.save(_settings.value) }
         if (!saved) port.log("MQTT: couldn't save the settings")
         apply(remove = remove && !next.enabled)
+        return saved
+    }
+
+    /** Whether the settings are read: until then [settings] holds the defaults. */
+    val isLoaded: Boolean get() = loaded.isCompleted
+
+    suspend fun awaitLoaded() = loaded.await()
+
+    /**
+     * A backup's settings, over this device's (#1296): MQTT goes off and
+     * nothing connects ([restoredOver]). A password kept for another kind of
+     * sign-in is forgotten, as in the setup: it isn't this one's. False when
+     * something couldn't be stored.
+     */
+    suspend fun restore(backup: MqttShellSettings): Boolean = withContext(dispatcher) {
+        loaded.await()
+        val was = _settings.value.signIn
+        val saved = updateNow { backup.restoredOver(it) }
+        (_settings.value.signIn == was || keep(MqttSecret())) && saved
     }
 
     /**
@@ -336,6 +357,15 @@ class MqttController internal constructor(
     private fun stopPolling() {
         idPoll?.cancel()
         idPoll = null
+    }
+
+    /**
+     * A shot this device finished whose webhook fires: the `shot` topic, for
+     * the DE1 it ran on. One the broker can't take now is never sent later
+     * ([MqttLink.publishShot]).
+     */
+    fun noteShot(shot: MqttCompletedShot) {
+        scope.launch(dispatcher) { if (port.holdsDe1() && bound()) link.publishShot(shot) }
     }
 
     /** The connected DE1 is the one the link runs for. */

@@ -10,8 +10,7 @@
 	 *    nothing actionable until a DE1 pairs. Click target stays so the
 	 *    foot-meta row's layout doesn't shift on disconnect.
 	 *  - **Connected + awake** → sun icon, yellow tint. Click → request Sleep.
-	 *  - **Connected + asleep** → moon icon, dark-blue tint. Click → request
-	 *    Idle (which also wakes from sleep).
+	 *  - **Connected + asleep** → moon icon, dark-blue tint. Click → wake it.
 	 *
 	 * Pattern: the icon shows the *current* state, and clicking transitions
 	 * to the opposite. The icon swap after the click confirms the state
@@ -43,7 +42,7 @@
 
 	function toggle(): void {
 		if (!app || !connected) return;
-		void app.requestMachineState(asleep ? MachineState.Idle : MachineState.Sleep);
+		void (asleep ? app.wakeMachine() : app.requestMachineState(MachineState.Sleep));
 	}
 </script>
 

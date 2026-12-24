@@ -305,7 +305,9 @@ class HeadlessWindowSessionTest {
         }
         val ticket = coffee.crema.core.ScheduleTicket(1L, 1L, 1uL, "02:00:00:00:00:01")
         val committed = {
-            coffee.crema.settings.decodePrefs(coreJson, java.io.File(app.filesDir, "prefs.json").readText()).machineSchedule?.enabled
+            // As the app reads it: a save replaces the file in two renames.
+            val read = coffee.crema.persist.SafeFile.peek(java.io.File(app.filesDir, "prefs.json")) { coffee.crema.settings.decodePrefs(coreJson, it) }
+            (read as? coffee.crema.persist.SafeLoad.Loaded)?.value?.machineSchedule?.enabled
         }
         val vm = startWindow(WindowReason.ScheduledWake(ticket)) { vm ->
             assertFalse(vm.settingsLoadedForTest, "the load is held")
@@ -417,8 +419,10 @@ class HeadlessWindowSessionTest {
         VmHarness.idle()
     }
 
-    private fun state(vm: MainViewModel, state: Int, substate: Int = 0) =
+    private fun state(vm: MainViewModel, state: Int, substate: Int = 0) {
+        VmHarness.linkState(vm, state)
         notify(vm, coffee.crema.core.NotificationSource.DE1_STATE, byteArrayOf(state.toByte(), substate.toByte()))
+    }
 
     /**
      * Session-holder deep dive §7.6 row 27: a shot pulled at the group head
@@ -491,8 +495,10 @@ class HeadlessWindowSessionTest {
         VmHarness.idle()
     }
 
-    private fun stateNow(vm: MainViewModel, state: Int, substate: Int = 0) =
+    private fun stateNow(vm: MainViewModel, state: Int, substate: Int = 0) {
+        VmHarness.linkState(vm, state)
         notifyNow(vm, coffee.crema.core.NotificationSource.DE1_STATE, byteArrayOf(state.toByte(), substate.toByte()))
+    }
 
     /**
      * Row 27's companion (#1027 review): the core's idle deadline ("Sleep

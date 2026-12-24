@@ -64,6 +64,11 @@ interface MachineActions {
     /** A user's machine-state request: cancels a pending shot start, then writes. */
     fun applyMachineState(request: MachineRequest)
 
+    /** The core's one-way wake (`CremaCore::request_wake`): written only to a
+     *  DE1 still asleep at the write, stopping nothing. False when it is
+     *  already awake. */
+    fun applyWake(): Boolean
+
     fun applyCancelMaintenance()
 
     fun applyTareScale()
@@ -168,6 +173,9 @@ class LocalMachine(
     fun run(cmd: MachineCommand, origin: CommandOrigin?): CommandOutcome = when (cmd) {
         MachineCommand.StartShot -> actions.applyStartShot()
         is MachineCommand.StateRequest -> accepted { actions.applyMachineState(cmd.request) }
+        // Here an awake DE1 is what was wanted; a peer hears its tap did nothing.
+        MachineCommand.Wake ->
+            if (actions.applyWake() || origin == null) CommandOutcome.Accepted else CommandOutcome.Refused(NOT_ASLEEP)
         MachineCommand.CancelMaintenance -> accepted { actions.applyCancelMaintenance() }
         MachineCommand.TareScale -> accepted { actions.applyTareScale() }
         MachineCommand.TareDoseScale -> accepted { actions.applyTareDoseScale() }
@@ -240,7 +248,7 @@ class LocalMachine(
                 else -> null
             }
         }
-        MachineCommand.StartShot, is MachineCommand.StateRequest, MachineCommand.CancelMaintenance,
+        MachineCommand.StartShot, is MachineCommand.StateRequest, MachineCommand.Wake, MachineCommand.CancelMaintenance,
         MachineCommand.TareScale, MachineCommand.TareDoseScale, is MachineCommand.QuickSave, is MachineCommand.SetActiveRecipe,
         is MachineCommand.RecipeStep, is MachineCommand.EndRecipe, is MachineCommand.SetStopOnWeight,
         is MachineCommand.SetAutoTare, is MachineCommand.SetQc, is MachineCommand.SetGrind, is MachineCommand.AdjustCup,
@@ -255,6 +263,9 @@ class LocalMachine(
         return CommandOutcome.Accepted
     }
 }
+
+/** Why a remote's Wake did nothing. */
+internal const val NOT_ASLEEP = "The machine isn’t asleep"
 
 /** Owner decision 5's words: "The grind follows Motto 80 on Kitchen tablet". */
 fun grindFollowsMessage(grinder: String, host: String): String = "The grind follows $grinder on $host"

@@ -51,6 +51,8 @@ mod idle_sleep;
 mod machine_control_tests;
 pub mod machine_requests;
 mod maintenance_run;
+#[cfg(test)]
+mod one_way_wake_tests;
 mod packet_sync;
 #[cfg(test)]
 mod packet_sync_tests;
@@ -2457,7 +2459,8 @@ impl CremaCore {
 
     /// Build a [`Command`] that asks the DE1 to enter `state` — e.g.
     /// [`MachineState::Espresso`] to start a shot, [`MachineState::Idle`] to
-    /// stop one or wake from sleep.
+    /// stop whatever runs. A Wake is [`request_wake`](Self::request_wake),
+    /// never this Idle, which would stop a DE1 that has woken since (#1301).
     ///
     /// Flow-mode starts (Espresso / Steam / HotWater / HotWaterRinse) get an
     /// `Idle` bounce first when the machine isn't known to be Idle — the
@@ -2539,6 +2542,7 @@ impl CremaCore {
                 self.ask_user_power(crate::power::PowerAction::Wake)
             } else {
                 self.power_attended();
+                self.drop_attended_wake();
                 None
             }
         };

@@ -532,9 +532,9 @@ impl CremaCore {
         })
     }
 
-    /// Wake / sleep, through the power button's requests: Idle wakes a
-    /// sleeping DE1, Sleep puts an awake one to sleep — not while anything
-    /// pours or a start is pending.
+    /// Wake / sleep, as the power button: the one-way wake to a sleeping
+    /// DE1, Sleep puts an awake one to sleep — not while anything pours or a
+    /// start is pending.
     pub(crate) fn button_wake_sleep(
         &mut self,
         asleep: bool,
@@ -545,7 +545,7 @@ impl CremaCore {
         } else if self.last_state.is_none() {
             Err(ButtonRefusal::NotConnected)
         } else if asleep {
-            let wake = self.request_machine_state(MachineState::Idle);
+            let wake = self.request_wake().out;
             out.events.extend(wake.events);
             out.commands.extend(wake.commands);
             Ok("Waking the DE1")
@@ -569,6 +569,7 @@ impl CremaCore {
 
 #[cfg(test)]
 mod tests {
+    use de1_domain::idle_sleep::IdleSleepInput;
     use de1_domain::{
         BrewDefaults, ConnectSweepSettings, CremaProfile, CupChanges, ShotCaptureContext,
         blank_profile,
@@ -594,6 +595,7 @@ mod tests {
     fn core() -> CremaCore {
         let mut core = CremaCore::new_app_start(1);
         core.set_stop_on_weight(false);
+        core.idle_sleep(IdleSleepInput::Link { ready: true }, 1_000);
         let _ = core.on_notification(Source::De1State, &IDLE, 1_000);
         let _ = core.connect_sweep(&ConnectSweepSettings::default(), 1_000);
         core.connect_scale("Skale", &[]);

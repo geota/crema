@@ -46,7 +46,10 @@ fn machine_states() {
     assert_eq!(ok("machineState", "IDLE"), C::Stop);
     assert_eq!(ok("machineState", "SLEEP"), C::Sleep);
     assert_eq!(ok("machineState", "STEAM_RINSE"), C::StartSteamRinse);
-    assert_eq!(encode_command(&C::Wake), w("machineState", "IDLE"));
+    // A Wake is its own verb, never Stop's, both ways (#1301).
+    assert_eq!(encode_command(&C::Stop), w("machineState", "IDLE"));
+    assert_eq!(encode_command(&C::Wake), w("wake", ""));
+    assert_eq!(ok("wake", ""), C::Wake);
     assert_eq!(
         encode_command(&C::StartShot { tapped_ms: 7 }),
         w("startShot", "7")
@@ -71,6 +74,7 @@ fn machine_states() {
         "SCHEDULED_IDLE",
         "REFILL",
         "IDLE,1",
+        "WAKE",
         "FLUSH,1",
         "STEAM,",
         "STEAM,-1",
@@ -349,7 +353,7 @@ fn flags_ids_and_no_argument_verbs() {
             "{bad:?}"
         );
     }
-    for v in ["cancelMaintenance", "tareScale", "tareDoseScale"] {
+    for v in ["wake", "cancelMaintenance", "tareScale", "tareDoseScale"] {
         ok(v, "");
         assert_eq!(refused(v, "x"), format!("{v} takes no arguments"));
     }
@@ -383,6 +387,9 @@ fn unknown_and_retired_methods() {
         "setQcFlushTemp",
         "quickAdjustBrew",
         "resetBrew",
+        "Wake",
+        "wakeUp",
+        "stop",
     ] {
         assert_eq!(refused(m, "30.0"), format!("unknown relayed control: {m}"));
     }

@@ -14,6 +14,8 @@ import coffee.crema.beans.newBean
 import coffee.crema.beans.newRoaster
 import coffee.crema.core.BackupCounts
 import coffee.crema.core.profilesToExportJson as coreProfilesToExport
+import coffee.crema.mqtt.forBackup
+import coffee.crema.mqtt.mqttSettingsFromBackup
 import java.io.File
 import coffee.crema.drive.BackupZip
 import coffee.crema.core.Bean
@@ -220,12 +222,16 @@ class LibraryController(
     private val appendLog: (String) -> Unit,
     /** Send a webhook event (#661): the sender decides whether it goes out. */
     private val fireWebhook: (String, JsonObject) -> Unit = { _, _ -> },
+    /** The same finished shot for MQTT's `shot` topic (#827), when its webhook fires. */
+    private val mqttShot: (coffee.crema.core.MqttCompletedShot) -> Unit = {},
     /** A bag pick's grinder settings, for the core to send (GW3). */
     private val applyGrinderSettings: (coffee.crema.core.GrinderApplyTarget) -> Unit = {},
     /** What a grinder record's grinder is set to now, while connected and linked (GW3). */
     private val grinderSettingsFor: (String?) -> coffee.crema.core.GrinderSyncSettings? = { null },
     /** The current prefs snapshot (the backup's portable-settings source). */
     private val currentPrefs: () -> AppPrefs,
+    /** This device's MQTT: its settings go in a backup, never the password (#1296). */
+    private val mqtt: () -> coffee.crema.mqtt.MqttController,
     /** Persist the learned SAW drip model (bridge + SawModelStore; VM). */
     private val persistSawModel: suspend () -> Unit,
     /** Persist the flow-calibration ledger (#673; bridge + FlowCalibrationStore; VM). */
@@ -1030,11 +1036,7 @@ class LibraryController(
         }
         if (effects.debit) onShotGround(shot.grinderId, dose)
         if (p["emptied"]?.jsonPrimitive?.content == "true") uiState().beans.firstOrNull { it.id == shot.bean?.beanId }?.let(::onBagEmptied)
-        if (effects.webhook) {
-            val ratio = if (dose != null && yieldG != null) coffee.crema.core.brewRatio(dose, yieldG) else null
-            fireWebhook("shotCompleted", coffee.crema.net.shotCompletedPayload(shot.profileName, shot.profileId, durationMs, yieldG,
-                shot.peakPressure, shot.peakTemp, ratio))
-        }
+        if (effects.webhook) announceShot(shot, ShotEffectsInput(disposition, recordedHere = true, replay = false), dose, durationMs, yieldG)
         if (effects.offerUndo) {
             discardedShot = shot to effects
             runCatching { bridge.releaseShotGrind(shot.id) }
@@ -1048,6 +1050,30 @@ class LibraryController(
         }
         scope.launch { persistSawModel() }
         scope.launch { persistFlowCalibration() }
+    }
+
+    /** The finished [shot]'s webhook (#661) and MQTT's `shot` topic (#827), which share the core's gate ([facts]). */
+    private fun announceShot(shot: StoredShot, facts: ShotEffectsInput, dose: Float?, durationMs: Long, yieldG: Float?) {
+        val ratio = if (dose != null && yieldG != null) coffee.crema.core.brewRatio(dose, yieldG) else null
+        fireWebhook(
+            "shotCompleted",
+            coffee.crema.net.shotCompletedPayload(shot.profileName, shot.profileId, durationMs, yieldG, shot.peakPressure, shot.peakTemp, ratio),
+        )
+        mqttShot(
+            coffee.crema.core.MqttCompletedShot(
+                id = shot.id,
+                effects = facts,
+                completedAtMs = shot.completedAtMs,
+                profile = shot.profileName,
+                bean = shot.bean?.name,
+                doseG = dose,
+                yieldG = yieldG,
+                durationS = durationMs / 1000f,
+                stopReason = shot.stopReason,
+                stopEstimated = shot.stopEstimated,
+                stopByScaleButton = shot.stopByScaleButton,
+            ),
+        )
     }
 
     private fun presentRecipeReceipt(receipt: RecipeEntryCut.Receipt) {
@@ -1070,9 +1096,8 @@ class LibraryController(
             val debit = physical["debit"] as? JsonObject
             val emptied = debit?.get("emptied")?.jsonPrimitive?.content == "true"
             if (emptied) uiState().beans.firstOrNull { it.id == shot.bean?.beanId }?.let(::onBagEmptied)
-            fireWebhook("shotCompleted", coffee.crema.net.shotCompletedPayload(shot.profileName, shot.profileId,
-                shot.durationMs, shot.yieldG, shot.peakPressure, shot.peakTemp,
-                if (dose != null && shot.yieldG != null) coffee.crema.core.brewRatio(dose, shot.yieldG) else null))
+            val disposition = if (ground != null) ShotDisposition.DiscardAborted else ShotDisposition.Record
+            announceShot(shot, ShotEffectsInput(disposition, recordedHere = true, replay = false), dose, shot.durationMs, shot.yieldG)
         }
         if (ground != null && receipt.abortProof != null && recipeFifo.canKeepDiscard) {
             discardedShot = null
@@ -2789,9 +2814,10 @@ class LibraryController(
         // The flow-calibration ledger (#673): the core's copy, seeded at startup.
         val flowCalibration = runCatching { bridge.flowCalibrationJson() }.getOrNull()
         val visualizerPrefs = visualizer.backupPrefs()
+        val mqttSettings = mqtt().settings.value.forBackup(json)
         val gate = BackupGate(
             customs, s, pinnedIds, hiddenIds, userRecipes, hasShots = shots.isNotEmpty(), hasRuns = hasRuns, prefs = currentPrefs(), json = json,
-            visualizerPrefs = visualizerPrefs, flowCalibration = flowCalibration, deletedShots = deletedShots,
+            visualizerPrefs = visualizerPrefs, flowCalibration = flowCalibration, deletedShots = deletedShots, mqtt = mqttSettings,
         )
         if (!gate.holdsAnything()) {
             if (!quiet) notify("Nothing to back up yet")
@@ -2808,6 +2834,7 @@ class LibraryController(
             flowCalibration = flowCalibration,
             // The deleted-shots ledger (#944, X28); loaded before a backup is built.
             deletedShots = deletedShots,
+            mqtt = mqttSettings,
             // On history.db (#310 A5) the backup walks the store's export walk, which holds a
             // delete made during it (S6), each row read whole here, its missing curves counted.
             source = historyStore.backupSource(full),
@@ -2845,6 +2872,7 @@ class LibraryController(
             awaitRows()
             // Nor before the deleted-shots ledger (#944): unloaded reads as empty.
             deletedShotsLoaded.await()
+            mqtt().awaitLoaded()
             if (cancel.get()) {
                 notify("Backup cancelled: nothing was saved.")
                 return null
@@ -2968,7 +2996,7 @@ class LibraryController(
      * when there's nothing to back up, or before the rows are in.
      */
     suspend fun backupMark(): String? {
-        if (!rowsReady || !deletedShotsLoaded.isCompleted) return null
+        if (!rowsReady || !deletedShotsLoaded.isCompleted || !mqtt().isLoaded) return null
         val snap = backupSnapshot(quiet = true, hasRuns = historyStore.hasRunRecords()) ?: return null
         return withContext(Dispatchers.Default) {
             snap.history.writeMark()?.let { backupMark(it, backupEnvelope(snap, json).toString(), photosOf(snap)) }
@@ -3121,6 +3149,9 @@ class LibraryController(
 
     /** The stores a restore writes, through the library's state. */
     fun restoreSink(deps: RestoreDeps): coffee.crema.restore.RestoreSink = object : coffee.crema.restore.RestoreSink {
+        /** What the backup holds is what History shows afterwards: a delete still owed lands first (#1313). */
+        override suspend fun restoreStarts() = historyStore.awaitDeletes()
+
         override suspend fun localState(): coffee.crema.core.LocalState {
             awaitRows()
             // Merge leaves out a backup shot deleted here whose row is gone (#956).
@@ -3243,9 +3274,10 @@ class LibraryController(
 
         /** The backup's rows step 7 writes over rows held in the core's shape, checked before step 1 (#1262). */
         override suspend fun shotsRefusal(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords): String? {
-            if (!historyStore.usesSql) return null
             // First, every time: step 7 can't write or remove a row while a capture is on its way in.
-            return historyStore.recipeBacklogRefusal()
+            historyStore.recipeBacklogRefusal()?.let { return it }
+            // Nor bring back a row whose delete is still to land (#1313).
+            return if (historyStore.deletesOwed()) "a deleted shot is still being removed; try again in a moment" else null
         }
 
         /** The deleted-shots ledger (#944, X28), after the history: the backup's
@@ -3329,6 +3361,7 @@ class LibraryController(
                     }
                 } ?: p.prefs?.takeIf { extras }
                 if (target != null) ok = deps.restoreSettings(target.keepingWebhook(now)) && ok
+                if (extras) p.mqtt?.let { ok = restoreMqtt(it, plan.mode == coffee.crema.core.RestoreMode.Replace) && ok }
             }
             if (plan.maintenance == coffee.crema.core.PlanAction.Apply) {
                 p.maintenance?.let { ok = deps.restoreMaintenance(it) && ok }
@@ -3349,6 +3382,13 @@ class LibraryController(
                 }
             }
             return coffee.crema.restore.SingletonRestoreResult(ok, flowCalibrationKept)
+        }
+
+        /** The backup's MQTT settings (#1296), left off; a merge keeps the ones set up here. */
+        private suspend fun restoreMqtt(backup: JsonObject, replace: Boolean): Boolean {
+            mqtt().awaitLoaded()
+            if (!replace && mqtt().settings.value.forBackup(json) != null) return true
+            return mqtt().restore(mqttSettingsFromBackup(backup, json))
         }
 
         override suspend fun runDeletes(deletes: coffee.crema.restore.MarkerDeletes): Boolean {
@@ -5151,7 +5191,8 @@ class LibraryController(
             queueRecipeCompletion(recipeCapture, RecipePhysicalContext(ctx, fallback, facts))
             return
         }
-        val effects = shotEffects(disposition, recordedHere = !mirrored, replay = s.multiDevice.replayPrimary)
+        val facts = ShotEffectsInput(disposition, recordedHere = !mirrored, replay = s.multiDevice.replayPrimary)
+        val effects = shotEffects(facts.disposition, facts.recordedHere, facts.replay)
         // SkipCleaning: machine maintenance runs in the DE1's Espresso state, so a
         // cleaning/backflush profile would be recorded as a shot — skip the
         // capture entirely (no history row, no Visualizer, no bean debit;
@@ -5196,7 +5237,7 @@ class LibraryController(
         val assembled = runCatching {
             bridge.takeStoredShot(json.encodeToString(ShotCaptureContext.serializer(), ctx))
         }.onFailure { appendLog("Shot assembly failed: ${it.message}") }.getOrNull()
-        recordAssembledShot(assembled, s, effects, durationMs, yieldG, peakPressure, peakTemp, peakWeightG)
+        recordAssembledShot(assembled, s, facts, effects, durationMs, yieldG, peakPressure, peakTemp, peakWeightG)
         // A shot of a run the hub has closed already: its record gets the link.
         if (ctx.mirrorRun != null) s.mirror?.snapshot?.lastRun?.let { last -> scope.launch { keepMirrorRun(last) } }
     }
@@ -5238,6 +5279,7 @@ class LibraryController(
     private fun recordAssembledShot(
         assembled: String?,
         s: MainUiState,
+        facts: ShotEffectsInput,
         effects: coffee.crema.core.ShotEffects,
         durationMs: Long,
         yieldG: Float?,
@@ -5277,13 +5319,7 @@ class LibraryController(
         if (effects.debit) onShotGround(captured.grinderId, dose)
         val shot = captured.copy(bagDebitG = bagDebit)
         // Its webhook (#661), an aborted pull's too: the core's rule says whether this device sends it.
-        if (effects.webhook) {
-            val ratio = if (dose != null && yieldG != null) coffee.crema.core.brewRatio(dose, yieldG) else null
-            fireWebhook(
-                "shotCompleted",
-                coffee.crema.net.shotCompletedPayload(shot.profileName, shot.profileId, durationMs, yieldG, peakPressure, peakTemp, ratio),
-            )
-        }
+        if (effects.webhook) announceShot(shot, facts, dose, durationMs, yieldG)
         // Aborted-shot auto-discard (Decenza abortedshotclassifier.h:19-25,
         // validated over 882 shots): under 10 s of flow AND under 5 g in the
         // cup is an aborted pull, not a shot — it would only pollute history

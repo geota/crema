@@ -22,10 +22,8 @@ import coffee.crema.core.wellFormed
  * neither has a Quick Controls machine setting a remote doesn't send
  * ([sentByRemotes]).
  *
- * Two wire forms stand for more than one command until the protocol can say
- * more:
- * - `machineState IDLE` is both [MachineCommand.Stop] and [MachineCommand.Wake].
- *   It decodes as [MachineCommand.Stop], which applies the same write.
+ * `machineState IDLE` is [MachineCommand.Stop] alone; [MachineCommand.Wake] is
+ * its own verb, `wake` (#1301).
  *
  * A remote's Coffee, Steam and Hot water carry the time they were tapped on
  * the hub's clock (X61): [encode]'s `tappedMs`, and [Decoded.Valid.tappedMs]

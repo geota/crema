@@ -1,7 +1,6 @@
 package coffee.crema.mqtt
 
 import coffee.crema.core.MachineState
-import coffee.crema.core.MqttCompletedShot
 import coffee.crema.core.MqttInputs
 import coffee.crema.core.MqttLastShot
 import coffee.crema.core.MqttLiveSample
@@ -40,7 +39,6 @@ data class MqttFacts(
     val descaleDue: Boolean?,
     val filterDue: Boolean?,
     val machineError: String?,
-    val completedShot: MqttCompletedShot?,
     /** The live numbers, while something is being made. */
     val elapsedS: Float,
     val pressure: Float?,
@@ -92,7 +90,6 @@ fun mqttInputs(f: MqttFacts): MqttInputs {
         descaleDue = f.descaleDue,
         filterDue = f.filterDue,
         machineError = if (connected) f.machineError else null,
-        completedShot = f.completedShot,
         live = if (connected && making) {
             MqttLiveSample(
                 t = maxOf(0f, f.elapsedS),
