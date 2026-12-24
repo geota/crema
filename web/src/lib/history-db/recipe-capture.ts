@@ -278,30 +278,40 @@ export async function holdOrdinaryRecipeWriter(): Promise<() => void> {
 }
 
 /**
- * The one writer fence (#1040 review 2): a recipe change is pending while the
- * inbox holds one, or an older version's journal is still there. Every
- * ordinary writer waits for both; an unreadable one counts as pending.
+ * The one writer fence (#1040 review 2, as Android's `recipeBacklog`): a
+ * recipe change is pending while the page's memory (`held`) or the inbox
+ * holds one, or an older version's journal is still there. Every ordinary
+ * writer waits for all three; an unreadable one counts as pending. The
+ * history owner's Worker can't see the page's memory: the page keeps the
+ * writer lock from it meanwhile.
  */
-export async function recipeBacklog(journal: () => Promise<RecipeJournalItem | null>, inbox: () => Promise<readonly unknown[]>): Promise<boolean> {
+export async function recipeBacklog(journal: () => Promise<RecipeJournalItem | null>, inbox: () => Promise<readonly unknown[]>, held: () => boolean = () => false): Promise<boolean> {
+	if (held()) return true;
 	try { return (await journal()) !== null || (await inbox()).length > 0; }
 	catch { return true; }
 }
 
-/** [recipeBacklog] over this origin's journal and inbox. Backup and Replace
- * wait for it too (#1033 D). A storage whose OPFS root cannot be opened at
+/** [recipeBacklog] over this origin's files and this page's recipe app. Backup
+ * and restore ask it too (#1033 D). A storage whose OPFS root cannot be opened at
  * all (WebKit's private browsing and automation contexts) holds neither, and
  * no local capture can run on it: the page is admitted as an ordinary writer. */
 export async function recipeCapturePending(): Promise<boolean> {
-	if (heldInMemory?.()) return true;
+	if (recipeChangesHeld()) return true;
 	try { await navigator.storage.getDirectory(); }
 	catch { return false; }
-	return recipeBacklog(readRecipeJournal, recipeInbox.entries);
+	return recipeBacklog(readRecipeJournal, recipeInbox.entries, recipeChangesHeld);
 }
 
-let heldInMemory: (() => boolean) | null = null;
-/** What only this page's recipe app holds, not yet in the inbox, is pending
- * too: a backup waits for it. `null` once the app is gone. */
-export function watchHeldRecipeChanges(held: (() => boolean) | null): void { heldInMemory = held; }
+/** What this page's recipe app still has to save, without reading a file:
+ * `holdsChanges` in its memory alone, `waits` in the inbox too. */
+export interface RecipeChanges { readonly holdsChanges: boolean; readonly waits: boolean }
+let recipeChanges: RecipeChanges | null = null;
+/** The recipe app's, for the fence; `null` once the app is gone. */
+export function watchRecipeChanges(changes: RecipeChanges | null): void { recipeChanges = changes; }
+/** Whether a change is only in this page's memory: a reload would lose it. */
+export function recipeChangesHeld(): boolean { return recipeChanges?.holdsChanges ?? false; }
+/** The fence for a caller that can't wait for a file: an update's reload. */
+export function recipeChangesWaiting(): boolean { return recipeChanges?.waits ?? false; }
 
 // Both boot modes opt into fail-closed admission. In particular, constructing
 // an attributed coordinator cannot leave ordinary writes enabled while it

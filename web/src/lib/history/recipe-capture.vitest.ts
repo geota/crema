@@ -154,6 +154,12 @@ const recipe = JSON.stringify({ v: 1, id: 'recipe:example', name: 'Example', cre
 	{ id: 's_setup001', kind: 'instruction', body: 'Prepare the cup' },
 	{ id: 's_shot0001', kind: 'shot', profile: { type: 'profile', id: 'profile:example', name: 'Example' }, doseG: 18, yieldTarget: { mode: 'grams', value: 36 } }
 ] });
+/** A hand brew, then a last espresso, both from one bag. */
+const mixed = JSON.stringify({ v: 1, id: 'recipe:mixed', name: 'Example', createdAt: 1, updatedAt: 1,
+	brew: { method: 'pourover', doseG: 15, water: { mode: 'ratio', value: 16 } }, steps: [
+		{ id: 's_pour0001', kind: 'pour', advance: 'manual', target: { mode: 'total', g: 240, on: 'cupScale' } },
+		{ id: 's_shot0001', kind: 'shot', profile: { type: 'profile', id: 'profile:example', name: 'Example' }, doseG: 18, yieldTarget: { mode: 'grams', value: 36 } }
+	] });
 const arm = (f: Fixture) => f.coordinator.arm(mono(), recipe, {}, {} as RecipeFacts);
 /** Arm and wait until it is written. */
 async function armed(f: Fixture): Promise<void> {
@@ -494,6 +500,52 @@ test('a claimless shot under a run and its checkpoint are stored in one write, o
 	} finally { vi.restoreAllMocks(); await f.close(); }
 });
 
+test('a claimless shot and its checkpoint, killed once stored, are both written at the next start', async () => {
+	const f = await fixture();
+	try {
+		await f.open();
+		await armed(f);
+		await pass(100);
+		f.core.on_notification(NotificationSource.De1State, new Uint8Array([4, 5]), performance.now());
+		f.core.reset();
+		const capture = await pull(f, 4);
+		vi.spyOn(f.core, 'recipe_ack_pair_json').mockImplementation(() => { throw new Error('killed'); });
+		complete(f, capture);
+		await settle();
+		expect((await f.inbox.entries()).map((e) => (JSON.parse(e.core) as { kind: string }).kind)).toEqual(['unowned', 'session']);
+		const ids = await inboxShots(f);
+		const before = await f.revision();
+		await f.kill();
+		await f.open();
+		expect(f.rows(ids)).toHaveLength(1);
+		expect(await f.revision()).toBeGreaterThan(before);
+		expect(await f.inbox.entries()).toEqual([]);
+	} finally { vi.restoreAllMocks(); await f.close(); }
+});
+
+test.each(['before', 'after'] as const)('an aborted shot killed %s its ground is acknowledged is debited once', async (when) => {
+	const f = await fixture();
+	try {
+		await onShotStep(f);
+		f.fail('recipeEntryAckGround', when, Infinity);
+		complete(f, await pull(f, 3, 1_000), [], aborted);
+		await settle();
+		expect(left(f)).toBe(42);
+		expect(await f.inbox.entries(), 'kept until acknowledged').not.toEqual([]);
+		await f.kill();
+		f.heal();
+		await f.open();
+		expect(await f.inbox.entries()).toEqual([]);
+		expect(left(f)).toBe(42);
+		// The ground is settled: the next change is written.
+		const before = await f.revision();
+		f.coordinator.checkpoint(mono());
+		f.coordinator.wake();
+		await settle();
+		expect(await f.revision()).toBe(before + 1);
+	} finally { await f.close(); }
+});
+
 test('closing stores what the last tap queued, and the next start writes it', async () => {
 	const f = await fixture();
 	try {
@@ -603,6 +655,67 @@ test('a page killed while a refused shot is being kept saves it once at the next
 		expect(left(f)).toBe(42);
 		expect(await f.inbox.entries()).toEqual([]);
 	} finally { await f.close(); }
+});
+
+test.each(['before', 'after'] as const)('a refused close keeps its espresso and its hand brew, each debited once, through a kill %s each row', async (when) => {
+	const f = await fixture();
+	try {
+		await onLastShot(f);
+		const capture = await pull(f, 3);
+		f.refuseWrite('Example refusal');
+		f.fail('recipeUnownedRow', when, Infinity);
+		complete(f, capture);
+		await settle();
+		const [{ progress }] = await f.inbox.entries();
+		const { unowned } = progress as { unowned: { rowJson: string; then: { rowJson: string }[] } };
+		const ids = [unowned, ...unowned.then].map((p) => (JSON.parse(p.rowJson) as { id: string }).id);
+		expect(ids).toHaveLength(2);
+		// The first row lands, and the page dies on the second.
+		await f.kill();
+		f.heal();
+		const once = f.history.once;
+		let rows = 0;
+		const dying = vi.spyOn(f.history, 'once').mockImplementation(async (name: OnceName, arg?: unknown) => {
+			if (name !== 'recipeUnownedRow' || ++rows < 2) return once(name, arg) as never;
+			if (when === 'after') await once(name, arg);
+			throw new Error('killed');
+		});
+		await expect(f.open()).rejects.toThrow('killed');
+		dying.mockRestore();
+		await f.kill();
+		await f.open();
+		expect(f.rows(ids).map((r) => [r.run, r.bagDebit])).toEqual([[undefined, 18], [undefined, 15]]);
+		expect(left(f)).toBe(27);
+		expect(await f.inbox.entries()).toEqual([]);
+	} finally { vi.restoreAllMocks(); await f.close(); }
+});
+
+test('an older version\'s entry the core can\'t prepare is set aside, its shot kept, and the app starts (#1187)', async () => {
+	const f = await fixture();
+	try {
+		await onShotStep(f);
+		const capture = await pull(f, 3);
+		f.fail('recipeEntryWrite', 'before', Infinity);
+		vi.spyOn(f.inbox, 'update').mockRejectedValue(new Error('killed'));
+		complete(f, capture);
+		await settle();
+		const [entry] = await f.inbox.entries();
+		const ids = await inboxShots(f);
+		// As that version stored it, with no number, and already debited.
+		const core = JSON.parse(entry.core) as { revision?: unknown; capture: { wasDiscarded: boolean } };
+		delete core.revision;
+		core.capture.wasDiscarded = true;
+		await f.kill();
+		vi.restoreAllMocks();
+		f.heal();
+		await f.inbox.remove(entry.id);
+		await f.inbox.append({ ...entry, core: JSON.stringify(core) });
+		await f.open();
+		expect(await f.inbox.entries()).toEqual([]);
+		expect(f.rows(ids).map((r) => r.run)).toEqual([undefined]);
+		expect(await f.refused.entries()).toMatchObject([{ id: entry.id, stateOnly: false }]);
+		expect(left(f)).toBe(42);
+	} finally { vi.restoreAllMocks(); await f.close(); }
 });
 
 test('a refused shot whose bag has another weight by then is kept, and the bag left alone', async () => {
@@ -741,6 +854,114 @@ test('a detach and an Undo are refused while anything is being saved, and the Un
 	} finally { await f.close(); }
 });
 
+/** On the last step of [mixed], its hand brew poured, all written. */
+async function onLastShot(f: Fixture): Promise<void> {
+	await f.open();
+	bag(f);
+	expect(f.coordinator.arm(mono(), mixed, {}, {} as RecipeFacts)).toBeNull();
+	expect(tap(f, 'start')).not.toHaveProperty('refused');
+	await pass(5_000);
+	expect(tap(f, 'next')).not.toHaveProperty('refused');
+	await settle();
+	expect(f.coordinator.view?.current).toBe('s_shot0001');
+	expect(await f.inbox.entries()).toEqual([]);
+}
+
+test.each([false, true])('an Undo that also closes a hand brew debits it once, and nothing waits behind it (killed before its effects: %s)', async (killed) => {
+	const f = await fixture();
+	try {
+		await onLastShot(f);
+		const kept: KeptCapture[] = [];
+		complete(f, await pull(f, 3, 1_000), kept, aborted);
+		await settle();
+		const { undo, physical } = kept.find((k) => k.undo)!;
+		expect(left(f), 'the aborted ground is spent').toBe(42);
+		if (killed) f.fail('recipeEntryEffects', 'before', Infinity);
+		const result = f.coordinator.keepDiscard(undo!, mono(), (k) => { kept.push(k); });
+		expect(result).not.toHaveProperty('refused');
+		f.coordinator.wake();
+		await settle();
+		if (killed) {
+			await f.kill();
+			f.heal();
+			await f.open();
+		}
+		expect(f.log).toEqual(killed ? ['Recipe capture outage: lost request'] : []);
+		expect(await f.inbox.entries()).toEqual([]);
+		expect(f.rows([String(physical!.id)])).toHaveLength(1);
+		expect(left(f), 'and the hand brew\'s 15 g').toBe(27);
+		// The next change is saved too.
+		const before = await f.revision();
+		expect(arm(f)).toBeNull();
+		f.coordinator.wake();
+		await settle();
+		expect(await f.revision()).toBe(before + 1);
+	} finally { await f.close(); }
+});
+
+test('an Undo is refused while a change waits in the inbox, and is good once it is saved', async () => {
+	const f = await fixture();
+	try {
+		await onLastShot(f);
+		const kept: KeptCapture[] = [];
+		complete(f, await pull(f, 3, 1_000), kept, aborted);
+		await settle();
+		const { undo, physical } = kept.find((k) => k.undo)!;
+		f.fail('recipeEntryWrite', 'before', Infinity);
+		f.coordinator.checkpoint(mono());
+		f.coordinator.wake();
+		await settle();
+		expect(f.core.recipe_waiting(), 'the core holds nothing').toBe(0);
+		expect(await f.inbox.entries()).toHaveLength(1);
+		const keep = () => f.coordinator.keepDiscard(undo!, mono(), () => {});
+		expect(keep()).toEqual({ refused: recipeStillSaving() });
+		f.heal();
+		f.coordinator.retryNow();
+		await settle();
+		expect(keep()).not.toHaveProperty('refused');
+		f.coordinator.wake();
+		await settle();
+		expect(f.rows([String(physical!.id)])).toHaveLength(1);
+		expect(left(f)).toBe(27);
+	} finally { await f.close(); }
+});
+
+test('a detach of a shot whose own entry still waits is written after it, in order', async () => {
+	const f = await fixture();
+	try {
+		await f.open();
+		bag(f);
+		const doc = JSON.parse(recipe) as { steps: unknown[] };
+		doc.steps.push({ id: 's_serve001', kind: 'instruction', body: 'Serve' });
+		expect(f.coordinator.arm(mono(), JSON.stringify(doc), {}, {} as RecipeFacts)).toBeNull();
+		tap(f, 'start');
+		tap(f, 'next');
+		await settle();
+		const capture = await pull(f, 3);
+		f.fail('recipeEntryWrite', 'before', Infinity);
+		complete(f, capture);
+		await settle();
+		const [shotId] = await inboxShots(f);
+		const waiting = (await f.inbox.entries()).length;
+		const { runId } = f.coordinator.view!;
+		const detached = f.coordinator.detach(mono(), { runId, stepId: 's_shot0001', action: 'detach' } as unknown as RunAction, shotId);
+		expect(detached).toBeNull();
+		f.coordinator.wake();
+		await settle();
+		expect(await f.inbox.entries()).toHaveLength(waiting + 1);
+		expect(f.rows([shotId]), 'neither is written').toEqual([]);
+		f.heal();
+		f.coordinator.retryNow();
+		await settle();
+		expect(await f.inbox.entries()).toEqual([]);
+		const [row] = f.rows([shotId]);
+		expect(row.run, 'the shot landed, then left the run').toBeUndefined();
+		expect(row.bagDebit).toBe(18);
+		expect(left(f)).toBe(42);
+		expect(await f.refused.entries()).toEqual([]);
+	} finally { await f.close(); }
+});
+
 test('an Undo whose run has moved on keeps the shot as a plain row, with no second debit', async () => {
 	const f = await fixture();
 	try {
@@ -778,6 +999,57 @@ test('ordinary library writes wait while a change is written, and go on after', 
 		free();
 		await Promise.all([edit, settle()]);
 		expect(left(f)).toBe(39);
+	} finally { await f.close(); }
+});
+
+test('a library change after a wait goes on the bag as another tab left it', async () => {
+	const f = await fixture();
+	try {
+		await f.open();
+		bag(f, 40);
+		const free = f.stick();
+		arm(f);
+		f.coordinator.wake();
+		await settle();
+		const edit = f.coordinator.ordinaryLibraryEffect(() => {
+			f.library.storeBagFromCore({ ...f.library.getBean('bean:example')!, name: 'Renamed bag' });
+		});
+		// Another tab's debit, with no storage event delivered here.
+		const key = 'crema.beans.v1';
+		localStorage.setItem(key, localStorage.getItem(key)!.replace('"remaining":40', '"remaining":22'));
+		free();
+		await Promise.all([edit, settle()]);
+		expect(f.library.getBean('bean:example')).toMatchObject({ name: 'Renamed bag', remaining: 22 });
+	} finally { await f.close(); }
+});
+
+test('a change the inbox can\'t take keeps ordinary writers out until it is stored', async () => {
+	const f = await fixture();
+	try {
+		await f.open();
+		bag(f, 40);
+		await settle();
+		expect(f.coordinator.holdingIdle).toBe(true);
+		f.failInbox(Infinity);
+		let refuse: () => void = () => {};
+		vi.spyOn(f.inbox, 'append').mockImplementationOnce(() => new Promise((_, no) => { refuse = () => no(new Error('disk full')); }));
+		arm(f);
+		f.coordinator.wake();
+		await settle();
+		expect(ordinaryLibraryWritable(), 'before the inbox has answered').toBe(false);
+		refuse();
+		await settle();
+		expect(f.coordinator.holdsChanges).toBe(true);
+		expect(await f.inbox.entries()).toEqual([]);
+		expect(ordinaryLibraryWritable()).toBe(false);
+		expect(f.coordinator.holdingIdle).toBe(false);
+		const other = await locks.forCtx('history-owner').request(RECIPE_CAPTURE_LOCK, { mode: 'shared', ifAvailable: true }, async (lock) => lock !== null);
+		expect(other, 'the history owner is kept out by the lock').toBe(false);
+		f.heal();
+		await pass(3_000);
+		expect(f.coordinator.holdsChanges).toBe(false);
+		expect(f.coordinator.holdingIdle).toBe(true);
+		expect(ordinaryLibraryWritable()).toBe(true);
 	} finally { await f.close(); }
 });
 

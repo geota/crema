@@ -92,7 +92,7 @@ import {
 } from '#lib/history/index.js';
 import { captureContext, commitShotCompletion, prepareOrdinaryShot, recipeShotPresenter, type ShotCompletedEvent, type ShotCompletionContext } from '#lib/history/shot-persistence.js';
 import { RecipeCaptureCoordinator, type RecipeHandInput, type RecipeHandResult, type RecipeRefusal } from '#lib/history/recipe-capture.js';
-import { requireLocalRecipeWriterAdmission } from '#lib/history-db/recipe-capture.js';
+import { recipeChangesHeld, requireLocalRecipeWriterAdmission } from '#lib/history-db/recipe-capture.js';
 import { runWeighsOn } from '#lib/brew/recipe-scale.js';
 import { bootHistoryDb } from '#lib/history-db/start.js';
 import { isCremaJsonl, shotsFromCremaJsonl } from '#lib/history/crema-jsonl.js';
@@ -758,14 +758,17 @@ export class CremaApp {
 			localRecipe.onLog = (line) => this.state.log(line);
 			for (const line of localRecipe.early.splice(0)) this.state.log(line);
 			localRecipe.adopt = (ids) => getHistoryStore().adoptRecipeCaptureRows(ids);
-			localRecipe.afterRound = () => { if (!this.#disposed) this.#syncLocalRecipeTick(); };
+			localRecipe.afterRound = () => {
+				this.#recipeShotStored();
+				if (!this.#disposed) this.#syncLocalRecipeTick();
+			};
 		}
 		// The Reload goes through the update offer's idle gate (final review
 		// 03 P3-2): never mid-shot, mid-steam, mid-brew or mid-flash.
 		this.coreResetNotice = new CoreResetNotice({
 			canReload: () =>
 				canReloadNow(
-					reloadInputsOf(this.state.current, getGuidedBrewStore().phase, this.firmware?.running ?? false)
+					reloadInputsOf(this.state.current, getGuidedBrewStore().phase, this.firmware?.running ?? false, recipeChangesHeld())
 				),
 			show: (apply, closed) => {
 				const id = toast.action(
@@ -1396,11 +1399,22 @@ export class CremaApp {
 				this.#recipeAnswer(this.localRecipe!.hand(at, reading ?? { kind: 'tick' }));
 			}
 			if (completions.length && !this.state.current.shotInProgress) {
-				// Stored first: a reload waits for that.
-				void this.localRecipe!.take().then(() => { if (!this.state.current.shotInProgress) shotFinished(); });
+				this.#recipeShotUnsaved = true;
+				void this.localRecipe!.take().then(() => this.#recipeShotStored());
 			}
 			return result;
 		}, device);
+	}
+
+	/** A finished shot not yet known to be stored: its hold stays. */
+	#recipeShotUnsaved = false;
+	/** Let a finished shot's hold go once nothing is only in this page's
+	 * memory: a restore or a reload waits for that. Asked again after each
+	 * of the write-behind's rounds. */
+	#recipeShotStored(): void {
+		if (!this.#recipeShotUnsaved || this.localRecipe!.holdsChanges || this.state.current.shotInProgress) return;
+		this.#recipeShotUnsaved = false;
+		shotFinished();
 	}
 
 	/** A finished shot: the write-behind writes it with the facts of its own

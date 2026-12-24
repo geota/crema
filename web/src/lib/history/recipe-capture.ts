@@ -5,7 +5,7 @@ import type { BeanLibraryStore } from '#lib/bean/store.svelte.js';
 import type { HistoryDbClient } from '#lib/history-db/client.js';
 import {
 	recipeInbox, recipeJournal, recipeRefused, isUnownedItem, journalSourceId, RECIPE_CAPTURE_LOCK, enterLocalRecipeWriter, runCommittedLibraryEffect, requireLocalRecipeWriterAdmission,
-	ordinaryLibraryWritable, recipeCommitRows, watchHeldRecipeChanges, whenOrdinaryLibraryWritable, withOrdinaryRecipeWriter,
+	ordinaryLibraryWritable, recipeBacklog, recipeCommitRows, watchRecipeChanges, whenOrdinaryLibraryWritable, withOrdinaryRecipeWriter,
 	type RecipeInbox, type RecipeInboxEntry, type RecipeRefused,
 	type CaptureAuthority, type CaptureCheckpoint, type CaptureCommit, type CaptureMarker, type EntryProgress, type EntryWrite,
 	type LibraryEffects, type PlainCapture, type PlainPart, type UnownedDelivery
@@ -81,8 +81,9 @@ const message = (e: unknown): string => (e instanceof Error ? e.message : String
  * recipe's Start on the machine.
  *
  * Ordinary writers (the bean store, the history owner's writes) are fenced
- * while an entry is written: this page holds the writer lock exclusively
- * from the first head until none is left, and shared otherwise.
+ * while a change waits, in the core, here or in the inbox: this page asks
+ * for the writer lock exclusively at the first one, keeps it until none is
+ * left, and holds it shared otherwise.
  */
 export class RecipeCaptureCoordinator {
 	/** Each completion's facts and what shows it, kept for its own native identity alone. */
@@ -91,6 +92,9 @@ export class RecipeCaptureCoordinator {
 	#commits = new Map<string, RecipePresenter>();
 	/** A commit numbered at once that the inbox doesn't hold yet. */
 	#held: { id: string; commit: CaptureCommit } | null = null;
+	/** Whether the inbox may hold an entry: set as one is stored, and by each
+	 * round's own look. */
+	#inInbox = false;
 	/** The head's shot handle, built in this page: Undo keeps it. */
 	#built: Built | null = null;
 	/** After a verdict the core's run is ahead of the store's. */
@@ -185,13 +189,15 @@ export class RecipeCaptureCoordinator {
 
 	/** Keep a discarded shot after all, from its original handle and proof
 	 * only; `present` shows it once written. Refused, with the Undo still
-	 * good, while a change waits. When the run has moved on it is a plain row
-	 * (`ordinary`, once written) on the ordinary path, with no second debit. */
+	 * good, while a change waits, in the inbox too: the library's facts it
+	 * takes here are what its effects must still find. When the run has moved
+	 * on it is a plain row (`ordinary`, once written) on the ordinary path,
+	 * with no second debit. */
 	keepDiscard(undo: DiscardUndo, at: At, present: RecipePresenter): { output: CoreOutput; ordinary: Promise<Record<string, unknown>> | null } | RecipeRefusal {
 		if (!undo.handle) throw new Error('Discard Undo already consumed');
-		if (this.#held) return { refused: recipeStillSaving() };
+		if (this.waits) return { refused: recipeStillSaving() };
 		let raw: string;
-		try { raw = this.core.recipe_keep_discard_json(undo.handle, JSON.stringify({ at, proof: undo.proof })); }
+		try { raw = this.core.recipe_keep_discard_json(undo.handle, JSON.stringify({ at, proof: undo.proof, facts: this.library.recipeCaptureFacts() })); }
 		catch (e) {
 			if (message(e) === recipeStillSaving()) return { refused: message(e) };
 			throw e;
@@ -232,7 +238,10 @@ export class RecipeCaptureCoordinator {
 	// ── Intake ─────────────────────────────────────────────────────────────
 
 	/** Whether a change is only in this page's memory. */
-	get holdsChanges(): boolean { return this.#held !== null || !!this.core.recipe_pending_kind(); }
+	get holdsChanges(): boolean { return this.#held !== null || this.core.recipe_waiting() > 0; }
+	/** Whether a change waits anywhere, as last seen. */
+	get waits(): boolean { return this.holdsChanges || this.#inInbox; }
+	#backlog(): Promise<boolean> { return recipeBacklog(() => this.journal.read(), () => this.inbox.entries(), () => this.holdsChanges); }
 
 	/**
 	 * Store every sealed entry in the inbox, oldest first, and only then let
@@ -266,6 +275,7 @@ export class RecipeCaptureCoordinator {
 		let taken = 0;
 		if (this.#held) {
 			await this.inbox.appendCommit(this.#held.id, this.#held.commit);
+			this.#inInbox = true;
 			this.#held = null;
 			taken++;
 		}
@@ -289,10 +299,12 @@ export class RecipeCaptureCoordinator {
 			const companion = this.core.recipe_head_companion_json();
 			if (companion === 'null') {
 				await this.inbox.append(head);
+				this.#inInbox = true;
 				this.core.recipe_ack_entry_json(entry);
 				taken++;
 			} else {
 				await this.inbox.append(head, { core: companion, fallbackDoseG: null, content: null });
+				this.#inInbox = true;
 				this.core.recipe_ack_pair_json(entry, companion);
 				taken += 2;
 			}
@@ -311,6 +323,7 @@ export class RecipeCaptureCoordinator {
 	/** After an input: store and write what it queued, if anything. */
 	wake(): void {
 		if (!this.holdsChanges) return;
+		this.#fence();
 		void this.take();
 		void this.#run(false);
 	}
@@ -365,7 +378,12 @@ export class RecipeCaptureCoordinator {
 			}
 		}
 		const failing = this.#blocked || this.#intakeFailed;
-		const inInbox = await this.inbox.entries().then((list) => list.length, () => null);
+		// In intake's turn, so nothing is stored between the look and the note.
+		const inInbox = await this.#inIntake(async () => {
+			const count = await this.inbox.entries().then((list) => list.length, () => null);
+			this.#inInbox = count !== 0;
+			return count;
+		});
 		if (this.#closed) return;
 		try { this.core.recipe_set_saves_failing(failing, this.core.recipe_waiting() + (this.#held ? 1 : 0) + (inInbox ?? 0)); }
 		catch (e) { this.#outage(e); }
@@ -381,7 +399,8 @@ export class RecipeCaptureCoordinator {
 				this.retryNow();
 			}, delays[Math.min(this.#failures++, delays.length - 1)]);
 		}
-		if (inInbox === 0) await this.#admitOrdinary();
+		if (await this.#backlog()) this.#fence();
+		else await this.#admitOrdinary();
 		this.afterRound();
 	}
 
@@ -628,7 +647,7 @@ export class RecipeCaptureCoordinator {
 		this.core.recipe_open_route_json(JSON.stringify({ ...await this.#route(), at }));
 		this.#reseed = false;
 		this.#admits = true;
-		watchHeldRecipeChanges(() => this.holdsChanges);
+		watchRecipeChanges(this);
 		await this.#run(false);
 	}
 
@@ -662,6 +681,14 @@ export class RecipeCaptureCoordinator {
 		while (!ordinaryLibraryWritable()) await whenOrdinaryLibraryWritable();
 		this.library.recipeCaptureFacts();
 		effect();
+	}
+
+	/** Shut ordinary writers out while a change waits, even one the inbox
+	 * won't take: this page's at once, others as soon as the lock is asked
+	 * for. Waits for nothing. */
+	#fence(): void {
+		if (!this.#admits || this.#closed || this.#exclusive || this.#asking) return;
+		this.#own().catch(() => {}); // a round that needs the lock says why it can't
 	}
 
 	/** Hold the writer lock exclusively, until {@link #admitOrdinary}. A wait
@@ -720,8 +747,10 @@ export class RecipeCaptureCoordinator {
 		if (!this.#admits || this.#shared || this.#closed || this.#asking) return;
 		try {
 			await new Promise<void>((resolve, reject) => {
-				withOrdinaryRecipeWriter(async () => (await this.inbox.entries()).length > 0, () => new Promise<void>((leave) => {
-					this.#shared = leave;
+				withOrdinaryRecipeWriter(() => this.#backlog(), () => new Promise<void>((leave) => {
+					// A change came meanwhile, and asked for the lock.
+					if (this.#asking) leave();
+					else this.#shared = leave;
 					resolve();
 				})).catch(reject);
 			});
@@ -739,7 +768,7 @@ export class RecipeCaptureCoordinator {
 		this.#stopRetry();
 		if (this.#idleTimer) clearTimeout(this.#idleTimer);
 		this.#asking?.stop.abort();
-		watchHeldRecipeChanges(null);
+		watchRecipeChanges(null);
 		await last;
 		await this.#round;
 		await this.#exclusive?.();

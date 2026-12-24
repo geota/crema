@@ -402,24 +402,41 @@ test('the idle hold is taken again once a competing writer finishes', async () =
 	} finally { await page.close(); }
 });
 
-/** A change the inbox can't store stays in this page's memory: nothing it
- * would write is fixed yet, so the history owner and the library go on,
- * and only what copies the whole history (a backup) waits for it. */
-test('a change held only in memory stops no ordinary writer, and a backup waits for it', async () => {
+/** #1063 review 4: a change the inbox can't store stays only in this page's
+ * memory (the core's queue). The one fence counts it: the history owner's
+ * row write, a library effect, a backup, a restore and an update's reload
+ * all wait until it is stored. */
+test('a change held only in memory fences the history owner, the library, a restore and a reload', async () => {
 	const page = await stage2Page(DONE);
 	try {
 		const { app, recipe } = await recipeApp(page);
 		try {
-			const { recipeInbox: inbox, recipeCapturePending } = await import('#lib/history-db/recipe-capture.js');
+			const { recipeInbox: inbox, recipeCapturePending, recipeChangesHeld, recipeChangesWaiting } = await import('#lib/history-db/recipe-capture.js');
+			const { planNow } = await import('#lib/restore/engine.js');
 			const append = vi.spyOn(inbox, 'append').mockRejectedValue(new Error('disk full'));
 			expect(await drive(app.armLocalRecipe(RECIPE, {}, {}))).toBeNull();
 			await vi.advanceTimersByTimeAsync(50);
 			expect(recipe.holdsChanges).toBe(true);
-			expect(await drive(page.tab.client.capture(row('shot:ordinary-c', 3)))).toBe('written');
+			expect(await inbox.entries()).toEqual([]);
+			expect(recipe.holdingIdle).toBe(false);
+			const before = page.busy.count;
+			const late = page.tab.client.capture(row('shot:ordinary-c', 3));
+			const effect = vi.fn();
+			const edit = recipe.ordinaryLibraryEffect(effect);
+			await vi.advanceTimersByTimeAsync(50);
+			expect(page.busy.count, 'the history owner was refused').toBeGreaterThan(before);
+			expect(effect).not.toHaveBeenCalled();
 			expect(await drive(recipeCapturePending())).toBe(true);
+			expect([recipeChangesHeld(), recipeChangesWaiting()]).toEqual([true, true]);
+			await expect(drive(planNow({} as never, 'merge'))).rejects.toThrow('still being saved');
+			await expect(drive(planNow({} as never, 'wipe'))).rejects.toThrow('still being saved');
 			append.mockRestore();
 			await until(() => !recipe.holdsChanges && recipe.holdingIdle, 5_000);
+			await drive(edit);
+			expect(effect).toHaveBeenCalledOnce();
+			expect(await drive(late), 'the refused row lands once the change is stored').toBe('written');
 			expect(await drive(recipeCapturePending())).toBe(false);
+			expect([recipeChangesHeld(), recipeChangesWaiting()]).toEqual([false, false]);
 		} finally { app.dispose(); }
 	} finally { await page.close(); }
 });

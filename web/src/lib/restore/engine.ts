@@ -45,6 +45,7 @@ import { getBeanImageStore, refForBean } from '#lib/bean/image-storage.js';
 import type { StoredShot } from '#lib/history/index.js';
 import { coerceStoredShot } from '#lib/history/store.svelte.js';
 import { getHistorySource } from '#lib/history-source/source.js';
+import { recipeCapturePending } from '#lib/history-db/recipe-capture.js';
 import { getProfileStore } from '#lib/profiles/index.js';
 import type { CremaProfile } from '#lib/profiles/model.js';
 import { getRecipeStore, type RecipeRow } from '#lib/brew/recipes.svelte.js';
@@ -457,6 +458,12 @@ export function planFor(
 	) as RestorePlan;
 }
 
+/** Nothing of a restore runs over a recipe change not yet saved, one only in
+ * this page's memory included (X66): the writers' one fence. */
+async function refuseWhileRecipeWaits(): Promise<void> {
+	if (await recipeCapturePending()) throw new Error('A recipe shot is still being saved. Nothing was changed: try again in a moment.');
+}
+
 /** Plan against this device as it is now. */
 export async function planNow(
 	prepared: PreparedBackup,
@@ -464,6 +471,7 @@ export async function planNow(
 	reviveDeleted = false,
 	locks: LockManagerLike | undefined = defaultLocks()
 ): Promise<RestorePlan> {
+	await refuseWhileRecipeWaits();
 	const local = await buildLocalState(locks);
 	// A re-run after an interrupted one of this same backup, by its header
 	// (DECISIONS §7): the beans it added aren't this device's own bag.
@@ -869,6 +877,8 @@ async function holdingRestore(
 		throw new Error('Run history cannot be stored here. Nothing was changed.');
 	}
 
+	// Again: the backup's rows take a while to read.
+	await refuseWhileRecipeWaits();
 	let started = false;
 	const free = await machineFree(locks, () => {
 		markRestoringHere(true);

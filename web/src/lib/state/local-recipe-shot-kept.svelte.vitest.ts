@@ -131,6 +131,21 @@ test('a shot around a recipe is always kept', async () => {
 		expect(app.state.current.eventLog.some((l) => l.text.includes('Recipe capture refused: '))).toBe(true);
 		expect(app.localRecipeStopped).toBe(false);
 		expect(await kept()).toBe(before + 3);
+
+		// The disk is full: the shot is only in this page's memory, and its
+		// hold on the machine stays, so no restore or reload goes over it.
+		const { recipeInbox } = await import('#lib/history-db/recipe-capture.js');
+		const { shotIsOpen } = await import('#lib/restore/tab-safety.js');
+		const append = vi.spyOn(recipeInbox, 'append').mockRejectedValue(new Error('disk full'));
+		expect(shotIsOpen()).toBe(false);
+		await shoot();
+		expect(await kept()).toBe(before + 3);
+		expect(app.state.current.shotInProgress).toBe(false);
+		expect(shotIsOpen()).toBe(true);
+		append.mockRestore();
+		await settle(30_000);
+		expect(await kept()).toBe(before + 4);
+		expect(shotIsOpen()).toBe(false);
 	} finally {
 		app.dispose();
 	}
