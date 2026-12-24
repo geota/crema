@@ -8,7 +8,7 @@ import type { CremaApp } from '#lib/state/app.svelte.js';
 import { createBootedApp, resetAppBootForTest } from '#lib/state/app-boot.svelte.js';
 import { getProfileStore } from '#lib/profiles/index.js';
 import { dismissToast, getToasts } from '#lib/components/shared/toast.svelte.js';
-import { gateAnswer, recipeBootGate, recipeBootPickLock } from './pick-gate';
+import { gateAnswer, recipeBootGate, recipeBootPickLock, recipeFlowRunning } from './pick-gate';
 import { brewRecipe, loadProfile, mayBrewRecipe } from './load-verdict';
 import { getBrewSelectionStore } from './selection.svelte.js';
 
@@ -19,11 +19,11 @@ const allowed = (ended: boolean): PickVerdict => ({
 });
 
 /** A recipe-boot app whose core answers `verdict`. */
-async function bootRecipes(verdict: PickVerdict | null) {
+async function bootRecipes(verdict: PickVerdict | null, flowRunning?: boolean) {
 	const pickVerdict = vi.fn((_: PickRequest) => verdict);
 	const localRecipeHandAction = vi.fn(async () => null);
 	// A run between its steps, on a hand step.
-	const localRecipeView = { runId: 'run:1', recipeId: 'recipe:run', recipeName: 'Example', phase: RunPhase.Running, current: 's_hand', steps: [{ id: 's_hand', group: StepGroup.Hand }] };
+	const localRecipeView = { runId: 'run:1', recipeId: 'recipe:run', recipeName: 'Example', phase: RunPhase.Running, current: 's_hand', steps: [{ id: 's_hand', group: StepGroup.Hand }], flowRunning };
 	const app = { pickVerdict, localRecipeHandAction, localRecipeView } as unknown as CremaApp;
 	await createBootedApp(null, {
 		enabled: true,
@@ -77,6 +77,7 @@ describe('on the facade', () => {
 		});
 		expect(recipeBootGate({ target: PickTarget.Recipe, id: 'r', origin: { kind: 'picker' } })).toBeUndefined();
 		expect(recipeBootPickLock()).toBeUndefined();
+		expect(recipeFlowRunning()).toBe(false);
 	});
 });
 
@@ -97,6 +98,18 @@ describe('on the recipe boot', () => {
 		resetAppBootForTest();
 		await bootRecipes(allowed(true));
 		expect(recipeBootPickLock()).toBeNull();
+	});
+
+	it("reads a running flow from the core's view, not from a refused pick", async () => {
+		// A start still waiting for the group head: every pick is refused, nothing flows.
+		const { pickVerdict } = await bootRecipes(refused(PickRefusal.Water, 'Finish the hot water first'));
+		expect(recipeBootPickLock()).not.toBeNull();
+		pickVerdict.mockClear();
+		expect(recipeFlowRunning()).toBe(false);
+		expect(pickVerdict).not.toHaveBeenCalled();
+		resetAppBootForTest();
+		await bootRecipes(refused(PickRefusal.Water, 'Finish the hot water first'), true);
+		expect(recipeFlowRunning()).toBe(true);
 	});
 
 	it('refuses a library load with what to finish, and changes nothing', async () => {

@@ -11,7 +11,9 @@
 //! changes nothing.
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use de1_domain::{BrewDebitBag, CaptureCheckpoint, ShotCaptureContext, ShotDisposition};
+use de1_domain::{
+    BrewDebitBag, CaptureCheckpoint, MachineSession, RunPhase, ShotCaptureContext, ShotDisposition,
+};
 use de1_history::capture::{RecipeCaptureCommit, RecipeCaptureEffectMarker, RecipeCapturePlain};
 use de1_history::store::{
     OpenOptions, RecipeCaptureLibraryEffects, RecipeEntryWrite, Role, RowIn, Store,
@@ -91,6 +93,12 @@ struct Ledger {
     debit_lost: BTreeSet<String>,
     /// Shots stopped at once, discarded with their grounds debited.
     aborted: u32,
+    /// Runs a pick left armed (X69) whose entry is still in the core, which
+    /// a kill takes, and those whose entry is durable.
+    leaving: BTreeSet<String>,
+    left: BTreeSet<String>,
+    /// How many picks left an armed run, and ended a started one.
+    picks: (u32, u32),
 }
 
 /// The ids of a set-aside's plain shots that carry a debit.
@@ -226,6 +234,7 @@ impl Model {
             ..Default::default()
         });
         self.core = core;
+        self.ledger.leaving.clear();
         self.head_written = false;
         // Known gap until the debit table (PRs 4–6): a kill between a
         // set-aside and its plain debits loses those debits.
@@ -271,6 +280,7 @@ impl Model {
     /// head already on its way to the store, which the store discards.
     fn erase(&mut self) {
         self.core.recipe_retire_route();
+        self.ledger.leaving.clear();
         let in_flight = self
             .durable
             .inbox
@@ -441,6 +451,64 @@ impl Model {
         }
     }
 
+    /// A pick of anything, by anyone (X69). What it does to the run is
+    /// checked at once; that a run left armed stays without a row, across
+    /// kills, in [`check`](Self::check).
+    fn pick(&mut self) {
+        use de1_domain::recipe_pick::PickTarget as T;
+        let target = [T::Recipe, T::Profile, T::LibraryLoad, T::Bag, T::Grinder]
+            [usize::try_from(self.rng.below(5)).unwrap()];
+        let id = ["recipe:example", "recipe:other"][usize::try_from(self.rng.below(2)).unwrap()];
+        let person = self.rng.chance(60);
+        let origin = if person {
+            json!({"kind": "picker"})
+        } else if self.rng.chance(50) {
+            json!({"kind": "relay", "content": "remote:1"})
+        } else {
+            json!({"kind": "headless", "content": "homeAssistant"})
+        };
+        let state = |core: &CremaCore| {
+            core.user_session
+                .recipe_run
+                .as_ref()
+                .map(|run| (run.run_id().to_owned(), run.phase()))
+        };
+        let before = state(&self.core);
+        let waiting = self.core.recipe_waiting();
+        let at = self.at();
+        let raw = self
+            .core
+            .commit_pick_json(
+                &json!({"at": at, "request": {"target": target, "id": id, "origin": origin}})
+                    .to_string(),
+            )
+            .unwrap();
+        let out: Value = serde_json::from_str(&raw).unwrap();
+        let after = state(&self.core);
+        let ended = out["verdict"]["content"]["runEffect"]["kind"] == "ended";
+        let was = before.as_ref().map(|(_, phase)| *phase);
+        if !ended {
+            // Refused, or a pick that keeps the run.
+            assert_eq!(after, before, "{out}");
+            assert_eq!(self.core.recipe_waiting(), waiting, "{out}");
+            return;
+        }
+        let left = before.expect("a run to end").0;
+        assert_eq!(after, Some((left.clone(), RunPhase::Ended)));
+        assert!(
+            self.core
+                .recipe_flow_claim(MachineSession::Shot, self.core.clock)
+                .is_none_or(|claim| claim.run_ref().run_id != left)
+        );
+        if was == Some(RunPhase::Armed) {
+            self.ledger.leaving.insert(left);
+            self.ledger.picks.0 += 1;
+        } else {
+            assert!(person, "only a person here ends a started run");
+            self.ledger.picks.1 += 1;
+        }
+    }
+
     /// An espresso whose link drops mid-shot: the core resets, and the
     /// machine is idle when it comes back.
     fn lost_shot(&mut self) {
@@ -519,6 +587,9 @@ impl Model {
             Some(companion) => self.core.recipe_ack_pair_json(&entry, companion).unwrap(),
             None => self.core.recipe_ack_entry_json(&entry).unwrap(),
         }
+        if self.core.recipe_waiting() == 0 {
+            self.ledger.left.append(&mut self.ledger.leaving);
+        }
         true
     }
 
@@ -593,6 +664,8 @@ impl Model {
                 RecipeEntryWrite::SetAside { plain, .. } => {
                     self.note_number(&commit);
                     self.ledger.set_aside += 1;
+                    // The run comes back as the store has it.
+                    self.ledger.left.remove(&commit.run_id);
                     self.reseed = true;
                     self.head_written = true;
                     self.plain_pending = Some(plain);
@@ -753,6 +826,19 @@ impl Model {
             })
             .collect();
         assert_eq!(found, ids.iter().cloned().collect(), "one row per shot");
+        for run in &self.ledger.left {
+            let rows: i64 = self
+                .durable
+                .store
+                .raw()
+                .query_row(
+                    "SELECT COUNT(*) FROM shot WHERE instr(row_json, ?1) > 0",
+                    [run],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(rows, 0, "a run left armed has no row");
+        }
         let spent: f32 = self.ledger.debits.values().sum();
         assert!((BAG_G - spent - self.durable.bag).abs() < 0.01);
         for (id, attributed) in &self.ledger.shots {
@@ -769,6 +855,7 @@ fn kills_at_every_step_leave_one_row_and_one_debit_per_shot_and_no_gap() {
     let mut run_only = (0, 0);
     let mut restores = (0, 0);
     let mut aborted = 0;
+    let mut picks = (0, 0);
     for seed in 1..=60 {
         let mut m = Model::new(seed);
         m.refusals = 4;
@@ -781,6 +868,7 @@ fn kills_at_every_step_leave_one_row_and_one_debit_per_shot_and_no_gap() {
                     let replace = m.rng.chance(50);
                     m.restore(replace);
                 }
+                2 if m.rng.chance(30) => m.pick(),
                 2..=8 => m.tap(),
                 9..=12 => {
                     m.intake_step();
@@ -803,6 +891,8 @@ fn kills_at_every_step_leave_one_row_and_one_debit_per_shot_and_no_gap() {
         totals.2 += m.ledger.set_aside;
         totals.3 += m.ledger.discarded;
         aborted += m.ledger.aborted;
+        picks.0 += m.ledger.picks.0;
+        picks.1 += m.ledger.picks.1;
 
         // Every entry the store took, again, newest first and shuffled:
         // nothing changes.
@@ -840,6 +930,8 @@ fn kills_at_every_step_leave_one_row_and_one_debit_per_shot_and_no_gap() {
     assert!(run_only.0 > 0 && run_only.1 > 0, "{run_only:?}");
     // Restores by Merge and by Replace between the taps.
     assert!(restores.0 > 5 && restores.1 > 5, "{restores:?}");
+    // Picks that left an armed run, and that ended a started one.
+    assert!(picks.0 > 30 && picks.1 > 10, "{picks:?}");
     // Shots stopped at once, their grounds debited and acknowledged.
     assert!(aborted > 10, "{aborted}");
 }
@@ -1187,6 +1279,62 @@ fn a_hand_brew_is_debited_when_its_close_is_written() {
         .clone()
         .expect("a brew debit");
     assert_eq!(debit.bag.as_ref().map(|b| b.weight.remaining), Some(before));
+}
+
+/// A pick between steps ends the run as its End does: the close is an entry
+/// of its own, with the run-only row, or the hand brew's debit, it owes.
+#[test]
+fn a_pick_between_steps_writes_the_close_it_owes() {
+    let shot = json!({"id": "s_shot0001", "kind": "shot",
+        "profile": {"type":"profile", "id":"profile:example", "name":"Example"}});
+    let brew = json!({"v": 1, "id": "recipe:brew", "name": "Example pour", "createdAt": 1, "updatedAt": 1,
+        "brew": {"method": "pourover", "doseG": 18, "water": {"mode": "grams", "value": 270}},
+        "steps": [{"id": "s_pour0001", "kind": "pour", "target": {"mode": "total", "g": 270, "on": "cupScale"},
+                   "advance": "manual"}, shot]});
+    for (doc, debited) in [(recipe(1), false), (brew, true)] {
+        let mut m = Model::new(16);
+        assert_eq!(m.arm(&doc), Value::Null);
+        assert!(m.act("start").get("refused").is_none());
+        if m.run_step().is_some_and(|(_, _, machine)| !machine) {
+            assert!(m.act("next").get("refused").is_none());
+        }
+        let (run_id, step, _) = m.run_step().unwrap();
+        assert_eq!(step, "s_shot0001", "between the hand step and the shot");
+        let pick = |m: &mut Model, origin: Value| -> Value {
+            let at = m.at();
+            let raw = m
+                .core
+                .commit_pick_json(
+                    &json!({"at": at, "request":
+                        {"target": "recipe", "id": "recipe:next", "origin": origin}})
+                    .to_string(),
+                )
+                .unwrap();
+            serde_json::from_str(&raw).unwrap()
+        };
+        let waiting = m.core.recipe_waiting();
+        let refused = pick(&mut m, json!({"kind": "relay", "content": "remote:1"}));
+        assert_eq!(
+            refused["verdict"]["content"]["message"],
+            "Finish the current brew first"
+        );
+        assert_eq!(m.core.recipe_waiting(), waiting);
+        let ended = pick(&mut m, json!({"kind": "picker"}));
+        assert_eq!(
+            ended["verdict"]["content"]["runEffect"],
+            json!({"kind": "ended", "content": {"partial": true}})
+        );
+        m.drain();
+        let close = m.ledger.written.last().unwrap();
+        assert_eq!(close.run_id, run_id);
+        assert!(close.closed_run_json.is_some());
+        assert_eq!(close.brew_debit.is_some(), debited);
+        assert_eq!(close.run_only_if_no_rows, !debited);
+        let row: Value = serde_json::from_str(&close.rows[0].row_json).unwrap();
+        let id = row["id"].as_str().unwrap().to_owned();
+        assert_eq!(m.durable.store.get(&[id]).unwrap().len(), 1);
+        assert_eq!(m.durable.bag < BAG_G, debited);
+    }
 }
 
 /// A stored entry of the previous version still reads, with no number.

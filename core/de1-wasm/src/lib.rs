@@ -5001,6 +5001,13 @@ impl CremaBridge {
     pub fn pick_json(&self, request: &str) -> Result<String, String> {
         self.state().core.pick_json(request)
     }
+    /// Make a pick (X69): `{ request: PickRequest, at }` JSON in; the gate's
+    /// answer and what to send out, `{ verdict, output }`. An allowed pick
+    /// has ended the run it leaves; the shell makes the selection next.
+    /// `{"refused": message}` when the run's End was refused: nothing changed.
+    pub fn commit_pick_json(&self, request: &str) -> Result<String, String> {
+        self.state().local_recipe_core()?.commit_pick_json(request)
+    }
     pub fn recipe_arm_local_json(&self, request: &str) -> Result<String, String> {
         self.state()
             .local_recipe_core()?

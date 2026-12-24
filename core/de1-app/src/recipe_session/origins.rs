@@ -296,7 +296,7 @@ impl CremaCore {
                     .ok_or("This shot's profile wasn't saved with the recipe · Arm it again")?;
                 let qc = self.user_session.shell_qc;
                 // Bound to the run and step until its Espresso goes out.
-                let started = self.start_shot_for(&profile, &qc, now, Some(binding));
+                let started = self.start_shot_for(&profile, None, &qc, now, Some(binding));
                 if !started.accepted {
                     return Err(started
                         .message

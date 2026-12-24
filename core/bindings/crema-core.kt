@@ -10338,7 +10338,11 @@ data class RecipeRunView (
 	val startNote: String? = null,
 	/// What armed this run when it wasn't a tap here (§3.8): the card says
 	/// "Armed by Home Assistant · Undo". `None` for a local arm.
-	val armedBy: HeadlessSource? = null
+	val armedBy: HeadlessSource? = null,
+	/// A shot, steam, hot water or a flush runs on the DE1, or a shot is
+	/// still settling: Pause and Skip wait for it. A start only asked for
+	/// doesn't count. It says nothing about whether a pick is allowed.
+	val flowRunning: Boolean? = null
 )
 
 /// The hub's last closed run.

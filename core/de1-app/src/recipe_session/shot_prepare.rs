@@ -17,7 +17,8 @@
 //!   step's target whole, never field by field. The layer has one owner
 //!   record, [`PreparedShot`] (the step and its profile id), kept in the
 //!   session snapshot. Every arm, end and unprepare takes the layer off
-//!   through it, re-adopting the frozen body.
+//!   through it, re-adopting the saved profile: the last body the shell sent
+//!   for it (an edit saved meanwhile), else the frozen one.
 //! - **One-offs belong to their step.** When the prepared step changes,
 //!   even on the same profile id, this cup's one-offs end (§2.14).
 //! - **The frozen body is pinned.** While a step is prepared, a desired
@@ -25,7 +26,8 @@
 //!   cup's own refresh) adopts the layered body, never the body it carries.
 //! - **Only a pick of another profile ends the run** (a user's pick, a shot
 //!   started on another profile, the hub's). The cup's own refresh never
-//!   counts as a pick. The run ends as Partial with
+//!   counts as a pick. A run only armed is disarmed: nothing was made, so
+//!   it leaves no History row (X69). A started one ends as Partial with
 //!   [`end_reason::PROFILE_CHANGED`] once none of its flows is in flight, so
 //!   a shot's capture is queued before the close. If the core can't prove
 //!   the close's history row, the run is deactivated anyway (no flow
@@ -122,12 +124,21 @@ impl CremaCore {
     }
 
     /// A pick of `profile`: another profile than the prepared step's ends
-    /// the run (see the module docs).
-    pub(crate) fn recipe_profile_picked(&mut self, profile: Option<&CremaProfile>) {
-        if let (Some(prepared), Some(profile)) = (&self.user_session.recipe_prepared, profile)
-            && prepared.profile_id != profile.id
-        {
-            self.user_session.recipe_end_requested = true;
+    /// the run (see the module docs). `saved`, the body the shell sent for
+    /// the step's own, is kept for when the layer comes off.
+    pub(crate) fn recipe_profile_picked(
+        &mut self,
+        profile: Option<&CremaProfile>,
+        saved: Option<&CremaProfile>,
+    ) {
+        if let (Some(prepared), Some(profile)) = (&self.user_session.recipe_prepared, profile) {
+            if prepared.profile_id == profile.id {
+                if let Some(saved) = saved {
+                    self.user_session.recipe_sent_profile = Some(saved.clone());
+                }
+            } else {
+                self.user_session.recipe_end_requested = true;
+            }
         }
     }
 
@@ -222,6 +233,10 @@ impl CremaCore {
             step_id: pending.step_id,
             profile_id: body.id.clone(),
         });
+        // Another profile's: an edit made from now on wouldn't reach it.
+        self.user_session
+            .recipe_sent_profile
+            .take_if(|sent| sent.id != body.id);
         // This cup's one-offs were the last step's (§2.14).
         self.cup_recipe_step_changed(out);
         let qc = self.cup_qc(Some(&body));
@@ -258,9 +273,11 @@ impl CremaCore {
     }
 
     /// Take the recipe step layer off through its owner record: a desired
-    /// profile still the step's goes back to its frozen body, with this
-    /// cup's changes. The upload follows on the next drive.
+    /// profile still the step's goes back to the saved one, as last sent
+    /// (else its frozen body), with this cup's changes. The upload follows
+    /// on the next drive.
     pub(crate) fn recipe_unprepare(&mut self) {
+        let sent = self.user_session.recipe_sent_profile.take();
         let Some(prepared) = self.user_session.recipe_prepared.take() else {
             return;
         };
@@ -271,18 +288,56 @@ impl CremaCore {
         {
             return;
         }
-        if let Some(body) = self
+        let frozen = self
             .user_session
             .recipe_shot_profiles
-            .get(&prepared.step_id)
-            .cloned()
+            .get(&prepared.step_id);
+        if let Some(body) = sent
+            .filter(|sent| sent.id == prepared.profile_id)
+            .or_else(|| frozen.cloned())
         {
             let qc = self.cup_qc(Some(&body));
             self.adopt_desired_profile(Some(&body), &qc);
         }
     }
 
-    /// A pick of another profile: end the run as Partial once none of its
+    /// Leave an armed run for another pick (X69): it ends with nothing made,
+    /// its waiting Start and its values on the DE1 go, and an entry of its
+    /// own keeps a relaunch from arming it again. Whether there was one.
+    pub(crate) fn recipe_disarm(&mut self, out: &mut CoreOutput) -> bool {
+        let Some((run_id, true)) =
+            self.change_recipe_run(|run| (run.run_id().to_owned(), run.disarm()))
+        else {
+            return false;
+        };
+        self.user_session.recipe_end_requested = false;
+        self.user_session.recipe_close_pending = None;
+        self.report_left_start(out);
+        if self.user_session.recipe_prepared.is_some() {
+            // This cup's one-offs were that step's (§2.14).
+            self.cup_recipe_step_changed(out);
+        }
+        self.recipe_unprepare();
+        self.queue_session_handoff(RecipeSessionChange {
+            run_id,
+            events: Vec::new(),
+            open_run: None,
+            session_json: String::new(),
+            released_shots: Vec::new(),
+            summary_row: None,
+            brew_debit: None,
+            session_only: true,
+            brew_draft: None,
+            run_only_if_no_rows: false,
+            note: None,
+        });
+        self.seal_recipe_handoff(self.clock);
+        true
+    }
+
+    /// A pick of another profile: disarm a run only armed
+    /// ([`recipe_disarm`](Self::recipe_disarm)), or end a started one as
+    /// Partial once none of its
     /// flows is in flight (a shot until it is captured, a pour or a
     /// steam until it completes), so its capture is queued before the close.
     ///
@@ -297,8 +352,12 @@ impl CremaCore {
             return;
         }
         self.user_session.recipe_end_requested = false;
+        if self.recipe_selected_run().is_some() && self.recipe_disarm(out) {
+            return;
+        }
         // The picked profile is desired now: the layer's record goes.
         self.user_session.recipe_prepared = None;
+        self.user_session.recipe_sent_profile = None;
         let Some(run) = self.recipe_selected_run() else {
             return;
         };

@@ -3,7 +3,9 @@
 //! to a grinder. A headless source reaches the runner only through
 //! `recipe_arm_headless`, whose `HeadlessArm` can't name a step or a start;
 //! this checks that nothing the core does on its own after such an arm
-//! starts one either.
+//! starts one either. Picks (X69) are among the steps: one that leaves the
+//! armed run sends nothing by itself, tare and timer commands included, and
+//! nothing the core does afterwards starts a flow.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -11,9 +13,10 @@ use std::time::Duration;
 use de1_app::{
     Command, CoreOutput, CremaCore, Event, HeadlessArm, Source, SteamHotWaterTargets, WriteTarget,
 };
+use de1_domain::recipe_pick::{PickOrigin, PickRequest, PickTarget, PickVerdict, RunEffect};
 use de1_domain::{
     BrewDefaults, CaptureAuthority, ConnectSweepSettings, CremaProfile, CupChanges, HeadlessSource,
-    HotWaterDose, HotWaterMode, RecipeDoc, RecipeFacts, RunArm, RunNow,
+    HotWaterDose, HotWaterMode, RecipeDoc, RecipeFacts, RunArm, RunNow, RunPhase,
 };
 use de1_protocol::{MachineState, ShotSettings, requested_state};
 use proptest::prelude::*;
@@ -30,6 +33,12 @@ enum Op {
     Tick {
         ms: u64,
     },
+    /// A pick, by a person here or a headless source.
+    Pick {
+        target: PickTarget,
+        recipe: usize,
+        headless: bool,
+    },
     /// The machine reports a state, as a group-head press or its own end.
     State {
         state: u8,
@@ -41,6 +50,22 @@ fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
         (0..RECIPES, 0..3usize).prop_map(|(recipe, source)| Op::Arm { recipe, source }),
         (1..30_000u64).prop_map(|ms| Op::Tick { ms }),
+        (
+            prop::sample::select(vec![
+                PickTarget::Recipe,
+                PickTarget::Profile,
+                PickTarget::LibraryLoad,
+                PickTarget::Bag,
+                PickTarget::Grinder,
+            ]),
+            0..RECIPES,
+            any::<bool>(),
+        )
+            .prop_map(|(target, recipe, headless)| Op::Pick {
+                target,
+                recipe,
+                headless,
+            }),
         prop::sample::select(vec![
             (2u8, 0u8), // Idle
             (0, 0),     // Sleep
@@ -186,6 +211,36 @@ proptest! {
                 Op::Tick { ms } => {
                     t += ms;
                     core.on_tick(t)
+                }
+                Op::Pick { target, recipe, headless } => {
+                    let request = PickRequest {
+                        target,
+                        id: format!("recipe:{recipe}"),
+                        origin: if headless {
+                            PickOrigin::Headless(HeadlessSource::Mqtt)
+                        } else {
+                            PickOrigin::Picker
+                        },
+                        bag_changes_profile: None,
+                    };
+                    let before = core.recipe_run_view().map(|v| (v.run_id, v.phase));
+                    let at = RunNow { mono_ms: t, wall_ms: WALL0 + t };
+                    // Ending a started run needs the write-behind route,
+                    // which this core hasn't: an error, nothing sent.
+                    let Ok((verdict, out)) = core.commit_pick(&request, at) else {
+                        prop_assert!(!headless, "only a person ends a started run");
+                        continue;
+                    };
+                    prop_assert!(out.commands.is_empty(), "a pick sent {:?}", out.commands);
+                    let after = core.recipe_run_view().map(|v| (v.run_id, v.phase));
+                    match (&verdict, before) {
+                        (
+                            PickVerdict::Allowed { run_effect: RunEffect::Ended { .. }, .. },
+                            Some((id, RunPhase::Armed)),
+                        ) => prop_assert_eq!(after, Some((id, RunPhase::Ended))),
+                        (_, before) => prop_assert_eq!(after, before),
+                    }
+                    out
                 }
                 Op::State { state, substate } => {
                     core.on_notification(Source::De1State, &[state, substate], t)
