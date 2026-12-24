@@ -1111,7 +1111,7 @@ private fun PhoneShotDetail(
                 DetailMetric(shot.peakTemp?.let { "${dPeakT.value}${dPeakT.unit}" } ?: "—", "Peak temp", tel.temp, Modifier.weight(1f))
                 val est = shot.shownEstimateG?.let { convertWeight(it, weightUnit) }
                 DetailMetric(
-                    shot.yieldG?.let { "${dYield.value}${dYield.unit}" } ?: est?.let { "\u2248${it.value}${it.unit}" } ?: "—",
+                    shot.yieldG?.let { "${dYield.value}${dYield.unit}" } ?: est?.let { "${it.value}${it.unit}" } ?: "—",
                     if (est != null) "Yield est." else "Yield", tel.weight, Modifier.weight(1f),
                 )
             }
