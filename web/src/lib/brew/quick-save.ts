@@ -121,6 +121,12 @@ export interface QuickSaveDeps {
 	 * cup as saved to it first (#662), so the pick ends nothing.
 	 */
 	readonly beforeActivate?: (copy: CremaProfile) => void;
+	/**
+	 * Ask before a copy is made active, which `make` does (the recipe boot's
+	 * pick gate, X69). What to finish when it isn't; `null` when it is.
+	 * Absent: the plan's own lock has decided.
+	 */
+	readonly pickCopy?: (copy: CremaProfile, make: () => void) => string | null;
 }
 
 /** What an in-place Save replaced, for its Undo. */
@@ -175,6 +181,7 @@ export function runQuickSave(
 	const parts: string[] = [];
 	let undo: QuickSaveUndo | null = null;
 	let loadNow: QuickSaveResult['loadNow'] = null;
+	let copyHeld = plan.copyLoadNote ?? null;
 	let savedInPlace: CremaProfile | null = null;
 	if (baked && profile) {
 		if (copying) {
@@ -187,14 +194,17 @@ export function runQuickSave(
 				lastUsed: null
 			};
 			deps.profiles.save(copy);
-			if (plan.activateCopy) {
-				deps.beforeActivate?.(copy);
-				deps.profiles.setActive(copy.id);
-				parts.push(`Saved “${name}”`);
-			} else {
-				loadNow = { profileId: copy.id };
-				parts.push(`Saved “${name}”`);
+			parts.push(`Saved “${name}”`);
+			let active = plan.activateCopy;
+			if (active) {
+				const make = () => {
+					deps.beforeActivate?.(copy);
+					deps.profiles.setActive(copy.id);
+				};
+				copyHeld = deps.pickCopy ? deps.pickCopy(copy, make) : (make(), null);
+				active = copyHeld === null;
 			}
+			if (!active) loadNow = { profileId: copy.id };
 		} else {
 			deps.profiles.save(baked);
 			savedInPlace = deps.profiles.get(profile.id) ?? baked;
@@ -237,7 +247,7 @@ export function runQuickSave(
 	}
 	if (parts.length === 0) return null;
 	// Why the copy wasn't loaded, last: "Saved “X” · grind … · Finish the current shot first".
-	if (loadNow && plan.copyLoadNote) parts.push(plan.copyLoadNote);
+	if (loadNow && copyHeld) parts.push(copyHeld);
 	return { message: parts.join(' · '), undo, loadNow, savedInPlace };
 }
 
