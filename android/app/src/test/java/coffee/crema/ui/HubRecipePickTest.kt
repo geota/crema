@@ -191,15 +191,99 @@ class HubRecipePickTest {
         assertEquals(first, VmHarness.ownState(vm).activeRecipeId)
     }
 
-    /** The core's own run counts, not only the one this app last showed. */
+    private fun profilePick(vm: MainViewModel, id: String): CommandOutcome =
+        VmHarness.onMain("the profile $id") { VmHarness.proxyController(vm).handleRelayedControl("setActiveProfile", id, "remote-1", "Example phone") }
+
+    private fun otherProfile(vm: MainViewModel) = VmHarness.ownState(vm).let { s -> s.profiles.last { it.id != s.activeProfileId }.id }
+
+    /** A shot from the group head, kept. */
+    private fun shot(vm: MainViewModel) {
+        de1(vm, 4)
+        fun feed(source: NotificationSource, bytes: ByteArray) {
+            val now = SystemClock.elapsedRealtime().toULong()
+            VmHarness.bridge(vm).setWallClock(now, System.currentTimeMillis().toULong())
+            VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).onNotification(source, bytes, now))
+            VmHarness.drainCoreLane(vm)
+            VmHarness.idle()
+        }
+        feed(NotificationSource.DE1_STATE, byteArrayOf(4, 5))
+        repeat(60) {
+            VmHarness.advance(200)
+            feed(NotificationSource.DE1_SHOT_SAMPLE, byteArrayOf(0x12, 0x34, 0x90.toByte(), 0, 0x28, 0, 0x5c, 0x80.toByte(), 0, 0x58, 0, 0x5a, 0, 0x5d, 0, 0x60, 0x40, 3, 0x96.toByte()))
+        }
+        feed(NotificationSource.DE1_STATE, byteArrayOf(2, 0))
+        VmHarness.advance(8_000)
+    }
+
+    /** #1286: the recipe a remote armed is left when this hub picks another, so the next shot is a plain one. */
     @Test
-    fun `a partial run refuses a pick before the screens know of it`() {
-        val allowed = { partial: Boolean -> """{"kind":"allowed","content":{"runEffect":{"kind":"ended","content":{"partial":$partial}},"offerUndo":true}}""" }
-        fun refusal(partial: Boolean, locked: String? = null) =
-            hubPickRefusal("recipe:r", "remote-1", "Kitchen tablet", emptyList(), locked) { allowed(partial) }
-        assertNotNull(refusal(partial = true))
-        assertNull(refusal(partial = false), "an armed run is replaced, as the hub's own Start does")
-        assertEquals("Finish first", refusal(partial = false, locked = "Finish first"))
+    fun `a recipe a remote armed is left by a pick here, and a group-head shot after it is a plain shot`() {
+        val vm = hub()
+        val first = recipe(vm, "first")
+        val second = recipe(vm, "second")
+        assertEquals(CommandOutcome.Accepted, pick(vm, first))
+        assertEquals(RunPhase.Armed, sent(vm)?.recipeRun?.phase)
+
+        assertTrue(VmHarness.onMain("the hub's pick") { vm.pickRecipe(second) })
+        VmHarness.idle()
+        assertEquals(second, VmHarness.ownState(vm).activeRecipeId)
+        assertFalse(VmHarness.ownState(vm).recipeRun.armedOrLive, "left, not only hidden")
+        assertFalse(runArmedOrLive(sent(vm)?.recipeRun), "for the remotes too")
+
+        shot(vm)
+        VmHarness.idleUntil("the shot in History") { VmHarness.rows(vm).isNotEmpty() && VmHarness.library(vm).recipeInputSettled }
+        assertNull(VmHarness.rows(vm).single().run, "no recipe made it")
+    }
+
+    /** X69, question 5: Brew shows the profile a remote picked, though it showed a recipe. */
+    @Test
+    fun `a remote's profile pick leaves the armed recipe and is what Brew shows`() {
+        val vm = hub()
+        assertEquals(CommandOutcome.Accepted, pick(vm, recipe(vm, "white")))
+        val other = otherProfile(vm)
+        assertEquals(CommandOutcome.Accepted, profilePick(vm, other))
+        VmHarness.idle()
+        val own = VmHarness.ownState(vm)
+        assertEquals(null to other, own.activeRecipeId to own.activeProfileId)
+        assertFalse(own.inManualMode())
+        assertFalse(own.recipeRun.armedOrLive)
+        assertNull(own.recipePickUndo, "the remote's pick has no Undo here")
+        VmHarness.idleUntil("written") { VmHarness.library(vm).recipeInputSettled }
+        assertTrue(VmHarness.rows(vm).isEmpty(), "nothing was made")
+    }
+
+    @Test
+    fun `a remote's profile pick is refused with the core's words while a recipe is in progress or the machine runs`() {
+        val vm = hub()
+        val first = recipe(vm, "first", listOf(instruction))
+        assertEquals(CommandOutcome.Accepted, pick(vm, first))
+        act(vm, RunActionKind.Start)
+        act(vm, RunActionKind.Next)
+        val before = VmHarness.ownState(vm).let { Triple(it.activeRecipeId, it.activeProfileId, it.recipeRun.view?.runId) }
+        val other = otherProfile(vm)
+        assertEquals(CommandOutcome.Refused("Finish the current brew first"), profilePick(vm, other))
+        de1(vm, 5)
+        assertEquals(CommandOutcome.Refused("Finish steaming first"), profilePick(vm, other))
+        assertEquals(before, VmHarness.ownState(vm).let { Triple(it.activeRecipeId, it.activeProfileId, it.recipeRun.view?.runId) })
+        assertTrue(VmHarness.ownState(vm).recipeRun.live)
+    }
+
+    /** The Undo of a pick here is older than what a remote armed since: it changes nothing. */
+    @Test
+    fun `an Undo after a remote armed a recipe leaves that recipe alone`() {
+        val vm = hub()
+        val first = recipe(vm, "first")
+        val second = recipe(vm, "second")
+        assertEquals(CommandOutcome.Accepted, pick(vm, first))
+        VmHarness.onMain("the hub's pick") { vm.pickProfile(otherProfile(vm)) }
+        val seq = assertNotNull(VmHarness.ownState(vm).recipePickUndo).seq
+        assertEquals(CommandOutcome.Accepted, pick(vm, second))
+        val before = VmHarness.ownState(vm).let { Triple(it.activeRecipeId, it.activeProfileId, it.recipeRun.view?.runId) }
+        VmHarness.onMain("Undo") { vm.undoRecipePick(seq) }
+        VmHarness.idle()
+        assertEquals(before, VmHarness.ownState(vm).let { Triple(it.activeRecipeId, it.activeProfileId, it.recipeRun.view?.runId) })
+        assertEquals(RunPhase.Armed, run(vm)?.phase)
+        assertEquals("Not undone: another recipe is ready", vm.ui.value.userMessages.last())
     }
 
     @Test

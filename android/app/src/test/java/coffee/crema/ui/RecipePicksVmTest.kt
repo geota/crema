@@ -243,14 +243,14 @@ class RecipePicksVmTest {
         assertTrue(tap(vm) { vm.pickRecipe(other) })
         assertEquals(other, state(vm).activeRecipeId)
         assertNotNull(state(vm).recipePickUndo)
+        assertFalse(state(vm).recipeRun.armedOrLive, "ended at once")
         pour()
         assertFalse(state(vm).recipeRun.live, "the left recipe stays still")
 
         undo(vm)
         assertEquals(left, state(vm).activeRecipeId)
-        assertFalse(state(vm).recipeRun.live, "Undo starts nothing")
         pour()
-        assertEquals(left to true, run(vm)?.recipeId to state(vm).recipeRun.live, "as armed as before the pick")
+        assertAtRest(vm)
     }
 
     @Test fun `armed, a profile or a library load ends the run, with Undo`() {
@@ -261,11 +261,91 @@ class RecipePicksVmTest {
             val other = otherProfile(vm)
             tap(vm) { if (load) vm.loadProfile(other) else vm.pickProfile(other) }
             assertEquals(other, state(vm).activeProfileId)
-            VmHarness.idleUntil("the core ended it") { VmHarness.advance(100); vm.recipeRun.refresh(); !state(vm).recipeRun.armedOrLive }
+            assertFalse(state(vm).recipeRun.armedOrLive, "ended at once")
             undo(vm)
             assertEquals(first to before, state(vm).let { it.activeRecipeId to it.activeProfileId })
             assertAtRest(vm)
         }
+        VmHarness.idleUntil("written") { VmHarness.library(vm).recipeInputSettled }
+        assertTrue(VmHarness.rows(vm).isEmpty(), "nothing was made")
+    }
+
+    /** The profile the armed step runs, picked: the recipe is left all the same. */
+    @Test fun `armed, a pick of the recipe's own profile leaves it`() {
+        val vm = session()
+        armed(vm)
+        tap(vm) { vm.pickProfile(state(vm).profiles.first().id) }
+        assertNull(state(vm).activeRecipeId)
+        assertAtRest(vm)
+    }
+
+    // ── A Save, and "Start from this shot" ───────────────────────────────
+
+    private fun saveCopy(vm: MainViewModel, name: String): String {
+        tap(vm) { vm.setCupValue(coffee.crema.core.CupField.Dose, 21.0) }
+        VmHarness.settleCup(vm)
+        tap(vm) { vm.quickSave(name, asNew = true) }
+        return assertNotNull(state(vm).profiles.firstOrNull { it.name == name }, "saved").id
+    }
+
+    @Test fun `armed, a saved copy that loads ends the run with Undo`() {
+        val vm = session()
+        val first = armed(vm)
+        // The core readies the shot's profile on its next tick; a cup value set after it is the shot's.
+        VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).onTick(SystemClock.elapsedRealtime().toULong()))
+        VmHarness.drainCoreLane(vm)
+        VmHarness.idle()
+        val before = state(vm).activeProfileId
+        val copy = saveCopy(vm, "Example copy")
+        assertEquals(copy, state(vm).activeProfileId)
+        assertAtRest(vm)
+        undo(vm)
+        assertEquals(first to before, state(vm).let { it.activeRecipeId to it.activeProfileId })
+    }
+
+    @Test fun `a saved copy the core won't load is kept, with its words and Load now`() {
+        val vm = session()
+        val before = state(vm).activeProfileId
+        de1(vm, 5)
+        val copy = saveCopy(vm, "Example copy")
+        assertEquals(before, state(vm).activeProfileId)
+        val offer = assertNotNull(state(vm).loadNowOffer)
+        assertEquals(copy to "Saved “Example copy” · Finish steaming first", offer.profileId to offer.message)
+    }
+
+    /** A logged shot on bag "b", stored before the VM loads History; the profile it names. */
+    private fun logged(): String {
+        val profile = coreJson.decodeFromString(
+            kotlinx.serialization.builtins.ListSerializer(coffee.crema.profiles.CremaProfile.serializer()), coffee.crema.core.builtinCremaProfiles(),
+        ).last()
+        val shot = coffee.crema.history.StoredShot(
+            id = "shot-1", completedAtMs = 1_000L, durationMs = 30_000, doseG = 18.5f, grindSetting = "14.5",
+            profileName = profile.name, bean = coffee.crema.core.ShotBean(beanId = "b", name = "Bag b"),
+        )
+        kotlinx.coroutines.runBlocking { assertTrue(coffee.crema.history.HistoryStore(VmHarness.app(), coreJson).save(listOf(shot))) }
+        return profile.id
+    }
+
+    @Test fun `Start from this shot leaves an armed recipe, and is refused whole while the machine runs`() {
+        val target = logged()
+        val vm = session()
+        assertNotEquals(target, state(vm).activeProfileId)
+        armed(vm)
+        fun now() = state(vm).let { listOf(it.activeProfileId, it.activeBeanId, it.qcGrind, it.recipeRun.view?.runId, it.recipeRun.view?.phase) }
+        val before = now()
+        de1(vm, 5)
+        tap(vm) { vm.startFromShot("shot-1") }
+        assertEquals(before, now())
+        assertEquals("Finish steaming first", vm.ui.value.userMessages.last())
+        de1(vm, 2)
+        val runId = run(vm)?.runId
+        tap(vm) { vm.startFromShot("shot-1") }
+        assertNotNull(runId)
+        assertEquals(listOf<Any?>(target, "b", "14.5"), state(vm).let { listOf(it.activeProfileId, it.activeBeanId, it.qcGrind) })
+        assertAtRest(vm)
+        // Every part it picked goes back in one Undo.
+        undo(vm)
+        assertEquals(listOf<Any?>("a", before[0]), state(vm).let { listOf(it.activeBeanId, it.activeProfileId) })
     }
 
     // ── A bag or a grinder ───────────────────────────────────────────────
