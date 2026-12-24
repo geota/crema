@@ -1264,8 +1264,8 @@ class HistoryStore(
      * Nothing waiting to be saved, so the row upgrade may start (#1262): stage
      * 2's journal drained into the truth file (a line that didn't land stays,
      * and the upgrade waits for a boot that lands it), and no recipe capture
-     * on its way in (one is stamped with its file's generation, which the
-     * upgrade moves on from).
+     * on its way in: it is written to the file it was made for, and the
+     * upgrade starts at a later boot. A recipe in progress goes along (#1333).
      */
     private fun nothingPending(): Boolean =
         stage2.pending.let { !it.exists() || it.length() == 0L } &&
