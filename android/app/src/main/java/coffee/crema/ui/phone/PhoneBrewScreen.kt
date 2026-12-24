@@ -1,5 +1,7 @@
 package coffee.crema.ui.phone
 
+import coffee.crema.ui.coffeeButton
+import coffee.crema.core.CoffeeButton
 import coffee.crema.ui.brewlog.StopContainer
 import coffee.crema.ui.brewlog.StopContent
 import coffee.crema.ui.onRecipeShot
@@ -427,10 +429,10 @@ fun PhoneBrewScreen(
             val stoppable = espressoActive || ui.shotStarting
             if (hubPage != null && !stoppable) coffee.crema.ui.brewlog.HubRunFoot(vm, ui, hubPage, Modifier.fillMaxWidth())
             else if (!manual) CoffeeCta(
-                running = stoppable,
+                shows = ui.coffeeButton(),
                 uploading = ui.profileUploading,
                 enabled = connected,
-                onClick = { if (stoppable) vm.stopShot() else vm.startShot() },
+                onTap = vm::coffeeTap,
             )
         }
     }
@@ -2064,7 +2066,7 @@ private fun ModePill(
     /** True when the pill showed its run's Stop (`active`) at the touch (X60). */
     onTap: (Boolean) -> Unit, modifier: Modifier = Modifier,
 ) {
-    val shown = rememberPressShown(showsStop = active)
+    val shown = rememberPressShown(active)
     val bg = color.copy(alpha = 0.16f).blendOverSurface(MaterialTheme.colorScheme.surfaceContainer)
     Surface(
         onClick = { onTap(shown.take()) },
@@ -2098,18 +2100,20 @@ private fun ModePill(
 }
 
 @Composable
-private fun CoffeeCta(running: Boolean, uploading: Boolean, enabled: Boolean, onClick: () -> Unit) {
+private fun CoffeeCta(shows: CoffeeButton, uploading: Boolean, enabled: Boolean, onTap: (CoffeeButton) -> Unit) {
+    val running = shows == CoffeeButton.Stop
+    val shown = rememberPressShown(shows)
     val bg = if (running) StopContainer else MaterialTheme.colorScheme.primary
     val fg = if (running) StopContent else MaterialTheme.colorScheme.onPrimary
-    val clickable = enabled && (running || !uploading)
-    val label = when { running -> "Stop"; uploading -> "Uploading…"; else -> "Coffee" }
-    val icon = when { running -> "stop"; uploading -> "arrows-clockwise"; else -> "coffee" }
+    val clickable = enabled && (shows != CoffeeButton.Coffee || !uploading)
+    val label = when { running -> "Stop"; shows == CoffeeButton.Wake -> "Wake"; uploading -> "Uploading…"; else -> "Coffee" }
+    val icon = when { running -> "stop"; shows == CoffeeButton.Wake -> "sun"; uploading -> "arrows-clockwise"; else -> "coffee" }
     Surface(
-        onClick = onClick,
+        onClick = { onTap(shown.take()) },
         enabled = clickable,
         shape = RoundedCornerShape(999.dp),
         color = if (clickable || running) bg else bg.copy(alpha = 0.4f),
-        modifier = Modifier.fillMaxWidth().height(58.dp),
+        modifier = Modifier.fillMaxWidth().height(58.dp).testTag("brew-coffee").recordPressShown(shown),
     ) {
         Row(
             Modifier.fillMaxSize(),

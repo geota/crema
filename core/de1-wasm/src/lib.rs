@@ -1374,6 +1374,16 @@ pub fn mode_tap_json(input_json: &str) -> Result<String, String> {
     de1_domain::mode_tap_json(input_json)
 }
 
+/// What a tap on Brew's Coffee button does (#1299): a `CoffeeTapInput` JSON
+/// in, a `CoffeeTap` JSON out. See `de1_domain::coffee_tap`.
+///
+/// # Errors
+/// Throws on malformed input, or one missing a field.
+#[wasm_bindgen(js_name = coffeeTapJson)]
+pub fn coffee_tap_json(input_json: &str) -> Result<String, String> {
+    de1_domain::coffee_tap_json(input_json)
+}
+
 /// The profile library as a view model (#623): `{ profiles, hiddenIds, query }`
 /// JSON in, a `ProfileLibraryView` JSON out. See
 /// `de1_domain::profile_library_view`.

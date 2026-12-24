@@ -2535,6 +2535,24 @@ export interface ChainLink {
 	text?: string;
 }
 
+/** What Brew's Coffee button shows: Stop before Wake, Wake before Coffee. */
+export enum CoffeeButton {
+	/** A shot runs or is starting. */
+	Stop = "stop",
+	/** The DE1 is asleep. */
+	Wake = "wake",
+	/** Neither: a tap starts a shot. */
+	Coffee = "coffee",
+}
+
+/** [`coffee_tap`]'s input. */
+export interface CoffeeTapInput {
+	/** What the button showed when it was touched. */
+	showed: CoffeeButton;
+	/** The DE1 is asleep now. */
+	asleep: boolean;
+}
+
 /** One wake time. */
 export interface WakeTime {
 	/** Hour, 0–23. */
@@ -13350,6 +13368,18 @@ export type CaptureKeep =
 }}
 	/** Every capture: nothing is deleted by count. */
 	| { kind: "All", details?: undefined };
+
+/** What a tap on Brew's Coffee button does. */
+export enum CoffeeTap {
+	/** Stop the shot, or cancel its start. */
+	Stop = "stop",
+	/** Wake the DE1, and start nothing. */
+	Wake = "wake",
+	/** Start a shot. */
+	Start = "start",
+	/** Nothing: the DE1 is already awake. */
+	Nothing = "nothing",
+}
 
 /**
  * The direction of an exit comparison. Lowercase wire spelling

@@ -882,3 +882,11 @@ data class DoseScaleUi(
     /** There is a dose scale: one remembered, or one connected. */
     val setUp: Boolean get() = rememberedAddress != null || connected
 }
+
+/** What Brew's Coffee button shows (#1299): Stop while a shot runs or is
+ *  starting (it also cancels a pending start), Wake while the DE1 sleeps. */
+fun MainUiState.coffeeButton(): coffee.crema.core.CoffeeButton = when {
+    machineStateName == MachineState.Espresso || shotStarting -> coffee.crema.core.CoffeeButton.Stop
+    machineStateName == MachineState.Sleep -> coffee.crema.core.CoffeeButton.Wake
+    else -> coffee.crema.core.CoffeeButton.Coffee
+}
