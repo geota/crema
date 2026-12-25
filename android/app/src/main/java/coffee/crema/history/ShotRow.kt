@@ -46,6 +46,7 @@ interface ShotMeta {
     val yieldG: Float?
     val doseG: Float?
     val bagDebitG: Float?
+    val debitNow: DebitNow?
     val grindSetting: String?
     val yieldTargetG: Float?
     val peakPressure: Float?
@@ -122,6 +123,8 @@ data class ShotRow(
     override val yieldG: Float? = null,
     override val doseG: Float? = null,
     override val bagDebitG: Float? = null,
+    /** [StoredShot.debitNow]. */
+    override val debitNow: DebitNow? = null,
     override val grindSetting: String? = null,
     override val yieldTargetG: Float? = null,
     override val peakPressure: Float? = null,
@@ -175,7 +178,7 @@ data class ShotRow(
 /** [this] as a row with [summary]: its series, profile and brew series left behind. */
 fun StoredShot.toRow(summary: ShotSummary): ShotRow = ShotRow(
     id = id, completedAtMs = completedAtMs, durationMs = durationMs, yieldG = yieldG, doseG = doseG,
-    bagDebitG = bagDebitG, grindSetting = grindSetting, yieldTargetG = yieldTargetG, peakPressure = peakPressure,
+    bagDebitG = bagDebitG, debitNow = debitNow, grindSetting = grindSetting, yieldTargetG = yieldTargetG, peakPressure = peakPressure,
     peakTemp = peakTemp, peakWeightG = peakWeightG, profileName = profileName, profileId = profileId, bean = bean, rating = rating,
     notes = notes, nextPlan = nextPlan, barista = barista, drinker = drinker, grinderModel = grinderModel, grinderId = grinderId,
     tags = tags, preinfuseTargetS = preinfuseTargetS, stopOnWeight = stopOnWeight, autoTare = autoTare,
@@ -199,7 +202,7 @@ fun ShotRow.withHeavy(
     brewSeries: BrewSeries?,
 ): StoredShot = StoredShot(
     id = id, completedAtMs = completedAtMs, durationMs = durationMs, yieldG = yieldG, doseG = doseG,
-    bagDebitG = bagDebitG, grindSetting = grindSetting, yieldTargetG = yieldTargetG, peakPressure = peakPressure,
+    bagDebitG = bagDebitG, debitNow = debitNow, grindSetting = grindSetting, yieldTargetG = yieldTargetG, peakPressure = peakPressure,
     peakTemp = peakTemp, peakWeightG = peakWeightG, profileName = profileName, profileId = profileId, profile = profile, bean = bean,
     rating = rating, notes = notes, nextPlan = nextPlan, barista = barista, drinker = drinker,
     grinderModel = grinderModel, grinderId = grinderId, samples = samples, tags = tags, preinfuseTargetS = preinfuseTargetS,

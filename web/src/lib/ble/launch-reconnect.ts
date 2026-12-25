@@ -31,6 +31,7 @@
 
 import { isJsonObject, readJson, writeJson } from '#lib/utils/storage.js';
 import { waitForAdvertisement } from './advertisements';
+import { shotHoldOver } from './connect-gate';
 
 /**
  * The devices the app connects (the grinder only with the beta on). `scale`
@@ -47,6 +48,9 @@ export const DEVICE_KINDS: readonly DeviceKind[] = ['de1', 'scale', 'dose-scale'
  * connect waits until each of these has started its connect or given up.
  */
 const BEFORE_DOSE_SCALE: readonly DeviceKind[] = ['de1', 'scale'];
+
+/** The kinds that wait while a shot runs, their search included (`connect-gate.ts`). */
+const WAITS_FOR_SHOT: readonly DeviceKind[] = ['dose-scale', 'grinder', 'thermometer'];
 
 /**
  * How long launch waits for the remembered dose scale to advertise, ms: the
@@ -243,6 +247,9 @@ export class LaunchReconnect {
 		bluetooth: Bluetooth | undefined;
 		isIdle: (kind: DeviceKind) => boolean;
 		connect: (kind: DeviceKind, device: BluetoothDevice) => Promise<void>;
+		/** `kind`'s part of the pass ended. It never waits for another kind's:
+		 *  an accessory's may last as long as a shot. */
+		onSettled?: (kind: DeviceKind, outcome: LaunchOutcome) => void;
 		timeoutMs?: number;
 	}): Promise<Record<DeviceKind, LaunchOutcome>> {
 		const { bluetooth } = opts;
@@ -266,7 +273,9 @@ export class LaunchReconnect {
 		const [de1, scale, doseScale, grinder, thermometer] = await Promise.all(
 			DEVICE_KINDS.map(async (kind): Promise<LaunchOutcome> => {
 				try {
-					return await this.#runOne(kind, last[kind], opts, open, gates);
+					const outcome = await this.#runOne(kind, last[kind], opts, open, gates);
+					opts.onSettled?.(kind, outcome);
+					return outcome;
 				} finally {
 					open(kind);
 				}
@@ -297,6 +306,7 @@ export class LaunchReconnect {
 		const abort = new AbortController();
 		this.#pending[kind] = abort;
 		try {
+			if (WAITS_FOR_SHOT.includes(kind)) await shotHoldOver(abort.signal);
 			return await reconnectOnLaunch({
 				bluetooth,
 				remembered,

@@ -4414,8 +4414,9 @@ class MainViewModel @JvmOverloads constructor(
         val context = if (gated) st.dialInContext(coffee.crema.core.BrewPickLockInput(shotRunning = false, guidedBrewRunning = false)) else st.dialInContext()
         val plan = dialInPlan(shot.dialInShot(stamp), context)
         val steps = object : DialInSteps {
-            override fun activateBean(id: String) { setActiveBean(id) }
-            override fun activateGrinder(id: String) { setActiveGrinder(id) }
+            // Parts of the plan's one pick: the gate isn't asked again for each.
+            override fun activateBean(id: String) { selectBean(id) }
+            override fun activateGrinder(id: String) { selectGrinder(id, grinderName(id)) }
             override fun loadProfile(id: String) { setActiveProfile(id) }
             // A remote relays the grind as text too ("2.1.3").
             override fun setGrind(grind: String) {
@@ -5646,13 +5647,17 @@ class MainViewModel @JvmOverloads constructor(
      *  like a bag pick, with the picked record's name, so the hub checks it
      *  is the same grinder (follow-up 19). The pickers list this device's own. */
     fun setActiveGrinder(id: String?) {
-        val name = id?.let { g -> _ui.value.grinders.firstOrNull { it.id == g }?.name }
-        val make = { machine.execute(MachineCommand.SetActiveGrinder(id, name)) }
+        val name = id?.let(::grinderName)
+        val make = { selectGrinder(id, name) }
         val request = coffee.crema.core.PickRequest(
             target = coffee.crema.core.PickTarget.Grinder, id = id.orEmpty(), origin = coffee.crema.core.PickOrigin.Picker,
         )
         if (recipePicks.decides) recipePicks.pick(request, name.orEmpty(), make) else make()
     }
+
+    private fun grinderName(id: String): String? = _ui.value.grinders.firstOrNull { it.id == id }?.name
+
+    private fun selectGrinder(id: String?, name: String?) = machine.execute(MachineCommand.SetActiveGrinder(id, name))
 
     // ── Maintenance — see [MaintenanceController] ───────────────────────────
 

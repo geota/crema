@@ -37,8 +37,7 @@ async function restore(jsonl: string, mode: WebMode) {
 	return runRestore(prepared, mode, { expected }, {
 		singletons: webSingletons().sink,
 		locks: undefined,
-		machineWaitMs: 200,
-		progressMs: 5
+		machineWaitMs: 200
 	});
 }
 

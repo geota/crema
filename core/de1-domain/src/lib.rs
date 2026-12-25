@@ -53,6 +53,7 @@
 //!   crate; custom profiles call this from the shell via the wasm /
 //!   UniFFI bridges.
 
+pub mod accessory_links;
 pub mod app_settings;
 pub mod archive_plan;
 pub mod auto_tare;

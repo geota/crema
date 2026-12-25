@@ -1821,6 +1821,13 @@ pub fn bag_prompt_shows_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::bag_prompt_shows_json(&input_json).map_err(crema_err)
 }
 
+/// The longest a shot keeps the dose scale, grinder and milk thermometer from
+/// connecting, ms (#884).
+#[uniffi::export]
+pub fn accessory_shot_hold_max_ms() -> u32 {
+    de1_domain::accessory_links::SHOT_HOLD_MAX_MS
+}
+
 /// How long a new empty-bag prompt ignores taps, ms (#620).
 #[uniffi::export]
 pub fn bag_prompt_arm_ms() -> u32 {
@@ -8059,6 +8066,26 @@ pub fn mqtt_link_constants_json() -> String {
 #[must_use]
 pub fn mqtt_retry_delay_s(attempt: u32) -> u32 {
     de1_mqtt::mqtt_retry_delay_s(attempt)
+}
+
+/// The client id every Crema connects to the broker with for this DE1. See
+/// [`de1_mqtt::mqtt_client_id`].
+///
+/// # Errors
+///
+/// When the machine id isn't valid.
+#[uniffi::export]
+pub fn mqtt_client_id(machine_id: String) -> Result<String, CremaError> {
+    de1_mqtt::mqtt_client_id(&machine_id).map_err(CremaError::from)
+}
+
+/// Seconds before the next MQTT connect after a session dropped, or `None` to
+/// wait for the DE1: another Crema publishes it. See
+/// [`de1_mqtt::mqtt_after_drop`].
+#[uniffi::export]
+#[must_use]
+pub fn mqtt_after_drop(reason: Option<u8>, has_de1: bool, attempt: u32) -> Option<u32> {
+    de1_mqtt::mqtt_after_drop(reason, has_de1, attempt)
 }
 
 #[cfg(test)]

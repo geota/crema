@@ -6,7 +6,8 @@
  *
  * - **Only the fields that changed**, never the row: put back on the row as
  *   the store holds it then, so whatever landed meanwhile on another field
- *   (a run link, a bag's debit) stays.
+ *   (a run link, a bag's debit) stays. `metadata`'s fields count one by one:
+ *   a rating doesn't bring old notes back.
  * - **Keys of its own**, `crema.history.sqlite.edit.<shot id>`: the owner's
  *   drain of new shots inserts a row only if its id is absent, and would
  *   drop an edit as already there. The history store writes these itself.
@@ -17,10 +18,15 @@ import { rowOf, type RowRecord } from './history-db';
 import type { StoredShot } from './model';
 import type { ShotSummary } from '#lib/core/crema-core.js';
 
-/** The top-level fields an edit set, and those it removed. */
-export interface RowEdit {
+/** The fields an edit set, and those it removed. */
+interface FieldEdit {
 	set: Record<string, unknown>;
 	unset: string[];
+}
+
+/** A row's top-level fields, and `metadata`'s own. */
+export interface RowEdit extends FieldEdit {
+	metadata?: FieldEdit;
 }
 
 /** `shot`'s fields as its row keeps them: no heavy part, and no summary or `record`, which follow the curve. */
@@ -29,10 +35,7 @@ function fieldsOf(shot: StoredShot): Record<string, unknown> {
 	return fields;
 }
 
-/** What changed from `base` to `shot`; null for nothing. */
-export function editBetween(base: StoredShot, shot: StoredShot): RowEdit | null {
-	const was = fieldsOf(base);
-	const now = fieldsOf(shot);
+function fieldsBetween(was: Record<string, unknown>, now: Record<string, unknown>): FieldEdit | null {
 	const set: Record<string, unknown> = {};
 	const unset: string[] = [];
 	for (const key of new Set([...Object.keys(was), ...Object.keys(now)])) {
@@ -43,11 +46,25 @@ export function editBetween(base: StoredShot, shot: StoredShot): RowEdit | null 
 	return unset.length || Object.keys(set).length ? { set, unset } : null;
 }
 
-/** `shot` with `edit` put back on it. */
-export function withEdit(shot: StoredShot, edit: RowEdit): StoredShot {
-	const next = { ...shot, ...edit.set, id: shot.id } as StoredShot & Record<string, unknown>;
+function withFields<T extends object>(on: T, edit: FieldEdit): T {
+	const next = { ...on, ...edit.set } as T & Record<string, unknown>;
 	for (const key of edit.unset) delete next[key];
 	return next;
+}
+
+/** What changed from `base` to `shot`; null for nothing. */
+export function editBetween(base: StoredShot, shot: StoredShot): RowEdit | null {
+	const { metadata: was = {}, ...wasRow } = fieldsOf(base);
+	const { metadata: now = {}, ...nowRow } = fieldsOf(shot);
+	const row = fieldsBetween(wasRow, nowRow);
+	const metadata = fieldsBetween(was as Record<string, unknown>, now as Record<string, unknown>);
+	return row || metadata ? { ...(row ?? { set: {}, unset: [] }), ...(metadata ? { metadata } : {}) } : null;
+}
+
+/** `shot` with `edit` put back on it. */
+export function withEdit(shot: StoredShot, edit: RowEdit): StoredShot {
+	const next = { ...withFields(shot, edit), id: shot.id };
+	return edit.metadata ? { ...next, metadata: withFields(next.metadata, edit.metadata) } : next;
 }
 
 const keyOf = (id: string): string => EDIT_KEY_PREFIX + id;
@@ -102,9 +119,16 @@ export function keptEdits(storage: JournalStorage): Map<string, { edit: RowEdit;
 function parse(text: string): RowEdit | null {
 	try {
 		const v = JSON.parse(text);
-		if (v?.v !== 1 || !v.set || typeof v.set !== 'object' || !Array.isArray(v.unset)) return null;
-		return { set: v.set, unset: v.unset.filter((k: unknown) => typeof k === 'string') };
+		const row = v?.v === 1 ? fields(v) : null;
+		if (!row) return null;
+		const metadata = fields(v.metadata);
+		return metadata ? { ...row, metadata } : row;
 	} catch {
 		return null;
 	}
+}
+
+function fields(v: { set?: unknown; unset?: unknown } | undefined): FieldEdit | null {
+	if (!v?.set || typeof v.set !== 'object' || !Array.isArray(v.unset)) return null;
+	return { set: v.set as Record<string, unknown>, unset: v.unset.filter((k: unknown) => typeof k === 'string') };
 }

@@ -154,7 +154,7 @@ describe('MqttRuntime', () => {
 
 	it("runs the bound DE1's commands", async () => {
 		const c = await linked(1);
-		expect(opts[0].clientId).toBe('crema-web-1234');
+		expect(opts[0].clientId).toBe('crema-1234');
 		expect(c.lastState('1234')).toMatchObject({ connected: true });
 		await command(c, '1234');
 		expect(powered).toEqual([true]);
@@ -187,7 +187,7 @@ describe('MqttRuntime', () => {
 		// Then the link moves to the connected DE1's id.
 		await vi.advanceTimersByTimeAsync(3000);
 		const next = await linked(2);
-		expect(opts[1].clientId).toBe('crema-web-5678');
+		expect(opts[1].clientId).toBe('crema-5678');
 		expect(c.ended).toBe(true);
 		expect(next.lastState('5678')).toMatchObject({ connected: true });
 		await command(next, '5678');
@@ -247,7 +247,7 @@ describe('MqttRuntime', () => {
 		const next = await linked(2);
 		await command(next, '1234');
 		expect(powered).toEqual([true]);
-		// Another tab turns commands off: refused here at once.
+		// Commands turned off: refused at once.
 		settings.set({ publish: { ...settings.current.publish, commands: false } });
 		await command(next, '1234');
 		expect(powered).toEqual([true]);
@@ -351,5 +351,79 @@ describe('MqttRuntime', () => {
 		expect(c.lastState('1234')).toMatchObject({ connected: false });
 		await command(c, '1234');
 		expect(powered).toEqual([]);
+	});
+
+	describe('another Crema has the DE1 and took the session (#1351)', () => {
+		async function takenOver(): Promise<FakeClient> {
+			const c = await linked(1);
+			snap = { ...INITIAL_SNAPSHOT, de1State: 'idle' };
+			c.emit('disconnect', { reasonCode: 0x8e });
+			c.emit('close');
+			await vi.advanceTimersByTimeAsync(0);
+			expect(runtime.waiting).toBe('takenOver');
+			return c;
+		}
+
+		it('waits for the DE1, then publishes again', async () => {
+			await takenOver();
+			await vi.advanceTimersByTimeAsync(600_000);
+			expect(clients).toHaveLength(1);
+			snap = de1(1234);
+			await vi.advanceTimersByTimeAsync(3_000);
+			const next = await linked(2);
+			expect(runtime.waiting).toBeNull();
+			expect(opts[1].clientId).toBe('crema-1234');
+			expect(next.lastState('1234')).toMatchObject({ connected: true });
+		});
+
+		it('connects for no settings change and no Reconnect, and keeps the change', async () => {
+			await takenOver();
+			settings.set({ publish: { ...settings.current.publish, includeNames: false } });
+			await runtime.apply(false, true);
+			// Through a wait of another kind, too.
+			settings.set({ url: 'nonsense' });
+			await vi.advanceTimersByTimeAsync(0);
+			expect(runtime.waiting).toBe('address');
+			await vault.save(PASSWORD, false, 'ws://192.168.1.99:1884/');
+			settings.set({ url: 'ws://192.168.1.99:1884' });
+			await vi.advanceTimersByTimeAsync(5_000);
+			expect(runtime.waiting).toBe('takenOver');
+			expect(clients).toHaveLength(1);
+			snap = de1(1234);
+			await vi.advanceTimersByTimeAsync(3_000);
+			await linked(2);
+		});
+
+		it("leaves the other's entities alone when turned off, and stays off the broker when turned on", async () => {
+			const c = await takenOver();
+			c.published = [];
+			settings.set({ enabled: false });
+			await vi.advanceTimersByTimeAsync(0);
+			expect(runtime.waiting).toBeNull();
+			settings.set({ enabled: true });
+			await vi.advanceTimersByTimeAsync(5_000);
+			expect(runtime.waiting).toBe('takenOver');
+			expect(c.published).toEqual([]);
+			expect(clients).toHaveLength(1);
+		});
+
+		it('gives a tab with the DE1 its session back', async () => {
+			const c = await linked(1);
+			c.emit('disconnect', { reasonCode: 0x8e });
+			c.emit('close');
+			await vi.advanceTimersByTimeAsync(2_000);
+			await linked(2);
+			expect(runtime.waiting).toBeNull();
+		});
+
+		it("ends a command's authority at once", async () => {
+			const c = await linked(1);
+			await command(c, '1234');
+			const [first] = authority;
+			c.emit('disconnect', { reasonCode: 0x8e });
+			expect(first()).toBe(false);
+			await command(c, '1234');
+			expect(powered).toEqual([true]);
+		});
 	});
 });

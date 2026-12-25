@@ -8752,7 +8752,11 @@ data class MqttLinkConstants (
 	/// [`COMMANDS_OFF`].
 	val commandsOff: String,
 	/// [`BUSY`].
-	val busy: String
+	val busy: String,
+	/// [`ANOTHER_PUBLISHES`].
+	val anotherPublishes: String,
+	/// [`ANOTHER_PUBLISHES_HINT`].
+	val anotherPublishesHint: String
 )
 
 /// [`mqtt_machine_id_json`]'s request.

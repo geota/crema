@@ -29,7 +29,6 @@ import type {
 import { BrewStepKind, PickerLayout, PickerRole, StepAdvance } from '#lib/core/crema-core.js';
 import type { RecipeLibraryQuery, RecipeLibraryView, RecipePickerView, RunDetailRecipe } from '#lib/core/crema-core.js';
 import {
-	followOtherTabs,
 	isJsonObject,
 	noteStoreHealth,
 	readStore,
@@ -297,19 +296,6 @@ export class RecipeStore {
 		this.load();
 		const notice = readStore<{ count: number }>(MIGRATION_NOTICE_KEY, { what: 'recipe notice', valid: isNotice });
 		this.migrationNotice = notice.kind === 'loaded' ? notice.value.count : null;
-		// Another tab's library is taken, not written back over (#333).
-		followOtherTabs(RECIPES_KEY, Array.isArray, (v) => {
-			this.rows = (v as unknown[]).filter(isRow);
-		});
-		followOtherTabs(BUILTIN_LAST_USED_KEY, isTimes, (v) => {
-			this.builtinLast = v as Record<string, number>;
-		});
-		followOtherTabs(HIDDEN_KEY, Array.isArray, (v) => {
-			this.hidden = v as string[];
-		});
-		followOtherTabs(MIGRATION_NOTICE_KEY, isNotice, (v) => {
-			this.migrationNotice = (v as { count: number }).count;
-		});
 	}
 
 	/** Hide the migration notice, everywhere it shows. */

@@ -17,6 +17,7 @@ import coffee.crema.visualizer.DEFAULT_VISUALIZER_SYNC_PREFS
 import coffee.crema.visualizer.storedShotFromBackupJson
 import coffee.crema.visualizer.wireShotJson
 import kotlinx.serialization.KSerializer
+import coffee.crema.beans.savedOver
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
@@ -125,7 +126,7 @@ internal fun maintenanceIsFresh(state: MaintenanceState, json: Json): Boolean {
  */
 internal class BackupSnapshot(
     val customs: List<String>,
-    val state: MainUiState,
+    state: MainUiState,
     val pinned: Set<String>,
     val hidden: Set<String>,
     val prefs: AppPrefs,
@@ -152,11 +153,23 @@ internal class BackupSnapshot(
     private val base: coffee.crema.history.HistorySource by lazy { source ?: coffee.crema.history.ShotsDbSource(shots, full) }
     private var opened: Pair<String?, coffee.crema.history.ShotWalk>? = null
 
+    /** The state the backup reads: from [openWalk] on, its bags' weights are those of the walk's own cut (X70). */
+    @Volatile var state: MainUiState = state
+        private set
+
     /** Open the history walk now, at the capture boundary the bags were read
      *  at (#1033 D), its write mark first (a mark never newer than the rows):
      *  the stream's first walk is this one. Blocking. */
     fun openWalk() = synchronized(this) {
-        if (opened == null) opened = base.writeMark() to base.openWalk()
+        if (opened == null) {
+            val mark = base.writeMark()
+            val walk = base.openWalk()
+            opened = mark to walk
+            walk.exportBags()?.let { bags ->
+                val beans = state.beans.withTombstones()
+                state = state.copy(beans = beanViewOf(beans.savedOver(beans, bags)))
+            }
+        }
     }
 
     /** Close a walk [openWalk] opened that no stream took. */

@@ -74,6 +74,16 @@ open class MqttCoreBridges {
         return coreJson.decodeFromString(Publication.serializer().nullable, coffee.crema.core.mqttCommandRefusedJson(request))
     }
 
+    /** The one client id every Crema uses for this DE1: the broker keeps one session for it (#1351). */
+    fun clientId(machineId: String): String = coffee.crema.core.mqttClientId(machineId)
+
+    /**
+     * Seconds before the next connect once a session dropped, or null to stay
+     * off the broker until this device has the DE1: another Crema publishes it.
+     */
+    fun afterDropS(reason: Int?, hasDe1: Boolean, attempt: Int): Int? =
+        coffee.crema.core.mqttAfterDrop(reason?.toUByte(), hasDe1, attempt.coerceAtLeast(0).toUInt())?.toInt()
+
     /** The settings the core accepts, or why not. */
     open fun check(settings: MqttSettings): String? =
         runCatching { coffee.crema.core.mqttSettingsCheckJson(coreJson.encodeToString(MqttSettings.serializer(), settings)) }

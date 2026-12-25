@@ -449,6 +449,9 @@ internal object VmHarness {
     }
 
     /** The VM's [MaintenanceController], found by type. */
+    /** Until what shots take from their bags has landed: a weight changes with the row's write (X70). */
+    fun settleBags(vm: MainViewModel) = idleUntil("the bags") { library(vm).bagsSettledForTest }
+
     fun maintenance(vm: MainViewModel): MaintenanceController {
         val field = MainViewModel::class.java.declaredFields.singleOrNull { it.type == MaintenanceController::class.java }
             ?: error("MainViewModel no longer holds exactly one MaintenanceController field: update VmHarness.maintenance")

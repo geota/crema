@@ -130,6 +130,7 @@
 		showsEmptyBagBanner,
 		type Bean,
 		type Roaster, activateBean } from '#lib/bean/index.js';
+	import { selectBag } from '#lib/bean/activate.js';
 	import { scoreMap, searchBeans } from '#lib/bean/search.js';
 	import type { GrinderChoice, LastGrind } from '#lib/bean/grinder.js';
 	import { grinderRowViews, grindView } from '#lib/brew/grind-view.js';
@@ -1197,7 +1198,8 @@
 		);
 		if (plan.apply && !(await pickDialIn(plan))) return;
 		await applyDialInPlan(plan, {
-			activateBean,
+			// A part of the plan's one pick (`pickDialIn`): the gate isn't asked again.
+			activateBean: selectBag,
 			activateGrinder: (id) => beanLibrary.setActiveGrinder(id),
 			loadProfile: (id) => {
 				const profile = profileStore.get(id);

@@ -56,7 +56,7 @@
  * map this onto their own state enums and the UI's enabled rules.
  */
 import { waitForAdvertisement } from './advertisements';
-import { withConnectGate } from './connect-gate';
+import { shotHoldOver, withConnectGate, type ConnectRole } from './connect-gate';
 import type { De1Transport } from './de1-transport';
 import {
 	reconnectTimelines,
@@ -325,7 +325,7 @@ export class BleDevice implements De1Transport {
 	 */
 	private readonly gattQueue = new GattQueue();
 	private readonly connectAbort = new AbortController();
-	private connectPriority = false;
+	private connectRole: ConnectRole = 'cup-scale';
 	private serviceUuids: readonly string[] = [];
 
 	/**
@@ -587,9 +587,9 @@ export class BleDevice implements De1Transport {
 		this.timelineExpectsPostConnect = expectPostConnect;
 	}
 
-	/** Give the DE1 priority when it and another device are waiting to connect. */
-	prioritizeConnect(): void {
-		this.connectPriority = true;
+	/** Whose link this is, for the shared connect slot: the cup scale's unless set. */
+	setConnectRole(role: ConnectRole): void {
+		this.connectRole = role;
 	}
 
 	/**
@@ -698,7 +698,7 @@ export class BleDevice implements De1Transport {
 				// replacement connect and interfere with its shared link (audit r10 L-1).
 				this.assertLive();
 				try {
-					await withConnectGate(this.connectPriority, () => this.connectAndDiscover(gatt, services));
+					await withConnectGate(this.connectRole, this.connectAbort.signal, () => this.connectAndDiscover(gatt, services));
 					return;
 				} catch (error) {
 					this.assertLive();
@@ -1173,6 +1173,14 @@ export class BleDevice implements De1Transport {
 			if (this.userDisconnected) {
 				this.reconnecting = false;
 				return;
+			}
+			// An accessory's search shares the radio with a running shot too.
+			if (kickedBy === null && this.connectRole === 'accessory') {
+				({ kickedBy } = await this.waitOrKick(shotHoldOver));
+				if (this.userDisconnected) {
+					this.reconnecting = false;
+					return;
+				}
 			}
 			let missedAdvertisement = false;
 			if (

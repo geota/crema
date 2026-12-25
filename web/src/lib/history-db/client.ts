@@ -33,10 +33,7 @@
  *   from 1 s to 60 s (N1); it queues for the lock.
  * - **Pending journal** (M5): a capture journals its row with its write's
  *   seq, before the write goes (F2). The owner tab drains the journal
- *   (`pending.ts`) when its Worker gets the lock, when a client says hello, and
- *   on a `storage` event.
- * - **The flip** (N4): a stage-1 tab that hears it calls `onFlipped`, and the
- *   shell reloads when it may.
+ *   (`pending.ts`) when its Worker gets the lock and when a client says hello.
  * - **Factory reset** (S10): {@link HistoryDbClient.stop} closes, pauses and
  *   releases before any removal, and never takes the lock again.
  */
@@ -150,11 +147,6 @@ export interface ClientOptions {
 	events?: PageEvents;
 	tab?: string;
 	now?(): number;
-	/**
-	 * A stage-1 tab heard the flip (SPEC §11): `history.db` is the truth now,
-	 * so it must stop writing the P3 store and reload (N4).
-	 */
-	onFlipped?(): void;
 	/** The page's timers (the tests freeze them with the tab). */
 	timers?: Timers;
 }
@@ -238,7 +230,6 @@ export class HistoryDbClient {
 	#restartWait = RESTART_FIRST_MS;
 	#restartTimer: unknown = null;
 	#workerStartedAt = 0;
-	#flipped = false;
 	readonly #diagnostics: string[] = [];
 	readonly #unreadable = new Set<string>();
 	#drainAgain = false;
@@ -760,13 +751,6 @@ export class HistoryDbClient {
 				this.#answered(m.owner, m.owner.tab === this.tab);
 				this.#resendAll();
 				return;
-			case 'flipped':
-				// N4: only a stage-1 tab acts; a stage-2 tab already reads history.db.
-				if (this.#o.stage === 1 && !this.#flipped) {
-					this.#flipped = true;
-					this.#o.onFlipped?.();
-				}
-				return;
 			case 'gone':
 				this.#dropOnce((to) => to === m.owner.tab);
 				if (this.#status.owner?.tab === m.owner.tab) {
@@ -1051,9 +1035,6 @@ export class HistoryDbClient {
 				this.#clearIdle();
 				this.acquire();
 			}
-		});
-		on('storage', (e: { key?: string | null }) => {
-			if (this.#o.stage === 2 && this.#status.ownerHere && e.key?.startsWith(PENDING_KEY_PREFIX)) void this.#drain();
 		});
 	}
 

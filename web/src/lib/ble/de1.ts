@@ -318,7 +318,7 @@ export class De1Manager {
 		}
 		this.sessionId = device.id;
 		this.modelTried = new Set();
-		if (device instanceof BleDevice) device.prioritizeConnect();
+		if (device instanceof BleDevice) device.setConnectRole('de1');
 		// Reconnect episodes are recorded as "DE1"; READY waits for the
 		// post-connect profile sync (CremaApp marks it).
 		device.setReconnectTimeline?.('DE1', true);
