@@ -423,7 +423,7 @@ class RecipeRunVmTest {
         val controller = VmHarness.library(vm)
         VmHarness.onMain("the cup's checkpoint") { controller.recipeCheckpoint(60_000, System.currentTimeMillis()) }
         VmHarness.idleUntil("written") { controller.recipeInputSettled }
-        assertFalse(controller.recipeLibraryBlockedForTest)
+        assertFalse(controller.recipeWaits)
         assertFalse(run(vm).stopped)
         assertTrue(arm(vm, "recipe:example-ended"), "the next arm lands")
     }
@@ -667,7 +667,7 @@ class RecipeRunVmTest {
         }
         assertTrue(act(vm, RunActionKind.Pause))
         VmHarness.idleUntil("the failed round") { !fail && library.recipeDrainIdleForTest }
-        assertTrue(library.recipeLibraryBlockedForTest)
+        assertTrue(library.recipeWaits)
         assertEquals(emptyList(), written.toList())
         VmHarness.advanceUntil("the change written") { library.recipeInputSettled && library.recipeDrainIdleForTest }
         assertEquals(1, written.size, "written once")

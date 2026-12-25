@@ -9785,6 +9785,13 @@ export interface RecipeGrinderPick {
 	unreadable?: string;
 }
 
+/** One icon a person can pick for a recipe. */
+export interface RecipeIconChoice {
+	/** What `SetIcon` stores, and [`recipe_icon`] draws. */
+	name: string;
+	label: string;
+}
+
 /** One path of a drawing. */
 export interface RecipeIconLayer {
 	/** SVG path data, in the drawing's box. */
@@ -9817,6 +9824,13 @@ export interface RecipeIconDrawing {
 	clip?: string;
 	/** Painted in order. */
 	layers: RecipeIconLayer[];
+}
+
+/** A section of the icon picker. */
+export interface RecipeIconGroup {
+	title: string;
+	sub: string;
+	icons: RecipeIconChoice[];
 }
 
 /** A run's phase. */

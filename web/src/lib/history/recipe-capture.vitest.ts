@@ -1222,7 +1222,7 @@ test('an Undo the storage can\'t take is refused, and taken once there is room',
 
 // ── The library and other writers ──────────────────────────────────────────
 
-test('ordinary library writes wait while a change is written, and go on after', async () => {
+test('the library changes at once while a change is written, and its weights stay history\'s', async () => {
 	const f = await fixture();
 	try {
 		await f.open();
@@ -1231,39 +1231,18 @@ test('ordinary library writes wait while a change is written, and go on after', 
 		arm(f);
 		f.coordinator.wake();
 		await settle();
-		expect(ordinaryLibraryWritable()).toBe(false);
-		expect(() => f.library.toggleFavourite('bean:example')).toThrow('Local recipe capture is committing');
-		const edit = f.coordinator.ordinaryLibraryEffect(() => f.library.toggleFavourite('bean:example'));
-		await settle();
-		expect(f.library.getBean('bean:example')?.favourite).toBe(false);
+		expect(f.coordinator.holdingIdle).toBe(false);
+		f.library.storeBagFromCore({ ...f.library.getBean('bean:example')!, name: 'Renamed bag', remaining: 22 });
+		f.library.toggleFavourite('bean:example');
+		const changed = { name: 'Renamed bag', favourite: true, remaining: 40 };
+		expect(stored().beans[0]).toMatchObject(changed);
 		free();
-		await Promise.all([edit, settle()]);
-		expect(f.library.getBean('bean:example')?.favourite).toBe(true);
+		await settle();
+		expect(stored().beans[0]).toMatchObject(changed);
 	} finally { await f.close(); }
 });
 
-test('a library change after a wait goes on the bag as another tab left it, and its weight stays history\'s', async () => {
-	const f = await fixture();
-	try {
-		await f.open();
-		bag(f, 40);
-		const free = f.stick();
-		arm(f);
-		f.coordinator.wake();
-		await settle();
-		const edit = f.coordinator.ordinaryLibraryEffect(() => {
-			f.library.storeBagFromCore({ ...f.library.getBean('bean:example')!, name: 'Renamed bag' });
-		});
-		// Another tab's edit, with no storage event delivered here.
-		const env = stored();
-		localStorage.setItem(LIBRARY, JSON.stringify({ ...env, beans: env.beans.map((b) => ({ ...b, favourite: true, remaining: 22 })) }));
-		free();
-		await Promise.all([edit, settle()]);
-		expect(f.library.getBean('bean:example')).toMatchObject({ name: 'Renamed bag', favourite: true, remaining: 40 });
-	} finally { await f.close(); }
-});
-
-test('a change the inbox can\'t take keeps ordinary writers out until it is stored', async () => {
+test('a change the inbox can\'t take keeps the history owner\'s writes out until it is stored, and never the library', async () => {
 	const f = await fixture();
 	try {
 		await f.open();
@@ -1276,12 +1255,13 @@ test('a change the inbox can\'t take keeps ordinary writers out until it is stor
 		arm(f);
 		f.coordinator.wake();
 		await settle();
-		expect(ordinaryLibraryWritable(), 'before the inbox has answered').toBe(false);
+		expect(f.coordinator.holdingIdle, 'before the inbox has answered').toBe(false);
+		expect(ordinaryLibraryWritable()).toBe(true);
 		refuse();
 		await settle();
 		expect(f.coordinator.holdsChanges).toBe(true);
 		expect(await f.inbox.entries()).toEqual([]);
-		expect(ordinaryLibraryWritable()).toBe(false);
+		expect(ordinaryLibraryWritable()).toBe(true);
 		expect(f.coordinator.holdingIdle).toBe(false);
 		const other = await locks.forCtx('history-owner').request(RECIPE_CAPTURE_LOCK, { mode: 'shared', ifAvailable: true }, async (lock) => lock !== null);
 		expect(other, 'the history owner is kept out by the lock').toBe(false);

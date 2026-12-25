@@ -567,6 +567,11 @@
 				// Remaining and the size are set only when the person changed one here.
 				if (remainingTouched || draftRecord.bagSize !== base.bagSize) {
 					const set = await setBags(library, weighed, () => write(true), getHistoryStore());
+					if (set === 'waiting') {
+						// Nothing is saved, and the page stays open: a moment later all of it is.
+						toast.error(BAG_NOT_SET.waiting);
+						return;
+					}
 					if (set !== 'set') {
 						// The rest of the bag is saved.
 						write(false);
