@@ -336,6 +336,25 @@ describe('RecipeDocEditor', () => {
 		expect(getRecipeStore().doc(doc.id)).not.toBeNull();
 	});
 
+	it('leaving a new recipe asks only once it holds something (#602)', async () => {
+		const cancel = (root: HTMLElement) => [...root.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Cancel')!.click();
+		let root = open(blankRecipeDoc(mintRecipeId(), 1), true);
+		expect(saveBtn(root).disabled, 'nothing to save either').toBe(true);
+		cancel(root);
+		await tick();
+		expect(getActiveDialog()).toBeNull();
+		expect(onClose).toHaveBeenCalledOnce();
+
+		unmount(component!);
+		document.body.innerHTML = '';
+		onClose.mockReset();
+		root = open(v60(), true);
+		cancel(root);
+		await tick();
+		expect(getActiveDialog()).not.toBeNull();
+		expect(onClose).not.toHaveBeenCalled();
+	});
+
 	it('leaving with changes asks once; keeping them stays open', async () => {
 		const root = open(v60());
 		steps(root)[0].querySelector<HTMLButtonElement>('[data-testid="recipe-step-remove"]')!.click();

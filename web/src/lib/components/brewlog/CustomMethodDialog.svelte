@@ -21,6 +21,7 @@
 		labelErrorText,
 		styleSeeds
 	} from '#lib/brew/custom-methods.svelte.js';
+	import { confirmDiscardChanges, guardUnsavedChanges, sameRecord } from '#lib/beans/unsaved-guard.js';
 	import MethodMark from './MethodMark.svelte';
 
 	let {
@@ -66,6 +67,19 @@
 			: []
 	);
 
+	/** What the user fills in, as it opened and now: closing asks when they differ. */
+	const form = () => ({ label, style, icon, dose, water, temp });
+	const opened = form();
+	const changed = $derived(!sameRecord(form(), opened));
+	const guard = guardUnsavedChanges(() => changed);
+
+	/** Every way out but Save. */
+	async function requestClose(): Promise<void> {
+		if (changed && !(await confirmDiscardChanges())) return;
+		guard.release();
+		onClose();
+	}
+
 	const check = $derived(store.validate(label, base?.id));
 	const error = $derived(labelErrorText(check.error));
 
@@ -98,14 +112,16 @@
 			seedTempC: temp != null && temp !== (s.seedTempC ?? null) ? temp : null
 		};
 		const saved = base ? store.update(base.id, draft) : store.create(draft);
-		if (saved) onSave(saved);
+		if (!saved) return;
+		guard.release();
+		onSave(saved);
 	}
 
 	function onKey(e: KeyboardEvent): void {
 		if (e.key === 'Escape') {
 			e.preventDefault();
 			e.stopPropagation();
-			onClose();
+			void requestClose();
 		} else if (e.key === 'Enter' && (e.target as HTMLElement)?.tagName === 'INPUT') {
 			e.preventDefault();
 			save();
@@ -115,7 +131,7 @@
 
 <div
 	class="cm-scrim"
-	onclick={onClose}
+	onclick={requestClose}
 	onkeydown={onKey}
 	role="button"
 	tabindex="-1"
@@ -135,7 +151,7 @@
 			<div class="t-eyebrow">Your methods</div>
 			<h2 class="cm-title" id="cm-title">{base ? 'Edit method' : 'Add a method'}</h2>
 		</div>
-		<button class="cm-x" onclick={onClose} aria-label="Close">
+		<button class="cm-x" onclick={requestClose} aria-label="Close">
 			<XIcon aria-hidden="true" />
 		</button>
 	</header>
@@ -245,7 +261,7 @@
 	</div>
 
 	<footer class="cm-foot">
-		<button class="cm-btn cm-btn-ghost" onclick={onClose}>Cancel</button>
+		<button class="cm-btn cm-btn-ghost" onclick={requestClose}>Cancel</button>
 		<button class="cm-btn cm-btn-primary" onclick={save}>
 			<CheckIcon aria-hidden="true" />
 			{base ? 'Save' : 'Add method'}
