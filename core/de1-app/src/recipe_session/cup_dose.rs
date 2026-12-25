@@ -106,11 +106,16 @@ impl CremaCore {
         }
     }
 
-    /// The hand brew began with the cup's weigh. With Shot steps after it,
-    /// the weigh is used up now, so none of them runs the brew's dose.
+    /// Once the hand brew has begun with the cup's weigh, or a flow passed it
+    /// over: with Shot steps in the recipe the weigh is used up, so none of
+    /// them runs the brew's dose. Whatever can move the run on calls it (an
+    /// input, a flow's start, a flow's end); it reads the run, not what moved
+    /// it, and a weigh used up already stays as it is.
     pub(crate) fn recipe_brew_began(&mut self, out: &mut crate::CoreOutput) {
         let uses_it = self.user_session.recipe_run.as_ref().is_some_and(|run| {
             run.brew_dose_step().is_some()
+                && matches!(run.phase(), RunPhase::Running | RunPhase::Paused)
+                && !run.brew_dose_open()
                 && run
                     .doc()
                     .steps
@@ -119,6 +124,7 @@ impl CremaCore {
         });
         if uses_it && let Some(seq) = self.user_session.recipe_reading_seq {
             let now = self.clock;
+            self.cup_drop_expired_weigh(seq);
             let o = self.cup_spend_reading(seq, now);
             out.events.extend(o.events);
             out.commands.extend(o.commands);

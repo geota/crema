@@ -448,9 +448,18 @@ internal object VmHarness {
         return field.get(vm) as LibraryController
     }
 
+    /**
+     * Until what shots take from their bags has landed: a weight changes with
+     * the row's write (X70). That write ends on IO, perhaps just after the
+     * looper was idled, and the screens' copy ([MainViewModel.ui]) then still
+     * shows the weight before it: so the looper idles once more, as in [onMain].
+     */
+    fun settleBags(vm: MainViewModel) {
+        idleUntil("the bags") { library(vm).bagsSettledForTest }
+        idle()
+    }
+
     /** The VM's [MaintenanceController], found by type. */
-    /** Until what shots take from their bags has landed: a weight changes with the row's write (X70). */
-    fun settleBags(vm: MainViewModel) = idleUntil("the bags") { library(vm).bagsSettledForTest }
 
     fun maintenance(vm: MainViewModel): MaintenanceController {
         val field = MainViewModel::class.java.declaredFields.singleOrNull { it.type == MaintenanceController::class.java }

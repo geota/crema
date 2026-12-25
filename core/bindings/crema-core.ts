@@ -10463,7 +10463,8 @@ export interface ResolvedStep {
 	 */
 	waterG?: number;
 	/**
-	 * A Shot step's target grams out: its grams target, else its ratio ×
+	 * A Shot step's target grams out: what the DE1 is told
+	 * ([`ResolveCup::shot_targets`]), else its grams target, else its ratio ×
 	 * its dose (or this cup's); `None` = the profile's. Its measured yield
 	 * instead feeds subsequent × shot Water steps.
 	 */
