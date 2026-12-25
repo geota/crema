@@ -7,12 +7,16 @@ import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest';
 import { blankBean } from '#lib/bean/model.js';
 import { BeanLibraryStore } from '#lib/bean/store.svelte.js';
 import type { WaitingDebit } from '#lib/history-db/protocol.js';
+import { pendingKey } from '#lib/history-db/pending.js';
 import { Env, openTab, type Tab } from '#lib/history-db/test-kit.js';
 import { freshFile, memoryDetails, memoryDisk } from '#lib/history-source/sqlite-kit.js';
 import { SqliteSource } from '#lib/history-source/sqlite.js';
 import { advance, drive } from '#lib/state/local-recipe-kit.js';
+import { createRecipeInbox, createRecipeRefused } from '#lib/history-db/recipe-capture.js';
 import { initTestWasm } from '#lib/testing/test-init.js';
+import { CremaBridge } from '#lib/wasm/de1_wasm.js';
 import { HistoryBags, bagsSettable, setBags } from './history-bags.js';
+import { RecipeCaptureCoordinator } from './recipe-capture.js';
 import { freshStorage } from './idb-test-kit.js';
 import type { StoredShot } from './model.js';
 import { saveShotEdits } from './shot-edits.js';
@@ -62,6 +66,8 @@ async function setup() {
 	localStorage.setItem(LIBRARY, JSON.stringify({ schemaVersion: 1, beans: [bean('a', 100), bean('b', 50)], roasters: [] }));
 	/** Keys that can't be written: a full localStorage. */
 	const full = { of: (_key: string): boolean => false };
+	/** After each write and removal a page makes in the journal. */
+	const journal = { after: (_key: string) => {} };
 	const set = localStorage.setItem.bind(localStorage);
 	vi.spyOn(localStorage, 'setItem').mockImplementation((k, v) => {
 		if (full.of(k)) throw new DOMException('full', 'QuotaExceededError');
@@ -73,8 +79,8 @@ async function setup() {
 			get length() { return localStorage.length; },
 			key: (i: number) => localStorage.key(i),
 			getItem: (k: string) => localStorage.getItem(k),
-			setItem: (k: string, v: string) => { if (!dead) localStorage.setItem(k, v); },
-			removeItem: (k: string) => { if (!dead) localStorage.removeItem(k); }
+			setItem: (k: string, v: string) => { if (!dead) { localStorage.setItem(k, v); journal.after(k); } },
+			removeItem: (k: string) => { if (!dead) { localStorage.removeItem(k); journal.after(k); } }
 		};
 		const tab = openTab(env, {
 			stage: 2,
@@ -102,7 +108,7 @@ async function setup() {
 	const saved = (id = 'a') => (JSON.parse(localStorage.getItem(LIBRARY)!) as { beans: { id: string; remaining: number }[] }).beans.find((b) => b.id === id)?.remaining;
 	/** The bag's weight everywhere it is: history.db, the page, and the library as saved. */
 	const weights = async (p: Page, id = 'a') => [await held(p, id), p.library.getBean(id)?.remaining, saved(id)];
-	return { env, inbox, details, open, openStore, held, stored, saved, weights, full };
+	return { env, inbox, details, open, openStore, held, stored, saved, weights, full, journal };
 }
 
 test('a brew and what it takes land together, and the library follows', async () => {
@@ -164,7 +170,7 @@ test('a brew kept in the journal while history is away is charged once, through 
 	const { appendPending, pendingTakes } = await import('#lib/history-db/pending.js');
 	appendPending(localStorage, JSON.stringify({ ...shot('shot:1'), debitNow: NEW }));
 	appendPending(localStorage, { shotId: 'shot:2', beanId: 'b', doseG: 10 });
-	expect(pendingTakes(localStorage)).toBe(true);
+	expect(pendingTakes(localStorage)).not.toEqual([]);
 	expect(saved()).toBe(100);
 	for (let i = 0; i < 2; i++) {
 		const p = await open();
@@ -172,7 +178,7 @@ test('a brew kept in the journal while history is away is charged once, through 
 		expect(await weights(p)).toEqual([82, 82, 82]);
 		expect(await weights(p, 'b')).toEqual([40, 40, 40]);
 		expect(await stored(p, 'shot:1')).toMatchObject({ bagDebit: 18 });
-		expect(pendingTakes(localStorage)).toBe(false);
+		expect(pendingTakes(localStorage)).toEqual([]);
 		p.kill();
 	}
 });
@@ -272,6 +278,44 @@ test('a shot deleted while it is only in the journal has still used its coffee',
 	p.kill();
 });
 
+test('a page killed as it deletes a shot that is only in the journal: its coffee is still used', async () => {
+	const { open, weights, stored, inbox, journal } = await setup();
+	const p = await open();
+	const back = storeAway(p, inbox);
+	p.store.recordCaptured(captured(shot('shot:1')), NEW);
+	await advance(500);
+	let steps = 0;
+	journal.after = (key) => {
+		if (key !== pendingKey('shot:1')) return;
+		steps++;
+		journal.after = () => {};
+		p.kill();
+	};
+	p.store.delete('shot:1');
+	expect(steps, 'killed in the middle of it').toBe(1);
+	await advance(500);
+	back();
+	const next = await open();
+	await advance(90_000);
+	expect(await stored(next, 'shot:1')).toBeNull();
+	expect(await weights(next)).toEqual([82, 82, 82]);
+	next.kill();
+});
+
+test('a weight typed first after history let its file go is set', async () => {
+	const { open, weights } = await setup();
+	const p = await open();
+	p.tab.client.release();
+	await advance(1_000);
+	p.tab.client.acquire();
+	await advance(1_000);
+	expect(await drive(setBags(p.library, () => [{ beanId: 'a', weight: { remaining: 60, bagSize: 100 } }], () => {
+		p.library.saveEditedBean({ ...p.library.getBean('a')!, remaining: 60 }, true);
+	}, p.store))).toBe('set');
+	expect(await weights(p)).toEqual([60, 60, 60]);
+	p.kill();
+});
+
 test('a dose changed before the shot has landed is the one it takes', async () => {
 	const { open, weights, stored, inbox } = await setup();
 	const p = await open();
@@ -300,12 +344,12 @@ test('journaled shots found before the two agree: the ones that take wait there,
 	await advance(2_000);
 	expect(await stored(p, 'shot:1')).toBeNull();
 	expect(await stored(p, 'shot:2')).toBeTruthy();
-	expect(pendingTakes(localStorage)).toBe(true);
+	expect(pendingTakes(localStorage)).not.toEqual([]);
 	expect(await held(p)).toBe(100);
 	await drive(p.bags.reconcile());
 	await advance(2_000);
 	expect(await stored(p, 'shot:1')).toMatchObject({ bagDebit: 18 });
-	expect(pendingTakes(localStorage)).toBe(false);
+	expect(pendingTakes(localStorage)).toEqual([]);
 	expect(await weights(p)).toEqual([82, 82, 82]);
 	p.kill();
 });
@@ -327,13 +371,14 @@ test('an aborted pull takes its coffee once, its Undo none', async () => {
 test('a weight typed while a brew waits isn\'t set, and is once it has landed', async () => {
 	const { open, weights, inbox } = await setup();
 	const p = await open();
-	const typed = () => setBags(p.library, [{ beanId: 'a', weight: { remaining: 60, bagSize: 100 } }], () => {
+	const typed = () => setBags(p.library, () => [{ beanId: 'a', weight: { remaining: 60, bagSize: 100 } }], () => {
 		p.library.saveEditedBean({ ...p.library.getBean('a')!, remaining: 60 }, true);
 	}, p.store);
 	inbox.push('entry');
 	p.store.recordCaptured(captured(shot('shot:1')), NEW);
 	expect(await drive(typed())).toBe('waiting');
 	expect(await drive(bagsSettable(p.library, p.store))).toBe('waiting');
+	expect(p.store.waitingTakes).toBe(1);
 	expect(p.library.getBean('a')?.remaining).toBe(100);
 	inbox.length = 0;
 	await advance(60_000);
@@ -350,7 +395,7 @@ test('a restore sets every weight, and its rows take nothing', async () => {
 	await advance(200);
 	const backup = { ...shot('shot:2', 20), bagDebit: 20 };
 	const beans = [bean('a', 70)];
-	expect(await drive(setBags(p.library, [{ beanId: 'a', weight: { remaining: 70, bagSize: 100 } }], () => {
+	expect(await drive(setBags(p.library, () => [{ beanId: 'a', weight: { remaining: 70, bagSize: 100 } }], () => {
 		p.library.restoreLibrary(beans, [], false);
 	}, p.store, true))).toBe('set');
 	const source = new SqliteSource({ db: p.tab.client, details, summarize });
@@ -423,4 +468,33 @@ test('what an older version left written but not paid is charged at the first st
 	const next = await open(waiting);
 	expect(await weights(next)).toEqual([85, 85, 85]);
 	next.kill();
+});
+
+// Last: from here the page's ordinary writers need the coordinator's admission.
+test('a brew kept in the journal lands at a recipe app\'s start, by itself', async () => {
+	const { open, openStore, env, held, stored } = await setup();
+	(await open()).kill();
+	const { appendPending } = await import('#lib/history-db/pending.js');
+	appendPending(localStorage, JSON.stringify({ ...shot('shot:1'), debitNow: NEW }));
+	const { tab, store, die } = await openStore();
+	vi.stubGlobal('navigator', Object.create(navigator, { locks: { value: env.locks.forCtx(tab.ctx) } }));
+	const nothing = { read: async () => null, write: async () => {} };
+	let inbox: string | null = null;
+	const recipe = new RecipeCaptureCoordinator(
+		new CremaBridge(), tab.client, new BeanLibraryStore(),
+		createRecipeInbox({ read: async () => inbox, write: async (text) => { inbox = text; } }),
+		createRecipeRefused(nothing), { read: async () => null, remove: async () => {} }
+	);
+	try {
+		await drive(recipe.open({ monoMs: Math.floor(performance.now()), wallMs: Date.now() }, () => {}));
+		await advance(3_000);
+		expect(await stored({ tab }, 'shot:1')).toMatchObject({ bagDebit: 18 });
+		expect(await held({ tab })).toBe(82);
+		expect(store.takesWaiting).toBe(false);
+	} finally {
+		await drive(recipe.close());
+		vi.unstubAllGlobals();
+		die();
+		tab.close();
+	}
 });

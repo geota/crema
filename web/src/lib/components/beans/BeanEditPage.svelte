@@ -544,8 +544,13 @@
 				name: draftRecord.name === base.name ? base.name : draftRecord.name.trim()
 			});
 			let merged: Bean;
-			// Onto the bag as it is when this runs: a weight is set in the history
-			// first, which takes a moment.
+			// Both onto the bag as it is when they run: a weight is set in the
+			// history first, which takes a moment, and a shot may land in it.
+			const weighed = () => {
+				const now = library.getBean(base.id);
+				if (!now) throw new Error(GONE_MESSAGE);
+				return bagsOf([mergeBeanEdit(base, edited(draftRecord.roasterId), now)]);
+			};
 			const write = (setWeight: boolean): void => {
 				const now = library.getBean(base.id);
 				if (!now) throw new Error(GONE_MESSAGE);
@@ -561,7 +566,7 @@
 				merged = mergeBeanEdit(base, edited(draftRecord.roasterId), stored);
 				// Remaining and the size are set only when the person changed one here.
 				if (remainingTouched || draftRecord.bagSize !== base.bagSize) {
-					const set = await setBags(library, bagsOf([merged]), () => write(true), getHistoryStore());
+					const set = await setBags(library, weighed, () => write(true), getHistoryStore());
 					if (set !== 'set') {
 						// The rest of the bag is saved.
 						write(false);

@@ -1248,6 +1248,29 @@ test('a new bag history could not be told of is told before a shot takes from it
 	} finally { await f.close(); }
 });
 
+test('a new bag the library couldn\'t be saved with is still there after a shot from it, which lands', async () => {
+	const f = await fixture();
+	let room = () => {};
+	try {
+		await onShotStep(f);
+		room = fullStorage();
+		f.library.upsertBean({ ...blankBean('bean:new'), name: 'New bag', bagSize: 100, remaining: 100 });
+		f.core.set_shot_selections(JSON.stringify({ bean: { beanId: 'bean:new', name: 'New bag' } }));
+		await settle();
+		expect(stored().beans.map((b) => b.id)).toEqual(['bean:example']);
+		await shot(f, 3);
+		expect(await f.inbox.entries()).toEqual([]);
+		expect(f.library.getBean('bean:new')?.remaining).toBe(82);
+		room();
+		// The next save has it all.
+		f.library.toggleFavourite('bean:new');
+		expect(stored().beans.find((b) => b.id === 'bean:new')?.remaining).toBe(82);
+	} finally {
+		room();
+		await f.close();
+	}
+});
+
 test('an older version that debited nothing leaves history\'s weights as they were', async () => {
 	const f = await fixture();
 	try {
@@ -1314,7 +1337,7 @@ test('a typed weight is history\'s first, and waits for no shot to be charged af
 		await onShotStep(f);
 		const set = (remaining: number, waiting = false) => setBags(
 			f.library,
-			[{ beanId: 'bean:example', weight: { remaining, bagSize: 60 } }],
+			() => [{ beanId: 'bean:example', weight: { remaining, bagSize: 60 } }],
 			() => void f.library.saveEditedBean({ ...f.library.getBean('bean:example')!, remaining }, true),
 			{ landTakes: async () => !waiting, takesWaiting: waiting }
 		);

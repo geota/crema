@@ -331,6 +331,8 @@ export class BeanLibraryStore {
 	private held: { id: string; weights: Map<string, BagWeight> } | null = null;
 	/** Whether the library is stored with {@link held}'s id. */
 	private idStored = false;
+	/** Memory holds a change that couldn't be stored: it is the newest library, not the stored one. */
+	private unsaved = false;
 	/** Bags that entered or left the library since history.db last heard. */
 	private readonly entered = new Set<string>();
 	private readonly left = new Set<string>();
@@ -470,16 +472,17 @@ export class BeanLibraryStore {
 
 	// ── Persistence ──────────────────────────────────────────────────
 
-	/** Reload the envelope under exclusive capture or checked shared admission. */
+	/** Reload the envelope under exclusive capture or checked shared admission,
+	 * unless memory has what couldn't be stored: only this tab saves (X71). */
 	recipeCaptureFacts(): LibraryFacts {
 		const { env, read } = readLibrary();
 		if ((read !== 'loaded' && read !== 'absent') || storeHealth(LIBRARY_KEY) === 'damaged') {
 			throw new Error('Cannot read the local recipe library');
 		}
-		this.envelope = this.withHeld(env);
+		if (!this.unsaved) this.envelope = this.withHeld(env);
 		return {
 			// A take has no marker: its bags change in its own transaction.
-			marker: this.holder === 'history' ? null : (env.recipeEffect ?? null),
+			marker: this.holder === 'history' ? null : (this.envelope.recipeEffect ?? null),
 			bags: this.beans.map((b) => ({ beanId: b.id, weight: bagWeight(b) }))
 		};
 	}
@@ -699,6 +702,7 @@ export class BeanLibraryStore {
 		if (mode === 'always') this.envelope = envelope;
 		const stored = writeJsonChecked(LIBRARY_KEY, envelope);
 		if (stored) this.envelope = envelope;
+		if (stored || mode === 'always') this.unsaved = !stored;
 		if (this.envelope === envelope) this.noteBags(before);
 		if (stored && this.held && !this.idStored) {
 			this.idStored = true;

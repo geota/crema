@@ -289,9 +289,10 @@ export class HistoryDbClient {
 		return this.#outbox.some((p) => !p.skip);
 	}
 
-	/** The queued writes again, now: what refused them is over. */
+	/** The queued writes again, and the journal's shots, now: what refused them is over. */
 	resendWrites(): void {
 		for (const p of this.#outbox) this.#transmit(p);
+		if (this.#o.stage === 2) void this.#drain();
 	}
 
 	onStatus(f: (s: ClientStatus) => void): () => void {

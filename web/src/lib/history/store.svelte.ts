@@ -157,7 +157,7 @@ import { dropEdit, editBetween, editText, keepEdit, keptEdit, keptEdits, withEdi
 import { recipeChangesWaiting } from '#lib/history-db/recipe-capture.js';
 import type { RunRecordJson } from '#lib/brew/recipe-doc.js';
 import type { DetailsStore } from '#lib/history-source/details.js';
-import { appendPending, pendingKey, pendingTakes, type JournalStorage } from '#lib/history-db/pending.js';
+import { appendPending, pendingDebit, pendingKey, pendingTakes, type JournalStorage } from '#lib/history-db/pending.js';
 import { historyBags } from './history-bags.js';
 import type { BagDebit, RunEdit } from '#lib/history-db/protocol.js';
 import { historyStage, stagedBootActive } from '#lib/history-db/start.js';
@@ -2398,8 +2398,11 @@ export class HistoryStore {
 			this.removing.add(id);
 		}
 		this.clearUnsaved(ids);
-		this.journal.drop(ids);
+		// The debit first, in its row's own place in the journal: a page that dies
+		// in between loses neither.
 		for (const s of unpaid) this.addDebit({ shotId: s.id, beanId: s.bean?.beanId ?? null, doseG: s.metadata.dose ?? s.debitNow?.doseG ?? null });
+		const s2 = this.stage2;
+		this.journal.drop(s2 ? ids.filter((id) => !pendingDebit(s2.storage, id)) : ids);
 		this.settleView();
 		const db = this.db;
 		let result = true;
@@ -3648,8 +3651,14 @@ export class HistoryStore {
 		const s2 = this.stage2;
 		if (!s2) return false;
 		if (recipeChangesWaiting()) return true;
-		if (this.shots.some((s) => s.debitNow && !(this.stored.has(s.id) && this.written.get(s.id) === s))) return true;
-		return s2.client.writing || pendingTakes(s2.storage);
+		return s2.client.writing || this.waitingTakes > 0;
+	}
+
+	/** How many shots still have to take, of those known one by one: a recipe
+	 * change isn't, nor what a write on its way holds. */
+	get waitingTakes(): number {
+		const here = this.shots.filter((s) => s.debitNow && !(this.stored.has(s.id) && this.written.get(s.id) === s));
+		return new Set([...here.map((s) => s.id), ...(this.stage2 ? pendingTakes(this.stage2.storage) : [])]).size;
 	}
 
 	/** Give the shots that wait a moment to land, before a weight is set or

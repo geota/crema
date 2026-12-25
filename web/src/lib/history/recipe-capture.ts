@@ -473,7 +473,7 @@ export class RecipeCaptureCoordinator {
 
 	async #deliverHead(entry: RecipeInboxEntry): Promise<KeptCapture> {
 		// Bags the library got or lost since: a shot may take from one.
-		await this.#taking(() => this.bags.tell());
+		await this.bags.agreed(() => this.bags.tell());
 		const fresh = !entry.progress;
 		let progress = entry.progress ?? await this.#build(entry);
 		if (fresh) await this.inbox.update(entry.id, progress);
@@ -523,17 +523,6 @@ export class RecipeCaptureCoordinator {
 		}
 		this.#letBuiltGo();
 		return { capture: commit, unowned: null, physical: built?.physical ?? null, undo, emptied: bags.emptied };
-	}
-
-	/** A write that takes from a bag. Where history was opened again since the
-	 * two last agreed on the bags, they do first. */
-	async #taking<T>(write: () => Promise<T>): Promise<T> {
-		try { return await write(); }
-		catch (e) {
-			if (!isBagsNotReady(e)) throw e;
-			await this.bags.reconcile();
-			return write();
-		}
 	}
 
 	#letBuiltGo(): void {
@@ -624,8 +613,8 @@ export class RecipeCaptureCoordinator {
 			// An older version's row says nothing of its bag. History knows what it paid.
 			const row = rowJson === null ? null : JSON.parse(rowJson) as Record<string, unknown>;
 			const moves = row
-				? await this.#taking(() => this.history.once<BagMoves>('recipeUnownedRow', { rowJson: JSON.stringify(row.debitNow ? row : taking(row, null)) }))
-				: take && await this.#taking(() => this.history.once<BagMoves>('recipeUnownedDebit', take));
+				? await this.bags.agreed(() => this.history.once<BagMoves>('recipeUnownedRow', { rowJson: JSON.stringify(row.debitNow ? row : taking(row, null)) }))
+				: take && await this.bags.agreed(() => this.history.once<BagMoves>('recipeUnownedDebit', take));
 			if (moves) emptied.push(...moves.emptied);
 		}
 		return { ...nothingKept, unowned, emptied };
@@ -786,6 +775,8 @@ export class RecipeCaptureCoordinator {
 						leave();
 						over();
 						await gone;
+						// What history refused while this held the lock (`recipeBusy`).
+						this.history.resendWrites?.();
 					};
 					resolve();
 				});

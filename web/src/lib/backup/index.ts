@@ -330,6 +330,12 @@ interface BackupParts {
 	roasters: readonly Roaster[];
 }
 
+/** Why a backup stops: `waiting` shots (0: not known how many) are in neither the rows nor the weights. */
+function stillSaving(waiting: number): string {
+	if (waiting === 0) return BAG_NOT_SET.waiting;
+	return `${waiting === 1 ? '1 shot is' : `${waiting} shots are`} still being saved and would be missing from the backup. Try again in a moment.`;
+}
+
 /**
  * Snapshot what a backup carries, or null when there's nothing to back up.
  * Waits for the stored series, so no shot goes out without its curve, and
@@ -353,7 +359,7 @@ async function backupParts(): Promise<BackupParts | null> {
 		// own cut, so shots and bags match whatever lands. One that hasn't landed
 		// would be missing from both.
 		const inHistory = beanStore.historyHoldsBags;
-		if (inHistory && !(await getHistoryStore().landTakes())) throw new Error(BAG_NOT_SET.waiting);
+		if (inHistory && !(await getHistoryStore().landTakes())) throw new Error(stillSaving(getHistoryStore().waitingTakes));
 		// The same for an ordinary shot (#1015): its row and its bag's debit
 		// land together, in this tab's memory. The bags are taken first, then
 		// the rows recorded so far reach the store the walk reads, so every

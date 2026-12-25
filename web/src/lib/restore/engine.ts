@@ -1005,7 +1005,7 @@ async function applyPlan(
 				keepLocalGrinds(nextRows(beans.allBeans, records.beans, plan.beans), beans.allBeans, plan.beansKeepGrinds);
 			let ok = false;
 			// All the weights there are, in history.db first where it holds them.
-			const set = await setBags(beans, bagsOf(next()), () => {
+			const set = await setBags(beans, () => bagsOf(next()), () => {
 				ok = beans.restoreLibrary(
 					next(),
 					nextRows(beans.allRoasters, records.roasters, plan.roasters),

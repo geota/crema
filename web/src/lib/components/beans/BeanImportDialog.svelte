@@ -124,8 +124,15 @@
 				write(beans);
 				return null;
 			}
-			const set = await setBags(library, bagsOf(here), () => write(beans), history);
-			if (set === 'set') return null;
+			// A shot that lands first makes its bag newer than the file's, so the
+			// bag here is kept, as the plan would have.
+			let used: Bean[] = [];
+			const weighed = () => {
+				used = here.filter((b) => b.updatedAt <= (library.getBean(b.id)?.updatedAt ?? Infinity));
+				return bagsOf(here.filter((b) => !used.includes(b)));
+			};
+			const set = await setBags(library, weighed, () => write(beans.filter((b) => !used.includes(b))), history);
+			if (set === 'set') return used.length ? { beans: used, why: 'Changed here since the file was made.' } : null;
 			write(beans.filter((b) => !here.includes(b)));
 			return { beans: here, why: BAG_NOT_SET[set] };
 		},

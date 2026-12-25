@@ -70,12 +70,18 @@ export function parseEntry(text: string): JournalEntry | null {
 	return null;
 }
 
-/** Whether an entry still takes from a bag: a weight set now would be charged for it after. */
-export function pendingTakes(storage: JournalStorage): boolean {
-	return pendingEntries(storage).some(({ value }) => {
+/** The shots whose entry still takes from a bag: a weight set now would be charged for them after. */
+export function pendingTakes(storage: JournalStorage): string[] {
+	return pendingEntries(storage).flatMap(({ value }) => {
 		const e = parseEntry(value);
-		return e !== null && takes(e);
+		return e !== null && takes(e) ? [idOf(e)] : [];
 	});
+}
+
+/** Whether `id`'s entry is a debit: its row is gone, and its coffee still to be taken. */
+export function pendingDebit(storage: JournalStorage, id: string): boolean {
+	const text = storage.getItem(pendingKey(id));
+	return text !== null && !!parseEntry(text)?.debit;
 }
 
 /**

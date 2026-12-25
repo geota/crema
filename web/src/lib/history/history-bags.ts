@@ -105,14 +105,31 @@ export class HistoryBags {
 		this.#client.resendWrites?.();
 	}
 
+	/** A write history may refuse as `bagsNotReady`: its file was opened again
+	 * since the two last agreed. They do, and it is made once more. */
+	async agreed<T>(write: () => Promise<T>, reconcile = () => this.reconcile()): Promise<T> {
+		try {
+			return await write();
+		} catch (e) {
+			if (!isBagsNotReady(e)) throw e;
+			this.#ready = false;
+			await reconcile();
+			return write();
+		}
+	}
+
 	/** The weights as they are now, into the library. */
 	copy(): Promise<void> {
 		return (this.#copying ??= this.#run(async () => {
 			this.#copying = null;
-			if (!this.#ready) return;
-			const held = await this.#held();
-			if (held && !this.#closed) this.#library.takeHistoryBags(held);
+			await this.#copy();
 		}));
+	}
+
+	async #copy(): Promise<void> {
+		if (!this.#ready) return;
+		const held = await this.#held();
+		if (held && !this.#closed) this.#library.takeHistoryBags(held);
 	}
 
 	#held(): Promise<Held | null> {
@@ -144,10 +161,11 @@ export class HistoryBags {
 
 	/**
 	 * Set `bags` in history.db (`all`: to no others), and only then `save` the
-	 * library, which finds them there. `land` writes the shots that wait first:
-	 * they came off the weight before this one.
+	 * library, which finds them there. The shots that wait land first, as they
+	 * came off the weight before this one. `bags` is asked after that, with the
+	 * library as they left it, or it would put back what they took.
 	 */
-	async set(bags: BagOf[], save: () => void, shots: Shots, all = false): Promise<BagSet> {
+	async set(bags: () => BagOf[], save: () => void, shots: Shots, all = false): Promise<BagSet> {
 		try {
 			if (!this.#ready) await this.reconcile();
 		} catch {
@@ -155,17 +173,24 @@ export class HistoryBags {
 		}
 		if (!(await shots.landTakes())) return 'waiting';
 		return this.#run(async () => {
-			// One that finished while this waited its turn.
-			if (shots.takesWaiting) return 'waiting';
+			let set: BagOf[] | null;
 			try {
-				await this.#once<BagMoves>('setBags', { bags, all } satisfies SetBags);
-			} catch (e) {
-				if (isBagsNotReady(e)) this.#ready = false;
+				// This holds the chain: `reconcile()` would wait for it.
+				set = await this.agreed(async () => {
+					await this.#copy();
+					// One that finished meanwhile. From here to the request nothing can.
+					if (shots.takesWaiting) return null;
+					const now = bags();
+					await this.#once<BagMoves>('setBags', { bags: now, all } satisfies SetBags);
+					return now;
+				}, () => this.#reconcile());
+			} catch {
 				// It may have landed: the copy shows it then.
 				void this.copy().catch(() => {});
 				return 'unavailable';
 			}
-			this.#library.holdBags(bags, all);
+			if (!set) return 'waiting';
+			this.#library.holdBags(set, all);
 			save();
 			return 'set';
 		});
@@ -213,11 +238,12 @@ export async function bagsSettable(library: Pick<BeanLibraryStore, 'historyHolds
 /**
  * Set bags' weights where they are held: in history.db first, then `save`
  * the library; or, in a page whose library holds them, only that, at once.
- * Unless it answers `set`, `save` hasn't run.
+ * `bags` is worked out from the library as it is when it's called: once no
+ * shot is still to take from it. Unless it answers `set`, `save` hasn't run.
  */
 export async function setBags(
 	library: Pick<BeanLibraryStore, 'historyHoldsBags'>,
-	bags: BagOf[],
+	bags: () => BagOf[],
 	save: () => void,
 	shots: Shots,
 	all = false
