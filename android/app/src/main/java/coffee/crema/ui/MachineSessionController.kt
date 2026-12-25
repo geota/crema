@@ -519,6 +519,8 @@ internal class MachineSessionController(
             updateUi { it.copy(stopTargets = StopTargetsView(
                 c.weight, c.volume, c.max_time, c.armed,
                 c.weight_configured, c.weight_blocked, c.weight_blocked_note,
+                // Not in the event: a shot's end can turn the dot back on (a profile picked during it).
+                weightTargetDisabled = coreStopTargets()?.yieldDotOff() ?: false,
             )) }
             appendLog((if (c.armed) "Stop targets armed: " else "Stop targets (next shot): ") + armed)
         }
@@ -1186,10 +1188,27 @@ internal class MachineSessionController(
         readStopTargets()
     }
 
+    /** Quick Controls' yield dot (web's too): the weight target [on], or off until
+     *  another profile is picked. Never the Stop on weight setting. The device
+     *  holding the machine only. */
+    fun setYieldTarget(on: Boolean) {
+        if (uiState().mirror != null) return
+        scope.launch(lane.dispatcher) {
+            runCatching { bridge.setWeightTargetDisabled(!on) }
+                .onFailure { appendLog("Set the yield target failed: ${it.message}") }
+            scope.launch { refreshStopTargetProjection() }
+        }
+    }
+
+    private fun coreStopTargets(): kotlinx.serialization.json.JsonObject? =
+        runCatching { json.parseToJsonElement(bridge.stopTargetsProjection()).jsonObject }.getOrNull()
+
+    private fun kotlinx.serialization.json.JsonObject.yieldDotOff(): Boolean =
+        this["weightTargetDisabled"]?.jsonPrimitive?.booleanOrNull ?: false
+
     private fun readStopTargets() {
-        val json = runCatching { bridge.stopTargetsProjection() }.getOrNull() ?: return
+        val o = coreStopTargets() ?: return
         runCatching {
-            val o = this.json.parseToJsonElement(json).jsonObject
             fun f(k: String) = o[k]?.jsonPrimitive?.floatOrNull
             updateUi { it.copy(stopTargets = StopTargetsView(
                 weightG = f("weight"),
@@ -1199,6 +1218,7 @@ internal class MachineSessionController(
                 weightConfiguredG = f("weightConfigured"),
                 weightBlocked = o["weightBlocked"]?.jsonPrimitive?.contentOrNull,
                 weightBlockedNote = o["weightBlockedNote"]?.jsonPrimitive?.contentOrNull,
+                weightTargetDisabled = o.yieldDotOff(),
             )) }
         }.onFailure { appendLog("Stop-target projection parse failed: ${it.message}") }
     }

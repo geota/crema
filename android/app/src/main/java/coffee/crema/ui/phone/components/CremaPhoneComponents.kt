@@ -1,6 +1,7 @@
 package coffee.crema.ui.phone.components
 
 import coffee.crema.ui.components.MessageAnchorSlot
+import coffee.crema.ui.components.fieldName
 import coffee.crema.ui.components.messageAnchor
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -309,7 +310,7 @@ fun CremaPhoneSearch(
                     singleLine = true,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().fieldName(placeholder),
                 )
             }
             if (query.isNotEmpty()) {
