@@ -448,8 +448,9 @@ fn only_250_ml_is_a_backstop_unless_crema_wrote_it_as_one() {
     let mut packet = idle_only(&out)[0].clone();
     for (ml, backstop) in [(250, true), (249, false), (165, false), (164, true)] {
         packet[4] = ml;
-        let _ = core.on_notification(Source::De1ShotSettings, &packet, 3_100);
+        // Crema has had its one restore, so it leaves this one.
         core.foreign_restore_used = true;
+        let _ = core.on_notification(Source::De1ShotSettings, &packet, 3_100);
         assert_eq!(core.packet_is_backstop(), backstop, "{ml} ml");
     }
 }
