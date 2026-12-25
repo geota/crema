@@ -240,10 +240,8 @@ class RecipeShotPageTest {
         shotPage("from the group head")
         seen("Serve")
         assertTrue(!there("recipe-run-step-current"), "no step is current")
-        // The tablet has the picked profile's target. The phone has the core's,
-        // still the recipe's here until the picked profile is sent again (#1396).
-        val runs = assertNotNull(ui.resolvedCup).yieldG.value
-        seen(if (phone) "/ %.1f g".format(runs) else "target %.1f g".format(own))
+        // The DE1 pulls the picked profile, so these are its targets.
+        seen(if (phone) "/ %.1f g".format(own) else "target %.1f g".format(own))
         de1(2, 0)
         compose.waitForIdle()
         assertTrue(!there("recipe-shot-steps") && !there("recipe-curve"), "its page is back")

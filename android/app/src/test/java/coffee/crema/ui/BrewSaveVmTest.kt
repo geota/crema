@@ -10,6 +10,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.lifecycle.ViewModelStore
@@ -223,7 +224,7 @@ class BrewSaveVmTest {
                 else coffee.crema.ui.screens.BrewScreen(vm, onNav = {}, onConnect = {})
             }
         }
-        if (!phone) compose.onNode(hasText("Quick Controls") and hasClickAction()).performClick()
+        if (!phone) compose.onNodeWithContentDescription("Quick Controls").performClick()
         compose.onNodeWithText("Save to profile instead…").assertIsDisplayed()
         compose.onAllNodesWithText("Save to Example latte").onFirst().assertIsDisplayed().performClick()
         settle(vm)
