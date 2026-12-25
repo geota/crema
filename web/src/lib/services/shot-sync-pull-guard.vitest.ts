@@ -194,16 +194,15 @@ describe('a pull at the cap', () => {
 	});
 });
 
-describe('a row another tab just wrote (#380 review S1)', () => {
-	it('is held while its curve may still be on its way, and not backfilled', async () => {
+describe('a pull before the curves have loaded (#380 review S1)', () => {
+	it('holds a row that may still get its own, and backfills nothing', async () => {
 		const history = new HistoryStore();
 		history.insertPulled(localShot('shot:a', 'vis-1'));
-		vi.spyOn(history, 'seriesPending').mockImplementation((id) => id === 'shot:a');
 		const pulled = [{ elapsed: 0, sample: { groupPressure: 1 } }] as never;
 		const applied = await Effect.runPromise(
 			Effect.provide(
 				Effect.flatMap(ShotSync, (s) =>
-					s.applyShotReconciliation(history, [remoteShot('vis-1')], new Map([['vis-1', pulled]]), undefined, undefined, true)
+					s.applyShotReconciliation(history, [remoteShot('vis-1')], new Map([['vis-1', pulled]]), undefined, undefined, false)
 				),
 				layer
 			)

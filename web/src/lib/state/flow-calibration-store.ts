@@ -10,7 +10,7 @@
  * {@link FLOW_CALIBRATION_QUARANTINE_KEY} before the store is cleared.
  */
 import type { SawModelLoad } from '#lib/core/crema-core.js';
-import { followOtherTabs, isJsonObject, noteStoreHealth, quarantineStored, storedText, storeHealth, writeRaw } from '#lib/utils/storage.js';
+import { isJsonObject, noteStoreHealth, quarantineStored, storedText, storeHealth, writeRaw } from '#lib/utils/storage.js';
 
 /** localStorage key for the persisted ledger blob. */
 export const FLOW_CALIBRATION_KEY = 'crema.flow-calibration.v1';
@@ -43,8 +43,6 @@ let seeded = false;
  * recovery watch saw it) would save the fresh core's empty ledger (#697).
  */
 let seededRecoveries = 0;
-/** Stops following other tabs' saves (#697). */
-let unfollow: (() => void) | null = null;
 
 /** The stored blob (raw JSON text), or `null` when nothing is stored. */
 export function readFlowCalibrationBlob(): string | null {
@@ -95,7 +93,6 @@ export async function seedFlowCalibration(
 ): Promise<SawModelLoad> {
 	liveCore = core;
 	seeded = false;
-	followOtherTabsLedger(core);
 	const judged = storedText(FLOW_CALIBRATION_KEY);
 	const outcome = await core.loadFlowCalibrationJson(blob);
 	seededRecoveries = core.panicRecoveries?.() ?? 0;
@@ -130,30 +127,6 @@ export function flowCalibrationRowCount(): number {
 		if (Array.isArray(r)) rows += r.length;
 	}
 	return rows;
-}
-
-/**
- * Another tab saved the ledger (#697): this tab's core takes it, so a tab that
- * later takes the DE1 link, or saves after a restore elsewhere, never saves a
- * stale ledger over rows another tab added. A blob the core can't read stops
- * this tab's saves until a reload quarantines it.
- */
-function followOtherTabsLedger(core: FlowCalibrationCore): void {
-	unfollow?.();
-	unfollow = followOtherTabs(FLOW_CALIBRATION_KEY, isJsonObject, (value) => {
-		seeded = false;
-		void core
-			.loadFlowCalibrationJson(JSON.stringify(value))
-			.then((outcome) => {
-				if (outcome.type === 'Corrupt') {
-					console.warn(`[flow-cal] Another tab's ${FLOW_CALIBRATION_KEY} doesn't read; saves stop until a reload`);
-					return;
-				}
-				seeded = true;
-				seededRecoveries = core.panicRecoveries?.() ?? 0;
-			})
-			.catch(() => undefined);
-	});
 }
 
 /** Outcome of a restore's attempted calibration write, not a plan verdict. */
@@ -207,6 +180,4 @@ export function resetFlowCalibrationStoreForTest(): void {
 	liveCore = null;
 	seeded = false;
 	seededRecoveries = 0;
-	unfollow?.();
-	unfollow = null;
 }
