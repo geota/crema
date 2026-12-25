@@ -76,7 +76,7 @@ class MqttTlsTest {
 
     private val events = object : MqttClientEvents {
         override fun onMessage(topic: String, payload: ByteArray, retained: Boolean) = Unit
-        override fun onLost() = Unit
+        override fun onLost(reason: Int?) = Unit
     }
     private var broker: HiveMqttClientTest.Broker? = null
 

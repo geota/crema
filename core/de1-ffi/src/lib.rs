@@ -6914,8 +6914,14 @@ impl CremaBridge {
 
     /// The DE1 this link is to (its Bluetooth address). See
     /// `CremaCore::set_de1_link_id`.
-    pub fn set_de1_link_id(&self, id: String) {
-        self.core().set_de1_link_id(&id);
+    pub fn set_de1_link_id(&self, id: String) -> bool {
+        self.core().set_de1_link_id(&id)
+    }
+
+    /// The DE1 this device is paired with (empty: none). See
+    /// `CremaCore::set_remembered_de1`.
+    pub fn set_remembered_de1(&self, id: String) -> bool {
+        self.core().set_remembered_de1(&id)
     }
 
     /// Admit every power write at transport entry. See

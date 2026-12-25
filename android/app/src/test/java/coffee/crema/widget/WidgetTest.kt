@@ -45,7 +45,7 @@ class WidgetTest {
     fun tearDown() = WidgetStore.resetForTest(placed = false)
 
     private fun ready(at: Long = System.currentTimeMillis()) = WidgetSnapshot(
-        capturedAtMs = at, connected = true, state = MachineState.Idle, substate = SubState.Ready, firmwareUpdate = false,
+        capturedAtMs = at, connected = true, state = MachineState.Idle, substate = SubState.Ready, firmwareUpdate = false, canPower = false,
         groupC = 92f, profile = "Example profile", bean = "Example bag", doseG = 18f, yieldG = 40f,
         lastShot = WidgetShot(id = "shot:1", endedAtMs = at - 3_600_000, durationS = 29f, yieldG = 40f),
         units = WidgetUnits(temp = "C", weight = "g", pressure = "bar", volume = "ml"), theme = "dark",
@@ -103,7 +103,7 @@ class WidgetTest {
         assertEquals("Not connected", view.medium.title)
     }
 
-    private fun facts() = WidgetFacts(nowMs = 1_000_000, elapsedMs = 50_000, firmwareUpdate = false, warmupModel = { "" }, shot = { null })
+    private fun facts() = WidgetFacts(nowMs = 1_000_000, elapsedMs = 50_000, firmwareUpdate = false, canPower = false, asking = null, warmupModel = { "" }, shot = { null })
 
     @Test
     fun `with no link nothing live is in the snapshot`() {

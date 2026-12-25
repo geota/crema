@@ -13,16 +13,22 @@ import androidx.glance.appwidget.updateAll
 import coffee.crema.core.WidgetAction
 import coffee.crema.core.WidgetClock
 import coffee.crema.core.WidgetPanel
+import coffee.crema.core.WidgetPower
+import coffee.crema.core.WidgetPowerStatus
 import coffee.crema.core.WidgetSnapshot
 import coffee.crema.core.WidgetTone
 import coffee.crema.core.WidgetView
 import coffee.crema.core.widgetRecordJson
 import coffee.crema.core.widgetViewJson
 import coffee.crema.ui.coreJson
+import coffee.crema.ProcessScope
+import coffee.crema.headless.WindowNotice
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -50,6 +56,11 @@ object WidgetStore {
     private const val TAG = "CremaWidget"
 
     private val lock = Mutex()
+
+    /** One at a time, in the order they were asked: a failure never lands
+     *  before the ask it answers, nor after its session's end. */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val lane = Dispatchers.IO.limitedParallelism(1)
     private var loadedFrom: File? = null
     private var stored: String? = null
     private var last: WidgetSnapshot? = null
@@ -75,7 +86,7 @@ object WidgetStore {
 
     /** Store what [next] makes of the last snapshot, if the core says it is
      *  worth it, and redraw. */
-    suspend fun record(context: Context, next: (WidgetSnapshot?) -> WidgetSnapshot): Unit = withContext(Dispatchers.IO) {
+    suspend fun record(context: Context, next: (WidgetSnapshot?) -> WidgetSnapshot): Unit = withContext(lane) {
         val changed = lock.withLock {
             load(context)
             val input = coreJson.encodeToString(RecordInput.serializer(), RecordInput(last, next(last)))
@@ -97,23 +108,53 @@ object WidgetStore {
     }
 
     /** The drawing as it reads now, for a widget about to compose: it updates nothing itself. */
-    suspend fun prepare(context: Context) = withContext(Dispatchers.IO) {
+    suspend fun prepare(context: Context) = withContext(lane) {
         lock.withLock {
             load(context)
             show(context)
         }
     }
 
-    /** The session ends: nothing it said holds any more. */
+    /** Run [work] in the process's own scope, after what was posted before. */
+    fun post(work: suspend () -> Unit): Job = ProcessScope.io.launch(lane) { work() }
+
+    /** A Wake or [sleep] was tapped: it shows at once, before a session is up to say so. */
+    fun asked(context: Context, sleep: Boolean) = power(
+        context, WidgetPower(if (sleep) WidgetPowerStatus.Sleeping else WidgetPowerStatus.Waking, System.currentTimeMillis(), ""),
+    )
+
+    /** A headless window's [notice] (it ends after one, and maybe its session with it). */
+    fun failed(context: Context, notice: WindowNotice) {
+        val (status, why) = when (notice) {
+            is WindowNotice.CouldNotWake -> WidgetPowerStatus.NotWoken to notice.why
+            is WindowNotice.CouldNotSleep -> WidgetPowerStatus.NotAsleep to notice.why
+            is WindowNotice.Unreachable ->
+                (if (notice.sleep) WidgetPowerStatus.SleepUnreachable else WidgetPowerStatus.WakeUnreachable) to ""
+            WindowNotice.SleepUnconfirmed -> WidgetPowerStatus.SleepUnconfirmed to ""
+            WindowNotice.Busy -> WidgetPowerStatus.Busy to ""
+            WindowNotice.StillAwake -> return
+        }
+        power(context, WidgetPower(status, System.currentTimeMillis(), why))
+    }
+
+    private fun power(context: Context, power: WidgetPower) {
+        checkPlaced(context)
+        if (!placed.value) return
+        // The snapshot keeps its age: this says nothing about the DE1.
+        post { record(context) { last -> (last ?: EMPTY).copy(power = power) } }
+    }
+
+    /** The session ends: nothing it said holds any more. A failure stays (the core keeps it). */
     suspend fun disconnected(context: Context) = record(context) { last ->
         (last ?: EMPTY).copy(
             capturedAtMs = System.currentTimeMillis(), connected = false, firmwareUpdate = false,
             state = null, substate = null, machineError = null, timeToReady = null, readyAtMs = null, run = null,
+            power = null,
         )
     }
 
     /** Erase all data. What couldn't be deleted. */
-    suspend fun erase(context: Context): List<String> = withContext(Dispatchers.IO) {
+    suspend fun erase(context: Context): List<String> = withContext(lane) {
         lock.withLock {
             AtomicFile(file(context)).delete()
             loadedFrom = file(context)
@@ -210,6 +251,6 @@ private val NOT_CONNECTED: WidgetView = WidgetPanel(
 ).let { WidgetView(tone = WidgetTone.Normal, stale = false, tap = WidgetAction.OpenBrew, small = it, medium = it, large = it) }
 
 private val EMPTY = WidgetSnapshot(
-    capturedAtMs = 0, connected = false, firmwareUpdate = false,
+    capturedAtMs = 0, connected = false, firmwareUpdate = false, canPower = false,
     units = coffee.crema.core.WidgetUnits(temp = "", weight = "", pressure = "", volume = ""), theme = "",
 )

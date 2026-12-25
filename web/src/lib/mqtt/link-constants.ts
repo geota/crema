@@ -3,7 +3,7 @@
  * MQTT links keep to, from the core (#652: one copy, in `de1_mqtt`).
  */
 import type { MqttLinkConstants } from '#lib/core/crema-core.js';
-import { mqttLinkConstants, mqttRetryDelayS } from '#lib/wasm/de1_wasm.js';
+import { mqttAfterDrop, mqttLinkConstants } from '#lib/wasm/de1_wasm.js';
 
 let cached: MqttLinkConstants | null = null;
 
@@ -13,7 +13,11 @@ export function mqttLink(): MqttLinkConstants {
 	return cached;
 }
 
-/** Seconds before the next connect after `attempt` failed tries in a row (0: the first retry). */
-export function retryDelayS(attempt: number): number {
-	return mqttRetryDelayS(Math.max(0, Math.min(attempt, 0xffff_ffff)));
+/**
+ * Seconds before the next connect once a session dropped, or `null` to stay
+ * off the broker until this tab has the DE1: another Crema publishes it
+ * (#1351). `reason`: the broker's DISCONNECT code, `null` when it sent none.
+ */
+export function afterDropS(reason: number | null, hasDe1: boolean, attempt: number): number | null {
+	return mqttAfterDrop(reason ?? undefined, hasDe1, attempt) ?? null;
 }

@@ -83,6 +83,12 @@ interface MqttLinkHost {
      */
     suspend fun run(command: MqttCommand, authorized: () -> Boolean): String?
 
+    /** This device is connected to the DE1 the topics name. */
+    fun hasDe1(): Boolean
+
+    /** Another Crema has the DE1 and took the session: the link is off, and stays off until it is started again. */
+    fun takenOver()
+
     /** A line for the event log. Never a username or password. */
     fun log(line: String)
 }
@@ -255,9 +261,7 @@ class MqttLink(
                     host = cfg.host,
                     port = cfg.port,
                     tls = cfg.tls,
-                    // Fixed per DE1: a reconnect takes over a half-open session
-                    // instead of leaving it to publish "offline" after this one.
-                    clientId = "crema-${cfg.machineId}",
+                    clientId = core.clientId(cfg.machineId),
                     username = cfg.username,
                     password = cfg.password,
                     keepAliveS = mqttLink.keepAliveS.toInt(),
@@ -330,7 +334,7 @@ class MqttLink(
             }
         }
 
-        override fun onLost() {
+        override fun onLost(reason: Int?) {
             // The session ends now, not when the dispatcher gets to it.
             sessionUp = false
             scope.launch(dispatcher) {
@@ -344,13 +348,21 @@ class MqttLink(
                 inbox = null
                 client = null
                 c?.close()
-                retry(gen, MqttRetryReason.Unreachable)
+                retry(gen, MqttRetryReason.Unreachable, dropReason = reason)
             }
         }
     }
 
-    private fun retry(gen: Int, reason: MqttRetryReason) {
-        val delayS = retryDelayS(attempt++)
+    /** Connect again after a wait, or stay off when another Crema publishes (#1351). [dropReason]: the broker's, if it gave one. */
+    private fun retry(gen: Int, reason: MqttRetryReason, dropReason: Int? = null) {
+        val delayS = core.afterDropS(dropReason, host.hasDe1(), attempt++)
+        if (delayS == null) {
+            config = null
+            _status.value = MqttLinkStatus.Off
+            host.log("MQTT: ${mqttLink.anotherPublishes}")
+            host.takenOver()
+            return
+        }
         _status.value = MqttLinkStatus.Retrying(reason, delayS, now() + delayS * 1000L)
         host.log(
             if (reason == MqttRetryReason.WrongPassword) "MQTT: the broker refused the sign-in"
@@ -481,9 +493,6 @@ class MqttLink(
         /** How long a command may wait its turn: later, the DE1 may no longer be as the hub saw it. */
         const val MAX_WAIT_MS = 5_000L
         const val TOO_LATE = "It waited too long"
-
-        /** The delay before retry number [attempt] (0-based), seconds: the core's back-off. */
-        fun retryDelayS(attempt: Int): Int = coffee.crema.core.mqttRetryDelayS(attempt.coerceAtLeast(0).toUInt()).toInt()
 
         /** What the hub asked, in a few words. */
         fun commandText(command: MqttCommand): String = when (command) {
