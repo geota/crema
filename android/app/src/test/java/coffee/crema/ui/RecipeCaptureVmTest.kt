@@ -300,6 +300,8 @@ class RecipeCaptureVmTest {
             throw IOException("synthetic library flush failure")
         } }
         controller.updateBean(bagId, "") { it.copy(name = "Admitted bag", remaining = 33f) }
+        // Before the checkpoint waits: a weight typed behind it is refused (X70).
+        VmHarness.settleBags(vm)
         VmHarness.onMain("checkpoint") { controller.recipeCheckpoint(1, 100_001) }
         waitWork(controller)
         assertTrue(controller.recipeLibraryBlockedForTest)
