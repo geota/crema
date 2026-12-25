@@ -71,8 +71,8 @@ export function recipeBootPick(
 		refused(gate.message ?? CANT_CHECK);
 		return false;
 	}
-	// A parked run stays: nothing of it was left.
-	if (gate.endsRun && runArmedOrLive(run)) {
+	// A parked run stays: nothing of it was left. A hub's pick has nobody here to undo it.
+	if (request.origin.kind !== 'headless' && gate.endsRun && runArmedOrLive(run)) {
 		offer(runLive(run) ? `Ended “${run?.recipeName ?? ''}”` : `Picked “${name}”`, before, after(request, before));
 	}
 	return true;

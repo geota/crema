@@ -157,3 +157,20 @@ it('a shot that finishes while the recorded rows are still being written is in t
 	expect(built?.contents.shots).toBe(1);
 	expect(backedUpRemaining(built!.jsonl)).toBe(82);
 });
+
+it('a backup says how many shots are still being saved, and stops (X70)', async () => {
+	const beans = getBeanStore();
+	const history = getHistoryStore();
+	beans.upsertBean({ ...coerceBean({ id: BAG, name: 'Example bag' })!, bagSize: 250, remaining: 100 });
+	beans.bagsAreHistorys();
+	vi.spyOn(history, 'landTakes').mockResolvedValue(false);
+	const waiting = vi.spyOn(history, 'waitingTakes', 'get');
+	try {
+		waiting.mockReturnValue(2);
+		await expect(buildBackupJsonl()).rejects.toThrow('2 shots are still being saved and would be missing from the backup.');
+		waiting.mockReturnValue(1);
+		await expect(buildBackupJsonl()).rejects.toThrow('1 shot is still being saved');
+		waiting.mockReturnValue(0);
+		await expect(buildBackupJsonl()).rejects.toThrow('Still saving a shot.');
+	} finally { beans.bagsAreOwn(); }
+});

@@ -107,6 +107,29 @@ describe('a shot in a frozen tab', () => {
 		expect(p3RowsOf(getHistoryStore()).live.filter((s) => s.id === 'shot:frozen')).toHaveLength(1);
 	});
 
+	it('where history holds the bags its row takes, and it is kept until that row is safe (X70)', async () => {
+		freezeHere();
+		finish('shot:frozen');
+		resetTabSafetyForTest();
+		const history = getHistoryStore();
+		getBeanStore().bagsAreHistorys();
+		const safe = vi.spyOn(history, 'isSafe').mockReturnValue(false);
+		try {
+			await commitFrozenShots(null);
+			expect(history.get('shot:frozen')).toMatchObject({ debitNow: { kind: 'new', doseG: 18 } });
+			expect(history.get('shot:frozen')?.bagDebit).toBeUndefined();
+			expect(getBeanStore().getBean('a')?.remaining, 'history takes it').toBe(100);
+			expect(peekFrozenShots()).toHaveLength(1);
+			safe.mockReturnValue(true);
+			await commitFrozenShots(null);
+			expect(p3RowsOf(history).live.filter((s) => s.id === 'shot:frozen')).toHaveLength(1);
+			expect(peekFrozenShots()).toEqual([]);
+		} finally {
+			safe.mockRestore();
+			getBeanStore().bagsAreOwn();
+		}
+	});
+
 	it('waits while this boot is frozen too, and is kept', async () => {
 		freezeHere();
 		finish('shot:twice');

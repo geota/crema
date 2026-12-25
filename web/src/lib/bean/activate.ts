@@ -113,8 +113,11 @@ export function undoNewBag(id: string, previous: string | null): void {
 	if (pick === undefined) select();
 }
 
-/** Select bag `id`, with its linked profile and grind, as {@link activateBean} describes. */
-async function selectBag(id: string): Promise<void> {
+/**
+ * Select bag `id`, with its linked profile and grind, as {@link activateBean}
+ * describes, without asking the gate: for a part of a pick it already allowed.
+ */
+export async function selectBag(id: string): Promise<void> {
 	const library = getBeanStore();
 	const before = library.activeBeanId;
 	const bean = library.beans.find((b) => b.id === id);

@@ -461,6 +461,12 @@ class LibraryController(
     @androidx.annotation.VisibleForTesting
     internal val recipeConsumerForTest get() = synchronized(recipeRouteLock) { recipeConsumer }?.job
 
+    /** Where intake runs. A test runs it on its caller's own thread: intake
+     * then ends without a suspension, as it now and then does on IO when it is
+     * done before its caller has suspended. */
+    @androidx.annotation.VisibleForTesting
+    @Volatile internal var recipeIntakeContext: kotlin.coroutines.CoroutineContext = kotlinx.coroutines.Dispatchers.IO
+
     /** Runs after a cut's work, while it still holds the writer token. */
     @androidx.annotation.VisibleForTesting
     @Volatile internal var beforeRecipeCutReleaseForTest: (() -> Unit)? = null
@@ -713,7 +719,7 @@ class LibraryController(
     /**
      * Decide a pick and end the run it leaves (`commit_pick`, X69). It waits
      * for nothing, so the selection is made in the same turn: what it queued
-     * is taken in after that.
+     * is written after that, by the consumer, in a later turn.
      */
     internal fun commitPick(request: JsonElement, monoMs: Long, atMs: Long): JsonObject {
         checkRecipeRoute()
@@ -935,7 +941,7 @@ class LibraryController(
     private suspend fun intakeNow() {
         if (!recipeRouteOpen || !recipeRouteReady || !recipeFifoDelegate.isInitialized()) return
         // Never cancelled halfway: the tap's answer follows it.
-        withContext(NonCancellable + kotlinx.coroutines.Dispatchers.IO) { intakeRecipeHeads() }
+        withContext(NonCancellable + recipeIntakeContext) { intakeRecipeHeads() }
     }
 
     /** Producers only signal; the consumer alone decides what to do. */
@@ -962,7 +968,10 @@ class LibraryController(
             // So is what the route's open queued (a resumed run's change).
             if (recipeContexts.isNotEmpty() || recipeInbox.size() > 0 || bridge.recipeWaiting() > 0u) consumer.wake.trySend(Unit)
         }
-        consumer.job = scope.launch { consumeRecipeSignals(consumer) }
+        // Always in a turn of its own, never inside the one that signalled it
+        // (`Main.immediate` would): a cut holds the library, and a pick's
+        // parts are all made in the pick's turn (X69).
+        consumer.job = scope.launch(kotlinx.coroutines.Dispatchers.Main) { consumeRecipeSignals(consumer) }
     }
 
     /** The consumer loop: receive, drain one round, present its receipts.
@@ -995,7 +1004,7 @@ class LibraryController(
                 // delivery: a blocked consumer still stores every completion.
                 var deliver = !blocked || retried
                 do {
-                    val taken = withContext(kotlinx.coroutines.Dispatchers.IO) { intakeRecipeHeads() }
+                    val taken = withContext(recipeIntakeContext) { intakeRecipeHeads() }
                     var delivered = 0
                     if (deliver) {
                         try {
@@ -4907,6 +4916,9 @@ class LibraryController(
                     // A pick onto the followed grinder: "set the collar to …" (§5.3).
                     followedGrinderId = followedGrinderId(),
                 ),
+                // The running core, as the change is applied: an armed recipe
+                // may keep its own profile (#1307).
+                bridge::resolveBagSelectionJson,
             )
         }.getOrElse {
             appendLog("Bag selection failed: ${it.message}")

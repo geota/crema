@@ -26,8 +26,9 @@ import { blankProfile } from '#lib/profiles/model.js';
 import { getRecipeStore } from '#lib/brew/recipes.svelte.js';
 import { RecipeRun, runArmedOrLive, runLive } from '#lib/brew/recipe-run.svelte.js';
 import { getBrewSelectionStore } from '#lib/brew/selection.svelte.js';
-import { brewRecipe, loadProfile, pickBrewProfile, pickBrewRecipe, pickDialIn, pickSavedRecipe } from '#lib/brew/load-verdict.js';
-import { activateBean } from '#lib/bean/activate.js';
+import { brewRecipe, loadProfile, pickBrewProfile, pickProfileForHub, pickBrewRecipe, pickDialIn, pickSavedRecipe } from '#lib/brew/load-verdict.js';
+import { activateBean, selectBag } from '#lib/bean/activate.js';
+import { applyDialInPlan } from '#lib/brew/dial-in-plan.js';
 import { getBeanStore } from '#lib/bean/store.svelte.js';
 import { blankBean } from '#lib/bean/model.js';
 import { getBrewGrind } from '#lib/brew/grind-session.svelte.js';
@@ -148,6 +149,28 @@ test('a pick ends the run it leaves, armed or between steps, with an Undo that o
 		expect(told().map((t) => t.message)).toEqual([`Picked “${EXAMPLE.name}”`]);
 		clearToasts();
 
+		// A home automation hub's pick (#1322): an armed recipe is left, Brew
+		// shows the profile, and nobody is offered an Undo.
+		selection.pickRecipe(EXAMPLE.id);
+		expect(await drive(run.arm(EXAMPLE.id, true))).toBe(true);
+		expect(pickProfileForHub('profile:gone')).toBe('That profile is gone');
+		expect(view()?.phase).toBe(RunPhase.Armed);
+		expect(pickProfileForHub('profile:other')).toBeNull();
+		expect([selection.recipeId, profiles.activeId]).toEqual([null, 'profile:other']);
+		expect(runArmedOrLive(view())).toBe(false);
+		expect(told()).toEqual([]);
+		await settle();
+		// Between steps it is refused, and nothing changes.
+		await betweenSteps();
+		const live = view()!.runId;
+		const active = profiles.activeId;
+		expect(pickProfileForHub('profile:example')).toBe('Finish the current brew first');
+		expect([selection.recipeId, profiles.activeId, view()?.runId]).toEqual([EXAMPLE.id, active, live]);
+		expect(told()).toEqual([]);
+		await drive(run.act(RunActionKind.End));
+		await settle();
+		clearToasts();
+
 		// The profile the armed step holds already, picked: the recipe is left all the same.
 		profiles.setActive('profile:example');
 		expect(await drive(run.arm(EXAMPLE.id, true))).toBe(true);
@@ -255,6 +278,26 @@ test('a pick ends the run it leaves, armed or between steps, with an Undo that o
 		const late = pickDialIn(plan);
 		pickBrewRecipe(OTHER.id);
 		expect(await drive(late)).toBe(false);
+
+		// Allowed, the plan is made whole: the machine starting steam while the
+		// recipe it left is saved doesn't refuse the bag after the profile.
+		getBeanStore().upsertBean({ ...blankBean('bean:shot'), name: 'Shot bag' });
+		await betweenSteps();
+		const whole = { ...plan, beanId: 'bean:shot' };
+		const dialIn = pickDialIn(whole);
+		await core.onNotification('De1State', new Uint8Array([5, 0]), performance.now());
+		expect(await drive(dialIn)).toBe(true);
+		await drive(applyDialInPlan(whole, {
+			activateBean: selectBag,
+			activateGrinder: () => {},
+			loadProfile: (id) => selection.pickProfile(id),
+			settle: async () => {},
+			setGrind: () => {},
+			setOverride: () => {},
+			notify: () => {}
+		}));
+		expect([getBeanStore().activeBeanId, profiles.activeId]).toEqual(['bean:shot', 'profile:other']);
+		await drive(core.onNotification('De1State', new Uint8Array([2, 0]), performance.now()));
 
 		// Refused while water runs, armed or not: nothing changes.
 		await settle();

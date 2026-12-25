@@ -1,5 +1,4 @@
-//! Commands from the broker: power on and off, and picking a pinned profile
-//! where the shell offers picks ([`MqttSettings::profile_picks`]).
+//! Commands from the broker: power on and off, and picking a pinned profile.
 //! Nothing else is ever offered: no shot, steam, water, flush, tare or
 //! recipe step start, which need someone at the machine.
 //!
@@ -34,10 +33,12 @@
 //!
 //! [`parse_mqtt_command`] reads one message on a subscribed topic and says
 //! what to do. It refuses what this module can tell is refused (commands
-//! off, picks not offered, a busy or updating DE1, a profile that isn't pinned) and the shell
-//! publishes the refusal. A profile pick it lets through goes into the same
-//! request path as a LAN remote's, whose gates still apply; power goes
-//! through the headless asks above.
+//! off, a busy or updating DE1, a profile that isn't pinned) and the shell
+//! publishes the refusal. Power it lets through goes through the headless
+//! asks above. A profile pick goes through `CremaCore::commit_pick`, as every
+//! pick does (X69): refused while something is being made or a recipe is in
+//! progress, and an armed recipe is left. It is authorised when it is made,
+//! and stands then: commands turned off later don't take it back.
 
 use de1_protocol::MachineState;
 use serde::{Deserialize, Serialize};
@@ -61,8 +62,9 @@ pub enum MqttCommand {
     /// through `CremaCore::headless_sleep`, never the LAN remote's Sleep,
     /// which would end a shot started since the parse.
     SleepIfIdle,
-    /// Select this pinned profile, through the LAN remote's request path
-    /// and its gates.
+    /// Select this pinned profile, once `CremaCore::commit_pick` allows it
+    /// (`PickOrigin::Headless`). Also the one already active: Brew may show a
+    /// recipe instead of it.
     SelectProfile { id: String },
 }
 
@@ -73,8 +75,8 @@ pub enum MqttCommand {
 pub enum MqttInbound {
     /// Run it.
     Run { command: MqttCommand },
-    /// Already so (power ON on an awake DE1, OFF on a sleeping one, the
-    /// active profile): nothing to do and nothing to say.
+    /// Already so (power ON on an awake DE1, OFF on a sleeping one):
+    /// nothing to do and nothing to say.
     Unchanged,
     /// Refused: publish `publication` and change nothing.
     Refused {
@@ -93,8 +95,7 @@ pub enum MqttInbound {
 pub const MAX_PAYLOAD: usize = 256;
 
 /// The topics to subscribe to with these settings: the command topics only
-/// while commands are on (`profile/set` only where picks are offered), and
-/// Home Assistant's status while discovery is.
+/// while commands are on, and Home Assistant's status while discovery is.
 ///
 /// # Errors
 ///
@@ -108,9 +109,7 @@ pub fn mqtt_subscriptions(
     let mut topics = Vec::new();
     if settings.commands {
         topics.push(topic(settings, machine_id, "power/set"));
-        if settings.profile_picks {
-            topics.push(topic(settings, machine_id, "profile/set"));
-        }
+        topics.push(topic(settings, machine_id, "profile/set"));
     }
     if settings.discovery {
         topics.push(ha_status_topic(settings));
@@ -119,8 +118,8 @@ pub fn mqtt_subscriptions(
 }
 
 /// The `command_refused` event for a command the shell refused after
-/// [`parse_mqtt_command`] let it through: the LAN remote's own gates (a
-/// guided brew holds the profile pick, the profile is gone). The same event
+/// [`parse_mqtt_command`] let it through (a recipe in progress holds the
+/// profile pick, the profile is gone). The same event
 /// as the module's own refusals. `None` for a topic that isn't a command
 /// topic. Like those, it never carries the payload.
 ///
@@ -195,9 +194,6 @@ pub fn parse_mqtt_command(
     if !settings.commands {
         return Ok(refuse("Commands are off in Crema"));
     }
-    if leaf == "profile/set" && !settings.profile_picks {
-        return Ok(refuse(crate::link::NO_PICKS));
-    }
     if now.firmware_update {
         return Ok(refuse("The DE1 is updating its firmware"));
     }
@@ -242,9 +238,6 @@ pub fn parse_mqtt_command(
     else {
         return Ok(refuse("Unknown profile: not one of the pinned profiles"));
     };
-    if now.profile.as_deref().map(str::trim) == Some(text) {
-        return Ok(MqttInbound::Unchanged);
-    }
     Ok(MqttInbound::Run {
         command: MqttCommand::SelectProfile {
             id: profile.id.clone(),

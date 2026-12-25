@@ -66,10 +66,13 @@ describe('handover', () => {
 		await settle(500);
 		expect(env.disk.pool('db', 0).holder).toMatch(new RegExp(`^${b.ctx}/w`));
 		expect(b.client.status.ownerHere).toBe(true);
+		const tabLocks = () => env.locks.held.filter((h) => h.name.startsWith(TAB_LOCK_PREFIX)).map((h) => h.ctx).sort();
+		expect(tabLocks(), 'a page only kept for Back is no open tab (#1334)').toEqual([b.ctx]);
 		// bfcache restore: A queues for the lock again and is a client meanwhile.
 		a.events.fire('pageshow', { persisted: true });
 		await settle(500);
 		expect(a.client.status).toMatchObject({ health: 'ok', ownerHere: false });
+		expect(tabLocks()).toEqual([a.ctx, b.ctx].sort());
 		expect(env.locks.queue.some((q) => q.name === OWNER_LOCK && q.ctx.startsWith(`${a.ctx}/`))).toBe(true);
 		b.close();
 		await settle(5_000);

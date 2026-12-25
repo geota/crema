@@ -372,6 +372,8 @@ dependencies {
     implementation("androidx.compose.ui:ui-text-google-fonts")
     // Navigation for the 6-destination rail + 2 pushed editors (AppNavHost).
     implementation("androidx.navigation:navigation-compose:2.10.2")
+    // The home-screen widget (#824). Brings in WorkManager, which runs its drawing.
+    implementation("androidx.glance:glance-appwidget:1.2.0")
     // Phosphor icons as Compose ImageVectors — the PhIcon binding in
     // CremaComponents maps each screen's kebab-case glyph name to a regular-weight
     // vector. Pure-Kotlin vector lib (no Compose-compiler version coupling). NOTE:
@@ -495,6 +497,7 @@ dependencies {
     // construct-and-clear smoke test (cohort review 2026-10-25, P3-2).
     testImplementation("org.robolectric:robolectric:4.18.1")
     testImplementation("androidx.test:core:1.7.0")
+    testImplementation("androidx.glance:glance-appwidget-testing:1.2.0")
     // Compose UI tests under Robolectric (Devices' tab switch, #488 follow-up
     // 23): the test rule, BOM-managed, and the empty activity it hosts
     // content in, merged into the debug manifest only.

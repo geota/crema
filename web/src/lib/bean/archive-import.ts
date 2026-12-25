@@ -334,11 +334,21 @@ export interface ArchiveTarget {
 	rows(): LibraryRows;
 	/** Every shot row as it stands now, deleted ones too ({@link historyShotKeys}). */
 	shotKeys(): Promise<ShotKeys>;
-	/** Grinder records first (the bags' saved grinds name them), then bags and roasters, upserted by id. */
-	writeRecords(grinders: Grinder[], beans: Bean[], roasters: Roaster[]): void;
+	/**
+	 * Grinder records first (the bags' saved grinds name them), then bags and
+	 * roasters, upserted by id. A bag here already whose weight can't be set now
+	 * is left as it is, and named in the answer (X70).
+	 */
+	writeRecords(grinders: Grinder[], beans: Bean[], roasters: Roaster[]): void | Promise<BagsLeft | null>;
 	insertShots(shots: StoredShot[]): { kept: number; dropped: number };
 	/** Store a bag's photo and point the bag at it. */
 	storePhoto(beanId: string, bytes: Blob): Promise<void>;
+}
+
+/** Bags an import left as they were, and why, for the person. */
+export interface BagsLeft {
+	readonly beans: readonly Bean[];
+	readonly why: string;
 }
 
 /** What a commit wrote. */
@@ -349,6 +359,7 @@ export interface ArchiveCommitted {
 	readonly shotsDropped: number;
 	readonly duplicatesSkipped: number;
 	readonly photosStored: number;
+	readonly left: BagsLeft | null;
 }
 
 /**
@@ -368,16 +379,18 @@ export async function commitArchive(
 	const plan = planArchiveApply(read, target.rows(), shotKeys);
 	const { merge } = plan;
 	const beanIdRemap = new Map(Object.entries(merge.beanIdRemap));
-	target.writeRecords(
+	const left = (await target.writeRecords(
 		[...(merge.newGrinders ?? []), ...(merge.updatedGrinders ?? [])] as Grinder[],
 		[...merge.newBeans, ...merge.updatedBeans] as Bean[],
 		[...merge.newRoasters, ...merge.updatedRoasters] as Roaster[]
-	);
+	)) ?? null;
 	// Through the remap: a skipped bag's shots link to the library's row.
 	const shots = target.insertShots(plan.shots.map((imp) => prepareImportedShot(imp, beanIdRemap)));
 	let photosStored = 0;
-	onPhoto(0, plan.photoBinds.length);
-	for (const [i, bind] of plan.photoBinds.entries()) {
+	const leftIds = new Set(left?.beans.map((b) => b.id));
+	const binds = plan.photoBinds.filter((b) => !leftIds.has(b.beanId));
+	onPhoto(0, binds.length);
+	for (const [i, bind] of binds.entries()) {
 		const bytes = read.photoBytes.get(bind.source);
 		try {
 			if (bytes) {
@@ -387,14 +400,15 @@ export async function commitArchive(
 		} catch {
 			// IndexedDB failed (private mode, quota, …): keep going.
 		}
-		onPhoto(i + 1, plan.photoBinds.length);
+		onPhoto(i + 1, binds.length);
 	}
 	return {
 		beansImported: merge.newBeans.length,
-		beansUpdated: merge.updatedBeans.length,
+		beansUpdated: merge.updatedBeans.length - leftIds.size,
 		shotsImported: shots.kept,
 		shotsDropped: shots.dropped,
 		duplicatesSkipped: merge.skipped,
-		photosStored
+		photosStored,
+		left
 	};
 }

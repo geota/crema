@@ -207,6 +207,8 @@ export interface ShotWrite {
 	 * ignores it.
 	 */
 	pulled?: boolean;
+	/** A restore's row: on stage 2 it replaces the stored one whole, its `bagDebit` too (X70). */
+	restore?: boolean;
 }
 
 /** The details as they ended up, for rows whose heavy parts were written. */

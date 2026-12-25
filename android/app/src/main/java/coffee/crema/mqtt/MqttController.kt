@@ -5,6 +5,7 @@ import coffee.crema.core.MqttCompletedShot
 import coffee.crema.core.MqttInputs
 import coffee.crema.core.MqttLastShot
 import coffee.crema.core.MqttMachine
+import coffee.crema.core.MqttPinnedProfile
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -39,6 +40,16 @@ interface MqttSessionPort {
 
     /** The connected DE1's model and firmware, and Crema's version. */
     fun machine(): MqttMachine
+
+    /** The pinned profiles, in the order Brew lists them: the only ones a hub can pick. */
+    fun pinnedProfiles(): List<MqttPinnedProfile>
+
+    /**
+     * Pick profile [id] for a hub, as the core allows it: null once it is
+     * what Brew shows, or why not. [authorized] is asked in the same turn as
+     * the pick. It starts and arms nothing.
+     */
+    suspend fun pickProfile(id: String, authorized: () -> Boolean): String?
 
     /** A line for the event log. Never a username or password. */
     fun log(line: String)
@@ -82,9 +93,8 @@ enum class MqttWaiting { Address, Password, De1, Remote }
  * Settings fail closed: the ones in memory decide, at once, whatever became
  * of their save ([MqttHeldOff] keeps a failed "off" for the next load).
  *
- * Profile picks aren't offered: an upload can be deferred or retried after
- * commands go off, so they wait for a core pick that carries its authority
- * to the write (#828).
+ * A profile pick needs that authority when it is made ([MqttSessionPort.pickProfile]).
+ * It then stands, also when commands go off before its upload (X69).
  */
 class MqttController internal constructor(
     private val scope: CoroutineScope,
@@ -406,6 +416,8 @@ class MqttController internal constructor(
             return port.machine().also { machine = it }
         }
 
+        override fun pinnedProfiles() = port.pinnedProfiles()
+
         override suspend fun run(command: MqttCommand, authorized: () -> Boolean): String? {
             // Never drive a DE1 other than the one these topics name.
             if (!port.holdsDe1()) return "This device doesn't control the DE1"
@@ -415,8 +427,7 @@ class MqttController internal constructor(
             return when (command) {
                 MqttCommand.WakeIfAsleep -> power.run(wake = true, authorized = allowed)
                 MqttCommand.SleepIfIdle -> power.run(wake = false, authorized = allowed)
-                // Not offered; the core refuses one first.
-                is MqttCommand.SelectProfile -> mqttLink.noPicks
+                is MqttCommand.SelectProfile -> port.pickProfile(command.content.id, allowed)
             }
         }
 

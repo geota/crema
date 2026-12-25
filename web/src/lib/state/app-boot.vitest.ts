@@ -50,6 +50,17 @@ describe('the boot selector', () => {
 		expect(chooseAppBoot(stage2, false)).toBe('facade');
 	});
 
+	it.each([
+		['stage 2, out of reach this time', { client: null, choice: { stage: 2, unavailable: 'scan:timeout' } }, true, true],
+		['stage 1', { client: {}, choice: { stage: 1 } }, true, false],
+		['no history store', null, true, false],
+		['the switch off', stage2, false, false]
+	] as const)('a facade\'s shots take in history.db only where it holds the bags (X70): %s', async (_, history, enabled, takes) => {
+		const d = deps(history, enabled);
+		await createBootedApp(null, d);
+		expect(d.facade).toHaveBeenCalledWith(null, takes);
+	});
+
 	it('the build ships with the switch off', async () => {
 		const { RECIPE_BOOT_ENABLED } = await import('./app-boot.svelte.js');
 		expect(RECIPE_BOOT_ENABLED).toBe(false);

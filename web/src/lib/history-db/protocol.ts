@@ -29,9 +29,11 @@
  * older build's tab could still write through a newer owner (or a newer tab
  * through an older one) and re-encode a row without its `run` ref. 4: schema
  * v3 fences both readers and writers before active linked recipe capture,
- * since an old tab must not export a partial active group (X42).
+ * since an old tab must not export a partial active group (X42). 5: the bags'
+ * weights are in history.db (X70), and a row may take from one (`debitNow`):
+ * an older owner would store that field and take nothing.
  */
-export const PROTOCOL_VERSION = 4;
+export const PROTOCOL_VERSION = 5;
 
 /** 1: the index beside the P3 store. 2: `history.db` is the truth (SPEC §3). */
 export type Stage = 1 | 2;
@@ -118,7 +120,9 @@ export const READS = [
 	// One recipe run's record (#863), as its JSON text, or null.
 	'getRun',
 	// The records of a page of rows (#1224); a missing one is left out.
-	'getRuns'
+	'getRuns',
+	// The bags' weights and their id (X70): `HistoryBags`, or null.
+	'bags'
 ] as const;
 export type ReadName = (typeof READS)[number];
 
@@ -131,7 +135,8 @@ export type ReadName = (typeof READS)[number];
  */
 export const ONCE = ['exportBegin', 'portableExportBegin', 'portableExportRunsAfter', 'exportNext', 'exportRewind', 'exportEnd', 'releaseHolds', 'deleteHeld',
 	'recipeCaptureAuthority', 'recipeCaptureCheckpoint', 'recipeCapturePlain',
-	'recipeEntryWrite', 'recipeEntryEffects', 'recipeEntryAckGround', 'recipeUnownedRow'] as const;
+	'recipeEntryWrite', 'recipeEntryEffects', 'recipeEntryAckGround', 'recipeUnownedRow',
+	'recipeEntryTake', 'recipeUnownedDebit', 'reconcileBags', 'confirmBags', 'setBags', 'portableExportBags'] as const;
 export type OnceName = (typeof ONCE)[number];
 
 /**
@@ -142,12 +147,31 @@ export type RunEdit =
 	| { kind: 'detachFromRun'; shotId: string }
 	| { kind: 'reattachToRun'; runId: string; shotId: string };
 
+/** One bag's weight (X70). */
+export interface BagOf { beanId: string; weight: { remaining: number; bagSize: number } }
+/** The bags' weights as history.db has them, and the id the library is saved with. */
+export interface HistoryBags { id: string; bags: BagOf[] }
+/** A debit an older version froze and wrote apart from its row. */
+export interface WaitingDebit { shotId: string; beanId: string; before: number; grams: number; written?: boolean }
+/** The library as `reconcileBags` finds it. */
+export interface LibraryBags { id: string | null; bags: BagOf[]; waiting: WaitingDebit[] }
+/** Weights set, not worked out. `all`: `bags` are all there are. */
+export interface SetBags { bags: BagOf[]; forget?: string[]; all?: boolean }
+/** What a write did to the bags. `debits`: what each shot's row now says it took. */
+export interface BagMoves { bags: BagOf[]; emptied: string[]; debits: { shotId: string; bagDebit: number | null }[] }
+/** What a shot with no row took: an aborted pull, or one deleted before its row was written. */
+export interface BagDebit { shotId: string; beanId: string | null; doseG: number | null }
+
 /** A client's write (C4's `WriteJson`), applied through `apply` in its tab's seq order. */
 export type Write =
 	| { kind: 'upsert'; rows: { rowJson: string; pulled?: boolean }[] }
 	| { kind: 'mergeRuns'; records: string[] }
 	| { kind: 'delete'; ids: string[] }
 	| RunEdit
+	/** Rows that replace what is there whole, `bagDebit` too, and leave the bags alone (X70). */
+	| { kind: 'restore'; rows: { rowJson: string }[] }
+	/** A shot with no row used coffee (X70). Once per shot. */
+	| ({ kind: 'addDebit' } & BagDebit)
 	| { kind: 'setLive'; live: unknown }
 	/** Stage 2: the P3 store's own late-row record, kept in `history.db` (S13). */
 	| { kind: 'p3Migration'; text: string };
@@ -223,7 +247,10 @@ export interface SnapshotFile {
  * (while read-only) has neither.
  */
 export interface JournalEntry {
-	row: string;
+	/** The shot's row; absent for a {@link debit}. */
+	row?: string;
+	/** Coffee a shot with no row used (X70), instead of a row. */
+	debit?: BagDebit;
 	tab?: string;
 	wseq?: number;
 }
@@ -248,7 +275,7 @@ export type Reply = ReplyOk | ReplyErr;
 
 /** A write's outcome (`AppliedJson`). */
 export type Applied =
-	| { outcome: 'done'; written: { change: ChangeSet; duplicates?: { id: string; existingId: string }[] } }
+	| { outcome: 'done'; written: { change: ChangeSet; duplicates?: { id: string; existingId: string }[]; bags?: BagMoves } }
 	| { outcome: 'alreadyApplied'; last: number }
 	| { outcome: 'gap'; last: number }
 	| { outcome: 'refused'; reason: string };
@@ -275,6 +302,8 @@ export interface Drained {
 	applied: string[];
 	waiting: string[];
 	refused: string[];
+	/** Some of `waiting` take from a bag, and the library and the file haven't agreed on the bags yet. */
+	bagsNotReady?: boolean;
 }
 
 /** On `crema-history-rpc`, from the owner's Worker: it holds the lock and answers. */
