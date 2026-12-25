@@ -468,6 +468,7 @@ class HubRecipePickTest {
 
         assertNull(hubArm(vm, id))
         VmHarness.advanceUntil("the core prepares the recipe's shot") { VmHarness.drainCoreLane(vm); toHold(vm) != held }
+        VmHarness.idleUntil("Brew names the recipe's profile") { VmHarness.ownState(vm).activeProfileId != mine }
         VmHarness.onMain("Undo") { vm.undoHubRecipe() }
         VmHarness.advanceUntil("my profile is the DE1's again") { VmHarness.drainCoreLane(vm); toHold(vm) == held }
         assertEquals(null to mine, VmHarness.ownState(vm).let { it.activeRecipeId to it.activeProfileId })
