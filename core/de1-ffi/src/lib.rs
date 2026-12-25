@@ -74,6 +74,21 @@ fn crema_err<E: std::fmt::Display>(e: E) -> CremaError {
     CremaError::Failed(e.to_string())
 }
 
+/// How a remote's container pick ended (#677).
+#[derive(uniffi::Enum)]
+pub enum RelayedPick {
+    /// Picked: a JSON [`CoreOutput`].
+    Picked {
+        /// The output to apply.
+        output: String,
+    },
+    /// Nothing changed.
+    Refused {
+        /// Why, for the remote's user.
+        reason: String,
+    },
+}
+
 /// Which BLE characteristic an incoming notification came from — mirrors
 /// [`de1_app::Source`] across the FFI boundary.
 #[derive(uniffi::Enum)]
@@ -6237,6 +6252,28 @@ impl CremaBridge {
     ) -> Result<String, CremaError> {
         let role = scale_role(&role)?;
         Ok(self.emit(self.core().pick_container(role, container_id.as_deref())))
+    }
+
+    /// A remote's pick on this hub (#677), or why not. `scale_up`: that
+    /// scale's link is up now. See
+    /// [`de1_app::CremaCore::hub_pick_container`].
+    pub fn hub_pick_container(
+        &self,
+        role: relay_command::RelayScaleRole,
+        container_id: Option<String>,
+        scale_up: bool,
+    ) -> RelayedPick {
+        let picked = self
+            .core()
+            .hub_pick_container(role.into(), container_id.as_deref(), scale_up);
+        match picked {
+            Ok(out) => RelayedPick::Picked {
+                output: self.emit(out),
+            },
+            Err(reason) => RelayedPick::Refused {
+                reason: reason.to_owned(),
+            },
+        }
     }
 
     /// The container active on `role`'s scale (`"cup"` / `"dose"`), or

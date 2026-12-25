@@ -152,6 +152,7 @@ internal class RemoteConfigController(
                 doseFollow = ui.hubDoseFollow(live()),
                 milkProbe = ui.milkProbe,
                 vessels = ui.vesselsSnapshot(live()),
+                containers = ui.containers.toList(),
                 steamMilk = ui.steamMilkSnapshot(),
                 doseScale = doseScaleSnapshot(ui),
                 brewScale = brewScaleSnapshot(ui),

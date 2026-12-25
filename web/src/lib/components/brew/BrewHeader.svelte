@@ -83,6 +83,7 @@
 		onDevices,
 		// Right cluster
 		quickSheetOpen = false,
+		recipeQuick = false,
 		// Manual mode
 		recipe = null,
 		recipeItems = [],
@@ -148,6 +149,8 @@
 		onEditBagGrinds?: () => void;
 		onDevices: () => void;
 		quickSheetOpen?: boolean;
+		/** Quick Controls are offered beside the picked recipe's own edit door. */
+		recipeQuick?: boolean;
 		/** Set in Manual: the Profile block shows this recipe. */
 		recipe?: RecipeHeader | null;
 		/** The picker's Recipes rows. */
@@ -328,6 +331,19 @@
 		<!-- Stays mounted while the sheet is open (it sits under the sheet's
 		     scrim) so the sheet can hand focus back to it on close. -->
 		{#if recipe}
+			{#if recipeQuick}
+				<button
+					type="button"
+					class="qcpill is-dark"
+					aria-label="Quick Controls"
+					title="Quick Controls"
+					aria-haspopup="dialog"
+					aria-expanded={quickSheetOpen}
+					onclick={onOpenQuick}
+				>
+					<SlidersHorizontalIcon aria-hidden="true" />
+				</button>
+			{/if}
 			<!-- Manual: the recipe's own edit door in Quick Controls' place. -->
 			<button type="button" class="qcpill is-dark" disabled={!onEditRecipe} onclick={onEditRecipe}>
 				{#if recipe.builtin}<CopyIcon aria-hidden="true" />{:else}<PencilSimpleIcon aria-hidden="true" />{/if}

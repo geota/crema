@@ -11,6 +11,8 @@ package coffee.crema.machine
 fun MachineCommand.Relayable.sentByRemotes(): Boolean = when (this) {
     MachineCommand.StartShot, is MachineCommand.StateRequest, MachineCommand.Wake, MachineCommand.CancelMaintenance,
     MachineCommand.TareScale, MachineCommand.TareDoseScale -> true
+    // The hub's container, on its scale (#677).
+    is MachineCommand.PickContainer -> true
     // Save writes the hub's own bag and profile (review F8).
     is MachineCommand.QuickSave -> true
     // The hub's own recipe, armed and run there (O1).

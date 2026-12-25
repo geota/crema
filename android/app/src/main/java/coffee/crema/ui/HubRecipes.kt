@@ -121,9 +121,6 @@ internal fun MainUiState.hubLinkDown(): Boolean = mirror?.reconnecting == true
 internal fun MainUiState.runStartPolicy(): StartPolicy =
     if (mirror != null) mirror.snapshot?.startPolicy ?: StartPolicy.Unknown else startPolicy
 
-/** The control methods that tap on the hub's run: none waits for a later session. */
-internal val RECIPE_TAPS = coffee.crema.ble.proxy.RECIPE_TAP_METHODS
-
 /**
  * The hub takes this remote's taps on its run: it says it does (an older hub
  * that sends its run doesn't), the link is up, this remote isn't view-only,

@@ -49,6 +49,13 @@ class ConfigSnapshotGoldenTest {
         startPolicy = coffee.crema.core.StartPolicy.AppStart,
         recipeTaps = true,
         steamStepTaps = true,
+        // #677: the hub's containers, for a remote's picker.
+        containers = listOf(
+            coffee.crema.core.Container(
+                id = "container:jug", name = "Small jug", emptyG = 226f, capacityG = 350f, shape = coffee.crema.core.ContainerShape.Jug,
+                usualScale = coffee.crema.core.UsualScale.Cup, usualContents = "milk", createdAt = 1, updatedAt = 1,
+            ),
+        ),
         // #671: the hub's time to ready, for a remote's phone card.
         timeToReady = TimeToReadyView(
             status = TtrStatus.Estimating, secs = 170u, readyAtMs = 1_170_000L, headC = 80f, targetC = 88f,

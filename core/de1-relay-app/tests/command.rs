@@ -524,6 +524,30 @@ fn a_steam_steps_value_travels_in_whole_grams_or_seconds() {
 }
 
 #[test]
+fn a_container_pick_names_its_scale() {
+    use de1_domain::ScaleRole::{Cup, Dose};
+    for (role, name) in [(Cup, "cup"), (Dose, "dose")] {
+        for (id, arg) in [(None, ""), (Some("container:a,b"), "container:a,b")] {
+            let cmd = C::PickContainer {
+                role,
+                id: id.map(str::to_owned),
+            };
+            let args = format!("{name},{arg}");
+            assert_eq!(ok("pickContainer", &args), cmd);
+            assert_eq!(encode_command(&cmd), w("pickContainer", &args));
+        }
+    }
+    for bad in ["", "cup", "Cup,", "steam,container:a", ",container:a"] {
+        assert_eq!(
+            refused("pickContainer", bad),
+            "pickContainer takes <cup|dose>,<container id or nothing>",
+            "{bad:?}"
+        );
+    }
+    assert_eq!(refused("pickContainer", "cup,a\nb"), "malformed id");
+}
+
+#[test]
 fn a_recipe_tap_with_anything_missing_is_refused() {
     for bad in [
         "",

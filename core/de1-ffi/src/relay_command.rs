@@ -47,6 +47,13 @@ pub enum RelayCommand {
     TareScale,
     /// Tare the hub's dose scale (#667).
     TareDoseScale,
+    /// Pick the container on one of the hub's scales, or none (#677).
+    PickContainer {
+        /// The scale it is on.
+        role: RelayScaleRole,
+        /// One of the hub's containers; none for no container.
+        id: Option<String>,
+    },
     /// Select the active profile.
     SetActiveProfile {
         /// The profile id.
@@ -152,6 +159,15 @@ pub enum RelayCommand {
         /// To the profile, also with a recipe armed.
         to_profile: bool,
     },
+}
+
+/// Which of the hub's scales ([`de1_domain::ScaleRole`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum RelayScaleRole {
+    /// The scale under the group.
+    Cup,
+    /// The dose scale.
+    Dose,
 }
 
 /// What a [`RelayCommand::SetSteamStep`] sets ([`app::SteamStepSet`]).
@@ -271,6 +287,24 @@ pub enum RelayDecoded {
     },
 }
 
+impl From<RelayScaleRole> for de1_domain::ScaleRole {
+    fn from(r: RelayScaleRole) -> Self {
+        match r {
+            RelayScaleRole::Cup => Self::Cup,
+            RelayScaleRole::Dose => Self::Dose,
+        }
+    }
+}
+
+impl From<de1_domain::ScaleRole> for RelayScaleRole {
+    fn from(r: de1_domain::ScaleRole) -> Self {
+        match r {
+            de1_domain::ScaleRole::Dose => Self::Dose,
+            _ => Self::Cup,
+        }
+    }
+}
+
 impl From<RelaySteamStepSet> for app::SteamStepSet {
     fn from(s: RelaySteamStepSet) -> Self {
         match s {
@@ -362,6 +396,10 @@ impl From<RelayCommand> for app::RelayCommand {
             F::CancelMaintenance => Self::CancelMaintenance,
             F::TareScale => Self::TareScale,
             F::TareDoseScale => Self::TareDoseScale,
+            F::PickContainer { role, id } => Self::PickContainer {
+                role: role.into(),
+                id,
+            },
             F::SetActiveProfile { id } => Self::SetActiveProfile { id },
             F::SetActiveRecipe { id } => Self::SetActiveRecipe { id },
             F::RecipeStep {
@@ -458,6 +496,10 @@ impl From<app::RelayCommand> for RelayCommand {
             A::CancelMaintenance => Self::CancelMaintenance,
             A::TareScale => Self::TareScale,
             A::TareDoseScale => Self::TareDoseScale,
+            A::PickContainer { role, id } => Self::PickContainer {
+                role: role.into(),
+                id,
+            },
             A::SetActiveProfile { id } => Self::SetActiveProfile { id },
             A::SetActiveRecipe { id } => Self::SetActiveRecipe { id },
             A::RecipeStep { tap, action } => Self::RecipeStep {
@@ -572,7 +614,7 @@ mod tests {
             .as_deref(),
             Some("steam time out of range: 121.0")
         );
-        assert_eq!(relay_command_methods().len(), 19);
+        assert_eq!(relay_command_methods().len(), 20);
         assert_eq!(relay_machine_states().len(), 8);
     }
 }

@@ -9,10 +9,11 @@ import coffee.crema.ui.rememberVessel
 import coffee.crema.ui.steamDone
 import coffee.crema.ui.steamRun
 import coffee.crema.ui.tileVessel
+import coffee.crema.ui.components.scaleUp
 import coffee.crema.ui.components.recordPressShown
 import coffee.crema.ui.components.rememberPressShown
 import coffee.crema.ui.components.rememberVesselSheet
-import coffee.crema.ui.vesselsHere
+import coffee.crema.ui.picksVessels
 import coffee.crema.ui.components.VesselSheets
 import coffee.crema.ui.components.VesselSheet
 import coffee.crema.ui.components.VesselChip
@@ -378,7 +379,7 @@ fun PhoneBrewScreen(
                     onTareScale = vm::tapToTare,
                     onTareDose = vm::tareDoseScale,
                     onChip = { role, vessel -> coffee.crema.ui.components.onVesselChip(vm, ui, role, vessel) { vesselSheet.open(VesselSheet.Kind.PICKER, role) } },
-                    onHold = if (!ui.vesselsHere) null else { role -> vesselSheet.open(VesselSheet.Kind.PICKER, role) },
+                    onHold = if (!ui.picksVessels) null else { role -> vesselSheet.open(VesselSheet.Kind.PICKER, role) },
                     onConnectThrough = vm::switchToSecondary,
                     loadShot = vm::loadShot,
                     historyRow = vm::historyRow,
@@ -1668,8 +1669,8 @@ private fun RestingBody(
                         Modifier.weight(1f).fillMaxHeight(),
                         onTap = onTareDose,
                         sub = chip.phoneSub,
-                        onHold = onHold?.takeIf { ui.doseScale.link == ScaleBleManager.State.READY }?.let { hold -> { hold(ScaleRole.Dose) } },
-                        chip = doseVessel?.let { v -> { VesselChip(v, { onChip(ScaleRole.Dose, v) }.takeIf { ui.vesselsHere }, small = true) } },
+                        onHold = onHold?.takeIf { ui.scaleUp(ScaleRole.Dose) }?.let { hold -> { hold(ScaleRole.Dose) } },
+                        chip = doseVessel?.let { v -> { VesselChip(v, { onChip(ScaleRole.Dose, v) }.takeIf { ui.picksVessels }, small = true) } },
                     )
                 } else {
                     // Tap-to-tare (issue #37): while connected, tapping the Scale tile
@@ -1681,7 +1682,7 @@ private fun RestingBody(
                         onTap = if (scaleConnected) onTareScale else null,
                         sub = chip.phoneSub,
                         onHold = onHold?.takeIf { scaleConnected }?.let { hold -> { hold(ScaleRole.Cup) } },
-                        chip = cupVessel?.let { v -> { VesselChip(v, { onChip(ScaleRole.Cup, v) }.takeIf { ui.vesselsHere }, small = true) } },
+                        chip = cupVessel?.let { v -> { VesselChip(v, { onChip(ScaleRole.Cup, v) }.takeIf { ui.picksVessels }, small = true) } },
                     )
                 }
             }

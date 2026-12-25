@@ -111,6 +111,10 @@ class RelayedVerbPrimaryDispatchTest {
         // This hub is on the facade, which runs no recipes; one that does is
         // HubRecipePickTest's (#859).
         "setActiveRecipe" to "can\u2019t take a recipe from a remote",
+        // No scale here; with one, RemoteVesselsTest picks (#677).
+        "pickContainer" to "scale isn\u2019t connected",
+        "pickContainer.dose" to "scale isn\u2019t connected",
+        "pickContainer.none" to "scale isn\u2019t connected",
     ) + recipeTaps.associateWith { "can\u2019t take a recipe from a remote" }
 
     /** What a refused fixture must leave as it was. */

@@ -4,6 +4,7 @@ import coffee.crema.core.HotWaterDose
 import coffee.crema.core.MachineRequest
 import coffee.crema.core.RelayRecipeStepAction
 import coffee.crema.core.RelaySteamStepSet
+import coffee.crema.core.ScaleRole
 import coffee.crema.profiles.ProfileBounds
 
 /**
@@ -108,6 +109,13 @@ sealed interface MachineCommand {
     /** Tare the dose scale (#667): the core's `tare_dose_scale`, from this
      *  device or relayed from a remote, the same writes either way. */
     data object TareDoseScale : Control
+
+    /**
+     * A remote's pick of the container on one of the hub's scales, null for
+     * none (#677). The hub's core decides (`hub_pick_container`); nothing is
+     * sent to the scale. This device's own pick is its core's `pick_container`.
+     */
+    data class PickContainer(val role: ScaleRole, val containerId: String?) : Control
 
     /**
      * Pick one of the hub's recipes by its id (recipes-unified §7.1): the hub

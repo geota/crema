@@ -2142,32 +2142,6 @@
 
 	// ── The phone layout (≤ 600 px) ──────────────────────────────────────
 	let overflowOpen = $state(false);
-	/** Android's top-bar actions, around the bar's Devices and Settings. */
-	usePhoneBar(() => ({
-		actions: [
-			// Manual has no Quick Controls (brew modes §3).
-			...(manual
-				? []
-				: [
-						{
-							id: 'quick',
-							label: 'Quick Controls',
-							icon: SlidersHorizontalIcon,
-							haspopup: 'dialog' as const,
-							onclick: () => (quickSheetOpen = true)
-						}
-					]),
-			'devices',
-			'settings',
-			{
-				id: 'more',
-				label: 'More actions',
-				icon: DotsThreeVerticalIcon,
-				haspopup: 'dialog',
-				onclick: () => (overflowOpen = true)
-			}
-		]
-	}));
 
 	/** The strip's bottom row (#488, board PhoneBrew2): "Grind 480 μm · Motto 80". */
 	const stripSpecLine = $derived.by(() => {
@@ -2645,6 +2619,40 @@
 			);
 		})
 	);
+	/**
+	 * Manual has no Quick Controls (brew modes §3), except while the recipe has
+	 * a Steam step to come: the Steam card sets it for this cup (#1207).
+	 */
+	const quickOffered = $derived(!manual || steamCup !== null);
+	// Withdrawn while open, the sheet must not come back by itself later.
+	$effect(() => {
+		if (!quickOffered) quickSheetOpen = false;
+	});
+	/** Android's top-bar actions, around the bar's Devices and Settings. */
+	usePhoneBar(() => ({
+		actions: [
+			...(!quickOffered
+				? []
+				: [
+						{
+							id: 'quick',
+							label: 'Quick Controls',
+							icon: SlidersHorizontalIcon,
+							haspopup: 'dialog' as const,
+							onclick: () => (quickSheetOpen = true)
+						}
+					]),
+			'devices',
+			'settings',
+			{
+				id: 'more',
+				label: 'More actions',
+				icon: DotsThreeVerticalIcon,
+				haspopup: 'dialog',
+				onclick: () => (overflowOpen = true)
+			}
+		]
+	}));
 	/** What the recipe runner needs of Brew for a Steam step (#856). */
 	const runnerSteam = $derived({
 		run: ui.shotInProgress ? null : steamRun,
@@ -3183,7 +3191,7 @@
 		</div>
 		<PhoneQuickSheet
 			{params}
-			open={quickSheetOpen && !manual}
+			open={quickSheetOpen && quickOffered}
 			onClose={() => (quickSheetOpen = false)}
 			{yieldTargetOn}
 			{onToggleYieldTarget}
@@ -3249,6 +3257,7 @@
 					shotStartError = null;
 				}}
 				recipe={recipeHeader}
+				recipeQuick={quickOffered}
 				{recipeItems}
 				activeRecipeId={manual ? (run.recipe?.id ?? selection.runnerRecipe?.id ?? null) : null}
 				{pickLock}
@@ -3520,7 +3529,7 @@
 				pinnedBeans={pinnedBeans}
 				roasters={beanLibrary.roasters}
 				activeBeanId={beanLibrary.activeBeanId}
-				open={quickSheetOpen && !manual}
+				open={quickSheetOpen && quickOffered}
 				onSelectFavorite={selectFavorite}
 				profileLock={pickLock?.note ?? null}
 				onSelectBean={selectBean}

@@ -28,6 +28,8 @@ class MachineCommandCodecTest {
         MachineCommand.SetGrind("2.1.3"),
         MachineCommand.SetGrind("4⅓"),
         MachineCommand.SetActiveRecipe("recipe:r"),
+        MachineCommand.PickContainer(coffee.crema.core.ScaleRole.Cup, "container:a"),
+        MachineCommand.PickContainer(coffee.crema.core.ScaleRole.Dose, null),
         MachineCommand.EndRecipe("run:r", "s_a", 42uL),
         MachineCommand.SetSteamStep("run:r", "s_a", null, 42uL),
         MachineCommand.QuickSave(null, asNew = false),
