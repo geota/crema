@@ -11,13 +11,9 @@ import coffee.crema.persist.StoreHealth
 import coffee.crema.persist.Stores
 import coffee.crema.persist.SaveFloor
 import coffee.crema.persist.saveNow
-import coffee.crema.persist.saveStore
 import coffee.crema.ui.components.refusedStoreText
 import coffee.crema.visualizer.HISTORY_REFUSED_NOTICE
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.jsonObject
 import org.junit.After
@@ -352,10 +348,7 @@ class RefusedStoreVmTest {
         VmHarness.idleUntil("the set-aside") { aside.isCompleted }
         assertEquals(emptyList(), vm.refused())
         assertEquals(setOf("bagsId"), coreJson.parseToJsonElement(savedWithItsBagsId()).jsonObject.keys, "nothing of the old file")
-        // Not [saveNow]: the save before may still have to give up its turn on Main, which that would block.
-        val save = CoroutineScope(Dispatchers.Main).async { saveStore(library, "bean library") { """{"beans":[],"roasters":[]}""" } }
-        VmHarness.awaitJob("the next save", save)
-        assertTrue(runBlocking { save.await() })
+        assertTrue(saveNow(library, "bean library", """{"beans":[],"roasters":[]}"""))
         val kept = SafeFile.keptAside(library).single()
         kept.setReadable(true)
         assertEquals(aBean, kept.readText())

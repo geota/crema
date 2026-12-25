@@ -99,6 +99,63 @@ impl CremaCore {
         ))
     }
 
+    /// What the prepared Shot step's shot runs to, grams: the desired
+    /// profile's target. While the hand brew's weigh waits for the brew, the
+    /// cup holds it as its dose, and the shot won't run it.
+    fn recipe_shot_yield(&self) -> Option<f32> {
+        let run = self.user_session.recipe_run.as_ref();
+        if self.cup_brew_dose().is_none() || !run.is_some_and(RecipeRun::brew_dose_open) {
+            return self.desired_target_yield();
+        }
+        let (profile, qc) = self.profile_sync.desired_profile()?;
+        let qc = CupChanges { dose: None, ..*qc };
+        crate::target_yield(profile, &qc, None)
+    }
+
+    /// The target the running shot stops at now, given to the run, whose step
+    /// keeps the last one: called at the shot's start, and on every change of
+    /// the desired profile, which a yield changed for this cup is.
+    pub(crate) fn recipe_note_shot_target(&mut self) {
+        if self.recipe_shot_claim.is_none() || self.shot_started.is_none() {
+            return;
+        }
+        let g = self.effective_target_weight().unwrap_or(0.0);
+        let held = self
+            .user_session
+            .recipe_run
+            .as_ref()
+            .and_then(RecipeRun::shot_target_g);
+        if held != Some(g) {
+            self.change_recipe_run(|run| run.set_shot_target(g));
+        }
+    }
+
+    /// What each Shot step would run to: the desired profile's target for the
+    /// prepared one, the step's own body's for the others. The run reads it
+    /// for the steps still to do, and those whose shot left no target.
+    pub(crate) fn recipe_shot_previews(&self) -> BTreeMap<String, f32> {
+        let Some(run) = self.user_session.recipe_run.as_ref() else {
+            return BTreeMap::new();
+        };
+        let prepared = self.user_session.recipe_prepared.as_ref();
+        run.doc()
+            .steps
+            .iter()
+            .filter(|s| matches!(s.kind, StepKind::Shot(_)))
+            .filter_map(|s| {
+                let body = self
+                    .recipe_step_profile(&s.id)
+                    .filter(|_| prepared.is_none_or(|p| p.step_id != s.id));
+                // A step with no frozen profile runs what the DE1 holds.
+                let g = match body {
+                    Some(body) => crate::target_yield(&body, &CupChanges::default(), None),
+                    None => self.recipe_shot_yield(),
+                }?;
+                Some((s.id.clone(), g))
+            })
+            .collect()
+    }
+
     /// `profile` as a desired change adopts it: the prepared step's layered
     /// body when it carries the step's profile id (the pin), else itself.
     pub(crate) fn recipe_pinned(&self, profile: &CremaProfile) -> CremaProfile {
@@ -201,6 +258,7 @@ impl CremaCore {
     /// see the module docs. Run before anything uploads: on every tick and
     /// on every desired-profile change.
     pub(crate) fn drive_recipe_prepare(&mut self, out: &mut CoreOutput) {
+        self.recipe_note_shot_target();
         if self.read_only {
             return;
         }

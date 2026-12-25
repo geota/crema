@@ -10513,7 +10513,8 @@ export interface ResolvedStep {
 	 */
 	waterG?: number;
 	/**
-	 * A Shot step's target grams out: its grams target, else its ratio ×
+	 * A Shot step's target grams out: what the DE1 is told
+	 * ([`ResolveCup::shot_targets`]), else its grams target, else its ratio ×
 	 * its dose (or this cup's); `None` = the profile's. Its measured yield
 	 * instead feeds subsequent × shot Water steps.
 	 */
@@ -11109,6 +11110,55 @@ export interface SaverBusyInput {
 	machineState?: MachineState;
 }
 
+/** Why a feed can't be added or read. */
+export enum SaverFeedProblem {
+	/** Not a web link. */
+	BadLink = "badLink",
+	/** The link holds a user name or password. */
+	Login = "login",
+	/** It only answers over http, or sends the reader there. */
+	HttpOnly = "httpOnly",
+	/** No network, no answer, or a refusal. */
+	Unreachable = "unreachable",
+	/** Over [`SAVER_FEED_REPLY_MAX`]. */
+	TooLarge = "tooLarge",
+	/** Not UTF-8. */
+	TextFormat = "textFormat",
+	/** Not RSS, Atom or JSON Feed, or damaged. */
+	NotAFeed = "notAFeed",
+}
+
+/** A feed's reply, read: `name` and `titles`, or a `problem`. */
+export interface SaverFeedContent {
+	/** The feed's own name; empty when it gives none. */
+	name: string;
+	/** In the feed's own order, at most 20. */
+	titles: string[];
+	problem?: SaverFeedProblem;
+}
+
+/** What a pasted link comes to: `url` and `host`, or a `problem`. */
+export interface SaverFeedLink {
+	/** Always https. Secret: see the module's note. */
+	url?: string;
+	host?: string;
+	/** It was pasted as `http://`, so a refused https says "http only". */
+	wasHttp: boolean;
+	problem?: SaverFeedProblem;
+}
+
+/**
+ * One feed's last good read, as the shell keeps it on the device. It holds
+ * no link: `key` is the shell's own id for the feed.
+ */
+export interface SaverFeedReading {
+	key: string;
+	/** The line under its headlines. */
+	source: string;
+	titles: string[];
+	atUnixMs: number;
+}
+
 /** How the saver draws this frame. */
 export interface SaverFrame {
 	/** Night hours or long idle: any background falls back to the dim clock. */
@@ -11136,6 +11186,12 @@ export interface SaverFrameInput {
 	/** Night hours, minutes of the day; equal means none. */
 	nightStart: number;
 	nightEnd: number;
+}
+
+/** A headline on the card, with its source under it. */
+export interface SaverHeadline {
+	text: string;
+	source: string;
 }
 
 /** Machine overlay colour role, not an actual colour. */

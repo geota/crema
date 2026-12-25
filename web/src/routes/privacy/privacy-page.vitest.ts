@@ -34,6 +34,8 @@ describe('privacy policy page', () => {
 		'accounts.google.com',
 		'ipinfo.io',
 		'visualizer.coffee',
+		'geocoding-api.open-meteo.com',
+		'api.wikimedia.org',
 		'Cloudflare'
 	])('names %s', (host) => {
 		expect(text()).toContain(host);

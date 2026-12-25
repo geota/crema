@@ -318,6 +318,29 @@ impl CremaCore {
         out
     }
 
+    /// The weigh `seq` is about to be used up: a typed dose that is only its
+    /// value, past the 30-minute window ([`cup_brew_dose`](Self::cup_brew_dose)),
+    /// goes with it. One typed before a weigh that still counts stays: it is
+    /// the shot's.
+    pub(crate) fn cup_drop_expired_weigh(&mut self, seq: u64) {
+        let cup = &mut self.user_session.cup;
+        let weigh = cup.dose_reading.filter(|r| r.seq == seq && !r.spent);
+        let expired = weigh.is_some_and(|r| {
+            cup_dose(cup.changes.dose, cup.dose_typed_seq, Some(&r))
+                .is_some_and(|(g, weighed)| !weighed && (g - r.g).abs() < 0.05)
+        });
+        if !expired {
+            return;
+        }
+        cup.changes.dose = None;
+        cup.dose_typed_at_ms = None;
+        cup.dose_typed_seq = None;
+        if cup.changes.is_empty() {
+            cup.profile_id = None;
+            cup.changed_at_ms = None;
+        }
+    }
+
     /// The unspent reading the running shot began with, by its place in the
     /// dose order: a weigh since its start is the next shot's.
     pub(crate) fn recipe_shot_reading(&self) -> Option<u64> {
