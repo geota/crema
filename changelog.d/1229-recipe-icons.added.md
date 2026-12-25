@@ -1,0 +1,1 @@
+- **A recipe shows its own icon.** The Library, the Brew picker and History draw the icon a recipe was given; without one, its method's brewer; otherwise a cup (#1229). Web and Android.

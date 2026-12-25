@@ -14,8 +14,10 @@
 		name: string;
 		/** `V60 · 15 g · 250 g · 100 °C`. */
 		meta: string;
-		/** The brew method, drawn as its mark. */
+		/** The brew method, whose brewer is the icon when none was picked. */
 		method: string;
+		/** The picked icon's name. */
+		icon?: string | null;
 		/** Lowercased text the search matches, besides the name (the method). */
 		search?: string;
 	}
@@ -50,7 +52,7 @@
 	import MagnifyingGlassIcon from 'phosphor-svelte/lib/MagnifyingGlassIcon';
 	import XIcon from 'phosphor-svelte/lib/XIcon';
 	import PlusIcon from 'phosphor-svelte/lib/PlusIcon';
-	import MethodMark from '#lib/components/brewlog/MethodMark.svelte';
+	import RecipeIcon from '#lib/components/recipes/RecipeIcon.svelte';
 	import ArrowRightIcon from 'phosphor-svelte/lib/ArrowRightIcon';
 	import ArrowsClockwiseIcon from 'phosphor-svelte/lib/ArrowsClockwiseIcon';
 	import CaretDownIcon from 'phosphor-svelte/lib/CaretDownIcon';
@@ -241,7 +243,7 @@
 		disabled={recipesLocked != null}
 		onclick={() => pick((id) => onSelectRecipe?.(id), r.id)}
 	>
-		<span class="pdd-spark pdd-method"><MethodMark method={r.method} size={16} /></span>
+		<RecipeIcon icon={r.icon} method={r.method} size={30} />
 		<span class="pdd-text">
 			{@render name(r.name)}
 			<span class="pdd-meta">{r.meta}</span>
@@ -715,12 +717,6 @@
 		display: flex;
 		align-items: center;
 		min-width: 0;
-	}
-	.pdd-method {
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		color: var(--fg-accent);
 	}
 	.pdd-row:disabled {
 		opacity: 0.45;

@@ -4,7 +4,6 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteException
 import coffee.crema.beans.BagWeightSet
-import coffee.crema.beans.LibraryStore
 import coffee.crema.core.HistoryDbException
 import coffee.crema.core.HistoryHeavy
 import coffee.crema.core.HistoryLateImport
@@ -1834,29 +1833,23 @@ class HistoryStore(
     /** Only the stage-2 authority has the persistent run table. */
     val supportsRuns: Boolean get() = mode == Mode.AUTH && auth?.db?.isClosed == false
 
-    /** Staged local-only transaction seam. No production owner calls this until
-     * the UI library edits and row/series readers share the capture boundary.
-     * Lock order: history writer, library save queue, authority source lock. */
     /** A refused capture's reason, for the app's log. */
     internal var recipeRefused: (String) -> Unit = ::persistLine
 
     /** A change set aside for good, for the person (#1323). Called inside the cut: it must not wait. */
     internal var recipeSetAside: (kotlinx.serialization.json.JsonObject) -> Unit = {}
 
-    internal suspend fun <T> withRecipeEntryCut(
-        library: LibraryStore,
-        block: (RecipeEntryCut) -> T,
-    ): T = lockedOnIo {
+    /** Write recipe entries, alone on history.db: what each takes from a bag goes with it, and the library
+     * hears after ([bagsMoved]). Nothing of the library's is written, so it is never held. */
+    internal suspend fun <T> withRecipeEntryCut(block: (RecipeEntryCut) -> T): T = lockedOnIo {
         val a = checkNotNull(auth?.takeIf { mode == Mode.AUTH }) { "No writable recipe history authority" }
         beforeTakes(a)
         val receipts = mutableListOf<RecipeEntryCut.Receipt>()
         val ordinaryIds = mutableListOf<String>()
         try {
-            library.withRecipeCut { cut ->
-                a.source.lock.withThreadLock {
-                    block(RecipeEntryCut(a.db, cut, java.io.File(context.filesDir, RecipeEntryCut.REFUSED_NAME),
-                        receipts::add, ordinaryIds::add, recipeRefused, recipeSetAside, ::bagsMoved))
-                }
+            a.source.lock.withThreadLock {
+                block(RecipeEntryCut(a.db, java.io.File(context.filesDir, RecipeEntryCut.REFUSED_NAME),
+                    receipts::add, ordinaryIds::add, recipeRefused, recipeSetAside, ::bagsMoved))
             }
         } finally {
             // A successful receipt remains successful even if a later FIFO head

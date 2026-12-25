@@ -95,7 +95,8 @@ fun DocRecipeCard(
     onOpen: () -> Unit,
 ) {
     coffee.crema.ui.brewlog.RecipeCardLayout(
-        icon = r.icon,
+        picked = r.picked,
+        method = r.methodId,
         eyebrow = r.methodName,
         name = r.name,
         brewLine = r.brewLine,
@@ -118,7 +119,8 @@ fun DocRecipeCard(
 @Composable
 fun UnusableRecipeCard(r: coffee.crema.ui.UnusableRecipe, onDelete: () -> Unit) {
     coffee.crema.ui.brewlog.RecipeCardLayout(
-        icon = coffee.crema.brew.methodIcon(null),
+        picked = null,
+        method = null,
         eyebrow = null,
         name = r.name,
         stepChain = r.why,

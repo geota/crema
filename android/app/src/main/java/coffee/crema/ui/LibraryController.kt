@@ -214,7 +214,7 @@ class LibraryController(
     /** Synchronously update the UI snapshot (the VM's `_ui.update`). Keeps the rows. */
     private val updateUi: ((MainUiState) -> MainUiState) -> Unit,
     /** Change the history or the bean library: [UiStore.edit]. */
-    private val editRows: EditRows,
+    private val applyRows: EditRows,
     /** Surface a user-facing message (the VM's snackbar channel). */
     private val notify: (String) -> Unit,
     /** Show a message on this hub's paired remotes; nothing off the hub. */
@@ -338,18 +338,21 @@ class LibraryController(
         scope.launch { writeBagCopy() }
     }
 
-    /** Behind a recipe cut or its backlog the library can't be written: the cut that clears it calls this again. */
     private suspend fun writeBagCopy() {
-        if (!bagCopyOwed || uiStore.recipeLibraryBlocked) return
-        val snapshot = runCatching { uiStore.librarySnapshot() }.getOrNull() ?: return
+        if (!bagCopyOwed) return
         bagCopyOwed = false
-        if (!saveLibrary(snapshot)) bagCopyOwed = true
+        if (!saveLibrary(uiStore.librarySnapshot())) bagCopyOwed = true
     }
 
     /** Set bags' weights in history.db, and here after. Unless it can, they stay, and the person is told. */
     private suspend fun setBags(bags: List<coffee.crema.beans.BagWeightSet>): Boolean {
         val out = historyStore.setBags(bags)
-        bagNotSet(out)?.let(notify)
+        // The rest of the edit is saved, and its editor closed: say what isn't.
+        when (out) {
+            coffee.crema.history.BagSet.SET -> {}
+            coffee.crema.history.BagSet.WAITING -> notify("The bag was saved, but its weight wasn't changed: a shot is still being saved. Try again in a moment.")
+            coffee.crema.history.BagSet.UNAVAILABLE -> notify("The bag was saved, but its weight wasn't changed: history isn't available.")
+        }
         return out == coffee.crema.history.BagSet.SET
     }
 
@@ -443,7 +446,11 @@ class LibraryController(
     @Volatile internal var recipeWorkForTest: Job? = null
         private set
 
-    internal val recipeLibraryBlockedForTest get() = uiStore.recipeLibraryBlocked
+    /** A recipe cut runs: what the FIFO holds is its own until it ends. */
+    @Volatile private var recipeCutRunning = false
+
+    /** A recipe entry is still to be written, or being written: the history waits for it. */
+    internal val recipeWaits: Boolean get() = recipeCutRunning || historyStore.recipeBacklog()
 
     @androidx.annotation.VisibleForTesting
     internal fun updateUiForTest(transform: (MainUiState) -> MainUiState) = updateUi(transform)
@@ -468,7 +475,7 @@ class LibraryController(
     @androidx.annotation.VisibleForTesting
     @Volatile internal var recipeIntakeContext: kotlin.coroutines.CoroutineContext = kotlinx.coroutines.Dispatchers.IO
 
-    /** Runs after a cut's work, while it still holds the writer token. */
+    /** Runs after a cut's work, before the cut ends. */
     @androidx.annotation.VisibleForTesting
     @Volatile internal var beforeRecipeCutReleaseForTest: (() -> Unit)? = null
 
@@ -542,42 +549,23 @@ class LibraryController(
         return result
     }
 
-    /** One exclusive UI + history + primary library writer cut. The gate's
-     * original UI snapshot survives a failed first flush as well as a
-     * write, and no UI library is published until the durable cut has
-     * finished. */
+    /** One exclusive cut of the history. The library isn't part of it: a person changes that as usual meanwhile (X70). */
     private suspend fun <T> recipeCutOnce(
         preflight: () -> Unit = {},
         route: Boolean = true,
         block: (RecipeEntryCut) -> T,
     ): T = coffee.crema.persist.StoreLock.mutex.withLock {
-        val owner = synchronized(recipeRouteLock) {
+        synchronized(recipeRouteLock) {
             val state = uiState()
             check((!route || recipeRouteOpen && !recipeRouteClosing) && !restoreRunning() && state.mirror == null && !state.multiDevice.replayPrimary)
             preflight()
-            uiStore.beginRecipeCut()
+            recipeCutRunning = true
         }
         withContext(NonCancellable) {
             try {
-                val (result, snapshot) = historyStore.withRecipeEntryCut(library) { cut ->
-                    if (!owner.flushed) {
-                        // The retained owner advances only after its ORIGINAL
-                        // snapshot passes epoch and marker admission. It may
-                        // then retry an uncertain write, never a refused CAS.
-                        cut.flushBeforeCapture(owner.snapshot) { admitted -> owner.snapshot = admitted }
-                        owner.flushed = true
-                    }
-                    block(cut) to cut.librarySnapshot()
-                }
-                beforeRecipeCutReleaseForTest?.invoke()
-                // A cut that stopped at a held head, or left any backlog,
-                // keeps ordinary writers out until one clears it (#1047 R2).
-                uiStore.finishRecipeCut(owner, snapshot, backlog = historyStore.recipeBacklog())
-                result
-            } catch (e: Throwable) {
-                uiStore.blockRecipeCut(owner)
-                throw e
+                historyStore.withRecipeEntryCut(block).also { beforeRecipeCutReleaseForTest?.invoke() }
             } finally {
+                recipeCutRunning = false
                 fifoThenRoute {
                     if (recipeFifoDelegate.isInitialized()) {
                         if (recipeRouteClosing) recipeFifo.close()
@@ -586,7 +574,6 @@ class LibraryController(
                     expireRecipeDiscard = false
                 }
                 historyStore.recipeCutEnded()
-                if (bagCopyOwed) scope.launch { writeBagCopy() }
                 // Edits made while its entries waited go in now.
                 if (historyStore.changesWaitForRecipe) scope.launch { persistHistory() }
             }
@@ -647,7 +634,7 @@ class LibraryController(
      * (a completion, a numbered change). No input waits for this (X66). */
     internal val recipeInputSettled: Boolean
         get() = recipeRouteReady &&
-            !uiStore.recipeLibraryBlocked && recipeFifoDelegate.isInitialized() && recipeFifo.inputSettled &&
+            !recipeWaits && recipeFifoDelegate.isInitialized() && recipeFifo.inputSettled &&
             synchronized(recipeRouteLock) { recipeContexts.isEmpty() }
 
     /** A tap goes to the core now: the route is open and recovered, and the
@@ -851,8 +838,8 @@ class LibraryController(
     /**
      * Boot recovery, whatever the route (#1040 review 2): what a kill left
      * in the inbox (or an older version's journal) is written at startup,
-     * in order, before the fenced library opens to ordinary writers. A
-     * failure leaves it fenced; the next start or the route tries again.
+     * in order. A failure leaves it there, and the history's writes waiting;
+     * the next start or the route tries again.
      */
     internal suspend fun recoverRecipeCapturesAtBoot() {
         if (!coffee.crema.history.recipeCapturePending(app.filesDir)) return
@@ -891,7 +878,7 @@ class LibraryController(
         // next route delivers it.
         if (recipeFifoDelegate.isInitialized()) intakeRecipeHeads()
         fifoThenRoute {
-            if (!uiStore.recipeCutInFlight && recipeFifoDelegate.isInitialized()) recipeFifo.close()
+            if (!recipeCutRunning && recipeFifoDelegate.isInitialized()) recipeFifo.close()
         }
         // Later completions are ordinary again, and the attribution and run
         // the route owned go with it: nothing queues for a consumer that
@@ -984,8 +971,8 @@ class LibraryController(
             if (recipeContexts.isNotEmpty() || recipeInbox.size() > 0 || bridge.recipeWaiting() > 0u) consumer.wake.trySend(Unit)
         }
         // Always in a turn of its own, never inside the one that signalled it
-        // (`Main.immediate` would): a cut holds the library, and a pick's
-        // parts are all made in the pick's turn (X69).
+        // (`Main.immediate` would): a pick's parts are all made in the
+        // pick's turn (X69).
         consumer.job = scope.launch(kotlinx.coroutines.Dispatchers.Main) { consumeRecipeSignals(consumer) }
     }
 
@@ -1449,6 +1436,28 @@ class LibraryController(
         coffee.crema.persist.StoreHealth.ABSENT -> coffee.crema.core.LocalHealth.Absent
         coffee.crema.persist.StoreHealth.DAMAGED -> coffee.crema.core.LocalHealth.Damaged
         coffee.crema.persist.StoreHealth.UNAVAILABLE -> coffee.crema.core.LocalHealth.Unavailable
+    }
+
+    /** When a bag's grind for a grinder was last saved here (bag, grinder), for [autoSaveGrind]. The
+     * bag's own `updatedAt` can't say: a shot's debit stamps it too. */
+    private val grindSavedAt = java.util.concurrent.ConcurrentHashMap<Pair<String, String>, Long>()
+
+    /** Every library edit here, noting the grinds it saves ([grindSavedAt]). */
+    private fun editRows(rows: (LibraryRows) -> LibraryRows, rest: (MainUiState) -> MainUiState) {
+        var saved = emptyList<Pair<String, String>>()
+        applyRows({ before ->
+            rows(before).also { after ->
+                val was = before.beans.associateBy { it.id }
+                saved = after.beans.flatMap { b ->
+                    val a = was[b.id]
+                    if (a == null || a.grinds == b.grinds) return@flatMap emptyList()
+                    (a.grinds.orEmpty() + b.grinds.orEmpty()).map { it.grinderId }.distinct()
+                        .filter { a.savedGrind(it)?.grind != b.savedGrind(it)?.grind }.map { b.id to it }
+                }
+            }
+        }, rest)
+        val now = System.currentTimeMillis()
+        saved.forEach { grindSavedAt[it] = now }
     }
 
     private fun editBeans(edit: (BeanRows) -> BeanRows) = editRows({ it.copy(beans = edit(it.beans)) }, { it })
@@ -2929,13 +2938,12 @@ class LibraryController(
     /**
      * A backup's snapshot at one acknowledged capture boundary (#1033 D):
      * under the store lock a recipe cut holds to its end, with no capture
-     * pending and the UI library not held behind a failed cut, the bags are
-     * read and the history walk is opened, so both come from the same side
+     * pending, the bags are read and the history walk is opened, so both come from the same side
      * of every local capture. Null + a notice while a capture is pending.
      */
     private suspend fun atCaptureBoundary(snapshot: () -> BackupSnapshot?): BackupSnapshot? =
         coffee.crema.persist.StoreLock.mutex.withLock {
-            if (library.recipeCapturePending() || uiStore.recipeLibraryBlocked) {
+            if (historyStore.recipeBacklog()) {
                 notify("A recipe shot is still being saved. Back up once it's done.")
                 return@withLock null
             }
@@ -3864,8 +3872,9 @@ class LibraryController(
      *  via [refreshProfiles]. The disk half is [eraseStoredData]. The VM
      *  composes both with its settings + maintenance resets. */
     fun eraseAll() {
-        uiStore.requireLibraryWritable()
         if (recipeRouteOpen) closeRecipeRoute()
+        // A discarded shot goes too: no Undo brings it back.
+        consumeDiscardToast()
         customProfilesJson = emptyList()
         pinnedIds = emptySet()
         hiddenIds = emptySet()
@@ -4038,8 +4047,7 @@ class LibraryController(
     /** Persist the current bean library (beans + roasters + active selection). */
     fun persistLibrary() {
         val snapshot = uiStore.librarySnapshot()
-        // Queue before returning, so the exclusive recipe cut waits for all
-        // saves already launched from ordinary UI mutations.
+        // Queue before returning: saves run in the order they were asked for.
         scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { saveLibrary(snapshot) }
     }
 
@@ -4573,7 +4581,6 @@ class LibraryController(
      * the bags it returns, and only onto bags that still have none.
      */
     fun migrateGrinderLibrary(now: Long = System.currentTimeMillis()) {
-        if (uiStore.recipeLibraryBlocked) return
         val s = uiState()
         // Only over a library and settings that read (REVIEW-CORE H5): the core runs nothing otherwise.
         val settingsFile = java.io.File(app.filesDir, coffee.crema.settings.SettingsStore.FILE_NAME)
@@ -5026,12 +5033,15 @@ class LibraryController(
      * Auto-save (#488, review F8): after a kept shot recorded on this device,
      * with "Save each shot's grind to its bag" on, its grind is saved for its
      * bag and grinder as Brew's Save would. A remote's mirror copy never
-     * saves. A message only when the saved value changed.
+     * saves. A message only when the saved value changed. A shot written late
+     * leaves a grind saved after it finished alone.
      */
     private fun autoSaveGrind(shot: coffee.crema.history.ShotMeta, now: Long = System.currentTimeMillis()) {
         val s = uiState()
         if (s.grindAutoSave != true) return
         val beanId = shot.bean?.beanId ?: return
+        val slot = beanId to (shot.grinderId?.takeIf { it.isNotBlank() } ?: coffee.crema.beans.NO_GRINDER_ID)
+        if ((grindSavedAt[slot] ?: 0) > shot.completedAtMs) return
         var saved: coffee.crema.core.GrindSave? = null
         editBeans { rows ->
             rows.mapped { b ->
@@ -5055,6 +5065,8 @@ class LibraryController(
             }
         }
         val out = saved ?: return
+        // As of the shot, so the next one that waited still saves its own.
+        grindSavedAt[slot] = shot.completedAtMs
         if (!out.changed) return
         persistLibrary()
         val grind = shot.grindSetting?.takeIf { it.isNotBlank() } ?: return
@@ -5925,24 +5937,17 @@ class LibraryController(
                 return@update next.copy(mirrorCopy = next.mirrorCopy || copy, debitNow = row.debitNow ?: coffee.crema.history.DebitNow(coffee.crema.history.DebitNow.EDIT))
             }
             var bagDebit = row.bagDebitG
-            try {
-                editRows({ rows ->
-                    // The flags describe the row, not the device (REVIEW-521 M1): a row a
-                    // remote recorded itself (a logged brew, a shot from when it held the
-                    // machine) moves as on any device. Only a row with no recorded take at
-                    // all is guessed to be an old mirror copy (review 3).
-                    val bags = shotBags(rows.beans, row, next, legacyMirrorRow = remote && !row.isBrewLog && row.bagDebitG == null)
-                    out = ShotAndBags(refused = bags == null, emptied = bags?.emptied)
-                    moved = !bags?.sets.isNullOrEmpty()
-                    if (bags != null) bagDebit = bags.bagDebit
-                    rows.setting(bags?.sets.orEmpty(), nowMs)
-                }, { it })
-            } catch (e: IllegalStateException) {
-                // A recipe entry took the library meanwhile.
-                appendLog("The bag can't change now: ${e.message}")
-                notify(RECIPE_HOLDS_LIBRARY)
-                out = ShotAndBags(refused = true)
-            }
+            editRows({ rows ->
+                // The flags describe the row, not the device (REVIEW-521 M1): a row a
+                // remote recorded itself (a logged brew, a shot from when it held the
+                // machine) moves as on any device. Only a row with no recorded take at
+                // all is guessed to be an old mirror copy (review 3).
+                val bags = shotBags(rows.beans, row, next, legacyMirrorRow = remote && !row.isBrewLog && row.bagDebitG == null)
+                out = ShotAndBags(refused = bags == null, emptied = bags?.emptied)
+                moved = !bags?.sets.isNullOrEmpty()
+                if (bags != null) bagDebit = bags.bagDebit
+                rows.setting(bags?.sets.orEmpty(), nowMs)
+            }, { it })
             if (out.refused) row else next.copy(bagDebitG = bagDebit)
         } ?: return null
         if (moved) persistLibrary()
@@ -6024,7 +6029,7 @@ class LibraryController(
         // A bag's weight can't change while a recipe entry waits to be written (it may debit
         // the same bag): wait for it, or say so and keep the draft.
         if ((target.bean?.beanId != shot.bean?.beanId || target.doseG != shot.doseG) && !awaitBagsWritable()) {
-            notify(RECIPE_HOLDS_LIBRARY)
+            notify(RECIPE_STILL_SAVING)
             return refusal
         }
         val effects = coffee.crema.history.ShotEditEffects.between(shot, target)
@@ -6052,18 +6057,12 @@ class LibraryController(
 
     /** Until no recipe entry waits, for at most [BAGS_WAIT_MS]: whether the bags can change now. */
     private suspend fun awaitBagsWritable(): Boolean {
-        fun free() = !historyStore.recipeBacklog() && !uiStore.recipeLibraryBlocked
-        if (!free()) kotlinx.coroutines.withTimeoutOrNull(BAGS_WAIT_MS) {
-            while (!free()) {
-                historyStore.awaitNoRecipeBacklog()
-                delay(20) // the cut that wrote the last entry lets go of the library
-            }
-        }
-        return free()
+        kotlinx.coroutines.withTimeoutOrNull(BAGS_WAIT_MS) { historyStore.awaitNoRecipeBacklog() }
+        return !historyStore.recipeBacklog()
     }
 
     /** Whether a bag's weight can't change now, and so neither does its shot: said when so. */
-    private fun bagsHeld(): Boolean = (historyStore.recipeBacklog() || uiStore.recipeLibraryBlocked).also { if (it) notify(RECIPE_HOLDS_LIBRARY) }
+    private fun bagsHeld(): Boolean = historyStore.recipeBacklog().also { if (it) notify(RECIPE_STILL_SAVING) }
 
     /** A recipe-captured row's annotation edit (#1034), in memory at once and
      * written as any edit is: a recipe entry still to be written holds it
@@ -6334,7 +6333,7 @@ class LibraryController(
     /** Undo an aborted-shot discard: persist the held shot after all. */
     fun undoDiscardShot() {
         if (recipeRouteOpen && recipeFifoDelegate.isInitialized() && recipeFifo.canKeepDiscard) {
-            if (uiStore.recipeCutInFlight) return
+            if (recipeCutRunning) return
             recipeWorkForTest = scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 val now = System.currentTimeMillis()
                 runCatching { recipeCut { cut ->
@@ -6393,7 +6392,7 @@ class LibraryController(
     /** The discard snackbar timed out / was dismissed — drop the held shot. */
     fun consumeDiscardToast() {
         if (recipeRouteOpen && recipeFifoDelegate.isInitialized()) fifoThenRoute {
-            if (uiStore.recipeCutInFlight) expireRecipeDiscard = true else recipeFifo.expireDiscard()
+            if (recipeCutRunning) expireRecipeDiscard = true else recipeFifo.expireDiscard()
         }
         discardedShot = null
         updateUi { it.copy(discardToastMessage = null) }
@@ -6622,8 +6621,8 @@ internal fun uniqueName(name: String, taken: MutableSet<String>): String {
     return candidate
 }
 
-/** A change to a bag or the library that can't be made while a recipe entry waits to be written. */
-internal const val RECIPE_HOLDS_LIBRARY = "A recipe shot is still being saved. Try again in a moment."
+/** A shot's new bag or dose can't be set while a recipe entry waits to be written. */
+internal const val RECIPE_STILL_SAVING = "A recipe shot is still being saved. Try again in a moment."
 
 /** How long a Save that moves a bag's weight waits for the recipe entries ahead of it. */
 private const val BAGS_WAIT_MS = 10_000L

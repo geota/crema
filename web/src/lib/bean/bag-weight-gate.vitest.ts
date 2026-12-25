@@ -62,8 +62,8 @@ describe('what sets a weight', () => {
 		library.upsertBean(bag('bean:b', { remaining: 100 }));
 		library.debitBean('bean:a', 18);
 		expect(weight()).toEqual([182, 250]);
-		library.moveShotDebit({
-			fromBagId: 'bean:a', toBagId: 'bean:b', bagDebit: 18, doseG: 18, replay: false, mirrorCopy: false
+		library.settleShotEdit({
+			fromBagId: 'bean:a', toBagId: 'bean:b', bagDebit: 18, oldDoseG: 18, newDoseG: 18, replay: false, mirrorCopy: false
 		});
 		expect([weight(), weight('bean:b')]).toEqual([[200, 250], [82, 250]]);
 		library.resettleBean('bean:b', 18, 18, 20);

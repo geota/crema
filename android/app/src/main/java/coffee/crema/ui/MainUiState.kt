@@ -656,8 +656,8 @@ data class DocRecipe(
      */
     val methodName: String? get() = methodId?.let { coffee.crema.brew.methodLabel(it) }
 
-    /** Its method's icon; a cup for a recipe with no method. */
-    val icon: String get() = coffee.crema.brew.methodIcon(methodId)
+    /** The icon picked for it, by name; null = its method's brewer, or a cup. */
+    val picked: String? get() = summary?.icon
 
     /** "Shot → Hot water": its plan line, as a recipe card's. */
     val stepChain: String get() = stepLabels.joinToString(" → ")

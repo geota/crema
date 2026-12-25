@@ -24,7 +24,7 @@ import { getRecipeStore } from '#lib/brew/recipes.svelte.js';
 import { appBoot, resetAppBootForTest } from '#lib/state/app-boot.svelte.js';
 import { RECIPE_FIXTURE } from '#lib/state/local-recipe-kit.js';
 
-const DOC = { ...RECIPE_FIXTURE, id: 'recipe:example-americano', name: 'Example Americano', steps: [RECIPE_FIXTURE.steps[1]] };
+const DOC = { ...RECIPE_FIXTURE, id: 'recipe:example-americano', name: 'Example Americano', icon: { type: 'glyph', name: 'americano' }, steps: [RECIPE_FIXTURE.steps[1]] };
 
 let component: ReturnType<typeof mount> | null = null;
 beforeEach(async () => {
@@ -74,11 +74,11 @@ it('a picked machine-step recipe heads Brew, is listed, offers Start and opens i
 	const start = [...target.querySelectorAll('button')].find((b) => squash(b) === 'Start') as HTMLButtonElement;
 	expect(start.disabled).toBe(false);
 
-	// The picker lists it with its method's mark, selected.
+	// The picker lists it with its icon, selected.
 	target.querySelector<HTMLElement>('.bh-block-profile .bh-block-tap')!.click();
 	flushSync();
 	const row = [...target.querySelectorAll('.hpick button')].find((b) => b.querySelector('.hpick-primary')?.textContent === 'Example Americano');
-	expect(row?.querySelector('.hpick-method svg')).not.toBeNull();
+	expect(row?.querySelector('.recipe-icon')?.getAttribute('data-icon')).toBe('americano');
 	document.body.click();
 	flushSync();
 

@@ -193,6 +193,8 @@ export interface DocRecipe {
 	id: string;
 	name: string;
 	method: string | null;
+	/** The icon picked for it, by name. */
+	icon?: string | null;
 }
 
 /** One stored row as today's screens read it (core `recipe_legacy_views`). */
@@ -200,6 +202,8 @@ interface LegacyRow {
 	id: string | null;
 	name: string | null;
 	method: string | null;
+	/** The icon picked for it, by name. */
+	icon?: string;
 	/** The row as a `BrewRecipe`; `null` when it can't be shown whole. */
 	recipe: BrewRecipe | null;
 	pinRank: number | null;
@@ -454,7 +458,7 @@ export class RecipeStore {
 	get docOnlyRows(): DocRecipe[] {
 		return this.views
 			.filter((v) => v.id && v.deletedAt == null && !v.opaque && v.recipe == null)
-			.map((v) => ({ id: v.id as string, name: v.name ?? '', method: v.method ?? null }))
+			.map((v) => ({ id: v.id as string, name: v.name ?? '', method: v.method ?? null, icon: v.icon }))
 			.sort((a, b) => a.name.localeCompare(b.name));
 	}
 

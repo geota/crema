@@ -126,11 +126,11 @@ export function docRecipeLine(r: DocRecipe): string {
 
 /**
  * A recipe only the runner brews as a row of Brew's pickers (Android
- * #1066): its line, and its method's mark (a cup for mixed steps).
+ * #1066): its line, and what its icon is drawn from.
  */
-export function docPickerRow(d: DocRecipe): { id: string; name: string; line: string; method: string; search: string } {
+export function docPickerRow(d: DocRecipe): { id: string; name: string; line: string; method: string; icon: string | null; search: string } {
 	const line = docRecipeLine(d);
-	return { id: d.id, name: d.name, line, method: d.method ?? 'espresso', search: `${d.name} ${line}`.toLowerCase() };
+	return { id: d.id, name: d.name, line, method: d.method ?? 'espresso', icon: d.icon ?? null, search: `${d.name} ${line}`.toLowerCase() };
 }
 
 /** A finished run's Done card as Brew shows it: the core's card and the recipe it was. */

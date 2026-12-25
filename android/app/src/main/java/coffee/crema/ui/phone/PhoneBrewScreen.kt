@@ -929,15 +929,7 @@ private fun DdProfileRow(p: CremaProfile, ui: MainUiState, active: Boolean, enab
 private fun DdRecipeRow(r: coffee.crema.core.BrewRecipe, active: Boolean, enabled: Boolean, query: String, onClick: () -> Unit) {
     val summary = remember(r) { coffee.crema.ui.BrewSelectionRules.summary(r) }
     DdRow(active = active, onClick = onClick, enabled = enabled) {
-        Box(
-            Modifier
-                .size(width = 44.dp, height = 26.dp)
-                .clip(RoundedCornerShape(7.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainerLowest),
-            contentAlignment = Alignment.Center,
-        ) {
-            PhIcon(coffee.crema.brew.methodIcon(r.method), sizeDp = 16, tint = MaterialTheme.colorScheme.primary)
-        }
+        coffee.crema.ui.recipes.RecipeIcon(null, r.method, sizeDp = 30)
         Column(Modifier.weight(1f)) {
             Text(
                 highlighted(r.name, query),
@@ -963,15 +955,7 @@ private fun DdRecipeRow(r: coffee.crema.core.BrewRecipe, active: Boolean, enable
 @Composable
 private fun DdDocRecipeRow(r: coffee.crema.ui.DocRecipe, active: Boolean, enabled: Boolean, query: String, onClick: () -> Unit) {
     DdRow(active = active, onClick = onClick, enabled = enabled) {
-        Box(
-            Modifier
-                .size(width = 44.dp, height = 26.dp)
-                .clip(RoundedCornerShape(7.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainerLowest),
-            contentAlignment = Alignment.Center,
-        ) {
-            PhIcon(r.icon, sizeDp = 16, tint = MaterialTheme.colorScheme.primary)
-        }
+        coffee.crema.ui.recipes.RecipeIcon(r.picked, r.methodId, sizeDp = 30)
         Column(Modifier.weight(1f)) {
             Text(
                 highlighted(r.name.ifBlank { "Untitled recipe" }, query),

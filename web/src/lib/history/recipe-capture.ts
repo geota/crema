@@ -4,8 +4,8 @@ import type { CoreOutput, DeviceRole, PickRequest, PickVerdict, RecipeFacts, Rec
 import type { BeanLibraryStore } from '#lib/bean/store.svelte.js';
 import type { HistoryDbClient } from '#lib/history-db/client.js';
 import {
-	recipeInbox, recipeJournal, recipeRefused, isUnownedItem, journalSourceId, RECIPE_CAPTURE_LOCK, enterLocalRecipeWriter, runCommittedLibraryEffect, requireLocalRecipeWriterAdmission,
-	ordinaryLibraryWritable, recipeBacklog, recipeCommitRows, watchRecipeChanges, whenOrdinaryLibraryWritable, withOrdinaryRecipeWriter,
+	recipeInbox, recipeJournal, recipeRefused, isUnownedItem, journalSourceId, RECIPE_CAPTURE_LOCK, enterLibraryWriter, requireLocalRecipeWriterAdmission,
+	recipeBacklog, recipeCommitRows, watchRecipeChanges, withOrdinaryRecipeWriter,
 	type RecipeInbox, type RecipeInboxEntry, type RecipeRefused,
 	type CaptureAuthority, type CaptureCheckpoint, type CaptureCommit, type CaptureMarker, type EntryProgress,
 	type DebitPlan, type EntryTaken, type PlainCapture, type PlainPart, type UnownedDelivery
@@ -108,10 +108,10 @@ const message = (e: unknown): string => (e instanceof Error ? e.message : String
  * again by itself, and while saves fail the core refuses a new recipe and a
  * recipe's Start on the machine.
  *
- * Ordinary writers (the bean store, the history owner's writes) are fenced
- * while a change waits, in the core, here or in the inbox: this page asks
- * for the writer lock exclusively at the first one, keeps it until none is
- * left, and holds it shared otherwise.
+ * The history owner's ordinary writes are fenced while a change waits, in
+ * the core, here or in the inbox: this page asks for the writer lock
+ * exclusively at the first one, keeps it until none is left, and holds it
+ * shared otherwise. The bean library isn't: nothing here writes it (X70, D).
  */
 export class RecipeCaptureCoordinator {
 	/** Each completion's facts and what shows it, by the core's number for it,
@@ -151,6 +151,8 @@ export class RecipeCaptureCoordinator {
 
 	/** The recipe app's page holds shared admission while nothing waits (1c). */
 	#admits = false;
+	/** This page's library writes, admitted until {@link close}. */
+	#library: (() => void) | null = null;
 	#shared: (() => void) | null = null;
 	#exclusive: (() => Promise<void>) | null = null;
 	#asking: { granted: Promise<void>; stop: AbortController } | null = null;
@@ -753,6 +755,7 @@ export class RecipeCaptureCoordinator {
 		this.core.recipe_open_route_json(JSON.stringify({ ...await this.#route(), at }));
 		this.#reseed = false;
 		this.#admits = true;
+		this.#library ??= enterLibraryWriter();
 		watchRecipeChanges(this);
 		await this.#run(false);
 	}
@@ -770,7 +773,7 @@ export class RecipeCaptureCoordinator {
 		const delivered = await this.#deliver();
 		if ((await this.inbox.entries()).length) throw new Error('Pending local recipe handoff');
 		const before = this.library.recipeCaptureFacts();
-		runCommittedLibraryEffect(migrate);
+		migrate();
 		// Never a bag weight or capture marker: those belong to captures.
 		if (JSON.stringify(this.library.recipeCaptureFacts()) !== JSON.stringify(before)) throw new Error('Library effect changed recipe facts');
 		return delivered;
@@ -778,23 +781,8 @@ export class RecipeCaptureCoordinator {
 
 	// ── The writer lock ────────────────────────────────────────────────────
 
-	/** A non-debit library change that follows a written shot: under this
-	 * page's own lock while it writes, else as any ordinary one. */
-	libraryEffect(effect: () => void): void {
-		if (this.#exclusive) runCommittedLibraryEffect(effect);
-		else effect();
-	}
-
-	/** An ordinary library change, once nothing is being written. */
-	async ordinaryLibraryEffect(effect: () => void): Promise<void> {
-		while (!ordinaryLibraryWritable()) await whenOrdinaryLibraryWritable();
-		this.library.recipeCaptureFacts();
-		effect();
-	}
-
-	/** Shut ordinary writers out while a change waits, even one the inbox
-	 * won't take: this page's at once, others as soon as the lock is asked
-	 * for. Waits for nothing. */
+	/** Shut the history owner's ordinary writes out while a change waits, even
+	 * one the inbox won't take. Waits for nothing. */
 	#fence(): void {
 		if (!this.#admits || this.#closed || this.#exclusive || this.#asking) return;
 		this.#own().catch(() => {}); // a round that needs the lock says why it can't
@@ -828,7 +816,7 @@ export class RecipeCaptureCoordinator {
 			const gone: Promise<void> = navigator.locks.request(RECIPE_CAPTURE_LOCK, { mode: 'exclusive', signal: stop.signal }, () => {
 				this.#asking = null;
 				if (this.#closed) throw new Error('Crema is closing');
-				const leave = enterLocalRecipeWriter();
+				const leave = enterLibraryWriter();
 				return new Promise<void>((over) => {
 					this.#exclusive = async () => {
 						this.#exclusive = null;
@@ -885,6 +873,8 @@ export class RecipeCaptureCoordinator {
 		await this.#exclusive?.();
 		this.#shared?.();
 		this.#shared = null;
+		this.#library?.();
+		this.#library = null;
 		this.bags.close();
 		this.#letBuiltGo();
 	}

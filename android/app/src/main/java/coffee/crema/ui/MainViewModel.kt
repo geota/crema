@@ -809,7 +809,7 @@ class MainViewModel @JvmOverloads constructor(
         driveBusy = { drive.state.value.busy },
         restoreRunning = { restoreState() == coffee.crema.restore.RestoreState.RUNNING },
         updateUi = { transform -> _ui.update(transform) },
-        editRows = { rows, rest -> _ui.edit(rows, rest) },
+        applyRows = { rows, rest -> _ui.edit(rows, rest) },
         notify = { notifyUser(it) },
         tellRemotes = { proxy.broadcastEvent(it) },
         appendLog = { appendLog(it) },
@@ -1498,9 +1498,6 @@ class MainViewModel @JvmOverloads constructor(
             } else {
                 _ui.value.profileLoadVerdict().takeUnless { it.load }?.message
             }
-        // As the other library writers say while a recipe capture holds the library.
-        override fun libraryHeld(): String? =
-            RECIPE_HOLDS_LIBRARY.takeIf { _ui.recipeLibraryBlocked }
         override fun applyRecipePick(id: String, remote: String) = pickRecipeFor(id, remote)
         override fun applyRecipeTap(tap: MachineCommand.Control) = tapRecipeFor(tap)
     }
@@ -2625,7 +2622,7 @@ class MainViewModel @JvmOverloads constructor(
 
     /** The lost banner's choice: rebuild from the snapshot, recover the old copy, or start empty. */
     fun resolveLostHistory(choice: LibraryController.LostChoice) = viewModelScope.launch {
-        if (_ui.recipeLibraryBlocked) {
+        if (library.recipeWaits) {
             notifyUser("History recovery waits for the recipe capture")
             return@launch
         }
@@ -2652,7 +2649,7 @@ class MainViewModel @JvmOverloads constructor(
      *  rename fails too, the banner stays. */
     fun putStoreAside(store: RefusedStore) = viewModelScope.launch {
         storeReload.withLock {
-            if (_ui.recipeLibraryBlocked && store.file.name in setOf(LibraryStore.FILE_NAME, HistoryStore.FILE_NAME)) {
+            if (library.recipeWaits && store.file.name == HistoryStore.FILE_NAME) {
                 notifyUser("Store recovery waits for the recipe capture")
                 return@withLock
             }
@@ -4020,10 +4017,6 @@ class MainViewModel @JvmOverloads constructor(
     @Volatile internal var restoreDeletesOwed: Job? = null
 
     private suspend fun runPendingHeld(pending: PendingRestore) {
-        if (_ui.recipeLibraryBlocked) {
-            notifyUser("Restore is unavailable until the recipe capture is recovered")
-            return
-        }
         // A plan that changed since the records were read may name other shots.
         val want = coffee.crema.restore.RestoreRecords.shotsTheRunWrites(pending.plan)
         if (want != pending.recordShots) {
@@ -4477,7 +4470,6 @@ class MainViewModel @JvmOverloads constructor(
             override fun notify(message: String) { notifyUser(message) }
         }
         if (!gated || !plan.apply) return applyDialInPlan(plan, steps)
-        if (plan.beanId != null || plan.grinderId != null) machineActions.libraryHeld()?.let { return notifyUser(it) }
         // One pick for the whole plan, before any part of it: refused, nothing changes.
         val profile = plan.profileId
         val bag = plan.beanId
@@ -5658,8 +5650,6 @@ class MainViewModel @JvmOverloads constructor(
         // Another bag is a pick, which the gate decides (§3.4); none is not.
         val st = effectiveState()
         if (id == null || id == st.activeBeanId || !recipePicks.decides) return selectBean(id)
-        // Asked first: a pick refused afterwards would have ended a recipe for nothing.
-        machineActions.libraryHeld()?.let { return notifyUser(it) }
         recipePicks.pick(bagRequest(id, coffee.crema.core.PickOrigin.Picker), st.beans.firstOrNull { it.id == id }?.name.orEmpty()) { selectBean(id) }
     }
 
@@ -6189,7 +6179,6 @@ class MainViewModel @JvmOverloads constructor(
             return kotlinx.coroutines.CompletableDeferred(Unit)
         }
         if (!startupLoad.isCompleted) return eraseOnceLoaded()
-        _ui.requireLibraryWritable()
         saver.beginErase()
         // Before the settings go back to their defaults: none of those are
         // written to a DE1 this device is leaving.

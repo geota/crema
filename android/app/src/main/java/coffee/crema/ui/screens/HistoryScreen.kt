@@ -1028,8 +1028,10 @@ internal fun ShotRow(
                         .clip(RoundedCornerShape(6.dp))
                         .background(MaterialTheme.colorScheme.surfaceContainerLowest),
                 )
+            } else if (recipe != null) {
+                coffee.crema.ui.brewlog.RowRecipeIcon(recipe, badgeDp = 34)
             } else {
-                RowMethodMark(recipe?.method ?: shot.methodOf)
+                RowMethodMark(shot.methodOf)
             }
         }
         val main: @Composable (Modifier) -> Unit = { place ->
