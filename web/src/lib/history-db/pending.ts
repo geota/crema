@@ -17,6 +17,10 @@
  *   and before `ready`.
  * - **An entry goes only after its own commit**, and only if it still holds
  *   what the drain read: a newer write of the same key waits for the next one.
+ * - **An edit made while it waits is a new edition** (`rev`, #1343). An earlier
+ *   one may have landed meanwhile, in a drain that read it before the edit:
+ *   then the owner writes the later one over it, once, where a first edition
+ *   whose id is there is only dropped.
  * - **A debit can stand in for a row** (X70): the coffee of a shot with no row
  *   (an aborted pull, one deleted before its row was written). It has the
  *   shot's key, so a row kept later takes its place, and pays for the shot.
@@ -41,7 +45,7 @@ const idOf = (e: JournalEntry): string => (e.debit ? e.debit.shotId : String(JSO
 /** Whether an entry's shot still has to take from its bag. */
 const takes = (e: JournalEntry): boolean => !!e.debit || JSON.parse(e.row!).debitNow != null;
 
-/** The text an entry is kept as: `{v: 1, row | debit, tab?, wseq?}`. */
+/** The text an entry is kept as: `{v: 1, row | debit, tab?, wseq?, rev?}`. */
 export function entryText(entry: JournalEntry): string {
 	return JSON.stringify({ v: 1, ...entry });
 }
@@ -60,6 +64,7 @@ export function parseEntry(text: string): JournalEntry | null {
 				e.tab = v.tab;
 				e.wseq = v.wseq;
 			}
+			if (e.row && Number.isInteger(v.rev) && v.rev > 1) e.rev = v.rev;
 			idOf(e);
 			return e;
 		}
@@ -86,13 +91,13 @@ export function pendingDebit(storage: JournalStorage, id: string): boolean {
 
 /**
  * Keeps `kept` (a shot row with an `id`, or a debit) until an owner takes it,
- * with the write it was given, if any. Throws when storage refuses it. Returns
+ * with the write it was given, or its edition, if any. Throws when storage refuses it. Returns
  * the key and the text it holds, for {@link removeIfUnchanged}.
  */
 export function appendPending(
 	storage: JournalStorage,
 	kept: string | BagDebit,
-	write?: { tab: string; wseq: number }
+	write?: { tab: string; wseq: number } | { rev?: number }
 ): { id: string; key: string; text: string } {
 	const entry: JournalEntry = { ...(typeof kept === 'string' ? { row: kept } : { debit: kept }), ...write };
 	const id = idOf(entry);
