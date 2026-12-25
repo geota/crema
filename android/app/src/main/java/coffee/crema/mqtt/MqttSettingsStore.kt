@@ -89,7 +89,6 @@ data class MqttShellSettings(
             entityPrefix = "decent_de1_",
             live = false,
             commands = false,
-            profilePicks = false,
             includeNames = true,
         )
     }
@@ -106,8 +105,7 @@ internal fun MqttShellSettings.checked(core: MqttCoreBridges = MqttCore): MqttSh
         port = port.takeIf { it in 1..65535 } ?: d.port,
         trusted = trusted?.takeIf { it.host.length <= MAX_HOST && it.fingerprint.length <= MAX_FINGERPRINT },
         username = username.takeIf { it.length <= MAX_USERNAME } ?: d.username,
-        // Picks aren't a choice: never taken from what was stored.
-        publish = (publish.takeIf { core.check(it) == null } ?: d.publish).copy(profilePicks = d.publish.profilePicks),
+        publish = publish.takeIf { core.check(it) == null } ?: d.publish,
     )
 }
 

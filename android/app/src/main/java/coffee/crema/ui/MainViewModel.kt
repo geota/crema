@@ -422,7 +422,7 @@ class MainViewModel @JvmOverloads constructor(
     private val secretClipboard by lazy { coffee.crema.mqtt.SecretClipboard(getApplication<Application>(), viewModelScope) }
 
     /** What MQTT reads from this session. */
-    private val mqttPort = object : coffee.crema.mqtt.MqttSessionPort {
+    internal val mqttPort: coffee.crema.mqtt.MqttSessionPort = object : coffee.crema.mqtt.MqttSessionPort {
         override fun holdsDe1() = webhooksSendHere()
 
         override fun machineId(): String? {
@@ -495,7 +495,30 @@ class MainViewModel @JvmOverloads constructor(
             )
         }
 
+        // A hidden built-in keeps its pin, but isn't offered.
+        override fun pinnedProfiles() = _ui.value.let { st -> st.profiles.filter { it.pinned && it.id !in st.hiddenProfileIds } }
+            .map { coffee.crema.core.MqttPinnedProfile(it.id, it.name, custom = it.source == "custom") }
+
+        // Asked and made in one main-thread turn, as every pick is (X69).
+        override suspend fun pickProfile(id: String, authorized: () -> Boolean): String? = withContext(Dispatchers.Main.immediate) {
+            if (!authorized()) return@withContext coffee.crema.mqtt.mqttLink.commandsOff
+            pickProfileForHub(id)
+        }
+
         override fun log(line: String) = appendLog(line)
+    }
+
+    /** A hub's pick of profile [id] (#1322): null once it is what Brew shows, or why not. */
+    private fun pickProfileForHub(id: String): String? {
+        if (!settings.loaded) return "Crema is starting up"
+        if (firmware.ui.value.let { it.running || it.holdsLink }) return "The DE1 is updating its firmware"
+        if (!library.hasProfile(id)) return "That profile is gone"
+        val origin = coffee.crema.core.PickOrigin.Headless(coffee.crema.core.HeadlessSource.Mqtt)
+        machineActions.leaveForProfilePick(id, origin)?.let { return it }
+        val pick = MachineCommand.SetActiveProfile(id)
+        machineActions.showConfig(pick)
+        machineActions.commitConfig(pick, relayed = true)
+        return null
     }
 
     /**
@@ -1439,9 +1462,9 @@ class MainViewModel @JvmOverloads constructor(
         override fun configReady(): Boolean = settings.loaded
         // On the recipe boot the core decides, and ends an armed recipe (X69);
         // else a peer's pick asks the same verdict as a local load (#650).
-        override fun leaveForProfilePick(id: String, remote: String): String? =
+        override fun leaveForProfilePick(id: String, origin: coffee.crema.core.PickOrigin): String? =
             if (recipePicks.decides) {
-                recipePicks.refusalOrLeave(profileRequest(coffee.crema.core.PickTarget.Profile, id, coffee.crema.core.PickOrigin.Relay(remote)))
+                recipePicks.refusalOrLeave(profileRequest(coffee.crema.core.PickTarget.Profile, id, origin))
             } else {
                 _ui.value.profileLoadVerdict().takeUnless { it.load }?.message
             }
@@ -2254,6 +2277,32 @@ class MainViewModel @JvmOverloads constructor(
      *  wait on it (#310 P3a). */
     @androidx.annotation.VisibleForTesting
     internal lateinit var historyLoad: kotlinx.coroutines.Job
+
+    /** The home-screen widget's snapshots (#824), headless too. Declared above
+     *  the init block that loads the prefs, which start it: that load can
+     *  land before this constructor returns. */
+    private val widgetWriter by lazy {
+        coffee.crema.widget.WidgetSnapshotWriter(
+            context = getApplication(),
+            scope = viewModelScope,
+            changes = ui,
+            ready = { devicesHydrated },
+            shotsReady = { library.rowsReady },
+        ) {
+            val fw = firmware.ui.value
+            coffee.crema.widget.widgetSnapshotOf(
+                effectiveState(),
+                _live.value,
+                coffee.crema.widget.WidgetFacts(
+                    nowMs = System.currentTimeMillis(),
+                    elapsedMs = SystemClock.elapsedRealtime(),
+                    firmwareUpdate = fw.running || fw.holdsLink,
+                    warmupModel = bridge::warmupModelJson,
+                    shot = library::findShot,
+                ),
+            )
+        }
+    }
 
     // ── `init` blocks: every property is declared above this point (P3-2) ──
 
@@ -5662,6 +5711,7 @@ class MainViewModel @JvmOverloads constructor(
         viewModelScope.launch(Dispatchers.IO) { coffee.crema.headless.WakeAlarms.rearm(getApplication()) }
         coffee.crema.MachineNotices.revokeIfMachineChanged(getApplication(), noticeMachine())
         window.check()
+        widgetWriter.start()
         // The dose scale (#665): "Fill Brew's dose" to the core, then its link.
         _ui.update { it.copy(scales = it.scales.copy(doseScale = it.doseScale.copy(fillBrew = p.doseScaleFillBrew))) }
         lane.route("Dose fill") { bridge.setDoseFillEnabled(p.doseScaleFillBrew) }
@@ -6250,6 +6300,7 @@ class MainViewModel @JvmOverloads constructor(
             // The relay key store, relay-lost/ and the v3 pairing file (SR-3a).
             coffee.crema.persist.Eraser.RELAY -> none.also { proxy.eraseRelayData() }
             coffee.crema.persist.Eraser.SCREENSAVER -> saver.eraseLocked()
+            coffee.crema.persist.Eraser.WIDGET -> coffee.crema.widget.WidgetStore.erase(getApplication())
             coffee.crema.persist.Eraser.BLE_CAPTURES -> none.also { kotlinx.coroutines.withContext(Dispatchers.IO) { bleRecorder.eraseCaptures() } }
             coffee.crema.persist.Eraser.CRASH_REPORTS -> kotlinx.coroutines.withContext(Dispatchers.IO) { coffee.crema.diag.CrashReporter.erase(getApplication()) }
         }
@@ -6542,6 +6593,10 @@ class MainViewModel @JvmOverloads constructor(
         if (window.live) coffee.crema.headless.WindowActionReceiver.cancelBackstop(getApplication())
         // Unregister the power receiver + stop the keep-alive service (#65).
         bgConnection.close()
+        // The widget stops showing this session's machine (#824).
+        if (coffee.crema.widget.WidgetStore.placed.value) {
+            ProcessScope.io.launch { coffee.crema.widget.WidgetStore.disconnected(getApplication()) }
+        }
         // The broker hears the connection drop; its will says Crema went offline.
         mqtt.link.closeNow()
         teardownAfterQuitWrite(ProcessScope.main, quitWrite, QUIT_WRITE_BUDGET_MS + QUIT_TEARDOWN_SLACK_MS) {

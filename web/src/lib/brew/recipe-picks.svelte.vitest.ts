@@ -26,7 +26,7 @@ import { blankProfile } from '#lib/profiles/model.js';
 import { getRecipeStore } from '#lib/brew/recipes.svelte.js';
 import { RecipeRun, runArmedOrLive, runLive } from '#lib/brew/recipe-run.svelte.js';
 import { getBrewSelectionStore } from '#lib/brew/selection.svelte.js';
-import { brewRecipe, loadProfile, pickBrewProfile, pickBrewRecipe, pickDialIn, pickSavedRecipe } from '#lib/brew/load-verdict.js';
+import { brewRecipe, loadProfile, pickBrewProfile, pickProfileForHub, pickBrewRecipe, pickDialIn, pickSavedRecipe } from '#lib/brew/load-verdict.js';
 import { activateBean } from '#lib/bean/activate.js';
 import { getBeanStore } from '#lib/bean/store.svelte.js';
 import { blankBean } from '#lib/bean/model.js';
@@ -146,6 +146,28 @@ test('a pick ends the run it leaves, armed or between steps, with an Undo that o
 		pickSavedRecipe(EXAMPLE.id);
 		expect(runArmedOrLive(view())).toBe(false);
 		expect(told().map((t) => t.message)).toEqual([`Picked “${EXAMPLE.name}”`]);
+		clearToasts();
+
+		// A home automation hub's pick (#1322): an armed recipe is left, Brew
+		// shows the profile, and nobody is offered an Undo.
+		selection.pickRecipe(EXAMPLE.id);
+		expect(await drive(run.arm(EXAMPLE.id, true))).toBe(true);
+		expect(pickProfileForHub('profile:gone')).toBe('That profile is gone');
+		expect(view()?.phase).toBe(RunPhase.Armed);
+		expect(pickProfileForHub('profile:other')).toBeNull();
+		expect([selection.recipeId, profiles.activeId]).toEqual([null, 'profile:other']);
+		expect(runArmedOrLive(view())).toBe(false);
+		expect(told()).toEqual([]);
+		await settle();
+		// Between steps it is refused, and nothing changes.
+		await betweenSteps();
+		const live = view()!.runId;
+		const active = profiles.activeId;
+		expect(pickProfileForHub('profile:example')).toBe('Finish the current brew first');
+		expect([selection.recipeId, profiles.activeId, view()?.runId]).toEqual([EXAMPLE.id, active, live]);
+		expect(told()).toEqual([]);
+		await drive(run.act(RunActionKind.End));
+		await settle();
 		clearToasts();
 
 		// The profile the armed step holds already, picked: the recipe is left all the same.

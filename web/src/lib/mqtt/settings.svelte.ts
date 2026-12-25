@@ -42,7 +42,6 @@ export const DEFAULT_PUBLISH: MqttSettings = Object.freeze({
 	entityPrefix: 'decent_de1_',
 	live: false,
 	commands: false,
-	profilePicks: false,
 	includeNames: true
 });
 
@@ -92,8 +91,6 @@ export function mqttSettingsOf(raw: unknown): MqttShellSettings {
 		entityPrefix: text(p.entityPrefix, dp.entityPrefix, 64),
 		live: bool(p.live, dp.live),
 		commands: bool(p.commands, dp.commands),
-		// Not a choice: never read from what was stored.
-		profilePicks: dp.profilePicks,
 		includeNames: bool(p.includeNames, dp.includeNames)
 	};
 	return {

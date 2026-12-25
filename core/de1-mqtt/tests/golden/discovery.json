@@ -68,7 +68,7 @@
       },
       "state_topic": "crema/de1-0042/state",
       "unique_id": "crema_de1-0042_profile_select",
-      "value_template": "{{ value_json.profile | default(None) }}"
+      "value_template": "{% set p = (value_json.profile or '') | trim %}{{ p if p in [\"Example Profile\",\"Other Profile\"] else None }}"
     },
     "qos": 1,
     "retain": true,
