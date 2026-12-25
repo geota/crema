@@ -240,6 +240,17 @@ fn a_new_core_refuses_the_old_ones_water() {
     assert!(core.accept_request(&new, ms(T + 100), Some(IDLE)));
 }
 
+/// Nor is one replaced within the same millisecond let out as the next.
+#[test]
+fn each_preparation_has_its_own_token() {
+    let mut core = linked(MachineState::Idle);
+    let old = prepared(&mut core);
+    core.drop_prepared_water();
+    let new = prepared(&mut core);
+    assert!(!core.accept_request(&old, ms(T), Some(IDLE)));
+    assert!(core.accept_request(&new, ms(T), Some(IDLE)));
+}
+
 /// The gate itself: this initiator gets a HotWater from Idle, nothing else.
 #[test]
 fn the_gate_lets_a_follow_do_one_thing() {
