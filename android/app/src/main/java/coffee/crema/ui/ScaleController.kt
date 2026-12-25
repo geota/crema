@@ -324,12 +324,16 @@ internal class ScaleController(
                 ),
             ),
         ) }
-        updateLive { it.copy(
-            scaleWeightG = null,
-            scaleFlowGPerS = null,
-            scaleTimerMs = null,
-        ) }
+        clearReading()
     }
+
+    /** The cup scale's link ended: its last reading goes. The core's slot is empty by
+     *  then, so no [Event.ScaleStale] follows to clear it. */
+    fun clearReading() = updateLive { it.copy(
+        scaleWeightG = null,
+        scaleFlowGPerS = null,
+        scaleTimerMs = null,
+    ) }
 
     /**
      * Read the connected scale's [ScaleCapabilities] from the core and fold

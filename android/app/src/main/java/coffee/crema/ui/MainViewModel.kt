@@ -1647,7 +1647,7 @@ class MainViewModel @JvmOverloads constructor(
             buildList {
                 ble.connectedAddress?.let { add(hubDe1(it, ble.state.value)) }
                 scale.connectedAddress?.let { addr ->
-                    add(DeviceInfo(addr, scale.connectedName ?: "Scale", "scale", "CONNECTED"))
+                    add(hubScale(addr, scale.connectedName, scale.state.value))
                 }
             }
         },
@@ -3060,6 +3060,7 @@ class MainViewModel @JvmOverloads constructor(
                     webhooks.fire("scaleConnected", coffee.crema.net.scaleConnectedPayload(_ui.value.scaleName ?: cs.rememberedScaleName))
                 }
                 scaleWasReady = scaleReady
+                if (cs.scale == ScaleBleManager.State.DISCONNECTED && _ui.value.scaleState != cs.scale) scaleController.clearReading()
                 _ui.update {
                     it.copy(
                         bleState = cs.de1,

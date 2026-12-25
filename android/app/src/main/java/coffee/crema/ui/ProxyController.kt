@@ -1537,7 +1537,7 @@ class ProxyController(
         modeScope.launch {
             proxy.deviceRoster.collect { devices ->
                 _state.update { it.copy(hubHasMachine = devices.any { d -> d.kind == "de1" && d.state == BleTransport.ConnState.CONNECTED.name }) }
-                val hasScale = devices.any { it.kind == "scale" }
+                val hasScale = devices.any { it.kind == "scale" && it.state == BleTransport.ConnState.CONNECTED.name }
                 if (hasScale && scaleAttachWanted()) {
                     appendLog("Mirror: primary has a scale — attaching")
                     connectScale()
