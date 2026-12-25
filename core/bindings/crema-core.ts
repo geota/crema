@@ -8430,6 +8430,10 @@ export interface MqttLinkConstants {
 	commandsOff: string;
 	/** [`BUSY`]. */
 	busy: string;
+	/** [`ANOTHER_PUBLISHES`]. */
+	anotherPublishes: string;
+	/** [`ANOTHER_PUBLISHES_HINT`]. */
+	anotherPublishesHint: string;
 }
 
 /** [`mqtt_machine_id_json`]'s request. */
