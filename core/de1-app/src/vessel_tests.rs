@@ -2501,3 +2501,115 @@ fn a_pick_refused_in_a_shot_leaves_its_stop() {
     assert_eq!(stop(true), stop(false));
     assert_eq!(stop(true).0, StopReason::Weight);
 }
+
+/// The glass tared on the cup scale with `grams` measured into it since, by
+/// 6 s, with auto-tare as given, and 18 g on the dose scale.
+fn hub_measured(grams: f32, auto_tare: bool) -> CremaCore {
+    let mut core = hub_with_scales(auto_tare);
+    place(&mut core, 180.0, 0);
+    core.set_step_measure(
+        ScaleRole::Cup,
+        Some(add(60.0, Contents::Other("syrup".into()))),
+    );
+    core.tare_scale();
+    hold(&mut core, 0.0, 2_800, 4_200);
+    dose_hold(&mut core, 60.6, 4_210, 5_810);
+    hold(&mut core, grams, 5_900, 7_500);
+    core
+}
+
+/// A shot from 9.2 s with `grams` already on the scale: every output, with 2 g/s
+/// of coffee until well past the 36 g target, whatever stops it.
+fn shot_over(core: &mut CremaCore, grams: f32) -> Vec<CoreOutput> {
+    let mut out = vec![hold(core, grams, 7_600, 9_100)];
+    out.push(core.on_notification(Source::De1State, &[2, 0], 9_150));
+    out.push(core.on_notification(Source::De1State, &[4, 5], 9_200));
+    let mut g = grams;
+    for t in (9_300..31_000).step_by(100) {
+        g += 0.2;
+        #[expect(clippy::cast_possible_truncation, reason = "a small sample clock")]
+        let clock = (t / 8) as u16;
+        out.push(core.on_notification(Source::De1ShotSample, &sample(clock), t));
+        out.push(core.on_notification(Source::ScaleWeight, &bookoo(g), t + 1));
+    }
+    out
+}
+
+/// A remote's pick is the hub's own, to the byte: the same output, and the
+/// same shot after it, on both scales, whatever is picked, over and under the
+/// 5 g a shot takes for an empty cup.
+#[test]
+fn a_remotes_pick_does_what_the_hubs_own_does() {
+    let ids = [
+        None,
+        Some("container:glass"),
+        Some("container:jug"),
+        Some("container:cup"),
+    ];
+    for auto_tare in [true, false] {
+        for grams in [0.0, 4.0, 60.0] {
+            for role in [ScaleRole::Cup, ScaleRole::Dose] {
+                for id in ids {
+                    let what = format!("{role:?} {id:?} {grams} g auto-tare {auto_tare}");
+                    let mut own = hub_measured(grams, auto_tare);
+                    let mut relayed = hub_measured(grams, auto_tare);
+                    let picked = own.pick_container(role, id);
+                    assert_eq!(
+                        relayed.hub_pick_container(role, id, true),
+                        Ok(picked),
+                        "{what}"
+                    );
+                    for role in [ScaleRole::Cup, ScaleRole::Dose] {
+                        assert_eq!(
+                            relayed.active_vessel(role),
+                            own.active_vessel(role),
+                            "{what}"
+                        );
+                    }
+                    let shot = shot_over(&mut own, grams);
+                    assert_eq!(shot_over(&mut relayed, grams), shot, "{what}");
+                    // The pour does reach the weight stop, where there is one.
+                    if !auto_tare && grams < 5.0 {
+                        let stops: Vec<_> = shot.iter().flat_map(stop_reasons).collect();
+                        assert_eq!(stops.first(), Some(&StopReason::Weight), "{what}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A pick with more than 5 g measured in turns the weight stop off for the
+/// shot (auto-tare off), and the remote's own core says so in the hub's words.
+#[test]
+fn a_remote_hears_that_a_pick_turned_the_weight_stop_off() {
+    let notice = |out: &[CoreOutput]| {
+        out.iter()
+            .flat_map(|o| &o.events)
+            .filter_map(|e| match e {
+                Event::StopTargetsArmed {
+                    armed: true,
+                    weight,
+                    weight_blocked,
+                    weight_blocked_note,
+                    ..
+                } => Some((*weight, weight_blocked.clone(), weight_blocked_note.clone())),
+                _ => None,
+            })
+            .next_back()
+            .expect("the shot's stops")
+    };
+    for id in [None, Some("container:jug"), Some("container:glass")] {
+        let mut hub = hub_measured(60.0, false);
+        assert!(hub.hub_pick_container(ScaleRole::Cup, id, true).is_ok());
+        let mut remote = core_with(Vec::new(), false);
+        remote.set_read_only(true);
+        place(&mut remote, 180.0, 0);
+        hold(&mut remote, 0.0, 2_800, 4_200);
+        hold(&mut remote, 60.0, 5_900, 7_500);
+        let on_hub = notice(&shot_over(&mut hub, 60.0));
+        assert_eq!(on_hub.1.as_deref(), Some("scale-not-tared"), "{id:?}");
+        assert!(on_hub.2.is_some());
+        assert_eq!(notice(&shot_over(&mut remote, 60.0)), on_hub, "{id:?}");
+    }
+}

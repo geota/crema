@@ -280,6 +280,37 @@ class RemoteVesselsTest {
     }
 
     @Test
+    fun `a remote's pick leaves the hub as its own picker does`() {
+        val vm = VmHarness.build(store)
+        VmHarness.idle()
+        VmHarness.awaitStartupLoaded(vm)
+        assertNull(vm.saveContainer(null, ContainerDraft(name = "Example glass", emptyG = 350f, shape = ContainerShape.Glass)))
+        assertNull(vm.saveContainer(null, ContainerDraft(name = "Example mug", emptyG = 200f, shape = ContainerShape.Mug)))
+        VmHarness.settleCup(vm)
+        val (first, second) = vm.ui.value.containers.map { it.id }
+        val actions = MainViewModel::class.java.getDeclaredField("machineActions").apply { isAccessible = true }.get(vm) as MachineActions
+        val scale = VesselScale(vm)
+        // From the first container on the scale: what is shown at once, and on the readings after it.
+        fun after(pick: () -> Unit): List<Any?> {
+            scale.hold(0.0)
+            scale.hold(500.0)
+            vm.pickContainer(ScaleRole.Cup, first)
+            VmHarness.settleCup(vm)
+            pick()
+            VmHarness.settleCup(vm)
+            val atOnce = vm.live.value.cupVessel
+            scale.hold(500.0)
+            return listOf(atOnce, vm.live.value.cupVessel, drawn(vm))
+        }
+        for (id in listOf(first, second, null)) {
+            val own = after { vm.pickContainer(ScaleRole.Cup, id) }
+            assertEquals(id, (own[0] as VesselView).containerId)
+            assertEquals(own, after { assertEquals(CommandOutcome.Accepted, actions.applyContainerPick(ScaleRole.Cup, id)) }, "$id")
+        }
+        assertEquals(emptyList(), scale.tares.toList(), "no pick wrote to a scale")
+    }
+
+    @Test
     fun `tablet Brew on a remote shows the hub's container, and Yield leaves it out`() {
         val vm = remote()
         fixture.push(RemoteFixture.S.copy(vessels = VesselsSnapshot(cup = on(glass))))
