@@ -1,0 +1,20 @@
+{
+  "fn": "saver_feed_refusal",
+  "cases": [
+    {
+      "name": "Not a feed",
+      "input": "notAFeed",
+      "expected": "That page isn’t an RSS, Atom or JSON feed. Look for a “feed” or “RSS” link on the site."
+    },
+    {
+      "name": "http only",
+      "input": "httpOnly",
+      "expected": "This feed only works over http. Crema reads feeds over https only."
+    },
+    {
+      "name": "Text format",
+      "input": "textFormat",
+      "expected": "Crema can’t read this feed’s text format. It reads UTF-8 only."
+    }
+  ]
+}

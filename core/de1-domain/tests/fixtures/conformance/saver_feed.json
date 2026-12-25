@@ -1,0 +1,151 @@
+{
+  "fn": "saver_feed",
+  "cases": [
+    {
+      "name": "RSS 2",
+      "input": {
+        "reply": "<?xml version=\"1.0\"?><rss version=\"2.0\"><channel><title>Coffee notes</title><image><title>Logo</title></image><item><title>First &amp; best</title><description>x</description></item><item><title><![CDATA[<b>Second</b> caf&eacute; &ndash; two]]></title></item></channel></rss>",
+        "host": "feeds.example.org"
+      },
+      "expected": {
+        "name": "Coffee notes",
+        "titles": [
+          "First & best",
+          "Second caf – two"
+        ],
+        "problem": null
+      }
+    },
+    {
+      "name": "RSS 1",
+      "input": {
+        "reply": "<rdf:RDF xmlns:rdf=\"r\"><channel><title>Old notes</title></channel><item><title>One</title></item></rdf:RDF>",
+        "host": "feeds.example.org"
+      },
+      "expected": {
+        "name": "Old notes",
+        "titles": [
+          "One"
+        ],
+        "problem": null
+      }
+    },
+    {
+      "name": "Atom, with html and xhtml titles",
+      "input": {
+        "reply": "<feed xmlns=\"http://www.w3.org/2005/Atom\"><title>Atom notes</title><entry><title type=\"html\">A &lt;i&gt;new&lt;/i&gt; roast</title><source><title>Elsewhere</title></source></entry><entry><title type=\"xhtml\"><div>Two <b>ways</b></div></title></entry></feed>",
+        "host": "feeds.example.org"
+      },
+      "expected": {
+        "name": "Atom notes",
+        "titles": [
+          "A new roast",
+          "Two ways"
+        ],
+        "problem": null
+      }
+    },
+    {
+      "name": "JSON Feed",
+      "input": {
+        "reply": "{\"version\": \"https://jsonfeed.org/version/1.1\", \"title\": \"JSON notes\", \"items\": [{\"id\": \"1\", \"title\": \"Hello\"}, {\"id\": \"2\", \"content_text\": \"no title\"}]}",
+        "host": "feeds.example.org"
+      },
+      "expected": {
+        "name": "JSON notes",
+        "titles": [
+          "Hello"
+        ],
+        "problem": null
+      }
+    },
+    {
+      "name": "A media title isn't the item's",
+      "input": {
+        "reply": "<rss><channel><title>N</title><item><media:title>Photo</media:title><title>Real</title></item></channel></rss>",
+        "host": "feeds.example.org"
+      },
+      "expected": {
+        "name": "N",
+        "titles": [
+          "Real"
+        ],
+        "problem": null
+      }
+    },
+    {
+      "name": "No name: the host's",
+      "input": {
+        "reply": "<rss><channel><item><title>One</title></item></channel></rss>",
+        "host": "feeds.example.org"
+      },
+      "expected": {
+        "name": "feeds.example.org",
+        "titles": [
+          "One"
+        ],
+        "problem": null
+      }
+    },
+    {
+      "name": "A web page",
+      "input": {
+        "reply": "<!DOCTYPE html><html><head><title>Hi</title></head></html>",
+        "host": "feeds.example.org"
+      },
+      "expected": {
+        "name": "",
+        "titles": [],
+        "problem": "notAFeed"
+      }
+    },
+    {
+      "name": "Other JSON",
+      "input": {
+        "reply": "{\"items\":[]}",
+        "host": "feeds.example.org"
+      },
+      "expected": {
+        "name": "",
+        "titles": [],
+        "problem": "notAFeed"
+      }
+    },
+    {
+      "name": "Cut off",
+      "input": {
+        "reply": "<rss><channel><title>N</title><item><title>One</title></item>",
+        "host": "feeds.example.org"
+      },
+      "expected": {
+        "name": "",
+        "titles": [],
+        "problem": "notAFeed"
+      }
+    },
+    {
+      "name": "Empty",
+      "input": {
+        "reply": "",
+        "host": "feeds.example.org"
+      },
+      "expected": {
+        "name": "",
+        "titles": [],
+        "problem": "notAFeed"
+      }
+    },
+    {
+      "name": "UTF-16",
+      "input": {
+        "reply": "<\u0000r\u0000s\u0000s\u0000",
+        "host": "feeds.example.org"
+      },
+      "expected": {
+        "name": "",
+        "titles": [],
+        "problem": "textFormat"
+      }
+    }
+  ]
+}

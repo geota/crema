@@ -1,0 +1,10 @@
+{
+  "fn": "saver_wikipedia_url",
+  "cases": [
+    {
+      "name": "The day in UTC",
+      "input": 1798175225000,
+      "expected": "https://api.wikimedia.org/feed/v1/wikipedia/en/featured/2026/12/25"
+    }
+  ]
+}

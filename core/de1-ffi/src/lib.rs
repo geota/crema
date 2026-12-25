@@ -1745,6 +1745,88 @@ pub fn saver_weather_reply_max() -> u64 {
     de1_domain::SAVER_WEATHER_REPLY_MAX as u64
 }
 
+/// A pasted feed link as the https address to read (#830): a `SaverFeedLink`.
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn saver_feed_link_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::saver_feed_link_json(&input_json).map_err(crema_err)
+}
+
+/// Reads an RSS, Atom or JSON Feed reply (#830): `{ reply, host }` in, a
+/// `SaverFeedContent` out.
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn saver_feed_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::saver_feed_json(&input_json).map_err(crema_err)
+}
+
+/// Today's Wikipedia "In the news" page (#830): the time in ms in, a URL out.
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn saver_wikipedia_url_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::saver_wikipedia_url_json(&input_json).map_err(crema_err)
+}
+
+/// Reads Wikipedia's reply (#830): its text in, a `SaverFeedContent` out.
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn saver_wikipedia_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::saver_wikipedia_json(&input_json).map_err(crema_err)
+}
+
+/// The headlines on the saver now (#830):
+/// `{ readings, nowUnixMs, rotation, count }` in, `SaverHeadline`s out.
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn saver_headlines_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::saver_headlines_json(&input_json).map_err(crema_err)
+}
+
+/// Milliseconds until a feed is read again (#830):
+/// `{ readAtUnixMs, nowUnixMs }` in.
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn saver_feed_due_ms_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::saver_feed_due_ms_json(&input_json).map_err(crema_err)
+}
+
+/// The line under a feed's name in Settings (#830):
+/// `{ items, readAt, problem }` in.
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn saver_feed_row_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::saver_feed_row_json(&input_json).map_err(crema_err)
+}
+
+/// Why a feed wasn't added (#830): a `SaverFeedProblem` in, the line out.
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn saver_feed_refusal_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::saver_feed_refusal_json(&input_json).map_err(crema_err)
+}
+
+/// The largest feed reply a shell reads, in bytes after decompression (#830).
+#[uniffi::export]
+#[must_use]
+pub fn saver_feed_reply_max() -> u64 {
+    de1_domain::SAVER_FEED_REPLY_MAX as u64
+}
+
+/// The feeds a person can add to the screensaver (#830).
+#[uniffi::export]
+#[must_use]
+pub fn saver_feeds_max() -> u32 {
+    u32::try_from(de1_domain::SAVER_FEEDS_MAX).unwrap_or(u32::MAX)
+}
+
 /// The newest photos a screensaver slideshow keeps from a folder (SS2, #841).
 #[uniffi::export]
 #[must_use]
