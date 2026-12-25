@@ -375,18 +375,25 @@ class RecipePicksVmTest {
         val vm = session()
         val b = bags(vm)
         val grinder = assertNotNull(vm.addGrinder("Example grinder")).id
-        armed(vm)
+        vm.updateBean(b, "") { it.copy(grinds = listOf(coffee.crema.core.BagGrind(grinder, "Example grinder", "14", starred = true))) }
+        val id = armed(vm)
         val runId = run(vm)?.runId
+        val profile = state(vm).activeProfileId
+        val linked = state(vm).profiles.first { it.id == otherProfile(vm) }.name
+        val said = vm.ui.value.userMessages.size
         tap(vm) { vm.setActiveBean(b) }
-        assertEquals(b, state(vm).activeBeanId)
+        // #1307: the bag, its grinder and grind; the armed recipe and its profile stay.
+        assertEquals(Triple(b, grinder, "14"), state(vm).let { Triple(it.activeBeanId, it.activeGrinderId, it.brewGrindView().value) })
+        assertEquals(Triple(id, profile, runId), state(vm).let { Triple(it.activeRecipeId, it.activeProfileId, run(vm)?.runId) })
+        assertEquals(RunPhase.Armed, run(vm)?.phase)
+        assertEquals(listOf("Recipe keeps its profile \u2014 \u201c$linked\u201d not loaded"), vm.ui.value.userMessages.drop(said))
         assertNull(state(vm).recipePickUndo)
 
         tap(vm) { vm.setActiveBean("a") }
-        assertTrue(arm(vm, "recipe:first", startOnPour = false))
+        assertEquals(runId to RunPhase.Armed, run(vm)?.let { it.runId to it.phase })
         act(vm, RunActionKind.Start)
         act(vm, RunActionKind.Next)
         val live = run(vm)?.runId
-        assertNotEquals(null, runId)
         tap(vm) { vm.setActiveBean(b) }
         tap(vm) { vm.setActiveGrinder(grinder) }
         assertEquals(b to grinder, state(vm).let { it.activeBeanId to it.activeGrinderId })

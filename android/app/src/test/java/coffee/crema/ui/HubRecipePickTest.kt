@@ -281,6 +281,32 @@ class HubRecipePickTest {
         assertTrue(VmHarness.rows(vm).isEmpty(), "nothing was made")
     }
 
+    /** #1307: a remote's bag leaves the armed recipe its profile, and the remote is told so. */
+    @Test
+    fun `a remote's bag pick keeps the armed recipe and its profile`() {
+        val vm = hub()
+        val other = otherProfile(vm)
+        vm.startNewBean()
+        val bag = assertNotNull(VmHarness.ownState(vm).editingBeanId)
+        vm.updateBean(bag, "") { it.copy(name = "Bag b", linkedProfileId = other) }
+        VmHarness.idle()
+        val id = recipe(vm, "white")
+        assertEquals(CommandOutcome.Accepted, pick(vm, id))
+        val (runId, profile) = run(vm)?.runId to VmHarness.ownState(vm).activeProfileId
+        VmHarness.idleUntil("the library takes writes") { VmHarness.library(vm).recipeInputSettled && VmHarness.bridge(vm).recipeWaiting() == 0u }
+
+        val outcome = VmHarness.onMain("the bag") { VmHarness.proxyController(vm).handleRelayedControl("setActiveBean", bag, "remote-1", "Example phone") }
+        VmHarness.idle()
+        val own = VmHarness.ownState(vm)
+        val linked = own.profiles.first { it.id == other }.name
+        assertEquals(
+            listOf("Recipe keeps its profile \u2014 \u201c$linked\u201d not loaded"),
+            assertIs<CommandOutcome.BagPicked>(outcome).selection.notices.orEmpty().map { it.text },
+        )
+        assertEquals(Triple(bag, id, profile), Triple(own.activeBeanId, own.activeRecipeId, own.activeProfileId))
+        assertEquals(runId to RunPhase.Armed, run(vm)?.let { it.runId to it.phase })
+    }
+
     @Test
     fun `a remote's profile pick is refused with the core's words while a recipe is in progress or the machine runs`() {
         val vm = hub()
