@@ -459,8 +459,21 @@ internal object VmHarness {
         idle()
     }
 
-    /** The VM's [MaintenanceController], found by type. */
+    /** The VM's [MachineSessionController], found by type. */
+    fun session(vm: MainViewModel): MachineSessionController {
+        val field = MainViewModel::class.java.declaredFields.singleOrNull { it.type == MachineSessionController::class.java }
+            ?: error("MainViewModel no longer holds exactly one MachineSessionController field: update VmHarness.session")
+        field.isAccessible = true
+        return field.get(vm) as MachineSessionController
+    }
 
+    /** What History's lists read the index through ([MainViewModel.historyIndexReads]), for a test to take away and give back. */
+    @Suppress("UNCHECKED_CAST")
+    fun indexReads(vm: MainViewModel) =
+        coffee.crema.history.HistoryStore::class.java.getDeclaredField("reads").apply { isAccessible = true }
+            .get(library(vm).historyStoreForTest) as kotlinx.coroutines.flow.MutableStateFlow<coffee.crema.history.HistoryIndexReads?>
+
+    /** The VM's [MaintenanceController], found by type. */
     fun maintenance(vm: MainViewModel): MaintenanceController {
         val field = MainViewModel::class.java.declaredFields.singleOrNull { it.type == MaintenanceController::class.java }
             ?: error("MainViewModel no longer holds exactly one MaintenanceController field: update VmHarness.maintenance")

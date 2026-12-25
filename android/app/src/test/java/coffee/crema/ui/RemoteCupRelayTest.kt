@@ -71,6 +71,37 @@ class RemoteCupRelayTest {
         assertEquals(listOf("adjustCup" to """{"dose":20.5}""", "adjustCup" to """{"dose":21.0}"""), brewSends(2))
     }
 
+    /** A read of the cup begun before a tap and done after it (the lane's, as a
+     *  snapshot lands) doesn't put the dose from before the tap back. */
+    @Test
+    fun `a slow read of the cup never undoes a later tap`() {
+        fixture.holdReplies = true
+        val vm = fixture.start()
+        fixture.push()
+        VmHarness.settleCup(vm)
+        vm.setCupValue(CupField.Dose, 20.5)
+        val session = VmHarness.session(vm)
+        val reading = java.util.concurrent.CountDownLatch(1)
+        val tapped = java.util.concurrent.CountDownLatch(1)
+        val main = Thread.currentThread()
+        session.beforeCupShows = {
+            if (Thread.currentThread() !== main) {
+                reading.countDown()
+                tapped.await(20, java.util.concurrent.TimeUnit.SECONDS)
+            }
+        }
+        try {
+            session.refreshCup()
+            VmHarness.idleUntil("the lane's read") { reading.count == 0L }
+            vm.setCupValue(CupField.Dose, 21.0)
+        } finally {
+            tapped.countDown()
+        }
+        VmHarness.settleCup(vm)
+        assertEquals(21.0, vm.ui.value.effectiveBrew().dose, 0.001)
+        fixture.holdReplies = false
+    }
+
     /** Probe 3: the remote's ↺ on the yield sends a clear of it; the hub
      *  works out the yield at its own dose. */
     @Test
