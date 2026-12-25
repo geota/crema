@@ -27,9 +27,9 @@ vi.mock('#lib/history-db/start.js', async (importOriginal) => ({
 	stagedBootActive: () => true
 }));
 // The OPFS done-record the page reads: none unless a test plants one.
-vi.mock('#lib/history-db/marker.js', async (importOriginal) => ({
-	...(await importOriginal<typeof import('#lib/history-db/marker.js')>()),
-	opfsDoneRecordReader: () => ({ read: async () => doneRecord.text })
+vi.mock('#lib/history-db/authority.js', async (importOriginal) => ({
+	...(await importOriginal<typeof import('#lib/history-db/authority.js')>()),
+	opfsRecords: () => ({ names: async () => [], doneRecord: async () => doneRecord.text })
 }));
 
 beforeEach(() => {
@@ -46,24 +46,27 @@ const PENDING = JSON.stringify({ state: 'pending', failures: 1, nextTryAt: 0, la
 
 describe('the boot admission decision', () => {
 	const storage = (marker: string | null) => ({ getItem: () => marker, setItem: () => {}, removeItem: () => {} });
-	const record = (read: () => Promise<string | null>) => ({ read });
+	const record = (doneRecord: () => Promise<string | null>, names: string[] = []) => ({ doneRecord, names: async () => names });
 	const none = record(async () => null);
 	it.each([
-		['the recipe boot is switched off', { storage: storage(DONE), doneRecord: none, staged: true, enabled: false }],
-		['the staged history boot cannot run', { storage: storage(DONE), doneRecord: none, staged: false, enabled: true }],
-		['no storage', { storage: null, doneRecord: none, staged: true, enabled: true }],
-		['no marker and no done-record', { storage: storage(null), doneRecord: none, staged: true, enabled: true }],
-		['no marker and no OPFS', { storage: storage(null), doneRecord: null, staged: true, enabled: true }],
-		['a flip that has not passed', { storage: storage(PENDING), doneRecord: none, staged: true, enabled: true }],
-		['an unreadable marker', { storage: storage('{'), doneRecord: none, staged: true, enabled: true }],
+		['the recipe boot is switched off', { storage: storage(DONE), records: none, staged: true, enabled: false }],
+		['the staged history boot cannot run', { storage: storage(DONE), records: none, staged: false, enabled: true }],
+		['no storage', { storage: null, records: none, staged: true, enabled: true }],
+		['no marker and no done-record', { storage: storage(null), records: none, staged: true, enabled: true }],
+		['no marker and no OPFS', { storage: storage(null), records: null, staged: true, enabled: true }],
+		['a flip that has not passed', { storage: storage(PENDING), records: none, staged: true, enabled: true }],
+		['an unreadable marker', { storage: storage('{'), records: none, staged: true, enabled: true }],
 		// A read that throws boots stage 1 (REVIEW-473 B2): no stage 2 to find.
-		['the done-record read throws', { storage: storage(null), doneRecord: record(() => Promise.reject(new DOMException('denied', 'SecurityError'))), staged: true, enabled: true }],
-		['the switch is off, whatever the done-record says', { storage: storage(null), doneRecord: record(async () => DONE), staged: true, enabled: false }]
+		['the done-record read throws', { storage: storage(null), records: record(() => Promise.reject(new DOMException('denied', 'SecurityError'))), staged: true, enabled: true }],
+		['the switch is off, whatever the done-record says', { storage: storage(null), records: record(async () => DONE), staged: true, enabled: false }]
 	] as const)('is ordinary when %s', async (_, deps) => {
 		expect(await decideBootAdmission(deps)).toBe('ordinary');
 	});
 	it('is the recipe boot when the marker says stage 2 is the truth', async () => {
-		expect(await decideBootAdmission({ storage: storage(DONE), doneRecord: none, staged: true, enabled: true })).toBe('recipes');
+		expect(await decideBootAdmission({ storage: storage(DONE), records: none, staged: true, enabled: true })).toBe('recipes');
+	});
+	it('is the recipe boot when only a published name says so', async () => {
+		expect(await decideBootAdmission({ storage: storage(null), records: record(async () => null, ['.crema-history-at-0-1']), staged: true, enabled: true })).toBe('recipes');
 	});
 	/** #1059: the history boot finds stage 2 from the done-record when the
 	 * marker is missing, or scans for the file when the record doesn't
@@ -72,8 +75,8 @@ describe('the boot admission decision', () => {
 		['a done-record', DONE],
 		['a done-record that does not parse', '{']
 	])('is the recipe boot with no marker but %s', async (_, text) => {
-		expect(await decideBootAdmission({ storage: storage(null), doneRecord: record(async () => text), staged: true, enabled: true })).toBe('recipes');
-		expect(await decideBootAdmission({ storage: storage(PENDING), doneRecord: record(async () => text), staged: true, enabled: true })).toBe('recipes');
+		expect(await decideBootAdmission({ storage: storage(null), records: record(async () => text), staged: true, enabled: true })).toBe('recipes');
+		expect(await decideBootAdmission({ storage: storage(PENDING), records: record(async () => text), staged: true, enabled: true })).toBe('recipes');
 	});
 });
 

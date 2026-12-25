@@ -268,16 +268,17 @@ describe('failed starts (SPEC §8)', () => {
 		expect(a.client.status.health).toBe('ok');
 	});
 
-	test('a repair generation without its done record, or without the file, is never installed', async () => {
+	test('a file in a repair generation is opened only when it was published', async () => {
 		const g = { ...STAGE2, expect: { ...STAGE2.expect, generation: 2 }, target: { ...STAGE2.target, generation: 2 } };
-		for (const copied of [null, ['/history.db-journal'], ['/history.db']]) {
+		for (const name of [null, '.crema-history-at-0-0', '.crema-history-at-2-1', '.crema-history-at-2-0']) {
+			const right = name === '.crema-history-at-2-0';
 			const env = new Env();
 			env.disk.plant('db', 2, 'history.db', 'authority');
-			if (copied) env.disk.repairDone.set('db:2', copied);
+			if (name) env.records.published.add(name);
 			const a = openTab(env, g);
 			await settle();
-			expect(a.client.status.health, JSON.stringify(copied)).toBe(copied?.includes('/history.db') ? 'ok' : 'unavailable');
-			expect(env.disk.pool('db', 2).holder === null, JSON.stringify(copied)).toBe(!copied?.includes('/history.db'));
+			expect(a.client.status.health, `${name}`).toBe(right ? 'ok' : 'unavailable');
+			expect(env.disk.pool('db', 2).holder === null, `${name}`).toBe(!right);
 		}
 	});
 

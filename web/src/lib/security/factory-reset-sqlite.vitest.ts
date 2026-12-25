@@ -8,6 +8,7 @@ import {
 	HISTORY_SQLITE_OPFS_PREFIX,
 	INDEX_POOL_DIR,
 	MARKER_KEY,
+	PUBLISHED_PREFIX,
 	PENDING_KEY_PREFIX
 } from '#lib/history-db/names.js';
 
@@ -48,11 +49,13 @@ function fakeRoot(
 	return { root, entries, removed };
 }
 
+const PUBLISHED = [`${PUBLISHED_PREFIX}0-0`, `${PUBLISHED_PREFIX}2-1`];
 const SQLITE_ENTRIES = [
 	INDEX_POOL_DIR,
 	DB_POOL_DIR,
 	`${DB_POOL_DIR}-2`,
 	`${INDEX_POOL_DIR}-3`,
+	...PUBLISHED,
 	DONE_RECORD_NAME
 ];
 const OTHER_ENTRIES = ['other', '.crema-history', '.crema-historyX', 'crema-history-index', '.opfs-sahpool'];
@@ -79,7 +82,7 @@ describe('factory reset and the SQLite history (H0)', () => {
 		const { root, entries, removed } = fakeRoot([...SQLITE_ENTRIES, ...OTHER_ENTRIES]);
 		const result = await factoryResetLocalData({ privateFiles: async () => root });
 		expect([...entries].sort()).toEqual([...OTHER_ENTRIES].sort());
-		expect(removed.at(-1), 'the done-record goes last').toBe(DONE_RECORD_NAME);
+		expect(removed.slice(-3), 'the records go last').toEqual([...PUBLISHED, DONE_RECORD_NAME]);
 		expect(result.databasesFailed).toEqual([]);
 		expect(localStorage.getItem(MARKER_KEY)).toBeNull();
 		expect(localStorage.getItem(PENDING_KEY)).toBeNull();
@@ -123,11 +126,11 @@ describe('factory reset and the SQLite history (H0)', () => {
 		}
 	});
 
-	it('a pool that stays fails the reset and keeps the marker, pending journal and done-record (S10)', async () => {
+	it('a pool that stays fails the reset and keeps the marker, pending journal and records (S10)', async () => {
 		const { root, entries } = fakeRoot([...SQLITE_ENTRIES, 'other'], { held: [DB_POOL_DIR] });
 		const result = await factoryResetLocalData({ privateFiles: async () => root });
 		expect(result.databasesFailed).toEqual([DB_POOL_DIR]);
-		expect([...entries].sort()).toEqual([DB_POOL_DIR, DONE_RECORD_NAME, 'other'].sort());
+		expect([...entries].sort()).toEqual([DB_POOL_DIR, ...PUBLISHED, DONE_RECORD_NAME, 'other'].sort());
 		expect(localStorage.getItem(MARKER_KEY)).not.toBeNull();
 		expect(localStorage.getItem(PENDING_KEY)).not.toBeNull();
 		// Everything else is still erased.

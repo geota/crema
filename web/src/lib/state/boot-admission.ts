@@ -4,8 +4,8 @@
  * the recipe app must not, or its own exclusive capture lock is never
  * available. So `+layout.ts` decides before it takes any admission, from the
  * history marker (`crema.history.sqlite` says `done`: stage 2 is the truth),
- * or with no such marker from the OPFS done-record the history boot would
- * find stage 2 from too (#1059):
+ * or with no such marker from the durable records in OPFS the history boot
+ * would find stage 2 from too (#1059):
  *
  * - **ordinary**: admission is taken at load, as before. Always, while the
  *   recipe boot's switch (`VITE_RECIPE_BOOT`) is off.
@@ -13,7 +13,8 @@
  *   lock. If the history store turns out unavailable on this load, the
  *   facade boots instead and takes admission late (`takeOrdinaryAdmission`).
  */
-import { opfsDoneRecordReader, readDoneRecord, readMarker, type DoneRecordReader, type MarkerStorage } from '#lib/history-db/marker.js';
+import { readMarker, type MarkerStorage } from '#lib/history-db/marker.js';
+import { findHistory, opfsRecords, type RecordReader } from '#lib/history-db/authority.js';
 import { holdOrdinaryRecipeWriter } from '#lib/history-db/recipe-capture.js';
 import { TAB_LOCK_PREFIX } from '#lib/history-db/names.js';
 import { stagedBootActive } from '#lib/history-db/start.js';
@@ -23,8 +24,8 @@ export type BootAdmission = 'recipes' | 'ordinary';
 
 export interface BootAdmissionDeps {
 	storage: MarkerStorage | null;
-	/** The OPFS done-record, read only when the marker doesn't say `done`. */
-	doneRecord: DoneRecordReader | null;
+	/** The durable records in OPFS, read only when the marker doesn't say `done`. */
+	records: RecordReader | null;
 	staged: boolean;
 	/** The recipe boot's build switch ([RECIPE_BOOT_ENABLED]): off, every page is ordinary. */
 	enabled: boolean;
@@ -33,13 +34,13 @@ export interface BootAdmissionDeps {
 function defaultDeps(): BootAdmissionDeps {
 	let storage: MarkerStorage | null = null;
 	try { storage = globalThis.localStorage ?? null; } catch { storage = null; }
-	return { storage, doneRecord: opfsDoneRecordReader(), staged: stagedBootActive(), enabled: RECIPE_BOOT_ENABLED };
+	return { storage, records: opfsRecords(), staged: stagedBootActive(), enabled: RECIPE_BOOT_ENABLED };
 }
 
 /**
  * The admission this page takes at load. Never throws: anything unknown is
  * ordinary. With no `done` marker, the history boot still finds stage 2 from
- * a done-record, or scans for the file when one doesn't parse (`stage.ts`),
+ * the durable records, or scans for the file when one is cut short (`stage.ts`),
  * so either predicts the recipe boot too: this page then settles who owns
  * the recipe app before it recovers anything or takes ordinary admission
  * (#1059). A read that throws boots stage 1, so it predicts ordinary.
@@ -47,8 +48,8 @@ function defaultDeps(): BootAdmissionDeps {
 export async function decideBootAdmission(deps: BootAdmissionDeps = defaultDeps()): Promise<BootAdmission> {
 	if (!deps.enabled || !deps.staged || !deps.storage) return 'ordinary';
 	if (readMarker(deps.storage)?.state === 'done') return 'recipes';
-	const record = await readDoneRecord(deps.doneRecord);
-	return record.kind === 'done' || record.kind === 'unreadable' ? 'recipes' : 'ordinary';
+	const { kind } = await findHistory(deps.storage, deps.records);
+	return kind === 'history' || kind === 'search' ? 'recipes' : 'ordinary';
 }
 
 /**

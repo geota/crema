@@ -29,6 +29,7 @@ declare global {
 			compare(): Promise<{ db: number; p3: number; differ: string[] }>;
 			marker(): unknown;
 			doneRecord(): Promise<string | null>;
+			published(): Promise<string[]>;
 			stop(): Promise<void> | undefined;
 		};
 	}
@@ -78,6 +79,7 @@ test(`a ${N.toLocaleString('en')}-row P3 store flips: the same rows, search and 
 	expect(boot).toMatchObject({ stage: 2, reason: 'flipped', file: 'history.db', flip: { outcome: 'done' } });
 	expect(await again.evaluate(() => window.h5.marker())).toMatchObject({ state: 'done', generation: 0, poolGeneration: 0 });
 	expect(JSON.parse((await again.evaluate(() => window.h5.doneRecord())) ?? 'null')).toMatchObject({ state: 'done', generation: 0 });
+	expect(await again.evaluate(() => window.h5.published())).toEqual(['.crema-history-at-0-0']);
 	expect(await again.evaluate(() => window.h5.open())).toBe('ok');
 	const cmp = await again.evaluate(() => window.h5.compare());
 	expect(cmp).toEqual({ db: N, p3: N, differ: [] });

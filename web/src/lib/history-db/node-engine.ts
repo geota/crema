@@ -80,10 +80,6 @@ export class NodeEngine implements Engine {
 		this.#paused.set(pool, false);
 	}
 
-	async readRepairDone(): Promise<{ copied: string[] } | null> {
-		return null;
-	}
-
 	/** The file is gone under its connections: they fail, and the next open finds none. */
 	lose(pool: Pool, file: string): void {
 		const k = this.#key(pool, file);

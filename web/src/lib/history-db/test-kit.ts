@@ -15,6 +15,7 @@ import type { Engine, EngineDb, OpenOptions, PoolInfo } from './engine.js';
 import { serveWorker, type OwnerDeps, type WorkerScope } from './owner.js';
 import type { Applied, Expect, Pool, Stage, Target, Write } from './protocol.js';
 import type { JournalStorage } from './pending.js';
+import type { RecordWriter } from './authority.js';
 
 const later = (f: () => void, ms = 0) => setTimeout(f, ms);
 
@@ -248,7 +249,6 @@ const key = (pool: Pool, generation: number) => `${pool}:${generation}`;
 
 export class FakeDisk {
 	pools = new Map<string, FakePool>();
-	repairDone = new Map<string, string[]>();
 	/** Throw on any OPFS removal: the fakes never remove a file; tests check this stays empty. */
 	removed: string[] = [];
 
@@ -339,10 +339,6 @@ export class FakeDisk {
 				if (f.openBy) throw { code: 'alreadyOpen', message: 'open' };
 				f.openBy = ctx;
 				return fakeDb(f, ctx);
-			},
-			readRepairDone: async (pool, generation) => {
-				const copied = this.repairDone.get(key(pool, generation));
-				return copied ? { copied } : null;
 			}
 		};
 	}
@@ -419,6 +415,40 @@ function fakeDb(f: FakeFile, ctx: string): EngineDb {
 			if (f.openBy === ctx) f.openBy = null;
 		}
 	};
+}
+
+/** The OPFS root's durable records (`authority.ts`), in memory. */
+export class FakeRecords implements RecordWriter {
+	published = new Set<string>();
+	/** The done-record's text. */
+	text: string | null = null;
+	/** Fails every read with this. */
+	unreadable: Error | null = null;
+	/** Fails the next writes of each. */
+	failNames = 0;
+	failDone = 0;
+	async names() {
+		if (this.unreadable) throw this.unreadable;
+		return ['.crema-history-db', ...this.published];
+	}
+	async doneRecord() {
+		if (this.unreadable) throw this.unreadable;
+		return this.text;
+	}
+	async addName(name: string) {
+		if (this.failNames > 0) {
+			this.failNames--;
+			throw new DOMException('full', 'QuotaExceededError');
+		}
+		this.published.add(name);
+	}
+	async writeDoneRecord(text: string) {
+		if (this.failDone > 0) {
+			this.failDone--;
+			throw new DOMException('full', 'QuotaExceededError');
+		}
+		this.text = text;
+	}
 }
 
 // ── Workers, pages, storage ───────────────────────────────────────────────
@@ -506,6 +536,8 @@ export interface EnvOptions {
 	engine?(ctx: string): Engine;
 	/** Each Worker's stage-1 index upkeep (W2), given its Worker's context. */
 	indexSync?(ctx: string, deps: Parameters<NonNullable<OwnerDeps['indexSync']>>[0]): ReturnType<NonNullable<OwnerDeps['indexSync']>>;
+	/** The durable records every Worker shares ({@link FakeRecords} of its own by default). */
+	records?: FakeRecords;
 	/** Each Worker's flip deps (W5). */
 	flip?(ctx: string): OwnerDeps['flip'];
 	/** A context died: what else it held goes too (a disk of the test's own). */
@@ -518,11 +550,13 @@ export class Env {
 	disk = new FakeDisk();
 	storage = new FakeStorage();
 	workers: FakeWorker[] = [];
+	records: FakeRecords;
 	#n = 0;
 	readonly #o: EnvOptions;
 
 	constructor(o: EnvOptions = {}) {
 		this.#o = o;
+		this.records = o.records ?? new FakeRecords();
 	}
 
 	kill(ctx: string): void {
@@ -588,6 +622,7 @@ export class Env {
 			engine: this.#o.engine?.(ctx) ?? this.disk.engine(ctx),
 			locks: this.locks.forCtx(ctx),
 			channel: (name) => this.bus.channel(name, ctx),
+			records: this.records,
 			...(sync ? { indexSync: (d) => sync(ctx, d) } : {}),
 			...(flip ? { flip } : {})
 		});
