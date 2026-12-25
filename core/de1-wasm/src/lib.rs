@@ -1245,6 +1245,60 @@ pub fn saver_bean_line_json(input_json: &str) -> Result<String, String> {
     de1_domain::saver_bean_line_json(input_json)
 }
 
+/// The Open-Meteo search for a typed place (#830): a name in, a URL or `null`
+/// out.
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = saverPlaceSearchUrlJson)]
+pub fn saver_place_search_url_json(input_json: &str) -> Result<String, String> {
+    de1_domain::saver_place_search_url_json(input_json)
+}
+
+/// The Open-Meteo forecast request for a `SaverPlace` (#830): a URL or `null`.
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = saverWeatherUrlJson)]
+pub fn saver_weather_url_json(input_json: &str) -> Result<String, String> {
+    de1_domain::saver_weather_url_json(input_json)
+}
+
+/// The places in a search's reply (#830): its text in, `SaverPlace`s out, or
+/// `null` when it can't be read.
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = saverPlacesJson)]
+pub fn saver_places_json(input_json: &str) -> Result<String, String> {
+    de1_domain::saver_places_json(input_json)
+}
+
+/// The reading in a forecast's reply (#830): `{ reply, place, atUnixMs }` in, a
+/// `SaverWeather` or `null` out.
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = saverWeatherJson)]
+pub fn saver_weather_json(input_json: &str) -> Result<String, String> {
+    de1_domain::saver_weather_json(input_json)
+}
+
+/// Milliseconds until the weather is fetched again (#830):
+/// `{ weather, place, nowUnixMs }` in.
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = saverWeatherDueMsJson)]
+pub fn saver_weather_due_ms_json(input_json: &str) -> Result<String, String> {
+    de1_domain::saver_weather_due_ms_json(input_json)
+}
+
+/// The screensaver's weather row (#830):
+/// `{ weather, place, fahrenheit, readAt, nowUnixMs }` in, a `SaverWeatherLine`
+/// or `null` out.
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = saverWeatherLineJson)]
+pub fn saver_weather_line_json(input_json: &str) -> Result<String, String> {
+    de1_domain::saver_weather_line_json(input_json)
+}
+
 /// Whether the idle screensaver waits (SS3, #841): a `SaverBusyInput` JSON
 /// in, a JSON boolean out. See `de1_domain::saver_busy`.
 ///

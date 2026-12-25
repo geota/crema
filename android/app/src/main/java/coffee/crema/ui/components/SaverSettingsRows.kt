@@ -208,6 +208,7 @@ internal fun SaverSettingsRows(controller: SaverController, style: CremaStepperS
     }
     CremaSettingsRow("Clock") { CremaSwitch(p.clockOn, { on -> controller.update { it.copy(clockOn = on) } }, enabled = enabled) }
     CremaSettingsRow("Machine") { CremaSwitch(p.machineOn, { on -> controller.update { it.copy(machineOn = on) } }, enabled = enabled) }
+    SaverWeatherRow(controller, p, enabled)
     CremaSettingsRow("Beans") { CremaSwitch(p.beansOn, { on -> controller.update { it.copy(beansOn = on) } }, enabled = enabled) }
     CremaSettingsRow("Last shot") { CremaSwitch(p.lastShotOn, { on -> controller.update { it.copy(lastShotOn = on) } }, enabled = enabled) }
     if (p.background != SaverBackground.Clock) CremaSettingsRow("Overlay corner", "Moves to the opposite corner every 30 min.", stacked = true) {
