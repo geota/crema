@@ -3983,10 +3983,6 @@ class MainViewModel @JvmOverloads constructor(
     @Volatile internal var restoreDeletesOwed: Job? = null
 
     private suspend fun runPendingHeld(pending: PendingRestore) {
-        if (library.recipeWaits) {
-            notifyUser("Restore is unavailable until the recipe capture is recovered")
-            return
-        }
         // A plan that changed since the records were read may name other shots.
         val want = coffee.crema.restore.RestoreRecords.shotsTheRunWrites(pending.plan)
         if (want != pending.recordShots) {
