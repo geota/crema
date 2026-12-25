@@ -5502,7 +5502,7 @@ class LibraryController(
         }
         if (effects.offerUndo) charged.debitNow?.let {
             historyStore.oweDebit(coffee.crema.history.BagDebitLine(charged.id, bagId, dose))
-            bagWork = scope.launch { historyStore.flush() }
+            bagWork = scope.launch(start = CoroutineStart.UNDISPATCHED) { historyStore.flush() }
         }
         // The same rule counts the shot for the shower screen and its dose for
         // the grinder's burrs.
@@ -5537,8 +5537,9 @@ class LibraryController(
             addMade(row, cut)
             // Its capture's context line reads the shot as the core assembled it (#872).
             captureShot = assembled?.let { shot.id to it }
-            // Its capture waits for this save attempt (#645, review-759).
-            keptSave = scope.launch { persistHistory() }
+            // Its capture waits for this save attempt (#645, review-759). Asked for here, not
+            // once Main gets to it: a session that ends first would lose the shot and its debit.
+            keptSave = scope.launch(start = CoroutineStart.UNDISPATCHED) { persistHistory() }
             cut.say()
             kept(row, effects)
             if (s.mirror == null && !s.multiDevice.replayPrimary) onShotKept(shot)
