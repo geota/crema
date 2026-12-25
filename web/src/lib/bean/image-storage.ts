@@ -34,6 +34,17 @@ export function draftRefForBean(beanId: string, nowMs = Date.now()): string {
 	return `${refForBean(beanId)}#${nowMs.toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 }
 
+const REF_PREFIX = refForBean('');
+
+/**
+ * The key a bag's photo is kept under here. Android's backup names its own
+ * file (`file:bean-image:<id>`), and a bag keeps the ref it was restored with;
+ * the restore puts every photo under {@link refForBean}.
+ */
+export function storedRef(ref: string): string {
+	return ref.startsWith(REF_PREFIX) ? ref : refForBean(ref.replace(/^(?:file:)?bean-image:/, ''));
+}
+
 /** Open (or create / upgrade) the bean-images database. */
 function openDb(): Promise<IDBDatabase> {
 	return new Promise((resolve, reject) => {
@@ -98,19 +109,27 @@ export class BeanImageStore {
 		return ref;
 	}
 
-	/** Fetch the image blob, or `null` if none stored. */
+	/**
+	 * Fetch the image blob a bag's `imageRef` names, or `null` if none stored.
+	 * Every reader comes through here, so a bag restored from Android, or with
+	 * a ref from another browser's bag editor ({@link draftRefForBean}), finds
+	 * the photo the restore put under {@link refForBean}.
+	 */
 	async get(ref: string): Promise<Blob | null> {
 		const db = await this.getDb();
-		const tx = db.transaction(STORE, 'readonly');
-		const v = await reqp<Blob | undefined>(tx.objectStore(STORE).get(ref));
-		return v ?? null;
+		const images = db.transaction(STORE, 'readonly').objectStore(STORE);
+		const key = storedRef(ref);
+		const v = await reqp<Blob | undefined>(images.get(key));
+		if (v) return v;
+		const draft = key.lastIndexOf('#');
+		return draft < 0 ? null : ((await reqp<Blob | undefined>(images.get(key.slice(0, draft)))) ?? null);
 	}
 
-	/** Drop one bean's image. */
+	/** Drop the image under `ref`'s own key, never the one a draft ref falls back to. */
 	async delete(ref: string): Promise<void> {
 		const db = await this.getDb();
 		const tx = db.transaction(STORE, 'readwrite');
-		tx.objectStore(STORE).delete(ref);
+		tx.objectStore(STORE).delete(storedRef(ref));
 		await txp(tx);
 	}
 

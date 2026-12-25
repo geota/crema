@@ -86,7 +86,7 @@ import {
 	migrateLegacyCurrentBean,
 	roasterTombstone
 } from './model';
-import { getBeanImageStore } from './image-storage';
+import { getBeanImageStore, storedRef } from './image-storage';
 import { planRoasterDelete } from './roaster-delete';
 import type { BagOf, HistoryBags } from '#lib/history-db/protocol.js';
 import { assertOrdinaryLibraryWriter, type LibraryFacts } from '#lib/history-db/recipe-capture.js';
@@ -777,9 +777,10 @@ export class BeanLibraryStore {
 	 * Best-effort: a failed delete leaves an orphan, never blocks the delete.
 	 */
 	private dropPhotos(removed: readonly Bean[]): void {
-		const inUse = new Set(this.envelope.beans.map((b) => b.imageRef).filter((r) => r != null));
-		for (const ref of new Set(removed.map((b) => b.imageRef))) {
-			if (ref == null || inUse.has(ref)) continue;
+		const keys = (beans: readonly Bean[]) => new Set(beans.flatMap((b) => (b.imageRef ? [storedRef(b.imageRef)] : [])));
+		const inUse = keys(this.envelope.beans);
+		for (const ref of keys(removed)) {
+			if (inUse.has(ref)) continue;
 			void getBeanImageStore()
 				.delete(ref)
 				.catch(() => {});
