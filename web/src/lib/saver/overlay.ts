@@ -5,7 +5,7 @@
  * core's (`saver_status_lines`, `saver_bean_line`); this only gathers inputs
  * and picks which optional rows fit.
  */
-import type { MaintenanceReadout, SaverBeanLine, SaverFreshness, SaverLine, SaverSnapshot } from '#lib/core/crema-core.js';
+import type { MaintenanceReadout, SaverBeanLine, SaverFreshness, SaverLine, SaverSnapshot, SaverWeatherIcon, SaverWeatherLine } from '#lib/core/crema-core.js';
 import type { CompletedShot, UiSnapshot } from '#lib/state/ui-state.svelte.js';
 import { formatWeight, type WeightUnit } from '#lib/settings/index.js';
 
@@ -64,6 +64,7 @@ export interface SaverOverlayData {
 	readonly machine: readonly SaverLine[];
 	readonly bean: SaverBeanLine | null;
 	readonly lastShot: string | null;
+	readonly weather: SaverWeatherLine | null;
 }
 
 /** One row of the card. */
@@ -72,24 +73,27 @@ export interface SaverRow {
 	/** A machine line's tone, or a bean's freshness; neither for the last shot. */
 	readonly tone?: SaverLine['tone'];
 	readonly freshness?: SaverFreshness;
+	readonly icon?: SaverWeatherIcon;
 }
 
 /** The card shows the machine lines and up to 3 rows in all. */
 export const SAVER_MAX_ROWS = 3;
 
 /**
- * The card's rows: the machine lines first, then the optional rows (beans,
- * last shot) in the room left. When they don't fit, a window of them cycles
+ * The card's rows: the machine lines first, then the optional rows (weather,
+ * beans, last shot) in the room left. When they don't fit, a window of them cycles
  * with `rotation` (the core's 20 s step).
  */
 export function saverRows(
 	machine: readonly SaverLine[],
 	bean: SaverBeanLine | null,
 	lastShot: string | null,
-	rotation: number
+	rotation: number,
+	weather: SaverWeatherLine | null = null
 ): SaverRow[] {
 	const fixed: SaverRow[] = machine.slice(0, SAVER_MAX_ROWS).map((l) => ({ text: l.text, tone: l.tone }));
 	const optional: SaverRow[] = [];
+	if (weather) optional.push({ text: weather.text, icon: weather.icon ?? undefined });
 	if (bean) {
 		const text = [bean.text.trim() === '' ? null : bean.text, bean.shotsLeft ?? null].filter((t): t is string => t !== null).join(' · ');
 		if (text !== '') optional.push({ text, freshness: bean.freshness });
