@@ -57,6 +57,14 @@ describe('the phone sheet’s Save', () => {
 		expect(onSaveAsNew).toHaveBeenCalled();
 	});
 
+	it.each([
+		[true, 'Yield target on (tap to turn off until you pick another profile)'],
+		[false, 'Yield target off (tap to turn on)']
+	])('the yield dot (on: %s) says what a tap does', (on, label) => {
+		const dot = render({ yieldTargetOn: on }).querySelector('.qcs-dot')!;
+		expect(dot.getAttribute('aria-label')).toBe(label);
+	});
+
 	it('a recipe’s Steam step for a time: the Steam card sets this cup’s seconds, never the person’s own', () => {
 		const set = vi.fn();
 		const params = new BrewParamState(() => ({ dose: 18, yield: 36, brewTemp: 93, preinf: 8 }));
