@@ -528,4 +528,40 @@ class RecipePicksVmTest {
             store.finishRecipeCut(owner, owner.snapshot)
         }
     }
+
+    /** Hold [g] on the dose scale for 1.2 s from [at], on the core's clock. */
+    private fun weighBeans(vm: MainViewModel, g: Double, at: Long) = repeat(13) { i ->
+        VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).onNotification(
+            NotificationSource.DOSE_SCALE_WEIGHT, bookooFrame(g), (at + i * 100).toULong(),
+        ))
+    }.also { VmHarness.drainCoreLane(vm); VmHarness.idle() }
+
+    private fun bookooFrame(g: Double) = ByteArray(20).also { b ->
+        val cg = (g * 100).toInt()
+        b[0] = 0x03; b[1] = 0x0B; b[6] = '+'.code.toByte()
+        b[7] = (cg shr 16).toByte(); b[8] = (cg shr 8).toByte(); b[9] = cg.toByte()
+        b[19] = b.take(19).fold(0) { x, y -> x xor y.toInt() }.toByte()
+    }
+
+    /** #1216: a picked recipe's hand brew sets how much the dose scale takes, and only for as long as it is picked. */
+    @Test
+    fun aPickedHandBrewTakesItsOwnWeightOfBeans() {
+        val vm = session()
+        val doc = """{"v":1,"id":"recipe:two","name":"Example two","steps":[{"id":"s_pour0000","kind":"pour","advance":"manual","target":{"mode":"total","g":560,"on":"cupScale"}}],"brew":{"method":"pourover","doseG":35,"water":{"mode":"ratio","value":16}},"createdAt":1,"updatedAt":1}"""
+        val id = assertNotNull(VmHarness.guidedBrew(vm).docEdits.store(doc)).also { VmHarness.idle() }
+        VmHarness.bridge(vm).connectDoseScale("BOOKOO_SC", emptyList())
+        val at = SystemClock.elapsedRealtime()
+        fun ready() = assertNotNull(vm.recipeReadyView(id)?.brew).doseG
+
+        weighBeans(vm, 34.0, at)
+        assertEquals(35f, ready(), "over 30 g with a profile picked: a cup that wasn't tared")
+        tap(vm) { vm.pickRecipe(id) }
+        weighBeans(vm, 0.0, at + 2_000)
+        weighBeans(vm, 34.0, at + 4_000)
+        assertEquals(34f, ready())
+        assertNull(state(vm).resolvedCup?.dose?.note, "no shot's dose")
+
+        tap(vm) { vm.pickProfile(otherProfile(vm)) }
+        assertEquals(35f, ready(), "left: its beans go")
+    }
 }

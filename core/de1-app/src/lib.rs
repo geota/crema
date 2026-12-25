@@ -887,6 +887,8 @@ pub struct CremaCore {
     dose_scale: scale_slot::ScaleSlot,
     /// The dose follow: steadiness, the capture, its claim (#664).
     dose_follow: dose_follow::DoseFollow,
+    /// The recipe picked on Brew, for what the dose scale takes (#1216).
+    picked_brew: Option<recipe_session::PickedBrew>,
     /// The user's container library, from the shell ([`set_containers`](Self::set_containers), #669).
     containers: Vec<de1_domain::Container>,
     /// When each container was last made active: recognition prefers the
@@ -1740,6 +1742,7 @@ impl CremaCore {
             scale: scale_slot::ScaleSlot::default(),
             dose_scale: scale_slot::ScaleSlot::default(),
             dose_follow: dose_follow::DoseFollow::default(),
+            picked_brew: None,
             containers: Vec::new(),
             container_last_used: std::collections::HashMap::new(),
             vessel_cup: vessel::VesselSlot::new(de1_domain::ScaleRole::Cup),
