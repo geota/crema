@@ -91,6 +91,9 @@ pub const PICK_REFUSED_HOT_WATER: &str = "Can’t change the container while hot
 pub const PICK_REFUSED_NO_SCALE: &str = "That scale isn’t connected to the hub";
 /// A remote's pick of a container deleted on the hub, or never there.
 pub const PICK_REFUSED_UNKNOWN: &str = "That container isn’t on the hub any more";
+/// A remote's pick of a container the hub's own picker doesn't list for that
+/// scale ([`container_rows`](crate::vessel_readout::container_rows)).
+pub const PICK_REFUSED_OTHER_SCALE: &str = "That container is for the other scale";
 
 impl CremaCore {
     /// A remote's pick of the container on `role`'s scale, or none with
@@ -118,8 +121,12 @@ impl CremaCore {
         if !scale_up || self.read_only {
             return Err(PICK_REFUSED_NO_SCALE);
         }
-        if id.is_some_and(|id| !self.containers.iter().any(|c| c.id == id && c.is_live())) {
-            return Err(PICK_REFUSED_UNKNOWN);
+        if let Some(id) = id {
+            let live = self.containers.iter().find(|c| c.id == id && c.is_live());
+            let picked = live.ok_or(PICK_REFUSED_UNKNOWN)?;
+            if !picked.usual_scale.fits(role) {
+                return Err(PICK_REFUSED_OTHER_SCALE);
+            }
         }
         Ok(self.pick_container(role, id))
     }

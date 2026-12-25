@@ -77,8 +77,9 @@ interface MachineActions {
     fun applyTareDoseScale()
 
     /** A remote's pick of the container on [role]'s scale, null for none
-     *  (#677): the core's `hub_pick_container`, refused with its reason. */
-    fun applyContainerPick(role: coffee.crema.core.ScaleRole, containerId: String?): CommandOutcome
+     *  (#677): the core's `hub_pick_container`, refused with its reason. It
+     *  takes its turn behind this device's own picks, and answers once done. */
+    fun applyContainerPick(role: coffee.crema.core.ScaleRole, containerId: String?): Deferred<CommandOutcome>
 
     /** A new hot-water dose on the device holding the machine: store it,
      *  push it to the core, show it to remotes. */
@@ -140,7 +141,7 @@ interface MachineActions {
 }
 
 /**
- * A peer's recipe pick, or its tap on the run, on its way to the core.
+ * A peer's recipe or container pick, or its tap on the run, on its way to the core.
  * [answer] is the core's; [said] is what to announce once it is accepted
  * ("started steam"), if anything.
  */
@@ -189,7 +190,8 @@ class LocalMachine(
         MachineCommand.CancelMaintenance -> accepted { actions.applyCancelMaintenance() }
         MachineCommand.TareScale -> accepted { actions.applyTareScale() }
         MachineCommand.TareDoseScale -> accepted { actions.applyTareDoseScale() }
-        is MachineCommand.PickContainer -> actions.applyContainerPick(cmd.role, cmd.containerId)
+        // Only a peer sends it, and its answer takes a moment: [pickContainer].
+        is MachineCommand.PickContainer -> CommandOutcome.Refused("Pick it on the scale")
         // Its answer takes a moment: [execute] and [quickSave].
         is MachineCommand.QuickSave -> CommandOutcome.Refused("Save it in Brew")
         // Only a peer sends it, and its answer takes a moment: [pickRecipe].
@@ -226,6 +228,10 @@ class LocalMachine(
     fun pickRecipe(cmd: MachineCommand.SetActiveRecipe, origin: CommandOrigin): RecipePick =
         if (!actions.configReady()) RecipePick.refused("${hostName()} is starting up")
         else actions.applyRecipePick(cmd.id, origin.id.orEmpty())
+
+    /** A peer's pick of the container on a scale, and its answer once it's done here. */
+    fun pickContainer(cmd: MachineCommand.PickContainer): RecipePick =
+        RecipePick(actions.applyContainerPick(cmd.role, cmd.containerId))
 
     /** A peer's Save, and its answer once this device saved. */
     fun quickSave(cmd: MachineCommand.QuickSave): RecipePick {

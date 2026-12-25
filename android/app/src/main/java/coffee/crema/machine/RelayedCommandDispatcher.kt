@@ -56,13 +56,15 @@ class RelayedCommandDispatcher(
                 return recipe(method, origin) { machine.tapRecipe(cmd) }
             is MachineCommand.QuickSave ->
                 return recipe(method, origin) { machine.quickSave(cmd) }
+            is MachineCommand.PickContainer ->
+                return recipe(method, origin) { machine.pickContainer(cmd) }
             else -> Unit
         }
         return order.withLock { withContext(lane) { run(method, cmd, origin, tappedMs) } }
     }
 
     /**
-     * A recipe pick, a tap on the run, or a Save ([ask]): asked of the core in its
+     * A recipe or container pick, a tap on the run, or a Save ([ask]): asked of the core in its
      * turn, and answered with what it said. Its change is written afterwards
      * (X66), so nothing here waits for the store; other peers' commands don't
      * wait for the answer either.

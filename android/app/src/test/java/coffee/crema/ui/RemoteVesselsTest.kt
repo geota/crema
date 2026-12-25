@@ -236,6 +236,13 @@ class RemoteVesselsTest {
         assertEquals("pick it on the hub", drawn(vm)?.line)
     }
 
+    /** What the hub answered a pick with, once its lane ran it. */
+    private fun answered(vm: MainViewModel, pick: kotlinx.coroutines.Deferred<CommandOutcome>): CommandOutcome {
+        VmHarness.settleCup(vm)
+        VmHarness.idleUntil("the hub's answer") { pick.isCompleted }
+        return kotlinx.coroutines.runBlocking { pick.await() }
+    }
+
     /** The hub's side: its core decides, the outcome carries its reason, and no scale is written. */
     @Test
     fun `a hub applies a remote's pick or says why not, and tares nothing`() {
@@ -251,7 +258,7 @@ class RemoteVesselsTest {
         val actions = MainViewModel::class.java.getDeclaredField("machineActions").apply { isAccessible = true }.get(vm) as MachineActions
         val scale = VesselScale(vm)
         fun pick(container: String?, role: ScaleRole = ScaleRole.Cup): String? =
-            (actions.applyContainerPick(role, container) as? CommandOutcome.Refused)?.reason.also { VmHarness.settleCup(vm) }
+            (answered(vm, actions.applyContainerPick(role, container)) as? CommandOutcome.Refused)?.reason
         scale.hold(0.0)
         scale.hold(500.0)
         assertNull(pick(id))
@@ -277,6 +284,63 @@ class RemoteVesselsTest {
         assertEquals("Can’t change the container during a shot", pick(null))
         assertNull(vm.live.value.cupVessel.containerId)
         assertEquals(before, scale.tares.toList())
+    }
+
+    /** Picked on the hub, then on a remote, while the lane is busy: the later pick is
+     *  what the hub's core has, and what it shows. */
+    @Test
+    fun `a remote's pick waits its turn behind the hub's own`() {
+        val vm = VmHarness.build(store)
+        VmHarness.idle()
+        VmHarness.awaitStartupLoaded(vm)
+        assertNull(vm.saveContainer(null, ContainerDraft(name = "Example glass", emptyG = 350f, shape = ContainerShape.Glass)))
+        assertNull(vm.saveContainer(null, ContainerDraft(name = "Example mug", emptyG = 200f, shape = ContainerShape.Mug)))
+        VmHarness.settleCup(vm)
+        val (first, second) = vm.ui.value.containers.map { it.id }
+        val actions = MainViewModel::class.java.getDeclaredField("machineActions").apply { isAccessible = true }.get(vm) as MachineActions
+        val scale = VesselScale(vm)
+        scale.hold(0.0)
+        scale.hold(500.0)
+        val busy = java.util.concurrent.CountDownLatch(1)
+        VmHarness.coreLane(vm).post { busy.await(10, java.util.concurrent.TimeUnit.SECONDS) }
+        vm.pickContainer(ScaleRole.Cup, first)
+        val pick = actions.applyContainerPick(ScaleRole.Cup, second)
+        assertEquals(false, pick.isCompleted, "answered before it ran")
+        busy.countDown()
+        assertEquals(CommandOutcome.Accepted, answered(vm, pick))
+        assertEquals(second, VmHarness.bridge(vm).activeVessel("cup"))
+        assertEquals(second, vm.live.value.cupVessel.containerId)
+    }
+
+    /** Back on a new session, the picker waits for that session's containers. */
+    @Test
+    fun `a remote picks only from this session's snapshot`() {
+        val vm = remote()
+        fixture.push(picking)
+        assertEquals(true, vm.ui.value.picksVessels)
+        edit(vm) { it.copy(mirror = it.mirror?.welcomed("Kitchen tablet")) }
+        assertEquals(false, vm.ui.value.picksVessels)
+        fixture.push(picking)
+        assertEquals(true, vm.ui.value.picksVessels)
+    }
+
+    /** Two matches: the chip's tap picks the other, as on the hub; with two of that name, the picker opens. */
+    @Test
+    fun `a tap on a remote's chip switches to the other match`() {
+        val vm = remote()
+        val both = on(glass).copy(otherNames = listOf(jug.name))
+        fixture.push(picking.copy(vessels = VesselsSnapshot(cup = both)))
+        cupReads(vm, 386.4f)
+        var opened = 0
+        fun tap() = coffee.crema.ui.components.onVesselChip(vm, vm.ui.value, ScaleRole.Cup, drawn(vm)) { opened++ }
+        tap()
+        VmHarness.idleUntil("the pick at the hub") { picks().isNotEmpty() }
+        assertEquals(listOf("pickContainer" to "cup,${jug.id}"), picks())
+        assertEquals(0, opened)
+        fixture.push(picking.copy(vessels = VesselsSnapshot(cup = both), containers = listOf(glass, jug, jug.copy(id = "container:twin"))))
+        tap()
+        assertEquals(1, opened)
+        assertEquals(1, picks().size)
     }
 
     @Test
@@ -305,7 +369,7 @@ class RemoteVesselsTest {
         for (id in listOf(first, second, null)) {
             val own = after { vm.pickContainer(ScaleRole.Cup, id) }
             assertEquals(id, (own[0] as VesselView).containerId)
-            assertEquals(own, after { assertEquals(CommandOutcome.Accepted, actions.applyContainerPick(ScaleRole.Cup, id)) }, "$id")
+            assertEquals(own, after { assertEquals(CommandOutcome.Accepted, answered(vm, actions.applyContainerPick(ScaleRole.Cup, id))) }, "$id")
         }
         assertEquals(emptyList(), scale.tares.toList(), "no pick wrote to a scale")
     }

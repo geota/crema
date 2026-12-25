@@ -75,6 +75,7 @@ import coffee.crema.ui.MainUiState
 import coffee.crema.ui.MainViewModel
 import coffee.crema.ui.convertWeight
 import coffee.crema.ui.doseScaleUp
+import coffee.crema.ui.otherVessel
 import coffee.crema.ui.pickableContainers
 import coffee.crema.ui.picksVessels
 import coffee.crema.ui.vesselId
@@ -184,11 +185,10 @@ internal class VesselSheetState {
     }
 }
 
-/** A tap on the chip: the one other match, or the picker. Nothing while its scale is away.
- *  A remote has only the other's name, so it opens the picker for that too. */
+/** A tap on the chip: the one other match, or the picker. Nothing while its scale is away. */
 internal fun onVesselChip(vm: MainViewModel, ui: MainUiState, role: ScaleRole, vessel: VesselReadout?, openPicker: () -> Unit) {
     if (!ui.scaleUp(role)) return
-    val other = vm.live.value.vessel(role).others.firstOrNull()
+    val other = ui.otherVessel(vm.live.value, role)
     if (vessel?.chipTap == VesselChipTap.Switch && other != null) vm.pickContainer(role, other) else openPicker()
 }
 

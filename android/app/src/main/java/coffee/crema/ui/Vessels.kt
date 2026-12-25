@@ -1,5 +1,6 @@
 package coffee.crema.ui
 
+import coffee.crema.beans.containerRows
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.collectAsState
@@ -114,13 +115,22 @@ internal val MainUiState.pickableContainers: List<Container>
     get() = if (vesselsHere) containers else mirror?.snapshot?.containers.orEmpty()
 
 /** Whether a container can be picked here. A remote asks its hub, one that says it takes
- *  picks by sending its containers, unless this remote is view-only or the link is down. */
+ *  picks by sending its containers, unless this remote is view-only or the link is down.
+ *  Not before this session's own snapshot: the one kept from the last session may be old. */
 val MainUiState.picksVessels: Boolean
-    get() = vesselsHere || mirror?.snapshot?.containers != null && !hubLinkDown() && !multiDevice.mirrorViewOnly
+    get() = vesselsHere || mirror?.lastRev != null && mirror.snapshot?.containers != null && !hubLinkDown() && !multiDevice.mirrorViewOnly
 
 /** The container on [role]'s scale, by its id. */
 internal fun MainUiState.vesselId(live: LiveTelemetry, role: ScaleRole): String? =
     if (vesselsHere) live.vessel(role).containerId else hubVessel(role)?.container?.id
+
+/** The other container [role]'s reading matched, by its id. A hub sends a remote its name:
+ *  null when two containers for that scale share it. */
+internal fun MainUiState.otherVessel(live: LiveTelemetry, role: ScaleRole): String? {
+    if (vesselsHere) return live.vessel(role).others.firstOrNull()
+    val name = hubVessel(role)?.otherNames?.firstOrNull() ?: return null
+    return containerRows(pickableContainers, weightUnit, role).filter { it.name == name }.singleOrNull()?.id
+}
 
 /** On a remote, what the hub sent of the vessel on [role]'s scale (#677); null on the
  *  device whose core has the vessels, and from an older hub. */

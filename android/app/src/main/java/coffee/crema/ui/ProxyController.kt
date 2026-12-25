@@ -1520,7 +1520,7 @@ class ProxyController(
         // The VM's commands now go to this primary.
         hubClock = proxy::hubNowMs
         relayMachine = RelayMachine(
-            send = { method, args -> proxy.sendControl(method, args, thisSession = method in RECIPE_TAPS) },
+            send = { method, args -> proxy.sendControl(method, args, thisSession = method in coffee.crema.ble.proxy.SESSION_METHODS) },
             showConfig = { showPending(it) },
             machineStateName = machineStateName,
             scope = scope,

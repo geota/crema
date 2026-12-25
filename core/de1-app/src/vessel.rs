@@ -901,6 +901,31 @@ impl VesselSlot {
         self.last_steady_raw = None;
     }
 
+    /// The vessel already on the scale, picked again: nothing about it
+    /// changes, so its ledger, its zero and its steady window stay, and a shot
+    /// right after keeps its weight stop. The pick is still told, as the
+    /// answer to "Tall glass, or Mug?", and its measure after it. `false`,
+    /// and nothing done, when it's off the scale or was edited since.
+    fn repick(&mut self, id: &str, library: &[Container], out: &mut Vec<crate::Event>) -> bool {
+        let same = self.active.as_ref().is_some_and(|a| {
+            #[allow(clippy::float_cmp)]
+            let unedited = |c: &Container| {
+                c.is_live() && c.empty_g == a.empty_g && c.usual_contents == a.usual_contents
+            };
+            a.id == id && a.lifted_at.is_none() && library.iter().any(|c| c.id == id && unedited(c))
+        });
+        if same {
+            self.last_view = None;
+            out.push(crate::Event::VesselChanged {
+                scale: self.role,
+                container_id: Some(id.to_owned()),
+                source: VesselSource::Picked,
+                others: Vec::new(),
+            });
+        }
+        same
+    }
+
     /// "No container", picked by hand: the way out of a wrong guess, so the
     /// zero behind it goes too.
     fn pick_none(&mut self, now: Duration, out: &mut Vec<crate::Event>) {
@@ -1476,7 +1501,8 @@ impl crate::CremaCore {
     }
 
     /// Pick the vessel on `role`'s scale by hand (a jug already full of milk
-    /// can't be recognised), or `None` for no vessel.
+    /// can't be recognised), or `None` for no vessel. The one already on it,
+    /// picked again, stays as it is.
     pub fn pick_container(&mut self, role: ScaleRole, id: Option<&str>) -> crate::CoreOutput {
         let mut out = crate::CoreOutput::default();
         if self.read_only {
@@ -1489,6 +1515,7 @@ impl crate::CremaCore {
         };
         let before = slot.active_id().map(str::to_owned);
         match id {
+            Some(id) if slot.repick(id, &self.containers, &mut out.events) => {}
             Some(id) => slot.activate(
                 id,
                 &self.containers,
