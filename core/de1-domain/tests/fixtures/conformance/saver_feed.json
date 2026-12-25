@@ -9,11 +9,19 @@
       },
       "expected": {
         "name": "Coffee notes",
-        "titles": [
-          "First & best",
-          "Second café – two"
-        ],
-        "problem": null
+        "problem": null,
+        "items": [
+          {
+            "title": "First & best",
+            "link": null,
+            "atUnixMs": null
+          },
+          {
+            "title": "Second café – two",
+            "link": null,
+            "atUnixMs": null
+          }
+        ]
       }
     },
     {
@@ -24,11 +32,19 @@
       },
       "expected": {
         "name": "Café Šíp",
-        "titles": [
-          "Été œuvre – Straße &bogus; x",
-          "Ångström „Mañana” &bogus; €5"
-        ],
-        "problem": null
+        "problem": null,
+        "items": [
+          {
+            "title": "Été œuvre – Straße &bogus; x",
+            "link": null,
+            "atUnixMs": null
+          },
+          {
+            "title": "Ångström „Mañana” &bogus; €5",
+            "link": null,
+            "atUnixMs": null
+          }
+        ]
       }
     },
     {
@@ -39,10 +55,14 @@
       },
       "expected": {
         "name": "Old notes",
-        "titles": [
-          "One"
-        ],
-        "problem": null
+        "problem": null,
+        "items": [
+          {
+            "title": "One",
+            "link": null,
+            "atUnixMs": null
+          }
+        ]
       }
     },
     {
@@ -53,11 +73,19 @@
       },
       "expected": {
         "name": "Atom notes",
-        "titles": [
-          "A new roast",
-          "Two ways"
-        ],
-        "problem": null
+        "problem": null,
+        "items": [
+          {
+            "title": "A new roast",
+            "link": null,
+            "atUnixMs": null
+          },
+          {
+            "title": "Two ways",
+            "link": null,
+            "atUnixMs": null
+          }
+        ]
       }
     },
     {
@@ -68,10 +96,14 @@
       },
       "expected": {
         "name": "JSON notes",
-        "titles": [
-          "Hello"
-        ],
-        "problem": null
+        "problem": null,
+        "items": [
+          {
+            "title": "Hello",
+            "link": null,
+            "atUnixMs": null
+          }
+        ]
       }
     },
     {
@@ -82,10 +114,14 @@
       },
       "expected": {
         "name": "N",
-        "titles": [
-          "Real"
-        ],
-        "problem": null
+        "problem": null,
+        "items": [
+          {
+            "title": "Real",
+            "link": null,
+            "atUnixMs": null
+          }
+        ]
       }
     },
     {
@@ -96,10 +132,14 @@
       },
       "expected": {
         "name": "feeds.example.org",
-        "titles": [
-          "One"
-        ],
-        "problem": null
+        "problem": null,
+        "items": [
+          {
+            "title": "One",
+            "link": null,
+            "atUnixMs": null
+          }
+        ]
       }
     },
     {
@@ -110,8 +150,8 @@
       },
       "expected": {
         "name": "",
-        "titles": [],
-        "problem": "notAFeed"
+        "problem": "notAFeed",
+        "items": []
       }
     },
     {
@@ -122,8 +162,8 @@
       },
       "expected": {
         "name": "",
-        "titles": [],
-        "problem": "notAFeed"
+        "problem": "notAFeed",
+        "items": []
       }
     },
     {
@@ -134,8 +174,8 @@
       },
       "expected": {
         "name": "",
-        "titles": [],
-        "problem": "notAFeed"
+        "problem": "notAFeed",
+        "items": []
       }
     },
     {
@@ -146,8 +186,8 @@
       },
       "expected": {
         "name": "",
-        "titles": [],
-        "problem": "notAFeed"
+        "problem": "notAFeed",
+        "items": []
       }
     },
     {
@@ -158,8 +198,128 @@
       },
       "expected": {
         "name": "",
-        "titles": [],
-        "problem": "textFormat"
+        "problem": "textFormat",
+        "items": []
+      }
+    },
+    {
+      "name": "RSS dates and links; a bad one costs only itself",
+      "input": {
+        "reply": "<rss xmlns:atom=\"a\"><channel><title>N</title><link>https://example.org/</link><item><title>A</title><link>https://example.org/a?x=1&amp;y=2</link><pubDate>Tue, 22 Dec 2026 10:00:00 +0100</pubDate><atom:link href=\"https://other.example/\"/></item><item><title>B</title><link><![CDATA[http://example.org/b]]></link><pubDate>22 Dec 26 04:00 EST</pubDate></item><item><title>C</title><link>javascript:alert(1)</link><pubDate>yesterday</pubDate></item><item><title>D</title><link>/d.html</link></item><item><title>E</title><link>https://a:b@example.org/</link></item></channel></rss>",
+        "host": "feeds.example.org"
+      },
+      "expected": {
+        "name": "N",
+        "items": [
+          {
+            "title": "A",
+            "link": "https://example.org/a?x=1&y=2",
+            "atUnixMs": 1797930000000
+          },
+          {
+            "title": "B",
+            "link": "https://example.org/b",
+            "atUnixMs": 1797930000000
+          },
+          {
+            "title": "C",
+            "link": null,
+            "atUnixMs": null
+          },
+          {
+            "title": "D",
+            "link": null,
+            "atUnixMs": null
+          },
+          {
+            "title": "E",
+            "link": null,
+            "atUnixMs": null
+          }
+        ],
+        "problem": null
+      }
+    },
+    {
+      "name": "Atom: its own page, and published before updated",
+      "input": {
+        "reply": "<feed><title>N</title><link href=\"https://example.org/\"/><entry><title>A</title><link rel=\"self\" href=\"https://example.org/a.xml\"/><link rel=\"alternate\" href=\"https://example.org/a?x=1&amp;y=2\"/><updated>2027-01-01T00:00:00Z</updated><published>2026-12-22T10:00:00+01:00</published></entry><entry><title>B</title><link href=\"https://example.org/b\"/><updated>2026-12-22T09:00:00.000Z</updated></entry></feed>",
+        "host": "feeds.example.org"
+      },
+      "expected": {
+        "name": "N",
+        "items": [
+          {
+            "title": "A",
+            "link": "https://example.org/a?x=1&y=2",
+            "atUnixMs": 1797930000000
+          },
+          {
+            "title": "B",
+            "link": "https://example.org/b",
+            "atUnixMs": 1797930000000
+          }
+        ],
+        "problem": null
+      }
+    },
+    {
+      "name": "Atom with prefixed names",
+      "input": {
+        "reply": "<atom:feed xmlns:atom=\"http://www.w3.org/2005/Atom\"><atom:title>N</atom:title><atom:entry><atom:title type=\"xhtml\"><div>A <b>b</b></div></atom:title><atom:link href=\"https://example.org/a\"/><atom:published>2026-12-22T09:00:00Z</atom:published><title>Not Atom's</title></atom:entry></atom:feed>",
+        "host": "feeds.example.org"
+      },
+      "expected": {
+        "name": "N",
+        "items": [
+          {
+            "title": "A b",
+            "link": "https://example.org/a",
+            "atUnixMs": 1797930000000
+          }
+        ],
+        "problem": null
+      }
+    },
+    {
+      "name": "RSS 1 dates",
+      "input": {
+        "reply": "<rdf:RDF><channel><title>N</title></channel><item><title>A</title><link>https://example.org/a</link><dc:date>2026-12-22T09:00:00Z</dc:date></item></rdf:RDF>",
+        "host": "feeds.example.org"
+      },
+      "expected": {
+        "name": "N",
+        "items": [
+          {
+            "title": "A",
+            "link": "https://example.org/a",
+            "atUnixMs": 1797930000000
+          }
+        ],
+        "problem": null
+      }
+    },
+    {
+      "name": "JSON Feed dates and links",
+      "input": {
+        "reply": "{\"version\": \"https://jsonfeed.org/version/1.1\", \"title\": \"N\", \"items\": [{\"title\": \"A\", \"url\": \"https://example.org/a\", \"date_published\": \"2026-12-22T09:00:00Z\"}, {\"title\": \"B\", \"url\": 7, \"date_modified\": \"2026-12-22T09:00:00Z\", \"date_published\": null}]}",
+        "host": "feeds.example.org"
+      },
+      "expected": {
+        "name": "N",
+        "items": [
+          {
+            "title": "A",
+            "link": "https://example.org/a",
+            "atUnixMs": 1797930000000
+          },
+          {
+            "title": "B",
+            "link": null,
+            "atUnixMs": 1797930000000
+          }
+        ],
+        "problem": null
       }
     }
   ]

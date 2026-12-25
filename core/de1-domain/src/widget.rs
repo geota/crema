@@ -492,7 +492,8 @@ fn span(ms: i64) -> String {
     }
 }
 
-fn ago(ms: i64) -> String {
+/// "2 h ago".
+pub(crate) fn ago(ms: i64) -> String {
     format!("{} ago", span(ms))
 }
 

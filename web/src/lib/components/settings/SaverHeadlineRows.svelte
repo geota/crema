@@ -127,9 +127,9 @@
 				{#if result?.kind === 'refused'}
 					{result.why}
 				{:else if result?.kind === 'found'}
-					<div>{result.feed.name} · {items(result.reading.titles.length)}</div>
-					{#if result.reading.titles.length > 0}
-						<div class="feed-title">“{result.reading.titles[0]}”</div>
+					<div>{result.feed.name} · {items(result.reading.items.length)}</div>
+					{#if result.reading.items.length > 0}
+						<div class="feed-title">“{result.reading.items[0].title}”</div>
 					{/if}
 				{/if}
 			</div>

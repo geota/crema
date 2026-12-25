@@ -14,6 +14,7 @@
 import {
 	SaverFeedProblem,
 	type SaverFeedContent,
+	type SaverFeedItem,
 	type SaverFeedLink,
 	type SaverFeedReading,
 	type SaverHeadline
@@ -62,7 +63,7 @@ export interface SaverFeedsDeps {
 type Readings = Readonly<Record<string, SaverFeedReading>>;
 type Problems = Readonly<Record<string, SaverFeedProblem>>;
 
-const failed = (problem: SaverFeedProblem): SaverFeedContent => ({ name: '', titles: [], problem });
+const failed = (problem: SaverFeedProblem): SaverFeedContent => ({ name: '', items: [], problem });
 const refusal = (problem: SaverFeedProblem): string => JSON.parse(saverFeedRefusalJson(JSON.stringify(problem))) as string;
 
 /** `record` with only the `keys` in it. */
@@ -105,12 +106,19 @@ async function textOf(response: Response): Promise<{ text: string } | { problem:
 	}
 }
 
+function isItem(v: unknown): v is SaverFeedItem {
+	if (v === null || typeof v !== 'object') return false;
+	const { title, link, atUnixMs } = v as Record<string, unknown>;
+	return typeof title === 'string' && (link == null || typeof link === 'string') && (atUnixMs == null || Number.isSafeInteger(atUnixMs));
+}
+
+/** One stored before items had links and dates is left out, and so read again. */
 function storedReadings(raw: unknown): Readings {
 	if (!Array.isArray(raw)) return {};
 	const good = raw.filter(
 		(r): r is SaverFeedReading =>
 			r !== null && typeof r === 'object' && typeof r.key === 'string' && typeof r.source === 'string' &&
-			Number.isSafeInteger(r.atUnixMs) && Array.isArray(r.titles) && r.titles.every((t: unknown) => typeof t === 'string')
+			Number.isSafeInteger(r.atUnixMs) && Array.isArray(r.items) && r.items.every(isItem)
 	);
 	return Object.fromEntries(good.map((r) => [r.key, r]));
 }
@@ -161,7 +169,7 @@ export class SaverFeedsStore {
 	}
 
 	#reading(feed: SaverFeed, content: SaverFeedContent): SaverFeedReading {
-		return { key: feed.key, source: `${feed.name} · your feed`, titles: content.titles, atUnixMs: this.#now() };
+		return { key: feed.key, source: `${feed.name} · your feed`, items: content.items, atUnixMs: this.#now() };
 	}
 
 	/**
@@ -176,7 +184,7 @@ export class SaverFeedsStore {
 			void this.#keepOneFresh(saverWikipediaKey(), signal, () => this.#wikipedia(signal), (c) => ({
 				key: saverWikipediaKey(),
 				source: c.name,
-				titles: c.titles,
+				items: c.items,
 				atUnixMs: this.#now()
 			}));
 		}
@@ -233,14 +241,19 @@ export class SaverFeedsStore {
 		) as SaverHeadline[];
 	}
 
-	/** "20 items · read 7:31", or what is wrong; null before the first read. */
+	/** "20 items, newest 2 h ago · read 7:31", or what is wrong; null before the first read. */
 	row(key: string): string | null {
 		const reading = this.readings[key];
 		const problem = this.problems[key];
 		if (!reading && !problem) return null;
 		return JSON.parse(
 			saverFeedRowJson(
-				JSON.stringify({ items: reading?.titles.length ?? null, readAt: reading ? saverClockText(reading.atUnixMs) : null, problem: problem ?? null })
+				JSON.stringify({
+					items: reading?.items ?? null,
+					readAt: reading ? saverClockText(reading.atUnixMs) : null,
+					problem: problem ?? null,
+					nowUnixMs: this.#now()
+				})
 			)
 		) as string;
 	}
