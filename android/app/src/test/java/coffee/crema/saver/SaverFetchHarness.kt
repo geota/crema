@@ -1,6 +1,5 @@
 package coffee.crema.saver
 
-import coffee.crema.net.HttpClients
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockRequestHandleScope
 import io.ktor.client.engine.mock.respond
@@ -27,12 +26,10 @@ abstract class SaverFetchHarness {
     protected val requests = CopyOnWriteArrayList<HttpRequestData>()
     @Volatile protected var reply: MockRequestHandleScope.(HttpRequestData) -> HttpResponseData = { ok("") }
     protected fun MockRequestHandleScope.ok(text: String) = respond(text, HttpStatusCode.OK)
-    internal val http = SaverHttp {
-        HttpClients.create(1_000, 1_000, retryBaseDelayMs = 1, engine = MockEngine { request ->
-            requests += request
-            reply(request)
-        })
-    }
+    internal val http = SaverHttp(MockEngine { request ->
+        requests += request
+        reply(request)
+    })
 
     protected val time = TestCoroutineScheduler()
     protected val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(time))

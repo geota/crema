@@ -193,6 +193,33 @@ class SaverFeedsTest : SaverFetchHarness() {
         assertEquals(emptyMap(), c.state.value.feedProblems)
     }
 
+    @Test fun `a failing source is asked once in 5 min, however often the saver comes back`() {
+        val c = controller()
+        c.add("https://$notes/a.xml")
+        c.edit { update { it.copy(headlinesOn = true, weatherOn = true, weatherPlace = SaverPlace("Lisbon", "Lisbon, Portugal", 38.72, -9.14)) } }
+        requests.clear()
+        time.advanceTimeBy(minutes(30))
+        reply = { respond("", HttpStatusCode.ServiceUnavailable) }
+        fun asked() = requests.groupingBy { it.url.host }.eachCount()
+        val forecast = "api.open-meteo.com"
+        var up = scope.launch { c.keepFresh() }
+        until("each asked") { asked().size == 3 && c.state.value.feedProblems.size == 2 }
+        repeat(3) {
+            up.cancel()
+            time.advanceTimeBy(minutes(1))
+            up = scope.launch { c.keepFresh() }
+            settle()
+        }
+        assertEquals(mapOf(wikipedia to 1, notes to 1, forecast to 1), asked())
+        // Another place, and a feed switched on now, are read at once.
+        c.edit { chooseWeatherPlace(SaverPlace("Oslo", "Oslo, Norway", 59.91, 10.75)) }
+        until("the new place") { asked()[forecast] == 2 }
+        time.advanceTimeBy(minutes(2))
+        until("the 5 min are up") { asked()[wikipedia] == 2 && asked()[notes] == 2 }
+        settle()
+        assertEquals(mapOf(wikipedia to 2, notes to 2, forecast to 2), asked())
+    }
+
     @Test fun `a link stays in the settings file and out of everything else`() {
         ShadowLog.clear()
         val c = controller()

@@ -38,6 +38,7 @@ import kotlinx.serialization.json.JsonObject
 import java.io.File
 import java.io.IOException
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 @Serializable internal enum class SaverBackground { Clock, Photos, Black }
 @Serializable internal enum class SaverCorner { BottomLeft, BottomRight, TopLeft, TopRight }
@@ -180,11 +181,13 @@ internal class SaverController(
     private var erasing = false
     private var work: Job? = null
     private var importWork: Job? = null
+    /** When each source was last asked, this session. */
+    private val tried = ConcurrentHashMap<SaverFetch, Long>()
     /** The settings are in [state], or won't be: the photos may still be loading. */
     private val prefsRead = CompletableDeferred<Unit>()
     private companion object {
         val lane = Mutex()
-        /** After a failed fetch; a good one waits for the core's refresh time. */
+        /** From one try of a source to the next; after a good one the core's refresh time is longer. */
         const val FETCH_RETRY_MS = 5 * 60_000L
     }
 
@@ -416,7 +419,9 @@ internal class SaverController(
     /**
      * Keeps the weather and the feeds fresh while collected: the saver runs it
      * while it is up and not dimmed. Asks for nothing that is off or not set
-     * up. A failure keeps the last reading and tries again later.
+     * up. A failure keeps the last reading. No source is asked twice in 5 min,
+     * even when the saver closes and comes back; a new place or feed is a
+     * source of its own, asked at once.
      */
     suspend fun keepFresh() {
         _state.map { it.wanted() }.distinctUntilChanged().collectLatest { wanted ->
@@ -431,31 +436,32 @@ internal class SaverController(
                 is SaverFetch.Feed -> saverFeedDueMs(_state.value.headlines[what.feed.key]?.atUnixMs, now())
                 SaverFetch.Wikipedia -> saverFeedDueMs(_state.value.headlines[WIKIPEDIA_KEY]?.atUnixMs, now())
             }
-            if (due > 0) { delay(due); continue }
-            val good = when (what) {
+            // The last try counts too: it may have failed, or been cut short by a touch.
+            val sinceTried = tried[what]?.let { now() - it }?.takeIf { it >= 0 }
+            val wait = maxOf(due, if (sinceTried == null) 0 else FETCH_RETRY_MS - sinceTried)
+            if (wait > 0) { delay(wait); continue }
+            tried[what] = now()
+            when (what) {
                 is SaverFetch.Weather -> weatherSource.weather(what.place, now)?.let { reading -> keep(what) { keepWeather(reading) } }
                 is SaverFetch.Feed -> keepFeed(what, what.feed.key, feedSource.feed(what.feed.url, what.feed.host)) { what.feed.reading(it) }
                 SaverFetch.Wikipedia -> keepFeed(what, WIKIPEDIA_KEY, feedSource.wikipedia(now())) {
                     SaverFeedReading(WIKIPEDIA_KEY, it.name, it.titles, now())
                 }
             }
-            if (good != true) delay(FETCH_RETRY_MS)
         }
     }
 
-    private suspend fun keepFeed(what: SaverFetch, key: String, content: SaverFeedContent, reading: (SaverFeedContent) -> SaverFeedReading): Boolean {
+    private suspend fun keepFeed(what: SaverFetch, key: String, content: SaverFeedContent, reading: (SaverFeedContent) -> SaverFeedReading) {
         val problem = content.problem
-        return keep(what) {
+        keep(what) {
             _state.update { it.copy(feedProblems = if (problem == null) it.feedProblems - key else it.feedProblems + (key to problem)) }
             if (problem == null) keepHeadlines(_state.value.headlines + (key to reading(content)))
-        } && problem == null
+        }
     }
 
     /** Runs [write] in [lane], unless [what] was switched off, removed or erased while it was read. */
-    private suspend fun keep(what: SaverFetch, write: suspend () -> Unit): Boolean = lane.withLock {
-        val still = !erasing && what in _state.value.wanted()
-        if (still) write()
-        still
+    private suspend fun keep(what: SaverFetch, write: suspend () -> Unit) = lane.withLock {
+        if (!erasing && what in _state.value.wanted()) write()
     }
 
     private suspend fun keepWeather(reading: SaverWeather) {
@@ -479,6 +485,7 @@ internal class SaverController(
         erasing = true
         folder.invalidate()
         work?.cancel()
+        tried.clear()
         _state.value = SaverLibraryUi(ready = true)
     }
 

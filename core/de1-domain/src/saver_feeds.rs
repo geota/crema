@@ -4,8 +4,8 @@
 //! **Everything in a reply is untrusted.** Only feed and item titles are read.
 //! They come out as short plain text: no tags, control characters or text
 //! direction overrides. A reply over [`SAVER_FEED_REPLY_MAX`], or nested past
-//! [`DEPTH_MAX`], is refused. DTDs are skipped, so an entity is one of the few
-//! [`entity`] knows or it is dropped.
+//! [`DEPTH_MAX`], is refused. DTDs are skipped: an entity is a standard HTML
+//! name for a letter or mark ([`ENTITIES`]), or it stays as it was written.
 //!
 //! **A feed's link can hold a secret token.** It never goes into a log, a
 //! notice, a report or an error: messages and rows name the host at most.
@@ -13,11 +13,14 @@
 //! A shell decodes a reply as strict UTF-8 and reports
 //! [`SaverFeedProblem::TextFormat`] itself when that fails.
 
+mod entities;
+
 use quick_xml::Reader;
 use quick_xml::events::Event;
 use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
 
+use self::entities::ENTITIES;
 use crate::saver_weather::{bridge, due_ms};
 use crate::visualizer_wire::format_iso_datetime_ms;
 
@@ -335,9 +338,7 @@ fn xml_feed(reply: &str) -> Option<SaverFeedContent> {
             Event::Text(e) if open.last() == Some(&At::Title) => push_raw(&mut raw, &e),
             Event::CData(e) if open.last() == Some(&At::Title) => push_raw(&mut raw, &e),
             Event::GeneralRef(e) if open.last() == Some(&At::Title) => {
-                if let Some(c) = entity(&e) {
-                    push_raw(&mut raw, c.encode_utf8(&mut [0; 4]));
-                }
+                push_entity(&mut raw, &e, push_raw);
             }
             // Cut off before its root closed.
             Event::Eof => return None,
@@ -422,7 +423,7 @@ fn without_pictured(text: &str) -> String {
 
 // ── Text ─────────────────────────────────────────────────────────────────
 
-/// The entities read, by name or number; any other is dropped.
+/// An entity by name or number, or `None`. Never one a DTD defines.
 fn entity(name: &str) -> Option<char> {
     if let Some(number) = name.strip_prefix('#') {
         let code = match number.strip_prefix(['x', 'X']) {
@@ -431,29 +432,20 @@ fn entity(name: &str) -> Option<char> {
         };
         return code.ok().and_then(char::from_u32);
     }
-    Some(match name {
-        "amp" => '&',
-        "lt" => '<',
-        "gt" => '>',
-        "quot" => '"',
-        "apos" => '\'',
-        "nbsp" => ' ',
-        "hellip" => '…',
-        "mdash" => '—',
-        "ndash" => '–',
-        "lsquo" => '‘',
-        "rsquo" => '’',
-        "ldquo" => '“',
-        "rdquo" => '”',
-        "laquo" => '«',
-        "raquo" => '»',
-        "bull" => '•',
-        "middot" => '·',
-        "deg" => '°',
-        "euro" => '€',
-        "pound" => '£',
-        _ => return None,
-    })
+    ENTITIES
+        .binary_search_by_key(&name, |(n, _)| n)
+        .ok()
+        .map(|i| ENTITIES[i].1)
+}
+
+/// Adds an entity's character. A name not known stays as it was written; a
+/// number that is no character is nothing.
+fn push_entity(out: &mut String, name: &str, push: impl Fn(&mut String, &str)) {
+    match entity(name) {
+        Some(c) => push(out, c.encode_utf8(&mut [0; 4])),
+        None if name.starts_with('#') => {}
+        None => push(out, &format!("&{name};")),
+    }
 }
 
 /// A title as short plain text. Most are HTML inside XML, so tags go first and
@@ -566,7 +558,8 @@ fn with_entities(text: &str) -> String {
             .position(|b| !(b.is_ascii_alphanumeric() || b == b'#'));
         match end {
             Some(end) if end > 0 && after.as_bytes()[end] == b';' => {
-                out.extend(entity(&after[..end]));
+                let name = &after[..end];
+                push_entity(&mut out, name, |out, text| out.push_str(text));
                 rest = &after[end + 1..];
             }
             _ => out.push('&'),

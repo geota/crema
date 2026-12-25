@@ -2,7 +2,7 @@ package coffee.crema.saver
 
 import coffee.crema.core.SaverFeedProblem
 import coffee.crema.net.HttpClients
-import io.ktor.client.HttpClient
+import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.request.header
 import io.ktor.client.request.prepareGet
 import io.ktor.client.statement.bodyAsChannel
@@ -33,8 +33,9 @@ internal sealed interface SaverReply {
  * An address may hold a secret token, and an HTTP exception quotes its
  * address: no exception leaves here, and none is logged.
  */
-internal class SaverHttp(client: () -> HttpClient = { HttpClients.create(connectTimeoutMs = 10_000, socketTimeoutMs = 15_000) }) {
-    private val http by lazy(client)
+internal class SaverHttp(engine: HttpClientEngine? = null) {
+    // No retries of its own: a source that fails is asked again when the saver's 5 min are up.
+    private val http by lazy { HttpClients.create(connectTimeoutMs = 10_000, socketTimeoutMs = 15_000, engine = engine, retries = false) }
 
     /** The reply as UTF-8 text, reading at most [max] bytes of it (after decompression). */
     suspend fun text(url: String, max: Long, headers: Map<String, String> = emptyMap()): SaverReply = withContext(Dispatchers.IO) {

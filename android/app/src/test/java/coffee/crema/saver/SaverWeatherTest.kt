@@ -117,8 +117,7 @@ class SaverWeatherTest : SaverFetchHarness() {
         val readAt = c.state.value.weather!!.atUnixMs
         reply = { throw IOException("no network") }
         time.advanceTimeBy(minutes(30))
-        // One fetch is three attempts (the shared retry policy).
-        until("failed refresh") { requests.size == 4 }
+        until("failed refresh") { requests.size == 2 }
         settle()
         assertEquals("14° · ${saverClockText(readAt)}", c.line(readAt + minutes(180)))
         assertNull(c.line(readAt + minutes(180) + 1))

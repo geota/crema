@@ -26,7 +26,7 @@ fn problem(reply: &str) -> Option<SaverFeedProblem> {
 }
 
 #[test]
-fn an_entity_bomb_expands_to_nothing() {
+fn an_entity_bomb_never_expands() {
     let mut dtd = String::from(r#"<!ENTITY lol "lol">"#);
     for i in 1..10 {
         let _ = write!(dtd, r#"<!ENTITY lol{i} "{}">"#, "&lol;".repeat(10));
@@ -35,7 +35,8 @@ fn an_entity_bomb_expands_to_nothing() {
         r#"<?xml version="1.0"?><!DOCTYPE rss [{dtd}<!ENTITY file SYSTEM "file:///etc/hosts">]>{}"#,
         rss("<item><title>a&lol9;b&file;c</title></item>")
     );
-    assert_eq!(titles(&bomb), ["abc"]);
+    // As written, never expanded.
+    assert_eq!(titles(&bomb), ["a&lol9;b&file;c"]);
 }
 
 #[test]

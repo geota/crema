@@ -11,7 +11,22 @@
         "name": "Coffee notes",
         "titles": [
           "First & best",
-          "Second caf – two"
+          "Second café – two"
+        ],
+        "problem": null
+      }
+    },
+    {
+      "name": "Accented letters by name, in plain XML and in CDATA; a name not known stays",
+      "input": {
+        "host": "feeds.example.org",
+        "reply": "<rss><channel><title>Caf&eacute; &Scaron;&iacute;p</title><item><title>&Eacute;t&eacute; &amp;oelig;uvre &ndash; Stra&szlig;e &bogus; x</title></item><item><title><![CDATA[&Aring;ngstr&ouml;m &bdquo;Ma&ntilde;ana&rdquo; &bogus; &euro;5]]></title></item></channel></rss>"
+      },
+      "expected": {
+        "name": "Café Šíp",
+        "titles": [
+          "Été œuvre – Straße &bogus; x",
+          "Ångström „Mañana” &bogus; €5"
         ],
         "problem": null
       }
