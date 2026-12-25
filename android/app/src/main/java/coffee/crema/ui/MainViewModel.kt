@@ -2238,6 +2238,32 @@ class MainViewModel @JvmOverloads constructor(
     @androidx.annotation.VisibleForTesting
     internal lateinit var historyLoad: kotlinx.coroutines.Job
 
+    /** The home-screen widget's snapshots (#824), headless too. Declared above
+     *  the init block that loads the prefs, which start it: that load can
+     *  land before this constructor returns. */
+    private val widgetWriter by lazy {
+        coffee.crema.widget.WidgetSnapshotWriter(
+            context = getApplication(),
+            scope = viewModelScope,
+            changes = ui,
+            ready = { devicesHydrated },
+            shotsReady = { library.rowsReady },
+        ) {
+            val fw = firmware.ui.value
+            coffee.crema.widget.widgetSnapshotOf(
+                effectiveState(),
+                _live.value,
+                coffee.crema.widget.WidgetFacts(
+                    nowMs = System.currentTimeMillis(),
+                    elapsedMs = SystemClock.elapsedRealtime(),
+                    firmwareUpdate = fw.running || fw.holdsLink,
+                    warmupModel = bridge::warmupModelJson,
+                    shot = library::findShot,
+                ),
+            )
+        }
+    }
+
     // ── `init` blocks: every property is declared above this point (P3-2) ──
 
     init {
@@ -5889,30 +5915,6 @@ class MainViewModel @JvmOverloads constructor(
             owner.endSession(coffee.crema.SessionEnd.HeadlessDone)
         }
         afterWindowEndPostedForTest?.invoke()
-    }
-
-    /** The home-screen widget's snapshots (#824), headless too. */
-    private val widgetWriter by lazy {
-        coffee.crema.widget.WidgetSnapshotWriter(
-            context = getApplication(),
-            scope = viewModelScope,
-            changes = ui,
-            ready = { devicesHydrated },
-            shotsReady = { library.rowsReady },
-        ) {
-            val fw = firmware.ui.value
-            coffee.crema.widget.widgetSnapshotOf(
-                effectiveState(),
-                _live.value,
-                coffee.crema.widget.WidgetFacts(
-                    nowMs = System.currentTimeMillis(),
-                    elapsedMs = SystemClock.elapsedRealtime(),
-                    firmwareUpdate = fw.running || fw.holdsLink,
-                    warmupModel = bridge::warmupModelJson,
-                    shot = library::findShot,
-                ),
-            )
-        }
     }
 
     /** Test seam: runs right after a window's end posts the session's end. */
