@@ -23,7 +23,10 @@ impl CremaCore {
         {
             return;
         }
+        // Read before the claim: the DE1 keeps it for the whole steam.
+        let set = self.recipe_steam_set();
         self.recipe_rowless_claim = self.recipe_flow_claim(kind, now).map(|claim| (kind, claim));
+        self.recipe_steam_began = set.filter(|_| kind == MachineSession::Steam);
     }
 
     /// Leave run `run_id` with only its close waiting for the user's End or
@@ -100,6 +103,9 @@ impl CremaCore {
         let weighed_g = (kind == MachineSession::Steam)
             .then(|| self.step_milk_g(&claim.run_ref().run_id, &claim.run_ref().step_id))
             .flatten();
+        let steam_set = self
+            .recipe_steam_began
+            .filter(|_| kind == MachineSession::Steam);
         let mut candidate = run.clone();
         let mut events = candidate.flow_ended_claimed(
             &claim,
@@ -110,6 +116,7 @@ impl CremaCore {
                 ran_s: Some(ran.as_secs_f32()),
                 weighed_g,
                 finish_measured_c,
+                steam_set,
                 previous_profile: false,
                 started_ms: claim.started_ms(),
             },

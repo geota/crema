@@ -90,6 +90,7 @@ fn ended(kind: MachineSession, id: &str) -> FlowEnd {
         ran_s: Some(30.0),
         weighed_g: None,
         finish_measured_c: None,
+        steam_set: None,
         previous_profile: false,
         // At the first run's arm: an end with no start seen counts in it.
         started_ms: WALL0,
@@ -1229,6 +1230,7 @@ fn step_op(
                 ran_s: [None, Some(4.9), Some(5.0), Some(30.0)][r.pick(4)],
                 weighed_g: (r.below(2) == 0).then_some(36.0),
                 finish_measured_c: None,
+                steam_set: None,
                 previous_profile: r.below(5) == 0,
                 started_ms: t.wall_ms.saturating_sub(r.below(90_000)),
             };
@@ -1728,6 +1730,42 @@ fn arm_again_after_end_targets_the_recipes_yield_again() {
     let v = run.view(now(50_000));
     assert_eq!(v.steps[0].primary, before.steps[0].primary);
     assert_eq!(v.steps[2].primary, before.steps[2].primary);
+}
+
+/// #1207: a Steam step set for this cup stays with it while the recipe is
+/// parked and armed again, and goes with a cup that ended.
+#[test]
+fn a_steam_step_set_for_the_cup_goes_with_it() {
+    let steps = json!([{"id": "s_steam001", "kind": "steam", "milkG": 130},
+                       {"id": "s_pour0001", "kind": "pour", "targetWaterG": 250}]);
+    let doc = RecipeDoc::from_value(json!({
+        "v": 1, "id": "recipe:example", "name": "Example drink", "steps": steps,
+        "createdAt": 1, "updatedAt": 1
+    }))
+    .unwrap();
+    let set = |run: &mut RecipeRun, at: u64| {
+        let id = run.run_id().to_owned();
+        let to = de1_domain::SteamOneOff {
+            to: de1_domain::SteamSetTo::MilkG(150.4),
+            standing_g: None,
+        };
+        run.set_steam_one_off(&id, "s_steam001", Some(to), now(at))
+    };
+    let milk = |run: &RecipeRun| run.pending_steam().and_then(|s| s.milk_g);
+    let mut run = RecipeRun::arm(doc, RunArm::default(), "run:1".into(), now(0));
+    set(&mut run, 1_000).unwrap();
+    assert_eq!(milk(&run), Some(150.0), "whole grams");
+    let recipe = serde_json::to_value(run.doc()).unwrap();
+    assert_eq!(recipe["steps"][0]["milkG"], 130.0);
+    run.de1_slept();
+    assert_eq!(milk(&run), None);
+    run.arm_again(now(2_000));
+    assert_eq!(milk(&run), Some(150.0));
+    act(&mut run, RunActionKind::Start, 3_000);
+    act(&mut run, RunActionKind::End, 4_000);
+    assert!(set(&mut run, 5_000).is_err(), "it is over");
+    run.arm_again(now(6_000));
+    assert_eq!(milk(&run), Some(130.0));
 }
 
 /// Must-fix 2 (R5): Back to a done Shot step pulls it to the recipe's

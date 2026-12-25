@@ -13,6 +13,7 @@ mod relayed;
 mod rowless_flow;
 mod run_slot;
 mod shot_prepare;
+mod steam_one_off;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod write_behind_tests;
 
@@ -820,6 +821,7 @@ impl CremaCore {
             ran_s: Some(shot.record.duration.as_secs_f32()),
             weighed_g: shot.final_weight,
             finish_measured_c: None,
+            steam_set: None,
             previous_profile,
             started_ms: claim.started_ms(),
         };
@@ -1762,7 +1764,10 @@ impl CremaCore {
             .brew
             .as_ref()
             .map(|_| self.user_session.shot_selections.clone());
-        let run = RecipeRun::arm(doc, arm, new_run_id(), self.recipe_now(now));
+        let mut run = RecipeRun::arm(doc, arm, new_run_id(), self.recipe_now(now));
+        if let Some(old) = self.user_session.recipe_run.as_ref() {
+            run.keep_steam_one_offs(old);
+        }
         self.set_recipe_run(Some(run));
         // The last run's step layer comes off through its record first, a
         // recipe with no Shot step included.

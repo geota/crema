@@ -23,7 +23,7 @@ use crate::recipe::{
     StepKind, StepKindName, step_kind_info,
 };
 use crate::recipe_rules::{ResolveCup, ResolvedRecipe, ResolvedStep, resolve_steps, step_end};
-use crate::recipe_run::end_reason;
+use crate::recipe_run::{SteamTimeSource, end_reason};
 use crate::recipe_update::{ShotNumbers, is_ratio_in_grams, same_yield, seconds, usable};
 use crate::recipe_view::{StepView, ViewUnits, mmss, step_views};
 use crate::run_history::{LegacyRunView, detach_run_shot, legacy_run_view};
@@ -124,6 +124,15 @@ fn quiet(text: impl Into<String>) -> RunDetailText {
 /// "(asked 130 g)".
 fn asked(what: &str) -> RunDetailText {
     quiet(format!("(asked {what})"))
+}
+
+/// [`asked`], and what the person set for this cup when that is another:
+/// "(asked 130 g · this cup 150 g)".
+fn asked_or_cup(recipe: String, cup: Option<String>) -> RunDetailText {
+    match cup.filter(|c| *c != recipe) {
+        Some(cup) => quiet(format!("(asked {recipe} \u{b7} this cup {cup})")),
+        None => asked(&recipe),
+    }
 }
 
 /// The pieces of one fact, spaced, and the facts separated by dots.
@@ -295,8 +304,11 @@ impl Writer<'_> {
                 )
             }
             PartDetail::Steam {
+                target_g,
                 weighed_g,
+                set_s,
                 ran_s,
+                time_source,
                 finish_measured_c,
                 ..
             } => {
@@ -304,7 +316,15 @@ impl Writer<'_> {
                     Some(StepKind::Steam(s)) => Some(s),
                     _ => None,
                 };
-                let (value, note) = self.steam(step, *weighed_g, *ran_s, *finish_measured_c);
+                let typed = time_source.as_deref() == Some(SteamTimeSource::TYPED);
+                let typed_s = set_s.filter(|_| typed);
+                let (value, note) = self.steam(
+                    step,
+                    [*target_g, typed_s],
+                    *weighed_g,
+                    *ran_s,
+                    *finish_measured_c,
+                );
                 (value, note, None)
             }
             PartDetail::Water {
@@ -394,6 +414,7 @@ impl Writer<'_> {
     fn steam(
         &self,
         step: Option<&SteamStep>,
+        [cup_g, cup_s]: [Option<f32>; 2],
         weighed_g: Option<f32>,
         ran_s: Option<f32>,
         finish_c: Option<f32>,
@@ -406,7 +427,7 @@ impl Writer<'_> {
             .into_iter()
             .collect();
         if let Some(g) = by_milk {
-            weighed.push(asked(&milk(g)));
+            weighed.push(asked_or_cup(milk(g), usable(cup_g).map(milk)));
         }
         let mut ran: Vec<RunDetailText> = seconds(ran_s)
             .map(|s| said(format!("ran {s} s")))
@@ -415,7 +436,8 @@ impl Writer<'_> {
         if by_milk.is_none()
             && let Some(s) = step.and_then(|s| seconds(s.steam_s))
         {
-            ran.push(asked(&format!("{s} s")));
+            let secs = |s: u32| format!("{s} s");
+            ran.push(asked_or_cup(secs(s), seconds(cup_s).map(secs)));
         }
         let value = measured(vec![weighed, ran]);
         let mut notes = Vec::new();

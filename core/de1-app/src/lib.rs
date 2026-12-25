@@ -158,7 +158,6 @@ pub use shot_start::{
 };
 pub use steam_milk::{
     SteamMilkNote, SteamMilkStatus, SteamMilkView, SteamNotSet, SteamStepTime, SteamStepView,
-    SteamTimeSource,
 };
 pub use steam_settings::{SteamCalibrationFlow, SteamCalibrationSummary};
 pub use steam_timers::{SteamCalibrating, SteamRunView, SteamTopUp};
@@ -1251,6 +1250,8 @@ pub struct CremaCore {
     /// the same claim a shot takes, finished at its `WaterSessionCompleted`
     /// or `SteamSessionCompleted`. One flow runs at a time.
     recipe_rowless_claim: Option<(de1_domain::MachineSession, de1_domain::FlowClaim)>,
+    /// What the DE1 was set to when the claimed steam began.
+    recipe_steam_began: Option<de1_domain::SteamSet>,
     /// Finalized recipe captures own their telemetry, identity and
     /// transition together until taken, ordered with rowless owner releases.
     pending_recipe_handoffs: VecDeque<recipe_session::PendingRecipeHandoff>,
@@ -1832,6 +1833,7 @@ impl CremaCore {
             recipe_pour_binding: None,
             recipe_flow_request: false,
             recipe_rowless_claim: None,
+            recipe_steam_began: None,
             pending_recipe_handoffs: VecDeque::new(),
             recipe_capture_seq: 0,
             capture_owner: CaptureOwner::Ordinary,

@@ -5186,6 +5186,14 @@ impl CremaBridge {
             .local_recipe_core()?
             .recipe_action_outcome_json(request)
     }
+    /// Set a Steam step's grams or seconds for this cup, `{facts?, at, runId,
+    /// stepId, set: {"milkG": 150} | {"steamS": 25} | null}` (#1207); the
+    /// answer is [`Self::recipe_action_outcome_json`]'s.
+    pub fn recipe_set_steam_step_json(&self, request: &str) -> Result<String, String> {
+        self.state()
+            .local_recipe_core()?
+            .recipe_set_steam_step_json(request)
+    }
     /// Start on a machine step with no history facts (X62, `{at, action}`):
     /// the same answer as [`Self::recipe_action_outcome_json`]'s, so the
     /// shell needn't take its history cut for it.

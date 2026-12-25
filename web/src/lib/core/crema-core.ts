@@ -12499,8 +12499,13 @@ export enum SteamCalibrating {
 export enum SteamTimeSource {
 	/** The calibration, for the milk weighed for the step. */
 	Weighed = "weighed",
-	/** The calibration, for the grams the step names. */
+	/**
+	 * The calibration, for the grams the step names, or the ones the person
+	 * set for this cup.
+	 */
 	Planned = "planned",
+	/** The seconds the person set for this cup. */
+	Typed = "typed",
 	/** The step's own seconds. */
 	Step = "step",
 	/** The machine's steam time: the step names none, or the user typed one. */
@@ -12542,6 +12547,13 @@ export interface SteamStepView {
 	milkG?: number;
 	/** The jug it was weighed in. */
 	containerId?: string;
+	/**
+	 * The grams the person set for this cup, in the step's place. They stay
+	 * the target once milk is weighed.
+	 */
+	setMilkG?: number;
+	/** The seconds the person set for this cup, while they are the time. */
+	setS?: number;
 	time: SteamStepTime;
 	/** The DE1 holds that time. */
 	onDe1: boolean;

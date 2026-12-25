@@ -343,6 +343,18 @@ struct StartMachineRequest {
     at: RunNow,
     action: RunAction,
 }
+/// What a Steam step is set to for this cup, `null` to take it off.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SteamStepSetRequest {
+    /// None on the write-behind route (X66).
+    #[serde(default)]
+    facts: Option<LocalFacts>,
+    at: RunNow,
+    run_id: String,
+    step_id: String,
+    set: Option<de1_domain::SteamSetTo>,
+}
 /// A Start's answer, as [`transition_json`] gives it: a Start moves no
 /// checkpoint, so it never has a capture.
 fn start_json(change: RecipeHandChange) -> Result<String, RecipeActionError> {
@@ -777,6 +789,19 @@ impl CremaCore {
                 encode(&out)
             }
         }
+    }
+    /// Set a Steam step's grams or seconds for this cup, `{facts?, at, runId,
+    /// stepId, set: {"milkG": 150} | {"steamS": 25} | null}`; `null` goes back
+    /// to the recipe's. The answer is a run action's, an expected refusal
+    /// `{"refused": message}` included.
+    pub fn recipe_set_steam_step_json(&mut self, request: &str) -> Result<String, String> {
+        refusal_as_result(self.recipe_set_steam_step_wire(request))
+    }
+    fn recipe_set_steam_step_wire(&mut self, request: &str) -> Result<String, RecipeActionError> {
+        let r: SteamStepSetRequest = parse(request)?;
+        self.recipe_cut_authority(r.facts.as_ref())?;
+        let change = self.recipe_set_steam_step(&r.run_id, &r.step_id, r.set, r.at)?;
+        Ok(self.recipe_transition_json(change, r.facts.as_ref())?)
     }
     /// The frozen cup bag a hand brew's close debits, from the cut's facts;
     /// none on the write-behind route, where the debit waits for delivery.
