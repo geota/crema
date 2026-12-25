@@ -26,7 +26,7 @@ export interface SaverRules {
 	appSleepRequested(nowMs: number): void;
 	idleSleepSent(nowMs: number): void;
 	scheduleWoke(nowMs: number): void;
-	machineState(prev: string | null, next: string, nowMs: number, flashHolds: boolean, saverShowing: boolean): string;
+	machineState(prev: string | null, next: string, nowMs: number, flashHolds: boolean, runHolds: boolean, saverShowing: boolean): string;
 	tapWakes(wakeWithSaver: boolean, de1Ready: boolean, state: string | null): boolean;
 }
 
@@ -84,14 +84,15 @@ export class ScreensaverState {
 
 	/**
 	 * A machine state report: `prev` is the state shown until now (null after
-	 * connect). Raises the saver on a sleep nobody in the app asked for, and
+	 * connect). Raises the saver on a sleep nobody in the app asked for, never
+	 * during a recipe run ({@link runHoldsSaver}), and
 	 * hides it when someone wakes the machine or a shot or flow begins.
 	 * Returns what changed.
 	 */
-	machineState(prev: string | null, next: string, flashHolds: boolean): SaverChange {
+	machineState(prev: string | null, next: string, flashHolds: boolean, runHolds: boolean): SaverChange {
 		const core = this.#core();
 		if (!core) return SaverChange.Keep;
-		const change = core.machineState(prev, next, this.now(), flashHolds, this.visible) as SaverChange;
+		const change = core.machineState(prev, next, this.now(), flashHolds, runHolds, this.visible) as SaverChange;
 		if (change === SaverChange.Raise) this.show();
 		else if (change === SaverChange.Dismiss) this.hide();
 		return change;
@@ -134,6 +135,14 @@ export function tapSaver(saver: ScreensaverState, wakeWithSaver: boolean, machin
 }
 
 /**
+ * A recipe run in progress keeps the saver away: `RunHolds.saver` (hand-only
+ * runs included; armed doesn't count), or a live guided brew on the old facade.
+ */
+export function runHoldsSaver(recipeHoldsSaver: boolean, guidedPhase: string): boolean {
+	return recipeHoldsSaver || guidedPhase === 'running' || guidedPhase === 'paused';
+}
+
+/**
  * What the idle saver's busy guard reads: a recipe run's `RunHolds.saver`
  * (hand-only runs included; an armed recipe doesn't hold it, Q1), a live
  * guided brew on the old facade, a flash, a shot, an upload, a running mode.
@@ -148,7 +157,7 @@ export function saverBusyInput(
 		flashHolds,
 		shotRunning: machine.shotInProgress,
 		profileUploading: machine.profileUploadProgress != null,
-		runHoldsSaver: recipeHoldsSaver || guidedPhase === 'running' || guidedPhase === 'paused',
+		runHoldsSaver: runHoldsSaver(recipeHoldsSaver, guidedPhase),
 		machineState: machine.machineStateName ?? undefined
 	};
 }

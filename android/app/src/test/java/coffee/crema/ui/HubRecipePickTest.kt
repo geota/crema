@@ -33,6 +33,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -485,6 +486,23 @@ class HubRecipePickTest {
         val picked = recipeOnBrew(vm)
         assertEquals(listOf(id, RunPhase.Armed), listOf(picked[0], picked[3]))
         assertNull(VmHarness.ownState(vm).recipeRun.headlessUndo)
+        VmHarness.onMain("a late Undo") { vm.undoHubRecipe() }
+        VmHarness.idle()
+        assertEquals(picked, recipeOnBrew(vm))
+    }
+
+    @Test
+    fun `a remote's pick of the recipe a hub armed ends that hub's Undo`() {
+        val vm = hub()
+        val id = recipe(vm, "white")
+        assertNull(hubArm(vm, id))
+        assertNotNull(VmHarness.ownState(vm).recipeRun.headlessUndo)
+        assertEquals(CommandOutcome.Accepted, pick(vm, id))
+        val picked = recipeOnBrew(vm)
+        assertEquals(listOf(id, RunPhase.Armed), listOf(picked[0], picked[3]))
+        // The card offers the Undo only for the run it names.
+        val now = VmHarness.ownState(vm).recipeRun
+        assertNotEquals(now.view?.runId, now.headlessUndo)
         VmHarness.onMain("a late Undo") { vm.undoHubRecipe() }
         VmHarness.idle()
         assertEquals(picked, recipeOnBrew(vm))

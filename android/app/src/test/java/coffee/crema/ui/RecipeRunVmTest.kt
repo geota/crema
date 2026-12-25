@@ -350,6 +350,42 @@ class RecipeRunVmTest {
         assertEquals(false to null, vm.brewKeepAliveForTest)
     }
 
+    /** #1400: a hand-only run doesn't keep the DE1 awake, so its sleep comes during one. */
+    @Test fun `the saver stays off a run in progress, whatever the DE1 does, and comes back once it is abandoned`() {
+        val vm = session()
+        var at = 1_000uL
+        fun de1(state: Byte) {
+            VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).onNotification(NotificationSource.DE1_STATE, byteArrayOf(state, 0), at))
+            at += 1_000uL
+            VmHarness.drainCoreLane(vm)
+            VmHarness.idle()
+        }
+        fun saver() = VmHarness.ownState(vm).saverVisible
+        vm.setScreensaverAfterMin(1)
+        de1(SLEEP)
+        de1(IDLE)
+        assertTrue(arm(vm))
+        de1(SLEEP)
+        assertTrue(saver(), "an armed recipe holds nothing")
+
+        assertTrue(act(vm, RunActionKind.Start))
+        VmHarness.idle()
+        assertFalse(saver(), "the run takes it down")
+        de1(IDLE)
+        de1(SLEEP)
+        assertFalse(saver(), "the DE1's sleep doesn't raise it")
+        assertTrue(act(vm, RunActionKind.Pause))
+        de1(IDLE)
+        de1(SLEEP)
+        VmHarness.advance(2 * 60_000)
+        assertFalse(saver(), "nor while paused, nor the idle clock")
+
+        VmHarness.advance(25 * 60_000)
+        VmHarness.idle()
+        assertFalse(VmHarness.ownState(vm).runHoldsSaver(), "20 minutes with no progress ended it")
+        assertTrue(saver(), "and the idle clock shows it")
+    }
+
     // ── The scale a run weighs on (#877) ─────────────────────────────────
 
     /** Two pours and a drawdown, weighed on the dose scale. */
@@ -861,5 +897,10 @@ class RecipeRunVmTest {
         val second = session(boot = AppBootKind.Facade, store = ViewModelStore().also { reopened = it })
         VmHarness.idleUntil("this cup resumed") { "19.5" in VmHarness.bridge(second).cupJson() }
         assertNotEquals(cup, "")
+    }
+
+    private companion object {
+        const val SLEEP: Byte = 0
+        const val IDLE: Byte = 2
     }
 }

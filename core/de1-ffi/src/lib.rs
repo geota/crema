@@ -1951,6 +1951,7 @@ impl SaverPresence {
         next: String,
         now_ms: u64,
         flash_holds: bool,
+        run_holds: bool,
         saver_showing: bool,
     ) -> String {
         let Some(next) = machine_state_named(Some(next)) else {
@@ -1961,6 +1962,7 @@ impl SaverPresence {
             next,
             now_ms,
             flash_holds,
+            run_holds,
             saver_showing,
         );
         serde_json::to_value(change)
@@ -9201,16 +9203,16 @@ mod tests {
         let s = |name: &str| Some(name.to_owned());
         let p = SaverPresence::new();
         assert_eq!(
-            p.machine_state(None, "Sleep".into(), 1, false, false),
+            p.machine_state(None, "Sleep".into(), 1, false, false, false),
             "keep"
         );
         assert_eq!(
-            p.machine_state(s("Sleep"), "Idle".into(), 2, false, false),
+            p.machine_state(s("Sleep"), "Idle".into(), 2, false, false, false),
             "keep"
         );
         p.idle_sleep_sent(10);
         assert_eq!(
-            p.machine_state(s("Idle"), "Sleep".into(), 20, false, false),
+            p.machine_state(s("Idle"), "Sleep".into(), 20, false, false, false),
             "raise"
         );
         assert!(p.sleep_is_idle_timers());
@@ -9218,21 +9220,21 @@ mod tests {
         assert!(!p.tap_wakes(true, true, s("GoingToSleep")));
         assert!(!p.tap_wakes(true, true, s("Nonsense")));
         assert_eq!(
-            p.machine_state(s("Sleep"), "Idle".into(), 30, false, true),
+            p.machine_state(s("Sleep"), "Idle".into(), 30, false, false, true),
             "dismiss"
         );
         assert_eq!(
-            p.machine_state(s("Idle"), "Nonsense".into(), 40, false, false),
+            p.machine_state(s("Idle"), "Nonsense".into(), 40, false, false, false),
             "keep"
         );
         p.app_sleep_requested(50);
         assert_eq!(
-            p.machine_state(s("Idle"), "GoingToSleep".into(), 60, false, false),
+            p.machine_state(s("Idle"), "GoingToSleep".into(), 60, false, false, false),
             "keep"
         );
         p.schedule_woke(70);
         assert_eq!(
-            p.machine_state(s("Sleep"), "Idle".into(), 80, false, true),
+            p.machine_state(s("Sleep"), "Idle".into(), 80, false, false, true),
             "keep"
         );
         assert_eq!(saver_photo_cap(), 500);
