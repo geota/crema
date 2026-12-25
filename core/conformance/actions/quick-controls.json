@@ -51,8 +51,8 @@
 		{
 			"id": "yield-target-off",
 			"shown": {
-				"webWide": "Yield target on (click to disable for this shot)",
-				"webPhone": "Yield target on (click to disable for this shot)",
+				"webWide": "Yield target on (tap to turn off until you pick another profile)",
+				"webPhone": "Yield target on (tap to turn off until you pick another profile)",
 				"androidWide": "Yield target on (tap to turn off until you pick another profile)",
 				"androidPhone": "Yield target on (tap to turn off until you pick another profile)"
 			}
