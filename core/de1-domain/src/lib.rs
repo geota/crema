@@ -191,6 +191,7 @@ pub mod shot_summary;
 pub mod start_policy;
 pub mod steam;
 pub mod steam_calc;
+pub mod steam_input;
 pub mod step_weight;
 pub mod stolen_serials;
 pub mod stop;
@@ -772,6 +773,7 @@ pub use steam_calc::{
     SteamCalibration, SteamCalibrationDoc, SteamStopBy, SteamStopRecord, SteamTime, SteamTimeModel,
     steam_time, steam_time_needed,
 };
+pub use steam_input::{NEW_WEIGH_G, SteamInput, SteamRan, SteamSetTo, SteamTimeSource, SteamWeigh};
 pub use step_weight::{SKIP_EVIDENCE_MAX_AGE, SKIP_RETRY_AFTER, SKIP_RETRY_MAX, StepWeightExit};
 pub use stolen_serials::{
     STOLEN_SERIALS_REFRESH_MS, STOLEN_SERIALS_URL, parse_stolen_serials, serial_on_stolen_list,
@@ -857,9 +859,9 @@ pub use weight_chip::{
 };
 pub use weight_gate::{WeightSpikeGate, WeightVerdict};
 pub use widget::{
-    WidgetAction, WidgetButton, WidgetClock, WidgetPanel, WidgetRun, WidgetShot, WidgetSnapshot,
-    WidgetTone, WidgetUnits, WidgetView, widget_record, widget_record_json, widget_view,
-    widget_view_json,
+    WidgetAction, WidgetButton, WidgetClock, WidgetPanel, WidgetPower, WidgetPowerStatus,
+    WidgetRun, WidgetShot, WidgetSnapshot, WidgetTone, WidgetUnits, WidgetView, widget_record,
+    widget_record_json, widget_view, widget_view_json,
 };
 pub use yield_target::{
     FALLBACK_RATIO, YieldMode, YieldTarget, resolve_yield_g, resolve_yield_g_json,

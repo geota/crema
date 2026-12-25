@@ -30,6 +30,7 @@ import { flipDisk, flipEnv, stageDeps, type DoneRecordBox, type FlipDisk } from 
 import { seedP3, p3Db, indexReady } from './w2-kit.js';
 import { chooseStage, type StageChoice } from './stage.js';
 import { canonical } from './flip.js';
+import type { HistoryBags } from './protocol.js';
 import { dbFileName, parseDoneRecord } from './marker.js';
 import { MARKER_KEY } from './names.js';
 import { RECIPE_CAPTURE_LOCK, type CaptureItem } from './recipe-capture.js';
@@ -523,6 +524,47 @@ describe.runIf(historyWasmBuilt)('W5c: recovery files, the rows snapshot, pulled
 		expect(t.client.status.owner?.file).toBe('history-1.db');
 		expect((await dbRows(t)).size).toBe(0);
 		expect(await oldCopyBytes()).toBe(before);
+	});
+
+	/** The curve of `id` as stored. */
+	const curveOf = async (id: string) => (await detailsOf([id])).get(id)?.samples.length ?? null;
+
+	it('a shot recorded while the history is lost keeps its curve when the new file takes its journaled row first', async () => {
+		const { store } = await lostStore();
+		store.recordCaptured({ ...realShot(910, realSamples(9, 1)), id: 'while-lost' } as unknown as Record<string, unknown>);
+		expect(env.storage.keys().some((k) => k === `${PENDING_KEY_PREFIX}while-lost`)).toBe(true);
+		expect(store.unsavedShots).toContain('while-lost');
+		expect(await store.startEmpty()).toBe(true);
+		await store.flushed();
+		expect(await curveOf('while-lost')).toBe(9);
+		expect(store.unsavedShots).toEqual([]);
+	});
+
+	it('a shot recorded while the history can’t be reached keeps its curve when Try again finds its row there already', async () => {
+		const { t } = await flipped(3);
+		const store = await storeOn(t);
+		await store.ready;
+		const held = async () => (await t.client.read<HistoryBags | null>('bags'))?.bags[0].weight.remaining;
+		await t.client.once('reconcileBags', { id: null, bags: [{ beanId: 'bean:example', weight: { remaining: 60, bagSize: 60 } }], waiting: [] });
+		const inner = store as unknown as { block(h: 'unavailable', e: string): void };
+		inner.block('unavailable', 'no answer');
+		const shot = { ...realShot(911, realSamples(9, 1)), id: 'while-away', bean: { beanId: 'bean:example', name: 'Example bag', tags: [] } };
+		store.recordCaptured(shot as unknown as Record<string, unknown>, { kind: 'new', doseG: 18 });
+		expect(store.unsavedShots).toContain('while-away');
+		// The owner takes the journal before this tab asks for the rows.
+		const key = `${PENDING_KEY_PREFIX}while-away`;
+		const { row } = JSON.parse(env.storage.getItem(key)!) as { row: string };
+		await t.client.write({ kind: 'upsert', rows: [{ rowJson: row }] });
+		env.storage.removeItem(key);
+		expect(await held()).toBe(42);
+		store.setNotes('while-away', 'Example note');
+		expect(await store.retryOpen()).toBe(true);
+		await store.flushed();
+		expect(await curveOf('while-away')).toBe(9);
+		// Its coffee is taken once, and the row says so; the edit made since is kept.
+		expect(await held()).toBe(42);
+		expect((await dbRows(t)).get('while-away')).toMatchObject({ bagDebit: 18, metadata: { notes: 'Example note' } });
+		expect(store.unsavedShots).toEqual([]);
 	});
 
 	it('the old copy: history-1.db holds the P3 store’s rows', async () => {

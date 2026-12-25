@@ -125,7 +125,8 @@ pub enum PowerEnd {
     Superseded,
     /// Its link dropped before the machine showed it: a sleep, sent or
     /// not, or a wake already sent twice, or one whose next link is to
-    /// another DE1 (or one the core can't name).
+    /// another DE1 (or one the core can't name). Or its DE1 was forgotten or
+    /// replaced ([`CremaCore::set_remembered_de1`]).
     LinkLost,
     /// Someone at Crema's screen (a sleep only).
     Attended,
@@ -231,6 +232,9 @@ pub(crate) struct PowerAuthority {
     /// The wake kept across a link drop: its intent's id and the DE1 that
     /// link was to. It goes out only to that one (#1029).
     kept: Option<(u32, String)>,
+    /// The DE1 this device is paired with (upper case): what an ask with no
+    /// link is for.
+    remembered: Option<String>,
     /// The shell admits every power write at transport entry.
     pub(crate) transport_admission: bool,
     /// The last transport token's number.
@@ -831,12 +835,31 @@ impl CremaCore {
 
     /// The DE1 this link is to (the shell's device id, its Bluetooth
     /// address, or the browser's; empty: unknown). Set on every link before it
-    /// is said to be ready; the link's end and a reset forget it.
-    pub fn set_de1_link_id(&mut self, id: &str) {
-        let id = id.trim().to_uppercase();
-        self.de1_link_id = (!id.is_empty()).then_some(id);
+    /// is said to be ready; the link's end and a reset forget it. The DE1 it
+    /// names is the paired one from here on: whether that replaced another
+    /// ([`set_remembered_de1`](Self::set_remembered_de1)).
+    pub fn set_de1_link_id(&mut self, id: &str) -> bool {
+        let named = id.trim().to_uppercase();
+        self.de1_link_id = (!named.is_empty()).then_some(named);
         // Steam data of a DE1 with no readable serial is kept under it.
         self.steam_milk_link_id();
+        // A mirror's link is to its hub's DE1, not the one paired here.
+        !self.read_only && self.de1_link_id.is_some() && self.set_remembered_de1(id)
+    }
+
+    /// The DE1 this device is paired with (empty: none, or forgotten). When
+    /// it takes the place of another, the wake or sleep that stands was asked
+    /// of that one, whoever asked it: it ends here, and nothing of it reaches
+    /// the next DE1. Returns whether it did take another's place.
+    pub fn set_remembered_de1(&mut self, id: &str) -> bool {
+        let id = id.trim().to_uppercase();
+        let next = (!id.is_empty()).then_some(id);
+        let prev = std::mem::replace(&mut self.power_auth.remembered, next);
+        let gone = prev.is_some() && prev != self.power_auth.remembered;
+        if gone && !self.read_only {
+            self.end_power(PowerEnd::LinkLost);
+        }
+        gone
     }
 
     /// The schedule revision the shell committed (B1-4): bumped by every
@@ -1760,6 +1783,44 @@ mod tests {
             assert_eq!(sleeps(&out), 0);
             // Once: the report that follows sends no second one.
             assert_eq!(wakes(&report(&mut core, [0, 1], back_ms + 500)), 0);
+        }
+    }
+
+    /// An ask with no link yet is for the paired DE1: forgetting it, or
+    /// linking to another, ends the ask, wake or sleep, whoever made it. The
+    /// first pairing, and the same DE1 again, end nothing.
+    #[test]
+    fn an_ask_never_outlives_its_paired_machine() {
+        for sleep in [false, true] {
+            for (paired, forget, to, stands) in [
+                (HOME, false, HOME, true),
+                ("", false, HOME, true),
+                (HOME, false, OTHER, false),
+                (HOME, true, OTHER, false),
+                (HOME, true, HOME, false),
+            ] {
+                let label = format!("sleep={sleep} {paired:?} forget={forget} to {to:?}");
+                let mut core = CremaCore::new();
+                core.set_remembered_de1(paired);
+                let until = Some(secs(600));
+                if sleep {
+                    let _ = core.headless_sleep_until(secs(1), until);
+                } else {
+                    let _ = core.headless_wake_until(secs(1), true, until);
+                }
+                let id = core.power_intent().expect("it stands").id;
+                if forget {
+                    assert!(core.set_remembered_de1(""), "{label}");
+                }
+                assert_eq!(core.set_de1_link_id(to), !stands && !forget, "{label}");
+                core.idle_sleep(IdleSleepInput::Link { ready: true }, 2_000);
+                let out = report(&mut core, if sleep { IDLE } else { SLEEP }, 3_000);
+                assert_eq!(wakes(&out) + sleeps(&out), usize::from(stands), "{label}");
+                if !stands {
+                    let end = PowerStatus::Ended(PowerEnd::LinkLost);
+                    assert_eq!(core.power_status(id), end, "{label}");
+                }
+            }
         }
     }
 

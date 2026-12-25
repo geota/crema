@@ -523,12 +523,6 @@ export class HistoryStore {
 	private bootJournal = new Set<string>();
 	/** Brews logged by hand that the store doesn't hold yet, and the row the journal has of each (#1331). */
 	private logged = new Map<string, StoredShot | null>();
-	/**
-	 * Shots this tab held when its store went missing under it: memory is now
-	 * their only copy, newer than the old copy or a snapshot. A recovery writes
-	 * them into the store it fills (F1).
-	 */
-	private orphaned = new Set<string>();
 
 	/** Which backend the rows go to. `booting` until the boot decides. */
 	private mode: 'booting' | 'idb' | 'legacy' | 'blocked' = 'booting';
@@ -940,7 +934,6 @@ export class HistoryStore {
 		// What this tab holds is in no store now: closing the tab would lose it.
 		const held = this.shots.map((s) => s.id);
 		this.block('lost', errorText(e));
-		for (const id of held) this.orphaned.add(id);
 		this.markUnsaved(held);
 	}
 
@@ -966,17 +959,14 @@ export class HistoryStore {
 
 	/**
 	 * Before loading a store that replaced a lost one: what this tab knew of
-	 * the lost store no longer holds, and the shots it held there are written
-	 * over the recovered rows. Their ids, for {@link loadFromDb}.
+	 * the lost store no longer holds. With none of its shots known as stored,
+	 * the load writes each over the recovered rows ({@link loadFromDb}).
 	 */
-	private forgetLostStore(): Set<string> {
-		const mine = new Set(this.orphaned);
-		this.orphaned.clear();
+	private forgetLostStore(): void {
 		this.loadedShots.clear();
 		this.stored.clear();
 		this.summaries.clear();
 		this.written.clear();
-		return mine;
 	}
 
 	/** Write the `done` marker, or keep owing it and say so (S5). */
@@ -1169,13 +1159,10 @@ export class HistoryStore {
 
 	/**
 	 * The rows from `crema-history`, with what arrived meanwhile; then the
-	 * view's details. After a loss (`afterLoss`): `mine` are shots this tab held
-	 * that are written over the store's rows.
+	 * view's details. `afterLoss`: from a store that replaced a lost one
+	 * ({@link forgetLostStore}).
 	 */
-	private async loadFromDb({
-		mine = new Set<string>(),
-		afterLoss = false
-	}: { mine?: ReadonlySet<string>; afterLoss?: boolean } = {}): Promise<void> {
+	private async loadFromDb({ afterLoss = false }: { afterLoss?: boolean } = {}): Promise<void> {
 		const db = this.db!;
 		let records: RowRecord[];
 		try {
@@ -1190,6 +1177,7 @@ export class HistoryStore {
 			else this.block('unavailable', errorText(e));
 			return;
 		}
+		const before = new Set(this.stored);
 		const loadedRows: StoredShot[] = [];
 		for (const rec of records) {
 			const { shot, summary } = shotOfRow(rec);
@@ -1202,10 +1190,10 @@ export class HistoryStore {
 		// 8 and 9: what an old tab put in the old copy since.
 		const late = await this.lateRows(loadedRows).catch(() => null);
 		// After the last await: rows made here during the load stay, and lead.
-		// They're written next, journalled or not.
-		// And rows held here when a lost store went (`mine`), over what a
-		// recovery put in.
-		const made = this.shots.filter((s) => !this.stored.has(s.id) || mine.has(s.id));
+		// They're written next, journalled or not: over a row the owner took
+		// from the journal first, which has no curve, and after a loss over
+		// what a recovery put in.
+		const made = this.shots.filter((s) => !before.has(s.id));
 		const madeIds = new Set(made.map((s) => s.id));
 		if (afterLoss) {
 			// What isn't written from here now has the store's copy, or was deleted.
@@ -1711,12 +1699,12 @@ export class HistoryStore {
 		this.journal = sqliteJournal(next.storage);
 		this.listenToClient(next);
 		historyBags()?.follow(next.client);
-		const mine = this.forgetLostStore();
+		this.forgetLostStore();
 		this.mode = 'booting';
 		this.healthState = 'loading';
 		this.oldCopyInfo = null;
 		if (!(await this.openSqlite(db))) return false;
-		await this.loadFromDb({ mine, afterLoss: true });
+		await this.loadFromDb({ afterLoss: true });
 		this.recordHeldJournal(db);
 		await this.flushed();
 		this.lastFill = { restored: 0, notRestored: 0 };
@@ -2927,13 +2915,13 @@ export class HistoryStore {
 				return false;
 			}
 			this.writeMarker(this.now(), rows);
-			const mine = this.forgetLostStore();
+			this.forgetLostStore();
 			this.db?.close();
 			this.db = db;
 			this.mode = 'booting';
 			this.healthState = 'loading';
 			this.oldCopyInfo = null;
-			await this.loadFromDb({ mine, afterLoss: true });
+			await this.loadFromDb({ afterLoss: true });
 			// The rows are in; each one the recovered store holds no curve for
 			// takes the archive's (#420 S1).
 			await this.flushed();
