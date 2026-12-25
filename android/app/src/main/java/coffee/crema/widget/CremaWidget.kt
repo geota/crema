@@ -153,11 +153,11 @@ private fun Small(view: WidgetView, panel: WidgetPanel, colors: WidgetColors) {
     val tone = colors.tone(view.tone)
     // The state is said first, so the eyebrow leads.
     if (panel.eyebrow.isNotEmpty()) Eyebrow(panel.eyebrow, colors.quiet)
-    if (panel.title.isNotEmpty()) Words(panel.title, tone, 15.sp, weight = FontWeight.Medium)
+    if (panel.title.isNotEmpty()) Words(panel.title, tone, 15.sp, weight = FontWeight.Medium, lines = 2)
     if (panel.timer || panel.amount.isNotEmpty()) {
         Row(verticalAlignment = Alignment.Bottom) { Running(view, panel, colors, 20.sp, 14.sp) }
     }
-    panel.lines.forEach { Words(it, colors.quiet, 11.sp, FontFamily.Monospace) }
+    Lines(panel, colors)
     if (panel.bar) {
         Spacer(GlanceModifier.height(4.dp))
         Bar(view, tone, colors)
@@ -170,13 +170,13 @@ private fun androidx.glance.layout.ColumnScope.Panel(view: WidgetView, panel: Wi
     val headed = panel.eyebrow.isNotEmpty()
     Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         if (headed) Eyebrow(panel.eyebrow, if (view.tone == WidgetTone.Normal) colors.quiet else tone)
-        else Words(panel.title, tone, 15.sp, weight = FontWeight.Medium)
+        else Words(panel.title, tone, 15.sp, weight = FontWeight.Medium, lines = 2)
         if (panel.corner.isNotEmpty()) {
             Spacer(GlanceModifier.defaultWeight())
             Words(panel.corner, colors.quiet, 11.sp, FontFamily.Monospace)
         }
     }
-    if (headed && panel.title.isNotEmpty()) Words(panel.title, tone, 15.sp, weight = FontWeight.Medium)
+    if (headed && panel.title.isNotEmpty()) Words(panel.title, tone, 15.sp, weight = FontWeight.Medium, lines = 2)
     if (panel.name.isNotEmpty()) Words(panel.name, colors.text, 19.sp, FontFamily.Serif)
     if (panel.value.isNotEmpty()) {
         // Two weights and an arrow are longer than a time.
@@ -200,7 +200,7 @@ private fun androidx.glance.layout.ColumnScope.Panel(view: WidgetView, panel: Wi
         Bar(view, if (panel.timer) colors.amount else tone, colors)
         Spacer(GlanceModifier.height(4.dp))
     }
-    panel.lines.forEach { Words(it, colors.quiet, 11.sp, FontFamily.Monospace) }
+    Lines(panel, colors)
     if (panel.buttons.isNotEmpty()) {
         Spacer(GlanceModifier.defaultWeight())
         Row {
@@ -210,6 +210,13 @@ private fun androidx.glance.layout.ColumnScope.Panel(view: WidgetView, panel: Wi
             }
         }
     }
+}
+
+/** One line alone, a reason say, may wrap. */
+@Composable
+private fun Lines(panel: WidgetPanel, colors: WidgetColors) {
+    val most = if (panel.lines.size == 1) 2 else 1
+    panel.lines.forEach { Words(it, colors.quiet, 11.sp, FontFamily.Monospace, lines = most) }
 }
 
 /** The running clock and the amount beside it. */
@@ -255,8 +262,8 @@ private fun Bar(view: WidgetView, color: GlanceColor, colors: WidgetColors) {
 private fun Eyebrow(text: String, color: GlanceColor) = Words(text, color, 11.sp, weight = FontWeight.Bold)
 
 @Composable
-private fun Words(text: String, color: GlanceColor, size: TextUnit, family: FontFamily? = null, weight: FontWeight? = null) {
-    Text(text, maxLines = 1, style = TextStyle(color = color, fontSize = size, fontFamily = family, fontWeight = weight))
+private fun Words(text: String, color: GlanceColor, size: TextUnit, family: FontFamily? = null, weight: FontWeight? = null, lines: Int = 1) {
+    Text(text, maxLines = lines, style = TextStyle(color = color, fontSize = size, fontFamily = family, fontWeight = weight))
 }
 
 @Composable

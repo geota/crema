@@ -696,7 +696,7 @@ fn powering(s: &WidgetSnapshot, power: &WidgetPower, now_ms: i64) -> WidgetView 
     } else if now_ms - power.at_ms < CONNECT_SLOW_MS {
         "connecting"
     } else {
-        "still trying to connect"
+        "still trying"
     };
     let far = "out of range or off";
     let why = power.why.as_str();
@@ -1657,7 +1657,7 @@ mod tests {
         assert_eq!(acts(&v.large), vec![]);
         assert_eq!(v.redraw_at_ms, Some(NOW + CONNECT_SLOW_MS));
         let v = view(&s, NOW + CONNECT_SLOW_MS);
-        assert_eq!(v.medium.lines, ["still trying to connect"]);
+        assert_eq!(v.medium.lines, ["still trying"]);
         // The app that asked died: no "Waking…" for good.
         assert_eq!(v.redraw_at_ms, Some(NOW + WAKING_MAX_MS));
         assert_eq!(view(&s, NOW + WAKING_MAX_MS).medium.title, "Not connected");
