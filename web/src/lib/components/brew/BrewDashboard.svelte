@@ -811,9 +811,13 @@
 	});
 	/** The armed recipe with this cup's values in it: where Save puts them (#1390). */
 	const recipeToSave = $derived.by(() => {
-		const id = app?.localRecipeView?.recipeId;
-		const doc = id ? getRecipeStore().doc(id) : null;
-		return doc ? (app?.recipeToSave(doc) ?? null) : null;
+		// A typed dose needs no run: the recipe only has to be picked (#1215).
+		for (const id of new Set([app?.localRecipeView?.recipeId, selection.runnerRecipe?.id])) {
+			const doc = id ? getRecipeStore().doc(id) : null;
+			const save = doc ? (app?.recipeToSave(doc) ?? null) : null;
+			if (save) return save;
+		}
+		return null;
 	});
 	const savePlan = (toProfile: boolean) =>
 		quickSavePlan({
@@ -846,6 +850,16 @@
 		pickCopy: (copy, make) => {
 			const plan = loadSaved(copy.id, copy.name, SaveOrigin.QuickControls, make);
 			return plan.load ? null : (plan.note ?? '');
+		},
+		pickRecipeCopy: (id, _name, from) => {
+			let held: string | null = null;
+			// The copy has the dose now: leaving `from` loses nothing.
+			app?.brewDoseSavedAway(from);
+			if (!pickSavedRecipe(id, (message) => (held = message))) {
+				app?.brewDoseSavedAway(null);
+				return held ?? '';
+			}
+			return null;
 		}
 	};
 	/** The last Save's message: a newer Save replaces it, so an older Undo can't linger. */
@@ -853,6 +867,8 @@
 
 	/** Tell the core what a Save, or its Undo, left in the armed recipe. */
 	async function recipeStored(doc: RecipeRow, cup: unknown, undo: boolean): Promise<void> {
+		// With no run armed, the core has the recipe from the pick alone.
+		if (!(cup as { runId?: string } | null)?.runId) return;
 		const refused = await app?.recipeSaved(doc, shotProfiles(JSON.stringify(doc)), cup, undo);
 		if (refused) toast.info(refused);
 	}
@@ -870,7 +886,7 @@
 				(
 					await promptDialog({
 						title: asNew ? 'Save as new profile' : 'Save a copy',
-						message: 'Profile name:',
+						message: plan.recipe?.copy ? 'Recipe name:' : 'Profile name:',
 						initialValue: plan.copyNameSeed,
 						confirmLabel: 'Save'
 					})
@@ -906,7 +922,8 @@
 		} else if (loadNow) {
 			quickSaveToast = toast.action(result.message, 'Load now', () => {
 				quickSaveToast = null;
-				loadProfile(loadNow.profileId);
+				if ('recipeId' in loadNow) pickBrewRecipe(loadNow.recipeId);
+				else loadProfile(loadNow.profileId);
 			});
 		} else {
 			toast.success(result.message);
@@ -962,6 +979,20 @@
 		toast.action(`${item.label} ${item.value} reset`, 'Undo', () => {
 			if (!cupOwns(item.field)) void app?.setCupValue(item.field, before);
 		});
+	}
+	/** Type this cup's dose for the hand brew, or end it; the core's refusal is a message. */
+	async function setBrewDose(recipeId: string, g: number | null, keepWater?: boolean): Promise<boolean> {
+		const refused = await app?.setBrewDose(recipeId, g, keepWater);
+		if (refused) toast.info(refused);
+		return !refused;
+	}
+	/** ↺ on the hand brew's typed dose, with Undo (the core's). */
+	async function resetBrewDose(): Promise<void> {
+		const item = app?.cupView?.brewItem;
+		const id = selection.runnerRecipe?.id ?? app?.localRecipeView?.recipeId;
+		if (!item || !id) return;
+		if (!(await setBrewDose(id, null))) return;
+		toast.action(`${item.label} ${item.value} reset`, 'Undo', () => void app?.undoCupEnd());
 	}
 	/** Reset all of this cup's changes, with Undo (the core's). */
 	function resetAllCup(): void {
@@ -1651,7 +1682,7 @@
 		onRecipes && stoppable && recipeSteps.steps.some((s) => s.kind === StepKindName.Shot)
 	);
 	/** This cup's changes are an espresso shot's: a recipe with no Shot step doesn't use them. */
-	const cupChipShown = $derived(!manual || recipeSteps.steps.some((s) => s.kind === StepKindName.Shot));
+	const cupChipShown = $derived(!manual || app?.cupView?.brewItem != null || recipeSteps.steps.some((s) => s.kind === StepKindName.Shot));
 	/**
 	 * The live run's own shot, finished: its curve stays under the step card,
 	 * where there is room. After a start stopped before it poured there is none:
@@ -1680,13 +1711,22 @@
 	/** "15 g · 250 g water · 100 °C · ~3:00" for a recipe. */
 	function recipeMeta(r: BrewRecipe): string {
 		const sum = recipeSummary(r);
-		const parts = [recipeWeight(sum?.doseG ?? r.doseG), `${recipeWeight(sum?.waterG ?? r.waterG)} water`];
+		const own = headerDose && selection.runnerRecipe?.id === r.id ? headerDose : null;
+		const parts = [recipeWeight(own?.g ?? sum?.doseG ?? r.doseG), `${recipeWeight(own?.waterG ?? sum?.waterG ?? r.waterG)} water`];
 		const temp = sum ? sum.tempC : r.tempC;
 		if (temp != null) parts.push(prefs.tempUnit === 'C' ? `${Math.round(temp)} °C` : formatTemp(temp, prefs.tempUnit));
 		const est = recipeEstimateLabel(r);
 		if (est) parts.push(`~${est}`);
 		return parts.join(' · ');
 	}
+
+	/** This cup's own dose for the picked recipe's hand brew, armed or not (#1215). */
+	const headerDose = $derived.by(() => {
+		const r = onRecipes ? selection.runnerRecipe : null;
+		if (!r) return null;
+		const view = recipeRun.view?.recipeId === r.id && recipeRun.view.runId != null ? recipeRun.view : recipeRun.ready(r.id);
+		return view?.brewDose ?? null;
+	});
 
 	/** The Profile block in Manual. */
 	const recipeHeader = $derived.by<RecipeHeader | null>(() => {
@@ -2785,6 +2825,7 @@
 		saveLabel={quickSave.label}
 		saveEnabled={quickSave.enabled}
 		onReset={resetCupItem}
+		onResetBrew={resetBrewDose}
 		onResetAll={resetAllCup}
 		onSave={() => void runSave()}
 		onSaveGrind={saveBrewGrind}
@@ -3039,6 +3080,7 @@
 							onTare={tapTareManual}
 							dose={runnerDose}
 							steam={runnerSteam}
+							onBrewDose={(id, g, keep) => void setBrewDose(id, g, keep)}
 							phone
 						/>
 					{:else}
@@ -3273,7 +3315,9 @@
 				onBeanLibrary={() => void goto(resolve('beans'))}
 				onOpenQuick={() => quickSheetOpen = true}
 			/>
-			{@render cupChip()}
+			{#if cupChipShown && app?.cupView?.chip}
+				<div class="cup-chip-row">{@render cupChip()}</div>
+			{/if}
 
 			{#if manual && !recipeShot}
 				<!-- Manual (brew modes §3): the guided brew in the dashboard's frame. -->
@@ -3291,6 +3335,7 @@
 					tareFlash={tarePulse}
 					dose={runnerDose}
 					steam={runnerSteam}
+					onBrewDose={(id, g, keep) => void setBrewDose(id, g, keep)}
 					chart={recipeCurve ? chartPanel : undefined}
 				/>
 				{:else}
@@ -3586,6 +3631,9 @@
 {/if}
 
 <style>
+	.cup-chip-row {
+		padding: 12px 28px 0;
+	}
 	/* The phone screen (Android `PhoneBrewScreen`): the strip on top, the foot
 	   pinned above the tab bar, and the cards scroll between them. */
 	/* The weight tile's "weighed" tag (#666): a dose the dose scale held steady. */
