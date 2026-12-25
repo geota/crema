@@ -15,10 +15,12 @@
  * - **The marker** in `localStorage`, a copy: a stale one is corrected, and one
  *   that can't be saved changes nothing.
  *
- * A folder or a finished file that no record names proves nothing. Records
- * that can't be read say nothing either, marker or not: `history.db` may be
- * the history, so the caller takes neither an older file nor the older store.
- * Only a browser with no private file system at all has no `history.db`.
+ * A folder or a finished file that no record names proves nothing. When either
+ * durable record can't be read, it may name a newer history than the rest do,
+ * so nothing can be told, whatever the marker and the other one say: the
+ * caller takes neither an older file nor the older store. The older store is
+ * right only where both were read and name nothing, or where the browser has
+ * no private file system at all, and so no `history.db`.
  */
 import { DONE_RECORD_NAME, PUBLISHED_PREFIX } from './names.js';
 import { doneRecordText, parseDoneRecord, readMarker, type Marker, type MarkerStorage } from './marker.js';
@@ -47,11 +49,18 @@ export function publishedName(id: HistoryId): string {
 	return `${PUBLISHED_PREFIX}${id.poolGeneration}-${id.generation}`;
 }
 
-/** The history an OPFS root entry's name publishes, or null for any other entry. */
+/** A pool's repair generation is a `u32` in the engine. */
+const MAX_FOLDER = 0xffff_ffff;
+
+/**
+ * The history an OPFS root entry's name publishes, or null for any other
+ * entry: only the numbers a folder and a file (`generationOf`) can have.
+ */
 export function parsePublishedName(name: string): HistoryId | null {
 	if (!name.startsWith(PUBLISHED_PREFIX)) return null;
-	const m = /^(0|[1-9][0-9]{0,9})-(0|[1-9][0-9]{0,9})$/.exec(name.slice(PUBLISHED_PREFIX.length));
-	return m ? { poolGeneration: Number(m[1]), generation: Number(m[2]) } : null;
+	const m = /^(0|[1-9][0-9]{0,9})-(0|[1-9][0-9]{0,5})$/.exec(name.slice(PUBLISHED_PREFIX.length));
+	if (!m || Number(m[1]) > MAX_FOLDER) return null;
+	return { poolGeneration: Number(m[1]), generation: Number(m[2]) };
 }
 
 /** This window has no private file system: a private one in Firefox or Safari, or storage switched off. */
@@ -93,25 +102,36 @@ export type Records =
 			/** The history they name, or null when they name none. */
 			top: HistoryId | null;
 	  }
-	| { kind: 'failed'; error: string }
+	/** One or both can't be read. `top`: the history the other names, if it does; the unread one may name a newer. */
+	| { kind: 'failed'; error: string; top: HistoryId | null }
 	| { kind: 'noFiles'; error: string };
 
-/** Reads both durable records; `null` is a browser without OPFS, which has none. */
+type Read<T> = { ok: true; value: T } | { ok: false; error: unknown };
+
+async function attempt<T>(read: () => Promise<T>): Promise<Read<T>> {
+	try {
+		return { ok: true, value: await read() };
+	} catch (error) {
+		return { ok: false, error };
+	}
+}
+
+/** Reads both durable records, each whether or not the other can be; `null` is a browser without OPFS, which has none. */
 export async function readRecords(reader: RecordReader | null): Promise<Records> {
 	if (!reader) return { kind: 'read', published: [], done: null, torn: false, top: null };
-	let names: string[];
-	let text: string | null;
-	try {
-		names = await reader.names();
-		text = await reader.doneRecord();
-	} catch (e) {
-		if (e instanceof NoPrivateFiles) return { kind: 'noFiles', error: e.message };
-		return { kind: 'failed', error: (e as Error)?.name ?? String(e) };
-	}
-	const published = names.map(parsePublishedName).filter((id): id is HistoryId => id !== null);
+	const names = await attempt(() => reader.names());
+	const record = await attempt(() => reader.doneRecord());
+	const published = (names.ok ? names.value : []).map(parsePublishedName).filter((id): id is HistoryId => id !== null);
+	const text = record.ok ? record.value : null;
 	const parsed = text === null ? null : parseDoneRecord(text);
 	const done = parsed && { poolGeneration: parsed.poolGeneration, generation: parsed.generation };
-	return { kind: 'read', published, done, torn: text !== null && !done, top: newest(done ? [...published, done] : published) };
+	const top = newest(done ? [...published, done] : published);
+	if (names.ok && record.ok) return { kind: 'read', published, done, torn: text !== null && !done, top };
+	const errors = [names, record].flatMap((r) => (r.ok ? [] : [r.error]));
+	// One that answered, or failed another way, had a private file system to read.
+	if (errors.length === 2 && errors.every((e) => e instanceof NoPrivateFiles)) return { kind: 'noFiles', error: (errors[0] as Error).message };
+	const e = errors[0] as Error | undefined;
+	return { kind: 'failed', error: e instanceof NoPrivateFiles ? e.message : (e?.name ?? String(e)), top };
 }
 
 export type Found =
@@ -123,8 +143,8 @@ export type Found =
 	| { kind: 'none' }
 	/** No private file system in this window, and no marker: there is no `history.db` here. */
 	| { kind: 'noFiles'; error: string }
-	/** The durable records can't be read: there may be a history, and `marked` (the marker's) may be an older one. */
-	| { kind: 'unknown'; error: string; marked: HistoryId | null };
+	/** The durable records can't be read: there may be a history, and `known`, the newest the rest name, may be an older one. */
+	| { kind: 'unknown'; error: string; known: HistoryId | null };
 
 /** Which file is the history. Writes nothing. */
 export async function findHistory(storage: MarkerStorage, reader: RecordReader | null): Promise<Found> {
@@ -133,8 +153,10 @@ export async function findHistory(storage: MarkerStorage, reader: RecordReader |
 	const m: Marker | null = readMarker(storage);
 	const marked = m?.state === 'done' ? { poolGeneration: m.poolGeneration, generation: m.generation } : null;
 	if (records.kind === 'noFiles' && !marked) return records;
-	if (records.kind !== 'read') return { kind: 'unknown', error: records.error, marked };
-	if (records.top && (!marked || isNewer(records.top, marked))) return { kind: 'history', id: records.top, by: 'durable' };
+	if (records.kind === 'noFiles') return { kind: 'unknown', error: records.error, known: marked };
+	const durable = records.top && (!marked || isNewer(records.top, marked)) ? records.top : null;
+	if (records.kind === 'failed') return { kind: 'unknown', error: records.error, known: durable ?? marked };
+	if (durable) return { kind: 'history', id: durable, by: 'durable' };
 	if (marked) return { kind: 'history', id: marked, by: 'marker' };
 	return records.torn ? { kind: 'search' } : { kind: 'none' };
 }

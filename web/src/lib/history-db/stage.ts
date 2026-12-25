@@ -180,8 +180,8 @@ export async function chooseStage(d: StageDeps, captures?: { attach(sink: FlipCa
 async function recorded(d: StageDeps): Promise<{ choice: StageChoice | null; found: Awaited<ReturnType<typeof findHistory>> }> {
 	const found = await findHistory(d.storage, d.records);
 	const marker = readMarker(d.storage);
-	// There may be a history, and the marker may name an older one.
-	if (found.kind === 'unknown') return { found, choice: unavailable(d, `records:${found.error}`, marker, undefined, found.marked ?? undefined) };
+	// There may be a history, and what could be read may name an older one.
+	if (found.kind === 'unknown') return { found, choice: unavailable(d, `records:${found.error}`, marker, undefined, found.known ?? undefined) };
 	if (found.kind !== 'history') return { found, choice: null };
 	if (found.by === 'marker') return { found, choice: stage2(d, found.id, 'marker', marker) };
 	const m: Marker = { state: 'done', ...found.id, at: d.now(), rebuilt: 'doneRecord' };
