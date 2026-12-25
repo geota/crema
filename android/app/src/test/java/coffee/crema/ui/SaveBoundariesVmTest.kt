@@ -97,7 +97,13 @@ class SaveBoundariesVmTest {
         return dose
     }
 
-    private fun MainViewModel.bean(id: String) = VmHarness.ownState(this).beans.single { it.id == id }
+    /** Once every shot that takes from a bag has: the row and the bags change as it lands (X70). */
+    private fun MainViewModel.landed(): MainViewModel = apply {
+        VmHarness.idleUntil("the shots to land") { !VmHarness.library(this).historyStoreForTest.bagsWait() }
+        VmHarness.idle()
+    }
+
+    private fun MainViewModel.bean(id: String) = VmHarness.ownState(landed()).beans.single { it.id == id }
     private fun MainViewModel.customs() = ui.value.profiles.filter { it.source == "custom" }
     private fun MainViewModel.messages() = ui.value.userMessages
 
@@ -567,7 +573,7 @@ class SaveBoundariesVmTest {
         }
         apply(vm, bridge.onNotification(NotificationSource.DE1_STATE, byteArrayOf(2, 0), (1_000 + 250 * 49).toULong()))
         VmHarness.idleUntil("the shot to be recorded", 5_000) { VmHarness.rows(vm).isNotEmpty() }
-        val shot = VmHarness.whole(vm, VmHarness.rows(vm).first().id)
+        val shot = VmHarness.whole(vm, VmHarness.rows(vm.landed()).first().id)
         assertEquals("a", shot.bean?.beanId, "the bag at the start")
         assertEquals("Bag a", shot.bean?.name)
         assertEquals(listOf("light"), shot.tags, "the tags of the start's bag")

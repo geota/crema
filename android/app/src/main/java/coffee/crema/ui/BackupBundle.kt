@@ -1,5 +1,8 @@
 package coffee.crema.ui
 
+import coffee.crema.beans.BagWeightSet
+import coffee.crema.beans.savedOver
+import coffee.crema.beans.setsFor
 import coffee.crema.core.Bean
 import coffee.crema.core.CommonSettings
 import coffee.crema.core.MaintenanceState
@@ -156,7 +159,22 @@ internal class BackupSnapshot(
      *  at (#1033 D), its write mark first (a mark never newer than the rows):
      *  the stream's first walk is this one. Blocking. */
     fun openWalk() = synchronized(this) {
-        if (opened == null) opened = base.writeMark() to base.openWalk()
+        if (opened == null) {
+            val mark = base.writeMark()
+            val walk = base.openWalk()
+            opened = mark to walk
+            bagWeights = walk.bagWeights()
+        }
+    }
+
+    /** The bags' weights at the walk's cut: a shot in it is out of its bag, and one after it isn't (X70). */
+    private var bagWeights: List<coffee.crema.core.HistoryBag>? = null
+
+    /** Every bag, tombstones too, with its weight as the shots here left it. */
+    fun beans(): List<Bean> {
+        val rows = state.beans.withTombstones()
+        val held = synchronized(this) { bagWeights } ?: return rows
+        return rows.savedOver(rows, rows.setsFor(held.map { BagWeightSet(it.beanId, it.remaining, it.bagSize) }))
     }
 
     /** Close a walk [openWalk] opened that no stream took. */
@@ -304,7 +322,7 @@ internal fun backupEnvelope(snap: BackupSnapshot, json: Json): JsonObject {
         replayPrimary = false,
     )
     // Bag tombstones too (#488 review S5): a restore keeps a bag deleted here deleted.
-    val beans = rowStrings(s.beans.withTombstones()) { json.encodeToString(Bean.serializer(), it) }
+    val beans = rowStrings(snap.beans()) { json.encodeToString(Bean.serializer(), it) }
     // Roaster tombstones too (#488 review SF1), as the bags'.
     val roasters = rowStrings(s.roasters.withTombstones()) { json.encodeToString(Roaster.serializer(), it) }
     // Grinder records (#488), archived and tombstones included: a `grinder`

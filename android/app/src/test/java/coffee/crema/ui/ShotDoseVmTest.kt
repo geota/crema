@@ -75,9 +75,15 @@ class ShotDoseVmTest {
         return vm
     }
 
-    private fun MainViewModel.remaining(id: String) = VmHarness.ownState(this).beans.single { it.id == id }.remaining
+    /** Once every shot that takes from a bag has: the row and the bags change as it lands (X70). */
+    private fun MainViewModel.landed(): MainViewModel = apply {
+        VmHarness.idleUntil("the shots to land") { !VmHarness.library(this).historyStoreForTest.bagsWait() }
+        VmHarness.idle()
+    }
 
-    private fun MainViewModel.row(id: String) = VmHarness.rows(this).single { it.id == id }
+    private fun MainViewModel.remaining(id: String) = VmHarness.ownState(landed()).beans.single { it.id == id }.remaining
+
+    private fun MainViewModel.row(id: String) = VmHarness.rows(landed()).single { it.id == id }
 
     /** Step the dose to [doseG] on the shot's detail and Save (X43). */
     private fun MainViewModel.setShotDose(id: String, doseG: Float): Boolean {

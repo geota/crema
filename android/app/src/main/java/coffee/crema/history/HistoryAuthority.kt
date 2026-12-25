@@ -40,6 +40,9 @@ internal class HistoryAuthority(
     /** `shot-series/`: a row this file holds still in the flat shape has its curve there. */
     private val series: SeriesFiles,
 ) {
+    /** Each bag's weight, which this file holds (X70). */
+    val bags = HistoryBags(db)
+
     private var sent = 0L
     private val noticeFlow = MutableSharedFlow<IndexNotice>(extraBufferCapacity = 256, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
@@ -87,7 +90,7 @@ internal class HistoryAuthority(
      * samples, null profile or null brew series keep the stored one (M10, the
      * backfill rule). [base]: the row to patch instead of the stored one (a
      * restore's own backup row). [fillProfile]: the profile when neither has
-     * one.
+     * one. A [shot] with a `debitNow` takes from its bag as it lands (X70).
      */
     class Write(val shot: StoredShot, val base: JsonObject? = null, val fillProfile: JsonObject? = null)
 
@@ -101,8 +104,14 @@ internal class HistoryAuthority(
      * what landed is named. Rows in [pulled] came from a Visualizer pull: a
      * new one whose Visualizer id another row holds isn't stored (N8), and
      * its id comes back.
+     *
+     * Once the bags are here only the store writes `bagDebit` (X70): what the
+     * shot says of it is ignored, and the row read back has the store's. With
+     * [whole] (a restore's rows) the bags are left alone and the row's own
+     * `bagDebit` stands.
      */
-    fun write(writes: List<Write>, pulled: Set<String> = emptySet()): Written = source.lock.withLock {
+    fun write(writes: List<Write>, pulled: Set<String> = emptySet(), whole: Boolean = false): Written = source.lock.withLock {
+        val theirs = !whole && bags.owned
         val ids = writes.map { it.shot.id }
         val here = db.now { it.get(ids) }.associate { it.id to parseRow(it.rowJson) }
         val flat = here.filterValues { !isNativeRow(it) }.keys.toList()
@@ -113,7 +122,9 @@ internal class HistoryAuthority(
             val id = w.shot.id
             val stored = here[id]
             val before = stored?.let { storedWhole(tables, series, id, it, flatHeavy[id]) }
-            val target = keepingStored(w.shot, before, w.fillProfile)
+            val asks = w.shot.debitNow
+            val given = keepingStored(w.shot, before, w.fillProfile).copy(debitNow = null)
+            val target = if (theirs && before != null) given.copy(bagDebitG = before.bagDebitG) else given
             // A recipe shot takes only its annotations and sync ids (#1034), unless a restore writes the backup's row whole.
             if (w.base == null && before != null && isRecipeRun(before.run)) {
                 recipeFactChange(before, target)?.let { throw CoreRowRefused("A recipe shot's recorded facts can't be edited: $it") }
@@ -121,9 +132,15 @@ internal class HistoryAuthority(
             val row = coreRow(tables, w.base ?: stored?.takeIf { isNativeRow(it) }, target)
             if (row.profileLeft) profileless += id
             targets[id] = row.target
-            HistoryRowIn(rowJson = row.raw, heavy = null, pulled = id in pulled)
+            HistoryRowIn(rowJson = if (asks == null || whole) row.raw else asking(row.raw, asks), heavy = null, pulled = id in pulled)
         }
-        val written = db.now { it.upsert(ins) }
+        val written = try {
+            db.now { if (whole) it.restoreBatch(ins) else it.upsert(ins) }
+        } catch (e: Exception) {
+            bags.readAgain()
+            throw e
+        }
+        bags.took(written.bags)
         val dups = written.duplicates.mapTo(HashSet()) { it.id }
         afterUpsert(db, ids)
         // Read back: the row as stored now. The core may relink its run, so that one field may move.
@@ -132,12 +149,27 @@ internal class HistoryAuthority(
         for ((id, target) in targets) {
             if (id in dups) continue
             val raw = checkNotNull(back[id]) { "Shot $id didn't land" }
-            coreRowMismatch(tables, raw, target, ignoreRun = true)?.let { error("Shot $id landed differently: $it") }
+            coreRowMismatch(tables, raw, target, ignoreRun = true, ignoreDebit = theirs)?.let { error("Shot $id landed differently: $it") }
             rows[id] = tables.decodeRow(raw)
         }
         send(written.change)
         Written(written, rows, profileless)
     }
+
+    /** A shot with no row used [doseG] of its bag: charged once, with a receipt (X70). Returns the bags it emptied. */
+    fun addDebit(shotId: String, beanId: String?, doseG: Float?): List<String> = source.lock.withLock {
+        val written = try {
+            db.now { it.addDebit(shotId, beanId, doseG) }
+        } catch (e: Exception) {
+            bags.readAgain()
+            throw e
+        }
+        bags.took(written.bags)
+        written.bags.emptied
+    }
+
+    /** Whether a row of [id] is here. */
+    fun holds(id: String): Boolean = db.now { it.get(listOf(id)) }.isNotEmpty()
 
     /** The live libraries (SPEC §5, §6): derived data the coffee scope, effective tags and method labels read. */
     fun setLive(live: HistoryLive) {

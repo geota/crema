@@ -60,7 +60,13 @@ class ShotRecordsVmTest {
         return vm
     }
 
-    private fun MainViewModel.bean(id: String) = VmHarness.ownState(this).beans.single { it.id == id }
+    /** Once every shot that takes from a bag has: the row and the bags change as it lands (X70). */
+    private fun MainViewModel.landed(): MainViewModel = apply {
+        VmHarness.idleUntil("the shots to land") { !VmHarness.library(this).historyStoreForTest.bagsWait() }
+        VmHarness.idle()
+    }
+
+    private fun MainViewModel.bean(id: String) = VmHarness.ownState(landed()).beans.single { it.id == id }
 
     /** The core's own test `ShotSample`; byte 17 is the frame number. */
     private fun sampleIn(frame: Int): ByteArray = intArrayOf(
@@ -173,14 +179,13 @@ class ShotRecordsVmTest {
         for (id in listOf("now", "older")) {
             vm.setShotBean(id, RemoteFixture.BEAN_P)
             VmHarness.idle()
-            val row = VmHarness.rows(vm).single { it.id == id }
+            val row = VmHarness.rows(vm.landed()).single { it.id == id }
             assertEquals(RemoteFixture.BEAN_P, row.bean?.beanId, "$id moved")
             assertEquals(0f, row.bagDebitG, "$id took nothing here")
             assertEquals(200f, vm.bean(RemoteFixture.BEAN_S).remaining, "$id: no coffee that doesn't exist")
             assertEquals(200f, vm.bean(RemoteFixture.BEAN_P).remaining, "$id: a remote never debits its own copy")
         }
         vm.setShotBean("older", null)
-        VmHarness.idle()
         assertEquals(200f, vm.bean(RemoteFixture.BEAN_P).remaining, "to no bag credits nothing either")
         assertNull(VmHarness.rows(vm).single { it.id == "older" }.bagDebitG, "no bag, no debit")
     }

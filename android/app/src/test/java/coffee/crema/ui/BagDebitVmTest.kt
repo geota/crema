@@ -105,7 +105,8 @@ class BagDebitVmTest {
         VmHarness.library(vm).mutateBean("b") { old.copy(name = "Renamed") }
         VmHarness.library(vm).editBeanLibrary { lib -> lib.copy(beans = listOf(old.copy(name = "Synced", bagSize = 0f))) }
         VmHarness.library(vm).persistLibrary()
-        VmHarness.idleUntil("the save") { libraryOnDisk().beans.single().name == "Synced" }
+        // A save moves the old file aside first: for a moment there is none.
+        VmHarness.idleUntil("the save") { runCatching { libraryOnDisk().beans.single().name }.getOrNull() == "Synced" }
         for (b in listOf(VmHarness.ownState(vm).beans.single(), libraryOnDisk().beans.single())) {
             assertEquals(182f, b.remaining)
             assertEquals(250f, b.bagSize)
@@ -125,12 +126,52 @@ class BagDebitVmTest {
         assertEquals(mapOf("b" to 182f, "gone" to 40f), libraryOnDisk().beans.associate { it.id to it.remaining })
     }
 
+    /** X70: a weight typed while a shot waits to be written would lose the shot's coffee, so it isn't set, and that is said. */
+    @Test
+    fun `a weight isn't set while a shot waits, nor is a backup made`() {
+        val vm = vmWith(listOf(bag("b", remaining = 200f, size = 250f)))
+        val history = VmHarness.library(vm).historyStoreForTest
+        coffee.crema.history.HistoryStore.faults += coffee.crema.history.MigrationFault.DISK_FULL
+        try {
+            vm.addManualBrew(brew("b", 18f))
+            VmHarness.idleUntil("the shot to wait") { history.bagsWait() && VmHarness.rows(vm).size == 1 }
+            val opened = VmHarness.ownState(vm).beans.single()
+            vm.updateBean("b", "", null, opened) { it.copy(name = "Renamed", remaining = 90f) }
+            VmHarness.idleUntil("the message") { "Still saving a shot. Try again in a moment." in vm.ui.value.userMessages }
+            assertEquals("Renamed" to 200f, VmHarness.ownState(vm).beans.single().let { it.name to it.remaining })
+            assertNull(VmHarness.backupBytes(vm), "no backup with half a shot")
+        } finally {
+            coffee.crema.history.HistoryStore.faults.clear()
+        }
+        VmHarness.onMain("the next save") { history.syncBags() }
+        assertEquals(182f, vm.remaining("b"))
+    }
+
+    /** X70: Undo of a grind, a rename and a pick are the library's own; the weight stays the store's through a restart. */
+    @Test
+    fun `what the library changes by itself moves no weight, across a restart`() {
+        val vm = vmWith(listOf(bag("b", remaining = 200f, size = 250f)))
+        vm.logBrew("b", 18f)
+        val opened = VmHarness.ownState(vm).beans.single()
+        vm.updateBean("b", "Example roaster", null, opened.copy(remaining = 200f)) { it.copy(name = "Renamed") }
+        VmHarness.onMain("the save") { VmHarness.library(vm).persistLibraryNow() }
+        assertEquals(182f, vm.remaining("b"))
+        store.clear()
+        VmHarness.idle()
+        // The library's file from before the shot, under the same store: its copy is old, the store is right.
+        val file = File(VmHarness.app().filesDir, LibraryStore.FILE_NAME)
+        file.writeText(file.readText().replace("182.0", "200.0"))
+        val next = VmHarness.build(store)
+        VmHarness.awaitStartupLoaded(next)
+        assertEquals("Renamed" to 182f, VmHarness.ownState(next.landed()).beans.single().let { it.name to it.remaining })
+    }
+
     @Test
     fun `Remaining and a size typed in the editor land`() {
         val vm = vmWith(listOf(bag("b", remaining = 200f, size = 250f)))
         val opened = VmHarness.ownState(vm).beans.single()
         vm.updateBean("b", "", null, opened) { it.copy(remaining = 90f, bagSize = 340f) }
-        VmHarness.idle()
+        VmHarness.idleUntil("the weight") { VmHarness.ownState(vm).beans.single().remaining == 90f }
         assertEquals(90f to 340f, VmHarness.ownState(vm).beans.single().let { it.remaining to it.bagSize })
     }
 
@@ -156,15 +197,22 @@ class BagDebitVmTest {
         assertEquals(90f to 250f, VmHarness.ownState(other).beans.single().let { it.remaining to it.bagSize })
     }
 
-    private fun MainViewModel.remaining(id: String) = VmHarness.ownState(this).beans.single { it.id == id }.remaining
+    /** Every shot has landed, and its bag with it (X70). */
+    private fun MainViewModel.landed(): MainViewModel = apply {
+        VmHarness.idleUntil("the shots to land") { !VmHarness.library(this).historyStoreForTest.bagsWait() }
+        VmHarness.idle()
+    }
 
-    private fun MainViewModel.shot(id: String) = VmHarness.rows(this).single { it.id == id }
+    private fun MainViewModel.remaining(id: String) = VmHarness.ownState(landed()).beans.single { it.id == id }.remaining
 
-    private fun MainViewModel.logBrew(beanId: String, doseG: Float, yieldG: Float? = 36f): StoredShot = addManualBrew(
-        LibraryController.ManualBrewInput(
-            method = "espresso", completedAtMs = 1_700_000_000_000, beanId = beanId, doseG = doseG, waterG = null,
-            yieldG = yieldG, grind = null, brewTempC = null, durationMs = 28_000, rating = null, notes = null, nextPlan = null,
-        ),
+    private fun MainViewModel.shot(id: String) = VmHarness.rows(landed()).single { it.id == id }
+
+    /** A logged brew, as the store has it. */
+    private fun MainViewModel.logBrew(beanId: String, doseG: Float, yieldG: Float? = 36f): coffee.crema.history.ShotRow = shot(addManualBrew(brew(beanId, doseG, yieldG)).id)
+
+    private fun brew(beanId: String, doseG: Float, yieldG: Float? = 36f) = LibraryController.ManualBrewInput(
+        method = "espresso", completedAtMs = 1_700_000_000_000, beanId = beanId, doseG = doseG, waterG = null,
+        yieldG = yieldG, grind = null, brewTempC = null, durationMs = 28_000, rating = null, notes = null, nextPlan = null,
     )
 
     @Test

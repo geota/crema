@@ -30,6 +30,24 @@ import kotlinx.serialization.json.putJsonObject
  * deserialise cleanly. Same file-JSON persistence pattern as the bean library.
  */
 
+/**
+ * A row that asks `history.db` to take coffee from its bag as it lands (X70):
+ * the core's `debitNow`. It travels with the row, through memory and the
+ * journal, until the store has answered; nothing stores or exports it.
+ * [doseG]: the dose of a row that has none itself.
+ */
+@Serializable
+data class DebitNow(val kind: Kind, val doseG: Float? = null) {
+    @Serializable
+    enum class Kind {
+        /** The shot was just made: it takes its dose, once. */
+        @kotlinx.serialization.SerialName("new") NEW,
+
+        /** Its bag or dose changed: the bags follow the difference. */
+        @kotlinx.serialization.SerialName("edit") EDIT,
+    }
+}
+
 /** One completed shot — a row in the History list. */
 @Serializable
 data class StoredShot(
@@ -49,6 +67,8 @@ data class StoredShot(
      * field and on a row with no bag. Mirrors core `StoredShot.bag_debit`.
      */
     override val bagDebitG: Float? = null,
+    /** Until `history.db` has taken it: what this row asks of its bag. */
+    override val debitNow: DebitNow? = null,
     /**
      * Brew's grind at capture (issue 15), or null when none was set: the grind
      * actually used for this shot, distinct from the bean's catalog

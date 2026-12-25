@@ -3,12 +3,19 @@ package coffee.crema.ui
 import coffee.crema.beans.BagWeightSet
 import coffee.crema.beans.LibraryStore
 import coffee.crema.beans.savedOver
+import coffee.crema.beans.setsFor
 import coffee.crema.beans.stampedFor
 import coffee.crema.core.Bean
 import coffee.crema.core.Container
 import coffee.crema.core.Grinder
+import coffee.crema.core.HistoryBag
+import coffee.crema.core.HistoryHeldBags
+import coffee.crema.core.HistoryLibraryBags
 import coffee.crema.core.Roaster
+import coffee.crema.history.BagChanges
 import coffee.crema.history.ShotRow
+import coffee.crema.history.historyBags
+import coffee.crema.history.sets
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -150,6 +157,60 @@ class UiStore(initial: MainUiState) {
     private var blockedOwner: RecipeOwner? = null
     private var stamp = LibraryStore.Snapshot(initial.libraryFile(), null, 0)
 
+    // The bags' weights are `history.db`'s (X70). Guarded by [libraryGate].
+    private var loaded = false
+    private var storeHoldsBags = false
+    private val arrived = LinkedHashMap<String, HistoryBag>()
+    private val left = LinkedHashSet<String>()
+
+    /** The bags and the id they were saved with, for the store to agree on: null while they can't be told. */
+    internal fun bagsForStore(): HistoryLibraryBags? = synchronized(libraryGate) {
+        if (!loaded || !stamp.readable || blocked || token != null) return null
+        storeHoldsBags = true
+        HistoryLibraryBags(stamp.bagsId, flow.value.beans.historyBags(), emptyList())
+    }
+
+    /** Whether the store has been given the bags: from then on a debit is its own. */
+    internal val bagsAreTheStores: Boolean get() = synchronized(libraryGate) { storeHoldsBags }
+
+    /** The bags that came or went and the store hasn't heard of, or null for none. */
+    internal fun bagChanges(): BagChanges? = synchronized(libraryGate) {
+        if (arrived.isEmpty() && left.isEmpty()) null else BagChanges(arrived.values.toList(), left.toList())
+    }
+
+    internal fun bagChangesLanded(changes: BagChanges) = synchronized(libraryGate) {
+        for (bag in changes.arrived) arrived.remove(bag.beanId, bag)
+        left.removeAll(changes.left.toSet())
+    }
+
+    private fun noteBags(before: List<Bean>, after: List<Bean>) {
+        val was = before.mapTo(HashSet()) { it.id }
+        val now = after.mapTo(HashSet()) { it.id }
+        for (bag in after.filter { it.id !in was }.historyBags()) {
+            arrived[bag.beanId] = bag
+            left.remove(bag.beanId)
+        }
+        for (id in was - now) {
+            arrived.remove(id)
+            left += id
+        }
+    }
+
+    /**
+     * The store's weights copied, and its id. Whether anything changed, to be
+     * saved. While a recipe cut owns the library nothing does: the cut's own
+     * copy, or the next one after it, has them.
+     */
+    internal fun copyWeights(held: HistoryHeldBags, atMs: Long): Boolean = synchronized(libraryGate) {
+        if (!loaded || blocked || token != null) return false
+        val rows = flow.value.beans.withTombstones()
+        val sets = rows.setsFor(held.sets())
+        if (sets.isEmpty() && stamp.bagsId == held.id) return false
+        if (sets.isNotEmpty()) flow.update { it.copy(beans = beanViewOf(rows.stampedFor(sets, atMs).savedOver(rows, sets))) }
+        stamp = stamp.copy(bagsId = held.id)
+        true
+    }
+
     internal class RecipeOwner internal constructor(var snapshot: LibraryStore.Snapshot, var flushed: Boolean)
 
     internal val recipeLibraryBlocked: Boolean get() = synchronized(libraryGate) { blocked || token != null }
@@ -167,13 +228,19 @@ class UiStore(initial: MainUiState) {
 
     internal fun installLibrary(snapshot: LibraryStore.Snapshot) = synchronized(libraryGate) {
         check(token == null && blockedOwner == null) { "Recipe capture owns the library" }
+        val before = flow.value.beans
         install(snapshot)
+        if (loaded) noteBags(before, flow.value.beans)
+        loaded = true
         blocked = snapshot.pending
     }
 
     internal fun resetLibraryStamp(snapshot: LibraryStore.Snapshot) = synchronized(libraryGate) {
         requireLibraryWritable()
         stamp = snapshot
+        storeHoldsBags = false
+        arrived.clear()
+        left.clear()
     }
 
     internal fun beginRecipeCut(): RecipeOwner = synchronized(libraryGate) {
@@ -224,6 +291,7 @@ class UiStore(initial: MainUiState) {
      * A refused recipe gate never invokes the ordinary row edit lambda. */
     fun edit(rows: (LibraryRows) -> LibraryRows, rest: (MainUiState) -> MainUiState = { it }) = synchronized(libraryGate) {
         requireLibraryWritable()
+        val before = flow.value.beans
         flow.update { current ->
             val edited = rows(LibraryRows(current.beans.forEdit(), current.roasters.forEdit(), current.grinders.forEdit(), current.containers.forEdit()))
             rest(current).copy(
@@ -233,6 +301,7 @@ class UiStore(initial: MainUiState) {
                 containers = containerViewOf((edited.containers as EditOf<Container>).rows),
             )
         }
+        if (flow.value.beans !== before) noteBags(before, flow.value.beans)
     }
 
     private fun MainUiState.keepingRowsOf(current: MainUiState): MainUiState =

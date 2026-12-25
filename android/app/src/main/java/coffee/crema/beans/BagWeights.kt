@@ -25,6 +25,14 @@ internal fun List<Bean>.savedOver(held: List<Bean>, sets: List<BagWeightSet> = e
     }
 }
 
+/** Those of [weights] that differ from what these bags have now; an untracked bag's missing weight is 0. */
+internal fun List<Bean>.setsFor(weights: List<BagWeightSet>): List<BagWeightSet> {
+    val here = filter { it.deletedAt == null }.associateBy { it.id }
+    return weights.filter { w ->
+        here[w.beanId]?.let { (it.remaining ?: 0f) != (w.remaining ?: 0f) || (it.bagSize ?: 0f) != (w.bagSize ?: 0f) } == true
+    }
+}
+
 /** These bags with those [sets] names stamped as edited at [atMs]. */
 internal fun List<Bean>.stampedFor(sets: List<BagWeightSet>, atMs: Long): List<Bean> {
     val ids = sets.mapTo(HashSet()) { it.beanId }

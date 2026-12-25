@@ -119,15 +119,20 @@ internal data class MigrationRecord(
     val duplicates: Int = 0,
 )
 
-/** A line of `history-pending.jsonl`: a row to put, or an id to delete, applied in order. */
+/** A line of `history-pending.jsonl`: a row to put, an aborted pull's coffee, or an id to delete, applied in order. */
 @Serializable
 internal data class JournalEntry(
     val put: StoredShot? = null,
     val delete: String? = null,
     /** A profile for [put]'s row only if the store has none ([flushHidden]'s fill): its brew series stays. */
     val fillProfile: JsonObject? = null,
+    /** Coffee an aborted pull used: no row, only its bag's weight ([HistoryStore.addDebit], X70). */
+    val debit: JournalDebit? = null,
 ) {
-    val id: String? get() = put?.id ?: delete
+    val id: String? get() = put?.id ?: debit?.shotId ?: delete
+
+    /** Takes from a bag, so it waits until the bags' weights are `history.db`'s at this open. */
+    val takes: Boolean get() = debit != null || put?.debitNow != null
 }
 
 /** What a load gave: the rows in view, newest first, and how many are hidden past the cap (none from P6a). */
@@ -1355,7 +1360,9 @@ class HistoryStore(
         if (!stage2.pending.exists()) return emptySet()
         val a = HistoryAuthority(generation, db, SqliteHistorySource.open(db, json, details), tables, series)
         return try {
-            mergePendingAuth(a)
+            // A line that takes from a bag stays: the weights here are copied already, so
+            // the file the upgrade made takes it once it is attached (X70).
+            mergePendingAuth(a, take = false)
         } catch (e: SimulatedCrash) {
             throw e
         } catch (e: Throwable) {
@@ -1377,24 +1384,39 @@ class HistoryStore(
         lastError = if (tooNew) "The shot history was written by a newer version of Crema: update the app to change it." else null
         lostChoices = null
         runCatching { lastLate = late.run(a, force = forceLate) }.onFailure { persistLine("late rows: ${it.message}") }
+        bagsReady(a)
         runCatching { mergePendingAuth(a) }.onFailure { persistLine("pending journal: ${it.message}") }
     }
 
-    /** Stage 2's journal, merged now `history.db` is back, in order, as P3a merges its own. */
-    private fun mergePendingAuth(a: HistoryAuthority): Set<String> {
+    /**
+     * Stage 2's journal, merged now `history.db` is back, in order, as P3a
+     * merges its own. An id with a line that takes from a bag waits whole,
+     * unless [take] and the bags are ready (X70); a line that ran before a
+     * kill takes nothing the second time. [only]: these ids' lines.
+     */
+    private fun mergePendingAuth(a: HistoryAuthority, take: Boolean = true, only: Set<String>? = null): Set<String> {
         if (!stage2.pending.exists()) return emptySet()
         val wrote = LinkedHashSet<String>()
         val entries = journalEntries()
-        val held = linesBehindRecipe(a, entries)
+        val takers = entries.filter { it.takes }.mapNotNullTo(HashSet()) { it.id }
+        val held = linesBehindRecipe(a, entries).toHashSet()
+        waitForBags = if (takers.isEmpty() || (take && bagsReady(a))) emptySet() else takers
+        held += waitForBags
+        if (only != null) entries.mapNotNullTo(held) { e -> e.id.takeIf { it !in only } }
+        // Until each has landed: a failure below leaves the journal whole.
+        val landing = waitForBags
+        waitForBags = takers
+        val emptied = ArrayList<String>()
         for (e in entries) {
             if (e.id in held) continue
             try {
                 diskFullForTest()
+                e.debit?.let { d -> emptied += a.addDebit(d.shotId, d.beanId, d.doseG) }
                 e.delete?.let { id -> a.deleteNow(listOf(id)).also { wrote += id } }
                 val row = e.put ?: continue
                 // The curve, in the line or in its series file, goes into the row now (#1262).
                 val samples = row.samples.ifEmpty { (series.peek(row.id) as? SeriesRead.Found)?.samples.orEmpty() }
-                a.write(listOf(HistoryAuthority.Write(row.copy(samples = samples), fillProfile = e.fillProfile)))
+                emptied += a.write(listOf(HistoryAuthority.Write(row.copy(samples = samples), fillProfile = e.fillProfile))).written.bags.emptied
                 wrote += row.id
             } catch (x: SimulatedCrash) {
                 throw x
@@ -1412,8 +1434,168 @@ class HistoryStore(
         }
         if (held.isNotEmpty()) retireLines(stage2.pending, entries.mapNotNullTo(HashSet()) { it.id } - held)
         else if (!stage2.pending.delete()) runCatching { SafeFile.write(stage2.pending, "", keepBackup = false) }
-        journaled = emptySet()
+        waitForBags = landing
+        journaled = if (only == null) emptySet() else journaled - only
+        if (take && takers.any { it !in held }) bagsMoved(a, emptied)
         return wrote
+    }
+
+    // ── The bags' weights, which history.db holds (X70) ──────────────────────
+
+    /** The bean library, set by its owner. None: rows that ask to take from a bag wait. */
+    @Volatile internal var bagLibrary: BagLibrary? = null
+
+    /** The bags' weights as `history.db` holds them, once they are ready at this open. */
+    internal val heldBags: coffee.crema.core.HistoryHeldBags? get() = auth?.bags?.held
+
+    /** The journal's ids whose lines wait for [bagsReady]. */
+    @Volatile private var waitForBags: Set<String> = emptySet()
+
+    /**
+     * Whether `history.db` holds the bags' weights, so a shot's row asks it to
+     * take ([DebitNow]) and nothing here works out a debit: from the switch to
+     * stage 2 on, whether or not the file can be written now.
+     */
+    val holdsBags: Boolean
+        get() = onStage2 || (mode == Mode.UNOPENED && stage2Enabled && !legacyOnlyForTest && stage2.state() is Stage2State.Done)
+
+    /**
+     * Whether [a] may take from a bag: once per open the library and the file
+     * agree on the weights first. Not while a recipe entry waits (its cut
+     * settles what an older version left half done, and does this itself), nor
+     * while the library can't be told.
+     */
+    private fun bagsReady(a: HistoryAuthority): Boolean {
+        if (a.bags.ready) return true
+        if (tooNew || recipeBacklog()) return false
+        try {
+            a.source.lock.withThreadLock {
+                val changes = bagLibrary?.changes()
+                val library = bagLibrary?.bags() ?: return false
+                a.bags.reconcile(library)
+                // The library as just given has them.
+                changes?.let { bagLibrary?.changesLanded(it) }
+            }
+        } catch (e: Exception) {
+            persistLine("the bags' weights: ${e.message}")
+            return false
+        }
+        bagsMoved(a, emptyList())
+        landWaitingLines(a)
+        return true
+    }
+
+    /** The journal's lines that waited for the bags, now they are ready. */
+    private fun landWaitingLines(a: HistoryAuthority) {
+        val ids = waitForBags
+        if (ids.isEmpty() || !a.bags.ready) return
+        runCatching { mergePendingAuth(a, only = ids) }.onFailure {
+            if (it is SimulatedCrash) throw it
+            persistLine("pending journal: ${it.message}")
+            return
+        }
+        // A row whose lines ended in its delete is gone now; one in memory is written by the next flush.
+        val gone = ids.filter { it in deleting && !latest.containsKey(it) && !a.holds(it) }
+        for (id in gone) forgetMemory(id)
+        deleting.removeAll(gone.toSet())
+        if (gone.isNotEmpty()) bumpVersion()
+    }
+
+    /** The library copies the weights [a] holds now. Never waits. */
+    private fun bagsMoved(a: HistoryAuthority, emptied: List<String>) {
+        a.bags.held?.let { bagLibrary?.copy(it, emptied) }
+    }
+
+    /** Bags new to the library go in before a shot takes from one; with [left], those deleted from it go too. */
+    private fun landBagChanges(a: HistoryAuthority, left: Boolean) {
+        val changes = bagLibrary?.changes()?.let { if (left) it else it.copy(left = emptyList()) } ?: return
+        if (changes.arrived.isEmpty() && changes.left.isEmpty()) return
+        a.source.lock.withThreadLock { a.bags.change(changes.arrived, changes.left) }
+        bagLibrary?.changesLanded(changes)
+    }
+
+    /** Memory's rows that wait to take from a bag, written now. */
+    private fun landTakers(): Boolean {
+        val rows = latest.values.filter { it.debitNow != null && it.id !in deleting }
+        return rows.isEmpty() || upsertLocked(rows)
+    }
+
+    /**
+     * The library changed or has just loaded: the two agree on the bags, what
+     * waited for that lands, and bags that came or went go to the store.
+     */
+    internal suspend fun syncBags() {
+        if (!onStage2) return
+        lockedOnIo {
+            val a = auth?.takeIf { mode == Mode.AUTH } ?: return@lockedOnIo
+            if (!bagsReady(a)) return@lockedOnIo
+            landWaitingLines(a)
+            // A deleted bag's own shots first.
+            if (landTakers()) runCatching { landBagChanges(a, left = true) }.onFailure { persistLine("the bags' weights: ${it.message}") }
+            refreshReads()
+        }
+    }
+
+    /** The library's file has the weights of the store [id]. */
+    internal suspend fun confirmBags(id: String) {
+        if (auth?.bags?.unconfirmed(id) != true) return
+        lockedOnIo {
+            val a = auth?.takeIf { mode == Mode.AUTH } ?: return@lockedOnIo
+            runCatching { a.source.lock.withThreadLock { a.bags.confirm(id) } }.onFailure { persistLine("the bags' weights: ${it.message}") }
+        }
+    }
+
+    /** Weights someone set. A shot still to be written would come off them later, so it goes first or they aren't set. */
+    internal suspend fun setBags(edits: List<BagWeightEdit>): BagsSet = lockedOnIo {
+        ensureOpenLocked()
+        val a = auth?.takeIf { mode == Mode.AUTH && !tooNew } ?: return@lockedOnIo BagsSet.UNAVAILABLE
+        if (recipeBacklog()) return@lockedOnIo BagsSet.SAVING
+        if (!bagsReady(a)) return@lockedOnIo BagsSet.UNAVAILABLE
+        landWaitingLines(a)
+        if (waitForBags.isNotEmpty() || !landTakers()) return@lockedOnIo BagsSet.SAVING
+        try {
+            landBagChanges(a, left = false)
+            a.source.lock.withThreadLock { a.bags.set(edits) }
+            bagsMoved(a, emptyList())
+            BagsSet.DONE
+        } catch (e: Exception) {
+            persistLine("the bags' weights: ${e.message}")
+            BagsSet.UNAVAILABLE
+        }
+    }
+
+    /** Whether a shot still waits to take from its bag. */
+    internal fun bagsWait(): Boolean = waitForBags.isNotEmpty() || latest.values.any { it.debitNow != null && it.id !in deleting }
+
+    /** An aborted pull used coffee and has no row: its bag gives it once, now or from the journal. */
+    internal suspend fun addDebit(shotId: String, beanId: String?, doseG: Float?) = lockedOnIo {
+        ensureOpenLocked()
+        val a = auth?.takeIf { mode == Mode.AUTH }
+        val landed = a != null && bagsReady(a) && landed {
+            diskFullForTest()
+            landBagChanges(a, left = false)
+            bagsMoved(a, a.addDebit(shotId, beanId, doseG))
+        }
+        if (!landed && appendJournal(JournalEntry(debit = JournalDebit(shotId, beanId, doseG))) && a != null) waitForBags = waitForBags + shotId
+    }
+
+    /**
+     * [id], about to be deleted, still waits to be written with what it takes
+     * (X70): a new shot leaves only its debit, and a changed one its change.
+     * False when that couldn't be written now.
+     */
+    private fun takeBeforeDelete(a: HistoryAuthority, id: String): Boolean {
+        val row = latest[id]?.takeIf { it.debitNow != null } ?: return true
+        val asks = row.debitNow ?: return true
+        return bagsReady(a) && landed {
+            landBagChanges(a, left = false)
+            val emptied = when {
+                a.holds(id) -> a.write(listOf(HistoryAuthority.Write(row.light()))).written.bags.emptied
+                asks.kind == DebitNow.Kind.NEW -> a.addDebit(id, row.bean?.beanId, row.doseG ?: asks.doseG)
+                else -> emptyList()
+            }
+            bagsMoved(a, emptied)
+        }
     }
 
     /**
@@ -1618,16 +1800,22 @@ class HistoryStore(
         val a = checkNotNull(auth?.takeIf { mode == Mode.AUTH }) { "No writable recipe history authority" }
         val receipts = mutableListOf<RecipeEntryCut.Receipt>()
         val ordinaryIds = mutableListOf<String>()
+        // The library changes no more until the cut ends. A bag new to it goes in before a shot takes from it.
+        val changes = bagLibrary?.changes()
+        val before = a.bags.ready
+        if (before) landBagChanges(a, left = false)
         try {
             library.withRecipeCut { cut ->
                 a.source.lock.withThreadLock {
-                    block(RecipeEntryCut(a.db, cut, java.io.File(context.filesDir, RecipeEntryCut.REFUSED_NAME),
+                    block(RecipeEntryCut(a.db, cut, java.io.File(context.filesDir, RecipeEntryCut.REFUSED_NAME), a.bags,
                         receipts::add, ordinaryIds::add, recipeRefused, recipeSetAside))
                 }
             }
         } finally {
             // A successful receipt remains successful even if a later FIFO head
             // or cache read fails. The durable canonical row is reloaded at boot.
+            if (!before && a.bags.ready) changes?.let { bagLibrary?.changesLanded(it) }
+            landWaitingLines(a)
             if (receipts.isNotEmpty() || ordinaryIds.isNotEmpty()) runCatching { landRecipeReceipts(a, receipts, ordinaryIds) }
                 .onFailure { persistLine("Recipe history refresh failed: ${it.message}; receipt landed") }
         }
@@ -1714,6 +1902,14 @@ class HistoryStore(
     /** [row], the backup's own row of a shot a restore writes whole, is the base the next write of [id] patches (#1262). On history.db only. */
     internal fun stageBase(id: String, row: JsonObject) {
         if (mode == Mode.AUTH && isNativeRow(row)) coreBases[id] = row
+    }
+
+    /** Rows a restore writes as its backup holds them: their `bagDebit` stands and no bag moves (X70). */
+    private val wholeRows: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /** [id]'s next write is a restore's, whole. */
+    internal fun stageWhole(id: String) {
+        wholeRows += id
     }
 
     /** Whether [after] changes [before] only in a recipe shot's annotations and sync ids (#1034): its recorded facts stay as the capture wrote them. */
@@ -2290,6 +2486,7 @@ class HistoryStore(
             val put = e.put ?: continue
             waiting[put.id] = keepingStored(put, waiting[put.id], e.fillProfile?.takeIf { put.id !in profiled })
         }
+        deleting += journalEntries().mapNotNull { e -> e.delete?.takeIf { it in waitForBags && it !in waiting && stored.containsKey(it) } }
         for ((id, line) in waiting) {
             journaled = journaled + id
             if (latest.containsKey(id)) continue
@@ -2301,7 +2498,7 @@ class HistoryStore(
             if (samples.isNotEmpty() || shot.profile != null || shot.brewSeries != null) staged.putIfAbsent(id, shot)
             val row = shot.toRow(summaryFor(shot))
             latest.putIfAbsent(id, row)
-            if (rowsRefusal(listOf(id)) != null) behindRecipe[id] = java.util.Optional.of(row)
+            if (rowsRefusal(listOf(id)) != null || id in waitForBags) behindRecipe[id] = java.util.Optional.of(row)
         }
     }
 
@@ -2638,7 +2835,10 @@ class HistoryStore(
             lockedOnIo {
                 ensureOpenLocked()
                 when (mode) {
-                    Mode.SQL, Mode.AUTH -> upsertLocked(ids?.mapNotNull(::row) ?: pendingLocked())
+                    Mode.SQL, Mode.AUTH -> {
+                        auth?.let(::landWaitingLines)
+                        upsertLocked(ids?.mapNotNull(::row) ?: pendingLocked())
+                    }
                     Mode.LEGACY -> if (openAtCall) legacySaveLocked(rows()) else SaveFloor.admit(file, WHAT).let { false }
                     Mode.BLOCKED -> journalLocked(ids?.mapNotNull(::row) ?: pendingLocked())
                     Mode.UNOPENED -> false
@@ -2713,16 +2913,25 @@ class HistoryStore(
                         // then fails Closed. It waits in the journal, as a blocked
                         // store's does, rather than throwing out of a job nothing
                         // catches (#760).
+                        val takes = HashSet<String>()
                         val landed = try {
-                            checkNotNull(auth) { "the shot history's database is closed" }.deleteNow(ids.toList())
+                            val a = checkNotNull(auth) { "the shot history's database is closed" }
+                            // What a row still waits to take is taken before it goes (X70).
+                            ids.filterTo(takes) { !takeBeforeDelete(a, it) }
+                            a.deleteNow(ids.filterNot { it in takes })
                             true
                         } catch (e: Exception) {
                             persistLine("delete didn't land, journaled: ${e.message}")
                             false
                         }
+                        // Else its line does, and its delete after it, once they can land.
+                        if (!landed) ids.filterTo(takes) { latest[it]?.debitNow != null }
+                        if (landed) retireJournal(ids.toSet() - takes)
+                        for (id in takes) latest[id]?.let { journalRow(staged[id]?.let(it::joined) ?: it.light()) }
                         for (id in ids) forgetMemory(id)
                         bumpVersion()
-                        if (landed) retireJournal(ids.toSet()) else journalDeletes(ids)
+                        journalDeletes(if (landed) takes else ids)
+                        if (auth != null) waitForBags = waitForBags + takes
                     }
                     Mode.LEGACY -> for (id in ids) {
                         series.deleteAll(id)
@@ -2733,6 +2942,8 @@ class HistoryStore(
                     // The store is out of reach: the delete waits in the journal with the rows made meanwhile (S1).
                     Mode.BLOCKED -> {
                         for (id in ids) {
+                            // What it takes from its bag still does (X70).
+                            latest[id]?.takeIf { it.debitNow != null }?.let { journalLocked(listOf(it)) }
                             latest.remove(id)
                             // Gone for what reads the store now, not only at the next launch (REVIEW-467 N2).
                             stored.remove(id)
@@ -2833,14 +3044,17 @@ class HistoryStore(
         return writeLocked(changed)
     }
 
-    /** What a save writes for one row: the row, the shot as written (its staged heavy parts, if any), and its summary. */
-    private class Write(val row: ShotRow, val shot: StoredShot, val staging: StoredShot?, val summary: ShotSummary)
+    /** What a save writes for one row: the row, the shot as written (its staged heavy parts, if any), its summary, and the row as it is once [landed]. */
+    private class Write(val row: ShotRow, val shot: StoredShot, val staging: StoredShot?, val summary: ShotSummary, val landed: ShotRow = row)
 
     /** Write [changed] to `shots.db`, series first; a batch that fails goes a row at a time, then to the journal. */
     private fun writeLocked(changed: List<ShotRow>): Boolean {
-        // A recipe capture still on its way in fences a change to a row here (#1047 R2): kept, and the rest lands.
-        if (rowsRefusal(changed.map { it.id }) != null) {
-            val (waits, free) = changed.partition { stored.containsKey(it.id) }
+        // A recipe capture still on its way in fences a change to a row here (#1047 R2), and a row that
+        // takes from a bag waits until the weights are the store's (X70): kept, and the rest lands.
+        val fenced = rowsRefusal(changed.map { it.id }) != null
+        val early = mode == Mode.AUTH && changed.any { it.debitNow != null } && auth?.let(::bagsReady) != true
+        if (fenced || early) {
+            val (waits, free) = changed.partition { (fenced && stored.containsKey(it.id)) || (early && it.debitNow != null) }
             waits.forEach(::keepBehindRecipe)
             if (free.isNotEmpty()) writeLocked(free)
             return false
@@ -2882,7 +3096,10 @@ class HistoryStore(
             }
         }.all { it }
         // A restore's base is for its own write: landed or journaled, it's done with.
-        for (row in changed) coreBases.remove(row.id)
+        for (row in changed) {
+            coreBases.remove(row.id)
+            wholeRows.remove(row.id)
+        }
         helper?.handler?.quarantined?.let {
             // SQLite found the file damaged mid-session and its handler kept it aside.
             closeDb()
@@ -2892,7 +3109,7 @@ class HistoryStore(
         return ok && curveless.isEmpty()
     }
 
-    /** [row]'s change waits for a recipe entry to be written: in memory, and in the journal so a kill keeps it. A version there already isn't written again. */
+    /** [row]'s change waits for a recipe entry to be written, or for the bags' weights: in memory, and in the journal so a kill keeps it. A version there already isn't written again. */
     private fun keepBehindRecipe(row: ShotRow) {
         // Only its summary is to be worked out again: that is done from the row at the next load, too.
         if (!latest.containsKey(row.id) && !staged.containsKey(row.id)) return
@@ -2914,14 +3131,23 @@ class HistoryStore(
     private fun writeRows(writes: List<Write>, profiles: Map<String, JsonObject> = emptyMap(), curveless: Set<String> = emptySet()) {
         diskFullForTest()
         if (mode == Mode.AUTH) {
+            // A restore's rows leave the bags alone (X70), so they go apart.
+            val (restored, own) = writes.partition { it.row.id in wholeRows && it.row.debitNow == null }
+            if (restored.isNotEmpty() && own.isNotEmpty()) {
+                writeRows(restored, profiles, curveless)
+                return writeRows(own, profiles, curveless)
+            }
             // history.db: the rows and their heavy parts in one transaction, under the source's lock (M10, #310 A5).
             val a = checkNotNull(auth) { "the shot history's database is closed" }
             // Each row in the core's shape, whole (#1262): a restore's own backup row is the base it patches.
+            if (writes.any { it.row.debitNow != null }) landBagChanges(a, left = false)
             val landed = a.write(
                 writes.map { HistoryAuthority.Write(it.shot, base = coreBases[it.row.id], fillProfile = profiles[it.row.id]) },
                 pulled = writes.mapNotNullTo(HashSet()) { w -> w.row.id.takeIf { it in pulled } },
+                whole = own.isEmpty(),
             )
             val written = landed.written
+            if (written.bags.bags.isNotEmpty()) bagsMoved(a, written.bags.emptied)
             if (landed.profileless.isNotEmpty()) persistLine("${landed.profileless.size} shots written without a profile the core can't read: ${landed.profileless.take(5).joinToString()}")
             val dups = written.duplicates.mapTo(HashSet()) { it.id }
             // The core may link or unlink a row that is new, or linked before or after the write.
@@ -2939,7 +3165,12 @@ class HistoryStore(
             }
             // Each row's summary as the core reads the row now.
             writeRowsLanded(
-                writes.filterNot { it.row.id in dups }.map { w -> landed.rows[w.row.id]?.summary?.let { Write(w.row, w.shot, w.staging, it) } ?: w },
+                writes.filterNot { it.row.id in dups }.map { w ->
+                    val here = landed.rows[w.row.id]
+                    // What it took is the store's to say, and it asks for nothing more (X70).
+                    val row = w.row.copy(debitNow = null, bagDebitG = if (here != null) here.shot.bagDebitG else w.row.bagDebitG)
+                    Write(w.row, w.shot, w.staging, here?.summary ?: w.summary, row)
+                },
                 curveless,
                 profiles.keys,
             )
@@ -2980,8 +3211,9 @@ class HistoryStore(
             // On history.db the curve is in the row now (#1262). Said before [stored] has the row: a read of
             // its old file must not touch the new summary ([fileStillTells]).
             if (mode == Mode.AUTH) { if (w.summary.hasCurve()) inlineCurves += id else inlineCurves.remove(id) }
-            stored[id] = w.row.copy(summary = w.summary)
+            stored[id] = w.landed.copy(summary = w.summary)
             seen[id] = w.row
+            wholeRows.remove(id)
             if (w.shot.profile != null) withProfile += id
             if (w.staging != null) {
                 // Its heavy parts are in the store now; a curve that didn't write stays staged for the next save.
@@ -3560,6 +3792,8 @@ class HistoryStore(
         journaled = emptySet()
         onlyInMemory = emptySet()
         behindRecipe.clear()
+        wholeRows.clear()
+        waitForBags = emptySet()
         lostChoices = null
         snapshotDay = null
         // The next save starts a new, empty store.

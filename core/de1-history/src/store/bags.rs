@@ -417,7 +417,8 @@ impl RowBag {
         RowBag {
             bean_id: text(row.pointer("/bean/beanId")),
             dose_g: grams(row.pointer("/metadata/dose")).or_else(|| grams(row.get("doseG"))),
-            bag_debit: grams(row.get(BAG_DEBIT)),
+            // Android's own shape, until its one-time upgrade: `bagDebitG`.
+            bag_debit: grams(row.get(BAG_DEBIT)).or_else(|| grams(row.get("bagDebitG"))),
             replay: yes("replay"),
             mirror_copy: yes("mirrorCopy"),
         }

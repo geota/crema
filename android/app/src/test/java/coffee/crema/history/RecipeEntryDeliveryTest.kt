@@ -31,6 +31,7 @@ import java.io.File
 import java.io.IOException
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -114,8 +115,8 @@ class RecipeEntryDeliveryTest {
 
     private fun remaining() = runBlocking { lib.load().beans.single().remaining }
 
-    /** A spent ground's debit lands once: a failed library save leaves the
-     * recorded commit, the retry settles it, and Keep adds no second debit. */
+    /** A spent ground's debit lands once: with its proof in the store, across a
+     * kill before the library copied it, and Keep adds no second debit. */
     @Test
     fun `an aborted pull's ground is debited once, and keeping it debits nothing more`() = runBlocking<Unit> {
         seed()
@@ -130,9 +131,8 @@ class RecipeEntryDeliveryTest {
             pull(core, seconds = 1)
             assertEquals(2, fifo.intake(::physical) {}, "the arm, then the pull")
             assertNull(core.recipePendingKind())
-            SafeFile.beforeRename = { if (it.name == "${LibraryStore.FILE_NAME}.tmp") throw IOException("test write failure") }
-            assertFails { cut(db) { fifo.deliver(it, 102_000) } }
-            SafeFile.beforeRename = {}
+            cut(db) { it.readyBags() }
+            killAtLibrarySave { cut(db) { fifo.deliver(it, 102_000) } }
             val head = assertNotNull(inbox.head())
             assertEquals("shot", head.kind)
             assertNotNull(head.progress?.get("commit"), "the commit is recorded before it is written")
@@ -142,7 +142,8 @@ class RecipeEntryDeliveryTest {
             assertEquals(1, cut(db) { fifo.deliver(it, 102_000) })
             assertEquals(22f, remaining(), "one ground debit")
             assertEquals(0, inbox.size())
-            assertNotNull(obj(libraryFile.readText())["recipeCaptureMarker"])
+            assertEquals(db.now { it.bags() }?.id, obj(libraryFile.readText())["bagsId"]?.jsonPrimitive?.content)
+            assertNull(obj(libraryFile.readText())["recipeCaptureMarker"])
             assertTrue(fifo.canKeepDiscard)
 
             val kept = cut(db) { c -> fifo.keepDiscard(c, 2_100, 102_100).also { assertEquals(1, fifo.deliver(c, 102_100)) } }
@@ -153,6 +154,41 @@ class RecipeEntryDeliveryTest {
             assertEquals(22f, remaining(), "keeping it debits nothing more")
             assertFalse(fifo.canKeepDiscard)
             assertEquals(0, inbox.size())
+        } finally {
+            db.closeAll()
+        }
+    }
+
+    /** [block], killed as the library's file is replaced. */
+    private suspend fun killAtLibrarySave(block: suspend () -> Unit) {
+        SafeFile.beforeRename = { if (it.name == "${LibraryStore.FILE_NAME}.tmp") throw SimulatedCrash("the library's save") }
+        try {
+            assertFailsWith<SimulatedCrash> { block() }
+        } finally {
+            SafeFile.beforeRename = {}
+        }
+    }
+
+    /** X70: the library's weight is a copy, so a save of it that fails holds no entry up; the next one has it. */
+    @Test
+    fun `a library that can't be saved stops no delivery`() = runBlocking<Unit> {
+        seed()
+        val db = db("library-full")
+        val core = core()
+        val inbox = RecipeCaptureInbox(File(app.filesDir, "library-full-inbox"))
+        val fifo = RecipeCaptureFifo(core, coreJson, inbox).also { closing += it }
+        try {
+            open(db, core)
+            arm(core)
+            pull(core, seconds = 1)
+            fifo.intake(::physical) {}
+            SafeFile.beforeRename = { if (it.name == "${LibraryStore.FILE_NAME}.tmp") throw IOException("the disk is full") }
+            assertEquals(2, cut(db) { c -> fifo.deliver(c, 102_000).also { assertEquals(22f, c.librarySnapshot().library.beans.single().remaining) } })
+            SafeFile.beforeRename = {}
+            assertEquals(0, inbox.size())
+            assertEquals(40f, remaining(), "not saved")
+            cut(db) { it.readyBags() }
+            assertEquals(22f, remaining(), "the store's weight, at the next start")
         } finally {
             db.closeAll()
         }
@@ -218,6 +254,85 @@ class RecipeEntryDeliveryTest {
         }
     }
 
+    /** The keep's commit is numbered, so the core can't build it again: when another shot took
+     * from the bag first, only its plan is worked out anew ([replanned]). */
+    @Test
+    fun `a kept shot's hand brew takes from what another shot left`() = runBlocking<Unit> {
+        seed()
+        var db = db("keep-replanned")
+        val core = core()
+        val dir = File(app.filesDir, "keep-replanned-inbox")
+        val fifo = RecipeCaptureFifo(core, coreJson, RecipeCaptureInbox(dir)).also { closing += it }
+        try {
+            open(db, core)
+            armBrewThenShot(core)
+            pull(core, seconds = 1)
+            fifo.intake(::physical) {}
+            cut(db) { fifo.deliver(it, 102_000) }
+            assertNotNull(cut(db) { fifo.keepDiscard(it, 2_100, 102_100) }.capture)
+            // Killed, and another shot is written first.
+            db = reopen("keep-replanned", db)
+            cut(db) { it.readyBags() }
+            db.now { it.addDebit("shot:other", "bean:example", 10f) }
+            val after = RecipeCaptureFifo(core(), coreJson, RecipeCaptureInbox(dir)).also { closing += it }
+            val receipts = mutableListOf<RecipeEntryCut.Receipt>()
+            assertEquals(1, cut<Int>(db) { after.deliver(it, 103_000, receipts::add) })
+            assertNull(receipts.single().refused)
+            assertEquals(0f, remaining(), "22 g, less 10 g, and 12 g of the brew's 15")
+            val brew = assertNotNull(receipts.single().capture).getValue("brew_debit").jsonObject.getValue("rowId").jsonPrimitive.content
+            assertEquals(12f, obj(db.now { it.get(listOf(brew)) }.single().rowJson).getValue("bagDebit").jsonPrimitive.content.toFloat())
+            assertFalse(RecipeCaptureInbox.pending(dir))
+        } finally {
+            db.closeAll()
+        }
+    }
+
+    /** The version before the switch wrote an entry, then its bag. Killed anywhere in that,
+     * the first start of this one takes the coffee once. */
+    @Test
+    fun `an entry an older version was killed in takes its coffee once`() = runBlocking<Unit> {
+        for ((at, state) in listOf(false to 40f, true to 40f, true to 22f).withIndex()) {
+            val (written, weight) = state
+            seed()
+            var db = db("older-$at")
+            val core = core()
+            val dir = File(app.filesDir, "older-$at-inbox")
+            val fifo = RecipeCaptureFifo(core, coreJson, RecipeCaptureInbox(dir)).also { closing += it }
+            try {
+                open(db, core)
+                arm(core)
+                pull(core, seconds = 12)
+                fifo.intake(::physical) {}
+                // The file as that version has it: it knows nothing of the bags.
+                db.closeAll()
+                val file = File(app.filesDir, "older-$at.db")
+                val before = file.copyTo(File(app.filesDir, "older-$at-file.db"), overwrite = true)
+                db = reopen("older-$at", db)
+                val commits = LinkedHashSet<String>()
+                SafeFile.beforeRename = { f ->
+                    if (f.path.startsWith(dir.path)) (obj(f.readText())["progress"] as? JsonObject)?.get("commit")?.let { commits += it.toString() }
+                    if (f.name == "${LibraryStore.FILE_NAME}.tmp" && commits.size == 2) throw SimulatedCrash("the library's save")
+                }
+                assertFailsWith<SimulatedCrash> { cut(db) { fifo.deliver(it, 102_000) } }
+                SafeFile.beforeRename = {}
+                db.closeAll()
+                before.copyTo(file, overwrite = true)
+                db = reopen("older-$at", db)
+                for (c in if (written) commits else commits.take(1)) db.now { it.recipeEntryWrite(c) }
+                assertNull(db.now { it.bags() })
+                libraryFile.writeText(coreJson.encodeToString(BeanLibrary.serializer(), initial.copy(beans = initial.beans.map { it.copy(remaining = weight) })))
+
+                val after = RecipeCaptureFifo(core(), coreJson, RecipeCaptureInbox(dir)).also { closing += it }
+                assertEquals(1, cut(db) { after.deliver(it, 103_000) }, "$state")
+                assertEquals(22f, remaining(), "$state")
+                cut(db) { it.readyBags() }
+                assertEquals(22f, remaining(), "$state, the next start")
+            } finally {
+                db.closeAll()
+            }
+        }
+    }
+
     /** X66 item 4: the library's facts would go stale under what is written
      * first, so Keep waits for it, and Undo stays good. */
     @Test
@@ -271,9 +386,8 @@ class RecipeEntryDeliveryTest {
             arm(core)
             pull(core, seconds = 1)
             fifo.intake(::physical) {}
-            SafeFile.beforeRename = { if (it.name == "${LibraryStore.FILE_NAME}.tmp") throw IOException("killed") }
-            assertFails { cut(db) { fifo.deliver(it, 102_000) } }
-            SafeFile.beforeRename = {}
+            cut(db) { it.readyBags() }
+            killAtLibrarySave { cut(db) { fifo.deliver(it, 102_000) } }
             val recorded = assertNotNull(RecipeCaptureInbox(dir).head()?.progress?.get("commit"))
 
             db = reopen("kill", db)
@@ -325,10 +439,8 @@ class RecipeEntryDeliveryTest {
     }
 
     /** #1187: an entry the store refuses is set aside: its shot is kept as a
-     * plain row in the store's own write, and its debit lands at most once,
-     * whatever rename the app dies at. A kill before the verdict's plain
-     * debits are recorded loses them (PR 1's known gap 5, until PRs 4-6);
-     * once recorded, each lands once. */
+     * plain row in the store's own write, and its bag gives its dose in the
+     * same write, whatever rename the app dies at (X70). */
     @Test
     fun `a set-aside shot keeps its row and is debited once across kills`() = runBlocking<Unit> {
         var at = 1
@@ -354,11 +466,16 @@ class RecipeEntryDeliveryTest {
                     obj(RecipeShotHandoff.fromEntryJson(head.core).use { it.prepareCaptureJson(c.facts(18f).toString()) })
                 }
                 inbox.update(head, buildJsonObject { put("commit", JsonObject(commit + ("closed_run_json" to JsonPrimitive("{}")))) })
-                SafeFile.beforeRename = { if (++step >= at) throw IOException("killed at $at") }
+                var unsaid = false
+                SafeFile.beforeRename = {
+                    if (++step >= at) {
+                        // The store has set it aside; the note for a report is all that is lost.
+                        unsaid = it.name.startsWith(RecipeEntryCut.REFUSED_NAME)
+                        throw SimulatedCrash("rename $at")
+                    }
+                }
                 val killed = runCatching { cut(db, said) { fifo.deliver(it, 113_000) } }.isFailure
                 SafeFile.beforeRename = {}
-                // Killed before the verdict's plain debits were recorded with the entry.
-                val unrecorded = killed && RecipeCaptureInbox(dir).head().let { it != null && it.progress?.get("plain") == null }
                 if (killed) {
                     db = reopen("aside-$at", db)
                     val after = RecipeCaptureFifo(core(), coreJson, RecipeCaptureInbox(dir)).also { closing += it }
@@ -367,9 +484,9 @@ class RecipeEntryDeliveryTest {
                 val id = obj(head.core).getValue("id").jsonPrimitive.content
                 val row = obj(db.now { it.get(listOf(id)) }.single().rowJson)
                 assertNull(row["run"], "kept without its recipe (killed at $at)")
-                assertEquals(if (unrecorded) 40f else 22f, remaining(), "one debit, or none before it was recorded (killed at $at)")
+                assertEquals(22f, remaining(), "one debit (killed at $at)")
                 assertFalse(RecipeCaptureInbox.pending(dir))
-                assertTrue(said.any { "refused" in it }, "$said")
+                assertTrue(unsaid || said.any { "refused" in it }, "$said (killed at $at)")
                 if (!killed) break
             } finally {
                 SafeFile.beforeRename = {}
@@ -377,7 +494,7 @@ class RecipeEntryDeliveryTest {
             }
             at++
         }
-        assertTrue(at > 3, "$at: every rename was a kill once")
+        assertTrue(at > 1, "$at: every rename was a kill once")
     }
 
     /** An older version's journal item is written first, ahead of the inbox,
@@ -439,10 +556,19 @@ class RecipeEntryDeliveryTest {
      * removed it) is never delivered again. */
     @Test
     fun `an older version's refused capture lands every shot once, and its source entry goes`() = runBlocking<Unit> {
+        // That version took from the bag, then wrote the row, one shot after another.
+        for ((rows, weight) in listOf(emptyList<String>() to 40f, emptyList<String>() to 22f, listOf("a") to 22f, listOf("a") to 4f, listOf("a", "b") to 4f)) {
+            olderChain("legacy-chain-${rows.size}-${weight.toInt()}", rows, weight)
+        }
+    }
+
+    private suspend fun olderChain(name: String, written: List<String>, weight: Float) {
         seed()
-        val db = db("legacy-chain")
+        libraryFile.writeText(coreJson.encodeToString(BeanLibrary.serializer(), initial.copy(beans = initial.beans.map { it.copy(remaining = weight) })))
+        val db = db(name)
+        for (id in written) db.now { it.upsert(listOf(coffee.crema.core.HistoryRowIn(plainRow("shot:example-$id", 18f), null, false))) }
         val core = core()
-        val inbox = RecipeCaptureInbox(File(app.filesDir, "legacy-chain-inbox"))
+        val inbox = RecipeCaptureInbox(File(app.filesDir, "$name-inbox"))
         val fifo = RecipeCaptureFifo(core, coreJson, inbox).also { closing += it }
         val journal = File(app.filesDir, LegacyRecipeJournal.FILE_NAME)
         try {
@@ -459,13 +585,15 @@ class RecipeEntryDeliveryTest {
             journal.writeText("""{"tab":"android-unowned:handoff:example-src","seq":1,"atMs":100000,"unowned":$first}""")
             fifo.adoptLegacyJournal(app.filesDir)
             assertEquals(listOf("journal-handoffexample-src"), inbox.entries().map { it.id }, "its source entry is gone")
-            // Killed as the second shot is recorded: the first has landed.
-            SafeFile.beforeRename = { if (it.path.contains("legacy-chain-inbox")) throw IOException("killed") }
-            assertFails { cut(db) { fifo.deliver(it, 100_000) } }
-            SafeFile.beforeRename = {}
-            assertEquals(22f, remaining())
+            // Killed after the shots landed, before the item goes.
+            cut(db) { it.readyBags { olderDebits(inbox.head()?.progress) } }
+            assertEquals(if (written.isEmpty() && weight == 40f) 40f else if (weight == 4f) 4f else 22f, remaining(), "$name: what the library had paid")
+            if (weight != 4f) {
+                killAtLibrarySave { cut(db) { fifo.deliver(it, 100_000) } }
+                assertEquals(1, inbox.size())
+            }
             assertEquals(1, cut(db) { fifo.deliver(it, 100_000) })
-            assertEquals(4f, remaining(), "each shot's debit once")
+            assertEquals(4f, remaining(), "$name: each shot's debit once")
             for (id in listOf("shot:example-a", "shot:example-b")) {
                 assertNotNull(db.now { it.get(listOf(id)) }.singleOrNull(), id)
             }

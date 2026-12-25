@@ -132,6 +132,9 @@ internal class SqliteHistorySource private constructor(
 
             override val count: Int = rowCount
 
+            override fun bagWeights(): List<coffee.crema.core.HistoryBag>? =
+                if (portable) lock.withLock { db.now { it.portableExportBags(token) } } else null
+
             override fun exportRuns(): List<String> = lock.withLock {
                 val rows = ArrayList<String>()
                 var afterId = ""

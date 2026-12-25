@@ -34,6 +34,9 @@ internal interface ShotWalk : java.io.Closeable {
     /** Raw run records at the same cut, or empty before that store exists. */
     fun exportRuns(): List<String> = emptyList()
 
+    /** The bags' weights at the same cut (X70), or null where the library's own are right. */
+    fun bagWeights(): List<coffee.crema.core.HistoryBag>? = null
+
     /** The next rows, up to [n]; empty at the end. */
     fun next(n: Int): List<WalkRow>
 

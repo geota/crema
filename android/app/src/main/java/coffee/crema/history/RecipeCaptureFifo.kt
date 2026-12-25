@@ -177,11 +177,12 @@ internal class RecipeCaptureFifo(
         cut: RecipeEntryCut,
         atMs: Long,
         delivered: (RecipeEntryCut.Receipt) -> Unit = {},
-        unownedFor: (RecipeOrdinaryShot, RecipeEntryCut) -> JsonObject = { _, _ -> error("No unowned delivery") },
+        unownedFor: (RecipeOrdinaryShot) -> JsonObject = { error("No unowned delivery") },
     ): Int {
         check(!closed) { "Recipe FIFO is closed" }
         // Numbered after everything the inbox holds: when it is full, what it
         // holds is written first, making room.
+        cut.readyBags { olderDebits(inbox.head()?.progress) }
         synchronized(this) {
             keptOrdinary?.let { raw -> cut.keepOrdinaryRaw(raw); keptOrdinary = null }
             // Nor does a failed store of it stop what is ahead of it.
@@ -202,32 +203,27 @@ internal class RecipeCaptureFifo(
         cut: RecipeEntryCut,
         head: RecipeCaptureInbox.Entry,
         atMs: Long,
-        unownedFor: (RecipeOrdinaryShot, RecipeEntryCut) -> JsonObject,
+        unownedFor: (RecipeOrdinaryShot) -> JsonObject,
     ): RecipeEntryCut.Receipt {
         var entry = head
         val progress = entry.progress
+        // Fixed already: an unowned shot's delivery, or an older version's, with the rest of its chain.
+        (progress?.get("unowned") as? JsonObject)?.let { return cut.landUnowned(it, atMs) }
         if (entry.kind == "unowned") {
-            val frozen = progress?.get("unowned") as? JsonObject ?: run {
-                val context = RecipePhysicalContext(contextOf(entry), entry.fallbackDoseG, entry.event)
-                unownedFor(RecipeOrdinaryShot(recipeEntryUnownedJson(entry.core), context), cut).also {
-                    cut.checkUnowned(it)
-                    inbox.update(entry, buildJsonObject { put("unowned", it) })
-                }
+            val context = RecipePhysicalContext(contextOf(entry), entry.fallbackDoseG, entry.event)
+            val unowned = unownedFor(RecipeOrdinaryShot(recipeEntryUnownedJson(entry.core), context))
+            cut.checkUnowned(unowned)
+            inbox.update(entry, buildJsonObject { put("unowned", unowned) })
+            return cut.landUnowned(unowned, atMs)
+        }
+        fun record(commit: JsonObject) = commit.also { entry = inbox.update(entry, buildJsonObject { put("commit", it) }) }
+        val commit = progress?.get("commit") as? JsonObject ?: record(build(cut, entry))
+        // An older version recorded a set-aside's plain shots to settle after it.
+        val receipt = (progress?.get("plain") as? JsonObject)?.let { cut.landPlain(it) }
+            ?: cut.write(commit, atMs) { stale, bags ->
+                // One with no core entry (a detach, a Keep, an older journal's) is planned again as it stands.
+                record(if (entry.kind == "commit") replanned(stale, bags) else build(cut, entry))
             }
-            return cut.landUnowned(frozen, atMs)
-        }
-        // An older version's unowned journal item, with the rest of its chain.
-        (progress?.get("unowned") as? JsonObject)?.let { first ->
-            return cut.landUnowned(first, atMs) { next -> entry = inbox.update(entry, buildJsonObject { put("unowned", next) }) }
-        }
-        val commit = progress?.get("commit") as? JsonObject ?: build(cut, entry).also { commit ->
-            entry = inbox.update(entry, buildJsonObject { put("commit", commit) })
-        }
-        fun record(plain: JsonObject) {
-            entry = inbox.update(entry, buildJsonObject { put("commit", commit); put("plain", plain) })
-        }
-        val receipt = (progress?.get("plain") as? JsonObject)?.let { cut.landPlain(it, atMs, ::record) }
-            ?: cut.write(commit, atMs, ::record)
         val handle = built?.takeIf { it.first == entry.id }?.second
         built = null
         if (handle != null && receipt.abortProof != null) {
@@ -240,7 +236,7 @@ internal class RecipeCaptureFifo(
     private fun contextOf(entry: RecipeCaptureInbox.Entry): ShotCaptureContext = json.decodeFromString(
         ShotCaptureContext.serializer(), Json.parseToJsonElement(entry.core).jsonObject.getValue("ctx").toString())
 
-    /** The head's commit, built once against the library now. */
+    /** The head's commit, built against the bags' weights now. */
     private fun build(cut: RecipeEntryCut, entry: RecipeCaptureInbox.Entry): JsonObject {
         // An entry an older version queued has no number yet.
         val numbered = Json.parseToJsonElement(entry.core).jsonObject["revision"].let { it != null && it != JsonNull }
@@ -266,10 +262,9 @@ internal class RecipeCaptureFifo(
     fun discardSnapshot(): JsonObject? = undo?.handle?.snapshotJson()?.let { Json.parseToJsonElement(it).jsonObject }
 
     /**
-     * Keep the last discarded shot after all. Its commit is made now, against
-     * the library's marker and bags (it may close a hand brew, with a debit
-     * of its own), and anything written before it would leave those stale: so
-     * it is refused while the core or the inbox holds a change, and Undo
+     * Keep the last discarded shot after all. Its commit is made now (it may
+     * close a hand brew, with a debit of its own), and takes the next number:
+     * so it is refused while the core or the inbox holds a change, and Undo
      * stays good (X66 item 4). Its capture is stored for delivery to write.
      * Returns that commit, or the id of the plain row kept now (a shot with
      * no recipe).
@@ -277,6 +272,7 @@ internal class RecipeCaptureFifo(
     @Synchronized
     fun keepDiscard(cut: RecipeEntryCut, monoMs: Long, atMs: Long): Kept {
         check(!closed) { "Recipe FIFO is closed" }
+        cut.readyBags { olderDebits(inbox.head()?.progress) }
         keptOrdinary?.let { raw -> return Kept(null, cut.keepOrdinaryRaw(raw)).also { keptOrdinary = null } }
         val original = checkNotNull(undo) { "No acknowledged physical discard" }
         storeHeld()

@@ -395,6 +395,35 @@ fn an_aborted_pull_takes_once_and_its_undo_nothing() {
     ));
 }
 
+/// The Undo's row lands first, and its bag is changed after: the coffee follows.
+#[test]
+fn an_aborted_pull_kept_and_then_moved_takes_its_coffee_along() {
+    let (_d, mut s) = store(100.0, 100.0);
+    s.add_debit(SHOT, Some(A), Some(18.0)).unwrap();
+    put(&mut s, &new(SHOT, A, 18.0));
+    assert_eq!(weights(&mut s), (82.0, 100.0));
+    put(&mut s, &edit(SHOT, Some(B), Some(18.0)));
+    assert_eq!(weights(&mut s), (100.0, 82.0));
+    assert_eq!(debit(&mut s, SHOT), Some(18.0));
+}
+
+/// A row in Android's own shape, before that app's one-time upgrade, says
+/// what it took under another name: an edit in the core's shape reads it.
+#[test]
+fn an_edit_over_a_row_in_androids_shape_reads_what_it_took() {
+    let (_d, mut s) = store(100.0, 100.0);
+    let flat = json!({"id": SHOT, "completedAtMs": 1_000, "doseG": 18.0, "bagDebitG": 10.0,
+        "bean": {"beanId": A, "name": "Example bean"}});
+    put(&mut s, &flat);
+    put(&mut s, &plain(SHOT, Some(A), Some(18.0)));
+    assert_eq!(debit(&mut s, SHOT), Some(10.0), "an ordinary save keeps it");
+    s.raw()
+        .execute("UPDATE shot SET row_json = ?1", [flat.to_string()])
+        .unwrap();
+    put(&mut s, &edit(SHOT, None, Some(18.0)));
+    assert_eq!(weights(&mut s), (110.0, 100.0));
+}
+
 #[test]
 fn an_aborted_pull_kept_on_another_bag_moves_what_it_took() {
     let (_d, mut s) = store(100.0, 100.0);

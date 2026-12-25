@@ -88,9 +88,15 @@ class ShotEditsVmTest {
         return vm
     }
 
-    private fun MainViewModel.remaining(id: String) = VmHarness.ownState(this).beans.single { it.id == id }.remaining
+    /** Once every shot that takes from a bag has: the row and the bags change as it lands (X70). */
+    private fun MainViewModel.landed(): MainViewModel = apply {
+        VmHarness.idleUntil("the shots to land") { !VmHarness.library(this).historyStoreForTest.bagsWait() }
+        VmHarness.idle()
+    }
 
-    private fun MainViewModel.row(id: String = "s") = VmHarness.rows(this).single { it.id == id }
+    private fun MainViewModel.remaining(id: String) = VmHarness.ownState(landed()).beans.single { it.id == id }.remaining
+
+    private fun MainViewModel.row(id: String = "s") = VmHarness.rows(landed()).single { it.id == id }
 
     /** Shot detail's Save, awaited: whether it wrote. */
     private fun MainViewModel.save(id: String = "s") = saveResult(id) == coffee.crema.history.ShotSaveResult.Saved
@@ -402,7 +408,9 @@ class ShotEditsVmTest {
 
     /** A change made elsewhere (another device's sync, a Visualizer pull) to the stored row. */
     private fun MainViewModel.changedElsewhere(change: (coffee.crema.history.ShotRow) -> coffee.crema.history.ShotRow) {
-        VmHarness.library(this).historyStoreForTest.update("s", change)
+        val history = VmHarness.library(this).historyStoreForTest
+        history.update("s", change)
+        assertTrue(VmHarness.onMain("the change elsewhere") { history.flush() })
     }
 
     @Test
