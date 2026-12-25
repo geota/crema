@@ -41,7 +41,7 @@ import kotlin.test.assertTrue
 
 /**
  * The recipe runner on the stage-2 boot (R12) through the actual ViewModel,
- * its route and the host-built core: the boot selector, arming a built-in
+ * its route and the host-built core: the boot, arming a built-in
  * from the doc-JSON seam, the action routing, the holds, the cup-scale seam,
  * the detach offer, and the resume hook. Synthetic native notifications
  * only; no device.
@@ -56,7 +56,6 @@ class RecipeRunVmTest {
     @Before fun open() = SafeFile.openAllForTest()
 
     @After fun close() {
-        AppBoot.enabledForTest = null
         RecipeEntryCut.refuseForTest = { false }
         SafeFile.beforeRename = {}
         VmHarness.end(viewModels)
@@ -65,14 +64,13 @@ class RecipeRunVmTest {
 
     private fun run(vm: MainViewModel) = VmHarness.ownState(vm).recipeRun
 
-    /** A session on [boot] (null: the selector's own choice), its boot settled. */
-    private fun session(boot: AppBootKind? = AppBootKind.Recipes, store: ViewModelStore = viewModels): MainViewModel {
-        VmHarness.boot = boot
+    /** A session, its boot settled. */
+    private fun session(store: ViewModelStore = viewModels): MainViewModel {
         val vm = VmHarness.build(store)
         VmHarness.awaitStartupLoaded(vm)
         VmHarness.idleUntil("the boot") {
             val r = run(vm)
-            r.boot == AppBootKind.Facade || r.stopped || VmHarness.library(vm).recipeRouteReadyNow
+            r.stopped || VmHarness.library(vm).recipeRouteReadyNow
         }
         VmHarness.bridge(vm).onNotification(NotificationSource.DE1_STATE, byteArrayOf(2, 0), 0uL)
         return vm
@@ -87,55 +85,23 @@ class RecipeRunVmTest {
     private fun act(vm: MainViewModel, kind: RunActionKind): Boolean =
         VmHarness.onMain("act $kind") { vm.recipeRun.act(kind) }
 
-    // ── The boot selector ────────────────────────────────────────────────
+    // ── The boot (its closed states: RecipesOffVmTest) ───────────────────
 
-    @Test fun `the stage-2 authority boots the recipe runner and opens the route`() {
-        // The build's own switch: on by default.
-        val vm = session(boot = null)
-        assertEquals(AppBootKind.Recipes, run(vm).boot)
+    @Test fun `a start opens the recipe route`() {
+        val vm = session()
+        assertTrue(run(vm).booted)
+        assertNull(run(vm).off)
         assertTrue(VmHarness.library(vm).recipeRouteReadyNow)
         assertFalse(run(vm).stopped)
         assertNull(run(vm).view, "no run until one is armed")
     }
 
-    @Test fun `with the build switch off, the stage-2 authority still boots the facade`() {
-        AppBoot.enabledForTest = false
-        val vm = session(boot = null)
-        assertEquals(AppBootKind.Facade, run(vm).boot)
-        assertFalse(VmHarness.library(vm).recipeRouteReadyNow)
-    }
-
-    @Test fun `without the stage-2 authority the facade boots and the route stays closed`() {
-        AppBoot.enabledForTest = true
-        HistoryStore.stage2Enabled = false
-        val vm = session(boot = null)
-        assertEquals(AppBootKind.Facade, run(vm).boot)
-        assertFalse(VmHarness.library(vm).recipeRouteReadyNow)
-        // The facade's guided brew runs as before.
-        val recipe = VmHarness.ownState(vm).builtinRecipes.first()
-        vm.brewSessionArm(recipe, startOnPour = false)
-        VmHarness.idleUntil("the facade armed") { VmHarness.ownState(vm).guidedBrew.phase == "armed" }
-    }
-
-    @Test fun `only the switch or a store without runs keeps the facade`() {
-        assertEquals(AppBootKind.Recipes, AppBoot.choose(supportsRuns = true, enabled = true))
-        assertEquals(AppBootKind.Facade, AppBoot.choose(supportsRuns = false, enabled = true))
-        // On by default (-PrecipeBoot=0 builds it off); off: the facade.
-        assertEquals(true, coffee.crema.BuildConfig.RECIPE_BOOT)
-        assertEquals(AppBootKind.Facade, AppBoot.choose(supportsRuns = true, enabled = false))
-    }
-
-    @Test fun `a failed recipe boot stops the runner and never falls back to the facade`() {
+    @Test fun `a recipe route that can't open stops the runner`() {
         // A journal the route can't recover: the route's open fails.
         File(VmHarness.app().filesDir, LegacyRecipeJournal.FILE_NAME).writeText("{not a journal")
-        val vm = session(boot = AppBootKind.Recipes)
-        assertEquals(AppBootKind.Recipes, run(vm).boot, "the boot stays the recipe boot")
+        val vm = session()
         assertTrue(run(vm).stopped)
         assertFalse(VmHarness.library(vm).recipeRouteReadyNow)
-        // No facade brew either.
-        vm.brewSessionArm(VmHarness.ownState(vm).builtinRecipes.first(), startOnPour = false)
-        VmHarness.idle()
-        assertEquals("idle", VmHarness.ownState(vm).guidedBrew.phase)
         assertFalse(arm(vm), "and no recipe input")
         assertNull(run(vm).view)
     }
@@ -532,7 +498,7 @@ class RecipeRunVmTest {
         val picked = VmHarness.ownState(vm)
         assertEquals(id, picked.activeRecipeId)
         assertEquals(BrewMode.Manual, picked.brewView().mode)
-        assertNull(picked.manualRecipe(), "no guided-brew recipe for it")
+        assertNull(picked.selectedRecipe(), "it has no hand-brew form")
         assertEquals(id, picked.selectedDocRecipe()?.id)
         assertEquals(id, picked.runnerRecipe()?.id)
         // Brew's one Start (#1060): it arms by id, and Start on its first
@@ -541,17 +507,6 @@ class RecipeRunVmTest {
         VmHarness.idleUntil("the core's shot start ran") { vm.live.value.eventLog.any { "weight stop is off for this shot" in it } }
         assertEquals(id, run(vm).view?.recipeId)
         assertFalse(run(vm).stopped)
-    }
-
-    @Test fun `on the facade a stored machine recipe isn't picked`() {
-        val vm = session(boot = AppBootKind.Facade)
-        val id = storeShotRecipe(vm)
-        vm.pickRecipe(id)
-        VmHarness.idle()
-        val state = VmHarness.ownState(vm)
-        assertNotEquals(id, state.activeRecipeId)
-        assertEquals(BrewMode.Espresso, state.brewView().mode)
-        assertNull(state.runnerRecipe())
     }
 
     @Test fun `Start on a machine step while steaming is refused by the core, a message only`() {
@@ -882,7 +837,7 @@ class RecipeRunVmTest {
     // ── The resume hook ──────────────────────────────────────────────────
 
     @Test fun `the resume hook resumes the session blob through session_resume`() {
-        val first = session(boot = AppBootKind.Facade)
+        val first = session()
         first.setCupValue(coffee.crema.core.CupField.Dose, 19.5)
         VmHarness.settleCup(first)
         VmHarness.idleUntil("this cup saved") {
@@ -894,7 +849,7 @@ class RecipeRunVmTest {
         // cup-only loader doesn't).
         File(VmHarness.app().filesDir, "cup.json").writeText("""{"v":1,"cup":$cup,"run":null}""")
 
-        val second = session(boot = AppBootKind.Facade, store = ViewModelStore().also { reopened = it })
+        val second = session(store = ViewModelStore().also { reopened = it })
         VmHarness.idleUntil("this cup resumed") { "19.5" in VmHarness.bridge(second).cupJson() }
         assertNotEquals(cup, "")
     }

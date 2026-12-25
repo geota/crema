@@ -137,14 +137,13 @@ private fun LogBrewFormBody(
             }
         }
 
-        // Bean — the active bag by default, with its remaining grams (the
-        // guided setup's pick when the form comes from a session).
+        // Bean — the active bag by default, with its remaining grams.
         BeanPickField(
             beans = ui.beans,
             roasters = ui.roasters,
             selectedId = draft.beanId,
             doseG = draft.dose,
-            onPick = { k -> update { it.copy(beanId = if (k == GuidedBeanRules.NO_BEAN) null else k) } },
+            onPick = { k -> update { it.copy(beanId = if (k == BrewBeanRules.NO_BEAN) null else k) } },
         ) {
             if (draft.attempted && doseMissing) {
                 Text(

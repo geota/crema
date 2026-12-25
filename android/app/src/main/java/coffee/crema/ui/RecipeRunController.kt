@@ -46,8 +46,10 @@ import java.util.concurrent.atomic.AtomicReference
  * state but the last view.
  */
 data class RecipeRunUi(
-    /** Null until the boot is chosen ([AppBoot]). */
-    val boot: AppBootKind? = null,
+    /** Startup has loaded: the route opens, or [off] says why not. */
+    val booted: Boolean = false,
+    /** Why no recipe can start in this session ([recipesOffLine]), or null. */
+    val off: RecipesOff? = null,
     /** The core's `RecipeRunView`, or null with no run. */
     val view: RecipeRunView? = null,
     /** Recipe input stopped (the boot failed, a native reply was lost, or a
@@ -72,7 +74,6 @@ data class RecipeRunUi(
     /** The run a hub armed whose pick this session can still undo ([RecipePicks.undoHeadless]). */
     val headlessUndo: String? = null,
 ) {
-    val onRecipes: Boolean get() = boot == AppBootKind.Recipes
     val live: Boolean get() = runLive(view)
     val armedOrLive: Boolean get() = runArmedOrLive(view)
     /** The recipe has a Shot step. */
@@ -118,8 +119,8 @@ internal fun finishedAfter(shown: FinishedRun?, lastLive: RecipeRunView?, view: 
 internal val MainUiState.ownsRuns: Boolean
     get() = mirror == null && multiDevice.proxyRole != "secondary" && !multiDevice.replayPrimary
 
-/** Recipes run on this device now: the recipe boot, and its own runs. */
-internal val MainUiState.runsRecipes: Boolean get() = recipeRun.onRecipes && ownsRuns
+/** Recipes run on this device now: startup is done, the history holds them, and the runs are its own. */
+internal val MainUiState.runsRecipes: Boolean get() = recipeRun.booted && recipeRun.off == null && ownsRuns
 
 /** Running or paused: it holds the picker and the screen (§3.4, §3.13). */
 fun runLive(view: RecipeRunView?): Boolean =
@@ -139,7 +140,7 @@ internal data class ShotSteps(val steps: List<StepView>, val current: String?)
  * own ([preview]). Null: no shot, or a recipe without a Shot step.
  */
 internal inline fun MainUiState.recipeShot(preview: () -> List<StepView>?): ShotSteps? {
-    if (!recipeRun.onRecipes || !(shotStarting || shotInProgress || machineStateName == MachineState.Espresso)) return null
+    if (!(shotStarting || shotInProgress || machineStateName == MachineState.Espresso)) return null
     val run = recipeRun.view?.takeIf { recipeRun.armedOrLive }
     val steps = if (run != null) ShotSteps(run.steps, run.activeStep()?.id) else ShotSteps(preview().orEmpty(), null)
     return steps.takeIf { s -> s.steps.any { it.kind == StepKindName.Shot } }
@@ -179,24 +180,18 @@ data class RunPress(val runId: String?, val stepId: String?)
 /** What a button shown now acts on. */
 internal val RecipeRunView.press: RunPress get() = RunPress(runId, activeStep()?.id)
 
-/** The run holds the saver back: the hub's on a remote (§3.15), `holds.saver` on the recipe boot, else the guided brew once it runs. An armed one doesn't (Q1). */
-fun MainUiState.runHoldsSaver(): Boolean =
-    if (hubRunHolds()?.saver == true) true
-    else if (recipeRun.onRecipes) recipeRun.view?.holds?.saver == true else guidedBrew.phase == "running" || guidedBrew.phase == "paused"
+/** The run holds the saver back: the hub's on a remote (§3.15), else `holds.saver`. An armed one doesn't (Q1). */
+fun MainUiState.runHoldsSaver(): Boolean = hubRunHolds()?.saver == true || recipeRun.view?.holds?.saver == true
 
-/** A firmware flash waits: `holds.flashBlocked` on the recipe boot, else the guided brew. */
-fun MainUiState.runBlocksFlash(): Boolean =
-    if (recipeRun.onRecipes) recipeRun.view?.holds?.flashBlocked == true else guidedBrew.live
+/** A firmware flash waits: `holds.flashBlocked`. */
+fun MainUiState.runBlocksFlash(): Boolean = recipeRun.view?.holds?.flashBlocked == true
 
-/** The run holds the screen on: the hub's on a remote, the core's answer on the recipe boot, else the guided brew's (#636). */
-fun MainUiState.runHoldsScreen(): Boolean =
-    if (hubRunHolds()?.screen == true) true
-    else if (recipeRun.onRecipes) recipeRun.holdsScreen
-    else guidedBrew.live && coffee.crema.ui.brewlog.GuidedSetupRules.holdsScreenOn(guidedBrew.recipe, guidedBrew.stepIndex)
+/** The run holds the screen on: the hub's on a remote, else the core's answer (#636). */
+fun MainUiState.runHoldsScreen(): Boolean = hubRunHolds()?.screen == true || recipeRun.holdsScreen
 
 /**
  * The recipe runner's controller (recipes-unified §3.2–§3.14, R12; web's
- * `RecipeRun`): the core's [RecipeRunView] for the stage-2 boot, and the
+ * `RecipeRun`): the core's [RecipeRunView], and the
  * actions a person takes. Every number and every line is the core's; this
  * routes an action to the right core entry, feeds the hand steps their
  * readings and ticks, and maps the run's holds to their surfaces.
@@ -263,9 +258,6 @@ internal class RecipeRunController(
     @Volatile private var lastMono = 0L
     private fun mono(): Long = synchronized(this) { maxOf(monoClock(), lastMono).also { lastMono = it } }
 
-    /** A test's boot, taken when the session is made ([AppBoot.forcedForTest]). */
-    private val forcedBoot = AppBoot.forcedForTest
-
     /** The boot failed: stopped for this session. */
     @Volatile private var bootFailed = false
 
@@ -275,17 +267,18 @@ internal class RecipeRunController(
     @Volatile private var replayedAtBoot = false
 
     /**
-     * Choose the boot once startup has loaded, and on the recipe boot open
-     * the route once this device holds its own runs ([followRole]).
+     * Once startup has loaded, open the route when this device holds its own
+     * runs ([followRole]), or say why recipes are off ([RecipesOff]).
      */
     suspend fun boot() {
         library.awaitRows()
         replayedAtBoot = uiFlow.value.multiDevice.replayPrimary
-        val kind = forcedBoot
-            ?: AppBoot.choose(library.historySupportsRuns)
-        update { it.copy(boot = kind) }
-        log("Boot: ${if (kind == AppBootKind.Recipes) "recipes" else "facade"}")
-        if (kind != AppBootKind.Recipes) return
+        val off = library.recipesOff
+        update { it.copy(booted = true, off = off) }
+        if (off != null) {
+            log("Recipes are off: $off")
+            return
+        }
         // Posted, not immediate: a mode switch sets the role, the mirror and
         // the core's read-only flag in one turn of the main thread, and the
         // route opens only on a core that is no mirror any more.
@@ -314,7 +307,7 @@ internal class RecipeRunController(
         }
     }
 
-    /** A failure stops the runner; it never falls back to the facade. */
+    /** A failure stops the runner: a capture may be waiting to be recovered. */
     private suspend fun openRoute() {
         try {
             library.enableRecipeRoute(mono(), wallClock())
@@ -356,7 +349,7 @@ internal class RecipeRunController(
 
     /** After a core output (the lane) or a delivery round: the view may have changed. */
     fun afterCoreOutput() {
-        if (state().onRecipes && library.recipeRouteReadyNow) refresh()
+        if (state().booted && library.recipeRouteReadyNow) refresh()
     }
 
     /** Not this device's runs now: nothing of one shows or holds here. Its
@@ -770,10 +763,11 @@ internal class RecipeRunController(
     private fun notHere(): String? {
         val s = uiFlow.value
         return when {
-            !s.recipeRun.onRecipes -> null
+            !s.recipeRun.booted -> null
             s.mirror != null || s.multiDevice.proxyRole == "secondary" -> "This device is paired to ${s.remoteHubLabel()}. Your own recipes run here once it’s unpaired."
             s.multiDevice.replayPrimary -> "Recipes don’t run during a replay."
             replayedAtBoot -> "Restart Crema to run recipes after a replay."
+            s.recipesOffLine() != null -> s.recipesOffLine()
             released -> HUB_RECIPE_BUSY
             else -> null
         }

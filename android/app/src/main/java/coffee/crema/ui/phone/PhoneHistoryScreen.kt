@@ -265,7 +265,7 @@ fun PhoneHistoryScreen(
             hasCapture = detailHasCapture,
             onDownloadCapture = { exportScope.launch { vm.shotCaptureFile(detail.id)?.let { (name, text) -> launchSave(name, text) } } },
             onLogAgain = { openLogBrew(detail) },
-            onSaveAsRecipe = { vm.startSaveAsRecipe(coffee.crema.ui.recipes.RecipeDocOwner.HISTORY, detail.id, openRecipeEditor) }.takeIf { ui.recipeRun.onRecipes },
+            onSaveAsRecipe = { vm.startSaveAsRecipe(coffee.crema.ui.recipes.RecipeDocOwner.HISTORY, detail.id, openRecipeEditor) },
             runSection = runSection,
             runActions = coffee.crema.ui.recipes.RunSectionActions(
                 shotTime = ui::historyShotTime,
@@ -595,7 +595,7 @@ fun PhoneHistoryScreen(
                                 PhoneShotRow(
                                     shot = shot,
                                     recipe = runRows[shot.id],
-                                    linesKept = coffee.crema.ui.recipes.linesKept(shot, ui.recipeRun.onRecipes),
+                                    linesKept = coffee.crema.ui.recipes.linesKept(shot),
                                     syncing = shot.id in ui.sharing.uploadingShotIds,
                                     pip = uploadPipFor(ui.sharing.uploadTargets[shot.id].orEmpty()),
                                     weightUnit = ui.weightUnit,
@@ -872,7 +872,7 @@ private fun PhoneShotDetail(
     onDownloadCapture: () -> Unit = {},
     /** Brew rows (issue #10): re-open the Log-brew form seeded from this brew. */
     onLogAgain: (() -> Unit)? = null,
-    /** Save as recipe (recipes-unified §6.1): the Includes sheet; null without the recipe boot. */
+    /** Save as recipe (recipes-unified §6.1): the Includes sheet. */
     onSaveAsRecipe: (() -> Unit)? = null,
     /** The row's Recipe section (recipes-unified §4.6), and what its buttons do; null = not in a run. */
     runSection: coffee.crema.ui.recipes.RunSection? = null,

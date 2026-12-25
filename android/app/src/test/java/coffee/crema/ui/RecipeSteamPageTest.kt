@@ -119,7 +119,6 @@ class RecipeSteamPageTest {
 
     /** Brew on a calibrated DE1 without group head controls, with [steps]'s recipe picked and started. */
     private fun brew(phone: Boolean, vararg steps: String) {
-        VmHarness.boot = AppBootKind.Recipes
         vm = VmHarness.build(store)
         VmHarness.awaitStartupLoaded(vm)
         VmHarness.idleUntil("the recipe boot") { VmHarness.library(vm).recipeRouteReadyNow }

@@ -316,10 +316,16 @@ class RemoteVesselsTest {
     /** Back on a new session, the picker waits for that session's containers. */
     @Test
     fun `a remote picks only from this session's snapshot`() {
+        // No DE1 on the hub: connecting to it writes the status from other threads,
+        // and makes the hub send its snapshot again, each at its own time.
+        fixture.hubHoldsDe1 = false
         val vm = remote()
         fixture.push(picking)
         assertEquals(true, vm.ui.value.picksVessels)
         edit(vm) { it.copy(mirror = it.mirror?.welcomed("Kitchen tablet")) }
+        // vm.ui follows the state on the main looper: after another thread's write it
+        // shows the state from before until the looper runs.
+        VmHarness.idle()
         assertEquals(false, vm.ui.value.picksVessels)
         fixture.push(picking)
         assertEquals(true, vm.ui.value.picksVessels)

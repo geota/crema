@@ -55,7 +55,6 @@ class HubRecipePickTest {
 
     private fun hub(): MainViewModel {
         VmHarness.persistRole("primary")
-        VmHarness.boot = AppBootKind.Recipes
         val vm = VmHarness.build(store)
         VmHarness.awaitStartupLoaded(vm)
         VmHarness.idleUntil("the recipe boot") { VmHarness.library(vm).recipeRouteReadyNow }

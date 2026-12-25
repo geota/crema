@@ -72,7 +72,6 @@ class RecipeStoreSelectionVmTest {
     /** A session on a DE1 that takes every write and acks every profile. */
     private fun session(role: String? = null): MainViewModel {
         role?.let { VmHarness.persistRole(it) }
-        VmHarness.boot = AppBootKind.Recipes
         val vm = VmHarness.build(store)
         VmHarness.awaitStartupLoaded(vm)
         VmHarness.idleUntil("the recipe boot") { VmHarness.library(vm).recipeRouteReadyNow }

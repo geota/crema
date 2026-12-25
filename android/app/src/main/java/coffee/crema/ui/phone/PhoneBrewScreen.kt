@@ -126,7 +126,7 @@ import coffee.crema.ui.remoteBrewCue
 import coffee.crema.ui.remoteHubLabel
 import coffee.crema.ui.activeProfile
 import coffee.crema.ui.MainViewModel
-import coffee.crema.ui.manualRecipe
+import coffee.crema.ui.selectedRecipe
 import coffee.crema.ui.runnerRecipe
 import coffee.crema.ui.brewPickLock
 import kotlin.math.roundToInt
@@ -180,10 +180,10 @@ fun PhoneBrewScreen(
         onClose = { vesselSheet.sheet = null },
     )
     // Brew's mode follows the selection (brew-modes §2): a recipe is Manual.
-    val manualRecipe = ui.manualRecipe()
-    // The recipe boot's runner brews any recipe, one only it can run too (#1066).
+    val manualRecipe = ui.selectedRecipe()
+    // The runner brews any recipe, one with no hand-brew form too (#1066).
     val runnerRecipe = ui.runnerRecipe()
-    val manual = manualRecipe != null || runnerRecipe != null
+    val manual = runnerRecipe != null
     // Its shot shows on the espresso page (#856, X56), with the step's own targets.
     val shotSteps = coffee.crema.ui.brewlog.rememberRecipeShot(vm, ui, runnerRecipe)
     val recipeShot = shotSteps != null
@@ -277,7 +277,6 @@ fun PhoneBrewScreen(
                             coffee.crema.ui.brewlog.RecipeMigrationNotice(
                                 ui.recipeMigrationNotice,
                                 onDismiss = vm::dismissRecipeMigrationNotice,
-                                recipeBoot = ui.recipeRun.onRecipes,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                             )
                         },
@@ -327,17 +326,13 @@ fun PhoneBrewScreen(
 
             if (mode == null && !running && !recipeShot && !(recipeSteam && ui.steamDone() != null)) SteamRestingCard(ui, wide = false, onTopUp = vm.steamMilk::topUp, onCalibrate = vm.steamMilk::openCalibration)
 
-            val guidedNow = coffee.crema.ui.brewlog.rememberGuidedNow(ui.guidedBrew.phase)
             // The espresso page has no banner of its own for a lost hub.
             if (hubRun != null && hubPage == null && ui.hubLinkDown()) coffee.crema.ui.brewlog.HubRunBanner(ui)
             if (hubPage != null) {
                 coffee.crema.ui.brewlog.HubRunBody(vm, ui, hubPage, wide = false, modifier = Modifier.weight(1f))
             } else if (runnerRecipe != null && !recipeShot) {
-                // The recipe runner on the stage-2 boot (R12).
+                // The recipe runner (R12).
                 coffee.crema.ui.brewlog.RecipeRunnerBody(vm, ui, runnerRecipe, wide = false, modifier = Modifier.weight(1f), onNav = onNav)
-            } else if (manualRecipe != null && !recipeShot) {
-                // Manual (§3): the current step, the steps and the scale's status.
-                PhoneManualBody(vm, ui, manualRecipe, guidedNow, scaleConnected, onNav, Modifier.weight(1f))
             } else if (running || recipeShot) {
                 LiveReadouts(vm.live) { live ->
                     RunningBody(
@@ -396,18 +391,7 @@ fun PhoneBrewScreen(
                 recipe = runnerRecipe,
                 modifier = Modifier.fillMaxWidth().messageAnchor(MessageAnchorSlot.Controls),
                 fill = true,
-            ) else if (manualRecipe != null) LiveReadouts(vm.live) { live ->
-                val setup by vm.guidedSetup.collectAsStateWithLifecycle()
-                coffee.crema.ui.brewlog.ManualControls(
-                    vm = vm,
-                    m = coffee.crema.ui.brewlog.manualModel(ui.guidedBrew, manualRecipe, scaleConnected, live.scaleWeightG, live.scaleFlowGPerS, guidedNow),
-                    recipe = manualRecipe,
-                    startOnPour = setup.startOnPour,
-                    summaryOpen = ui.guidedBrew.phase == "done",
-                    modifier = Modifier.fillMaxWidth().messageAnchor(MessageAnchorSlot.Controls),
-                    fill = true,
-                )
-            } else LiveReadouts(vm.live) { live ->
+            ) else LiveReadouts(vm.live) { live ->
                 ModeCluster(
                     // A temporary message's card sits just above this row.
                     modifier = Modifier.messageAnchor(MessageAnchorSlot.Controls),
@@ -502,46 +486,6 @@ fun PhoneBrewScreen(
                 )
             },
             onDismiss = { menuOpen = false },
-        )
-    }
-}
-
-/**
- * The phone's Manual page (brew-modes §3, board PhoneModePourOver): the
- * current step's card (step n of N, the clock, weight against the target,
- * the note), then the recipe's steps with the scale's status. A finished
- * brew shows its summary until it is saved (the pushed log form) or discarded.
- */
-@Composable
-private fun PhoneManualBody(
-    vm: MainViewModel,
-    ui: MainUiState,
-    recipe: coffee.crema.core.BrewRecipe,
-    nowRealtime: Long,
-    scaleConnected: Boolean,
-    onNav: (String) -> Unit,
-    modifier: Modifier,
-) {
-    val setup by vm.guidedSetup.collectAsStateWithLifecycle()
-    Column(modifier.verticalScroll(rememberScrollState()).testTag("manual-page"), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        if (ui.guidedBrew.phase == "done") {
-            coffee.crema.ui.brewlog.GuidedDoneSummary(vm) {
-                vm.openGuidedLogBrew(coffee.crema.ui.brewlog.BrewLogOwner.BREW)
-                onNav(coffee.crema.ui.brewlog.LOG_BREW_ROUTE)
-            }
-            return@Column
-        }
-        LiveReadouts(vm.live) { live ->
-            val m = coffee.crema.ui.brewlog.manualModel(ui.guidedBrew, recipe, scaleConnected, live.scaleWeightG, live.scaleFlowGPerS, nowRealtime)
-            coffee.crema.ui.brewlog.ManualPhoneStepCard(m)
-        }
-        val m = coffee.crema.ui.brewlog.manualModel(ui.guidedBrew, recipe, scaleConnected, null, null, nowRealtime)
-        coffee.crema.ui.brewlog.ManualStepsCard(
-            vm = vm,
-            m = m,
-            startOnPour = setup.startOnPour,
-            soundOn = coffee.crema.ui.brewlog.BrewCueDefaults.soundOn(ui.brewCueSound),
-            scrollSteps = false,
         )
     }
 }
@@ -671,7 +615,7 @@ private fun SwapDropdown(
     lastGrinds: (String) -> List<coffee.crema.core.LastGrind> = { emptyList() },
     /** The recipes, most recent first. */
     recipes: List<coffee.crema.core.BrewRecipe> = emptyList(),
-    /** The recipes only the recipe boot's runner brews (#1066), after [recipes]. */
+    /** The recipes with no hand-brew form (#1066), after [recipes]. */
     docRecipes: List<coffee.crema.ui.DocRecipe> = emptyList(),
     selectedRecipeId: String? = null,
     pickLock: coffee.crema.core.BrewPickLock? = null,
@@ -955,7 +899,7 @@ private fun DdRecipeRow(r: coffee.crema.core.BrewRecipe, active: Boolean, enable
     }
 }
 
-/** A picker row for a recipe only the recipe boot's runner brews (#1066): its method, else its steps, under the name. */
+/** A picker row for a recipe with no hand-brew form (#1066): its method, else its steps, under the name. */
 @Composable
 private fun DdDocRecipeRow(r: coffee.crema.ui.DocRecipe, active: Boolean, enabled: Boolean, query: String, onClick: () -> Unit) {
     DdRow(active = active, onClick = onClick, enabled = enabled) {

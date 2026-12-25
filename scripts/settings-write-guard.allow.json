@@ -3,7 +3,6 @@
 	"android/app/src/main/java/coffee/crema/ui/MachineSessionController.kt": 4,
 	"android/app/src/main/java/coffee/crema/ui/MainViewModel.kt": 3,
 	"android/app/src/main/java/coffee/crema/ui/PresenceController.kt": 1,
-	"android/app/src/main/java/coffee/crema/ui/brewlog/ManualBrew.kt": 1,
 	"android/app/src/main/java/coffee/crema/ui/components/ScalesPage.kt": 1,
 	"android/app/src/main/java/coffee/crema/ui/components/StorageBackupsRows.kt": 4,
 	"android/app/src/main/java/coffee/crema/ui/phone/PhoneBrewSheets.kt": 5,
