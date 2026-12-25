@@ -132,7 +132,7 @@ class WidgetTest {
     fun `each size draws its own panel`() {
         record(ready())
         val drawing = WidgetStore.drawing.value
-        for ((size, panel) in listOf(CremaWidget.SMALL to view.small, CremaWidget.MEDIUM to view.medium, CremaWidget.LARGE to view.large)) {
+        for ((size, panel) in listOf(CremaWidget.SMALL to view.small, CremaWidget.MEDIUM to view.medium, CremaWidget.run { LARGE.tall() } to view.large)) {
             runGlanceAppWidgetUnitTest {
                 setContext(app)
                 setAppWidgetSize(size)

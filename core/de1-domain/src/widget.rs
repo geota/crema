@@ -804,7 +804,7 @@ fn ready(s: &WidgetSnapshot) -> WidgetView {
             title,
             corner: dots([on_group, tank]),
             name,
-            lines: lines([dots([bean, day, recipe, grind])]),
+            lines: lines([dots([bean, day]), dots([recipe, grind])]),
             buttons: vec![button("Open Brew", WidgetAction::OpenBrew, true)],
             ..WidgetPanel::default()
         },
@@ -829,8 +829,9 @@ fn running(s: &WidgetSnapshot, word: &str, now_ms: i64) -> WidgetView {
             .filter(|t| *t > 0.0)
             .map(|t| (now / t).clamp(0.0, 1.0))
     };
+    let weight = present(run.weight_g).filter(|_| shot);
     // The scale's weight, else the water's volume, else the time.
-    let (amount, amount_unit, progress) = if let Some(g) = present(run.weight_g).filter(|_| shot) {
+    let (amount, amount_unit, progress) = if let Some(g) = weight {
         (
             u.weight_number(g),
             against(run.target_g, &|g| u.weight_number(g), u.weight_unit()),
@@ -851,6 +852,11 @@ fn running(s: &WidgetSnapshot, word: &str, now_ms: i64) -> WidgetView {
             limit.map(|t| format!("/ {t:.0} s")).unwrap_or_default(),
             limit.map(|t| (elapsed / t).clamp(0.0, 1.0)),
         )
+    };
+    let small_unit = if weight.is_some() {
+        u.weight_unit()
+    } else {
+        u.volume_unit()
     };
     let timer = run.started_at_ms > 0;
     let name = s.profile.clone().filter(|_| shot).unwrap_or_default();
@@ -878,6 +884,12 @@ fn running(s: &WidgetSnapshot, word: &str, now_ms: i64) -> WidgetView {
         started_at_ms: timer.then_some(run.started_at_ms),
         small: WidgetPanel {
             bar: false,
+            // No room for the target beside an amount.
+            amount_unit: if panel.amount.is_empty() {
+                panel.amount_unit.clone()
+            } else {
+                small_unit.to_owned()
+            },
             ..panel.clone()
         },
         medium: WidgetPanel {
@@ -1081,7 +1093,7 @@ mod tests {
         assert_eq!(v.large.corner, "group 92.0 °C · tank 1.1 L");
         assert_eq!(
             v.large.lines,
-            ["Example bag · day 12 · 18.0 → 40.0 g · grind 1.8"]
+            ["Example bag · day 12", "18.0 → 40.0 g · grind 1.8"]
         );
         assert_eq!(v.redraw_at_ms, Some(NOW + WIDGET_STALE_MS));
     }
@@ -1248,6 +1260,7 @@ mod tests {
             (v.medium.amount.as_str(), v.medium.amount_unit.as_str()),
             ("31.2", "/ 40.0 g")
         );
+        assert_eq!(v.small.amount_unit, "g", "2×1 has no room for the target");
         assert!((v.progress.unwrap() - 0.78).abs() < 0.001);
         assert_eq!(v.large.eyebrow, "Pouring · Example profile");
         assert_eq!(v.large.lines, ["8.6 bar · 2.1 ml/s · 92.0 °C"]);

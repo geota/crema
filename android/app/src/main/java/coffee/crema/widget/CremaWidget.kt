@@ -66,7 +66,7 @@ import androidx.glance.unit.ColorProvider as GlanceColor
  * draws; [WidgetStore] holds what. Every tap opens Crema.
  */
 class CremaWidget : GlanceAppWidget() {
-    override val sizeMode = SizeMode.Responsive(setOf(SMALL, MEDIUM, LARGE))
+    override val sizeMode = SizeMode.Responsive(setOf(SMALL, MEDIUM, LARGE, MEDIUM.tall(), LARGE.tall()))
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         WidgetStore.prepare(context)
@@ -80,6 +80,11 @@ class CremaWidget : GlanceAppWidget() {
         val SMALL = DpSize(110.dp, 48.dp)
         val MEDIUM = DpSize(110.dp, 116.dp)
         val LARGE = DpSize(250.dp, 116.dp)
+
+        /** From this height there is room for buttons under the words. */
+        val BUTTONS_HEIGHT = 150.dp
+
+        fun DpSize.tall() = DpSize(width, BUTTONS_HEIGHT)
     }
 }
 
@@ -128,8 +133,11 @@ internal fun WidgetContent(drawing: WidgetDrawing) {
         }
     } else {
         val large = size.width >= CremaWidget.LARGE.width
+        val whole = if (large) view.large else view.medium
+        // On a launcher with low cells the words stay; the card's own tap opens Crema.
+        val panel = if (size.height < CremaWidget.BUTTONS_HEIGHT) whole.copy(buttons = emptyList()) else whole
         Column(card.padding(horizontal = 14.dp, vertical = 12.dp)) {
-            Panel(view, if (large) view.large else view.medium, colors, drawing.shotId)
+            Panel(view, panel, large, colors, drawing.shotId)
         }
     }
 }
@@ -144,11 +152,14 @@ private fun Small(view: WidgetView, panel: WidgetPanel, colors: WidgetColors) {
         Row(verticalAlignment = Alignment.Bottom) { Running(view, panel, colors, 20.sp, 14.sp) }
     }
     panel.lines.forEach { Words(it, colors.quiet, 11.sp, FontFamily.Monospace) }
-    if (panel.bar) Bar(view, tone, colors)
+    if (panel.bar) {
+        Spacer(GlanceModifier.height(4.dp))
+        Bar(view, tone, colors)
+    }
 }
 
 @Composable
-private fun androidx.glance.layout.ColumnScope.Panel(view: WidgetView, panel: WidgetPanel, colors: WidgetColors, shotId: String?) {
+private fun androidx.glance.layout.ColumnScope.Panel(view: WidgetView, panel: WidgetPanel, large: Boolean, colors: WidgetColors, shotId: String?) {
     val tone = colors.tone(view.tone)
     val headed = panel.eyebrow.isNotEmpty()
     Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -163,14 +174,20 @@ private fun androidx.glance.layout.ColumnScope.Panel(view: WidgetView, panel: Wi
     if (panel.name.isNotEmpty()) Words(panel.name, colors.text, 19.sp, FontFamily.Serif)
     if (panel.value.isNotEmpty()) {
         // Two weights and an arrow are longer than a time.
-        val value = if (panel.value.length > 6) 20.sp else 28.sp
+        val value = if (panel.value.length <= 6) 28.sp else if (large) 20.sp else 16.sp
         Row(verticalAlignment = Alignment.Bottom) {
             Words(panel.value, colors.text, value, FontFamily.Monospace)
             if (panel.unit.isNotEmpty()) Words(" ${panel.unit}", if (view.tone == WidgetTone.Normal) colors.quiet else tone, 13.sp)
         }
     }
     if (panel.timer || panel.amount.isNotEmpty() || panel.amountUnit.isNotEmpty()) {
-        Row(verticalAlignment = Alignment.Bottom) { Running(view, panel, colors, 26.sp, 17.sp) }
+        if (large) {
+            Row(verticalAlignment = Alignment.Bottom) { Running(view, panel, colors, 26.sp, 17.sp) }
+        } else {
+            // Side by side they don't fit two cells.
+            view.startedAtMs?.takeIf { panel.timer }?.let { Clock(it, colors, 24.sp) }
+            Row(verticalAlignment = Alignment.Bottom) { Amount(panel, colors, 15.sp) }
+        }
     }
     if (panel.bar) {
         Spacer(GlanceModifier.height(4.dp))
@@ -196,6 +213,11 @@ private fun Running(view: WidgetView, panel: WidgetPanel, colors: WidgetColors, 
         Clock(started, colors, clock)
         Spacer(GlanceModifier.width(10.dp))
     }
+    Amount(panel, colors, amount)
+}
+
+@Composable
+private fun Amount(panel: WidgetPanel, colors: WidgetColors, amount: TextUnit) {
     if (panel.amount.isNotEmpty()) Words(panel.amount, colors.amount, amount, FontFamily.Monospace)
     if (panel.amountUnit.isNotEmpty()) Words(" ${panel.amountUnit}", colors.quiet, 11.sp, FontFamily.Monospace)
 }
