@@ -397,6 +397,88 @@ class LinkSchedulerTest {
         assertTrue(ranAt in LinkScheduler.SHOT_HOLD_MAX_MS..LinkScheduler.SHOT_HOLD_MAX_MS + LinkScheduler.PAUSE_MS, "ran at $ranAt")
     }
 
+    /** #884: a grinder that switches itself off after grinding kept a full-speed scan on through the shot. */
+    @Test
+    fun `a device a shot holds back asks for no scan until the hold ends`() = runTest {
+        val accessories = listOf(LinkRole.DOSE_SCALE to dose, LinkRole.GRINDER to grinder, LinkRole.THERMOMETER to thermometer)
+        for ((role, device) in accessories) {
+            val r = rig()
+            var ran = false
+            val attempt = async { runCatching { r.scheduler.admit(sighted(role, device)) { ran = true } } }
+            runCurrent()
+            assertEquals(1, r.keepers, "$role scans before the shot")
+            advanceTimeBy(5_000)
+            r.scheduler.setShotActive(true)
+            runCurrent()
+            assertEquals(0, r.keepers, "$role: no scan once the shot starts")
+            // Longer than its sighting wait, whatever the scan does for others.
+            advanceTimeBy(20_000)
+            r.scanRunning.value = false
+            advanceTimeBy(40_000)
+            r.scanRunning.value = true
+            r.scheduler.sighted(device.address)
+            runCurrent()
+            assertEquals(0, r.keepers, "$role: nor during it")
+            assertTrue(attempt.isActive, "$role: the shot doesn't use up its sighting time")
+            advanceTimeBy(3_000)
+            r.scheduler.setShotActive(false)
+            runCurrent()
+            assertEquals(1, r.keepers, "$role scans again after it")
+            // 5 s of its 12 s were used before the shot.
+            advanceTimeBy(6_900)
+            assertTrue(attempt.isActive, "$role: the rest of its sighting time is left")
+            r.scheduler.sighted(device.address)
+            advanceTimeBy(LinkScheduler.PAUSE_MS + 1)
+            attempt.await()
+            assertTrue(ran, "$role connects after the shot")
+            assertEquals(0, r.keepers)
+        }
+    }
+
+    @Test
+    fun `a device held back asks for the scan again when the hold runs out`() = runTest {
+        val r = rig()
+        r.scheduler.setShotActive(true)
+        val attempt = async { runCatching { r.scheduler.admit(sighted(LinkRole.GRINDER, grinder)) { } } }
+        advanceTimeBy(3 * 60_000L - 1)
+        assertEquals(0, r.keepers)
+        advanceTimeBy(2)
+        assertEquals(1, r.keepers)
+        advanceTimeBy(LinkScheduler.SIGHTING_WAIT_MS)
+        assertTrue(attempt.await().exceptionOrNull() is DeviceNotSeenException, "its whole sighting time starts then")
+    }
+
+    private fun reconnectsMidShot(role: LinkRole, device: BleTransport.DeviceHandle) = runTest {
+        val r = rig()
+        r.scheduler.setShotActive(true)
+        // Beside a grinder the same shot holds back.
+        val held = async { runCatching { r.scheduler.admit(sighted(LinkRole.GRINDER, grinder)) { } } }
+        val since = currentTime
+        var ranAt = -1L
+        val attempt = async { r.scheduler.admit(sighted(role, device)) { ranAt = currentTime } }
+        runCurrent()
+        assertEquals(1, r.keepers, "it scans, and only for itself")
+        assertFalse(r.scheduler.scanPaused.value)
+        assertTrue(r.scheduler.lowLatency.value, "at full speed in front")
+        advanceTimeBy(8_000)
+        r.scheduler.sighted(device.address)
+        advanceTimeBy(LinkScheduler.PAUSE_MS + 1)
+        attempt.await()
+        assertEquals(8_000 + LinkScheduler.PAUSE_MS, ranAt - since, "it connects as soon as it is seen")
+        // One that never shows up still gives up after its own 12 s.
+        advanceTimeBy(LinkScheduler.FRESH_MS + 1)
+        val missing = async { runCatching { r.scheduler.admit(sighted(role, device)) { } } }
+        advanceTimeBy(12_001)
+        assertTrue(missing.await().exceptionOrNull() is DeviceNotSeenException)
+        held.cancel()
+    }
+
+    @Test
+    fun `the cup scale still scans and reconnects during a shot`() = reconnectsMidShot(LinkRole.CUP_SCALE, cup)
+
+    @Test
+    fun `the DE1 still scans and reconnects during a shot`() = reconnectsMidShot(LinkRole.DE1, de1)
+
     @Test
     fun `a background connect for the dose scale or grinder waits out a shot`() = runTest {
         val r = rig()
@@ -591,7 +673,7 @@ class LinkSchedulerTest {
      *  Nordic can take 500 ms; a close that never ends costs it 1 s. */
     @Test
     fun `an attempt waits for a withdrawn background connect to close, at most a second`() = runTest {
-        for ((closeMs, expected) in listOf(500L to 500L, 60_000L to LinkScheduler.CLOSE_WAIT_MS)) {
+        for ((closeMs, expected) in listOf(500L to 500L, 60_000L to 1_000L)) {
             val r = rig()
             r.scanRunning.value = false // no scan pause to wait for
             runCurrent()
