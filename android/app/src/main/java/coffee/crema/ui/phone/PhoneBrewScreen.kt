@@ -283,7 +283,7 @@ fun PhoneBrewScreen(
                 }
             }
             // Under the strip, as on the tablet: over it, it hid the profile's name.
-            if (!manual && hubPage == null) coffee.crema.ui.components.CupChip(cupView, ui, vm, Modifier.padding(horizontal = 4.dp))
+            if (coffee.crema.ui.brewlog.cupChipShown(vm, ui, manual, runnerRecipe, hubPage)) coffee.crema.ui.components.CupChip(cupView, ui, vm, Modifier.padding(horizontal = 4.dp))
 
             EmptyBagBanner(ui, onSelectBag = vm::setActiveBean, Modifier.padding(vertical = 4.dp))
 

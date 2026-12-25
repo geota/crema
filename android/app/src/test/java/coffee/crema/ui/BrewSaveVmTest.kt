@@ -238,6 +238,42 @@ class BrewSaveVmTest {
     @Config(qualifiers = "w1280dp-h800dp-land")
     fun `the tablet's Quick Controls save to the recipe, or to the profile instead`() = offersBoth(phone = false)
 
+    /** The changes are the espresso shot's: a recipe without a Shot step has no use for them (#1215, as on web). */
+    private fun chip(phone: Boolean) {
+        val vm = armed()
+        val pour = """{"v":1,"id":"recipe:pour","name":"Example pour-over","brew":{"method":"pourover","doseG":15,"water":{"mode":"grams","value":250}},
+            "steps":[{"id":"s_pour0001","kind":"pour","target":{"mode":"total","g":250}}],"createdAt":1,"updatedAt":1}"""
+        assertNotNull(VmHarness.guidedBrew(vm).docEdits.store(pour))
+        vm.pickRecipe(id)
+        setYield(vm, 40.0)
+        compose.setContent {
+            coffee.crema.ui.theme.CremaTheme {
+                if (phone) coffee.crema.ui.phone.PhoneBrewScreen(vm, onNav = {}, onConnect = {}) else coffee.crema.ui.screens.BrewScreen(vm, onNav = {}, onConnect = {})
+            }
+        }
+        val chip = hasText("This cup", substring = true) and hasClickAction()
+        compose.onNode(chip).assertIsDisplayed().performClick()
+        compose.onNodeWithText("Reset all").assertIsDisplayed()
+        compose.onNodeWithText("Save to Example latte").assertIsDisplayed().performClick()
+        settle(vm)
+        assertEquals(40f, storedYield(vm))
+
+        vm.pickRecipe("recipe:pour")
+        settle(vm)
+        setYield(vm, 41.0)
+        assertNotNull(vm.cupView()?.chip, "the shot's changes are still there")
+        compose.waitForIdle()
+        compose.onNode(chip).assertDoesNotExist()
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun `the phone's chip shows on a recipe with a shot, not on a hand brew`() = chip(phone = true)
+
+    @Test
+    @Config(qualifiers = "w1280dp-h800dp-land")
+    fun `the tablet's chip shows on a recipe with a shot, not on a hand brew`() = chip(phone = false)
+
     /** A remote's button says where the hub saves, and its Save is the hub's own. */
     @Test
     fun `a remote's Save goes to the hub's recipe`() {
