@@ -42,7 +42,9 @@
 //!
 //! **In a guided brew** (armed, running or paused) a press never starts a
 //! shot, and while it runs or is paused it doesn't tare: the app's own
-//! controls refuse both there.
+//! controls refuse both there. Nor does a press start one while a recipe is
+//! only picked on Brew ([`CremaCore::set_picked_recipe_json`]): Manual shows
+//! no Coffee button. A press still stops a shot in all of these.
 //!
 //! **Start / stop shot** starts only from Idle, awake, with no profile upload,
 //! firmware flash or maintenance cycle running, under the app's start policy
@@ -122,6 +124,9 @@ pub enum ButtonRefusal {
     /// Start while a guided brew is armed, running or paused: the app hides
     /// its Coffee button there.
     InRecipe,
+    /// Start while a recipe is picked on Brew but not armed: Manual shows no
+    /// Coffee button (#700).
+    RecipePicked,
     /// Tare while a guided brew runs or is paused: the app's own tare
     /// refuses it there, since the brew's targets would shift.
     TareInRecipe,
@@ -154,6 +159,7 @@ impl ButtonRefusal {
             Self::Step { message } => message.clone(),
             Self::StepRunning => "The machine is running this step".to_owned(),
             Self::InRecipe => "Can’t start a shot during a recipe".to_owned(),
+            Self::RecipePicked => "A recipe is picked · Pick a profile to start a shot".to_owned(),
             Self::TareInRecipe => "Can’t tare mid-brew · the targets would shift".to_owned(),
             Self::Busy => "Can’t sleep while the DE1 is busy".to_owned(),
             Self::NothingRunning => "Nothing is running".to_owned(),
@@ -498,6 +504,9 @@ impl CremaCore {
             )
         }) {
             return Err(ButtonRefusal::InRecipe);
+        }
+        if self.recipe_picked {
+            return Err(ButtonRefusal::RecipePicked);
         }
         if self.maintenance_in_progress() {
             return Err(ButtonRefusal::Maintenance);
@@ -1151,6 +1160,67 @@ mod tests {
         let out = press(&mut core, 2, 5_000);
         assert_eq!(actions(&out), done(ButtonAction::StartStopShot));
         assert!(out.commands.iter().any(|c| matches!(c, Command::Stop)));
+    }
+
+    /// #700: a recipe picked on Brew, not armed, shows no Coffee button, so a
+    /// press starts no shot; it still stops one. A profile pick, or a pick
+    /// whose recipe is gone, frees the button.
+    #[test]
+    fn start_refused_while_a_recipe_is_picked_but_stop_still_works() {
+        // A hand brew with a dose, and one whose dose the scale never takes.
+        let mut undosed: serde_json::Value = serde_json::from_str(&picked_json()).unwrap();
+        undosed.as_object_mut().unwrap().remove("brew");
+        for doc in [picked_json(), undosed.to_string()] {
+            let mut core = ready_to_start();
+            let _ = core.set_picked_recipe_json(Some(&doc), 2_500).unwrap();
+            let out = press(&mut core, 2, 3_000);
+            assert_eq!(
+                actions(&out),
+                refused(ButtonAction::StartStopShot, ButtonRefusal::RecipePicked)
+            );
+            assert!(out.state_requests().is_empty());
+            assert!(!core.shot_starting());
+            // A shot the group head started is still stopped by a press.
+            let _ = report(&mut core, ESPRESSO, 3_500);
+            let out = press(&mut core, 2, 4_000);
+            assert_eq!(actions(&out), done(ButtonAction::StartStopShot));
+            assert!(out.commands.iter().any(|c| matches!(c, Command::Stop)));
+        }
+        let mut core = ready_to_start();
+        let _ = core
+            .set_picked_recipe_json(Some(&picked_json()), 2_500)
+            .unwrap();
+        let _ = core.set_picked_recipe_json(None, 2_600).unwrap();
+        let out = press(&mut core, 2, 3_000);
+        assert_eq!(actions(&out), done(ButtonAction::StartStopShot));
+        assert!(core.shot_starting());
+    }
+
+    /// The pick is the user's, not the link's: a reconnect keeps it.
+    #[test]
+    fn a_reset_keeps_the_pick_that_refuses_a_start() {
+        let mut core = ready_to_start();
+        let _ = core
+            .set_picked_recipe_json(Some(&picked_json()), 2_500)
+            .unwrap();
+        let _ = core.reset();
+        let _ = report(&mut core, IDLE, 3_000);
+        let out = press(&mut core, 2, 4_000);
+        assert_eq!(
+            actions(&out),
+            refused(ButtonAction::StartStopShot, ButtonRefusal::RecipePicked)
+        );
+    }
+
+    fn picked_json() -> String {
+        serde_json::json!({
+            "v": 1, "id": "recipe:two", "name": "Example two",
+            "steps": [{"id": "s_pour0000", "kind": "pour", "advance": "manual",
+                       "target": {"mode": "total", "g": 240, "on": "cupScale"}}],
+            "brew": {"method": "pourover", "doseG": 15, "water": {"mode": "ratio", "value": 16}},
+            "createdAt": 1, "updatedAt": 1
+        })
+        .to_string()
     }
 
     #[test]

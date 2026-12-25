@@ -126,6 +126,33 @@ describe('CremaApp dose scale', () => {
 		expect(picked.slice(2)).toEqual([null]);
 	});
 
+	it.each(['deleted', 'gone in a restore'] as const)(
+		"the core hears that Brew has no recipe once the picked one is %s (#700)",
+		async (how) => {
+			const { getRecipeStore } = await import('#lib/brew/recipes.svelte.js');
+			const { getBrewSelectionStore } = await import('#lib/brew/selection.svelte.js');
+			const picked: (string | null)[] = [];
+			await makeApp({
+				setPickedRecipe: async (doc: string | null) => {
+					picked.push(doc);
+					return { events: [], commands: [] };
+				}
+			});
+			const recipes = getRecipeStore();
+			const own = recipes.duplicate(recipes.builtins[0].id)!;
+			getBrewSelectionStore().pickRecipe(own.id);
+			flushSync();
+			expect(JSON.parse(picked.at(-1)!)).toMatchObject({ id: own.id });
+			if (how === 'deleted') recipes.remove(own.id);
+			else recipes.restore([], null);
+			flushSync();
+			expect(getBrewSelectionStore().manual, 'Brew shows the profile').toBe(false);
+			expect(picked.at(-1)).toBeNull();
+			getBrewSelectionStore().clearRecipe();
+			flushSync();
+		}
+	);
+
 	it("a core that reset after an internal error gets Brew's recipe again (#1216)", async () => {
 		const { getRecipeStore } = await import('#lib/brew/recipes.svelte.js');
 		const { getBrewSelectionStore } = await import('#lib/brew/selection.svelte.js');

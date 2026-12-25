@@ -2529,11 +2529,18 @@ class MainViewModel @JvmOverloads constructor(
                 .collect { grinderController.pushBrewRecipe(it) }
         }
         // Brew's recipe itself (#1216): its hand brew sets how much the dose
-        // scale takes. One not read yet says nothing.
+        // scale takes, and a scale button starts no shot while it is picked
+        // (#700). None once Brew no longer has it (deleted, or gone in a
+        // restore); before the library and the boot are known, one that can't
+        // be read says nothing.
         viewModelScope.launch {
-            _ui.state.map { it.activeRecipeId to it.brewLibrary }
-                .distinctUntilChanged { a, b -> a.first == b.first && a.second === b.second }
-                .map { (id, _) -> id to id?.let(guided::recipeDocJson) }
+            _ui.state.map { Triple(it.activeRecipeId, it.brewLibrary, it.recipeRun.boot) to it }
+                .distinctUntilChanged { (a, _), (b, _) -> a.first == b.first && a.second === b.second && a.third == b.third }
+                .map { (_, st) ->
+                    val known = st.builtinRecipes.isNotEmpty() && st.recipeRun.boot != null
+                    val id = if (known) st.selectedRecipeId() else st.activeRecipeId
+                    id to id?.let(guided::recipeDocJson)
+                }
                 .distinctUntilChanged()
                 .collect { (id, doc) ->
                     if (id != null && doc == null) return@collect
