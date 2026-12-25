@@ -552,6 +552,48 @@ test('a lost history, Start empty from the failed start: asked first, then Crema
 	}
 });
 
+test('a lost history, and a shot that waited since an earlier page: it goes into what is chosen, with its curve', async ({ context }) => {
+	test.setTimeout(180_000);
+	const site = await serve();
+	try {
+		const l = await loseHistory(context, site, 20);
+		const from = l.rows.find((r) => (l.series[String(r.id)]?.length ?? 0) > 0)!;
+		const samples = l.series[String(from.id)];
+		const blank = await context.newPage();
+		await blank.goto(site.url + BLANK);
+		await blank.evaluate(
+			async ({ row, samples }) => {
+				localStorage.setItem('crema.history.sqlite.pending.waited', JSON.stringify({ v: 1, row: JSON.stringify(row) }));
+				const db = await new Promise<IDBDatabase>((resolve, reject) => {
+					const r = indexedDB.open('crema-history');
+					r.onsuccess = () => resolve(r.result);
+					r.onerror = () => reject(r.error);
+				});
+				const tx = db.transaction('details', 'readwrite');
+				tx.objectStore('details').put({ id: 'waited', samples, profile: null, brewSeries: null });
+				await new Promise<void>((resolve, reject) => {
+					tx.oncomplete = () => resolve();
+					tx.onerror = () => reject(tx.error);
+				});
+				db.close();
+			},
+			{ row: { ...from, id: 'waited' }, samples }
+		);
+		await blank.close();
+		const page = await openLost(context, site);
+		await expect(page.getByText('only in this tab'), 'it is kept outside this tab').toHaveCount(0);
+		await page.getByRole('button', { name: 'Start empty' }).click();
+		await page.getByRole('dialog').or(page.getByRole('alertdialog')).getByRole('button', { name: 'Start empty' }).click();
+		await expectStarted(page);
+		await page.close();
+		const truth = await readTruth(context, site, 2);
+		expect(Object.keys(truth.rows)).toEqual(['waited']);
+		expect(truth.details['waited']).toBe(samples.length);
+	} finally {
+		await site.close();
+	}
+});
+
 test('a lost history, Restore a backup from the failed start: Crema starts on Settings, and the backup brings the shots back', async ({ context }, testInfo) => {
 	test.setTimeout(240_000);
 	const site = await serve();

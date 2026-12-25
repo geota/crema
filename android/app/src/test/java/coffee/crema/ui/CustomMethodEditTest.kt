@@ -5,7 +5,6 @@ import coffee.crema.brew.CUSTOM_METHOD_ICONS
 import coffee.crema.brew.CustomMethods
 import coffee.crema.brew.methodIcon
 import coffee.crema.brew.methodLabel
-import coffee.crema.brew.newRecipeFor
 import coffee.crema.brew.styleIcon
 import coffee.crema.brew.validateCustomMethodLabel
 import coffee.crema.core.BrewMethodStyle
@@ -115,24 +114,6 @@ class CustomMethodEditTest {
             """{"label":"chemex","error":"duplicate"}"""
         }
         assertTrue(dup.exceptionOrNull()!!.message!!.contains("already have"))
-    }
-
-    @Test fun aCustomMethodsFirstRecipeStartsFromItsStyle() {
-        CustomMethods.all = listOf(orb)
-        var seenStyleCall = false
-        val r = newRecipeFor(
-            "custom:orb",
-            5,
-            newId = { "recipe:x" },
-            core = { _, _, _ -> error("presets aren't consulted for a custom method") },
-            styleCore = { json, id, now ->
-                seenStyleCall = json.contains("\"label\":\"ORB\"")
-                """{"id":"$id","name":"","method":"custom:orb","doseG":18,"waterG":250,"tempC":null,"steps":[{"kind":"pour","targetWaterG":250,"advance":"auto"}],"notes":null,"favourite":false,"createdAt":$now,"updatedAt":$now,"deletedAt":null}"""
-            },
-        )
-        assertTrue(seenStyleCall)
-        assertEquals("ORB recipe", r.name)
-        assertEquals("custom:orb", r.method)
     }
 
     @Test fun theIconListHasNoDuplicatesAndMatchesTheWebOrder() {

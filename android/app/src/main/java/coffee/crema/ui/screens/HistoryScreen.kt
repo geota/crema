@@ -700,7 +700,7 @@ fun HistoryScreen(
                             ShotRow(
                                 shot = shot,
                                 recipe = runRows[shot.id],
-                                linesKept = coffee.crema.ui.recipes.linesKept(shot, ui.recipeRun.onRecipes),
+                                linesKept = coffee.crema.ui.recipes.linesKept(shot),
                                 selected = if (sel.selecting) sel.isPicked(shot.id) else shot.id == selected?.id,
                                 syncing = shot.id in ui.sharing.uploadingShotIds,
                                 pip = uploadPipFor(ui.sharing.uploadTargets[shot.id].orEmpty()),
@@ -766,7 +766,7 @@ fun HistoryScreen(
                                 }
                             },
                             onStartFromShot = { vm.startFromShot(selected.id) },
-                            onSaveAsRecipe = { vm.startSaveAsRecipe(coffee.crema.ui.recipes.RecipeDocOwner.HISTORY, selected.id) }.takeIf { ui.recipeRun.onRecipes },
+                            onSaveAsRecipe = { vm.startSaveAsRecipe(coffee.crema.ui.recipes.RecipeDocOwner.HISTORY, selected.id) },
                             runSection = runSection,
                             runActions = coffee.crema.ui.recipes.RunSectionActions(
                                 shotTime = ui::historyShotTime,
@@ -1266,7 +1266,7 @@ private fun ShotDetail(
     onPersonChange: (field: String, name: String?) -> Unit = { _, _ -> },
     /** Prefill Brew from this shot: profile + grind + yield target. */
     onStartFromShot: (() -> Unit)? = null,
-    /** Save as recipe (recipes-unified §6.1): the Includes sheet; null without the recipe boot. */
+    /** Save as recipe (recipes-unified §6.1): the Includes sheet. */
     onSaveAsRecipe: (() -> Unit)? = null,
     /** The row's Recipe section (recipes-unified §4.6), and what its buttons do; null = not in a run. */
     runSection: coffee.crema.ui.recipes.RunSection? = null,

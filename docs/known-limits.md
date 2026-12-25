@@ -29,6 +29,13 @@ that issue and in #965, #1015 and #1017.
   keep waiting to be saved. Nothing is deleted; only the log says why (#1372).
 - **Web, a page that dies in the few milliseconds** between a shot ending and
   its first write loses that shot (#1371).
+- **Web, a browser that dies between a waiting shot's two writes** keeps the
+  shot without its curve. A shot waits only while the history can't take it
+  (#1343).
+- **Web, a waiting shot deleted in the moment the history takes it in** can come
+  back, maybe without its curve. It can be deleted again (#1343).
+- **Web, going back to an older version while an edited shot waits** can lose the
+  edit (#1343).
 - **Web, not yet on `history.db`:** a shot's row is written a moment after the
   shot ends, with no other copy, so closing the page in that moment can lose it
   (#1334).
@@ -84,6 +91,12 @@ that issue and in #965, #1015 and #1017.
 - **A remote can say the weight stop is off when the hub's is on:** auto-tare off
   and more than 5 g measured into a tared container. The hub still stops the shot
   by weight (#1420).
+
+## Scale buttons
+
+- **A scale that sends a short and a long press for one hold** would act twice:
+  Start / stop shot would start a shot and cancel it. No scale is known to do
+  this (#1446).
 
 ## Steam
 

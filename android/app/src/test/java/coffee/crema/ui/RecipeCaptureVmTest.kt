@@ -76,7 +76,7 @@ class RecipeCaptureVmTest {
         val core = VmHarness.bridge(vm)
         core.onNotification(NotificationSource.DE1_STATE, byteArrayOf(2, 0), 0uL)
         core.setWallClock(0uL, 100_000uL)
-        VmHarness.onMain("enable explicit recipe test route") { controller.enableRecipeRoute() }
+        waitWork(controller)
         if (!arm) {
             core.setShotSelections("""{"bean":{"beanId":"$bagId","name":"Example bag"}}""")
             core.setCupDoseReading(18f, 1uL, 100_001uL)
@@ -183,6 +183,25 @@ class RecipeCaptureVmTest {
             }.onFailure { failures += "$what: ${it.message}"; SafeFile.beforeRename = {} }
         }
         assertEquals(emptyList(), failures)
+    }
+
+    /** #645: a shot's capture is asked for under the completion's id, and kept under its row's, once the row is written. */
+    @Test fun `a recipe's shot that waits to be saved keeps its capture under its row's id`() {
+        val vm = setup()
+        val controller = VmHarness.library(vm)
+        val captures = coffee.crema.capture.ShotCaptureStore(VmHarness.app())
+        SafeFile.beforeRename = { if (recording(it)) throw IOException("the entry can't be saved") }
+        finish(vm, 1_000uL, 12_000uL, ShotDisposition.Record)
+        VmHarness.onMain("the capture") { controller.saveShotCapture("shot:caller-id", "{}\n", toMs = 13_000L) }
+        VmHarness.idle()
+        assertEquals(emptySet(), captures.ids(), "no row yet")
+        SafeFile.beforeRename = {}
+        controller.retryRecipeCompletionForTest(102_000)
+        waitWork(controller)
+        val row = VmHarness.rows(vm).single().id
+        VmHarness.idleUntil("the capture") { captures.ids().isNotEmpty() }
+        assertEquals(setOf(row), captures.ids())
+        assertTrue("Example bag" in captures.read(row)!!, "with the shot's context line")
     }
 
     /** The one change a waiting entry can feel: its bag is gone when it is written. */
@@ -724,6 +743,7 @@ class RecipeCaptureVmTest {
         val rebuilt = VmHarness.build(viewModels)
         VmHarness.awaitStartupLoaded(rebuilt)
         val fresh = VmHarness.library(rebuilt)
+        waitWork(fresh)
         // Boot recovery delivers the staged capture, whatever the route (#1040 review 2).
         assertFalse(fresh.recipeWaits)
         assertFalse(pending())
@@ -804,6 +824,7 @@ class RecipeCaptureVmTest {
         val rebuilt = VmHarness.build(viewModels)
         VmHarness.awaitStartupLoaded(rebuilt)
         val fresh = VmHarness.library(rebuilt)
+        waitWork(fresh)
         // Boot recovery delivers the staged unowned shot, whatever the route (#1040 review 2).
         assertFalse(fresh.recipeWaits)
         assertFalse(pending())
@@ -935,7 +956,7 @@ class RecipeCaptureVmTest {
         val rebuilt = VmHarness.build(viewModels)
         VmHarness.awaitStartupLoaded(rebuilt)
         val fresh = VmHarness.library(rebuilt)
-        VmHarness.onMain("recover the stored completions") { fresh.enableRecipeRoute(0, 140_000) }
+        waitWork(fresh)
         assertFalse(fresh.recipeWaits)
         assertFalse(pending())
         assertTrue(fresh.recipeInboxKindsForTest.isEmpty())
@@ -1529,8 +1550,8 @@ class RecipeCaptureVmTest {
 
     /** #1040 review 2: a completion only the inbox holds (a kill before its
      * journal item was staged) holds the history's writers, and the next start
-     * delivers it without the route. */
-    @Test fun `an inbox-only backlog holds the history and is delivered at startup without the route`() {
+     * delivers it. */
+    @Test fun `an inbox-only backlog holds the history and is delivered at startup`() {
         val vm = setup()
         val controller = VmHarness.library(vm)
         SafeFile.beforeRename = { if (recording(it)) throw IOException("synthetic journal rename failure") }
@@ -1542,6 +1563,7 @@ class RecipeCaptureVmTest {
         val rebuilt = VmHarness.build(viewModels)
         VmHarness.awaitStartupLoaded(rebuilt)
         val fresh = VmHarness.library(rebuilt)
+        waitWork(fresh)
         assertFalse(fresh.recipeWaits)
         assertTrue(fresh.recipeInboxKindsForTest.isEmpty())
         assertFalse(pending())

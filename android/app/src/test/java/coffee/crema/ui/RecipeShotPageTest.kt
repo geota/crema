@@ -69,7 +69,6 @@ class RecipeShotPageTest {
 
     /** Brew on a linked DE1 without group head controls, with a recipe of [steps] picked. */
     private fun brew(phone: Boolean, steps: (shot: (String, Int) -> String) -> List<String>) {
-        VmHarness.boot = AppBootKind.Recipes
         vm = VmHarness.build(store)
         VmHarness.awaitStartupLoaded(vm)
         VmHarness.idleUntil("the recipe boot") { VmHarness.library(vm).recipeRouteReadyNow }

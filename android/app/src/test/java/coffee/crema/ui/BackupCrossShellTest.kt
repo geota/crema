@@ -11,6 +11,7 @@ import coffee.crema.history.StoredShot
 import coffee.crema.maintenance.defaultMaintenanceState
 import coffee.crema.profiles.brewDefaultsJson
 import coffee.crema.settings.AppPrefs
+import coffee.crema.settings.withCommonSettings
 import coffee.crema.visualizer.DEFAULT_VISUALIZER_SYNC_PREFS
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -128,6 +129,17 @@ class BackupCrossShellTest {
         if (System.getenv("CREMA_REGEN_BACKUP_FIXTURES") != "1") return
         val jsonl = backupBundleJsonl(seed(), json, 1_790_000_000_000, "fixture", "Android fixture").jsonl
         File(fixtures, "android-backup.crema.jsonl").writeText(jsonl)
+    }
+
+    /** The settings lines v0.13.0 wrote (its rehearsal backups, every setting off its default). */
+    @Test
+    fun `settings v0_13_0 kept beside common come back from either app's backup`() {
+        fun restored(shell: String) =
+            AppPrefs().withCommonSettings(parseBackupBytes(fixture("v0.13.0-$shell-settings.crema.jsonl").toByteArray(), json, 0L).common!!)
+        assertTrue(restored("android").grinderInDevices)
+        assertTrue(restored("web").grinderInDevices)
+        assertEquals(false, restored("web").smoothPressure)
+        assertEquals("F", restored("android").tempUnit)
     }
 
     /** GW2 review: a bag's grinder settings keep a newer Crema's keys

@@ -87,6 +87,7 @@ import coffee.crema.ui.doseReadingG
 import coffee.crema.ui.doseScaleUp
 import coffee.crema.ui.hubTakesTaps
 import coffee.crema.ui.hubTap
+import coffee.crema.ui.recipesOffLine
 import coffee.crema.ui.remoteHubLabel
 import coffee.crema.ui.remoteStatus
 import coffee.crema.ui.rememberModeTargets
@@ -124,8 +125,7 @@ import coffee.crema.ui.theme.JetBrainsMono
 /*
  * Brew's Manual page on the recipe runner (recipes-unified §3.2, R12; web's
  * `RecipeRunner.svelte`): the core's `RecipeRunView` in the Manual page's
- * frame, for the stage-2 boot. It takes the guided panel's place; the facade
- * boot keeps `ManualBrew`. Every line and number is the core's.
+ * frame. Every line and number is the core's.
  *
  * - The steps: label, the core's key number, status; the current one
  *   highlighted.
@@ -265,7 +265,7 @@ internal fun readyNote(run: RecipeRunUi, recipeId: String, onDose: Boolean = fal
 internal fun RecipeRunnerBody(
     vm: MainViewModel,
     ui: MainUiState,
-    /** The picked recipe: a guided-brew recipe's, or one only the runner brews (#1066). */
+    /** The picked recipe. */
     recipe: coffee.crema.ui.DocRecipe,
     wide: Boolean,
     modifier: Modifier = Modifier,
@@ -284,6 +284,7 @@ internal fun RecipeRunnerBody(
             // cup (armed under it by the core) waits for Start.
             val finished = run.finished
             if (finished != null) RunDoneCard(vm, ui, finished, onNav) else RunReadyCard(vm, ui, recipe)
+            RecipesOffLine(ui)
             StoppedLine(run)
         }
         return
@@ -955,6 +956,17 @@ private fun Note(text: String) {
     Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
+/** Why Start is off, beside it: the history can't hold a run (#860). */
+@Composable
+private fun RecipesOffLine(ui: MainUiState) {
+    Text(
+        ui.recipesOffLine() ?: return,
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.padding(horizontal = 4.dp).testTag("recipes-off"),
+    )
+}
+
 @Composable
 private fun StoppedLine(run: RecipeRunUi) {
     if (!run.stopped) return
@@ -1013,7 +1025,7 @@ internal fun MainUiState.brewStopEnabled(): Boolean =
 @Composable
 internal fun RecipeRunnerControls(vm: MainViewModel, ui: MainUiState, recipe: coffee.crema.ui.DocRecipe, modifier: Modifier = Modifier, fill: Boolean = false) {
     val run = ui.recipeRun
-    val enabled = !run.busy && !run.stopped && run.onRecipes
+    val enabled = !run.busy && !run.stopped && run.booted && ui.recipesOffLine() == null
     Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
         // Each label is its own button: a press never lands on one it didn't begin on.
         when (val foot = ui.recipeFoot(recipe.id)) {

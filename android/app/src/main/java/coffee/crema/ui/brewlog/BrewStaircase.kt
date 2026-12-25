@@ -1,12 +1,10 @@
 package coffee.crema.ui.brewlog
 
 import coffee.crema.brew.CoreJson
-import coffee.crema.core.BrewRecipe
 import coffee.crema.core.StageMark
 import coffee.crema.core.StairSegment
 import coffee.crema.core.maxPlannedTargetJson
 import coffee.crema.core.plannedStaircaseJson
-import coffee.crema.core.stageMarkForJson
 import kotlinx.serialization.builtins.ListSerializer
 
 /*
@@ -25,7 +23,7 @@ private val SegmentsSerializer = ListSerializer(StairSegment.serializer())
 
 /**
  * The planned-water staircase for [marks], ending at [endMs] (the end of the
- * series / the live session clock) — the core's `planned_staircase`: each run
+ * series) — the core's `planned_staircase`: each run
  * spans a mark to the next at the latest target so far; nothing before the
  * first target; empty when no mark carries one.
  */
@@ -42,26 +40,4 @@ fun plannedStaircase(
 fun maxPlannedTarget(marks: List<StageMark>, core: (String) -> Float = ::maxPlannedTargetJson): Float {
     if (marks.isEmpty()) return 0f
     return core(CoreJson.encodeToString(MarksSerializer, marks))
-}
-
-/**
- * A live stage mark carrying the step's planned water target — the core's
- * `stage_mark_for`, the same rule the session engine stamps on the saved
- * record, so the live chart's staircase matches the saved one. A null or
- * unreadable recipe only loses the target, never the mark.
- */
-fun liveStageMark(
-    recipe: BrewRecipe?,
-    stepIndex: Int,
-    atMs: Long,
-    core: (String, UInt, Long) -> String = ::stageMarkForJson,
-): StageMark {
-    val bare = StageMark(elapsedMs = atMs, stepIndex = stepIndex.toLong())
-    if (recipe == null || stepIndex < 0) return bare
-    return runCatching {
-        CoreJson.decodeFromString(
-            StageMark.serializer(),
-            core(CoreJson.encodeToString(BrewRecipe.serializer(), recipe), stepIndex.toUInt(), atMs),
-        )
-    }.getOrDefault(bare)
 }
