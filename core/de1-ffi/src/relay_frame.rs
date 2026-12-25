@@ -414,6 +414,6 @@ mod tests {
                 type_name: "x".into()
             }
         );
-        assert_eq!(relay_frame_types().len(), 22);
+        assert_eq!(relay_frame_types().len(), 23);
     }
 }
