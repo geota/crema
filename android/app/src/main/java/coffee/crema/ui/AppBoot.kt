@@ -5,9 +5,12 @@ package coffee.crema.ui
  * one place the choice is made:
  *
  * - **Recipes**: the history store runs on its stage-2 authority
- *   ([coffee.crema.history.HistoryStore.supportsRuns]) on a device that holds
- *   its own runs (not a paired remote, not a replay). The recipe route opens
- *   ([LibraryController.enableRecipeRoute]) and Brew offers the recipe runner.
+ *   ([coffee.crema.history.HistoryStore.supportsRuns]). Brew offers the
+ *   recipe runner. The recipe route opens
+ *   ([LibraryController.enableRecipeRoute]) only while this device holds its
+ *   own runs ([ownsRuns]): a paired remote shows its hub's run and a replay
+ *   only draws, and neither opens one (#860). The role can change without a
+ *   restart, the boot can't.
  * - **Facade**: anything else. Guided brews run on today's facade
  *   ([GuidedBrewController]) exactly as before; the route stays closed.
  *
@@ -22,15 +25,12 @@ package coffee.crema.ui
 enum class AppBootKind { Recipes, Facade }
 
 internal object AppBoot {
-    /** The choice, from the build switch, the history authority and this
-     *  device's role. */
+    /** The choice, from the build switch and the history authority. */
     fun choose(
         supportsRuns: Boolean,
-        remote: Boolean,
-        replay: Boolean,
         enabled: Boolean = enabledForTest ?: coffee.crema.BuildConfig.RECIPE_BOOT,
     ): AppBootKind =
-        if (enabled && supportsRuns && !remote && !replay) AppBootKind.Recipes else AppBootKind.Facade
+        if (enabled && supportsRuns) AppBootKind.Recipes else AppBootKind.Facade
 
     /** Tests: the build switch as a test sets it (null: the build's). */
     @androidx.annotation.VisibleForTesting

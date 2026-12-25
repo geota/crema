@@ -117,14 +117,12 @@ class RecipeRunVmTest {
         VmHarness.idleUntil("the facade armed") { VmHarness.ownState(vm).guidedBrew.phase == "armed" }
     }
 
-    @Test fun `the selector keeps a remote or a replay on the facade`() {
-        assertEquals(AppBootKind.Recipes, AppBoot.choose(supportsRuns = true, remote = false, replay = false, enabled = true))
-        assertEquals(AppBootKind.Facade, AppBoot.choose(supportsRuns = false, remote = false, replay = false, enabled = true))
-        assertEquals(AppBootKind.Facade, AppBoot.choose(supportsRuns = true, remote = true, replay = false, enabled = true))
-        assertEquals(AppBootKind.Facade, AppBoot.choose(supportsRuns = true, remote = false, replay = true, enabled = true))
+    @Test fun `only the switch or a store without runs keeps the facade`() {
+        assertEquals(AppBootKind.Recipes, AppBoot.choose(supportsRuns = true, enabled = true))
+        assertEquals(AppBootKind.Facade, AppBoot.choose(supportsRuns = false, enabled = true))
         // On by default (-PrecipeBoot=0 builds it off); off: the facade.
         assertEquals(true, coffee.crema.BuildConfig.RECIPE_BOOT)
-        assertEquals(AppBootKind.Facade, AppBoot.choose(supportsRuns = true, remote = false, replay = false, enabled = false))
+        assertEquals(AppBootKind.Facade, AppBoot.choose(supportsRuns = true, enabled = false))
     }
 
     @Test fun `a failed recipe boot stops the runner and never falls back to the facade`() {

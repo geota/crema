@@ -42,7 +42,7 @@ use de1_history::capture::{
     RecipeCaptureCommit, RecipeCaptureEffectsInput, RecipeCaptureGroundAck,
     RecipeCaptureJournalItem, RecipeEntryEffectsInput, RecipeEntryGroundAck,
 };
-use de1_history::store::{Destination, OpenOptions, Role, Store, StoreError};
+use de1_history::store::{Destination, LibraryBags, OpenOptions, Role, Store, StoreError};
 use de1_history::{Anchor, HistoryQuery, Live};
 use js_sys::Promise;
 use serde::Deserialize;
@@ -523,6 +523,31 @@ impl HistoryDb {
         self.slot(move |s| s.set_live(&live))
     }
 
+    /// `reconcileBags(LibraryBags)` → `HistoryBags` (X70): the library and
+    /// this file agree on the bags, once per open and before any shot takes
+    /// from one. Until then such a write throws `bagsNotReady`, which uses up
+    /// no seq.
+    #[wasm_bindgen(js_name = reconcileBags)]
+    pub fn reconcile_bags(&self, library: &str) -> Promise {
+        let library = match parse::<LibraryBags>(library) {
+            Ok(l) => l,
+            Err(e) => return Promise::reject(&e),
+        };
+        self.slot(move |s| s.reconcile_bags(&library))
+    }
+
+    /// `confirmBags(id)`: the library was saved with this id.
+    #[wasm_bindgen(js_name = confirmBags)]
+    pub fn confirm_bags(&self, id: String) -> Promise {
+        self.slot(move |s| s.confirm_bags(&id))
+    }
+
+    /// `bags()` → `HistoryBags`, or null before any `reconcileBags`: the
+    /// weights here, for an answer that got lost.
+    pub fn bags(&self) -> Result<String, JsValue> {
+        self.sync(Store::bags)
+    }
+
     /// `apply(tab, seq, atMs, write)` (M11) → `AppliedJson`.
     pub fn apply(&self, json: &str) -> Promise {
         let a = match parse::<ApplyArgs>(json) {
@@ -635,6 +660,19 @@ impl HistoryDb {
             Err(e) => return Promise::reject(&e),
         };
         self.slot(move |s| s.write_recipe_entry(&commit))
+    }
+
+    /// `recipeEntryWrite` where this file holds the bags (X70):
+    /// `{"state": "done", "write", "ground", "bags"}`, with nothing left to
+    /// settle, or `{"state": "planAgain", "bags"}`: nothing was written, and
+    /// the commit is built again from these weights.
+    #[wasm_bindgen(js_name = recipeEntryTake)]
+    pub fn recipe_entry_take(&self, commit_json: &str) -> Promise {
+        let commit = match parse::<RecipeCaptureCommit>(commit_json) {
+            Ok(commit) => commit,
+            Err(e) => return Promise::reject(&e),
+        };
+        self.slot(move |s| s.take_recipe_entry(&commit))
     }
 
     /// A written entry's library effects, `{commit, marker, bags}`.
@@ -804,6 +842,13 @@ impl HistoryDb {
     #[wasm_bindgen(js_name = portableExportBegin)]
     pub fn portable_export_begin(&self) -> Promise {
         self.slot(|s| s.portable_export_begin().map(PortableWalkJson::from))
+    }
+
+    /// `portableExportBags(token)` → the bags' weights at that cut, or null
+    /// while the library is still their authority (X70).
+    #[wasm_bindgen(js_name = portableExportBags)]
+    pub fn portable_export_bags(&self, walk: &str) -> Result<String, JsValue> {
+        self.sync(|s| s.portable_export_bags(token(walk)?))
     }
 
     /// `portableExportRunsAfter({token, afterId, limit})` → raw run JSON
