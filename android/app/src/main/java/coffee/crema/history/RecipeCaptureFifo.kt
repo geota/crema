@@ -38,7 +38,7 @@ internal data class RecipeOrdinaryShot(val storedShotJson: String, val context: 
 /**
  * The write-behind route's one consumer (X66): intake copies each numbered
  * entry the core queues into the durable inbox, and delivery writes the
- * inbox's head only, settles its library effects and removes it before the
+ * inbox's head only and removes it before the
  * next (PR 1's consumer contract). Delivery runs under one
  * [RecipeEntryCut]; intake needs none and never waits on delivery.
  *
@@ -166,8 +166,7 @@ internal class RecipeCaptureFifo(
 
     /**
      * Deliver the inbox's entries in order, the head only each time: build
-     * what it writes once and record it in the entry, write it, settle it,
-     * remove it. An entry whose head the core still holds (its
+     * what it writes and record it in the entry, write it, remove it. An entry whose head the core still holds (its
      * acknowledgement failed) waits: intake acknowledges it again first, so
      * it is never delivered twice. A failure stops at that head; the next
      * round picks it up from what it recorded. Each written head goes to
@@ -175,9 +174,8 @@ internal class RecipeCaptureFifo(
      */
     fun deliver(
         cut: RecipeEntryCut,
-        atMs: Long,
         delivered: (RecipeEntryCut.Receipt) -> Unit = {},
-        unownedFor: (RecipeOrdinaryShot, RecipeEntryCut) -> JsonObject = { _, _ -> error("No unowned delivery") },
+        unownedFor: (RecipeOrdinaryShot) -> JsonObject = { error("No unowned delivery") },
     ): Int {
         check(!closed) { "Recipe FIFO is closed" }
         // Numbered after everything the inbox holds: when it is full, what it
@@ -191,7 +189,7 @@ internal class RecipeCaptureFifo(
         while (true) {
             val head = inbox.head() ?: return done
             if (head.id == core.recipePendingHeadId()) return done
-            val receipt = deliverHead(cut, head, atMs, unownedFor)
+            val receipt = deliverHead(cut, head, unownedFor)
             inbox.remove(head.id)
             delivered(receipt)
             done++
@@ -201,33 +199,37 @@ internal class RecipeCaptureFifo(
     private fun deliverHead(
         cut: RecipeEntryCut,
         head: RecipeCaptureInbox.Entry,
-        atMs: Long,
-        unownedFor: (RecipeOrdinaryShot, RecipeEntryCut) -> JsonObject,
+        unownedFor: (RecipeOrdinaryShot) -> JsonObject,
     ): RecipeEntryCut.Receipt {
         var entry = head
         val progress = entry.progress
         if (entry.kind == "unowned") {
             val frozen = progress?.get("unowned") as? JsonObject ?: run {
                 val context = RecipePhysicalContext(contextOf(entry), entry.fallbackDoseG, entry.event)
-                unownedFor(RecipeOrdinaryShot(recipeEntryUnownedJson(entry.core), context), cut).also {
+                unownedFor(RecipeOrdinaryShot(recipeEntryUnownedJson(entry.core), context)).also {
                     cut.checkUnowned(it)
                     inbox.update(entry, buildJsonObject { put("unowned", it) })
                 }
             }
-            return cut.landUnowned(frozen, atMs)
+            return cut.landUnowned(frozen)
         }
         // An older version's unowned journal item, with the rest of its chain.
-        (progress?.get("unowned") as? JsonObject)?.let { first ->
-            return cut.landUnowned(first, atMs) { next -> entry = inbox.update(entry, buildJsonObject { put("unowned", next) }) }
-        }
-        val commit = progress?.get("commit") as? JsonObject ?: build(cut, entry).also { commit ->
-            entry = inbox.update(entry, buildJsonObject { put("commit", commit) })
-        }
-        fun record(plain: JsonObject) {
+        (progress?.get("unowned") as? JsonObject)?.let { return cut.landUnowned(it) }
+        fun built(): JsonObject = build(cut, entry).also { entry = inbox.update(entry, buildJsonObject { put("commit", it) }) }
+        var commit = progress?.get("commit") as? JsonObject ?: built()
+        fun write() = cut.write(commit) { plain ->
             entry = inbox.update(entry, buildJsonObject { put("commit", commit); put("plain", plain) })
         }
-        val receipt = (progress?.get("plain") as? JsonObject)?.let { cut.landPlain(it, atMs, ::record) }
-            ?: cut.write(commit, atMs, ::record)
+        var landed = (progress?.get("plain") as? JsonObject)?.let(cut::landPlain) ?: write()
+        var tries = 0
+        while (landed == null) {
+            // Worked out from another weight: nothing was written. With the
+            // weights as they are, build it again, its Undo's handle too.
+            check(entry.kind != "commit" && tries++ < 5) { "A recipe change no longer fits its bag" }
+            commit = built()
+            landed = write()
+        }
+        val receipt = landed
         val handle = built?.takeIf { it.first == entry.id }?.second
         built = null
         if (handle != null && receipt.abortProof != null) {
@@ -240,7 +242,7 @@ internal class RecipeCaptureFifo(
     private fun contextOf(entry: RecipeCaptureInbox.Entry): ShotCaptureContext = json.decodeFromString(
         ShotCaptureContext.serializer(), Json.parseToJsonElement(entry.core).jsonObject.getValue("ctx").toString())
 
-    /** The head's commit, built once against the library now. */
+    /** The head's commit, built against the bags as they are now. */
     private fun build(cut: RecipeEntryCut, entry: RecipeCaptureInbox.Entry): JsonObject {
         // An entry an older version queued has no number yet.
         val numbered = Json.parseToJsonElement(entry.core).jsonObject["revision"].let { it != null && it != JsonNull }
@@ -267,7 +269,7 @@ internal class RecipeCaptureFifo(
 
     /**
      * Keep the last discarded shot after all. Its commit is made now, against
-     * the library's marker and bags (it may close a hand brew, with a debit
+     * the bags as they are (it may close a hand brew, with a debit
      * of its own), and anything written before it would leave those stale: so
      * it is refused while the core or the inbox holds a change, and Undo
      * stays good (X66 item 4). Its capture is stored for delivery to write.

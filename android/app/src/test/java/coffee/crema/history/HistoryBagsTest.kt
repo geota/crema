@@ -1,0 +1,389 @@
+package coffee.crema.history
+
+import android.app.Application
+import androidx.test.core.app.ApplicationProvider
+import coffee.crema.beans.BagWeightSet
+import coffee.crema.core.HistoryBag
+import coffee.crema.core.HistoryHeldBags
+import coffee.crema.core.HistoryLibraryBags
+import coffee.crema.core.ShotBean
+import coffee.crema.persist.SafeFile
+import coffee.crema.ui.coreJson
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.File
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * The bags' weights on history.db (X70), on the store: each shot takes once,
+ * wherever the app dies, and the library's copy follows. The library here is
+ * [Library]: what is saved, and what an app that is gone had only in memory.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(application = Application::class, sdk = [35])
+class HistoryBagsTest {
+    @get:org.junit.Rule val hang = HangWatch()
+    @get:org.junit.Rule val stage2 = Stage2Rule(enabled = true)
+
+    private val app = ApplicationProvider.getApplicationContext<Application>()
+    private val pending get() = File(File(app.filesDir, HistoryStore.SQLITE_DIR), Stage2Files.PENDING_NAME)
+    private val stores = mutableListOf<HistoryStore>()
+
+    private class Library(var savedId: String? = null, var saved: Map<String, Float> = mapOf("a" to 200f, "b" to 100f)) : BagLibrary {
+        var id = savedId
+        var bags = saved
+        var read = true
+        /** Whether what history.db says is saved: false is a library that can't be, or a kill before it was. */
+        var saves = true
+        val emptied = mutableListOf<String>()
+
+        private fun save() {
+            if (saves) { savedId = id; saved = bags }
+        }
+
+        override fun stored() = if (!read) null else HistoryLibraryBags(id, bags.map { HistoryBag(it.key, it.value, 250f) }, emptyList())
+        override fun reconciled(held: HistoryHeldBags) {
+            id = held.id
+            bags = held.bags.associate { it.beanId to it.remaining }
+            save()
+        }
+        override fun moved(bags: List<BagWeightSet>, emptied: List<String>) {
+            this.bags += bags.associate { it.beanId to (it.remaining ?: 0f) }
+            this.emptied += emptied
+            save()
+        }
+
+        override fun set(bags: List<BagWeightSet>) = moved(bags, emptyList())
+
+        /** As the next start reads it. */
+        fun relaunched() = Library(savedId, saved)
+    }
+
+    private fun open(library: Library) = HistoryStore(app, coreJson, 7).also {
+        it.bagLibrary = library
+        stores += it
+        runBlocking { it.loadAll() }
+    }
+
+    /** The app is gone; the next start's store, over the library as it was saved. */
+    private fun relaunch(old: HistoryStore, library: Library): Pair<HistoryStore, Library> {
+        runBlocking { old.closeForTest() }
+        val next = library.relaunched()
+        return open(next) to next
+    }
+
+    private fun shot(id: String, bag: String? = "a", doseG: Float = 18f, takes: Boolean = true) = StoredShot(
+        id = id, completedAtMs = 1_700_000_000_000, durationMs = 28_000, doseG = doseG,
+        bean = bag?.let { ShotBean(beanId = it, name = "Example bag") }, debitNow = DebitNow(DebitNow.NEW).takeIf { takes },
+    )
+
+    private fun debitOf(s: HistoryStore, id: String) = s.truthRowJsonForTest(id)?.let { Json.parseToJsonElement(it).jsonObject["bagDebit"].toString() }
+
+    @Before fun clean() {
+        SafeFile.openAllForTest()
+        HistoryStore.faults.clear()
+        runBlocking { HistoryStore(app, coreJson, 7).also { stores += it }.erase() }
+    }
+
+    @After fun tidy() {
+        HistoryStore.faults.clear()
+        HistoryAuthority.afterUpsert = { _, _ -> }
+        runBlocking { stores.forEach { it.closeForTest() } }
+        SafeFile.resetForTest()
+    }
+
+    @Test fun `a shot takes with its row, and never again`() = runBlocking<Unit> {
+        val library = Library()
+        val s = open(library)
+        assertTrue(s.holdsBags)
+        assertTrue(s.save(listOf(shot("s1"))))
+        assertEquals(182f, library.saved["a"])
+        assertEquals("18.0", debitOf(s, "s1"))
+        assertFalse(s.truthRowJsonForTest("s1")!!.contains(DebitNow.FIELD), "it isn't part of the row")
+        assertEquals(18f, s.row("s1")?.bagDebitG)
+        assertNull(s.row("s1")?.debitNow)
+        assertEquals(0, s.takesWaiting())
+
+        // A rating moves nothing; a new dose moves the difference; another bag moves it all.
+        s.update("s1") { it.copy(rating = 4) }
+        assertTrue(s.flush())
+        s.update("s1") { it.copy(doseG = 20f, debitNow = DebitNow(DebitNow.EDIT)) }
+        assertTrue(s.flush())
+        assertEquals(180f, library.bags["a"])
+        s.update("s1") { it.copy(bean = ShotBean(beanId = "b", name = "Example bag"), debitNow = DebitNow(DebitNow.EDIT)) }
+        assertTrue(s.flush())
+        assertEquals(mapOf("a" to 200f, "b" to 80f), library.bags)
+        // The same after a restart, from a library that never heard.
+        val (_, next) = relaunch(s, library)
+        assertEquals(library.bags, next.bags)
+    }
+
+    @Test fun `the bag a shot empties is said once`() = runBlocking<Unit> {
+        val library = Library(saved = mapOf("a" to 10f))
+        val s = open(library)
+        s.save(listOf(shot("s1")))
+        s.save(listOf(shot("s1"), shot("s2")))
+        assertEquals(listOf("a"), library.emptied)
+        assertEquals("10.0", debitOf(s, "s1"))
+        assertEquals("0.0", debitOf(s, "s2"))
+    }
+
+    /** Killed around the open: before the library was saved with its id, and with what a shot took after. */
+    @Test fun `a library that couldn't be saved gets history's weights at the next start`() = runBlocking<Unit> {
+        val library = Library().apply { saves = false }
+        val s = open(library)
+        s.save(listOf(shot("s1")))
+        assertEquals(182f, library.bags["a"])
+        assertEquals(null to 200f, library.savedId to library.saved["a"])
+
+        val (s2, second) = relaunch(s, library)
+        assertEquals(182f, second.saved["a"], "not back on the bag")
+        assertEquals(library.id, second.savedId)
+        assertTrue(s2.confirmBags(second.savedId!!))
+        s2.save(listOf(shot("s1"), shot("s2")))
+        assertEquals(164f, second.saved["a"])
+        val (_, third) = relaunch(s2, second)
+        assertEquals(164f, third.bags["a"])
+    }
+
+    @Test fun `a library an older version changed is believed`() = runBlocking<Unit> {
+        val library = Library()
+        val s = open(library)
+        s.save(listOf(shot("s1")))
+        s.confirmBags(library.savedId!!)
+        s.closeForTest()
+        // It saved the library without the id, after a shot of its own.
+        val older = Library(null, library.saved + ("a" to 164f))
+        open(older)
+        assertEquals(164f, older.bags["a"])
+        assertTrue(older.savedId != null && older.savedId != library.savedId)
+    }
+
+    @Test fun `with full storage a shot waits in the journal, and takes once after a relaunch`() = runBlocking<Unit> {
+        val library = Library()
+        val s = open(library)
+        HistoryStore.faults += MigrationFault.DISK_FULL
+        assertFalse(s.save(listOf(shot("s1"))))
+        assertEquals(200f, library.bags["a"], "nothing is taken before the row is there")
+        assertEquals(1, s.takesWaiting())
+        assertEquals(BagSet.WAITING, s.setBags(listOf(BagWeightSet("a", 90f, 250f)), waitMs = 0))
+        assertEquals(200f, library.bags["a"])
+        val line = pending.readText()
+        assertTrue(DebitNow.FIELD in line, line)
+
+        // Still full at the next start, then not.
+        val (s2, second) = relaunch(s, library)
+        assertEquals(200f, second.bags["a"])
+        assertEquals(1, s2.takesWaiting(), "it still waits")
+        HistoryStore.faults.clear()
+        val (s3, third) = relaunch(s2, second)
+        assertEquals(182f, third.saved["a"])
+        assertEquals("18.0", debitOf(s3, "s1"))
+
+        // Killed after it was written and before the journal was cleared: the line runs again.
+        s3.closeForTest()
+        pending.writeText(line + line)
+        val fourth = third.relaunched()
+        val s4 = open(fourth)
+        assertEquals(182f, fourth.bags["a"], "a journal line that comes again takes nothing")
+        assertEquals("18.0", debitOf(s4, "s1"))
+        assertEquals(1, s4.truthIdsForTest().size)
+    }
+
+    /** A kill inside a take's own write, before and after its transaction. */
+    @Test fun `a shot killed as it lands takes once`() = runBlocking<Unit> {
+        val library = Library()
+        val s = open(library)
+        HistoryStore.faults += MigrationFault.DISK_FULL
+        s.save(listOf(shot("s1")))
+        HistoryStore.faults.clear()
+        s.closeForTest()
+        // The next start replays the journal, and dies once the row is in.
+        var died = 0
+        HistoryAuthority.afterUpsert = { _, _ -> died++; throw SimulatedCrash("after the write") }
+        val dying = library.relaunched()
+        val killed = HistoryStore(app, coreJson, 7).also { it.bagLibrary = dying; stores += it }
+        killed.loadAll()
+        HistoryAuthority.afterUpsert = { _, _ -> }
+        assertEquals(1, died)
+        assertEquals(setOf("s1"), killed.truthIdsForTest(), "written")
+        assertEquals(200f, dying.bags["a"], "the library never heard")
+        assertTrue(pending.exists())
+        val (s2, next) = relaunch(killed, dying)
+        assertEquals(182f, next.saved["a"])
+        assertEquals("18.0", debitOf(s2, "s1"))
+    }
+
+    @Test fun `shots wait for the library to be read`() = runBlocking<Unit> {
+        val library = Library().apply { read = false }
+        val s = open(library)
+        s.save(listOf(shot("s1"), shot("plain", takes = false)))
+        assertEquals(1, s.takesWaiting())
+        assertEquals(setOf("plain"), s.truthIdsForTest(), "what takes nothing goes in")
+        assertEquals(BagSet.UNAVAILABLE, s.setBags(listOf(BagWeightSet("a", 90f, 250f)), waitMs = 0))
+        library.read = true
+        s.libraryRead()
+        assertEquals(0, s.takesWaiting())
+        assertEquals(182f, library.bags["a"])
+    }
+
+    @Test fun `an aborted pull takes at once, and its Undo takes nothing more`() = runBlocking<Unit> {
+        for ((name, killed, full) in listOf(Triple("live", false, false), Triple("killed", true, false), Triple("full", true, true))) {
+            var library = Library()
+            var s = open(library)
+            if (full) HistoryStore.faults += MigrationFault.DISK_FULL
+            s.oweDebit(BagDebitLine("s1", "a", 18f))
+            assertEquals(1, s.takesWaiting(), name)
+            s.flush()
+            assertEquals(if (full) 200f else 182f, library.bags["a"], name)
+            HistoryStore.faults.clear()
+            if (killed) relaunch(s, library).let { (next, lib) -> s = next; library = lib }
+            assertEquals(182f, library.saved["a"], name)
+            assertEquals(0, s.takesWaiting(), name)
+            assertTrue(s.truthIdsForTest().isEmpty(), name)
+
+            s.save(listOf(shot("s1")))
+            assertEquals(182f, library.saved["a"], "$name: kept")
+            assertEquals("18.0", debitOf(s, "s1"), name)
+            s.erase()
+            s.closeForTest()
+        }
+    }
+
+    @Test fun `an Undo after another bag was picked keeps the pull on its own`() = runBlocking<Unit> {
+        val library = Library()
+        val s = open(library)
+        s.oweDebit(BagDebitLine("s1", "a", 18f))
+        s.flush()
+        s.save(listOf(shot("s1", bag = "b")))
+        assertEquals(mapOf("a" to 200f, "b" to 82f), library.bags, "its grams move with it")
+    }
+
+    @Test fun `a shot deleted before its row was written still used its coffee`() = runBlocking<Unit> {
+        val library = Library()
+        val s = open(library)
+        HistoryStore.faults += MigrationFault.DISK_FULL
+        s.save(listOf(shot("s1"), shot("s2")))
+        val line = pending.readText()
+        // Deleted while the disk is still full, then with room.
+        s.delete(listOf("s1"))
+        assertEquals(200f, library.bags["a"])
+        HistoryStore.faults.clear()
+        s.delete(listOf("s2"))
+        s.flush()
+        assertEquals(164f, library.bags["a"])
+        val (s2, next) = relaunch(s, library)
+        assertEquals(164f, next.bags["a"])
+        assertTrue(s2.truthIdsForTest().isEmpty())
+        // Their old lines come again: late, and charged already.
+        s2.closeForTest()
+        pending.writeText(line)
+        val last = next.relaunched()
+        open(last)
+        assertEquals(164f, last.bags["a"])
+    }
+
+    @Test fun `a typed weight comes after the shots before it`() = runBlocking<Unit> {
+        val library = Library()
+        val s = open(library)
+        s.save(listOf(shot("s1")))
+        assertEquals(BagSet.SET, s.setBags(listOf(BagWeightSet("a", 90f, 340f))))
+        assertEquals(90f, library.bags["a"])
+        // Bags that enter and leave are told before the next shot takes.
+        s.bagsChanged(mapOf("new" to BagWeightSet("new", 50f, 250f), "b" to null))
+        s.save(listOf(shot("s1"), shot("s2", bag = "new")))
+        assertEquals(32f, library.bags["new"])
+        assertEquals(BagSet.SET, s.setBags(listOf(BagWeightSet("a", 10f, 250f)), all = true))
+        s.save(listOf(shot("s1"), shot("s2", bag = "new"), shot("s3", bag = "a", doseG = 4f)))
+        assertEquals(6f, library.bags["a"])
+        s.erase()
+        assertEquals(0, s.takesWaiting())
+    }
+
+    /** The upgrade copies the weights with the rows: what waits takes from the new file, once. */
+    @Test fun `a shot journaled before the row upgrade takes once after it`() = runBlocking<Unit> {
+        stores.last().closeForTest()
+        FlatHistoryFixture.plant(app.filesDir)
+        HistoryStore.rowUpgradeEnabled = false
+        try {
+            val library = Library()
+            val s = open(library)
+            HistoryStore.faults += MigrationFault.DISK_FULL
+            s.save(FlatHistoryFixture.shots().map { it.copy(debitNow = null) } + shot("new"))
+            HistoryStore.faults.clear()
+            HistoryStore.rowUpgradeEnabled = true
+            val (s2, next) = relaunch(s, library)
+            assertEquals(182f, next.saved["a"])
+            assertEquals("18.0", debitOf(s2, "new"))
+            val (_, last) = relaunch(s2, next)
+            assertEquals(182f, last.bags["a"])
+        } finally {
+            HistoryStore.rowUpgradeEnabled = HistoryStore.ROW_UPGRADE_IN_BUILD
+        }
+    }
+
+    @Test fun `a restore's row stands as it is, and moves no bag`() = runBlocking<Unit> {
+        val library = Library()
+        val s = open(library)
+        s.save(listOf(shot("s1")))
+        s.restoring(listOf("s1"))
+        s.update("s1") { it.copy(bagDebitG = 12f, notes = "Example note") }
+        assertTrue(s.flush())
+        assertEquals("12.0", debitOf(s, "s1"))
+        assertEquals(182f, library.bags["a"])
+    }
+
+    @Test fun `a shot's journal lines are one change`() {
+        val base = shot("s1")
+        fun one(vararg e: JournalEntry) = JournalChange.of(e.toList()).single()
+        // A new shot edited before it lands is still new, with the last fields and the first curve.
+        one(JournalEntry(put = base), JournalEntry(put = base.copy(doseG = 20f, debitNow = DebitNow(DebitNow.EDIT)))).let {
+            assertEquals(20f to DebitNow(DebitNow.NEW), it.put?.doseG to it.put?.debitNow)
+        }
+        // Deleted before it landed: a debit, then the delete.
+        one(JournalEntry(put = base), JournalEntry(delete = "s1")).let {
+            assertEquals(BagDebitLine("s1", "a", 18f, deleted = true), it.debit)
+            assertTrue(it.delete)
+            assertNull(it.put)
+        }
+        one(JournalEntry(put = base.copy(debitNow = null)), JournalEntry(delete = "s1")).let { assertFalse(it.takes) }
+        // Brought back after a delete.
+        one(JournalEntry(delete = "s1"), JournalEntry(put = base.copy(debitNow = null), whole = true)).let { assertTrue(it.delete && it.whole && it.put != null) }
+    }
+
+    /** Design section 7: what an older version froze for its inbox's head, in the order it charged it. */
+    @Test fun `an older version's half-done debits are read from its inbox`() {
+        val dir = File(app.filesDir, RecipeCaptureInbox.DIR_NAME)
+        try {
+            assertEquals(emptyList(), waitingDebits(app.filesDir))
+            val inbox = RecipeCaptureInbox(dir)
+            fun plan(row: String, before: Int, left: Int) =
+                """{"rowId":"$row","bag":{"beanId":"a","weight":{"remaining":$before,"bagSize":250}},"debit":{"remaining":$left}}"""
+            fun read(progress: String) = inbox.update(inbox.head()!!, Json.parseToJsonElement(progress).jsonObject)
+                .let { waitingDebits(app.filesDir) }.map { listOf(it.shotId, it.before, it.grams, it.written) }
+            inbox.append("""{"v":2,"id":"handoff:example","kind":"commit"}""", null, null)
+            assertFalse(fixedBagPlanWaits(app.filesDir))
+            assertEquals(listOf(listOf<Any>("shot:x", 40f, 18f, false), listOf<Any>("brew:y", 22f, 15f, false)),
+                read("""{"commit":{"brew_debit":${plan("brew:y", 22, 7)},"aborted_ground":{"plan":${plan("shot:x", 40, 22)},"shotJson":"{\"id\":\"shot:x\"}"}}}"""))
+            assertTrue(fixedBagPlanWaits(app.filesDir), "a commit that can't be worked out again")
+            assertEquals(listOf(listOf<Any>("shot:x", 40f, 18f, true), listOf<Any>("shot:z", 22f, 4f, true)),
+                read("""{"commit":{"aborted_ground":{"shotJson":"{\"id\":\"shot:x\"}"}},"plain":{"reason":"r","parts":[
+                    {"rowJson":null,"debit":{"beanId":"a","before":40,"remaining":22}},
+                    {"rowJson":"{\"id\":\"shot:z\"}","debit":{"beanId":"a","before":22,"remaining":18}}]}}"""))
+            assertEquals(listOf(listOf<Any>("shot:z", 22f, 4f, true)),
+                read("""{"unowned":{"rowJson":"{\"id\":\"shot:z\"}","debit":{"beanId":"a","before":22,"remaining":18},"present":null}}"""))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+}

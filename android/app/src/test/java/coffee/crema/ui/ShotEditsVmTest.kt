@@ -88,9 +88,15 @@ class ShotEditsVmTest {
         return vm
     }
 
-    private fun MainViewModel.remaining(id: String) = VmHarness.ownState(this).beans.single { it.id == id }.remaining
+    private fun MainViewModel.remaining(id: String): Float? {
+        VmHarness.settleBags(this)
+        return VmHarness.ownState(this).beans.single { it.id == id }.remaining
+    }
 
-    private fun MainViewModel.row(id: String = "s") = VmHarness.rows(this).single { it.id == id }
+    private fun MainViewModel.row(id: String = "s"): coffee.crema.history.ShotRow {
+        VmHarness.settleBags(this)
+        return VmHarness.rows(this).single { it.id == id }
+    }
 
     /** Shot detail's Save, awaited: whether it wrote. */
     private fun MainViewModel.save(id: String = "s") = saveResult(id) == coffee.crema.history.ShotSaveResult.Saved
@@ -403,6 +409,7 @@ class ShotEditsVmTest {
     /** A change made elsewhere (another device's sync, a Visualizer pull) to the stored row. */
     private fun MainViewModel.changedElsewhere(change: (coffee.crema.history.ShotRow) -> coffee.crema.history.ShotRow) {
         VmHarness.library(this).historyStoreForTest.update("s", change)
+        VmHarness.onMain("the change saved") { VmHarness.library(this).historyStoreForTest.flush() }
     }
 
     @Test

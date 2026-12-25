@@ -49,6 +49,8 @@ data class StoredShot(
      * field and on a row with no bag. Mirrors core `StoredShot.bag_debit`.
      */
     override val bagDebitG: Float? = null,
+    /** On history.db: this row takes from its bag as it lands, and the store answers with [bagDebitG] (X70). Never in a stored row. */
+    override val debitNow: DebitNow? = null,
     /**
      * Brew's grind at capture (issue 15), or null when none was set: the grind
      * actually used for this shot, distinct from the bean's catalog

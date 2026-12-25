@@ -344,7 +344,10 @@ class ArchiveApplyPlan(
     val shotsDeleted: Int,
     /** `beanId` is the bag the photo lands on; `source` keys [ReadArchive.photoBytes]. */
     val photoBinds: List<ArchivePhoto>,
-)
+) {
+    /** The same, leaving the bags already here as they are. */
+    fun withoutBagUpdates() = ArchiveApplyPlan(merge.copy(updatedBeans = emptyList()), shots, shotDuplicates, shotsDeleted, photoBinds)
+}
 
 /**
  * Merge the records into the library (every row, tombstones included), drop

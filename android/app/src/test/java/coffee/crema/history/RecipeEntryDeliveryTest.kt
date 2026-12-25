@@ -6,6 +6,8 @@ import coffee.crema.beans.BeanLibrary
 import coffee.crema.beans.LibraryStore
 import coffee.crema.core.Bean
 import coffee.crema.core.CremaBridge
+import coffee.crema.core.HistoryBag
+import coffee.crema.core.HistoryLibraryBags
 import coffee.crema.core.HistoryRecovery
 import coffee.crema.core.HistoryRole
 import coffee.crema.core.NotificationSource
@@ -78,8 +80,27 @@ class RecipeEntryDeliveryTest {
 
     private fun core() = CremaBridge().also { closing += AutoCloseable { it.close() } }
 
-    private suspend fun <T> cut(db: HistoryDbBridge, said: MutableList<String> = mutableListOf(), block: (RecipeEntryCut) -> T): T =
-        lib.withRecipeCut { library -> block(RecipeEntryCut(db, library, File(app.filesDir, RecipeEntryCut.REFUSED_NAME), onRefused = { said += it })) }
+    /** Called as a write's bag moves, or its receipt, come back: a throw is a kill once it landed. */
+    private var landed: (String) -> Unit = {}
+    private val killAsBagsMove: (String) -> Unit = { if (it == "bags") throw IOException("killed") }
+    private var bagsId: String? = null
+    private var readied: HistoryDbBridge? = null
+
+    /** As the store does when it opens the file: history.db and the library agree on the bags. */
+    private fun ready(db: HistoryDbBridge) {
+        if (readied === db) return
+        val held = db.now { it.reconcileBags(HistoryLibraryBags(bagsId, initial.beans.map { b -> HistoryBag(b.id, b.remaining!!, b.bagSize!!) }, waitingDebits(app.filesDir))) }
+        bagsId = held.id
+        readied = db
+    }
+
+    private suspend fun <T> cut(db: HistoryDbBridge, said: MutableList<String> = mutableListOf(), block: (RecipeEntryCut) -> T): T {
+        ready(db)
+        return lib.withRecipeCut { library ->
+            block(RecipeEntryCut(db, library, File(app.filesDir, RecipeEntryCut.REFUSED_NAME), onRefused = { said += it },
+                onReceipt = { landed("receipt") }, onBags = { if (it.bags.isNotEmpty()) landed("bags") }))
+        }
+    }
 
     /** The route opens on the store's identity and its last checkpoint. */
     private fun open(db: HistoryDbBridge, core: CremaBridge) {
@@ -112,10 +133,14 @@ class RecipeEntryDeliveryTest {
 
     private fun physical(@Suppress("UNUSED_PARAMETER") capture: UInt) = RecipePhysicalContext(ShotCaptureContext(completedAt = 102_000), 18f)
 
-    private fun remaining() = runBlocking { lib.load().beans.single().remaining }
+    /** What history.db says is left in the bag. */
+    private fun remaining(db: HistoryDbBridge): Float {
+        ready(db)
+        return db.now { it.bags() }!!.bags.single().remaining
+    }
 
-    /** A spent ground's debit lands once: a failed library save leaves the
-     * recorded commit, the retry settles it, and Keep adds no second debit. */
+    /** A spent ground's debit lands once: a kill after it was written leaves the
+     * recorded commit, the retry finds it written, and Keep adds no second debit. */
     @Test
     fun `an aborted pull's ground is debited once, and keeping it debits nothing more`() = runBlocking<Unit> {
         seed()
@@ -130,27 +155,27 @@ class RecipeEntryDeliveryTest {
             pull(core, seconds = 1)
             assertEquals(2, fifo.intake(::physical) {}, "the arm, then the pull")
             assertNull(core.recipePendingKind())
-            SafeFile.beforeRename = { if (it.name == "${LibraryStore.FILE_NAME}.tmp") throw IOException("test write failure") }
-            assertFails { cut(db) { fifo.deliver(it, 102_000) } }
-            SafeFile.beforeRename = {}
+            landed = killAsBagsMove
+            assertFails { cut(db) { fifo.deliver(it) } }
+            landed = {}
             val head = assertNotNull(inbox.head())
             assertEquals("shot", head.kind)
             assertNotNull(head.progress?.get("commit"), "the commit is recorded before it is written")
-            assertEquals(40f, remaining())
+            assertEquals(22f, remaining(db), "the write had it")
             assertFalse(lib.save(initial), "what waits fences an ordinary save")
 
-            assertEquals(1, cut(db) { fifo.deliver(it, 102_000) })
-            assertEquals(22f, remaining(), "one ground debit")
+            assertEquals(1, cut(db) { fifo.deliver(it) })
+            assertEquals(22f, remaining(db), "one ground debit")
             assertEquals(0, inbox.size())
-            assertNotNull(obj(libraryFile.readText())["recipeCaptureMarker"])
+            assertNull(obj(libraryFile.readText())["recipeCaptureMarker"], "the proof is the store's")
             assertTrue(fifo.canKeepDiscard)
 
-            val kept = cut(db) { c -> fifo.keepDiscard(c, 2_100, 102_100).also { assertEquals(1, fifo.deliver(c, 102_100)) } }
+            val kept = cut(db) { c -> fifo.keepDiscard(c, 2_100, 102_100).also { assertEquals(1, fifo.deliver(c)) } }
             val capture = assertNotNull(kept.capture)
             val id = obj(capture.getValue("rows").let { it as kotlinx.serialization.json.JsonArray }.first().jsonObject.getValue("row_json").jsonPrimitive.content)
                 .getValue("id").jsonPrimitive.content
             assertNotNull(obj(db.now { it.get(listOf(id)) }.single().rowJson)["run"], "kept with its recipe")
-            assertEquals(22f, remaining(), "keeping it debits nothing more")
+            assertEquals(22f, remaining(db), "keeping it debits nothing more")
             assertFalse(fifo.canKeepDiscard)
             assertEquals(0, inbox.size())
         } finally {
@@ -176,8 +201,8 @@ class RecipeEntryDeliveryTest {
     }
 
     /** Keeping the last step's shot closes the hand brew too, whose debit
-     * follows the abort's ground: its commit is made against the library's
-     * marker and bags, or the store never settles it. */
+     * follows the abort's ground: its commit is made against the bags as
+     * they are, or the store turns it down. */
     @Test
     fun `keeping a discarded last shot debits the hand brew it closes, across a restart`() = runBlocking<Unit> {
         seed()
@@ -190,8 +215,8 @@ class RecipeEntryDeliveryTest {
             armBrewThenShot(core)
             pull(core, seconds = 1)
             fifo.intake(::physical) {}
-            cut(db) { fifo.deliver(it, 102_000) }
-            assertEquals(22f, remaining(), "the abort's ground")
+            cut(db) { fifo.deliver(it) }
+            assertEquals(22f, remaining(db), "the abort's ground")
             assertTrue(fifo.canKeepDiscard)
 
             val commit = assertNotNull(cut(db) { fifo.keepDiscard(it, 2_100, 102_100) }.capture)
@@ -201,8 +226,8 @@ class RecipeEntryDeliveryTest {
             db = reopen("keep-brew", db)
             val next = core()
             val after = RecipeCaptureFifo(next, coreJson, RecipeCaptureInbox(dir)).also { closing += it }
-            assertEquals(1, cut(db) { after.deliver(it, 103_000) })
-            assertEquals(7f, remaining(), "then the brew's 15 g, once")
+            assertEquals(1, cut(db) { after.deliver(it) })
+            assertEquals(7f, remaining(db), "then the brew's 15 g, once")
             assertFalse(RecipeCaptureInbox.pending(dir))
 
             // Later recipe saves aren't held up.
@@ -210,9 +235,9 @@ class RecipeEntryDeliveryTest {
             arm(next)
             val stored = after.intake(::physical) {}
             assertTrue(stored > 0)
-            assertEquals(stored, cut(db) { after.deliver(it, 104_000) })
+            assertEquals(stored, cut(db) { after.deliver(it) })
             assertFalse(RecipeCaptureInbox.pending(dir))
-            assertEquals(7f, remaining())
+            assertEquals(7f, remaining(db))
         } finally {
             db.closeAll()
         }
@@ -232,7 +257,7 @@ class RecipeEntryDeliveryTest {
             armBrewThenShot(core)
             pull(core, seconds = 1)
             fifo.intake(::physical) {}
-            cut(db) { fifo.deliver(it, 102_000) }
+            cut(db) { fifo.deliver(it) }
 
             suspend fun refused(where: String) {
                 val said = assertFails { cut(db) { fifo.keepDiscard(it, 2_200, 102_200) } }
@@ -247,8 +272,8 @@ class RecipeEntryDeliveryTest {
             assertTrue(inbox.size() > 0)
             refused("in the inbox")
 
-            cut(db) { fifo.deliver(it, 102_300) }
-            val kept = cut(db) { c -> fifo.keepDiscard(c, 2_400, 102_400).also { assertEquals(1, fifo.deliver(c, 102_400)) } }
+            cut(db) { fifo.deliver(it) }
+            val kept = cut(db) { c -> fifo.keepDiscard(c, 2_400, 102_400).also { assertEquals(1, fifo.deliver(c)) } }
             assertNotNull(kept.capture)
             assertFalse(fifo.canKeepDiscard)
             assertEquals(0, inbox.size())
@@ -257,7 +282,7 @@ class RecipeEntryDeliveryTest {
         }
     }
 
-    /** A kill after the commit was recorded: the next process writes that
+    /** A kill after the commit was recorded and written: the next process sends that
      * very commit, once; it can't offer Undo for a discard it never saw. */
     @Test
     fun `a kill after the commit is recorded writes that commit once`() = runBlocking<Unit> {
@@ -271,18 +296,18 @@ class RecipeEntryDeliveryTest {
             arm(core)
             pull(core, seconds = 1)
             fifo.intake(::physical) {}
-            SafeFile.beforeRename = { if (it.name == "${LibraryStore.FILE_NAME}.tmp") throw IOException("killed") }
-            assertFails { cut(db) { fifo.deliver(it, 102_000) } }
-            SafeFile.beforeRename = {}
+            landed = killAsBagsMove
+            assertFails { cut(db) { fifo.deliver(it) } }
+            landed = {}
             val recorded = assertNotNull(RecipeCaptureInbox(dir).head()?.progress?.get("commit"))
 
             db = reopen("kill", db)
             val after = RecipeCaptureFifo(core(), coreJson, RecipeCaptureInbox(dir)).also { closing += it }
             val receipts = mutableListOf<RecipeEntryCut.Receipt>()
-            assertEquals(1, cut<Int>(db) { after.deliver(it, 102_000, receipts::add) })
+            assertEquals(1, cut<Int>(db) { after.deliver(it, receipts::add) })
             assertEquals<Any?>(recorded, receipts.single().capture, "the recorded commit, not one built again")
             assertNotNull(receipts.single().abortProof)
-            assertEquals(22f, remaining())
+            assertEquals(22f, remaining(db))
             assertFalse(after.canKeepDiscard)
             assertFalse(RecipeCaptureInbox.pending(dir))
         } finally {
@@ -310,14 +335,14 @@ class RecipeEntryDeliveryTest {
             // Stored durably, then the acknowledgement was lost.
             val stored = inbox.append(assertNotNull(core.recipeHeadEntryJson(capture, ctx)), 18f, null)
             assertEquals(stored.id, core.recipePendingHeadId())
-            assertEquals(1, cut(db) { fifo.deliver(it, 102_000) }, "the arm; the core still holds the shot's head")
-            assertEquals(40f, remaining())
+            assertEquals(1, cut(db) { fifo.deliver(it) }, "the arm; the core still holds the shot's head")
+            assertEquals(40f, remaining(db))
             // The next intake acknowledges it again; storing it is a no-op.
             assertEquals(1, fifo.intake(::physical) {})
             assertNull(core.recipePendingKind())
             assertEquals(listOf(stored.id), inbox.entries().map { it.id })
-            assertEquals(1, cut(db) { fifo.deliver(it, 102_000) })
-            assertEquals(22f, remaining())
+            assertEquals(1, cut(db) { fifo.deliver(it) })
+            assertEquals(22f, remaining(db))
             assertEquals(0, inbox.size())
         } finally {
             db.closeAll()
@@ -325,10 +350,8 @@ class RecipeEntryDeliveryTest {
     }
 
     /** #1187: an entry the store refuses is set aside: its shot is kept as a
-     * plain row in the store's own write, and its debit lands at most once,
-     * whatever rename the app dies at. A kill before the verdict's plain
-     * debits are recorded loses them (PR 1's known gap 5, until PRs 4-6);
-     * once recorded, each lands once. */
+     * plain row in the store's own write, with its debit (X70), so it lands
+     * once wherever the app dies: at each rename, and once the store has it. */
     @Test
     fun `a set-aside shot keeps its row and is debited once across kills`() = runBlocking<Unit> {
         var at = 1
@@ -344,7 +367,7 @@ class RecipeEntryDeliveryTest {
                 open(db, core)
                 arm(core)
                 fifo.intake(::physical) {}
-                cut(db) { fifo.deliver(it, 100_000) }
+                cut(db) { fifo.deliver(it) }
                 pull(core, seconds = 12)
                 fifo.intake(::physical) {}
                 // A commit the store refuses: a close it can't read.
@@ -355,29 +378,33 @@ class RecipeEntryDeliveryTest {
                 }
                 inbox.update(head, buildJsonObject { put("commit", JsonObject(commit + ("closed_run_json" to JsonPrimitive("{}")))) })
                 SafeFile.beforeRename = { if (++step >= at) throw IOException("killed at $at") }
-                val killed = runCatching { cut(db, said) { fifo.deliver(it, 113_000) } }.isFailure
+                landed = { if (++step >= at) throw IOException("killed at $at, $it") }
+                val killed = runCatching { cut(db, said) { fifo.deliver(it) } }.isFailure
                 SafeFile.beforeRename = {}
-                // Killed before the verdict's plain debits were recorded with the entry.
-                val unrecorded = killed && RecipeCaptureInbox(dir).head().let { it != null && it.progress?.get("plain") == null }
+                landed = {}
+                // The store's verdict is only told once; what it wrote stands.
+                val untold = killed && RecipeCaptureInbox(dir).head().let { it != null && it.progress?.get("plain") == null }
                 if (killed) {
                     db = reopen("aside-$at", db)
                     val after = RecipeCaptureFifo(core(), coreJson, RecipeCaptureInbox(dir)).also { closing += it }
-                    assertEquals(1, cut(db, said) { after.deliver(it, 113_000) }, "killed at $at")
+                    assertEquals(1, cut(db, said) { after.deliver(it) }, "killed at $at")
                 }
                 val id = obj(head.core).getValue("id").jsonPrimitive.content
                 val row = obj(db.now { it.get(listOf(id)) }.single().rowJson)
                 assertNull(row["run"], "kept without its recipe (killed at $at)")
-                assertEquals(if (unrecorded) 40f else 22f, remaining(), "one debit, or none before it was recorded (killed at $at)")
+                assertEquals(22f, remaining(db), "one debit (killed at $at)")
                 assertFalse(RecipeCaptureInbox.pending(dir))
-                assertTrue(said.any { "refused" in it }, "$said")
+                assertTrue(untold || said.any { "refused" in it }, "$said (killed at $at)")
                 if (!killed) break
             } finally {
                 SafeFile.beforeRename = {}
+                landed = {}
                 db.closeAll()
+                bagsId = null
             }
             at++
         }
-        assertTrue(at > 3, "$at: every rename was a kill once")
+        assertTrue(at > 3, "$at: every step was a kill once")
     }
 
     /** An older version's journal item is written first, ahead of the inbox,
@@ -406,7 +433,7 @@ class RecipeEntryDeliveryTest {
             fifo.adoptLegacyJournal(app.filesDir)
             assertFalse(journal.exists())
             assertEquals(listOf("journal-example-1"), inbox.entries().map { it.id })
-            assertEquals(1, cut(db) { fifo.deliver(it, 100_000) })
+            assertEquals(1, cut(db) { fifo.deliver(it) })
             val checkpoint = obj(db.now { it.recipeCaptureCheckpoint() })
             assertEquals(1, checkpoint.getValue("stamp").jsonObject.getValue("revision").jsonPrimitive.content.toInt())
             assertFalse(recipeCapturePending(app.filesDir))
@@ -434,7 +461,7 @@ class RecipeEntryDeliveryTest {
     }.toString()
 
     /** An older version's journal item from a refused capture: its other
-     * shots ("then") each land once, across a kill between them, and the
+     * shots ("then") each land once, across a kill once they are written, and the
      * inbox entry it was made from (left by a kill before that version
      * removed it) is never delivered again. */
     @Test
@@ -442,7 +469,7 @@ class RecipeEntryDeliveryTest {
         seed()
         val db = db("legacy-chain")
         val core = core()
-        val inbox = RecipeCaptureInbox(File(app.filesDir, "legacy-chain-inbox"))
+        val inbox = RecipeCaptureInbox(File(app.filesDir, RecipeCaptureInbox.DIR_NAME))
         val fifo = RecipeCaptureFifo(core, coreJson, inbox).also { closing += it }
         val journal = File(app.filesDir, LegacyRecipeJournal.FILE_NAME)
         try {
@@ -459,13 +486,13 @@ class RecipeEntryDeliveryTest {
             journal.writeText("""{"tab":"android-unowned:handoff:example-src","seq":1,"atMs":100000,"unowned":$first}""")
             fifo.adoptLegacyJournal(app.filesDir)
             assertEquals(listOf("journal-handoffexample-src"), inbox.entries().map { it.id }, "its source entry is gone")
-            // Killed as the second shot is recorded: the first has landed.
-            SafeFile.beforeRename = { if (it.path.contains("legacy-chain-inbox")) throw IOException("killed") }
-            assertFails { cut(db) { fifo.deliver(it, 100_000) } }
-            SafeFile.beforeRename = {}
-            assertEquals(22f, remaining())
-            assertEquals(1, cut(db) { fifo.deliver(it, 100_000) })
-            assertEquals(4f, remaining(), "each shot's debit once")
+            // Neither debit was charged: the bags' reconcile did, before any row.
+            assertEquals(4f, remaining(db))
+            landed = { throw IOException("killed") }
+            assertFails { cut(db) { fifo.deliver(it) } }
+            landed = {}
+            assertEquals(1, cut(db) { fifo.deliver(it) })
+            assertEquals(4f, remaining(db), "each shot's debit once")
             for (id in listOf("shot:example-a", "shot:example-b")) {
                 assertNotNull(db.now { it.get(listOf(id)) }.singleOrNull(), id)
             }

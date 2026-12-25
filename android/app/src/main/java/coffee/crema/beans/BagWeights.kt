@@ -21,7 +21,8 @@ internal fun List<Bean>.savedOver(held: List<Bean>, sets: List<BagWeightSet> = e
     sets.associateByTo(weights) { it.beanId }
     return map { bean ->
         val w = weights[bean.id]?.takeIf { bean.deletedAt == null } ?: return@map bean
-        if (w.remaining == bean.remaining && w.bagSize == bean.bagSize) bean else bean.copy(remaining = w.remaining, bagSize = w.bagSize)
+        // An untracked bag has no numbers here, and zeros in history.db.
+        if ((w.remaining ?: 0f) == (bean.remaining ?: 0f) && (w.bagSize ?: 0f) == (bean.bagSize ?: 0f)) bean else bean.copy(remaining = w.remaining, bagSize = w.bagSize)
     }
 }
 
