@@ -130,6 +130,8 @@ internal class MachineSessionController(
     private val fireWebhook: (String, JsonObject) -> Unit = { _, _ -> },
     /** The library's profile (id, dose, yield) behind an uploaded title, for its webhook. */
     private val uploadedProfile: () -> Triple<String?, Float?, Float?> = { Triple(null, null, null) },
+    /** Store the core's own selection, on Main; false when a pick made since has ended its recipe. */
+    private val storeSelection: (coffee.crema.core.StoredBrewSelection) -> Boolean = { false },
 ) {
     /** Ticker driving [LiveTelemetry.modeElapsedMs] while a service mode runs. */
     private var modeTickerJob: Job? = null
@@ -441,6 +443,7 @@ internal class MachineSessionController(
         // This cup (#662): saved until it ends, and the next cup read again.
         lane.on<Event.CupChanged> {
             refreshCupOnLane()
+            scope.launch { refreshStopTargetProjection() }
             if (uiState().mirror == null) {
                 persistCup()
                 // A hub tells its remotes (the snapshot's brew fields).
@@ -459,6 +462,13 @@ internal class MachineSessionController(
             if (e.content.reason == coffee.crema.core.CupEndReason.ProfileChanged && uiState().mirror == null && sendingProfile) {
                 offerPickUndo(e.content.ended)
             }
+        }
+        // A recipe's prepared Shot step (recipes-unified §3.6): the core holds
+        // its profile already, so it is stored here and never sent back.
+        lane.on<Event.StoreSelection> { event ->
+            if (uiState().mirror != null) return@on
+            refreshCupOnLane()
+            scope.launch { adoptSelection(event.content.stored) }
         }
         lane.on<Event.HotWaterTarget> { event ->
             // A remote's own core is a read-only mirror: not the hub's number.
@@ -1297,6 +1307,18 @@ internal class MachineSessionController(
                 if (uiState().mirror == null) pushConfig()
             }
         }
+    }
+
+    /**
+     * The core made [stored]'s profile the desired one, its cup read already:
+     * the store tells the remotes, whose snapshot has both. On Main, as a
+     * person's pick is, so the two never mix.
+     */
+    private fun adoptSelection(stored: coffee.crema.core.StoredBrewSelection) {
+        if (!storeSelection(stored)) return
+        // A later pick's Undo goes back to this one.
+        lane.post { desiredProfileId = stored.activeProfileId }
+        refreshStopTargetProjection()
     }
 
     /** A DE1 disconnect closed the session: stop the in-flight connect-time

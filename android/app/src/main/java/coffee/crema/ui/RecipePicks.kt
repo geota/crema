@@ -157,9 +157,9 @@ internal class RecipePicks(
 
     /**
      * Undo a hub's pick: its run is disarmed, and the selection before it is
-     * back, as with any pick's Undo. It arms nothing. The profile goes back
-     * even when it reads the same here: preparing the recipe's shot made the
-     * recipe's profile the one the DE1 is to hold.
+     * back, as with any pick's Undo. It arms nothing. The profile always goes
+     * back: preparing the recipe's shot made the recipe's the one on Brew and
+     * the DE1, and any other pick since would have ended the run.
      */
     fun undoHeadless() {
         run.refresh()
@@ -169,7 +169,7 @@ internal class RecipePicks(
         // Back to the profile: a pick that ends an armed run of any recipe.
         refusalOrLeave(PickRequest(target = PickTarget.Profile, id = u.before.profile.orEmpty(), origin = PickOrigin.Picker))
             ?.let { return notify(it) }
-        putBack(u.before, u.after) { u.before.profile.takeIf { it == selection().profile } }
+        putBack(u.before, u.after) { u.before.profile }
     }
 
     /** The message [seq] went: its pick stands. */

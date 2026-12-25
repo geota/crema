@@ -149,16 +149,16 @@ impl CremaCore {
         serde_json::to_string(&answer).map_err(|e| e.to_string())
     }
 
-    /// Whether an armed recipe holds the profile: its next Shot step names
-    /// its own (X69 (6), #1307). Loading another would leave the recipe. A
-    /// "bean's profile" step follows the bag, so it holds none.
-    fn armed_recipe_keeps_profile(&self) -> bool {
-        self.user_session
-            .recipe_run
-            .as_ref()
-            .filter(|run| run.phase() == RunPhase::Armed)
-            .and_then(|run| run.pending_shot())
-            .is_some_and(|shot| matches!(shot.step.profile, ProfileChoice::Profile { .. }))
+    /// Whether the recipe keeps its profile, armed or between steps: its next
+    /// Shot step names its own (X69 (6), #1307), or its shots are done and it
+    /// still holds the last one's. A bag's linked profile isn't loaded then,
+    /// and the recipe goes on (§3.4). A "bean's profile" step follows the bag.
+    fn recipe_keeps_profile(&self) -> bool {
+        let run = self.user_session.recipe_run.as_ref();
+        match run.and_then(|run| run.pending_shot()) {
+            Some(shot) => matches!(shot.step.profile, ProfileChoice::Profile { .. }),
+            None => self.recipe_held_profile().is_some(),
+        }
     }
 
     /// What selecting a bag changes ([`de1_domain::resolve_bag_selection`]),
@@ -167,7 +167,7 @@ impl CremaCore {
     #[must_use]
     pub fn resolve_bag_selection(&self, input: &BagSelectInput) -> BagSelection {
         de1_domain::resolve_bag_selection(&BagSelectInput {
-            recipe_keeps_profile: self.armed_recipe_keeps_profile(),
+            recipe_keeps_profile: self.recipe_keeps_profile(),
             ..input.clone()
         })
     }

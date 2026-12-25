@@ -629,8 +629,8 @@ pub struct BagSelectInput {
     /// The grind family the pick is for ([`grind_family`]): `None` (or
     /// `espresso`) on Brew, the hand method when a hand brew is armed.
     pub family: Option<String>,
-    /// An armed recipe names its own profile (X69 (6), #1307): the linked
-    /// profile isn't loaded, so the recipe stays armed. The core's own fact
+    /// A recipe armed or between steps has its own profile (X69 (6), #1307):
+    /// the linked one isn't loaded, so the recipe goes on. The core's own fact
     /// (`CremaCore::resolve_bag_selection`), never a shell's.
     #[typeshare(skip)]
     #[serde(skip)]

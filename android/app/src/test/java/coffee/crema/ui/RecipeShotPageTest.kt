@@ -231,6 +231,9 @@ class RecipeShotPageTest {
         de1(2, 0)
         VmHarness.onMain("ended") { vm.recipeRun.act(RunActionKind.End) }
         VmHarness.idleUntil("the recipe ended") { !run.armedOrLive }
+        // The core's next tick takes the recipe's values off the profile.
+        VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).onTick(SystemClock.elapsedRealtime().toULong()))
+        settle()
         val own = assertNotNull(ui.activeProfile()).yieldOut
         pour()
         assertTrue(!run.armedOrLive)

@@ -469,6 +469,7 @@ class HubRecipePickTest {
 
         assertNull(hubArm(vm, id))
         VmHarness.advanceUntil("the core prepares the recipe's shot") { VmHarness.drainCoreLane(vm); toHold(vm) != held }
+        VmHarness.idleUntil("Brew names the recipe's profile") { VmHarness.ownState(vm).activeProfileId != mine }
         VmHarness.onMain("Undo") { vm.undoHubRecipe() }
         VmHarness.advanceUntil("my profile is the DE1's again") { VmHarness.drainCoreLane(vm); toHold(vm) == held }
         assertEquals(null to mine, VmHarness.ownState(vm).let { it.activeRecipeId to it.activeProfileId })
@@ -704,6 +705,9 @@ class HubRecipePickTest {
         val vm = hub()
         val steam = """{"id":"s_steam000","kind":"steam","milkG":130}"""
         assertEquals(CommandOutcome.Accepted, pick(vm, recipe(vm, "white", listOf(steam))))
+        // The steam view the step is read into comes on the lane.
+        VmHarness.drainCoreLane(vm)
+        VmHarness.idle()
         val runId = assertNotNull(run(vm)?.runId)
         val own = VmHarness.ownState(vm).qcSteamTimeS
         fun step() = VmHarness.ownState(vm).steamMilk.view?.step

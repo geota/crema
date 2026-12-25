@@ -520,7 +520,7 @@ export class ProfileStore {
 	 * §3.6): the core already holds the prepared profile, so this must never
 	 * come back to it as a pick (#1057).
 	 */
-	storeActiveId(id: string): void {
+	storeActiveId(id: string | null): void {
 		if (this.activeId === id) return;
 		this.activeId = id;
 		writeJson(ACTIVE_KEY, id);

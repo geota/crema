@@ -118,7 +118,8 @@ pub mod end_reason {
     /// was closed" (§3.14).
     pub const TIMED_OUT_CLOSED: &str = "timedOutWhileClosed";
     /// The DE1 was given another profile while a Shot step was prepared:
-    /// "The DE1's profile was changed elsewhere" (§3.6).
+    /// "The DE1's profile was changed elsewhere". Nothing ends a run so any
+    /// more (#1396); runs stored before may have it.
     pub const PROFILE_CHANGED: &str = "profileChanged";
 }
 
@@ -958,10 +959,6 @@ pub struct RecipeRun {
     /// ([`RecipeRun::shot_kept`]), one is matched again.
     discarded: Vec<DiscardedShot>,
     detach: Option<Detach>,
-    /// Deactivated (another profile picked while its close can't be
-    /// proven): its close ends the recipe, never arms the next cup.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    rearm_held: bool,
     /// The last run this recipe closed, for a remote (§7.1). Not in a
     /// snapshot: a restarted hub has none until the next close.
     #[serde(skip)]
@@ -1023,7 +1020,6 @@ impl RecipeRun {
             next_flow_claim: 0,
             discarded: Vec::new(),
             detach: None,
-            rearm_held: false,
             last_run: None,
         }
     }
@@ -1147,12 +1143,6 @@ impl RecipeRun {
     #[must_use]
     pub fn run_id(&self) -> &str {
         &self.run_id
-    }
-
-    /// Deactivate the run: whatever closes it (End, Mark done) ends the
-    /// recipe instead of arming the next cup.
-    pub fn hold_rearm(&mut self) {
-        self.rearm_held = true;
     }
 
     #[must_use]
@@ -1411,20 +1401,6 @@ impl RecipeRun {
                         && s.held.is_none()
                         && !s.redo)
             })
-    }
-
-    /// The DE1 was given a profile from outside the run while it was armed
-    /// or in progress: it ends as Partial with
-    /// [`end_reason::PROFILE_CHANGED`] (§3.6). Nothing in any other phase.
-    pub fn end_profile_changed(&mut self, now: RunNow) -> Vec<RunEvent> {
-        if !matches!(
-            self.phase,
-            RunPhase::Armed | RunPhase::Running | RunPhase::Paused
-        ) {
-            return Vec::new();
-        }
-        let now = self.local(now);
-        self.close(now, RunStatus::Partial, end_reason::PROFILE_CHANGED)
     }
 
     /// The current step's index, once the run has started.
@@ -2806,7 +2782,7 @@ impl RecipeRun {
                 ended_at_ms: (now.wall_ms > 0).then_some(now.wall_ms),
             })
         });
-        if status == RunStatus::Complete && !self.rearm_held {
+        if status == RunStatus::Complete {
             self.rearm(now, at);
         } else {
             self.phase = RunPhase::Ended;
