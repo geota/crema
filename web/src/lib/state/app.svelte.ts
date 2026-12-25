@@ -1900,6 +1900,7 @@ export class CremaApp {
 						.catch(() => undefined);
 				}
 				void this.refreshCup();
+				void this.refreshStopTargets();
 			}
 			if (event.type === 'StoreSelection' && this.replayFiber === null) {
 				// A recipe's prepared Shot step (§3.6): store its profile key and
@@ -1909,6 +1910,8 @@ export class CremaApp {
 				// Undo goes back to it, never to the one before the recipe.
 				const profileId = event.content.stored.activeProfileId;
 				if (profileId) this.#desiredProfileId = profileId;
+				void this.refreshCup();
+				void this.refreshStopTargets();
 			}
 			if (event.type === 'WarmupModelChanged' && this.replayFiber === null) {
 				// A warm-up was learned (#671): save the blob, device-local.

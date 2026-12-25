@@ -97,6 +97,17 @@ test('StoreSelection stores the keys only, and a Skip queued behind it never end
 		expect(run.phase).toBe(RunPhase.Running);
 		expect(run.current?.id).toBe('s_shot0002');
 		expect(app.localRecipeStopped).toBe(false);
+
+		// Ended, the recipe's values come off the profile: Brew reads its own
+		// yield again, as the DE1 will pull it (#1396).
+		const { getCremaUiState } = await import('#lib/state/ui-state.svelte.js');
+		const shown = () => [app.resolvedCup?.yieldG?.value, getCremaUiState().current.stopTargets?.weightConfiguredG];
+		const before = shown();
+		await drive(run.act(RunActionKind.End));
+		await drive(core.onTick(performance.now()));
+		for (let i = 0; i < 50; i++) await vi.advanceTimersByTimeAsync(1);
+		expect(run.phase).toBe(RunPhase.Ended);
+		expect({ before, after: shown() }).toEqual({ before: [36, 36], after: [40, 40] });
 	} finally {
 		stop();
 		app.dispose?.();
