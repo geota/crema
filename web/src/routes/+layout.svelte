@@ -57,6 +57,7 @@
 	import Screensaver from '#lib/shell/Screensaver.svelte';
 	import { getScreensaver, saverBusyInput, tapSaver } from '#lib/saver/saver.svelte.js';
 	import { getSaverPrefs } from '#lib/saver/prefs.svelte.js';
+	import { getSaverWeather } from '#lib/saver/weather.svelte.js';
 	import { getSaverPhotoLibrary, screenLongEdge } from '#lib/saver/photo-library.svelte.js';
 	import { saverBeanLine, saverBusy, saverStatusLines } from '#lib/saver/rules.js';
 	import { lastShotText, saverSnapshotOf, type SaverOverlayData } from '#lib/saver/overlay.js';
@@ -97,6 +98,8 @@
 	/** The web screensaver (SS3, #841). */
 	const saver = getScreensaver();
 	const saverPrefs = getSaverPrefs();
+	// Made here, not in the card's `$derived`: one that makes a store doesn't follow it.
+	const saverWeather = getSaverWeather();
 	afterNavigate(() => displayClock.activity());
 
 	let app = $state<CremaApp | null>(null);
@@ -347,7 +350,7 @@
 	/** The card's lines at a wall-clock time. */
 	function saverOverlay(wallMs: number): SaverOverlayData {
 		const a = app;
-		if (!a) return { machine: [], bean: null, lastShot: null };
+		if (!a) return { machine: [], bean: null, lastShot: null, weather: null };
 		const prefs = getSettingsStore().current;
 		const snap = a.state.current;
 		let maintenance = null;
@@ -359,7 +362,8 @@
 		return {
 			machine: saverStatusLines(saverSnapshotOf(snap, prefs.wakeMachineWithSaver, maintenance, wallMs), snap.timeToReady),
 			bean: saverBeanLine(getBeanStore().activeBean, getBrewContext().dose, wallMs),
-			lastShot: lastShotText(snap.completedShot, prefs.weightUnit, Date.now(), performance.now())
+			lastShot: lastShotText(snap.completedShot, prefs.weightUnit, Date.now(), performance.now()),
+			weather: saverWeather.line(prefs.tempUnit)
 		};
 	}
 
@@ -501,6 +505,7 @@
 			photos={saverPrefs.current.background === 'photos' ? getSaverPhotoLibrary() : null}
 			edge={screenLongEdge()}
 			onTap={onSaverTap}
+			keepWeather={(place) => saverWeather.keepFresh(place)}
 		/>
 	{/if}
 {/if}

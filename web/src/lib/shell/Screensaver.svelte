@@ -19,13 +19,14 @@
 	import { onMount, untrack } from 'svelte';
 	import { fade } from 'svelte/transition';
 	import { FreshnessPalette } from '#lib/saver/palette.js';
-	import { SaverFreshness, SaverTone } from '#lib/core/crema-core.js';
+	import { SaverFreshness, SaverTone, SaverWeatherIcon, type SaverPlace } from '#lib/core/crema-core.js';
 	import type { SaverPrefs, SaverCorner } from '#lib/saver/prefs.svelte.js';
 	import type { SaverPhoto, SaverPhotoSource } from '#lib/saver/photo-types.js';
 	import { SAVER_RELIST_MS } from '#lib/saver/photo-types.js';
 	import { saverFrame } from '#lib/saver/rules.js';
 	import { saverClockText, saverRows, type SaverOverlayData, type SaverRow } from '#lib/saver/overlay.js';
 	import { PhotoPass } from '#lib/saver/photo-pass.js';
+	import Icon from '#lib/icons/Icon.svelte';
 	import { prefersReducedMotion } from '#lib/a11y/motion.js';
 
 	let {
@@ -36,6 +37,7 @@
 		photos = null,
 		edge = 2560,
 		onTap,
+		keepWeather,
 		now = () => performance.now(),
 		wallNow = () => Date.now()
 	}: {
@@ -50,6 +52,8 @@
 		edge?: number;
 		/** A real tap on the saver. */
 		onTap: () => void;
+		/** Keep the place's weather fresh until the returned function is called. */
+		keepWeather?: (place: SaverPlace) => () => void;
 		now?: () => number;
 		wallNow?: () => number;
 	} = $props();
@@ -89,7 +93,25 @@
 	const minute = $derived(Math.floor(wallMs / 60_000));
 	const timeText = $derived(saverClockText(minute * 60_000));
 	const data = $derived(overlay(minute * 60_000));
-	const rows = $derived(saverRows(prefs.machineOn ? data.machine : [], prefs.beansOn ? data.bean : null, prefs.lastShotOn ? data.lastShot : null, frame.rotation));
+	const weather = $derived(prefs.weatherOn ? data.weather : null);
+	const rows = $derived(saverRows(prefs.machineOn ? data.machine : [], prefs.beansOn ? data.bean : null, prefs.lastShotOn ? data.lastShot : null, frame.rotation, weather));
+
+	// Only while the saver can be seen, and never behind the dim clock.
+	let pageVisible = $state(document.visibilityState === 'visible');
+	const weatherPlace = $derived(prefs.weatherOn && pageVisible && !frame.dimClock ? prefs.weatherPlace : null);
+	$effect(() => (weatherPlace && keepWeather ? untrack(() => keepWeather(weatherPlace)) : undefined));
+
+	const WEATHER_ICONS: Record<SaverWeatherIcon, string> = {
+		[SaverWeatherIcon.Sun]: 'sun',
+		[SaverWeatherIcon.Moon]: 'moon',
+		[SaverWeatherIcon.CloudSun]: 'cloud-sun',
+		[SaverWeatherIcon.CloudMoon]: 'cloud-moon',
+		[SaverWeatherIcon.Cloud]: 'cloud',
+		[SaverWeatherIcon.Fog]: 'cloud-fog',
+		[SaverWeatherIcon.Rain]: 'cloud-rain',
+		[SaverWeatherIcon.Snow]: 'cloud-snow',
+		[SaverWeatherIcon.Thunder]: 'cloud-lightning'
+	};
 
 	/** Night hours or long idle: the dim clock, whatever the background. */
 	const background = $derived(frame.dimClock ? 'clock' : prefs.background);
@@ -243,7 +265,8 @@
 
 	onMount(() => {
 		const hidden = () => {
-			if (document.visibilityState !== 'visible') cancel();
+			pageVisible = document.visibilityState === 'visible';
+			if (!pageVisible) cancel();
 		};
 		document.addEventListener('visibilitychange', hidden);
 		window.addEventListener('blur', cancel);
@@ -288,8 +311,15 @@
 				<div class="clock" style:color={photoLook ? '#EDE6DD' : '#8A8A8A'}>{timeText}</div>
 			{/if}
 			{#each rows as row, i (i)}
-				<div class="row" style:color={rowColor(row)}>{row.text}</div>
+				<div class="row" style:color={rowColor(row)}>
+					{#if row.icon}<Icon cls="ph ph-{WEATHER_ICONS[row.icon]}" aria-hidden="true" />{/if}
+					{row.text}
+				</div>
 			{/each}
+			{#if weather}
+				<!-- CC BY 4.0 asks for the credit wherever the data shows. -->
+				<div class="credit" style:color={photoLook ? '#EDE6DD' : '#6E6E6E'}>{weather.credit}</div>
+			{/if}
 		</div>
 	</div>
 </div>
@@ -383,8 +413,15 @@
 		font-size: 64px;
 	}
 	.row {
+		display: flex;
+		align-items: center;
+		gap: 8px;
 		font-size: 15px;
 		line-height: 1.35;
+		padding-top: 7px;
+	}
+	.credit {
+		font-size: 11px;
 		padding-top: 7px;
 	}
 </style>

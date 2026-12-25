@@ -362,7 +362,7 @@ class DocRecipeBrewScreenTest {
         val (vm, id) = session()
         val held = VmHarness.ownState(vm).profiles.first().id
         val shot = """{"id":"s_shot0002","kind":"shot","profile":{"type":"profile","id":"$held","name":"Example"},"doseG":18,"yieldTarget":{"mode":"grams","value":36}}"""
-        val brewed = """{"v":1,"id":"recipe:example-mixed","name":"Example mixed","steps":[$shot],""" +
+        val brewed = """{"v":1,"id":"recipe:example-mixed","name":"Example mixed","icon":{"type":"glyph","name":"cortado"},"steps":[$shot],""" +
             """"brew":{"method":"v60","doseG":15,"water":{"mode":"ratio","value":16}},"createdAt":2,"updatedAt":2}"""
         assertNotNull(VmHarness.guidedBrew(vm).docEdits.store(brewed))
         VmHarness.idle()
@@ -372,10 +372,10 @@ class DocRecipeBrewScreenTest {
         assertNull(machine.brewLine)
         assertEquals("Shot → Shot", machine.stepChain)
         assertEquals("Shot → Shot", machine.pickerMeta)
-        assertEquals(coffee.crema.brew.methodIcon(null), machine.icon)
+        assertNull(machine.picked)
         val mixed = assertNotNull(docs["recipe:example-mixed"])
         assertEquals(coffee.crema.brew.methodLabel("v60"), mixed.methodName)
-        assertEquals(coffee.crema.brew.methodIcon("v60"), mixed.icon, "its method's icon")
+        assertEquals("cortado", mixed.picked, "the icon picked for it")
         assertEquals("15 g · 240 g water", mixed.brewLine)
     }
 

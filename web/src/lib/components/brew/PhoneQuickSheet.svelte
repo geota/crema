@@ -20,6 +20,7 @@
 	import type { DoseAction, DoseStepperView } from '#lib/brew/dose-brew.js';
 	import PreinfFlushStepper from './PreinfFlushStepper.svelte';
 	import SteamStepper from './SteamStepper.svelte';
+	import type { CupSteam } from '#lib/steam/cup-steam.js';
 	import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
 	import WaterStepper from './WaterStepper.svelte';
 	import YieldRatioStepper from './YieldRatioStepper.svelte';
@@ -34,6 +35,7 @@
 		onToggleStopOnWeight,
 		onToggleAutoTare,
 		onToggleSteamEco,
+		steamCup = null,
 		onSave,
 		saveEnabled = false,
 		saveIncludesGrind = false,
@@ -51,6 +53,8 @@
 		onToggleStopOnWeight: (enabled: boolean) => void;
 		onToggleAutoTare: (enabled: boolean) => void;
 		onToggleSteamEco: (enabled: boolean) => void;
+		/** The recipe's Steam step the Steam card sets for this cup (#1207). */
+		steamCup?: CupSteam | null;
 		/** Save: each changed part to its owner (`#lib/brew/quick-save.js`). */
 		onSave?: () => void;
 		/** Save has something to write; off otherwise. */
@@ -134,7 +138,7 @@
 				</div>
 				<div class="pqs-cell"><BrewTempStepper {params} /></div>
 				<div class="pqs-cell"><PreinfFlushStepper {params} /></div>
-				<div class="pqs-cell is-wide"><SteamStepper {params} onCalibrate={calibrateSteam} /></div>
+				<div class="pqs-cell is-wide"><SteamStepper {params} onCalibrate={calibrateSteam} cup={steamCup} /></div>
 				<div class="pqs-cell is-wide"><WaterStepper {params} /></div>
 			</div>
 		{:else if tab === 'chart'}

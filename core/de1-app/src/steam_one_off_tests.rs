@@ -149,6 +149,12 @@ fn step_view(core: &CremaCore) -> SteamStepView {
     core.steam_from_milk_view().step.expect("a pending step")
 }
 
+/// The last cup's Done card: what goes back for the next one.
+fn reset_line(core: &CremaCore) -> Option<String> {
+    let view = core.recipe_run_view().expect("a run");
+    view.done.expect("a Done card").reset_line
+}
+
 /// A started run with [`STEP`] set to 25 s, the DE1 holding it.
 fn at_25_s(steps: &Value) -> CremaCore {
     let mut core = ready();
@@ -194,11 +200,64 @@ fn done_gives_the_persons_time_back() {
     // It is armed again for the next cup, at the recipe's own grams.
     assert_eq!(wanted(&core).0, 29.0);
     assert_eq!(step_view(&core).set_s, None);
+    let back = "Back to 130 g milk for next cup";
+    assert_eq!(reset_line(&core).as_deref(), Some(back));
+    // Nothing set for that one: no line.
+    assert!(steam(&mut core, 60_000, 29).is_some());
+    assert_eq!(reset_line(&core), None);
 
     // With another step to do, the time is back as soon as the steam ends.
     let mut core = at_25_s(&json!([by_milk(), pour()]));
     assert!(steam(&mut core, 5_000, 25).is_none());
     own_time_is_back(&mut core);
+}
+
+/// The runner's row shows what this cup has, and ↺ the recipe's.
+#[test]
+fn the_steps_row_shows_what_was_set() {
+    let mut core = ready();
+    arm(&mut core, "recipe:example", &json!([by_milk(), pour()]));
+    let row = |core: &CremaCore| core.recipe_run_view().unwrap().steps[0].primary.clone();
+    for (to, shown) in [
+        (Some(SteamSetTo::MilkG(150.0)), "150 g milk"),
+        (Some(SteamSetTo::SteamS(25.0)), "25 s"),
+        (None, "130 g milk"),
+    ] {
+        let _ = try_set(&mut core, STEP, to).unwrap();
+        assert_eq!(row(&core).as_deref(), Some(shown));
+    }
+}
+
+/// The Done card's "Back to … for next cup" names what the recipe has.
+#[test]
+fn the_done_card_names_what_the_step_goes_back_to() {
+    let plain = json!({"id": STEP, "kind": "steam"});
+    for (step, back) in [
+        (for_a_time(STEP, 40.0), "Back to 40 s steam for next cup"),
+        (
+            plain,
+            "Back to the machine\u{2019}s steam time for next cup",
+        ),
+    ] {
+        let mut core = ready();
+        arm(&mut core, "recipe:example", &json!([step]));
+        let _ = set(&mut core, SteamSetTo::SteamS(25.0));
+        assert!(steam(&mut core, 5_000, 25).is_some());
+        assert_eq!(reset_line(&core).as_deref(), Some(back));
+    }
+}
+
+/// Arming and ending send no event of the Steam card's: its view names the
+/// step, or none, as soon as it is read again.
+#[test]
+fn the_view_has_the_step_as_soon_as_the_run_changes() {
+    let mut core = ready();
+    assert_eq!(core.steam_from_milk_view().step, None);
+    arm(&mut core, "recipe:example", &json!([by_milk(), pour()]));
+    assert_eq!(step_view(&core).step_id, STEP);
+    act(&mut core, RunActionKind::Start);
+    act(&mut core, RunActionKind::End);
+    assert_eq!(core.steam_from_milk_view().step, None);
 }
 
 #[test]

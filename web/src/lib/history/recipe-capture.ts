@@ -17,9 +17,11 @@ import { HistoryBags, isBagsNotReady, waitingDebits } from './history-bags.js';
 type At = RunNow;
 export type RecipeCore = Pick<CremaBridge, 'recipe_attributed_active' | 'recipe_set_local_capture' | 'panic_recoveries' | 'recipe_pending_kind' | 'recipe_pending_capture' | 'recipe_pending_head_id' | 'recipe_run_view_json' |
 	'recipe_open_route_json' | 'recipe_reopen_route_json' | 'recipe_refused_line' | 'recipe_waiting' | 'recipe_set_saves_failing' |
-	'recipe_arm_local_outcome_json' | 'recipe_checkpoint_local_json' | 'recipe_hand_input_outcome_json' | 'recipe_action_outcome_json' | 'commit_pick_json' | 'recipe_detach_local_outcome_json' | 'recipe_keep_discard_json' |
+	'recipe_arm_local_outcome_json' | 'recipe_checkpoint_local_json' | 'recipe_hand_input_outcome_json' | 'recipe_action_outcome_json' | 'recipe_set_steam_step_json' | 'commit_pick_json' | 'recipe_detach_local_outcome_json' | 'recipe_keep_discard_json' |
 	'recipe_head_entry_json' | 'recipe_ack_entry_json' | 'recipe_head_companion_json' | 'recipe_ack_pair_json'>;
 export type RecipeHandInput = { kind: 'action'; action: RunAction } | { kind: 'reading'; role: DeviceRole; weightG: number; flowGS?: number } | { kind: 'tick' };
+/** What a Steam step is set to for one cup (`SteamSetTo`): grams of milk or seconds. */
+export type SteamSetTo = { milkG: number } | { steamS: number };
 /** `note`: for the app's log. */
 export interface RecipeHandResult { output: CoreOutput; events: unknown[]; note?: string }
 /** The core's typed, expected refusal of an action (`RecipeActionError::Refused`): it changed nothing, so it is only a message. */
@@ -219,6 +221,11 @@ export class RecipeCaptureCoordinator {
 	 * own, its Start included. */
 	action(at: At, action: RunAction): RecipeHandResult | RecipeRefusal {
 		return this.#refusedNow(JSON.parse(this.core.recipe_action_outcome_json(JSON.stringify({ at, action }))) as RecipeHandResult | RecipeRefusal);
+	}
+
+	/** Set a Steam step's milk or time for this cup; `null` goes back to the recipe's (#1207). */
+	setSteamStep(at: At, runId: string, stepId: string, set: SteamSetTo | null): RecipeHandResult | RecipeRefusal {
+		return this.#refusedNow(JSON.parse(this.core.recipe_set_steam_step_json(JSON.stringify({ at, runId, stepId, set }))) as RecipeHandResult | RecipeRefusal);
 	}
 
 	/** Make a pick (X69): the core's gate decides it, and an allowed one has

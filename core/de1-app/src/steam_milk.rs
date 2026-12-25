@@ -1683,13 +1683,19 @@ impl CremaCore {
     }
 
     /// The Steam card's "from milk weight" state now (the last
-    /// [`Event::SteamFromMilk`]; no milk and nothing set before the first).
+    /// [`Event::SteamFromMilk`]; no milk and nothing set before the first),
+    /// with the run's Steam step as it is now: a tap that changes the run
+    /// sends no event, so the shells read this after one.
     #[must_use]
     pub fn steam_from_milk_view(&self) -> SteamMilkView {
-        self.steam_milk
-            .last_view
-            .clone()
-            .unwrap_or_else(SteamMilkView::none)
+        SteamMilkView {
+            step: self.steam_step_view(),
+            ..self
+                .steam_milk
+                .last_view
+                .clone()
+                .unwrap_or_else(SteamMilkView::none)
+        }
     }
 
     /// [`steam_from_milk_view`](Self::steam_from_milk_view) as JSON.

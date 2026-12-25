@@ -5,6 +5,7 @@
  * backup (D1), and not relayed. "Screensaver after" and "Wake machine with
  * screensaver" are settings (`#lib/settings`), as on Android.
  */
+import type { SaverPlace } from '#lib/core/crema-core.js';
 import { readStore, writeStore } from '#lib/utils/storage.js';
 
 export type SaverBackground = 'clock' | 'photos' | 'black';
@@ -26,6 +27,9 @@ export interface SaverPrefs {
 	readonly machineOn: boolean;
 	readonly beansOn: boolean;
 	readonly lastShotOn: boolean;
+	/** Off without a place, so nothing is asked before one is chosen (#1368). */
+	readonly weatherOn: boolean;
+	readonly weatherPlace: SaverPlace | null;
 	readonly corner: SaverCorner;
 }
 
@@ -45,6 +49,8 @@ export const DEFAULT_SAVER_PREFS: SaverPrefs = Object.freeze({
 	machineOn: true,
 	beansOn: false,
 	lastShotOn: false,
+	weatherOn: false,
+	weatherPlace: null,
 	corner: 'bottomLeft'
 });
 
@@ -59,6 +65,14 @@ function bool(v: unknown, fallback: boolean): boolean {
 	return typeof v === 'boolean' ? v : fallback;
 }
 
+function placeOf(v: unknown): SaverPlace | null {
+	if (v === null || typeof v !== 'object') return null;
+	const { name, label, latitude, longitude } = v as Record<string, unknown>;
+	const within = (n: unknown, max: number): n is number => typeof n === 'number' && Math.abs(n) <= max;
+	if (typeof name !== 'string' || typeof label !== 'string' || !within(latitude, 90) || !within(longitude, 180)) return null;
+	return { name, label, latitude, longitude };
+}
+
 /** Any stored value, read field by field; anything unknown is the default
  *  (Android's `normalized`). */
 export function saverPrefsOf(raw: unknown): SaverPrefs {
@@ -68,6 +82,7 @@ export function saverPrefsOf(raw: unknown): SaverPrefs {
 	const brightness = typeof r.brightness === 'number' && Number.isFinite(r.brightness)
 		? Math.min(100, Math.max(1, Math.round(r.brightness)))
 		: d.brightness;
+	const weatherPlace = placeOf(r.weatherPlace);
 	return {
 		background: BACKGROUNDS.includes(r.background as SaverBackground) ? (r.background as SaverBackground) : d.background,
 		everySeconds: SAVER_EVERY_SECONDS.includes(r.everySeconds as number) ? (r.everySeconds as number) : d.everySeconds,
@@ -80,6 +95,8 @@ export function saverPrefsOf(raw: unknown): SaverPrefs {
 		machineOn: bool(r.machineOn, d.machineOn),
 		beansOn: bool(r.beansOn, d.beansOn),
 		lastShotOn: bool(r.lastShotOn, d.lastShotOn),
+		weatherOn: weatherPlace !== null && bool(r.weatherOn, d.weatherOn),
+		weatherPlace,
 		corner: CORNERS.includes(r.corner as SaverCorner) ? (r.corner as SaverCorner) : d.corner
 	};
 }

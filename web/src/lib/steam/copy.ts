@@ -186,30 +186,56 @@ export interface StepCardFacts {
 	temp: TempUnit;
 }
 
+/** The milk a step asks for in this cup, grams: what was set, else the recipe's. */
+export const stepMilkG = (step: SteamStepView, d: SteamStepDetail): number | undefined => step.setMilkG ?? d.milkG;
+
+/** The Steam card's line while a recipe's Steam step sets it (#1207, settings-layering §4.1). */
+export interface CupSteamLine {
+	text: string;
+	/** What ↺ goes back to, while something is set for this cup. */
+	backTo: string | null;
+}
+
+/** "150 g milk for this cup · Flat white’s 130 g milk", or whose value it is and its time. */
+export function cupSteamLine(step: SteamStepView, d: SteamStepDetail, recipe: string, unit: WeightUnit): CupSteamLine {
+	const own =
+		d.milkG != null ? `${recipe}’s ${milkText(d.milkG, unit)} milk`
+			: d.steamS != null ? `${recipe}’s ${secondsText(d.steamS)}`
+			: 'the machine’s time';
+	const set = step.setMilkG != null ? `${milkText(step.setMilkG, unit)} milk` : step.setS != null ? secondsText(step.setS) : null;
+	if (set !== null) return { text: `${set} for this cup · ${own}`, backTo: own };
+	const from = step.milkG == null ? own : `${milkText(step.milkG, unit)} milk`;
+	const time = step.time.seconds == null || (d.milkG == null && d.steamS != null) ? null : secondsText(step.time.seconds);
+	const text = [from, time].filter(Boolean).join(' · ');
+	return { text: text[0].toUpperCase() + text.slice(1), backTo: null };
+}
+
 export function stepCard(step: SteamStepView, d: SteamStepDetail, f: StepCardFacts): StepCard {
 	const { time } = step;
-	const planned = milkText(d.milkG, f.weight);
+	const planned = milkText(stepMilkG(step, d), f.weight);
 	const seconds = time.seconds == null ? null : secondsText(time.seconds);
-	const whose = time.source === SteamTimeSource.Machine ? 'the machine’s time' : 'this recipe’s time';
-	if (time.notSet !== SteamNotSet.SteamOff && d.milkG != null && step.milkG == null && f.scale && f.fromMilk) {
+	const typed = time.source === SteamTimeSource.Typed;
+	const whose = typed ? 'the time set for this cup' : time.source === SteamTimeSource.Machine ? 'the machine’s time' : 'this recipe’s time';
+	if (!typed && time.notSet !== SteamNotSet.SteamOff && d.milkG != null && step.milkG == null && f.scale && f.fromMilk) {
 		const heater = f.heater ? `steam heater at ${degrees(f.heater.c, f.temp)} of ${tempText(f.heater.targetC, f.temp)}` : null;
 		return { kind: 'weigh', title: `Add ${planned} milk`, sub: [f.jug, heater].filter(Boolean).join(' · '), calibrate: false, ready: false };
 	}
 	if (time.notSet != null) {
-		const milkG = step.milkG ?? d.milkG ?? 0;
+		const milkG = step.milkG ?? stepMilkG(step, d) ?? 0;
 		const note = noteText({ milkG, containerId: '', notSet: time.notSet }, f.jug, f.flowMlS, f.weight);
 		const stops = time.notSet === SteamNotSet.SteamOff || seconds === null ? null : `It stops at ${seconds}, ${whose}.`;
 		return { kind: 'notSet', title: note.title, sub: [note.reason, stops].filter(Boolean).join(' '), calibrate: note.calibrate, ready: note.calibrate };
 	}
 	if (!timedByMilk(time)) {
-		const sub = d.milkG == null && time.source === SteamTimeSource.Step ? 'The recipe’s time.' : `${whose[0].toUpperCase()}${whose.slice(1)}.`;
+		const sub = typed ? 'Set for this cup.' : d.milkG == null && time.source === SteamTimeSource.Step ? 'The recipe’s time.' : `${whose[0].toUpperCase()}${whose.slice(1)}.`;
 		return { kind: 'time', title: seconds === null ? 'Steam' : `Steam for ${seconds}`, sub, calibrate: false, ready: true };
 	}
-	const milk = `${milkText(step.milkG ?? d.milkG, f.weight)} milk`;
+	const milk = `${milkText(step.milkG ?? stepMilkG(step, d), f.weight)} milk`;
+	const its = step.setMilkG == null ? 'the recipe’s' : 'this cup’s';
 	const sub =
 		time.neededS != null ? `${milk} needs ${secondsText(time.neededS)}. 120 s is the most.`
 			: step.milkG != null ? (f.jug ? `${milk} in ${f.jug}` : milk)
-			: `${f.scale ? 'Steam from milk weight is off' : 'No scale'}, so ${step.onDe1 ? 'it’s set' : 'this is'} for the recipe’s ${planned} milk.`;
+			: `${f.scale ? 'Steam from milk weight is off' : 'No scale'}, so ${step.onDe1 ? 'it’s set' : 'this is'} for ${its} ${planned} milk.`;
 	// "Set" only once the DE1 holds it.
 	return { kind: step.onDe1 ? 'set' : 'time', title: step.onDe1 ? `Steam set · ${seconds}` : `Steam for ${seconds}`, sub, calibrate: false, ready: true };
 }

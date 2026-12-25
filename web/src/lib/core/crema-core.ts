@@ -9785,6 +9785,40 @@ export interface RecipeGrinderPick {
 	unreadable?: string;
 }
 
+/** One path of a drawing. */
+export interface RecipeIconLayer {
+	/** SVG path data, in the drawing's box. */
+	d: string;
+	/**
+	 * `#RRGGBB`, or a theme colour: `ink` (main text), `line` (quiet text),
+	 * `tint` (the overlay tint), `water` or `steam` (the mode hues).
+	 */
+	color: string;
+	/** `None` = 1. */
+	opacity?: number;
+	/** The stroke's width, with round caps and joins; `None` = filled. */
+	width?: number;
+	/** Drawn only inside [`RecipeIconDrawing::clip`]. */
+	clip?: boolean;
+}
+
+/** A recipe's icon, ready to paint. */
+export interface RecipeIconDrawing {
+	/** Which drawing it is: "flatwhite", "v60", "plain". */
+	name: string;
+	/** The side of the square box the paths are drawn in. */
+	size: number;
+	/**
+	 * A brewer or glyph: drawn at 62% on a soft tile, where a cup fills the
+	 * whole icon.
+	 */
+	tile: boolean;
+	/** The path the layers marked `clip` are cut to: a cup's body. */
+	clip?: string;
+	/** Painted in order. */
+	layers: RecipeIconLayer[];
+}
+
 /** A run's phase. */
 export enum RunPhase {
 	/** Selected and ready; nothing has run. */
