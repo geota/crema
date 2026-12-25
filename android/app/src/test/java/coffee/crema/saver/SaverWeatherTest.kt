@@ -18,7 +18,6 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import coffee.crema.core.SaverPlace
-import coffee.crema.net.HttpClients
 import coffee.crema.persist.StoreLock
 import coffee.crema.ui.MainUiState
 import coffee.crema.ui.VmHarness
@@ -27,34 +26,19 @@ import coffee.crema.ui.components.SaverOverlay
 import coffee.crema.ui.components.SaverSettingsRows
 import coffee.crema.ui.components.WeatherPlaceSearch
 import coffee.crema.ui.theme.CremaTheme
-import io.ktor.client.engine.mock.MockEngine
-import io.ktor.client.engine.mock.respond
-import io.ktor.client.request.HttpRequestData
 import io.ktor.http.HttpHeaders
-import io.ktor.http.HttpStatusCode
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.test.StandardTestDispatcher
-import kotlinx.coroutines.test.TestCoroutineScheduler
-import org.junit.After
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.File
 import java.io.IOException
-import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
@@ -62,72 +46,28 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** Weather on the saver (#830), against a fake Open-Meteo: no test reaches the real one. */
-@OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [35], qualifiers = "w390dp-h844dp-port")
-class SaverWeatherTest {
+class SaverWeatherTest : SaverFetchHarness() {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
-    private val app get() = RuntimeEnvironment.getApplication()
     private val file get() = File(app.noBackupFilesDir, "saver/weather.json")
     private val lisbon = SaverPlace("Lisbon", "Lisbon, Portugal", 38.72, -9.14)
     private val porto = SaverPlace("Porto", "Porto, Portugal", 41.15, -8.61)
 
-    // ── The fake server ──────────────────────────────────────────────────
-    private val requests = CopyOnWriteArrayList<HttpRequestData>()
-    @Volatile private var reply: () -> String = { forecast(14) }
+    init { reply = { _ -> ok(forecast(14)) } }
     private fun forecast(temp: Int) =
         """{"current":{"temperature_2m":$temp,"weather_code":61,"is_day":1},"daily":{"temperature_2m_max":[17],"temperature_2m_min":[9]}}"""
-    private val source = SaverWeatherSource {
-        HttpClients.create(1_000, 1_000, retryBaseDelayMs = 1, engine = MockEngine { request ->
-            requests += request
-            respond(reply(), HttpStatusCode.OK)
-        })
-    }
+    private val source = SaverWeatherSource(http)
 
-    // ── Virtual time, for the refresh ────────────────────────────────────
-    private val time = TestCoroutineScheduler()
-    private val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(time))
-    private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val start = 1_800_000_000_000L
-    private fun now() = start + time.currentTime
-    @After fun end() {
-        uiScope.cancel()
-        scope.cancel()
-        // Let the cancelled work finish here: it may hold the savers' shared lock.
-        until("cancelled work") { scope.coroutineContext.job.isCompleted }
-    }
-
-    private fun until(what: String, done: () -> Boolean) {
-        val limit = System.nanoTime() + 10_000_000_000
-        while (true) {
-            time.runCurrent()
-            if (done()) return
-            check(System.nanoTime() < limit) { "timed out: $what" }
-            Thread.sleep(2) // sleep-ok: a poll of real I/O behind virtual time
-        }
-    }
-
-    /** Long enough for a request that shouldn't be there to arrive. */
-    private fun settle() = repeat(30) { time.runCurrent(); Thread.sleep(5) } // sleep-ok: gives an unwanted request time to arrive
-
-    private fun controller() = SaverController(app, scope, source, ::now) { error(it) }.also { c ->
-        until("loaded") { c.state.value.ready && !c.state.value.busy }
-    }
-
-    private fun SaverController.edit(change: SaverController.() -> Unit) {
-        change()
-        until("saved") { !state.value.busy }
-    }
+    private fun controller() = controller { SaverController(app, scope, source, now = ::now) { error(it) } }
 
     private fun SaverController.line(at: Long = now()) =
         state.value.let { saverWeatherLine(it.weather, it.prefs.weatherPlace, "C", at)?.text }
 
-    private fun minutes(n: Int) = n * 60_000L
-
     @Test fun `nothing is asked while weather is off or has no place`() {
         val c = controller()
-        scope.launch { c.keepWeather() }
+        scope.launch { c.keepFresh() }
         settle()
         c.edit { update { it.copy(weatherOn = true) } }
         assertFalse(c.state.value.prefs.weatherOn, "on needs a place")
@@ -146,7 +86,7 @@ class SaverWeatherTest {
     @Test fun `it asks once every 30 min, with the rounded position and no more`() {
         val c = controller()
         c.edit { chooseWeatherPlace(lisbon.copy(latitude = 38.71667, longitude = -9.13933)) }
-        val saver = scope.launch { c.keepWeather() }
+        val saver = scope.launch { c.keepFresh() }
         until("first reading") { c.state.value.weather != null }
         assertEquals("14° light rain · 17° / 9°", c.line())
         val request = requests.single()
@@ -159,11 +99,11 @@ class SaverWeatherTest {
 
         // The saver goes and comes back within the 30 min.
         saver.cancel()
-        scope.launch { c.keepWeather() }
+        scope.launch { c.keepFresh() }
         time.advanceTimeBy(minutes(30) - 1)
         settle()
         assertEquals(1, requests.size)
-        reply = { forecast(15) }
+        reply = { ok(forecast(15)) }
         time.advanceTimeBy(1)
         until("refresh") { c.line()?.startsWith("15°") == true }
         assertEquals(2, requests.size)
@@ -172,18 +112,17 @@ class SaverWeatherTest {
     @Test fun `with no network the last value stays for 3 h with its time, then goes`() {
         val c = controller()
         c.edit { chooseWeatherPlace(lisbon) }
-        scope.launch { c.keepWeather() }
+        scope.launch { c.keepFresh() }
         until("first reading") { c.state.value.weather != null }
         val readAt = c.state.value.weather!!.atUnixMs
         reply = { throw IOException("no network") }
         time.advanceTimeBy(minutes(30))
-        // One fetch is three attempts (the shared retry policy).
-        until("failed refresh") { requests.size == 4 }
+        until("failed refresh") { requests.size == 2 }
         settle()
         assertEquals("14° · ${saverClockText(readAt)}", c.line(readAt + minutes(180)))
         assertNull(c.line(readAt + minutes(180) + 1))
 
-        reply = { forecast(16) }
+        reply = { ok(forecast(16)) }
         time.advanceTimeBy(minutes(5))
         until("recovered") { c.line()?.startsWith("16°") == true }
     }
@@ -191,12 +130,12 @@ class SaverWeatherTest {
     @Test fun `a malformed or huge reply changes nothing`() {
         val c = controller()
         c.edit { chooseWeatherPlace(lisbon) }
-        scope.launch { c.keepWeather() }
+        scope.launch { c.keepFresh() }
         until("first reading") { c.state.value.weather != null }
         val kept = c.state.value.weather
         var asked = 1
         for (bad in listOf("<html>not here</html>", "{}", forecast(20) + " ".repeat(300 * 1024))) {
-            reply = { bad }
+            reply = { ok(bad) }
             time.advanceTimeBy(minutes(30))
             until("asked") { requests.size > asked }
             settle()
@@ -208,7 +147,7 @@ class SaverWeatherTest {
     @Test fun `the place and its reading stay on this device, and go with the place or an erase`() {
         val c = controller()
         c.edit { chooseWeatherPlace(lisbon) }
-        val saver = scope.launch { c.keepWeather() }
+        val saver = scope.launch { c.keepFresh() }
         until("written") { file.isFile && c.state.value.weather != null }
         saver.cancel()
         assertFalse(File(app.filesDir, "saver").exists(), "only in the no-backup folder")
@@ -235,8 +174,8 @@ class SaverWeatherTest {
         val c = controller()
         c.edit { chooseWeatherPlace(lisbon) }
         val gate = java.util.concurrent.CountDownLatch(1)
-        reply = { gate.await(); forecast(14) }
-        scope.launch { c.keepWeather() }
+        reply = { gate.await(); ok(forecast(14)) }
+        scope.launch { c.keepFresh() }
         until("asked") { requests.size == 1 }
         c.edit { forgetWeatherPlace() }
         gate.countDown()
@@ -272,10 +211,10 @@ class SaverWeatherTest {
         reply = { throw IOException("no network") }
         search()
         shown("Couldn’t reach Open-Meteo. Check the connection and try again.")
-        reply = { "{}" }
+        reply = { ok("{}") }
         search()
         shown("No place found with that name.")
-        reply = { """{"results":[{"name":"Lisbon","latitude":38.71667,"longitude":-9.13933,"country":"Portugal"}]}""" }
+        reply = { ok("""{"results":[{"name":"Lisbon","latitude":38.71667,"longitude":-9.13933,"country":"Portugal"}]}""") }
         search()
         shown("Lisbon, Portugal")
         assertEquals("geocoding-api.open-meteo.com", requests.last().url.host)

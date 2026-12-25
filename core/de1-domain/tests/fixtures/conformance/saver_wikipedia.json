@@ -1,0 +1,34 @@
+{
+  "fn": "saver_wikipedia",
+  "cases": [
+    {
+      "name": "A story's markup goes",
+      "input": "{\"news\": [{\"story\": \"<!--Dec 1--><style>.a{color:red}</style>A <b id=\\\"x\\\"><a href=\\\"./Bridge\\\" title=\\\"Bridge\\\">bridge</a></b> <i>(construction pictured)</i> opens&nbsp;across the harbour (after six years).\", \"links\": []}]}",
+      "expected": {
+        "name": "Wikipedia · In the news",
+        "titles": [
+          "A bridge opens across the harbour (after six years)."
+        ],
+        "problem": null
+      }
+    },
+    {
+      "name": "A day with no news",
+      "input": "{\"tfa\":{}}",
+      "expected": {
+        "name": "Wikipedia · In the news",
+        "titles": [],
+        "problem": null
+      }
+    },
+    {
+      "name": "Not Wikipedia's reply",
+      "input": "<html>",
+      "expected": {
+        "name": "",
+        "titles": [],
+        "problem": "notAFeed"
+      }
+    }
+  ]
+}

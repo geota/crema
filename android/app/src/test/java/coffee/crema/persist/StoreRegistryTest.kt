@@ -128,9 +128,10 @@ class StoreRegistryTest {
             flow: String? = null,
             deleted: List<coffee.crema.core.DeletedShot> = emptyList(),
             mqtt: JsonObject? = null,
+            headlines: JsonObject? = null,
         ) = BackupGate(
             customs, state, pinned, emptySet(), if (recipes) listOf(JsonPrimitive("{}")) else emptyList(), shots, runs, prefs, coreJson,
-            visualizer, flow, deleted, mqtt,
+            visualizer, flow, deleted, mqtt, headlines,
         )
         val fresh = defaultMaintenanceState(1_700_000_000_000L)
 
@@ -157,6 +158,7 @@ class StoreRegistryTest {
         )
         assertFalse(gate().holdsAnything(), "a new install has nothing to back up")
         assertTrue(gate(mqtt = JsonObject(emptyMap())).holds(BackupSection.SETTINGS), "MQTT set up counts with the settings (#1296)")
+        assertTrue(gate(headlines = JsonObject(emptyMap())).holds(BackupSection.SETTINGS), "so do the saver's headlines (#830)")
         assertFalse(gate(MainUiState(maintenance = fresh)).holdsAnything(), "nor with its maintenance log stamped now")
         assertFalse(gate(flow = """{"machines":{"1790":{"rows":[],"nextSeq":1,"checks":{}}}}""").holdsAnything(), "nor with a ledger that has no rows")
         for (section in Store.backupSections) {
