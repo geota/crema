@@ -43,13 +43,14 @@ function defaultDeps(): BootAdmissionDeps {
  * the durable records, or scans for the file when one is cut short (`stage.ts`),
  * so either predicts the recipe boot too: this page then settles who owns
  * the recipe app before it recovers anything or takes ordinary admission
- * (#1059). A read that throws boots stage 1, so it predicts ordinary.
+ * (#1059). Records that can't be read are stage 2 too, unavailable. Only a
+ * window with no private file system boots stage 1, so it predicts ordinary.
  */
 export async function decideBootAdmission(deps: BootAdmissionDeps = defaultDeps()): Promise<BootAdmission> {
 	if (!deps.enabled || !deps.staged || !deps.storage) return 'ordinary';
 	if (readMarker(deps.storage)?.state === 'done') return 'recipes';
 	const { kind } = await findHistory(deps.storage, deps.records);
-	return kind === 'history' || kind === 'search' ? 'recipes' : 'ordinary';
+	return kind === 'none' || kind === 'noFiles' ? 'ordinary' : 'recipes';
 }
 
 /**

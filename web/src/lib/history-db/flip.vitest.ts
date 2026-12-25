@@ -14,7 +14,7 @@ import { HistoryDb, ROWS, META, type RowRecord } from '#lib/history/history-db.j
 import type { StoredShot } from '#lib/history/model.js';
 import { historyWasmBuilt, callDb } from '#lib/history-source/sqlite-kit.js';
 import { FakeRecords, openTab, type Env, type Tab } from './test-kit.js';
-import { publishHistory } from './authority.js';
+import { NoPrivateFiles, publishHistory } from './authority.js';
 import { flipDisk, flipEnv, stageDeps, type FlipDisk } from './flip-kit.js';
 import { seedP3, p3Db, indexReady } from './w2-kit.js';
 import { chooseStage, type StageChoice } from './stage.js';
@@ -702,12 +702,25 @@ describe.runIf(historyWasmBuilt)('REVIEW-473: done is done, and a guess is never
 		}
 	}, 30_000);
 
-	it('B2a: a done-record read that throws, on a profile that never flipped: stage 1, nothing written, never lost', async () => {
+	it('B2a: a window with no private file system: stage 1, nothing written, never lost', async () => {
 		await seedP3(shots(4));
-		const choice = await boot({ records: { names: async () => Promise.reject(new DOMException('denied', 'SecurityError')), doneRecord: async () => null } });
-		expect(choice).toMatchObject({ stage: 1, reason: 'recordsReadFailed:SecurityError' });
+		const choice = await boot({ records: { names: async () => Promise.reject(new NoPrivateFiles('SecurityError')), doneRecord: async () => null } });
+		expect(choice).toMatchObject({ stage: 1, reason: 'noPrivateFiles:SecurityError' });
 		expect(marker()).toBeNull();
 		expect(disk.files.db.size).toBe(0);
+	});
+
+	it('records that can’t be read and no marker: unavailable, never the older store, whether or not it may flip (#1343)', async () => {
+		await seedP3(shots(4));
+		await boot();
+		env.storage.removeItem(MARKER_KEY);
+		done.unreadable = new DOMException('broken', 'InvalidStateError');
+		for (const allowFlip of [true, false]) {
+			expect(await boot({ allowFlip })).toMatchObject({ stage: 2, unavailable: 'records:InvalidStateError' });
+			expect(marker()).toBeNull();
+		}
+		done.unreadable = null;
+		expect(await boot()).toMatchObject({ stage: 2, reason: 'doneRecord' });
 	});
 
 	it('B2b: an unreadable done-record and a copying leftover: never served as the truth', async () => {

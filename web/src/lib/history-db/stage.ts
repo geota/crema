@@ -5,9 +5,10 @@
  *
  * 1. **A history is recorded** (`authority.ts` reads the durable records and
  *    the marker, and the higher pair wins): stage 2 on that file, and a marker
- *    that was missing or older is corrected. The records can't be read: with a
- *    marker the boot is `unavailable`, as it may name an older file; without
- *    one it is no OPFS this boot: stage 1, nothing written (REVIEW-473 B2).
+ *    that was missing or older is corrected. The records can't be read: the
+ *    boot is `unavailable`, as there may be a history and the marker may name
+ *    an older one. Only a window with no private file system, and no marker,
+ *    is stage 1, with nothing written (REVIEW-473 B2).
  * 2. **Only a done-record that doesn't parse**: it exists only after a file
  *    said `done`, so it never allows a flip, and the Worker looks for that
  *    file. Found: the marker, stage 2. None `done` in a pool that listed:
@@ -145,8 +146,8 @@ export async function chooseStage(d: StageDeps, captures?: { attach(sink: FlipCa
 	if (at.choice) return at.choice;
 	const marker = readMarker(d.storage);
 	if (!d.allowFlip) return stage1(d, 'noFlip', marker);
-	// The read itself threw: as with no OPFS, no flip this boot, nothing written (REVIEW-473 B2).
-	if (at.found.kind === 'unknown') return stage1(d, `recordsReadFailed:${at.found.error}`, marker);
+	// No private file system in this window: no flip, nothing written (REVIEW-473 B2).
+	if (at.found.kind === 'noFiles') return stage1(d, `noPrivateFiles:${at.found.error}`, marker);
 	if (at.found.kind === 'search') {
 		// Some file said `done`: find it, never copy (M8), and write the
 		// marker only for what the scan found (REVIEW-473 B2).
@@ -179,8 +180,8 @@ export async function chooseStage(d: StageDeps, captures?: { attach(sink: FlipCa
 async function recorded(d: StageDeps): Promise<{ choice: StageChoice | null; found: Awaited<ReturnType<typeof findHistory>> }> {
 	const found = await findHistory(d.storage, d.records);
 	const marker = readMarker(d.storage);
-	// The marker may name an older file than records nobody can read now.
-	if (found.kind === 'unknown' && found.marked) return { found, choice: unavailable(d, `records:${found.error}`, marker, undefined, found.marked) };
+	// There may be a history, and the marker may name an older one.
+	if (found.kind === 'unknown') return { found, choice: unavailable(d, `records:${found.error}`, marker, undefined, found.marked ?? undefined) };
 	if (found.kind !== 'history') return { found, choice: null };
 	if (found.by === 'marker') return { found, choice: stage2(d, found.id, 'marker', marker) };
 	const m: Marker = { state: 'done', ...found.id, at: d.now(), rebuilt: 'doneRecord' };

@@ -1,6 +1,6 @@
 /** Which file is the history (#1343): the records, the higher pair, and what can't be told. */
-import { describe, expect, it } from 'vitest';
-import { findHistory, isNewer, parsePublishedName, publishHistory, publishedName, readRecords } from './authority.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { findHistory, isNewer, opfsRecords, parsePublishedName, publishHistory, publishedName, readRecords } from './authority.js';
 import { doneRecordText } from './marker.js';
 import { MARKER_KEY } from './names.js';
 import { FakeRecords, FakeStorage } from './test-kit.js';
@@ -53,6 +53,26 @@ describe('findHistory', () => {
 	] as [string, Parameters<typeof setup>[0], unknown][])('%s', async (_, o, want) => {
 		const { storage, records } = setup(o);
 		expect(await findHistory(storage, records)).toEqual(want);
+	});
+});
+
+describe('no private file system, or one that can’t be read', () => {
+	afterEach(() => vi.unstubAllGlobals());
+	const withRoot = (getDirectory: () => Promise<unknown>) => vi.stubGlobal('navigator', { storage: { getDirectory } });
+	const fails = (name: string) => () => Promise.reject(new DOMException('no', name));
+
+	it.each(['SecurityError', 'UnknownError'])('getDirectory refused with %s: none here, unless a marker names a history', async (name) => {
+		withRoot(fails(name));
+		expect(await findHistory(new FakeStorage(), opfsRecords())).toEqual({ kind: 'noFiles', error: name });
+		expect(await findHistory(setup({ marker: [0, 1] }).storage, opfsRecords())).toEqual({ kind: 'unknown', error: name, marked: id(0, 1) });
+	});
+	it('getDirectory failed another way: can’t tell', async () => {
+		withRoot(fails('InvalidStateError'));
+		expect(await findHistory(new FakeStorage(), opfsRecords())).toMatchObject({ kind: 'unknown', marked: null });
+	});
+	it.each(['SecurityError', 'UnknownError'])('a read refused with %s once the file system answered: can’t tell', async (name) => {
+		withRoot(async () => ({ keys: async function* () { throw new DOMException('no', name); } }));
+		expect(await findHistory(new FakeStorage(), opfsRecords())).toEqual({ kind: 'unknown', error: name, marked: null });
 	});
 });
 

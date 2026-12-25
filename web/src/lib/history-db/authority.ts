@@ -16,8 +16,9 @@
  *   that can't be saved changes nothing.
  *
  * A folder or a finished file that no record names proves nothing. Records
- * that can't be read say nothing either: the caller never takes the older of
- * two files for the history because it could read only the marker.
+ * that can't be read say nothing either, marker or not: `history.db` may be
+ * the history, so the caller takes neither an older file nor the older store.
+ * Only a browser with no private file system at all has no `history.db`.
  */
 import { DONE_RECORD_NAME, PUBLISHED_PREFIX } from './names.js';
 import { doneRecordText, parseDoneRecord, readMarker, type Marker, type MarkerStorage } from './marker.js';
@@ -53,7 +54,19 @@ export function parsePublishedName(name: string): HistoryId | null {
 	return m ? { poolGeneration: Number(m[1]), generation: Number(m[2]) } : null;
 }
 
-/** Reads the durable records. A read that fails throws. */
+/** This window has no private file system: a private one in Firefox or Safari, or storage switched off. */
+export class NoPrivateFiles extends Error {}
+
+/**
+ * How `getDirectory` itself refuses where there is no private file system:
+ * Firefox's private windows and blocked storage (`SecurityError`), Safari's
+ * private windows (`UnknownError`). WebKit gives a passing failure of
+ * `getDirectory` the same name, so on Safari alone those two look the same.
+ * Any other name, and any failure after it answered, is a read that failed.
+ */
+const NO_PRIVATE_FILES = new Set(['SecurityError', 'NotSupportedError', 'UnknownError']);
+
+/** Reads the durable records. A read that fails throws, {@link NoPrivateFiles} where there can be none. */
 export interface RecordReader {
 	/** Every name at the OPFS root. */
 	names(): Promise<string[]>;
@@ -80,7 +93,8 @@ export type Records =
 			/** The history they name, or null when they name none. */
 			top: HistoryId | null;
 	  }
-	| { kind: 'failed'; error: string };
+	| { kind: 'failed'; error: string }
+	| { kind: 'noFiles'; error: string };
 
 /** Reads both durable records; `null` is a browser without OPFS, which has none. */
 export async function readRecords(reader: RecordReader | null): Promise<Records> {
@@ -91,6 +105,7 @@ export async function readRecords(reader: RecordReader | null): Promise<Records>
 		names = await reader.names();
 		text = await reader.doneRecord();
 	} catch (e) {
+		if (e instanceof NoPrivateFiles) return { kind: 'noFiles', error: e.message };
 		return { kind: 'failed', error: (e as Error)?.name ?? String(e) };
 	}
 	const published = names.map(parsePublishedName).filter((id): id is HistoryId => id !== null);
@@ -106,7 +121,9 @@ export type Found =
 	| { kind: 'search' }
 	/** Nothing says there is a history yet. */
 	| { kind: 'none' }
-	/** The durable records can't be read. `marked`: the marker names this file, so there is a history. */
+	/** No private file system in this window, and no marker: there is no `history.db` here. */
+	| { kind: 'noFiles'; error: string }
+	/** The durable records can't be read: there may be a history, and `marked` (the marker's) may be an older one. */
 	| { kind: 'unknown'; error: string; marked: HistoryId | null };
 
 /** Which file is the history. Writes nothing. */
@@ -115,7 +132,8 @@ export async function findHistory(storage: MarkerStorage, reader: RecordReader |
 	// After the records: a marker written meanwhile is newer than what they said.
 	const m: Marker | null = readMarker(storage);
 	const marked = m?.state === 'done' ? { poolGeneration: m.poolGeneration, generation: m.generation } : null;
-	if (records.kind === 'failed') return { kind: 'unknown', error: records.error, marked };
+	if (records.kind === 'noFiles' && !marked) return records;
+	if (records.kind !== 'read') return { kind: 'unknown', error: records.error, marked };
 	if (records.top && (!marked || isNewer(records.top, marked))) return { kind: 'history', id: records.top, by: 'durable' };
 	if (marked) return { kind: 'history', id: marked, by: 'marker' };
 	return records.torn ? { kind: 'search' } : { kind: 'none' };
@@ -146,15 +164,23 @@ export async function publishHistory(
 /** The durable records in OPFS, for the page and the Worker; null where there is no OPFS. */
 export function opfsRecords(): RecordReader | null {
 	if (typeof navigator === 'undefined' || !navigator.storage?.getDirectory) return null;
+	const open = async () => {
+		try {
+			return await navigator.storage.getDirectory();
+		} catch (e) {
+			const name = (e as DOMException)?.name;
+			throw NO_PRIVATE_FILES.has(name) ? new NoPrivateFiles(name) : e;
+		}
+	};
 	return {
 		async names() {
-			const root = await navigator.storage.getDirectory();
+			const root = await open();
 			const names: string[] = [];
 			for await (const name of (root as unknown as { keys(): AsyncIterable<string> }).keys()) names.push(name);
 			return names;
 		},
 		async doneRecord() {
-			const root = await navigator.storage.getDirectory();
+			const root = await open();
 			let handle: FileSystemFileHandle;
 			try {
 				handle = await root.getFileHandle(DONE_RECORD_NAME);

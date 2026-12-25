@@ -1003,7 +1003,7 @@ class Owner {
 		if (this.#recovered && this.#recovered.from === req.expect?.file) return { generation: this.#recovered.generation };
 		const files = this.#dbFiles();
 		const records = await readRecords(this.#d.records);
-		if (records.kind === 'failed') throw { code: 'recordsUnread', message: `can't tell which file is the history (${records.error})` };
+		if (records.kind !== 'read') throw { code: 'recordsUnread', message: `can't tell which file is the history (${records.error})` };
 		const { top } = records;
 		const past = top && isNewer(top, { poolGeneration: req.expect?.generation ?? 0, generation: asked }) ? top : null;
 		if (past && past.poolGeneration === t.generation && files.includes(dbFileName(past.generation))) return { generation: past.generation };
