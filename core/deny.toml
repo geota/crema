@@ -61,10 +61,10 @@ deny = [
     # exact pins, and `rsqlite-vfs`, the VFS layer both build on, with them.
     { crate = "sqlite-wasm-rs:<0.6.3", reason = "pinned to =0.6.3 (#310 N10)" },
     { crate = "sqlite-wasm-rs:>0.6.3", reason = "pinned to =0.6.3 (#310 N10)" },
-    { crate = "sqlite-wasm-vfs:<0.3.0", reason = "pinned to =0.3.0 (#310 N10)" },
-    { crate = "sqlite-wasm-vfs:>0.3.0", reason = "pinned to =0.3.0 (#310 N10)" },
-    { crate = "rsqlite-vfs:<0.2.0", reason = "the VFS layer sqlite-wasm-vfs 0.3.0 was read against (#310 N10)" },
-    { crate = "rsqlite-vfs:>0.2.0", reason = "the VFS layer sqlite-wasm-vfs 0.3.0 was read against (#310 N10)" },
+    { crate = "sqlite-wasm-vfs:<0.3.1", reason = "pinned to =0.3.1 (#310 N10)" },
+    { crate = "sqlite-wasm-vfs:>0.3.1", reason = "pinned to =0.3.1 (#310 N10)" },
+    { crate = "rsqlite-vfs:<0.2.0", reason = "the VFS layer sqlite-wasm-vfs 0.3.1 was read against (#310 N10)" },
+    { crate = "rsqlite-vfs:>0.2.0", reason = "the VFS layer sqlite-wasm-vfs 0.3.1 was read against (#310 N10)" },
 ]
 
 # The exact feature sets the spec gives (§3.1).

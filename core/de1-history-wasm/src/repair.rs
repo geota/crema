@@ -44,7 +44,7 @@ use web_sys::{
 
 use crate::pools::{OPFS_PREFIX, Which};
 
-/// `sahpool`'s slot layout (`sqlite-wasm-vfs` 0.3.0, `sahpool.rs`): a
+/// `sahpool`'s slot layout (`sqlite-wasm-vfs` 0.3.1, `sahpool.rs`): a
 /// NUL-padded UTF-8 name in the first 512 bytes, big-endian open flags in the
 /// next 4, and the file's own bytes from offset 4096.
 const NAME_BYTES: usize = 512;
