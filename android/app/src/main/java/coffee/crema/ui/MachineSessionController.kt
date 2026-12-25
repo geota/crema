@@ -1113,16 +1113,18 @@ internal class MachineSessionController(
      * The device holding the machine reads its own core. A remote shows the
      * hub's resolved cup from the snapshot, with its sources (#663); while an
      * edit of its own is unanswered, it resolves the hub's changes with that
-     * edit laid over them, over the profile it shows. Must run on the lane.
+     * edit laid over them, over the profile it shows. Must run on the lane, or
+     * on a remote on Main too ([refreshCupNow]).
      */
     private fun refreshCupOnLane() {
+        val read = cupReads.incrementAndGet()
         val s = effectiveState()
         val mirror = uiState().mirror
         // An accepted cup edit whose snapshot hasn't come yet: the cup shown stays (#806).
         if (mirror != null && mirror.cupHeld && coffee.crema.settings.Setting.BREW_PARAMS !in mirror.pending) return
         if (mirror != null && coffee.crema.settings.Setting.BREW_PARAMS !in mirror.pending) {
             mirror.snapshot?.cup?.resolved?.let { hub ->
-                updateUi { it.copy(resolvedCup = hub) }
+                showCup(read, hub)
                 return
             }
         }
@@ -1141,8 +1143,28 @@ internal class MachineSessionController(
             return
         }
         val cup = runCatching { json.decodeFromString(ResolvedCup.serializer(), raw) }.getOrNull() ?: return
+        beforeCupShows?.invoke()
+        showCup(read, cup)
+    }
+
+    /**
+     * A remote reads its cup on the lane and, at a tap, on Main. One begun
+     * before the tap can end after the tap's own: it would put the value from
+     * before the tap back on screen, and the next tap would step from there.
+     */
+    private val cupReads = java.util.concurrent.atomic.AtomicLong()
+    private var cupShown = 0L
+
+    /** Show [cup], unless a later [read] than its own is shown. */
+    @Synchronized private fun showCup(read: Long, cup: ResolvedCup) {
+        if (read < cupShown) return
+        cupShown = read
         updateUi { it.copy(resolvedCup = cup) }
     }
+
+    /** Test seam: the cup is worked out and not shown yet, on the reading thread. */
+    @androidx.annotation.VisibleForTesting
+    @Volatile internal var beforeCupShows: (() -> Unit)? = null
 
     fun refreshStopTargetProjection() {
         // The target yield is also the hot-water ratio's basis.
