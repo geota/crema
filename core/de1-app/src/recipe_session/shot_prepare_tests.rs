@@ -2753,3 +2753,42 @@ fn a_weigh_with_no_hand_brew_before_the_shot_is_the_shots() {
 /// Brew's Save on the armed recipe (#1390).
 #[path = "brew_save_tests.rs"]
 mod brew_save;
+
+/// #700: a Shot step started from the runner runs this cup's change, and
+/// keeps it out of the shell's own overrides, so the next step has none.
+#[test]
+fn a_runner_start_runs_the_cup_and_leaves_none_of_it_behind() {
+    let daily = profile("profile:daily");
+    let latte = profile("profile:latte");
+    let mut core = synced(&daily);
+    arm(
+        &mut core,
+        json!([
+            shot("s_shot0001", "profile:latte", 45.0),
+            shot("s_shot0002", "profile:latte", 30.0)
+        ]),
+        &[("s_shot0001", &latte), ("s_shot0002", &latte)],
+    );
+    let _ = core.on_tick(1_000);
+    let _ = core.set_cup_value(
+        de1_domain::CupField::Yield,
+        Some(48.0),
+        ms(1_100),
+        WALL0 + 1_100,
+    );
+    let change = runner(
+        &mut core,
+        RunActionKind::StartMachine,
+        Some("s_shot0001"),
+        1_200,
+    );
+    let Ok(super::RecipeHandChange::Machine(out)) = change else {
+        panic!("not started");
+    };
+    assert_eq!(stop_g(&core), 48.0);
+    assert_eq!(core.user_session.shell_qc, CupChanges::default());
+    let _ = ack(&mut core, &out, 1_300);
+    let _ = real_shot(&mut core, 2_200);
+    let _ = core.on_tick(30_000);
+    assert_eq!(stop_g(&core), 30.0, "the next step's own");
+}

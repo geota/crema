@@ -388,22 +388,26 @@ impl CremaCore {
         qc: &CupChanges,
         now: Duration,
     ) -> StartShotResult {
-        self.start_shot_for(profile, Some(profile), qc, now, None)
+        self.start_shot_for(profile, Some(qc), now, None)
     }
 
     /// [`start_shot`](Self::start_shot), for the recipe step `binding` was
-    /// tapped on if it came from the runner. `saved` is the shell's saved
-    /// profile, `None` when `profile` came from the core's own state.
+    /// tapped on if it came from the runner. `shell_qc` is what a shell sent
+    /// with its saved `profile`. `None` when the start is the core's own and
+    /// `profile` came from its state: the shell's last overrides then stand.
+    /// A core caller has none to give: the desired profile's carry this cup's
+    /// changes, which would outlive the cup as the shell's (#700).
     pub(crate) fn start_shot_for(
         &mut self,
         profile: &CremaProfile,
-        saved: Option<&CremaProfile>,
-        qc: &CupChanges,
+        shell_qc: Option<&CupChanges>,
         now: Duration,
         binding: Option<crate::recipe_session::StartBinding>,
     ) -> StartShotResult {
         self.invalidate_prepared_state();
         self.clock = self.clock.max(now);
+        let saved = shell_qc.map(|_| profile);
+        let qc = &shell_qc.copied().unwrap_or(self.user_session.shell_qc);
         // Every check reads the profile this shot runs: a prepared recipe
         // step's layered body, its targets included (`shot_prepare`).
         let profile = &self.next_shot_profile(profile);
