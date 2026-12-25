@@ -322,7 +322,7 @@
 <StGroup title="Commands from your hub">
 	<StRow
 		title="Allow commands from your hub"
-		sub="Wake and sleep the DE1, and pick one of your pinned profiles, never mid-shot. Nothing that pours: shots, steam, water and flush stay at the machine."
+		sub="Wake and sleep the DE1, and pick one of your pinned profiles or recipes, never mid-shot. A recipe it picks waits for you to start it. Nothing that pours: shots, steam, water and flush stay at the machine."
 	>
 		{#snippet control()}
 			<StToggle on={s.publish.commands} onChange={(v) => publish({ commands: v })} label="Allow commands from your hub" />

@@ -1,5 +1,5 @@
-//! Commands from the broker: power on and off, and picking a pinned profile.
-//! Nothing else is ever offered: no shot, steam, water, flush, tare or
+//! Commands from the broker: power on and off, picking a pinned profile, and
+//! arming a pinned recipe. Nothing else is ever offered: no shot, steam, water, flush, tare or
 //! recipe step start, which need someone at the machine.
 //!
 //! Three rules keep a broker from running the machine unasked:
@@ -39,15 +39,22 @@
 //! pick does (X69): refused while something is being made or a recipe is in
 //! progress, and an armed recipe is left. It is authorised when it is made,
 //! and stands then: commands turned off later don't take it back.
+//!
+//! A recipe pick only arms (`recipes-unified.md` §3.8, M5): it goes through
+//! `CremaCore::recipe_arm_headless`, which can't name a step or a start. Its
+//! first step is started at the machine.
 
 use de1_protocol::MachineState;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use typeshare::typeshare;
 
-use crate::discovery::{MqttPinnedProfile, ha_status_topic, select_options};
+use crate::discovery::{MqttMenus, ha_status_topic, select_options};
 use crate::publish::{MqttInputs, MqttReadiness, Publication};
-use crate::settings::{MqttSettings, check_machine_id, topic};
+use crate::settings::{MqttSettings, RECIPE_EVENT, check_machine_id, topic};
+
+/// The command topics.
+const COMMANDS: [&str; 3] = ["power/set", "profile/set", "recipe/set"];
 
 /// A command to run.
 #[typeshare]
@@ -66,6 +73,9 @@ pub enum MqttCommand {
     /// (`PickOrigin::Headless`). Also the one already active: Brew may show a
     /// recipe instead of it.
     SelectProfile { id: String },
+    /// Arm this pinned recipe, only through `CremaCore::recipe_arm_headless`,
+    /// whose gate may still refuse. Never a start.
+    ArmRecipe { id: String },
 }
 
 /// What one received message asks.
@@ -78,10 +88,10 @@ pub enum MqttInbound {
     /// Already so (power ON on an awake DE1, OFF on a sleeping one):
     /// nothing to do and nothing to say.
     Unchanged,
-    /// Refused: publish `publication` and change nothing.
+    /// Refused: publish `publications` and change nothing.
     Refused {
         reason: String,
-        publication: Publication,
+        publications: Vec<Publication>,
     },
     /// Not run, and nothing to publish: log the reason. A retained command.
     Ignored { reason: String },
@@ -108,8 +118,7 @@ pub fn mqtt_subscriptions(
     check_machine_id(machine_id)?;
     let mut topics = Vec::new();
     if settings.commands {
-        topics.push(topic(settings, machine_id, "power/set"));
-        topics.push(topic(settings, machine_id, "profile/set"));
+        topics.extend(COMMANDS.map(|leaf| topic(settings, machine_id, leaf)));
     }
     if settings.discovery {
         topics.push(ha_status_topic(settings));
@@ -117,10 +126,10 @@ pub fn mqtt_subscriptions(
     Ok(topics)
 }
 
-/// The `command_refused` event for a command the shell refused after
+/// The events ([`refusal`]) for a command the shell refused after
 /// [`parse_mqtt_command`] let it through (a recipe in progress holds the
-/// profile pick, the profile is gone). The same event
-/// as the module's own refusals. `None` for a topic that isn't a command
+/// pick, the profile is gone). The same ones
+/// as the module's own refusals. None for a topic that isn't a command
 /// topic. Like those, it never carries the payload.
 ///
 /// # Errors
@@ -131,17 +140,27 @@ pub fn mqtt_command_refused(
     machine_id: &str,
     topic_name: &str,
     reason: &str,
-) -> Result<Option<Publication>, String> {
+) -> Result<Vec<Publication>, String> {
     settings.check()?;
     check_machine_id(machine_id)?;
-    let leaf = ["power/set", "profile/set"]
+    Ok(command_leaf(settings, machine_id, topic_name)
+        .map(|leaf| refusal(settings, machine_id, leaf, reason))
+        .unwrap_or_default())
+}
+
+/// Which command topic `topic_name` is.
+fn command_leaf(
+    settings: &MqttSettings,
+    machine_id: &str,
+    topic_name: &str,
+) -> Option<&'static str> {
+    COMMANDS
         .into_iter()
-        .find(|leaf| topic_name == topic(settings, machine_id, leaf));
-    Ok(leaf.map(|leaf| refusal(settings, machine_id, leaf, reason)))
+        .find(|leaf| topic_name == topic(settings, machine_id, leaf))
 }
 
 /// What the message `payload` on `topic` asks, given the DE1's state now
-/// and the pinned profiles. `retained`: the broker flagged it retained (a
+/// and the pinned profiles and recipes. `retained`: the broker flagged it retained (a
 /// replay of a stored message, not one sent now).
 ///
 /// # Errors
@@ -151,7 +170,7 @@ pub fn parse_mqtt_command(
     settings: &MqttSettings,
     machine_id: &str,
     now: &MqttInputs,
-    pinned: &[MqttPinnedProfile],
+    pinned: &MqttMenus,
     topic_name: &str,
     payload: &[u8],
     retained: bool,
@@ -168,11 +187,7 @@ pub fn parse_mqtt_command(
             MqttInbound::NotOurs
         });
     }
-    let leaf = if topic_name == topic(settings, machine_id, "power/set") {
-        "power/set"
-    } else if topic_name == topic(settings, machine_id, "profile/set") {
-        "profile/set"
-    } else {
+    let Some(leaf) = command_leaf(settings, machine_id, topic_name) else {
         return Ok(MqttInbound::NotOurs);
     };
     // Before any other check: a stored command is nobody asking now.
@@ -183,7 +198,7 @@ pub fn parse_mqtt_command(
     }
     let refuse = |reason: &str| MqttInbound::Refused {
         reason: reason.to_string(),
-        publication: refusal(settings, machine_id, leaf, reason),
+        publications: refusal(settings, machine_id, leaf, reason),
     };
     if payload.len() > MAX_PAYLOAD {
         return Ok(refuse("The message is too long"));
@@ -223,24 +238,41 @@ pub fn parse_mqtt_command(
             _ => refuse("Send ON or OFF"),
         });
     }
+    let recipe = leaf == "recipe/set";
     if text.is_empty() {
-        return Ok(refuse("No profile name"));
+        return Ok(refuse(if recipe {
+            "No recipe name"
+        } else {
+            "No profile name"
+        }));
     }
     // Before the lookup: a pinned and an unknown name get the same answer
     // mid-shot, so a broker client can't probe which names are pinned.
     if busy {
         return Ok(refuse("Not while the DE1 is busy"));
     }
-    let Some(profile) = select_options(pinned)
+    let menu = if recipe {
+        &pinned.recipes
+    } else {
+        &pinned.profiles
+    };
+    let Some(picked) = select_options(menu)
         .into_iter()
         // Exactly the option the select advertises (the trimmed name).
         .find(|p| p.name.trim() == text)
     else {
-        return Ok(refuse("Unknown profile: not one of the pinned profiles"));
+        return Ok(refuse(if recipe {
+            "Unknown recipe: not one of the pinned recipes that use the DE1"
+        } else {
+            "Unknown profile: not one of the pinned profiles"
+        }));
     };
+    let id = picked.id.clone();
     Ok(MqttInbound::Run {
-        command: MqttCommand::SelectProfile {
-            id: profile.id.clone(),
+        command: if recipe {
+            MqttCommand::ArmRecipe { id }
+        } else {
+            MqttCommand::SelectProfile { id }
         },
     })
 }
@@ -254,17 +286,30 @@ fn ascii_trimmed(payload: &[u8]) -> Option<&str> {
         .map(|text| text.trim_matches(|c: char| c.is_ascii_whitespace()))
 }
 
-/// The `command_refused` event: the command and why. Never the payload, so
-/// a profile name never reaches the event topic.
-fn refusal(settings: &MqttSettings, machine_id: &str, leaf: &str, reason: &str) -> Publication {
-    Publication::event(
-        topic(settings, machine_id, "event"),
-        json!({
-            "type": "command_refused",
-            "event_type": "command_refused",
-            "command": leaf,
-            "reason": reason,
-        })
-        .to_string(),
-    )
+/// The `command_refused` event: the command and why; for a recipe also
+/// `recipe_refused` on the recipe events' topic (Q8). Never the payload, so
+/// a name never reaches an event topic.
+fn refusal(
+    settings: &MqttSettings,
+    machine_id: &str,
+    leaf: &str,
+    reason: &str,
+) -> Vec<Publication> {
+    let event = |to: &str, kind: &str| {
+        Publication::event(
+            topic(settings, machine_id, to),
+            json!({
+                "type": kind,
+                "event_type": kind,
+                "command": leaf,
+                "reason": reason,
+            })
+            .to_string(),
+        )
+    };
+    let mut events = vec![event("event", "command_refused")];
+    if leaf == "recipe/set" {
+        events.push(event(RECIPE_EVENT, "recipe_refused"));
+    }
+    events
 }

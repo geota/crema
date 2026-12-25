@@ -3,7 +3,8 @@
 //! to a grinder. A headless source reaches the runner only through
 //! `recipe_arm_headless`, whose `HeadlessArm` can't name a step or a start;
 //! this checks that nothing the core does on its own after such an arm
-//! starts one either. Picks (X69) are among the steps: one that leaves the
+//! starts one either. A person's own start may be waiting when the arm comes:
+//! the arm is refused then, and only that start goes out. Picks (X69) are among the steps: one that leaves the
 //! armed run sends nothing by itself, tare and timer commands included, and
 //! nothing the core does afterwards starts a flow.
 
@@ -33,6 +34,9 @@ enum Op {
     Tick {
         ms: u64,
     },
+    /// Someone at the machine starts a shot in the app. It may wait for its
+    /// profile's upload.
+    PersonStart,
     /// A pick, by a person here or a headless source.
     Pick {
         target: PickTarget,
@@ -50,6 +54,7 @@ fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
         (0..RECIPES, 0..3usize).prop_map(|(recipe, source)| Op::Arm { recipe, source }),
         (1..30_000u64).prop_map(|ms| Op::Tick { ms }),
+        Just(Op::PersonStart),
         (
             prop::sample::select(vec![
                 PickTarget::Recipe,
@@ -192,25 +197,36 @@ proptest! {
     ) {
         let mut core = core();
         let mut t = 1_000u64;
+        let mut other = latte();
+        other.id = "profile:other".into();
+        other.name = "Other".into();
         let authority = CaptureAuthority { generation: 1, epoch: "epoch:model".into() };
         let ops = std::iter::once(Op::Arm { recipe: first.0, source: first.1 }).chain(ops);
         for op in ops {
             t += 100;
+            // Only a start a person asked for, still waiting, may go out.
+            let mut asked = core.shot_starting();
             let out = match op {
                 Op::Arm { recipe, source } => {
                     let at = RunNow { mono_ms: t, wall_ms: WALL0 + t };
                     // An arm returns no machine output; a refused one is fine.
-                    let _ = core.recipe_arm_headless(
+                    let armed = core.recipe_arm_headless(
                         arm(recipe, source),
                         &RecipeFacts::default(),
                         &authority,
                         at,
                     );
+                    prop_assert!(!asked || armed.is_err(), "armed under a waiting start");
+                    prop_assert_eq!(core.shot_starting(), asked);
                     CoreOutput::default()
                 }
                 Op::Tick { ms } => {
                     t += ms;
                     core.on_tick(t)
+                }
+                Op::PersonStart => {
+                    asked = true;
+                    core.start_shot(&other, &CupChanges::default(), Duration::from_millis(t)).output
                 }
                 Op::Pick { target, recipe, headless } => {
                     let request = PickRequest {
@@ -246,7 +262,8 @@ proptest! {
                     core.on_notification(Source::De1State, &[state, substate], t)
                 }
             };
-            prop_assert!(forbidden(&out).is_none(), "{:?} at {t}", forbidden(&out));
+            let bad = forbidden(&out).filter(|b| !(asked && b == "a flow request [4]"));
+            prop_assert!(bad.is_none(), "{bad:?} at {t}");
             // The shell drains the run's checkpoints, as it does live.
             while core.take_recipe_session_change().is_some() {}
         }

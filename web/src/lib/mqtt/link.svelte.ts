@@ -41,7 +41,7 @@ import type {
 	MqttInputs,
 	MqttMachine,
 	MqttMemory,
-	MqttPinnedProfile,
+	MqttMenus,
 	MqttPublished,
 	MqttSettings,
 	Publication
@@ -86,8 +86,8 @@ export interface MqttLinkHost {
 	inputs(nowMs: number): MqttInputs;
 	/** The device's model, firmware and Crema's version. */
 	machine(): MqttMachine;
-	/** The pinned profiles, in the order Brew lists them: the only ones a hub can pick. */
-	pinned(): MqttPinnedProfile[];
+	/** The pinned profiles and recipes, in the order Brew lists them: the only ones a hub can pick. */
+	menus(): MqttMenus;
 	/**
 	 * Run a command the core let through.
 	 * `null` when it ran, or why it was refused.
@@ -173,6 +173,8 @@ function commandText(command: MqttCommand): string {
 			return 'power OFF';
 		case 'SelectProfile':
 			return 'profile pick';
+		case 'ArmRecipe':
+			return 'recipe pick';
 	}
 }
 
@@ -404,7 +406,7 @@ export class MqttLink {
 			settings: config.settings,
 			machineId: config.machineId,
 			machine: this.#host.machine(),
-			pinned: this.#host.pinned()
+			pinned: this.#host.menus()
 		};
 		this.#discoveryKey = JSON.stringify(request);
 		const set = config.settings.discovery
@@ -421,9 +423,9 @@ export class MqttLink {
 					settings: config.settings,
 					machineId: config.machineId,
 					machine: this.#host.machine(),
-					pinned: this.#host.pinned()
+					pinned: this.#host.menus()
 				});
-				// The DE1's model or firmware changed, or the pinned profiles did.
+				// The DE1's model or firmware changed, or what a hub can pick did.
 				if (key !== this.#discoveryKey) {
 					const entities = this.#publishDiscovery(client, config);
 					if (this.status.kind === 'connected') this.status = { kind: 'connected', entities };
@@ -453,7 +455,7 @@ export class MqttLink {
 				settings: config.settings,
 				machineId: config.machineId,
 				inputs: this.#host.inputs(this.#clock.now()),
-				pinned: this.#host.pinned(),
+				pinned: this.#host.menus(),
 				topic,
 				payload: bytes,
 				retained
@@ -474,13 +476,13 @@ export class MqttLink {
 				this.lastCommand = { text: `${what} refused: ${refusal}`, atMs: this.#clock.now(), refused: true };
 				this.#host.log(`MQTT: refused ${what} (${refusal})`);
 				try {
-					const p = call<Publication | null>(mqttCommandRefused, {
+					const said = call<Publication[]>(mqttCommandRefused, {
 						settings: config.settings,
 						machineId: config.machineId,
 						topic,
 						reason: refusal
 					});
-					if (p && this.#client === client) this.#send(client, p);
+					if (this.#client === client) for (const p of said) this.#send(client, p);
 				} catch (e) {
 					this.#host.log(`MQTT: couldn't publish (${words(e)})`);
 				}
@@ -489,7 +491,7 @@ export class MqttLink {
 			case 'Refused':
 				this.lastCommand = { text: `refused: ${inbound.content.reason}`, atMs: this.#clock.now(), refused: true };
 				this.#host.log(`MQTT: refused a command (${inbound.content.reason})`);
-				this.#send(client, inbound.content.publication);
+				for (const p of inbound.content.publications) this.#send(client, p);
 				return;
 			case 'Ignored':
 				this.#host.log(`MQTT: ${inbound.content.reason}`);

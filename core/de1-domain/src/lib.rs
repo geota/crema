@@ -157,6 +157,7 @@ pub mod recipe_share;
 
 pub mod recipe_rules;
 pub mod recipe_run;
+pub mod recipe_status;
 pub mod recipe_store;
 pub mod recipe_templates;
 pub mod recipe_update;
@@ -656,6 +657,7 @@ pub use recipe_share::{
     CREMA_RECIPE_FORMAT, CREMA_RECIPE_VERSION, ExportPlan, NEEDS_NEWER_CREMA, recipe_export_plan,
     recipe_export_plan_json,
 };
+pub use recipe_status::{RecipeStatus, RecipeStatusRun, recipe_status};
 pub use recipe_store::{
     LEGACY_FIELDS_KEY, LEGACY_STEP_KIND, MigrateCtx, StoreLoadInput, StoreLoadNotes,
     StoreLoadOutput, legacy_brew_recipe, migrate_recipe, migrate_step, recipe_store_load,

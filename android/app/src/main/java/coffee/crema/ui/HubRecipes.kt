@@ -47,6 +47,12 @@ private val kindJson = Json { classDiscriminator = "kind"; ignoreUnknownKeys = t
 internal fun hubRecipeFields(records: List<JsonElement>, fields: (String) -> String): JsonObject =
     coreJson.parseToJsonElement(fields(buildJsonObject { put("records", JsonArray(records)) }.toString())).jsonObject
 
+/** The recipes a home automation hub can arm: the core's `recipe_menu` over the stored [records]. */
+internal fun hubRecipeMenu(records: List<JsonElement>): List<coffee.crema.core.RecipeSummary> = coreJson.decodeFromString(
+    kotlinx.serialization.builtins.ListSerializer(coffee.crema.core.RecipeSummary.serializer()),
+    recipeCall("recipe_menu", buildJsonObject { put("records", JsonArray(records)) }.toString()),
+)
+
 /**
  * Why this hub refuses [remote]'s pick of recipe [id], or null: the core's
  * gate ([pick] is its `relayRecipePickJson`). It never lets a remote end a

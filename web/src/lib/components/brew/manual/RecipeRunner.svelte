@@ -35,11 +35,13 @@
 	import XIcon from 'phosphor-svelte/lib/XIcon';
 	import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimpleIcon';
 	import CheckIcon from 'phosphor-svelte/lib/CheckIcon';
+	import HouseIcon from 'phosphor-svelte/lib/HouseIcon';
 	import ScalesIcon from 'phosphor-svelte/lib/ScalesIcon';
 	import WarningIcon from 'phosphor-svelte/lib/WarningIcon';
 	import { ClockCounts, DeviceRole, RunActionKind, RunPhase, RunScaleNoteKind, StepKindName, type SteamRunView, type StepView } from '#lib/core/crema-core.js';
 	import type { DocRecipe } from '#lib/brew/recipes.svelte.js';
 	import { previewSteps, recipeWeighsOn, type FootPress, type RecipeRun } from '#lib/brew/recipe-run.svelte.js';
+	import { armedOver, canUndoHubRecipe, undoHubRecipe } from '#lib/brew/hub-recipe.svelte.js';
 	import { runWeighsOn } from '#lib/brew/recipe-scale.js';
 	import { methodLabel } from '#lib/brew/methods.js';
 	import type { ShotRow } from '#lib/history/model.js';
@@ -294,7 +296,17 @@
 							<span class="rr-scale-off">The dose scale isn’t connected. Connect it, or start now and tap Next yourself.</span>
 						{/if}
 					</div>
-				{:else if armedHere && startsOnPour}<p class="rr-note">{view?.startNote ?? 'Pour to start, or tap Start'}</p>{/if}
+				{:else if armedHere && startsOnPour && !armedOver(view)}<p class="rr-note">{view?.startNote ?? 'Pour to start, or tap Start'}</p>{/if}
+				{#if armedHere && armedOver(view)}
+					<!-- A hub armed it (#865): where it came from, and the way back. -->
+					<p class="rr-note rr-armed" role="status" data-testid="recipe-armed-over">
+						<HouseIcon aria-hidden="true" />
+						<span>{armedOver(view)}</span>
+						{#if canUndoHubRecipe(view)}
+							<button type="button" class="rr-link" onclick={undoHubRecipe}>Undo</button>
+						{/if}
+					</p>
+				{/if}
 				{#if ready?.brewNote}
 					<!-- This cup's own dose, and what it does to the targets (designs/recipes/runner.html). -->
 					<p class="rr-brew-note" role="status" data-testid="recipe-brew-note">
@@ -571,6 +583,11 @@
 	}
 	.rr-scale-note[data-kind='back'] :global(svg) {
 		color: var(--success);
+	}
+	.rr-armed {
+		display: flex;
+		align-items: center;
+		gap: 8px;
 	}
 	.rr-brew-note {
 		margin: 0;

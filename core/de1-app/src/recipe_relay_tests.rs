@@ -371,3 +371,39 @@ fn a_remotes_pick_goes_through_the_pick_gate() {
         }
     );
 }
+
+#[test]
+fn the_status_names_the_run_its_step_and_how_the_last_one_closed() {
+    let mut core = hub();
+    assert_eq!(core.recipe_status(), RecipeStatus::default());
+    arm(&mut core, library().remove(0), "run:one", 1_000);
+    let status = core.recipe_status();
+    assert_eq!(status.name.as_deref(), Some("Example white"));
+    assert_eq!(status.step.as_deref(), Some("Wait · 1 of 3"));
+    assert_eq!(status.last_run, None);
+
+    act(&mut core, RunActionKind::Start, 2_000);
+    act(&mut core, RunActionKind::Skip, 8_000);
+    assert_eq!(core.recipe_status().step.as_deref(), Some("Shot · 2 of 3"));
+    act(&mut core, RunActionKind::End, 10_000);
+    let ended = core.recipe_status();
+    assert_eq!((ended.name, ended.step), (None, None));
+    let last = ended.last_run.unwrap();
+    assert_eq!((last.run_id.as_str(), last.completed), ("run:one", false));
+
+    // Done: the next cup is armed, and the step says so while the card shows.
+    arm(&mut core, library().remove(0), "run:two", 20_000);
+    act(&mut core, RunActionKind::Start, 21_000);
+    for at in [22_000, 23_000, 24_000] {
+        act(&mut core, RunActionKind::Skip, at);
+    }
+    let done = core.recipe_status();
+    assert_eq!(done.step.as_deref(), Some("done"));
+    assert_eq!(done.name.as_deref(), Some("Example white"));
+    let last = done.last_run.unwrap();
+    assert_eq!((last.run_id.as_str(), last.completed), ("run:two", true));
+
+    // A brew by hand isn't told, as it can't be picked from there.
+    arm(&mut core, hand_brew(), "run:hand", 40_000);
+    assert_eq!(core.recipe_status().name, None);
+}

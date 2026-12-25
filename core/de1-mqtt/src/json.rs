@@ -5,10 +5,9 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use typeshare::typeshare;
 
 use crate::{
-    MqttBrokerChange, MqttInputs, MqttMachine, MqttMemory, MqttPinnedProfile, MqttSettings,
-    ha_discovery, ha_discovery_removal, machine_id, mqtt_broker_carry, mqtt_command_refused,
-    mqtt_link_constants, mqtt_online, mqtt_publications, mqtt_subscriptions, mqtt_will,
-    parse_mqtt_command,
+    MqttBrokerChange, MqttInputs, MqttMachine, MqttMemory, MqttMenus, MqttSettings, ha_discovery,
+    ha_discovery_removal, machine_id, mqtt_broker_carry, mqtt_command_refused, mqtt_link_constants,
+    mqtt_online, mqtt_publications, mqtt_subscriptions, mqtt_will, parse_mqtt_command,
 };
 
 fn read<T: DeserializeOwned>(json: &str) -> Result<T, String> {
@@ -49,7 +48,7 @@ pub struct MqttDiscoveryRequest {
     pub settings: MqttSettings,
     pub machine_id: String,
     pub machine: MqttMachine,
-    pub pinned: Vec<MqttPinnedProfile>,
+    pub pinned: MqttMenus,
 }
 
 /// [`parse_mqtt_command_json`]'s request.
@@ -60,7 +59,7 @@ pub struct MqttCommandRequest {
     pub settings: MqttSettings,
     pub machine_id: String,
     pub inputs: MqttInputs,
-    pub pinned: Vec<MqttPinnedProfile>,
+    pub pinned: MqttMenus,
     pub topic: String,
     /// The message's bytes as received, undecoded: the core alone decodes
     /// them, strictly. A shell passes at most the first `MAX_PAYLOAD + 1`
@@ -210,7 +209,7 @@ pub fn parse_mqtt_command_json(request_json: &str) -> Result<String, String> {
 }
 
 /// JSON twin of [`mqtt_command_refused`]: an [`MqttRefusalRequest`] in, the
-/// publication or `null` out.
+/// publications out, none for a topic that takes no command.
 ///
 /// # Errors
 ///

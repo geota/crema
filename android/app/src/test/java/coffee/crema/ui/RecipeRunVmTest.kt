@@ -220,6 +220,8 @@ class RecipeRunVmTest {
         val view = run(vm).view
         assertNotNull(finishedAfter(null, null, view, System.currentTimeMillis()), "an unclosed card would show")
         assertNull(finishedAfter(null, null, view, System.currentTimeMillis(), closed = finished.card.runId), "a closed card doesn't come back")
+        val overMqtt = view?.copy(armedBy = coffee.crema.core.HeadlessSource.Mqtt)
+        assertNull(finishedAfter(finished, null, overMqtt, System.currentTimeMillis()), "a recipe a hub armed shows in its place")
     }
 
     @Test fun `an action the step doesn't take is refused without stopping the route`() {
