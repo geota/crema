@@ -329,7 +329,7 @@ impl CremaCore {
     }
 
     /// The weigh `seq` is about to be used up: a typed dose that is only its
-    /// value, past the 30-minute window ([`cup_brew_dose`](Self::cup_brew_dose)),
+    /// value, past the 30-minute window ([`cup_weigh_dose`](Self::cup_weigh_dose)),
     /// goes with it. One typed before a weigh that still counts stays: it is
     /// the shot's.
     pub(crate) fn cup_drop_expired_weigh(&mut self, seq: u64) {

@@ -458,13 +458,14 @@ fn a_big_brews_beans_never_reach_the_shot_after_it() {
         };
         runs(&core, "armed");
         if water_first {
-            core.recipe_rowless_started(MachineSession::Water, Duration::from_millis(2_000));
+            let out = &mut crate::CoreOutput::default();
+            core.recipe_rowless_started(MachineSession::Water, Duration::from_secs(2), out);
             core.recipe_rowless_completed(
                 MachineSession::Water,
                 Duration::from_secs(8),
                 None,
-                Duration::from_millis(10_000),
-                &mut crate::CoreOutput::default(),
+                Duration::from_secs(10),
+                out,
             );
             while core.take_recipe_session_change().is_some() {}
         } else {

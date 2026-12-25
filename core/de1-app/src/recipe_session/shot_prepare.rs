@@ -102,8 +102,7 @@ impl CremaCore {
     /// profile's target. While the hand brew's weigh waits for the brew, the
     /// cup holds it as its dose, and the shot won't run it.
     fn recipe_shot_yield(&self) -> Option<f32> {
-        let run = self.user_session.recipe_run.as_ref();
-        if self.cup_brew_dose().is_none() || !run.is_some_and(RecipeRun::brew_dose_open) {
+        if !self.brew_waits_on_cup_dose() {
             return self.desired_target_yield();
         }
         let (profile, qc) = self.profile_sync.desired_profile()?;

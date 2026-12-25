@@ -169,14 +169,29 @@ impl CremaCore {
             .or_else(|| self.unspent_reading().map(|r| r.seq))
     }
 
-    /// The weigh as the hand brew of `doc`'s dose, grams. Past its window (30 min) the
-    /// cup holds its value as a typed dose, but the scale gave that number and
-    /// nobody set it: the brew's is still the weigh. Another dose typed since
-    /// belongs to the profile it was typed on, so then the brew has none.
+    /// The weigh as the hand brew of `doc`'s dose, grams.
     fn cup_brew_dose(&self, doc: &RecipeDoc) -> Option<f32> {
-        if let Some((g, _)) = self.brew_only_weigh(doc) {
-            return Some(g);
-        }
+        self.brew_only_weigh(doc)
+            .map(|(g, _)| g)
+            .or_else(|| self.cup_weigh_dose())
+    }
+
+    /// The run's hand brew is still to take the weigh that this cup holds as
+    /// its own dose. Beans over a shot's range are never that.
+    pub(crate) fn brew_waits_on_cup_dose(&self) -> bool {
+        self.user_session.recipe_run.as_ref().is_some_and(|run| {
+            run.brew_dose_open()
+                && self.brew_only_weigh(run.doc()).is_none()
+                && self.cup_weigh_dose().is_some()
+        })
+    }
+
+    /// The weigh in a shot's range as a hand brew's dose, grams. Past its
+    /// window (30 min) the cup holds its value as a typed dose, but the scale
+    /// gave that number and nobody set it: the brew's is still the weigh.
+    /// Another dose typed since belongs to the profile it was typed on, so then
+    /// the brew has none.
+    fn cup_weigh_dose(&self) -> Option<f32> {
         let reading = self.unspent_reading()?;
         let cup = &self.user_session.cup;
         let (g, weighed) = cup_dose(cup.changes.dose, cup.dose_typed_seq, Some(&reading))?;
