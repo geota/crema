@@ -586,8 +586,7 @@ class LibraryController internal constructor(
      * everything the inbox holds is written first, then the core opens the
      * write-behind route from the store's identity and last checkpoint and
      * resumes the run as the store has it (X66). A recovered process cannot
-     * synthesize Undo. A failure leaves the route closed or stopped; the
-     * boot never falls back to the facade around it. */
+     * synthesize Undo. A failure leaves the route closed or stopped. */
     internal suspend fun enableRecipeRoute(
         monoMs: Long = android.os.SystemClock.elapsedRealtime(),
         atMs: Long = System.currentTimeMillis(),
@@ -629,8 +628,14 @@ class LibraryController internal constructor(
     /** The route is open and has recovered: it takes input. */
     internal val recipeRouteReadyNow: Boolean get() = recipeRouteOpen && recipeRouteReady
 
-    /** The history store runs on its stage-2 authority (the boot selector's input). */
-    internal val historySupportsRuns: Boolean get() = historyStore.supportsRuns
+    /** Why the history can't hold a recipe run now, or null when it can: it is open, its rows are in `history.db`, and this build may write it. */
+    internal val recipesOff: RecipesOff?
+        get() = when {
+            historyStore.tooNew -> RecipesOff.TooNew
+            historyStore.supportsRuns -> null
+            historyStore.health == HistoryHealth.LOST || historyStore.health == HistoryHealth.UNAVAILABLE -> RecipesOff.HistoryClosed
+            else -> RecipesOff.NotUpgraded
+        }
 
     /** Everything the route took is written: ready, and nothing waiting
      * (a completion, a numbered change). No input waits for this (X66). */

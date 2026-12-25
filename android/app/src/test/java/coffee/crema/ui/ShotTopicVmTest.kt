@@ -33,7 +33,6 @@ class ShotTopicVmTest {
     @Before fun open() = SafeFile.openAllForTest()
 
     @After fun close() {
-        AppBoot.enabledForTest = null
         VmHarness.end(viewModels)
     }
 
