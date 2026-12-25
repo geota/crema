@@ -11,13 +11,15 @@
 use std::time::Duration;
 
 use de1_domain::{
-    BeverageType, BrewDefaults, CremaProfile, CupChanges, CupEndReason, CupField, ShotDisposition,
-    YieldMode,
+    BeverageType, BrewDefaults, ButtonAction, ButtonContext, ButtonMapEntry, ConnectSweepSettings,
+    CremaProfile, CupChanges, CupEndReason, CupField, ScaleRole, ShotDisposition, YieldMode,
 };
+use de1_protocol::{MachineState, requested_state};
 
+use crate::scale_buttons::{ButtonOutcome, ButtonRefusal};
 use crate::scale_estimate_tests::honoured_stop_into_settle;
 use crate::scale_trust_tests::bookoo;
-use crate::{CoreOutput, CremaCore, Event, Source};
+use crate::{Command, CoreOutput, CremaCore, Event, Source, WriteTarget};
 
 fn grams(id: &str, yield_g: f32) -> CremaProfile {
     CremaProfile {
@@ -938,4 +940,243 @@ fn a_kept_shot_while_a_recipe_is_parked_ends_the_cup() {
     assert_eq!(reason, CupEndReason::Done);
     assert_eq!(cleared.yield_g, Some(40.0));
     assert!(core.cup().changes.is_empty());
+}
+
+/// Who starts the shot, for the tests that both ways do the same (#700).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum StartedBy {
+    Coffee,
+    ScaleButton,
+}
+
+/// A [`dialled`] cup on a ready DE1 that holds it, a Skale whose square
+/// button is Start / stop shot, started by `by`: Espresso requested at 5 s.
+fn started(by: StartedBy) -> CremaCore {
+    let mut core = CremaCore::new_app_start(1);
+    core.on_notification(Source::De1State, &[2, 0], 100);
+    let _ = core.connect_sweep(&ConnectSweepSettings::default(), 100);
+    core.connect_scale("Skale", &[]);
+    core.set_scale_buttons(vec![ButtonMapEntry {
+        model: "Skale II".to_owned(),
+        role: ScaleRole::Cup,
+        button: 2,
+        long: false,
+        context: ButtonContext::Any,
+        action: ButtonAction::StartStopShot,
+    }]);
+    pick(&mut core, &grams("a", 36.0), 200);
+    core.set_cup_value(CupField::Yield, Some(40.0), ms(300), wall(300));
+    core.set_cup_value(CupField::BrewTemp, Some(94.0), ms(400), wall(400));
+    let upload = core.on_tick(1_000);
+    land(&mut core, &upload, 1_100);
+    let _ = core.on_tick(4_900);
+    let out = match by {
+        StartedBy::Coffee => {
+            core.start_shot(&grams("a", 36.0), &CupChanges::default(), ms(5_000))
+                .output
+        }
+        StartedBy::ScaleButton => press(&mut core, 5_000),
+    };
+    assert_eq!(
+        out.state_requests(),
+        vec![requested_state(MachineState::Espresso)],
+        "{by:?}"
+    );
+    // The shot itself runs this cup.
+    assert_eq!(core.effective_target_weight(), Some(40.0), "{by:?}");
+    assert_eq!(desired_qc(&core).brew_temp, Some(94.0), "{by:?}");
+    core
+}
+
+fn press(core: &mut CremaCore, at: u64) -> CoreOutput {
+    core.on_notification(Source::ScaleButton, &[2], at)
+}
+
+fn desired_qc(core: &CremaCore) -> CupChanges {
+    core.profile_sync
+        .desired_profile()
+        .map(|(_, qc)| *qc)
+        .expect("a desired profile")
+}
+
+/// Ack every profile write in `writes`; there must be some.
+fn land(core: &mut CremaCore, writes: &CoreOutput, at: u64) {
+    let mut acked = 0;
+    for c in &writes.commands {
+        if let Command::WriteCharacteristic { target, data } = c {
+            let source = match target {
+                WriteTarget::De1ProfileHeader => Source::De1HeaderAck,
+                WriteTarget::De1ProfileFrame => Source::De1FrameAck,
+                _ => continue,
+            };
+            core.on_notification(source, data, at);
+            acked += 1;
+        }
+    }
+    assert!(acked > 0, "an upload");
+}
+
+/// Nothing of the cup is left: Brew, the next stop and the profile the DE1
+/// gets are all the profile's own.
+fn assert_cup_gone(core: &mut CremaCore, at: u64, what: &str) {
+    assert!(core.cup().changes.is_empty(), "{what}");
+    let shown = core.resolved_cup(&BrewDefaults::default());
+    assert_eq!(shown.yield_g.value, 36.0, "{what}: Brew");
+    assert_eq!(core.effective_target_weight(), Some(36.0), "{what}: stop");
+    assert_eq!(desired_qc(core), CupChanges::default(), "{what}");
+    let upload = core.on_tick(at);
+    land(core, &upload, at + 100);
+    let own =
+        de1_domain::effective_profile_fingerprint(&grams("a", 36.0), &CupChanges::default()).ok();
+    assert_eq!(core.profile_sync_status().last_pushed, own, "{what}: DE1");
+}
+
+/// #700: a kept shot ends this cup, whoever started it. A button start used
+/// to leave the cup's yield and temperature on for the next shots.
+#[test]
+fn a_kept_shot_leaves_nothing_of_the_cup_whoever_started_it() {
+    for by in [StartedBy::Coffee, StartedBy::ScaleButton] {
+        let mut core = started(by);
+        let out = shot(&mut core, 5_500, 17_000);
+        assert_eq!(
+            disposition(&out),
+            Some(ShotDisposition::Record),
+            "{by:?}: recorded"
+        );
+        assert_cup_gone(&mut core, 20_000, &format!("{by:?}"));
+        // And the next button start runs the profile's own yield.
+        let out = press(&mut core, 25_000);
+        assert_eq!(
+            out.state_requests(),
+            vec![requested_state(MachineState::Espresso)],
+            "{by:?}"
+        );
+        assert_eq!(core.effective_target_weight(), Some(36.0), "{by:?}");
+    }
+}
+
+/// #700: the same shot, stopped with the button.
+#[test]
+fn a_shot_stopped_with_the_button_leaves_nothing_of_the_cup() {
+    for by in [StartedBy::Coffee, StartedBy::ScaleButton] {
+        let mut core = started(by);
+        core.on_notification(Source::De1State, &[4, 5], 5_500);
+        let stop = press(&mut core, 16_000);
+        assert!(
+            stop.commands.iter().any(|c| matches!(c, Command::Stop)),
+            "{by:?}"
+        );
+        let out = core.on_notification(Source::De1State, &[2, 0], 17_000);
+        assert_eq!(disposition(&out), Some(ShotDisposition::Record), "{by:?}");
+        assert_cup_gone(&mut core, 20_000, &format!("{by:?}"));
+    }
+}
+
+/// #700: a start cancelled before the shot keeps the cup, and Reset then
+/// clears all of it.
+#[test]
+fn reset_after_a_cancelled_start_leaves_nothing_of_the_cup() {
+    for by in [StartedBy::Coffee, StartedBy::ScaleButton] {
+        let mut core = started(by);
+        let _ = core.request_machine_state(MachineState::Idle);
+        assert!(!core.shot_starting(), "{by:?}");
+        assert_eq!(core.effective_target_weight(), Some(40.0), "{by:?}: kept");
+        core.reset_cup(ms(20_000));
+        assert_cup_gone(&mut core, 21_000, &format!("{by:?}"));
+    }
+}
+
+/// Overrides the shell itself sent stay the shell's through a button start:
+/// they are under the cup before it and after it.
+#[test]
+fn a_button_start_keeps_the_shells_own_overrides() {
+    let shell = CupChanges {
+        preinf: Some(9.0),
+        ..CupChanges::default()
+    };
+    let mut core = started(StartedBy::ScaleButton);
+    let _ = core.request_machine_state(MachineState::Idle);
+    core.set_desired_profile(Some(&grams("a", 36.0)), &shell, ms(6_000));
+    let upload = core.on_tick(7_000);
+    land(&mut core, &upload, 7_100);
+    let _ = core.on_tick(8_000);
+    let before = desired_qc(&core);
+    let _ = press(&mut core, 9_000);
+    assert!(core.shot_starting());
+    assert_eq!(desired_qc(&core), before);
+    assert_eq!(core.user_session.shell_qc, shell);
+}
+
+/// #700: "Require scale to start" goes by the yield the shot will stop at,
+/// this cup's included, whoever starts it: a yield dialled on a profile with
+/// none is refused with no scale reading, and one set to 0 for the cup, or
+/// turned off with the yield dot, stops on nothing and starts.
+#[test]
+fn the_scale_check_reads_this_cups_yield_whoever_starts() {
+    #[derive(Debug, Clone, Copy)]
+    enum Yield {
+        Own,
+        Cup(f32),
+        DotOff,
+    }
+    let refused = [
+        (36.0, Yield::Own, true),
+        (0.0, Yield::Own, false),
+        (0.0, Yield::Cup(40.0), true),
+        (36.0, Yield::Cup(0.0), false),
+        (36.0, Yield::DotOff, false),
+    ];
+    for by in [StartedBy::Coffee, StartedBy::ScaleButton] {
+        for (own, set, refused) in refused {
+            let what = format!("{by:?}, {own} g, {set:?}");
+            let mut core = started(by);
+            let _ = core.request_machine_state(MachineState::Idle);
+            core.reset_cup(ms(6_000));
+            core.set_start_settings(false, true, false);
+            pick(&mut core, &grams("b", own), 7_000);
+            match set {
+                Yield::Own => {}
+                Yield::Cup(g) => {
+                    core.set_cup_value(CupField::Yield, Some(g), ms(7_100), wall(7_100));
+                }
+                Yield::DotOff => core.set_weight_target_disabled(true),
+            }
+            let upload = core.on_tick(8_000);
+            land(&mut core, &upload, 8_100);
+            let _ = core.on_tick(9_000);
+            let out = match by {
+                StartedBy::Coffee => {
+                    let r = core.start_shot(&grams("b", own), &CupChanges::default(), ms(9_500));
+                    assert_eq!(
+                        r.refusal,
+                        refused.then_some(crate::StartRefusal::ScaleRequired),
+                        "{what}"
+                    );
+                    r.output
+                }
+                StartedBy::ScaleButton => {
+                    let out = press(&mut core, 9_500);
+                    let by_scale = out.events.iter().any(|e| {
+                        matches!(
+                            e,
+                            Event::ScaleButtonAction {
+                                outcome: ButtonOutcome::Refused {
+                                    reason: ButtonRefusal::Start {
+                                        refusal: crate::StartRefusal::ScaleRequired
+                                    }
+                                },
+                                ..
+                            }
+                        )
+                    });
+                    assert_eq!(by_scale, refused, "{what}");
+                    out
+                }
+            };
+            assert_eq!(core.shot_starting(), !refused, "{what}");
+            assert_eq!(out.state_requests().is_empty(), refused, "{what}");
+            // The check says what the stop will do.
+            assert_eq!(core.weight_intent().is_some(), refused, "{what}");
+        }
+    }
 }

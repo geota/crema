@@ -510,17 +510,13 @@ impl CremaCore {
         if self.profile_upload_in_progress() {
             return Err(ButtonRefusal::UploadingProfile);
         }
-        let Some((profile, qc)) = self
-            .profile_sync
-            .desired_profile()
-            .map(|(p, qc)| (p.clone(), *qc))
-        else {
+        let Some(profile) = self.profile_sync.desired_profile().map(|(p, _)| p.clone()) else {
             return Err(ButtonRefusal::NoProfile);
         };
         // Sends like any tap, on every machine (#808). decaid's device notes
         // suggest checking the GHC before a scale-button start; the owner
         // chose one behaviour for every start (2026-12-05).
-        let result = self.start_shot_for(&profile, None, &qc, self.clock, None);
+        let result = self.start_shot_for(&profile, None, self.clock, None);
         out.events.extend(result.output.events);
         out.commands.extend(result.output.commands);
         match result.refusal {
