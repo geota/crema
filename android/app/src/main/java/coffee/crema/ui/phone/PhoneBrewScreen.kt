@@ -130,7 +130,6 @@ import coffee.crema.ui.runnerRecipe
 import coffee.crema.ui.brewPickLock
 import kotlin.math.roundToInt
 import androidx.compose.ui.platform.testTag
-import coffee.crema.ui.cupSteam
 import coffee.crema.ui.effectiveBrew
 import coffee.crema.ui.refillSoon
 import coffee.crema.ui.components.*
@@ -1662,7 +1661,7 @@ private fun RestingBody(
                         onTap = onTareDose,
                         sub = chip.phoneSub,
                         onHold = onHold?.takeIf { ui.doseScale.link == ScaleBleManager.State.READY }?.let { hold -> { hold(ScaleRole.Dose) } },
-                        chip = doseVessel?.let { v -> { VesselChip(v, { onChip(ScaleRole.Dose, v) }, small = true) } },
+                        chip = doseVessel?.let { v -> { VesselChip(v, { onChip(ScaleRole.Dose, v) }.takeIf { ui.vesselsHere }, small = true) } },
                     )
                 } else {
                     // Tap-to-tare (issue #37): while connected, tapping the Scale tile
@@ -1674,7 +1673,7 @@ private fun RestingBody(
                         onTap = if (scaleConnected) onTareScale else null,
                         sub = chip.phoneSub,
                         onHold = onHold?.takeIf { scaleConnected }?.let { hold -> { hold(ScaleRole.Cup) } },
-                        chip = cupVessel?.let { v -> { VesselChip(v, { onChip(ScaleRole.Cup, v) }, small = true) } },
+                        chip = cupVessel?.let { v -> { VesselChip(v, { onChip(ScaleRole.Cup, v) }.takeIf { ui.vesselsHere }, small = true) } },
                     )
                 }
             }

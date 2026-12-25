@@ -16,7 +16,7 @@
 	import { storagePersisted } from '#lib/history/storage-persist.svelte.js';
 	import { retryMigrationSoon } from '#lib/history/store-marker.js';
 	import { confirmAction, confirmActionWith, confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
-	import { deleteCapturesText, plural } from '#lib/components/shared/confirm-copy.js';
+	import { confirmText, plural } from '#lib/components/shared/confirm-copy.js';
 	import { backUpLabel } from '#lib/restore/flow.js';
 	import { BackupDestination } from '#lib/core/crema-core.js';
 	import { freeUpPlan } from '#lib/history/free-up.js';
@@ -147,16 +147,15 @@
 		try {
 			const lastAt = lastBackupAt();
 			const n = plan.ids.length;
-			const kept =
-				plan.pinnedKept > 0
-					? ` ${plural(plan.pinnedKept, 'pinned shot')} older than that ${plan.pinnedKept === 1 ? 'stays' : 'stay'}.`
-					: '';
+			const text = (backUp: boolean) =>
+				confirmText({
+					type: 'freeUpSpace',
+					content: { shots: n, before: day, size: formatBytes(plan.bytes), pinnedKept: plan.pinnedKept, backUp }
+				});
 			// One dialog (X44): the backup is a choice inside it, and Cancel is always there.
 			const answer = await confirmActionWith({ type: 'freeUpSpace' }, {
-				title: 'Free up space?',
-				message:
-					`Delete ${plural(n, 'shot')} older than ${day} from this device, about ${formatBytes(plan.bytes)}?${kept} ` +
-					'Copies on Visualizer stay there and won’t come back with a sync. Bag weights don’t change. This can’t be undone.',
+				title: text(true).title,
+				message: text(true).message,
 				choices: [
 					{
 						id: 'backup',
@@ -169,8 +168,7 @@
 						value: 'yes'
 					}
 				],
-				confirmLabel: (v) =>
-					v.backup === 'no' ? `Delete ${plural(n, 'shot')}` : `Back up, then delete ${n.toLocaleString()}`
+				confirmLabel: (v) => text(v.backup !== 'no').confirmLabel
 			});
 			if (answer == null) return;
 			let ids = plan.ids;
@@ -287,7 +285,7 @@
 		const doomed = await capturesOverLimit(history, choice);
 		if (doomed.length > 0) {
 			const n = doomed.length;
-			const ok = await confirmAction({ type: 'deleteCaptures' }, deleteCapturesText(n));
+			const ok = await confirmAction({ type: 'deleteCaptures' }, confirmText({ type: 'deleteCaptures', content: n }));
 			if (!ok) return;
 		}
 		writeCaptureKeep(choice);

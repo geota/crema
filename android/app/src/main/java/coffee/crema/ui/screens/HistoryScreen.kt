@@ -1520,8 +1520,7 @@ private fun ShotDetail(
         ) {
         if (confirmDelete) {
             coffee.crema.ui.components.DeleteWithVisualizerDialog(
-                title = "Delete shot?",
-                body = { remote -> deleteBody(shot, remote) },
+                text = { remote -> deleteText(shot, remote) },
                 what = "shot",
                 action = ConfirmAction.DeleteShot,
                 remoteAvailable = remoteDeleteAvailable,
@@ -1891,9 +1890,9 @@ internal fun shotDeleteName(shot: ShotMeta): String {
     }
 }
 
-/** The Delete shot body (X44): the shot named by its profile (or method), date and time. */
-internal fun deleteBody(shot: ShotMeta, remote: Boolean, nowMs: Long = System.currentTimeMillis()): String =
-    coffee.crema.ui.deleteShotBody(
+/** The Delete shot words (X44): the shot named by its profile (or method), date and time. */
+internal fun deleteText(shot: ShotMeta, remote: Boolean, nowMs: Long = System.currentTimeMillis()): coffee.crema.core.ConfirmText =
+    coffee.crema.ui.deleteShotText(
         name = shotDeleteName(shot),
         whenText = shot.completedAtMs.takeIf { it > 0 }?.let { coffee.crema.ui.shotWhen(it, nowMs) },
         pinned = shot.pinned,

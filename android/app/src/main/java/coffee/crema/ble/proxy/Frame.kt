@@ -305,6 +305,16 @@ sealed class Frame {
     @SerialName("milkProbe")
     data class MilkProbe(val json: String) : Frame()
 
+    /**
+     * Primary → secondary: the **containers** on the hub's scales on their own
+     * (a `VesselsUpdate`, with a `rev` from the [Config] snapshots' counter),
+     * so a weight or a tare doesn't re-send the whole snapshot (#677). Every
+     * [Config] still carries them. A remote that doesn't know this type skips it.
+     */
+    @Serializable
+    @SerialName("vessels")
+    data class Vessels(val json: String) : Frame()
+
     // ---- Multi-controller "who's driving" (issue 11) ----------------------
 
     /** Primary → secondary, **display-only**: a transient "<who> <did what>" notice
@@ -433,6 +443,7 @@ object FrameCodec {
         is Frame.Grinder -> RelayFrame.Grinder(json.out())
         is Frame.DoseFollow -> RelayFrame.DoseFollow(json.out())
         is Frame.MilkProbe -> RelayFrame.MilkProbe(json.out())
+        is Frame.Vessels -> RelayFrame.Vessels(json.out())
         is Frame.Event -> RelayFrame.Event(text.out())
     }
 
@@ -458,6 +469,7 @@ object FrameCodec {
         is RelayFrame.Grinder -> Frame.Grinder(json)
         is RelayFrame.DoseFollow -> Frame.DoseFollow(json)
         is RelayFrame.MilkProbe -> Frame.MilkProbe(json)
+        is RelayFrame.Vessels -> Frame.Vessels(json)
         is RelayFrame.Event -> Frame.Event(text)
     }
 

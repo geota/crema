@@ -2768,6 +2768,15 @@ data class ConfirmGate (
 	val ignoreCase: Boolean
 )
 
+/// A confirm's words.
+@Serializable
+data class ConfirmText (
+	val title: String,
+	/// Empty for the firmware update, whose step shows the builds instead.
+	val body: String,
+	val confirmLabel: String
+)
+
 /// What the user set: the mode plus every mode's value, so switching modes
 /// brings each value back.
 @Serializable
@@ -10947,6 +10956,37 @@ data class RecordDeletedInput (
 	val restored: List<DeletedShot>? = null
 )
 
+/// What a hub sends of the vessel on one of its scales.
+@Serializable
+data class RelayedVessel (
+	/// The hub's container, by value: a remote never stores it.
+	val container: Container? = null,
+	/// The names of the other containers the reading matched.
+	val otherNames: List<String>,
+	/// Something is on the scale that no saved container matches.
+	val unrecognised: Boolean,
+	/// The hub has a container saved: with none, nothing is asked.
+	val anySaved: Boolean,
+	/// What the scale's reading takes to be the net weight, grams; absent
+	/// with no vessel, or with it off the scale.
+	val offsetG: Float? = null,
+	/// What the net weight means, and the ledger.
+	val measure: MeasureView? = null
+)
+
+/// What a remote draws a [`RelayedVessel`] from.
+@Serializable
+data class RelayedVesselInput (
+	val scale: ScaleRole,
+	val vessel: RelayedVessel,
+	/// The scale's reading as this remote has it, grams, container and all.
+	val rawG: Float? = null,
+	/// A shot or hot water runs on this scale.
+	val busy: Boolean? = null,
+	/// The remote's own weight unit: `grams` or `ounces`.
+	val unit: String? = null
+)
+
 /// What [`edited_remaining`] reads: the bag editor's size and remaining.
 @Serializable
 data class RemainingEdit (
@@ -14686,6 +14726,160 @@ sealed class ConfirmAction {
 	object ResetFlowDefault: ConfirmAction()
 }
 
+/// Generated type representing the anonymous struct variant `DeleteShot` of the `ConfirmQuestion` Rust enum
+@Serializable
+data class ConfirmQuestionDeleteShotInner (
+	val name: String,
+	val pulled: String? = null,
+	val pinned: Boolean,
+	val onVisualizer: Boolean
+)
+
+/// Generated type representing the anonymous struct variant `DeleteBag` of the `ConfirmQuestion` Rust enum
+@Serializable
+data class ConfirmQuestionDeleteBagInner (
+	val name: String,
+	val onVisualizer: Boolean
+)
+
+/// Generated type representing the anonymous struct variant `DeleteRoaster` of the `ConfirmQuestion` Rust enum
+@Serializable
+data class ConfirmQuestionDeleteRoasterInner (
+	val name: String,
+	val bags: UInt,
+	val deleteBags: Boolean,
+	val onVisualizer: Boolean
+)
+
+/// Generated type representing the anonymous struct variant `DeleteProfile` of the `ConfirmQuestion` Rust enum
+@Serializable
+data class ConfirmQuestionDeleteProfileInner (
+	val name: String,
+	val bags: UInt
+)
+
+/// Generated type representing the anonymous struct variant `DeleteBrewMethod` of the `ConfirmQuestion` Rust enum
+@Serializable
+data class ConfirmQuestionDeleteBrewMethodInner (
+	val name: String,
+	val recipes: UInt
+)
+
+/// Generated type representing the anonymous struct variant `FreeUpSpace` of the `ConfirmQuestion` Rust enum
+@Serializable
+data class ConfirmQuestionFreeUpSpaceInner (
+	val shots: UInt,
+	val before: String,
+	val size: String,
+	val pinnedKept: UInt,
+	val backUp: Boolean
+)
+
+/// Generated type representing the anonymous struct variant `DeleteDriveCopies` of the `ConfirmQuestion` Rust enum
+@Serializable
+data class ConfirmQuestionDeleteDriveCopiesInner (
+	val keep: UInt,
+	val doomed: UInt? = null
+)
+
+/// What a confirm asks about, with the values its words name. Dates and
+/// sizes arrive as the shell shows them. The restore, discard and forget
+/// questions have their own words: the restore plan, [`discard_changes_text`]
+/// and [`forget_device_text`].
+@Serializable
+sealed class ConfirmQuestion {
+	@Serializable
+	@SerialName("eraseAll")
+	object EraseAll: ConfirmQuestion()
+	@Serializable
+	@SerialName("resetPreferences")
+	object ResetPreferences: ConfirmQuestion()
+	@Serializable
+	@SerialName("resetMachineSettings")
+	object ResetMachineSettings: ConfirmQuestion()
+	@Serializable
+	@SerialName("startEmptyHistory")
+	object StartEmptyHistory: ConfirmQuestion()
+	@Serializable
+	@SerialName("disconnectWhilePouring")
+	object DisconnectWhilePouring: ConfirmQuestion()
+	/// A shot, by its profile (or method) and when it was pulled.
+	@Serializable
+	@SerialName("deleteShot")
+	data class DeleteShot(val content: ConfirmQuestionDeleteShotInner): ConfirmQuestion()
+	@Serializable
+	@SerialName("deleteBag")
+	data class DeleteBag(val content: ConfirmQuestionDeleteBagInner): ConfirmQuestion()
+	/// A roaster with `bags` filed under it, kept or deleted too.
+	@Serializable
+	@SerialName("deleteRoaster")
+	data class DeleteRoaster(val content: ConfirmQuestionDeleteRoasterInner): ConfirmQuestion()
+	/// A custom profile that `bags` prefer: they lose the link.
+	@Serializable
+	@SerialName("deleteProfile")
+	data class DeleteProfile(val content: ConfirmQuestionDeleteProfileInner): ConfirmQuestion()
+	@Serializable
+	@SerialName("deleteRecipe")
+	data class DeleteRecipe(val content: String): ConfirmQuestion()
+	/// A custom brew method; its `recipes` stay.
+	@Serializable
+	@SerialName("deleteBrewMethod")
+	data class DeleteBrewMethod(val content: ConfirmQuestionDeleteBrewMethodInner): ConfirmQuestion()
+	@Serializable
+	@SerialName("removeGrinder")
+	data class RemoveGrinder(val content: String): ConfirmQuestion()
+	/// Delete the shots dated before a day.
+	@Serializable
+	@SerialName("freeUpSpace")
+	data class FreeUpSpace(val content: ConfirmQuestionFreeUpSpaceInner): ConfirmQuestion()
+	/// Delete this many raw captures.
+	@Serializable
+	@SerialName("deleteCaptures")
+	data class DeleteCaptures(val content: UInt): ConfirmQuestion()
+	/// Keep `keep` automatic Drive copies. `doomed` is how many today's
+	/// listing puts past that, `None` when Drive couldn't be listed. The next
+	/// backup adds a copy, which can push one more out, so it's "at least".
+	@Serializable
+	@SerialName("deleteDriveCopies")
+	data class DeleteDriveCopies(val content: ConfirmQuestionDeleteDriveCopiesInner): ConfirmQuestion()
+	/// Forget a paired remote, on the hub.
+	@Serializable
+	@SerialName("forgetRelayRemote")
+	data class ForgetRelayRemote(val content: String): ConfirmQuestion()
+	/// Forget the hub, on a remote.
+	@Serializable
+	@SerialName("forgetRelayHub")
+	data class ForgetRelayHub(val content: String): ConfirmQuestion()
+	@Serializable
+	@SerialName("resetRelayKey")
+	object ResetRelayKey: ConfirmQuestion()
+	@Serializable
+	@SerialName("startMaintenance")
+	data class StartMaintenance(val content: MaintenanceCycle): ConfirmQuestion()
+	@Serializable
+	@SerialName("firmwareUpdate")
+	object FirmwareUpdate: ConfirmQuestion()
+	@Serializable
+	@SerialName("setMainsVoltage")
+	data class SetMainsVoltage(val content: UShort): ConfirmQuestion()
+	@Serializable
+	@SerialName("setMainsFrequency")
+	data class SetMainsFrequency(val content: UShort): ConfirmQuestion()
+	@Serializable
+	@SerialName("calibrateSensor")
+	data class CalibrateSensor(val content: CalTarget): ConfirmQuestion()
+	@Serializable
+	@SerialName("resetSensorCalibration")
+	data class ResetSensorCalibration(val content: CalTarget): ConfirmQuestion()
+	/// The new machine-wide flow multiplier, as shown ("1.05").
+	@Serializable
+	@SerialName("setFlowDefault")
+	data class SetFlowDefault(val content: String): ConfirmQuestion()
+	@Serializable
+	@SerialName("resetFlowDefault")
+	object ResetFlowDefault: ConfirmQuestion()
+}
+
 /// What an add or an edit gives the shell: the container, or the reason.
 @Serializable
 sealed class ContainerEdit {
@@ -15480,6 +15674,17 @@ sealed class MaintenanceAction {
 	@Serializable
 	@SerialName("burrReminder")
 	data class BurrReminder(val content: MaintenanceActionBurrReminderInner): MaintenanceAction()
+}
+
+/// The maintenance cycles that ask before they start.
+@Serializable
+enum class MaintenanceCycle(val string: String) {
+	@SerialName("descale")
+	Descale("descale"),
+	@SerialName("clean")
+	Clean("clean"),
+	@SerialName("steamRinse")
+	SteamRinse("steamRinse"),
 }
 
 /// Why a held cold-maintenance request ended [`MaintenancePhase::Failed`] —

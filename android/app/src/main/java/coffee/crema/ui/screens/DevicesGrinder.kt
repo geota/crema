@@ -367,10 +367,11 @@ private fun GrinderSettings(vm: MainViewModel, ui: MainUiState, g: Grinder, wide
         )
     }
     if (removing) {
+        val text = coffee.crema.ui.confirmText(coffee.crema.core.ConfirmQuestion.RemoveGrinder(g.name))
         CremaConfirmDialog(
-            title = "Remove grinder?",
-            body = coffee.crema.ui.removeGrinderBody(g.name),
-            confirmLabel = "Remove",
+            title = text.title,
+            body = text.body,
+            confirmLabel = text.confirmLabel,
             action = ConfirmAction.RemoveGrinder,
             onConfirm = { removing = false; vm.archiveGrinder(g.id) },
             onDismiss = { removing = false },

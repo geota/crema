@@ -365,10 +365,11 @@ fun RecipeCardLayout(
         }
     }
     if (confirmDelete) {
+        val text = coffee.crema.ui.confirmText(coffee.crema.core.ConfirmQuestion.DeleteRecipe(name))
         CremaConfirmDialog(
-            title = "Delete recipe?",
-            body = coffee.crema.ui.deleteRecipeBody(name),
-            confirmLabel = "Delete",
+            title = text.title,
+            body = text.body,
+            confirmLabel = text.confirmLabel,
             action = ConfirmAction.DeleteRecipe,
             onConfirm = { onDelete(); confirmDelete = false },
             onDismiss = { confirmDelete = false },

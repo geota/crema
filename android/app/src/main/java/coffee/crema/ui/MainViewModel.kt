@@ -90,6 +90,7 @@ import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -1637,6 +1638,8 @@ class MainViewModel @JvmOverloads constructor(
         applyDoseFollow = { remoteConfig.applyRemoteDoseFollow(it) },
         snapshotMilkProbe = { remoteConfig.milkProbeUpdateJson() },
         applyMilkProbe = { remoteConfig.applyRemoteMilkProbe(it) },
+        snapshotVessels = { remoteConfig.vesselsUpdateJson() },
+        applyVessels = { remoteConfig.applyRemoteVessels(it) },
         // The devices this primary holds: the DE1, plus the scale when one is
         // connected (issue 04) — its advertised name lets a secondary's scale
         // manager scan-match + re-derive the codec via connectScale.
@@ -1759,7 +1762,7 @@ class MainViewModel @JvmOverloads constructor(
         hasProfile = { library.hasProfile(it) },
         adoptCustomProfile = { library.adoptCustomProfile(it) },
         persistLibraryNow = { library.persistLibraryNow() },
-        grinderReading = { _live.value.grinderReading },
+        live = { _live.value },
         onPendingSettled = { session.refreshCupNow() },
         hubRetention = { flowCal.ui.value.retention },
         onHubRetention = { view ->
@@ -2982,15 +2985,30 @@ class MainViewModel @JvmOverloads constructor(
                     kotlinx.coroutines.delay(GRINDER_SNAPSHOT_MIN_MS)
                 }
         }
-        // …and its dose follow (#667) when the hub's core says it moved, at
+        // …and its dose follow (#667) with the dose scale's live weight, at
         // most twice a second: a live dose weight doesn't re-send the snapshot.
         viewModelScope.launch {
-            ui.map { (it.doseFollow to doseScaleSnapshot(it)).takeIf { _ -> it.mirror == null } }
+            kotlinx.coroutines.flow.combine(ui, _live) { s, l -> (s.hubDoseFollow(l) to doseScaleSnapshot(s)).takeIf { s.mirror == null } }
                 .distinctUntilChanged()
                 .conflate()
                 .collect {
                     runCatching { proxy.pushDoseFollow() }
                     kotlinx.coroutines.delay(GRINDER_SNAPSHOT_MIN_MS)
+                }
+        }
+        // …and the containers on its scales (#677): at once when what turns a
+        // reading into the net weight moved, so a remote's weight is never
+        // wrong for long, and at most twice a second when only the measures
+        // did. With the dose scale's, its live weight, which is net too.
+        viewModelScope.launch {
+            kotlinx.coroutines.flow.combine(ui, _live) { s, l -> if (s.multiDevice.proxyRole == "primary") s.vesselInputs(l) else null }
+                .distinctUntilChanged()
+                .conflate()
+                .map { runCatching { it?.snapshot() }.getOrNull() }
+                .flowOn(kotlinx.coroutines.Dispatchers.Default)
+                .sendVessels(GRINDER_SNAPSHOT_MIN_MS, SystemClock::elapsedRealtime) { withDose ->
+                    if (withDose) runCatching { proxy.pushDoseFollow() }
+                    runCatching { proxy.pushVessels() }
                 }
         }
         // Whether its DE1 starts from the app (#860): read once a link, so a
@@ -4948,7 +4966,7 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
-    /** The answer to [requestDisconnect]'s question, [coffee.crema.ui.DISCONNECT_WHILE_POURING_TEXT]. */
+    /** The answer to [requestDisconnect]'s question, [coffee.crema.core.ConfirmQuestion.DisconnectWhilePouring]. */
     fun answerDisconnect(disconnect: Boolean) {
         _ui.update { it.copy(disconnectConfirm = false) }
         val forgetting = forgetAfterDisconnect
@@ -5350,7 +5368,7 @@ class MainViewModel @JvmOverloads constructor(
      * The answer to Forget's question (#618). Yes: no more reconnects (after
      * a dropout or on launch), the "nearby" association goes, and the device
      * disconnects, a deliberate disconnect, not a dropout. A DE1 that is
-     * pouring asks [coffee.crema.ui.DISCONNECT_WHILE_POURING_TEXT] first, and is forgotten only
+     * pouring asks [coffee.crema.core.ConfirmQuestion.DisconnectWhilePouring] first, and is forgotten only
      * when that is confirmed too.
      */
     fun answerForget(forget: Boolean) {

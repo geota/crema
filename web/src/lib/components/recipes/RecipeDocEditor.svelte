@@ -33,7 +33,7 @@
 	import { coffeeKey } from '#lib/history/search.js';
 	import { confirmDiscardChanges, guardUnsavedChanges } from '#lib/beans/unsaved-guard.js';
 	import { confirmAction } from '#lib/components/shared/confirm-dialog.svelte.js';
-	import { deleteRecipeText } from '#lib/components/shared/confirm-copy.js';
+	import { confirmText } from '#lib/components/shared/confirm-copy.js';
 	import { toast } from '#lib/components/shared/toast.svelte.js';
 	import StGroup from '#lib/components/settings/StGroup.svelte';
 	import StRow from '#lib/components/settings/StRow.svelte';
@@ -260,7 +260,7 @@
 	let sharing = $state(false);
 
 	async function remove_recipe(): Promise<void> {
-		if (!(await confirmAction({ type: 'deleteRecipe' }, deleteRecipeText(title)))) return;
+		if (!(await confirmAction({ type: 'deleteRecipe' }, confirmText({ type: 'deleteRecipe', content: title })))) return;
 		recipes.remove(saved.id);
 		guard.release();
 		onClose();

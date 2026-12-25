@@ -3086,6 +3086,26 @@ pub fn vessel_readout_json(input_json: String) -> Result<String, CremaError> {
     de1_app::vessel_readout::vessel_readout_json(&input_json).map_err(crema_err)
 }
 
+/// What a hub sends its remotes of the vessel on a scale, or null (#677). See
+/// `de1_app::relayed_vessel`.
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn relayed_vessel_json(input_json: String) -> Result<String, CremaError> {
+    de1_app::relayed_vessel::relayed_vessel_json(&input_json).map_err(crema_err)
+}
+
+/// The hub's vessel as a remote draws it, or null (#677). See
+/// `de1_app::relayed_vessel`.
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn relayed_vessel_readout_json(input_json: String) -> Result<String, CremaError> {
+    de1_app::relayed_vessel::relayed_vessel_readout_json(&input_json).map_err(crema_err)
+}
+
 /// The picker's or the Containers list's rows (#670). See
 /// `de1_app::vessel_readout::container_rows`.
 ///
@@ -9286,4 +9306,14 @@ pub fn step_holds_screen_json(input_json: String) -> Result<String, CremaError> 
 #[uniffi::export]
 pub fn confirm_gate_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::confirm_gate_json(&input_json).map_err(crema_err)
+}
+
+/// The words of a confirm (#602, X44): a `ConfirmQuestion` in, its
+/// `ConfirmText` out.
+///
+/// # Errors
+/// A malformed `input_json`.
+#[uniffi::export]
+pub fn confirm_text_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::confirm_text_json(&input_json).map_err(crema_err)
 }

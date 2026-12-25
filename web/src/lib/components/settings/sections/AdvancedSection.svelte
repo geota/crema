@@ -46,7 +46,7 @@
 	import MainsConfirmModal from '../MainsConfirmModal.svelte';
 	import { onMount } from 'svelte';
 	import { confirmAction, confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
-	import { ERASE_ALL, RESET_PREFERENCES } from '#lib/components/shared/confirm-copy.js';
+	import { confirmText, eraseAllText } from '#lib/components/shared/confirm-copy.js';
 	import { appLogBody, appLogTarget, sendAppLog } from '#lib/decent/applog.js';
 	import { getMqttRuntime } from '#lib/mqtt/runtime.svelte.js';
 	import { factoryResetLocalData } from '#lib/security/factory-reset.js';
@@ -230,11 +230,7 @@
 	async function resetMachineSettings(): Promise<void> {
 		if (!app || resetBusy) return;
 		if (
-			!(await confirmAction({ type: 'resetMachineSettings' }, {
-				title: 'Reset machine settings?',
-				message: 'The 7 DE1 machine settings go back to factory defaults. Your flow calibration stays.',
-				confirmLabel: 'Reset'
-			}))
+			!(await confirmAction({ type: 'resetMachineSettings' }, confirmText({ type: 'resetMachineSettings' })))
 		) {
 			return;
 		}
@@ -275,7 +271,7 @@
 
 	async function resetPreferences(): Promise<void> {
 		if (
-			await confirmAction({ type: 'resetPreferences' }, RESET_PREFERENCES)
+			await confirmAction({ type: 'resetPreferences' }, confirmText({ type: 'resetPreferences' }))
 		) {
 			settings.reset();
 		}
@@ -294,7 +290,7 @@
 	async function factoryReset(): Promise<void> {
 		if (typeof window === 'undefined' || resetting) return;
 		// The highest-blast-radius action: a typed word, as on Android.
-		const ok = await confirmAction({ type: 'eraseAll' }, ERASE_ALL);
+		const ok = await confirmAction({ type: 'eraseAll' }, eraseAllText());
 		if (!ok) return;
 		resetting = true;
 		const services = appCtx().services;
