@@ -417,14 +417,14 @@ internal class GuidedBrewController(
      */
     internal fun playBrewCue(kind: String) {
         val st = uiState()
-        cuesForTest += kind
+        onCueForTest?.invoke(kind)
         if (coffee.crema.ui.brewlog.BrewCueDefaults.soundOn(st.brewCueSound)) playBrewTone(kind)
         if (coffee.crema.ui.brewlog.BrewCueDefaults.hapticsOn(st.brewCueHaptics)) playBrewHaptic(kind)
     }
 
-    /** Test seam: the cues played, in order. */
+    /** Test seam: each cue as it plays. */
     @androidx.annotation.VisibleForTesting
-    internal val cuesForTest = java.util.concurrent.CopyOnWriteArrayList<String>()
+    @Volatile internal var onCueForTest: ((String) -> Unit)? = null
 
     private fun playBrewTone(kind: String) {
         runCatching {

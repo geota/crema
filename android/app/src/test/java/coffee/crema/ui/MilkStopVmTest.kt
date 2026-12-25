@@ -161,7 +161,9 @@ class MilkStopVmTest {
             VmHarness.deliverCoreOutput(vm, """{"events":[{"type":"MilkProbe","content":{"view":{"status":"$status","path":"ObserveOnly","firmwarePending":false,"targetC":60.0}}}],"commands":[]}""")
             settle(vm)
         }
-        fun cues() = VmHarness.guidedBrew(vm).cuesForTest.toList()
+        val played = java.util.concurrent.CopyOnWriteArrayList<String>()
+        VmHarness.guidedBrew(vm).onCueForTest = { played += it }
+        fun cues() = played.toList()
         say("Armed")
         assertEquals(emptyList(), cues())
         say("StopNow")
