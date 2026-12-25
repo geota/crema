@@ -99,7 +99,7 @@ class RecipeStuckUpgradeVmTest {
         for (w in waiting) assertEquals("$w, $at: ${shown(vm)}", 1, shown(vm).count { it == w })
         assertEquals("no row twice, $at", VmHarness.rows(vm).size, VmHarness.rows(vm).map { it.id }.distinct().size)
         assertFalse("recipes run, $at", run(vm).stopped)
-        assertFalse("the library is open, $at", VmHarness.library(vm).recipeLibraryBlockedForTest)
+        assertFalse("the library is open, $at", VmHarness.library(vm).recipeWaits)
         assertFalse("the journal is clear, $at", File(files, LegacyRecipeJournal.FILE_NAME).exists())
         // Each took its dose from the bag once.
         assertEquals("the bag, $at", bag(waiting), vm.ui.value.beans.first { it.id == "bean:example-a" }.remaining)

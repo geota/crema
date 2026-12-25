@@ -11,15 +11,11 @@
 import { PickTarget, type PickRequest } from '#lib/core/crema-core.js';
 import { bootedRecipeApp } from '#lib/state/app-boot.svelte.js';
 import { getBeanStore } from '#lib/bean/store.svelte.js';
-import { ordinaryLibraryWritable } from '#lib/history-db/recipe-capture.js';
 import { getProfileStore } from '#lib/profiles/index.js';
 import { dismissToast, toast } from '#lib/components/shared/toast.svelte.js';
 import { CANT_CHECK, gateAnswer } from './pick-gate';
 import { runArmedOrLive, runLive } from './recipe-run.svelte';
 import { getBrewSelectionStore } from './selection.svelte.js';
-
-/** The bean library waits for a recipe's change to be saved (Android's words). */
-export const LIBRARY_HELD = 'A recipe shot is still being saved. Try again in a moment.';
 
 /** What a pick can change. */
 interface Selection {
@@ -54,11 +50,6 @@ export function recipeBootPick(
 ): boolean | undefined {
 	const app = bootedRecipeApp();
 	if (!app) return undefined;
-	// Asked first: a pick that couldn't be made afterwards would have ended a recipe for nothing.
-	if ((request.target === PickTarget.Bag || request.target === PickTarget.Grinder) && !ordinaryLibraryWritable()) {
-		refused(LIBRARY_HELD);
-		return false;
-	}
 	const run = app.localRecipeView;
 	const before = selection();
 	const answer = app.commitPick(request, make);
@@ -128,10 +119,6 @@ function undoPick(n: number): void {
 	}
 	const now = selection();
 	if (u.before.bag !== u.after.bag && now.bag === u.after.bag) {
-		if (!ordinaryLibraryWritable()) {
-			toast.info(LIBRARY_HELD);
-			return;
-		}
 		getBeanStore().setActiveBean(u.before.bag);
 	}
 	// A bag's own profile too, unless another was picked since.

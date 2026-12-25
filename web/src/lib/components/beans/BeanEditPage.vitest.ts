@@ -300,6 +300,28 @@ describe('the bag editor keeps a draft', () => {
 		expect(library.getBean('bean:a')).toMatchObject({ name: 'Guji Natural', remaining: 200 });
 	});
 
+	it('while a shot still waits, nothing is saved and the page stays open; then all of it is (X70)', async () => {
+		const root = mountEditor(BeanEditPage, { bean: bag() });
+		const held = await heldBags(library);
+		onTestFinished(() => held.release());
+		const land = vi.spyOn(getHistoryStore(), 'landTakes').mockResolvedValue(false);
+		onTestFinished(() => land.mockRestore());
+		type(inputWith(root, 'Guji'), 'Guji Natural');
+		root.querySelector<HTMLButtonElement>('button[aria-label="Increase Remaining"]')!.click();
+		flushSync();
+		const typed = shownRemaining(root);
+		button(root, 'Save').click();
+		await vi.waitFor(() => expect(getToasts().map((t) => t.message)).toContain('Still saving a shot. Try again in a moment.'));
+		await tick();
+		expect(library.getBean('bean:a')).toMatchObject({ name: 'Guji', remaining: 200 });
+		expect(nav.goto).not.toHaveBeenCalled();
+		expect(shownRemaining(root)).toBe(typed);
+		land.mockResolvedValue(true);
+		button(root, 'Save').click();
+		await vi.waitFor(() => expect(library.getBean('bean:a')).toMatchObject({ name: 'Guji Natural', remaining: Number(typed) }));
+		expect(held.of('bean:a')?.remaining).toBe(Number(typed));
+	});
+
 	it('a size corrected while a shot still lands keeps what the shot took (X70)', async () => {
 		const root = mountEditor(BeanEditPage, { bean: bag() });
 		const held = await heldBags(library);

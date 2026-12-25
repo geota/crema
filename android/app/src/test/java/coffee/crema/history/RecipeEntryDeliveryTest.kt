@@ -97,10 +97,8 @@ class RecipeEntryDeliveryTest {
 
     private suspend fun <T> cut(db: HistoryDbBridge, said: MutableList<String> = mutableListOf(), block: (RecipeEntryCut) -> T): T {
         ready(db)
-        return lib.withRecipeCut { library ->
-            block(RecipeEntryCut(db, library, File(app.filesDir, RecipeEntryCut.REFUSED_NAME), onRefused = { said += it },
-                onReceipt = { landed("receipt") }, onBags = { if (it.bags.isNotEmpty()) landed("bags") }))
-        }
+        return block(RecipeEntryCut(db, File(app.filesDir, RecipeEntryCut.REFUSED_NAME), onRefused = { said += it },
+            onReceipt = { landed("receipt") }, onBags = { if (it.bags.isNotEmpty()) landed("bags") }))
     }
 
     /** The route opens on the store's identity and its last checkpoint. */
@@ -163,7 +161,6 @@ class RecipeEntryDeliveryTest {
             assertEquals("shot", head.kind)
             assertNotNull(head.progress?.get("commit"), "the commit is recorded before it is written")
             assertEquals(22f, remaining(db), "the write had it")
-            assertFalse(lib.save(initial), "what waits fences an ordinary save")
 
             assertEquals(1, cut(db) { fifo.deliver(it) })
             assertEquals(22f, remaining(db), "one ground debit")
@@ -461,7 +458,6 @@ class RecipeEntryDeliveryTest {
             }
             journal.writeText("""{"tab":"android-recipe:example-1","seq":1,"atMs":100000,"capture":$capture}""")
             assertTrue(recipeCapturePending(app.filesDir))
-            assertFalse(lib.save(initial), "the journal fences an ordinary save")
 
             fifo.adoptLegacyJournal(app.filesDir)
             assertFalse(journal.exists())
