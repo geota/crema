@@ -28,6 +28,15 @@ function declareSize(zip: Uint8Array, size: number): Uint8Array {
 	return out;
 }
 
+/** Bytes deflate can't shrink. */
+function noise(length: number): Uint8Array {
+	let x = 20_261_225;
+	return Uint8Array.from({ length }, () => {
+		x = (Math.imul(x, 1_103_515_245) + 12_345) & 0x7fffffff;
+		return (x >>> 16) & 0xff;
+	});
+}
+
 describe('import limits', () => {
 	it('refuses a file over the cap before reading it', async () => {
 		expect(() => assertImportSize(IMPORT_LIMITS.maxFileBytes + 1)).toThrow(ImportTooLargeError);
@@ -73,8 +82,16 @@ describe('import limits', () => {
 	});
 
 	it('restoreBackupData rejects an oversized backup zip with a clear error', async () => {
-		const bomb = declareSize(zipSync({ 'backup.jsonl': strToU8('{"kind":"crema-backup/v1"}') }), 900 * 1024 * 1024);
+		// 1 MB inside that won't shrink: fflate refuses a declared size deflate couldn't
+		// reach (1032 times) before our cap sees it.
+		const bomb = declareSize(zipSync({ 'backup.jsonl': noise(1024 * 1024) }), 900 * 1024 * 1024);
 		await expect(restoreBackupData(bomb, 'merge')).rejects.toThrow(ImportTooLargeError);
 		await expect(restoreBackupData(bomb, 'merge')).rejects.toThrow(/backup\.jsonl.*unpacks to 900 MB/);
+	});
+
+	it('refuses a declared size deflate could not reach', async () => {
+		const liar = declareSize(zipSync({ 'backup.jsonl': strToU8('{"kind":"crema-backup/v1"}') }), 900 * 1024 * 1024);
+		await expect(restoreBackupData(liar, 'merge')).rejects.toThrow('invalid zip data');
+		await expect(unzipImport(liar, () => true)).rejects.toThrow('invalid zip data');
 	});
 });
