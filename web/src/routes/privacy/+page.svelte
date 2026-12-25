@@ -12,7 +12,7 @@
 	 */
 	import pkg from '../../../package.json';
 	const version = pkg.version;
-	const lastUpdated = '2026-12-19';
+	const lastUpdated = '2026-12-24';
 </script>
 
 <!-- An article, not a <main>: the shell already renders the page's one
@@ -283,6 +283,32 @@
 			adheres to the <a href="https://developers.google.com/terms/api-services-user-data-policy" target="_blank" rel="noreferrer noopener">Google API Services User Data Policy</a>,
 			including the Limited Use requirements.
 		</p>
+
+		<h3>3.8 Screensaver Weather and Headlines (Android)</h3>
+		<p>
+			Both are off until you turn them on in Settings &rarr; Screensaver.
+			They refresh every 30 minutes, only while the screensaver is showing.
+		</p>
+		<ul>
+			<li>
+				<strong>Weather.</strong> Searching for a place sends the name you
+				type to Open-Meteo (<code>geocoding-api.open-meteo.com</code>). The
+				weather is then read from <code>api.open-meteo.com</code> with that
+				place's position, rounded to about 1&nbsp;km. Your device's own
+				location is not used.
+			</li>
+			<li>
+				<strong>Wikipedia headlines</strong> are read from Wikimedia
+				(<code>api.wikimedia.org</code>). The request names only the app and
+				the date.
+			</li>
+			<li>
+				<strong>Feeds you add</strong> are read directly from the site you
+				give, when you check the link and at each refresh. The site sees your
+				IP address, the app's name and the link itself. The link is kept on
+				your device and is not included in backups.
+			</li>
+		</ul>
 	</section>
 
 	<section>

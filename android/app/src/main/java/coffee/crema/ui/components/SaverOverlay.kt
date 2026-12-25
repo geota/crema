@@ -30,6 +30,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -229,7 +231,7 @@ private fun SaverCard(
     val fontScale = LocalDensity.current.fontScale
     BoxWithConstraints(Modifier.fillMaxSize().padding(24.dp), contentAlignment = alignment) {
         // As many headlines as fit under the other rows, with two lines each.
-        val others = (if (clock) 80 else 60) + 28 * (machine.take(3).size + extras.size) + (if (weather != null) 22 else 0)
+        val others = (if (clock) 80 else 60) + 28 * (machine.take(3).size + extras.size) + (if (weather != null) 22 else 0) + 7
         val fit = ((maxHeight.value - (if (photo) 32 else 0) - others * fontScale) / (HEADLINE_DP * fontScale)).toInt()
         val count = prefs.headlinesAtOnce.coerceAtMost(fit)
         val headlines = remember(readings, frame.rotation, count, timeText) {
@@ -254,7 +256,8 @@ private fun SaverCard(
                 SaverFreshness.Unknown -> FreshnessPalette.Unknown
                 null -> textColor
             } else Color(0xFF6E6E6E)) }
-            headlines.forEach { HeadlineText(it, textColor, centred = clock) }
+            val source = if (photo) Color(0xFFA89F93) else Color(0xFF6E6E6E)
+            headlines.forEachIndexed { i, it -> HeadlineText(it, textColor, source, centred = clock, ruled = i == 0) }
             // CC BY 4.0 asks for the credit wherever the data shows.
             weather?.let { SaverCardText(it.credit, Color(0xFF6E6E6E).takeUnless { photo } ?: textColor, size = 11) }
         }
@@ -274,12 +277,16 @@ private data class CardRow(val text: String, val freshness: SaverFreshness? = nu
 /** A two-line headline with its source, in dp at the normal font size. */
 private const val HEADLINE_DP = 74
 
-@Composable private fun HeadlineText(headline: SaverHeadline, color: Color, centred: Boolean) {
+@Composable private fun HeadlineText(headline: SaverHeadline, color: Color, sourceColor: Color, centred: Boolean, ruled: Boolean) {
     val align = if (centred) TextAlign.Center else TextAlign.Start
-    Column(Modifier.padding(top = 9.dp).widthIn(max = 560.dp), horizontalAlignment = if (centred) Alignment.CenterHorizontally else Alignment.Start) {
+    // A thin line sets the first apart from the rows above.
+    val rule = Modifier.drawBehind {
+        if (ruled) drawLine(sourceColor.copy(alpha = 0.35f), Offset(0f, 0f), Offset(size.width, 0f), 1.dp.toPx())
+    }
+    Column(Modifier.padding(top = 9.dp).widthIn(max = 560.dp).then(rule).padding(top = if (ruled) 7.dp else 0.dp), horizontalAlignment = if (centred) Alignment.CenterHorizontally else Alignment.Start) {
         Text(headline.text, style = TextStyle(fontFamily = Newsreader, fontSize = 17.sp, lineHeight = 23.sp), color = color, textAlign = align,
             maxLines = 2, overflow = TextOverflow.Ellipsis)
-        Text(headline.source, style = TextStyle(fontFamily = JetBrainsMono, fontSize = 11.sp), color = color.copy(alpha = 0.75f), textAlign = align,
+        Text(headline.source, style = TextStyle(fontFamily = JetBrainsMono, fontSize = 11.sp), color = sourceColor, textAlign = align,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

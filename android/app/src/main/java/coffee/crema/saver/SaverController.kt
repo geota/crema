@@ -410,7 +410,7 @@ internal class SaverController(
 
     /** Runs [write] in [lane], unless [what] was switched off, removed or erased while it was read. */
     private suspend fun keep(what: SaverFetch, write: suspend () -> Unit): Boolean = lane.withLock {
-        val still = what in _state.value.wanted()
+        val still = !erasing && what in _state.value.wanted()
         if (still) write()
         still
     }

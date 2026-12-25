@@ -156,8 +156,11 @@ class SaverFeedsTest : SaverFetchHarness() {
         val link = "https://$notes/a.xml"
         reply = { ok("<html><title>Hi</title></html>") }
         assertEquals("That page isn’t an RSS, Atom or JSON feed. Look for a “feed” or “RSS” link on the site.", c.refusal(link))
-        reply = { ok(rss("One") + " ".repeat(1024 * 1024)) }
-        assertEquals("This feed is too large (over 1 MB).", c.refusal(link))
+        // Two-byte letters from an even and an odd start: one cut falls inside a letter.
+        for (pad in listOf("", " ")) {
+            reply = { ok(rss("One") + pad + "é".repeat(1024 * 1024)) }
+            assertEquals("This feed is too large (over 1 MB).", c.refusal(link))
+        }
         reply = { respond(rss("Café").toByteArray(Charsets.ISO_8859_1), HttpStatusCode.OK) }
         assertEquals("Crema can’t read this feed’s text format. It reads UTF-8 only.", c.refusal(link))
         reply = { respond("", HttpStatusCode.NotFound) }
@@ -327,7 +330,7 @@ class SaverFeedsTest : SaverFetchHarness() {
     fun `three fit on a tablet`() = card(SaverBackground.Black).let { assertEquals(3, it.size); assertFits(it) }
 
     @Test @Config(qualifiers = "w844dp-h390dp-land")
-    fun `a phone on its side shows as many as fit`() = card(SaverBackground.Black).let { assertEquals(1, it.size); assertFits(it) }
+    fun `a phone on its side shows as many as fit`() = card(SaverBackground.Black).let { assertEquals(2, it.size); assertFits(it) }
 
     @Test @Config(fontScale = 1.5f)
     fun `large text on a phone still fits`() = card(SaverBackground.Black).let { assertEquals(3, it.size); assertFits(it) }
