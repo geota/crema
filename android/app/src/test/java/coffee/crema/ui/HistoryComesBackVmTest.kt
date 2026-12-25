@@ -60,7 +60,7 @@ class HistoryComesBackVmTest {
         val bag = newBean("Example bag", null, null, null, 0L).copy(id = "a", remaining = 200f, bagSize = 250f)
         File(dir, "beanLibrary.json").writeText(coreJson.encodeToString(BeanLibrary.serializer(), BeanLibrary(listOf(bag), emptyList(), "a")))
         val first = start()
-        assertNull(off(first))
+        assertEquals(if (HistoryStore.stage2Enabled) null else RecipesOff.NotUpgraded, off(first))
         runBlocking { VmHarness.library(first).historyStoreForTest.save(listOf(StoredShot(id = "past", completedAtMs = 50_000, durationMs = 28_000))) }
         VmHarness.end(store)
         store = ViewModelStore()
@@ -74,13 +74,16 @@ class HistoryComesBackVmTest {
     private fun off(vm: MainViewModel) = VmHarness.ownState(vm).recipeRun.off
     private fun health(vm: MainViewModel) = VmHarness.ownState(vm).historyHealth
     private fun tried(vm: MainViewModel) = VmHarness.idleUntil("the try") { !vm.historyWorkForTest }
+        .also { VmHarness.idle() } // the timer goes on, and counts from here
     private fun machine(vm: MainViewModel, state: Int, sub: Int, atMs: Long) =
         VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).onNotification(NotificationSource.DE1_STATE, byteArrayOf(state.toByte(), sub.toByte()), atMs.toULong()))
 
     /** [ms] pass, on Main's clock. Whether they started a try, which has ended. */
     private fun pass(vm: MainViewModel, ms: Long): Boolean {
+        val before = vm.historyTriesForTest
         VmHarness.advance(ms)
-        return vm.historyWorkForTest.also { tried(vm) }
+        tried(vm)
+        return vm.historyTriesForTest > before
     }
 
     /** Recipes run here, now: one arms. */
@@ -160,6 +163,52 @@ class HistoryComesBackVmTest {
         VmHarness.idleUntil("stored") { shot.id in VmHarness.truthIds(vm) }
     }
 
+    @Test fun `a cleaning cycle counts as the machine running`() {
+        val vm = startAfter(::block)
+        for (state in listOf(0x12, 0x14, 0x0a)) { // clean, air purge, descale
+            machine(vm, state, 0, 1_000L * state)
+            VmHarness.idleUntil("the cycle") { VmHarness.ownState(vm).machineTaken() }
+            assertFalse(pass(vm, 120_000), "a try during $state")
+        }
+        unblock()
+        vm.retryHistory()
+        tried(vm)
+        VmHarness.idle()
+        assertEquals(HistoryHealth.OK, health(vm))
+        assertEquals(RecipesOff.MachineBusy, off(vm))
+        assertFalse(VmHarness.library(vm).recipeRouteReadyNow)
+        // Idle, but the core still runs the cycle: old firmware preheats a descale so.
+        val run = coffee.crema.core.EventMaintenanceProgressInner(
+            coffee.crema.core.MachineState.Descale, coffee.crema.core.MaintenancePhase.WaitingForPreheat, 0u, 5u, 0f, 60u, 1u, false,
+        )
+        assertTrue(MainUiState(machineStateName = coffee.crema.core.MachineState.Idle, maintenanceRun = run).machineTaken())
+        machine(vm, 2, 0, 60_000)
+        assertRecipesRun(vm)
+    }
+
+    /** Still on `shots.db`, which is gone at the first start of the build that moves it on. */
+    private fun oldStoreRecovers(choice: LibraryController.LostChoice, shots: List<String>) {
+        HistoryStore.stage2Enabled = false
+        val vm = startAfter {
+            HistoryStore.stage2Enabled = true
+            val old = VmHarness.app().getDatabasePath(HistoryStore.NEXT_DB_NAME)
+            assertTrue(old.exists())
+            for (end in listOf("", "-wal", "-shm")) File(old.path + end).delete()
+        }
+        assertEquals(HistoryHealth.LOST, health(vm))
+        vm.resolveLostHistory(choice)
+        VmHarness.idleUntil("$choice") { health(vm) == HistoryHealth.OK }
+        assertRecipesRun(vm)
+        assertEquals(shots, VmHarness.rows(vm).map { it.id })
+        assertTrue(VmHarness.library(vm).historyStoreForTest.onHistoryDb)
+    }
+
+    @Test fun `an older store that was lost and started empty moves on, and recipes run`() =
+        oldStoreRecovers(LibraryController.LostChoice.START_EMPTY, emptyList())
+
+    @Test fun `so does one restored from the daily copy`() =
+        oldStoreRecovers(LibraryController.LostChoice.SNAPSHOT, listOf("past"))
+
     private fun recovers(choice: LibraryController.LostChoice) {
         val vm = startAfter { for (end in listOf("", "-wal", "-shm")) File(database.path + end).delete() }
         assertEquals(HistoryHealth.LOST, health(vm))
@@ -180,15 +229,16 @@ class HistoryComesBackVmTest {
         VmHarness.end(store)
         HistoryStore.stage2Enabled = true
         var vm = old
-        repeat(3) {
+        repeat(4) {
             store = ViewModelStore()
-            HistoryFlip.FAULTS += FlipFault.DISK_FULL
+            // The last start only waits: after three failures the next try is a day away.
+            if (it < 3) HistoryFlip.FAULTS += FlipFault.DISK_FULL
             vm = start()
             HistoryFlip.FAULTS.clear()
             assertEquals(RecipesOff.NotUpgraded, off(vm))
-            if (it < 2) VmHarness.end(store)
+            assertNotNull(VmHarness.ownState(vm).historyFlipError, "Settings offers Try again")
+            if (it < 3) VmHarness.end(store)
         }
-        assertNotNull(VmHarness.ownState(vm).historyFlipError, "Settings offers Try again")
         assertFalse(pass(vm, 300_000), "not by itself")
         VmHarness.onMain("an edit, still to be saved") { VmHarness.library(vm).historyStoreForTest.update("past") { it.copy(notes = "Example note") } }
         vm.retryHistory()

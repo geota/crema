@@ -2569,15 +2569,23 @@ class MainViewModel @JvmOverloads constructor(
     /** One attempt at the history at a time. */
     private val historyWork = kotlinx.coroutines.sync.Mutex()
 
-    /** Test seam: an attempt runs. */
+    /** Test seam: an attempt runs, or what follows it. */
     @androidx.annotation.VisibleForTesting
-    internal val historyWorkForTest: Boolean get() = historyWork.isLocked
+    internal val historyWorkForTest: Boolean get() = historyWork.isLocked || historyTry?.isActive == true
+    private var historyTry: Job? = null
+
+    /** Test seam: how many attempts have started. */
+    @androidx.annotation.VisibleForTesting
+    internal var historyTriesForTest = 0
+        private set
 
     /** Try the history's store again: Settings' Try again after a failed move, the
      *  unavailable banner's, the timer's or a return to the front. An attempt that
      *  runs already is everyone's. */
     fun retryHistory() = viewModelScope.launch {
         if (!historyWork.tryLock()) return@launch
+        historyTriesForTest++
+        historyTry = coroutineContext[Job]
         try {
             library.retryHistory()
             recipeRun.historyOpened()

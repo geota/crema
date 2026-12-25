@@ -1743,10 +1743,8 @@ class LibraryController internal constructor(
      *  file). Shots made while it couldn't be stay, and go into it now. Everything
      *  that reads a series waits for this load too. */
     suspend fun reloadHistory() {
-        landed = CompletableDeferred()
-        _rowsReadyFlow.value = false
-        val load = historyStore.loadAll()
-        val dropped = land(load, landed)
+        val loaded = reloading()
+        val dropped = land(historyStore.loadAll(), loaded)
         if (dropped > 0) notify("Shot history reloaded${droppedNotice(dropped)}")
     }
 
@@ -1764,27 +1762,32 @@ class LibraryController internal constructor(
                 updateUi { it.copy(storedData = it.storedData.copy(historyError = historyStore.lastError, historyTooNew = historyStore.tooNew)) }
                 return
             }
-            landed = CompletableDeferred()
-            _rowsReadyFlow.value = false
-            land(load, landed)
+            landAgain(load)
         }
-        // The other half of a move that didn't finish.
-        val moved = historyStore.finishMove()
-        if (moved == null) {
-            updateUi { it.copy(storedData = it.storedData.copy(historyFlipError = historyStore.flipError)) }
-        } else {
-            landed = CompletableDeferred()
-            _rowsReadyFlow.value = false
-            land(moved, landed)
-        }
+        finishMove()
         // What waits to be written goes again, into the store that opened.
         retryRecipeDrain()
     }
 
+    /** The other half of a move to `history.db` that didn't finish, if there is one: recipes need it. */
+    private suspend fun finishMove() {
+        val moved = historyStore.finishMove()
+            ?: return updateUi { it.copy(storedData = it.storedData.copy(historyFlipError = historyStore.flipError)) }
+        landAgain(moved)
+    }
+
+    /** The rows are on their way again: who waits for them ([awaitRows]) waits for the one returned. */
+    private fun reloading() = CompletableDeferred<Unit>().also {
+        landed = it
+        _rowsReadyFlow.value = false
+    }
+
+    private suspend fun landAgain(load: coffee.crema.history.HistoryLoad) = land(load, reloading())
+
     /** What the user chose for a lost store: each is explicit (SPEC §6). */
     enum class LostChoice { SNAPSHOT, OLD_COPY, START_EMPTY }
 
-    /** Rebuild a lost store the way the user chose, then load it. */
+    /** Rebuild a lost store the way the user chose, then load it, and move an older one on to `history.db`. */
     suspend fun resolveLostHistory(choice: LostChoice) {
         if (historyStore.health != HistoryHealth.LOST) return
         val load = when (choice) {
@@ -1792,10 +1795,9 @@ class LibraryController internal constructor(
             LostChoice.OLD_COPY -> historyStore.recoverOldCopy()
             LostChoice.START_EMPTY -> historyStore.startEmpty()
         }
-        landed = CompletableDeferred()
-        _rowsReadyFlow.value = false
-        land(load, landed)
+        landAgain(load)
         if (load.health == HistoryHealth.OK) notify("Shot history is back: ${historyStore.rows().size} shots")
+        finishMove()
     }
 
     /**

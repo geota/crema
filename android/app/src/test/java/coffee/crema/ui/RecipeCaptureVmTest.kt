@@ -276,7 +276,8 @@ class RecipeCaptureVmTest {
         VmHarness.advance(15_000)
         VmHarness.idleUntil("recipes back") { controller.recipeRouteReadyNow }
         assertNull(off())
-        assertFalse(waits(controller))
+        // The route's own entry, for its opening, may still be on its way.
+        assertFalse("shot" in controller.recipeInboxKindsForTest)
         VmHarness.settleBags(closed)
         assertEquals(1, VmHarness.rows(closed).size)
         assertEquals(if (deleted) listOf("b" to 100f) else listOf(bagId to 22f, "b" to 100f), VmHarness.ownState(closed).beans.map { it.id to it.remaining })
@@ -1244,13 +1245,15 @@ class RecipeCaptureVmTest {
         val controller = VmHarness.library(vm)
         val core = VmHarness.bridge(vm)
         val runId = obj(core.recipeRunViewJson()).getValue("runId").jsonPrimitive.content
+        // What the route's opening and the run queued is written first: the espresso is the first to wait.
+        VmHarness.idleUntil("the run saved") { controller.recipeInboxKindsForTest.isEmpty() && controller.recipeDrainIdleForTest }
         val shot = pull(vm, 1_000uL, 12_000uL)
         VmHarness.idleUntil("the store is free to hold") { coffee.crema.persist.StoreLock.mutex.tryLock() }
         try {
             if (delivered) {
                 VmHarness.deliverCoreOutput(vm, shot)
                 VmHarness.drainCoreLane(vm)
-                VmHarness.idleUntil("the espresso queued for saving") { controller.recipeInboxKindsForTest == listOf("shot") }
+                VmHarness.idleUntil("the espresso queued for saving") { controller.recipeInboxKindsForTest.firstOrNull() == "shot" }
             } else assertEquals("shot", core.recipePendingKind(), "the espresso's completion is on its way")
             val answer = VmHarness.onMain("Start on the water step") { controller.recipeStartMachine(runId, "s_water001", 14_000, 114_000) }
             assertNull(answer["refused"], "$answer")

@@ -467,7 +467,7 @@ class HistoryStore(
     private suspend fun upgraded(opened: HistoryLoad): HistoryLoad {
         if (lock.withLock { pendingUpgrade } == null) return opened
         runRowUpgrade()
-        return lock.withLock { guarded { loadOpened() }.also { refreshReads() } }
+        return lock.withLock { rewritten = true; guarded { loadOpened() }.also { refreshReads() } }
     }
 
     private fun loadOpened(): HistoryLoad = when (mode) {
@@ -739,6 +739,7 @@ class HistoryStore(
     private fun lost(why: String?) {
         mode = Mode.BLOCKED
         health = HistoryHealth.LOST
+        replaced = true
         val m = (readMarkerOutcome() as? MarkerRead.Found)?.marker
         lastError = why ?: m?.lastError
         if (m?.state != STATE_LOST) runCatching { writeMarker(HistoryMarker(STATE_LOST, lastError = lastError, atMs = now())) }
@@ -1099,10 +1100,18 @@ class HistoryStore(
      * the old copy after a loss), is the newer: it goes in again, as an edit
      * that waits. Decided here, under the lock of the load, so no save can
      * land in between. A row with an edit waiting keeps that edit. The summary
-     * isn't compared, and the write keeps the stored one.
+     * isn't compared, and the write keeps the stored one. After a move or a row
+     * upgrade of this same history ([rewritten]) the versions aren't compared
+     * at all: it holds what memory does, written another way (the core works
+     * out the peaks again, say), so each row would look edited.
      */
     private fun replaceRows(next: Map<String, ShotRow>) = synchronized(edits) {
-        val newer = stored.values.filter { m -> m.id !in deleting && !latest.containsKey(m.id) && next[m.id].let { it == null || it != m.copy(summary = it.summary) } }
+        val compare = replaced || !rewritten
+        replaced = false
+        rewritten = false
+        val newer = stored.values.filter { m ->
+            m.id !in deleting && !latest.containsKey(m.id) && next[m.id].let { it == null || compare && it != m.copy(summary = it.summary) }
+        }
         for (id in stored.keys) if (id !in next) heldBefore += id
         stored.putAll(next)
         stored.keys.retainAll(next.keys)
@@ -1111,9 +1120,19 @@ class HistoryStore(
         bumpVersion()
     }
 
+    /** Since the last load: the rows moved to `history.db`, or into the core's shape. */
+    private var rewritten = false
+
+    /** Since the last load: the history was lost, so what loads next may be older than memory. */
+    private var replaced = false
+
     /** Whether a load left rows of memory's to write again ([replaceRows]), once. */
     fun takeKeptNewer(): Boolean = keptNewer.also { keptNewer = false }
     @Volatile private var keptNewer = false
+
+    /** Test seam: the rows with an edit that waits to be written. */
+    @androidx.annotation.VisibleForTesting
+    internal fun waitingForTest(): Set<String> = latest.keys.toSet()
 
     /** Rows a history that this one replaced held: what they took from a bag, they took there. */
     private val heldBefore: MutableSet<String> = ConcurrentHashMap.newKeySet()
@@ -1157,7 +1176,10 @@ class HistoryStore(
             stage2Marker = m
             runCatching { stage2.writeMarker(m) }
         }
-        return force || !(m?.state == STAGE2_FAILED && now() < m.nextTryAtMs)
+        if (force || m?.state != STAGE2_FAILED || now() >= m.nextTryAtMs) return true
+        // It waits: Settings says why, and offers to do it now.
+        flipError = m.lastError ?: "The last try didn't finish."
+        return false
     }
 
     /** [HistoryFlip]'s way into this store: `shots.db` under the lock, the index's diff, and the switch. */
@@ -1241,6 +1263,7 @@ class HistoryStore(
         // From the marker on, nothing writes shots.db again (rule 3): whatever fails here leaves the
         // store on stage 2, unavailable at worst, never back on shots.db.
         onStage2 = true
+        rewritten = true
         stage2Marker = null
         try {
             if (captured.isNotEmpty()) {
@@ -1779,6 +1802,7 @@ class HistoryStore(
         closeAuth()
         mode = Mode.BLOCKED
         health = HistoryHealth.LOST
+        replaced = true
         lastError = why
         lostChoices = authChoices()
     }
