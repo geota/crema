@@ -246,6 +246,46 @@ class RecipeCaptureVmTest {
         assertEquals(listOf("b" to 100f), VmHarness.ownState(open).beans.map { it.id to it.remaining })
     }
 
+    /** And in the running app (#860): the history opens, but the shot can't be written, so recipes
+     * stay off and the next try, by itself, writes it. Its bag is there, or was [deleted] meanwhile. */
+    private fun comesBackWithAShotWaiting(deleted: Boolean) {
+        val vm = setup(others = listOf(newBean("Bag b", null, null, null, 1).copy(id = "b", remaining = 100f, bagSize = 250f)))
+        SafeFile.beforeRename = { if (recording(it)) throw IOException("the entry can't be saved") }
+        finish(vm, 1_000uL, 12_000uL, ShotDisposition.Record)
+        assertTrue(waits(VmHarness.library(vm)))
+        VmHarness.end(viewModels)
+        val marker = File(VmHarness.app().filesDir, coffee.crema.history.HistoryStore.SQLITE_MARKER_NAME)
+        val saved = marker.readBytes()
+        assertTrue(marker.delete() && marker.mkdirs(), "a directory: its read fails with an I/O error")
+        val closed = VmHarness.build(viewModels).also { VmHarness.awaitStartupLoaded(it) }
+        val controller = VmHarness.library(closed)
+        if (deleted) VmHarness.onMain("the bag deleted") { closed.deleteBean(bagId) }
+        fun off() = VmHarness.ownState(closed).recipeRun.off
+        assertEquals(RecipesOff.HistoryClosed, off())
+
+        assertTrue(marker.delete())
+        marker.writeBytes(saved)
+        closed.retryHistory()
+        VmHarness.idleUntil("the try") { !closed.historyWorkForTest }
+        assertEquals(coffee.crema.history.HistoryHealth.OK, controller.historyHealthForTest)
+        assertEquals(RecipesOff.ShotWaits, off())
+        assertTrue(waits(controller))
+        assertFalse(controller.recipeRouteReadyNow)
+
+        SafeFile.beforeRename = {}
+        VmHarness.advance(15_000)
+        VmHarness.idleUntil("recipes back") { controller.recipeRouteReadyNow }
+        assertNull(off())
+        assertFalse(waits(controller))
+        VmHarness.settleBags(closed)
+        assertEquals(1, VmHarness.rows(closed).size)
+        assertEquals(if (deleted) listOf("b" to 100f) else listOf(bagId to 22f, "b" to 100f), VmHarness.ownState(closed).beans.map { it.id to it.remaining })
+    }
+
+    @Test fun `a history that opens late takes the waiting recipe shot, then recipes come back`() = comesBackWithAShotWaiting(deleted = false)
+
+    @Test fun `so does one whose bag was deleted meanwhile`() = comesBackWithAShotWaiting(deleted = true)
+
     /** A shot written late never puts its grind back over one saved after it finished; one saved
      * before it, or by the shot ahead of it, it replaces as ever. */
     @Test fun `a shot that waited leaves a grind saved after it alone`() {

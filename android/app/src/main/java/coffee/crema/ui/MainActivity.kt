@@ -851,7 +851,7 @@ class MainActivity : ComponentActivity() {
                     onSetAside = viewModel::putStoreAside,
                 )
                 val historyBanner = coffee.crema.ui.components.historyBannerText(
-                    ui.historyHealth, ui.historyLost, ui.historyError, ui.historyUnsaved.size,
+                    ui.historyHealth, ui.historyLost, ui.historyError, ui.historyUnsaved.size, ui.storedData.historyTooNew,
                 ) != null
                 // The storage notices (#310 P6a): under the history's own banner, never both at once.
                 val storageBanner = !historyBanner &&
@@ -876,6 +876,7 @@ class MainActivity : ComponentActivity() {
                         lost = ui.historyLost,
                         error = ui.historyError,
                         unsaved = ui.historyUnsaved.size,
+                        tooNew = ui.storedData.historyTooNew,
                         busy = ui.shotInProgress,
                         onTryAgain = { viewModel.retryHistory() },
                         onSnapshot = { viewModel.resolveLostHistory(LibraryController.LostChoice.SNAPSHOT) },

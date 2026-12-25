@@ -127,21 +127,6 @@ class RecipesOffVmTest {
         assertOff(start(), RecipesOff.TooNew)
     }
 
-    @Test fun `once the history opens again, it says to restart, and the next start runs recipes`() {
-        var saved = ByteArray(0)
-        val vm = startAfter { saved = marker.readBytes(); assertTrue(marker.delete() && marker.mkdirs()) }
-        assertTrue(marker.delete())
-        marker.writeBytes(saved)
-        VmHarness.onMain("try again") { VmHarness.library(vm).retryHistory() }
-        VmHarness.idleUntil("open") { VmHarness.ownState(vm).historyHealth == HistoryHealth.OK }
-        assertEquals("Your shot history is open again. Restart Crema to run recipes.", line(vm))
-        VmHarness.end(store)
-        store = ViewModelStore()
-        val next = start()
-        assertNull(line(next))
-        assertTrue(VmHarness.library(next).recipeRouteReadyNow)
-    }
-
     // ── Brew ─────────────────────────────────────────────────────────────
 
     private fun startIsOff(brew: @androidx.compose.runtime.Composable (MainViewModel) -> Unit) {

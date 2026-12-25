@@ -30,6 +30,8 @@ data class StoredDataUi(
     val historyError: String? = null,
     /** Why the move to `history.db` didn't finish this launch (#310 A5), or null: Settings says so, and it tries again at the next launches. */
     val historyFlipError: String? = null,
+    /** A newer Crema wrote the history: this one can't open it, or only reads it. */
+    val historyTooNew: Boolean = false,
     /** Shots whose row or curve couldn't be saved: a lasting banner while any remain. */
     val historyUnsaved: Set<String> = emptySet(),
     /** How full the device is (#310 P6a): a notice when getting full, a lasting banner when nearly full. */

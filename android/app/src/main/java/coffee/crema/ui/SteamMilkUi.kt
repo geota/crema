@@ -118,5 +118,8 @@ fun MainUiState.flowRunning(): Boolean = shotInProgress || machineStateName in s
     MachineState.Espresso, MachineState.Steam, MachineState.SteamRinse, MachineState.HotWater, MachineState.HotWaterRinse,
 )
 
+/** [flowRunning], or a shot or another flow asked for and not started yet. */
+fun MainUiState.machineTaken(): Boolean = flowRunning() || shotStarting || flowStarting
+
 /** The steam time Quick Controls shows: the one set from milk, else the user's own. */
 fun MainUiState.steamTimeShownS(): Float = steamMilk.view?.appliedS ?: qcSteamTimeS

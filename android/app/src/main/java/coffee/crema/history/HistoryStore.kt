@@ -517,6 +517,20 @@ class HistoryStore(
         upgraded(first)
     }
 
+    /**
+     * Try again, the second half: move the rows on from `shots.db` into
+     * `history.db` now, whatever the last try's backoff says. The rows after
+     * the move, or null when it isn't due or didn't pass ([flipError] says
+     * why). As at a start, a shot saved or edited meanwhile goes along, and a
+     * delete makes the move fail.
+     */
+    suspend fun finishMove(): HistoryLoad? = withContext(Dispatchers.IO) {
+        if (!lock.withLock { flipTried = false; flipDue(force = true) }) return@withContext null
+        runFlip()
+        val moved = lock.withLock { if (mode == Mode.SQL) null else guarded { loadOpened() }.also { refreshReads() } }
+        moved?.let { upgraded(it) }
+    }
+
     /** Open for a save or a delete that came before any load (tests plant rows this way). */
     private fun ensureOpenLocked() {
         if (mode == Mode.UNOPENED) openLocked(force = false)
@@ -1094,9 +1108,9 @@ class HistoryStore(
      * Whether this open runs the flip: stage 2 is on in this build, it hasn't
      * run in this store, the rows are in `shots.db` and it opened `ok`, none
      * waits in P3a's journal, and a failed flip's backoff has passed (the
-     * next two launches, then at most daily).
+     * next two launches, then at most daily) or the person asks ([force]).
      */
-    private fun flipDue(): Boolean {
+    private fun flipDue(force: Boolean = false): Boolean {
         if (!stage2Enabled || flipTried || mode != Mode.SQL || health != HistoryHealth.OK) return false
         flipTried = true
         if (journaled.isNotEmpty() || File(context.filesDir, PENDING_NAME).exists()) {
@@ -1112,7 +1126,7 @@ class HistoryStore(
             stage2Marker = m
             runCatching { stage2.writeMarker(m) }
         }
-        return !(m?.state == STAGE2_FAILED && now() < m.nextTryAtMs)
+        return force || !(m?.state == STAGE2_FAILED && now() < m.nextTryAtMs)
     }
 
     /** [HistoryFlip]'s way into this store: `shots.db` under the lock, the index's diff, and the switch. */
