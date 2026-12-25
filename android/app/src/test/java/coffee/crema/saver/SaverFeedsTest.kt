@@ -97,13 +97,15 @@ class SaverFeedsTest : SaverFetchHarness() {
         assertEquals(1, requests.size, "off")
 
         c.edit { update { it.copy(headlinesOn = true) } }
-        until("both read") { requests.size == 3 && c.state.value.headlines.size == 2 }
+        // Asked and stored: the next refresh counts from the stored time.
+        fun bothStored() = c.state.value.headlines.values.count { it.atUnixMs == now() } == 2
+        until("both read") { requests.size == 3 && bothStored() }
         assertEquals(setOf(wikipedia, notes), requests.drop(1).map { it.url.host }.toSet())
         time.advanceTimeBy(minutes(30) - 1)
         settle()
         assertEquals(3, requests.size)
         time.advanceTimeBy(1)
-        until("both again") { requests.size == 5 }
+        until("both again") { requests.size == 5 && bothStored() }
 
         c.edit { update { it.copy(wikipediaOn = false) } }
         time.advanceTimeBy(minutes(30))
