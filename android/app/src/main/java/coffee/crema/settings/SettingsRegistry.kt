@@ -407,6 +407,8 @@ val SNAPSHOT_META: Set<String> = setOf(
     "recipeTaps",
     // The hub takes a remote's edit of its Steam step (#1207).
     "steamStepTaps",
+    // The hub's containers, for a remote's picker (#677): never stored here.
+    "containers",
 )
 
 /** The setting a #203 [MachineCommand.Config] edits. Exhaustive, so a new

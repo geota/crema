@@ -15,6 +15,7 @@ import coffee.crema.ui.grinderApplyNote
 import coffee.crema.ui.grinderRailDot
 import coffee.crema.ui.probeButtonLine
 import coffee.crema.ui.probeRailDot
+import coffee.crema.ui.components.scaleUp
 import coffee.crema.ui.components.recordPressShown
 import coffee.crema.ui.components.rememberPressShown
 import coffee.crema.ui.components.SteamProbeLine
@@ -189,7 +190,7 @@ import coffee.crema.ui.components.VesselSheet
 import coffee.crema.ui.components.VesselSheets
 import coffee.crema.ui.tileVessel
 import coffee.crema.ui.components.rememberVesselSheet
-import coffee.crema.ui.vesselsHere
+import coffee.crema.ui.picksVessels
 import coffee.crema.ui.rememberVessel
 import coffee.crema.ui.restingWeightG
 import coffee.crema.ui.components.CremaFreshnessChip
@@ -611,7 +612,7 @@ fun BrewScreen(
                             onTareScale = if (scaleConnected && !recipeShot) vm::tapToTare else null,
                             onTareDose = if (recipeShot) null else vm::tareDoseScale,
                             onChip = if (recipeShot) null else { role, vessel -> coffee.crema.ui.components.onVesselChip(vm, ui, role, vessel) { vesselSheet.open(VesselSheet.Kind.PICKER, role) } },
-                            onHold = if (!ui.vesselsHere || recipeShot) null else { role -> vesselSheet.open(VesselSheet.Kind.PICKER, role) },
+                            onHold = if (!ui.picksVessels || recipeShot) null else { role -> vesselSheet.open(VesselSheet.Kind.PICKER, role) },
                             onLedger = if (espressoActive || recipeShot) null else { role -> vesselSheet.open(VesselSheet.Kind.LEDGER, role) },
                             flowChip = { coffee.crema.ui.components.FlowCalChip(flowCalUi.view, compact = false, onOpen = vm.flowCal::open) },
                         )
@@ -2456,10 +2457,10 @@ private fun ChannelsRow(
                 secLabel = null, secColor = tel.weight2, secValue = "", secUnit = "",
                 target = chip.sub,
                 onTap = onTareDose,
-                onHold = onHold?.takeIf { ui.doseScale.link == ScaleBleManager.State.READY }?.let { hold -> { hold(ScaleRole.Dose) } },
+                onHold = onHold?.takeIf { ui.scaleUp(ScaleRole.Dose) }?.let { hold -> { hold(ScaleRole.Dose) } },
                 primExtra = {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (onChip != null) doseVessel?.let { VesselChip(it, { onChip(ScaleRole.Dose, it) }.takeIf { _ -> ui.vesselsHere }, Modifier.weight(1f, fill = false), small = true) }
+                        if (onChip != null) doseVessel?.let { VesselChip(it, { onChip(ScaleRole.Dose, it) }.takeIf { _ -> ui.picksVessels }, Modifier.weight(1f, fill = false), small = true) }
                         if (chip.weighed) coffee.crema.ui.components.DoseStepperBadge("weighed")
                     }
                 },
@@ -2479,7 +2480,7 @@ private fun ChannelsRow(
                 target = chip.sub ?: target,
                 onTap = onTareScale,
                 onHold = onHold?.takeIf { onTareScale != null }?.let { hold -> { hold(ScaleRole.Cup) } },
-                primExtra = { if (onChip != null) cupVessel?.let { VesselChip(it, { onChip(ScaleRole.Cup, it) }.takeIf { _ -> ui.vesselsHere }, small = true) } },
+                primExtra = { if (onChip != null) cupVessel?.let { VesselChip(it, { onChip(ScaleRole.Cup, it) }.takeIf { _ -> ui.picksVessels }, small = true) } },
                 line = cupVessel?.let { v ->
                     { VesselLine(v, onLedger?.let { open -> { open(ScaleRole.Cup) } }, lead = chip.sub ?: target.takeIf { running }) }
                 },

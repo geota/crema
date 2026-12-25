@@ -1,5 +1,6 @@
 package coffee.crema.ui
 
+import coffee.crema.machine.toRelay
 import coffee.crema.ble.ScaleBleManager
 import coffee.crema.core.CremaBridge
 import coffee.crema.core.Event
@@ -579,6 +580,17 @@ internal class ScaleController(
         if (!scaleReady(role)) return
         lane.route("Pick container") { bridge.pickContainer(role.string, containerId) }
     }
+
+    /** A remote's pick (#677): the core's `hub_pick_container`, which refuses with a reason
+     *  what [pickContainer] ignores. Sends nothing to the scale. */
+    fun applyContainerPick(role: coffee.crema.core.ScaleRole, containerId: String?): coffee.crema.machine.CommandOutcome =
+        when (val pick = bridge.hubPickContainer(role.toRelay(), containerId, scaleUp = scaleReady(role))) {
+            is coffee.crema.core.RelayedPick.Picked -> {
+                lane.deliver(pick.output)
+                coffee.crema.machine.CommandOutcome.Accepted
+            }
+            is coffee.crema.core.RelayedPick.Refused -> coffee.crema.machine.CommandOutcome.Refused(pick.reason)
+        }
 
     /** The steady weight on [role]'s scale, or null while it moves: the Containers sheet's empty weight. */
     fun steadyWeightG(role: coffee.crema.core.ScaleRole): Float? = runCatching { bridge.steadyWeightG(role.string) }.getOrNull()

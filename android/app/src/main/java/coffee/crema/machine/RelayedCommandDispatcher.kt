@@ -147,6 +147,8 @@ class RelayedCommandDispatcher(
         // Its own message reaches the hub's user; the snapshot shows the rest.
         is MachineCommand.QuickSave, is MachineCommand.SetActiveRecipe, is MachineCommand.RecipeStep, is MachineCommand.EndRecipe,
         is MachineCommand.SetSteamStep -> null
+        // The hub's readout shows it (L4-5).
+        is MachineCommand.PickContainer -> null
         is MachineCommand.Config -> null
     }
 }

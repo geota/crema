@@ -10483,6 +10483,11 @@ export interface RelayedVesselInput {
 	rawG?: number;
 	/** A shot or hot water runs on this scale. */
 	busy?: boolean;
+	/**
+	 * This remote can pick a container: not view-only, on a hub that takes
+	 * its picks.
+	 */
+	canPick?: boolean;
 	/** The remote's own weight unit: `grams` or `ounces`. */
 	unit?: string;
 }

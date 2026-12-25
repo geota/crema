@@ -75,6 +75,11 @@ internal class RecordingMachineActions(
     override fun applyCancelMaintenance() = ran("cancelMaintenance")
     override fun applyTareScale() = ran("tareScale")
     override fun applyTareDoseScale() = ran("tareDoseScale")
+
+    /** What a peer's container pick answers. */
+    var containerPick: CommandOutcome = CommandOutcome.Accepted
+    override fun applyContainerPick(role: coffee.crema.core.ScaleRole, containerId: String?) =
+        containerPick.also { ran("pickContainer($role, $containerId)") }
     override fun applyHotWaterDose(dose: coffee.crema.core.HotWaterDose) = ran("hotWaterDose($dose)")
 
     override fun showConfig(cmd: MachineCommand.Config) {

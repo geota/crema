@@ -917,6 +917,9 @@ data class ConfigSnapshot(
     /** This hub takes a remote's `setSteamStep` (#1207). From an older hub,
      *  a remote's Steam card shows the step and changes nothing. */
     val steamStepTaps: Boolean? = null,
+    /** The hub's containers, for a remote's picker (#677). Null from an older
+     *  hub, which doesn't take `pickContainer` either. */
+    val containers: List<coffee.crema.core.Container>? = null,
 )
 
 /**

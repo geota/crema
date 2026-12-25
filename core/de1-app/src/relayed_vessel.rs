@@ -5,12 +5,15 @@
 //!
 //! The net weight goes as an offset on the scale's reading: it changes with
 //! the vessel and with a tare, not with every reading.
+//!
+//! A remote's own pick runs on the hub ([`CremaCore::hub_pick_container`]).
 use de1_domain::{Container, ScaleRole, WeightUnit};
 use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
 
 use crate::vessel::MeasureView;
 use crate::vessel_readout::{SWITCH_LINE, VesselReadout, VesselReadoutInput, vessel_readout};
+use crate::{CoreOutput, CremaCore};
 
 /// What a hub sends of the vessel on one of its scales.
 #[typeshare]
@@ -48,6 +51,10 @@ pub struct RelayedVesselInput {
     /// A shot or hot water runs on this scale.
     #[serde(default)]
     pub busy: bool,
+    /// This remote can pick a container: not view-only, on a hub that takes
+    /// its picks.
+    #[serde(default)]
+    pub can_pick: bool,
     /// The remote's own weight unit: `grams` or `ounces`.
     #[typeshare(serialized_as = "String")]
     #[serde(default)]
@@ -76,11 +83,53 @@ pub fn relayed_vessel(input: &VesselReadoutInput) -> Option<RelayedVessel> {
     })
 }
 
-/// The question a vessel asks is answered on the hub: a remote can't pick.
+/// A remote's pick during a shot, on the cup scale.
+pub const PICK_REFUSED_SHOT: &str = "Can’t change the container during a shot";
+/// A remote's pick while hot water runs, on the cup scale.
+pub const PICK_REFUSED_HOT_WATER: &str = "Can’t change the container while hot water runs";
+/// A remote's pick on a scale the hub has no link to.
+pub const PICK_REFUSED_NO_SCALE: &str = "That scale isn’t connected to the hub";
+/// A remote's pick of a container deleted on the hub, or never there.
+pub const PICK_REFUSED_UNKNOWN: &str = "That container isn’t on the hub any more";
+
+impl CremaCore {
+    /// A remote's pick of the container on `role`'s scale, or none with
+    /// `None` (#677): [`pick_container`](Self::pick_container), but what that
+    /// ignores is refused with a reason, and so is a pick on the cup scale
+    /// while a shot or hot water runs, when the hub closes its own picker.
+    /// `scale_up` is the link's state now, which the shell hears of first.
+    ///
+    /// # Errors
+    /// Why not, for the remote's user. Nothing changed.
+    pub fn hub_pick_container(
+        &mut self,
+        role: ScaleRole,
+        id: Option<&str>,
+        scale_up: bool,
+    ) -> Result<CoreOutput, &'static str> {
+        if role == ScaleRole::Cup {
+            if self.shot_started.is_some() {
+                return Err(PICK_REFUSED_SHOT);
+            }
+            if self.hot_water_pouring() {
+                return Err(PICK_REFUSED_HOT_WATER);
+            }
+        }
+        if !scale_up || self.read_only {
+            return Err(PICK_REFUSED_NO_SCALE);
+        }
+        if id.is_some_and(|id| !self.containers.iter().any(|c| c.id == id && c.is_live())) {
+            return Err(PICK_REFUSED_UNKNOWN);
+        }
+        Ok(self.pick_container(role, id))
+    }
+}
+
+/// The question a vessel asks is answered on the hub: this remote can't pick.
 const ON_THE_HUB: &str = "pick it on the hub";
 
 /// The hub's vessel as a remote draws it: [`vessel_readout`] on the remote's
-/// own reading, but for the words that ask for a pick.
+/// own reading, but for the words that ask for a pick it can't make.
 #[must_use]
 pub fn relayed_vessel_readout(input: &RelayedVesselInput) -> Option<VesselReadout> {
     let v = &input.vessel;
@@ -99,7 +148,7 @@ pub fn relayed_vessel_readout(input: &RelayedVesselInput) -> Option<VesselReadou
         busy: input.busy,
         unit: input.unit,
     })?;
-    if v.container.is_none() || drawn.line == SWITCH_LINE {
+    if !input.can_pick && (v.container.is_none() || drawn.line == SWITCH_LINE) {
         drawn.line = ON_THE_HUB.to_owned();
     }
     Some(drawn)
@@ -157,12 +206,21 @@ mod tests {
 
     /// Through the wire, as a remote gets it.
     fn on_remote(hub: &VesselReadoutInput, raw_g: Option<f32>) -> Option<VesselReadout> {
+        remote_that(true, hub, raw_g)
+    }
+
+    fn remote_that(
+        can_pick: bool,
+        hub: &VesselReadoutInput,
+        raw_g: Option<f32>,
+    ) -> Option<VesselReadout> {
         let sent = serde_json::to_string(&relayed_vessel(hub)?).unwrap();
         relayed_vessel_readout(&RelayedVesselInput {
             scale: hub.scale,
             vessel: serde_json::from_str(&sent).unwrap(),
             raw_g,
             busy: hub.busy,
+            can_pick,
             unit: hub.unit,
         })
     }
@@ -204,13 +262,15 @@ mod tests {
         busy.busy = true;
         for hub in [&unknown, &two] {
             let mut drawn = vessel_readout(hub).unwrap();
-            let mut remote = on_remote(hub, hub.raw_g).unwrap();
+            let mut remote = remote_that(false, hub, hub.raw_g).unwrap();
             assert_eq!(remote.line, "pick it on the hub");
             remote.line.clone_from(&drawn.line);
             drawn.grams = remote.grams;
             assert_eq!(remote, drawn);
         }
         for hub in [
+            unknown,
+            two,
             on(226.3, Some(0.0)),
             on(0.0, None),
             milk,

@@ -76,6 +76,10 @@ interface MachineActions {
     /** Tare the dose scale: the core's `tare_dose_scale` (#667). */
     fun applyTareDoseScale()
 
+    /** A remote's pick of the container on [role]'s scale, null for none
+     *  (#677): the core's `hub_pick_container`, refused with its reason. */
+    fun applyContainerPick(role: coffee.crema.core.ScaleRole, containerId: String?): CommandOutcome
+
     /** A new hot-water dose on the device holding the machine: store it,
      *  push it to the core, show it to remotes. */
     fun applyHotWaterDose(dose: coffee.crema.core.HotWaterDose)
@@ -185,6 +189,7 @@ class LocalMachine(
         MachineCommand.CancelMaintenance -> accepted { actions.applyCancelMaintenance() }
         MachineCommand.TareScale -> accepted { actions.applyTareScale() }
         MachineCommand.TareDoseScale -> accepted { actions.applyTareDoseScale() }
+        is MachineCommand.PickContainer -> actions.applyContainerPick(cmd.role, cmd.containerId)
         // Its answer takes a moment: [execute] and [quickSave].
         is MachineCommand.QuickSave -> CommandOutcome.Refused("Save it in Brew")
         // Only a peer sends it, and its answer takes a moment: [pickRecipe].
@@ -257,7 +262,8 @@ class LocalMachine(
             }
         }
         MachineCommand.StartShot, is MachineCommand.StateRequest, MachineCommand.Wake, MachineCommand.CancelMaintenance,
-        MachineCommand.TareScale, MachineCommand.TareDoseScale, is MachineCommand.QuickSave, is MachineCommand.SetActiveRecipe,
+        // The hub's core checks a container itself.
+        MachineCommand.TareScale, MachineCommand.TareDoseScale, is MachineCommand.PickContainer, is MachineCommand.QuickSave, is MachineCommand.SetActiveRecipe,
         is MachineCommand.RecipeStep, is MachineCommand.EndRecipe, is MachineCommand.SetSteamStep, is MachineCommand.SetStopOnWeight,
         is MachineCommand.SetAutoTare, is MachineCommand.SetQc, is MachineCommand.SetGrind, is MachineCommand.AdjustCup,
         is MachineCommand.ResetCup -> null

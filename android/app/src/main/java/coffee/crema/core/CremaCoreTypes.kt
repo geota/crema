@@ -10974,6 +10974,9 @@ data class RelayedVesselInput (
 	val rawG: Float? = null,
 	/// A shot or hot water runs on this scale.
 	val busy: Boolean? = null,
+	/// This remote can pick a container: not view-only, on a hub that takes
+	/// its picks.
+	val canPick: Boolean? = null,
 	/// The remote's own weight unit: `grams` or `ounces`.
 	val unit: String? = null
 )

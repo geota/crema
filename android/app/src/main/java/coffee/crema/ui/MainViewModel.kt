@@ -1545,6 +1545,7 @@ class MainViewModel @JvmOverloads constructor(
         override fun applyCancelMaintenance() = session.applyCancelMaintenance()
         override fun applyTareScale() = scaleController.applyTareScale()
         override fun applyTareDoseScale() = scaleController.applyTareDoseScale()
+        override fun applyContainerPick(role: coffee.crema.core.ScaleRole, containerId: String?) = scaleController.applyContainerPick(role, containerId)
         override fun applyHotWaterDose(dose: coffee.crema.core.HotWaterDose) = machineConfig.applyHotWaterDose(dose)
         override fun showConfig(cmd: MachineCommand.Config) = machineConfig.showConfig(cmd)
         override fun commitConfig(cmd: MachineCommand.Config, relayed: Boolean) = machineConfig.commitConfig(cmd, relayed).also {
@@ -2543,7 +2544,11 @@ class MainViewModel @JvmOverloads constructor(
         viewModelScope.launch {
             _ui.state.map { it.containers }
                 .distinctUntilChanged { a, b -> a === b }
-                .collect { scaleController.pushContainers(it.withTombstones()) }
+                .collect {
+                    scaleController.pushContainers(it.withTombstones())
+                    // …and a hub's remotes pick from them (#677).
+                    if (_ui.value.multiDevice.proxyRole == "primary") proxy.pushConfig()
+                }
         }
         // A scale that's gone took its vessel with it, unreported (#670).
         viewModelScope.launch {
@@ -6598,8 +6603,11 @@ class MainViewModel @JvmOverloads constructor(
     /** Say why a tap on the weight sent no tare: a shot, or hot water. */
     fun sayTareRefused() = scaleController.sayTareRefused(hotWater = ui.value.machineStateName == coffee.crema.core.MachineState.HotWater)
 
-    /** Pick the vessel on [role]'s scale by hand, or none with null (#670). */
-    fun pickContainer(role: coffee.crema.core.ScaleRole, containerId: String?) = scaleController.pickContainer(role, containerId)
+    /** Pick the vessel on [role]'s scale by hand, or none with null (#670). A remote asks its
+     *  hub, and shows the pick once the hub sends it (#677). */
+    fun pickContainer(role: coffee.crema.core.ScaleRole, containerId: String?) =
+        if (_ui.value.vesselsHere) scaleController.pickContainer(role, containerId)
+        else machine.execute(MachineCommand.PickContainer(role, containerId))
 
     /** The steady weight on [role]'s scale, grams, or null while it moves (#670). */
     fun steadyWeightG(role: coffee.crema.core.ScaleRole): Float? = scaleController.steadyWeightG(role)
