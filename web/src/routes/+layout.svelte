@@ -57,6 +57,7 @@
 	import Screensaver from '#lib/shell/Screensaver.svelte';
 	import { getScreensaver, saverBusyInput, tapSaver } from '#lib/saver/saver.svelte.js';
 	import { getSaverPrefs } from '#lib/saver/prefs.svelte.js';
+	import { getSaverWeather } from '#lib/saver/weather.svelte.js';
 	import { getSaverPhotoLibrary, screenLongEdge } from '#lib/saver/photo-library.svelte.js';
 	import { saverBeanLine, saverBusy, saverStatusLines } from '#lib/saver/rules.js';
 	import { lastShotText, saverSnapshotOf, type SaverOverlayData } from '#lib/saver/overlay.js';
@@ -73,7 +74,7 @@
 	import { getSettingsStore } from '#lib/settings/index.js';
 	import { getMqttRuntime } from '#lib/mqtt/runtime.svelte.js';
 	import { installServiceWorker, type Handle as ServiceWorkerHandle } from '#lib/pwa/register.js';
-	import { canReloadNow, reloadInputsOf, type ReloadInputs } from '#lib/pwa/update-gate.js';
+	import { canReloadNow, reloadDeferredLine, reloadInputsOf, type ReloadInputs } from '#lib/pwa/update-gate.js';
 	import CoreLoadFailed from '#lib/shell/CoreLoadFailed.svelte';
 	import OpenElsewhere from '#lib/shell/OpenElsewhere.svelte';
 	import { OpenElsewhereError } from '#lib/state/boot-admission.js';
@@ -97,6 +98,8 @@
 	/** The web screensaver (SS3, #841). */
 	const saver = getScreensaver();
 	const saverPrefs = getSaverPrefs();
+	// Made here, not in the card's `$derived`: one that makes a store doesn't follow it.
+	const saverWeather = getSaverWeather();
 	afterNavigate(() => displayClock.activity());
 
 	let app = $state<CremaApp | null>(null);
@@ -184,7 +187,7 @@
 				},
 				// Tapped mid-shot (or mid-steam): not now; offered again once idle.
 				onDeferred: () =>
-					toast.info('The machine is busy — the update will be offered again once it is idle.', 6000)
+					toast.info(reloadDeferredLine('update', recipeChangesWaiting()), 6000)
 			});
 		}
 		// Web Bluetooth is Chromium-only. The app still loads on Firefox / Safari /
@@ -347,7 +350,7 @@
 	/** The card's lines at a wall-clock time. */
 	function saverOverlay(wallMs: number): SaverOverlayData {
 		const a = app;
-		if (!a) return { machine: [], bean: null, lastShot: null };
+		if (!a) return { machine: [], bean: null, lastShot: null, weather: null };
 		const prefs = getSettingsStore().current;
 		const snap = a.state.current;
 		let maintenance = null;
@@ -359,7 +362,8 @@
 		return {
 			machine: saverStatusLines(saverSnapshotOf(snap, prefs.wakeMachineWithSaver, maintenance, wallMs), snap.timeToReady),
 			bean: saverBeanLine(getBeanStore().activeBean, getBrewContext().dose, wallMs),
-			lastShot: lastShotText(snap.completedShot, prefs.weightUnit, Date.now(), performance.now())
+			lastShot: lastShotText(snap.completedShot, prefs.weightUnit, Date.now(), performance.now()),
+			weather: saverWeather.line(prefs.tempUnit)
 		};
 	}
 
@@ -501,6 +505,7 @@
 			photos={saverPrefs.current.background === 'photos' ? getSaverPhotoLibrary() : null}
 			edge={screenLongEdge()}
 			onTap={onSaverTap}
+			keepWeather={(place) => saverWeather.keepFresh(place)}
 		/>
 	{/if}
 {/if}

@@ -14,6 +14,7 @@
 	import StSelect from './StSelect.svelte';
 	import StStepper from './StStepper.svelte';
 	import SaverPhotoRows from './SaverPhotoRows.svelte';
+	import SaverWeatherRow from './SaverWeatherRow.svelte';
 	import { settingCopy } from '#lib/core/setting-copy.js';
 
 	const settings = getSettingsStore();
@@ -184,6 +185,7 @@
 		<StToggle on={p.machineOn} onChange={(v) => saverPrefs.update({ machineOn: v })} label="Machine" />
 	{/snippet}
 </StRow>
+<SaverWeatherRow />
 <StRow title="Beans" sub="The active bag: days off roast, its freshness and shots left.">
 	{#snippet control()}
 		<StToggle on={p.beansOn} onChange={(v) => saverPrefs.update({ beansOn: v })} label="Beans" />

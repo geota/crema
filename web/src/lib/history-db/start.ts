@@ -30,6 +30,12 @@ export const HISTORY_FLIP_ENABLED = true;
 
 let client: HistoryDbClient | null = null;
 
+let moved: (client: HistoryDbClient) => void = () => {};
+/** `f` gets the client of the new file after a recovery, before the history store does (#1375). */
+export function onHistoryDbMoved(f: (client: HistoryDbClient) => void): void {
+	moved = f;
+}
+
 function supported(): boolean {
 	return (
 		typeof Worker !== 'undefined' &&
@@ -176,6 +182,7 @@ export async function restageHistoryDb(generation: number): Promise<Stage2> {
 	client = clientFor(choice);
 	client.start();
 	booting = Promise.resolve({ client, choice });
+	moved(client);
 	return {
 		client,
 		details: idbDetails(new HistoryDb({ expectExisting: () => true }), { bump: false }),
