@@ -54,7 +54,7 @@
 	import SteamRunCard from '#lib/components/steam/SteamRunCard.svelte';
 	import SteamStepCard from '#lib/components/steam/SteamStepCard.svelte';
 	import type { VesselReadout } from '#lib/scale/vessel.js';
-	import { stepCard } from '#lib/steam/copy.js';
+	import { stepCard, stepMilkG } from '#lib/steam/copy.js';
 	import { jugName } from '#lib/steam/jug.js';
 	import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
 
@@ -123,11 +123,15 @@
 	/** The scale the tile shows: on a Steam step the one the milk is on. */
 	const tileOnDose = $derived(steamDetail && steam ? steam.onDose : runOnDose);
 	const weightM = $derived(tileOnDose ? doseM : convertWeight(connected ? weightG : null, prefs.weightUnit));
-	const targetM = $derived(convertWeight(current?.target?.g ?? steamDetail?.milkG ?? null, prefs.weightUnit));
 	const steamMilk = getSteamMilkStore();
+	/** The Steam step in this cup: what was set for it, and its time. */
+	const steamStep = $derived(steamDetail && steamMilk.view?.step?.stepId === current?.id ? (steamMilk.view?.step ?? null) : null);
+	/** The milk it asks for in this cup, grams. */
+	const askedG = $derived(steamDetail && steamStep ? stepMilkG(steamStep, steamDetail) : steamDetail?.milkG);
+	const targetM = $derived(convertWeight(current?.target?.g ?? askedG ?? null, prefs.weightUnit));
 	const steamCard = $derived.by(() => {
-		const step = steamMilk.view?.step;
-		if (!steamDetail || !step || step.stepId !== current?.id) return null;
+		if (!steamDetail || !steamStep) return null;
+		const step = steamStep;
 		return stepCard(step, steamDetail, {
 			jug: jugName(step.containerId ?? steamDetail.vesselId),
 			scale: connected || dose?.connected === true,
@@ -330,7 +334,7 @@
 				color="var(--tel-weight)"
 				dimmed={jugTile?.muted ?? false}
 				note={jugTile?.muted ? jugTile.line : null}
-				target={(current?.target || steamDetail?.milkG != null) && run.live ? targetM.value : undefined}
+				target={(current?.target || askedG != null) && run.live ? targetM.value : undefined}
 				secondaryLabel="FLOW"
 				secondaryValue={flowVal}
 				secondaryUnit="g/s"
@@ -355,7 +359,7 @@
 						{#if steamDetail && steam?.run}
 							{@render steaming()}
 						{:else if steamCard && steam}
-							<SteamStepCard card={steamCard} poured={(steamMilk.view?.milkG ?? 0) / (steamDetail?.milkG || 1)} groupHead={steam.groupHead} onCalibrate={steamMilk.openSheet} />
+							<SteamStepCard card={steamCard} poured={(steamMilk.view?.milkG ?? 0) / (askedG || 1)} groupHead={steam.groupHead} onCalibrate={steamMilk.openSheet} />
 						{:else if stepCountsDown && run.stepClockMs != null}
 							<div class="rr-clock">{countdown(run.stepClockMs)} <span class="rr-clock-unit">left</span></div>
 						{:else if current.primary && !blind}

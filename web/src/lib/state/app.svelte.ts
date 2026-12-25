@@ -91,7 +91,7 @@ import {
 	type StoredShot
 } from '#lib/history/index.js';
 import { captureContext, commitShotCompletion, prepareOrdinaryShot, recipeShotPresenter, type ShotCompletedEvent, type ShotCompletionContext } from '#lib/history/shot-persistence.js';
-import { RecipeCaptureCoordinator, type RecipeHandInput, type RecipeHandResult, type RecipeRefusal } from '#lib/history/recipe-capture.js';
+import { RecipeCaptureCoordinator, type RecipeHandInput, type RecipeHandResult, type RecipeRefusal, type SteamSetTo } from '#lib/history/recipe-capture.js';
 import { recipeChangesHeld, requireLocalRecipeWriterAdmission } from '#lib/history-db/recipe-capture.js';
 import { runWeighsOn } from '#lib/brew/recipe-scale.js';
 import { bootHistoryDb } from '#lib/history-db/start.js';
@@ -1486,6 +1486,7 @@ export class CremaApp {
 			this.applyCoreOutput(answer.output);
 			if (answer.verdict.kind === 'allowed') make();
 		} finally {
+			void getSteamMilkStore().runChanged();
 			recipe.wake();
 			this.#syncLocalRecipeTick();
 		}
@@ -1547,7 +1548,12 @@ export class CremaApp {
 	/** A tap on the recipe runner: the core answers it at once. */
 	#recipeTap(tap: (recipe: RecipeCaptureCoordinator) => string | null): Promise<string | null> {
 		if (!this.localRecipe) return Promise.reject(new Error('Local attributed recipes are disabled'));
-		return this.#queueRecipe(() => tap(this.localRecipe!));
+		return this.#queueRecipe(() => {
+			const refused = tap(this.localRecipe!);
+			// The Steam card's step is the run's, and a tap sends no event for it.
+			void getSteamMilkStore().runChanged();
+			return refused;
+		});
 	}
 
 	/** Explicit local recipe actions, the runner's (`RecipeRun`). Arm a recipe;
@@ -1584,6 +1590,15 @@ export class CremaApp {
 	/** Back, Redo or Mark done; the core's refusal (it changed nothing) is returned as its message. */
 	localRecipeRunnerAction(action: RunAction): Promise<string | null> {
 		return this.#recipeTap((recipe) => this.#recipeAnswer(recipe.action(this.#recipeNow(), action)));
+	}
+
+	/**
+	 * Set Steam step `stepId` to other milk, or another time, for this cup;
+	 * `null` goes back to the recipe's (#1207). Never the person's own steam
+	 * time. The core's refusal changed nothing and is returned as its message.
+	 */
+	setSteamStep(runId: string, stepId: string, set: SteamSetTo | null): Promise<string | null> {
+		return this.#recipeTap((recipe) => this.#recipeAnswer(recipe.setSteamStep(this.#recipeNow(), runId, stepId, set)));
 	}
 
 	/** Take a shot out of the run; the core's refusal (it changed nothing) is returned as its message. */
