@@ -4933,7 +4933,7 @@ export async function createLocalRecipeApp(runtime: AppRuntime | null = null): P
 	recipe.onRefused = (line) => { toast.error(line); };
 	try {
 		// Recovered, then the idempotent load migration with no ordinary
-		// library writer (another tab's bag debit) between its read of the
+		// library writer (a bag's debit) between its read of the
 		// library and its replacement; then the recipe route opens. While
 		// nothing waits to be written, this page's ordinary writers are
 		// admitted (1c).

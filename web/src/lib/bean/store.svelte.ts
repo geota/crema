@@ -20,7 +20,6 @@
 
 import { getSettingsStore } from '#lib/settings/store.svelte.js';
 import {
-	followOtherTabs,
 	storeHealth,
 	hasKeptAside,
 	isIdOrNull,
@@ -108,13 +107,13 @@ export const ACTIVE_GRINDER_KEY = 'crema.grinders.activeId.v1';
 /** The pre-library single-bean key — read once for migration, then untouched. */
 const LEGACY_KEY = 'crema.bean.current.v1';
 /**
- * The first uploads running in any tab (save-boundaries follow-up 58): bag id
- * → when its POST started (unix ms). A delete in another tab reads it, so it
- * keeps a tombstone as this tab's own mark makes it. Raw localStorage, best
- * effort: it holds no user data, and a tab's own mark still holds without it.
+ * The first uploads running (save-boundaries follow-up 58): bag id → when its
+ * POST started (unix ms). A delete after a reload mid-POST reads it, so it
+ * keeps a tombstone as the page's own mark makes it. Raw localStorage, best
+ * effort: it holds no user data, and the page's own mark holds without it.
  */
 const FIRST_UPLOADS_KEY = 'crema.beans.firstUploads.v1';
-/** A mark older than this was left by a tab closed mid-POST: far past any request's timeout. */
+/** A mark older than this was left by a page closed mid-POST: far past any request's timeout. */
 const FIRST_UPLOAD_STALE_MS = 10 * 60_000;
 
 function readFirstUploads(now: number): Record<string, number> {
@@ -137,7 +136,7 @@ function writeFirstUploads(marks: Record<string, number>): void {
 		if (Object.keys(marks).length === 0) globalThis.localStorage?.removeItem(FIRST_UPLOADS_KEY);
 		else globalThis.localStorage?.setItem(FIRST_UPLOADS_KEY, JSON.stringify(marks));
 	} catch {
-		// Storage full or blocked: this tab's own mark still holds.
+		// Storage full or blocked: this page's own mark still holds.
 	}
 }
 
@@ -317,8 +316,8 @@ export class BeanLibraryStore {
 	);
 	/**
 	 * Bags whose first Visualizer upload (the POST that binds them) is running
-	 * in this tab: a delete meanwhile leaves a tombstone (#488 follow-up 41).
-	 * Shared with other tabs through {@link FIRST_UPLOADS_KEY}.
+	 * in this page: a delete meanwhile leaves a tombstone (#488 follow-up 41).
+	 * Kept across a reload in {@link FIRST_UPLOADS_KEY}.
 	 */
 	private readonly firstUploads = new Set<string>();
 	/**
@@ -341,24 +340,9 @@ export class BeanLibraryStore {
 	/** The library was stored with this id for the first time. */
 	onBagsStored: (id: string) => void = () => {};
 
-	/** Whether bag `id`'s first upload is running, in this tab or another. */
+	/** Whether bag `id`'s first upload is running, started by this page or the one before a reload. */
 	private firstUploadRunning(id: string): boolean {
 		return this.firstUploads.has(id) || id in readFirstUploads(Date.now());
-	}
-
-	constructor() {
-		// Another tab's debit or edit is taken, not written back over (#333).
-		followOtherTabs(LIBRARY_KEY, isLibraryEnvelope, (v) => {
-			const before = this.beans;
-			this.envelope = this.withHeld(libraryOf(v as LibraryEnvelope));
-			this.noteBags(before);
-		});
-		followOtherTabs(ACTIVE_KEY, isIdOrNull, (v) => {
-			this.activeId = v as string | null;
-		});
-		followOtherTabs(ACTIVE_GRINDER_KEY, isIdOrNull, (v) => {
-			this.activeGrinderPtr = v as string | null;
-		});
 	}
 
 	// ── Reads ────────────────────────────────────────────────────────

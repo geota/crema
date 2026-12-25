@@ -10,7 +10,7 @@
  * document (it would write an empty one over it), and one that can't be read
  * is kept aside. Device-local: no backup carries it.
  */
-import { followOtherTabs, isJsonObject, readStore, writeStore } from '#lib/utils/storage.js';
+import { isJsonObject, readStore, writeStore } from '#lib/utils/storage.js';
 
 /** localStorage key for the persisted document. */
 export const STEAM_CALIBRATION_KEY = 'crema.steam-calibration.v1';
@@ -25,8 +25,6 @@ export interface SteamCalibrationCore {
 
 /** Whether a core holds the stored document, and its panic-reset count then. */
 let seeded: { core: SteamCalibrationCore; recoveries: number } | null = null;
-/** Stops following other tabs' saves. */
-let unfollow: (() => void) | null = null;
 
 const recoveries = (core: SteamCalibrationCore): number => core.panicRecoveries?.() ?? 0;
 const holdsTheSeed = (core: SteamCalibrationCore): boolean =>
@@ -43,10 +41,6 @@ async function load(core: SteamCalibrationCore, value: unknown): Promise<void> {
 /** Seed the core from the stored document: at boot, and after a panic reset. */
 export async function seedSteamCalibration(core: SteamCalibrationCore): Promise<void> {
 	const stored = readStore<Record<string, unknown>>(STEAM_CALIBRATION_KEY, { what: 'steam calibration', valid: isJsonObject });
-	// Another tab saved: this tab's core takes it, so a tab that gets the DE1
-	// later never saves an older document over the other's points.
-	unfollow?.();
-	unfollow = followOtherTabs(STEAM_CALIBRATION_KEY, isJsonObject, (value) => void load(core, value).catch(() => undefined));
 	// An unreadable store stays as it is: its saves are refused by key.
 	await load(core, stored.kind === 'loaded' ? stored.value : null);
 }
@@ -65,6 +59,4 @@ export async function saveSteamCalibration(core: SteamCalibrationCore): Promise<
 /** Test seam: forget the seed, as a fresh page load does. */
 export function resetSteamCalibrationStoreForTest(): void {
 	seeded = null;
-	unfollow?.();
-	unfollow = null;
 }
