@@ -554,7 +554,7 @@ mod tests {
             .as_deref(),
             Some("steam time out of range: 121.0")
         );
-        assert_eq!(relay_command_methods().len(), 18);
+        assert_eq!(relay_command_methods().len(), 19);
         assert_eq!(relay_machine_states().len(), 8);
     }
 }
