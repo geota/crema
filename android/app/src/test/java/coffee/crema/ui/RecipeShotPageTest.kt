@@ -2,6 +2,7 @@ package coffee.crema.ui
 
 import android.app.Application
 import android.os.SystemClock
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -15,6 +16,7 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelStore
@@ -275,6 +277,28 @@ class RecipeShotPageTest {
         pour()
         assertTrue(!there("recipe-shot-steps") && there("recipe-run-ready"))
     }
+
+    private fun armedByHub(phone: Boolean) {
+        brew(phone) { shot -> listOf(shot("s_shot0001", 31), hand("s_serve001", "Serve")) }
+        assertTrue(!there("recipe-armed-over"))
+        VmHarness.idleUntil("armed") { VmHarness.onMain("the hub's recipe") { vm.mqttPort.armRecipe(id) { true } } == null }
+        compose.waitForIdle()
+        assertTrue(there("recipe-run-ready") && there("recipe-armed-over"))
+        seen("Armed over MQTT")
+        assertTrue(compose.onAllNodesWithText("Pour to start", substring = true).fetchSemanticsNodes().isEmpty(), "no pour starts it")
+        compose.onNodeWithTag("recipe-armed-undo").performSemanticsAction(SemanticsActions.OnClick)
+        settle()
+        compose.waitForIdle()
+        assertTrue(!there("recipe-armed-over"))
+        assertTrue(!run.armedOrLive && !ui.shotStarting)
+    }
+
+    @Test
+    fun `a recipe a hub armed says so, with an Undo, on the tablet`() = armedByHub(phone = false)
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp-port")
+    fun `a recipe a hub armed says so, with an Undo, on the phone`() = armedByHub(phone = true)
 
     /** The curve is the run's own shot's, whatever its step says. */
     @Test

@@ -102,7 +102,7 @@ class MqttControllerTest {
         val picked = mutableListOf<String>()
 
         /** Run as a pick reaches its turn. */
-        var atPick: () -> Unit = {}
+        var atPick: suspend () -> Unit = {}
 
         override fun menus() = MqttMenus(profiles = pins, recipes = emptyList())
 
@@ -287,7 +287,10 @@ class MqttControllerTest {
         runCurrent()
         assertEquals(listOf("recipe:white"), r.port.armed)
 
-        r.port.atPick = { r.controller.update { it.copy(publish = it.publish.copy(commands = false)) } }
+        r.port.atPick = {
+            r.controller.update { it.copy(publish = it.publish.copy(commands = false)) }
+            kotlinx.coroutines.yield()
+        }
         r.clients.single().events.onMessage("de1-a/recipe/set", "Placeholder White".toByteArray(), retained = false)
         runCurrent()
         assertEquals(listOf("recipe:white"), r.port.armed, "nothing more")

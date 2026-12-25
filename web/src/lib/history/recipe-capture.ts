@@ -1,6 +1,6 @@
 import { RecipeShotHandoff, recipeEntrySessionCaptureJson, recipeEntryUnownedJson, recipeStillSaving, shotEffectsJson, type CremaBridge } from '#lib/wasm/de1_wasm.js';
 import { ShotDisposition } from '#lib/core/crema-core.js';
-import type { CoreOutput, DeviceRole, PickRequest, PickVerdict, RecipeFacts, RecipeRunView, RunAction, RunNow, ShotCaptureContext, ShotEffects } from '#lib/core/crema-core.js';
+import type { CoreOutput, DeviceRole, HeadlessSource, PickRequest, PickVerdict, RecipeFacts, RecipeRunView, RecipeStatus, RunAction, RunNow, ShotCaptureContext, ShotEffects } from '#lib/core/crema-core.js';
 import type { BeanLibraryStore } from '#lib/bean/store.svelte.js';
 import type { HistoryDbClient } from '#lib/history-db/client.js';
 import {
@@ -17,7 +17,7 @@ import { HistoryBags, isBagsNotReady, waitingDebits } from './history-bags.js';
 type At = RunNow;
 export type RecipeCore = Pick<CremaBridge, 'recipe_attributed_active' | 'recipe_set_local_capture' | 'panic_recoveries' | 'recipe_pending_kind' | 'recipe_pending_capture' | 'recipe_pending_head_id' | 'recipe_run_view_json' |
 	'recipe_open_route_json' | 'recipe_reopen_route_json' | 'recipe_refused_line' | 'recipe_waiting' | 'recipe_set_saves_failing' |
-	'recipe_arm_local_outcome_json' | 'recipe_checkpoint_local_json' | 'recipe_hand_input_outcome_json' | 'recipe_action_outcome_json' | 'recipe_set_steam_step_json' | 'commit_pick_json' | 'recipe_detach_local_outcome_json' | 'recipe_keep_discard_json' |
+	'recipe_arm_local_outcome_json' | 'recipe_arm_headless_json' | 'recipe_status_json' | 'recipe_checkpoint_local_json' | 'recipe_hand_input_outcome_json' | 'recipe_action_outcome_json' | 'recipe_set_steam_step_json' | 'commit_pick_json' | 'recipe_detach_local_outcome_json' | 'recipe_keep_discard_json' |
 	'recipe_head_entry_json' | 'recipe_ack_entry_json' | 'recipe_head_companion_json' | 'recipe_ack_pair_json'>;
 export type RecipeHandInput = { kind: 'action'; action: RunAction } | { kind: 'reading'; role: DeviceRole; weightG: number; flowGS?: number } | { kind: 'tick' };
 /** What a Steam step is set to for one cup (`SteamSetTo`): grams of milk or seconds. */
@@ -200,6 +200,8 @@ export class RecipeCaptureCoordinator {
 	afterRound: () => void = () => {};
 
 	get attributed(): boolean { return this.core.recipe_attributed_active(); }
+	/** The recipe armed or in progress, and the last one that closed, as MQTT publishes them. */
+	get status(): RecipeStatus { return JSON.parse(this.core.recipe_status_json()) as RecipeStatus; }
 	get view(): RecipeRunView | null { return JSON.parse(this.core.recipe_run_view_json()) as RecipeRunView | null; }
 	/** Whether this page holds its ordinary admission now. */
 	get holdingIdle(): boolean { return this.#shared !== null; }
@@ -207,9 +209,14 @@ export class RecipeCaptureCoordinator {
 	// ── The core's inputs: answered at once ────────────────────────────────
 
 	/** `shotProfiles`: each Shot step's profile body by step id, frozen at arm (§3.5); a Start on a Shot step without one is refused.
-	 * The core's expected refusal (a shot still settling, a recipe already running, saves that keep failing) changed nothing: it is only a message. */
-	arm(at: At, recipeJson: string, arm: unknown, validation: RecipeFacts, shotProfiles: Record<string, unknown> = {}): RecipeRefusal | null {
-		return this.#refusedNow(JSON.parse(this.core.recipe_arm_local_outcome_json(JSON.stringify({ at, recipe: JSON.parse(recipeJson), arm, validation, shotProfiles }))) as RecipeRefusal | null);
+	 * The core's expected refusal (a shot still settling, a recipe already running, saves that keep failing) changed nothing: it is only a message.
+	 * `source`: a headless one, which goes through the core's arm-only entry (§3.8). */
+	arm(at: At, recipeJson: string, arm: unknown, validation: RecipeFacts, shotProfiles: Record<string, unknown> = {}, source?: HeadlessSource): RecipeRefusal | null {
+		const request = { at, recipe: JSON.parse(recipeJson), arm, validation, shotProfiles };
+		const answer = source == null
+			? this.core.recipe_arm_local_outcome_json(JSON.stringify(request))
+			: this.core.recipe_arm_headless_json(JSON.stringify({ ...request, source }));
+		return this.#refusedNow(JSON.parse(answer) as RecipeRefusal | null);
 	}
 
 	checkpoint(at: At): void { this.core.recipe_checkpoint_local_json(JSON.stringify({ at })); }

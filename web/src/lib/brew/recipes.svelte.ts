@@ -27,7 +27,7 @@ import type {
 	StoreLoadNotes
 } from '#lib/core/crema-core.js';
 import { BrewStepKind, PickerLayout, PickerRole, StepAdvance } from '#lib/core/crema-core.js';
-import type { RecipeLibraryQuery, RecipeLibraryView, RecipePickerView, RunDetailRecipe } from '#lib/core/crema-core.js';
+import type { RecipeLibraryQuery, RecipeLibraryView, RecipePickerView, RecipeSummary, RunDetailRecipe } from '#lib/core/crema-core.js';
 import {
 	isJsonObject,
 	noteStoreHealth,
@@ -353,6 +353,15 @@ export class RecipeStore {
 	get libraryRows(): readonly RecipeRow[] {
 		return this.rows;
 	}
+
+	/** The recipes a home automation hub can arm: the pinned ones that need the DE1, as the core's `recipe_menu` lists them. */
+	readonly hubMenu: readonly RecipeSummary[] = $derived.by(() => {
+		try {
+			return call<RecipeSummary[]>('recipe_menu', { records: this.rows });
+		} catch {
+			return [];
+		}
+	});
 
 	/** Built-in id → when it was last used on this device. */
 	get builtinLastUsedAt(): Readonly<Record<string, number>> {

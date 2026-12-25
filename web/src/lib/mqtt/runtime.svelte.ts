@@ -22,6 +22,9 @@ import type { CremaApp } from '#lib/state/index.js';
 import { waterTankMl, waterTankPercent } from '#lib/state/ui-state.svelte.js';
 import { getBeanStore } from '#lib/bean/store.svelte.js';
 import { pickProfileForHub } from '#lib/brew/load-verdict.js';
+import { armRecipeForHub } from '#lib/brew/hub-recipe.svelte.js';
+import { getRecipeStore } from '#lib/brew/recipes.svelte.js';
+import { bootedRecipeApp } from '#lib/state/app-boot.svelte.js';
 import { getProfileStore } from '#lib/profiles/index.js';
 import { getMaintenanceStore } from '#lib/maintenance/store.svelte.js';
 import { decentModelName } from '#lib/decent/shot-record.js';
@@ -253,6 +256,7 @@ export class MqttRuntime {
 					nowMs,
 					firmwareUpdate: app.firmware.running || app.firmware.holdsLink,
 					bean: getBeanStore().activeBean?.name ?? null,
+					recipe: bootedRecipeApp()?.recipeStatus() ?? null,
 					descaleDue: readout ? !readout.descaleOk : null,
 					filterDue: readout ? !readout.filterOk : null,
 					lastShot: this.#lastShot,
@@ -273,10 +277,13 @@ export class MqttRuntime {
 				};
 				return this.#machine;
 			},
-			pinned: () =>
-				getProfileStore()
+			menus: () => ({
+				profiles: getProfileStore()
 					.all.filter((p) => p.pinned)
 					.map((p) => ({ id: p.id, name: p.name, custom: p.source === 'custom' })),
+				// The stored recipes are the user's own: no built-in needs the DE1.
+				recipes: bootedRecipeApp() ? getRecipeStore().hubMenu.map((r) => ({ id: r.id, name: r.name, custom: true })) : []
+			}),
 			hasDe1: () => this.#app !== null && this.#bound(this.#app),
 			takenOver: () => {
 				this.#yielded = true;
@@ -289,7 +296,7 @@ export class MqttRuntime {
 				if (!this.#bound(app)) return "The DE1 isn't connected";
 				return runHubCommand(
 					command,
-					{ hubPower: (wake, authorized) => app.hubPower(wake, authorized), pickProfile: pickProfileForHub },
+					{ hubPower: (wake, authorized) => app.hubPower(wake, authorized), pickProfile: pickProfileForHub, armRecipe: armRecipeForHub },
 					this.#authority(app)
 				);
 			},

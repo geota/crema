@@ -907,6 +907,7 @@ fn a_retained_command_never_runs() {
         (&asleep, "power/set", "ON"),
         (&idle, "power/set", "OFF"),
         (&idle, "profile/set", "Other Profile"),
+        (&idle, "recipe/set", "Other Drink"),
         (&asleep, "power/set", "garbage"),
     ] {
         let topic = format!("crema/{ID}/{leaf}");
@@ -1480,6 +1481,28 @@ fn a_closed_recipe_is_told_once_and_never_late() {
     assert!(told.is_empty(), "once");
     let (told, _) = events(&memory, &with_recipe(closed("run:3", false)));
     assert_eq!(told[0]["type"], json!("recipe_ended"));
+}
+
+/// The broker keeps the state from before a restart or a lost connection:
+/// the first publish of the next one says what is armed now, or nothing, and
+/// the select shows no recipe that isn't.
+#[test]
+fn a_new_connection_says_what_is_really_armed() {
+    let gone = MqttInputs {
+        recipe: Some(RecipeStatus::default()),
+        ..inputs()
+    };
+    for (now, armed) in [(inputs(), json!("Example Drink")), (gone, Value::Null)] {
+        let out = mqtt_publications(&settings(), ID, &MqttMemory::default(), &now).unwrap();
+        let state = out
+            .publications
+            .iter()
+            .find(|p| p.topic.ends_with("/state"))
+            .expect("the state goes out at once");
+        assert!(state.retain);
+        let state: Value = serde_json::from_str(&state.payload).unwrap();
+        assert_eq!(state["recipe"], armed);
+    }
 }
 
 #[test]

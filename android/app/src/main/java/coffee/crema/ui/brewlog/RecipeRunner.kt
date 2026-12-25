@@ -248,13 +248,13 @@ internal fun readySteps(run: RecipeRunUi, recipeId: String, preview: () -> List<
 
 /**
  * The ready card's line: how an armed run starts, else nothing. On the dose
- * scale only a tap starts it, armed or not.
+ * scale only a tap starts it, armed or not, as when a hub armed it (#865).
  */
 internal fun readyNote(run: RecipeRunUi, recipeId: String, onDose: Boolean = false): String? {
     if (onDose) return "Tap Start when you pour"
     val view = run.view ?: return null
     if (view.runId == null || view.recipeId != recipeId || view.phase != RunPhase.Armed) return null
-    return view.startNote ?: "Pour to start, or tap Start"
+    return view.startNote ?: "Pour to start, or tap Start".takeIf { view.armedBy == null }
 }
 
 /** The runner's page: the steps beside the current step on a wide screen, stacked on a phone. */

@@ -40,13 +40,14 @@ let seq = 0;
  * Make the pick `request`, called `name`: `make` changes the selection, once
  * the core has allowed it and ended the run it leaves. Whether it was made;
  * `refused` is told what to finish when not. `undefined` on the facade,
- * whose old rules the caller keeps.
+ * whose old rules the caller keeps. `undoable`: offer an Undo of it.
  */
 export function recipeBootPick(
 	request: PickRequest,
 	name: string,
 	make: () => void,
-	refused: (message: string) => void = (message) => void toast.info(message)
+	refused: (message: string) => void = (message) => void toast.info(message),
+	undoable = true
 ): boolean | undefined {
 	const app = bootedRecipeApp();
 	if (!app) return undefined;
@@ -63,7 +64,7 @@ export function recipeBootPick(
 		return false;
 	}
 	// A parked run stays: nothing of it was left. A hub's pick has nobody here to undo it.
-	if (request.origin.kind !== 'headless' && gate.endsRun && runArmedOrLive(run)) {
+	if (undoable && request.origin.kind !== 'headless' && gate.endsRun && runArmedOrLive(run)) {
 		offer(runLive(run) ? `Ended “${run?.recipeName ?? ''}”` : `Picked “${name}”`, before, after(request, before));
 	}
 	return true;

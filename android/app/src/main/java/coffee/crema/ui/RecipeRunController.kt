@@ -88,13 +88,13 @@ internal class HeadlessArm(val source: coffee.crema.core.HeadlessSource, val ref
 data class FinishedRun(val card: DoneCard, val recipeName: String?, val totalMs: Long?)
 
 /**
- * The Done card after [view]: a run moving clears it; the core's new card
+ * The Done card after [view]: a run moving, or one a hub armed (#865), clears it; the core's new card
  * (a run id not shown yet) replaces it, with the total from [lastLive], the
  * last live view of that run; otherwise it stays, past the core's fade. A
  * card the person [closed] doesn't come back.
  */
 internal fun finishedAfter(shown: FinishedRun?, lastLive: RecipeRunView?, view: RecipeRunView?, nowWall: Long, closed: String? = null): FinishedRun? {
-    if (runLive(view)) return null
+    if (runLive(view) || (view?.phase == RunPhase.Armed && view.armedBy != null)) return null
     val card = view?.done ?: return shown
     if (card.runId == closed) return null
     if (shown?.card?.runId == card.runId) return shown.copy(card = card)

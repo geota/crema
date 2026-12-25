@@ -5,6 +5,7 @@ import coffee.crema.core.MqttBrokerCarry
 import coffee.crema.core.MqttSettings
 import coffee.crema.persist.SafeLoad
 import coffee.crema.persist.eraseStore
+import coffee.crema.persist.inSaveOrder
 import coffee.crema.persist.loadStore
 import coffee.crema.persist.saveStore
 import kotlinx.coroutines.Dispatchers
@@ -179,7 +180,7 @@ class MqttSettingsStore internal constructor(
     }
 
     override suspend fun erase(): Boolean = withContext(Dispatchers.IO) {
-        eraseStore(file).also { heldOff.noteSave(MqttShellSettings(), it) }
+        inSaveOrder(file) { eraseStore(file) }.also { heldOff.noteSave(MqttShellSettings(), it) }
     }
 
     internal companion object {
