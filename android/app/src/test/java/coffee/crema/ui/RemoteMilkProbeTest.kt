@@ -62,13 +62,15 @@ class RemoteMilkProbeTest {
         val vm = fixture.start()
         fixture.push(RemoteFixture.S.copy(milkProbe = warming))
         assertEquals(false to true, vm.ui.value.run { probeAsks to probeAllowed })
+        val cues = java.util.concurrent.CopyOnWriteArrayList<String>()
+        VmHarness.guidedBrew(vm).onCueForTest = { cues += it }
         vm.milkStop.allow(true)
         vm.milkStop.stopAt(50f)
         VmHarness.deliverCoreOutput(vm, """{"events":[{"type":"MilkProbe","content":{"view":{"status":"StopNow","path":"ObserveOnly","firmwarePending":false}}}],"commands":[]}""")
         VmHarness.drainCoreLane(vm)
         VmHarness.idle()
         assertEquals(coffee.crema.settings.MilkStopAnswer(), VmHarness.ownState(vm).milkStop.answer)
-        assertTrue(VmHarness.guidedBrew(vm).cuesForTest.isEmpty())
+        assertTrue(cues.isEmpty())
     }
 
     /** Both frames share the hub's counter: an older snapshot never undoes a newer update. */
