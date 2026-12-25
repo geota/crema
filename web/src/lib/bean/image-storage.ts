@@ -34,15 +34,20 @@ export function draftRefForBean(beanId: string, nowMs = Date.now()): string {
 	return `${refForBean(beanId)}#${nowMs.toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 }
 
-const REF_PREFIX = refForBean('');
-
 /**
- * The key a bag's photo is kept under here. Android's backup names its own
- * file (`file:bean-image:<id>`), and a bag keeps the ref it was restored with;
- * the restore puts every photo under {@link refForBean}.
+ * The key `bean`'s photo is under among the stored `keys`, or `null`: its
+ * `imageRef`. A bag restored before the restore set that reference itself can
+ * still carry another device's (Android's `file:bean-image:<id>`), which is
+ * never a key here; its photo is under its own key ({@link refForBean}).
+ * Another browser's `idb:` reference looks like one of ours, so that one is
+ * not taken for the bag's own key: an older photo could be there.
  */
-export function storedRef(ref: string): string {
-	return ref.startsWith(REF_PREFIX) ? ref : refForBean(ref.replace(/^(?:file:)?bean-image:/, ''));
+export function photoKey(bean: { id: string; imageRef: string | null }, keys: ReadonlySet<string>): string | null {
+	const ref = bean.imageRef;
+	if (!ref) return null;
+	if (keys.has(ref)) return ref;
+	const own = refForBean(bean.id);
+	return !ref.startsWith(refForBean('')) && keys.has(own) ? own : null;
 }
 
 /** Open (or create / upgrade) the bean-images database. */
@@ -109,27 +114,19 @@ export class BeanImageStore {
 		return ref;
 	}
 
-	/**
-	 * Fetch the image blob a bag's `imageRef` names, or `null` if none stored.
-	 * Every reader comes through here, so a bag restored from Android, or with
-	 * a ref from another browser's bag editor ({@link draftRefForBean}), finds
-	 * the photo the restore put under {@link refForBean}.
-	 */
+	/** Fetch the image blob, or `null` if none stored. */
 	async get(ref: string): Promise<Blob | null> {
 		const db = await this.getDb();
-		const images = db.transaction(STORE, 'readonly').objectStore(STORE);
-		const key = storedRef(ref);
-		const v = await reqp<Blob | undefined>(images.get(key));
-		if (v) return v;
-		const draft = key.lastIndexOf('#');
-		return draft < 0 ? null : ((await reqp<Blob | undefined>(images.get(key.slice(0, draft)))) ?? null);
+		const tx = db.transaction(STORE, 'readonly');
+		const v = await reqp<Blob | undefined>(tx.objectStore(STORE).get(ref));
+		return v ?? null;
 	}
 
-	/** Drop the image under `ref`'s own key, never the one a draft ref falls back to. */
+	/** Drop one bean's image. */
 	async delete(ref: string): Promise<void> {
 		const db = await this.getDb();
 		const tx = db.transaction(STORE, 'readwrite');
-		tx.objectStore(STORE).delete(storedRef(ref));
+		tx.objectStore(STORE).delete(ref);
 		await txp(tx);
 	}
 

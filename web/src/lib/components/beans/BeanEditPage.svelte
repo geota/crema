@@ -46,7 +46,6 @@
 	import {
 		getBeanStore,
 		getBeanImageStore,
-		beanImageStoredRef,
 		beanImageDraftRefFor,
 		mergeBeanEdit,
 		editedRemaining,
@@ -163,9 +162,8 @@
 
 	/** Delete the blobs among `refs` no bag in the library points at. */
 	function dropUnusedPhotos(refs: readonly (string | null | undefined)[]): void {
-		const key = (ref: string | null | undefined) => (ref ? beanImageStoredRef(ref) : null);
-		for (const ref of new Set(refs.map(key))) {
-			if (ref == null || library.beans.some((b) => key(b.imageRef) === ref)) continue;
+		for (const ref of new Set(refs)) {
+			if (ref == null || library.beans.some((b) => b.imageRef === ref)) continue;
 			void imageStore.delete(ref).catch(() => {});
 		}
 	}

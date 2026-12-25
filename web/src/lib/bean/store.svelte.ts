@@ -86,7 +86,7 @@ import {
 	migrateLegacyCurrentBean,
 	roasterTombstone
 } from './model';
-import { getBeanImageStore, storedRef } from './image-storage';
+import { getBeanImageStore } from './image-storage';
 import { planRoasterDelete } from './roaster-delete';
 import type { BagOf, HistoryBags } from '#lib/history-db/protocol.js';
 import { assertOrdinaryLibraryWriter, type LibraryFacts } from '#lib/history-db/recipe-capture.js';
@@ -737,6 +737,20 @@ export class BeanLibraryStore {
 	}
 
 	/**
+	 * Point bags at the photos they have here: `refs` is bag id to photo key.
+	 * Not an edit, so `updatedAt` stays. Whether it was stored; memory follows
+	 * only then.
+	 */
+	repairPhotoRefs(refs: ReadonlyMap<string, string>): boolean {
+		assertOrdinaryLibraryWriter();
+		const beans = this.envelope.beans.map((b) => {
+			const ref = refs.get(b.id);
+			return ref === undefined ? b : { ...b, imageRef: ref };
+		});
+		return this.saveLibrary({ ...this.envelope, beans }, [], 'storedOnly');
+	}
+
+	/**
 	 * Delete a bag on this device (and clear the active pointer if it was
 	 * active). A bag that is on Visualizer leaves a tombstone: the row stays,
 	 * hidden, with `deletedAt` set and its photo dropped, so the next pull
@@ -777,10 +791,9 @@ export class BeanLibraryStore {
 	 * Best-effort: a failed delete leaves an orphan, never blocks the delete.
 	 */
 	private dropPhotos(removed: readonly Bean[]): void {
-		const keys = (beans: readonly Bean[]) => new Set(beans.flatMap((b) => (b.imageRef ? [storedRef(b.imageRef)] : [])));
-		const inUse = keys(this.envelope.beans);
-		for (const ref of keys(removed)) {
-			if (inUse.has(ref)) continue;
+		const inUse = new Set(this.envelope.beans.map((b) => b.imageRef).filter((r) => r != null));
+		for (const ref of new Set(removed.map((b) => b.imageRef))) {
+			if (ref == null || inUse.has(ref)) continue;
 			void getBeanImageStore()
 				.delete(ref)
 				.catch(() => {});

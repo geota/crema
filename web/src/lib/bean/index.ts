@@ -71,8 +71,7 @@ export {
 	BeanImageStore,
 	getBeanImageStore,
 	refForBean as beanImageRefFor,
-	draftRefForBean as beanImageDraftRefFor,
-	storedRef as beanImageStoredRef
+	draftRefForBean as beanImageDraftRefFor
 } from './image-storage';
 
 // Account identity now comes from the `BeanSync` service (it owns the authed

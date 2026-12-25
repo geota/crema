@@ -488,6 +488,22 @@ describe('the bag photo follows Save', () => {
 		expect(library.getBean('bean:a')!.imageRef, 'the picked photo is saved').toMatch(/^idb:bean-image:bean:a#/);
 	});
 
+	it('another photo then Save deletes the one a restore left', async () => {
+		const { bean, ref } = await withPhoto();
+		const root = mountEditor(BeanEditPage, { bean });
+		const input = root.querySelector<HTMLInputElement>('input[type=file]')!;
+		Object.defineProperty(input, 'files', { value: [new NodeBlob(['new'])] });
+		input.dispatchEvent(new Event('change', { bubbles: true }));
+		await settled();
+		flushSync();
+		button(root, 'Save').click();
+		await settled();
+		const now = library.getBean('bean:a')!.imageRef!;
+		expect(now).toMatch(/^idb:bean-image:bean:a#/);
+		expect(await images.keys()).toEqual([now]);
+		expect(await images.get(ref)).toBeNull();
+	});
+
 	it('Remove photo then Save deletes it', async () => {
 		const { bean, ref } = await withPhoto();
 		const root = mountEditor(BeanEditPage, { bean });
