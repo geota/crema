@@ -47,6 +47,13 @@ describe('privacy policy page', () => {
 		expect(t).toMatch(/each of these sites also sees Crema's web address/);
 	});
 
+	it('says which names and measurements go to Visualizer (#767)', () => {
+		const section = text().split('3.3 visualizer.coffee')[1].split('3.4 ')[0];
+		expect(section).toMatch(/TDS\s+and extraction yield/);
+		expect(section).toMatch(/who made it \(barista\)/);
+		expect(section).toMatch(/from Android, the name you entered for who drank it/);
+	});
+
 	it('says the Decent upload is automatic once linked and what it contains', () => {
 		const t = text();
 		expect(t).toMatch(/Linking turns on\s+"upload each shot"/);

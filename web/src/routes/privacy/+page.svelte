@@ -12,7 +12,7 @@
 	 */
 	import pkg from '../../../package.json';
 	const version = pkg.version;
-	const lastUpdated = '2026-12-24';
+	const lastUpdated = '2026-12-25';
 </script>
 
 <!-- An article, not a <main>: the shell already renders the page's one
@@ -192,10 +192,12 @@
 			Section&nbsp;2. Crema then sends shot telemetry, bean and roaster
 			records, and, if you choose, the profile and your tasting notes to
 			<a href="https://visualizer.coffee" target="_blank" rel="noreferrer noopener">visualizer.coffee</a>, either when you
-			sync or automatically if auto-upload is on. Uploads use the privacy
-			level you pick (public, unlisted or private). Disconnecting revokes the
-			tokens; uploaded shots stay on visualizer.coffee until you delete them
-			there.
+			sync or automatically if auto-upload is on. A shot also carries its TDS
+			and extraction yield, the name you entered for who made it (barista)
+			and, from Android, the name you entered for who drank it (drinker).
+			Uploads use the privacy level you pick (public, unlisted or private).
+			Disconnecting revokes the tokens; uploaded shots stay on
+			visualizer.coffee until you delete them there.
 		</p>
 
 		<h3>3.4 User-Supplied Webhooks</h3>
