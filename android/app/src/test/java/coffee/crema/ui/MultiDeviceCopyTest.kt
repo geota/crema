@@ -175,10 +175,14 @@ class MultiDeviceCopyTest {
      *  never claims "Connected through" while the hub has no machine. */
     @Test
     fun `the phone brew cue follows the status line`() {
-        assertEquals("· Connected through Kitchen tablet", remote().remoteBrewCue())
-        assertEquals("· Kitchen tablet isn't connected to the machine", remote(hasMachine = false).remoteBrewCue())
-        assertEquals("· Reconnecting to Kitchen tablet…", remote(reconnecting = true).remoteBrewCue())
-        assertNull(MainUiState().remoteBrewCue())
+        assertEquals("· Connected through Kitchen tablet", remote().remoteBrewCue(connected = true))
+        assertEquals("· Kitchen tablet isn't connected to the machine", remote(hasMachine = false).remoteBrewCue(connected = true))
+        assertEquals("· Reconnecting to Kitchen tablet…", remote(reconnecting = true).remoteBrewCue(connected = true))
+        assertNull(MainUiState().remoteBrewCue(connected = true))
+        // Beside "Not connected": the reason, never "Connected through".
+        assertNull(remote().remoteBrewCue(connected = false))
+        assertEquals("· Kitchen tablet isn't connected to the machine", remote(hasMachine = false).remoteBrewCue(connected = false))
+        assertEquals("· Reconnecting to Kitchen tablet…", remote(reconnecting = true).remoteBrewCue(connected = false))
     }
 
     /** Validation D2: the Devices sheet says the turn-off-hub sentence once,

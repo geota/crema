@@ -294,6 +294,7 @@ fun RemoteStatusChip(status: String, onClick: () -> Unit) {
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
                 PhIcon("caret-right", sizeDp = 14)
             }

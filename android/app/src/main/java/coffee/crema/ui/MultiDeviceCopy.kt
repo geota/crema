@@ -1,5 +1,8 @@
 package coffee.crema.ui
 
+import coffee.crema.ble.BleTransport
+import coffee.crema.ble.De1BleManager
+import coffee.crema.ble.proxy.DeviceInfo
 import coffee.crema.ble.proxy.Peer
 
 /*
@@ -55,8 +58,21 @@ internal fun MainUiState.remoteStatus(): String? = when {
 
 /** The phone Brew card's cue beside its readiness badge while this device is
  *  a remote: the same words as the status line, so it never says "Connected
- *  through" while the banner says the hub has no machine. */
-internal fun MainUiState.remoteBrewCue(): String? = remoteStatus()?.let { "· $it" }
+ *  through" while the banner says the hub has no machine. Nor beside "Not
+ *  connected": with no DE1 link here ([connected] false) while the hub has
+ *  the machine (attaching, or disconnected on this device), there is no cue. */
+internal fun MainUiState.remoteBrewCue(connected: Boolean): String? {
+    val hubHasIt = !multiDevice.mirrorReconnecting && !multiDevice.remoteConnecting && multiDevice.remoteHubHasMachine
+    return if (!connected && hubHasIt) null else remoteStatus()?.let { "· $it" }
+}
+
+/** The hub's DE1 as its roster lists it: a hub keeps the address while it
+ *  looks for a DE1 it lost, so the link's state says whether it has it.
+ *  FAILED, not CONNECTING, so a remote can't miss the drop. */
+internal fun hubDe1(address: String, state: De1BleManager.State): DeviceInfo {
+    val up = state == De1BleManager.State.DISCOVERING || state == De1BleManager.State.SUBSCRIBING || state == De1BleManager.State.READY
+    return DeviceInfo(address, "DE1", "de1", (if (up) BleTransport.ConnState.CONNECTED else BleTransport.ConnState.FAILED).name)
+}
 
 /** A remote may connect the machine itself when its hub is unreachable, no
  *  longer holds the DE1, or couldn't be verified. */

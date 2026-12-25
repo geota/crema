@@ -1645,7 +1645,7 @@ class MainViewModel @JvmOverloads constructor(
         // manager scan-match + re-derive the codec via connectScale.
         roster = {
             buildList {
-                ble.connectedAddress?.let { add(DeviceInfo(it, "DE1", "de1", "CONNECTED")) }
+                ble.connectedAddress?.let { add(hubDe1(it, ble.state.value)) }
                 scale.connectedAddress?.let { addr ->
                     add(DeviceInfo(addr, scale.connectedName ?: "Scale", "scale", "CONNECTED"))
                 }
