@@ -95,7 +95,8 @@ class RemoteVesselsTest {
 
     /** The hub's cup scale, relayed to the remote, reads [g]. */
     private fun cupReads(vm: MainViewModel, g: Float) {
-        edit(vm) { it.copy(scales = it.scales.copy(cupScale = it.cupScale.copy(state = ScaleBleManager.State.READY))) }
+        VesselScale.link(vm, ScaleRole.Cup, ScaleBleManager.State.READY)
+        VmHarness.idleUntil("the scale's link") { vm.ui.value.scaleState == ScaleBleManager.State.READY }
         @Suppress("UNCHECKED_CAST")
         (MainViewModel::class.java.getDeclaredField("_live").apply { isAccessible = true }.get(vm) as MutableStateFlow<LiveTelemetry>)
             .update { it.copy(scaleWeightG = g) }
