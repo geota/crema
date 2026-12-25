@@ -3050,10 +3050,12 @@ class MainViewModel @JvmOverloads constructor(
                             rememberedScaleAddress = cs.rememberedScaleAddress,
                             rememberedScaleName = cs.rememberedScaleName,
                         ),
-                        de1BluetoothAddress = cs.de1Address,
+                        de1Device = it.de1Device.copy(
+                            de1BluetoothAddress = cs.de1Address,
+                            rememberedDe1Address = cs.rememberedDe1Address,
+                            de1Reconnecting = cs.de1Reconnecting,
+                        ),
                         bluetoothOn = cs.bluetoothOn,
-                        rememberedDe1Address = cs.rememberedDe1Address,
-                        de1Reconnecting = cs.de1Reconnecting,
                     )
                 }
                 // The background keep-alive is wanted whenever a DE1 connection

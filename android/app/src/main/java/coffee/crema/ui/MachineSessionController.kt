@@ -406,7 +406,7 @@ internal class MachineSessionController(
         lane.on<Event.WaterLevel> { event ->
             // The threshold first: `refillSoon` reads both, and a level never
             // shows without the threshold from its own packet.
-            updateUi { it.copy(waterRefillThresholdMm = event.content.refill_threshold) }
+            updateUi { it.copy(de1Device = it.de1Device.copy(waterRefillThresholdMm = event.content.refill_threshold)) }
             updateLive { it.copy(waterLevelMm = event.content.level) }
             // Log only when the whole millimetre actually changes. The DE1
             // reports the tank level continuously (~2.4/s), and logging
@@ -485,7 +485,7 @@ internal class MachineSessionController(
         lane.on<Event.ShotSettingsRead> { event ->
             // Project into UI state: the mode chips + steam / hot-water
             // timers read the machine's own targets (web de1ShotSettings parity).
-            updateUi { it.copy(de1ShotSettings = event.content) }
+            updateUi { it.copy(de1Device = it.de1Device.copy(de1ShotSettings = event.content)) }
         }
         lane.on<Event.ScaleTimerUnresponsive> { event ->
             // Diagnostic (#654): the scale's timer didn't follow the shot.
@@ -648,14 +648,14 @@ internal class MachineSessionController(
         // scaling). Keep a log line so the data stays visible in the debug
         // readout too.
         lane.on<Event.Firmware> { event ->
-            updateUi { it.copy(de1Firmware = event.content.firmware_string) }
+            updateUi { it.copy(de1Device = it.de1Device.copy(de1Firmware = event.content.firmware_string)) }
             appendLog("Firmware: ${event.content.firmware_string}")
         }
         lane.on<Event.MmrValue> { event ->
             val c = event.content
             val before = uiState().de1MachineInfo[c.register]
             updateUi { it.copy(
-                de1MachineInfo = it.de1MachineInfo + (c.register to c.value),
+                de1Device = it.de1Device.copy(de1MachineInfo = it.de1MachineInfo + (c.register to c.value)),
             ) }
             // Remotes show these registers (A12, A13, A15): push the change.
             // They arrive after the write's reply, and none is relayed, so
@@ -676,7 +676,7 @@ internal class MachineSessionController(
             updateUi { st ->
                 val was = st.de1Calibration[c.target] ?: CalibrationValues()
                 val now = if (factory) was.copy(factory = c.measured) else was.copy(current = c.measured)
-                st.copy(de1Calibration = st.de1Calibration + (c.target to now))
+                st.copy(de1Device = st.de1Device.copy(de1Calibration = st.de1Calibration + (c.target to now)))
             }
         }
         // The firmware's own refusal (target byte 255) arrives later than the
@@ -842,7 +842,7 @@ internal class MachineSessionController(
         scope.launch {
             val stolen = stolenSerials.isStolen(serial)
             updateUi {
-                if (it.de1MachineInfo[MmrRegister.SerialNumber] == serial) it.copy(serialStolen = stolen) else it
+                if (it.de1MachineInfo[MmrRegister.SerialNumber] == serial) it.copy(de1Device = it.de1Device.copy(serialStolen = stolen)) else it
             }
         }
     }
@@ -1368,10 +1368,12 @@ internal class MachineSessionController(
             // machine rows clear to "—" for the next connection rather than
             // freezing on the last machine's values. The firmware label and
             // line frequency clear too (line freq is re-read on next connect).
-            de1Firmware = null,
-            de1MachineInfo = emptyMap(),
-            serialStolen = false,
-            lineFreqHz = null,
+            de1Device = it.de1Device.copy(
+                de1Firmware = null,
+                de1MachineInfo = emptyMap(),
+                serialStolen = false,
+                lineFreqHz = null,
+            ),
             // The pin stays (#651): it is the user's, and the core keeps it.
             profileUploading = false,
             profileUploadProgress = null,
@@ -1581,7 +1583,7 @@ internal class MachineSessionController(
                 appendLog("Firmware build: $report")
             }.onFailure { appendLog("Firmware build report failed: ${it.message}") }
             val freq = runCatching { bridge.lineFrequencyHz() }.getOrNull()
-            updateUi { it.copy(lineFreqHz = freq) }
+            updateUi { it.copy(de1Device = it.de1Device.copy(lineFreqHz = freq)) }
             markSetupDone()
         }
     }

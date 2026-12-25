@@ -25,7 +25,7 @@ class SaverOverlayModelTest {
             bleState = De1BleManager.State.DISCONNECTED,
             machineStateName = MachineState.Sleep,
             machineError = "old readout",
-            waterRefillThresholdMm = 20f,
+            de1Device = coffee.crema.ui.De1DeviceUi(waterRefillThresholdMm = 20f),
         )
         val offline = stale.saverSnapshot(1f)
         assertFalse(offline.connected)

@@ -323,7 +323,7 @@ internal class MachineConfigController(
                 return
             }
             val resolved = runCatching { bridge.lineFrequencyHz() }.getOrNull() ?: hz
-            updateUi { it.copy(lineFreqHz = resolved, lineFreqOverride = hz) }
+            updateUi { it.copy(de1Device = it.de1Device.copy(lineFreqHz = resolved), lineFreqOverride = hz) }
             persistPrefs() // a pin survives a relaunch (#651)
             pushConfig() // remotes show the hub's line frequency (§6.1)
         }
@@ -369,7 +369,7 @@ internal class MachineConfigController(
      *  frequency hint can show "Currently locked at X Hz" live while on Auto. */
     fun refreshLineFrequency() {
         val resolved = runCatching { bridge.lineFrequencyHz() }.getOrNull()
-        updateUi { it.copy(lineFreqHz = resolved) }
+        updateUi { it.copy(de1Device = it.de1Device.copy(lineFreqHz = resolved)) }
     }
 
     /**
