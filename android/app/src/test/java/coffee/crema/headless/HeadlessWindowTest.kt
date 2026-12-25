@@ -1035,6 +1035,96 @@ class HeadlessWindowTest {
         assertEquals(1, port.calls.count { it == "cancelBackstop" })
     }
 
+    // ── A Wake asked while a Sleep is on its way, then a drop (#1029 1027-5) ──
+
+    /** A Sleep written and not reported yet, the widget's Wake, then the drop. */
+    private fun wakeOverALostSleep() {
+        ask(WindowReason.WidgetSleep)
+        link(true)
+        report(asleep = false)
+        assertEquals(HeadlessWindow.Phase.Sleeping, window.phase)
+        ask(WindowReason.WidgetWake)
+        link(false)
+    }
+
+    @Test
+    fun a_wake_over_a_lost_sleep_waits_a_wakes_connect_time() {
+        wakeOverALostSleep()
+        assertEquals(HeadlessWindow.Phase.Connecting, window.phase)
+        assertEquals(false, window.asking?.sleep)
+        port.clock += HeadlessWindow.SLEEP_CONFIRM_MS + 1
+        window.check()
+        assertTrue(window.live, "not the Sleep's minute")
+        port.clock += HeadlessWindow.CONNECT_TIMEOUT_MS - HeadlessWindow.SLEEP_CONFIRM_MS - 2
+        window.check()
+        assertTrue(window.live)
+        port.clock += 1
+        window.check()
+        assertNull(window.phase)
+        assertFalse((port.notices.single() as WindowNotice.Unreachable).sleep, "couldn't reach it to wake it")
+    }
+
+    @Test
+    fun a_wake_over_a_lost_sleep_goes_out_on_the_next_link() {
+        wakeOverALostSleep()
+        port.clock += 5 * MIN
+        window.check()
+        link(true)
+        report(asleep = true)
+        assertEquals(listOf("sleep", "wake"), port.writes)
+        assertEquals(HeadlessWindow.Phase.Waking, window.phase)
+        report(asleep = false)
+        assertEquals(HeadlessWindow.Phase.Awake, window.phase)
+        assertTrue(port.notices.isEmpty())
+    }
+
+    /** A flapping link doesn't stretch it: the time runs from the ask. */
+    @Test
+    fun drops_do_not_stretch_the_connect_time() {
+        wakeOverALostSleep()
+        repeat(9) {
+            port.clock += MIN
+            port.linkReady = true
+            window.onLink(true)
+            port.linkReady = false
+            window.onLink(false)
+        }
+        assertTrue(window.live)
+        port.clock += MIN
+        window.check()
+        assertNull(window.phase)
+    }
+
+    /** With the link up and the Sleep never reported, the minute stands, and the Wake's failure is said. */
+    @Test
+    fun a_wake_behind_a_sleep_never_reported_says_it_failed() {
+        ask(WindowReason.WidgetSleep)
+        link(true)
+        report(asleep = false)
+        ask(WindowReason.WidgetWake)
+        port.clock += HeadlessWindow.SLEEP_CONFIRM_MS
+        window.check()
+        assertNull(window.phase)
+        assertTrue(port.notices.single() is WindowNotice.CouldNotWake)
+    }
+
+    /** What the widget shows as on its way (#824). */
+    @Test
+    fun asking_is_the_newest_ask_until_the_de1_answers() {
+        assertNull(window.asking)
+        startWake()
+        assertEquals(false, window.asking?.sleep)
+        link(true)
+        report(asleep = true)
+        assertEquals(false, window.asking?.sleep)
+        report(asleep = false)
+        assertNull(window.asking, "awake")
+        ask(WindowReason.WidgetSleep)
+        assertEquals(true, window.asking?.sleep)
+        report(asleep = true)
+        assertNull(window.asking)
+    }
+
     // ── The last ask wins, in the core (#968, #1027 review) ────────────
 
     /** #968 item 1: widget Wake, then widget Sleep before the link is

@@ -89,7 +89,12 @@ internal class AndroidWindowPort(
 
     override fun cancelBackstop() = WindowActionReceiver.cancelBackstop(app)
 
-    override fun notice(notice: WindowNotice) = WakeNotices.post(app, notice, ::timeLabel)
+    /** A notification, and the widget's own word for it (#824), which needs
+     *  no permission. */
+    override fun notice(notice: WindowNotice) {
+        coffee.crema.widget.WidgetStore.failed(app, notice)
+        WakeNotices.post(app, notice, ::timeLabel)
+    }
 
     override fun endSession() = endSession.invoke()
 

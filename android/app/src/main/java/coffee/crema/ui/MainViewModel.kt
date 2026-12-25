@@ -5908,6 +5908,8 @@ class MainViewModel @JvmOverloads constructor(
                     nowMs = System.currentTimeMillis(),
                     elapsedMs = SystemClock.elapsedRealtime(),
                     firmwareUpdate = fw.running || fw.holdsLink,
+                    canPower = noticeMachine() != null,
+                    asking = window.asking,
                     warmupModel = bridge::warmupModelJson,
                     shot = library::findShot,
                 ),
@@ -6530,7 +6532,7 @@ class MainViewModel @JvmOverloads constructor(
         bgConnection.close()
         // The widget stops showing this session's machine (#824).
         if (coffee.crema.widget.WidgetStore.placed.value) {
-            ProcessScope.io.launch { coffee.crema.widget.WidgetStore.disconnected(getApplication()) }
+            coffee.crema.widget.WidgetStore.post { coffee.crema.widget.WidgetStore.disconnected(getApplication()) }
         }
         // The broker hears the connection drop; its will says Crema went offline.
         mqtt.link.closeNow()

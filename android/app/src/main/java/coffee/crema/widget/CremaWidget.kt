@@ -25,6 +25,7 @@ import androidx.glance.appwidget.AndroidRemoteViews
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.LinearProgressIndicator
 import androidx.glance.appwidget.SizeMode
+import androidx.glance.appwidget.action.actionSendBroadcast
 import androidx.glance.appwidget.action.actionStartActivity
 import androidx.glance.appwidget.appWidgetBackground
 import androidx.glance.appwidget.cornerRadius
@@ -43,6 +44,8 @@ import androidx.glance.layout.padding
 import androidx.glance.layout.size
 import androidx.glance.layout.width
 import androidx.glance.layout.wrapContentHeight
+import androidx.glance.semantics.contentDescription
+import androidx.glance.semantics.semantics
 import androidx.glance.text.FontFamily
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
@@ -63,7 +66,8 @@ import androidx.glance.unit.ColorProvider as GlanceColor
 /**
  * The home-screen widget (#824, planning/specs/android-widget.md): the
  * core's [WidgetView] in Crema's own colours, at 2×1, 2×2 and 4×2. It only
- * draws; [WidgetStore] holds what. Every tap opens Crema.
+ * draws; [WidgetStore] holds what. A tap opens Crema, or is a Wake or Sleep
+ * for [WidgetPowerReceiver].
  */
 class CremaWidget : GlanceAppWidget() {
     override val sizeMode = SizeMode.Responsive(setOf(SMALL, MEDIUM, LARGE, MEDIUM.tall(), LARGE.tall()))
@@ -124,18 +128,20 @@ internal fun WidgetContent(drawing: WidgetDrawing) {
     val view = drawing.view
     val colors = WidgetColors(drawing.theme)
     val size = LocalSize.current
-    val open = open(view.tap, drawing.shotId)
+    val open = act(view.tap, drawing.shotId)
     val card = GlanceModifier.fillMaxSize().appWidgetBackground().background(colors.surface)
         .cornerRadius(android.R.dimen.system_app_widget_background_radius).clickable(open)
     if (size.height < CremaWidget.MEDIUM.height) {
-        Column(card.padding(horizontal = 14.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Small(view, view.small, colors)
+        Row(card.padding(horizontal = 14.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(GlanceModifier.defaultWeight()) { Small(view, view.small, colors) }
+            view.small.buttons.forEach { Pill(it, colors, act(it.action, drawing.shotId), slim = true) }
         }
     } else {
         val large = size.width >= CremaWidget.LARGE.width
         val whole = if (large) view.large else view.medium
-        // On a launcher with low cells the words stay; the card's own tap opens Crema.
-        val panel = if (size.height < CremaWidget.BUTTONS_HEIGHT) whole.copy(buttons = emptyList()) else whole
+        // On a launcher with low cells the words of a full panel stay; the card's own tap opens Crema.
+        val full = whole.name.isNotEmpty() || whole.value.isNotEmpty()
+        val panel = if (full && size.height < CremaWidget.BUTTONS_HEIGHT) whole.copy(buttons = emptyList()) else whole
         Column(card.padding(horizontal = 14.dp, vertical = 12.dp)) {
             Panel(view, panel, large, colors, drawing.shotId)
         }
@@ -200,7 +206,7 @@ private fun androidx.glance.layout.ColumnScope.Panel(view: WidgetView, panel: Wi
         Row {
             panel.buttons.forEachIndexed { i, button ->
                 if (i > 0) Spacer(GlanceModifier.width(8.dp))
-                Pill(button, colors, open(button.action, shotId))
+                Pill(button, colors, act(button.action, shotId))
             }
         }
     }
@@ -254,19 +260,30 @@ private fun Words(text: String, color: GlanceColor, size: TextUnit, family: Font
 }
 
 @Composable
-private fun Pill(button: WidgetButton, colors: WidgetColors, action: Action) {
+private fun Pill(button: WidgetButton, colors: WidgetColors, action: Action, slim: Boolean = false) {
     Box(
-        GlanceModifier.height(40.dp).background(if (button.primary) colors.accent else colors.button)
-            .cornerRadius(20.dp).padding(horizontal = 16.dp).clickable(action),
+        GlanceModifier.semantics { contentDescription = button.description.ifEmpty { button.label } }.height(40.dp).background(if (button.primary) colors.accent else colors.button)
+            .cornerRadius(20.dp).padding(horizontal = if (slim) 12.dp else 16.dp).clickable(action),
         contentAlignment = Alignment.Center,
     ) {
         Words(button.label, if (button.primary) colors.onAccent else colors.text, 13.sp, weight = FontWeight.Medium)
     }
 }
 
-/** Open Crema where [action] says. The identifier keeps the taps' pending intents apart. */
+/** Wake and Sleep go to the receiver; the rest open Crema where [action] says. */
 @Composable
-private fun open(action: WidgetAction, shotId: String?): Action = actionStartActivity(openIntent(LocalContext.current, action, shotId))
+private fun act(action: WidgetAction, shotId: String?): Action {
+    val context = LocalContext.current
+    return powerIntent(context, action)?.let { actionSendBroadcast(it) } ?: actionStartActivity(openIntent(context, action, shotId))
+}
+
+internal fun powerIntent(context: Context, action: WidgetAction): Intent? = when (action) {
+    WidgetAction.Wake -> WidgetPowerReceiver.ACTION_WAKE
+    WidgetAction.Sleep -> WidgetPowerReceiver.ACTION_SLEEP
+    else -> null
+}?.let { Intent(context, WidgetPowerReceiver::class.java).setAction(it) }
+
+/** The identifier keeps the taps' pending intents apart. */
 
 internal fun openIntent(context: Context, action: WidgetAction, shotId: String?): Intent {
     val intent = Intent(context, MainActivity::class.java)
