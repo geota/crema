@@ -109,6 +109,7 @@ class EraseAllDataTest {
             writeText(kotlinx.serialization.json.Json.encodeToString(coffee.crema.saver.SaverGrantReceipt(tree.toString(), setOf(tree.toString()))))
         }
         val savedAppearance = File(app.noBackupFilesDir, "saver/appearance.json").apply { writeText(old) }
+        val savedWeather = File(app.noBackupFilesDir, "saver/weather.json").apply { writeText(old) }
         val copy = File(app.noBackupFilesDir, "saver/copied/device/00000000-0000-4000-8000-000000000000.webp").apply { parentFile!!.mkdirs(); writeText(old) }
         val cache = File(app.cacheDir, "saver/folder/test.webp").apply { parentFile!!.mkdirs(); writeText(old) }
         val stageFiles = listOf("folder-input", "picker-input").map { source ->
@@ -126,7 +127,7 @@ class EraseAllDataTest {
             .filter { it.endsWith(".bak") || it.endsWith(".tmp") || ".corrupt-" in it }
         assertEquals(emptyList(), copies, "store copies left behind")
         assertTrue(captures.listFiles().isNullOrEmpty(), "BLE captures left behind")
-        assertTrue((listOf(savedSource, savedAppearance, copy, cache) + stageFiles).none { it.exists() }, "saver data left behind")
+        assertTrue((listOf(savedSource, savedAppearance, savedWeather, copy, cache) + stageFiles).none { it.exists() }, "saver data left behind")
         assertTrue(app.contentResolver.persistedUriPermissions.none { it.uri == tree }, "saver tree grant left behind")
         assertEquals(old, original.readText(), "source original must not be erased")
         assertEquals(emptyList(), dbFiles.filter { it.exists() }.map { it.name }, "shots.db left behind")

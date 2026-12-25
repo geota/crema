@@ -11546,6 +11546,17 @@ data class SaverLine (
 	val tone: SaverTone
 )
 
+/// A place the user chose, its position rounded to 2 decimals.
+@Serializable
+data class SaverPlace (
+	/// "Lisbon".
+	val name: String,
+	/// "Lisbon, Portugal"; with its region when two results read the same.
+	val label: String,
+	val latitude: Double,
+	val longitude: Double
+)
+
 /// Inputs that the saver needs from the shell's machine snapshot. No reading
 /// means no claim about the machine's state.
 @Serializable
@@ -11563,6 +11574,53 @@ data class SaverSnapshot (
 	val tankDepthMm: Float? = null,
 	val refillThresholdMm: Float? = null,
 	val maintenance: MaintenanceReadout? = null
+)
+
+/// One forecast reading, as the shell keeps it on the device.
+@Serializable
+data class SaverWeather (
+	/// The position it was read for: another place's reading never shows.
+	val latitude: Double,
+	val longitude: Double,
+	val atUnixMs: Long,
+	val tempC: Float,
+	val highC: Float? = null,
+	val lowC: Float? = null,
+	/// The WMO weather code; `None` when the reply had none.
+	val code: UByte? = null,
+	val night: Boolean
+)
+
+/// The glyph beside the weather, for the shell's own icon set.
+@Serializable
+enum class SaverWeatherIcon(val string: String) {
+	@SerialName("sun")
+	Sun("sun"),
+	@SerialName("moon")
+	Moon("moon"),
+	@SerialName("cloudSun")
+	CloudSun("cloudSun"),
+	@SerialName("cloudMoon")
+	CloudMoon("cloudMoon"),
+	@SerialName("cloud")
+	Cloud("cloud"),
+	@SerialName("fog")
+	Fog("fog"),
+	@SerialName("rain")
+	Rain("rain"),
+	@SerialName("snow")
+	Snow("snow"),
+	@SerialName("thunder")
+	Thunder("thunder"),
+}
+
+/// The weather row of the overlay card.
+@Serializable
+data class SaverWeatherLine (
+	val text: String,
+	val icon: SaverWeatherIcon? = null,
+	/// Shown on the card whenever the row is on.
+	val credit: String
 )
 
 /// What a connected scale can do, beyond reporting a bare weight.

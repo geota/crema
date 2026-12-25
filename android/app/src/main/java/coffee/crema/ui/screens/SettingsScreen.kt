@@ -1384,6 +1384,9 @@ fun SettingsScreen(
                             CremaSettingsRow("Visualizer", "Optional cloud sync for shots and beans.") {
                                 CremaButton(onClick = { openLink("https://visualizer.coffee") }, variant = CremaButtonVariant.Outlined, icon = "arrow-square-out", label = "Visit")
                             }
+                            CremaSettingsRow("Open-Meteo", "Weather on the screensaver. Data under CC BY 4.0.") {
+                                CremaButton(onClick = { openLink("https://open-meteo.com") }, variant = CremaButtonVariant.Outlined, icon = "arrow-square-out", label = "Visit")
+                            }
                             CremaSettingsRow("pdf.maceiras.dev", "Also by the author — a browser-based PDF toolkit. Files never leave your device.", last = true) {
                                 CremaButton(onClick = { openLink("https://pdf.maceiras.dev") }, variant = CremaButtonVariant.Outlined, icon = "arrow-square-out", label = "Visit")
                             }

@@ -316,11 +316,13 @@ enum class Store(
     SCREENSAVER(
         listOf(
             StorePath(StoreRoot.NO_BACKUP, "saver/appearance.json"), StorePath(StoreRoot.NO_BACKUP, "saver/folder.json"),
+            // The last forecast, with the place's rounded position.
+            StorePath(StoreRoot.NO_BACKUP, "saver/weather.json"),
             // Only its own folders in `copied/`, one per photo source.
             StorePath(StoreRoot.NO_BACKUP, "saver/copied/device", dir = true), StorePath(StoreRoot.NO_BACKUP, "saver/copied/google-photos", dir = true),
         ),
         erase = Eraser.SCREENSAVER,
-        why = "the screensaver's photos and look, on this device",
+        why = "the screensaver's photos, look and weather, on this device",
     ),
     BLE_CAPTURES(
         dirs("captures") + StorePath(StoreRoot.EXTERNAL, "captures", dir = true),

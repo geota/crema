@@ -11053,6 +11053,16 @@ export interface SaverLine {
 	tone: SaverTone;
 }
 
+/** A place the user chose, its position rounded to 2 decimals. */
+export interface SaverPlace {
+	/** "Lisbon". */
+	name: string;
+	/** "Lisbon, Portugal"; with its region when two results read the same. */
+	label: string;
+	latitude: number;
+	longitude: number;
+}
+
 /**
  * Inputs that the saver needs from the shell's machine snapshot. No reading
  * means no claim about the machine's state.
@@ -11071,6 +11081,41 @@ export interface SaverSnapshot {
 	tankDepthMm?: number;
 	refillThresholdMm?: number;
 	maintenance?: MaintenanceReadout;
+}
+
+/** One forecast reading, as the shell keeps it on the device. */
+export interface SaverWeather {
+	/** The position it was read for: another place's reading never shows. */
+	latitude: number;
+	longitude: number;
+	atUnixMs: number;
+	tempC: number;
+	highC?: number;
+	lowC?: number;
+	/** The WMO weather code; `None` when the reply had none. */
+	code?: number;
+	night: boolean;
+}
+
+/** The glyph beside the weather, for the shell's own icon set. */
+export enum SaverWeatherIcon {
+	Sun = "sun",
+	Moon = "moon",
+	CloudSun = "cloudSun",
+	CloudMoon = "cloudMoon",
+	Cloud = "cloud",
+	Fog = "fog",
+	Rain = "rain",
+	Snow = "snow",
+	Thunder = "thunder",
+}
+
+/** The weather row of the overlay card. */
+export interface SaverWeatherLine {
+	text: string;
+	icon?: SaverWeatherIcon;
+	/** Shown on the card whenever the row is on. */
+	credit: string;
 }
 
 /**

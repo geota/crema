@@ -147,7 +147,7 @@ class MainViewModel @JvmOverloads constructor(
     private val saveSession = SafeFile.startSession()
 
     /** Local display photos and appearance; not part of the machine settings wire. */
-    internal val saver by lazy { coffee.crema.saver.SaverController(app, viewModelScope, ::notifyUser) }
+    internal val saver by lazy { coffee.crema.saver.SaverController(app, viewModelScope, notice = ::notifyUser) }
 
     /**
      * UI-only startup work waiting for the first [setAppForeground]`(true)`:
