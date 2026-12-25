@@ -116,7 +116,7 @@ import {
 	seedFlowCalibration
 } from './flow-calibration-store';
 import { getSettingsStore, settingsToCommon } from '#lib/settings/index.js';
-import { cupClearedLineJson } from '#lib/wasm/de1_wasm.js';
+import { accessoryShotHoldMaxMs, cupClearedLineJson } from '#lib/wasm/de1_wasm.js';
 import { getFlowCalStore } from '#lib/flow-cal/store.svelte.js';
 import { getMilkProbeStore } from '#lib/steam/probe.svelte.js';
 import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
@@ -157,6 +157,7 @@ import {
 	waterTankPercent,
 	type UiSnapshot
 } from './ui-state.svelte';
+import { holdAccessories, releaseAccessories } from '#lib/ble/connect-gate.js';
 import { getActiveShotStore, type ActiveShotData } from './active-shot.svelte';
 import { ConnectSweepRunner, readBatteryPercent } from './connect-sweep';
 import { IdleSleepRunner } from './idle-sleep';
@@ -889,6 +890,8 @@ export class CremaApp {
 				// mirrors Android's `onDe1Dropped`.
 				// A shot's hold outlives the drop for a while: a reconnect may finish it.
 				shotLinkDown(de1State !== 'ready' && de1State !== 'subscribing');
+				// The accessories needn't wait for a shot this link can't show (as Android).
+				if (de1State !== 'ready') releaseAccessories();
 				if (de1State !== 'ready' && de1State !== 'subscribing') {
 					this.state.patch({ machineState: null, machineStateName: null, machineSubstate: null });
 					// A steam-timeout packet still queued was for this link (#847).
@@ -1952,6 +1955,8 @@ export class CremaApp {
 				this.shotRecipeRun = runArmedOrLive(run) ? (run?.runId ?? null) : null;
 				// Until its completion is committed, a reload would lose it.
 				shotStarted();
+				// The dose scale, grinder and thermometer wait to connect while it runs.
+				if (!this.#replaying) holdAccessories(accessoryShotHoldMaxMs());
 				// The last shot's scale-button stop mark goes with it.
 				getScaleButtonFeedback().shotStarted();
 				// A machine-button shot can start under the empty-bag prompt: it
@@ -2019,6 +2024,7 @@ export class CremaApp {
 				dismissToast(this.#groupHeadBanner);
 			}
 			if (event.type === 'ShotCompleted') {
+				if (!this.#replaying) releaseAccessories();
 				// Persist the shot's history row, run live-only side effects
 				// (bean burn-down, webhook), enqueue the Visualizer push,
 				// and persist the capture slice with both META preludes.
@@ -2665,7 +2671,7 @@ export class CremaApp {
 		only?: DeviceKind
 	): Promise<void> {
 		if (this.#disposed) return;
-		const outcomes = await this.#launch.run({
+		await this.#launch.run({
 			bluetooth,
 			isIdle: (kind) => {
 				if (only !== undefined && kind !== only) return false;
@@ -2701,22 +2707,19 @@ export class CremaApp {
 				} else {
 					await this.thermometer.connectKnown(device);
 				}
+			},
+			onSettled: (kind, outcome) => {
+				if (kind !== 'scale' && kind !== 'dose-scale') return;
+				if (only !== undefined && only !== kind) return;
+				const state = kind === 'scale' ? this.state.current.scaleState : this.state.current.doseScale.state;
+				// Still remembered, still down, and the user hasn't taken it over:
+				// not found, its connect failed, or the pass was held for now (a
+				// chooser open for the other role, a firmware flash).
+				const down = state === 'idle' || state === 'disconnected' || state === 'failed';
+				const missed = down && !this.#userTookOver[kind] && readLastDevices()[kind] != null;
+				if (missed && outcome !== 'unsupported') this.#retryScaleLater(kind, bluetooth);
 			}
 		});
-		for (const kind of ['scale', 'dose-scale'] as const) {
-			if (only !== undefined && only !== kind) continue;
-			const state = kind === 'scale' ? this.state.current.scaleState : this.state.current.doseScale.state;
-			// Still remembered, still down, and the user hasn't taken it over:
-			// not found, its connect failed, or the pass was held for now (a
-			// chooser open for the other role, a firmware flash).
-			const down = state === 'idle' || state === 'disconnected' || state === 'failed';
-			const missed =
-				outcomes[kind] !== 'unsupported' &&
-				down &&
-				!this.#userTookOver[kind] &&
-				readLastDevices()[kind] != null;
-			if (missed) this.#retryScaleLater(kind, bluetooth);
-		}
 	}
 
 	/** The next pass for a remembered scale the last one couldn't reach. */

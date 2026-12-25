@@ -1365,6 +1365,13 @@ pub fn bag_prompt_shows_json(input_json: &str) -> Result<String, String> {
     de1_domain::bag_prompt_shows_json(input_json)
 }
 
+/// The longest a shot keeps the dose scale, grinder and milk thermometer from
+/// connecting, ms (#884).
+#[wasm_bindgen(js_name = accessoryShotHoldMaxMs)]
+pub fn accessory_shot_hold_max_ms() -> u32 {
+    de1_domain::accessory_links::SHOT_HOLD_MAX_MS
+}
+
 /// How long a new empty-bag prompt ignores taps, ms (#620).
 #[wasm_bindgen(js_name = bagPromptArmMs)]
 pub fn bag_prompt_arm_ms() -> u32 {
