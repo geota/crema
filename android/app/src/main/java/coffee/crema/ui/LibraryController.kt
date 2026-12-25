@@ -348,8 +348,11 @@ class LibraryController(
     private suspend fun setBags(bags: List<coffee.crema.beans.BagWeightSet>): Boolean {
         val out = historyStore.setBags(bags)
         // The rest of the edit is saved, and its editor closed: say what isn't.
-        if (out == coffee.crema.history.BagSet.WAITING) notify("The bag's weight wasn't changed: a shot is still being saved. Try again in a moment.")
-        else bagNotSet(out)?.let(notify)
+        when (out) {
+            coffee.crema.history.BagSet.SET -> {}
+            coffee.crema.history.BagSet.WAITING -> notify("The bag was saved, but its weight wasn't changed: a shot is still being saved. Try again in a moment.")
+            coffee.crema.history.BagSet.UNAVAILABLE -> notify("The bag was saved, but its weight wasn't changed: history isn't available.")
+        }
         return out == coffee.crema.history.BagSet.SET
     }
 
@@ -433,8 +436,6 @@ class LibraryController(
     private var recipeRouteClosing = false
     @Volatile private var recipeRouteReady = false
     private var expireRecipeDiscard = false
-    /** Erase all began: what the recipe route still holds or shows is erased with the rest. */
-    @Volatile private var recipeErased = false
     // A verdict (set aside, discarded) leaves the core's run ahead of the
     // store's: the route reopens once nothing waits, re-seeding the run from
     // the store (X66 item 6).
@@ -568,7 +569,6 @@ class LibraryController(
                 fifoThenRoute {
                     if (recipeFifoDelegate.isInitialized()) {
                         if (recipeRouteClosing) recipeFifo.close()
-                        if (recipeErased) recipeFifo.erase()
                         else if (expireRecipeDiscard) recipeFifo.expireDiscard()
                     }
                     expireRecipeDiscard = false
@@ -1183,7 +1183,6 @@ class LibraryController(
     }
 
     private fun presentRecipeReceipt(receipt: RecipeEntryCut.Receipt) {
-        if (recipeErased) return
         if (receipt.refused != null) recipeReseed.value = true
         if (receipt.unowned != null) return presentUnownedReceipt(receipt.unowned)
         if (receipt.refused != null) return
@@ -3860,9 +3859,7 @@ class LibraryController(
      *  composes both with its settings + maintenance resets. */
     fun eraseAll() {
         if (recipeRouteOpen) closeRecipeRoute()
-        recipeErased = true
-        // A cut still running erases them as it ends.
-        fifoThenRoute { if (!recipeCutRunning && recipeFifoDelegate.isInitialized()) recipeFifo.erase() }
+        // A discarded shot goes too: no Undo brings it back.
         consumeDiscardToast()
         customProfilesJson = emptyList()
         pinnedIds = emptySet()

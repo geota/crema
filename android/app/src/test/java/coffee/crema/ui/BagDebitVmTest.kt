@@ -452,7 +452,7 @@ class BagDebitVmTest {
                 yieldG = 36f, grind = null, brewTempC = null, durationMs = 28_000, rating = null, notes = null, nextPlan = null,
             ))
             vm.updateBean("a", "", null, VmHarness.ownState(vm).beans.single()) { it.copy(name = "Renamed", remaining = 90f) }
-            VmHarness.idleUntil("the refusal") { VmHarness.advance(50); "The bag's weight wasn't changed: a shot is still being saved. Try again in a moment." in VmHarness.ownState(vm).userMessages }
+            VmHarness.idleUntil("the refusal") { VmHarness.advance(50); "The bag was saved, but its weight wasn't changed: a shot is still being saved. Try again in a moment." in VmHarness.ownState(vm).userMessages }
             VmHarness.ownState(vm).beans.single().let { assertEquals("Renamed" to 200f, it.name to it.remaining, "the rest is saved") }
             assertNull(VmHarness.backupBytes(vm))
             assertTrue(VmHarness.ownState(vm).userMessages.any { it.startsWith("1 shot is still being saved.") })

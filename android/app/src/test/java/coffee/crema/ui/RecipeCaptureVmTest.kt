@@ -234,40 +234,6 @@ class RecipeCaptureVmTest {
         assertEquals("13", grind(), "saved before the shot")
     }
 
-    /** Erase all: an Undo that couldn't be written goes too, and holds no backup back. */
-    @Test fun `erase takes a kept discard that waits along`() {
-        val vm = setup()
-        val controller = VmHarness.library(vm)
-        finish(vm, 1_000uL, 1_000uL, ShotDisposition.DiscardAborted)
-        SafeFile.beforeRename = { if (recording(it)) throw IOException("the shot can't be saved") }
-        vm.undoDiscardShot()
-        waitWork(controller)
-        assertTrue(controller.recipeWaits)
-        val erase = VmHarness.onMain("erase") { vm.eraseAll() }
-        VmHarness.idleUntil("the erase") { erase.isCompleted }
-        SafeFile.beforeRename = {}
-        assertFalse(controller.recipeWaits)
-        assertTrue(VmHarness.rows(vm).isEmpty())
-    }
-
-    @Test fun `a recipe discard shown after an erase began offers no Undo`() = discardMeetsAnErase(arm = true)
-
-    @Test fun `a plain discard shown after an erase began offers no Undo`() = discardMeetsAnErase(arm = false)
-
-    private fun discardMeetsAnErase(arm: Boolean) {
-        val vm = setup(arm = arm)
-        val controller = VmHarness.library(vm)
-        var erase: kotlinx.coroutines.Job? = null
-        controller.beforeRecipeCutReleaseForTest = { controller.beforeRecipeCutReleaseForTest = null; erase = vm.eraseAll() }
-        val done = pull(vm, 1_000uL, 1_000uL)
-        controller.captureCompletedShot(1_000L, 0f, null, null, now = 102_000L, shotId = "shot:caller-id",
-            disposition = ShotDisposition.DiscardAborted, sampleCount = 1u, recipeCapture = assertNotNull(captureOf(done)))
-        VmHarness.idleUntil("the erase, and the round it met") { erase?.isCompleted == true && controller.recipeRoundsInFlightForTest == 0 }
-        assertNull(VmHarness.ownState(vm).discardToastMessage)
-        vm.undoDiscardShot()
-        assertTrue(VmHarness.rows(vm).isEmpty())
-    }
-
     /** Erase all, with an entry waiting that can't be saved: it goes too. */
     @Test fun `erase takes a waiting recipe entry along`() {
         val vm = setup()

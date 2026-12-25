@@ -322,14 +322,6 @@ internal class RecipeCaptureFifo(
         undo = null
     }
 
-    /** Erase all: what only this process holds goes too. A close keeps it, unwritten, so a backup still waits. */
-    @Synchronized
-    fun erase() {
-        held = null
-        keptOrdinary = null
-        expireDiscard()
-    }
-
     /** Close only at owner retirement, never as a response to a failed write. */
     @Synchronized
     override fun close() {
