@@ -8,6 +8,7 @@ import coffee.crema.core.IssueTier
 import coffee.crema.core.MachineState
 import coffee.crema.core.DoneCard
 import coffee.crema.core.RecipeRunView
+import coffee.crema.core.RelaySteamStepSet
 import coffee.crema.core.RunActionKind
 import coffee.crema.core.RunPhase
 import coffee.crema.core.StepGroup
@@ -242,6 +243,8 @@ internal class RecipeRunController(
     /** Play a cue: `approach` or `boundary`. */
     private val cue: (String) -> Unit,
     private val notify: (String) -> Unit,
+    /** The run changed: what is read beside it (its next Steam step) may have too. */
+    private val runChanged: () -> Unit = {},
     private val log: (String) -> Unit,
     private val monoClock: () -> Long = SystemClock::elapsedRealtime,
     private val wallClock: () -> Long = System::currentTimeMillis,
@@ -374,6 +377,7 @@ internal class RecipeRunController(
     fun refresh() {
         if (!uiFlow.value.runsRecipes || released) return
         if (!publishView()) return
+        runChanged()
         applyHolds()
         wake.trySend(Unit)
     }
@@ -605,6 +609,16 @@ internal class RecipeRunController(
         true
     }
 
+    /** Set Steam step [stepId] of run [runId] for this cup; null goes back to the recipe's (#1207). */
+    suspend fun setSteamStep(runId: String, stepId: String, set: RelaySteamStepSet?): Boolean = userOp {
+        val to = when (set) {
+            null -> kotlinx.serialization.json.JsonNull
+            is RelaySteamStepSet.MilkG -> buildJsonObject { put("milkG", set.grams.toInt()) }
+            is RelaySteamStepSet.SteamS -> buildJsonObject { put("steamS", set.seconds.toInt()) }
+        }
+        applyOrRefuse(library.recipeSetSteamStep(runId, stepId, to, mono(), wallClock()))
+    }
+
     /** Start the step's machine flow (§3.7): the core's own start, as the Coffee button. */
     private suspend fun startMachine(stepId: String?, pressed: RunPress?): Boolean = userOp {
         val s = uiFlow.value
@@ -706,6 +720,8 @@ internal class RecipeRunController(
             } finally {
                 update { it.copy(busy = false) }
                 refresh()
+                // Also when the view reads the same: 130 g set on a 130 g step.
+                runChanged()
             }
         }
     }

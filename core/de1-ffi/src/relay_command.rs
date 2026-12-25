@@ -78,6 +78,18 @@ pub enum RelayCommand {
         /// When, ms on the hub's monotonic clock.
         tapped_ms: u64,
     },
+    /// Set a Steam step of the hub's run for this cup, which the hub's core
+    /// applies as it does a [`Self::RecipeStep`] (#1207).
+    SetSteamStep {
+        /// The run shown when it was tapped.
+        run: String,
+        /// Its Steam step.
+        step: String,
+        /// The value; none goes back to the recipe's.
+        set: Option<RelaySteamStepSet>,
+        /// When, ms on the hub's monotonic clock.
+        tapped_ms: u64,
+    },
     /// Select the active bean, or none.
     SetActiveBean {
         /// The bean id.
@@ -137,6 +149,21 @@ pub enum RelayCommand {
         copy_name: Option<String>,
         /// Save as new.
         as_new: bool,
+    },
+}
+
+/// What a [`RelayCommand::SetSteamStep`] sets ([`app::SteamStepSet`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum RelaySteamStepSet {
+    /// Milk, in whole grams.
+    MilkG {
+        /// Grams.
+        grams: u16,
+    },
+    /// Steam time, in whole seconds.
+    SteamS {
+        /// Seconds.
+        seconds: u16,
     },
 }
 
@@ -242,6 +269,24 @@ pub enum RelayDecoded {
     },
 }
 
+impl From<RelaySteamStepSet> for app::SteamStepSet {
+    fn from(s: RelaySteamStepSet) -> Self {
+        match s {
+            RelaySteamStepSet::MilkG { grams } => Self::MilkG(grams),
+            RelaySteamStepSet::SteamS { seconds } => Self::SteamS(seconds),
+        }
+    }
+}
+
+impl From<app::SteamStepSet> for RelaySteamStepSet {
+    fn from(s: app::SteamStepSet) -> Self {
+        match s {
+            app::SteamStepSet::MilkG(grams) => Self::MilkG { grams },
+            app::SteamStepSet::SteamS(seconds) => Self::SteamS { seconds },
+        }
+    }
+}
+
 impl From<RelayRecipeStepAction> for app::RecipeStepAction {
     fn from(a: RelayRecipeStepAction) -> Self {
         match a {
@@ -341,6 +386,19 @@ impl From<RelayCommand> for app::RelayCommand {
                     tapped_ms,
                 },
             },
+            F::SetSteamStep {
+                run,
+                step,
+                set,
+                tapped_ms,
+            } => Self::SetSteamStep {
+                tap: app::RecipeTap {
+                    run,
+                    step,
+                    tapped_ms,
+                },
+                set: set.map(Into::into),
+            },
             F::SetActiveBean { id } => Self::SetActiveBean { id },
             F::SetActiveGrinder { id, name } => Self::SetActiveGrinder { id, name },
             F::SetStopOnWeight { on } => Self::SetStopOnWeight { on },
@@ -401,6 +459,12 @@ impl From<app::RelayCommand> for RelayCommand {
             A::EndRecipe { tap } => Self::EndRecipe {
                 run: tap.run,
                 step: tap.step,
+                tapped_ms: tap.tapped_ms,
+            },
+            A::SetSteamStep { tap, set } => Self::SetSteamStep {
+                run: tap.run,
+                step: tap.step,
+                set: set.map(Into::into),
                 tapped_ms: tap.tapped_ms,
             },
             A::SetActiveBean { id } => Self::SetActiveBean { id },
@@ -490,7 +554,7 @@ mod tests {
             .as_deref(),
             Some("steam time out of range: 121.0")
         );
-        assert_eq!(relay_command_methods().len(), 18);
+        assert_eq!(relay_command_methods().len(), 19);
         assert_eq!(relay_machine_states().len(), 8);
     }
 }

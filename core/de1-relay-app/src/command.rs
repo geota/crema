@@ -93,6 +93,15 @@ pub enum RelayCommand {
         /// The run and step shown when it was tapped, and when.
         tap: RecipeTap,
     },
+    /// Set a Steam step of the hub's run for this cup (#1207), applied as a
+    /// [`Self::RecipeStep`] is. Never the hub's own steam time, which is a
+    /// machine setting ([`Self::SetQc`]).
+    SetSteamStep {
+        /// The run shown and its Steam step, and when it was tapped.
+        tap: RecipeTap,
+        /// The value; `None` goes back to the recipe's (↺).
+        set: Option<SteamStepSet>,
+    },
     /// Select the active bean, or none.
     SetActiveBean {
         /// The bean id; `None` for no bean.
@@ -161,6 +170,16 @@ pub struct RecipeTap {
     /// reads it from the hub's frames. A link can hold a frame back for tens
     /// of seconds, so the hub refuses an old one.
     pub tapped_ms: u64,
+}
+
+/// What a [`RelayCommand::SetSteamStep`] sets, in the whole grams or seconds
+/// a step holds. The hub's core knows the step, so the range is its check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SteamStepSet {
+    /// Milk, g.
+    MilkG(u16),
+    /// Steam time, s.
+    SteamS(u16),
 }
 
 /// What a [`RelayCommand::RecipeStep`] asks.
@@ -255,6 +274,9 @@ const SET_ACTIVE_PROFILE: &str = "setActiveProfile";
 const SET_ACTIVE_RECIPE: &str = "setActiveRecipe";
 const RECIPE_STEP: &str = "recipeStep";
 const END_RECIPE: &str = "endRecipe";
+const SET_STEAM_STEP: &str = "setSteamStep";
+/// A `setSteamStep` back to the recipe's own value.
+const STEAM_STEP_RESET: &str = "reset";
 /// Splits a recipe tap's arguments. A run id holds none; a step id may.
 const TAP_FIELD: char = ',';
 const SET_ACTIVE_BEAN: &str = "setActiveBean";
@@ -271,7 +293,7 @@ const SAVE_COPY: &str = "copy:";
 const SAVE_AS_NEW: &str = "new:";
 
 /// Every method a hub accepts.
-pub const METHODS: [&str; 18] = [
+pub const METHODS: [&str; 19] = [
     START_SHOT,
     MACHINE_STATE,
     WAKE,
@@ -282,6 +304,7 @@ pub const METHODS: [&str; 18] = [
     SET_ACTIVE_RECIPE,
     RECIPE_STEP,
     END_RECIPE,
+    SET_STEAM_STEP,
     SET_ACTIVE_BEAN,
     SET_STOP_ON_WEIGHT,
     SET_AUTO_TARE,
@@ -381,6 +404,18 @@ pub fn encode_command(cmd: &RelayCommand) -> Option<Wire> {
             END_RECIPE,
             format!("{},{},{}", tap.run, tap.step, tap.tapped_ms),
         ),
+        // `<run>,<step>,<value>,<tapped ms>`: `150g`, `25s` or `reset`.
+        RelayCommand::SetSteamStep { tap, set } => {
+            let value = match set {
+                None => STEAM_STEP_RESET.to_owned(),
+                Some(SteamStepSet::MilkG(g)) => format!("{g}g"),
+                Some(SteamStepSet::SteamS(s)) => format!("{s}s"),
+            };
+            wire(
+                SET_STEAM_STEP,
+                format!("{},{},{value},{}", tap.run, tap.step, tap.tapped_ms),
+            )
+        }
         // No bean travels as an empty argument.
         RelayCommand::SetActiveBean { id } => wire(SET_ACTIVE_BEAN, id.clone().unwrap_or_default()),
         // `<id>\n<name>`: the hub checks it is the same record (follow-up 19).
@@ -456,6 +491,7 @@ fn parse(method: &str, args: &str) -> Option<RelayCommand> {
         }),
         RECIPE_STEP => recipe_step(args),
         END_RECIPE => recipe_tap(args).map(|tap| RelayCommand::EndRecipe { tap }),
+        SET_STEAM_STEP => set_steam_step(args),
         SET_ACTIVE_BEAN => Some(RelayCommand::SetActiveBean {
             id: (!args.is_empty()).then(|| args.to_owned()),
         }),
@@ -483,6 +519,9 @@ fn parse_refusal(method: &str, args: &str) -> String {
         RESET_CUP => "resetCup takes nothing or a cup value".to_owned(),
         RECIPE_STEP => "recipeStep takes <run>,<step>,<action>,<tapped ms>".to_owned(),
         END_RECIPE => "endRecipe takes <run>,<step>,<tapped ms>".to_owned(),
+        SET_STEAM_STEP => {
+            "setSteamStep takes <run>,<step>,<grams>g|<seconds>s|reset,<tapped ms>".to_owned()
+        }
         QUICK_SAVE => "quickSave takes nothing, copy:<name> or new:<name>".to_owned(),
         _ if METHODS.contains(&method) => format!("{method} takes no arguments"),
         _ => format!("unknown relayed control: {}", jvm::take_utf16(method, 32)),
@@ -497,6 +536,29 @@ fn recipe_step(args: &str) -> Option<RelayCommand> {
     Some(RelayCommand::RecipeStep {
         tap: tap_at(place, tapped)?,
         action: *action,
+    })
+}
+
+/// `<run>,<step>,<value>,<tapped ms>`; a value is digits and its unit.
+fn set_steam_step(args: &str) -> Option<RelayCommand> {
+    let (rest, tapped) = args.rsplit_once(TAP_FIELD)?;
+    let (place, value) = rest.rsplit_once(TAP_FIELD)?;
+    let whole = |digits: &str| {
+        digits
+            .bytes()
+            .all(|b| b.is_ascii_digit())
+            .then(|| digits.parse().ok())?
+    };
+    let set = if value == STEAM_STEP_RESET {
+        None
+    } else if let Some(grams) = value.strip_suffix('g') {
+        Some(SteamStepSet::MilkG(whole(grams)?))
+    } else {
+        Some(SteamStepSet::SteamS(whole(value.strip_suffix('s')?)?))
+    };
+    Some(RelayCommand::SetSteamStep {
+        tap: tap_at(place, tapped)?,
+        set,
     })
 }
 
@@ -627,7 +689,9 @@ pub fn refusal(cmd: &RelayCommand) -> Option<String> {
         RelayCommand::SetActiveProfile { id } | RelayCommand::SetActiveRecipe { id } => {
             id_refusal(id)
         }
-        RelayCommand::RecipeStep { tap, .. } | RelayCommand::EndRecipe { tap } => tap_refusal(tap),
+        RelayCommand::RecipeStep { tap, .. }
+        | RelayCommand::EndRecipe { tap }
+        | RelayCommand::SetSteamStep { tap, .. } => tap_refusal(tap),
         RelayCommand::SetActiveBean { id } => id.as_deref().and_then(id_refusal),
         RelayCommand::SetActiveGrinder { id: None, .. } => None,
         RelayCommand::SetActiveGrinder {
