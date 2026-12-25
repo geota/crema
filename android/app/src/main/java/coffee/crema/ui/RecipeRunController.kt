@@ -356,6 +356,8 @@ internal class RecipeRunController(
         released = library.recipeRouteReadyNow
         synchronized(viewLock) { lastViewRaw = null }
         pendingReading.set(null)
+        lastFedWeight = null
+        armedOverFed = 0
         update { it.copy(view = null, holdsScreen = false, pickLock = null) }
         applyHolds(null)
     }

@@ -211,13 +211,32 @@ class RecipeRoleVmTest {
     private fun shotStep(vm: MainViewModel) =
         """{"id":"s_shot0000","kind":"shot","profile":{"type":"profile","id":"${own(vm).profiles.first().id}","name":"Example"},"doseG":18,"yieldTarget":{"mode":"grams","value":36}}"""
 
-    /** Arm a recipe of [steps], and not start it: its run's id. */
-    private fun arm(vm: MainViewModel, steps: String): String {
-        vm.recipeRun.recipeDocJson = { id -> """{"v":1,"id":"$id","name":"Example recipe","steps":[$steps],"createdAt":1,"updatedAt":1}""" }
+    /** One pour, by hand, armed to start as the scale reads it. */
+    private val handPour = """{"id":"s_pour0000","kind":"pour","target":{"mode":"total","g":270,"on":"cupScale"},"advance":"manual"}"""
+
+    /** The recipe runner's clock, [minutes] behind the real one: what it does
+     *  now was done that long ago once it is put back. */
+    private fun clockBack(vm: MainViewModel, minutes: Long) =
+        RecipeRunController::class.java.getDeclaredField("wallClock").apply { isAccessible = true }
+            .set(vm.recipeRun, { System.currentTimeMillis() - minutes * 60_000L })
+
+    /** Arm a recipe of [steps] [minutesAgo], and not start it: its run's id. */
+    private fun arm(vm: MainViewModel, steps: String, minutesAgo: Long = 60): String {
+        val brew = if (steps == handPour) """"brew":{"method":"pourover","doseG":15,"water":{"mode":"ratio","value":18}},""" else ""
+        vm.recipeRun.recipeDocJson = { id -> """{"v":1,"id":"$id","name":"Example recipe",$brew"steps":[$steps],"createdAt":1,"updatedAt":1}""" }
+        clockBack(vm, minutesAgo)
         assertTrue(VmHarness.onMain("arm") { vm.recipeRun.arm("recipe:example") })
         VmHarness.idleUntil("written") { VmHarness.library(vm).recipeInputSettled }
         assertEquals(RunPhase.Armed, view(vm)?.phase)
+        clockBack(vm, 0)
         return assertNotNull(view(vm)?.runId)
+    }
+
+    /** The scale reads [g], as an event of the core. */
+    private fun weigh(vm: MainViewModel, g: Double) {
+        VmHarness.deliverCoreOutput(vm, """{"events":[{"type":"ScaleReading","content":{"weight":$g,"flow":2.0}}],"commands":[]}""")
+        VmHarness.advance(300)
+        VmHarness.idle()
     }
 
     private fun de1(vm: MainViewModel, state: Int, sub: Int, atMs: Long): String =
@@ -232,19 +251,40 @@ class RecipeRoleVmTest {
     private fun ownPhone(): MainViewModel = restart(startRemote()).also(::unpair)
 
     /** Both ways back to a run left when the phone paired: unpaired in the
-     *  same session, and unpaired after the app was killed. */
+     *  same session, and unpaired after the app was killed. Meanwhile the
+     *  hub's machine sleeps, wakes, pulls a shot and weighs: none of it is
+     *  this device's run's. */
     private fun back(vm: MainViewModel, relaunch: Boolean): MainViewModel {
+        val before = checkpoint(vm)
         pair(vm)
+        fixture.push(hubRunning)
+        val t = android.os.SystemClock.elapsedRealtime()
+        listOf(2 to 0, 0 to 0, 2 to 0, 4 to 4).forEachIndexed { i, (state, sub) -> de1(vm, state, sub, t + 100 * i) }
+        listOf(0.0, 0.0, 20.0, 40.0, 60.0).forEach { weigh(vm, it) }
+        de1(vm, 2, 0, t + 20_000)
+        VmHarness.advance(21_000)
+        VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).onTick(android.os.SystemClock.elapsedRealtime().toULong()))
+        VmHarness.idle()
+        assertNull(view(vm))
+        assertEquals(before, checkpoint(vm), "nothing of the hub's is written to it")
+        assertEquals(emptyList(), VmHarness.library(vm).recipeInboxKindsForTest)
         return (if (relaunch) restart(vm) else vm).also(::unpair)
     }
 
-    /** A Shot step armed before pairing, met by a sleeping DE1: it parks, and
-     *  a press after the wake is no recipe's. */
-    private fun shotMeetsSleepingDe1(relaunch: Boolean) {
+    /** Left armed an hour ago: back armed, on the page before this device has
+     *  a machine or a scale again. */
+    private fun backArmed(steps: (MainViewModel) -> String, relaunch: Boolean): MainViewModel {
         val phone = ownPhone()
-        val run = arm(phone, shotStep(phone))
+        val run = arm(phone, steps(phone))
         val vm = back(phone, relaunch)
         assertEquals(run to RunPhase.Armed, view(vm)?.let { it.runId to it.phase })
+        assertEquals(run to RunPhase.Armed, coreView(vm).let { it.runId to it.phase })
+        return vm
+    }
+
+    /** Met by a sleeping DE1 it parks, and a press after the wake is no recipe's. */
+    private fun shotMeetsSleepingDe1(relaunch: Boolean) {
+        val vm = backArmed(::shotStep, relaunch)
         val t = android.os.SystemClock.elapsedRealtime()
         de1(vm, 0, 0, t + 100)
         assertEquals(RunPhase.Parked, coreView(vm).phase)
@@ -257,35 +297,47 @@ class RecipeRoleVmTest {
 
     @Test fun `a Shot step armed before pairing parks on a sleeping DE1, after a relaunch`() = shotMeetsSleepingDe1(relaunch = true)
 
-    /** The same met by a DE1 that is awake: shown armed before the DE1 is
-     *  there, nothing sent to it, and a press counts for the step. */
+    /** Met by a DE1 that is awake: nothing is sent to it, and a press at the
+     *  group head counts for the step. */
     private fun shotMeetsAwakeDe1(relaunch: Boolean) {
-        val phone = ownPhone()
-        val run = arm(phone, shotStep(phone))
-        val vm = back(phone, relaunch)
-        assertEquals(run to RunPhase.Armed, view(vm)?.let { it.runId to it.phase }, "on the page before the DE1 connects")
+        val vm = backArmed(::shotStep, relaunch)
         val t = android.os.SystemClock.elapsedRealtime()
         val sent = listOf(de1(vm, 2, 0, t + 100), de1(vm, 4, 4, t + 300))
             .map { coreJson.parseToJsonElement(it).jsonObject["commands"].toString() }
         assertEquals(listOf("[]", "[]"), sent)
-        assertEquals(run to RunPhase.Running, coreView(vm).let { it.runId to it.phase })
+        assertEquals(RunPhase.Running, coreView(vm).phase)
     }
 
     @Test fun `a Shot step armed before pairing takes a press at the group head, once unpaired`() = shotMeetsAwakeDe1(relaunch = false)
 
     @Test fun `a Shot step armed before pairing takes a press at the group head, after a relaunch`() = shotMeetsAwakeDe1(relaunch = true)
 
+    /** The hub's pour didn't start it; one on this device's scale does. */
+    private fun handPourMeetsScale(relaunch: Boolean) {
+        val vm = backArmed({ handPour }, relaunch)
+        weigh(vm, 0.0)
+        assertEquals(RunPhase.Armed, view(vm)?.phase)
+        var g = 20.0
+        VmHarness.idleUntil("the pour to start it") {
+            if (view(vm)?.phase == RunPhase.Armed) weigh(vm, g).also { g += 10 }
+            view(vm)?.phase == RunPhase.Running
+        }
+    }
+
+    @Test fun `a hand pour armed before pairing starts on a pour, once unpaired`() = handPourMeetsScale(relaunch = false)
+
+    @Test fun `a hand pour armed before pairing starts on a pour, after a relaunch`() = handPourMeetsScale(relaunch = true)
+
     /** Left in progress 25 minutes ago with no timer running: past the
      *  20-minute rule, so it comes back ended, and its close is written. */
     private fun leftTooLong(relaunch: Boolean) {
         val phone = ownPhone()
-        val clock = RecipeRunController::class.java.getDeclaredField("wallClock").apply { isAccessible = true }
-        clock.set(phone.recipeRun, { System.currentTimeMillis() - 25 * 60_000L })
-        arm(phone, """{"id":"s_wait0000","kind":"wait","durationS":30,"advance":"manual"},${shotStep(phone)}""")
+        arm(phone, """{"id":"s_wait0000","kind":"wait","durationS":30,"advance":"manual"},${shotStep(phone)}""", minutesAgo = 25)
+        clockBack(phone, 25)
         assertTrue(VmHarness.onMain("start") { phone.recipeRun.act(RunActionKind.Start) })
         VmHarness.idleUntil("written") { VmHarness.library(phone).recipeInputSettled }
         assertEquals(RunPhase.Running, view(phone)?.phase)
-        clock.set(phone.recipeRun, { System.currentTimeMillis() })
+        clockBack(phone, 0)
         val before = checkpoint(phone)
 
         val vm = back(phone, relaunch)
