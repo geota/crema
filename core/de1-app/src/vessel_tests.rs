@@ -1973,6 +1973,26 @@ fn the_zero_never_outlives_its_link() {
     }
 }
 
+/// The DE1's link dropping says nothing about the scales: the zero stays, with
+/// the vessel on or gone.
+#[test]
+fn a_de1_reset_keeps_the_zero() {
+    for on in On::BOTH {
+        let mut core = on.glass_gone();
+        core.reset();
+        on.hold(&mut core, -44.0, 130_100, 130_200);
+        let out = on.hold(&mut core, 46.0, 130_300, 132_000);
+        assert_eq!(
+            vessel_changes(&out),
+            [(Some("container:jug".into()), VesselSource::Recognised)],
+            "{on:?}"
+        );
+        core.reset();
+        let out = on.hold(&mut core, 146.0, 132_100, 134_000);
+        near(on.net(&out), 100.0, "after a reset with the jug on");
+    }
+}
+
 /// A core that was a mirror while its vessel was off the scale may have missed
 /// a tare: the zero goes when the vessel does.
 #[test]
