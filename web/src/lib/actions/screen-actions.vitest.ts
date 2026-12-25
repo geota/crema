@@ -36,7 +36,7 @@ import { blankBean, blankRoaster, getBeanStore } from '#lib/bean/index.js';
 import { builtinRecipes, getRecipeStore } from '#lib/brew/recipes.svelte.js';
 import { getBrewSelectionStore } from '#lib/brew/selection.svelte.js';
 import BrewDashboard from '#lib/components/brew/BrewDashboard.svelte';
-import { CupField, RunPhase } from '#lib/core/crema-core.js';
+import { CupField, RunPhase, SteamMilkStatus, SteamTimeSource, StepKindName, type SteamMilkView } from '#lib/core/crema-core.js';
 import { loadCore } from '#lib/core/index.js';
 import { getHistoryStore, type StoredShot } from '#lib/history/index.js';
 import { blankProfile, getProfileStore } from '#lib/profiles/index.js';
@@ -45,6 +45,7 @@ import { appBoot, resetAppBootForTest } from '#lib/state/app-boot.svelte.js';
 import { CremaApp } from '#lib/state/index.js';
 import { RECIPE_FIXTURE } from '#lib/state/local-recipe-kit.js';
 import { getCremaUiState } from '#lib/state/ui-state.svelte.js';
+import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
 import BeansPage from '../../routes/beans/+page.svelte';
 import HistoryPage from '../../routes/history/+page.svelte';
 import ProfilesPage from '../../routes/profiles/+page.svelte';
@@ -236,20 +237,25 @@ async function quickControls(phone: boolean): Promise<string[]> {
 		else getBrewSelectionStore().pickProfile(OWN.id);
 		await app.setDesiredProfile(OWN as Parameters<CremaApp['setDesiredProfile']>[0]);
 		if (pick === 'recipe') {
-			// Armed, with this cup's yield in it: the session itself is `save-recipe.vitest.ts`'s.
+			// Armed, its Steam step to come, with this cup's yield in it: the session itself is `save-recipe.vitest.ts`'s.
+			const steamStep = { id: 's_steam001', kind: StepKindName.Steam, label: 'Steam', detail: { type: 'steam', content: { steamS: 30 } } };
 			const clock = { elapsedMs: 0, atMs: 0, running: false };
-			const view = { recipeId: STEPS.id, recipeName: STEPS.name, phase: RunPhase.Armed, steps: [], clock, holds: {} };
+			const view = { runId: 'run:a', recipeId: STEPS.id, recipeName: STEPS.name, phase: RunPhase.Armed, steps: [steamStep], clock, holds: {} };
 			Object.defineProperty(app, 'localRecipeView', { get: () => view });
 			app.recipeToSave = (doc) => ({ id: STEPS.id, name: STEPS.name, doc, cup: doc, changed: true });
 		}
 		await open('/', BrewDashboard, app, { ui: getCremaUiState().current });
+		if (pick === 'recipe') {
+			const time = { seconds: 30, source: SteamTimeSource.Step };
+			getSteamMilkStore().view = { status: SteamMilkStatus.Recipe, step: { stepId: 's_steam001', time, onDe1: false } } as unknown as SteamMilkView;
+		}
 		await app.setCupValue(CupField.Yield, 40);
 		await settle();
 		if (phone) await topBar();
 		button(/^Quick Controls$/)?.click();
 		await settle();
 		const sheet = document.querySelector('.psheet, .qsheet.is-open');
-		if (!sheet) continue; // Quick Controls give way to a recipe: the files' gaps say so.
+		if (!sheet) throw new Error(`no Quick Controls for a ${pick}`);
 		out.push(...controls(sheet));
 		for (const tab of phone ? ['Chart', 'Shot'] : []) {
 			button(new RegExp(`^${tab}$`))!.click();

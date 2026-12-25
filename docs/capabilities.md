@@ -14,8 +14,6 @@ What one layout has and another doesn't. Generated: change the files in `core/co
 | Quick Controls | yield target off | Yes | Yes | Missing: only Stop on weight can be turned off | Missing: only Stop on weight can be turned off |
 | Quick Controls | brew temperature | Yes | Yes | Yes | A cell with a title and no switch, so there is nothing to read |
 | Quick Controls | flush temperature | Yes | Yes | Yes | Missing: the cell it shares with Pre-inf sets only the time |
-| Quick Controls | save to recipe | On Brew's This cup chip: Quick Controls don't open on the web while a recipe is armed | On Brew's This cup chip: Quick Controls don't open on the web while a recipe is armed | Yes | Yes |
-| Quick Controls | save to profile instead | Missing: Quick Controls don't open on the web while a recipe is armed | Missing: Quick Controls don't open on the web while a recipe is armed | Yes | Yes |
 | Quick Controls | pick favourite | Yes | The phone's sheet has no favourites: Brew's own picker is above it | Yes | The phone's sheet has no favourites: Brew's own picker is above it |
 | Quick Controls | search favourites | Yes | The phone's sheet has no favourites: Brew's own picker is above it | It is there, but the field has no label to read | The phone's sheet has no favourites: Brew's own picker is above it |
 | Roaster | delete everywhere | Yes | The delete dialog asks | The delete dialog asks | The delete dialog asks |
