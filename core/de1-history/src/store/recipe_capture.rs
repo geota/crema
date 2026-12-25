@@ -19,6 +19,9 @@ use super::{Store, TxState};
 const CHECKPOINT_KEY: &str = "recipe_capture_checkpoint";
 const AUTHORITY_KEY: &str = "recipe_capture_authority";
 const GROUND_KEY: &str = "recipe_capture_ground";
+/// The generation the capture authority was made in, once the row upgrade has
+/// carried it into a file of a later one ([`carry_authority`]).
+const CARRIED_KEY: &str = "recipe_capture_generation";
 const DETACH_KEY_PREFIX: &str = "recipe_capture_detach:";
 
 use crate::capture::{
@@ -132,10 +135,49 @@ fn refused(why: impl Into<String>) -> Fail {
 /// number happens to be reused. No local checkpoint or receipt survives.
 pub(super) fn invalidate_authority(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     tx.execute(
-        "DELETE FROM meta WHERE key IN (?1, ?2, ?3)",
-        (AUTHORITY_KEY, CHECKPOINT_KEY, GROUND_KEY),
+        "DELETE FROM meta WHERE key IN (?1, ?2, ?3, ?4)",
+        (AUTHORITY_KEY, CHECKPOINT_KEY, GROUND_KEY, CARRIED_KEY),
     )?;
     Ok(())
+}
+
+/// The row upgrade's copy goes on as the same authority (#1333): it holds all
+/// the source held, and once the copy is the truth the source is only the old copy. So its authority
+/// stays as it was, epoch and generation, and with it everything that names
+/// it: the checkpoint with its open run, the abort proofs, the library's
+/// marker and the inbox's entries. Before the copy takes its own `generation`.
+/// One the source couldn't use, its own or another's, isn't made valid here.
+pub(super) fn carry_authority(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    let authority = match read_authority(tx) {
+        Ok(authority) => authority,
+        Err(Fail::Sql(e, _)) => return Err(e),
+        Err(_) => None,
+    };
+    match authority {
+        Some(authority) => tx.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (CARRIED_KEY, authority.generation.to_string()),
+        ),
+        None => tx.execute("DELETE FROM meta WHERE key = ?1", [CARRIED_KEY]),
+    }
+    .map(drop)
+}
+
+/// Whether an authority made in `made_in` is this file's: made here, or
+/// carried here ([`carry_authority`]). Either will do: an older version that
+/// doesn't know the carried one makes its own here.
+fn authority_is_here(conn: &rusqlite::Connection, made_in: u32) -> std::result::Result<bool, Fail> {
+    if made_in == generation(conn)? {
+        return Ok(true);
+    }
+    let carried: Option<String> = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            [CARRIED_KEY],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(carried.is_some_and(|c| c.parse() == Ok(made_in)))
 }
 
 fn generation(conn: &rusqlite::Connection) -> std::result::Result<u32, Fail> {
@@ -165,7 +207,7 @@ fn read_authority(
     if authority.epoch.trim().is_empty() {
         return Err(refused("Missing authority epoch"));
     }
-    Ok((authority.generation == generation(conn)?).then_some(authority))
+    Ok(authority_is_here(conn, authority.generation)?.then_some(authority))
 }
 
 fn read_receipt(conn: &rusqlite::Connection) -> std::result::Result<Option<Receipt>, Fail> {
@@ -1807,7 +1849,7 @@ impl Store {
             let authority = CaptureAuthority { generation: generation(tx)?, epoch: uuid::Uuid::now_v7().to_string() };
             let raw = serde_json::to_string(&authority).map_err(|_| refused("Invalid authority epoch"))?;
             tx.execute("INSERT INTO meta (key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (AUTHORITY_KEY, raw))?;
-            tx.execute("DELETE FROM meta WHERE key IN (?1,?2)", (CHECKPOINT_KEY, GROUND_KEY))?;
+            tx.execute("DELETE FROM meta WHERE key IN (?1,?2,?3)", (CHECKPOINT_KEY, GROUND_KEY, CARRIED_KEY))?;
             st.next();
             Ok(authority)
         }).map(|(authority, _)| authority)
