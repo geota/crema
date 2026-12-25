@@ -10,20 +10,7 @@ import coffee.crema.core.saverWeatherJson
 import coffee.crema.core.saverWeatherLineJson
 import coffee.crema.core.saverWeatherReplyMax
 import coffee.crema.core.saverWeatherUrlJson
-import coffee.crema.net.HttpClients
 import coffee.crema.ui.coreJson
-import io.ktor.client.HttpClient
-import io.ktor.client.request.header
-import io.ktor.client.request.prepareGet
-import io.ktor.client.statement.bodyAsChannel
-import io.ktor.http.HttpHeaders
-import io.ktor.http.isSuccess
-import io.ktor.utils.io.readRemaining
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.io.readByteArray
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.nullable
@@ -44,27 +31,13 @@ private data class LineInput(
 internal typealias FoundPlaces = List<SaverPlace>?
 
 /**
- * Open-Meteo over the shared HTTP client (#830, D4). The core writes the URLs
+ * Open-Meteo over [SaverHttp] (#830, D4). The core writes the URLs
  * and reads the replies (`saver_weather.rs`, with the non-commercial terms);
  * this only carries them. Nothing here decides when to ask.
  */
-internal class SaverWeatherSource(client: () -> HttpClient = { HttpClients.create(connectTimeoutMs = 10_000, socketTimeoutMs = 15_000) }) {
-    private val http by lazy(client)
-
-    /** The reply's text, or null: no network, a refusal, or more than the core reads. */
-    private suspend fun get(url: String): String? = withContext(Dispatchers.IO) {
-        try {
-            withTimeoutOrNull(60_000) {
-                http.prepareGet(url) { header(HttpHeaders.UserAgent, "crema-app") }.execute { response ->
-                    if (!response.status.isSuccess()) return@execute null
-                    val max = saverWeatherReplyMax().toLong()
-                    val bytes = response.bodyAsChannel().readRemaining(max + 1).readByteArray()
-                    bytes.takeIf { it.size <= max }?.decodeToString()
-                }
-            }
-        } catch (e: CancellationException) { throw e }
-        catch (_: Exception) { null }
-    }
+internal class SaverWeatherSource(private val http: SaverHttp = SaverHttp()) {
+    /** The reply's text, or null: the last reading stays whatever went wrong. */
+    private suspend fun get(url: String): String? = (http.text(url, saverWeatherReplyMax().toLong()) as? SaverReply.Text)?.text
 
     suspend fun places(name: String): FoundPlaces {
         val url = coreJson.decodeFromString(

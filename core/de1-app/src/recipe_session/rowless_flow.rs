@@ -14,7 +14,12 @@ use super::*;
 impl CremaCore {
     /// A pour or a steam (`kind`) began: claim the step it counts for. A
     /// start first seen mid-flow claims nothing, as for a shot.
-    pub(crate) fn recipe_rowless_started(&mut self, kind: MachineSession, now: Duration) {
+    pub(crate) fn recipe_rowless_started(
+        &mut self,
+        kind: MachineSession,
+        now: Duration,
+        out: &mut CoreOutput,
+    ) {
         self.recipe_rowless_lost();
         if !self.user_session.recipe_attribution
             || self.read_only
@@ -27,7 +32,9 @@ impl CremaCore {
         let ran = (kind == MachineSession::Steam)
             .then(|| self.recipe_steam_begins())
             .flatten();
-        self.recipe_rowless_claim = self.recipe_flow_claim(kind, now).map(|claim| (kind, claim));
+        self.recipe_rowless_claim = self
+            .recipe_flow_claim(kind, now, out)
+            .map(|claim| (kind, claim));
         self.recipe_steam_began = ran;
     }
 
@@ -138,6 +145,7 @@ impl CremaCore {
             // A steam begins an armed run at its end, not at its start.
             self.recipe_take_dose_reading();
         }
+        self.recipe_brew_began(out);
         if ended {
             // The run's close ends its cup, as a hand step's close does.
             self.cup_recipe_end_at(self.user_session.cup.changes, now, out);

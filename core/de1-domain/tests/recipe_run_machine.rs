@@ -4,6 +4,8 @@
 //! and resume with its stale bounds. M7 (matching) and M10 (resume) end in
 //! property tests.
 
+use std::collections::BTreeMap;
+
 use de1_domain::{
     DETACH_WINDOW_MS, DeviceRole, FlowEnd, MachineSession, PartDetail, PartStatus, PendingWater,
     RUN_TIMEOUT_MS, RecipeDoc, RecipeRun, ResolveCup, ResumeFacts, RunAction, RunActionKind,
@@ -2196,7 +2198,7 @@ fn duplicate_completed_row_does_not_steal_the_next_live_claim() {
 // ── The Water step the overlay writes (§3.6, M1) ──
 
 fn pending(run: &RecipeRun) -> Option<(String, Option<f32>, Option<f32>)> {
-    run.pending_water(None).map(
+    run.pending_water(BTreeMap::new).map(
         |PendingWater {
              step_id,
              water_g,
@@ -2205,34 +2207,61 @@ fn pending(run: &RecipeRun) -> Option<(String, Option<f32>, Option<f32>)> {
     )
 }
 
-/// × the shot with a Shot step that leaves its yield to the profile: the
-/// shot as weighed, else the profile's target yield (§3.6).
-#[test]
-fn times_shot_falls_back_to_the_profiles_target_yield() {
-    let americano = || {
-        doc(
-            json!([
-                {"id": "s_shot0001", "kind": "shot",
-                 "profile": {"type": "profile", "id": "p", "name": "Adaptive"}},
-                water("s_water001", json!({"mode": "timesShot", "value": 3}))
-            ]),
-            Value::Null,
-        )
+/// The hot water's grams, with `preview` what the first Shot step would run
+/// to.
+fn water_g(run: &RecipeRun, preview: Option<f32>) -> Option<f32> {
+    let previews = || {
+        preview
+            .map(|g| ("s_shot0001".to_owned(), g))
+            .into_iter()
+            .collect()
     };
-    let mut run = armed(americano());
-    flow(&mut run, &ended(MachineSession::Shot, "shot:a"), 0, 30_000);
-    assert_eq!(run.pending_water(None).unwrap().water_g, None);
-    assert_eq!(run.pending_water(Some(36.0)).unwrap().water_g, Some(108.0));
-    assert_eq!(run.pending_water(Some(0.0)).unwrap().water_g, None);
-    assert_eq!(run.pending_water(Some(f32::NAN)).unwrap().water_g, None);
+    run.pending_water(previews).unwrap().water_g
+}
+
+/// A Shot step that leaves its yield to the profile, then water × 3.
+fn times_three() -> RecipeRun {
+    armed(doc(
+        json!([
+            {"id": "s_shot0001", "kind": "shot",
+             "profile": {"type": "profile", "id": "p", "name": "Adaptive"}},
+            water("s_water001", json!({"mode": "timesShot", "value": 3}))
+        ]),
+        Value::Null,
+    ))
+}
+
+/// × the shot: as weighed, else the target it ran to, else (none known) what
+/// its step would run to (§3.6).
+#[test]
+fn times_shot_follows_the_target_the_shot_ran_to() {
+    let shot_a = ended(MachineSession::Shot, "shot:a");
+    let mut run = times_three();
+    flow(&mut run, &shot_a, 0, 30_000);
+    assert_eq!(water_g(&run, None), None);
+    assert_eq!(water_g(&run, Some(36.0)), Some(108.0));
+    assert_eq!(water_g(&run, Some(0.0)), None);
+    assert_eq!(water_g(&run, Some(f32::NAN)), None);
+    // The target it ran to beats a later one, and none (0) is none.
+    for (target, grams) in [(30.0, Some(90.0)), (0.0, None)] {
+        let mut run = times_three();
+        run.flow_started(MachineSession::Shot, now(0));
+        run.set_shot_target(36.0);
+        run.set_shot_target(target);
+        run.flow_ended(&shot_a, now(30_000));
+        run.set_shot_target(50.0);
+        assert_eq!(water_g(&run, Some(50.0)), grams, "{target}");
+    }
     // As weighed, the cup scale's grams win.
-    let mut run = armed(americano());
+    let mut run = times_three();
+    run.flow_started(MachineSession::Shot, now(0));
+    run.set_shot_target(36.0);
     let poured = FlowEnd {
         weighed_g: Some(40.0),
-        ..ended(MachineSession::Shot, "shot:a")
+        ..shot_a.clone()
     };
-    flow(&mut run, &poured, 0, 30_000);
-    assert_eq!(run.pending_water(Some(36.0)).unwrap().water_g, Some(120.0));
+    run.flow_ended(&poured, now(30_000));
+    assert_eq!(water_g(&run, Some(36.0)), Some(120.0));
     // A fixed amount, or × the shot with no shot before it, takes no yield.
     let run = armed(doc(
         json!([
@@ -2242,12 +2271,64 @@ fn times_shot_falls_back_to_the_profiles_target_yield() {
         ]),
         Value::Null,
     ));
-    assert_eq!(run.pending_water(Some(36.0)).unwrap().water_g, None);
+    assert_eq!(water_g(&run, Some(36.0)), None);
     let run = armed(doc(
         json!([water("s_water001", json!({"mode": "grams", "value": 90}))]),
         Value::Null,
     ));
-    assert_eq!(run.pending_water(Some(36.0)).unwrap().water_g, Some(90.0));
+    assert_eq!(water_g(&run, Some(36.0)), Some(90.0));
+}
+
+/// The kept target goes with its shot: a Redo's preview and its new shot
+/// replace it, "Not part of this recipe" clears it, a lost shot marked done
+/// and a discarded one kept by Undo have it.
+#[test]
+fn the_kept_target_goes_with_its_shot() {
+    let shot_words = |run: &RecipeRun, preview: f32| {
+        let previews = BTreeMap::from([("s_shot0001".to_owned(), preview)]);
+        run.view_with_previews(now(90_000), previews).steps[0]
+            .primary
+            .clone()
+            .unwrap()
+    };
+    let start = |run: &mut RecipeRun, target: f32, at: u64| {
+        let (claim, _) = run.flow_started_claim(MachineSession::Shot, now(at));
+        run.set_shot_target(target);
+        claim.unwrap()
+    };
+    let end = |id: &str, at: u64| ended_at(MachineSession::Shot, id, at);
+
+    let mut run = times_three();
+    start(&mut run, 30.0, 0);
+    assert!(shot_words(&run, 50.0).ends_with(" 30 g"), "running");
+    run.flow_ended(&end("shot:a", 0), now(30_000));
+    assert!(shot_words(&run, 50.0).ends_with(" 30 g"), "done");
+    act_on(&mut run, RunActionKind::Redo, Some("s_shot0001"), 31_000);
+    assert!(shot_words(&run, 50.0).ends_with(" 50 g"), "to do again");
+    start(&mut run, 44.0, 32_000);
+    run.flow_ended(&end("shot:b", 32_000), now(60_000));
+    assert_eq!(water_g(&run, Some(50.0)), Some(132.0));
+    act_on(&mut run, RunActionKind::Detach, Some("s_shot0001"), 61_000);
+    assert!(shot_words(&run, 50.0).ends_with(" 50 g"), "not part of it");
+
+    let mut run = times_three();
+    let claim = start(&mut run, 30.0, 0);
+    run.flow_lost_claimed(&claim, MachineSession::Shot);
+    act(&mut run, RunActionKind::MarkDone, 31_000);
+    assert_eq!(water_g(&run, Some(50.0)), Some(90.0), "lost, marked done");
+
+    let mut run = times_three();
+    start(&mut run, 30.0, 1_000);
+    let discarded = FlowEnd {
+        kept: false,
+        ..end("shot:a", 1_000)
+    };
+    run.flow_ended(&discarded, now(5_000));
+    // Through a restart too, with the Undo still offered.
+    let saved = run.snapshot(now(5_500));
+    let (mut run, _) = RecipeRun::resume(saved, now(6_000), ResumeFacts::default()).unwrap();
+    assert!(!run.shot_kept("shot:a", now(7_000)).is_empty());
+    assert_eq!(water_g(&run, Some(50.0)), Some(90.0), "kept by Undo");
 }
 
 /// Whether a close can prove its group empty from the run alone.

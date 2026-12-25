@@ -1,0 +1,29 @@
+{
+  "fn": "saver_feed_due_ms",
+  "cases": [
+    {
+      "name": "Never read",
+      "input": {
+        "readAtUnixMs": null,
+        "nowUnixMs": 5
+      },
+      "expected": 0
+    },
+    {
+      "name": "10 min old: in 20",
+      "input": {
+        "readAtUnixMs": 0,
+        "nowUnixMs": 600000
+      },
+      "expected": 1200000
+    },
+    {
+      "name": "The clock was set back",
+      "input": {
+        "readAtUnixMs": 5,
+        "nowUnixMs": 0
+      },
+      "expected": 0
+    }
+  ]
+}

@@ -1,0 +1,59 @@
+{
+  "fn": "saver_feed_row",
+  "cases": [
+    {
+      "name": "Read",
+      "input": {
+        "items": 20,
+        "readAt": "7:31",
+        "problem": null
+      },
+      "expected": "20 items · read 7:31"
+    },
+    {
+      "name": "One",
+      "input": {
+        "items": 1,
+        "readAt": "7:31",
+        "problem": null
+      },
+      "expected": "1 item · read 7:31"
+    },
+    {
+      "name": "Offline",
+      "input": {
+        "items": 20,
+        "readAt": "7:31",
+        "problem": "unreachable"
+      },
+      "expected": "Couldn’t reach it · last read 7:31"
+    },
+    {
+      "name": "Never read, and wrong",
+      "input": {
+        "items": null,
+        "readAt": null,
+        "problem": "notAFeed"
+      },
+      "expected": "This isn’t an RSS, Atom or JSON feed"
+    },
+    {
+      "name": "Too large",
+      "input": {
+        "items": null,
+        "readAt": null,
+        "problem": "tooLarge"
+      },
+      "expected": "Too large (over 1 MB)"
+    },
+    {
+      "name": "Not yet",
+      "input": {
+        "items": null,
+        "readAt": null,
+        "problem": null
+      },
+      "expected": "Not read yet"
+    }
+  ]
+}
