@@ -372,6 +372,22 @@ impl CremaCore {
         })
     }
 
+    /// A wake Crema sent on this link is still going: until when, at the
+    /// latest. `None` once the machine reports awake, the link drops or
+    /// [`POWER_EFFECT_WAIT`] passes. It goes by the last state report, not by
+    /// the flight alone: the report that ends it reaches the profile sync
+    /// before [`settle_power`](Self::settle_power).
+    pub(crate) fn waking_until(&self) -> Option<Duration> {
+        self.power_flight
+            .filter(|f| {
+                f.action == PowerAction::Wake
+                    && f.link == self.link.generation
+                    && self.clock < f.until
+                    && self.last_state.is_some_and(|i| asleep(i.state))
+            })
+            .map(|f| f.until)
+    }
+
     /// Record a new intent, superseding whatever stood (see the module
     /// docs). `guarded`: see the module docs. Its id; `None`, recording
     /// nothing, on a read-only mirror, or for a wake while a start tapped

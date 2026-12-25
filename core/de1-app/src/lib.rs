@@ -58,6 +58,8 @@ mod packet_sync;
 mod packet_sync_tests;
 mod power;
 mod profile_sync;
+#[cfg(test)]
+mod profile_wake_tests;
 mod recipe_pick;
 mod recipe_relay;
 mod recipe_session;
