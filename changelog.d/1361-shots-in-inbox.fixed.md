@@ -1,2 +1,3 @@
-- A shot pulled after Crema's engine restarted on an internal error, and an aborted shot kept with Undo, are now stored safely before they are saved to the history, so closing the page or a full disk no longer loses them. Web.
-- Tapping Reload while a shot is still being saved now says so, instead of that the machine is busy. Web.
+- A shot pulled after Crema's engine restarted on an internal error, and an aborted shot kept with Undo, are now stored safely before they are saved to the history, so closing the page no longer loses them. Web.
+- A shot pulled after such a restart keeps its bag, profile, grinder and grind, and its coffee comes out of the bag. Before, the bag didn't go down. Web.
+- When this browser can't store a shot, a notice says so until it is saved, and closing the page asks first. Tapping Reload meanwhile says that Crema is still saving, instead of that the machine is busy. Web.

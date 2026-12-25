@@ -100,6 +100,7 @@ import {
 	getProfileStore,
 	effectiveCremaProfile,
 	preinfusionSeconds,
+	toCoreProfile,
 	type CremaProfile
 } from '#lib/profiles/index.js';
 import { readJson, writeJson } from '#lib/utils/storage.js';
@@ -754,6 +755,7 @@ export class CremaApp {
 		// Only the separate, dormant local-recipe boot constructs this app with
 		// a recovered coordinator. Its actual device managers and ticker get
 		// the ordered ingress, rather than a second core or a test-only runner.
+		const raw = core;
 		if (localRecipe) {
 			core = this.core = this.#recipeIngress(core);
 			localRecipe.onLog = (line) => this.state.log(line);
@@ -811,6 +813,7 @@ export class CremaApp {
 				// Its shots are still stored before anything lets go of them (#1361).
 				this.localRecipe.noticeRestart();
 			}
+			this.#reseedShotFacts(raw);
 			this.state.log(`Core reset after an internal error (reset #${count})`);
 			// The fresh core runs no upload and numbers uploads from 1 again:
 			// no old batch may write, ack or report into it (C2 P3-1).
@@ -824,6 +827,8 @@ export class CremaApp {
 			void reseedSawModelAfterReset(core).catch(() => undefined);
 			// The thermometer's driver and the learned leads went with it.
 			void seedMilkLead(core).catch(() => undefined);
+			// And the learned warm-ups: the next one learned would be saved over them.
+			void seedWarmupModel(core).catch(() => undefined);
 			// So did the steam calibration and its stops (#848).
 			void this.startSteamMilk().catch(() => undefined);
 			this.startMilkProbe();
@@ -1383,8 +1388,12 @@ export class CremaApp {
 	#orderedRecipeInput<T>(perform: () => Promise<T>, outputOf: (result: T) => CoreOutput, at: RunNow, { tick = false, discrete = false, device = false } = {}): Promise<T> {
 		return this.#queueRecipe(async () => {
 			let result: T;
-			try { result = await perform(); }
-			catch (e) {
+			try {
+				// Before the input: it may start or end a shot on a core that restarted.
+				this.localRecipe!.noticeRestart();
+				this.#coreRecovery.check();
+				result = await perform();
+			} catch (e) {
 				if (!this.#recipeFailed) this.state.log(`Local recipe input stopped: ${describeError(e)}`);
 				this.#stopRecipeInput();
 				throw e;
@@ -1415,13 +1424,42 @@ export class CremaApp {
 		}, device);
 	}
 
+	/**
+	 * What a shot is recorded with, to a core that restarted (#1361): Brew's
+	 * selections (the bag it takes from, profile, grinder and grind), whether
+	 * the profile is a cleaning run, which is no shot, and the pinned mains
+	 * frequency its volume is counted with. At once, not in recipe input's
+	 * queue, where a shot's start may wait already. None of it sends a
+	 * command. What would is left for the reload the notice asks for: the
+	 * shot settings, the desired profile (it uploads), and the active
+	 * profile's steps, whose weight exits have the core skip a step.
+	 */
+	#reseedShotFacts(raw: CremaCore): void {
+		this.#lastRecipeSelections = null;
+		// A replay hands Brew's over when it ends.
+		if (!this.#replaying) {
+			const selections = this.shotSelections();
+			this.#lastRecipeSelections = JSON.stringify(selections);
+			raw.setShotSelections(selections);
+		}
+		const { lineFrequencyHz: hz } = getSettingsStore().current;
+		void raw.setLineFrequencyOverride(hz === 50 || hz === 60 ? hz : 0).catch(() => undefined);
+		const profiles = getProfileStore();
+		const profile = profiles.activeId ? profiles.get(profiles.activeId) : undefined;
+		if (profile) void raw.setActiveProfile(JSON.stringify({ ...toCoreProfile(profile), steps: [] })).catch(() => undefined);
+	}
+
 	/** A finished shot not yet known to be stored: its hold stays. */
 	#recipeShotUnsaved = false;
+	/** One of them couldn't be stored, so far: only this page has it. */
+	recipeShotNotStored = $state(false);
 	/** Let a finished shot's hold go once nothing is only in this page's
 	 * memory: a restore or a reload waits for that. Asked again after each
 	 * of the write-behind's rounds. */
 	#recipeShotStored(): void {
-		if (!this.#recipeShotUnsaved || this.localRecipe!.holdsChanges || this.state.current.shotInProgress) return;
+		if (!this.#recipeShotUnsaved) return;
+		this.recipeShotNotStored = this.localRecipe!.cannotStore;
+		if (this.localRecipe!.holdsChanges || this.state.current.shotInProgress) return;
 		this.#recipeShotUnsaved = false;
 		shotFinished();
 	}

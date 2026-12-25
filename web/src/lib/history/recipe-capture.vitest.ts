@@ -1036,12 +1036,12 @@ test('an Undo whose run has moved on keeps the shot as a plain row, with no seco
 });
 
 // ── A core that restarted after an internal error (#1361) ─────────────────
-/** An internal error in the core: the bridge has a new one, and the app hears. */
+/** An internal error in the core: the bridge has a new one, and the app hears.
+ * The app gives it Brew's bag again (`local-recipe-shot-kept`); here it has none. */
 function restart(f: Fixture): void {
 	expect(() => f.core.debug_trap()).toThrow();
 	f.coordinator.noticeRestart();
 	f.core.on_notification(NotificationSource.De1State, new Uint8Array([2, 0]), performance.now());
-	select(f);
 }
 
 test.each([false, true])('a restarted core\'s shot 1 is never the old shot 1, still waiting (reload: %s)', async (reload) => {
@@ -1087,7 +1087,7 @@ test.each([false, true])('a restarted core\'s shot 1 is never the old shot 1, st
 		expect(f.rows(ids).map(frameOf).sort()).toEqual([3, 4]);
 		expect(fresh, 'shown as itself').toHaveLength(1);
 		expect(fresh.map((k) => frameOf(f.rows([idOf(k)])[0]))).toEqual([reload ? 5 : 4]);
-		expect(left(f)).toBe(reload ? 6 : 24);
+		expect(left(f), 'the new core\'s shot names no bag here').toBe(reload ? 24 : 42);
 		expect(await f.inbox.entries()).toEqual([]);
 	} finally { await f.close(); }
 });
@@ -1117,7 +1117,7 @@ test('an acknowledgement for the old core\'s shot 1 never drops the new core\'s'
 		await settle();
 		await pass(3_000);
 		expect(kept.map((k) => frameOf(f.rows([idOf(k)])[0]))).toEqual([3, 4]);
-		expect(left(f)).toBe(24);
+		expect(left(f), 'the new core\'s shot names no bag here').toBe(42);
 	} finally { vi.restoreAllMocks(); await f.close(); }
 });
 

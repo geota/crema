@@ -332,6 +332,8 @@ export class RecipeCaptureCoordinator {
 
 	/** Whether a change is only in this page's memory. */
 	get holdsChanges(): boolean { return this.#held !== null || this.#keeping > 0 || this.core.recipe_waiting() > 0; }
+	/** Whether it stays there because the last try to store it failed. */
+	get cannotStore(): boolean { return this.#intakeFailed && this.holdsChanges; }
 	/** Whether a change waits anywhere, as last seen. */
 	get waits(): boolean { return this.holdsChanges || this.#inInbox; }
 	#backlog(): Promise<boolean> { return recipeBacklog(() => this.journal.read(), () => this.inbox.entries(), () => this.holdsChanges); }

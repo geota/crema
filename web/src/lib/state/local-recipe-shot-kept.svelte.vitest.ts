@@ -17,6 +17,8 @@ vi.mock('#lib/history-db/start.js', async (importOriginal) => ({
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import { RunActionKind, RunPhase, StepStatus } from '#lib/core/crema-core.js';
 import type { CremaCore } from '#lib/core/index.js';
+import { CremaBridge } from '#lib/wasm/de1_wasm.js';
+import type { StoredShot } from '#lib/history/model.js';
 import { recipeJournal, type EntryTaken } from '#lib/history-db/recipe-capture.js';
 import { Env, openTab } from '#lib/history-db/test-kit.js';
 import { freshStorage } from '#lib/history/idb-test-kit.js';
@@ -48,6 +50,8 @@ test('a shot around a recipe is always kept', async () => {
 	freshStorage({ stage2: async () => ({ client: tab.client, details: memoryDetails(), storage: localStorage }) });
 	bootHistoryDb.mockResolvedValue({ client: tab.client, choice: { stage: 2, target, expect: expectFile } });
 
+	// First: the bridge's guard keeps each method from its first call.
+	const active = vi.spyOn(CremaBridge.prototype, 'setActiveProfile');
 	const profiles = getProfileStore();
 	await drive(profiles.ensureLoaded());
 	profiles.save({ ...blankProfile(), id: 'profile:example', name: 'Example', dose: 18, yieldOut: 45 });
@@ -157,19 +161,31 @@ test('a shot around a recipe is always kept', async () => {
 		// shot is still in the inbox before anything lets go of it.
 		const { localRecipe } = app as unknown as { localRecipe: { core: { debug_trap(): void } } };
 		const recordCaptured = vi.spyOn(getHistoryStore(), 'recordCaptured');
+		const { getBeanStore } = await import('#lib/bean/index.js');
+		const { blankBean } = await import('#lib/bean/model.js');
+		const beans = getBeanStore();
+		beans.upsertBean({ ...blankBean('bean:example'), name: 'Example bag', bagSize: 60, remaining: 60 });
+		beans.setActiveBean('bean:example');
+		profiles.setActive('profile:example');
+		await settle();
+		const left = () => beans.getBean('bean:example')?.remaining;
 		const toastOf = (text: string) => getToasts().find((t) => t.message.includes(text));
 		expect(() => localRecipe.core.debug_trap()).toThrow();
-		await machine(2, 0);
+		// The new core's first news is a shot at the group head, with nothing picked again.
+		await shoot();
 		expect(app.localRecipeStopped).toBe(true);
 		expect(toastOf('restarted its engine')).toBeDefined();
-		await shoot();
 		expect(await kept()).toBe(before + 5);
+		expect(left(), 'the bag is down by the dose').toBe(42);
+		const { shots } = getHistoryStore() as unknown as { shots: StoredShot[] };
+		expect(shots[0]).toMatchObject({ bean: { beanId: 'bean:example' }, profileId: 'profile:example', bagDebit: 18 });
 		expect(await drive(recipeInbox.entries())).toEqual([]);
 
 		// Only in this page's memory, a reload would lose it: it says why it waits, and comes back.
 		const full = vi.spyOn(recipeInbox, 'append').mockRejectedValue(new Error('disk full'));
 		await shoot();
 		expect(await kept()).toBe(before + 5);
+		expect(app.recipeShotNotStored).toBe(true);
 		const reload = toastOf('restarted its engine')!;
 		reload.action!.run();
 		expect(toastOf('restarted its engine')).toBeUndefined();
@@ -177,6 +193,8 @@ test('a shot around a recipe is always kept', async () => {
 		full.mockRestore();
 		await settle(30_000);
 		expect(await kept()).toBe(before + 6);
+		expect(app.recipeShotNotStored).toBe(false);
+		expect(left()).toBe(24);
 		expect(toastOf('restarted its engine')).toBeDefined();
 
 		// An aborted pull's Undo: refused while the storage is full, then stored first and written.
@@ -197,6 +215,19 @@ test('a shot around a recipe is always kept', async () => {
 		expect(recordCaptured, 'nothing went around the inbox').not.toHaveBeenCalled();
 		expect(app.localRecipeStopped).toBe(true);
 		expect(app.localRecipeView).toBeNull();
+		expect(left(), 'the aborted pull once, its Undo nothing more').toBe(6);
+
+		// Another restart, on a cleaning profile: its run is no shot, and takes nothing.
+		profiles.save({ ...blankProfile(), id: 'profile:cleaning', name: 'Example cleaning', dose: 18, beverageType: 'cleaning' });
+		profiles.setActive('profile:cleaning');
+		await settle();
+		active.mockClear();
+		expect(() => localRecipe.core.debug_trap()).toThrow();
+		await shoot();
+		expect(await kept()).toBe(before + 7);
+		expect(left()).toBe(6);
+		// No step, so no weight exit that would have the core skip one.
+		expect(active.mock.calls.map(([json]) => (JSON.parse(json!) as { steps: unknown[] }).steps)).toEqual([[]]);
 	} finally {
 		app.dispose();
 	}
