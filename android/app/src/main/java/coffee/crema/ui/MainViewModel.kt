@@ -551,7 +551,7 @@ class MainViewModel @JvmOverloads constructor(
         var why: String? = null
         val armed = recipePicks.headlessPick(
             // Never by the cup on the scale: whoever picked isn't at it.
-            arm = { recipeRun.arm(id, startOnPour = false, headless = HeadlessArm(origin, refusal)) { why = it } },
+            arm = { now -> recipeRun.arm(id, startOnPour = false, headless = HeadlessArm(origin) { now(); refusal() }) { why = it } },
             select = {
                 selectRecipe(id, guidedRecipe(id))
                 // Sets no grinder: the core only drops what the pick before left waiting.

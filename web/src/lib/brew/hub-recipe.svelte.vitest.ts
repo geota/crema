@@ -26,11 +26,15 @@ import { blankProfile } from '#lib/profiles/model.js';
 import { getRecipeStore } from '#lib/brew/recipes.svelte.js';
 import { getBrewSelectionStore } from '#lib/brew/selection.svelte.js';
 import { armRecipeForHub, armedOver, canUndoHubRecipe, undoHubRecipe } from '#lib/brew/hub-recipe.svelte.js';
+import { pickBrewRecipe } from '#lib/brew/load-verdict.js';
 import { setGrinderApplySink } from '#lib/grinder/apply.js';
 
 /** A hand step, then a shot. */
 const EXAMPLE = { ...RECIPE_FIXTURE, pinRank: 0 };
 const OTHER = { ...RECIPE_FIXTURE, id: 'recipe:other', name: 'Other', pinRank: 1 };
+
+/** A shot alone, on another profile than Brew's. */
+const SHOT = { ...RECIPE_FIXTURE, id: 'recipe:shot', name: 'Shot', steps: RECIPE_FIXTURE.steps.filter((s) => s.kind === 'shot') };
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
@@ -63,6 +67,7 @@ test('a hub arms a recipe, with an Undo that only selects, and starts nothing', 
 	const recipes = getRecipeStore();
 	recipes.putDoc(EXAMPLE);
 	recipes.putDoc(OTHER);
+	recipes.putDoc(SHOT);
 	const selection = getBrewSelectionStore();
 	profiles.setActive('profile:example');
 
@@ -109,6 +114,31 @@ test('a hub arms a recipe, with an Undo that only selects, and starts nothing', 
 		await settle();
 		expect(selection.recipeId).toBe(EXAMPLE.id);
 		expect(view()?.phase === RunPhase.Armed, 'Undo arms nothing').toBe(false);
+
+		// Its shot's profile was stored once prepared: Undo puts mine back.
+		profiles.setActive('profile:other');
+		selection.clearRecipe();
+		await settle();
+		expect(await hub(SHOT.id)).toBeNull();
+		await drive(core.onTick(performance.now()));
+		await settle();
+		expect([selection.recipeId, profiles.activeId]).toEqual([SHOT.id, 'profile:example']);
+		undoHubRecipe();
+		await settle();
+		expect([selection.recipeId, profiles.activeId]).toEqual([null, 'profile:other']);
+		expect(canUndoHubRecipe(view())).toBe(false);
+
+		// The same recipe picked here since: that pick stands.
+		expect(await hub(SHOT.id)).toBeNull();
+		await drive(core.onTick(performance.now()));
+		await settle();
+		expect(pickBrewRecipe(SHOT.id)).toBe(true);
+		await settle();
+		const picked = shown();
+		expect([picked[0], picked[3]]).toEqual([SHOT.id, RunPhase.Armed]);
+		expect(canUndoHubRecipe(view())).toBe(false);
+		undoHubRecipe();
+		expect(shown()).toEqual(picked);
 
 		// Started: no Undo, and a hub's next pick is refused.
 		expect(await hub(OTHER.id)).toBeNull();

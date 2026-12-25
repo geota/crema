@@ -341,13 +341,13 @@ class MqttController internal constructor(
         }
     }
 
-    /** Erase all data: off, and nothing kept. The files that remain, if any. */
+    /** Erase all data: off, nothing kept, and, when connected, no entities left in Home Assistant. The files that remain, if any. */
     suspend fun eraseStored(): List<String> {
         _settings.value = MqttShellSettings()
         link.abandonConnect()
         applyLock.withLock {
             stopPolling()
-            link.stop(remove = false)
+            link.stop(remove = true)
             running = ""
             _settings.value = MqttShellSettings()
             secret = MqttSecret()

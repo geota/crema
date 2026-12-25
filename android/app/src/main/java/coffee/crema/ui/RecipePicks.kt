@@ -107,7 +107,7 @@ internal class RecipePicks(
         val before = selection()
         run.refresh()
         val left = state().recipeRun.view
-        when (val answer = run.commitPick(request)) {
+        when (val answer = commit(request)) {
             is PickAnswer.Refused -> return answer.message
             is PickAnswer.Allowed -> {
                 make()
@@ -119,7 +119,15 @@ internal class RecipePicks(
     }
 
     /** A remote's pick [request], which its caller makes next: why not, for that remote. It has no Undo here. */
-    fun refusalOrLeave(request: PickRequest): String? = (run.commitPick(request) as? PickAnswer.Refused)?.message
+    fun refusalOrLeave(request: PickRequest): String? = (commit(request) as? PickAnswer.Refused)?.message
+
+    /** Every pick passes here: one that is made is newer than a hub's, whose Undo goes with it. */
+    private fun commit(request: PickRequest): PickAnswer = run.commitPick(request).also {
+        if (it is PickAnswer.Allowed && headless != null) {
+            headless = null
+            run.offerHeadlessUndo(null)
+        }
+    }
 
     private fun offer(message: String, before: Selection, after: Selection) {
         val notice = UndoNotice(message, ++seq)
@@ -127,39 +135,41 @@ internal class RecipePicks(
         show(notice)
     }
 
-    /** What Brew showed before a hub's pick, and the run that pick armed. */
-    private var headless: Triple<String, Selection, Selection>? = null
+    /** The run a hub's pick armed, and the selection before and after that pick. */
+    private class Headless(val runId: String, val before: Selection, val after: Selection)
+
+    private var headless: Headless? = null
 
     /**
-     * A hub's pick (#865): [arm] arms it, whether it did, then [select] shows
-     * it on Brew. The runner's card says where it came from, with an Undo
+     * A hub's pick (#865): [arm] arms it, whether it did, and calls its
+     * argument in the turn of the arm; then [select] shows it on Brew. The runner's card says where it came from, with an Undo
      * until the recipe starts ([undoHeadless]).
      */
-    suspend fun headlessPick(arm: suspend () -> Boolean, select: () -> Unit): Boolean {
-        if (!arm()) return false
-        val before = selection()
+    suspend fun headlessPick(arm: suspend (now: () -> Unit) -> Boolean, select: () -> Unit): Boolean {
+        var before = selection()
+        if (!arm { before = selection() }) return false
         select()
         val runId = state().recipeRun.view?.runId
-        headless = runId?.let { Triple(it, before, selection()) }
+        headless = runId?.let { Headless(it, before, selection()) }
         run.offerHeadlessUndo(runId)
         return true
     }
 
     /**
-     * Undo a hub's pick: its run is disarmed, and Brew shows what it did
-     * before, unless something else was picked since. It arms nothing.
+     * Undo a hub's pick: its run is disarmed, and the selection before it is
+     * back, as with any pick's Undo. It arms nothing. The profile goes back
+     * even when it reads the same here: preparing the recipe's shot made the
+     * recipe's profile the one the DE1 is to hold.
      */
     fun undoHeadless() {
         run.refresh()
-        val (runId, before, after) = headless ?: return
+        val u = headless ?: return
         val recipeRun = state().recipeRun
-        if (recipeRun.view?.runId != runId || recipeRun.live) return
+        if (recipeRun.view?.runId != u.runId || recipeRun.live) return
         // Back to the profile: a pick that ends an armed run of any recipe.
-        refusalOrLeave(PickRequest(target = PickTarget.Profile, id = state().activeProfileId.orEmpty(), origin = PickOrigin.Picker))
+        refusalOrLeave(PickRequest(target = PickTarget.Profile, id = u.before.profile.orEmpty(), origin = PickOrigin.Picker))
             ?.let { return notify(it) }
-        headless = null
-        run.offerHeadlessUndo(null)
-        if (selection().recipe == after.recipe && before.recipe != after.recipe) restore.recipe(before.recipe)
+        putBack(u.before, u.after) { u.before.profile.takeIf { it == selection().profile } }
     }
 
     /** The message [seq] went: its pick stands. */
@@ -184,11 +194,17 @@ internal class RecipePicks(
         val recipeRun = state().recipeRun
         if (recipeRun.live) return notify("Finish the current recipe first")
         if (recipeRun.armedOrLive) return notify("Not undone: another recipe is ready")
-        val now = selection()
-        val profile = if (u.before.profile != u.after.profile && now.profile == u.after.profile) u.before.profile else now.profile
-        if (u.before.bag != u.after.bag && now.bag == u.after.bag) restore.bag(u.before.bag)
+        val now = selection().profile
+        val profile = if (u.before.profile != u.after.profile && now == u.after.profile) u.before.profile else now
         // After the bag, which may load its own linked profile.
-        profile?.takeIf { it != selection().profile }?.let(restore::profile)
-        if (u.before.recipe != u.after.recipe && now.recipe == u.after.recipe) restore.recipe(u.before.recipe)
+        putBack(u.before, u.after) { profile?.takeIf { it != selection().profile } }
+    }
+
+    /** Each part a pick changed from [before] to [after] goes back, if it is still as the pick left it; then the profile is [profile]. */
+    private fun putBack(before: Selection, after: Selection, profile: () -> String?) {
+        val now = selection()
+        if (before.bag != after.bag && now.bag == after.bag) restore.bag(before.bag)
+        profile()?.let(restore::profile)
+        if (before.recipe != after.recipe && now.recipe == after.recipe) restore.recipe(before.recipe)
     }
 }

@@ -118,6 +118,14 @@ export class MqttRuntime {
 		};
 	}
 
+	/** Erase all data: off for good, and, when connected, the entities out of Home Assistant. */
+	async erase(): Promise<void> {
+		this.#unsubscribe?.();
+		this.#unsubscribe = null;
+		this.#app = null;
+		await this.apply(true);
+	}
+
 	/**
 	 * A shot this tab finished whose webhook fires: the `shot` topic and the
 	 * state's last shot. Only one that finished while the link is connected,

@@ -452,6 +452,44 @@ class HubRecipePickTest {
         assertEquals(started, recipeOnBrew(vm))
     }
 
+    /** The profile the DE1 is to hold, by the core's fingerprint. */
+    private fun toHold(vm: MainViewModel) =
+        coreJson.decodeFromString(coffee.crema.core.ProfileSyncStatus.serializer(), VmHarness.bridge(vm).profileSyncStatus()).desired
+
+    @Test
+    fun `an Undo of a hub's recipe puts back the profile its shot replaced`() {
+        val vm = hub()
+        val id = recipe(vm, "white")
+        // Not the recipe's own.
+        val mine = VmHarness.ownState(vm).profiles.last().id
+        VmHarness.onMain("my profile") { vm.pickProfile(mine) }
+        VmHarness.drainCoreLane(vm)
+        val held = assertNotNull(toHold(vm))
+
+        assertNull(hubArm(vm, id))
+        VmHarness.advanceUntil("the core prepares the recipe's shot") { VmHarness.drainCoreLane(vm); toHold(vm) != held }
+        VmHarness.onMain("Undo") { vm.undoHubRecipe() }
+        VmHarness.advanceUntil("my profile is the DE1's again") { VmHarness.drainCoreLane(vm); toHold(vm) == held }
+        assertEquals(null to mine, VmHarness.ownState(vm).let { it.activeRecipeId to it.activeProfileId })
+        assertFalse(VmHarness.ownState(vm).recipeRun.armedOrLive)
+    }
+
+    @Test
+    fun `a pick here of the recipe a hub armed ends that hub's Undo`() {
+        val vm = hub()
+        val id = recipe(vm, "white")
+        assertNull(hubArm(vm, id))
+        assertNotNull(VmHarness.ownState(vm).recipeRun.headlessUndo)
+        assertTrue(VmHarness.onMain("the same recipe") { vm.pickRecipe(id) })
+        VmHarness.idle()
+        val picked = recipeOnBrew(vm)
+        assertEquals(listOf(id, RunPhase.Armed), listOf(picked[0], picked[3]))
+        assertNull(VmHarness.ownState(vm).recipeRun.headlessUndo)
+        VmHarness.onMain("a late Undo") { vm.undoHubRecipe() }
+        VmHarness.idle()
+        assertEquals(picked, recipeOnBrew(vm))
+    }
+
     @Test
     fun `a hub's recipe changes nothing while a recipe is in progress, the machine runs, or commands are off`() {
         val vm = hub()

@@ -7,18 +7,15 @@
  */
 import { DeviceRole, HeadlessSource, PickTarget, RunPhase, type RecipeRunView } from '#lib/core/crema-core.js';
 import { bootedRecipeApp } from '#lib/state/app-boot.svelte.js';
-import { getProfileStore } from '#lib/profiles/index.js';
 import { requestRecipeGrinder } from '#lib/grinder/apply.js';
 import { toast } from '#lib/components/shared/toast.svelte.js';
-import { recipeBootPick } from './recipe-picks';
+import { hubUndo } from './hub-undo.svelte';
+import { pickSelection, putBack, recipeBootPick } from './recipe-picks';
 import { armPlan, shotProfiles } from './recipe-run.svelte';
 import { getRecipeStore } from './recipes.svelte.js';
 import { getBrewSelectionStore } from './selection.svelte.js';
 
 const SOURCE = HeadlessSource.Mqtt;
-
-/** The run a hub armed, with Brew's recipe before and after: what Undo takes back. */
-let armed = $state.raw<{ runId: string; before: string | null; after: string } | null>(null);
 
 /**
  * Arm recipe `id` for a hub and show it on Brew: `null` once armed, or why
@@ -34,16 +31,18 @@ export async function armRecipeForHub(id: string, refusal: () => string | null):
 	const connected = (role: DeviceRole) => (role === DeviceRole.DoseScale ? ui.doseScale.state : ui.scaleState) === 'ready';
 	const selection = getBrewSelectionStore();
 	// Never by the cup on the scale: whoever picked isn't at it.
-	return app.armLocalRecipe(doc, armPlan(id, connected, false), {}, shotProfiles(doc), {
+	const shots = shotProfiles(doc);
+	return app.armLocalRecipe(doc, armPlan(id, connected, false), {}, shots, {
 		source: SOURCE,
 		refusal,
 		armed: () => {
-			const before = selection.recipeId;
+			const before = pickSelection();
 			selection.pickRecipe(id);
 			// Sets no grinder: the core only drops what the pick before left waiting.
 			requestRecipeGrinder(id, { kind: 'headless', content: SOURCE });
 			const runId = app.localRecipeView?.runId;
-			armed = runId ? { runId, before, after: id } : null;
+			const profiles = Object.values(shots).map((p) => (p as { id: string }).id);
+			hubUndo.offered = runId ? { runId, before, after: pickSelection(), profiles } : null;
 		}
 	});
 }
@@ -65,30 +64,28 @@ export function armedOver(view: RecipeRunView | null | undefined): string | null
 
 /** Whether this page can still undo the arm of `view`'s run. */
 export function canUndoHubRecipe(view: RecipeRunView | null | undefined): boolean {
-	return armed != null && view?.runId === armed.runId && view.phase === RunPhase.Armed;
+	return hubUndo.offered != null && view?.runId === hubUndo.offered.runId && view.phase === RunPhase.Armed;
 }
 
 /**
- * Undo a hub's pick: its run is disarmed, and Brew shows the recipe it did
- * before, unless another was picked since. It arms nothing.
+ * Undo a hub's pick: its run is disarmed, and the selection before it is
+ * back, as with any pick's Undo, the profile its shot stored too. It arms
+ * nothing.
  */
 export function undoHubRecipe(): void {
 	const app = bootedRecipeApp();
-	const u = armed;
+	const u = hubUndo.offered;
 	if (!app || !u || !canUndoHubRecipe(app.localRecipeView)) return;
-	const selection = getBrewSelectionStore();
 	// Back to the profile: a pick that ends an armed run of any recipe.
-	const profile = getProfileStore().activeId ?? '';
-	const made = recipeBootPick(
-		{ target: PickTarget.Profile, id: profile, origin: { kind: 'picker' } },
+	recipeBootPick(
+		{ target: PickTarget.Profile, id: u.before.profile ?? '', origin: { kind: 'picker' } },
 		'',
 		() => {
-			if (selection.recipeId !== u.after || u.before === u.after) return;
-			if (u.before) selection.pickRecipe(u.before);
-			else selection.clearRecipe();
+			const now = pickSelection().profile;
+			const ours = now === u.before.profile || (now !== null && u.profiles.includes(now));
+			putBack(u.before, u.after, ours ? u.before.profile : null);
 		},
 		(message) => void toast.info(message),
 		false
 	);
-	if (made) armed = null;
 }

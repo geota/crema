@@ -787,6 +787,8 @@ class MqttControllerTest {
         assertEquals(MqttShellSettings(), r.settingsStore.value)
         assertNull(r.secrets.value.password)
         assertEquals(MqttLinkStatus.Off, r.controller.link.status.value)
+        val removed = r.clients.single().published.filter { it.topic == "de1-a/config" }
+        assertEquals("", removed.last().payload, "nothing stays in Home Assistant")
     }
 
     @Test fun `the password is in no log line, status or published message`() = runTest {
