@@ -14,6 +14,7 @@ import { untrack } from 'svelte';
 import { toast } from '#lib/components/shared/toast.svelte.js';
 import type { CremaApp } from '#lib/state/app.svelte.js';
 import { getSettingsStore } from '#lib/settings/index.js';
+import type { StepCueKind } from './cues';
 import { armScales } from './recipe-scale';
 import { getRecipeStore, type DocRecipe } from './recipes.svelte';
 import { methodLabel } from './methods';
@@ -239,6 +240,9 @@ export function stepClockAt(c: NonNullable<RecipeRunView['stepClock']>, now: num
 	return c.counts === ClockCounts.Down ? Math.max(0, c.remainingMs - m) : c.remainingMs + m;
 }
 
+/** How long the step card keeps a cue's flash, ms: past its 900 ms animation. */
+export const STEP_FLASH_MS = 1000;
+
 export interface RecipeRunInputs {
 	app: () => CremaApp | null;
 	/** Brew's selected recipe: an armed run of another is re-armed by Start. */
@@ -257,6 +261,8 @@ export class RecipeRun {
 	now = $state(Date.now());
 	/** An action in flight: the buttons wait for it. */
 	busy = $state(false);
+	/** The cue the step card flashes on now, whatever the sound setting; null between cues. */
+	flash = $state<StepCueKind | null>(null);
 	/** The run that just finished, shown in place of the runner (see {@link finishedAfter}). */
 	#finished = $state<FinishedRun | null>(null);
 	/** The run whose Done card the person closed. */
@@ -275,6 +281,41 @@ export class RecipeRun {
 			const v = this.view;
 			untrack(() => (this.#finished = finishedAfter(this.#finished, v, this.#closed)));
 		});
+		// The step card's flash: the core's approach and boundary cues, and the
+		// run moving to another step. Nothing from before this page opened.
+		let cue = untrack(() => this.#in.app()?.stepCue ?? null);
+		$effect(() => {
+			const next = this.#in.app()?.stepCue ?? null;
+			if (next === cue) return;
+			cue = next;
+			if (next) this.#flashOn(next.kind);
+		});
+		let at: { runId?: string; step?: string } | null = null;
+		$effect(() => {
+			const v = this.view;
+			const next = v && runLive(v) ? { runId: v.runId, step: v.current } : null;
+			const moved = at != null && next?.step != null && at.runId === next.runId && at.step !== next.step;
+			at = next;
+			if (moved) this.#flashOn('step');
+		});
+		$effect(() => () => this.#endFlash());
+	}
+
+	#frame = 0;
+	#flashEnd: ReturnType<typeof setTimeout> | undefined;
+
+	/** Flash the step card for `kind`, from the next frame, so a second cue plays it again. */
+	#flashOn(kind: StepCueKind): void {
+		this.#endFlash();
+		this.#frame = requestAnimationFrame(() => (this.flash = kind));
+		// It takes back the frame too: a hidden page draws none, and would flash later with no end.
+		this.#flashEnd = setTimeout(() => this.#endFlash(), STEP_FLASH_MS);
+	}
+
+	#endFlash(): void {
+		cancelAnimationFrame(this.#frame);
+		clearTimeout(this.#flashEnd);
+		this.flash = null;
 	}
 
 	/** Whether this app runs recipes on the core. */

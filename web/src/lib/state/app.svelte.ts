@@ -731,6 +731,12 @@ export class CremaApp {
 	 * shot can begin at the machine while another page is open.
 	 */
 	shotRecipeRun = $state<string | null>(null);
+	/**
+	 * The recipe run's latest cue, for its step card to flash on: a new object
+	 * each time, so the same kind twice is two cues. Set whatever the sound
+	 * and vibration settings.
+	 */
+	stepCue = $state.raw<{ readonly kind: 'approach' | 'boundary' } | null>(null);
 	#recipeOutputs = new WeakSet<CoreOutput>();
 	/** The outputs carrying a hub's power write, and how to check and settle it. */
 	#hubWrites = new WeakMap<CoreOutput, HubWrite>();
@@ -1590,7 +1596,10 @@ export class CremaApp {
 		this.applyCoreOutput(result.output);
 		for (const event of result.events) {
 			const cue = event as { kind?: string; cue?: 'approach' | 'boundary' };
-			if (cue.kind === 'cue' && cue.cue) playBrewCue(cue.cue);
+			if (cue.kind === 'cue' && cue.cue) {
+				playBrewCue(cue.cue);
+				this.stepCue = { kind: cue.cue };
+			}
 		}
 		return null;
 	}

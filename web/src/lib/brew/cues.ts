@@ -5,7 +5,8 @@
  * `BrewStepChanged`); this module decides what it sounds and feels
  * like: short WebAudio tones + a vibration pattern, each gated by its
  * Settings toggle (sound defaults OFF, haptics ON). The visual leg — the
- * step card's flash — is always on and lives in the session store. Never a DE1 write — cues terminate here.
+ * step card's flash — is always on: `RecipeRun.flash` draws it.
+ * Never a DE1 write — cues terminate here.
  *
  * The AudioContext is created/resumed by {@link primeBrewCues}, called
  * from the session's Start/Arm tap so it exists inside a user gesture
@@ -17,6 +18,9 @@
 import { brewCueHapticsOn, brewCueSoundOn, getSettingsStore } from '#lib/settings/index.js';
 
 export type BrewCueKind = 'approach' | 'boundary' | 'step' | 'done';
+
+/** A cue the step card flashes on; a finished brew has its own card. */
+export type StepCueKind = Exclude<BrewCueKind, 'done'>;
 
 let audioCtx: AudioContext | null = null;
 
