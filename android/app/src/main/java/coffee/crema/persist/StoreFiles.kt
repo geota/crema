@@ -305,13 +305,13 @@ fun <T : Any> loadItem(target: File, what: String?, open: Boolean, decode: (Stri
  * always lands: a cancelled scope can't drop it while it waits its turn, or the
  * store's file would stay behind what the user saw. True when stored.
  */
-suspend fun saveStore(target: File, what: String, keepBackup: Boolean = true, encode: () -> String): Boolean {
+suspend fun saveStore(target: File, what: String, keepBackup: Boolean = true, saved: () -> Unit = {}, encode: () -> String): Boolean {
     if (!SaveFloor.admit(target, what)) return false
     return withContext(NonCancellable) {
         inSaveOrder(target) {
             runCatching(encode)
                 .onFailure { persistLog("couldn't encode ${target.name}: ${it.message}") }
-                .map { saveItem(target, it, keepBackup) }
+                .map { text -> saveItem(target, text, keepBackup).also { if (it) saved() } }
                 .getOrDefault(false)
         }
     }

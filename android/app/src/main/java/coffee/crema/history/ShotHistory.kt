@@ -50,6 +50,13 @@ data class StoredShot(
      */
     override val bagDebitG: Float? = null,
     /**
+     * On history.db: this row takes from its bag as it lands, and the store
+     * answers with [bagDebitG] (X70). Only this app says so, in memory and in
+     * its journal ([JournalEntry.debitNow]): no shot's JSON carries it, so
+     * no import, restore or peer can take from a bag.
+     */
+    @kotlinx.serialization.Transient override val debitNow: DebitNow? = null,
+    /**
      * Brew's grind at capture (issue 15), or null when none was set: the grind
      * actually used for this shot, distinct from the bean's catalog
      * [ShotBean.grinderSetting] (the bag's reference setting). Text, as the
