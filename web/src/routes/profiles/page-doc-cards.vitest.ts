@@ -22,7 +22,7 @@ import { appBoot, resetAppBootForTest } from '#lib/state/app-boot.svelte.js';
 import { RECIPE_FIXTURE } from '#lib/state/local-recipe-kit.js';
 import ProfilesPage from './+page.svelte';
 
-const DOC = { ...RECIPE_FIXTURE, id: 'recipe:example-americano', name: 'Example Americano', steps: [RECIPE_FIXTURE.steps[1]] };
+const DOC = { ...RECIPE_FIXTURE, id: 'recipe:example-americano', name: 'Example Americano', icon: { type: 'glyph', name: 'tea' }, steps: [RECIPE_FIXTURE.steps[1]] };
 
 let component: ReturnType<typeof mount> | null = null;
 beforeEach(async () => {
@@ -47,8 +47,9 @@ it('a machine-step recipe has the common card, with Make it now and no "Steps" l
 	await tick();
 	const card = target.querySelector<HTMLElement>('[data-testid="doc-recipe-card"]')!;
 	expect(card.querySelector('.pp-recipe-name')?.textContent).toBe('Example Americano');
-	expect(card.querySelector('.pp-recipe-method svg')).not.toBeNull();
-	expect(card.querySelector('.pp-recipe-method')?.textContent?.trim()).toBe('');
+	expect(card.querySelector('.recipe-icon')?.getAttribute('data-icon')).toBe('tea');
+	// No hand brew, so no method over the name.
+	expect(card.querySelector('.pp-recipe-method')).toBeNull();
 	expect(card.querySelector('.pp-recipe-steps')?.textContent).not.toBe('');
 	expect(card.textContent).not.toMatch(/\bSteps\b/);
 	const actions = [...card.querySelectorAll('.pp-recipe-actions > button, .pp-recipe-more-btn')];

@@ -1696,7 +1696,7 @@
 		// On the recipe boot, the recipes only its runner brews (a machine step, a tea; Android #1066).
 		for (const d of selection.runnableDocRecipes) {
 			const row = docPickerRow(d);
-			rows.push({ id: row.id, primary: row.name, secondary: row.line || undefined, method: row.method, search: row.search });
+			rows.push({ id: row.id, primary: row.name, secondary: row.line || undefined, method: row.method, icon: row.icon, search: row.search });
 		}
 		return rows;
 	});
@@ -2179,7 +2179,7 @@
 				// On the recipe boot, the recipes only its runner brews (Android #1066), after the rest.
 				selection.runnableDocRecipes.map((d) => {
 					const row = docPickerRow(d);
-					return { id: row.id, name: row.name, meta: row.line, method: row.method, search: row.search };
+					return { id: row.id, name: row.name, meta: row.line, method: row.method, icon: row.icon, search: row.search };
 				})
 			)
 			.sort((a, b) => Number(b.id === selection.runnerRecipe?.id) - Number(a.id === selection.runnerRecipe?.id));

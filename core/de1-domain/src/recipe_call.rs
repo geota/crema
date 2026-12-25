@@ -18,6 +18,7 @@
 use crate::mirror_run::{is_own_run_json, mirror_run_record_json, mirror_shot_ref_json};
 use crate::recipe_edit::{recipe_dirty_json, recipe_edit_json, recipe_editor_view_json};
 use crate::recipe_grinder::recipe_grinder_apply_json;
+use crate::recipe_icon::recipe_icon_json;
 use crate::recipe_import::{
     recipe_file_limits_json, recipe_import_apply_json, recipe_import_preview_json,
 };
@@ -57,6 +58,7 @@ pub const RECIPE_CALL_FNS: &[&str] = &[
     "recipe_import_apply",
     "recipe_grinder_apply",
     "recipe_summary",
+    "recipe_icon",
     "recipe_armed_view",
     "validate_recipe",
     "builtin_recipes",
@@ -102,6 +104,7 @@ pub fn recipe_call(fn_name: &str, input_json: &str) -> Result<String, String> {
         "recipe_grinder_apply" => recipe_grinder_apply_json(input_json),
 
         "recipe_summary" => recipe_doc_summary_json(input_json),
+        "recipe_icon" => recipe_icon_json(input_json),
         "recipe_armed_view" => recipe_armed_view_json(input_json),
         "validate_recipe" => validate_recipe_json(input_json),
         // No input: the core's own files.
