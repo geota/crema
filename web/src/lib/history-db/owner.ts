@@ -203,6 +203,8 @@ class Owner {
 	#rpc: ChannelLike | null = null;
 	#changes: ChannelLike | null = null;
 	#seen = new Set<string>();
+	/** The records name a newer history than this Worker's file: it never serves it. */
+	#superseded = false;
 	/** `acquire` came while letting go: queue again once released. */
 	#again = false;
 	#prune: ReturnType<typeof setInterval> | null = null;
@@ -267,7 +269,8 @@ class Owner {
 					this.#enqueue(async () => {
 						await this.#open();
 						// Letting go meanwhile: no `ready` just before `gone`.
-						if (!this.#releasing) this.#announce();
+						if (this.#superseded) this.#stepAside();
+						else if (!this.#releasing) this.#announce();
 					});
 				}
 				return;
@@ -374,7 +377,9 @@ class Owner {
 		this.#changes = this.#d.channel(CHANGES_CHANNEL);
 		this.#rpc.onmessage = (e) => this.#onRpc(e.data as RpcMessage);
 		await this.#enqueue(() => this.#open());
-		if (!this.#releasing) {
+		if (this.#superseded) {
+			this.#stepAside();
+		} else if (!this.#releasing) {
 			this.#announce();
 			this.#prune = setInterval(() => void this.#enqueue(() => this.#pruneTabs()), PRUNE_EVERY_MS);
 		}
@@ -412,6 +417,15 @@ class Owner {
 		if (final) this.#phase = 'stopped';
 	}
 
+	/**
+	 * The file is no longer the history: only this Worker's page hears why, and
+	 * the lock goes to the Worker of the file that is.
+	 */
+	#stepAside(): void {
+		this.#post({ t: 'state', owner: true, info: this.info() });
+		this.#letGo?.();
+	}
+
 	#announce(): void {
 		const info = this.info();
 		this.#rpc?.postMessage({ t: 'ready', owner: info } satisfies RpcMessage);
@@ -441,14 +455,27 @@ class Owner {
 		this.#close();
 		if (gone()) return;
 		const id = historyId(t);
-		let records: Records | null = null;
+		let records: Extract<Records, { kind: 'read' }> | null = null;
 		if (id) {
-			records = await readRecords(this.#d.records);
+			// Again, now that this Worker has the lock: another may have made a
+			// newer history while it waited.
+			const now = await readRecords(this.#d.records);
 			if (gone()) return;
+			if (now.kind !== 'noFiles' && now.top && isNewer(now.top, id)) {
+				this.#superseded = true;
+				this.#fail('unavailable', 'notHistory');
+				return;
+			}
+			if (now.kind !== 'read') {
+				this.#fail('unavailable', 'recordsUnread');
+				return;
+			}
+			records = now;
 			// Folder 0 needs no name: a flip that couldn't record its file, and
-			// every build before the names, left one without.
-			if (id.poolGeneration > 0 && !(records.kind === 'read' && records.published.some((p) => sameHistory(p, id)))) {
-				this.#fail('unavailable', records.kind === 'read' ? 'notPublished' : 'recordsUnread');
+			// every build before the names, left one without. A repaired folder
+			// does: no released version makes one, so none lacks its name.
+			if (id.poolGeneration > 0 && !now.published.some((p) => sameHistory(p, id))) {
+				this.#fail('unavailable', 'notPublished');
 				return;
 			}
 		}
@@ -531,7 +558,7 @@ class Owner {
 			} catch {
 				this.#posted = 0;
 			}
-			if (id) await this.#record(id, records);
+			if (id && records) await this.#record(id, records);
 			if (gone()) return;
 			if (stage1 && t.role === 'index') this.#startSync(db);
 			// Stage 2: late rows before the first answer, unless a recipe
@@ -549,8 +576,7 @@ class Owner {
 	}
 
 	/** The file that just opened is the history: records it where an older build, or a failed write, left it out. */
-	async #record(id: HistoryId, known: Records | null): Promise<void> {
-		if (known?.kind !== 'read' || (known.top && isNewer(known.top, id))) return;
+	async #record(id: HistoryId, known: Records): Promise<void> {
 		const log = this.#d.flip?.log;
 		await publishHistory(this.#d.records, id, this.#now(), { known, log }).catch((e) => {
 			log?.(`${dbFileName(id.generation)} isn't recorded (${engineError(e).code}); the next open tries again`);

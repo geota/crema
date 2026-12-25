@@ -560,28 +560,63 @@ describe.runIf(historyWasmBuilt)('crashes and leftovers (M8)', () => {
 		expect(done.text).not.toBeNull();
 	});
 
-	it('the marker rebuild picks the highest finished generation (a recovery file)', async () => {
-		await seedP3(shots(4));
-		await boot();
-		// A recovery file, as the `lost` banner's choice makes it.
+	/** A recovery that stopped before it was published: `history-<n>.db` says `done`, whatever rows it has. */
+	async function unpublishedRecovery(n: number) {
 		const mod = await import('#lib/history-source/sqlite-kit.js').then((m) => m.historyWasm());
 		const rec = await mod.HistoryDb.createRecovery(
 			JSON.stringify({
 				place: 'memory',
-				file: disk.nameOf('db', 'history-2.db'),
-				generation: 2,
+				file: disk.nameOf('db', `history-${n}.db`),
+				generation: n,
 				journal: 'truncate',
 				recovery: { migrationSource: [], lateBaseline: '{}' }
 			})
 		);
 		rec.close();
 		rec.free();
-		disk.files.db.add('history-2.db');
+		disk.files.db.add(`history-${n}.db`);
+	}
+	const forgetRecords = (text: string | null) => {
 		env.storage.removeItem(MARKER_KEY);
-		done.text = null;
+		done.text = text;
 		done.published.clear();
-		const again = await boot();
-		expect(again).toMatchObject({ stage: 2, target: { file: 'history-2.db' } });
+	};
+
+	it.each([['gone', null], ['cut short', '{"v":1']])('records %s: a recovery nothing names never counts, the finished file before it does (#1343)', async (_, text) => {
+		await seedP3(shots(4));
+		await boot();
+		await unpublishedRecovery(2);
+		forgetRecords(text);
+		expect(await boot()).toMatchObject({ stage: 2, target: { file: 'history.db' } });
+		expect([...done.published]).toEqual(['.crema-history-at-0-0']);
+	});
+
+	it.each([['gone', null], ['cut short', '{"v":1']])('records %s, and only a recovery nothing names: the file it was made for, lost, and no new copy (#1343)', async (_, text) => {
+		await seedP3(shots(4));
+		await boot();
+		await unpublishedRecovery(1);
+		disk.unusable.set('db/history.db', 'corrupt');
+		forgetRecords(text);
+		const copies = () => disk.calls.filter((c) => c.endsWith(':flipCopyTo')).length;
+		const before = copies();
+		const choice = await boot();
+		expect(choice).toMatchObject({ stage: 2, target: { file: 'history.db' } });
+		expect(copies()).toBe(before);
+		expect(done.published.size).toBe(0);
+		const t = tabOn(choice);
+		await expect.poll(() => t.client.status.health, { timeout: 10_000 }).toBe('lost');
+	}, 30_000);
+
+	it('a snapshot copied for a recovery that stopped there never counts (#1343)', async () => {
+		await seedP3(shots(4));
+		await boot();
+		const from = await disk.look('history.db');
+		await callDb(from, 'copyTo', { place: 'memory', file: disk.nameOf('db', 'history-1.db'), journal: 'truncate' });
+		from.close();
+		from.free();
+		disk.files.db.add('history-1.db');
+		forgetRecords(null);
+		expect(await boot()).toMatchObject({ stage: 2, target: { file: 'history.db' } });
 	});
 
 	it('a done-record that doesn’t read never allows a flip', async () => {
@@ -704,7 +739,8 @@ describe.runIf(historyWasmBuilt)('REVIEW-473: done is done, and a guess is never
 
 	it('B2a: a window with no private file system: stage 1, nothing written, never lost', async () => {
 		await seedP3(shots(4));
-		const choice = await boot({ records: { names: async () => Promise.reject(new NoPrivateFiles('SecurityError')), doneRecord: async () => null } });
+		const refused = async () => Promise.reject(new NoPrivateFiles('SecurityError'));
+		const choice = await boot({ records: { names: refused, doneRecord: refused } });
 		expect(choice).toMatchObject({ stage: 1, reason: 'noPrivateFiles:SecurityError' });
 		expect(marker()).toBeNull();
 		expect(disk.files.db.size).toBe(0);

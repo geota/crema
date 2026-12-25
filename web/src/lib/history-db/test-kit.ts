@@ -424,15 +424,20 @@ export class FakeRecords implements RecordWriter {
 	text: string | null = null;
 	/** Fails every read with this. */
 	unreadable: Error | null = null;
+	/** Fails one of the two reads with this. */
+	badNames: Error | null = null;
+	badDone: Error | null = null;
 	/** Fails the next writes of each. */
 	failNames = 0;
 	failDone = 0;
 	async names() {
-		if (this.unreadable) throw this.unreadable;
+		const e = this.unreadable ?? this.badNames;
+		if (e) throw e;
 		return ['.crema-history-db', ...this.published];
 	}
 	async doneRecord() {
-		if (this.unreadable) throw this.unreadable;
+		const e = this.unreadable ?? this.badDone;
+		if (e) throw e;
 		return this.text;
 	}
 	async addName(name: string) {

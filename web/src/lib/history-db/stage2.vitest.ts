@@ -984,9 +984,58 @@ describe.runIf(historyWasmBuilt)('W5c: recovery files, the rows snapshot, pulled
 			const text = (done.text = JSON.stringify({ v: 1, state: 'done', generation: 1, poolGeneration: 0, at: 9 }));
 			const stale = openTab(env, STAGE2_OF(0));
 			tabs.push(stale);
-			await indexReady(stale.client);
+			// Its file opens, but isn't the history any more: not served.
+			await expect.poll(() => stale.client.status.reason, { timeout: 20_000 }).toBe('owner:unavailable:notHistory');
+			expect(stale.client.status.health).toBe('unavailable');
 			expect(names()).toEqual(['.crema-history-at-0-1']);
 			expect(done.text).toBe(text);
+		}, 60_000);
+
+		it('a Worker that waited for the lock while another recovered lets the recovered file’s Worker have it', async () => {
+			const { store } = await lostStore();
+			const stale = openTab(env, STAGE2_OF(0));
+			tabs.push(stale);
+			// The old file opens again, with its old rows.
+			disk.files.db.add('history.db');
+			const served: string[] = [];
+			stale.client.onStatus((s) => { if (s.ownerHere) served.push(s.health); });
+			expect(await store.startEmpty()).toBe(true);
+			await expect.poll(() => store.health, { timeout: 20_000 }).toBe('ok');
+			expect(currentTab().client.status.owner?.file).toBe('history-1.db');
+			expect(served).not.toContain('ok');
+			expect(served).not.toContain('lost');
+			expect(await findHistory(env.storage, done)).toMatchObject({ id: { generation: 1 } });
+		}, 60_000);
+
+		it('a Worker that finds a newer history only when it tries again steps aside too', async () => {
+			const { store } = await lostStore();
+			expect(await store.startEmpty()).toBe(true);
+			const right = currentTab();
+			await right.client.stop();
+			done.badDone = new DOMException('broken', 'InvalidStateError');
+			done.published.delete('.crema-history-at-0-1');
+			const stale = openTab(env, STAGE2_OF(0));
+			tabs.push(stale);
+			await expect.poll(() => stale.client.status.reason, { timeout: 20_000 }).toBe('owner:unavailable:recordsUnread');
+			done.badDone = null;
+			const next = openTab(env, STAGE2_OF(1));
+			tabs.push(next);
+			stale.client.acquire();
+			await indexReady(next.client);
+			expect(next.client.status.owner?.file).toBe('history-1.db');
+		}, 60_000);
+
+		it('a Worker that can’t read the records once it has the lock serves nothing until it can', async () => {
+			const { t } = await flipped(3);
+			await t.client.stop();
+			done.badDone = new DOMException('broken', 'InvalidStateError');
+			const late = openTab(env, STAGE2_OF(0));
+			tabs.push(late);
+			await expect.poll(() => late.client.status.reason, { timeout: 20_000 }).toBe('owner:unavailable:recordsUnread');
+			done.badDone = null;
+			late.client.acquire();
+			await indexReady(late.client);
+			expect((await dbRows(late)).size).toBe(3);
 		}, 60_000);
 	});
 

@@ -50,6 +50,7 @@ describe('the boot admission decision', () => {
 	const storage = (marker: string | null) => ({ getItem: () => marker, setItem: () => {}, removeItem: () => {} });
 	const record = (doneRecord: () => Promise<string | null>, names: string[] = []) => ({ doneRecord, names: async () => names });
 	const none = record(async () => null);
+	const refused = { doneRecord: () => Promise.reject(new NoPrivateFiles('SecurityError')), names: () => Promise.reject(new NoPrivateFiles('SecurityError')) };
 	it.each([
 		['the recipe boot is switched off', { storage: storage(DONE), records: none, staged: true, enabled: false }],
 		['the staged history boot cannot run', { storage: storage(DONE), records: none, staged: false, enabled: true }],
@@ -59,7 +60,7 @@ describe('the boot admission decision', () => {
 		['a flip that has not passed', { storage: storage(PENDING), records: none, staged: true, enabled: true }],
 		['an unreadable marker', { storage: storage('{'), records: none, staged: true, enabled: true }],
 		// Boots stage 1 (REVIEW-473 B2): no stage 2 to find.
-		['there is no private file system', { storage: storage(null), records: record(() => Promise.reject(new NoPrivateFiles('SecurityError'))), staged: true, enabled: true }],
+		['there is no private file system', { storage: storage(null), records: refused, staged: true, enabled: true }],
 		['the switch is off, whatever the done-record says', { storage: storage(null), records: record(async () => DONE), staged: true, enabled: false }]
 	] as const)('is ordinary when %s', async (_, deps) => {
 		expect(await decideBootAdmission(deps)).toBe('ordinary');

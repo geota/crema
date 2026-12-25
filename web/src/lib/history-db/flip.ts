@@ -112,6 +112,18 @@ class Mismatch extends Error {
 	}
 }
 
+/**
+ * Whether `history-<g>.db`, which says `done`, was made by a recovery: the
+ * core marks one so before its rows are in (`create_recovery`), and a copied
+ * snapshot still has the number of the file it was taken from. Only a record
+ * makes such a file the history, and the flip runs only when none names one.
+ */
+async function madeByRecovery(db: EngineDb, g: number): Promise<boolean> {
+	if (Number(await db.call('metaValue', 'generation')) !== g) return true;
+	const { source } = JSON.parse(String(await db.call('metaValue', 'migration'))) as { source?: unknown };
+	return source === 'recovery' || source === 'snapshot';
+}
+
 /** `v` with every object's keys sorted, as text: equal for deep-equal JSON. */
 export function canonical(v: unknown): string {
 	return JSON.stringify(v, (_k, x) =>
@@ -202,6 +214,7 @@ export async function runFlip(d: FlipDeps, a: FlipArgs): Promise<FlipOutcome> {
 		await at('scan');
 		const listed = pool.files.map((f) => ({ f, g: generationOf(f) })).filter((x): x is { f: string; g: number } => x.g !== null);
 		listed.sort((x, y) => y.g - x.g);
+		const recoveries = new Set<number>();
 		for (const { g } of listed) {
 			let db: EngineDb;
 			try {
@@ -217,6 +230,11 @@ export async function runFlip(d: FlipDeps, a: FlipArgs): Promise<FlipOutcome> {
 			let state: unknown;
 			try {
 				state = await db.call('migrationState');
+				if (state === 'done' && (await madeByRecovery(db, g))) {
+					d.log?.(`flip: ${dbFileName(g)} is a recovery that no record names; passed over`);
+					recoveries.add(g);
+					continue;
+				}
 			} finally {
 				shut(db);
 			}
@@ -224,6 +242,11 @@ export async function runFlip(d: FlipDeps, a: FlipArgs): Promise<FlipOutcome> {
 				await publish(g);
 				return { outcome: 'found', generation: g, poolGeneration: a.poolGeneration };
 			}
+		}
+		// A recovery is only made for a history that was lost: that file again,
+		// for the person to choose once more, never a new copy of the P3 store.
+		if (recoveries.size > 0) {
+			return { outcome: 'found', generation: listed.find(({ g }) => !recoveries.has(g))?.g ?? 0, poolGeneration: a.poolGeneration };
 		}
 		if (a.scanOnly) return { outcome: 'nothing' };
 
