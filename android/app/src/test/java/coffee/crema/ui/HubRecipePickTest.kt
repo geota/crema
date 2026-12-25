@@ -15,6 +15,7 @@ import coffee.crema.history.Stage2Rule
 import coffee.crema.machine.CommandOutcome
 import coffee.crema.persist.SafeFile
 import coffee.crema.persist.StoreLock
+import coffee.crema.profiles.toEdit
 import coffee.crema.settings.ConfigSnapshot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -298,6 +299,80 @@ class HubRecipePickTest {
     }
 
     /** The Undo of a pick here is older than what a remote armed since: it changes nothing. */
+    /** A home automation hub's pick (#1322), as its MQTT command reaches the session. */
+    private fun hubPick(vm: MainViewModel, id: String, authorized: () -> Boolean = { true }): String? =
+        VmHarness.onMain("the hub's pick") { vm.mqttPort.pickProfile(id, authorized) }
+
+    @Test
+    fun `a home automation pick leaves an armed recipe, is what Brew shows, and starts nothing`() {
+        val vm = hub()
+        assertEquals(CommandOutcome.Accepted, pick(vm, recipe(vm, "white")))
+        val other = otherProfile(vm)
+        assertNull(hubPick(vm, other))
+        VmHarness.idle()
+        val own = VmHarness.ownState(vm)
+        assertEquals(null to other, own.activeRecipeId to own.activeProfileId)
+        assertFalse(own.recipeRun.armedOrLive)
+        assertFalse(own.shotStarting)
+        assertNull(own.recipePickUndo, "nobody here to undo it")
+    }
+
+    @Test
+    fun `a home automation pick changes nothing while a recipe is in progress, the machine runs, or commands are off`() {
+        val vm = hub()
+        val first = recipe(vm, "first", listOf(instruction))
+        assertEquals(CommandOutcome.Accepted, pick(vm, first))
+        val other = otherProfile(vm)
+        fun now() = VmHarness.ownState(vm).let { listOf(it.activeRecipeId, it.activeProfileId, run(vm)?.runId, run(vm)?.phase) }
+        val armed = now()
+        assertEquals("Commands are off in Crema", hubPick(vm, other) { false })
+        assertEquals("That profile is gone", hubPick(vm, "profile:gone"))
+        assertEquals(armed, now())
+
+        act(vm, RunActionKind.Start)
+        act(vm, RunActionKind.Next)
+        val between = now()
+        assertEquals("Finish the current brew first", hubPick(vm, other))
+        assertEquals(between, now())
+
+        act(vm, RunActionKind.End)
+        de1(vm, 6)
+        val water = now()
+        assertEquals("Finish the hot water first", hubPick(vm, other))
+        assertEquals(water, now())
+    }
+
+    @Test
+    fun `a home automation hub is offered the pinned profiles, not the hidden ones, and told which are custom`() {
+        val vm = hub()
+        val profiles = VmHarness.ownState(vm).profiles
+        assertEquals(profiles.filter { it.pinned }.map { it.id }, vm.mqttPort.pinnedProfiles().map { it.id })
+        val one = profiles.first { !it.pinned }
+        VmHarness.onMain("the pin") { vm.togglePinProfile(one.id) }
+        fun offered(id: String) = vm.mqttPort.pinnedProfiles().singleOrNull { it.id == id }
+        VmHarness.idleUntil("pinned") { offered(one.id) != null }
+        assertEquals(one.name to false, offered(one.id)?.let { it.name to it.custom })
+
+        // The user's own copy, of the same name.
+        VmHarness.onMain("a copy") { vm.duplicateProfile(one.id, coffee.crema.core.SaveOrigin.Library) }
+        val copy = assertNotNull(VmHarness.ownState(vm).editingProfileId)
+        VmHarness.onMain("its save") {
+            vm.saveProfile(
+                id = copy, name = one.name, roast = one.roast, tags = one.tags, pinned = true, notes = one.notes,
+                author = one.author, beverageType = one.beverageType, dose = 18f, yieldOut = 36f, brewTemp = one.brewTemp,
+                maxTotalVolumeMl = one.maxTotalVolumeMl, preinfuseStepCount = one.preinfuseStepCount,
+                tankTemperatureC = one.tankTemperatureC, segments = one.segments.map { it.toEdit(one.brewTemp) },
+            )
+        }
+        VmHarness.idleUntil("the copy pinned") { offered(copy) != null }
+        assertEquals(one.name to true, offered(copy)?.let { it.name to it.custom })
+
+        VmHarness.onMain("the hide") { vm.archiveBuiltinProfile(one.id) }
+        VmHarness.idleUntil("hidden") { one.id in VmHarness.ownState(vm).hiddenProfileIds }
+        assertTrue(VmHarness.ownState(vm).profiles.first { it.id == one.id }.pinned, "it keeps its pin")
+        assertNull(offered(one.id))
+    }
+
     @Test
     fun `an Undo after a remote armed a recipe leaves that recipe alone`() {
         val vm = hub()

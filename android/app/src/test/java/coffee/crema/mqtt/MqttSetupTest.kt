@@ -38,6 +38,8 @@ class MqttSetupTest {
                 override fun inputs(nowMs: Long, bound: Boolean, lastShot: coffee.crema.core.MqttLastShot?) = error("not connected")
                 override fun lastShot(): MqttRecordedShot? = null
                 override fun machine() = error("not connected")
+                override fun pinnedProfiles() = error("not connected")
+                override suspend fun pickProfile(id: String, authorized: () -> Boolean) = error("no command")
                 override fun log(line: String) {}
             },
             power = MqttPower(

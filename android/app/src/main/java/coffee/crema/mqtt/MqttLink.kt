@@ -6,6 +6,7 @@ import coffee.crema.core.MqttInbound
 import coffee.crema.core.MqttInputs
 import coffee.crema.core.MqttMachine
 import coffee.crema.core.MqttMemory
+import coffee.crema.core.MqttPinnedProfile
 import coffee.crema.core.MqttSettings
 import coffee.crema.core.Publication
 import coffee.crema.ui.CoreLane.Companion.failureLabel
@@ -71,10 +72,13 @@ interface MqttLinkHost {
     /** The device's model, firmware and Crema's version. */
     fun machine(): MqttMachine
 
+    /** The profiles a hub can pick. */
+    fun pinnedProfiles(): List<MqttPinnedProfile>
+
     /**
      * Run a command the core let through. [authorized] holds while the
      * command may still be written (commands on, the same broker session);
-     * the host checks it again just before the write. Null when it ran, or
+     * the host checks it again just before the write, or as it makes a pick. Null when it ran, or
      * why it was refused.
      */
     suspend fun run(command: MqttCommand, authorized: () -> Boolean): String?
@@ -389,20 +393,21 @@ class MqttLink(
     /** The discovery set (or its removal with discovery off). The entity count. */
     private fun publishDiscovery(c: MqttClientPort, cfg: MqttLinkConfig): Int {
         val machine = host.machine()
-        discoveryKey = discoveryKeyOf(cfg, machine)
-        // Picks aren't offered (MqttSettings.profilePicks), so there is no select to fill.
-        val set = if (cfg.settings.discovery) core.discovery(cfg.settings, cfg.machineId, machine, emptyList())
+        val pinned = host.pinnedProfiles()
+        discoveryKey = discoveryKeyOf(cfg, machine, pinned)
+        val set = if (cfg.settings.discovery) core.discovery(cfg.settings, cfg.machineId, machine, pinned)
         else core.discoveryRemoval(cfg.settings, cfg.machineId)
         set.forEach(c::publish)
         return set.count { it.payload.isNotEmpty() }
     }
 
-    private fun discoveryKeyOf(cfg: MqttLinkConfig, machine: MqttMachine) = "${cfg.settings}|${cfg.machineId}|$machine"
+    private fun discoveryKeyOf(cfg: MqttLinkConfig, machine: MqttMachine, pinned: List<MqttPinnedProfile>) =
+        "${cfg.settings}|${cfg.machineId}|$machine|$pinned"
 
     private fun publishDiff(c: MqttClientPort, cfg: MqttLinkConfig, completedShot: MqttCompletedShot? = null) {
         try {
-            if (cfg.settings.discovery && discoveryKeyOf(cfg, host.machine()) != discoveryKey) {
-                // The DE1's model or firmware changed: the device's facts move.
+            if (cfg.settings.discovery && discoveryKeyOf(cfg, host.machine(), host.pinnedProfiles()) != discoveryKey) {
+                // The DE1's model or firmware changed, or the pinned profiles did.
                 val entities = publishDiscovery(c, cfg)
                 if (_status.value is MqttLinkStatus.Connected) _status.value = MqttLinkStatus.Connected(entities)
             }
@@ -417,7 +422,7 @@ class MqttLink(
     private suspend fun onMessage(c: MqttClientPort, cfg: MqttLinkConfig, message: Message) {
         val topic = message.topic
         val inbound = try {
-            core.parse(cfg.settings, cfg.machineId, host.inputs(now()), emptyList(), topic, message.payload, message.retained)
+            core.parse(cfg.settings, cfg.machineId, host.inputs(now()), host.pinnedProfiles(), topic, message.payload, message.retained)
         } catch (e: Exception) {
             host.log("MQTT: couldn't read a message (${failureLabel(e)})")
             return

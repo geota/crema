@@ -6,7 +6,7 @@
  * client and nowhere else.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { MachineState, MqttReadiness, type MqttCommand, type MqttInputs } from '#lib/core/crema-core.js';
+import { MachineState, MqttReadiness, type MqttCommand, type MqttInputs, type MqttPinnedProfile } from '#lib/core/crema-core.js';
 import { MqttLink, retryDelayS, type MqttClientLike, type MqttConnectOptions, type MqttLinkClock, type MqttLinkHost } from './link.svelte.ts';
 import { DEFAULT_PUBLISH } from './settings.svelte.ts';
 
@@ -90,7 +90,7 @@ interface Rig {
 	clock: ReturnType<typeof fakeClock>;
 	ran: MqttCommand[];
 	logs: string[];
-	host: MqttLinkHost & { state: MachineState; readiness: MqttReadiness; refusal: string | null };
+	host: MqttLinkHost & { state: MachineState; readiness: MqttReadiness; refusal: string | null; pins: MqttPinnedProfile[] };
 }
 
 function rig(): Rig {
@@ -105,6 +105,8 @@ function rig(): Rig {
 		refusal: null as string | null,
 		inputs: (now: number) => inputs(host.state, host.readiness, now),
 		machine: () => ({ variant: 'PRO', firmware: '1352', cremaVersion: '0.0.5' }),
+		pins: [{ id: 'p-1', name: 'Example Profile', custom: false }],
+		pinned: () => host.pins,
 		run: async (c: MqttCommand) => {
 			ran.push(c);
 			return host.refusal;
@@ -170,7 +172,7 @@ describe('MqttLink', () => {
 		expect(c.topics()).toContain(`crema/${ID}/state`);
 		expect(c.subscribed).toHaveLength(1);
 		const subs = c.subscribed[0];
-		expect(Object.keys(subs).sort()).toEqual([`crema/${ID}/power/set`, 'homeassistant/status'].sort());
+		expect(Object.keys(subs).sort()).toEqual([`crema/${ID}/power/set`, `crema/${ID}/profile/set`, 'homeassistant/status'].sort());
 		for (const opt of Object.values(subs)) expect(opt.rh).toBe(2);
 		expect(r.link.status).toMatchObject({ kind: 'connected' });
 	});
@@ -196,20 +198,21 @@ describe('MqttLink', () => {
 		expect(r.link.lastCommand?.refused).toBe(true);
 	});
 
-	it('offers no profile pick: no select, no subscription, and one sent anyway is refused', async () => {
+	it('offers the pinned profiles, again when they change, and runs a pick of one', async () => {
 		r.host.state = MachineState.Idle;
 		r.host.readiness = MqttReadiness.Ready;
 		const c = await connected(r);
-		const select = c.published.filter((p) => p.topic.endsWith('/profile_select/config'));
-		expect(select.map((p) => p.payload)).toEqual(['']);
-		expect(Object.keys(c.subscribed[0])).not.toContain(`crema/${ID}/profile/set`);
-		// The current profile is still published.
-		expect(c.published.find((p) => p.topic.endsWith('/sensor/crema_' + ID + '/profile/config'))?.payload).not.toBe('');
-		const state = c.published.find((p) => p.topic === `crema/${ID}/state`);
-		expect(JSON.parse(state!.payload)).toMatchObject({ profile: 'Example Profile' });
+		const options = () => c.published.filter((p) => p.topic.endsWith('/profile_select/config')).map((p) => JSON.parse(p.payload).options);
+		expect(options()).toEqual([['Example Profile']]);
+		r.host.pins = [...r.host.pins, { id: 'p-2', name: 'Other Profile', custom: false }];
+		r.clock.advance(1_000);
+		expect(options().at(-1)).toEqual(['Example Profile', 'Other Profile']);
 		c.published = [];
 		await message(c, `crema/${ID}/profile/set`, 'Other Profile', false);
-		expect(r.ran).toEqual([]);
+		await message(c, `crema/${ID}/profile/set`, 'Other Profile', true);
+		expect(r.ran).toEqual([{ type: 'SelectProfile', content: { id: 'p-2' } }]);
+		await message(c, `crema/${ID}/profile/set`, 'Unpinned', false);
+		expect(r.ran).toHaveLength(1);
 		expect(c.published.map((p) => JSON.parse(p.payload))).toMatchObject([{ type: 'command_refused', command: 'profile/set' }]);
 	});
 
