@@ -905,30 +905,44 @@ const LEGACY_WEBHOOK_KEYS = ['webhookEnabled', 'webhookUrl', 'webhookEvents'] as
 
 /**
  * `common` with the settings that were web platform keys folded in, when
- * `common` hasn't its own: a pre-X8 (#630) `smoothPressure: false`, and the
- * pre-#661 webhook settings. They moved into the shared settings, and a stored
- * file or an old backup keeps the user's choice. (A restore still holds a
- * backup's webhook values for the user's OK.)
+ * `common` hasn't its own: a pre-X8 (#630) `smoothPressure: false`, v0.13.0's
+ * `grinderInDevices: true`, and the pre-#661 webhook settings. They moved into
+ * the shared settings, and a stored file or an old backup keeps the user's
+ * choice. (A restore still holds a backup's webhook values for the user's OK.)
+ * Android's is `commonWithMovedKeys`.
  */
 export function withLegacyPlatformKeys(common: CommonSettings, platform: Record<string, unknown>): CommonSettings {
 	const out: Record<string, unknown> = { ...common };
 	if (common.smoothPressure == null && platform.smoothPressure === false) out.smoothPressure = false;
+	if (common.grinderInDevices == null && platform.grinderInDevices === true) out.grinderInDevices = true;
 	for (const k of LEGACY_WEBHOOK_KEYS) {
 		if (common[k] == null && platform[k] != null) out[k] = platform[k];
 	}
 	return out as unknown as CommonSettings;
 }
 
+/**
+ * A settings line an older version wrote, in today's shape: the one place for
+ * a setting that moved or changed its name. The upgrade ({@link loadSettings})
+ * and a backup's restore both read a line through here first.
+ */
+export function upgradeSettingsLine(line: Record<string, unknown>): Record<string, unknown> {
+	const out = { ...line };
+	// The old "Screensaver" switch (#841): off stays off.
+	if (!('screensaverAfterMin' in line) && line.screensaver === false) out.screensaverAfterMin = 0;
+	if (isJsonObject(line.common)) out.common = withLegacyPlatformKeys(line.common as unknown as CommonSettings, line);
+	return out;
+}
+
 /** The flat `Settings` from a stored bundle, nested or flat, or the defaults. */
-function settingsOf(stored: Record<string, unknown> | null): Settings {
+function settingsOf(raw: Record<string, unknown> | null): Settings {
+	const stored = raw && upgradeSettingsLine(raw);
 	if (stored && typeof stored === 'object' && stored.common) {
 		const platform: Partial<Settings> = {};
 		for (const k of PLATFORM_KEYS) {
 			if (k in stored) (platform as Record<string, unknown>)[k] = stored[k];
 		}
-		// The old "Screensaver" switch (#841): off stays off.
-		if (!('screensaverAfterMin' in stored) && stored.screensaver === false) platform.screensaverAfterMin = 0;
-		return applyCommonToSettings(withLegacyPlatformKeys(stored.common as CommonSettings, stored), {
+		return applyCommonToSettings(stored.common as CommonSettings, {
 			...DEFAULT_SETTINGS,
 			...platform
 		});

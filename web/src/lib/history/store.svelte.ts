@@ -154,8 +154,8 @@ import { HistoryDbTooNew, SqliteRows, sqliteJournal, type RowJournal, type Sqlit
 import { dropEdit, editBetween, editText, keepEdit, keptEdit, keptEdits, withEdit, type RowEdit } from './edit-journal';
 import { recipeChangesWaiting } from '#lib/history-db/recipe-capture.js';
 import type { RunRecordJson } from '#lib/brew/recipe-doc.js';
-import type { DetailsStore } from '#lib/history-source/details.js';
-import { appendPending, pendingDebit, pendingKey, pendingTakes, type JournalStorage } from '#lib/history-db/pending.js';
+import { idbDetails, type DetailsStore } from '#lib/history-source/details.js';
+import { appendPending, parseEntry, pendingDebit, pendingEntries, pendingKey, pendingTakes, removeIfUnchanged, type JournalStorage } from '#lib/history-db/pending.js';
 import { historyBags } from './history-bags.js';
 import type { BagDebit, RunEdit } from '#lib/history-db/protocol.js';
 import { historyStage, stagedBootActive } from '#lib/history-db/start.js';
@@ -312,10 +312,12 @@ export interface HistoryStoreOptions {
 	 * Stage 2 (#310 W5): resolves once this tab's boot has chosen its stage,
 	 * to `history.db`'s client and the details store when it is stage 2, or
 	 * null on stage 1 (the P3 store, `crema-history`). The store waits for it
-	 * before it opens anything: while a flip runs, a capture waits in P3's
-	 * journal (M9), and every other writer waits for `ready`.
+	 * before it opens anything: until then a capture waits in {@link waiting}
+	 * (M9), and every other writer waits for `ready`.
 	 */
 	stage2?: () => Promise<Stage2 | null>;
+	/** Where new shots wait until the stage is known: stage 2's own places, by default the browser's. */
+	waiting?: Waiting;
 }
 
 /** What the store runs on after the flip (SPEC §11 stage 2). */
@@ -333,6 +335,9 @@ export interface Stage2 {
 	/** The file this client serves (`history.db`, `history-<n>.db`): a marker naming another is followed (W5c). */
 	file?: string;
 }
+
+/** Where a shot the store can't take waits (#1343): its row, and its curve. */
+export type Waiting = Pick<Stage2, 'storage' | 'details'>;
 
 /** P3's journal, `crema.history.pending`. */
 const p3Journal: RowJournal = {
@@ -533,6 +538,16 @@ export class HistoryStore {
 	private stage2: Stage2 | null = null;
 	/** Where a row the store can't take waits: P3's journal, or stage 2's. */
 	private journal: RowJournal = p3Journal;
+	/** Where {@link journal}'s shots wait whole; null on P3's store, whose journal holds rows only. */
+	private waiting: Waiting | null = null;
+	/** Each waiting shot's last edition ({@link sqliteJournal}). */
+	private readonly waitingRevs = new Map<string, number>();
+	/** Rows a history that was lost held: what they took from a bag, they took there. */
+	private readonly heldByLost = new Set<string>();
+	/** The heavy parts `details` holds of each shot that waits. */
+	private keptCurves = new Map<string, DetailsRecord>();
+	/** The curves of waiting shots, written and deleted in order. */
+	private curveChain: Promise<void> = Promise.resolve();
 	private resolveReady: () => void = () => {};
 	/** Settles once the rows have loaded, on either backend. */
 	readonly ready: Promise<void>;
@@ -673,6 +688,7 @@ export class HistoryStore {
 			this.enterLegacySync();
 			return;
 		}
+		if (this.opts.stage2) this.waitIn(this.opts.waiting ?? { storage: localStorage, details: idbDetails(this.newDb(() => true), { bump: false }) });
 		const run = this.opts.stage2 ? this.bootStaged(this.opts.stage2) : this.boot();
 		void run.catch((e) => {
 			if (e instanceof TestKill) return;
@@ -683,8 +699,38 @@ export class HistoryStore {
 	/** Waits for the stage this tab boots on (#310 W5), then opens its store. */
 	private async bootStaged(stage2: () => Promise<Stage2 | null>): Promise<void> {
 		const s2 = await stage2();
-		if (!s2) return this.boot();
-		return this.bootSqlite(s2);
+		if (s2) return this.bootSqlite(s2);
+		this.waitInOldStore();
+		return this.boot();
+	}
+
+	/** From now on, shots the store can't take wait in `w`. */
+	private waitIn(w: Waiting): void {
+		this.waiting = w;
+		this.journal = sqliteJournal(w.storage, this.waitingRevs);
+	}
+
+	/**
+	 * Stage 1 it is: rows noted before that was known, by this page or one that
+	 * went, move to P3's own journal, which its load takes in. A row that takes
+	 * from a bag in `history.db`, and coffee without a row, stay for that file.
+	 */
+	private waitInOldStore(): void {
+		const storage = this.waiting?.storage;
+		this.waiting = null;
+		this.journal = p3Journal;
+		if (!storage) return;
+		try {
+			for (const { key, value } of pendingEntries(storage)) {
+				const e = parseEntry(value);
+				if (!e?.row || e.wseq) continue;
+				const row = JSON.parse(e.row) as RowRecord;
+				if (row.debitNow) continue;
+				if (addPending(this.byId().get(row.id) ?? shotOfRow(row).shot)) removeIfUnchanged(storage, key, value);
+			}
+		} catch {
+			// They stay for the next start.
+		}
 	}
 
 	/**
@@ -699,7 +745,7 @@ export class HistoryStore {
 		const db = new SqliteRows(s2.client, s2.details);
 		this.sqlite = db;
 		this.db = db as unknown as HistoryDb;
-		this.journal = sqliteJournal(s2.storage);
+		this.waitIn(s2);
 		this.listen();
 		const slow = setTimeout(() => {
 			if (!this.loadedFlag) this.slowFlag = true;
@@ -844,9 +890,9 @@ export class HistoryStore {
 			// An edit the journal holds waits its turn: a reload keeps it (#1315).
 			return this.dirtyDetails.size > 0 || this.dirtyRowIds().some((id) => !this.editIsKept(id));
 		}
-		// Made before the rows loaded: only the row is in the journal, the curve
-		// is in memory (S1). Blocked, every new shot is in `unsavedIds`.
-		return this.mode === 'booting' && this.bootJournal.size > 0;
+		// Made before the rows loaded: the row is in the journal, the curve maybe
+		// only in memory yet (S1). Blocked, those not kept whole are in `unsavedIds`.
+		return this.mode === 'booting' && this.notKept([...this.bootJournal]).length > 0;
 	}
 
 	/** The marker can't be read: "lost" may mean a device that never moved. */
@@ -934,7 +980,7 @@ export class HistoryStore {
 		// What this tab holds is in no store now: closing the tab would lose it.
 		const held = this.shots.map((s) => s.id);
 		this.block('lost', errorText(e));
-		this.markUnsaved(held);
+		this.markUnsaved(this.notKept(held));
 	}
 
 	/** Light rows whose heavy parts {@link loadedShots} still has: whole in memory again. */
@@ -964,6 +1010,7 @@ export class HistoryStore {
 	 */
 	private forgetLostStore(): void {
 		this.loadedShots.clear();
+		for (const id of this.stored) this.heldByLost.add(id);
 		this.stored.clear();
 		this.summaries.clear();
 		this.written.clear();
@@ -993,8 +1040,128 @@ export class HistoryStore {
 		// New shots made meanwhile go to the journal, so a reload keeps them.
 		this.journalNew();
 		// Those journalled while the boot ran have only their row there too.
-		this.markUnsaved([...this.bootJournal]);
+		this.markUnsaved(this.notKept([...this.bootJournal]));
 		this.bootJournal.clear();
+		void this.bringBack();
+	}
+
+	// ── Shots that wait (#1343) ────────────────────────────────────────────
+
+	/** Whether `details` holds what `shot` has in memory of its curve, brew series and profile. */
+	private curveKept(shot: StoredShot): boolean {
+		if (!hasHeavyParts(shot)) return true;
+		const kept = this.keptCurves.get(shot.id);
+		const now = detailsOf(shot);
+		return !!kept && kept.samples === now.samples && kept.profile === now.profile && kept.brewSeries === now.brewSeries;
+	}
+
+	/** Those of `ids` that closing the tab would lose some of: not stored, nor waiting whole, as they are now. */
+	private notKept(ids: readonly string[]): string[] {
+		const byId = this.byId();
+		return ids.filter((id) => {
+			const s = byId.get(id);
+			return !(s && this.waiting && !this.stored.has(id) && this.written.get(id) === s && this.curveKept(s));
+		});
+	}
+
+	/**
+	 * The curves of shots whose row waits, into `details` at once. A shot is
+	 * saved once both are kept; one refused stays unsaved, and goes again with
+	 * the next save.
+	 */
+	private keepCurves(): void {
+		const at = this.waiting;
+		if (!at) return;
+		const owed = (s: StoredShot) => !this.stored.has(s.id) && this.written.get(s.id) === s && !this.curveKept(s);
+		if (!this.shots.some(owed)) return;
+		this.curveChain = this.curveChain.then(async () => {
+			const now = this.shots.filter(owed).map(detailsOf);
+			if (now.length === 0) return;
+			try {
+				await at.details.put(now, 'keep');
+			} catch (e) {
+				this.lastError = errorText(e);
+				return;
+			}
+			const held = this.byId();
+			for (const d of now) if (held.has(d.id)) this.keptCurves.set(d.id, d);
+			this.clearKept();
+		});
+	}
+
+	/** Shots that wait whole aren't unsaved any more. */
+	private clearKept(): void {
+		if (this.mode !== 'blocked') return;
+		const lost = new Set(this.notKept(this.unsavedIds));
+		this.clearUnsaved(this.unsavedIds.filter((id) => !lost.has(id)));
+	}
+
+	/** The curves of shots deleted while they waited go too. */
+	private dropCurves(ids: readonly string[]): void {
+		const at = this.waiting;
+		if (!at || ids.length === 0) return;
+		this.curveChain = this.curveChain
+			.then(() => at.details.delete(ids))
+			.catch(() => {
+				// No row names them, so nothing shows them.
+			})
+			.then(() => {
+				// One an Undo brought back meanwhile is written again.
+				for (const id of ids) this.keptCurves.delete(id);
+				this.keepCurves();
+			});
+	}
+
+	/**
+	 * The store can't be used: the shots an earlier page left waiting come back
+	 * into memory, whole, as if made here. They stay where they wait until the
+	 * store holds them.
+	 */
+	private async bringBack(): Promise<void> {
+		const at = this.waiting;
+		if (!at) return;
+		const read = () => {
+			const held = this.byId();
+			const out = new Map<string, { rec: RowRecord; rev: number }>();
+			for (const { value } of pendingEntries(at.storage)) {
+				const e = parseEntry(value);
+				if (!e?.row) continue;
+				const rec = JSON.parse(e.row) as RowRecord;
+				if (!held.has(rec.id) && !this.stored.has(rec.id)) out.set(rec.id, { rec, rev: e.rev ?? 1 });
+			}
+			return out;
+		};
+		try {
+			const ids = [...read().keys()];
+			if (ids.length === 0) return;
+			const curves = await at.details.get(ids).catch(() => null);
+			if (this.mode !== 'blocked' || this.waiting !== at) return;
+			const back: StoredShot[] = [];
+			// Again: one may have landed, or been deleted, meanwhile.
+			for (const [id, { rec, rev }] of read()) {
+				if (!ids.includes(id)) continue;
+				// An edit here is a later edition, wherever this one is by then.
+				this.waitingRevs.set(id, Math.max(this.waitingRevs.get(id) ?? 0, rev));
+				const { shot: row, summary = summarize(row) } = shotOfRow(rec);
+				const curve = curves?.get(id);
+				const shot = withDetails(row, curve);
+				if (curve) this.keptCurves.set(id, detailsOf(shot));
+				if (curve || !curves) this.setSummary(id, summary);
+				else {
+					// No curve was kept. What the row says of it still shows, and a
+					// restore can fill it. One that couldn't be read isn't missing.
+					const curveless = { ...summary, sampleCount: 0, brewSampleCount: 0 };
+					this.setSummary(id, curveless);
+					this.light(id, curveless);
+				}
+				this.written.set(id, shot);
+				back.push(shot);
+			}
+			if (back.length > 0) this.shots = newestFirst([...back, ...this.shots]);
+		} catch (e) {
+			// They stay where they wait.
+			this.lastError = errorText(e);
+		}
 	}
 
 	/** No IndexedDB, or a test: the legacy backend, loaded at once as before. */
@@ -1182,13 +1349,14 @@ export class HistoryStore {
 		for (const rec of records) {
 			const { shot, summary } = shotOfRow(rec);
 			this.setSummary(shot.id, summary);
-			this.stored.add(shot.id);
 			this.light(shot.id, summary);
 			loadedRows.push(shot);
 		}
 		this.lastSeq = await db.writeSeq().catch(() => 0);
 		// 8 and 9: what an old tab put in the old copy since.
 		const late = await this.lateRows(loadedRows).catch(() => null);
+		// Only now: until here an edit of a shot that waited goes on being journaled.
+		for (const s of loadedRows) this.stored.add(s.id);
 		// After the last await: rows made here during the load stay, and lead.
 		// They're written next, journalled or not: over a row the owner took
 		// from the journal first, which has no curve, and after a loss over
@@ -1696,7 +1864,7 @@ export class HistoryStore {
 		const db = new SqliteRows(next.client, next.details);
 		this.sqlite = db;
 		this.db = db as unknown as HistoryDb;
-		this.journal = sqliteJournal(next.storage);
+		this.waitIn(next);
 		this.listenToClient(next);
 		historyBags()?.follow(next.client);
 		this.forgetLostStore();
@@ -1887,6 +2055,7 @@ export class HistoryStore {
 	private forget(id: string): void {
 		this.logged.delete(id);
 		this.loadedShots.delete(id);
+		this.keptCurves.delete(id);
 		this.fills.delete(id);
 		this.written.delete(id);
 		this.stored.delete(id);
@@ -2132,6 +2301,7 @@ export class HistoryStore {
 		for (const w of writes) {
 			const id = w.shot.id;
 			this.stored.add(id);
+			this.keptCurves.delete(id);
 			this.logged.delete(id);
 			const got = written.get(id);
 			if (got) {
@@ -2306,7 +2476,9 @@ export class HistoryStore {
 			if (this.journal.add(s, this.summaries.get(s.id) ?? summarize(s))) this.written.set(s.id, s);
 		}
 		const ids = fresh.map((s) => s.id);
-		if (unsaved) this.markUnsaved(ids);
+		if (unsaved) this.markUnsaved(this.notKept(ids));
+		this.clearKept();
+		this.keepCurves();
 		return ids;
 	}
 
@@ -2327,16 +2499,18 @@ export class HistoryStore {
 			if (ok) after?.();
 			return Promise.resolve(ok);
 		}
+		const waited = ids.filter((id) => !this.stored.has(id));
 		for (const id of ids) {
 			this.forget(id);
 			this.removing.add(id);
 		}
+		if (this.mode !== 'idb') this.dropCurves(waited);
 		this.clearUnsaved(ids);
 		// The debit first, in its row's own place in the journal: a page that dies
 		// in between loses neither.
 		for (const s of unpaid) this.addDebit({ shotId: s.id, beanId: s.bean?.beanId ?? null, doseG: s.metadata.dose ?? s.debitNow?.doseG ?? null });
-		const s2 = this.stage2;
-		this.journal.drop(s2 ? ids.filter((id) => !pendingDebit(s2.storage, id)) : ids);
+		const at = this.waiting;
+		this.journal.drop(at ? ids.filter((id) => !pendingDebit(at.storage, id)) : ids);
 		this.settleView();
 		const db = this.db;
 		let result = true;
@@ -3401,15 +3575,18 @@ export class HistoryStore {
 	 * often it's sent. Until it has, it waits in the journal as a new shot's row does.
 	 */
 	addDebit(debit: BagDebit): void {
-		const s2 = this.stage2;
-		if (!s2) return;
-		void s2.client.addDebit(debit, (emptied) => this.onBagsEmptied(emptied)).catch(() => {
+		const at = this.waiting;
+		if (!at) return;
+		const note = () => {
 			try {
-				appendPending(s2.storage, debit);
+				appendPending(at.storage, debit);
 			} catch (e) {
 				console.error('[history] a shot’s coffee couldn’t be noted', e);
 			}
-		});
+		};
+		// The stage isn't known yet: the owner's first drain takes it.
+		if (!this.stage2) note();
+		else void this.stage2.client.addDebit(debit, (emptied) => this.onBagsEmptied(emptied)).catch(note);
 	}
 
 	/** Whether a shot still has to take from its bag, so that a weight set now would be charged for it after. */
@@ -3485,8 +3662,10 @@ export class HistoryStore {
 			next = bagDebit == null ? rest : { ...rest, bagDebit };
 		}
 		if (next === shot) return;
-		// One that hasn't landed is still new.
-		if (takes && !next.debitNow) next = { ...next, debitNow: { kind: 'edit', doseG: null } };
+		// One that hasn't landed is still new, and so is one that waits and gets
+		// its first bag. If it landed unseen, history.db takes the difference.
+		const firstBag = !this.stored.has(id) && !this.heldByLost.has(id) && !shot.bean?.beanId && shot.bagDebit == null;
+		if (takes && !next.debitNow) next = { ...next, debitNow: { kind: firstBag ? 'new' : 'edit', doseG: null } };
 		// Edited here before its first write: this tab's own now (REVIEW-476 N5).
 		this.pulled.delete(id);
 		const edited = [...this.shots.slice(0, idx), next, ...this.shots.slice(idx + 1)];

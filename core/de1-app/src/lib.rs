@@ -902,6 +902,9 @@ pub struct CremaCore {
     dose_follow: dose_follow::DoseFollow,
     /// The recipe picked on Brew, for what the dose scale takes (#1216).
     picked_brew: Option<recipe_session::PickedBrew>,
+    /// A recipe is picked on Brew, with a hand brew or not: a scale button
+    /// starts no shot (#700).
+    recipe_picked: bool,
     /// The user's container library, from the shell ([`set_containers`](Self::set_containers), #669).
     containers: Vec<de1_domain::Container>,
     /// When each container was last made active: recognition prefers the
@@ -1761,6 +1764,7 @@ impl CremaCore {
             dose_scale: scale_slot::ScaleSlot::default(),
             dose_follow: dose_follow::DoseFollow::default(),
             picked_brew: None,
+            recipe_picked: false,
             containers: Vec::new(),
             container_last_used: std::collections::HashMap::new(),
             vessel_cup: vessel::VesselSlot::new(de1_domain::ScaleRole::Cup),
@@ -4784,6 +4788,7 @@ impl CremaCore {
         // Brew's pick is the user's, and the shells send it only when it
         // changes (#1216).
         let picked_brew = self.picked_brew.take();
+        let recipe_picked = self.recipe_picked;
         // The clock is the shells' monotonic time: a rebuilt core that went
         // back to zero stamped a request made before its next input from 0,
         // so the request's hold of machine writes had lapsed by then (#1090).
@@ -4792,6 +4797,7 @@ impl CremaCore {
         self.clock = clock;
         self.user_session = user_session;
         self.picked_brew = picked_brew;
+        self.recipe_picked = recipe_picked;
         self.pending_shot = pending_shot;
         self.pending_recipe_handoffs = pending_recipe_handoffs;
         self.recipe_capture_seq = recipe_capture_seq;
