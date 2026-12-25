@@ -9,6 +9,7 @@
 
 import 'fake-indexeddb/auto';
 import '#lib/testing/dom-stubs.js';
+import { Blob as NodeBlob } from 'node:buffer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { flushSync, mount, tick, unmount, type Component } from 'svelte';
 
@@ -443,7 +444,8 @@ describe('the bag photo follows Save', () => {
 
 	async function withPhoto(): Promise<{ bean: Bean; ref: string }> {
 		const ref = beanImageRefFor('bean:a');
-		await images.put(ref, new Blob(['jpeg']));
+		// jsdom's Blob doesn't survive fake-indexeddb's structured clone; Node's does.
+		await images.put(ref, new NodeBlob(['jpeg']) as Blob);
 		bag();
 		library.updateBean('bean:a', { imageRef: ref });
 		return { bean: library.getBean('bean:a')!, ref };
