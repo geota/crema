@@ -2459,7 +2459,7 @@ private fun ChannelsRow(
                 onHold = onHold?.takeIf { ui.doseScale.link == ScaleBleManager.State.READY }?.let { hold -> { hold(ScaleRole.Dose) } },
                 primExtra = {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (onChip != null) doseVessel?.let { VesselChip(it, { onChip(ScaleRole.Dose, it) }, Modifier.weight(1f, fill = false), small = true) }
+                        if (onChip != null) doseVessel?.let { VesselChip(it, { onChip(ScaleRole.Dose, it) }.takeIf { _ -> ui.vesselsHere }, Modifier.weight(1f, fill = false), small = true) }
                         if (chip.weighed) coffee.crema.ui.components.DoseStepperBadge("weighed")
                     }
                 },
@@ -2479,7 +2479,7 @@ private fun ChannelsRow(
                 target = chip.sub ?: target,
                 onTap = onTareScale,
                 onHold = onHold?.takeIf { onTareScale != null }?.let { hold -> { hold(ScaleRole.Cup) } },
-                primExtra = { if (onChip != null) cupVessel?.let { VesselChip(it, { onChip(ScaleRole.Cup, it) }, small = true) } },
+                primExtra = { if (onChip != null) cupVessel?.let { VesselChip(it, { onChip(ScaleRole.Cup, it) }.takeIf { _ -> ui.vesselsHere }, small = true) } },
                 line = cupVessel?.let { v ->
                     { VesselLine(v, onLedger?.let { open -> { open(ScaleRole.Cup) } }, lead = chip.sub ?: target.takeIf { running }) }
                 },

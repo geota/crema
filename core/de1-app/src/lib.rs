@@ -79,6 +79,7 @@ pub use schedule::ScheduleTicket;
 pub mod milk_probe;
 #[cfg(test)]
 mod milk_probe_tests;
+pub mod relayed_vessel;
 pub mod shot_start;
 #[cfg(test)]
 mod start_policy_tests;

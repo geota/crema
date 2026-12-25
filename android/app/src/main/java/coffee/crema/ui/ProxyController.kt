@@ -166,6 +166,9 @@ class ProxyController(
     /** The hub's milk probe on its own (#853), and a remote's apply of it. */
     private val snapshotMilkProbe: () -> String = { "" },
     private val applyMilkProbe: (String) -> Unit = {},
+    /** The containers on the hub's scales (#677), and a remote's apply of them. */
+    private val snapshotVessels: () -> String = { "" },
+    private val applyVessels: (String) -> Unit = {},
     /** The devices this primary holds (DE1 + scale) for the relay roster. */
     private val roster: () -> List<DeviceInfo>,
     /** Whether (service, char) is snapshot-on-attach vs a counted live stream. */
@@ -1495,6 +1498,7 @@ class ProxyController(
             onGrinder = { applyGrinder(it) },
             onDoseFollow = { applyDoseFollow(it) },
             onMilkProbe = { applyMilkProbe(it) },
+            onVessels = { applyVessels(it) },
             // Reflect the granted scope: view-only remotes can't control. The
             // hub's name labels the status line from now on ("Connected
             // through" only now, on Welcome, spec §2.6).
@@ -1826,6 +1830,11 @@ class ProxyController(
     /** Push only the hub's milk probe to attached mirrors (#853). No-op off-primary. */
     fun pushMilkProbe() {
         synchronized(relayPushLock) { relayHub?.pushMilkProbe(snapshotMilkProbe()) }
+    }
+
+    /** Push only the containers on the hub's scales to attached mirrors (#677). No-op off-primary. */
+    fun pushVessels() {
+        synchronized(relayPushLock) { relayHub?.pushVessels(snapshotVessels()) }
     }
 
     // ── Persisted proxy config ────────────────────────────────────────────────

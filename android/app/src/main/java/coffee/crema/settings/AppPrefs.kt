@@ -877,6 +877,10 @@ data class ConfigSnapshot(
      *  A remote never stops a steam itself. Null from a hub that has seen no
      *  probe. Also sent on its own in a [MilkProbeUpdate]. */
     val milkProbe: coffee.crema.core.MilkProbeView? = null,
+    /** The containers on the hub's scales (#677), for display: a remote's own
+     *  core has none. Null from an older hub. Also sent on its own in a
+     *  [VesselsUpdate]. */
+    val vessels: VesselsSnapshot? = null,
     /** The hub's steam from milk weight (#848), for display: its core sets the
      *  time. Null from a hub without one. */
     val steamMilk: SteamMilkSnapshot? = null,
@@ -1002,6 +1006,25 @@ data class DoseFollowUpdate(
 data class MilkProbeUpdate(
     val rev: Long,
     val milkProbe: coffee.crema.core.MilkProbeView? = null,
+)
+
+/** The container on each of the hub's scales (#677), as its core relays it;
+ *  null with nothing to say of that scale. */
+@Serializable
+data class VesselsSnapshot(
+    val cup: coffee.crema.core.RelayedVessel? = null,
+    val dose: coffee.crema.core.RelayedVessel? = null,
+)
+
+/**
+ * The containers on the hub's scales on their own, in a `Frame.Vessels`
+ * (#677). [rev] comes from the same counter as [ConfigSnapshot.rev], so a
+ * remote keeps whichever of the two is newer.
+ */
+@Serializable
+data class VesselsUpdate(
+    val rev: Long,
+    val vessels: VesselsSnapshot? = null,
 )
 
 /** Decode `prefs.json`'s text: the nested shape, or a pre-unification FLAT

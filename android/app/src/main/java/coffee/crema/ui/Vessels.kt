@@ -9,16 +9,25 @@ import coffee.crema.beans.wireWeightUnit
 import coffee.crema.ble.ScaleBleManager
 import coffee.crema.core.Container
 import coffee.crema.core.ContainerShape
+import coffee.crema.core.DoseFollowView
 import coffee.crema.core.EventVesselChangedInner
 import coffee.crema.core.MachineState
 import coffee.crema.core.MeasureView
+import coffee.crema.core.RelayedVessel
+import coffee.crema.core.RelayedVesselInput
 import coffee.crema.core.ScaleRole
 import coffee.crema.core.VesselReadout
 import coffee.crema.core.VesselReadoutInput
 import coffee.crema.core.VesselSource
+import coffee.crema.core.relayedVesselJson
+import coffee.crema.core.relayedVesselReadoutJson
 import coffee.crema.core.vesselReadoutJson
+import coffee.crema.settings.VesselsSnapshot
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -76,11 +85,13 @@ fun MainUiState.tileVessel(cup: VesselReadout?): VesselReadout? =
  * there ([cup] is that scale's readout).
  */
 fun MainUiState.milkOnDose(live: LiveTelemetry, cup: VesselReadout?): Boolean {
-    if (scaleState != ScaleBleManager.State.READY && doseScale.connected) return true
+    if (scaleState != ScaleBleManager.State.READY && doseScaleUp) return true
     val weighed = steamMilk.view?.let { it.containerId ?: it.step?.containerId }
     fun jugOn(role: ScaleRole): Boolean {
-        val id = live.vessel(role).containerId ?: return false
-        return if (weighed != null) id == weighed else containers.any { it.id == id && it.shape == ContainerShape.Jug }
+        val hubs = hubVessel(role)?.container
+        val id = (if (vesselsHere) live.vessel(role).containerId else hubs?.id) ?: return false
+        if (weighed != null) return id == weighed
+        return (hubs ?: containers.firstOrNull { it.id == id })?.shape == ContainerShape.Jug
     }
     return jugOn(ScaleRole.Dose) && (!jugOn(ScaleRole.Cup) || cup?.muted == true)
 }
@@ -90,12 +101,81 @@ fun MainUiState.milkOnDose(live: LiveTelemetry, cup: VesselReadout?): Boolean {
  *  scale (#1131). A shot's is always the scale's own. */
 fun MainUiState.restingWeightG(cup: VesselReadout?, live: LiveTelemetry): Float? {
     val vessel = tileVessel(cup) ?: return live.scaleWeightG
-    return if (live.cupVessel.measure?.contents == "milk") 0f else vessel.grams
+    val measure = if (vesselsHere) live.cupVessel.measure else hubVessel(ScaleRole.Cup)?.measure
+    return if (measure?.contents == "milk") 0f else vessel.grams
 }
 
 /** Whether this device's core has the vessels. A remote's scales weigh with the hub's
- *  containers, which aren't relayed, so it shows the plain readouts and no Containers card. */
+ *  containers ([hubVessel]): it shows them, but doesn't pick one or have a Containers card. */
 val MainUiState.vesselsHere: Boolean get() = multiDevice.proxyRole != "secondary"
+
+/** On a remote, what the hub sent of the vessel on [role]'s scale (#677); null on the
+ *  device whose core has the vessels, and from an older hub. */
+internal fun MainUiState.hubVessel(role: ScaleRole): RelayedVessel? =
+    mirror?.vessels?.takeUnless { vesselsHere }?.let { if (role == ScaleRole.Dose) it.dose else it.cup }
+
+/** The dose scale is connected: on a remote, the hub's. */
+val MainUiState.doseScaleUp: Boolean
+    get() = if (vesselsHere) doseScale.connected else mirror?.doseScale?.connected == true && !hubLinkDown()
+
+/** The dose scale's reading, container and all. A remote gets the hub's as its dose
+ *  follow reads it, net of a container on it. */
+fun MainUiState.doseReadingG(live: LiveTelemetry): Float? = when {
+    vesselsHere -> live.doseScaleWeightG
+    doseScaleUp -> doseFollow?.liveG?.let { it - (hubVessel(ScaleRole.Dose)?.offsetG ?: 0f) }
+    else -> null
+}
+
+/** The hub's dose follow as its remotes get it: with the live weight, which the core
+ *  reports apart from the view (#667). */
+internal fun MainUiState.hubDoseFollow(live: LiveTelemetry): DoseFollowView? =
+    doseFollow?.let { v -> live.doseScaleWeightG?.let { v.copy(liveG = live.doseScaleNetG ?: it) } ?: v }
+
+/** What a hub's two readouts draw from. */
+internal data class VesselInputs(val cup: VesselReadoutInput?, val dose: VesselReadoutInput?) {
+    /** The containers on them as a remote gets them (#677). */
+    fun snapshot() = VesselsSnapshot(cup?.let(::relayedVessel), dose?.let(::relayedVessel))
+}
+
+internal fun MainUiState.vesselInputs(live: LiveTelemetry) = VesselInputs(vesselInput(live, ScaleRole.Cup), vesselInput(live, ScaleRole.Dose))
+
+internal fun MainUiState.vesselsSnapshot(live: LiveTelemetry): VesselsSnapshot = vesselInputs(live).snapshot()
+
+private fun relayedVessel(input: VesselReadoutInput): RelayedVessel? = coreJson.decodeFromString(
+    RelayedVessel.serializer().nullable,
+    relayedVesselJson(coreJson.encodeToString(VesselReadoutInput.serializer(), input)),
+)
+
+/** Only what has been measured differs from [sent]: the net weight a remote works out with
+ *  either is the same, to what a scale shows. */
+internal fun VesselsSnapshot?.onlyMeasuresMovedFrom(sent: VesselsSnapshot?): Boolean {
+    if (this == null || sent == null) return false
+    fun RelayedVessel?.still() = this?.copy(offsetG = null, measure = measure?.copy(stepG = 0f, vesselTotalG = measure.vesselTotalG?.let { 0f }))
+    fun same(a: RelayedVessel?, b: RelayedVessel?): Boolean {
+        val (x, y) = a?.offsetG to b?.offsetG
+        return a.still() == b.still() && (x == y || x != null && y != null && kotlin.math.abs(x - y) < OFFSET_STILL_G)
+    }
+    return same(cup, sent.cup) && same(dose, sent.dose)
+}
+
+/**
+ * Call [send] as a hub's containers change (#677): at once when a remote would work out
+ * another net weight, else at most once in [minMs]. True when the dose scale's offset
+ * moved: its weight goes along, since a remote gets that net.
+ */
+internal suspend fun Flow<VesselsSnapshot?>.sendVessels(minMs: Long, nowMs: () -> Long, send: (withDose: Boolean) -> Unit) {
+    var sent: VesselsSnapshot? = null
+    var sentAt = 0L
+    distinctUntilChanged().collectLatest { now ->
+        if (now.onlyMeasuresMovedFrom(sent)) delay(sentAt + minMs - nowMs())
+        send(now?.dose?.offsetG != sent?.dose?.offsetG)
+        sent = now
+        sentAt = nowMs()
+    }
+}
+
+/** An offset that moved less than half of what a scale shows (0.1 g). */
+private const val OFFSET_STILL_G = 0.05f
 
 /** What [role]'s readout draws from, or null when it is the plain scale's. */
 internal fun MainUiState.vesselInput(live: LiveTelemetry, role: ScaleRole): VesselReadoutInput? {
@@ -123,21 +203,42 @@ internal fun vesselReadout(input: VesselReadoutInput): VesselReadout? = coreJson
     vesselReadoutJson(coreJson.encodeToString(VesselReadoutInput.serializer(), input)),
 )
 
+/** What a remote draws the hub's vessel on [role]'s scale from (#677). */
+private fun MainUiState.relayedVesselInput(live: LiveTelemetry, role: ScaleRole): RelayedVesselInput? {
+    val dose = role == ScaleRole.Dose
+    return RelayedVesselInput(
+        scale = role,
+        vessel = hubVessel(role) ?: return null,
+        rawG = (if (dose) doseReadingG(live) else live.scaleWeightG)?.takeIf { it.isFinite() },
+        busy = !dose && cupScaleBusy,
+        unit = wireWeightUnit(weightUnit),
+    )
+}
+
+private fun vesselReadout(input: RelayedVesselInput): VesselReadout? = coreJson.decodeFromString(
+    VesselReadout.serializer().nullable,
+    relayedVesselReadoutJson(coreJson.encodeToString(RelayedVesselInput.serializer(), input)),
+)
+
 /** The vessel on [role]'s scale, or null for the plain scale readout. */
-fun MainUiState.vesselReadout(live: LiveTelemetry, role: ScaleRole): VesselReadout? = vesselInput(live, role)?.let(::vesselReadout)
+fun MainUiState.vesselReadout(live: LiveTelemetry, role: ScaleRole): VesselReadout? =
+    vesselInput(live, role)?.let(::vesselReadout) ?: relayedVesselInput(live, role)?.let(::vesselReadout)
 
 /** [vesselReadout], asked again only when something it draws from changed (a screen's
  *  readouts recompose at the DE1's sample rate). */
 @Composable
 fun rememberVessel(ui: MainUiState, live: LiveTelemetry, role: ScaleRole): VesselReadout? {
-    val input = ui.vesselInput(live, role)
-    return remember(input) { input?.let(::vesselReadout) }
+    val own = ui.vesselInput(live, role)
+    val hubs = ui.relayedVesselInput(live, role)
+    return remember(own, hubs) { own?.let(::vesselReadout) ?: hubs?.let(::vesselReadout) }
 }
 
 /** The dose readouts' line for a vessel on the dose scale ("in Dosing cup (42.6 g) · no tare
  *  needed"), for a screen that doesn't follow the live weight. */
 @Composable
 fun rememberDoseVesselLine(ui: MainUiState, live: StateFlow<LiveTelemetry>): String? {
+    // A remote's dose weight comes with the hub's state, not its own readings.
+    if (!ui.vesselsHere) return rememberVessel(ui, NO_READINGS, ScaleRole.Dose)?.doseLine
     val lines = remember(live, ui.containers, ui.weightUnit, ui.multiDevice.proxyRole) {
         live.map { ui.vesselInput(it, ScaleRole.Dose) }
             .distinctUntilChanged()
@@ -148,3 +249,5 @@ fun rememberDoseVesselLine(ui: MainUiState, live: StateFlow<LiveTelemetry>): Str
     val line by lines.collectAsState(null)
     return line
 }
+
+private val NO_READINGS = LiveTelemetry()

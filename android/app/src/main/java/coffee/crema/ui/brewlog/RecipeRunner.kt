@@ -83,6 +83,8 @@ import coffee.crema.ui.activeStep
 import coffee.crema.ui.milkOnDose
 import coffee.crema.ui.recipeShot
 import coffee.crema.ui.hubLinkDown
+import coffee.crema.ui.doseReadingG
+import coffee.crema.ui.doseScaleUp
 import coffee.crema.ui.hubTakesTaps
 import coffee.crema.ui.hubTap
 import coffee.crema.ui.remoteHubLabel
@@ -484,7 +486,7 @@ private fun RunWeightTile(vm: MainViewModel, ui: MainUiState, modifier: Modifier
         // On a Steam step, the milk in the jug.
         val jug = if (steam == null) null else if (onDose) rememberVessel(ui, live, ScaleRole.Dose) else ui.tileVessel(cup)
         // A dropped or quiet scale's last reading isn't the weight now, nor is its flow.
-        val g = if (onDose) live.doseScaleWeightG.takeIf { ui.doseScale.connected } else live.scaleWeightG.takeIf { ui.scaleState == ScaleBleManager.State.READY }
+        val g = if (onDose) ui.doseReadingG(live).takeIf { ui.doseScaleUp } else live.scaleWeightG.takeIf { ui.scaleState == ScaleBleManager.State.READY }
         val flow = (if (onDose) live.doseScaleFlowGPerS else live.scaleFlowGPerS).takeIf { g != null }
         val weight = convertWeight(g?.coerceAtLeast(0f), ui.weightUnit)
         ChannelCard(
@@ -908,7 +910,7 @@ private fun RunSteamStep(vm: MainViewModel, ui: MainUiState, detail: StepDetailS
             step, detail,
             SteamStepFacts(
                 jug = ui.jugName(step.containerId ?: detail.vesselId),
-                scale = ui.scaleState == ScaleBleManager.State.READY || ui.doseScale.connected,
+                scale = ui.scaleState == ScaleBleManager.State.READY || ui.doseScaleUp,
                 fromMilk = ui.steamFromMilk,
                 heater = live.steamTemp?.takeIf { !steamAtTemperature(it, targetC) }?.let { it to targetC },
                 flowMlS = ui.steamMilk.view?.flowMlS,

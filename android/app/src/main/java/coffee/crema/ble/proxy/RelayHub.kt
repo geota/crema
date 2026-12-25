@@ -237,6 +237,14 @@ class RelayHub(
         for (c in clients) if (c.approved) deliver(c, frame)
     }
 
+    /** Push [json], the containers on the hub's scales on their own (a
+     *  `VesselsUpdate`), to every admitted secondary (#677). */
+    fun pushVessels(json: String) {
+        if (json.isEmpty()) return
+        val frame = Frame.Vessels(json)
+        for (c in clients) if (c.approved) deliver(c, frame)
+    }
+
     /** Push the primary's current device roster to every connected secondary —
      *  called when a device connects/disconnects (issue 04). The [Frame.Welcome]
      *  roster only covers the set present at attach, so a mirror that joined
