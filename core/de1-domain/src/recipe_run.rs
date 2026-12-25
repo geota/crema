@@ -1233,31 +1233,24 @@ impl RecipeRun {
     /// `weigh` is the pending Steam step's, newer than all before it. Like
     /// the ones below, it answers whether what is saved changed.
     pub fn steam_weighed(&mut self, weigh: SteamWeigh) -> bool {
-        self.steam_takes_the_scale(|input| input.weighed(weigh))
+        self.change_pending_steam(|input| input.weighed(weigh))
     }
 
     /// The person typed the machine's steam time over the pending step's.
     pub fn steam_machine_typed(&mut self) -> bool {
-        self.steam_takes_the_scale(SteamInput::machine_typed)
-    }
-
-    /// The scale's milk is one step's at a time: the others let theirs go.
-    fn steam_takes_the_scale(&mut self, change: impl FnOnce(&mut SteamInput)) -> bool {
-        let Some(i) = self.match_flow(MachineSession::Steam) else {
-            return false;
-        };
-        let mut saved = self.steps[i].steam_input.change(change);
-        for (_, s) in self.steps.iter_mut().enumerate().filter(|&(j, _)| j != i) {
-            saved |= s.steam_input.change(SteamInput::weighed_for_another);
-        }
-        saved
+        self.change_pending_steam(SteamInput::machine_typed)
     }
 
     /// The pending step's weigh gave it a time: the seconds the person set
     /// before it are over for good.
     pub fn steam_weigh_timed(&mut self) -> bool {
+        self.change_pending_steam(SteamInput::weigh_timed)
+    }
+
+    /// Each step keeps its own: the others' stay as they are.
+    fn change_pending_steam(&mut self, change: impl FnOnce(&mut SteamInput)) -> bool {
         self.match_flow(MachineSession::Steam)
-            .is_some_and(|i| self.steps[i].steam_input.change(SteamInput::weigh_timed))
+            .is_some_and(|i| self.steps[i].steam_input.change(change))
     }
 
     /// The scale holds `milk_g` of milk, or its jug was lifted off (`None`).

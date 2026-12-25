@@ -1061,6 +1061,14 @@ impl VesselSlot {
             .is_some_and(|a| a.lifted_at.is_none() && a.usual_contents == Some(Contents::Milk))
     }
 
+    /// Nothing is on the scale, steadily: whatever stood there is gone.
+    pub(crate) fn stands_empty(&self, now: Duration) -> bool {
+        self.active.as_ref().is_none_or(|a| a.lifted_at.is_some())
+            && self
+                .steady(now)
+                .is_some_and(|(_, max, _)| max <= ZERO_BAND_G)
+    }
+
     /// The step measure's contents names something other than the dose: the
     /// dose follow pauses (tea on the dose scale).
     pub(crate) fn pauses_dose_follow(&self) -> bool {

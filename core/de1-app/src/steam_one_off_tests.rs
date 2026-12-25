@@ -115,6 +115,15 @@ fn steam(core: &mut CremaCore, from: u64, ran_s: u64) -> Option<RunRecord> {
 /// A new core from what the shell saved, as after a restart, its DE1 idle
 /// and holding `held_s`.
 fn restart(core: &mut CremaCore, held_s: u8) -> CremaCore {
+    restart_with(core, held_s, |_| {})
+}
+
+/// [`restart`], with what comes `before` the run is taken up.
+fn restart_with(
+    core: &mut CremaCore,
+    held_s: u8,
+    before: impl FnOnce(&mut CremaCore),
+) -> CremaCore {
     saved(core);
     let now = at(core);
     let change = core.recipe_local_checkpoint(now).unwrap();
@@ -126,8 +135,9 @@ fn restart(core: &mut CremaCore, held_s: u8) -> CremaCore {
     };
     let mut next = ready();
     next.steam_timeout_on_de1 = Some(held_s);
+    before(&mut next);
     let later = RunNow {
-        mono_ms: 0,
+        mono_ms: crate::duration_to_ms(next.clock),
         wall_ms: now.wall_ms + 5_000,
     };
     next.recipe_resume_local(&checkpoint, &stamp, later)
@@ -226,8 +236,7 @@ fn a_restart_keeps_what_was_set() {
     assert_eq!(wanted(&core).0, 45.0);
     let _ = set(&mut core, SteamSetTo::MilkG(150.0));
     assert_eq!(wanted(&core).0, 34.0, "150 g × 0.225 s/g");
-    let mut next = restart(&mut core, 34);
-    let _ = weigh(&mut next, 200.0, 1_000);
+    let mut next = after(core, Upset::Restart, JUG_G + 200.3, 34);
     assert_eq!(wanted(&next).0, 34.0, "the same jug");
     let _ = hold(&mut next, JUG_G + 160.3, 6_000, 8_000);
     assert_eq!(wanted(&next).0, 36.0, "milk poured off since");
@@ -854,4 +863,116 @@ fn a_value_set_while_the_scale_is_away_holds() {
     let _ = try_set(&mut core, late, Some(SteamSetTo::SteamS(25.0))).unwrap();
     let core = after(core, Upset::ScaleDrop, JUG_G + 200.3, 25);
     assert_eq!(wanted(&core).0, 25.0);
+}
+
+/// A weigh the DE1's calibration times only once it is back, with the jug at
+/// the wand by then, ends the seconds before it all the same.
+#[test]
+fn a_weigh_timed_with_the_jug_lifted_ends_the_seconds() {
+    let mut core = ready();
+    arm(&mut core, "recipe:example", &json!([by_milk(), pour()]));
+    let _ = set(&mut core, SteamSetTo::SteamS(90.0));
+    let _ = core.de1_link_lost();
+    let _ = core.reset();
+    let _ = weigh(&mut core, 200.0, 1_000);
+    let _ = hold(&mut core, 0.0, 6_000, 8_000);
+    let mut core = after(core, Upset::De1Drop, 0.0, 90);
+    assert_eq!(wanted(&core).0, 45.0);
+    let _ = core.remove_steam_calibration_point(point().at_ms);
+    assert_eq!(steams_for(&mut core), Some(25.0), "the recipe's seconds");
+}
+
+/// A scale found empty says the jug is gone: the next one is a new weigh,
+/// though it holds as much as the last.
+#[test]
+fn an_empty_scale_means_the_jug_is_gone() {
+    for upset in [Upset::Restart, Upset::ScaleDrop] {
+        let mut core = ready();
+        arm(&mut core, "recipe:example", &json!([by_milk(), pour()]));
+        let _ = weigh(&mut core, 200.0, 1_000);
+        let _ = set(&mut core, SteamSetTo::SteamS(25.0));
+        let mut core = after(core, upset, 0.0, 25);
+        assert_eq!(wanted(&core).0, 25.0, "{upset:?}");
+        // Put down full, and named: no empty jug is seen first.
+        let t = crate::duration_to_ms(core.clock) + 100;
+        let _ = hold(&mut core, JUG_G + 200.3, t, t + 1_500);
+        let _ = core.pick_container(de1_domain::ScaleRole::Cup, Some("container:jug"));
+        let _ = hold(&mut core, JUG_G + 200.3, t + 1_600, t + 4_000);
+        assert_eq!(steams_for(&mut core), Some(45.0), "{upset:?}");
+    }
+}
+
+/// The same with the scale found empty before the saved run is taken up.
+#[test]
+fn a_run_taken_up_after_the_scale_read_empty_has_no_jug() {
+    let mut core = ready();
+    arm(&mut core, "recipe:example", &json!([by_milk(), pour()]));
+    let _ = weigh(&mut core, 200.0, 1_000);
+    let _ = set(&mut core, SteamSetTo::SteamS(25.0));
+    let mut next = restart_with(&mut core, 25, |next| {
+        let _ = hold(next, 0.0, 1_000, 3_000);
+    });
+    let _ = hold(&mut next, 0.0, 3_100, 3_200);
+    let _ = hold(&mut next, JUG_G + 200.3, 3_300, 4_800);
+    let _ = next.pick_container(de1_domain::ScaleRole::Cup, Some("container:jug"));
+    let _ = hold(&mut next, JUG_G + 200.3, 4_900, 7_000);
+    assert_eq!(wanted(&next).0, 45.0);
+}
+
+/// The jug stands on the scale whose link went: the other one, empty, says
+/// nothing of it.
+#[test]
+fn another_scale_found_empty_says_nothing_of_the_jug() {
+    let mut core = ready();
+    arm(&mut core, "recipe:example", &json!([by_milk(), pour()]));
+    let _ = weigh(&mut core, 200.0, 1_000);
+    let _ = set(&mut core, SteamSetTo::SteamS(25.0));
+    core.disconnect_scale();
+    core.connect_dose_scale("BOOKOO_SC", &[]);
+    for i in 0..30 {
+        let _ = core.on_notification(Source::DoseScaleWeight, &bookoo(0.0), 6_000 + i * 100);
+    }
+    let mut core = after(core, Upset::ScaleDrop, JUG_G + 200.3, 25);
+    assert_eq!(steams_for(&mut core), Some(25.0));
+}
+
+/// Two Steam steps: what is weighed or typed at one leaves the other's weigh.
+#[test]
+fn each_step_keeps_its_own_weigh() {
+    let late = "s_steam002";
+    let mut second = by_milk();
+    second["id"] = json!(late);
+    for typed in [false, true] {
+        let mut core = ready();
+        arm(
+            &mut core,
+            "recipe:example",
+            &json!([by_milk(), second, pour()]),
+        );
+        act(&mut core, RunActionKind::Start);
+        let _ = tick(&mut core, 1_000);
+        let _ = steam(&mut core, 2_000, 29);
+        try_set(&mut core, late, Some(SteamSetTo::MilkG(150.0))).unwrap();
+        let _ = weigh(&mut core, 200.0, 40_000);
+        assert_eq!(wanted(&core).0, 45.0);
+        let _ = hold(&mut core, 0.0, 45_000, 47_000);
+        saved(&mut core);
+        let (run_id, now) = (run_id(&core), at(&core));
+        let redo = RunAction {
+            run_id,
+            step_id: Some(STEP.to_owned()),
+            action: RunActionKind::Redo,
+        };
+        core.recipe_live_runner_action(redo, now, None, None)
+            .expect("taken");
+        if typed {
+            let _ = core.set_steam_time(50.0);
+        } else {
+            let _ = weigh(&mut core, 160.0, 48_000);
+            assert_eq!(wanted(&core).0, 36.0);
+        }
+        act(&mut core, RunActionKind::Skip);
+        assert_eq!(core.overlay_steam().expect("pending").step_id, late);
+        assert_eq!(wanted(&core).0, 45.0, "typed: {typed}");
+    }
 }

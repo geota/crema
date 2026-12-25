@@ -296,9 +296,9 @@ struct Applied {
 /// no part in it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Jug {
-    /// No scale has told: since the start, or since its link went with this
-    /// much milk on it.
-    Unknown(Option<f32>),
+    /// No scale has told: since the start, or since the link of the scale it
+    /// stood on went, with this much milk.
+    Unknown(Option<(f32, ScaleRole)>),
     /// On `scale`, last steady at `milk_g`.
     Standing { milk_g: f32, scale: ScaleRole },
     /// Lifted off.
@@ -586,7 +586,7 @@ impl SteamFromMilk {
         if let Jug::Standing { milk_g, scale } = self.jug
             && scale == role
         {
-            self.jug = Jug::Unknown(Some(milk_g));
+            self.jug = Jug::Unknown(Some((milk_g, scale)));
         }
     }
 
@@ -989,7 +989,7 @@ impl CremaCore {
     pub(crate) fn standing_milk_g(&self) -> Option<f32> {
         match self.steam_milk.jug {
             Jug::Standing { milk_g, .. } => Some(milk_g),
-            Jug::Unknown(milk_g) => milk_g,
+            Jug::Unknown(was) => was.map(|(milk_g, _)| milk_g),
             Jug::Gone => None,
         }
     }
@@ -999,16 +999,23 @@ impl CremaCore {
     fn follow_jug(&mut self, weigh: Option<&MilkWeigh>) -> bool {
         let was = self.steam_milk.jug;
         let Some(w) = weigh else {
-            if let Jug::Standing { scale, .. } = was {
-                let slot = match scale {
-                    ScaleRole::Dose => &self.vessel_dose,
-                    _ => &self.vessel_cup,
-                };
+            let slot = |scale| match scale {
+                ScaleRole::Dose => &self.vessel_dose,
+                _ => &self.vessel_cup,
+            };
+            let gone = match was {
                 // Under a step's own measure it stands there all the same.
-                if !slot.milk_stands() {
-                    self.steam_milk.jug = Jug::Gone;
-                    self.change_steam_steps(|run| run.steam_scale_holds(None));
-                }
+                Jug::Standing { scale, .. } => !slot(scale).milk_stands(),
+                Jug::Unknown(Some((_, scale))) => slot(scale).stands_empty(self.clock),
+                Jug::Unknown(None) => [ScaleRole::Cup, ScaleRole::Dose]
+                    .into_iter()
+                    .any(|scale| slot(scale).stands_empty(self.clock)),
+                Jug::Gone => true,
+            };
+            if gone {
+                self.steam_milk.jug = Jug::Gone;
+                // Each time: a run may have been taken up again since.
+                self.change_steam_steps(|run| run.steam_scale_holds(None));
             }
             return false;
         };
@@ -1061,11 +1068,7 @@ impl CremaCore {
         weigh: Option<MilkWeigh>,
         moved: bool,
     ) -> (Option<f32>, Option<SteamTime>) {
-        let Some(w) = weigh else {
-            self.steam_milk.weigh_gone = true;
-            return (None, None);
-        };
-        if w.steady {
+        if let Some(w) = weigh.as_ref().filter(|w| w.steady) {
             let _ = self.steam_milk.note_weigh(w.milk_g, self.clock);
             if let Some(pending) = self.overlay_steam()
                 && w.milk_g >= EMPTY_JUG_G
@@ -1081,12 +1084,18 @@ impl CremaCore {
                 self.change_steam_steps(|run| run.steam_weighed(weigh));
             }
         }
+        // Also with the jug at the wand: the DE1's calibration may only now
+        // be known.
         let typed_s = self
             .overlay_steam()
             .is_some_and(|p| matches!(p.input.set_to(), Some(SteamSetTo::SteamS(_))));
         if typed_s && self.recipe_time_is_weighed() {
             self.change_steam_steps(RecipeRun::steam_weigh_timed);
         }
+        let Some(w) = weigh else {
+            self.steam_milk.weigh_gone = true;
+            return (None, None);
+        };
         let time = self.recipe_steam_time().and_then(|t| {
             Some(SteamTime {
                 seconds: t.seconds?,

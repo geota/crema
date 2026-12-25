@@ -192,14 +192,6 @@ impl SteamInput {
         }
     }
 
-    /// Another step took the milk on the scale: a run has one weigh.
-    pub(crate) fn weighed_for_another(&mut self) {
-        self.weigh = None;
-        if self.typed_over() {
-            self.set = None;
-        }
-    }
-
     /// The weigh gave a time: the seconds before it are over for good.
     pub(crate) fn weigh_timed(&mut self) {
         if self.weighed_since && matches!(self.set, Some(SetBy::Cup(SteamSetTo::SteamS(_)))) {
