@@ -99,6 +99,8 @@ internal object HistoryFixtures {
             barista = if (i % 5 == 0) "Ana" else null,
             drinker = if (i % 7 == 0) "Bo" else null,
             grinderModel = "Niche",
+            tds = if (i % 5 == 1) 8.5f else null,
+            extractionYield = if (i % 5 == 1) 20.5f else null,
             tags = if (i % 4 == 0) listOf("fruity", "light") else emptyList(),
             preinfuseTargetS = 8f,
             stopOnWeight = true,

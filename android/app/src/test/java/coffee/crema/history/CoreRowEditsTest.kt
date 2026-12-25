@@ -64,6 +64,7 @@ class CoreRowEditsTest(private val field: String) {
             "visualizerId" to annotation({ it.copy(visualizerId = "vis-edit") }, { it.visualizerId }),
             "decentId" to annotation({ it.copy(decentId = "decent-edit") }, { it.decentId }),
             "visualizerUpdatedAt" to annotation({ it.copy(visualizerUpdatedAt = 1_800_000_123_000L) }, { it.visualizerUpdatedAt }),
+            "tds" to annotation({ it.copy(tds = 9.25f, extractionYield = 21.5f) }, { it.tds to it.extractionYield }),
             "grinder" to fact({ it.copy(grinderModel = "Example Grinder", grinderId = "grinder-edit") }, { it.grinderModel to it.grinderId }),
             "bean" to fact({ it.copy(bean = bean) }, { it.bean }),
             "dose" to fact({ it.copy(doseG = 19.5f, doseSource = "typed") }, { it.doseG to it.doseSource }),
@@ -128,7 +129,7 @@ class CoreRowEditsTest(private val field: String) {
      */
     private fun seeded(run: JsonObject? = null): List<StoredShot> = runBlocking {
         val machine = HistoryFixtures.rows(1, samplesPer = 12, start = 1_800_000_000_000L).single()
-            .copy(id = "machine", run = run, recipeName = run?.let { "Example recipe" })
+            .copy(id = "machine", tds = 8.5f, extractionYield = 20.5f, run = run, recipeName = run?.let { "Example recipe" })
         val manual = StoredShot(
             id = "manual", completedAtMs = 1_800_000_100_000L, durationMs = 180_000, doseG = 15f, yieldG = 240f,
             brewMethod = "v60", waterG = 240f, brewTempC = 94f, notes = "Manual log",

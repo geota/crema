@@ -24,7 +24,9 @@ object FlatHistoryFixture {
     fun shots(): List<StoredShot> {
         val builtins = (coreJson.parseToJsonElement(coffee.crema.core.builtinCremaProfiles()) as JsonArray)
             .map { coreJson.parseToJsonElement(coffee.crema.core.cremaProfileToWire(it.toString())) as JsonObject }
-        return HistoryFixtures.rows(ROWS, samplesPer = 24, start = 1_790_000_000_000L).mapIndexed { i, s ->
+        return HistoryFixtures.rows(ROWS, samplesPer = 24, start = 1_790_000_000_000L).mapIndexed { i, shot ->
+            // That build kept no TDS or extraction yield (#767).
+            val s = shot.copy(tds = null, extractionYield = null)
             val profiled = if (s.profile == null) s else s.copy(profile = builtins[i % builtins.size])
             if (i % 6 != 3) profiled else profiled.copy(samples = profiled.samples.mapIndexed { k, x -> oldForm(x, k == 0) })
         }
