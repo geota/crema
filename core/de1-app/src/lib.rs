@@ -7609,6 +7609,12 @@ impl CremaCore {
                     self.finalize_shot_completed(settle, now, out);
                 }
                 self.shot_started = Some(now);
+                // A flow first seen mid-pour has something in the cup already:
+                // no tare, here or at first flow (#317).
+                self.shot_began_unseen = self.began_unseen();
+                // The run claims its Shot step first: a hand brew it passes
+                // over keeps its beans, so this shot's dose isn't theirs.
+                self.recipe_shot_started(now, out);
                 // This cup (#659): the profile this shot runs decides whether
                 // its completion ends the cup; the Undo window closes.
                 self.cup_shot_started(now);
@@ -7628,6 +7634,7 @@ impl CremaCore {
                         .filter(|d| d.is_finite() && *d > 0.0)
                         .unwrap_or(0.0),
                 );
+                self.recipe_note_shot_target();
                 // What this shot runs (F10): the profile the DE1 holds, if the
                 // core pushed it on this connection.
                 self.shot_as_run =
@@ -7738,10 +7745,6 @@ impl CremaCore {
                 // transient in as the zero. See `auto_tare_pending` and
                 // `handle_scale_weight`; first flow is the fallback.
                 self.tare_gate = None;
-                // A flow first seen mid-pour has something in the cup already:
-                // no tare, here or at first flow (#317).
-                self.shot_began_unseen = self.began_unseen();
-                self.recipe_shot_started(now);
                 self.auto_tare_pending = self.user_session.auto_tare && !self.shot_began_unseen;
                 self.pre_flow_unwatched = false;
                 // With auto-tare off the user's own zero stands, unless the
@@ -7986,7 +7989,7 @@ impl CremaCore {
                 if kind == de1_domain::WaterSessionKind::HotWater {
                     // The run claims the Water step this pour counts for
                     // (§3.9), as a shot start claims its Shot step.
-                    self.recipe_rowless_started(de1_domain::MachineSession::Water, now);
+                    self.recipe_rowless_started(de1_domain::MachineSession::Water, now, out);
                     if !self.user_session.auto_tare {
                         self.take_users_zero(false);
                     }
@@ -8040,7 +8043,7 @@ impl CremaCore {
                 if self.steam_milk.stand_in_s().is_some() {
                     self.recipe_rowless_lost();
                 } else {
-                    self.recipe_rowless_started(de1_domain::MachineSession::Steam, self.clock);
+                    self.recipe_rowless_started(de1_domain::MachineSession::Steam, self.clock, out);
                 }
                 out.events.push(Event::SteamSessionStarted);
             }
