@@ -397,8 +397,10 @@ internal class PresenceController(
         val associatedAny = companion.associated.value.isNotEmpty()
         updateUi {
             it.copy(
-                companionSupported = companion.isSupported,
-                de1Companion = companion.isAssociated(cs.rememberedDe1Address),
+                de1Device = it.de1Device.copy(
+                    companionSupported = companion.isSupported,
+                    de1Companion = companion.isAssociated(cs.rememberedDe1Address),
+                ),
                 scales = it.scales.copy(cupScale = it.cupScale.copy(companion = companion.isAssociated(cs.rememberedScaleAddress))),
             )
         }
@@ -447,7 +449,7 @@ internal class PresenceController(
             disconnect()
         }
         notify("Android will ask to confirm the DE1 once, so Crema can reconnect in the background")
-        updateUi { it.copy(companionRequest = coffee.crema.ble.companion.CompanionDevice.DE1) }
+        updateUi { it.copy(de1Device = it.de1Device.copy(companionRequest = coffee.crema.ble.companion.CompanionDevice.DE1)) }
     }
 
     /** Erase forgot the DE1: no "nearby" setup starts for it, and one already
@@ -456,7 +458,7 @@ internal class PresenceController(
         nearbySetupJob?.cancel()
         nearbySetupJob = null
         nearbyPausedAddress = null
-        updateUi { it.copy(companionRequest = null) }
+        updateUi { it.copy(de1Device = it.de1Device.copy(companionRequest = null)) }
     }
 
     /** Reconnect the DE1 link the setup paused, if it paused one. */
@@ -480,12 +482,12 @@ internal class PresenceController(
         if (companionTargetAddress(device) == null) {
             // Forgotten while the system's dialog was open.
             companion.discard(address, id)
-            updateUi { it.copy(companionRequest = null) }
+            updateUi { it.copy(de1Device = it.de1Device.copy(companionRequest = null)) }
             appendLog("Companion setup: the device was forgotten meanwhile")
             return
         }
         val observing = companion.onAssociated(address, id)
-        updateUi { it.copy(companionRequest = null) }
+        updateUi { it.copy(de1Device = it.de1Device.copy(companionRequest = null)) }
         refreshCompanion()
         resumeAfterNearby()
         val name = if (device == coffee.crema.ble.companion.CompanionDevice.DE1) "the DE1" else "the scale"
@@ -502,8 +504,10 @@ internal class PresenceController(
         val address = connectionState().rememberedDe1Address?.let { coffee.crema.ble.companion.normalizeAddress(it) }
         updateUi {
             it.copy(
-                companionRequest = null,
-                companionDeclined = if (address == null) it.companionDeclined else (it.companionDeclined + address).distinct(),
+                de1Device = it.de1Device.copy(
+                    companionRequest = null,
+                    companionDeclined = if (address == null) it.companionDeclined else (it.companionDeclined + address).distinct(),
+                ),
             )
         }
         persistPrefs()

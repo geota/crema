@@ -181,7 +181,7 @@ class SteamSheetButtonTest {
     @Test
     fun `a missing register is not a DE1 without group head controls`() {
         val vm = open(ghc = 0)
-        over = { copy(de1MachineInfo = emptyMap()) }
+        over = { copy(de1Device = de1Device.copy(de1MachineInfo = emptyMap())) }
         settle(vm)
         assertEquals(StartPolicy.AppStart, vm.ui.value.startPolicy)
         button.assertDoesNotExist()

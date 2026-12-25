@@ -17,10 +17,12 @@ import {
 	type SaverFeedItem,
 	type SaverFeedLink,
 	type SaverFeedReading,
-	type SaverHeadline
+	type SaverHeadline,
+	type SaverRecentHeadline
 } from '#lib/core/crema-core.js';
 import { readStore, writeStore } from '#lib/utils/storage.js';
 import {
+	saverFeedCountJson,
 	saverFeedDueMsJson,
 	saverFeedJson,
 	saverFeedLinkJson,
@@ -29,6 +31,7 @@ import {
 	saverFeedRowJson,
 	saverFeedsMax,
 	saverHeadlinesJson,
+	saverRecentHeadlinesJson,
 	saverWikipediaJson,
 	saverWikipediaKey,
 	saverWikipediaUrlJson
@@ -229,13 +232,26 @@ export class SaverFeedsStore {
 
 	// ── What shows ──────────────────────────────────────────────────────────
 
+	/** The reads whose headlines may show, Wikipedia first. */
+	#shown(): SaverFeedReading[] {
+		const p = this.#prefs.current;
+		if (!p.headlinesOn) return [];
+		const keys = [...(p.wikipediaOn ? [saverWikipediaKey()] : []), ...p.feeds.map((f) => f.key)];
+		return keys.map((key) => this.readings[key]).filter((r) => r !== undefined);
+	}
+
+	/**
+	 * The headlines read last, for Settings, the newest first. A link is
+	 * https, and untrusted: it is only for the person to open, never fetched.
+	 */
+	recent(): SaverRecentHeadline[] {
+		return JSON.parse(saverRecentHeadlinesJson(JSON.stringify({ readings: this.#shown(), nowUnixMs: this.#now() }))) as SaverRecentHeadline[];
+	}
+
 	/** The headlines on the card now, at most `count`; Wikipedia's turn first. */
 	headlines(rotation: number, count: number): SaverHeadline[] {
-		const p = this.#prefs.current;
-		if (!p.headlinesOn || count <= 0) return [];
-		const keys = [...(p.wikipediaOn ? [saverWikipediaKey()] : []), ...p.feeds.map((f) => f.key)];
-		const readings = keys.map((key) => this.readings[key]).filter((r) => r !== undefined);
-		if (readings.length === 0) return [];
+		const readings = this.#shown();
+		if (readings.length === 0 || count <= 0) return [];
 		return JSON.parse(
 			saverHeadlinesJson(JSON.stringify({ readings, nowUnixMs: this.#now(), rotation: Math.max(0, Math.floor(rotation)), count }))
 		) as SaverHeadline[];
@@ -256,6 +272,11 @@ export class SaverFeedsStore {
 				})
 			)
 		) as string;
+	}
+
+	/** "20 items, newest 2 h ago". */
+	count({ items }: SaverFeedReading): string {
+		return JSON.parse(saverFeedCountJson(JSON.stringify({ items, nowUnixMs: this.#now() }))) as string;
 	}
 
 	// ── The person's feeds ──────────────────────────────────────────────────
