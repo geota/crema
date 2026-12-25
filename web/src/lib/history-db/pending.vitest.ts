@@ -57,10 +57,10 @@ describe('every interleaving of two appenders, two drains and an edit', () => {
 					commits[d] = () => {
 						const out: Drained = { ...NOTHING_DRAINED, inserted: [], present: [] };
 						for (const { row: r } of entries) {
-							const id = JSON.parse(r).id;
+							const id = JSON.parse(r!).id;
 							if (store.has(id)) out.present.push(id);
 							else {
-								store.set(id, r);
+								store.set(id, r!);
 								out.inserted.push(id);
 							}
 						}
@@ -87,10 +87,10 @@ describe('every interleaving of two appenders, two drains and an edit', () => {
 			await drainPending(storage, async (entries) => {
 				const out: Drained = { ...NOTHING_DRAINED, inserted: [], present: [] };
 				for (const { row: r } of entries) {
-					const id = JSON.parse(r).id;
+					const id = JSON.parse(r!).id;
 					if (store.has(id)) out.present.push(id);
 					else {
-						store.set(id, r);
+						store.set(id, r!);
 						out.inserted.push(id);
 					}
 				}

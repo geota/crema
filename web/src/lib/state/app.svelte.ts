@@ -82,7 +82,7 @@ import {
 } from '#lib/ble/index.js';
 import { getBeanStore, getBeanLibraryStore } from '#lib/bean/index.js';
 import { getBeanLibraryStoreForRecovery, runGrinderMigration } from '#lib/bean/store.svelte.js';
-import { setBagPromptMachine } from '#lib/bean/bag-empty-prompt.js';
+import { promptBagEmpty, setBagPromptMachine } from '#lib/bean/bag-empty-prompt.js';
 import {
 	getHistoryStore,
 	snapshotFromBean,
@@ -4944,6 +4944,7 @@ export async function createLocalRecipeApp(runtime: AppRuntime | null = null): P
 }
 
 async function createAppWithCore(core: CremaCore, runtime: AppRuntime | null, recipe: RecipeCaptureCoordinator | null): Promise<CremaApp> {
+	getHistoryStore().onBagsEmptied = (beanIds) => { for (const id of beanIds) void promptBagEmpty(id); };
 	const app = new CremaApp(core, runtime, recipe);
 	// The read-side context singletons (BrewContext, MachineReadout,
 	// HistoryContext) construct themselves lazily on first access via

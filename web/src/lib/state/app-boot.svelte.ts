@@ -66,17 +66,26 @@ export function bootedRecipeApp(): CremaApp | null {
 export interface BootDeps {
 	history: () => Promise<HistoryBootChoice | null>;
 	recipes: (runtime: AppRuntime | null) => Promise<CremaApp>;
-	facade: (runtime: AppRuntime | null) => Promise<CremaApp>;
+	/** `takes`: its shots take from their bags in history.db, as it is the truth here. */
+	facade: (runtime: AppRuntime | null, takes: boolean) => Promise<CremaApp>;
 	/** The switch; the build's when absent. */
 	enabled?: boolean;
 }
 
 async function defaultDeps(): Promise<BootDeps> {
-	const [{ bootHistoryDb }, app] = await Promise.all([import('#lib/history-db/start.js'), import('./app.svelte.js')]);
+	const [{ bootHistoryDb }, app, bean] = await Promise.all([
+		import('#lib/history-db/start.js'), import('./app.svelte.js'), import('#lib/bean/store.svelte.js')
+	]);
 	// The facade writes as an ordinary page: its admission was taken at load
 	// unless the layout predicted the recipe boot, and is taken late then.
-	const facade = async (runtime: AppRuntime | null) => {
+	// Its shots take in history.db too when that is only out of reach this
+	// time: they wait in the journal for the start that reaches it (X70). Any
+	// other facade debits its library, as before.
+	const facade = async (runtime: AppRuntime | null, takes: boolean) => {
 		await takeOrdinaryAdmission();
+		const library = bean.getBeanLibraryStoreForRecovery();
+		if (takes) library.bagsAreHistorys();
+		else library.bagsAreOwn();
 		return app.createCremaApp(runtime);
 	};
 	// A layout that predicted an ordinary boot lets its admission go first:
@@ -96,8 +105,9 @@ async function defaultDeps(): Promise<BootDeps> {
 export async function createBootedApp(runtime: AppRuntime | null, deps?: BootDeps): Promise<CremaApp> {
 	const d = deps ?? (await defaultDeps());
 	const enabled = d.enabled ?? RECIPE_BOOT_ENABLED;
-	const kind = chooseAppBoot(await d.history(), enabled);
-	const app = await (kind === 'recipes' ? d.recipes(runtime) : d.facade(runtime));
+	const history = await d.history();
+	const kind = chooseAppBoot(history, enabled);
+	const app = await (kind === 'recipes' ? d.recipes(runtime) : d.facade(runtime, enabled && history?.choice.stage === 2));
 	appBoot.kind = kind;
 	appBoot.held = !enabled;
 	booted = app;
