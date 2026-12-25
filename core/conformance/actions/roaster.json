@@ -1,0 +1,70 @@
+{
+	"title": "Roaster",
+	"actions": [
+		{
+			"id": "open",
+			"shown": {
+				"webWide": ["Open Example Roaster", "Open Example Twin"],
+				"webPhone": ["Open Example Roaster", "Open Example Twin"],
+				"androidWide": ["Example Roaster", "Example Twin"],
+				"androidPhone": ["Example Roaster", "Example Twin"]
+			}
+		},
+		{
+			"id": "edit",
+			"shown": {
+				"webWide": "Edit",
+				"webPhone": ["Edit Example Roaster", "Edit Example Twin"],
+				"androidWide": "Edit roaster",
+				"androidPhone": ["Edit Example Roaster", "Edit Example Twin"]
+			}
+		},
+		{
+			"id": "duplicate",
+			"shown": {
+				"webWide": "Duplicate",
+				"webPhone": "Duplicate roaster",
+				"androidWide": "Duplicate roaster",
+				"androidPhone": "Duplicate"
+			}
+		},
+		{
+			"id": "website",
+			"shown": {
+				"webWide": ["example.com", "example.org"],
+				"webPhone": "Open website",
+				"androidWide": "Visit website",
+				"androidPhone": "Visit website"
+			}
+		},
+		{
+			"id": "unmerge",
+			"shown": {
+				"webWide": "Un-merge",
+				"webPhone": "Un-merge",
+				"androidWide": "Un-merge",
+				"androidPhone": "Un-merge"
+			}
+		},
+		{
+			"id": "delete",
+			"shown": {
+				"webWide": ["Delete Example Roaster", "Delete Example Twin", "Delete from this device"],
+				"webPhone": "Delete roaster",
+				"androidWide": "Delete roaster",
+				"androidPhone": "Delete roaster"
+			}
+		},
+		{
+			"id": "delete-everywhere",
+			"shown": {
+				"webWide": "Delete here and on Visualizer"
+			},
+			"gaps": {
+				"webPhone": "The delete dialog asks",
+				"androidWide": "The delete dialog asks",
+				"androidPhone": "The delete dialog asks"
+			}
+		}
+	]
+}

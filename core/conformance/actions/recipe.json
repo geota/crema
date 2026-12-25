@@ -1,0 +1,77 @@
+{
+	"title": "Recipe (a hand brew)",
+	"actions": [
+		{
+			"id": "brew",
+			"shown": {
+				"webWide": "Make it now",
+				"webPhone": "Make it now",
+				"androidWide": "Make it now",
+				"androidPhone": "Make it now"
+			}
+		},
+		{
+			"id": "source",
+			"shown": {
+				"webWide": "Open the recipe source in a new tab",
+				"webPhone": "Open the recipe source in a new tab",
+				"androidWide": "Source",
+				"androidPhone": "Source"
+			}
+		},
+		{
+			"id": "edit",
+			"shown": {
+				"webWide": "Edit",
+				"webPhone": "Edit",
+				"androidWide": "Edit",
+				"androidPhone": "Edit"
+			}
+		},
+		{
+			"id": "duplicate",
+			"shown": {
+				"webWide": ["Duplicate", "Duplicate to edit"],
+				"webPhone": ["Duplicate", "Duplicate to edit"],
+				"androidWide": ["Duplicate", "Duplicate to edit"],
+				"androidPhone": ["Duplicate", "Duplicate to edit"]
+			}
+		},
+		{
+			"id": "make-default",
+			"shown": {
+				"webWide": "Make default",
+				"webPhone": "Make default",
+				"androidWide": "Make default",
+				"androidPhone": "Make default"
+			}
+		},
+		{
+			"id": "share",
+			"shown": {
+				"webWide": "Share…",
+				"webPhone": "Share…",
+				"androidWide": "Share…",
+				"androidPhone": "Share…"
+			}
+		},
+		{
+			"id": "hide",
+			"shown": {
+				"webWide": "Hide recipe",
+				"webPhone": "Hide recipe",
+				"androidWide": "Hide recipe",
+				"androidPhone": "Hide recipe"
+			}
+		},
+		{
+			"id": "delete",
+			"shown": {
+				"webWide": "Delete recipe",
+				"webPhone": "Delete recipe",
+				"androidWide": "Delete recipe",
+				"androidPhone": "Delete recipe"
+			}
+		}
+	]
+}

@@ -731,6 +731,10 @@ tasks.withType<Test>().configureEach {
     inputs.files(cargoBuildHostCore.map { it.outputs.files })
         .withPropertyName("hostCoreLibrary")
         .withPathSensitivity(PathSensitivity.NONE)
+    // ScreenActionsTest reads these; no build output changes with them.
+    inputs.dir(coreDir.dir("conformance/actions"))
+        .withPropertyName("screenActions")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
     // Unit tests run on a Java 21 JVM: the Nordic BLE library ships Java 21
     // bytecode, which MainViewModelSmokeTest loads under Robolectric. The
     // app itself still compiles to Java 17 (compileOptions above).
