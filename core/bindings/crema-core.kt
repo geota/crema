@@ -2013,7 +2013,8 @@ enum class ButtonAction(val string: String) {
 	/// Wake a sleeping DE1, or put an awake one to sleep (not mid-shot).
 	@SerialName("wakeSleep")
 	WakeSleep("wakeSleep"),
-	/// Nothing.
+	/// Nothing. An action a newer build added reads as this too, so the rest
+	/// of the map still loads.
 	@SerialName("nothing")
 	Nothing("nothing"),
 }
@@ -16917,7 +16918,8 @@ enum class StopReason(val string: String) {
 	/// what's running (`scale-buttons.md`). Not an auto-stop: no leg fired,
 	/// so it never trains the drip model. A stored shot records it as a
 	/// manual stop (no `stop_reason`, which older builds parse) with
-	/// `stop_by_scale_button`; the shells show it on the live Last shot card.
+	/// `stop_by_scale_button`; the shells show it on the live Last shot card and in
+	/// History.
 	@SerialName("ScaleButton")
 	ScaleButton("ScaleButton"),
 	/// The milk probe reached the steam target (`crate::milk_stop`,

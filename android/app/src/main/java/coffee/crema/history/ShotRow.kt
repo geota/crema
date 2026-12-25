@@ -38,6 +38,9 @@ fun ShotMeta.estimateModelLine(weightUnit: String, suffix: String): String? =
         "${m.value} ${m.unit} est.$suffix"
     }
 
+/** "Stopped with the scale button", as the live Last shot card says it (#700); null for any other stop. */
+fun ShotMeta.scaleStopLine(): String? = "Stopped with the scale button".takeIf { stopByScaleButton }
+
 /** What a [StoredShot] and a [ShotRow] share: everything but the heavy parts. */
 interface ShotMeta {
     val id: String

@@ -2162,7 +2162,10 @@ export enum ButtonAction {
 	ScaleTimer = "scaleTimer",
 	/** Wake a sleeping DE1, or put an awake one to sleep (not mid-shot). */
 	WakeSleep = "wakeSleep",
-	/** Nothing. */
+	/**
+	 * Nothing. An action a newer build added reads as this too, so the rest
+	 * of the map still loads.
+	 */
 	Nothing = "nothing",
 }
 
@@ -15537,7 +15540,8 @@ export enum StopReason {
 	 * what's running (`scale-buttons.md`). Not an auto-stop: no leg fired,
 	 * so it never trains the drip model. A stored shot records it as a
 	 * manual stop (no `stop_reason`, which older builds parse) with
-	 * `stop_by_scale_button`; the shells show it on the live Last shot card.
+	 * `stop_by_scale_button`; the shells show it on the live Last shot card and in
+	 * History.
 	 */
 	ScaleButton = "ScaleButton",
 	/**

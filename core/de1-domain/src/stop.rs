@@ -424,7 +424,8 @@ pub enum StopReason {
     /// what's running (`scale-buttons.md`). Not an auto-stop: no leg fired,
     /// so it never trains the drip model. A stored shot records it as a
     /// manual stop (no `stop_reason`, which older builds parse) with
-    /// `stop_by_scale_button`; the shells show it on the live Last shot card.
+    /// `stop_by_scale_button`; the shells show it on the live Last shot card and in
+    /// History.
     ScaleButton,
     /// The milk probe reached the steam target (`crate::milk_stop`,
     /// milk-probes spec §3.2). A steam stop, never an espresso one: it ends

@@ -257,8 +257,8 @@ internal class ScaleController(
             updateUi { it.copy(lastStopReason = coffee.crema.core.StopReason.ScaleButton) }
         }
         val feedbackOn = s.showButtonFeedback != false
-        // Every remote shows the note too ("Off: presses still work, quietly").
-        if (feedbackOn) a.message?.let(broadcastEvent)
+        // The remotes hear only what changed the machine ("Off: presses still work, quietly").
+        if (feedbackOn && tellsRemotes(a)) a.message?.let(broadcastEvent)
         val pill = scaleButtonPill(
             a, s.scaleModel, kind, feedbackOn, s.saverVisible, s.scaleButtonsNudged, pillSeq + 1,
         ) ?: return
