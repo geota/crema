@@ -12,6 +12,8 @@ import coffee.crema.persist.SafeFile
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import org.junit.After
 import org.junit.Before
 import org.junit.Rule
@@ -52,6 +54,7 @@ class RecipePicksVmTest {
                         coffee.crema.beans.newBean("Bag b", null, null, null, 0L).copy(id = "b", updatedAt = 1L),
                     ),
                     activeBeanId = "a",
+                    grinders = listOf(coffee.crema.core.Grinder(id = "g", name = "Example grinder", scale = coffee.crema.core.GrindScale(0f, 50f, 1f, ""), updatedAt = 1L)),
                 ),
             ),
         )
@@ -327,12 +330,12 @@ class RecipePicksVmTest {
     }
 
     /** A logged shot on bag "b", stored before the VM loads History; the profile it names. */
-    private fun logged(): String {
+    private fun logged(grinderId: String? = null): String {
         val profile = coreJson.decodeFromString(
             kotlinx.serialization.builtins.ListSerializer(coffee.crema.profiles.CremaProfile.serializer()), coffee.crema.core.builtinCremaProfiles(),
         ).last()
         val shot = coffee.crema.history.StoredShot(
-            id = "shot-1", completedAtMs = 1_000L, durationMs = 30_000, doseG = 18.5f, grindSetting = "14.5",
+            id = "shot-1", completedAtMs = 1_000L, durationMs = 30_000, doseG = 18.5f, grindSetting = "14.5", grinderId = grinderId,
             profileName = profile.name, bean = coffee.crema.core.ShotBean(beanId = "b", name = "Bag b"),
         )
         kotlinx.coroutines.runBlocking { assertTrue(coffee.crema.history.HistoryStore(VmHarness.app(), coreJson).save(listOf(shot))) }
@@ -359,6 +362,41 @@ class RecipePicksVmTest {
         // Every part it picked goes back in one Undo.
         undo(vm)
         assertEquals(listOf<Any?>("a", before[0]), state(vm).let { listOf(it.activeBeanId, it.activeProfileId) })
+    }
+
+    /** What "Start from this shot" set up, of the parts a pick may be asked for. */
+    private fun setUp(vm: MainViewModel) = state(vm).let { listOf(it.activeProfileId, it.activeBeanId, it.activeGrinderId, it.qcGrind) }
+
+    @Test fun `Start from this shot is made whole when what the pick ended is taken in at once`() {
+        val target = logged(grinderId = "g")
+        val vm = session()
+        armed(vm)
+        // Intake that is done before its caller suspends goes on in the pick's own turn.
+        VmHarness.library(vm).recipeIntakeContext = kotlin.coroutines.EmptyCoroutineContext
+        tap(vm) { vm.startFromShot("shot-1") }
+        assertEquals(listOf<Any?>(target, "b", "g", "14.5"), setUp(vm))
+        assertAtRest(vm)
+    }
+
+    @Test fun `a bag pick is never refused by the write its own commit asks for`() {
+        val vm = session()
+        VmHarness.library(vm).recipeIntakeContext = kotlin.coroutines.EmptyCoroutineContext
+        tap(vm) { vm.setActiveBean("b") }
+        assertEquals("b", state(vm).activeBeanId)
+    }
+
+    @Test fun `Start from this shot is made whole when the machine starts something halfway`() {
+        val target = logged(grinderId = "g")
+        val vm = session()
+        armed(vm)
+        // The DE1's news reaches the core on its own thread, between two parts of the plan.
+        val steam = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined).launch {
+            vm.ui.first { it.activeBeanId == "b" }
+            VmHarness.bridge(vm).onNotification(NotificationSource.DE1_STATE, byteArrayOf(5, 0), SystemClock.elapsedRealtime().toULong())
+        }
+        tap(vm) { vm.startFromShot("shot-1") }
+        assertTrue(steam.isCompleted)
+        assertEquals(listOf<Any?>(target, "b", "g", "14.5"), setUp(vm))
     }
 
     // ── A bag or a grinder ───────────────────────────────────────────────

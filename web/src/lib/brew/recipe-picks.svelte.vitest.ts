@@ -27,7 +27,8 @@ import { getRecipeStore } from '#lib/brew/recipes.svelte.js';
 import { RecipeRun, runArmedOrLive, runLive } from '#lib/brew/recipe-run.svelte.js';
 import { getBrewSelectionStore } from '#lib/brew/selection.svelte.js';
 import { brewRecipe, loadProfile, pickBrewProfile, pickProfileForHub, pickBrewRecipe, pickDialIn, pickSavedRecipe } from '#lib/brew/load-verdict.js';
-import { activateBean } from '#lib/bean/activate.js';
+import { activateBean, selectBag } from '#lib/bean/activate.js';
+import { applyDialInPlan } from '#lib/brew/dial-in-plan.js';
 import { getBeanStore } from '#lib/bean/store.svelte.js';
 import { blankBean } from '#lib/bean/model.js';
 import { getBrewGrind } from '#lib/brew/grind-session.svelte.js';
@@ -277,6 +278,26 @@ test('a pick ends the run it leaves, armed or between steps, with an Undo that o
 		const late = pickDialIn(plan);
 		pickBrewRecipe(OTHER.id);
 		expect(await drive(late)).toBe(false);
+
+		// Allowed, the plan is made whole: the machine starting steam while the
+		// recipe it left is saved doesn't refuse the bag after the profile.
+		getBeanStore().upsertBean({ ...blankBean('bean:shot'), name: 'Shot bag' });
+		await betweenSteps();
+		const whole = { ...plan, beanId: 'bean:shot' };
+		const dialIn = pickDialIn(whole);
+		await core.onNotification('De1State', new Uint8Array([5, 0]), performance.now());
+		expect(await drive(dialIn)).toBe(true);
+		await drive(applyDialInPlan(whole, {
+			activateBean: selectBag,
+			activateGrinder: () => {},
+			loadProfile: (id) => selection.pickProfile(id),
+			settle: async () => {},
+			setGrind: () => {},
+			setOverride: () => {},
+			notify: () => {}
+		}));
+		expect([getBeanStore().activeBeanId, profiles.activeId]).toEqual(['bean:shot', 'profile:other']);
+		await drive(core.onNotification('De1State', new Uint8Array([2, 0]), performance.now()));
 
 		// Refused while water runs, armed or not: nothing changes.
 		await settle();
