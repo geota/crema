@@ -308,6 +308,60 @@ describe('Settings', () => {
 		expect(server).toHaveBeenCalledTimes(1);
 	});
 
+	it('Recent headlines: the newest first, each opening its page only on a tap, in a tab of its own', async () => {
+		const ago = (h: number) => new Date(Date.now() - h * 60 * MIN).toISOString();
+		sites[OTHER] = () =>
+			JSON.stringify({
+				version: 'https://jsonfeed.org/version/1.1',
+				title: 'Other',
+				items: [
+					{ id: '1', title: 'Undated, no page' },
+					{ id: '2', title: 'Older', url: 'http://pages.example.org/2', date_published: ago(5) },
+					{ id: '3', title: 'Newest', url: `https://pages.example.org/3?key=${SECRET}`, date_published: ago(2) },
+					{ id: '4', title: 'A script', url: 'javascript:alert(1)', date_published: ago(6) }
+				]
+			});
+		await setUp(OTHER);
+		flushSync();
+		expect(target.textContent).toContain('4 items, newest 2 h ago · read');
+		expect(target.querySelector('a')).toBeNull();
+		click('Show recent headlines');
+		const lines = [...target.querySelectorAll('.recent-item')].map((el) => [
+			el.querySelector('.recent-text')!.textContent,
+			el.querySelector('.feed-small')!.textContent,
+			el.getAttribute('href')
+		]);
+		expect(lines).toEqual([
+			['Newest', 'Other · your feed · 2 h ago · pages.example.org', `https://pages.example.org/3?key=${SECRET}`],
+			['Older', 'Other · your feed · 5 h ago · pages.example.org', 'https://pages.example.org/2'],
+			['A script', 'Other · your feed · 6 h ago', null],
+			['Undated, no page', 'Other · your feed', null]
+		]);
+		for (const a of target.querySelectorAll('a')) {
+			expect(a.target).toBe('_blank');
+			expect(a.rel.split(' ')).toEqual(expect.arrayContaining(['noopener', 'noreferrer']));
+		}
+		await pass(MIN);
+		expect(server).not.toHaveBeenCalled();
+		click('Hide recent headlines');
+		expect(target.querySelector('a')).toBeNull();
+	});
+
+	it('Recent headlines never links to a page that isn’t https, whatever is stored, and says when there is nothing', () => {
+		prefs.update({ headlinesOn: true });
+		flushSync();
+		click('Show recent headlines');
+		expect(target.textContent).toContain('Nothing read yet. Headlines are read while the screensaver is showing.');
+		const bad = ['javascript:alert(1)', 'http://pages.example.org/', 'data:text/html,x', '//pages.example.org/'];
+		feeds.readings = { wikipedia: { key: 'wikipedia', source: 'Wikipedia', items: bad.map((link) => ({ title: 'A title', link })), atUnixMs: Date.now() } };
+		flushSync();
+		expect(target.querySelectorAll('.recent-item')).toHaveLength(4);
+		for (const a of target.querySelectorAll('a')) expect(a.href).toMatch(/^https:/);
+		prefs.update({ wikipediaOn: false });
+		flushSync();
+		expect(target.querySelector('.recent-item')).toBeNull();
+	});
+
 	it('an edited link drops what was found, and a check still under way', async () => {
 		click('Headlines');
 		click('Add a feed');
