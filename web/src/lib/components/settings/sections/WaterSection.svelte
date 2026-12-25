@@ -34,7 +34,7 @@
 	import { getMaintenanceStore } from '#lib/maintenance/index.js';
 	import { getBeanStore } from '#lib/bean/index.js';
 	import { getSettingsStore } from '#lib/settings/index.js';
-	import { MachineState } from '#lib/core/crema-core.js';
+	import { MachineState, MaintenanceCycle } from '#lib/core/crema-core.js';
 	import { maintenanceRequestAllowed } from '#lib/wasm/de1_wasm.js';
 	import type { CremaApp } from '#lib/state/index.js';
 	import {
@@ -53,7 +53,7 @@
 	import StMaintenanceRow from '../StMaintenanceRow.svelte';
 	import { gateFor } from '#lib/components/shared/confirm-dialog.svelte.js';
 	import ConfirmPanel from '#lib/components/shared/ConfirmPanel.svelte';
-	import { maintenanceText } from '#lib/components/shared/confirm-copy.js';
+	import { confirmText } from '#lib/components/shared/confirm-copy.js';
 
 	let { app }: { app: CremaApp | null } = $props();
 
@@ -170,12 +170,19 @@
 		steamrinse: MachineState.SteamRinse
 	};
 
+	/** The core's name for each cycle, for its confirm. */
+	const CYCLES: Record<CycleKind, MaintenanceCycle> = {
+		descale: MaintenanceCycle.Descale,
+		clean: MaintenanceCycle.Clean,
+		steamrinse: MaintenanceCycle.SteamRinse
+	};
+
 	/** Which cycle is being confirmed, or `null` when no modal is open. */
 	let pendingCycle = $state<CycleKind | null>(null);
 	/** Whether the request is in-flight — disables the Run button. */
 	let running = $state(false);
 
-	const pendingSpec = $derived(pendingCycle ? maintenanceText(pendingCycle) : null);
+	const pendingSpec = $derived(pendingCycle ? confirmText({ type: 'startMaintenance', content: CYCLES[pendingCycle] }) : null);
 
 	function openCycle(kind: CycleKind): void {
 		if (!connected || !machineIdle) return;

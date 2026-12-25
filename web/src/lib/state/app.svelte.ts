@@ -127,6 +127,7 @@ import { seedSteamCalibration } from '#lib/steam/calibration-store.js';
 import { dismissToast, toast } from '#lib/components/shared/toast.svelte.js';
 import { isAppStartedFlow } from './start-policy';
 import { forgetDeviceText } from '#lib/ble/device-copy.js';
+import { confirmText } from '#lib/components/shared/confirm-copy.js';
 import { confirmAction } from '#lib/components/shared/confirm-dialog.svelte.js';
 import { CoreRecoveryWatch } from '#lib/core/recovery-watch.js';
 import { runArmedOrLive, runLive } from '#lib/brew/recipe-run.svelte.js';
@@ -373,13 +374,6 @@ const SLEEP_FROM: ReadonlySet<string> = new Set([
 	'Sleep',
 	'GoingToSleep'
 ]);
-
-/** The question a user Disconnect asks while the machine pours (#320). */
-export const DISCONNECT_WHILE_POURING = {
-	title: 'Disconnect while pouring?',
-	message: "The machine is pouring. If you disconnect, Crema\u2019s stops won\u2019t run.",
-	confirmLabel: 'Disconnect'
-} as const;
 
 /** The five Quick Sheet values a shot records as they were at its start. */
 interface ShotStartBrewParams {
@@ -2705,7 +2699,7 @@ export class CremaApp {
 		// A core that can't answer (stopped after repeated panics) runs no
 		// stops: never let it block the teardown (REVIEW-399 M1).
 		const pouring = (await this.core.disconnectNeedsConfirm().catch(() => false)) === true;
-		if (pouring && !(await confirmAction({ type: 'disconnectWhilePouring' }, DISCONNECT_WHILE_POURING))) return false;
+		if (pouring && !(await confirmAction({ type: 'disconnectWhilePouring' }, confirmText({ type: 'disconnectWhilePouring' })))) return false;
 		this.#launch.cancel('de1');
 		// No reconnect on its own this session; the next launch reconnects it (X11).
 		this.#userTookOver.de1 = true;
