@@ -328,6 +328,7 @@ val NOT_SETTINGS: Map<String, String> = mapOf(
     "$VM.togglePinProfile(String)" to "library data",
     "$VM.setBeanImageFromUri(String, Uri)" to "library data",
     "$VM.toggleBeanFavourite(String)" to "library data",
+    "$VM.setSteamStep(CupSteam, RelaySteamStepSet?)" to "this cup's Steam step (#1207), in the core's run",
     "$VM.setShotPrivacy(String, String?)" to "library data (a shot)",
     "$VM.setShotGrind(String, Double?, GrindScale)" to "library data (a shot)",
     "$VM.setShotBean(String, String?)" to "library data (a shot)",
@@ -402,6 +403,8 @@ val SNAPSHOT_META: Set<String> = setOf(
     "startPolicy",
     // The hub takes a remote's taps on its run (#860).
     "recipeTaps",
+    // The hub takes a remote's edit of its Steam step (#1207).
+    "steamStepTaps",
 )
 
 /** The setting a #203 [MachineCommand.Config] edits. Exhaustive, so a new

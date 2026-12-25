@@ -51,7 +51,8 @@ class ControlVerbGoldenTest {
         // R4); Brew's grind is SetGrind, as text (#488 round 2).
         // SetActiveRecipe: RemoteRecipesTest sends it from the picker (#859).
         // RecipeStep, EndRecipe: no screen sends one yet (#860).
-        val elsewhere = setOf(MachineCommand.Wake::class, MachineCommand.SetQc::class, MachineCommand.SetActiveRecipe::class, MachineCommand.RecipeStep::class, MachineCommand.EndRecipe::class)
+        // SetSteamStep: RemoteSteamMilkTest sends it from the Steam card (#1207).
+        val elsewhere = setOf(MachineCommand.Wake::class, MachineCommand.SetQc::class, MachineCommand.SetActiveRecipe::class, MachineCommand.RecipeStep::class, MachineCommand.EndRecipe::class, MachineCommand.SetSteamStep::class)
         assertEquals(relayable - elsewhere, decoded, "relayable commands vs the samples a secondary sends")
     }
 
@@ -92,14 +93,15 @@ class ControlVerbGoldenTest {
     /** `control/` holds exactly the live verbs' fixtures, and the retired
      *  take-over has none any more (relay v4 R2, AC-41). */
     @Test
-    fun `control holds the 40 live fixtures and no retired ones`() {
+    fun `control holds the 43 live fixtures and no retired ones`() {
         // 21: relay v4 R4 removed the seven read-only Quick Controls verbs' 8 fixtures;
         // 26: #488 added setActiveGrinder (2) and quickSave (3); 27: a text grind (setQcGrind.text).
         // 30: #663's adjustCup (grams, no pre-infusion, ratio, dose only) and resetCup (2).
         // 31: #667's tareDoseScale. 32: #859's setActiveRecipe. 40: #860's recipeStep (7) and endRecipe.
         // 39: X61 retired an older build's machineState ESPRESSO, which carries no tapped time.
         // 40: #1301 gave Wake its own verb.
-        assertEquals(40, Golden.list("control").size, "${Golden.list("control").sorted()}")
+        // 43: #1207's setSteamStep (3).
+        assertEquals(43, Golden.list("control").size, "${Golden.list("control").sorted()}")
         assertEquals(emptySet(), Golden.list("control/retired"))
     }
 }
