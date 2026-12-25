@@ -3,6 +3,8 @@ package coffee.crema.ui
 import coffee.crema.core.BrewRecipe
 import coffee.crema.core.BrewStep
 import coffee.crema.core.BrewStepKind
+import coffee.crema.core.KeepAwakeMode
+import coffee.crema.core.KeepScreenAwake
 import coffee.crema.core.MachineState
 import coffee.crema.core.StepAdvance
 import org.junit.Test
@@ -12,6 +14,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlin.test.assertEquals
 
 /**
@@ -30,16 +33,16 @@ class ScreenHoldTest {
 
     @Test
     fun `the setting no longer holds an idle screen`() {
-        assertFalse(holds(MainUiState(keepScreenOnBrew = true, machineStateName = MachineState.Idle)))
+        assertFalse(holds(MainUiState(deviceSettings = DeviceSettingsUi(keepScreenOnBrew = true), machineStateName = MachineState.Idle)))
     }
 
     @Test
     fun `the setting holds the screen while the machine runs water`() {
-        assertTrue(holds(MainUiState(keepScreenOnBrew = true, shotInProgress = true)))
-        assertFalse(holds(MainUiState(keepScreenOnBrew = false, shotInProgress = true)))
+        assertTrue(holds(MainUiState(deviceSettings = DeviceSettingsUi(keepScreenOnBrew = true), shotInProgress = true)))
+        assertFalse(holds(MainUiState(deviceSettings = DeviceSettingsUi(keepScreenOnBrew = false), shotInProgress = true)))
         for (state in listOf(MachineState.Steam, MachineState.HotWater, MachineState.HotWaterRinse)) {
-            assertTrue(holds(MainUiState(keepScreenOnBrew = true, machineStateName = state)), "$state")
-            assertFalse(holds(MainUiState(keepScreenOnBrew = false, machineStateName = state)), "$state off")
+            assertTrue(holds(MainUiState(deviceSettings = DeviceSettingsUi(keepScreenOnBrew = true), machineStateName = state)), "$state")
+            assertFalse(holds(MainUiState(deviceSettings = DeviceSettingsUi(keepScreenOnBrew = false), machineStateName = state)), "$state off")
         }
     }
 
@@ -54,35 +57,91 @@ class ScreenHoldTest {
         assertTrue(holdsScreen(MainUiState().screenHoldInput(false, idleHoldsScreen = true)))
         assertFalse(holds(MainUiState()))
     }
+    private val minutes1 = IdleHoldPrefs(0, KeepScreenAwake(KeepAwakeMode.Minutes, 1u), false)
+
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     @Test
-    fun `finite display hold releases on the original deadline and renews on activity`() = runTest {
+    fun `a timed hold releases on the original deadline and renews on activity`() = runTest {
         val applied = mutableListOf<Boolean>()
         val input = MainUiState().screenHoldInput(false)
-        val first = launch { followIdleScreenHold(0, 1, input, { testScheduler.currentTime }, { applied.add(it) }) }
+        val lastActivity = MutableStateFlow(0L)
+        val job = launch { followIdleScreenHold(lastActivity, minutes1, input, { testScheduler.currentTime }, { applied.add(it) }) }
         runCurrent()
-        advanceTimeBy(45_000)
-        first.cancel()
-        val last = testScheduler.currentTime
-        launch { followIdleScreenHold(last, 1, input, { testScheduler.currentTime }, { applied.add(it) }) }
-        runCurrent()
+        // A burst of pointer events extends the deadline without reapplying.
+        repeat(45) {
+            advanceTimeBy(1_000)
+            lastActivity.value = testScheduler.currentTime
+            runCurrent()
+        }
         advanceTimeBy(59_999)
-        assertEquals(listOf(true, true), applied)
+        assertEquals(listOf(true), applied)
         advanceTimeBy(1)
         runCurrent()
-        assertEquals(listOf(true, true, false), applied)
+        assertEquals(listOf(true, false), applied)
+
+        // Once the timed hold ends, activity renews it immediately.
+        lastActivity.value = testScheduler.currentTime
+        runCurrent()
+        assertEquals(listOf(true, false, true), applied)
+        advanceTimeBy(60_000)
+        runCurrent()
+        assertEquals(listOf(true, false, true, false), applied)
+        job.cancel()
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun `until the saver, always and the device setting do not follow activity`() = runTest {
+        val input = MainUiState().screenHoldInput(false)
+        val untilSaver = KeepScreenAwake(KeepAwakeMode.UntilSaver, 30u)
+        for ((prefs, expected) in listOf(
+            IdleHoldPrefs(1, untilSaver, saverShowing = false) to true,
+            IdleHoldPrefs(1, untilSaver, saverShowing = true) to false,
+            IdleHoldPrefs(0, untilSaver, saverShowing = false) to false,
+            IdleHoldPrefs(0, KeepScreenAwake(KeepAwakeMode.Always, 30u), false) to true,
+            IdleHoldPrefs(1, KeepScreenAwake(KeepAwakeMode.Device, 30u), false) to false,
+        )) {
+            val applied = mutableListOf<Boolean>()
+            val lastActivity = MutableStateFlow(testScheduler.currentTime)
+            val job = launch { followIdleScreenHold(lastActivity, prefs, input, { testScheduler.currentTime }, { applied.add(it) }) }
+            job.join()
+            lastActivity.value += 1_000
+            runCurrent()
+            assertEquals(listOf(expected), applied, "$prefs")
+        }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a timed hold shorter than the saver holds until the saver shows`() = runTest {
+        val input = MainUiState().screenHoldInput(false)
+        val prefs = IdleHoldPrefs(2, KeepScreenAwake(KeepAwakeMode.Minutes, 1u), saverShowing = false)
+        val applied = mutableListOf<Boolean>()
+        val lastActivity = MutableStateFlow(0L)
+        val held = launch { followIdleScreenHold(lastActivity, prefs, input, { testScheduler.currentTime }, { applied.add(it) }) }
+        // Past both the minute and the saver deadline, a busy guard keeps
+        // the saver away: still held.
+        advanceTimeBy(180_000)
+        runCurrent()
+        assertEquals(listOf(true), applied)
+        held.cancel()
+        // The saver shows (MainActivity re-runs with the new prefs): released.
+        val released = launch { followIdleScreenHold(lastActivity, prefs.copy(saverShowing = true), input, { testScheduler.currentTime }, { applied.add(it) }) }
+        runCurrent()
+        assertEquals(listOf(true, false), applied)
+        released.cancel()
     }
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     @Test
     fun `the saver waits exactly until the most recent activity deadline`() = runTest {
         var shown = 0
-        val first = launch { followIdleScreensaver(0, 1, 2, { testScheduler.currentTime }, { false }) { shown++ } }
+        val first = launch { followIdleScreensaver(0, 1, { testScheduler.currentTime }, { false }) { shown++ } }
         runCurrent()
         advanceTimeBy(45_000)
         first.cancel()
         val last = testScheduler.currentTime
-        launch { followIdleScreensaver(last, 1, 2, { testScheduler.currentTime }, { false }) { shown++ } }
+        launch { followIdleScreensaver(last, 1, { testScheduler.currentTime }, { false }) { shown++ } }
         runCurrent()
         advanceTimeBy(59_999)
         assertEquals(0, shown)
@@ -91,23 +150,19 @@ class ScreenHoldTest {
         assertEquals(1, shown)
     }
 
-    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     @Test
-    fun `Never and equal or earlier screen-off deadlines do not start idle saver`() = runTest {
+    fun `a saver set to Never does not start`() = runTest {
         var shown = false
-        for ((saver, off) in listOf(0 to null, 1 to 1, 2 to 1)) {
-            val job = launch { followIdleScreensaver(testScheduler.currentTime, saver, off, { testScheduler.currentTime }, { false }) { shown = true } }
-            job.join()
-            assertFalse(shown)
-        }
+        launch { followIdleScreensaver(testScheduler.currentTime, 0, { testScheduler.currentTime }, { false }) { shown = true } }.join()
+        assertFalse(shown)
     }
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     @Test
-    fun `a busy guard retries without moving either deadline or starting after screen-off`() = runTest {
+    fun `a busy guard retries without moving the deadline`() = runTest {
         var blocked = true
         var shown = 0
-        launch { followIdleScreensaver(0, 1, 2, { testScheduler.currentTime }, { blocked }) { shown++ } }
+        launch { followIdleScreensaver(0, 1, { testScheduler.currentTime }, { blocked }) { shown++ } }
         runCurrent()
         advanceTimeBy(65_000)
         runCurrent()
@@ -116,13 +171,17 @@ class ScreenHoldTest {
         advanceTimeBy(1_000)
         runCurrent()
         assertEquals(1, shown)
+        // However long the guard holds it back, the saver still comes:
+        // "Keep screen awake" never cancels it (X41).
         blocked = true
         val last = testScheduler.currentTime
-        val second = launch { followIdleScreensaver(last, 1, 2, { testScheduler.currentTime }, { blocked }) { shown++ } }
+        val second = launch { followIdleScreensaver(last, 1, { testScheduler.currentTime }, { blocked }) { shown++ } }
         advanceTimeBy(120_000)
+        assertEquals(1, shown)
         blocked = false
+        advanceTimeBy(1_000)
         runCurrent()
         second.join()
-        assertEquals(1, shown)
+        assertEquals(2, shown)
     }
 }

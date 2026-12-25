@@ -5,6 +5,7 @@
  * profile eco mode never ran.
  */
 
+import '#lib/testing/dom-stubs.js';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import { initTestWasm } from '#lib/testing/test-init.js';
@@ -161,5 +162,57 @@ describe('BrewDefaultsSection weight estimate model row', () => {
 
 	it('is hidden before the core has a view', () => {
 		expect(row().titles).not.toContain('Weight estimate model');
+	});
+});
+
+/**
+ * #1095: the Steam time stepper sends the user's own time
+ * (`set_steam_time`), which wins over one set from milk weight; the steam
+ * temperature still goes in the targets push.
+ */
+describe('BrewDefaultsSection steam time', () => {
+	let component: ReturnType<typeof mount> | null = null;
+
+	beforeAll(async () => {
+		await initTestWasm();
+	});
+
+	afterEach(() => {
+		if (component) unmount(component);
+		component = null;
+		document.body.innerHTML = '';
+	});
+
+	function row(root: HTMLElement, title: string): Element {
+		const found = [...root.querySelectorAll('.st-row')].find(
+			(r) => r.querySelector('.st-row-title')?.textContent?.trim() === title
+		);
+		if (!found) throw new Error(`no ${title} row`);
+		return found;
+	}
+
+	it('the time goes as the user’s, the temperature with the targets', async () => {
+		const { default: WithAppContext } = await import('#lib/testing/WithAppContext.svelte');
+		const setSteamTime = vi.fn(async () => {});
+		const pushSteamHotwater = vi.fn(async () => {});
+		const settings = getSettingsStore();
+		settings.set('qcSteamTimeS', 30);
+		const target = document.body.appendChild(document.createElement('div'));
+		component = mount(WithAppContext, {
+			target,
+			props: { app: { setSteamTime, pushSteamHotwater } as never, component: BrewDefaultsSection }
+		});
+		flushSync();
+		row(target, 'Steam time').querySelector<HTMLButtonElement>('[aria-label^="Increase"]')!.click();
+		flushSync();
+		expect(setSteamTime).toHaveBeenCalledOnce();
+		const sent = (setSteamTime.mock.calls[0] as unknown as [number])[0];
+		expect(sent).toBeGreaterThan(30);
+		expect(settings.current.qcSteamTimeS).toBe(sent);
+		expect(pushSteamHotwater).not.toHaveBeenCalled();
+		row(target, 'Steam temperature').querySelector<HTMLButtonElement>('[aria-label^="Increase"]')!.click();
+		flushSync();
+		expect(pushSteamHotwater).toHaveBeenCalledOnce();
+		expect(setSteamTime).toHaveBeenCalledOnce();
 	});
 });

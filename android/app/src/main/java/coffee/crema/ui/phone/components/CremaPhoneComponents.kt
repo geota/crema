@@ -1,6 +1,7 @@
 package coffee.crema.ui.phone.components
 
 import coffee.crema.ui.components.MessageAnchorSlot
+import coffee.crema.ui.components.fieldName
 import coffee.crema.ui.components.messageAnchor
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -58,7 +59,7 @@ data class PhoneDest(val route: String, val icon: String, val label: String)
 val CremaPhoneDestinations = listOf(
     PhoneDest("brew", "coffee", "Brew"),
     PhoneDest("scale", "scales", "Devices"),
-    PhoneDest("profiles", "list-bullets", "Profiles"),
+    PhoneDest("profiles", "list-bullets", "Library"),
     PhoneDest("beans", "coffee-bean", "Beans"),
     PhoneDest("history", "chart-line", "History"),
 )
@@ -309,7 +310,7 @@ fun CremaPhoneSearch(
                     singleLine = true,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().fieldName(placeholder),
                 )
             }
             if (query.isNotEmpty()) {

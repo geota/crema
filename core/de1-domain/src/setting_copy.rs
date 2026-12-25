@@ -11,7 +11,8 @@ use typeshare::typeshare;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SettingCopyInput {
     /// The setting's key, as `CommonSettings` names it in JSON
-    /// (`flowEstimateStop`).
+    /// (`flowEstimateStop`), or the name of a steam text that is no setting's
+    /// (`steamOneFlow`).
     pub setting: String,
 }
 
@@ -33,10 +34,37 @@ pub struct SettingCopy {
 const FLOW_ESTIMATE_STOP: (&str, &str) = (
     "Stop on estimated weight without a scale",
     "With no scale connected, estimate the cup from the machine's flow, less what the \
-     puck and group hold back, and stop at the weight target, shown as ≈ g est. Until \
+     puck and group hold back, and stop at the weight target. It shows as “est.” Until \
      enough shots are weighed with a scale, it stops a little late to be safe. A dose \
      entered lower than the real one can still stop early. The volume limit then follows \
      Volume stop with scale.",
+);
+
+/// "Wake machine with screensaver" (#1077, #1088): a tap wakes only the
+/// idle timer's sleep ([`crate::SaverPresence::tap_wakes`]).
+const WAKE_MACHINE_WITH_SAVER: (&str, &str) = (
+    "Wake machine with screensaver",
+    "Tapping the screensaver also wakes the DE1 when Crema's idle timer put it to \
+     sleep, and it starts heating. A sleep chosen at the machine, with the power \
+     button or by the schedule stays. Off: a tap only dismisses the screensaver.",
+);
+
+/// Brew's note for milk weighed on a DE1 with no calibration (#848). A
+/// Calibrate button sits beside it.
+const STEAM_NOT_CALIBRATED: (&str, &str) = ("Steam time not set", "This DE1 isn't calibrated.");
+
+/// The calibration sheet's milk row with no jug on the scale (#848).
+const STEAM_CALIBRATION_MILK: (&str, &str) = (
+    "Milk",
+    "Put the jug of milk on the scale, or type the milk's weight.",
+);
+
+/// Settings' "Add a flow" with one flow calibrated (#848): there is nothing to
+/// interpolate with, and the core never extrapolates. The shell puts the flow
+/// in for `{flow}`, to one decimal.
+const STEAM_ONE_FLOW: (&str, &str) = (
+    "Add a flow",
+    "Calibrated at {flow} ml/s only. At other flows, Crema keeps the time you set.",
 );
 
 /// The copy for `setting`, or `None` for a setting whose words the shells
@@ -45,6 +73,10 @@ const FLOW_ESTIMATE_STOP: (&str, &str) = (
 pub fn setting_copy(setting: &str) -> Option<SettingCopy> {
     let (title, sub) = match setting {
         "flowEstimateStop" => FLOW_ESTIMATE_STOP,
+        "wakeMachineWithSaver" => WAKE_MACHINE_WITH_SAVER,
+        "steamNotCalibrated" => STEAM_NOT_CALIBRATED,
+        "steamCalibrationMilk" => STEAM_CALIBRATION_MILK,
+        "steamOneFlow" => STEAM_ONE_FLOW,
         _ => return None,
     };
     Some(SettingCopy {
@@ -78,6 +110,45 @@ mod tests {
         assert!(
             copy.sub
                 .contains("lower than the real one can still stop early")
+        );
+    }
+
+    #[test]
+    fn the_saver_wake_says_only_the_idle_timers_sleep_wakes() {
+        let copy = setting_copy("wakeMachineWithSaver").expect("copy");
+        assert_eq!(copy.title, "Wake machine with screensaver");
+        assert!(copy.sub.contains("when Crema's idle timer put it to sleep"));
+        assert!(
+            copy.sub
+                .contains("with the power button or by the schedule stays")
+        );
+        assert!(
+            copy.sub
+                .ends_with("Off: a tap only dismisses the screensaver.")
+        );
+    }
+
+    #[test]
+    fn the_steam_texts_say_what_crema_does_without_a_calibration() {
+        let text = |key| setting_copy(key).map(|c| (c.title, c.sub)).expect(key);
+        let is = |key, title: &str, sub: &str| {
+            assert_eq!(text(key), (title.to_owned(), sub.to_owned()));
+        };
+        is(
+            "steamNotCalibrated",
+            "Steam time not set",
+            "This DE1 isn't calibrated.",
+        );
+        is(
+            "steamCalibrationMilk",
+            "Milk",
+            "Put the jug of milk on the scale, or type the milk's weight.",
+        );
+        // The shells replace `{flow}`.
+        is(
+            "steamOneFlow",
+            "Add a flow",
+            "Calibrated at {flow} ml/s only. At other flows, Crema keeps the time you set.",
         );
     }
 

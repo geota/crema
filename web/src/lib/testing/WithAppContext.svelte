@@ -10,8 +10,19 @@
 	let {
 		app,
 		component: Inner,
-		props = {}
-	}: { app: CremaApp | null; component: Component<any>; props?: Record<string, unknown> } = $props();
+		props = {},
+		onRef
+	}: {
+		app: CremaApp | null;
+		component: Component<any>;
+		props?: Record<string, unknown>;
+		/** Handed the inner component's exports, as a page's `bind:this` sees them. */
+		onRef?: (exports: Record<string, unknown>) => void;
+	} = $props();
+	let inner = $state<Record<string, unknown>>();
+	$effect(() => {
+		if (inner) onRef?.(inner);
+	});
 
 	setCremaAppContext(() => ({
 		app,
@@ -22,4 +33,4 @@
 	}));
 </script>
 
-<Inner {...props} />
+<Inner bind:this={inner} {...props} />

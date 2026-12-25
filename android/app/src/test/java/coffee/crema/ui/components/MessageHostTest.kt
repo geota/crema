@@ -102,4 +102,42 @@ class MessageHostTest {
         runCurrent()
         assertEquals(listOf("undo 3"), calls)
     }
+
+    /** #861: a recipe pick's grinder message, one at a time, once each. */
+    @Test
+    fun `a recipe's grinder message shows once, the newest, with Undo when offered`() = runTest {
+        val host = SnackbarHostState()
+        val calls = mutableListOf<String>()
+        val slot = RecipeGrinderMessage(this, host)
+        val note = { seq: Long, message: String, undo: Boolean ->
+            coffee.crema.ui.RecipeGrinderNote(seq, message, failed = false, canUndo = undo, onItsWay = false)
+        }
+        val follow = { n: coffee.crema.ui.RecipeGrinderNote? -> slot.follow(n, onUndo = { calls += "undo" }, onDone = { calls += "done $it" }) }
+        follow(note(1, "Motto 80 is busy. It's set to 1200 rpm when it's idle.", false))
+        runCurrent()
+        assertEquals(null, host.currentSnackbarData?.visuals?.actionLabel)
+        // On its way: the waiting message stays until the outcome.
+        follow(note(2, "Setting Motto 80 to 1200 rpm", false).copy(onItsWay = true))
+        runCurrent()
+        assertEquals("Motto 80 is busy. It's set to 1200 rpm when it's idle.", host.currentSnackbarData?.visuals?.message)
+        follow(note(3, "Motto 80 set to 1200 rpm", true))
+        runCurrent()
+        assertEquals("Motto 80 set to 1200 rpm", host.currentSnackbarData?.visuals?.message, "the newer one shows now")
+        assertEquals("Undo", host.currentSnackbarData?.visuals?.actionLabel)
+        // The same message again (a recomposition) leaves it as it is.
+        val shown = host.currentSnackbarData
+        follow(note(3, "Motto 80 set to 1200 rpm", true))
+        runCurrent()
+        kotlin.test.assertSame(shown, host.currentSnackbarData)
+        assertNotNull(host.currentSnackbarData).performAction()
+        runCurrent()
+        assertEquals(listOf("done 3", "undo"), calls)
+        // Brew left the recipe: the message goes, and nothing runs.
+        follow(note(4, "Grinder settings not sent: they're for BOOKOO Motto 80", false))
+        runCurrent()
+        follow(null)
+        runCurrent()
+        assertNull(host.currentSnackbarData)
+        assertEquals(listOf("done 3", "undo"), calls)
+    }
 }

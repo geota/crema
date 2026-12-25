@@ -26,8 +26,15 @@
 	import CheckSquareIcon from 'phosphor-svelte/lib/CheckSquareIcon';
 	import CircleIcon from 'phosphor-svelte/lib/CircleIcon';
 	import ClockIcon from 'phosphor-svelte/lib/ClockIcon';
+	import CloudFogIcon from 'phosphor-svelte/lib/CloudFogIcon';
+	import CloudLightningIcon from 'phosphor-svelte/lib/CloudLightningIcon';
+	import CloudMoonIcon from 'phosphor-svelte/lib/CloudMoonIcon';
+	import CloudRainIcon from 'phosphor-svelte/lib/CloudRainIcon';
+	import CloudSnowIcon from 'phosphor-svelte/lib/CloudSnowIcon';
+	import CloudSunIcon from 'phosphor-svelte/lib/CloudSunIcon';
 	import CloudIcon from 'phosphor-svelte/lib/CloudIcon';
 	import CloudSlashIcon from 'phosphor-svelte/lib/CloudSlashIcon';
+	import CopyIcon from 'phosphor-svelte/lib/CopyIcon';
 	import CoffeeIcon from 'phosphor-svelte/lib/CoffeeIcon';
 	import CoffeeBeanIcon from 'phosphor-svelte/lib/CoffeeBeanIcon';
 	import DeviceMobileIcon from 'phosphor-svelte/lib/DeviceMobileIcon';
@@ -122,9 +129,16 @@
 		'cloud-arrow-up': CloudArrowUpIcon,
 		'cloud-arrow-down': CloudArrowDownIcon,
 		cloud: CloudIcon,
+		'cloud-fog': CloudFogIcon,
+		'cloud-lightning': CloudLightningIcon,
+		'cloud-moon': CloudMoonIcon,
+		'cloud-rain': CloudRainIcon,
+		'cloud-snow': CloudSnowIcon,
+		'cloud-sun': CloudSunIcon,
 		'cloud-slash': CloudSlashIcon,
 		coffee: CoffeeIcon,
 		'coffee-bean': CoffeeBeanIcon,
+		copy: CopyIcon,
 		'device-mobile': DeviceMobileIcon,
 		'download-simple': DownloadSimpleIcon,
 		drop: DropIcon,

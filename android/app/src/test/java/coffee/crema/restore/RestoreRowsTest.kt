@@ -20,7 +20,7 @@ class RestoreRowsTest {
 
     private fun plan(add: List<String> = emptyList(), overwrite: List<String> = emptyList()) = ShotPlan(
         add = add, overwrite = overwrite, keep = 0u, remove = emptyList(), fill = emptyList(), zeroDebit = emptyList(),
-        deletedHere = emptyList(), revive = emptyList(), notAdded = 0u, notRevived = emptyList(), pinnedRemoved = 0u,
+        deletedHere = emptyList(), deletedLeftOut = emptyList(), revive = emptyList(), notAdded = 0u, notRevived = emptyList(), pinnedRemoved = 0u,
     )
 
     private val backup = listOf(shot("shot:remote:9", "backup", curve, debit = 18f))

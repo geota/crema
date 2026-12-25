@@ -127,6 +127,43 @@ describe('Grind per grinder', () => {
 		expect(stored()).toEqual([row(motto, '1200', true)]);
 	});
 
+	it("a Motto 80 row's grinder settings: shown by capability, clamped, kept, and saved on Save (GW3)", async () => {
+		const motto = library.addGrinder('', 'bookoo-motto-80')!;
+		const hand = grinder('Hand');
+		library.upsertBean({
+			...blankBean('bean:a'),
+			name: 'Guji',
+			grinds: [
+				{ ...row(motto, '12', true), settings: { feedRpm: 40, burrTemp: 'kept' } },
+				row(hand, '6')
+			]
+		});
+		const root = mountComp(BeanEditPage as Component<Record<string, unknown>>, { bean: library.getBean('bean:a')! });
+		const label = motto.name;
+		const field = (name: string) => root.querySelector<HTMLInputElement>(`[aria-label="${label} ${name}"]`);
+		expect(field('preset')).not.toBeNull();
+		expect(field('feed rpm')!.value).toBe('40');
+		expect(field('feed rpm')!.closest('.bgg-row')?.textContent, "in its grinder's box").toContain(label);
+		expect(root.querySelector('[aria-label="Hand grind rpm"]'), 'a grinder Crema cannot set has no fields').toBeNull();
+		const use = button(root, "Use the grinder's current settings");
+		expect(use.disabled, 'no grinder connected').toBe(true);
+
+		const rpm = field('grind rpm')!;
+		rpm.value = '2000';
+		rpm.dispatchEvent(new Event('blur'));
+		flushSync();
+		expect(rpm.value, 'clamped to the range').toBe('1500');
+		const preset = root.querySelector<HTMLSelectElement>(`select[aria-label="${label} preset"]`)!;
+		preset.value = 'manual';
+		preset.dispatchEvent(new Event('change', { bubbles: true }));
+		flushSync();
+		expect(stored()[0].settings, 'nothing written before Save').toEqual({ feedRpm: 40, burrTemp: 'kept' });
+
+		await save(root);
+		expect(stored()[0].settings).toEqual({ feedRpm: 40, burrTemp: 'kept', grindRpm: 1500, preset: { index: -1 } });
+		expect(stored()[1].settings).toBeUndefined();
+	});
+
 	it('Cancel writes nothing', async () => {
 		const { bean } = setup(({ motto, hand }) => [row(motto, '470', true), row(hand, '4')]);
 		const root = mountComp(BeanEditPage as Component<Record<string, unknown>>, { bean });
@@ -141,7 +178,7 @@ describe('Grind per grinder', () => {
 			title: 'Discard unsaved changes?',
 			message: 'Your edits haven’t been saved.',
 			confirmLabel: 'Discard',
-			cancelLabel: 'Cancel',
+			cancelLabel: 'Keep editing',
 			danger: false
 		});
 		d!.resolve(true);

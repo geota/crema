@@ -1,6 +1,7 @@
 package coffee.crema.ui.screens
 
 import coffee.crema.ui.grinderRailDot
+import coffee.crema.ui.probeRailDot
 import coffee.crema.ui.liveGrinders
 import kotlinx.coroutines.launch
 import coffee.crema.visualizer.pullWaitingLine
@@ -103,7 +104,6 @@ import coffee.crema.settings.Setting
 import coffee.crema.ui.gate
 import coffee.crema.ui.resetPreferencesTitle
 import coffee.crema.ui.components.DisplayIdleRows
-import coffee.crema.ui.components.WAKE_WITH_SAVER_HINT
 import coffee.crema.ui.components.CremaSwitch
 import coffee.crema.ui.components.CremaValueUnit
 import coffee.crema.ui.components.Eyebrow
@@ -139,6 +139,9 @@ import coffee.crema.ui.components.decentAccountSummary
  * persistence behind a SettingsStore is a deferred follow-up, exactly the
  * "render the structure, wire the source later" policy the PWA uses.
  */
+
+/** Sharing › Home automation (#827): a page of its own under Sharing. */
+internal const val HOME_AUTOMATION = "home-automation"
 
 private val SETTINGS_SECTIONS = listOf(
     Triple("machine", "sliders-horizontal", "Machine"),
@@ -197,6 +200,8 @@ fun SettingsScreen(
             devicesTab = ui.devicesTab,
             onOpenDevicesTab = vm::openDevicesTab,
             grinderDot = ui.grinderRailDot(),
+            probeDot = ui.probeRailDot(),
+            doseScaleConnected = ui.doseScale.link == coffee.crema.ble.ScaleBleManager.State.READY,
         )
         Row(Modifier.weight(1f).fillMaxHeight()) {
             // ── Section nav (248dp) ──────────────────────────────────────────
@@ -209,7 +214,7 @@ fun SettingsScreen(
                     Text("Settings", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.onSurface)
                 }
                 SETTINGS_SECTIONS.forEach { (id, icon, label) ->
-                    SetNavItem(icon, label, active == id) { active = id }
+                    SetNavItem(icon, label, active == id || (id == "sharing" && active == HOME_AUTOMATION)) { active = id }
                 }
             }
             Box(Modifier.width(1.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant))
@@ -468,6 +473,7 @@ fun SettingsScreen(
                             CremaSettingsRow("Two-tap steam stop", "First stop tap ends steaming without the wand's auto-purge; tap again to purge. Written to the machine.", gate = ui.gate(Setting.STEAM_TWO_TAP)) { CremaSwitch(ui.steamTwoTap, vm::setSteamTwoTap) }
                             CremaSettingsRow("Steam eco", steamEcoSub(ui.tempUnit), last = true, gate = ui.gate(Setting.STEAM_ECO)) { CremaSwitch(ui.steamEco, vm::setSteamEco) }
                         }
+                        SetGroup("Steam from milk weight") { SteamFromMilkSettings(ui, vm, wide = true) }
                     }
                     "water" -> {
                         SetHead("Upkeep", "Water & maintenance", "Crema tracks water volume and shot counts to remind you when upkeep is due.")
@@ -773,9 +779,9 @@ fun SettingsScreen(
                             }
                         }
                         SetGroup("Screensaver") {
-                            DisplayIdleRows(ui.screensaverAfterMin, vm::setScreensaverAfterMin, ui.screenOffAfterMin, vm::setScreenOffAfterMin, CremaStepperStyle.Bare)
+                            DisplayIdleRows(ui.screensaverAfterMin, vm::setScreensaverAfterMin, ui.keepScreenAwake, vm::setKeepScreenAwake, CremaStepperStyle.Bare)
                             coffee.crema.ui.components.SaverSettingsRows(vm.saver, CremaStepperStyle.Bare)
-                            CremaSettingsRow("Wake machine with screensaver", WAKE_WITH_SAVER_HINT) { CremaSwitch(ui.wakeMachineWithSaver, vm::setWakeMachineWithSaver) }
+                            CremaSettingsRow(coffee.crema.ui.CoreCopy.wakeMachineWithSaver.title, coffee.crema.ui.CoreCopy.wakeMachineWithSaver.sub) { CremaSwitch(ui.wakeMachineWithSaver, vm::setWakeMachineWithSaver) }
                             CremaSettingsRow("Keep screen on during brewing", "Holds the display awake while a shot, steam, hot water or a flush runs.", last = true) { CremaSwitch(ui.keepScreenOnBrew, vm::setKeepScreenOnBrew) }
                         }
                         SetGroup("Guided brew cues") {
@@ -1079,14 +1085,21 @@ fun SettingsScreen(
                                 )
                                 OtherIntegrationCard(
                                     icon = "house",
-                                    title = "Home Assistant",
-                                    sub = "Expose shot events as MQTT topics.",
+                                    title = "Home automation",
+                                    sub = "Publish the DE1 to your MQTT broker: Home Assistant, openHAB, Node-RED.",
                                     buttonIcon = "gear-six",
-                                    buttonLabel = "Configure in Advanced",
+                                    buttonLabel = "Open",
                                     modifier = Modifier.weight(1f).fillMaxHeight(),
+                                    onClick = { active = HOME_AUTOMATION },
                                 )
                             }
                         }
+                    }
+                    HOME_AUTOMATION -> {
+                        androidx.activity.compose.BackHandler { active = "sharing" }
+                        CremaButton(onClick = { active = "sharing" }, variant = CremaButtonVariant.Text, icon = "arrow-left", label = "Sharing")
+                        SetHead("Third-party", "Home automation", coffee.crema.ui.components.HOME_AUTOMATION_SUB)
+                        coffee.crema.ui.components.HomeAutomationPage(vm, ui) { title, content -> SetGroup(title, content) }
                     }
                     "calibration" -> {
                         SetHead("Accuracy", "Calibration", "Advanced — only adjust against a known reference.")
@@ -1256,25 +1269,25 @@ fun SettingsScreen(
                             // without NSD.
                             CremaSettingsRow("Hub host", "An IP, or 10.0.2.2 for an adb-forwarded emulator.") {
                                 CremaTextField(
-                                    value = ui.proxyPrimaryHost,
+                                    value = ui.multiDevice.proxyPrimaryHost,
                                     onValueChange = vm::setProxyPrimaryHost,
                                     placeholder = "10.0.2.2",
                                     singleLine = true,
                                     modifier = Modifier.width(200.dp),
                                 )
                             }
-                            CremaSettingsRow("Hub port", "The relay port — see the hub's log line.", last = ui.proxyRole != "primary") {
+                            CremaSettingsRow("Hub port", "The relay port — see the hub's log line.", last = ui.multiDevice.proxyRole != "primary") {
                                 CremaTextField(
-                                    value = if (ui.proxyPrimaryPort > 0) ui.proxyPrimaryPort.toString() else "",
+                                    value = if (ui.multiDevice.proxyPrimaryPort > 0) ui.multiDevice.proxyPrimaryPort.toString() else "",
                                     onValueChange = { vm.setProxyPrimaryPort(it.filter(Char::isDigit).take(5).toIntOrNull() ?: 0) },
                                     placeholder = "8080",
                                     singleLine = true,
                                     modifier = Modifier.width(120.dp),
                                 )
                             }
-                            if (ui.proxyRole == "primary") {
+                            if (ui.multiDevice.proxyRole == "primary") {
                                 CremaSettingsRow("Replay capture as DE1", "Emulator only: replay the newest recorded shot as a fake DE1 instead of live Bluetooth. Restart to apply.", last = true) {
-                                    CremaSwitch(ui.replayPrimary, vm::setReplayPrimary)
+                                    CremaSwitch(ui.multiDevice.replayPrimary, vm::setReplayPrimary)
                                 }
                             }
                         }
@@ -1370,6 +1383,12 @@ fun SettingsScreen(
                             }
                             CremaSettingsRow("Visualizer", "Optional cloud sync for shots and beans.") {
                                 CremaButton(onClick = { openLink("https://visualizer.coffee") }, variant = CremaButtonVariant.Outlined, icon = "arrow-square-out", label = "Visit")
+                            }
+                            CremaSettingsRow("Open-Meteo", "Weather on the screensaver. Data under CC BY 4.0.") {
+                                CremaButton(onClick = { openLink("https://open-meteo.com") }, variant = CremaButtonVariant.Outlined, icon = "arrow-square-out", label = "Visit")
+                            }
+                            CremaSettingsRow("Wikipedia", "Headlines on the screensaver, shortened. Text under CC BY-SA 4.0.") {
+                                CremaButton(onClick = { openLink("https://en.wikipedia.org/wiki/Portal:Current_events") }, variant = CremaButtonVariant.Outlined, icon = "arrow-square-out", label = "Visit")
                             }
                             CremaSettingsRow("pdf.maceiras.dev", "Also by the author — a browser-based PDF toolkit. Files never leave your device.", last = true) {
                                 CremaButton(onClick = { openLink("https://pdf.maceiras.dev") }, variant = CremaButtonVariant.Outlined, icon = "arrow-square-out", label = "Visit")
@@ -1914,6 +1933,8 @@ private fun OtherIntegrationCard(
     buttonIcon: String,
     buttonLabel: String,
     modifier: Modifier = Modifier,
+    /** Null: not built yet, so its button is disabled. */
+    onClick: (() -> Unit)? = null,
 ) {
     CremaCard(modifier) {
         Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1921,7 +1942,7 @@ private fun OtherIntegrationCard(
             Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
             Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.weight(1f))
-            CremaButton(onClick = {}, variant = CremaButtonVariant.Outlined, icon = buttonIcon, label = buttonLabel, enabled = false)
+            CremaButton(onClick = { onClick?.invoke() }, variant = CremaButtonVariant.Outlined, icon = buttonIcon, label = buttonLabel, enabled = onClick != null)
         }
     }
 }

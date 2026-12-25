@@ -1,0 +1,1 @@
+- **Web:** Calibrate steam has its own Steam button, which turns into Stop while it steams. It shows only on a DE1 without group head controls, and waits until the DE1 is at rest. (#848)

@@ -15,6 +15,9 @@
  *    unless a shot or a guided brew holds the pick (the core's
  *    `activateCopy`, #611): then it is saved, and the message offers "Load
  *    now".
+ *  - A recipe is armed and the cup has values for its steps → they go to the
+ *    recipe instead, with Undo; "Save to profile instead…" is the plan with
+ *    `toProfile` (settings-layering §2.9, #1390).
  *  - Nothing differs → Save is off. With no profile, Save still saves the
  *    grind.
  *
@@ -38,11 +41,14 @@ import {
 	QuickSaveProfileWrite,
 	QuickSaveUndoOutcome,
 	type BrewPickLockInput,
+	type GrinderSyncSettings,
+	type QuickSaveRecipe,
 	type QuickSavePlan as CorePlan,
 	type QuickSaveUndo as CoreUndo,
 	type QuickSaveUndoPlan
 } from '#lib/core/crema-core.js';
 import { quickSavePlanJson, quickSaveUndoJson } from '#lib/wasm/de1_wasm.js';
+import type { RecipeRow } from './recipes.svelte.js';
 import type { CremaProfile, ProfileFingerprintOverrides } from '#lib/profiles/index.js';
 
 export { QuickSaveProfileKind, QuickSaveProfileWrite, QuickSaveUndoOutcome };
@@ -70,6 +76,14 @@ export function quickSavePlan(input: {
 	profile: CremaProfile | null;
 	overrides: ProfileFingerprintOverrides;
 	lock: BrewPickLockInput;
+	/** What `grinder` is set to now while the connected grinder is linked to
+	 *  it (`app.grinderSettingsFor`): a speed or preset change alone is a
+	 *  change Save writes (#1099 review). */
+	grinderSettings?: GrinderSyncSettings | null;
+	/** The armed recipe with this cup's values in it (`app.recipeToSave`). */
+	recipe?: QuickSaveRecipe | null;
+	/** "Save to profile instead…". */
+	toProfile?: boolean;
 }): QuickSavePlan {
 	const { bean, grinder, brewGrind, profile, lock } = input;
 	const core = JSON.parse(
@@ -86,7 +100,10 @@ export function quickSavePlan(input: {
 						}
 					: undefined,
 				recipeOverrides: profile ? input.overrides : {},
-				lock
+				lock,
+				grinderSettings: input.grinderSettings ?? undefined,
+				recipe: input.recipe ?? undefined,
+				toProfile: input.toProfile
 			})
 		)
 	) as CorePlan;
@@ -107,6 +124,12 @@ export interface QuickSaveDeps {
 		save(profile: CremaProfile): void;
 		setActive(id: string | null): void;
 	};
+	/** The recipe library, for a Save to the armed recipe. */
+	readonly recipes?: {
+		doc(id: string): RecipeRow | null;
+		/** Store it; false when storage refused. */
+		putDoc(doc: RecipeRow & { id: string }): boolean;
+	};
 	/** The dial baked into a profile exactly as a shot runs it (`effectiveCremaProfile`). */
 	readonly bake: (profile: CremaProfile, qc: ProfileFingerprintOverrides) => CremaProfile;
 	readonly newId: () => string;
@@ -115,14 +138,22 @@ export interface QuickSaveDeps {
 	 * cup as saved to it first (#662), so the pick ends nothing.
 	 */
 	readonly beforeActivate?: (copy: CremaProfile) => void;
+	/**
+	 * Ask before a copy is made active, which `make` does (the recipe boot's
+	 * pick gate, X69). What to finish when it isn't; `null` when it is.
+	 * Absent: the plan's own lock has decided.
+	 */
+	readonly pickCopy?: (copy: CremaProfile, make: () => void) => string | null;
 }
 
 /** What an in-place Save replaced, for its Undo. */
 export interface QuickSaveUndo {
 	/** What the core compares: the body and the grind row the Save wrote. */
 	readonly core: CoreUndo;
-	/** The profile's body before the Save: what Undo stores back. */
-	readonly previous: CremaProfile;
+	/** The profile's body before the Save: what Undo stores back. `null` when a recipe was saved. */
+	readonly previous: CremaProfile | null;
+	/** What the core is told of a recipe's Save, and of its Undo. */
+	readonly cup?: unknown;
 }
 
 export interface QuickSaveResult {
@@ -137,6 +168,8 @@ export interface QuickSaveResult {
 	 * is made active, or held back) or a grind-only Save.
 	 */
 	readonly savedInPlace: CremaProfile | null;
+	/** The recipe the Save wrote, as stored, for the core (`app.recipeSaved`). */
+	readonly savedRecipe: { readonly doc: RecipeRow; readonly cup: unknown } | null;
 }
 
 /**
@@ -169,7 +202,29 @@ export function runQuickSave(
 	const parts: string[] = [];
 	let undo: QuickSaveUndo | null = null;
 	let loadNow: QuickSaveResult['loadNow'] = null;
+	let copyHeld = plan.copyLoadNote ?? null;
 	let savedInPlace: CremaProfile | null = null;
+	let savedRecipe: QuickSaveResult['savedRecipe'] = null;
+	const { recipe: toRecipe } = plan;
+	if (toRecipe && deps.recipes) {
+		const before = deps.recipes.doc(toRecipe.id);
+		if (!before) return null;
+		if (!deps.recipes.putDoc(toRecipe.doc as RecipeRow & { id: string })) throw new Error("Couldn't write the library");
+		const doc = plain(deps.recipes.doc(toRecipe.id)!);
+		savedRecipe = { doc, cup: toRecipe.cup };
+		const name = toRecipe.name || 'recipe';
+		undo = {
+			core: {
+				profileId: '',
+				profileName: name,
+				writtenProfile: null,
+				recipe: { id: toRecipe.id, name, before: plain(before), written: doc }
+			},
+			previous: null,
+			cup: toRecipe.cup
+		};
+		parts.push(`Saved to ${name}`);
+	}
 	if (baked && profile) {
 		if (copying) {
 			const copy: CremaProfile = {
@@ -181,14 +236,17 @@ export function runQuickSave(
 				lastUsed: null
 			};
 			deps.profiles.save(copy);
-			if (plan.activateCopy) {
-				deps.beforeActivate?.(copy);
-				deps.profiles.setActive(copy.id);
-				parts.push(`Saved “${name}”`);
-			} else {
-				loadNow = { profileId: copy.id };
-				parts.push(`Saved “${name}”`);
+			parts.push(`Saved “${name}”`);
+			let active = plan.activateCopy;
+			if (active) {
+				const make = () => {
+					deps.beforeActivate?.(copy);
+					deps.profiles.setActive(copy.id);
+				};
+				copyHeld = deps.pickCopy ? deps.pickCopy(copy, make) : (make(), null);
+				active = copyHeld === null;
 			}
+			if (!active) loadNow = { profileId: copy.id };
 		} else {
 			deps.profiles.save(baked);
 			savedInPlace = deps.profiles.get(profile.id) ?? baked;
@@ -231,8 +289,8 @@ export function runQuickSave(
 	}
 	if (parts.length === 0) return null;
 	// Why the copy wasn't loaded, last: "Saved “X” · grind … · Finish the current shot first".
-	if (loadNow && plan.copyLoadNote) parts.push(plan.copyLoadNote);
-	return { message: parts.join(' · '), undo, loadNow, savedInPlace };
+	if (loadNow && copyHeld) parts.push(copyHeld);
+	return { message: parts.join(' · '), undo, loadNow, savedInPlace, savedRecipe };
 }
 
 /**
@@ -243,18 +301,23 @@ export function runQuickSave(
  */
 export function undoQuickSave(
 	u: QuickSaveUndo,
-	deps: Pick<QuickSaveDeps, 'beans' | 'profiles'>,
+	deps: Pick<QuickSaveDeps, 'beans' | 'profiles' | 'recipes'>,
 	nowMs = Date.now()
-): { profileRestored: boolean; outcome: QuickSaveUndoOutcome; message: string } {
-	const nowProfile = deps.profiles.get(u.core.profileId);
+): { profileRestored: boolean; /** As stored again. */ recipeRestored: RecipeRow | null; outcome: QuickSaveUndoOutcome; message: string } {
+	const recipeId = u.core.recipe?.id;
+	const nowRecipe = recipeId ? (deps.recipes?.doc(recipeId) ?? null) : null;
+	const nowProfile = u.previous ? deps.profiles.get(u.core.profileId) : undefined;
 	const nowBag = u.core.grind ? deps.beans.getBean(u.core.grind.beanId) : null;
 	const out = JSON.parse(
 		quickSaveUndoJson(
-			JSON.stringify({ undo: u.core, nowProfile: nowProfile ?? null, nowBag: nowBag ?? undefined }),
+			JSON.stringify({ undo: u.core, nowProfile: nowProfile ?? null, nowBag: nowBag ?? undefined, nowRecipe }),
 			nowMs
 		)
 	) as QuickSaveUndoPlan;
-	if (out.restoreProfile) deps.profiles.save(u.previous);
+	if (out.restoreProfile && u.previous) deps.profiles.save(u.previous);
+	if (out.restoreRecipe && !deps.recipes?.putDoc(out.restoreRecipe as RecipeRow & { id: string })) {
+		throw new Error("Couldn't write the library");
+	}
 	if (out.restoreBean) {
 		// The core puts a bag that had no saved grinds back to none (`grindsWereNone`,
 		// #488 follow-up 44), so the migration still runs for it (PLAN follow-up 13).
@@ -262,6 +325,7 @@ export function undoQuickSave(
 	}
 	return {
 		profileRestored: out.restoreProfile,
+		recipeRestored: recipeId && out.restoreRecipe ? (deps.recipes?.doc(recipeId) ?? null) : null,
 		outcome: out.outcome,
 		message: undoMessage(out.outcome, u.core.profileName)
 	};

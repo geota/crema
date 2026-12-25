@@ -8,9 +8,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import { coerceBean, getBeanStore } from '#lib/bean/index.js';
 import { getToasts } from '#lib/components/shared/toast.svelte.js';
+import { PickRefusal, type PickRequest } from '#lib/core/crema-core.js';
+import { bootedRecipeApp } from '#lib/state/app-boot.svelte.js';
 import BeanQuickAdd from './BeanQuickAdd.svelte';
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
+
+vi.mock('#lib/state/app-boot.svelte.js', async (importOriginal) => ({
+	...(await importOriginal<typeof import('#lib/state/app-boot.svelte.js')>()),
+	bootedRecipeApp: vi.fn(() => null)
+}));
 
 const library = getBeanStore();
 let host: ReturnType<typeof mount> | null = null;
@@ -24,6 +31,7 @@ afterEach(() => {
 	if (host) unmount(host);
 	host = null;
 	document.body.innerHTML = '';
+	vi.mocked(bootedRecipeApp).mockReturnValue(null);
 });
 
 function open(): { onClose: ReturnType<typeof vi.fn> } {
@@ -47,15 +55,37 @@ describe('BeanQuickAdd', () => {
 		expect(document.body.textContent).toContain('250');
 	});
 
-	it('saves a 250 g tracked bag, makes it active, not a favourite, and Undo goes back', async () => {
+	async function add(name: string): Promise<void> {
 		const { onClose } = open();
 		const inputs = [...document.querySelectorAll<HTMLInputElement>('input.bn-fld-input, input')];
-		type(inputs[0], 'Gesha');
+		type(inputs[0], name);
 		const roaster = inputs.find((i) => i !== inputs[0] && i.type !== 'date')!;
 		type(roaster, 'Onyx');
 		const save = [...document.querySelectorAll('button')].find((b) => b.textContent?.includes('Save'))!;
 		save.click();
 		await vi.waitFor(() => expect(onClose).toHaveBeenCalled());
+	}
+
+	it('is a pick like any other: refused, the bag is added and not made active', async () => {
+		const asked: PickRequest[] = [];
+		vi.mocked(bootedRecipeApp).mockReturnValue({
+			localRecipeView: null,
+			commitPick: (request: PickRequest) => {
+				asked.push(request);
+				return { kind: 'refused', content: { reason: PickRefusal.Shot, message: 'Finish the current shot first' } };
+			}
+		} as never);
+		await add('Refused');
+		const added = library.beans.find((b) => b.name === 'Refused')!;
+		expect(asked).toMatchObject([{ target: 'bag', id: added.id, bagChangesProfile: false }]);
+		expect(library.activeBeanId).toBe('bean:old');
+		const said = getToasts().map((t) => t.message);
+		expect(said).toEqual(expect.arrayContaining(['Finish the current shot first', 'Added']));
+		expect(said).not.toContain('Added and made active');
+	});
+
+	it('saves a 250 g tracked bag, makes it active, not a favourite, and Undo goes back', async () => {
+		await add('Gesha');
 
 		const added = library.beans.find((b) => b.name === 'Gesha')!;
 		expect(added).toBeTruthy();

@@ -253,7 +253,7 @@ class GrinderLibraryVmTest {
         assertEquals("18", vm.ui.value.qcGrind, "B's saved grind (the pick order)")
         assertNull(vm.ui.value.brewGrindView().marker, "the marker reflects B")
         assertFalse(vm.ui.value.quickSavePlan().enabled, "nothing of A's to save to B")
-        vm.quickSave()
+        vm.quickSave(); VmHarness.settleCup(vm)
         VmHarness.idle()
         assertEquals("18", vm.bean("b").savedGrind(niche.id)?.grind)
         assertEquals("14", vm.bean("a").savedGrind(niche.id)?.grind)
@@ -291,7 +291,7 @@ class GrinderLibraryVmTest {
         vm.setQcGrind(16f)
         VmHarness.idle()
         assertTrue(vm.ui.value.quickSavePlan().includesGrind)
-        vm.quickSave()
+        vm.quickSave(); VmHarness.settleCup(vm)
         VmHarness.idle()
         assertEquals(BagGrind(niche.id, niche.name, "16", starred = false), vm.bean("a").savedGrind(niche.id))
         assertEquals("9", vm.bean("a").grinderSetting, "the old field is no longer written")
@@ -465,7 +465,11 @@ class GrinderLibraryVmTest {
         val src = File("../../core/de1-domain/tests/fixtures/archives/web-library.crema.zip")
         val file = File(app.cacheDir, "crema-library-web.crema.zip").apply { writeBytes(src.readBytes()) }
         vm.importBeanconquerorUri(Uri.fromFile(file))
-        VmHarness.idleUntil("the photos") { coffee.crema.beans.BeanImageStore.exists(app, "bean:a") && coffee.crema.beans.BeanImageStore.exists(app, "bean:b") }
+        // The bags name their photos after the files are written.
+        val images = coffee.crema.beans.BeanImageStore
+        VmHarness.idleUntil("the photos, on their bags") {
+            listOf("bean:a", "bean:b").all { id -> vm.own().beans.any { it.id == id && it.imageRef == images.refForBean(id) } }
+        }
         VmHarness.idle()
         assertEquals(listOf("bean:a", "bean:b", "bean:c"), vm.own().beans.filter { it.deletedAt == null }.map { it.id }.sorted())
         assertEquals("photo of bean:a", coffee.crema.beans.BeanImageStore.beanImageFile(app, "bean:a").readText())
@@ -574,8 +578,12 @@ class GrinderLibraryVmTest {
             writeBytes(File("../../core/de1-domain/tests/fixtures/archives/web-beanconqueror.zip").readBytes())
         }
         vm.importBeanconquerorUri(Uri.fromFile(zip))
-        VmHarness.idleUntil("the brews and photos") {
-            VmHarness.rows(vm).size == 2 && coffee.crema.beans.BeanImageStore.exists(app, "bean:b")
+        // The whole import, not just its files: a photo file lands before its
+        // bag's ref, and closing the view model in between cancels the ref's
+        // edit, so the next import binds the photos again (#1015 flake).
+        VmHarness.idleUntil("the import") {
+            vm.ui.value.status.startsWith("Imported") &&
+                VmHarness.rows(vm).size == 2 && coffee.crema.beans.BeanImageStore.exists(app, "bean:b")
         }
         val again = reopen()
         VmHarness.idleUntil("the brews, saved") { again.ui.value.historyLoaded && VmHarness.rows(again).size == 2 }
@@ -590,6 +598,9 @@ class GrinderLibraryVmTest {
             VmHarness.idleUntil("the prefs") { VmHarness.prefsLoaded(held) && held.startupLoad.isCompleted }
             assertFalse(held.ui.value.historyLoaded, "the rows' load is held")
             held.importBeanconquerorUri(Uri.fromFile(zip))
+            // The import reads the file on IO before it waits for the rows, and nothing says when it
+            // is waiting (no seam in main code); a gate let go early only makes this test weaker.
+            // sleep-ok: TODO a marker for the import waiting on the rows needs a main-code seam
             repeat(20) { VmHarness.idle(); Thread.sleep(10) }
             gate.complete(Unit)
             VmHarness.idleUntil("the import") { held.ui.value.status.contains("Already imported") || held.ui.value.status.startsWith("Imported") }

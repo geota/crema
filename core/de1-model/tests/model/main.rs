@@ -14,6 +14,8 @@ mod capture;
 mod dose;
 mod generator;
 mod known;
+mod milk;
+mod nightly;
 mod pins;
 mod preheat;
 mod properties;

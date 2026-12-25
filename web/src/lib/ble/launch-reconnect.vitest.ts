@@ -1,7 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { initTestWasm } from '#lib/testing/test-init.js';
+import { accessoryShotHoldMaxMs } from '#lib/wasm/de1_wasm.js';
+import { releaseAccessories, shotHoldOver } from './connect-gate';
 import {
+	ADVERTISEMENT_TIMEOUT_MS,
 	LAST_DEVICES_KEY,
 	LaunchReconnect,
+	SCALE_LAUNCH_RETRY_MS,
 	forgetDevice,
 	readLastDevices,
 	rememberDevice,
@@ -59,7 +64,8 @@ describe('device memory', () => {
 			de1: { id: 'de1-id', name: 'DE1' },
 			scale: { id: 'sc-id', name: 'BOOKOO_SC' },
 			'dose-scale': { id: 'dose-id', name: 'Skale' },
-			grinder: null
+			grinder: null,
+			thermometer: null
 		});
 	});
 
@@ -73,7 +79,7 @@ describe('device memory', () => {
 
 	it('reads a malformed entry as nothing remembered', () => {
 		localStorage.setItem(LAST_DEVICES_KEY, JSON.stringify({ de1: { id: 3 }, scale: 'x' }));
-		expect(readLastDevices()).toEqual({ de1: null, scale: null, 'dose-scale': null, grinder: null });
+		expect(readLastDevices()).toEqual({ de1: null, scale: null, 'dose-scale': null, grinder: null, thermometer: null });
 	});
 });
 
@@ -85,14 +91,16 @@ describe('LaunchReconnect', () => {
 			de1: 'unsupported',
 			scale: 'unsupported',
 			'dose-scale': 'unsupported',
-			grinder: 'unsupported'
+			grinder: 'unsupported',
+			thermometer: 'unsupported'
 		});
 		const b = runner(new LaunchReconnect(), {} as Bluetooth);
 		expect(await b.done).toEqual({
 			de1: 'unsupported',
 			scale: 'unsupported',
 			'dose-scale': 'unsupported',
-			grinder: 'unsupported'
+			grinder: 'unsupported',
+			thermometer: 'unsupported'
 		});
 		expect(a.connect).not.toHaveBeenCalled();
 		expect(b.connect).not.toHaveBeenCalled();
@@ -108,7 +116,8 @@ describe('LaunchReconnect', () => {
 			de1: 'connecting',
 			scale: 'connecting',
 			'dose-scale': 'not-remembered',
-			grinder: 'not-remembered'
+			grinder: 'not-remembered',
+			thermometer: 'not-remembered'
 		});
 		expect(r.connect).toHaveBeenCalledWith('de1', de1);
 		expect(r.connect).toHaveBeenCalledWith('scale', scale);
@@ -158,7 +167,8 @@ describe('LaunchReconnect', () => {
 			de1: 'not-found',
 			scale: 'not-remembered',
 			'dose-scale': 'not-remembered',
-			grinder: 'not-remembered'
+			grinder: 'not-remembered',
+			thermometer: 'not-remembered'
 		});
 		expect(r.connect).not.toHaveBeenCalled();
 	});
@@ -375,6 +385,166 @@ describe('CremaApp wiring', () => {
 		await app.reconnectLastOnLaunch(fakeBluetooth([de1, scale]));
 		expect(spies.de1Known).toHaveBeenCalledWith(de1);
 		expect(spies.scaleKnown).toHaveBeenCalledWith(scale);
+	});
+
+	it('a remembered scale that was out of reach at launch is tried again a minute later', async () => {
+		vi.useFakeTimers();
+		rememberDevice('scale', { id: 'sc-id', name: 'BOOKOO_SC' });
+		const { app, spies } = await makeApp();
+		const scale = fakeDevice('sc-id', 'BOOKOO_SC', true);
+		try {
+			const first = app.reconnectLastOnLaunch(fakeBluetooth([scale]));
+			await vi.advanceTimersByTimeAsync(ADVERTISEMENT_TIMEOUT_MS);
+			await first;
+			expect(spies.scaleKnown).not.toHaveBeenCalled();
+			expect(scale.watchAdvertisements).toHaveBeenCalledOnce();
+			// It used to get that one try; now the next pass starts after SCALE_LAUNCH_RETRY_MS.
+			await vi.advanceTimersByTimeAsync(SCALE_LAUNCH_RETRY_MS);
+			expect(scale.watchAdvertisements).toHaveBeenCalledTimes(2);
+			advertise(scale);
+			await vi.waitFor(() => expect(spies.scaleKnown).toHaveBeenCalledWith(scale));
+		} finally {
+			app.dispose();
+		}
+	});
+
+	it('during a shot the cup scale keeps its retries, and the dose scale, grinder and thermometer wait', async () => {
+		vi.useFakeTimers();
+		rememberDevice('scale', { id: 'sc-id', name: 'BOOKOO_SC' });
+		rememberDevice('dose-scale', { id: 'dose-id', name: 'Skale' });
+		rememberDevice('grinder', { id: 'gr-id', name: 'Grinder' });
+		rememberDevice('thermometer', { id: 'th-id', name: 'Thermometer' });
+		await initTestWasm();
+		expect(accessoryShotHoldMaxMs()).toBe(180_000);
+		const { app } = await makeApp();
+		const scale = fakeDevice('sc-id', 'BOOKOO_SC', true);
+		const held = [fakeDevice('dose-id', 'Skale', true), fakeDevice('gr-id', 'Grinder', true), fakeDevice('th-id', 'Thermometer', true)];
+		const inner = app as unknown as {
+			applyCoreOutput(o: unknown): void;
+			de1: { callbacks: { onState(s: string): void } };
+		};
+		const shot = (type: 'ShotStarted' | 'ShotCompleted') => inner.applyCoreOutput({ events: [{ type, content: {} }], commands: [] });
+		let over = false;
+		const waitForHold = () => void shotHoldOver(new AbortController().signal).then(() => (over = true));
+		try {
+			shot('ShotStarted');
+			void app.reconnectLastOnLaunch(fakeBluetooth([scale, ...held]));
+			await vi.advanceTimersByTimeAsync(ADVERTISEMENT_TIMEOUT_MS);
+			expect(scale.watchAdvertisements).toHaveBeenCalledOnce();
+			await vi.advanceTimersByTimeAsync(SCALE_LAUNCH_RETRY_MS);
+			expect(scale.watchAdvertisements).toHaveBeenCalledTimes(2);
+			for (const d of held) expect(d.watchAdvertisements).not.toHaveBeenCalled();
+			shot('ShotCompleted');
+			await vi.advanceTimersByTimeAsync(0);
+			for (const d of held) expect(d.watchAdvertisements).toHaveBeenCalledOnce();
+			// The DE1's link going ends the wait too, as on Android.
+			shot('ShotStarted');
+			waitForHold();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(over).toBe(false);
+			inner.de1.callbacks.onState('disconnected');
+			await vi.advanceTimersByTimeAsync(0);
+			expect(over).toBe(true);
+		} finally {
+			releaseAccessories();
+			app.dispose();
+		}
+	});
+
+	it('a Disconnect after the missed launch pass stops the retries', async () => {
+		vi.useFakeTimers();
+		rememberDevice('scale', { id: 'sc-id', name: 'BOOKOO_SC' });
+		const { app, spies } = await makeApp();
+		const scale = fakeDevice('sc-id', 'BOOKOO_SC', true);
+		try {
+			const first = app.reconnectLastOnLaunch(fakeBluetooth([scale]));
+			await vi.advanceTimersByTimeAsync(ADVERTISEMENT_TIMEOUT_MS);
+			await first;
+			await app.disconnectScale();
+			await vi.advanceTimersByTimeAsync(SCALE_LAUNCH_RETRY_MS);
+			advertise(scale);
+			await vi.advanceTimersByTimeAsync(ADVERTISEMENT_TIMEOUT_MS);
+			expect(spies.scaleKnown).not.toHaveBeenCalled();
+		} finally {
+			app.dispose();
+		}
+	});
+
+	it('dispose clears a pending scale retry', async () => {
+		vi.useFakeTimers();
+		rememberDevice('scale', { id: 'sc-id', name: 'BOOKOO_SC' });
+		const { app } = await makeApp();
+		const scale = fakeDevice('sc-id', 'BOOKOO_SC', true);
+		const first = app.reconnectLastOnLaunch(fakeBluetooth([scale]));
+		await vi.advanceTimersByTimeAsync(ADVERTISEMENT_TIMEOUT_MS);
+		await first;
+		app.dispose();
+		await vi.advanceTimersByTimeAsync(SCALE_LAUNCH_RETRY_MS);
+		expect(scale.watchAdvertisements).toHaveBeenCalledOnce();
+	});
+
+	it('a retry held back by the other role\'s chooser is not lost', async () => {
+		vi.useFakeTimers();
+		rememberDevice('scale', { id: 'sc-id', name: 'BOOKOO_SC' });
+		const { app, spies } = await makeApp();
+		const scale = fakeDevice('sc-id', 'BOOKOO_SC', true);
+		try {
+			const first = app.reconnectLastOnLaunch(fakeBluetooth([scale]));
+			await vi.advanceTimersByTimeAsync(ADVERTISEMENT_TIMEOUT_MS);
+			await first;
+			// The dose scale's chooser is open when the retry comes due.
+			app.scalePairing = { role: 'dose-scale', stage: 'choosing' };
+			await vi.advanceTimersByTimeAsync(SCALE_LAUNCH_RETRY_MS);
+			expect(scale.watchAdvertisements).toHaveBeenCalledOnce();
+			app.scalePairing = null;
+			await vi.advanceTimersByTimeAsync(SCALE_LAUNCH_RETRY_MS);
+			expect(scale.watchAdvertisements).toHaveBeenCalledTimes(2);
+			advertise(scale);
+			await vi.waitFor(() => expect(spies.scaleKnown).toHaveBeenCalledWith(scale));
+		} finally {
+			app.dispose();
+		}
+	});
+
+	it('dispose during a pass ends it and arms no retry', async () => {
+		vi.useFakeTimers();
+		rememberDevice('scale', { id: 'sc-id', name: 'BOOKOO_SC' });
+		const { app, spies } = await makeApp();
+		const scale = fakeDevice('sc-id', 'BOOKOO_SC', true);
+		const pass = app.reconnectLastOnLaunch(fakeBluetooth([scale]));
+		await vi.waitFor(() => expect(scale.watchAdvertisements).toHaveBeenCalledOnce());
+		app.dispose();
+		await vi.advanceTimersByTimeAsync(ADVERTISEMENT_TIMEOUT_MS);
+		await pass;
+		await vi.advanceTimersByTimeAsync(3 * SCALE_LAUNCH_RETRY_MS);
+		advertise(scale);
+		expect(scale.watchAdvertisements).toHaveBeenCalledOnce();
+		expect(spies.scaleKnown).not.toHaveBeenCalled();
+	});
+
+	it('Cancel during the remembered-scale lookup ends the connect; a late answer starts nothing', async () => {
+		rememberDevice('scale', { id: 'sc-id', name: 'BOOKOO_SC' });
+		const { app, spies } = await makeApp();
+		const scale = fakeDevice('sc-id', 'BOOKOO_SC');
+		let answer: (devices: FakeDevice[]) => void = () => undefined;
+		const bluetooth = {
+			getDevices: vi.fn(() => new Promise<FakeDevice[]>((resolve) => (answer = resolve)))
+		} as unknown as Bluetooth;
+		Object.defineProperty(navigator, 'bluetooth', { value: bluetooth, configurable: true });
+		try {
+			const pending = app.connectScale();
+			await vi.waitFor(() => expect(bluetooth.getDevices).toHaveBeenCalled());
+			expect(app.scalePairing).toEqual({ role: 'scale', stage: 'connecting' });
+			await app.disconnectScale();
+			expect(app.scalePairing).toBeNull();
+			answer([scale]);
+			await pending;
+			expect(spies.scaleKnown).not.toHaveBeenCalled();
+			expect(app.scalePairing).toBeNull();
+		} finally {
+			Reflect.deleteProperty(navigator, 'bluetooth');
+			app.dispose();
+		}
 	});
 
 	it('a user Connect during the wait cancels it', async () => {

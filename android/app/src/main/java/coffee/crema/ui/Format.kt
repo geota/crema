@@ -204,6 +204,9 @@ fun stopIcon(reason: StopReason?): String? = when (reason) {
     // A scale-button stop is a manual stop, from the scale: words, not an
     // icon ([stopText]).
     StopReason.ScaleButton -> null
+    // A steam stop on the milk probe: never on the espresso cards. Its
+    // words come with the probe UI (milk-probes MP7).
+    StopReason.MilkTemperature -> null
     null -> null
 }
 

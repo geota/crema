@@ -14,12 +14,10 @@ import { initTestWasm } from '#lib/testing/test-init.js';
 import { realSamples, realShot } from '#lib/testing/real-shots.js';
 import { freshStorage } from '#lib/history/idb-test-kit.js';
 import type { StoredShot } from '#lib/history/model.js';
-import { buildBackupFile, buildBackupJsonl, describeBackupGaps } from '#lib/backup/index.js';
+import { buildBackupFile, buildBackupJsonl } from '#lib/backup/index.js';
 import { memorySink } from '#lib/backup/stream.js';
 import { setHistorySource } from './source';
-import { SqliteSource, type HistoryDbPort } from './sqlite';
-import { summarize } from '#lib/history/summary.js';
-import { memoryDetails, historyWasmBuilt, directPort, freshFile, makeTruth, openTruth } from './sqlite-kit';
+import { historyWasmBuilt } from './sqlite-kit';
 import { p3History, sqliteOfP3 } from './cross-kit';
 
 const realIdb = (globalThis as { indexedDB?: unknown }).indexedDB;
@@ -47,36 +45,6 @@ async function fileBytes(): Promise<Uint8Array> {
 }
 
 describe.runIf(historyWasmBuilt)('backups from both sources (#310 R1w)', () => {
-	it('X42: both builders report deliberate omissions separately from unreadable rows, even with no eligible shots', async () => {
-		const file = freshFile();
-		await makeTruth(file);
-		const db = await openTruth(file);
-		const port = directPort(db);
-		// Capture is not activated or exposed on web. Inject only the omitted count
-		// from a synthetic authority cut; all remaining calls use the real bridge.
-		const wrapped: HistoryDbPort = {
-			...port,
-			once: async (name, arg) => {
-				const result = await port.once(name, arg);
-				return (name === 'portableExportBegin' ? { ...(result as object), omittedActive: 2 } : result) as never;
-			}
-		};
-		setHistorySource(new SqliteSource({ db: wrapped, details: memoryDetails(), summarize }));
-		const text = (await buildBackupJsonl('test'))!;
-		const zip = (await buildBackupFile('test', { sink: memorySink(), pause: async () => {} }))!;
-		try {
-			for (const c of [text.contents, zip.contents]) {
-				expect(c).toMatchObject({ shots: 0, omitted: [], omittedActive: 2 });
-				expect(describeBackupGaps(c)).toBe(' An in-progress recipe and its 2 linked shots were left out. Back up again after it ends.');
-			}
-			expect(text.jsonl).not.toContain('omittedCount');
-		} finally {
-			await zip.release();
-			db.close();
-			db.free();
-		}
-	});
-
 	it('are byte-identical: the zip and the JSONL, tombstones, pins, curves and gaps alike', async () => {
 		const shots = Array.from({ length: 120 }, (_, i) => {
 			const s = realShot(i, i % 17 === 5 ? [] : realSamples(6, i % 60));

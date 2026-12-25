@@ -54,6 +54,9 @@ class HistoryFlipTest {
     @Before fun clean() {
         SafeFile.openAllForTest()
         HistoryStore.stage2Enabled = false
+        // The flip and the store on its file: the row upgrade, which moves the file to the next
+        // generation at the next boot, has its own tests (HistoryRowUpgradeTest).
+        HistoryStore.rowUpgradeEnabled = false
         HistoryStore.faults.clear()
         HistoryFlip.FAULTS.clear()
         HistoryIndex.FAULTS.clear()
@@ -63,6 +66,7 @@ class HistoryFlipTest {
     }
 
     @After fun tidy() {
+        HistoryStore.rowUpgradeEnabled = HistoryStore.ROW_UPGRADE_IN_BUILD
         HistoryStore.faults.clear()
         HistoryFlip.FAULTS.clear()
         HistoryIndex.FAULTS.clear()
@@ -121,6 +125,15 @@ class HistoryFlipTest {
         }
     }
 
+    /** Each row's profile and brew series, whichever shape holds it: in the row (the core's, #1262) or `shot_heavy`. */
+    private fun historyParts(file: File = historyDb): Map<String, Pair<kotlinx.serialization.json.JsonObject?, coffee.crema.core.BrewSeries?>> {
+        val tables = HistoryTables(coreJson)
+        return historyRows(file).mapValues { (_, r) ->
+            if (isNativeRow(r.first)) tables.decodeRow(r.first).shot.let { it.profile to it.brewSeries }
+            else tables.decodeProfile(r.second) to tables.decodeBrewSeries(r.third)
+        }
+    }
+
     private fun bytesOfShotsDb(): Map<String, ByteArray> =
         listOf("", "-wal", "-shm").mapNotNull { s -> File(shotsDb.path + s).takeIf { it.exists() }?.let { s to it.readBytes() } }.toMap()
 
@@ -131,6 +144,64 @@ class HistoryFlipTest {
     private fun markerText(): String? = marker.takeIf { it.exists() }?.readText()
 
     // ── The flip ─────────────────────────────────────────────────────────────
+
+    @Test fun `authority reads canonical native telemetry and portable walk keeps its raw row`() = runBlocking<Unit> {
+        HistoryStore.stage2Enabled = true
+        val original = store()
+        original.boot()
+        val old = shots("flat", 1).single()
+        assertTrue(original.save(listOf(old)))
+        original.closeForTest()
+        val native = HistoryFixtures.rows(10, samplesPer = 8)
+        val nativeProfile = (kotlinx.serialization.json.Json.parseToJsonElement(coffee.crema.core.builtinCremaProfiles()) as kotlinx.serialization.json.JsonArray).first()
+        val profile = kotlinx.serialization.json.Json.parseToJsonElement(coffee.crema.core.cremaProfileToWire(nativeProfile.toString())) as kotlinx.serialization.json.JsonObject
+        val machine = native[0].copy(id = "shot:native-machine", profile = profile)
+        val brew = native[9].copy(id = "shot:native-brew")
+        val raws = listOf(machine, brew).associate { shot ->
+            val raw = coffee.crema.visualizer.wireShotJson(shot, forBackup = true)
+            shot.id to kotlinx.serialization.json.JsonObject(raw + ("future" to kotlinx.serialization.json.JsonPrimitive("opaque"))).toString()
+        }
+        raws.values.forEach { HistoryTables(coreJson).decodeRow(it) }
+        val db = HistoryDbBridge.open(historyDb, HistoryDbBridge.options(HistoryRole.AUTHORITY))
+        try {
+            db.upsert(raws.values.map { coffee.crema.core.HistoryRowIn(rowJson = it, heavy = null, pulled = false) })
+        } finally { db.closeAll() }
+        val reopened = store()
+        reopened.boot()
+        val loaded = assertNotNull(reopened.loadShot(machine.id))
+        assertEquals(machine.samples.size, loaded.samples.size)
+        assertNotNull(loaded.profile)
+        assertEquals(brew.brewSeries, assertNotNull(reopened.loadShot(brew.id)).brewSeries)
+        assertTrue(reopened.hasCurve(machine.id))
+        assertTrue(reopened.hasCurve(old.id))
+        assertEquals(old.samples.size, assertNotNull(reopened.loadShot(old.id)).samples.size)
+        // Every write patches the row in the core's shape, field by field (#1262): a key this
+        // app doesn't model ("future") stays, whichever way the edit comes.
+        val beforeJson = kotlinx.serialization.json.Json.parseToJsonElement(raws.getValue(machine.id)) as kotlinx.serialization.json.JsonObject
+        fun truth() = kotlinx.serialization.json.Json.parseToJsonElement(assertNotNull(reopened.truthRowJsonForTest(machine.id))) as kotlinx.serialization.json.JsonObject
+        val metadata = assertNotNull(reopened.editLanded(machine.id) { it.copy(notes = "Native annotation", pinned = true) })
+        assertEquals("Native annotation", metadata.notes)
+        assertEquals(beforeJson - setOf("metadata", "pinned"), truth() - setOf("metadata", "pinned"))
+        assertNotNull(reopened.update(machine.id) { it.copy(bagDebitG = 1f) })
+        assertTrue(reopened.save(listOf(assertNotNull(reopened.row(machine.id)))))
+        assertEquals(beforeJson - setOf("metadata", "pinned", "bagDebit"), truth() - setOf("metadata", "pinned", "bagDebit"))
+        assertEquals(1f, assertNotNull(reopened.loadShot(machine.id)).bagDebitG)
+        assertEquals("opaque", (truth()["future"] as kotlinx.serialization.json.JsonPrimitive).content)
+        // No series file: the curve is in the row.
+        assertEquals(0, reopened.writeSeriesOf(listOf(machine)))
+        assertFalse(SeriesFiles(File(filesDir, "shot-series"), coreJson).gzFile(machine.id).exists())
+        val patched = truth().toString().let { assertNotNull(reopened.truthRowJsonForTest(machine.id)) }
+        val source = assertNotNull(reopened.backupSource { error("native export must use its frozen raw bytes") })
+        source.openWalk().use { walk ->
+            assertEquals(3, walk.count)
+            reopened.delete(listOf(machine.id))
+            val rows = walk.next(10).associateBy { it.id }
+            assertEquals(patched, rows[machine.id]?.nativeRaw)
+            assertEquals(raws[brew.id], rows[brew.id]?.nativeRaw)
+            // The ordinary shot saved on history.db went in the core's shape too.
+            assertNotNull(rows[old.id]?.nativeRaw)
+        }
+    }
 
     @Test fun `the flip copies every row and heavy part, then the store reads and writes history-db only`() = runBlocking {
         val rows = shots("f", 60)
@@ -718,11 +789,11 @@ class HistoryFlipTest {
             assertTrue(s.flush())
             s.closeForTest()
         }
-        val h = historyRows()
+        val h = historyParts()
         for ((id, want) in expected) {
             val got = h.getValue(id)
-            assertEquals(want.first?.toString(), got.second, "$id: profile")
-            assertEquals(want.second?.let { coreJson.encodeToString(coffee.crema.core.BrewSeries.serializer(), it) }, got.third, "$id: brew series")
+            assertEquals(want.first, got.first, "$id: profile")
+            assertEquals(want.second, got.second, "$id: brew series")
         }
         assertSameBytes(oldCopy, bytesOfShotsDb(), "a week on history.db")
     }
@@ -749,10 +820,10 @@ class HistoryFlipTest {
         walk.close()
         assertFalse(SeriesFiles(File(filesDir, "shot-series"), coreJson).gzFile(gone).exists(), "released: row, then curve")
         assertTrue(mark != src.writeMark(), "every write moves the mark")
-        // A curve written with no row write moves it too (REVIEW-466 note 1).
+        // On history.db a curve goes in its row (#1262): no series file is written, so nothing moves.
         val before = src.writeMark()
-        s.writeSeriesOf(listOf(rows[6]))
-        assertTrue(before != src.writeMark())
+        assertEquals(0, s.writeSeriesOf(listOf(rows[6])))
+        assertEquals(before, src.writeMark())
         s.closeForTest()
     }
 
@@ -887,6 +958,42 @@ class HistoryFlipTest {
         }
     }
 
+    /** #1225: a captured recipe shot is the core's own row. */
+    @Test fun `a captured shot leaves its recipe and comes back, with only its link changed`() = runBlocking {
+        flipped(emptyList())
+        val link = """{"runId":"run:example","stepId":"s_shot0001","stepNo":1,"stepCount":2}"""
+        val raw = """{"formatVersion":3,"id":"shot:core","profileName":"Example profile","completedAt":1700000000000,"metadata":{"notes":"Sweet","rating":4,"dose":18,"yieldOut":36},
+            "record":{"duration":29400,"samples":[]},"recipeName":"Example drink","run":$link,"tags":[],"later":{"keep":true}}"""
+        val run = """{"id":"run:example","recipeId":"recipe:example","recipeName":"Example drink","recipe":{"v":1,"id":"recipe:example","name":"Example drink","createdAt":1,"updatedAt":1,"steps":[
+            {"id":"s_shot0001","kind":"shot","profile":{"type":"profile","id":"p-1","name":"Example profile"}},{"id":"s_steam001","kind":"steam","milkG":130}]},
+            "startedAt":1699999900000,"endedAt":1700000090000,"updatedAt":1700000090000,"status":"complete","endReason":"done","parts":[
+            {"kind":"shot","stepId":"s_shot0001","status":"done","shotId":"shot:core"},{"kind":"steam","stepId":"s_steam001","status":"done","weighedG":130,"ranS":33}]}"""
+        val bridge = HistoryDbBridge.openNow(historyDb, HistoryDbBridge.options(HistoryRole.AUTHORITY))
+        try {
+            bridge.now { it.mergeRuns(listOf(run)); it.upsert(listOf(coffee.crema.core.HistoryRowIn(raw))) }
+        } finally {
+            bridge.now { it.closeAll() }
+        }
+        val s = store()
+        s.boot()
+        fun truth() = coreJson.parseToJsonElement(s.truthRowJsonForTest("shot:core")!!) as kotlinx.serialization.json.JsonObject
+        val before = truth()
+        assertTrue(s.isRecipeRow("shot:core"))
+
+        s.takeOutOfRun("shot:core")
+        assertEquals(kotlinx.serialization.json.JsonObject(before - "run" - "recipeName"), truth())
+        assertEquals(listOf(null, null, "Sweet"), s.row("shot:core")!!.let { listOf(it.run, it.recipeName, it.notes) })
+        assertEquals(listOf("run:example"), s.rows().filter { it.runOnly }.map { coffee.crema.ui.recipes.runIdOf(it.run) })
+        assertFailsWith<coffee.crema.core.HistoryDbException.Refused> { s.takeOutOfRun("shot:core") }
+
+        assertEquals(5, s.editLanded("shot:core") { it.copy(rating = 5) }!!.rating, "still edited while it is out")
+        s.putBackInRun("run:example", "shot:core")
+        assertEquals(before - "metadata", truth() - "metadata")
+        assertEquals(listOf(before["run"], "Example drink", 5), s.row("shot:core")!!.let { listOf(it.run, it.recipeName, it.rating) })
+        assertEquals(listOf("shot:core"), s.rows().map { it.id })
+        s.closeForTest()
+    }
+
     @Test fun `a failure after the copy says done never sends a write back to shots-db`() = runBlocking {
         stage1(shots("ad", 8))
         val old = bytesOfShotsDb()
@@ -953,7 +1060,8 @@ class HistoryFlipTest {
         val b = HistoryDbBridge.openNow(historyDb, HistoryDbBridge.options(HistoryRole.AUTHORITY))
         try {
             val r = b.now { it.get(listOf(id)) }.firstOrNull() ?: return null
-            return (coreJson.parseToJsonElement(r.rowJson) as kotlinx.serialization.json.JsonObject)["notes"]?.toString()?.trim('"')
+            // Whichever shape holds it: the core's (#1262) or the flat one.
+            return HistoryTables(coreJson).decodeRow(r.rowJson).shot.notes
         } finally {
             b.now { it.closeAll() }
         }

@@ -13,7 +13,10 @@ crate-type = ["cdylib", "lib"]
 [dependencies]
 de1-app = { path = "../de1-app" }
 de1-domain = { path = "../de1-domain" }
+# MQTT topics, discovery and commands (#826), as JSON bridges.
+de1-mqtt = { path = "../de1-mqtt" }
 de1-protocol = { path = "../de1-protocol" }
+serde.workspace = true
 serde_json = { workspace = true }
 uniffi = { version = "0.33.0", features = ["cli"] }
 # Relay v4 (spec §3.5): the secure channel, OS entropy for its seeds (the

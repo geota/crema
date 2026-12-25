@@ -111,6 +111,18 @@ fun DevicesGrinderContent(vm: MainViewModel, ui: MainUiState, wide: Boolean, mod
                     }
                     CremaSwitch(ui.grinderInDevices, vm::setGrinderInDevices)
                 }
+                // Grind-by-weight GW3, #861: a bag or recipe pick sets the grinder's preset and speeds.
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Apply bag and recipe settings to the grinder", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Sets the preset and speeds when you pick a bag or a recipe. Undo on Brew.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    CremaSwitch(ui.grinderApplySettings, vm::setGrinderApplySettings)
+                }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Your grinders", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
@@ -355,10 +367,11 @@ private fun GrinderSettings(vm: MainViewModel, ui: MainUiState, g: Grinder, wide
         )
     }
     if (removing) {
+        val text = coffee.crema.ui.confirmText(coffee.crema.core.ConfirmQuestion.RemoveGrinder(g.name))
         CremaConfirmDialog(
-            title = "Remove ${g.name}?",
-            body = "It leaves Devices and the pickers. Shots and bags keep it, and you can restore it from Archived.",
-            confirmLabel = "Remove",
+            title = text.title,
+            body = text.body,
+            confirmLabel = text.confirmLabel,
             action = ConfirmAction.RemoveGrinder,
             onConfirm = { removing = false; vm.archiveGrinder(g.id) },
             onDismiss = { removing = false },

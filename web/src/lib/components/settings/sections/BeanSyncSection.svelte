@@ -256,8 +256,9 @@
 		if (syncing || resyncing) return;
 		if (
 			!(await confirmDialog({
+				title: 'Re-pull every shot?',
 				message:
-					'Re-pull every shot from Visualizer from the beginning? Existing shots are de-duplicated, so this only adds ones missing locally.',
+					'Every shot is pulled from Visualizer again, from the beginning. Existing shots are de-duplicated, so this only adds ones missing here.',
 				confirmLabel: 'Re-pull'
 			}))
 		) {

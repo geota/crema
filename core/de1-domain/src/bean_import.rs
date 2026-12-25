@@ -484,6 +484,7 @@ mod tests {
             grind: grind.into(),
             starred: true,
             family: None,
+            settings: None,
         }])
     }
 
@@ -511,6 +512,7 @@ mod tests {
             grind: grind.into(),
             starred,
             family: None,
+            settings: None,
         }
     }
 

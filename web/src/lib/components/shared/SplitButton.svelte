@@ -1,6 +1,7 @@
 <script lang="ts">
 	import Icon from '#lib/icons/Icon.svelte';
 	import CaretDownIcon from 'phosphor-svelte/lib/CaretDownIcon';
+	import DotsThreeVerticalIcon from 'phosphor-svelte/lib/DotsThreeVerticalIcon';
 	/**
 	 * `SplitButton` — primary action + caret-revealed menu of variants.
 	 *
@@ -56,6 +57,11 @@
 		variant?: 'ghost' | 'primary' | 'danger';
 		/** Slot override for the primary button content. Defaults to icon + label. */
 		primarySlot?: Snippet;
+		/**
+		 * No primary half: one round ⋮ button opens the menu, as a detail
+		 * header's. `caretAriaLabel` names it; `icon` and `onPrimary` are unused.
+		 */
+		menuOnly?: boolean;
 	}
 
 	let {
@@ -70,7 +76,8 @@
 		caretAriaLabel = 'Choose format',
 		disabled = false,
 		variant = 'ghost',
-		primarySlot
+		primarySlot,
+		menuOnly = false
 	}: Props = $props();
 
 	let open = $state(false);
@@ -97,20 +104,23 @@
 	class:sb-sm={size === 'sm'}
 	onclick={(e) => e.stopPropagation()}
 >
-	<button
-		class="sb-btn sb-{variant} sb-main"
-		{disabled}
-		onclick={onPrimary}
-		{title}
-		aria-label={primaryAriaLabel}
-	>
-		{#if primarySlot}{@render primarySlot()}{:else}
-			<Icon cls={icon} aria-hidden="true" />{#if label}<span>{label}</span>{/if}
-		{/if}
-	</button>
+	{#if !menuOnly}
+		<button
+			class="sb-btn sb-{variant} sb-main"
+			{disabled}
+			onclick={onPrimary}
+			{title}
+			aria-label={primaryAriaLabel}
+		>
+			{#if primarySlot}{@render primarySlot()}{:else}
+				<Icon cls={icon} aria-hidden="true" />{#if label}<span>{label}</span>{/if}
+			{/if}
+		</button>
+	{/if}
 	<button
 		bind:this={caretEl}
-		class="sb-btn sb-{variant} sb-caret-btn"
+		class={['sb-btn', `sb-${variant}`, menuOnly ? 'sb-menu-only' : 'sb-caret-btn']}
+		title={menuOnly ? title : undefined}
 		{disabled}
 		onclick={(e) => {
 			e.stopPropagation();
@@ -120,7 +130,11 @@
 		aria-expanded={open}
 		aria-label={caretAriaLabel}
 	>
-		<CaretDownIcon class="sb-caret" aria-hidden="true" />
+		{#if menuOnly}
+			<DotsThreeVerticalIcon weight="bold" aria-hidden="true" />
+		{:else}
+			<CaretDownIcon class="sb-caret" aria-hidden="true" />
+		{/if}
 	</button>
 	{#if open}
 		<div
@@ -240,6 +254,13 @@
 		padding-left: 8px;
 		padding-right: 10px;
 		margin-left: -1px;
+	}
+	/* The ⋮ alone: a round button the height of its pill neighbours. */
+	.sb-menu-only {
+		justify-content: center;
+		width: 32px;
+		padding: 7px 0;
+		border-radius: 50%;
 	}
 	.sb-caret {
 		margin-left: 4px;

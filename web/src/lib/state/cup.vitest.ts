@@ -118,6 +118,37 @@ describe('this cup in the web shell', () => {
 		profiles.setActive(null);
 	});
 
+	it("a recipe's prepared profile is the one a later pick's Undo goes back to", async () => {
+		localStorage.removeItem(CUP_KEY);
+		const { app, core } = await makeApp();
+		const profiles = getProfileStore();
+		await profiles.ensureLoaded();
+		const a = { ...blankProfile(), id: 'prep-a', name: 'A', source: 'custom' as const, yieldOut: 36 };
+		const b = { ...blankProfile(), id: 'prep-b', name: 'B', source: 'custom' as const, yieldOut: 38 };
+		const c = { ...blankProfile(), id: 'prep-c', name: 'C', source: 'custom' as const, yieldOut: 42 };
+		for (const p of [a, b, c]) profiles.save(p);
+		profiles.onActivate = (p) => void app.setDesiredProfile(p);
+		profiles.setActive(a.id);
+		await until('A is desired', () => app.resolvedCup?.yieldG.value === 36);
+		// A recipe's Shot step on B (§3.6): the core adopts B and stores the key.
+		await core.setDesiredProfile(b as never, 0);
+		(app as unknown as { applyCoreOutput(o: unknown): void }).applyCoreOutput({ events: [{ type: 'StoreSelection', content: { stored: { activeProfileId: b.id } } }], commands: [] });
+		expect(profiles.activeId).toBe(b.id);
+		await app.refreshCup();
+		await app.setCupValue(CupField.Yield, 40);
+		const before = getToasts().length;
+		profiles.setActive(c.id);
+		await until('the pick message', () => getToasts().length > before);
+		const t = getToasts()[getToasts().length - 1];
+		expect(t.action?.label).toBe('Undo');
+		t.action!.run();
+		await until('B again, with this cup back', () => app.resolvedCup?.yieldG.from === 'cup');
+		expect(profiles.activeId).toBe(b.id);
+		expect(app.resolvedCup?.yieldG.value).toBe(40);
+		profiles.onActivate = undefined;
+		profiles.setActive(null);
+	});
+
 	it('kept_shot_shows_reset_line_and_clears_italics', async () => {
 		localStorage.removeItem(CUP_KEY);
 		const { app, core } = await makeApp();

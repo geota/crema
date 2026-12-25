@@ -61,7 +61,7 @@ class MainViewModelSmokeTest {
         val vm = build(store)
         VmHarness.idle()
 
-        assertEquals("normal", vm.ui.value.proxyRole)
+        assertEquals("normal", vm.ui.value.multiDevice.proxyRole)
         assertEquals("normal", VmHarness.proxyController(vm).state.value.role)
         assertNull(VmHarness.proxyController(vm).relayHub, "a normal device runs no relay")
 
@@ -82,7 +82,7 @@ class MainViewModelSmokeTest {
         VmHarness.idleUntil("the LAN relay to listen") { VmHarness.log(vm).any { listening.containsMatchIn(it) } }
         val port = VmHarness.log(vm).firstNotNullOf { listening.find(it) }.groupValues[1].toInt()
         // The UI's copy of the role arrives with the async prefs load.
-        VmHarness.idleUntil("the prefs load to reach the UI") { vm.ui.value.proxyRole == "primary" }
+        VmHarness.idleUntil("the prefs load to reach the UI") { vm.ui.value.multiDevice.proxyRole == "primary" }
 
         VmHarness.end(store)
         // Clearing the VM stops the relay: its port can be bound again.
@@ -109,7 +109,7 @@ class MainViewModelSmokeTest {
             assertNull(controller.relayHub, "a secondary runs no relay")
 
             VmHarness.idleUntil("the remote's resume to be admitted") { hub.firstLink.isCompleted }
-            VmHarness.idleUntil("the prefs load to reach the UI") { vm.ui.value.proxyRole == "secondary" }
+            VmHarness.idleUntil("the prefs load to reach the UI") { vm.ui.value.multiDevice.proxyRole == "secondary" }
 
             store.clear()
             // Clearing the VM disposes the mirror link: its session ends.

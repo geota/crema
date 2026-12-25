@@ -41,15 +41,20 @@ fn samples() -> Vec<(&'static str, Frame)> {
             state: s("CONNECTED"),
         },
     ];
-    let welcome = |roster, scope: &str| Frame::Welcome {
+    let welcome = |roster, scope: &str, t| Frame::Welcome {
         primary_name: s("Kitchen tablet"),
         authority: s("primary"),
         roster,
         scope: s(scope),
+        t,
     };
     vec![
-        ("welcome", welcome(roster.clone(), "control")),
-        ("welcome.mirror", welcome(vec![], "mirror")),
+        ("welcome", welcome(roster.clone(), "control", None)),
+        ("welcome.mirror", welcome(vec![], "mirror", None)),
+        (
+            "welcome.hub-time",
+            welcome(vec![], "control", Some(123_456_789)),
+        ),
         ("roster", Frame::Roster { devices: roster }),
         (
             "attach",
@@ -215,6 +220,22 @@ fn samples() -> Vec<(&'static str, Frame)> {
             Frame::DoseFollow {
                 json: s(
                     r#"{"rev":9,"doseFollow":{"status":"Captured","doseG":18.2,"liveG":18.2,"scaleName":"Lunar","capturedAtMs":1796000000000,"aboveRange":false},"doseScale":{"connected":true,"name":"Lunar"}}"#,
+                ),
+            },
+        ),
+        (
+            "milkProbe",
+            Frame::MilkProbe {
+                json: s(
+                    r#"{"rev":10,"milkProbe":{"status":"Armed","source":"DecentTemp","milkC":42.0,"targetC":60.0,"path":"App","firmwarePending":false}}"#,
+                ),
+            },
+        ),
+        (
+            "vessels",
+            Frame::Vessels {
+                json: s(
+                    r#"{"rev":11,"vessels":{"cup":{"container":{"id":"container:jug","name":"Small jug","emptyG":226.0,"capacityG":350.0,"shape":"jug","usualScale":"cup","usualContents":"milk","createdAt":1,"updatedAt":1},"otherNames":["Mug"],"unrecognised":false,"anySaved":true,"offsetG":-226.0,"measure":{"scale":"cup","contents":"milk","stepG":150.5,"vesselTotalG":150.5,"scaleZeroG":0.0,"ledger":[]}}}}"#,
                 ),
             },
         ),

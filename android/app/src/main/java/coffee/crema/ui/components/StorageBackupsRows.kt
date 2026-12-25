@@ -68,11 +68,8 @@ fun StorageBackupsRows(vm: MainViewModel, ui: MainUiState, ds: DriveSync.UiState
                 val keep = id.toInt()
                 val doomed = vm.bleSessionsOverLimit(keep)
                 if (doomed > 0) {
-                    pending = PendingLimit(
-                        ConfirmAction.DeleteCaptures,
-                        "Delete $doomed raw capture${if (doomed == 1) "" else "s"}?",
-                        "This deletes the raw captures of $doomed older BLE session${if (doomed == 1) "" else "s"} now. They can't be rebuilt; the shots and their curves stay. Sessions holding a pinned shot keep theirs.",
-                    ) { vm.setBleSessionsKeep(keep) }
+                    val text = coffee.crema.ui.confirmText(coffee.crema.core.ConfirmQuestion.DeleteCaptures(doomed.toUInt()))
+                    pending = PendingLimit(ConfirmAction.DeleteCaptures, text.title, text.body, text.confirmLabel) { vm.setBleSessionsKeep(keep) }
                 } else {
                     vm.setBleSessionsKeep(keep)
                 }
@@ -98,11 +95,8 @@ fun StorageBackupsRows(vm: MainViewModel, ui: MainUiState, ds: DriveSync.UiState
                     } else {
                         scope.launch {
                             val doomed = vm.driveCopiesOverLimit(next)
-                            pending = PendingLimit(
-                                ConfirmAction.DeleteDriveCopies,
-                                "Keep $next automatic cop${if (next == 1) "y" else "ies"}?",
-                                copiesPreviewBody(next, doomed),
-                            ) { vm.setDriveCopiesKeep(next) }
+                            val text = coffee.crema.ui.driveCopiesText(next, doomed)
+                            pending = PendingLimit(ConfirmAction.DeleteDriveCopies, text.title, text.body, text.confirmLabel) { vm.setDriveCopiesKeep(next) }
                         }
                     }
                 },
@@ -147,23 +141,12 @@ fun StorageBackupsRows(vm: MainViewModel, ui: MainUiState, ds: DriveSync.UiState
         CremaConfirmDialog(
             title = p.title,
             body = p.body,
-            confirmLabel = "Delete",
+            confirmLabel = p.confirmLabel,
             action = p.action,
             onConfirm = { p.apply(); pending = null },
             onDismiss = { pending = null },
         )
     }
-}
-
-/**
- * What lowering the Drive copies to [next] deletes, from [doomed], the copies
- * today's listing puts past it (null when Drive couldn't be listed). The next
- * backup adds a copy, which can push one more out, so a count is "at least".
- */
-internal fun copiesPreviewBody(next: Int, doomed: Int?): String = when (doomed) {
-    null -> "Older automatic copies past $next are deleted at the next backup. Drive couldn't be listed to count them."
-    0 -> "Later backups keep $next; the next one may delete the oldest automatic copy. Deleted copies go to Drive's trash, where they stay 30 days."
-    else -> "The next backup deletes at least $doomed older automatic cop${if (doomed == 1) "y" else "ies"} from Drive. They go to Drive's trash, where they stay 30 days."
 }
 
 /** A read-only value, as a settings row's trailing text. */
@@ -177,7 +160,7 @@ private fun ValueText(text: String) {
 }
 
 /** A lower limit waiting for the user's OK. */
-private class PendingLimit(val action: ConfirmAction, val title: String, val body: String, val apply: () -> Unit)
+private class PendingLimit(val action: ConfirmAction, val title: String, val body: String, val confirmLabel: String, val apply: () -> Unit)
 
 private fun sessionsLabel(keep: Int): String = when (keep) {
     BleSessionRecorder.SESSIONS_OFF -> "Off"

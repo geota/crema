@@ -35,6 +35,13 @@
 //!   following) or its state is not known yet — after a drop, until this
 //!   connection's first `StateInfo`: the upload waits for Idle / Sleep
 //!   (Decenza `uploadCurrentProfile` blocks active phases the same way).
+//! - **Waking.** Nothing is uploaded while a wake Crema sent is still going
+//!   ([`CremaCore::waking_until`], #768): until the DE1 reports awake, or the
+//!   wake's own wait runs out. Decenza saw a DE1 not take a profile sent into
+//!   its own wake, so its connect upload waits for the DE1 to be awake
+//!   (`f38c7ffb`); a pick waits here too. With no wake on its way a sleeping
+//!   DE1 still takes its profile. A shot start waits with it, well inside
+//!   [`START_UPLOAD_TIMEOUT`](crate::shot_start::START_UPLOAD_TIMEOUT).
 //! - **A drop ends the upload.** An upload running when the link drops
 //!   cannot finish, so [`CremaCore::de1_link_lost`] fails it at once
 //!   (`Aborted`, ignored by the sync as an older generation's) and the
@@ -113,6 +120,18 @@ struct Desired {
     fingerprint: String,
 }
 
+impl Desired {
+    fn new(profile: &CremaProfile, qc: &CupChanges) -> Self {
+        let qc = de1_domain::normalize_cup_changes(profile, qc);
+        Self {
+            fingerprint: de1_domain::effective_profile_fingerprint(profile, &qc)
+                .unwrap_or_default(),
+            profile: profile.clone(),
+            qc,
+        }
+    }
+}
+
 /// Which sync upload an upload is: carried on the core's in-flight upload so
 /// its completion or failure is attributed to the generation that sent it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,6 +158,11 @@ pub(crate) struct ProfileSync {
     rejected: Option<String>,
     /// A changed desired profile uploads no sooner than this.
     settle_at: Option<Duration>,
+    /// The fingerprint a resume put back with nobody there (a recipe step's
+    /// layered body, M10): while it is the desired one it isn't uploaded,
+    /// a resend or a reconnect included. A changed desired fingerprint or
+    /// a start lifts it.
+    quiet: Option<String>,
 }
 
 /// How long a changed desired profile rests before it uploads: de1app's 0.5 s
@@ -169,11 +193,19 @@ impl ProfileSync {
         self.desired.as_ref().map(|d| (&d.profile, &d.qc))
     }
 
+    /// The desired effective profile's fingerprint.
+    pub(crate) fn desired_fingerprint(&self) -> Option<&str> {
+        self.desired.as_ref().map(|d| d.fingerprint.as_str())
+    }
+
     /// A new desired profile at `now`. A changed fingerprint starts a fresh
     /// attempt count (reaprime `_onChange`) and waits [`DESIRED_SETTLE`].
     fn set_desired(&mut self, desired: Option<Desired>, now: Duration) {
         let changed = self.desired.as_ref().map(|d| &d.fingerprint)
             != desired.as_ref().map(|d| &d.fingerprint);
+        if self.quiet.as_ref() != desired.as_ref().map(|d| &d.fingerprint) {
+            self.quiet = None;
+        }
         self.desired = desired;
         if changed {
             self.attempt = 0;
@@ -181,6 +213,32 @@ impl ProfileSync {
             self.rejected = None;
             self.settle_at = Some(now + DESIRED_SETTLE);
         }
+    }
+
+    /// `fingerprint` was put back with nobody there: it uploads nothing
+    /// while it is desired (see [`quiet`](Self::quiet)).
+    fn quiet(&mut self, fingerprint: String) {
+        self.quiet = Some(fingerprint);
+    }
+
+    /// The desired profile's values changed with nobody there: it holds
+    /// them for the stop targets and the next start, and uploads nothing
+    /// while they stay (see [`quiet`](Self::quiet)).
+    fn restore_desired(&mut self, desired: Desired) {
+        self.quiet = Some(desired.fingerprint.clone());
+        if self.desired.as_ref().map(|d| &d.fingerprint) == Some(&desired.fingerprint) {
+            return;
+        }
+        self.desired = Some(desired);
+        self.attempt = 0;
+        self.retry_at = None;
+        self.rejected = None;
+        self.settle_at = None;
+    }
+
+    /// The user acted (a start or a pick): a restored desired profile may upload.
+    pub(crate) fn attended(&mut self) {
+        self.quiet = None;
     }
 
     /// Upload without waiting for the settle: a shot start.
@@ -203,6 +261,17 @@ impl ProfileSync {
             .flatten()
             .filter(|at| pending && *at > now)
             .min()
+    }
+
+    /// The desired profile is still to go out on this settled link.
+    fn waiting(&self, link: LinkSession) -> bool {
+        link.settled
+            && self.in_flight.is_none()
+            && self.desired.as_ref().is_some_and(|desired| {
+                [&self.quiet, &self.last_pushed, &self.rejected]
+                    .iter()
+                    .all(|f| f.as_ref() != Some(&desired.fingerprint))
+            })
     }
 
     /// The link is gone: a new generation. Returns whether a raised warning
@@ -231,6 +300,7 @@ impl ProfileSync {
         let due = link.settled
             && link.state_seen
             && ready
+            && self.quiet.as_ref() != Some(&desired.fingerprint)
             && self.in_flight.is_none()
             && self.last_pushed.as_ref() != Some(&desired.fingerprint)
             && self.rejected.as_ref() != Some(&desired.fingerprint)
@@ -249,6 +319,7 @@ impl ProfileSync {
         };
         self.in_flight.is_some()
             || (link.settled
+                && self.quiet.as_ref() != Some(&desired.fingerprint)
                 && self.attempt == 0
                 && self.retry_at.is_none()
                 && self.last_pushed.as_ref() != Some(&desired.fingerprint)
@@ -328,6 +399,21 @@ fn idle_enough(state: MachineState) -> bool {
     )
 }
 
+/// Who changes the desired profile.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum DesiredFrom<'a> {
+    /// The shell picked (or re-sent) it, or a start runs it: another profile
+    /// may end this cup. `saved` is the saved profile the
+    /// shell sent with it, which comes back when a recipe's values come off;
+    /// `None` when the core took the body from its own state, where a
+    /// recipe step's values may be in it.
+    Pick { saved: Option<&'a CremaProfile> },
+    /// The cup's own refresh re-adopts what is desired: never a pick, so a
+    /// cup an Undo restored on another profile isn't ended by the profile
+    /// still desired (#740).
+    Refresh,
+}
+
 impl CremaCore {
     /// Tell the core which profile the DE1 should hold: the library
     /// `profile` (`None` = no active profile) with the Quick Controls
@@ -361,7 +447,7 @@ impl CremaCore {
     }
 
     /// [`set_desired_profile`](Self::set_desired_profile), with or without
-    /// the [`DESIRED_SETTLE`] wait: a shot start uploads at once.
+    /// the [`DESIRED_SETTLE`] wait. `profile` is the shell's saved one.
     pub(crate) fn set_desired_profile_settling(
         &mut self,
         profile: Option<&CremaProfile>,
@@ -369,32 +455,52 @@ impl CremaCore {
         now: Duration,
         settle: bool,
     ) -> CoreOutput {
-        self.set_desired_profile_as(profile, qc, now, settle, true)
+        self.set_desired_profile_as(
+            profile,
+            qc,
+            now,
+            settle,
+            DesiredFrom::Pick { saved: profile },
+        )
     }
 
-    /// [`set_desired_profile_settling`](Self::set_desired_profile_settling);
-    /// `pick`: the shell picked (or re-sent) `profile`, which may end this
-    /// cup. The cup's own refresh re-adopts the desired profile without
-    /// `pick`, so a cup an Undo restored on another profile isn't ended by
-    /// the profile still desired (#740).
+    /// [`set_desired_profile_settling`](Self::set_desired_profile_settling),
+    /// for whoever `from` says.
     pub(crate) fn set_desired_profile_as(
         &mut self,
         profile: Option<&CremaProfile>,
         qc: &CupChanges,
         now: Duration,
         settle: bool,
-        pick: bool,
+        from: DesiredFrom<'_>,
     ) -> CoreOutput {
         self.clock = self.clock.max(now);
         let mut out = CoreOutput::default();
+        // A recipe Shot step due now is prepared first, so this change
+        // comes after it; the drive below says what both changed.
+        self.prepare_recipe_shot(&mut out);
+        let profile = if let DesiredFrom::Pick { saved } = from {
+            // A recipe keeps its prepared step's body, whatever is sent: a
+            // pick leaves it first (`shot_prepare`).
+            self.recipe_desired(profile, saved)
+        } else {
+            // The cup's own refresh re-adopts what is desired now (the
+            // prepare may just have changed it), and is never a pick.
+            self.profile_sync
+                .desired_profile()
+                .map(|(p, _)| p.clone())
+                .or_else(|| profile.cloned())
+        };
+        let profile = profile.as_ref();
         // This cup (#659): another profile ends it, a maintenance one sets it
         // aside; its changes go over the shell's Quick Controls.
         self.user_session.shell_qc = *qc;
-        if pick {
+        if matches!(from, DesiredFrom::Pick { .. }) {
             self.cup_profile_picked(profile, &mut out);
         }
         let qc = self.cup_qc(profile);
         self.adopt_desired_profile(profile, &qc);
+        self.drive_recipe_prepare(&mut out);
         if !settle {
             self.profile_sync.settle_now();
         }
@@ -418,14 +524,7 @@ impl CremaCore {
         profile: Option<&CremaProfile>,
         qc: &CupChanges,
     ) {
-        let desired = profile.map(|p| {
-            let qc = de1_domain::normalize_cup_changes(p, qc);
-            Desired {
-                fingerprint: de1_domain::effective_profile_fingerprint(p, &qc).unwrap_or_default(),
-                profile: p.clone(),
-                qc,
-            }
-        });
+        let desired = profile.map(|p| Desired::new(p, qc));
         let new_id = desired.as_ref().map(|d| d.profile.id.clone());
         let old_id = self
             .profile_sync
@@ -453,6 +552,21 @@ impl CremaCore {
             self.user_session.weight_target_disabled = false;
         }
         self.profile_sync.set_desired(desired, self.clock);
+        self.refresh_auto_stop_targets();
+    }
+
+    /// `profile` with `qc` as the desired profile, uploading nothing until
+    /// a changed desired profile or a start (a resume, M10): the stop
+    /// targets follow.
+    pub(crate) fn restore_desired_profile(&mut self, profile: &CremaProfile, qc: &CupChanges) {
+        let desired = Desired::new(profile, qc);
+        if self.profile_sync.desired.is_none() {
+            // Nothing desired yet: the shell's send of this profile, at
+            // startup or a reconnect, is not a change.
+            self.profile_sync.quiet(desired.fingerprint);
+            return;
+        }
+        self.profile_sync.restore_desired(desired);
         self.refresh_auto_stop_targets();
     }
 
@@ -522,6 +636,19 @@ impl CremaCore {
         self.profile_sync.upload_owed(self.link)
     }
 
+    /// When the core needs a tick for the desired profile's upload: its
+    /// settle or retry, but no sooner than a wake on its way can end
+    /// ([`waking_until`](Self::waking_until)).
+    pub(crate) fn profile_upload_deadline(&self) -> Option<Duration> {
+        let own = self.profile_sync.upload_deadline(self.clock);
+        match self.waking_until() {
+            Some(until) if self.profile_sync.waiting(self.link) => {
+                Some(own.map_or(until, |at| at.max(until)))
+            }
+            _ => own,
+        }
+    }
+
     /// The profile sync's state — whether the DE1 holds the desired profile,
     /// an upload is running or a retry is waiting.
     pub fn profile_sync_status(&self) -> ProfileSyncStatus {
@@ -531,6 +658,7 @@ impl CremaCore {
     /// The link is gone (a drop or a teardown): a new link generation for
     /// both syncs (see the module docs and [`crate::packet_sync`]).
     pub(crate) fn link_lost_session(&mut self, out: &mut CoreOutput) {
+        self.power_link_lost();
         self.link.generation = self.link.generation.wrapping_add(1);
         self.link.settled = false;
         self.link.state_seen = false;
@@ -569,6 +697,10 @@ impl CremaCore {
             self.profile_sync.settled();
         }
         self.drive_profile_sync(out);
+        // Held by a wake sent before the settings: a tick for when it ends.
+        if self.waking_until().is_some() {
+            self.emit_wake(out);
+        }
     }
 
     /// Any upload is starting: what the DE1 holds is changing. A running sync
@@ -654,6 +786,8 @@ impl CremaCore {
             && !self.request_held()
             // A start past its sync stage is flushing or requesting Espresso.
             && !self.start_past_sync()
+            // A wake Crema sent is still going (#768).
+            && self.waking_until().is_none()
             && self.last_state.is_some_and(|s| idle_enough(s.state));
         let Some(desired) = self.profile_sync.due(self.clock, ready, self.link) else {
             return;

@@ -28,6 +28,8 @@
 	import YieldRatioStepper from './YieldRatioStepper.svelte';
 	import BrewTempStepper from './BrewTempStepper.svelte';
 	import SteamStepper from './SteamStepper.svelte';
+	import type { CupSteam } from '#lib/steam/cup-steam.js';
+	import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
 	import WaterStepper from './WaterStepper.svelte';
 	import PreinfFlushStepper from './PreinfFlushStepper.svelte';
 	import { getSettingsStore } from '#lib/settings/index.js';
@@ -61,7 +63,9 @@
 		doseInfo = null,
 		onDoseAction,
 		onSaveAsNew,
-		onToggleSteamEco
+		onSaveToProfile,
+		onToggleSteamEco,
+		steamCup = null
 	}: {
 		/** The shared Quick Sheet parameter store. */
 		params: BrewParamState;
@@ -125,15 +129,24 @@
 		onDoseAction?: (kind: DoseAction) => void;
 		/** "Save as new…": set when Save would update a custom profile in place. */
 		onSaveAsNew?: () => void;
+		/** The armed recipe's Save, to the profile instead (#1390); absent = not offered. */
+		onSaveToProfile?: () => void;
 		/**
 		 * Toggle steam eco mode. Parent owns the `settings.set` +
 		 * `app.applySteamEcoMode` pair so the BLE write fires at the
 		 * action site.
 		 */
 		onToggleSteamEco: (enabled: boolean) => void;
+		/** The recipe's Steam step the Steam card sets for this cup (#1207). */
+		steamCup?: CupSteam | null;
 	} = $props();
 
 	const p = $derived(params.current);
+	/** Quick Controls makes way for the calibration sheet (#848). */
+	function calibrateSteam(): void {
+		onClose();
+		void getSteamMilkStore().openSheet();
+	}
 
 	/*
 	 * Dialog behaviour (cohort review 07 #2, #3). While closed the sheet and
@@ -211,6 +224,9 @@
 			{#if onSaveAsNew}
 				<button class="qsheet-cta" onclick={onSaveAsNew}>Save as new…</button>
 			{/if}
+			{#if onSaveToProfile}
+				<button class="qsheet-cta" onclick={onSaveToProfile}>Save to profile instead…</button>
+			{/if}
 			{#if onSave}
 				<button class="qsheet-cta" onclick={onSave} disabled={!saveEnabled}>
 					<BookmarkSimpleIcon aria-hidden="true" /> {saveLabel}{#if saveIncludesGrind}<span class="qsave-dot" aria-hidden="true"></span><span class="qsave-sr">, includes the grind</span>{/if}
@@ -240,7 +256,7 @@
 		<DoseGrindStepper {params} grind={grindInfo} dose={doseInfo} {onDoseAction} />
 		<YieldRatioStepper {params} dotOn={yieldTargetOn} onDot={onToggleYieldTarget} />
 		<BrewTempStepper {params} />
-		<SteamStepper {params} />
+		<SteamStepper {params} onCalibrate={calibrateSteam} cup={steamCup} />
 		<WaterStepper {params} />
 		<PreinfFlushStepper {params} />
 	</div>

@@ -379,6 +379,20 @@ describe('ShotSync.patchEditedShot — pending-only PATCHes', () => {
 		expect(patchBodies(calls).map((b) => b.barista)).toEqual(['', 'Ana']);
 	});
 
+	it('an extraction edit sends the TDS and extraction only, on a free account too; cleared, both empty (#767)', async () => {
+		setPremium(false);
+		const { layer, calls } = mkHttp(() => ({ ok: true, json: {} }));
+		const measured = { rating: 4, dose: 18, tds: 9.35, extractionYield: 19.84 };
+		await editAndPush(edited({ metadata: measured } as Partial<StoredShot>), layer, 'extraction');
+		expect(pendingEdit('s1')).toBeUndefined();
+		await editAndPush(edited({ metadata: { rating: 4 } } as Partial<StoredShot>), layer, 'extraction');
+		await editAndPush(edited({ metadata: measured } as Partial<StoredShot>), layer);
+		const [sent, cleared, journal] = patchBodies(calls);
+		expect(sent).toEqual({ drink_tds: '9.35', drink_ey: '19.84' });
+		expect(cleared).toEqual({ drink_tds: '', drink_ey: '' });
+		expect(journal).not.toHaveProperty('drink_tds');
+	});
+
 	it('rating_patch_sends_no_tags: a rating edit sends the journal, not the tags or the barista', async () => {
 		setPremium(true);
 		const { layer, calls } = mkHttp(() => ({ ok: true, json: {} }));
@@ -650,7 +664,6 @@ describe('ShotSync pull merges through the core', () => {
 			get: (id: string) => shots.find((x) => x.id === id),
 			bindVisualizerId: vi.fn(),
 			insertPulled: vi.fn(),
-			seriesPending: () => false,
 			applyRemote: (id: string, patch: Record<string, unknown>) => {
 				applied.push([id, patch]);
 				const s = shots.find((x) => x.id === id)!;
@@ -756,7 +769,6 @@ describe('ShotSync: an offline barista clear survives the next pull (V3 #6, V2 P
 			get: (id: string) => (id === shot.id ? shot : undefined),
 			bindVisualizerId: vi.fn(),
 			insertPulled: vi.fn(),
-			seriesPending: () => false,
 			applyRemote: filled
 		} as unknown as HistoryStore;
 		return { shot, history, filled };

@@ -106,7 +106,7 @@ describe('ProfileEditor leave guard (FINAL S6)', () => {
 			title: 'Discard unsaved changes?',
 			message: 'Your edits haven’t been saved.',
 			confirmLabel: 'Discard',
-			cancelLabel: 'Cancel',
+			cancelLabel: 'Keep editing',
 			danger: false
 		});
 		d!.resolve(true);
@@ -114,6 +114,18 @@ describe('ProfileEditor leave guard (FINAL S6)', () => {
 		await tick();
 		await tick();
 		expect(nav.goto).toHaveBeenCalledWith(away.to.url);
+	});
+
+	it('an edit put back is nothing to lose, as in every other editor (#602)', async () => {
+		const target = await mountEditor();
+		edit(target);
+		expect(leave().cancel).toHaveBeenCalled();
+		const d = getActiveDialog()!;
+		d.resolve(false);
+		dismissConfirm(d.options);
+		(target.querySelector('button[aria-label="Decrease Brew temp"]') as HTMLButtonElement).click();
+		flushSync();
+		expect(leave().cancel, 'back to what was opened').not.toHaveBeenCalled();
 	});
 
 	it("closing the tab with unsaved changes gets the browser's prompt", async () => {
@@ -142,7 +154,7 @@ describe('ProfileEditor leave guard (FINAL S6)', () => {
 			title: 'Discard unsaved changes?',
 			message: 'Your edits haven’t been saved.',
 			confirmLabel: 'Discard',
-			cancelLabel: 'Cancel',
+			cancelLabel: 'Keep editing',
 			danger: false
 		});
 		resolveActive(false);
@@ -173,7 +185,7 @@ describe('ProfileEditor leave guard (FINAL S6)', () => {
 			title: 'Discard unsaved changes?',
 			message: 'Your edits haven’t been saved.',
 			confirmLabel: 'Discard',
-			cancelLabel: 'Cancel',
+			cancelLabel: 'Keep editing',
 			danger: false
 		});
 		d!.resolve(true);
@@ -321,7 +333,7 @@ describe('ProfileEditor writes nothing before Save (#649)', () => {
 			title: 'Discard unsaved changes?',
 			message: 'Your edits haven’t been saved.',
 			confirmLabel: 'Discard',
-			cancelLabel: 'Cancel',
+			cancelLabel: 'Keep editing',
 			danger: false
 		});
 		d!.resolve(true);
@@ -422,5 +434,29 @@ describe('ProfileEditor Save loads by where it was opened (#646, #611)', () => {
 		getCremaUiState().patch({ shotInProgress: false });
 		offer!.action!.run();
 		expect(store.activeId).toBe(saved.id);
+	});
+
+	it('from Brew on the recipe boot: the core refuses the load, and the message says what to finish', async () => {
+		const store = getProfileStore();
+		await store.ensureLoaded();
+		const before = store.all.find((p) => p.source === 'builtin')!.id;
+		store.setActive(before);
+		const { createBootedApp, resetAppBootForTest } = await import('#lib/state/app-boot.svelte.js');
+		const verdict = { kind: 'refused', content: { reason: 'steam', message: 'Finish steaming first' } };
+		await createBootedApp(null, {
+			enabled: true,
+			history: async () => ({ client: {}, choice: { stage: 2 } }),
+			recipes: async () => ({ localRecipeView: null, commitPick: () => verdict }) as never,
+			facade: async () => {
+				throw new Error('not the facade');
+			}
+		});
+		try {
+			await saveNewFrom('http://localhost/profiles/new?from=brew', 'While steaming');
+			expect(store.activeId).toBe(before);
+			expect(await loadNowToast('Saved “While steaming” · Finish steaming first')).toBeDefined();
+		} finally {
+			resetAppBootForTest();
+		}
 	});
 });

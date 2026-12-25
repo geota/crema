@@ -1,5 +1,9 @@
 package coffee.crema.ui
 
+import coffee.crema.ble.BleTransport
+import coffee.crema.ble.De1BleManager
+import coffee.crema.ble.ScaleBleManager
+import coffee.crema.ble.proxy.DeviceInfo
 import coffee.crema.ble.proxy.Peer
 
 /*
@@ -39,34 +43,54 @@ internal fun remoteStatusLine(
  *  snapshots), else the name it had when this device paired with the hub at
  *  the address it dials, else that address. */
 internal fun MainUiState.remoteHubLabel(): String =
-    mirroringPrimaryName.ifBlank {
-        pairedHubs.firstOrNull { !it.superseded && it.host == proxyPrimaryHost }?.name ?: proxyPrimaryHost.ifBlank { "the hub" }
+    multiDevice.mirroringPrimaryName.ifBlank {
+        multiDevice.pairedHubs.firstOrNull { !it.superseded && it.host == multiDevice.proxyPrimaryHost }?.name ?: multiDevice.proxyPrimaryHost.ifBlank { "the hub" }
     }
 
 /** The status line while this device is a remote, else null. Relay v4: a
  *  remote whose keys couldn't be read, or that must pair again after the
  *  upgrade, doesn't dial and says why (spec §6.3, §6.4). */
 internal fun MainUiState.remoteStatus(): String? = when {
-    proxyRole != "secondary" -> null
-    relayKeysUnavailable -> keysUnavailableCopy(relayKeysDamaged)
-    relayNeedsRepair -> upgradeRemote(remoteHubLabel())
-    else -> remoteStatusLine(remoteHubLabel(), mirrorReconnecting, remoteHubHasMachine, mirrorViewOnly, refindGaveUp, hubStoppedHosting, remoteConnecting)
+    multiDevice.proxyRole != "secondary" -> null
+    multiDevice.relayKeysUnavailable -> keysUnavailableCopy(multiDevice.relayKeysDamaged)
+    multiDevice.relayNeedsRepair -> upgradeRemote(remoteHubLabel())
+    else -> remoteStatusLine(remoteHubLabel(), multiDevice.mirrorReconnecting, multiDevice.remoteHubHasMachine, multiDevice.mirrorViewOnly, multiDevice.refindGaveUp, multiDevice.hubStoppedHosting, multiDevice.remoteConnecting)
 }
 
 /** The phone Brew card's cue beside its readiness badge while this device is
  *  a remote: the same words as the status line, so it never says "Connected
- *  through" while the banner says the hub has no machine. */
-internal fun MainUiState.remoteBrewCue(): String? = remoteStatus()?.let { "· $it" }
+ *  through" while the banner says the hub has no machine. Nor beside "Not
+ *  connected": with no DE1 link here ([connected] false) while the hub has
+ *  the machine (attaching, or disconnected on this device), there is no cue. */
+internal fun MainUiState.remoteBrewCue(connected: Boolean): String? {
+    val hubHasIt = !multiDevice.mirrorReconnecting && !multiDevice.remoteConnecting && multiDevice.remoteHubHasMachine
+    return if (!connected && hubHasIt) null else remoteStatus()?.let { "· $it" }
+}
+
+/** The hub's DE1 as its roster lists it: a hub keeps the address while it
+ *  looks for a DE1 it lost, so the link's state says whether it has it.
+ *  FAILED, not CONNECTING, so a remote can't miss the drop. */
+internal fun hubDe1(address: String, state: De1BleManager.State): DeviceInfo {
+    val up = state == De1BleManager.State.DISCOVERING || state == De1BleManager.State.SUBSCRIBING || state == De1BleManager.State.READY
+    return DeviceInfo(address, "DE1", "de1", (if (up) BleTransport.ConnState.CONNECTED else BleTransport.ConnState.FAILED).name)
+}
+
+/** The hub's cup scale as its roster lists it, as [hubDe1]. A remote attaches it when it
+ *  turns CONNECTED: its attach needs no read, so a lost scale would show as connected. */
+internal fun hubScale(address: String, name: String?, state: ScaleBleManager.State): DeviceInfo {
+    val up = state == ScaleBleManager.State.DISCOVERING || state == ScaleBleManager.State.SUBSCRIBING || state == ScaleBleManager.State.READY
+    return DeviceInfo(address, name ?: "Scale", "scale", (if (up) BleTransport.ConnState.CONNECTED else BleTransport.ConnState.FAILED).name)
+}
 
 /** A remote may connect the machine itself when its hub is unreachable, no
  *  longer holds the DE1, or couldn't be verified. */
 internal fun MainUiState.canConnectDirectly(): Boolean =
-    proxyRole == "secondary" && (mirrorReconnecting || !remoteHubHasMachine || refindGaveUp)
+    multiDevice.proxyRole == "secondary" && (multiDevice.mirrorReconnecting || !multiDevice.remoteHubHasMachine || multiDevice.refindGaveUp)
 
 /** Why Hub mode can't be turned on here, or null: this device is a remote
  *  and its hub, which proved the pairing this device holds, has the DE1. */
 internal fun MainUiState.hubModeBlockedReason(): String? =
-    if (proxyRole == "secondary" && !mirrorReconnecting && remoteHubHasMachine) {
+    if (multiDevice.proxyRole == "secondary" && !multiDevice.mirrorReconnecting && multiDevice.remoteHubHasMachine) {
         "Turn off hub mode on ${remoteHubLabel()} first"
     } else {
         null
@@ -82,7 +106,7 @@ internal fun MainUiState.hubModeBlockedReason(): String? =
  */
 internal fun MainUiState.isVerifiedHub(peer: Peer): Boolean {
     val kid = peer.kid
-    return pairedHubs.any { pin -> !pin.superseded && if (kid != null) pin.id.startsWith(kid) else pin.host == peer.host }
+    return multiDevice.pairedHubs.any { pin -> !pin.superseded && if (kid != null) pin.id.startsWith(kid) else pin.host == peer.host }
 }
 
 /** A hub's picker line: "Paired", or unverified, and "Needs a Crema update"
@@ -96,7 +120,7 @@ internal fun MainUiState.pickerLine(peer: Peer): String = when {
 /** A remote offers Pair again when it must pair before it dials: after the
  *  upgrade, or once its hub couldn't be verified (spec §6.3, §6.4). */
 internal fun MainUiState.canPairAgain(): Boolean =
-    proxyRole == "secondary" && !relayKeysUnavailable && (relayNeedsRepair || (mirrorReconnecting && refindGaveUp))
+    multiDevice.proxyRole == "secondary" && !multiDevice.relayKeysUnavailable && (multiDevice.relayNeedsRepair || (multiDevice.mirrorReconnecting && multiDevice.refindGaveUp))
 
 /**
  * The advice on a normal device while a discovered hub says it holds the DE1,
@@ -105,8 +129,8 @@ internal fun MainUiState.canPairAgain(): Boolean =
  * any other is "a device on this network".
  */
 internal fun MainUiState.discoveredHubWarning(): String? {
-    if (proxyRole != "normal") return null
-    val hub = hubHoldingMachine ?: return null
+    if (multiDevice.proxyRole != "normal") return null
+    val hub = multiDevice.hubHoldingMachine ?: return null
     val who = if (isVerifiedHub(hub)) "${hub.name} is already the hub for this machine" else UNVERIFIED_HUB
     return "$who — turning on Hub mode here will fail to connect while it holds the machine"
 }
@@ -115,7 +139,7 @@ internal fun MainUiState.discoveredHubWarning(): String? {
 internal fun MainUiState.hubModeSubtitle(device: String): String {
     hubModeBlockedReason()?.let { return it }
     discoveredHubWarning()?.let { return it }
-    return if (proxyRole == "primary") {
+    return if (multiDevice.proxyRole == "primary") {
         "This $device will disconnect from the machine so another device can connect."
     } else {
         "Hold the machine on this $device so other devices can connect through it."
@@ -132,7 +156,7 @@ internal fun turnOffHubToConnect(hub: Peer, verified: Boolean): String =
     }
 
 /** [turnOffHubToConnect] for this state's [MainUiState.hubHoldingMachine], or null. */
-internal fun MainUiState.turnOffHubCopy(): String? = hubHoldingMachine?.let { turnOffHubToConnect(it, isVerifiedHub(it)) }
+internal fun MainUiState.turnOffHubCopy(): String? = multiDevice.hubHoldingMachine?.let { turnOffHubToConnect(it, isVerifiedHub(it)) }
 
 /** The action that makes this device a remote of [hub]. An unverified hub
  *  isn't named: connecting to it asks to pair first. */
@@ -253,12 +277,9 @@ internal fun pairWindowLine(openSeconds: Int, lockedSeconds: Int, thisHub: Strin
 
 // §6.5, forgetting and the key.
 
-internal fun forgetRemoteTitle(remote: String): String = "Forget $remote?"
-internal const val FORGET_REMOTE_BODY = "It will be disconnected now and has to pair again."
-internal fun forgetHubTitle(hub: String): String = "Forget $hub?"
-internal const val FORGET_HUB_BODY = "This device will stop connecting through it until you pair again."
-internal const val RESET_KEY_TITLE = "Reset this device's pairing key?"
-internal const val RESET_KEY_BODY = "Every paired device has to pair with it again."
+// The confirms' words are the core's ([confirmText]).
+/** The Reset pairing key row's line. */
+internal const val RESET_KEY_SUB = "Every paired device has to pair with this one again."
 
 /** A superseded hub pin's line (§2.10): "Last seen 3 days ago · replaced". */
 internal fun lastSeenReplaced(lastSeenMs: Long, nowMs: Long): String =

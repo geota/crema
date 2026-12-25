@@ -93,6 +93,7 @@ class ShotRecordsVmTest {
         VmHarness.idleUntil("the shot to be recorded", 5_000) { VmHarness.rows(vm).isNotEmpty() }
         val shot = VmHarness.whole(vm, VmHarness.rows(vm).first().id)
         assertEquals("a", shot.bean?.beanId)
+        VmHarness.settleBags(vm)
         assertTrue(vm.bean("a").remaining!! < 200f, "debited")
         assertEquals(listOf(shot.id), offered)
     }
@@ -172,7 +173,7 @@ class ShotRecordsVmTest {
         VmHarness.idleUntil("the rows") { VmHarness.rows(vm).size == 2 }
         for (id in listOf("now", "older")) {
             vm.setShotBean(id, RemoteFixture.BEAN_P)
-            VmHarness.idle()
+            VmHarness.settleBags(vm)
             val row = VmHarness.rows(vm).single { it.id == id }
             assertEquals(RemoteFixture.BEAN_P, row.bean?.beanId, "$id moved")
             assertEquals(0f, row.bagDebitG, "$id took nothing here")
@@ -180,7 +181,7 @@ class ShotRecordsVmTest {
             assertEquals(200f, vm.bean(RemoteFixture.BEAN_P).remaining, "$id: a remote never debits its own copy")
         }
         vm.setShotBean("older", null)
-        VmHarness.idle()
+        VmHarness.settleBags(vm)
         assertEquals(200f, vm.bean(RemoteFixture.BEAN_P).remaining, "to no bag credits nothing either")
         assertNull(VmHarness.rows(vm).single { it.id == "older" }.bagDebitG, "no bag, no debit")
     }
@@ -206,27 +207,27 @@ class ShotRecordsVmTest {
                 yieldG = null, grind = null, brewTempC = null, durationMs = 180_000, rating = null, notes = null, nextPlan = null,
             ),
         )
-        VmHarness.idle()
+        VmHarness.settleBags(vm)
         assertEquals(182f, vm.bean(RemoteFixture.BEAN_S).remaining, "a brew logged here debits its bag")
         vm.setShotBean(brew.id, RemoteFixture.BEAN_P)
-        VmHarness.idle()
+        VmHarness.settleBags(vm)
         assertEquals(200f, vm.bean(RemoteFixture.BEAN_S).remaining, "S gets the 18 g back")
         assertEquals(182f, vm.bean(RemoteFixture.BEAN_P).remaining, "P lost the 18 g the brew used")
         assertEquals(18f, VmHarness.rows(vm).single { it.id == brew.id }.bagDebitG)
         vm.setShotBean(brew.id, RemoteFixture.BEAN_S)
-        VmHarness.idle()
+        VmHarness.settleBags(vm)
         assertEquals(200f, vm.bean(RemoteFixture.BEAN_P).remaining)
         assertEquals(182f, vm.bean(RemoteFixture.BEAN_S).remaining, "and back: no coffee vanishes")
         // A shot this device debited while it held the machine.
         vm.setShotBean("hub-era", RemoteFixture.BEAN_P)
-        VmHarness.idle()
+        VmHarness.settleBags(vm)
         assertEquals(200f, vm.bean(RemoteFixture.BEAN_S).remaining)
         assertEquals(182f, vm.bean(RemoteFixture.BEAN_P).remaining)
         assertEquals(18f, VmHarness.rows(vm).single { it.id == "hub-era" }.bagDebitG)
         // #488 follow-up 51: one it recorded on an empty bag (0, no mark) is
         // still its own shot: moved, it debits the new bag.
         vm.setShotBean("hub-era-empty", RemoteFixture.BEAN_S)
-        VmHarness.idle()
+        VmHarness.settleBags(vm)
         assertEquals(182f, vm.bean(RemoteFixture.BEAN_S).remaining, "the dose comes from the bag it names now")
         assertEquals(18f, VmHarness.rows(vm).single { it.id == "hub-era-empty" }.bagDebitG)
     }

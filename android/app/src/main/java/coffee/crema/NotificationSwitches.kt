@@ -6,6 +6,7 @@ import android.content.Context
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.edit
 import coffee.crema.ui.NotificationsUi
+import coffee.crema.ui.ReadyNotifier
 
 /**
  * Settings › Notifications (X37): a master switch and one per kind, all on
@@ -120,7 +121,7 @@ object NotificationSwitches {
         val manager = context.getSystemService(NotificationManager::class.java)
         fun blocked(channel: String) = manager?.getNotificationChannel(channel)?.importance == NotificationManager.IMPORTANCE_NONE
         return NotificationsUi(
-            allowed = NotificationManagerCompat.from(context).areNotificationsEnabled(),
+            allowed = ReadyNotifier.granted(context) && NotificationManagerCompat.from(context).areNotificationsEnabled(),
             master = master(context),
             backgroundWake = backgroundWake(context),
             backgroundWakeBlocked = blocked(BACKGROUND_WAKE_CHANNEL),

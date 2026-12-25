@@ -22,15 +22,15 @@ import { Effect } from 'effect';
 import { brew_ratio, shotCaptureContextJson, shotEffectsJson } from '#lib/wasm/de1_wasm.js';
 import type { CaptureEntry } from '#lib/capture/index.js';
 import { getCaptureStore } from '#lib/capture/index.js';
-import { getBeanStore } from '#lib/bean/index.js';
+import { getBeanStore, type Bean } from '#lib/bean/index.js';
 import { getSettingsStore } from '#lib/settings/index.js';
 import { getMaintenanceStore } from '#lib/maintenance/index.js';
-import { autoSaveShotGrind, DEFAULT_GRIND_SCALE, formatGrind } from '#lib/bean/grinder.js';
+import { autoSaveShotGrind, DEFAULT_GRIND_SCALE, formatGrind, NO_GRINDER_ID } from '#lib/bean/grinder.js';
 import { toast } from '#lib/components/shared/toast.svelte.js';
 import { promptBagEmpty } from '#lib/bean/bag-empty-prompt.js';
 import { getProfileStore } from '#lib/profiles/index.js';
 import { getActiveShotStore, type ActiveShotData } from '#lib/state/active-shot.svelte.js';
-import type { ShotCaptureContext, ShotEffects, ShotEffectsInput, ShotStartContext } from '#lib/core/crema-core.js';
+import type { MqttCompletedShot, ShotCaptureContext, ShotEffects, ShotEffectsInput, ShotStartContext } from '#lib/core/crema-core.js';
 import { ShotDisposition } from '#lib/core/crema-core.js';
 import { appendSyncLog, directionPushes, readSyncConfig } from '#lib/visualizer/index.js';
 import { uploadsHeld } from '#lib/visualizer/sync-config.js';
@@ -62,21 +62,20 @@ import {
 	retryDelayMs
 } from '#lib/services/visualizer-call.js';
 import { UploadQueue } from '#lib/services/upload-queue.js';
-import { getHistoryStore } from './store.svelte';
+import { coerceStoredShot, getHistoryStore } from './store.svelte';
 import type { StoredShot } from './model';
 import { readCaptureKeep } from '#lib/capture/limit.js';
 import { pruneCaptures } from '#lib/capture/prune.js';
 import {
-	FROZEN_SHOTS_KEY,
 	dropFrozenShots,
-	peekFrozenShots,
-	restoreFrozen,
-	stashFrozenShot,
-	type LockManagerLike
+	peekFrozenShots
 } from '#lib/restore/tab-safety.js';
-import { freezeOverlay } from '#lib/restore/freeze-overlay.svelte.js';
 import { isBrewLog } from './model';
 import type { UiSnapshot } from '#lib/state/ui-state.svelte.js';
+import type { DiscardUndo, KeptCapture, RecipeCaptureCoordinator, RecipePresenter, RecipeRefusal } from './recipe-capture.js';
+import type { UnownedDelivery } from '#lib/history-db/recipe-capture.js';
+import { ordinaryLibraryWritable } from '#lib/history-db/recipe-capture.js';
+import type { CoreOutput } from '#lib/core/crema-core.js';
 
 /**
  * How far before `ShotStarted` to begin the persisted capture slice. The
@@ -99,6 +98,9 @@ export interface ShotCompletedEvent {
 		/** Core-classified disposition (review #40). Absent only on a
 		 *  version-skewed (stale-wasm) event stream → treat as `Record`. */
 		readonly disposition?: 'Record' | 'DiscardAborted' | 'SkipCleaning';
+		/** Native identity of the ordered recipe handoff this completion
+		 *  belongs to; absent or null on the ordinary path. */
+		readonly recipe_capture?: number | null;
 	};
 }
 
@@ -121,6 +123,8 @@ export interface ShotCompletionContext {
 	sliceJsonl(fromMs: number, toMs: number): Promise<string>;
 	/** Fire a webhook (gated by user prefs inside the callback). */
 	fireWebhook(eventType: string, payload: object): void;
+	/** The finished shot for MQTT's `shot` topic (#828), when its webhook fires. */
+	mqttShot?(shot: MqttCompletedShot): void;
 	/**
 	 * The core's assembly of the shot that just completed (F10,
 	 * `CremaCore.takeStoredShot`) — one-shot, so the commit takes it once,
@@ -154,11 +158,21 @@ export interface ShotCompletionContext {
  * Clears the `ActiveShot` store; the orchestrator handles its own
  * timer / brewParams clears since they're orchestrator-owned state.
  */
+export type PreparedOrdinaryShot = { active: ActiveShotData | null; captured: Record<string, unknown> | null };
+
+/** Take a shot the recipe route doesn't own (its core was reset), with
+ * the facts of its own completion. */
+export function prepareOrdinaryShot(ctx: ShotCompletionContext, active: ActiveShotData | null): PreparedOrdinaryShot {
+	return { active, captured: ctx.takeStoredShot(captureContext(active)) };
+}
+
 export function commitShotCompletion(
 	event: ShotCompletedEvent,
-	ctx: ShotCompletionContext
+	ctx: ShotCompletionContext,
+	prepared?: PreparedOrdinaryShot
 ): void {
-	const activeShot = getActiveShotStore().current;
+	const activeShot = prepared ? prepared.active : getActiveShotStore().current;
+	const clearActive = () => { if (!prepared) getActiveShotStore().clear(); };
 	// The core classifies every completion (review #40 —
 	// `de1_domain::shot_disposition`, same rule on Android): `SkipCleaning`
 	// when the active profile is a cleaning/backflush routine (machine
@@ -170,31 +184,25 @@ export function commitShotCompletion(
 	// What the completion does — debit, webhook, auto-save, upload — is the
 	// core's one rule (REVIEW-CORE M4, `shot_effects`). The web records every
 	// shot it sees (it is never a remote); a replay touches no bag.
-	const effects = shotEffects({
+	const effectsInput: ShotEffectsInput = {
 		disposition: ShotDisposition[disposition],
 		recordedHere: true,
 		replay: activeShot?.source === 'replay'
-	});
+	};
+	const effects = shotEffects(effectsInput);
 	// The core assembled the shot (F10): its own record — frames, scale
 	// overlays, the as-run profile and values, the stop reason, and the
 	// bag, profile, grinder and grind it froze at shot start — plus what
 	// only the shell knows. Taken now, whatever the disposition, so the
 	// core's pending shot never outlives its completion; an aborted
 	// discard keeps it for the undo.
-	const captured = ctx.takeStoredShot(captureContext(activeShot));
+	const captured = prepared ? prepared.captured : ctx.takeStoredShot(captureContext(activeShot));
 	const dose = recordedDose(captured, activeShot);
 	const capturedId = typeof captured?.id === 'string' ? captured.id : null;
 	if (!effects.record && !effects.offerUndo) {
 		// Not kept (a cleaning run): its grind is the next shot's.
 		if (capturedId) ctx.shotGrind?.release(capturedId);
-		getActiveShotStore().clear();
-		return;
-	}
-	if (restoreFrozen()) {
-		// A restore runs in another tab, and every write here is being dropped:
-		// keep the shot for after the reload, which records it the normal way.
-		if (captured && effects.record) keepFrozenShot(captured, effects, dose);
-		getActiveShotStore().clear();
+		clearActive();
 		return;
 	}
 	// The bag the shot debits is the one it recorded (frozen by the core at
@@ -204,9 +212,10 @@ export function commitShotCompletion(
 		// An aborted pull: the dose was physically ground, so the debit and
 		// the webhook run now; the row, its auto-save and uploads wait for
 		// the Undo.
-		const bagDebit = debitShotBag(beanId, dose, effects.debit);
+		const bags = shotBags(beanId, dose, effects.debit);
+		bags.aborted(capturedId);
 		countShotUpkeep(captured, dose, effects.debit);
-		if (effects.webhook) fireShotWebhook(event, activeShot, dose, ctx.snapshot, ctx.fireWebhook);
+		if (effects.webhook) fireShotWebhook(event, activeShot, dose, ctx, captured, effectsInput);
 		// Freeze everything the undo needs — by the time the user taps it
 		// the active-shot store is cleared and a new shot may be underway.
 		const frozenMeta = atShotStartMeta(activeShot);
@@ -214,6 +223,7 @@ export function commitShotCompletion(
 		// this shot, which claims it back.
 		const shotGrind = ctx.shotGrind;
 		if (capturedId) shotGrind?.release(capturedId);
+		const grindStands = grindSinceShot();
 		const frozenCtx = {
 			runtime: ctx.runtime,
 			shotStartedAtMs: ctx.shotStartedAtMs,
@@ -224,12 +234,12 @@ export function commitShotCompletion(
 			`Aborted shot discarded (${(event.content.duration / 1000).toFixed(1)} s)`,
 			'Undo',
 			() => {
-				const record = captured ? getHistoryStore().recordCaptured(captured) : null;
+				const record = captured ? bags.record(captured) : null;
 				if (!record) return;
 				if (capturedId) shotGrind?.claim(capturedId);
-				getHistoryStore().setBagDebit(record.id, bagDebit);
-				// An undone discard is a kept shot: auto-save counts it.
-				if (effects.autoSave) autoSaveGrind(record);
+				// An undone discard is a kept shot: auto-save counts it, unless
+				// a grind was saved since.
+				if (effects.autoSave && grindStands(record)) autoSaveGrind(record);
 				if (effects.upload && frozenCtx.runtime) {
 					registerUploadBatch(record.id, autoUploadDestinations());
 					frozenCtx.runtime.runFork(pushShotToVisualizer(record.id));
@@ -242,15 +252,14 @@ export function commitShotCompletion(
 				}
 			}
 		);
-		getActiveShotStore().clear();
+		clearActive();
 		return;
 	}
-	const record = captured ? getHistoryStore().recordCaptured(captured) : null;
+	const record = captured ? shotBags(beanId, dose, effects.debit).record(captured) : null;
 
 	if (record) {
-		getHistoryStore().setBagDebit(record.id, debitShotBag(beanId, dose, effects.debit));
 		countShotUpkeep(captured, dose, effects.debit);
-		if (effects.webhook) fireShotWebhook(event, activeShot, dose, ctx.snapshot, ctx.fireWebhook);
+		if (effects.webhook) fireShotWebhook(event, activeShot, dose, ctx, captured, effectsInput);
 		if (effects.autoSave) autoSaveGrind(record);
 		// Visualizer push — fire-and-forget; recoverable failures land in the
 		// retry queue. Runs on the app runtime (T-22) so it sees ShotSync /
@@ -274,7 +283,137 @@ export function commitShotCompletion(
 	}
 
 	// The replay path also clears in its `finally`; clear() is idempotent.
-	getActiveShotStore().clear();
+	clearActive();
+}
+
+/**
+ * What shows a recipe page's finished shot once the write-behind has written
+ * it (X66): its row and its bag's debit have landed, so only the other
+ * effects run here, from the facts of its own completion. `now` runs an
+ * Undo's keep in the recipe input's order.
+ */
+export function recipeShotPresenter(
+	event: ShotCompletedEvent,
+	ctx: ShotCompletionContext,
+	coordinator: RecipeCaptureCoordinator,
+	applyOutput: (output: CoreOutput) => void,
+	active: ActiveShotData | null,
+	now: <T>(work: () => T) => Promise<T>
+): RecipePresenter {
+	const meta = atShotStartMeta(active);
+	const fromMs = ctx.shotStartedAtMs === null ? null : ctx.shotStartedAtMs - CAPTURE_LEAD_MS;
+	const toMs = ctx.lastNotificationAtMs ?? performance.now();
+	const grindStands = grindSinceShot();
+	const keepEffects = (record: StoredShot, effects: ShotEffects) => {
+		// The shot may have waited, or its Undo: a grind saved since is newer than its own.
+		if (effects.autoSave && grindStands(record)) autoSaveGrind(record);
+		if (effects.upload && ctx.runtime) {
+			registerUploadBatch(record.id, autoUploadDestinations());
+			ctx.runtime.runFork(pushShotToVisualizer(record.id));
+			ctx.runtime.runFork(pushShotToDecent(record.id));
+		}
+		if (fromMs !== null) void persistCaptureSlice(record, meta, fromMs, toMs, ctx.sliceJsonl);
+	};
+	return ({ capture, unowned, physical, undo, emptied }) => {
+		for (const beanId of emptied) void promptBagEmpty(beanId);
+		if (unowned) {
+			presentUnownedShot(unowned, ctx, coordinator, keepEffects);
+			return;
+		}
+		if (!physical) return;
+		const dose = recordedDose(physical, active);
+		const effectsInput: ShotEffectsInput = { disposition: undo ? ShotDisposition.DiscardAborted : ShotDisposition.Record, recordedHere: true, replay: false };
+		const effects = shotEffects(effectsInput);
+		countShotUpkeep(physical, dose, effects.debit);
+		if (effects.webhook) fireShotWebhook(event, active, dose, ctx, physical, effectsInput);
+		const id = String(physical.id);
+		/** This shot's row as written: the capture's, or a plain one if history refused that. */
+		const recordOf = ({ capture, unowned }: Pick<KeptCapture, 'capture' | 'unowned'>): StoredShot | null => {
+			const rows = [...(capture?.rows.map((r) => r.row_json) ?? []), ...(unowned?.rowJson ? [unowned.rowJson] : [])];
+			const row = rows.map((r) => JSON.parse(r) as Record<string, unknown>).find((r) => r.id === id);
+			return row ? coerceStoredShot(row) : null;
+		};
+		if (!undo) {
+			const record = recordOf({ capture, unowned });
+			if (record) keepEffects(record, effects);
+			return;
+		}
+		ctx.shotGrind?.release(id);
+		const kept = (record: StoredShot | null) => {
+			if (!record) return;
+			ctx.shotGrind?.claim(id);
+			keepEffects(record, effects);
+		};
+		const keep = async (): Promise<RecipeRefusal | null> => {
+			const result = await now(() => {
+				const at = { monoMs: Math.floor(performance.now()), wallMs: Date.now() };
+				const result = coordinator.keepDiscard(undo, at, (written) => kept(recordOf(written)));
+				if (!('refused' in result)) applyOutput(result.output);
+				return result;
+			});
+			if ('refused' in result) return result;
+			let row: Record<string, unknown> | null;
+			try { row = await result.ordinary; }
+			catch { return { refused: KEEP_NOT_STORED }; }
+			if (row) kept(coerceStoredShot(row));
+			return null;
+		};
+		offerDiscardUndo(`Aborted shot discarded (${(event.content.duration / 1000).toFixed(1)} s)`, keep, () => undo.free());
+	};
+}
+
+/** The storage took none of a kept shot. */
+const KEEP_NOT_STORED = 'Couldn’t save the discarded shot · Try again';
+
+/** The Undo of a discarded shot on the recipe page. Refused while something
+ * is still being saved, or when the shot couldn't be stored, it says so and
+ * stays on offer: nothing else has the shot. `letGo` once it is given up. */
+function offerDiscardUndo(message: string, keep: () => Promise<RecipeRefusal | null>, letGo: () => void = () => {}): void {
+	let taken = false;
+	toast.action(message, 'Undo', () => {
+		taken = true;
+		void keep().then((refusal) => {
+			if (refusal) offerDiscardUndo(refusal.refused, keep, letGo);
+		}).catch(() => {
+			letGo();
+			toast.error('Cannot keep the discarded recipe shot');
+		});
+	}, 8000, 'info', { onDismiss: () => { if (!taken) letGo(); } });
+}
+
+/**
+ * An unowned (claimless) shot the write-behind delivered: its row and bag
+ * debit already landed. Only the kept-shot effects run here, from the facts
+ * frozen with its delivery. An aborted pull offers its Undo, which stores the
+ * shot in the inbox before it lets go of it; history knows it paid.
+ */
+function presentUnownedShot(unowned: UnownedDelivery, ctx: ShotCompletionContext, coordinator: RecipeCaptureCoordinator, keepEffects: (record: StoredShot, effects: ShotEffects) => void): void {
+	const present = unowned.present as { shotJson: string; content: ShotCompletedEvent['content']; doseG: number | null };
+	const shot = JSON.parse(present.shotJson) as Record<string, unknown>;
+	const effectsInput: ShotEffectsInput = { disposition: ShotDisposition[present.content.disposition ?? 'Record'], recordedHere: true, replay: false };
+	const effects = shotEffects(effectsInput);
+	const event: ShotCompletedEvent = { type: 'ShotCompleted', content: present.content };
+	countShotUpkeep(shot, present.doseG, effects.debit);
+	if (effects.webhook) fireShotWebhook(event, null, present.doseG, ctx, shot, effectsInput);
+	const id = String(shot.id);
+	if (!effects.offerUndo) {
+		const record = coerceStoredShot(shot);
+		if (record) keepEffects(record, effects);
+		return;
+	}
+	ctx.shotGrind?.release(id);
+	offerDiscardUndo(`Aborted shot discarded (${(present.content.duration / 1000).toFixed(1)} s)`, async () => {
+		let written: KeptCapture;
+		try { written = await coordinator.keepPlain(shot, present.doseG); }
+		catch { return { refused: KEEP_NOT_STORED }; }
+		for (const bag of written.emptied) void promptBagEmpty(bag);
+		const record = coerceStoredShot(shot);
+		if (record) {
+			ctx.shotGrind?.claim(id);
+			keepEffects(record, effects);
+		}
+		return null;
+	});
 }
 
 /** What a completed shot does (`de1_domain::shot_effects`, REVIEW-CORE M4). */
@@ -303,45 +442,22 @@ function recordedBeanId(captured: Record<string, unknown> | null): string | null
 	return bean?.beanId || null;
 }
 
-/** Keep a shot finished in a frozen tab; if that fails, the overlay offers it. */
-function keepFrozenShot(captured: Record<string, unknown>, effects: ShotEffects, dose: number | null): void {
-	// `live`: the reload debits and auto-saves it (a replay does neither).
-	const kept = stashFrozenShot({ captured, beanId: recordedBeanId(captured), dose, live: effects.debit });
-	if (!kept) freezeOverlay.keep(captured);
-}
-
 /**
- * Record the shots a frozen tab finished before it reloaded: the row, its
+ * Record the shots an older build kept when a restore in another tab had
+ * frozen the one that finished them (v0.11.0 to v0.13.0): the row, its
  * series, the bag debit and the uploads, as {@link commitShotCompletion}
- * would have. The raw capture is lost: IndexedDB was closed during the freeze.
- * The webhook isn't sent: it would arrive late, out of the shot's moment.
- * Not while this tab is frozen, as every write would be dropped: the shots
- * wait for a boot that isn't. Each is recorded before it's forgotten, and an
- * id history already has (a duplicated tab, a boot that stopped part-way) is
- * only forgotten.
+ * would have. The webhook isn't sent: it would arrive late, out of the shot's
+ * moment. Each is recorded before it's forgotten, and an id history already
+ * has (a boot that stopped part-way) is only forgotten. Nothing writes them
+ * now: delete this once those builds are two releases old.
  */
-export async function commitFrozenShots(
-	runtime: AppRuntime | null,
-	locks: LockManagerLike | undefined = typeof navigator === 'undefined' ? undefined : navigator.locks
-): Promise<void> {
+export async function commitFrozenShots(runtime: AppRuntime | null): Promise<void> {
 	// Not loaded is not empty: an id the history holds would look new, and its
 	// shot would be recorded, and its bag debited, twice. The stash waits.
 	if (!(await getHistoryStore().readyWithin())) return;
-	// Tabs reloading together each see the same stash: one at a time, so a
-	// kept shot is recorded and uploaded once. Without Web Locks, as before.
-	if (!locks) {
-		commitFrozenShotsNow(runtime);
-		return;
-	}
-	try {
-		await locks.request(FROZEN_SHOTS_KEY, { mode: 'exclusive' }, () => commitFrozenShotsNow(runtime));
-	} catch {
-		// The lock was refused (an opaque origin): the stash stays for a later boot.
-	}
-}
-
-function commitFrozenShotsNow(runtime: AppRuntime | null): void {
-	if (restoreFrozen()) return;
+	// Each row and its bag debit together, or neither (#1063 review 3): a page
+	// that may not write the library leaves the stash to the next start.
+	if (!ordinaryLibraryWritable()) return;
 	const done: unknown[] = [];
 	for (const shot of peekFrozenShots()) {
 		const id = shot.captured.id;
@@ -349,10 +465,9 @@ function commitFrozenShotsNow(runtime: AppRuntime | null): void {
 			done.push(id);
 			continue;
 		}
-		const record = getHistoryStore().recordCaptured(shot.captured);
+		const record = shotBags(shot.beanId, shot.dose, shot.live).record(shot.captured);
 		done.push(id);
 		if (!record) continue;
-		getHistoryStore().setBagDebit(record.id, debitShotBag(shot.beanId, shot.dose, shot.live));
 		countShotUpkeep(shot.captured, shot.dose, shot.live);
 		if (shot.live) autoSaveGrind(record);
 		if (runtime) {
@@ -361,7 +476,12 @@ function commitFrozenShotsNow(runtime: AppRuntime | null): void {
 			runtime.runFork(pushShotToDecent(record.id));
 		}
 	}
-	dropFrozenShots(done);
+	// Until its row is in history or its journal, the kept copy is all there is:
+	// a page that goes before then records it again, and history charges it once.
+	if (getBeanStore().historyHoldsBags) {
+		await getHistoryStore().queuedWritesLanded();
+		dropFrozenShots(done.filter((id) => typeof id !== 'string' || getHistoryStore().isSafe(id)));
+	} else dropFrozenShots(done);
 }
 
 /**
@@ -399,7 +519,7 @@ function recordedDose(
  * and the machine. The bag, profile, grinder and grind are the core's own,
  * frozen at shot start from `setShotSelections` (REVIEW-CORE H3).
  */
-function captureContext(activeShot: ActiveShotData | null): ShotCaptureContext {
+export function captureContext(activeShot: ActiveShotData | null): ShotCaptureContext {
 	const bean = activeShot?.bean ?? null;
 	const liveBean = bean?.beanId ? getBeanStore().getBean(bean.beanId) : null;
 	const settings = getSettingsStore().current;
@@ -441,32 +561,85 @@ export function autoSaveGrind(shot: StoredShot): void {
 	});
 	if (!out?.changed) return;
 	library.storeBagFromCore(out.bean);
+	autoSaved.set(grindSlot(shot), { n: ++autoSaves, grind: savedGrind(library.allBeans, shot) });
 	const grinder = shot.grinderId ? library.getGrinder(shot.grinderId) : null;
 	const where = shot.grinderModel ? `${bag.name} · ${shot.grinderModel}` : bag.name;
 	toast.info(`Grind ${formatGrind(String(raw), grinder?.scale ?? DEFAULT_GRIND_SCALE)} saved to ${where}`);
 }
 
+/** The bag and grinder a shot's grind is saved to. */
+const grindSlot = (shot: StoredShot): string => JSON.stringify([shot.bean?.beanId, shot.grinderId ?? NO_GRINDER_ID]);
+/** The espresso grind `beans` hold for that slot. */
+const savedGrind = (beans: readonly Bean[], shot: StoredShot): string | undefined =>
+	beans.find((b) => b.id === shot.bean?.beanId)?.grinds?.find((g) => g.grinderId === (shot.grinderId ?? NO_GRINDER_ID) && !g.family)?.grind;
+/** Each slot's last auto-save, numbered. */
+const autoSaved = new Map<string, { n: number; grind: string | undefined }>();
+let autoSaves = 0;
+
 /**
- * The shot's bag change and its row's `bagDebit`, by the core's rule
- * (`shot_debit`, REVIEW-FINAL-2 MF1): with `debit` the dose comes off the bag
- * the shot recorded (`beanId`). The row records the grams taken, 0 with a bag
- * that wasn't debited (a replay, no dose, an empty or unheld bag), `null` for a
- * shot with no bag.
+ * Taken as a shot finishes, for when it is kept, by a late write or an Undo:
+ * whether its bag's grind is still what it was, or what the auto-save of
+ * another shot that waited has made it since. Otherwise a person changed it.
  */
-function debitShotBag(beanId: string | null, dose: number | null, debit: boolean): number | null {
-	const out = getBeanStore().shotDebit(beanId, dose, debit);
-	if (out.emptied && beanId) void promptBagEmpty(beanId);
-	return out.bagDebit ?? null;
+function grindSinceShot(): (shot: StoredShot) => boolean {
+	const then = getBeanStore().allBeans;
+	const n = autoSaves;
+	return (shot) => {
+		const now = savedGrind(getBeanStore().allBeans, shot);
+		const auto = autoSaved.get(grindSlot(shot));
+		return now === savedGrind(then, shot) || (auto !== undefined && auto.n > n && auto.grind === now);
+	};
 }
 
-/** The `shotCompleted` webhook (gated by the user's settings inside `fireWebhook`). */
+/**
+ * What a finished shot takes from the bag it recorded (`beanId`), by the
+ * core's rule (`shot_debit`, REVIEW-FINAL-2 MF1): with `debit`, its dose.
+ *
+ * Where history.db holds the bags (X70) the row takes as it lands there, and
+ * an aborted pull is a debit of its own, which an Undo's row finds paid.
+ * Otherwise the bag is debited here, after its row, and the row records the
+ * grams taken: 0 with a bag that wasn't debited (a replay, no dose, an empty
+ * or unheld bag), none for a shot with no bag.
+ */
+function shotBags(beanId: string | null, dose: number | null, debit: boolean) {
+	const history = getHistoryStore();
+	const inHistory = getBeanStore().historyHoldsBags;
+	let taken: { grams: number | null } | null = null;
+	const take = () => {
+		if (taken) return taken;
+		const out = getBeanStore().shotDebit(beanId, dose, debit);
+		if (out.emptied && beanId) void promptBagEmpty(beanId);
+		return (taken = { grams: out.bagDebit ?? null });
+	};
+	return {
+		/** The pull was aborted: its coffee is gone, its row waits for an Undo. */
+		aborted(shotId: string | null): void {
+			if (!inHistory) take();
+			else if (debit && shotId) history.addDebit({ shotId, beanId, doseG: dose });
+		},
+		record(captured: Record<string, unknown>): StoredShot | null {
+			if (inHistory && debit) return history.recordCaptured(captured, { kind: 'new', doseG: dose });
+			const record = history.recordCaptured(captured);
+			if (record) history.setBagDebit(record.id, inHistory ? (beanId ? 0 : null) : take().grams);
+			return record;
+		}
+	};
+}
+
+/**
+ * The `shotCompleted` webhook (gated by the user's settings inside
+ * `fireWebhook`), and the same shot for MQTT's `shot` topic (#828), which the
+ * core publishes once per shot, with the profile and bag it `recorded`.
+ */
 function fireShotWebhook(
 	event: ShotCompletedEvent,
 	activeShot: ActiveShotData | null,
 	dose: number | null,
-	snapshot: UiSnapshot,
-	fireWebhook: (eventType: string, payload: object) => void
+	ctx: ShotCompletionContext,
+	recorded: Record<string, unknown> | null,
+	effectsInput: ShotEffectsInput
 ): void {
+	const { snapshot, fireWebhook } = ctx;
 	const finalWeight = event.content.final_weight ?? null;
 	// Core-owned ratio math (review #42) — same guard rule as the history
 	// stats (`de1_domain::brew_ratio`: positive dose, finite quotient).
@@ -474,8 +647,9 @@ function fireShotWebhook(
 		finalWeight !== null && dose !== null ? (brew_ratio(dose, finalWeight) ?? null) : null;
 	const profiles = getProfileStore();
 	const activeProfile = profiles.activeId ? profiles.get(profiles.activeId) : undefined;
+	const profileName = activeShot?.profileName ?? snapshot.activeProfileName;
 	fireWebhook('shotCompleted', {
-		profileName: activeShot?.profileName ?? snapshot.activeProfileName,
+		profileName,
 		profileId: activeProfile?.id ?? null,
 		duration: event.content.duration,
 		finalWeight,
@@ -483,6 +657,22 @@ function fireShotWebhook(
 		peakTemp: event.content.peak_temp ?? null,
 		brewRatio
 	});
+	const shot = recorded as Partial<StoredShot> | null;
+	if (shot?.id && typeof shot.completedAt === 'number') {
+		ctx.mqttShot?.({
+			id: shot.id,
+			effects: effectsInput,
+			completedAtMs: shot.completedAt,
+			profile: shot.profileName ?? undefined,
+			bean: shot.bean?.name,
+			doseG: dose ?? undefined,
+			yieldG: finalWeight ?? undefined,
+			durationS: Number.isFinite(event.content.duration) ? event.content.duration / 1000 : undefined,
+			stopReason: typeof shot.stopReason === 'string' ? shot.stopReason : undefined,
+			stopEstimated: shot.stopEstimated === true,
+			stopByScaleButton: shot.stopByScaleButton === true
+		});
+	}
 }
 
 /**

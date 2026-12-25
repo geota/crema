@@ -1,0 +1,15 @@
+{
+  "fn": "saver_place_search_url",
+  "cases": [
+    {
+      "name": "A name is trimmed and encoded",
+      "input": " São Paulo & co ",
+      "expected": "https://geocoding-api.open-meteo.com/v1/search?name=S%C3%A3o%20Paulo%20%26%20co&count=5"
+    },
+    {
+      "name": "A blank name asks for nothing",
+      "input": "  \n",
+      "expected": null
+    }
+  ]
+}

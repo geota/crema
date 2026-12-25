@@ -15,6 +15,7 @@
 //! itself, over `rusqlite` with SQLite compiled in. The pure half opens no
 //! database and touches no file. Shells never write SQL (SPEC rule 5).
 
+pub mod capture;
 pub mod change;
 pub mod cursor;
 pub mod derive;

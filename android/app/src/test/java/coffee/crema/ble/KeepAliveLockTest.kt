@@ -3,7 +3,9 @@ package coffee.crema.ble
 import coffee.crema.headless.HeadlessWindow
 import org.junit.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /** The charging keep-alive's wake lock is held only while it buys something, and always timed (B1-wakelock, #822). */
 class KeepAliveLockTest {
@@ -28,19 +30,23 @@ class KeepAliveLockTest {
     }
 
     @Test
-    fun `the longest valid sleep setting follows real activity`() {
+    fun `the longest sleep setting including slack and rounding never exceeds two hours`() {
         linkedAwake()
-        val maxSleep = KeepAliveLock.NO_TIMER_LOCK_MS - HeadlessWindow.CEILING_SLACK_MS
-        assertEquals(ceilMinute(now + KeepAliveLock.NO_TIMER_LOCK_MS), lock.until(now + maxSleep))
+        val maxSleep = 120 * minute
+        val end = now + maxSleep
+        assertEquals(end, lock.until(now + maxSleep))
+        assertEquals(end, lock.until(end - HeadlessWindow.CEILING_SLACK_MS - 1), "rounding cannot cross the cap")
         now += 60 * minute
-        assertEquals(ceilMinute(now + KeepAliveLock.NO_TIMER_LOCK_MS), lock.until(now + maxSleep), "a new valid due time can move the hold")
+        assertEquals(end, lock.until(now + maxSleep), "activity cannot move the episode cap")
+        now = end
+        assertNull(lock.until(now + maxSleep), "activity cannot reacquire past the cap")
     }
 
     @Test
     fun `an implausible future due time cannot extend the fixed awake episode fallback`() {
         linkedAwake()
         val woke = now
-        val end = ceilMinute(woke + KeepAliveLock.NO_TIMER_LOCK_MS)
+        val end = woke + KeepAliveLock.NO_TIMER_LOCK_MS
         assertEquals(end, lock.until(now + 24 * 60 * minute))
         assertEquals(end, lock.until(Long.MAX_VALUE), "no overflow adding the slack")
         now += 60 * minute
@@ -62,17 +68,32 @@ class KeepAliveLockTest {
     fun `with no sleep time it ends a fixed time after the DE1 woke, however long it stays awake`() {
         linkedAwake()
         val woke = now
-        assertEquals(ceilMinute(woke + KeepAliveLock.NO_TIMER_LOCK_MS), lock.until(null))
+        assertEquals(woke + 120 * minute, lock.until(null))
         // Another awake report doesn't move it on.
         now += 60 * minute
         lock.onMachineState(asleep = false)
-        assertEquals(ceilMinute(woke + KeepAliveLock.NO_TIMER_LOCK_MS), lock.until(null))
+        assertEquals(woke + 120 * minute, lock.until(null))
         now = woke + KeepAliveLock.NO_TIMER_LOCK_MS
         assertNull(lock.until(null), "past it: none")
         // Asleep, then awake again: a new episode.
         lock.onMachineState(asleep = true)
         lock.onMachineState(asleep = false)
-        assertEquals(ceilMinute(now + KeepAliveLock.NO_TIMER_LOCK_MS), lock.until(null))
+        assertEquals(now + 120 * minute, lock.until(null))
+    }
+
+    @Test
+    fun `a wake holds immediately despite a stale sleep time and refreshes on the first tick`() {
+        linkedAwake()
+        val staleDue = now + 30 * minute
+        lock.onMachineState(asleep = true)
+        now = staleDue + 60 * minute
+        lock.onMachineState(asleep = false)
+        assertEquals(now + 120 * minute, lock.until(staleDue))
+        now += 30_000L
+        assertTrue(lock.onIdleSleepTick())
+        val freshDue = now + 30 * minute
+        assertEquals(ceilMinute(freshDue + HeadlessWindow.CEILING_SLACK_MS), lock.until(freshDue))
+        assertFalse(lock.onIdleSleepTick(), "only the first tick needs this refresh")
     }
 
     @Test
@@ -111,6 +132,6 @@ class KeepAliveLockTest {
         lock.onLink(true)
         assertNull(lock.until(null), "still asleep as last reported")
         lock.onMachineState(asleep = false)
-        assertEquals(ceilMinute(now + KeepAliveLock.NO_TIMER_LOCK_MS), lock.until(null))
+        assertEquals(now + KeepAliveLock.NO_TIMER_LOCK_MS, lock.until(null))
     }
 }

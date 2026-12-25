@@ -24,9 +24,13 @@ import kotlin.math.roundToInt
  */
 object BrewSelectionRules {
 
-    /** The recipe [id] is one this device can brew now: a built-in, or a custom recipe that isn't deleted. */
-    fun recipeLive(id: String?, recipes: List<BrewRecipe>, builtins: List<BrewRecipe>): Boolean =
-        id != null && (builtins.any { it.id == id } || recipes.any { it.id == id && it.deletedAt == null })
+    /**
+     * The recipe [id] is one this device can brew now: a built-in, a custom
+     * recipe that isn't deleted, or one of [docs] (only the recipe boot's
+     * runner brews those, so only it passes them).
+     */
+    fun recipeLive(id: String?, recipes: List<BrewRecipe>, builtins: List<BrewRecipe>, docs: List<DocRecipe> = emptyList()): Boolean =
+        id != null && (builtins.any { it.id == id } || recipes.any { it.id == id && it.deletedAt == null } || docs.any { it.id == id })
 
     /** The selection and its mode, from what's stored ([coffee.crema.core.brewSelectionViewJson]). */
     fun view(activeProfileId: String?, activeRecipeId: String?, recipeLive: Boolean): BrewSelectionView =
@@ -71,7 +75,7 @@ private object BrewViewMemo {
 
 /** Brew's selection and mode on this device. */
 fun MainUiState.brewView(): BrewSelectionView {
-    val key = Triple(activeProfileId, activeRecipeId, BrewSelectionRules.recipeLive(activeRecipeId, brewRecipes, builtinRecipes))
+    val key = Triple(activeProfileId, activeRecipeId, BrewSelectionRules.recipeLive(activeRecipeId, brewRecipes, builtinRecipes, runnableDocRecipes()))
     BrewViewMemo.last?.let { (k, v) -> if (k == key) return v }
     return BrewSelectionRules.view(key.first, key.second, key.third).also { BrewViewMemo.last = key to it }
 }
@@ -95,16 +99,43 @@ fun MainUiState.selectedRecipe(): BrewRecipe? {
 fun MainUiState.manualRecipe(): BrewRecipe? =
     selectedRecipe() ?: guidedBrew.recipe?.takeIf { guidedBrew.phase != "idle" }
 
+/** The [BrewLibraryUi.docRecipes] this device can brew: all of them on the recipe boot, none on the facade (#1066). */
+fun MainUiState.runnableDocRecipes(): List<DocRecipe> = if (recipeRun.onRecipes) brewLibrary.docRecipes else emptyList()
+
+/** The selected recipe when it's one only the recipe boot's runner brews (a machine step, a tea), else null. */
+fun MainUiState.selectedDocRecipe(): DocRecipe? {
+    val sel = brewView().selection?.takeIf { it.kind == BrewSelectionKind.Recipe } ?: return null
+    return runnableDocRecipes().firstOrNull { it.id == sel.id }
+}
+
+/**
+ * The recipe the recipe boot's runner brews on Brew's Manual page: the
+ * [manualRecipe], else the [selectedDocRecipe]. Null on the facade or in
+ * Espresso.
+ */
+fun MainUiState.runnerRecipe(): DocRecipe? =
+    if (!recipeRun.onRecipes) null else manualRecipe()?.asDocRecipe() ?: selectedDocRecipe()
+
 /** The stored pair the core reads and writes. */
 fun MainUiState.storedBrewSelection(): StoredBrewSelection = StoredBrewSelection(activeProfileId, activeRecipeId)
 
 /**
  * The picker lock (§4) on this device: a shot on the machine it shows (on a
  * remote, the hub's, from the relayed state) locks the profile rows; its own
- * guided brew locks every row.
+ * guided brew locks every row. On a remote the hub's own lock comes first
+ * ([hubPickLock]). On the recipe boot the core's gate decides ([gatePickLock]):
+ * anything being made locks every row, a run armed or between steps none.
  */
-fun MainUiState.brewPickLock(): BrewPickLock? =
-    brewPickLockInput().let { BrewSelectionRules.lock(it.shotRunning, it.guidedBrewRunning) }
+fun MainUiState.brewPickLock(): BrewPickLock? = when {
+    mirror == null && recipeRun.onRecipes ->
+        recipeRun.pickLock ?: BrewSelectionRules.lock(shotInProgress || shotStarting, guidedBrewRunning = false)?.copy(recipesLocked = true)
+    // The hub takes no recipe during a shot.
+    mirror != null -> hubPickLock() ?: runningLock()?.copy(recipesLocked = true)
+    else -> runningLock()
+}
+
+/** The lock by [brewPickLockInput]. */
+private fun MainUiState.runningLock(): BrewPickLock? = brewPickLockInput().let { BrewSelectionRules.lock(it.shotRunning, it.guidedBrewRunning) }
 
 /**
  * What runs now, as the core's lock reads it: a shot on the machine this
@@ -115,8 +146,10 @@ fun MainUiState.brewPickLock(): BrewPickLock? =
 fun MainUiState.brewPickLockInput(): BrewPickLockInput =
     BrewPickLockInput(shotRunning = shotInProgress || shotStarting, guidedBrewRunning = guidedBrewHolds())
 
-/** This device runs a guided brew (armed, running or paused): it holds the profile and Brew's picks. */
-fun MainUiState.guidedBrewHolds(): Boolean = BrewSelectionRules.guidedBrewRunning(guidedBrew.phase)
+/** This device runs a guided brew (armed, running or paused): it holds the profile and Brew's picks.
+ *  On the recipe boot, a running or paused recipe does; an armed one doesn't (recipes-unified §3.4). */
+fun MainUiState.guidedBrewHolds(): Boolean =
+    if (recipeRun.onRecipes) recipeRun.live else BrewSelectionRules.guidedBrewRunning(guidedBrew.phase)
 
 /** "15 g · 250 g water · 100 °C · ~3:00", the header block's line. */
 fun RecipeSummary.headerLine(): String = buildString {

@@ -14,8 +14,10 @@
 		name: string;
 		/** `V60 · 15 g · 250 g · 100 °C`. */
 		meta: string;
-		/** The brew method, drawn as its mark. */
+		/** The brew method, whose brewer is the icon when none was picked. */
 		method: string;
+		/** The picked icon's name. */
+		icon?: string | null;
 		/** Lowercased text the search matches, besides the name (the method). */
 		search?: string;
 	}
@@ -32,6 +34,7 @@
 </script>
 
 <script lang="ts">
+	import RecipeMigrationNotice from './RecipeMigrationNotice.svelte';
 	/**
 	 * `PhoneBrewStrip` — the one tappable profile + bean strip on the phone Brew
 	 * screen, and the swap dropdown anchored under it (Android `ProfileStrip` +
@@ -39,7 +42,7 @@
 	 * its library. Presentational; `BrewDashboard` owns the data and handlers.
 	 *
 	 * Brew modes (§2, owner revision): a search box first, then Espresso
-	 * profiles (three: loaded, then pinned, then recent) and Manual recipes
+	 * recipes, then profiles (three: loaded, then pinned, then recent)
 	 * (three recent), each with "All … →", then
 	 * Bean and Grinder. Typing searches all four, grouped by type: the top
 	 * three of each with "n more →", the matches highlighted; ✕ goes back to
@@ -48,7 +51,8 @@
 	 */
 	import MagnifyingGlassIcon from 'phosphor-svelte/lib/MagnifyingGlassIcon';
 	import XIcon from 'phosphor-svelte/lib/XIcon';
-	import MethodMark from '#lib/components/brewlog/MethodMark.svelte';
+	import PlusIcon from 'phosphor-svelte/lib/PlusIcon';
+	import RecipeIcon from '#lib/components/recipes/RecipeIcon.svelte';
 	import ArrowRightIcon from 'phosphor-svelte/lib/ArrowRightIcon';
 	import ArrowsClockwiseIcon from 'phosphor-svelte/lib/ArrowsClockwiseIcon';
 	import CaretDownIcon from 'phosphor-svelte/lib/CaretDownIcon';
@@ -87,6 +91,8 @@
 		activeRecipeId = null,
 		onSelectRecipe,
 		onAllRecipes,
+		recipesCollapsed = false,
+		onNewRecipe,
 		profilesLocked = null,
 		recipesLocked = null
 	}: {
@@ -115,7 +121,7 @@
 		activeGrinderId?: string | null;
 		onSelectGrinder?: (id: string | null) => void;
 		onManageGrinders?: () => void;
-		/** Manual recipes: the three recent ones. */
+		/** Recipes: the three recent ones. */
 		recipes?: readonly StripRecipeRow[];
 		/** Everything the search looks through. */
 		allProfiles?: readonly StripProfileRow[];
@@ -125,6 +131,12 @@
 		activeRecipeId?: string | null;
 		onSelectRecipe?: (id: string) => void;
 		onAllRecipes?: () => void;
+		/**
+		 * No pinned or recent recipe (the core's picker view, §5.2): one
+		 * "+ New recipe" line takes the rows' place.
+		 */
+		recipesCollapsed?: boolean;
+		onNewRecipe?: () => void;
 		/** The lock note for the profile / recipe rows (§4), or null. */
 		profilesLocked?: string | null;
 		recipesLocked?: string | null;
@@ -141,8 +153,8 @@
 	const results = $derived.by(() => {
 		if (q === '') return [];
 		return [
-			{ id: 'profiles', label: 'Espresso profiles', noun: 'profile', rows: allProfiles.filter((p) => matches(p.name)) },
-			{ id: 'recipes', label: 'Manual recipes', noun: 'recipe', rows: allRecipes.filter((r) => matches(r.name, r.search)) },
+			{ id: 'recipes', label: 'Recipes', noun: 'recipe', rows: allRecipes.filter((r) => matches(r.name, r.search)) },
+			{ id: 'profiles', label: 'Profiles', noun: 'profile', rows: allProfiles.filter((p) => matches(p.name)) },
 			{ id: 'beans', label: 'Beans', noun: 'bean', rows: allBeans.filter((b) => matches(b.name)) },
 			{
 				id: 'grinders',
@@ -231,7 +243,7 @@
 		disabled={recipesLocked != null}
 		onclick={() => pick((id) => onSelectRecipe?.(id), r.id)}
 	>
-		<span class="pdd-spark pdd-method"><MethodMark method={r.method} size={16} /></span>
+		<RecipeIcon icon={r.icon} method={r.method} size={30} />
 		<span class="pdd-text">
 			{@render name(r.name)}
 			<span class="pdd-meta">{r.meta}</span>
@@ -374,26 +386,33 @@
 					</p>
 				{/if}
 			{:else}
+			<!-- Recipes first, then Profiles (recipes-unified §5.2). -->
+			{#if onSelectRecipe}
+				<div class="pdd-head">
+					<h2 class="pdd-title">Recipes</h2>
+					<button type="button" class="pdd-link" onclick={() => { open = false; onAllRecipes?.(); }}>
+						All recipes <ArrowRightIcon aria-hidden="true" />
+					</button>
+				</div>
+				<RecipeMigrationNotice />
+				{#if recipesLocked}<p class="pdd-locked">{recipesLocked}</p>{/if}
+				{#each recipes as r (r.id)}{@render recipeRow(r)}{/each}
+				{#if recipesCollapsed && onNewRecipe && !recipesLocked}
+					<button type="button" class="pdd-new" data-testid="strip-new-recipe" onclick={() => { open = false; onNewRecipe(); }}>
+						<PlusIcon aria-hidden="true" /> New recipe
+					</button>
+				{/if}
+				<div class="pdd-rule" aria-hidden="true"></div>
+			{/if}
+
 			<div class="pdd-head">
-				<h2 class="pdd-title">Espresso profiles</h2>
+				<h2 class="pdd-title">Profiles</h2>
 				<button type="button" class="pdd-link" onclick={() => pick(onAllProfiles, '')}>
 					All profiles <ArrowRightIcon aria-hidden="true" />
 				</button>
 			</div>
 			{#if profilesLocked}<p class="pdd-locked">{profilesLocked}</p>{/if}
 			{#each profiles as p (p.id)}{@render profileRow(p)}{/each}
-
-			{#if onSelectRecipe}
-				<div class="pdd-rule" aria-hidden="true"></div>
-				<div class="pdd-head">
-					<h2 class="pdd-title">Manual recipes</h2>
-					<button type="button" class="pdd-link" onclick={() => { open = false; onAllRecipes?.(); }}>
-						All recipes <ArrowRightIcon aria-hidden="true" />
-					</button>
-				</div>
-				{#if recipesLocked}<p class="pdd-locked">{recipesLocked}</p>{/if}
-				{#each recipes as r (r.id)}{@render recipeRow(r)}{/each}
-			{/if}
 
 			<div class="pdd-rule" aria-hidden="true"></div>
 
@@ -699,12 +718,6 @@
 		align-items: center;
 		min-width: 0;
 	}
-	.pdd-method {
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		color: var(--fg-accent);
-	}
 	.pdd-row:disabled {
 		opacity: 0.45;
 		cursor: default;
@@ -733,6 +746,22 @@
 	.pdd-more:focus-visible {
 		outline: none;
 		box-shadow: var(--shadow-focus);
+	}
+	.pdd-new {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		width: 100%;
+		min-height: 44px;
+		padding: 0 10px;
+		border: 0;
+		border-radius: 8px;
+		background: transparent;
+		color: var(--fg-accent);
+		font-family: var(--font-sans);
+		font-size: 14px;
+		text-align: left;
+		cursor: pointer;
 	}
 	.pdd-empty {
 		margin: 0;

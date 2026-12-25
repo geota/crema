@@ -43,7 +43,17 @@ class SwitchableBleTransport(initial: BleTransport) : BleTransport {
      *  connections first and must bring them back up after (see the class doc). */
     fun setDelegate(next: BleTransport) {
         current = next
+        // The radio conditions follow the switch: a transport switched in
+        // starts from the app's current ones, not its own stale ones.
+        next.setAppForeground(foreground)
+        next.setShotActive(shotActive)
     }
+
+    @Volatile
+    private var foreground = true
+
+    @Volatile
+    private var shotActive = false
 
     override fun scan(matches: (name: String) -> Boolean): Flow<BleTransport.ScanMatch> =
         current.scan(matches)
@@ -72,6 +82,24 @@ class SwitchableBleTransport(initial: BleTransport) : BleTransport {
         current.connectWhenAvailable(device, onLinkUp)
 
     override suspend fun disconnect(device: BleTransport.DeviceHandle) = current.disconnect(device)
+
+    override fun boundTransport(): BleTransport = current.boundTransport()
+
+    override suspend fun <T> admit(
+        request: coffee.crema.ble.LinkRequest,
+        release: suspend () -> Unit,
+        block: suspend () -> T,
+    ): T = current.admit(request, release, block)
+
+    override fun setAppForeground(foreground: Boolean) {
+        this.foreground = foreground
+        current.setAppForeground(foreground)
+    }
+
+    override fun setShotActive(active: Boolean) {
+        shotActive = active
+        current.setShotActive(active)
+    }
 
     override fun connectionState(device: BleTransport.DeviceHandle): StateFlow<BleTransport.ConnState> =
         current.connectionState(device)

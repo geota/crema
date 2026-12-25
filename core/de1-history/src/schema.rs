@@ -12,20 +12,21 @@ pub const APPLICATION_ID: i32 = 0x4352_4D48;
 
 /// The schema version this build writes. A file of an older version is
 /// upgraded at open, step by step ([`UPGRADES`]).
-pub const SCHEMA_V: u32 = 2;
+pub const SCHEMA_V: u32 = 4;
 
-/// The oldest store code that may write a file of [`SCHEMA_V`]: 2, because
-/// `StoredShot` has no passthrough, so an older build that re-encoded a row
-/// would drop its `run` ref (recipes-unified §4.2). An older build still
-/// reads it (`min_reader_v` stays 1).
-pub const MIN_WRITER_V: u32 = 2;
+/// An older reader cannot export an active linked group consistently (X42).
+/// Reject old readers as well as writers before any attributed capture.
+pub const MIN_READER_V: u32 = 3;
+pub const MIN_WRITER_V: u32 = 3;
 
-/// One upgrade step: the version it makes, the `min_writer_v` that version
-/// needs, and its SQL. It only adds: no step rewrites or drops a stored row.
+/// One upgrade step: the version it makes, its compatibility floors,
+/// and its SQL. It only adds: no step rewrites or drops a stored row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Upgrade {
     /// The schema version after the step.
     pub to: u32,
+    /// The `min_reader_v` a file of that version carries.
+    pub min_reader_v: u32,
     /// The `min_writer_v` a file of that version carries.
     pub min_writer_v: u32,
     /// The statements, run in the open's upgrade transaction.
@@ -50,12 +51,47 @@ ALTER TABLE shot ADD COLUMN in_recipe INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE shot ADD COLUMN run_only INTEGER NOT NULL DEFAULT 0;
 ";
 
+/// Schema 4 (X70): each bag's weight, and what a shot with no row took from
+/// its bag (`grams` is NULL for a deleted row from before `bagDebit`;
+/// `deleted` tells a shot someone deleted from an aborted pull). Older
+/// builds of schema 3 open the file and ignore both tables, so the floors
+/// stay: the library they keep is what the next [`crate::store::Store::reconcile_bags`]
+/// trusts.
+pub const V4: &str = "CREATE TABLE bag_weight (
+  bean_id   TEXT PRIMARY KEY,
+  remaining REAL NOT NULL,
+  bag_size  REAL NOT NULL
+) STRICT;
+CREATE TABLE shot_debit (
+  shot_id TEXT PRIMARY KEY,
+  bean_id TEXT,
+  grams   REAL,
+  deleted INTEGER NOT NULL
+) STRICT;
+";
+
 /// Every upgrade, in order. Step `n` takes a file from `to - 1` to `to`.
-pub const UPGRADES: &[Upgrade] = &[Upgrade {
-    to: 2,
-    min_writer_v: MIN_WRITER_V,
-    sql: V2,
-}];
+pub const UPGRADES: &[Upgrade] = &[
+    Upgrade {
+        to: 2,
+        min_reader_v: 1,
+        min_writer_v: 2,
+        sql: V2,
+    },
+    // X42 is a compatibility floor, not a row rewrite or a new table.
+    Upgrade {
+        to: 3,
+        min_reader_v: MIN_READER_V,
+        min_writer_v: MIN_WRITER_V,
+        sql: "",
+    },
+    Upgrade {
+        to: 4,
+        min_reader_v: MIN_READER_V,
+        min_writer_v: MIN_WRITER_V,
+        sql: V4,
+    },
+];
 
 /// The tables and indexes, without the search index.
 macro_rules! tables_v1 {
@@ -298,6 +334,7 @@ mod tests {
         }
         assert_eq!(v, SCHEMA_V);
         assert_eq!(UPGRADES.last().map(|u| u.min_writer_v), Some(MIN_WRITER_V));
+        assert_eq!(UPGRADES.last().map(|u| u.min_reader_v), Some(MIN_READER_V));
     }
 
     #[test]

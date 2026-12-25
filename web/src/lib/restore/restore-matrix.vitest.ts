@@ -15,11 +15,11 @@ import { resolve } from 'node:path';
 import { zipSync } from 'fflate';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FakeLocks } from '#lib/testing/fake-locks.js';
-import type { RestorePlan, StorePlan, VisualizerSyncPrefs } from '#lib/core/crema-core.js';
+import type { DeletedShot, RestorePlan, StorePlan, VisualizerSyncPrefs } from '#lib/core/crema-core.js';
 import type { Bean, Roaster } from '#lib/bean/model.js';
 import { sampleCountOf, type AnyShot, type StoredShot } from '#lib/history/index.js';
 import type { CremaProfile } from '#lib/profiles/model.js';
-import type { BrewRecipe, CustomBrewMethod } from '#lib/core/crema-core.js';
+import type { CustomBrewMethod } from '#lib/core/crema-core.js';
 import type { PreparedBackup, RestoreStep, WebMode } from './engine';
 import { p3RowsOf } from '#lib/history/p3-rows.js';
 
@@ -39,7 +39,7 @@ async function boot() {
 	vi.resetModules();
 	const wasm = await import('#lib/wasm/de1_wasm.js');
 	wasm.initSync({ module: WASM });
-	const [engine, backup, bean, model, images, history, series, profiles, recipes, methods, settings, maintenance, viz, queue, marks, marker, restoreBoot, tabs, historyStore, historyDb] =
+	const [engine, backup, bean, model, images, history, series, profiles, recipes, methods, settings, maintenance, viz, queue, marks, marker, restoreBoot, tabs, historyStore, historyDb, ledger] =
 		await Promise.all([
 			import('./engine'),
 			import('#lib/backup/index.js'),
@@ -60,7 +60,8 @@ async function boot() {
 			import('./boot'),
 			import('./tab-safety'),
 			import('#lib/history/store.svelte.js'),
-			import('#lib/history/history-db.js')
+			import('#lib/history/history-db.js'),
+			import('#lib/history/deleted-shots.js')
 		]);
 	historyStore.setHistoryStoreDefaultsForTest({ backend: BACKEND === 'legacy' ? 'legacy' : 'auto', locks: null });
 	// What the app's start-up does before anything reads settings.
@@ -99,6 +100,7 @@ async function boot() {
 		marker,
 		restoreBoot,
 		tabs,
+		ledger,
 		beans: bean.getBeanStore,
 		history: history.getHistoryStore,
 		profiles: profiles.getProfileStore,
@@ -112,7 +114,7 @@ async function boot() {
 type App = Awaited<ReturnType<typeof boot>>;
 
 function depsFor(app: App, more: Partial<Parameters<App['engine']['runRestore']>[3]> = {}) {
-	return { singletons: app.backup.webSingletons().sink, locks: new FakeLocks(), machineWaitMs: 200, progressMs: 1_000, ...more };
+	return { singletons: app.backup.webSingletons().sink, locks: new FakeLocks(), machineWaitMs: 200, ...more };
 }
 
 beforeEach(() => {
@@ -266,6 +268,8 @@ interface LocalSpec {
 	visualizerPrefs?: Partial<VisualizerSyncPrefs>;
 	totalLitres?: number;
 	activeBeanId?: string;
+	/** The deleted-shots ledger's entries (#723, #956). */
+	deletedShots?: DeletedShot[];
 }
 
 /** The web store a matrix health entry names, by the key it reads. */
@@ -293,7 +297,8 @@ async function writeLocal(spec: LocalSpec): Promise<void> {
 		'common',
 		'visualizerPrefs',
 		'totalLitres',
-		'activeBeanId'
+		'activeBeanId',
+		'deletedShots'
 	]);
 	for (const key of Object.keys(spec)) if (!known.has(key)) throw new Error(`a local field this test can't build: ${key}`);
 	for (const key of Object.keys(spec.common ?? {})) if (key !== 'themeMode') throw new Error(`a common field this test can't build: ${key}`);
@@ -310,7 +315,10 @@ async function writeLocal(spec: LocalSpec): Promise<void> {
 					profiles: spec.profiles,
 					recipes: spec.recipes,
 					customMethods: spec.customMethods,
-					shots: shots.map((s) => ({ id: s.id, samples: s.hasSamples, completedAt: s.completedAt ?? 2, pinned: s.pinned }))
+					// A second of its own each, as Android seeds them: a shot deleted here
+					// goes on the deleted-shots ledger by its second and bag (#956), and
+					// must not share a key with a backup row of another id.
+					shots: shots.map((s, i) => ({ id: s.id, samples: s.hasSamples, completedAt: s.completedAt ?? 1_700_000_100_000 + i * 1_000, pinned: s.pinned }))
 				},
 				'here'
 			),
@@ -351,6 +359,9 @@ async function writeLocal(spec: LocalSpec): Promise<void> {
 		history.delete(id, { deleteRemote: true });
 		app.queue.enqueueEntry({ entity: 'shot', id, op: 'delete', visualizerId: `viz-${id}` });
 	}
+
+	// The ledger as a delete here keeps it: one localStorage entry per key.
+	if (spec.deletedShots) expect(app.ledger.restoreDeletedShots(spec.deletedShots)).toBe(true);
 
 	const settings = app.settings();
 	if (spec.common?.themeMode) settings.set('theme', spec.common.themeMode as never);
@@ -403,7 +414,7 @@ async function readBack(app: App) {
 		),
 		recipes: {
 			methods: byId(app.methods().everything as CustomBrewMethod[]),
-			recipes: byId(recipes.ownRecipes as BrewRecipe[]),
+			recipes: byId(recipes.ownRecipes),
 			meta: { defaults: recipeMeta.defaults ?? {}, hidden: sorted(recipeMeta.hiddenBuiltins ?? []) }
 		},
 		beans: {
@@ -452,7 +463,12 @@ const SKIP: Record<string, string> = {
 	// A web device's LocalState always says `shell: "web"`: an Android device's
 	// extras rule is RestoreMatrixTest.kt's.
 	'settings: replace applies, extras only from the same shell': 'the device is Android',
-	"settings: a line with no _shell is Android's": 'the device is Android'
+	"settings: a line with no _shell is Android's": 'the device is Android',
+	// The unified library keeps no per-method pointers (recipes-unified §8): a
+	// method's default is its last-used recipe, so a pointer at a recipe the
+	// library doesn't hold has nothing to land on. Android keeps them until R12.
+	"recipe meta: merge keeps a pointer here and fills gaps": 'web has no recipe pointers (R10)',
+	"recipe meta: replace takes the backup's": 'web has no recipe pointers (R10)'
 };
 
 /**
@@ -640,7 +656,7 @@ describe(`the shared matrix, on real web stores (${backend})`, () => {
 				// The file path: the zip read a piece at a time through its central directory (#310 P2w-b).
 				prepared = await app.engine.prepareBackupFile(new Blob([backupFile(backup) as BlobPart]), c.name);
 				const locks = new FakeLocks();
-				// A shot running in another tab.
+				// A shot is running.
 				if (c.local.machineBusy) releases.push(await locks.hold(app.tabs.MACHINE_BUSY_LOCK, 'shared'));
 				plan = await app.engine.planNow(prepared, mode, revive, locks);
 			} finally {

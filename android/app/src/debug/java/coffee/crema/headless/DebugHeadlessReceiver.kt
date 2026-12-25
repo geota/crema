@@ -23,10 +23,28 @@ import coffee.crema.SessionOwner
  * `reason`: `wake` (the widget's Wake, the default) or `sleep` (its Sleep).
  * A scheduled wake is not offered: the core schedule wakes for that, never
  * the window (design check, Q3).
+ *
+ * `hold-load` / `release-load` (B1-4 smoke): hold the next session's
+ * startup load in this process, and let it go, so a window's actions can be
+ * tried while the prefs are still unloaded (Turn off schedule before the
+ * load). Send `hold-load` with Crema closed, shortly before its alarm.
  */
 class DebugHeadlessReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val reason = intent.getStringExtra(EXTRA_REASON) ?: "wake"
+        when (reason) {
+            "hold-load" -> {
+                coffee.crema.ui.MainViewModel.holdStartupLoad = kotlinx.coroutines.CompletableDeferred<Unit>()
+                Log.i(TAG, "the next session's startup load is held")
+                return
+            }
+            "release-load" -> {
+                (coffee.crema.ui.MainViewModel.holdStartupLoad as? kotlinx.coroutines.CompletableDeferred<Unit>)?.complete(Unit)
+                coffee.crema.ui.MainViewModel.holdStartupLoad = null
+                Log.i(TAG, "the startup load is released")
+                return
+            }
+        }
         if (reason != "wake" && reason != "sleep") {
             Log.w(TAG, "unknown reason \"$reason\": use wake or sleep")
             return

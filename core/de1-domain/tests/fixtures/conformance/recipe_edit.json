@@ -168,6 +168,17 @@
 								"suggestsHandBrew": false
 							},
 							{
+								"defaultLabel": "Steam",
+								"defaultTargetMode": null,
+								"glyph": "milk",
+								"group": "machine",
+								"kind": "steam",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							},
+							{
 								"defaultLabel": "Hot water",
 								"defaultTargetMode": null,
 								"glyph": "water",
@@ -207,7 +218,7 @@
 						"pinRank": null,
 						"sourceUrl": null
 					},
-					"grinderModels": [],
+					"grinders": [],
 					"icon": null,
 					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e1",
 					"issues": [],
@@ -293,7 +304,8 @@
 						"coffeeName": null,
 						"grinderId": null,
 						"roaster": null
-					}
+					},
+					"weighOn": "cupScale"
 				}
 			},
 			"input": {
@@ -488,6 +500,17 @@
 								"suggestsHandBrew": false
 							},
 							{
+								"defaultLabel": "Steam",
+								"defaultTargetMode": null,
+								"glyph": "milk",
+								"group": "machine",
+								"kind": "steam",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							},
+							{
 								"defaultLabel": "Hot water",
 								"defaultTargetMode": null,
 								"glyph": "water",
@@ -518,7 +541,7 @@
 						"pinRank": null,
 						"sourceUrl": null
 					},
-					"grinderModels": [],
+					"grinders": [],
 					"icon": null,
 					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e1",
 					"issues": [],
@@ -587,7 +610,8 @@
 						"coffeeName": null,
 						"grinderId": null,
 						"roaster": null
-					}
+					},
+					"weighOn": "cupScale"
 				}
 			},
 			"input": {
@@ -831,6 +855,17 @@
 								"suggestsHandBrew": false
 							},
 							{
+								"defaultLabel": "Steam",
+								"defaultTargetMode": null,
+								"glyph": "milk",
+								"group": "machine",
+								"kind": "steam",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							},
+							{
 								"defaultLabel": "Hot water",
 								"defaultTargetMode": null,
 								"glyph": "water",
@@ -875,7 +910,7 @@
 						"pinRank": null,
 						"sourceUrl": null
 					},
-					"grinderModels": [],
+					"grinders": [],
 					"icon": null,
 					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e2",
 					"issues": [],
@@ -1024,7 +1059,8 @@
 						"coffeeName": null,
 						"grinderId": null,
 						"roaster": null
-					}
+					},
+					"weighOn": "cupScale"
 				}
 			},
 			"input": {
@@ -1291,6 +1327,17 @@
 								"suggestsHandBrew": false
 							},
 							{
+								"defaultLabel": "Steam",
+								"defaultTargetMode": null,
+								"glyph": "milk",
+								"group": "machine",
+								"kind": "steam",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							},
+							{
 								"defaultLabel": "Hot water",
 								"defaultTargetMode": null,
 								"glyph": "water",
@@ -1335,7 +1382,7 @@
 						"pinRank": null,
 						"sourceUrl": null
 					},
-					"grinderModels": [],
+					"grinders": [],
 					"icon": null,
 					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e2",
 					"issues": [],
@@ -1466,7 +1513,8 @@
 						"coffeeName": null,
 						"grinderId": null,
 						"roaster": null
-					}
+					},
+					"weighOn": "cupScale"
 				}
 			},
 			"input": {
@@ -1723,6 +1771,17 @@
 								"suggestsHandBrew": false
 							},
 							{
+								"defaultLabel": "Steam",
+								"defaultTargetMode": null,
+								"glyph": "milk",
+								"group": "machine",
+								"kind": "steam",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							},
+							{
 								"defaultLabel": "Hot water",
 								"defaultTargetMode": null,
 								"glyph": "water",
@@ -1758,7 +1817,7 @@
 						"pinRank": null,
 						"sourceUrl": null
 					},
-					"grinderModels": [],
+					"grinders": [],
 					"icon": null,
 					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e5",
 					"issues": [],
@@ -1833,7 +1892,9 @@
 									"mode": "timesShot",
 									"tempC": null,
 									"value": 3.0,
-									"vesselId": null
+									"vesselId": null,
+									"timesShotMax": null,
+									"runsAs": null
 								},
 								"type": "water"
 							},
@@ -2103,6 +2164,17 @@
 								"suggestsHandBrew": false
 							},
 							{
+								"defaultLabel": "Steam",
+								"defaultTargetMode": null,
+								"glyph": "milk",
+								"group": "machine",
+								"kind": "steam",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							},
+							{
 								"defaultLabel": "Hot water",
 								"defaultTargetMode": null,
 								"glyph": "water",
@@ -2136,7 +2208,7 @@
 						"pinRank": null,
 						"sourceUrl": null
 					},
-					"grinderModels": [],
+					"grinders": [],
 					"icon": null,
 					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e2",
 					"issues": [
@@ -2169,7 +2241,8 @@
 						"coffeeName": null,
 						"grinderId": null,
 						"roaster": null
-					}
+					},
+					"weighOn": "cupScale"
 				}
 			},
 			"input": {
@@ -2647,6 +2720,17 @@
 								"suggestsHandBrew": false
 							},
 							{
+								"defaultLabel": "Steam",
+								"defaultTargetMode": null,
+								"glyph": "milk",
+								"group": "machine",
+								"kind": "steam",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							},
+							{
 								"defaultLabel": "Hot water",
 								"defaultTargetMode": null,
 								"glyph": "water",
@@ -2772,7 +2856,7 @@
 						"pinRank": null,
 						"sourceUrl": null
 					},
-					"grinderModels": [],
+					"grinders": [],
 					"icon": null,
 					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e3",
 					"issues": [],
@@ -3693,7 +3777,8 @@
 						"coffeeName": null,
 						"grinderId": null,
 						"roaster": null
-					}
+					},
+					"weighOn": "cupScale"
 				}
 			},
 			"input": {
@@ -4449,6 +4534,17 @@
 								"suggestsHandBrew": false
 							},
 							{
+								"defaultLabel": "Steam",
+								"defaultTargetMode": null,
+								"glyph": "milk",
+								"group": "machine",
+								"kind": "steam",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							},
+							{
 								"defaultLabel": "Hot water",
 								"defaultTargetMode": null,
 								"glyph": "water",
@@ -4579,7 +4675,7 @@
 						"pinRank": null,
 						"sourceUrl": null
 					},
-					"grinderModels": [],
+					"grinders": [],
 					"icon": null,
 					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e3",
 					"issues": [
@@ -5552,7 +5648,8 @@
 						"coffeeName": null,
 						"grinderId": null,
 						"roaster": null
-					}
+					},
+					"weighOn": "cupScale"
 				}
 			},
 			"input": {
@@ -6134,6 +6231,17 @@
 								"suggestsHandBrew": false
 							},
 							{
+								"defaultLabel": "Steam",
+								"defaultTargetMode": null,
+								"glyph": "milk",
+								"group": "machine",
+								"kind": "steam",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							},
+							{
 								"defaultLabel": "Hot water",
 								"defaultTargetMode": null,
 								"glyph": "water",
@@ -6183,7 +6291,7 @@
 						"pinRank": null,
 						"sourceUrl": null
 					},
-					"grinderModels": [],
+					"grinders": [],
 					"icon": null,
 					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e4",
 					"issues": [],
@@ -6377,7 +6485,8 @@
 						"coffeeName": null,
 						"grinderId": null,
 						"roaster": null
-					}
+					},
+					"weighOn": "cupScale"
 				}
 			},
 			"input": {
@@ -6651,6 +6760,17 @@
 								"suggestsHandBrew": false
 							},
 							{
+								"defaultLabel": "Steam",
+								"defaultTargetMode": null,
+								"glyph": "milk",
+								"group": "machine",
+								"kind": "steam",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							},
+							{
 								"defaultLabel": "Hot water",
 								"defaultTargetMode": null,
 								"glyph": "water",
@@ -6691,7 +6811,7 @@
 						"pinRank": null,
 						"sourceUrl": null
 					},
-					"grinderModels": [],
+					"grinders": [],
 					"icon": null,
 					"id": "recipe:corpus-01",
 					"issues": [
@@ -6818,7 +6938,9 @@
 									"mode": "grams",
 									"tempC": 85.0,
 									"value": 120.0,
-									"vesselId": null
+									"vesselId": null,
+									"timesShotMax": 6.0,
+									"runsAs": null
 								},
 								"type": "water"
 							},
@@ -7173,6 +7295,17 @@
 								"suggestsHandBrew": false
 							},
 							{
+								"defaultLabel": "Steam",
+								"defaultTargetMode": null,
+								"glyph": "milk",
+								"group": "machine",
+								"kind": "steam",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							},
+							{
 								"defaultLabel": "Hot water",
 								"defaultTargetMode": null,
 								"glyph": "water",
@@ -7213,7 +7346,7 @@
 						"pinRank": null,
 						"sourceUrl": null
 					},
-					"grinderModels": [],
+					"grinders": [],
 					"icon": null,
 					"id": "recipe:corpus-01",
 					"issues": [
@@ -7340,7 +7473,9 @@
 									"mode": "grams",
 									"tempC": 85.0,
 									"value": 120.0,
-									"vesselId": null
+									"vesselId": null,
+									"timesShotMax": 6.0,
+									"runsAs": null
 								},
 								"type": "water"
 							},
@@ -7635,6 +7770,17 @@
 								"suggestsHandBrew": false
 							},
 							{
+								"defaultLabel": "Steam",
+								"defaultTargetMode": null,
+								"glyph": "milk",
+								"group": "machine",
+								"kind": "steam",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							},
+							{
 								"defaultLabel": "Hot water",
 								"defaultTargetMode": null,
 								"glyph": "water",
@@ -7665,7 +7811,7 @@
 						"pinRank": null,
 						"sourceUrl": null
 					},
-					"grinderModels": [],
+					"grinders": [],
 					"icon": null,
 					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e2",
 					"issues": [],
@@ -7751,7 +7897,8 @@
 						"coffeeName": null,
 						"grinderId": null,
 						"roaster": null
-					}
+					},
+					"weighOn": "cupScale"
 				}
 			},
 			"input": {
@@ -7817,6 +7964,736 @@
 				}
 			},
 			"name": "the undo puts the fields back"
+		},
+		{
+			"expected": {
+				"doc": {
+					"brew": {
+						"doseG": 14.0,
+						"method": "aeropress",
+						"tempC": 90.0,
+						"water": {
+							"mode": "grams",
+							"value": 220.0
+						}
+					},
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e1",
+					"lastUsedAt": null,
+					"name": "",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_wpnkwjjb",
+							"kind": "pour",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 220.0,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1,
+					"weighOn": "doseScale"
+				},
+				"refused": null,
+				"undo": {
+					"type": "restoreFields",
+					"content": {
+						"fields": {
+							"weighOn": null
+						}
+					}
+				},
+				"view": {
+					"addStep": {
+						"enabled": true,
+						"hand": [
+							{
+								"defaultLabel": "Bloom",
+								"defaultTargetMode": "total",
+								"glyph": "bloom",
+								"group": "hand",
+								"kind": "bloom",
+								"needs": [
+									"cupScale"
+								],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Pour",
+								"defaultTargetMode": "total",
+								"glyph": "pour",
+								"group": "hand",
+								"kind": "pour",
+								"needs": [
+									"cupScale"
+								],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Add",
+								"defaultTargetMode": "add",
+								"glyph": "add",
+								"group": "hand",
+								"kind": "add",
+								"needs": [
+									"cupScale"
+								],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Wait",
+								"defaultTargetMode": null,
+								"glyph": "wait",
+								"group": "hand",
+								"kind": "wait",
+								"needs": [],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Steep",
+								"defaultTargetMode": null,
+								"glyph": "steep",
+								"group": "hand",
+								"kind": "steep",
+								"needs": [],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Stir",
+								"defaultTargetMode": null,
+								"glyph": "stir",
+								"group": "hand",
+								"kind": "stir",
+								"needs": [],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Press",
+								"defaultTargetMode": null,
+								"glyph": "press",
+								"group": "hand",
+								"kind": "press",
+								"needs": [],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Drawdown",
+								"defaultTargetMode": null,
+								"glyph": "drawdown",
+								"group": "hand",
+								"kind": "drawdown",
+								"needs": [],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Instruction",
+								"defaultTargetMode": "add",
+								"glyph": "hand",
+								"group": "hand",
+								"kind": "instruction",
+								"needs": [],
+								"suggestsHandBrew": false
+							}
+						],
+						"machine": [
+							{
+								"defaultLabel": "Shot",
+								"defaultTargetMode": null,
+								"glyph": "shot",
+								"group": "machine",
+								"kind": "shot",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Steam",
+								"defaultTargetMode": null,
+								"glyph": "milk",
+								"group": "machine",
+								"kind": "steam",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Hot water",
+								"defaultTargetMode": null,
+								"glyph": "water",
+								"group": "machine",
+								"kind": "water",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							}
+						],
+						"note": null
+					},
+					"blocksRun": 0,
+					"blocksSave": false,
+					"brew": {
+						"doseG": 14.0,
+						"method": "aeropress",
+						"tempC": 90.0,
+						"water": {
+							"mode": "grams",
+							"value": 220.0
+						},
+						"waterG": 220.0
+					},
+					"chain": [
+						{
+							"glyph": "pour",
+							"stepId": "s_wpnkwjjb",
+							"text": "to 220 g"
+						}
+					],
+					"details": {
+						"credit": null,
+						"drinker": null,
+						"notes": null,
+						"pinRank": null,
+						"sourceUrl": null
+					},
+					"grinders": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e1",
+					"issues": [],
+					"name": "",
+					"needs": [
+						"doseScale"
+					],
+					"page": "manual",
+					"readOnly": false,
+					"steps": [
+						{
+							"actions": {
+								"back": false,
+								"markDone": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": null,
+									"kind": "pour",
+									"target": {
+										"g": 220.0,
+										"mode": "total",
+										"on": "cupScale"
+									},
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": false,
+								"rule": {
+									"content": {
+										"weight": {
+											"g": 220.0,
+											"mode": "total",
+											"on": "doseScale"
+										}
+									},
+									"type": "weight"
+								},
+								"stopPouring": null
+							},
+							"glyph": "pour",
+							"group": "hand",
+							"id": "s_wpnkwjjb",
+							"issues": [],
+							"kind": "pour",
+							"label": "Pour",
+							"labelIsDefault": true,
+							"note": null,
+							"number": 1,
+							"prep": null,
+							"primary": "to 220 g",
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": {
+								"g": 220.0,
+								"mode": "total",
+								"on": "doseScale",
+								"scaled": false,
+								"storedG": 220.0,
+								"weighedOn": "doseScale"
+							}
+						}
+					],
+					"suggestedName": {
+						"content": {
+							"method": "aeropress"
+						},
+						"type": "method"
+					},
+					"usually": {
+						"coffeeKey": null,
+						"coffeeName": null,
+						"grinderId": null,
+						"roaster": null
+					},
+					"weighOn": "doseScale"
+				}
+			},
+			"input": {
+				"doc": {
+					"brew": {
+						"doseG": 14.0,
+						"method": "aeropress",
+						"tempC": 90.0,
+						"water": {
+							"mode": "grams",
+							"value": 220.0
+						}
+					},
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e1",
+					"lastUsedAt": null,
+					"name": "",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_wpnkwjjb",
+							"kind": "pour",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 220.0,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				},
+				"op": {
+					"type": "setWeighOn",
+					"content": {
+						"on": "doseScale"
+					}
+				}
+			},
+			"name": "the dose scale is remembered, and its undo unsets it"
+		},
+		{
+			"expected": {
+				"doc": {
+					"brew": {
+						"doseG": 14.0,
+						"method": "aeropress",
+						"tempC": 90.0,
+						"water": {
+							"mode": "grams",
+							"value": 220.0
+						}
+					},
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e1",
+					"lastUsedAt": null,
+					"name": "",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_wpnkwjjb",
+							"kind": "pour",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 220.0,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				},
+				"refused": "badValue",
+				"undo": null,
+				"view": {
+					"addStep": {
+						"enabled": true,
+						"hand": [
+							{
+								"defaultLabel": "Bloom",
+								"defaultTargetMode": "total",
+								"glyph": "bloom",
+								"group": "hand",
+								"kind": "bloom",
+								"needs": [
+									"cupScale"
+								],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Pour",
+								"defaultTargetMode": "total",
+								"glyph": "pour",
+								"group": "hand",
+								"kind": "pour",
+								"needs": [
+									"cupScale"
+								],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Add",
+								"defaultTargetMode": "add",
+								"glyph": "add",
+								"group": "hand",
+								"kind": "add",
+								"needs": [
+									"cupScale"
+								],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Wait",
+								"defaultTargetMode": null,
+								"glyph": "wait",
+								"group": "hand",
+								"kind": "wait",
+								"needs": [],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Steep",
+								"defaultTargetMode": null,
+								"glyph": "steep",
+								"group": "hand",
+								"kind": "steep",
+								"needs": [],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Stir",
+								"defaultTargetMode": null,
+								"glyph": "stir",
+								"group": "hand",
+								"kind": "stir",
+								"needs": [],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Press",
+								"defaultTargetMode": null,
+								"glyph": "press",
+								"group": "hand",
+								"kind": "press",
+								"needs": [],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Drawdown",
+								"defaultTargetMode": null,
+								"glyph": "drawdown",
+								"group": "hand",
+								"kind": "drawdown",
+								"needs": [],
+								"suggestsHandBrew": true
+							},
+							{
+								"defaultLabel": "Instruction",
+								"defaultTargetMode": "add",
+								"glyph": "hand",
+								"group": "hand",
+								"kind": "instruction",
+								"needs": [],
+								"suggestsHandBrew": false
+							}
+						],
+						"machine": [
+							{
+								"defaultLabel": "Shot",
+								"defaultTargetMode": null,
+								"glyph": "shot",
+								"group": "machine",
+								"kind": "shot",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Steam",
+								"defaultTargetMode": null,
+								"glyph": "milk",
+								"group": "machine",
+								"kind": "steam",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							},
+							{
+								"defaultLabel": "Hot water",
+								"defaultTargetMode": null,
+								"glyph": "water",
+								"group": "machine",
+								"kind": "water",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							}
+						],
+						"note": null
+					},
+					"blocksRun": 0,
+					"blocksSave": false,
+					"brew": {
+						"doseG": 14.0,
+						"method": "aeropress",
+						"tempC": 90.0,
+						"water": {
+							"mode": "grams",
+							"value": 220.0
+						},
+						"waterG": 220.0
+					},
+					"chain": [
+						{
+							"glyph": "pour",
+							"stepId": "s_wpnkwjjb",
+							"text": "to 220 g"
+						}
+					],
+					"details": {
+						"credit": null,
+						"drinker": null,
+						"notes": null,
+						"pinRank": null,
+						"sourceUrl": null
+					},
+					"grinders": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e1",
+					"issues": [],
+					"name": "",
+					"needs": [
+						"cupScale"
+					],
+					"page": "manual",
+					"readOnly": false,
+					"steps": [
+						{
+							"actions": {
+								"back": false,
+								"markDone": false,
+								"next": false,
+								"redo": false,
+								"skip": false
+							},
+							"body": null,
+							"detail": {
+								"content": {
+									"advance": "auto",
+									"contents": null,
+									"durationS": null,
+									"kind": "pour",
+									"target": {
+										"g": 220.0,
+										"mode": "total",
+										"on": "cupScale"
+									},
+									"vesselId": null
+								},
+								"type": "hand"
+							},
+							"ends": {
+								"expectedS": null,
+								"holdsForTap": false,
+								"rule": {
+									"content": {
+										"weight": {
+											"g": 220.0,
+											"mode": "total",
+											"on": "cupScale"
+										}
+									},
+									"type": "weight"
+								},
+								"stopPouring": null
+							},
+							"glyph": "pour",
+							"group": "hand",
+							"id": "s_wpnkwjjb",
+							"issues": [],
+							"kind": "pour",
+							"label": "Pour",
+							"labelIsDefault": true,
+							"note": null,
+							"number": 1,
+							"prep": null,
+							"primary": "to 220 g",
+							"progress": null,
+							"refusalNote": null,
+							"secondary": null,
+							"status": "pending",
+							"target": {
+								"g": 220.0,
+								"mode": "total",
+								"on": "cupScale",
+								"scaled": false,
+								"storedG": 220.0,
+								"weighedOn": "cupScale"
+							}
+						}
+					],
+					"suggestedName": {
+						"content": {
+							"method": "aeropress"
+						},
+						"type": "method"
+					},
+					"usually": {
+						"coffeeKey": null,
+						"coffeeName": null,
+						"grinderId": null,
+						"roaster": null
+					},
+					"weighOn": "cupScale"
+				}
+			},
+			"input": {
+				"doc": {
+					"brew": {
+						"doseG": 14.0,
+						"method": "aeropress",
+						"tempC": 90.0,
+						"water": {
+							"mode": "grams",
+							"value": 220.0
+						}
+					},
+					"createdAt": 1790000000000,
+					"credit": null,
+					"deletedAt": null,
+					"drinker": null,
+					"grinderSettings": [],
+					"icon": null,
+					"id": "recipe:0193a1b2-0000-7000-8000-0000000000e1",
+					"lastUsedAt": null,
+					"name": "",
+					"notes": null,
+					"pinRank": null,
+					"provenance": null,
+					"requires": [],
+					"sourceUrl": null,
+					"steps": [
+						{
+							"advance": "auto",
+							"body": null,
+							"contents": null,
+							"durationS": null,
+							"group": "hand",
+							"id": "s_wpnkwjjb",
+							"kind": "pour",
+							"label": null,
+							"prep": null,
+							"requires": [],
+							"target": {
+								"g": 220.0,
+								"mode": "total",
+								"on": "cupScale"
+							},
+							"vesselId": null
+						}
+					],
+					"updatedAt": 1790000000000,
+					"usually": {
+						"coffee": null,
+						"grinderId": null
+					},
+					"v": 1
+				},
+				"op": {
+					"type": "setWeighOn",
+					"content": {
+						"on": "grinder"
+					}
+				}
+			},
+			"name": "a scale choice needs a scale"
 		}
 	],
 	"fn": "recipe_edit"

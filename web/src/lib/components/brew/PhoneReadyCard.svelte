@@ -86,13 +86,16 @@
 	{/if}
 	<div class="pready-target">
 		<span class="pready-num">{dose.value}<em>{dose.unit}</em></span>
-		{#if doseFollow?.badge}<span class="pready-tag">{doseFollow.badge}</span>{/if}
 		<ArrowRightIcon aria-hidden="true" />
 		<span class="pready-num">{yieldOut.value}<em>{yieldOut.unit}</em></span>
 		<span class="pready-ratio">{ratio}</span>
 	</div>
-	{#if doseFollow?.line}
-		<p class="pready-dose" data-testid="ready-dose-line">{doseFollow.line}</p>
+	{#if doseFollow?.badge || doseFollow?.line}
+		<!-- The badge is here, not beside the dose: that row has no room for it on a phone. -->
+		<p class="pready-dose">
+			{#if doseFollow.badge}<span class="pready-tag">{doseFollow.badge}</span>{/if}
+			<span data-testid="ready-dose-line">{doseFollow.line}</span>
+		</p>
 	{/if}
 	<div class="pready-plan">
 		{#if segments && segments.length > 0}
@@ -189,7 +192,7 @@
 		color: var(--fg-1);
 	}
 	.pready-tag {
-		align-self: center;
+		margin-right: 4px;
 		padding: 1px 6px;
 		border-radius: 999px;
 		background: rgba(var(--copper-rgb), 0.16);

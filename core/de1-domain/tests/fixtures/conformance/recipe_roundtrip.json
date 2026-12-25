@@ -184,6 +184,17 @@
 								"suggestsHandBrew": false
 							},
 							{
+								"defaultLabel": "Steam",
+								"defaultTargetMode": null,
+								"glyph": "milk",
+								"group": "machine",
+								"kind": "steam",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							},
+							{
 								"defaultLabel": "Hot water",
 								"defaultTargetMode": null,
 								"glyph": "water",
@@ -224,7 +235,7 @@
 						"pinRank": null,
 						"sourceUrl": null
 					},
-					"grinderModels": [],
+					"grinders": [],
 					"icon": null,
 					"id": "recipe:corpus-01",
 					"issues": [
@@ -351,7 +362,9 @@
 									"mode": "grams",
 									"tempC": 85.0,
 									"value": 120.0,
-									"vesselId": null
+									"vesselId": null,
+									"timesShotMax": 6.0,
+									"runsAs": null
 								},
 								"type": "water"
 							},
@@ -648,6 +661,17 @@
 								"suggestsHandBrew": false
 							},
 							{
+								"defaultLabel": "Steam",
+								"defaultTargetMode": null,
+								"glyph": "milk",
+								"group": "machine",
+								"kind": "steam",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							},
+							{
 								"defaultLabel": "Hot water",
 								"defaultTargetMode": null,
 								"glyph": "water",
@@ -683,7 +707,7 @@
 						"pinRank": null,
 						"sourceUrl": null
 					},
-					"grinderModels": [],
+					"grinders": [],
 					"icon": null,
 					"id": "recipe:corpus-02",
 					"issues": [
@@ -1043,6 +1067,17 @@
 								"suggestsHandBrew": false
 							},
 							{
+								"defaultLabel": "Steam",
+								"defaultTargetMode": null,
+								"glyph": "milk",
+								"group": "machine",
+								"kind": "steam",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							},
+							{
 								"defaultLabel": "Hot water",
 								"defaultTargetMode": null,
 								"glyph": "water",
@@ -1082,7 +1117,7 @@
 						"pinRank": null,
 						"sourceUrl": null
 					},
-					"grinderModels": [],
+					"grinders": [],
 					"icon": null,
 					"id": "recipe:corpus-03",
 					"issues": [
@@ -1158,7 +1193,8 @@
 						"coffeeName": null,
 						"grinderId": null,
 						"roaster": null
-					}
+					},
+					"weighOn": "cupScale"
 				}
 			},
 			"input": {
@@ -1382,6 +1418,17 @@
 								"suggestsHandBrew": false
 							},
 							{
+								"defaultLabel": "Steam",
+								"defaultTargetMode": null,
+								"glyph": "milk",
+								"group": "machine",
+								"kind": "steam",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							},
+							{
 								"defaultLabel": "Hot water",
 								"defaultTargetMode": null,
 								"glyph": "water",
@@ -1412,7 +1459,7 @@
 						"pinRank": null,
 						"sourceUrl": null
 					},
-					"grinderModels": [],
+					"grinders": [],
 					"icon": null,
 					"id": "recipe:corpus-04",
 					"issues": [
@@ -1482,7 +1529,8 @@
 						"coffeeName": null,
 						"grinderId": null,
 						"roaster": null
-					}
+					},
+					"weighOn": "cupScale"
 				}
 			},
 			"input": {
@@ -1809,6 +1857,17 @@
 								"suggestsHandBrew": false
 							},
 							{
+								"defaultLabel": "Steam",
+								"defaultTargetMode": null,
+								"glyph": "milk",
+								"group": "machine",
+								"kind": "steam",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							},
+							{
 								"defaultLabel": "Hot water",
 								"defaultTargetMode": null,
 								"glyph": "water",
@@ -1868,8 +1927,18 @@
 						"pinRank": 2,
 						"sourceUrl": null
 					},
-					"grinderModels": [
-						"motto"
+					"grinders": [
+						{
+							"model": "motto",
+							"name": "motto",
+							"onDevices": false,
+							"settable": null,
+							"settings": {
+								"feed": 3,
+								"rpm": 80
+							},
+							"summary": "feed 3, rpm 80"
+						}
 					],
 					"icon": "latte",
 					"id": "recipe:corpus-05",
@@ -1956,7 +2025,9 @@
 									"mode": "grams",
 									"tempC": 85.0,
 									"value": 120.0,
-									"vesselId": null
+									"vesselId": null,
+									"timesShotMax": 6.0,
+									"runsAs": null
 								},
 								"type": "water"
 							},
@@ -2128,6 +2199,7 @@
 								"content": {
 									"finishC": 60.0,
 									"milk": "pistachio",
+									"milkFinishC": 60.0,
 									"milkG": 130.0,
 									"steamS": null,
 									"steamTempC": null,
@@ -2511,6 +2583,17 @@
 								"suggestsHandBrew": false
 							},
 							{
+								"defaultLabel": "Steam",
+								"defaultTargetMode": null,
+								"glyph": "milk",
+								"group": "machine",
+								"kind": "steam",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							},
+							{
 								"defaultLabel": "Hot water",
 								"defaultTargetMode": null,
 								"glyph": "water",
@@ -2541,7 +2624,7 @@
 						"pinRank": null,
 						"sourceUrl": null
 					},
-					"grinderModels": [],
+					"grinders": [],
 					"icon": null,
 					"id": "recipe:corpus-06",
 					"issues": [],
@@ -2831,6 +2914,17 @@
 								"suggestsHandBrew": false
 							},
 							{
+								"defaultLabel": "Steam",
+								"defaultTargetMode": null,
+								"glyph": "milk",
+								"group": "machine",
+								"kind": "steam",
+								"needs": [
+									"de1"
+								],
+								"suggestsHandBrew": false
+							},
+							{
 								"defaultLabel": "Hot water",
 								"defaultTargetMode": null,
 								"glyph": "water",
@@ -2861,7 +2955,7 @@
 						"pinRank": null,
 						"sourceUrl": null
 					},
-					"grinderModels": [],
+					"grinders": [],
 					"icon": null,
 					"id": "recipe:corpus-10",
 					"issues": [

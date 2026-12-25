@@ -1,16 +1,12 @@
 package coffee.crema.ui
 
 import coffee.crema.core.EventMaintenanceProgressInner
-import coffee.crema.core.MmrRegister
 import coffee.crema.core.ScaleCapabilities
 import coffee.crema.core.Bean
-import coffee.crema.core.Roaster
 import coffee.crema.core.MaintenanceState
 import coffee.crema.drive.DriveSync
 import coffee.crema.core.MaintenanceReadout
 import coffee.crema.beans.LibraryStore
-import coffee.crema.history.HistoryStore
-import coffee.crema.history.StoredShot
 import coffee.crema.maintenance.MaintenanceStore
 import coffee.crema.maintenance.defaultMaintenanceState
 import coffee.crema.settings.AppPrefs
@@ -18,17 +14,14 @@ import coffee.crema.settings.MirroredSettings
 import coffee.crema.visualizer.VisualizerSync
 import coffee.crema.ble.De1BleManager
 import coffee.crema.ble.ScaleBleManager
-import coffee.crema.ble.proxy.Peer
-import coffee.crema.ble.proxy.RemoteClient
-import coffee.crema.core.EventShotSettingsReadInner
 import coffee.crema.core.StopReason
 import coffee.crema.profiles.CremaProfile
 import coffee.crema.core.MachineState
 import coffee.crema.decent.DecentSync
 
 /** The default preferences ([AppPrefs], built from the core's default
- *  bundle): [MainUiState]'s settings fields start from these. */
-private val DefaultPrefs = AppPrefs()
+ *  bundle): the settings fields of [MainUiState] and its groups start from these. */
+internal val DefaultPrefs = AppPrefs()
 
 /** A snapshot of what the screens show, except the high-rate readouts:
  *  those are [LiveTelemetry], in a flow of their own, so a telemetry sample
@@ -49,10 +42,6 @@ data class MainUiState(
     val shotFrame: Int = 0,
     /** True between `ShotStarted` and `ShotCompleted` — drives resting↔extracting UI. */
     val shotInProgress: Boolean = false,
-    /** A planned restore waiting on the user's yes: the report. */
-    val restoreReport: RestoreReportUi? = null,
-    /** A restore a kill left part-way, by its backup's name: the notice with Dismiss. */
-    val interruptedRestore: String? = null,
     /** A de1app settings.tdb import waiting on the user's yes (#656). */
     val de1appImport: coffee.crema.settings.De1appImportReview.Changes? = null,
     /** Raw machine-state name (e.g. `"Espresso"`) for `==` comparisons, or null. */
@@ -78,17 +67,6 @@ data class MainUiState(
      *  requested, or running with the descale countdown; null when none is
      *  (including once it finishes or is cancelled). Web: `snapshot.maintenance`. */
     val maintenanceRun: EventMaintenanceProgressInner? = null,
-    /** The DE1's own refill threshold, RAW sensor mm — reported alongside the level in the
-     *  same `Event.WaterLevel` packet as [LiveTelemetry.waterLevelMm] (null before the first report / while
-     *  disconnected). The shell defers to this live machine value for the
-     *  "refill soon" cue rather than a hardcoded constant, matching the web
-     *  shell's `waterRefillThreshold` (issue 29). */
-    val waterRefillThresholdMm: Float? = null,
-    /** The DE1's own steam / hot-water settings (`Event.ShotSettingsRead`) —
-     *  the machine's live targets, read at connect and echoed on change. Null
-     *  until the first read. Drives the mode chips' target sub-labels and the
-     *  steam / hot-water timers (web `ui.de1ShotSettings` parity). */
-    val de1ShotSettings: EventShotSettingsReadInner? = null,
     /** The core's resolved hot-water target (`Event.HotWaterTarget`, or a
      *  re-read after this device's own input changes): the chips and mode
      *  card show its amount. Null until the core has a dose. */
@@ -106,99 +84,26 @@ data class MainUiState(
     /** Monotonic ms when the DE1 entered the current service mode (Steam /
      *  HotWater / HotWaterRinse), or null when no service mode is running. */
     val modeStartedAtMs: Long? = null,
-    /**
-     * The DE1's pre-formatted firmware label (e.g. `"v1.0.142 (API 4)"`), or
-     * null until the machine's `Version` characteristic reply arrives.
-     * Read-only — folded from `Event.Firmware.firmware_string`. Live only with
-     * a connected DE1; the Settings machine rows show "—" otherwise.
-     */
-    val de1Firmware: String? = null,
-    /** The connected DE1's Bluetooth address, for the Settings "BLE" row (the
-     *  web shows the device id here); null when disconnected. */
-    val de1BluetoothAddress: String? = null,
+    /** Monotonic ms when the DE1 last left a run (a shot, steam, hot water or
+     *  a flush), or null when none has ended since the app started. Brew's
+     *  Steam, Hot water and Flush start nothing for a second after (X60). */
+    val runEndedAtMs: Long? = null,
     // ── Auto-connect (per device = a remembered address) ──────────────────────
-    /** The remembered DE1 address; non-null ⟺ the DE1's "Auto-connect" is ON
-     *  (reconnect on drop + connect on launch). Distinct from the LIVE
-     *  [de1BluetoothAddress], which is set only while actually connected. */
-    val rememberedDe1Address: String? = null,
-    /** The remembered scale address; non-null ⟺ the scale's Auto-connect is ON. */
-    val rememberedScaleAddress: String? = null,
-    /** The remembered scale's advertised name — feeds the scan-free direct
-     *  reconnect (codec identify needs the name). */
-    val rememberedScaleName: String? = null,
-    /** The remembered grinder (same rule as the scale's), and its advertised
-     *  name for the scan-free reconnect. */
-    val rememberedGrinderAddress: String? = null,
-    val rememberedGrinderName: String? = null,
-    /** The owned grinder record linked to the grinder at [grinderLinkedAddress]. */
-    val grinderLinkedAddress: String? = null,
-    val grinderLinkedId: String? = null,
-    /** The connected grinder's Bluetooth address while linked, else null. */
-    val connectedGrinderAddress: String? = null,
-    /** The connected grinder's link and identity (Devices → Grinder card). */
-    val connectedGrinder: ConnectedGrinderUi = ConnectedGrinderUi(),
-    /** "Show in Devices and the rail" (persisted, default off): see [showGrinderDevice]. */
-    val grinderInDevices: Boolean = false,
-    /** What the scale's own buttons do (persisted, shared): see
-     *  [coffee.crema.settings.AppPrefs.scaleButtons]. Empty = the defaults. */
-    val scaleButtons: List<coffee.crema.core.ButtonMapEntry> = emptyList(),
-    /** "Show what a press did" (persisted, shared); null = never set, read as on. */
-    val showButtonFeedback: Boolean? = null,
-    /** "Smooth pressure curve" (persisted, shared, X8); null = never set, read as on. */
-    val smoothPressure: Boolean? = null,
+    /** The remembered milk thermometer (#853; the same rule), its advertised
+     *  name, and its link, for Devices and the rail. */
+    val rememberedThermometerAddress: String? = null,
+    val rememberedThermometerName: String? = null,
+    val thermometer: ThermometerUi = ThermometerUi(),
     /** The webhook settings (persisted, shared, #661). One field: this class
      *  is at the JVM's limit on constructor arguments. */
     val webhooks: WebhookSettingsUi = WebhookSettingsUi(),
-    /** Scale models whose first unmapped press already offered "Set up"
-     *  (persisted, per device). */
-    val scaleButtonsNudged: List<String> = emptyList(),
     /** A route the app asked the nav host to open (the pill's "Set up" →
      *  `scale`); the host navigates and clears it. */
     val navRequest: String? = null,
-    /** Follow mode as the core reports it (`GrinderFollowChanged`): Brew's
-     *  grind follows the connected grinder's collar (grinder-ble §5). */
-    val grinderFollow: coffee.crema.core.GrinderFollowView = coffee.crema.core.GrinderFollowView(status = coffee.crema.core.FollowStatus.Off),
-    /** When follow mode went stale (wall clock, ms), for "last seen 12:03". */
-    val grinderFollowStaleSince: Long? = null,
-    /** The DE1 is reconnecting (a remembered device between / during
-     *  re-attempts) — the device rows show "Reconnecting…" and "Retry now". */
-    val de1Reconnecting: Boolean = false,
-    // ── Companion-device presence (Android CDM) ──────────────────────────────
-    /** The platform supports companion-device association (else the option is hidden). */
-    val companionSupported: Boolean = false,
-    /** The remembered DE1 has a companion association ("Reconnect when nearby" is on). */
-    val de1Companion: Boolean = false,
-    /** Show the one-time "Reconnect automatically when it's nearby?" offer for this device. */
-    /** The activity should launch the system association dialog for this device. */
-    val companionRequest: coffee.crema.ble.companion.CompanionDevice? = null,
-    /** Addresses whose offer was declined (persisted; never re-offered). */
-    val companionDeclined: List<String> = emptyList(),
-    /**
-     * Raw MMR register values the DE1 reported, keyed by [MmrRegister]. Folded
-     * from each `Event.MmrValue`; values are the **raw** 32-bit words — the UI
-     * applies the per-register scaling (heater-voltage − 1000, flow-multiplier ÷
-     * 1000, GHC-info bitmask, etc.). Populated by the connect-time read sweep
-     * once the DE1 reaches READY; empty when disconnected, so the Settings rows
-     * fall back to "—".
-     */
-    val de1MachineInfo: Map<MmrRegister, UInt> = emptyMap(),
-    /** The connected DE1's serial is on Decent's stolen-machine list
-     *  ([coffee.crema.decent.StolenSerialsCheck]) — a one-line Settings notice. */
-    val serialStolen: Boolean = false,
-    /**
-     * The mains line frequency the core resolved (`50.0` / `60.0` Hz), or `0.0`
-     * when the override is "auto-detect", or null before it is read. A pure
-     * (no-BLE) core read, refreshed by the connect-time sweep. Surfaces the AC
-     * mains-frequency selection in Settings → Advanced.
-     */
-    val lineFreqHz: Float? = null,
     /** The user's AC-frequency OVERRIDE (0 = auto-detect, 50, 60) — kept apart
      *  from the resolved [lineFreqHz] so the toggle reads "Auto" even after the
      *  detector locks a value. */
     val lineFreqOverride: Float = 0f,
-    /** The DE1's temperature and pressure calibration as last read (#631):
-     *  the stored `measured` value, in use and factory, per sensor. */
-    val de1Calibration: Map<coffee.crema.core.CalTarget, CalibrationValues> = emptyMap(),
     /** Summary of the last completed shot (Last-shot card), or null. */
     val lastShot: LastShot? = null,
     /** Which auto-stop condition ended the last shot (weight / volume /
@@ -223,6 +128,8 @@ data class MainUiState(
     val bagSelectUndo: UndoNotice? = null,
     /** A profile pick that cleared this cup's changes (#662): its message, with Undo. */
     val cupPickUndo: UndoNotice? = null,
+    /** A pick that ended a recipe armed or between steps (#1226), with Undo of the selection. */
+    val recipePickUndo: UndoNotice? = null,
     /** A ↺ or Reset all from the "This cup" chip (#662), with Undo. */
     val cupResetUndo: UndoNotice? = null,
     /** Non-null while hiding a built-in profile can be undone (#632):
@@ -234,47 +141,6 @@ data class MainUiState(
     /** Non-null when an Add grinder named one already owned (#488 follow-up
      *  18): MainActivity offers "Add another" (a second record of the model). */
     val addAnotherOffer: AddAnotherOffer? = null,
-    /** Non-null when a store file was unreadable at load and was kept aside
-     *  ("Couldn't read your shot history; …") — MainActivity shows it once in an
-     *  action snackbar whose "Share" sends the kept-aside copies. */
-    val keptAsideNotice: String? = null,
-    /** The stores whose saves are being refused: the banner stays up for these. */
-    val refusedStores: List<coffee.crema.persist.RefusedStore> = emptyList(),
-    /** The shot history's rows have landed (#310 P3a `ui.historyLoaded`): until
-     *  then History shows a skeleton, never the empty state. */
-    val historyLoaded: Boolean = false,
-    /** How the history's store is: a banner for lost or unavailable. */
-    val historyHealth: coffee.crema.history.HistoryHealth = coffee.crema.history.HistoryHealth.LOADING,
-    /** A lost store's choices: snapshot and old copy, with their dates and counts. */
-    val historyLost: coffee.crema.history.LostChoices? = null,
-    /** Why the history's store wouldn't open, or its migration failed (Settings). */
-    val historyError: String? = null,
-    /** Why the move to `history.db` didn't finish this launch (#310 A5), or null: Settings says so, and it tries again at the next launches. */
-    val historyFlipError: String? = null,
-    /** Shots whose row or curve couldn't be saved: a lasting banner while any remain. */
-    val historyUnsaved: Set<String> = emptySet(),
-    /** How full the device is (#310 P6a): a notice when getting full, a lasting banner when nearly full. */
-    val storageLevel: coffee.crema.history.StorageLevel = coffee.crema.history.StorageLevel.OK,
-    /** The getting-full notice was dismissed; it comes back only after the space recovers and runs low again. */
-    val storageNoticeDismissed: Boolean = false,
-    /** When this device last saved a backup file (a Drive copy is [drive]'s), for the backup reminder (#619). */
-    val fileBackupAtMs: Long? = null,
-    /** When the backup reminder was last dismissed. */
-    val backupReminderDismissedAtMs: Long? = null,
-    /**
-     * Free up space's backup is built and waits for the user to pick where to
-     * save it (#310 P6a, REVIEW-440 B1): the suggested file name. The save
-     * picker opens for it; nothing is deleted until the file is written.
-     */
-    val freeUpSave: String? = null,
-    /**
-     * The restore report's "Back up first" file is built and waits for the
-     * user to pick where to save it (#608): the suggested file name. The save
-     * picker opens for it; the report says whether it was saved.
-     */
-    val restoreSave: String? = null,
-    /** Free up space is backing up or deleting: the dialog's Delete stays disarmed. */
-    val freeUpRunning: Boolean = false,
     /**
      * Built-in profiles from the core (`builtinCremaProfiles()`), loaded once at
      * startup. The Brew header picker chooses from these until the profile
@@ -301,6 +167,11 @@ data class MainUiState(
      *  the device holding the machine; the hub's, from its snapshot, on a
      *  remote (which never runs dose follow itself). Null = none yet. */
     val doseFollow: coffee.crema.core.DoseFollowView? = null,
+    /** The milk probe (#853, alpha): this device's core's on the device
+     *  holding the machine; the hub's on a remote. Null = none seen yet. */
+    val milkProbe: coffee.crema.core.MilkProbeView? = null,
+    /** Whether that probe may stop steam on this device (#857); on a remote the hub's view says. */
+    val milkStop: MilkStopUi = MilkStopUi(),
     /** The next cup as the core resolves it (#659, #662): dose, yield, brew
      *  temperature and pre-infusion, each with its source. What Brew, Quick
      *  Controls and the Scale target show; null until the first read. */
@@ -318,6 +189,8 @@ data class MainUiState(
      * Espresso. The Coffee button offers Stop meanwhile, which cancels it.
      */
     val shotStarting: Boolean = false,
+    /** A steam, hot water or flush was asked for and hasn't begun yet (the core's flow-entry watch, #653). */
+    val flowStarting: Boolean = false,
     /**
      * Whether this DE1 starts flows only from its group head (#653), as the
      * core reports it (`StartPolicyChanged`: each GhcInfo read, and a reset).
@@ -329,110 +202,12 @@ data class MainUiState(
     val flowRetryOffer: FlowRetryOffer? = null,
     /** Upload progress as `"received/total"` acks while uploading, or null. */
     val profileUploadProgress: String? = null,
-    /**
-     * Shot-behaviour toggles surfaced in Quick Controls. Shell-managed and
-     * optimistic — the core applies them via its setters but does not echo them
-     * back as events, so these hold the last user choice (the same pattern the
-     * scale config toggles use).
-     */
-    // Default ON to match [AppPrefs.autoTare] / [AppPrefs.stopOnWeight], the
-    // core's own defaults, and the web shell — loadPrefs() overwrites these with
-    // the persisted value at startup, but the pre-load default must not diverge.
-    val autoTare: Boolean = DefaultPrefs.autoTare,
-    val stopOnWeight: Boolean = DefaultPrefs.stopOnWeight,
-    /** Opt-in: arm the profile's max-volume stop even while a scale is
-     *  connected (Settings → Shot behaviour). Default off — volume is a
-     *  no-scale fallback, never a competitor to stop-at-weight. */
-    val volumeStopWithScale: Boolean = DefaultPrefs.volumeStopWithScale,
-    /** Opt-in: with no scale, stop at the weight target on the core's flow
-     *  estimate (Settings → Shot behaviour). Default off. */
-    val flowEstimateStop: Boolean = DefaultPrefs.flowEstimateStop,
-    /** Opt-in: refuse to start a shot with a weight target while no scale is
-     *  connected (geota/crema#29 — de1app/reaprime's block pattern). */
-    val requireScale: Boolean = DefaultPrefs.requireScale,
-    val steamEco: Boolean = DefaultPrefs.steamEco,
-    /** DE1 firmware two-tap steam stop (MMR `SteamTwoTapStop`): first stop tap
-     *  ends steam without the wand auto-purge; a second tap purges. Written on
-     *  change + re-seeded on connect (geota/crema#34). */
-    val steamTwoTap: Boolean = DefaultPrefs.steamTwoTap,
-    /** Fan-on temperature threshold, °C (MMR `FanThreshold`, 0..=60). Re-seeded
-     *  on every connect (geota/crema#31). */
-    val fanThresholdC: Float = DefaultPrefs.fanThresholdC,
-    /** Tablet charging from the DE1's USB port (`"alwaysOn"`, the default as
-     *  in decaid / `"smart"` / `"smartHigh"`, Decenza `BatteryManager`'s
-     *  modes). Persisted; asserted on connect and every minute after by the
-     *  core's USB-charger check. */
-    val usbChargingMode: String = DefaultPrefs.usbChargingMode,
-    /** Persisted pre-shot flush / post-steam purge preferences (not yet consumed
-     *  by the shot sequence — Settings rows carry the pill until then). */
-    val preFlush: Boolean = DefaultPrefs.preFlush,
-    val steamPurge: Boolean = DefaultPrefs.steamPurge,
-    /** Hold the screen on while a shot is pulling (Settings → Display). */
-    val keepScreenOnBrew: Boolean = DefaultPrefs.keepScreenOnBrew,
-    /** Guided-brew cue sound / vibration (Settings → Display + the Brew setup
-     *  bell). Null = never chosen — read through [coffee.crema.ui.brewlog.BrewCueDefaults]. */
-    val brewCueSound: Boolean? = null,
-    val brewCueHaptics: Boolean? = null,
-    /** Devices → Grinder "Save each shot's grind to its bag" (#488): personal,
-     *  per device. Null = never set → off. */
-    val grindAutoSave: Boolean? = null,
     // ── Machine sleep & screensaver (Settings → Display) ─────────────────────
-    /** "Sleep after": idle minutes before Crema puts the DE1 to sleep, 0 =
-     *  Never. The core's idle-sleep timer owns the decision (see [IdleSleepRunner]);
-     *  the same setting on phone, tablet and web (default 30). */
-    val idleSleepMin: Int = DEFAULT_IDLE_SLEEP_MIN,
-    /** The scheduled wake / sleep (Settings → Machine sleep); null = off. */
-    val machineSchedule: coffee.crema.core.MachineSchedule? = null,
     /** Device-local display idle preferences (#961, #880). */
     val displayIdle: DisplayIdleUi = DisplayIdleUi(),
-    /** Put the DE1 to sleep when Crema is QUIT (task swiped from recents) —
-     *  never on mere backgrounding. Best-effort; idle + primary only. */
-    val sleepOnQuit: Boolean = true,
-    /** Keep the DE1 connected + auto-reconnecting while the screen is OFF, via a
-     *  foreground service (geota/crema#65). The EFFECTIVE value (the raw pref
-     *  resolved against the form-factor default: tablet on / phone off); the
-     *  service still only engages while charging. */
-    val keepConnectedScreenOff: Boolean = false,
-    /** Daily automatic Google Drive backup while Drive is linked (issue #36). */
-    val autoDriveBackup: Boolean = true,
-    /** Automatic Drive backup weekly rather than daily (#311). */
-    val driveBackupWeekly: Boolean = false,
-    /** Automatic backups only on an unmetered network (#311). */
-    val driveBackupWifiOnly: Boolean = true,
-    /** BLE sessions whose raw capture is kept (#311). */
-    val bleSessionsKeep: Int = coffee.crema.ble.BleSessionRecorder.NEW_INSTALL_SESSIONS_KEEP,
-    /** Daily automatic release check against GitHub — default OFF (opt-in
-     *  phone-home; the manual About → Check button always works). */
-    val autoUpdateCheck: Boolean = false,
-    /** Epoch ms of the last automatic release-check attempt (24 h throttle). */
-    val lastUpdateCheckAtMs: Long? = null,
-    /** The newest version already notified about — notify once per build. */
-    val lastSeenLatestVersion: String? = null,
     /** Whether the screensaver overlay is currently shown. Set by the idle
      *  checker or a live machine-sleep transition; cleared by tap-to-wake. */
     val saverVisible: Boolean = false,
-    /** Brew defaults (Settings → Brew defaults) — seed new profiles + QC fallbacks.
-     *  Seeded from the core's default settings bundle so web + Android share one source. */
-    val defaultDoseG: Float = DefaultPrefs.defaultDoseG,
-    val defaultRatio: Float = DefaultPrefs.defaultRatio,
-    val defaultBrewTempC: Float = DefaultPrefs.defaultBrewTempC,
-    val defaultPreinfuseS: Float = DefaultPrefs.defaultPreinfuseS,
-    /** Persisted Quick-Controls steam / hot-water / flush overrides (issue 14) —
-     *  seed the QC steppers + applied to the machine on change (read-modify-write). */
-    val qcSteamTimeS: Float = DefaultPrefs.qcSteamTimeS,
-    val qcSteamFlowMlS: Float = DefaultPrefs.qcSteamFlowMlS,
-    val qcSteamTempC: Float = DefaultPrefs.qcSteamTempC,
-    val qcHotWaterTempC: Float = DefaultPrefs.qcHotWaterTempC,
-    val qcHotWaterVolumeMl: Float = DefaultPrefs.qcHotWaterVolumeMl,
-    /** The hot-water dose's mode and the time / No limit / ratio values (the
-     *  volume is [qcHotWaterVolumeMl]); the load stores them, so these are
-     *  always set. Read the dose with [hotWaterDose]. */
-    val qcHotWaterMode: coffee.crema.core.HotWaterMode = HotWaterUi.defaults.mode,
-    val qcHotWaterTimeS: Float = HotWaterUi.defaults.timeS,
-    val qcHotWaterTimeNoLimit: Boolean = HotWaterUi.defaults.timeNoLimit,
-    val qcHotWaterRatio: Float = HotWaterUi.defaults.ratio,
-    val qcFlushTimeS: Float = DefaultPrefs.qcFlushTimeS,
-    val qcFlushTempC: Float = DefaultPrefs.qcFlushTempC,
     /** Brew's grind (issue 15, #488 round 2), as text: "15", "2.25", or a
      *  grind that isn't a plain number ("2.1.3"). Null = not set: Brew shows
      *  it blank and a shot records none. Read it through [brewGrindView]. */
@@ -440,6 +215,9 @@ data class MainUiState(
     // ── Brew Log (issue #10) ─────────────────────────────────────────────
     /** The live guided-brew session, when one is armed/running. */
     val guidedBrew: GuidedBrewUi = GuidedBrewUi(),
+    /** The recipe runner on the stage-2 boot (R12): the boot chosen and the
+     *  core's run view. The facade boot keeps [guidedBrew]. */
+    val recipeRun: RecipeRunUi = RecipeRunUi(),
     /** The local recipe and custom-method library (#880). */
     val brewLibrary: BrewLibraryUi = BrewLibraryUi(),
     /**
@@ -449,44 +227,11 @@ data class MainUiState(
      * A queue, not a single field, so two rapid notifications both surface.
      */
     val userMessages: List<String> = emptyList(),
-    /** The backups being built, by kind, with how far each is (#310 P2a). */
-    val backupProgress: Map<BackupKind, BackupProgress> = emptyMap(),
     /** Result of the last on-demand release check (Settings → About,
      *  issue #36) — null until the user taps Check. */
     val updateInfo: coffee.crema.update.UpdateInfo? = null,
     /** True while a release check is in flight. */
     val updateCheckBusy: Boolean = false,
-    /** Max shot duration cap, seconds (persisted in AppPrefs; `0` = none —
-     *  the default, the profile dictates shot length). Shown as a Time
-     *  stop-condition on Brew + edited in Settings → Brew defaults. */
-    val maxShotDurationS: Float = DefaultPrefs.maxShotDurationS,
-    /**
-     * Which telemetry channels the live chart draws — keys: `pressure`, `flow`,
-     * `headTemp`, `mixTemp`, `weight`, `weightFlow`, `dispensedVolume`,
-     * `resistance`. A local display pref toggled from Quick Controls; defaults
-     * match the web (pressure / flow / weight).
-     */
-    val chartChannels: Set<String> = DefaultPrefs.chartChannels,
-    // ── Display units (issue 44) ─────────────────────────────────────────────
-    // The user's chosen display unit per dimension; everything is stored
-    // canonical (g / °C / bar / ml) and routed through `Format.kt` for display.
-    // Persisted in AppPrefs; defaults match the web shell.
-    /** Weight unit for dose/yield/scale readouts — `"g" | "oz"`. */
-    val weightUnit: String = DefaultPrefs.weightUnit,
-    /** Temperature unit for every temp readout — `"C" | "F"`. */
-    val tempUnit: String = DefaultPrefs.tempUnit,
-    /** Pressure unit for the pressure channel — `"bar" | "psi"`. */
-    val pressureUnit: String = DefaultPrefs.pressureUnit,
-    /** Volume unit for water/dispensed readouts — `"ml" | "floz"`. */
-    val volumeUnit: String = DefaultPrefs.volumeUnit,
-    /** Water-tank readout style — `"ml" | "percent"` (geota/crema#33). */
-    val waterLevelUnit: String = DefaultPrefs.waterLevelUnit,
-    /** The DE1's own refill threshold, raw sensor mm — pushed to the machine at
-     *  connect. Null = unset → core's 5 mm default. See [refillPointMm]. */
-    val waterRefillPointMm: Float? = null,
-    /** Low-water warning threshold, canonical ml (#33 follow-up). Null =
-     *  unset → [WATER_WARN_DEFAULT_ML]; 0 disables. See [waterWarnThresholdMl]. */
-    val waterWarnMl: Float? = null,
     /** The bean library — user bean bags, persisted via [LibraryStore]. */
     val beans: BeanView = rowViewOf(),
     /** The roaster directory (FK target for [beans]). Reads leave tombstones out
@@ -501,6 +246,9 @@ data class MainUiState(
     /** This device's active grinder (a per-device pointer like [activeBeanId],
      *  never in backups); null, or an id no live grinder has, = no grinder. */
     val activeGrinderId: String? = null,
+    /** The stored containers (#670): what Devices lists. Reads leave tombstones
+     *  out ([containerViewOf]); [withTombstones] has every row. */
+    val containers: ContainerView = rowViewOf(),
     /** The bean currently open in the editor (`bean-edit` route), or null. */
     val editingBeanId: String? = null,
     /** The roaster open in the pushed `roaster-edit` route (phone), or null =
@@ -565,80 +313,9 @@ data class MainUiState(
      * NOT per telemetry sample (that would thrash at ~25–40 Hz).
      */
     val maintenanceReadout: MaintenanceReadout? = null,
-    /** Theme mode — `"system" | "light" | "dark"` (Settings), persisted. */
-    val themeMode: String = DefaultPrefs.themeMode,
     val grinderModel: String = DefaultPrefs.grinderModel,
-    /** Default barista stamped on new shots / brew logs (Settings). Blank = unset. */
-    val baristaName: String = DefaultPrefs.baristaName,
-    val showDebugPanel: Boolean = DefaultPrefs.showDebugPanel,
-    // Multi-device LAN proxy (M1/M2). Live mode switches via the device picker.
-    val proxyRole: String = "normal",
-    val proxyPrimaryHost: String = "",
-    val proxyPrimaryPort: Int = 0,
-    /** Debug: a primary replays the newest capture as a fake DE1 instead of using
-     *  live BT (emulator demos only; default off — see [AppPrefs.replayPrimary]). */
-    val replayPrimary: Boolean = false,
-    /** A remote's link is mid-redial (hub dropped) or not yet welcomed —
-     *  distinguishes a reconnecting remote from a healthy one so a frozen view
-     *  doesn't read as live (issue 03). Only meaningful while [proxyRole] ==
-     *  "secondary". */
-    val mirrorReconnecting: Boolean = false,
-    /** The hub's display name while this device is a remote (issue 10), from
-     *  the hub's Welcome and then its config snapshots — names the hub in the
-     *  "Connected through <hub>" status. Blank when not a remote. */
-    val mirroringPrimaryName: String = "",
-    /** A remote's hub lists the DE1 in its roster (it holds the machine).
-     *  Only meaningful while [proxyRole] == "secondary". */
-    val remoteHubHasMachine: Boolean = false,
-    /** A remote's re-find gave up: no hub it found proved this device's
-     *  pairing ("Couldn't verify <hub>"). */
-    val refindGaveUp: Boolean = false,
-    /** NSD lists a remote's hub address as a device that isn't a hub any more. */
-    val hubStoppedHosting: Boolean = false,
-    /** This secondary was granted **view-only** (mirror, not control) by the host
-     *  (issue 02) — its control attempts are refused, so the UI can say "view-only". */
-    val mirrorViewOnly: Boolean = false,
-    /** The hub's code-entry dialog (relay v4): a remote asks to pair. Non-null ⟺
-     *  the Activity shows "Pair ‹remote›?" with the 6-digit field and the scope. */
-    val pendingPairing: PairingPrompt? = null,
-    /** The remotes this hub has paired (relay v4 pins), for Settings ▸ Paired
-     *  devices: name, scope, last connected, Forget. */
-    val pairedDevices: List<PairedDevice> = emptyList(),
-    /** Seconds left in this host's pairing window; 0 = closed. */
-    val pairingSecondsLeft: Int = 0,
-    /** Seconds left in the pairing lockout after three wrong codes; 0 = not locked. */
-    val pairingLockedSecondsLeft: Int = 0,
-    /** A remote's first session since the pick hasn't been welcomed yet:
-     *  "Connecting through ‹hub›…" (spec §6.1). */
-    val remoteConnecting: Boolean = false,
-    /** The hubs this remote has pinned (relay v4 Paired hubs). */
-    val pairedHubs: List<coffee.crema.ble.proxy.RelayHubPin> = emptyList(),
-    /** The remote's pairing with a hub, for the code sheet (relay v4, spec §6.1). */
-    val relayPairing: coffee.crema.ble.proxy.PairingState = coffee.crema.ble.proxy.PairingState.Idle,
-    /** The relay keys couldn't be read this start: the relay is off until a restart. */
-    val relayKeysUnavailable: Boolean = false,
-    /** With [relayKeysUnavailable]: the keys file is damaged, and only Reset pairing key gets past it. */
-    val relayKeysDamaged: Boolean = false,
-    /** The pairing key was reset (a definitive loss): the one-time notice. */
-    val relayKeyResetNotice: Boolean = false,
-    /** The v3 upgrade: this remote pairs again before it dials. */
-    val relayNeedsRepair: Boolean = false,
-    /** The v3 upgrade: this hub's one-time "pair your phones again" banner. */
-    val relayUpgradeNotice: Boolean = false,
-    /** Remotes connected through THIS device while it's the hub: the
-     *  read-only "Remotes connected" list. */
-    val remotes: List<RemoteClient> = emptyList(),
-    /** On a normal device: a discovered hub (not this device) whose NSD
-     *  advertisement says it holds the DE1. Unauthenticated, so only advice:
-     *  the connect surfaces and the Hub mode switch warn, and name it only
-     *  when [isVerifiedHub]. Null in the other roles. */
-    val hubHoldingMachine: Peer? = null,
-    /** This device holds a pairing secret for its pinned hub (the target at
-     *  [proxyPrimaryHost]): what [isVerifiedHub] checks a discovered hub against. */
-    val pairedHubPinned: Boolean = false,
-    /** A host whose identity changed (it couldn't prove this device's pairing),
-     *  as (host id, name): non-null ⟺ the Activity offers to forget it. */
-    val changedHost: Pair<String, String>? = null,
+    /** The hub, remote and relay state ([MultiDeviceUi], #880). */
+    val multiDevice: MultiDeviceUi = MultiDeviceUi(),
     /**
      * A remote's mirror slice (spec §7.2): the hub's values as last received,
      * in memory only. Non-null exactly while this device is a remote (I6). The
@@ -649,10 +326,6 @@ data class MainUiState(
     /** The remote → standalone confirmation (T6, spec §7.5), while it's open:
      *  "Use <hub>'s machine and brew settings on this device?". */
     val adoptPrompt: AdoptPrompt? = null,
-    /** The scale settings the connected scale's weight stream has reported
-     *  (Bookoo): a remote knows those values (A16–A18, A21); cleared with
-     *  the scale's session. */
-    val scaleEchoed: Set<coffee.crema.settings.Setting> = emptySet(),
     /**
      * Mirror overlay (issue 05), projected from [mirror] by [effective] and
      * never held in the own state: the hub's active profile, decoded for
@@ -688,94 +361,50 @@ data class MainUiState(
     /** Forget asks first (#618): the device whose Forget is being asked
      *  about, or null. The words come from the core's `forget_device_text`. */
     val forgetConfirm: coffee.crema.core.ForgetKind? = null,
-    /** Crema instances discovered on the LAN (NSD) — the device picker's list. */
-    val peers: List<Peer> = emptyList(),
-    /** Local network access (API 37+) for the hub and remotes; the picker
-     *  offers Allow while it is missing ([LocalNetworkGate]). */
-    val localNetwork: LocalNetworkAccess = LocalNetworkAccess.GRANTED,
-    /**
-     * The scale beeper-volume step (0..5) the UI currently shows.
-     *
-     * Two-way: it follows the scale's live value, decoded from every Bookoo
-     * weight notification (`Event.ScaleReading.device_volume`), and is also
-     * updated optimistically the moment the user changes the control — the
-     * stream then catches up. Starts at [DEFAULT_SCALE_VOLUME] until the first
-     * reading arrives.
-     */
-    val scaleVolume: Int = DEFAULT_SCALE_VOLUME,
-    /**
-     * The scale auto-standby timeout (minutes) the UI currently shows.
-     *
-     * Two-way like [scaleVolume]: it follows the scale's live value
-     * (`Event.ScaleReading.device_standby`) and is updated
-     * optimistically on user change. Starts at [DEFAULT_SCALE_STANDBY_MINUTES].
-     */
-    val scaleStandbyMinutes: Int = DEFAULT_SCALE_STANDBY_MINUTES,
-    /** The dose scale beside the grinder (#665). One field: this class is at
-     *  the JVM's constructor-size limit. */
-    /** The cup scale's link and identity (#880: grouped, read through the
-     *  same-named getters below or [cupScale]). */
-    val cupScale: CupScaleUi = CupScaleUi(),
-    val doseScale: DoseScaleUi = DoseScaleUi(),
+    /** The scales and their settings (#880: grouped), read through the
+     *  same-named getters below. */
+    val scales: ScalesUi = ScalesUi(),
+    /** Steam from milk weight and this DE1's steam calibration (#848). */
+    val steamMilk: SteamMilkUi = SteamMilkUi(),
+    /** The connected grinder and its settings (#880: grouped), read through
+     *  the same-named getters below. */
+    val grinderDevice: GrinderDeviceUi = GrinderDeviceUi(),
+    /** The history store, storage, backup and restore state (#880: grouped),
+     *  read through the same-named getters below. */
+    val storedData: StoredDataUi = StoredDataUi(),
+    /** How the machine and a shot run (#880: grouped), read through the
+     *  same-named getters below. */
+    val machineSettings: MachineSettingsUi = MachineSettingsUi(),
+    /** This device's own settings (#880: grouped), read through the same-named
+     *  getters below. */
+    val deviceSettings: DeviceSettingsUi = DeviceSettingsUi(),
+    /** The DE1 as a device ([De1DeviceUi]): its address and reconnects, and what
+     *  it reports about itself. */
+    val de1Device: De1DeviceUi = De1DeviceUi(),
     /** Settings › Notifications (X37, #880: grouped). */
     val notifications: NotificationsUi = NotificationsUi(),
-    /**
-     * Whether the scale's flow smoothing toggle is shown as on.
-     *
-     * Two-way like [scaleVolume]: the Bookoo echoes its real flow-smoothing
-     * state in every weight notification (`Event.ScaleReading.device_flow_smoothing`),
-     * so the toggle follows that live value; it is also updated optimistically
-     * the moment the user flips the control, after which the stream confirms
-     * it. Starts off until the first reading arrives.
-     */
-    val scaleFlowSmoothing: Boolean = false,
-    /**
-     * The scale's currently selected auto-stop mode id (`0` = Flow-Stop, `1` =
-     * Cup-Removal), or `null` until the first reading arrives (or for a scale
-     * that does not report it).
-     *
-     * Two-way like [scaleFlowSmoothing]: the Bookoo echoes its real auto-stop
-     * mode in every weight notification (`Event.ScaleReading.device_auto_stop`),
-     * so the selector highlights that live value; it is also updated
-     * optimistically the moment the user picks a mode, after which the stream
-     * confirms it.
-     */
-    val scaleAutoStop: Int? = null,
-    /**
-     * The auto-stop mode id last set for each of the scale's
-     * `ScaleCapabilities.auto_stop_targets` (target id → mode id): a Bookoo
-     * Ultra on firmware 4+ sets timing and ratio mode separately. The scale
-     * doesn't echo these, so this is what Crema set this connection.
-     */
-    val scaleAutoStopFor: Map<Int, Int> = emptyMap(),
-    /**
-     * Whether the scale's anti-mistouch toggle is shown as on.
-     *
-     * Two-way like [scaleFlowSmoothing]: the Bookoo reports its real
-     * anti-mistouch state on its `ff12` command channel — in the `03 0c` serial
-     * response to a connect-time query and after every anti-mistouch write
-     * (`Event.ScaleConfig.anti_mistouch`) — so the toggle follows that live
-     * value; it is also updated optimistically the moment the user flips the
-     * control, after which the response confirms it. Starts off until the
-     * first `ScaleConfig` arrives.
-     */
-    val scaleAntiMistouch: Boolean = false,
-    /**
-     * The scale's active display-mode index (`0` = Flow-Rate, `1` = Timer,
-     * `2` = Auto), or `null` until the first `ff12` settings response arrives.
-     *
-     * Two-way like [scaleAutoStop]: the Bookoo reports its active mode on its
-     * `ff12` command channel in the `03 0e` settings response
-     * (`Event.ScaleConfig.active_mode`), so the mode selector highlights that
-     * live value; it is also updated optimistically the moment the user picks
-     * a mode, after which the response confirms it.
-     */
-    val scaleActiveMode: Int? = null,
 ) {
     // ── Display idle preferences, read as before (#880) ──
     val screensaverAfterMin get() = displayIdle.screensaverAfterMin
-    val screenOffAfterMin get() = displayIdle.screenOffAfterMin
+    val keepScreenAwake get() = displayIdle.keepScreenAwake
     val wakeMachineWithSaver get() = displayIdle.wakeMachineWithSaver
+
+    // ── The scales and their settings, read as before (#880) ──
+    val rememberedScaleAddress get() = scales.rememberedScaleAddress
+    val rememberedScaleName get() = scales.rememberedScaleName
+    val scaleButtons get() = scales.scaleButtons
+    val showButtonFeedback get() = scales.showButtonFeedback
+    val scaleButtonsNudged get() = scales.scaleButtonsNudged
+    val scaleEchoed get() = scales.scaleEchoed
+    val scaleVolume get() = scales.scaleVolume
+    val scaleStandbyMinutes get() = scales.scaleStandbyMinutes
+    val cupScale get() = scales.cupScale
+    val doseScale get() = scales.doseScale
+    val scaleFlowSmoothing get() = scales.scaleFlowSmoothing
+    val scaleAutoStop get() = scales.scaleAutoStop
+    val scaleAutoStopFor get() = scales.scaleAutoStopFor
+    val scaleAntiMistouch get() = scales.scaleAntiMistouch
+    val scaleActiveMode get() = scales.scaleActiveMode
 
     // ── The cup scale's fields, read as before (#880) ──
     val scaleState get() = cupScale.state
@@ -790,6 +419,118 @@ data class MainUiState(
     val scaleFirmware get() = cupScale.firmware
     val scaleSerial get() = cupScale.serial
 
+    // ── The connected grinder and its settings, read as before (#880) ──
+    val rememberedGrinderAddress get() = grinderDevice.rememberedGrinderAddress
+    val rememberedGrinderName get() = grinderDevice.rememberedGrinderName
+    val grinderLinkedAddress get() = grinderDevice.grinderLinkedAddress
+    val grinderLinkedId get() = grinderDevice.grinderLinkedId
+    val connectedGrinderAddress get() = grinderDevice.connectedGrinderAddress
+    val connectedGrinder get() = grinderDevice.connectedGrinder
+    val grinderInDevices get() = grinderDevice.grinderInDevices
+    val grinderApplySettings get() = grinderDevice.grinderApplySettings
+    val grinderApply get() = grinderDevice.grinderApply
+    val grinderApplySeq get() = grinderDevice.grinderApplySeq
+    val grinderApplyFor get() = grinderDevice.grinderApplyFor
+    val grinderLiveSettings get() = grinderDevice.grinderLiveSettings
+    val grinderFollow get() = grinderDevice.grinderFollow
+    val grinderFollowStaleSince get() = grinderDevice.grinderFollowStaleSince
+
+    // ── The stored data's state, read as before (#880) ──
+    val restoreReport get() = storedData.restoreReport
+    val interruptedRestore get() = storedData.interruptedRestore
+    val keptAsideNotice get() = storedData.keptAsideNotice
+    val refusedStores get() = storedData.refusedStores
+    val historyLoaded get() = storedData.historyLoaded
+    val historyHealth get() = storedData.historyHealth
+    val historyLost get() = storedData.historyLost
+    val historyError get() = storedData.historyError
+    val historyFlipError get() = storedData.historyFlipError
+    val historyUnsaved get() = storedData.historyUnsaved
+    val storageLevel get() = storedData.storageLevel
+    val storageNoticeDismissed get() = storedData.storageNoticeDismissed
+    val fileBackupAtMs get() = storedData.fileBackupAtMs
+    val backupReminderDismissedAtMs get() = storedData.backupReminderDismissedAtMs
+    val freeUpSave get() = storedData.freeUpSave
+    val restoreSave get() = storedData.restoreSave
+    val freeUpRunning get() = storedData.freeUpRunning
+    val backupProgress get() = storedData.backupProgress
+
+    // ── The machine and shot settings, read as before (#880) ──
+    val autoTare get() = machineSettings.autoTare
+    val stopOnWeight get() = machineSettings.stopOnWeight
+    val volumeStopWithScale get() = machineSettings.volumeStopWithScale
+    val flowEstimateStop get() = machineSettings.flowEstimateStop
+    val steamFromMilk get() = machineSettings.steamFromMilk
+    val steamLearnFromStops get() = machineSettings.steamLearnFromStops
+    val requireScale get() = machineSettings.requireScale
+    val steamEco get() = machineSettings.steamEco
+    val steamTwoTap get() = machineSettings.steamTwoTap
+    val fanThresholdC get() = machineSettings.fanThresholdC
+    val usbChargingMode get() = machineSettings.usbChargingMode
+    val preFlush get() = machineSettings.preFlush
+    val steamPurge get() = machineSettings.steamPurge
+    val idleSleepMin get() = machineSettings.idleSleepMin
+    val machineSchedule get() = machineSettings.machineSchedule
+    val defaultDoseG get() = machineSettings.defaultDoseG
+    val defaultRatio get() = machineSettings.defaultRatio
+    val defaultBrewTempC get() = machineSettings.defaultBrewTempC
+    val defaultPreinfuseS get() = machineSettings.defaultPreinfuseS
+    val qcSteamTimeS get() = machineSettings.qcSteamTimeS
+    val qcSteamFlowMlS get() = machineSettings.qcSteamFlowMlS
+    val qcSteamTempC get() = machineSettings.qcSteamTempC
+    val qcHotWaterTempC get() = machineSettings.qcHotWaterTempC
+    val qcHotWaterVolumeMl get() = machineSettings.qcHotWaterVolumeMl
+    val qcHotWaterMode get() = machineSettings.qcHotWaterMode
+    val qcHotWaterTimeS get() = machineSettings.qcHotWaterTimeS
+    val qcHotWaterTimeNoLimit get() = machineSettings.qcHotWaterTimeNoLimit
+    val qcHotWaterRatio get() = machineSettings.qcHotWaterRatio
+    val qcFlushTimeS get() = machineSettings.qcFlushTimeS
+    val qcFlushTempC get() = machineSettings.qcFlushTempC
+    val maxShotDurationS get() = machineSettings.maxShotDurationS
+    val waterRefillPointMm get() = machineSettings.waterRefillPointMm
+    val waterWarnMl get() = machineSettings.waterWarnMl
+
+    // ── This device's own settings, read as before (#880) ──
+    val themeMode get() = deviceSettings.themeMode
+    val weightUnit get() = deviceSettings.weightUnit
+    val tempUnit get() = deviceSettings.tempUnit
+    val pressureUnit get() = deviceSettings.pressureUnit
+    val volumeUnit get() = deviceSettings.volumeUnit
+    val waterLevelUnit get() = deviceSettings.waterLevelUnit
+    val chartChannels get() = deviceSettings.chartChannels
+    val smoothPressure get() = deviceSettings.smoothPressure
+    val keepScreenOnBrew get() = deviceSettings.keepScreenOnBrew
+    val brewCueSound get() = deviceSettings.brewCueSound
+    val brewCueHaptics get() = deviceSettings.brewCueHaptics
+    val grindAutoSave get() = deviceSettings.grindAutoSave
+    val baristaName get() = deviceSettings.baristaName
+    val showDebugPanel get() = deviceSettings.showDebugPanel
+    val sleepOnQuit get() = deviceSettings.sleepOnQuit
+    val keepConnectedScreenOff get() = deviceSettings.keepConnectedScreenOff
+    val autoDriveBackup get() = deviceSettings.autoDriveBackup
+    val driveBackupWeekly get() = deviceSettings.driveBackupWeekly
+    val driveBackupWifiOnly get() = deviceSettings.driveBackupWifiOnly
+    val bleSessionsKeep get() = deviceSettings.bleSessionsKeep
+    val autoUpdateCheck get() = deviceSettings.autoUpdateCheck
+    val lastUpdateCheckAtMs get() = deviceSettings.lastUpdateCheckAtMs
+    val lastSeenLatestVersion get() = deviceSettings.lastSeenLatestVersion
+
+    // ── The DE1 as a device, read as before (#880) ──
+    val de1Firmware get() = de1Device.de1Firmware
+    val de1BluetoothAddress get() = de1Device.de1BluetoothAddress
+    val rememberedDe1Address get() = de1Device.rememberedDe1Address
+    val de1Reconnecting get() = de1Device.de1Reconnecting
+    val companionSupported get() = de1Device.companionSupported
+    val de1Companion get() = de1Device.de1Companion
+    val companionRequest get() = de1Device.companionRequest
+    val companionDeclined get() = de1Device.companionDeclined
+    val de1MachineInfo get() = de1Device.de1MachineInfo
+    val serialStolen get() = de1Device.serialStolen
+    val lineFreqHz get() = de1Device.lineFreqHz
+    val de1Calibration get() = de1Device.de1Calibration
+    val de1ShotSettings get() = de1Device.de1ShotSettings
+    val waterRefillThresholdMm get() = de1Device.waterRefillThresholdMm
+
     // ── The local brew library, read as before (#880) ──
     val activeRecipeId get() = brewLibrary.activeRecipeId
     val lastBrewLogMethod get() = brewLibrary.lastBrewLogMethod
@@ -799,6 +540,7 @@ data class MainUiState(
     val hiddenBuiltinRecipes get() = brewLibrary.hiddenBuiltinRecipes
     val customMethods get() = brewLibrary.customMethods
     val saveMethodPrompt get() = brewLibrary.saveMethodPrompt
+    val recipeMigrationNotice get() = brewLibrary.migrationNotice
 }
 
 /** Local recipe selection, library and custom methods, owned by [GuidedBrewController]
@@ -813,7 +555,9 @@ data class BrewLibraryUi(
     val lastBrewLogMethod: String? = null,
     /** The guided-brew recipe library (tombstones filtered on read). */
     val brewRecipes: List<coffee.crema.core.BrewRecipe> = emptyList(),
-    /** Per-method default recipe pointer (method → recipe id; may name a built-in). */
+    /** Each used method's default recipe (method → recipe id; may name a built-in),
+     *  most recently used first. Derived from the library's last-used times
+     *  (recipes-unified §8): nothing stores a pointer any more. */
     val lastRecipeByMethod: Map<String, String> = emptyMap(),
     /** The bundled, credited, read-only built-in recipes (core catalogue). */
     val builtinRecipes: List<coffee.crema.core.BrewRecipe> = emptyList(),
@@ -823,15 +567,71 @@ data class BrewLibraryUi(
     val customMethods: List<coffee.crema.core.CustomBrewMethod> = emptyList(),
     /** The one-time "Save 'X' as a method?" offer after an "Other…" log. */
     val saveMethodPrompt: coffee.crema.ui.brewlog.SaveMethodPrompt? = null,
+    /** "Your N guided brews are recipes now" (recipes-unified §5.1, §5.2): N,
+     *  written once when the migration is, until dismissed
+     *  ([GuidedBrewController.dismissMigrationNotice] hides every copy). */
+    val migrationNotice: Int? = null,
+    /** Stored recipes today's guided-brew screens can't show (a machine step,
+     *  a tea): the Library lists them, the recipe editor opens them, and on
+     *  the recipe boot Brew runs them (#1066). */
+    val docRecipes: List<DocRecipe> = emptyList(),
+    /** Stored recipes this build can't read (from a newer Crema, or a kind it
+     *  can't guide yet): only the Library lists them, only to delete. */
+    val unusableRecipes: List<UnusableRecipe> = emptyList(),
 )
+
+/** A stored recipe this build can't read, and [why]: "Needs a newer Crema". */
+data class UnusableRecipe(val id: String, val name: String, val why: String)
+
+/**
+ * A recipe by id, name and method: a [BrewLibraryUi.docRecipes] row (with
+ * the core's [summary] and its steps' labels, for its card and picker row),
+ * or what the recipe runner shows of any recipe it brews ([asDocRecipe]).
+ */
+data class DocRecipe(
+    val id: String,
+    val name: String,
+    val method: String?,
+    /** The core's `recipe_summary`: method, dose and water from its hand brew; null when not read. */
+    val summary: coffee.crema.core.RecipeSummary? = null,
+    /** Its steps' labels, in order ("Shot", "Hot water"). */
+    val stepLabels: List<String> = emptyList(),
+    /** A hub's recipe on a remote (#859): its steps with their key numbers, "18 → 36 g › 130 g". */
+    val chainLine: String? = null,
+) {
+    /** Its method: the core's (from its hand brew), else the stored one; null for a recipe with no hand brew. */
+    val methodId: String? get() = summary?.method?.takeIf { it.isNotBlank() } ?: method?.takeIf { it.isNotBlank() }
+
+    /**
+     * Its method's label, or null: a recipe with no hand brew (a shot, hot
+     * water) has none, and shows its steps instead (the core's summary).
+     */
+    val methodName: String? get() = methodId?.let { coffee.crema.brew.methodLabel(it) }
+
+    /** The icon picked for it, by name; null = its method's brewer, or a cup. */
+    val picked: String? get() = summary?.icon
+
+    /** "Shot → Hot water": its plan line, as a recipe card's. */
+    val stepChain: String get() = stepLabels.joinToString(" → ")
+
+    /** "15 g · 250 g water · 92 °C · ~3:00" when it has a hand brew, else null. */
+    val brewLine: String? get() = summary?.takeIf { it.method.isNotBlank() && it.doseG > 0f }?.headerLine()
+
+    /** What a picker row shows under the name: a hub recipe's chain, else the method, else the steps. */
+    val pickerMeta: String get() = chainLine ?: methodName ?: stepChain
+}
+
+/** [this] as the recipe runner shows it. */
+fun coffee.crema.core.BrewRecipe.asDocRecipe(): DocRecipe = DocRecipe(id, name, method)
 
 /** The local display idle preferences, grouped to keep MainUiState below the JVM limit. */
 data class DisplayIdleUi(
     /** Idle minutes before the screensaver shows; 0 = never. Display only —
      *  machine sleep is independent. */
     val screensaverAfterMin: Int = 30,
-    /** Null follows OS timeout, 0 holds while visible, positive is idle minutes. */
-    val screenOffAfterMin: Int? = null,
+    /** "Keep screen awake" (X41, amended 2026-12-09); the tablet default
+     *  until load resolves the form factor. */
+    val keepScreenAwake: coffee.crema.core.KeepScreenAwake = coffee.crema.settings.defaultKeepScreenAwake(isTablet = true),
     /** Wake a sleeping DE1 when the saver is tapped (de1app's saver button runs
      *  `start_idle`; Decenza's ScreensaverPage wakes too). OFF = the tap only
      *  dismisses; the machine stays asleep until the power button. */
@@ -883,8 +683,10 @@ data class RestoreReportUi(
     val message: String,
     /** The plan's gate ([coffee.crema.core.RestorePlan.confirm]): Replace asks for the core's typed word. */
     val confirm: coffee.crema.core.ConfirmLevel,
-    /** Shots in the backup were deleted here: offer to bring them back. */
-    val offerBringBack: Boolean,
+    /** Shots in the backup deleted here, which a checkbox can bring back (0: no checkbox). */
+    val bringBack: Int = 0,
+    /** The checkbox is ticked: the numbers are the plan that brings them back. */
+    val reviving: Boolean = false,
     /** Replace: offer a backup first, to Drive when it's connected, else to a file. */
     val offerBackUpFirst: Boolean,
     /** Its "Back up first" is running: Replace stays disarmed until it's done. */
@@ -984,6 +786,29 @@ data class CupScaleUi(
     val serial: String? = null,
 )
 
+/** The milk thermometer's slice of [MainUiState] (#853): its link, what it is
+ *  called ("Decent Temp") once it answered, and why it ended without a retry. */
+data class ThermometerUi(
+    val link: coffee.crema.ble.ThermometerBleManager.State = coffee.crema.ble.ThermometerBleManager.State.IDLE,
+    val name: String? = null,
+    /** It answered before and is being brought back. */
+    val reconnecting: Boolean = false,
+    val problem: ThermometerProblem? = null,
+) {
+    /** On its way to a connection. */
+    val comingUp: Boolean get() = reconnecting || link !in setOf(
+        coffee.crema.ble.ThermometerBleManager.State.IDLE, coffee.crema.ble.ThermometerBleManager.State.READY, coffee.crema.ble.ThermometerBleManager.State.DISCONNECTED,
+    )
+
+    val status: String get() = when {
+        link == coffee.crema.ble.ThermometerBleManager.State.READY -> "Connected"
+        reconnecting -> "Reconnecting…"
+        link == coffee.crema.ble.ThermometerBleManager.State.SCANNING -> "Scanning…"
+        comingUp -> "Connecting…"
+        else -> "Not connected"
+    }
+}
+
 /** The dose scale's slice of [MainUiState] (#665): its link, the remembered
  *  device, and "Fill Brew's dose". */
 data class DoseScaleUi(
@@ -1003,4 +828,17 @@ data class DoseScaleUi(
     val model: String? = null,
     /** Its last button press, for press-to-find in its Buttons rows. */
     val lastPress: ScaleButtonPress? = null,
-)
+) {
+    val connected: Boolean get() = link == coffee.crema.ble.ScaleBleManager.State.READY
+
+    /** There is a dose scale: one remembered, or one connected. */
+    val setUp: Boolean get() = rememberedAddress != null || connected
+}
+
+/** What Brew's Coffee button shows (#1299): Stop while a shot runs or is
+ *  starting (it also cancels a pending start), Wake while the DE1 sleeps. */
+fun MainUiState.coffeeButton(): coffee.crema.core.CoffeeButton = when {
+    machineStateName == MachineState.Espresso || shotStarting -> coffee.crema.core.CoffeeButton.Stop
+    machineStateName == MachineState.Sleep -> coffee.crema.core.CoffeeButton.Wake
+    else -> coffee.crema.core.CoffeeButton.Coffee
+}

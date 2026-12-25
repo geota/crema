@@ -415,6 +415,245 @@ pub fn rank_for_picker_json(input_json: &str) -> Result<String, String> {
     serde_json::to_string(&rank_for_picker(&input)).map_err(|e| e.to_string())
 }
 
+/// A chooser row's second line: the author and the drink, e.g. "Decent ·
+/// Espresso". A blank author is left out; no drink reads as espresso.
+#[must_use]
+pub fn profile_subline(author: &str, beverage_type: Option<&str>) -> String {
+    let drink = match beverage_type
+        .map(str::trim)
+        .filter(|b| !b.is_empty())
+        .unwrap_or("espresso")
+    {
+        "espresso" => "Espresso".to_owned(),
+        "pourover" => "Pour over".to_owned(),
+        other => title_case(other),
+    };
+    let author = author.trim();
+    if author.is_empty() {
+        drink
+    } else {
+        format!("{author} · {drink}")
+    }
+}
+
+/// How many profiles a chooser's "Used lately" holds.
+pub const CHOOSER_RECENT_MAX: usize = 4;
+
+/// A profile chooser's selections (the recipe editor's Shot step):
+/// one chip at a time and the search.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileChooserQuery {
+    /// `recent`, `pinned`, a facet id (as [`ProfileLibraryQuery::facet`]),
+    /// or `None` for all.
+    pub chip: Option<String>,
+    /// The search text; blank is no search.
+    pub text: String,
+    /// The profile the step holds now: ticked, and first among the rest.
+    pub selected_id: Option<String>,
+}
+
+/// A profile chooser as the shells draw it.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileChooserView {
+    /// "Used lately", most recent first: filled only with no chip and no
+    /// search, and then left out of [`ids`](Self::ids).
+    pub recent_ids: Vec<String>,
+    /// The rows. With no chip and no search: the selected profile, pinned,
+    /// then A to Z. Otherwise the matches: the selected one, pinned, then
+    /// most recently used, never used last by name. The Used lately chip
+    /// keeps recency order alone.
+    pub ids: Vec<String>,
+    /// All, Used lately, Pinned, then the library's facet chips that would
+    /// show something (or are selected), each counting what tapping it shows
+    /// given the search.
+    pub chips: Vec<ProfileChip>,
+}
+
+/// [`profile_chooser_view`]'s input over JSON.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProfileChooserInput {
+    profiles: Vec<ProfileRow>,
+    hidden_ids: Vec<String>,
+    query: ProfileChooserQuery,
+}
+
+/// The ids last used, most recent first, at most [`CHOOSER_RECENT_MAX`],
+/// of those [`profile_library_view`] shows for `text`.
+fn chooser_recent(profiles: &[ProfileRow], hidden_ids: &[String], text: &str) -> Vec<String> {
+    let view = profile_library_view(
+        profiles,
+        hidden_ids,
+        &chooser_library_query(None, None, text, ProfileSort::Recent),
+    );
+    let by_id: HashMap<&str, &ProfileRow> = profiles.iter().map(|p| (p.id.as_str(), p)).collect();
+    view.ids
+        .into_iter()
+        .filter(|id| {
+            by_id
+                .get(id.as_str())
+                .is_some_and(|p| p.last_used_ms.is_some())
+        })
+        .take(CHOOSER_RECENT_MAX)
+        .collect()
+}
+
+fn chooser_library_query(
+    status: Option<ProfileStatus>,
+    facet: Option<&str>,
+    text: &str,
+    sort: ProfileSort,
+) -> ProfileLibraryQuery {
+    ProfileLibraryQuery {
+        status: status.unwrap_or(ProfileStatus::All),
+        facet: facet.map(str::to_owned),
+        text: text.to_owned(),
+        sort,
+        descending: sort == ProfileSort::Recent,
+        active_id: None,
+    }
+}
+
+/// A profile chooser (the recipe editor's Shot step): the library's search
+/// and facets over the visible profiles (hidden built-ins left out), with
+/// "Used lately" ahead of the rest. See [`ProfileChooserView`].
+#[must_use]
+pub fn profile_chooser_view(
+    profiles: &[ProfileRow],
+    hidden_ids: &[String],
+    query: &ProfileChooserQuery,
+) -> ProfileChooserView {
+    let text = query.text.trim();
+    let chip = query
+        .chip
+        .as_deref()
+        .map(str::trim)
+        .filter(|c| !c.is_empty() && *c != "all");
+    let selected = query.selected_id.as_deref();
+    let recent_all = chooser_recent(profiles, hidden_ids, text);
+    let pinned: HashSet<&str> = profiles
+        .iter()
+        .filter(|p| p.pinned)
+        .map(|p| p.id.as_str())
+        .collect();
+    // The selected one first, then pinned, keeping the order within each.
+    let float = |ids: Vec<String>| {
+        let items: Vec<PickerItem> = ids
+            .into_iter()
+            .map(|id| PickerItem {
+                pinned: pinned.contains(id.as_str()),
+                id,
+            })
+            .collect();
+        rank_for_picker(&PickerRankInput {
+            items,
+            active_id: selected.map(str::to_owned),
+        })
+    };
+
+    let (recent_ids, ids) = match chip {
+        None if text.is_empty() => {
+            let all = profile_library_view(
+                profiles,
+                hidden_ids,
+                &chooser_library_query(None, None, text, ProfileSort::Name),
+            )
+            .ids;
+            let rest = all
+                .into_iter()
+                .filter(|id| !recent_all.contains(id))
+                .collect();
+            (recent_all.clone(), float(rest))
+        }
+        None => {
+            let all = profile_library_view(
+                profiles,
+                hidden_ids,
+                &chooser_library_query(None, None, text, ProfileSort::Recent),
+            )
+            .ids;
+            (Vec::new(), float(all))
+        }
+        Some("recent") => (Vec::new(), recent_all.clone()),
+        Some("pinned") => {
+            let q =
+                chooser_library_query(Some(ProfileStatus::Pinned), None, text, ProfileSort::Name);
+            (
+                Vec::new(),
+                float(profile_library_view(profiles, hidden_ids, &q).ids),
+            )
+        }
+        Some(facet) => {
+            let q = chooser_library_query(None, Some(facet), text, ProfileSort::Recent);
+            (
+                Vec::new(),
+                float(profile_library_view(profiles, hidden_ids, &q).ids),
+            )
+        }
+    };
+
+    // The chips, each counting what it would show given the search.
+    let lib = profile_library_view(
+        profiles,
+        hidden_ids,
+        &chooser_library_query(None, None, text, ProfileSort::Recent),
+    );
+    let status_count = |id: &str| {
+        lib.status_chips
+            .iter()
+            .find(|c| c.id == id)
+            .map_or(0, |c| c.count)
+    };
+    let mut chips = vec![
+        ProfileChip {
+            id: "all".to_owned(),
+            label: "All".to_owned(),
+            count: status_count("all"),
+            selected: chip.is_none(),
+        },
+        ProfileChip {
+            id: "recent".to_owned(),
+            label: "Used lately".to_owned(),
+            count: count(recent_all.len()),
+            selected: chip == Some("recent"),
+        },
+        ProfileChip {
+            id: "pinned".to_owned(),
+            label: "Pinned".to_owned(),
+            count: status_count("pinned"),
+            selected: chip == Some("pinned"),
+        },
+    ];
+    chips.extend(lib.facet_chips.into_iter().filter_map(|mut c| {
+        c.selected = chip == Some(c.id.as_str());
+        (c.count > 0 || c.selected).then_some(c)
+    }));
+    ProfileChooserView {
+        recent_ids,
+        ids,
+        chips,
+    }
+}
+
+/// [`profile_chooser_view`] over JSON: `{ profiles: ProfileRow[], hiddenIds:
+/// string[], query: ProfileChooserQuery }` in, a [`ProfileChooserView`] out.
+///
+/// # Errors
+/// The JSON parse error string on a malformed `input_json`.
+pub fn profile_chooser_view_json(input_json: &str) -> Result<String, String> {
+    let input: ProfileChooserInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
+    serde_json::to_string(&profile_chooser_view(
+        &input.profiles,
+        &input.hidden_ids,
+        &input.query,
+    ))
+    .map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -601,5 +840,127 @@ mod tests {
             active_id: Some("d".into()),
         });
         assert_eq!(out, ["d", "a", "c", "b"]);
+    }
+
+    // ── The profile chooser ─────────────────────────────────────────────
+
+    fn chooser_rows() -> Vec<ProfileRow> {
+        let mut rows = vec![
+            row("a", "Adaptive v2"),
+            row("b", "Blooming Espresso"),
+            row("c", "Cremina lever machine"),
+            row("d", "Default"),
+            row("f", "Filter 2.1"),
+            row("h", "House lever"),
+            row("l", "Londonium"),
+            row("t", "Traditional lever machine"),
+        ];
+        let used = [("h", 900), ("b", 800), ("a", 700), ("d", 600), ("l", 500)];
+        for (id, ms) in used {
+            rows.iter_mut().find(|r| r.id == id).unwrap().last_used_ms = Some(ms);
+        }
+        rows.iter_mut().find(|r| r.id == "f").unwrap().beverage_type = Some("pourover".to_owned());
+        rows.iter_mut().find(|r| r.id == "t").unwrap().pinned = true;
+        rows
+    }
+
+    fn chooser(chip: Option<&str>, text: &str, selected: Option<&str>) -> ProfileChooserView {
+        profile_chooser_view(
+            &chooser_rows(),
+            &["c".to_owned()],
+            &ProfileChooserQuery {
+                chip: chip.map(str::to_owned),
+                text: text.to_owned(),
+                selected_id: selected.map(str::to_owned),
+            },
+        )
+    }
+
+    fn chip_of<'a>(v: &'a ProfileChooserView, id: &str) -> Option<&'a ProfileChip> {
+        v.chips.iter().find(|c| c.id == id)
+    }
+
+    #[test]
+    fn the_chooser_opens_on_used_lately_then_the_selected_pinned_and_a_to_z() {
+        let v = chooser(None, "", Some("f"));
+        assert_eq!(
+            v.recent_ids,
+            ["h", "b", "a", "d"],
+            "the four last used, newest first"
+        );
+        // The rest: the selected one, pinned, then A to Z; the hidden built-in
+        // (c) is left out.
+        assert_eq!(v.ids, ["f", "t", "l"]);
+        assert!(chip_of(&v, "all").unwrap().selected);
+        assert_eq!(chip_of(&v, "all").unwrap().count, 7);
+        assert_eq!(chip_of(&v, "recent").unwrap().count, 4);
+        assert_eq!(chip_of(&v, "pinned").unwrap().count, 1);
+    }
+
+    #[test]
+    fn a_search_narrows_to_the_matches_used_lately_first() {
+        let v = chooser(None, "LEVER", None);
+        assert!(
+            v.recent_ids.is_empty(),
+            "no Used lately section while searching"
+        );
+        // Pinned first, then by last use; the hidden Cremina stays out.
+        assert_eq!(v.ids, ["t", "h"]);
+        assert_eq!(
+            chip_of(&v, "all").unwrap().count,
+            2,
+            "chips count given the search"
+        );
+        assert_eq!(chip_of(&v, "recent").unwrap().count, 1);
+        assert!(
+            chip_of(&v, "b:pourover").is_none(),
+            "a chip that would show nothing is left out"
+        );
+    }
+
+    #[test]
+    fn a_chip_filters_and_used_lately_keeps_recency_order() {
+        let pour = chooser(Some("b:pourover"), "", None);
+        assert_eq!(pour.ids, ["f"]);
+        assert!(chip_of(&pour, "b:pourover").unwrap().selected);
+        assert!(!chip_of(&pour, "all").unwrap().selected);
+        assert_eq!(chooser(Some("pinned"), "", None).ids, ["t"]);
+        assert_eq!(
+            chooser(Some("recent"), "", Some("d")).ids,
+            ["h", "b", "a", "d"],
+            "recency, no floating"
+        );
+        assert_eq!(
+            chooser(Some("all"), "", None),
+            chooser(None, "", None),
+            "all is no chip"
+        );
+    }
+
+    #[test]
+    fn the_chooser_over_json_round_trips() {
+        let input = serde_json::json!({
+            "profiles": chooser_rows(),
+            "hiddenIds": [],
+            "query": { "chip": null, "text": "lever", "selectedId": "h" },
+        });
+        let out: ProfileChooserView =
+            serde_json::from_str(&profile_chooser_view_json(&input.to_string()).unwrap()).unwrap();
+        assert_eq!(out.ids, ["h", "t", "c"]);
+        assert!(profile_chooser_view_json("{").is_err());
+    }
+
+    #[test]
+    fn a_profile_subline_names_the_author_and_the_drink() {
+        assert_eq!(
+            profile_subline("Decent", Some("espresso")),
+            "Decent · Espresso"
+        );
+        assert_eq!(profile_subline(" ", Some("pourover")), "Pour over");
+        assert_eq!(
+            profile_subline("Example Roaster", None),
+            "Example Roaster · Espresso"
+        );
+        assert_eq!(profile_subline("", Some("cleaning")), "Cleaning");
     }
 }

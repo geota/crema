@@ -21,6 +21,7 @@
 		title,
 		subtitle,
 		compact = false,
+		dialog = false,
 		foot,
 		children
 	}: {
@@ -31,6 +32,8 @@
 		subtitle?: string;
 		/** A small muted title, as the overflow sheet's context line. */
 		compact?: boolean;
+		/** A centred dialog with no grab handle: the wide-screen form. */
+		dialog?: boolean;
 		/** Stays pinned under the scrolling body. */
 		foot?: Snippet;
 		children: Snippet;
@@ -102,15 +105,16 @@
 	></button>
 	<div
 		bind:this={panelEl}
-		class="psheet"
+		class={['psheet', { 'is-dialog': dialog }]}
 		role="dialog"
 		aria-modal="true"
 		aria-labelledby={titleId}
 		tabindex="-1"
 		style:transform={dragY > 0 ? `translateY(${dragY}px)` : undefined}
 		onkeydown={onKeydown}
-		transition:fly={{ y: 320, opacity: 1, duration: motion() }}
+		transition:fly={{ y: dialog ? 16 : 320, opacity: dialog ? 0 : 1, duration: motion() }}
 	>
+		{#if !dialog}
 		<div
 			class="psheet-grab"
 			aria-hidden="true"
@@ -121,6 +125,7 @@
 		>
 			<span></span>
 		</div>
+		{/if}
 		<div class={['psheet-head', { 'is-compact': compact }]}>
 			<div class="psheet-titles">
 				<h2 class="psheet-title" id={titleId}>{title}</h2>
@@ -251,5 +256,27 @@
 	.psheet-foot {
 		flex: none;
 		padding: 8px 16px 12px;
+	}
+	.psheet.is-dialog {
+		top: 50%;
+		bottom: auto;
+		left: 50%;
+		right: auto;
+		width: min(560px, calc(100vw - 48px));
+		max-height: min(720px, calc(100dvh - 48px));
+		padding: 0;
+		border: 1px solid rgba(var(--tint-rgb), 0.12);
+		border-radius: 16px;
+		translate: -50% -50%;
+	}
+	.is-dialog .psheet-head {
+		padding: 18px 10px 12px 20px;
+	}
+	.is-dialog .psheet-body {
+		padding: 0 20px 12px;
+	}
+	.is-dialog .psheet-foot {
+		padding: 8px 12px 12px 20px;
+		border-top: 1px solid rgba(var(--tint-rgb), 0.08);
 	}
 </style>

@@ -36,17 +36,6 @@ class HubRestartReattachTest {
         endpoints.forEach { runCatching { it.kill() } }
     }
 
-    /** Advance the main looper's clock by [ms] in steps, letting socket
-     *  threads post back between them. */
-    private fun advanceStepped(ms: Long, step: Long = 250) {
-        var left = ms
-        while (left > 0) {
-            VmHarness.advance(minOf(step, left))
-            Thread.sleep(10)
-            left -= step
-        }
-    }
-
     /** One lifetime of the hub: the same key (and pin for [remote]) each time, a new port. */
     private fun lifetime(remote: coffee.crema.core.RelayKeys, configSource: () -> String = { "" }): Pair<TestHubServer, RelayHub> =
         TestHubServer.relay(remote, "Kitchen tablet", hubKeys, configSource = configSource)
@@ -67,7 +56,7 @@ class HubRestartReattachTest {
         val proxy = VmHarness.proxyController(vm)
         val peers = MutableStateFlow<List<Peer>>(emptyList())
         proxy.overridePeers(peers)
-        VmHarness.idleUntil("the first lifetime's welcome") { firstHub.remotes().isNotEmpty() && !vm.ui.value.mirrorReconnecting }
+        VmHarness.idleUntilLinked("the first lifetime's welcome") { firstHub.remotes().isNotEmpty() && !vm.ui.value.multiDevice.mirrorReconnecting }
         firstHub.pushConfig(firstConfig)
         VmHarness.idleUntil("the first lifetime's snapshot") { vm.ui.value.qcGrind == "11" }
         vm.setQcGrind(14f) // one relayed edit: the slice's generation becomes 1
@@ -77,7 +66,7 @@ class HubRestartReattachTest {
 
         // The hub restarts: its relay comes back on another port.
         first.kill()
-        VmHarness.idleUntil("the remote to notice") { vm.ui.value.mirrorReconnecting }
+        VmHarness.idleUntil("the remote to notice") { vm.ui.value.multiDevice.mirrorReconnecting }
         // P2 (AC-10's slice clause, AC-26): the last values stay, marked reconnecting.
         assertEquals("11", vm.ui.value.qcGrind)
         assertTrue(VmHarness.ownState(vm).mirror!!.reconnecting)
@@ -85,10 +74,13 @@ class HubRestartReattachTest {
         val (second, secondHub) = lifetime(remote, configSource = { coffee.crema.settings.v4SnapshotJson(rev = 0) { it.copy(qcGrind = "12", primaryName = "Kitchen tablet") } })
         peers.value = listOf(Peer("nsd-second-lifetime", "Kitchen tablet", "primary", holdsDe1 = false, host = "127.0.0.1", port = second.port))
 
-        advanceStepped(REFIND_DELAY_MS + 500)
-        VmHarness.idleUntil("the second lifetime's welcome") { secondHub.remotes().isNotEmpty() && !vm.ui.value.mirrorReconnecting }
+        // The re-find's clock, on the main looper: the session stalls and
+        // the re-find dials the new port. The dial and its Welcome cross
+        // real sockets, which idleUntilLinked waits for.
+        VmHarness.advance(REFIND_DELAY_MS + 500)
+        VmHarness.idleUntilLinked("the second lifetime's welcome") { secondHub.remotes().isNotEmpty() && !vm.ui.value.multiDevice.mirrorReconnecting }
         assertEquals("secondary", proxy.state.value.role, "no role change")
-        assertEquals(second.port, vm.ui.value.proxyPrimaryPort, "the new port is the target now")
+        assertEquals(second.port, vm.ui.value.multiDevice.proxyPrimaryPort, "the new port is the target now")
         assertEquals(hubKeys.deviceId(), proxy.relayStore.savedHub, "unattended: the same hub, resumed")
         assertEquals(second.port, proxy.relayStore.hubs.single().port, "the hub's pin follows it to its new port")
         assertTrue(second.trust.requests.isEmpty(), "a re-find never pairs")

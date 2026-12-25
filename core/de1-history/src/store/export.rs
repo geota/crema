@@ -25,12 +25,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use de1_domain::BrewDebitBag;
 use rusqlite::OptionalExtension;
 
 use super::Store;
 use super::error::{Result, Source, StoreError, error_of};
 use super::read::RowOut;
-use super::write::{RowIn, Written, delete_in};
+use super::write::{RowIn, Written, delete_in, restore_in};
 
 /// The export walks open on this connection.
 #[derive(Debug, Default)]
@@ -41,8 +42,9 @@ pub(crate) struct Walks {
     issued: u64,
     /// Open walks, by token: the last place returned.
     active: BTreeMap<u64, i64>,
-    /// Those walks are portable recipe-consistent exports.
-    portable: BTreeSet<u64>,
+    /// Those walks are portable recipe-consistent exports, each with the
+    /// bags' weights at its cut.
+    portable: BTreeMap<u64, Option<Vec<BrewDebitBag>>>,
 }
 
 /// A per-open token base from the clock: 46 bits of it, shifted 16, so the
@@ -82,7 +84,7 @@ impl Walks {
             base,
             issued: 0,
             active: BTreeMap::new(),
-            portable: BTreeSet::new(),
+            portable: BTreeMap::new(),
         }
     }
 
@@ -107,15 +109,14 @@ pub struct ExportWalk {
     pub count: u32,
 }
 
-/// A portable export cut, with active-group omissions counted separately.
+/// A portable export cut (X42): every live shot row, and the run records
+/// but the open one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PortableExportWalk {
     /// Names both the shot and run walks at this cut.
     pub token: u64,
     /// The rows the shot walk will return.
     pub count: u32,
-    /// Live shot rows excluded because they link to the current active run.
-    pub omitted_active: u32,
 }
 
 /// A row's `rid` and id, for paging by `rid`.
@@ -137,9 +138,9 @@ const WALK_SET: &str = "CREATE TEMP TABLE IF NOT EXISTS walk_set (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS temp.walk_set_rid ON walk_set(rid)";
 
-// X42: the active group's membership and the closed records are cut in
-// the same read transaction. Preserve a row's exact cut bytes on its
-// first edit while this walk is open (copy-on-write, no full shot copy).
+// X42: the shot membership and the closed records are cut in the same read
+// transaction. Preserve a row's exact cut bytes on its first edit while this
+// walk is open (copy-on-write, no full shot copy).
 // Legacy walks still use current rows. No permanent schema or portable
 // open record; heavy parts/series retain their existing hold semantics.
 // Explicitly skip already saved rows: the outer UPSERT's conflict policy
@@ -159,7 +160,6 @@ CREATE TEMP TABLE IF NOT EXISTS portable_row (
   row_json TEXT NOT NULL,
   PRIMARY KEY(token, rid)
 ) WITHOUT ROWID;
-CREATE TEMP TABLE IF NOT EXISTS portable_skip (rid INTEGER PRIMARY KEY) WITHOUT ROWID;
 CREATE TEMP TRIGGER IF NOT EXISTS portable_row_before_update
 BEFORE UPDATE OF row_json ON main.shot
 WHEN OLD.row_json IS NOT NEW.row_json
@@ -202,12 +202,14 @@ impl Store {
         })
     }
 
-    /// Begins a portable backup cut (X42), omitting exactly the current
-    /// active run and its linked shots, including older redo rows. Existing
-    /// dangling links outside that group are preserved verbatim.
-    /// The run table and eligible shot membership are read in the same
-    /// transaction. Local recovery copies use the full authority. Consumers
-    /// must use [Self::portable_export_runs_after] with this same token.
+    /// Begins a portable backup cut (X42, amended 2026-12-09): every live
+    /// shot row, those linked to the in-progress run included, and every run
+    /// record but the open one. A link to a run the cut doesn't hold is kept
+    /// verbatim; shots merge by id, so a later backup that brings the closed
+    /// run de-duplicates them. The run table and shot membership are read in
+    /// the same transaction. Local recovery copies use the full authority.
+    /// Consumers must use [Self::portable_export_runs_after] with this same
+    /// token.
     ///
     /// # Errors
     /// Not an authority, invalid local checkpoint, or a SQLite error.
@@ -222,56 +224,37 @@ impl Store {
         let token = self.walks.base + self.walks.issued;
         let token_i =
             i64::try_from(token).map_err(|_| StoreError::Refused("token range".into()))?;
-        let run = || -> std::result::Result<(usize, usize), super::error::Fail> {
-            let tx = self.conn.unchecked_transaction()?;
-            tx.execute_batch(WALK_SET)?;
-            tx.execute_batch(PORTABLE_SET)?;
-            let active = super::recipe_capture::active_projection(&tx)?.map(|o| o.run_id);
-            tx.execute("INSERT INTO portable_token(token) VALUES (?1)", [token_i])?;
-            tx.execute("INSERT INTO portable_run(token,id,row_json) SELECT ?1,id,row_json FROM run WHERE id IS NOT ?2", (token_i, active.as_deref()))?;
-            // Stream the light row JSON through the same RunRef parser as
-            // history, not a potentially stale derive or SQLite's JSON path
-            // interpretation of repeated keys. No full shot data is copied.
-            tx.execute("DELETE FROM portable_skip", [])?;
-            let mut omitted_active = 0;
-            if let Some(active_id) = active.as_deref() {
-                let mut q = tx.prepare(
-                    "SELECT rid,row_json FROM shot WHERE deleted_at IS NULL AND hold_delete=0",
-                )?;
-                let mut rows = q.query([])?;
-                let mut skip = tx.prepare("INSERT INTO portable_skip(rid) VALUES (?1)")?;
-                while let Some(row) = rows.next()? {
-                    let rid: i64 = row.get(0)?;
-                    let raw: String = row.get(1)?;
-                    // An unreadable row follows the existing shell's
-                    // unreadable-row omission/report path, not a fabricated link.
-                    let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {
-                        continue;
-                    };
-                    if let Some(link) = v.get("run").and_then(de1_domain::RunRef::from_value)
-                        && link.run_id == active_id
-                    {
-                        omitted_active += skip.execute([rid])?;
-                    }
-                }
-            }
-            let n = tx.execute("INSERT INTO walk_set(token,pos,rid)
+        let run =
+            || -> std::result::Result<(usize, Option<Vec<BrewDebitBag>>), super::error::Fail> {
+                let tx = self.conn.unchecked_transaction()?;
+                tx.execute_batch(WALK_SET)?;
+                tx.execute_batch(PORTABLE_SET)?;
+                let active = super::recipe_capture::active_projection(&tx)?.map(|o| o.run_id);
+                tx.execute("INSERT INTO portable_token(token) VALUES (?1)", [token_i])?;
+                // Only the open run record is left out: it arrives in the first
+                // backup after it closes. Its linked shots are ordinary rows.
+                tx.execute("INSERT INTO portable_run(token,id,row_json) SELECT ?1,id,row_json FROM run WHERE id IS NOT ?2", (token_i, active.as_deref()))?;
+                let n = tx.execute(
+                    "INSERT INTO walk_set(token,pos,rid)
                 SELECT ?1, ROW_NUMBER() OVER (ORDER BY completed_at DESC,id DESC), rid FROM shot
-                WHERE deleted_at IS NULL AND hold_delete=0 AND rid NOT IN(SELECT rid FROM portable_skip)", [token_i])?;
-            tx.execute("DELETE FROM portable_skip", [])?;
-            tx.commit()?;
-            Ok((n, omitted_active))
-        };
-        let (n, omitted_active) = run().map_err(|e| match e {
+                WHERE deleted_at IS NULL AND hold_delete=0",
+                    [token_i],
+                )?;
+                // The same cut as the rows, so what they took and what is left
+                // agree (X70).
+                let bags = super::bags::held(&tx)?.map(|b| b.bags);
+                tx.commit()?;
+                Ok((n, bags))
+            };
+        let (n, bags) = run().map_err(|e| match e {
             super::error::Fail::Store(e) => e,
             super::error::Fail::Sql(e, source) => error_of(&e, source),
         })?;
         self.walks.active.insert(token, 0);
-        self.walks.portable.insert(token);
+        self.walks.portable.insert(token, bags);
         Ok(PortableExportWalk {
             token,
             count: u32::try_from(n).unwrap_or(u32::MAX),
-            omitted_active: u32::try_from(omitted_active).unwrap_or(u32::MAX),
         })
     }
 
@@ -288,7 +271,7 @@ impl Store {
         limit: u32,
     ) -> Result<Vec<String>> {
         self.usable()?;
-        if !self.walks.portable.contains(&token) {
+        if !self.walks.portable.contains_key(&token) {
             return Err(StoreError::UnknownWalk(token));
         }
         let token_i = i64::try_from(token).map_err(|_| StoreError::UnknownWalk(token))?;
@@ -301,6 +284,20 @@ impl Store {
                     .collect()
             })
             .map_err(|e| error_of(&e, Source::Session))
+    }
+
+    /// The bags' weights at the portable cut, by id; `None` while the library
+    /// is still their authority ([`Store::reconcile_bags`] never ran).
+    ///
+    /// # Errors
+    /// Unknown or nonportable walk token.
+    pub fn portable_export_bags(&self, token: u64) -> Result<Option<Vec<BrewDebitBag>>> {
+        self.usable()?;
+        self.walks
+            .portable
+            .get(&token)
+            .cloned()
+            .ok_or(StoreError::UnknownWalk(token))
     }
 
     /// The walk's next `n` rows, newest first as the walk began, with their
@@ -317,7 +314,7 @@ impl Store {
             return Err(StoreError::UnknownWalk(token));
         };
         let token_i = i64::try_from(token).map_err(|_| StoreError::UnknownWalk(token))?;
-        let sql = if self.walks.portable.contains(&token) {
+        let sql = if self.walks.portable.contains_key(&token) {
             "SELECT w.pos,s.id,COALESCE(p.row_json,s.row_json) FROM temp.walk_set w JOIN shot s ON s.rid=w.rid
                 LEFT JOIN temp.portable_row p ON p.token=w.token AND p.rid=w.rid
                 WHERE w.token=?1 AND w.pos>?2 ORDER BY w.pos LIMIT ?3"
@@ -375,7 +372,7 @@ impl Store {
             return Err(StoreError::UnknownWalk(token));
         }
         let token_i = i64::try_from(token).map_err(|_| StoreError::UnknownWalk(token))?;
-        if self.walks.portable.contains(&token) {
+        if self.walks.portable.contains_key(&token) {
             let run = || -> rusqlite::Result<()> {
                 let tx = self.conn.unchecked_transaction()?;
                 tx.execute("DELETE FROM temp.walk_set WHERE token=?1", [token_i])?;
@@ -468,27 +465,26 @@ impl Store {
     }
 
     /// One restore batch: an upsert by id, the incoming rows winning (P3
-    /// spec P3). [`Store::upsert`] with every row's `pulled` forced off.
+    /// spec P3). [`Store::upsert`] with every row's `pulled` forced off, and
+    /// each row replacing the stored one whole, `bagDebit` included; no bag
+    /// changes.
     ///
     /// # Errors
     /// As [`Store::upsert`].
     pub fn restore_batch(&mut self, rows: &[RowIn]) -> Result<Written> {
-        // A backup row is never a pulled duplicate: skipping it would leave
-        // the wipe to remove the local row too (REVIEW-442 note 5).
-        let rows: Vec<RowIn> = rows
-            .iter()
-            .map(|r| RowIn {
-                pulled: false,
-                ..r.clone()
-            })
-            .collect();
-        self.upsert(&rows)
+        self.note_written(rows);
+        let (out, st) = self.write("upsert.commit", "upsert.committed", |tx, st, f| {
+            restore_in(tx, st, f, rows)
+        })?;
+        Ok(out.written(&st))
     }
 
     /// Up to `limit` rows, by `rid` after `after_rid`, that the store held
     /// when the restore began (`created_seq <= begin_seq`), tombstones and
     /// held rows included: the shell takes the backup's ids away from them,
-    /// shows the count, and deletes the rest (M3).
+    /// shows the count, and deletes the rest (M3). A run's own row that the
+    /// wipe would leave unseen is left out (`kept_by_replace`). With
+    /// `u64::MAX` it isn't a restore that asks, and every row is listed.
     ///
     /// # Errors
     /// A SQLite error class.
@@ -500,20 +496,27 @@ impl Store {
     ) -> Result<Vec<RidId>> {
         self.usable()?;
         let begin = i64::try_from(begin_seq).unwrap_or(i64::MAX);
-        self.conn
-            .prepare_cached(
-                "SELECT rid, id FROM shot WHERE created_seq <= ?1 AND rid > ?2 ORDER BY rid LIMIT ?3",
-            )
-            .and_then(|mut st| {
-                st.query_map((begin, after_rid, i64::from(limit)), |r| {
-                    Ok(RidId {
-                        rid: r.get(0)?,
-                        id: r.get(1)?,
-                    })
-                })?
-                .collect()
-            })
-            .map_err(|e| error_of(&e, Source::Session))
+        let read = || -> rusqlite::Result<Vec<RidId>> {
+            let kept = if begin_seq == u64::MAX {
+                BTreeSet::new()
+            } else {
+                super::run::kept_by_replace(&self.conn)?
+            };
+            let mut st = self.conn.prepare_cached(
+                "SELECT rid, id FROM shot WHERE created_seq <= ?1 AND rid > ?2 ORDER BY rid",
+            )?;
+            // A short page ends the shell's walk, so a kept row never makes one.
+            st.query_map((begin, after_rid), |r| {
+                Ok(RidId {
+                    rid: r.get(0)?,
+                    id: r.get(1)?,
+                })
+            })?
+            .filter(|r| !r.as_ref().is_ok_and(|r| kept.contains(&r.rid)))
+            .take(usize::try_from(limit).unwrap_or(usize::MAX))
+            .collect()
+        };
+        read().map_err(|e| error_of(&e, Source::Session))
     }
 }
 

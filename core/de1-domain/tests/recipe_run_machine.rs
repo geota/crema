@@ -4,11 +4,13 @@
 //! and resume with its stale bounds. M7 (matching) and M10 (resume) end in
 //! property tests.
 
+use std::collections::BTreeMap;
+
 use de1_domain::{
-    DETACH_WINDOW_MS, DeviceRole, FlowEnd, MachineSession, PartDetail, PartStatus, RUN_TIMEOUT_MS,
-    RecipeDoc, RecipeRun, ResolveCup, ResumeFacts, RunAction, RunActionKind, RunArm, RunClosed,
-    RunEvent, RunNow, RunPart, RunPhase, RunReading, RunRecord, RunRef, RunStatus, StepStatus,
-    end_reason,
+    DETACH_WINDOW_MS, DeviceRole, FlowEnd, MachineSession, PartDetail, PartStatus, PendingWater,
+    RUN_TIMEOUT_MS, RecipeDoc, RecipeRun, ResolveCup, ResumeFacts, RunAction, RunActionKind,
+    RunArm, RunClosed, RunEvent, RunNow, RunPart, RunPhase, RunReading, RunRecord, RunRef,
+    RunStatus, StepStatus, end_reason,
 };
 use serde_json::{Value, json};
 
@@ -89,6 +91,8 @@ fn ended(kind: MachineSession, id: &str) -> FlowEnd {
         kept: true,
         ran_s: Some(30.0),
         weighed_g: None,
+        finish_measured_c: None,
+        steam_ran: None,
         previous_profile: false,
         // At the first run's arm: an end with no start seen counts in it.
         started_ms: WALL0,
@@ -360,6 +364,55 @@ fn steam_under_5_s_is_a_purge_and_changes_nothing() {
     assert!(flow(&mut run, &f, 0, 9_000).1.is_empty());
 }
 
+/// The step whose values go to the DE1 (§3.6) is the one a steam counts
+/// for, and `in_progress` says when its heater may warm.
+#[test]
+fn the_pending_steam_is_the_step_a_steam_counts_for() {
+    let mut second = steam("s_milk0002");
+    second["milk"] = json!("oat");
+    second["steamS"] = json!(30);
+    second["steamTempC"] = json!(150);
+    let mut run = armed(doc(
+        json!([shot("s_shot0001"), steam("s_milk0001"), second]),
+        Value::Null,
+    ));
+    let first = run.pending_steam().expect("before the shot");
+    assert_eq!(first.step_id, "s_milk0001");
+    assert_eq!((first.milk_g, first.steam_s), (Some(130.0), None));
+    assert_eq!(first.finish_c, 60.0, "no milk named: 60 °C");
+    assert!(!first.in_progress, "only armed");
+
+    let _ = flow(
+        &mut run,
+        &ended(MachineSession::Steam, "steam:a"),
+        1_000,
+        20_000,
+    );
+    let next = run.pending_steam().expect("the second");
+    assert_eq!(next.step_id, "s_milk0002");
+    assert_eq!((next.steam_s, next.steam_temp_c), (Some(30.0), Some(150.0)));
+    assert_eq!(next.finish_c, 55.0, "oat");
+    assert!(next.in_progress);
+
+    let _ = act(&mut run, RunActionKind::Pause, 40_000);
+    assert!(run.pending_steam().is_some_and(|s| s.in_progress), "paused");
+    let _ = act(&mut run, RunActionKind::End, 41_000);
+    assert!(run.pending_steam().is_none());
+}
+
+/// What a run holds on the machine asks this, with no tick to close it.
+#[test]
+fn a_run_left_alone_is_due_to_time_out_before_its_tick() {
+    let mut run = armed(flat_white());
+    let limit = de1_domain::RUN_TIMEOUT_MS;
+    assert!(!run.timeout_due(now(limit * 2)), "armed never times out");
+    let _ = act(&mut run, RunActionKind::Start, 1_000);
+    assert!(!run.timeout_due(now(limit + 999)));
+    assert!(run.timeout_due(now(limit + 1_000)));
+    assert!(closed(&run.tick(now(limit + 1_000))).is_some());
+    assert!(!run.timeout_due(now(limit * 3)), "closed");
+}
+
 #[test]
 fn a_discarded_shot_leaves_its_step_to_do_until_it_is_kept() {
     let mut run = armed(flat_white());
@@ -495,6 +548,93 @@ fn a_new_shot_after_back_replaces_the_old_one_and_is_marked_redone() {
     let c = closed(&evs).unwrap();
     assert_eq!(part(&c.record, "s_shot0001").status, PartStatus::Redone);
     assert_eq!(shot_id(&c.record, "s_shot0001").as_deref(), Some("shot:b"));
+}
+
+// ── Start from the runner (§3.7, M4) ──
+
+fn start(run: &RecipeRun, step: &str) -> Result<MachineSession, String> {
+    run.start_flow(&RunAction {
+        run_id: run.run_id().to_owned(),
+        step_id: Some(step.to_owned()),
+        action: RunActionKind::StartMachine,
+    })
+}
+
+/// A Start names the machine step a flow would count for now; anything
+/// else is refused and starts nothing. The run only moves on the flow.
+#[test]
+fn a_start_is_for_the_machine_step_a_flow_would_count_for() {
+    let mut run = armed(americano());
+    assert_eq!(start(&run, "s_shot0001"), Ok(MachineSession::Shot));
+    assert!(start(&run, "s_water001").is_err(), "the shot comes first");
+    assert!(
+        start(&run, "s_flush001").is_err(),
+        "a flush isn't a flow step"
+    );
+    assert!(start(&run, "s_nothere1").is_err());
+    let stale = RunAction {
+        run_id: "run:other".into(),
+        step_id: Some("s_shot0001".into()),
+        action: RunActionKind::StartMachine,
+    };
+    assert!(run.start_flow(&stale).is_err());
+    let not_start = RunAction {
+        action: RunActionKind::Next,
+        ..stale
+    };
+    assert!(run.start_flow(&not_start).is_err());
+    // The action itself never moves the run.
+    let evs = act_on(
+        &mut run,
+        RunActionKind::StartMachine,
+        Some("s_shot0001"),
+        500,
+    );
+    assert!(refused(&evs).is_some());
+    assert_eq!(run.phase(), RunPhase::Armed);
+    // With the shot running, nothing else starts; then the water.
+    let (claim, _) = run.flow_started_claim(MachineSession::Shot, now(1_000));
+    assert_eq!(
+        start(&run, "s_shot0001").unwrap_err(),
+        "The machine is already running a step"
+    );
+    run.flow_lost_claimed(&claim.unwrap(), MachineSession::Shot);
+    flow(
+        &mut run,
+        &ended(MachineSession::Shot, "shot:a"),
+        2_000,
+        30_000,
+    );
+    act_on(&mut run, RunActionKind::Skip, Some("s_flush001"), 40_000);
+    assert_eq!(start(&run, "s_water001"), Ok(MachineSession::Water));
+    assert!(start(&run, "s_shot0001").is_err(), "already done");
+    act(&mut run, RunActionKind::Pause, 41_000);
+    assert_eq!(
+        start(&run, "s_water001").unwrap_err(),
+        "It's paused \u{b7} Resume first"
+    );
+    // Only the step the card shows: steam that a press could count
+    // before the shot isn't started from the shot's card.
+    let run = armed(flat_white());
+    assert!(start(&run, "s_milk0001").is_err());
+    // Steam takes a tap of its own, once the recipe has started (#856).
+    let mut run = armed(doc(
+        json!([steam("s_milk0001"), shot("s_shot0001")]),
+        Value::Null,
+    ));
+    assert_eq!(
+        start(&run, "s_milk0001").unwrap_err(),
+        "Start the recipe first, then the steam"
+    );
+    act(&mut run, RunActionKind::Start, 500);
+    assert_eq!(start(&run, "s_milk0001"), Ok(MachineSession::Steam));
+    // A parked run starts nothing.
+    let mut run = armed(flat_white());
+    let _ = run.de1_slept();
+    assert_eq!(
+        start(&run, "s_shot0001").unwrap_err(),
+        "The DE1 slept \u{b7} Arm the recipe again"
+    );
 }
 
 // ── LinkLost ──
@@ -801,7 +941,15 @@ fn only_an_armed_run_that_needs_the_de1_parks() {
 // ── Snapshot and resume (§3.14, M10) ──
 
 fn resumed(run: &RecipeRun, saved: RunNow, at: RunNow, slept: bool) -> (RecipeRun, Vec<RunEvent>) {
-    RecipeRun::resume(run.snapshot(saved), at, ResumeFacts { de1_slept: slept }).unwrap()
+    RecipeRun::resume(
+        run.snapshot(saved),
+        at,
+        ResumeFacts {
+            de1_slept: slept,
+            ..Default::default()
+        },
+    )
+    .unwrap()
 }
 
 /// `ms` later on the wall clock, with the monotonic clock restarted at
@@ -1083,6 +1231,8 @@ fn step_op(
                 kept: r.below(4) != 0,
                 ran_s: [None, Some(4.9), Some(5.0), Some(30.0)][r.pick(4)],
                 weighed_g: (r.below(2) == 0).then_some(36.0),
+                finish_measured_c: None,
+                steam_ran: None,
                 previous_profile: r.below(5) == 0,
                 started_ms: t.wall_ms.saturating_sub(r.below(90_000)),
             };
@@ -1335,7 +1485,10 @@ fn a_resumed_run_carries_on_as_if_it_was_never_closed() {
                         mono_ms: base,
                         wall_ms: WALL0 + at,
                     },
-                    ResumeFacts { de1_slept: slept },
+                    ResumeFacts {
+                        de1_slept: slept,
+                        ..Default::default()
+                    },
                 )
                 .unwrap();
                 assert!(!evs.contains(&RunEvent::Started), "seed {seed}");
@@ -1579,6 +1732,39 @@ fn arm_again_after_end_targets_the_recipes_yield_again() {
     let v = run.view(now(50_000));
     assert_eq!(v.steps[0].primary, before.steps[0].primary);
     assert_eq!(v.steps[2].primary, before.steps[2].primary);
+}
+
+/// #1207: a Steam step set for this cup stays with it while the recipe is
+/// parked and armed again, and goes with a cup that ended.
+#[test]
+fn a_steam_step_set_for_the_cup_goes_with_it() {
+    let steps = json!([{"id": "s_steam001", "kind": "steam", "milkG": 130},
+                       {"id": "s_pour0001", "kind": "pour", "targetWaterG": 250}]);
+    let doc = RecipeDoc::from_value(json!({
+        "v": 1, "id": "recipe:example", "name": "Example drink", "steps": steps,
+        "createdAt": 1, "updatedAt": 1
+    }))
+    .unwrap();
+    let set = |run: &mut RecipeRun, at: u64| {
+        let id = run.run_id().to_owned();
+        let to = de1_domain::SteamSetTo::MilkG(150.4);
+        run.set_steam_step(&id, "s_steam001", Some(to), None, now(at))
+    };
+    let milk = |run: &RecipeRun| run.pending_steam().and_then(|s| s.milk_g);
+    let mut run = RecipeRun::arm(doc, RunArm::default(), "run:1".into(), now(0));
+    set(&mut run, 1_000).unwrap();
+    assert_eq!(milk(&run), Some(150.0), "whole grams");
+    let recipe = serde_json::to_value(run.doc()).unwrap();
+    assert_eq!(recipe["steps"][0]["milkG"], 130.0);
+    run.de1_slept();
+    assert_eq!(milk(&run), None);
+    run.arm_again(now(2_000));
+    assert_eq!(milk(&run), Some(150.0));
+    act(&mut run, RunActionKind::Start, 3_000);
+    act(&mut run, RunActionKind::End, 4_000);
+    assert!(set(&mut run, 5_000).is_err(), "it is over");
+    run.arm_again(now(6_000));
+    assert_eq!(milk(&run), Some(130.0));
 }
 
 /// Must-fix 2 (R5): Back to a done Shot step pulls it to the recipe's
@@ -2007,4 +2193,312 @@ fn duplicate_completed_row_does_not_steal_the_next_live_claim() {
         statuses(&run, 34_000),
         vec![StepStatus::Done, StepStatus::Unconfirmed]
     );
+}
+
+// ── The Water step the overlay writes (§3.6, M1) ──
+
+fn pending(run: &RecipeRun) -> Option<(String, Option<f32>, Option<f32>)> {
+    run.pending_water(BTreeMap::new).map(
+        |PendingWater {
+             step_id,
+             water_g,
+             temp_c,
+         }| (step_id, water_g, temp_c),
+    )
+}
+
+/// The hot water's grams, with `preview` what the first Shot step would run
+/// to.
+fn water_g(run: &RecipeRun, preview: Option<f32>) -> Option<f32> {
+    let previews = || {
+        preview
+            .map(|g| ("s_shot0001".to_owned(), g))
+            .into_iter()
+            .collect()
+    };
+    run.pending_water(previews).unwrap().water_g
+}
+
+/// A Shot step that leaves its yield to the profile, then water × 3.
+fn times_three() -> RecipeRun {
+    armed(doc(
+        json!([
+            {"id": "s_shot0001", "kind": "shot",
+             "profile": {"type": "profile", "id": "p", "name": "Adaptive"}},
+            water("s_water001", json!({"mode": "timesShot", "value": 3}))
+        ]),
+        Value::Null,
+    ))
+}
+
+/// × the shot: as weighed, else the target it ran to, else (none known) what
+/// its step would run to (§3.6).
+#[test]
+fn times_shot_follows_the_target_the_shot_ran_to() {
+    let shot_a = ended(MachineSession::Shot, "shot:a");
+    let mut run = times_three();
+    flow(&mut run, &shot_a, 0, 30_000);
+    assert_eq!(water_g(&run, None), None);
+    assert_eq!(water_g(&run, Some(36.0)), Some(108.0));
+    assert_eq!(water_g(&run, Some(0.0)), None);
+    assert_eq!(water_g(&run, Some(f32::NAN)), None);
+    // The target it ran to beats a later one, and none (0) is none.
+    for (target, grams) in [(30.0, Some(90.0)), (0.0, None)] {
+        let mut run = times_three();
+        run.flow_started(MachineSession::Shot, now(0));
+        run.set_shot_target(36.0);
+        run.set_shot_target(target);
+        run.flow_ended(&shot_a, now(30_000));
+        run.set_shot_target(50.0);
+        assert_eq!(water_g(&run, Some(50.0)), grams, "{target}");
+    }
+    // As weighed, the cup scale's grams win.
+    let mut run = times_three();
+    run.flow_started(MachineSession::Shot, now(0));
+    run.set_shot_target(36.0);
+    let poured = FlowEnd {
+        weighed_g: Some(40.0),
+        ..shot_a.clone()
+    };
+    run.flow_ended(&poured, now(30_000));
+    assert_eq!(water_g(&run, Some(36.0)), Some(120.0));
+    // A fixed amount, or × the shot with no shot before it, takes no yield.
+    let run = armed(doc(
+        json!([
+            water("s_water001", json!({"mode": "timesShot", "value": 3})),
+            {"id": "s_shot0001", "kind": "shot",
+             "profile": {"type": "profile", "id": "p", "name": "Adaptive"}}
+        ]),
+        Value::Null,
+    ));
+    assert_eq!(water_g(&run, Some(36.0)), None);
+    let run = armed(doc(
+        json!([water("s_water001", json!({"mode": "grams", "value": 90}))]),
+        Value::Null,
+    ));
+    assert_eq!(water_g(&run, Some(36.0)), Some(90.0));
+}
+
+/// The kept target goes with its shot: a Redo's preview and its new shot
+/// replace it, "Not part of this recipe" clears it, a lost shot marked done
+/// and a discarded one kept by Undo have it.
+#[test]
+fn the_kept_target_goes_with_its_shot() {
+    let shot_words = |run: &RecipeRun, preview: f32| {
+        let previews = BTreeMap::from([("s_shot0001".to_owned(), preview)]);
+        run.view_with_previews(now(90_000), previews).steps[0]
+            .primary
+            .clone()
+            .unwrap()
+    };
+    let start = |run: &mut RecipeRun, target: f32, at: u64| {
+        let (claim, _) = run.flow_started_claim(MachineSession::Shot, now(at));
+        run.set_shot_target(target);
+        claim.unwrap()
+    };
+    let end = |id: &str, at: u64| ended_at(MachineSession::Shot, id, at);
+
+    let mut run = times_three();
+    start(&mut run, 30.0, 0);
+    assert!(shot_words(&run, 50.0).ends_with(" 30 g"), "running");
+    run.flow_ended(&end("shot:a", 0), now(30_000));
+    assert!(shot_words(&run, 50.0).ends_with(" 30 g"), "done");
+    act_on(&mut run, RunActionKind::Redo, Some("s_shot0001"), 31_000);
+    assert!(shot_words(&run, 50.0).ends_with(" 50 g"), "to do again");
+    start(&mut run, 44.0, 32_000);
+    run.flow_ended(&end("shot:b", 32_000), now(60_000));
+    assert_eq!(water_g(&run, Some(50.0)), Some(132.0));
+    act_on(&mut run, RunActionKind::Detach, Some("s_shot0001"), 61_000);
+    assert!(shot_words(&run, 50.0).ends_with(" 50 g"), "not part of it");
+
+    let mut run = times_three();
+    let claim = start(&mut run, 30.0, 0);
+    run.flow_lost_claimed(&claim, MachineSession::Shot);
+    act(&mut run, RunActionKind::MarkDone, 31_000);
+    assert_eq!(water_g(&run, Some(50.0)), Some(90.0), "lost, marked done");
+
+    let mut run = times_three();
+    start(&mut run, 30.0, 1_000);
+    let discarded = FlowEnd {
+        kept: false,
+        ..end("shot:a", 1_000)
+    };
+    run.flow_ended(&discarded, now(5_000));
+    // Through a restart too, with the Undo still offered.
+    let saved = run.snapshot(now(5_500));
+    let (mut run, _) = RecipeRun::resume(saved, now(6_000), ResumeFacts::default()).unwrap();
+    assert!(!run.shot_kept("shot:a", now(7_000)).is_empty());
+    assert_eq!(water_g(&run, Some(50.0)), Some(90.0), "kept by Undo");
+}
+
+/// Whether a close can prove its group empty from the run alone.
+#[test]
+fn no_shot_ran_proves_an_empty_group() {
+    let mut run = armed(americano());
+    assert!(run.no_shot_ran());
+    let (claim, _) = run.flow_started_claim(MachineSession::Shot, now(0));
+    assert!(!run.no_shot_ran(), "a shot is running");
+    run.flow_lost_claimed(&claim.unwrap(), MachineSession::Shot);
+    assert!(!run.no_shot_ran(), "a lost shot may have its row");
+    let mut run = armed(americano());
+    flow(&mut run, &ended(MachineSession::Shot, "shot:a"), 0, 30_000);
+    assert!(!run.no_shot_ran());
+    // Skipped, never run; a pour running is no shot.
+    let mut run = armed(americano());
+    act(&mut run, RunActionKind::Start, 0);
+    act(&mut run, RunActionKind::Skip, 1_000);
+    let _ = run.flow_started_claim(MachineSession::Water, now(2_000));
+    assert!(run.no_shot_ran());
+}
+
+#[test]
+fn pending_water_is_the_step_a_water_press_counts_for() {
+    // An Americano: nothing before the shot; then × 3 the shot as the cup
+    // scale weighed it; nothing once the water has poured.
+    let mut run = armed(americano());
+    assert_eq!(pending(&run), None, "the shot comes first");
+    let poured = FlowEnd {
+        weighed_g: Some(40.0),
+        ..ended(MachineSession::Shot, "shot:a")
+    };
+    flow(&mut run, &poured, 10_000, 30_000);
+    assert_eq!(
+        pending(&run),
+        Some(("s_water001".into(), Some(120.0), None))
+    );
+    let (_, evs) = flow(
+        &mut run,
+        &ended(MachineSession::Water, "water:a"),
+        50_000,
+        10_000,
+    );
+    assert!(closed(&evs).is_some());
+    assert_eq!(pending(&run), None, "the run is done");
+
+    // With no weight, × 3 follows the shot's target.
+    let mut run = armed(americano());
+    flow(&mut run, &ended(MachineSession::Shot, "shot:a"), 0, 30_000);
+    assert_eq!(pending(&run).unwrap().1, Some(108.0));
+
+    // After only hand steps, with its own temperature; a second Water step
+    // comes after the first one is done.
+    let tea = || {
+        doc(
+            json!([
+                tap("s_tap00001"),
+                {"id": "s_water001", "kind": "water", "amount": {"mode": "grams", "value": 200}, "tempC": 85},
+                water("s_water002", json!({"mode": "grams", "value": 50}))
+            ]),
+            Value::Null,
+        )
+    };
+    let mut run = armed(tea());
+    assert_eq!(
+        pending(&run),
+        Some(("s_water001".into(), Some(200.0), Some(85.0)))
+    );
+    flow(
+        &mut run,
+        &ended(MachineSession::Water, "water:a"),
+        0,
+        10_000,
+    );
+    assert_eq!(pending(&run), Some(("s_water002".into(), Some(50.0), None)));
+
+    // Skipped, ended or parked: no Water step is pending.
+    let mut run = armed(tea());
+    act(&mut run, RunActionKind::Start, 0);
+    act(&mut run, RunActionKind::Next, 1_000);
+    assert_eq!(pending(&run).unwrap().0, "s_water001");
+    act(&mut run, RunActionKind::Skip, 2_000);
+    assert_eq!(pending(&run).unwrap().0, "s_water002");
+    act(&mut run, RunActionKind::End, 3_000);
+    assert_eq!(pending(&run), None);
+    let mut run = armed(tea());
+    run.de1_slept();
+    assert_eq!(run.phase(), RunPhase::Parked);
+    assert_eq!(pending(&run), None);
+
+    // A Shot or Steam step still to do before it holds it back.
+    let run = armed(doc(
+        json!([
+            steam("s_milk0001"),
+            water("s_water001", json!({"mode": "grams", "value": 100}))
+        ]),
+        Value::Null,
+    ));
+    assert_eq!(pending(&run), None);
+}
+
+// ── The Shot step the core prepares (§3.6, M3) ──
+
+#[test]
+fn pending_shot_is_the_step_a_shot_counts_for() {
+    let mut run = armed(americano());
+    let pending = run.pending_shot().unwrap();
+    assert_eq!(pending.step_id, "s_shot0001");
+    assert_eq!(pending.step.dose_g, Some(18.0));
+    assert!(run.no_shot_ran());
+    flow(&mut run, &ended(MachineSession::Shot, "shot:a"), 0, 30_000);
+    assert_eq!(run.pending_shot(), None, "only the water is left");
+    assert!(!run.no_shot_ran());
+
+    // A lost shot leaves its step pending, Unconfirmed: a row may exist.
+    let mut run = armed(americano());
+    let (claim, _) = run.flow_started_claim(MachineSession::Shot, now(0));
+    assert!(!run.no_shot_ran(), "a shot is running");
+    run.flow_lost_claimed(&claim.unwrap(), MachineSession::Shot);
+    assert_eq!(run.pending_shot().unwrap().step_id, "s_shot0001");
+    assert!(!run.no_shot_ran());
+
+    // Skipped, never run: still no row.
+    let mut run = armed(americano());
+    act(&mut run, RunActionKind::Start, 0);
+    act(&mut run, RunActionKind::Skip, 1_000);
+    assert!(run.no_shot_ran());
+    assert_eq!(run.pending_shot(), None);
+}
+
+/// #940 (R4b follow-up d): a discarded shot whose record later counted is
+/// no Undo target once that hold ends. "Not part of this recipe" took it
+/// out, so the discard's Undo must not put it back on a step.
+#[test]
+fn a_discard_counted_since_is_no_undo_target_after_its_hold_ends() {
+    let mut run = armed(doc(
+        json!([shot("s_shot0001"), shot("s_shot0002"), tap("s_tap00001")]),
+        Value::Null,
+    ));
+    let discard = FlowEnd {
+        kept: false,
+        ..ended(MachineSession::Shot, "shot:b")
+    };
+    flow(&mut run, &discard, 0, 30_000);
+    let evs = run.flow_ended(&ended_at(MachineSession::Shot, "shot:b", 0), now(40_000));
+    assert_eq!(counted(&evs)[0].1.step_id, "s_shot0001");
+    let evs = act_on(&mut run, RunActionKind::Detach, Some("s_shot0001"), 45_000);
+    assert!(matches!(evs[0], RunEvent::Detached { closed: false, .. }));
+    assert!(run.shot_kept("shot:b", now(50_000)).is_empty());
+    let evs = act(&mut run, RunActionKind::End, 60_000);
+    let c = closed(&evs).unwrap();
+    assert_eq!(shot_id(&c.record, "s_shot0001"), None);
+    assert_eq!(shot_id(&c.record, "s_shot0002"), None);
+}
+
+/// #940 (R4b follow-up c, §3.10): a steam claim whose end never comes
+/// holds its step until End or the 20-minute timeout, and never longer.
+#[test]
+fn a_steam_whose_end_is_missed_times_out_and_end_stays_offered() {
+    let mut run = armed(flat_white());
+    flow(&mut run, &ended(MachineSession::Shot, "shot:a"), 0, 30_000);
+    run.flow_started(MachineSession::Steam, now(40_000));
+    let evs = act_on(&mut run, RunActionKind::Skip, Some("s_milk0001"), 41_000);
+    assert_eq!(refused(&evs), Some("The machine is running this step"));
+    // End is never refused.
+    let evs = act(&mut run.clone(), RunActionKind::End, 42_000);
+    assert!(closed(&evs).is_some(), "{evs:?}");
+    // The timeout counts from the shot: the unapplied steam isn't progress.
+    assert!(closed(&run.tick(now(30_000 + RUN_TIMEOUT_MS - 1))).is_none());
+    let evs = run.tick(now(30_000 + RUN_TIMEOUT_MS));
+    let c = closed(&evs).expect("timed out");
+    assert_eq!(part(&c.record, "s_milk0001").status, PartStatus::NotRun);
 }

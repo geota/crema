@@ -54,7 +54,9 @@ pub enum Invariant {
     /// Design I7.
     #[doc(alias = "I7")]
     OneSkipPerFrame,
-    /// Every packet's steam temperature is at most the user's target.
+    /// Every packet's steam temperature is at most the user's target, or a
+    /// pending Steam step's while its recipe run is in progress and the user
+    /// has steam on (#855).
     ///
     /// Design I9.
     #[doc(alias = "I9")]
@@ -189,6 +191,14 @@ pub enum Invariant {
     /// Design I30.
     #[doc(alias = "I30")]
     NeverBlindWithoutAnomaly,
+    /// A packet that changes the steam timeout, other than to the user's own
+    /// new time, goes out only while the core last heard the DE1 `Idle`:
+    /// the steam time from milk weight is never written mid-steam (#847,
+    /// `steam-from-milk-weight.md` "Behaviour rules").
+    ///
+    /// Design I31.
+    #[doc(alias = "I31")]
+    SteamTimeoutWriteOnlyIdle,
 }
 
 /// Whether a test failure on this invariant means a regression.
@@ -203,7 +213,7 @@ pub enum Status {
 
 impl Invariant {
     /// Every invariant, for reports.
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 25] = [
         Self::StopRetriedUntilHonoured,
         Self::NoStrayStop,
         Self::NoRequestOverForeignFlow,
@@ -228,6 +238,7 @@ impl Invariant {
         Self::DoseSourceIsTheLockedOne,
         Self::DoseReadingSpentOnlyByKeptShot,
         Self::NeverBlindWithoutAnomaly,
+        Self::SteamTimeoutWriteOnlyIdle,
     ];
 
     /// Its design number ("I13", "I13-late"), as older notes, reviews and
@@ -259,6 +270,7 @@ impl Invariant {
             Self::DoseSourceIsTheLockedOne => "I28",
             Self::DoseReadingSpentOnlyByKeptShot => "I29",
             Self::NeverBlindWithoutAnomaly => "I30",
+            Self::SteamTimeoutWriteOnlyIdle => "I31",
         }
     }
 
@@ -290,7 +302,8 @@ impl Invariant {
             | Self::MidShotWeighIsNextShots
             | Self::DoseSourceIsTheLockedOne
             | Self::DoseReadingSpentOnlyByKeptShot
-            | Self::NeverBlindWithoutAnomaly => Status::Enforced,
+            | Self::NeverBlindWithoutAnomaly
+            | Self::SteamTimeoutWriteOnlyIdle => Status::Enforced,
         }
     }
 }

@@ -87,17 +87,34 @@ class AppPrefsDefaultsTest {
         assertEquals("g", p.weightUnit)
         assertEquals(true, p.autoTare)
         assertEquals("primary", p.proxyRole, "platform fields still decode")
-        assertEquals(null, p.screenOffAfterMin)
-        assertEquals(30, p.screensaverAfterMin)
+        assertEquals(null, p.keepScreenAwake)
+        assertEquals(null, p.screensaverAfterMin)
     }
 
     @Test
-    fun `invalid local screen off minutes preserve the rest of the prefs`() {
-        for (invalid in listOf("-1", "1.5", "2147483648", "\"12\"", "true")) {
-            val p = decodePrefs(json, """{"common":{"themeMode":"light"},"screenOffAfterMin":$invalid}""")
-            assertEquals("light", p.themeMode)
-            assertEquals(null, p.screenOffAfterMin)
+    fun `old or invalid display choices read as unset and preserve the rest of the prefs`() {
+        val invalid = listOf(
+            "null", "-1", "\"always\"", "{}", """{"mode":"later","minutes":5}""",
+            """{"mode":"minutes","minutes":0}""", """{"mode":"minutes","minutes":2147483648}""",
+        )
+        for (value in invalid) {
+            // An old "Screen off after" value is dropped, never migrated.
+            val p = decodePrefs(json, """{"common":{"themeMode":"light"},"screenOffAfterMin":0,"keepScreenAwake":$value,"screensaverAfterMin":"12"}""")
+            assertEquals("light", p.themeMode, value)
+            assertEquals(null, p.keepScreenAwake, value)
+            assertEquals(null, p.screensaverAfterMin, value)
         }
+        val p = decodePrefs(json, """{"common":{},"keepScreenAwake":{"mode":"untilSaver","minutes":45},"screensaverAfterMin":0}""")
+        assertEquals(coffee.crema.core.KeepScreenAwake(coffee.crema.core.KeepAwakeMode.UntilSaver, 45u), p.keepScreenAwake)
+        assertEquals(0, p.screensaverAfterMin)
+    }
+
+    @Test
+    fun `display defaults follow the form factor`() {
+        assertEquals(30, defaultScreensaverAfterMin(isTablet = true))
+        assertEquals(0, defaultScreensaverAfterMin(isTablet = false))
+        assertEquals(coffee.crema.core.KeepAwakeMode.UntilSaver, defaultKeepScreenAwake(isTablet = true).mode)
+        assertEquals(coffee.crema.core.KeepAwakeMode.Device, defaultKeepScreenAwake(isTablet = false).mode)
     }
 
     /** #488 round 2: Brew's grind is text; a prefs file from before keeps its number as digits. */

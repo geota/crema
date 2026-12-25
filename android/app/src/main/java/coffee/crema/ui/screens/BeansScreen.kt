@@ -4,6 +4,7 @@ import coffee.crema.core.ConfirmAction
 import coffee.crema.beans.archiveFormat
 import coffee.crema.core.ArchiveFormat
 import coffee.crema.ui.grinderRailDot
+import coffee.crema.ui.probeRailDot
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -206,10 +207,9 @@ fun BeansScreen(
     var importOpen by remember { mutableStateOf(false) }
     if (importOpen) {
         coffee.crema.ui.components.CremaConfirmDialog(
-            title = "Import beans",
+            title = "Import bags?",
             body = coffee.crema.ui.BEANS_IMPORT_BODY,
             confirmLabel = "Choose file",
-            icon = "upload-simple",
             onConfirm = { importOpen = false; importLauncher.launch(arrayOf("*/*")) },
             onDismiss = { importOpen = false },
         )
@@ -265,6 +265,8 @@ fun BeansScreen(
             devicesTab = ui.devicesTab,
             onOpenDevicesTab = vm::openDevicesTab,
             grinderDot = ui.grinderRailDot(),
+            probeDot = ui.probeRailDot(),
+            doseScaleConnected = ui.doseScale.link == coffee.crema.ble.ScaleBleManager.State.READY,
         )
         Column(Modifier.weight(1f).fillMaxHeight()) {
             Row(
@@ -775,15 +777,14 @@ private fun BeanCard(
                 CremaOverflowMenu(items = buildList {
                     add(OverflowItem(if (frozen) "drop" else "snowflake", if (frozen) "Defrost" else "Freeze bag", onFreezeToggle))
                     add(OverflowItem("archive", if (bean.archivedAt != null) "Unarchive" else "Archive", onArchiveToggle))
-                    add(OverflowItem("trash", "Delete bean", { confirmDelete = true }, danger = true))
+                    add(OverflowItem("trash", "Delete bag", { confirmDelete = true }, danger = true))
                 })
             }
         }
     }
     if (confirmDelete) {
         coffee.crema.ui.components.DeleteWithVisualizerDialog(
-            title = "Delete bean?",
-            body = "“${bean.name}” will be removed. This can’t be undone.",
+            text = { remote -> coffee.crema.ui.deleteBagText(bean.name, remote) },
             what = "bag",
             action = ConfirmAction.DeleteBag,
             remoteAvailable = remoteDeleteAvailable,

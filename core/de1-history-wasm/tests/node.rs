@@ -408,7 +408,7 @@ async fn portable_shots_and_runs_share_one_text_token() {
     wait(db.put_run(run.into())).await.expect("writes run");
     let cut = wait(db.portable_export_begin()).await.expect("begins");
     assert_eq!(cut["count"], 1);
-    assert_eq!(cut["omittedActive"], 0);
+    assert!(cut.get("omittedActive").is_none());
     let token = cut["token"].as_str().expect("text token");
     let page = |token: &str| json!({"token":token,"afterId":"","limit":10}).to_string();
     let legacy = wait(db.export_begin()).await.expect("begins legacy");
@@ -441,6 +441,76 @@ async fn portable_shots_and_runs_share_one_text_token() {
     );
     db.close().expect("closes");
 }
+#[test]
+async fn recipe_capture_wire_checks_original_receipt_after_reopen() {
+    let index = open(index_file("node-recipe-index.db", true))
+        .await
+        .unwrap();
+    assert_eq!(
+        code(&wait(index.recipe_capture_authority()).await.unwrap_err()),
+        "refused"
+    );
+    assert_eq!(
+        code(&sync(index.recipe_capture_group_evidence()).unwrap_err()),
+        "refused"
+    );
+    index.close().unwrap();
+    let db = HistoryDb::recovered(&json!({"place":"memory","file":"node-recipe.db","generation":2,"journal":"exclusiveWal","recovery":{"migrationSource":[],"lateBaseline":"{}"}}).to_string()).await.unwrap();
+    let info = sync(db.info()).unwrap();
+    assert_eq!(info["schemaV"], 4);
+    assert_eq!(info["minReaderV"], 3);
+    assert_eq!(info["minWriterV"], 3);
+    let authority = wait(db.recipe_capture_authority()).await.unwrap();
+    assert!(sync(db.recipe_capture_checkpoint()).unwrap().is_null());
+    assert!(sync(db.recipe_capture_group_evidence()).unwrap().is_null());
+    let checkpoint = json!({"stamp":{"authority":authority,"lineage":"local-example","revision":1},"openRun":{"runId":"run:example","shots":[]},"sessionJson":"{\"v\":1,\"cup\":{},\"run\":{\"id\":\"run:example\"}}"});
+    let item = json!({"tab":"example-tab","seq":1,"atMs":1000,"capture":{"expected":null,"checkpoint":checkpoint,"run_id":"run:example","rows":[],"closed_run_json":null,"session_only":true}});
+    let mut bad = item.clone();
+    bad["extra"] = json!(true);
+    assert_eq!(
+        code(
+            &wait(db.recipe_capture_apply(&bad.to_string()))
+                .await
+                .unwrap_err()
+        ),
+        "badJson"
+    );
+    assert_eq!(
+        sync(db.recipe_capture_delivery(&item.to_string())).unwrap()["state"],
+        "ready"
+    );
+    wait(db.recipe_capture_apply(&item.to_string()))
+        .await
+        .unwrap();
+    assert_eq!(
+        sync(db.recipe_capture_delivery(&item.to_string())).unwrap()["state"],
+        "committed"
+    );
+    db.close().unwrap();
+    let db = open(json!({"place":"memory","file":"node-recipe.db","role":"authority","journal":"exclusiveWal"})).await.unwrap();
+    assert_eq!(sync(db.recipe_capture_checkpoint()).unwrap(), checkpoint);
+    assert_eq!(
+        sync(db.recipe_capture_group_evidence()).unwrap(),
+        json!({"stamp":checkpoint["stamp"],"runId":"run:example","hasLinkedRows":false})
+    );
+    assert_eq!(
+        sync(db.recipe_capture_delivery(&item.to_string())).unwrap()["state"],
+        "committed"
+    );
+    let effect = |item: &Value| {
+        sync(db.recipe_capture_effects(&json!({"item":item,"marker":null,"bags":[]}).to_string()))
+            .unwrap()
+    };
+    assert_eq!(effect(&item)["state"], "noChange");
+    let mut changed = item.clone();
+    changed["atMs"] = json!(1001);
+    assert_eq!(
+        sync(db.recipe_capture_delivery(&changed.to_string())).unwrap()["state"],
+        "blocked"
+    );
+    assert_eq!(effect(&changed)["state"], "blocked");
+    db.close().unwrap();
+}
 
 #[test]
 async fn bad_json_is_badjson() {
@@ -450,5 +520,68 @@ async fn bad_json_is_badjson() {
         "badJson"
     );
     assert_eq!(code(&sync(db.count("[1]")).expect_err("bad")), "badJson");
+    db.close().expect("closes");
+}
+
+#[test]
+async fn a_shot_takes_from_its_bag_with_its_row() {
+    let db = HistoryDb::recovered(
+        &json!({ "place": "memory", "file": "node-bags.db", "generation": 2,
+                 "journal": "exclusiveWal",
+                 "recovery": { "migrationSource": [], "lateBaseline": "{}" } })
+        .to_string(),
+    )
+    .await
+    .expect("creates");
+    let shot = json!({ "rowJson": json!({
+        "id": "a", "completedAt": 1, "metadata": { "dose": 18.0 },
+        "bean": { "beanId": "bean:example", "name": "Example bean" },
+        "debitNow": { "kind": "new", "doseG": null }
+    }).to_string() });
+    let write = |seq: u64, write: Value| {
+        db.apply(&json!({ "tab": "t", "seq": seq, "atMs": 1, "write": write }).to_string())
+    };
+    assert_eq!(sync(db.bags()).expect("reads"), Value::Null);
+    let first = json!({ "kind": "upsert", "rows": [shot] });
+    let early = wait(write(1, first.clone())).await.expect_err("too early");
+    assert_eq!(code(&early), "bagsNotReady");
+    let library = json!({ "id": null, "bags": [
+        { "beanId": "bean:example", "weight": { "remaining": 250.0, "bagSize": 250.0 } } ] });
+    let held = wait(db.reconcile_bags(&library.to_string()))
+        .await
+        .expect("reconciles");
+    assert_eq!(held["bags"], library["bags"]);
+    wait(db.confirm_bags(held["id"].as_str().expect("an id").into()))
+        .await
+        .expect("confirms");
+    // The same write, under the same number.
+    let done = wait(write(1, first)).await.expect("applies");
+    assert_eq!(done["outcome"], "done");
+    let bag = |g: f64| json!([{ "beanId": "bean:example", "weight": { "remaining": g, "bagSize": 250.0 } }]);
+    assert_eq!(
+        done["written"]["bags"],
+        json!({ "bags": bag(232.0), "emptied": [],
+                "debits": [{ "shotId": "a", "bagDebit": 18.0 }] })
+    );
+    let cut = wait(db.portable_export_begin()).await.expect("begins");
+    let token = cut["token"].as_str().expect("text token");
+    let abort =
+        json!({ "kind": "addDebit", "shotId": "b", "beanId": "bean:example", "doseG": 18.0 });
+    let done = wait(write(2, abort)).await.expect("applies");
+    assert_eq!(done["written"]["bags"]["bags"], bag(214.0));
+    assert_eq!(
+        sync(db.portable_export_bags(token)).expect("reads"),
+        bag(232.0)
+    );
+    wait(db.export_end(token)).await.expect("ends");
+    let whole =
+        json!({ "rowJson": json!({ "id": "a", "completedAt": 1, "bagDebit": 3.0 }).to_string() });
+    wait(write(3, json!({ "kind": "restore", "rows": [whole] })))
+        .await
+        .expect("restores");
+    assert_eq!(sync(db.bags()).expect("reads")["bags"], bag(214.0));
+    let set = json!({ "kind": "setBags", "set": { "bags": bag(250.0), "all": true } });
+    wait(write(4, set)).await.expect("sets");
+    assert_eq!(sync(db.bags()).expect("reads")["bags"], bag(250.0));
     db.close().expect("closes");
 }

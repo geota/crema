@@ -7,6 +7,7 @@
 
 import { CupField } from '#lib/core/crema-core.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useCoreFakeTimers, useRealCoreTimers } from '#lib/testing/core-clock.js';
 import type { CremaCore } from '#lib/core/index.js';
 import type { CoreOutput } from '#lib/core/crema-core.js';
 import { MachineState } from '#lib/core/crema-core.js';
@@ -127,13 +128,11 @@ const settle = () => vi.advanceTimersByTimeAsync(0);
 
 beforeEach(() => {
 	localStorage.clear();
-	vi.useFakeTimers({
-		toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance']
-	});
+	useCoreFakeTimers();
 });
 
 afterEach(() => {
-	vi.useRealTimers();
+	useRealCoreTimers();
 	vi.restoreAllMocks();
 });
 

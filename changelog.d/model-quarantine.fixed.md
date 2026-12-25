@@ -1,0 +1,1 @@
+- **Calibration and SAW data** — if a damaged model cannot be copied aside, later saves leave the original intact on Android and web. On Android, saves wait until the stored model has been loaded and checked at startup.

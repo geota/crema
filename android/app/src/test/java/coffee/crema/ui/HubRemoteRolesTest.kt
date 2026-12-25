@@ -83,7 +83,7 @@ class HubRemoteRolesTest {
         vm.setHubMode(true)
         VmHarness.advance(MODE_SWITCH_SETTLE_MS)
         assertEquals("primary", role(vm))
-        assertEquals("primary", vm.ui.value.proxyRole)
+        assertEquals("primary", vm.ui.value.multiDevice.proxyRole)
         VmHarness.idleUntil("the role to persist") { persistedRole() == "primary" }
 
         vm.setHubMode(false)
@@ -120,15 +120,15 @@ class HubRemoteRolesTest {
 
         peers.value = listOf(kitchen.copy(id = proxy.instanceId))
         VmHarness.idle()
-        assertNull(vm.ui.value.hubHoldingMachine, "this device's own advertisement")
+        assertNull(vm.ui.value.multiDevice.hubHoldingMachine, "this device's own advertisement")
 
         peers.value = listOf(kitchen.copy(holdsDe1 = false))
         VmHarness.idle()
-        assertNull(vm.ui.value.hubHoldingMachine, "a hub without the machine")
+        assertNull(vm.ui.value.multiDevice.hubHoldingMachine, "a hub without the machine")
 
         peers.value = listOf(kitchen)
         VmHarness.idle()
-        assertEquals(kitchen, vm.ui.value.hubHoldingMachine)
+        assertEquals(kitchen, vm.ui.value.multiDevice.hubHoldingMachine)
     }
 
     /** Security review: an unpaired device advertising itself as the hub
@@ -169,7 +169,7 @@ class HubRemoteRolesTest {
         val proxy = VmHarness.proxyController(vm)
         proxy.overridePeers(MutableStateFlow(listOf(Peer("nsd-k", "Kitchen tablet", "primary", holdsDe1 = true, host = "192.168.1.20", port = 8765))))
         VmHarness.idle()
-        assertTrue(vm.ui.value.pairedHubPinned)
+        assertTrue(vm.ui.value.multiDevice.pairedHubPinned)
         assertEquals(
             "Kitchen tablet is already the hub for this machine — turning on Hub mode here will fail to connect while it holds the machine",
             vm.ui.value.discoveredHubWarning(),
@@ -187,7 +187,7 @@ class HubRemoteRolesTest {
         )
         VmHarness.idle()
         assertEquals("secondary", role(vm))
-        assertNull(vm.ui.value.hubHoldingMachine)
+        assertNull(vm.ui.value.multiDevice.hubHoldingMachine)
     }
 
     /**
@@ -209,17 +209,17 @@ class HubRemoteRolesTest {
         val vm = build()
         vm.switchToSecondary("127.0.0.1", endpoint.port)
         VmHarness.advance(MODE_SWITCH_SETTLE_MS)
-        VmHarness.idleUntil("the remote to be welcomed") { vm.ui.value.mirroringPrimaryName.isNotEmpty() }
-        VmHarness.idleUntil("the hub's roster") { vm.ui.value.remoteHubHasMachine }
+        VmHarness.idleUntil("the remote to be welcomed") { vm.ui.value.multiDevice.mirroringPrimaryName.isNotEmpty() }
+        VmHarness.idleUntil("the hub's roster") { vm.ui.value.multiDevice.remoteHubHasMachine }
 
-        assertEquals("Test hub", vm.ui.value.mirroringPrimaryName, "named by the Welcome, before any snapshot")
+        assertEquals("Test hub", vm.ui.value.multiDevice.mirroringPrimaryName, "named by the Welcome, before any snapshot")
         assertEquals("Connected through Test hub", vm.ui.value.remoteStatus())
         assertFalse(vm.ui.value.canConnectDirectly())
         assertEquals("Turn off hub mode on Test hub first", vm.ui.value.hubModeBlockedReason())
 
         roster.value = emptyList()
         hub.pushRoster()
-        VmHarness.idleUntil("the roster without the DE1") { !vm.ui.value.remoteHubHasMachine }
+        VmHarness.idleUntil("the roster without the DE1") { !vm.ui.value.multiDevice.remoteHubHasMachine }
         assertEquals("Test hub isn't connected to the machine", vm.ui.value.remoteStatus())
         assertTrue(vm.ui.value.canConnectDirectly())
         assertNull(vm.ui.value.hubModeBlockedReason())

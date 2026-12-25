@@ -95,6 +95,12 @@ class ProxyTransport(
     /** Invoked with a [Frame.DoseFollow]'s JSON: the hub's dose follow on its
      *  own, between snapshots (#667). Default no-op. */
     private val onDoseFollow: (json: String) -> Unit = {},
+    /** Invoked with a [Frame.MilkProbe]'s JSON: the hub's milk probe on its
+     *  own, between snapshots (#853). Default no-op. */
+    private val onMilkProbe: (json: String) -> Unit = {},
+    /** Invoked with a [Frame.Vessels]'s JSON: the containers on the hub's
+     *  scales, between snapshots (#677). Default no-op. */
+    private val onVessels: (json: String) -> Unit = {},
     /** Invoked with the granted scope ([SCOPE_CONTROL] / [SCOPE_MIRROR]) and the
      *  hub's name from each [Frame.Welcome], so the remote can reflect view-only
      *  state and name its hub before the first config snapshot. Default no-op. */
@@ -108,12 +114,26 @@ class ProxyTransport(
      *  notice (issue 11, loose multi-controller). Display-only; the VM surfaces it
      *  as a snackbar. Default no-op. */
     private val onEvent: (text: String) -> Unit = {},
+    /** Whether [hubNowMs] knows the hub's clock, each time that changes. Default no-op. */
+    private val onHubClock: (known: Boolean) -> Unit = {},
     /** This device's clock, the one its core ticks on. */
     now: () -> Long = { SystemClock.elapsedRealtime() },
 ) : BleTransport {
 
     /** Moves the hub's notification times onto [now]'s clock (#319). */
     private val clock = MirrorClock(now)
+
+    /** The hub's clock now, for a tap that says when it was made (#860); null before the hub sent a time. */
+    fun hubNowMs(): Long? = clock.remoteNow()
+    private var hubClockKnown = false
+
+    /** Report a change of whether the hub's clock is known. Frames and session starts come one at a time. */
+    private fun noteHubClock() {
+        val known = clock.remoteNow() != null
+        if (known == hubClockKnown) return
+        hubClockKnown = known
+        onHubClock(known)
+    }
 
     /** Devices the primary holds, from [Frame.Welcome] / [Frame.Roster]; drives [scan]. */
     private val roster = MutableStateFlow<List<DeviceInfo>>(emptyList())
@@ -178,6 +198,9 @@ class ProxyTransport(
                 if (handshake.value is Handshake.Refused) return
                 handshake.value = Handshake.Pending(event.epoch)
                 failSupersededRequests(event.epoch)
+                // A new session: the hub may have restarted, its clock with it.
+                clock.reset()
+                noteHubClock()
             }
             is LinkEvent.Received -> dispatch(event.frame)
             is LinkEvent.Refused -> {
@@ -219,8 +242,8 @@ class ProxyTransport(
             is Frame.Welcome -> {
                 val state = handshake.value
                 if (state !is Handshake.Pending) return
-                // A new session: the hub may have restarted, its clock with it.
-                clock.reset()
+                frame.t?.let(clock::rebase)
+                noteHubClock()
                 applyRoster(frame.roster)
                 // Only "control" grants control; anything else is view-only (R6).
                 onWelcome(if (frame.grantsControl) SCOPE_CONTROL else SCOPE_MIRROR, frame.primaryName)
@@ -240,11 +263,16 @@ class ProxyTransport(
             is Frame.WriteErr -> pending.remove(frame.id)?.reply?.complete(frame)
             is Frame.ControlOk -> pending.remove(frame.id)?.reply?.complete(frame)
             is Frame.ControlErr -> pending.remove(frame.id)?.reply?.complete(frame)
-            is Frame.Notify -> channelFor(frame.address, frame.char).trySend(frame.copy(t = clock.rebase(frame.t)))
+            is Frame.Notify -> {
+                channelFor(frame.address, frame.char).trySend(frame.copy(t = clock.rebase(frame.t)))
+                noteHubClock()
+            }
             is Frame.State -> stateFlow(frame.address).value = parseState(frame.state)
             is Frame.Config -> onConfig(frame.json)
             is Frame.Grinder -> onGrinder(frame.json)
             is Frame.DoseFollow -> onDoseFollow(frame.json)
+            is Frame.MilkProbe -> onMilkProbe(frame.json)
+            is Frame.Vessels -> onVessels(frame.json)
             is Frame.Event -> onEvent(frame.text)
             else -> Log.w(TAG, "Secondary ignoring unexpected server frame: ${frame::class.simpleName}")
         }
@@ -268,6 +296,10 @@ class ProxyTransport(
         // The first session may take a while (the hub restarting): no timeout.
         val settled = handshake.first { it !is Handshake.Pending }
         if (settled is Handshake.Refused) throw settled.error
+        // The hub is looking for it itself: an attach would succeed with no device behind it.
+        if (roster.value.any { it.address == device.address && parseState(it.state) == BleTransport.ConnState.FAILED }) {
+            error("the hub has lost ${device.name ?: "it"}")
+        }
         val id = nextId.getAndIncrement()
         val reply = request(id) { Frame.Attach(id, device.address) }
         if (reply is Frame.ControlErr) error("attach refused: ${reply.reason}")
@@ -347,12 +379,14 @@ class ProxyTransport(
      * Relay a control and say how it ended, as far as this device can tell:
      * the primary's answer, or whether the frame never left (not applied) or
      * left without an answer (the primary may have run it). Never resent.
+     * With [thisSession] it doesn't wait for another session either: a tap
+     * was made on what this one showed.
      */
-    suspend fun sendControl(method: String, args: String = ""): ControlReply {
+    suspend fun sendControl(method: String, args: String = "", thisSession: Boolean = false): ControlReply {
         val id = nextId.getAndIncrement()
         var sent = false
         return try {
-            when (val reply = request(id, onWire = { sent = it }) { Frame.Control(id, method, args) }) {
+            when (val reply = request(id, onWire = { sent = it }, thisSession = thisSession) { Frame.Control(id, method, args) }) {
                 is Frame.ControlOk -> ControlReply.Ok(reply.result)
                 is Frame.ControlErr -> ControlReply.Err(reply.reason)
                 else -> ControlReply.NoReply("unexpected reply to control: $reply")
@@ -386,8 +420,10 @@ class ProxyTransport(
 
     /** Send a request and wait for its reply. [onWire] is true from the moment
      *  the frame may be on a welcomed session's wire, false again if that send
-     *  put nothing out. */
-    private suspend fun request(id: Long, onWire: (Boolean) -> Unit = {}, build: () -> Frame): Frame {
+     *  put nothing out. [thisSession]: fail at once unless a session is up
+     *  now, and once it ends, rather than go out on a later one. */
+    private suspend fun request(id: Long, onWire: (Boolean) -> Unit = {}, thisSession: Boolean = false, build: () -> Frame): Frame {
+        val session = handshake.value.takeIf { thisSession }
         return try {
             // The send is inside the timeout too: ReconnectingClientLink.send()
             // SUSPENDS until the link is back, so on a dead/mid-reconnect link an
@@ -404,13 +440,16 @@ class ProxyTransport(
                 val frame = build()
                 var sent: Sent
                 while (true) {
+                    if (session is Handshake.Pending) throw IllegalStateException("No session")
                     val settled = handshake.first { it !is Handshake.Pending }
                     if (settled is Handshake.Refused) throw settled.error
+                    if (session != null && settled !== session) throw IllegalStateException("The session ended before it was sent")
                     sent = Sent(settled.epoch).also { pending[id] = it }
                     onWire(true)
                     if (link.sendOn(settled.epoch, frame)) break
                     onWire(false)
                     pending.remove(id)
+                    if (session != null) throw IllegalStateException("The session ended before it was sent")
                     handshake.first { it.epoch != settled.epoch || it is Handshake.Refused }
                 }
                 sent.reply.await()

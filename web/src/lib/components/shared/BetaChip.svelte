@@ -2,12 +2,12 @@
 	/**
 	 * `BetaChip` — the "Beta" tag on a feature no one has run against real
 	 * hardware yet (the connected grinder's card, its Devices row). `small`
-	 * sits beside a small caps label.
+	 * sits beside a small caps label. `label` is "Alpha" for the milk probe.
 	 */
-	let { small = false }: { small?: boolean } = $props();
+	let { small = false, label = 'Beta' }: { small?: boolean; label?: 'Alpha' | 'Beta' } = $props();
 </script>
 
-<span class={['beta-chip', { small }]}>Beta</span>
+<span class={['beta-chip', { small }]}>{label}</span>
 
 <style>
 	.beta-chip {

@@ -43,8 +43,8 @@ fun BagEmptyDialog(ui: MainUiState, vm: MainViewModel, onNav: (String) -> Unit) 
         )
     } else {
         CremaConfirmDialog(
-            title = "Bag empty",
-            body = "That was the last of ${prompt.name}. Archive this bag?",
+            title = "Archive this bag?",
+            body = "That was the last of ${prompt.name}.",
             confirmLabel = "Archive",
             cancelLabel = "Keep",
             armed = armed,

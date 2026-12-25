@@ -16,7 +16,7 @@
  * losing the elapsed time.
  */
 
-import type { CoreOutput, CremaCore } from '#lib/core/index.js';
+import { localNowMs, type CoreOutput, type CremaCore } from '#lib/core/index.js';
 import { IdleActivity, type IdleSleepInput } from '#lib/core/crema-core.js';
 import { idleSleepChoices as wasmIdleSleepChoices } from '#lib/wasm/de1_wasm.js';
 
@@ -48,7 +48,7 @@ export function idleSleepLabel(minutes: number): string {
 
 /** What the runner needs from the app — injected so it tests without BLE. */
 export interface IdleSleepDeps {
-	core: Pick<CremaCore, 'idleSleep'>;
+	core: Pick<CremaCore, 'idleSleep' | 'presenceTick'>;
 	apply: (out: CoreOutput) => void;
 	/**
 	 * The user's current "Sleep after", minutes. Re-sent before every
@@ -58,8 +58,27 @@ export interface IdleSleepDeps {
 	minutes?: () => number;
 	/** Wall clock, ms (default `Date.now`). */
 	now?: () => number;
-	/** Run with every tick: the scheduled wake / sleep rides the same cadence. */
-	onTick?: () => void;
+	/**
+	 * The schedule's clocks for the tick (default {@link scheduleClock}): the
+	 * local wall clock and `Date.now()` of one instant, and the core clock.
+	 */
+	scheduleClock?: () => ScheduleClock;
+}
+
+/** The schedule's clocks at one instant, for {@link CremaCore.presenceTick}. */
+export interface ScheduleClock {
+	localMs: number;
+	utcMs: number;
+	coreMs: number;
+}
+
+/**
+ * Local and UTC of one instant (`performance.now()` pauses while the laptop
+ * sleeps, so it can't tell a DST jump from a long nap), and the core clock.
+ */
+export function scheduleClock(): ScheduleClock {
+	const now = new Date();
+	return { localMs: localNowMs(now), utcMs: now.getTime(), coreMs: performance.now() };
 }
 
 /** The DOM surface the runner listens on (a `Document` in the app). */
@@ -100,11 +119,18 @@ export class IdleSleepRunner {
 		this.ready = ready;
 	}
 
-	/** One check now (re-asserting the setting first, see {@link IdleSleepDeps.minutes}). */
+	/**
+	 * One check now (re-asserting the setting first, see
+	 * {@link IdleSleepDeps.minutes}): the core's one presence tick, the
+	 * scheduled wake / sleep and then the idle sleep, in the core's order.
+	 */
 	tick(): void {
 		if (this.deps.minutes) this.configure(this.deps.minutes());
-		this.feed({ type: 'Tick' });
-		this.deps.onTick?.();
+		const clock = (this.deps.scheduleClock ?? scheduleClock)();
+		void this.deps.core
+			.presenceTick(clock.localMs, clock.utcMs, clock.coreMs, this.now())
+			.then((out) => this.deps.apply(out))
+			.catch(() => undefined);
 	}
 
 	/** The user did something. Touches / keys are throttled; the rest pass. */

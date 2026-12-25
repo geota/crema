@@ -96,7 +96,8 @@ class HistoryUpgradeVmTest {
             }
             val row = got.first { it.id == r.id }
             val have = row.joined(VmHarness.wholeOrNull(again, r.id) ?: error("shot ${r.id} doesn't read whole"))
-            assertEquals(want, have, "shot ${r.id}: every field, profile and series")
+            // By the core shape's rules: its peaks are worked out from the curve, a rating of 0 is unrated (#1262).
+            coffee.crema.history.FlatHistoryFixture.mismatch(have, want)?.let { kotlin.test.fail("shot ${r.id}: $it") }
         }
         assertTrue(json.contentEquals(shotsJson.readBytes()), "shots.json left as 0.10.0 wrote it")
         assertTrue(bak.contentEquals(shotsBak.readBytes()), "its .bak too")

@@ -145,6 +145,21 @@ pub fn default_builtin_recipe_id(method: &str) -> Option<&'static str> {
 /// The prefix a copy's credit gets — "Adapted from James Hoffmann — …".
 const ADAPTED_FROM: &str = "Adapted from ";
 
+/// A copy's name.
+pub(crate) fn copy_name(name: &str) -> String {
+    format!("{} (copy)", name.trim()).trim().to_owned()
+}
+
+/// A copy's credit: "Adapted from …" once, `None` without one.
+pub(crate) fn copy_credit(credit: Option<&str>) -> Option<String> {
+    let credit = credit.map(str::trim).filter(|c| !c.is_empty())?;
+    Some(if credit.starts_with(ADAPTED_FROM) {
+        credit.to_owned()
+    } else {
+        format!("{ADAPTED_FROM}{credit}")
+    })
+}
+
 /// A user-owned, editable copy of `source` — the "Duplicate" /
 /// "Duplicate to edit" door. The copy gets `new_id`, the name
 /// "`<name>` (copy)", `now_ms` timestamps, no favourite flag and no
@@ -153,26 +168,14 @@ const ADAPTED_FROM: &str = "Adapted from ";
 /// `source_url`, so the original author stays credited.
 #[must_use]
 pub fn duplicate_recipe(source: &BrewRecipe, new_id: &str, now_ms: i64) -> BrewRecipe {
-    let credit = source
-        .credit
-        .as_deref()
-        .map(str::trim)
-        .filter(|c| !c.is_empty())
-        .map(|c| {
-            if c.starts_with(ADAPTED_FROM) {
-                c.to_owned()
-            } else {
-                format!("{ADAPTED_FROM}{c}")
-            }
-        });
     BrewRecipe {
         id: new_id.to_owned(),
-        name: format!("{} (copy)", source.name.trim()),
+        name: copy_name(&source.name),
         favourite: false,
         created_at: now_ms,
         updated_at: now_ms,
         deleted_at: None,
-        credit,
+        credit: copy_credit(source.credit.as_deref()),
         ..source.clone()
     }
 }

@@ -1,0 +1,63 @@
+{
+  "fn": "saver_wikipedia",
+  "cases": [
+    {
+      "name": "A story's markup goes",
+      "input": "{\"news\": [{\"story\": \"<!--Dec 1--><style>.a{color:red}</style>A <b id=\\\"x\\\"><a href=\\\"./Bridge\\\" title=\\\"Bridge\\\">bridge</a></b> <i>(construction pictured)</i> opens&nbsp;across the harbour (after six years).\", \"links\": []}]}",
+      "expected": {
+        "name": "Wikipedia · In the news",
+        "problem": null,
+        "items": [
+          {
+            "title": "A bridge opens across the harbour (after six years).",
+            "link": null,
+            "atUnixMs": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "A day with no news",
+      "input": "{\"tfa\":{}}",
+      "expected": {
+        "name": "Wikipedia · In the news",
+        "problem": null,
+        "items": []
+      }
+    },
+    {
+      "name": "Not Wikipedia's reply",
+      "input": "<html>",
+      "expected": {
+        "name": "",
+        "problem": "notAFeed",
+        "items": []
+      }
+    },
+    {
+      "name": "A story links to its own article, on Wikipedia only",
+      "input": "{\"news\": [{\"story\": \"A bridge opens.\", \"links\": [{\"content_urls\": {\"desktop\": {\"page\": \"https://en.wikipedia.org/wiki/Bridge\"}}}, {\"content_urls\": {\"desktop\": {\"page\": \"https://en.wikipedia.org/wiki/Harbour\"}}}]}, {\"story\": \"A ferry closes.\", \"links\": [{\"content_urls\": {\"desktop\": {\"page\": \"https://other.example/wiki/Ferry\"}}}]}, {\"story\": \"A tram.\", \"links\": 7}]}",
+      "expected": {
+        "name": "Wikipedia · In the news",
+        "items": [
+          {
+            "title": "A bridge opens.",
+            "link": "https://en.wikipedia.org/wiki/Bridge",
+            "atUnixMs": null
+          },
+          {
+            "title": "A ferry closes.",
+            "link": null,
+            "atUnixMs": null
+          },
+          {
+            "title": "A tram.",
+            "link": null,
+            "atUnixMs": null
+          }
+        ],
+        "problem": null
+      }
+    }
+  ]
+}

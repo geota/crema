@@ -3,9 +3,9 @@
 //! this module adds the store's write and status types, and the error shape.
 
 use de1_history::store::{
-    AbsentStep, Applied, Duplicate, ExportWalk, FileInfo, FlipInit, FtsCheck, FtsStatus, Health,
-    Heavy, IndexWrite, JournalMode, Maintained, PortableExportWalk, Recovery, RidId, Role, RowIn,
-    StoreError, Write, Written,
+    AbsentStep, Applied, BagMoves, Duplicate, ExportWalk, FileInfo, FlipInit, FtsCheck, FtsStatus,
+    Health, Heavy, IndexWrite, JournalMode, Maintained, PortableExportWalk, Recovery, RidId, Role,
+    RowIn, SetBags, StoreError, Write, Written,
 };
 use de1_history::{ChangeSet, Live};
 use serde::{Deserialize, Serialize};
@@ -64,6 +64,8 @@ pub struct WrittenJson {
     pub change: ChangeSet,
     /// Pulled rows skipped as duplicates.
     pub duplicates: Vec<DuplicateJson>,
+    /// What it did to the bags (X70), for the library's copy.
+    pub bags: BagMoves,
 }
 
 /// `Duplicate`.
@@ -85,6 +87,7 @@ impl From<Written> for WrittenJson {
                 .into_iter()
                 .map(|Duplicate { id, existing_id }| DuplicateJson { id, existing_id })
                 .collect(),
+            bags: w.bags,
         }
     }
 }
@@ -98,8 +101,45 @@ pub enum WriteJson {
         /// The rows.
         rows: Vec<RowJson>,
     },
+    /// `restore`: rows that replace what is here whole, `bagDebit` too, and
+    /// leave the bags alone.
+    Restore {
+        /// The rows.
+        rows: Vec<RowJson>,
+    },
+    /// `addDebit` (X70): a shot with no row used coffee.
+    #[serde(rename_all = "camelCase")]
+    AddDebit {
+        /// The shot.
+        shot_id: String,
+        /// Its bag.
+        #[serde(default)]
+        bean_id: Option<String>,
+        /// What it used.
+        #[serde(default)]
+        dose_g: Option<f32>,
+    },
+    /// `setBags` (X70): weights set, not worked out.
+    SetBags {
+        /// Which, and to what.
+        set: SetBags,
+    },
     /// `mergeRuns` (backup only).
     MergeRuns { records: Vec<String> },
+    /// `detachFromRun`: "Not part of a recipe".
+    #[serde(rename_all = "camelCase")]
+    DetachFromRun {
+        /// The shot.
+        shot_id: String,
+    },
+    /// `reattachToRun`: its Undo.
+    #[serde(rename_all = "camelCase")]
+    ReattachToRun {
+        /// The run the shot was taken out of.
+        run_id: String,
+        /// The shot.
+        shot_id: String,
+    },
     /// `delete`.
     Delete {
         /// The ids.
@@ -122,7 +162,22 @@ impl From<WriteJson> for Write {
     fn from(w: WriteJson) -> Write {
         match w {
             WriteJson::Upsert { rows } => Write::Upsert(rows_in(rows)),
+            WriteJson::Restore { rows } => Write::Restore(rows_in(rows)),
+            WriteJson::AddDebit {
+                shot_id,
+                bean_id,
+                dose_g,
+            } => Write::AddDebit {
+                shot_id,
+                bean_id,
+                dose_g,
+            },
+            WriteJson::SetBags { set } => Write::SetBags(set),
             WriteJson::MergeRuns { records } => Write::MergeRuns(records),
+            WriteJson::DetachFromRun { shot_id } => Write::DetachFromRun { shot_id },
+            WriteJson::ReattachToRun { run_id, shot_id } => {
+                Write::ReattachToRun { run_id, shot_id }
+            }
             WriteJson::Delete { ids } => Write::Delete(ids),
             WriteJson::SetLive { live } => Write::SetLive(live),
             WriteJson::P3Migration { text } => Write::P3Migration(text),
@@ -300,7 +355,6 @@ impl From<ExportWalk> for WalkJson {
 pub struct PortableWalkJson {
     pub token: String,
     pub count: u32,
-    pub omitted_active: u32,
 }
 
 impl From<PortableExportWalk> for PortableWalkJson {
@@ -308,7 +362,6 @@ impl From<PortableExportWalk> for PortableWalkJson {
         Self {
             token: w.token.to_string(),
             count: w.count,
-            omitted_active: w.omitted_active,
         }
     }
 }
@@ -541,7 +594,7 @@ pub struct ErrorJson {
     /// `ftsDamaged`, `corrupt`, `full`, `busy`, `cantOpen`, `readOnly`,
     /// `tooNew`, `readOnlyTooNew`, `foreign`, `wrongRole`, `alreadyOpen`,
     /// `reopened`, `refused`, `fault`, `poisoned`, `journalMode`,
-    /// `notListed`, `unknownWalk`, `sqlite`;
+    /// `bagsNotReady`, `notListed`, `unknownWalk`, `sqlite`;
     /// `badJson`, `closed`; or a pool's code (`pool.<code>`).
     pub code: String,
     /// The text.
@@ -578,6 +631,7 @@ impl From<&StoreError> for ErrorJson {
             StoreError::AlreadyOpen(_) => "alreadyOpen",
             StoreError::Reopened => "reopened",
             StoreError::Refused(_) => "refused",
+            StoreError::BagsNotReady => "bagsNotReady",
             StoreError::Fault(_) => "fault",
             StoreError::Poisoned(_) => "poisoned",
             StoreError::JournalMode { .. } => "journalMode",

@@ -1,5 +1,26 @@
 package coffee.crema.ui.phone
 
+import coffee.crema.ui.coffeeButton
+import coffee.crema.core.CoffeeButton
+import coffee.crema.ui.brewlog.StopContainer
+import coffee.crema.ui.brewlog.StopContent
+import coffee.crema.ui.onRecipeShot
+import coffee.crema.ui.rememberVessel
+import coffee.crema.ui.steamDone
+import coffee.crema.ui.steamRun
+import coffee.crema.ui.tileVessel
+import coffee.crema.ui.components.scaleUp
+import coffee.crema.ui.components.recordPressShown
+import coffee.crema.ui.components.rememberPressShown
+import coffee.crema.ui.components.rememberVesselSheet
+import coffee.crema.ui.picksVessels
+import coffee.crema.ui.components.VesselSheets
+import coffee.crema.ui.components.VesselSheet
+import coffee.crema.ui.components.VesselChip
+import coffee.crema.core.VesselReadout
+import coffee.crema.core.ScaleRole
+import androidx.compose.foundation.combinedClickable
+import coffee.crema.ui.coreJson
 import coffee.crema.ui.weightChipInput
 import coffee.crema.ui.components.EmptyBagBanner
 import coffee.crema.ui.LiveReadouts
@@ -66,6 +87,7 @@ import coffee.crema.core.Pump
 import coffee.crema.core.StopReason
 import coffee.crema.core.Transition
 import coffee.crema.core.celsiusToFahrenheit
+import coffee.crema.core.estimatedShotSecondsJson
 import coffee.crema.ui.modeLabel
 import coffee.crema.ui.modeRunningSub
 import coffee.crema.ui.modeTargetSeconds
@@ -76,8 +98,10 @@ import coffee.crema.ui.hotWaterRunning
 import coffee.crema.ui.rememberModeTargets
 import coffee.crema.profiles.CremaProfile
 import coffee.crema.profiles.rankProfilesForPicker
+import kotlinx.serialization.json.Json
 import coffee.crema.beans.rankBeansForPicker
 import coffee.crema.ui.MainUiState
+import coffee.crema.ui.cupSteam
 import coffee.crema.ui.hasCupChanges
 import coffee.crema.ui.fromCup
 import coffee.crema.ui.effectivePreinf
@@ -91,10 +115,19 @@ import coffee.crema.ui.gate
 import coffee.crema.ui.liveGrinders
 import coffee.crema.ui.headerText
 import coffee.crema.ui.unsavedGrindExplanation
+import coffee.crema.ui.probeButtonLine
+import coffee.crema.ui.hubLinkDown
+import coffee.crema.ui.pickerDocRecipes
+import coffee.crema.ui.pickerHub
+import coffee.crema.ui.hubRunShown
+import coffee.crema.ui.hubShotSteps
+import coffee.crema.ui.runLive
 import coffee.crema.ui.remoteBrewCue
+import coffee.crema.ui.remoteHubLabel
 import coffee.crema.ui.activeProfile
 import coffee.crema.ui.MainViewModel
 import coffee.crema.ui.manualRecipe
+import coffee.crema.ui.runnerRecipe
 import coffee.crema.ui.brewPickLock
 import kotlin.math.roundToInt
 import androidx.compose.ui.platform.testTag
@@ -138,8 +171,25 @@ fun PhoneBrewScreen(
     val activeBean = ui.beans.firstOrNull { it.id == ui.activeBeanId }
     val running = ui.shotInProgress
     val espressoActive = ui.machineStateName == MachineState.Espresso
+    // The container on each scale (#670): its picker and ledger.
+    val vesselSheet = rememberVesselSheet(ui)
+    VesselSheets(
+        vm, ui, vesselSheet.shown,
+        onTare = { role -> if (role == ScaleRole.Dose) vm.tareDoseScale() else vm.tapToTare() },
+        onEdit = { vm.openDevicesTab("scale"); onNav("scale") },
+        onClose = { vesselSheet.sheet = null },
+    )
     // Brew's mode follows the selection (brew-modes §2): a recipe is Manual.
     val manualRecipe = ui.manualRecipe()
+    // The recipe boot's runner brews any recipe, one only it can run too (#1066).
+    val runnerRecipe = ui.runnerRecipe()
+    val manual = manualRecipe != null || runnerRecipe != null
+    // Its shot shows on the espresso page (#856, X56), with the step's own targets.
+    val shotSteps = coffee.crema.ui.brewlog.rememberRecipeShot(vm, ui, runnerRecipe)
+    val recipeShot = shotSteps != null
+    // On a remote, the hub's run (#859). Its shot keeps the espresso page.
+    val hubRun = ui.hubRunShown()
+    val hubPage = hubRun?.takeIf { !manual && !running }
 
     var quickOpen by remember { mutableStateOf(false) }
     var devicesOpen by rememberDevicesSheetOpen(ui)
@@ -150,8 +200,9 @@ fun PhoneBrewScreen(
         topBar = {
             CremaPhoneTopBar(
                 title = "Brew",
-                actions = listOf(
-                    BarAction("sliders-horizontal") { quickOpen = true },
+                actions = listOfNotNull(
+                    // As on the tablet: a recipe has its own editor, so only its Steam step to come needs them (#1207).
+                    BarAction("sliders-horizontal") { quickOpen = true }.takeIf { !manual || runnerRecipe != null && ui.cupSteam() != null },
                     BarAction(if (connected) "bluetooth-connected" else "bluetooth", accent = connected) { devicesOpen = true },
                     BarAction("gear-six") { onNav("settings") },
                     BarAction("dots-three-vertical") { menuOpen = true },
@@ -178,10 +229,12 @@ fun PhoneBrewScreen(
                 ProfileStrip(
                     // Manual: "‹recipe› · ‹method›" over the bean line (§2).
                     title = manualRecipe?.let { "${it.name.trim()} · ${coffee.crema.brew.methodLabel(it.method)}" }
+                        ?: runnerRecipe?.let { r -> listOfNotNull(r.name.trim().ifEmpty { "Untitled recipe" }, r.methodName).joinToString(" · ") }
+                        ?: hubRun?.recipeName?.trim()?.takeIf { it.isNotEmpty() }
                         ?: active?.name ?: "No profile loaded",
                     // Remembered (review #37): the lines do list scans + joins,
                     // and this strip recomposes on every UI-state change.
-                    beanLine = remember(
+                    beanLine = if (hubRun != null) listOfNotNull("On ${ui.remoteHubLabel()}", active?.name).joinToString(" · ") else remember(
                         ui.activeBeanId, ui.beans, ui.roasters, ui.mirroredBeanSummary,
                     ) { beanLine(ui) },
                     // "Grind 480 μm · Motto 80" (#488): the grind with its unsaved-grind
@@ -197,31 +250,42 @@ fun PhoneBrewScreen(
                     freshColor = freshnessColor(frozen, activeBean?.roastLevel?.toInt(), daysOff),
                     onClick = { swapOpen = true },
                 )
-                if (manualRecipe == null) coffee.crema.ui.components.CupChip(cupView, ui, vm, Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
                 if (swapOpen) {
                     val recentRecipes = remember(ui.brewRecipes, ui.builtinRecipes, ui.hiddenBuiltinRecipes, ui.lastRecipeByMethod, manualRecipe?.id) {
                         coffee.crema.ui.brewlog.recentBrewRecipes(ui, manualRecipe?.id)
                     }
                     SwapDropdown(
                         ui = ui,
-                        recipes = recentRecipes,
-                        selectedRecipeId = manualRecipe?.id,
+                        // A remote picks the hub's recipes, never its own (O1).
+                        recipes = if (ui.pickerHub() != null) emptyList() else recentRecipes,
+                        docRecipes = ui.pickerDocRecipes(),
+                        selectedRecipeId = runnerRecipe?.id ?: manualRecipe?.id ?: hubRun?.recipeId,
                         pickLock = ui.brewPickLock(),
                         onPickRecipe = { vm.pickRecipe(it); swapOpen = false },
                         onAllRecipes = { swapOpen = false; onNav(coffee.crema.ui.NavRestore.PROFILES_RECIPES) },
                         // Brew's picker: the one place a profile pick leaves Manual (§2).
                         onSelectProfile = { vm.pickProfile(it); swapOpen = false },
                         onSelectBean = { vm.setActiveBean(it); swapOpen = false },
-                        onAllProfiles = { swapOpen = false; onNav(coffee.crema.ui.NavRestore.PROFILES_ALL) },
+                        onAllProfiles = { swapOpen = false; onNav(coffee.crema.ui.NavRestore.PROFILES_ONLY) },
                         onAllBeans = { swapOpen = false; onNav("beans") },
                         onSelectGrinder = { vm.setActiveGrinder(it); swapOpen = false },
                         onManageGrinders = { swapOpen = false; vm.openDevicesTab("grinder"); onNav("scale") },
                         followControls = { coffee.crema.ui.components.GrinderFollowControls(vm, ui) },
                         lastGrinds = { id -> vm.lastGrindsForBag(id) },
                         onDismiss = { swapOpen = false },
+                        recipeNotice = {
+                            coffee.crema.ui.brewlog.RecipeMigrationNotice(
+                                ui.recipeMigrationNotice,
+                                onDismiss = vm::dismissRecipeMigrationNotice,
+                                recipeBoot = ui.recipeRun.onRecipes,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        },
                     )
                 }
             }
+            // Under the strip, as on the tablet: over it, it hid the profile's name.
+            if (coffee.crema.ui.brewlog.cupChipShown(vm, ui, manual, runnerRecipe, hubPage)) coffee.crema.ui.components.CupChip(cupView, ui, vm, Modifier.padding(horizontal = 4.dp))
 
             EmptyBagBanner(ui, onSelectBag = vm::setActiveBean, Modifier.padding(vertical = 4.dp))
 
@@ -229,7 +293,17 @@ fun PhoneBrewScreen(
             // steaming timer the web head pill shows: live elapsed vs the
             // firmware timeout, measured temp, progress bar, and a Stop.
             val mode = if (running) null else modeLabel(ui.machineStateName)
-            if (mode != null) {
+            val steamRun = ui.steamRun()
+            // A recipe's step card or Done card has the steam itself (#856).
+            val recipeSteam = runnerRecipe != null && !recipeShot && (ui.recipeRun.live || ui.recipeRun.finished != null)
+            val hubSteam = hubPage != null && runLive(hubPage)
+            if (mode != null && steamRun != null && (recipeSteam || hubSteam)) Unit
+            else if (mode != null && steamRun != null) {
+                // Steam from milk weight (#848): when it stops, −5 s and Stop.
+                LiveReadouts(vm.live) { live ->
+                    SteamRunCard(ui, steamRun, live.modeElapsedMs, wide = false, onStopSooner = vm.steamMilk::stopSooner, onStop = vm::stopShot)
+                }
+            } else if (mode != null) {
                 LiveReadouts(vm.live) { live ->
                     ModeStatusBanner(
                         label = mode,
@@ -251,14 +325,24 @@ fun PhoneBrewScreen(
                 }
             }
 
+            if (mode == null && !running && !recipeShot && !(recipeSteam && ui.steamDone() != null)) SteamRestingCard(ui, wide = false, onTopUp = vm.steamMilk::topUp, onCalibrate = vm.steamMilk::openCalibration)
+
             val guidedNow = coffee.crema.ui.brewlog.rememberGuidedNow(ui.guidedBrew.phase)
-            if (manualRecipe != null) {
+            // The espresso page has no banner of its own for a lost hub.
+            if (hubRun != null && hubPage == null && ui.hubLinkDown()) coffee.crema.ui.brewlog.HubRunBanner(ui)
+            if (hubPage != null) {
+                coffee.crema.ui.brewlog.HubRunBody(vm, ui, hubPage, wide = false, modifier = Modifier.weight(1f))
+            } else if (runnerRecipe != null && !recipeShot) {
+                // The recipe runner on the stage-2 boot (R12).
+                coffee.crema.ui.brewlog.RecipeRunnerBody(vm, ui, runnerRecipe, wide = false, modifier = Modifier.weight(1f), onNav = onNav)
+            } else if (manualRecipe != null && !recipeShot) {
                 // Manual (§3): the current step, the steps and the scale's status.
                 PhoneManualBody(vm, ui, manualRecipe, guidedNow, scaleConnected, onNav, Modifier.weight(1f))
-            } else if (running) {
+            } else if (running || recipeShot) {
                 LiveReadouts(vm.live) { live ->
                     RunningBody(
-                        ui = ui, live = live, active = active, modifier = Modifier.weight(1f),
+                        ui = if (recipeShot) ui.onRecipeShot() else ui, live = live, modifier = Modifier.weight(1f),
+                        steps = { (shotSteps ?: ui.hubShotSteps())?.let { coffee.crema.ui.brewlog.RecipeShotSteps(ui, it, phone = true) } },
                         flowChip = { coffee.crema.ui.components.FlowCalChip(flowCalUi.view, compact = true, onOpen = vm.flowCal::open) },
                     )
                 }
@@ -292,8 +376,10 @@ fun PhoneBrewScreen(
                     onOpenLastShot = { id -> vm.openShotInHistory(id); onNav("history") },
                     onRate = { id, r -> vm.updateShot(id, r, vm.historyRow(id)?.notes ?: "") },
                     onStartFromShot = { id -> vm.startFromShot(id) },
-                    onTareScale = vm::tareScale,
+                    onTareScale = vm::tapToTare,
                     onTareDose = vm::tareDoseScale,
+                    onChip = { role, vessel -> coffee.crema.ui.components.onVesselChip(vm, ui, role, vessel) { vesselSheet.open(VesselSheet.Kind.PICKER, role) } },
+                    onHold = if (!ui.picksVessels) null else { role -> vesselSheet.open(VesselSheet.Kind.PICKER, role) },
                     onConnectThrough = vm::switchToSecondary,
                     loadShot = vm::loadShot,
                     historyRow = vm::historyRow,
@@ -304,7 +390,13 @@ fun PhoneBrewScreen(
 
             // ── Foot: mode cluster + Coffee/Stop ─────────────────────────────
             // Manual: Steam, Water and Flush go, and Start brew takes Coffee's place (§3).
-            if (manualRecipe != null) LiveReadouts(vm.live) { live ->
+            if (runnerRecipe != null) coffee.crema.ui.brewlog.RecipeRunnerControls(
+                vm = vm,
+                ui = ui,
+                recipe = runnerRecipe,
+                modifier = Modifier.fillMaxWidth().messageAnchor(MessageAnchorSlot.Controls),
+                fill = true,
+            ) else if (manualRecipe != null) LiveReadouts(vm.live) { live ->
                 val setup by vm.guidedSetup.collectAsStateWithLifecycle()
                 coffee.crema.ui.brewlog.ManualControls(
                     vm = vm,
@@ -327,20 +419,23 @@ fun PhoneBrewScreen(
                     targetsKnown = !ui.awaitingHubValues,
                     tempUnit = ui.tempUnit,
                     connected = connected,
-                    onSteam = { if (ui.machineStateName == MachineState.Steam) vm.stopShot() else vm.steam() },
-                    onWater = { if (ui.machineStateName == MachineState.HotWater) vm.stopShot() else vm.hotWater() },
-                    onFlush = vm::flush,
+                    // X60: each acts on what it showed when touched (Stop or its start).
+                    onSteam = { stop -> vm.modeTap(MachineState.Steam, stop) },
+                    onWater = { stop -> vm.modeTap(MachineState.HotWater, stop) },
+                    onFlush = { stop -> vm.modeTap(MachineState.HotWaterRinse, stop) },
                     steamTemp = live.steamTemp,
+                    steamProbeSub = ui.probeButtonLine(phone = true),
                     machineSubstate = ui.machineSubstate,
                 )
             }
             // Stop also cancels a start still pending (05 F2).
             val stoppable = espressoActive || ui.shotStarting
-            if (manualRecipe == null) CoffeeCta(
-                running = stoppable,
+            if (hubPage != null && !stoppable) coffee.crema.ui.brewlog.HubRunFoot(vm, ui, hubPage, Modifier.fillMaxWidth())
+            else if (!manual) CoffeeCta(
+                shows = ui.coffeeButton(),
                 uploading = ui.profileUploading,
                 enabled = connected,
-                onClick = { if (stoppable) vm.stopShot() else vm.startShot() },
+                onTap = vm::coffeeTap,
             )
         }
     }
@@ -385,8 +480,8 @@ fun PhoneBrewScreen(
                     onNav("profile-edit")
                 })
                 add(SheetItem("shapes", "Browse profile library") { onNav("profiles") })
-                if (ui.hasCupChanges()) {
-                    add(SheetItem("arrow-counter-clockwise", "Reset changes to saved", sub = "Clear this cup's changes") { vm.resetCup() })
+                if (ui.hasCupChanges() || ui.cupSteam()?.run { isSet && gate.editable } == true) {
+                    add(SheetItem("arrow-counter-clockwise", "Reset changes to saved", sub = "Clear this cup's changes") { vm.resetQuickControls() })
                 }
                 add(SheetItem(divider = true))
                 add(
@@ -576,10 +671,14 @@ private fun SwapDropdown(
     lastGrinds: (String) -> List<coffee.crema.core.LastGrind> = { emptyList() },
     /** The recipes, most recent first. */
     recipes: List<coffee.crema.core.BrewRecipe> = emptyList(),
+    /** The recipes only the recipe boot's runner brews (#1066), after [recipes]. */
+    docRecipes: List<coffee.crema.ui.DocRecipe> = emptyList(),
     selectedRecipeId: String? = null,
     pickLock: coffee.crema.core.BrewPickLock? = null,
     onPickRecipe: (String) -> Unit = {},
     onAllRecipes: () -> Unit = {},
+    /** The migration notice at the top of the Recipes section (§5.2). */
+    recipeNotice: @Composable () -> Unit = {},
 ) {
     val ddWidth = coffee.crema.ui.windowContentDpSize().width - CremaEdge * 2
     var query by remember { mutableStateOf("") }
@@ -616,16 +715,40 @@ private fun SwapDropdown(
                     val recipeRow: @Composable (coffee.crema.core.BrewRecipe) -> Unit = { r ->
                         DdRecipeRow(r, active = r.id == selectedRecipeId, enabled = pickLock?.recipesLocked != true, query = q) { onPickRecipe(r.id) }
                     }
+                    val docRow: @Composable (coffee.crema.ui.DocRecipe) -> Unit = { r ->
+                        DdDocRecipeRow(r, active = r.id == selectedRecipeId, enabled = pickLock?.recipesLocked != true, query = q) { onPickRecipe(r.id) }
+                    }
+                    // The search's one Recipes group holds both kinds.
+                    val anyRecipeRow: @Composable (Any) -> Unit = { r ->
+                        when (r) {
+                            is coffee.crema.core.BrewRecipe -> recipeRow(r)
+                            is coffee.crema.ui.DocRecipe -> docRow(r)
+                        }
+                    }
                     val beanRow: @Composable (coffee.crema.core.Bean) -> Unit = { b ->
                         DdBeanRow(b, ui, active = b.id == ui.activeBeanId, query = q) { onSelectBean(b.id) }
                     }
                     if (q.isEmpty()) {
-                        DdSectionHead("Espresso profiles", "All profiles →", onAllProfiles)
+                        // Recipes, then Profiles (recipes-unified §5.2). On a
+                        // remote the hub's, all it sends (#859).
+                        val hub = ui.pickerHub()
+                        if (hub != null) {
+                            coffee.crema.ui.components.RemotePickerCaption(ui, Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                            if (docRecipes.isNotEmpty()) {
+                                Eyebrow("Recipes · on $hub", modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp))
+                                docRecipes.forEach { docRow(it) }
+                            }
+                        } else {
+                            DdSectionHead("Recipes", "All recipes →", onAllRecipes)
+                            recipeNotice()
+                            recipes.take(DD_RECENT).forEach { recipeRow(it) }
+                            // The selected one first, so the active row is always in view.
+                            docRecipes.sortedByDescending { it.id == selectedRecipeId }.take(DD_RECENT).forEach { docRow(it) }
+                            if (recipes.isEmpty() && docRecipes.isEmpty()) DdEmpty("No recipes yet — add one in the Library.")
+                        }
+                        if (hub == null || docRecipes.isNotEmpty()) DdDivider()
+                        DdSectionHead("Profiles", "All profiles →", onAllProfiles)
                         visibleProfiles.take(DD_RECENT).forEach { profileRow(it) }
-                        DdDivider()
-                        DdSectionHead("Manual recipes", "All recipes →", onAllRecipes)
-                        recipes.take(DD_RECENT).forEach { recipeRow(it) }
-                        if (recipes.isEmpty()) DdEmpty("No recipes yet — add one in Profiles.")
                         DdDivider()
                         DdSectionHead("Bean", "All beans →", onAllBeans)
                         liveBeans.take(DD_RECENT).forEach { beanRow(it) }
@@ -642,9 +765,9 @@ private fun SwapDropdown(
                     } else {
                         // Grouped by type, three each, then "n more …".
                         val profiles = visibleProfiles.filter { it.name.contains(q, ignoreCase = true) || it.author.contains(q, ignoreCase = true) }
-                        val matchedRecipes = recipes.filter {
+                        val matchedRecipes: List<Any> = recipes.filter {
                             it.name.contains(q, ignoreCase = true) || coffee.crema.brew.methodLabel(it.method).contains(q, ignoreCase = true)
-                        }
+                        } + docRecipes.filter { it.name.contains(q, ignoreCase = true) || it.pickerMeta.contains(q, ignoreCase = true) }
                         val beanHits = coffee.crema.beans.searchBeans(ui.beans, ui.roasters, q)
                         val beans = liveBeans.filter { beanHits.matches(it.id) }.sortedByDescending { beanHits.score(it.id) }
                         val grinders = grinderRows.filter { it.grinder.name.contains(q, ignoreCase = true) }
@@ -663,8 +786,8 @@ private fun SwapDropdown(
                             }
                         }
                         listOfNotNull(
-                            group("Espresso profiles", "profile", "profiles", profiles, onAllProfiles, profileRow),
-                            group("Manual recipes", "recipe", "recipes", matchedRecipes, onAllRecipes, recipeRow),
+                            group("Recipes", "recipe", "recipes", matchedRecipes, onAllRecipes, anyRecipeRow),
+                            group("Profiles", "profile", "profiles", profiles, onAllProfiles, profileRow),
                             group("Beans", "bean", "beans", beans, onAllBeans, beanRow),
                             group("Grinders", "grinder", "grinders", grinders, onManageGrinders) { row ->
                                 coffee.crema.ui.components.GrinderPickerRow(row, active = row.grinder.id == activeGrinder?.id, onClick = { if (grinderGate.editable) onSelectGrinder(row.grinder.id) })
@@ -683,6 +806,8 @@ private fun SwapDropdown(
         }
     }
 }
+
+private const val DD_SEARCH = "Search profiles, recipes, beans, grinders"
 
 /** The dropdown's search box, with ✕ back to the sections. */
 @Composable
@@ -707,7 +832,7 @@ private fun DdSearchField(query: String, onQueryChange: (String) -> Unit) {
         Box(Modifier.weight(1f)) {
             if (query.isEmpty()) {
                 Text(
-                    "Search profiles, recipes, beans, grinders",
+                    DD_SEARCH,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -720,7 +845,7 @@ private fun DdSearchField(query: String, onQueryChange: (String) -> Unit) {
                 singleLine = true,
                 textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
                 cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
-                modifier = Modifier.fillMaxWidth().testTag("dd-search"),
+                modifier = Modifier.fillMaxWidth().testTag("dd-search").fieldName(DD_SEARCH),
             )
         }
         if (query.isNotEmpty()) {
@@ -808,15 +933,7 @@ private fun DdProfileRow(p: CremaProfile, ui: MainUiState, active: Boolean, enab
 private fun DdRecipeRow(r: coffee.crema.core.BrewRecipe, active: Boolean, enabled: Boolean, query: String, onClick: () -> Unit) {
     val summary = remember(r) { coffee.crema.ui.BrewSelectionRules.summary(r) }
     DdRow(active = active, onClick = onClick, enabled = enabled) {
-        Box(
-            Modifier
-                .size(width = 44.dp, height = 26.dp)
-                .clip(RoundedCornerShape(7.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainerLowest),
-            contentAlignment = Alignment.Center,
-        ) {
-            PhIcon(coffee.crema.brew.methodIcon(r.method), sizeDp = 16, tint = MaterialTheme.colorScheme.primary)
-        }
+        coffee.crema.ui.recipes.RecipeIcon(null, r.method, sizeDp = 30)
         Column(Modifier.weight(1f)) {
             Text(
                 highlighted(r.name, query),
@@ -830,6 +947,28 @@ private fun DdRecipeRow(r: coffee.crema.core.BrewRecipe, active: Boolean, enable
                     "${summary.waterG.roundToInt()} g",
                     summary.tempC?.let { "${it.roundToInt()} °C" },
                 ).joinToString(" · "),
+                style = TextStyle(fontFamily = JetBrainsMono, fontSize = 11.sp),
+                color = if (active) LocalContentColor.current.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (active) PhIcon("check-circle", sizeDp = 18, tint = MaterialTheme.colorScheme.primary)
+    }
+}
+
+/** A picker row for a recipe only the recipe boot's runner brews (#1066): its method, else its steps, under the name. */
+@Composable
+private fun DdDocRecipeRow(r: coffee.crema.ui.DocRecipe, active: Boolean, enabled: Boolean, query: String, onClick: () -> Unit) {
+    DdRow(active = active, onClick = onClick, enabled = enabled) {
+        coffee.crema.ui.recipes.RecipeIcon(r.picked, r.methodId, sizeDp = 30)
+        Column(Modifier.weight(1f)) {
+            Text(
+                highlighted(r.name.ifBlank { "Untitled recipe" }, query),
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                r.pickerMeta,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
                 style = TextStyle(fontFamily = JetBrainsMono, fontSize = 11.sp),
                 color = if (active) LocalContentColor.current.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -906,7 +1045,7 @@ internal fun DdRow(active: Boolean, onClick: () -> Unit, enabled: Boolean = true
  * The active row tints everything primary (the proto's active treatment).
  */
 @Composable
-private fun MiniProfileSpark(profile: CremaProfile, active: Boolean, modifier: Modifier = Modifier) {
+internal fun MiniProfileSpark(profile: CremaProfile, active: Boolean, modifier: Modifier = Modifier) {
     val tel = CremaTheme.telemetry
     val primary = MaterialTheme.colorScheme.primary
     Canvas(modifier) {
@@ -961,15 +1100,17 @@ private fun MiniProfileSpark(profile: CremaProfile, active: Boolean, modifier: M
 private fun RunningBody(
     ui: MainUiState,
     live: LiveTelemetry,
-    active: CremaProfile?,
     modifier: Modifier = Modifier,
+    /** A recipe's steps (#856), under the timer. */
+    steps: @Composable () -> Unit = {},
     /** The flow calibration chip (#674), in the FLOW chip's label row. */
     flowChip: @Composable () -> Unit = {},
 ) {
     val tel = CremaTheme.telemetry
     Column(modifier, verticalArrangement = Arrangement.spacedBy(9.dp)) {
-        // Compact timer + yield bar.
-        val totalS = live.shotElapsedMs / 1000.0
+        // Compact timer + yield bar. A recipe's shot that is still starting
+        // has no time yet: the readout holds the last shot's.
+        val totalS = (if (ui.shotInProgress) live.shotElapsedMs else 0) / 1000.0
         val mm = (totalS.toInt() / 60).toString().padStart(2, '0')
         val ss = (totalS.toInt() % 60).toString().padStart(2, '0')
         val frac = ((totalS % 1) * 10).toInt().toString()
@@ -990,7 +1131,7 @@ private fun RunningBody(
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 Text(
-                    phaseLabel(ui.shotPhase).uppercase(),
+                    (if (ui.shotInProgress) phaseLabel(ui.shotPhase) else "Ready").uppercase(),
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, letterSpacing = 0.6.sp, fontWeight = FontWeight.Medium),
                     color = MaterialTheme.colorScheme.primary,
                 )
@@ -1049,6 +1190,8 @@ private fun RunningBody(
             }
         }
 
+        steps()
+
         // 2×2 dual-channel chips — these are the chart legend.
         // Chips group by channel, as the chart's colour pairs and legend toggles
         // do: FLOW carries machine flow plus dispensed volume, WEIGHT carries
@@ -1091,7 +1234,7 @@ private fun RunningBody(
 
         // Live chart (no legend — the chips above are the legend).
         Surface(
-            modifier = Modifier.weight(1f).fillMaxWidth().heightIn(min = 120.dp),
+            modifier = Modifier.weight(1f).fillMaxWidth().heightIn(min = 120.dp).testTag("running-chart"),
             shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surfaceContainer,
         ) {
@@ -1205,6 +1348,9 @@ private fun RestingBody(
     onTareScale: () -> Unit = {},
     /** Tares the dose scale while the tile shows it (#665). */
     onTareDose: () -> Unit = {},
+    /** The weight tile's vessel chip, and its long press, the container picker (#670). */
+    onChip: (ScaleRole, VesselReadout) -> Unit = { _, _ -> },
+    onHold: ((ScaleRole) -> Unit)? = null,
     /** "Connect through <hub>" while another hub holds the machine. */
     onConnectThrough: (host: String, port: Int) -> Unit = { _, _ -> },
     /** A stored shot whole (#310 P4a): the last-shot card's curve. */
@@ -1249,7 +1395,12 @@ private fun RestingBody(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    // The group reading keeps its line; the hub's name gives way.
+                    Row(
+                        Modifier.weight(1f).padding(end = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
                         Box(Modifier.size(8.dp).clip(CircleShape).background(badgeColor))
                         Text(
                             badge,
@@ -1258,13 +1409,14 @@ private fun RestingBody(
                         )
                         // Authority cue: this device is a remote; its config +
                         // controls are the hub's (single-owner config / control).
-                        ui.remoteBrewCue()?.let { cue ->
+                        ui.remoteBrewCue(connected)?.let { cue ->
                             Text(
                                 cue,
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium, fontSize = 11.5.sp),
                                 color = MaterialTheme.colorScheme.primary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
                             )
                         }
                     }
@@ -1273,6 +1425,8 @@ private fun RestingBody(
                             latest.headTemp?.let { "Group ${formatTemp(it, ui.tempUnit)}" } ?: "Group —",
                             style = TextStyle(fontFamily = JetBrainsMono, fontSize = 12.sp, fontFeatureSettings = "tnum"),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                 }
@@ -1329,7 +1483,7 @@ private fun RestingBody(
                 }
                 // 4-up param strip.
                 val peakBar = active?.segments?.filter { it.mode != Pump.Flow }?.maxOfOrNull { it.target }
-                val estTime = active?.segments?.sumOf { it.time.toDouble() }?.toInt()
+                val estTime = remember(active) { active?.let { estimatedShotSeconds(it) } }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     val readyTemp = convertTemp(ui.effectiveBrew().brewTemp.toFloat(), ui.tempUnit)
                     val readyPress = convertPressure(peakBar?.toFloat(), ui.pressureUnit)
@@ -1475,7 +1629,11 @@ private fun RestingBody(
         // The one weight tile (#665, Option A): the dose scale until the
         // shot, the cup's result after it; today's Scale tile with one scale.
         LiveReadouts(live) { latest ->
-            val chip = coffee.crema.ui.weightChip(ui.weightChipInput(latest, yieldG = ui.resolvedCup?.yieldG?.value))
+            val cupVessel = rememberVessel(ui, latest, ScaleRole.Cup)
+            val doseVessel = rememberVessel(ui, latest, ScaleRole.Dose)
+            val chip = coffee.crema.ui.weightChip(
+                ui.weightChipInput(latest, yieldG = ui.resolvedCup?.yieldG?.value, noTare = doseVessel?.doseLine != null),
+            )
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val groupOk = connected && latest.headTemp != null &&
                     active != null && latest.headTemp >= active.brewTemp - 2f
@@ -1505,21 +1663,26 @@ private fun RestingBody(
                 if (chip.scale == coffee.crema.ui.ChipScale.DOSE) {
                     // The dose scale: tapping tares it.
                     val doseM = convertWeight(chip.valueG?.coerceAtLeast(0f) ?: 0f, ui.weightUnit)
+                        .let { m -> doseVessel?.takeIf { it.progress != null }?.let { m.copy(value = it.number) } ?: m }
                     MStat(
                         chip.label, "scales", "${doseM.value}${doseM.unit}", chip.weighed,
                         Modifier.weight(1f).fillMaxHeight(),
                         onTap = onTareDose,
                         sub = chip.phoneSub,
+                        onHold = onHold?.takeIf { ui.scaleUp(ScaleRole.Dose) }?.let { hold -> { hold(ScaleRole.Dose) } },
+                        chip = doseVessel?.let { v -> { VesselChip(v, { onChip(ScaleRole.Dose, v) }.takeIf { ui.picksVessels }, small = true) } },
                     )
                 } else {
-                    // Tap-to-tare (issue #37): while connected and idle, tapping the
-                    // Scale tile tares (a mid-shot tare would corrupt stop-at-weight).
+                    // Tap-to-tare (issue #37): while connected, tapping the Scale tile
+                    // tares; during a shot nothing is sent, and the tap says why.
                     MStat(
                         if (chip.label == "Weight") "Scale" else chip.label, "scales",
-                        if (scaleConnected) "${scaleM.value}${scaleM.unit}" else "—", scaleConnected,
+                        if (scaleConnected) "${ui.tileVessel(cupVessel)?.number ?: scaleM.value}${scaleM.unit}" else "—", scaleConnected,
                         Modifier.weight(1f).fillMaxHeight(),
-                        onTap = if (scaleConnected && ui.machineStateName != MachineState.Espresso) onTareScale else null,
+                        onTap = if (scaleConnected) onTareScale else null,
                         sub = chip.phoneSub,
+                        onHold = onHold?.takeIf { scaleConnected }?.let { hold -> { hold(ScaleRole.Cup) } },
+                        chip = cupVessel?.let { v -> { VesselChip(v, { onChip(ScaleRole.Cup, v) }.takeIf { ui.picksVessels }, small = true) } },
                     )
                 }
             }
@@ -1549,6 +1712,15 @@ private fun TargetNumber(value: Double, weightUnit: String, known: Boolean = tru
         )
     }
 }
+
+/** Writes default values too: a 36 g yield is the model's default, and the core needs it. */
+private val shotTimeJson = Json { encodeDefaults = true; explicitNulls = false }
+
+/** The Ready card's EST. TIME stat, seconds, from the core
+ *  (`estimated_shot_seconds`); null when the profile's step times don't say. */
+internal fun estimatedShotSeconds(profile: CremaProfile): Int? = runCatching {
+    coreJson.decodeFromString<Int?>(estimatedShotSecondsJson(shotTimeJson.encodeToString(CremaProfile.serializer(), profile)))
+}.getOrNull()
 
 @Composable
 private fun ReadyParam(
@@ -1691,9 +1863,17 @@ private fun MStat(
     onTap: (() -> Unit)? = null,
     /** A short line under the value (the weight tile's "weighing…", #665). */
     sub: String? = null,
+    /** A long press on a tappable tile (the container picker, #670). */
+    onHold: (() -> Unit)? = null,
+    /** The vessel on the scale (#670): its chip takes [sub]'s place. */
+    chip: (@Composable () -> Unit)? = null,
 ) {
     val tel = CremaTheme.telemetry
-    val m = if (onTap != null) modifier.clip(RoundedCornerShape(11.dp)).clickable(onClick = onTap) else modifier
+    val m = if (onTap != null) modifier.clip(RoundedCornerShape(11.dp)).combinedClickable(
+        onLongClickLabel = if (onHold != null) "Which container?" else null,
+        onLongClick = onHold,
+        onClick = onTap,
+    ) else modifier
     Surface(shape = RoundedCornerShape(11.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = m) {
         Column(
             Modifier.padding(vertical = 8.dp),
@@ -1715,7 +1895,9 @@ private fun MStat(
                     maxLines = 1,
                 )
             }
-            if (sub != null) {
+            if (chip != null) {
+                Box(Modifier.padding(horizontal = 4.dp)) { chip() }
+            } else if (sub != null) {
                 Text(
                     sub,
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
@@ -1746,13 +1928,16 @@ private fun ModeCluster(
     targetsKnown: Boolean,
     tempUnit: String,
     connected: Boolean,
-    onSteam: () -> Unit,
-    onWater: () -> Unit,
-    onFlush: () -> Unit,
+    /** Steam, Water and Flush: true when the pill showed its run's Stop at the touch (X60). */
+    onSteam: (Boolean) -> Unit,
+    onWater: (Boolean) -> Unit,
+    onFlush: (Boolean) -> Unit,
     /** Live steam-boiler reading + wire substate — drive the pill glyphs. */
     steamTemp: Float?,
     machineSubstate: String?,
     modifier: Modifier = Modifier,
+    /** The Steam pill's line while a milk probe is in charge (#857). */
+    steamProbeSub: String? = null,
 ) {
     val tel = CremaTheme.telemetry
     // Live pill subs (were hardcoded): resting = the *target* the firmware
@@ -1769,12 +1954,12 @@ private fun ModeCluster(
     Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         ModePill(
             "Steam",
-            if (steaming) modeRunningSub(modeElapsedMs, targets.steamTimeoutS)
+            steamProbeSub ?: if (steaming) modeRunningSub(modeElapsedMs, targets.steamTimeoutS)
             else if (!targetsKnown) UNKNOWN_VALUE
             else "${deg(targets.steamTempC)} · ${targets.steamTimeoutS.toInt()}s",
             "cloud", tel.modeSteam,
             active = steaming,
-            enabled = connected, atTemperature = steamHot, onTap = onSteam, modifier = Modifier.weight(1f),
+            enabled = connected, atTemperature = steamHot, onTap = onSteam, modifier = Modifier.weight(1f).testTag("brew-steam"),
         )
         ModePill(
             "Water",
@@ -1783,7 +1968,7 @@ private fun ModeCluster(
             else hotWaterTarget?.let { "${hotWaterCompactAmount(it)} · ${deg(targets.hotWaterTempC)}" } ?: deg(targets.hotWaterTempC),
             "drop", tel.modeWater,
             active = dispensing,
-            enabled = connected, atTemperature = groupHot, onTap = onWater, modifier = Modifier.weight(1f),
+            enabled = connected, atTemperature = groupHot, onTap = onWater, modifier = Modifier.weight(1f).testTag("brew-water"),
         )
         ModePill(
             "Flush",
@@ -1792,7 +1977,7 @@ private fun ModeCluster(
             else "${targets.flushTimeS.toInt()}s purge",
             "sparkle", tel.modeFlush,
             active = flushing,
-            enabled = connected, atTemperature = groupHot, onTap = onFlush, modifier = Modifier.weight(1f),
+            enabled = connected, atTemperature = groupHot, onTap = onFlush, modifier = Modifier.weight(1f).testTag("brew-flush"),
         )
     }
 }
@@ -1875,16 +2060,18 @@ private fun ModePill(
     /** Heater up to temperature — dims the GLYPH only. `enabled` already
      *  greys the whole pill for "not pressable"; a cold heater IS pressable. */
     atTemperature: Boolean,
-    onTap: () -> Unit, modifier: Modifier = Modifier,
+    /** True when the pill showed its run's Stop (`active`) at the touch (X60). */
+    onTap: (Boolean) -> Unit, modifier: Modifier = Modifier,
 ) {
+    val shown = rememberPressShown(active)
     val bg = color.copy(alpha = 0.16f).blendOverSurface(MaterialTheme.colorScheme.surfaceContainer)
     Surface(
-        onClick = onTap,
+        onClick = { onTap(shown.take()) },
         enabled = enabled,
         shape = RoundedCornerShape(12.dp),
         color = bg,
         border = if (active) androidx.compose.foundation.BorderStroke(1.5.dp, color) else null,
-        modifier = modifier.alpha(if (enabled) 1f else 0.55f),
+        modifier = modifier.alpha(if (enabled) 1f else 0.55f).recordPressShown(shown),
     ) {
         Column(
             Modifier.padding(vertical = 9.dp, horizontal = 4.dp),
@@ -1910,19 +2097,20 @@ private fun ModePill(
 }
 
 @Composable
-private fun CoffeeCta(running: Boolean, uploading: Boolean, enabled: Boolean, onClick: () -> Unit) {
-    val stopColor = Color(0xFFD26456)
-    val bg = if (running) stopColor else MaterialTheme.colorScheme.primary
-    val fg = if (running) Color(0xFF2A0B07) else MaterialTheme.colorScheme.onPrimary
-    val clickable = enabled && (running || !uploading)
-    val label = when { running -> "Stop"; uploading -> "Uploading…"; else -> "Coffee" }
-    val icon = when { running -> "stop"; uploading -> "arrows-clockwise"; else -> "coffee" }
+private fun CoffeeCta(shows: CoffeeButton, uploading: Boolean, enabled: Boolean, onTap: (CoffeeButton) -> Unit) {
+    val running = shows == CoffeeButton.Stop
+    val shown = rememberPressShown(shows)
+    val bg = if (running) StopContainer else MaterialTheme.colorScheme.primary
+    val fg = if (running) StopContent else MaterialTheme.colorScheme.onPrimary
+    val clickable = enabled && (shows != CoffeeButton.Coffee || !uploading)
+    val label = when { running -> "Stop"; shows == CoffeeButton.Wake -> "Wake"; uploading -> "Uploading…"; else -> "Coffee" }
+    val icon = when { running -> "stop"; shows == CoffeeButton.Wake -> "sun"; uploading -> "arrows-clockwise"; else -> "coffee" }
     Surface(
-        onClick = onClick,
+        onClick = { onTap(shown.take()) },
         enabled = clickable,
         shape = RoundedCornerShape(999.dp),
         color = if (clickable || running) bg else bg.copy(alpha = 0.4f),
-        modifier = Modifier.fillMaxWidth().height(58.dp),
+        modifier = Modifier.fillMaxWidth().height(58.dp).testTag("brew-coffee").recordPressShown(shown),
     ) {
         Row(
             Modifier.fillMaxSize(),

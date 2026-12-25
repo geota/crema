@@ -32,8 +32,8 @@
 	 * wiring lives in `BrewDashboard.svelte`. Errors and maintenance are not
 	 * here: they are `BrewStatusCard`, at the foot of the left column.
 	 *
-	 * Brew modes (§2): the Profile picker lists Espresso profiles, then Manual
-	 * recipes, and its search filters both. In Manual (`recipe` set) the Profile block shows
+	 * The picker lists Recipes, then Profiles (recipes-unified §5.2), and its
+	 * search filters both. In Manual (`recipe` set) the Profile block shows
 	 * the recipe ("Recipe · V60", its name, dose · water · temp · time) and
 	 * Quick Controls gives way to Duplicate to edit (Edit recipe for your own).
 	 * While a shot or guided brew runs (`pickLock`) the rows are disabled.
@@ -83,6 +83,7 @@
 		onDevices,
 		// Right cluster
 		quickSheetOpen = false,
+		recipeQuick = false,
 		// Manual mode
 		recipe = null,
 		recipeItems = [],
@@ -148,9 +149,11 @@
 		onEditBagGrinds?: () => void;
 		onDevices: () => void;
 		quickSheetOpen?: boolean;
+		/** Quick Controls are offered beside the picked recipe's own edit door. */
+		recipeQuick?: boolean;
 		/** Set in Manual: the Profile block shows this recipe. */
 		recipe?: RecipeHeader | null;
-		/** The picker's Manual recipes rows. */
+		/** The picker's Recipes rows. */
 		recipeItems?: PickerItem[];
 		activeRecipeId?: string | null;
 		/** The picker lock (§4), or null. */
@@ -180,21 +183,21 @@
 		openPicker = openPicker === which ? null : which;
 	}
 
-	/** The Profile picker: Espresso profiles, then Manual recipes (§2, §4). */
+	/** The picker ("What are you making?"): Recipes, then Profiles (recipes-unified §5.2). */
 	const pickerSections = $derived<PickerSection[]>([
 		{
-			id: 'profiles',
-			label: 'Espresso profiles',
-			items: profileItems,
-			activeId: recipe ? null : activeProfileId,
-			locked: pickLock ? pickLock.note : null
-		},
-		{
 			id: 'recipes',
-			label: 'Manual recipes',
+			label: 'Recipes',
 			items: recipeItems,
 			activeId: activeRecipeId,
 			locked: pickLock?.recipesLocked ? pickLock.note : null
+		},
+		{
+			id: 'profiles',
+			label: 'Profiles',
+			items: profileItems,
+			activeId: recipe ? null : activeProfileId,
+			locked: pickLock ? pickLock.note : null
 		}
 	]);
 	// Close the open picker on any click outside its block (the tap target + the
@@ -328,6 +331,19 @@
 		<!-- Stays mounted while the sheet is open (it sits under the sheet's
 		     scrim) so the sheet can hand focus back to it on close. -->
 		{#if recipe}
+			{#if recipeQuick}
+				<button
+					type="button"
+					class="qcpill is-dark"
+					aria-label="Quick Controls"
+					title="Quick Controls"
+					aria-haspopup="dialog"
+					aria-expanded={quickSheetOpen}
+					onclick={onOpenQuick}
+				>
+					<SlidersHorizontalIcon aria-hidden="true" />
+				</button>
+			{/if}
 			<!-- Manual: the recipe's own edit door in Quick Controls' place. -->
 			<button type="button" class="qcpill is-dark" disabled={!onEditRecipe} onclick={onEditRecipe}>
 				{#if recipe.builtin}<CopyIcon aria-hidden="true" />{:else}<PencilSimpleIcon aria-hidden="true" />{/if}

@@ -20,10 +20,15 @@
  * On this device (`crema.*` keys, so Erase all data wipes them), and in
  * backups (#944, X28): a restore adds the backup's entries to these
  * ({@link restoreDeletedShots}). Android keeps the same ledger.
+ *
+ * An entry also holds the shot's id (#1013), so a Merge restore leaves out
+ * that very shot; such an entry is kept under its id. A ledger some of which
+ * couldn't be read is reported ({@link readDeletedShots}), and Merge is
+ * refused, on every load until Erase all data (#1034 W8).
  */
 import type { DeletedShot, DeletingShot } from '#lib/core/crema-core.js';
 import { recordDeletedShotsJson } from '#lib/wasm/de1_wasm.js';
-import { readJson, writeStore } from '#lib/utils/storage.js';
+import { hasKeptAside, readJson, readStored, writeStore } from '#lib/utils/storage.js';
 
 /** localStorage key of the single list an earlier version kept, newest delete first. */
 export const DELETED_SHOTS_KEY = 'crema.history.deletedShots.v1';
@@ -36,15 +41,18 @@ const validEntry = (e: unknown): e is DeletedShot =>
 	typeof e === 'object' &&
 	typeof (e as DeletedShot).completedAt === 'number' &&
 	typeof (e as DeletedShot).beanName === 'string' &&
-	typeof (e as DeletedShot).deletedAt === 'number';
+	typeof (e as DeletedShot).deletedAt === 'number' &&
+	((e as DeletedShot).shotId === undefined || typeof (e as DeletedShot).shotId === 'string');
 
 const validLedger = (v: unknown): v is DeletedShot[] => Array.isArray(v) && v.every(validEntry);
 
 /**
  * The key an entry is kept under. Its fields come out of the core already
- * normalised, so this is the core's dedupe key: one shot, one key.
+ * normalised, so this is the core's dedupe key: one shot, one key. An entry
+ * with an id is kept under the id (#1013): two shots in one second are two.
  */
-const entryKey = (e: DeletedShot): string => `${DELETED_SHOT_PREFIX}${e.completedAt}|${e.beanName}`;
+const entryKey = (e: DeletedShot): string =>
+	e.shotId ? `${DELETED_SHOT_PREFIX}id:${e.shotId}` : `${DELETED_SHOT_PREFIX}${e.completedAt}|${e.beanName}`;
 
 /** The core's rule: `ledger` with `deleted` added, one per key, newest first, capped. */
 const fold = (
@@ -54,10 +62,11 @@ const fold = (
 	restored: readonly DeletedShot[] = []
 ): DeletedShot[] => JSON.parse(recordDeletedShotsJson(JSON.stringify({ ledger, deleted, nowMs, restored }))) as DeletedShot[];
 
-/** The stored entries by key, and the keys under the prefix that don't read. */
-function scanEntries(): { entries: Map<string, DeletedShot>; unreadable: string[] } {
+/** The stored entries by key, the keys under the prefix that don't read, and whether storage failed. */
+function scanEntries(): { entries: Map<string, DeletedShot>; unreadable: string[]; failed: boolean } {
 	const entries = new Map<string, DeletedShot>();
 	const unreadable: string[] = [];
+	let failed = false;
 	try {
 		for (let i = 0; i < localStorage.length; i++) {
 			const k = localStorage.key(i);
@@ -68,8 +77,9 @@ function scanEntries(): { entries: Map<string, DeletedShot>; unreadable: string[
 		}
 	} catch {
 		// None readable: the ledger reads as what the legacy list holds.
+		failed = true;
 	}
-	return { entries, unreadable };
+	return { entries, unreadable, failed };
 }
 
 function readEntry(key: string): DeletedShot | undefined {
@@ -122,28 +132,65 @@ function moveLegacyList(nowMs: number): void {
 }
 
 /**
- * Drop the entries the core's cap leaves out (the oldest deletes) and any
- * that don't read. Only keys this scan saw: one another tab wrote since is
- * left alone.
+ * Drop the entries the core's cap leaves out (the oldest deletes). Only keys
+ * this scan saw: one another tab wrote since is left alone. An entry that
+ * doesn't read stays where it is (#1034 W8): it is how every later load,
+ * not only this one, knows the ledger may be missing a delete. Erase all
+ * data removes it.
  */
 function pruneEntries(nowMs: number): void {
-	const { entries, unreadable } = scanEntries();
+	const { entries } = scanEntries();
 	const kept = new Set(fold([...entries.values()], [], nowMs).map(entryKey));
-	for (const k of [...entries.keys(), ...unreadable]) {
+	for (const k of entries.keys()) {
 		if (!kept.has(k)) localStorage.removeItem(k);
 	}
 }
 
-/** The ledger's entries; each passes to `imported_shot_plan` as `deleted`. */
-export function deletedShots(): DeletedShot[] {
-	const legacy = readJson<DeletedShot[]>(DELETED_SHOTS_KEY, [], { valid: validLedger });
-	const entries = [...legacy, ...scanEntries().entries.values()];
+/**
+ * Whether this load found any of the ledger unreadable. It stays set for the
+ * load, and the next load finds the same: an unreadable entry is kept, and a
+ * bad legacy list's copy kept aside counts too (#1013, #1034 W8). Erase all
+ * data clears both.
+ */
+let unreadableThisLoad = false;
+
+/**
+ * The ledger's entries, and whether some of it couldn't be read this load:
+ * then the entries may be missing deletes, and a Merge restore is refused.
+ */
+export function readDeletedShots(): { entries: DeletedShot[]; unavailable: boolean } {
+	// One read of the legacy list; only a damaged one goes through readJson,
+	// which keeps it aside (or refuses writes to it) as before.
+	const stored = readStored(DELETED_SHOTS_KEY);
+	let legacy: DeletedShot[] = [];
+	if (stored.kind === 'loaded' && validLedger(stored.value)) {
+		legacy = stored.value;
+	} else if (stored.kind !== 'absent') {
+		unreadableThisLoad = true;
+		legacy = readJson<DeletedShot[]>(DELETED_SHOTS_KEY, [], { valid: validLedger });
+	}
+	// A bad legacy list an earlier load kept aside: the deletes it held are lost.
+	if (hasKeptAside(DELETED_SHOTS_KEY)) unreadableThisLoad = true;
+	const scan = scanEntries();
+	if (scan.failed || scan.unreadable.length > 0) unreadableThisLoad = true;
+	const entries = [...legacy, ...scan.entries.values()];
+	let folded = entries;
 	try {
-		return fold(entries, [], Date.now());
+		folded = fold(entries, [], Date.now());
 	} catch (err) {
 		console.error('Deleted-shots ledger not folded', err);
-		return entries;
 	}
+	return { entries: folded, unavailable: unreadableThisLoad };
+}
+
+/** The ledger's entries; each passes to `imported_shot_plan` as `deleted`. */
+export function deletedShots(): DeletedShot[] {
+	return readDeletedShots().entries;
+}
+
+/** Test seam: a fresh load. */
+export function resetDeletedShotsForTest(): void {
+	unreadableThisLoad = false;
 }
 
 /**

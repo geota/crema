@@ -362,6 +362,7 @@ impl CremaCore {
     /// armed, sent at once while owed, and sent once while the machine winds
     /// down (the second tap of two-tap steam).
     pub(crate) fn user_stop(&mut self, now: Duration, out: &mut CoreOutput) {
+        self.milk_user_stopped();
         self.owe_stop(StopCause::User, now, out);
     }
 
@@ -388,6 +389,12 @@ impl CremaCore {
                 // at most a second. A user Stop goes at once.
                 if matches!(cause, StopCause::Auto(_)) && self.outage_check.is_some() {
                     self.flow_proof = 0;
+                    return;
+                }
+                // The milk probe has its own link, so its stop can come while
+                // the DE1's is down. It is owed, not written: a write left in
+                // a shell's queue could land on the next steam (#852).
+                if cause == StopCause::Auto(StopReason::MilkTemperature) && !self.link.state_seen {
                     return;
                 }
             }
@@ -429,7 +436,12 @@ impl CremaCore {
                 self.flow_proof = 0;
                 self.request_state(MachineState::Idle, Initiator::Core, out);
             }
-            StopState::Honoured { .. } if flowing => session.stop = StopState::Armed,
+            StopState::Honoured { .. } if flowing => {
+                session.stop = StopState::Armed;
+                if steam {
+                    self.steam_milk.timers.resumed();
+                }
+            }
             _ => {}
         }
     }
@@ -455,6 +467,9 @@ impl CremaCore {
             self.emit_wake(out);
             return;
         }
+        if session.mode == ActiveMode::Steam && self.milk_on_return(now) {
+            return;
+        }
         let limit = self.machine_timeout(session.mode);
         if outage.is_some_and(|o| o <= limit) {
             self.resume_owed_stop(now, out);
@@ -465,7 +480,7 @@ impl CremaCore {
 
     /// The machine's own bound on a flow in `mode`, from the packet the core
     /// knows: past it, the flow running now can't be the one from before.
-    fn machine_timeout(&self, mode: ActiveMode) -> Duration {
+    pub(crate) fn machine_timeout(&self, mode: ActiveMode) -> Duration {
         let packet = self.steam_hotwater_settings.as_ref();
         let secs = match mode {
             ActiveMode::HotWater => packet.map_or(60.0, |p| p.hot_water_timeout_s),
@@ -573,7 +588,7 @@ impl CremaCore {
 
     /// The same flow continues: an owed stop goes out at once, past
     /// [`STOP_RETRY_CAP`] only on proof of flow.
-    fn resume_owed_stop(&mut self, now: Duration, out: &mut CoreOutput) {
+    pub(crate) fn resume_owed_stop(&mut self, now: Duration, out: &mut CoreOutput) {
         if self.may_retry() {
             self.retry_stop(now, out);
         }
@@ -644,7 +659,13 @@ impl CremaCore {
     /// and tick.
     pub(crate) fn enforce_owed_stop(&mut self, now: Duration, out: &mut CoreOutput) {
         self.settle_outage_on_time(now, out);
-        if self.read_only || !self.link.state_seen || self.outage_check.is_some() {
+        // A stop −5 s asked for becomes owed when its time comes (#848).
+        self.steam_stop_when_due(now, out);
+        if self.read_only
+            || !self.link.state_seen
+            || self.outage_check.is_some()
+            || self.milk_return_unproven()
+        {
             return;
         }
         let Some(session) = self.session else {
@@ -664,6 +685,9 @@ impl CremaCore {
     /// [`STOP_ALERT_AFTER`] a state read so a lost report heals, with
     /// [`Event::StopNotHonoured`] the first time.
     fn retry_stop(&mut self, now: Duration, out: &mut CoreOutput) {
+        if self.milk_withdraw_unverified(out) {
+            return;
+        }
         let Some(session) = self.session.as_mut() else {
             return;
         };
@@ -717,6 +741,7 @@ impl CremaCore {
             }) if !self.read_only
                 && self.link.state_seen
                 && self.outage_check.is_none()
+                && !self.milk_return_unproven()
                 && attempts < STOP_RETRY_CAP =>
             {
                 Some(last_write + stop_retry_interval(mode == ActiveMode::Steam))

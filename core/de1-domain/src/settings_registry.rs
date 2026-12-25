@@ -616,6 +616,28 @@ pub const SETTINGS: &[SettingSpec] = &[
     .common("steamPurge")
     .web(Real),
     row(
+        "STEAM_FROM_MILK",
+        Session,
+        ReadOnly,
+        AppPrefs,
+        NoneAvailable,
+        None,
+        &[],
+    )
+    .common("steamFromMilk")
+    .web(Real),
+    row(
+        "STEAM_LEARN_FROM_STOPS",
+        Session,
+        ReadOnly,
+        AppPrefs,
+        NoneAvailable,
+        None,
+        &[],
+    )
+    .common("steamLearnFromStops")
+    .web(Real),
+    row(
         "IDLE_SLEEP",
         Session,
         ReadOnly,
@@ -849,6 +871,17 @@ pub const SETTINGS: &[SettingSpec] = &[
     .common("grinderInDevices")
     .web(Real),
     row(
+        "GRINDER_APPLY_SETTINGS",
+        Personal,
+        Local,
+        AppPrefs,
+        NotMirrored,
+        None,
+        &[],
+    )
+    .common("grinderApplySettings")
+    .web(Real),
+    row(
         "SCALE_BUTTONS",
         Personal,
         Local,
@@ -902,9 +935,9 @@ pub const SETTINGS: &[SettingSpec] = &[
         &[],
     )
     .web(Real)
-    .web_key("screensaver"),
+    .web_key("screensaverAfterMin"),
     row(
-        "SCREEN_OFF_AFTER",
+        "KEEP_SCREEN_AWAKE",
         Personal,
         Local,
         AppPrefs,
@@ -913,7 +946,7 @@ pub const SETTINGS: &[SettingSpec] = &[
         &[],
     )
     .web(Real)
-    .web_key("screenOffAfterMin"),
+    .web_key("keepScreenAwake"),
     row(
         "WAKE_MACHINE_WITH_SAVER",
         Personal,
@@ -922,7 +955,9 @@ pub const SETTINGS: &[SettingSpec] = &[
         NotMirrored,
         None,
         &[],
-    ),
+    )
+    .web(Real)
+    .web_key("wakeMachineWithSaver"),
     row(
         "SLEEP_ON_QUIT",
         Personal,
@@ -1174,6 +1209,24 @@ pub const SETTINGS: &[SettingSpec] = &[
     .web(Placeholder),
     row(
         "GRINDER_NAME",
+        Personal,
+        Local,
+        AppPrefs,
+        NotMirrored,
+        None,
+        &[],
+    ),
+    row(
+        "THERMOMETER_ADDRESS",
+        Personal,
+        Local,
+        AppPrefs,
+        NotMirrored,
+        None,
+        &[],
+    ),
+    row(
+        "THERMOMETER_NAME",
         Personal,
         Local,
         AppPrefs,

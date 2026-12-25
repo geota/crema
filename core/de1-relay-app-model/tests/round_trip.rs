@@ -1,7 +1,8 @@
 //! Property tests for the relayed-command codec.
 
 use de1_relay_app::{
-    Decoded, QcField, RelayCommand as C, decode_command, encode_command, jvm, refusal,
+    Decoded, QcField, RecipeStepAction, RecipeTap, RelayCommand as C, SteamStepSet, decode_command,
+    encode_command, jvm, refusal,
 };
 use proptest::prelude::*;
 
@@ -51,15 +52,35 @@ fn qc_field() -> impl Strategy<Value = QcField> {
     ])
 }
 
+fn recipe_tap() -> impl Strategy<Value = RecipeTap> {
+    (text(), text(), any::<u64>()).prop_map(|(run, step, tapped_ms)| RecipeTap {
+        run,
+        step,
+        tapped_ms,
+    })
+}
+
+fn recipe_step_action() -> impl Strategy<Value = RecipeStepAction> {
+    prop::sample::select(vec![
+        RecipeStepAction::Next,
+        RecipeStepAction::Skip,
+        RecipeStepAction::Back,
+        RecipeStepAction::Redo,
+        RecipeStepAction::Done,
+        RecipeStepAction::Start,
+        RecipeStepAction::StartMachine,
+    ])
+}
+
 fn command() -> impl Strategy<Value = C> {
     prop_oneof![
+        any::<u64>().prop_map(|tapped_ms| C::StartShot { tapped_ms }),
+        any::<u64>().prop_map(|tapped_ms| C::StartSteam { tapped_ms }),
+        any::<u64>().prop_map(|tapped_ms| C::StartHotWater { tapped_ms }),
         prop::sample::select(vec![
-            C::StartShot,
             C::Stop,
             C::Wake,
             C::Sleep,
-            C::StartSteam,
-            C::StartHotWater,
             C::StartFlush,
             C::StartSteamRinse,
             C::StartDescale,
@@ -70,7 +91,26 @@ fn command() -> impl Strategy<Value = C> {
             C::ResetCup { field: None },
         ]),
         text().prop_map(|id| C::SetActiveProfile { id }),
+        (recipe_tap(), recipe_step_action())
+            .prop_map(|(tap, action)| C::RecipeStep { tap, action }),
+        recipe_tap().prop_map(|tap| C::EndRecipe { tap }),
+        (
+            recipe_tap(),
+            prop::option::of(prop_oneof![
+                any::<u16>().prop_map(SteamStepSet::MilkG),
+                any::<u16>().prop_map(SteamStepSet::SteamS),
+            ])
+        )
+            .prop_map(|(tap, set)| C::SetSteamStep { tap, set }),
         opt_text().prop_map(|id| C::SetActiveBean { id }),
+        (any::<bool>(), opt_text()).prop_map(|(dose, id)| C::PickContainer {
+            role: if dose {
+                de1_domain::ScaleRole::Dose
+            } else {
+                de1_domain::ScaleRole::Cup
+            },
+            id,
+        }),
         (opt_text(), opt_text()).prop_map(|(id, name)| C::SetActiveGrinder { id, name }),
         any::<bool>().prop_map(|on| C::SetStopOnWeight { on }),
         any::<bool>().prop_map(|on| C::SetAutoTare { on }),
@@ -100,21 +140,23 @@ fn command() -> impl Strategy<Value = C> {
             de1_domain::CupField::Preinf,
         ])
         .prop_map(|f| C::ResetCup { field: Some(f) }),
-        (opt_text(), any::<bool>())
-            .prop_map(|(copy_name, as_new)| C::QuickSave { copy_name, as_new }),
+        (opt_text(), any::<bool>()).prop_map(|(copy_name, as_new)| C::QuickSave {
+            to_profile: copy_name.is_some(),
+            copy_name,
+            as_new
+        }),
     ]
 }
 
 proptest! {
     /// A command a sender may build (no refusal) and send (a wire form)
-    /// decodes back to itself. Two forms are shared: Wake sends Stop's, and
-    /// "no grinder" sends no name whatever it holds.
+    /// decodes back to itself, except that "no grinder" sends no name
+    /// whatever it holds.
     #[test]
     fn sendable_commands_round_trip(cmd in command()) {
         if refusal(&cmd).is_none() && let Some(wire) = encode_command(&cmd) {
             let back = decode_command(&wire.method, &wire.args);
             let expected = match &cmd {
-                C::Wake => C::Stop,
                 C::SetActiveGrinder { id: None, .. } => C::SetActiveGrinder { id: None, name: None },
                 other => other.clone(),
             };

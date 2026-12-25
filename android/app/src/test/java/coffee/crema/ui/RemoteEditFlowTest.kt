@@ -70,7 +70,7 @@ class RemoteEditFlowTest {
         "setLineFrequency" to listOf(50f), "writeCalibration" to listOf(coffee.crema.core.CalTarget.Pressure, 9.0f, 9.1f), "setCupWarmerTemp" to listOf(60), "setScaleVolume" to listOf(3),
         "setScaleStandbyMinutes" to listOf(10), "setScaleFlowSmoothing" to listOf(true), "setScaleAntiMistouch" to listOf(true),
         "setScaleMode" to listOf(1), "setScaleAutoStop" to listOf(1), "setScaleAutoStopFor" to listOf(1, 1), "setMaxShotDuration" to listOf(41f),
-        "setVolumeStopWithScale" to listOf(true), "setFlowEstimateStop" to listOf(true), "setMachineSchedule" to listOf(coffee.crema.core.MachineSchedule(enabled = true)), "setRequireScale" to listOf(true), "setPreFlush" to listOf(true),
+        "setVolumeStopWithScale" to listOf(true), "setFlowEstimateStop" to listOf(true), "setSteamFromMilk" to listOf(false), "setSteamLearnFromStops" to listOf(true), "setMachineSchedule" to listOf(coffee.crema.core.MachineSchedule(enabled = true)), "setRequireScale" to listOf(true), "setPreFlush" to listOf(true),
         "setSteamPurge" to listOf(true), "setIdleSleepMin" to listOf(60), "setGrinderModel" to listOf("Niche"),
         "setQcSteamTemp" to listOf(150f), "setQcSteamTime" to listOf(30f), "setQcSteamFlow" to listOf(1.6f),
         "setQcHotWaterTemp" to listOf(85f), "setQcHotWaterVolume" to listOf(200f), "setQcFlushTime" to listOf(6f),
@@ -134,14 +134,15 @@ class RemoteEditFlowTest {
     fun `view-only sends nothing`() {
         fixture.viewOnly = true
         val vm = fixture.start()
-        VmHarness.idleUntil("view-only") { vm.ui.value.mirrorViewOnly }
+        VmHarness.idleUntil("view-only") { vm.ui.value.multiDevice.mirrorViewOnly }
         vm.stopShot()
         vm.setStopOnWeight(true)
         vm.setQcGrind(14f)
         vm.startShot()
-        VmHarness.idle()
-        Thread.sleep(200)
-        VmHarness.idle()
+        // Each of the four is refused here, with the notice, before anything could be sent.
+        VmHarness.idleUntil("the four refusals") {
+            vm.ui.value.userMessages.count { it == "View only — Kitchen tablet hasn’t allowed changes from this device" } >= 4
+        }
         assertTrue(fixture.endpoint.received.none { "\"type\":\"control\"" in it }, "nothing on the wire")
         assertTrue(vm.ui.value.userMessages.count { it == "View only — Kitchen tablet hasn’t allowed changes from this device" } >= 4, "${vm.ui.value.userMessages}")
     }
@@ -165,14 +166,7 @@ class RemoteEditFlowTest {
 
     /** Advance the main looper's clock in steps, letting socket and IO
      *  threads post back, until [done] holds. */
-    private fun untilClock(what: String, done: () -> Boolean) {
-        val deadline = System.nanoTime() + 20_000_000_000L
-        while (!done()) {
-            check(System.nanoTime() < deadline) { "timed out waiting for $what" }
-            VmHarness.advance(250)
-            Thread.sleep(10)
-        }
-    }
+    private fun untilClock(what: String, done: () -> Boolean) = VmHarness.advanceUntil(what, stepMs = 250, timeoutMs = 20_000, done = done)
 
     /** AC-21: each accepted relayed edit puts its golden frame on the wire,
      *  shows PENDING with the edited value while the hub works, then VIA_HUB
@@ -255,12 +249,12 @@ class RemoteEditFlowTest {
         fixture.holdReplies = false
         fixture.hubConfig = coreJson.encodeToString(ConfigSnapshot.serializer(), base.copy(rev = 0))
         fixture.restart()
-        VmHarness.idleUntil("the remote to notice") { vm.ui.value.mirrorReconnecting }
+        VmHarness.idleUntil("the remote to notice") { vm.ui.value.multiDevice.mirrorReconnecting }
         val slice = assertNotNull(VmHarness.ownState(vm).mirror)
         assertEquals(setOf(Setting.STOP_ON_WEIGHT), slice.unconfirmed, "pending became unconfirmed")
         assertEquals(true, vm.ui.value.stopOnWeight, "kept on screen")
         assertEquals(SettingAvailability.OFFLINE, availability(vm, Setting.STOP_ON_WEIGHT))
-        untilClock("the reattach") { fixture.hub.remotes().isNotEmpty() && !vm.ui.value.mirrorReconnecting }
+        untilClock("the reattach") { fixture.hub.remotes().isNotEmpty() && !vm.ui.value.multiDevice.mirrorReconnecting }
         VmHarness.idleUntil("the attach snapshot") { VmHarness.ownState(vm).mirror?.unconfirmed?.isEmpty() == true }
         assertEquals(false, vm.ui.value.stopOnWeight, "the restarted hub's value")
         assertEquals(SettingAvailability.VIA_HUB, availability(vm, Setting.STOP_ON_WEIGHT))
@@ -314,7 +308,6 @@ class RemoteEditFlowTest {
         val dispatcher = RelayedCommandDispatcher(
             machine = LocalMachine(actions, notify = {}, hostName = { "Kitchen tablet" }),
             hostName = { "Kitchen tablet" },
-            machineIdle = { true },
             announce = { _, _ -> },
             log = {},
             lane = Dispatchers.Unconfined,

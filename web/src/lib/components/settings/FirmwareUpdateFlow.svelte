@@ -19,6 +19,7 @@
 	import { FirmwareBuildStatus } from '#lib/core/crema-core.js';
 	import { firmwareBuildReport } from '#lib/firmware/build-copy.js';
 	import { gateFor, typedMatches as gateTypedMatches, typedWord } from '#lib/components/shared/confirm-dialog.svelte.js';
+	import { confirmText } from '#lib/components/shared/confirm-copy.js';
 	import type { De1State } from '#lib/ble/index.js';
 	import type { FirmwareUpdateController } from '#lib/firmware/firmware-update.svelte.js';
 	import {
@@ -60,6 +61,8 @@
 	/** The flash's gate, from the core's table (#602): its word, in any case. */
 	const gate = gateFor({ type: 'firmwareUpdate' });
 	const EXPECTED_TOKEN = typedWord(gate) ?? '';
+	const typedHint = `Type ${EXPECTED_TOKEN} to start (any case)`;
+	const question = confirmText({ type: 'firmwareUpdate' });
 	let typed = $state('');
 	const typedMatches = $derived(gateTypedMatches(gate, typed));
 
@@ -123,7 +126,7 @@
 		<div class="fu-head">
 			<div class="t-eyebrow">Firmware · alpha</div>
 			<h2 id="fu-title" aria-live="polite">
-				{#if flow.step === 'flash' && status}{phaseLabel(status.phase)}{:else}Update DE1 firmware{/if}
+				{#if flow.step === 'flash' && status}{phaseLabel(status.phase)}{:else if flow.step === 'confirm'}{question.title}{:else}Update DE1 firmware{/if}
 			</h2>
 		</div>
 
@@ -290,7 +293,7 @@
 					<div class="fu-banner fu-banner-warn" role="alert">{flow.startProblem}</div>
 				{/if}
 				<label class="fu-field">
-					<span class="fu-field-label">Type <code>{EXPECTED_TOKEN}</code> to start</span>
+					<span class="fu-field-label">{typedHint}</span>
 					<input
 						type="text"
 						autocomplete="off"
@@ -298,7 +301,7 @@
 						spellcheck="false"
 						bind:value={typed}
 						placeholder={EXPECTED_TOKEN}
-						aria-label="Type the confirmation word"
+						aria-label={typedHint}
 					/>
 				</label>
 			</div>
@@ -316,11 +319,12 @@
 							onclick={() => flow.refreshBlockers()}>Check again</button
 						>
 					{/if}
+					<!-- Red only when the core's gate says danger (X44). -->
 					<button
 						type="button"
-						class="st-btn st-btn-danger"
+						class={['st-btn', gate.danger ? 'st-btn-danger' : 'st-btn-primary']}
 						disabled={!typedMatches || flow.blockers.length > 0}
-						onclick={() => flow.startFlash()}>Update firmware</button
+						onclick={() => flow.startFlash()}>{question.confirmLabel}</button
 					>
 				</div>
 			</div>
@@ -579,13 +583,6 @@
 		line-height: 1.45;
 	}
 	.fu-text code,
-	.fu-field-label code {
-		font-family: var(--font-mono);
-		font-size: 13px;
-		padding: 1px 6px;
-		background: rgba(var(--tint-rgb), 0.1);
-		border-radius: 4px;
-	}
 	.fu-choices {
 		display: flex;
 		flex-direction: column;

@@ -18,7 +18,7 @@ pub struct ChangeKinds {
     /// `completed_at` sets every key, since it breaks every order's ties.
     pub order: u8,
     /// A column a filter or a facet reads moved: profile, method, bean,
-    /// coffee, tags, pinned, or the date a range cuts on.
+    /// coffee, tags, pinned, in a recipe, or the date a range cuts on.
     pub facet: bool,
     /// A stat input or the stats family moved.
     pub stats: bool,
@@ -70,7 +70,10 @@ impl ChangeKinds {
                         || a.coffee_key != b.coffee_key
                         || a.tags != b.tags
                         || a.pinned != b.pinned
-                        || a.completed_at != b.completed_at,
+                        || a.completed_at != b.completed_at
+                        // The Recipes and Shots chips (§4.6).
+                        || a.in_recipe != b.in_recipe
+                        || a.run_only != b.run_only,
                     stats: a.family != b.family
                         || a.st_dose != b.st_dose
                         || a.st_yield != b.st_yield

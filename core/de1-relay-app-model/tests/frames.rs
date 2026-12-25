@@ -34,14 +34,18 @@ fn frame() -> impl Strategy<Value = Frame> {
             text(),
             text(),
             prop::collection::vec(device(), 0..3),
-            text()
+            text(),
+            prop::option::of(id)
         )
-            .prop_map(|(primary_name, authority, roster, scope)| Frame::Welcome {
-                primary_name,
-                authority,
-                roster,
-                scope
-            }),
+            .prop_map(
+                |(primary_name, authority, roster, scope, t)| Frame::Welcome {
+                    primary_name,
+                    authority,
+                    roster,
+                    scope,
+                    t
+                }
+            ),
         prop::collection::vec(device(), 0..3).prop_map(|devices| Frame::Roster { devices }),
         (id, text()).prop_map(|(id, address)| Frame::Attach { id, address }),
         (id, text(), text()).prop_map(|(id, address, state)| Frame::Attached {
@@ -80,6 +84,8 @@ fn frame() -> impl Strategy<Value = Frame> {
         ),
         text().prop_map(|json| Frame::Config { json }),
         text().prop_map(|json| Frame::Grinder { json }),
+        text().prop_map(|json| Frame::MilkProbe { json }),
+        text().prop_map(|json| Frame::Vessels { json }),
         text().prop_map(|text| Frame::Event { text }),
     ]
 }

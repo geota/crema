@@ -70,8 +70,10 @@ class De1ConnectionService : Service() {
             // SecurityException, or ForegroundServiceStartNotAllowedException.
             Log.w(TAG, "startForeground refused", e)
             inForeground = false
+            // Stopped before the answer: nothing it sets off can start a new
+            // instance that this stop would then end (#1027 review 8).
+            stopSelf(startId)
             onForeground?.invoke(false)
-            stopSelf()
             return START_NOT_STICKY
         }
         inForeground = true
@@ -234,7 +236,11 @@ class De1ConnectionService : Service() {
                     if (window != null && window.actions) {
                         addAction(0, "Sleep now", WindowActionReceiver.pending(context, WindowActionReceiver.ACTION_SLEEP_NOW, window.windowId))
                         addAction(0, "Keep awake", WindowActionReceiver.pending(context, WindowActionReceiver.ACTION_KEEP_AWAKE, window.windowId))
-                        if (open != null) addAction(0, "Open", open)
+                        // Three actions at most: a tap on the notice opens Crema too.
+                        if (open != null && !window.turnOffSchedule) addAction(0, "Open", open)
+                    }
+                    if (window != null && window.turnOffSchedule) {
+                        addAction(0, "Turn off schedule", WindowActionReceiver.pending(context, WindowActionReceiver.ACTION_TURN_OFF_SCHEDULE, window.windowId))
                     }
                 }
                 .setOngoing(true)

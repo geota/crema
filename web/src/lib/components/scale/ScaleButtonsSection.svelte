@@ -279,6 +279,22 @@
 		gap: 10px;
 		margin-bottom: 18px;
 		scroll-margin-top: 24px;
+		container-type: inline-size;
+	}
+	/* A narrow column (Devices › Scale's settings beside the table): the
+	   select drops under its button's name. */
+	@container (max-width: 460px) {
+		.sbs-row:not(.sbs-row-2) {
+			grid-template-columns: 44px 1fr;
+			row-gap: 8px;
+		}
+		.sbs-row:not(.sbs-row-2) > .st-select-wrap {
+			grid-column: 2;
+		}
+		.sbs-select {
+			width: 100%;
+			min-width: 0;
+		}
 	}
 	.sbs-head {
 		display: flex;

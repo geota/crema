@@ -1,5 +1,17 @@
 <script lang="ts">
 	import Icon from '#lib/icons/Icon.svelte';
+	import RecipeMigrationNotice from '#lib/components/brew/RecipeMigrationNotice.svelte';
+	import { appBoot, RECIPE_BOOT_ENABLED } from '#lib/state/app-boot.svelte.js';
+	import { menuKeyboard } from '#lib/a11y/focus.js';
+	import { docRecipeLine } from '#lib/brew/recipe-run.svelte.js';
+	import DotsThreeVerticalIcon from 'phosphor-svelte/lib/DotsThreeVerticalIcon';
+	import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimpleIcon';
+	import ShareNetworkIcon from 'phosphor-svelte/lib/ShareNetworkIcon';
+	import RecipeDocEditor from '#lib/components/recipes/RecipeDocEditor.svelte';
+	import NewRecipeSheet from '#lib/components/recipes/NewRecipeSheet.svelte';
+	import RecipeImportSheet from '#lib/components/recipes/RecipeImportSheet.svelte';
+	import RecipeShareSheet from '#lib/components/recipes/RecipeShareSheet.svelte';
+	import { importLibrary, importPreview, recipeFileLimits, type RecipeDocJson } from '#lib/brew/recipe-doc.js';
 	import DownloadSimpleIcon from 'phosphor-svelte/lib/DownloadSimpleIcon';
 	import MagnifyingGlassIcon from 'phosphor-svelte/lib/MagnifyingGlassIcon';
 	import PlusIcon from 'phosphor-svelte/lib/PlusIcon';
@@ -41,6 +53,7 @@
 	} from '#lib/brew/recipes.svelte.js';
 	import { methodLabel } from '#lib/brew/methods.js';
 	import MethodMark from '#lib/components/brewlog/MethodMark.svelte';
+	import RecipeIcon from '#lib/components/recipes/RecipeIcon.svelte';
 	import RecipeCredit from '#lib/components/brewlog/RecipeCredit.svelte';
 	import RecipeNotes from '#lib/components/brewlog/RecipeNotes.svelte';
 	import RecipeEditor from '#lib/components/brewlog/RecipeEditor.svelte';
@@ -57,7 +70,8 @@
 	import { confirmAction } from '#lib/components/shared/confirm-dialog.svelte.js';
 	import { toast } from '#lib/components/shared/toast.svelte.js';
 	import { getBeanStore } from '#lib/bean/index.js';
-	import { bagsPreferring, profileDeleteMessage } from '#lib/profiles/delete-confirm.js';
+	import { bagsPreferring } from '#lib/profiles/delete-confirm.js';
+	import { confirmText, deleteBrewMethodText, deleteProfileText } from '#lib/components/shared/confirm-copy.js';
 	import CustomMethodDialog from '#lib/components/brewlog/CustomMethodDialog.svelte';
 	import type { CustomBrewMethod } from '#lib/core/crema-core.js';
 	import {
@@ -78,7 +92,7 @@
 	import PhoneProfileCard from '#lib/components/profiles/PhoneProfileCard.svelte';
 	import { recallView } from '#lib/state/view-memory.js';
 	import { persistView, useScrollMemory } from '#lib/state/use-view-memory.svelte.js';
-	import { loadProfile } from '#lib/brew/load-verdict.js';
+	import { brewRecipe, loadProfile } from '#lib/brew/load-verdict.js';
 
 	const store = getProfileStore();
 	const ctx = getCremaAppContext();
@@ -165,9 +179,20 @@
 	 * the link (and a reload, and Back) lands on the same view.
 	 */
 	const recipesOnly = $derived(page.url.searchParams.get('filter') === 'recipes');
-	/** Leave the recipes-only view for the whole library, in place. */
-	function showWholeLibrary(): void {
-		void goto(resolve('/profiles'), { replaceState: true });
+	/** Profiles only (`?filter=profiles`), the Library's other section chip. */
+	const profilesOnly = $derived(page.url.searchParams.get('filter') === 'profiles');
+	/** The Library's section chips (recipes-unified §1.3): All · Recipes · Profiles. */
+	type LibrarySection = 'all' | 'recipes' | 'profiles';
+	const section = $derived<LibrarySection>(recipesOnly ? 'recipes' : profilesOnly ? 'profiles' : 'all');
+	const SECTIONS: readonly { id: LibrarySection; label: string }[] = [
+		{ id: 'all', label: 'All' },
+		{ id: 'recipes', label: 'Recipes' },
+		{ id: 'profiles', label: 'Profiles' }
+	];
+	/** Show one section, or both, in place (the URL keeps it for Back and a reload). */
+	function showSection(id: LibrarySection): void {
+		const base = resolve('/profiles');
+		void goto(id === 'all' ? base : `${base}?filter=${id}`, { replaceState: true });
 	}
 	/** Status chip counts — given the facet and the search (the core's). */
 	const statusCounts = $derived({
@@ -351,8 +376,8 @@
 			return;
 		}
 		// Deleting clears every bag's preference for it (REVIEW-FINAL-2 N3): say how many.
-		const message = profileDeleteMessage(profile.name, bagsPreferring(getBeanStore().allBeans, id));
-		if (await confirmAction({ type: 'deleteProfile' }, { message, confirmLabel: 'Delete' })) {
+		const text = deleteProfileText(profile.name, bagsPreferring(getBeanStore().allBeans, id));
+		if (await confirmAction({ type: 'deleteProfile' }, text)) {
 			store.delete(id);
 		}
 	}
@@ -510,9 +535,26 @@
 	 */
 	async function onImportFilesChosen(event: Event): Promise<void> {
 		const input = event.currentTarget as HTMLInputElement;
-		const files = input.files;
+		// Copy first: Chromium empties the same FileList when the value is reset.
+		const files = input.files ? [...input.files] : [];
 		input.value = '';
-		if (!files || files.length === 0) return;
+		if (files.length === 0) return;
+		// On the recipe boot a recipe file opens the recipe import (R11).
+		if (RECIPE_BOOT_ENABLED && files.length === 1) {
+			const [file] = files;
+			const { maxBytes, tooLarge } = recipeFileLimits();
+			if (file.size <= maxBytes) {
+				const text = await file.text();
+				if (isRecipeFile(file.name, text)) {
+					recipeImport = { text, fileName: file.name };
+					return;
+				}
+			} else if (isRecipeName(file.name)) {
+				// Turned away unread. Another large file may hold profiles.
+				importBanner = { kind: 'error', message: `${file.name}: ${tooLarge}` };
+				return;
+			}
+		}
 		importing = true;
 		importBanner = null;
 		// The whole library — hidden built-ins included — so a re-import is
@@ -584,8 +626,8 @@
 	/**
 	 * The library — the user's recipes plus the credited built-ins (hidden
 	 * ones only when revealed), grouped by method in label order: within a
-	 * group the user's own first (favourites, then most recent), then the
-	 * built-ins in catalogue order. Honors the page search.
+	 * group the core's library order (§5.1: pinned in the user's order, then
+	 * by last made, then by name). Honors the page search.
 	 */
 	const recipeGroups = $derived.by(() => {
 		const query = q.trim().toLowerCase();
@@ -603,13 +645,45 @@
 					);
 		const groups = new Map<string, BrewRecipe[]>();
 
-		for (const r of list) groups.set(r.method, [...groups.get(r.method) ?? [], r]);
+		for (const r of recipeStore.inLibraryOrder(list)) groups.set(r.method, [...groups.get(r.method) ?? [], r]);
 
 		return [...groups.entries()].sort(([a], [b]) => methodLabel(a).localeCompare(methodLabel(b))).map(([method, recipes]) => ({ method, recipes }));
 	});
 
 	let recipeEditing = $state<BrewRecipe | null>(null);
 	let recipeEditingNew = $state(false);
+
+	// ── The one editor, New recipe and recipe import (R11, recipe boot) ──
+	let docEditing = $state<{ doc: RecipeDocJson; isNew: boolean } | null>(null);
+	let newSheet = $state(false);
+	let recipeImport = $state<{ text: string; fileName: string } | null>(null);
+
+	/** Open a stored recipe (or a built-in, read only) in the one editor. */
+	function editDoc(id: string): void {
+		const doc = recipeStore.doc(id);
+		if (doc) docEditing = { doc, isNew: false };
+	}
+
+	/** The recipe in the share sheet. */
+	let docSharing = $state.raw<RecipeDocJson | null>(null);
+
+	/** A card menu's Share… (R11): nothing on the old boot, which has no documents. */
+	function shareItems(id: string): OverflowItem[] {
+		const doc = RECIPE_BOOT_ENABLED ? recipeStore.doc(id) : null;
+		return doc ? [{ id: 'share', icon: ShareNetworkIcon, label: 'Share…', onclick: () => (docSharing = doc) }] : [];
+	}
+
+	/** A Crema share file by name, else anything the recipe importer reads. */
+	const isRecipeName = (name: string): boolean => name.toLowerCase().endsWith('.crema-recipe.json');
+	function isRecipeFile(name: string, text: string): boolean {
+		if (isRecipeName(name)) return true;
+		try {
+			importPreview(text, importLibrary([], []));
+			return true;
+		} catch {
+			return false;
+		}
+	}
 
 	// ── Your methods — the user's own brewers (issue #10 feedback) ───────
 	const customMethods = getCustomMethodStore();
@@ -627,40 +701,102 @@
 	 */
 	async function removeMethod(m: CustomBrewMethod): Promise<void> {
 		const n = recipeStore.all.filter((r) => r.method === m.id).length;
-		const recipesNote =
-			n === 0 ? '' : ` Your ${n === 1 ? 'recipe' : `${n} recipes`} for it stay${n === 1 ? 's' : ''} and still run${n === 1 ? 's' : ''}.`;
-		if (
-			await confirmAction({ type: 'deleteBrewMethod' }, {
-				message: `Delete the "${m.label}" method? Past brews keep the name.${recipesNote}`,
-				confirmLabel: 'Delete',
-			})
-		) {
+		if (await confirmAction({ type: 'deleteBrewMethod' }, deleteBrewMethodText(m.label, n))) {
 			customMethods.remove(m.id);
 		}
 	}
 
 	function newRecipe(): void {
+		if (RECIPE_BOOT_ENABLED) {
+			newSheet = true;
+			return;
+		}
 		recipeEditing = newRecipeFor('pourover');
 		recipeEditingNew = true;
+	}
+
+	/**
+	 * A card's Make it now (recipes-unified §3/§5.1, Android #1060/#1066): every recipe card,
+	 * built-ins too. It goes to Brew with the recipe picked; the foot's one
+	 * Start arms and starts it.
+	 */
+	function brewIt(id: string): void {
+		if (brewRecipe(id)) void goto(resolve('/'));
+	}
+
+	/** Edit a user recipe: the one editor on the recipe boot, the old one on the facade. */
+	function editRecipe(r: BrewRecipe): void {
+		if (RECIPE_BOOT_ENABLED) return editDoc(r.id);
+		recipeEditingNew = false;
+		recipeEditing = r;
+	}
+
+	/** A recipe card's ⋯: everything that isn't its Make it now (Android's card menu). */
+	function recipeMenuItems(r: BrewRecipe): OverflowItem[] {
+		const builtin = isBuiltinRecipe(r.id);
+		const hidden = builtin && recipeStore.isHidden(r.id);
+		const items: OverflowItem[] = builtin
+			? [{ id: 'duplicate', icon: CopyIcon, label: 'Duplicate to edit', onclick: () => duplicateRecipe(r) }]
+			: [
+					{ id: 'edit', icon: PencilSimpleIcon, label: 'Edit', onclick: () => editRecipe(r) },
+					{ id: 'duplicate', icon: CopyIcon, label: 'Duplicate', onclick: () => duplicateRecipe(r) }
+				];
+		if (!isDefaultRecipe(r)) {
+			items.push({
+				id: 'default',
+				icon: StarIcon,
+				label: 'Make default',
+				sub: `The Scale page opens it for ${methodLabel(r.method)}`,
+				onclick: () => recipeStore.touch(r)
+			});
+		}
+		items.push(
+			...shareItems(r.id),
+			builtin
+				? {
+						id: 'hide',
+						icon: hidden ? ArrowCounterClockwiseIcon : ArchiveIcon,
+						label: hidden ? 'Unhide recipe' : 'Hide recipe',
+						sub: hidden ? 'Show it in the library and the Scale picker again' : 'Hide it from the library and the Scale picker',
+						dividerAbove: true,
+						onclick: () => (hidden ? recipeStore.unhide(r.id) : recipeStore.hide(r.id))
+					}
+				: { id: 'delete', icon: TrashIcon, label: 'Delete recipe', danger: true, dividerAbove: true, onclick: () => void removeRecipe(r) }
+		);
+		return items;
+	}
+
+	/** The open recipe card menu: a sheet on a phone, a menu under its ⋯ on a wide screen. */
+	let recipeMenu = $state<{ key: string; title: string; items: OverflowItem[] } | null>(null);
+	function toggleRecipeMenu(key: string, title: string, items: () => OverflowItem[]): void {
+		recipeMenu = recipeMenu?.key === key ? null : { key, title, items: items() };
+	}
+	function pickRecipeMenu(item: OverflowItem): void {
+		recipeMenu = null;
+		item.onclick();
 	}
 
 	/** "Duplicate" (a user recipe) / "Duplicate to edit" (a built-in):
 	 *  save a credited copy and open it in the editor. */
 	function duplicateRecipe(r: BrewRecipe): void {
 		const copy = recipeStore.duplicate(r.id);
-		if (copy) {
+		if (copy && RECIPE_BOOT_ENABLED) {
+			editDoc(copy.id);
+		} else if (copy) {
 			recipeEditing = copy;
 			recipeEditingNew = false;
 		}
 	}
 
-	async function removeRecipe(r: BrewRecipe): Promise<void> {
-		if (
-			await confirmAction({ type: 'deleteRecipe' }, {
-				message: `Delete the "${r.name}" recipe?`,
-				confirmLabel: 'Delete',
-			})
-		) {
+	/** "Duplicate" on a recipe only the step editor shows. */
+	function duplicateDoc(id: string): void {
+		const copy = recipeStore.duplicateDoc(id);
+		if (copy) editDoc(copy);
+		else toast.error("Couldn't duplicate it");
+	}
+
+	async function removeRecipe(r: { id: string; name: string }): Promise<void> {
+		if (await confirmAction({ type: 'deleteRecipe' }, confirmText({ type: 'deleteRecipe', content: r.name }))) {
 			recipeStore.remove(r.id);
 		}
 	}
@@ -701,15 +837,15 @@
 </script>
 
 <svelte:head>
-	<title>Crema — Profiles</title>
+	<title>Crema — Library</title>
 </svelte:head>
 
 <div class="pp-page">
 	<!-- Header -->
 	<div class="pp-head">
 		<div class="pp-head-l">
-			<div class="t-eyebrow phone-bar-eyebrow" style="color:var(--fg-3)">Library</div>
-			<h1 class="t-page-title pp-title phone-bar-title">Profiles</h1>
+			<div class="t-eyebrow phone-bar-eyebrow" style="color:var(--fg-3)">Recipes and profiles</div>
+			<h1 class="t-page-title pp-title phone-bar-title">Library</h1>
 			<div class="pp-sub">
 				{#if store.loaded}
 					{profiles.length} saved · {pinnedCount} pinned to favorites
@@ -753,7 +889,7 @@
 				title="Import community v2 .json or legacy .tcl files, or a .jsonl bundle (one v2 profile per line)"
 			>
 				<UploadSimpleIcon aria-hidden="true" />
-				<span>{importing ? 'Importing…' : 'Import'}</span>
+				<span>{importing ? 'Importing…' : 'Import profile or recipe…'}</span>
 				<input
 					type="file"
 					accept=".tcl,.json,.jsonl"
@@ -798,16 +934,196 @@
 		</div>
 	{/if}
 
-	{#if recipesOnly}
-		<div class="pp-only" role="status">
-			<span>Showing recipes only</span>
-			<button type="button" class="pp-link" onclick={showWholeLibrary}>Show profiles too</button>
+	<div class="pp-sections" aria-label="Library sections">
+		<FilterPills
+			pills={SECTIONS.map((c) => ({ ...c, selected: section === c.id }))}
+			onclick={(id) => showSection(id as LibrarySection)}
+		/>
+	</div>
+	{#if recipesOnly && phoneLayout.current}
+		<div class="pp-plist">
+			<PhoneSearch bind:value={q} label="Search recipes" placeholder="Search recipes" />
 		</div>
-		{#if phoneLayout.current}
-			<div class="pp-plist">
-				<PhoneSearch bind:value={q} label="Search recipes" placeholder="Search recipes" />
+	{/if}
+
+	<!-- ── Recipes (recipes-unified §1.3, §5.1): the Library's first
+	     section. Hidden while browsing the profiles' Hidden archive, and
+	     under the Profiles chip. -->
+	{#if recipesOnly || (!profilesOnly && !showingHidden)}
+		<div class="pp-recipes" class:pp-recipes-only={recipesOnly} id="recipes">
+			<div class="pp-recipes-head">
+				<div>
+					<h2 class="pp-recipes-title">Recipes</h2>
+					{#if appBoot.kind === 'facade' && !appBoot.held}
+						<!-- The old facade boot (R10): no recipe runner without the history upgrade. -->
+						<p class="pp-sub" data-testid="recipes-need-history">
+							Recipes need the history upgrade to run; until then your guided brews run as before. See the history notice.
+						</p>
+					{/if}
+				</div>
+				<button class="pp-btn pp-btn-secondary" onclick={newRecipe}>
+					<PlusIcon aria-hidden="true" /> New recipe
+				</button>
 			</div>
-		{/if}
+			<RecipeMigrationNotice />
+			<div class="pp-methods" aria-label="Your methods">
+				<div class="pp-methods-head">
+					<span class="pp-recipe-group-head" style="margin:0">Your methods</span>
+
+					<button
+						class="pp-link"
+						onclick={() => methodDialog = 'new'}
+					>+ Add method</button>
+				</div>
+				{#if customMethods.live.length === 0}
+					<p class="pp-sub" style="margin:0">
+						Brew with something that isn't listed? Add it — it joins every method picker.
+					</p>
+				{:else}
+					<ul class="pp-methods-list">
+						{#each customMethods.live as m (m.id)}
+							<li class="pp-method">
+								<MethodMark method={m.id} tile />
+								<span class="pp-method-id">
+									<span class="pp-method-name">{m.label}</span>
+									<span class="pp-method-meta">{styleLabel(m)}</span>
+								</span>
+								<span class="pp-method-actions">
+									<button class="pp-link" onclick={() => methodDialog = m}>Rename</button>
+									<button class="pp-link" onclick={() => methodDialog = m}>Edit defaults</button>
+
+									<button
+										class="pp-link pp-link-danger"
+										onclick={() => void removeMethod(m)}
+									>Delete</button>
+								</span>
+							</li>
+						{/each}
+					</ul>
+				{/if}
+			</div>
+			{#if hiddenRecipeCount > 0}
+				<div class="pp-recipes-tools">
+					<button
+						class="pp-link"
+						aria-pressed={showHiddenRecipes}
+						onclick={() => showHiddenRecipes = !showHiddenRecipes}
+					>
+						{showHiddenRecipes ? 'Hide hidden built-ins' : `Show hidden (${hiddenRecipeCount})`}
+					</button>
+				</div>
+			{/if}
+			{#if RECIPE_BOOT_ENABLED && recipeStore.docOnlyRows.length + recipeStore.unusableRows.length > 0}
+				<div class="pp-recipe-group" data-testid="doc-recipes">
+					<div class="pp-recipe-group-head">Drinks and mixed recipes</div>
+					<div class="pp-recipes-grid">
+						{#each recipeStore.docOnlyRows as r (r.id)}
+							<!-- The same card as the others (Android #1066): the method's mark, the name, its line, Make it now. -->
+							{@const line = docRecipeLine(r)}
+							<div class="pp-recipe-card" data-scroll-key={r.id} data-testid="doc-recipe-card">
+								<div class="pp-recipe-head">
+									<RecipeIcon icon={r.icon} method={r.method} size={40} />
+									<div class="pp-recipe-titles">
+										{#if r.method}
+											<div class="pp-recipe-top"><span class="pp-recipe-method">{methodLabel(r.method)}</span></div>
+										{/if}
+										<div class="pp-recipe-name">{r.name || 'New recipe'}</div>
+									</div>
+								</div>
+								{#if line && !r.method}<div class="pp-recipe-steps">{line}</div>{/if}
+								{@render recipeActions(
+									r.id,
+									r.name || 'New recipe',
+									appBoot.kind === 'recipes',
+									() => [
+										{ id: 'edit', icon: PencilSimpleIcon, label: 'Edit', onclick: () => editDoc(r.id) },
+										{ id: 'duplicate', icon: CopyIcon, label: 'Duplicate', onclick: () => duplicateDoc(r.id) },
+										...shareItems(r.id)
+									],
+									r.method ?? 'espresso'
+								)}
+							</div>
+						{/each}
+						{#each recipeStore.unusableRows as r (r.id)}
+							{@const name = r.name || 'Untitled recipe'}
+							<!-- A recipe this build can't read: never made, opened or shared. -->
+							<div class="pp-recipe-card" data-scroll-key={r.id} data-testid="unusable-recipe-card">
+								<div class="pp-recipe-head">
+									<RecipeIcon size={40} />
+									<div class="pp-recipe-titles"><div class="pp-recipe-name">{name}</div></div>
+								</div>
+								<div class="pp-recipe-steps">{r.why}</div>
+								{@render recipeActions(
+									r.id,
+									name,
+									false,
+									() => [{ id: 'delete', icon: TrashIcon, label: 'Delete recipe', danger: true, onclick: () => void removeRecipe({ id: r.id, name }) }],
+									'espresso'
+								)}
+							</div>
+						{/each}
+					</div>
+				</div>
+			{/if}
+			{#if recipeGroups.length > 0}
+				{#each recipeGroups as g (g.method)}
+					<div class="pp-recipe-group">
+						<div class="pp-recipe-group-head">
+							<MethodMark method={g.method} size={14} />
+							{methodLabel(g.method)}
+						</div>
+						<div class="pp-recipes-grid">
+							{#each g.recipes as r (r.id)}
+								{@const builtin = isBuiltinRecipe(r.id)}
+								{@const hidden = builtin && recipeStore.isHidden(r.id)}
+								{@const estimate = recipeEstimateLabel(r)}
+								<div class="pp-recipe-card" class:is-hidden={hidden} data-scroll-key={r.id}>
+									<div class="pp-recipe-head">
+										<RecipeIcon method={r.method} size={40} />
+										<div class="pp-recipe-titles">
+											<div class="pp-recipe-top">
+												<span class="pp-recipe-badges">
+													{#if builtin}
+														<span
+															class="pp-recipe-builtin"
+															title="Ships with Crema — read-only; duplicate it to make your own version"
+															>BUILT-IN</span
+														>
+													{/if}
+													{#if hidden}<span class="pp-recipe-builtin">HIDDEN</span>{/if}
+												</span>
+												{#if isDefaultRecipe(r)}
+													<span
+														class="pp-recipe-default"
+														title="The Scale page opens this recipe for {methodLabel(r.method)}"
+														>DEFAULT</span
+													>
+												{/if}
+											</div>
+											<div class="pp-recipe-name">{r.name}</div>
+										</div>
+									</div>
+									<RecipeCredit credit={r.credit} sourceUrl={r.sourceUrl} />
+									<div class="pp-recipe-meta">
+										{r.doseG} g · {r.waterG} g water{#if r.tempC != null}
+											· {Math.round(r.tempC)} °C{/if}{#if estimate} · ~{estimate}{/if}
+									</div>
+									<div class="pp-recipe-steps">{stepChain(r)}</div>
+									<RecipeNotes notes={r.notes} lines={2} />
+									{@render recipeActions(r.id, r.name, !hidden, () => recipeMenuItems(r), r.method)}
+								</div>
+							{/each}
+						</div>
+					</div>
+				{/each}
+			{:else}
+				<div class="pp-recipes-empty">No recipes match the current search.</div>
+			{/if}
+		</div>
+	{/if}
+
+	{#if recipesOnly}
+		<!-- Recipes only: the profiles are out of the way. -->
 	{:else if phoneLayout.current}
 		<PhoneChipRow label="Filter profiles" chips={phoneChips} onselect={onFilterPill}>
 			{#snippet trailing()}
@@ -891,172 +1207,12 @@
 	</div>
 	{/if}
 
-	<!-- ── Brew recipes — guided plans, followed by hand (issue #10).
-	     A separate section, not rows in the machine grid: selecting a
-	     profile uploads it to the DE1; a recipe never touches the
-	     machine. Hidden while browsing the Hidden archive. -->
-	{#if recipesOnly || !showingHidden}
-		<div class="pp-recipes" class:pp-recipes-only={recipesOnly} id="recipes">
-			<div class="pp-recipes-head">
-				<div>
-					<div class="t-eyebrow" style="color:var(--fg-3)">Guided brews</div>
-					<div class="pp-recipes-title">Brew recipes</div>
-					<div class="pp-sub">
-						Step plans you follow by hand — pick one under Manual recipes in Brew's picker.
-					</div>
-				</div>
-				<button class="pp-btn pp-btn-secondary" onclick={newRecipe}>
-					<PlusIcon aria-hidden="true" /> New recipe
-				</button>
-			</div>
-			<div class="pp-methods" aria-label="Your methods">
-				<div class="pp-methods-head">
-					<span class="pp-recipe-group-head" style="margin:0">Your methods</span>
-
-					<button
-						class="pp-link"
-						onclick={() => methodDialog = 'new'}
-					>+ Add method</button>
-				</div>
-				{#if customMethods.live.length === 0}
-					<p class="pp-sub" style="margin:0">
-						Brew with something that isn't listed? Add it — it joins every method picker.
-					</p>
-				{:else}
-					<ul class="pp-methods-list">
-						{#each customMethods.live as m (m.id)}
-							<li class="pp-method">
-								<MethodMark method={m.id} tile />
-								<span class="pp-method-id">
-									<span class="pp-method-name">{m.label}</span>
-									<span class="pp-method-meta">{styleLabel(m)}</span>
-								</span>
-								<span class="pp-method-actions">
-									<button class="pp-link" onclick={() => methodDialog = m}>Rename</button>
-									<button class="pp-link" onclick={() => methodDialog = m}>Edit defaults</button>
-
-									<button
-										class="pp-link pp-link-danger"
-										onclick={() => void removeMethod(m)}
-									>Delete</button>
-								</span>
-							</li>
-						{/each}
-					</ul>
-				{/if}
-			</div>
-			{#if hiddenRecipeCount > 0}
-				<div class="pp-recipes-tools">
-					<button
-						class="pp-link"
-						aria-pressed={showHiddenRecipes}
-						onclick={() => showHiddenRecipes = !showHiddenRecipes}
-					>
-						{showHiddenRecipes ? 'Hide hidden built-ins' : `Show hidden (${hiddenRecipeCount})`}
-					</button>
-				</div>
-			{/if}
-			{#if recipeGroups.length > 0}
-				{#each recipeGroups as g (g.method)}
-					<div class="pp-recipe-group">
-						<div class="pp-recipe-group-head">
-							<MethodMark method={g.method} size={14} />
-							{methodLabel(g.method)}
-						</div>
-						<div class="pp-recipes-grid">
-							{#each g.recipes as r (r.id)}
-								{@const builtin = isBuiltinRecipe(r.id)}
-								{@const hidden = builtin && recipeStore.isHidden(r.id)}
-								{@const estimate = recipeEstimateLabel(r)}
-								<div class="pp-recipe-card" class:is-hidden={hidden} data-scroll-key={r.id}>
-									<div class="pp-recipe-top">
-										<span class="pp-recipe-badges">
-											{#if builtin}
-												<span
-													class="pp-recipe-builtin"
-													title="Ships with Crema — read-only; duplicate it to make your own version"
-													>BUILT-IN</span
-												>
-											{/if}
-											{#if hidden}<span class="pp-recipe-builtin">HIDDEN</span>{/if}
-										</span>
-										{#if isDefaultRecipe(r)}
-											<span
-												class="pp-recipe-default"
-												title="The Scale page opens this recipe for {methodLabel(r.method)}"
-												>DEFAULT</span
-											>
-										{/if}
-									</div>
-									<div class="pp-recipe-name">{r.name}</div>
-									<RecipeCredit credit={r.credit} sourceUrl={r.sourceUrl} />
-									<div class="pp-recipe-meta">
-										{r.doseG} g · {r.waterG} g water{#if r.tempC != null}
-											· {Math.round(r.tempC)} °C{/if}{#if estimate} · ~{estimate}{/if}
-									</div>
-									<div class="pp-recipe-steps">{stepChain(r)}</div>
-									<RecipeNotes notes={r.notes} lines={2} />
-									<div class="pp-recipe-actions">
-										{#if builtin}
-											<button class="pp-recipe-btn" onclick={() => duplicateRecipe(r)}
-												>Duplicate to edit</button
-											>
-										{:else}
-											<button
-												class="pp-recipe-btn"
-												onclick={() => {
-													recipeEditingNew = false;
-													recipeEditing = r;
-												}}>Edit</button
-											>
-											<button class="pp-recipe-btn" onclick={() => duplicateRecipe(r)}
-												>Duplicate</button
-											>
-										{/if}
-										{#if !isDefaultRecipe(r)}
-											<button
-												class="pp-recipe-btn"
-												onclick={() => recipeStore.touch(r)}
-												title="The Scale page opens the default recipe for {methodLabel(r.method)}"
-												>Make default</button
-											>
-										{/if}
-										{#if builtin}
-											<button
-												class="pp-recipe-btn pp-recipe-btn-quiet"
-												onclick={() => hidden ? recipeStore.unhide(r.id) : recipeStore.hide(r.id)}
-												title={hidden
-													? 'Show this built-in in the library and the Scale picker again'
-													: 'Hide this built-in from the library and the Scale picker'}
-												>{hidden ? 'Unhide' : 'Hide'}</button
-											>
-										{:else}
-											<button
-												class="pp-recipe-del"
-												aria-label="Delete recipe"
-												onclick={() => void removeRecipe(r)}
-											>
-												<TrashIcon aria-hidden="true" />
-											</button>
-										{/if}
-									</div>
-								</div>
-							{/each}
-						</div>
-					</div>
-				{/each}
-			{:else}
-				<div class="pp-recipes-empty">No recipes match the current search.</div>
-			{/if}
-		</div>
-	{/if}
 
 </div>
 
 {#if phoneLayout.current}
-	{#if recipesOnly}
-		<PhoneFab label="New" title="New recipe" onclick={newRecipe} />
-	{:else}
+	<!-- Recipes only: "New recipe" is the section's own head action (§5.1), so no second "New". -->
+	{#if !recipesOnly}
 		<PhoneFab label="New" title="New profile" onclick={() => goto(resolve('profiles/new'))} />
 	{/if}
 	<PhoneOverflowSheet
@@ -1065,13 +1221,101 @@
 		items={menuItems}
 		onClose={() => (menuFor = null)}
 	/>
+	<PhoneOverflowSheet
+		open={recipeMenu !== null}
+		title={recipeMenu?.title ?? ''}
+		items={recipeMenu?.items ?? []}
+		onClose={() => (recipeMenu = null)}
+	/>
 {/if}
+
+<!-- A click anywhere else closes a recipe card's menu (the menu stops its own clicks). -->
+<svelte:window onclick={() => (recipeMenu = null)} />
+
+{#snippet recipeActions(id: string, name: string, canBrew: boolean, items: () => OverflowItem[], method: string)}
+	<!-- A recipe card's actions: Make it now, and ⋯ for the rest (Android's card, #1060). -->
+	<div class="pp-recipe-actions">
+		{#if canBrew}
+			<button class="pp-recipe-brew" onclick={() => brewIt(id)}><MethodMark {method} size={16} /> Make it now</button>
+		{/if}
+		<!-- svelte-ignore a11y_click_events_have_key_events -->
+		<!-- svelte-ignore a11y_no_static_element_interactions -->
+		<div class="pp-recipe-more" onclick={(e) => e.stopPropagation()}>
+			<button
+				class="pp-recipe-more-btn"
+				data-recipe-menu={id}
+				aria-label="More for {name}"
+				aria-haspopup="menu"
+				aria-expanded={recipeMenu?.key === id}
+				onclick={() => toggleRecipeMenu(id, name, items)}
+			>
+				<DotsThreeVerticalIcon weight="bold" aria-hidden="true" />
+			</button>
+			{#if !phoneLayout.current && recipeMenu?.key === id}
+				<div
+					class="pp-recipe-menu"
+					role="menu"
+					aria-label="More for {name}"
+					{@attach menuKeyboard({
+						onClose: () => (recipeMenu = null),
+						trigger: () => document.querySelector<HTMLElement>(`[data-recipe-menu="${CSS.escape(id)}"]`)
+					})}
+				>
+					{#each recipeMenu.items as item (item.id)}
+						{@const ItemIcon = item.icon}
+						{#if item.dividerAbove}<div class="pp-recipe-menu-rule" aria-hidden="true"></div>{/if}
+						<button
+							class={['pp-recipe-menu-item', { 'is-danger': item.danger }]}
+							role="menuitem"
+							onclick={() => pickRecipeMenu(item)}
+						>
+							{#if typeof ItemIcon === 'string'}<Icon cls={ItemIcon} aria-hidden="true" />{:else}<ItemIcon aria-hidden="true" />{/if}
+							<span class="pp-recipe-menu-text">
+								<span>{item.label}</span>
+								{#if item.sub}<span class="pp-recipe-menu-sub">{item.sub}</span>{/if}
+							</span>
+						</button>
+					{/each}
+				</div>
+			{/if}
+		</div>
+	</div>
+{/snippet}
 
 {#if methodDialog}
 	<CustomMethodDialog
 		editing={methodDialog === 'new' ? null : methodDialog}
 		onSave={() => methodDialog = null}
 		onClose={() => methodDialog = null}
+	/>
+{/if}
+
+{#if newSheet}
+	<NewRecipeSheet
+		onPick={(doc) => {
+			newSheet = false;
+			docEditing = { doc, isNew: true };
+		}}
+		onClose={() => (newSheet = false)}
+	/>
+{/if}
+
+{#if docEditing}
+	{#key docEditing.doc.id}
+		<RecipeDocEditor doc={docEditing.doc} isNew={docEditing.isNew} onClose={() => (docEditing = null)} />
+	{/key}
+{/if}
+
+{#if docSharing}
+	<RecipeShareSheet doc={docSharing} onClose={() => (docSharing = null)} />
+{/if}
+
+{#if recipeImport}
+	<RecipeImportSheet
+		text={recipeImport.text}
+		fileName={recipeImport.fileName}
+		onImported={(doc) => (docEditing = { doc, isNew: false })}
+		onClose={() => (recipeImport = null)}
 	/>
 {/if}
 
@@ -1315,15 +1559,8 @@
 		border-top: 1px solid rgba(var(--tint-rgb), 0.05);
 	}
 	/* Recipes only (`?filter=recipes`): the note that says so, and its way out. */
-	.pp-only {
-		display: flex;
-		align-items: center;
-		flex-wrap: wrap;
-		gap: 12px;
+	.pp-sections {
 		padding: 0 var(--page-pad-x) 12px;
-		color: var(--fg-muted);
-		font-family: var(--font-sans);
-		font-size: 13px;
 	}
 	.pp-recipes-only {
 		border-top: 0;
@@ -1354,6 +1591,15 @@
 		border: 1px solid rgba(var(--tint-rgb), 0.1);
 		border-radius: var(--radius-md);
 		padding: 14px 16px;
+	}
+	.pp-recipe-head {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+	}
+	.pp-recipe-titles {
+		flex: 1;
+		min-width: 0;
 	}
 	.pp-recipe-top {
 		display: flex;
@@ -1405,30 +1651,103 @@
 		text-underline-offset: 2px;
 		cursor: pointer;
 	}
-	.pp-recipe-btn {
-		background: rgba(var(--tint-rgb), 0.04);
-		border: 1px solid rgba(var(--tint-rgb), 0.1);
-		color: var(--fg-1);
+	.pp-recipe-method {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
 		font-family: var(--font-sans);
-		font-size: 12px;
-		font-weight: 500;
-		padding: 6px 11px;
+		font-size: 11px;
+		font-weight: 600;
+		letter-spacing: var(--track-allcaps);
+		text-transform: uppercase;
+		color: var(--fg-muted);
+	}
+	.pp-recipe-brew {
+		flex: 1;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		gap: 8px;
+		min-height: 40px;
+		border: 0;
 		border-radius: var(--radius-pill);
+		background: var(--copper-500);
+		color: var(--fg-on-accent);
+		font-family: var(--font-sans);
+		font-size: 14px;
+		font-weight: 600;
 		cursor: pointer;
 	}
-	.pp-recipe-btn:hover {
-		background: rgba(var(--tint-rgb), 0.08);
+	.pp-recipe-brew:hover {
+		background: var(--copper-600);
 	}
-	.pp-recipe-del {
+	.pp-recipe-more {
+		position: relative;
 		margin-left: auto;
+	}
+	.pp-recipe-more-btn {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 40px;
+		height: 40px;
+		border: 0;
+		border-radius: 50%;
+		background: rgba(var(--tint-rgb), 0.08);
+		color: var(--fg-1);
+		font-size: 18px;
+		cursor: pointer;
+	}
+	.pp-recipe-more-btn:hover {
+		background: rgba(var(--tint-rgb), 0.14);
+	}
+	.pp-recipe-menu {
+		position: absolute;
+		top: calc(100% + 6px);
+		right: 0;
+		z-index: 60;
+		min-width: 240px;
+		background: var(--bg-page);
+		border: 1px solid rgba(var(--tint-rgb), 0.14);
+		border-radius: var(--radius-md);
+		padding: 6px;
+		box-shadow: var(--shadow-lg);
+	}
+	.pp-recipe-menu-item {
+		display: flex;
+		gap: 10px;
+		align-items: flex-start;
+		width: 100%;
+		text-align: left;
 		background: transparent;
 		border: 0;
-		color: var(--fg-muted);
+		padding: 8px;
+		border-radius: var(--radius-sm);
+		color: var(--fg-1);
+		font: inherit;
+		font-size: 13px;
 		cursor: pointer;
-		padding: 4px;
 	}
-	.pp-recipe-del:hover {
+	.pp-recipe-menu-item:hover,
+	.pp-recipe-menu-item:focus-visible {
+		background: rgba(var(--tint-rgb), 0.06);
+	}
+	.pp-recipe-menu-item.is-danger {
 		color: var(--danger);
+	}
+	.pp-recipe-menu-text {
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+	}
+	.pp-recipe-menu-sub {
+		font-size: 11px;
+		color: var(--fg-muted);
+	}
+	.pp-recipe-menu-rule {
+		height: 1px;
+		margin: 4px 0;
+		background: rgba(var(--tint-rgb), 0.1);
 	}
 	.pp-methods {
 		display: flex;
@@ -1520,11 +1839,6 @@
 	}
 	.pp-recipe-card.is-hidden {
 		opacity: 0.6;
-	}
-	.pp-recipe-btn-quiet {
-		margin-left: auto;
-		background: transparent;
-		color: var(--fg-3);
 	}
 	.pp-recipes-empty {
 		padding: 26px 0 8px;
@@ -1621,12 +1935,12 @@
 		}
 		.pp-recipes :global(.pp-btn),
 		.pp-link,
-		.pp-recipe-btn,
-		.pp-recipe-del {
+		.pp-recipe-brew {
 			min-height: 44px;
 		}
-		.pp-recipe-del {
-			min-width: 44px;
+		.pp-recipe-more-btn {
+			width: 44px;
+			height: 44px;
 		}
 	}
 </style>

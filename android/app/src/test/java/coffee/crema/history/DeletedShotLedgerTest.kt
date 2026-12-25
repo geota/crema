@@ -15,6 +15,19 @@ class DeletedShotLedgerTest {
     }
 
     @Test
+    fun `an entry with an id keeps the exact time, one per shot (#1013)`() {
+        val l = recordDeletedShots(
+            emptyList(),
+            listOf(DeletingShot(1_700_000_000_100, "Kenya", shotId = "shot-a"), DeletingShot(1_700_000_000_900, " kenya ", shotId = "shot-b")),
+            9,
+        )
+        assertEquals(
+            listOf(DeletedShot(1_700_000_000_900, "kenya", 9, shotId = "shot-b"), DeletedShot(1_700_000_000_100, "kenya", 9, shotId = "shot-a")),
+            l,
+        )
+    }
+
+    @Test
     fun `the cap trims the oldest deletes`() {
         val full = (0 until 5000).map { DeletedShot(it * 1000L, "", it.toLong()) }
         val l = recordDeletedShots(full, listOf(DeletingShot(99_999_000, "new")), 1_000_000)

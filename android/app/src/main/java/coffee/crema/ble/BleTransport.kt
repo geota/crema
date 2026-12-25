@@ -1,7 +1,9 @@
 package coffee.crema.ble
 
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 /**
@@ -161,6 +163,45 @@ interface BleTransport {
 
     /** Disconnect [device] and release its GATT resources. Idempotent. */
     suspend fun disconnect(device: DeviceHandle)
+
+    /**
+     * The transport that carries a link started now: this one, or for a
+     * transport that switches between radios (the LAN proxy) the one in
+     * effect. A late cleanup uses it, so it can't reach a transport switched
+     * in since with a handle that isn't its own.
+     */
+    fun boundTransport(): BleTransport = this
+
+    /**
+     * Run one link attempt — connect, discovery and notification setup —
+     * once [request] may have the radio ([LinkScheduler]: one attempt at a
+     * time, a sighting first, the scan paused). If the attempt fails or is
+     * cancelled after it started, [release] closes what it left open before
+     * the radio is handed on; one that only waited closes nothing. Throws
+     * [DeviceNotSeenException] when a sighted attempt's device never
+     * advertised. The default (no shared radio to schedule: replay / LAN
+     * proxy) runs it at once, after [awaitAdvertisement] for a sighted one.
+     */
+    suspend fun <T> admit(request: LinkRequest, release: suspend () -> Unit, block: suspend () -> T): T {
+        val admission = request.admission
+        if (admission is Admission.Sighted && !awaitAdvertisement(request.device, admission.waitMs)) {
+            throw DeviceNotSeenException(request.address, admission.waitMs)
+        }
+        try {
+            return block()
+        } catch (t: Throwable) {
+            withContext(NonCancellable) { runCatching { release() } }
+            throw t
+        }
+    }
+
+    /** The app came to the front or left it: the scan runs fast in front,
+     *  balanced behind ([LinkScheduler]). */
+    fun setAppForeground(foreground: Boolean) {}
+
+    /** A shot started or ended: the dose scale and the grinder wait to
+     *  connect while one runs ([LinkScheduler]). */
+    fun setShotActive(active: Boolean) {}
 
     /**
      * The live connection state of [device]. A [StateFlow]; safe to use for UI
@@ -335,3 +376,11 @@ enum class BleWriteType {
  */
 internal fun writeTypeFor(withoutResponse: Boolean): BleWriteType =
     if (withoutResponse) BleWriteType.WITHOUT_RESPONSE else BleWriteType.DEFAULT
+
+/**
+ * A link that did not come up: a connect nobody answered, a service discovery
+ * that timed out or lost the link. An [java.io.IOException], never a
+ * cancellation, so the managers' reconnect supervisors back off and retry
+ * rather than end the session (see [isOwnCancellation]).
+ */
+open class BleLinkException(message: String, cause: Throwable? = null) : java.io.IOException(message, cause)

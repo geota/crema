@@ -4,6 +4,8 @@ import coffee.crema.beans.sortKeys
 import coffee.crema.core.ListKind
 import coffee.crema.core.PickerItem
 import coffee.crema.core.PickerRankInput
+import coffee.crema.core.ProfileChooserQuery
+import coffee.crema.core.ProfileChooserView
 import coffee.crema.core.ProfileLibraryQuery
 import coffee.crema.core.ProfileLibraryView
 import coffee.crema.core.ProfileRow
@@ -13,14 +15,17 @@ import coffee.crema.core.SortKeyList
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
+import coffee.crema.core.profileChooserViewJson as coreProfileChooserView
 import coffee.crema.core.profileLibraryViewJson as coreProfileLibraryView
+import coffee.crema.core.profileSubline as coreProfileSubline
 import coffee.crema.core.rankForPickerJson as coreRankForPicker
 
 /*
  * The profile library and the Brew profile pickers, decided by the core
  * (#623, `de1_domain::profile_view`), the same rules web draws: the tablet
  * (ProfilesScreen) and phone (PhoneProfilesScreen) render [profileLibraryView]
- * and the pickers [rankProfilesForPicker]. Recent (newest first) is the
+ * and the pickers [rankProfilesForPicker], and the recipe Shot step's chooser
+ * [profileChooserView]. Recent (newest first) is the
  * default sort ([profileSortKeys]). This file only maps the Kotlin profile
  * model to the core's rows and back.
  */
@@ -116,3 +121,31 @@ fun rankProfilesForPicker(
     val byId = profiles.associateBy { it.id }
     ids.mapNotNull { byId[it] }
 }.getOrDefault(profiles)
+
+/**
+ * The recipe Shot step's profile chooser (the core's `profile_chooser_view`):
+ * Used lately, the rows and one row of chips for [chip] (`recent`, `pinned`,
+ * a facet id, or null for all), the search [text] and the step's profile
+ * [selectedId]. Hidden built-ins stay out. A failed core call shows the
+ * visible profiles as they come, with no chips.
+ */
+fun profileChooserView(
+    profiles: List<CremaProfile>,
+    hiddenProfileIds: Set<String>,
+    lastUsed: Map<String, Long>,
+    chip: String?,
+    text: String,
+    selectedId: String?,
+    core: (String) -> String = ::coreProfileChooserView,
+): ProfileChooserView = runCatching {
+    val rows = viewJson.encodeToString(ListSerializer(ProfileRow.serializer()), profiles.map { it.toRow(lastUsed[it.id]) })
+    val hidden = viewJson.encodeToString(ListSerializer(String.serializer()), hiddenProfileIds.toList())
+    val q = viewJson.encodeToString(ProfileChooserQuery.serializer(), ProfileChooserQuery(chip, text, selectedId))
+    viewJson.decodeFromString(ProfileChooserView.serializer(), core("""{"profiles":$rows,"hiddenIds":$hidden,"query":$q}"""))
+}.getOrElse {
+    ProfileChooserView(recentIds = emptyList(), ids = profiles.filter { it.id !in hiddenProfileIds }.map { it.id }, chips = emptyList())
+}
+
+/** A chooser row's second line: the author and the drink, e.g. "Decent · Espresso" (the core's). */
+val CremaProfile.subline: String
+    get() = runCatching { coreProfileSubline(author, beverageType) }.getOrDefault(author)

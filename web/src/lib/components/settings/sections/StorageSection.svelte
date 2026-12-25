@@ -15,8 +15,11 @@
 	import StButton from '../StButton.svelte';
 	import { storagePersisted } from '#lib/history/storage-persist.svelte.js';
 	import { retryMigrationSoon } from '#lib/history/store-marker.js';
-	import { choiceDialog, confirmAction, confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
-	import { freeUpPlan, rowBytes } from '#lib/history/free-up.js';
+	import { confirmAction, confirmActionWith, confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
+	import { confirmText, plural } from '#lib/components/shared/confirm-copy.js';
+	import { backUpLabel } from '#lib/restore/flow.js';
+	import { BackupDestination } from '#lib/core/crema-core.js';
+	import { freeUpPlan } from '#lib/history/free-up.js';
 	import { HISTORY_DESIGN_SIZE } from '#lib/history/storage-watch.svelte.js';
 	import { getHistoryStore } from '#lib/history/index.js';
 	import { describeBackup, describeBackupGaps, exportBackup, lastBackupAt, noteBackupMade } from '#lib/backup/index.js';
@@ -105,15 +108,13 @@
 	};
 	let freeBefore = $state(isoDay(Date.now() - 365 * 24 * 3_600_000));
 	let freeNote = $state<string | null>(null);
-	const rowBytesOf = (id: string) => {
-		const row = history.get(id);
-		return row ? rowBytes(row) : 0;
-	};
 	let freeing = $state(false);
 
 	/**
-	 * Free up space: the shots older than the date, pinned ones kept. It offers
-	 * a backup, then says how many and about how much before it deletes.
+	 * Free up space: the shots older than the date, pinned ones kept. One
+	 * dialog says how many and about how much, with Back up first inside it
+	 * (on by default); a backup that doesn't finish deletes nothing, and only
+	 * what it holds whole goes.
 	 */
 	async function freeUp(): Promise<void> {
 		if (freeing || !history.loaded) return;
@@ -145,17 +146,35 @@
 		}
 		try {
 			const lastAt = lastBackupAt();
-			const backUpFirst = await choiceDialog({
-				title: 'Back up first?',
-				message: `A backup keeps the shots this deletes, with their curves. Last backup: ${lastAt ? new Date(lastAt).toLocaleString() : 'never'}.`,
-				primaryLabel: 'Back up first',
-				secondaryLabel: 'Continue without'
+			const n = plan.ids.length;
+			const text = (backUp: boolean) =>
+				confirmText({
+					type: 'freeUpSpace',
+					content: { shots: n, before: day, size: formatBytes(plan.bytes), pinnedKept: plan.pinnedKept, backUp }
+				});
+			// One dialog (X44): the backup is a choice inside it, and Cancel is always there.
+			const answer = await confirmActionWith({ type: 'freeUpSpace' }, {
+				title: text(true).title,
+				message: text(true).message,
+				choices: [
+					{
+						id: 'backup',
+						label: `Back up first · last backup: ${lastAt ? new Date(lastAt).toLocaleString() : 'never'}`,
+						kind: 'chips',
+						options: [
+							{ value: 'yes', label: backUpLabel(BackupDestination.File) },
+							{ value: 'no', label: 'Don’t back up' }
+						],
+						value: 'yes'
+					}
+				],
+				confirmLabel: (v) => text(v.backup !== 'no').confirmLabel
 			});
-			if (backUpFirst === null) return;
+			if (answer == null) return;
 			let ids = plan.ids;
 			let backedUp = '';
 			let notInBackup = '';
-			if (backUpFirst === 'primary') {
+			if (answer.backup !== 'no') {
 				freeNote = 'Building backup…';
 				const made = await exportBackup().catch(() => null);
 				if (!made) {
@@ -166,13 +185,11 @@
 				backedUp = `Backed up — ${describeBackup(made)}.${describeBackupGaps(made)}`;
 				freeNote = backedUp;
 				// Only what the backup holds whole may go (#437 B1): a shot it left
-				// out, or wrote without its curve, stays. The portable cut only
-				// counts active-group omissions, so in that case no delete is safe.
+				// out, or wrote without its curve, stays.
 				const omittedShots = (made.omitted ?? []).filter((o) => o.kind === 'shot');
 				const noCurveIds = made.noCurveIds ?? [];
 				if (
 					(made.missing ?? []).includes('shot history') ||
-					(made.omittedActive ?? 0) > 0 ||
 					omittedShots.some((o) => !o.id) ||
 					(made.noCurves ?? 0) > noCurveIds.length
 				) {
@@ -190,18 +207,6 @@
 					return;
 				}
 			}
-			const n = ids.length;
-			const kept =
-				(plan.pinnedKept > 0 ? ` ${plan.pinnedKept} pinned shot${plan.pinnedKept === 1 ? '' : 's'} older than that stay.` : '') +
-				notInBackup;
-			const ok = await confirmAction({ type: 'freeUpSpace' }, {
-				title: 'Free up space',
-				message:
-					`Delete ${n.toLocaleString()} shot${n === 1 ? '' : 's'} older than ${day} from this device, about ${formatBytes(n === plan.ids.length ? plan.bytes : ids.reduce((b, id) => b + rowBytesOf(id), 0))}?${kept} ` +
-					'Copies on Visualizer stay there and won’t come back with a sync. Bag weights don’t change. This can’t be undone.',
-				confirmLabel: `Delete ${n.toLocaleString()} shot${n === 1 ? '' : 's'}`,
-			});
-			if (!ok) return;
 			const { removed, skipped } = await history.freeUpSpace(ids);
 			freeNote =
 				(backedUp ? `${backedUp} ` : '') +
@@ -280,12 +285,7 @@
 		const doomed = await capturesOverLimit(history, choice);
 		if (doomed.length > 0) {
 			const n = doomed.length;
-			const ok = await confirmAction({ type: 'deleteCaptures' }, {
-				message:
-					`This deletes the raw captures of ${n} older shot${n === 1 ? '' : 's'} now. ` +
-					"Raw captures can't be rebuilt; the shots and their curves stay. Pinned shots keep theirs.",
-				confirmLabel: 'Delete captures',
-			});
+			const ok = await confirmAction({ type: 'deleteCaptures' }, confirmText({ type: 'deleteCaptures', content: n }));
 			if (!ok) return;
 		}
 		writeCaptureKeep(choice);

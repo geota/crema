@@ -23,6 +23,13 @@ fun BrewDateEditor(
     completedAtMs: Long,
     onCommit: (Long) -> Unit,
     modifier: Modifier = Modifier,
+    /**
+     * Told when the field takes a refused date (true) and when a good one
+     * replaces it (false): shot detail's Save stays off meanwhile, so an
+     * earlier good date in the draft isn't saved under the refused one
+     * (PR #1014 review 11).
+     */
+    onRefused: ((Boolean) -> Unit)? = null,
 ) {
     var refused by remember(completedAtMs) { mutableStateOf<Long?>(null) }
     val error = refused?.let { brewDateError(it, System.currentTimeMillis()) }
@@ -33,6 +40,7 @@ fun BrewDateEditor(
                 if (picked == null) return@CremaDateTimeField
                 if (brewDateError(picked, System.currentTimeMillis()) != null) {
                     refused = picked
+                    onRefused?.invoke(true)
                 } else {
                     refused = null
                     onCommit(picked)

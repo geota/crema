@@ -126,6 +126,57 @@ pub const fn has_cup_warmer(raw: u32) -> bool {
     is_bengle_model(raw)
 }
 
+/// The largest raw [`MmrRegister::TargetMilkTemp`] value, 85.0 °C: the
+/// firmware's range is `0..=850` (de1app `de1_comms.tcl:1580-1582`; decaid
+/// `bengle_mmr.dart:177`, `max: 850`).
+pub const TARGET_MILK_TEMP_MAX_RAW: u32 = 850;
+
+/// Encode a milk-probe stop target in °C as the raw
+/// [`MmrRegister::TargetMilkTemp`] word: `round(°C × 10)`, clamped to
+/// `0..=850`. A target that rounds to `0` disables the stop.
+///
+/// The rounding and clamp are de1app's `set_target_milk_temp`
+/// (`de1_comms.tcl:1580-1582`: `int(round($temp_c * 10))`, then `< 0` → 0,
+/// `> 850` → 850) and decaid's `writeMmrScaled` (`unified_de1.dart:770-774`:
+/// `(value * 10).round()` clamped to `min..max`). Both round half away from
+/// zero, as [`f32::round`] does. A non-finite input encodes `0`, so a bad
+/// value can only disable the firmware stop, never set a wrong one.
+///
+/// The word goes out little-endian in the MMR payload ([`write_request`]);
+/// 65.0 °C is `04 80 38 A8 8A 02 00 00` (decaid
+/// `bengle_steam_stop_test.dart:25-43`).
+#[must_use]
+pub fn target_milk_temp_raw(celsius: f32) -> u32 {
+    if !celsius.is_finite() {
+        return 0;
+    }
+    let tenths = (celsius * 10.0).round();
+    if tenths <= 0.0 {
+        0
+    } else if tenths >= 850.0 {
+        TARGET_MILK_TEMP_MAX_RAW
+    } else {
+        // `tenths` is a whole number in `1..850` here, so the cast is exact.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let raw = tenths as u32;
+        raw
+    }
+}
+
+/// Decode a raw [`MmrRegister::TargetMilkTemp`] word read back from the
+/// firmware: `Some(°C)` (raw × 0.1, decaid `readScale: 0.1`), or `None` when
+/// the stop is disabled (raw `0`, de1app `de1_comms.tcl:1573`, "0
+/// disables") or the word is above the firmware's `0..=850` range, so is no
+/// target Crema could have written.
+#[must_use]
+pub fn target_milk_temp_from_raw(raw: u32) -> Option<f32> {
+    if raw == 0 || raw > TARGET_MILK_TEMP_MAX_RAW {
+        return None;
+    }
+    // `raw` is in `1..=850`, so it fits a u16 and converts to f32 exactly.
+    u16::try_from(raw).ok().map(|r| f32::from(r) / 10.0)
+}
+
 /// A decoded `ReadFromMMR` reply: the address echoed back and its data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MmrReadReply {
@@ -270,6 +321,14 @@ pub enum MmrRegister {
     /// (`de1_comms.tcl:1508`, `:1546`, `8038C8`), decaid
     /// `BengleMmr.scheduleControl` (`bengle_mmr.dart:95-102`).
     ScheduleControl,
+    /// The milk-probe steam stop target, °C × 10, `0..=850`; `0` disables
+    /// the stop (Bengle models only). With the wired probe in, the firmware
+    /// ends steam itself when the milk reaches it. de1app
+    /// `set_target_milk_temp` (`de1_comms.tcl:1573-1585`, `8038A8`), decaid
+    /// `BengleSteamMmr.targetMilkTemp` (`bengle_mmr.dart:171-181`, readScale
+    /// 0.1, writeScale 10, min 0, max 850). Encode and decode with
+    /// [`target_milk_temp_raw`] and [`target_milk_temp_from_raw`].
+    TargetMilkTemp,
 }
 
 impl MmrRegister {
@@ -306,6 +365,7 @@ impl MmrRegister {
             MmrRegister::SetLocalTimeOfWeek => 0x80_38C0,
             MmrRegister::ScheduleEntry => 0x80_38C4,
             MmrRegister::ScheduleControl => 0x80_38C8,
+            MmrRegister::TargetMilkTemp => 0x80_38A8,
         }
     }
 
@@ -333,7 +393,8 @@ impl MmrRegister {
             | MmrRegister::FlushFlowRate
             | MmrRegister::FlushTemp
             | MmrRegister::FlushTimeout
-            | MmrRegister::HeaterUp2Timeout => 0.1,
+            | MmrRegister::HeaterUp2Timeout
+            | MmrRegister::TargetMilkTemp => 0.1,
 
             // ×0.01 — steam flow / steam-high-flow-start.
             MmrRegister::SteamFlow | MmrRegister::SteamHighFlowStart => 0.01,
@@ -369,7 +430,7 @@ impl MmrRegister {
     /// [`from_address`](Self::from_address) and a useful read-set for callers
     /// that want to poll the whole diagnostic window. Order is not significant;
     /// the `all_covers_every_variant` test pins this list to the enum.
-    pub const ALL: [MmrRegister; 30] = [
+    pub const ALL: [MmrRegister; 31] = [
         MmrRegister::CpuBoardVersion,
         MmrRegister::MachineModel,
         MmrRegister::FirmwareVersion,
@@ -400,6 +461,7 @@ impl MmrRegister {
         MmrRegister::SetLocalTimeOfWeek,
         MmrRegister::ScheduleEntry,
         MmrRegister::ScheduleControl,
+        MmrRegister::TargetMilkTemp,
     ];
 
     /// The register at the raw 24-bit MMR `address`, or `None` if `address` is
@@ -490,6 +552,9 @@ mod tests {
         assert_eq!(MmrRegister::SetLocalTimeOfWeek.address(), 0x80_38C0);
         assert_eq!(MmrRegister::ScheduleEntry.address(), 0x80_38C4);
         assert_eq!(MmrRegister::ScheduleControl.address(), 0x80_38C8);
+        // The Bengle milk-probe stop: de1app `de1_comms.tcl:1585`, decaid
+        // `bengle_mmr.dart:172`.
+        assert_eq!(MmrRegister::TargetMilkTemp.address(), 0x80_38A8);
     }
 
     #[test]
@@ -551,7 +616,8 @@ mod tests {
                 | MmrRegister::InactivitySleepTimeout
                 | MmrRegister::SetLocalTimeOfWeek
                 | MmrRegister::ScheduleEntry
-                | MmrRegister::ScheduleControl => covers(reg),
+                | MmrRegister::ScheduleControl
+                | MmrRegister::TargetMilkTemp => covers(reg),
             }
         }
         // No two variants share an address, so `ALL` has no duplicates.
@@ -577,6 +643,7 @@ mod tests {
             (MmrRegister::FlushTemp, 0.1),
             (MmrRegister::FlushTimeout, 0.1),
             (MmrRegister::HeaterUp2Timeout, 0.1),
+            (MmrRegister::TargetMilkTemp, 0.1),
             (MmrRegister::SteamFlow, 0.01),
             (MmrRegister::SteamHighFlowStart, 0.01),
             (MmrRegister::CalibrationFlowMultiplier, 0.001),
@@ -652,5 +719,108 @@ mod tests {
         assert!(!has_cup_warmer(127));
         assert!(has_cup_warmer(128));
         assert!(has_cup_warmer(130));
+    }
+
+    mod target_milk_temp {
+        use super::*;
+
+        #[test]
+        fn encodes_degrees_times_ten() {
+            // decaid `bengle_steam_stop_test.dart:25-43`: 65.0 °C -> 650.
+            assert_eq!(target_milk_temp_raw(65.0), 650);
+            assert_eq!(target_milk_temp_raw(60.0), 600);
+            assert_eq!(target_milk_temp_raw(55.5), 555);
+            assert_eq!(target_milk_temp_raw(30.0), 300);
+        }
+
+        #[test]
+        fn decaids_write_vector_byte_for_byte() {
+            // decaid `bengle_steam_stop_test.dart:33-42`: the MMR write for
+            // 65.0 °C starts `04 80 38 A8 8A 02 00 00`.
+            let raw = target_milk_temp_raw(65.0);
+            let packet = write_request(MmrRegister::TargetMilkTemp.address(), &raw.to_le_bytes());
+            assert_eq!(
+                &packet[..8],
+                &[0x04, 0x80, 0x38, 0xA8, 0x8A, 0x02, 0x00, 0x00]
+            );
+            assert_eq!(&packet[8..], &[0u8; 12]);
+        }
+
+        #[test]
+        fn rounds_half_away_from_zero_like_de1app_and_decaid() {
+            // Tcl `round()` and Dart `.round()` both round half away from zero.
+            assert_eq!(target_milk_temp_raw(60.04), 600);
+            assert_eq!(target_milk_temp_raw(60.06), 601);
+            assert_eq!(target_milk_temp_raw(0.25), 3);
+            assert_eq!(target_milk_temp_raw(0.04), 0);
+        }
+
+        #[test]
+        fn clamps_to_the_firmware_range() {
+            // decaid `bengle_steam_stop_test.dart:49-57`: 120 -> 850, -5 -> 0.
+            assert_eq!(target_milk_temp_raw(120.0), 850);
+            assert_eq!(target_milk_temp_raw(85.0), 850);
+            assert_eq!(target_milk_temp_raw(84.9), 849);
+            assert_eq!(target_milk_temp_raw(-5.0), 0);
+            assert_eq!(target_milk_temp_raw(0.0), 0);
+            assert_eq!(target_milk_temp_raw(f32::MAX), 850);
+            assert_eq!(target_milk_temp_raw(f32::MIN), 0);
+        }
+
+        #[test]
+        fn a_non_finite_target_disables_the_stop() {
+            assert_eq!(target_milk_temp_raw(f32::NAN), 0);
+            assert_eq!(target_milk_temp_raw(f32::INFINITY), 0);
+            assert_eq!(target_milk_temp_raw(f32::NEG_INFINITY), 0);
+        }
+
+        #[test]
+        fn decodes_a_read_back() {
+            // decaid reads 650 back as 65.0, 850 as 85.0, 0 as 0.
+            assert_eq!(target_milk_temp_from_raw(650), Some(65.0));
+            assert_eq!(target_milk_temp_from_raw(850), Some(85.0));
+            assert_eq!(target_milk_temp_from_raw(1), Some(0.1));
+            assert_eq!(target_milk_temp_from_raw(0), None);
+            assert_eq!(target_milk_temp_from_raw(851), None);
+            assert_eq!(target_milk_temp_from_raw(u32::MAX), None);
+        }
+
+        #[test]
+        fn every_raw_in_range_round_trips() {
+            for raw in 1..=TARGET_MILK_TEMP_MAX_RAW {
+                let c = target_milk_temp_from_raw(raw).unwrap();
+                assert_eq!(target_milk_temp_raw(c), raw, "raw {raw} via {c} °C");
+            }
+            assert_eq!(target_milk_temp_raw(0.0), 0);
+            assert_eq!(target_milk_temp_from_raw(0), None);
+        }
+
+        #[test]
+        fn every_tenth_in_range_round_trips() {
+            // 30.0 ..= 85.0 °C, Streamline's editable range (`skin.tcl:2076`),
+            // and the whole 0.1 ..= 85.0 range the firmware accepts.
+            for tenths in 1..=850u16 {
+                let c = f32::from(tenths) / 10.0;
+                let raw = target_milk_temp_raw(c);
+                assert_eq!(raw, u32::from(tenths));
+                assert_eq!(target_milk_temp_from_raw(raw), Some(c));
+            }
+        }
+
+        #[test]
+        fn read_reply_word_decodes_little_endian() {
+            let mut packet = [0u8; MMR_PACKET_LEN];
+            packet[1..4].copy_from_slice(&[0x80, 0x38, 0xA8]);
+            packet[4..8].copy_from_slice(&[0x58, 0x02, 0x00, 0x00]); // 600
+            let reply = MmrReadReply::decode(&packet).unwrap();
+            assert_eq!(
+                MmrRegister::from_address(reply.address),
+                Some(MmrRegister::TargetMilkTemp)
+            );
+            assert_eq!(
+                reply.word(0).and_then(target_milk_temp_from_raw),
+                Some(60.0)
+            );
+        }
     }
 }

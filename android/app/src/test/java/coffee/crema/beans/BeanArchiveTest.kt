@@ -231,7 +231,7 @@ class BeanArchiveTest {
         val error = assertFailsWith<coffee.crema.persist.ImportTooLargeException> {
             readArchive("library.zip", zip, 1, maxZipEntries = 1)
         }
-        assertEquals("The archive has more than 1 files to import.", error.message)
+        assertEquals("The archive lists more than 1 files and folders, too many to import.", error.message)
     }
 
     @Test

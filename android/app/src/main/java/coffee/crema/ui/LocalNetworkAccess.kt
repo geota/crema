@@ -49,9 +49,9 @@ enum class LocalNetworkAccess {
 /** The snackbar after a refusal. */
 internal fun localNetworkDeniedMessage(access: LocalNetworkAccess): String = when (access) {
     LocalNetworkAccess.BLOCKED ->
-        "Local network access is off for Crema. Allow Nearby devices for Crema in Settings to use the hub and remotes."
+        "Local network access is off for Crema. Allow Nearby devices for Crema in Settings to use the hub, remotes and home automation."
     else ->
-        "Crema needs local network access to reach other Crema devices on your Wi-Fi. Try again to allow it."
+        "Crema needs local network access to reach other devices on your Wi-Fi. Try again to allow it."
 }
 
 /** The picker row's title while access is missing. */

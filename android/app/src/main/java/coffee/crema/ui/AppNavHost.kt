@@ -115,7 +115,7 @@ fun AppNavHost(
 }
 
 /** A tab replaces the last one; anything else is pushed. */
-private fun navigateTo(nav: androidx.navigation.NavHostController, dest: String, railRoutes: Set<String>) {
+internal fun navigateTo(nav: androidx.navigation.NavHostController, dest: String, railRoutes: Set<String>) {
     nav.navigate(dest) {
         launchSingleTop = true
         if (NavRestore.baseRoute(dest) in railRoutes) {

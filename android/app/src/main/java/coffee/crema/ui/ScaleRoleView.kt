@@ -24,7 +24,7 @@ internal data class ScaleRoleView(
 internal fun MainUiState.scaleRoleView(role: ScaleRole): ScaleRoleView {
     val cup = role == ScaleRole.Cup
     val kind = if (cup) "Brew scale" else "Dose scale"
-    val remote = proxyRole == "secondary"
+    val remote = multiDevice.proxyRole == "secondary"
     val link = if (cup) scaleState else doseScale.link
     val reconnecting = if (cup) scaleReconnecting else doseScale.reconnecting
     val address = if (remote) null else if (cup) rememberedScaleAddress else doseScale.rememberedAddress
@@ -39,7 +39,10 @@ internal fun MainUiState.scaleRoleView(role: ScaleRole): ScaleRoleView {
         else -> scaleLabel(name, address)
     }
     val idle = scaleAssignmentIdle()
-    val canAssign = !remote && address != null && !busy
+    // Forget and Choose another stay offered while a connect or reconnect is
+    // under way: a scale that never comes back must not hide them (owner
+    // report 2026-12-11). Either one cancels the attempt first.
+    val canAssign = !remote && address != null
     return ScaleRoleView(
         title = if (remote) "$kind · Hub" else kind,
         identity = identity,
@@ -58,7 +61,8 @@ internal fun MainUiState.scaleRoleView(role: ScaleRole): ScaleRoleView {
         },
         linkActionEnabled = (!remote || cup) && (localConnected || busy || remote || (bluetoothOn && (address != null || idle))),
         linkActive = localConnected || busy,
-        showRetry = reconnecting && cup && !remote,
+        // Both roles, from the first attempt: a retry abandons a stuck one.
+        showRetry = !remote && address != null && busy,
         showAssignmentActions = canAssign,
         canChooseAnother = canAssign && idle && bluetoothOn,
         canForget = canAssign && idle,

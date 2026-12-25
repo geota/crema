@@ -110,6 +110,10 @@ class ScaleBleManager(
     private val faults: coffee.crema.faults.FaultInjector = coffee.crema.faults.NoFaults,
     /** The core slot this scale feeds: the cup scale, or the dose scale (#665). */
     val slot: ScaleSlot = ScaleSlot.CUP,
+    /** One direct connect + discovery, at most (tests shorten it). */
+    private val connectAttemptTimeoutMs: Long = CONNECT_ATTEMPT_TIMEOUT_MS,
+    /** Releases per address, shared with the other scale role's manager. */
+    private val releases: AddressReleases = AddressReleases.Shared,
 ) {
     enum class State { IDLE, SCANNING, CONNECTING, DISCOVERING, SUBSCRIBING, READY, DISCONNECTED }
 
@@ -239,10 +243,38 @@ class ScaleBleManager(
     /** The connect-and-reconnect supervisor loop; cancelled on [disconnect]. */
     private var sessionJob: Job? = null
 
-    /** Bumped by every [connect] so a replaced session's late `finally`
-     *  teardown can't clear its successor's state (see [De1BleManager]). */
+    /** Bumped by every [connect] and [disconnect]: the ownership token of
+     *  the session that may change this manager's link state. A replaced or
+     *  cancelled session's attempt can't publish a state, start a
+     *  subscription or tear down its successor (see [publish]). */
     @Volatile
     private var sessionGen = 0
+
+    /** Orders an attempt's state commits against [connect] / [disconnect]. */
+    private val ownerLock = Any()
+
+    /** The current session's claim on its address ([AddressReleases.claim]). */
+    @Volatile
+    private var linkClaim = 0L
+
+    /** The transport the current session's link runs on, for its cleanup. */
+    @Volatile
+    private var linkTransport: BleTransport = transport
+
+    /** Whether session [gen] still owns the link. */
+    private fun owns(gen: Int): Boolean = gen == sessionGen && !userInitiated
+
+    /** Publish [state] for session [gen] only while it owns the link. */
+    private fun publish(gen: Int, state: State): Boolean = synchronized(ownerLock) {
+        if (owns(gen)) _state.value = state
+        owns(gen)
+    }
+
+    /** End session [gen]'s attempt if it no longer owns the link: Cancel,
+     *  Forget or a newer connect took over while it ran. */
+    private fun requireOwner(gen: Int) {
+        if (!owns(gen)) throw CancellationException("Scale session $gen was replaced")
+    }
 
     /** Interrupts the session's backoff / lurk wait — see [kickReconnect]. */
     private val kicker = ReconnectKicker(nowMs = SystemClock::elapsedRealtime)
@@ -281,28 +313,98 @@ class ScaleBleManager(
      * scanner resolved from the advertisement; it is passed to
      * [CremaBridge.connectScale] to pick the codec.
      */
-    fun connect(device: BleTransport.DeviceHandle, advertisedName: String) {
+    fun connect(
+        device: BleTransport.DeviceHandle,
+        advertisedName: String,
+        /** The user's Retry: the first attempt is one short direct connect. */
+        userRetry: Boolean = false,
+    ) {
         if (heldForFirmwareFlash) {
             onStatus("Scale waits for the firmware update")
             return
         }
-        this.device = device
-        this.advertisedName = advertisedName
-        userInitiated = false
-        _state.value = State.CONNECTING
+        // A replaced session's cancelled attempt closes its GATT by address:
+        // the new one waits for that, and for any Disconnect's release.
+        val previous = sessionJob
+        val previousAddress = this.device?.address
+        previous?.cancel()
+        if (previous != null && previousAddress != null) releases.track(previousAddress, previous)
+        val bound = transport.boundTransport()
+        val gen = synchronized(ownerLock) {
+            this.device = device
+            this.advertisedName = advertisedName
+            linkTransport = bound
+            userInitiated = false
+            _state.value = State.CONNECTING
+            ++sessionGen
+        }
         onStatus("Connecting to scale…")
         // One supervisor coroutine owns connect → (drop → reconnect)*; a
         // user-initiated disconnect() cancels it.
-        sessionJob?.cancel()
-        val gen = ++sessionGen
-        sessionJob = scope.launch { session(device, advertisedName, gen) }
+        directNext = userRetry
+        urgentNext = userRetry
+        quickNext = true
+        advertMisses = 0
+        sessionJob = scope.launch {
+            releases.awaitReleased(device.address)
+            val claim = synchronized(ownerLock) {
+                requireOwner(gen)
+                releases.claim(device.address).also { linkClaim = it }
+            }
+            session(device, advertisedName, gen, Cleanup(claim, bound))
+        }
     }
 
-    /** Attempt a reconnect NOW — the scale twin of [De1BleManager.kickReconnect]. */
+    /** Attempt a reconnect NOW — the scale twin of [De1BleManager.kickReconnect].
+     *  A user's "Retry now" also abandons an attempt in flight for a fresh one
+     *  ([ReconnectKicker.retryNow]), and that attempt makes one short direct
+     *  connect ([LinkScheduler.USER_RETRY_MS]) without waiting for the scale
+     *  to advertise. Any other kick (the app came back, Bluetooth on, the
+     *  scale nearby) still waits for a sighting, but first in the radio's
+     *  queue and with the scan running fast. */
     fun kickReconnect(trigger: ReconnectTrigger): ReconnectKicker.Result {
-        if (userInitiated || !autoReconnectEnabled || heldForFirmwareFlash) return ReconnectKicker.Result.IGNORED_IDLE
-        return kicker.kick(trigger)
+        if (userInitiated || heldForFirmwareFlash) return ReconnectKicker.Result.IGNORED_IDLE
+        val userRetry = trigger == ReconnectTrigger.USER_RETRY
+        if (!autoReconnectEnabled && !userRetry) return ReconnectKicker.Result.IGNORED_IDLE
+        // Armed before the kick wakes the session, so the attempt it starts
+        // sees them; taken back if the kick did nothing.
+        // A kick also looks only briefly before trying the address, from a
+        // fresh miss count.
+        val was = Triple(directNext, urgentNext, quickNext)
+        val wasMisses = advertMisses
+        if (userRetry) directNext = true
+        urgentNext = true
+        quickNext = true
+        advertMisses = 0
+        val r = if (userRetry) kicker.retryNow(trigger) else kicker.kick(trigger)
+        if (r != ReconnectKicker.Result.KICKED && r != ReconnectKicker.Result.RESET_PENDING) {
+            directNext = was.first
+            urgentNext = was.second
+            quickNext = was.third
+            advertMisses = wasMisses
+        }
+        return r
     }
+
+    /** The user's Retry is pending: the next attempt that gets the radio is
+     *  one short direct connect. Cleared only once that attempt starts, so
+     *  an attempt cancelled while it waited (Retry abandons it) leaves it
+     *  for the one that replaces it. */
+    @Volatile
+    private var directNext = false
+
+    /** The next sighted attempt is a launch's or a kick's: it looks for
+     *  [QUICK_SIGHTING_WAIT_MS] only, then tries the address directly. */
+    @Volatile
+    private var quickNext = false
+
+    /** Sighted attempts in a row whose scale was never heard. */
+    @Volatile
+    private var advertMisses = 0
+
+    /** The next attempt was asked for (a kick): first in the radio's queue. */
+    @Volatile
+    private var urgentNext = false
 
     /**
      * Establish the scale link, then watch for drops and auto-reconnect (M0) —
@@ -311,9 +413,26 @@ class ScaleBleManager(
      * handle (re-identifying the codec each time), up to the shared
      * [reconnectingSession] cap.
      */
-    private suspend fun session(device: BleTransport.DeviceHandle, advertisedName: String, gen: Int) {
+    /** Where a session's late cleanup may act: its claim on the address and
+     *  the transport its link was started on. */
+    private class Cleanup(val claim: Long, val transport: BleTransport)
+
+    /** Close [device]'s link for [cleanup]'s session, unless a newer session
+     *  has claimed the address since. Never throws. */
+    private suspend fun releaseLink(device: BleTransport.DeviceHandle, cleanup: Cleanup) {
+        if (!releases.owns(device.address, cleanup.claim)) {
+            Log.i(TAG, "${device.address} is owned by a newer session; leaving its link alone")
+            return
+        }
+        runCatching { cleanup.transport.disconnect(device) }
+            .onFailure { Log.w(TAG, "Scale release failed", it) }
+    }
+
+    private suspend fun session(device: BleTransport.DeviceHandle, advertisedName: String, gen: Int, cleanup: Cleanup) {
         reconnectingSession(
-            label = "Scale",
+            // The slot's key, so the dose scale's episodes don't land in the
+            // cup scale's timeline.
+            label = slot.timelineDevice,
             logTag = TAG,
             status = onStatus,
             isUserInitiated = { userInitiated },
@@ -322,12 +441,12 @@ class ScaleBleManager(
             timeline = timeline,
             lurkPolicy = { lurkPolicy() },
             establishPending = if (transport.supportsPendingConnect) {
-                { establish(device, advertisedName, firstConnect = false, pending = true) }
+                { establish(device, advertisedName, gen, cleanup, firstConnect = false, pending = true) }
             } else {
                 null
             },
             establish = { firstConnect ->
-                establish(device, advertisedName, firstConnect = firstConnect)
+                establish(device, advertisedName, gen, cleanup, firstConnect = firstConnect)
             },
             awaitDrop = {
                 transport.connectionState(device).first {
@@ -335,10 +454,11 @@ class ScaleBleManager(
                 }
             },
             onConnected = {
-                _state.value = State.READY
+                // Cancel or Forget may have landed as the attempt returned.
+                if (!publish(gen, State.READY)) throw CancellationException("Scale session $gen was replaced")
                 onStatus("Ready — receiving scale weight")
             },
-            onConnecting = { _state.value = State.CONNECTING },
+            onConnecting = { publish(gen, State.CONNECTING) },
             teardown = {
                 // A replaced session must not tear down its successor's state.
                 if (gen != sessionGen) return@reconnectingSession
@@ -365,21 +485,83 @@ class ScaleBleManager(
     private suspend fun establish(
         device: BleTransport.DeviceHandle,
         advertisedName: String,
+        /** The session's ownership token (see [publish]). */
+        gen: Int,
+        cleanup: Cleanup,
         firstConnect: Boolean,
         /** A long-lived pending (autoConnect) connect instead of a direct one. */
         pending: Boolean = false,
     ) {
-        _state.value = State.CONNECTING
+        if (!publish(gen, State.CONNECTING)) requireOwner(gen)
         onStatus(if (firstConnect) "Connecting to scale…" else "Reconnecting to scale…")
-        if (!pending) timeline?.mark(slot.timelineDevice, ReconnectPhase.GATT_CONNECT)
-        // BleTransport.connect suspends until connected AND services discovered;
-        // onLinkUp splits the GATT connect from discovery for the timeline.
-        val onLinkUp: () -> Unit = {
-            _state.value = State.DISCOVERING
-            timeline?.mark(slot.timelineDevice, ReconnectPhase.DISCOVER)
+        val userRetry = directNext
+        val request = linkRequest(device, pending, userRetry)
+        // Connect and discovery hold the radio alone ([BleTransport.admit]),
+        // after the scale was seen. An attempt that fails or is cut off after
+        // it started closes what it left half-open before the radio is
+        // handed on (so the next one starts from a clean GATT); one that only
+        // waited leaves the link alone.
+        val release: suspend () -> Unit = { releaseLink(device, cleanup) }
+        val attempt: suspend () -> Unit = {
+            // The Retry's direct connect has started: done with it.
+            if (userRetry && !pending) directNext = false
+            link(device, pending, gen)
+            if (!publish(gen, State.DISCOVERING)) requireOwner(gen)
+            setUp(device, advertisedName, gen)
+            advertMisses = 0
         }
-        if (pending) transport.connectWhenAvailable(device, onLinkUp) else transport.connect(device, onLinkUp)
-        _state.value = State.DISCOVERING
+        if (request.admission !is Admission.Sighted) {
+            transport.admit(request, release, attempt)
+            return
+        }
+        timeline?.mark(slot.timelineDevice, ReconnectPhase.SCAN)
+        onStatus("Looking for the scale…")
+        try {
+            transport.admit(request, release) {
+                advertMisses = 0
+                attempt()
+            }
+        } catch (e: DeviceNotSeenException) {
+            // A Bookoo can advertise rarely, and with the screen off Android
+            // may stop the unfiltered scan altogether: on the first miss and
+            // every third after, try the remembered address directly, once
+            // and short, through the slot (the DE1's every-Nth-miss), rather
+            // than leave it to the autoConnect tier minutes later.
+            val misses = ++advertMisses
+            if (misses % DIRECT_FALLBACK_EVERY_N_MISSES != 1) throw e
+            onStatus("Scale not seen advertising — trying a direct connect")
+            timeline?.mark(slot.timelineDevice, ReconnectPhase.GATT_CONNECT)
+            transport.admit(
+                request.copy(admission = Admission.Direct(LinkScheduler.USER_RETRY_MS)),
+                release,
+                attempt,
+            )
+        }
+    }
+
+    /** How this attempt may have the radio ([LinkScheduler]). */
+    private fun linkRequest(device: BleTransport.DeviceHandle, pending: Boolean, userRetry: Boolean): LinkRequest {
+        val urgent = urgentNext.also { urgentNext = false }
+        val quick = !pending && quickNext.also { quickNext = false }
+        val admission = when {
+            pending -> Admission.Pending
+            // The user asked: one short connect, seen or not (Decenza's 4 s).
+            userRetry -> Admission.Direct(LinkScheduler.USER_RETRY_MS)
+            // A link the stack still holds isn't advertised: join it directly.
+            transport.isLinkHeldByStack(device) -> Admission.Direct(connectAttemptTimeoutMs)
+            // Otherwise only once the scale advertises: a connect to an absent
+            // or sleeping scale holds the radio for nothing.
+            // A launch or a kick looks only briefly: a present scale whose
+            // advert was missed is then tried by address at once.
+            quick -> Admission.Sighted(QUICK_SIGHTING_WAIT_MS)
+            else -> Admission.Sighted(LinkScheduler.SIGHTING_WAIT_MS)
+        }
+        return LinkRequest(slot.linkRole, device, admission, urgent = urgent || userRetry)
+    }
+
+    /** Linked and discovered: identify the scale with the core and subscribe,
+     *  awaiting the notification setup. */
+    private suspend fun setUp(device: BleTransport.DeviceHandle, advertisedName: String, gen: Int) {
         onStatus("Scale connected — discovering services…")
 
         // Join the shared session recording ONCE per session (not per reconnect),
@@ -400,8 +582,12 @@ class ScaleBleManager(
         // advertised name is ambiguous (Acaia generation) or mixed-case — a
         // distinctive service names the codec; empty falls back to the name.
         val services = runCatching { transport.discoveredServices(device) }.getOrDefault(emptyList())
-        val label = runCatching { slot.connect(bridge, advertisedName, services) }.getOrNull()
-            ?: error("Core did not recognise scale '$advertisedName'")
+        // The core's slot is claimed only by the owning session: a replaced
+        // attempt must not mark it connected after Disconnect cleared it.
+        val label = synchronized(ownerLock) {
+            requireOwner(gen)
+            runCatching { slot.connect(bridge, advertisedName, services) }.getOrNull()
+        } ?: error("Core did not recognise scale '$advertisedName'")
         onStatus("Core recognised scale: $label")
 
         // Source the GATT characteristics from the CONNECTED scale: the core
@@ -427,7 +613,7 @@ class ScaleBleManager(
         // capabilities and render capability-gated config UI.
         onScaleIdentified(advertisedName, label)
 
-        _state.value = State.SUBSCRIBING
+        if (!publish(gen, State.SUBSCRIBING)) requireOwner(gen)
         onStatus("Subscribing to scale weight…")
         timeline?.mark(slot.timelineDevice, ReconnectPhase.SUBSCRIBE)
         // Observe the weight-notify characteristic, plus the command
@@ -461,17 +647,55 @@ class ScaleBleManager(
         if (button != null) {
             notifications = merge(notifications, transport.observe(device, service, button))
         }
-        observeJob = notifications.onEach { handleNotification(it) }.launchIn(scope)
+        synchronized(ownerLock) {
+            requireOwner(gen)
+            observeJob = notifications.onEach { handleNotification(it) }.launchIn(scope)
+        }
+        // The subscription isn't awaited (owner decision on #1055): a scale
+        // that reads READY but never sends weight is the silent-link
+        // watchdog's to drop and reconnect.
+    }
+
+    /**
+     * Bring the GATT link up for one attempt: connect + discover services.
+     * Runs once the radio is ours ([linkRequest]): a pending (lurk) connect
+     * waits as long as it takes for the scale to advertise, the transport
+     * bounding its discovery; a direct connect + discovery is bounded as a
+     * whole by [connectAttemptTimeoutMs] (Decenza's 20 s scale connection
+     * timeout), for transports with no scheduler to cap it.
+     */
+    private suspend fun link(device: BleTransport.DeviceHandle, pending: Boolean, gen: Int) {
+        // BleTransport.connect suspends until connected AND services discovered;
+        // onLinkUp splits the GATT connect from discovery for the timeline.
+        val onLinkUp: () -> Unit = {
+            if (publish(gen, State.DISCOVERING)) timeline?.mark(slot.timelineDevice, ReconnectPhase.DISCOVER)
+        }
+        if (pending) {
+            transport.connectWhenAvailable(device, onLinkUp)
+            return
+        }
+        timeline?.mark(slot.timelineDevice, ReconnectPhase.GATT_CONNECT)
+        withTimeoutOrNull(connectAttemptTimeoutMs) { transport.connect(device, onLinkUp) }
+            ?: throw BleLinkException("Scale did not connect within ${connectAttemptTimeoutMs / 1000}s")
     }
 
     fun disconnect() {
         // Mark intentional BEFORE cancelling so the session loop knows not to
-        // reconnect.
-        userInitiated = true
+        // reconnect, and retire the session's ownership token so an attempt
+        // finishing now can't publish READY over this (see [publish]).
+        synchronized(ownerLock) {
+            userInitiated = true
+            sessionGen++
+        }
+        directNext = false
+        urgentNext = false
+        quickNext = false
         timeline?.end(slot.timelineDevice, ReconnectOutcome.CANCELLED)
-        sessionJob?.cancel()
+        val session = sessionJob
+        session?.cancel()
         sessionJob = null
         val d = device
+        val cleanup = Cleanup(linkClaim, linkTransport)
         // Leave the shared recording; the capture file closes only once the
         // last device (DE1 or scale) has disconnected. Synchronised with the
         // session-side open (review #36).
@@ -492,8 +716,18 @@ class ScaleBleManager(
         // weight and a reconnect starts clean (AND4). The De1 manager resets
         // the whole core on its disconnect; this is the scale-only equivalent.
         slot.disconnect(bridge)?.let(onCoreOutput)
-        if (d != null) {
-            release = scope.launch { transport.disconnect(d) }
+        // The release covers the cancelled session too: a replacement waits
+        // until its teardown has run, so the slot reads idle again.
+        if (d != null || session != null) {
+            val job = scope.launch {
+                session?.join()
+                if (d != null) releaseLink(d, cleanup)
+            }
+            release = job
+            // A finished release is forgotten, so it can't hold up a later
+            // pairing ([awaitRelease]).
+            job.invokeOnCompletion { if (release === job) release = null }
+            if (d != null) releases.track(d.address, job)
         }
         _state.value = State.DISCONNECTED
         onStatus("Scale disconnected")
@@ -717,8 +951,11 @@ class ScaleBleManager(
      */
     private fun handleCommandNotification(notification: BleTransport.Notification) {
         val tMs = notification.atMs
-        recorder.recordInbound(FF12_SRC, notification.data, tMs)
-        Log.d(TAG, "$FF12_SRC notification: ${Hex.encode(notification.data)}")
+        // The cup slot keeps the `SCALE_FF12` label older captures use; the
+        // dose slot records its own source, so its lines replay into its slot.
+        val src = if (slot == ScaleSlot.CUP) FF12_SRC else slot.commandSource.name
+        recorder.recordInbound(src, notification.data, tMs)
+        Log.d(TAG, "$src notification: ${Hex.encode(notification.data)}")
         feedCore(slot.commandSource, notification.data, tMs, "Scale command")
     }
 
@@ -760,6 +997,18 @@ class ScaleBleManager(
 
         /** Spacing before the single write retry (Decenza's retry delay). */
         private const val WRITE_RETRY_DELAY_MS = 500L
+
+        /** One direct connect + service discovery, at most (Decenza's 20 s
+         *  scale connection timeout). */
+        internal const val CONNECT_ATTEMPT_TIMEOUT_MS = 20_000L
+
+        /** A remembered scale not seen advertising gets one short direct
+         *  connect on its first miss and every this many after. */
+        internal const val DIRECT_FALLBACK_EVERY_N_MISSES = 3
+
+        /** A launch's or a kick's look for the scale before the direct try
+         *  (scanning time only). */
+        internal const val QUICK_SIGHTING_WAIT_MS = 3_000L
 
         /**
          * Capture `src` label for inbound notifications from the Bookoo command

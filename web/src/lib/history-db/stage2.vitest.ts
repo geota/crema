@@ -12,7 +12,7 @@
  *   `history.db` in the same boot (M9);
  * - a stage-1 build after the flip never touches `crema-db`.
  */
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { initTestWasm } from '#lib/testing/test-init.js';
 import { realSamples, realShot } from '#lib/testing/real-shots.js';
 import { summarize } from '#lib/history/summary.js';
@@ -30,8 +30,10 @@ import { flipDisk, flipEnv, stageDeps, type DoneRecordBox, type FlipDisk } from 
 import { seedP3, p3Db, indexReady } from './w2-kit.js';
 import { chooseStage, type StageChoice } from './stage.js';
 import { canonical } from './flip.js';
+import type { HistoryBags } from './protocol.js';
 import { dbFileName, parseDoneRecord } from './marker.js';
 import { MARKER_KEY } from './names.js';
+import { RECIPE_CAPTURE_LOCK, type CaptureItem } from './recipe-capture.js';
 
 const realIdb = (globalThis as { indexedDB?: unknown }).indexedDB;
 beforeAll(async () => {
@@ -374,6 +376,45 @@ describe.runIf(historyWasmBuilt)('the store on stage 2', () => {
 });
 
 describe.runIf(historyWasmBuilt)('older builds after the flip (SPEC §11 "Downgrade")', () => {
+	it('defers owner startup late rows while a recipe writer or its durable journal fences mutations', async () => {
+		let pending: CaptureItem | null = null;
+		env = flipEnv(disk, done, { recipeJournal: async () => pending });
+		const { t } = await flipped(3);
+		await olderBuild((db) => db.putShots([{ shot: { ...realShot(300), id: 'deferred-late' }, details: true }], summarize));
+		let next: Tab | null = null;
+		const stamp = { authority: { generation: 0, epoch: 'example' }, lineage: 'example', revision: 1 };
+		await env.locks.forCtx('recipe-test').request(RECIPE_CAPTURE_LOCK, { mode: 'exclusive' }, async () => {
+			next = await reboot(t);
+			expect((await dbRows(next)).has('deferred-late')).toBe(false);
+			pending = { tab: 'recipe-test', seq: 1, atMs: 1000, capture: { checkpoint: { stamp, openRun: null, sessionJson: '{}' }, rows: [] } };
+		});
+		// A replacement owner can answer reads/recovery while the original
+		// journal survives even though its exclusive holder has gone away.
+		const owner = next!;
+		expect((await dbRows(owner)).has('deferred-late')).toBe(false);
+		expect(await owner.client.once('recipeCaptureCheckpoint')).toBeNull();
+		pending = null;
+		expect((await dbRows(owner)).has('deferred-late')).toBe(true);
+		expect((await dbRows(owner)).size).toBe(4);
+	});
+
+	it('defers owner startup late rows while only the recipe inbox holds a completion (#1040 review 2)', async () => {
+		let inbox: unknown[] = [];
+		env = flipEnv(disk, done, { recipeInbox: async () => inbox });
+		const { t } = await flipped(3);
+		await olderBuild((db) => db.putShots([{ shot: { ...realShot(300), id: 'deferred-late' }, details: true }], summarize));
+		let next: Tab | null = null;
+		await env.locks.forCtx('recipe-test').request(RECIPE_CAPTURE_LOCK, { mode: 'exclusive' }, async () => {
+			next = await reboot(t);
+			expect((await dbRows(next)).has('deferred-late')).toBe(false);
+			inbox = [{ id: 'shot:example' }];
+		});
+		const owner = next!;
+		expect((await dbRows(owner)).has('deferred-late')).toBe(false);
+		inbox = [];
+		expect((await dbRows(owner)).has('deferred-late')).toBe(true);
+	});
+
 	it('their rows merge at the next open by the id rule; edits and deletes of migrated rows don’t come back', async () => {
 		const seed = shots(10).map((s, i) => (i === 0 ? { ...s, visualizerId: 'viz-held' } : s));
 		const { t } = await flipped(10, seed);
@@ -485,6 +526,47 @@ describe.runIf(historyWasmBuilt)('W5c: recovery files, the rows snapshot, pulled
 		expect(await oldCopyBytes()).toBe(before);
 	});
 
+	/** The curve of `id` as stored. */
+	const curveOf = async (id: string) => (await detailsOf([id])).get(id)?.samples.length ?? null;
+
+	it('a shot recorded while the history is lost keeps its curve when the new file takes its journaled row first', async () => {
+		const { store } = await lostStore();
+		store.recordCaptured({ ...realShot(910, realSamples(9, 1)), id: 'while-lost' } as unknown as Record<string, unknown>);
+		expect(env.storage.keys().some((k) => k === `${PENDING_KEY_PREFIX}while-lost`)).toBe(true);
+		expect(store.unsavedShots).toContain('while-lost');
+		expect(await store.startEmpty()).toBe(true);
+		await store.flushed();
+		expect(await curveOf('while-lost')).toBe(9);
+		expect(store.unsavedShots).toEqual([]);
+	});
+
+	it('a shot recorded while the history can’t be reached keeps its curve when Try again finds its row there already', async () => {
+		const { t } = await flipped(3);
+		const store = await storeOn(t);
+		await store.ready;
+		const held = async () => (await t.client.read<HistoryBags | null>('bags'))?.bags[0].weight.remaining;
+		await t.client.once('reconcileBags', { id: null, bags: [{ beanId: 'bean:example', weight: { remaining: 60, bagSize: 60 } }], waiting: [] });
+		const inner = store as unknown as { block(h: 'unavailable', e: string): void };
+		inner.block('unavailable', 'no answer');
+		const shot = { ...realShot(911, realSamples(9, 1)), id: 'while-away', bean: { beanId: 'bean:example', name: 'Example bag', tags: [] } };
+		store.recordCaptured(shot as unknown as Record<string, unknown>, { kind: 'new', doseG: 18 });
+		expect(store.unsavedShots).toContain('while-away');
+		// The owner takes the journal before this tab asks for the rows.
+		const key = `${PENDING_KEY_PREFIX}while-away`;
+		const { row } = JSON.parse(env.storage.getItem(key)!) as { row: string };
+		await t.client.write({ kind: 'upsert', rows: [{ rowJson: row }] });
+		env.storage.removeItem(key);
+		expect(await held()).toBe(42);
+		store.setNotes('while-away', 'Example note');
+		expect(await store.retryOpen()).toBe(true);
+		await store.flushed();
+		expect(await curveOf('while-away')).toBe(9);
+		// Its coffee is taken once, and the row says so; the edit made since is kept.
+		expect(await held()).toBe(42);
+		expect((await dbRows(t)).get('while-away')).toMatchObject({ bagDebit: 18, metadata: { notes: 'Example note' } });
+		expect(store.unsavedShots).toEqual([]);
+	});
+
 	it('the old copy: history-1.db holds the P3 store’s rows', async () => {
 		const { store } = await lostStore(7);
 		expect(await store.recoverOldCopy()).toBe(true);
@@ -525,67 +607,46 @@ describe.runIf(historyWasmBuilt)('W5c: recovery files, the rows snapshot, pulled
 		expect(((await now.client.read('info')) as { generation: number }).generation).toBe(1);
 	}, 60_000);
 
-	/** Two tabs, both `lost` on `history.db`. */
-	async function twoLost(n = 5): Promise<{ A: HistoryStore; B: HistoryStore }> {
-		const { t } = await flipped(n);
-		await t.client.snapshot();
+	it('a recovery whose move failed after the marker goes on with that file at the next choice, and makes no second one', async () => {
+		const { t } = await flipped(5);
 		disk.files.db.delete('history.db');
 		await t.client.stop();
 		t.close();
 		tabs.splice(tabs.indexOf(t), 1);
-		const tA = tabOn(await boot());
-		const tB = tabOn(STAGE2_OF(0));
-		const A = new HistoryStore({ stage2: async () => ({ ...stage2Of(tA), restage: restageFrom(tA) }) });
-		const B = new HistoryStore({ stage2: async () => ({ ...stage2Of(tB), restage: restageFrom(tB) }) });
-		await expect.poll(() => A.health, { timeout: 20_000 }).toBe('lost');
-		await expect.poll(() => B.health, { timeout: 20_000 }).toBe('lost');
-		return { A, B };
-	}
-	const recoveryFiles = () => [...disk.files.db].filter((f) => /^history-\d+\.db$/.test(f)).sort();
-
-	/** Both tabs on `history-1.db`, each with a shot of its own, both there after a reboot, with the marker and without. */
-	async function bothSurvive(A: HistoryStore, B: HistoryStore): Promise<void> {
-		await expect.poll(() => [A.health, B.health], { timeout: 20_000 }).toEqual(['ok', 'ok']);
-		expect(recoveryFiles()).toEqual(['history-1.db']);
-		expect(JSON.parse(env.storage.getItem(MARKER_KEY)!)).toMatchObject({ generation: 1 });
-		expect(parseDoneRecord(done.text ?? '')).toMatchObject({ generation: 1 });
-		A.recordCaptured({ ...realShot(701, realSamples(9, 1)), id: 'shot-A' } as unknown as Record<string, unknown>);
-		B.recordCaptured({ ...realShot(702, realSamples(9, 2)), id: 'shot-B' } as unknown as Record<string, unknown>);
-		await A.flushed();
-		await B.flushed();
-		for (const x of tabs.splice(0)) {
-			await x.client.stop().catch(() => {});
-			x.close();
-		}
 		const t2 = tabOn(await boot());
-		await indexReady(t2.client);
-		expect(t2.client.status.owner?.file).toBe('history-1.db');
-		const rows = await dbRows(t2);
-		expect(rows.has('shot-A')).toBe(true);
-		expect(rows.has('shot-B')).toBe(true);
-		// The marker lost too: the done-record names the same file.
-		await t2.client.stop();
-		t2.close();
-		tabs.splice(tabs.indexOf(t2), 1);
-		env.storage.removeItem(MARKER_KEY);
-		expect((await boot()).target.file).toBe('history-1.db');
-	}
+		let failures = 1;
+		const restage = async (g: number): Promise<Stage2> => {
+			if (failures-- > 0) {
+				env.storage.setItem(MARKER_KEY, JSON.stringify({ state: 'done', generation: g, poolGeneration: 0, at: Date.now() }));
+				await t2.client.stop();
+				throw new Error('no worker');
+			}
+			return restageFrom(t2)(g);
+		};
+		const store = new HistoryStore({ stage2: async () => ({ ...stage2Of(t2), restage }) });
+		await expect.poll(() => store.health, { timeout: 20_000 }).toBe('lost');
+		await expect(store.recoverOldCopy()).rejects.toThrow('no worker');
+		expect(store.health).toBe('lost');
+		expect(await store.startEmpty()).toBe(true);
+		expect([...disk.files.db].filter((f) => /^history-\d+\.db$/.test(f))).toEqual(['history-1.db']);
+		expect((await dbRows(currentTab())).size).toBe(5);
+	}, 60_000);
 
-	it('two lost tabs choosing in turn: one recovery file, the other tab follows it, and both tabs’ shots survive (REVIEW-476 B1)', async () => {
-		const { A, B } = await twoLost();
-		expect(await A.startEmpty()).toBe(true);
-		// B follows the marker to history-1.db; a choice there makes no second file.
-		await expect.poll(() => B.health, { timeout: 20_000 }).toBe('ok');
-		expect(await B.recoverOldCopy()).toBe('reopened');
-		await bothSurvive(A, B);
-	}, 120_000);
-
-	it('two lost tabs choosing at once: one recovery file, both on it, both tabs’ shots survive (REVIEW-476 B1)', async () => {
-		const { A, B } = await twoLost();
-		const [ra, rb] = await Promise.allSettled([A.startEmpty(), B.recoverOldCopy()]);
-		expect([ra.status, rb.status]).toEqual(['fulfilled', 'fulfilled']);
-		await bothSurvive(A, B);
-	}, 120_000);
+	it('a noticed row that couldn’t be read is read again when the page comes back into view', async () => {
+		const { t } = await flipped(3);
+		const store = new HistoryStore({ visibility: true, stage2: async () => stage2Of(t) });
+		await store.ready;
+		const id = [...(await dbRows(t)).keys()][0];
+		const rows = (store as unknown as { sqlite: SqliteRows }).sqlite;
+		const fail = vi.spyOn(rows, 'rowsOf').mockRejectedValueOnce(new Error('busy'));
+		// A row the core removes: only its notice says so.
+		await t.client.write({ kind: 'delete', ids: [id] });
+		await expect.poll(() => fail.mock.calls.length).toBe(1);
+		await new Promise((r) => setTimeout(r, 20));
+		expect(store.get(id)).toBeDefined();
+		document.dispatchEvent(new Event('visibilitychange'));
+		await expect.poll(() => store.get(id)).toBeUndefined();
+	}, 60_000);
 
 	it('the lost generation’s last daily copy is kept through later snapshots (REVIEW-476 N4)', async () => {
 		const { t } = await flipped(6);

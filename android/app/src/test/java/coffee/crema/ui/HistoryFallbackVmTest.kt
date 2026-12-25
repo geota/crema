@@ -106,6 +106,38 @@ class HistoryFallbackVmTest {
         assertHolds(relaunch(), expected, "after a relaunch")
     }
 
+    /**
+     * #1082 review: on the legacy backend a history save rewrites the whole
+     * list. A delete whose deleted-shots entry couldn't be saved never hides
+     * the row, so no save meanwhile writes the list without it: it is still
+     * there after a relaunch.
+     */
+    @Test
+    fun aDeleteWhoseLedgerSaveFailsKeepsTheRowOnTheLegacyBackend() {
+        val rows = planted(3)
+        HistoryFixtures.plantOldBuild(app, rows)
+        HistoryStore.freeSpaceForTest = { 0L }
+        val vm = vm()
+        assertEquals(HistoryHealth.LEGACY, vm.ui.value.historyHealth)
+        val kept = rows.first()
+        SafeFile.beforeRename = { tmp ->
+            if (tmp.name.startsWith(coffee.crema.history.DeletedShotStore.FILE_NAME)) throw java.io.IOException("synthetic ledger write failure")
+        }
+        try {
+            val written = checkNotNull(vm.deleteShot(kept.id))
+            // A save meanwhile (a pulled shot) writes the list as it stands.
+            val pulled = made("pulled-meanwhile", rows.first().completedAtMs + 1_000, 7)
+            VmHarness.library(vm).insertPulledShots(listOf(pulled))
+            VmHarness.awaitJob("the delete", written)
+            VmHarness.idleUntil("the legacy save") { runCatching { shotsJson.readText() }.getOrDefault("").contains(pulled.id) }
+            assertTrue(shotsJson.readText().contains(kept.id), "the list still holds the row")
+            assertHolds(vm, rows + pulled, "after the failed delete")
+        } finally {
+            SafeFile.beforeRename = {}
+        }
+        assertHolds(relaunch(), rows + made("pulled-meanwhile", rows.first().completedAtMs + 1_000, 7), "after a relaunch")
+    }
+
     /** A migrated store with a shot saved after the move (so the day's snapshot holds it), then lost. */
     private fun lostStore(): Pair<List<StoredShot>, StoredShot> {
         val rows = planted(4)

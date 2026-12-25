@@ -125,4 +125,22 @@ class CoreTickerTest {
         ticker.onScaleState(coffee.crema.ble.ScaleBleManager.State.DISCONNECTED)
         assertFalse(ticker.running)
     }
+
+    /** #853: the thermometer's deadlines run on this clock with no DE1 and no scale. */
+    @Test
+    fun `a thermometer alone ticks the core and gets ThermometerLinkDead`() = runTest {
+        val bridge = CremaBridge()
+        bridge.connectThermometer("AA:BB:CC:DD:EE:31", listOf("0001c155-5f7c-ce0b-3342-a58cf0def2d9"))
+        bridge.thermometerSubscribed(0uL)
+        val outputs = mutableListOf<String>()
+        val ticker = CoreTicker(backgroundScope) { outputs += bridge.onTick(testScheduler.currentTime.toULong()) }
+        ticker.onThermometerState(coffee.crema.ble.ThermometerBleManager.State.READY)
+        advanceTimeBy(6_001)
+        runCurrent()
+        val dead = outputs.flatMap { json.decodeFromString(CoreOutput.serializer(), it).events }
+            .filterIsInstance<coffee.crema.core.Event.ThermometerLinkDead>()
+        assertEquals(1, dead.size)
+        ticker.onThermometerState(coffee.crema.ble.ThermometerBleManager.State.DISCONNECTED)
+        assertFalse(ticker.running)
+    }
 }

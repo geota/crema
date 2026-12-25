@@ -1,56 +1,28 @@
 package coffee.crema.ui.phone
 
-import coffee.crema.ui.LiveReadouts
-import coffee.crema.ui.UNKNOWN_VALUE
-import coffee.crema.ui.awaitingHubValues
-import coffee.crema.ui.gate
-import coffee.crema.ui.fmt
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coffee.crema.ble.ScaleBleManager
-import coffee.crema.ui.MainUiState
 import coffee.crema.ui.MainViewModel
-import coffee.crema.ui.activeProfile
-import coffee.crema.ui.effectiveBrew
-import coffee.crema.ui.isConnectingScale
-import coffee.crema.ui.components.*
 import coffee.crema.ui.phone.components.*
-import coffee.crema.ui.screens.ScaleCapabilityRows
-import coffee.crema.ui.screens.DoseScaleButtonsRows
-import coffee.crema.ui.screens.ScaleSettingsFooter
-import coffee.crema.ui.screens.scaleMeta
-import coffee.crema.ui.theme.CremaTheme
-import kotlinx.coroutines.delay
 
 /*
- * PhoneScaleScreen — the handset Scale screen (port of prototype/phone/phone-scale.jsx,
- * via the phone handoff's ScaleScreen.kt exemplar), wired to LIVE state.
- *
- * Same intent as the tablet ScaleScreen:
- *   • CAPABILITY-DRIVEN — the settings card renders only the rows the connected
- *     scale supports (core `ScaleCapabilities`); a weight-only scale shows fewer.
- *     Disconnected → an explanatory empty state, never a blank card.
- *   • No pairing chrome in the top bar. Connect is the disconnected empty-state
- *     button; Disconnect is the LAST action inside the settings card.
- *   • Brew behaviour (auto-tare / stop-on-weight) is NOT here — Settings → Brew
- *     defaults, mirrored in Quick Controls.
- *
- * Layout (whole body scrolls): header → weight hero + live pill → Tare/Peak/Timer
- * → dose helper → capability settings → recent activity.
+ * PhoneScaleScreen — Devices on the phone: Scale | Grinder | Milk probe tabs. The Scale tab
+ * is direction C of scale-page-redesign.md (#988), shared with the tablet in
+ * [coffee.crema.ui.components.ScaleTabContent]: one table of the assigned
+ * scales, each row the instrument (weight, status, Tare), one Connect that
+ * opens the Scales sheet, and a cog per scale for its settings sheet.
  */
 
 @Composable
@@ -61,33 +33,19 @@ fun PhoneScaleScreen(
 ) {
     val ui by vm.ui.collectAsStateWithLifecycle()
 
-    val connected = ui.scaleState == ScaleBleManager.State.READY
-    val busy = ui.scaleState.isConnectingScale() || ui.scaleReconnecting
-    val caps = if (connected) ui.scaleCapabilities else null
-    val activeProfile = ui.activeProfile()
-    // Dose target = the next cup's dose as the core resolves it (#639, #662).
-    val target = ui.effectiveBrew().dose
-
-    // Tare flashes the readout copper for ~500ms.
-    var pulse by remember { mutableStateOf(false) }
-    LaunchedEffect(pulse) { if (pulse) { delay(500); pulse = false } }
-
     Scaffold(
         topBar = {
             CremaPhoneTopBar(
                 title = "Devices",
-                actions = buildList {
-                    if (!connected && !busy) add(BarAction("arrows-clockwise") { onConnect("scale") })
-                    add(BarAction("gear-six") { onNav("settings") })
-                },
+                actions = listOf(BarAction("gear-six") { onNav("settings") }),
             )
         },
         containerColor = MaterialTheme.colorScheme.background,
     ) { outer ->
-      // Devices (#488): Scale | Grinder, underline tabs like Beans' Bags | Roasters.
+      // Devices (#488): Scale | Grinder | Milk probe, underline tabs like Beans' Bags | Roasters.
       Column(Modifier.padding(outer).fillMaxSize()) {
         PhoneTabs(
-            options = listOf("scale" to "Scale", "grinder" to "Grinder"),
+            options = listOf("scale" to "Scale", "grinder" to "Grinder", "probe" to "Milk probe"),
             value = ui.devicesTab,
             onChange = vm::openDevicesTab,
         )
@@ -100,214 +58,18 @@ fun PhoneScaleScreen(
             }
             return@Scaffold
         }
-        val inner = PaddingValues(0.dp)
-        // Weighing only (brew-modes §3): the guided brew moved to Brew,
-        // where picking a recipe opens it (Manual).
-        Column(
-            Modifier
-                .padding(inner)
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = CremaEdge),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            Spacer(Modifier.height(2.dp))
-
-            ScaleRoleRow(ui, coffee.crema.core.ScaleRole.Cup, onConnect, vm::forgetScale, { vm.retryReconnectNow(false) })
-
-            // ── Weight hero ─────────────────────────────────────────────────
-            val heroColor =
-                if (pulse) MaterialTheme.colorScheme.primary
-                else if (connected) MaterialTheme.colorScheme.onSurface
-                else MaterialTheme.colorScheme.outline
-            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-                LiveReadouts(vm.live) { live ->
-                    Text(
-                        fmt("%.1f",  if (connected) (live.scaleWeightG ?: 0f).toDouble() else 0.0),
-                        style = CremaTheme.readout.readoutXl,
-                        color = heroColor,
-                    )
-                }
-                Text("grams", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.height(6.dp))
-                LivePill(connected)
-            }
-
-            if (connected) {
-                LiveReadouts(vm.live) { live ->
-                    ConnectedBody(
-                        vm = vm,
-                        ui = ui,
-                        weight = (live.scaleWeightG ?: 0f).toDouble(),
-                        target = target,
-                        profileName = activeProfile?.name,
-                        onTare = { pulse = true; vm.tareScale() },
-                        onSwitchProfile = { onNav("profiles") },
-                    )
-                }
-            } else {
-                CremaEmptyState(icon = "gear-six", message = "No settings yet", description = "Connect a scale to see its settings.")
-            }
-
-            // The dose scale beside the grinder (#665).
-            LiveReadouts(vm.live) { live ->
-                coffee.crema.ui.components.DoseScaleCard(
-                    ui = ui,
-                    liveDoseG = live.doseScaleWeightG,
-                    onAdd = { onConnect("dose-scale") },
-                    onTare = vm::tareDoseScale,
-                    onFill = vm::setDoseScaleFillBrew,
-                    onDisconnect = vm::disconnectDoseScale,
-                    onForget = vm::forgetDoseScale,
-                    onChooseAnother = { onConnect("choose-dose-scale") },
-                    buttonsRows = { DoseScaleButtonsRows(vm, ui, phone = true) },
-                )
-            }
-
-            Spacer(Modifier.height(24.dp))
+        if (ui.devicesTab == "probe") {
+            coffee.crema.ui.components.MilkProbeCard(ui, onConnect, Modifier.padding(horizontal = CremaEdge, vertical = 12.dp))
+            return@Scaffold
         }
+        // Direction C (#988): the table of scales, each row the instrument.
+        coffee.crema.ui.components.ScaleTabContent(
+            vm = vm,
+            ui = ui,
+            wide = false,
+            onConnect = onConnect,
+            modifier = Modifier.fillMaxSize().padding(horizontal = CremaEdge).padding(top = 12.dp),
+        )
       }
-    }
-}
-
-// ── Live / off status pill ──────────────────────────────────────────────────
-@Composable
-private fun LivePill(connected: Boolean) {
-    val tel = CremaTheme.telemetry
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Box(
-            Modifier
-                .size(8.dp)
-                .clip(CircleShape)
-                .background(if (connected) tel.success else MaterialTheme.colorScheme.outline),
-        )
-        Text(
-            if (connected) "Live · 0.1 g resolution" else "No scale connected",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}
-
-// ── Connected: tare row + dose helper + capability settings + activity ──────
-@Composable
-private fun ConnectedBody(
-    vm: MainViewModel,
-    ui: MainUiState,
-    weight: Double,
-    target: Double,
-    profileName: String?,
-    onTare: () -> Unit,
-    onSwitchProfile: () -> Unit,
-) {
-    val caps = ui.scaleCapabilities ?: return
-
-    // Tare (hero, copper, pill) + two secondary actions.
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Button(
-            onClick = onTare,
-            shape = MaterialTheme.shapes.extraLarge,
-            modifier = Modifier.weight(1f).height(52.dp),
-        ) { PhIcon("circle-half", sizeDp = 20); Spacer(Modifier.width(8.dp)); Text("Tare") }
-        FilledTonalButton(
-            onClick = vm::resetScalePeaks,
-            shape = MaterialTheme.shapes.extraLarge,
-            modifier = Modifier.height(52.dp),
-        ) { PhIcon("arrow-counter-clockwise", sizeDp = 18); Spacer(Modifier.width(6.dp)); Text("Peak") }
-        FilledTonalButton(
-            onClick = vm::startScaleTimer,
-            shape = MaterialTheme.shapes.extraLarge,
-            modifier = Modifier.height(52.dp),
-        ) { PhIcon("timer", sizeDp = 18); Spacer(Modifier.width(6.dp)); Text("Timer") }
-    }
-
-    // Dose helper — progress toward the loaded profile's dose target. A remote
-    // before the hub's first snapshot doesn't know it: "—", no progress.
-    val known = !ui.awaitingHubValues
-    val pct = if (known) (weight / target).coerceIn(0.0, 1.0).toFloat() else 0f
-    Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = MaterialTheme.shapes.medium) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    if (profileName != null) "Weighing for $profileName" else "Dose helper",
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(onClick = onSwitchProfile) {
-                    PhIcon("shuffle", sizeDp = 16); Spacer(Modifier.width(4.dp)); Text("Switch")
-                }
-            }
-            LinearProgressIndicator(
-                progress = { pct },
-                modifier = Modifier.fillMaxWidth().height(6.dp),
-                strokeCap = StrokeCap.Round,
-                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-            )
-            // No dose nudge here (owner, 2026-12-05): the dose is set where
-            // the cup is, in Quick Controls.
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    if (known) fmt("Target %.1f g",  target) else "Target $UNKNOWN_VALUE",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-    }
-
-    // Scale settings — capability-driven. Only render rows the scale supports.
-    // Body shared with the tablet (issue 33); dense rows via LocalSettingsRowDense.
-    Eyebrow("Scale settings")
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        shape = MaterialTheme.shapes.medium,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        CompositionLocalProvider(LocalSettingsRowDense provides true) {
-            Column {
-                ScaleCapabilityRows(vm, ui, caps)
-                ScaleSettingsFooter(vm, caps.can_beep, Modifier.padding(16.dp))
-            }
-        }
-    }
-
-    // What the scale's own buttons do (#672): the same rows as a list, each
-    // picker a bottom sheet. Only when the buttons reach Crema.
-    if (coffee.crema.ui.screens.showScaleButtonsSection(caps, ui.scaleModel)) {
-        Eyebrow("Scale buttons")
-        Surface(
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            shape = MaterialTheme.shapes.medium,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            CompositionLocalProvider(LocalSettingsRowDense provides true) {
-                Column { coffee.crema.ui.screens.ScaleButtonsSection(vm, ui, phone = true) }
-            }
-        }
-    }
-
-    // Recent activity — an honest empty state until a per-scale activity log
-    // exists (tablet parity; no fabricated rows).
-    Eyebrow("Recent activity")
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        shape = MaterialTheme.shapes.medium,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(Modifier.padding(16.dp)) {
-            Text(
-                "No scale activity yet this session.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
     }
 }

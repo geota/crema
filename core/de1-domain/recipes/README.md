@@ -28,6 +28,10 @@ companies; the credit line is attribution only.
 | `builtin:hoffmann-moka` | Adapted from James Hoffmann — The Ultimate Moka Pot Technique (2022) | <https://www.youtube.com/watch?v=BfDLoIvb0w4> |
 | `builtin:hario-syphon` | Hario — Syphon Brew Guide | <https://www.hario.co.uk/pages/brew-guides-syphon> |
 
+`templates.json` holds the drink templates (`src/recipe_templates.rs`).
+`icons.json` holds the recipe icons (`src/recipe_icon.rs`): the drinks' cups,
+the brewers and the glyphs, as paths taken from the approved drawing.
+
 ## Rules
 
 - Ids are **stable**: shells persist them as per-method default pointers.

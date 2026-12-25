@@ -74,6 +74,7 @@ import coffee.crema.ui.components.CremaIconButton
 import coffee.crema.ui.components.CremaOptionalHeader
 import coffee.crema.ui.components.CremaSplitLabel
 import coffee.crema.ui.components.SplitOption
+import coffee.crema.ui.components.fieldName
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
@@ -238,7 +239,7 @@ fun ProfileEditScreen(vm: MainViewModel, onBack: () -> Unit) {
                                 singleLine = true,
                                 textStyle = MaterialTheme.typography.headlineMedium.copy(color = MaterialTheme.colorScheme.onSurface),
                                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.weight(1f).fieldName("Profile name"),
                                 decorationBox = { inner ->
                                     Box {
                                         if (name.isEmpty()) Text("Profile name", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -261,7 +262,7 @@ fun ProfileEditScreen(vm: MainViewModel, onBack: () -> Unit) {
                                 onValueChange = { notes = it },
                                 placeholder = { Text("Tasting notes, recipe intent…", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) },
                                 textStyle = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.fillMaxWidth().fieldName("Notes"),
                                 minLines = 2,
                                 maxLines = 3,
                             )
@@ -276,7 +277,7 @@ fun ProfileEditScreen(vm: MainViewModel, onBack: () -> Unit) {
                                     placeholder = { Text("Who designed this profile?", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) },
                                     textStyle = MaterialTheme.typography.bodyMedium,
                                     singleLine = true,
-                                    modifier = Modifier.width(320.dp),
+                                    modifier = Modifier.width(320.dp).fieldName("Author"),
                                 )
                             }
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -460,7 +461,7 @@ private fun SegmentRowFull(
                         singleLine = true,
                         textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).fieldName("Segment ${index + 1} name"),
                         decorationBox = { inner ->
                             Box {
                                 if (seg.name.isEmpty()) Text("Segment ${index + 1}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
@@ -799,6 +800,7 @@ private fun TagChips(tags: SnapshotStateList<String>, pending: MutableState<Stri
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { commit() }),
                 modifier = Modifier
+                    .fieldName("New tag")
                     .width(132.dp)
                     .clip(RoundedCornerShape(999.dp))
                     .background(tint.copy(alpha = 0.05f))

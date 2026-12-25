@@ -69,6 +69,39 @@ describe('De1Manager stale device', () => {
 		expect(lost).toHaveBeenCalledTimes(1);
 	});
 
+	it("another DE1 ends the last one's core session; the same one keeps it (#1095)", async () => {
+		const calls: string[] = [];
+		const call = (name: string) => async () => {
+			calls.push(name);
+			return { actions: [] };
+		};
+		const runtime = { runPromiseExit: () => new Promise(() => undefined) } as unknown as AppRuntime;
+		const manager = new De1Manager(
+			{ de1LinkLost: call('lost'), reset: call('reset') } as unknown as CremaCore,
+			{
+				onCoreOutput: () => undefined,
+				onStatus: () => undefined,
+				onState: () => undefined,
+				onDiagnostics: () => undefined
+			},
+			runtime
+		);
+		const switchTo = (id: string) => {
+			const m = manager as unknown as { attach(d: De1Transport): Promise<void>; dropDevice(): void };
+			m.dropDevice();
+			void m.attach(fakeDevice(id).device);
+		};
+		switchTo('dev-A');
+		switchTo('dev-A');
+		expect(calls).toEqual(['lost']);
+		switchTo('dev-B');
+		expect(calls).toEqual(['lost', 'lost', 'reset']);
+		await manager.disconnect();
+		calls.length = 0;
+		switchTo('dev-A');
+		expect(calls).toEqual([]);
+	});
+
 	function managerWithRuntime() {
 		const states: string[] = [];
 		const finishes: ((exit: Exit.Exit<void, unknown>) => void)[] = [];

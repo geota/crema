@@ -10,8 +10,9 @@
 	 * `data-theme` on `<html>` (the design ships `[data-theme="dark"]`; dark
 	 * stays the default) and persists, so a reload paints the chosen theme. The
 	 * units feed the rest of the app's value formatting; density is a persisted
-	 * app preference. There is no Screensaver row until the web saver ships
-	 * (#616); its stored key is kept.
+	 * app preference. The Screensaver group is the web saver's (SS3, #841,
+	 * `SaverSettingsRows`). "Keep screen awake" holds the wake lock through
+	 * the shell's display clock (`#lib/shell/display-idle.js`).
 	 */
 	import {
 		brewCueHapticsOn,
@@ -20,6 +21,8 @@
 		type ThemePref
 	} from '#lib/settings/index.js';
 	import { wakeLockSupported } from '#lib/shell/wake-lock.js';
+	import { KeepAwakeMode } from '#lib/core/crema-core.js';
+	import { keepAwakeEffectiveMinutes, keepAwakeMinuteChoices } from '#lib/wasm/de1_wasm.js';
 	import { getCremaAppContext } from '#lib/shell/app-context.js';
 	import StSectionHead from '../StSectionHead.svelte';
 	import StGroup from '../StGroup.svelte';
@@ -28,10 +31,57 @@
 	import StSegment from '../StSegment.svelte';
 	import StSelect from '../StSelect.svelte';
 	import StStepper from '../StStepper.svelte';
+	import SaverSettingsRows from '../SaverSettingsRows.svelte';
 
 	const settings = getSettingsStore();
 	const prefs = $derived(settings.current);
 	const appCtx = getCremaAppContext();
+
+	/** "Keep screen awake" (X41, amended 2026-12-09). The core's presets are
+	 *  shortcuts; the stepper sets any other time. With a saver set, a timed
+	 *  hold never ends before it shows. */
+	const keepAwake = $derived(prefs.keepScreenAwake);
+	const saverMin = $derived(prefs.screensaverAfterMin);
+	/** The minutes a timed hold runs: never before the saver starts. */
+	const keepAwakeEffective = $derived(keepAwakeEffectiveMinutes(keepAwake.minutes, saverMin));
+	const keepAwakeValue = $derived(
+		keepAwake.mode === KeepAwakeMode.Minutes ? `min:${keepAwakeEffective}` : keepAwake.mode
+	);
+	/** The presets, plus a custom time while it is the one chosen. */
+	const keepAwakeMinutes = $derived(
+		Array.from(keepAwakeMinuteChoices(saverMin, keepAwake.mode === KeepAwakeMode.Minutes ? keepAwake.minutes : undefined))
+	);
+	const keepAwakeOptions = $derived([
+		{ value: KeepAwakeMode.UntilSaver, label: 'Until the screensaver starts' },
+		...keepAwakeMinutes.map((m) => ({ value: `min:${m}`, label: `For ${m} min` })),
+		{ value: KeepAwakeMode.Always, label: 'Always' },
+		{ value: KeepAwakeMode.Device, label: 'No, use device setting' }
+	]);
+	/** What happens once Crema lets go: the browser's wake lock only holds
+	 *  while this tab is visible, then the device's own timeout decides. */
+	const keepAwakeHint = $derived(
+		!wakeLockSupported
+			? 'Not supported by this browser \u2014 needs the Screen Wake Lock API.'
+			: keepAwake.mode === KeepAwakeMode.UntilSaver
+				? saverMin > 0
+					? `Crema keeps the screen on until the screensaver starts, while this tab is open. Then your device's own screen timeout takes over.`
+					: `No screensaver is set, so Crema doesn't keep the screen on. Your device's own screen timeout decides.`
+				: keepAwake.mode === KeepAwakeMode.Minutes
+				? `Crema keeps the screen on for ${keepAwakeEffective} min after you last use it, while this tab is open. Then your device's own screen timeout takes over.`
+				: keepAwake.mode === KeepAwakeMode.Always
+					? 'Crema keeps the screen on while this tab is open.'
+					: `Crema doesn't keep the screen on. Your device's own screen timeout decides.`
+	);
+
+	function setKeepAwake(value: string): void {
+		const minutes = value.startsWith('min:') ? Number(value.slice(4)) : null;
+		settings.set(
+			'keepScreenAwake',
+			minutes !== null
+				? { mode: KeepAwakeMode.Minutes, minutes }
+				: { mode: value as KeepAwakeMode, minutes: keepAwake.minutes }
+		);
+	}
 
 	/**
 	 * Apply the new weight-unit pref end-to-end:
@@ -91,9 +141,6 @@
 			/>
 		{/snippet}
 	</StRow>
-	<!-- No Screensaver row until the web saver ships (#616, D3): the old
-	     placeholder promised a 10-minute animation that nothing drew. The
-	     stored `screensaver` key stays, so backups and restores keep it. -->
 	<!-- "Keep screen on" (#615): the core's `holds_screen` reads it, the
 	     layout's effect holds the wake lock (`#lib/shell/wake-lock.js`). Same
 	     label as Android. Disabled with a note on browsers without the API
@@ -113,26 +160,27 @@
 			/>
 		{/snippet}
 	</StRow>
-	<StRow
-		title="Screen off after"
-		sub={wakeLockSupported
-			? 'System default follows the device timeout. Never holds while Crema is visible. After releases the hold once that many idle minutes have passed; the device turns the screen off. Brewing and required recipe or firmware holds still apply.'
-			: 'Not supported by this browser — needs the Screen Wake Lock API.'}
-	>
+	<!-- "Keep screen awake" (X41, amended): Crema only holds the screen on,
+	     never turns it off. Device-local; brewing, recipe and firmware holds
+	     apply whatever this says. -->
+	<StRow title="Keep screen awake" sub={keepAwakeHint}>
 		{#snippet control()}
 			<div class="idle-off-control">
 				<StSelect
-					value={prefs.screenOffAfterMin === null ? 'system' : prefs.screenOffAfterMin === 0 ? 'never' : 'after'}
-					options={[
-						{ value: 'system', label: 'System default' },
-						{ value: 'never', label: 'Never' },
-						{ value: 'after', label: 'After' }
-					]}
+					value={keepAwakeValue}
+					options={keepAwakeOptions}
 					disabled={!wakeLockSupported}
-					onChange={(v) => settings.set('screenOffAfterMin', v === 'system' ? null : v === 'never' ? 0 : prefs.screenOffAfterMin || 30)}
+					onChange={setKeepAwake}
 				/>
-				{#if wakeLockSupported && prefs.screenOffAfterMin !== null && prefs.screenOffAfterMin > 0}
-					<StStepper value={prefs.screenOffAfterMin} label="Idle minutes" unit=" min" min={1} max={2147483647} onCommit={(v) => settings.set('screenOffAfterMin', Math.round(v))} />
+				{#if wakeLockSupported && keepAwake.mode === KeepAwakeMode.Minutes}
+					<StStepper
+						value={keepAwakeEffective}
+						label="Minutes"
+						unit=" min"
+						min={Math.max(1, saverMin)}
+						max={2147483647}
+						onCommit={(v) => settings.set('keepScreenAwake', { mode: KeepAwakeMode.Minutes, minutes: Math.round(v) })}
+					/>
 				{/if}
 			</div>
 		{/snippet}
@@ -165,6 +213,10 @@
 			/>
 		{/snippet}
 	</StRow>
+</StGroup>
+
+<StGroup title="Screensaver">
+	<SaverSettingsRows />
 </StGroup>
 
 <StGroup title="Units">

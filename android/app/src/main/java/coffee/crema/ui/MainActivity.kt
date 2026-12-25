@@ -1,6 +1,7 @@
 package coffee.crema.ui
 
 import coffee.crema.core.ConfirmAction
+import coffee.crema.core.ConfirmQuestion
 import android.Manifest
 import android.content.Intent
 import android.net.Uri
@@ -162,6 +163,12 @@ class MainActivity : ComponentActivity() {
         // Behind the crash-recovery screen nothing touches the session: the
         // gate replays this once it opens ([passGate]).
         if (gatePassed) enterForeground()
+    }
+
+    /** In front, over another app or beside it: the clipboard can be read again. */
+    override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
+        super.onTopResumedActivityChanged(isTopResumedActivity)
+        if (isTopResumedActivity && gatePassed) viewModel.clearCopiedPassword()
     }
 
     override fun onUserInteraction() {
@@ -416,6 +423,12 @@ class MainActivity : ComponentActivity() {
                         "dose-scale" ->
                             if (ui.doseScale.link == ScaleBleManager.State.READY || ui.doseScale.link.isConnectingScale() || ui.doseScale.reconnecting) viewModel.disconnectDoseScale()
                             else withBlePermission { viewModel.reconnectOrPairScale(coffee.crema.core.ScaleRole.Dose) }
+                        "retry-dose-scale" -> viewModel.retryDoseScaleNow()
+                        "probe" ->
+                            if (ui.thermometer.link == coffee.crema.ble.ThermometerBleManager.State.READY || ui.thermometer.comingUp) viewModel.disconnectThermometer()
+                            else withBlePermission(viewModel::connectThermometer)
+                        "retry-probe" -> viewModel.retryThermometer()
+                        "forget-probe" -> viewModel.forgetThermometer()
                         "choose-scale" -> withBlePermission { viewModel.pairScale(coffee.crema.core.ScaleRole.Cup) }
                         "choose-dose-scale" -> withBlePermission { viewModel.pairScale(coffee.crema.core.ScaleRole.Dose) }
                     }
@@ -465,6 +478,42 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(ui.quickSaveUndo) {
                     quickSaveSlot.follow(ui.quickSaveUndo, onUndo = viewModel::undoQuickSave, onDrop = viewModel::consumeQuickSaveUndo)
                 }
+                // A recipe updated from a cup (#863): one Undo, the newest update's.
+                val recipeUpdateSlot = remember(snackbarScope, snackbarHostState) {
+                    coffee.crema.ui.components.UndoMessageSlot(snackbarScope, snackbarHostState)
+                }
+                val recipeUndo by viewModel.recipeUpdates.undo.collectAsStateWithLifecycle()
+                LaunchedEffect(recipeUndo) {
+                    recipeUpdateSlot.follow(recipeUndo, onUndo = viewModel.recipeUpdates::undo, onDrop = viewModel.recipeUpdates::dropUndo)
+                }
+                // What a recipe pick did to the grinder (#861), or why it waits.
+                val grinderMessage = remember(snackbarScope, snackbarHostState) {
+                    coffee.crema.ui.components.RecipeGrinderMessage(snackbarScope, snackbarHostState)
+                }
+                val grinderNote = ui.recipeGrinderNote()
+                LaunchedEffect(grinderNote) {
+                    grinderMessage.follow(grinderNote, onUndo = viewModel::undoGrinderApply, onDone = viewModel::consumeRecipeGrinderNote)
+                }
+                // A shot taken out of its recipe (#1225): one Undo, the newest one's.
+                val takeOutSlot = remember(snackbarScope, snackbarHostState) {
+                    coffee.crema.ui.components.UndoMessageSlot(snackbarScope, snackbarHostState)
+                }
+                val takeOutUndo by viewModel.runTakeOut.undo.collectAsStateWithLifecycle()
+                LaunchedEffect(takeOutUndo) {
+                    takeOutSlot.follow(takeOutUndo, onUndo = viewModel.runTakeOut::undo, onDrop = viewModel.runTakeOut::drop)
+                }
+                val takeOutFailed by viewModel.runTakeOut.failed.collectAsStateWithLifecycle()
+                LaunchedEffect(takeOutFailed) {
+                    val notice = takeOutFailed ?: return@LaunchedEffect
+                    snackbarScope.launch {
+                        snackbarHostState.showActionMessage(
+                            notice.message,
+                            "Try again",
+                            onAction = { viewModel.runTakeOut.tryAgain(notice.seq) },
+                            onDrop = { viewModel.runTakeOut.dropFailed(notice.seq) },
+                        )
+                    }
+                }
                 // Flow calibration (#674): a change with Undo (Fixed, Relearn,
                 // an Auto change between shots).
                 val flowCalUi by viewModel.flowCal.ui.collectAsStateWithLifecycle()
@@ -482,6 +531,15 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 }
+                // Calibrate steam (#848), opened from Quick Controls, Brew's
+                // note and Settings.
+                coffee.crema.ui.components.CalibrateSteamSheet(ui, viewModel, wide = windowContentDpSize().width.value >= 840)
+                // A milk probe's first reading (#857): may it stop steam?
+                coffee.crema.ui.components.ProbeFirstSheet(ui, wide = windowContentDpSize().width.value >= 840, onAllow = viewModel.milkStop::allow)
+                // Share a recipe (#862), opened from the editor and a recipe's menu.
+                coffee.crema.ui.recipes.RecipeShareSheet(ui, viewModel, wide = windowContentDpSize().width.value >= 840)
+                // Import a recipe (#862), opened from the Library.
+                coffee.crema.ui.recipes.RecipeImportSheet(viewModel, wide = windowContentDpSize().width.value >= 840)
                 // The profile flow sheet and its confirms, opened from
                 // Settings, the Brew chip and shot detail.
                 coffee.crema.ui.components.FlowCalSheet(
@@ -561,6 +619,17 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 }
+                // A pick that ended a recipe between its steps (#1226), with Undo.
+                LaunchedEffect(ui.recipePickUndo) {
+                    val notice = ui.recipePickUndo ?: return@LaunchedEffect
+                    snackbarScope.launch {
+                        snackbarHostState.showUndoMessage(
+                            notice.message,
+                            onUndo = { viewModel.undoRecipePick(notice.seq) },
+                            onDrop = { viewModel.consumeRecipePickUndo(notice.seq) },
+                        )
+                    }
+                }
                 // A ↺ or Reset all from the "This cup" chip (#662), with Undo.
                 LaunchedEffect(ui.cupResetUndo) {
                     val notice = ui.cupResetUndo ?: return@LaunchedEffect
@@ -595,21 +664,23 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 }
-                // Display holds are visible-window only (#961). A finite off
-                // deadline is scheduled from activity, not saver entry or telemetry.
+                // Display holds are visible-window only (#961). A timed "Keep
+                // screen awake" runs from activity, not saver entry or telemetry.
                 LaunchedEffect(viewModel) {
                     lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                        val flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                        fun applyHold(keepOn: Boolean) {
+                            if (((window.attributes.flags and flag) != 0) == keepOn) return
+                            if (keepOn) window.addFlags(flag) else window.clearFlags(flag)
+                        }
                         try {
-                            combine(viewModel.ui, viewModel.firmware.ui, viewModel.displayLastActivity) { s, firmware, lastActivity ->
-                                Triple(s.screenHoldInput(firmware.running), s.screenOffAfterMin, lastActivity)
-                            }.distinctUntilChanged().collectLatest { (input, screenOff, lastActivity) ->
-                                followIdleScreenHold(lastActivity, screenOff, input, SystemClock::elapsedRealtime) { keepOn ->
-                                    if (keepOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                                    else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                                }
+                            combine(viewModel.ui, viewModel.firmware.ui) { s, firmware ->
+                                s.screenHoldInput(firmware.running) to IdleHoldPrefs(s.screensaverAfterMin, s.keepScreenAwake, s.saverVisible)
+                            }.distinctUntilChanged().collectLatest { (input, prefs) ->
+                                followIdleScreenHold(viewModel.displayLastActivity, prefs, input, SystemClock::elapsedRealtime, ::applyHold)
                             }
                         } finally {
-                            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                            applyHold(false)
                         }
                     }
                 }
@@ -627,10 +698,11 @@ class MainActivity : ComponentActivity() {
                 )
                 // A user Disconnect while the machine pours asks first (#320).
                 if (ui.disconnectConfirm) {
+                    val text = confirmText(ConfirmQuestion.DisconnectWhilePouring)
                     CremaConfirmDialog(
-                        title = "Disconnect?",
-                        body = DISCONNECT_WHILE_POURING,
-                        confirmLabel = "Disconnect",
+                        title = text.title,
+                        body = text.body,
+                        confirmLabel = text.confirmLabel,
                         action = ConfirmAction.DisconnectWhilePouring,
                         onConfirm = { viewModel.answerDisconnect(true) },
                         onDismiss = { viewModel.answerDisconnect(false) },
@@ -757,7 +829,9 @@ class MainActivity : ComponentActivity() {
                 // The guided-brew recipe editor (issue #10 Phase 2): the same
                 // hand-off — a pushed `recipe-edit` route on the phone, a side
                 // sheet on the owning tab (Scale or Profiles) on the tablet.
-                val recipeEditOwner = viewModel.recipeEdit.collectAsStateWithLifecycle().value?.owner
+                // The step editor (R11) rides the same route: one editor is open at a time.
+                val recipeDocEdit = viewModel.recipeDocEdit.collectAsStateWithLifecycle().value
+                val recipeEditOwner = viewModel.recipeEdit.collectAsStateWithLifecycle().value?.owner ?: recipeDocEdit?.owner
                 // The brewing-method dialog (issue #10 feedback) rides on top of
                 // either: a pushed `method-edit` route on the phone (over the
                 // form that opened it), a side sheet on the tablet.
@@ -918,7 +992,14 @@ class MainActivity : ComponentActivity() {
                             coffee.crema.ui.brewlog.LogBrewScreen(viewModel, onBack = back)
                         },
                         recipeEditContent = { back ->
-                            coffee.crema.ui.brewlog.RecipeEditorScreen(viewModel, onBack = back)
+                            // Fixed for the entry's life: closing the step editor must not
+                            // swap in the legacy one (and pop twice) as the route leaves.
+                            val doc = remember { viewModel.recipeDocEdit.value != null }
+                            if (doc) {
+                                coffee.crema.ui.recipes.RecipeDocEditorScreen(viewModel, onBack = back)
+                            } else {
+                                coffee.crema.ui.brewlog.RecipeEditorScreen(viewModel, onBack = back)
+                            }
                         },
                         methodEditContent = { back ->
                             coffee.crema.ui.brewlog.MethodEditScreen(viewModel, onBack = back)
@@ -1022,7 +1103,8 @@ class MainActivity : ComponentActivity() {
                     onDismiss = viewModel::dismissScaleButtonPill,
                 )
                 val scalePicker by viewModel.scalePairing.state.collectAsStateWithLifecycle()
-                scalePicker?.takeIf { ui.scaleAssignmentIdle() }?.let { picker ->
+                val scalesSheetOpen by viewModel.scalesSheetOpen.collectAsStateWithLifecycle()
+                scalePicker?.takeIf { ui.scaleAssignmentIdle() && !scalesSheetOpen }?.let { picker ->
                     coffee.crema.ui.components.ScalePairingDialog(
                         state = picker,
                         onChoose = { address -> viewModel.scalePairing.choose(picker.session, address) },
@@ -1032,13 +1114,13 @@ class MainActivity : ComponentActivity() {
                 }
                 // Hub: a remote asks to pair (relay v4) — type the code it shows.
                 // Modal over any screen; dismiss = Cancel.
-                ui.pendingPairing?.let { prompt ->
+                ui.multiDevice.pendingPairing?.let { prompt ->
                     PairingCodeDialog(prompt = prompt, onPair = viewModel::submitPairingCode, onCancel = viewModel::cancelPairing)
                 }
                 // Remote: the pairing code sheet (relay v4).
-                if (ui.relayPairing !is coffee.crema.ble.proxy.PairingState.Idle) {
+                if (ui.multiDevice.relayPairing !is coffee.crema.ble.proxy.PairingState.Idle) {
                     RemotePairingSheet(
-                        state = ui.relayPairing,
+                        state = ui.multiDevice.relayPairing,
                         onCancel = viewModel::cancelRemotePairing,
                         onTryAgain = viewModel::retryRemotePairing,
                         onDismiss = viewModel::dismissPairing,
@@ -1061,8 +1143,10 @@ class MainActivity : ComponentActivity() {
                 fullscreenChart?.let { fc ->
                     ChartExpandOverlay(chart = fc, onClose = { fullscreenChart = null })
                 }
-                // Screensaver — above even the chart overlay; tap wakes the
-                // screen AND the machine (SaverOverlay's doc has the design).
+                // Screensaver — above even the chart overlay; a tap clears it
+                // and wakes the machine only from the app's own idle sleep
+                // (PresenceController.dismissSaver); a swipe, Back, Home or
+                // Recents never does.
                 if (ui.saverVisible) {
                     SaverOverlay(
                         controller = viewModel.saver,
@@ -1071,6 +1155,8 @@ class MainActivity : ComponentActivity() {
                         lastActivity = viewModel.displayLastActivity,
                         window = window,
                         onWake = viewModel::dismissSaver,
+                        // Back on the saver leaves the app, as at its root.
+                        onLeave = { moveTaskToBack(true) },
                     )
                 }
                 }
@@ -1104,6 +1190,7 @@ class MainActivity : ComponentActivity() {
                 settingsSection = coffee.crema.MachineNotices.MAINTENANCE_SECTION
                 viewModel.requestNav("settings")
             }
+            is coffee.crema.MachineNotices.Destination.Page -> viewModel.requestNav(destination.route)
             null -> Unit
         }
     }

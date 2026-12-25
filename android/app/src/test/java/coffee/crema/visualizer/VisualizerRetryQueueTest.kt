@@ -7,6 +7,7 @@ import coffee.crema.history.StoredShot
 import coffee.crema.security.SecretBox
 import coffee.crema.security.SecretCipher
 import coffee.crema.ui.TelemetrySample
+import coffee.crema.waitUntil
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.engine.mock.toByteArray
@@ -87,6 +88,8 @@ class VisualizerRetryQueueTest {
     }
     private val client = VisualizerClient(json, engine, retryBaseDelayMs = 1)
     private val job = SupervisorJob()
+    /** The sync's dispatcher, so a test can tell when its work has all run. */
+    private val lane = coffee.crema.TrackedDispatcher()
     private val notices = mutableListOf<String>()
     private val synced = mutableMapOf<String, String>()
     private val history = mutableMapOf<String, StoredShot>()
@@ -117,7 +120,7 @@ class VisualizerRetryQueueTest {
         store = store,
         client = client,
         json = json,
-        scope = CoroutineScope(job + Dispatchers.Default),
+        scope = CoroutineScope(job + lane),
         clientId = "cid",
         appVersion = "t",
         notify = { notices += it },
@@ -450,7 +453,7 @@ class VisualizerRetryQueueTest {
      *  left due, so the scheduled drain doesn't re-run at once. */
     @Test
     fun `a queued shot another upload holds does not make the drain spin`() {
-        val waits = mutableListOf<Long>()
+        val waits = java.util.Collections.synchronizedList(mutableListOf<Long>())
         runBlocking {
             store.save(
                 VisualizerState(
@@ -462,13 +465,13 @@ class VisualizerRetryQueueTest {
         val s = sync(keepStore = true, waits = waits)
         val gate = CompletableDeferred<Unit>().also { uploadGate = it }
         s.uploadShot(shot("s1").row(), silent = true)
-        val deadline = System.currentTimeMillis() + 10_000
-        while (uploads.isEmpty() && System.currentTimeMillis() < deadline) Thread.sleep(10)
+        waitUntil("the live upload's POST") { uploads.isNotEmpty() }
         assertEquals("the live upload is in flight", 1, uploads.size)
 
         assertEquals(0, runBlocking { s.drainRetryQueue() })
         assertEquals(clock + VisualizerSync.CLAIMED_RETRY_MS, queue().single().nextAttemptAt)
-        assertEquals("one wait, a few seconds long: $waits", listOf(VisualizerSync.CLAIMED_RETRY_MS), waits)
+        awaitWait(waits)
+        assertEquals("one wait, a few seconds long: $waits", listOf(VisualizerSync.CLAIMED_RETRY_MS), waits.toList())
         assertEquals("no second upload", 1, uploads.size)
         gate.complete(Unit)
     }
@@ -477,7 +480,7 @@ class VisualizerRetryQueueTest {
      *  the drain it schedules still waits at least the minimum. */
     @Test
     fun `a drain never schedules itself for a time already past`() {
-        val waits = mutableListOf<Long>()
+        val waits = java.util.Collections.synchronizedList(mutableListOf<Long>())
         runBlocking {
             store.save(
                 VisualizerState(
@@ -492,7 +495,17 @@ class VisualizerRetryQueueTest {
         runBlocking { s.drainRetryQueue() }
         assertEquals("the 429 stopped the pass", 1, uploads.size)
         assertEquals("s2 is still due", clock, queue().single { it.shotId == "s2" }.nextAttemptAt)
-        assertEquals("the next drain waits the minimum: $waits", listOf(VisualizerSync.MIN_DRAIN_DELAY_MS), waits)
+        awaitWait(waits)
+        assertEquals("the next drain waits the minimum: $waits", listOf(VisualizerSync.MIN_DRAIN_DELAY_MS), waits.toList())
+    }
+
+    /** The drain's timer starts on its own coroutine, after the call that
+     *  scheduled it returns: wait for its first wait, then for the sync's work
+     *  to have all run, so a second wait would be there too (#1015: read at
+     *  once, it was sometimes still empty). */
+    private fun awaitWait(waits: List<Long>) {
+        waitUntil("the drain's timer") { waits.isNotEmpty() }
+        lane.awaitIdle("the sync's work to run")
     }
 
     /** F10 validation P1-2: a queued upload waits for the stored series to
@@ -509,9 +522,10 @@ class VisualizerRetryQueueTest {
         }
         shot("s1", samples = emptyList()) // the row, before its series has loaded
         val loaded = CompletableDeferred<Unit>()
-        val s = sync(keepStore = true, awaitRows = { loaded.await() })
+        val waiting = java.util.concurrent.atomic.AtomicBoolean(false)
+        val s = sync(keepStore = true, awaitRows = { waiting.set(true); loaded.await() })
         val drain = CoroutineScope(Dispatchers.Default).async { s.drainRetryQueue() }
-        Thread.sleep(200)
+        waitUntil("the drain to wait for the series") { waiting.get() }
         assertTrue("nothing uploaded before the series load: $uploads", uploads.isEmpty())
         history["s1"] = history.getValue("s1").copy(
             samples = List(4) { n -> coffee.crema.ui.TelemetrySample(elapsedMs = n * 250L, pressure = 8f, flow = 2f, headTemp = 93f, mixTemp = 92f, weight = null, weightFlow = null, dispensedVolume = 0f, resistance = null, resistanceWeight = null, setHeadTemp = 93f, setGroupPressure = 9f, setGroupFlow = 0f, frameNumber = 1) },
@@ -568,10 +582,7 @@ class VisualizerRetryQueueTest {
         assertFalse(s.inBacklog(replay.row()))
         assertFalse(s.canUpload(replay.row()))
         assertTrue(s.uploadShot(replay.row()))
-        repeat(200) {
-            if (notices.isNotEmpty()) return@repeat
-            Thread.sleep(10)
-        }
+        waitUntil("the refusal") { notices.isNotEmpty() }
 
         assertEquals(listOf("Visualizer upload failed: ${REPLAY_NOT_UPLOADED}"), notices.toList())
         assertEquals(emptyList<String>(), uploads)
@@ -584,10 +595,7 @@ class VisualizerRetryQueueTest {
         runBlocking { s.load() }
 
         assertTrue(s.uploadShot(shot("s1", samples = emptyList()).row()))
-        repeat(200) {
-            if (notices.isNotEmpty()) return@repeat
-            Thread.sleep(10)
-        }
+        waitUntil("the refusal") { notices.isNotEmpty() }
 
         assertEquals(listOf("Visualizer upload failed: This shot has no telemetry to upload"), notices.toList())
         assertEquals(emptyList<String>(), uploads)

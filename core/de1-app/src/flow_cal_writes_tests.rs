@@ -694,6 +694,41 @@ fn switch_off_suggests_and_turn_on_applies_the_waiting_batch() {
     assert_eq!(control(&core).machine_default, Some(1000));
 }
 
+/// #865: a suggestion a recipe's own shot makes waits for the run to end;
+/// one that was there before stays.
+#[test]
+fn a_suggestion_waits_for_the_recipe_to_end() {
+    let mut core = hub(1352, 1000);
+    batch(&mut core, "a", 1.0, 1.12, 1352, "s");
+    let suggested = |core: &CremaCore, id: &str| {
+        let view = core.flow_cal_view();
+        let p = view.profiles.iter().find(|p| p.profile_id == id);
+        p.is_some_and(|p| {
+            p.suggestion.is_some() && matches!(p.status, FlowCalStatus::Suggests { .. })
+        })
+    };
+    let recipe = r#"{
+        "id": "recipe:test", "name": "Test V60", "method": "pourover",
+        "doseG": 15.0, "waterG": 250.0,
+        "steps": [{"kind": "wait", "durationS": 30, "advance": "manual"}],
+        "favourite": false, "createdAt": 0, "updatedAt": 0
+    }"#;
+    let _ = core.brew_session_arm(recipe, false);
+    let _ = core.brew_session_begin(3_000);
+    batch(&mut core, "b", 1.0, 1.12, 1352, "t");
+    activate(&mut core, "b");
+    assert!(suggested(&core, "a"), "it was there before the run");
+    assert!(!suggested(&core, "b"));
+    let _ = core.on_tick(4_000);
+    let _ = core.brew_session_finish(5_000);
+    assert!(suggested(&core, "b"));
+    assert!(
+        changed(&core.on_tick(6_000)),
+        "the shells read the view again"
+    );
+    assert!(!changed(&core.on_tick(7_000)));
+}
+
 #[test]
 fn seed_is_the_median_of_two_learned_espresso_profiles() {
     let mut core = auto_hub(1352, 1000);
@@ -1160,6 +1195,20 @@ fn the_cap_follows_the_build_read_on_this_link() {
     mmr(&mut core, MmrRegister::SerialNumber, SERIAL, 100);
     let out = mmr(&mut core, MmrRegister::CalibrationFlowMultiplier, 1000, 100);
     assert_eq!(writes(&out), vec![2000]);
+}
+
+/// #1090: a reset keeps the core's clock, the shells' monotonic time. A
+/// request made before the reset core's next input holds machine writes for
+/// its whole hold from then: rebuilt at zero, the core stamped it from 0, and
+/// on a clock past the hold it had lapsed by the next tick.
+#[test]
+fn a_request_after_a_reset_holds_from_the_shells_clock() {
+    let mut core = CremaCore::new();
+    let _ = core.on_tick(100_000);
+    let _ = core.reset();
+    let _ = core.request_machine_state(MachineState::Steam);
+    let _ = core.on_tick(100_100);
+    assert!(core.state_request_outstanding(), "the hold still runs");
 }
 
 #[test]

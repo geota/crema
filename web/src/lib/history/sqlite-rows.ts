@@ -22,13 +22,15 @@
 import type { ShotSummary } from '#lib/core/crema-core.js';
 import type { HistoryDbClient } from '#lib/history-db/client.js';
 import { appendPending, pendingKey, type JournalStorage } from '#lib/history-db/pending.js';
-import type { Applied } from '#lib/history-db/protocol.js';
+import type { Applied, RunEdit } from '#lib/history-db/protocol.js';
 import type { DetailsStore } from '#lib/history-source/details.js';
 import {
 	HistoryDbLost,
 	META_MIGRATION,
 	META_WRITE_SEQ,
 	detailsOf,
+	fillHeavy,
+	keepHeavy,
 	rowOf,
 	withDetails,
 	type DetailsRecord,
@@ -37,11 +39,12 @@ import {
 	type WrittenDetails
 } from './history-db';
 import type { StoredShot } from './model';
+import { summarize as summarizeShot } from './summary';
 
 /** What the adapter uses of a stage-2 client. */
 export type SqliteClient = Pick<
 	HistoryDbClient,
-	'read' | 'write' | 'status' | 'onStatus' | 'onChange' | 'importLate' | 'recover' | 'snapshot' | 'snapshotInfo'
+	'read' | 'write' | 'once' | 'addDebit' | 'writing' | 'onBagsNotReady' | 'resendWrites' | 'status' | 'onStatus' | 'onChange' | 'onRecipeBusy' | 'importLate' | 'recover' | 'snapshot' | 'snapshotInfo'
 >;
 
 /** How long `open` waits for the owner to answer before the store is `unavailable`. */
@@ -70,8 +73,14 @@ export function unavailableClient(why: string): SqliteClient {
 		status: { health: 'unavailable', reason: STAGE_UNKNOWN, message: `Shot history isn't available this time (${why}).`, owner: null, ownerHere: false },
 		onStatus: () => () => {},
 		onChange: () => () => {},
+		onRecipeBusy: () => () => {},
+		onBagsNotReady: () => () => {},
+		resendWrites: () => {},
 		read: refuse,
+		once: refuse,
 		write: refuse,
+		addDebit: refuse,
+		writing: false,
 		importLate: refuse,
 		recover: refuse,
 		snapshot: refuse,
@@ -89,6 +98,10 @@ const GET_ROWS = 200;
 export class SqliteRows {
 	readonly #c: SqliteClient;
 	readonly #details: DetailsStore;
+	// Ordered captures hold the whole shot in SQLite, not P3 details.
+	readonly #inlineRows = new Set<string>();
+	/** One of these rows may be older than the stored one by now: the Worker changed (`HistoryStore.catchUp`). */
+	stale: (ids: readonly string[]) => boolean = () => false;
 
 	constructor(client: SqliteClient, details: DetailsStore) {
 		this.#c = client;
@@ -179,7 +192,15 @@ export class SqliteRows {
 			const got = await this.#read<{ id: string; rowJson: string }[]>('get', ids.slice(i, i + GET_ROWS));
 			for (const g of got) {
 				try {
-					out.set(g.id, JSON.parse(g.rowJson) as RowRecord);
+					const raw = JSON.parse(g.rowJson) as RowRecord;
+					if (!raw.summary && Array.isArray(raw.record?.samples)) {
+						const shot = raw as unknown as StoredShot;
+						this.#inlineRows.add(g.id);
+						out.set(g.id, rowOf(shot, summarizeShot(shot)));
+					} else {
+						this.#inlineRows.delete(g.id);
+						out.set(g.id, raw);
+					}
 				} catch {
 					// Not a row object: the core stores only JSON objects, so never here.
 				}
@@ -188,18 +209,34 @@ export class SqliteRows {
 		return out;
 	}
 
-	detailsOf(ids: readonly string[]): Promise<Map<string, DetailsRecord>> {
-		return this.#details.get(ids);
+	async detailsOf(ids: readonly string[]): Promise<Map<string, DetailsRecord>> {
+		const inline = ids.filter((id) => this.#inlineRows.has(id));
+		if (!inline.length) return this.#details.get(ids);
+		const found = new Map<string, DetailsRecord>();
+		for (let i = 0; i < inline.length; i += GET_ROWS) {
+			const got = await this.#read<{ id: string; rowJson: string }[]>('get', inline.slice(i, i + GET_ROWS));
+			for (const g of got) {
+				const raw = JSON.parse(g.rowJson) as StoredShot & { summary?: ShotSummary };
+				if (!raw.summary && Array.isArray(raw.record?.samples)) found.set(g.id, detailsOf(raw));
+			}
+		}
+		// Older ordinary rows still keep their details in IndexedDB. Never
+		// substitute those stale details for an inline authority row.
+		const rest = ids.filter((id) => !this.#inlineRows.has(id));
+		if (rest.length) for (const [id, detail] of await this.#details.get(rest)) found.set(id, detail);
+		return found;
 	}
 
 	/** Details first, then the rows, in this tab's write order (M11). */
 	async putShots(
 		shots: readonly ShotWrite[],
 		summarize: (shot: StoredShot) => ShotSummary
-	): Promise<{ seq: number; written: WrittenDetails; duplicates: { id: string; existingId: string }[] }> {
+	): Promise<{ seq: number; written: WrittenDetails; duplicates: { id: string; existingId: string }[]; emptied: string[] }> {
 		const written: WrittenDetails = new Map();
-		const keep = shots.filter((w) => w.details && !w.fill).map((w) => detailsOf(w.shot));
-		const fill = shots.filter((w) => w.details && w.fill).map((w) => detailsOf(w.shot));
+		const inline = shots.filter((w) => this.#inlineRows.has(w.shot.id));
+		const inlineDetails = inline.length ? await this.detailsOf(inline.map((w) => w.shot.id)) : new Map<string, DetailsRecord>();
+		const keep = shots.filter((w) => !this.#inlineRows.has(w.shot.id) && w.details && !w.fill).map((w) => detailsOf(w.shot));
+		const fill = shots.filter((w) => !this.#inlineRows.has(w.shot.id) && w.details && w.fill).map((w) => detailsOf(w.shot));
 		const kept = new Map<string, DetailsRecord>();
 		for (const [part, how] of [
 			[keep, 'keep'],
@@ -209,7 +246,22 @@ export class SqliteRows {
 			for (const [id, d] of await this.#details.put(part, how)) kept.set(id, d);
 		}
 		const rows: { rowJson: string; pulled?: boolean }[] = [];
+		// A restore's: they replace the stored row whole, its `bagDebit` too (X70).
+		const whole: { rowJson: string }[] = [];
 		for (const w of shots) {
+			if (this.#inlineRows.has(w.shot.id)) {
+				const stored = inlineDetails.get(w.shot.id);
+				if (!stored) throw new Error('Inline authority shot changed; reload before editing');
+				const details = w.details ? (w.fill ? fillHeavy(detailsOf(w.shot), stored) : keepHeavy(detailsOf(w.shot), stored)) : stored;
+				const inlined = withDetails(w.shot, details);
+				if (w.details) written.set(w.shot.id, { details, summary: summarize(inlined) });
+				// Metadata edits of an inline row must never turn it into a
+				// legacy row with missing IndexedDB telemetry.
+				const rowJson = JSON.stringify(inlined);
+				if (w.restore) whole.push({ rowJson });
+				else rows.push({ rowJson, ...(w.pulled ? { pulled: true } : {}) });
+				continue;
+			}
 			let summary: ShotSummary;
 			if (w.details) {
 				const d = kept.get(w.shot.id);
@@ -220,9 +272,13 @@ export class SqliteRows {
 				if (!w.summary) throw new Error(`No summary for a row-only write of ${w.shot.id}`);
 				summary = w.summary;
 			}
-			rows.push({ rowJson: JSON.stringify(rowOf(w.shot, summary)), ...(w.pulled ? { pulled: true } : {}) });
+			const rowJson = JSON.stringify(rowOf(w.shot, summary));
+			if (w.restore) whole.push({ rowJson });
+			else rows.push({ rowJson, ...(w.pulled ? { pulled: true } : {}) });
 		}
-		if (rows.length === 0) return { seq: await this.writeSeq(), written, duplicates: [] };
+		const restored = whole.length ? this.#check(await this.#c.write({ kind: 'restore', rows: whole })) : null;
+		if (rows.length === 0) return { seq: restored ?? (await this.writeSeq()), written, duplicates: [], emptied: [] };
+		if (this.stale(shots.map((w) => w.shot.id))) throw new Error('The shot history’s Worker changed before the write.');
 		const a = await this.#c.write({ kind: 'upsert', rows });
 		const seq = this.#check(a) ?? (await this.writeSeq());
 		// N8: a pulled row another row already holds wasn't stored. Its
@@ -235,7 +291,7 @@ export class SqliteRows {
 			await this.#details.delete(ids.filter((id) => !still.has(id))).catch(() => {});
 			for (const id of ids) written.delete(id);
 		}
-		return { seq, written, duplicates };
+		return { seq, written, duplicates, emptied: a.outcome === 'done' ? (a.written.bags?.emptied ?? []) : [] };
 	}
 
 	/** The rows, then the details of the ids no row has now (S6, REVIEW-468 W5-2). */
@@ -246,6 +302,13 @@ export class SqliteRows {
 		const gone = ids.filter((id) => !still.has(id));
 		await this.#details.delete(gone);
 		return seq ?? (await this.writeSeq());
+	}
+
+	/** Takes a shot out of its run, or puts it back; the ids of the rows that changed, deleted ones too. */
+	async editRun(edit: RunEdit): Promise<string[]> {
+		const a = await this.#c.write(edit);
+		this.#check(a);
+		return a.outcome === 'done' ? [...a.written.change.upserted, ...a.written.change.deleted] : [edit.shotId];
 	}
 
 	/** Never on stage 2: a recovery writes a new file (S9). */

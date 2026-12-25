@@ -1,7 +1,7 @@
 /**
  * #310 P3w: the history store on `crema-history` (SPEC §1, §2, §6, §7), over
  * an in-memory IndexedDB: the view cap that hides and never drops, upsert-only
- * saves and deletes by name, other tabs, the pending journal, lost and
+ * saves and deletes by name, the pending journal, lost and
  * unavailable stores, the rows snapshot, and a wipe restore cut short.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -17,7 +17,7 @@ import { SNAPSHOT_LOCK, listRowsSnapshots, readRowsSnapshot, snapshotNameOf, wri
 import type { LockManagerLike } from '#lib/restore/tab-safety.js';
 import { getCaptureStore } from '#lib/capture/store.js';
 import { pruneCaptures } from '#lib/capture/prune.js';
-import { HistoryStore, type ChannelLike } from './store.svelte';
+import { HistoryStore } from './store.svelte';
 import { DELETED_SHOTS_KEY, deletedShots } from './deleted-shots';
 import { summarize } from './summary';
 import { boot, freshStorage, historyDbExists, rawDb, settled, stored, whole, writeOldCopy, LEGACY_KEY } from './idb-test-kit';
@@ -55,24 +55,6 @@ async function seedStore(shots: readonly StoredShot[]): Promise<void> {
 	writeDoneMarker(1, shots.length);
 	// The old copy: absent, as after a fresh install's move.
 	localStorage.removeItem(LEGACY_KEY);
-}
-
-/** Channels that deliver to each other, as `BroadcastChannel` does. */
-function bus() {
-	const chans = new Set<ChannelLike>();
-	return () => {
-		const c: ChannelLike = {
-			onmessage: null,
-			postMessage(m) {
-				for (const o of chans) if (o !== c) queueMicrotask(() => o.onmessage?.({ data: structuredClone(m) }));
-			},
-			close() {
-				chans.delete(c);
-			}
-		};
-		chans.add(c);
-		return c;
-	};
 }
 
 /** Delete `crema-history` under any open store, as the browser might. */
@@ -348,10 +330,9 @@ describe('saves upsert, and only a delete by name removes', () => {
 		store.delete(shots[0].id); // never uploaded: removed outright
 		store.delete(shots[1].id); // uploaded: kept as a tombstone
 		await store.flushed();
-		const keys = deletedShots().map((d) => d.completedAt);
-		expect(keys.sort()).toEqual(
-			[shots[0].completedAt, shots[1].completedAt].map((t) => Math.floor(t / 1000) * 1000).sort()
-		);
+		// Each by its id and exact time (#1013).
+		const entries = deletedShots().map((d) => `${d.shotId}@${d.completedAt}`);
+		expect(entries.sort()).toEqual([`${shots[0].id}@${shots[0].completedAt}`, `${shots[1].id}@${shots[1].completedAt}`].sort());
 	});
 
 	it('a details write never thins a stored curve or profile', async () => {
@@ -533,84 +514,6 @@ describe('the pending journal', () => {
 	});
 });
 
-describe('other tabs', () => {
-	it('a row another tab writes, edits or deletes shows here, by its id', async () => {
-		await seedStore(small(10).map((s) => ({ ...s, visualizerId: null })));
-		const channel = bus();
-		const a = await boot({ channel });
-		const b = await boot({ channel });
-		const made = a.recordCaptured(realShot(50, realSamples(4)) as unknown as Record<string, unknown>)!;
-		await a.flushed();
-		await until(() => b.get(made.id) !== undefined);
-		await until(() => b.get(made.id)?.summary.sampleCount === 4);
-		expect((await b.loadShot(made.id))!.record.samples).toHaveLength(4);
-		a.setRating(p3RowsOf(b).live[3].id, 1);
-		await a.flushed();
-		await until(() => p3RowsOf(b).live[3].metadata.rating === 1);
-		expect(p3RowsOf(b).live[3].summary.sampleCount).toBeGreaterThan(0);
-		a.delete(made.id);
-		await a.flushed();
-		await until(() => b.get(made.id) === undefined);
-	});
-
-	it('ids heard during the load are taken once it ends', async () => {
-		await seedStore(small(10));
-		const channel = bus();
-		const a = await boot({ channel });
-		let release = () => {};
-		const held = new Promise<void>((r) => (release = r));
-		const b = new HistoryStore({
-			channel,
-			migrationFault: async (p) => {
-				if (p === 'loaded-rows') await held;
-			}
-		});
-		await new Promise((r) => setTimeout(r, 20));
-		const made = a.recordCaptured(realShot(51, realSamples(4)) as unknown as Record<string, unknown>)!;
-		await a.flushed();
-		release();
-		await settled(b);
-		await until(() => b.get(made.id) !== undefined);
-	});
-
-	it('a tab on the old copy stops writing it once another tab moves the history (S4)', async () => {
-		const shots = small(5);
-		await writeOldCopy(shots);
-		// A failed move waits for its next try: this tab runs on the old copy.
-		localStorage.setItem(
-			STORE_MARKER_KEY,
-			JSON.stringify({ state: 'failed', failures: 3, lastError: 'full', lastTryAt: Date.now(), nextTryAt: Date.now() + 86_400_000 })
-		);
-		const a = await boot();
-		expect(a.health).toBe('legacy');
-		const blob = localStorage.getItem(LEGACY_KEY);
-		// Another tab moves it.
-		writeDoneMarker(Date.now(), shots.length);
-		window.dispatchEvent(new StorageEvent('storage', { key: STORE_MARKER_KEY }));
-		expect(a.movedElsewhere).toBe(true);
-		expect(a.rowsHealth()).toBe('unavailable');
-		a.setRating(shots[1].id, 2);
-		const made = a.recordCaptured(realShot(53, realSamples(4)) as unknown as Record<string, unknown>)!;
-		await a.flushed();
-		expect(localStorage.getItem(LEGACY_KEY)).toBe(blob);
-		// Only the new shot waits in the journal, for the moved store to merge.
-		expect(readPending().map((r) => r.id)).toEqual([made.id]);
-		expect(a.unsavedShots).toEqual([made.id]);
-		expect((await a.restoreRows((rows) => ({ next: [...rows], series: [], remove: [] }))).stored).toBe(false);
-	});
-
-	it('a tab that missed the news reloads when it comes back into view', async () => {
-		await seedStore(small(10));
-		const a = await boot({ channel: null });
-		const b = await boot({ channel: null, visibility: true });
-		const made = a.recordCaptured(realShot(52, realSamples(4)) as unknown as Record<string, unknown>)!;
-		await a.flushed();
-		expect(b.get(made.id)).toBeUndefined();
-		document.dispatchEvent(new Event('visibilitychange'));
-		await until(() => b.get(made.id) !== undefined);
-	});
-});
-
 describe('a store that is lost or can’t open', () => {
 	it('marker done and the database gone: lost, no empty database appears, nothing is migrated', async () => {
 		const shots = small(5);
@@ -674,29 +577,23 @@ describe('a store that is lost or can’t open', () => {
 		expect(lost.get(shots[0].id)!.metadata.rating).toBe(3);
 	});
 
-	it('a stale lost banner in a second tab can’t clear the store the first tab recovered (M3)', async () => {
+	it('a store that holds a history again is never cleared: the choice is refused, and a reload opens it (M3)', async () => {
 		const shots = small(5);
 		await writeOldCopy(shots);
 		await boot();
 		await deleteHistoryDb();
-		const a = await boot();
-		const b = await boot();
-		expect(a.health).toBe('lost');
-		expect(b.health).toBe('lost');
-		expect(await a.recoverOldCopy()).toBe(true);
-		const made = a.recordCaptured(realShot(62, realSamples(4)) as unknown as Record<string, unknown>)!;
-		await a.flushed();
-		// B never heard; its banner still offers to start empty.
-		expect(b.health).toBe('lost');
-		const result = await b.startEmpty();
+		const stale = await boot();
+		expect(stale.health).toBe('lost');
+		const page = await boot();
+		expect(await page.recoverOldCopy()).toBe(true);
+		const made = page.recordCaptured(realShot(62, realSamples(4)) as unknown as Record<string, unknown>)!;
+		await page.flushed();
+		expect(await stale.startEmpty()).toBe(false);
+		expect(stale.storageError).toContain('Reload');
 		const { rows, details } = await stored();
 		expect(rows.size).toBe(6);
 		expect(details.get(made.id)!.samples).toHaveLength(4);
-		expect(result).toBe('reopened');
-		expect(b.health).toBe('ok');
-		expect(b.get(made.id)).toBeDefined();
-		await a.reloadRows();
-		expect(a.get(made.id)).toBeDefined();
+		expect((await boot()).get(made.id)).toBeDefined();
 	});
 
 	it('a store lost under a running tab: its shots count as unsaved, and its own recovery keeps them (F1)', async () => {
@@ -725,169 +622,24 @@ describe('a store that is lost or can’t open', () => {
 		expect(a.hasUnsaved).toBe(false);
 	});
 
-	it('a store lost under a running tab: another tab’s recovery keeps that tab’s shots too (F1)', async () => {
-		const shots = small(5);
-		await writeOldCopy(shots);
-		const channel = bus();
-		const a = await boot({ channel });
-		const made = a.recordCaptured(realShot(65, realSamples(4)) as unknown as Record<string, unknown>)!;
-		await a.flushed();
-		await deleteHistoryDb();
-		a.setRating(shots[2].id, 5);
-		await a.flushed();
-		expect(a.health).toBe('lost');
-		const b = await boot({ channel });
-		expect(b.health).toBe('lost');
-		expect(await b.recoverOldCopy()).toBe(true);
-		await until(() => a.health === 'ok');
-		await a.flushed();
-		const { rows, details } = await stored();
-		expect(rows.size).toBe(6);
-		expect(details.get(made.id)!.samples).toHaveLength(4);
-		expect(a.get(made.id)).toBeDefined();
-		await until(() => b.get(made.id) !== undefined);
-	});
-
-	it('a stale lost tab that finds another tab’s recovery adds only its own new shots: no edit undone, no delete undone (F6)', async () => {
-		const shots = small(5).map((s) => ({ ...s, visualizerId: null }));
-		await writeOldCopy(shots);
-		const a = await boot();
-		a.setRating(shots[0].id, 1);
-		const made = a.recordCaptured(realShot(67, realSamples(4)) as unknown as Record<string, unknown>)!;
-		await a.flushed();
-		await deleteHistoryDb();
-		a.setRating(shots[3].id, 2);
-		await a.flushed();
-		expect(a.health).toBe('lost');
-		// B recovers, edits and deletes; A never hears of it.
-		const b = await boot();
-		expect(await b.recoverOldCopy()).toBe(true);
-		b.setRating(shots[0].id, 5);
-		b.delete(shots[2].id);
-		await b.flushed();
-		expect(await a.startEmpty()).toBe('reopened');
-		await a.flushed();
-		const { rows, details } = await stored();
-		expect(rows.get(shots[0].id)!.metadata.rating).toBe(5);
-		expect(rows.has(shots[2].id)).toBe(false);
-		// A's shot the old copy never had comes in, with its curve.
-		expect(details.get(made.id)!.samples).toHaveLength(4);
-		expect(rows.size).toBe(5);
-		expect(a.get(shots[0].id)!.metadata.rating).toBe(5);
-		expect(a.get(shots[2].id)).toBeUndefined();
-		expect(a.unsavedShots).toEqual([]);
-	});
-
-	it('a stale lost tab that finds another tab’s daily-copy recovery fills in the curves it holds, and nothing else (F7)', async () => {
-		const { files, snapshotRoot } = memoryRoot();
-		const shots = small(5).map((s) => ({ ...s, visualizerId: null }));
-		await writeOldCopy(shots);
-		const a = await boot({ snapshotRoot });
-		const made = a.recordCaptured(realShot(68, realSamples(4)) as unknown as Record<string, unknown>)!;
-		await a.flushed();
-		// A opened an old shot: memory keeps what it loaded last (P4w).
-		await a.loadShot(shots[0].id);
-		await until(() => files.size === 1);
-		await deleteHistoryDb();
-		a.setRating(shots[3].id, 2);
-		await a.flushed();
-		expect(a.health).toBe('lost');
-		// B recovers the daily copy (no curves) and edits a row.
-		const b = await boot({ snapshotRoot });
-		expect(await b.recoverSnapshot()).toBe(true);
-		b.setNotes(made.id, 'noted in B');
-		await b.flushed();
-		expect((await stored()).details.get(made.id)!.samples).toEqual([]);
-		// A, with a stale banner, finds it.
-		expect(await a.startEmpty()).toBe('reopened');
-		expect(a.hasUnsaved).toBe(true);
-		await a.flushed();
-		const { rows, details } = await stored();
-		expect(details.get(made.id)!.samples).toHaveLength(4);
-		expect(rows.get(made.id)!.summary.sampleCount).toBe(4);
-		expect(details.get(shots[0].id)!.samples).toHaveLength(4);
-		// B's edit stays.
-		expect(rows.get(made.id)!.metadata.notes).toBe('noted in B');
-		expect((await a.loadShot(made.id))!.record.samples).toHaveLength(4);
-		expect(a.hasUnsaved).toBe(false);
-		expect(a.unsavedShots).toEqual([]);
-	});
-
-	it('a daily-copy recovery’s ids count as its source: a shot deleted after it doesn’t come back from a stale tab (N6)', async () => {
-		const { files, snapshotRoot } = memoryRoot();
-		const shots = small(3).map((s) => ({ ...s, visualizerId: null }));
-		await writeOldCopy(shots);
-		const a = await boot({ snapshotRoot });
-		const made = a.recordCaptured({ ...realShot(69, realSamples(4)), visualizerId: null } as unknown as Record<string, unknown>)!;
-		await a.flushed();
-		await until(() => files.size === 1);
-		await deleteHistoryDb();
-		a.setRating(shots[1].id, 2);
-		await a.flushed();
-		expect(a.health).toBe('lost');
-		const b = await boot({ snapshotRoot });
-		expect(await b.recoverSnapshot()).toBe(true);
-		expect(b.get(made.id)).toBeDefined();
-		b.delete(made.id);
-		await b.flushed();
-		expect(await a.startEmpty()).toBe('reopened');
-		await a.flushed();
-		expect((await stored()).rows.has(made.id)).toBe(false);
-		expect(a.get(made.id)).toBeUndefined();
-	});
-
-	it('two lost tabs recovering at once take turns on the lock: one fills, the other loads it (N1)', async () => {
+	it('two choices at once: the first fills the store, the second changes nothing (N1)', async () => {
 		const shots = small(5);
 		await writeOldCopy(shots);
 		await boot();
 		await deleteHistoryDb();
-		// Exclusive per name, as Web Locks are.
-		const tails = new Map<string, Promise<unknown>>();
+		// Exclusive, as Web Locks are.
+		let tail: Promise<unknown> = Promise.resolve();
 		const locks: LockManagerLike = {
-			request(name, _opts, run) {
-				const next = (tails.get(name) ?? Promise.resolve()).then(() => run(null));
-				tails.set(
-					name,
-					next.catch(() => {})
-				);
+			request(_name, _opts, run) {
+				const next = tail.then(() => run(null));
+				tail = next.catch(() => {});
 				return next;
 			}
 		};
-		const a = await boot({ locks });
-		const b = await boot({ locks });
-		const made = b.recordCaptured(realShot(66, realSamples(4)) as unknown as Record<string, unknown>)!;
-		expect(await Promise.all([a.recoverOldCopy(), b.startEmpty()])).toEqual([true, 'reopened']);
-		await b.flushed();
-		const { rows } = await stored();
-		expect(rows.size).toBe(6);
-		expect(rows.has(made.id)).toBe(true);
-	});
-
-	it('a lost tab that hears another tab while the store is still missing doesn’t make it (N2)', async () => {
-		await writeOldCopy(small(3));
-		await boot();
-		await deleteHistoryDb();
-		const channel = bus();
-		const lost = await boot({ channel });
-		expect(lost.health).toBe('lost');
-		channel().postMessage({ type: 'rows', from: 'another-tab', ids: ['x'], seq: 1 });
-		await new Promise((r) => setTimeout(r, 30));
-		expect(lost.health).toBe('lost');
-		expect(await historyDbExists(idb)).toBe(false);
-	});
-
-	it('another tab’s recovery takes this tab out of lost', async () => {
-		const shots = small(5);
-		await writeOldCopy(shots);
-		await boot();
-		await deleteHistoryDb();
-		const channel = bus();
-		const a = await boot({ channel });
-		const b = await boot({ channel });
-		expect(b.health).toBe('lost');
-		expect(await a.recoverOldCopy()).toBe(true);
-		await until(() => b.health === 'ok');
-		expect(p3RowsOf(b).raw.map((s) => s.id).sort()).toEqual(shots.map((s) => s.id).sort());
+		const store = await boot({ locks });
+		expect(await Promise.all([store.recoverOldCopy(), store.startEmpty()])).toEqual([true, false]);
+		await store.flushed();
+		expect((await stored()).rows.size).toBe(5);
 	});
 
 	it.each([

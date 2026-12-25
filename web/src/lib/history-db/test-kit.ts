@@ -117,7 +117,7 @@ export class FakeLocks {
 					});
 				}),
 			query: async () => ({
-				held: this.held.map((h) => ({ name: h.name })),
+				held: this.held.map((h) => ({ name: h.name, mode: h.mode, clientId: h.ctx })),
 				pending: this.queue.map((q) => ({ name: q.name }))
 			})
 		};
@@ -500,6 +500,8 @@ export interface FakeWorker extends WorkerLike {
 }
 
 export interface EnvOptions {
+	recipeJournal?: OwnerDeps['recipeJournal'];
+	recipeInbox?: OwnerDeps['recipeInbox'];
 	/** Each Worker's engine: the fake disk's by default, or the real store (`node-engine.ts`, W2). */
 	engine?(ctx: string): Engine;
 	/** Each Worker's stage-1 index upkeep (W2), given its Worker's context. */
@@ -581,6 +583,8 @@ export class Env {
 		const flip = this.#o.flip?.(ctx);
 		serveWorker({
 			scope,
+			recipeJournal: this.#o.recipeJournal,
+			recipeInbox: this.#o.recipeInbox,
 			engine: this.#o.engine?.(ctx) ?? this.disk.engine(ctx),
 			locks: this.locks.forCtx(ctx),
 			channel: (name) => this.bus.channel(name, ctx),

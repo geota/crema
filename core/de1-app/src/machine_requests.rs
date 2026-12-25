@@ -53,8 +53,9 @@
 //! **Request gate** (`.scratch/machine-control/DESIGN.md` §3.7). Every
 //! machine-state write, the user's and the core's, goes through
 //! [`CremaCore::request_state`], the only place one is built (bar the firmware
-//! flash's own Sleep). A mirror sends none. Idle with a flow session open is
-//! [`Command::Stop`], which a shell sends on its urgent lane; a session closing,
+//! flash's own Sleep). A mirror sends none. Idle with a flow session open, and
+//! the user's Idle to a machine that isn't asleep, is [`Command::Stop`], which
+//! a shell sends on its urgent lane; a session closing,
 //! a link drop and a reset send [`Command::CancelStop`]. The core alone never
 //! bounces a flow through Idle, never sleeps a session, and runs maintenance
 //! only from Idle or Sleep; a start may bounce its own flush and the flow that
@@ -127,9 +128,10 @@ pub(crate) struct RequestGuard {
     wake_sent: Option<Duration>,
     /// A steam rinse this core asked for, so a `Steam` report is read as it.
     steam_rinse: Option<SteamRinseIntent>,
-    /// A one-way quiet state command prepared for the shell's queued write.
-    /// It has no write accounting until the matching dispatch is accepted.
-    prepared: Option<(MachineState, String)>,
+    /// A one-way quiet state command prepared for the shell's queued write,
+    /// for power intent `.2`: it has no write accounting until the matching
+    /// dispatch is accepted, and dies with its intent.
+    prepared: Option<(MachineState, String, u32)>,
 }
 
 /// How long a requested steam rinse may take to start: past this, a `Steam`
@@ -244,6 +246,9 @@ struct Held {
     at: Duration,
     /// Who asked for it.
     initiator: Initiator,
+    /// The power intent it carries (the power button's Sleep, or a wake of
+    /// a sleeping machine): it dies with it.
+    intent: Option<u32>,
 }
 
 /// Where the guard stands.
@@ -305,30 +310,38 @@ impl CremaCore {
     }
 
     /// Send `state` through the guard: Idle at once (dropping a held
-    /// request), anything else at once when the guard is clear, else held.
-    /// A user's held or dropped request is reported.
+    /// request), anything else at once when the guard is clear, else held,
+    /// carrying power intent `intent` if any. A user's held or dropped
+    /// request is reported. `Some(true)`: it went out; `Some(false)`: held;
+    /// `None`: refused.
     pub(crate) fn issue_state_request(
         &mut self,
         state: MachineState,
         initiator: Initiator,
+        intent: Option<u32>,
         out: &mut CoreOutput,
-    ) {
+    ) -> Option<bool> {
         self.invalidate_prepared_state();
-        if state == MachineState::Idle || self.guard() == Guard::Clear {
-            self.request_guard.held = None;
-            self.request_state(state, initiator, out);
+        let issued = if state == MachineState::Idle || self.guard() == Guard::Clear {
+            self.clear_held_request();
+            self.request_state(state, initiator, out).then_some(true)
         } else {
+            // A runner Start binds the request it holds after this.
+            self.recipe_pour_binding = None;
             self.request_guard.held = Some(Held {
                 state,
                 from: self.last_state.map(|info| info.state),
                 at: self.clock,
                 initiator,
+                intent,
             });
             if initiator == Initiator::User {
                 out.events.push(Event::MachineRequestHeld { state });
             }
-        }
+            Some(false)
+        };
         self.emit_wake(out);
+        issued
     }
 
     /// A held request goes out once the guard is clear — unless the machine
@@ -336,7 +349,13 @@ impl CremaCore {
     /// and whenever an upload ends. (A maintenance request passed the Run-now
     /// gate when it was held; with the machine still in that state, the gate
     /// still passes, and any other state drops it here.)
+    /// A remote's Start stops waiting once its tap is too old: a held pour or
+    /// steam here, a shot at any stage before its first write.
     pub(crate) fn drive_held_request(&mut self, out: &mut CoreOutput) {
+        if self.start_expired(self.recipe_shot_binding.as_ref()) {
+            self.drop_left_start();
+            self.report_left_start(out);
+        }
         if let Some(held) = self.request_guard.held {
             let current = self.last_state.map(|info| info.state);
             let clear = self.guard() == Guard::Clear;
@@ -345,25 +364,45 @@ impl CremaCore {
                     from: held.from,
                     to,
                 })
-            } else if !clear && self.clock >= held.at + MAX_HOLD {
+            } else if !clear && self.clock >= held.at + MAX_HOLD
+                || self.start_expired(self.recipe_pour_binding.as_ref())
+            {
                 Some(MachineRequestDrop::TookTooLong)
             } else {
                 None
             };
             if let Some(reason) = drop {
-                self.request_guard.held = None;
+                self.take_held_request();
                 if held.initiator == Initiator::User {
                     out.events.push(Event::MachineRequestDropped {
                         state: held.state,
                         reason,
                     });
                 }
+            } else if clear && !self.held_start_holds(held) {
+                // A runner Start for a run or step since replaced: it goes
+                // no further (`origins`).
+                self.drop_left_start();
+                self.report_left_start(out);
             } else if clear {
-                self.request_guard.held = None;
+                // A runner Start's pour or steam, if it is bound, retries as the
+                // runner's Start, never as this request.
+                self.recipe_flow_request = self.recipe_pour_binding.take().is_some();
+                if held.state == MachineState::Espresso {
+                    // Espresso goes out: the start is the machine's now.
+                    self.recipe_shot_binding = None;
+                }
+                self.clear_held_request();
                 // The release keeps the request's standing: the machine is
                 // still in the state it was tapped in (a change drops it, and
-                // the user hears), so the user's intent still stands.
-                self.request_state(held.state, held.initiator, out);
+                // the user hears), so the user's intent still stands. A power
+                // intent it carries is still current (it would have taken
+                // the request with it).
+                let sent = self.request_state(held.state, held.initiator, out);
+                self.recipe_flow_request = false;
+                if let Some(id) = held.intent {
+                    self.power_request_issued(id, sent.then_some(true));
+                }
                 // The profile sync waited for it — but not after a flow
                 // state: the last state report still reads Idle, and an
                 // upload must not chase a machine entering Steam (F7.5). The
@@ -385,8 +424,9 @@ impl CremaCore {
     ///   on a known `AppStart`
     ///   ([`StartPolicy::core_may_start`](de1_domain::StartPolicy::core_may_start));
     ///   the user's and a start's go out under every policy (#808).
-    /// - Idle with a flow session open is [`Command::Stop`]; with none, a
-    ///   plain write.
+    /// - Idle with a flow session open is [`Command::Stop`], and so is the
+    ///   user's Idle with none (X60), unless the machine sleeps: that Idle
+    ///   is a wake, a plain write.
     /// - Sleep with a session open only from the user (the power button).
     /// - A maintenance cycle only from Idle or Sleep.
     /// - A flow state from Idle is written; from anything else it goes via
@@ -404,17 +444,30 @@ impl CremaCore {
     }
 
     /// Shared admission fence for delayed one-way commands (notification
-    /// sleep, scheduled wake). No core state request or shot may be pending.
+    /// sleep, headless sleep and wake, the schedule's wake and sleep). No
+    /// core state request or shot may be pending.
     pub(crate) fn quiet_dispatch_ready(&self) -> bool {
         !self.read_only
             && self.link.state_seen
             && !self.link.headless_written
             && self.idle_sleep.link_ready()
-            && self.session.is_none()
-            && !self.state_request_outstanding()
-            && !self.request_held()
-            && self.guard() == Guard::Clear
+            && !self.state_write_contended()
             && !self.firmware_locks_writes()
+    }
+
+    /// Something in flight that a Sleep or a wake the core sends by itself
+    /// could race: a shot or a start on its way, a state request the machine
+    /// hasn't shown taken yet, a held request, a profile upload and its
+    /// guard window. The one predicate behind every core-initiated state
+    /// write: the quiet commands above, the schedule, and the idle sleep,
+    /// whose countdown it pins (#1026 review 6). The last report may still
+    /// say Idle while one of these is on its way.
+    pub(crate) fn state_write_contended(&self) -> bool {
+        self.session.is_some()
+            || self.shot_starting()
+            || self.state_request_outstanding()
+            || self.request_held()
+            || self.guard() != Guard::Clear
     }
 
     /// Build the usual request, but defer its write accounting until the
@@ -424,6 +477,7 @@ impl CremaCore {
         &mut self,
         state: MachineState,
         token: String,
+        intent: u32,
         out: &mut CoreOutput,
     ) -> bool {
         if !matches!(
@@ -434,23 +488,59 @@ impl CremaCore {
         {
             return false;
         }
-        self.request_guard.prepared = Some((state, token));
+        self.request_guard.prepared = Some((state, token, intent));
         true
     }
 
-    /// Consume only the matching preparation. Recheck the caller's current
-    /// state-specific gate before accounting; this never builds another write.
+    /// The state prepared under `token`, if that is the preparation.
+    pub(crate) fn prepared_target(&self, token: &str) -> Option<MachineState> {
+        self.request_guard
+            .prepared
+            .as_ref()
+            .filter(|(_, key, _)| key == token)
+            .map(|(target, _, _)| *target)
+    }
+
+    /// Consume only the matching preparation. The caller reruns its fence
+    /// before accounting; this never builds another write.
     pub(crate) fn take_prepared_state(&mut self, state: MachineState, token: &str) -> bool {
         if !self
             .request_guard
             .prepared
             .as_ref()
-            .is_some_and(|(target, key)| *target == state && key == token)
+            .is_some_and(|(target, key, _)| *target == state && key == token)
         {
             return false;
         }
         self.invalidate_prepared_state();
         true
+    }
+
+    /// Power intent `intent` ended: what was prepared for it goes with it,
+    /// and what was held for it too with `held`.
+    pub(crate) fn drop_requests_of(&mut self, intent: u32, held: bool) {
+        if self
+            .request_guard
+            .prepared
+            .as_ref()
+            .is_some_and(|(_, _, of)| *of == intent)
+        {
+            self.invalidate_prepared_state();
+        }
+        if held
+            && self
+                .request_guard
+                .held
+                .is_some_and(|held| held.intent == Some(intent))
+        {
+            self.clear_held_request();
+        }
+    }
+
+    /// A prepared command waits for the shell's final admission: nothing
+    /// else goes out ahead of it.
+    pub(crate) fn state_prepared(&self) -> bool {
+        self.request_guard.prepared.is_some()
     }
 
     pub(crate) fn invalidate_prepared_state(&mut self) {
@@ -479,7 +569,17 @@ impl CremaCore {
         }
         let current = self.last_state.map(|info| info.state);
         let session_open = self.session.is_some();
-        if state == MachineState::Idle && session_open {
+        // The user's Stop goes on the urgent lane, ahead of a profile upload
+        // or anything else queued, with a session open or not: the run may
+        // have ended under the finger, and a Stop is never delayed (X60).
+        // Idle to a sleeping machine is a wake, a plain write.
+        let asleep = matches!(
+            current,
+            Some(MachineState::Sleep | MachineState::GoingToSleep)
+        );
+        if state == MachineState::Idle
+            && (session_open || (initiator == Initiator::User && !asleep))
+        {
             out.commands.push(Command::Stop);
             self.note_state_written(state);
             return true;
@@ -518,7 +618,7 @@ impl CremaCore {
         // arms nothing: the stop is armed from the state notification, for
         // every initiator.
         if state == MachineState::HotWater {
-            self.drive_shot_settings(out, true);
+            self.drive_shot_settings_for_pour(out);
         }
         push_requested_state(state, out);
         if account {
@@ -542,17 +642,74 @@ impl CremaCore {
         }
     }
 
+    /// The request waiting out the guard carries power intent `intent`.
+    pub(crate) fn holds_request_of(&self, intent: u32) -> bool {
+        self.request_guard
+            .held
+            .is_some_and(|held| held.intent == Some(intent))
+    }
+
     /// A request is waiting out the guard.
     pub(crate) fn request_held(&self) -> bool {
         self.request_guard.held.is_some()
     }
 
-    /// The link is gone: a held request is for a machine that is no longer
-    /// there.
+    /// The state the held request asks for.
+    pub(crate) fn held_state(&self) -> Option<MachineState> {
+        self.request_guard.held.map(|held| held.state)
+    }
+
+    /// The held request is dropped (the link is gone, the machine moved
+    /// on, it waited too long, or something supersedes it): the power intent
+    /// it carries ends with it.
     pub(crate) fn drop_held_request(&mut self) {
         self.invalidate_prepared_state();
-        self.request_guard.held = None;
         self.request_guard.wake_sent = None;
+        self.take_held_request();
+    }
+
+    /// The held request still addresses its run and step, when a runner's
+    /// Start is what is held: a shot's Espresso or pre-shot flush, a pour or
+    /// a steam. A shot's goes no further than its start, either.
+    fn held_start_holds(&self, held: Held) -> bool {
+        if held.initiator == Initiator::Start {
+            return self.start_running() && self.shot_binding_holds();
+        }
+        let kind = match held.state {
+            MachineState::Steam => de1_domain::MachineSession::Steam,
+            _ => de1_domain::MachineSession::Water,
+        };
+        self.recipe_start_binding_holds(self.recipe_pour_binding.as_ref(), kind)
+    }
+
+    /// The recipe run just changed (`run_slot`): a runner's Start not yet
+    /// sent for a step it left (Skip, Back, Pause, End, another run) is
+    /// dropped now, so coming back to that step takes a new tap. A request
+    /// the machine itself moved on from is left to
+    /// [`drive_held_request`](Self::drive_held_request), which says why.
+    pub(crate) fn drop_left_start(&mut self) {
+        if let Some(held) = self.request_guard.held
+            && held.from == self.last_state.map(|info| info.state)
+            && !self.held_start_holds(held)
+        {
+            self.drop_held_request();
+        }
+        self.drop_left_shot_start();
+    }
+
+    /// Nothing is held any more, so no runner's Start is bound to it either:
+    /// left behind, a remote's would ask for a tick in the past for good. The
+    /// only place that empties the slot.
+    fn clear_held_request(&mut self) -> Option<Held> {
+        self.recipe_pour_binding = None;
+        self.request_guard.held.take()
+    }
+
+    /// Drop the held request, and the power intent it carries.
+    fn take_held_request(&mut self) {
+        if let Some(id) = self.clear_held_request().and_then(|held| held.intent) {
+            self.power_request_issued(id, None);
+        }
     }
 
     /// The earliest time the core needs a tick for.
@@ -567,6 +724,10 @@ impl CremaCore {
         // A held request's hold limit.
         let limit = self.request_guard.held.map(|held| held.at + MAX_HOLD);
         let guard = match (guard, limit) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        let guard = match (guard, self.remote_start_deadline()) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
@@ -588,8 +749,19 @@ impl CremaCore {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
-        // A settling or retrying desired profile uploads at its deadline.
-        let guard = match (guard, self.profile_sync.upload_deadline(self.clock)) {
+        // A settling or retrying desired profile uploads at its deadline, one
+        // held by a wake when that ends (#768).
+        let guard = match (guard, self.profile_upload_deadline()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        // A grinder's handshake held by a firmware flash (#969).
+        let guard = match (guard, self.held_handshake_deadline()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        // A tapped Wake that ran out is said on time (#1301).
+        let guard = match (guard, self.tapped_wake_deadline()) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
@@ -957,7 +1129,8 @@ mod tests {
     fn only_the_users_requests_are_reported() {
         let (mut core, _upload) = uploading(1_000);
         let mut out = CoreOutput::default();
-        core.issue_state_request(MachineState::HotWaterRinse, Initiator::Core, &mut out);
+        let _ =
+            core.issue_state_request(MachineState::HotWaterRinse, Initiator::Core, None, &mut out);
         assert!(held(&out).is_empty());
         let _ = core.on_notification(Source::De1State, &ESPRESSO, 1_100);
         let out = core.on_tick(1_200);
@@ -1012,5 +1185,69 @@ mod tests {
                 }
             )
         })
+    }
+
+    /// #1027b review 7: the power button's Sleep held behind the guard is
+    /// its power intent's, not sent until released, and dies with it:
+    /// someone at the screen, or a newer wake, and it never goes out. Not
+    /// superseded, it goes out on the release and counts as sent then.
+    #[test]
+    fn a_held_sleep_dies_with_its_power_intent() {
+        use de1_domain::idle_sleep::{IdleActivity, IdleSleepInput};
+
+        use crate::PowerStatus;
+        let sleep = requested_state(MachineState::Sleep);
+        for attended in [true, false] {
+            let (mut core, upload) = uploading(1_000);
+            core.idle_sleep(IdleSleepInput::Link { ready: true }, 1_000);
+            let out = core.request_machine_state(MachineState::Sleep);
+            assert!(state_writes(&out).is_empty(), "held");
+            let id = core.power_intent().expect("asked").id;
+            assert_eq!(
+                core.power_status(id),
+                PowerStatus::Waiting,
+                "held, not sent"
+            );
+            if attended {
+                core.idle_sleep(
+                    IdleSleepInput::Activity {
+                        kind: IdleActivity::Touch,
+                    },
+                    1_100,
+                );
+            } else {
+                let _ = core.headless_wake(Duration::from_millis(1_100), false);
+            }
+            let mut writes = state_writes(&complete(&mut core, &upload, 1_200));
+            writes.extend(state_writes(&core.on_tick(1_700)));
+            writes.extend(state_writes(&core.on_tick(5_000)));
+            assert!(!writes.contains(&sleep), "attended {attended}: {writes:?}");
+        }
+        let (mut core, upload) = uploading(1_000);
+        core.idle_sleep(IdleSleepInput::Link { ready: true }, 1_000);
+        let _ = core.request_machine_state(MachineState::Sleep);
+        let id = core.power_intent().expect("asked").id;
+        let mut writes = state_writes(&complete(&mut core, &upload, 1_200));
+        writes.extend(state_writes(&core.on_tick(1_700)));
+        assert_eq!(writes, vec![sleep], "released");
+        assert_eq!(core.power_status(id), PowerStatus::Sent);
+        // Dropped for holding too long, its intent ends with it: the fence
+        // never sends it after the guard.
+        let (mut core, upload) = uploading(1_000);
+        core.idle_sleep(IdleSleepInput::Link { ready: true }, 1_000);
+        let _ = core.request_machine_state(MachineState::Sleep);
+        let id = core.power_intent().expect("asked").id;
+        let out = core.on_tick(4_000);
+        assert!(out.events.contains(&Event::MachineRequestDropped {
+            state: MachineState::Sleep,
+            reason: MachineRequestDrop::TookTooLong,
+        }));
+        assert_eq!(
+            core.power_status(id),
+            PowerStatus::Ended(crate::PowerEnd::Cancelled)
+        );
+        let mut writes = state_writes(&complete(&mut core, &upload, 9_000));
+        writes.extend(state_writes(&core.on_tick(10_000)));
+        assert!(writes.is_empty(), "never sent later: {writes:?}");
     }
 }

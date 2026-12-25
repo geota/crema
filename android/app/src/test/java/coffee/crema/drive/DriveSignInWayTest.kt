@@ -96,10 +96,10 @@ class DriveSignInWayTest {
 
     private fun failing(kind: SignInFailure.Kind): () -> Nothing = { throw SignInFailure(kind, "because") }
 
-    private fun sync(way: FakePlay, state: DriveState = DriveState()): DriveSync {
+    private fun sync(way: FakePlay, state: DriveState = DriveState(), scope: CoroutineScope = CoroutineScope(job + Dispatchers.Default)): DriveSync {
         runBlocking { assertTrue(store.save(state)) }
         return DriveSync(
-            store, json, CoroutineScope(job + Dispatchers.Default), "cid",
+            store, json, scope, "cid",
             notify = { notices += it },
             backupZip = {
                 BackupZip(File.createTempFile("backup", ".zip").apply { writeBytes(ByteArray(1)) }, coffee.crema.core.BackupCounts(1u, 1u))
@@ -107,6 +107,7 @@ class DriveSignInWayTest {
             backupFileName = { "crema-backup-1" },
             applyRestore = { _, _, _ -> },
             authorizers = listOf(way, browser),
+            outlive = CoroutineScope(job + Dispatchers.Default),
             now = { clock },
             uploadBackup = { token, name, _ ->
                 uploads += token
@@ -352,6 +353,18 @@ class DriveSignInWayTest {
         settle()
         assertEquals(listOf("play revoke play-erased"), calls)
         assertNull(stored().tokens)
+    }
+
+    /** #964: Erase all data whose ViewModel ended meanwhile still revokes
+     * the grant: the revoke runs on the process, not the ended scope. */
+    @Test
+    fun `Erase all data revokes the grant even when the ViewModel's scope has ended`() {
+        val vm = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val erased = sync(FakePlay(), DriveState(tokens = play("play-erased")), scope = vm)
+        vm.cancel()
+        runBlocking { erased.eraseAll() }
+        settle()
+        assertEquals(listOf("play revoke play-erased"), calls)
     }
 
     @Test

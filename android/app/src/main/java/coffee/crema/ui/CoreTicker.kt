@@ -1,7 +1,9 @@
 package coffee.crema.ui
 
 import coffee.crema.ble.De1BleManager
+import coffee.crema.ble.LinkState
 import coffee.crema.ble.ScaleBleManager
+import coffee.crema.ble.toLinkState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -32,6 +34,7 @@ internal class CoreTicker(
     private var de1Up = false
     private var scaleUp = false
     private var grinderUp = false
+    private var thermometerUp = false
 
     /** Whether the clock is running. */
     val running: Boolean get() = job?.isActive == true
@@ -55,8 +58,15 @@ internal class CoreTicker(
         follow()
     }
 
+    /** Follow the milk thermometer's link [state] (#853): its first-reading
+     *  and silence deadlines run on the core's tick too. */
+    fun onThermometerState(state: coffee.crema.ble.ThermometerBleManager.State) {
+        thermometerUp = state.toLinkState().let { it == LinkState.CONNECTING || it == LinkState.READY }
+        follow()
+    }
+
     private fun follow() {
-        if (de1Up || scaleUp || grinderUp) start() else stop()
+        if (de1Up || scaleUp || grinderUp || thermometerUp) start() else stop()
     }
 
     fun start() {

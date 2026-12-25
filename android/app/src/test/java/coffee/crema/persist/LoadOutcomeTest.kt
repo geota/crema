@@ -356,6 +356,7 @@ class LoadOutcomeTest {
         loadStore(target(), "shot history") { throw OutOfMemoryError() }
         assertTrue(eraseStore(target()))
         assertEquals(emptyList(), Stores.refused.value)
+        assertEquals(StoreHealth.ABSENT, Stores.health(target()))
     }
 
     @Test

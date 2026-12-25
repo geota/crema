@@ -34,6 +34,7 @@ class FrameGoldenTest {
     private val samples: Map<String, Frame> = linkedMapOf(
         "welcome" to Frame.Welcome("Kitchen tablet", "primary", roster, scope = SCOPE_CONTROL),
         "welcome.mirror" to Frame.Welcome("Kitchen tablet", "primary", emptyList(), scope = SCOPE_MIRROR),
+        "welcome.hub-time" to Frame.Welcome("Kitchen tablet", "primary", emptyList(), scope = SCOPE_CONTROL, t = 123456789),
         "roster" to Frame.Roster(roster),
         "attach" to Frame.Attach(7, addr),
         "attached" to Frame.Attached(7, addr, "CONNECTED"),
@@ -61,6 +62,13 @@ class FrameGoldenTest {
         "grinder" to Frame.Grinder("""{"rev":8,"grinder":{"connected":true,"setting":"480"}}"""),
         "doseFollow" to Frame.DoseFollow(
             """{"rev":9,"doseFollow":{"status":"Captured","doseG":18.2,"liveG":18.2,"scaleName":"Lunar","capturedAtMs":1796000000000,"aboveRange":false},"doseScale":{"connected":true,"name":"Lunar"}}""",
+        ),
+        "milkProbe" to Frame.MilkProbe(
+            """{"rev":10,"milkProbe":{"status":"Armed","source":"DecentTemp","milkC":42.0,"targetC":60.0,"path":"App","firmwarePending":false}}""",
+        ),
+        // #677: the containers on the hub's scales on their own.
+        "vessels" to Frame.Vessels(
+            """{"rev":11,"vessels":{"cup":{"container":{"id":"container:jug","name":"Small jug","emptyG":226.0,"capacityG":350.0,"shape":"jug","usualScale":"cup","usualContents":"milk","createdAt":1,"updatedAt":1},"otherNames":["Mug"],"unrecognised":false,"anySaved":true,"offsetG":-226.0,"measure":{"scale":"cup","contents":"milk","stepG":150.5,"vesselTotalG":150.5,"scaleZeroG":0.0,"ledger":[]}}}}""",
         ),
         "event" to Frame.Event("Sam's phone started a shot"),
     )

@@ -168,6 +168,76 @@ class BackgroundConnectionControllerTest {
         assertEquals(listOf(true), answers)
     }
 
+    /**
+     * #968 item 3: a window on a session it didn't build, with the charging
+     * keep-alive still wanted. startForeground() is refused (no Nearby
+     * devices, or the background start isn't allowed after all): no service
+     * runs, so nothing is tracked as running, and the next chance starts it
+     * again (here, Crema coming to the front). Before, `running` stayed true
+     * and no gate change could restart it.
+     */
+    @Test
+    fun aRefusedStartForegroundIsForgottenAndTheNextChanceRetries() {
+        val svc = FakeService().apply { deferForeground = true }
+        val c = controller(svc)
+        c.setEnabled(true)
+        c.setDe1Active(true)
+        c.onPowerChanged(true)
+        // The charging leg's start is still in flight when Crema goes to the
+        // background and a window joins it; startForeground() is refused.
+        c.setForeground(false)
+        assertEquals(1, svc.starts.size)
+        val answers = mutableListOf<Boolean>()
+        c.onServiceForeground = { answers += it }
+        assertEquals(LegStart.Pending, c.startHeadlessLeg())
+        svc.onForeground?.invoke(false)
+        assertEquals(listOf(false), answers, "the window hears it")
+        assertTrue(!svc.wanted)
+        c.stopHeadlessLeg() // the window ends
+        c.setForeground(true)
+        assertEquals(2, svc.starts.size, "the keep-alive starts again")
+    }
+
+    /**
+     * #1027 review 8: the refusal's answer ends the window, which drops its
+     * leg and reconciles, with the charging leg still wanted and background
+     * starts allowed. Nothing starts inside that answer, so the refused
+     * instance's stop can't end a new one; the next gate change starts it.
+     */
+    @Test
+    fun nothingStartsInsideARefusedStartsAnswer() {
+        val svc = FakeService().apply { deferForeground = true }
+        val c = controller(svc)
+        c.setBackgroundStartAllowed(true)
+        c.setEnabled(true)
+        c.setDe1Active(true)
+        c.onPowerChanged(true)
+        c.setForeground(false)
+        assertEquals(1, svc.starts.size)
+        c.onServiceForeground = { ok -> if (!ok) c.stopHeadlessLeg() } // the window ends at once
+        assertEquals(LegStart.Pending, c.startHeadlessLeg())
+        svc.onForeground?.invoke(false)
+        assertEquals(1, svc.starts.size, "no start inside the answer")
+        assertTrue(!svc.wanted)
+        c.onCompanionPresence()
+        assertEquals(2, svc.starts.size, "the next chance starts it")
+    }
+
+    /** The same for the charging keep-alive's own start, with no window. */
+    @Test
+    fun aRefusedKeepAliveStartIsForgottenToo() {
+        val svc = FakeService().apply { deferForeground = true }
+        val c = controller(svc)
+        c.setEnabled(true)
+        c.setDe1Active(true)
+        c.onPowerChanged(true)
+        assertEquals(1, svc.starts.size)
+        svc.onForeground?.invoke(false)
+        c.setForeground(false)
+        c.setForeground(true)
+        assertEquals(2, svc.starts.size, "restarted on the next return to the foreground")
+    }
+
     @Test
     fun theWakeLockIsUntimedOnlyForAFirmwareFlash() {
         val svc = FakeService()

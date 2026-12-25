@@ -94,11 +94,11 @@ private fun CalibrationApplyDialog(vm: MainViewModel, ui: MainUiState, target: C
     var reported by remember(target) { mutableStateOf(start) }
     var measured by remember(target) { mutableStateOf(start) }
     var refusal by remember(target) { mutableStateOf<String?>(null) }
-    val name = row.confirmWord
+    val text = coffee.crema.ui.confirmText(coffee.crema.core.ConfirmQuestion.CalibrateSensor(target))
     CremaConfirmDialog(
-        title = "${name.replaceFirstChar(Char::uppercase)} sensor",
-        body = "Calibration changes how the DE1 interprets $name readings from now on. Enter what the DE1 showed and what your reference measured, then type “$name”.",
-        confirmLabel = "Apply",
+        title = text.title,
+        body = text.body,
+        confirmLabel = text.confirmLabel,
         action = ConfirmAction.CalibrateSensor(target),
         onConfirm = {
             refusal = vm.writeCalibration(target, unit.toCanonical(reported.toFloat()), unit.toCanonical(measured.toFloat()))

@@ -81,6 +81,12 @@ sealed class Frame {
          * ([grantsControl]): a missing or unknown scope never fails open (R6).
          */
         val scope: String,
+        /**
+         * The hub's `elapsedRealtime` as it sent this, as [Notify.t]: a remote
+         * can tell the hub's time (a recipe tap carries it) before the DE1 has
+         * sent anything. Null from a hub before it.
+         */
+        val t: Long? = null,
     ) : Frame() {
         /** Whether this Welcome grants control; any value but `"control"` is view-only. */
         val grantsControl: Boolean get() = scope == SCOPE_CONTROL
@@ -289,6 +295,26 @@ sealed class Frame {
     @SerialName("doseFollow")
     data class DoseFollow(val json: String) : Frame()
 
+    /**
+     * Primary → secondary: the hub's **milk probe** on its own (its
+     * `MilkProbeView` and a `rev` from the [Config] snapshots' counter), so a
+     * warming jug doesn't re-send the whole snapshot (#852). Every [Config]
+     * still carries the view. A remote that doesn't know this type skips it.
+     */
+    @Serializable
+    @SerialName("milkProbe")
+    data class MilkProbe(val json: String) : Frame()
+
+    /**
+     * Primary → secondary: the **containers** on the hub's scales on their own
+     * (a `VesselsUpdate`, with a `rev` from the [Config] snapshots' counter),
+     * so a weight or a tare doesn't re-send the whole snapshot (#677). Every
+     * [Config] still carries them. A remote that doesn't know this type skips it.
+     */
+    @Serializable
+    @SerialName("vessels")
+    data class Vessels(val json: String) : Frame()
+
     // ---- Multi-controller "who's driving" (issue 11) ----------------------
 
     /** Primary → secondary, **display-only**: a transient "<who> <did what>" notice
@@ -396,7 +422,7 @@ object FrameCodec {
     private fun List<RelayDeviceInfo>.toDevices(): List<DeviceInfo> = map { DeviceInfo(it.address, it.name, it.kind, it.state) }
 
     private fun Frame.toCore(): RelayFrame = when (this) {
-        is Frame.Welcome -> RelayFrame.Welcome(primaryName.out(), authority.out(), roster.toCore(), scope.out())
+        is Frame.Welcome -> RelayFrame.Welcome(primaryName.out(), authority.out(), roster.toCore(), scope.out(), t)
         is Frame.Roster -> RelayFrame.Roster(devices.toCore())
         is Frame.Attach -> RelayFrame.Attach(id, address.out())
         is Frame.Attached -> RelayFrame.Attached(id, address.out(), state.out())
@@ -416,11 +442,13 @@ object FrameCodec {
         is Frame.Config -> RelayFrame.Config(json.out())
         is Frame.Grinder -> RelayFrame.Grinder(json.out())
         is Frame.DoseFollow -> RelayFrame.DoseFollow(json.out())
+        is Frame.MilkProbe -> RelayFrame.MilkProbe(json.out())
+        is Frame.Vessels -> RelayFrame.Vessels(json.out())
         is Frame.Event -> RelayFrame.Event(text.out())
     }
 
     private fun RelayFrame.toFrame(): Frame = when (this) {
-        is RelayFrame.Welcome -> Frame.Welcome(primaryName, authority, roster.toDevices(), scope)
+        is RelayFrame.Welcome -> Frame.Welcome(primaryName, authority, roster.toDevices(), scope, t)
         is RelayFrame.Roster -> Frame.Roster(devices.toDevices())
         is RelayFrame.Attach -> Frame.Attach(id, address)
         is RelayFrame.Attached -> Frame.Attached(id, address, state)
@@ -440,6 +468,8 @@ object FrameCodec {
         is RelayFrame.Config -> Frame.Config(json)
         is RelayFrame.Grinder -> Frame.Grinder(json)
         is RelayFrame.DoseFollow -> Frame.DoseFollow(json)
+        is RelayFrame.MilkProbe -> Frame.MilkProbe(json)
+        is RelayFrame.Vessels -> Frame.Vessels(json)
         is RelayFrame.Event -> Frame.Event(text)
     }
 

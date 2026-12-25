@@ -67,7 +67,9 @@ internal fun linkInput(ready: Boolean) = IdleSleepInput.Link(IdleSleepInputLinkI
 
 /**
  * Feeds the core timer. [feed] hands one input + `now` to the core and routes
- * its output; [clock] is `elapsedRealtime`. Activity is throttled to
+ * its output; [clock] is `elapsedRealtime`. [tick] runs the periodic check
+ * with `now`: in the app, the core's one presence tick (the schedule, then
+ * the idle sleep, in that order, #1026 review 7). Activity is throttled to
  * [IDLE_ACTIVITY_THROTTLE_MS] except for the kinds that matter on their own
  * (foreground return, mirror relay, navigation).
  */
@@ -76,6 +78,7 @@ internal class IdleSleepRunner(
     private val clock: () -> Long,
     private val feed: (IdleSleepInput, Long) -> Unit,
     private val intervalMs: Long = IDLE_SLEEP_TICK_MS,
+    private val onTick: (Long) -> Unit = { now -> feed(IdleSleepInput.Tick, now) },
 ) {
     private var job: Job? = null
     private var lastTouchAt: Long? = null
@@ -104,7 +107,7 @@ internal class IdleSleepRunner(
     fun link(ready: Boolean) = feed(linkInput(ready), clock())
 
     /** One check now — on the cadence, and whenever the app regains the CPU. */
-    fun tick() = feed(IdleSleepInput.Tick, clock())
+    fun tick() = onTick(clock())
 
     /** The user did something. */
     fun activity(kind: IdleActivity) {

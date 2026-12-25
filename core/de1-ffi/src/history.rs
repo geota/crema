@@ -32,16 +32,31 @@
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use de1_domain::{BagWeight, BrewDebitBag};
+use de1_history::capture::{
+    RecipeCaptureCommit, RecipeCaptureEffectsInput, RecipeCaptureGroundAck,
+    RecipeCaptureJournalItem, RecipeEntryEffectsInput, RecipeEntryGroundAck,
+};
 use de1_history::store::{
-    self, Applied, CoffeeFacet, Destination, Duplicate, ExportWalk, Facets, FileInfo, FlipInit,
-    FtsCheck, FtsStatus, Health, Heavy, HeavyOut, IndexState, IndexWrite, JournalMode,
-    LateImported, LateRows, Maintained, OpenOptions, Page, PortableExportWalk, Recovery, RidId,
-    RidRow, Role, RowIn, RowOut, Store, StoreError, SyncPage, SyncRow, Write, Written,
+    self, Applied, BagMoves, CoffeeFacet, Destination, Duplicate, ExportWalk, Facets, FileInfo,
+    FlipInit, FtsCheck, FtsStatus, Health, Heavy, HeavyOut, HistoryBags, IndexState, IndexWrite,
+    JournalMode, LateImported, LateRows, LibraryBags, Maintained, OpenOptions, Page,
+    PortableExportWalk, Recovery, RidId, RidRow, Role, RowIn, RowOut, SetBags, Store, StoreError,
+    SyncPage, SyncRow, WaitingDebit, Write, Written,
 };
 use de1_history::{
     Anchor, BeanScope, ChangeKinds, ChangeSet, Cursor, Dir, Live, LiveBean, LiveMethod, Sort,
     SortKey,
 };
+
+fn capture_input<T: serde::de::DeserializeOwned>(text: &str) -> HResult<T> {
+    serde_json::from_str(text).map_err(|e| HistoryDbError::Refused {
+        detail: e.to_string(),
+    })
+}
+fn capture_json<T: serde::Serialize>(value: &T) -> store::Result<String> {
+    serde_json::to_string(value).map_err(|e| StoreError::Refused(e.to_string()))
+}
 
 // ── Errors ───────────────────────────────────────────────────────────────
 
@@ -86,6 +101,9 @@ pub enum HistoryDbError {
     /// The call was refused: a bad argument, or an operation this file's
     /// role doesn't allow.
     Refused { detail: String },
+    /// It takes from a bag before [`HistoryDb::reconcile_bags`] has run in
+    /// this open (X70). Not a refusal: the same write goes in afterwards.
+    BagsNotReady,
     /// An injected failure (the store's `faults` feature; never in the app).
     Fault { point: String },
     /// A failed reopen left the store unusable: every call gives this, with
@@ -129,6 +147,7 @@ pub enum HistoryErrorKind {
     AlreadyOpen,
     Reopened,
     Refused,
+    BagsNotReady,
     Fault,
     JournalMode,
     NotListed,
@@ -151,6 +170,7 @@ fn kind_of(e: &StoreError) -> HistoryErrorKind {
         StoreError::AlreadyOpen(_) => HistoryErrorKind::AlreadyOpen,
         StoreError::Reopened => HistoryErrorKind::Reopened,
         StoreError::Refused(_) => HistoryErrorKind::Refused,
+        StoreError::BagsNotReady => HistoryErrorKind::BagsNotReady,
         StoreError::Fault(_) => HistoryErrorKind::Fault,
         // A reopen's error is never itself `Poisoned`; take its cause.
         StoreError::Poisoned(inner) => kind_of(inner),
@@ -182,6 +202,7 @@ impl From<StoreError> for HistoryDbError {
             StoreError::AlreadyOpen(path) => HistoryDbError::AlreadyOpen { path },
             StoreError::Reopened => HistoryDbError::Reopened,
             StoreError::Refused(detail) => HistoryDbError::Refused { detail },
+            StoreError::BagsNotReady => HistoryDbError::BagsNotReady,
             StoreError::Fault(point) => HistoryDbError::Fault {
                 point: point.to_owned(),
             },
@@ -231,6 +252,7 @@ impl std::fmt::Display for HistoryDbError {
                     HistoryDbError::AlreadyOpen { path } => StoreError::AlreadyOpen(path),
                     HistoryDbError::Reopened => StoreError::Reopened,
                     HistoryDbError::Refused { detail } => StoreError::Refused(detail),
+                    HistoryDbError::BagsNotReady => StoreError::BagsNotReady,
                     HistoryDbError::JournalMode { asked, got } => {
                         StoreError::JournalMode { asked, got }
                     }
@@ -885,7 +907,7 @@ pub struct HistoryLateImport {
 
 /// What a late import did: the write, and the rows left out because the
 /// file already held their id.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct HistoryLateImported {
     pub written: HistoryWritten,
     pub present: Vec<String>,
@@ -999,11 +1021,147 @@ impl From<Duplicate> for HistoryDuplicate {
     }
 }
 
+/// One bag's weight (X70).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct HistoryBag {
+    pub bean_id: String,
+    pub remaining: f32,
+    pub bag_size: f32,
+}
+
+impl From<BrewDebitBag> for HistoryBag {
+    fn from(b: BrewDebitBag) -> HistoryBag {
+        HistoryBag {
+            bean_id: b.bean_id,
+            remaining: b.weight.remaining,
+            bag_size: b.weight.bag_size,
+        }
+    }
+}
+
+impl From<HistoryBag> for BrewDebitBag {
+    fn from(b: HistoryBag) -> BrewDebitBag {
+        BrewDebitBag {
+            bean_id: b.bean_id,
+            weight: BagWeight {
+                remaining: b.remaining,
+                bag_size: b.bag_size,
+            },
+        }
+    }
+}
+
+fn bags_in(bags: Vec<HistoryBag>) -> Vec<BrewDebitBag> {
+    bags.into_iter().map(Into::into).collect()
+}
+
+fn bags_of(bags: Vec<BrewDebitBag>) -> Vec<HistoryBag> {
+    bags.into_iter().map(Into::into).collect()
+}
+
+/// What a shot took from its bag: its row's `bagDebit`, `None` with no bag.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct HistoryRowDebit {
+    pub shot_id: String,
+    pub bag_debit: Option<f32>,
+}
+
+/// What a write did to the bags (X70).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct HistoryBagMoves {
+    /// The bags whose weight changed, as they are now.
+    pub bags: Vec<HistoryBag>,
+    /// Those that ran empty.
+    pub emptied: Vec<String>,
+    /// The `bagDebit` this file holds, for the app's own copy of the rows.
+    pub debits: Vec<HistoryRowDebit>,
+}
+
+impl From<BagMoves> for HistoryBagMoves {
+    fn from(m: BagMoves) -> HistoryBagMoves {
+        HistoryBagMoves {
+            bags: bags_of(m.bags),
+            emptied: m.emptied,
+            debits: m
+                .debits
+                .into_iter()
+                .map(|d| HistoryRowDebit {
+                    shot_id: d.shot_id,
+                    bag_debit: d.bag_debit,
+                })
+                .collect(),
+        }
+    }
+}
+
+/// A debit an older version froze for the head of its inbox (the store's
+/// `WaitingDebit`).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct HistoryWaitingDebit {
+    pub shot_id: String,
+    pub bean_id: String,
+    /// The bag's weight it was worked out from.
+    pub before: f32,
+    /// What it takes.
+    pub grams: f32,
+    /// A set-aside's part: the store has answered for its entry.
+    pub written: bool,
+}
+
+/// The library, for [`HistoryDb::reconcile_bags`].
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct HistoryLibraryBags {
+    /// The id it was last saved with.
+    pub id: Option<String>,
+    /// Its bags, without the deleted ones.
+    pub bags: Vec<HistoryBag>,
+    /// What an older version left half done, in order.
+    pub waiting: Vec<HistoryWaitingDebit>,
+}
+
+impl From<HistoryLibraryBags> for LibraryBags {
+    fn from(l: HistoryLibraryBags) -> LibraryBags {
+        LibraryBags {
+            id: l.id,
+            bags: bags_in(l.bags),
+            waiting: l
+                .waiting
+                .into_iter()
+                .map(|w| WaitingDebit {
+                    shot_id: w.shot_id,
+                    bean_id: w.bean_id,
+                    before: w.before,
+                    grams: w.grams,
+                    written: w.written,
+                })
+                .collect(),
+        }
+    }
+}
+
+/// The weights this file holds, and the id the library is saved with.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct HistoryHeldBags {
+    pub id: String,
+    pub bags: Vec<HistoryBag>,
+}
+
+impl From<HistoryBags> for HistoryHeldBags {
+    fn from(b: HistoryBags) -> HistoryHeldBags {
+        HistoryHeldBags {
+            id: b.id,
+            bags: bags_of(b.bags),
+        }
+    }
+}
+
 /// What a write did.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct HistoryWritten {
     pub change: HistoryChangeSet,
     pub duplicates: Vec<HistoryDuplicate>,
+    /// What it did to the bags (X70); empty for rows that leave them alone.
+    pub bags: HistoryBagMoves,
 }
 
 impl From<Written> for HistoryWritten {
@@ -1011,6 +1169,7 @@ impl From<Written> for HistoryWritten {
         HistoryWritten {
             change: w.change.into(),
             duplicates: w.duplicates.into_iter().map(Into::into).collect(),
+            bags: w.bags.into(),
         }
     }
 }
@@ -1084,7 +1243,7 @@ impl From<HistoryWrite> for Write {
 }
 
 /// What [`HistoryDb::apply`] did (M11).
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
 pub enum HistoryApplied {
     Done {
         written: HistoryWritten,
@@ -1134,7 +1293,6 @@ impl From<ExportWalk> for HistoryExportWalk {
 pub struct HistoryPortableExportWalk {
     pub token: u64,
     pub count: u32,
-    pub omitted_active: u32,
 }
 
 impl From<PortableExportWalk> for HistoryPortableExportWalk {
@@ -1142,7 +1300,6 @@ impl From<PortableExportWalk> for HistoryPortableExportWalk {
         Self {
             token: w.token,
             count: w.count,
-            omitted_active: w.omitted_active,
         }
     }
 }
@@ -1426,6 +1583,14 @@ impl HistoryDb {
         self.with(|s| s.get_run(&id))
     }
 
+    /// The runs of a page of History rows, undecoded; a missing one is left
+    /// out.
+    /// # Errors
+    /// A store error class.
+    pub fn get_runs(&self, ids: Vec<String>) -> HResult<Vec<String>> {
+        self.with(|s| s.get_runs(&ids))
+    }
+
     /// Keyset page for backup, raw records.
     /// # Errors
     /// A store error class.
@@ -1445,6 +1610,20 @@ impl HistoryDb {
     /// A store error class; inconsistent or opaque ownership is refused.
     pub fn detach_from_run(&self, shot_id: String, now_ms: i64) -> HResult<HistoryWritten> {
         self.with(|s| s.detach_from_run(&shot_id, now_ms))
+            .map(Into::into)
+    }
+
+    /// The way back from [`Self::detach_from_run`].
+    /// # Errors
+    /// A store error class; a shot or run that changed so that the shot's
+    /// place isn't free any more is refused, and neither is written.
+    pub fn reattach_to_run(
+        &self,
+        run_id: String,
+        shot_id: String,
+        now_ms: i64,
+    ) -> HResult<HistoryWritten> {
+        self.with(|s| s.reattach_to_run(&run_id, &shot_id, now_ms))
             .map(Into::into)
     }
 
@@ -1495,6 +1674,177 @@ impl HistoryDb {
         let write: Write = write.into();
         self.with(|s| s.apply(&tab, seq, at_ms, &write))
             .map(Into::into)
+    }
+
+    /// The exact writable schema-3 recipe authority, encoded as JSON.
+    /// Obtain it before arming; never rebind a pending envelope.
+    pub fn recipe_capture_authority(&self) -> HResult<String> {
+        self.with(|s| {
+            s.require_recipe_capture_compatibility()?;
+            capture_json(&s.prepare_recipe_capture_authority()?)
+        })
+    }
+
+    /// Exact local checkpoint JSON or null; not portable history.
+    pub fn recipe_capture_checkpoint(&self) -> HResult<String> {
+        self.with(|s| {
+            s.require_recipe_capture_compatibility()?;
+            capture_json(&s.recipe_capture_checkpoint()?)
+        })
+    }
+
+    /// Exact active raw linked-group evidence for terminal runner actions.
+    pub fn recipe_capture_group_evidence(&self) -> HResult<String> {
+        self.with(|s| capture_json(&s.recipe_capture_group_evidence()?))
+    }
+
+    /// Deliver the immutable original envelope. Only the delivery query
+    /// (not this RPC result) proves commit after an uncertain result.
+    pub fn recipe_capture_apply(&self, item_json: String) -> HResult<HistoryApplied> {
+        let item: RecipeCaptureJournalItem = capture_input(&item_json)?;
+        self.with(|s| s.apply_recipe_capture_journal(&item))
+            .map(Into::into)
+    }
+
+    /// Ready / Committed / Blocked as JSON, against this exact envelope.
+    pub fn recipe_capture_delivery(&self, item_json: String) -> HResult<String> {
+        let item: RecipeCaptureJournalItem = capture_input(&item_json)?;
+        self.with(|s| {
+            s.require_recipe_capture_compatibility()?;
+            capture_json(&s.recipe_capture_delivery(&item)?)
+        })
+    }
+
+    /// Recovery only: give back the sequence a refusal of this exact envelope
+    /// consumed, so it can be sent once more (#1187). False when nothing
+    /// proves that it never landed.
+    pub fn recipe_capture_give_back(&self, item_json: String) -> HResult<bool> {
+        let item: RecipeCaptureJournalItem = capture_input(&item_json)?;
+        self.with(|s| s.give_back_refused_recipe_capture(&item))
+    }
+
+    /// What to keep of a capture the store refused, as JSON
+    /// (`{"rowJson","debit"}`, the unowned delivery's shape): its shot with no
+    /// recipe, so a refusal never costs a shot (#1187).
+    pub fn recipe_capture_plain(&self, item_json: String) -> HResult<String> {
+        let item: RecipeCaptureJournalItem = capture_input(&item_json)?;
+        self.with(|s| capture_json(&s.plain_recipe_capture(&item)?))
+    }
+
+    /// Exact library effects JSON, under the shell's exclusive local gate.
+    pub fn recipe_capture_effects(&self, input_json: String) -> HResult<String> {
+        let a: RecipeCaptureEffectsInput = capture_input(&input_json)?;
+        self.with(|s| {
+            s.require_recipe_capture_compatibility()?;
+            capture_json(&s.recipe_capture_library_effects(&a.item, a.marker.as_ref(), &a.bags)?)
+        })
+    }
+
+    /// After atomically saving the abort marker and bag weights; retain
+    /// the journal through this exact acknowledgement, even for zero debit.
+    pub fn recipe_capture_ack_ground(&self, input_json: String) -> HResult<()> {
+        let a: RecipeCaptureGroundAck = capture_input(&input_json)?;
+        self.with(|s| {
+            s.require_recipe_capture_compatibility()?;
+            s.acknowledge_aborted_ground(&a.item, &a.marker)
+        })
+    }
+
+    /// Write one numbered recipe entry's commit (X66), or the store's verdict
+    /// on it: `{"state": "written" | "alreadyWritten" | "notYet" |
+    /// "setAside" | "discarded", ...}`. The caller writes its inbox head
+    /// only, and settles its effects before the next.
+    pub fn recipe_entry_write(&self, commit_json: String) -> HResult<String> {
+        let commit: RecipeCaptureCommit = capture_input(&commit_json)?;
+        self.with(|s| capture_json(&s.write_recipe_entry(&commit)?))
+    }
+
+    /// [`HistoryDb::recipe_entry_write`] where this file holds the bags
+    /// (X70): `{"state": "done", "write", "ground", "bags"}`, with nothing
+    /// left to settle, or `{"state": "planAgain", "bags"}`: nothing was
+    /// written, and the commit is built again from these weights.
+    ///
+    /// # Errors
+    /// A store error class.
+    pub fn recipe_entry_take(&self, commit_json: String) -> HResult<String> {
+        let commit: RecipeCaptureCommit = capture_input(&commit_json)?;
+        self.with(|s| capture_json(&s.take_recipe_entry(&commit)?))
+    }
+
+    /// The library and this file agree on the bags (X70), once per open and
+    /// before any shot takes from one. The answer is saved into the library,
+    /// id and weights together, and then [`HistoryDb::confirm_bags`].
+    ///
+    /// # Errors
+    /// A store error class.
+    pub fn reconcile_bags(&self, library: HistoryLibraryBags) -> HResult<HistoryHeldBags> {
+        let library = library.into();
+        self.with(|s| s.reconcile_bags(&library)).map(Into::into)
+    }
+
+    /// The library was saved with this id.
+    ///
+    /// # Errors
+    /// A store error class.
+    pub fn confirm_bags(&self, id: String) -> HResult<()> {
+        self.with(|s| s.confirm_bags(&id))
+    }
+
+    /// The weights here, for an answer that got lost; `None` before any
+    /// [`HistoryDb::reconcile_bags`].
+    ///
+    /// # Errors
+    /// A store error class.
+    pub fn bags(&self) -> HResult<Option<HistoryHeldBags>> {
+        self.with(Store::bags).map(|b| b.map(Into::into))
+    }
+
+    /// Weights set, not worked out: these `bags`, and `forget` deleted ones.
+    /// With `all`, `bags` are all there are.
+    ///
+    /// # Errors
+    /// `BagsNotReady`; a store error class.
+    pub fn set_bags(
+        &self,
+        bags: Vec<HistoryBag>,
+        forget: Vec<String>,
+        all: bool,
+    ) -> HResult<HistoryWritten> {
+        let set = SetBags {
+            bags: bags_in(bags),
+            forget,
+            all,
+        };
+        self.with(|s| s.set_bags(&set)).map(Into::into)
+    }
+
+    /// A shot with no row used `dose_g` of its bag; charged once.
+    ///
+    /// # Errors
+    /// `BagsNotReady`; a store error class.
+    pub fn add_debit(
+        &self,
+        shot_id: String,
+        bean_id: Option<String>,
+        dose_g: Option<f32>,
+    ) -> HResult<HistoryWritten> {
+        self.with(|s| s.add_debit(&shot_id, bean_id.as_deref(), dose_g))
+            .map(Into::into)
+    }
+
+    /// A written entry's library effects, `{commit, marker, bags}`.
+    pub fn recipe_entry_effects(&self, input_json: String) -> HResult<String> {
+        let a: RecipeEntryEffectsInput = capture_input(&input_json)?;
+        self.with(|s| {
+            capture_json(&s.recipe_entry_library_effects(&a.commit, a.marker.as_ref(), &a.bags)?)
+        })
+    }
+
+    /// A written entry's spent grounds, `{commit, marker}`, after the marker
+    /// and weights are saved; idempotent, after a kill too.
+    pub fn recipe_entry_ack_ground(&self, input_json: String) -> HResult<()> {
+        let a: RecipeEntryGroundAck = capture_input(&input_json)?;
+        self.with(|s| s.acknowledge_entry_ground(&a.commit, &a.marker))
     }
 
     /// A tab's last applied seq; 0 for one the store doesn't know.
@@ -1663,14 +2013,25 @@ impl HistoryDb {
         self.with(Store::export_begin).map(Into::into)
     }
 
-    /// Begins a portable authority backup cut (X42), omitting the active run
-    /// and every shot linked to it. The same token must be used for both
+    /// Begins a portable authority backup cut (X42): every live shot, those
+    /// linked to an in-progress run included, and every run record but the
+    /// open one. The same token must be used for both
     /// shot and run pages, not a later live `runs_after` read.
     ///
     /// # Errors
     /// A store error class.
     pub fn portable_export_begin(&self) -> HResult<HistoryPortableExportWalk> {
         self.with(Store::portable_export_begin).map(Into::into)
+    }
+
+    /// The bags' weights at the portable cut; `None` while the library is
+    /// still their authority (X70).
+    ///
+    /// # Errors
+    /// `UnknownWalk` for a nonportable or ended token.
+    pub fn portable_export_bags(&self, token: u64) -> HResult<Option<Vec<HistoryBag>>> {
+        self.with(|s| s.portable_export_bags(token))
+            .map(|b| b.map(bags_of))
     }
 
     /// Raw run page at the portable cut, ordered by id.
@@ -2032,6 +2393,40 @@ impl HistoryDb {
         self.with(|s| s.put_heavy(&rows))
     }
 
+    /// The row upgrade's copy (Android, #1262): this finished truth file
+    /// into `dest`, marked `upgrading` as generation `generation`. Closed
+    /// when this returns; open it as `authority` to go on.
+    ///
+    /// # Errors
+    /// As [`HistoryDb::copy_to`]; `Refused` from a file that isn't a
+    /// finished truth file.
+    pub fn upgrade_copy_to(
+        &self,
+        dest: String,
+        journal: HistoryJournalMode,
+        generation: u32,
+    ) -> HResult<()> {
+        self.with(|s| {
+            s.upgrade_copy_to(
+                std::path::Path::new(&dest),
+                None,
+                journal.into(),
+                generation,
+            )
+        })
+    }
+
+    /// One batch of the row upgrade, in one transaction: each row, in the
+    /// core's shape, over the row with its id, and that row's `shot_heavy`
+    /// removed. Returns the ids the file doesn't hold. Only on an
+    /// `upgrading` file.
+    ///
+    /// # Errors
+    /// `Refused` on any other file; a store error class.
+    pub fn upgrade_rows(&self, rows: Vec<String>) -> HResult<Vec<String>> {
+        self.with(|s| s.upgrade_rows(&rows))
+    }
+
     /// `meta.late_ids`: rows that arrived with no series (step 9).
     ///
     /// # Errors
@@ -2090,6 +2485,20 @@ pub fn history_change_moves_stats(kinds: HistoryChangeKinds, query: HistoryQuery
 mod tests {
     use super::*;
 
+    /// The native completion identity a `ShotCompleted` output carries.
+    fn completion_capture(output: &str) -> u32 {
+        let output: serde_json::Value = serde_json::from_str(output).unwrap();
+        let capture = output["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["type"] == "ShotCompleted")
+            .expect("a ShotCompleted")["content"]["recipe_capture"]
+            .as_u64()
+            .expect("an attributed completion identity");
+        u32::try_from(capture).unwrap()
+    }
+
     fn opts(role: HistoryRole, create: bool) -> HistoryOpenOptions {
         HistoryOpenOptions {
             role,
@@ -2129,6 +2538,635 @@ mod tests {
 
     fn path(dir: &tempfile::TempDir, name: &str) -> String {
         dir.path().join(name).display().to_string()
+    }
+
+    #[test]
+    fn a_shot_takes_from_its_bag_with_its_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = HistoryDb::create_recovery(
+            path(&dir, "bags.db"),
+            opts(HistoryRole::Authority, false),
+            HistoryRecovery {
+                migration_source: vec![],
+                late_baseline: "{}".into(),
+            },
+        )
+        .unwrap();
+        let bag = |remaining| HistoryBag {
+            bean_id: "bean:example".into(),
+            remaining,
+            bag_size: 250.0,
+        };
+        let shot = HistoryRowIn {
+            row_json: serde_json::json!({
+                "id": "a", "completedAtMs": 1, "doseG": 18.0,
+                "bean": {"beanId": "bean:example", "name": "Example bean"},
+                "debitNow": {"kind": "new", "doseG": null}
+            })
+            .to_string(),
+            heavy: None,
+            pulled: false,
+        };
+        let early = db.upsert(vec![shot.clone()]).unwrap_err();
+        assert_eq!(early, HistoryDbError::BagsNotReady);
+        assert_eq!(early.to_string(), StoreError::BagsNotReady.to_string());
+        assert_eq!(db.bags().unwrap(), None);
+        let held = db
+            .reconcile_bags(HistoryLibraryBags {
+                id: None,
+                bags: vec![bag(250.0)],
+                waiting: vec![HistoryWaitingDebit {
+                    shot_id: "waiting".into(),
+                    bean_id: "bean:example".into(),
+                    before: 250.0,
+                    grams: 18.0,
+                    written: true,
+                }],
+            })
+            .unwrap();
+        assert_eq!(held.bags, vec![bag(232.0)]);
+        db.confirm_bags(held.id).unwrap();
+        let written = db.upsert(vec![shot]).unwrap();
+        assert_eq!(written.bags.bags, vec![bag(214.0)]);
+        assert_eq!(
+            written.bags.debits,
+            vec![HistoryRowDebit {
+                shot_id: "a".into(),
+                bag_debit: Some(18.0)
+            }]
+        );
+        let walk = db.portable_export_begin().unwrap();
+        let used = db.add_debit("b".into(), Some("bean:example".into()), Some(214.0));
+        assert_eq!(used.unwrap().bags.emptied, vec!["bean:example".to_owned()]);
+        assert_eq!(
+            db.portable_export_bags(walk.token).unwrap(),
+            Some(vec![bag(214.0)])
+        );
+        db.export_end(walk.token).unwrap();
+        db.set_bags(vec![bag(60.0)], vec![], false).unwrap();
+        assert_eq!(db.bags().unwrap().unwrap().bags, vec![bag(60.0)]);
+    }
+
+    #[test]
+    fn attributed_abort_and_keep_through_native_bindings() {
+        use crate::{CremaBridge, NotificationSource};
+        use serde_json::{Value, json};
+
+        let decode = |text: String| serde_json::from_str::<Value>(&text).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let file = path(&dir, "recipe.db");
+        let options = opts(HistoryRole::Authority, false);
+        let db = HistoryDb::create_recovery(
+            file.clone(),
+            options.clone(),
+            HistoryRecovery {
+                migration_source: vec![],
+                late_baseline: "{}".into(),
+            },
+        )
+        .unwrap();
+        let bridge = CremaBridge::new();
+        bridge.on_notification(NotificationSource::De1State, vec![2, 0], 0);
+        bridge.set_wall_clock(0, 100_000);
+        bridge
+            .set_shot_selections(
+                json!({"bean":{"beanId":"bean:example","name":"Example bean"}}).to_string(),
+            )
+            .unwrap();
+        let mut facts = json!({"authority":decode(db.recipe_capture_authority().unwrap()),
+            "expected":null,"marker":null,"bags":[{"beanId":"bean:example","weight":{"remaining":40.0,"bagSize":40.0}}],"fallbackDoseG":18.0});
+        let arm_request = json!({"facts":facts,"at":{"monoMs":0,"wallMs":100000},
+            "recipe":{"v":1,"id":"recipe:example","name":"Example drink","steps":[
+                {"id":"s_shot0000","kind":"shot","profile":{"type":"profile","id":"profile:example","name":"Example"},"doseG":18,"yieldTarget":{"mode":"grams","value":36}},
+                {"id":"s_shot0001","kind":"shot","profile":{"type":"profile","id":"profile:example","name":"Example"},"doseG":18,"yieldTarget":{"mode":"grams","value":36}}],"createdAt":1,"updatedAt":1},"arm":{},"validation":{}});
+        let arm = decode(
+            bridge
+                .recipe_arm_local_json(arm_request.to_string())
+                .unwrap(),
+        );
+        let journal = |seq, at_ms, capture: &Value| json!({"tab":"local-test","seq":seq,"atMs":at_ms,"capture":capture});
+        let commit = |db: &HistoryDb, item: &Value| {
+            assert_eq!(
+                decode(db.recipe_capture_delivery(item.to_string()).unwrap())["state"],
+                "ready"
+            );
+            let result = db.recipe_capture_apply(item.to_string()).unwrap();
+            assert!(matches!(result, HistoryApplied::Done { .. }), "{result:?}");
+            assert_eq!(
+                decode(db.recipe_capture_delivery(item.to_string()).unwrap())["state"],
+                "committed"
+            );
+        };
+        commit(&db, &journal(1, 100000, &arm));
+        facts["expected"] = arm["checkpoint"]["stamp"].clone();
+        bridge.set_cup_dose_reading(18.0, 1, 100001);
+        bridge.on_notification(NotificationSource::De1State, vec![4, 5], 1000);
+        bridge.on_notification(
+            NotificationSource::De1ShotSample,
+            vec![
+                0x12, 0x34, 0x90, 0x00, 0x28, 0x00, 0x5C, 0x80, 0x00, 0x58, 0x00, 0x5A, 0x00, 0x5D,
+                0x00, 0x60, 0x40, 0x03, 0x96,
+            ],
+            1250,
+        );
+        let done = bridge.on_notification(NotificationSource::De1State, vec![2, 0], 2000);
+        assert_eq!(bridge.recipe_pending_kind().as_deref(), Some("shot"));
+        let capture = completion_capture(&done);
+        assert_eq!(bridge.recipe_pending_capture(), Some(capture));
+        assert!(
+            bridge
+                .recipe_take_shot_json(capture + 1, json!({"completedAt":102000}).to_string())
+                .is_err(),
+            "another completion's context cannot take this head"
+        );
+        let handle = bridge
+            .recipe_take_shot_json(capture, json!({"completedAt":102000}).to_string())
+            .unwrap()
+            .unwrap();
+        let snapshot = decode(handle.snapshot_json().unwrap());
+        let id = snapshot["shot"]["id"].as_str().unwrap().to_owned();
+        let mut bad = facts.clone();
+        bad["bags"]
+            .as_array_mut()
+            .unwrap()
+            .push(facts["bags"][0].clone());
+        assert!(handle.prepare_capture_json(bad.to_string()).is_err());
+        let abort = decode(handle.prepare_capture_json(facts.to_string()).unwrap());
+        assert!(handle.prepare_capture_json(facts.to_string()).is_err());
+        assert_eq!(abort["rows"], json!([]));
+        let item = journal(2, 102000, &abort);
+        commit(&db, &item);
+        assert!(db.get(vec![id.clone()]).unwrap().is_empty());
+        db.close_all();
+        let db = HistoryDb::open(file, options).unwrap();
+        assert_eq!(
+            decode(db.recipe_capture_delivery(item.to_string()).unwrap())["state"],
+            "committed"
+        );
+        let mut altered = item.clone();
+        altered["atMs"] = json!(102001);
+        assert_eq!(
+            decode(db.recipe_capture_delivery(altered.to_string()).unwrap())["state"],
+            "blocked"
+        );
+        let effect = |db: &HistoryDb, item: &Value, facts: &Value| {
+            decode(
+                db.recipe_capture_effects(
+                    json!({"item":item,"marker":facts["marker"],"bags":facts["bags"]}).to_string(),
+                )
+                .unwrap(),
+            )
+        };
+        let effects = effect(&db, &item, &facts);
+        assert_eq!(effects["state"], "apply");
+        assert_eq!(effects["updates"][0]["remaining"], 22.0);
+        facts["marker"] = effects["marker"].clone();
+        facts["bags"][0]["weight"]["remaining"] = json!(22.0);
+        assert_eq!(effect(&db, &item, &facts)["state"], "alreadyApplied");
+        assert!(
+            db.recipe_capture_ack_ground(
+                json!({"item":altered,"marker":facts["marker"]}).to_string()
+            )
+            .is_err()
+        );
+        db.recipe_capture_ack_ground(json!({"item":item,"marker":facts["marker"]}).to_string())
+            .unwrap();
+        facts["expected"] = abort["checkpoint"]["stamp"].clone();
+        let mut keep =
+            json!({"facts":facts,"proof":facts["marker"],"at":{"monoMs":2100,"wallMs":102100}});
+        keep["proof"]["fingerprint"][0] = json!(256);
+        assert!(
+            bridge
+                .recipe_keep_discard_json(handle.clone(), keep.to_string())
+                .is_err()
+        );
+        keep["proof"] = facts["marker"].clone();
+        let kept = decode(
+            bridge
+                .recipe_keep_discard_json(handle.clone(), keep.to_string())
+                .unwrap(),
+        );
+        assert!(kept["ordinaryRowJson"].is_null());
+        assert!(
+            bridge
+                .recipe_keep_discard_json(handle, keep.to_string())
+                .is_err()
+        );
+        let item = journal(3, 102100, &kept["capture"]);
+        commit(&db, &item);
+        assert_eq!(effect(&db, &item, &facts)["state"], "noChange");
+        let rows = db.get(vec![id.clone()]).unwrap();
+        assert_eq!(rows.len(), 1);
+        let row = decode(rows[0].row_json.clone());
+        assert_eq!(row["id"], id);
+        assert_eq!(row["bagDebit"], 18.0);
+        assert_eq!(row["run"]["runId"], arm["run_id"]);
+    }
+
+    /// A shot after a recipe ended early (#1187). The core still holds the
+    /// ended run, so the next session checkpoints name it: they change no
+    /// history and land, and the shot after it keeps its own row.
+    #[test]
+    fn a_session_checkpoint_after_an_early_end_lands_through_native_bindings() {
+        use crate::{CremaBridge, NotificationSource};
+        use serde_json::{Value, json};
+
+        let decode = |text: String| serde_json::from_str::<Value>(&text).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let file = path(&dir, "ended.db");
+        let db = HistoryDb::create_recovery(
+            file,
+            opts(HistoryRole::Authority, false),
+            HistoryRecovery {
+                migration_source: vec![],
+                late_baseline: "{}".into(),
+            },
+        )
+        .unwrap();
+        let bridge = CremaBridge::new();
+        bridge.on_notification(NotificationSource::De1State, vec![2, 0], 0);
+        bridge.set_wall_clock(0, 100000);
+        let _ = bridge.recipe_set_local_capture(true);
+        let mut facts = json!({"authority":decode(db.recipe_capture_authority().unwrap()),"expected":null,"marker":null,"bags":[],"fallbackDoseG":18});
+        let commit = |tab: &str, capture: &Value, facts: &mut Value| {
+            let item = json!({"tab":tab,"seq":1,"atMs":100000,"capture":capture});
+            let applied = db.recipe_capture_apply(item.to_string()).unwrap();
+            assert!(
+                matches!(applied, HistoryApplied::Done { .. }),
+                "{tab}: {applied:?}"
+            );
+            assert_eq!(
+                decode(db.recipe_capture_delivery(item.to_string()).unwrap())["state"],
+                "committed"
+            );
+            facts["expected"] = capture["checkpoint"]["stamp"].clone();
+        };
+        let at = |t: u64| json!({"monoMs":t,"wallMs":100000+t});
+        let steps = json!([
+            {"id":"s_setup001","kind":"instruction","body":"Warm the cup"},
+            {"id":"s_shot0001","kind":"shot","profile":{"type":"profile","id":"profile:example","name":"Example"},"doseG":18,"yieldTarget":{"mode":"grams","value":36}}
+        ]);
+        let arm = decode(bridge.recipe_arm_local_json(json!({"facts":facts,"at":at(0),"recipe":{"v":1,"id":"recipe:example","name":"Example drink","steps":steps,"createdAt":1,"updatedAt":1},"arm":{},"validation":{}}).to_string()).unwrap());
+        commit("arm", &arm, &mut facts);
+        for (t, action, step) in [(100, "start", None), (200, "next", Some("s_setup001"))] {
+            let moved = decode(bridge.recipe_hand_input_json(json!({"facts":facts,"at":at(t),"input":{"kind":"action","action":{"runId":arm["run_id"],"stepId":step,"action":action}}}).to_string()).unwrap());
+            commit(action, &moved["capture"], &mut facts);
+        }
+        let end = decode(bridge.recipe_action_outcome_json(json!({"facts":facts,"at":at(300),"action":{"runId":arm["run_id"],"action":"end"},"groupEvidence":decode(db.recipe_capture_group_evidence().unwrap())}).to_string()).unwrap());
+        assert!(end["capture"]["closed_run_json"].is_string(), "{end}");
+        commit("end", &end["capture"], &mut facts);
+
+        // What web sends as the next shot starts.
+        bridge.on_notification(NotificationSource::De1State, vec![4, 5], 1000);
+        let started = decode(
+            bridge
+                .recipe_checkpoint_local_json(json!({"facts":facts,"at":at(1000)}).to_string())
+                .unwrap(),
+        );
+        assert_eq!(started["session_only"], true);
+        assert_eq!(started["run_id"], arm["run_id"]);
+        assert!(started["checkpoint"]["openRun"].is_null());
+        commit("shot started", &started, &mut facts);
+
+        // Reopening the closed run is still refused: that is a record.
+        let mut reopened = started.clone();
+        reopened["checkpoint"]["stamp"]["revision"] =
+            json!(facts["expected"]["revision"].as_u64().unwrap() + 1);
+        reopened["expected"] = facts["expected"].clone();
+        reopened["checkpoint"]["openRun"] = json!({"runId":arm["run_id"],"shots":[]});
+        let item = json!({"tab":"reopen","seq":1,"atMs":100000,"capture":reopened});
+        let applied = db.recipe_capture_apply(item.to_string()).unwrap();
+        assert!(
+            matches!(applied, HistoryApplied::Refused { .. }),
+            "{applied:?}"
+        );
+    }
+
+    #[test]
+    fn runner_redo_owns_the_old_row_until_actual_loss_through_native_bindings() {
+        use crate::{CremaBridge, NotificationSource};
+        use serde_json::{Value, json};
+
+        let decode = |text: String| serde_json::from_str::<Value>(&text).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let file = path(&dir, "redo.db");
+        let options = opts(HistoryRole::Authority, false);
+        let db = HistoryDb::create_recovery(
+            file.clone(),
+            options.clone(),
+            HistoryRecovery {
+                migration_source: vec![],
+                late_baseline: "{}".into(),
+            },
+        )
+        .unwrap();
+        let bridge = CremaBridge::new();
+        bridge.on_notification(NotificationSource::De1State, vec![2, 0], 0);
+        bridge.set_wall_clock(0, 100000);
+        let mut facts = json!({"authority":decode(db.recipe_capture_authority().unwrap()),"expected":null,"marker":null,"bags":[],"fallbackDoseG":18});
+        let steps = ["s_shot0000","s_shot0001"].map(|id| json!({"id":id,"kind":"shot","profile":{"type":"profile","id":"profile:example","name":"Example"},"doseG":18,"yieldTarget":{"mode":"grams","value":36}}));
+        let arm = decode(bridge.recipe_arm_local_json(json!({"facts":facts,"at":{"monoMs":0,"wallMs":100000},"recipe":{"v":1,"id":"recipe:example","name":"Example drink","steps":steps,"createdAt":1,"updatedAt":1},"arm":{},"validation":{}}).to_string()).unwrap());
+        let commit = |db: &HistoryDb, seq, at_ms, capture: &Value, facts: &Value| {
+            let item = json!({"tab":"local-test","seq":seq,"atMs":at_ms,"capture":capture});
+            assert_eq!(
+                decode(db.recipe_capture_delivery(item.to_string()).unwrap())["state"],
+                "ready"
+            );
+            let applied = db.recipe_capture_apply(item.to_string()).unwrap();
+            assert!(
+                matches!(applied, HistoryApplied::Done { .. }),
+                "{applied:?}"
+            );
+            assert_eq!(
+                decode(db.recipe_capture_delivery(item.to_string()).unwrap())["state"],
+                "committed"
+            );
+            assert_eq!(
+                decode(
+                    db.recipe_capture_effects(
+                        json!({"item":item,"marker":facts["marker"],"bags":facts["bags"]})
+                            .to_string()
+                    )
+                    .unwrap()
+                )["state"],
+                "noChange"
+            );
+        };
+        commit(&db, 1, 100000, &arm, &facts);
+        facts["expected"] = arm["checkpoint"]["stamp"].clone();
+        let start_shot = |at| {
+            bridge.on_notification(NotificationSource::De1State, vec![4, 5], at);
+            bridge.on_notification(
+                NotificationSource::De1ShotSample,
+                vec![
+                    0x12, 0x34, 0x90, 0x00, 0x28, 0x00, 0x5C, 0x80, 0x00, 0x58, 0x00, 0x5A, 0x00,
+                    0x5D, 0x00, 0x60, 0x40, 0x03, 0x96,
+                ],
+                at + 250,
+            );
+        };
+        start_shot(1000);
+        let done = bridge.on_notification(NotificationSource::De1State, vec![2, 0], 13000);
+        let handle = bridge
+            .recipe_take_shot_json(
+                completion_capture(&done),
+                json!({"completedAt":113000}).to_string(),
+            )
+            .unwrap()
+            .unwrap();
+        let first = decode(handle.prepare_capture_json(facts.to_string()).unwrap());
+        commit(&db, 2, 113000, &first, &facts);
+        facts["expected"] = first["checkpoint"]["stamp"].clone();
+        let owner = first["checkpoint"]["openRun"]["shots"][0].clone();
+        let id = owner["id"].as_str().unwrap().to_owned();
+        let raw = db.get(vec![id.clone()]).unwrap()[0].row_json.clone();
+        let request = |facts: &Value, t, step: &str, action: &str| json!({"facts":facts,"at":{"monoMs":t,"wallMs":100000+t},"action":{"runId":arm["run_id"],"stepId":step,"action":action}});
+        let before = bridge.recipe_run_view_json().unwrap();
+        // No bypass of the hand-only path or runner compare-and-set checks.
+        assert!(bridge.recipe_hand_input_json(json!({"facts":facts,"at":{"monoMs":13100,"wallMs":113100},"input":{"kind":"action","action":request(&facts,13100,"s_shot0000","redo")["action"]}}).to_string()).is_err());
+        for bad in [
+            request(&facts, 13100, "s_shot0001", "redo"),
+            request(&facts, 13100, "s_shot0001", "markDone"),
+            request(&facts, 13100, "s_shot0001", "next"),
+        ] {
+            assert!(bridge.recipe_runner_action_json(bad.to_string()).is_err());
+            assert_eq!(bridge.recipe_run_view_json().unwrap(), before);
+        }
+        bridge.set_read_only(true);
+        assert!(
+            bridge
+                .recipe_runner_action_json(request(&facts, 13100, "s_shot0000", "redo").to_string())
+                .is_err()
+        );
+        bridge.set_read_only(false);
+        assert_eq!(bridge.recipe_run_view_json().unwrap(), before);
+        // Stamped just before the core's clock: a tap counts as now.
+        let redo = decode(
+            bridge
+                .recipe_runner_action_json(request(&facts, 12999, "s_shot0000", "redo").to_string())
+                .unwrap(),
+        );
+        assert_eq!(redo["output"]["commands"], json!([]));
+        let redo = &redo["capture"];
+        assert_eq!(redo["session_only"], true);
+        assert_eq!(redo["rows"], json!([]));
+        assert_eq!(
+            redo["checkpoint"]["openRun"],
+            first["checkpoint"]["openRun"]
+        );
+        commit(&db, 3, 113100, redo, &facts);
+        facts["expected"] = redo["checkpoint"]["stamp"].clone();
+        start_shot(14000);
+        assert!(
+            bridge
+                .recipe_runner_action_json(
+                    request(&facts, 14300, "s_shot0000", "markDone").to_string()
+                )
+                .is_err()
+        );
+        bridge.reset();
+        bridge.on_notification(NotificationSource::De1State, vec![2, 0], 15000);
+        assert_eq!(bridge.recipe_pending_kind().as_deref(), Some("session"));
+        assert!(
+            bridge
+                .recipe_runner_action_json(
+                    request(&facts, 15100, "s_shot0000", "markDone").to_string()
+                )
+                .is_err()
+        );
+        assert_eq!(bridge.recipe_pending_capture(), None);
+        assert!(
+            bridge
+                .recipe_take_shot_json(1, json!({"completedAt":115000}).to_string())
+                .is_err()
+        );
+        let release = decode(bridge.recipe_take_session_json(facts.to_string()).unwrap());
+        assert_eq!(release["rows"], json!([]));
+        assert_eq!(release["checkpoint"]["openRun"]["shots"], json!([]));
+        assert_eq!(
+            release["released_shots"],
+            json!([{"kind":"unconfirmed","owner":owner}])
+        );
+        commit(&db, 4, 115000, &release, &facts);
+        db.close_all();
+        let db = HistoryDb::open(file, options).unwrap();
+        assert_eq!(
+            decode(db.recipe_capture_checkpoint().unwrap()),
+            release["checkpoint"]
+        );
+        assert_eq!(db.get(vec![id.clone()]).unwrap()[0].row_json, raw);
+        facts["expected"] = release["checkpoint"]["stamp"].clone();
+        let marked = decode(
+            bridge
+                .recipe_runner_action_json(
+                    request(&facts, 15100, "s_shot0000", "markDone").to_string(),
+                )
+                .unwrap(),
+        );
+        assert_eq!(marked["output"]["commands"], json!([]));
+        assert_eq!(marked["capture"]["rows"], json!([]));
+        assert_eq!(
+            marked["capture"]["checkpoint"]["openRun"]["shots"],
+            json!([])
+        );
+        commit(&db, 5, 115100, &marked["capture"], &facts);
+        assert_eq!(db.get(vec![id.clone()]).unwrap()[0].row_json, raw);
+        let older = decode(db.recipe_capture_group_evidence().unwrap());
+        assert_eq!(older["hasLinkedRows"], true);
+        facts["expected"] = marked["capture"]["checkpoint"]["stamp"].clone();
+        // The final flow is lost as well. No positive owner survives, but
+        // the first actual shot still links to this exact durable group.
+        start_shot(16000);
+        bridge.reset();
+        bridge.on_notification(NotificationSource::De1State, vec![2, 0], 17000);
+        assert!(bridge.recipe_pending_kind().is_none());
+        let lost = decode(
+            bridge
+                .recipe_checkpoint_local_json(
+                    json!({"facts":facts,"at":{"monoMs":17000,"wallMs":117000}}).to_string(),
+                )
+                .unwrap(),
+        );
+        commit(&db, 6, 117000, &lost, &facts);
+        facts["expected"] = lost["checkpoint"]["stamp"].clone();
+        let evidence = decode(db.recipe_capture_group_evidence().unwrap());
+        assert_eq!(
+            evidence,
+            json!({"stamp":facts["expected"],"runId":arm["run_id"],"hasLinkedRows":true})
+        );
+        let mut terminal = request(&facts, 17100, "s_shot0001", "markDone");
+        let before = bridge.recipe_run_view_json().unwrap();
+        assert!(
+            bridge
+                .recipe_runner_action_json(terminal.to_string())
+                .is_err()
+        );
+        assert_eq!(bridge.recipe_run_view_json().unwrap(), before);
+        terminal["groupEvidence"] = older;
+        assert!(
+            bridge
+                .recipe_runner_action_json(terminal.to_string())
+                .is_err()
+        );
+        assert_eq!(bridge.recipe_run_view_json().unwrap(), before);
+        terminal["groupEvidence"] = evidence;
+        let terminal = decode(
+            bridge
+                .recipe_runner_action_json(terminal.to_string())
+                .unwrap(),
+        );
+        let close = &terminal["capture"];
+        assert_eq!(close["rows"], json!([]));
+        assert!(close["brew_debit"].is_null());
+        let record = decode(close["closed_run_json"].as_str().unwrap().to_owned());
+        assert!(record["summaryShotId"].is_null());
+        assert_eq!(record["parts"].as_array().unwrap().len(), 2);
+        commit(&db, 7, 117100, close, &facts);
+        assert_eq!(
+            db.get_run(arm["run_id"].as_str().unwrap().to_owned())
+                .unwrap()
+                .as_deref(),
+            close["closed_run_json"].as_str()
+        );
+        assert_eq!(db.get(vec![id]).unwrap()[0].row_json, raw);
+    }
+
+    #[test]
+    fn terminal_mark_done_with_no_actual_shot_uses_one_proven_empty_group_row() {
+        use crate::{CremaBridge, NotificationSource};
+        use serde_json::{Value, json};
+        let decode = |text: String| serde_json::from_str::<Value>(&text).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let db = HistoryDb::create_recovery(
+            path(&dir, "empty-group.db"),
+            opts(HistoryRole::Authority, false),
+            HistoryRecovery {
+                migration_source: vec![],
+                late_baseline: "{}".into(),
+            },
+        )
+        .unwrap();
+        let bridge = CremaBridge::new();
+        bridge.on_notification(NotificationSource::De1State, vec![2, 0], 0);
+        bridge.set_wall_clock(0, 100000);
+        let mut facts = json!({"authority":decode(db.recipe_capture_authority().unwrap()),"expected":null,"marker":null,"bags":[],"fallbackDoseG":18});
+        let arm=decode(bridge.recipe_arm_local_json(json!({"facts":facts,"at":{"monoMs":0,"wallMs":100000},"recipe":{"v":1,"id":"recipe:example","name":"Example drink","steps":[{"id":"s_shot0000","kind":"shot","profile":{"type":"profile","id":"profile:example","name":"Example"},"doseG":18,"yieldTarget":{"mode":"grams","value":36}}],"createdAt":1,"updatedAt":1},"arm":{},"validation":{}}).to_string()).unwrap());
+        let commit = |seq, at_ms, capture: &Value| {
+            let item = json!({"tab":"local-test","seq":seq,"atMs":at_ms,"capture":capture});
+            assert_eq!(
+                decode(db.recipe_capture_delivery(item.to_string()).unwrap())["state"],
+                "ready"
+            );
+            let result = db.recipe_capture_apply(item.to_string()).unwrap();
+            assert!(matches!(result, HistoryApplied::Done { .. }), "{result:?}");
+            assert_eq!(
+                decode(db.recipe_capture_delivery(item.to_string()).unwrap())["state"],
+                "committed"
+            );
+            assert_eq!(
+                decode(
+                    db.recipe_capture_effects(
+                        json!({"item":item,"marker":null,"bags":[]}).to_string()
+                    )
+                    .unwrap()
+                )["state"],
+                "noChange"
+            );
+        };
+        assert!(decode(db.recipe_capture_group_evidence().unwrap()).is_null());
+        commit(1, 100000, &arm);
+        facts["expected"] = arm["checkpoint"]["stamp"].clone();
+        bridge.on_notification(NotificationSource::De1State, vec![4, 5], 1000);
+        bridge.reset();
+        bridge.on_notification(NotificationSource::De1State, vec![2, 0], 2000);
+        let lost = decode(
+            bridge
+                .recipe_checkpoint_local_json(
+                    json!({"facts":facts,"at":{"monoMs":2000,"wallMs":102000}}).to_string(),
+                )
+                .unwrap(),
+        );
+        commit(2, 102000, &lost);
+        facts["expected"] = lost["checkpoint"]["stamp"].clone();
+        let evidence = decode(db.recipe_capture_group_evidence().unwrap());
+        assert_eq!(
+            evidence,
+            json!({"stamp":facts["expected"],"runId":arm["run_id"],"hasLinkedRows":false})
+        );
+        let output=decode(bridge.recipe_runner_action_json(json!({"facts":facts,"at":{"monoMs":2100,"wallMs":102100},"action":{"runId":arm["run_id"],"stepId":"s_shot0000","action":"markDone"},"groupEvidence":evidence}).to_string()).unwrap());
+        let capture = &output["capture"];
+        let rows = capture["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        let row = decode(rows[0]["row_json"].as_str().unwrap().to_owned());
+        let record = decode(capture["closed_run_json"].as_str().unwrap().to_owned());
+        assert_eq!(record["summaryShotId"], row["id"]);
+        assert!(record["parts"][0]["shotId"].is_null());
+        assert_eq!(row["runOnly"], true);
+        assert!(row["record"]["samples"].as_array().unwrap().is_empty());
+        assert!(row["bagDebit"].is_null());
+        // The store independently refuses a fabricated assertion of an
+        // existing group: no summary and no linked raw row is not a close.
+        let mut missing = capture.clone();
+        let mut closed = record.clone();
+        closed.as_object_mut().unwrap().remove("summaryShotId");
+        missing["closed_run_json"] = json!(closed.to_string());
+        missing["rows"] = json!([]);
+        let refused = db
+            .recipe_capture_apply(
+                json!({"tab":"other-test","seq":1,"atMs":102100,"capture":missing}).to_string(),
+            )
+            .unwrap();
+        assert!(
+            matches!(refused, HistoryApplied::Refused { .. }),
+            "{refused:?}"
+        );
+        commit(3, 102100, capture);
+        assert_eq!(
+            db.get(vec![row["id"].as_str().unwrap().into()])
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]
@@ -2215,7 +3253,7 @@ mod tests {
         db.upsert(vec![original.clone()]).unwrap();
         db.put_run(run.into()).unwrap();
         let cut = db.portable_export_begin().unwrap();
-        assert_eq!((cut.count, cut.omitted_active), (1, 0));
+        assert_eq!(cut.count, 1);
         let legacy = db.export_begin().unwrap();
         assert!(matches!(
             db.portable_export_runs_after(legacy.token, String::new(), 10),

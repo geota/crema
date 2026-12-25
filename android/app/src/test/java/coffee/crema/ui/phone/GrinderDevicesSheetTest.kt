@@ -34,9 +34,12 @@ import coffee.crema.core.GrinderSettings
 import coffee.crema.core.GrinderState
 import coffee.crema.core.ObservedSetting
 import coffee.crema.ui.ConnectedGrinderUi
+import coffee.crema.ui.GrinderDeviceUi
 import coffee.crema.ui.GrinderLinkStatus
 import coffee.crema.ui.LiveTelemetry
 import coffee.crema.ui.MainUiState
+import coffee.crema.ui.MultiDeviceUi
+import coffee.crema.ui.ScalesUi
 import coffee.crema.ui.components.CremaNavigationRail
 import coffee.crema.ui.grinderRailDot
 import coffee.crema.ui.rowViewOf
@@ -74,11 +77,13 @@ class GrinderDevicesSheetTest {
     )
 
     private fun state(on: Boolean, vararg grinders: Grinder, status: GrinderLinkStatus = GrinderLinkStatus.OFF, grind: String? = null) = MainUiState(
-        grinderInDevices = on,
         grinders = rowViewOf(grinders.toList()),
-        connectedGrinder = ConnectedGrinderUi(status = status),
-        connectedGrinderAddress = if (status == GrinderLinkStatus.LIVE) "AA:BB:CC:DD:EE:01" else null,
-        grinderFollow = GrinderFollowView(status = if (grind != null) FollowStatus.Following else FollowStatus.Off, grind = grind),
+        grinderDevice = GrinderDeviceUi(
+            grinderInDevices = on,
+            connectedGrinder = ConnectedGrinderUi(status = status),
+            connectedGrinderAddress = if (status == GrinderLinkStatus.LIVE) "AA:BB:CC:DD:EE:01" else null,
+            grinderFollow = GrinderFollowView(status = if (grind != null) FollowStatus.Following else FollowStatus.Off, grind = grind),
+        ),
     )
 
     private fun reading(dial: String) = GrinderReading(
@@ -177,8 +182,8 @@ class GrinderDevicesSheetTest {
 
     @Test
     fun `phone devices offers exact reconnect and cancelling an in-flight connection`() {
-        val state = MainUiState(rememberedScaleAddress = "AA:BB:CC:DD:EE:01", rememberedScaleName = "BOOKOO_SC")
-        show(state.copy(doseScale = state.doseScale.copy(link = ScaleBleManager.State.CONNECTING)), wide = false)
+        val state = MainUiState(scales = ScalesUi(rememberedScaleAddress = "AA:BB:CC:DD:EE:01", rememberedScaleName = "BOOKOO_SC"))
+        show(state.copy(scales = state.scales.copy(doseScale = state.doseScale.copy(link = ScaleBleManager.State.CONNECTING))), wide = false)
         compose.onNodeWithText("BOOKOO_SC · …EE01").assertExists()
         compose.onNodeWithText("Connecting…").assertExists()
         compose.onNodeWithText("Reconnect").assertExists()
@@ -192,7 +197,10 @@ class GrinderDevicesSheetTest {
     fun `remote displays assigned hub roles and never exposes local assignment actions`() {
         val hub = coffee.crema.settings.DoseScaleSnapshot(connected = false, name = "Hub dose", shortId = "…1234")
         val brew = coffee.crema.settings.DoseScaleSnapshot(connected = true, name = "Hub brew", shortId = "…5678")
-        val ui = MainUiState(proxyRole = "secondary", rememberedScaleAddress = "AA:BB:CC:DD:EE:01", rememberedScaleName = "Local brew",
+        val ui = MainUiState(
+multiDevice = MultiDeviceUi(
+proxyRole = "secondary",
+), scales = ScalesUi(rememberedScaleAddress = "AA:BB:CC:DD:EE:01", rememberedScaleName = "Local brew"),
             mirror = coffee.crema.settings.MirroredSettings(snapshot = coffee.crema.ui.RemoteFixture.S.copy(brewScale = brew, doseScale = hub), doseScale = hub))
         show(ui, wide = false)
         for (wide in listOf(false, true)) {

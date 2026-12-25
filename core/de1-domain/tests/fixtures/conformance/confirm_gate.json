@@ -95,6 +95,19 @@
       }
     },
     {
+      "name": "reset preferences is a plain yes: the library stays",
+      "input": {
+        "type": "resetPreferences"
+      },
+      "expected": {
+        "level": {
+          "type": "ask"
+        },
+        "danger": false,
+        "ignoreCase": false
+      }
+    },
+    {
       "name": "delete a bag is a destructive yes",
       "input": {
         "type": "deleteBag"

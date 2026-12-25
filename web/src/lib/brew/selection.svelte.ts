@@ -39,7 +39,8 @@ import {
 	pickBrewSelectionJson,
 	recipeSummaryJson
 } from '#lib/wasm/de1_wasm.js';
-import { getRecipeStore } from './recipes.svelte';
+import { getRecipeStore, type DocRecipe } from './recipes.svelte';
+import { appBoot } from '#lib/state/app-boot.svelte.js';
 import type { GuidedBrewPhase } from './session.svelte';
 
 /** The recipe Brew has selected, beside the profile key. */
@@ -64,7 +65,7 @@ export class BrewSelectionStore {
 					JSON.stringify({
 						activeProfileId: this.profiles.activeId ?? undefined,
 						activeRecipeId: id ?? undefined,
-						recipeLive: id != null && this.recipes.get(id) != null
+						recipeLive: id != null && (this.recipes.get(id) != null || this.docRecipeOf(id) != null)
 					})
 				)
 			) as BrewSelectionView;
@@ -89,6 +90,30 @@ export class BrewSelectionStore {
 		return sel?.kind === BrewSelectionKind.Recipe ? (this.recipes.get(sel.id) ?? null) : null;
 	});
 
+	/**
+	 * Stored recipes only the recipe boot's runner brews (a machine step, a
+	 * tea, mixed steps; Android #1066): all of them on the recipe boot, none
+	 * on the facade, whose guided brew can't run them.
+	 */
+	get runnableDocRecipes(): DocRecipe[] {
+		return appBoot.kind === 'recipes' ? this.recipes.docOnlyRows : [];
+	}
+
+	private docRecipeOf(id: string): DocRecipe | null {
+		return this.runnableDocRecipes.find((r) => r.id === id) ?? null;
+	}
+
+	/**
+	 * The recipe the recipe boot's runner brews: the selected recipe, or the
+	 * selected doc-only one. Null in Espresso.
+	 */
+	readonly runnerRecipe: DocRecipe | null = $derived.by(() => {
+		const sel = this.view.selection;
+		if (sel?.kind !== BrewSelectionKind.Recipe) return null;
+		const r = this.recipes.get(sel.id);
+		return r ? { id: r.id, name: r.name, method: r.method } : this.docRecipeOf(sel.id);
+	});
+
 	/** The selected recipe's header summary. */
 	readonly summary: RecipeSummary | null = $derived(this.recipe ? recipeSummary(this.recipe) : null);
 
@@ -101,6 +126,25 @@ export class BrewSelectionStore {
 	/** Pick a recipe: Manual, the profile kept for Espresso. */
 	pickRecipe(id: string): void {
 		this.store(this.pick({ kind: BrewSelectionKind.Recipe, id }));
+	}
+
+	/** No recipe: Espresso, the profile as it is (an Undo back to it, #1226). */
+	clearRecipe(): void {
+		this.store({ activeProfileId: this.profiles.activeId ?? undefined, activeRecipeId: undefined });
+	}
+
+	/**
+	 * The core's own selection (`Event::StoreSelection`, recipes-unified
+	 * §3.6): a run's prepared Shot step stores its profile key and the run's
+	 * recipe key. Persistence only: the core already holds the profile
+	 * (#1057). One no longer in the library shows as no profile, never as the
+	 * one before it, which the DE1 doesn't hold.
+	 */
+	adoptStored(stored: StoredBrewSelection): void {
+		const profileId = stored.activeProfileId;
+		const gone = this.profiles.loaded && !this.profiles.get(profileId ?? '');
+		if (profileId) this.profiles.storeActiveId(gone ? null : profileId);
+		if (stored.activeRecipeId) this.store(stored);
 	}
 
 	private pick(pick: BrewSelection): StoredBrewSelection {

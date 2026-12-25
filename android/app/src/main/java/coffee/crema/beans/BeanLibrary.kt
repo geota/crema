@@ -3,6 +3,7 @@ package coffee.crema.beans
 import android.content.Context
 import coffee.crema.core.Bean
 import coffee.crema.core.BlankBeanInput
+import coffee.crema.core.Container
 import coffee.crema.core.Grinder
 import coffee.crema.core.Roaster
 import coffee.crema.core.beanTombstoneJson
@@ -12,19 +13,29 @@ import coffee.crema.core.duplicateBeanJson
 import coffee.crema.core.duplicateRoasterJson
 import coffee.crema.core.roasterTombstoneJson
 import coffee.crema.core.setBeanFrozenJson
+import coffee.crema.history.readRecipePrimary
+import coffee.crema.persist.SaveFloor
 import coffee.crema.persist.eraseStore
 import coffee.crema.persist.inSaveOrder
 import coffee.crema.persist.SafeLoad
 import coffee.crema.persist.SafeFile
+import coffee.crema.persist.Stores
 import coffee.crema.persist.loadStore
 import coffee.crema.persist.saveStore
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /*
  * The bean library — persistence + factories.
@@ -38,7 +49,7 @@ import java.util.UUID
  */
 
 /** The persisted library — beans + the roaster directory + the grinder
- *  records (#488, review F3), and this device's active bag and grinder. */
+ *  records (#488, review F3) + the containers (#670), and this device's active bag and grinder. */
 @Serializable
 data class BeanLibrary(
     val beans: List<Bean> = emptyList(),
@@ -49,37 +60,90 @@ data class BeanLibrary(
     val grinders: List<Grinder> = emptyList(),
     /** This device's active grinder, a pointer like [activeBeanId]; null = none. */
     val activeGrinderId: String? = null,
+    /** The stored containers (#670), tombstones included, so a restore's merge
+     *  keeps one deleted here deleted. Never purged: a purged tombstone could
+     *  come back with an older backup. Absent in files from before #670. */
+    val containers: List<Container> = emptyList(),
 )
 
 /** File-backed JSON persistence for [BeanLibrary] (`filesDir/beanLibrary.json`). */
 class LibraryStore(private val context: Context, private val json: Json) {
     private val file get() = File(context.filesDir, FILE_NAME)
+    // An older version's recipe journal (X66 removed it): erase still clears one.
+    private val journalFile get() = File(context.filesDir, coffee.crema.history.LegacyRecipeJournal.FILE_NAME)
 
-    /** Load the library, or an empty one if absent. An unreadable file is kept
-     *  aside and reported (see [loadStore]). Saves stay refused until [openSaves]. */
-    suspend fun load(): BeanLibrary = withContext(Dispatchers.IO) {
-        when (val outcome = loadStore(file, WHAT, open = false) { json.decodeFromString(BeanLibrary.serializer(), it) }) {
+    private fun decode(raw: String): BeanLibrary = json.decodeFromJsonElement(
+        BeanLibrary.serializer(), JsonObject(Json.parseToJsonElement(raw).jsonObject - MARKER - BAGS_ID),
+    )
+
+    /** This token belongs to the snapshot, not the later save coroutine.
+     * [bagsId]: which history.db the bags' weights are a copy of (X70); it
+     * stays in this file, never in a backup. [readable]: false when the file
+     * is there and couldn't be read now, so [library] says nothing. */
+    internal data class Snapshot(
+        val library: BeanLibrary, val epoch: Long, val bagsId: String? = null, val readable: Boolean = true,
+    )
+    /** The file as this app last read or wrote it: its history id, and its bags. */
+    internal class Saved(val bagsId: String?, val beans: List<Bean>)
+
+    @Volatile internal var saved: Saved? = null
+        private set
+
+    private val epoch get() = epochs.computeIfAbsent(file.absolutePath) { AtomicLong() }
+
+    suspend fun load(): BeanLibrary = loadSnapshot().library
+
+    internal suspend fun loadSnapshot(): Snapshot = inSaveOrder(file) {
+        val read = when (val outcome = loadStore(file, WHAT, open = false) { raw ->
+            val obj = Json.parseToJsonElement(raw).jsonObject
+            Snapshot(decode(raw), epoch.get(), bagsId = bagsIdOf(obj))
+        }) {
             is SafeLoad.Loaded -> outcome.value
-            SafeLoad.Absent, is SafeLoad.Corrupt, is SafeLoad.Unavailable -> BeanLibrary()
+            SafeLoad.Absent, is SafeLoad.Corrupt, is SafeLoad.Unavailable ->
+                Snapshot(BeanLibrary(), epoch.get(), readable = outcome !is SafeLoad.Unavailable)
         }
+        saved = Saved(read.bagsId, read.library.beans)
+        read
     }
 
     /** The library is in the UI state: a save can't carry defaults now. */
     fun openSaves() = SafeFile.openSaves(file)
 
-    /** Persist the library atomically (best-effort; a failure is logged). */
-    /** Whether it landed. */
-    suspend fun save(library: BeanLibrary): Boolean =
-        saveStore(file, WHAT) { json.encodeToString(BeanLibrary.serializer(), library) }
+    /** Save [library] as it is, with nothing of this file's own ([Snapshot.bagsId]). */
+    suspend fun save(library: BeanLibrary): Boolean = saveStore(file, WHAT) { json.encodeToString(BeanLibrary.serializer(), library) }
+
+    /** The bags' weights are [held]'s, read as the save runs: an older snapshot
+     * that lands late can't undo one ([savedOver]). One taken before an [erase]
+     * isn't saved after it. */
+    internal suspend fun save(snapshot: Snapshot, held: () -> List<Bean>): Boolean {
+        var beans = snapshot.library.beans
+        return saveStore(file, WHAT, saved = { saved = Saved(snapshot.bagsId, beans) }) {
+            check(epoch.get() == snapshot.epoch) { "The library was erased since" }
+            beans = beans.savedOver(held())
+            val raw = json.encodeToJsonElement(BeanLibrary.serializer(), snapshot.library.copy(beans = beans)).jsonObject
+            JsonObject(if (snapshot.bagsId == null) raw else raw + (BAGS_ID to JsonPrimitive(snapshot.bagsId))).toString()
+        }
+    }
+
+    private fun bagsIdOf(stored: JsonObject?): String? = (stored?.get(BAGS_ID) as? JsonPrimitive)?.contentOrNull
 
     /** Delete the store file and every copy of it (Erase all data; final review 05 N-1). */
-    suspend fun erase() {
-        inSaveOrder(file) { eraseStore(file) }
+    suspend fun erase(): List<String> = inSaveOrder(file) {
+        epoch.incrementAndGet()
+        saved = null
+        listOfNotNull(
+            journalFile.name.takeUnless { eraseStore(journalFile) },
+            file.name.takeUnless { eraseStore(file) },
+        )
     }
 
     internal companion object {
         const val FILE_NAME = "beanLibrary.json"
         const val WHAT = "bean library"
+        /** An older version's proof of a recipe entry's debit: no longer read, and not written again. */
+        private const val MARKER = "recipeCaptureMarker"
+        private const val BAGS_ID = "bagsId"
+        private val epochs = ConcurrentHashMap<String, AtomicLong>()
     }
 }
 

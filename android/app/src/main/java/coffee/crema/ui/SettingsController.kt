@@ -2,6 +2,8 @@ package coffee.crema.ui
 
 import coffee.crema.settings.AppPrefs
 import coffee.crema.settings.SettingsStore
+import coffee.crema.settings.defaultKeepScreenAwake
+import coffee.crema.settings.defaultScreensaverAfterMin
 import coffee.crema.settings.hotWaterDose
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -21,12 +23,13 @@ internal class SettingsController(
     private val uiState: () -> MainUiState,
     private val updateUi: ((MainUiState) -> MainUiState) -> Unit,
     /** True on tablet-class displays (≥600dp smallest width) — the form-factor
-     *  default for [MainUiState.keepConnectedScreenOff] (tablet on / phone off). */
+     *  default for [MainUiState.keepConnectedScreenOff] (tablet on / phone off),
+     *  the screensaver and "Keep screen awake" (X41). */
     val isTablet: Boolean,
     /** The remembered addresses live on the connection controller. */
     private val connectionState: () -> ConnectionController.State,
     /** The dose scale's link and remembered device (#665). */
-    private val doseScaleState: () -> DoseScaleConnection.State = { DoseScaleConnection.State() },
+    private val doseScaleState: () -> ScaleRoleLink.State = { ScaleRoleLink.State() },
     private val companionIdFor: (String?) -> Int?,
     /** Push the hub's config snapshot to its remotes (a no-op elsewhere). */
     private val pushConfig: () -> Unit,
@@ -44,72 +47,37 @@ internal class SettingsController(
      *  devices are known. */
     val ready = CompletableDeferred<Unit>()
 
+    /**
+     * The loaded prefs while the remembered devices in them haven't reached
+     * their controllers yet: those come back after [markLoaded], once the
+     * core's state has. A save in between reads no devices there, so
+     * [currentPrefs] keeps these (#1015). Null once [devicesRestored].
+     */
+    @Volatile
+    private var devicesHeld: AppPrefs? = null
+
     /** The last [persistPrefs] snapshot's number (Main only). */
     private var prefsGeneration = 0L
 
     /** The persisted prefs (migrated by the store). */
     suspend fun read(): AppPrefs = store.load()
 
+    /** Turn off schedule in the prefs as committed, loaded or not
+     *  ([SettingsStore.turnOffSchedule]). */
+    suspend fun turnOffScheduleCommitted(): Boolean = store.turnOffSchedule()
+
     /** Fill the UI state from [p] at startup. */
     fun hydratePrefs(p: AppPrefs) {
+        devicesHeld = p
         // The load stored the migrated dose; read it through the core's rule.
         val hwDose = p.hotWaterDose()
-        updateUi { it.withHotWaterDose(hwDose).copy(
-            themeMode = p.themeMode,
-            maxShotDurationS = p.maxShotDurationS,
-            autoTare = p.autoTare,
-            stopOnWeight = p.stopOnWeight,
-            volumeStopWithScale = p.volumeStopWithScale,
-            flowEstimateStop = p.flowEstimateStop,
-            requireScale = p.requireScale,
-            steamEco = p.steamEco,
-            steamTwoTap = p.steamTwoTap,
-            fanThresholdC = p.fanThresholdC,
-            usbChargingMode = p.usbChargingMode,
-            preFlush = p.preFlush,
-            steamPurge = p.steamPurge,
-            chartChannels = p.chartChannels,
-            keepScreenOnBrew = p.keepScreenOnBrew,
-            brewCueSound = p.brewCueSound,
-            brewCueHaptics = p.brewCueHaptics,
-            grindAutoSave = p.grindAutoSave,
-            idleSleepMin = p.idleSleepMin ?: DEFAULT_IDLE_SLEEP_MIN,
-            machineSchedule = p.machineSchedule,
+        updateUi { it.copy(
             displayIdle = DisplayIdleUi(
-                screensaverAfterMin = p.screensaverAfterMin.coerceAtLeast(0),
-                screenOffAfterMin = p.screenOffAfterMin?.takeIf { it >= 0 },
+                screensaverAfterMin = (p.screensaverAfterMin ?: defaultScreensaverAfterMin(isTablet)).coerceAtLeast(0),
+                keepScreenAwake = p.keepScreenAwake ?: defaultKeepScreenAwake(isTablet),
                 wakeMachineWithSaver = p.wakeMachineWithSaver,
             ),
-            sleepOnQuit = p.sleepOnQuit,
-            // Resolve the nullable pref against the form-factor default (#65).
-            keepConnectedScreenOff = p.keepConnectedScreenOff ?: isTablet,
-            autoDriveBackup = p.autoDriveBackup,
-            driveBackupWeekly = p.driveBackupWeekly,
-            driveBackupWifiOnly = p.driveBackupWifiOnly,
-            bleSessionsKeep = p.bleSessionsKeep,
-            autoUpdateCheck = p.autoUpdateCheck,
-            lastUpdateCheckAtMs = p.lastUpdateCheckAtMs,
-            lastSeenLatestVersion = p.lastSeenLatestVersion,
             grinderModel = p.grinderModel,
-            baristaName = p.baristaName,
-            showDebugPanel = p.showDebugPanel,
-            defaultDoseG = p.defaultDoseG,
-            defaultRatio = p.defaultRatio,
-            defaultBrewTempC = p.defaultBrewTempC,
-            defaultPreinfuseS = p.defaultPreinfuseS,
-            weightUnit = p.weightUnit,
-            tempUnit = p.tempUnit,
-            pressureUnit = p.pressureUnit,
-            volumeUnit = p.volumeUnit,
-            waterLevelUnit = p.waterLevelUnit,
-            waterWarnMl = p.waterWarnMl,
-            waterRefillPointMm = p.waterRefillPointMm,
-            qcSteamTimeS = p.qcSteamTimeS,
-            qcSteamFlowMlS = p.qcSteamFlowMlS,
-            qcSteamTempC = p.qcSteamTempC,
-            qcHotWaterTempC = p.qcHotWaterTempC,
-            qcFlushTimeS = p.qcFlushTimeS,
-            qcFlushTempC = p.qcFlushTempC,
             qcGrind = p.qcGrind,
             lineFreqOverride = p.lineFrequencyOverride.takeIf { it == 50f || it == 60f } ?: 0f,
             // Restore the last session's profile selection; refreshProfiles
@@ -124,22 +92,91 @@ internal class SettingsController(
                 activeRecipeId = p.activeRecipeId,
                 lastBrewLogMethod = p.lastBrewLogMethod,
             ),
-            proxyRole = p.proxyRole,
-            proxyPrimaryHost = p.proxyPrimaryHost,
-            proxyPrimaryPort = p.proxyPrimaryPort,
-            replayPrimary = p.replayPrimary,
-            companionDeclined = p.companionDeclined,
-            rememberedGrinderAddress = p.grinderAddress,
-            rememberedGrinderName = p.grinderName,
-            grinderLinkedAddress = p.grinderLinkedAddress,
-            grinderLinkedId = p.grinderLinkedId,
-            grinderInDevices = p.grinderInDevices,
-            scaleButtons = p.scaleButtons,
-            showButtonFeedback = p.showButtonFeedback,
-            smoothPressure = p.smoothPressure,
+            multiDevice = it.multiDevice.copy(
+                proxyRole = p.proxyRole,
+                proxyPrimaryHost = p.proxyPrimaryHost,
+                proxyPrimaryPort = p.proxyPrimaryPort,
+                replayPrimary = p.replayPrimary,
+            ),
+            de1Device = it.de1Device.copy(companionDeclined = p.companionDeclined),
+            rememberedThermometerAddress = p.thermometerAddress,
+            rememberedThermometerName = p.thermometerName,
+            grinderDevice = it.grinderDevice.copy(
+                rememberedGrinderAddress = p.grinderAddress,
+                rememberedGrinderName = p.grinderName,
+                grinderLinkedAddress = p.grinderLinkedAddress,
+                grinderLinkedId = p.grinderLinkedId,
+                grinderInDevices = p.grinderInDevices,
+                grinderApplySettings = p.grinderApplySettings,
+            ),
+            scales = it.scales.copy(
+                scaleButtons = p.scaleButtons,
+                showButtonFeedback = p.showButtonFeedback,
+                scaleButtonsNudged = p.scaleButtonsNudged,
+            ),
             webhooks = WebhookSettingsUi(p.webhookEnabled, p.webhookUrl, p.webhookEvents),
-            scaleButtonsNudged = p.scaleButtonsNudged,
+            deviceSettings = it.deviceSettings.copy(
+                themeMode = p.themeMode,
+                chartChannels = p.chartChannels,
+                keepScreenOnBrew = p.keepScreenOnBrew,
+                brewCueSound = p.brewCueSound,
+                brewCueHaptics = p.brewCueHaptics,
+                grindAutoSave = p.grindAutoSave,
+                sleepOnQuit = p.sleepOnQuit,
+                // Resolve the nullable pref against the form-factor default (#65).
+                keepConnectedScreenOff = p.keepConnectedScreenOff ?: isTablet,
+                autoDriveBackup = p.autoDriveBackup,
+                driveBackupWeekly = p.driveBackupWeekly,
+                driveBackupWifiOnly = p.driveBackupWifiOnly,
+                bleSessionsKeep = p.bleSessionsKeep,
+                autoUpdateCheck = p.autoUpdateCheck,
+                lastUpdateCheckAtMs = p.lastUpdateCheckAtMs,
+                lastSeenLatestVersion = p.lastSeenLatestVersion,
+                baristaName = p.baristaName,
+                showDebugPanel = p.showDebugPanel,
+                weightUnit = p.weightUnit,
+                tempUnit = p.tempUnit,
+                pressureUnit = p.pressureUnit,
+                volumeUnit = p.volumeUnit,
+                waterLevelUnit = p.waterLevelUnit,
+                smoothPressure = p.smoothPressure,
+            ),
+            machineSettings = it.machineSettings.withHotWaterDose(hwDose).copy(
+                maxShotDurationS = p.maxShotDurationS,
+                autoTare = p.autoTare,
+                stopOnWeight = p.stopOnWeight,
+                volumeStopWithScale = p.volumeStopWithScale,
+                flowEstimateStop = p.flowEstimateStop,
+                steamFromMilk = p.steamFromMilk,
+                steamLearnFromStops = p.steamLearnFromStops,
+                requireScale = p.requireScale,
+                steamEco = p.steamEco,
+                steamTwoTap = p.steamTwoTap,
+                fanThresholdC = p.fanThresholdC,
+                usbChargingMode = p.usbChargingMode,
+                preFlush = p.preFlush,
+                steamPurge = p.steamPurge,
+                idleSleepMin = p.idleSleepMin ?: DEFAULT_IDLE_SLEEP_MIN,
+                machineSchedule = p.machineSchedule,
+                defaultDoseG = p.defaultDoseG,
+                defaultRatio = p.defaultRatio,
+                defaultBrewTempC = p.defaultBrewTempC,
+                defaultPreinfuseS = p.defaultPreinfuseS,
+                waterWarnMl = p.waterWarnMl,
+                waterRefillPointMm = p.waterRefillPointMm,
+                qcSteamTimeS = p.qcSteamTimeS,
+                qcSteamFlowMlS = p.qcSteamFlowMlS,
+                qcSteamTempC = p.qcSteamTempC,
+                qcHotWaterTempC = p.qcHotWaterTempC,
+                qcFlushTimeS = p.qcFlushTimeS,
+                qcFlushTempC = p.qcFlushTempC,
+            ),
         ) }
+    }
+
+    /** The remembered devices are back in their controllers: saves read them there from now on. */
+    fun devicesRestored() {
+        devicesHeld = null
     }
 
     /** The load is done: saves may go out, and [ready] completes. */
@@ -156,62 +193,99 @@ internal class SettingsController(
         // A backup with no hot-water mode goes through the core's rule — its
         // own fields, never this device's marker.
         val hwDose = p.hotWaterDose()
-        updateUi { it.withHotWaterDose(hwDose).copy(
-            idleSleepMin = p.idleSleepMin ?: it.idleSleepMin,
-            machineSchedule = p.machineSchedule,
-            themeMode = p.themeMode,
-            maxShotDurationS = p.maxShotDurationS,
-            autoTare = p.autoTare,
-            stopOnWeight = p.stopOnWeight,
-            volumeStopWithScale = p.volumeStopWithScale,
-            flowEstimateStop = p.flowEstimateStop,
-            requireScale = p.requireScale,
-            steamEco = p.steamEco,
-            steamTwoTap = p.steamTwoTap,
-            fanThresholdC = p.fanThresholdC,
-            usbChargingMode = p.usbChargingMode,
-            preFlush = p.preFlush,
-            steamPurge = p.steamPurge,
-            chartChannels = p.chartChannels,
-            keepScreenOnBrew = p.keepScreenOnBrew,
-            brewCueSound = p.brewCueSound,
-            brewCueHaptics = p.brewCueHaptics,
-            grindAutoSave = p.grindAutoSave,
-            grinderInDevices = p.grinderInDevices,
-            scaleButtons = p.scaleButtons,
-            showButtonFeedback = p.showButtonFeedback,
-            smoothPressure = p.smoothPressure,
+        updateUi { it.copy(
+            grinderDevice = it.grinderDevice.copy(
+                grinderInDevices = p.grinderInDevices,
+                grinderApplySettings = p.grinderApplySettings,
+            ),
+            scales = it.scales.copy(
+                scaleButtons = p.scaleButtons,
+                showButtonFeedback = p.showButtonFeedback,
+            ),
             webhooks = WebhookSettingsUi(p.webhookEnabled, p.webhookUrl, p.webhookEvents),
             grinderModel = p.grinderModel,
-            baristaName = p.baristaName,
-            showDebugPanel = p.showDebugPanel,
-            defaultDoseG = p.defaultDoseG,
-            defaultRatio = p.defaultRatio,
-            defaultBrewTempC = p.defaultBrewTempC,
-            defaultPreinfuseS = p.defaultPreinfuseS,
-            weightUnit = p.weightUnit,
-            tempUnit = p.tempUnit,
-            pressureUnit = p.pressureUnit,
-            volumeUnit = p.volumeUnit,
-            waterLevelUnit = p.waterLevelUnit,
-            waterWarnMl = p.waterWarnMl,
-            waterRefillPointMm = p.waterRefillPointMm,
-            qcSteamTimeS = p.qcSteamTimeS,
-            qcSteamFlowMlS = p.qcSteamFlowMlS,
-            qcSteamTempC = p.qcSteamTempC,
-            qcHotWaterTempC = p.qcHotWaterTempC,
-            qcFlushTimeS = p.qcFlushTimeS,
-            qcFlushTempC = p.qcFlushTempC,
             qcGrind = p.qcGrind,
             lineFreqOverride = p.lineFrequencyOverride.takeIf { it == 50f || it == 60f } ?: 0f,
+            deviceSettings = it.deviceSettings.copy(
+                themeMode = p.themeMode,
+                chartChannels = p.chartChannels,
+                keepScreenOnBrew = p.keepScreenOnBrew,
+                brewCueSound = p.brewCueSound,
+                brewCueHaptics = p.brewCueHaptics,
+                grindAutoSave = p.grindAutoSave,
+                smoothPressure = p.smoothPressure,
+                baristaName = p.baristaName,
+                showDebugPanel = p.showDebugPanel,
+                weightUnit = p.weightUnit,
+                tempUnit = p.tempUnit,
+                pressureUnit = p.pressureUnit,
+                volumeUnit = p.volumeUnit,
+                waterLevelUnit = p.waterLevelUnit,
+            ),
+            machineSettings = it.machineSettings.withHotWaterDose(hwDose).copy(
+                idleSleepMin = p.idleSleepMin ?: it.idleSleepMin,
+                machineSchedule = p.machineSchedule,
+                maxShotDurationS = p.maxShotDurationS,
+                autoTare = p.autoTare,
+                stopOnWeight = p.stopOnWeight,
+                volumeStopWithScale = p.volumeStopWithScale,
+                flowEstimateStop = p.flowEstimateStop,
+                steamFromMilk = p.steamFromMilk,
+                steamLearnFromStops = p.steamLearnFromStops,
+                requireScale = p.requireScale,
+                steamEco = p.steamEco,
+                steamTwoTap = p.steamTwoTap,
+                fanThresholdC = p.fanThresholdC,
+                usbChargingMode = p.usbChargingMode,
+                preFlush = p.preFlush,
+                steamPurge = p.steamPurge,
+                defaultDoseG = p.defaultDoseG,
+                defaultRatio = p.defaultRatio,
+                defaultBrewTempC = p.defaultBrewTempC,
+                defaultPreinfuseS = p.defaultPreinfuseS,
+                waterWarnMl = p.waterWarnMl,
+                waterRefillPointMm = p.waterRefillPointMm,
+                qcSteamTimeS = p.qcSteamTimeS,
+                qcSteamFlowMlS = p.qcSteamFlowMlS,
+                qcSteamTempC = p.qcSteamTempC,
+                qcHotWaterTempC = p.qcHotWaterTempC,
+                qcFlushTimeS = p.qcFlushTimeS,
+                qcFlushTempC = p.qcFlushTempC,
+            ),
         ) }
     }
 
     /** Erase all data: the prefs file and its copies. */
     suspend fun erase() = store.erase()
 
+    /**
+     * Erase's half of the per-device values [restoreValues] keeps (#1152):
+     * the dose scale's "Fill Brew's dose" back to its default, the grinder's
+     * link to its record gone (the record is erased too), and nothing
+     * remembered as already asked. The remembered devices themselves are
+     * their controllers' to forget.
+     */
+    fun eraseDeviceValues() {
+        val fresh = AppPrefs()
+        updateUi {
+            it.copy(
+                scales = it.scales.copy(
+                    doseScale = it.doseScale.copy(fillBrew = fresh.doseScaleFillBrew),
+                    scaleButtonsNudged = fresh.scaleButtonsNudged,
+                ),
+                grinderDevice = it.grinderDevice.copy(
+                    grinderLinkedAddress = fresh.grinderLinkedAddress,
+                    grinderLinkedId = fresh.grinderLinkedId,
+                ),
+                de1Device = it.de1Device.copy(companionDeclined = fresh.companionDeclined),
+            )
+        }
+        persistPrefs()
+    }
+
     /** Build a full AppPrefs from the current UI state so each setter persists
-     *  without clobbering the other fields. */
+     *  without clobbering the other fields. Until the remembered devices are
+     *  restored, theirs are the loaded ones ([devicesHeld]). */
     fun currentPrefs() = AppPrefs(
         themeMode = uiState().themeMode,
         maxShotDurationS = uiState().maxShotDurationS,
@@ -219,6 +293,8 @@ internal class SettingsController(
         stopOnWeight = uiState().stopOnWeight,
         volumeStopWithScale = uiState().volumeStopWithScale,
         flowEstimateStop = uiState().flowEstimateStop,
+        steamFromMilk = uiState().steamFromMilk,
+        steamLearnFromStops = uiState().steamLearnFromStops,
         requireScale = uiState().requireScale,
         steamEco = uiState().steamEco,
         steamTwoTap = uiState().steamTwoTap,
@@ -234,7 +310,7 @@ internal class SettingsController(
         idleSleepMin = uiState().idleSleepMin,
         machineSchedule = uiState().machineSchedule,
         screensaverAfterMin = uiState().screensaverAfterMin,
-        screenOffAfterMin = uiState().screenOffAfterMin,
+        keepScreenAwake = uiState().keepScreenAwake,
         wakeMachineWithSaver = uiState().wakeMachineWithSaver,
         sleepOnQuit = uiState().sleepOnQuit,
         keepConnectedScreenOff = uiState().keepConnectedScreenOff,
@@ -288,9 +364,12 @@ internal class SettingsController(
         // The grinder's identity lives in the UI state (GrinderController).
         grinderAddress = uiState().rememberedGrinderAddress,
         grinderName = uiState().rememberedGrinderName,
+        thermometerAddress = uiState().rememberedThermometerAddress,
+        thermometerName = uiState().rememberedThermometerName,
         grinderLinkedAddress = uiState().grinderLinkedAddress,
         grinderLinkedId = uiState().grinderLinkedId,
         grinderInDevices = uiState().grinderInDevices,
+        grinderApplySettings = uiState().grinderApplySettings,
         scaleButtons = uiState().scaleButtons,
         showButtonFeedback = uiState().showButtonFeedback,
         smoothPressure = uiState().smoothPressure,
@@ -301,11 +380,26 @@ internal class SettingsController(
         de1CompanionId = companionIdFor(connectionState().rememberedDe1Address),
         scaleCompanionId = companionIdFor(connectionState().rememberedScaleAddress),
         companionDeclined = uiState().companionDeclined,
-        proxyRole = uiState().proxyRole,
-        proxyPrimaryHost = uiState().proxyPrimaryHost,
-        proxyPrimaryPort = uiState().proxyPrimaryPort,
-        replayPrimary = uiState().replayPrimary,
-    )
+        proxyRole = uiState().multiDevice.proxyRole,
+        proxyPrimaryHost = uiState().multiDevice.proxyPrimaryHost,
+        proxyPrimaryPort = uiState().multiDevice.proxyPrimaryPort,
+        replayPrimary = uiState().multiDevice.replayPrimary,
+    ).withHeldDevices()
+
+    /** These prefs with the remembered devices as loaded, until [devicesRestored]. */
+    private fun AppPrefs.withHeldDevices(): AppPrefs {
+        val held = devicesHeld ?: return this
+        return copy(
+            de1Address = held.de1Address,
+            scaleAddress = held.scaleAddress,
+            scaleName = held.scaleName,
+            doseScaleAddress = held.doseScaleAddress,
+            doseScaleName = held.doseScaleName,
+            doseScaleFillBrew = held.doseScaleFillBrew,
+            de1CompanionId = held.de1CompanionId,
+            scaleCompanionId = held.scaleCompanionId,
+        )
+    }
 
     /** [persistPrefs], awaited: the T6 commit saves the adopted values before
      *  the role switch starts (I3). Numbered like every save, so an earlier
@@ -345,68 +439,75 @@ internal class SettingsController(
         val next = uiState().chartChannels.toMutableSet().apply {
             if (enabled) add(key) else remove(key)
         }
-        updateUi { it.copy(chartChannels = next) }
+        updateUi { it.copy(deviceSettings = it.deviceSettings.copy(chartChannels = next)) }
         persistPrefs()
     }
 
     /** Temperature readout unit (`"C" | "F"`). Persisted display pref. */
     fun setTempUnit(unit: String) {
-        updateUi { it.copy(tempUnit = unit) }
+        updateUi { it.copy(deviceSettings = it.deviceSettings.copy(tempUnit = unit)) }
         persistPrefs()
     }
 
     /** Pressure readout unit (`"bar" | "psi"`). Persisted display pref. */
     fun setPressureUnit(unit: String) {
-        updateUi { it.copy(pressureUnit = unit) }
+        updateUi { it.copy(deviceSettings = it.deviceSettings.copy(pressureUnit = unit)) }
         persistPrefs()
     }
 
     /** Volume readout unit (`"ml" | "floz"`). Persisted display pref. */
     fun setVolumeUnit(unit: String) {
-        updateUi { it.copy(volumeUnit = unit) }
+        updateUi { it.copy(deviceSettings = it.deviceSettings.copy(volumeUnit = unit)) }
         persistPrefs()
     }
 
     /** Water-tank readout style (`"ml" | "percent"`). Persisted display pref. */
     fun setWaterLevelUnit(unit: String) {
-        updateUi { it.copy(waterLevelUnit = unit) }
+        updateUi { it.copy(deviceSettings = it.deviceSettings.copy(waterLevelUnit = unit)) }
         persistPrefs()
     }
 
     /** Keep the screen awake while a shot pulls (Settings → Display). Persisted. */
     fun setKeepScreenOnBrew(enabled: Boolean) {
-        updateUi { it.copy(keepScreenOnBrew = enabled) }
+        updateUi { it.copy(deviceSettings = it.deviceSettings.copy(keepScreenOnBrew = enabled)) }
         persistPrefs()
     }
 
     /** Guided-brew cue sound (Settings → Display, the Brew setup bell). Persisted as an explicit choice. */
     fun setBrewCueSound(enabled: Boolean) {
-        updateUi { it.copy(brewCueSound = enabled) }
+        updateUi { it.copy(deviceSettings = it.deviceSettings.copy(brewCueSound = enabled)) }
         persistPrefs()
     }
 
     /** Guided-brew cue vibration (Settings → Display). Persisted as an explicit choice. */
     fun setBrewCueHaptics(enabled: Boolean) {
-        updateUi { it.copy(brewCueHaptics = enabled) }
+        updateUi { it.copy(deviceSettings = it.deviceSettings.copy(brewCueHaptics = enabled)) }
         persistPrefs()
     }
 
     /** Devices → Grinder "Save each shot's grind to its bag" (#488). Personal, per device. */
     fun setGrindAutoSave(enabled: Boolean) {
-        updateUi { it.copy(grindAutoSave = enabled) }
+        updateUi { it.copy(deviceSettings = it.deviceSettings.copy(grindAutoSave = enabled)) }
         persistPrefs()
     }
 
     /** Devices → Grinder "Show in Devices and the rail". Personal, per device. */
     fun setGrinderInDevices(enabled: Boolean) {
-        updateUi { it.copy(grinderInDevices = enabled) }
+        updateUi { it.copy(grinderDevice = it.grinderDevice.copy(grinderInDevices = enabled)) }
+        persistPrefs()
+    }
+
+    /** Devices → Grinder "Apply bag and recipe settings to the grinder" (GW3). The
+     *  caller pushes it to the core. */
+    fun setGrinderApplySettings(enabled: Boolean) {
+        updateUi { it.copy(grinderDevice = it.grinderDevice.copy(grinderApplySettings = enabled)) }
         persistPrefs()
     }
 
     /** Devices → Scale → Scale buttons: the whole map (shared, backed up).
      *  The caller pushes it to the core. */
     fun setScaleButtons(entries: List<coffee.crema.core.ButtonMapEntry>) {
-        updateUi { it.copy(scaleButtons = entries) }
+        updateUi { it.copy(scales = it.scales.copy(scaleButtons = entries)) }
         persistPrefs()
     }
 
@@ -427,7 +528,7 @@ internal class SettingsController(
 
     /** "Show what a press did" (the scale-button pill). Shared, backed up. */
     fun setShowButtonFeedback(on: Boolean) {
-        updateUi { it.copy(showButtonFeedback = on) }
+        updateUi { it.copy(scales = it.scales.copy(showButtonFeedback = on)) }
         persistPrefs()
     }
 
@@ -445,32 +546,32 @@ internal class SettingsController(
 
     /** "Smooth pressure curve" on the live chart (X8, #630). Shared, backed up. */
     fun setSmoothPressure(on: Boolean) {
-        updateUi { it.copy(smoothPressure = on) }
+        updateUi { it.copy(deviceSettings = it.deviceSettings.copy(smoothPressure = on)) }
         persistPrefs()
     }
 
     /** Settings → Brew defaults: the dose / ratio / temp / pre-infusion a NEW
      *  profile seeds from ([startNewProfile] → brewDefaultsJson). Persisted. */
     fun setBrewDefaults(doseG: Float, ratio: Float, brewTempC: Float, preinfuseS: Float) {
-        updateUi { it.copy(
+        updateUi { it.copy(machineSettings = it.machineSettings.copy(
             defaultDoseG = doseG,
             defaultRatio = ratio,
             defaultBrewTempC = brewTempC,
             defaultPreinfuseS = preinfuseS,
-        ) }
+        )) }
         persistPrefs()
     }
 
     /** Default barista name (free text), stamped on each new shot and brew log. Persisted. */
     fun setBaristaName(name: String) {
-        updateUi { it.copy(baristaName = name) }
+        updateUi { it.copy(deviceSettings = it.deviceSettings.copy(baristaName = name)) }
         persistPrefs()
     }
 
     /** Sleep the machine when Crema is quit (swiped from recents) — the
      *  [QuitSleep] handler consumes this at fire time. */
     fun setSleepOnQuit(on: Boolean) {
-        updateUi { it.copy(sleepOnQuit = on) }
+        updateUi { it.copy(deviceSettings = it.deviceSettings.copy(sleepOnQuit = on)) }
         persistPrefs()
     }
 
@@ -480,9 +581,11 @@ internal class SettingsController(
         persistPrefs()
     }
 
-    /** Device-local display hold; never changes the DE1 sleep timer. */
-    fun setScreenOffAfterMin(minutes: Int?) {
-        updateUi { it.copy(displayIdle = it.displayIdle.copy(screenOffAfterMin = minutes?.takeIf { value -> value >= 0 })) }
+    /** "Keep screen awake": a device-local display hold; never changes the
+     *  DE1 sleep timer. Zero minutes read as one. */
+    fun setKeepScreenAwake(choice: coffee.crema.core.KeepScreenAwake) {
+        val clean = choice.copy(minutes = choice.minutes.coerceIn(1u, Int.MAX_VALUE.toUInt()))
+        updateUi { it.copy(displayIdle = it.displayIdle.copy(keepScreenAwake = clean)) }
         persistPrefs()
     }
 
@@ -494,30 +597,30 @@ internal class SettingsController(
 
     /** Show/hide the inline debug panel (Settings → Advanced). Persisted. */
     fun setShowDebugPanel(on: Boolean) {
-        updateUi { it.copy(showDebugPanel = on) }
+        updateUi { it.copy(deviceSettings = it.deviceSettings.copy(showDebugPanel = on)) }
         persistPrefs()
     }
 
     fun setProxyPrimaryHost(host: String) {
-        updateUi { it.copy(proxyPrimaryHost = host.trim()) }
+        updateUi { it.copy(multiDevice = it.multiDevice.copy(proxyPrimaryHost = host.trim())) }
         persistPrefs()
     }
 
     fun setProxyPrimaryPort(port: Int) {
-        updateUi { it.copy(proxyPrimaryPort = port) }
+        updateUi { it.copy(multiDevice = it.multiDevice.copy(proxyPrimaryPort = port)) }
         persistPrefs()
     }
 
     /** Debug: replay a captured shot as a fake DE1 when primary (emulator demos).
      *  Restart-to-apply (read at primary-start). Off = a real primary uses live BT. */
     fun setReplayPrimary(enabled: Boolean) {
-        updateUi { it.copy(replayPrimary = enabled) }
+        updateUi { it.copy(multiDevice = it.multiDevice.copy(replayPrimary = enabled)) }
         persistPrefs()
     }
 
     /** Set the theme mode (`"system"` / `"light"` / `"dark"`) and persist. */
     fun setThemeMode(mode: String) {
-        updateUi { it.copy(themeMode = mode) }
+        updateUi { it.copy(deviceSettings = it.deviceSettings.copy(themeMode = mode)) }
         persistPrefs()
     }
 }

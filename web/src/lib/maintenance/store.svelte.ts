@@ -39,7 +39,6 @@ import type {
 	MaintenanceReadout
 } from '#lib/core/crema-core.js';
 import {
-	followOtherTabs,
 	isJsonObject,
 	readJson,
 	readStore,
@@ -131,14 +130,6 @@ export class MaintenanceStore {
 		...defaultState(),
 		...loadPersisted()
 	});
-
-	constructor() {
-		// Another tab's counters are taken, so this tab's next shot adds to
-		// them rather than putting old ones back (#333).
-		followOtherTabs(MAINTENANCE_KEY, isJsonObject, (v) => {
-			this.state = { ...defaultState(), ...(v as Partial<MaintenanceState>) };
-		});
-	}
 
 	/** The current maintenance state. Reactive: a counter change re-renders readers. */
 	get current(): MaintenanceState {
@@ -307,6 +298,28 @@ export class MaintenanceStore {
 	setBurrEnabled(grinderId: string, on: boolean): void {
 		this.apply({ type: 'burrReminder', content: { grinderId, enabled: on } });
 	}
+}
+
+/** The "last done" stamps, which a fresh install sets to the moment it loads. */
+const STAMPS = ['cleanAtMs', 'filterAtMs', 'descaleAtMs', 'screenAtMs'] as const;
+
+/**
+ * Whether `state` is still as a fresh install leaves it ({@link defaultState}):
+ * no water or shots counted, no burrs, the default intervals and reminders. Its
+ * stamps aren't compared with the default's, as a fresh install stamps them at
+ * its own "now", but they must all be that one moment: a task marked done since
+ * moves one.
+ */
+export function maintenanceIsFresh(state: MaintenanceState): boolean {
+	const stamps = STAMPS.map((k) => state[k]).filter((v) => v !== undefined);
+	if (new Set(stamps).size > 1) return false;
+	const fresh = defaultState() as unknown as Record<string, unknown>;
+	const cur = state as unknown as Record<string, unknown>;
+	// An empty list is as absent: the core leaves `burrs` out when empty.
+	const norm = (v: unknown) => (Array.isArray(v) && v.length === 0 ? undefined : v);
+	const keys = new Set([...Object.keys(fresh), ...Object.keys(cur)]);
+	for (const k of STAMPS) keys.delete(k);
+	return [...keys].every((k) => JSON.stringify(norm(cur[k])) === JSON.stringify(norm(fresh[k])));
 }
 
 /** The process-wide singleton — one maintenance store shared by every route. */

@@ -424,8 +424,14 @@ pub enum StopReason {
     /// what's running (`scale-buttons.md`). Not an auto-stop: no leg fired,
     /// so it never trains the drip model. A stored shot records it as a
     /// manual stop (no `stop_reason`, which older builds parse) with
-    /// `stop_by_scale_button`; the shells show it on the live Last shot card.
+    /// `stop_by_scale_button`; the shells show it on the live Last shot card and in
+    /// History.
     ScaleButton,
+    /// The milk probe reached the steam target (`crate::milk_stop`,
+    /// milk-probes spec §3.2). A steam stop, never an espresso one: it ends
+    /// the open `Steam` session with an Idle request, as every app stop does
+    /// (decision 41).
+    MilkTemperature,
 }
 
 /// Why a session owes a stop.
@@ -585,7 +591,7 @@ impl AutoStop {
             targets,
             config,
             started,
-            flow: FlowEstimator::new(config.flow_algorithm),
+            flow: FlowEstimator::new(config.flow_algorithm).with_kept_backlogs(),
             triggered: false,
             drip_snapshot: None,
             sensor_lag_s: 0.38,
@@ -593,7 +599,7 @@ impl AutoStop {
             estimate: None,
             lead_g: 0.0,
             last_flow: 0.0,
-            lead_window: FlowEstimator::new(config.flow_algorithm),
+            lead_window: FlowEstimator::new(config.flow_algorithm).with_kept_backlogs(),
             lead_offset_g: 0.0,
             lead_trend: 0.0,
         }
@@ -677,7 +683,9 @@ impl AutoStop {
             .is_some_and(|interval| gap > RESTART_GAP_MIN.max(interval * RESTART_GAP_INTERVALS));
         let off_trend = (step - self.last_flow * gap.as_secs_f32()).abs() > RESTART_OFF_TREND_G;
         if jump || (long && off_trend) {
-            self.restart_weight();
+            self.flow.reset_after_stall(now);
+            self.lead_window.reset_after_stall(now);
+            self.forget_trend();
         }
     }
 
@@ -688,6 +696,20 @@ impl AutoStop {
     pub fn restart_weight(&mut self) {
         self.flow.reset();
         self.lead_window.reset();
+        self.forget_trend();
+    }
+
+    /// The scale's link dropped and came back. Its history stays, as on a
+    /// return, but how often it weighs is told again from the new link's
+    /// readings: a quick relink can be another scale, or the same one at
+    /// another pace (#1166).
+    pub fn scale_relinked(&mut self) {
+        self.flow.relinked();
+        self.lead_window.relinked();
+    }
+
+    /// The trend the next step is checked against, gone with its history.
+    fn forget_trend(&mut self) {
         self.lead_offset_g = 0.0;
         self.lead_trend = 0.0;
         self.last_flow = 0.0;
@@ -918,6 +940,560 @@ mod tests {
         ramp(&mut stop);
         stop.on_return(22.05 + 2.45, ms(1_000));
         assert!(stop.flow.newest().is_some(), "on the trend: kept");
+    }
+
+    const LEAD_S: f32 = 0.75;
+
+    /// What the cup held when a stop on `target`, with a 0.75 s look-ahead,
+    /// fired on `readings`, and whether a return cleared the history first.
+    /// Each reading is when it was weighed and when it arrived, ms.
+    fn cup_at_stop(
+        target: f32,
+        readings: impl Iterator<Item = (u64, u64)>,
+        cup: impl Fn(u64) -> f32,
+    ) -> (f32, bool) {
+        let targets = StopTargets {
+            weight: Some(target),
+            volume: None,
+            max_time: None,
+        };
+        let config = StopConfig {
+            weight_lead: Duration::from_millis(750),
+            ..immediate_config()
+        };
+        let mut stop = AutoStop::new(targets, config, Duration::ZERO);
+        let (mut last, mut cleared) = (None, false);
+        for (weighed, arrives) in readings {
+            if last.is_some_and(|last| arrives - last > 1_000) {
+                stop.on_return(cup(weighed), ms(arrives));
+                cleared |= stop.flow.newest().is_none();
+            }
+            last = Some(arrives);
+            if stop.on_weight(cup(weighed), ms(arrives)).is_some() {
+                return (cup(arrives), cleared);
+            }
+        }
+        panic!("no stop on {target} g");
+    }
+
+    /// A scale's readings every `own` ms, quiet from 10 s for `gap` ms, then
+    /// the readings it queued `spacing` ms apart until they come live.
+    fn with_backlog(own: u64, gap: u64, spacing: u64) -> impl Iterator<Item = (u64, u64)> {
+        (0..160).map(move |n| {
+            let weighed = 10_000 + own * n - own * 20;
+            match weighed.checked_sub(10_000 + own) {
+                Some(after) => (weighed, weighed.max(10_000 + gap + after / own * spacing)),
+                None => (weighed, weighed),
+            }
+        })
+    }
+
+    /// #1111: a return that clears the history can open on the gap's backlog.
+    /// Its readings, weighed over the whole gap and sent 1 to 60 ms apart,
+    /// read as a burst of flow on the empty window (1.6 g in 70 ms), and the
+    /// lead stopped the shot up to 8 g early. Whatever the pour's flow, the
+    /// gap and the spacing, the stop now comes at most 1.5 g early, and at
+    /// most 0.5 g after the first reading that shows the target less the
+    /// pour's own lead.
+    #[test]
+    fn a_backlog_on_a_cleared_history_stops_the_shot_in_time() {
+        let mut checked = 0;
+        for flow in [2.0_f32, 2.5, 3.0, 4.0] {
+            let cup = |t: u64| 28.0 + flow * (ms(t).as_secs_f32() - 10.0);
+            for spacing in [1, 5, 15, 20, 30, 45, 60] {
+                for gap in (1_200..=3_000).step_by(300) {
+                    for over in (1..40_u8).step_by(3) {
+                        let due = 28.2 + f32::from(over) * 0.3;
+                        let (at, cleared) =
+                            cup_at_stop(due + flow * LEAD_S, with_backlog(100, gap, spacing), cup);
+                        if !cleared {
+                            continue;
+                        }
+                        checked += 1;
+                        let shown = with_backlog(100, gap, spacing)
+                            .find(|&(weighed, _)| cup(weighed) >= due)
+                            .map(|(_, arrives)| cup(arrives))
+                            .unwrap();
+                        let case = format!("{flow} g/s, a {gap} ms gap, {spacing} ms apart");
+                        assert!(due - at < 1.5, "{} g early: {case}", due - at);
+                        assert!(at - shown < 0.5, "{} g late: {case}", at - shown);
+                    }
+                }
+            }
+        }
+        assert!(checked > 1_000, "{checked} returns cleared the history");
+    }
+
+    /// [`cup_at_stop`], with or without the kept-history backlog (#1166),
+    /// and `None` for no stop.
+    fn cup_at_stop_as(
+        kept: bool,
+        target: f32,
+        readings: impl Iterator<Item = (u64, u64)>,
+        cup: impl Fn(u64) -> f32,
+    ) -> Option<(f32, bool)> {
+        let config = StopConfig {
+            weight_lead: Duration::from_millis(750),
+            ..immediate_config()
+        };
+        cup_at_stop_on(kept, config, target, readings, cup)
+    }
+
+    /// [`cup_at_stop_as`] on `config`.
+    fn cup_at_stop_on(
+        kept: bool,
+        config: StopConfig,
+        target: f32,
+        readings: impl Iterator<Item = (u64, u64)>,
+        cup: impl Fn(u64) -> f32,
+    ) -> Option<(f32, bool)> {
+        let targets = StopTargets {
+            weight: Some(target),
+            volume: None,
+            max_time: None,
+        };
+        let mut stop = AutoStop::new(targets, config, Duration::ZERO);
+        if !kept {
+            stop.flow = FlowEstimator::new(config.flow_algorithm);
+            stop.lead_window = FlowEstimator::new(config.flow_algorithm);
+        }
+        let (mut last, mut cleared) = (None, false);
+        for (weighed, arrives) in readings {
+            if last.is_some_and(|last| arrives - last > 1_000) {
+                stop.on_return(cup(weighed), ms(arrives));
+                cleared |= stop.flow.newest().is_none();
+            }
+            last = Some(arrives);
+            if stop.on_weight(cup(weighed), ms(arrives)).is_some() {
+                return Some((cup(arrives), cleared));
+            }
+        }
+        None
+    }
+
+    /// The earliest stop, grams before the cup reached the target less its
+    /// own flow's lead, over backlogs that keep the history: a pour at
+    /// `before` g/s to 10 s and `after` g/s from then, scales at 10, 5 and
+    /// 4 Hz, gaps of 0.4 to 3 s and readings 1 to 45 ms apart: under half
+    /// the scale's interval, or they read as live, and stop as main does.
+    /// Also how many runs, and the latest stop after the first reading that
+    /// showed that.
+    fn kept_backlogs(kept: bool, before: f32, after: f32) -> (f32, f32, usize) {
+        let cup = |t: u64| {
+            let s = ms(t).as_secs_f32() - 10.0;
+            28.0 + if s < 0.0 { before * s } else { after * s }
+        };
+        let (mut early, mut late, mut runs) = (f32::MIN, f32::MIN, 0);
+        for own in [100, 200, 250] {
+            for gap in [400, 500, 600, 700, 800, 900, 1_000, 1_500, 2_000, 3_000] {
+                for spacing in [1, 5, 15, 20, 30, 45] {
+                    for over in (1..40_u8).step_by(3) {
+                        let due = 30.0 + f32::from(over) * 0.3;
+                        let readings = || with_backlog(own, gap, spacing);
+                        let Some((at, false)) =
+                            cup_at_stop_as(kept, due + after * LEAD_S, readings(), cup)
+                        else {
+                            continue;
+                        };
+                        runs += 1;
+                        let shown = readings()
+                            .find(|&(weighed, _)| cup(weighed) >= due)
+                            .map(|(_, arrives)| cup(arrives))
+                            .unwrap();
+                        early = early.max(due - at);
+                        late = late.max(at - shown);
+                    }
+                }
+            }
+        }
+        (early, late, runs)
+    }
+
+    /// #1166: a stall that keeps the history, its backlog sent 1 to 45 ms
+    /// apart. Their arrival times read as a burst of flow on top of the
+    /// pour's, and the lead stopped the shot up to 3.8 g early (2.5 g at
+    /// 4 g/s). They are now spaced at the scale's own interval, as on a
+    /// cleared window, and the stop comes when the cup shows the target
+    /// less the pour's lead: within one reading of the scale's at 1 g/s
+    /// (main 0.17 g, as it stopped early), as main at 2 to 4 g/s.
+    #[test]
+    fn a_backlog_that_keeps_its_history_stops_the_shot_in_time() {
+        for flow in [1.0, 2.0, 3.0, 4.0] {
+            let (early, late, runs) = kept_backlogs(true, flow, flow);
+            assert!(runs > 1_000, "{flow} g/s: {runs} runs kept the history");
+            assert!(early < 0.3, "{flow} g/s: {early} g early");
+            // Main's rule: 0.2, 0.4, 0.6 and 0.8 g at 1 to 4 g/s.
+            assert!(late < 0.1 + 0.2 * flow, "{flow} g/s: {late} g late");
+        }
+    }
+
+    /// #1166: a pour that sped up or started during the stall. Its backlog
+    /// shows the new pace once it is spaced; at its arrival times, the
+    /// slope across the stall read up to 8.5 g ahead of the cup.
+    #[test]
+    fn a_backlog_shows_a_pour_that_changed_in_the_stall() {
+        for (before, after) in [(1.0, 3.0), (0.0, 4.0), (2.0, 4.0)] {
+            let (early, _, runs) = kept_backlogs(true, before, after);
+            assert!(runs > 500, "{before} then {after} g/s: {runs} runs");
+            assert!(early < 0.3, "{before} then {after} g/s: {early} g early");
+        }
+    }
+
+    /// #1166: live readings faster than the scale's own pace after a stall,
+    /// at up to twice it, aren't its backlog: they stop the shot as main
+    /// does (a scale weighs at its own rate, so this is a bound, not a
+    /// case).
+    #[test]
+    fn live_readings_faster_than_the_scale_after_a_stall_stop_near_the_target() {
+        let cup = |t: u64| 28.0 + 4.0 * (ms(t).as_secs_f32() - 10.0);
+        for own in [100, 200, 250] {
+            for gap in [400, 600, 900, 1_500] {
+                for pace in [own / 2, own * 7 / 10] {
+                    let before = (0..=20).map(move |n| 10_000 - own * (20 - n));
+                    let after = (0..200).map(move |n| 10_000 + gap + pace * n);
+                    for over in 0..10_u8 {
+                        let due = 32.0 + f32::from(over);
+                        let readings_ = || before.clone().chain(after.clone()).map(|t| (t, t));
+                        let (at, _) =
+                            cup_at_stop_as(true, due + 4.0 * LEAD_S, readings_(), cup).unwrap();
+                        let main = cup_at_stop_as(false, due + 4.0 * LEAD_S, readings_(), cup);
+                        assert_eq!(
+                            Some((at, false)),
+                            main,
+                            "{own} ms scale, {gap} ms gap, {pace} ms"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// A live scale weighing every `own` ms to 10 s, each other reading
+    /// `delay` ms late (ordinary BLE jitter: gaps of `own + delay` and
+    /// `own - delay`), quiet for `pause` ms, then live again at its own pace,
+    /// late the same way when `jitter_after`.
+    fn jittered(
+        own: u64,
+        delay: u64,
+        pause: u64,
+        jitter_after: bool,
+    ) -> impl Iterator<Item = (u64, u64)> {
+        let late = move |n: u64, on: bool| if on && n % 2 == 1 { delay } else { 0 };
+        let before = (0..=20_u64).map(move |n| {
+            let weighed = 10_000 - own * (20 - n);
+            (weighed, weighed + late(n + 1, true))
+        });
+        let after = (0..200_u64).map(move |n| {
+            let weighed = 10_000 + pause + own * n;
+            (weighed, weighed + late(n, jitter_after))
+        });
+        before.chain(after)
+    }
+
+    /// Whether `config` with the kept-history backlog stops no later than
+    /// without it, on a 4 g/s pour from `from` g at 10 s, over the jittered
+    /// scales of [`jittered`] and targets 2 to 14 g ahead; and how many runs.
+    fn jitter_stops_no_later(config: StopConfig, from: f32) -> usize {
+        let cup = |t: u64| from + 4.0 * (ms(t).as_secs_f32() - 10.0);
+        let mut runs = 0;
+        for own in [100, 200, 250] {
+            for delay in [0, own / 5, own * 2 / 5, own * 9 / 20] {
+                for pause in (400..=1_000).step_by(100) {
+                    for jitter_after in [false, true] {
+                        for over in 0..40_u8 {
+                            let target = from + 2.0 + f32::from(over) * 0.3;
+                            let readings = || jittered(own, delay, pause, jitter_after);
+                            let main = cup_at_stop_on(false, config, target, readings(), cup);
+                            let kept = cup_at_stop_on(true, config, target, readings(), cup);
+                            let (Some((main, _)), Some((kept, _))) = (main, kept) else {
+                                panic!("no stop on {target} g");
+                            };
+                            runs += 1;
+                            assert!(
+                                kept <= main + 1e-4,
+                                "{kept} g against {main} g: {own} ms scale, {delay} ms late, \
+                                 {pause} ms pause, jitter after {jitter_after}, {target} g"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        runs
+    }
+
+    /// #1166 review: live readings after a pause, on a scale whose readings
+    /// come up to 40 % late, aren't a backlog. A reading is one only when it
+    /// comes in under half the scale's interval, and the interval is the
+    /// scale's mean gap, not the larger of two jittered ones: at a 140/60 ms
+    /// upper median, readings 100 ms apart after a 600 ms pause read as a
+    /// backlog and the shot stopped 1.2 g later than main.
+    #[test]
+    fn a_jittery_scale_after_a_pause_stops_no_later_than_main() {
+        let config = StopConfig {
+            weight_lead: Duration::from_millis(750),
+            ..immediate_config()
+        };
+        assert!(jitter_stops_no_later(config, 28.0) > 5_000);
+    }
+
+    /// #1166 review: a jittery scale's backlog (readings 40 % late each
+    /// other time before the stall) is spaced at its mean pace, and stops
+    /// the shot within 0.4 g after the reading that shows the target less
+    /// the lead. Spaced at the larger of its two gaps, it read slower than
+    /// the pour and stopped 0.8 g after it at 4 g/s.
+    #[test]
+    fn a_jittery_scales_backlog_is_spaced_at_its_pace() {
+        let (mut early, mut late, mut runs) = (f32::MIN, f32::MIN, 0);
+        for flow in [1.0_f32, 2.0, 4.0] {
+            let cup = |t: u64| 28.0 + flow * (ms(t).as_secs_f32() - 10.0);
+            for own in [100_u64, 200, 250] {
+                for gap in [500, 700, 900] {
+                    for spacing in [1, 15, 30] {
+                        let readings = move || {
+                            with_backlog(own, gap, spacing).enumerate().map(
+                                move |(n, (weighed, arrives))| {
+                                    let delay = if weighed < 10_000 && n % 2 == 1 {
+                                        own * 2 / 5
+                                    } else {
+                                        0
+                                    };
+                                    (weighed, arrives + delay)
+                                },
+                            )
+                        };
+                        for over in (1..40_u8).step_by(3) {
+                            let due = 30.0 + f32::from(over) * 0.3;
+                            let Some((at, false)) =
+                                cup_at_stop_as(true, due + flow * LEAD_S, readings(), cup)
+                            else {
+                                continue;
+                            };
+                            let shown = readings()
+                                .find(|&(weighed, _)| cup(weighed) >= due)
+                                .map(|(_, arrives)| cup(arrives))
+                                .unwrap();
+                            runs += 1;
+                            early = early.max(due - at);
+                            late = late.max(at - shown);
+                        }
+                    }
+                }
+            }
+        }
+        assert!(runs > 1_000, "{runs} runs kept the history");
+        assert!(early < 0.3, "{early} g early");
+        assert!(late < 0.5, "{late} g late");
+    }
+
+    /// #1166 review: hot water's stop at weight builds the same windows.
+    #[test]
+    fn a_jittery_scale_stops_hot_water_no_later_than_main() {
+        let config = StopConfig::hot_water(Duration::from_millis(380));
+        assert!(jitter_stops_no_later(config, 128.0) > 5_000);
+    }
+
+    /// Whether `config` with the kept-history backlog stops no later than
+    /// without it on `readings` (weighed, arrives) of a 4 g/s pour from
+    /// `from` g at 10 s, over targets `from + 2` to `from + 14` g; and how
+    /// many runs.
+    fn stops_no_later(
+        config: StopConfig,
+        from: f32,
+        readings: impl Fn() -> Vec<(u64, u64)>,
+        case: &str,
+    ) -> usize {
+        let cup = |t: u64| from + 4.0 * (ms(t).as_secs_f32() - 10.0);
+        let mut runs = 0;
+        for over in 0..120_u8 {
+            let target = from + 2.0 + f32::from(over) * 0.1;
+            let main = cup_at_stop_on(false, config, target, readings().into_iter(), cup);
+            let kept = cup_at_stop_on(true, config, target, readings().into_iter(), cup);
+            let (Some((main, _)), Some((kept, _))) = (main, kept) else {
+                panic!("no stop on {target} g: {case}");
+            };
+            runs += 1;
+            assert!(
+                kept <= main + 1e-4,
+                "{kept} g against {main} g: {case}, {target} g"
+            );
+        }
+        runs
+    }
+
+    /// #1166 review round 2: a 10 Hz scale that, after a gap, sends two
+    /// readings per notification every 200 ms. The first pair after the gap
+    /// read as a backlog and the later pairs merged, and hot water stopped
+    /// 0.74 g later than main.
+    #[test]
+    fn paired_notifications_after_a_gap_stop_no_later_than_main() {
+        let hot = StopConfig::hot_water(Duration::from_millis(380));
+        let espresso = StopConfig {
+            weight_lead: Duration::from_millis(750),
+            ..immediate_config()
+        };
+        for config in [hot, espresso] {
+            for first in [10_200, 10_300, 10_400, 10_500] {
+                for late in [5, 15, 40, 85] {
+                    let readings = || {
+                        let before = (0..=20_u64).map(|n| 8_000 + 100 * n).map(|t| (t, t));
+                        let after = (0..150_u64).map(|k| {
+                            let weighed = first + 100 * k;
+                            // Each pair arrives with its second reading.
+                            (
+                                weighed,
+                                if k % 2 == 0 {
+                                    weighed + 100 - late.min(99)
+                                } else {
+                                    weighed
+                                },
+                            )
+                        });
+                        before.chain(after).collect::<Vec<_>>()
+                    };
+                    let case = format!("first {first}, {late} ms apart");
+                    stops_no_later(config, 128.0, readings, &case);
+                }
+            }
+        }
+    }
+
+    /// #1166 review round 2: a 4 Hz scale pauses 900 ms, then weighs every
+    /// 100 ms. The live readings read as a backlog of the old pace and were
+    /// back-dated for 600 ms, and hot water stopped 1.2 g later than main.
+    #[test]
+    fn a_faster_pace_after_a_pause_stops_no_later_than_main() {
+        let hot = StopConfig::hot_water(Duration::from_millis(380));
+        let espresso = StopConfig {
+            weight_lead: Duration::from_millis(750),
+            ..immediate_config()
+        };
+        for config in [hot, espresso] {
+            for own in [200, 250] {
+                for pause in [700, 900, 1_000] {
+                    for pace in [50, 80, 100] {
+                        let readings = || {
+                            let before = (0..=12_u64).map(|n| 10_000 - own * (12 - n));
+                            let after = (0..200_u64).map(|k| 10_000 + pause + pace * k);
+                            before.chain(after).map(|t| (t, t)).collect::<Vec<_>>()
+                        };
+                        let case = format!("{own} ms, {pause} ms pause, then every {pace} ms");
+                        stops_no_later(config, 128.0, readings, &case);
+                    }
+                }
+            }
+        }
+    }
+
+    /// #1166 review: OffsetMedian keeps main's rule. Its weight is the
+    /// median of the window, which a spaced backlog doesn't move: a 5 Hz
+    /// backlog stopped 1.6 g later than main.
+    #[test]
+    fn offset_median_stops_a_kept_backlog_as_main_does() {
+        let config = StopConfig {
+            weight_lead: Duration::from_millis(1_250),
+            flow_algorithm: FlowAlgorithm::OffsetMedian,
+            ..immediate_config()
+        };
+        let cup = |t: u64| 28.0 + 4.0 * (ms(t).as_secs_f32() - 10.0);
+        let mut runs = 0;
+        for own in [100, 200, 250] {
+            for gap in [400, 600, 820, 1_000] {
+                for spacing in [1, 15, 30, 60] {
+                    for over in 0..40_u8 {
+                        let target = 30.0 + f32::from(over) * 0.3;
+                        let readings = || with_backlog(own, gap, spacing);
+                        let main = cup_at_stop_on(false, config, target, readings(), cup);
+                        let kept = cup_at_stop_on(true, config, target, readings(), cup);
+                        assert_eq!(
+                            kept, main,
+                            "{own} ms, {gap} ms gap, {spacing} ms, {target} g"
+                        );
+                        runs += 1;
+                    }
+                }
+            }
+        }
+        assert!(runs > 1_000);
+    }
+
+    /// #1166 review: a scale that relinks quickly, at another pace. The old
+    /// link's interval (250 ms) read the new one's live readings (100 ms)
+    /// after a pause as a backlog; the interval now counts only readings
+    /// from the new link, and needs five of them.
+    #[test]
+    fn a_relinked_scale_starts_its_interval_again() {
+        let cup = |t: u64| 20.0 + 4.0 * (ms(t).as_secs_f32() - 8.0);
+        let targets = |target| StopTargets {
+            weight: Some(target),
+            volume: None,
+            max_time: None,
+        };
+        let config = StopConfig {
+            weight_lead: Duration::from_millis(750),
+            ..immediate_config()
+        };
+        let old = (0..=12_u64).map(|n| 5_000 + 250 * n);
+        let new = [8_500, 8_600, 8_700, 8_800]
+            .into_iter()
+            .chain((0..100).map(|n| 9_600 + 100 * n));
+        for over in 0..30_u8 {
+            let target = 34.0 + f32::from(over) * 0.3;
+            let at = |kept: bool| {
+                let mut stop = AutoStop::new(targets(target), config, Duration::ZERO);
+                if !kept {
+                    stop.flow = FlowEstimator::new(config.flow_algorithm);
+                    stop.lead_window = FlowEstimator::new(config.flow_algorithm);
+                }
+                for t in old.clone() {
+                    assert!(stop.on_weight(cup(t), ms(t)).is_none());
+                }
+                stop.scale_relinked();
+                new.clone()
+                    .find(|&t| stop.on_weight(cup(t), ms(t)).is_some())
+                    .map(cup)
+            };
+            assert_eq!(at(true), at(false), "{target} g");
+        }
+    }
+
+    /// #1111: a pour that starts during the stall. The cup was flat at 30 g,
+    /// so the backlog alone says the target is near, and each of its readings
+    /// counts. Passes on the version before #1111 too: it pins that no
+    /// reading is dropped, which stopped a 36 g shot at 46 g.
+    #[test]
+    fn a_backlog_already_over_the_target_stops_the_shot() {
+        let cup = |t: u64| 30.0 + 4.0 * (ms(t).as_secs_f32() - 10.0).max(0.0);
+        let (at, _) = cup_at_stop(36.0, with_backlog(100, 1_500, 60), cup);
+        assert!(at < 38.5, "{at} g");
+    }
+
+    /// #1111: a 5 Hz scale that comes back at a faster pace, its readings
+    /// live. Passes on the version before #1111 too: it pins that they count
+    /// from the first. Ignored as a backlog, they let a 36 g shot run to 41 g
+    /// after a 610 ms gap, and to over 50 g after 2 s.
+    #[test]
+    fn live_readings_at_a_new_pace_stop_the_shot_in_time() {
+        for (gap, starts) in [(610, 10_000), (2_000, 12_000)] {
+            let cup = |t: u64| 30.0 + 4.0 * ms(t.saturating_sub(starts)).as_secs_f32();
+            let before = (8_000..=10_000).step_by(200);
+            let after = (10_000 + gap..40_000).step_by(145);
+            let readings = before.chain(after).map(|t| (t, t));
+            let (at, _) = cup_at_stop(36.0, readings, cup);
+            assert!((34.0..37.0).contains(&at), "{at} g after a {gap} ms gap");
+        }
+    }
+
+    /// #1111: a 250 ms scale quiet for 800 ms keeps its history, so its
+    /// backlog isn't spaced. Passes on the version before #1111 too: it pins
+    /// the rule's scope, as spacing there stopped the shot 2.2 g early.
+    #[test]
+    fn a_short_stall_keeps_its_history_and_its_stop() {
+        let cup = |t: u64| 26.0 + 5.0 * (ms(t).as_secs_f32() - 10.0);
+        let (at, cleared) = cup_at_stop(36.0, with_backlog(250, 800, 1), cup);
+        assert!(!cleared);
+        // The target less the pour's 3.75 g of look-ahead.
+        assert!((at - 32.25).abs() < 0.05, "{at} g");
     }
 
     #[test]

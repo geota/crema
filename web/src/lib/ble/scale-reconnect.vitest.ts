@@ -52,6 +52,7 @@ function fakeScale() {
 		disconnect: vi.fn(),
 		setSink: () => undefined,
 		setReconnectTimeline: () => undefined,
+		setConnectRole: vi.fn(),
 		onDisconnected: () => undefined,
 		onStateChanged: () => undefined,
 		onReconnectAttempt: (l: (n: number) => void) => (cbs.attempt = l),

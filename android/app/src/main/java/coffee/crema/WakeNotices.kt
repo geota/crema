@@ -29,6 +29,7 @@ object WakeNotices {
             is WindowNotice.Unreachable ->
                 "Couldn't reach your DE1 at ${timeLabel(notice.atWallMs)}" to
                     if (notice.sleep) "It wasn't put to sleep." else "It wasn't woken."
+            WindowNotice.SleepUnconfirmed -> "Your DE1 didn't confirm the sleep" to "It may still be on."
             WindowNotice.Busy -> "Your DE1 is busy" to "Crema didn't put it to sleep."
             WindowNotice.StillAwake -> "Your DE1 is still awake" to "Crema couldn't put it to sleep. Open Crema."
         }

@@ -29,13 +29,37 @@ class MachineConfigControllerTest {
     private val state = MutableStateFlow(MainUiState())
     private var refusing: Setting? = null
 
+    /** The bridge's steam setters, in order, around the host core. */
+    private val steamCalls = mutableListOf<String>()
+    private val bridge = object : CremaBridge() {
+        override fun setSteamTime(seconds: Float): String {
+            steamCalls += "setSteamTime($seconds)"
+            return super.setSteamTime(seconds)
+        }
+
+        override fun setSteamHotwaterTargets(targetsJson: String): String {
+            steamCalls += "setSteamHotwaterTargets"
+            return super.setSteamHotwaterTargets(targetsJson)
+        }
+    }
+
     /** The state the stop targets were last pushed from. */
     private var pushed: MainUiState? = null
 
-    /** Tasks queued on the core lane: never run, a write that was sent counts. */
+    /** Tasks queued on the core lane: a write that was sent counts. They run
+     *  only in [runLane], here on the test's thread. */
     private var laneTasks = 0
+    private val laneQueue = ArrayDeque<Runnable>()
     private val laneDispatcher = object : CoroutineDispatcher() {
-        override fun dispatch(context: CoroutineContext, block: Runnable) { laneTasks += 1 }
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            laneTasks += 1
+            laneQueue += block
+        }
+    }
+
+    /** Run what is queued on the lane, in order. */
+    private fun runLane() {
+        while (laneQueue.isNotEmpty()) laneQueue.removeFirst().run()
     }
     private val scope = CoroutineScope(Job())
 
@@ -44,12 +68,12 @@ class MachineConfigControllerTest {
             scope = scope,
             json = coreJson,
             log = { logs += it },
-            writeDe1 = { _, _, _, _, _ -> true },
+            writeDe1 = { _, _, _, _, _, _ -> true },
             writeScale = {},
             profileWriteFailed = { "" },
             dispatcher = laneDispatcher,
         ),
-        bridge = CremaBridge(), // the host build of the core
+        bridge = bridge, // the host build of the core
         json = coreJson,
         uiState = { state.value },
         updateUi = { transform -> state.update(transform) },
@@ -70,6 +94,18 @@ class MachineConfigControllerTest {
 
     @AfterTest
     fun tearDown() = scope.coroutineContext[Job]!!.cancel()
+
+    /** #1095: a steam time edit is the user's own (`set_steam_time`), which
+     *  wins over a time set from milk weight; the other packet fields still
+     *  go in the targets. */
+    @Test
+    fun `a steam time edit goes as the user's, the steam temperature in the targets`() {
+        controller.commitConfig(MachineCommand.SetQc(QcField.STEAM_TIME, 33f))
+        controller.commitConfig(MachineCommand.SetQc(QcField.STEAM_TEMP, 150f))
+        assertEquals(emptyList(), steamCalls, "the core is called on the lane (#1256)")
+        runLane()
+        assertEquals(listOf("setSteamTime(33.0)", "setSteamHotwaterTargets"), steamCalls)
+    }
 
     @Test
     fun `a new active profile persists, then its recipe becomes the stop targets`() {
@@ -147,11 +183,13 @@ class MachineConfigControllerTest {
     @Test
     fun `core inputs follow the state they are given, not this device's own`() {
         val own = state.value
-        val shown = own.copy(idleSleepMin = own.idleSleepMin + 7)
+        val shown = own.copy(machineSettings = own.machineSettings.copy(idleSleepMin = own.idleSleepMin + 7))
         controller.pushCoreInputs(shown)
         assertSame(shown, pushed)
-        // The packet goes first; its new hot-water target reaches the mirrors on the way.
-        assertEquals(listOf("pushConfig", "pushStopTargets", "configureIdleSleep(${shown.idleSleepMin})"), calls)
+        assertEquals(listOf("pushStopTargets", "configureIdleSleep(${shown.idleSleepMin})"), calls)
+        // The packet's new hot-water target reaches the mirrors once the core took it, on the lane.
+        runLane()
+        assertEquals(listOf("pushStopTargets", "configureIdleSleep(${shown.idleSleepMin})", "pushConfig"), calls)
         assertEquals(emptyList(), logs)
     }
 

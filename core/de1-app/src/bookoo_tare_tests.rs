@@ -6,10 +6,11 @@
 //! path watches for the landing. The scale timer is stopped before its reset,
 //! and checked after the shot's reset and start.
 
+use de1_domain::{HotWaterDose, HotWaterMode};
 use de1_scale::bookoo;
 
 use crate::tests::{hotwater_settings, set_packet};
-use crate::{Command, CoreOutput, CremaCore, Event, ScaleTimerStage, Source};
+use crate::{Command, CoreOutput, CremaCore, Event, ScaleTimerStage, Source, SteamHotWaterTargets};
 
 /// A Bookoo weight frame for `g` grams with the timer at `timer_ms`.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -251,6 +252,116 @@ fn mini_auto_hot_water_tare_falls_back_once() {
             assert_lands_without_fallback(&mut core, 1_000);
         } else {
             assert_falls_back_once(&mut core, 300.0, 1_000);
+        }
+    }
+}
+
+/// The hot-water modes, each with a target of its own.
+fn water_modes() -> [HotWaterMode; 3] {
+    [
+        HotWaterMode::Volume,
+        HotWaterMode::Ratio,
+        HotWaterMode::Time,
+    ]
+}
+
+/// A Mini in Auto holding a 250 g jug, hot water set to `mode`.
+fn jug_for(mode: HotWaterMode, auto_tare: bool) -> CremaCore {
+    let mut core = mini_auto();
+    core.set_auto_tare(auto_tare);
+    set_packet(&mut core, hotwater_settings(150.0));
+    let _ = core.set_steam_hotwater_targets(&SteamHotWaterTargets {
+        steam_temp_c: 150.0,
+        steam_timeout_s: 120.0,
+        hot_water_temp_c: 85.0,
+        hot_water: HotWaterDose {
+            mode,
+            ..HotWaterDose::default()
+        },
+    });
+    core.on_notification(Source::ScaleWeight, &grams(250.0), 300);
+    core
+}
+
+/// #1120: zeroing the scale under a pour resets the weight it is measured
+/// by. Refused from the pour's start to its end, in every mode, with auto-tare
+/// on or off.
+#[test]
+fn a_manual_tare_is_refused_while_hot_water_pours() {
+    for mode in water_modes() {
+        for auto_tare in [true, false] {
+            let case = format!("{mode:?}, auto-tare {auto_tare}");
+            let mut core = jug_for(mode, auto_tare);
+            // Heating, then pouring, then ending.
+            for (substate, at) in [(1, 1_000), (5, 2_000), (6, 4_000)] {
+                core.on_notification(Source::De1State, &[6, substate], at);
+                let out = core.tare_scale();
+                assert!(writes(&out).is_empty(), "{case}, substate {substate}");
+                assert_eq!(out.events, [Event::TareRefusedHotWater], "{case}");
+            }
+            core.on_notification(Source::De1State, &[2, 0], 5_000);
+            let out = core.tare_scale();
+            assert_eq!(writes(&out), vec![bookoo::TARE.to_vec()], "{case}");
+            assert!(out.events.is_empty(), "{case}");
+        }
+    }
+    // A flush is not measured by weight: its tare goes out.
+    let mut core = jug_for(HotWaterMode::Volume, true);
+    core.on_notification(Source::De1State, &[15, 5], 1_000);
+    assert_eq!(writes(&core.tare_scale()), vec![bookoo::TARE.to_vec()]);
+}
+
+/// The water session outlives a dropped DE1 link: the tare goes out until the
+/// DE1 is back and still pouring.
+#[test]
+fn a_manual_tare_goes_out_while_the_de1_link_is_down() {
+    let mut core = jug_for(HotWaterMode::Volume, true);
+    core.on_notification(Source::De1State, &[6, 5], 1_000);
+    assert_eq!(core.tare_scale().events, [Event::TareRefusedHotWater]);
+    let _ = core.de1_link_lost();
+    let out = core.tare_scale();
+    assert_eq!(writes(&out), vec![bookoo::TARE.to_vec()]);
+    assert!(out.events.is_empty());
+    core.on_notification(Source::De1State, &[6, 5], 5_000);
+    let out = core.tare_scale();
+    assert!(writes(&out).is_empty());
+    assert_eq!(out.events, [Event::TareRefusedHotWater]);
+}
+
+/// #1120: the pour's own tare is unchanged, its fallback included.
+#[test]
+fn the_pours_own_tare_still_goes_out_with_its_fallback() {
+    for mode in [HotWaterMode::Volume, HotWaterMode::Ratio] {
+        let mut core = jug_for(mode, true);
+        let out = core.on_notification(Source::De1State, &[6, 5], 1_000);
+        assert_eq!(writes(&out), vec![bookoo::TARE.to_vec()], "{mode:?}");
+        // A refused tare in between leaves its wait alone.
+        let _ = core.tare_scale();
+        let outs = feed(&mut core, 250.0, 1_100, 6_000);
+        assert_eq!(sent_at(&outs, bookoo::TARE_AND_START).len(), 1, "{mode:?}");
+    }
+}
+
+/// #1120: a tare sent just before the pour that didn't land gets no fallback
+/// once the water runs, nor after it.
+#[test]
+fn a_tare_before_the_pour_sends_no_fallback_into_it() {
+    for (mode, auto_tare) in [
+        (HotWaterMode::Time, true),
+        (HotWaterMode::Time, false),
+        (HotWaterMode::Volume, false),
+        (HotWaterMode::Ratio, false),
+    ] {
+        let case = format!("{mode:?}, auto-tare {auto_tare}");
+        let mut core = jug_for(mode, auto_tare);
+        assert_eq!(writes(&core.tare_scale()), vec![bookoo::TARE.to_vec()]);
+        let out = core.on_notification(Source::De1State, &[6, 5], 1_000);
+        assert!(writes(&out).is_empty(), "{case}: no tare of the pour's own");
+        let mut outs = feed(&mut core, 250.0, 1_100, 4_000);
+        core.on_notification(Source::De1State, &[2, 0], 4_000);
+        outs.extend(feed(&mut core, 250.0, 4_100, 8_000));
+        for (t, out) in &outs {
+            assert!(writes(out).is_empty(), "{case}: {t}");
         }
     }
 }

@@ -34,18 +34,12 @@ export const prerender = false;
 // unstyled fallback page. The failure is passed to the layout through `data`,
 // which renders the "Failed to load the core" screen instead (review 03 P3-7).
 import { loadCore } from '#lib/core/index.js';
+import { recoverRecipeCaptureAtBoot } from '#lib/history/recipe-boot.js';
+import { requireLocalRecipeWriterAdmission } from '#lib/history-db/recipe-capture.js';
+import { decideBootAdmission, letAppGoWhenKept, releaseAppOwner, releaseOrdinaryAdmission, takeAppOwner, takeOrdinaryAdmission, type BootAdmission } from '#lib/state/boot-admission.js';
 import { describeError } from '#lib/utils/error.js';
+import { migrateLegacyBasicAuth } from '#lib/visualizer/migrate-basic-auth.js';
 import type { LayoutLoad } from './$types';
-
-let coreError: string | null = null;
-try {
-	await loadCore();
-} catch (err) {
-	coreError = describeError(err);
-	console.error('[Crema] The wasm core failed to load:', err);
-}
-
-export const load: LayoutLoad = () => ({ coreError });
 
 // ─── One-shot Visualizer Basic-auth → OAuth migration ──────────────────
 //
@@ -54,5 +48,52 @@ export const load: LayoutLoad = () => ({ coreError });
 // strip those fields out of `localStorage` on every boot (idempotent
 // no-op once clean). The Settings UI then shows the "Sign in with
 // Visualizer" button as if it's first-run — the intended re-auth nudge.
-import { migrateLegacyBasicAuth } from '#lib/visualizer/index.js';
-migrateLegacyBasicAuth();
+// Credential cleanup is independent of the library/history writer admission
+// and wasm startup; neither failure may leave the obsolete credentials behind.
+
+// ─── One tab only (#1334) ──────────────────────────────────────────────
+//
+// Every boot takes the app's lock before it reads or recovers anything. A
+// second tab shows that Crema is open in another one, and nothing else runs.
+let coreError: string | null = null;
+let elsewhere = false;
+let admission: BootAdmission = 'ordinary';
+try {
+	try { elsewhere = !(await takeAppOwner()); }
+	finally { if (!elsewhere) migrateLegacyBasicAuth(); }
+	// Decided before any admission: the recipe boot must not hold ordinary
+	// admission, or its exclusive capture lease is never available (1c). From
+	// the marker, or the done-record when the marker is missing (#1059).
+	if (!elsewhere) admission = await decideBootAdmission();
+	// Until admission is taken, an ordinary library write throws rather than
+	// writing outside the fence. A second tab never takes any.
+	if (elsewhere || admission === 'recipes') requireLocalRecipeWriterAdmission();
+	if (!elsewhere) {
+		letAppGoWhenKept();
+		// A capture a killed recipe page left is delivered first, on any page:
+		// its backlog fences the admission below (#1040 review 2). A failure
+		// leaves it fenced, and admission says so.
+		await recoverRecipeCaptureAtBoot().catch((err: unknown) => {
+			console.error('[Crema] Recipe capture recovery at startup failed:', err);
+		});
+		// On an ordinary boot, admission covers all ordinary local inputs and
+		// synchronous library writes before any route or the orchestrator is
+		// constructed. A predicted recipe boot takes none here; its facade
+		// fallback takes it late.
+		if (admission === 'ordinary') await takeOrdinaryAdmission();
+	}
+	await loadCore();
+} catch (err) {
+	// A page that cannot load keeps no other tab out (#1063 review 2.4).
+	releaseOrdinaryAdmission();
+	releaseAppOwner();
+	coreError = describeError(err);
+	console.error('[Crema] The wasm core failed to load:', err);
+}
+
+export const load: LayoutLoad = () => ({ coreError, admission, elsewhere });
+
+import.meta.hot?.dispose(() => {
+	releaseOrdinaryAdmission();
+	releaseAppOwner();
+});

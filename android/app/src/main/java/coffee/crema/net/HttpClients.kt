@@ -145,11 +145,13 @@ object HttpClients {
          * only spends the window it was told to wait out.
          */
         retryRateLimited: Boolean = true,
+        /** Off for a caller that waits and asks again itself (the saver): each call is one request. */
+        retries: Boolean = true,
     ): HttpClient = HttpClient(engine ?: restEngine) {
         expectSuccess = false
         followRedirects = true
         if (httpsOnly) install(HttpsOnly)
-        installRetryPolicy(retryBaseDelayMs, retryRateLimited)
+        if (retries) installRetryPolicy(retryBaseDelayMs, retryRateLimited)
         // After HttpRequestRetry, so a timeout is seen (and judged) by the policy.
         install(HttpTimeout) {
             connectTimeoutMillis = connectTimeoutMs

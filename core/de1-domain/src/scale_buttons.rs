@@ -93,13 +93,15 @@ pub enum ButtonAction {
     /// Stop espresso, steam, hot water, flush or a maintenance cycle. Never
     /// starts anything.
     StopRunning,
-    /// The guided brew's skip. Elsewhere it does nothing.
+    /// Next, on a recipe's hand step. Elsewhere it does nothing.
     NextStep,
     /// Start or stop the scale's own timer.
     ScaleTimer,
     /// Wake a sleeping DE1, or put an awake one to sleep (not mid-shot).
     WakeSleep,
-    /// Nothing.
+    /// Nothing. An action a newer build added reads as this too, so the rest
+    /// of the map still loads.
+    #[serde(other)]
     Nothing,
 }
 
@@ -298,6 +300,17 @@ mod tests {
         let short: ButtonMapEntry =
             serde_json::from_str(r#"{"model":"Skale II","button":1,"action":"tare"}"#).unwrap();
         assert_eq!(short, entry(1, ButtonContext::Any, ButtonAction::Tare));
+    }
+
+    #[test]
+    fn an_action_from_a_newer_build_reads_as_nothing() {
+        let e: ButtonMapEntry =
+            serde_json::from_str(r#"{"model":"Skale II","button":2,"action":"openGarage"}"#)
+                .unwrap();
+        assert_eq!(e, entry(2, ButtonContext::Any, ButtonAction::Nothing));
+        // A stored Nothing: the press is quiet, not "not set up".
+        let r = look(&[e], 2, ButtonContext::Any);
+        assert_eq!((r.action, r.stored), (ButtonAction::Nothing, true));
     }
 
     #[test]

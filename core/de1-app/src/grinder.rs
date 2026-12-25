@@ -7,7 +7,8 @@
 //!    directly) once the link is up and the services are discovered;
 //! 2. subscribe to [`GrinderUuids::notify`], then
 //!    [`grinder_subscribed`](CremaCore::grinder_subscribed) and write its
-//!    `Command::WriteGrinder` bytes in order;
+//!    `Command::WriteGrinder` bytes in order (during a DE1 firmware flash
+//!    there are none: the handshake comes on a tick once the flash ends);
 //! 3. feed every notification as `Source::GrinderNotify`, and write any
 //!    `Command::WriteGrinder` it returns (the preset export, once the grinder
 //!    is idle); the core's tick drives the first-reading, silence and reply
@@ -19,32 +20,53 @@
 //! The grinder is a device link, not DE1 session state: a DE1 reset keeps it.
 
 use std::collections::VecDeque;
+use std::time::Duration;
 
-use de1_device::{DeviceKind, DeviceMatch, ScanFilters};
+use de1_device::{DeviceKind, DeviceMatch, RegistryRow, ScanFilters};
 use de1_domain::shot_grinder::{
     GRIND_ATTRIBUTION_WINDOW_MS, ObservationSource, ShotGrinderObservation,
 };
 use de1_grinder::{
-    GRINDERS, GrindSession, GrindTracker, GrinderCapabilities, GrinderDriver, GrinderEvent,
-    GrinderInfo, GrinderReading, GrinderUuids, GrinderWriteRefused, PresetSlot, RunKind,
-    UnsupportedReason,
+    GRINDERS, GrindSession, GrindTracker, GrinderCapabilities, GrinderCommands, GrinderDriver,
+    GrinderEvent, GrinderInfo, GrinderReading, GrinderUuids, GrinderWriteRefused, PresetSlot,
+    RunKind, UnsupportedReason,
 };
 use de1_scale::Scale;
+use de1_thermometer::{THERMOMETERS, ThermometerDriver};
 
 use crate::CremaCore;
 use crate::event::{Command, CoreOutput, Event, Source};
 
+mod apply;
 mod follow;
+pub use apply::{GrinderApplyFailure, GrinderApplyStatus, GrinderApplyView};
 use follow::{FollowInputs, Steadier, follow_status};
 pub use follow::{FollowStatus, GrinderFollowView, STABLE_READINGS};
 
 /// How many completed grinds and purges the core keeps.
 pub const RECENT_GRINDS: usize = 20;
 
+/// How often a handshake held by a firmware flash asks for a tick: the flash
+/// can end with the DE1 gone, when the shells' regular tick has stopped.
+const HELD_HANDSHAKE_RETRY: Duration = Duration::from_secs(5);
+
+/// A handshake waiting for a DE1 firmware flash to end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct HeldHandshake {
+    max_packet: u32,
+    /// When to look again.
+    retry_at: Duration,
+    /// A flash has held it once, so it is still owed on a read-only mirror:
+    /// the gate would drop the writes, and they are sent only once.
+    waited: bool,
+}
+
 /// The connected grinder's state in the core.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct GrinderSlot {
     driver: Option<GrinderDriver>,
+    /// Subscribed during a DE1 firmware flash: the handshake is still owed.
+    held_handshake: Option<HeldHandshake>,
     tracker: GrindTracker,
     recent: VecDeque<GrindSession>,
     /// A reading arrived on this connection.
@@ -82,6 +104,8 @@ pub(crate) struct GrinderSlot {
     /// The capabilities last given to the shells (at identify, then by
     /// `GrinderCapabilitiesChanged`).
     capabilities: Option<GrinderCapabilities>,
+    /// Grinder settings sync (GW2): the apply queue.
+    apply: apply::ApplyQueue,
 }
 
 /// A grind a taken shot claimed.
@@ -94,7 +118,8 @@ struct TakenGrind {
 }
 
 /// What a scanned or connected device is, across every kind: scales first
-/// (their registry order is load-bearing), then grinders.
+/// (their registry order is load-bearing), then grinders, then milk
+/// thermometers.
 #[must_use]
 pub fn identify_device(
     advertised_name: &str,
@@ -106,10 +131,20 @@ pub fn identify_device(
             model: scale.label().to_owned(),
         });
     }
-    GrinderDriver::identify(advertised_name, discovered_services).map(|g| DeviceMatch {
-        kind: DeviceKind::Grinder,
-        model: g.model().to_owned(),
-    })
+    if let Some(grinder) = GrinderDriver::identify(advertised_name, discovered_services) {
+        return Some(DeviceMatch {
+            kind: DeviceKind::Grinder,
+            model: grinder.model().to_owned(),
+        });
+    }
+    // By name before the connect, by service after it.
+    RegistryRow::find(THERMOMETERS, advertised_name)
+        .map(|row| row.model)
+        .or_else(|| ThermometerDriver::identify(discovered_services).map(|t| t.model()))
+        .map(|model| DeviceMatch {
+            kind: DeviceKind::Thermometer,
+            model: model.to_owned(),
+        })
 }
 
 /// A grinder's advertised name as a log, a status line or the screen may
@@ -143,6 +178,10 @@ pub fn device_scan_filters(kind: Option<DeviceKind>) -> ScanFilters {
         let grinders = ScanFilters::of(GRINDERS);
         filters.extend(&grinders.name_prefixes, &grinders.service_uuids);
     }
+    if matches!(kind, None | Some(DeviceKind::Thermometer)) {
+        let thermometers = ScanFilters::of(THERMOMETERS);
+        filters.extend(&thermometers.name_prefixes, &thermometers.service_uuids);
+    }
     filters
 }
 
@@ -158,7 +197,13 @@ impl CremaCore {
     ) -> Option<String> {
         let driver = GrinderDriver::identify(advertised_name, discovered_services);
         let model = driver.as_ref().map(|d| d.model().to_owned());
-        self.grinder.capabilities = driver.as_ref().map(GrinderDriver::capabilities);
+        // A connect without a disconnect first: the old link ended. Its
+        // outcome can't be said here; the next output clears the chip.
+        let mut ended = CoreOutput::default();
+        self.grinder_apply_link_ended(None, &mut ended);
+        self.grinder.apply.note_unsaid(!ended.events.is_empty());
+        self.grinder.held_handshake = None;
+        self.grinder.capabilities = driver.as_ref().map(|d| self.shown_capabilities(d));
         self.grinder.trusted = self
             .grinder
             .capabilities
@@ -177,15 +222,55 @@ impl CremaCore {
     /// connect writes (the Motto's handshake) as `Command::WriteGrinder`, to
     /// write with response in order. `max_packet` is `min(MTU - 3, 512)`, or
     /// 20 when the MTU is unknown (web). Starts the first-reading deadline.
+    ///
+    /// A DE1 firmware flash holds the radio (the same hold as
+    /// [`grinder_writes_allowed`](Self::grinder_writes_allowed)'s): the
+    /// handshake and its deadline then wait, and go out on the first tick
+    /// after the flash.
     pub fn grinder_subscribed(&mut self, max_packet: u32, now_ms: u64) -> CoreOutput {
         let mut out = CoreOutput::default();
+        self.grinder.held_handshake = self.grinder.driver.as_ref().map(|_| HeldHandshake {
+            max_packet,
+            retry_at: crate::ms_to_duration(now_ms),
+            waited: false,
+        });
+        self.send_handshake(now_ms, &mut out);
+        self.emit_wake(&mut out);
+        self.gate_read_only(out)
+    }
+
+    /// Send the handshake owed, or keep it while a firmware flash holds the
+    /// radio, or, once one has, while this core is a read-only mirror
+    /// ([`held_handshake_deadline`](Self::held_handshake_deadline) asks for
+    /// the tick to look again).
+    fn send_handshake(&mut self, now_ms: u64, out: &mut CoreOutput) {
+        let Some(held) = self.grinder.held_handshake else {
+            return;
+        };
+        if self.firmware_locks_writes() || (held.waited && self.is_read_only()) {
+            let now = crate::ms_to_duration(now_ms);
+            if now >= held.retry_at {
+                self.grinder.held_handshake = Some(HeldHandshake {
+                    retry_at: now + HELD_HANDSHAKE_RETRY,
+                    waited: true,
+                    ..held
+                });
+            }
+            return;
+        }
+        self.grinder.held_handshake = None;
         if let Some(driver) = &mut self.grinder.driver {
-            let max_packet = usize::try_from(max_packet).unwrap_or(usize::MAX);
+            let max_packet = usize::try_from(held.max_packet).unwrap_or(usize::MAX);
             for data in driver.connect_writes(max_packet, now_ms) {
-                out.commands.push(Command::WriteGrinder { data });
+                out.commands
+                    .push(Command::WriteGrinder { data, apply: false });
             }
         }
-        self.gate_read_only(out)
+    }
+
+    /// When a held handshake next needs a tick.
+    pub(crate) fn held_handshake_deadline(&self) -> Option<Duration> {
+        self.grinder.held_handshake.map(|h| h.retry_at)
     }
 
     /// The grinder link dropped (or the user disconnected): drop the driver.
@@ -193,10 +278,12 @@ impl CremaCore {
     pub fn disconnect_grinder(&mut self) -> CoreOutput {
         let mut out = CoreOutput::default();
         self.grinder.driver = None;
+        self.grinder.held_handshake = None;
         self.grinder.capabilities = None;
         self.grinder.live = false;
         self.grinder.last_reading = None;
         self.grinder.steadier.relink();
+        self.grinder_apply_link_ended(None, &mut out);
         if let Some(session) = self.grinder.tracker.link_lost() {
             self.complete_grind(session, &mut out);
         }
@@ -212,6 +299,11 @@ impl CremaCore {
         let mut out = CoreOutput::default();
         self.grinder.linked = grinder_id.filter(|id| !id.trim().is_empty());
         self.grinder.asked = None;
+        // An apply trusts the link only on the connection it was set on
+        // (any connect or drop clears it): shells set it again after each
+        // connect. A waiting apply for the linked grinder goes at its next
+        // reading (five a second).
+        self.grinder.apply.linked(self.grinder.linked.is_some());
         self.drive_follow(&mut out);
         out
     }
@@ -430,13 +522,24 @@ impl CremaCore {
         self.grinder.driver.as_ref().map(GrinderDriver::uuids)
     }
 
-    /// What the connected grinder reports and accepts. `None` with no grinder.
+    /// What the connected grinder reports and accepts. `None` with no
+    /// grinder. It accepts no command on a read-only mirror, nor once its
+    /// session has stopped (unsupported firmware, a dead link): the gate
+    /// refuses every one there.
     #[must_use]
     pub fn grinder_capabilities(&self) -> Option<GrinderCapabilities> {
         self.grinder
             .driver
             .as_ref()
-            .map(GrinderDriver::capabilities)
+            .map(|d| self.shown_capabilities(d))
+    }
+
+    fn shown_capabilities(&self, driver: &GrinderDriver) -> GrinderCapabilities {
+        let mut capabilities = driver.capabilities();
+        if self.is_read_only() || driver.may_write() == Err(GrinderWriteRefused::SessionEnded) {
+            capabilities.commands = GrinderCommands::default();
+        }
+        capabilities
     }
 
     /// The last [`RECENT_GRINDS`] completed grinds and purges, oldest first.
@@ -473,8 +576,10 @@ impl CremaCore {
             Some(driver) => driver.on_notification(data, now_ms),
             None => return,
         };
-        self.map_grinder_events(events, out);
+        self.map_grinder_events(events, now_ms, out);
         self.request_preset_export(now_ms, out);
+        // After the export, which goes first once per connection.
+        self.pump_grinder_apply(now_ms, out);
     }
 
     /// The preset export, once per connection, at `Ready` if the grinder is
@@ -487,9 +592,15 @@ impl CremaCore {
         let Some(driver) = &mut self.grinder.driver else {
             return;
         };
-        for data in driver.preset_export_writes(now_ms).unwrap_or_default() {
-            out.commands.push(Command::WriteGrinder { data });
-        }
+        let Some(frames) = driver.preset_export_writes(now_ms) else {
+            return;
+        };
+        out.commands.extend(
+            frames
+                .into_iter()
+                .map(|data| Command::WriteGrinder { data, apply: false }),
+        );
+        self.grinder_apply_export_asked();
     }
 
     /// The one gate every grinder request passes (#687): a grinder is
@@ -574,7 +685,8 @@ impl CremaCore {
             .ok_or(GrinderWriteRefused::SessionEnded)?;
         let mut out = CoreOutput::default();
         for data in build(driver)? {
-            out.commands.push(Command::WriteGrinder { data });
+            out.commands
+                .push(Command::WriteGrinder { data, apply: false });
         }
         Ok(out)
     }
@@ -589,14 +701,11 @@ impl CremaCore {
         }
     }
 
-    /// Push the capabilities to the shells when the driver's changed (its
-    /// firmware was confirmed, filling `commands`; #687).
+    /// Push the capabilities to the shells when they changed: the firmware
+    /// was confirmed, filling `commands` (#687), the session stopped, or this
+    /// core became or stopped being a read-only mirror (#969).
     fn refresh_grinder_capabilities(&mut self, out: &mut CoreOutput) {
-        let now = self
-            .grinder
-            .driver
-            .as_ref()
-            .map(GrinderDriver::capabilities);
+        let now = self.grinder_capabilities();
         if now != self.grinder.capabilities
             && let Some(capabilities) = now.clone()
         {
@@ -611,10 +720,12 @@ impl CremaCore {
             Some(driver) => driver.tick(now_ms),
             None => return,
         };
-        self.map_grinder_events(events, out);
+        self.map_grinder_events(events, now_ms, out);
+        self.send_handshake(now_ms, out);
+        self.refresh_grinder_capabilities(out);
     }
 
-    fn map_grinder_events(&mut self, events: Vec<GrinderEvent>, out: &mut CoreOutput) {
+    fn map_grinder_events(&mut self, events: Vec<GrinderEvent>, now_ms: u64, out: &mut CoreOutput) {
         for event in events {
             match event {
                 GrinderEvent::Ready { info } => {
@@ -624,6 +735,7 @@ impl CremaCore {
                     self.grinder.live = true;
                     self.grinder.seen = true;
                     self.grinder.asked = None;
+                    self.grinder.apply.device_reported(info.serial.as_deref());
                     self.grinder.info = Some(info.clone());
                     out.events.push(Event::GrinderReady { info });
                     self.refresh_grinder_capabilities(out);
@@ -641,33 +753,42 @@ impl CremaCore {
                     self.drive_follow(out);
                 }
                 GrinderEvent::Info(info) => {
+                    self.grinder.apply.device_reported(info.serial.as_deref());
                     self.grinder.info = Some(info.clone());
                     out.events.push(Event::GrinderInfoChanged { info });
                     self.refresh_grinder_capabilities(out);
                 }
                 GrinderEvent::Unsupported {
                     reason: UnsupportedReason::FirmwareTooOld { found, min },
-                } => out.events.push(Event::GrinderUnsupported {
-                    firmware: found,
-                    minimum: min,
-                }),
+                } => {
+                    out.events.push(Event::GrinderUnsupported {
+                        firmware: found,
+                        minimum: min,
+                    });
+                    self.refresh_grinder_capabilities(out);
+                }
                 GrinderEvent::LinkDead { reason } => {
                     self.grinder.live = false;
                     out.events.push(Event::GrinderLinkDead { reason });
+                    self.refresh_grinder_capabilities(out);
+                    self.grinder_apply_link_ended(Some(reason), out);
                     self.drive_follow(out);
                 }
                 GrinderEvent::WriteDone { write } => {
                     out.events.push(Event::GrinderWriteDone { write });
+                    self.grinder_apply_reply(&write, None, now_ms, out);
                 }
                 GrinderEvent::WriteFailed { write, error } => {
                     let message = format!("The grinder refused {write}: {error}");
                     out.events.push(Event::GrinderWriteFailed {
                         write,
-                        error,
+                        error: error.clone(),
                         message,
                     });
+                    self.grinder_apply_reply(&write, Some(&error), now_ms, out);
                 }
                 GrinderEvent::Presets(presets) => {
+                    self.grinder_apply_presets(presets.clone());
                     out.events.push(Event::GrinderPresets { presets });
                 }
                 // A driver event this core doesn't surface yet.

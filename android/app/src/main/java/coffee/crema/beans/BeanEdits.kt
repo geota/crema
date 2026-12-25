@@ -79,9 +79,9 @@ private val remainingJson = kotlinx.serialization.json.Json { ignoreUnknownKeys 
 /**
  * The bag's `remaining` after a bag-editor edit (core `edited_remaining`,
  * REVIEW-CORE H6), both to show while editing and on Save: a Remaining the
- * user set stands; a new bag, or one with no size before ([base] unsized),
- * starts full; a bag that had a size keeps its remaining (one that ran out
- * stays empty when its size is corrected). [base] is the bag the editor
+ * user set stands; a new bag, or one given its first size, starts full; any
+ * other bag keeps its remaining (one that ran out stays empty when its size is
+ * corrected). [base] is the bag the editor
  * opened on (a new bag's draft has no size). If the core can't answer, the
  * editor's value stands.
  */

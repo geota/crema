@@ -7,7 +7,7 @@
 
 import { beforeAll, describe, it, expect } from 'vitest';
 import { initTestWasm } from '#lib/testing/test-init.js';
-import { ButtonAction, ButtonContext, ScaleRole, type CommonSettings } from '#lib/core/crema-core.js';
+import { ButtonAction, ButtonContext, KeepAwakeMode, ScaleRole, type CommonSettings } from '#lib/core/crema-core.js';
 import {
 	settingsToCommon,
 	applyCommonToSettings,
@@ -209,6 +209,17 @@ describe('common-settings mapping', () => {
 			expect(applyCommonToSettings(settingsToCommon(DEFAULT_SETTINGS), on).flowEstimateStop).toBe(false);
 		});
 
+		it('steam from milk is on and learning off until chosen, and both are shared', () => {
+			expect(DEFAULT_SETTINGS).toMatchObject({ steamFromMilk: true, steamLearnFromStops: false });
+			const unset = JSON.stringify(settingsToCommon(DEFAULT_SETTINGS));
+			expect(unset).not.toContain('steamFromMilk');
+			expect(unset).not.toContain('steamLearnFromStops');
+			const chosen: Settings = { ...DEFAULT_SETTINGS, steamFromMilk: false, steamLearnFromStops: true };
+			const common = JSON.parse(JSON.stringify(settingsToCommon(chosen)));
+			expect(applyCommonToSettings(common, DEFAULT_SETTINGS)).toMatchObject({ steamFromMilk: false, steamLearnFromStops: true });
+			expect(applyCommonToSettings(JSON.parse(unset), chosen)).toMatchObject({ steamFromMilk: true, steamLearnFromStops: false });
+		});
+
 		it('the wake / sleep schedule is shared, and unset reads as none', () => {
 			expect(DEFAULT_SETTINGS.machineSchedule).toBeNull();
 			expect(JSON.stringify(settingsToCommon(DEFAULT_SETTINGS))).not.toContain('machineSchedule');
@@ -340,22 +351,35 @@ describe('pre-unification flat settings go through the core sanitize too (F15)',
 		localStorage.clear();
 	});
 
-	it('reads device-local screen off minutes without changing common settings', async () => {
+	it('reads device-local Keep screen awake without changing common settings', async () => {
 		const { SettingsStore, settingsToCommon } = await import('./store.svelte');
 		localStorage.setItem('crema.settings.v1', JSON.stringify({ theme: 'light' }));
 		try {
 			const store = new SettingsStore();
-			expect(store.current.screenOffAfterMin).toBeNull();
-			for (const minutes of [137, 0, null]) {
-				store.set('screenOffAfterMin', minutes);
-				expect(new SettingsStore().current.screenOffAfterMin).toBe(minutes);
-				expect(settingsToCommon(store.current)).not.toHaveProperty('screenOffAfterMin');
+			expect(store.current.keepScreenAwake).toEqual({ mode: 'device', minutes: 30 });
+			for (const choice of [
+				{ mode: KeepAwakeMode.UntilSaver, minutes: 30 },
+				{ mode: KeepAwakeMode.Minutes, minutes: 137 },
+				{ mode: KeepAwakeMode.Always, minutes: 137 },
+				{ mode: KeepAwakeMode.Device, minutes: 5 }
+			]) {
+				store.set('keepScreenAwake', choice);
+				expect(new SettingsStore().current.keepScreenAwake).toEqual(choice);
+				expect(settingsToCommon(store.current)).not.toHaveProperty('keepScreenAwake');
 			}
-			for (const invalid of [-1, 1.5, 2147483648, '12', true]) {
-				localStorage.setItem('crema.settings.v1', JSON.stringify({ common: { themeMode: 'light' }, screenOffAfterMin: invalid }));
+			// Old, unknown or wrong-typed values load as the default; a bad
+			// duration alone keeps the mode.
+			// "Until the screensaver starts" is offered since the web saver (#841).
+			for (const invalid of [null, 12, 'always', { mode: 'later', minutes: 5 }, {}]) {
+				localStorage.setItem('crema.settings.v1', JSON.stringify({ common: { themeMode: 'light' }, keepScreenAwake: invalid, screenOffAfterMin: 0 }));
 				const prefs = new SettingsStore().current;
-				expect(prefs.screenOffAfterMin).toBeNull();
+				expect(prefs.keepScreenAwake).toEqual({ mode: 'device', minutes: 30 });
 				expect(prefs.theme).toBe('light');
+				expect(prefs).not.toHaveProperty('screenOffAfterMin');
+			}
+			for (const minutes of [0, -1, 1.5, 2147483648, '12']) {
+				localStorage.setItem('crema.settings.v1', JSON.stringify({ common: {}, keepScreenAwake: { mode: 'minutes', minutes } }));
+				expect(new SettingsStore().current.keepScreenAwake).toEqual({ mode: 'minutes', minutes: 30 });
 			}
 		} finally {
 			localStorage.removeItem('crema.settings.v1');

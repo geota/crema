@@ -2,12 +2,15 @@ package coffee.crema.drive
 
 import android.app.Application
 import android.content.ContextWrapper
+import coffee.crema.awaitChildren
+import coffee.crema.waitUntil
 import coffee.crema.security.DeviceSecretBox
 import coffee.crema.security.FakeKeystore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import org.junit.After
@@ -84,13 +87,10 @@ class DriveUnopenedSignInTest {
         sync.handleCallback("code", state, null)
     }
 
-    private fun waitFor(what: String, done: () -> Boolean) {
-        repeat(1000) {
-            if (done()) return
-            Thread.sleep(10)
-        }
-        throw AssertionError("timed out: $what")
-    }
+    private fun waitFor(what: String, done: () -> Boolean) = waitUntil(what, done = done)
+
+    /** The sync's work so far has finished, its saves too: a store load can't purge one mid-write. */
+    private fun finished() = scope.coroutineContext.job.awaitChildren("the sync's work to finish")
 
     @Test
     fun `a new sign-in replaces it, and a later session clear doesn't bring it back`() {
@@ -101,7 +101,7 @@ class DriveUnopenedSignInTest {
         waitFor("signed in") { sync.state.value.connected }
         sync.backupNow()
         waitFor("session cleared") { !raw().contains("accessToken") }
-        Thread.sleep(200)
+        finished()
         assertNull(stored().tokens)
     }
 
@@ -110,7 +110,7 @@ class DriveUnopenedSignInTest {
         val sync = unopenedStart()
         signIn(sync)
         waitFor("signed in") { sync.state.value.connected }
-        Thread.sleep(200)
+        finished()
         assertEquals("new", stored().tokens!!.accessToken)
     }
 

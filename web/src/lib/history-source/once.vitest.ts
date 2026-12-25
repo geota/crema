@@ -9,6 +9,7 @@ import { Env, openTab } from '#lib/history-db/test-kit.js';
 import { GATED_MS } from '#lib/history-db/client.js';
 import { RPC_CHANNEL } from '#lib/history-db/names.js';
 import type { Expect, Request, Target } from '#lib/history-db/protocol.js';
+import { RECIPE_CAPTURE_LOCK, type CaptureAuthority } from '#lib/history-db/recipe-capture.js';
 import { freshFile, historyWasmBuilt, memoryDisk } from './sqlite-kit';
 
 beforeEach(() => vi.useFakeTimers());
@@ -101,8 +102,9 @@ describe.runIf(historyWasmBuilt)('HistoryDbClient.once (#310 R1w)', () => {
 		const { env, a, b } = await setup();
 		const raw = '{ "id": "run:example", "updatedAt": 20, "future": [null] }';
 		await drive(a.client.write({ kind: 'mergeRuns', records: [raw] }));
-		const walk = await drive(b.client.once<{ token: string; count: number; omittedActive: number }>('portableExportBegin'));
-		expect(walk).toMatchObject({ count: 6, omittedActive: 0 });
+		const walk = await drive(b.client.once<{ token: string; count: number }>('portableExportBegin'));
+		expect(walk).toMatchObject({ count: 6 });
+		expect(walk).not.toHaveProperty('omittedActive');
 		env.bus.route = (m, _from, to) => ((m as { t?: string }).t === 'reply' && to === b.ctx ? 7_000 : undefined);
 		const args = { token: walk.token, afterId: '', limit: 2 };
 		expect(await drive(b.client.once('portableExportRunsAfter', args))).toEqual([raw]);
@@ -119,4 +121,32 @@ describe.runIf(historyWasmBuilt)('HistoryDbClient.once (#310 R1w)', () => {
 		await drive(b.client.stop());
 		await expect(b.client.once('exportBegin')).rejects.toMatchObject({ code: 'stopped' });
 	});
+});
+
+
+it.runIf(historyWasmBuilt)('a recipe entry is written over the real owner RPC, under the writer lock only, and once', async () => {
+	const { a, b, env } = await setup(0);
+	const writer = <T>(work: () => Promise<T>) => drive(env.locks.forCtx(b.ctx).request(RECIPE_CAPTURE_LOCK, { mode: 'exclusive' }, work) as Promise<T>);
+	await expect(drive(b.client.once('recipeCaptureAuthority'))).rejects.toMatchObject({ code: 'refused' });
+	const authority = await writer(() => b.client.once<CaptureAuthority>('recipeCaptureAuthority'));
+	const stamp = { authority, lineage: 'local-example', revision: 1 };
+	const checkpoint = { stamp, openRun: { runId: 'run:example', shots: [] }, sessionJson: '{"v":1,"cup":{},"run":{"id":"run:example"}}' };
+	const commit = { expected: null, checkpoint, run_id: 'run:example', rows: [], closed_run_json: null, session_only: true };
+	await expect(drive(b.client.once('recipeEntryWrite', commit))).rejects.toMatchObject({ code: 'refused' });
+	expect(await writer(() => b.client.once('recipeCaptureCheckpoint'))).toBeNull();
+	await expect(writer(() => b.client.once('recipeEntryWrite', commit))).resolves.toMatchObject({ state: 'written' });
+	a.close();
+	await drive(b.client.read('writeSeq'));
+	await expect(writer(() => b.client.once('recipeEntryWrite', commit))).resolves.toMatchObject({ state: 'alreadyWritten' });
+	await expect(writer(() => b.client.once('recipeEntryEffects', { commit, bags: [], marker: null }))).resolves.toEqual({ state: 'noChange' });
+	expect(await drive(b.client.once('recipeCaptureCheckpoint'))).toEqual(checkpoint);
+	// A shot kept without its recipe: one already in history is left alone.
+	const row = (duration: number) => ({ rowJson: JSON.stringify({ id: 'shot:example', completedAt: 1, record: { duration } }) });
+	await expect(drive(b.client.once('recipeUnownedRow', row(1)))).rejects.toMatchObject({ code: 'refused' });
+	await writer(() => b.client.once('recipeUnownedRow', row(1)));
+	await writer(() => b.client.once('recipeUnownedRow', row(2)));
+	const [kept] = await drive(b.client.read<{ rowJson: string }[]>('get', ['shot:example']));
+	expect(JSON.parse(kept.rowJson)).toMatchObject({ record: { duration: 1 } });
+	expect(env.bus.log.filter((l) => (l.data as Request).op === 'write' && (l.data as Request).tab === b.ctx)).toEqual([]);
+	b.close();
 });

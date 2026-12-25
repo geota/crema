@@ -30,15 +30,17 @@
  */
 
 import { isJsonObject, readJson, writeJson } from '#lib/utils/storage.js';
+import { waitForAdvertisement } from './advertisements';
+import { shotHoldOver } from './connect-gate';
 
 /**
  * The devices the app connects (the grinder only with the beta on). `scale`
  * is the cup scale; `dose-scale` the second scale beside the grinder (#666).
  */
-export type DeviceKind = 'de1' | 'scale' | 'dose-scale' | 'grinder';
+export type DeviceKind = 'de1' | 'scale' | 'dose-scale' | 'grinder' | 'thermometer';
 
 /** Every {@link DeviceKind}, in launch order. */
-export const DEVICE_KINDS: readonly DeviceKind[] = ['de1', 'scale', 'dose-scale', 'grinder'];
+export const DEVICE_KINDS: readonly DeviceKind[] = ['de1', 'scale', 'dose-scale', 'grinder', 'thermometer'];
 
 /**
  * The kinds whose launch connect goes out before the dose scale's: it never
@@ -46,6 +48,9 @@ export const DEVICE_KINDS: readonly DeviceKind[] = ['de1', 'scale', 'dose-scale'
  * connect waits until each of these has started its connect or given up.
  */
 const BEFORE_DOSE_SCALE: readonly DeviceKind[] = ['de1', 'scale'];
+
+/** The kinds that wait while a shot runs, their search included (`connect-gate.ts`). */
+const WAITS_FOR_SHOT: readonly DeviceKind[] = ['dose-scale', 'grinder', 'thermometer'];
 
 /**
  * How long launch waits for the remembered dose scale to advertise, ms: the
@@ -71,6 +76,12 @@ export const LAST_DEVICES_KEY = 'crema.ble.lastDevices.v1';
 /** How long launch waits for the remembered device to advertise, ms. */
 export const ADVERTISEMENT_TIMEOUT_MS = 30_000;
 
+/**
+ * How long after a pass that couldn't reach a remembered scale the next one
+ * runs, ms: Android's 60 s lurk tier (`LURK_INTERVAL_MS`).
+ */
+export const SCALE_LAUNCH_RETRY_MS = 60_000;
+
 /** A stored entry, whatever its (pre-X11) `auto` says. */
 function isRemembered(v: unknown): v is RememberedDevice {
 	return isJsonObject(v) && typeof v.id === 'string' && (v.name === null || typeof v.name === 'string');
@@ -90,7 +101,8 @@ export function readLastDevices(): LastDevices {
 		de1: raw ? asRemembered(raw.de1) : null,
 		scale: raw ? asRemembered(raw.scale) : null,
 		'dose-scale': raw ? asRemembered(raw['dose-scale']) : null,
-		grinder: raw ? asRemembered(raw.grinder) : null
+		grinder: raw ? asRemembered(raw.grinder) : null,
+		thermometer: raw ? asRemembered(raw.thermometer) : null
 	};
 }
 
@@ -166,41 +178,6 @@ export type LaunchOutcome =
 	| 'connecting';
 
 /**
- * Wait for `device`'s first advertisement. Resolves `'advertised'`,
- * `'timeout'`, `'aborted'` (the `signal` fired), or `'unavailable'` (the
- * browser refused to watch — the caller then tries a connect directly).
- */
-async function waitForAdvertisement(
-	device: BluetoothDevice,
-	signal: AbortSignal,
-	timeoutMs: number
-): Promise<'advertised' | 'timeout' | 'aborted' | 'unavailable'> {
-	const watch = new AbortController();
-	let resolve!: (v: 'advertised' | 'timeout' | 'aborted') => void;
-	const outcome = new Promise<'advertised' | 'timeout' | 'aborted'>((r) => (resolve = r));
-	const onAdvert = (): void => resolve('advertised');
-	const onAbort = (): void => resolve('aborted');
-	const timer = setTimeout(() => resolve('timeout'), timeoutMs);
-	device.addEventListener('advertisementreceived', onAdvert);
-	signal.addEventListener('abort', onAbort);
-	const cleanup = (): void => {
-		clearTimeout(timer);
-		device.removeEventListener('advertisementreceived', onAdvert);
-		signal.removeEventListener('abort', onAbort);
-		watch.abort();
-	};
-	try {
-		await device.watchAdvertisements({ signal: watch.signal });
-	} catch {
-		cleanup();
-		return 'unavailable';
-	}
-	const result = await outcome;
-	cleanup();
-	return result;
-}
-
-/**
  * Reconnect one remembered device at launch: look it up among the permitted
  * devices and hand it to `connect` — after its first advertisement when the
  * browser can watch for one (giving up after `timeoutMs`), straight away
@@ -227,15 +204,9 @@ export async function reconnectOnLaunch(opts: {
 	if (signal.aborted) return 'aborted';
 	const device = findRemembered(devices, remembered, opts.allowNameFallback);
 	if (device === null) return 'not-found';
-	if (typeof device.watchAdvertisements === 'function') {
-		const seen = await waitForAdvertisement(
-			device,
-			signal,
-			opts.timeoutMs ?? ADVERTISEMENT_TIMEOUT_MS
-		);
-		if (seen === 'timeout') return 'not-found';
-		if (seen === 'aborted') return 'aborted';
-	}
+	const { outcome: seen } = await waitForAdvertisement(device, signal, opts.timeoutMs ?? ADVERTISEMENT_TIMEOUT_MS);
+	if (seen === 'timeout') return 'not-found';
+	if (seen === 'aborted') return 'aborted';
 	if (signal.aborted) return 'aborted';
 	return (await connect(device)) === false ? 'aborted' : 'connecting';
 }
@@ -249,7 +220,8 @@ export class LaunchReconnect {
 		de1: null,
 		scale: null,
 		'dose-scale': null,
-		grinder: null
+		grinder: null,
+		thermometer: null
 	};
 
 	/** Stop a pending launch reconnect for `kind` (the user took over). */
@@ -275,6 +247,9 @@ export class LaunchReconnect {
 		bluetooth: Bluetooth | undefined;
 		isIdle: (kind: DeviceKind) => boolean;
 		connect: (kind: DeviceKind, device: BluetoothDevice) => Promise<void>;
+		/** `kind`'s part of the pass ended. It never waits for another kind's:
+		 *  an accessory's may last as long as a shot. */
+		onSettled?: (kind: DeviceKind, outcome: LaunchOutcome) => void;
 		timeoutMs?: number;
 	}): Promise<Record<DeviceKind, LaunchOutcome>> {
 		const { bluetooth } = opts;
@@ -283,7 +258,8 @@ export class LaunchReconnect {
 				de1: 'unsupported',
 				scale: 'unsupported',
 				'dose-scale': 'unsupported',
-				grinder: 'unsupported'
+				grinder: 'unsupported',
+				thermometer: 'unsupported'
 			};
 		}
 		const last = readLastDevices();
@@ -294,16 +270,18 @@ export class LaunchReconnect {
 			(kind) => new Promise<void>((resolve) => opened.set(kind, resolve))
 		);
 		const open = (kind: DeviceKind): void => opened.get(kind)?.();
-		const [de1, scale, doseScale, grinder] = await Promise.all(
+		const [de1, scale, doseScale, grinder, thermometer] = await Promise.all(
 			DEVICE_KINDS.map(async (kind): Promise<LaunchOutcome> => {
 				try {
-					return await this.#runOne(kind, last[kind], opts, open, gates);
+					const outcome = await this.#runOne(kind, last[kind], opts, open, gates);
+					opts.onSettled?.(kind, outcome);
+					return outcome;
 				} finally {
 					open(kind);
 				}
 			})
 		);
-		return { de1: de1!, scale: scale!, 'dose-scale': doseScale!, grinder: grinder! };
+		return { de1: de1!, scale: scale!, 'dose-scale': doseScale!, grinder: grinder!, thermometer: thermometer! };
 	}
 
 	/** One kind's launch pass (see {@link run}). */
@@ -328,10 +306,11 @@ export class LaunchReconnect {
 		const abort = new AbortController();
 		this.#pending[kind] = abort;
 		try {
+			if (WAITS_FOR_SHOT.includes(kind)) await shotHoldOver(abort.signal);
 			return await reconnectOnLaunch({
 				bluetooth,
 				remembered,
-				allowNameFallback: kind !== 'scale' && kind !== 'dose-scale',
+				allowNameFallback: kind === 'de1' || kind === 'grinder',
 				signal: abort.signal,
 				timeoutMs:
 					opts.timeoutMs ??

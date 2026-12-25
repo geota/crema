@@ -37,17 +37,6 @@
  *
  * **Rows.** A row a loader can't coerce goes to `<key>.skipped` through
  * {@link keepSkippedRows} before the next save drops it from the blob.
- *
- * **Other tabs (#333).** Every store writes its whole blob, so a tab holding
- * an old copy used to put it back over another tab's change. A store that
- * {@link followOtherTabs} takes what another tab wrote: on the `storage` event,
- * and on coming back into view, where an event may have been missed. Taking
- * it writes nothing to the key (a row it can't read still goes to
- * `<key>.skipped`). A value this tab can't read, or a key that was removed,
- * is left alone, and this tab stops following that key until a reload: the
- * tab that removed it may have quarantined a damaged value and started empty,
- * and this tab's copy may be the only good one, which its next write puts
- * back. True simultaneous edits still go to the last write.
  */
 
 /** What became of a stored value (the web twin of Android's `SafeLoad`). */
@@ -135,24 +124,6 @@ const whats = new Map<string, string>();
 const quotaNoticed = new Set<string>();
 let pending: StorageNotice[] = [];
 
-/** A store's way to take a value another tab wrote to one of its keys. */
-interface Follower {
-	readonly valid: (v: unknown) => boolean;
-	readonly adopt: (value: unknown) => void;
-}
-/** The keys stores follow across tabs, and who takes each. */
-const followers = new Map<string, Set<Follower>>();
-/** The value this tab last read or wrote for each followed key. */
-const lastSeen = new Map<string, string | null>();
-/**
- * Keys this tab stopped following: another tab removed one, or wrote a value
- * this tab can't take. That tab may have quarantined a damaged value and
- * started empty, so its next write would cost this tab the good copy it still
- * holds. Until a reload, this tab's own writes win again (#380 review M1).
- */
-const unfollowed = new Set<string>();
-/** The window and document listeners, once a store follows a key. */
-let followingInstalled = false;
 const listeners = new Set<(n: StorageNotice) => void>();
 const refusedListeners = new Set<() => void>();
 
@@ -215,7 +186,7 @@ function block(key: string, what: string | undefined): void {
 	for (const l of refusedListeners) l();
 }
 
-/** Lift `key`'s refusal: it has just been read. */
+/** Lift `key`'s refusal: it has just been read, or its value is safe aside. */
 function unblock(key: string): void {
 	blocked.delete(key);
 	if (refused.delete(key)) for (const l of refusedListeners) l();
@@ -261,18 +232,53 @@ export function readStored(key: string): StoredRead {
 	}
 }
 
+/** The text stored at `key`, or null when there's none or it can't be read. */
+export function storedText(key: string): string | null {
+	try {
+		return typeof localStorage === 'undefined' ? null : localStorage.getItem(key);
+	} catch {
+		return null;
+	}
+}
+
+/** Copy `raw` to `key`'s recovery copy. Throws when the copy doesn't fit; its time is only a note. */
+function copyAside(key: string, raw: string, at: Date): void {
+	localStorage.setItem(corruptKeyOf(key), raw);
+	try {
+		localStorage.setItem(corruptAtKeyOf(key), at.toISOString());
+	} catch {
+		// The copy is safe without it (#1015).
+	}
+}
+
 /**
  * Keep `raw` aside under {@link corruptKeyOf}, then clear `key` — only once
  * the copy is safe. When the copy fails the key is blocked instead (left in
- * place, writes refused). `what` queues a user notice. Returns whether kept.
+ * place, writes refused). `what` queues a user notice. A caller that judged
+ * `raw` asynchronously passes `judged`, the stored text it started from: a
+ * value saved since stays (#1015). Returns whether the damaged value was kept
+ * and the key cleared.
  */
-export function quarantineStored(key: string, raw: string, error: string, what?: string): boolean {
+export function quarantineStored(
+	key: string,
+	raw: string,
+	error: string,
+	what?: string,
+	at = new Date(),
+	judged?: string | null
+): boolean {
 	let kept = false;
 	try {
-		localStorage.setItem(corruptKeyOf(key), raw);
-		localStorage.setItem(corruptAtKeyOf(key), new Date().toISOString());
+		copyAside(key, raw, at);
+		if (judged !== undefined && localStorage.getItem(key) !== judged) {
+			unblock(key);
+			console.warn(`[storage] ${key} unreadable (${error}); kept aside, and the newer value left in place`);
+			return false;
+		}
 		localStorage.removeItem(key);
 		kept = true;
+		// An earlier try may have failed on a full disk (#1015).
+		unblock(key);
 		console.warn(
 			`[storage] ${key} unreadable (${error}); ${raw.length} chars kept at ${corruptKeyOf(key)}`
 		);
@@ -410,7 +416,6 @@ export function writeStore(key: string, value: unknown, notice = true): StoreWri
 	try {
 		const raw = JSON.stringify(value);
 		localStorage.setItem(key, raw);
-		lastSeen.set(key, raw);
 		return 'ok';
 	} catch (e) {
 		if (notice) noticeQuota(key, e);
@@ -420,15 +425,13 @@ export function writeStore(key: string, value: unknown, notice = true): StoreWri
 
 /**
  * Write `raw`, text that is already JSON (a core-owned blob), as
- * {@link writeStore} writes a value: a refused key isn't written, and what this
- * tab wrote is what {@link followOtherTabs} compares with. Returns whether it
- * landed; storage failures are the caller's to retry.
+ * {@link writeStore} writes a value: a refused key isn't written. Returns
+ * whether it landed; storage failures are the caller's to retry.
  */
 export function writeRaw(key: string, raw: string): boolean {
 	if (typeof localStorage === 'undefined' || blocked.has(key)) return false;
 	try {
 		localStorage.setItem(key, raw);
-		lastSeen.set(key, raw);
 		return true;
 	} catch {
 		return false;
@@ -465,98 +468,6 @@ export function writeJson(key: string, value: unknown): void {
 	writeJsonChecked(key, value);
 }
 
-/**
- * Take what other tabs write to `key` (#333): `adopt` gets the parsed value
- * whenever another tab stores one that passes `valid`, from the `storage`
- * event or, for an event missed while this tab was hidden or frozen, when it
- * comes back into view. `adopt` must not write the key. A value that doesn't
- * parse or fails `valid`, and a removed key, are left alone, nothing is kept
- * aside, and the key isn't followed again until a reload; a key this tab can't
- * save to isn't followed at all. Returns a function that stops following.
- */
-export function followOtherTabs(
-	key: string,
-	valid: (v: unknown) => boolean,
-	adopt: (value: unknown) => void
-): () => void {
-	installFollowing();
-	const follower: Follower = { valid, adopt };
-	// What the store just loaded: a recheck takes only what differs from it.
-	// Only the store's load, its writes and its adopts move this, never another
-	// reader of the key (#380 review S3).
-	try {
-		if (typeof localStorage !== 'undefined') lastSeen.set(key, localStorage.getItem(key));
-	} catch {
-		// Unreadable: the store's load blocked the key, and nothing is taken.
-	}
-	let set = followers.get(key);
-	if (!set) followers.set(key, (set = new Set()));
-	set.add(follower);
-	return () => {
-		followers.get(key)?.delete(follower);
-	};
-}
-
-function installFollowing(): void {
-	if (followingInstalled || typeof window === 'undefined') return;
-	followingInstalled = true;
-	window.addEventListener('storage', (e) => {
-		if (e.key == null) return; // A clear: Erase all data reloads every tab.
-		if (e.storageArea != null && typeof localStorage !== 'undefined' && e.storageArea !== localStorage) return;
-		takeFromOtherTab(e.key, true);
-	});
-	// A hidden or frozen tab can miss an event: look again on the way back.
-	const recheck = (): void => {
-		for (const key of followers.keys()) takeFromOtherTab(key, false);
-	};
-	document.addEventListener('visibilitychange', () => {
-		if (document.visibilityState === 'visible') recheck();
-	});
-	window.addEventListener('pageshow', (e) => {
-		if (e.persisted) recheck();
-	});
-}
-
-/**
- * Hand `key`'s stored value to its followers. From an event it's another
- * tab's write; on a recheck only a value that differs from what this tab last
- * read or wrote is.
- */
-function takeFromOtherTab(key: string, fromEvent: boolean): void {
-	const set = followers.get(key);
-	if (!set || set.size === 0 || blocked.has(key) || unfollowed.has(key)) return;
-	let raw: string | null;
-	try {
-		raw = localStorage.getItem(key);
-	} catch {
-		return;
-	}
-	if (!fromEvent && raw === (lastSeen.get(key) ?? null)) return;
-	lastSeen.set(key, raw);
-	if (raw == null) {
-		stopFollowing(key, 'removed it');
-		return;
-	}
-	let value: unknown;
-	try {
-		value = JSON.parse(raw);
-	} catch {
-		stopFollowing(key, "wrote it in a form this tab can't read");
-		return;
-	}
-	const takers = [...set];
-	if (!takers.every((f) => f.valid(value))) {
-		stopFollowing(key, "wrote it in a shape this tab can't take");
-		return;
-	}
-	for (const f of takers) f.adopt(value);
-}
-
-function stopFollowing(key: string, what: string): void {
-	unfollowed.add(key);
-	console.warn(`[storage] another tab ${what} (${key}); this tab keeps its copy and stops following it until a reload`);
-}
-
 /** Test seam: forget blocked keys, health, queued notices and listeners. */
 export function resetStorageStateForTest(): void {
 	blocked.clear();
@@ -567,7 +478,4 @@ export function resetStorageStateForTest(): void {
 	pending = [];
 	listeners.clear();
 	refusedListeners.clear();
-	followers.clear();
-	lastSeen.clear();
-	unfollowed.clear();
 }

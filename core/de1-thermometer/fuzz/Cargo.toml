@@ -1,0 +1,29 @@
+# cargo-fuzz project for de1-thermometer. Excluded from the core workspace;
+# builds on nightly with its own lockfile:
+#
+#   cd core/de1-thermometer/fuzz && cargo +nightly fuzz run fuzz_thermometer_notifications -- -max_total_time=60
+#
+# The target is a thin wrapper around `de1_thermometer::fuzzing`, whose entry
+# point `tests/fuzz_corpus.rs` also replays on stable over `corpus/`.
+[package]
+name = "de1-thermometer-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+de1-thermometer = { path = ".." }
+
+[[bin]]
+name = "fuzz_thermometer_notifications"
+path = "fuzz_targets/fuzz_thermometer_notifications.rs"
+test = false
+doc = false
+bench = false
+
+# Its own workspace root, so the core workspace's settings don't apply.
+[workspace]

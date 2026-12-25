@@ -6,7 +6,8 @@
  * **Export: the walk.** A backup reads its shots twice, once to count what it
  * can write and once to write it. One walk fixes its set and order at
  * `portableExportBegin` (newest first, ties by id, as the P3 store lists its rows),
- * excluding the active recipe group and fixing the raw run records at the same cut,
+ * every live shot (those linked to an in-progress recipe included, X42) with
+ * the raw run records but the open one fixed at the same cut,
  * and `exportRewind` starts it again for the second pass, which must yield
  * the first's ids in the same order, or the backup stops with
  * {@link ShotsMoved}. A delete
@@ -20,7 +21,7 @@
  * and could take the curve of a row an upsert brought back.
  *
  * **Restore: merge, then remove (M3).** `restoreBegin` gives the store's
- * `write_seq`. The plan's rows go in as upserts, details first, each batch a
+ * `write_seq`. The plan's rows go in whole (`restore`), details first, each batch a
  * write in this tab's order. Last, the rows the store held when the restore
  * began (`idsCreatedBefore`), less every id in the backup, and only those the
  * plan names, are deleted. Nothing depends on what one owner wrote: an owner
@@ -29,16 +30,19 @@
  * wipe. A crash leaves the union; running it again finishes it.
  */
 import type { ShotSummary } from '#lib/core/crema-core.js';
+import type { CaptureCheckpoint } from '#lib/history-db/recipe-capture.js';
 import {
 	detailsOf,
 	rowOf,
 	shotOfRow,
+	hasHeavyParts,
+	wholeOf,
 	withDetails,
 	type DetailsRecord,
 	type RowRecord
 } from '#lib/history/history-db.js';
 import type { StoredShot } from '#lib/history/model.js';
-import type { Applied, ChangeSet, OnceName, Write } from '#lib/history-db/protocol.js';
+import type { Applied, BagOf, ChangeSet, OnceName, Write } from '#lib/history-db/protocol.js';
 import type { StoreHealth } from '#lib/utils/storage.js';
 import type { LocalShot } from '#lib/restore/shots.js';
 import type { DetailsStore } from './details';
@@ -83,7 +87,6 @@ export interface SqliteSourceOptions {
 interface Walk {
 	token: string;
 	count: number;
-	omittedActive: number;
 }
 interface RowOut {
 	id: string;
@@ -113,7 +116,11 @@ function shotOf(rowJson: string, details: DetailsRecord | undefined): StoredShot
 	if (!r || typeof r !== 'object' || !r.record || typeof r.record !== 'object') {
 		return row as StoredShot;
 	}
-	return withDetails(shotOfRow(r as RowRecord).shot, details);
+	// A native row holds its curve and profile inline: read it whole, as the
+	// history does, never through the light-row path that drops them.
+	const { summary: _summary, ...own } = r as RowRecord;
+	const shot = own as unknown as StoredShot;
+	return hasHeavyParts(shot) ? wholeOf(shot, details) : withDetails(shotOfRow(r as RowRecord).shot, details);
 }
 
 function chunks<T>(items: readonly T[], n: number): T[][] {
@@ -279,7 +286,7 @@ export class SqliteSource implements HistorySource {
 		};
 		return {
 			total: w.count,
-			omittedActive: w.omittedActive,
+			bags: () => this.#db.once<BagOf[] | null>('portableExportBags', w.token),
 			runs: () => this.#exportRuns(w),
 			pass: () => {
 				const n = passes++;
@@ -331,6 +338,19 @@ export class SqliteSource implements HistorySource {
 	}
 
 	// ── Restore ────────────────────────────────────────────────────────────
+
+	/**
+	 * The capture checkpoint (#1033 D): the stage-1 index has none, so it reads
+	 * as no capture there.
+	 */
+	async recipeCheckpoint(): Promise<CaptureCheckpoint | null> {
+		try {
+			return await this.#db.once<CaptureCheckpoint | null>('recipeCaptureCheckpoint');
+		} catch (e) {
+			if ((e as { code?: string } | null)?.code === 'otherStage') return null;
+			throw e;
+		}
+	}
 
 	/**
 	 * Every row, tombstones too, as the planner reads it. A row a delete holds
@@ -456,7 +476,7 @@ export class SqliteSource implements HistorySource {
 			const d = kept.get(s.id);
 			return { rowJson: JSON.stringify(rowOf(s, this.#summarize(withDetails(s, d)))) };
 		});
-		landed(await this.#db.write({ kind: 'upsert', rows }));
+		landed(await this.#db.write({ kind: 'restore', rows }));
 	}
 
 	/**

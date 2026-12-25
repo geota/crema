@@ -1,0 +1,1 @@
+- Updated the local history compatibility version so older builds cannot read or write history with an incomplete view of active recipe groups. Update all open web tabs together.

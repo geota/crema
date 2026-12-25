@@ -72,6 +72,9 @@ class BackgroundConnectionController(
     /** The charging keep-alive's wake-lock end (monotonic ms); null: none. */
     private var keepAliveLockUntil: Long? = null
 
+    /** A recipe run's wake-lock end (monotonic ms) while its leg holds; null: none. */
+    private var brewLockUntil: Long? = null
+
     /** The window's answer when the service reaches the foreground, or can't. */
     var onServiceForeground: (Boolean) -> Unit = {}
     private var foreground = foreground
@@ -141,6 +144,22 @@ class BackgroundConnectionController(
     }
 
     /**
+     * A recipe run's wake lock (session-holder deep dive §7.8): while its leg
+     * ([setBrewSessionActive], `RunHolds.keep_alive`) holds, timed to [until]
+     * (monotonic ms) like the headless window's, so a run the core times out
+     * can't hold the CPU; null: none. Applied in place.
+     */
+    /** Tests: the run's leg and its wake-lock end. */
+    @androidx.annotation.VisibleForTesting
+    internal val brewSessionForTest: Pair<Boolean, Long?> get() = brewSessionActive to brewLockUntil
+
+    fun setBrewSessionLockUntil(until: Long?) {
+        if (brewLockUntil == until) return
+        brewLockUntil = until
+        if (running) pushMode()
+    }
+
+    /**
      * A DE1 firmware flash is running (≈15–25 min). Like a brew session it is
      * explicit intent, so it ignores the keep-connected setting — and unlike
      * every other leg it also ignores the charging gate: the flash's own
@@ -169,7 +188,7 @@ class BackgroundConnectionController(
      */
     fun startHeadlessLeg(): LegStart {
         headlessActive = true
-        service.onForeground = { ok -> onServiceForeground(ok) }
+        service.onForeground = ::onForegroundAnswer
         exemptStart = true
         try {
             if (running) pushMode() else reconcile()
@@ -243,7 +262,7 @@ class BackgroundConnectionController(
             // unless a companion association or a window's exemption allows a
             // background start; in the target case the app is foreground on its
             // screensaver.
-            desired && !running && (foreground || backgroundStartAllowed || exemptStart) -> startService()
+            desired && !running && !answeringRefusal && (foreground || backgroundStartAllowed || exemptStart) -> startService()
             !desired && running -> stopService()
         }
         // A leg came or went on a running service: its wake lock may change.
@@ -260,6 +279,7 @@ class BackgroundConnectionController(
             else -> listOfNotNull(
                 windowLockUntil.takeIf { headlessActive },
                 keepAliveLockUntil.takeIf { chargingLegs },
+                brewLockUntil.takeIf { brewSessionActive && plugged },
             ).maxOrNull()?.let(WakeHold::Until) ?: WakeHold.None
         }
         return ServiceMode(firmware = firmwareFlashActive, window = window, wakeLock = lock)
@@ -276,9 +296,39 @@ class BackgroundConnectionController(
         service.update(next)
     }
 
+    /** Inside a refused start's answer: nothing starts the service again. */
+    private var answeringRefusal = false
+
+    /**
+     * The service's answer for a start, for every start (a window's or the
+     * charging keep-alive's): a refused startForeground() means no service
+     * runs, so nothing is tracked as running (#968). Not restarted from here,
+     * nor from anything the answer sets off (the window ending drops its leg,
+     * which reconciles): the refused instance finishes its teardown first, and
+     * the next gate change or a return to the foreground tries again, so a
+     * refusal can't loop or race its own stop (#1027 review 8). Then the
+     * window hears it.
+     */
+    private fun onForegroundAnswer(ok: Boolean) {
+        if (ok) {
+            onServiceForeground(ok)
+            return
+        }
+        running = false
+        service.wanted = false
+        shownMode = null
+        answeringRefusal = true
+        try {
+            onServiceForeground(false)
+        } finally {
+            answeringRefusal = false
+        }
+    }
+
     private fun startService() {
         running = true
         service.wanted = true
+        service.onForeground = ::onForegroundAnswer
         val start = mode()
         shownMode = start
         if (!service.start(start)) {

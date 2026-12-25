@@ -290,7 +290,7 @@ fn a_machine_step_ends_only_by_skip_and_an_unknown_machine_step_never_runs() {
     let r = act(&mut run, RunActionKind::Next, 1_000);
     assert_eq!(
         refused(&r),
-        Some("This step ends with the machine \u{b7} Skip it on screen")
+        Some("Press Espresso on the machine, or Skip on screen")
     );
     weigh(&mut run, DeviceRole::CupScale, 36.0, 2_000);
     run.tick(now(600_000));
@@ -317,7 +317,7 @@ fn a_stale_or_misdirected_action_is_refused_and_changes_nothing() {
         Some("s_pour0001".into()),
         1_000,
     );
-    assert_eq!(refused(&r), Some("That step has already moved on"));
+    assert_eq!(refused(&r), Some("That has already moved on"));
     // An action for another run.
     let a = RunAction {
         run_id: "run:old".into(),
@@ -326,7 +326,7 @@ fn a_stale_or_misdirected_action_is_refused_and_changes_nothing() {
     };
     assert_eq!(
         refused(&run.action(&a, now(1_000))),
-        Some("That run has ended")
+        Some("That has already moved on")
     );
     // Back on the first step; Redo with nothing done.
     let r = act(&mut run, RunActionKind::Back, 1_000);
@@ -466,6 +466,8 @@ fn done_closes_the_run_ends_the_cup_and_arms_the_next_cup() {
             "Drawdown \u{b7} 1:30"
         ]
     );
+    // How long the cup took: the card's "done · 3:00".
+    assert_eq!(card.duration_ms, 180_000);
     assert_eq!(card.fades_at_ms, 1_790_000_000_000 + 180_000 + DONE_FADE_MS);
     assert_eq!(v.next_wake_ms, Some(180_000 + DONE_FADE_MS));
     // The cup's dose was spent: the next cup's pour is the recipe's 250 g.
@@ -828,6 +830,43 @@ fn a_start_on_pour_run_after_done_waits_for_the_cup_to_come_off() {
     assert!(evs.contains(&RunEvent::Started), "{evs:?}");
 }
 
+/// #940 F5, Q1: holds end at Done. Only an arm the person makes starts the
+/// armed screen hold; Done's automatic re-arm for the next cup holds
+/// nothing, across a snapshot and resume too.
+#[test]
+fn only_a_persons_arm_holds_the_screen_and_dones_re_arm_does_not() {
+    let mut run = armed(
+        v60(),
+        RunArm {
+            start_on_pour: true,
+            ..RunArm::default()
+        },
+    );
+    assert_eq!(
+        run.holds().screen_until_ms,
+        Some(now(0).wall_ms + ARMED_SCREEN_HOLD_MS)
+    );
+    act(&mut run, RunActionKind::Start, 1_000);
+    act(&mut run, RunActionKind::Skip, 2_000);
+    act(&mut run, RunActionKind::Skip, 3_000);
+    let evs = act(&mut run, RunActionKind::Next, 4_000);
+    assert!(closed(&evs).is_some());
+    assert_eq!(run.phase(), RunPhase::Armed);
+    assert_eq!(run.holds(), de1_domain::RunHolds::default());
+    let (resumed, _) =
+        RecipeRun::resume(run.snapshot(now(5_000)), now(6_000), Default::default()).unwrap();
+    assert_eq!(resumed.phase(), RunPhase::Armed);
+    assert_eq!(resumed.holds(), de1_domain::RunHolds::default());
+    // The person's next arm (End, then Arm) holds the screen again.
+    act(&mut run, RunActionKind::Start, 7_000);
+    act(&mut run, RunActionKind::End, 8_000);
+    run.arm_again(now(9_000));
+    assert_eq!(
+        run.holds().screen_until_ms,
+        Some(now(9_000).wall_ms + ARMED_SCREEN_HOLD_MS)
+    );
+}
+
 #[test]
 fn an_ended_start_on_pour_run_armed_again_waits_for_the_cup_too() {
     let mut run = armed(
@@ -1073,4 +1112,101 @@ fn a_hand_steps_result_stands_until_its_next_result_replaces_it() {
         "s_pour0001",
     );
     assert_eq!(p.status, PartStatus::Redone);
+}
+
+// ── A recipe that weighs on the dose scale (#877, DECISIONS X48) ──
+
+/// `d`, remembering the dose scale.
+fn on_dose_scale(mut d: RecipeDoc) -> RecipeDoc {
+    d.weigh_on = DeviceRole::DoseScale;
+    d
+}
+
+fn arm_with(scales: &[DeviceRole], start_on_pour: bool) -> RunArm {
+    RunArm {
+        cup: ResolveCup {
+            scales: Some(scales.to_vec()),
+            ..ResolveCup::default()
+        },
+        start_on_pour,
+        ..RunArm::default()
+    }
+}
+
+#[test]
+fn a_dose_scale_recipe_runs_on_that_scale_alone() {
+    let both = [DeviceRole::CupScale, DeviceRole::DoseScale];
+    let mut run = armed(on_dose_scale(v60()), arm_with(&both, false));
+    assert_eq!(run.view(now(0)).weighs_on, DeviceRole::DoseScale);
+    act(&mut run, RunActionKind::Start, 0);
+    act(&mut run, RunActionKind::Next, 1_000);
+    assert_eq!(current(&run).as_deref(), Some("s_pour0001"));
+    // The cup scale, with a mug of tea on it, says nothing here.
+    let evs = weigh(&mut run, DeviceRole::CupScale, 300.0, 2_000);
+    assert!(evs.is_empty(), "{evs:?}");
+    assert_eq!(current(&run).as_deref(), Some("s_pour0001"));
+    let evs = weigh(&mut run, DeviceRole::DoseScale, 250.0, 3_000);
+    assert!(evs.iter().any(|e| matches!(e, RunEvent::Sample(_))));
+    assert_eq!(current(&run).as_deref(), Some("s_drawdn01"));
+    weigh(&mut run, DeviceRole::CupScale, 12.0, 4_000);
+    let evs = act(&mut run, RunActionKind::Next, 5_000);
+    let c = closed(&evs).expect("the last step closes the run");
+    assert_eq!(c.final_weight_g, Some(250.0));
+}
+
+#[test]
+fn a_dose_scale_run_waits_for_its_scale_and_never_takes_the_other() {
+    // Armed with only the cup scale there, or losing the dose scale mid-run:
+    // either way it waits, and takes the dose scale up when it reports.
+    let mut run = armed(
+        on_dose_scale(v60()),
+        arm_with(&[DeviceRole::CupScale], false),
+    );
+    act(&mut run, RunActionKind::Start, 0);
+    weigh(&mut run, DeviceRole::DoseScale, 30.0, 8_000);
+    // The scale is lost. The bloom's timer still ends it.
+    run.tick(now(45_000));
+    assert_eq!(current(&run).as_deref(), Some("s_pour0001"));
+    weigh(&mut run, DeviceRole::CupScale, 400.0, 50_000);
+    run.tick(now(120_000));
+    let v = run.view(now(120_000));
+    assert_eq!(v.phase, RunPhase::Running);
+    assert_eq!(v.current.as_deref(), Some("s_pour0001"));
+    assert!(v.steps[1].actions.next, "a tap goes on without the scale");
+    weigh(&mut run, DeviceRole::DoseScale, 251.0, 121_000);
+    assert_eq!(current(&run).as_deref(), Some("s_drawdn01"));
+}
+
+#[test]
+fn beans_on_the_dose_scale_never_start_the_run() {
+    let both = [DeviceRole::CupScale, DeviceRole::DoseScale];
+    let mut run = armed(on_dose_scale(v60()), arm_with(&both, true));
+    for at in [100, 200, 300, 400] {
+        weigh(&mut run, DeviceRole::DoseScale, 15.0, at);
+        weigh(&mut run, DeviceRole::CupScale, 15.0, at + 50);
+    }
+    let v = run.view(now(500));
+    assert_eq!(v.phase, RunPhase::Armed);
+    assert_eq!(v.start_note.as_deref(), Some("Tap Start when you pour"));
+    act(&mut run, RunActionKind::Start, 600);
+    assert_eq!(run.view(now(600)).phase, RunPhase::Running);
+}
+
+#[test]
+fn a_recipe_with_a_machine_step_keeps_the_cup_scale() {
+    let d = on_dose_scale(doc(
+        json!([
+            {"id": "s_pour0001", "kind": "pour", "target": {"mode": "total", "g": 100, "on": "cupScale"}},
+            {"id": "s_water001", "kind": "water", "amount": {"mode": "grams", "value": 120}}
+        ]),
+        Value::Null,
+    ));
+    let both = [DeviceRole::CupScale, DeviceRole::DoseScale];
+    let mut run = armed(d, arm_with(&both, false));
+    assert_eq!(run.view(now(0)).weighs_on, DeviceRole::CupScale);
+    act(&mut run, RunActionKind::Start, 0);
+    weigh(&mut run, DeviceRole::DoseScale, 150.0, 1_000);
+    assert_eq!(current(&run).as_deref(), Some("s_pour0001"));
+    weigh(&mut run, DeviceRole::CupScale, 100.0, 2_000);
+    assert_eq!(current(&run).as_deref(), Some("s_water001"));
 }

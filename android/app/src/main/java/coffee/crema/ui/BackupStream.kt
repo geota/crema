@@ -86,8 +86,6 @@ internal class StreamedBackup(
     val degraded: List<String>,
     /** Rows left out, of every kind, shots included. */
     val omitted: List<OmittedBackupRow>,
-    /** Linked shots left on this device until the active recipe closes; not backup gaps. */
-    val omittedActive: Int = 0,
     /** Photos that couldn't be read, so went without: bean id and why. */
     val photosSkipped: List<String> = emptyList(),
     /** Every shot the walk held, in its order, the ones left out too (#310 R1a). */
@@ -227,11 +225,14 @@ private fun walk(
     shotJson: (StoredShot) -> String,
 ): StreamedBackup {
     val lineOf = { shot: WalkRow ->
-        shot.row?.let { row ->
-            // A read that failed is outside the runCatching: it stops the backup rather than leave the row out.
+        // Native rows carry complete telemetry from the frozen portable cut;
+        // neither a later live detail read nor an Android projection is truth.
+        val raw = shot.nativeRaw ?: shot.row?.let { row ->
+            // A failed read stops the backup rather than leave a live row out.
             val whole = readWhole(shots::full, row)
-            runCatching { json.decodeFromString(ShotLine.serializer(), backupShotLine(shotJson(whole))) }.getOrNull()
+            runCatching { shotJson(whole) }.getOrNull()
         }
+        raw?.let { runCatching { json.decodeFromString(ShotLine.serializer(), backupShotLine(it)) }.getOrNull() }
     }
     stop()
     // Pass 1: which shots the core can write, so the header counts them.
@@ -341,7 +342,6 @@ private fun walk(
         contentHash = hash.digest().joinToString("") { "%02x".format(it) },
         degraded = degraded,
         omitted = prelude.omitted + omitted,
-        omittedActive = shots.omittedActive,
         photosSkipped = photosSkipped,
         shotIds = ids,
         mark = mark,

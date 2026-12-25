@@ -64,6 +64,9 @@ class RestoreEngineTest {
         visualizerPrefs = DEFAULT_VISUALIZER_SYNC_PREFS,
         totalLitres = 5.0,
         addedBeans = emptyList(),
+        deletedShots = emptyList(),
+        deletedShotsUnavailable = false,
+        recipeRunOpen = false,
     )
 
     /** The core's Android backup fixture: a bean, a roaster, a shot, a profile, settings. */
@@ -95,9 +98,13 @@ class RestoreEngineTest {
             return true
         }
         override suspend fun applyProfiles(plan: RestorePlan, records: RestoreRecords) = true.also { calls += "profiles" }
+        var shotsRefusal: String? = null
+        var shotsRefused: String? = null
+        override suspend fun shotsRefusal(plan: RestorePlan, records: RestoreRecords) = shotsRefusal
         override suspend fun applyShots(plan: RestorePlan, records: RestoreRecords): Int? = 0.also {
             calls += "shots"
             if (paused > 0) pausedAt += "shots"
+            shotsRefused?.let { throw RestoreRefusal(it) }
         }
         override suspend fun applyDeletedShots(plan: RestorePlan, records: RestoreRecords) = ledgerOk.also { calls += "ledger" }
         override suspend fun applySingletons(plan: RestorePlan, records: RestoreRecords) = singletonResult.also { calls += "settings" }
@@ -159,6 +166,61 @@ class RestoreEngineTest {
         assertTrue("The deleted-shots list wasn't fully restored." in outcomeMessage(out), outcomeMessage(out))
     }
 
+    /** #1013: a ledger that couldn't be read can't keep deleted shots out, so
+     *  Merge is refused, in words; Replace still runs. */
+    @Test
+    fun aMergeIsRefusedWhileTheDeletedShotsLedgerCantBeRead() = runBlocking<Unit> {
+        val sink = FakeSink(local(beans = listOf(BEAN)).copy(deletedShotsUnavailable = true))
+        val e = engine(sink)
+        val p = prepared()
+        for (revive in listOf(false, true)) {
+            val plan = e.plan(p, RestoreKind.MERGE, reviveDeleted = revive)
+            assertEquals(coffee.crema.core.Verdict.Refused, plan.verdict)
+            assertEquals(coffee.crema.core.PlanCode.DeletedShotsUnavailable, plan.refusals.first().code)
+            assertEquals(
+                "Couldn't read the list of shots deleted on this device, so Merge could bring them back. Nothing was changed. Replace still works.",
+                refusalMessage(plan),
+            )
+        }
+        val replace = planFor(p, RestoreKind.REPLACE, sink.state, json)
+        assertTrue(replace.refusals.none { it.code == coffee.crema.core.PlanCode.DeletedShotsUnavailable }, "${replace.refusals}")
+        assertEquals(listOf("shot:android-1"), replace.shots.add)
+    }
+
+    /** #956: Merge leaves out a shot deleted here whose row is gone, known by
+     *  the deleted-shots ledger's entry for its id (#1013), in Beans import's
+     *  words; Replace restores it. */
+    @Test
+    fun aMergeLeavesOutAShotOnTheDeletedShotsLedgerAndSaysSo() = runBlocking<Unit> {
+        // The fixture's shot, by its id; and the same second on another shot's
+        // entry, which mustn't leave it out.
+        val gone = coffee.crema.core.DeletedShot(
+            completedAt = 1_790_000_000_000, beanName = "halo hambela", deletedAt = 1_790_000_500_000, shotId = "shot:android-1",
+        )
+        val other = coffee.crema.core.DeletedShot(
+            completedAt = 1_790_000_000_400, beanName = "halo hambela", deletedAt = 1_790_000_500_000, shotId = "shot:android-9",
+        )
+        assertEquals(
+            listOf("shot:android-1"),
+            engine(FakeSink(local(beans = listOf(BEAN)).copy(deletedShots = listOf(other)))).plan(prepared(), RestoreKind.MERGE).shots.add,
+        )
+        val sink = FakeSink(local(beans = listOf(BEAN)).copy(deletedShots = listOf(gone)))
+        val e = engine(sink)
+        val p = prepared()
+        val plan = e.plan(p, RestoreKind.MERGE)
+        assertEquals(listOf("shot:android-1"), plan.shots.deletedLeftOut)
+        assertTrue(plan.shots.add.isEmpty(), "${plan.shots}")
+        assertTrue("1 deleted shot left out." in confirmText(plan).second, confirmText(plan).second)
+        val out = assertIs<RestoreOutcome.Done>(e.run(p, RestoreKind.MERGE, records(p), expected = plan))
+        assertTrue("1 deleted shot left out." in outcomeMessage(out), outcomeMessage(out))
+        // Bringing back deleted shots is for tombstones; the ledger's stay out.
+        assertEquals(listOf("shot:android-1"), e.plan(p, RestoreKind.MERGE, reviveDeleted = true).shots.deletedLeftOut)
+        // Replace makes the device the backup.
+        val replace = planFor(p, RestoreKind.REPLACE, sink.state, json)
+        assertEquals(listOf("shot:android-1"), replace.shots.add)
+        assertTrue(replace.shots.deletedLeftOut.isEmpty())
+    }
+
     @Test
     fun aDeclinedFlowMergeFinishesTheRestoreButReportsTheKeptCalibration() = runBlocking<Unit> {
         val withLedger = backup.decodeToString().trimEnd('\n') + "\n" +
@@ -185,6 +247,32 @@ class RestoreEngineTest {
                 assertEquals(RestoreMarkerStore.PHASE_APPLYING, marker.read()?.phase)
             }
         }
+    }
+
+    /** #1262: shots step 7 can't write stop the run before step 1, and the message says why, not storage. */
+    @Test
+    fun shotsTheStoreCantTakeStopTheRunBeforeAnythingChanges() = runBlocking<Unit> {
+        val sink = FakeSink(local(beans = emptyList())).apply { shotsRefusal = "a recipe shot is still being saved" }
+        val e = engine(sink)
+        val p = prepared()
+        val out = assertIs<RestoreOutcome.Stopped>(e.run(p, RestoreKind.REPLACE, records(p), expected = e.plan(p, RestoreKind.REPLACE)))
+        assertEquals(emptyList(), sink.calls, "no step ran")
+        assertEquals(emptyList(), out.landed)
+        assertNull(marker.read(), "no marker: nothing to finish")
+        assertEquals("Restore stopped at shots: a recipe shot is still being saved. Nothing was changed.", outcomeMessage(out))
+    }
+
+    /** #1262: a step that refuses for a reason says it, with what landed, and doesn't blame storage. */
+    @Test
+    fun aStepThatRefusesSaysWhy() = runBlocking<Unit> {
+        val sink = FakeSink(local(beans = emptyList())).apply { shotsRefused = "the backup's copy of a recipe shot can't be read here (shot:x)" }
+        val e = engine(sink)
+        val p = prepared()
+        val out = assertIs<RestoreOutcome.Stopped>(e.run(p, RestoreKind.REPLACE, records(p), expected = e.plan(p, RestoreKind.REPLACE)))
+        assertEquals(RestoreStep.SHOTS, out.at)
+        val text = outcomeMessage(out)
+        assertTrue(text.startsWith("Restore stopped at shots: the backup's copy of a recipe shot can't be read here (shot:x)."), text)
+        assertTrue("storage" !in text, text)
     }
 
     @Test
@@ -234,8 +322,8 @@ class RestoreEngineTest {
     /** #680: the "Back up first" label is the core's, as web's. */
     @Test
     fun backUpFirstSaysWhereItGoes() {
-        assertEquals("Back up to Drive first", backUpFirstLabel(coffee.crema.core.BackupDestination.Drive))
-        assertEquals("Back up to a file first", backUpFirstLabel(coffee.crema.core.BackupDestination.File))
+        assertEquals("To Drive", backUpFirstLabel(coffee.crema.core.BackupDestination.Drive))
+        assertEquals("To a file", backUpFirstLabel(coffee.crema.core.BackupDestination.File))
     }
 
     @Test

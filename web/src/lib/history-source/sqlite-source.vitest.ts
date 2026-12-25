@@ -185,7 +185,6 @@ describe.runIf(historyWasmBuilt)('the SQLite source (#310 R1w)', () => {
 				await source.mergeRuns([records[0].replace('20', '30'), '{"id":"run:new","updatedAt":30}']);
 				await seed(port, details, [shot('s4')]);
 				await port.write({ kind: 'upsert', rows: [{ rowJson: JSON.stringify(rowOf({ ...linked, run: undefined }, summarize(linked))) }] });
-				expect(ex.omittedActive).toBe(0);
 				expect(await ex.runs!()).toEqual(records);
 				const one = await all(ex.pass());
 				expect(one.map((s) => s.id)).toEqual(['s3', 's2', 's1']);
@@ -398,6 +397,7 @@ describe.runIf(historyWasmBuilt)('the SQLite source (#310 R1w)', () => {
 			fill: [],
 			zeroDebit: [],
 			deletedHere: [],
+			deletedLeftOut: [],
 			revive: [],
 			notAdded: 0,
 			notRevived: [],

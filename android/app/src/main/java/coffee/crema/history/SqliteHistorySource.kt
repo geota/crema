@@ -1,7 +1,6 @@
 package coffee.crema.history
 
 import coffee.crema.core.HistoryChangeSet
-import coffee.crema.core.HistoryHeavy
 import coffee.crema.core.HistoryRole
 import coffee.crema.core.HistoryRowIn
 import coffee.crema.restore.NextShots
@@ -70,8 +69,8 @@ internal enum class SourceFault {
  * Every call that spans more than one store call (release, delete, a merge
  * batch, a wipe batch) runs under [lock]. A5's writers take it too, so no
  * write lands between a release's read of the held ids and their removal.
- * The `row_json` is P3a's ([HistoryTables.rowJson]), so a row reads back the
- * same from either store.
+ * A restore writes each row in the core's shape (#1262, [coreRow]); a row
+ * either shape holds reads back through [HistoryTables.decodeRow].
  */
 internal class SqliteHistorySource private constructor(
     private val db: HistoryDbBridge,
@@ -110,22 +109,21 @@ internal class SqliteHistorySource private constructor(
     private fun decode(rowJson: String): ShotRow? =
         runCatching { tables.decodeRow(rowJson).let { it.shot.toRow(it.summary ?: unknownSeriesSummary(it.shot)) } }.getOrNull()
 
-    private fun encode(row: ShotRow): String = tables.rowJson(row.light(), row.summary)
 
     // ── Export (S6) ──────────────────────────────────────────────────────────
 
     private val portable = db.now { it.info().role == HistoryRole.AUTHORITY }
 
     override fun openWalk(): ShotWalk {
-        val (token, rowCount, excluded) = lock.withLock {
+        val (token, rowCount) = lock.withLock {
             db.now { db ->
                 if (portable) {
                     val cut = db.portableExportBegin()
-                    Triple(cut.token, cut.count.toInt(), cut.omittedActive.toInt())
+                    cut.token to cut.count.toInt()
                 } else {
                     // The stage-1 index has no capture checkpoint and retains its old walk.
                     val walk = db.exportBegin()
-                    Triple(walk.token, walk.count.toInt(), 0)
+                    walk.token to walk.count.toInt()
                 }
             }.also { walks++ }
         }
@@ -133,7 +131,6 @@ internal class SqliteHistorySource private constructor(
             private var closed = false
 
             override val count: Int = rowCount
-            override val omittedActive: Int = excluded
 
             override fun exportRuns(): List<String> = lock.withLock {
                 val rows = ArrayList<String>()
@@ -150,8 +147,14 @@ internal class SqliteHistorySource private constructor(
                 rows
             }
 
+            override fun exportBags(): List<coffee.crema.beans.BagWeightSet>? =
+                if (!portable) null else db.now { it.portableExportBags(token) }?.map { it.toSet() }
+
             override fun next(n: Int): List<WalkRow> =
-                db.now { it.exportNext(token, n.toUInt()) }.map { WalkRow(it.id, decode(it.rowJson)) }
+                db.now { it.exportNext(token, n.toUInt()) }.map { row ->
+                    val native = runCatching { isNativeRow(row.rowJson) }.getOrDefault(false)
+                    WalkRow(row.id, decode(row.rowJson), row.rowJson.takeIf { native })
+                }
 
             override fun rewind() = db.now { it.exportRewind(token) }
 
@@ -268,7 +271,8 @@ internal class SqliteHistorySource private constructor(
 
     /** Step 7 on this store, from [beginSeq]: rows written after it are never in the wipe. */
     inner class Restore(val beginSeq: ULong) : ShotsRestore {
-        private val heavy = ConcurrentHashMap<String, HistoryHeavy>()
+        /** Each staged shot, whole as the backup gives it: its row is written in the core's shape (#1262). */
+        private val whole = ConcurrentHashMap<String, StoredShot>()
 
         override suspend fun rows(): List<ShotRow> = withContext(Dispatchers.IO) { allRows() }
 
@@ -276,20 +280,32 @@ internal class SqliteHistorySource private constructor(
 
         override fun rowFor(shot: StoredShot): ShotRow = details.rowFor(shot)
 
-        override suspend fun writeSeries(shots: List<StoredShot>): Int = withContext(Dispatchers.IO) { details.write(shots) }
+        /** The curve goes in the row, with the merge (#1262): nothing to write before it. */
+        override suspend fun writeSeries(shots: List<StoredShot>): Int = 0
 
         override suspend fun settle(next: (List<ShotRow>) -> NextShots): NextShots = next(rows())
 
         override fun stage(shot: StoredShot) {
-            // A backup row without a profile or brew series keeps the stored one (P3 spec §7, #419 N1).
-            heavy[shot.id] = HistoryHeavy(tables.profileJson(shot), tables.brewSeriesJson(shot))
+            // A backup row without a curve, a profile or a brew series keeps the stored one (P3 spec §7, #419 N1).
+            whole.merge(shot.id, shot) { old, new -> keepingStored(new, old) }
         }
 
         override suspend fun merge(rows: List<ShotRow>): Boolean = withContext(Dispatchers.IO) {
             try {
                 crash(SourceFault.BEFORE_MERGE_BATCH)
-                val batch = rows.map { HistoryRowIn(encode(it), heavy[it.id]) }
-                lock.withLock { db.now { it.restoreBatch(batch) } }
+                lock.withLock {
+                    val here = db.now { it.get(rows.map { r -> r.id }) }.associate { r -> r.id to parseRow(r.rowJson) }
+                    val batch = rows.map { row ->
+                        val stored = here[row.id]
+                        val before = stored?.let { st ->
+                            if (isNativeRow(st)) tables.decodeRow(st.toString()).shot
+                            else decode(st.toString())?.let(details::full)
+                        }
+                        val shot = whole[row.id]?.let { w -> row.joined(w) } ?: row.light()
+                        HistoryRowIn(coreRow(tables, stored?.takeIf { isNativeRow(it) }, keepingStored(shot, before)).raw, null)
+                    }
+                    db.now { it.restoreBatch(batch) }
+                }
                 true
             } catch (e: SimulatedCrash) {
                 throw e

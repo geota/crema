@@ -1,0 +1,552 @@
+package coffee.crema.ui
+
+import android.app.Application
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.lifecycle.ViewModelStore
+import coffee.crema.ble.proxy.Golden
+import coffee.crema.core.StartPolicy
+import coffee.crema.persist.SafeFile
+import coffee.crema.settings.ConfigSnapshot
+import coffee.crema.ui.RemoteFixture.Companion.P
+import coffee.crema.ui.RemoteFixture.Companion.PROFILE_P
+import coffee.crema.ui.RemoteFixture.Companion.S
+import coffee.crema.ui.phone.PhoneBrewScreen
+import coffee.crema.ui.screens.BrewScreen
+import coffee.crema.ui.theme.CremaTheme
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import org.junit.After
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import coffee.crema.core.RelaySteamStepSet
+import coffee.crema.core.SteamMilkStatus
+import coffee.crema.core.SteamMilkView
+import coffee.crema.core.SteamStepTime
+import coffee.crema.core.SteamStepView
+import coffee.crema.core.SteamTimeSource
+import coffee.crema.settings.SteamMilkSnapshot
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * The hub's recipes on a remote (#859; designs/recipes picker.html and
+ * runner.html, Remote): a real remote against a test hub, whose fields are the
+ * core's own golden. Brew lists the hub's recipes and never this device's,
+ * picks by id, shows the hub's run and sends its taps there (#860).
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(application = Application::class, sdk = [35], qualifiers = "w1280dp-h800dp-land")
+class RemoteRecipesTest {
+    @get:Rule val compose = createComposeRule()
+    private val store = ViewModelStore()
+    private val fixture = RemoteFixture(store)
+
+    @Before fun open() = SafeFile.openAllForTest()
+
+    @After fun close() {
+        VmHarness.end(store)
+        fixture.kill()
+    }
+
+    private val hub = "Kitchen tablet"
+    private val fields = coreJson.parseToJsonElement(Golden.require("config-snapshot/recipe-fields.json")).jsonObject
+
+    /** The hub's run from the golden in [phase], on step [current] (null: none). */
+    private fun hubRun(phase: String, current: String?): JsonElement {
+        val run = fields.getValue("recipeRun").jsonObject
+        val steps = run.getValue("steps").jsonArray.map { JsonObject(it.jsonObject + ("status" to JsonPrimitive(if (it.jsonObject["id"] == JsonPrimitive(current)) "current" else "pending"))) }
+        return JsonObject(run + mapOf("phase" to JsonPrimitive(phase), "current" to JsonPrimitive(current), "steps" to kotlinx.serialization.json.JsonArray(steps)))
+    }
+
+    private fun snapshot(run: JsonElement? = null, lock: JsonElement? = null, policy: StartPolicy? = StartPolicy.AppStart, taps: Boolean? = true): ConfigSnapshot =
+        S.copy(recipeMenu = fields["recipeMenu"], recipeRun = run, pickLock = lock, startPolicy = policy, recipeTaps = taps)
+
+    /** [run] with step [id]'s [status] and [actions] set as given. */
+    private fun withStep(run: JsonElement, id: String, status: String? = null, actions: Map<String, Boolean> = emptyMap()): JsonObject {
+        val o = run.jsonObject
+        val steps = o.getValue("steps").jsonArray.map { s ->
+            val step = s.jsonObject
+            if (step["id"] != JsonPrimitive(id)) return@map step
+            val a = JsonObject(step.getValue("actions").jsonObject + actions.mapValues { JsonPrimitive(it.value) })
+            JsonObject(step + ("actions" to a) + (status?.let { mapOf("status" to JsonPrimitive(it)) } ?: emptyMap()))
+        }
+        return JsonObject(o + ("steps" to kotlinx.serialization.json.JsonArray(steps)))
+    }
+
+    /** A remote whose own Brew has a built-in recipe picked from before it was paired. */
+    private fun remote(): Pair<MainViewModel, String> {
+        val own = coffee.crema.brew.BUILTIN_BREW_RECIPES.first().id
+        return fixture.start(own = P.copy(activeRecipeId = own)) to own
+    }
+
+    @Test
+    fun `a remote's pick goes to the hub, shows once the hub has it armed, and its own recipe waits`() {
+        val (vm, own) = remote()
+        fixture.push(snapshot())
+        assertEquals(listOf("recipe:white" to "1:00 › 18 → 36 g › 130 g milk"), vm.ui.value.hubRecipeRows().map { it.id to it.pickerMeta })
+        assertNull(vm.ui.value.manualRecipe(), "its own recipe isn't Brew's while paired")
+
+        assertTrue(vm.pickRecipe("recipe:white"))
+        VmHarness.idleUntil("the hub's answer") { VmHarness.ownState(vm).mirror?.pickedRecipe == "recipe:white" }
+        assertEquals("setActiveRecipe" to "recipe:white", fixture.handled.last())
+        assertNull(vm.ui.value.hubRunShown())
+        fixture.push(snapshot(hubRun("armed", null)))
+        assertEquals("recipe:white", vm.ui.value.hubRunShown()?.recipeId)
+
+        // A profile picked here leaves it.
+        vm.pickProfile(PROFILE_P)
+        VmHarness.idleUntil("the profile pick") { VmHarness.ownState(vm).mirror?.pickedRecipe == null }
+        assertNull(vm.ui.value.hubRunShown())
+
+        assertEquals(own, VmHarness.ownState(vm).activeRecipeId, "kept for when it is unpaired")
+        assertEquals(own, VmHarness.ownState(vm).copy(mirror = null).effective().manualRecipe()?.id)
+    }
+
+    @Test
+    fun `a refused pick says why and shows nothing`() {
+        val (vm, _) = remote()
+        fixture.push(snapshot())
+        fixture.dispatch = { _, _ -> Result.failure(IllegalStateException("That recipe isn\u2019t on $hub")) }
+        vm.pickRecipe("recipe:white")
+        VmHarness.idleUntil("the refusal") { vm.ui.value.userMessages.any { "isn\u2019t on $hub" in it } }
+        assertNull(VmHarness.ownState(vm).mirror?.pickedRecipe)
+    }
+
+    /** The next cup a hub arms by itself isn't this remote's to show: Coffee stays. */
+    @Test
+    fun `an armed run nobody picked here leaves Brew alone, and one in progress shows and locks`() {
+        val (vm, _) = remote()
+        fixture.push(snapshot(hubRun("armed", null)))
+        assertNull(vm.ui.value.hubRunShown())
+        assertNull(vm.ui.value.brewPickLock())
+
+        // Waiting for the machine between steps, with the core's gate open.
+        fixture.push(snapshot(hubRun("running", "s_steam001")))
+        assertEquals("s_steam001", vm.ui.value.hubRunShown()?.current)
+        assertTrue(assertNotNull(vm.ui.value.brewPickLock()).recipesLocked)
+        assertTrue(vm.ui.value.runHoldsSaver() && vm.ui.value.runHoldsScreen(), "its holds read the hub's run")
+        val before = fixture.handled.size
+        assertFalse(vm.pickRecipe("recipe:white"))
+        VmHarness.idle()
+        assertEquals(before, fixture.handled.size, "nothing is sent while locked")
+
+        fixture.push(snapshot(lock = fields["pickLock"]))
+        assertEquals("Finish the current brew first", vm.ui.value.brewPickLock()?.note)
+        assertNull(vm.ui.value.hubRunShown())
+        assertFalse(vm.ui.value.runHoldsScreen())
+    }
+
+    @Test
+    fun `the hub's run takes this remote's saver down once it is in progress, and not while armed`() {
+        val (vm, _) = remote()
+        fixture.push(snapshot())
+        edit(vm) { it.copy(saverVisible = true) }
+        fixture.push(snapshot(hubRun("armed", null)))
+        VmHarness.idle()
+        assertTrue(VmHarness.ownState(vm).saverVisible)
+        fixture.push(snapshot(hubRun("running", "s_steam001")))
+        VmHarness.idleUntil("the saver to go") { !VmHarness.ownState(vm).saverVisible }
+    }
+
+    @Test
+    fun `an older hub's remote has no recipes to offer`() {
+        val (vm, _) = remote()
+        fixture.push(S)
+        assertEquals(emptyList(), vm.ui.value.hubRecipeRows())
+        assertNull(vm.ui.value.hubRunShown())
+        assertNull(vm.ui.value.brewPickLock())
+    }
+
+    // ── The screens ──
+
+    /** The Steam card's step. Not from `vm.ui`: Main publishes that, a turn later when another thread just changed the state. */
+    private fun steamCup(vm: MainViewModel): CupSteam = assertNotNull(VmHarness.ownState(vm).effective().cupSteam())
+
+    private fun edit(vm: MainViewModel, f: (MainUiState) -> MainUiState) {
+        (MainViewModel::class.java.getDeclaredField("_ui").apply { isAccessible = true }.get(vm) as UiStore).update(f)
+        compose.waitForIdle()
+    }
+
+    private fun show(phone: Boolean, vm: MainViewModel) {
+        compose.setContent { CremaTheme { if (phone) PhoneBrewScreen(vm, onNav = {}, onConnect = {}) else BrewScreen(vm, onNav = {}, onConnect = {}) } }
+        compose.waitForIdle()
+    }
+
+    private fun clock() = compose.onNodeWithTag("recipe-run-clock").fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.Text].single().text
+
+    /** The last snapshot's run may be long over: its clock stands still, it keeps no screen on, and nothing says it goes on. */
+    @Test
+    fun `a lost link stops the run's clock, releases its holds and says what to do`() {
+        val (vm, _) = remote()
+        fixture.push(snapshot(hubRun("running", "s_steam001")))
+        show(phone = false, vm)
+        assertTrue(vm.ui.value.runHoldsSaver() && vm.ui.value.runHoldsScreen())
+        compose.onNodeWithTag("hub-run-main").assertExists()
+        val ticking = clock()
+        // sleep-ok: the run's clock reads the wall clock (System.currentTimeMillis): a second of it must pass
+        Thread.sleep(1_100)
+        compose.mainClock.advanceTimeBy(500)
+        compose.waitForIdle()
+        assertTrue(clock() != ticking, "it ticks while linked")
+
+        fixture.kill()
+        VmHarness.idleUntil("the remote to notice") { VmHarness.ownState(vm).mirror?.reconnecting == true }
+        compose.waitForIdle()
+        assertFalse(vm.ui.value.runHoldsSaver() || vm.ui.value.runHoldsScreen())
+        compose.onNodeWithText("$hub is making this.", substring = true, useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithText("To stop, use the DE1.", useUnmergedTree = true).assertExists()
+        compose.onNodeWithTag("hub-run-main").assertDoesNotExist()
+        compose.onNodeWithTag("recipe-act-skip").assertDoesNotExist()
+        val still = clock()
+        // sleep-ok: the wall clock moves a second, and the stopped clock must not follow it
+        Thread.sleep(1_100)
+        compose.mainClock.advanceTimeBy(500)
+        compose.waitForIdle()
+        assertEquals(still, clock())
+    }
+
+    private fun untilClock(what: String, done: () -> Boolean) = VmHarness.advanceUntil(what, stepMs = 250, timeoutMs = 20_000, done = done)
+
+    /** A remote watching the hub's run as the link goes, back on a relay that sends [config] on attach. */
+    private fun backAfterALostLink(config: String): MainViewModel {
+        fixture.peers = kotlinx.coroutines.flow.MutableStateFlow(emptyList())
+        val (vm, _) = remote()
+        fixture.push(snapshot(hubRun("running", "s_wait0001"), lock = fields["pickLock"]))
+        assertNotNull(vm.ui.value.hubRunShown())
+        fixture.hubConfig = config
+        fixture.restart()
+        VmHarness.idleUntil("the remote to notice") { VmHarness.ownState(vm).mirror?.reconnecting == true }
+        assertNotNull(vm.ui.value.hubRunShown(), "still shown, standing still")
+        untilClock("the reattach") { fixture.hub.remotes().isNotEmpty() && VmHarness.ownState(vm).mirror?.reconnecting == false }
+        return vm
+    }
+
+    @Test
+    fun `a restarted hub shows nothing of the old run before its first snapshot`() {
+        // Welcomed, and no snapshot yet.
+        val vm = backAfterALostLink(config = "")
+        assertEquals(emptyList(), vm.ui.value.hubRecipeRows())
+        assertNull(vm.ui.value.hubRunShown())
+        assertNull(vm.ui.value.brewPickLock())
+        assertFalse(vm.ui.value.runHoldsSaver() || vm.ui.value.runHoldsScreen())
+        // The new session's own run shows again.
+        fixture.push(snapshot(hubRun("running", "s_steam001")))
+        assertEquals("s_steam001", vm.ui.value.hubRunShown()?.current)
+    }
+
+    @Test
+    fun `a run that ended while the link was down is gone once it is back`() {
+        val vm = backAfterALostLink(coreJson.encodeToString(ConfigSnapshot.serializer(), snapshot().copy(rev = 0)))
+        VmHarness.idleUntil("the attach snapshot") { VmHarness.ownState(vm).mirror?.lastRev != null }
+        assertEquals(listOf("recipe:white"), vm.ui.value.hubRecipeRows().map { it.id })
+        assertNull(vm.ui.value.hubRunShown())
+        assertNull(vm.ui.value.brewPickLock())
+    }
+
+    private fun picksFromTheHub(phone: Boolean) {
+        val (vm, own) = remote()
+        val ownName = coffee.crema.brew.BUILTIN_BREW_RECIPES.first { it.id == own }.name
+        fixture.push(snapshot())
+        show(phone, vm)
+        compose.onNodeWithText(ownName, substring = true, useUnmergedTree = true).assertDoesNotExist()
+        compose.onNode(hasText(assertNotNull(vm.ui.value.activeProfile()).name) and hasClickAction()).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("picker-remote", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("Recipes · on $hub", ignoreCase = true, useUnmergedTree = true).assertExists()
+        compose.onNodeWithText(ownName, substring = true, useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithText("Example white", useUnmergedTree = true).performClick()
+        VmHarness.idleUntil("the pick at the hub") { ("setActiveRecipe" to "recipe:white") in fixture.handled }
+    }
+
+    /** The run's taps the hub was sent, each with how long ago it was made on the hub's clock. */
+    private fun taps(): List<Triple<String, String, Long>> = fixture.handled.toList()
+        .filter { it.first == "recipeStep" || it.first == "endRecipe" }
+        .map { (method, args) -> Triple(method, args.substringBeforeLast(','), android.os.SystemClock.elapsedRealtime() - args.substringAfterLast(',').toLong()) }
+
+    /** Tap [tag] and check the hub gets [method] with [args], made just now on the hub's clock. */
+    private fun tap(tag: String, method: String, args: String) {
+        val before = taps().size
+        compose.onNodeWithTag(tag).performClick()
+        VmHarness.idleUntil("$method at the hub") { taps().size > before }
+        val (m, a, age) = taps().last()
+        assertEquals(method to args, m to a)
+        assertTrue(age in 0..2_000, "tapped $age ms ago")
+        VmHarness.idleUntil("the answer") { VmHarness.ownState(fixture.vm).mirror?.recipeTapping == false }
+        compose.waitForIdle()
+    }
+
+    private fun tapsGoToTheHub(phone: Boolean) {
+        val (vm, _) = remote()
+        val runId = "run:two"
+        fixture.push(snapshot(hubRun("running", "s_wait0001")))
+        show(phone, vm)
+        compose.onNodeWithText("$hub is making this. Taps here go to it.", useUnmergedTree = true).assertExists()
+        // A remote can't pause: that has no wire form.
+        compose.onNodeWithTag("recipe-act-pause").assertDoesNotExist()
+        tap("recipe-act-next", "recipeStep", "$runId,s_wait0001,next")
+        tap("recipe-act-skip", "recipeStep", "$runId,s_wait0001,skip")
+        tap("hub-run-main", "endRecipe", "$runId,s_wait0001")
+
+        // A machine step: its own flow, named, and never a plain start.
+        fixture.push(snapshot(hubRun("running", "s_steam001")))
+        compose.waitForIdle()
+        compose.onNodeWithText("Start steam", useUnmergedTree = true).assertExists()
+        tap("hub-run-main", "recipeStep", "$runId,s_steam001,startMachine")
+        assertTrue(fixture.handled.none { it.first == "machineState" || it.first == "startShot" }, "${fixture.handled}")
+
+        // Only the group head starts it: the button to press there, and Skip stays here.
+        fixture.push(snapshot(hubRun("running", "s_steam001"), policy = StartPolicy.GroupHeadOnly))
+        compose.waitForIdle()
+        compose.onNodeWithTag("hub-run-main").assertDoesNotExist()
+        compose.onNodeWithText("Press Steam on the group head", useUnmergedTree = true).assertExists()
+
+        // Not known to start from the app: the hub would refuse it, so it isn't offered.
+        fixture.push(snapshot(hubRun("running", "s_steam001"), policy = StartPolicy.Unknown))
+        compose.waitForIdle()
+        compose.onNodeWithTag("hub-run-main").assertDoesNotExist()
+        compose.onNodeWithText("Start Steam on $hub", useUnmergedTree = true).assertExists()
+
+        // No time from the hub yet: no tap could say when it was made.
+        fixture.push(snapshot(hubRun("running", "s_steam001")))
+        compose.waitForIdle()
+        compose.onNodeWithTag("hub-run-main").assertExists()
+        edit(vm) { it.copy(multiDevice = it.multiDevice.copy(hubClockKnown = false)) }
+        compose.onNodeWithTag("hub-run-main").assertDoesNotExist()
+        compose.onNodeWithTag("recipe-act-skip").assertDoesNotExist()
+        compose.onNodeWithText("Taps here go to it.", substring = true, useUnmergedTree = true).assertDoesNotExist()
+        edit(vm) { it.copy(multiDevice = it.multiDevice.copy(hubClockKnown = true)) }
+
+        // Refused there: why, and nothing is left waiting.
+        fixture.dispatch = { _, _ -> Result.failure(IllegalStateException("That has already moved on")) }
+        compose.onNodeWithTag("hub-run-main").performClick()
+        VmHarness.idleUntil("the refusal") { vm.ui.value.userMessages.any { it == "That has already moved on" } }
+        VmHarness.idleUntil("the buttons back") { VmHarness.ownState(vm).mirror?.recipeTapping == false }
+    }
+
+    /** Armed, a recipe that begins with its shot only begins from here: the shot is the next tap, whoever may start it. */
+    @Test
+    fun `an armed recipe begins with a start that asks the machine for nothing`() {
+        val (vm, _) = remote()
+        fixture.push(snapshot())
+        assertTrue(vm.pickRecipe("recipe:white"))
+        VmHarness.idleUntil("the hub's answer") { VmHarness.ownState(vm).mirror?.pickedRecipe == "recipe:white" }
+        val run = hubRun("armed", null).jsonObject
+        val shotFirst = run.getValue("steps").jsonArray.filter { it.jsonObject["kind"] != JsonPrimitive("wait") }
+        assertEquals(JsonPrimitive("shot"), shotFirst.first().jsonObject["kind"])
+        val armed = JsonObject(run + ("steps" to kotlinx.serialization.json.JsonArray(shotFirst)))
+        fixture.push(snapshot(armed))
+        show(phone = false, vm)
+        for (policy in StartPolicy.entries) {
+            fixture.push(snapshot(armed, policy = policy))
+            compose.waitForIdle()
+            tap("hub-run-main", "recipeStep", "run:two,s_shot0001,start")
+        }
+    }
+
+    /** A hub from before #860 sends its run but takes no tap on it: a clock alone offers nothing. */
+    @Test
+    fun `a hub that doesn't say it takes taps gets none`() {
+        val (vm, _) = remote()
+        fixture.push(snapshot(hubRun("running", "s_wait0001"), taps = null))
+        show(phone = false, vm)
+        assertTrue(VmHarness.ownState(vm).multiDevice.hubClockKnown, "its clock is known")
+        compose.onNodeWithTag("recipe-act-next").assertDoesNotExist()
+        compose.onNodeWithTag("hub-run-main").assertDoesNotExist()
+        compose.onNodeWithText("Taps here go to it.", substring = true, useUnmergedTree = true).assertDoesNotExist()
+        fixture.push(snapshot(hubRun("running", "s_wait0001")))
+        compose.waitForIdle()
+        compose.onNodeWithTag("recipe-act-next").assertExists()
+    }
+
+    /** Armed, Start names the step the hub would begin on: its first that runs, not the first listed. */
+    @Test
+    fun `an armed start names the hub's first step that runs`() {
+        val (vm, _) = remote()
+        fixture.push(snapshot())
+        assertTrue(vm.pickRecipe("recipe:white"))
+        VmHarness.idleUntil("the hub's answer") { VmHarness.ownState(vm).mirror?.pickedRecipe == "recipe:white" }
+        val armed = JsonObject(withStep(hubRun("armed", "s_shot0001"), "s_wait0001", status = "skipped"))
+        fixture.push(snapshot(armed))
+        show(phone = false, vm)
+        tap("hub-run-main", "recipeStep", "run:two,s_shot0001,start")
+    }
+
+    /** Paused on a machine step, the hub refuses its flow until it resumes there: no Start here. */
+    @Test
+    fun `a paused run offers no machine start`() {
+        val (vm, _) = remote()
+        fixture.push(snapshot(hubRun("paused", "s_steam001")))
+        show(phone = false, vm)
+        compose.onNodeWithTag("hub-run-main").assertDoesNotExist()
+        compose.onNodeWithText("Start steam", useUnmergedTree = true).assertDoesNotExist()
+        fixture.push(snapshot(hubRun("running", "s_steam001")))
+        compose.waitForIdle()
+        compose.onNodeWithTag("hub-run-main").assertExists()
+    }
+
+    /** A remote's Redo is for the step it shows, one whose flow was lost: the done step before is the hub's own. */
+    @Test
+    fun `redo is offered only on a lost step`() {
+        val (vm, _) = remote()
+        val redo = mapOf("redo" to true)
+        fixture.push(snapshot(withStep(hubRun("running", "s_steam001"), "s_steam001", actions = redo)))
+        show(phone = false, vm)
+        compose.onNodeWithTag("recipe-act-redo").assertDoesNotExist()
+        fixture.push(snapshot(withStep(hubRun("running", "s_steam001"), "s_steam001", status = "unconfirmed", actions = redo)))
+        compose.waitForIdle()
+        tap("recipe-act-redo", "recipeStep", "run:two,s_steam001,redo")
+    }
+
+    /** The hub's Steam step on this remote's Steam card (#1207). */
+    private fun steaming(set: Float? = null, taps: Boolean? = true) = snapshot(hubRun("running", "s_wait0001")).copy(
+        steamStepTaps = taps,
+        steamMilk = SteamMilkSnapshot(
+            SteamMilkView(
+                status = SteamMilkStatus.Off,
+                step = SteamStepView("s_steam001", setMilkG = set, time = SteamStepTime(seconds = 28f, source = SteamTimeSource.Planned, finishC = 55f), onDe1 = true),
+            ),
+        ),
+    )
+
+    private fun setSteams() = fixture.handled.filter { it.first == "setSteamStep" }.map { it.second.substringBeforeLast(',') }
+
+    /** The Steam card sets the hub's cup, shows it at once, and never sends the own steam time. */
+    @Test
+    fun `the Steam card sets the hub's step for this cup`() {
+        val (vm, _) = remote()
+        fixture.push(steaming())
+        fun cup() = steamCup(vm)
+        val shown = { cup().step.setMilkG }
+        assertTrue(cup().gate.editable)
+        fixture.holdReplies = true
+        vm.setSteamStep(cup(), RelaySteamStepSet.MilkG(135u))
+        assertEquals(135f, shown(), "before the answer")
+        vm.setSteamStep(cup(), RelaySteamStepSet.MilkG(140u))
+        fixture.holdReplies = false
+        VmHarness.idleUntil("both at the hub") { setSteams().size == 2 }
+        assertEquals(listOf("run:two,s_steam001,135g", "run:two,s_steam001,140g"), setSteams())
+        VmHarness.idleUntil("answered") { VmHarness.ownState(vm).mirror?.steamStep?.answered == true }
+        assertEquals(140f, shown(), "until the hub's snapshot")
+        fixture.push(steaming(set = 140f))
+        assertNull(VmHarness.ownState(vm).mirror?.steamStep)
+        assertEquals(140f, shown())
+
+        // Refused: why, and the hub's value again.
+        fixture.refused += "setSteamStep"
+        vm.setSteamStep(cup(), null)
+        assertNull(shown())
+        VmHarness.idleUntil("the refusal") { vm.ui.value.userMessages.any { "refused by the hub" in it } && VmHarness.ownState(vm).mirror?.steamStep == null }
+        assertEquals(140f, shown())
+        assertTrue(fixture.handled.none { it.first.startsWith("setQcSteam") || it.first == "setSteamTime" }, "${fixture.handled}")
+    }
+
+    @Test
+    fun `an older hub's steam step is only shown`() {
+        val (vm, _) = remote()
+        fixture.push(steaming(taps = null))
+        val cup = steamCup(vm)
+        assertEquals("130 g milk", "${cup.detail.milkG?.toInt()} g milk")
+        assertFalse(cup.gate.editable, "read-only")
+    }
+
+    @Test
+    fun `a view-only remote's steam card is only shown`() {
+        fixture.viewOnly = true
+        val (vm, _) = remote()
+        fixture.push(steaming())
+        assertFalse(steamCup(vm).gate.editable)
+    }
+
+    /** A second tap waits for the first one's answer. */
+    @Test
+    fun `a tap still on its way isn't sent twice`() {
+        val (vm, _) = remote()
+        fixture.push(snapshot(hubRun("running", "s_wait0001")))
+        fixture.holdReplies = true
+        val at = assertNotNull(vm.ui.value.hubRunShown()).press
+        vm.hubRecipeAct(coffee.crema.core.RunActionKind.Next, at)
+        vm.hubRecipeAct(coffee.crema.core.RunActionKind.Next, at)
+        VmHarness.idleUntil("the tap at the hub") { taps().isNotEmpty() }
+        VmHarness.idle()
+        assertEquals(1, taps().size)
+        fixture.holdReplies = false
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun `the phone's taps go to the hub, for the step shown`() = tapsGoToTheHub(phone = true)
+
+    @Test
+    fun `the tablet's taps go to the hub, for the step shown`() = tapsGoToTheHub(phone = false)
+
+    /** A view-only remote: the same page, with nothing to tap. */
+    private fun showsTheHubsRun(phone: Boolean) {
+        fixture.viewOnly = true
+        val (vm, _) = remote()
+        fixture.push(snapshot(hubRun("running", "s_wait0001")))
+        show(phone, vm)
+        compose.onNodeWithText("$hub is making this.", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("On $hub", substring = true, useUnmergedTree = true).assertExists()
+        compose.onNodeWithTag("recipe-run-steps").assertExists()
+        for (action in listOf("skip", "next", "pause", "back")) compose.onNodeWithTag("recipe-act-$action").assertDoesNotExist()
+        compose.onNodeWithTag("recipe-main").assertDoesNotExist()
+        compose.onNodeWithTag("hub-run-main").assertDoesNotExist()
+        compose.onNodeWithText("Coffee").assertDoesNotExist()
+        compose.onNodeWithText("Go on at $hub", useUnmergedTree = true).assertExists()
+
+        // On a machine step, where to start it.
+        fixture.push(snapshot(hubRun("running", "s_steam001")))
+        fixture.push(snapshot(hubRun("running", "s_steam001"), policy = StartPolicy.GroupHeadOnly))
+        compose.waitForIdle()
+        compose.onNodeWithText("Press Steam on the group head", useUnmergedTree = true).assertExists()
+        fixture.push(snapshot(hubRun("running", "s_steam001"), policy = StartPolicy.AppStart))
+        compose.waitForIdle()
+        compose.onNodeWithText("Start Steam on $hub", useUnmergedTree = true).assertExists()
+
+        // Steaming already: nothing left to press.
+        edit(vm) { it.copy(machineStateName = coffee.crema.core.MachineState.Steam) }
+        compose.onNodeWithTag("hub-run-foot").assertDoesNotExist()
+        edit(vm) { it.copy(machineStateName = coffee.crema.core.MachineState.Idle) }
+
+        // A shot starting keeps the remote's Stop.
+        edit(vm) { it.copy(shotStarting = true) }
+        compose.onNodeWithTag("hub-run-foot").assertDoesNotExist()
+        compose.onNodeWithText("Stop", useUnmergedTree = true).assertExists()
+        edit(vm) { it.copy(shotStarting = false) }
+
+        // The run is over: Brew as before.
+        fixture.push(snapshot())
+        compose.waitForIdle()
+        compose.onNodeWithTag("hub-run").assertDoesNotExist()
+        compose.onNodeWithText("Coffee", useUnmergedTree = true).assertExists()
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun `the phone's picker lists the hub's recipes and sends the pick`() = picksFromTheHub(phone = true)
+
+    @Test
+    fun `the tablet's picker lists the hub's recipes and sends the pick`() = picksFromTheHub(phone = false)
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun `a view-only phone shows the hub's run with nothing to tap`() = showsTheHubsRun(phone = true)
+
+    @Test
+    fun `a view-only tablet shows the hub's run with nothing to tap`() = showsTheHubsRun(phone = false)
+}

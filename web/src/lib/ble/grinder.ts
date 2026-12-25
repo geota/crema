@@ -230,6 +230,7 @@ export class GrinderManager {
 		this.advertisedName = device.name;
 		this.services = [];
 		device.setReconnectTimeline('Grinder');
+		device.setConnectRole('accessory');
 		const current = () => this.device === device;
 		device.onDisconnected(() => {
 			if (!current()) return;
@@ -480,9 +481,12 @@ export class GrinderManager {
 	/**
 	 * Write the core's `WriteGrinder` bytes. The connect program writes the
 	 * handshake itself; this is for any later command the core sends, and
-	 * only while a driver is live on a connected link.
+	 * only while a driver is live on a connected link. An apply's frame
+	 * (`gate` given) goes only if `gate()` still holds when it reaches the
+	 * head of the queue (#1099 review); the caller gives one message's
+	 * frames one gate, which decides once.
 	 */
-	async writeGrinder(data: Uint8Array): Promise<void> {
+	async writeGrinder(data: Uint8Array, gate: (() => boolean) | null = null): Promise<void> {
 		const device = this.device;
 		const uuids = this.uuids;
 		if (device === null || uuids === null || !this.driverLive || device.connectionState !== 'connected') {
@@ -490,7 +494,13 @@ export class GrinderManager {
 			return;
 		}
 		try {
-			await device.write(uuids.service, uuids.write, data, uuids.write_with_response);
+			if (gate === null) {
+				await device.write(uuids.service, uuids.write, data, uuids.write_with_response);
+			} else if (
+				!(await device.writeIf(uuids.service, uuids.write, data, gate, undefined, uuids.write_with_response))
+			) {
+				return;
+			}
 		} catch (error) {
 			this.callbacks.onStatus(`Grinder write was rejected: ${describeError(error)}`);
 			return;

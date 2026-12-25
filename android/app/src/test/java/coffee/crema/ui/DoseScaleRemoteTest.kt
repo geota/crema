@@ -72,7 +72,7 @@ class DoseScaleRemoteTest {
 
         vm.switchToNormal()
         VmHarness.advance(MODE_SWITCH_SETTLE_MS)
-        VmHarness.idleUntil("the normal role") { vm.ui.value.proxyRole == "normal" }
+        VmHarness.idleUntil("the normal role") { vm.ui.value.multiDevice.proxyRole == "normal" }
         assertNotEquals(ScaleBleManager.State.IDLE, dose.state.value, "off the remote role it connects again")
     }
 
@@ -89,22 +89,27 @@ class DoseScaleRemoteTest {
 
         vm.switchToSecondary("127.0.0.1", endpoint.port)
         VmHarness.advance(MODE_SWITCH_SETTLE_MS)
-        VmHarness.idleUntil("the remote role") { vm.ui.value.proxyRole == "secondary" }
+        VmHarness.idleUntil("the remote role") { vm.ui.value.multiDevice.proxyRole == "secondary" }
         assertFalse(linkUp(dose.state.value), "dropped on entering the remote role: ${dose.state.value}")
         assertFalse(dose.autoReconnectEnabled)
         assertEquals(ADDRESS, vm.ui.value.doseScale.rememberedAddress)
     }
 
     @Test
-    fun `a dose scan gives up on its own`() {
+    fun `a dose scan keeps looking for the remembered scale`() {
         val vm = build("normal")
         val dose = doseScale(vm)
         vm.disconnectDoseScale()
         vm.connectDoseScale()
         VmHarness.idle()
         assertEquals(ScaleBleManager.State.SCANNING, dose.state.value)
-        VmHarness.advance(DoseScaleConnection.SCAN_TIMEOUT_MS + 100)
-        assertEquals(ScaleBleManager.State.DISCONNECTED, dose.state.value, "the scan stopped")
+        // It used to give up after 10 s and never look again; the want stays
+        // registered on the shared scan until the scale shows up (or the
+        // role is dropped), like the cup scale's.
+        VmHarness.advance(60_000)
+        assertEquals(ScaleBleManager.State.SCANNING, dose.state.value, "still looking")
+        vm.disconnectDoseScale()
+        VmHarness.idle()
         assertEquals(ScaleBleManager.State.DISCONNECTED, vm.ui.value.doseScale.link)
     }
 

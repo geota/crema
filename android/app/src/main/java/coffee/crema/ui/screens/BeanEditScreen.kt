@@ -263,7 +263,12 @@ fun BeanEditScreen(vm: MainViewModel, onBack: () -> Unit) {
     // Back, the back arrow and Cancel ask first when there are edits (#609).
     val confirmLeave = rememberConfirmLeave(dirty = dirty, onLeave = onBack)
 
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
     val save: () -> Unit = save@{
+        // A field still being typed (a grind's rpm, no Done yet) commits on
+        // losing focus: let it go first, so the draft read below has it, as
+        // web's blur does (#1099 review).
+        focusManager.clearFocus(force = true)
         // A row with no grind can't be saved: "Enter a grind or remove this row".
         grindsToFix = coffee.crema.beans.bagGrindsToFix(bean.copy(grinds = beanDraft().grinds)).toSet()
         if (grindsToFix.isNotEmpty()) return@save
@@ -425,6 +430,9 @@ fun BeanEditScreen(vm: MainViewModel, onBack: () -> Unit) {
                         onStage = vm::stageGrinderPick,
                         toFix = grindsToFix,
                     remoteNote = ui.remoteBagGrindsNote(),
+                    connectedRecordId = vm.connectedGrinderRecordId(),
+                    presetsFor = vm::grinderPresetsFor,
+                    liveFor = vm::grinderSettingsFor,
                     )
                     // Linked profile — auto-loads when this bean is activated on
                     // Brew/Beans (web BeanEditPage parity). "(missing profile)"

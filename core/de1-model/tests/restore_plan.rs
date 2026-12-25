@@ -108,6 +108,7 @@ fn manifest(b: &Backup) -> BackupManifest {
             .map(|(id, samples, pinned, at)| ManifestShot {
                 id: id.clone(),
                 bean_id: None,
+                bean_name: None,
                 has_samples: *samples,
                 completed_at: *at,
                 pinned: *pinned,

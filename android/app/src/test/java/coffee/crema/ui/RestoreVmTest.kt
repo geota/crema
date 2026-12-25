@@ -83,7 +83,7 @@ class RestoreVmTest {
         vm.startRestore(fixture.readBytes(), "fixture", MainViewModel.RestoreMode.MERGE)
         VmHarness.idleUntil("the restore") { vm.ui.value.userMessages.size > before }
         assertNull(vm.ui.value.restoreReport)
-        assertTrue(vm.ui.value.userMessages.last().startsWith("Restored 1 shot, 1 bean"), vm.ui.value.userMessages.last())
+        assertTrue(vm.ui.value.userMessages.last().startsWith("Restored 1 shot, 1 bag"), vm.ui.value.userMessages.last())
         assertTrue(VmHarness.rows(vm).any { it.id == "shot:android-1" })
         assertEquals(coffee.crema.restore.RestoreState.IDLE, vm.restoreState())
     }

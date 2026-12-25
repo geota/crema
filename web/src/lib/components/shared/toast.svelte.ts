@@ -79,12 +79,13 @@ function show(
 /**
  * Enqueue a toast. Errors linger a touch longer (and read as `role="alert"`),
  * since they often carry something the user needs to act on; info / success
- * are advisory and clear sooner.
+ * are advisory and clear sooner. Info and error return the toast's id, for
+ * {@link dismissToast}.
  */
 export const toast = {
-	info: (message: string, durationMs = 4000): void => void show(message, 'info', durationMs),
+	info: (message: string, durationMs = 4000): number => show(message, 'info', durationMs),
 	success: (message: string, durationMs = 4000): void => void show(message, 'success', durationMs),
-	error: (message: string, durationMs = 7000): void => void show(message, 'error', durationMs),
+	error: (message: string, durationMs = 7000): number => show(message, 'error', durationMs),
 	/** A toast with one action button (e.g. "Undo") — info unless `kind`
 	 *  says otherwise (an `error` reads as `role="alert"`); lingers longer
 	 *  so the user has time to react; the action runs, then dismisses.

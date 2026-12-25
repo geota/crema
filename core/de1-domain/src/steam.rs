@@ -132,6 +132,11 @@ pub struct SteamSample {
     pub pressure: f32,
     /// Steam heater temperature, °C.
     pub steam_temp: f32,
+    /// The milk probe's reading, °C, when one was fresh (de1app
+    /// `steam_milk_temperature`, `gui.tcl:3707-3709`; decaid
+    /// `SteamSnapshot.milkTemperature`). Milk-probes spec §3.6.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub milk_c: Option<f32>,
 }
 
 /// A completed steam session — its duration and recorded steam telemetry.
@@ -143,6 +148,10 @@ pub struct SteamRecord {
     pub steaming_duration: Duration,
     /// Every steam telemetry sample collected during the session, in order.
     pub samples: Vec<SteamSample>,
+    /// The milk probe's part, when a probe was selected (milk-probes spec
+    /// §3.6, [`crate::milk_stop::MilkStop::record`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub milk: Option<crate::milk_stop::MilkProbeRecord>,
 }
 
 impl SteamRecord {
@@ -209,12 +218,15 @@ struct SteamInProgress {
     steamed: Duration,
     /// When the current flowing span began, while steam flows.
     flowing_since: Option<Duration>,
+    /// The link dropped in this span, and nothing has been heard since.
+    lost_at: Option<Duration>,
 }
 
 impl SteamInProgress {
     /// Follow the substate: open a flowing span on entering a flowing
     /// substate, bank it on leaving one.
     fn on_substate(&mut self, substate: SubState, now: Duration) {
+        self.link_back(steam_is_flowing(substate));
         match (self.flowing_since, steam_is_flowing(substate)) {
             (None, true) => self.flowing_since = Some(now),
             (Some(since), false) => {
@@ -222,6 +234,18 @@ impl SteamInProgress {
                 self.flowing_since = None;
             }
             _ => {}
+        }
+    }
+
+    /// The first report after a dropped link. Steam still `flowing` ran
+    /// through the gap; otherwise the span ended somewhere in it, and only
+    /// what was seen counts, so a purge can't pass for a steam.
+    fn link_back(&mut self, flowing: bool) {
+        if let Some(lost) = self.lost_at.take()
+            && !flowing
+            && let Some(since) = self.flowing_since.take()
+        {
+            self.steamed += lost.saturating_sub(since);
         }
     }
 
@@ -258,6 +282,9 @@ pub struct SteamMonitor {
     eco_delay: Duration,
     /// Whether eco mode is enabled at all (the legacy `eco_steam` setting).
     eco_enabled: bool,
+    /// The milk probe's fresh reading, for the samples
+    /// ([`set_milk_c`](Self::set_milk_c)).
+    milk_c: Option<f32>,
 }
 
 impl Default for SteamMonitor {
@@ -276,6 +303,7 @@ impl SteamMonitor {
             last_steam: None,
             eco_delay: STEAM_ECO_DELAY,
             eco_enabled: false,
+            milk_c: None,
         }
     }
 
@@ -324,6 +352,16 @@ impl SteamMonitor {
     pub fn with_eco_delay(mut self, delay: Duration) -> SteamMonitor {
         self.eco_delay = delay;
         self
+    }
+
+    /// The DE1's link dropped at `now`: whether steam flowed through the gap
+    /// is known from the next report.
+    pub fn link_lost(&mut self, now: Duration) {
+        if let Some(session) = &mut self.session
+            && session.flowing_since.is_some()
+        {
+            session.lost_at.get_or_insert(now);
+        }
     }
 
     /// Whether a steam session is currently in progress.
@@ -379,11 +417,13 @@ impl SteamMonitor {
 
         // A session ends when the machine leaves the Steam state.
         if !in_steam && let Some(mut session) = self.session.take() {
+            session.link_back(false);
             let steaming_duration = session.steaming_elapsed(now);
             let record = SteamRecord {
                 duration: session.timer.finish(now).unwrap_or(Duration::ZERO),
                 steaming_duration,
                 samples: session.samples,
+                milk: None,
             };
             let clog = record.clog_analysis();
             events.push(SteamEvent::Completed(record));
@@ -425,9 +465,16 @@ impl SteamMonitor {
                 session.samples.push(SteamSample {
                     pressure: sample.group_pressure,
                     steam_temp: sample.steam_temp,
+                    milk_c: self.milk_c,
                 });
             }
         }
+    }
+
+    /// What the milk probe reads now (`None`: no probe, or no fresh reading):
+    /// the next samples carry it (milk-probes spec §3.6).
+    pub fn set_milk_c(&mut self, milk_c: Option<f32>) {
+        self.milk_c = milk_c;
     }
 
     /// Feed a periodic clock tick. Drives the eco-mode transition: when eco
@@ -563,6 +610,29 @@ mod tests {
         assert_eq!(record.duration, ms(12_000));
     }
 
+    /// A link that drops mid-steam: steam heard flowing again ran through
+    /// the gap; otherwise only what was seen counts, so a purge stays one.
+    #[test]
+    fn a_dropped_links_gap_counts_only_when_steam_still_flows_after_it() {
+        for (after, counted) in [
+            (state(MachineState::Idle, SubState::Ready), 2_000),
+            (state(MachineState::Steam, SubState::Puffing), 2_000),
+            (state(MachineState::Steam, SubState::Steaming), 30_000),
+        ] {
+            let mut monitor = SteamMonitor::new();
+            monitor.on_state_info(state(MachineState::Steam, SubState::Steaming), ms(0));
+            monitor.link_lost(ms(2_000));
+            monitor.link_lost(ms(9_000));
+            let mut done = monitor.on_state_info(after, ms(30_000));
+            if monitor.is_session_in_progress() {
+                let idle = state(MachineState::Idle, SubState::Ready);
+                done = monitor.on_state_info(idle, ms(30_000));
+            }
+            let record = completed_record(&done);
+            assert_eq!(record.steaming_duration, ms(counted), "{after:?}");
+        }
+    }
+
     #[test]
     fn warm_up_puffing_ending_and_unknown_substates_do_not_count() {
         for substate in [
@@ -656,9 +726,11 @@ mod tests {
                 SteamSample {
                     pressure,
                     steam_temp: temp,
+                    milk_c: None,
                 };
                 count
             ],
+            milk: None,
         }
     }
 
@@ -683,6 +755,7 @@ mod tests {
             SteamSample {
                 pressure: 2.0,
                 steam_temp: 150.0,
+                milk_c: None,
             };
             STEAM_CLOG_TRIM_SAMPLES
         ];
@@ -690,6 +763,7 @@ mod tests {
             SteamSample {
                 pressure: 12.0,
                 steam_temp: 150.0,
+                milk_c: None,
             };
             STEAM_OVER_PRESSURE_COUNT_TRIGGER + 1
         ]);
@@ -697,6 +771,7 @@ mod tests {
             duration: Duration::ZERO,
             steaming_duration: Duration::ZERO,
             samples,
+            milk: None,
         };
         assert_eq!(record.clog_analysis(), Some(SteamClogReason::OverPressure));
     }
@@ -708,6 +783,7 @@ mod tests {
             SteamSample {
                 pressure: 12.0,
                 steam_temp: 150.0,
+                milk_c: None,
             };
             STEAM_CLOG_TRIM_SAMPLES
         ];
@@ -715,6 +791,7 @@ mod tests {
             SteamSample {
                 pressure: 2.0,
                 steam_temp: 150.0,
+                milk_c: None,
             };
             40
         ]);
@@ -722,6 +799,7 @@ mod tests {
             duration: Duration::ZERO,
             steaming_duration: Duration::ZERO,
             samples,
+            milk: None,
         };
         assert_eq!(record.clog_analysis(), None);
     }
@@ -733,6 +811,7 @@ mod tests {
             SteamSample {
                 pressure: 2.0,
                 steam_temp: 150.0,
+                milk_c: None,
             };
             STEAM_CLOG_TRIM_SAMPLES
         ];
@@ -740,6 +819,7 @@ mod tests {
             SteamSample {
                 pressure: 12.0,
                 steam_temp: 150.0,
+                milk_c: None,
             };
             STEAM_OVER_PRESSURE_COUNT_TRIGGER
         ]);
@@ -747,6 +827,7 @@ mod tests {
             duration: Duration::ZERO,
             steaming_duration: Duration::ZERO,
             samples,
+            milk: None,
         };
         assert_eq!(record.clog_analysis(), None);
     }
@@ -757,6 +838,7 @@ mod tests {
             SteamSample {
                 pressure: 2.0,
                 steam_temp: 150.0,
+                milk_c: None,
             };
             STEAM_CLOG_TRIM_SAMPLES
         ];
@@ -764,6 +846,7 @@ mod tests {
             SteamSample {
                 pressure: 2.0,
                 steam_temp: 200.0,
+                milk_c: None,
             };
             STEAM_OVER_TEMP_COUNT_TRIGGER + 1
         ]);
@@ -771,6 +854,7 @@ mod tests {
             duration: Duration::ZERO,
             steaming_duration: Duration::ZERO,
             samples,
+            milk: None,
         };
         assert_eq!(
             record.clog_analysis(),

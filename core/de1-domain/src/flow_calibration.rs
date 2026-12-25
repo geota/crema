@@ -721,18 +721,17 @@ pub struct PendingBatch {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(rename_all = "camelCase", from = "StoredMachineLedger")]
 struct MachineLedger {
     /// Newest last, at most [`LEDGER_ROWS_PER_MACHINE`]. Read row by row: a
     /// row this build can't read (a newer rejection reason or beverage type,
     /// after a downgrade) is skipped, never the whole ledger.
-    #[serde(deserialize_with = "readable_rows")]
     rows: Vec<LedgerRow>,
     /// The next row's `seq`.
     next_seq: u64,
     /// Each profile's last check. Read entry by entry, as the rows are: a
-    /// check this build can't read is skipped, never the whole ledger (#697).
-    #[serde(deserialize_with = "readable_checks")]
+    /// check this build can't read is skipped, never the whole ledger (#697),
+    /// and its profile's stored rows are held out of batches (#970).
     checks: BTreeMap<String, ProfileCheck>,
     /// Per profile, the first `seq` a batch may take after a relearn.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -740,6 +739,44 @@ struct MachineLedger {
     /// The machine's write state (#674).
     #[serde(skip_serializing_if = "MachineControl::is_untouched")]
     control: MachineControl,
+}
+
+/// A machine's ledger as stored: the rows and checks are read entry by entry.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct StoredMachineLedger {
+    #[serde(deserialize_with = "readable_rows")]
+    rows: Vec<LedgerRow>,
+    next_seq: u64,
+    checks: BTreeMap<String, serde_json::Value>,
+    floors: BTreeMap<String, u64>,
+    control: MachineControl,
+}
+
+impl From<StoredMachineLedger> for MachineLedger {
+    /// A check this build can't read (a newer build's, after a downgrade) is
+    /// skipped. Without it, the profile's rows it covered would batch again
+    /// and could write the flow multiplier a second time, so a floor at the
+    /// next `seq` holds every stored row of that profile out of batches; the
+    /// next batch takes only shots made from now on (#970).
+    fn from(stored: StoredMachineLedger) -> Self {
+        let mut ledger = Self {
+            rows: stored.rows,
+            next_seq: stored.next_seq,
+            checks: BTreeMap::new(),
+            floors: stored.floors,
+            control: stored.control,
+        };
+        for (id, check) in stored.checks {
+            if let Ok(check) = serde_json::from_value(check) {
+                ledger.checks.insert(id, check);
+            } else {
+                // A floor is never past `next_seq`.
+                ledger.floors.insert(id, ledger.next_seq);
+            }
+        }
+        ledger
+    }
 }
 
 /// The rows of a ledger that read, skipping any that don't.
@@ -751,18 +788,6 @@ where
     Ok(raw
         .into_iter()
         .filter_map(|row| serde_json::from_value(row).ok())
-        .collect())
-}
-
-/// The checks of a ledger that read, skipping any that don't.
-fn readable_checks<'de, D>(deserializer: D) -> Result<BTreeMap<String, ProfileCheck>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let raw = BTreeMap::<String, serde_json::Value>::deserialize(deserializer)?;
-    Ok(raw
-        .into_iter()
-        .filter_map(|(id, check)| Some((id, serde_json::from_value(check).ok()?)))
         .collect())
 }
 
@@ -1002,6 +1027,14 @@ impl FlowCalibrationState {
         let ledger = self.machines.entry(serial.to_string()).or_default();
         ledger.checks.remove(profile_id);
         ledger.floors.insert(profile_id.to_owned(), ledger.next_seq);
+    }
+
+    /// The `seq` machine `serial`'s next row gets.
+    #[must_use]
+    pub fn next_seq(&self, serial: u32) -> u64 {
+        self.machines
+            .get(&serial.to_string())
+            .map_or(0, |ledger| ledger.next_seq)
     }
 
     /// Whether `profile_id` has an accepted row on machine `serial` (a
@@ -1642,6 +1675,35 @@ mod tests {
         assert_eq!(back.rows(9).len(), 2 * BATCH_SIZE);
         assert_eq!(back.last_check(9, "p"), state.last_check(9, "p"));
         assert_eq!(back.last_check(9, "q"), None);
+    }
+
+    /// #970: without q's check, q's stored rows would form a batch again and
+    /// could write the multiplier a second time. They are held out: q's next
+    /// batch takes only new shots. p, whose check read, is untouched.
+    #[test]
+    fn rows_an_unread_check_covered_never_batch_again() {
+        let mut state = FlowCalibrationState::default();
+        for p in ["p", "q"] {
+            for i in 0..BATCH_SIZE {
+                state.append(9, row(&format!("{p}{i}"), p, Some(1.0), Some(1.3)));
+            }
+        }
+        // One row of q's next batch, after the check.
+        state.append(9, row("q-next", "q", Some(1.0), Some(1.3)));
+        let mut blob: serde_json::Value = serde_json::from_str(&state.to_json()).unwrap();
+        blob["machines"]["9"]["checks"]["q"]["last"] = serde_json::json!("fromANewerBuild");
+        let (mut back, _) = FlowCalibrationState::load_json(Some(&blob.to_string()));
+        assert_eq!(back.pending_batch(9, "q").rows, 0, "q's stored rows held");
+        assert_eq!(back.pending_batch(9, "p"), state.pending_batch(9, "p"));
+        for i in 0..BATCH_SIZE - 1 {
+            let r = row(&format!("q-new{i}"), "q", Some(1.0), Some(1.3));
+            assert_eq!(back.append(9, r), None, "no batch from {} new rows", i + 1);
+        }
+        let r = row("q-last", "q", Some(1.0), Some(1.3));
+        assert!(back.append(9, r).is_some(), "a batch of new shots only");
+        // The hold is a floor: it survives a save and a load.
+        let (again, _) = FlowCalibrationState::load_json(Some(&back.to_json()));
+        assert_eq!(again, back);
     }
 
     /// #697: a restore's merge brings a backup's rows into a ledger that

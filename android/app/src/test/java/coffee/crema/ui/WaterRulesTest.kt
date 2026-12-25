@@ -47,7 +47,7 @@ class WaterRulesTest {
     @Test
     fun `water is counted only for espresso and hot water`() {
         val vm = VmHarness.build(store)
-        VmHarness.awaitPrefsLoaded(vm)
+        VmHarness.awaitStartupLoaded(vm)
         val bridge = VmHarness.bridge(vm)
         var clock = 1_000uL
         // Machine-state codes: Steam 5, Descale 10, SteamRinse 16, Clean 18,
@@ -62,7 +62,8 @@ class WaterRulesTest {
             if (counts) {
                 VmHarness.idleUntil("state $code counts", 5_000) { countedLitres(vm) > before }
             } else {
-                Thread.sleep(200) // the lane has applied it by now
+                // The lane runs in order: once a no-op queued now has run, it has applied them.
+                VmHarness.drainCoreLane(vm)
                 VmHarness.idle()
                 assertEquals(before, countedLitres(vm), "state $code")
             }

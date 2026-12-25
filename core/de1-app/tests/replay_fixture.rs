@@ -144,6 +144,7 @@ fn recorded_session_decodes_to_pinned_event_sequence() {
                 sample_count,
                 disposition,
                 ended_without_triggering_stop,
+                recipe_capture,
                 ..
             } => Event::ShotCompleted {
                 duration,
@@ -159,6 +160,7 @@ fn recorded_session_decodes_to_pinned_event_sequence() {
                 // no scale / no configured targets, so it's always `false`).
                 disposition,
                 ended_without_triggering_stop,
+                recipe_capture,
             },
             other => other,
         })
@@ -242,6 +244,8 @@ fn recorded_session_decodes_to_pinned_event_sequence() {
             // No scale / no configured targets in this capture — nothing was
             // armed, so nothing could have gone unstopped.
             ended_without_triggering_stop: false,
+            // No local recipe attribution: the ordinary take applies.
+            recipe_capture: None,
         },
         // The core's stop-target projection: this capture has no scale and
         // no configured targets, so it correctly reports "nothing will stop

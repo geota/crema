@@ -17,7 +17,13 @@
 //!
 //! **Merge only adds what's missing.** It never changes or removes what's
 //! here, whatever the timestamps say. The one exception is a curve: a row here
-//! with none takes the backup's ([`ShotPlan::fill`]). Replace makes the device
+//! with none takes the backup's ([`ShotPlan::fill`]). Nor does it bring back a
+//! shot deleted here: one with a tombstone is offered back
+//! ([`ShotPlan::deleted_here`]), and one the deleted-shots ledger proves was
+//! deleted is left out ([`ShotPlan::deleted_left_out`], #956): by its id, or
+//! for an older entry without one, its exact time and bag. A Merge of shots is
+//! refused when the ledger couldn't be read
+//! ([`PlanCode::DeletedShotsUnavailable`]). Replace makes the device
 //! match the backup for every store the backup carries, and leaves alone the
 //! stores it doesn't.
 //!
@@ -119,7 +125,9 @@ pub enum BackupLine {
     Grinder(Box<Grinder>),
     /// A container record (#668).
     Container(Box<Container>),
-    Recipe(Box<BrewRecipe>),
+    /// A recipe row, verbatim with `kind` removed, and its id: the old
+    /// `BrewRecipe` shape or the unified library's (recipes-unified §7.2).
+    Recipe(Box<serde_json::Value>, String),
     Method(Box<CustomBrewMethod>),
     /// A custom profile, verbatim with `kind` removed, and its id.
     Profile(serde_json::Value, String),
@@ -190,8 +198,9 @@ pub enum ParsedBackupLine {
     Container {
         container: Box<Container>,
     },
+    /// Either shape, verbatim: the store's load reads both (§7.2).
     Recipe {
-        recipe: Box<BrewRecipe>,
+        recipe: Box<serde_json::Value>,
     },
     BrewMethod {
         method: Box<CustomBrewMethod>,
@@ -249,7 +258,7 @@ pub fn parse_backup_line_parsed(line: &[u8]) -> ParsedBackupLine {
         Ok(BackupLine::Roaster(roaster)) => ParsedBackupLine::Roaster { roaster },
         Ok(BackupLine::Grinder(grinder)) => ParsedBackupLine::Grinder { grinder },
         Ok(BackupLine::Container(container)) => ParsedBackupLine::Container { container },
-        Ok(BackupLine::Recipe(recipe)) => ParsedBackupLine::Recipe { recipe },
+        Ok(BackupLine::Recipe(recipe, _)) => ParsedBackupLine::Recipe { recipe },
         Ok(BackupLine::Method(method)) => ParsedBackupLine::BrewMethod { method },
         Ok(BackupLine::Profile(profile, id)) => ParsedBackupLine::Profile { id, profile },
         Ok(BackupLine::Singleton(which, value)) => ParsedBackupLine::Singleton {
@@ -361,7 +370,21 @@ pub fn parse_backup_line(line: &[u8]) -> Result<BackupLine, LineError> {
             let id = read_run_id(raw)?;
             Ok(BackupLine::Run(raw.to_owned(), id))
         }
-        "bean" => Ok(BackupLine::Bean(Box::new(typed(row)?))),
+        // Grinder settings read leniently in the store; in a backup, a bag
+        // whose saved grinds hold a malformed one (a string rpm, a preset
+        // without an index) restores without its `grinds`, as a row from
+        // before #488 does: a Replace keeps the device's saved grinds on it
+        // (`beans_keep_grinds`), so a damaged copy never strips a saved
+        // value, and the rest of the backup still restores (#1099 review).
+        "bean" => {
+            let mut row = row;
+            if !crate::grinder_settings::bean_row_settings_well_formed(&row)
+                && let Some(map) = row.as_object_mut()
+            {
+                map.remove("grinds");
+            }
+            Ok(BackupLine::Bean(Box::new(typed(row)?)))
+        }
         "roaster" => Ok(BackupLine::Roaster(Box::new(typed(row)?))),
         "grinder" => crate::bean_coerce::coerce_grinder(&row)
             .map(|g| BackupLine::Grinder(Box::new(g)))
@@ -372,7 +395,19 @@ pub fn parse_backup_line(line: &[u8]) -> Result<BackupLine, LineError> {
         "container" => crate::container::coerce_container(&row)
             .map(|c| BackupLine::Container(Box::new(c)))
             .ok_or(LineError::BadRow),
-        "recipe" => Ok(BackupLine::Recipe(Box::new(typed(row)?))),
+        "recipe" => {
+            let mut row = row;
+            let id = row
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .filter(|id| !id.is_empty())
+                .ok_or(LineError::BadRow)?
+                .to_owned();
+            if let Some(map) = row.as_object_mut() {
+                map.remove("kind");
+            }
+            Ok(BackupLine::Recipe(Box::new(row), id))
+        }
         "brewMethod" => Ok(BackupLine::Method(Box::new(typed(row)?))),
         "profile" => {
             let mut row = row;
@@ -577,6 +612,10 @@ impl From<LineError> for LineIssue {
 pub struct ManifestShot {
     pub id: String,
     pub bean_id: Option<String>,
+    /// Its bag's name as the shot keeps it: with `completed_at`, how an
+    /// older deleted-shots ledger entry (one without an id) knows it (#956).
+    #[serde(default)]
+    pub bean_name: Option<String>,
     pub has_samples: bool,
     pub completed_at: u64,
     pub pinned: bool,
@@ -617,7 +656,8 @@ pub struct BackupManifest {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub runs: Vec<String>,
     /// Bean ids whose row has no `grinds` (written by an app from before
-    /// #488): a Replace keeps the device's saved grinds on them (review F7).
+    /// #488, or read without them because a grind's settings are malformed):
+    /// a Replace keeps the device's saved grinds on them (review F7).
     #[serde(default)]
     pub beans_without_grinds: Vec<String>,
     /// Bean ids whose row is a tombstone (`deletedAt` set: a bag deleted on
@@ -843,6 +883,7 @@ impl BackupScan {
                 if self.row(RowStore::Shots, &shot.id) {
                     self.manifest.shots.push(ManifestShot {
                         bean_id: shot.bean.as_ref().and_then(|b| b.bean_id.clone()),
+                        bean_name: shot.bean.as_ref().map(|b| b.name.clone()),
                         has_samples: !shot.record.samples.is_empty(),
                         completed_at: shot.completed_at,
                         pinned,
@@ -884,9 +925,9 @@ impl BackupScan {
                     self.manifest.containers.push(c.id);
                 }
             }
-            BackupLine::Recipe(r) => {
-                if self.row(RowStore::Recipes, &r.id) {
-                    self.manifest.recipes.push(r.id);
+            BackupLine::Recipe(_, id) => {
+                if self.row(RowStore::Recipes, &id) {
+                    self.manifest.recipes.push(id);
                 }
             }
             BackupLine::Method(m) => {
@@ -1005,8 +1046,9 @@ pub enum BackupRecord {
     Container {
         container: Box<Container>,
     },
+    /// Either shape, verbatim: the store's load reads both (§7.2).
     Recipe {
-        recipe: Box<BrewRecipe>,
+        recipe: Box<serde_json::Value>,
     },
     BrewMethod {
         method: Box<CustomBrewMethod>,
@@ -1078,8 +1120,8 @@ impl BackupImport {
             BackupLine::Container(container) => self
                 .fresh(RowStore::Containers, &container.id)
                 .then_some(BackupRecord::Container { container }),
-            BackupLine::Recipe(recipe) => (!is_builtin_recipe(&recipe.id)
-                && self.fresh(RowStore::Recipes, &recipe.id))
+            BackupLine::Recipe(recipe, id) => (!is_builtin_recipe(&id)
+                && self.fresh(RowStore::Recipes, &id))
             .then_some(BackupRecord::Recipe { recipe }),
             BackupLine::Method(method) => (is_custom_method_id(&method.id)
                 && self.fresh(RowStore::CustomMethods, &method.id))
@@ -1132,7 +1174,14 @@ pub fn import_backup_bytes(bytes: &[u8]) -> BackupImportPlan {
             BackupRecord::Roaster { roaster } => plan.roasters.push(*roaster),
             BackupRecord::Grinder { grinder } => plan.grinders.push(*grinder),
             BackupRecord::Container { container } => plan.containers.push(*container),
-            BackupRecord::Recipe { recipe } => plan.recipes.push(*recipe),
+            BackupRecord::Recipe { recipe } => {
+                // Typed for a shell still on `BrewRecipe`; every row, either
+                // shape, for one on the unified library.
+                if let Ok(r) = serde_json::from_value::<BrewRecipe>((*recipe).clone()) {
+                    plan.recipes.push(r);
+                }
+                plan.recipe_rows.push(*recipe);
+            }
             BackupRecord::BrewMethod { method } => plan.custom_methods.push(*method),
             BackupRecord::Profile { profile } => plan.profiles.push(profile),
             BackupRecord::Singleton { kind, value } => {
@@ -1272,6 +1321,17 @@ pub struct LocalState {
     /// marker. They don't count as here for `zero_debit`: a re-run after any
     /// prefix of the steps must end where a clean run does.
     pub added_beans: Vec<String>,
+    /// The device's deleted-shots ledger (#723, #956): Merge leaves out a
+    /// backup shot it proves was deleted ([`ShotPlan::deleted_left_out`]).
+    pub deleted_shots: Vec<crate::deleted_shots::DeletedShot>,
+    /// The ledger couldn't be read (#1013): `deleted_shots` may be missing
+    /// deletes, so a Merge that carries shots is refused rather than bring
+    /// them back. Replace still runs.
+    pub deleted_shots_unavailable: bool,
+    /// An unfinished local recipe run owns shots here (#1033 D): Replace
+    /// would wipe them under it, so it's refused until the run ends. Merge
+    /// deletes nothing and still runs.
+    pub recipe_run_open: bool,
 }
 
 impl LocalState {
@@ -1364,6 +1424,13 @@ pub enum PlanCode {
     /// The backup's flow calibration can't be read: this device keeps its
     /// own (#697). A warning, never a refusal.
     FlowCalibrationKept,
+    /// The device's deleted-shots ledger couldn't be read (#1013): a Merge
+    /// with shots could bring deleted ones back, so it's refused. Replace
+    /// still runs.
+    DeletedShotsUnavailable,
+    /// A local recipe run is still open (#1033 D): Replace is refused until
+    /// it ends. Merge still runs.
+    RecipeRunOpen,
 }
 
 /// One refusal or warning.
@@ -1454,6 +1521,11 @@ pub struct ShotPlan {
     pub zero_debit: Vec<String>,
     /// Rows the backup has that were deleted here: skipped, and offered back.
     pub deleted_here: Vec<String>,
+    /// Rows the backup has, not here, that the deleted-shots ledger proves
+    /// were deleted (#956): by id, or for an older entry without one, by exact
+    /// time and bag. Merge leaves them out and the report counts them, in
+    /// Beans import's words. Never offered back; Replace restores them.
+    pub deleted_left_out: Vec<String>,
     /// Rows here as tombstones that come back as the backup's row: on Replace,
     /// and on Merge with "bring back". Their tombstones are cancelled.
     pub revive: Vec<String>,
@@ -1800,6 +1872,12 @@ pub fn plan_restore(
     if local.machine_busy {
         refusals.push(PlanNote::new(PlanCode::MachineBusy));
     }
+    if replace && local.recipe_run_open {
+        refusals.push(PlanNote::new(PlanCode::RecipeRunOpen));
+    }
+    if !replace && local.deleted_shots_unavailable && !m.shots.is_empty() {
+        refusals.push(PlanNote::new(PlanCode::DeletedShotsUnavailable));
+    }
     let row_bad_lines = m.bad_lines.saturating_sub(u32::from(m.header_damaged));
     if m.header_damaged && !m.shots_export {
         let note = PlanNote::new(PlanCode::HeaderDamaged);
@@ -2030,6 +2108,46 @@ fn confirm_level(mode: RestoreMode, verdict: Verdict, shots: &ShotPlan) -> Confi
     }
 }
 
+/// The deleted-shots ledger as Merge reads it (#956, #1013).
+#[derive(Default)]
+struct MergeLedger<'a> {
+    ids: HashSet<&'a str>,
+    /// Entries without an id: exact completion ms and normalised bag.
+    older: HashSet<(i64, String)>,
+}
+
+impl<'a> MergeLedger<'a> {
+    fn of(entries: &'a [crate::deleted_shots::DeletedShot]) -> Self {
+        let mut ledger = Self::default();
+        for e in entries {
+            match e.shot_id.as_deref().filter(|id| !id.is_empty()) {
+                Some(id) => {
+                    ledger.ids.insert(id);
+                }
+                None => {
+                    ledger
+                        .older
+                        .insert((e.completed_at, normalised_bag(Some(&e.bean_name))));
+                }
+            }
+        }
+        ledger
+    }
+
+    fn proves_deleted(&self, shot: &ManifestShot) -> bool {
+        self.ids.contains(shot.id.as_str())
+            || i64::try_from(shot.completed_at).is_ok_and(|at| {
+                self.older
+                    .contains(&(at, normalised_bag(shot.bean_name.as_deref())))
+            })
+    }
+}
+
+/// A bag's name as the ledger keeps it: trimmed, lowercased, empty for none.
+fn normalised_bag(name: Option<&str>) -> String {
+    name.unwrap_or("").trim().to_lowercase()
+}
+
 fn shot_plan(
     m: &BackupManifest,
     local: &LocalState,
@@ -2050,6 +2168,14 @@ fn shot_plan(
     let mut plan = ShotPlan::default();
     let mut tombstones = TombstonePlan::default();
     let mut candidates: Vec<&ManifestShot> = Vec::new();
+    // Merge only: a shot deleted here whose row is gone, known by its id, or
+    // (an entry from before ids were kept) by its exact time and bag. Never
+    // the import's coarse key: another shot in the same second isn't it.
+    let ledger = if replace {
+        MergeLedger::default()
+    } else {
+        MergeLedger::of(&local.deleted_shots)
+    };
     for shot in &m.shots {
         match here.get(shot.id.as_str()) {
             Some(l) if l.deleted => {
@@ -2075,6 +2201,9 @@ fn shot_plan(
                 }
             }
             None if replace => plan.add.push(shot.id.clone()),
+            None if ledger.proves_deleted(shot) => {
+                plan.deleted_left_out.push(shot.id.clone());
+            }
             None => candidates.push(shot),
         }
     }

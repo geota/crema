@@ -3,7 +3,8 @@
  * already on Visualizer, until a PATCH carrying it lands.
  *
  * A PATCH sends only what is marked here: the journal body for `annotations`,
- * `barista` for a barista edit, and a tag list built from the server's own
+ * `barista` for a barista edit, the TDS and extraction for a change of either
+ * (#767: a pull doesn't bring them, so they go only when edited here), and a tag list built from the server's own
  * (`tags: { add, remove }`, so a change made on the website isn't undone). A
  * pull reads the marks too: it never fills a barista or merges tags into a row
  * whose edit hasn't landed. The set is the PATCH retry list, walked by the
@@ -30,6 +31,8 @@ export interface PendingEdit {
 	readonly annotations?: true;
 	/** The barista changed. */
 	readonly barista?: true;
+	/** The TDS or the extraction changed. */
+	readonly extraction?: true;
 	/** What a tag edit added and removed. */
 	readonly tags?: TagMarks;
 	/**
@@ -57,6 +60,7 @@ export interface PendingEdit {
 export type ShotEdit =
 	| 'annotations'
 	| 'barista'
+	| 'extraction'
 	| { readonly tags: { readonly before: readonly string[]; readonly after: readonly string[] } };
 
 type Edits = Record<string, PendingEdit>;
@@ -77,7 +81,12 @@ export function hasTagMarks(marks: TagMarks | undefined): marks is TagMarks {
 
 /** Whether `edit` still owes Visualizer anything. */
 function owes(edit: PendingEdit): boolean {
-	return edit.annotations === true || edit.barista === true || hasTagMarks(edit.tags);
+	return (
+		edit.annotations === true ||
+		edit.barista === true ||
+		edit.extraction === true ||
+		hasTagMarks(edit.tags)
+	);
 }
 
 function stored(): Edits {
@@ -130,6 +139,10 @@ export function markShotEdit(id: string, edit: ShotEdit): void {
 		put(id, { ...current, barista: true, nextAttemptAt: undefined, attempts: undefined });
 		return;
 	}
+	if (edit === 'extraction') {
+		put(id, { ...current, extraction: true, nextAttemptAt: undefined, attempts: undefined });
+		return;
+	}
 	const tags = JSON.parse(
 		wasmMarkTagEdit(
 			JSON.stringify(current.tags ?? {}),
@@ -138,6 +151,44 @@ export function markShotEdit(id: string, edit: ShotEdit): void {
 		)
 	) as TagMarks;
 	put(id, { ...current, tags, nextAttemptAt: undefined, attempts: undefined });
+}
+
+/**
+ * Record everything one shot detail Save changed on a shot already on
+ * Visualizer, in one write (X43): the annotations, the barista, the TDS and extraction, and the tags
+ * as stored before and as saved (the net change, through the core's
+ * `mark_tag_edit`, so a website tag edit is never undone). Call it before the
+ * row is saved, as {@link markShotEdit}.
+ */
+export function markShotEdits(
+	id: string,
+	edit: {
+		readonly annotations?: boolean;
+		readonly barista?: boolean;
+		readonly extraction?: boolean;
+		readonly tags?: { readonly before: readonly string[]; readonly after: readonly string[] } | null;
+	}
+): void {
+	if (!edit.annotations && !edit.barista && !edit.extraction && !edit.tags) return;
+	const current = pendingEdit(id) ?? {};
+	const tags = edit.tags
+		? (JSON.parse(
+				wasmMarkTagEdit(
+					JSON.stringify(current.tags ?? {}),
+					JSON.stringify(edit.tags.before),
+					JSON.stringify(edit.tags.after)
+				)
+			) as TagMarks)
+		: current.tags;
+	put(id, {
+		...current,
+		...(edit.annotations ? { annotations: true } : {}),
+		...(edit.barista ? { barista: true } : {}),
+		...(edit.extraction ? { extraction: true } : {}),
+		...(tags !== undefined ? { tags } : {}),
+		nextAttemptAt: undefined,
+		attempts: undefined
+	});
 }
 
 /** Replace `id`'s pending edit with `next` (dropped once it owes nothing). */

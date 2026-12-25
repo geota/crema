@@ -4,11 +4,12 @@ import java.io.ByteArrayOutputStream
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.filter
 
 /**
@@ -51,13 +52,30 @@ class FakeGrinder(
         override val address: String = "AA:BB:CC:DD:EE:01"
     }
 
-    override fun scan(matches: (name: String) -> Boolean): Flow<BleTransport.ScanMatch> = emptyFlow()
+    /** Another Motto, for a scan to find. */
+    object Other : BleTransport.DeviceHandle {
+        override val name: String = "BOOKOO MT80 5e6f7a8b"
+        override val address: String = "AA:BB:CC:DD:EE:02"
+    }
+
+    /** What a scan sees. */
+    val advertising = CopyOnWriteArrayList<BleTransport.DeviceHandle>()
+    /** The addresses connected to, in order. */
+    val connectedTo = CopyOnWriteArrayList<String>()
+
+    override fun scan(matches: (name: String) -> Boolean): Flow<BleTransport.ScanMatch> = flow {
+        while (true) {
+            for (h in advertising) h.name?.let { if (matches(it)) emit(BleTransport.ScanMatch(h, it)) }
+            delay(100)
+        }
+    }
     /** Whether a remembered address resolves without a scan (a real radio). */
     @Volatile var resolvesByAddress = true
     override fun resolveByAddress(address: String, name: String?): BleTransport.DeviceHandle? =
         if (resolvesByAddress && address == Handle.address) Handle else null
     override suspend fun connect(device: BleTransport.DeviceHandle) {
         connects++
+        connectedTo += device.address
         state.value = BleTransport.ConnState.CONNECTED
     }
     override suspend fun disconnect(device: BleTransport.DeviceHandle) {
@@ -120,6 +138,10 @@ class FakeGrinder(
         const val TX = "4d543830-0003-4b80-8f00-424f4f4b4f4f"
         const val SERIAL = "SN0000000MT12355"
         const val SSID = "BK-WIFI"
+        /** A setting write's success reply (official §8.1). */
+        fun ok(key: String, value: Int) =
+            """{"response":{"geneSetting":{"result":"success","data":{"$key":$value}}}}"""
+
         /** The answer to the preset export: no presets stored. */
         const val PRESETS_NONE = """{"response":{"grindPreset":{"result":"success","data":[]}}}"""
 
@@ -137,7 +159,7 @@ class FakeGrinder(
         fun base(release: Long = 103_111_020) =
             """{"broadcast":{"baseInfo":{"releaseVer":$release,"snCode":"$SERIAL","wifiName":"$SSID"}}}"""
 
-        fun period(state: String, total: Int, gap: Int = 480) =
-            """{"broadcast":{"periodInfo":{"feedingRpm":40,"bladeGap":$gap,"grindRpm":900,"humidity":30,"devState":"$state","netState":"CONNECTED","totalGrinds":$total,"cupDetect":true,"autoStop":true,"fastClean":true,"brightness":5,"standbySec":60,"selectPreset":-1}}}"""
+        fun period(state: String, total: Int, gap: Int = 480, rpm: Int = 900) =
+            """{"broadcast":{"periodInfo":{"feedingRpm":40,"bladeGap":$gap,"grindRpm":$rpm,"humidity":30,"devState":"$state","netState":"CONNECTED","totalGrinds":$total,"cupDetect":true,"autoStop":true,"fastClean":true,"brightness":5,"standbySec":60,"selectPreset":-1}}}"""
     }
 }

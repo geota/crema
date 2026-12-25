@@ -179,7 +179,8 @@ describe('the Grinder tab', () => {
 		const root = render();
 		click(root, 'Remove grinder');
 		await tick();
-		expect(getActiveDialog()?.options.title).toBe('Remove Garage Grinder?');
+		expect(getActiveDialog()?.options.title).toBe('Remove grinder?');
+		expect(getActiveDialog()?.options.message).toContain('“Garage Grinder” leaves Devices');
 		expect(lib.getGrinder(g.id)?.archivedAt ?? null, 'nothing archived before the answer').toBeNull();
 		await answer(false);
 		expect(lib.grinders.map((x) => x.id)).toEqual([g.id]);
@@ -465,14 +466,14 @@ describe('the Devices page tabs', () => {
 		const root = renderPage('http://localhost/scale?tab=grinder');
 		expect(button(root, 'Grinder 0').getAttribute('aria-pressed')).toBe('true');
 		expect(root.textContent).toContain('Your grinders');
-		expect(root.querySelector('.sc-hero')).toBeNull();
+		expect(root.querySelector('.sc-empty')).toBeNull();
 	});
 
 	it('opens on the Scale tab without it', () => {
 		const root = renderPage('http://localhost/scale');
 		expect(root.querySelector('.dv-tab[aria-pressed="true"]')?.textContent).toContain('Scale');
 		expect(root.textContent).not.toContain('Your grinders');
-		expect(root.querySelector('.sc-hero')).not.toBeNull();
+		expect(root.querySelector('.sc-empty')).not.toBeNull();
 	});
 });
 
@@ -496,7 +497,7 @@ describe('leaving the Grinder tab with a typed scale (REVIEW-515 follow-up 1, #4
 			title: 'Discard unsaved changes?',
 			message: 'Your edits haven’t been saved.',
 			confirmLabel: 'Discard',
-			cancelLabel: 'Cancel',
+			cancelLabel: 'Keep editing',
 			danger: false
 		});
 		await answer(true);

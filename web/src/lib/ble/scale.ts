@@ -426,6 +426,7 @@ export class ScaleManager {
 		this.device = device;
 		const name = this.#slot.name;
 		device.setReconnectTimeline(name);
+		device.setConnectRole(this.role === 'dose' ? 'accessory' : 'cup-scale');
 		// Each callback counts only while this is still the current device: a
 		// replaced device's late events must not touch the new link (the same
 		// rule as the DE1 manager; `disconnect` reports its own teardown).
@@ -615,7 +616,7 @@ export class ScaleManager {
 		// Reset the core's scale slice so a vanished scale leaves no stale
 		// weight + a reconnect starts clean (the same gap AND4 closed for
 		// Android's ScaleBleManager). Best-effort — never blocks the teardown.
-		await this.#clearSlot();
+		await this.#clearSlot().catch(() => undefined);
 		this.setState('disconnected');
 		this.callbacks.onStatus(`${this.#slot.name} disconnected`);
 	}

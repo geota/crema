@@ -192,6 +192,50 @@ fn a_bump_never_opens_the_gate() {
     assert_eq!(reason, StopReason::Volume, "no estimate from an empty cup");
 }
 
+/// #1080: a hand held still on the cup as the pour begins, on a 10 Hz scale
+/// that delivers its readings in bursts of five every 500 ms. Each burst
+/// lands within a few ms, so the flow estimate takes it as one reading, and
+/// the hand's 5 g step, judged across the 500 ms between bursts, is inside
+/// the band and reads as coffee. A few sparse readings long, the estimate
+/// carries the step for over a second; the cup gained nothing over the hold,
+/// so the gate stays shut, and the hand lifting inside a burst is a
+/// disturbance before the gate: blind, late, never early. Opened on the hand,
+/// the lift was a disturbance after it, and the estimate counted on from the
+/// hand's 5 g at 6 ml poured, far short of the target.
+#[test]
+fn a_hand_held_still_never_opens_the_gate() {
+    let mut core = espresso(36.0);
+    let mut pour = Pour::from(100, 30.0);
+    let mut stop = None;
+    while pour.t < 90_000 && stop.is_none() {
+        pour.t += 100;
+        let mut reasons = vec![];
+        let o = core.on_notification(Source::De1ShotSample, &sample((pour.t / 8) as u16), pour.t);
+        reasons.extend(stop_reasons(&o));
+        pour.poured_ml = pour.poured_ml.max(core.pour_ml());
+        if pour.t.is_multiple_of(500) {
+            for i in 0..5 {
+                let weighed = pour.t - 400 + i * 100;
+                let hand = if (1_100..=2_200).contains(&weighed) {
+                    5.0
+                } else {
+                    0.0
+                };
+                let o = core.on_notification(
+                    Source::ScaleWeight,
+                    &bookoo(pour.cup_g() + hand),
+                    pour.t + 1 + i,
+                );
+                reasons.extend(stop_reasons(&o));
+            }
+        }
+        reasons.extend(stop_reasons(&core.on_tick(pour.t + 10)));
+        stop = reasons.first().map(|r| (*r, pour.cup_g()));
+    }
+    ends_late(stop);
+    assert!(core.espresso_weight_blind(), "disturbed before the gate");
+}
+
 /// Mutation check 8: a passed limit doesn't rearm when the scale is lost
 /// after the gate; the estimate stops the shot near its target.
 #[test]
@@ -1653,5 +1697,64 @@ fn a_return_after_preinfusion_goes_the_late_way() {
         assert_eq!(reason, StopReason::Volume, "{pour_at}: a true {cup} g");
         assert!((57.0..=185.0).contains(&cup), "{pour_at}: a true {cup} g");
         assert_eq!(core.weight_stop_blocked_by(), Some("scale-lost"));
+    }
+}
+
+/// #1166 review: a scale that relinks quickly in hot water, now weighing
+/// every 100 ms where the old link weighed every 300 ms, then pausing for
+/// 900 ms near the stop. The new link's live readings after the pause aren't
+/// a backlog spaced at the old link's pace (which stopped it up to 1.2 g
+/// later): the weight leg tells the pace again from the new link's readings,
+/// and the stop comes where it does after an old link at the new pace.
+#[test]
+fn a_quick_relink_tells_the_scales_pace_again() {
+    let run = |old_pace: u64, pause_from: f32| {
+        let mut core = hot_water_core();
+        core.on_notification(Source::De1State, &[2, 0], 10);
+        core.on_notification(Source::ScaleWeight, &bookoo(0.0), 20);
+        core.on_notification(Source::De1State, &[6, 5], 100);
+        let (mut cup, mut t, mut relinked, mut pause) = (0.0_f32, 100_u64, None, None);
+        while t < 60_000 {
+            t += 100;
+            cup += 0.4;
+            let mut s = sample((t / 8) as u16);
+            s[4..6].copy_from_slice(&((4.0_f32 * 4096.0) as u16).to_be_bytes());
+            let mut reasons = stop_reasons(&core.on_notification(Source::De1ShotSample, &s, t));
+            if relinked.is_none() && cup >= pause_from - 1.3 {
+                core.disconnect_scale();
+                core.connect_scale("BOOKOO_SC", &[]);
+                relinked = Some(t);
+            }
+            let on = match relinked {
+                None => t % old_pace == 0,
+                Some(at) => {
+                    if pause.is_none() && t >= at + 300 && cup >= pause_from {
+                        pause = Some(t);
+                    }
+                    pause.is_none_or(|p| t >= p + 900)
+                }
+            };
+            if on {
+                let o = core.on_notification(Source::ScaleWeight, &bookoo(cup), t + 1);
+                reasons.extend(stop_reasons(&o));
+            }
+            reasons.extend(stop_reasons(&core.on_tick(t + 2)));
+            if let Some(reason) = reasons.first() {
+                return (*reason, cup);
+            }
+        }
+        panic!("no stop");
+    };
+    // Pauses from 10 g before the stop to just before it.
+    for tenth in 0..23_u8 {
+        let pause_from = 108.0 + f32::from(tenth) * 0.4;
+        let (reason, cup) = run(300, pause_from);
+        assert_eq!(reason, StopReason::Weight, "pause from {pause_from} g");
+        // As where the old link weighed at the new one's pace.
+        assert_eq!(
+            (reason, cup),
+            run(100, pause_from),
+            "pause from {pause_from} g"
+        );
     }
 }

@@ -25,6 +25,10 @@ interface CompanionGateway {
 
     /** Remove the association (best-effort). */
     fun disassociate(address: String, id: Int?)
+
+    /** Stop observing and remove every association, each by its own id:
+     *  [associations] keeps only one per address (best-effort). */
+    fun disassociateAll()
 }
 
 /** Upper-case MAC, the one form addresses are compared in. */

@@ -21,7 +21,8 @@ internal class TestHubServer private constructor(
     val trust: TestHubTrust,
     private val hub: RelayHub?,
     private val script: (suspend (FrameLink) -> Unit)?,
-    requestedPort: Int,
+    /** The port to listen on; null takes a [freeHubPort]. */
+    requestedPort: Int?,
 ) {
     /** Every frame the remote sent on an admitted session, as JSON, in order. */
     val received: MutableList<String> = CopyOnWriteArrayList()
@@ -41,7 +42,8 @@ internal class TestHubServer private constructor(
         trust = trust,
         serve = { l, peer -> serve(l, peer) },
     )
-    private val server = LanRelayServer(handler = { ws, address -> dials.incrementAndGet(); acceptor.accept(ws, address) }, requestedPort = requestedPort)
+    private val wantedPort = requestedPort ?: freeHubPort()
+    private val server = LanRelayServer(handler = { ws, address -> dials.incrementAndGet(); acceptor.accept(ws, address) }, requestedPort = wantedPort)
     var port: Int = 0
         private set
 
@@ -54,7 +56,7 @@ internal class TestHubServer private constructor(
     }
 
     private fun start(): TestHubServer {
-        port = runBlocking { server.start() }
+        port = runBlocking { server.startOnOwnPort(wantedPort) }
         return this
     }
 
@@ -85,7 +87,7 @@ internal class TestHubServer private constructor(
             controlHandler: suspend (method: String, args: String, originId: String?, originName: String?) -> Result<String?> =
                 { _, _, _, _ -> Result.success(null) },
             canControl: Boolean = true,
-            requestedPort: Int = 0,
+            requestedPort: Int? = null,
         ): Pair<TestHubServer, RelayHub> {
             val hub = RelayHub(
                 primaryName = name,
@@ -108,7 +110,7 @@ internal class TestHubServer private constructor(
             canControl: Boolean = true,
         ): TestHubServer {
             val trust = TestHubTrust(hubKeys, hubName = name).apply { pin(remote, canControl = canControl) }
-            return TestHubServer(hubKeys, trust, hub, null, 0).start()
+            return TestHubServer(hubKeys, trust, hub, null, null).start()
         }
 
         /** An endpoint whose admitted session the test drives through [script] (its [link]). */
@@ -120,7 +122,7 @@ internal class TestHubServer private constructor(
             script: suspend (FrameLink) -> Unit = { kotlinx.coroutines.awaitCancellation() },
         ): TestHubServer {
             val trust = TestHubTrust(hubKeys, hubName = name).apply { pin(remote, canControl = canControl) }
-            return TestHubServer(hubKeys, trust, null, script, 0).start()
+            return TestHubServer(hubKeys, trust, null, script, null).start()
         }
     }
 }

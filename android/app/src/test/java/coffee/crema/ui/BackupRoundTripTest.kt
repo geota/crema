@@ -89,6 +89,27 @@ class BackupRoundTripTest {
     }
 
     @Test
+    fun `the grinder apply switch rides the shared settings from either shell, on unless turned off`() {
+        fun settings(shell: String, on: Boolean?) = listOf(
+            line("crema-backup/v1"),
+            line("settings", buildJsonObject {
+                put("common", buildJsonObject { on?.let { put("grinderApplySettings", it) } })
+                put("_shell", shell)
+            }),
+        ).joinToString("\n")
+        fun restoredOver(shell: String, on: Boolean?) = AppPrefs(grinderApplySettings = on ?: false)
+            .withCommonSettings(parseBackupBytes(settings(shell, on).toByteArray(), json, 0L).common!!).grinderApplySettings
+        for (shell in listOf("android", "web")) {
+            assertEquals(true, restoredOver(shell, true), shell)
+            assertEquals(false, restoredOver(shell, false), shell)
+            // Unset (on when backed up, or a backup from before the switch) reads as on.
+            assertEquals(true, restoredOver(shell, null), shell)
+        }
+        assertEquals(null, AppPrefs().toCommonSettings().grinderApplySettings)
+        assertEquals(false, AppPrefs(grinderApplySettings = false).toCommonSettings().grinderApplySettings)
+    }
+
+    @Test
     fun `the scale-button map and its pill switch ride the shared settings both ways`() {
         val entry = coffee.crema.core.ButtonMapEntry(
             model = "Decent Scale", role = coffee.crema.core.ScaleRole.Cup, button = 2u.toUByte(), long = false,

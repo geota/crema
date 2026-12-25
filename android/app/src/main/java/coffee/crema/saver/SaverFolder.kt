@@ -54,17 +54,16 @@ internal sealed interface FolderListing {
 }
 
 private val IMAGE_MIMES = setOf("image/jpeg", "image/png", "image/webp", "image/heic", "image/heif")
-internal const val FOLDER_PHOTO_CAP = 500
-internal const val SAVER_CACHE_BYTES = 150L * 1024 * 1024
 private val newestFirst = compareByDescending<FolderPhoto> { it.modifiedAtMs }.thenBy { it.documentId }
 
-/** Read only the top-level image rows. Keep at most the newest 500 in memory,
+/** Read only the top-level image rows. Keep at most the newest
+ *  [folderPhotoCap] (the core's, 500) in memory,
  *  even for a large camera folder. The count includes the older photos. */
 internal fun folderPhotos(tree: Uri, cursor: Cursor, check: () -> Unit = {}): Pair<List<FolderPhoto>, Int> {
     val id = cursor.getColumnIndexOrThrow(Document.COLUMN_DOCUMENT_ID)
     val mime = cursor.getColumnIndexOrThrow(Document.COLUMN_MIME_TYPE)
     val modified = cursor.getColumnIndex(Document.COLUMN_LAST_MODIFIED)
-    val kept = PriorityQueue(FOLDER_PHOTO_CAP, newestFirst.reversed())
+    val kept = PriorityQueue(folderPhotoCap, newestFirst.reversed())
     var total = 0
     while (cursor.moveToNext()) {
         check()
@@ -72,7 +71,7 @@ internal fun folderPhotos(tree: Uri, cursor: Cursor, check: () -> Unit = {}): Pa
         val docId = cursor.getString(id) ?: continue
         total++
         val photo = FolderPhoto(tree, docId, if (modified < 0 || cursor.isNull(modified)) 0 else cursor.getLong(modified))
-        if (kept.size < FOLDER_PHOTO_CAP) kept.add(photo)
+        if (kept.size < folderPhotoCap) kept.add(photo)
         else if (newestFirst.compare(photo, kept.peek()) < 0) {
             kept.remove()
             kept.add(photo)
@@ -89,7 +88,7 @@ internal fun saverImageSize(width: Int, height: Int, screenLongEdge: Int): Pair<
 }
 
 /** Evict only our derived cache files, oldest access first; never source photos. */
-internal fun trimSaverCache(dir: File, cap: Long = SAVER_CACHE_BYTES) {
+internal fun trimSaverCache(dir: File, cap: Long = saverCacheBytes) {
     val entries = dir.listFiles { f -> f.isFile && f.name.endsWith(".webp") }.orEmpty().sortedBy { it.lastModified() }
     var bytes = entries.sumOf { it.length() }
     for (file in entries) {

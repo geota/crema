@@ -6,6 +6,7 @@ import {
 	PENDING_EDITS_KEY,
 	clearPendingEdits,
 	markShotEdit,
+	markShotEdits,
 	pendingEdit,
 	pendingEdits,
 	resetPendingEditsForTest,
@@ -46,6 +47,22 @@ describe('pending edits', () => {
 		expect(pendingEdit('x')?.tags).toEqual({ add: [], remove: ['b'] });
 		markShotEdit('x', { tags: { before: ['a'], after: ['a', 'B', 'c'] } });
 		expect(pendingEdit('x')?.tags).toEqual({ add: ['B', 'c'], remove: [] });
+	});
+
+	it('one shot detail Save marks everything it changed in one write (X43)', () => {
+		markShotEdit('x', { tags: { before: ['a'], after: ['a', 'b'] } });
+		const writes = vi.spyOn(localStorage, 'setItem');
+		markShotEdits('x', { annotations: true, barista: true, tags: { before: ['a', 'b'], after: ['b'] } });
+		expect(writes.mock.calls.filter(([k]) => k === PENDING_EDITS_KEY)).toHaveLength(1);
+		// The net tag change, merged with the mark already waiting.
+		expect(pendingEdit('x')).toEqual({ annotations: true, barista: true, tags: { add: ['b'], remove: ['a'] } });
+	});
+
+	it('a Save that marks nothing writes nothing', () => {
+		const writes = vi.spyOn(localStorage, 'setItem');
+		markShotEdits('x', { annotations: false, barista: false, tags: null });
+		expect(writes).not.toHaveBeenCalled();
+		expect(pendingEdit('x')).toBeUndefined();
 	});
 
 	it('a shot that owes nothing drops out', () => {

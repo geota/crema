@@ -50,6 +50,13 @@ data class StoredShot(
      */
     override val bagDebitG: Float? = null,
     /**
+     * On history.db: this row takes from its bag as it lands, and the store
+     * answers with [bagDebitG] (X70). Only this app says so, in memory and in
+     * its journal ([JournalEntry.debitNow]): no shot's JSON carries it, so
+     * no import, restore or peer can take from a bag.
+     */
+    @kotlinx.serialization.Transient override val debitNow: DebitNow? = null,
+    /**
      * Brew's grind at capture (issue 15), or null when none was set: the grind
      * actually used for this shot, distinct from the bean's catalog
      * [ShotBean.grinderSetting] (the bag's reference setting). Text, as the
@@ -251,6 +258,13 @@ data class StoredShot(
      */
     override val waterG: Float? = null,
     /**
+     * Measured strength (TDS) and extraction yield, %, as an imported file
+     * gave them (#767); nothing here edits them yet. Uploads and exports send
+     * them. Mirrors core `ShotMetadata.tds` / `extraction_yield`.
+     */
+    override val tds: Float? = null,
+    override val extractionYield: Float? = null,
+    /**
      * Brew water temperature, °C: the logged value for brews, and for machine
      * shots the brew temperature the shot ran at (the core-clamped Quick
      * Controls dial, else the profile's own). Mirrors core
@@ -263,6 +277,12 @@ data class StoredShot(
      * [samples]) and manual logs (none at all).
      */
     val brewSeries: BrewSeries? = null,
+    /** Where [doseG] came from (core `ShotMetadata.dose_source`, #664). A
+     *  shot-detail dose edit makes it `"typed"` (X43). */
+    override val doseSource: String? = null,
+    /** The dose-scale capture the shot locked (core
+     *  `ShotMetadata.dose_weighed`), kept through a dose edit. */
+    override val doseWeighed: JsonObject? = null,
 ) : ShotMeta
 
 /** Id prefix of a shot materialised from a Visualizer pull (see `storedShotFromWire`). */
@@ -331,6 +351,14 @@ val ShotMeta.effectiveGrindSetting: String?
 /** "Grind N" display form of [effectiveGrindSetting]. */
 val ShotMeta.grindLabel: String?
     get() = effectiveGrindSetting?.let { "Grind $it" }
+
+/**
+ * A history row's second line: the bean and the grind it was pulled at
+ * (issue #16), or null when it has neither, so the row shows no line at
+ * all rather than a lone dash.
+ */
+val ShotMeta.beanGrindLine: String?
+    get() = listOfNotNull(beanLabel, grindLabel).joinToString(" · ").ifBlank { null }
 
 /**
  * The method-aware `1:N` ratio label (issue #10): espresso-family rows

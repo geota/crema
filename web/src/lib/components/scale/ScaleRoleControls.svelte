@@ -4,11 +4,13 @@
 	import { railStatus } from '#lib/components/rail-status.js';
 	import { shortScaleId } from '#lib/scale/dose-scale.js';
 
-	let { app, role, showTitle = true, showName = true }: {
+	let { app, role, showTitle = true, showName = true, job = null }: {
 		app: CremaApp | null;
 		role: 'scale' | 'dose-scale';
 		showTitle?: boolean;
 		showName?: boolean;
+		/** The role's one-line job, under the status (the Scales sheet). */
+		job?: string | null;
 	} = $props();
 	const snap = $derived(app?.state.current);
 	const title = $derived(role === 'scale' ? 'Brew scale' : 'Dose scale');
@@ -25,7 +27,7 @@
 		: remembered?.name ?? (remembered ? 'Scale' : 'No scale assigned'));
 	// The browser ID stays the same when disconnected; a reported serial may disappear.
 	const id = $derived(shortScaleId(null, remembered?.id ?? null));
-	const statusText = $derived(pairing?.role === role && pairing.stage === 'choosing' ? 'Choosing in browser…'
+	const statusText = $derived(pairing?.role === role && pairing.stage === 'choosing' ? 'Choose the scale in your browser’s window'
 		: pairing?.role === role && pairing.stage === 'forgetting' ? 'Forgetting…'
 		: status === 'connected' ? 'Connected' : status === 'connecting' || pairing?.role === role ? 'Connecting…'
 		: status === 'reconnecting' ? 'Reconnecting…' : state === 'failed' ? 'Connection failed'
@@ -33,6 +35,10 @@
 	const battery = $derived(role === 'scale' && status === 'connected' ? snap?.scaleBattery : null);
 	const busy = $derived(!app || !!pairing || status === 'connecting' || status === 'reconnecting');
 	const assignmentDisabled = $derived(busy || !!app?.scaleAssignmentLocked);
+	// Choose another and Forget stay offered while a connect or reconnect is
+	// under way: a scale that never comes back must not hide them (owner
+	// report 2026-12-11). Each drops the attempt; Forget asks first.
+	const reassignDisabled = $derived(!app || !!pairing || !!app?.scaleAssignmentLocked);
 	const label = $derived(remembered ? 'Reconnect' : 'Pair');
 	function connect(): void {
 		void (role === 'scale' ? app?.connectScale() : app?.connectDoseScale());
@@ -50,10 +56,13 @@
 		<div class="role-text">
 			{#if showTitle}<span class="role-title">{title}</span>{/if}
 			{#if showName}<span class="role-name">{name}</span>{/if}
-			<span class="role-status" role="status"><i class={{ 'is-on': status === 'connected' }}></i>{#if id}{id} · {/if}{statusText}{#if battery != null} · {Math.round(battery)}%{/if}</span>
+			<span class="role-status" role="status"><i class={{ 'is-on': status === 'connected' }}></i>{[id, statusText, battery != null ? `${Math.round(battery)}%` : null].filter((p) => p != null).join(' · ')}</span>
+			{#if job}<span class="role-job">{job}</span>{/if}
 		</div>
 		{#if status === 'connected'}
 			<button type="button" disabled={!app || !!pairing} aria-label="Disconnect {title.toLowerCase()}" onclick={disconnect}>Disconnect</button>
+		{:else if (status === 'connecting' && !pairing) || (pairing?.role === role && pairing.stage === 'connecting')}
+			<button type="button" disabled={!app} aria-label="Cancel {title.toLowerCase()} connection" onclick={disconnect}>Cancel</button>
 		{:else if status === 'reconnecting'}
 			<button type="button" disabled={!app || !!pairing} aria-label="Retry {title.toLowerCase()} now" onclick={() => app?.retryReconnect(role)}>Retry now</button>
 		{:else}
@@ -66,9 +75,9 @@
 				<button type="button" disabled={!app || !!pairing} aria-label="Disconnect {title.toLowerCase()}" onclick={disconnect}>Disconnect</button>
 			{/if}
 			{#if remembered && status !== 'connected'}
-				<button type="button" disabled={assignmentDisabled} aria-label="Choose another {title.toLowerCase()}" onclick={() => void app?.chooseAnotherScale(role)}>Choose another</button>
+				<button type="button" disabled={reassignDisabled} aria-label="Choose another {title.toLowerCase()}" onclick={() => void app?.chooseAnotherScale(role)}>Choose another</button>
 			{/if}
-			{#if remembered}<button type="button" disabled={assignmentDisabled} aria-label="Forget {title.toLowerCase()}" onclick={forget}>Forget</button>{/if}
+			{#if remembered}<button type="button" disabled={reassignDisabled} aria-label="Forget {title.toLowerCase()}" onclick={forget}>Forget</button>{/if}
 		</div>
 	{/if}
 </div>
@@ -82,6 +91,7 @@
 	.role-status { display: flex; align-items: center; gap: 5px; color: var(--fg-3); font-size: 12px; font-family: var(--font-mono); }
 	.role-status i { width: 7px; height: 7px; flex: none; background: rgba(var(--tint-rgb), 0.3); border-radius: 50%; }
 	.role-status i.is-on { background: var(--success); }
+	.role-job { margin-top: 2px; color: var(--fg-3); font-size: 12.5px; line-height: 1.4; }
 	button { flex: none; min-height: 36px; padding: 0 12px; border-radius: var(--radius-pill); border: 0; background: rgba(var(--tint-rgb), 0.08); color: var(--fg-2); font: 600 13px var(--font-sans); cursor: pointer; }
 	button.primary { background: var(--copper-500); color: var(--fg-on-accent); }
 	button:disabled { opacity: 0.45; cursor: not-allowed; }

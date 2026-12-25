@@ -1,9 +1,17 @@
 package coffee.crema.ui
 
+import coffee.crema.beans.BagWeightSet
+import coffee.crema.beans.LibraryStore
+import coffee.crema.beans.savedOver
+import coffee.crema.beans.stampedFor
+import coffee.crema.beans.weightSet
 import coffee.crema.core.Bean
+import coffee.crema.core.Container
 import coffee.crema.core.Grinder
+import coffee.crema.core.HistoryLibraryBags
 import coffee.crema.core.Roaster
 import coffee.crema.history.ShotRow
+import coffee.crema.history.toHistory
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -43,6 +51,8 @@ typealias RoasterView = RowView<Roaster>
 typealias RoasterRows = Rows<Roaster>
 typealias GrinderView = RowView<Grinder>
 typealias GrinderRows = Rows<Grinder>
+typealias ContainerView = RowView<Container>
+typealias ContainerRows = Rows<Container>
 
 /** [rows], all of them, read as [shown]: a bean view leaves tombstones out. */
 private class ViewOf<T>(val rows: List<T>, private val shown: List<T> = rows) : AbstractList<T>(), RowView<T> {
@@ -79,6 +89,13 @@ fun beanViewOf(rows: List<Bean>): BeanView = ViewOf(rows, rows.filter { it.delet
  */
 fun roasterViewOf(rows: List<Roaster>): RoasterView = ViewOf(rows, rows.filter { it.deletedAt == null })
 
+/**
+ * The containers as the state hands them out (#670): a tombstone (deleted
+ * here, kept so a restore doesn't bring it back) is left out. Edits get every
+ * row, and [withTombstones] reads them all.
+ */
+fun containerViewOf(rows: List<Container>): ContainerView = ViewOf(rows, rows.filter { it.deletedAt == null })
+
 /** Every row, tombstones included: what the sync, the library file, backups and restores take. */
 fun <T> RowView<T>.withTombstones(): List<T> = (this as ViewOf<T>).rows
 
@@ -102,8 +119,22 @@ fun <T> Rows<T>.with(next: List<T>): Rows<T> = EditOf(next)
 @Suppress("UNUSED_PARAMETER")
 fun <T> Rows<T>.with(stale: RowView<T>): Rows<T> = error("unreachable")
 
-/** Everything [UiStore.edit] can change, at once. The shot history isn't here: its rows are the store's (#310 A3b). */
-data class LibraryRows(val beans: BeanRows, val roasters: RoasterRows, val grinders: GrinderRows)
+/**
+ * Everything [UiStore.edit] can change, at once. The shot history isn't here: its rows are the store's (#310 A3b).
+ * A bag already in the library changes weight only through [sets] ([savedOver]), which
+ * on history.db are made there first ([UiStore.BagHolder.set]).
+ */
+data class LibraryRows(
+    val beans: BeanRows,
+    val roasters: RoasterRows,
+    val grinders: GrinderRows,
+    val containers: ContainerRows,
+    val sets: List<BagWeightSet> = emptyList(),
+)
+
+/** These rows with what a debit or a move left in each bag of [sets], stamped at [atMs]. */
+internal fun LibraryRows.setting(sets: List<BagWeightSet>, atMs: Long): LibraryRows =
+    if (sets.isEmpty()) this else copy(beans = beans.with(beans.stampedFor(sets, atMs)), sets = this.sets + sets)
 
 /** Change rows in one atomic write: see [UiStore.edit]. */
 typealias EditRows = (rows: (LibraryRows) -> LibraryRows, rest: (MainUiState) -> MainUiState) -> Unit
@@ -115,30 +146,99 @@ class UiStore(initial: MainUiState) {
     val state: StateFlow<MainUiState> = flow.asStateFlow()
     val value: MainUiState get() = flow.value
 
-    /** Apply [transform] to the current state. The rows stay as they are now. */
-    fun update(transform: (MainUiState) -> MainUiState) {
+    // An edit and the stamp its save takes are one step. Never held across an IO suspension.
+    private val libraryGate = Any()
+    private var stamp = LibraryStore.Snapshot(initial.libraryFile(), 0)
+
+    /** On history.db the bags' weights are there, and the rows here a copy (X70). */
+    internal interface BagHolder {
+        val holds: Boolean
+
+        /** These bags entered the library with these weights, or left it (null). Never waits. */
+        fun changed(bags: Map<String, BagWeightSet?>)
+
+        /** An edit sets these bags' weights: made there first, and [weigh]ed here after. */
+        fun set(bags: List<BagWeightSet>)
+    }
+
+    @Volatile internal var bagHolder: BagHolder? = null
+    private val holder: BagHolder? get() = bagHolder?.takeIf { it.holds }
+    private var libraryRead = false
+
+    /** The library's id and live bags, for history.db to compare; null until it is read. */
+    internal fun storedBags(): HistoryLibraryBags? = synchronized(libraryGate) {
+        if (!libraryRead) null
+        else HistoryLibraryBags(stamp.bagsId, flow.value.beans.map { it.weightSet().toHistory() }, emptyList())
+    }
+
+    /** history.db's weights ([sets]), over the bags here; [bagsId]: the library's from now on. [atMs]: the bags whose weight changed are stamped as edited. */
+    internal fun weigh(sets: List<BagWeightSet>, bagsId: String? = null, atMs: Long? = null) = synchronized(libraryGate) {
+        fun weighed(beans: List<Bean>): List<Bean> {
+            val next = beans.savedOver(beans, sets)
+            val moved = if (atMs == null) emptyList() else next.zip(beans).filter { (a, b) -> a !== b }.map { (a, _) -> a.weightSet() }
+            return if (atMs == null) next else next.stampedFor(moved, atMs)
+        }
+        flow.update { it.copy(beans = beanViewOf(weighed(it.beans.withTombstones()))) }
+        if (bagsId != null) stamp = stamp.copy(bagsId = bagsId)
+    }
+
+    /** Ordinary library snapshots take their stamp at the same instant. */
+    internal fun librarySnapshot(): LibraryStore.Snapshot = synchronized(libraryGate) {
+        stamp.copy(library = flow.value.libraryFile())
+    }
+
+    internal fun installLibrary(snapshot: LibraryStore.Snapshot) = synchronized(libraryGate) {
+        val lib = snapshot.library
+        flow.update {
+            it.copy(beans = beanViewOf(lib.beans), roasters = roasterViewOf(lib.roasters), grinders = rowViewOf(lib.grinders),
+                containers = containerViewOf(lib.containers),
+                activeBeanId = lib.activeBeanId, activeGrinderId = lib.activeGrinderId)
+        }
+        stamp = snapshot
+        libraryRead = snapshot.readable
+    }
+
+    internal fun resetLibraryStamp(snapshot: LibraryStore.Snapshot) = synchronized(libraryGate) {
+        stamp = snapshot
+    }
+
+    /** Apply [transform] to the current state. Rows stay as they are now.
+     * Explicit pointer mutations use [edit]. */
+    fun update(transform: (MainUiState) -> MainUiState) = synchronized(libraryGate) {
         flow.update { current -> transform(current).keepingRowsOf(current) }
     }
 
-    /**
-     * Apply [rows] to the current rows, and [rest] to the rest of the state, in
-     * one write. They run on the state as it stands, and again if another write
-     * lands first, so neither should have an effect of its own.
-     */
-    fun edit(rows: (LibraryRows) -> LibraryRows, rest: (MainUiState) -> MainUiState = { it }) {
+    /** Apply rows plus pointer/other state changes at the actual UI boundary. */
+    fun edit(rows: (LibraryRows) -> LibraryRows, rest: (MainUiState) -> MainUiState = { it }) = synchronized(libraryGate) {
+        val holder = holder
+        var changed = emptyMap<String, BagWeightSet?>()
+        var sets = emptyList<BagWeightSet>()
         flow.update { current ->
-            val edited = rows(LibraryRows(current.beans.forEdit(), current.roasters.forEdit(), current.grinders.forEdit()))
+            val edited = rows(LibraryRows(current.beans.forEdit(), current.roasters.forEdit(), current.grinders.forEdit(), current.containers.forEdit()))
+            val before = current.beans.withTombstones()
+            val live = before.filter { it.deletedAt == null }.mapTo(HashSet()) { it.id }
+            // A bag here already is weighed by history.db first; one that enters has its own weight.
+            val (known, own) = if (holder == null) emptyList<BagWeightSet>() to edited.sets else edited.sets.partition { it.beanId in live }
+            val beans = (edited.beans as EditOf<Bean>).rows.savedOver(before, own)
+            if (holder != null) {
+                val now = beans.filter { it.deletedAt == null }.associateBy { it.id }
+                changed = now.filterKeys { it !in live }.mapValues { it.value.weightSet() } + (live - now.keys).associateWith { null }
+                sets = known
+            }
             rest(current).copy(
-                beans = beanViewOf((edited.beans as EditOf<Bean>).rows),
+                beans = beanViewOf(beans),
                 roasters = roasterViewOf((edited.roasters as EditOf<Roaster>).rows),
                 grinders = edited.grinders.forState(),
+                containers = containerViewOf((edited.containers as EditOf<Container>).rows),
             )
         }
+        if (changed.isNotEmpty()) holder?.changed(changed)
+        if (sets.isNotEmpty()) holder?.set(sets)
     }
 
     private fun MainUiState.keepingRowsOf(current: MainUiState): MainUiState =
-        if (beans === current.beans && roasters === current.roasters && grinders === current.grinders) this
-        else copy(beans = current.beans, roasters = current.roasters, grinders = current.grinders)
+        if (beans === current.beans && roasters === current.roasters && grinders === current.grinders && containers === current.containers) this
+        else copy(beans = current.beans, roasters = current.roasters, grinders = current.grinders, containers = current.containers)
 
     private fun <T> RowView<T>.forEdit(): Rows<T> = EditOf((this as ViewOf<T>).rows)
 

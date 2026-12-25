@@ -16,8 +16,11 @@ import kotlin.test.assertEquals
 class AdoptionRangeTest {
 
     private val own = MainUiState(
-        qcSteamTempC = 140f, qcSteamTimeS = 20f, qcHotWaterVolumeMl = 200f, qcGrind = "10",
-        fanThresholdC = 50f, waterRefillPointMm = 6f, idleSleepMin = 30, maxShotDurationS = 45f,
+        machineSettings = MachineSettingsUi(
+            qcSteamTempC = 140f, qcSteamTimeS = 20f, qcHotWaterVolumeMl = 200f,
+            fanThresholdC = 50f, waterRefillPointMm = 6f, idleSleepMin = 30, maxShotDurationS = 45f,
+        ),
+        qcGrind = "10",
         brewParams = CupChanges(dose = 18f, yield = 36f, brewTemp = 93f),
     )
 

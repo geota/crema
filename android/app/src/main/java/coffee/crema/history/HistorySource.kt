@@ -16,12 +16,14 @@ import coffee.crema.restore.NextShots
  */
 
 /** One row of a walk: its id, and the row, or null when it won't decode (the backup leaves it out and says so). */
-internal class WalkRow(val id: String, val row: ShotRow?)
+internal class WalkRow(val id: String, val row: ShotRow?, val nativeRaw: String? = null)
 
 /**
  * A walk over every shot a backup takes, fixed when it opens: the same rows
  * in the same order (newest first, ties by id descending) each time it's
- * read; authority walks also freeze the light row and raw run records at the cut.
+ * read; authority walks also freeze the light row and raw run records at the
+ * cut: every live shot, those linked to an in-progress recipe too, and every
+ * run record but the open one (X42).
  * A row deleted meanwhile is still read
  * (the SQLite store holds it until [close]). Blocking: off the main thread.
  */
@@ -29,11 +31,11 @@ internal interface ShotWalk : java.io.Closeable {
     /** The rows the walk holds. */
     val count: Int
 
-    /** Linked shots intentionally left out of a portable authority cut (X42), not unreadable rows. */
-    val omittedActive: Int get() = 0
-
     /** Raw run records at the same cut, or empty before that store exists. */
     fun exportRuns(): List<String> = emptyList()
+
+    /** The bags' weights at the same cut, by bag, or null where the library holds them (X70). */
+    fun exportBags(): List<coffee.crema.beans.BagWeightSet>? = null
 
     /** The next rows, up to [n]; empty at the end. */
     fun next(n: Int): List<WalkRow>

@@ -197,6 +197,13 @@ class VisualizerSync(
     private val historyCap: () -> Int? = { null },
     /** Revoke an access token at the server, best-effort (injected for JVM tests). */
     private val revoke: suspend (accessToken: String) -> Unit = { revokeToken(clientId, it) },
+    /**
+     * Where Erase all data's revoke runs: the process, not [scope]. An erase
+     * can end with the ViewModel (the person leaves meanwhile), and a launch
+     * on its cancelled scope never runs: the token is gone from the device
+     * but its grant stays live on the server until it expires (#964).
+     */
+    private val outlive: CoroutineScope = coffee.crema.ProcessScope.io,
 ) : UploadDestination {
 
     internal companion object {
@@ -535,7 +542,8 @@ class VisualizerSync(
      * Erase all data: reset EVERYTHING this store keeps (sign-in, sharing
      * settings, sync cursors, the activity log with its shot and bean names)
      * and delete its file, then revoke the old token from the in-memory copy
-     * (final review 04 P3-3). The revoke runs on [scope] after the wipe.
+     * (final review 04 P3-3). The revoke runs after the wipe, on [outlive]
+     * with a timeout, so it still goes if the ViewModel ends meanwhile.
      */
     suspend fun eraseAll() {
         // The token to revoke is in the file. The wait is bounded, but a load
@@ -550,7 +558,7 @@ class VisualizerSync(
             t
         }
         fold()
-        token?.let { scope.launch { revoke(it) } }
+        token?.let { outlive.launch { withTimeoutOrNull(coffee.crema.ProcessScope.REVOKE_TIMEOUT_MS) { revoke(it) } } }
     }
 
     /** Re-fetch `/me` (Settings open). Silent on failure — the cache stands. */
@@ -1520,6 +1528,9 @@ class VisualizerSync(
 
     /** Whether shot [id] has an edit not yet sent to Visualizer: Free up space keeps it (#310 P6a, REVIEW-440 N1). */
     fun hasPendingEdit(id: String): Boolean = pendingEdits.containsKey(id)
+
+    /** Shot [id]'s unsent edit marks, for the tests. */
+    internal fun pendingEditFor(id: String): PendingEdit? = pendingEdits[id]
 
     /** Every Visualizer request's pacer; its bucket is stored in [VisualizerState.paceBucket]. */
     private val pacer = Pacer(

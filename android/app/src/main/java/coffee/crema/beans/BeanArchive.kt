@@ -296,7 +296,7 @@ internal fun readArchive(
         val names = try {
             archiveZipNames(file, maxZipEntries)
         } catch (e: BackupEntryLimitException) {
-            throw ImportTooLargeException("The archive has more than ${e.maxEntries} files to import.")
+            throw ImportTooLargeException("The archive lists more than ${e.maxEntries} files and folders, too many to import.")
         } catch (e: Exception) {
             throw ArchiveRefused("\"$name\" isn't a readable zip archive; nothing was imported.")
         }
@@ -344,7 +344,13 @@ class ArchiveApplyPlan(
     val shotsDeleted: Int,
     /** `beanId` is the bag the photo lands on; `source` keys [ReadArchive.photoBytes]. */
     val photoBinds: List<ArchivePhoto>,
-)
+) {
+    /** The same, leaving the bags it would update as they are, their photos too. */
+    fun withoutBagUpdates(): ArchiveApplyPlan {
+        val left = merge.updatedBeans.mapTo(HashSet()) { it.id }
+        return ArchiveApplyPlan(merge.copy(updatedBeans = emptyList()), shots, shotDuplicates, shotsDeleted, photoBinds.filterNot { it.beanId in left })
+    }
+}
 
 /**
  * Merge the records into the library (every row, tombstones included), drop

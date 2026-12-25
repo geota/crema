@@ -97,9 +97,15 @@ class SyncReadsStoreVmTest {
         plant(3)
         val vm = vm()
         val library = VmHarness.library(vm)
+        // Once its deleted-shots entry is saved (#1082 review), before the row's delete lands.
+        val held = kotlinx.coroutines.CompletableDeferred<Unit>()
+        library.deleteSavedForTest = { held.await() }
         vm.deleteShot("s0")
+        VmHarness.idleUntil("the ledger saved") { library.syncShot("s0") == null }
         assertEquals(null, library.syncShot("s0"))
+        assertEquals(3, dbCount(), "the row's delete hasn't landed yet")
         assertFalse(library.syncRows().any { it.id == "s0" })
+        held.complete(Unit)
         VmHarness.idleUntil("the delete") { dbCount() == 2 }
     }
 

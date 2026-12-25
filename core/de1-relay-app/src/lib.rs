@@ -29,6 +29,6 @@ pub mod jvm;
 pub use frame::{DeviceInfo, FRAME_TYPES, Frame, FrameError, decode_frame, encode_frame};
 
 pub use command::{
-    Decoded, METHODS, QcField, RelayCommand, Wire, decode_command, encode_command, refusal,
-    relayable_states,
+    Decoded, METHODS, QcField, RecipeStepAction, RecipeTap, RelayCommand, SteamStepSet, Wire,
+    decode_command, encode_command, refusal, relayable_states,
 };

@@ -50,6 +50,7 @@ class LazyHistoryVmTest {
     }
 
     @After fun tearDown() {
+        HistoryStore.afterSeriesReadForTest = null
         VmHarness.end(store)
     }
 
@@ -113,6 +114,37 @@ class LazyHistoryVmTest {
         VmHarness.idleUntil("the stored summary") {
             runBlocking { HistoryStore(app, coreJson).loadRows() }.first { it.id == bare.id }.summary.peakPressure == want.peakPressure
         }
+    }
+
+    /**
+     * #1327: on `history.db` a curve is written into the row, not a file. A read of the shot's missing
+     * file that began before the backfill was written says nothing about the row written since.
+     */
+    @Test
+    fun `a read under way as a backfill is written doesn't take the row's sample count away`() {
+        val vm = coldStart()
+        val library = VmHarness.library(vm)
+        val history = library.historyStoreForTest
+        val bare = VmHarness.rows(vm).first { whole(it.id).samples.isNotEmpty() && !it.isManualLog }
+        SeriesFiles(File(app.filesDir, "shot-series"), coreJson).gzFile(bare.id).delete()
+        val pulled = PulledParts(samples = HistoryFixtures.samples(3, 99), durationMs = 1)
+        val patch = ShotPatch(tags = null, barista = null, backfillSamples = true, fillProfile = false, remoteVersion = 1_800_000_000L)
+        var landed = false
+        HistoryStore.afterSeriesReadForTest = { id ->
+            if (id == bare.id && !landed) {
+                library.applyRemoteShot(bare.id, patch, pulled)
+                val deadline = System.nanoTime() + 10_000_000_000
+                while (!landed && System.nanoTime() < deadline) {
+                    Thread.sleep(5) // sleep-ok: the poll interval
+                    landed = history.storedRow(bare.id)?.summary?.sampleCount == 3u
+                }
+            }
+        }
+        VmHarness.whole(vm, bare.id)
+        HistoryStore.afterSeriesReadForTest = null
+        assertTrue(landed, "the backfill was written while the file was read")
+        assertEquals(3u, library.findShot(bare.id)?.summary?.sampleCount)
+        assertEquals(pulled.samples, VmHarness.whole(vm, bare.id).samples)
     }
 
     @Test

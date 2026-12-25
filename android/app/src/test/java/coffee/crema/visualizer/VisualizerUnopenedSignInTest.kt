@@ -2,6 +2,7 @@ package coffee.crema.visualizer
 
 import android.app.Application
 import android.content.ContextWrapper
+import coffee.crema.awaitChildren
 import coffee.crema.security.DeviceSecretBox
 import coffee.crema.security.FakeKeystore
 import io.ktor.client.engine.mock.MockEngine
@@ -13,6 +14,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import org.junit.After
@@ -92,13 +94,10 @@ class VisualizerUnopenedSignInTest {
     /** The raw file, for polling: [VisualizerStore.load] purges a save's temp file, so it can't poll mid-save. */
     private fun raw(): String = File(dir, "visualizer.json").takeIf(File::isFile)?.readText().orEmpty()
 
-    private fun waitFor(what: String, done: () -> Boolean) {
-        repeat(1000) {
-            if (done()) return
-            Thread.sleep(10)
-        }
-        throw AssertionError("timed out: $what")
-    }
+    private fun waitFor(what: String, done: () -> Boolean) = coffee.crema.waitUntil(what, done = done)
+
+    /** The sync's work so far has finished, its saves too: a store load can't purge one mid-write. */
+    private fun finished() = scope.coroutineContext.job.awaitChildren("the sync's work to finish")
 
     private fun signIn(sync: VisualizerSync) {
         var url = ""
@@ -134,7 +133,7 @@ class VisualizerUnopenedSignInTest {
         signIn(sync)
         waitFor("session cleared") { raw().contains("\"needsReconnect\":true") }
         assertFalse(raw().contains("accessToken"))
-        Thread.sleep(200)
+        finished()
         assertNull(stored().tokens)
     }
 
@@ -143,7 +142,7 @@ class VisualizerUnopenedSignInTest {
         val sync = unopenedStart()
         signIn(sync)
         waitFor("new tokens") { raw().contains("\"New\"") }
-        Thread.sleep(200)
+        finished()
         assertEquals("new-token", stored().tokens!!.accessToken)
     }
 }

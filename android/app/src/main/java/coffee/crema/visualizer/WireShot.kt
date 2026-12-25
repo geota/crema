@@ -34,6 +34,20 @@ fun shotFinalWeight(shot: StoredShot): Float? {
     return weights.lastOrNull() ?: weights.maxOrNull() ?: shot.yieldG
 }
 
+/**
+ * [s] as the core's shape holds it ([wireShotJson]'s sample): a frame not
+ * known is frame 0, and an overlay channel at 0 is no signal (null). A backup
+ * writes every sample so, and so do history rows in the core's shape (#1262):
+ * a curve read back is checked against this.
+ */
+fun wireSample(s: coffee.crema.ui.TelemetrySample): coffee.crema.ui.TelemetrySample = s.copy(
+    frameNumber = s.frameNumber ?: 0,
+    weight = s.weight?.takeIf { it != 0f },
+    weightFlow = s.weightFlow?.takeIf { it != 0f },
+    resistance = s.resistance?.takeIf { it != 0f },
+    resistanceWeight = s.resistanceWeight?.takeIf { it != 0f },
+)
+
 /** Assemble the Rust wire `StoredShot` JSON for [shot]. Its grinder is the
  *  shot's own [StoredShot.grinderModel]: none is none, never the Settings
  *  grinder (REVIEW-FINAL S3).
@@ -79,13 +93,16 @@ fun wireShotJson(shot: StoredShot, forBackup: Boolean = false): JsonObject {
                 // Brew Log water-in (issue #10) — a backup must keep it.
                 if (forBackup) shot.waterG?.let { put("waterG", it) }
                 if (forBackup) shot.nextPlan?.let { put("nextPlan", it) }
+                // Where the dose came from (#664): a backup keeps it.
+                if (forBackup) shot.doseSource?.let { put("doseSource", it) }
+                if (forBackup) shot.doseWeighed?.let { put("doseWeighed", it) }
                 // Who made / drank it: the v2 export turns these into de1app's
                 // my_name / drinker_name, the Decent record into baristaName /
                 // drinkerName — so they ride the upload too, not just a backup.
                 shot.barista?.let { put("barista", it) }
                 shot.drinker?.let { put("drinker", it) }
-                put("tds", JsonNull)
-                put("extractionYield", JsonNull)
+                put("tds", shot.tds)
+                put("extractionYield", shot.extractionYield)
             },
         )
         put(
@@ -360,11 +377,15 @@ fun storedShotFromBackupJson(o: JsonObject, json: kotlinx.serialization.json.Jso
         run = o["run"]?.takeIf { it !is JsonNull },
         runOnly = boolOf("runOnly") == true,
         nextPlan = metaStr("nextPlan"),
+        doseSource = metaStr("doseSource")?.takeIf { it.isNotBlank() },
+        doseWeighed = meta?.get("doseWeighed") as? JsonObject,
         barista = metaStr("barista")?.takeIf { it.isNotBlank() },
         grinderModel = str("grinderModel")?.takeIf { it.isNotBlank() },
         grinderId = str("grinderId")?.takeIf { it.isNotBlank() },
         drinker = metaStr("drinker")?.takeIf { it.isNotBlank() },
         waterG = metaStr("waterG")?.toFloatOrNull(),
+        tds = metaStr("tds")?.toFloatOrNull(),
+        extractionYield = metaStr("extractionYield")?.toFloatOrNull(),
         brewTempC = str("brewTempTarget")?.toFloatOrNull(),
         brewSeries = (o["brewSeries"] as? JsonObject)?.let {
             runCatching { json.decodeFromJsonElement(coffee.crema.core.BrewSeries.serializer(), it) }.getOrNull()

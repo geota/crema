@@ -111,7 +111,7 @@ class SaveBoundariesVmTest {
         assertFalse(plan.enabled)
         assertEquals("Save", plan.label)
         val before = vm.customs()
-        vm.quickSave()
+        vm.quickSave(); VmHarness.settleCup(vm)
         VmHarness.idle()
         assertEquals(before, vm.customs())
         assertEquals("4", vm.bean("a").savedGrind(null)?.grind)
@@ -128,7 +128,7 @@ class SaveBoundariesVmTest {
         assertFalse(plan.needsName, "no name prompt for a grind")
         val profiles = vm.ui.value.profiles
         val active = vm.ui.value.activeProfileId
-        vm.quickSave()
+        vm.quickSave(); VmHarness.settleCup(vm)
         VmHarness.idle()
         assertEquals("5.5", vm.bean("a").savedGrind(null)?.grind)
         assertEquals(profiles, vm.ui.value.profiles, "no profile written")
@@ -157,7 +157,7 @@ class SaveBoundariesVmTest {
                 "profile=${state.activeProfileId}/${input.profile}, " +
                 "overrides=${input.recipeOverrides}, lock=${input.lock}, memo=$plan, direct=$direct"
         })
-        vm.quickSave()
+        vm.quickSave(); VmHarness.settleCup(vm)
         VmHarness.idle()
         assertEquals("6", vm.bean("a").savedGrind(null)?.grind)
     }
@@ -170,7 +170,7 @@ class SaveBoundariesVmTest {
         val plan = vm.ui.value.quickSavePlan()
         assertFalse(plan.needsName)
         assertTrue(plan.offersSaveAsNew)
-        vm.quickSave()
+        vm.quickSave(); VmHarness.settleCup(vm)
         VmHarness.settleCup(vm)
         assertEquals(1, vm.customs().size, "no copy")
         assertEquals(dose.toFloat(), vm.customs().single().dose)
@@ -179,7 +179,7 @@ class SaveBoundariesVmTest {
         val undo = assertNotNull(vm.ui.value.quickSaveUndo, "the message offers Undo")
         assertEquals("“Mine” updated", undo.message)
 
-        vm.undoQuickSave(undo.seq)
+        vm.undoQuickSave(undo.seq); VmHarness.settleCup(vm)
         VmHarness.settleCup(vm)
         assertEquals(custom.dose, vm.customs().single().dose, "the previous body")
         assertEquals(dose.toFloat(), vm.ui.value.resolvedCup?.dose?.value, "and the dial as it was")
@@ -192,10 +192,10 @@ class SaveBoundariesVmTest {
         val vm = vmWith()
         val custom = activeCustom(vm)
         val dose = dialDose(vm)
-        vm.quickSave(null, asNew = true)
+        vm.quickSave(null, asNew = true); VmHarness.settleCup(vm)
         VmHarness.idle()
         assertEquals(1, vm.customs().size, "no name, nothing written")
-        vm.quickSave("Mine stronger", asNew = true)
+        vm.quickSave("Mine stronger", asNew = true); VmHarness.settleCup(vm)
         VmHarness.idle()
         val copy = vm.customs().single { it.name == "Mine stronger" }
         assertEquals(dose.toFloat(), copy.dose)
@@ -215,12 +215,12 @@ class SaveBoundariesVmTest {
         assertFalse(plan.offersSaveAsNew)
         // The prompt was cancelled: the sheet never calls Save. A Save without
         // the name it needs writes nothing either, the grind included.
-        vm.quickSave()
+        vm.quickSave(); VmHarness.settleCup(vm)
         VmHarness.idle()
         assertTrue(vm.customs().isEmpty())
         assertEquals("4", vm.bean("a").savedGrind(null)?.grind, "the grind waits for the confirm too")
 
-        vm.quickSave("My blend")
+        vm.quickSave("My blend"); VmHarness.settleCup(vm)
         VmHarness.idle()
         val copy = vm.customs().single()
         assertEquals("My blend", copy.name)
@@ -237,12 +237,12 @@ class SaveBoundariesVmTest {
         dialDose(vm)
         vm.setQcGrind(3f)
         VmHarness.idle()
-        vm.quickSave()
+        vm.quickSave(); VmHarness.settleCup(vm)
         VmHarness.idle()
         assertEquals("3", vm.bean("a").savedGrind(null)?.grind)
         val undo = assertNotNull(vm.ui.value.quickSaveUndo)
         assertEquals("“Mine” updated · grind 3 saved to Bag a", undo.message)
-        vm.undoQuickSave(undo.seq)
+        vm.undoQuickSave(undo.seq); VmHarness.settleCup(vm)
         VmHarness.idle()
         assertEquals("4", vm.bean("a").savedGrind(null)?.grind)
         assertEquals(custom.dose, vm.customs().single().dose)
@@ -254,11 +254,11 @@ class SaveBoundariesVmTest {
         val vm = vmWith()
         val custom = activeCustom(vm)
         dialDose(vm)
-        vm.quickSave(); VmHarness.idle()
+        vm.quickSave(); VmHarness.settleCup(vm)
         val undo = assertNotNull(vm.ui.value.quickSaveUndo)
         val pinned = !vm.customs().single().pinned
         vm.togglePinProfile(custom.id); VmHarness.idle()
-        vm.undoQuickSave(undo.seq); VmHarness.idle()
+        vm.undoQuickSave(undo.seq); VmHarness.settleCup(vm)
         assertEquals(pinned, vm.customs().single().pinned, "Undo must not revert the later pin")
         assertTrue("“Mine” changed since; not undone" in vm.messages(), "${vm.messages()}")
         VmHarness.settleCup(vm)
@@ -277,10 +277,10 @@ class SaveBoundariesVmTest {
         val first = assertNotNull(vm.ui.value.quickSaveUndo, "the first Save offers Undo")
         // Then a grind-only Save: no Undo of its own.
         vm.setQcGrind(6f); VmHarness.idle()
-        vm.quickSave(); VmHarness.idle()
+        vm.quickSave(); VmHarness.settleCup(vm)
         assertEquals("6", vm.bean("a").savedGrind(null)?.grind)
         assertNull(vm.ui.value.quickSaveUndo, "the older Undo message goes")
-        vm.undoQuickSave(first.seq); VmHarness.idle()
+        vm.undoQuickSave(first.seq); VmHarness.settleCup(vm)
         assertEquals(dose.toFloat(), vm.customs().single().dose, "the older Undo does nothing now")
     }
 
@@ -292,14 +292,14 @@ class SaveBoundariesVmTest {
         val custom = activeCustom(vm)
         dialDose(vm)
         vm.setQcGrind(3f); VmHarness.idle()
-        vm.quickSave(); VmHarness.idle()
+        vm.quickSave(); VmHarness.settleCup(vm)
         val undo = assertNotNull(vm.ui.value.quickSaveUndo)
         // The bag editor sets another grind for the same row since.
         val opened = vm.bean("a")
         vm.updateBean("a", "", opened = opened) { b -> b.copy(grinds = b.grinds.orEmpty().map { it.copy(grind = "8") }) }
         VmHarness.idle()
         assertEquals("8", vm.bean("a").savedGrind(null)?.grind)
-        vm.undoQuickSave(undo.seq); VmHarness.idle()
+        vm.undoQuickSave(undo.seq); VmHarness.settleCup(vm)
         assertEquals(custom.dose, vm.customs().single().dose, "the profile is put back")
         assertEquals("8", vm.bean("a").savedGrind(null)?.grind, "the later grind stands")
         assertTrue("“Mine” put back; the grind changed since, not undone" in vm.messages(), "${vm.messages()}")
@@ -316,9 +316,9 @@ class SaveBoundariesVmTest {
         val custom = activeCustom(vm)
         dialDose(vm)
         vm.setQcGrind(3f); VmHarness.idle()
-        vm.quickSave(); VmHarness.idle()
+        vm.quickSave(); VmHarness.settleCup(vm)
         assertEquals("3", vm.bean("a").savedGrind(null)?.grind)
-        vm.undoQuickSave(assertNotNull(vm.ui.value.quickSaveUndo).seq); VmHarness.idle()
+        vm.undoQuickSave(assertNotNull(vm.ui.value.quickSaveUndo).seq); VmHarness.settleCup(vm)
         assertEquals(custom.dose, vm.customs().single().dose)
         assertNull(vm.bean("a").grinds, "none, as before the Save")
         assertTrue("Save undone" in vm.messages(), "${vm.messages()}")
@@ -567,6 +567,7 @@ class SaveBoundariesVmTest {
         }
         apply(vm, bridge.onNotification(NotificationSource.DE1_STATE, byteArrayOf(2, 0), (1_000 + 250 * 49).toULong()))
         VmHarness.idleUntil("the shot to be recorded", 5_000) { VmHarness.rows(vm).isNotEmpty() }
+        VmHarness.settleBags(vm)
         val shot = VmHarness.whole(vm, VmHarness.rows(vm).first().id)
         assertEquals("a", shot.bean?.beanId, "the bag at the start")
         assertEquals("Bag a", shot.bean?.name)

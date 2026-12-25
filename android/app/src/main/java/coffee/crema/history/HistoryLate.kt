@@ -1,6 +1,5 @@
 package coffee.crema.history
 
-import coffee.crema.core.HistoryHeavy
 import coffee.crema.core.HistoryLateImport
 import coffee.crema.core.HistoryRowIn
 import kotlinx.serialization.builtins.ListSerializer
@@ -31,8 +30,10 @@ import kotlin.concurrent.withLock
  *   rows since P3a's own baseline (S13). The baseline moves to the stamps
  *   read before the ids, so a write during the read is read next time.
  * - **Step 9.** A row that came with no series (`late_ids`): an older build
- *   writes the series after the row. Each boot, one that has landed is
- *   written to its `.series.gz` and its summary updated.
+ *   writes the series after the row. Each boot, one that has landed goes
+ *   into its row.
+ * - Every row comes in the core's shape (#1262): the shot whole, its curve,
+ *   profile and brew series in the row.
  *
  * A failure reads as "can't tell now": the baseline stays, and the next
  * boot reads again. Nothing here writes or deletes a P3 file.
@@ -75,10 +76,13 @@ internal class HistoryLate(
             ReadOnlyShots.open(shotsDb)?.use { ro ->
                 val fresh = db.now { it.notInMigrationSource(ro.ids().sorted()) }
                 val rows = ro.rows(fresh)
-                val ins = rows.map { (id, r) ->
+                val ins = rows.mapNotNull { (id, r) ->
                     val (rowJson, heavy) = r
                     if (zeroSamples(rowJson)) late += id
-                    id to HistoryRowIn(rowJson, HistoryHeavy(heavy.profileJson, heavy.brewSeriesJson), pulled = true)
+                    // In the core's shape (#1262): the row, its heavy parts and the curve its series file has now.
+                    val shot = runCatching { tables.decodeRow(rowJson).shot }.getOrNull() ?: return@mapNotNull null
+                    val samples = (series.read(id) as? SeriesRead.Found)?.samples.orEmpty()
+                    coreIn(shot.copy(samples = samples, profile = tables.decodeProfile(heavy.profileJson), brewSeries = tables.decodeBrewSeries(heavy.brewSeriesJson)))?.let { id to it }
                 }
                 import(ins)
                 fromShotsDb += imported
@@ -90,14 +94,13 @@ internal class HistoryLate(
             val entries = journalLast()
             if (entries.isNotEmpty()) {
                 val fresh = db.now { it.notInMigrationSource(entries.map { e -> e.id }) }.toHashSet()
-                fun rowIn(shot: StoredShot): HistoryRowIn {
+                fun rowIn(shot: StoredShot): HistoryRowIn? {
                     val samples = (series.read(shot.id) as? SeriesRead.Found)?.samples
-                    val summary = if (samples != null) summaryOf(shot.copy(samples = samples), json) else unknownSeriesSummary(shot)
                     if (samples == null && shot.brewMethod == null) late += shot.id
-                    return HistoryRowIn(tables.rowJson(shot, summary), HistoryHeavy(tables.profileJson(shot), tables.brewSeriesJson(shot)), pulled = true)
+                    return coreIn(shot.copy(samples = samples.orEmpty()))
                 }
-                import(entries.filter { it.id in fresh }.map { it.id to rowIn(it) })
-                val again = entries.filter { it.id in fromShotsDb }.map { rowIn(it).copy(pulled = false) }
+                import(entries.filter { it.id in fresh }.mapNotNull { e -> rowIn(e)?.let { e.id to it } })
+                val again = entries.filter { it.id in fromShotsDb }.mapNotNull { rowIn(it)?.copy(pulled = false) }
                 if (again.isNotEmpty()) a.send(a.source.lock.withLock { db.now { it.upsert(again) } }.change)
             }
             // shots.json's rows since P3a's own baseline (S13): only when its bytes moved.
@@ -119,14 +122,11 @@ internal class HistoryLate(
                                     else -> emptyList()
                                 }
                             }
-                            // Its own gz, as at P3a's migration (M2): the old build may prune the .json later.
-                            if (samples.isNotEmpty() && !series.write(row.id, samples)) { incomplete = true; continue }
+                            // The curve in the row (#1262): an old build's prune of the .json can't take it.
                             if (samples.isEmpty() && row.brewMethod == null) late += row.id
-                            ins += row.id to HistoryRowIn(
-                                tables.rowJson(row, summaryOf(row.copy(samples = samples), json)),
-                                HistoryHeavy(tables.profileJson(row), tables.brewSeriesJson(row)),
-                                pulled = true,
-                            )
+                            val rowIn = coreIn(row.copy(samples = samples))
+                            if (rowIn == null) { incomplete = true; continue }
+                            ins += row.id to rowIn
                         }
                         import(ins)
                     }
@@ -157,9 +157,9 @@ internal class HistoryLate(
         for (id in ids) {
             val row = rows[id]?.let { runCatching { tables.decodeRow(it.rowJson) }.getOrNull() } ?: continue
             val read = series.read(id)
-            if (read is SeriesRead.Found && series.write(id, read.samples)) {
-                val shot = row.shot
-                a.write(listOf(shot to summaryOf(shot.copy(samples = read.samples), json)))
+            if (read is SeriesRead.Found) {
+                // Into the row, in the core's shape (#1262).
+                a.write(listOf(HistoryAuthority.Write(row.shot.copy(samples = read.samples))))
                 filled += id
             } else {
                 still += id
@@ -168,6 +168,11 @@ internal class HistoryLate(
         a.source.lock.withLock { a.db.now { it.importLate(HistoryLateImport(emptyList(), emptyList(), still, null)) } }
         return filled
     }
+
+    /** [shot], whole, as a new row in the core's shape (#1262), or null (named in the log) when it can't be one. */
+    private fun coreIn(shot: StoredShot): HistoryRowIn? = runCatching {
+        HistoryRowIn(coreRow(tables, null, shot).raw, null, pulled = true)
+    }.onFailure { runCatching { coffee.crema.diag.DiagLog.add("history: late row ${shot.id} not imported: ${it.message}") } }.getOrNull()
 
     private fun zeroSamples(rowJson: String): Boolean = runCatching {
         val r = tables.decodeRow(rowJson)
