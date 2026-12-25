@@ -14,7 +14,7 @@ import { untrack } from 'svelte';
 import { toast } from '#lib/components/shared/toast.svelte.js';
 import type { CremaApp } from '#lib/state/app.svelte.js';
 import { getSettingsStore } from '#lib/settings/index.js';
-import type { StepCueKind } from './cues';
+import { primeBrewCues, type StepCueKind } from './cues';
 import { armScales } from './recipe-scale';
 import { getRecipeStore, type DocRecipe } from './recipes.svelte';
 import { methodLabel } from './methods';
@@ -281,22 +281,14 @@ export class RecipeRun {
 			const v = this.view;
 			untrack(() => (this.#finished = finishedAfter(this.#finished, v, this.#closed)));
 		});
-		// The step card's flash: the core's approach and boundary cues, and the
-		// run moving to another step. Nothing from before this page opened.
+		// The step card flashes on the app's step cues, but not on one from
+		// before this page opened.
 		let cue = untrack(() => this.#in.app()?.stepCue ?? null);
 		$effect(() => {
 			const next = this.#in.app()?.stepCue ?? null;
 			if (next === cue) return;
 			cue = next;
 			if (next) this.#flashOn(next.kind);
-		});
-		let at: { runId?: string; step?: string } | null = null;
-		$effect(() => {
-			const v = this.view;
-			const next = v && runLive(v) ? { runId: v.runId, step: v.current } : null;
-			const moved = at != null && next?.step != null && at.runId === next.runId && at.step !== next.step;
-			at = next;
-			if (moved) this.#flashOn('step');
 		});
 		$effect(() => () => this.#endFlash());
 	}
@@ -498,6 +490,8 @@ export class RecipeRun {
 	}
 
 	async #do(work: () => Promise<void>): Promise<void> {
+		// Still in the tap: the browser lets sound start only from one.
+		primeBrewCues();
 		this.busy = true;
 		try {
 			await work();

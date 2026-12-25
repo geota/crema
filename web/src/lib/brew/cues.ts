@@ -9,7 +9,7 @@
  * Never a DE1 write — cues terminate here.
  *
  * The AudioContext is created/resumed by {@link primeBrewCues}, called
- * from the session's Start/Arm tap so it exists inside a user gesture
+ * from every tap on the runner (`RecipeRun`) so it exists inside a user gesture
  * (autoplay policy). On browsers without audio or vibration everything
  * degrades to a silent no-op — the session stays fully usable from the
  * screen alone.
