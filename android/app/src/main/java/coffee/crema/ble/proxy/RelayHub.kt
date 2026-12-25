@@ -599,4 +599,4 @@ class RelayHub(
 const val NOT_RELAYED = "not-relayed"
 
 /** The relayed methods that tap on the hub's recipe run (#860). */
-val RECIPE_TAP_METHODS: Set<String> = setOf("recipeStep", "endRecipe")
+val RECIPE_TAP_METHODS: Set<String> = setOf("recipeStep", "endRecipe", "setSteamStep")

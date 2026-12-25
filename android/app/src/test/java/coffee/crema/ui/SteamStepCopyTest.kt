@@ -63,6 +63,29 @@ class SteamStepCopyTest {
     }
 
     @Test
+    fun `the card says what was set for this cup`() {
+        val planned = step(time(SteamTimeSource.Planned), milkG = null).copy(setMilkG = 150f)
+        check(Kind.Weigh, "Add 150 g milk", "Small jug", planned)
+        check(Kind.Set, "Steam set · 28 s", "No scale, so it’s set for this cup’s 150 g milk.", planned, f = facts.copy(scale = false))
+        check(Kind.Time, "Steam for 25 s", "Set for this cup.", step(time(SteamTimeSource.Typed, 25f), milkG = null).copy(setS = 25f))
+    }
+
+    @Test
+    fun `the Steam card's line for this cup`() {
+        fun line(text: String, backTo: String?, step: SteamStepView, d: StepDetailSteamInner = oat) =
+            assertEquals(CupSteamLine(text, backTo), cupSteamLine(step, d, "Flat white", "g"))
+        val none = step(time(SteamTimeSource.Planned), milkG = null)
+        val forTime = StepDetailSteamInner(steamS = 12f, milkFinishC = 60f)
+        line("Flat white’s 130 g milk · 28 s", null, none)
+        line("128 g milk · 28 s", null, step(time(SteamTimeSource.Weighed)))
+        line("150 g milk for this cup · Flat white’s 130 g milk", "Flat white’s 130 g milk", none.copy(setMilkG = 150f))
+        line("25 s for this cup · Flat white’s 130 g milk", "Flat white’s 130 g milk", none.copy(setS = 25f))
+        line("Flat white’s 12 s", null, step(time(SteamTimeSource.Step, 12f), milkG = null), forTime)
+        line("25 s for this cup · Flat white’s 12 s", "Flat white’s 12 s", none.copy(setS = 25f), forTime)
+        line("The machine’s time · 28 s", null, step(time(SteamTimeSource.Machine), milkG = null), StepDetailSteamInner(milkFinishC = 60f))
+    }
+
+    @Test
     fun `the editor says where a step's time comes from`() {
         val machine12 = time(SteamTimeSource.Machine, 12f)
         assertEquals("Oat · Small jug · ≈ 28 s from your calibration", stepEditLine(oat, time(SteamTimeSource.Planned), "Small jug", "C"))
