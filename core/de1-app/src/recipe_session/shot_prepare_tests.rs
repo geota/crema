@@ -2706,6 +2706,34 @@ fn an_expired_weigh_goes_with_the_hand_brew() {
     assert_ran(&core, 36.0, "after the shot");
 }
 
+/// A dose typed for the espresso, then beans weighed for the brew: the brew
+/// takes the weigh and leaves the typed dose to the shot.
+#[test]
+fn a_dose_typed_for_the_shot_stays_when_the_brew_takes_its_weigh() {
+    let mut core = brew_and_shot(None, Some(true));
+    let _ = core.set_cup_value(
+        de1_domain::CupField::Dose,
+        Some(20.0),
+        Duration::from_millis(1_100),
+        1_100,
+    );
+    weigh(&mut core, 28.0, 1_200);
+    let _ = core.on_tick(1_300);
+    hand(&mut core, RunActionKind::Start, 2_000);
+    let brew = core.recipe_run_view().unwrap().brew.unwrap();
+    assert_eq!(brew.dose_g, 28.0, "the brew's");
+    assert_eq!(core.desired_target_yield(), Some(40.0), "brewing");
+    let (shot, hot, _) = shown(&core);
+    assert!(
+        shot.ends_with("40 g") && hot.contains("80 g"),
+        "{shot} {hot}"
+    );
+    hand(&mut core, RunActionKind::Next, 30_000);
+    let _ = real_shot(&mut core, 40_000);
+    let _ = core.on_tick(56_000);
+    assert_ran(&core, 40.0, "after the shot");
+}
+
 /// With no hand brew the weigh is the shot's, as before; with one after the
 /// shot it is too, and the brew keeps the recipe's dose.
 #[test]
