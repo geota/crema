@@ -22,12 +22,10 @@
 		{
 			"id": "duplicate",
 			"shown": {
+				"webWide": "Duplicate",
+				"webPhone": "Duplicate",
 				"androidWide": "Duplicate",
 				"androidPhone": "Duplicate"
-			},
-			"gaps": {
-				"webWide": "Missing: an own step recipe can't be copied on the web",
-				"webPhone": "Missing: an own step recipe can't be copied on the web"
 			}
 		},
 		{

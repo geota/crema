@@ -258,6 +258,13 @@ data class StoredShot(
      */
     override val waterG: Float? = null,
     /**
+     * Measured strength (TDS) and extraction yield, %, as an imported file
+     * gave them (#767); nothing here edits them yet. Uploads and exports send
+     * them. Mirrors core `ShotMetadata.tds` / `extraction_yield`.
+     */
+    override val tds: Float? = null,
+    override val extractionYield: Float? = null,
+    /**
      * Brew water temperature, °C: the logged value for brews, and for machine
      * shots the brew temperature the shot ran at (the core-clamped Quick
      * Controls dial, else the profile's own). Mirrors core
