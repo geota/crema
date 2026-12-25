@@ -1394,7 +1394,12 @@ private fun RestingBody(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    // The group reading keeps its line; the hub's name gives way.
+                    Row(
+                        Modifier.weight(1f).padding(end = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
                         Box(Modifier.size(8.dp).clip(CircleShape).background(badgeColor))
                         Text(
                             badge,
@@ -1403,13 +1408,14 @@ private fun RestingBody(
                         )
                         // Authority cue: this device is a remote; its config +
                         // controls are the hub's (single-owner config / control).
-                        ui.remoteBrewCue()?.let { cue ->
+                        ui.remoteBrewCue(connected)?.let { cue ->
                             Text(
                                 cue,
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium, fontSize = 11.5.sp),
                                 color = MaterialTheme.colorScheme.primary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
                             )
                         }
                     }
@@ -1418,6 +1424,8 @@ private fun RestingBody(
                             latest.headTemp?.let { "Group ${formatTemp(it, ui.tempUnit)}" } ?: "Group —",
                             style = TextStyle(fontFamily = JetBrainsMono, fontSize = 12.sp, fontFeatureSettings = "tnum"),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                 }

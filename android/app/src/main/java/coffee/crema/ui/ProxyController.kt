@@ -1536,7 +1536,7 @@ class ProxyController(
         // satisfied by the same roster, so this just times the trigger.
         modeScope.launch {
             proxy.deviceRoster.collect { devices ->
-                _state.update { it.copy(hubHasMachine = devices.any { d -> d.kind == "de1" }) }
+                _state.update { it.copy(hubHasMachine = devices.any { d -> d.kind == "de1" && d.state == BleTransport.ConnState.CONNECTED.name }) }
                 val hasScale = devices.any { it.kind == "scale" }
                 if (hasScale && scaleAttachWanted()) {
                     appendLog("Mirror: primary has a scale — attaching")
