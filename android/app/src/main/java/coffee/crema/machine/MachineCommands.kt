@@ -130,7 +130,7 @@ interface MachineActions {
 
     /**
      * A peer's tap [tap] on this device's recipe run (§7.1): a
-     * [MachineCommand.RecipeStep] or [MachineCommand.EndRecipe], whose frame
+     * [MachineCommand.RecipeStep], [MachineCommand.EndRecipe] or [MachineCommand.SetSteamStep], whose frame
      * the core decodes, checks and applies (`hub_apply_relay_command`).
      */
     fun applyRecipeTap(tap: MachineCommand.Control): RecipePick =
@@ -188,7 +188,7 @@ class LocalMachine(
         // Only a peer sends it, and its answer takes a moment: [pickRecipe].
         is MachineCommand.SetActiveRecipe -> CommandOutcome.Refused("Pick it in Brew")
         // The hub's core applies a peer's frame itself: [tapRecipe].
-        is MachineCommand.RecipeStep, is MachineCommand.EndRecipe -> CommandOutcome.Refused("Do this on the device running the recipe")
+        is MachineCommand.RecipeStep, is MachineCommand.EndRecipe, is MachineCommand.SetSteamStep -> CommandOutcome.Refused("Do this on the device running the recipe")
         // A peer's config edit before this device loaded its config would be
         // overwritten by the load after its reply (review 17).
         is MachineCommand.Config -> {
@@ -252,7 +252,7 @@ class LocalMachine(
         }
         MachineCommand.StartShot, is MachineCommand.StateRequest, MachineCommand.Wake, MachineCommand.CancelMaintenance,
         MachineCommand.TareScale, MachineCommand.TareDoseScale, is MachineCommand.QuickSave, is MachineCommand.SetActiveRecipe,
-        is MachineCommand.RecipeStep, is MachineCommand.EndRecipe, is MachineCommand.SetStopOnWeight,
+        is MachineCommand.RecipeStep, is MachineCommand.EndRecipe, is MachineCommand.SetSteamStep, is MachineCommand.SetStopOnWeight,
         is MachineCommand.SetAutoTare, is MachineCommand.SetQc, is MachineCommand.SetGrind, is MachineCommand.AdjustCup,
         is MachineCommand.ResetCup -> null
     }

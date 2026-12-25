@@ -17,7 +17,7 @@ fun MachineCommand.Relayable.sentByRemotes(): Boolean = when (this) {
     is MachineCommand.SetActiveRecipe -> true
     // Taps on the hub's recipe run; what each may do there is the core's
     // (`hub_apply_relay_command`, recipes-unified §3.8).
-    is MachineCommand.RecipeStep, is MachineCommand.EndRecipe -> true
+    is MachineCommand.RecipeStep, is MachineCommand.EndRecipe, is MachineCommand.SetSteamStep -> true
     is MachineCommand.SetActiveProfile, is MachineCommand.SetActiveBean, is MachineCommand.SetActiveGrinder, is MachineCommand.SetStopOnWeight,
     is MachineCommand.SetAutoTare, is MachineCommand.AdjustCup, is MachineCommand.ResetCup -> true
     // Grind is a shot dial, sent as text (#488 round 2).

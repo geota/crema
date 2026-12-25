@@ -206,6 +206,9 @@ import coffee.crema.ui.components.SteamRestingCard
 import coffee.crema.ui.components.SteamRunCard
 import coffee.crema.ui.components.hasSteamRestingCard
 import coffee.crema.ui.theme.CremaTheme
+import coffee.crema.ui.components.CremaIconButton
+import coffee.crema.ui.components.CremaIconTone
+import coffee.crema.ui.cupSteam
 import coffee.crema.ui.steamTimeShownS
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -349,6 +352,7 @@ fun BrewScreen(
                 roasters = ui.roasters,
                 onSelectBean = vm::setActiveBean,
                 onOpenQuick = { quickOpen = true },
+                recipeSteam = ui.cupSteam() != null,
                 // Footer/empty-state routes — mirror ProfilesScreen/BeansScreen wiring
                 // (start a fresh editor in the VM, then route to its screen).
                 onOpenProfiles = { onNav(coffee.crema.ui.NavRestore.PROFILES_ONLY) },
@@ -695,6 +699,7 @@ fun BrewScreen(
                 // The core's dial for the profile on screen (range, anchor,
                 // pre-infusion seed): recomputed when the profile changes.
                 val brewDial = remember(ui.activeProfileId, ui.profiles, ui.mirroredProfileJson) { vm.brewDial() }
+                val cupSteam = ui.cupSteam()
                 QuickControlsSheet(
                     brewDial = brewDial,
                     active = active,
@@ -726,7 +731,7 @@ fun BrewScreen(
                     onSelectBean = vm::setActiveBean,
                     profileLock = pickLock?.note,
                     onSetCup = vm::setCupValue,
-                    onResetCup = vm::resetCup,
+                    onResetCup = vm::resetQuickControls,
                     onYieldMode = vm::setCupYieldMode,
                     quickSave = ui.quickSavePlan(),
                     onQuickSave = vm::quickSave,
@@ -740,6 +745,8 @@ fun BrewScreen(
                         SteamProbeLine(ui, what = time, changing = changing, onChange = onChange)
                         coffee.crema.ui.components.SteamCardLine(ui, time, onCalibrate = { quickOpen = false; vm.steamMilk.openCalibration() })
                     },
+                    cupSteam = cupSteam,
+                    onCupSteam = { set -> cupSteam?.let { vm.setSteamStep(it, set) } },
                     onSteamTime = { vm.setQcSteamTime(it.toFloat()) },
                     onSteamFlow = { vm.setQcSteamFlow(it.toFloat()) },
                     onSteamTemp = { vm.setQcSteamTemp(it.toFloat()) },
@@ -898,6 +905,8 @@ private fun BrewHeader(
     roasters: List<Roaster>,
     onSelectBean: (String) -> Unit,
     onOpenQuick: () -> Unit,
+    /** The picked recipe has a Steam step to come: Quick Controls sets it for this cup (#1207). */
+    recipeSteam: Boolean = false,
     onOpenProfiles: () -> Unit,
     onNewProfile: () -> Unit,
     onEditProfile: () -> Unit,
@@ -954,6 +963,9 @@ private fun BrewHeader(
             onNew = onNewBean,
             onEdit = onEditBean,
         )
+        if (docRecipe != null && recipeSteam) {
+            CremaIconButton(icon = "sliders-horizontal", onClick = onOpenQuick, tone = CremaIconTone.Tonal, contentDescription = "Quick Controls")
+        }
         if (recipe != null || docRecipe != null) {
             // Manual: Quick Controls (the DE1's) gives way to the recipe's editor (§3).
             RecipeEditPill(

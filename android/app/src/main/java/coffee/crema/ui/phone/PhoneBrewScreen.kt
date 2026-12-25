@@ -100,6 +100,7 @@ import coffee.crema.profiles.rankProfilesForPicker
 import kotlinx.serialization.json.Json
 import coffee.crema.beans.rankBeansForPicker
 import coffee.crema.ui.MainUiState
+import coffee.crema.ui.cupSteam
 import coffee.crema.ui.hasCupChanges
 import coffee.crema.ui.fromCup
 import coffee.crema.ui.effectivePreinf
@@ -477,8 +478,8 @@ fun PhoneBrewScreen(
                     onNav("profile-edit")
                 })
                 add(SheetItem("shapes", "Browse profile library") { onNav("profiles") })
-                if (ui.hasCupChanges()) {
-                    add(SheetItem("arrow-counter-clockwise", "Reset changes to saved", sub = "Clear this cup's changes") { vm.resetCup() })
+                if (ui.hasCupChanges() || ui.cupSteam()?.run { isSet && gate.editable } == true) {
+                    add(SheetItem("arrow-counter-clockwise", "Reset changes to saved", sub = "Clear this cup's changes") { vm.resetQuickControls() })
                 }
                 add(SheetItem(divider = true))
                 add(

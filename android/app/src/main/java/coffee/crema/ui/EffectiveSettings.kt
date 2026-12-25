@@ -61,7 +61,7 @@ private fun MainUiState.withSnapshot(cfg: ConfigSnapshot, m: MirroredSettings): 
         doseFollow = m.doseFollow,
         milkProbe = m.milkProbe,
         // The hub's steam from milk weight (#848): never this device's own.
-        steamMilk = SteamMilkUi(view = cfg.steamMilk?.view, appliedAtWallMs = cfg.steamMilk?.appliedAtWallMs, hubJug = cfg.steamMilk?.jug),
+        steamMilk = SteamMilkUi(view = cfg.steamMilk?.view?.let { v -> v.copy(step = v.step?.let { m.steamStep?.over(it) ?: it }) }, appliedAtWallMs = cfg.steamMilk?.appliedAtWallMs, hubJug = cfg.steamMilk?.jug),
         activeBeanId = cfg.activeBeanId,
         mirroredBag = mirroredBagOf(cfg),
         activeGrinderId = cfg.activeGrinderId,
