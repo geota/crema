@@ -10956,6 +10956,37 @@ data class RecordDeletedInput (
 	val restored: List<DeletedShot>? = null
 )
 
+/// What a hub sends of the vessel on one of its scales.
+@Serializable
+data class RelayedVessel (
+	/// The hub's container, by value: a remote never stores it.
+	val container: Container? = null,
+	/// The names of the other containers the reading matched.
+	val otherNames: List<String>,
+	/// Something is on the scale that no saved container matches.
+	val unrecognised: Boolean,
+	/// The hub has a container saved: with none, nothing is asked.
+	val anySaved: Boolean,
+	/// What the scale's reading takes to be the net weight, grams; absent
+	/// with no vessel, or with it off the scale.
+	val offsetG: Float? = null,
+	/// What the net weight means, and the ledger.
+	val measure: MeasureView? = null
+)
+
+/// What a remote draws a [`RelayedVessel`] from.
+@Serializable
+data class RelayedVesselInput (
+	val scale: ScaleRole,
+	val vessel: RelayedVessel,
+	/// The scale's reading as this remote has it, grams, container and all.
+	val rawG: Float? = null,
+	/// A shot or hot water runs on this scale.
+	val busy: Boolean? = null,
+	/// The remote's own weight unit: `grams` or `ounces`.
+	val unit: String? = null
+)
+
 /// What [`edited_remaining`] reads: the bag editor's size and remaining.
 @Serializable
 data class RemainingEdit (

@@ -391,6 +391,8 @@ val SNAPSHOT_META: Set<String> = setOf(
     "doseFollow", "doseScale", "brewScale",
     // The hub's milk probe (#853): a readout, never adopted.
     "milkProbe",
+    // The containers on the hub's scales (#677): a readout, never stored.
+    "vessels",
     // The hub's steam from milk weight (#848): a readout, never adopted.
     "steamMilk",
     // The hub's learned weight estimate (#747): a readout of its model,

@@ -13,6 +13,7 @@ import coffee.crema.settings.GrinderUpdate
 import coffee.crema.settings.MilkProbeUpdate
 import coffee.crema.settings.MirroredSettings
 import coffee.crema.settings.Setting
+import coffee.crema.settings.VesselsUpdate
 import coffee.crema.settings.setting
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -43,9 +44,9 @@ internal class RemoteConfigController(
     private val hasProfile: (String) -> Boolean,
     private val adoptCustomProfile: suspend (String) -> Unit,
     private val persistLibraryNow: suspend () -> Unit,
-    /** The connected grinder's latest reading (5 Hz, kept out of the UI
-     *  state), for the snapshot's grinder block. */
-    private val grinderReading: () -> coffee.crema.core.GrinderReading? = { null },
+    /** The live readings (kept out of the UI state), for the snapshot's
+     *  grinder, dose follow and containers. */
+    private val live: () -> LiveTelemetry = { LiveTelemetry() },
     /** A pending edit was refused or dropped: the views built over it (this
      *  remote's cup) read the hub's values again (#662). */
     private val onPendingSettled: () -> Unit = {},
@@ -147,9 +148,10 @@ internal class RemoteConfigController(
                 preFlush = ui.preFlush,
                 steamPurge = ui.steamPurge,
                 idleSleepMin = ui.idleSleepMin,
-                grinder = grinderSnapshot(ui, grinderReading()),
-                doseFollow = ui.doseFollow,
+                grinder = grinderSnapshot(ui, live().grinderReading),
+                doseFollow = ui.hubDoseFollow(live()),
                 milkProbe = ui.milkProbe,
+                vessels = ui.vesselsSnapshot(live()),
                 steamMilk = ui.steamMilkSnapshot(),
                 doseScale = doseScaleSnapshot(ui),
                 brewScale = brewScaleSnapshot(ui),
@@ -171,7 +173,7 @@ internal class RemoteConfigController(
      *  remote keeps the newer of the two. */
     fun grinderUpdateJson(): String = runCatching {
         val rev = configRev++
-        json.encodeToString(GrinderUpdate.serializer(), GrinderUpdate(rev = rev, grinder = grinderSnapshot(uiState(), grinderReading())))
+        json.encodeToString(GrinderUpdate.serializer(), GrinderUpdate(rev = rev, grinder = grinderSnapshot(uiState(), live().grinderReading)))
     }.getOrDefault("")
 
     /** The hub's dose follow on its own, for a `Frame.DoseFollow` (#667):
@@ -181,7 +183,7 @@ internal class RemoteConfigController(
         val ui = uiState()
         json.encodeToString(
             coffee.crema.settings.DoseFollowUpdate.serializer(),
-            coffee.crema.settings.DoseFollowUpdate(rev = rev, doseFollow = ui.doseFollow, doseScale = doseScaleSnapshot(ui)),
+            coffee.crema.settings.DoseFollowUpdate(rev = rev, doseFollow = ui.hubDoseFollow(live()), doseScale = doseScaleSnapshot(ui)),
         )
     }.getOrDefault("")
 
@@ -190,6 +192,13 @@ internal class RemoteConfigController(
     fun milkProbeUpdateJson(): String = runCatching {
         val rev = configRev++
         json.encodeToString(MilkProbeUpdate.serializer(), MilkProbeUpdate(rev = rev, milkProbe = uiState().milkProbe))
+    }.getOrDefault("")
+
+    /** The containers on the hub's scales on their own, for a `Frame.Vessels`
+     *  (#677): numbered from the snapshots' counter, on Main like them. */
+    fun vesselsUpdateJson(): String = runCatching {
+        val vessels = uiState().vesselsSnapshot(live())
+        json.encodeToString(VesselsUpdate.serializer(), VesselsUpdate(rev = configRev++, vessels = vessels))
     }.getOrDefault("")
 
     /** The next config snapshot's (or grinder update's) `rev`: a plain counter from 0 (Main only). */
@@ -290,6 +299,21 @@ internal class RemoteConfigController(
         updateUi { s ->
             val m = s.mirror?.takeUnless { it.frozen } ?: return@updateUi s
             s.copy(mirror = m.milkProbeApplied(update))
+        }
+    }
+
+    /** Apply the hub's containers sent between snapshots ([vesselsUpdateJson],
+     *  #677), under [applyRemoteDoseFollow]'s rules. */
+    fun applyRemoteVessels(jsonStr: String) {
+        val mirror = uiState().mirror
+        if (mirror == null || mirror.frozen) return
+        val update = runCatching { json.decodeFromString(VesselsUpdate.serializer(), jsonStr) }.getOrElse {
+            appendLog("Containers update parse failed: ${it.javaClass.simpleName}")
+            return
+        }
+        updateUi { s ->
+            val m = s.mirror?.takeUnless { it.frozen } ?: return@updateUi s
+            s.copy(mirror = m.vesselsApplied(update))
         }
     }
 

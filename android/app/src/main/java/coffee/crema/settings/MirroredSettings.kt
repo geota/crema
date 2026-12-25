@@ -63,6 +63,10 @@ data class MirroredSettings(
     val milkProbe: coffee.crema.core.MilkProbeView? = null,
     /** The `rev` [milkProbe] came with; reset on each Welcome. */
     val milkProbeRev: Long? = null,
+    /** The containers on the hub's scales (#677): from a snapshot, or a `VesselsUpdate` between snapshots. */
+    val vessels: VesselsSnapshot? = null,
+    /** The `rev` [vessels] came with; reset on each Welcome. */
+    val vesselsRev: Long? = null,
     /** The hub's recipes, run and pick lock (#859), read by the core from the
      *  last snapshot of this session; null from a hub that sends none. */
     val recipes: coffee.crema.core.RecipeRelayFields? = null,
@@ -97,6 +101,7 @@ data class MirroredSettings(
     ).let { if (it.isGrinderStale(cfg.rev)) it else it.copy(grinder = cfg.grinder, grinderRev = cfg.rev) }
         .let { if (it.isDoseStale(cfg.rev)) it else it.copy(doseFollow = cfg.doseFollow, doseScale = cfg.doseScale, doseRev = cfg.rev) }
         .milkProbeApplied(MilkProbeUpdate(cfg.rev, cfg.milkProbe))
+        .vesselsApplied(VesselsUpdate(cfg.rev, cfg.vessels))
 
     /** Apply a hub's dose follow sent on its own (#667), like [grinderApplied]. */
     fun doseFollowApplied(update: DoseFollowUpdate): MirroredSettings =
@@ -105,6 +110,10 @@ data class MirroredSettings(
     /** Apply a hub's milk probe (#853), from either frame, like [grinderApplied]. */
     fun milkProbeApplied(update: MilkProbeUpdate): MirroredSettings =
         if (milkProbeRev != null && update.rev <= milkProbeRev) this else copy(milkProbe = update.milkProbe, milkProbeRev = update.rev)
+
+    /** Apply the hub's containers (#677), from either frame, like [grinderApplied]. */
+    fun vesselsApplied(update: VesselsUpdate): MirroredSettings =
+        if (vesselsRev != null && update.rev <= vesselsRev) this else copy(vessels = update.vessels, vesselsRev = update.rev)
 
     /** Whether a dose follow numbered [rev] is older than, or the same as, the one shown. */
     fun isDoseStale(rev: Long): Boolean = doseRev != null && rev <= doseRev
@@ -133,6 +142,7 @@ data class MirroredSettings(
     fun welcomed(hubName: String): MirroredSettings =
         copy(
             reconnecting = false, lostAtMs = null, recipes = null, steamStep = null, lastRev = null, grinderRev = null, doseRev = null, milkProbe = null, milkProbeRev = null,
+            vessels = null, vesselsRev = null,
             hubName = hubName.ifBlank { this.hubName },
         )
 

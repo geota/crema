@@ -10464,6 +10464,37 @@ export interface RecordDeletedInput {
 	restored?: DeletedShot[];
 }
 
+/** What a hub sends of the vessel on one of its scales. */
+export interface RelayedVessel {
+	/** The hub's container, by value: a remote never stores it. */
+	container?: Container;
+	/** The names of the other containers the reading matched. */
+	otherNames: string[];
+	/** Something is on the scale that no saved container matches. */
+	unrecognised: boolean;
+	/** The hub has a container saved: with none, nothing is asked. */
+	anySaved: boolean;
+	/**
+	 * What the scale's reading takes to be the net weight, grams; absent
+	 * with no vessel, or with it off the scale.
+	 */
+	offsetG?: number;
+	/** What the net weight means, and the ledger. */
+	measure?: MeasureView;
+}
+
+/** What a remote draws a [`RelayedVessel`] from. */
+export interface RelayedVesselInput {
+	scale: ScaleRole;
+	vessel: RelayedVessel;
+	/** The scale's reading as this remote has it, grams, container and all. */
+	rawG?: number;
+	/** A shot or hot water runs on this scale. */
+	busy?: boolean;
+	/** The remote's own weight unit: `grams` or `ounces`. */
+	unit?: string;
+}
+
 /** What [`edited_remaining`] reads: the bag editor's size and remaining. */
 export interface RemainingEdit {
 	/** The bag the editor opened on; `None` for a new bag. */

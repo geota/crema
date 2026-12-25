@@ -147,6 +147,13 @@ pub enum Frame {
     MilkProbe {
         json: String,
     },
+    /// The containers on the hub's scales on their own (#677), an app-level
+    /// JSON blob numbered from the snapshots' counter like
+    /// [`Frame::Grinder`], so a weight or a tare doesn't re-send the
+    /// snapshot. A remote that doesn't know it skips it.
+    Vessels {
+        json: String,
+    },
     /// A display-only "who drove the machine" notice.
     Event {
         text: String,
@@ -154,7 +161,7 @@ pub enum Frame {
 }
 
 /// Every frame `type` this codec knows.
-pub const FRAME_TYPES: [&str; 22] = [
+pub const FRAME_TYPES: [&str; 23] = [
     "welcome",
     "roster",
     "attach",
@@ -176,6 +183,7 @@ pub const FRAME_TYPES: [&str; 22] = [
     "grinder",
     "doseFollow",
     "milkProbe",
+    "vessels",
     "event",
 ];
 
@@ -238,6 +246,7 @@ impl Frame {
             Self::Grinder { .. } => "grinder",
             Self::DoseFollow { .. } => "doseFollow",
             Self::MilkProbe { .. } => "milkProbe",
+            Self::Vessels { .. } => "vessels",
             Self::Event { .. } => "event",
         }
     }
@@ -391,7 +400,8 @@ pub fn encode_frame(frame: &Frame) -> String {
         Frame::Config { json }
         | Frame::Grinder { json }
         | Frame::DoseFollow { json }
-        | Frame::MilkProbe { json } => w.str("json", json),
+        | Frame::MilkProbe { json }
+        | Frame::Vessels { json } => w.str("json", json),
         Frame::Event { text } => w.str("text", text),
     }
     .done()
@@ -609,6 +619,9 @@ pub fn decode_frame(text: &str) -> Result<Decoded, FrameError> {
             json: f.str("json")?,
         },
         "milkProbe" => Frame::MilkProbe {
+            json: f.str("json")?,
+        },
+        "vessels" => Frame::Vessels {
             json: f.str("json")?,
         },
         "event" => Frame::Event {

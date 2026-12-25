@@ -153,6 +153,14 @@ internal class RemoteFixture(private val store: ViewModelStore) {
         VmHarness.idleUntil("the milk probe update") { VmHarness.ownState(vm).mirror?.milkProbeRev == update.rev }
     }
 
+    /** The hub pushes [vessels] on their own (a `Frame.Vessels`, #677) with
+     *  its next `rev`; waits until the remote applied them. */
+    fun pushVessels(vessels: coffee.crema.settings.VesselsSnapshot?) {
+        val update = coffee.crema.settings.VesselsUpdate(rev = revs.incrementAndGet(), vessels = vessels)
+        hub.pushVessels(coreJson.encodeToString(coffee.crema.settings.VesselsUpdate.serializer(), update))
+        VmHarness.idleUntil("the containers update") { VmHarness.ownState(vm).mirror?.vesselsRev == update.rev }
+    }
+
     /** The hub's snapshot counter: the rev of the last snapshot it pushed. */
     private val revs = java.util.concurrent.atomic.AtomicLong(0)
 
