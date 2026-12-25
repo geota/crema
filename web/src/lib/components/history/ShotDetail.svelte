@@ -96,6 +96,7 @@
 		type ShotEditDraft,
 		type ShotSaveOutcome
 	} from '#lib/history/shot-edits.js';
+	import { shotExtraction } from '#lib/history/extraction.js';
 	import { confirmDiscardChanges, guardUnsavedChanges } from '#lib/beans/unsaved-guard.js';
 	import { quickControlBounds } from '#lib/core/bounds.js';
 	import { requestDialIn } from '#lib/components/brew/dial-in.svelte.js';
@@ -550,6 +551,14 @@
 		return [source, pending ? `ratio ${ratioLabel(shot)}` : null].filter(Boolean).join(' · ');
 	});
 	const doseBounds = quickControlBounds().doseG;
+
+	// ── TDS and the extraction it gives (#767) ─────────────────────────
+	/** The core's answer for the shot as shown: the numbers and what to say. */
+	const extraction = $derived(shotExtraction(saved, shot, edits.tds));
+	/** The TDS field: as typed while edited, else as stored. */
+	const tdsText = $derived(edits.tds ?? extraction.tdsField);
+	/** A field shows a value Save refuses: a brew date or a TDS. */
+	const refused = $derived(dateError != null || extraction.refused != null);
 	/** Drop every pending edit: the header's ⋮ "Discard changes". */
 	export function discardEdits(): void {
 		edits = {};
@@ -558,21 +567,21 @@
 	}
 	/**
 	 * Save can run: a net change and no refused value in a field (a brew
-	 * date the field still shows refused, review 11).
+	 * date or a TDS the field still shows refused, review 11).
 	 */
-	const saveable = $derived(unsaved && dateError == null);
+	const saveable = $derived(unsaved && !refused);
 	/**
 	 * Save every pending edit, the header's Save: one call, and only with a
 	 * net change. The phone's Save sits in the page's top bar and calls this.
 	 * The draft goes once saved, or when it changes nothing. A refused Save
-	 * (a refused date) keeps it; one refused over a field changed elsewhere
+	 * (a refused date or TDS) keeps it; one refused over a field changed elsewhere
 	 * keeps it re-based on the row as stored now, so a second Save writes it
 	 * on purpose (review 6). The page says why.
 	 */
 	export function saveEdits(): void {
 		if (!saveable) {
 			// Nothing to save: an empty draft goes; a refused field keeps it.
-			if (dateError == null) discardEdits();
+			if (!refused) discardEdits();
 			return;
 		}
 		const outcome = onSaveEdits?.(shotId, edits, base ?? saved);
@@ -586,15 +595,15 @@
 	/** The ⋮ menu's "Discard changes", greyed with nothing to discard. */
 	const discardItem = $derived({
 		label: 'Discard changes',
-		sub: unsaved || dateError != null ? 'Put back what this shot had when it was saved.' : 'No changes yet.',
-		disabled: !unsaved && dateError == null
+		sub: unsaved || refused ? 'Put back what this shot had when it was saved.' : 'No changes yet.',
+		disabled: !unsaved && !refused
 	});
 	// Leaving with unsaved edits asks first, as the editors do: Back, a tab,
 	// a link. The page asks before showing another shot.
-	guardUnsavedChanges(() => unsaved || dateError != null, discardEdits);
+	guardUnsavedChanges(() => unsaved || refused, discardEdits);
 	$effect(() => {
-		// A refused date waiting in its field is unsaved too.
-		onUnsavedChange?.(unsaved || dateError != null, shotId, saveable);
+		// A refused date or TDS waiting in its field is unsaved too.
+		onUnsavedChange?.(unsaved || refused, shotId, saveable);
 	});
 	$effect(() => () => onUnsavedChange?.(false, shotId, false));
 	/** Delete the shot, its unsaved edits discarded first. */
@@ -1183,6 +1192,41 @@
 	</div>
 {/snippet}
 
+{#snippet tdsField(cls: string)}
+	<!-- The TDS a refractometer read, and the extraction it gives (#767): plain
+	     and empty until typed, on every shot, logged brews too. -->
+	<div class={['hi-tds', cls]} data-testid="tds-field">
+		<label for={`${detailUid}-tds`} class={['t-eyebrow', cls === 'is-phone' ? 'pshot-eye' : 'hi-eye']}>TDS</label>
+		<span class="hi-tds-box" class:is-refused={extraction.refused}>
+			<input
+				id={`${detailUid}-tds`}
+				type="text"
+				inputmode="decimal"
+				autocomplete="off"
+				placeholder="—"
+				value={tdsText}
+				readonly={onSaveEdits == null}
+				aria-invalid={extraction.refused != null}
+				aria-describedby={`${detailUid}-tds-says`}
+				oninput={(e) => edit('tds', e.currentTarget.value)}
+			/>
+			<span class="hi-tds-unit">%</span>
+		</span>
+		<span id={`${detailUid}-tds-says`} class="hi-tds-says" aria-live="polite">
+			{#if extraction.extracted}
+				<span class="hi-tds-ey"><b>{extraction.extracted}</b> extracted</span>
+			{/if}
+			{#if extraction.refused}
+				<span class="hi-tds-note is-refused">{extraction.refused}</span>
+			{:else if extraction.warning}
+				<span class="hi-tds-note is-warning">{extraction.warning}</span>
+			{:else if extraction.note}
+				<span class="hi-tds-note">{extraction.note}</span>
+			{/if}
+		</span>
+	</div>
+{/snippet}
+
 {#snippet brewFacts()}
 		<div class="hi-metrics hi-metrics-brew" class:is-editable={factsEditable}>
 			<div class="hi-metric">
@@ -1551,6 +1595,7 @@
 					{#if doseEditable}
 						{@render doseStepper('is-phone')}
 					{/if}
+					{@render tdsField('is-phone')}
 				</div>
 				{@render peopleFields()}
 				<label class="pshot-field">
@@ -1993,6 +2038,7 @@
 		{#if doseEditable}
 			{@render doseStepper('')}
 		{/if}
+		{@render tdsField('')}
 	</div>
 
 	<!-- Shot-level tags — free-form, edited via the canonical TagInput.
@@ -2245,6 +2291,84 @@
 	}
 	.hi-dose :global(.qcs) {
 		min-width: 180px;
+	}
+	/* A blank stepper keeps the height of one with a value. */
+	.hi-steppers :global(.qcs-val) {
+		min-height: 1.6em;
+	}
+	/* On its own line under grind and dose; what it says wraps under it. */
+	.hi-tds {
+		flex: 1 1 100%;
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 6px 14px;
+	}
+	/* Its lines take part in the row's own wrap and order. */
+	.hi-tds-says {
+		display: contents;
+	}
+	.hi-tds-box {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		box-sizing: border-box;
+		min-height: 36px;
+		padding: 0 12px;
+		border: 1px solid rgba(var(--tint-rgb), 0.12);
+		border-radius: var(--radius-sm);
+		background: rgba(var(--tint-rgb), 0.04);
+	}
+	.hi-tds-box:focus-within {
+		border-color: var(--copper-400);
+		box-shadow: 0 0 0 1px var(--copper-400);
+	}
+	.hi-tds-box.is-refused {
+		border-color: var(--danger);
+		box-shadow: none;
+	}
+	.hi-tds-box input {
+		width: 5ch;
+		padding: 0;
+		border: 0;
+		outline: 0;
+		background: none;
+		color: var(--fg-1);
+		font: 500 16px var(--font-mono);
+		font-variant-numeric: tabular-nums;
+		text-align: right;
+	}
+	/* The box shows the focus. */
+	.hi-tds-box input:focus-visible {
+		outline: none;
+		box-shadow: none;
+	}
+	.hi-tds-box input::placeholder {
+		color: var(--fg-3);
+	}
+	.hi-tds-unit {
+		font: 400 12px var(--font-sans);
+		color: var(--fg-3);
+	}
+	.hi-tds-ey {
+		font: 400 13px/1.4 var(--font-sans);
+		color: var(--fg-3);
+	}
+	.hi-tds-ey b {
+		font-size: 15px;
+		font-weight: 600;
+		color: var(--fg-1);
+	}
+	.hi-tds-note {
+		flex: 1 0 100%;
+		font: 400 12.5px/1.4 var(--font-sans);
+		color: var(--fg-3);
+	}
+	.hi-tds-note.is-refused {
+		color: var(--danger);
+	}
+	.hi-tds-note.is-warning {
+		color: var(--warning);
 	}
 	.hi-eye {
 		color: var(--fg-3);
@@ -2817,6 +2941,28 @@
 			align-items: center;
 			column-gap: 12px;
 			min-height: 44px;
+		}
+		/* The field at the right edge, as the steppers are. */
+		.hi-tds.is-phone {
+			justify-content: flex-end;
+			gap: 6px 12px;
+		}
+		.hi-tds.is-phone label {
+			flex: 1;
+		}
+		.hi-tds.is-phone .hi-tds-ey {
+			order: 1;
+		}
+		.hi-tds.is-phone .hi-tds-box {
+			order: 2;
+			min-height: 44px;
+		}
+		.hi-tds.is-phone .hi-tds-box:not(.is-refused, :focus-within) {
+			border-color: var(--field-border);
+		}
+		.hi-tds.is-phone .hi-tds-note {
+			order: 3;
+			text-align: right;
 		}
 		/* Grind's phone size, grown only as far as a dose such as "18.1 g" needs. */
 		.hi-grind.is-phone :global(.qcs),

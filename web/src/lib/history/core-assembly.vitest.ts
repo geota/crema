@@ -143,7 +143,10 @@ describe('the web records shots through the core', () => {
 			preinfuseTarget: 8,
 			bean: { name: 'Gesha', roastedOn: '2026-10-01', roastLevel: 3, notes: 'jasmine' }
 		};
+		shot.metadata = { ...shot.metadata, barista: 'Sam' };
 		const doc = JSON.parse(exportStoredShotAsV2Json(shot));
+		// Visualizer reads the barista from here on the first upload.
+		expect(doc.app.data.settings.my_name).toBe('Sam');
 		expect(doc.metadata.crema).toMatchObject({
 			tags: ['dial-in'],
 			yield_target: 36,

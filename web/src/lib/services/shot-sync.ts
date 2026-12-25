@@ -442,6 +442,12 @@ function editedDuringFetch(was: ShotMergeInput, now: ShotMergeInput): boolean {
 
 // ── Public surface ──────────────────────────────────────────────────────
 
+/** The TDS and extraction an edit sends. */
+export interface ShotExtractionPatch {
+	readonly tds: number | null;
+	readonly extractionYield: number | null;
+}
+
 export interface ShotPatch {
 	rating?: number | null;
 	notes?: string;
@@ -460,6 +466,11 @@ export interface ShotPatch {
 	grinderModel?: string;
 	/** Who made the shot → Visualizer `barista` (a free-account field). */
 	barista?: string;
+	/**
+	 * The TDS and extraction, percent → `drink_tds` / `drink_ey` (#767), only
+	 * when edited here; a `null` clears the remote one.
+	 */
+	extraction?: ShotExtractionPatch;
 	/**
 	 * The effective per-shot grind (issue #16): the shot's own recorded /
 	 * edited setting, else the bean snapshot's reference — the same
@@ -831,7 +842,10 @@ export const ShotSyncLive = Layer.effect(
 				// Android's patchEditedShot sends the same precedence.
 				grinderSetting: patch.grinderSetting ?? patch.bean?.grinderSetting ?? undefined,
 				grindRpm: patch.grindRpm,
-				beanWeight: patch.beanWeight
+				beanWeight: patch.beanWeight,
+				sendExtraction: patch.extraction !== undefined ? true : undefined,
+				tds: patch.extraction?.tds ?? undefined,
+				extractionYield: patch.extraction?.extractionYield ?? undefined
 			};
 			// Fitted to the account tier in core, off the bean-sync premium flag
 			// (refreshed on sign-in, daily at start, on Test, and by every
@@ -1486,8 +1500,8 @@ export const ShotSyncLive = Layer.effect(
 		 * `visualizerIncludeNotes` (a user who opted out of uploading notes
 		 * must not have an edit leak them). Privacy sends the EFFECTIVE value
 		 * (per-shot override, else the settings default) so the server always
-		 * matches what the user sees. No tags and no barista: those go only
-		 * with their own marks.
+		 * matches what the user sees. No tags, barista, TDS or
+		 * extraction: those go only with their own marks.
 		 */
 		const annotationsPatch = (shot: AnyShot): ShotPatch => {
 			const cfg = readSyncConfig();
@@ -1509,6 +1523,12 @@ export const ShotSyncLive = Layer.effect(
 			};
 		};
 
+		/** The TDS and extraction of a local shot: what an `extraction` mark sends. */
+		const extractionPatch = (shot: AnyShot): ShotExtractionPatch => ({
+			tds: shot.metadata.tds ?? null,
+			extractionYield: shot.metadata.extractionYield ?? null
+		});
+
 		/** The tags of a PATCH reply or a detail: `[]` when it carries none. */
 		const tagsOf = (body: unknown): string[] => {
 			const tags = (body as { tags?: unknown } | null | undefined)?.tags;
@@ -1517,8 +1537,8 @@ export const ShotSyncLive = Layer.effect(
 
 		/**
 		 * Send what is pending for `id`, built from the row as it stands. Each
-		 * mark rides only its own field: the journal body, the barista, and the
-		 * tags, which on Premium start from the server's list (`GET` first) so a
+		 * mark rides only its own field: the journal body, the barista, the TDS
+		 * and extraction, and the tags, which on Premium start from the server's list (`GET` first) so a
 		 * change made on the website isn't undone. On a Free or unknown tier the
 		 * tag marks wait. A mark clears once what was sent is still the row's;
 		 * one made since stays. A failure keeps them for the drain, unless it is
@@ -1546,7 +1566,9 @@ export const ShotSyncLive = Layer.effect(
 				hasTagMarks(edit.tags) && readSyncSettings().premium === true && edit.tierSignal !== true;
 			const journal = edit.annotations ? annotationsPatch(shot) : undefined;
 			const barista = edit.barista ? baristaOf(shot) : undefined;
-			if (!journal && barista === undefined && !sendTags) return 'waiting' as const;
+			const extraction = edit.extraction ? extractionPatch(shot) : undefined;
+			const onlyTags = !journal && barista === undefined && !extraction;
+			if (onlyTags && !sendTags) return 'waiting' as const;
 			const sentTags: TagMarks | undefined = sendTags ? edit.tags : undefined;
 			let pushed: string[] | undefined;
 			// The detail had no `tags` array, and tags were all there was to send.
@@ -1563,7 +1585,7 @@ export const ShotSyncLive = Layer.effect(
 							pushed = JSON.parse(
 								wasmTagPushList(JSON.stringify(tagsOf(remote)), JSON.stringify(sentTags))
 							) as string[];
-						} else if (!journal && barista === undefined) {
+						} else if (onlyTags) {
 							noTagsToPushFrom = true;
 							return undefined;
 						}
@@ -1571,6 +1593,7 @@ export const ShotSyncLive = Layer.effect(
 					return yield* patchShot(vid, {
 						...journal,
 						...(barista !== undefined ? { barista } : {}),
+						...(extraction ? { extraction } : {}),
 						...(pushed !== undefined ? { tagList: pushed } : {})
 					});
 				})
@@ -1578,7 +1601,7 @@ export const ShotSyncLive = Layer.effect(
 			const current = pendingEdit(id) ?? {};
 			if (result._tag === 'Failure') {
 				const e = result.failure;
-				const kind = pendingEditFailure(e, sentTags !== undefined && !journal && barista === undefined);
+				const kind = pendingEditFailure(e, sentTags !== undefined && onlyTags);
 				if (kind === 'terminal') {
 					settlePendingEdit(id, undefined);
 					appendSyncLog({
@@ -1629,6 +1652,9 @@ export const ShotSyncLive = Layer.effect(
 			}
 			if (barista !== undefined && (!now || baristaOf(now) === barista)) {
 				next = { ...next, barista: undefined };
+			}
+			if (extraction && (!now || JSON.stringify(extractionPatch(now)) === JSON.stringify(extraction))) {
+				next = { ...next, extraction: undefined };
 			}
 			let outcome: 'sent' | 'tier' = 'sent';
 			if (sentTags && pushed !== undefined) {
