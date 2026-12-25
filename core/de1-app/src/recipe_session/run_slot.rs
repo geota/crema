@@ -45,6 +45,7 @@ impl CremaCore {
         }
         self.recipe_fill_brew_dose();
         self.drop_left_start();
+        self.flow_cal_follow_run();
     }
 
     /// Change the recipe run in place; `None` when there is none.
@@ -55,6 +56,7 @@ impl CremaCore {
         let changed = self.user_session.recipe_run.0.as_mut().map(change)?;
         self.recipe_fill_brew_dose();
         self.drop_left_start();
+        self.flow_cal_follow_run();
         Some(changed)
     }
 }

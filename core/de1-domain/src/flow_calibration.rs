@@ -1029,6 +1029,14 @@ impl FlowCalibrationState {
         ledger.floors.insert(profile_id.to_owned(), ledger.next_seq);
     }
 
+    /// The `seq` machine `serial`'s next row gets.
+    #[must_use]
+    pub fn next_seq(&self, serial: u32) -> u64 {
+        self.machines
+            .get(&serial.to_string())
+            .map_or(0, |ledger| ledger.next_seq)
+    }
+
     /// Whether `profile_id` has an accepted row on machine `serial` (a
     /// qualifying shot).
     #[must_use]
