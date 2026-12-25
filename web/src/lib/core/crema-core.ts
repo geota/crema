@@ -8126,11 +8126,11 @@ export interface MqttSettings {
 	/** `…/live` during a shot, steam, water and flush: opt-in. */
 	live: boolean;
 	/**
-	 * Commands from the broker (power and profile picks): off until the
+	 * Commands from the broker (power, and profile and recipe picks): off until the
 	 * user turns them on (B5).
 	 */
 	commands: boolean;
-	/** Bean and profile names in what Crema publishes. */
+	/** Bean, profile and recipe names in what Crema publishes. */
 	includeNames: boolean;
 }
 
@@ -8225,6 +8225,26 @@ export enum MqttReadiness {
 	Steaming = "steaming",
 	Water = "water",
 	Flushing = "flushing",
+}
+
+/** The last run that closed. */
+export interface RecipeStatusRun {
+	runId: string;
+	name: string;
+	/** Every step done or skipped; else it ended early. */
+	completed: boolean;
+}
+
+/** The run now, and the last one that closed. */
+export interface RecipeStatus {
+	/**
+	 * The recipe armed or in progress; `None` for none, one that was left
+	 * or parked, or one that doesn't use the DE1.
+	 */
+	name?: string;
+	/** Its step ("Shot · 1 of 2"), or [`STEP_DONE`]. */
+	step?: string;
+	lastRun?: RecipeStatusRun;
 }
 
 /** The last shot, as the state topic carries it. */
@@ -8341,6 +8361,11 @@ export interface MqttInputs {
 	readyInS?: number;
 	profile?: string;
 	bean?: string;
+	/**
+	 * The run, from `CremaCore::recipe_status`; `None` where the app runs
+	 * no recipes.
+	 */
+	recipe?: RecipeStatus;
 	scaleConnected: boolean;
 	lastShot?: MqttLastShot;
 	/** From history, when the shell has it. */
@@ -8363,12 +8388,19 @@ export interface MqttInputs {
 	live?: MqttLiveSample;
 }
 
-/** A pinned profile, as the profile select lists it. */
-export interface MqttPinnedProfile {
+/** A pinned profile or recipe, as its select lists it. */
+export interface MqttPinned {
 	id: string;
 	name: string;
 	/** The user's own, not a built-in. */
 	custom: boolean;
+}
+
+/** What a hub can pick, each in the order Brew lists it. */
+export interface MqttMenus {
+	profiles: MqttPinned[];
+	/** The pinned recipes that need the DE1 (`recipe_menu`). */
+	recipes: MqttPinned[];
 }
 
 /** [`parse_mqtt_command_json`]'s request. */
@@ -8376,7 +8408,7 @@ export interface MqttCommandRequest {
 	settings: MqttSettings;
 	machineId: string;
 	inputs: MqttInputs;
-	pinned: MqttPinnedProfile[];
+	pinned: MqttMenus;
 	topic: string;
 	/**
 	 * The message's bytes as received, undecoded: the core alone decodes
@@ -8404,7 +8436,7 @@ export interface MqttDiscoveryRequest {
 	settings: MqttSettings;
 	machineId: string;
 	machine: MqttMachine;
-	pinned: MqttPinnedProfile[];
+	pinned: MqttMenus;
 }
 
 /** [`mqtt_link_constants`]' answer. */
@@ -8452,6 +8484,8 @@ export interface MqttMemory {
 	shotId?: string;
 	/** The machine error last published, while it shows. */
 	machineError?: string;
+	/** The last recipe run that had closed. */
+	recipeRun?: string;
 }
 
 /** [`mqtt_publications_json`]'s request. */
@@ -14585,6 +14619,13 @@ export type MqttCommand =
 	 */
 	| { type: "SelectProfile", content: {
 	id: string;
+}}
+	/**
+	 * Arm this pinned recipe, only through `CremaCore::recipe_arm_headless`,
+	 * whose gate may still refuse. Never a start.
+	 */
+	| { type: "ArmRecipe", content: {
+	id: string;
 }};
 
 /** What one received message asks. */
@@ -14598,10 +14639,10 @@ export type MqttInbound =
 	 * nothing to do and nothing to say.
 	 */
 	| { type: "Unchanged", content?: undefined }
-	/** Refused: publish `publication` and change nothing. */
+	/** Refused: publish `publications` and change nothing. */
 	| { type: "Refused", content: {
 	reason: string;
-	publication: Publication;
+	publications: Publication[];
 }}
 	/** Not run, and nothing to publish: log the reason. A retained command. */
 	| { type: "Ignored", content: {

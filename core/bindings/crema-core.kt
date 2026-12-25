@@ -8413,10 +8413,10 @@ data class MqttSettings (
 	val entityPrefix: String,
 	/// `…/live` during a shot, steam, water and flush: opt-in.
 	val live: Boolean,
-	/// Commands from the broker (power and profile picks): off until the
+	/// Commands from the broker (power, and profile and recipe picks): off until the
 	/// user turns them on (B5).
 	val commands: Boolean,
-	/// Bean and profile names in what Crema publishes.
+	/// Bean, profile and recipe names in what Crema publishes.
 	val includeNames: Boolean
 )
 
@@ -8556,6 +8556,26 @@ enum class MqttReadiness(val string: String) {
 	Flushing("flushing"),
 }
 
+/// The last run that closed.
+@Serializable
+data class RecipeStatusRun (
+	val runId: String,
+	val name: String,
+	/// Every step done or skipped; else it ended early.
+	val completed: Boolean
+)
+
+/// The run now, and the last one that closed.
+@Serializable
+data class RecipeStatus (
+	/// The recipe armed or in progress; `None` for none, one that was left
+	/// or parked, or one that doesn't use the DE1.
+	val name: String? = null,
+	/// Its step ("Shot · 1 of 2"), or [`STEP_DONE`].
+	val step: String? = null,
+	val lastRun: RecipeStatusRun? = null
+)
+
 /// The last shot, as the state topic carries it.
 @Serializable
 data class MqttLastShot (
@@ -8665,6 +8685,9 @@ data class MqttInputs (
 	val readyInS: Float? = null,
 	val profile: String? = null,
 	val bean: String? = null,
+	/// The run, from `CremaCore::recipe_status`; `None` where the app runs
+	/// no recipes.
+	val recipe: RecipeStatus? = null,
 	val scaleConnected: Boolean,
 	val lastShot: MqttLastShot? = null,
 	/// From history, when the shell has it.
@@ -8685,13 +8708,21 @@ data class MqttInputs (
 	val live: MqttLiveSample? = null
 )
 
-/// A pinned profile, as the profile select lists it.
+/// A pinned profile or recipe, as its select lists it.
 @Serializable
-data class MqttPinnedProfile (
+data class MqttPinned (
 	val id: String,
 	val name: String,
 	/// The user's own, not a built-in.
 	val custom: Boolean
+)
+
+/// What a hub can pick, each in the order Brew lists it.
+@Serializable
+data class MqttMenus (
+	val profiles: List<MqttPinned>,
+	/// The pinned recipes that need the DE1 (`recipe_menu`).
+	val recipes: List<MqttPinned>
 )
 
 /// [`parse_mqtt_command_json`]'s request.
@@ -8700,7 +8731,7 @@ data class MqttCommandRequest (
 	val settings: MqttSettings,
 	val machineId: String,
 	val inputs: MqttInputs,
-	val pinned: List<MqttPinnedProfile>,
+	val pinned: MqttMenus,
 	val topic: String,
 	/// The message's bytes as received, undecoded: the core alone decodes
 	/// them, strictly. A shell passes at most the first `MAX_PAYLOAD + 1`
@@ -8728,7 +8759,7 @@ data class MqttDiscoveryRequest (
 	val settings: MqttSettings,
 	val machineId: String,
 	val machine: MqttMachine,
-	val pinned: List<MqttPinnedProfile>
+	val pinned: MqttMenus
 )
 
 /// [`mqtt_link_constants`]' answer.
@@ -8776,7 +8807,9 @@ data class MqttMemory (
 	/// The id of the last shot published.
 	val shotId: String? = null,
 	/// The machine error last published, while it shows.
-	val machineError: String? = null
+	val machineError: String? = null,
+	/// The last recipe run that had closed.
+	val recipeRun: String? = null
 )
 
 /// [`mqtt_publications_json`]'s request.
@@ -15470,6 +15503,12 @@ data class MqttCommandSelectProfileInner (
 	val id: String
 )
 
+/// Generated type representing the anonymous struct variant `ArmRecipe` of the `MqttCommand` Rust enum
+@Serializable
+data class MqttCommandArmRecipeInner (
+	val id: String
+)
+
 /// A command to run.
 @Serializable
 sealed class MqttCommand {
@@ -15491,6 +15530,11 @@ sealed class MqttCommand {
 	@Serializable
 	@SerialName("SelectProfile")
 	data class SelectProfile(val content: MqttCommandSelectProfileInner): MqttCommand()
+	/// Arm this pinned recipe, only through `CremaCore::recipe_arm_headless`,
+	/// whose gate may still refuse. Never a start.
+	@Serializable
+	@SerialName("ArmRecipe")
+	data class ArmRecipe(val content: MqttCommandArmRecipeInner): MqttCommand()
 }
 
 /// Generated type representing the anonymous struct variant `Run` of the `MqttInbound` Rust enum
@@ -15503,7 +15547,7 @@ data class MqttInboundRunInner (
 @Serializable
 data class MqttInboundRefusedInner (
 	val reason: String,
-	val publication: Publication
+	val publications: List<Publication>
 )
 
 /// Generated type representing the anonymous struct variant `Ignored` of the `MqttInbound` Rust enum
@@ -15524,7 +15568,7 @@ sealed class MqttInbound {
 	@Serializable
 	@SerialName("Unchanged")
 	object Unchanged: MqttInbound()
-	/// Refused: publish `publication` and change nothing.
+	/// Refused: publish `publications` and change nothing.
 	@Serializable
 	@SerialName("Refused")
 	data class Refused(val content: MqttInboundRefusedInner): MqttInbound()

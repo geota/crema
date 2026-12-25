@@ -22,10 +22,10 @@ pub struct MqttSettings {
     pub entity_prefix: String,
     /// `…/live` during a shot, steam, water and flush: opt-in.
     pub live: bool,
-    /// Commands from the broker (power and profile picks): off until the
+    /// Commands from the broker (power, and profile and recipe picks): off until the
     /// user turns them on (B5).
     pub commands: bool,
-    /// Bean and profile names in what Crema publishes.
+    /// Bean, profile and recipe names in what Crema publishes.
     pub include_names: bool,
 }
 
@@ -157,6 +157,9 @@ fn mac_hex(address: &str) -> Option<String> {
             .collect(),
     )
 }
+
+/// The recipe events' topic: a recipe finished, ended early, or refused.
+pub(crate) const RECIPE_EVENT: &str = "event/recipe";
 
 /// The plain topic `leaf` of this machine: `<base>/<id>/<leaf>`.
 #[must_use]

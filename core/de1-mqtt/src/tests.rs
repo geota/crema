@@ -1,4 +1,4 @@
-use de1_domain::{ShotDisposition, ShotEffectsInput};
+use de1_domain::{RecipeStatus, RecipeStatusRun, ShotDisposition, ShotEffectsInput};
 use de1_protocol::{MachineState, SubState};
 use serde_json::{Value, json};
 
@@ -29,6 +29,11 @@ fn inputs() -> MqttInputs {
         ready_in_s: None,
         profile: Some("Example Profile".into()),
         bean: Some("Example Bean".into()),
+        recipe: Some(RecipeStatus {
+            name: Some("Example Drink".into()),
+            step: Some("Shot · 1 of 2".into()),
+            last_run: None,
+        }),
         scale_connected: true,
         last_shot: Some(MqttLastShot {
             yield_g: Some(39.64),
@@ -48,14 +53,37 @@ fn inputs() -> MqttInputs {
     }
 }
 
-fn pinned() -> Vec<MqttPinnedProfile> {
+fn pinned() -> MqttMenus {
+    let pin = |id: &str, name: &str| MqttPinned {
+        id: id.into(),
+        name: name.into(),
+        custom: true,
+    };
+    MqttMenus {
+        profiles: pinned_profiles(),
+        recipes: vec![
+            pin("recipe:1", "Example Drink"),
+            pin("recipe:2", "Other Drink"),
+        ],
+    }
+}
+
+/// Only profiles to pick.
+fn profiles(profiles: &[MqttPinned]) -> MqttMenus {
+    MqttMenus {
+        profiles: profiles.to_vec(),
+        recipes: vec![],
+    }
+}
+
+fn pinned_profiles() -> Vec<MqttPinned> {
     vec![
-        MqttPinnedProfile {
+        MqttPinned {
             id: "p-1".into(),
             name: "Example Profile".into(),
             custom: false,
         },
-        MqttPinnedProfile {
+        MqttPinned {
             id: "p-2".into(),
             name: "Other Profile".into(),
             custom: false,
@@ -481,12 +509,12 @@ fn with_commands_off_no_control_is_announced() {
 /// state is an error to Home Assistant. Names go in as Jinja strings.
 #[test]
 fn the_profile_select_shows_only_its_own_options() {
-    let pins = [MqttPinnedProfile {
+    let pins = [MqttPinned {
         id: "p-q".into(),
         name: "Say \"hi\" }} {% raw %} \\ \u{2615}".into(),
         custom: false,
     }];
-    let publications = ha_discovery(&settings(), ID, &machine(), &pins).unwrap();
+    let publications = ha_discovery(&settings(), ID, &machine(), &profiles(&pins)).unwrap();
     assert_eq!(
         config(&publications, "profile_select").unwrap()["value_template"],
         json!(
@@ -500,7 +528,7 @@ fn the_profile_select_shows_only_its_own_options() {
 /// the shell lists first, and past the last option too.
 #[test]
 fn a_custom_profile_wins_its_name_over_a_built_in() {
-    let pin = |id: &str, name: &str, custom| MqttPinnedProfile {
+    let pin = |id: &str, name: &str, custom| MqttPinned {
         id: id.into(),
         name: name.into(),
         custom,
@@ -518,7 +546,16 @@ fn a_custom_profile_wins_its_name_over_a_built_in() {
         many,
     ] {
         assert_eq!(
-            parse_mqtt_command(&settings(), ID, &idle, &pins, &topic, b"Same Name", false).unwrap(),
+            parse_mqtt_command(
+                &settings(),
+                ID,
+                &idle,
+                &profiles(&pins),
+                &topic,
+                b"Same Name",
+                false
+            )
+            .unwrap(),
             MqttInbound::Run {
                 command: MqttCommand::SelectProfile { id: "own".into() }
             }
@@ -528,25 +565,25 @@ fn a_custom_profile_wins_its_name_over_a_built_in() {
 
 #[test]
 fn the_profile_select_lists_each_pinned_name_once_up_to_twenty() {
-    let many: Vec<MqttPinnedProfile> = (0..30)
-        .map(|n| MqttPinnedProfile {
+    let many: Vec<MqttPinned> = (0..30)
+        .map(|n| MqttPinned {
             id: format!("p-{n}"),
             name: format!("Profile {}", n % 25),
             custom: false,
         })
-        .chain([MqttPinnedProfile {
+        .chain([MqttPinned {
             id: "blank".into(),
             name: "  ".into(),
             custom: false,
         }])
         .collect();
-    let publications = ha_discovery(&settings(), ID, &machine(), &many).unwrap();
+    let publications = ha_discovery(&settings(), ID, &machine(), &profiles(&many)).unwrap();
     let options = config(&publications, "profile_select").unwrap()["options"].clone();
     let options = options.as_array().unwrap();
     assert_eq!(options.len(), MAX_SELECT_OPTIONS);
     assert_eq!(options[0], json!("Profile 0"));
     // No pins: Home Assistant refuses an empty select, so it goes.
-    let none = ha_discovery(&settings(), ID, &machine(), &[]).unwrap();
+    let none = ha_discovery(&settings(), ID, &machine(), &MqttMenus::default()).unwrap();
     assert_eq!(config(&none, "profile_select"), None);
     // Names off: no names to list.
     let unnamed = MqttSettings {
@@ -590,8 +627,9 @@ fn refused(inbound: &MqttInbound) -> Option<&str> {
     match inbound {
         MqttInbound::Refused {
             reason,
-            publication,
+            publications,
         } => {
+            let publication = &publications[0];
             assert_eq!(publication.topic, "crema/de1-0042/event");
             assert!(!publication.retain);
             let payload: Value = serde_json::from_str(&publication.payload).unwrap();
@@ -669,10 +707,10 @@ fn power_on_never_stops_what_the_de1_is_making() {
 /// Every state, readiness, connection, switch and payload: a command runs
 /// only when commands are on, the DE1 is connected, not updating or
 /// syncing, and then only a wake on a sleeping DE1, a sleep on an idle one
-/// making nothing, or a pinned profile while it makes nothing.
+/// making nothing, or a pinned profile or recipe while it makes nothing.
 #[test]
 fn nothing_runs_past_the_gates() {
-    let payloads: [&[u8]; 9] = [
+    let payloads: [&[u8]; 10] = [
         b"ON",
         b"OFF",
         b"on",
@@ -680,6 +718,7 @@ fn nothing_runs_past_the_gates() {
         b"\xff\xfe",
         b"Other Profile",
         b"Example Profile",
+        b"Other Drink",
         b"ON\0",
         b"stop",
     ];
@@ -702,7 +741,7 @@ fn nothing_runs_past_the_gates() {
                     commands,
                     ..settings()
                 };
-                for (leaf, payload, retained) in ["power/set", "profile/set"]
+                for (leaf, payload, retained) in ["power/set", "profile/set", "recipe/set"]
                     .into_iter()
                     .flat_map(|leaf| payloads.map(|p| (leaf, p)))
                     .flat_map(|(leaf, p)| [(leaf, p, false), (leaf, p, true)])
@@ -716,6 +755,11 @@ fn nothing_runs_past_the_gates() {
                     };
                     runs += 1;
                     let case = format!("{state:?} {readiness:?} {leaf} {payload:?}");
+                    assert_eq!(
+                        leaf == "recipe/set",
+                        matches!(command, MqttCommand::ArmRecipe { .. }),
+                        "{case}"
+                    );
                     assert!(!retained, "a retained message ran: {case}");
                     assert!(commands && connected && !firmware_update, "{case}");
                     assert_ne!(readiness, MqttReadiness::Syncing, "{case}");
@@ -728,6 +772,10 @@ fn nothing_runs_past_the_gates() {
                         }
                         MqttCommand::SelectProfile { id } => {
                             assert!(["p-1", "p-2"].contains(&id.as_str()), "{case}");
+                            assert!((asleep || idle) && !readiness.making(), "{case}");
+                        }
+                        MqttCommand::ArmRecipe { id } => {
+                            assert!(["recipe:1", "recipe:2"].contains(&id.as_str()), "{case}");
                             assert!((asleep || idle) && !readiness.making(), "{case}");
                         }
                     }
@@ -892,6 +940,8 @@ fn a_refusal_never_echoes_the_payload() {
         ("profile/set", "Other Profile"),
         ("profile/set", "Secret blend"),
         ("power/set", "Secret blend"),
+        ("recipe/set", "Other Drink"),
+        ("recipe/set", "Secret blend"),
     ] {
         let topic = format!("crema/{ID}/{leaf}");
         let inbound = parse_mqtt_command(
@@ -906,26 +956,28 @@ fn a_refusal_never_echoes_the_payload() {
         .unwrap();
         let MqttInbound::Refused {
             reason,
-            publication,
+            publications,
         } = inbound
         else {
             panic!("{leaf} {payload}: not refused");
         };
         assert!(!reason.contains(payload), "{reason}");
-        assert!(
-            !publication.payload.contains(payload),
-            "{}",
-            publication.payload
-        );
-        let event: Value = serde_json::from_str(&publication.payload).unwrap();
-        let mut keys: Vec<&str> = event
-            .as_object()
-            .unwrap()
-            .keys()
-            .map(String::as_str)
-            .collect();
-        keys.sort_unstable();
-        assert_eq!(keys, ["command", "event_type", "reason", "type"]);
+        for publication in publications {
+            assert!(
+                !publication.payload.contains(payload),
+                "{}",
+                publication.payload
+            );
+            let event: Value = serde_json::from_str(&publication.payload).unwrap();
+            let mut keys: Vec<&str> = event
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect();
+            keys.sort_unstable();
+            assert_eq!(keys, ["command", "event_type", "reason", "type"]);
+        }
     }
 }
 
@@ -1004,20 +1056,37 @@ fn command_bytes(now: &MqttInputs, leaf: &str, payload: &[u8]) -> MqttInbound {
 fn invalid_utf8_is_refused_never_repaired() {
     // A pinned name with U+FFFD in it: lossy decoding would turn the broken
     // bytes into that character and pick it.
-    let pins = vec![MqttPinnedProfile {
+    let pins = vec![MqttPinned {
         id: "p-r".into(),
         name: "Blend \u{FFFD}".into(),
         custom: false,
     }];
     let idle = at(MachineState::Idle, MqttReadiness::Ready);
     let topic = format!("crema/{ID}/profile/set");
-    let inbound =
-        parse_mqtt_command(&settings(), ID, &idle, &pins, &topic, b"Blend \xff", false).unwrap();
+    let inbound = parse_mqtt_command(
+        &settings(),
+        ID,
+        &idle,
+        &profiles(&pins),
+        &topic,
+        b"Blend \xff",
+        false,
+    )
+    .unwrap();
     assert_eq!(refused(&inbound), Some("The message isn't valid UTF-8"));
     // Its valid spelling is the pin.
     let valid = "Blend \u{FFFD}".as_bytes();
     assert!(matches!(
-        parse_mqtt_command(&settings(), ID, &idle, &pins, &topic, valid, false).unwrap(),
+        parse_mqtt_command(
+            &settings(),
+            ID,
+            &idle,
+            &profiles(&pins),
+            &topic,
+            valid,
+            false
+        )
+        .unwrap(),
         MqttInbound::Run { .. }
     ));
     let asleep = at(MachineState::Sleep, MqttReadiness::Asleep);
@@ -1073,20 +1142,15 @@ fn a_shell_refusal_is_the_same_event_as_the_cores() {
     let idle = inputs();
     let topic = format!("crema/{ID}/profile/set");
     let MqttInbound::Refused {
-        publication: core, ..
+        publications: core, ..
     } = command(&idle, "profile/set", "")
     else {
         panic!("not refused");
     };
-    let shell = mqtt_command_refused(&settings(), ID, &topic, "No profile name")
-        .unwrap()
-        .unwrap();
+    let shell = mqtt_command_refused(&settings(), ID, &topic, "No profile name").unwrap();
     assert_eq!(shell, core);
     let event: Value = serde_json::from_str(
-        &mqtt_command_refused(&settings(), ID, &topic, "Finish the brew")
-            .unwrap()
-            .unwrap()
-            .payload,
+        &mqtt_command_refused(&settings(), ID, &topic, "Finish the brew").unwrap()[0].payload,
     )
     .unwrap();
     assert_eq!(
@@ -1097,7 +1161,7 @@ fn a_shell_refusal_is_the_same_event_as_the_cores() {
     let state = format!("crema/{ID}/state");
     assert_eq!(
         mqtt_command_refused(&settings(), ID, &state, "x").unwrap(),
-        None
+        vec![]
     );
     assert!(mqtt_command_refused(&settings(), "BAD ID", &topic, "x").is_err());
 }
@@ -1321,4 +1385,139 @@ fn every_crema_has_one_client_id_per_de1() {
     for bad in ["", "a/b", "a#", "+"] {
         assert!(mqtt_client_id(bad).is_err(), "{bad}");
     }
+}
+
+// ----- recipes -----
+
+fn with_recipe(recipe: RecipeStatus) -> MqttInputs {
+    MqttInputs {
+        recipe: Some(recipe),
+        ..inputs()
+    }
+}
+
+fn closed(run_id: &str, completed: bool) -> RecipeStatus {
+    RecipeStatus {
+        last_run: Some(RecipeStatusRun {
+            run_id: run_id.into(),
+            name: "Example Drink".into(),
+            completed,
+        }),
+        ..RecipeStatus::default()
+    }
+}
+
+#[test]
+fn a_recipe_is_armed_by_its_pinned_name_exactly() {
+    for state in [MachineState::Idle, MachineState::Sleep] {
+        let readiness = MqttReadiness::Ready;
+        assert_eq!(
+            command(&at(state, readiness), "recipe/set", " Other Drink\n"),
+            MqttInbound::Run {
+                command: MqttCommand::ArmRecipe {
+                    id: "recipe:2".into()
+                }
+            }
+        );
+    }
+    let idle = at(MachineState::Idle, MqttReadiness::Ready);
+    // A profile's name isn't a recipe's, nor the other way round.
+    for name in ["other drink", "Example Profile", ""] {
+        assert!(
+            refused(&command(&idle, "recipe/set", name)).is_some(),
+            "{name:?}"
+        );
+    }
+    assert!(refused(&command(&idle, "profile/set", "Other Drink")).is_some());
+}
+
+/// The recipe's own event has the reason too (Q8), from the core's refusals
+/// and the shell's.
+#[test]
+fn a_refused_recipe_says_why_in_its_own_event() {
+    let brewing = at(MachineState::Espresso, MqttReadiness::Brewing);
+    let MqttInbound::Refused { publications, .. } = command(&brewing, "recipe/set", "Other Drink")
+    else {
+        panic!("not refused");
+    };
+    assert_eq!(
+        topics(&publications),
+        ["crema/de1-0042/event", "crema/de1-0042/event/recipe"]
+    );
+    let topic = format!("crema/{ID}/recipe/set");
+    let shell = mqtt_command_refused(&settings(), ID, &topic, "Finish steaming first").unwrap();
+    assert_eq!(shell.len(), 2);
+    assert!(shell.iter().all(|p| !p.retain));
+    let event: Value = serde_json::from_str(&shell[1].payload).unwrap();
+    assert_eq!(event["event_type"], json!("recipe_refused"));
+    assert_eq!(event["reason"], json!("Finish steaming first"));
+}
+
+/// Told once, as it closes; never one that closed before this connection,
+/// as with a shot.
+#[test]
+fn a_closed_recipe_is_told_once_and_never_late() {
+    let events = |prev: &MqttMemory, now: &MqttInputs| {
+        let out = mqtt_publications(&settings(), ID, prev, now).unwrap();
+        let told: Vec<Value> = out
+            .publications
+            .iter()
+            .filter(|p| p.topic.ends_with("/event/recipe"))
+            .map(|p| serde_json::from_str(&p.payload).unwrap())
+            .collect();
+        (told, out.memory)
+    };
+    let (told, memory) = events(&MqttMemory::default(), &with_recipe(closed("run:1", true)));
+    assert!(told.is_empty(), "closed before the connection");
+    let (told, memory) = events(&memory, &with_recipe(closed("run:2", true)));
+    assert_eq!(
+        told,
+        [
+            json!({"type": "recipe_completed", "event_type": "recipe_completed", "id": "run:2", "recipe": "Example Drink"})
+        ]
+    );
+    let (told, memory) = events(&memory, &with_recipe(closed("run:2", true)));
+    assert!(told.is_empty(), "once");
+    let (told, _) = events(&memory, &with_recipe(closed("run:3", false)));
+    assert_eq!(told[0]["type"], json!("recipe_ended"));
+}
+
+#[test]
+fn the_state_carries_the_recipe_and_its_step_unless_names_are_off() {
+    let state = |s: &MqttSettings, now: &MqttInputs| -> Value {
+        serde_json::from_str(&state_payload(s, now)).unwrap()
+    };
+    let on = state(&settings(), &inputs());
+    assert_eq!(on["recipe"], json!("Example Drink"));
+    assert_eq!(on["recipe_step"], json!("Shot · 1 of 2"));
+    let unnamed = MqttSettings {
+        include_names: false,
+        ..settings()
+    };
+    let off = state(&unnamed, &inputs());
+    assert_eq!(
+        (&off["recipe"], &off["recipe_step"]),
+        (&Value::Null, &Value::Null)
+    );
+    let none = MqttInputs {
+        recipe: None,
+        ..inputs()
+    };
+    assert_eq!(state(&settings(), &none)["recipe"], Value::Null);
+    // The select goes with the names, the commands, or the last pin.
+    let select = |s: &MqttSettings, menus: &MqttMenus| {
+        ha_discovery(s, ID, &machine(), menus)
+            .unwrap()
+            .into_iter()
+            .find(|p| p.topic.contains("/select/") && p.topic.ends_with("/recipe/config"))
+            .is_some_and(|p| !p.payload.is_empty())
+    };
+    let no_commands = MqttSettings {
+        commands: false,
+        ..settings()
+    };
+    assert!(select(&settings(), &pinned()));
+    assert!(!select(&unnamed, &pinned()));
+    assert!(!select(&no_commands, &pinned()));
+    assert!(!select(&settings(), &MqttMenus::default()));
 }
