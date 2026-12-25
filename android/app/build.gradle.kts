@@ -1,5 +1,9 @@
 import java.time.Duration
 import java.util.Properties
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import net.mullvad.androidrust.CargoBuildTask
 import org.gradle.process.ExecOperations
@@ -761,6 +765,43 @@ tasks.withType<Test>().configureEach {
             for (e in result.exceptions) for (s in e.suppressed) {
                 logger.lifecycle("${testDescriptor.className} > ${testDescriptor.name}: suppressed ${s.stackTraceToString().prependIndent("    ")}")
             }
+        }
+    })
+    // A test still running after three minutes is named, with every thread's stack
+    // in its JVM, or a hang says only that the task ran out of time. The test runs
+    // on, so a slow one still passes. From outside the JVM, it covers every class.
+    var jcmd = ""
+    // Now, as the watch's own thread may not ask Gradle for it.
+    doFirst { jcmd = javaLauncher.get().metadata.installationPath.file("bin/jcmd").asFile.path }
+    addTestListener(object : TestListener {
+        private val limitMin = 3L
+        private val watches = ConcurrentHashMap<TestDescriptor, ScheduledFuture<*>>()
+        private val clock = Executors.newSingleThreadScheduledExecutor { r ->
+            Thread(r, "test hang watch").apply { isDaemon = true }
+        }
+
+        override fun beforeSuite(suite: TestDescriptor) {}
+        override fun beforeTest(testDescriptor: TestDescriptor) {
+            watches[testDescriptor] = clock.schedule({ report(testDescriptor) }, limitMin, TimeUnit.MINUTES)
+        }
+        override fun afterTest(testDescriptor: TestDescriptor, result: TestResult) {
+            watches.remove(testDescriptor)?.cancel(false)
+        }
+        override fun afterSuite(suite: TestDescriptor, result: TestResult) {
+            if (suite.parent == null) clock.shutdownNow()
+        }
+
+        private fun report(test: TestDescriptor) {
+            // The suite above a test's class is its JVM's, "Gradle Test Executor 3", which that JVM's command line names too.
+            val worker = generateSequence(test.parent) { it.parent }.map { it.name }.firstOrNull { it.startsWith("Gradle Test Executor ") }
+            val stacks = runCatching {
+                // This build's own JVMs only: another build on the machine has the same names.
+                val pid = ProcessHandle.current().descendants().toList()
+                    .single { p -> worker != null && p.info().commandLine().orElse("").trimEnd(' ', '\'').endsWith(worker) }.pid()
+                val dump = ProcessBuilder(jcmd, "$pid", "Thread.print").redirectErrorStream(true).start()
+                dump.inputStream.bufferedReader().readText()
+            }.getOrElse { "no stacks: $it" }
+            logger.lifecycle("HANG? ${test.className} > ${test.name} still running after $limitMin minutes in $worker\n$stacks")
         }
     })
     // A hang fails the run instead of holding CI for hours (#310 A5: a store-lock

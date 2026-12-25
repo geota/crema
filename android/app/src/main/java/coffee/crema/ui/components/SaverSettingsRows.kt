@@ -211,6 +211,7 @@ internal fun SaverSettingsRows(controller: SaverController, style: CremaStepperS
     SaverWeatherRow(controller, p, enabled)
     CremaSettingsRow("Beans") { CremaSwitch(p.beansOn, { on -> controller.update { it.copy(beansOn = on) } }, enabled = enabled) }
     CremaSettingsRow("Last shot") { CremaSwitch(p.lastShotOn, { on -> controller.update { it.copy(lastShotOn = on) } }, enabled = enabled) }
+    SaverHeadlineRows(controller, library, enabled)
     if (p.background != SaverBackground.Clock) CremaSettingsRow("Overlay corner", "Moves to the opposite corner every 30 min.", stacked = true) {
         var open by remember { mutableStateOf(false) }
         Box {

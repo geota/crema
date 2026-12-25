@@ -17,6 +17,7 @@ import coffee.crema.core.BackupCounts
 import coffee.crema.core.profilesToExportJson as coreProfilesToExport
 import coffee.crema.mqtt.forBackup
 import coffee.crema.mqtt.mqttSettingsFromBackup
+import coffee.crema.saver.headlinesForBackup
 import java.io.File
 import coffee.crema.drive.BackupZip
 import coffee.crema.core.Bean
@@ -180,7 +181,7 @@ import coffee.crema.history.toSet as toWeightSet
  * (relay guard + stop targets), the restored-settings/maintenance apply, the
  * prefs snapshot, and the SAW-model persist.
  */
-class LibraryController(
+class LibraryController internal constructor(
     private val app: Application,
     private val json: Json,
     private val scope: CoroutineScope,
@@ -233,6 +234,8 @@ class LibraryController(
     private val currentPrefs: () -> AppPrefs,
     /** This device's MQTT: its settings go in a backup, never the password (#1296). */
     private val mqtt: () -> coffee.crema.mqtt.MqttController,
+    /** This device's screensaver: its headlines go in a backup (#830). */
+    private val saver: () -> coffee.crema.saver.SaverController,
     /** Persist the learned SAW drip model (bridge + SawModelStore; VM). */
     private val persistSawModel: suspend () -> Unit,
     /** Persist the flow-calibration ledger (#673; bridge + FlowCalibrationStore; VM). */
@@ -2964,9 +2967,10 @@ class LibraryController(
         val flowCalibration = runCatching { bridge.flowCalibrationJson() }.getOrNull()
         val visualizerPrefs = visualizer.backupPrefs()
         val mqttSettings = mqtt().settings.value.forBackup(json)
+        val headlines = saver().state.value.prefs.headlinesForBackup()
         val gate = BackupGate(
             customs, s, pinnedIds, hiddenIds, userRecipes, hasShots = shots.isNotEmpty(), hasRuns = hasRuns, prefs = currentPrefs(), json = json,
-            visualizerPrefs = visualizerPrefs, flowCalibration = flowCalibration, deletedShots = deletedShots, mqtt = mqttSettings,
+            visualizerPrefs = visualizerPrefs, flowCalibration = flowCalibration, deletedShots = deletedShots, mqtt = mqttSettings, headlines = headlines,
         )
         if (!gate.holdsAnything()) {
             if (!quiet) notify("Nothing to back up yet")
@@ -2984,6 +2988,7 @@ class LibraryController(
             // The deleted-shots ledger (#944, X28); loaded before a backup is built.
             deletedShots = deletedShots,
             mqtt = mqttSettings,
+            headlines = headlines,
             // On history.db (#310 A5) the backup walks the store's export walk, which holds a
             // delete made during it (S6), each row read whole here, its missing curves counted.
             source = historyStore.backupSource(full),
@@ -3022,6 +3027,7 @@ class LibraryController(
             // Nor before the deleted-shots ledger (#944): unloaded reads as empty.
             deletedShotsLoaded.await()
             mqtt().awaitLoaded()
+            saver().awaitLoaded()
             if (cancel.get()) {
                 notify("Backup cancelled: nothing was saved.")
                 return null
@@ -3151,7 +3157,7 @@ class LibraryController(
      * when there's nothing to back up, or before the rows are in.
      */
     suspend fun backupMark(): String? {
-        if (!rowsReady || !deletedShotsLoaded.isCompleted || !mqtt().isLoaded) return null
+        if (!rowsReady || !deletedShotsLoaded.isCompleted || !mqtt().isLoaded || !saver().isLoaded) return null
         val snap = backupSnapshot(quiet = true, hasRuns = historyStore.hasRunRecords()) ?: return null
         return withContext(Dispatchers.Default) {
             snap.history.writeMark()?.let { backupMark(it, backupEnvelope(snap, json).toString(), photosOf(snap)) }
@@ -3529,6 +3535,7 @@ class LibraryController(
                     }
                 } ?: p.prefs?.takeIf { extras }
                 if (target != null) ok = deps.restoreSettings(target.keepingWebhook(now)) && ok
+                if (extras) p.headlines?.let { ok = saver().restoreHeadlines(it, plan.mode == coffee.crema.core.RestoreMode.Replace) && ok }
                 if (extras) p.mqtt?.let { ok = restoreMqtt(it, plan.mode == coffee.crema.core.RestoreMode.Replace) && ok }
             }
             if (plan.maintenance == coffee.crema.core.PlanAction.Apply) {

@@ -2,11 +2,18 @@ package coffee.crema.saver
 
 import android.content.Context
 import android.net.Uri
+import coffee.crema.core.SaverFeedContent
+import coffee.crema.core.SaverFeedProblem
+import coffee.crema.core.SaverFeedReading
 import coffee.crema.core.SaverPlace
 import coffee.crema.core.SaverWeather
+import coffee.crema.core.saverFeedsMax
 import coffee.crema.persist.SafeFile
+import coffee.crema.persist.StoreHealth
 import coffee.crema.persist.StoreLock
+import coffee.crema.persist.Stores
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -27,7 +34,11 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import java.io.File
+import java.io.IOException
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 @Serializable internal enum class SaverBackground { Clock, Photos, Black }
 @Serializable internal enum class SaverCorner { BottomLeft, BottomRight, TopLeft, TopRight }
@@ -53,12 +64,20 @@ internal data class SaverPrefs(
     /** Off without a place, so nothing is fetched before one is chosen. */
     val weatherOn: Boolean = false,
     val weatherPlace: SaverPlace? = null,
+    val headlinesOn: Boolean = false,
+    /** Wikipedia's own switch, under [headlinesOn]. */
+    val wikipediaOn: Boolean = true,
+    /** Their links can hold a secret. They are in backups, unlike the rest of the saver ([headlinesForBackup]). */
+    val feeds: List<SaverFeed> = emptyList(),
+    val headlinesAtOnce: Int = 1,
 ) {
     fun normalized() = copy(
         everySeconds = everySeconds.takeIf { it in listOf(10, 30, 60, 300) } ?: 30,
         brightness = brightness.coerceIn(1, 100),
         nightStart = nightStart.coerceIn(0, 1439), nightEnd = nightEnd.coerceIn(0, 1439),
         weatherOn = weatherOn && weatherPlace != null,
+        feeds = feeds.take(saverFeedsMax().toInt()),
+        headlinesAtOnce = headlinesAtOnce.coerceIn(1, 3),
     )
     fun enabled(source: PickedPhotoSource) = when (source) {
         PickedPhotoSource.Device -> deviceOn
@@ -77,6 +96,19 @@ internal data class SaverCopyProgress(
     val stopping: Boolean = false,
 )
 
+/** One thing the saver keeps fresh from the network. */
+internal sealed interface SaverFetch {
+    data class Weather(val place: SaverPlace) : SaverFetch
+    data class Feed(val feed: SaverFeed) : SaverFetch
+    data object Wikipedia : SaverFetch
+}
+
+/** What reading a pasted link once came to. */
+internal sealed interface SaverFeedCheck {
+    data class Refused(val why: String) : SaverFeedCheck
+    data class Found(val feed: SaverFeed, val reading: SaverFeedReading) : SaverFeedCheck
+}
+
 internal data class SaverLibraryUi(
     val prefs: SaverPrefs = SaverPrefs(),
     val folder: FolderListing = FolderListing.NotChosen,
@@ -89,7 +121,24 @@ internal data class SaverLibraryUi(
     val unavailable: Set<SaverPhoto> = emptySet(),
     /** The last reading, perhaps old; the core says whether it still shows. */
     val weather: SaverWeather? = null,
+    /** Each feed's last good read by its key, perhaps old; the core says which still show. */
+    val headlines: Map<String, SaverFeedReading> = emptyMap(),
+    /** What went wrong with a feed's last read; none after a good one. */
+    val feedProblems: Map<String, SaverFeedProblem> = emptyMap(),
 ) {
+    /** What the saver reads from the network now. */
+    fun wanted(): Set<SaverFetch> = if (!ready) emptySet() else buildSet {
+        if (prefs.weatherOn) prefs.weatherPlace?.let { add(SaverFetch.Weather(it)) }
+        if (prefs.headlinesOn) {
+            if (prefs.wikipediaOn) add(SaverFetch.Wikipedia)
+            prefs.feeds.forEach { add(SaverFetch.Feed(it)) }
+        }
+    }
+
+    /** The reads whose headlines may show, Wikipedia first. */
+    fun shownReadings(): List<SaverFeedReading> = if (!prefs.headlinesOn) emptyList() else
+        (listOfNotNull(WIKIPEDIA_KEY.takeIf { prefs.wikipediaOn }) + prefs.feeds.map { it.key }).mapNotNull(headlines::get)
+
     fun photos(): Set<SaverPhoto> = ((folder as? FolderListing.Ready)?.photos.orEmpty() + copies).toSet()
 
     /** Session-local marks, at most one per current photo (500 folder + 200 copies).
@@ -114,6 +163,7 @@ internal class SaverController(
     context: Context,
     private val scope: CoroutineScope,
     private val weatherSource: SaverWeatherSource = SaverWeatherSource(),
+    private val feedSource: SaverFeedSource = SaverFeedSource(),
     private val now: () -> Long = System::currentTimeMillis,
     private val notice: (String) -> Unit,
 ) {
@@ -122,6 +172,8 @@ internal class SaverController(
     private val file = File(context.noBackupFilesDir, "saver/appearance.json")
     // Holds the place's position, so out of backups like the place itself.
     private val weatherFile = File(context.noBackupFilesDir, "saver/weather.json")
+    /** The last headlines, without their feeds' links. */
+    private val feedsFile = File(context.noBackupFilesDir, "saver/feeds.json")
     private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true }
     private val _state = MutableStateFlow(SaverLibraryUi())
     val state = _state.asStateFlow()
@@ -129,10 +181,14 @@ internal class SaverController(
     private var erasing = false
     private var work: Job? = null
     private var importWork: Job? = null
+    /** When each source was last asked, this session. */
+    private val tried = ConcurrentHashMap<SaverFetch, Long>()
+    /** The settings are in [state], or won't be: the photos may still be loading. */
+    private val prefsRead = CompletableDeferred<Unit>()
     private companion object {
         val lane = Mutex()
-        /** After a failed fetch; a good one waits for the core's refresh time. */
-        const val WEATHER_RETRY_MS = 5 * 60_000L
+        /** From one try of a source to the next; after a good one the core's refresh time is longer. */
+        const val FETCH_RETRY_MS = 5 * 60_000L
     }
 
     init {
@@ -141,31 +197,71 @@ internal class SaverController(
                 StoreLock.mutex.withLock {
                     lane.withLock {
                         if (!erasing) {
+                            val prefs = readPrefs()
+                            _state.update { it.copy(prefs = prefs) }
+                            prefsRead.complete(Unit)
                             if (!folder.cleanupAtLoad()) notice("Couldn't clear temporary screensaver photos; cleanup will be retried")
-                            _state.value = readLibrary(readPrefs()).copy(weather = readWeather())
+                            _state.value = readLibrary(prefs).copy(weather = readWeather(), headlines = readHeadlines())
                         }
                     }
                 }
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) {
                 if (!erasing) {
-                    _state.value = SaverLibraryUi(ready = true, busy = false)
+                    // The settings stay: the next save, or a backup, would lose them.
+                    _state.value = SaverLibraryUi(prefs = _state.value.prefs, ready = true, busy = false)
                     notice("Couldn't read screensaver sources. Choose again or check your photos.")
                 }
             }
-        }
+        }.also { it.invokeOnCompletion { prefsRead.complete(Unit) } }
     }
 
+    /** Whether [headlinesForBackup] says what is stored. */
+    val isLoaded: Boolean get() = prefsRead.isCompleted
+
+    suspend fun awaitLoaded() = prefsRead.await()
+
+    /**
+     * A backup's headlines over this device's. Unless [replace], ones set up
+     * here stay. False when they couldn't be stored; nothing changed then.
+     * A restore holds [StoreLock], which this controller's own load waits for:
+     * so this never waits for that load, and before it reads the files itself.
+     */
+    suspend fun restoreHeadlines(backup: JsonObject, replace: Boolean): Boolean = scope.async {
+        lane.withLock {
+            if (erasing) return@withLock false
+            val (old, read) = if (isLoaded) _state.value.prefs to _state.value.headlines else readPrefs() to readHeadlines()
+            if (!replace && old.headlinesForBackup() != null) return@withLock true
+            val next = old.withHeadlinesFrom(backup, feedSource::link)
+            try { savePrefs(next) } catch (e: CancellationException) { throw e } catch (_: Exception) { return@withLock false }
+            val kept = next.feeds.mapTo(mutableSetOf(WIKIPEDIA_KEY)) { it.key }
+            _state.update { it.copy(prefs = next, feedProblems = it.feedProblems.filterKeys(kept::contains)) }
+            keepHeadlines(read.filterKeys(kept::contains))
+            true
+        }
+    }.await()
+
     private suspend fun readPrefs(): SaverPrefs = withContext(Dispatchers.IO) {
-        if (!file.exists()) SaverPrefs()
-        else try { json.decodeFromString<SaverPrefs>(file.readText()).normalized() } catch (_: Exception) { SaverPrefs() }
+        val (prefs, health) =
+            if (!file.exists()) SaverPrefs() to StoreHealth.ABSENT
+            else try { json.decodeFromString<SaverPrefs>(file.readText()).normalized() to StoreHealth.OK }
+            catch (_: IOException) { SaverPrefs() to StoreHealth.UNAVAILABLE }
+            catch (_: Exception) { SaverPrefs() to StoreHealth.DAMAGED }
+        // A backup made now says what it is missing. The file isn't kept aside to share: it can hold a feed's secret.
+        Stores.recordHealth(file, "screensaver settings", health)
+        prefs
     }
     private suspend fun savePrefs(prefs: SaverPrefs) = withContext(Dispatchers.IO) {
         SafeFile.write(file, json.encodeToString(prefs.normalized()), keepBackup = false)
+        Stores.recordHealth(file, "screensaver settings", StoreHealth.OK)
     }
     private suspend fun readWeather(): SaverWeather? = withContext(Dispatchers.IO) {
         if (!weatherFile.exists()) null
         else try { json.decodeFromString<SaverWeather>(weatherFile.readText()) } catch (_: Exception) { null }
+    }
+    private suspend fun readHeadlines(): Map<String, SaverFeedReading> = withContext(Dispatchers.IO) {
+        if (!feedsFile.exists()) emptyMap()
+        else try { json.decodeFromString<List<SaverFeedReading>>(feedsFile.readText()).associateBy { it.key } } catch (_: Exception) { emptyMap() }
     }
     private suspend fun readLibrary(prefs: SaverPrefs, refreshFolder: Boolean = true): SaverLibraryUi {
         val listing = if (refreshFolder) folder.list() else _state.value.folder
@@ -285,31 +381,93 @@ internal class SaverController(
         _state.update { it.copy(weather = null) }
     }
 
-    /**
-     * Keeps the weather fresh while collected: the saver runs it while it is
-     * up and not dimmed. Asks for nothing while weather is off or has no
-     * place. A failure keeps the last reading and tries again later.
-     */
-    suspend fun keepWeather() {
-        _state.map { s -> s.prefs.weatherPlace.takeIf { s.ready && s.prefs.weatherOn } }
-            .distinctUntilChanged()
-            .collectLatest { place ->
-                while (place != null) {
-                    val due = saverWeatherDueMs(_state.value.weather, place, now())
-                    if (due > 0) { delay(due); continue }
-                    val reading = weatherSource.weather(place, now)
-                    if (reading == null || !keepReading(place, reading)) delay(WEATHER_RETRY_MS)
-                }
-            }
+    /** Checks a pasted link by reading it once. Adds nothing. */
+    suspend fun checkFeed(pasted: String): SaverFeedCheck {
+        val link = feedSource.link(pasted)
+        val url = link.url
+        val host = link.host
+        if (url == null || host == null) return SaverFeedCheck.Refused(saverFeedRefusal(link.problem ?: SaverFeedProblem.BadLink))
+        if (_state.value.prefs.feeds.any { it.url == url }) return SaverFeedCheck.Refused("You already have this feed.")
+        val content = feedSource.feed(url, host, link.wasHttp)
+        content.problem?.let { return SaverFeedCheck.Refused(saverFeedRefusal(it)) }
+        val feed = SaverFeed(UUID.randomUUID().toString(), url, host, content.name)
+        return SaverFeedCheck.Found(feed, feed.reading(content))
     }
 
-    private suspend fun keepReading(place: SaverPlace, reading: SaverWeather): Boolean = lane.withLock {
-        val prefs = _state.value.prefs
-        if (erasing || !prefs.weatherOn || prefs.weatherPlace != place) return@withLock false
+    fun addFeed(found: SaverFeedCheck.Found) = edit(refresh = false) { prefs ->
+        if (prefs.feeds.size >= saverFeedsMax().toInt() || prefs.feeds.any { it.url == found.feed.url }) prefs
+        else {
+            keepHeadlines(_state.value.headlines + (found.feed.key to found.reading))
+            prefs.copy(feeds = prefs.feeds + found.feed)
+        }
+    }
+
+    fun removeFeed(key: String) = edit(refresh = false) { prefs ->
+        keepHeadlines(_state.value.headlines - key)
+        _state.update { it.copy(feedProblems = it.feedProblems - key) }
+        prefs.copy(feeds = prefs.feeds.filter { it.key != key })
+    }
+
+    private fun SaverFeed.reading(content: SaverFeedContent) = SaverFeedReading(key, "$name · your feed", content.titles, now())
+
+    /** In [lane]. The file is a copy for the next start only: the rows work without it. */
+    private suspend fun keepHeadlines(headlines: Map<String, SaverFeedReading>) {
+        _state.update { it.copy(headlines = headlines) }
+        withContext(Dispatchers.IO) { runCatching { SafeFile.write(feedsFile, json.encodeToString(headlines.values.toList()), keepBackup = false) } }
+    }
+
+    /**
+     * Keeps the weather and the feeds fresh while collected: the saver runs it
+     * while it is up and not dimmed. Asks for nothing that is off or not set
+     * up. A failure keeps the last reading. No source is asked twice in 5 min,
+     * even when the saver closes and comes back; a new place or feed is a
+     * source of its own, asked at once.
+     */
+    suspend fun keepFresh() {
+        _state.map { it.wanted() }.distinctUntilChanged().collectLatest { wanted ->
+            coroutineScope { for (what in wanted) launch { keepFresh(what) } }
+        }
+    }
+
+    private suspend fun keepFresh(what: SaverFetch) {
+        while (true) {
+            val due = when (what) {
+                is SaverFetch.Weather -> saverWeatherDueMs(_state.value.weather, what.place, now())
+                is SaverFetch.Feed -> saverFeedDueMs(_state.value.headlines[what.feed.key]?.atUnixMs, now())
+                SaverFetch.Wikipedia -> saverFeedDueMs(_state.value.headlines[WIKIPEDIA_KEY]?.atUnixMs, now())
+            }
+            // The last try counts too: it may have failed, or been cut short by a touch.
+            val sinceTried = tried[what]?.let { now() - it }?.takeIf { it >= 0 }
+            val wait = maxOf(due, if (sinceTried == null) 0 else FETCH_RETRY_MS - sinceTried)
+            if (wait > 0) { delay(wait); continue }
+            tried[what] = now()
+            when (what) {
+                is SaverFetch.Weather -> weatherSource.weather(what.place, now)?.let { reading -> keep(what) { keepWeather(reading) } }
+                is SaverFetch.Feed -> keepFeed(what, what.feed.key, feedSource.feed(what.feed.url, what.feed.host)) { what.feed.reading(it) }
+                SaverFetch.Wikipedia -> keepFeed(what, WIKIPEDIA_KEY, feedSource.wikipedia(now())) {
+                    SaverFeedReading(WIKIPEDIA_KEY, it.name, it.titles, now())
+                }
+            }
+        }
+    }
+
+    private suspend fun keepFeed(what: SaverFetch, key: String, content: SaverFeedContent, reading: (SaverFeedContent) -> SaverFeedReading) {
+        val problem = content.problem
+        keep(what) {
+            _state.update { it.copy(feedProblems = if (problem == null) it.feedProblems - key else it.feedProblems + (key to problem)) }
+            if (problem == null) keepHeadlines(_state.value.headlines + (key to reading(content)))
+        }
+    }
+
+    /** Runs [write] in [lane], unless [what] was switched off, removed or erased while it was read. */
+    private suspend fun keep(what: SaverFetch, write: suspend () -> Unit) = lane.withLock {
+        if (!erasing && what in _state.value.wanted()) write()
+    }
+
+    private suspend fun keepWeather(reading: SaverWeather) {
         _state.update { it.copy(weather = reading) }
         // A copy for the next start only: the row works without it.
         withContext(Dispatchers.IO) { runCatching { SafeFile.write(weatherFile, json.encodeToString(reading), keepBackup = false) } }
-        true
     }
 
     fun remove(photo: CopiedPhoto) = remove(setOf(photo))
@@ -327,6 +485,7 @@ internal class SaverController(
         erasing = true
         folder.invalidate()
         work?.cancel()
+        tried.clear()
         _state.value = SaverLibraryUi(ready = true)
     }
 
@@ -337,7 +496,9 @@ internal class SaverController(
                 if (!runCatching { folder.clear() }.getOrDefault(false)) add("screensaver folder")
                 if (!runCatching { copied.clear() }.getOrDefault(false)) add("screensaver photo copies")
                 if (!runCatching { withContext(Dispatchers.IO) { SafeFile.erase(file) } }.getOrDefault(false)) add("screensaver appearance")
+                else Stores.forget(file)
                 if (!runCatching { withContext(Dispatchers.IO) { SafeFile.erase(weatherFile) } }.getOrDefault(false)) add("screensaver weather")
+                if (!runCatching { withContext(Dispatchers.IO) { SafeFile.erase(feedsFile) } }.getOrDefault(false)) add("screensaver headlines")
             }
         } finally {
             erasing = false

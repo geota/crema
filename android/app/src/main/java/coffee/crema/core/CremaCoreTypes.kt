@@ -10963,7 +10963,8 @@ data class ResolvedStep (
 	/// A Water step's grams: as stored, or × the shot as poured (else its
 	/// target), rounded to the gram; `None` when × the shot has no shot.
 	val waterG: Float? = null,
-	/// A Shot step's target grams out: its grams target, else its ratio ×
+	/// A Shot step's target grams out: what the DE1 is told
+	/// ([`ResolveCup::shot_targets`]), else its grams target, else its ratio ×
 	/// its dose (or this cup's); `None` = the profile's. Its measured yield
 	/// instead feeds subsequent × shot Water steps.
 	val shotOutG: Float? = null,
@@ -11545,6 +11546,64 @@ data class SaverBusyInput (
 	val machineState: MachineState? = null
 )
 
+/// Why a feed can't be added or read.
+@Serializable
+enum class SaverFeedProblem(val string: String) {
+	/// Not a web link.
+	@SerialName("badLink")
+	BadLink("badLink"),
+	/// The link holds a user name or password.
+	@SerialName("login")
+	Login("login"),
+	/// It only answers over http, or sends the reader there.
+	@SerialName("httpOnly")
+	HttpOnly("httpOnly"),
+	/// No network, no answer, or a refusal.
+	@SerialName("unreachable")
+	Unreachable("unreachable"),
+	/// Over [`SAVER_FEED_REPLY_MAX`].
+	@SerialName("tooLarge")
+	TooLarge("tooLarge"),
+	/// Not UTF-8.
+	@SerialName("textFormat")
+	TextFormat("textFormat"),
+	/// Not RSS, Atom or JSON Feed, or damaged.
+	@SerialName("notAFeed")
+	NotAFeed("notAFeed"),
+}
+
+/// A feed's reply, read: `name` and `titles`, or a `problem`.
+@Serializable
+data class SaverFeedContent (
+	/// The feed's own name; empty when it gives none.
+	val name: String,
+	/// In the feed's own order, at most 20.
+	val titles: List<String>,
+	val problem: SaverFeedProblem? = null
+)
+
+/// What a pasted link comes to: `url` and `host`, or a `problem`.
+@Serializable
+data class SaverFeedLink (
+	/// Always https. Secret: see the module's note.
+	val url: String? = null,
+	val host: String? = null,
+	/// It was pasted as `http://`, so a refused https says "http only".
+	val wasHttp: Boolean,
+	val problem: SaverFeedProblem? = null
+)
+
+/// One feed's last good read, as the shell keeps it on the device. It holds
+/// no link: `key` is the shell's own id for the feed.
+@Serializable
+data class SaverFeedReading (
+	val key: String,
+	/// The line under its headlines.
+	val source: String,
+	val titles: List<String>,
+	val atUnixMs: Long
+)
+
 /// How the saver draws this frame.
 @Serializable
 data class SaverFrame (
@@ -11574,6 +11633,13 @@ data class SaverFrameInput (
 	/// Night hours, minutes of the day; equal means none.
 	val nightStart: UInt,
 	val nightEnd: UInt
+)
+
+/// A headline on the card, with its source under it.
+@Serializable
+data class SaverHeadline (
+	val text: String,
+	val source: String
 )
 
 /// Machine overlay colour role, not an actual colour.

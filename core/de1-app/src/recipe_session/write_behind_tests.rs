@@ -505,7 +505,11 @@ impl Model {
         assert_eq!(after, Some((left.clone(), RunPhase::Ended)));
         assert!(
             self.core
-                .recipe_flow_claim(MachineSession::Shot, self.core.clock)
+                .recipe_flow_claim(
+                    MachineSession::Shot,
+                    self.core.clock,
+                    &mut crate::CoreOutput::default()
+                )
                 .is_none_or(|claim| claim.run_ref().run_id != left)
         );
         if was == Some(RunPhase::Armed) {

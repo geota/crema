@@ -1,0 +1,125 @@
+{
+  "fn": "saver_feed_link",
+  "cases": [
+    {
+      "name": "An https link stays",
+      "input": " https://Feeds.Example.org/coffee.xml?a=1#top ",
+      "expected": {
+        "url": "https://feeds.example.org/coffee.xml?a=1",
+        "host": "feeds.example.org",
+        "wasHttp": false,
+        "problem": null
+      }
+    },
+    {
+      "name": "No scheme is https",
+      "input": "example.org",
+      "expected": {
+        "url": "https://example.org/",
+        "host": "example.org",
+        "wasHttp": false,
+        "problem": null
+      }
+    },
+    {
+      "name": "http is tried as https",
+      "input": "http://example.org:80/rss",
+      "expected": {
+        "url": "https://example.org/rss",
+        "host": "example.org",
+        "wasHttp": true,
+        "problem": null
+      }
+    },
+    {
+      "name": "feed:// is https",
+      "input": "feed://example.org/rss",
+      "expected": {
+        "url": "https://example.org/rss",
+        "host": "example.org",
+        "wasHttp": false,
+        "problem": null
+      }
+    },
+    {
+      "name": "A port stays",
+      "input": "https://example.org:8443?x=1",
+      "expected": {
+        "url": "https://example.org:8443/?x=1",
+        "host": "example.org",
+        "wasHttp": false,
+        "problem": null
+      }
+    },
+    {
+      "name": "A link inside a link",
+      "input": "example.org/r?u=http://other.example/",
+      "expected": {
+        "url": "https://example.org/r?u=http://other.example/",
+        "host": "example.org",
+        "wasHttp": false,
+        "problem": null
+      }
+    },
+    {
+      "name": "A login is refused",
+      "input": "https://reader:secret@example.org/rss",
+      "expected": {
+        "url": null,
+        "host": null,
+        "wasHttp": false,
+        "problem": "login"
+      }
+    },
+    {
+      "name": "Not a web link",
+      "input": "file:///sdcard/a.xml",
+      "expected": {
+        "url": null,
+        "host": null,
+        "wasHttp": false,
+        "problem": "badLink"
+      }
+    },
+    {
+      "name": "A script",
+      "input": "javascript:alert(1)",
+      "expected": {
+        "url": null,
+        "host": null,
+        "wasHttp": false,
+        "problem": "badLink"
+      }
+    },
+    {
+      "name": "Words",
+      "input": "coffee news",
+      "expected": {
+        "url": null,
+        "host": null,
+        "wasHttp": false,
+        "problem": "badLink"
+      }
+    },
+    {
+      "name": "A backslash can hide another host",
+      "input": "https://example.org\\@other.example/",
+      "expected": {
+        "url": null,
+        "host": null,
+        "wasHttp": false,
+        "problem": "badLink"
+      }
+    },
+    {
+      "name": "Nothing",
+      "input": "",
+      "expected": {
+        "url": null,
+        "host": null,
+        "wasHttp": false,
+        "problem": "badLink"
+      }
+    }
+  ]
+}
