@@ -36,13 +36,12 @@ impl RunSlot {
 }
 
 impl CremaCore {
-    /// The run took a recipe saved from Brew (`brew_save`), at once or for
-    /// its next cup: that one's Shot profiles are the frozen ones now.
+    /// The run was armed for its next cup with a recipe saved from Brew
+    /// (`brew_save`): that one's Shot profiles are the frozen ones now.
     fn recipe_run_took_recipe(&mut self) {
         let run = self.user_session.recipe_run.0.as_mut();
         if let Some(profiles) = run.and_then(RecipeRun::take_shot_profiles) {
-            self.user_session.recipe_shot_profiles = profiles;
-            self.user_session.recipe_step_stale = true;
+            self.recipe_took_profiles(profiles);
         }
     }
 

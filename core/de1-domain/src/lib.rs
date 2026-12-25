@@ -649,7 +649,7 @@ pub use recipe_run::{
     FlowClaim, FlowEnd, LiveBrewSummaryDraft, MOVED_ON, OpenRunProjection, OwnedShot, OwnerRelease,
     PendingShot, PendingSteam, PendingWater, RUN_TIMEOUT_MS, RecipeRun, ResumeFacts, RunAction,
     RunActionKind, RunArm, RunClosed, RunEvent, RunNow, RunReading, RunScaleState,
-    SCREEN_LONG_STEP_S, end_reason,
+    SCREEN_LONG_STEP_S, SavedShot, end_reason,
 };
 pub use recipe_save::{
     CapturedSession, RECENT_SESSIONS, SavePlan, SavePlanRow, SaveSource, TICK_WINDOW_MS,

@@ -47,8 +47,8 @@ impl CremaCore {
     /// belongs to the profile it was typed on, so then the brew has none.
     pub(crate) fn cup_brew_dose(&self) -> Option<f32> {
         let reading = self.unspent_reading()?;
-        let cup = &self.user_session.cup;
-        let (g, weighed) = cup_dose(cup.changes.dose, cup.dose_typed_seq, Some(&reading))?;
+        let (typed, typed_seq) = self.cup_typed_dose_now();
+        let (g, weighed) = cup_dose(typed, typed_seq, Some(&reading))?;
         (weighed || (g - reading.g).abs() < 0.05).then_some(g)
     }
 

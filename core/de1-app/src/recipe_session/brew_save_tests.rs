@@ -216,20 +216,274 @@ fn undo_puts_the_cup_back_too() {
     }
 }
 
-/// Undone after Done: the next cup is the old recipe, and the change was the
-/// last cup's.
+/// Undone after Done: the cup already armed runs on as it was, and the one
+/// after it is the old recipe's.
 #[test]
-fn undo_after_done_gives_the_next_cup_the_old_recipe() {
+fn undo_after_done_is_for_the_cup_after_the_armed_one() {
     let (mut core, stored) = one_shot();
     set(&mut core, CupField::Yield, 40.0);
     let (_, plan, _) = save(&mut core, &stored);
     let _ = pull(&mut core, 5_000);
     assert_eq!(stop_g(&core), 40.0);
     let _ = tell(&mut core, &stored, &plan, true);
+    assert_eq!(stop_g(&core), 40.0);
+    let _ = pull(&mut core, 25_000);
     assert_eq!(stop_g(&core), 45.0);
     assert_eq!(lines(&core), (None, vec![]));
     let run = core.user_session.recipe_run.as_ref().unwrap();
     assert_eq!(run.doc(), &stored);
+}
+
+/// What this cup runs: the profile's fingerprint, the stop target and dose,
+/// the grams and seconds on the runner, and what the DE1 is told of water and
+/// steam.
+fn runs(core: &CremaCore) -> Vec<String> {
+    let view = core.recipe_run_view().unwrap();
+    let steps: Vec<_> = (view.steps.iter())
+        .map(|s| (s.primary.clone(), s.status))
+        .collect();
+    vec![
+        format!("{:?}", core.profile_sync.desired_fingerprint()),
+        format!("{:?} {}", core.effective_target_weight(), stop_g(core)),
+        format!("{:?}", core.shot_dose_g()),
+        format!("{:?}", core.recipe_shot_previews()),
+        format!("{steps:?} {:?}", view.phase),
+        format!("{:?}", core.desired_shot_settings()),
+    ]
+}
+
+/// The rule: neither Save nor its Undo changes what this cup runs, in any
+/// phase, and neither sends anything.
+#[test]
+fn a_save_and_its_undo_change_nothing_this_cup_runs() {
+    let steps = || {
+        json!([
+            pour_over(),
+            shot(STEP, "profile:a", 45.0),
+            times_two(),
+            shot(SECOND, "profile:a", 50.0),
+            {"id": "s_steam001", "kind": "steam", "steamS": 40},
+        ])
+    };
+    let a = two_part_preinfusion();
+    for at in [
+        "armed",
+        "hand step",
+        "starting",
+        "shot",
+        "between",
+        "steam",
+        "parked",
+        "done",
+    ] {
+        let mut core = synced(&profile("profile:daily"));
+        let _ = core.set_steam_hotwater_targets(&crate::SteamHotWaterTargets {
+            steam_temp_c: 160.0,
+            steam_timeout_s: 60.0,
+            hot_water_temp_c: 80.0,
+            hot_water: Default::default(),
+        });
+        arm(&mut core, steps(), &[(STEP, &a), (SECOND, &a)]);
+        let _ = core.on_tick(1_000);
+        let out = core.on_tick(2_000);
+        let _ = ack(&mut core, &out, 2_100);
+        let first_shot = |core: &mut CremaCore| {
+            hand(core, RunActionKind::Start, 3_000);
+            hand(core, RunActionKind::Next, 5_000);
+            let _ = real_shot(core, 10_000);
+            let _ = take_shot(core);
+        };
+        let to_steam = |core: &mut CremaCore| {
+            first_shot(core);
+            hand(core, RunActionKind::Skip, 30_000);
+            let _ = real_shot(core, 40_000);
+            let _ = take_shot(core);
+        };
+        match at {
+            "hand step" => hand(&mut core, RunActionKind::Start, 3_000),
+            "between" => first_shot(&mut core),
+            "steam" => to_steam(&mut core),
+            "done" => {
+                to_steam(&mut core);
+                hand(&mut core, RunActionKind::Skip, 60_000);
+                assert!(core.recipe_run_view().unwrap().done.is_some());
+            }
+            _ => {}
+        }
+        if at == "parked" {
+            let _ = core.on_notification(Source::De1State, &[0, 0], 3_000);
+            let _ = core.on_notification(Source::De1State, &[2, 0], 4_000);
+            assert_eq!(phase(&core), RunPhase::Parked);
+        }
+        while core.take_recipe_session_change().is_some() {}
+        let t = crate::duration_to_ms(core.clock) + 1_000;
+        let _ = core.on_tick(t);
+        for (field, value) in [
+            (CupField::Yield, 40.0),
+            (CupField::Dose, 19.0),
+            (CupField::BrewTemp, 94.3),
+            (CupField::Preinf, 5.0),
+        ] {
+            set(&mut core, field, value);
+        }
+        let seconds = Some(de1_domain::SteamSetTo::SteamS(25.0));
+        let (run, t) = (run_id(&core), now(crate::duration_to_ms(core.clock)));
+        let _ = core
+            .recipe_set_steam_step(&run, "s_steam001", seconds, t)
+            .unwrap_or_else(|e| panic!("{at}: {e:?}"));
+        while core.take_recipe_session_change().is_some() {}
+        let t = crate::duration_to_ms(core.clock) + 1_000;
+        let out = core.on_tick(t);
+        if uploads(&out) > 0 {
+            let _ = ack(&mut core, &out, t);
+        }
+        match at {
+            "starting" => {
+                let (p, qc) = core.profile_sync.desired_profile().unwrap();
+                let (p, qc) = (p.clone(), *qc);
+                let _ = core.start_shot(&p, &qc, ms(t + 10));
+                assert!(core.start_under_way());
+            }
+            "shot" => {
+                let _ = core.on_notification(Source::De1State, &[4, 5], t + 10);
+                let _ = core.on_notification(Source::De1ShotSample, &SAMPLE, t + 260);
+                assert!(core.shot_started.is_some());
+            }
+            "steam" => {
+                let _ = core.on_notification(Source::De1State, &[5, 7], t + 10);
+            }
+            _ => {}
+        }
+        let before = runs(&core);
+        assert!(before[1].contains("40"), "{at}: {before:?}");
+        let stored = doc(steps());
+        let (_, plan, out) = save(&mut core, &stored);
+        assert!(
+            plan.cup["steam"][0].is_object() && plan.cup["shot"].is_array(),
+            "{at}"
+        );
+        assert_eq!(runs(&core), before, "{at}: saved");
+        assert!(out.commands.is_empty(), "{at}: {:?}", out.commands);
+        let tick = |core: &mut CremaCore| {
+            let t = crate::duration_to_ms(core.clock) + 200;
+            uploads(&core.on_tick(t))
+        };
+        assert_eq!(tick(&mut core), 0, "{at}: saved");
+        let out = tell(&mut core, &stored, &plan, true);
+        assert_eq!(runs(&core), before, "{at}: undone");
+        assert!(out.commands.is_empty(), "{at}: {:?}", out.commands);
+        assert_eq!(tick(&mut core), 0, "{at}: undone");
+        assert_eq!(runs(&core), before, "{at}: undone, and a tick");
+    }
+}
+
+/// `profile:a` with two pre-infusion steps, of 2 and 4 s.
+fn two_part_preinfusion() -> CremaProfile {
+    let mut p = profile("profile:a");
+    let mut second = p.segments[0].clone();
+    p.segments[0].time = 2.0;
+    second.time = 4.0;
+    p.segments.insert(1, second);
+    p.preinfuse_step_count = 2;
+    p
+}
+
+/// The shot began, or another dial turned, between Save and Undo: the recipe
+/// has its number back, and this cup finishes as it is.
+#[test]
+fn a_late_undo_leaves_this_cup_as_it_is() {
+    for shot_began in [true, false] {
+        let (mut core, stored) = one_shot();
+        set(&mut core, CupField::Yield, 40.0);
+        let (_, plan, _) = save(&mut core, &stored);
+        if shot_began {
+            let _ = core.on_notification(Source::De1State, &[4, 5], 5_000);
+            let _ = core.on_notification(Source::De1ShotSample, &SAMPLE, 5_250);
+        } else {
+            set(&mut core, CupField::BrewTemp, 94.3);
+        }
+        let before = runs(&core);
+        let out = tell(&mut core, &stored, &plan, true);
+        assert_eq!(runs(&core), before, "{shot_began}");
+        assert_eq!(stop_g(&core), 40.0);
+        assert!(out.commands.is_empty());
+        let end = if shot_began { 17_000 } else { 30_000 };
+        if !shot_began {
+            let _ = core.on_notification(Source::De1State, &[4, 5], 18_000);
+            let _ = core.on_notification(Source::De1ShotSample, &SAMPLE, 18_250);
+        }
+        let _ = core.on_notification(Source::De1State, &[2, 0], end);
+        let _ = take_shot(&mut core);
+        let _ = core.on_tick(end + 1_000);
+        assert_eq!(phase(&core), RunPhase::Armed);
+        assert_eq!(stop_g(&core), 45.0, "the next cup, {shot_began}");
+    }
+}
+
+/// The armed recipe was edited in the library: a Save of the temperature
+/// doesn't bring that edit into this cup. The next one has both.
+#[test]
+fn a_save_brings_no_library_edit_into_this_cup() {
+    let (mut core, _) = one_shot();
+    let edited = doc(json!([water(), shot(STEP, "profile:a", 60.0)]));
+    set(&mut core, CupField::BrewTemp, 94.3);
+    let before = runs(&core);
+    let (recipe, _, out) = save(&mut core, &edited);
+    assert_eq!(runs(&core), before);
+    assert_eq!(stop_g(&core), 45.0);
+    assert!(out.commands.is_empty());
+    assert_eq!(yield_of(&recipe, STEP), Some(YieldTarget::Grams(60.0)));
+    let _ = pull(&mut core, 5_000);
+    assert_eq!(stop_g(&core), 60.0);
+    let temp = desired(&core).1.brew_temp.unwrap();
+    assert!((temp - 94.3).abs() < 0.01, "{temp}");
+}
+
+/// Pre-infusion steps of 2 and 4 s that the recipe turns off, dialled to 6 s:
+/// 3 + 3 s before the Save, and after it, with nothing uploaded.
+#[test]
+fn saved_pre_infusion_keeps_the_steps_as_they_ran() {
+    let a = two_part_preinfusion();
+    let mut core = synced(&profile("profile:daily"));
+    let mut step = shot(STEP, "profile:a", 45.0);
+    step["preinfS"] = json!(0);
+    let steps = json!([step]);
+    arm(&mut core, steps.clone(), &[(STEP, &a)]);
+    let _ = core.on_tick(1_000);
+    set(&mut core, CupField::Preinf, 6.0);
+    let out = core.on_tick(2_000);
+    let _ = ack(&mut core, &out, 2_100);
+    let times = |core: &CremaCore| {
+        let (p, qc) = core.profile_sync.desired_profile().unwrap();
+        let e = de1_domain::effective_crema_profile(p, qc);
+        (e.segments[0].time, e.segments[1].time)
+    };
+    assert_eq!(times(&core), (3.0, 3.0));
+    let _ = save(&mut core, &doc(steps));
+    assert_eq!(times(&core), (3.0, 3.0));
+    assert_eq!(uploads(&core.on_tick(4_000)), 0);
+}
+
+/// Hot water x the shot is one number: the runner's is what the DE1 is told.
+#[test]
+fn water_by_the_shot_follows_the_saved_yield() {
+    let mut core = synced(&profile("profile:daily"));
+    let steps = json!([shot(STEP, "profile:a", 45.0), times_two()]);
+    arm(&mut core, steps.clone(), &[(STEP, &profile("profile:a"))]);
+    let _ = core.on_tick(1_000);
+    set(&mut core, CupField::Yield, 40.0);
+    let _ = save(&mut core, &doc(steps));
+    let water = |core: &CremaCore| shown(core).1;
+    assert_eq!(water(&core), "\u{d7} 2 the shot \u{b7} 80 g");
+    // A later change moves it, and its reset goes to the saved number.
+    set(&mut core, CupField::Yield, 45.0);
+    assert_eq!(water(&core), "\u{d7} 2 the shot \u{b7} 90 g");
+    let _ = core.reset_cup(core.clock + ms(10));
+    let _ = real_shot(&mut core, 5_000);
+    let _ = take_shot(&mut core);
+    let (_, water, told) = shown(&core);
+    assert_eq!(water, "\u{d7} 2 the shot \u{b7} 80 g");
+    assert_eq!(told, Some(80.0));
 }
 
 /// Two Shot steps on one profile: the value is the prepared one's.
@@ -334,10 +588,7 @@ fn a_restart_keeps_the_save() {
         .unwrap();
     let run = next.user_session.recipe_run.as_ref().unwrap();
     assert_eq!((run.doc(), run.phase()), (&stored, RunPhase::Running));
-    assert_eq!(
-        yield_of(run.cup_doc(), STEP),
-        Some(YieldTarget::Grams(40.0))
-    );
+    assert_eq!(run.saved_shot(STEP).unwrap().changes.yield_g, Some(40.0));
     let step = run.view(now(7_000)).current.unwrap();
     while next.take_recipe_session_change().is_some() {}
     let done = RunAction {

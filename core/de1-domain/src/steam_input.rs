@@ -105,6 +105,15 @@ pub struct SteamWeigh {
     pub capacity_g: Option<f32>,
 }
 
+/// A value the person set, once Save made it the recipe's.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SavedInput {
+    to: SteamSetTo,
+    /// The weigh is newer than it.
+    weighed_since: bool,
+}
+
 /// What sets a Steam step's time, in order: the person's newest value and the
 /// last weigh, whichever came later. Parking, an aborted steam, a Redo and a
 /// restart keep it; the cup's end drops it.
@@ -115,6 +124,9 @@ pub struct SteamInput {
     weigh: Option<SteamWeigh>,
     /// The weigh is newer than `set`.
     weighed_since: bool,
+    /// What Save made the recipe's, under what is set since.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    saved: Option<SavedInput>,
     /// The milk on the scale at the last change here, grams, while it stands
     /// there untouched. The same jug found standing there again (a restart, a
     /// scale's new link) is no newer weigh.
@@ -145,7 +157,11 @@ impl SteamInput {
     pub fn weigh(&self) -> Option<&SteamWeigh> {
         self.weigh
             .as_ref()
-            .filter(|_| self.set.is_none() || self.weighed_since)
+            .filter(|_| match (&self.set, &self.saved) {
+                (None, None) => true,
+                (None, Some(saved)) => saved.weighed_since,
+                (Some(_), _) => self.weighed_since,
+            })
     }
 
     /// `milk_g` found on the scale is the milk that stood there already.
@@ -187,6 +203,9 @@ impl SteamInput {
         self.standing_g = Some(weigh.milk_g);
         self.weigh = Some(weigh);
         self.weighed_since = true;
+        if let Some(saved) = &mut self.saved {
+            saved.weighed_since = true;
+        }
         if self.typed_over() {
             self.set = None;
         }
@@ -206,21 +225,36 @@ impl SteamInput {
         }
     }
 
-    /// Save made what was set the recipe's own (settings-layering §2.9): the
-    /// step runs for the same, and nothing is set here now. A weigh from
-    /// before it stays out.
-    pub(crate) fn saved(&mut self) {
-        if !self.weighed_since {
-            self.weigh = None;
-        }
-        self.set = None;
+    /// What Save made the recipe's on this step.
+    pub(crate) fn saved_to(&self) -> Option<SteamSetTo> {
+        self.saved.map(|s| s.to)
     }
 
-    /// That Save was undone: `to` is this cup's again, unless the person set
-    /// the step since. A weigh since still counts.
-    pub(crate) fn save_undone(&mut self, to: SteamSetTo) {
-        if self.set.is_none() {
-            self.set = Some(SetBy::Cup(to));
+    /// Save made what is set the recipe's (settings-layering §2.9): the step
+    /// runs on for it, after or before the weigh as it was, and nothing is
+    /// set here now.
+    pub(crate) fn saved(&mut self) {
+        if let Some(to) = self.set_to() {
+            self.saved = Some(SavedInput {
+                to,
+                weighed_since: self.weighed_since,
+            });
+            self.set = None;
+        }
+    }
+
+    /// That Save was undone, on a step that was `was` before it: the value is
+    /// this cup's again, unless the person set the step since.
+    pub(crate) fn save_undone(&mut self, was: &Self) {
+        let mut after = was.clone();
+        after.saved();
+        if self.set.is_none()
+            && let (Some(now), Some(then)) = (self.saved, after.saved)
+            && now.to == then.to
+        {
+            self.set = was.set;
+            self.weighed_since = now.weighed_since;
+            self.saved = was.saved;
         }
     }
 
@@ -229,7 +263,14 @@ impl SteamInput {
         let valid = self
             .set_to()
             .is_none_or(|to| to.held_to_bounds(step).is_ok());
-        (self.kept && valid).then(|| self.clone())
+        (self.kept && valid).then(|| {
+            let mut kept = self.clone();
+            // The recipe armed now has its own value in the saved one's place.
+            if kept.saved.take().is_some_and(|s| !s.weighed_since) {
+                kept.weigh = None;
+            }
+            kept
+        })
     }
 }
 

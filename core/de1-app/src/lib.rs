@@ -662,8 +662,8 @@ struct UserSession {
     /// The profile each Shot step runs, frozen at arm (§3.5): step id →
     /// body. A step with none is not prepared.
     recipe_shot_profiles: std::collections::BTreeMap<String, CremaProfile>,
-    /// The prepared step's own values moved (`shot_prepare`): its body is
-    /// adopted again on the next drive.
+    /// The prepared step's body is the next cup's (`shot_prepare`): the scale
+    /// and the DE1 hear of it on the next drive.
     recipe_step_stale: bool,
     /// The Shot step the core prepared on the DE1 (§3.6): its profile is the
     /// desired one, with the step's values, until the run ends.

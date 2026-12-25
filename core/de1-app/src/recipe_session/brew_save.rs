@@ -3,13 +3,13 @@
 //! ([`de1_domain::recipe_quick_save`]); the shell stores the recipe, then
 //! tells the core.
 //!
-//! The run in progress keeps its frozen copy, and its record what that asked
-//! for. The values stay what this cup runs: they move from the cup's one-offs
-//! to under them, so nothing is left to reset, and the next cup is armed with
-//! the recipe as saved.
-use de1_domain::{
-    MOVED_ON, QuickSaveRecipe, RecipeCupSave, ShotOneOffs, cup_dose, recipe_quick_save,
-};
+//! Neither the Save nor its Undo ever changes what this cup runs, in any
+//! phase: not a number, not the profile's fingerprint. They change the stored
+//! recipe, what the next cup is armed with, and what counts as changed. The
+//! values move from the cup's one-offs to a layer under them, kept by the run
+//! ([`RecipeRun::values_saved`]) and resolved with them
+//! ([`CremaCore::cup_qc`]).
+use de1_domain::{MOVED_ON, QuickSaveRecipe, RecipeCupSave, ShotOneOffs, recipe_quick_save};
 
 use super::*;
 
@@ -28,17 +28,13 @@ impl CremaCore {
         let shot = prepared
             .filter(|p| cup.applies_to(Some(p.profile_id.as_str())))
             .and_then(|p| {
-                // A weigh newer than the typed dose is this cup's only.
-                let typed = cup_dose(
-                    cup.changes.dose,
-                    cup.dose_typed_seq,
-                    cup.dose_reading.as_ref(),
-                )
-                .filter(|(_, weighed)| !weighed);
+                // Weighed beans are this cup's only, and so is the typed dose
+                // a weigh leaves behind when its time is up.
+                let typed = cup.changes.dose.filter(|_| self.cup_brew_dose().is_none());
                 Some(ShotOneOffs {
                     step_id: &p.step_id,
                     changes: CupChanges {
-                        dose: typed.map(|(g, _)| g),
+                        dose: typed,
                         ..cup.changes
                     },
                     profile: self.user_session.recipe_shot_profiles.get(&p.step_id)?,
@@ -73,10 +69,13 @@ impl CremaCore {
         if self.recipe_write_behind.is_none() && !self.pending_recipe_handoffs.is_empty() {
             return Err(RecipeActionError::refused(STILL_SAVING));
         }
-        let selected = self.recipe_selected_run().map(|run| &run.doc().id);
-        if selected != Some(&recipe.id) {
+        // An Undo also finds a run that ended since: a tap arms it again.
+        let armed = (self.user_session.recipe_run.as_ref())
+            .filter(|_| self.user_session.recipe_attribution && !self.recipe_close_waits());
+        if armed.map(|run| &run.doc().id) != Some(&recipe.id) {
             return Err(RecipeActionError::refused(MOVED_ON));
         }
+        let armed_run_id = armed.map(|run| run.run_id().to_owned());
         shot_prepare::check_shot_profiles(&recipe, &shot_profiles)?;
         if let Some(issue) = validate_recipe(&recipe, facts)
             .into_iter()
@@ -88,24 +87,25 @@ impl CremaCore {
         self.note_wall_clock(now, at.wall_ms);
         self.clock = now;
         let mut output = CoreOutput::default();
-        let ours = self.change_recipe_run(|run| {
-            let ours = run.run_id() == cup.run_id;
-            run.recipe_saved(recipe, shot_profiles, cup, undo);
-            ours
-        }) == Some(true);
-        // The cup's one-offs are the prepared step's: another one's were
-        // ended when it was left.
-        if ours && cup.shot_step.is_some() && cup.shot_step == self.recipe_prepared_step() {
-            if undo {
-                self.cup_unsaved_from_step(&mut output);
-            } else {
-                self.cup_saved_to_step(&mut output);
-            }
+        // Another cup's by now: only the next recipe changes.
+        let ours = armed_run_id.as_deref() == Some(cup.run_id.as_str());
+        let prepared = self.recipe_prepared_step();
+        let on_step = |id: &String| ours && Some(id) == prepared.as_ref();
+        if !ours {
+        } else if undo {
+            let shot = cup.shot.as_ref().is_some_and(|(id, _)| on_step(id))
+                && self.cup_unsaved_from_step(&mut output);
+            self.change_recipe_run(|run| run.values_unsaved(shot));
+        } else {
+            let shot = (cup.shot.as_ref())
+                .filter(|(id, _)| on_step(id))
+                .and_then(|(id, wrote)| {
+                    Some((id.clone(), self.cup_saved_to_step(*wrote, &mut output)?))
+                });
+            self.change_recipe_run(|run| run.values_saved(shot, &cup.steam));
         }
-        self.user_session.recipe_step_stale = true;
-        self.drive_recipe_prepare(&mut output);
-        self.drive_profile_sync(&mut output);
-        self.emit_wake(&mut output);
+        self.change_recipe_run(|run| run.set_next_recipe(recipe, shot_profiles));
+        // The Steam card shows what is set for this cup.
         let steam = self.steam_hotwater_targets_changed();
         output.events.extend(steam.events);
         output.commands.extend(steam.commands);

@@ -34,7 +34,7 @@ use std::time::Duration;
 
 use de1_domain::{
     BeverageType, BrewDefaults, CUP_UNDO_WINDOW, CremaProfile, CupChanges, CupEvent, CupField,
-    CupInputs, CupState, CupView, CupViewInput, CupViewRequest, EndedCup, ResolvedCup,
+    CupInputs, CupState, CupView, CupViewInput, CupViewRequest, EndedCup, ResolvedCup, SavedShot,
     ShotDisposition, YieldMode, YieldTarget, cup_dose, cup_view, normalize_cup_changes,
     resolve_cup, switch_yield_mode,
 };
@@ -470,25 +470,17 @@ impl CremaCore {
         out
     }
 
-    /// Save wrote this cup's changes to the recipe's Shot step: the cup ends
-    /// (reason `Saved`) and the step's own values take over with the same
-    /// numbers. A dose typed over a weigh stays the newer of the two.
-    pub(crate) fn cup_saved_to_step(&mut self, out: &mut CoreOutput) {
+    /// Save wrote `wrote` to the prepared Shot step: what is still as written
+    /// is no one-off any more. What it was, for the layer under them
+    /// ([`cup_layer`](Self::cup_layer)).
+    pub(crate) fn cup_saved_to_step(
+        &mut self,
+        wrote: CupChanges,
+        out: &mut CoreOutput,
+    ) -> Option<SavedShot> {
         let cup = &mut self.user_session.cup;
-        let typed = matches!(
-            cup_dose(
-                cup.changes.dose,
-                cup.dose_typed_seq,
-                cup.dose_reading.as_ref()
-            ),
-            Some((_, false))
-        );
-        let Some(ended) = cup.apply(&CupEvent::Saved) else {
-            return;
-        };
-        if typed && let Some(reading) = &mut cup.dose_reading {
-            reading.spent = true;
-        }
+        let dose_seq = cup.dose_typed_seq;
+        let ended = cup.apply(&CupEvent::SavedToStep { wrote })?;
         self.cup_normalized_away = None;
         self.cup_ended_at = Some(self.clock);
         out.events.push(Event::CupEnded {
@@ -496,22 +488,75 @@ impl CremaCore {
             ended: ended.ended,
         });
         out.events.push(Event::CupChanged);
+        Some(SavedShot {
+            changes: ended.ended,
+            dose_seq,
+        })
     }
 
     /// The Undo of [`cup_saved_to_step`](Self::cup_saved_to_step): the values
-    /// are this cup's again, while nothing else ended or changed it since and
-    /// within [`CUP_UNDO_WINDOW`].
-    pub(crate) fn cup_unsaved_from_step(&mut self, out: &mut CoreOutput) {
+    /// are one-offs again, if no shot began and nothing else ended or changed
+    /// since, within [`CUP_UNDO_WINDOW`]. Whether they are.
+    pub(crate) fn cup_unsaved_from_step(&mut self, out: &mut CoreOutput) -> bool {
         let open = self
             .cup_ended_at
             .is_some_and(|at| self.clock.saturating_sub(at) <= CUP_UNDO_WINDOW);
         let cup = &mut self.user_session.cup;
         let saved =
             cup.last_ended.as_ref().and_then(|e| e.reason) == Some(de1_domain::CupEndReason::Saved);
-        if open && saved {
+        let back = open && saved && cup.changes.is_empty();
+        if back {
             cup.apply(&CupEvent::Undo);
             out.events.push(Event::CupChanged);
         }
+        back
+    }
+
+    /// What Save made the recipe's on the prepared Shot step, while it runs
+    /// `profile_id`: this cup's values under the one-offs, for as long as the
+    /// run goes on with the recipe it was armed with.
+    fn cup_layer(&self, profile_id: Option<&str>) -> SavedShot {
+        let prepared = self.user_session.recipe_prepared.as_ref();
+        prepared
+            .filter(|p| Some(p.profile_id.as_str()) == profile_id)
+            .and_then(|p| {
+                let run = self.user_session.recipe_run.as_ref()?;
+                run.saved_shot(&p.step_id)
+            })
+            .unwrap_or_default()
+    }
+
+    /// [`cup_typed_dose`](Self::cup_typed_dose) of the cup as it stands, on
+    /// whatever profile it was set.
+    pub(crate) fn cup_typed_dose_now(&self) -> (Option<f32>, Option<u64>) {
+        let cup = &self.user_session.cup;
+        if cup.changes.dose.is_some() {
+            return (cup.changes.dose, cup.dose_typed_seq);
+        }
+        let desired = self.profile_sync.desired_profile();
+        self.cup_typed_dose(desired.map(|(p, _)| p.id.as_str()))
+    }
+
+    /// `profile` with that layer on it: what a one-off is a change from, and
+    /// what a Reset goes back to.
+    fn cup_base(&self, profile: &CremaProfile) -> CremaProfile {
+        let layer = self.cup_layer(Some(profile.id.as_str())).changes;
+        if layer.is_empty() {
+            return profile.clone();
+        }
+        de1_domain::effective_crema_profile(profile, &layer)
+    }
+
+    /// This cup's typed dose and its place in the dose order, on
+    /// `profile_id`: the one-off, else the one Save made the recipe's.
+    pub(crate) fn cup_typed_dose(&self, profile_id: Option<&str>) -> (Option<f32>, Option<u64>) {
+        let cup = &self.user_session.cup;
+        if cup.changes.dose.is_some() && cup.applies_to(profile_id) {
+            return (cup.changes.dose, cup.dose_typed_seq);
+        }
+        let layer = self.cup_layer(profile_id);
+        let seq = layer.dose_seq.filter(|_| layer.changes.dose.is_some());
+        (layer.changes.dose, seq)
     }
 
     /// The JSON face of [`cup_saved`](Self::cup_saved) the bridges export:
@@ -578,6 +623,9 @@ impl CremaCore {
         } else {
             CupChanges::default()
         };
+        let layer_seq = self
+            .cup_layer(profile.as_ref().map(|p| p.id.as_str()))
+            .dose_seq;
         resolve_cup(&CupInputs {
             changes,
             dose_typed_seq: self
@@ -585,8 +633,13 @@ impl CremaCore {
                 .cup
                 .dose_typed_seq
                 .filter(|_| changes.dose.is_some()),
-            profile,
-            dose_reading: self.user_session.cup.dose_reading.filter(|_| !maintenance),
+            // A weigh from before a dose that Save made the recipe's.
+            dose_reading: self
+                .user_session
+                .cup
+                .dose_reading
+                .filter(|r| !maintenance && (changes.dose.is_some() || layer_seq < Some(r.seq))),
+            profile: profile.map(|p| self.cup_base(&p)),
             defaults: *defaults,
         })
     }
@@ -720,6 +773,7 @@ impl CremaCore {
     /// that will run (#735). A typed dose stays while it is older than a
     /// reading, or typed over one.
     fn normalize_cup(&mut self, profile: &CremaProfile) {
+        let profile = &self.cup_base(profile);
         let cup = &mut self.user_session.cup;
         if cup.changes.is_empty() || cup.profile_id.as_deref() != Some(profile.id.as_str()) {
             return;
@@ -823,7 +877,8 @@ impl CremaCore {
     }
 
     /// The Quick Controls the desired `profile` runs with: this cup's
-    /// changes over the shell's, while the cup applies to it. The yield
+    /// changes over what Save made the recipe's, over the shell's, while the
+    /// cup applies to it. The yield
     /// and ratio move as one (one target at a time). A maintenance profile
     /// takes none of the cup's, not even its reading.
     pub(crate) fn cup_qc(&self, profile: Option<&CremaProfile>) -> CupChanges {
@@ -846,30 +901,18 @@ impl CremaCore {
         } else {
             CupChanges::default()
         };
-        let typed_seq = self
-            .user_session
-            .cup
-            .dose_typed_seq
-            .filter(|_| changes.dose.is_some());
+        let id = Some(profile.id.as_str());
+        let (typed, typed_seq) = self.cup_typed_dose(id);
         let dose = cup_dose(
-            changes.dose,
+            typed,
             typed_seq,
             self.user_session.cup.dose_reading.as_ref(),
-        )
-        .map(|(g, _)| g)
-        .or(shell.dose);
-        let (yield_g, ratio) = if changes.yield_target().is_some() {
-            (changes.yield_g, changes.ratio)
-        } else {
-            (shell.yield_g, shell.ratio)
+        );
+        let changes = CupChanges {
+            dose: dose.map(|(g, _)| g),
+            ..changes.over(&self.cup_layer(id).changes)
         };
-        CupChanges {
-            dose,
-            yield_g,
-            ratio,
-            brew_temp: changes.brew_temp.or(shell.brew_temp),
-            preinf: changes.preinf.or(shell.preinf),
-        }
+        changes.over(&shell)
     }
 
     /// A shot started at `now`: remember the profile it runs and when, for

@@ -94,6 +94,24 @@ impl CupChanges {
             && self.ratio.is_none()
     }
 
+    /// These, and what they don't set from `under`. The yield and the ratio
+    /// are one value.
+    #[must_use]
+    pub fn over(&self, under: &Self) -> Self {
+        let (yield_g, ratio) = if self.yield_target().is_some() {
+            (self.yield_g, self.ratio)
+        } else {
+            (under.yield_g, under.ratio)
+        };
+        Self {
+            dose: self.dose.or(under.dose),
+            yield_g,
+            ratio,
+            brew_temp: self.brew_temp.or(under.brew_temp),
+            preinf: self.preinf.or(under.preinf),
+        }
+    }
+
     /// The yield target these overrides set, if any: the yield in grams, else
     /// the ratio (a JSON with both keeps the yield).
     #[must_use]

@@ -244,6 +244,12 @@ pub enum CupEvent {
     },
     /// Save wrote the changes to their owner.
     Saved,
+    /// Save wrote `wrote` to a recipe's step: the values still as written
+    /// end, and one changed since stays (settings-layering §2.9).
+    SavedToStep {
+        /// What Save wrote.
+        wrote: CupChanges,
+    },
     /// Reset all.
     Reset,
     /// Restore the last ended set.
@@ -277,12 +283,12 @@ impl CupState {
         Some(CupEnded { reason, ended })
     }
 
-    /// A kept shot ran `ran` (the changes at its stop): end the values still
-    /// as they ran, and keep what changed since, which is the next cup's. The
+    /// A kept shot ran `ran` (the changes at its stop), or Save wrote it: end
+    /// the values still as they were then, and keep what changed since, which is the next cup's. The
     /// yield and ratio count as one value. A cup already ended in between
     /// (a Reset or Save in the drip settle) has nothing left as it ran: then
     /// nothing ends and the Undo set stays.
-    fn end_done(&mut self, ran: CupChanges) -> Option<CupEnded> {
+    fn end_as_were(&mut self, reason: CupEndReason, ran: CupChanges) -> Option<CupEnded> {
         let now = self.changes;
         let pair = |c: &CupChanges| (c.yield_g, c.ratio);
         let same = |a: Option<f32>, b: Option<f32>| a.is_some() && a == b;
@@ -315,7 +321,7 @@ impl CupState {
             dose_typed_at_ms: self.dose_typed_at_ms,
             dose_typed_seq: self.dose_typed_seq,
             changed_at_ms: self.changed_at_ms,
-            reason: Some(CupEndReason::Done),
+            reason: Some(reason),
         });
         self.changes = next;
         if next.dose.is_none() {
@@ -326,10 +332,7 @@ impl CupState {
             self.profile_id = None;
             self.changed_at_ms = None;
         }
-        Some(CupEnded {
-            reason: CupEndReason::Done,
-            ended,
-        })
+        Some(CupEnded { reason, ended })
     }
 
     /// Apply one event; the end it caused, if any.
@@ -415,7 +418,7 @@ impl CupState {
                 if *reading_before_start && let Some(reading) = &mut self.dose_reading {
                     reading.spent = true;
                 }
-                self.end_done(at_stop.unwrap_or(self.changes))
+                self.end_as_were(CupEndReason::Done, at_stop.unwrap_or(self.changes))
             }
             CupEvent::RecipeEnded {
                 at_end,
@@ -426,9 +429,10 @@ impl CupState {
                 {
                     reading.spent = true;
                 }
-                self.end_done(*at_end)
+                self.end_as_were(CupEndReason::Done, *at_end)
             }
             CupEvent::Saved => self.end(CupEndReason::Saved),
+            CupEvent::SavedToStep { wrote } => self.end_as_were(CupEndReason::Saved, *wrote),
             CupEvent::Reset => self.end(CupEndReason::Reset),
             CupEvent::Undo => {
                 if let Some(e) = self.last_ended.take() {

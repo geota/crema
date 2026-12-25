@@ -49,8 +49,8 @@ use de1_domain::{CremaProfile, StoredBrewSelection};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PreparedShot {
-    pub(super) step_id: String,
-    pub(super) profile_id: String,
+    pub(crate) step_id: String,
+    pub(crate) profile_id: String,
 }
 
 /// Every frozen profile is for a Shot step of `doc`, and the one it names.
@@ -88,8 +88,7 @@ impl CremaCore {
     /// values applied. `None` for a step with no frozen profile.
     pub(super) fn recipe_step_profile(&self, step_id: &str) -> Option<CremaProfile> {
         let run = self.user_session.recipe_run.as_ref()?;
-        let StepKind::Shot(step) = &run.cup_doc().steps.iter().find(|s| s.id == step_id)?.kind
-        else {
+        let StepKind::Shot(step) = &run.doc().steps.iter().find(|s| s.id == step_id)?.kind else {
             return None;
         };
         let body = self.user_session.recipe_shot_profiles.get(step_id)?;
@@ -148,7 +147,10 @@ impl CremaCore {
                     .filter(|_| prepared.is_none_or(|p| p.step_id != s.id));
                 // A step with no frozen profile runs what the DE1 holds.
                 let g = match body {
-                    Some(body) => crate::target_yield(&body, &CupChanges::default(), None),
+                    Some(body) => {
+                        let saved = run.saved_shot(&s.id).unwrap_or_default();
+                        crate::target_yield(&body, &saved.changes, None)
+                    }
                     None => self.recipe_shot_yield(),
                 }?;
                 Some((s.id.clone(), g))
@@ -262,7 +264,11 @@ impl CremaCore {
         if self.read_only {
             return;
         }
-        self.recipe_readopt_step(out);
+        if std::mem::take(&mut self.user_session.recipe_step_stale) {
+            self.push_scale_dose(out);
+            self.drive_shot_settings(out, false);
+            self.emit_wake(out);
+        }
         if self.user_session.recipe_end_requested {
             self.end_recipe_on_foreign_pick(out);
             return;
@@ -332,35 +338,27 @@ impl CremaCore {
         self.emit_wake(out);
     }
 
-    /// Brew's Save, or its Undo, moved the prepared step's own values: its
-    /// layered body is adopted again, under this cup's changes. The same
-    /// values uploaded already go nowhere.
-    fn recipe_readopt_step(&mut self, out: &mut CoreOutput) {
-        if !std::mem::take(&mut self.user_session.recipe_step_stale) {
-            return;
-        }
-        let Some(prepared) = self.user_session.recipe_prepared.as_ref() else {
+    /// The run was armed for its next cup with the recipe Brew's Save stored:
+    /// `profiles` are its Shot steps' frozen ones, and the prepared step's
+    /// body is its. State alone: what the DE1 and the scale hear follows on
+    /// the next drive.
+    pub(super) fn recipe_took_profiles(&mut self, profiles: BTreeMap<String, CremaProfile>) {
+        self.user_session.recipe_shot_profiles = profiles;
+        let Some(prepared) = self.user_session.recipe_prepared.clone() else {
             return;
         };
+        self.user_session.recipe_step_stale = true;
         let desired = self.profile_sync.desired_profile().map(|(p, _)| &p.id);
-        if desired != Some(&prepared.profile_id) {
-            return;
+        match self.recipe_step_profile(&prepared.step_id) {
+            Some(body) if body.id == prepared.profile_id => {
+                if desired == Some(&body.id) {
+                    let qc = self.cup_qc(Some(&body));
+                    self.adopt_desired_profile(Some(&body), &qc);
+                }
+            }
+            // The step is gone, or another profile's.
+            _ => self.recipe_unprepare(),
         }
-        let Some(body) = self.recipe_step_profile(&prepared.step_id) else {
-            // The saved recipe's step has no profile here any more.
-            self.recipe_unprepare();
-            return;
-        };
-        if body.id != prepared.profile_id {
-            // Another profile's now: prepared as a new step is.
-            self.user_session.recipe_prepared = None;
-            return;
-        }
-        let qc = self.cup_qc(Some(&body));
-        self.adopt_desired_profile(Some(&body), &qc);
-        self.push_scale_dose(out);
-        self.drive_shot_settings(out, false);
-        self.emit_wake(out);
     }
 
     /// Take the recipe step layer off through its owner record: a desired

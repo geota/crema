@@ -54,19 +54,18 @@ use crate::brew_session::{
 use crate::container::{DeviceRole, TargetMode};
 use crate::crema_profile::CremaProfile;
 use crate::cup_lines::weight;
+use crate::effective_profile::CupChanges;
 use crate::ids::new_run_id;
 use crate::recipe::{
     RecipeDoc, RecipeEntry, ShotStep, SteamStep, StepGroup, StepKind, WaterAmountKind,
 };
-use crate::recipe_edit::recipe_edits;
 use crate::recipe_pick::PickRefusal;
-use crate::recipe_quick_save::RecipeCupSave;
+use crate::recipe_quick_save::SavedSteam;
 use crate::recipe_relay::{RecipeLastRun, needs_de1, relayed_run_view};
 use crate::recipe_rules::{
     CupDoseFrom, EndRule, MachineSession, ResolveCup, ResolvedRecipe, StepEnd, WeightRule,
     resolve_steps,
 };
-use crate::recipe_validate::RecipeFacts;
 use crate::recipe_view::{
     ClockCounts, DetachOffer, DoneCard, RecipeRunView, RunClock, RunHolds, RunPhase, RunScaleNote,
     RunScaleNoteKind, StepClock, StepStatus, ViewUnits, recipe_brew_dose_step, recipe_brew_note,
@@ -772,6 +771,9 @@ struct StepRun {
     /// What sets this Steam step's time in this cup.
     #[serde(skip_serializing_if = "SteamInput::unsaved")]
     steam_input: SteamInput,
+    /// What Save made the recipe's on this Shot step.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    saved_shot: Option<SavedShot>,
     /// Redone: a Redo, or a new flow over a recorded one, replaced its
     /// result.
     redo: bool,
@@ -867,21 +869,34 @@ mod doc_json {
     }
 }
 
-/// The recipe as Brew's Save left it, while the run it was saved from goes on
-/// with its frozen copy (§3.5).
+/// The recipe as Brew's Save, or its Undo, left it: the next cup's. This one
+/// runs on with its frozen copy (§3.5).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SavedRecipe {
-    /// The recipe as stored: the next cup's.
     #[serde(with = "doc_json")]
     next: RecipeDoc,
     /// Its Shot steps' profiles, by step id.
     #[serde(default)]
     shot_profiles: BTreeMap<String, CremaProfile>,
-    /// The frozen copy with only the values Save wrote: this cup keeps them.
-    /// The record has the frozen copy itself.
-    #[serde(with = "doc_json")]
-    cup: RecipeDoc,
+}
+
+/// This cup's values that Save made the recipe's, on a Shot step: they lie
+/// between the step's own and the one-offs (settings-layering §2.9), for the
+/// rest of this cup.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SavedShot {
+    pub changes: CupChanges,
+    /// The dose's place in the cup's dose order: a newer weigh still wins.
+    pub dose_seq: Option<u64>,
+}
+
+/// What the last Save found in the layer, for its Undo.
+#[derive(Debug, Clone, Default)]
+struct BeforeSave {
+    shot: Option<(String, Option<SavedShot>)>,
+    steam: Vec<(String, SteamInput)>,
 }
 
 fn no_steps() -> ResolvedRecipe {
@@ -981,10 +996,13 @@ pub struct RecipeRun {
     /// proven): its close ends the recipe, never arms the next cup.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     rearm_held: bool,
-    /// Brew's Save wrote this cup's values to the recipe while the run was
-    /// in progress ([`RecipeRun::recipe_saved`]).
+    /// Brew's Save stored another version of the recipe since the run was
+    /// armed ([`RecipeRun::set_next_recipe`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     saved: Option<Box<SavedRecipe>>,
+    /// For the last Save's Undo. Not in a snapshot, as the cup's isn't.
+    #[serde(skip)]
+    before_save: Option<BeforeSave>,
     /// The Shot steps' profiles of a saved recipe the run has just taken, for
     /// the caller that keeps them ([`RecipeRun::take_shot_profiles`]).
     #[serde(skip)]
@@ -1043,6 +1061,7 @@ impl RecipeRun {
             pour_hits: 0,
             await_low: false,
             saved: None,
+            before_save: None,
             taken_profiles: None,
             reached_high: None,
             last_progress_mono: now.mono_ms,
@@ -1194,11 +1213,27 @@ impl RecipeRun {
         &self.doc
     }
 
-    /// The recipe as this cup runs it: the frozen copy, with the values
-    /// Brew's Save wrote since.
+    /// The values Save made the recipe's on Shot step `step_id`, which this
+    /// cup runs on with.
     #[must_use]
-    pub fn cup_doc(&self) -> &RecipeDoc {
-        self.saved.as_ref().map_or(&self.doc, |s| &s.cup)
+    pub fn saved_shot(&self, step_id: &str) -> Option<SavedShot> {
+        let i = self.doc.steps.iter().position(|s| s.id == step_id)?;
+        self.steps[i].saved_shot
+    }
+
+    /// Steam step `i` as this cup has it: the recipe's, with the value Save
+    /// made the recipe's.
+    fn steam_step(&self, i: usize) -> Option<SteamStep> {
+        let StepKind::Steam(step) = &self.doc.steps[i].kind else {
+            return None;
+        };
+        let mut step = step.clone();
+        match self.steps[i].steam_input.saved_to() {
+            Some(SteamSetTo::MilkG(g)) => step.milk_g = Some(g),
+            Some(SteamSetTo::SteamS(s)) => step.steam_s = Some(s),
+            None => {}
+        }
+        Some(step)
     }
 
     /// The recipe the next cup is armed with, and its Shot steps' profiles
@@ -1215,75 +1250,71 @@ impl RecipeRun {
         self.taken_profiles.take()
     }
 
-    /// The stored recipe is now `next`: Brew's Save wrote `cup`'s values to
-    /// it, or with `undo` put it back (settings-layering §2.9). A run not
-    /// begun takes it. One in progress keeps its frozen copy, and what its
-    /// record says was asked: only the values themselves move, for this cup,
-    /// and the next cup is armed with `next`. Whether it is this run's recipe.
-    pub fn recipe_saved(
+    /// The stored recipe is now `next`, by Brew's Save or its Undo
+    /// (settings-layering §2.9): the next cup is armed with it. This one runs
+    /// on with its frozen copy.
+    pub fn set_next_recipe(
         &mut self,
         next: RecipeDoc,
         shot_profiles: BTreeMap<String, CremaProfile>,
-        cup: &RecipeCupSave,
-        undo: bool,
-    ) -> bool {
-        if next.id != self.doc.id || self.phase == RunPhase::Ended {
-            return false;
-        }
-        // An Undo after the next cup was armed: that cup never had the values
-        // for itself.
-        let ours = cup.run_id == self.run_id;
-        for (step, run) in self.doc.steps.iter().zip(&mut self.steps) {
-            if let Some(s) = cup.steam.iter().find(|s| ours && s.step_id == step.id) {
-                if undo {
-                    run.steam_input.save_undone(s.set);
-                } else if run.steam_input.set_to() == Some(s.set) {
-                    run.steam_input.saved();
-                }
-            }
-        }
-        if matches!(self.phase, RunPhase::Armed | RunPhase::Parked) && self.flow.is_none() {
-            self.take_recipe(next);
-            self.taken_profiles = Some(shot_profiles);
-            return true;
-        }
-        let mut doc = self.cup_doc().clone();
-        if ours {
-            let ops = if undo { &cup.back } else { &cup.wrote };
-            doc = recipe_edits(
-                doc,
-                ops.clone(),
-                &RecipeFacts::default(),
-                &ViewUnits::default(),
-            )
-            .doc;
-        }
+    ) {
         self.saved = Some(Box::new(SavedRecipe {
             next,
             shot_profiles,
-            cup: doc,
         }));
-        true
     }
 
-    /// Run `doc`, another version of this recipe, instead: nothing of it was
-    /// made yet. What the person set its Steam steps to stays.
-    fn take_recipe(&mut self, doc: RecipeDoc) {
-        let steps = vec![StepRun::default(); doc.steps.len()];
-        let old = std::mem::replace(&mut self.steps, steps);
-        for (step, run) in doc.steps.iter().zip(&mut self.steps) {
-            let was = self.doc.steps.iter().position(|s| s.id == step.id);
-            if let StepKind::Steam(s) = &step.kind
-                && let Some(kept) = was.and_then(|i| old[i].steam_input.armed_again(s))
+    /// Save made these the recipe's: `shot`, which were this cup's one-offs
+    /// on that Shot step, and what `steam` were set to. They move under the
+    /// one-offs, so this cup runs the same.
+    pub fn values_saved(&mut self, shot: Option<(String, SavedShot)>, steam: &[SavedSteam]) {
+        let mut before = BeforeSave::default();
+        for (step, run) in self.doc.steps.iter().zip(&mut self.steps) {
+            if let Some((_, saved)) = shot.as_ref().filter(|(id, _)| *id == step.id) {
+                before.shot = Some((step.id.clone(), run.saved_shot));
+                let under = run.saved_shot.unwrap_or_default();
+                run.saved_shot = Some(SavedShot {
+                    changes: saved.changes.over(&under.changes),
+                    dose_seq: saved
+                        .changes
+                        .dose
+                        .map_or(under.dose_seq, |_| saved.dose_seq),
+                });
+            }
+            if let Some(s) = steam.iter().find(|s| s.step_id == step.id)
+                && run.steam_input.set_to() == Some(s.set)
             {
-                run.steam_input = kept;
+                before
+                    .steam
+                    .push((step.id.clone(), run.steam_input.clone()));
+                run.steam_input.saved();
             }
         }
-        self.saved = None;
-        self.current = 0;
-        self.needs_de1 = recipe_needs(&doc).contains(&DeviceRole::De1);
-        self.doc = doc;
-        self.resolve();
+        self.before_save = Some(before);
+    }
+
+    /// That Save was undone. A Steam step's value is the person's own again
+    /// if nothing was set and no steam began since. The Shot step's is with
+    /// `shot`, the caller's word for the same; its one-offs are the caller's
+    /// to put back. What isn't stays under the one-offs, and this cup runs on
+    /// as it is.
+    pub fn values_unsaved(&mut self, shot: bool) {
+        let Some(before) = self.before_save.take() else {
+            return;
+        };
+        for i in 0..self.steps.len() {
+            let id = &self.doc.steps[i].id;
+            let steaming = self.flowing_on(i) || !self.is_open(i);
+            let run = &mut self.steps[i];
+            if let Some((_, was)) = before.shot.as_ref().filter(|(s, _)| shot && s == id) {
+                run.saved_shot = *was;
+            }
+            if let Some((_, was)) = before.steam.iter().find(|(s, _)| s == id)
+                && !steaming
+            {
+                run.steam_input.save_undone(was);
+            }
+        }
     }
 
     /// What the person set each Steam step to for this cup, by step id.
@@ -1372,13 +1403,11 @@ impl RecipeRun {
     #[must_use]
     pub fn pending_steam(&self) -> Option<PendingSteam> {
         let i = self.match_flow(MachineSession::Steam)?;
-        let StepKind::Steam(step) = &self.cup_doc().steps[i].kind else {
-            return None;
-        };
+        let step = self.steam_step(i)?;
         Some(PendingSteam {
             run_id: self.run_id.clone(),
             step_id: self.step_id(i),
-            milk_g: self.steam_milk_g(i, step),
+            milk_g: self.steam_milk_g(i, &step),
             input: self.steps[i].steam_input.clone(),
             steam_s: step.steam_s,
             steam_temp_c: step.steam_temp_c,
@@ -1418,7 +1447,7 @@ impl RecipeRun {
         let Some(i) = i.filter(|&i| run_id == self.run_id && live && self.is_open(i)) else {
             return Err(MOVED_ON.to_owned());
         };
-        let StepKind::Steam(step) = &self.cup_doc().steps[i].kind else {
+        let StepKind::Steam(step) = &self.doc.steps[i].kind else {
             return Err("That step isn't a Steam step".to_owned());
         };
         if self.flowing_on(i) {
@@ -1472,11 +1501,9 @@ impl RecipeRun {
         weighed_g: Option<f32>,
     ) -> Option<SteamRan> {
         let i = self.match_flow(MachineSession::Steam)?;
-        let StepKind::Steam(step) = &self.cup_doc().steps[i].kind else {
-            return None;
-        };
+        let step = self.steam_step(i)?;
         Some(SteamRan {
-            target_g: self.steam_milk_g(i, step),
+            target_g: self.steam_milk_g(i, &step),
             weighed_g,
             set_s,
             source,
@@ -1509,7 +1536,7 @@ impl RecipeRun {
     #[must_use]
     pub fn pending_shot(&self) -> Option<PendingShot> {
         let i = self.match_flow(MachineSession::Shot)?;
-        let StepKind::Shot(step) = &self.cup_doc().steps[i].kind else {
+        let StepKind::Shot(step) = &self.doc.steps[i].kind else {
             return None;
         };
         Some(PendingShot {
@@ -2986,10 +3013,24 @@ impl RecipeRun {
                 };
             }
             let last_run = self.last_run.take();
-            let (doc, profiles) = self.next_recipe();
+            // A parked run's cup goes on, on the copy it had.
+            let parked = self.phase == RunPhase::Parked;
+            let (doc, profiles) = if parked {
+                (self.doc.clone(), None)
+            } else {
+                self.next_recipe()
+            };
             let mut next = Self::arm(doc, arm, new_run_id(), now);
             next.taken_profiles = profiles;
-            next.keep_steam_inputs(self);
+            if parked {
+                next.saved = self.saved.take();
+                for (run, old) in next.steps.iter_mut().zip(&self.steps) {
+                    run.saved_shot = old.saved_shot;
+                    if !old.steam_input.unsaved() {
+                        run.steam_input = old.steam_input.clone();
+                    }
+                }
+            }
             *self = next;
             self.last_run = last_run;
             self.carry_weights(weights);
@@ -3004,9 +3045,12 @@ impl RecipeRun {
     /// steps the person set for this cup go back to.
     fn reset_line(&self) -> Option<String> {
         let unit = self.arm.units.weight.as_str();
-        let back: Vec<String> = (self.cup_doc().steps.iter().zip(&self.steps))
-            .filter(|(_, run)| run.steam_input.set_to().is_some())
-            .filter_map(|(step, _)| match &step.kind {
+        // The next cup's recipe is the stored one.
+        let next = self.saved.as_ref().map_or(&self.doc, |s| &s.next);
+        let set: Vec<&str> = self.steam_set().map(|(id, _)| id).collect();
+        let back: Vec<String> = (next.steps.iter())
+            .filter(|step| set.contains(&step.id.as_str()))
+            .filter_map(|step| match &step.kind {
                 StepKind::Steam(s) => Some(match (s.milk_g, s.steam_s) {
                     (Some(g), _) => format!("{} milk", weight(g, unit)),
                     (None, Some(s)) => format!("{} s steam", s.round()),
@@ -3224,13 +3268,15 @@ impl RecipeRun {
 
     fn view_local(&self, resolved: &ResolvedRecipe, now: RunNow) -> RecipeRunView {
         let live = self.in_progress();
-        let mut steps = match &self.saved {
-            Some(s) => {
-                let resolved = resolve_steps(&s.cup, &self.arm.cup);
-                step_views(&s.cup, &resolved, &[], &self.arm.units)
+        let mut doc = std::borrow::Cow::Borrowed(&self.doc);
+        for (i, run) in self.steps.iter().enumerate() {
+            if run.steam_input.saved_to().is_some()
+                && let Some(step) = self.steam_step(i)
+            {
+                doc.to_mut().steps[i].kind = StepKind::Steam(step);
             }
-            None => step_views(&self.doc, resolved, &[], &self.arm.units),
-        };
+        }
+        let mut steps = step_views(&doc, resolved, &[], &self.arm.units);
         for (i, v) in steps.iter_mut().enumerate() {
             let run = &self.steps[i];
             // What the person set a Steam step to for this cup.

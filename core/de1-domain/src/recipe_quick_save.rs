@@ -23,7 +23,6 @@ use crate::recipe_run::RecipeRun;
 use crate::recipe_validate::RecipeFacts;
 use crate::recipe_view::ViewUnits;
 use crate::steam_input::SteamSetTo;
-use crate::yield_target::YieldTarget;
 
 /// The armed recipe as Save writes it.
 #[typeshare]
@@ -50,13 +49,9 @@ pub struct QuickSaveRecipe {
 #[serde(rename_all = "camelCase")]
 pub struct RecipeCupSave {
     pub run_id: String,
-    /// The values, on their steps.
-    pub wrote: Vec<RecipeEditOp>,
-    /// What the run had there before.
-    pub back: Vec<RecipeEditOp>,
-    /// The Shot step this cup's one-offs went to.
+    /// This cup's one-offs, and the Shot step they went to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub shot_step: Option<String>,
+    pub shot: Option<(String, CupChanges)>,
     /// The Steam steps set for this cup.
     pub steam: Vec<SavedSteam>,
 }
@@ -86,49 +81,24 @@ fn same_profile(a: &ShotStep, b: &ShotStep) -> bool {
     }
 }
 
-/// `changes` as a Shot step's fields, with `had`'s value of each.
-fn shot_fields(
-    changes: &CupChanges,
-    had: &ShotStep,
-    profile: &CremaProfile,
-) -> Vec<(StepField, StepField)> {
-    let mut out = Vec::new();
-    if changes.dose.is_some() {
-        out.push((
-            StepField::ShotDoseG { g: changes.dose },
-            StepField::ShotDoseG { g: had.dose_g },
-        ));
-    }
-    let set = changes
-        .yield_g
-        .map(YieldTarget::Grams)
-        .or(changes.ratio.map(YieldTarget::Ratio));
-    if set.is_some() {
-        out.push((
-            StepField::ShotYield { yield_target: set },
-            StepField::ShotYield {
-                yield_target: had.yield_target.as_ref().map(|y| y.target),
-            },
-        ));
-    }
-    if let Some(c) = changes.brew_temp {
-        // The step keeps an offset; the dial's tenths, without what the
-        // subtraction adds.
-        let offset = ((c - brew_temp_anchor(profile)) * 100.0).round() / 100.0;
-        out.push((
-            StepField::TempOffsetC { c: Some(offset) },
-            StepField::TempOffsetC {
-                c: had.temp_offset_c,
-            },
-        ));
-    }
-    if changes.preinf.is_some() {
-        out.push((
-            StepField::PreinfS { s: changes.preinf },
-            StepField::PreinfS { s: had.preinf_s },
-        ));
-    }
-    out
+/// `changes` as a Shot step's fields.
+fn shot_fields(changes: &CupChanges, profile: &CremaProfile) -> Vec<StepField> {
+    // The step keeps an offset; the dial's tenths, without what the
+    // subtraction adds.
+    let offset = |c: f32| ((c - brew_temp_anchor(profile)) * 100.0).round() / 100.0;
+    [
+        changes.dose.map(|g| StepField::ShotDoseG { g: Some(g) }),
+        changes.yield_target().map(|target| StepField::ShotYield {
+            yield_target: Some(target),
+        }),
+        changes
+            .brew_temp
+            .map(|c| StepField::TempOffsetC { c: Some(offset(c)) }),
+        changes.preinf.map(|s| StepField::PreinfS { s: Some(s) }),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// What Save writes to `stored`, the recipe `run` runs, as it is in the
@@ -151,60 +121,51 @@ pub fn recipe_quick_save(
         run_id: run.run_id().to_owned(),
         ..RecipeCupSave::default()
     };
-    let mut put = |id: &str, fields: Vec<(StepField, StepField)>| {
-        for (to, had) in fields {
-            let op = |field| RecipeEditOp::SetStepField {
-                id: id.to_owned(),
-                field,
-            };
-            cup.wrote.push(op(to));
-            cup.back.push(op(had));
-        }
+    let mut ops = Vec::new();
+    let mut put = |id: &str, field| {
+        ops.push(RecipeEditOp::SetStepField {
+            id: id.to_owned(),
+            field,
+        });
     };
-    let mut shot_step = None;
     if let Some(shot) = shot
-        && let Some(StepKind::Shot(had)) = step(run.cup_doc(), shot.step_id)
+        && let Some(StepKind::Shot(had)) = step(run.doc(), shot.step_id)
         && let Some(StepKind::Shot(now)) = step(stored, shot.step_id)
         && same_profile(&had, &now)
+        && !shot.changes.is_empty()
     {
-        let fields = shot_fields(&shot.changes, &had, shot.profile);
-        if !fields.is_empty() {
-            shot_step = Some(shot.step_id.to_owned());
-            put(shot.step_id, fields);
+        for field in shot_fields(&shot.changes, shot.profile) {
+            put(shot.step_id, field);
         }
+        cup.shot = Some((shot.step_id.to_owned(), shot.changes));
     }
-    let mut steam = Vec::new();
     for (id, set) in run.steam_set() {
         let (Some(StepKind::Steam(had)), Some(StepKind::Steam(now))) =
-            (step(run.cup_doc(), id), step(stored, id))
+            (step(run.doc(), id), step(stored, id))
         else {
             continue;
         };
-        let fields = match set {
-            SteamSetTo::MilkG(g) if had.milk_g.is_some() && now.milk_g.is_some() => (
-                StepField::MilkG { g: Some(g) },
-                StepField::MilkG { g: had.milk_g },
-            ),
-            SteamSetTo::SteamS(s) if had.milk_g.is_none() && now.milk_g.is_none() => (
-                StepField::SteamS { s: Some(s) },
-                StepField::SteamS { s: had.steam_s },
-            ),
+        let field = match set {
+            SteamSetTo::MilkG(g) if had.milk_g.is_some() && now.milk_g.is_some() => {
+                StepField::MilkG { g: Some(g) }
+            }
+            SteamSetTo::SteamS(s) if had.milk_g.is_none() && now.milk_g.is_none() => {
+                StepField::SteamS { s: Some(s) }
+            }
             _ => continue,
         };
-        put(id, vec![fields]);
-        steam.push(SavedSteam {
+        put(id, field);
+        cup.steam.push(SavedSteam {
             step_id: id.to_owned(),
             set,
         });
     }
-    if cup.wrote.is_empty() {
+    if ops.is_empty() {
         return None;
     }
-    cup.shot_step = shot_step;
-    cup.steam = steam;
     let edit = recipe_edits(
         stored.clone(),
-        cup.wrote.clone(),
+        ops,
         &RecipeFacts::default(),
         &ViewUnits::default(),
     );
@@ -214,7 +175,7 @@ pub fn recipe_quick_save(
     let json = |doc: &RecipeDoc| serde_json::to_value(doc).ok();
     let doc = json(&edit.doc)?;
     let changed = recipe_dirty(json(stored)?, doc.clone());
-    if !changed && cup.shot_step.is_none() {
+    if !changed && cup.shot.is_none() {
         // The dials have no step here: they are still the profile's.
         return None;
     }
