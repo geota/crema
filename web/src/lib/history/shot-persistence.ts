@@ -320,7 +320,7 @@ export function recipeShotPresenter(
 	return ({ capture, unowned, physical, undo, emptied }) => {
 		for (const beanId of emptied) void promptBagEmpty(beanId);
 		if (unowned) {
-			presentUnownedShot(unowned, ctx, keepEffects);
+			presentUnownedShot(unowned, ctx, coordinator, keepEffects);
 			return;
 		}
 		if (!physical) return;
@@ -355,36 +355,42 @@ export function recipeShotPresenter(
 				return result;
 			});
 			if ('refused' in result) return result;
-			const row = await result.ordinary;
+			let row: Record<string, unknown> | null;
+			try { row = await result.ordinary; }
+			catch { return { refused: KEEP_NOT_STORED }; }
 			if (row) await coordinator.ordinaryLibraryEffect(() => kept(coerceStoredShot(row)));
 			return null;
 		};
-		offerDiscardUndo(`Aborted shot discarded (${(event.content.duration / 1000).toFixed(1)} s)`, undo, keep);
+		offerDiscardUndo(`Aborted shot discarded (${(event.content.duration / 1000).toFixed(1)} s)`, keep, () => undo.free());
 	};
 }
 
-/** The Undo of a discarded recipe shot. Refused while something is still
- * being saved, it says so and stays on offer: nothing else has the shot. */
-function offerDiscardUndo(message: string, undo: DiscardUndo, keep: () => Promise<RecipeRefusal | null>): void {
+/** The storage took none of a kept shot. */
+const KEEP_NOT_STORED = 'Couldn’t save the discarded shot · Try again';
+
+/** The Undo of a discarded shot on the recipe page. Refused while something
+ * is still being saved, or when the shot couldn't be stored, it says so and
+ * stays on offer: nothing else has the shot. `letGo` once it is given up. */
+function offerDiscardUndo(message: string, keep: () => Promise<RecipeRefusal | null>, letGo: () => void = () => {}): void {
 	let taken = false;
 	toast.action(message, 'Undo', () => {
 		taken = true;
 		void keep().then((refusal) => {
-			if (refusal) offerDiscardUndo(refusal.refused, undo, keep);
+			if (refusal) offerDiscardUndo(refusal.refused, keep, letGo);
 		}).catch(() => {
-			undo.free();
+			letGo();
 			toast.error('Cannot keep the discarded recipe shot');
 		});
-	}, 8000, 'info', { onDismiss: () => { if (!taken) undo.free(); } });
+	}, 8000, 'info', { onDismiss: () => { if (!taken) letGo(); } });
 }
 
 /**
  * An unowned (claimless) shot the write-behind delivered: its row and bag
  * debit already landed. Only the kept-shot effects run here, from the facts
- * frozen with its delivery. An aborted pull offers its Undo, which keeps the
- * delivered row as an ordinary write with fresh admission; history knows it paid.
+ * frozen with its delivery. An aborted pull offers its Undo, which stores the
+ * shot in the inbox before it lets go of it; history knows it paid.
  */
-function presentUnownedShot(unowned: UnownedDelivery, ctx: ShotCompletionContext, keepEffects: (record: StoredShot, effects: ShotEffects) => void): void {
+function presentUnownedShot(unowned: UnownedDelivery, ctx: ShotCompletionContext, coordinator: RecipeCaptureCoordinator, keepEffects: (record: StoredShot, effects: ShotEffects) => void): void {
 	const present = unowned.present as { shotJson: string; content: ShotCompletedEvent['content']; doseG: number | null };
 	const shot = JSON.parse(present.shotJson) as Record<string, unknown>;
 	const effectsInput: ShotEffectsInput = { disposition: ShotDisposition[present.content.disposition ?? 'Record'], recordedHere: true, replay: false };
@@ -399,15 +405,17 @@ function presentUnownedShot(unowned: UnownedDelivery, ctx: ShotCompletionContext
 		return;
 	}
 	ctx.shotGrind?.release(id);
-	toast.action(`Aborted shot discarded (${(present.content.duration / 1000).toFixed(1)} s)`, 'Undo', () => {
-		const keep = () => {
-			const record = getHistoryStore().recordCaptured(shot, { kind: 'new', doseG: present.doseG });
-			if (!record) return;
+	offerDiscardUndo(`Aborted shot discarded (${(present.content.duration / 1000).toFixed(1)} s)`, async () => {
+		let written: KeptCapture;
+		try { written = await coordinator.keepPlain(shot, present.doseG); }
+		catch { return { refused: KEEP_NOT_STORED }; }
+		for (const bag of written.emptied) void promptBagEmpty(bag);
+		const record = coerceStoredShot(shot);
+		if (record) await coordinator.ordinaryLibraryEffect(() => {
 			ctx.shotGrind?.claim(id);
 			keepEffects(record, effects);
-		};
-		if (ctx.ordinaryLibraryEffect) void ctx.ordinaryLibraryEffect(keep).catch(() => toast.error('Cannot keep the discarded shot'));
-		else keep();
+		});
+		return null;
 	});
 }
 

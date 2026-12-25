@@ -7,6 +7,8 @@
 	 *   nothing writes to it; each way back is an explicit choice: the daily
 	 *   rows snapshot, a backup, the old copy (with its date and count), or
 	 *   starting empty.
+	 * - **not stored** (#1361): a finished shot the recipe page couldn't store.
+	 *   Only this page has it, and it is tried again until it is stored.
 	 * - **unavailable**: the store won't open now. New shots are kept aside in
 	 *   the pending journal; Try again opens it again.
 	 * - **unsaved**: a shot's curve couldn't be written (storage full). It's
@@ -33,6 +35,8 @@
 	import { toast } from '#lib/components/shared/toast.svelte.js';
 	import { getStorageWatch } from '#lib/history/storage-watch.svelte.js';
 	import { getHistoryReads, shotSpan } from '#lib/history/reads.svelte.js';
+	import { bootedRecipeApp } from '#lib/state/app-boot.svelte.js';
+	import { recipeChangesHeld } from '#lib/history-db/recipe-capture.js';
 	import { getBackupReminder } from '#lib/backup/reminder.svelte.js';
 
 	const history = getHistoryStore();
@@ -62,7 +66,7 @@
 
 	onMount(() => {
 		const warn = (e: BeforeUnloadEvent) => {
-			if (!history.hasUnsaved) return;
+			if (!history.hasUnsaved && !recipeChangesHeld()) return;
 			e.preventDefault();
 			e.returnValue = '';
 		};
@@ -136,6 +140,17 @@
 	}
 </script>
 
+{#if bootedRecipeApp()?.recipeShotNotStored}
+	<div class="hs-strip" role="alert" data-testid="shot-not-stored">
+		<Icon cls="ph ph-warning-circle" aria-hidden="true" />
+		<span class="hs-label">
+			A shot isn’t saved: this browser couldn’t store it. Keep Crema open. It will save once there’s room.
+		</span>
+		<div class="hs-actions">
+			<button type="button" class="hs-btn" onclick={toStorage}>Free up space</button>
+		</div>
+	</div>
+{/if}
 {#if history.health === 'lost'}
 	<div class="hs-strip" role="alert">
 		<Icon cls="ph ph-warning-circle" aria-hidden="true" />

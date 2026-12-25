@@ -12,6 +12,7 @@ import { downloadBlob } from '#lib/utils/download.js';
 import type { HistoryStore } from '#lib/history/store.svelte.js';
 import { boot, freshStorage, writeOldCopy } from '#lib/history/idb-test-kit.js';
 import { p3RowsOf } from '#lib/history/p3-rows.js';
+import { watchRecipeChanges } from '#lib/history-db/recipe-capture.js';
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn(() => Promise.resolve()) }));
 vi.mock('#lib/utils/download.js', async (importOriginal) => ({
@@ -26,6 +27,12 @@ let current: HistoryStore | null = null;
 vi.mock('#lib/history/index.js', async (importOriginal) => ({
 	...(await importOriginal<typeof import('#lib/history/index.js')>()),
 	getHistoryStore: () => current
+}));
+
+let recipeApp: { recipeShotNotStored: boolean } | null = null;
+vi.mock('#lib/state/app-boot.svelte.js', async (importOriginal) => ({
+	...(await importOriginal<typeof import('#lib/state/app-boot.svelte.js')>()),
+	bootedRecipeApp: () => recipeApp
 }));
 
 const { default: HistoryStorageStrip } = await import('./HistoryStorageStrip.svelte');
@@ -50,6 +57,8 @@ afterEach(() => {
 	component = null;
 	document.body.innerHTML = '';
 	current = null;
+	recipeApp = null;
+	watchRecipeChanges(null);
 });
 
 function deleteHistoryDb(): Promise<void> {
@@ -149,5 +158,31 @@ describe('the lost banner', () => {
 		expect(errors).toEqual([]);
 		expect(vi.mocked(downloadBlob).mock.calls.length).toBe(store.unsavedShots.length);
 		expect(vi.mocked(downloadBlob).mock.calls.length).toBeGreaterThan(0);
+	});
+});
+
+describe('a finished recipe-page shot that couldn’t be stored (#1361)', () => {
+	const closing = () => {
+		const e = new Event('beforeunload', { cancelable: true });
+		window.dispatchEvent(e);
+		return e.defaultPrevented;
+	};
+
+	it('says so, and closing the page asks first', async () => {
+		recipeApp = { recipeShotNotStored: true };
+		watchRecipeChanges({ holdsChanges: true, waits: true });
+		const target = show(await boot());
+		expect(target.querySelector('[data-testid="shot-not-stored"]')?.textContent).toContain('A shot isn’t saved');
+		button(target, 'Free up space')!.click();
+		expect(goto).toHaveBeenCalledWith('/settings#sharing');
+		expect(closing()).toBe(true);
+	});
+
+	it('says nothing once every shot is stored', async () => {
+		recipeApp = { recipeShotNotStored: false };
+		watchRecipeChanges({ holdsChanges: false, waits: true });
+		const target = show(await boot());
+		expect(target.querySelector('[data-testid="shot-not-stored"]')).toBeNull();
+		expect(closing()).toBe(false);
 	});
 });
