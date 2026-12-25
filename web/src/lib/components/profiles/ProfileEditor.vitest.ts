@@ -116,6 +116,18 @@ describe('ProfileEditor leave guard (FINAL S6)', () => {
 		expect(nav.goto).toHaveBeenCalledWith(away.to.url);
 	});
 
+	it('an edit put back is nothing to lose, as in every other editor (#602)', async () => {
+		const target = await mountEditor();
+		edit(target);
+		expect(leave().cancel).toHaveBeenCalled();
+		const d = getActiveDialog()!;
+		d.resolve(false);
+		dismissConfirm(d.options);
+		(target.querySelector('button[aria-label="Decrease Brew temp"]') as HTMLButtonElement).click();
+		flushSync();
+		expect(leave().cancel, 'back to what was opened').not.toHaveBeenCalled();
+	});
+
 	it("closing the tab with unsaved changes gets the browser's prompt", async () => {
 		const target = await mountEditor();
 		edit(target);

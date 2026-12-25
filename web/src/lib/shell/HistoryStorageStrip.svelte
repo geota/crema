@@ -31,7 +31,7 @@
 	import { shotFilename } from '#lib/history/model.js';
 	import { downloadBlob } from '#lib/utils/download.js';
 	import { confirmAction, confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
-	import { START_EMPTY_HISTORY } from '#lib/components/shared/confirm-copy.js';
+	import { confirmText } from '#lib/components/shared/confirm-copy.js';
 	import { toast } from '#lib/components/shared/toast.svelte.js';
 	import { getStorageWatch } from '#lib/history/storage-watch.svelte.js';
 	import { getHistoryReads, shotSpan } from '#lib/history/reads.svelte.js';
@@ -103,7 +103,7 @@
 	}
 
 	async function startEmpty(): Promise<void> {
-		const ok = await confirmAction({ type: 'startEmptyHistory' }, START_EMPTY_HISTORY);
+		const ok = await confirmAction({ type: 'startEmptyHistory' }, confirmText({ type: 'startEmptyHistory' }));
 		if (ok) await run(() => history.startEmpty(), 'History starts empty.');
 	}
 

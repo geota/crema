@@ -38,12 +38,7 @@
 	import { CALIBRATION_BANDS, CalibrationRefusedError, calibrationRowText } from '#lib/calibration/refusal.js';
 	import { gateFor, typedMatches as gateTypedMatches } from '#lib/components/shared/confirm-dialog.svelte.js';
 	import ConfirmPanel from '#lib/components/shared/ConfirmPanel.svelte';
-	import {
-		calibrateText,
-		resetCalibrationText,
-		resetFlowDefaultText,
-		setFlowDefaultText
-	} from '#lib/components/shared/confirm-copy.js';
+	import { confirmText } from '#lib/components/shared/confirm-copy.js';
 	import { INITIAL_SNAPSHOT } from '#lib/state/index.js';
 
 	const machine = getMachineReadout();
@@ -131,11 +126,6 @@
 		return dim ? unitLabel(dim, prefs) : 'ml/s';
 	}
 
-	/** Per-target friendly name for confirm copy. */
-	/** The sensor's name, also the word the dialog asks for: the core's (#631). */
-	function nameOf(target: CalTarget): string {
-		return calibrationRowText(target).confirmWord;
-	}
 	/**
 	 * Gate for the temperature / pressure "Reset to factory" buttons (DE1
 	 * calibration command 2, unverified: hidden), from the core
@@ -180,7 +170,7 @@
 	/** Apply-mode form values (display units). */
 	let editReported = $state(0);
 	let editMeasured = $state(0);
-	/** Type-to-confirm input — must equal `nameOf(target)` to enable commit. */
+	/** Type-to-confirm input — must match {@link calGate}'s word to enable commit. */
 	let typed = $state('');
 	/** Submission spinner — disables the Confirm button while in-flight. */
 	let applying = $state(false);
@@ -589,7 +579,7 @@
 {#if editing != null}
 	{@const target = editing.target}
 	{@const mode = editing.mode}
-	{@const text = mode === 'apply' ? calibrateText(nameOf(target)) : resetCalibrationText(nameOf(target))}
+	{@const text = confirmText({ type: mode === 'apply' ? 'calibrateSensor' : 'resetSensorCalibration', content: target })}
 	<!--
 		The sensor calibration confirm (X44), on the shared panel. Apply
 		collects Reported / Measured; Reset shows no fields. Both need the
@@ -649,7 +639,7 @@
 {/if}
 
 {#if flowEditing != null}
-	{@const text = flowEditing === 'apply' ? setFlowDefaultText(flowTargetValue.toFixed(2)) : resetFlowDefaultText()}
+	{@const text = confirmText(flowEditing === 'apply' ? { type: 'setFlowDefault', content: flowTargetValue.toFixed(2) } : { type: 'resetFlowDefault' })}
 	<!--
 		The machine default's confirm (X44), on the shared panel: "flow" typed,
 		in any case. The wire write is `set_calibration_flow_multiplier` (MMR

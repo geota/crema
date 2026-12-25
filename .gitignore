@@ -35,8 +35,10 @@ Thumbs.db
 # Internal design docs / audits / handoffs — kept locally for development
 # reference but not part of the public repo. The README in the repo root
 # is the public-facing project description; everything under docs/ is
-# implementation history, design rationale, and migration notes.
-docs/
+# implementation history, design rationale, and migration notes, except the
+# generated capabilities page.
+docs/*
+!docs/capabilities.md
 
 # Internal meta / agent + planning docs — kept locally, not part of the public
 # repo (also removed from history during the open-source cleanup).

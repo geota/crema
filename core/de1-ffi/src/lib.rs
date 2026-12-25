@@ -9344,3 +9344,13 @@ pub fn step_holds_screen_json(input_json: String) -> Result<String, CremaError> 
 pub fn confirm_gate_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::confirm_gate_json(&input_json).map_err(crema_err)
 }
+
+/// The words of a confirm (#602, X44): a `ConfirmQuestion` in, its
+/// `ConfirmText` out.
+///
+/// # Errors
+/// A malformed `input_json`.
+#[uniffi::export]
+pub fn confirm_text_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::confirm_text_json(&input_json).map_err(crema_err)
+}

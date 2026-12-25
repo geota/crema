@@ -1,0 +1,162 @@
+{
+	"title": "Shot",
+	"actions": [
+		{
+			"id": "bean",
+			"shown": {
+				"webWide": "Assign bean",
+				"webPhone": "Assign bean: No bean",
+				"androidWide": "BEAN",
+				"androidPhone": "Example Profile"
+			}
+		},
+		{
+			"id": "rate",
+			"shown": {
+				"webWide": ["1 star", "2 stars", "3 stars", "4 stars", "5 stars"],
+				"webPhone": ["1 star", "2 stars", "3 stars", "4 stars", "5 stars"],
+				"androidWide": "star ×5",
+				"androidPhone": "star ×5"
+			}
+		},
+		{
+			"id": "tag",
+			"shown": {
+				"webWide": "Add tag",
+				"webPhone": "Add tag",
+				"androidWide": "Add tag",
+				"androidPhone": "Add tag"
+			}
+		},
+		{
+			"id": "privacy",
+			"shown": {
+				"webWide": ["Public", "Unlisted", "Private"],
+				"webPhone": ["Public", "Unlisted", "Private"],
+				"androidWide": ["Public", "Unlisted", "Private"],
+				"androidPhone": ["Public", "Unlisted", "Private"]
+			}
+		},
+		{
+			"id": "save",
+			"shown": {
+				"webWide": "Save",
+				"webPhone": "Save shot edits",
+				"androidWide": "Save",
+				"androidPhone": "Save"
+			}
+		},
+		{
+			"id": "discard",
+			"shown": {
+				"webWide": "Discard changes",
+				"webPhone": "Discard changes",
+				"androidWide": "Discard changes",
+				"androidPhone": "Discard changes"
+			}
+		},
+		{
+			"id": "start-from-shot",
+			"shown": {
+				"webWide": "Start from this shot",
+				"webPhone": "Start from shot",
+				"androidWide": "Start from this shot",
+				"androidPhone": "Start from shot"
+			}
+		},
+		{
+			"id": "load-profile",
+			"shown": {
+				"webWide": "Load profile only",
+				"webPhone": "Load profile only",
+				"androidWide": "Load profile only",
+				"androidPhone": "Load profile only"
+			}
+		},
+		{
+			"id": "save-as-recipe",
+			"shown": {
+				"webWide": "Save as recipe…",
+				"webPhone": "Save as recipe…",
+				"androidWide": "Save as recipe…",
+				"androidPhone": "Save as recipe…"
+			}
+		},
+		{
+			"id": "download",
+			"shown": {
+				"webWide": ["Download", "Community v2 (.shot.json)"],
+				"webPhone": ["Download shot", "Export shot"],
+				"androidWide": "Download shot",
+				"androidPhone": ["Download shot", "Export shot"]
+			}
+		},
+		{
+			"id": "download-capture",
+			"shown": {
+				"webWide": "Replayable capture (.jsonl)",
+				"webPhone": "Download replayable capture",
+				"androidWide": "Download replayable capture",
+				"androidPhone": "Download replayable capture"
+			}
+		},
+		{
+			"id": "upload",
+			"shown": {
+				"webWide": "Upload to Decent",
+				"webPhone": "Upload to Decent",
+				"androidWide": "Upload to Decent",
+				"androidPhone": "Upload to Decent"
+			}
+		},
+		{
+			"id": "view-upload",
+			"shown": {
+				"androidWide": "View on Visualizer",
+				"androidPhone": "View on Visualizer"
+			},
+			"gaps": {
+				"webWide": "Missing: a copy with a public page offers only Share link",
+				"webPhone": "Missing: a copy with a public page offers only Share link"
+			}
+		},
+		{
+			"id": "share-link",
+			"shown": {
+				"webWide": "Share link",
+				"webPhone": "Share link",
+				"androidWide": "Share link",
+				"androidPhone": "Share link"
+			}
+		},
+		{
+			"id": "pin",
+			"shown": {
+				"webWide": "Pin",
+				"webPhone": "Pin",
+				"androidWide": "Pin",
+				"androidPhone": "Pin"
+			}
+		},
+		{
+			"id": "delete",
+			"shown": {
+				"webWide": ["Delete", "Delete from this device"],
+				"webPhone": "Delete shot",
+				"androidWide": "Delete shot",
+				"androidPhone": "Delete shot"
+			}
+		},
+		{
+			"id": "delete-everywhere",
+			"shown": {
+				"webWide": "Delete here and on Visualizer",
+				"webPhone": "Delete here and on Visualizer"
+			},
+			"gaps": {
+				"androidWide": "The delete dialog asks",
+				"androidPhone": "The delete dialog asks"
+			}
+		}
+	]
+}

@@ -140,6 +140,7 @@ jobs:
             common
             echo 'core:'
             echo "  - 'core/**'"
+            echo "  - 'docs/capabilities.md'"
             echo "  - 'scripts/relay-release-symbols-check.sh'"
             echo "  - 'web/src/lib/core/crema-core.ts'"
             echo "  - 'android/app/src/main/java/coffee/crema/core/CremaCoreTypes.kt'"
@@ -156,6 +157,8 @@ jobs:
             echo "  - 'scripts/**'"
             # Fixtures vitest reads from the Android tests.
             echo "  - 'android/app/src/test/resources/**'"
+            # What each layout offers (#601).
+            echo "  - 'core/conformance/**'"
             { crates de1-wasm; crates de1-history-wasm; } | sort -u
             echo "  - 'core/Cargo.toml'"
             echo "  - 'core/Cargo.lock'"

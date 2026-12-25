@@ -141,6 +141,20 @@ internal fun FreeUpAgeChoices(months: Int, onChange: (Int) -> Unit) {
 internal fun freeUpCutoff(months: Int, today: LocalDate, zone: ZoneId = ZoneId.systemDefault()): Long =
     today.minusMonths(months.toLong()).atStartOfDay(zone).toInstant().toEpochMilli()
 
+/** The core's words for deleting [plan]'s shots, from before [date]. */
+private fun freeUpText(plan: FreeUpPlan, date: String, backUp: Boolean): coffee.crema.core.ConfirmText =
+    coffee.crema.ui.confirmText(
+        coffee.crema.core.ConfirmQuestion.FreeUpSpace(
+            coffee.crema.core.ConfirmQuestionFreeUpSpaceInner(
+                shots = plan.ids.size.toUInt(),
+                before = date,
+                size = StorageSpace.format(plan.bytes),
+                pinnedKept = plan.pinnedKept.toUInt(),
+                backUp = backUp,
+            ),
+        ),
+    )
+
 /**
  * The preview's words for [plan] (null: still counting, or the history isn't
  * fully read), in the shared words (X44). A shot still waiting to reach
@@ -165,7 +179,7 @@ internal fun freeUpBody(plan: FreeUpPlan?, counting: Boolean, beforeMs: Long): S
         }
         return "No unpinned shots from before $date to delete.$pinned$unsent"
     }
-    return coffee.crema.ui.freeUpQuestion(plan.ids.size, date, StorageSpace.format(plan.bytes), plan.pinnedKept) + unsent
+    return freeUpText(plan, date, backUp = true).body + unsent
 }
 
 /**
@@ -199,11 +213,7 @@ fun FreeUpSpaceDialog(
         title = "Free up space?",
         body = freeUpBody(plan, counting, beforeMs) +
             if (busy) " A backup is running: Free up space waits for it." else "",
-        confirmLabel = when {
-            n == 0 -> "Delete"
-            backup == FreeUpBackup.NONE -> "Delete $n shot${if (n == 1) "" else "s"}"
-            else -> "Back up, then delete $n"
-        },
+        confirmLabel = if (plan == null || n == 0) "Delete" else freeUpText(plan, "", backUp = backup != FreeUpBackup.NONE).confirmLabel,
         action = ConfirmAction.FreeUpSpace,
         armed = !counting && !busy && plan != null && n > 0,
         onConfirm = {

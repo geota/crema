@@ -43,6 +43,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coffee.crema.ble.De1BleManager
 import coffee.crema.core.ConfirmAction
+import coffee.crema.core.ConfirmQuestion
 import coffee.crema.core.FirmwareBuildStatus
 import coffee.crema.ui.components.confirmGate
 import coffee.crema.ui.components.typedMatches
@@ -112,7 +113,7 @@ fun FirmwareUpdateHost(
                     when {
                         ui.step == FlowStep.Flash && ui.status != null -> phaseLabel(ui.status!!.phase)
                         // The confirm step asks, as every confirm does (X44).
-                        ui.step == FlowStep.Confirm -> "Update the DE1 firmware?"
+                        ui.step == FlowStep.Confirm -> confirmText(ConfirmQuestion.FirmwareUpdate).title
                         else -> "Update DE1 firmware"
                     },
                     style = MaterialTheme.typography.headlineSmall,
@@ -297,7 +298,7 @@ private fun ColumnScope.ConfirmStep(ui: FirmwareFlowUi, flow: FirmwareUpdateCont
                 enabled = typedMatches(gate, typed) && ui.blockers.isEmpty(),
                 // Red only when the core says the flash is dangerous (X44).
                 danger = gate.danger,
-                label = "Start update",
+                label = remember { confirmText(ConfirmQuestion.FirmwareUpdate) }.confirmLabel,
             )
         },
     )
