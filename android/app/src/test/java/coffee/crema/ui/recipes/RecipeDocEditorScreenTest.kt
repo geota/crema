@@ -7,6 +7,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasSetTextAction
@@ -18,6 +20,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.ViewModelStore
 import coffee.crema.core.ContainerDraft
@@ -99,6 +102,37 @@ class RecipeDocEditorScreenTest {
         VmHarness.idle()
         assertNull(vm.recipeDocEdit.value, "Save closes the editor")
         assertEquals(listOf("Sample shot recipe"), vm.ui.value.brewLibrary.docRecipes.map { it.name })
+    }
+
+    /** #1378: the pick shows and is stored; Automatic gives the icon back to the method; an unknown one marks no choice. */
+    @Test
+    fun `an icon is picked, stored, and given back to the method`() {
+        val vm = vm()
+        assertTrue(vm.recipeDocEdits.openByHand(RecipeDocOwner.PROFILES, "chemex"))
+        compose.setContent { CremaTheme { RecipeDocEditorSheet(vm, owner = RecipeDocOwner.PROFILES) } }
+        compose.waitForIdle()
+        fun row(text: String) = compose.onNode(hasTestTag("recipe-doc-icon") and hasText(text, substring = true)).performScrollTo().assertExists()
+        // By its action: a row scrolled to can end up under the footer.
+        fun tap(tag: String) { compose.onNodeWithTag(tag).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick); compose.waitForIdle() }
+        fun shown() = compose.onNode(androidx.compose.ui.test.SemanticsMatcher.keyIsDefined(RecipeIconName) and hasAnyAncestor(hasTestTag("recipe-doc-icon-edit")), useUnmergedTree = true)
+            .fetchSemanticsNode().config[RecipeIconName]
+        row("Automatic")
+        assertEquals("chemex", shown())
+        tap("recipe-doc-icon")
+        compose.onNodeWithTag("recipe-icon-auto").assertIsSelected()
+        tap("recipe-icon-sun")
+        compose.onNodeWithTag("recipe-icon-sun").assertIsSelected()
+        compose.onNodeWithTag("recipe-icon-auto").assertIsNotSelected()
+        compose.onNodeWithTag("recipe-icon-done").performClick()
+        compose.waitForIdle()
+        row("Morning")
+        assertEquals("sun", shown())
+        assertTrue(""""icon":{"type":"glyph","name":"sun"}""" in vm.recipeDocEdit.value!!.doc.toString(), vm.recipeDocEdit.value!!.doc.toString())
+        tap("recipe-doc-icon-edit")
+        tap("recipe-icon-auto")
+        assertNull(vm.recipeDocEdit.value!!.view.icon)
+        assertEquals("chemex", shown())
+        assertEquals("Not in this version", recipeIconWords("teapot-9000"))
     }
 
     /** X68: water × the shot stops where a 60 g shot reaches 250 g; past it, the step keeps its value and says what runs. */
