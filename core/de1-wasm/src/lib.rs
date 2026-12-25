@@ -1381,6 +1381,13 @@ pub fn saver_feeds_max() -> u32 {
     u32::try_from(de1_domain::SAVER_FEEDS_MAX).unwrap_or(u32::MAX)
 }
 
+/// What Wikipedia's reading is filed under, beside the feeds' own keys (#830).
+#[wasm_bindgen(js_name = saverWikipediaKey)]
+#[must_use]
+pub fn saver_wikipedia_key() -> String {
+    de1_domain::SAVER_WIKIPEDIA_KEY.to_owned()
+}
+
 /// Whether the idle screensaver waits (SS3, #841): a `SaverBusyInput` JSON
 /// in, a JSON boolean out. See `de1_domain::saver_busy`.
 ///

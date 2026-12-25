@@ -26,6 +26,7 @@ import coffee.crema.core.SaverFeedProblem
 import coffee.crema.core.SaverFeedReading
 import coffee.crema.core.SaverPlace
 import coffee.crema.core.SaverWeather
+import coffee.crema.core.saverWikipediaKey
 import coffee.crema.persist.StoreLock
 import coffee.crema.ui.MainUiState
 import coffee.crema.ui.VmHarness
@@ -325,7 +326,7 @@ class SaverFeedsTest : SaverFetchHarness() {
             background = background, nightOn = false, weatherOn = true, weatherPlace = place, headlinesOn = true, headlinesAtOnce = 3,
         )))
         File(app.noBackupFilesDir, "saver/weather.json").writeText(json.encodeToString(SaverWeather(38.72, -9.14, now, 14f, 17f, 9f, 61u, false)))
-        file.writeText(json.encodeToString(listOf(SaverFeedReading(WIKIPEDIA_KEY, "Wikipedia · In the news", titles, now))))
+        file.writeText(json.encodeToString(listOf(SaverFeedReading(saverWikipediaKey(), "Wikipedia · In the news", titles, now))))
         val c = SaverController(app, uiScope, SaverWeatherSource(http), source()) { error(it) }
         VmHarness.idleUntil("saver loaded") { c.state.value.ready && !c.state.value.busy }
         compose.setContent {

@@ -2,8 +2,9 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import { initTestWasm } from '#lib/testing/test-init.js';
+import { saverWikipediaKey } from '#lib/wasm/de1_wasm.js';
 import SaverHeadlineRows from '#lib/components/settings/SaverHeadlineRows.svelte';
-import { SAVER_HEADLINES_KEY, SaverFeedsStore, WIKIPEDIA_KEY, type SaverFeedCheck } from './feeds.svelte.js';
+import { SAVER_HEADLINES_KEY, SaverFeedsStore, type SaverFeedCheck } from './feeds.svelte.js';
 import { saverClockText } from './overlay.js';
 import { SAVER_PREFS_KEY, SaverPrefsStore } from './prefs.svelte.js';
 import { resumeSaverWritesForTest, stopSaverWrites } from './saver-writes.js';
@@ -333,5 +334,5 @@ it('Wikipedia’s row says what went wrong', async () => {
 	prefs.update({ headlinesOn: true });
 	keep();
 	await pass(0);
-	expect(feeds.row(WIKIPEDIA_KEY)).toBe('Couldn’t reach it');
+	expect(feeds.row(saverWikipediaKey())).toBe('Couldn’t reach it');
 });

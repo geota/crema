@@ -28,6 +28,9 @@ use crate::visualizer_wire::format_iso_datetime_ms;
 pub const SAVER_FEED_REPLY_MAX: usize = 1024 * 1024;
 /// The feeds a person can add; Wikipedia comes on top.
 pub const SAVER_FEEDS_MAX: usize = 5;
+
+/// What Wikipedia's reading is filed under, beside the feeds' own keys (UUIDs).
+pub const SAVER_WIKIPEDIA_KEY: &str = "wikipedia";
 /// Headlines kept of one feed, and in all.
 const ITEMS_MAX: usize = 20;
 /// The deepest element read.

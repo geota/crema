@@ -6,8 +6,8 @@
 	 * its name and host are on the page.
 	 */
 	import { onDestroy } from 'svelte';
-	import { saverFeedsMax } from '#lib/wasm/de1_wasm.js';
-	import { getSaverFeeds, WIKIPEDIA_KEY, type SaverFeedCheck, type SaverFeedsStore } from '#lib/saver/feeds.svelte.js';
+	import { saverFeedsMax, saverWikipediaKey } from '#lib/wasm/de1_wasm.js';
+	import { getSaverFeeds, type SaverFeedCheck, type SaverFeedsStore } from '#lib/saver/feeds.svelte.js';
 	import { getSaverPrefs, type SaverPrefsStore } from '#lib/saver/prefs.svelte.js';
 	import StRow from './StRow.svelte';
 	import StButton from './StButton.svelte';
@@ -74,7 +74,7 @@
 	{/snippet}
 </StRow>
 {#if p.headlinesOn}
-	<StRow title="Wikipedia · In the news" sub={joined('Built in · Wikimedia’s free feed · CC BY-SA', feeds.row(WIKIPEDIA_KEY))}>
+	<StRow title="Wikipedia · In the news" sub={joined('Built in · Wikimedia’s free feed · CC BY-SA', feeds.row(saverWikipediaKey()))}>
 		{#snippet control()}
 			<StToggle on={p.wikipediaOn} onChange={(on) => prefs.update({ wikipediaOn: on })} label="Wikipedia" />
 		{/snippet}

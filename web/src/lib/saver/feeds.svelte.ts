@@ -29,6 +29,7 @@ import {
 	saverFeedsMax,
 	saverHeadlinesJson,
 	saverWikipediaJson,
+	saverWikipediaKey,
 	saverWikipediaUrlJson
 } from '#lib/wasm/de1_wasm.js';
 import { ask, Refresher } from './net.js';
@@ -38,9 +39,6 @@ import { saverWritesStopped } from './saver-writes.js';
 
 /** Each feed's last titles. `crema.`-prefixed, so a factory reset removes it. */
 export const SAVER_HEADLINES_KEY = 'crema.saver.headlines.v1';
-
-/** Wikipedia beside the feeds' own keys, which are UUIDs. */
-export const WIKIPEDIA_KEY = 'wikipedia';
 
 /** A failed Check: a blocked feed and a dead link look the same to a browser. */
 const COULD_NOT_READ =
@@ -175,8 +173,8 @@ export class SaverFeedsStore {
 		const stop = new AbortController();
 		const { signal } = stop;
 		if (sources.wikipediaOn) {
-			void this.#keepOneFresh(WIKIPEDIA_KEY, signal, () => this.#wikipedia(signal), (c) => ({
-				key: WIKIPEDIA_KEY,
+			void this.#keepOneFresh(saverWikipediaKey(), signal, () => this.#wikipedia(signal), (c) => ({
+				key: saverWikipediaKey(),
 				source: c.name,
 				titles: c.titles,
 				atUnixMs: this.#now()
@@ -216,7 +214,7 @@ export class SaverFeedsStore {
 
 	/** Forget what was read of every feed not in `feeds`. */
 	#keepOnly(feeds: readonly SaverFeed[]): void {
-		const keys = [WIKIPEDIA_KEY, ...feeds.map((f) => f.key)];
+		const keys = [saverWikipediaKey(), ...feeds.map((f) => f.key)];
 		this.problems = only(this.problems, keys);
 		this.#keep(only(this.readings, keys));
 	}
@@ -227,7 +225,7 @@ export class SaverFeedsStore {
 	headlines(rotation: number, count: number): SaverHeadline[] {
 		const p = this.#prefs.current;
 		if (!p.headlinesOn || count <= 0) return [];
-		const keys = [...(p.wikipediaOn ? [WIKIPEDIA_KEY] : []), ...p.feeds.map((f) => f.key)];
+		const keys = [...(p.wikipediaOn ? [saverWikipediaKey()] : []), ...p.feeds.map((f) => f.key)];
 		const readings = keys.map((key) => this.readings[key]).filter((r) => r !== undefined);
 		if (readings.length === 0) return [];
 		return JSON.parse(

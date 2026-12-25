@@ -25,10 +25,10 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import coffee.crema.core.saverFeedsMax
+import coffee.crema.core.saverWikipediaKey
 import coffee.crema.saver.SaverController
 import coffee.crema.saver.SaverFeedCheck
 import coffee.crema.saver.SaverLibraryUi
-import coffee.crema.saver.WIKIPEDIA_KEY
 import coffee.crema.saver.saverFeedRow
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -44,7 +44,7 @@ internal fun SaverHeadlineRows(controller: SaverController, library: SaverLibrar
     if (!p.headlinesOn) return
     /** A feed's state; nothing before its first read. */
     fun state(key: String) = saverFeedRow(library.headlines[key], library.feedProblems[key]).takeIf { key in library.headlines || key in library.feedProblems }
-    CremaSettingsRow("Wikipedia · In the news", listOfNotNull("Built in · Wikimedia’s free feed · CC BY-SA", state(WIKIPEDIA_KEY)).joinToString(" · ")) {
+    CremaSettingsRow("Wikipedia · In the news", listOfNotNull("Built in · Wikimedia’s free feed · CC BY-SA", state(saverWikipediaKey())).joinToString(" · ")) {
         CremaSwitch(p.wikipediaOn, { on -> controller.update { it.copy(wikipediaOn = on) } }, modifier = Modifier.semantics { contentDescription = "Wikipedia" }, enabled = enabled)
     }
     for (feed in p.feeds) CremaSettingsRow(feed.name, listOfNotNull(feed.host.takeIf { it != feed.name }, state(feed.key)).joinToString(" · ")) {
