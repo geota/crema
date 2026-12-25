@@ -18,10 +18,10 @@ import { realSamples, realShot } from '#lib/testing/real-shots.js';
 import { summarize } from '#lib/history/summary.js';
 import { freshStorage, writeOldCopy } from '#lib/history/idb-test-kit.js';
 import { HistoryDb, META, ROWS, shotOfRow, type RowRecord } from '#lib/history/history-db.js';
-import { HistoryStore, type Stage2 } from '#lib/history/store.svelte.js';
-import { HistoryDbTooNew, SqliteRows, unavailableClient } from '#lib/history/sqlite-rows.js';
+import { HistoryStore, type Stage2, type Waiting } from '#lib/history/store.svelte.js';
+import { HistoryDbTooNew, SqliteRows, STAGE_UNKNOWN, unavailableClient } from '#lib/history/sqlite-rows.js';
 import { PENDING_KEY_PREFIX } from './names.js';
-import { PENDING_KEY } from '#lib/history/pending.js';
+import { PENDING_KEY, addPending } from '#lib/history/pending.js';
 import type { StoredShot } from '#lib/history/model.js';
 import { idbDetails } from '#lib/history-source/details.js';
 import { historyWasmBuilt } from '#lib/history-source/sqlite-kit.js';
@@ -90,6 +90,11 @@ const journalStorage = () => ({
 	removeItem: (k: string) => env.storage.removeItem(k)
 });
 
+const curves = () => idbDetails(new HistoryDb({ expectExisting: () => true }), { bump: false });
+/** Where shots wait: stage 2's own places, from before the stage is known. */
+const waitingPlaces = (): Waiting => ({ storage: journalStorage(), details: curves() });
+const entryOf = (id: string) => env.storage.getItem(PENDING_KEY_PREFIX + id);
+
 function stage2Of(t: Tab, file = 'history.db'): Stage2 {
 	return { client: t.client, details: idbDetails(new HistoryDb({ expectExisting: () => true }), { bump: false }), storage: journalStorage(), file };
 }
@@ -97,6 +102,7 @@ function stage2Of(t: Tab, file = 'history.db'): Stage2 {
 /** A store on stage 2 over `t`'s client. */
 async function storeOn(t: Tab, gate?: Promise<void>): Promise<HistoryStore> {
 	const s = new HistoryStore({
+		waiting: waitingPlaces(),
 		stage2: async () => {
 			await gate;
 			return stage2Of(t);
@@ -253,15 +259,17 @@ describe.runIf(historyWasmBuilt)('the store on stage 2', () => {
 		const gate = new Promise<void>((r) => (open = r));
 		let t: Tab | null = null;
 		const store = new HistoryStore({
+			waiting: waitingPlaces(),
 			stage2: async () => {
 				await gate;
 				return t ? stage2Of(t) : null;
 			}
 		});
-		// Captured before the stage is known: P3's journal holds its row at once.
+		// Captured before the stage is known: stage 2's journal holds its row at once.
 		const shot = { ...realShot(77, realSamples(30, 3)), id: 'mid-flip' };
 		expect(store.recordCaptured(shot as unknown as Record<string, unknown>)).not.toBeNull();
-		expect(localStorage.getItem(PENDING_KEY) ?? '').toContain('mid-flip');
+		expect(entryOf('mid-flip')).toContain('mid-flip');
+		expect(localStorage.getItem(PENDING_KEY)).toBeNull();
 		const choice = await boot();
 		expect(choice.stage).toBe(2);
 		t = tabOn(choice);
@@ -291,9 +299,11 @@ describe.runIf(historyWasmBuilt)('the store on stage 2', () => {
 
 	it('a shot captured while the flip runs, then the tab killed: the next boot holds it (M9)', async () => {
 		await seedP3(shots(5));
-		const never = new HistoryStore({ stage2: () => new Promise<Stage2 | null>(() => {}) });
+		const never = new HistoryStore({ waiting: waitingPlaces(), stage2: () => new Promise<Stage2 | null>(() => {}) });
 		const shot = { ...realShot(78, realSamples(10, 1)), id: 'killed-mid-flip' };
 		expect(never.recordCaptured(shot as unknown as Record<string, unknown>)).not.toBeNull();
+		expect(never.hasUnsaved).toBe(true);
+		await expect.poll(() => never.hasUnsaved).toBe(false);
 		// The tab dies with the flip half-way; the next boot flips and opens.
 		const choice = await boot();
 		const t = tabOn(choice);
@@ -302,6 +312,190 @@ describe.runIf(historyWasmBuilt)('the store on stage 2', () => {
 		await store.ready;
 		expect(store.get('killed-mid-flip')).toBeDefined();
 		expect((await dbRows(t)).has('killed-mid-flip')).toBe(true);
+		// Its curve was kept too, before the tab went (#1343).
+		expect((await detailsOf(['killed-mid-flip'])).get('killed-mid-flip')?.samples.length).toBe(10);
+	});
+
+	// ── Shots that wait keep everything (#1343) ────────────────────────────
+
+	const bag = { beanId: 'bean:example', name: 'Example bag', tags: [] };
+	const took = { kind: 'new' as const, doseG: 18 };
+	const pull = (id: string, n = 9) => ({ ...realShot(920, realSamples(n, 1)), id, bean: bag }) as unknown as Record<string, unknown>;
+	const held = async (t: Tab) => (await t.client.read<HistoryBags | null>('bags'))?.bags[0].weight.remaining;
+	const agree = (t: Tab) => t.client.once('reconcileBags', { id: null, bags: [{ beanId: 'bean:example', weight: { remaining: 60, bagSize: 60 } }], waiting: [] });
+	/** A page whose history can't be used. */
+	const shutOut = async (details = curves()) => {
+		const store = new HistoryStore({
+			waiting: { storage: journalStorage(), details },
+			stage2: async () => ({ client: unavailableClient('scan:ownerLock'), details, storage: journalStorage() })
+		});
+		await expect.poll(() => store.health).toBe('unavailable');
+		return store;
+	};
+
+	it('a shot and an aborted one’s coffee from before the stage is known survive the page, and take from the bag once', async () => {
+		const { t } = await flipped(3);
+		await agree(t);
+		const never = new HistoryStore({ waiting: waitingPlaces(), stage2: () => new Promise<Stage2 | null>(() => {}) });
+		never.recordCaptured(pull('early'), took);
+		never.addDebit({ shotId: 'early-aborted', beanId: 'bean:example', doseG: 10 });
+		expect(entryOf('early-aborted')).toContain('bean:example');
+		await expect.poll(() => never.hasUnsaved).toBe(false);
+		const t2 = await reboot(t);
+		await agree(t2);
+		await expect.poll(() => held(t2)).toBe(32);
+		const store = await storeOn(t2);
+		await store.ready;
+		expect((await dbRows(t2)).get('early')).toMatchObject({ bagDebit: 18 });
+		expect((await detailsOf(['early'])).get('early')?.samples.length).toBe(9);
+		await expect.poll(() => [entryOf('early'), entryOf('early-aborted')]).toEqual([null, null]);
+	});
+
+	it('a waiting shot is unsaved until its row and its curve are both kept', async () => {
+		await seedP3(shots(2));
+		const real = curves();
+		let full = true;
+		const store = await shutOut({ ...real, put: async (d, how) => { if (full) throw new DOMException('full', 'QuotaExceededError'); return real.put(d, how); } });
+		store.recordCaptured(pull('waits'), took);
+		expect(entryOf('waits')).not.toBeNull();
+		await new Promise((r) => setTimeout(r, 50));
+		expect(store.unsavedShots).toEqual(['waits']);
+		expect(store.hasUnsaved).toBe(true);
+		// Room again: the next save takes its curve too.
+		full = false;
+		store.setNotes('waits', 'Example note');
+		await expect.poll(() => store.unsavedShots).toEqual([]);
+		expect((await detailsOf(['waits'])).get('waits')?.samples.length).toBe(9);
+		expect(entryOf('waits')).toContain('Example note');
+	});
+
+	it('a waiting shot whose row storage refuses stays unsaved', async () => {
+		await seedP3(shots(2));
+		const store = await shutOut();
+		const set = env.storage.setItem.bind(env.storage);
+		env.storage.setItem = () => { throw new DOMException('full', 'QuotaExceededError'); };
+		store.recordCaptured(pull('no-room'), took);
+		await new Promise((r) => setTimeout(r, 50));
+		expect(store.unsavedShots).toEqual(['no-room']);
+		env.storage.setItem = set;
+		store.setNotes('no-room', 'Example note');
+		await expect.poll(() => store.unsavedShots).toEqual([]);
+	});
+
+	it('an edit made while the first version is taken in goes over it, once, and the bag takes the difference', async () => {
+		const { t } = await flipped(3);
+		await agree(t);
+		const store = await shutOut();
+		store.recordCaptured(pull('edited'), took);
+		await expect.poll(() => store.hasUnsaved).toBe(false);
+		const first = JSON.parse(entryOf('edited')!) as { row: string };
+		// The owner took the first version, and the entry went, before the edit.
+		await t.client.write({ kind: 'upsert', rows: [{ rowJson: first.row }] });
+		env.storage.removeItem(PENDING_KEY_PREFIX + 'edited');
+		expect(await held(t)).toBe(42);
+		store.saveShotEdits('edited', { notes: 'Example note', dose: 20 });
+		const later = entryOf('edited')!;
+		expect(JSON.parse(later)).toMatchObject({ rev: 2 });
+		// The page goes; the next start takes the edit in.
+		const t2 = await reboot(t);
+		await agree(t2);
+		await expect.poll(() => entryOf('edited')).toBeNull();
+		expect((await dbRows(t2)).get('edited')).toMatchObject({ metadata: { notes: 'Example note', dose: 20 } });
+		expect(await held(t2)).toBe(40);
+		// A page that went before the entry did: it changes nothing, not even an edit made since.
+		const now = await storeOn(t2);
+		await now.ready;
+		now.setNotes('edited', 'A later note');
+		await now.flushed();
+		env.storage.setItem(PENDING_KEY_PREFIX + 'edited', later);
+		const t3 = await reboot(t2);
+		await agree(t3);
+		await expect.poll(() => entryOf('edited')).toBeNull();
+		expect((await dbRows(t3)).get('edited')).toMatchObject({ metadata: { notes: 'A later note' } });
+		expect(await held(t3)).toBe(40);
+	});
+
+	it('after a reload with the history still closed, waiting shots come back whole, can be edited, and land once', async () => {
+		const { t } = await flipped(3);
+		await agree(t);
+		const first = await shutOut();
+		first.recordCaptured(pull('kept'), took);
+		first.recordCaptured(pull('kept-too', 7), took);
+		await expect.poll(() => first.hasUnsaved).toBe(false);
+		// Reloaded: the file is known now, but doesn't answer yet.
+		let away = true;
+		const client = new Proxy(t.client, {
+			get(c, k) {
+				if (k === 'status' && away) return { ...c.status, health: 'unavailable', reason: STAGE_UNKNOWN };
+				const v = Reflect.get(c, k, c) as unknown;
+				return typeof v === 'function' ? v.bind(c) : v;
+			}
+		});
+		const store = new HistoryStore({ waiting: waitingPlaces(), stage2: async () => ({ ...stage2Of(t), client }) });
+		const curve = (id: string) => (store as unknown as { shots: StoredShot[] }).shots.find((s) => s.id === id)?.record.samples.length;
+		await expect.poll(() => [curve('kept'), curve('kept-too')]).toEqual([9, 7]);
+		expect(store.health).toBe('unavailable');
+		expect(store.unsavedShots).toEqual([]);
+		store.setNotes('kept', 'Example note');
+		await expect.poll(() => store.unsavedShots).toEqual([]);
+		away = false;
+		expect(await store.retryOpen()).toBe(true);
+		await store.flushed();
+		const rows = await dbRows(t);
+		expect(rows.size).toBe(5);
+		expect(rows.get('kept')).toMatchObject({ bagDebit: 18, metadata: { notes: 'Example note' } });
+		expect(rows.get('kept-too')).toMatchObject({ bagDebit: 18 });
+		expect(await held(t)).toBe(24);
+		const found = await detailsOf(['kept', 'kept-too']);
+		expect([found.get('kept')?.samples.length, found.get('kept-too')?.samples.length]).toEqual([9, 7]);
+	});
+
+	it('a waiting shot whose curve was never kept comes back with what its row says, and lands with it', async () => {
+		const { t } = await flipped(3);
+		await agree(t);
+		const real = curves();
+		const first = await shutOut({ ...real, put: async () => { throw new DOMException('full', 'QuotaExceededError'); } });
+		first.recordCaptured(pull('no-curve'), took);
+		const said = (JSON.parse((JSON.parse(entryOf('no-curve')!) as { row: string }).row) as RowRecord).summary;
+		expect(said.sampleCount).toBe(9);
+		const store = await shutOut();
+		store.setNotes('no-curve', 'Example note');
+		await expect.poll(() => entryOf('no-curve')).toContain('Example note');
+		const t2 = await reboot(t);
+		await agree(t2);
+		await expect.poll(() => entryOf('no-curve')).toBeNull();
+		expect((await dbRows(t2)).get('no-curve')).toMatchObject({ metadata: { notes: 'Example note' }, summary: { ...said, sampleCount: 0, brewSampleCount: 0 } });
+	});
+
+	it('a waiting shot deleted takes its row and curve with it, and leaves its coffee', async () => {
+		await seedP3(shots(2));
+		const store = await shutOut();
+		store.recordCaptured(pull('goes'), took);
+		await expect.poll(() => store.hasUnsaved).toBe(false);
+		store.purgeTombstone('goes');
+		await expect.poll(async () => (await detailsOf(['goes'])).has('goes')).toBe(false);
+		expect(JSON.parse(entryOf('goes')!)).toMatchObject({ debit: { shotId: 'goes', doseG: 18 } });
+		expect(store.unsavedShots).toEqual([]);
+	});
+
+	it('stage 1 after all: rows that waited move to P3’s store with their curves; what history.db is owed stays', async () => {
+		await seedP3(shots(2));
+		const before = new HistoryStore({ waiting: waitingPlaces(), stage2: () => new Promise<Stage2 | null>(() => {}) });
+		before.recordCaptured(pull('from-before'));
+		before.recordCaptured(pull('owes'), took);
+		await expect.poll(() => before.hasUnsaved).toBe(false);
+		let open: () => void = () => {};
+		const gate = new Promise<void>((r) => (open = r));
+		const store = new HistoryStore({ waiting: waitingPlaces(), stage2: async () => (await gate, null) });
+		store.recordCaptured(pull('from-now', 6));
+		open();
+		await store.ready;
+		await store.flushed();
+		const found = await detailsOf(['from-before', 'from-now']);
+		expect([found.get('from-before')?.samples.length, found.get('from-now')?.samples.length]).toEqual([9, 6]);
+		expect(store.get('from-before')).toBeDefined();
+		expect([entryOf('from-before'), entryOf('from-now')]).toEqual([null, null]);
+		expect(entryOf('owes')).not.toBeNull();
 	});
 
 	it('the ready gate: not loaded until the stage is known; an owner that never answers is unavailable, never empty', async () => {
@@ -797,6 +991,8 @@ describe.runIf(historyWasmBuilt)('REVIEW-474: step 9 and the held journal never 
 		});
 		const shot = { ...realShot(77, realSamples(30, 3)), id: 'mid-flip' };
 		expect(store.recordCaptured(shot as unknown as Record<string, unknown>)).not.toBeNull();
+		// An older build noted it in P3's key.
+		expect(addPending(shot as unknown as StoredShot)).toBe(true);
 		const choice = await boot();
 		t = tabOn(choice);
 		await indexReady(t.client);
