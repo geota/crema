@@ -48,6 +48,8 @@ import java.util.concurrent.atomic.AtomicReference
 data class RecipeRunUi(
     /** Null until the boot is chosen ([AppBoot]). */
     val boot: AppBootKind? = null,
+    /** Why no recipe can start in this session ([recipesOffLine]), or null. */
+    val off: RecipesOff? = null,
     /** The core's `RecipeRunView`, or null with no run. */
     val view: RecipeRunView? = null,
     /** Recipe input stopped (the boot failed, a native reply was lost, or a
@@ -118,8 +120,8 @@ internal fun finishedAfter(shown: FinishedRun?, lastLive: RecipeRunView?, view: 
 internal val MainUiState.ownsRuns: Boolean
     get() = mirror == null && multiDevice.proxyRole != "secondary" && !multiDevice.replayPrimary
 
-/** Recipes run on this device now: the recipe boot, and its own runs. */
-internal val MainUiState.runsRecipes: Boolean get() = recipeRun.onRecipes && ownsRuns
+/** Recipes run on this device now: the recipe boot, a history that holds them, and its own runs. */
+internal val MainUiState.runsRecipes: Boolean get() = recipeRun.onRecipes && recipeRun.off == null && ownsRuns
 
 /** Running or paused: it holds the picker and the screen (§3.4, §3.13). */
 fun runLive(view: RecipeRunView?): Boolean =
@@ -275,17 +277,17 @@ internal class RecipeRunController(
     @Volatile private var replayedAtBoot = false
 
     /**
-     * Choose the boot once startup has loaded, and on the recipe boot open
-     * the route once this device holds its own runs ([followRole]).
+     * Once startup has loaded, open the route when this device holds its own
+     * runs ([followRole]), or say why recipes are off ([RecipesOff]).
      */
     suspend fun boot() {
         library.awaitRows()
         replayedAtBoot = uiFlow.value.multiDevice.replayPrimary
-        val kind = forcedBoot
-            ?: AppBoot.choose(library.historySupportsRuns)
-        update { it.copy(boot = kind) }
-        log("Boot: ${if (kind == AppBootKind.Recipes) "recipes" else "facade"}")
-        if (kind != AppBootKind.Recipes) return
+        val kind = forcedBoot ?: AppBootKind.Recipes
+        val off = if (kind == AppBootKind.Recipes) library.recipesOff else null
+        update { it.copy(boot = kind, off = off) }
+        log("Boot: ${if (kind == AppBootKind.Recipes) "recipes" else "facade"}${off?.let { ", off ($it)" }.orEmpty()}")
+        if (kind != AppBootKind.Recipes || off != null) return
         // Posted, not immediate: a mode switch sets the role, the mirror and
         // the core's read-only flag in one turn of the main thread, and the
         // route opens only on a core that is no mirror any more.
@@ -774,6 +776,7 @@ internal class RecipeRunController(
             s.mirror != null || s.multiDevice.proxyRole == "secondary" -> "This device is paired to ${s.remoteHubLabel()}. Your own recipes run here once it’s unpaired."
             s.multiDevice.replayPrimary -> "Recipes don’t run during a replay."
             replayedAtBoot -> "Restart Crema to run recipes after a replay."
+            s.recipesOffLine() != null -> s.recipesOffLine()
             released -> HUB_RECIPE_BUSY
             else -> null
         }

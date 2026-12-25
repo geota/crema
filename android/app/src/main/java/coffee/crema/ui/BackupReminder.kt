@@ -30,10 +30,11 @@ fun MainUiState.backupReminderInput(nowMs: Long): BackupReminderInput = BackupRe
     shots = history.newestAtMs?.let { newest -> history.oldestAtMs?.let { ShotSpan(newest, it) } },
 )
 
-/** The reminder's line: how long since the last backup, or that there's none. */
+/** The reminder's line: how long since the last backup, or that none is known
+ *  (v0.13.0 and earlier didn't note a saved file, so one may exist). */
 fun backupReminderText(lastBackupAtMs: Long?, nowMs: Long): String {
     if (lastBackupAtMs == null) {
-        return "Your shots aren’t backed up yet. They’re kept only on this device. Back up to keep a copy."
+        return "Crema doesn’t know of a backup of your shots. If you don’t have one, they’re only on this device. Back up to keep a copy."
     }
     val days = ((nowMs - lastBackupAtMs) / DAY_MS).coerceAtLeast(0)
     return "Your last backup was $days days ago, and there are new shots since. Back up to keep a copy."

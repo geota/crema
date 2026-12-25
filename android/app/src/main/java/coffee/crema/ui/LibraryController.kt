@@ -586,8 +586,7 @@ class LibraryController internal constructor(
      * everything the inbox holds is written first, then the core opens the
      * write-behind route from the store's identity and last checkpoint and
      * resumes the run as the store has it (X66). A recovered process cannot
-     * synthesize Undo. A failure leaves the route closed or stopped; the
-     * boot never falls back to the facade around it. */
+     * synthesize Undo. A failure leaves the route closed or stopped. */
     internal suspend fun enableRecipeRoute(
         monoMs: Long = android.os.SystemClock.elapsedRealtime(),
         atMs: Long = System.currentTimeMillis(),
@@ -629,8 +628,14 @@ class LibraryController internal constructor(
     /** The route is open and has recovered: it takes input. */
     internal val recipeRouteReadyNow: Boolean get() = recipeRouteOpen && recipeRouteReady
 
-    /** The history store runs on its stage-2 authority (the boot selector's input). */
-    internal val historySupportsRuns: Boolean get() = historyStore.supportsRuns
+    /** Why the history can't hold a recipe run now, or null when it can: it is open, its rows are in `history.db`, and this build may write it. */
+    internal val recipesOff: RecipesOff?
+        get() = when {
+            historyStore.tooNew -> RecipesOff.TooNew
+            historyStore.supportsRuns -> null
+            historyStore.health == HistoryHealth.LOST || historyStore.health == HistoryHealth.UNAVAILABLE -> RecipesOff.HistoryClosed
+            else -> RecipesOff.NotUpgraded
+        }
 
     /** Everything the route took is written: ready, and nothing waiting
      * (a completion, a numbered change). No input waits for this (X66). */
@@ -935,7 +940,18 @@ class LibraryController internal constructor(
     @androidx.annotation.VisibleForTesting
     internal fun setRecipeInboxCapacityForTest(capacity: Int) { recipeInbox.capacity = capacity }
 
+    /** Shots the route still has to write, by the id the completion gave them:
+     *  completed with the row they became, for the shot's capture (#645). */
+    private val landings = java.util.concurrent.ConcurrentHashMap<String, CompletableDeferred<LandedShot>>()
+
+    /** The last of them, until its capture is asked for right after ([saveShotCapture]). */
+    private var queuedLanding: Pair<String, CompletableDeferred<LandedShot>>? = null
+
+    /** A shot the route wrote: its row's id (the core's), and the shot as the core assembled it. */
+    private class LandedShot(val id: String, val shotJson: String)
+
     private fun queueRecipeCompletion(capture: UInt, context: RecipePhysicalContext) {
+        context.shot.id?.let { id -> queuedLanding = id to CompletableDeferred<LandedShot>().also { landings[id] = it } }
         synchronized(recipeRouteLock) {
             check(recipeContexts.put(capture, context) == null) { "Recipe completion $capture delivered twice" }
         }
@@ -1144,7 +1160,7 @@ class LibraryController internal constructor(
     }
 
     /** An unowned shot's kept-shot effects, after its row and debit landed. */
-    private fun presentUnownedReceipt(unowned: JsonObject) {
+    private fun presentUnownedReceipt(unowned: JsonObject, landed: (String, String) -> Unit) {
         // A refused capture with no shot to show (#1187).
         val p = unowned["present"] as? JsonObject ?: return
         fun num(k: String) = (p[k] as? JsonPrimitive)?.floatOrNull
@@ -1174,6 +1190,7 @@ class LibraryController internal constructor(
         } else {
             val row = findShot(shot.id) ?: return
             updateUi { it.copy(lastShot = LastShot(row.durationMs, row.yieldG, row.peakPressure, row.peakTemp, row.completedAtMs, row.id)) }
+            landed(row.id, shotJson)
             kept(row, effects)
             onShotKept(shot)
         }
@@ -1206,8 +1223,19 @@ class LibraryController internal constructor(
     }
 
     private fun presentRecipeReceipt(receipt: RecipeEntryCut.Receipt) {
+        val landing = receipt.completion?.let(landings::remove)
+        try {
+            presentRecipeReceipt(receipt) { id, shotJson -> landing?.complete(LandedShot(id, shotJson)) }
+        } finally {
+            // Kept no row: nor its capture.
+            landing?.cancel()
+        }
+    }
+
+    /** [landed] gets the row a kept shot became, and the shot as the core assembled it. */
+    private fun presentRecipeReceipt(receipt: RecipeEntryCut.Receipt, landed: (String, String) -> Unit) {
         if (receipt.refused != null) recipeReseed.value = true
-        if (receipt.unowned != null) return presentUnownedReceipt(receipt.unowned)
+        if (receipt.unowned != null) return presentUnownedReceipt(receipt.unowned, landed)
         if (receipt.refused != null) return
         val capture = receipt.capture ?: return
         val ground = capture["aborted_ground"] as? JsonObject
@@ -1231,6 +1259,7 @@ class LibraryController internal constructor(
         } else if (shot != null) {
             val row = findShot(shot.id) ?: return
             updateUi { it.copy(lastShot = LastShot(row.durationMs, row.yieldG, row.peakPressure, row.peakTemp, row.completedAtMs, row.id)) }
+            landed(row.id, rawShot.toString())
             kept(row, shotEffects(ShotDisposition.Record, recordedHere = true, replay = false))
             onShotKept(shot)
         }
@@ -5628,7 +5657,8 @@ class LibraryController internal constructor(
      * Keep the shot [id]'s replayable capture [jsonl] (the core's slice for
      * the shot's span, #645), on both shells: once the row's save attempt has
      * finished, whatever its result (a failed save keeps the row in memory or
-     * the journal). Only while the history still holds the shot: a delete or
+     * the journal), or, for a shot the recipe route queued, once it has
+     * written it. Only while the history still holds the shot: a delete or
      * Erase all queued ahead of this write takes the row out of memory first,
      * so the write is skipped rather than leaving a file behind (#885).
      * Nothing when "Captures kept" is Off, for a replay, or on a remote. Then
@@ -5638,17 +5668,23 @@ class LibraryController internal constructor(
         val s = uiState()
         val recorded = captureShot?.takeIf { it.first == id }?.second
         captureShot = null
+        val queued = queuedLanding?.takeIf { it.first == id }?.second
+        queuedLanding = null
         if (jsonl.isBlank() || s.bleSessionsKeep == coffee.crema.ble.BleSessionRecorder.SESSIONS_OFF || s.multiDevice.replayPrimary || s.mirror != null) return
-        // The shot-context line after the core's prelude (#872): the line web
-        // writes too, so a replay restores the shot's selections on both.
-        val line = if (recorded != null && toMs != null) captureContextLine(recorded, atStart, toMs) else null
-        val full = if (line == null) jsonl else jsonl.trimEnd('\n') + "\n" + line + "\n"
         val save = keptSave
         scope.launch {
-            save?.join()
-            if (findShot(id) == null) return@launch
+            // The route writes the shot afterwards, under the core's id.
+            val landed = queued?.await()
+            if (landed == null) save?.join()
+            val row = landed?.id ?: id
+            if (findShot(row) == null) return@launch
+            // The shot-context line after the core's prelude (#872): the line web
+            // writes too, so a replay restores the shot's selections on both.
+            val shotJson = landed?.shotJson ?: recorded
+            val line = if (shotJson != null && toMs != null) captureContextLine(shotJson, atStart, toMs) else null
+            val full = if (line == null) jsonl else jsonl.trimEnd('\n') + "\n" + line + "\n"
             withContext(Dispatchers.IO) {
-                runCatching { shotCaptures.write(id, full) }.onFailure { appendLog("Couldn't keep the shot's capture: ${it.message}") }
+                runCatching { shotCaptures.write(row, full) }.onFailure { appendLog("Couldn't keep the shot's capture: ${it.message}") }
             }
             pruneShotCaptures()
         }

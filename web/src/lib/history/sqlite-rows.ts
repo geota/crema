@@ -21,7 +21,7 @@
  */
 import type { ShotSummary } from '#lib/core/crema-core.js';
 import type { HistoryDbClient } from '#lib/history-db/client.js';
-import { appendPending, pendingKey, type JournalStorage } from '#lib/history-db/pending.js';
+import { appendPending, parseEntry, pendingKey, type JournalStorage } from '#lib/history-db/pending.js';
 import type { Applied, RunEdit } from '#lib/history-db/protocol.js';
 import type { DetailsStore } from '#lib/history-source/details.js';
 import {
@@ -341,12 +341,22 @@ export interface RowJournal {
 	drop(ids: readonly string[]): void;
 }
 
-/** Stage 2's journal (M5): one entry per shot, with no write seq, for the owner's insert-if-absent. */
-export function sqliteJournal(storage: JournalStorage): RowJournal {
+/**
+ * Stage 2's journal (M5): one entry per shot, with no write seq, for the
+ * owner's insert-if-absent. `revs` is each shot's last edition here, which
+ * outlives its entry: a drain may take one while the page still edits the shot.
+ */
+export function sqliteJournal(storage: JournalStorage, revs: Map<string, number> = new Map()): RowJournal {
 	return {
 		add(shot, summary) {
 			try {
-				appendPending(storage, JSON.stringify(rowOf(shot, summary)));
+				const row = JSON.stringify(rowOf(shot, summary));
+				const text = storage.getItem(pendingKey(shot.id));
+				const kept = text === null ? null : parseEntry(text);
+				if (kept?.row === row) return true;
+				const last = Math.max(revs.get(shot.id) ?? 0, kept?.row ? (kept.rev ?? 1) : 0);
+				appendPending(storage, row, last > 0 ? { rev: last + 1 } : undefined);
+				revs.set(shot.id, last + 1);
 				return true;
 			} catch {
 				return false;

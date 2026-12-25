@@ -42,7 +42,11 @@ import kotlin.test.assertTrue
 class RecipeRoleVmTest {
     @get:Rule val stage2 = Stage2Rule(enabled = true)
     private val store = ViewModelStore()
-    private val fixture = RemoteFixture(store)
+
+    /** The hub lists no DE1. The tests feed the DE1's reports to the core
+     *  themselves; a real relayed link would become ready at its own time, and
+     *  its settings, sent as the phone unpairs, would answer those reports. */
+    private val fixture = RemoteFixture(store).apply { hubHoldsDe1 = false }
 
     @Before fun open() {
         SafeFile.openAllForTest()

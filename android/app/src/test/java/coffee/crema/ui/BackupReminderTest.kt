@@ -53,7 +53,7 @@ class BackupReminderTest {
             "Your last backup was 15 days ago, and there are new shots since. Back up to keep a copy.",
             backupReminderText(now - 15 * day - day / 2, now),
         )
-        assertTrue(backupReminderText(null, now).startsWith("Your shots aren’t backed up yet."))
+        assertTrue(backupReminderText(null, now).startsWith("Crema doesn’t know of a backup of your shots."))
     }
 
     @Test

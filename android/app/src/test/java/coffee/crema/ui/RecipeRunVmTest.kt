@@ -41,7 +41,7 @@ import kotlin.test.assertTrue
 
 /**
  * The recipe runner on the stage-2 boot (R12) through the actual ViewModel,
- * its route and the host-built core: the boot selector, arming a built-in
+ * its route and the host-built core: the boot, arming a built-in
  * from the doc-JSON seam, the action routing, the holds, the cup-scale seam,
  * the detach offer, and the resume hook. Synthetic native notifications
  * only; no device.
@@ -56,7 +56,6 @@ class RecipeRunVmTest {
     @Before fun open() = SafeFile.openAllForTest()
 
     @After fun close() {
-        AppBoot.enabledForTest = null
         RecipeEntryCut.refuseForTest = { false }
         SafeFile.beforeRename = {}
         VmHarness.end(viewModels)
@@ -65,7 +64,7 @@ class RecipeRunVmTest {
 
     private fun run(vm: MainViewModel) = VmHarness.ownState(vm).recipeRun
 
-    /** A session on [boot] (null: the selector's own choice), its boot settled. */
+    /** A session on [boot] (null: the app's own), its boot settled. */
     private fun session(boot: AppBootKind? = AppBootKind.Recipes, store: ViewModelStore = viewModels): MainViewModel {
         VmHarness.boot = boot
         val vm = VmHarness.build(store)
@@ -87,42 +86,15 @@ class RecipeRunVmTest {
     private fun act(vm: MainViewModel, kind: RunActionKind): Boolean =
         VmHarness.onMain("act $kind") { vm.recipeRun.act(kind) }
 
-    // ── The boot selector ────────────────────────────────────────────────
+    // ── The boot (its closed states: RecipesOffVmTest) ───────────────────
 
-    @Test fun `the stage-2 authority boots the recipe runner and opens the route`() {
-        // The build's own switch: on by default.
+    @Test fun `a start opens the recipe route`() {
         val vm = session(boot = null)
         assertEquals(AppBootKind.Recipes, run(vm).boot)
+        assertNull(run(vm).off)
         assertTrue(VmHarness.library(vm).recipeRouteReadyNow)
         assertFalse(run(vm).stopped)
         assertNull(run(vm).view, "no run until one is armed")
-    }
-
-    @Test fun `with the build switch off, the stage-2 authority still boots the facade`() {
-        AppBoot.enabledForTest = false
-        val vm = session(boot = null)
-        assertEquals(AppBootKind.Facade, run(vm).boot)
-        assertFalse(VmHarness.library(vm).recipeRouteReadyNow)
-    }
-
-    @Test fun `without the stage-2 authority the facade boots and the route stays closed`() {
-        AppBoot.enabledForTest = true
-        HistoryStore.stage2Enabled = false
-        val vm = session(boot = null)
-        assertEquals(AppBootKind.Facade, run(vm).boot)
-        assertFalse(VmHarness.library(vm).recipeRouteReadyNow)
-        // The facade's guided brew runs as before.
-        val recipe = VmHarness.ownState(vm).builtinRecipes.first()
-        vm.brewSessionArm(recipe, startOnPour = false)
-        VmHarness.idleUntil("the facade armed") { VmHarness.ownState(vm).guidedBrew.phase == "armed" }
-    }
-
-    @Test fun `only the switch or a store without runs keeps the facade`() {
-        assertEquals(AppBootKind.Recipes, AppBoot.choose(supportsRuns = true, enabled = true))
-        assertEquals(AppBootKind.Facade, AppBoot.choose(supportsRuns = false, enabled = true))
-        // On by default (-PrecipeBoot=0 builds it off); off: the facade.
-        assertEquals(true, coffee.crema.BuildConfig.RECIPE_BOOT)
-        assertEquals(AppBootKind.Facade, AppBoot.choose(supportsRuns = true, enabled = false))
     }
 
     @Test fun `a failed recipe boot stops the runner and never falls back to the facade`() {

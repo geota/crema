@@ -581,4 +581,62 @@ class RecipePicksVmTest {
         tap(vm) { vm.pickProfile(otherProfile(vm)) }
         assertEquals(35f, ready(), "left: its beans go")
     }
+
+    // ── A scale button while a recipe is picked (#700) ───────────────────
+
+    private val picked = "A recipe is picked \u00b7 Pick a profile to start a shot"
+
+    /** Press the button mapped to Start / stop shot at [at]; the pill's words. */
+    private fun pressStart(vm: MainViewModel, at: Long): String? {
+        VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).onNotification(
+            NotificationSource.SCALE_BUTTON, byteArrayOf(2), at.toULong(),
+        ))
+        VmHarness.drainCoreLane(vm)
+        VmHarness.idle()
+        return state(vm).scaleButtonPill?.title
+    }
+
+    private fun startButton(vm: MainViewModel) {
+        VmHarness.bridge(vm).connectScale("Skale", emptyList())
+        vm.setScaleButtonAction(
+            "Skale II", 2, false, coffee.crema.core.ButtonContext.Any, coffee.crema.core.ButtonAction.StartStopShot,
+        )
+        VmHarness.idle()
+    }
+
+    private fun storeRecipe(vm: MainViewModel): String {
+        val doc = """{"v":1,"id":"recipe:two","name":"Example two","steps":[{"id":"s_pour0000","kind":"pour","advance":"manual","target":{"mode":"total","g":240,"on":"cupScale"}}],"brew":{"method":"pourover","doseG":15,"water":{"mode":"ratio","value":16}},"createdAt":1,"updatedAt":1}"""
+        return assertNotNull(VmHarness.guidedBrew(vm).docEdits.store(doc)).also { VmHarness.idle() }
+    }
+
+    /** With [then] done to a picked recipe that isn't armed, the button's words before and after. */
+    private fun pickedThen(then: (MainViewModel, String) -> Unit): Pair<String?, String?> {
+        val vm = session()
+        startButton(vm)
+        val id = storeRecipe(vm)
+        tap(vm) { vm.pickRecipe(id) }
+        assertTrue(state(vm).inManualMode())
+        assertFalse(state(vm).recipeRun.armedOrLive, "picked, not armed")
+        val at = SystemClock.elapsedRealtime()
+        val before = pressStart(vm, at)
+        tap(vm) { then(vm, id) }
+        assertFalse(state(vm).inManualMode(), "Brew shows the profile")
+        // Past the button's debounce.
+        return before to pressStart(vm, maxOf(at, SystemClock.elapsedRealtime()) + 1_000)
+    }
+
+    @Test
+    fun aPickedRecipeStartsNoShotFromAScaleButtonUntilAProfileIsPicked() =
+        assertEquals(picked to "Shot started", pickedThen { vm, _ -> vm.pickProfile(otherProfile(vm)) })
+
+    /** Brew goes back to the profile when its recipe goes, and the button with it. */
+    @Test
+    fun aDeletedPickedRecipeFreesTheScaleButton() =
+        assertEquals(picked to "Shot started", pickedThen { vm, id -> vm.deleteBrewRecipe(id) })
+
+    @Test
+    fun aPickedRecipeGoneInARestoreFreesTheScaleButton() =
+        assertEquals(picked to "Shot started", pickedThen { vm, _ ->
+            kotlinx.coroutines.runBlocking { VmHarness.guidedBrew(vm).restoreRecipes(emptyList(), emptyList(), null, null) }
+        })
 }

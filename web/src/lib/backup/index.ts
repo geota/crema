@@ -32,6 +32,7 @@ import {
 	applyCommonToSettings,
 	sanitizeFlat,
 	settingsPlatformExtras,
+	upgradeSettingsLine,
 	withLegacyPlatformKeys,
 	DEFAULT_SETTINGS,
 	type Settings
@@ -909,7 +910,9 @@ export function webSingletons(): { sink: SingletonSink; held: () => HeldRestoreC
 	let webhook: HeldRestoreChanges['webhook'] = null;
 	let visualizer: HeldRestoreChanges['visualizer'] = null;
 	const sink: SingletonSink = {
-		settings(settings, plan, replace) {
+		settings(line, plan, replace) {
+			// A backup from an older version, in today's shape: as an upgrade reads it.
+			const settings = upgradeSettingsLine(line);
 			const store = getSettingsStore();
 			// What this device sends now: kept unless the user OKs the backup's.
 			const before = store.current;
@@ -917,9 +920,7 @@ export function webSingletons(): { sink: SingletonSink; held: () => HeldRestoreC
 			if (replace) store.reset();
 			const extras = plan.extras === PlanAction.Apply;
 			if (settings.common) {
-				// A web backup from before X8 / #661 carried "Smooth pressure curve" and
-				// the webhooks in its platform blob; they are common settings now.
-				const common = withLegacyPlatformKeys(settings.common as unknown as CommonSettings, settings);
+				const common = settings.common as unknown as CommonSettings;
 				webhook = heldWebhook(before, common);
 				const next = applyCommonToSettings(common, store.current) as unknown as Record<string, unknown>;
 				if (extras) {

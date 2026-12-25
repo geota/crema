@@ -14573,6 +14573,11 @@ sealed class ButtonRefusal {
 	@Serializable
 	@SerialName("InRecipe")
 	object InRecipe: ButtonRefusal()
+	/// Start while a recipe is picked on Brew but not armed: Manual shows no
+	/// Coffee button (#700).
+	@Serializable
+	@SerialName("RecipePicked")
+	object RecipePicked: ButtonRefusal()
 	/// Tare while a guided brew runs or is paused: the app's own tare
 	/// refuses it there, since the brew's targets would shift.
 	@Serializable
