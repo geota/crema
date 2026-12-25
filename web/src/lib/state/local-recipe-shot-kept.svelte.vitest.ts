@@ -129,6 +129,10 @@ test('a shot around a recipe is always kept', async () => {
 		expect(refused).toBe(1);
 		expect(verdicts).toEqual(['setAside']);
 		expect(app.state.current.eventLog.some((l) => l.text.includes('Recipe capture refused: '))).toBe(true);
+		// Only the run's progress: nothing to say. A line there is, is shown (#1323).
+		expect(getToasts().some((t) => t.message.includes('record couldn’t be saved'))).toBe(false);
+		(app as unknown as { localRecipe: { onRefused(line: string): void } }).localRecipe.onRefused('Example line');
+		expect(getToasts().some((t) => t.message === 'Example line')).toBe(true);
 		expect(app.localRecipeStopped).toBe(false);
 		expect(await kept()).toBe(before + 3);
 

@@ -59,6 +59,14 @@ pub fn recipe_waiting_line(n: u32) -> Option<String> {
     (n > 0).then(|| format!("{n} waiting to be saved"))
 }
 
+/// What [`CremaCore::recipe_refused_line`] said last: the recipe's run, and
+/// whether it said that something made isn't in History.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RefusedSaid {
+    run_id: String,
+    lost: bool,
+}
+
 /// The write-behind route (X66). Every durable change is queued as an entry
 /// numbered here, in the store's order; the shell writes them afterwards.
 /// Nothing of it is persisted: the store and the shell's inbox are the

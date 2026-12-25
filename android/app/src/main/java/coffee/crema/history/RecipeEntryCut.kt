@@ -101,6 +101,8 @@ internal class RecipeEntryCut(
     private val onReceipt: (Receipt) -> Unit = {},
     private val onOrdinaryRow: (String) -> Unit = {},
     private val onRefused: (String) -> Unit = {},
+    /** The store set a change aside for good: `{commit, plain}`, for the core's `recipe_refused_line`. */
+    private val onSetAside: (JsonObject) -> Unit = {},
 ) {
     /**
      * A head written and settled. [capture]: its commit, as written; or
@@ -224,6 +226,7 @@ internal class RecipeEntryCut(
         recordRefused(commit, reason, stateOnly = parts.isEmpty() && leftOut.isEmpty() && aborted == null)
         onRefused("Recipe capture refused: $reason")
         leftOut.forEach(onRefused)
+        onSetAside(buildJsonObject { put("commit", commit); put("plain", plain) })
         val first = parts.firstOrNull()?.jsonObject
         val row = first?.let(::unownedRow)
         val debit = first?.get("debit") as? JsonObject

@@ -5585,6 +5585,11 @@ impl CremaBridge {
     pub fn recipe_open_route_json(&self, request: String) -> Result<(), CremaError> {
         self.local_recipe(|c| c.recipe_open_route_json(&request))
     }
+    /// What to tell the person when the store has set a recipe's change aside
+    /// for good (#1323), or none. `request`: `{commit, plain}`.
+    pub fn recipe_refused_line(&self, request: String) -> Result<Option<String>, CremaError> {
+        self.local_recipe(|c| c.recipe_refused_line(&request))
+    }
     /// Reopen the write-behind route after a verdict (X66 item 6), in one
     /// step and only while nothing waits in the core; false while something
     /// does.

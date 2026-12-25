@@ -1495,6 +1495,7 @@ fn set_aside_in(
                     .left_out
                     .push(format!("The set-aside shots couldn't be saved: {why}"));
                 plain.parts.retain(|p| p.row_json.is_none());
+                plain.shot_lost = true;
             }
             Err(other) => return Err(other),
         }
@@ -1565,6 +1566,7 @@ fn plain_parts(
             plain
                 .left_out
                 .push("A captured shot can't be read; it stays set aside".into());
+            plain.shot_lost = true;
             continue;
         };
         if row.get("runOnly").and_then(Value::as_bool) == Some(true) {

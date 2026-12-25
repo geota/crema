@@ -862,22 +862,22 @@ fn a_refused_close_keeps_every_shot_with_its_own_debit() {
                 )
             })
             .collect();
-        (parts, plain.left_out.len())
+        (parts, plain.left_out.len(), plain.shot_lost)
     };
     let shot = (SHOT.to_owned(), 18.0, Some((250.0, 232.0)));
     let brew = (BREW.to_owned(), 18.0, Some((232.0, 212.0)));
-    assert_eq!(parts(&item), (vec![shot.clone(), brew.clone()], 0));
+    assert_eq!(parts(&item), (vec![shot.clone(), brew.clone()], 0, false));
 
     // Planned for another bag: the shot is kept, and no bag pays for it.
     debits(&mut item.capture, "bean:other");
     let undebited = (SHOT.to_owned(), 0.0, None);
-    assert_eq!(parts(&item), (vec![undebited, brew], 1));
+    assert_eq!(parts(&item), (vec![undebited, brew], 1, false));
 
-    // An unreadable brew, and then one that isn't a shot at all.
+    // An unreadable brew, and then one that isn't a shot at all: not kept.
     debits(&mut item.capture, "bean:example");
     for damaged in ["{", r#"{"id":"brew:example"}"#] {
         item.capture.rows[0].row_json = damaged.into();
-        assert_eq!(parts(&item), (vec![shot.clone()], 1), "{damaged}");
+        assert_eq!(parts(&item), (vec![shot.clone()], 1, true), "{damaged}");
     }
 }
 
