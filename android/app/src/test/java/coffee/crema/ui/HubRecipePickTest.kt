@@ -549,6 +549,30 @@ class HubRecipePickTest {
         assertTrue(run(vm).let { it?.runId != runId || it.phase == RunPhase.Ended }, "${run(vm)}")
     }
 
+    /** A remote's edit of the Steam step (#1207) is this cup's here, and the hub's own steam time stays. */
+    @Test
+    fun `a remote sets the steam step for this cup`() {
+        val vm = hub()
+        val steam = """{"id":"s_steam000","kind":"steam","milkG":130}"""
+        assertEquals(CommandOutcome.Accepted, pick(vm, recipe(vm, "white", listOf(steam))))
+        val runId = assertNotNull(run(vm)?.runId)
+        val own = VmHarness.ownState(vm).qcSteamTimeS
+        fun step() = VmHarness.ownState(vm).steamMilk.view?.step
+        assertEquals(true, coreJson.decodeFromString(ConfigSnapshot.serializer(), VmHarness.remoteConfig(vm).configSnapshotJson()).steamStepTaps)
+        assertEquals(CommandOutcome.Accepted, tap(vm, "setSteamStep", "$runId,s_steam000,150g"))
+        assertEquals(150f, step()?.setMilkG)
+        assertEquals(CommandOutcome.Accepted, tap(vm, "setSteamStep", "$runId,s_steam000,25s"))
+        assertEquals(null to 25f, step()?.let { it.setMilkG to it.setS })
+        assertEquals("That has already moved on", assertIs<CommandOutcome.Refused>(tap(vm, "setSteamStep", "run:other,s_steam000,20s")).reason)
+        VmHarness.advance(5_000)
+        assertEquals("That tap came too late", assertIs<CommandOutcome.Refused>(tap(vm, "setSteamStep", "$runId,s_steam000,20s", agoMs = 4_000)).reason)
+        assertEquals(25f, step()?.setS)
+        assertEquals(CommandOutcome.Accepted, tap(vm, "setSteamStep", "$runId,s_steam000,reset"))
+        assertNull(step()?.setS)
+        assertEquals(own, VmHarness.ownState(vm).qcSteamTimeS)
+        assertEquals(emptyList(), VmHarness.ownState(vm).userMessages.filter { "Example phone" in it }, "the card shows it itself")
+    }
+
     /** A machine step's start is the step's own flow, under the hub's rules. */
     @Test
     fun `a remote starts the step's flow, not over another one`() {

@@ -772,6 +772,20 @@ class LibraryController internal constructor(
             }.toString())
         }
 
+    /**
+     * Set Steam step [stepId] for this cup, `{"milkG": 150}` or
+     * `{"steamS": 25}`, or null for the recipe's own
+     * (`recipe_set_steam_step`, #1207), with a run action's contract.
+     */
+    internal suspend fun recipeSetSteamStep(runId: String, stepId: String, set: JsonElement, monoMs: Long, atMs: Long): JsonObject = recipeTransition {
+        bridge.recipeSetSteamStepJson(buildJsonObject {
+            put("at", at(monoMs, atMs))
+            put("runId", runId)
+            put("stepId", stepId)
+            put("set", set)
+        }.toString())
+    }
+
     /** "↺ Not part of this recipe" (§3.9): take [shotId], the flow of the
      * offered machine step, out of the run. Its row stays; its run link goes.
      * The change edits a stored row, so the core numbers it for a write now,
@@ -3521,7 +3535,7 @@ class LibraryController internal constructor(
                     }
                 } ?: p.prefs?.takeIf { extras }
                 if (target != null) ok = deps.restoreSettings(target.keepingWebhook(now)) && ok
-                if (extras) p.headlines?.let { ok = saver().restoreHeadlines(it, plan.mode == coffee.crema.core.RestoreMode.Replace) && ok }
+                p.headlines?.let { ok = saver().restoreHeadlines(it, plan.mode == coffee.crema.core.RestoreMode.Replace) && ok }
                 if (extras) p.mqtt?.let { ok = restoreMqtt(it, plan.mode == coffee.crema.core.RestoreMode.Replace) && ok }
             }
             if (plan.maintenance == coffee.crema.core.PlanAction.Apply) {

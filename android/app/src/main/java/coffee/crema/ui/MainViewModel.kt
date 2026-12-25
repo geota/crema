@@ -1235,6 +1235,7 @@ class MainViewModel @JvmOverloads constructor(
         },
         cue = { guided.playBrewCue(it) },
         notify = { notifyUser(it) },
+        runChanged = { steamMilk.runChanged() },
         log = { appendLog(it) },
     ).also { run ->
         lane.on<coffee.crema.core.Event.ScaleReading> { e -> run.onReading(coffee.crema.core.DeviceRole.CupScale, e.content.weight, e.content.flow) }
@@ -1295,6 +1296,35 @@ class MainViewModel @JvmOverloads constructor(
         val waiting = { on: Boolean -> _ui.update { it.copy(mirror = it.mirror?.copy(recipeTapping = on)) } }
         waiting(true)
         machine.execute(tap) { waiting(false) }
+    }
+
+    /**
+     * Set the recipe's Steam step [cup] for this cup, here or on the hub; null
+     * goes back to the recipe's (#1207). Never the own steam time
+     * ([setQcSteamTime]). A remote shows it at once, until the hub's snapshot has it.
+     */
+    fun setSteamStep(cup: CupSteam, set: coffee.crema.core.RelaySteamStepSet?) {
+        if (_ui.value.mirror == null) {
+            viewModelScope.launch { recipeRun.setSteamStep(cup.runId, cup.step.stepId, set) }
+            return
+        }
+        val tappedMs = proxy.hubNowMs() ?: return notifyUser(coffee.crema.machine.RelayMachine.UNREACHABLE)
+        var gen = 0L
+        _ui.update { s ->
+            val (next, at) = s.mirror?.withSteamStep(cup.step.stepId, set) ?: return@update s
+            gen = at
+            s.copy(mirror = next)
+        }
+        val cmd = MachineCommand.SetSteamStep(cup.runId, cup.step.stepId, set, tappedMs.coerceAtLeast(0).toULong())
+        machine.execute(cmd) { outcome ->
+            _ui.update { it.copy(mirror = it.mirror?.steamStepSettled(gen, accepted = outcome is CommandOutcome.Accepted)) }
+        }
+    }
+
+    /** Quick Controls' Reset: this cup's changes, and the recipe's Steam step's (#1207). */
+    fun resetQuickControls() {
+        resetCup()
+        effectiveState().cupSteam()?.takeIf { it.isSet && it.gate.editable }?.let { setSteamStep(it, null) }
     }
 
     /** "↺ Not part of this recipe" on the offered machine step. */
@@ -2418,6 +2448,18 @@ class MainViewModel @JvmOverloads constructor(
         viewModelScope.launch {
             _ui.state.distinctUntilChangedBy { it.selectedRecipeId() to it.activeGrinderModel() }
                 .collect { grinderController.pushBrewRecipe(it) }
+        }
+        // Brew's recipe itself (#1216): its hand brew sets how much the dose
+        // scale takes. One not read yet says nothing.
+        viewModelScope.launch {
+            _ui.state.map { it.activeRecipeId to it.brewLibrary }
+                .distinctUntilChanged { a, b -> a.first == b.first && a.second === b.second }
+                .map { (id, _) -> id to id?.let(guided::recipeDocJson) }
+                .distinctUntilChanged()
+                .collect { (id, doc) ->
+                    if (id != null && doc == null) return@collect
+                    lane.route("Picked recipe") { bridge.setPickedRecipe(doc, SystemClock.elapsedRealtime().toULong()) }
+                }
         }
         // The stored containers (#670): the core recognises a vessel by them.
         viewModelScope.launch {

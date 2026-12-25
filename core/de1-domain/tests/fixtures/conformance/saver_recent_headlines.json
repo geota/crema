@@ -1,0 +1,333 @@
+{
+  "fn": "saver_recent_headlines",
+  "cases": [
+    {
+      "name": "Newest first, undated last, however old the read",
+      "input": {
+        "readings": [
+          {
+            "key": "w",
+            "source": "Wikipedia · In the news",
+            "items": [
+              {
+                "title": "w1",
+                "link": "https://en.wikipedia.org/wiki/Bridge",
+                "atUnixMs": null
+              }
+            ],
+            "atUnixMs": 0
+          },
+          {
+            "key": "a",
+            "source": "Coffee notes · your feed",
+            "items": [
+              {
+                "title": "a1",
+                "link": "https://example.org/1",
+                "atUnixMs": 3506400000
+              },
+              {
+                "title": "a2",
+                "link": null,
+                "atUnixMs": 3592800000
+              }
+            ],
+            "atUnixMs": 0
+          }
+        ],
+        "nowUnixMs": 3600000000
+      },
+      "expected": [
+        {
+          "text": "a2",
+          "detail": "Coffee notes · your feed · 2 h ago",
+          "link": null
+        },
+        {
+          "text": "a1",
+          "detail": "Coffee notes · your feed · 1 day ago · example.org",
+          "link": "https://example.org/1"
+        },
+        {
+          "text": "w1",
+          "detail": "Wikipedia · In the news · en.wikipedia.org",
+          "link": "https://en.wikipedia.org/wiki/Bridge"
+        }
+      ]
+    },
+    {
+      "name": "A link that isn't a web address is no link",
+      "input": {
+        "readings": [
+          {
+            "key": "a",
+            "source": "Coffee notes · your feed",
+            "items": [
+              {
+                "title": "a1",
+                "link": "intent://x#Intent;end",
+                "atUnixMs": null
+              },
+              {
+                "title": "a2",
+                "link": "http://plain.example.org/a",
+                "atUnixMs": null
+              }
+            ],
+            "atUnixMs": 0
+          }
+        ],
+        "nowUnixMs": 3600000000
+      },
+      "expected": [
+        {
+          "text": "a1",
+          "detail": "Coffee notes · your feed",
+          "link": null
+        },
+        {
+          "text": "a2",
+          "detail": "Coffee notes · your feed · plain.example.org",
+          "link": "https://plain.example.org/a"
+        }
+      ]
+    },
+    {
+      "name": "Twenty at most, in turns",
+      "input": {
+        "readings": [
+          {
+            "key": "a",
+            "source": "Coffee notes · your feed",
+            "items": [
+              {
+                "title": "a0",
+                "link": null,
+                "atUnixMs": null
+              },
+              {
+                "title": "a1",
+                "link": null,
+                "atUnixMs": null
+              },
+              {
+                "title": "a2",
+                "link": null,
+                "atUnixMs": null
+              },
+              {
+                "title": "a3",
+                "link": null,
+                "atUnixMs": null
+              },
+              {
+                "title": "a4",
+                "link": null,
+                "atUnixMs": null
+              },
+              {
+                "title": "a5",
+                "link": null,
+                "atUnixMs": null
+              },
+              {
+                "title": "a6",
+                "link": null,
+                "atUnixMs": null
+              },
+              {
+                "title": "a7",
+                "link": null,
+                "atUnixMs": null
+              },
+              {
+                "title": "a8",
+                "link": null,
+                "atUnixMs": null
+              },
+              {
+                "title": "a9",
+                "link": null,
+                "atUnixMs": null
+              },
+              {
+                "title": "a10",
+                "link": null,
+                "atUnixMs": null
+              },
+              {
+                "title": "a11",
+                "link": null,
+                "atUnixMs": null
+              },
+              {
+                "title": "a12",
+                "link": null,
+                "atUnixMs": null
+              },
+              {
+                "title": "a13",
+                "link": null,
+                "atUnixMs": null
+              },
+              {
+                "title": "a14",
+                "link": null,
+                "atUnixMs": null
+              },
+              {
+                "title": "a15",
+                "link": null,
+                "atUnixMs": null
+              },
+              {
+                "title": "a16",
+                "link": null,
+                "atUnixMs": null
+              },
+              {
+                "title": "a17",
+                "link": null,
+                "atUnixMs": null
+              },
+              {
+                "title": "a18",
+                "link": null,
+                "atUnixMs": null
+              },
+              {
+                "title": "a19",
+                "link": null,
+                "atUnixMs": null
+              }
+            ],
+            "atUnixMs": 0
+          },
+          {
+            "key": "b",
+            "source": "B",
+            "items": [
+              {
+                "title": "b0",
+                "link": null,
+                "atUnixMs": null
+              }
+            ],
+            "atUnixMs": 0
+          }
+        ],
+        "nowUnixMs": 3600000000
+      },
+      "expected": [
+        {
+          "text": "a0",
+          "detail": "Coffee notes · your feed",
+          "link": null
+        },
+        {
+          "text": "b0",
+          "detail": "B",
+          "link": null
+        },
+        {
+          "text": "a1",
+          "detail": "Coffee notes · your feed",
+          "link": null
+        },
+        {
+          "text": "a2",
+          "detail": "Coffee notes · your feed",
+          "link": null
+        },
+        {
+          "text": "a3",
+          "detail": "Coffee notes · your feed",
+          "link": null
+        },
+        {
+          "text": "a4",
+          "detail": "Coffee notes · your feed",
+          "link": null
+        },
+        {
+          "text": "a5",
+          "detail": "Coffee notes · your feed",
+          "link": null
+        },
+        {
+          "text": "a6",
+          "detail": "Coffee notes · your feed",
+          "link": null
+        },
+        {
+          "text": "a7",
+          "detail": "Coffee notes · your feed",
+          "link": null
+        },
+        {
+          "text": "a8",
+          "detail": "Coffee notes · your feed",
+          "link": null
+        },
+        {
+          "text": "a9",
+          "detail": "Coffee notes · your feed",
+          "link": null
+        },
+        {
+          "text": "a10",
+          "detail": "Coffee notes · your feed",
+          "link": null
+        },
+        {
+          "text": "a11",
+          "detail": "Coffee notes · your feed",
+          "link": null
+        },
+        {
+          "text": "a12",
+          "detail": "Coffee notes · your feed",
+          "link": null
+        },
+        {
+          "text": "a13",
+          "detail": "Coffee notes · your feed",
+          "link": null
+        },
+        {
+          "text": "a14",
+          "detail": "Coffee notes · your feed",
+          "link": null
+        },
+        {
+          "text": "a15",
+          "detail": "Coffee notes · your feed",
+          "link": null
+        },
+        {
+          "text": "a16",
+          "detail": "Coffee notes · your feed",
+          "link": null
+        },
+        {
+          "text": "a17",
+          "detail": "Coffee notes · your feed",
+          "link": null
+        },
+        {
+          "text": "a18",
+          "detail": "Coffee notes · your feed",
+          "link": null
+        }
+      ]
+    },
+    {
+      "name": "Nothing read",
+      "input": {
+        "readings": [],
+        "nowUnixMs": 3600000000
+      },
+      "expected": []
+    }
+  ]
+}

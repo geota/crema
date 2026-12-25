@@ -1,10 +1,13 @@
 package coffee.crema.saver
 
 import coffee.crema.core.SaverFeedContent
+import coffee.crema.core.SaverFeedItem
 import coffee.crema.core.SaverFeedLink
 import coffee.crema.core.SaverFeedProblem
 import coffee.crema.core.SaverFeedReading
 import coffee.crema.core.SaverHeadline
+import coffee.crema.core.SaverRecentHeadline
+import coffee.crema.core.saverFeedCountJson
 import coffee.crema.core.saverFeedDueMsJson
 import coffee.crema.core.saverFeedJson
 import coffee.crema.core.saverFeedLinkJson
@@ -12,6 +15,7 @@ import coffee.crema.core.saverFeedRefusalJson
 import coffee.crema.core.saverFeedReplyMax
 import coffee.crema.core.saverFeedRowJson
 import coffee.crema.core.saverHeadlinesJson
+import coffee.crema.core.saverRecentHeadlinesJson
 import coffee.crema.core.saverWikipediaJson
 import coffee.crema.core.saverWikipediaUrlJson
 import coffee.crema.ui.coreJson
@@ -31,9 +35,6 @@ internal data class SaverFeed(val key: String, val url: String, val host: String
     override fun toString() = "SaverFeed($host)"
 }
 
-/** Wikipedia's "In the news" beside the feeds' own keys, which are UUIDs. */
-internal const val WIKIPEDIA_KEY = "wikipedia"
-
 @Serializable
 private data class ContentInput(val reply: String, val host: String)
 
@@ -44,7 +45,13 @@ private data class FeedDueInput(val readAtUnixMs: Long?, val nowUnixMs: Long)
 private data class HeadlinesInput(val readings: List<SaverFeedReading>, val nowUnixMs: Long, val rotation: Long, val count: Int)
 
 @Serializable
-private data class RowInput(val items: Int?, val readAt: String?, val problem: SaverFeedProblem?)
+private data class RowInput(val items: List<SaverFeedItem>?, val readAt: String?, val problem: SaverFeedProblem?, val nowUnixMs: Long)
+
+@Serializable
+private data class CountInput(val items: List<SaverFeedItem>, val nowUnixMs: Long)
+
+@Serializable
+private data class RecentInput(val readings: List<SaverFeedReading>, val nowUnixMs: Long)
 
 /**
  * The feeds over [SaverHttp] (#830, D5). The core checks the link and reads
@@ -78,7 +85,7 @@ internal class SaverFeedSource(private val http: SaverHttp = SaverHttp()) {
         }
     }
 
-    private fun failed(problem: SaverFeedProblem) = SaverFeedContent(name = "", titles = emptyList(), problem = problem)
+    private fun failed(problem: SaverFeedProblem) = SaverFeedContent(name = "", items = emptyList(), problem = problem)
 }
 
 internal fun saverFeedDueMs(readAtMs: Long?, nowMs: Long): Long =
@@ -92,9 +99,20 @@ internal fun saverHeadlines(readings: List<SaverFeedReading>, nowMs: Long, rotat
     }.getOrDefault(emptyList())
 }
 
-/** "20 items · read 7:31", or what is wrong. */
-internal fun saverFeedRow(reading: SaverFeedReading?, problem: SaverFeedProblem?): String {
-    val input = RowInput(reading?.titles?.size, reading?.let { saverClockText(it.atUnixMs) }, problem)
+/** The headlines read last, for Settings. A link opens in the browser and is never fetched here. */
+internal fun saverRecentHeadlines(readings: List<SaverFeedReading>, nowMs: Long): List<SaverRecentHeadline> = coreJson.decodeFromString(
+    ListSerializer(SaverRecentHeadline.serializer()),
+    saverRecentHeadlinesJson(coreJson.encodeToString(RecentInput.serializer(), RecentInput(readings, nowMs))),
+)
+
+/** "20 items, newest 2 h ago". */
+internal fun saverFeedCount(items: List<SaverFeedItem>, nowMs: Long): String = coreJson.decodeFromString(
+    String.serializer(), saverFeedCountJson(coreJson.encodeToString(CountInput.serializer(), CountInput(items, nowMs))),
+)
+
+/** "20 items, newest 2 h ago · read 7:31", or what is wrong. */
+internal fun saverFeedRow(reading: SaverFeedReading?, problem: SaverFeedProblem?, nowMs: Long): String {
+    val input = RowInput(reading?.items, reading?.let { saverClockText(it.atUnixMs) }, problem, nowMs)
     return coreJson.decodeFromString(String.serializer(), saverFeedRowJson(coreJson.encodeToString(RowInput.serializer(), input)))
 }
 

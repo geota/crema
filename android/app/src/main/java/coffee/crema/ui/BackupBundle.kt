@@ -343,7 +343,7 @@ internal fun backupEnvelope(snap: BackupSnapshot, json: Json): JsonObject {
             put("lineFrequencyHz", portable.lineFrequencyOverride)
             // The MQTT settings (#1296), re-applied only on Android.
             snap.mqtt?.let { put("mqtt", it) }
-            // The saver's headlines and feeds (#830), re-applied only on Android.
+            // The saver's headlines and feeds (#830), one shape on both shells.
             snap.headlines?.let { put("headlines", it) }
         },
     )
@@ -435,7 +435,7 @@ data class ParsedBackup(
     val lineFrequencyHz: Float? = null,
     /** The Android backup's MQTT settings (#1296), as written, or null (none, or another shell's). */
     val mqtt: JsonObject? = null,
-    /** The Android backup's saver headlines (#830), as written, or null. A feed's link can hold a secret. */
+    /** The backup's saver headlines (#830), from either shell, as written, or null. A feed's link can hold a secret. */
     val headlines: JsonObject? = null,
     val profileMeta: JsonObject?,
     val maintenance: MaintenanceState?,
@@ -508,8 +508,8 @@ private fun parseImportPlan(plan: JsonObject, json: Json, nowMs: Long): ParsedBa
                 lineFrequencyHz = (settings["lineFrequencyHz"] as? JsonPrimitive)?.content?.toFloatOrNull()
                     ?.takeIf { it == 0f || it == 50f || it == 60f }
                 mqtt = settings["mqtt"] as? JsonObject
-                headlines = settings["headlines"] as? JsonObject
             }
+            headlines = settings["headlines"] as? JsonObject
         } else if (shell == null || shell == "android") {
             // Pre-unification Android backup — a flat AppPrefs settings line.
             prefs = runCatching { json.decodeFromJsonElement(AppPrefs.serializer(), settings) }.getOrNull()

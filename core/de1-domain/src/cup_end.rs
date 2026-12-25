@@ -108,6 +108,21 @@ pub struct EndedCup {
     pub reason: Option<CupEndReason>,
 }
 
+/// Beans weighed for a hand brew that takes more than a shot's dose (#1216).
+/// Gone once the brew ends, its recipe is left, or a newer weigh counts.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrewReading {
+    /// The weighed dose, grams.
+    pub g: f32,
+    /// Its place in this cup's dose order ([`CupState::seq`]).
+    #[typeshare(serialized_as = "U64")]
+    pub seq: u64,
+    /// The recipe it was weighed for: no other one gets it.
+    pub recipe_id: String,
+}
+
 /// This cup: its one-off changes, the profile they were set on, the dose
 /// reading, and the last ended set.
 #[typeshare]
@@ -145,6 +160,10 @@ pub struct CupState {
     /// cup, so a restart mid-shot keeps it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub held_reading: Option<DoseReading>,
+    /// A weigh over the Quick Controls range (#1216), for one recipe's hand
+    /// brew. A slot of its own: nothing that reads this cup's dose sees it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub brew_reading: Option<BrewReading>,
     /// When a value last changed, Unix ms (the "Set yesterday" chip, L4-2).
     #[typeshare(serialized_as = "Option<U64>")]
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -185,6 +204,19 @@ pub enum CupEvent {
         /// Now, Unix ms.
         now_ms: u64,
     },
+    /// The dose scale weighed `g` grams for the hand brew of `recipe_id`,
+    /// more than a shot's dose.
+    WeighBrew {
+        /// The reading, grams.
+        g: f32,
+        /// The recipe it is for.
+        recipe_id: String,
+        /// The reading of the same beans before the last were added, by its
+        /// `seq`: it was never a dose.
+        replaces: Option<u64>,
+    },
+    /// The recipe the brew's weigh was for is no longer picked.
+    BrewLeft,
     /// The dose scale weighed `g` grams during a shot: held for the next
     /// one, its place in the dose order taken now.
     WeighHeld {
@@ -345,6 +377,7 @@ impl CupState {
             CupEvent::Weigh { g, now_ms } => {
                 if g.is_finite() && *g > 0.0 {
                     self.seq += 1;
+                    self.brew_reading = None;
                     self.dose_reading = Some(DoseReading {
                         g: *g,
                         at_ms: *now_ms,
@@ -352,6 +385,28 @@ impl CupState {
                         spent: false,
                     });
                 }
+                None
+            }
+            CupEvent::WeighBrew {
+                g,
+                recipe_id,
+                replaces,
+            } => {
+                if g.is_finite() && *g > 0.0 {
+                    let same = |r: &mut DoseReading| !r.spent && Some(r.seq) == *replaces;
+                    self.dose_reading.take_if(same);
+                    self.held_reading.take_if(same);
+                    self.seq += 1;
+                    self.brew_reading = Some(BrewReading {
+                        g: *g,
+                        seq: self.seq,
+                        recipe_id: recipe_id.clone(),
+                    });
+                }
+                None
+            }
+            CupEvent::BrewLeft => {
+                self.brew_reading = None;
                 None
             }
             CupEvent::WeighHeld { g, now_ms } => {
@@ -377,6 +432,7 @@ impl CupState {
                     && self.dose_reading.is_none_or(|r| held.seq > r.seq)
                 {
                     self.dose_reading = Some(held);
+                    self.brew_reading.take_if(|b| b.seq < held.seq);
                 }
                 None
             }
@@ -426,6 +482,7 @@ impl CupState {
                 {
                     reading.spent = true;
                 }
+                self.brew_reading.take_if(|b| Some(b.seq) == *reading_seq);
                 self.end_done(*at_end)
             }
             CupEvent::Saved => self.end(CupEndReason::Saved),

@@ -1351,12 +1351,29 @@ pub fn saver_feed_due_ms_json(input_json: &str) -> Result<String, String> {
 }
 
 /// The line under a feed's name in Settings (#830):
-/// `{ items, readAt, problem }` in.
+/// `{ items, readAt, problem, nowUnixMs }` in.
 /// # Errors
 /// Throws on malformed input.
 #[wasm_bindgen(js_name = saverFeedRowJson)]
 pub fn saver_feed_row_json(input_json: &str) -> Result<String, String> {
     de1_domain::saver_feed_row_json(input_json)
+}
+
+/// "20 items, newest 2 h ago" (#1379): `{ items, nowUnixMs }` in.
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = saverFeedCountJson)]
+pub fn saver_feed_count_json(input_json: &str) -> Result<String, String> {
+    de1_domain::saver_feed_count_json(input_json)
+}
+
+/// The headlines read last, for Settings (#1379): `{ readings, nowUnixMs }`
+/// in, `SaverRecentHeadline`s out.
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = saverRecentHeadlinesJson)]
+pub fn saver_recent_headlines_json(input_json: &str) -> Result<String, String> {
+    de1_domain::saver_recent_headlines_json(input_json)
 }
 
 /// Why a feed wasn't added (#830): a `SaverFeedProblem` in, the line out.
@@ -1365,6 +1382,27 @@ pub fn saver_feed_row_json(input_json: &str) -> Result<String, String> {
 #[wasm_bindgen(js_name = saverFeedRefusalJson)]
 pub fn saver_feed_refusal_json(input_json: &str) -> Result<String, String> {
     de1_domain::saver_feed_refusal_json(input_json)
+}
+
+/// The largest feed reply a shell reads, in bytes after decompression (#830).
+#[wasm_bindgen(js_name = saverFeedReplyMax)]
+#[must_use]
+pub fn saver_feed_reply_max() -> u32 {
+    u32::try_from(de1_domain::SAVER_FEED_REPLY_MAX).unwrap_or(u32::MAX)
+}
+
+/// The feeds a person can add to the screensaver (#830).
+#[wasm_bindgen(js_name = saverFeedsMax)]
+#[must_use]
+pub fn saver_feeds_max() -> u32 {
+    u32::try_from(de1_domain::SAVER_FEEDS_MAX).unwrap_or(u32::MAX)
+}
+
+/// What Wikipedia's reading is filed under, beside the feeds' own keys (#830).
+#[wasm_bindgen(js_name = saverWikipediaKey)]
+#[must_use]
+pub fn saver_wikipedia_key() -> String {
+    de1_domain::SAVER_WIKIPEDIA_KEY.to_owned()
 }
 
 /// Whether the idle screensaver waits (SS3, #841): a `SaverBusyInput` JSON
@@ -5123,6 +5161,20 @@ impl CremaBridge {
     }
     pub fn recipe_run_view_json(&self) -> Result<String, String> {
         self.state().core.recipe_run_view_json()
+    }
+    /// The recipe picked on Brew, a `RecipeDoc` JSON, or none for a profile
+    /// (#1216): its hand brew sets how much the dose scale takes. Call it when
+    /// the pick or the recipe changes, and once both are known at start. A
+    /// JSON [`CoreOutput`].
+    pub fn set_picked_recipe(
+        &self,
+        doc_json: Option<String>,
+        now_ms: f64,
+    ) -> Result<String, String> {
+        self.state()
+            .core
+            .set_picked_recipe_json(doc_json.as_deref(), now_ms as u64)
+            .map(json)
     }
     /// The recipe picked on Brew before Start arms it, with this cup's dose:
     /// `{ doc, units? }` JSON in, a `RecipeRunView` JSON out.

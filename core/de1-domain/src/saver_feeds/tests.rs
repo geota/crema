@@ -12,7 +12,7 @@ fn rss(items: &str) -> String {
 fn titles(reply: &str) -> Vec<String> {
     let content = saver_feed(reply);
     assert_eq!(content.problem, None, "{reply:.80}");
-    content.titles
+    content.items.into_iter().map(|i| i.title).collect()
 }
 
 fn title(raw: &str) -> String {
@@ -21,7 +21,7 @@ fn title(raw: &str) -> String {
 
 fn problem(reply: &str) -> Option<SaverFeedProblem> {
     let content = saver_feed(reply);
-    assert!(content.titles.is_empty() && content.name.is_empty());
+    assert!(content.items.is_empty() && content.name.is_empty());
     content.problem
 }
 
@@ -158,7 +158,8 @@ fn no_message_can_carry_a_link() {
 fn a_damaged_reply_never_panics() {
     let seeds = [
         rss("<item><title>One &amp; &#233;&hellip; <![CDATA[<b>ä</b>]]></title></item>"),
-        "<feed><title>é</title><entry><title type='html'>&lt;i&gt;x&lt;/i&gt;</title></entry></feed>".into(),
+        "<a:feed><a:title>é</a:title><a:entry><a:title type='html'>&lt;i&gt;x&lt;/i&gt;</a:title><a:link href='https://é.org/&amp;'/><a:updated>2026-12-22T09:00:00.12Z</a:updated></a:entry></a:feed>".into(),
+        rss("<item><title>x</title><link>https://e.org/é</link><pubDate>Tue, 22 Dec 2026 10:00:00 +0100</pubDate></item>"),
         r#"{"version":"https://jsonfeed.org/version/1","title":"ä","items":[{"title":"<b>&eacute;</b>"}]}"#.into(),
         r#"{"news":[{"story":"<style>é</style>a (é pictured) &nbsp;"}]}"#.into(),
     ];
@@ -186,4 +187,83 @@ fn a_damaged_reply_never_panics() {
         let _ = saver_feed_link(&text);
         assert!(plain_text(&text, TITLE_MAX).chars().count() <= TITLE_MAX);
     }
+}
+
+#[test]
+fn dates_are_read_or_dropped() {
+    // 2026-12-22T09:00:00Z
+    const T: i64 = 1_797_930_000_000;
+    for ok in [
+        "Tue, 22 Dec 2026 09:00:00 GMT",
+        "Tue, 22 Dec 2026 09:00:00",
+        "22 December 2026 14:30 +0530",
+        " 22 dec 26 01:00:00 PST ",
+        "2026-12-22T09:00:00Z",
+        "2026-12-22T09:00:00.5-00:00",
+    ] {
+        assert_eq!(feed_date(ok).map(|t| t - t % 1000), Some(T), "{ok}");
+    }
+    for bad in [
+        "",
+        "Tue",
+        "22 Dec",
+        "22 Foo 2026 09:00",
+        "Tue, 22 Dec 2026 09:00:00 CET",
+        "Tue, 22 Dec 2026 25:00:00 GMT",
+        "99 Dec 2026 09:00 GMT",
+        "22 Dec 9223372036854775807 09:00 GMT",
+        "22 Dec 2026 9223372036854775807:00 GMT",
+        "22 Dec 2026 09:00 +9",
+        "2026-12-22T9223372036854775807:00Z",
+        "2026-12-22T09:00:00.\u{e9}\u{e9}Z",
+        "0001-01-01T00:00:00Z",
+        "9999-12-31T00:00:00Z",
+    ] {
+        assert_eq!(feed_date(bad), None, "{bad}");
+    }
+}
+
+/// The date parser a backup's rows use too: hostile text is no date, not a panic.
+#[test]
+fn an_iso_date_never_panics() {
+    for bad in [
+        "2026-12-22T09:00:00.\u{e9}\u{e9}Z",
+        "2026-12-22T9223372036854775807:00:00Z",
+        "2026-12-22T09:00:9223372036854775807Z",
+        "2026-12-22T-9:00:00Z",
+    ] {
+        assert_eq!(parse_iso_datetime_ms(bad), None, "{bad}");
+    }
+}
+
+/// What a tap can open: a whole https address with no login, or nothing.
+#[test]
+fn an_items_link_is_https_or_nothing() {
+    let link = |raw: &str| item_link(raw).map(|(url, _)| url);
+    assert_eq!(
+        link(" https://e.org/a#b ").as_deref(),
+        Some("https://e.org/a")
+    );
+    assert_eq!(link("HTTP://E.org/a").as_deref(), Some("https://e.org/a"));
+    for bad in [
+        "",
+        "/a",
+        "//e.org/a",
+        "e.org/a",
+        "feed://e.org/a",
+        "javascript://e.org/%0aalert(1)",
+        "intent://e.org/#Intent;scheme=https;end",
+        "file:///sdcard/a",
+        "content://e/a",
+        "https://user:pw@e.org/",
+        "https://e.org\\@x.org/",
+        "https://e.org/a b",
+        "https:///a",
+    ] {
+        assert_eq!(link(bad), None, "{bad}");
+    }
+    assert_eq!(
+        link(&format!("https://e.org/{}", "a".repeat(LINK_MAX))),
+        None
+    );
 }

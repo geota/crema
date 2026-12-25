@@ -1797,12 +1797,29 @@ pub fn saver_feed_due_ms_json(input_json: String) -> Result<String, CremaError> 
 }
 
 /// The line under a feed's name in Settings (#830):
-/// `{ items, readAt, problem }` in.
+/// `{ items, readAt, problem, nowUnixMs }` in.
 /// # Errors
 /// On malformed input.
 #[uniffi::export]
 pub fn saver_feed_row_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::saver_feed_row_json(&input_json).map_err(crema_err)
+}
+
+/// "20 items, newest 2 h ago" (#1379): `{ items, nowUnixMs }` in.
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn saver_feed_count_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::saver_feed_count_json(&input_json).map_err(crema_err)
+}
+
+/// The headlines read last, for Settings (#1379): `{ readings, nowUnixMs }`
+/// in, `SaverRecentHeadline`s out.
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn saver_recent_headlines_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::saver_recent_headlines_json(&input_json).map_err(crema_err)
 }
 
 /// Why a feed wasn't added (#830): a `SaverFeedProblem` in, the line out.
@@ -1825,6 +1842,13 @@ pub fn saver_feed_reply_max() -> u64 {
 #[must_use]
 pub fn saver_feeds_max() -> u32 {
     u32::try_from(de1_domain::SAVER_FEEDS_MAX).unwrap_or(u32::MAX)
+}
+
+/// What Wikipedia's reading is filed under, beside the feeds' own keys (#830).
+#[uniffi::export]
+#[must_use]
+pub fn saver_wikipedia_key() -> String {
+    de1_domain::SAVER_WIKIPEDIA_KEY.to_owned()
 }
 
 /// The newest photos a screensaver slideshow keeps from a folder (SS2, #841).
@@ -5650,6 +5674,21 @@ impl CremaBridge {
     }
     pub fn recipe_run_view_json(&self) -> Result<String, CremaError> {
         self.core().recipe_run_view_json().map_err(crema_err)
+    }
+    /// The recipe picked on Brew, a `RecipeDoc` JSON, or `None` for a profile
+    /// (#1216): its hand brew sets how much the dose scale takes. Call it when
+    /// the pick or the recipe changes, and once both are known at start. A
+    /// JSON [`CoreOutput`].
+    pub fn set_picked_recipe(
+        &self,
+        doc_json: Option<String>,
+        now_ms: u64,
+    ) -> Result<String, CremaError> {
+        let out = self
+            .core()
+            .set_picked_recipe_json(doc_json.as_deref(), now_ms)
+            .map_err(crema_err)?;
+        Ok(self.emit(out))
     }
     /// The recipe picked on Brew before Start arms it, with this cup's dose:
     /// `{ doc, units? }` JSON in, a `RecipeRunView` JSON out.
