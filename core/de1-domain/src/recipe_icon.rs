@@ -155,6 +155,107 @@ pub fn recipe_icon(
         })
 }
 
+/// One icon a person can pick for a recipe.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecipeIconChoice {
+    /// What `SetIcon` stores, and [`recipe_icon`] draws.
+    pub name: String,
+    pub label: String,
+}
+
+/// A section of the icon picker.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecipeIconGroup {
+    pub title: String,
+    pub sub: String,
+    pub icons: Vec<RecipeIconChoice>,
+}
+
+const CUPS: &[(&str, &str)] = &[
+    ("espresso", "Espresso"),
+    ("americano", "Americano"),
+    ("longblack", "Long black"),
+    ("whiteam", "White Americano"),
+    ("cortado", "Cortado"),
+    ("flatwhite", "Flat white"),
+    ("cappuccino", "Cappuccino"),
+    ("latte", "Latte"),
+    ("iced", "Iced latte"),
+    ("tea", "Tea"),
+    ("hotchoc", "Hot chocolate"),
+    ("babyccino", "Babyccino"),
+];
+
+const BREWERS: &[(&str, &str)] = &[
+    ("v60", "V60"),
+    ("aeropress", "AeroPress"),
+    ("frenchpress", "French press"),
+    ("chemex", "Chemex"),
+    ("kalita", "Kalita Wave"),
+    ("clever", "Clever"),
+    ("moka", "Moka pot"),
+    ("siphon", "Siphon"),
+    ("coldbrew", "Cold brew"),
+];
+
+/// Without the glyph "iced": the cup of that name is drawn for it.
+const GLYPHS: &[(&str, &str)] = &[
+    ("demi", "Espresso cup"),
+    ("cup", "Cup and saucer"),
+    ("mug", "Mug"),
+    ("mugwater", "Mug, water on top"),
+    ("rocks", "Short glass, crema"),
+    ("gib", "Small glass"),
+    ("tall", "Tall glass"),
+    ("togo", "Takeaway cup"),
+    ("art", "Latte art"),
+    ("jug", "Milk jug"),
+    ("bean", "Bean"),
+    ("drop", "Water"),
+    ("steam", "Steam"),
+    ("leaf", "Plant milk"),
+    ("cold", "Cold"),
+    ("moon", "Evening"),
+    ("sun", "Morning"),
+    ("star", "Star"),
+    ("heart", "Heart"),
+];
+
+/// The icons a person can pick, in the picker's sections and order.
+#[must_use]
+pub fn recipe_icon_choices() -> Vec<RecipeIconGroup> {
+    let group = |title: &str, sub: &str, icons: &[(&str, &str)]| RecipeIconGroup {
+        title: title.to_owned(),
+        sub: sub.to_owned(),
+        icons: icons
+            .iter()
+            .map(|&(name, label)| RecipeIconChoice {
+                name: name.to_owned(),
+                label: label.to_owned(),
+            })
+            .collect(),
+    };
+    vec![
+        group(
+            "Cups",
+            "The drinks, as the built-in recipes show them",
+            CUPS,
+        ),
+        group("Brewers", "For hand brews, or anything you like", BREWERS),
+        group("Glyphs", "Simple marks for any recipe", GLYPHS),
+    ]
+}
+
+/// [`recipe_icon_choices`] as JSON.
+#[must_use]
+pub fn recipe_icon_choices_json() -> String {
+    serde_json::to_string(&recipe_icon_choices()).unwrap_or_default()
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Input {
@@ -253,6 +354,26 @@ mod tests {
         ] {
             assert!(recipe_icon(None, Some("custom:x"), Some(k)).tile, "{k}");
         }
+    }
+
+    #[test]
+    fn every_drawing_can_be_picked_once_and_draws_itself() {
+        let mut picked: Vec<String> = recipe_icon_choices()
+            .into_iter()
+            .flat_map(|g| g.icons)
+            .map(|c| c.name)
+            .collect();
+        for name in &picked {
+            assert_eq!(recipe_icon(Some(name), None, None).name, *name);
+        }
+        picked.sort();
+        let all = icons();
+        let mut drawn: Vec<String> = all.cups.keys().chain(all.glyphs.keys()).cloned().collect();
+        // The plain cup is what no pick looks like.
+        drawn.retain(|n| n != PLAIN_CUP);
+        drawn.sort();
+        drawn.dedup();
+        assert_eq!(picked, drawn);
     }
 
     #[test]
