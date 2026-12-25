@@ -29,8 +29,10 @@
 		search?: string;
 		/** Bean rows: has a linked profile (renders a small link glyph). */
 		linked?: boolean;
-		/** Recipe rows: the brew method, drawn as its mark. */
+		/** Recipe rows: the brew method, whose brewer is the icon when none was picked. */
 		method?: string;
+		/** Recipe rows: the picked icon's name. */
+		icon?: string | null;
 	};
 
 	/** One section of a sectioned picker (Brew's profiles, then recipes). */
@@ -57,7 +59,7 @@
 	 * Recipes, then Profiles; recipes-unified §5.2) and the search
 	 * filters each. A section's `locked` note disables its rows (§4).
 	 */
-	import MethodMark from '#lib/components/brewlog/MethodMark.svelte';
+	import RecipeIcon from '#lib/components/recipes/RecipeIcon.svelte';
 	import ProfilePreview from '#lib/components/profiles/ProfilePreview.svelte';
 	import { restoreFocus } from '#lib/a11y/focus.js';
 
@@ -187,7 +189,7 @@
 			onclick={() => choose(it.id, section)}
 		>
 			{#if it.method}
-				<span class="hpick-graph hpick-method"><MethodMark method={it.method} size={18} /></span>
+				<RecipeIcon icon={it.icon} method={it.method} size={32} />
 			{:else if it.segments}
 				<span class="hpick-graph">
 					<ProfilePreview segments={it.segments} active={it.id === active} compact />

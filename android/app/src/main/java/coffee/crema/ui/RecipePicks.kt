@@ -8,10 +8,10 @@ import coffee.crema.core.PickRequest
 import coffee.crema.core.PickTarget
 import coffee.crema.core.PickVerdict
 import coffee.crema.core.PickVerdictRefusedInner
-import coffee.crema.core.RunEffect
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 /** The gate's types carry their variant under `kind`. */
 private val gateJson = Json { classDiscriminator = "kind"; ignoreUnknownKeys = true; explicitNulls = false }
@@ -34,15 +34,37 @@ internal fun gatePickLock(ask: (String) -> String): BrewPickLock? =
         )
     }
 
+/** What `commit_pick` did with a pick. */
+internal sealed interface PickAnswer {
+    /** Nothing changed: [message] says what to finish. */
+    data class Refused(val message: String) : PickAnswer
+
+    /** The pick may be made now. [undo]: it ended a run, so it comes with an Undo. */
+    data class Allowed(val undo: Boolean) : PickAnswer
+}
+
+/** The core's [result] of `commitPickJson`. */
+internal fun pickAnswer(result: JsonObject): PickAnswer {
+    result["refused"]?.jsonPrimitive?.content?.let { return PickAnswer.Refused(it) }
+    return pickAnswer(gateJson.decodeFromJsonElement(PickVerdict.serializer(), result.getValue("verdict")))
+}
+
+internal fun pickAnswer(verdict: PickVerdict): PickAnswer = when (verdict) {
+    is PickVerdict.Refused -> PickAnswer.Refused(verdict.content.message)
+    is PickVerdict.Allowed -> PickAnswer.Allowed(verdict.content.offerUndo)
+}
+
+/** [request] as `commitPickJson` takes it. */
+internal fun pickRequestJson(request: PickRequest): JsonElement = gateJson.encodeToJsonElement(PickRequest.serializer(), request)
+
 /**
  * This device's picks on the recipe boot (recipes-unified §3.4, #1226): the
- * core's gate refuses one while something is being made, and says when one
- * ends the run armed or between steps. That run is ended first, then the pick
- * is made, with an Undo of the selection. The run stays ended: Undo arms and
- * starts nothing.
+ * core refuses one while something is being made, and ends the run an allowed
+ * one leaves, armed or between steps (`commit_pick`, X69). The pick is made in
+ * the same turn, with an Undo of the selection. The run stays ended: Undo arms
+ * and starts nothing.
  */
 internal class RecipePicks(
-    private val scope: CoroutineScope,
     private val ask: (String) -> String,
     private val state: () -> MainUiState,
     private val run: RecipeRunController,
@@ -68,67 +90,86 @@ internal class RecipePicks(
     private var undo: Undo? = null
     private var seq = 0L
 
-    /** The gate decides this device's picks: on the recipe boot, and not on a remote, whose hub decides. */
+    /** The core decides this device's picks: on the recipe boot, and not on a remote, whose hub decides. */
     val decides: Boolean get() = state().let { it.recipeRun.onRecipes && it.mirror == null }
 
-    /** Why [request] is refused now, or null. */
-    fun refusal(request: PickRequest): String? = (gate(request) as? Gate.Refused)?.message
+    /** Why [request] is refused now, or null. Changes nothing. */
+    fun refusal(request: PickRequest): String? = (pickAnswer(pickVerdict(request, ask)) as? PickAnswer.Refused)?.message
 
-    private sealed interface Gate {
-        data class Refused(val message: String) : Gate
-        data class Open(val endsRun: Boolean) : Gate
-    }
-
-    private fun gate(request: PickRequest): Gate = when (val v = pickVerdict(request, ask)) {
-        is PickVerdict.Refused -> Gate.Refused(v.content.message)
-        // A shot asked for here and not yet on the machine: the core learns of it when it runs.
-        is PickVerdict.Allowed -> state().brewPickLock()?.takeIf { state().shotStarting }?.let { Gate.Refused(it.note) }
-            ?: Gate.Open(v.content.runEffect is RunEffect.Ended)
-    }
-
-    /**
-     * Make the pick [request], called [name], with [make]. False when the gate
-     * refuses it, with what to finish. A run in progress is ended first, so
-     * the pick is made a moment later, and not at all if the run moved on.
-     */
+    /** Make the pick [request], called [name], with [make]. False when it is refused, with what to finish. */
     fun pick(request: PickRequest, name: String, make: () -> Unit): Boolean {
-        val open = when (val g = gate(request)) {
-            is Gate.Refused -> { notify(g.message); return false }
-            is Gate.Open -> g
-        }
-        val view = state().recipeRun.view?.takeIf { runArmedOrLive(it) }
-        val recipe = request.target == PickTarget.Recipe
-        // The recipe already armed or running is picked: nothing to replace.
-        if (recipe && view != null && view.recipeId == request.id) {
-            run.leaveArmed(null)
-            make()
-            return true
-        }
-        if (!open.endsRun || view == null || run.hasLeft(view)) {
-            make()
-            return true
-        }
-        val made = {
-            val before = selection()
-            make()
-            if (recipe || selection().recipe == null) run.leaveArmed(view.runId)
-            val after = when (request.target) {
-                PickTarget.Recipe -> before.copy(recipe = request.id)
-                PickTarget.Profile -> before.copy(recipe = null, profile = request.id)
-                PickTarget.LibraryLoad -> before.copy(profile = request.id)
-                else -> before.copy(bag = request.id)
-            }
-            offer(if (runLive(view)) "Ended “${view.recipeName.orEmpty()}”" else "Picked “$name”", before, after)
-        }
-        if (!runLive(view)) made()
-        else scope.launch { if (run.act(coffee.crema.core.RunActionKind.End, pressed = view.press)) made() }
+        tryPick(request, name, make)?.let { notify(it); return false }
         return true
+    }
+
+    /** As [pick], but the refusal is returned for the caller to show; null once made. */
+    fun tryPick(request: PickRequest, name: String, make: () -> Unit): String? {
+        val before = selection()
+        run.refresh()
+        val left = state().recipeRun.view
+        when (val answer = commit(request)) {
+            is PickAnswer.Refused -> return answer.message
+            is PickAnswer.Allowed -> {
+                make()
+                // A parked run (the DE1 slept) stays parked: nothing was left.
+                if (answer.undo && runArmedOrLive(left)) offer(if (runLive(left)) "Ended “${left?.recipeName.orEmpty()}”" else "Picked “$name”", before, selection())
+            }
+        }
+        return null
+    }
+
+    /** A remote's pick [request], which its caller makes next: why not, for that remote. It has no Undo here. */
+    fun refusalOrLeave(request: PickRequest): String? = (commit(request) as? PickAnswer.Refused)?.message
+
+    /** Every pick passes here: one that is made is newer than a hub's, whose Undo goes with it. */
+    private fun commit(request: PickRequest): PickAnswer = run.commitPick(request).also {
+        if (it is PickAnswer.Allowed && headless != null) {
+            headless = null
+            run.offerHeadlessUndo(null)
+        }
     }
 
     private fun offer(message: String, before: Selection, after: Selection) {
         val notice = UndoNotice(message, ++seq)
         undo = Undo(notice, before, after)
         show(notice)
+    }
+
+    /** The run a hub's pick armed, and the selection before and after that pick. */
+    private class Headless(val runId: String, val before: Selection, val after: Selection)
+
+    private var headless: Headless? = null
+
+    /**
+     * A hub's pick (#865): [arm] arms it, whether it did, and calls its
+     * argument in the turn of the arm; then [select] shows it on Brew. The runner's card says where it came from, with an Undo
+     * until the recipe starts ([undoHeadless]).
+     */
+    suspend fun headlessPick(arm: suspend (now: () -> Unit) -> Boolean, select: () -> Unit): Boolean {
+        var before = selection()
+        if (!arm { before = selection() }) return false
+        select()
+        val runId = state().recipeRun.view?.runId
+        headless = runId?.let { Headless(it, before, selection()) }
+        run.offerHeadlessUndo(runId)
+        return true
+    }
+
+    /**
+     * Undo a hub's pick: its run is disarmed, and the selection before it is
+     * back, as with any pick's Undo. It arms nothing. The profile always goes
+     * back: preparing the recipe's shot made the recipe's the one on Brew and
+     * the DE1, and any other pick since would have ended the run.
+     */
+    fun undoHeadless() {
+        run.refresh()
+        val u = headless ?: return
+        val recipeRun = state().recipeRun
+        if (recipeRun.view?.runId != u.runId || recipeRun.live) return
+        // Back to the profile: a pick that ends an armed run of any recipe.
+        refusalOrLeave(PickRequest(target = PickTarget.Profile, id = u.before.profile.orEmpty(), origin = PickOrigin.Picker))
+            ?.let { return notify(it) }
+        putBack(u.before, u.after) { u.before.profile }
     }
 
     /** The message [seq] went: its pick stands. */
@@ -141,23 +182,29 @@ internal class RecipePicks(
     /**
      * Undo the pick [seq]: each part it changed goes back, if it is still as
      * the pick left it. Refused, with what to finish, while something is being
-     * made or another recipe is in progress.
+     * made. The pick left no run, so one that is there now is newer (a
+     * remote's, say): then nothing goes back.
      */
     fun undo(seq: Long) {
         val u = undo?.takeIf { it.notice.seq == seq } ?: return
         dropUndo(seq)
         val ask = PickRequest(target = PickTarget.Recipe, id = u.before.recipe.orEmpty(), origin = PickOrigin.Picker)
         refusal(ask)?.let { return notify(it) }
-        if (state().recipeRun.live) return notify("Finish the current recipe first")
+        run.refresh()
+        val recipeRun = state().recipeRun
+        if (recipeRun.live) return notify("Finish the current recipe first")
+        if (recipeRun.armedOrLive) return notify("Not undone: another recipe is ready")
+        val now = selection().profile
+        val profile = if (u.before.profile != u.after.profile && now == u.after.profile) u.before.profile else now
+        // After the bag, which may load its own linked profile.
+        putBack(u.before, u.after) { profile?.takeIf { it != selection().profile } }
+    }
+
+    /** Each part a pick changed from [before] to [after] goes back, if it is still as the pick left it; then the profile is [profile]. */
+    private fun putBack(before: Selection, after: Selection, profile: () -> String?) {
         val now = selection()
-        if (u.before.bag != u.after.bag && now.bag == u.after.bag) restore.bag(u.before.bag)
-        // After the bag, whose own profile may have come with it.
-        if (u.before.profile != u.after.profile && now.profile == u.after.profile || u.before.bag != u.after.bag) {
-            u.before.profile?.takeIf { it != selection().profile }?.let(restore::profile)
-        }
-        if (u.before.recipe != u.after.recipe && now.recipe == u.after.recipe) {
-            run.leaveArmed(null)
-            restore.recipe(u.before.recipe)
-        }
+        if (before.bag != after.bag && now.bag == after.bag) restore.bag(before.bag)
+        profile()?.let(restore::profile)
+        if (before.recipe != after.recipe && now.recipe == after.recipe) restore.recipe(before.recipe)
     }
 }

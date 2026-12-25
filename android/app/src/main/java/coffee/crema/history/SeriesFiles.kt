@@ -55,13 +55,16 @@ internal class SeriesFiles(val dir: File, private val json: Json) {
     /** The name before F10's encoding, read the same way. */
     fun legacyFile(id: String): File = File(dir, id.replace(Regex("[^A-Za-z0-9._-]"), "_") + ".json")
 
-    /** [id]'s series, in read order: `.series.gz`, then `.json`, then the pre-rename name. */
+    /**
+     * [id]'s series, in read order: `.series.gz`, then `.json`, then the
+     * pre-rename name. A `.series.gz` that doesn't decode is kept aside and
+     * the older files read in the same call: an intact `.json` the migration
+     * copied it from is the curve (#1262 review).
+     */
     fun read(id: String): SeriesRead {
         seriesReadsForTest.incrementAndGet()
-        when (val gz = readGz(id)) {
-            SeriesRead.Absent -> Unit
-            else -> return gz
-        }
+        val gz = readGz(id)
+        if (gz !is SeriesRead.Absent && gz !is SeriesRead.Corrupt) return gz
         val candidates = listOf(jsonFile(id), legacyFile(id)).distinctBy { it.name }
         for (f in candidates) {
             when (val outcome = loadItem(f, "shot telemetry", open = false) { json.decodeFromString(serializer, it) }) {
@@ -71,7 +74,42 @@ internal class SeriesFiles(val dir: File, private val json: Json) {
                 SafeLoad.Absent -> Unit
             }
         }
-        return SeriesRead.Absent
+        return gz
+    }
+
+    /**
+     * [id]'s series as [read] finds it, with nothing moved, kept aside or
+     * renamed whatever the outcome: the row upgrade (#1262) reads the old
+     * copy and leaves `shot-series/` as it is.
+     */
+    fun peek(id: String): SeriesRead {
+        val gz = peekGz(id)
+        if (gz !is SeriesRead.Absent && gz !is SeriesRead.Corrupt) return gz
+        // As [read]: a `.series.gz` that doesn't decode falls back to the older files.
+        for (f in listOf(jsonFile(id), legacyFile(id)).distinctBy { it.name }) {
+            when (val outcome = SafeFile.peek(f) { json.decodeFromString(serializer, it) }) {
+                is SafeLoad.Loaded -> return SeriesRead.Found(outcome.value, f)
+                is SafeLoad.Corrupt -> return SeriesRead.Corrupt
+                is SafeLoad.Unavailable -> return SeriesRead.Unavailable(outcome.error)
+                SafeLoad.Absent -> Unit
+            }
+        }
+        return gz
+    }
+
+    private fun peekGz(id: String): SeriesRead {
+        val gz = gzFile(id)
+        return try {
+            if (!gz.exists()) return SeriesRead.Absent
+            val text = GZIPInputStream(gz.readBytes().inputStream()).use { it.readBytes() }.toString(Charsets.UTF_8)
+            runCatching { SeriesRead.Found(json.decodeFromString(serializer, text), gz) }.getOrElse { SeriesRead.Corrupt }
+        } catch (e: java.util.zip.ZipException) {
+            SeriesRead.Corrupt
+        } catch (e: java.io.EOFException) {
+            SeriesRead.Corrupt
+        } catch (e: java.io.IOException) {
+            SeriesRead.Unavailable(e.message ?: "read failed")
+        }
     }
 
     /** The size of [id]'s old-copy series file (`.json`, or the pre-rename name), 0 when there's none. */

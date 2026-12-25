@@ -4,8 +4,8 @@
 
 use de1_domain::CupChanges;
 use de1_relay_app::{
-    Decoded, QcField, RecipeStepAction, RecipeTap, RelayCommand as C, Wire, decode_command,
-    encode_command, refusal,
+    Decoded, QcField, RecipeStepAction, RecipeTap, RelayCommand as C, SteamStepSet, Wire,
+    decode_command, encode_command, refusal,
 };
 
 fn ok(method: &str, args: &str) -> C {
@@ -35,13 +35,54 @@ fn s(t: &str) -> Option<String> {
 
 #[test]
 fn machine_states() {
-    assert_eq!(ok("machineState", "ESPRESSO"), C::StartShot);
+    assert_eq!(
+        ok("machineState", "STEAM,12"),
+        C::StartSteam { tapped_ms: 12 }
+    );
+    assert_eq!(
+        ok("machineState", "HOT_WATER,0"),
+        C::StartHotWater { tapped_ms: 0 }
+    );
     assert_eq!(ok("machineState", "IDLE"), C::Stop);
     assert_eq!(ok("machineState", "SLEEP"), C::Sleep);
     assert_eq!(ok("machineState", "STEAM_RINSE"), C::StartSteamRinse);
-    assert_eq!(encode_command(&C::Wake), w("machineState", "IDLE"));
-    assert_eq!(encode_command(&C::StartShot), w("startShot", ""));
-    for bad in ["", "espresso", "SCHEDULED_IDLE", "REFILL"] {
+    // A Wake is its own verb, never Stop's, both ways (#1301).
+    assert_eq!(encode_command(&C::Stop), w("machineState", "IDLE"));
+    assert_eq!(encode_command(&C::Wake), w("wake", ""));
+    assert_eq!(ok("wake", ""), C::Wake);
+    assert_eq!(
+        encode_command(&C::StartShot { tapped_ms: 7 }),
+        w("startShot", "7")
+    );
+    assert_eq!(
+        encode_command(&C::StartSteam {
+            tapped_ms: u64::MAX
+        }),
+        w("machineState", &format!("STEAM,{}", u64::MAX))
+    );
+    // X61: a start says when it was tapped. An older build's, without, is
+    // refused with words its user can act on; nothing else takes a time.
+    let update = "Update Crema on this device to start the machine from it";
+    assert_eq!(refused("machineState", "STEAM"), update);
+    assert_eq!(refused("machineState", "HOT_WATER"), update);
+    assert_eq!(refused("startShot", ""), update);
+    for bad in [
+        "",
+        "espresso",
+        "ESPRESSO",
+        "ESPRESSO,1",
+        "SCHEDULED_IDLE",
+        "REFILL",
+        "IDLE,1",
+        "WAKE",
+        "FLUSH,1",
+        "STEAM,",
+        "STEAM,-1",
+        "STEAM, 1",
+        "STEAM,1,2",
+        "STEAM,18446744073709551616",
+        "HOT_WATER,1x",
+    ] {
         refused("machineState", bad);
     }
     assert_eq!(
@@ -169,26 +210,37 @@ fn quick_save() {
         ok("quickSave", ""),
         C::QuickSave {
             copy_name: None,
-            as_new: false
+            as_new: false,
+            to_profile: false,
+        }
+    );
+    assert_eq!(
+        ok("quickSave", "profile"),
+        C::QuickSave {
+            copy_name: None,
+            as_new: false,
+            to_profile: true,
         }
     );
     assert_eq!(
         ok("quickSave", "copy:Blooming 2"),
         C::QuickSave {
             copy_name: s("Blooming 2"),
-            as_new: false
+            as_new: false,
+            to_profile: true,
         }
     );
     assert_eq!(
         ok("quickSave", "new:Blooming 2"),
         C::QuickSave {
             copy_name: s("Blooming 2"),
-            as_new: true
+            as_new: true,
+            to_profile: true,
         }
     );
     assert_eq!(
         refused("quickSave", "x"),
-        "quickSave takes nothing, copy:<name> or new:<name>"
+        "quickSave takes nothing, profile, copy:<name> or new:<name>"
     );
     assert_eq!(refused("quickSave", "new: "), "a copy needs a name");
     assert_eq!(
@@ -198,7 +250,8 @@ fn quick_save() {
     assert_eq!(
         refusal(&C::QuickSave {
             copy_name: None,
-            as_new: true
+            as_new: true,
+            to_profile: true,
         })
         .as_deref(),
         Some("Save as new needs a name")
@@ -304,12 +357,15 @@ fn flags_ids_and_no_argument_verbs() {
     assert_eq!(refused("setActiveRecipe", "a\nb"), "malformed id");
     assert_eq!(ok("setActiveBean", ""), C::SetActiveBean { id: None });
     assert_eq!(refused("setActiveBean", "a\u{0}b"), "malformed id");
-    for v in [
-        "startShot",
-        "cancelMaintenance",
-        "tareScale",
-        "tareDoseScale",
-    ] {
+    assert_eq!(ok("startShot", "0"), C::StartShot { tapped_ms: 0 });
+    for bad in ["x", "-1", " 1", "1.5", "123456789012345678901"] {
+        assert_eq!(
+            refused("startShot", bad),
+            "startShot takes <tapped ms>",
+            "{bad:?}"
+        );
+    }
+    for v in ["wake", "cancelMaintenance", "tareScale", "tareDoseScale"] {
         ok(v, "");
         assert_eq!(refused(v, "x"), format!("{v} takes no arguments"));
     }
@@ -343,6 +399,9 @@ fn unknown_and_retired_methods() {
         "setQcFlushTemp",
         "quickAdjustBrew",
         "resetBrew",
+        "Wake",
+        "wakeUp",
+        "stop",
     ] {
         assert_eq!(refused(m, "30.0"), format!("unknown relayed control: {m}"));
     }
@@ -436,6 +495,56 @@ fn a_recipe_tap_names_its_run_its_step_and_its_time() {
         .as_deref(),
         Some("malformed id")
     );
+}
+
+#[test]
+fn a_steam_steps_value_travels_in_whole_grams_or_seconds() {
+    for (word, set) in [
+        ("150g", Some(SteamStepSet::MilkG(150))),
+        ("25s", Some(SteamStepSet::SteamS(25))),
+        ("reset", None),
+    ] {
+        let cmd = C::SetSteamStep {
+            tap: tap("run:r", "s_a", 42),
+            set,
+        };
+        let args = format!("run:r,s_a,{word},42");
+        assert_eq!(ok("setSteamStep", &args), cmd);
+        assert_eq!(encode_command(&cmd), w("setSteamStep", &args));
+    }
+    for bad in [
+        "", "150", "g", "s", "1.5g", "-1s", "+1s", "1e2g", "150G", "65536g", "150g,",
+    ] {
+        assert_eq!(
+            refused("setSteamStep", &format!("run:r,s_a,{bad},42")),
+            "setSteamStep takes <run>,<step>,<grams>g|<seconds>s|reset,<tapped ms>",
+            "{bad:?}"
+        );
+    }
+}
+
+#[test]
+fn a_container_pick_names_its_scale() {
+    use de1_domain::ScaleRole::{Cup, Dose};
+    for (role, name) in [(Cup, "cup"), (Dose, "dose")] {
+        for (id, arg) in [(None, ""), (Some("container:a,b"), "container:a,b")] {
+            let cmd = C::PickContainer {
+                role,
+                id: id.map(str::to_owned),
+            };
+            let args = format!("{name},{arg}");
+            assert_eq!(ok("pickContainer", &args), cmd);
+            assert_eq!(encode_command(&cmd), w("pickContainer", &args));
+        }
+    }
+    for bad in ["", "cup", "Cup,", "steam,container:a", ",container:a"] {
+        assert_eq!(
+            refused("pickContainer", bad),
+            "pickContainer takes <cup|dose>,<container id or nothing>",
+            "{bad:?}"
+        );
+    }
+    assert_eq!(refused("pickContainer", "cup,a\nb"), "malformed id");
 }
 
 #[test]

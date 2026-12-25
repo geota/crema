@@ -11,6 +11,8 @@
 //!   unless the app asked for that sleep (the power button, the schedule) or
 //!   a firmware flash holds the display. The first report after connect does
 //!   not (Decenza's startup grace).
+//! - **A recipe run in progress holds it off (#1400):** no sleep raises it, and
+//!   the shell takes a showing one down when `RunHolds::saver` comes on.
 //! - **Dismiss on wake:** the machine waking while the saver shows dismisses
 //!   it, unless the schedule woke it (no one is at the machine).
 //! - **Dismiss on a shot or flow:** a shot, steam, hot water or a flush
@@ -120,13 +122,15 @@ impl SaverPresence {
 
     /// A machine state report: `prev` is the state shown until now (`None`
     /// before the first report on this link). `flash_holds` is a firmware
-    /// flash's own Sleep; `saver_showing` whether the saver is up.
+    /// flash's own Sleep, `run_holds` a recipe run in progress
+    /// (`RunHolds::saver`); `saver_showing` whether the saver is up.
     pub fn machine_state(
         &mut self,
         prev: Option<MachineState>,
         next: MachineState,
         now_ms: u64,
         flash_holds: bool,
+        run_holds: bool,
         saver_showing: bool,
     ) -> SaverChange {
         let asleep = is_asleep(Some(next));
@@ -142,7 +146,7 @@ impl SaverPresence {
             // Spent only on a real awake to asleep transition: an unrelated
             // report between the write and the sleep keeps it.
             let asked = fresh(self.app_sleep_at.take(), now_ms);
-            if !asked {
+            if !asked && !run_holds {
                 return SaverChange::Raise;
             }
         } else if !asleep && saver_showing {
@@ -323,12 +327,12 @@ mod tests {
     fn an_external_sleep_raises_the_saver() {
         let mut p = SaverPresence::new();
         assert_eq!(
-            p.machine_state(Some(Idle), GoingToSleep, T, false, false),
+            p.machine_state(Some(Idle), GoingToSleep, T, false, false, false),
             SaverChange::Raise
         );
         let mut p = SaverPresence::new();
         assert_eq!(
-            p.machine_state(Some(Idle), Sleep, T, false, false),
+            p.machine_state(Some(Idle), Sleep, T, false, false, false),
             SaverChange::Raise
         );
     }
@@ -338,7 +342,7 @@ mod tests {
         let mut p = SaverPresence::new();
         p.idle_sleep_sent(T);
         assert_eq!(
-            p.machine_state(Some(Idle), Sleep, T + 2_000, false, false),
+            p.machine_state(Some(Idle), Sleep, T + 2_000, false, false, false),
             SaverChange::Raise
         );
         assert!(p.sleep_is_idle_timers());
@@ -349,12 +353,38 @@ mod tests {
         let mut p = SaverPresence::new();
         p.app_sleep_requested(T);
         assert_eq!(
-            p.machine_state(Some(Idle), GoingToSleep, T + 1, false, false),
+            p.machine_state(Some(Idle), GoingToSleep, T + 1, false, false, false),
             SaverChange::Keep
         );
         // Spent: the next external sleep raises.
         assert_eq!(
-            p.machine_state(Some(Idle), Sleep, T + 2, false, false),
+            p.machine_state(Some(Idle), Sleep, T + 2, false, false, false),
+            SaverChange::Raise
+        );
+    }
+
+    #[test]
+    fn no_sleep_raises_it_over_a_recipe_run() {
+        let mut p = SaverPresence::new();
+        assert_eq!(
+            p.machine_state(Some(Idle), Sleep, T, false, true, false),
+            SaverChange::Keep
+        );
+        // Still the idle timer's sleep, for a tap on a later saver.
+        p.machine_state(Some(Sleep), Idle, T + 1, false, true, false);
+        p.idle_sleep_sent(T + 2);
+        assert_eq!(
+            p.machine_state(Some(Idle), GoingToSleep, T + 3, false, true, false),
+            SaverChange::Keep
+        );
+        assert!(p.sleep_is_idle_timers());
+        // An app's own sleep during the run is spent on it, not on the next.
+        p.machine_state(Some(Sleep), Idle, T + 4, false, true, false);
+        p.app_sleep_requested(T + 5);
+        p.machine_state(Some(Idle), Sleep, T + 6, false, true, false);
+        p.machine_state(Some(Sleep), Idle, T + 7, false, false, false);
+        assert_eq!(
+            p.machine_state(Some(Idle), Sleep, T + 8, false, false, false),
             SaverChange::Raise
         );
     }
@@ -365,14 +395,14 @@ mod tests {
         p.app_sleep_requested(T);
         let late = T + SAVER_ATTRIBUTION_WINDOW_MS;
         assert_eq!(
-            p.machine_state(Some(Idle), Sleep, late, false, false),
+            p.machine_state(Some(Idle), Sleep, late, false, false, false),
             SaverChange::Raise
         );
         let mut p = SaverPresence::new();
         p.app_sleep_requested(T);
         let just_in = T + SAVER_ATTRIBUTION_WINDOW_MS - 1;
         assert_eq!(
-            p.machine_state(Some(Idle), Sleep, just_in, false, false),
+            p.machine_state(Some(Idle), Sleep, just_in, false, false, false),
             SaverChange::Keep
         );
     }
@@ -382,11 +412,11 @@ mod tests {
         let mut p = SaverPresence::new();
         p.app_sleep_requested(T);
         assert_eq!(
-            p.machine_state(Some(Idle), Idle, T + 1, false, false),
+            p.machine_state(Some(Idle), Idle, T + 1, false, false, false),
             SaverChange::Keep
         );
         assert_eq!(
-            p.machine_state(Some(Idle), GoingToSleep, T + 2, false, false),
+            p.machine_state(Some(Idle), GoingToSleep, T + 2, false, false, false),
             SaverChange::Keep
         );
     }
@@ -395,7 +425,7 @@ mod tests {
     fn the_first_report_after_connect_does_not_even_asleep() {
         let mut p = SaverPresence::new();
         assert_eq!(
-            p.machine_state(None, Sleep, T, false, false),
+            p.machine_state(None, Sleep, T, false, false, false),
             SaverChange::Keep
         );
     }
@@ -404,15 +434,15 @@ mod tests {
     fn restating_a_sleep_or_waking_does_not_raise() {
         let mut p = SaverPresence::new();
         assert_eq!(
-            p.machine_state(Some(GoingToSleep), Sleep, T, false, false),
+            p.machine_state(Some(GoingToSleep), Sleep, T, false, false, false),
             SaverChange::Keep
         );
         assert_eq!(
-            p.machine_state(Some(Sleep), Sleep, T, false, false),
+            p.machine_state(Some(Sleep), Sleep, T, false, false, false),
             SaverChange::Keep
         );
         assert_eq!(
-            p.machine_state(Some(Idle), Espresso, T, false, false),
+            p.machine_state(Some(Idle), Espresso, T, false, false, false),
             SaverChange::Keep
         );
     }
@@ -422,15 +452,15 @@ mod tests {
         let mut p = SaverPresence::new();
         p.app_sleep_requested(T);
         assert_eq!(
-            p.machine_state(Some(Idle), Sleep, T + 1, true, false),
+            p.machine_state(Some(Idle), Sleep, T + 1, true, false, false),
             SaverChange::Keep
         );
         assert_eq!(
-            p.machine_state(Some(Sleep), Idle, T + 2, false, false),
+            p.machine_state(Some(Sleep), Idle, T + 2, false, false, false),
             SaverChange::Keep
         );
         assert_eq!(
-            p.machine_state(Some(Idle), Sleep, T + 3, false, false),
+            p.machine_state(Some(Idle), Sleep, T + 3, false, false, false),
             SaverChange::Keep
         );
     }
@@ -439,16 +469,16 @@ mod tests {
     fn waking_by_hand_dismisses_a_showing_saver() {
         let mut p = SaverPresence::new();
         assert_eq!(
-            p.machine_state(Some(Sleep), Idle, T, false, true),
+            p.machine_state(Some(Sleep), Idle, T, false, false, true),
             SaverChange::Dismiss
         );
         assert_eq!(
-            p.machine_state(Some(GoingToSleep), Idle, T, false, true),
+            p.machine_state(Some(GoingToSleep), Idle, T, false, false, true),
             SaverChange::Dismiss
         );
         // Nothing to dismiss.
         assert_eq!(
-            p.machine_state(Some(Sleep), Idle, T, false, false),
+            p.machine_state(Some(Sleep), Idle, T, false, false, false),
             SaverChange::Keep
         );
     }
@@ -458,7 +488,7 @@ mod tests {
         use MachineState::{Espresso, HotWater, HotWaterRinse, Steam};
         for flow in [Espresso, Steam, HotWater, HotWaterRinse] {
             let mut p = SaverPresence::new();
-            let mut at = |prev, showing| p.machine_state(prev, flow, T, false, showing);
+            let mut at = |prev, showing| p.machine_state(prev, flow, T, false, false, showing);
             assert_eq!(at(Some(Idle), true), SaverChange::Dismiss, "{flow:?}");
             // One already running as the link comes up.
             assert_eq!(at(None, true), SaverChange::Dismiss, "{flow:?}");
@@ -467,13 +497,13 @@ mod tests {
             assert_eq!(at(Some(flow), true), SaverChange::Keep, "{flow:?}");
             // Its end isn't someone at the machine.
             assert_eq!(
-                p.machine_state(Some(flow), Idle, T, false, true),
+                p.machine_state(Some(flow), Idle, T, false, false, true),
                 SaverChange::Keep
             );
             // Straight from the schedule's wake, which alone would keep it up.
             p.schedule_woke(T);
             assert_eq!(
-                p.machine_state(Some(Sleep), flow, T, false, true),
+                p.machine_state(Some(Sleep), flow, T, false, false, true),
                 SaverChange::Dismiss
             );
         }
@@ -484,18 +514,18 @@ mod tests {
         let mut p = SaverPresence::new();
         p.schedule_woke(T);
         assert_eq!(
-            p.machine_state(Some(Sleep), Idle, T + 5, false, true),
+            p.machine_state(Some(Sleep), Idle, T + 5, false, false, true),
             SaverChange::Keep
         );
         assert_eq!(
-            p.machine_state(Some(Sleep), Idle, T + 6, false, true),
+            p.machine_state(Some(Sleep), Idle, T + 6, false, false, true),
             SaverChange::Dismiss
         );
         let mut p = SaverPresence::new();
         p.schedule_woke(T);
         let late = T + SAVER_ATTRIBUTION_WINDOW_MS;
         assert_eq!(
-            p.machine_state(Some(Sleep), Idle, late, false, true),
+            p.machine_state(Some(Sleep), Idle, late, false, false, true),
             SaverChange::Dismiss
         );
     }
@@ -504,10 +534,10 @@ mod tests {
     fn a_tap_wakes_only_the_idle_timers_sleep() {
         let mut p = SaverPresence::new();
         p.idle_sleep_sent(T);
-        p.machine_state(Some(Idle), GoingToSleep, T + 1_000, false, false);
+        p.machine_state(Some(Idle), GoingToSleep, T + 1_000, false, false, false);
         // Still going to sleep: not yet.
         assert!(!p.tap_wakes(true, true, Some(GoingToSleep)));
-        p.machine_state(Some(GoingToSleep), Sleep, T + 3_000, false, true);
+        p.machine_state(Some(GoingToSleep), Sleep, T + 3_000, false, false, true);
         assert!(p.tap_wakes(true, true, Some(Sleep)));
         assert!(!p.tap_wakes(false, true, Some(Sleep)), "the setting off");
         assert!(!p.tap_wakes(true, false, Some(Sleep)), "no link");
@@ -519,16 +549,16 @@ mod tests {
     fn a_sleep_someone_chose_stays_asleep_on_a_tap() {
         // A GHC tap: no mark.
         let mut p = SaverPresence::new();
-        p.machine_state(Some(Idle), Sleep, T, false, false);
+        p.machine_state(Some(Idle), Sleep, T, false, false, false);
         assert!(!p.tap_wakes(true, true, Some(Sleep)));
         // The power button.
         let mut p = SaverPresence::new();
         p.app_sleep_requested(T);
-        p.machine_state(Some(Idle), Sleep, T + 1, false, false);
+        p.machine_state(Some(Idle), Sleep, T + 1, false, false, false);
         assert!(!p.tap_wakes(true, true, Some(Sleep)));
         // Asleep at connect.
         let mut p = SaverPresence::new();
-        p.machine_state(None, Sleep, T, false, false);
+        p.machine_state(None, Sleep, T, false, false, false);
         assert!(!p.tap_wakes(true, true, Some(Sleep)));
     }
 
@@ -543,21 +573,22 @@ mod tests {
             T + SAVER_ATTRIBUTION_WINDOW_MS,
             false,
             false,
+            false,
         );
         assert!(!p.tap_wakes(true, true, Some(Sleep)));
         // A clock that went backwards.
         let mut p = SaverPresence::new();
         p.idle_sleep_sent(T);
-        p.machine_state(Some(Idle), Sleep, T - 1, false, false);
+        p.machine_state(Some(Idle), Sleep, T - 1, false, false, false);
         assert!(!p.tap_wakes(true, true, Some(Sleep)));
         // Spent: woken, then a GHC sleep moments later is not the timer's.
         let mut p = SaverPresence::new();
         p.idle_sleep_sent(T);
-        p.machine_state(Some(Idle), Sleep, T + 1, false, false);
+        p.machine_state(Some(Idle), Sleep, T + 1, false, false, false);
         assert!(p.tap_wakes(true, true, Some(Sleep)));
-        p.machine_state(Some(Sleep), Idle, T + 2, false, false);
+        p.machine_state(Some(Sleep), Idle, T + 2, false, false, false);
         assert!(!p.tap_wakes(true, true, Some(Sleep)));
-        p.machine_state(Some(Idle), Sleep, T + 3, false, false);
+        p.machine_state(Some(Idle), Sleep, T + 3, false, false, false);
         assert!(!p.tap_wakes(true, true, Some(Sleep)));
     }
 

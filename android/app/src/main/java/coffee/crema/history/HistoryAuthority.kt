@@ -2,12 +2,10 @@ package coffee.crema.history
 
 import coffee.crema.core.BrewSeries
 import coffee.crema.core.HistoryChangeSet
-import coffee.crema.core.HistoryHeavy
 import coffee.crema.core.HistoryLive
 import coffee.crema.core.HistoryRole
 import coffee.crema.core.HistoryRowIn
 import coffee.crema.core.HistoryWritten
-import coffee.crema.core.ShotSummary
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -24,8 +22,11 @@ import kotlin.concurrent.withLock
  * - **Every write takes the source's lock** ([SqliteHistorySource.lock],
  *   REVIEW-466 note 3), inside `HistoryStore.lock`, so a walk's release of
  *   its held rows never interleaves with a write.
- * - **A row and its heavy parts** go in one transaction, the row first, and
- *   a part the row doesn't carry keeps the stored one (M10).
+ * - **Every row in the core's shape** (#1262, X67), whole, its curve,
+ *   profile and brew series in it ([write], [coreRowJson]): a part a write
+ *   doesn't carry keeps the stored one (M10, the backfill rule), and a row
+ *   stored already is patched field by field. Each row is checked before it
+ *   goes and read back after.
  * - **Deletes** go through the source ([SqliteHistorySource.delete]): rows
  *   first, then their series, and while a walk is open a row of its set is
  *   held, its series kept until the walk ends (S6).
@@ -36,9 +37,9 @@ internal class HistoryAuthority(
     val db: HistoryDbBridge,
     val source: SqliteHistorySource,
     private val tables: HistoryTables,
+    /** `shot-series/`: a row this file holds still in the flat shape has its curve there. */
+    private val series: SeriesFiles,
 ) {
-    init { rememberSource(db, source) }
-
     private var sent = 0L
     private val noticeFlow = MutableSharedFlow<IndexNotice>(extraBufferCapacity = 256, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
@@ -82,25 +83,71 @@ internal class HistoryAuthority(
     }
 
     /**
-     * One write of rows and their heavy parts, in one transaction. Throws on
-     * failure: nothing of it landed. Rows in [pulled] came from a Visualizer
-     * pull: a new one whose Visualizer id another row holds isn't stored
-     * (N8), and its id comes back.
+     * One shot to write: [shot] whole as far as the writer has it. Its empty
+     * samples, null profile or null brew series keep the stored one (M10, the
+     * backfill rule). [base]: the row to patch instead of the stored one (a
+     * restore's own backup row). [fillProfile]: the profile when neither has
+     * one. [whole]: the row replaces the stored one, its `bagDebit` too, and
+     * moves no bag (a restore's).
      */
-    fun write(rows: List<Pair<StoredShot, ShotSummary>>, profiles: Map<String, JsonObject> = emptyMap(), pulled: Set<String> = emptySet()): HistoryWritten {
-        val ins = rows.map { (shot, summary) ->
-            HistoryRowIn(
-                rowJson = tables.rowJson(shot, summary),
-                heavy = HistoryHeavy(tables.profileJson(shot) ?: profiles[shot.id]?.toString(), tables.brewSeriesJson(shot)),
-                pulled = shot.id in pulled,
-            )
+    class Write(val shot: StoredShot, val base: JsonObject? = null, val fillProfile: JsonObject? = null, val whole: Boolean = false)
+
+    /** What a [write] landed: the core's answer, each row as stored now, and the rows whose profile the core can't read, so went without it. */
+    class Written(val written: HistoryWritten, val rows: Map<String, DbRow>, val profileless: List<String>)
+
+    /**
+     * One write of [writes] in the core's shape, in one transaction (#1262).
+     * Each row is checked by decoding it before it goes, and read back after.
+     * Throws on failure: nothing of it landed, or (a read-back that differs)
+     * what landed is named. Rows in [pulled] came from a Visualizer pull: a
+     * new one whose Visualizer id another row holds isn't stored (N8), and
+     * its id comes back. A row that takes from its bag ([DebitNow]) does so
+     * in the same transaction (X70); what the store recorded for it is in the
+     * rows that come back. All of [writes] are whole, or none is.
+     */
+    fun write(writes: List<Write>, pulled: Set<String> = emptySet()): Written = source.lock.withLock {
+        val ids = writes.map { it.shot.id }
+        val here = db.now { it.get(ids) }.associate { it.id to parseRow(it.rowJson) }
+        val flat = here.filterValues { !isNativeRow(it) }.keys.toList()
+        val flatHeavy = if (flat.isEmpty()) emptyMap() else db.now { it.heavy(flat) }.associateBy { it.id }
+        val profileless = ArrayList<String>()
+        val targets = LinkedHashMap<String, StoredShot>()
+        val ins = writes.map { w ->
+            val id = w.shot.id
+            val stored = here[id]
+            val before = stored?.let { storedWhole(tables, series, id, it, flatHeavy[id]) }
+            // What the row takes goes with it, and is no part of the row.
+            val target = keepingStored(w.shot, before, w.fillProfile).copy(debitNow = null)
+            // A recipe shot takes only its annotations and sync ids (#1034), unless a restore writes the backup's row whole.
+            if (w.base == null && before != null && isRecipeRun(before.run)) {
+                recipeFactChange(before, target)?.let { throw CoreRowRefused("A recipe shot's recorded facts can't be edited: $it") }
+            }
+            // Nor does a restore's own row bring one: only this app says what takes.
+            val base = w.base?.let { if (DebitNow.FIELD in it) JsonObject(it - DebitNow.FIELD) else it }
+            val row = coreRow(tables, base ?: stored?.takeIf { isNativeRow(it) }, target)
+            if (row.profileLeft) profileless += id
+            targets[id] = row.target
+            val take = w.shot.debitNow?.takeUnless { w.whole }
+            val raw = if (take == null) row.raw else JsonObject(parseRow(row.raw) + (DebitNow.FIELD to take.toJson())).toString()
+            HistoryRowIn(rowJson = raw, heavy = null, pulled = id in pulled)
         }
-        val written = source.lock.withLock {
-            source.requireOrdinaryRows(rows.map { it.first.id })
-            db.now { it.upsert(ins) }
+        val written = db.now { if (writes.any { w -> w.whole }) it.restoreBatch(ins) else it.upsert(ins) }
+        // Only the store writes a row's `bagDebit`: where it isn't the one sent, it says so.
+        val debits = written.bags.debits.associate { it.shotId to it.bagDebit }
+        val dups = written.duplicates.mapTo(HashSet()) { it.id }
+        afterUpsert(db, ids)
+        // Read back: the row as stored now. The core may relink its run, so that one field may move.
+        val back = db.now { it.get(ids.filterNot { it in dups }) }.associate { it.id to it.rowJson }
+        val rows = LinkedHashMap<String, DbRow>()
+        for ((id, target) in targets) {
+            if (id in dups) continue
+            val raw = checkNotNull(back[id]) { "Shot $id didn't land" }
+            val asked = if (id in debits) target.copy(bagDebitG = debits[id]) else target
+            coreRowMismatch(tables, raw, asked, ignoreRun = true)?.let { error("Shot $id landed differently: $it") }
+            rows[id] = tables.decodeRow(raw)
         }
         send(written.change)
-        return written
+        Written(written, rows, profileless)
     }
 
     /** The live libraries (SPEC §5, §6): derived data the coffee scope, effective tags and method labels read. */
@@ -130,33 +177,13 @@ internal class HistoryAuthority(
          * fail into stage 2's journal rather than refusing the new store.
          */
         private val HELD = HashMap<String, HistoryDbBridge>()
-        private val SOURCES = HashMap<String, Pair<HistoryDbBridge, SqliteHistorySource>>()
 
-        private fun rememberSource(db: HistoryDbBridge, source: SqliteHistorySource) = synchronized(HELD) {
-            if (HELD[db.path] === db) SOURCES[db.path] = db to source
-        }
-
-        /** Check while the holding lock prevents a concurrent authority takeover.
-         * The new bridge is available even before its source has been installed. */
-        internal fun requireCurrentOrdinary(path: String, ids: Collection<String>): Boolean = synchronized(HELD) {
-            val db = HELD[path]?.takeUnless { it.isClosed } ?: return@synchronized false
-            val source = SOURCES[path]?.takeIf { it.first === db }?.second
-            if (source != null) source.requireOrdinaryRows(ids)
-            else {
-                check(db.now { it.get(ids.distinct()) }.none { isNativeRow(it.rowJson) }) {
-                    "Native recipe history is read-only in this build"
-                }
-                check(db.now { it.syncProjection() }.rows.none { it.held && it.id in ids }) {
-                    "Cannot verify a held history row during authority takeover"
-                }
-            }
-            true
-        }
+        /** Test seam: runs between a [write]'s upsert and its read-back, with the file and the ids written; may change what landed, or throw. */
+        @Volatile internal var afterUpsert: (HistoryDbBridge, List<String>) -> Unit = { _, _ -> }
 
         /** Opens [file] as the truth, taking it over from another store in this process. */
         fun openTakingOver(file: File): HistoryDbBridge = synchronized(HELD) {
             val key = file.absolutePath
-            SOURCES.remove(key)
             HELD.remove(key)?.let { old -> runCatching { old.now { it.closeAll() } } }
             HistoryDbBridge.openNow(file, HistoryDbBridge.options(HistoryRole.AUTHORITY)).also { HELD[key] = it }
         }
@@ -164,19 +191,23 @@ internal class HistoryAuthority(
         /** [db], opened elsewhere (the flip's copy), is this process's holder of [file]. */
         fun hold(file: File, db: HistoryDbBridge) = synchronized(HELD) {
             val key = file.absolutePath
-            if (HELD[key] !== db) SOURCES.remove(key)
             HELD.remove(key)?.takeIf { it !== db }?.let { old -> runCatching { old.now { it.closeAll() } } }
             HELD[key] = db
         }
 
         private fun release(db: HistoryDbBridge) = synchronized(HELD) {
             HELD.entries.removeAll { it.value === db }
-            SOURCES.entries.removeAll { it.value.first === db }
+        }
+
+        /** [db] is no longer this process's holder of its file: closed (the row upgrade's old copy, #1262). */
+        fun closeHeld(db: HistoryDbBridge) {
+            release(db)
+            runCatching { db.now { it.closeAll() } }
         }
 
         /** Erase (S11): every truth file this process holds, closed under the core's lock, before anything goes. */
         fun closeEveryHeld() {
-            val all = synchronized(HELD) { HELD.values.toList().also { HELD.clear(); SOURCES.clear() } }
+            val all = synchronized(HELD) { HELD.values.toList().also { HELD.clear() } }
             for (b in all) runCatching { b.now { it.closeAll() } }
         }
     }

@@ -30,19 +30,25 @@ const asleep: SaverMachine = {
 describe('the saver and the machine', () => {
 	it('a sleep nobody in the app asked for raises it; waking by hand hides it', () => {
 		const { saver } = rig();
-		expect(saver.machineState(MachineState.Idle, MachineState.Sleep, false)).toBe(SaverChange.Raise);
+		expect(saver.machineState(MachineState.Idle, MachineState.Sleep, false, false)).toBe(SaverChange.Raise);
 		expect(saver.visible).toBe(true);
-		expect(saver.machineState(MachineState.Sleep, MachineState.Idle, false)).toBe(SaverChange.Dismiss);
+		expect(saver.machineState(MachineState.Sleep, MachineState.Idle, false, false)).toBe(SaverChange.Dismiss);
 		expect(saver.visible).toBe(false);
 	});
 
 	it("the power button's sleep, a connect to a sleeping DE1 and a flash don't raise it", () => {
 		const { saver } = rig();
 		saver.appSleepRequested();
-		expect(saver.machineState(MachineState.Idle, MachineState.GoingToSleep, false)).toBe(SaverChange.Keep);
+		expect(saver.machineState(MachineState.Idle, MachineState.GoingToSleep, false, false)).toBe(SaverChange.Keep);
 		expect(saver.visible).toBe(false);
-		expect(saver.machineState(null, MachineState.Sleep, false)).toBe(SaverChange.Keep);
-		expect(saver.machineState(MachineState.Idle, MachineState.Sleep, true)).toBe(SaverChange.Keep);
+		expect(saver.machineState(null, MachineState.Sleep, false, false)).toBe(SaverChange.Keep);
+		expect(saver.machineState(MachineState.Idle, MachineState.Sleep, true, false)).toBe(SaverChange.Keep);
+		expect(saver.visible).toBe(false);
+	});
+
+	it("no sleep raises it during a recipe run", () => {
+		const { saver } = rig();
+		expect(saver.machineState(MachineState.Idle, MachineState.Sleep, false, true)).toBe(SaverChange.Keep);
 		expect(saver.visible).toBe(false);
 	});
 
@@ -54,9 +60,9 @@ describe('the saver and the machine', () => {
 	])('%s begun at the DE1 hides it', (_name, flow) => {
 		const { saver } = rig();
 		saver.show();
-		expect(saver.machineState(MachineState.Idle, flow, false)).toBe(SaverChange.Dismiss);
+		expect(saver.machineState(MachineState.Idle, flow, false, false)).toBe(SaverChange.Dismiss);
 		expect(saver.visible).toBe(false);
-		expect(saver.machineState(flow, MachineState.Idle, false)).toBe(SaverChange.Keep);
+		expect(saver.machineState(flow, MachineState.Idle, false, false)).toBe(SaverChange.Keep);
 		expect(saver.visible).toBe(false);
 	});
 
@@ -64,7 +70,7 @@ describe('the saver and the machine', () => {
 		const { saver } = rig();
 		saver.show();
 		saver.scheduleWoke();
-		expect(saver.machineState(MachineState.Sleep, MachineState.Idle, false)).toBe(SaverChange.Keep);
+		expect(saver.machineState(MachineState.Sleep, MachineState.Idle, false, false)).toBe(SaverChange.Keep);
 		expect(saver.visible).toBe(true);
 	});
 });
@@ -74,7 +80,7 @@ describe('a tap wakes only the idle timer’s sleep (#1077)', () => {
 		const { saver, advance } = rig();
 		saver.idleSleepSent();
 		advance(2_000);
-		saver.machineState(MachineState.Idle, MachineState.Sleep, false);
+		saver.machineState(MachineState.Idle, MachineState.Sleep, false, false);
 		expect(saver.visible).toBe(true);
 		const wake = vi.fn();
 		expect(tapSaver(saver, true, asleep, wake)).toBe(true);
@@ -84,31 +90,31 @@ describe('a tap wakes only the idle timer’s sleep (#1077)', () => {
 
 	it('leaves a sleep someone chose, the setting off, or no link alone', () => {
 		const cases: [string, (s: ScreensaverState) => void, boolean, SaverMachine][] = [
-			['a GHC sleep', (s) => s.machineState(MachineState.Idle, MachineState.Sleep, false), true, asleep],
+			['a GHC sleep', (s) => s.machineState(MachineState.Idle, MachineState.Sleep, false, false), true, asleep],
 			['the power button', (s) => {
 				s.appSleepRequested();
-				s.machineState(MachineState.Idle, MachineState.Sleep, false);
+				s.machineState(MachineState.Idle, MachineState.Sleep, false, false);
 				s.show();
 			}, true, asleep],
 			['the schedule', (s) => {
 				s.appSleepRequested();
-				s.machineState(MachineState.Idle, MachineState.Sleep, false);
+				s.machineState(MachineState.Idle, MachineState.Sleep, false, false);
 				s.show();
 			}, true, asleep],
 			['setting off', (s) => {
 				s.idleSleepSent();
-				s.machineState(MachineState.Idle, MachineState.Sleep, false);
+				s.machineState(MachineState.Idle, MachineState.Sleep, false, false);
 			}, false, asleep],
 			['no link', (s) => {
 				s.idleSleepSent();
-				s.machineState(MachineState.Idle, MachineState.Sleep, false);
+				s.machineState(MachineState.Idle, MachineState.Sleep, false, false);
 			}, true, { ...asleep, de1State: 'reconnecting' }],
 			['still going to sleep', (s) => {
 				s.idleSleepSent();
-				s.machineState(MachineState.Idle, MachineState.GoingToSleep, false);
+				s.machineState(MachineState.Idle, MachineState.GoingToSleep, false, false);
 			}, true, { ...asleep, machineStateName: MachineState.GoingToSleep }],
 			['asleep at connect', (s) => {
-				s.machineState(null, MachineState.Sleep, false);
+				s.machineState(null, MachineState.Sleep, false, false);
 				s.show();
 			}, true, asleep]
 		];
@@ -127,7 +133,7 @@ describe('a tap wakes only the idle timer’s sleep (#1077)', () => {
 		const { saver, advance } = rig();
 		saver.idleSleepSent();
 		advance(15_000);
-		saver.machineState(MachineState.Idle, MachineState.Sleep, false);
+		saver.machineState(MachineState.Idle, MachineState.Sleep, false, false);
 		const wake = vi.fn();
 		tapSaver(saver, true, asleep, wake);
 		expect(wake).not.toHaveBeenCalled();
@@ -136,7 +142,7 @@ describe('a tap wakes only the idle timer’s sleep (#1077)', () => {
 	it('the saver going away without a tap never wakes; only one tap counts', () => {
 		const { saver } = rig();
 		saver.idleSleepSent();
-		saver.machineState(MachineState.Idle, MachineState.Sleep, false);
+		saver.machineState(MachineState.Idle, MachineState.Sleep, false, false);
 		// Leaving the app, a busy run, anything but a tap.
 		saver.hide();
 		const wake = vi.fn();

@@ -57,7 +57,7 @@ import { CHANGES_CHANNEL, OWNER_LOCK, RPC_CHANNEL, TAB_LOCK_PREFIX } from './nam
 import type { IndexSyncLike, P3Source, SyncDeps } from './index-sync.js';
 import { runFlip, type FlipArgs, type FlipCapture, type FlipOutcome } from './flip.js';
 import { lateRows, type LateImport } from './late.js';
-import { RECIPE_CAPTURE_LOCK, recipeBacklog } from './recipe-capture.js';
+import { RECIPE_CAPTURE_LOCK, recipeBacklog, recipeCommitRows } from './recipe-capture.js';
 import { dbFileName, doneRecordText, generationOf, parseDoneRecord } from './marker.js';
 import { SNAPSHOT_FILE, SNAPSHOT_PREV_FILE } from './names.js';
 import {
@@ -66,6 +66,8 @@ import {
 	READS,
 	acceptsOwner,
 	type Applied,
+	type BagDebit,
+	type BagMoves,
 	type ChangeSet,
 	type Drained,
 	type JournalEntry,
@@ -76,8 +78,10 @@ import {
 	type Request,
 	type SnapshotFile,
 	type RpcMessage,
+	type SetBags,
 	type Stage,
-	type Target
+	type Target,
+	type Write
 } from './protocol.js';
 
 /** The install's backoff: the first wait, the longest, and how long it keeps trying (SPEC §8). */
@@ -88,6 +92,9 @@ export const INSTALL_BUDGET_MS = 30_000;
 export const PRUNE_AFTER_MS = 24 * 60 * 60 * 1000;
 /** How often an owner prunes. */
 export const PRUNE_EVERY_MS = 6 * 60 * 60 * 1000;
+
+/** `rpc_applied`'s name for the owner's own bag changes. No tab's, so never pruned. */
+const OWN_WRITES = 'bags';
 
 /** An index that failed for good is opened again after this. */
 export const REOPEN_WAIT_MS = 1_000;
@@ -139,7 +146,7 @@ export interface WorkerScope {
 }
 
 export interface OwnerDeps {
-	/** The outstanding recipe RPC identity must not be pruned before acknowledgement. */
+	/** An older version's recipe journal: ordinary writes wait for it. */
 	recipeJournal?(): Promise<import('./recipe-capture.js').RecipeJournalItem | null>;
 	/** The local capture inbox: with the journal, the one writer fence (#1040 review 2). */
 	recipeInbox?(): Promise<readonly unknown[]>;
@@ -616,8 +623,7 @@ class Owner {
 		try {
 			const q = await this.#d.locks.query();
 			const held = new Set((q.held ?? []).map((l) => l.name ?? ''));
-			const pendingRecipeTab = (await this.#d.recipeJournal?.())?.tab;
-			const gone = [...this.#seen].filter((tab) => tab !== pendingRecipeTab && !held.has(TAB_LOCK_PREFIX + tab));
+			const gone = [...this.#seen].filter((tab) => !held.has(TAB_LOCK_PREFIX + tab));
 			if (gone.length === 0) return;
 			await db.call('pruneTabs', { gone, beforeMs: this.#now() - PRUNE_AFTER_MS });
 		} catch {
@@ -677,8 +683,8 @@ class Owner {
 
 	/** Ordinary mutations share the recipe writer gate. Never queue for its
 	 * lock on the owner queue: the exclusive holder still needs our exact
-	 * recipe RPCs to finish and retire the journal. A refused ordinary write
-	 * has not consumed its sequence and follows its existing retry path. */
+	 * recipe RPCs to finish. A refused ordinary write has not consumed its
+	 * sequence and follows its existing retry path. */
 	async #withOrdinaryWriter(work: () => Promise<unknown>): Promise<unknown> {
 		return this.#d.locks.request(RECIPE_CAPTURE_LOCK, { mode: 'shared', ifAvailable: true }, async (lock) => {
 			if (!lock || await recipeBacklog(async () => (await this.#d.recipeJournal?.()) ?? null, async () => (await this.#d.recipeInbox?.()) ?? [])) {
@@ -786,20 +792,21 @@ class Owner {
 					throw { code: 'otherStage', message: 'the export walk is stage 2’s' };
 				}
 				this.#sameFile(req);
-				if (req.name === 'recipeCaptureAuthority' || req.name === 'recipeCaptureGroupEvidence') await this.#requireRecipeWriter();
-				if (req.name === 'recipeCaptureApply') {
-					const item = req.arg as import('./recipe-capture.js').CaptureItem;
-					await this.#requireRecipeJournal(item);
-					const applied = (await db.call(req.name, item)) as Applied;
-					this.#seen.add(item.tab);
-					if (applied.outcome === 'done') this.#notify(applied.written.change);
-					return applied;
+				if (req.name === 'recipeUnownedRow') return this.#unownedRow(db, (req.arg as { rowJson: string }).rowJson);
+				if (req.name === 'recipeUnownedDebit') {
+					await this.#requireRecipeWriter();
+					return this.#ownWrite(db, { kind: 'addDebit', ...(req.arg as BagDebit) });
 				}
-				if (req.name === 'recipeCaptureGiveBack') await this.#requireRecipeJournal(req.arg as import('./recipe-capture.js').CaptureItem);
-				if (req.name === 'recipeUnownedRow') return this.#unownedRow(db, req.arg as import('./recipe-capture.js').UnownedItem);
-				if (req.name === 'recipeCaptureAckGround' || req.name === 'recipeCaptureEffects') {
-					await this.#requireRecipeJournal((req.arg as { item: import('./recipe-capture.js').CaptureItem }).item);
+				if (req.name === 'recipeEntryTake') return this.#takeEntry(db, req.arg as import('./recipe-capture.js').CaptureCommit);
+				if (req.name === 'setBags') return this.#ownWrite(db, { kind: 'setBags', set: req.arg as SetBags });
+				if (req.name === 'reconcileBags') {
+					const bags = await db.call('reconcileBags', req.arg);
+					// Shots that waited for this can be written now.
+					this.#post({ t: 'drainNow' });
+					return bags;
 				}
+				if (req.name === 'recipeEntryWrite') return this.#recipeEntry(db, req.arg as import('./recipe-capture.js').CaptureCommit);
+				if (req.name === 'recipeCaptureAuthority' || req.name === 'recipeEntryEffects' || req.name === 'recipeEntryAckGround') await this.#requireRecipeWriter();
 				return db.call(req.name, req.arg);
 			case 'drain':
 				if (req.stage !== 2 || this.#stage !== 2) {
@@ -828,36 +835,53 @@ class Owner {
 		}
 	}
 
-	/**
-	 * An unowned shot's exact row, under the journal that froze it: applied
-	 * once as the envelope's own tab and sequence, so a resend after a lost
-	 * reply is `alreadyApplied`, never a second write. Ordinary writes stay
-	 * fenced while the envelope is pending; this is its delivery.
-	 */
-	async #unownedRow(db: EngineDb, item: import('./recipe-capture.js').UnownedItem): Promise<Applied['outcome']> {
-		await this.#requireRecipeJournal(item);
-		const rowJson = item.unowned?.rowJson;
-		if (!item.tab.startsWith('unowned:') || typeof rowJson !== 'string') throw { code: 'refused', message: 'No unowned row to deliver' };
-		if ((JSON.parse(rowJson) as { run?: unknown }).run != null) throw { code: 'refused', message: 'Ordinary row has recipe ownership' };
-		this.#seen.add(item.tab);
-		const applied = (await db.call('apply', { tab: item.tab, seq: item.seq, atMs: item.atMs, write: { kind: 'upsert', rows: [{ rowJson }] } })) as Applied;
-		if (applied.outcome === 'done') this.#notify(applied.written.change);
-		else if (applied.outcome !== 'alreadyApplied') throw { code: 'refused', message: `Unowned row ${applied.outcome}` };
-		// A consumed sequence is not a stored row: the journal retires only
-		// once the row itself is present.
-		else if (!((await db.call('get', [String((JSON.parse(rowJson) as { id?: unknown }).id)])) as unknown[]).length) {
-			throw { code: 'refused', message: 'Unowned row sequence applied but its row is missing' };
-		}
-		return applied.outcome;
+	/** One numbered recipe entry (X66), under the writer's lock. Every tab
+	 * hears of its rows: the store's answer is a verdict, not a change set. */
+	async #recipeEntry(db: EngineDb, commit: import('./recipe-capture.js').CaptureCommit): Promise<unknown> {
+		await this.#requireRecipeWriter();
+		const out = await db.call('recipeEntryWrite', commit);
+		await this.#entryWritten(db, recipeCommitRows(commit));
+		return out;
 	}
 
-	/** Capture mutations/effects are never accepted without the actual journal. */
-	async #requireRecipeJournal(item: import('./recipe-capture.js').RecipeJournalItem): Promise<void> {
+	/** {@link #recipeEntry} where this file holds the bags (X70): the entry takes in its own transaction. */
+	async #takeEntry(db: EngineDb, commit: import('./recipe-capture.js').CaptureCommit): Promise<unknown> {
 		await this.#requireRecipeWriter();
-		const pending = await this.#d.recipeJournal?.();
-		if (!pending || JSON.stringify(pending) !== JSON.stringify(item)) {
-			throw { code: 'refused', message: 'No matching local recipe capture journal' };
-		}
+		const out = (await db.call('recipeEntryTake', commit)) as import('./recipe-capture.js').EntryTaken;
+		if (out.state === 'done') await this.#entryWritten(db, recipeCommitRows(commit));
+		return out;
+	}
+
+	async #entryWritten(db: EngineDb, upserted: string[]): Promise<void> {
+		const kinds = upserted.length ? { set: true, order: 0xff, facet: true, stats: true, text: true, display: true } : {};
+		this.#notify({ seq: Number(await db.call('writeSeq')) || 0, upserted, deleted: [], kinds });
+	}
+
+	/** A bag change that belongs to no tab's queue: a set, or an unowned shot's
+	 * debit. It goes through `apply` under a number of the owner's own. */
+	async #ownWrite(db: EngineDb, write: { kind: 'setBags'; set: SetBags } | ({ kind: 'addDebit' } & BagDebit)): Promise<BagMoves> {
+		const seq = Number(await db.call('appliedSeq', OWN_WRITES)) + 1;
+		const applied = (await db.call('apply', { tab: OWN_WRITES, seq, atMs: this.#now(), write })) as Applied;
+		if (applied.outcome !== 'done') throw { code: 'refused', message: applied.outcome === 'refused' ? applied.reason : applied.outcome };
+		this.#notify(applied.written.change);
+		return applied.written.bags!;
+	}
+
+	/**
+	 * A shot's exact plain row, under the writer's lock: written once, by its
+	 * id, so a resend after a lost reply or a kill changes nothing. Ordinary
+	 * writes stay fenced while its entry waits; this is its delivery. It takes
+	 * from its bag if it says so (X70); the answer is what moved.
+	 */
+	async #unownedRow(db: EngineDb, rowJson: string): Promise<BagMoves> {
+		await this.#requireRecipeWriter();
+		const row = JSON.parse(rowJson) as { id?: unknown; run?: unknown };
+		if (typeof row.id !== 'string' || !row.id) throw { code: 'refused', message: 'No unowned row to deliver' };
+		if (row.run != null) throw { code: 'refused', message: 'Ordinary row has recipe ownership' };
+		if (((await db.call('get', [row.id])) as unknown[]).length) return { bags: [], emptied: [], debits: [] };
+		const written = (await db.call('upsert', [{ rowJson }])) as { change: ChangeSet; bags: BagMoves };
+		this.#notify(written.change);
+		return written.bags;
 	}
 
 	/** The `crema-db` files, by name, from a pool that's installed and not paused. */
@@ -1052,6 +1076,8 @@ class Owner {
 	 *   a seq of its own (`journal:<id>`, 1), so a second drain of the same
 	 *   entry, after a crash between the insert and the key's removal, is
 	 *   `alreadyApplied` and can't bring a deleted shot back.
+	 * - **An entry that takes from a bag** (X70) waits while the library and
+	 *   this file haven't agreed on the bags; the others go on.
 	 */
 	async #drain(db: EngineDb, entries: JournalEntry[]): Promise<Drained> {
 		const out: Drained = { inserted: [], present: [], applied: [], waiting: [], refused: [] };
@@ -1068,13 +1094,16 @@ class Owner {
 			}
 			return alive.has(TAB_LOCK_PREFIX + tab);
 		};
-		const put = async (id: string, tab: string, seq: number, rowJson: string): Promise<Applied['outcome']> => {
-			const a = (await db.call('apply', {
-				tab,
-				seq,
-				atMs: this.#now(),
-				write: { kind: 'upsert', rows: [{ rowJson }] }
-			})) as Applied;
+		const put = async (id: string, tab: string, seq: number, write: Write): Promise<Applied['outcome'] | 'notReady'> => {
+			let a: Applied;
+			try {
+				a = (await db.call('apply', { tab, seq, atMs: this.#now(), write })) as Applied;
+			} catch (e) {
+				if (engineError(e).code !== 'bagsNotReady') throw e;
+				out.waiting.push(id);
+				out.bagsNotReady = true;
+				return 'notReady';
+			}
 			if (a.outcome === 'done') {
 				this.#notify(a.written.change);
 				out.inserted.push(id);
@@ -1085,10 +1114,12 @@ class Owner {
 		for (const e of entries) {
 			let id: string;
 			try {
-				id = String(JSON.parse(e.row).id);
+				id = e.debit ? e.debit.shotId : String(JSON.parse(e.row!).id);
 			} catch {
 				continue;
 			}
+			const write: Write = e.debit ? { kind: 'addDebit', ...e.debit } : { kind: 'upsert', rows: [{ rowJson: e.row! }] };
+			// A shot with a row has paid: the store knows, for a debit too.
 			const have = (await db.call('get', [id])) as unknown[];
 			if (have.length > 0) {
 				out.present.push(id);
@@ -1096,16 +1127,16 @@ class Owner {
 			}
 			if (e.tab && e.wseq) {
 				this.#seen.add(e.tab);
-				const outcome = await put(id, e.tab, e.wseq, e.row);
+				const outcome = await put(id, e.tab, e.wseq, write);
 				if (outcome !== 'gap') continue;
 				if (await tabAlive(e.tab)) {
 					out.waiting.push(id);
 					continue;
 				}
 			}
-			const own = `journal:${id}`;
+			const own = `${e.debit ? 'debit' : 'journal'}:${id}`;
 			this.#seen.add(own);
-			if ((await put(id, own, 1, e.row)) === 'gap') out.waiting.push(id);
+			if ((await put(id, own, 1, write)) === 'gap') out.waiting.push(id);
 		}
 		return out;
 	}

@@ -1,0 +1,55 @@
+{
+  "fn": "saver_places",
+  "cases": [
+    {
+      "name": "A place's position is rounded",
+      "input": "{\"results\": [{\"name\": \"Lisbon\", \"latitude\": 38.71667, \"longitude\": -9.13333, \"country\": \"Portugal\", \"admin1\": \"Lisbon District\", \"postcodes\": [\"1000\"]}]}",
+      "expected": [
+        {
+          "name": "Lisbon",
+          "label": "Lisbon, Portugal",
+          "latitude": 38.72,
+          "longitude": -9.13
+        }
+      ]
+    },
+    {
+      "name": "Two that read the same show their region",
+      "input": "{\"results\": [{\"name\": \"Springfield\", \"latitude\": 39.8, \"longitude\": -89.64, \"country\": \"United States\", \"admin1\": \"Illinois\"}, {\"name\": \"Springfield\", \"latitude\": 37.22, \"longitude\": -93.3, \"country\": \"United States\", \"admin1\": \"Missouri\"}]}",
+      "expected": [
+        {
+          "name": "Springfield",
+          "label": "Springfield, Illinois, United States",
+          "latitude": 39.8,
+          "longitude": -89.64
+        },
+        {
+          "name": "Springfield",
+          "label": "Springfield, Missouri, United States",
+          "latitude": 37.22,
+          "longitude": -93.3
+        }
+      ]
+    },
+    {
+      "name": "No match",
+      "input": "{\"generationtime_ms\": 0.5}",
+      "expected": []
+    },
+    {
+      "name": "An error isn't no match",
+      "input": "{\"error\": true, \"reason\": \"limit\"}",
+      "expected": null
+    },
+    {
+      "name": "A place off the globe or with no name is left out",
+      "input": "{\"results\": [{\"name\": \"Nowhere\", \"latitude\": 200, \"longitude\": 0}, {\"name\": \" \", \"latitude\": 1, \"longitude\": 1}]}",
+      "expected": []
+    },
+    {
+      "name": "A page isn't a reply",
+      "input": "<html>",
+      "expected": null
+    }
+  ]
+}

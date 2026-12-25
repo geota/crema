@@ -2169,8 +2169,10 @@ impl World {
                 // Another profile ends this cup (#659), whatever the last
                 // shot did; a running shot keeps its held target until it is
                 // back on its profile, whose target no longer has the cup's
-                // changes: the session's target moved, as by a dial.
-                if self.open_mode.is_some() && !self.oracle_cup().is_empty() {
+                // changes: the session's target moved, as by a dial. With the cup
+                // in doubt it may have had some, and the target moved (#1404).
+                let had_changes = self.cup_uncertain || !self.oracle_cup().is_empty();
+                if self.open_mode.is_some() && had_changes {
                     self.honest = false;
                     self.de1_honest = false;
                 }
@@ -3855,6 +3857,10 @@ impl World {
         if self.read_only && (drives_machine || (who == Who::Core && !out.commands.is_empty())) {
             self.violate(Invariant::MirrorNeverWrites, format!("{:?}", out.commands));
         }
+        let pours_water = out.commands.iter().any(|c| {
+            matches!(c, Command::WriteCharacteristic { target: WriteTarget::De1RequestedState, data }
+                if data.first() == Some(&requested_state(MachineState::HotWater)))
+        });
         for event in &out.events {
             self.watch_event(event);
         }
@@ -3932,9 +3938,11 @@ impl World {
                             Some(Write {
                                 idle_only: target == WriteTarget::De1ShotSettingsWhenIdle,
                                 // The core holds an ordinary packet while an
-                                // idle-only one is unreported (#1095): none is
-                                // built behind one, so only a reorder races.
-                                raced: false,
+                                // idle-only one is unreported (#1095), but a
+                                // hot-water pour's goes anyway, for its dose:
+                                // the core marks the two raced and settles
+                                // the timeout on the next Idle (#1192).
+                                raced: pours_water && self.lane.holds_idle_only(),
                                 requested: None,
                                 settings: Some(data),
                                 profile: None,
@@ -4190,6 +4198,10 @@ impl World {
                 let water_leg = match *reason {
                     StopReason::FlowEstimate => true,
                     StopReason::Volume => self.limit_free,
+                    // The user's max time, coming before the water leg a
+                    // blind shot waits for: a sooner stop than that leg's
+                    // own is no later than it may be (#1192).
+                    StopReason::MaxTime => self.blind_due,
                     _ => false,
                 };
                 let late_tolerance = if water_leg {
@@ -4523,6 +4535,40 @@ mod tests {
         world.armed_weight = Some(39.0);
         world.check_early(StopReason::Weight, 36.0);
         assert!(world.violations.is_empty(), "{:?}", world.violations);
+    }
+
+    /// I13-late and I22 catch a late weight stop on a shot nobody touched:
+    /// the core is given 36 g behind the oracle's back, whose target is 18 g.
+    #[test]
+    fn a_late_stop_with_no_switch_is_caught() {
+        for core_target_g in [18.0, 36.0] {
+            let mut world = World::new(De1Params::default(), 0.0, 5_000, false, false);
+            world.set_strict();
+            world.apply(&Op::ScaleConnect);
+            world.apply(&Op::SetProfileTarget(Some(18.0)));
+            world.apply(&Op::Advance { ms: 5_000 });
+            let _ = world.core.set_cup_value(
+                CupField::Yield,
+                Some(core_target_g),
+                Duration::from_millis(world.now),
+                WALL_BASE_MS + world.now,
+            );
+            world.apply(&Op::GroupHead(MachineState::Espresso));
+            world.apply(&Op::Advance { ms: 90_000 });
+            assert!(
+                matches!(world.stops[..], [(StopReason::Weight, g)] if (g - core_target_g).abs() < 3.0),
+                "{:?}",
+                world.stops
+            );
+            let late = [
+                Invariant::StopsNearTargetWhenScaleRecovers,
+                Invariant::NoLateStopOnHonestShot,
+            ];
+            for invariant in late {
+                let caught = world.violations.iter().any(|v| v.invariant == invariant);
+                assert_eq!(caught, core_target_g > 18.0, "{:?}", world.violations);
+            }
+        }
     }
 
     /// I2 (X60): the user's own Stop tap with no session is allowed; a Stop

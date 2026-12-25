@@ -27,9 +27,8 @@ import type {
 	StoreLoadNotes
 } from '#lib/core/crema-core.js';
 import { BrewStepKind, PickerLayout, PickerRole, StepAdvance } from '#lib/core/crema-core.js';
-import type { RecipeLibraryQuery, RecipeLibraryView, RecipePickerView, RunDetailRecipe } from '#lib/core/crema-core.js';
+import type { RecipeLibraryQuery, RecipeLibraryView, RecipePickerView, RecipeSummary, RunDetailRecipe } from '#lib/core/crema-core.js';
 import {
-	followOtherTabs,
 	isJsonObject,
 	noteStoreHealth,
 	readStore,
@@ -194,6 +193,8 @@ export interface DocRecipe {
 	id: string;
 	name: string;
 	method: string | null;
+	/** The icon picked for it, by name. */
+	icon?: string | null;
 }
 
 /** One stored row as today's screens read it (core `recipe_legacy_views`). */
@@ -201,6 +202,8 @@ interface LegacyRow {
 	id: string | null;
 	name: string | null;
 	method: string | null;
+	/** The icon picked for it, by name. */
+	icon?: string;
 	/** The row as a `BrewRecipe`; `null` when it can't be shown whole. */
 	recipe: BrewRecipe | null;
 	pinRank: number | null;
@@ -293,19 +296,6 @@ export class RecipeStore {
 		this.load();
 		const notice = readStore<{ count: number }>(MIGRATION_NOTICE_KEY, { what: 'recipe notice', valid: isNotice });
 		this.migrationNotice = notice.kind === 'loaded' ? notice.value.count : null;
-		// Another tab's library is taken, not written back over (#333).
-		followOtherTabs(RECIPES_KEY, Array.isArray, (v) => {
-			this.rows = (v as unknown[]).filter(isRow);
-		});
-		followOtherTabs(BUILTIN_LAST_USED_KEY, isTimes, (v) => {
-			this.builtinLast = v as Record<string, number>;
-		});
-		followOtherTabs(HIDDEN_KEY, Array.isArray, (v) => {
-			this.hidden = v as string[];
-		});
-		followOtherTabs(MIGRATION_NOTICE_KEY, isNotice, (v) => {
-			this.migrationNotice = (v as { count: number }).count;
-		});
 	}
 
 	/** Hide the migration notice, everywhere it shows. */
@@ -363,6 +353,15 @@ export class RecipeStore {
 	get libraryRows(): readonly RecipeRow[] {
 		return this.rows;
 	}
+
+	/** The recipes a home automation hub can arm: the pinned ones that need the DE1, as the core's `recipe_menu` lists them. */
+	readonly hubMenu: readonly RecipeSummary[] = $derived.by(() => {
+		try {
+			return call<RecipeSummary[]>('recipe_menu', { records: this.rows });
+		} catch {
+			return [];
+		}
+	});
 
 	/** Built-in id → when it was last used on this device. */
 	get builtinLastUsedAt(): Readonly<Record<string, number>> {
@@ -468,7 +467,7 @@ export class RecipeStore {
 	get docOnlyRows(): DocRecipe[] {
 		return this.views
 			.filter((v) => v.id && v.deletedAt == null && !v.opaque && v.recipe == null)
-			.map((v) => ({ id: v.id as string, name: v.name ?? '', method: v.method ?? null }))
+			.map((v) => ({ id: v.id as string, name: v.name ?? '', method: v.method ?? null, icon: v.icon }))
 			.sort((a, b) => a.name.localeCompare(b.name));
 	}
 
@@ -621,6 +620,22 @@ export class RecipeStore {
 		) as BrewRecipe;
 		this.upsert(copy);
 		return this.get(copy.id) ?? copy;
+	}
+
+	/**
+	 * A copy of stored recipe `id`, whatever its steps (core
+	 * `recipe_row_copy`, {@link duplicate}'s rule on the document): its id, or
+	 * null when it can't be read or stored.
+	 */
+	duplicateDoc(id: string): string | null {
+		const row = this.doc(id);
+		if (!row) return null;
+		try {
+			const copy = call<RecipeRow & { id: string }>('recipe_row_copy', { row, id: recipeId(), now: Date.now() });
+			return this.putDoc(copy) ? copy.id : null;
+		} catch {
+			return null;
+		}
 	}
 
 	/** Set top-level times on the row `id` (core `recipe_row_set`). */

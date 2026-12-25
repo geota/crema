@@ -24,10 +24,11 @@ import java.io.File
 class RecipeCaptureRefusedVmTest {
     @get:Rule val stage2 = Stage2Rule(enabled = true)
     private val stores = mutableListOf<ViewModelStore>()
-    private val aside get() = File(VmHarness.app().filesDir, RecipeCaptureJournal.REFUSED_NAME)
-    private val journal get() = File(VmHarness.app().filesDir, RecipeCaptureJournal.FILE_NAME)
+    private val aside get() = File(VmHarness.app().filesDir, RecipeEntryCut.REFUSED_NAME)
     @Before fun open() = SafeFile.openAllForTest()
-    @After fun close() { RecipeCaptureCut.refuseForTest = { null }; SafeFile.beforeRename = {}; stores.forEach { runCatching { VmHarness.end(it) } } }
+    @After fun close() { RecipeEntryCut.refuseForTest = { false }; SafeFile.beforeRename = {}; stores.forEach { runCatching { VmHarness.end(it) } } }
+    /** The store refuses a shot's change, never the run's own. */
+    private val shots: (JsonObject) -> Boolean = { (it["rows"] as? kotlinx.serialization.json.JsonArray)?.isNotEmpty() == true }
     private fun run(vm: MainViewModel) = VmHarness.ownState(vm).recipeRun
     private fun session(): MainViewModel {
         VmHarness.boot = AppBootKind.Recipes
@@ -92,7 +93,7 @@ class RecipeCaptureRefusedVmTest {
         vm.setCupValue(CupField.Yield, 36.0); VmHarness.settleCup(vm)
         armed(vm)
         seen.clear()
-        RecipeCaptureCut.refuseForTest = { "Example refusal" }
+        RecipeEntryCut.refuseForTest = shots
         repeat(2) { n ->
             shot(vm, 14, 60.0); settle(vm, 60.0)
             assertTrue("shot $n stopped at its weight: $seen", seen.any { "StopTriggered" in it && "Weight" in it })
@@ -102,47 +103,45 @@ class RecipeCaptureRefusedVmTest {
         }
         assertTrue(VmHarness.rows(vm).all { it.run == null })
         assertFalse(run(vm).stopped)
-        assertFalse(VmHarness.library(vm).recipeLibraryBlockedForTest)
+        assertFalse(VmHarness.library(vm).recipeWaits)
         assertEquals(emptyList<String>(), VmHarness.library(vm).recipeInboxKindsForTest)
-        assertFalse(journal.exists())
-        assertTrue(log(vm).any { "Recipe capture refused: Example refusal" in it })
+        assertTrue(log(vm).any { "Recipe capture refused:" in it })
+        // Two refusals of one recipe: the person is told once (#1323).
+        assertEquals(1, log(vm).count { "What it made is in History" in it })
         assertTrue(Json.parseToJsonElement(aside.readText()).jsonArray.any { "\"rows\":[{" in it.toString() })
     }
 
-    /** What main left: a refused capture in the journal, its sequence
-     * consumed, and the next shots in the inbox behind it. */
+    /** Writes that keep failing: both shots wait in the inbox, each with
+     * the commit it was to write. */
     private fun stuck(): MainViewModel {
         val vm = session()
         armed(vm)
-        RecipeCaptureCut.refuseForTest = { error("Recipe capture blocked: Capture RPC sequence consumed without exact receipt") }
+        RecipeEntryCut.refuseForTest = { if (shots(it)) error("Recipe capture blocked: Example failure") else false }
         repeat(2) { shot(vm, 12, 20.0); settle(vm, 20.0) }
-        VmHarness.idleUntil("the stuck capture, and a shot in the inbox behind it") {
-            journal.exists() && VmHarness.library(vm).recipeInboxKindsForTest.isNotEmpty()
+        VmHarness.idleUntil("both shots waiting in the inbox") {
+            VmHarness.library(vm).recipeInboxKindsForTest.count { it == "shot" } == 2
         }
         assertEquals(0, VmHarness.rows(vm).size)
-        assertTrue(journal.exists())
-        assertTrue(VmHarness.library(vm).recipeInboxKindsForTest.isNotEmpty())
         VmHarness.end(stores.last())
         return vm
     }
 
     @Test fun `a start finds every shot a stuck capture held back, and takes recipes again`() {
         stuck()
-        RecipeCaptureCut.refuseForTest = { null }
+        RecipeEntryCut.refuseForTest = { false }
         val vm = session(); settle(vm, 0.0, 1000)
         kept(vm, 2)
         assertFalse(run(vm).stopped)
-        assertFalse(journal.exists())
+        assertEquals(emptyList<String>(), VmHarness.library(vm).recipeInboxKindsForTest)
     }
 
     @Test fun `a start whose stuck capture is refused again keeps its shot without the recipe`() {
         stuck()
         var first = true
-        RecipeCaptureCut.refuseForTest = { if (first) "Example refusal".also { first = false } else null }
+        RecipeEntryCut.refuseForTest = { if (first && shots(it)) true.also { first = false } else false }
         val vm = session(); settle(vm, 0.0, 1000)
         kept(vm, 2)
         assertFalse(run(vm).stopped)
-        assertFalse(journal.exists())
         assertTrue(aside.exists())
         shot(vm, 12, 20.0); settle(vm, 20.0)
         kept(vm, 3)
@@ -160,19 +159,21 @@ class RecipeCaptureRefusedVmTest {
             var step = 0
             val dead = { if (++step >= at) throw java.io.IOException("Example kill at $at") }
             SafeFile.beforeRename = { dead() }
-            RecipeCaptureCut.refuseForTest = { dead(); "Example refusal" }
+            RecipeEntryCut.refuseForTest = { dead(); shots(it) }
             runCatching { session() }
             VmHarness.end(stores.last())
             val reached = step >= at
             SafeFile.beforeRename = {}
-            RecipeCaptureCut.refuseForTest = { "Example refusal" }
+            RecipeEntryCut.refuseForTest = shots
             val vm = session(); settle(vm, 0.0, 1000)
             kept(vm, 2, "after a kill at step $at")
             assertEquals("each its own shot, at $at", 2, VmHarness.rows(vm).map { it.completedAtMs }.distinct().size)
             assertTrue("plain, at $at", VmHarness.rows(vm).all { it.run == null })
             assertFalse(run(vm).stopped)
-            assertFalse(journal.exists())
-            assertEquals("both captures are set aside once, at $at", 2, Json.parseToJsonElement(aside.readText()).jsonArray.count { "\"rows\":[{" in it.toString() })
+            // The report of what was set aside is the shell's, after the store's
+            // verdict: a kill in between leaves that one out of it, never twice.
+            val reported = Json.parseToJsonElement(aside.readText()).jsonArray.filter { "\"rows\":[{" in it.toString() }
+            assertTrue("each capture reported at most once, at $at", reported.size <= 2 && reported.distinct().size == reported.size)
             VmHarness.end(stores.last())
             if (!reached) break
             at++
@@ -180,26 +181,23 @@ class RecipeCaptureRefusedVmTest {
         left.deleteRecursively()
     }
 
-    @Test fun `what the core answered reaches the app once, even when its save fails`() {
+    /** X66: a tap never waits for a save. While nothing can be stored, the
+     * run moves on and its change waits in the core; once the store takes
+     * writes again it is written, once. */
+    @Test fun `a tap moves the run while its change can't be stored yet`() {
         val vm = session()
         armed(vm, next = false)
         val controller = VmHarness.library(vm)
-        val answers = mutableListOf<JsonObject>()
-        val app = controller.recipeAnswered
-        controller.recipeAnswered = { answers += it; app(it) }
-        val runId = run(vm).view!!.runId
-        SafeFile.beforeRename = { if (it.name.startsWith(RecipeCaptureJournal.FILE_NAME)) throw java.io.IOException("Example write failure") }
-        assertFalse(act(vm, RunActionKind.Next))
-        assertEquals(1, answers.size)
-        assertNotNull(answers.single()["output"])
+        SafeFile.beforeRename = { if (it.path.contains(RecipeCaptureInbox.DIR_NAME)) throw java.io.IOException("Example write failure") }
+        assertTrue(act(vm, RunActionKind.Next))
         assertEquals("the screen follows the core", "s_shot0000", run(vm).view?.activeStep()?.id)
+        VmHarness.idleUntil("the round that couldn't store it") { controller.recipeDrainIdleForTest }
+        assertTrue("it waits in the core", VmHarness.bridge(vm).recipeWaiting() > 0u)
         SafeFile.beforeRename = {}
-        val input = Json.parseToJsonElement("""{"kind":"action","action":{"runId":"$runId","stepId":"s_wait0000","action":"next"}}""").jsonObject
-        val retried = VmHarness.onMain("the same action again") {
-            controller.recipeHandInput("hand:$runId:s_wait0000:next", input, SystemClock.elapsedRealtime(), System.currentTimeMillis())
-        }
-        assertNull("a retry only saves", retried["output"])
-        assertEquals(1, answers.size)
+        // The storage notice's Try again: a failed round waits for it.
+        controller.retryRecipeCompletionForTest(0)
+        VmHarness.idleUntil("the change written") { controller.recipeDrainIdleForTest && VmHarness.bridge(vm).recipeWaiting() == 0u && controller.recipeInputSettled }
+        assertEquals("s_shot0000", run(vm).view?.activeStep()?.id)
     }
 
     /** A Bookoo Ultra's serial reply: from this firmware on it takes the shot's dose. */
@@ -229,7 +227,6 @@ class RecipeCaptureRefusedVmTest {
         }
         val commands = answer.getValue("output").jsonObject.getValue("commands").jsonArray
         assertEquals("the dose goes back to the scale: $commands", 1, commands.count { "WriteScale" in it.toString() })
-        assertFalse(journal.exists())
         kept(vm, before + 1)
         assertFalse(run(vm).stopped)
     }

@@ -314,6 +314,38 @@ fn start_on_a_headless_machine_starts_the_steps_flow() {
     assert_eq!(statuses(&core)[0], StepStatus::Done);
 }
 
+/// #1249 review 8: an armed recipe whose first step doesn't run here (a
+/// kind from a newer Crema) starts on its Hot water in one tap, exactly as
+/// one that begins with Hot water; the skipped step takes no Start.
+#[test]
+fn a_first_step_that_doesnt_run_here_starts_the_next_ones_water_in_one_tap() {
+    let latte = profile("profile:latte");
+    let newer = json!({"id": "s_newer001", "kind": "exampleFutureKind"});
+    for steps in [json!([water()]), json!([newer, water()])] {
+        let mut core = synced(&profile("profile:daily"));
+        arm_local(&mut core, steps.clone(), &latte);
+        let view = core.recipe_run_view().unwrap();
+        assert_eq!(view.phase, RunPhase::Armed);
+        assert_eq!(view.current.as_deref(), Some("s_water001"), "{steps}");
+        if view.steps.len() == 2 {
+            assert!(
+                start(&mut core, "s_newer001", &ActionOrigin::LocalTap, 1_500).is_err(),
+                "the step that doesn't run here takes no Start"
+            );
+        }
+        let out = start(&mut core, "s_water001", &ActionOrigin::LocalTap, 2_000).unwrap();
+        assert_eq!(
+            flow_requests(&out),
+            vec![requested_state(MachineState::HotWater)],
+            "{steps}"
+        );
+        let _ = core.on_notification(Source::De1State, &[6, 5], 3_000);
+        let running = core.recipe_run_view().unwrap();
+        assert_eq!(running.phase, RunPhase::Running);
+        assert_eq!(running.current.as_deref(), Some("s_water001"), "{steps}");
+    }
+}
+
 /// Steam takes a tap of its own (#856): never the Start that begins the
 /// recipe, nor the end of the step before it. Its Start asks for Steam once,
 /// and the steam counts for the step.
@@ -708,11 +740,11 @@ fn every_change_of_the_run_takes_its_waiting_shot_start_along() {
         assert!(plain.accepted, "{case}: {:?}", plain.message);
     };
 
-    // Another recipe, armed from Home Assistant.
+    // Another recipe, armed here.
     let mut core = synced(&daily);
     arm_local(&mut core, json!([shot(), water()]), &latte);
     let _ = start(&mut core, "s_shot0001", &ActionOrigin::LocalTap, 1_000).unwrap();
-    arm_headless(&mut core, json!([water()]), &latte);
+    arm_local(&mut core, json!([water()]), &latte);
     gone(&mut core, &CoreOutput::default(), 1_500, "another recipe");
 
     // Detach: the first shot is to do again, so the second's Start isn't due.
@@ -744,23 +776,18 @@ fn every_change_of_the_run_takes_its_waiting_shot_start_along() {
         .unwrap();
     gone(&mut core, &CoreOutput::default(), 32_000, "detach");
 
-    // A lost shot leaves its step to do again; another profile picked then
-    // ends the run with only its close waiting.
+    // Only the run's close waits: it counts no flow from here.
     let mut core = synced(&daily);
     arm_local(&mut core, json!([shot()]), &latte);
     let run = core.user_session.recipe_run.for_test().as_mut().unwrap();
     let (claim, _) = run.flow_started_claim(de1_domain::MachineSession::Shot, now(1_000));
     run.flow_lost_claimed(&claim.unwrap(), de1_domain::MachineSession::Shot);
     let _ = start(&mut core, "s_shot0001", &ActionOrigin::LocalTap, 2_000).unwrap();
-    assert!(core.shot_starting(), "a pick");
-    let picked = core.set_desired_profile_settling(
-        Some(&daily),
-        &CupChanges::default(),
-        Duration::from_millis(2_100),
-        false,
-    );
+    assert!(core.shot_starting(), "close-pending");
+    let id = run_id(&core);
+    core.recipe_enter_close_pending(id, Duration::from_millis(2_100));
     assert!(core.recipe_close_waits());
-    gone(&mut core, &picked, 2_500, "a pick");
+    gone(&mut core, &CoreOutput::default(), 2_500, "close-pending");
 
     // Undo of a discard: the kept shot counts after all.
     let mut core = synced(&daily);
@@ -777,6 +804,48 @@ fn every_change_of_the_run_takes_its_waiting_shot_start_along() {
     gone(&mut core, &kept, 4_000, "undo");
 }
 
+/// A start someone at the machine asked for, still waiting on its upload,
+/// refuses a headless arm as it refuses any pick (§3.4): the arm would
+/// change the profile under it, or drop it.
+#[test]
+fn a_waiting_start_refuses_a_headless_arm() {
+    let latte = profile("profile:latte");
+    let other = profile("profile:other");
+    let try_arm = |core: &mut CremaCore, at: u64| {
+        core.recipe_arm_headless(
+            HeadlessArm {
+                source: HeadlessSource::Mqtt,
+                shot_profiles: profiles(&json!([shot()]), &latte),
+                recipe: doc(json!([shot()])),
+                plan: RunArm::default(),
+            },
+            &RecipeFacts::default(),
+            &authority(),
+            now(at),
+        )
+        .map(|_| ())
+    };
+    // The Coffee button's start.
+    let mut core = synced(&profile("profile:daily"));
+    let started = core.start_shot(&other, &CupChanges::default(), Duration::from_millis(1_000));
+    assert!(started.accepted && core.shot_starting());
+    assert_eq!(
+        try_arm(&mut core, 1_100),
+        Err("Finish the current shot first".to_owned())
+    );
+    assert!(core.recipe_run_view().is_none(), "nothing armed");
+    assert!(core.shot_starting(), "the start still waits");
+
+    // A recipe's own.
+    let mut core = synced(&profile("profile:daily"));
+    arm_local(&mut core, json!([shot(), water()]), &latte);
+    let _ = start(&mut core, "s_shot0001", &ActionOrigin::LocalTap, 1_000).unwrap();
+    let run = run_id(&core);
+    assert!(try_arm(&mut core, 1_100).is_err());
+    assert_eq!(run_id(&core), run);
+    assert!(core.shot_starting(), "the start still waits");
+}
+
 /// A runner tick that changes nothing has no output of its own, so a start
 /// dropped by the arm before it is told in the next one.
 #[test]
@@ -785,7 +854,7 @@ fn a_dropped_start_outlasts_a_tick_with_no_output() {
     let mut core = synced(&profile("profile:daily"));
     arm_local(&mut core, json!([shot(), water()]), &latte);
     let _ = start(&mut core, "s_shot0001", &ActionOrigin::LocalTap, 1_000).unwrap();
-    arm_headless(&mut core, json!([water()]), &latte);
+    arm_local(&mut core, json!([water()]), &latte);
     let tick = core
         .recipe_live_hand_input(crate::RecipeHandInput::Tick, now(1_200), None)
         .unwrap();
@@ -971,7 +1040,7 @@ fn a_start_for_a_replaced_run_is_dropped_before_it_goes() {
     arm_local(&mut core, json!([shot(), water()]), &latte);
     let out = start(&mut core, "s_shot0001", &ActionOrigin::LocalTap, 1_000).unwrap();
     assert!(flow_requests(&out).is_empty(), "waiting on the upload");
-    arm_headless(&mut core, json!([water()]), &latte);
+    arm_local(&mut core, json!([water()]), &latte);
     let mut outs = ack_out(&mut core, &out, 1_500);
     outs.push(core.on_tick(2_000));
     outs.push(core.on_tick(3_000));
@@ -996,7 +1065,7 @@ fn a_start_for_a_replaced_run_is_dropped_before_it_goes() {
     );
     let out = start(&mut core, "s_water001", &ActionOrigin::LocalTap, 1_100).unwrap();
     assert!(flow_requests(&out).is_empty(), "held behind the upload");
-    arm_headless(&mut core, json!([water()]), &latte);
+    arm_local(&mut core, json!([water()]), &latte);
     let mut outs = ack_out(&mut core, &upload, 1_500);
     outs.push(core.on_tick(2_000));
     assert!(outs.iter().all(|o| flow_requests(o).is_empty()));
@@ -1069,6 +1138,7 @@ fn shot_done(core: &mut CremaCore, at: u64) {
             ran_s: Some(25.0),
             weighed_g: Some(45.0),
             finish_measured_c: None,
+            steam_ran: None,
             previous_profile: false,
             started_ms: at,
         },
@@ -1143,18 +1213,13 @@ fn a_deactivated_run_refuses_start_and_stays_deactivated() {
     let mut core = synced(&daily);
     arm_local(&mut core, json!([shot(), water()]), &latte);
     let _ = core.on_tick(1_000);
-    // A lost shot, then a pick of another profile: the close can't be
-    // proven, so only it waits.
+    // A lost shot: the core can't prove the close, so only it waits.
     let run = core.user_session.recipe_run.for_test().as_mut().unwrap();
     let (claim, _) = run.flow_started_claim(de1_domain::MachineSession::Shot, now(2_000));
     run.flow_lost_claimed(&claim.unwrap(), de1_domain::MachineSession::Shot);
     assert!(core.run_holds().keep_alive, "a live run holds");
-    let _ = core.set_desired_profile_settling(
-        Some(&daily),
-        &CupChanges::default(),
-        Duration::from_millis(3_000),
-        false,
-    );
+    let id = run_id(&core);
+    core.recipe_enter_close_pending(id, Duration::from_millis(3_000));
     assert!(core.recipe_close_waits());
     let check = |core: &mut CremaCore| {
         let view = core.recipe_run_view().unwrap();
@@ -1185,8 +1250,8 @@ fn a_deactivated_run_refuses_start_and_stays_deactivated() {
     check(&mut core);
 }
 
-/// A single-shot recipe whose shot was lost, then another profile picked:
-/// the close can't be proven, so the run is close-pending.
+/// A single-shot recipe whose shot was lost: its close can't be proven, so
+/// the run is close-pending.
 fn deactivated_single_shot(daily: &CremaProfile, latte: &CremaProfile) -> CremaCore {
     let mut core = synced(daily);
     arm_local(&mut core, json!([shot()]), latte);
@@ -1194,12 +1259,8 @@ fn deactivated_single_shot(daily: &CremaProfile, latte: &CremaProfile) -> CremaC
     let run = core.user_session.recipe_run.for_test().as_mut().unwrap();
     let (claim, _) = run.flow_started_claim(de1_domain::MachineSession::Shot, now(2_000));
     run.flow_lost_claimed(&claim.unwrap(), de1_domain::MachineSession::Shot);
-    let _ = core.set_desired_profile_settling(
-        Some(daily),
-        &CupChanges::default(),
-        Duration::from_millis(3_000),
-        false,
-    );
+    let id = run_id(&core);
+    core.recipe_enter_close_pending(id, Duration::from_millis(3_000));
     assert!(core.recipe_close_waits());
     core
 }
@@ -1250,58 +1311,6 @@ fn a_close_pending_run_resumed_after_the_timeout_stays_close_pending() {
     assert_eq!(resumed.recipe_run_view().unwrap().phase, RunPhase::Ended);
 }
 
-/// Codex #1043b (new P2): Mark done on a deactivated run closes it and
-/// ends the recipe: no next cup is armed and nothing is prepared over the
-/// profile the user picked.
-#[test]
-fn closing_a_deactivated_run_arms_no_next_cup() {
-    let daily = profile("profile:daily");
-    let mut core = deactivated_single_shot(&daily, &profile("profile:latte"));
-    while core.take_recipe_session_change().is_some() {}
-    let run = run_id(&core);
-    let evidence = de1_history::capture::RecipeCaptureGroupEvidence {
-        stamp: de1_domain::CaptureRevision {
-            authority: authority(),
-            lineage: "local-test".into(),
-            revision: 1,
-        },
-        run_id: run.clone(),
-        has_linked_rows: false,
-    };
-    let action = RunAction {
-        run_id: run.clone(),
-        step_id: Some("s_shot0001".into()),
-        action: RunActionKind::MarkDone,
-    };
-    core.recipe_action(
-        action,
-        &ActionOrigin::LocalTap,
-        now(4_000),
-        None,
-        Some(&evidence),
-    )
-    .expect("Mark done closes it");
-    let after = core.user_session.recipe_run.as_ref().unwrap();
-    assert_eq!(after.run_id(), run, "no next cup armed");
-    assert_eq!(after.phase(), RunPhase::Ended);
-    assert!(!core.recipe_close_waits());
-    assert!(
-        core.user_session.recipe_prepared.is_none(),
-        "nothing prepared"
-    );
-    let out = core.on_tick(5_000);
-    assert!(
-        !out.commands.iter().any(|c| matches!(
-            c,
-            Command::WriteCharacteristic {
-                target: WriteTarget::De1ProfileHeader,
-                ..
-            }
-        )),
-        "no upload over the picked profile"
-    );
-}
-
 /// Codex #1043b (P1): a second Start refused while the first uploads
 /// leaves the first one bound: replacing the run still drops it.
 #[test]
@@ -1315,7 +1324,7 @@ fn a_refused_second_start_keeps_the_first_bound() {
         start(&mut core, "s_shot0001", &ActionOrigin::LocalTap, 1_100).is_err(),
         "the second is refused"
     );
-    arm_headless(&mut core, json!([water()]), &latte);
+    arm_local(&mut core, json!([water()]), &latte);
     let mut outs = ack_out(&mut core, &out, 1_500);
     outs.push(core.on_tick(2_000));
     outs.push(core.on_tick(3_000));
@@ -1417,13 +1426,12 @@ fn a_sent_start_leaves_no_binding_behind() {
     let _ = core.on_notification(Source::De1State, &[4, 5], 2_000);
     let _ = core.on_notification(Source::De1State, &[2, 0], 30_000);
     let started = core.start_shot(
-        &profile("profile:other"),
+        &latte,
         &CupChanges::default(),
         Duration::from_millis(31_000),
     );
     assert!(started.accepted);
-    let mut outs = ack_out(&mut core, &started.output, 31_500);
-    outs.push(core.on_tick(32_000));
+    let outs = [started.output, core.on_tick(32_000)];
     assert!(
         outs.iter()
             .any(|o| flow_requests(o) == vec![requested_state(MachineState::Espresso)]),
@@ -1979,9 +1987,10 @@ fn a_start_without_the_cut_answers_as_with_it() {
     );
 }
 
-/// X62: a Start while the shot before it is still queued for saving loses
-/// nothing. The shot stays first in the queue, with its step, through the
-/// next flow.
+/// X62, the old route: a Start while the shot before it is still queued for
+/// the shell is refused, as that shot isn't kept yet. Once the shell has
+/// taken it the Start goes, and the shot is still the shot step's. The
+/// write-behind route takes it at once (`write_behind_tests`).
 #[test]
 fn a_start_behind_a_shot_still_saving_loses_nothing() {
     let latte = profile("profile:latte");
@@ -2000,9 +2009,18 @@ fn a_start_behind_a_shot_still_saving_loses_nothing() {
 
     let action = json!({"runId": run_id(&core), "stepId": "s_water001", "action": "startMachine"});
     let at = json!({"monoMs": 28_000, "wallMs": WALL0 + 28_000});
-    let answer = core
-        .recipe_start_machine_outcome_json(&json!({"at": at, "action": action}).to_string())
-        .unwrap();
+    let request = json!({"at": at, "action": action}).to_string();
+    let answer = core.recipe_start_machine_outcome_json(&request).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&answer).unwrap(),
+        json!({"refused": super::super::STILL_SAVING})
+    );
+    assert_eq!(core.pending_recipe_handoffs.len(), 1, "nothing changed");
+
+    let saved = core
+        .take_recipe_captured_shot(crate::ShotCaptureContext::default())
+        .expect("the shot is still there to save");
+    let answer = core.recipe_start_machine_outcome_json(&request).unwrap();
     let answer: Value = serde_json::from_str(&answer).unwrap();
     assert!(answer.get("refused").is_none(), "{answer}");
     let output: CoreOutput = serde_json::from_value(answer["output"].clone()).unwrap();
@@ -2010,14 +2028,6 @@ fn a_start_behind_a_shot_still_saving_loses_nothing() {
         flow_requests(&output),
         [requested_state(MachineState::HotWater)]
     );
-
-    // The water runs and ends before the shell saves the shot.
-    let _ = core.on_notification(Source::De1State, &[6, 5], 29_000);
-    let _ = core.on_notification(Source::De1State, &[2, 0], 40_000);
-    let _ = core.on_tick(41_000);
-    let saved = core
-        .take_recipe_captured_shot(crate::ShotCaptureContext::default())
-        .expect("the shot is still there to save");
     let owners = saved
         .open_run
         .as_ref()
@@ -2026,58 +2036,5 @@ fn a_start_behind_a_shot_still_saving_loses_nothing() {
     assert!(
         owners.iter().any(|o| o.link.step_id == "s_shot0001"),
         "and still the shot step's: {owners:?}"
-    );
-}
-
-/// X62: a remote's Start needs no history facts either, and gets the answer
-/// the cut's entry gives for the same frame; any other frame needs the cut.
-#[test]
-fn a_remotes_start_without_the_cut_answers_as_with_it() {
-    let latte = profile("profile:latte");
-    let answers = [true, false].map(|with_facts| {
-        let mut core = synced(&profile("profile:daily"));
-        arm_local(&mut core, json!([shot(), water()]), &latte);
-        // The shot is pulled; the remote starts the water.
-        shoot(&mut core, 1_000, 26_000);
-        let id = run_id(&core);
-        let at = json!({"monoMs": 28_000, "wallMs": WALL0 + 28_000});
-        let frame = |action: &str| format!("{id},s_water001,{action},27900");
-        let request = |action: &str| {
-            let mut r = json!({"at": at, "method": "recipeStep", "args": frame(action)});
-            if with_facts {
-                r["facts"] = facts_json();
-                r["groupEvidence"] = Value::Null;
-            }
-            r.to_string()
-        };
-        let start = if with_facts {
-            core.hub_apply_relay_command_json(&request("startMachine"))
-        } else {
-            core.hub_relay_start_machine_outcome_json(&request("startMachine"))
-        };
-        let other =
-            (!with_facts).then(|| core.hub_relay_start_machine_outcome_json(&request("skip")));
-        (start.map(|a| a.replace(&id, "RUN")), other)
-    });
-    assert_eq!(answers[0].0, answers[1].0);
-    let out: Value = serde_json::from_str(answers[1].0.as_ref().unwrap()).unwrap();
-    assert!(
-        out.get("refused").is_none() && out["capture"].is_null(),
-        "{out}"
-    );
-    let output: CoreOutput = serde_json::from_value(out["output"].clone()).unwrap();
-    assert_eq!(
-        flow_requests(&output),
-        [requested_state(MachineState::HotWater)]
-    );
-    assert!(
-        answers[1]
-            .1
-            .as_ref()
-            .unwrap()
-            .as_ref()
-            .is_err_and(|e| e == "Not a remote's Start on a machine step"),
-        "{:?}",
-        answers[1].1
     );
 }

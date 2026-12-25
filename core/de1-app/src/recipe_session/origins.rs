@@ -44,6 +44,7 @@
 //!   happen on machine steps too.
 use super::*;
 use crate::MachineState;
+use de1_domain::recipe_pick::{PickOrigin, PickRequest, PickTarget, PickVerdict};
 use de1_domain::{CremaProfile, HeadlessSource};
 
 /// Who asked for a run action (§3.8). A headless source has no variant: it
@@ -126,11 +127,30 @@ pub(crate) struct ArmedBy {
 }
 
 impl CremaCore {
-    /// Arm a recipe from a headless source (§3.8): the local arm, and only
-    /// the arm. See the module docs.
+    /// Why a headless `source` can't arm recipe `id` now: the pick gate's
+    /// answer (§3.4), which also counts a start still waiting to go, then
+    /// what refuses any arm ([`Self::recipe_arm_refusal`]). An expected
+    /// refusal: it changes nothing.
+    #[must_use]
+    pub fn recipe_headless_refusal(&self, source: HeadlessSource, id: &str) -> Option<String> {
+        let request = PickRequest {
+            target: PickTarget::Recipe,
+            id: id.to_owned(),
+            origin: PickOrigin::Headless(source),
+            bag_changes_profile: None,
+        };
+        match self.pick(&request) {
+            PickVerdict::Refused { message, .. } => Some(message),
+            PickVerdict::Allowed { .. } => self.recipe_arm_refusal(),
+        }
+    }
+
+    /// Arm a recipe from a headless source (§3.8): the pick gate, then the
+    /// local arm, and only the arm. See the module docs.
     ///
     /// # Errors
-    /// As [`recipe_attributed_arm_with_profiles`](Self::recipe_attributed_arm_with_profiles).
+    /// [`Self::recipe_headless_refusal`], or as
+    /// [`recipe_attributed_arm_with_profiles`](Self::recipe_attributed_arm_with_profiles).
     pub fn recipe_arm_headless(
         &mut self,
         arm: HeadlessArm,
@@ -144,7 +164,10 @@ impl CremaCore {
             plan,
             shot_profiles,
         } = arm;
-        self.recipe_arm_from(
+        if let Some(refusal) = self.recipe_headless_refusal(source, &recipe.id) {
+            return Err(refusal);
+        }
+        let change = self.recipe_arm_from(
             recipe,
             plan,
             shot_profiles,
@@ -152,7 +175,11 @@ impl CremaCore {
             authority,
             at,
             Some(source),
-        )
+        )?;
+        // Somebody chose, as in a pick: a profile restored at a relaunch may
+        // upload now (while the DE1 is idle).
+        self.profile_sync.attended();
+        Ok(change)
     }
 
     /// The source that armed `run_id`, if a headless one did.
@@ -260,13 +287,17 @@ impl CremaCore {
             return Err("Start needs the local recipe run".into());
         }
         if self.recipe_close_waits() {
-            return Err("This recipe has ended · End it to record it".into());
+            return Err(super::RECIPE_HAS_ENDED.into());
         }
         if let Some(lock) = self
             .pick_lock()
             .filter(|lock| lock.reason != PickLockReason::Brew)
         {
             return Err(lock.note);
+        }
+        // The next shot couldn't be saved either (X66), whoever taps.
+        if let Some(refusal) = self.recipe_saves_refusal() {
+            return Err(refusal);
         }
         let run = self
             .user_session
@@ -292,7 +323,7 @@ impl CremaCore {
                     .ok_or("This shot's profile wasn't saved with the recipe · Arm it again")?;
                 let qc = self.user_session.shell_qc;
                 // Bound to the run and step until its Espresso goes out.
-                let started = self.start_shot_for(&profile, &qc, now, Some(binding));
+                let started = self.start_shot_for(&profile, None, &qc, now, Some(binding));
                 if !started.accepted {
                     return Err(started
                         .message

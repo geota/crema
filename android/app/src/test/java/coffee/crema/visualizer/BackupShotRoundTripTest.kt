@@ -57,6 +57,8 @@ class BackupShotRoundTripTest {
             notes = "tasty",
             barista = "Ana",
             drinker = "Ben",
+            tds = 8.53f,
+            extractionYield = 20.47f,
             samples = listOf(sample(0, 2f, null), sample(1000, 9.1f, 12.3f), sample(2000, 8.4f, 30.5f)),
             visualizerId = "viz:abc",
         )
@@ -79,6 +81,8 @@ class BackupShotRoundTripTest {
         assertEquals(original.notes, restored.notes)
         assertEquals("Ana", restored.barista)
         assertEquals("Ben", restored.drinker)
+        assertEquals(8.53f, restored.tds)
+        assertEquals(20.47f, restored.extractionYield)
         assertEquals(original.visualizerId, restored.visualizerId)
         val ob = original.bean!!
         val rb = restored.bean!!

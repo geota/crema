@@ -12,7 +12,7 @@
 	 */
 	import pkg from '../../../package.json';
 	const version = pkg.version;
-	const lastUpdated = '2026-12-19';
+	const lastUpdated = '2026-12-25';
 </script>
 
 <!-- An article, not a <main>: the shell already renders the page's one
@@ -192,10 +192,12 @@
 			Section&nbsp;2. Crema then sends shot telemetry, bean and roaster
 			records, and, if you choose, the profile and your tasting notes to
 			<a href="https://visualizer.coffee" target="_blank" rel="noreferrer noopener">visualizer.coffee</a>, either when you
-			sync or automatically if auto-upload is on. Uploads use the privacy
-			level you pick (public, unlisted or private). Disconnecting revokes the
-			tokens; uploaded shots stay on visualizer.coffee until you delete them
-			there.
+			sync or automatically if auto-upload is on. A shot also carries its TDS
+			and extraction yield, the name you entered for who made it (barista)
+			and, from Android, the name you entered for who drank it (drinker).
+			Uploads use the privacy level you pick (public, unlisted or private).
+			Disconnecting revokes the tokens; uploaded shots stay on
+			visualizer.coffee until you delete them there.
 		</p>
 
 		<h3>3.4 User-Supplied Webhooks</h3>
@@ -282,6 +284,39 @@
 			Crema's use and transfer of information received from Google APIs
 			adheres to the <a href="https://developers.google.com/terms/api-services-user-data-policy" target="_blank" rel="noreferrer noopener">Google API Services User Data Policy</a>,
 			including the Limited Use requirements.
+		</p>
+
+		<h3>3.8 Screensaver Weather and Headlines</h3>
+		<p>
+			Both are off until you turn them on in Settings &rarr; Screensaver.
+			They refresh every 30 minutes, only while the screensaver is showing.
+		</p>
+		<ul>
+			<li>
+				<strong>Weather.</strong> Searching for a place sends the name you
+				type to Open-Meteo (<code>geocoding-api.open-meteo.com</code>). The
+				weather is then read from <code>api.open-meteo.com</code> with that
+				place's position, rounded to about 1&nbsp;km. Your device's own
+				location is not used.
+			</li>
+			<li>
+				<strong>Wikipedia headlines</strong> are read from Wikimedia
+				(<code>api.wikimedia.org</code>). The request names only the app and
+				the date.
+			</li>
+			<li>
+				<strong>Feeds you add</strong> are read directly from the site you
+				give, when you check the link and at each refresh. The site sees your
+				IP address, the app's name and the link itself. The link is kept on
+				your device and in the backups you make. A headline's own page is
+				never read by Crema: it opens in your browser when you tap it in
+				Recent headlines.
+			</li>
+		</ul>
+		<p>
+			In a browser, each of these sites also sees Crema's web address and
+			your browser's name and version, as with any request a page makes. No
+			cookies are sent.
 		</p>
 	</section>
 

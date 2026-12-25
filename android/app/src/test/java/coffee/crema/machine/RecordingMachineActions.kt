@@ -23,6 +23,10 @@ internal class RecordingMachineActions(
     /** The thread each one ran on. */
     val threads = CopyOnWriteArrayList<String>()
 
+    /** What [relayStartRefusal] answers, and the times it was asked with. */
+    var startRefusal: String? = null
+    val startTaps = CopyOnWriteArrayList<ULong>()
+
     /** Config shown (the visible half). */
     val shown = CopyOnWriteArrayList<MachineCommand.Config>()
 
@@ -37,14 +41,10 @@ internal class RecordingMachineActions(
     /** What a peer's recipe pick answers, when it does. */
     var recipePick: kotlinx.coroutines.CompletableDeferred<CommandOutcome> = kotlinx.coroutines.CompletableDeferred(CommandOutcome.Accepted)
 
-    /** What giving the pick up answers: whether it wasn't being armed yet. */
-    var recipePickWaits = true
-    var recipePicksGivenUp = 0
-
     override fun applyRecipePick(id: String, remote: String): RecipePick {
         applied += "recipePick($id, $remote)"
         threads += Thread.currentThread().name
-        return RecipePick(recipePick) { recipePicksGivenUp++; recipePickWaits }
+        return RecipePick(recipePick)
     }
 
     private fun maybeThrow(hook: String) {
@@ -58,10 +58,28 @@ internal class RecordingMachineActions(
     }
 
     override fun applyStartShot(): CommandOutcome = startShot.also { ran("startShot") }
+    override fun relayStartRefusal(tappedMs: ULong): String? {
+        startTaps += tappedMs
+        return startRefusal
+    }
     override fun applyMachineState(request: MachineRequest) = ran("machineState($request)")
+
+    /** Whether [applyWake] finds the DE1 asleep. */
+    var asleep = true
+
+    override fun applyWake(): Boolean {
+        ran("wake")
+        return asleep
+    }
+
     override fun applyCancelMaintenance() = ran("cancelMaintenance")
     override fun applyTareScale() = ran("tareScale")
     override fun applyTareDoseScale() = ran("tareDoseScale")
+
+    /** What a peer's container pick answers. */
+    var containerPick: CommandOutcome = CommandOutcome.Accepted
+    override fun applyContainerPick(role: coffee.crema.core.ScaleRole, containerId: String?) =
+        kotlinx.coroutines.CompletableDeferred(containerPick).also { ran("pickContainer($role, $containerId)") }
     override fun applyHotWaterDose(dose: coffee.crema.core.HotWaterDose) = ran("hotWaterDose($dose)")
 
     override fun showConfig(cmd: MachineCommand.Config) {
@@ -83,10 +101,10 @@ internal class RecordingMachineActions(
     override fun liveGrinder(id: String) = grinders.firstOrNull { it.id == id }
     override fun configReady() = configLoaded
 
-    /** What [profilePickLock] answers: the lock's note while a shot or guided brew runs here. */
+    /** What [leaveForProfilePick] answers: the lock's note while a shot or guided brew runs here. */
     var pickLock: String? = null
 
-    override fun profilePickLock() = pickLock
+    override fun leaveForProfilePick(id: String, origin: coffee.crema.core.PickOrigin) = pickLock
 
     override fun notePeerActivity() {
         maybeThrow("notePeerActivity")

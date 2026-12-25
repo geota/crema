@@ -232,7 +232,7 @@ class BrewModeVmTest {
         val (vm, recipe, profile) = armedInManual()
         vm.setCupValue(coffee.crema.core.CupField.Dose, 19.5)
         VmHarness.settleCup(vm)
-        val outcome = runBlocking { VmHarness.proxyController(vm).handleRelayedControl("quickSave", "copy:Probe copy", "remote-1", "Phone") }
+        val outcome = VmHarness.onMain("the Save") { VmHarness.proxyController(vm).handleRelayedControl("quickSave", "copy:Probe copy", "remote-1", "Phone") }
         VmHarness.idle()
         assertTrue(outcome !is CommandOutcome.Refused, "$outcome")
         assertEquals(1, vm.own().profiles.count { it.name == "Probe copy" }, "the copy is saved")

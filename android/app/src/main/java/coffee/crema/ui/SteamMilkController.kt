@@ -6,6 +6,7 @@ import coffee.crema.core.CremaBridge
 import coffee.crema.core.Event
 import coffee.crema.core.MmrRegister
 import coffee.crema.core.SteamCalibrationSummary
+import coffee.crema.core.SteamMilkView
 import coffee.crema.core.SteamStepTime
 import coffee.crema.settings.SteamCalibrationStore
 import kotlinx.coroutines.CoroutineScope
@@ -35,6 +36,8 @@ internal class SteamMilkController(
             val view = e.content.view
             val appliedAt = view.appliedAtMs?.let { wallMs() - (elapsedMs() - it) }
             update { it.copy(view = view, appliedAtWallMs = appliedAt, draft = it.draft?.weighed(view)) }
+            // The run may have moved since the core said this.
+            runChanged()
             refreshPoints()
         }
         // The points are the connected DE1's. Its serial needn't change the
@@ -60,6 +63,15 @@ internal class SteamMilkController(
     private fun remote() = uiState().mirror != null
 
     private fun update(edit: (SteamMilkUi) -> SteamMilkUi) = updateUi { it.copy(steamMilk = edit(it.steamMilk)) }
+
+    /** Read the recipe's next Steam step again: a tap on the run or its end sends no event for it (#1207). */
+    fun runChanged() {
+        if (remote()) return
+        val view = runCatching { coreJson.decodeFromString(SteamMilkView.serializer(), bridge.steamFromMilkViewJson()) }
+            .getOrElse { return log("Steam step read failed: ${it.message}") }
+        // With no event from the core yet (an idle DE1, no scale), this is the first view.
+        if (view.step != uiState().steamMilk.view?.step) update { it.copy(view = it.view?.copy(step = view.step) ?: view) }
+    }
 
     /** The stored calibration into the core, at startup. */
     suspend fun seed() = store.seed { document -> lane.deliver(bridge.loadSteamCalibrationJson(document)) }

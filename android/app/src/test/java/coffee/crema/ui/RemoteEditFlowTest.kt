@@ -308,7 +308,6 @@ class RemoteEditFlowTest {
         val dispatcher = RelayedCommandDispatcher(
             machine = LocalMachine(actions, notify = {}, hostName = { "Kitchen tablet" }),
             hostName = { "Kitchen tablet" },
-            machineIdle = { true },
             announce = { _, _ -> },
             log = {},
             lane = Dispatchers.Unconfined,

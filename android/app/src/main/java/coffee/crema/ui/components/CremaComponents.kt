@@ -98,6 +98,12 @@ import coffee.crema.ui.TelemetrySample
 import com.adamglin.PhosphorIcons
 import com.adamglin.phosphoricons.Regular
 import com.adamglin.phosphoricons.regular.ArrowCounterClockwise
+import com.adamglin.phosphoricons.regular.CloudSun
+import com.adamglin.phosphoricons.regular.CloudMoon
+import com.adamglin.phosphoricons.regular.CloudFog
+import com.adamglin.phosphoricons.regular.CloudRain
+import com.adamglin.phosphoricons.regular.CloudSnow
+import com.adamglin.phosphoricons.regular.CloudLightning
 import com.adamglin.phosphoricons.regular.LockKey
 import com.adamglin.phosphoricons.regular.Flame
 import com.adamglin.phosphoricons.regular.ArrowDown
@@ -187,6 +193,7 @@ import com.adamglin.phosphoricons.duotone.FileZip
 import com.adamglin.phosphoricons.duotone.FileCode
 import com.adamglin.phosphoricons.regular.UploadSimple
 import com.adamglin.phosphoricons.regular.ListBullets
+import com.adamglin.phosphoricons.regular.Lock
 import com.adamglin.phosphoricons.regular.CoffeeBean
 import com.adamglin.phosphoricons.regular.ChartLine
 import com.adamglin.phosphoricons.regular.Scales
@@ -278,6 +285,12 @@ internal fun phIconVector(name: String): ImageVector? {
         "cloud-arrow-down" -> PhosphorIcons.Regular.CloudArrowDown
         "cloud-arrow-up" -> PhosphorIcons.Regular.CloudArrowUp
         "cloud-check" -> PhosphorIcons.Regular.CloudCheck
+        "cloud-sun" -> PhosphorIcons.Regular.CloudSun
+        "cloud-moon" -> PhosphorIcons.Regular.CloudMoon
+        "cloud-fog" -> PhosphorIcons.Regular.CloudFog
+        "cloud-rain" -> PhosphorIcons.Regular.CloudRain
+        "cloud-snow" -> PhosphorIcons.Regular.CloudSnow
+        "cloud-lightning" -> PhosphorIcons.Regular.CloudLightning
         "check" -> PhosphorIcons.Regular.Check
         "cube" -> PhosphorIcons.Regular.Cube
         "house" -> PhosphorIcons.Regular.House
@@ -336,6 +349,7 @@ internal fun phIconVector(name: String): ImageVector? {
         "drop" -> PhosphorIcons.Regular.Drop
         "drop-half" -> PhosphorIcons.Regular.DropHalf
         "thermometer" -> PhosphorIcons.Regular.Thermometer
+        "lock" -> PhosphorIcons.Regular.Lock
         "share-network" -> PhosphorIcons.Regular.ShareNetwork
         "warning" -> PhosphorIcons.Regular.Warning
         "wrench" -> PhosphorIcons.Regular.Wrench
@@ -563,11 +577,11 @@ fun CremaButton(
 enum class CremaIconTone { Standard, Filled, Tonal }
 
 @Composable
-fun CremaIconButton(icon: String, onClick: () -> Unit, modifier: Modifier = Modifier, tone: CremaIconTone = CremaIconTone.Standard) {
+fun CremaIconButton(icon: String, onClick: () -> Unit, modifier: Modifier = Modifier, tone: CremaIconTone = CremaIconTone.Standard, contentDescription: String = icon) {
     when (tone) {
-        CremaIconTone.Standard -> IconButton(onClick, modifier) { PhIcon(icon, sizeDp = 24) }
-        CremaIconTone.Filled -> FilledIconButton(onClick, modifier) { PhIcon(icon, sizeDp = 24) }
-        CremaIconTone.Tonal -> FilledTonalIconButton(onClick, modifier) { PhIcon(icon, sizeDp = 24) }
+        CremaIconTone.Standard -> IconButton(onClick, modifier) { PhIcon(icon, sizeDp = 24, contentDescription = contentDescription) }
+        CremaIconTone.Filled -> FilledIconButton(onClick, modifier) { PhIcon(icon, sizeDp = 24, contentDescription = contentDescription) }
+        CremaIconTone.Tonal -> FilledTonalIconButton(onClick, modifier) { PhIcon(icon, sizeDp = 24, contentDescription = contentDescription) }
     }
 }
 
@@ -1291,6 +1305,8 @@ fun TapToEditValue(
      * (PR #1014 review 8). Null: only the commit counts.
      */
     onTyping: ((Double) -> Unit)? = null,
+    /** A blank start: Done on its offered text commits it as it is. */
+    commitUnchanged: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     var editing by remember { mutableStateOf(false) }
@@ -1309,19 +1325,21 @@ fun TapToEditValue(
     // gets an initial onFocusChanged(false) on attach, before requestFocus lands,
     // which would otherwise immediately revert out of edit mode.
     var hadFocus by remember { mutableStateOf(false) }
-    var text by remember {
-        mutableStateOf(
-            when {
-                parse != null && initialText != null -> initialText
-                parse != null && editText != null -> editText(value)
-                value == kotlin.math.floor(value) -> fmt("%.0f", value)
-                else -> (kotlin.math.round(value * 100) / 100.0).toString()
-            },
-        )
+    val opened = remember {
+        when {
+            parse != null && initialText != null -> initialText
+            parse != null && editText != null -> editText(value)
+            value == kotlin.math.floor(value) -> fmt("%.0f", value)
+            else -> (kotlin.math.round(value * 100) / 100.0).toString()
+        }
     }
+    var text by remember { mutableStateOf(opened) }
     fun commit() {
         if (!editing) return
         editing = false
+        // Left as it opened, it is no edit: a stored value outside the range
+        // is never clamped by a look (#1274).
+        if (!commitUnchanged && text.trim() == opened.trim()) return
         when (val typed = typedValue(text, parse, acceptText = onText != null)) {
             is TypedValue.Number -> onCommit(if (clampTyped) typed.value.coerceIn(min, max) else typed.value)
             is TypedValue.Text -> onText?.invoke(typed.text)
@@ -1331,7 +1349,13 @@ fun TapToEditValue(
     BasicTextField(
         value = text,
         onValueChange = { new ->
-            text = if (parse != null) new else new.filter { it.isDigit() || it == '.' || it == ',' }
+            text = when {
+                parse != null -> new
+                // A field that takes negatives keeps a leading minus (#1274 review).
+                min < 0 && new.trimStart().startsWith('-') ->
+                    "-" + new.trimStart().drop(1).filter { it.isDigit() || it == '.' || it == ',' }
+                else -> new.filter { it.isDigit() || it == '.' || it == ',' }
+            }
             onTyping?.let { report ->
                 (typedValue(text, parse) as? TypedValue.Number)?.let { n -> report(if (clampTyped) n.value.coerceIn(min, max) else n.value) }
             }
@@ -1381,12 +1405,13 @@ fun CremaFilterDivider(modifier: Modifier = Modifier) {
 // A small circular button that enables/disables an optional setting: filled
 // copper when ON, a hollow grey ring when OFF. Pair with Modifier.alpha(0.4) on
 // the control it gates. The hit target is padded out around the 9dp visual dot.
+/** [label]: what it turns on and off, and how it is, for accessibility services. */
 @Composable
-fun CremaDotToggle(on: Boolean, onToggle: () -> Unit, modifier: Modifier = Modifier) {
+fun CremaDotToggle(on: Boolean, onToggle: () -> Unit, modifier: Modifier = Modifier, label: String? = null) {
     Box(
         // 16dp keeps the dot header the same height as a plain eyebrow, so dot
         // and non-dot tiles line up in the Target + Limits row.
-        modifier.size(16.dp).clip(CircleShape).clickable(onClick = onToggle),
+        modifier.size(16.dp).clip(CircleShape).clickable(onClick = onToggle).fieldName(label),
         contentAlignment = Alignment.Center,
     ) {
         Box(
@@ -1497,6 +1522,8 @@ fun CremaSplitLabel(
     icon: String? = null,
     // The gate of the setting the dot toggles (spec §7.6).
     dotGate: RowGate = RowGate.Open,
+    // The dot's name for accessibility services.
+    dotLabel: String? = null,
     // An active `menu` option was tapped again: open its menu.
     onMenu: ((String) -> Unit)? = null,
     // What a tap on an active `menu` option does, for accessibility services.
@@ -1505,7 +1532,7 @@ fun CremaSplitLabel(
     val style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.5.sp)
     val copper = MaterialTheme.colorScheme.primary
     Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (dot) CremaDotToggle(dotOn, { onDot?.invoke() }, Modifier.gated(dotGate))
+        if (dot) CremaDotToggle(dotOn, { onDot?.invoke() }, Modifier.gated(dotGate), dotLabel)
         // A leading icon (when given) replaces the text prefix; otherwise the prefix
         // carries the same 3dp bottom padding the options use to clear their
         // underline, so prefix + options share a baseline (no high options). Blank
@@ -1595,7 +1622,7 @@ fun CremaTextField(
     keyboardActions: androidx.compose.foundation.text.KeyboardActions = androidx.compose.foundation.text.KeyboardActions.Default,
     /** Autofill hint (e.g. `ContentType.Username` / `ContentType.Password`), so a password manager can fill it. */
     contentType: androidx.compose.ui.autofill.ContentType? = null,
-    /** The field's name for TalkBack, when its title is in the host row and not in [label]. */
+    /** The field's name for TalkBack, when its title is in the host row and not in [label]; else [label], else [placeholder]. */
     fieldName: String? = null,
     /** Set while the machine counts in this field: read-only, in this color. */
     liveColor: Color? = null,
@@ -1624,15 +1651,8 @@ fun CremaTextField(
                 textStyle = MaterialTheme.typography.bodyMedium.copy(color = liveColor ?: MaterialTheme.colorScheme.onSurface),
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                 modifier = Modifier.fillMaxWidth().then(
-                    if (contentType != null || fieldName != null) {
-                        Modifier.semantics {
-                            contentType?.let { this.contentType = it }
-                            fieldName?.let { this.contentDescription = it }
-                        }
-                    } else {
-                        Modifier
-                    },
-                ),
+                    if (contentType != null) Modifier.semantics { this.contentType = contentType } else Modifier,
+                ).fieldName(fieldName ?: label.ifEmpty { null } ?: placeholder),
             )
         }
     }
@@ -2293,6 +2313,7 @@ fun CremaStepper(
                         initialText = blank?.editText,
                         onText = onText,
                         onTyping = if (commitAsTyped) { x: Double -> onChange(typed(x)) } else null,
+                        commitUnchanged = blank != null,
                         editStyle = CremaTheme.readout.readoutSm,
                         enabled = enabled,
                     ) {
@@ -2357,6 +2378,7 @@ fun CremaStepper(
                         initialText = blank?.editText,
                         onText = onText,
                         onTyping = if (commitAsTyped) { x: Double -> onChange(typed(x)) } else null,
+                        commitUnchanged = blank != null,
                         editStyle = TextStyle(fontFamily = JetBrainsMono, fontSize = style.valueSize),
                         enabled = enabled,
                     ) {
@@ -2888,9 +2910,16 @@ fun CremaSearchPill(
                     singleLine = true,
                     textStyle = style.copy(color = MaterialTheme.colorScheme.onSurface),
                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().fieldName(placeholder),
                 )
             }
         }
     }
 }
+
+/** A control's name for accessibility services, when nothing on it keeps one: a placeholder goes with the first letter. */
+fun Modifier.fieldName(name: String?): Modifier = if (name == null) this else semantics { contentDescription = name }
+
+/** The yield dot's name on both layouts: what a tap does. */
+fun yieldTargetLabel(on: Boolean): String =
+    if (on) "Yield target on (tap to turn off until you pick another profile)" else "Yield target off (tap to turn on)"

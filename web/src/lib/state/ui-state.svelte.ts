@@ -1539,9 +1539,6 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 				eventLog: appendLog(snapshot.eventLog, buttonActionLogLine(event.content))
 			};
 		}
-		case 'ScaleButtonNextStep':
-			// The app calls the guided brew's skip; nothing to fold here.
-			return snapshot;
 		case 'ScaleConfig': {
 			const c = event.content;
 			// The Bookoo's `ff12` channel reports its dynamic config: a `03 0c`
@@ -2026,6 +2023,8 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 			};
 		case 'GroupHeadStartUnchecked':
 			return snapshot;
+		case 'WakeExpired':
+			return { ...snapshot, eventLog: appendLog(snapshot.eventLog, event.content.message) };
 		case 'MachineRequestDropped':
 			return {
 				...snapshot,
@@ -2056,8 +2055,8 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 			return { ...snapshot, eventLog: appendLog(snapshot.eventLog, 'Schedule — waking the DE1') };
 		case 'ScheduleSlept':
 			return { ...snapshot, eventLog: appendLog(snapshot.eventLog, 'Schedule — putting the DE1 to sleep') };
-		// Android's alarm and transport admission (B1-4): the web keeps the
-		// cap in the running core and writes what the core admits at once.
+		// Android's alarm (B1-4): the web keeps the cap in the running core.
+		// `applyCoreOutput` reads the admission's token (#1301).
 		case 'UnattendedWake':
 		case 'PowerAdmission':
 			return snapshot;

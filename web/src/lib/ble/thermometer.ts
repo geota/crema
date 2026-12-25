@@ -192,6 +192,7 @@ export class ThermometerManager {
 		this.device = device;
 		this.services = [];
 		device.setReconnectTimeline('Thermometer');
+		device.setConnectRole('accessory');
 		const current = () => this.device === device;
 		const reconnecting = () => {
 			this.dropDriver();

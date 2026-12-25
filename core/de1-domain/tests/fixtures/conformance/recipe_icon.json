@@ -1,0 +1,249 @@
+{
+	"cases": [
+		{
+			"expected": {
+				"clip": "M14 10H44V51Q44 57 38 57H20Q14 57 14 51Z",
+				"layers": [
+					{
+						"color": "tint",
+						"d": "M14 10H44V51Q44 57 38 57H20Q14 57 14 51Z",
+						"opacity": 0.05
+					},
+					{
+						"clip": true,
+						"color": "#B27026",
+						"d": "M0 15.06L64 15.06L64 57.5L0 57.5Z",
+						"opacity": 0.78
+					},
+					{
+						"color": "line",
+						"d": "M14 10H44V51Q44 57 38 57H20Q14 57 14 51Z",
+						"width": 2.0
+					},
+					{
+						"color": "line",
+						"d": "M44 18H48.5A6.5 6.5 0 0 1 55 24.5V33.5A6.5 6.5 0 0 1 48.5 40H44",
+						"width": 2.0
+					},
+					{
+						"color": "line",
+						"d": "M34 10.5V30",
+						"width": 1.3
+					},
+					{
+						"color": "line",
+						"d": "M34 10.5c0-3 3-4 6-4",
+						"width": 1.3
+					},
+					{
+						"color": "#E4C77E",
+						"d": "M40.5 3L46.5 3A1 1 0 0 1 47.5 4L47.5 9A1 1 0 0 1 46.5 10L40.5 10A1 1 0 0 1 39.5 9L39.5 4A1 1 0 0 1 40.5 3Z"
+					},
+					{
+						"color": "line",
+						"d": "M40.5 3L46.5 3A1 1 0 0 1 47.5 4L47.5 9A1 1 0 0 1 46.5 10L40.5 10A1 1 0 0 1 39.5 9L39.5 4A1 1 0 0 1 40.5 3Z",
+						"width": 1.2
+					}
+				],
+				"name": "tea",
+				"size": 64.0,
+				"tile": false
+			},
+			"input": {
+				"icon": "tea",
+				"method": null
+			},
+			"name": "a template's cup"
+		},
+		{
+			"expected": {
+				"layers": [
+					{
+						"color": "ink",
+						"d": "M8 12A4 4 0 0 1 16 12A4 4 0 0 1 8 12Z",
+						"width": 1.6
+					},
+					{
+						"color": "ink",
+						"d": "M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5.3 5.3l1.8 1.8M16.9 16.9l1.8 1.8M18.7 5.3l-1.8 1.8M7.1 16.9l-1.8 1.8",
+						"width": 1.6
+					}
+				],
+				"name": "sun",
+				"size": 24.0,
+				"tile": true
+			},
+			"input": {
+				"icon": "sun",
+				"method": "chemex"
+			},
+			"name": "a pick never follows the method"
+		},
+		{
+			"expected": {
+				"layers": [
+					{
+						"color": "ink",
+						"d": "M3.5 5.5h17l-5.9 7.6H9.4z",
+						"width": 1.6
+					},
+					{
+						"color": "ink",
+						"d": "M8.3 7.6l2.2 3.3M15.7 7.6l-2.2 3.3",
+						"width": 1.6
+					},
+					{
+						"color": "ink",
+						"d": "M7.6 14.6h8.8",
+						"width": 1.6
+					},
+					{
+						"color": "ink",
+						"d": "M19.4 6.9h1.3a1.7 1.7 0 0 1 0 3.4h-2.9",
+						"width": 1.6
+					},
+					{
+						"color": "ink",
+						"d": "M8 16.6h8l-.7 3.4a1.2 1.2 0 0 1-1.2 1h-4.2a1.2 1.2 0 0 1-1.2-1z",
+						"width": 1.6
+					}
+				],
+				"name": "v60",
+				"size": 24.0,
+				"tile": true
+			},
+			"input": {
+				"icon": null,
+				"method": "pourover"
+			},
+			"name": "the method's brewer"
+		},
+		{
+			"expected": {
+				"layers": [
+					{
+						"color": "ink",
+						"d": "M7 2.8h9v4.4a4.5 4.5 0 0 1-9 0z",
+						"width": 1.6
+					},
+					{
+						"color": "ink",
+						"d": "M11.5 11.7v2",
+						"width": 1.6
+					},
+					{
+						"color": "ink",
+						"d": "M7.8 17.4A3.7 3.7 0 0 1 15.2 17.4A3.7 3.7 0 0 1 7.8 17.4Z",
+						"width": 1.6
+					},
+					{
+						"color": "ink",
+						"d": "M19.5 3v17.6M15.5 5h4M15 17.6h4.5",
+						"width": 1.6
+					},
+					{
+						"color": "ink",
+						"d": "M7 21.4h9",
+						"width": 1.6
+					}
+				],
+				"name": "siphon",
+				"size": 24.0,
+				"tile": true
+			},
+			"input": {
+				"method": "custom:00000000-0000-4000-8000-000000000001",
+				"methodIcon": "flask"
+			},
+			"name": "a custom method's own icon"
+		},
+		{
+			"expected": {
+				"clip": "M8 22H54L51.5 43Q50.5 50 43 50H19Q11.5 50 10.5 43Z",
+				"layers": [
+					{
+						"color": "tint",
+						"d": "M8 22H54L51.5 43Q50.5 50 43 50H19Q11.5 50 10.5 43Z",
+						"opacity": 0.05
+					},
+					{
+						"clip": true,
+						"color": "#4A2A17",
+						"d": "M0 45.2L64 45.2L64 50.5L0 50.5Z"
+					},
+					{
+						"clip": true,
+						"color": "#C08A52",
+						"d": "M0 45.2L64 45.2L64 47.6L0 47.6Z"
+					},
+					{
+						"color": "line",
+						"d": "M8 22H54L51.5 43Q50.5 50 43 50H19Q11.5 50 10.5 43Z",
+						"width": 2.0
+					},
+					{
+						"color": "line",
+						"d": "M53 27H56A5.5 5.5 0 0 1 56 38H51.6",
+						"width": 2.0
+					},
+					{
+						"color": "line",
+						"d": "M4 55H58",
+						"width": 2.0
+					}
+				],
+				"name": "plain",
+				"size": 64.0,
+				"tile": false
+			},
+			"input": {},
+			"name": "no icon and no method: the cup"
+		},
+		{
+			"expected": {
+				"clip": "M8 22H54L51.5 43Q50.5 50 43 50H19Q11.5 50 10.5 43Z",
+				"layers": [
+					{
+						"color": "tint",
+						"d": "M8 22H54L51.5 43Q50.5 50 43 50H19Q11.5 50 10.5 43Z",
+						"opacity": 0.05
+					},
+					{
+						"clip": true,
+						"color": "#4A2A17",
+						"d": "M0 45.2L64 45.2L64 50.5L0 50.5Z"
+					},
+					{
+						"clip": true,
+						"color": "#C08A52",
+						"d": "M0 45.2L64 45.2L64 47.6L0 47.6Z"
+					},
+					{
+						"color": "line",
+						"d": "M8 22H54L51.5 43Q50.5 50 43 50H19Q11.5 50 10.5 43Z",
+						"width": 2.0
+					},
+					{
+						"color": "line",
+						"d": "M53 27H56A5.5 5.5 0 0 1 56 38H51.6",
+						"width": 2.0
+					},
+					{
+						"color": "line",
+						"d": "M4 55H58",
+						"width": 2.0
+					}
+				],
+				"name": "plain",
+				"size": 64.0,
+				"tile": false
+			},
+			"input": {
+				"icon": "teapot-9000",
+				"method": "pourover"
+			},
+			"name": "a name from a newer Crema: the cup"
+		}
+	],
+	"fn": "recipe_icon"
+}

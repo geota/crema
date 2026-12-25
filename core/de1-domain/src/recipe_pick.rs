@@ -14,13 +14,18 @@
 //! | Pick, with a run armed or between steps | Run effect |
 //! |---|---|
 //! | A recipe, a profile, or a library load of a profile | `Ended` (Partial if any step is done), with Undo |
+//! | The run's own recipe | `None`: it is picked already |
 //! | A bag, before the first step starts | `Resolved`: a "bean's profile" Shot step follows the new bag's link |
 //! | A bag, after the first step, when a pending "bean's profile" Shot step would change profile | `Ended`, with Undo |
 //! | A bag, after the first step, otherwise; a grinder | `None` |
 //!
-//! The gate decides; it writes nothing. The shells apply an allowed pick as
-//! they do today (and end the run through the runner, so the capture is
-//! journaled), and show a refusal's message. This folds S4's
+//! - **A paired remote or a headless source never ends a run that has
+//!   started** (X61, X69): nobody there sees its Undo. Such a pick is refused.
+//!   A run only armed doesn't refuse it.
+//!
+//! The gate decides; it writes nothing. `CremaCore::commit_pick` asks it and
+//! ends the run; the shell then makes the selection, or shows the refusal's
+//! message. This folds S4's
 //! [`profile_load_verdict`](crate::profile_load_verdict): a library load is a
 //! pick with target [`PickTarget::LibraryLoad`], and a Beans "Set active" is
 //! target [`PickTarget::Bag`] with origin [`PickOrigin::BeansSetActive`].
@@ -192,8 +197,10 @@ pub enum PickVerdict {
 }
 
 /// What the core knows of a run that is armed or between steps, for the gate.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PickRunFacts {
+    /// The recipe it runs.
+    pub recipe_id: String,
     /// The first step has started (or any step has a result).
     pub first_step_started: bool,
     /// Any step is done (the run would end Partial).
@@ -223,6 +230,7 @@ impl PickRunFacts {
                 && matches!(&step.kind, StepKind::Shot(shot) if matches!(shot.profile, ProfileChoice::BeanProfile { .. }))
         });
         Some(Self {
+            recipe_id: doc.id.clone(),
             first_step_started: started,
             any_step_done: done,
             pending_bean_profile,
@@ -231,9 +239,9 @@ impl PickRunFacts {
 }
 
 /// Everything the gate reads, all from core state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PickFacts {
-    /// What is being made now, if anything.
+    /// What is being made now, or about to be: a start on its way counts.
     pub making: Option<PickRefusal>,
     /// The run armed or between steps, if any.
     pub run: Option<PickRunFacts>,
@@ -255,13 +263,14 @@ pub fn pick_verdict(request: &PickRequest, facts: &PickFacts) -> PickVerdict {
             message: reason.message().to_owned(),
         };
     }
-    let Some(run) = facts.run else {
+    let Some(run) = &facts.run else {
         return allowed(RunEffect::None);
     };
     let ended = RunEffect::Ended {
         partial: run.any_step_done,
     };
-    allowed(match request.target {
+    let effect = match request.target {
+        PickTarget::Recipe if request.id == run.recipe_id => RunEffect::None,
         PickTarget::Recipe | PickTarget::Profile | PickTarget::LibraryLoad => ended,
         PickTarget::Bag if !run.first_step_started => RunEffect::Resolved,
         PickTarget::Bag
@@ -270,7 +279,18 @@ pub fn pick_verdict(request: &PickRequest, facts: &PickFacts) -> PickVerdict {
             ended
         }
         PickTarget::Bag | PickTarget::Grinder => RunEffect::None,
-    })
+    };
+    let remote = matches!(
+        request.origin,
+        PickOrigin::Relay(_) | PickOrigin::Headless(_)
+    );
+    if remote && run.first_step_started && matches!(effect, RunEffect::Ended { .. }) {
+        return PickVerdict::Refused {
+            reason: PickRefusal::Brew,
+            message: PickRefusal::Brew.message().to_owned(),
+        };
+    }
+    allowed(effect)
 }
 
 #[cfg(test)]
@@ -298,6 +318,7 @@ mod tests {
         PickFacts {
             making: None,
             run: Some(PickRunFacts {
+                recipe_id: "recipe:t".into(),
                 first_step_started,
                 any_step_done,
                 pending_bean_profile,
@@ -419,6 +440,62 @@ mod tests {
     }
 
     #[test]
+    fn the_runs_own_recipe_changes_nothing() {
+        let own = PickRequest {
+            id: "recipe:t".into(),
+            ..req(PickTarget::Recipe)
+        };
+        for (started, done) in [(false, false), (true, false), (true, true)] {
+            assert_eq!(
+                pick_verdict(&own, &run(started, done, false)),
+                PickVerdict::Allowed {
+                    run_effect: RunEffect::None,
+                    offer_undo: false
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn a_remote_or_headless_pick_never_ends_a_started_run_but_leaves_an_armed_one() {
+        for origin in [
+            PickOrigin::Relay("remote".into()),
+            PickOrigin::Headless(HeadlessSource::Mqtt),
+            PickOrigin::Headless(HeadlessSource::HomeAssistant),
+        ] {
+            let by = |target| PickRequest {
+                origin: origin.clone(),
+                ..req(target)
+            };
+            for target in [
+                PickTarget::Recipe,
+                PickTarget::Profile,
+                PickTarget::LibraryLoad,
+            ] {
+                for done in [false, true] {
+                    assert_eq!(
+                        pick_verdict(&by(target), &run(true, done, false)),
+                        PickVerdict::Refused {
+                            reason: PickRefusal::Brew,
+                            message: "Finish the current brew first".into()
+                        },
+                        "{target:?} done={done}"
+                    );
+                }
+                assert_eq!(
+                    effect(&pick_verdict(&by(target), &run(false, false, false))),
+                    RunEffect::Ended { partial: false }
+                );
+            }
+            // Only a pick that would end the run is refused.
+            assert_eq!(
+                effect(&pick_verdict(&by(PickTarget::Bag), &run(true, true, false))),
+                RunEffect::None
+            );
+        }
+    }
+
+    #[test]
     fn a_grinder_never_touches_the_run() {
         for (started, done, bean) in [
             (false, false, false),
@@ -454,6 +531,7 @@ mod tests {
         assert_eq!(
             facts(P::Armed, [S::Current, S::Pending, S::Pending]),
             Some(PickRunFacts {
+                recipe_id: "recipe:t".into(),
                 first_step_started: false,
                 any_step_done: false,
                 pending_bean_profile: true
@@ -462,6 +540,7 @@ mod tests {
         assert_eq!(
             facts(P::Parked, [S::Pending; 3]),
             Some(PickRunFacts {
+                recipe_id: "recipe:t".into(),
                 first_step_started: false,
                 any_step_done: false,
                 pending_bean_profile: true
@@ -470,6 +549,7 @@ mod tests {
         assert_eq!(
             facts(P::Running, [S::Current, S::Pending, S::Pending]),
             Some(PickRunFacts {
+                recipe_id: "recipe:t".into(),
                 first_step_started: true,
                 any_step_done: false,
                 pending_bean_profile: true
@@ -478,6 +558,7 @@ mod tests {
         assert_eq!(
             facts(P::Running, [S::Done, S::Current, S::Pending]),
             Some(PickRunFacts {
+                recipe_id: "recipe:t".into(),
                 first_step_started: true,
                 any_step_done: true,
                 pending_bean_profile: true
@@ -487,6 +568,7 @@ mod tests {
         assert_eq!(
             facts(P::Running, [S::Skipped, S::Redone, S::Current]),
             Some(PickRunFacts {
+                recipe_id: "recipe:t".into(),
                 first_step_started: true,
                 any_step_done: true,
                 pending_bean_profile: false

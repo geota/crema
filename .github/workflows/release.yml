@@ -16,7 +16,9 @@
 #
 # Outputs:
 #   • Android  — release-signed `-foss.apk` and `-play.apk` and the Play AAB
-#                (when the keystore secrets below are set; otherwise unsigned).
+#                (when the keystore secrets below are set; otherwise unsigned,
+#                and a tag publishes nothing: an unsigned APK can't be installed,
+#                so it fails the launch check).
 #                Two distributions (#336): `foss` carries no Google code
 #                (F-Droid, IzzyOnDroid); `play` may use Google Play services
 #                (Google Play). No debug APK: the test build is the nightly
@@ -150,7 +152,7 @@ jobs:
           save-if: false
 
       - name: Install wasm-pack
-        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: wasm-pack@0.15.1
           fallback: none # unknown version: fail, don't binstall
@@ -309,7 +311,7 @@ jobs:
           shared-key: rust-android
 
       - name: Set up Gradle (with cache)
-        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
       # Decode the release keystore if configured; export its path so the Gradle
       # signingConfig (build.gradle.kts) picks it up. Absent secret => unsigned.
@@ -391,22 +393,72 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
-      # Optional: publish the AAB to Google Play. The track and release status come
-      # from the repo variables PLAY_TRACK (default 'alpha', closed testing; the
-      # nightlies own 'internal', see nightly.yml) and PLAY_STATUS (default
-      # 'draft'; 'completed' rolls out). Production stays a promotion in the
-      # Play Console after the alpha test.
-      # GATED so the first release stays manual — runs only when the repo variable
-      # PLAY_AUTO_UPLOAD == 'true' (Settings → Secrets and variables → Actions →
-      # Variables). Google Play rejects the FIRST upload via API, so leave this
-      # unset for the initial release (do that one upload by hand in the Play
-      # Console), then set it to 'true' to automate every release after.
-      # Other prerequisites: the app exists in the Play Console, is enrolled in
-      # Play App Signing, and the service account has the "Release manager" role.
-      # The AAB must be signed (keystore secrets) or Play rejects it. The "What's
-      # new" notes come from android/distribution/whatsnew/ (whatsnew-<locale>,
-      # <=500 chars each) — edit those before cutting the tag. See that dir's README.
-      # Only this step sees the Play JSON, so the Gradle and cargo build never do.
+  # ─────────────────────────────────────────────────────────────────────
+  # Both APKs, started on an emulator before anything ships: after an update
+  # from the last release, from cold, and in the background. No unit test runs
+  # what R8 made of the app. An unsigned APK (no keystore) can't be installed,
+  # so it fails here and isn't released.
+  # ─────────────────────────────────────────────────────────────────────
+  launch:
+    name: android (${{ matrix.flavor }} starts on an emulator)
+    needs: [version, android]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        flavor: [foss, play]
+    steps:
+      - name: Checkout (the check)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download APKs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: crema-android
+          path: dist
+
+      - name: Start it
+        uses: ./.github/actions/android-launch-check
+        with:
+          apk: dist/crema-${{ needs.version.outputs.name }}-${{ matrix.flavor }}.apk
+          # A manual run's dev version is older than the release it would update.
+          stable-flavor: ${{ startsWith(github.ref, 'refs/tags/') && matrix.flavor || '' }}
+
+  # ─────────────────────────────────────────────────────────────────────
+  # Optional: publish the AAB to Google Play. The track and release status come
+  # from the repo variables PLAY_TRACK (default 'alpha', closed testing; the
+  # nightlies own 'internal', see nightly.yml) and PLAY_STATUS (default
+  # 'draft'; 'completed' rolls out). Production stays a promotion in the
+  # Play Console after the alpha test.
+  # GATED so the first release stays manual — runs only when the repo variable
+  # PLAY_AUTO_UPLOAD == 'true' (Settings → Secrets and variables → Actions →
+  # Variables). Google Play rejects the FIRST upload via API, so leave this
+  # unset for the initial release (do that one upload by hand in the Play
+  # Console), then set it to 'true' to automate every release after.
+  # Other prerequisites: the app exists in the Play Console, is enrolled in
+  # Play App Signing, and the service account has the "Release manager" role.
+  # The AAB must be signed (keystore secrets) or Play rejects it. The "What's
+  # new" notes come from android/distribution/whatsnew/ (whatsnew-<locale>,
+  # <=500 chars each) — edit those before cutting the tag. See that dir's README.
+  # Only this job sees the Play JSON, so the Gradle and cargo build never do.
+  # It needs the launch check, so a build that doesn't start never reaches Play.
+  # ─────────────────────────────────────────────────────────────────────
+  play:
+    name: google play
+    needs: [version, launch]
+    if: startsWith(github.ref, 'refs/tags/') && vars.PLAY_AUTO_UPLOAD == 'true'
+    runs-on: ubuntu-26.04
+    # The Play service account lives in the `release` environment.
+    environment: release
+    steps:
+      - name: Checkout # for the "What's new" notes
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Check for Play credentials
         id: play
         env:
@@ -416,13 +468,19 @@ jobs:
             echo "configured=true" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Download AAB
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: crema-android
+          path: dist
+
       - name: Publish AAB to Google Play
-        if: startsWith(github.ref, 'refs/tags/') && steps.play.outputs.configured == 'true' && vars.PLAY_AUTO_UPLOAD == 'true'
+        if: steps.play.outputs.configured == 'true'
         uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5
         with:
           serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
           packageName: dev.maceiras.crema
-          releaseFiles: android/app/build/outputs/bundle/playRelease/app-play-release.aab
+          releaseFiles: dist/crema-${{ needs.version.outputs.name }}.aab
           tracks: ${{ vars.PLAY_TRACK || 'alpha' }}
           status: ${{ vars.PLAY_STATUS || 'draft' }}
           whatsNewDirectory: android/distribution/whatsnew
@@ -433,7 +491,7 @@ jobs:
   # ─────────────────────────────────────────────────────────────────────
   release:
     name: github release
-    needs: [version, web, android]
+    needs: [version, web, android, launch]
     runs-on: ubuntu-26.04
     if: startsWith(github.ref, 'refs/tags/')
     permissions:
@@ -477,7 +535,7 @@ jobs:
           echo "----- release body -----"; cat release-notes.md
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           name: Crema ${{ needs.version.outputs.name }}
           tag_name: ${{ github.ref_name }}

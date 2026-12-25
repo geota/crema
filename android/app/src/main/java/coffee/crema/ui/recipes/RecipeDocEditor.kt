@@ -1,5 +1,6 @@
 package coffee.crema.ui.recipes
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,12 +12,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
@@ -29,11 +33,15 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -56,6 +64,7 @@ import coffee.crema.core.RecipeEditOpMoveStepInner
 import coffee.crema.core.RecipeEditOpRemoveStepInner
 import coffee.crema.core.RecipeEditOpSetBrewInner
 import coffee.crema.core.RecipeEditOpSetDetailsInner
+import coffee.crema.core.RecipeEditOpSetIconInner
 import coffee.crema.core.RecipeEditOpSetNameInner
 import coffee.crema.core.RecipeEditOpSetPinnedInner
 import coffee.crema.core.RecipeEditOpSetWeighOnInner
@@ -91,6 +100,10 @@ import coffee.crema.ui.components.SortKey
 import coffee.crema.ui.components.rememberConfirmLeave
 import coffee.crema.ui.fmt
 import coffee.crema.ui.phone.components.CremaPhoneBackBar
+import coffee.crema.ui.CoreBounds
+import coffee.crema.ui.hi
+import coffee.crema.ui.inc
+import coffee.crema.ui.lo
 
 /*
  * The recipe editor (recipes-unified §6.2, R11): one column of rows drawn
@@ -135,19 +148,48 @@ fun RecipeDocEditorBody(vm: MainViewModel, d: RecipeDocDraft, modifier: Modifier
             Note(if (view.blocksRun == 1u) "1 thing to fix before it can run" else "${view.blocksRun} things to fix before it can run")
         }
         // ── Name and chain.
-        CoreTextField(
-            value = view.name,
-            onValueChange = { edits.apply(RecipeEditOp.SetName(RecipeEditOpSetNameInner(it))) },
-            label = "Name",
-            placeholder = suggestedNameText(view.suggestedName),
-            modifier = Modifier.fillMaxWidth().testTag("recipe-doc-name"),
-        )
+        var pickingIcon by rememberSaveable(d.id) { mutableStateOf(false) }
+        val method = view.brew?.method
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Box(
+                Modifier.clip(RoundedCornerShape(16.dp))
+                    .clickable(enabled = !ro, onClickLabel = "Change the icon", role = Role.Button) { pickingIcon = true }
+                    .testTag("recipe-doc-icon-edit"),
+            ) {
+                RecipeIcon(view.icon, method, 56, Modifier.padding(4.dp))
+                if (!ro) {
+                    Box(
+                        Modifier.align(Alignment.BottomEnd).size(22.dp).background(MaterialTheme.colorScheme.surfaceContainerHighest, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) { PhIcon("pencil-simple", sizeDp = 12, tint = MaterialTheme.colorScheme.onSurface) }
+                }
+            }
+            CoreTextField(
+                value = view.name,
+                onValueChange = { edits.apply(RecipeEditOp.SetName(RecipeEditOpSetNameInner(it))) },
+                label = "Name",
+                placeholder = suggestedNameText(view.suggestedName),
+                modifier = Modifier.weight(1f).testTag("recipe-doc-name"),
+            )
+        }
+        if (pickingIcon && !ro) {
+            RecipeIconSheet(
+                name = view.name.ifBlank { suggestedNameText(view.suggestedName) },
+                picked = view.icon,
+                method = method,
+                wide = LocalConfiguration.current.screenWidthDp >= 840,
+                onPick = { edits.apply(RecipeEditOp.SetIcon(RecipeEditOpSetIconInner(it))) },
+                onClose = { pickingIcon = false },
+            )
+        }
         if (view.chain.isNotEmpty()) {
             Note(view.chain.joinToString(" → ") { it.text ?: it.glyph })
         }
         // ── Hand brew.
         view.brew?.let { brew ->
             Eyebrow("Hand brew")
+            // The core's recipe editor table (#1240), as web's.
+            val rb = CoreBounds.recipe
             val methods = brewMethodPickerPresets()
             CremaFilterDropdown(
                 icon = "coffee",
@@ -159,7 +201,7 @@ fun RecipeDocEditorBody(vm: MainViewModel, d: RecipeDocDraft, modifier: Modifier
                 onKeyChange = { edits.apply(setBrew(BrewChange.Method(BrewChangeMethodInner(it)))) },
             )
             CremaStepper(
-                label = "Coffee", value = brew.doseG.toDouble(), unit = "g", step = 0.5, min = 1.0, max = 200.0,
+                label = "Coffee", value = brew.doseG.toDouble(), unit = "g", step = rb.brewDoseG.inc, min = rb.brewDoseG.lo, max = rb.brewDoseG.hi,
                 onChange = { edits.apply(setBrew(BrewChange.DoseG(BrewChangeDoseGInner(it.toFloat())))) },
                 style = CremaStepperStyle.Boxed, enabled = !ro,
             )
@@ -173,19 +215,19 @@ fun RecipeDocEditorBody(vm: MainViewModel, d: RecipeDocDraft, modifier: Modifier
             )
             when (val w = brew.water) {
                 is YieldTarget.Ratio -> CremaStepper(
-                    label = "Water", value = w.value.toDouble(), unit = "1:x", step = 0.5, min = 1.0, max = 30.0,
+                    label = "Water", value = w.value.toDouble(), unit = "1:x", step = rb.brewRatio.inc, min = rb.brewRatio.lo, max = rb.brewRatio.hi,
                     onChange = { edits.apply(setBrew(BrewChange.Water(BrewChangeWaterInner(YieldTarget.Ratio(it.toFloat()))))) },
                     style = CremaStepperStyle.Boxed, enabled = !ro,
                 )
                 is YieldTarget.Grams -> CremaStepper(
-                    label = "Water", value = w.value.toDouble(), unit = "g", step = 10.0, min = 1.0, max = 2000.0,
+                    label = "Water", value = w.value.toDouble(), unit = "g", step = rb.brewWaterG.inc, min = rb.brewWaterG.lo, max = rb.brewWaterG.hi,
                     fmt = { fmt("%.0f", it) },
                     onChange = { edits.apply(setBrew(BrewChange.Water(BrewChangeWaterInner(YieldTarget.Grams(it.toFloat()))))) },
                     style = CremaStepperStyle.Boxed, enabled = !ro,
                 )
             }
             CremaStepper(
-                label = "Temperature", value = (brew.tempC ?: 93f).toDouble(), unit = "°C", step = 1.0, min = 0.0, max = 100.0,
+                label = "Temperature", value = (brew.tempC ?: 93f).toDouble(), unit = "°C", step = rb.brewTempC.inc, min = rb.brewTempC.lo, max = rb.brewTempC.hi,
                 fmt = { fmt("%.0f", it) },
                 onChange = { edits.apply(setBrew(BrewChange.TempC(BrewChangeTempCInner(it.toFloat())))) },
                 style = CremaStepperStyle.Boxed, enabled = !ro,
@@ -257,6 +299,19 @@ fun RecipeDocEditorBody(vm: MainViewModel, d: RecipeDocDraft, modifier: Modifier
         }
         // ── Details.
         Eyebrow("Details")
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(enabled = !ro, role = Role.Button) { pickingIcon = true }.testTag("recipe-doc-icon"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Icon", style = MaterialTheme.typography.bodyMedium)
+                Note("Shown in the picker, on the strip and in History")
+            }
+            RecipeIcon(view.icon, method, 28)
+            Text(recipeIconWords(view.icon), style = MaterialTheme.typography.bodyMedium)
+            if (!ro) PhIcon("caret-right", sizeDp = 16, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         CoreTextField(
             value = view.details.drinker.orEmpty(),
             onValueChange = { t -> edits.apply(RecipeEditOp.SetDetails(RecipeEditOpSetDetailsInner(drinker = t.ifBlank { null }, notes = view.details.notes))) },

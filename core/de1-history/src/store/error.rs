@@ -68,6 +68,9 @@ pub enum StoreError {
     /// isn't a JSON object, a cursor of another query) or an operation this
     /// file's role doesn't allow.
     Refused(String),
+    /// The write takes coffee from a bag, and [`super::Store::reconcile_bags`]
+    /// hasn't run since the open. Nothing was written; send it again after.
+    BagsNotReady,
     /// An injected failure (`faults` feature), at this point.
     Fault(&'static str),
     /// A failed reopen left the store unusable; every call returns the error
@@ -115,6 +118,9 @@ impl std::fmt::Display for StoreError {
             StoreError::AlreadyOpen(p) => write!(f, "{p} is already open in this store"),
             StoreError::Reopened => f.write_str("the database was reopened after an error; retry"),
             StoreError::Refused(m) => write!(f, "refused: {m}"),
+            StoreError::BagsNotReady => {
+                f.write_str("the bags aren't reconciled yet; send it again after")
+            }
             StoreError::Fault(p) => write!(f, "injected fault at {p}"),
             StoreError::Poisoned(e) => write!(f, "store unusable after a failed reopen: {e}"),
             StoreError::JournalMode { asked, got } => {

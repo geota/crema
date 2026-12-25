@@ -17,9 +17,12 @@ internal class AndroidWindowPort(
     private val deliver: (String, (() -> Boolean)?) -> Unit,
     private val notificationAuthorized: (coffee.crema.ShotSleepReceipt) -> Boolean,
     private val leg: BackgroundConnectionController,
+    /** The DE1 state byte the link reported last, which can be ahead of the core's. */
+    private val latestState: () -> UByte?,
     /** "Keep awake" as use, for the core's idle timer. */
     private val keepAwake: () -> Unit,
     private val preflight: () -> Preflight,
+    private val de1Ready: () -> Boolean,
     /** `endSession(HeadlessDone)`. */
     private val endSession: () -> Unit,
     private val appendLog: (String) -> Unit,
@@ -31,6 +34,8 @@ internal class AndroidWindowPort(
     override fun timeLabel(wallMs: Long): String = android.text.format.DateFormat.getTimeFormat(app).format(Date(wallMs))
 
     override fun preflight() = preflight.invoke()
+
+    override fun de1Ready() = de1Ready.invoke()
 
     override fun startLeg() = leg.startHeadlessLeg()
 
@@ -65,7 +70,7 @@ internal class AndroidWindowPort(
      *  newer ask or state report can invalidate it while queued. */
     private fun deliverGuarded(output: String, token: String, receipt: coffee.crema.ShotSleepReceipt?) {
         deliver(output) {
-            (receipt == null || notificationAuthorized(receipt)) && bridge.acceptHeadlessSleep(token, now().toULong())
+            (receipt == null || notificationAuthorized(receipt)) && bridge.acceptPower(token, now().toULong(), latestState())
         }
     }
 
@@ -87,7 +92,12 @@ internal class AndroidWindowPort(
 
     override fun cancelBackstop() = WindowActionReceiver.cancelBackstop(app)
 
-    override fun notice(notice: WindowNotice) = WakeNotices.post(app, notice, ::timeLabel)
+    /** A notification, and the widget's own word for it (#824), which needs
+     *  no permission. */
+    override fun notice(notice: WindowNotice) {
+        coffee.crema.widget.WidgetStore.failed(app, notice)
+        WakeNotices.post(app, notice, ::timeLabel)
+    }
 
     override fun endSession() = endSession.invoke()
 

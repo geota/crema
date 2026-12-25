@@ -16,8 +16,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::brew::BrewRecipe;
+use crate::brew_builtin::{copy_credit, copy_name};
 use crate::recipe::{RecipeDoc, RecipeEntry};
 use crate::recipe_store::{MigrateCtx, legacy_brew_recipe, migrate_recipe};
+use crate::recipe_view::icon_name;
 
 /// `recipe_legacy_views`' input: the library's rows.
 #[derive(Debug, Deserialize)]
@@ -34,6 +36,9 @@ struct LegacyRow {
     name: Option<String>,
     /// The hand brew's method, when it has one.
     method: Option<String>,
+    /// The icon it was given, as [`crate::RecipeSummary::icon`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    icon: Option<String>,
     /// The row as a `BrewRecipe`, or `None` when it can't be shown whole.
     recipe: Option<BrewRecipe>,
     pin_rank: Option<u32>,
@@ -64,6 +69,7 @@ pub fn recipe_legacy_views_json(input_json: &str) -> Result<String, String> {
                 id: Some(doc.id.clone()),
                 name: Some(doc.name.clone()),
                 method: doc.brew.as_ref().map(|b| b.method.clone()),
+                icon: icon_name(&doc),
                 recipe: legacy_brew_recipe(&doc),
                 pin_rank: doc.pin_rank,
                 last_used_at: doc.last_used_at,
@@ -79,6 +85,7 @@ pub fn recipe_legacy_views_json(input_json: &str) -> Result<String, String> {
                     id: s("id"),
                     name: s("name"),
                     method: None,
+                    icon: None,
                     recipe: None,
                     pin_rank: None,
                     last_used_at: None,
@@ -193,6 +200,37 @@ pub fn recipe_row_set_json(input_json: &str) -> Result<String, String> {
     serde_json::to_string(&out).map_err(|e| e.to_string())
 }
 
+/// `recipe_row_copy`'s input.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RowCopyInput {
+    row: Value,
+    id: String,
+    now: i64,
+}
+
+/// "Duplicate" on a stored row, whatever its steps: [`crate::duplicate_recipe`]'s
+/// rule on the whole document. The copy is unpinned and never made.
+///
+/// # Errors
+/// Malformed input, or a row this build can't read.
+pub fn recipe_row_copy_json(input_json: &str) -> Result<String, String> {
+    let input: RowCopyInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
+    let source = RecipeDoc::from_value(input.row).map_err(|e| format!("row: {e:?}"))?;
+    let copy = RecipeDoc {
+        id: input.id,
+        name: copy_name(&source.name),
+        credit: copy_credit(source.credit.as_deref()),
+        pin_rank: None,
+        created_at: input.now,
+        updated_at: input.now,
+        last_used_at: None,
+        deleted_at: None,
+        ..source
+    };
+    serde_json::to_string(&RecipeEntry::Doc(Box::new(copy))).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -226,7 +264,7 @@ mod tests {
     fn views_show_only_what_brew_recipe_holds_whole() {
         let plain = row(&old(), None, None);
         let mut rich = plain.clone();
-        rich["icon"] = json!("cup");
+        rich["icon"] = json!({"type": "glyph", "name": "flatwhite"});
         let opaque = json!({"id": "recipe:z", "v": 99});
         let out = call(
             recipe_legacy_views_json,
@@ -239,6 +277,8 @@ mod tests {
         assert_eq!(out[0]["opaque"], false);
         assert!(out[1]["recipe"].is_null());
         assert_eq!(out[1]["id"], "recipe:a");
+        assert_eq!(out[1]["icon"], "flatwhite");
+        assert!(out[0].get("icon").is_none());
         assert!(out[2]["recipe"].is_null());
         assert_eq!(out[2]["opaque"], true);
         assert_eq!(out[2]["id"], "recipe:z");
@@ -318,6 +358,41 @@ mod tests {
         let out = call(recipe_row_set_json, json!({"row": out, "deletedAt": 6})).unwrap();
         assert_eq!(out["deletedAt"], 6);
         assert_eq!(out["lastUsedAt"], 5);
+    }
+
+    #[test]
+    fn a_row_copy_is_a_new_recipe_with_the_same_steps() {
+        let mut source = row(&old(), Some(3), Some(77));
+        source["credit"] = json!("Example Author");
+        source["colour"] = json!("teal");
+        source["deletedAt"] = json!(8);
+        let copy = |row: &Value| {
+            call(
+                recipe_row_copy_json,
+                json!({"row": row, "id": "recipe:b", "now": 9}),
+            )
+        };
+        let out = copy(&source).unwrap();
+        let mut expected = source.clone();
+        expected["id"] = json!("recipe:b");
+        expected["name"] = json!("Sample (copy)");
+        expected["credit"] = json!("Adapted from Example Author");
+        expected["createdAt"] = json!(9);
+        expected["updatedAt"] = json!(9);
+        for key in ["pinRank", "lastUsedAt", "deletedAt"] {
+            assert!(out[key].is_null(), "{key}");
+            expected[key] = out[key].clone();
+        }
+        expected
+            .as_object_mut()
+            .unwrap()
+            .retain(|_, v| !v.is_null());
+        let mut whole = out.clone();
+        whole.as_object_mut().unwrap().retain(|_, v| !v.is_null());
+        assert_eq!(whole, expected);
+        // A copy of the copy keeps one "Adapted from".
+        assert_eq!(copy(&out).unwrap()["credit"], "Adapted from Example Author");
+        assert!(copy(&json!({"id": "recipe:z", "v": 99})).is_err());
     }
 
     #[test]

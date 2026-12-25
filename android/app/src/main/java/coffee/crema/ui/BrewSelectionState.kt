@@ -134,8 +134,8 @@ fun MainUiState.brewPickLock(): BrewPickLock? = when {
     else -> runningLock()
 }
 
-/** The lock by [brewPickLockInput]: what a remote's pick meets on this hub, where a recipe in progress locks between its steps too (#859). */
-internal fun MainUiState.runningLock(): BrewPickLock? = brewPickLockInput().let { BrewSelectionRules.lock(it.shotRunning, it.guidedBrewRunning) }
+/** The lock by [brewPickLockInput]. */
+private fun MainUiState.runningLock(): BrewPickLock? = brewPickLockInput().let { BrewSelectionRules.lock(it.shotRunning, it.guidedBrewRunning) }
 
 /**
  * What runs now, as the core's lock reads it: a shot on the machine this

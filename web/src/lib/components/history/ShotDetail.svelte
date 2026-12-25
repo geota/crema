@@ -96,6 +96,7 @@
 		type ShotEditDraft,
 		type ShotSaveOutcome
 	} from '#lib/history/shot-edits.js';
+	import { shotExtraction } from '#lib/history/extraction.js';
 	import { confirmDiscardChanges, guardUnsavedChanges } from '#lib/beans/unsaved-guard.js';
 	import { quickControlBounds } from '#lib/core/bounds.js';
 	import { requestDialIn } from '#lib/components/brew/dial-in.svelte.js';
@@ -361,7 +362,7 @@
 
 	const uploadEntry = $derived(uploadMenuEntry(uploadTargets, { replay: shot.replay === true }));
 	const viewRows = $derived(viewableTargets(uploadTargets));
-	const shareableCount = $derived(viewRows.filter((t) => t.shareable).length);
+	const shareRows = $derived(viewRows.filter((t) => t.shareable));
 
 	// ── Brew Log rows (issue #10) ────────────────────────────────────────
 	/** The row's brew method — `null` for machine espresso. */
@@ -550,6 +551,14 @@
 		return [source, pending ? `ratio ${ratioLabel(shot)}` : null].filter(Boolean).join(' · ');
 	});
 	const doseBounds = quickControlBounds().doseG;
+
+	// ── TDS and the extraction it gives (#767) ─────────────────────────
+	/** The core's answer for the shot as shown: the numbers and what to say. */
+	const extraction = $derived(shotExtraction(saved, shot, edits.tds));
+	/** The TDS field: as typed while edited, else as stored. */
+	const tdsText = $derived(edits.tds ?? extraction.tdsField);
+	/** A field shows a value Save refuses: a brew date or a TDS. */
+	const refused = $derived(dateError != null || extraction.refused != null);
 	/** Drop every pending edit: the header's ⋮ "Discard changes". */
 	export function discardEdits(): void {
 		edits = {};
@@ -558,21 +567,21 @@
 	}
 	/**
 	 * Save can run: a net change and no refused value in a field (a brew
-	 * date the field still shows refused, review 11).
+	 * date or a TDS the field still shows refused, review 11).
 	 */
-	const saveable = $derived(unsaved && dateError == null);
+	const saveable = $derived(unsaved && !refused);
 	/**
 	 * Save every pending edit, the header's Save: one call, and only with a
 	 * net change. The phone's Save sits in the page's top bar and calls this.
 	 * The draft goes once saved, or when it changes nothing. A refused Save
-	 * (a refused date) keeps it; one refused over a field changed elsewhere
+	 * (a refused date or TDS) keeps it; one refused over a field changed elsewhere
 	 * keeps it re-based on the row as stored now, so a second Save writes it
 	 * on purpose (review 6). The page says why.
 	 */
 	export function saveEdits(): void {
 		if (!saveable) {
 			// Nothing to save: an empty draft goes; a refused field keeps it.
-			if (dateError == null) discardEdits();
+			if (!refused) discardEdits();
 			return;
 		}
 		const outcome = onSaveEdits?.(shotId, edits, base ?? saved);
@@ -586,15 +595,15 @@
 	/** The ⋮ menu's "Discard changes", greyed with nothing to discard. */
 	const discardItem = $derived({
 		label: 'Discard changes',
-		sub: unsaved || dateError != null ? 'Put back what this shot had when it was saved.' : 'No changes yet.',
-		disabled: !unsaved && dateError == null
+		sub: unsaved || refused ? 'Put back what this shot had when it was saved.' : 'No changes yet.',
+		disabled: !unsaved && !refused
 	});
 	// Leaving with unsaved edits asks first, as the editors do: Back, a tab,
 	// a link. The page asks before showing another shot.
-	guardUnsavedChanges(() => unsaved || dateError != null, discardEdits);
+	guardUnsavedChanges(() => unsaved || refused, discardEdits);
 	$effect(() => {
-		// A refused date waiting in its field is unsaved too.
-		onUnsavedChange?.(unsaved || dateError != null, shotId, saveable);
+		// A refused date or TDS waiting in its field is unsaved too.
+		onUnsavedChange?.(unsaved || refused, shotId, saveable);
 	});
 	$effect(() => () => onUnsavedChange?.(false, shotId, false));
 	/** Delete the shot, its unsaved edits discarded first. */
@@ -688,7 +697,7 @@
 		}
 		const parts: string[] = [`${(shot.record.duration / 1000).toFixed(0)} s`];
 		if (yieldOut != null) parts.push(`${yieldM.value} ${yieldM.unit}`, ratioLabel(shot));
-		else if (estimateM) parts.push(`≈ ${estimateM.value} ${estimateM.unit} est.${estimateSuffix}`);
+		else if (estimateM) parts.push(`${estimateM.value} ${estimateM.unit} est.${estimateSuffix}`);
 		return parts.join(' · ');
 	});
 	const beanTitle = $derived.by(() => {
@@ -936,7 +945,11 @@
 		}
 	}
 
-	/** Open an uploaded copy that has no public page (the owner's account view). */
+	/** What "View on X" opens: the copy's public page, else the account's history. */
+	const viewSub = (t: UploadTarget): string =>
+		t.shareable ? 'Open this shot in a new tab.' : `Open your ${t.name} shot history in a new tab.`;
+
+	/** Open an uploaded copy: see {@link viewSub}. */
 	function openView(target: UploadTarget): void {
 		if (target.viewUrl) window.open(target.viewUrl, '_blank', 'noopener');
 	}
@@ -1049,22 +1062,23 @@
 				disabled: !uploadEntry.enabled || !onUpload,
 				onclick: () => onUpload?.(shotId, uploadEntry.targets)
 			},
-			...viewRows.map((t): OverflowItem =>
-				t.shareable
-					? {
-							id: `share-${t.name}`,
-							icon: ShareNetworkIcon,
-							label: shareableCount === 1 ? 'Share link' : `Share ${t.name} link`,
-							sub: `Copies the ${t.name} link — anyone with it can view the shot.`,
-							onclick: () => void shareLink(t)
-						}
-					: {
-							id: `view-${t.name}`,
-							icon: ArrowSquareOutIcon,
-							label: `View on ${t.name}`,
-							sub: `Open your ${t.name} shot history in a new tab.`,
-							onclick: () => openView(t)
-						}
+			...viewRows.map(
+				(t): OverflowItem => ({
+					id: `view-${t.name}`,
+					icon: ArrowSquareOutIcon,
+					label: `View on ${t.name}`,
+					sub: viewSub(t),
+					onclick: () => openView(t)
+				})
+			),
+			...shareRows.map(
+				(t): OverflowItem => ({
+					id: `share-${t.name}`,
+					icon: ShareNetworkIcon,
+					label: shareRows.length === 1 ? 'Share link' : `Share ${t.name} link`,
+					sub: `Copies the ${t.name} link — anyone with it can view the shot.`,
+					onclick: () => void shareLink(t)
+				})
 			),
 			...pinItem,
 			...del
@@ -1175,6 +1189,41 @@
 		{#if doseNote}
 			<span class="hi-dose-note" data-testid="dose-source">{doseNote}</span>
 		{/if}
+	</div>
+{/snippet}
+
+{#snippet tdsField(cls: string)}
+	<!-- The TDS a refractometer read, and the extraction it gives (#767): plain
+	     and empty until typed, on every shot, logged brews too. -->
+	<div class={['hi-tds', cls]} data-testid="tds-field">
+		<label for={`${detailUid}-tds`} class={['t-eyebrow', cls === 'is-phone' ? 'pshot-eye' : 'hi-eye']}>TDS</label>
+		<span class="hi-tds-box" class:is-refused={extraction.refused}>
+			<input
+				id={`${detailUid}-tds`}
+				type="text"
+				inputmode="decimal"
+				autocomplete="off"
+				placeholder="—"
+				value={tdsText}
+				readonly={onSaveEdits == null}
+				aria-invalid={extraction.refused != null}
+				aria-describedby={`${detailUid}-tds-says`}
+				oninput={(e) => edit('tds', e.currentTarget.value)}
+			/>
+			<span class="hi-tds-unit">%</span>
+		</span>
+		<span id={`${detailUid}-tds-says`} class="hi-tds-says" aria-live="polite">
+			{#if extraction.extracted}
+				<span class="hi-tds-ey"><b>{extraction.extracted}</b> extracted</span>
+			{/if}
+			{#if extraction.refused}
+				<span class="hi-tds-note is-refused">{extraction.refused}</span>
+			{:else if extraction.warning}
+				<span class="hi-tds-note is-warning">{extraction.warning}</span>
+			{:else if extraction.note}
+				<span class="hi-tds-note">{extraction.note}</span>
+			{/if}
+		</span>
 	</div>
 {/snippet}
 
@@ -1484,20 +1533,23 @@
 						<span class="pshot-tile-l">Peak temp</span>
 					</div>
 					<div class="pshot-tile">
-						<span class="pshot-tile-v" style:color="var(--tel-weight)">{yieldOut != null ? `${yieldM.value}${yieldM.unit}` : estimateM ? `≈${estimateM.value}${estimateM.unit}` : '—'}</span>
+						<span class="pshot-tile-v" style:color="var(--tel-weight)">{yieldOut != null ? `${yieldM.value}${yieldM.unit}` : estimateM ? `${estimateM.value}${estimateM.unit}` : '—'}</span>
 						<span class="pshot-tile-l">{estimateM ? 'Yield est.' : 'Yield'}</span>
 					</div>
 				</div>
 				{#if estimateM && estimateSuffix}
 					<!-- The learned retention behind the estimate (#675). -->
 					<p class="pshot-more" data-testid="estimate-model">
-						≈ {estimateM.value} {estimateM.unit} est.{estimateSuffix}
+						{estimateM.value} {estimateM.unit} est.{estimateSuffix}
 					</p>
 				{/if}
 				<!-- Figures the wide strip shows and Android's four tiles don't. -->
 				<p class="pshot-more">
 					Peak weight {peakWeightM.value} {peakWeightM.unit} · Ratio {ratioLabel(shot)} · {sampleCountOf(shot) ?? '—'} samples
 				</p>
+				{#if full?.stopByScaleButton ?? saved.stopByScaleButton}
+					<p class="pshot-more" data-testid="scale-stop">Stopped with the scale button</p>
+				{/if}
 				{#if pourAverageLine}
 					<p class="pshot-more" data-testid="pour-averages">Pour average {pourAverageLine}</p>
 				{/if}
@@ -1543,6 +1595,7 @@
 					{#if doseEditable}
 						{@render doseStepper('is-phone')}
 					{/if}
+					{@render tdsField('is-phone')}
 				</div>
 				{@render peopleFields()}
 				<label class="pshot-field">
@@ -1708,26 +1761,22 @@
 						disabled: !uploadEntry.enabled || !onUpload,
 						onclick: () => onUpload?.(shotId, uploadEntry.targets)
 					},
+					...viewRows.map((t) => ({
+						icon: 'ph-duotone ph-arrow-square-out',
+						title: `View on ${t.name}`,
+						sub: viewSub(t),
+						onclick: () => openView(t)
+					})),
 					// Share = the public link to an uploaded copy: one row when the
 					// shot is on one destination, one per destination when on both.
 					// A copy with no public page (a Decent upload whose serial or
-					// server id is unknown) gets "View on X" — the owner's account
-					// page — and never the "anyone can view" copy.
-					...viewRows.map((t) =>
-						t.shareable
-							? {
-									icon: 'ph-duotone ph-share-network',
-									title: shareableCount === 1 ? 'Share link' : `Share ${t.name} link`,
-									sub: `Copies the ${t.name} link — anyone with it can view the shot.`,
-									onclick: () => void shareLink(t)
-								}
-							: {
-									icon: 'ph-duotone ph-arrow-square-out',
-									title: `View on ${t.name}`,
-									sub: `Open your ${t.name} shot history in a new tab.`,
-									onclick: () => openView(t)
-								}
-					)
+					// server id is unknown) never gets the "anyone can view" copy.
+					...shareRows.map((t) => ({
+						icon: 'ph-duotone ph-share-network',
+						title: shareRows.length === 1 ? 'Share link' : `Share ${t.name} link`,
+						sub: `Copies the ${t.name} link — anyone with it can view the shot.`,
+						onclick: () => void shareLink(t)
+					}))
 				]}
 			/>
 			{/if}
@@ -1943,6 +1992,10 @@
 			<div class="hi-metric-v">{sampleCountOf(shot) ?? '—'}</div>
 		</div>
 	</div>
+	{#if full?.stopByScaleButton ?? saved.stopByScaleButton}
+		<!-- As the live Last shot card says it (#700). -->
+		<p class="hi-pour-avg" data-testid="scale-stop">Stopped with the scale button</p>
+	{/if}
 	{#if pourAverageLine}
 		<!-- The pour's averages (#299), beside the peaks above. -->
 		<p class="hi-pour-avg" data-testid="pour-averages">Pour average {pourAverageLine}</p>
@@ -1985,6 +2038,7 @@
 		{#if doseEditable}
 			{@render doseStepper('')}
 		{/if}
+		{@render tdsField('')}
 	</div>
 
 	<!-- Shot-level tags — free-form, edited via the canonical TagInput.
@@ -2237,6 +2291,84 @@
 	}
 	.hi-dose :global(.qcs) {
 		min-width: 180px;
+	}
+	/* A blank stepper keeps the height of one with a value. */
+	.hi-steppers :global(.qcs-val) {
+		min-height: 1.6em;
+	}
+	/* On its own line under grind and dose; what it says wraps under it. */
+	.hi-tds {
+		flex: 1 1 100%;
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 6px 14px;
+	}
+	/* Its lines take part in the row's own wrap and order. */
+	.hi-tds-says {
+		display: contents;
+	}
+	.hi-tds-box {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		box-sizing: border-box;
+		min-height: 36px;
+		padding: 0 12px;
+		border: 1px solid rgba(var(--tint-rgb), 0.12);
+		border-radius: var(--radius-sm);
+		background: rgba(var(--tint-rgb), 0.04);
+	}
+	.hi-tds-box:focus-within {
+		border-color: var(--copper-400);
+		box-shadow: 0 0 0 1px var(--copper-400);
+	}
+	.hi-tds-box.is-refused {
+		border-color: var(--danger);
+		box-shadow: none;
+	}
+	.hi-tds-box input {
+		width: 5ch;
+		padding: 0;
+		border: 0;
+		outline: 0;
+		background: none;
+		color: var(--fg-1);
+		font: 500 16px var(--font-mono);
+		font-variant-numeric: tabular-nums;
+		text-align: right;
+	}
+	/* The box shows the focus. */
+	.hi-tds-box input:focus-visible {
+		outline: none;
+		box-shadow: none;
+	}
+	.hi-tds-box input::placeholder {
+		color: var(--fg-3);
+	}
+	.hi-tds-unit {
+		font: 400 12px var(--font-sans);
+		color: var(--fg-3);
+	}
+	.hi-tds-ey {
+		font: 400 13px/1.4 var(--font-sans);
+		color: var(--fg-3);
+	}
+	.hi-tds-ey b {
+		font-size: 15px;
+		font-weight: 600;
+		color: var(--fg-1);
+	}
+	.hi-tds-note {
+		flex: 1 0 100%;
+		font: 400 12.5px/1.4 var(--font-sans);
+		color: var(--fg-3);
+	}
+	.hi-tds-note.is-refused {
+		color: var(--danger);
+	}
+	.hi-tds-note.is-warning {
+		color: var(--warning);
 	}
 	.hi-eye {
 		color: var(--fg-3);
@@ -2809,6 +2941,28 @@
 			align-items: center;
 			column-gap: 12px;
 			min-height: 44px;
+		}
+		/* The field at the right edge, as the steppers are. */
+		.hi-tds.is-phone {
+			justify-content: flex-end;
+			gap: 6px 12px;
+		}
+		.hi-tds.is-phone label {
+			flex: 1;
+		}
+		.hi-tds.is-phone .hi-tds-ey {
+			order: 1;
+		}
+		.hi-tds.is-phone .hi-tds-box {
+			order: 2;
+			min-height: 44px;
+		}
+		.hi-tds.is-phone .hi-tds-box:not(.is-refused, :focus-within) {
+			border-color: var(--field-border);
+		}
+		.hi-tds.is-phone .hi-tds-note {
+			order: 3;
+			text-align: right;
 		}
 		/* Grind's phone size, grown only as far as a dose such as "18.1 g" needs. */
 		.hi-grind.is-phone :global(.qcs),

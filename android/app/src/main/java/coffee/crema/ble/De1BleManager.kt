@@ -844,6 +844,13 @@ class De1BleManager(
         set(value) { reportedStates.value = value }
     private val reportedStates = MutableStateFlow<Int?>(null)
 
+    /**
+     * [reportedState], read-only: the freshest state this link heard, ahead
+     * of the core. An MQTT wake or sleep checks it once more as its write
+     * leaves the queue (#827).
+     */
+    val latestStateByte: Int? get() = reportedStates.value
+
     private fun noteState(bytes: ByteArray) {
         bytes.firstOrNull()?.let { reportedState = it.toInt() and 0xFF }
     }

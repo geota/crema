@@ -1,11 +1,14 @@
 package coffee.crema.ui
 
+import coffee.crema.machine.toRelay
 import coffee.crema.ble.ScaleBleManager
 import coffee.crema.core.CremaBridge
 import coffee.crema.core.Event
 import coffee.crema.core.ScaleCapabilities
 import coffee.crema.settings.Setting
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 
@@ -35,8 +38,6 @@ internal class ScaleController(
     private val presumeDead: suspend (String) -> Unit,
     /** The dose scale's twin of [presumeDead]. */
     private val presumeDoseDead: suspend (String) -> Unit = {},
-    /** A scale-button press mapped to Next step: the guided brew's own skip. */
-    private val skipBrewStep: () -> Unit = {},
     /** A press put the DE1 to sleep: not idleness, so no screensaver (as the
      *  power button marks it). */
     private val markAppSleepRequest: () -> Unit = {},
@@ -192,7 +193,6 @@ internal class ScaleController(
             val press = ScaleButtonPress(event.content.button.toInt(), ++pressSeq)
             updateUi { it.copy(scales = it.scales.copy(doseScale = it.doseScale.copy(lastPress = press))) }
         }
-        lane.on<Event.ScaleButtonNextStep> { skipBrewStep() }
         lane.on<Event.ScaleConfig> { event ->
             val c = event.content
             // The Bookoo's `ff12` command channel reports its dynamic
@@ -260,8 +260,8 @@ internal class ScaleController(
             updateUi { it.copy(lastStopReason = coffee.crema.core.StopReason.ScaleButton) }
         }
         val feedbackOn = s.showButtonFeedback != false
-        // Every remote shows the note too ("Off: presses still work, quietly").
-        if (feedbackOn) a.message?.let(broadcastEvent)
+        // The remotes hear only what changed the machine ("Off: presses still work, quietly").
+        if (feedbackOn && tellsRemotes(a)) a.message?.let(broadcastEvent)
         val pill = scaleButtonPill(
             a, s.scaleModel, kind, feedbackOn, s.saverVisible, s.scaleButtonsNudged, pillSeq + 1,
         ) ?: return
@@ -327,12 +327,16 @@ internal class ScaleController(
                 ),
             ),
         ) }
-        updateLive { it.copy(
-            scaleWeightG = null,
-            scaleFlowGPerS = null,
-            scaleTimerMs = null,
-        ) }
+        clearReading()
     }
+
+    /** The cup scale's link ended: its last reading goes. The core's slot is empty by
+     *  then, so no [Event.ScaleStale] follows to clear it. */
+    fun clearReading() = updateLive { it.copy(
+        scaleWeightG = null,
+        scaleFlowGPerS = null,
+        scaleTimerMs = null,
+    ) }
 
     /**
      * Read the connected scale's [ScaleCapabilities] from the core and fold
@@ -582,6 +586,26 @@ internal class ScaleController(
         if (!scaleReady(role)) return
         lane.route("Pick container") { bridge.pickContainer(role.string, containerId) }
     }
+
+    /** A remote's pick (#677): the core's `hub_pick_container`, which refuses with a reason
+     *  what [pickContainer] ignores. On the lane with its output, as [pickContainer] is: of two
+     *  picks, the later one is what the core has and what is shown. Sends nothing to the scale. */
+    fun applyContainerPick(role: coffee.crema.core.ScaleRole, containerId: String?): Deferred<coffee.crema.machine.CommandOutcome> =
+        scope.async(lane.dispatcher) {
+            try {
+                when (val pick = bridge.hubPickContainer(role.toRelay(), containerId, scaleUp = scaleReady(role))) {
+                    is coffee.crema.core.RelayedPick.Picked -> {
+                        // The core has it by now, whatever showing it does.
+                        runCatching { lane.applyJson(pick.output) }.onFailure { appendLog("Pick container: ${it.message}") }
+                        coffee.crema.machine.CommandOutcome.Accepted
+                    }
+                    is coffee.crema.core.RelayedPick.Refused -> coffee.crema.machine.CommandOutcome.Refused(pick.reason)
+                }
+            } catch (e: Exception) {
+                // A failure is this pick's refusal, and must not end [scope].
+                coffee.crema.machine.CommandOutcome.Refused(e.message ?: "control failed")
+            }
+        }
 
     /** The steady weight on [role]'s scale, or null while it moves: the Containers sheet's empty weight. */
     fun steadyWeightG(role: coffee.crema.core.ScaleRole): Float? = runCatching { bridge.steadyWeightG(role.string) }.getOrNull()

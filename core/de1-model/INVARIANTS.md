@@ -62,7 +62,7 @@ No `Weight`, `EstimatedWeight` or `FlowEstimate` espresso stop while the true cu
 
 ### `StopsNearTargetWhenScaleRecovers` (I13-late)
 
-I13-late, the realistic model's (`audits/model-realism-2026-12-04.md` §5.2): on a shot with at most one scale disturbance, if the scale read the truth for 3 s or more before the true cup reached the target, the shot stops by `Weight`, `EstimatedWeight` or `FlowEstimate` with the cup within target plus 6 g. A backstop stop, or none, past that fails. The DE1 heard throughout, the session seen from its start, the target unchanged and no volume limit set, as I22 asks.
+I13-late, the realistic model's (`audits/model-realism-2026-12-04.md` §5.2): on a shot with at most one scale disturbance, if the scale read the truth for 3 s or more before the true cup reached the target, the shot stops by `Weight`, `EstimatedWeight` or `FlowEstimate` with the cup within target plus 6 g. A backstop stop, or none, past that fails. The DE1 heard throughout, the session seen from its start, the target unchanged and no volume limit set, as I22 asks. A profile switch during the shot moves the target when it ends this cup's changes, or may have (#1404).
 
 ### `NewSessionStartsFresh` (I20)
 

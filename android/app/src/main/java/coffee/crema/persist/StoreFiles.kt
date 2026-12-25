@@ -305,13 +305,13 @@ fun <T : Any> loadItem(target: File, what: String?, open: Boolean, decode: (Stri
  * always lands: a cancelled scope can't drop it while it waits its turn, or the
  * store's file would stay behind what the user saw. True when stored.
  */
-suspend fun saveStore(target: File, what: String, keepBackup: Boolean = true, encode: () -> String): Boolean {
+suspend fun saveStore(target: File, what: String, keepBackup: Boolean = true, saved: () -> Unit = {}, encode: () -> String): Boolean {
     if (!SaveFloor.admit(target, what)) return false
     return withContext(NonCancellable) {
         inSaveOrder(target) {
             runCatching(encode)
                 .onFailure { persistLog("couldn't encode ${target.name}: ${it.message}") }
-                .map { saveItem(target, it, keepBackup) }
+                .map { text -> saveItem(target, text, keepBackup).also { if (it) saved() } }
                 .getOrDefault(false)
         }
     }
@@ -335,11 +335,18 @@ private val saveQueues = ConcurrentHashMap<String, Mutex>()
  * Run [block] on IO, after every earlier call for [target], for a store saved as
  * whole snapshots. [SafeFile] keeps overlapping saves from colliding, but not in
  * order: two launched in a row hop to IO on their own, and the older snapshot
- * could land last. The queue is taken before the hop, so call order wins. A
- * caller on Main releases its turn on Main, so never block Main on this queue.
+ * could land last. A call takes its place on [SAVE_QUEUE], one thread, so call
+ * order wins. It gets and gives up its turn there too, never on the caller's
+ * thread: a Main blocked on the next save would otherwise wait forever for the
+ * one before it to end on Main (as the history store's lock, REVIEW-475 R1).
  */
-suspend fun <T> inSaveOrder(target: File, block: () -> T): T =
+suspend fun <T> inSaveOrder(target: File, block: () -> T): T = withContext(SAVE_QUEUE) {
     saveQueues.getOrPut(target.path) { Mutex() }.withLock { withContext(Dispatchers.IO) { block() } }
+}
+
+/** Where [inSaveOrder] keeps its queues. It runs none of the disk work, so a slow store holds up no other. */
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+private val SAVE_QUEUE = Dispatchers.IO.limitedParallelism(1)
 
 /** [SafeFile.erase], logging a file that could not be deleted; true when gone. */
 fun eraseStore(target: File): Boolean =

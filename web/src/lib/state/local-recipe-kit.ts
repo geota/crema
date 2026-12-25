@@ -7,7 +7,8 @@
  */
 import { vi } from 'vitest';
 import type { FakeLocks } from '#lib/history-db/test-kit.js';
-import { RECIPE_CAPTURE_LOCK } from '#lib/history-db/recipe-capture.js';
+import { RECIPE_CAPTURE_LOCK, RECIPE_JOURNAL_NAME, recipeInbox, type RecipeJournalItem } from '#lib/history-db/recipe-capture.js';
+import type { RecipeCaptureCoordinator } from '#lib/history/recipe-capture.js';
 
 /**
  * Real time for each test of a file that uses this kit, unless the test sets
@@ -35,6 +36,24 @@ export function journalFile(): void {
 		},
 		async removeEntry(name: string) { files.delete(name); }
 	}) } });
+}
+
+/** The journal item an older version left; nothing writes it now. */
+export async function plantJournal(item: RecipeJournalItem): Promise<void> {
+	const file = await (await navigator.storage.getDirectory()).getFileHandle(RECIPE_JOURNAL_NAME, { create: true });
+	const out = await file.createWritable();
+	await out.write(JSON.stringify(item));
+	await out.close();
+}
+
+/** Until all the app's recipe changes are written, and its ordinary writers go again. */
+export async function saved(app: unknown): Promise<void> {
+	const { localRecipe } = app as { localRecipe: RecipeCaptureCoordinator };
+	for (let i = 0; i < 5_000; i++) {
+		if (localRecipe.holdingIdle && !localRecipe.holdsChanges && !(await recipeInbox.entries()).length) return;
+		await vi.advanceTimersByTimeAsync(1);
+	}
+	throw new Error('recipe changes never saved');
 }
 
 /** The same synthetic Bookoo frame the core's scale unit tests use. */
@@ -95,7 +114,7 @@ export async function advance(ms: number): Promise<number> {
 
 /**
  * Count the history owner's refused ordinary writes (`recipeBusy`: its shared
- * writer gate was unavailable because a recipe lease was held). Install
+ * writer gate was unavailable because a recipe change was being written). Install
  * before the tab opens; a deterministic test expects none.
  */
 export function countRecipeBusy(locks: FakeLocks): { count: number } {
@@ -114,7 +133,7 @@ export function countRecipeBusy(locks: FakeLocks): { count: number } {
 /**
  * The page's 250 ms hand-step ticker, replaced by explicit
  * `core.onTick(performance.now())` calls at chosen points: no tick holds
- * the writer lease while a test's ordinary history write is in flight.
+ * the writer lock while a test's ordinary history write is in flight.
  */
 export function explicitTicks(app: unknown): void {
 	const internals = app as { startBrewTick(): void; stopBrewTick(): void };

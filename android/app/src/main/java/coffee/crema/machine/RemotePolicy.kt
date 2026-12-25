@@ -9,15 +9,17 @@ package coffee.crema.machine
  * Exhaustive, so a new command has to answer.
  */
 fun MachineCommand.Relayable.sentByRemotes(): Boolean = when (this) {
-    MachineCommand.StartShot, is MachineCommand.StateRequest, MachineCommand.CancelMaintenance, MachineCommand.TareScale,
-    MachineCommand.TareDoseScale -> true
+    MachineCommand.StartShot, is MachineCommand.StateRequest, MachineCommand.Wake, MachineCommand.CancelMaintenance,
+    MachineCommand.TareScale, MachineCommand.TareDoseScale -> true
+    // The hub's container, on its scale (#677).
+    is MachineCommand.PickContainer -> true
     // Save writes the hub's own bag and profile (review F8).
     is MachineCommand.QuickSave -> true
     // The hub's own recipe, armed and run there (O1).
     is MachineCommand.SetActiveRecipe -> true
     // Taps on the hub's recipe run; what each may do there is the core's
     // (`hub_apply_relay_command`, recipes-unified §3.8).
-    is MachineCommand.RecipeStep, is MachineCommand.EndRecipe -> true
+    is MachineCommand.RecipeStep, is MachineCommand.EndRecipe, is MachineCommand.SetSteamStep -> true
     is MachineCommand.SetActiveProfile, is MachineCommand.SetActiveBean, is MachineCommand.SetActiveGrinder, is MachineCommand.SetStopOnWeight,
     is MachineCommand.SetAutoTare, is MachineCommand.AdjustCup, is MachineCommand.ResetCup -> true
     // Grind is a shot dial, sent as text (#488 round 2).

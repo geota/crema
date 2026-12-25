@@ -46,4 +46,20 @@ class CoreBoundsTest {
         assertEquals(listOf(100f, 12f, 12f, 2000f, 45f), listOf(e.segmentTempC.max, e.pressureBar.max, e.flowMlS.max, e.yieldG.max, e.tankTempC.max))
         assertEquals(60f, CoreBounds.brewDefaults.preinfuseS.max)
     }
+
+    @Test
+    fun `the recipe editors read the core's table (#1240)`() {
+        val r = CoreBounds.recipe
+        // Fields that reach the DE1 stop at the core's machine limits.
+        assertEquals(listOf(5f, 30f), listOf(r.shotDoseG.min, r.shotDoseG.max))
+        assertEquals(listOf(20f, 250f, 6f), listOf(r.waterG.min, r.waterG.max, r.waterTimesShot.max))
+        assertEquals(listOf(135f, 170f, 1f), listOf(r.steamTempC.min, r.steamTempC.max, r.steamTempC.step))
+        // No stepper range of their own left in the three editors.
+        // A number, not a size in dp (`widthIn(max = 920.dp)`).
+        val literal = Regex("""\b(?:min|max|step) = -?[0-9][0-9_]*(?:\.[0-9]+)?(?![0-9]|\.dp)""")
+        for (name in listOf("RecipeStepSheet.kt", "SteamStepRows.kt", "RecipeDocEditor.kt")) {
+            val src = java.io.File("src/main/java/coffee/crema/ui/recipes/$name").readText()
+            assertEquals(emptyList(), literal.findAll(src).map { it.value }.toList(), name)
+        }
+    }
 }

@@ -1,12 +1,15 @@
 package coffee.crema.ui
 
 import coffee.crema.ble.ScaleBleManager
+import coffee.crema.ble.companion.CompanionDevice
 import coffee.crema.core.BrewRecipe
 import coffee.crema.core.ButtonAction
 import coffee.crema.core.ButtonContext
 import coffee.crema.core.ButtonMapEntry
+import coffee.crema.core.CalTarget
 import coffee.crema.core.ConfirmLevel
 import coffee.crema.core.CustomBrewMethod
+import coffee.crema.core.EventShotSettingsReadInner
 import coffee.crema.core.FollowStatus
 import coffee.crema.core.GrinderApplyStatus
 import coffee.crema.core.GrinderApplyView
@@ -14,6 +17,7 @@ import coffee.crema.core.GrinderFollowView
 import coffee.crema.core.GrinderSyncSettings
 import coffee.crema.core.HotWaterMode
 import coffee.crema.core.MachineSchedule
+import coffee.crema.core.MmrRegister
 import coffee.crema.history.HistoryHealth
 import coffee.crema.history.LostChoices
 import coffee.crema.history.StorageLevel
@@ -289,6 +293,27 @@ class MainUiStateGroupsTest {
             assertEquals(ui, next.copy(brewLibrary = g))
         }
         assertEquals(values, brewLibraryValues(ui.copy(activeProfileId = null)))
+    }
+
+    @Test
+    fun `the DE1's device getters keep the old flat values and defaults`() {
+        // The old fields' defaults.
+        val defaults = mapOf(
+            "de1Firmware" to null, "de1BluetoothAddress" to null, "rememberedDe1Address" to null,
+            "de1Reconnecting" to false, "companionSupported" to false, "de1Companion" to false,
+            "companionRequest" to null, "companionDeclined" to emptyList<String>(),
+            "de1MachineInfo" to emptyMap<MmrRegister, UInt>(), "serialStolen" to false, "lineFreqHz" to null,
+            "de1Calibration" to emptyMap<CalTarget, CalibrationValues>(), "de1ShotSettings" to null, "waterRefillThresholdMm" to null,
+        )
+        val values = mapOf(
+            "de1Firmware" to "v1.0 (API 4)", "de1BluetoothAddress" to "AA:BB:CC:DD:EE:01", "rememberedDe1Address" to "AA:BB:CC:DD:EE:02",
+            "de1Reconnecting" to true, "companionSupported" to true, "de1Companion" to true,
+            "companionRequest" to CompanionDevice.DE1, "companionDeclined" to listOf("AA:BB:CC:DD:EE:03"),
+            "de1MachineInfo" to mapOf(MmrRegister.HeaterVoltage to 230u), "serialStolen" to true, "lineFreqHz" to 50f,
+            "de1Calibration" to mapOf(CalTarget.Pressure to CalibrationValues(current = 1f)),
+            "de1ShotSettings" to EventShotSettingsReadInner(150f, 60f, 80f, 100f, 40f, 36f, 92f), "waterRefillThresholdMm" to 5f,
+        )
+        checkGroup(De1DeviceUi::class, defaults, values) { ui, g -> ui.copy(de1Device = g) }
     }
 
     @Test

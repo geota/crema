@@ -152,6 +152,38 @@ describe('a shot records the selections the core froze at its start', () => {
 		expect((await t.newest()).metadata.grinderSetting).toBe('16');
 	});
 
+	it('a scale press in the capture reaches no live scale, pill or settings row (#700)', async () => {
+		const t = await makeApp();
+		const { getScaleButtonFeedback } = await import('#lib/scale/button-feedback.svelte.js');
+		const fb = getScaleButtonFeedback();
+		fb.resetForTest();
+		const sent: string[] = [];
+		const internals = t.app as unknown as { executeCommand(c: { type: string }): Promise<void> };
+		internals.executeCommand = async (c) => void sent.push(c.type);
+		// The Decent Scale's button frame, XOR last.
+		const frame = (button: number) => new Uint8Array([3, 0xaa, button, 1, 0, 0, 0xa8 ^ button]);
+		const press = (at: number, button: number) => ({ t: at, dir: 'in', src: 'SCALE_WEIGHT', hex: hex(frame(button)) });
+		// Circle (Tare), then square (not set up, whose pill offers Set up).
+		const text = [
+			{ t: 0, dir: 'in', src: 'META', hex: '', meta: { scaleName: 'Decent Scale' } },
+			press(1_000, 1),
+			press(3_000, 2)
+		]
+			.map((l) => JSON.stringify(l))
+			.join('\n');
+		await t.app.replayCapture(new File([text], 'cap.jsonl'), { speed: 1_000 });
+		expect(t.app.state.current.eventLog.some((l) => l.text.includes('Tare, done')), 'the press was replayed').toBe(true);
+		expect(sent).toEqual([]);
+		expect(fb.pill).toBeNull();
+		expect(fb.found).toBeNull();
+		// The live core's own press still tares, and says so.
+		await core.connectScale('Decent Scale', []);
+		await t.feed('ScaleWeight', frame(1), 200_000);
+		expect(sent).toContain('WriteScale');
+		expect(fb.pill?.title).toBe('Tared');
+		fb.resetForTest();
+	});
+
 	it('the capture\'s META carries what the shot recorded, so it replays the same', async () => {
 		const { buildAtShotStartMeta } = await import('./shot-persistence');
 		const { replayMetaToSelections } = await import('#lib/services/replay.js');

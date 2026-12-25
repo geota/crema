@@ -1143,8 +1143,9 @@ pub struct Write {
     /// A `De1ShotSettingsWhenIdle` packet: the shell's guard drops it unless
     /// the DE1 is idle when it leaves the queue, and reports the outcome.
     pub idle_only: bool,
-    /// Reordered: it may land on a DE1 holding what its builder didn't know
-    /// (#847).
+    /// Reordered, or a hot-water pour's packet built behind an unreported
+    /// idle-only one: it may land on a DE1 holding what its builder didn't
+    /// know (#847, #1192).
     pub raced: bool,
 }
 
@@ -1197,6 +1198,14 @@ impl SimLane {
         } else {
             self.queue.push_back(write);
         }
+    }
+
+    /// An idle-only packet is queued or on the air: its outcome isn't
+    /// reported yet.
+    #[must_use]
+    pub fn holds_idle_only(&self) -> bool {
+        self.queue.iter().any(|w| w.idle_only)
+            || self.in_flight.as_ref().is_some_and(|(w, ..)| w.idle_only)
     }
 
     /// `Command::CancelStop`: a stop not yet on the air is dropped.

@@ -79,8 +79,8 @@ export interface P3Source {
 
 /** What the P3 store says on `crema-history` (`store.svelte.ts`). */
 type P3Notice =
-	| { type: 'rows'; from?: string; ids?: unknown; seq?: unknown }
-	| { type: 'recovered'; from?: string };
+	| { type: 'rows'; ids?: unknown; seq?: unknown }
+	| { type: 'recovered' };
 
 export interface SyncTimers {
 	setTimeout(f: () => void, ms: number): unknown;
@@ -330,7 +330,7 @@ export class IndexSync implements IndexSyncLike {
 	#onNotice(m: P3Notice): void {
 		if (this.#stopped || !m || typeof m !== 'object') return;
 		if (m.type === 'recovered') {
-			// Another tab filled a lost store anew: every row may differ.
+			// A lost store was filled anew: every row may differ.
 			this.#setState(false, 'diff:recovered');
 			this.#diff('recovered');
 			return;

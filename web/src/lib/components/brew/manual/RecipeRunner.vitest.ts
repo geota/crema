@@ -5,7 +5,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
-import { ClockCounts, DeviceRole, RunActionKind, RunPhase, RunScaleNoteKind, SteamMilkStatus, SteamTimeSource, SteamTopUp, StepGroup, StepKindName, StepStatus, type BrewRecipe, type RecipeRunView, type SteamMilkView, type StepView } from '#lib/core/crema-core.js';
+import { ClockCounts, DeviceRole, HeadlessSource, RunActionKind, RunPhase, RunScaleNoteKind, SteamMilkStatus, SteamTimeSource, SteamTopUp, StepGroup, StepKindName, StepStatus, type BrewRecipe, type RecipeRunView, type SteamMilkView, type StepView } from '#lib/core/crema-core.js';
 import type { FinishedRun, RecipeRun } from '#lib/brew/recipe-run.svelte.js';
 import type { ShotRow } from '#lib/history/model.js';
 import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
@@ -129,6 +129,26 @@ describe('RecipeRunner', () => {
 		expect(act).toHaveBeenCalledWith(RunActionKind.Next, undefined, null);
 	});
 
+	it('on a phone the step card comes before the list, and the list never scrolls it away', () => {
+		const scroll = vi.fn();
+		const had = Element.prototype.scrollIntoView;
+		Element.prototype.scrollIntoView = scroll;
+		try {
+			const { run } = fakeRun({ current: 's2', steps: [step('s1', 1, StepStatus.Done), step('s2', 2, StepStatus.Current, { body: 'Pour slowly' })] });
+			const cardFirst = (t: HTMLElement) =>
+				!!(t.querySelector('.rr-card')!.compareDocumentPosition(t.querySelector('.ms')!) & Node.DOCUMENT_POSITION_FOLLOWING);
+			const phone = render(run, { phone: true });
+			expect(phone.querySelectorAll('.ms')).toHaveLength(1);
+			expect(cardFirst(phone)).toBe(true);
+			expect(scroll).not.toHaveBeenCalled();
+			unmount(component!);
+			expect(cardFirst(render(run))).toBe(false);
+			expect(scroll).toHaveBeenCalled();
+		} finally {
+			Element.prototype.scrollIntoView = had;
+		}
+	});
+
 	it('a press on a step button carries the step it showed, not the one it was released on', () => {
 		const press = { foot: 'end', runId: 'run:1', stepId: 's1' };
 		const { run, act } = fakeRun(
@@ -202,6 +222,17 @@ describe('RecipeRunner', () => {
 		expect(t.querySelectorAll('.rr-sheet')).toHaveLength(1);
 		expect(t.querySelector('.ms')).toBeNull();
 		expect(t.textContent).not.toContain('00:00');
+	});
+
+	it('a recipe a hub armed says so, and nothing of a pour starting it', () => {
+		const steps = [step('s1', 1, StepStatus.Pending, { label: 'Pour', kind: StepKindName.Pour })];
+		const { run } = fakeRun({ phase: RunPhase.Armed, current: 's1', steps, armedBy: HeadlessSource.Mqtt }, { live: false });
+		const t = render(run, { recipe: RECIPE });
+		const line = t.querySelector('[data-testid="recipe-armed-over"]')!;
+		expect(line.textContent?.trim()).toBe('Armed over MQTT');
+		// Armed before this page opened: nothing to put back.
+		expect(line.querySelector('button')).toBeNull();
+		expect(t.textContent).not.toMatch(/pour to start/i);
 	});
 
 	it('an armed cup whose first step is a Shot says nothing of pouring', () => {

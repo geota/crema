@@ -19,6 +19,7 @@
 	import { shotTitle } from '#lib/brew/methods.js';
 	import StarRating from '#lib/components/common/StarRating.svelte';
 	import MethodMark from '#lib/components/brewlog/MethodMark.svelte';
+	import RecipeIcon from '#lib/components/recipes/RecipeIcon.svelte';
 	import { getSettingsStore, convertWeight } from '#lib/settings/index.js';
 	import type { RunRowView } from '#lib/core/crema-core.js';
 	import RunRowTitle from './RunRowTitle.svelte';
@@ -177,6 +178,7 @@
 	class:is-selected={selectable && selected}
 	class:is-selectmode={selectable}
 	class:is-mark={!hasCurve}
+	class:is-recipe={recipe != null}
 	class:is-stacked={stacked}
 	aria-current={active && !selectable ? 'true' : undefined}
 	aria-pressed={selectable ? selected : undefined}
@@ -195,8 +197,10 @@
 	<div class="hi-row-spark">
 		{#if hasCurve}
 			<SparkChart spark={shot.summary.spark} width={96} height={32} />
+		{:else if recipe}
+			<RecipeIcon icon={recipe.icon} method={recipe.method} size={28} />
 		{:else}
-			<MethodMark method={recipe?.method ?? method} size={16} />
+			<MethodMark {method} size={16} />
 		{/if}
 	</div>
 	<div class="hi-row-main">
@@ -232,7 +236,7 @@
 		{:else}
 			{#if estimateM}
 				<div class="hi-row-metric-val" title="Estimated from the machine's flow; no scale">
-					≈{estimateM.value}<em>{estimateM.unit}</em>
+					{estimateM.value}<em>{estimateM.unit}</em>
 				</div>
 				<div class="hi-row-metric-l">yield est.</div>
 			{:else}
@@ -297,6 +301,12 @@
 	.hi-row.is-mark.is-selectmode {
 		grid-template-columns: 22px 60px 20px 1fr auto auto auto 8px;
 	}
+	.hi-row.is-recipe {
+		grid-template-columns: 60px 34px 1fr auto auto auto 8px;
+	}
+	.hi-row.is-recipe.is-selectmode {
+		grid-template-columns: 22px 60px 34px 1fr auto auto auto 8px;
+	}
 	/* Stacked (#423: large text for the list's width): the figures and stars
 	   go on a second line under the name, which beside them would be squeezed
 	   to nothing. */
@@ -338,9 +348,17 @@
 	.is-stacked .hi-row-pip {
 		grid-area: pip;
 	}
-	.hi-row.is-mark .hi-row-spark {
+	.hi-row.is-mark:not(.is-recipe) .hi-row-spark {
 		color: var(--fg-accent);
 		opacity: 0.8;
+	}
+	/* A recipe's icon, on its badge. */
+	.hi-row.is-recipe .hi-row-spark {
+		justify-content: center;
+		width: 34px;
+		height: 34px;
+		border-radius: 10px;
+		background: rgba(var(--tint-rgb), 0.045);
 	}
 	.hi-row:hover:not(:disabled) {
 		background: rgba(var(--tint-rgb), 0.04);

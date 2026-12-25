@@ -12,7 +12,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertAny
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onChildren
 import androidx.compose.ui.test.onNodeWithTag
@@ -22,6 +22,8 @@ import androidx.lifecycle.ViewModelStore
 import coffee.crema.core.BrewSeries
 import coffee.crema.core.NotificationSource
 import coffee.crema.core.StageMark
+import coffee.crema.history.HistoryIndexReads
+import coffee.crema.history.IndexWindow
 import coffee.crema.history.Stage2Rule
 import coffee.crema.history.StoredShot
 import coffee.crema.persist.SafeFile
@@ -57,6 +59,10 @@ import kotlin.test.assertTrue
 @Config(application = Application::class, sdk = [35])
 class RunSectionVmTest {
     @get:Rule(order = 0) val stage2 = Stage2Rule(enabled = true)
+    // v2: what a screen reads off the main thread comes back on it, as on a
+    // device. The first rule goes on right there on the IO thread and can lay
+    // the screen out while the test does ("performMeasureAndLayout called
+    // during measure layout").
     @get:Rule(order = 1) val compose = createComposeRule()
     private val viewModels = ViewModelStore()
 
@@ -448,8 +454,7 @@ class RunSectionVmTest {
     @Test @Config(qualifiers = "w411dp-h891dp-xhdpi") fun `a phone row keeps its height when its run is read`() = heights(true)
     @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun `a tablet row keeps its height when its run is read`() = heights(false)
 
-    private fun list(phone: Boolean) {
-        val vm = session()
+    private fun list(phone: Boolean, vm: MainViewModel = session()) {
         runBlocking {
             val history = VmHarness.library(vm).historyStoreForTest
             assertTrue(history.restoreRuns(listOf(tea)))
@@ -464,7 +469,9 @@ class RunSectionVmTest {
                 }
             }
         }
-        compose.waitUntil(10_000) { VmHarness.idle(); compose.onAllNodesWithTag("run-row-parts", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        // Each row's run is read on its own: wait for both rows' words, not for the first line that shows (#1384).
+        val read = listOf(hasText("+ milk 152 g · 33 s"), hasText("Tea · Sam") and hasText("3 min 40 s"))
+        compose.waitUntil(10_000) { VmHarness.idle(); read.all { compose.onAllNodes(it).fetchSemanticsNodes().isNotEmpty() } }
         compose.onAllNodes(hasText("+ milk 152 g · 33 s")).assertAny(hasText("Example profile", substring = true))
         compose.onAllNodes(hasText("Tea · Sam") and hasText("A recipe run · no shot")).assertCountEquals(1)
         compose.onAllNodes(hasText("Tea · Sam") and hasText("3 min 40 s")).assertCountEquals(1)
@@ -473,6 +480,35 @@ class RunSectionVmTest {
 
     @Test @Config(qualifiers = "w411dp-h1600dp-xhdpi") fun `a phone's rows show the recipe`() = list(true)
     @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun `a tablet's rows show the recipe`() = list(false)
+
+    /** History opened just after the start draws from memory until the index is ready: its rows stay as it takes over. */
+    private fun indexTakesOver(phone: Boolean) {
+        val vm = session()
+        VmHarness.idleUntil("the index") { vm.historyIndexReads.value != null }
+        val reads = VmHarness.indexReads(vm)
+        val index = reads.value!!
+        reads.value = null
+        list(phone, vm)
+        compose.mainClock.autoAdvance = false
+        IndexWindow.lastFirstPageMs = null
+        reads.value = HistoryIndexReads(index.bridge, index.notices, index.decode)
+        val names = hasTestTag("run-row-name") or hasTestTag("row-name")
+        var after = 0
+        // Each frame until the index has its first page, and some after it.
+        VmHarness.idleUntil("the index's page") {
+            compose.mainClock.advanceTimeByFrame()
+            assertEquals(4, compose.onAllNodes(names, useUnmergedTree = true).fetchSemanticsNodes().size, "every row stays")
+            if (IndexWindow.lastFirstPageMs != null) after++
+            after > 20
+        }
+        // It did take over: the rows drawn follow it.
+        compose.mainClock.autoAdvance = true
+        runBlocking { assertTrue(VmHarness.library(vm).historyStoreForTest.save(listOf(shot(9)))) }
+        compose.waitUntil(10_000) { VmHarness.idle(); compose.onAllNodes(names, useUnmergedTree = true).fetchSemanticsNodes().size == 5 }
+    }
+
+    @Test @Config(qualifiers = "w411dp-h1600dp-xhdpi") fun `a phone's rows stay as the index takes over`() = indexTakesOver(true)
+    @Test @Config(qualifiers = "w1280dp-h800dp-land-mdpi") fun `a tablet's rows stay as the index takes over`() = indexTakesOver(false)
 
     /** #1238: on a small tablet each row goes on two lines, as web's do; at 1280 dp on one. No name is cut short. */
     private fun stacking(stacked: Boolean) {

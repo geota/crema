@@ -91,7 +91,7 @@ class EraseAllDataTest {
         File(files, "bean-images").mkdirs()
         File(files, "bean-images/bean_1").writeText(old)
         // Shots history refused with their recipe (#1187).
-        File(files, coffee.crema.history.RecipeCaptureJournal.REFUSED_NAME).writeText(old)
+        File(files, coffee.crema.history.RecipeEntryCut.REFUSED_NAME).writeText(old)
         File(files, "relay-lost").mkdirs()
         File(files, "relay-lost/relay-v4-1700000000000.json").writeText(old)
         // A newer build's SQLite history, after a rollback (#310 P0).
@@ -109,6 +109,8 @@ class EraseAllDataTest {
             writeText(kotlinx.serialization.json.Json.encodeToString(coffee.crema.saver.SaverGrantReceipt(tree.toString(), setOf(tree.toString()))))
         }
         val savedAppearance = File(app.noBackupFilesDir, "saver/appearance.json").apply { writeText(old) }
+        val savedFeeds = File(app.noBackupFilesDir, "saver/feeds.json").apply { writeText(old) }
+        val savedWeather = File(app.noBackupFilesDir, "saver/weather.json").apply { writeText(old) }
         val copy = File(app.noBackupFilesDir, "saver/copied/device/00000000-0000-4000-8000-000000000000.webp").apply { parentFile!!.mkdirs(); writeText(old) }
         val cache = File(app.cacheDir, "saver/folder/test.webp").apply { parentFile!!.mkdirs(); writeText(old) }
         val stageFiles = listOf("folder-input", "picker-input").map { source ->
@@ -126,7 +128,7 @@ class EraseAllDataTest {
             .filter { it.endsWith(".bak") || it.endsWith(".tmp") || ".corrupt-" in it }
         assertEquals(emptyList(), copies, "store copies left behind")
         assertTrue(captures.listFiles().isNullOrEmpty(), "BLE captures left behind")
-        assertTrue((listOf(savedSource, savedAppearance, copy, cache) + stageFiles).none { it.exists() }, "saver data left behind")
+        assertTrue((listOf(savedSource, savedAppearance, savedWeather, savedFeeds, copy, cache) + stageFiles).none { it.exists() }, "saver data left behind")
         assertTrue(app.contentResolver.persistedUriPermissions.none { it.uri == tree }, "saver tree grant left behind")
         assertEquals(old, original.readText(), "source original must not be erased")
         assertEquals(emptyList(), dbFiles.filter { it.exists() }.map { it.name }, "shots.db left behind")
@@ -166,7 +168,7 @@ class EraseAllDataTest {
     fun eraseReportsRefusedRecipeEntriesItCouldNotDelete() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         // A directory with a file in it can't be deleted as a file.
-        val stuck = File(app.filesDir, coffee.crema.history.RecipeCaptureJournal.REFUSED_NAME).apply { mkdirs() }
+        val stuck = File(app.filesDir, coffee.crema.history.RecipeEntryCut.REFUSED_NAME).apply { mkdirs() }
         File(stuck, "entry").writeText(old)
         val store = ViewModelStore()
         try {

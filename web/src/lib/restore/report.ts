@@ -191,7 +191,7 @@ const STEP_NAMES: Record<RestoreStep, string> = {
 export function outcomeMessage(outcome: RestoreOutcome): string {
 	switch (outcome.kind) {
 		case 'busy':
-			return 'A restore is already running in another tab.';
+			return 'A restore is already running.';
 		case 'refused':
 			return refusalMessage(outcome.plan);
 		case 'changed':

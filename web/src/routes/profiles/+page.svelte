@@ -53,6 +53,7 @@
 	} from '#lib/brew/recipes.svelte.js';
 	import { methodLabel } from '#lib/brew/methods.js';
 	import MethodMark from '#lib/components/brewlog/MethodMark.svelte';
+	import RecipeIcon from '#lib/components/recipes/RecipeIcon.svelte';
 	import RecipeCredit from '#lib/components/brewlog/RecipeCredit.svelte';
 	import RecipeNotes from '#lib/components/brewlog/RecipeNotes.svelte';
 	import RecipeEditor from '#lib/components/brewlog/RecipeEditor.svelte';
@@ -70,7 +71,7 @@
 	import { toast } from '#lib/components/shared/toast.svelte.js';
 	import { getBeanStore } from '#lib/bean/index.js';
 	import { bagsPreferring } from '#lib/profiles/delete-confirm.js';
-	import { deleteBrewMethodText, deleteProfileText, deleteRecipeText } from '#lib/components/shared/confirm-copy.js';
+	import { confirmText, deleteBrewMethodText, deleteProfileText } from '#lib/components/shared/confirm-copy.js';
 	import CustomMethodDialog from '#lib/components/brewlog/CustomMethodDialog.svelte';
 	import type { CustomBrewMethod } from '#lib/core/crema-core.js';
 	import {
@@ -787,8 +788,15 @@
 		}
 	}
 
+	/** "Duplicate" on a recipe only the step editor shows. */
+	function duplicateDoc(id: string): void {
+		const copy = recipeStore.duplicateDoc(id);
+		if (copy) editDoc(copy);
+		else toast.error("Couldn't duplicate it");
+	}
+
 	async function removeRecipe(r: { id: string; name: string }): Promise<void> {
-		if (await confirmAction({ type: 'deleteRecipe' }, deleteRecipeText(r.name))) {
+		if (await confirmAction({ type: 'deleteRecipe' }, confirmText({ type: 'deleteRecipe', content: r.name }))) {
 			recipeStore.remove(r.id);
 		}
 	}
@@ -1013,19 +1021,25 @@
 							<!-- The same card as the others (Android #1066): the method's mark, the name, its line, Make it now. -->
 							{@const line = docRecipeLine(r)}
 							<div class="pp-recipe-card" data-scroll-key={r.id} data-testid="doc-recipe-card">
-								<div class="pp-recipe-top">
-									<span class="pp-recipe-method">
-										<MethodMark method={r.method ?? 'espresso'} size={14} />
-										{#if r.method}{methodLabel(r.method)}{/if}
-									</span>
+								<div class="pp-recipe-head">
+									<RecipeIcon icon={r.icon} method={r.method} size={40} />
+									<div class="pp-recipe-titles">
+										{#if r.method}
+											<div class="pp-recipe-top"><span class="pp-recipe-method">{methodLabel(r.method)}</span></div>
+										{/if}
+										<div class="pp-recipe-name">{r.name || 'New recipe'}</div>
+									</div>
 								</div>
-								<div class="pp-recipe-name">{r.name || 'New recipe'}</div>
 								{#if line && !r.method}<div class="pp-recipe-steps">{line}</div>{/if}
 								{@render recipeActions(
 									r.id,
 									r.name || 'New recipe',
 									appBoot.kind === 'recipes',
-									() => [{ id: 'edit', icon: PencilSimpleIcon, label: 'Edit', onclick: () => editDoc(r.id) }, ...shareItems(r.id)],
+									() => [
+										{ id: 'edit', icon: PencilSimpleIcon, label: 'Edit', onclick: () => editDoc(r.id) },
+										{ id: 'duplicate', icon: CopyIcon, label: 'Duplicate', onclick: () => duplicateDoc(r.id) },
+										...shareItems(r.id)
+									],
 									r.method ?? 'espresso'
 								)}
 							</div>
@@ -1034,10 +1048,10 @@
 							{@const name = r.name || 'Untitled recipe'}
 							<!-- A recipe this build can't read: never made, opened or shared. -->
 							<div class="pp-recipe-card" data-scroll-key={r.id} data-testid="unusable-recipe-card">
-								<div class="pp-recipe-top">
-									<span class="pp-recipe-method"><MethodMark method="espresso" size={14} /></span>
+								<div class="pp-recipe-head">
+									<RecipeIcon size={40} />
+									<div class="pp-recipe-titles"><div class="pp-recipe-name">{name}</div></div>
 								</div>
-								<div class="pp-recipe-name">{name}</div>
 								<div class="pp-recipe-steps">{r.why}</div>
 								{@render recipeActions(
 									r.id,
@@ -1064,26 +1078,31 @@
 								{@const hidden = builtin && recipeStore.isHidden(r.id)}
 								{@const estimate = recipeEstimateLabel(r)}
 								<div class="pp-recipe-card" class:is-hidden={hidden} data-scroll-key={r.id}>
-									<div class="pp-recipe-top">
-										<span class="pp-recipe-badges">
-											{#if builtin}
-												<span
-													class="pp-recipe-builtin"
-													title="Ships with Crema — read-only; duplicate it to make your own version"
-													>BUILT-IN</span
-												>
-											{/if}
-											{#if hidden}<span class="pp-recipe-builtin">HIDDEN</span>{/if}
-										</span>
-										{#if isDefaultRecipe(r)}
-											<span
-												class="pp-recipe-default"
-												title="The Scale page opens this recipe for {methodLabel(r.method)}"
-												>DEFAULT</span
-											>
-										{/if}
+									<div class="pp-recipe-head">
+										<RecipeIcon method={r.method} size={40} />
+										<div class="pp-recipe-titles">
+											<div class="pp-recipe-top">
+												<span class="pp-recipe-badges">
+													{#if builtin}
+														<span
+															class="pp-recipe-builtin"
+															title="Ships with Crema — read-only; duplicate it to make your own version"
+															>BUILT-IN</span
+														>
+													{/if}
+													{#if hidden}<span class="pp-recipe-builtin">HIDDEN</span>{/if}
+												</span>
+												{#if isDefaultRecipe(r)}
+													<span
+														class="pp-recipe-default"
+														title="The Scale page opens this recipe for {methodLabel(r.method)}"
+														>DEFAULT</span
+													>
+												{/if}
+											</div>
+											<div class="pp-recipe-name">{r.name}</div>
+										</div>
 									</div>
-									<div class="pp-recipe-name">{r.name}</div>
 									<RecipeCredit credit={r.credit} sourceUrl={r.sourceUrl} />
 									<div class="pp-recipe-meta">
 										{r.doseG} g · {r.waterG} g water{#if r.tempC != null}
@@ -1572,6 +1591,15 @@
 		border: 1px solid rgba(var(--tint-rgb), 0.1);
 		border-radius: var(--radius-md);
 		padding: 14px 16px;
+	}
+	.pp-recipe-head {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+	}
+	.pp-recipe-titles {
+		flex: 1;
+		min-width: 0;
 	}
 	.pp-recipe-top {
 		display: flex;

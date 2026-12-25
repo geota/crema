@@ -13,6 +13,8 @@ use crate::vessel::{MeasureView, PLACEMENT_JUMP_G, ZERO_BAND_G};
 
 /// A scale zero this far from the untouched one is a tare, grams.
 const TARED_MIN_G: f32 = 0.5;
+/// The line while another container matches too.
+pub(crate) const SWITCH_LINE: &str = "tap the chip to switch";
 /// An open measure under this is nothing to list, grams (as the ledger's own).
 const ROW_MIN_G: f32 = 0.5;
 
@@ -304,7 +306,7 @@ pub fn vessel_readout(input: &VesselReadoutInput) -> Option<VesselReadout> {
     } else if target.is_some() {
         inside
     } else if !input.other_names.is_empty() {
-        "tap the chip to switch".to_owned()
+        SWITCH_LINE.to_owned()
     } else if tared && raw.abs() < ZERO_BAND_G && !input.busy {
         format!("Tared · {inside}")
     } else if tared || ledger.as_ref().is_some_and(|l| l.rows.len() > 1) {

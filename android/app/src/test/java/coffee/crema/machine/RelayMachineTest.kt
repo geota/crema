@@ -23,6 +23,8 @@ class RelayMachineTest {
     private var reply: ControlReply = ControlReply.Ok()
     private var machineState: String? = "Idle"
     private var viewOnly = false
+    /** The hub's clock as this remote reads it; null before the hub sent a time. */
+    private var hubNow: Long? = 123_456L
 
     /** Config edits shown, and how each one's echo settled. */
     private val shown = CopyOnWriteArrayList<MachineCommand.Config>()
@@ -37,6 +39,7 @@ class RelayMachineTest {
         log = {},
         viewOnly = { viewOnly },
         hubName = { "Kitchen tablet" },
+        hubNowMs = { hubNow },
     )
 
     /** Run [cmd] through the relay to completion and return its outcome. */
@@ -50,9 +53,30 @@ class RelayMachineTest {
     @Test
     fun `a control is forwarded and nothing is applied here`() {
         assertEquals(CommandOutcome.Accepted, run(MachineCommand.StartShot))
-        assertEquals(listOf(MachineCommandCodec.Wire("startShot", "")), sent.toList())
+        assertEquals(listOf(MachineCommandCodec.Wire("startShot", "123456")), sent.toList(), "it says when it was tapped, on the hub's clock")
         assertTrue(actions.applied.isEmpty() && shown.isEmpty(), "applied ${actions.applied}, shown $shown")
         assertTrue(notices.isEmpty(), "$notices")
+    }
+
+    /** X61: a start is stamped with the hub's clock as it is tapped, not when
+     *  it is sent; with no reading of that clock, nothing is sent. */
+    @Test
+    fun `a start says when it was tapped on the hub's clock`() {
+        val outcomes = mutableListOf<CommandOutcome>()
+        relay.execute(MachineCommand.StartSteam) { outcomes += it }
+        hubNow = 999_999L // the send waits: the tap was made before
+        scheduler.advanceUntilIdle()
+        assertEquals(listOf(MachineCommandCodec.Wire("machineState", "STEAM,123456")), sent.toList())
+
+        hubNow = null
+        relay.execute(MachineCommand.StartHotWater) { outcomes += it }
+        scheduler.advanceUntilIdle()
+        assertEquals(1, sent.size, "nothing sent without the hub's clock")
+        assertEquals(CommandOutcome.Refused(RelayMachine.UNREACHABLE), outcomes.last())
+        // Every other control goes as before.
+        relay.execute(MachineCommand.StartFlush) { outcomes += it }
+        scheduler.advanceUntilIdle()
+        assertEquals(MachineCommandCodec.Wire("machineState", "FLUSH"), sent.last())
     }
 
     /** F6: the hub answers a bag pick with the core's selection, so the
@@ -144,11 +168,11 @@ class RelayMachineTest {
     fun `wake is sent only while this mirror shows the machine asleep`() {
         machineState = "Idle"
         assertIs<CommandOutcome.Refused>(run(MachineCommand.Wake))
-        assertTrue(sent.isEmpty(), "an awake machine's IDLE would stop whatever runs")
+        assertTrue(sent.isEmpty(), "there is nothing to wake")
 
         machineState = "Sleep"
         assertEquals(CommandOutcome.Accepted, run(MachineCommand.Wake))
-        assertEquals(listOf(MachineCommandCodec.Wire("machineState", "IDLE")), sent.toList())
+        assertEquals(listOf(MachineCommandCodec.Wire("wake", "")), sent.toList())
     }
 
     /** AC-23: a view-only remote sends nothing at all, Stop included. */

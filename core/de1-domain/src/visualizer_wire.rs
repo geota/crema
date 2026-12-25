@@ -692,7 +692,7 @@ const MS_PER_DAY: i64 = 86_400_000;
 
 /// Days since the Unix epoch for a UTC civil date (Howard Hinnant's
 /// `days_from_civil`). Returns `None` only on `i64` overflow.
-fn days_from_civil(y: i64, m: i64, d: i64) -> Option<i64> {
+pub(crate) fn days_from_civil(y: i64, m: i64, d: i64) -> Option<i64> {
     let y = if m <= 2 { y - 1 } else { y };
     let era = if y >= 0 { y } else { y - 399 }.div_euclid(400);
     let yoe = y - era * 400;
@@ -789,6 +789,10 @@ pub fn parse_iso_datetime_ms(s: &str) -> Option<i64> {
     let sec_field = parts.next().unwrap_or("0");
     let (secs, millis): (i64, i64) = match sec_field.split_once('.') {
         Some((s, frac)) => {
+            // Untrusted text: a cut inside a longer character would panic.
+            if !frac.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
             // Pad / truncate the fraction to exactly 3 digits (ms).
             let mut f = frac.to_owned();
             f.truncate(3);
@@ -799,6 +803,9 @@ pub fn parse_iso_datetime_ms(s: &str) -> Option<i64> {
         }
         None => (sec_field.parse().ok()?, 0),
     };
+    if !(0..=24).contains(&hours) || !(0..=59).contains(&mins) || !(0..=60).contains(&secs) {
+        return None;
+    }
     let time_ms = ((hours * 60 + mins) * 60 + secs) * 1000 + millis - offset_min * 60_000;
     Some(date_ms + time_ms)
 }
@@ -967,6 +974,18 @@ pub struct ShotPatchInputs {
     /// zero or not finite leaves the remote value alone.
     #[serde(default)]
     pub bean_weight: Option<f64>,
+    /// The TDS or the extraction was edited here: send [`Self::tds`] and
+    /// [`Self::extraction_yield`] (free-account fields). Otherwise the remote
+    /// values stay, since Crema doesn't pull them (#767).
+    #[serde(default)]
+    pub send_extraction: Option<bool>,
+    /// Total dissolved solids, percent → `drink_tds`. With
+    /// [`Self::send_extraction`], `None` clears the remote one.
+    #[serde(default)]
+    pub tds: Option<f64>,
+    /// Extraction yield, percent → `drink_ey`, as [`Self::tds`].
+    #[serde(default)]
+    pub extraction_yield: Option<f64>,
 }
 
 /// Assemble the `PATCH /shots/{id}` body (the inner object — the shell
@@ -1013,6 +1032,19 @@ pub fn visualizer_shot_patch(inputs: &ShotPatchInputs) -> Value {
         let rounded = (dose * 100.0).round() / 100.0;
         if let Some(n) = serde_json::Number::from_f64(rounded) {
             body.insert("bean_weight".to_owned(), Value::Number(n));
+        }
+    }
+    if inputs.send_extraction == Some(true) {
+        // String columns: `""` clears one, as for the barista.
+        for (key, value) in [
+            ("drink_tds", inputs.tds),
+            ("drink_ey", inputs.extraction_yield),
+        ] {
+            let text = value
+                .filter(|v| v.is_finite())
+                .map(|v| ((v * 100.0).round() / 100.0).to_string())
+                .unwrap_or_default();
+            body.insert(key.to_owned(), Value::String(text));
         }
     }
     if let Some(level) = roast_level_to_wire(inputs.roast_level) {
@@ -2047,6 +2079,7 @@ mod tests {
             grind_rpm: None,
             barista: Some(" Ana ".to_owned()),
             bean_weight: Some(18.0),
+            ..ShotPatchInputs::default()
         });
         assert_eq!(body["bean_weight"], serde_json::json!(18.0));
         assert_eq!(body["flavor"], 12);
@@ -2099,6 +2132,34 @@ mod tests {
         );
         let absent = visualizer_shot_patch(&ShotPatchInputs::default());
         assert!(absent.get("barista").is_none());
+    }
+
+    #[test]
+    fn an_extraction_edit_rides_on_every_tier_and_only_when_edited() {
+        let inputs = ShotPatchInputs {
+            tds: Some(f64::from(9.35_f32)),
+            extraction_yield: Some(19.84),
+            ..ShotPatchInputs::default()
+        };
+        assert_eq!(visualizer_shot_patch(&inputs), serde_json::json!({}));
+        let edited = visualizer_shot_patch(&ShotPatchInputs {
+            send_extraction: Some(true),
+            ..inputs
+        });
+        let sent = serde_json::json!({ "drink_tds": "9.35", "drink_ey": "19.84" });
+        assert_eq!(edited, sent);
+        assert_eq!(
+            visualizer_shot_patch_for_account(edited, Some(false)),
+            Some(sent)
+        );
+        let cleared = visualizer_shot_patch(&ShotPatchInputs {
+            send_extraction: Some(true),
+            ..ShotPatchInputs::default()
+        });
+        assert_eq!(
+            cleared,
+            serde_json::json!({ "drink_tds": "", "drink_ey": "" })
+        );
     }
 
     #[test]
@@ -2185,6 +2246,9 @@ mod tests {
             grind_rpm: None,
             barista: Some("Ana".to_owned()),
             bean_weight: Some(18.0),
+            send_extraction: Some(true),
+            tds: Some(9.35),
+            extraction_yield: Some(19.84),
         })
     }
 
@@ -2214,6 +2278,8 @@ mod tests {
                     "bean_notes": "<p>washed</p>",
                     "grinder_setting": "14",
                     "bean_weight": 18.0,
+                    "drink_tds": "9.35",
+                    "drink_ey": "19.84",
                     "grinder_model": "Niche Zero",
                     "barista": "Ana",
                     "privacy": "unlisted"

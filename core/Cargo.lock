@@ -410,6 +410,7 @@ name = "de1-domain"
 version = "0.1.0"
 dependencies = [
  "de1-protocol",
+ "quick-xml",
  "regex-lite",
  "serde",
  "serde_json",
@@ -426,6 +427,7 @@ dependencies = [
  "de1-app",
  "de1-domain",
  "de1-history",
+ "de1-mqtt",
  "de1-protocol",
  "de1-relay",
  "de1-relay-app",
@@ -482,6 +484,18 @@ dependencies = [
  "wasm-bindgen-futures",
  "wasm-bindgen-test",
  "web-sys",
+]
+
+[[package]]
+name = "de1-mqtt"
+version = "0.1.0"
+dependencies = [
+ "de1-domain",
+ "de1-protocol",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "typeshare-annotation",
 ]
 
 [[package]]
@@ -546,6 +560,7 @@ dependencies = [
  "de1-app",
  "de1-domain",
  "de1-history",
+ "de1-mqtt",
  "de1-protocol",
  "de1-relay",
  "getrandom",
@@ -945,6 +960,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "quick-xml"
+version = "0.43.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2163a4eb88ec81db00536d33b0a98bc395555c95c6df9da1e5e12b9733b40d7"
+dependencies = [
+ "memchr",
 ]
 
 [[package]]

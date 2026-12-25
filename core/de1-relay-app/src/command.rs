@@ -6,13 +6,15 @@
 //! texts a remote shows are unchanged too (see [`crate::jvm`] for the Kotlin
 //! number and text rules they keep).
 //!
-//! Two wire forms stand for more than one command until the protocol can say
-//! more:
-//! - `machineState IDLE` is both [`RelayCommand::Stop`] and
-//!   [`RelayCommand::Wake`]. It decodes as `Stop`, which applies the same write.
-//! - `machineState ESPRESSO` (an older build's debug button) decodes as
-//!   [`RelayCommand::StartShot`], so a relayed shot always goes through the
-//!   start sequence. Nothing encodes to it any more.
+//! `machineState IDLE` is Stop alone; [`RelayCommand::Wake`] is its own verb,
+//! `wake`, which a hub runs as the one-way wake (`CremaCore::request_wake`):
+//! sent late, it never stops what the machine has begun since (#1301).
+//!
+//! A remote's Coffee, Steam and Hot water carry the time they were tapped,
+//! on the hub's clock (X61): `startShot <ms>`, `machineState STEAM,<ms>` and
+//! `machineState HOT_WATER,<ms>`. The hub refuses one that is late, or comes
+//! while its recipe runs (`CremaCore::hub_relay_start_refusal`); one with no
+//! time, from an older Crema, is refused here.
 //!
 //! [`RelayCommand::SetQc`] has no wire form (relay v4 R4: a remote doesn't
 //! send the Quick Controls machine settings); it is here for its range check,
@@ -21,8 +23,8 @@
 use std::sync::LazyLock;
 
 use de1_domain::{
-    CupChanges, CupField, HOT_WATER_FIRMWARE, QuickControlBounds, StepRange, grind_number,
-    hot_water_bounds, profile_bounds::MAX_TEMPERATURE_C, quick_control_bounds,
+    CupChanges, CupField, HOT_WATER_FIRMWARE, QuickControlBounds, ScaleRole, StepRange,
+    grind_number, hot_water_bounds, profile_bounds::MAX_TEMPERATURE_C, quick_control_bounds,
 };
 
 use crate::jvm;
@@ -31,17 +33,26 @@ use crate::jvm;
 #[derive(Debug, Clone, PartialEq)]
 pub enum RelayCommand {
     /// Start a shot through the hub's start sequence.
-    StartShot,
+    StartShot {
+        /// When it was tapped, on the hub's clock (ms).
+        tapped_ms: u64,
+    },
     /// End whatever the machine is doing.
     Stop,
-    /// Wake a sleeping machine: the same request as [`RelayCommand::Stop`].
+    /// Wake the machine if it is still asleep. Never stops anything.
     Wake,
     /// Put the machine to sleep.
     Sleep,
     /// Start steam.
-    StartSteam,
+    StartSteam {
+        /// When it was tapped, on the hub's clock (ms).
+        tapped_ms: u64,
+    },
     /// Start hot water.
-    StartHotWater,
+    StartHotWater {
+        /// When it was tapped, on the hub's clock (ms).
+        tapped_ms: u64,
+    },
     /// Start a group flush.
     StartFlush,
     /// Start a steam rinse.
@@ -57,6 +68,15 @@ pub enum RelayCommand {
     /// Tare the hub's dose scale (#667): its core's `tare_dose_scale`, the
     /// same writes as its own Dose-card Tare.
     TareDoseScale,
+    /// Pick the container on one of the hub's scales, or none (#677). The
+    /// hub's core decides (`CremaCore::hub_pick_container`), and nothing is
+    /// sent to the scale.
+    PickContainer {
+        /// The scale it is on.
+        role: ScaleRole,
+        /// One of the hub's containers; `None` for no container.
+        id: Option<String>,
+    },
     /// Select the active profile.
     SetActiveProfile {
         /// The profile id.
@@ -81,6 +101,15 @@ pub enum RelayCommand {
     EndRecipe {
         /// The run and step shown when it was tapped, and when.
         tap: RecipeTap,
+    },
+    /// Set a Steam step of the hub's run for this cup (#1207), applied as a
+    /// [`Self::RecipeStep`] is. Never the hub's own steam time, which is a
+    /// machine setting ([`Self::SetQc`]).
+    SetSteamStep {
+        /// The run shown and its Steam step, and when it was tapped.
+        tap: RecipeTap,
+        /// The value; `None` goes back to the recipe's (↺).
+        set: Option<SteamStepSet>,
     },
     /// Select the active bean, or none.
     SetActiveBean {
@@ -135,6 +164,9 @@ pub enum RelayCommand {
         copy_name: Option<String>,
         /// Save as new rather than a built-in's copy.
         as_new: bool,
+        /// To the profile, also with a recipe armed ("Save to profile
+        /// instead…"). Always so with a `copy_name`.
+        to_profile: bool,
     },
 }
 
@@ -150,6 +182,16 @@ pub struct RecipeTap {
     /// reads it from the hub's frames. A link can hold a frame back for tens
     /// of seconds, so the hub refuses an old one.
     pub tapped_ms: u64,
+}
+
+/// What a [`RelayCommand::SetSteamStep`] sets, in the whole grams or seconds
+/// a step holds. The hub's core knows the step, so the range is its check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SteamStepSet {
+    /// Milk, g.
+    MilkG(u16),
+    /// Steam time, s.
+    SteamS(u16),
 }
 
 /// What a [`RelayCommand::RecipeStep`] asks.
@@ -236,13 +278,18 @@ pub enum Decoded {
 
 const START_SHOT: &str = "startShot";
 const MACHINE_STATE: &str = "machineState";
+const WAKE: &str = "wake";
 const CANCEL_MAINTENANCE: &str = "cancelMaintenance";
 const TARE_SCALE: &str = "tareScale";
 const TARE_DOSE_SCALE: &str = "tareDoseScale";
+const PICK_CONTAINER: &str = "pickContainer";
 const SET_ACTIVE_PROFILE: &str = "setActiveProfile";
 const SET_ACTIVE_RECIPE: &str = "setActiveRecipe";
 const RECIPE_STEP: &str = "recipeStep";
 const END_RECIPE: &str = "endRecipe";
+const SET_STEAM_STEP: &str = "setSteamStep";
+/// A `setSteamStep` back to the recipe's own value.
+const STEAM_STEP_RESET: &str = "reset";
 /// Splits a recipe tap's arguments. A run id holds none; a step id may.
 const TAP_FIELD: char = ',';
 const SET_ACTIVE_BEAN: &str = "setActiveBean";
@@ -257,18 +304,22 @@ const SET_QC_GRIND: &str = "setQcGrind";
 const GRINDER_NAME: char = '\n';
 const SAVE_COPY: &str = "copy:";
 const SAVE_AS_NEW: &str = "new:";
+const SAVE_TO_PROFILE: &str = "profile";
 
 /// Every method a hub accepts.
-pub const METHODS: [&str; 17] = [
+pub const METHODS: [&str; 20] = [
     START_SHOT,
     MACHINE_STATE,
+    WAKE,
     CANCEL_MAINTENANCE,
     TARE_SCALE,
     TARE_DOSE_SCALE,
+    PICK_CONTAINER,
     SET_ACTIVE_PROFILE,
     SET_ACTIVE_RECIPE,
     RECIPE_STEP,
     END_RECIPE,
+    SET_STEAM_STEP,
     SET_ACTIVE_BEAN,
     SET_STOP_ON_WEIGHT,
     SET_AUTO_TARE,
@@ -281,22 +332,46 @@ pub const METHODS: [&str; 17] = [
 
 /// The machine states a `machineState` control may carry (the shells'
 /// `MachineRequest` names), and the command each decodes as.
-const MACHINE_STATES: [(&str, RelayCommand); 9] = [
+const MACHINE_STATES: [(&str, RelayCommand); 6] = [
     ("IDLE", RelayCommand::Stop),
     ("SLEEP", RelayCommand::Sleep),
-    ("STEAM", RelayCommand::StartSteam),
-    ("HOT_WATER", RelayCommand::StartHotWater),
     ("FLUSH", RelayCommand::StartFlush),
     ("STEAM_RINSE", RelayCommand::StartSteamRinse),
     ("DESCALE", RelayCommand::StartDescale),
     ("CLEAN", RelayCommand::StartClean),
-    ("ESPRESSO", RelayCommand::StartShot),
 ];
+
+/// The machine states a `machineState` control may carry with the time it
+/// was tapped, `<state>,<tapped ms>`: the starts a hub refuses when late.
+const TAPPED_STATES: [&str; 2] = ["STEAM", "HOT_WATER"];
 
 /// The machine states a `machineState` control may carry.
 pub fn relayable_states() -> impl Iterator<Item = &'static str> {
-    MACHINE_STATES.iter().map(|(name, _)| *name)
+    MACHINE_STATES
+        .iter()
+        .map(|(name, _)| *name)
+        .chain(TAPPED_STATES)
 }
+
+/// `machineState`'s argument: a state of [`MACHINE_STATES`], or one of
+/// [`TAPPED_STATES`] with its time.
+fn machine_state(args: &str) -> Option<RelayCommand> {
+    if let Some((state, tapped)) = args.split_once(TAP_FIELD) {
+        let tapped_ms = tapped_ms(tapped)?;
+        return match state {
+            "STEAM" => Some(RelayCommand::StartSteam { tapped_ms }),
+            "HOT_WATER" => Some(RelayCommand::StartHotWater { tapped_ms }),
+            _ => None,
+        };
+    }
+    MACHINE_STATES
+        .iter()
+        .find(|(name, _)| *name == args)
+        .map(|(_, cmd)| cmd.clone())
+}
+
+/// What a start with no time, from a Crema before X61, is told.
+const START_WITHOUT_TIME: &str = "Update Crema on this device to start the machine from it";
 
 fn wire(method: &str, args: impl Into<String>) -> Option<Wire> {
     Some(Wire {
@@ -311,11 +386,14 @@ fn wire(method: &str, args: impl Into<String>) -> Option<Wire> {
 #[must_use]
 pub fn encode_command(cmd: &RelayCommand) -> Option<Wire> {
     match cmd {
-        RelayCommand::StartShot => wire(START_SHOT, ""),
-        RelayCommand::Stop | RelayCommand::Wake => wire(MACHINE_STATE, "IDLE"),
+        RelayCommand::StartShot { tapped_ms } => wire(START_SHOT, tapped_ms.to_string()),
+        RelayCommand::Stop => wire(MACHINE_STATE, "IDLE"),
+        RelayCommand::Wake => wire(WAKE, ""),
         RelayCommand::Sleep => wire(MACHINE_STATE, "SLEEP"),
-        RelayCommand::StartSteam => wire(MACHINE_STATE, "STEAM"),
-        RelayCommand::StartHotWater => wire(MACHINE_STATE, "HOT_WATER"),
+        RelayCommand::StartSteam { tapped_ms } => wire(MACHINE_STATE, format!("STEAM,{tapped_ms}")),
+        RelayCommand::StartHotWater { tapped_ms } => {
+            wire(MACHINE_STATE, format!("HOT_WATER,{tapped_ms}"))
+        }
         RelayCommand::StartFlush => wire(MACHINE_STATE, "FLUSH"),
         RelayCommand::StartSteamRinse => wire(MACHINE_STATE, "STEAM_RINSE"),
         RelayCommand::StartDescale => wire(MACHINE_STATE, "DESCALE"),
@@ -323,6 +401,15 @@ pub fn encode_command(cmd: &RelayCommand) -> Option<Wire> {
         RelayCommand::CancelMaintenance => wire(CANCEL_MAINTENANCE, ""),
         RelayCommand::TareScale => wire(TARE_SCALE, ""),
         RelayCommand::TareDoseScale => wire(TARE_DOSE_SCALE, ""),
+        // `<cup|dose>,<id>`; no container travels as an empty id.
+        RelayCommand::PickContainer { role, id } => wire(
+            PICK_CONTAINER,
+            format!(
+                "{}{TAP_FIELD}{}",
+                role_name(*role),
+                id.as_deref().unwrap_or_default()
+            ),
+        ),
         RelayCommand::SetActiveProfile { id } => wire(SET_ACTIVE_PROFILE, id.as_str()),
         RelayCommand::SetActiveRecipe { id } => wire(SET_ACTIVE_RECIPE, id.as_str()),
         // `<run>,<step>,<action>,<tapped ms>`.
@@ -341,6 +428,18 @@ pub fn encode_command(cmd: &RelayCommand) -> Option<Wire> {
             END_RECIPE,
             format!("{},{},{}", tap.run, tap.step, tap.tapped_ms),
         ),
+        // `<run>,<step>,<value>,<tapped ms>`: `150g`, `25s` or `reset`.
+        RelayCommand::SetSteamStep { tap, set } => {
+            let value = match set {
+                None => STEAM_STEP_RESET.to_owned(),
+                Some(SteamStepSet::MilkG(g)) => format!("{g}g"),
+                Some(SteamStepSet::SteamS(s)) => format!("{s}s"),
+            };
+            wire(
+                SET_STEAM_STEP,
+                format!("{},{},{value},{}", tap.run, tap.step, tap.tapped_ms),
+            )
+        }
         // No bean travels as an empty argument.
         RelayCommand::SetActiveBean { id } => wire(SET_ACTIVE_BEAN, id.clone().unwrap_or_default()),
         // `<id>\n<name>`: the hub checks it is the same record (follow-up 19).
@@ -353,10 +452,16 @@ pub fn encode_command(cmd: &RelayCommand) -> Option<Wire> {
                 (Some(id), Some(name)) => format!("{id}{GRINDER_NAME}{name}"),
             },
         ),
-        // `` = Save; `copy:<name>` = a built-in's copy; `new:<name>` = Save as new.
-        RelayCommand::QuickSave { copy_name, as_new } => wire(
+        // `` = Save; `profile` = to the profile; `copy:<name>` = a built-in's
+        // copy; `new:<name>` = Save as new.
+        RelayCommand::QuickSave {
+            copy_name,
+            as_new,
+            to_profile,
+        } => wire(
             QUICK_SAVE,
             match copy_name {
+                None if *to_profile => SAVE_TO_PROFILE.to_owned(),
                 None => String::new(),
                 Some(name) if *as_new => format!("{SAVE_AS_NEW}{name}"),
                 Some(name) => format!("{SAVE_COPY}{name}"),
@@ -401,15 +506,14 @@ fn parse(method: &str, args: &str) -> Option<RelayCommand> {
         _ => None,
     };
     match method {
-        START_SHOT => no_args(RelayCommand::StartShot),
+        START_SHOT => tapped_ms(args).map(|tapped_ms| RelayCommand::StartShot { tapped_ms }),
+        WAKE => no_args(RelayCommand::Wake),
         CANCEL_MAINTENANCE => no_args(RelayCommand::CancelMaintenance),
         TARE_SCALE => no_args(RelayCommand::TareScale),
         TARE_DOSE_SCALE => no_args(RelayCommand::TareDoseScale),
+        PICK_CONTAINER => pick_container(args),
         RESET_CUP => reset_cup(args),
-        MACHINE_STATE => MACHINE_STATES
-            .iter()
-            .find(|(name, _)| *name == args)
-            .map(|(_, cmd)| cmd.clone()),
+        MACHINE_STATE => machine_state(args),
         SET_ACTIVE_PROFILE => Some(RelayCommand::SetActiveProfile {
             id: args.to_owned(),
         }),
@@ -418,6 +522,7 @@ fn parse(method: &str, args: &str) -> Option<RelayCommand> {
         }),
         RECIPE_STEP => recipe_step(args),
         END_RECIPE => recipe_tap(args).map(|tap| RelayCommand::EndRecipe { tap }),
+        SET_STEAM_STEP => set_steam_step(args),
         SET_ACTIVE_BEAN => Some(RelayCommand::SetActiveBean {
             id: (!args.is_empty()).then(|| args.to_owned()),
         }),
@@ -436,16 +541,43 @@ fn parse(method: &str, args: &str) -> Option<RelayCommand> {
 /// Why [`parse`] found nothing to run.
 fn parse_refusal(method: &str, args: &str) -> String {
     match method {
+        START_SHOT if args.is_empty() => START_WITHOUT_TIME.to_owned(),
+        START_SHOT => "startShot takes <tapped ms>".to_owned(),
+        MACHINE_STATE if TAPPED_STATES.contains(&args) => START_WITHOUT_TIME.to_owned(),
         MACHINE_STATE => format!("machine state not relayable: {}", jvm::take_utf16(args, 32)),
         SET_STOP_ON_WEIGHT | SET_AUTO_TARE => format!("{method} needs true or false"),
         ADJUST_CUP => "adjustCup needs this cup's changes as JSON".to_owned(),
+        PICK_CONTAINER => "pickContainer takes <cup|dose>,<container id or nothing>".to_owned(),
         RESET_CUP => "resetCup takes nothing or a cup value".to_owned(),
         RECIPE_STEP => "recipeStep takes <run>,<step>,<action>,<tapped ms>".to_owned(),
         END_RECIPE => "endRecipe takes <run>,<step>,<tapped ms>".to_owned(),
-        QUICK_SAVE => "quickSave takes nothing, copy:<name> or new:<name>".to_owned(),
+        SET_STEAM_STEP => {
+            "setSteamStep takes <run>,<step>,<grams>g|<seconds>s|reset,<tapped ms>".to_owned()
+        }
+        QUICK_SAVE => "quickSave takes nothing, profile, copy:<name> or new:<name>".to_owned(),
         _ if METHODS.contains(&method) => format!("{method} takes no arguments"),
         _ => format!("unknown relayed control: {}", jvm::take_utf16(method, 32)),
     }
+}
+
+/// A scale's wire name.
+fn role_name(role: ScaleRole) -> &'static str {
+    match role {
+        ScaleRole::Dose => "dose",
+        _ => "cup",
+    }
+}
+
+/// `<cup|dose>,<id>`, the id empty for no container.
+fn pick_container(args: &str) -> Option<RelayCommand> {
+    let (role, id) = args.split_once(TAP_FIELD)?;
+    let role = [ScaleRole::Cup, ScaleRole::Dose]
+        .into_iter()
+        .find(|r| role_name(*r) == role)?;
+    Some(RelayCommand::PickContainer {
+        role,
+        id: (!id.is_empty()).then(|| id.to_owned()),
+    })
 }
 
 /// `<run>,<step>,<action>,<tapped ms>`.
@@ -459,6 +591,29 @@ fn recipe_step(args: &str) -> Option<RelayCommand> {
     })
 }
 
+/// `<run>,<step>,<value>,<tapped ms>`; a value is digits and its unit.
+fn set_steam_step(args: &str) -> Option<RelayCommand> {
+    let (rest, tapped) = args.rsplit_once(TAP_FIELD)?;
+    let (place, value) = rest.rsplit_once(TAP_FIELD)?;
+    let whole = |digits: &str| {
+        digits
+            .bytes()
+            .all(|b| b.is_ascii_digit())
+            .then(|| digits.parse().ok())?
+    };
+    let set = if value == STEAM_STEP_RESET {
+        None
+    } else if let Some(grams) = value.strip_suffix('g') {
+        Some(SteamStepSet::MilkG(whole(grams)?))
+    } else {
+        Some(SteamStepSet::SteamS(whole(value.strip_suffix('s')?)?))
+    };
+    Some(RelayCommand::SetSteamStep {
+        tap: tap_at(place, tapped)?,
+        set,
+    })
+}
+
 /// `<run>,<step>,<tapped ms>`.
 fn recipe_tap(args: &str) -> Option<RecipeTap> {
     let (place, tapped) = args.rsplit_once(TAP_FIELD)?;
@@ -468,12 +623,16 @@ fn recipe_tap(args: &str) -> Option<RecipeTap> {
 /// The digits of the largest `u64`.
 const MAX_TAPPED_DIGITS: usize = 20;
 
+/// A tapped time: digits only, and no more than a `u64` has.
+fn tapped_ms(tapped: &str) -> Option<u64> {
+    (tapped.len() <= MAX_TAPPED_DIGITS && tapped.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| tapped.parse().ok())?
+}
+
 /// `<run>,<step>` and the time, in digits only and no more than a `u64` has.
 fn tap_at(place: &str, tapped: &str) -> Option<RecipeTap> {
     let (run, step) = place.split_once(TAP_FIELD)?;
-    let tapped_ms = (tapped.len() <= MAX_TAPPED_DIGITS
-        && tapped.bytes().all(|b| b.is_ascii_digit()))
-    .then(|| tapped.parse().ok())??;
+    let tapped_ms = tapped_ms(tapped)?;
     Some(RecipeTap {
         run: run.to_owned(),
         step: step.to_owned(),
@@ -502,16 +661,20 @@ fn grinder_pick(args: &str) -> RelayCommand {
     }
 }
 
-/// `` = Save, `copy:<name>` = a named copy, `new:<name>` = Save as new.
+/// `` = Save, `profile` = to the profile, `copy:<name>` = a named copy, `new:<name>` = Save as new.
 fn quick_save(args: &str) -> Option<RelayCommand> {
-    let (copy_name, as_new) = if args.is_empty() {
+    let (copy_name, as_new) = if args.is_empty() || args == SAVE_TO_PROFILE {
         (None, false)
     } else if let Some(name) = args.strip_prefix(SAVE_COPY) {
         (Some(name.to_owned()), false)
     } else {
         (Some(args.strip_prefix(SAVE_AS_NEW)?.to_owned()), true)
     };
-    Some(RelayCommand::QuickSave { copy_name, as_new })
+    Some(RelayCommand::QuickSave {
+        to_profile: !args.is_empty(),
+        copy_name,
+        as_new,
+    })
 }
 
 /// A `CupChanges` JSON object; unknown keys are an older or newer field.
@@ -582,8 +745,12 @@ pub fn refusal(cmd: &RelayCommand) -> Option<String> {
         RelayCommand::SetActiveProfile { id } | RelayCommand::SetActiveRecipe { id } => {
             id_refusal(id)
         }
-        RelayCommand::RecipeStep { tap, .. } | RelayCommand::EndRecipe { tap } => tap_refusal(tap),
-        RelayCommand::SetActiveBean { id } => id.as_deref().and_then(id_refusal),
+        RelayCommand::RecipeStep { tap, .. }
+        | RelayCommand::EndRecipe { tap }
+        | RelayCommand::SetSteamStep { tap, .. } => tap_refusal(tap),
+        RelayCommand::SetActiveBean { id } | RelayCommand::PickContainer { id, .. } => {
+            id.as_deref().and_then(id_refusal)
+        }
         RelayCommand::SetActiveGrinder { id: None, .. } => None,
         RelayCommand::SetActiveGrinder {
             id: Some(id),
@@ -596,7 +763,9 @@ pub fn refusal(cmd: &RelayCommand) -> Option<String> {
         RelayCommand::SetQc { field, value } => qc_refusal(*field, *value),
         RelayCommand::SetGrind { grind } => grind_refusal(grind),
         RelayCommand::AdjustCup { changes } => cup_refusal(changes),
-        RelayCommand::QuickSave { copy_name, as_new } => match copy_name {
+        RelayCommand::QuickSave {
+            copy_name, as_new, ..
+        } => match copy_name {
             None => as_new.then(|| "Save as new needs a name".to_owned()),
             Some(name) if jvm::is_blank(name) => Some("a copy needs a name".to_owned()),
             Some(name) if too_long_or_control(name, MAX_NAME_LENGTH) => {
@@ -604,12 +773,12 @@ pub fn refusal(cmd: &RelayCommand) -> Option<String> {
             }
             Some(_) => None,
         },
-        RelayCommand::StartShot
+        RelayCommand::StartShot { .. }
         | RelayCommand::Stop
         | RelayCommand::Wake
         | RelayCommand::Sleep
-        | RelayCommand::StartSteam
-        | RelayCommand::StartHotWater
+        | RelayCommand::StartSteam { .. }
+        | RelayCommand::StartHotWater { .. }
         | RelayCommand::StartFlush
         | RelayCommand::StartSteamRinse
         | RelayCommand::StartDescale

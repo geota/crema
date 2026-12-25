@@ -87,6 +87,9 @@ pub(crate) struct FlowCal {
     pub(crate) manual: Option<u32>,
     /// The state changed with no output to say so: the next one does.
     pub(crate) dirty: bool,
+    /// While a recipe is in progress: the first `seq` its own shots can
+    /// have. A suggestion from there on waits for the run to end (#865).
+    pub(crate) held_from: Option<u64>,
     /// The running shot's tracking.
     shot: Option<ShotTrack>,
     /// The last finished shot's draft row and its machine, waiting for

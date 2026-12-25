@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import OpenElsewhere from './OpenElsewhere.svelte';
 
-describe('OpenElsewhere (1c)', () => {
+describe('OpenElsewhere (#1334)', () => {
 	let component: ReturnType<typeof mount> | null = null;
 	afterEach(() => {
 		if (component) unmount(component);
@@ -17,7 +17,7 @@ describe('OpenElsewhere (1c)', () => {
 		flushSync();
 		expect(target.querySelector('h1')?.textContent).toBe('Crema is open in another tab');
 		expect(target.querySelector('[role="status"]')).not.toBeNull();
-		[...target.querySelectorAll('button')].find((b) => b.textContent?.includes('Reload'))?.click();
+		[...target.querySelectorAll('button')].find((b) => b.textContent?.includes('Try again'))?.click();
 		expect(onReload).toHaveBeenCalledTimes(1);
 	});
 });

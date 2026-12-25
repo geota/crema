@@ -323,11 +323,13 @@ val NOT_SETTINGS: Map<String, String> = mapOf(
     "$VM.setDefaultBrewRecipe(BrewRecipe)" to "library pointer (lastRecipeByMethod)",
     "$VM.setGuidedStartOnPour(Boolean)" to "guided-setup selection",
     "$VM.setDoseFollowPaused(Boolean)" to "the core's dose follow for today (#665), not persisted",
+    "$VM.setYieldTarget(Boolean)" to "the core's yield dot, on again with another profile (#601), not persisted",
     "$VM.setRecipeEditMethod(String)" to "screen-local draft",
     "$VM.setMethodEditStyle(BrewMethodStyle)" to "screen-local draft",
     "$VM.togglePinProfile(String)" to "library data",
     "$VM.setBeanImageFromUri(String, Uri)" to "library data",
     "$VM.toggleBeanFavourite(String)" to "library data",
+    "$VM.setSteamStep(CupSteam, RelaySteamStepSet?)" to "this cup's Steam step (#1207), in the core's run",
     "$VM.setShotPrivacy(String, String?)" to "library data (a shot)",
     "$VM.setShotGrind(String, Double?, GrindScale)" to "library data (a shot)",
     "$VM.setShotBean(String, String?)" to "library data (a shot)",
@@ -390,6 +392,8 @@ val SNAPSHOT_META: Set<String> = setOf(
     "doseFollow", "doseScale", "brewScale",
     // The hub's milk probe (#853): a readout, never adopted.
     "milkProbe",
+    // The containers on the hub's scales (#677): a readout, never stored.
+    "vessels",
     // The hub's steam from milk weight (#848): a readout, never adopted.
     "steamMilk",
     // The hub's learned weight estimate (#747): a readout of its model,
@@ -397,7 +401,15 @@ val SNAPSHOT_META: Set<String> = setOf(
     "retention",
     // The hub's recipes, run, last run and pick lock (#859): readouts of the
     // hub, never adopted. A pick is a command, not a setting.
-    "recipeMenu", "recipeRun", "lastRun", "pickLock",
+    "recipeMenu", "recipeRun", "lastRun", "pickLock", "recipeSave",
+    // Whether the hub's DE1 starts from the app (#860): a readout of it.
+    "startPolicy",
+    // The hub takes a remote's taps on its run (#860).
+    "recipeTaps",
+    // The hub takes a remote's edit of its Steam step (#1207).
+    "steamStepTaps",
+    // The hub's containers, for a remote's picker (#677): never stored here.
+    "containers",
 )
 
 /** The setting a #203 [MachineCommand.Config] edits. Exhaustive, so a new

@@ -52,9 +52,19 @@ pub const POINTS: &[&str] = &[
     "flip.promote.commit",
     "flip.promote.committed",
     "flip.done.commit",
+    // The row upgrade (Android, #1262): after its copy, around the mark,
+    // and in its batch.
+    "upgrade.copied",
+    "upgrade.mark.commit",
+    "upgrade.commit",
+    "upgrade.committed",
+    "upgrade.row",
     // Late rows (SPEC §11 steps 8 and 9).
     "late.commit",
     "late.committed",
+    // The bags (X70): a set, a debit with no row, and the reconcile.
+    "bags.commit",
+    "bags.committed",
     // The run table (recipes-unified §4.1).
     "run.row",
     "recipe_capture.checkpoint",

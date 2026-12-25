@@ -17,6 +17,7 @@ import coffee.crema.visualizer.DEFAULT_VISUALIZER_SYNC_PREFS
 import coffee.crema.visualizer.storedShotFromBackupJson
 import coffee.crema.visualizer.wireShotJson
 import kotlinx.serialization.KSerializer
+import coffee.crema.beans.savedOver
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
@@ -61,6 +62,10 @@ internal class BackupGate(
     /** The flow-calibration ledger (#673), the core's blob, or null. */
     private val flowCalibration: String? = null,
     private val deletedShots: List<coffee.crema.core.DeletedShot> = emptyList(),
+    /** The MQTT settings a backup carries (#1296), or null when never set up. */
+    private val mqtt: JsonObject? = null,
+    /** The saver's headlines (#830), or null when never set up. */
+    private val headlines: JsonObject? = null,
 ) {
     /** Whether [section] holds something worth a backup on its own. */
     fun holds(section: BackupSection): Boolean = when (section) {
@@ -80,7 +85,7 @@ internal class BackupGate(
         // first launch fills the hot-water fields, so they never equal the raw defaults.
         BackupSection.SETTINGS -> !coffee.crema.core.commonIsPristine(
             json.encodeToString(CommonSettings.serializer(), prefs.toCommonSettings()),
-        ) || prefs.qcGrind != null
+        ) || prefs.qcGrind != null || mqtt != null || headlines != null
         // Each once it holds something a new install doesn't, as on web.
         BackupSection.MAINTENANCE -> !maintenanceIsFresh(state.maintenance, json)
         BackupSection.VISUALIZER_PREFS -> visualizerPrefs != DEFAULT_VISUALIZER_SYNC_PREFS
@@ -123,7 +128,7 @@ internal fun maintenanceIsFresh(state: MaintenanceState, json: Json): Boolean {
  */
 internal class BackupSnapshot(
     val customs: List<String>,
-    val state: MainUiState,
+    state: MainUiState,
     val pinned: Set<String>,
     val hidden: Set<String>,
     val prefs: AppPrefs,
@@ -144,15 +149,31 @@ internal class BackupSnapshot(
     val flowCalibration: String? = null,
     /** The deleted-shots ledger (#944, X28): a restored or new device won't re-import these. */
     val deletedShots: List<coffee.crema.core.DeletedShot> = emptyList(),
+    /** The MQTT settings a backup carries (#1296), never the password, or null when never set up. */
+    val mqtt: JsonObject? = null,
+    /** The saver's headlines (#830), or null when never set up. */
+    val headlines: JsonObject? = null,
 ) {
     private val base: coffee.crema.history.HistorySource by lazy { source ?: coffee.crema.history.ShotsDbSource(shots, full) }
     private var opened: Pair<String?, coffee.crema.history.ShotWalk>? = null
+
+    /** The state the backup reads: from [openWalk] on, its bags' weights are those of the walk's own cut (X70). */
+    @Volatile var state: MainUiState = state
+        private set
 
     /** Open the history walk now, at the capture boundary the bags were read
      *  at (#1033 D), its write mark first (a mark never newer than the rows):
      *  the stream's first walk is this one. Blocking. */
     fun openWalk() = synchronized(this) {
-        if (opened == null) opened = base.writeMark() to base.openWalk()
+        if (opened == null) {
+            val mark = base.writeMark()
+            val walk = base.openWalk()
+            opened = mark to walk
+            walk.exportBags()?.let { bags ->
+                val beans = state.beans.withTombstones()
+                state = state.copy(beans = beanViewOf(beans.savedOver(beans, bags)))
+            }
+        }
     }
 
     /** Close a walk [openWalk] opened that no stream took. */
@@ -320,6 +341,10 @@ internal fun backupEnvelope(snap: BackupSnapshot, json: Json): JsonObject {
             portable.qcGrind?.let { put("qcGrind", it) }
             // The mains pin (#651), re-applied only on Android, as web's own.
             put("lineFrequencyHz", portable.lineFrequencyOverride)
+            // The MQTT settings (#1296), re-applied only on Android.
+            snap.mqtt?.let { put("mqtt", it) }
+            // The saver's headlines and feeds (#830), one shape on both shells.
+            snap.headlines?.let { put("headlines", it) }
         },
     )
     // Profile organisation — pinned + hidden BUILT-IN ids (cross-shell; custom
@@ -408,6 +433,10 @@ data class ParsedBackup(
     val qcGrind: String?,
     /** The Android backup's mains pin (#651), or null (none, or another shell's). */
     val lineFrequencyHz: Float? = null,
+    /** The Android backup's MQTT settings (#1296), as written, or null (none, or another shell's). */
+    val mqtt: JsonObject? = null,
+    /** The backup's saver headlines (#830), from either shell, as written, or null. A feed's link can hold a secret. */
+    val headlines: JsonObject? = null,
     val profileMeta: JsonObject?,
     val maintenance: MaintenanceState?,
     val visualizerPrefs: VisualizerSyncPrefs?,
@@ -461,6 +490,8 @@ private fun parseImportPlan(plan: JsonObject, json: Json, nowMs: Long): ParsedBa
     var commonRaw: JsonObject? = null
     var qcGrind: String? = null
     var lineFrequencyHz: Float? = null
+    var mqtt: JsonObject? = null
+    var headlines: JsonObject? = null
     obj("settings")?.let { settings ->
         val shell = (settings["_shell"] as? JsonPrimitive)?.content
         val commonObj = settings["common"] as? JsonObject
@@ -476,7 +507,9 @@ private fun parseImportPlan(plan: JsonObject, json: Json, nowMs: Long): ParsedBa
                 qcGrind = coffee.crema.beans.grindTextOf(settings["qcGrind"] as? JsonPrimitive)
                 lineFrequencyHz = (settings["lineFrequencyHz"] as? JsonPrimitive)?.content?.toFloatOrNull()
                     ?.takeIf { it == 0f || it == 50f || it == 60f }
+                mqtt = settings["mqtt"] as? JsonObject
             }
+            headlines = settings["headlines"] as? JsonObject
         } else if (shell == null || shell == "android") {
             // Pre-unification Android backup — a flat AppPrefs settings line.
             prefs = runCatching { json.decodeFromJsonElement(AppPrefs.serializer(), settings) }.getOrNull()
@@ -496,6 +529,8 @@ private fun parseImportPlan(plan: JsonObject, json: Json, nowMs: Long): ParsedBa
         commonRaw = commonRaw,
         qcGrind = qcGrind,
         lineFrequencyHz = lineFrequencyHz,
+        mqtt = mqtt,
+        headlines = headlines,
         profileMeta = obj("profileMeta"),
         maintenance = obj("maintenance")?.let { decodeFilled(json, MaintenanceState.serializer(), defaultMaintenanceState(nowMs), it) },
         visualizerPrefs = obj("visualizerPrefs")?.let { decodeFilled(json, VisualizerSyncPrefs.serializer(), DEFAULT_VISUALIZER_SYNC_PREFS, it) },

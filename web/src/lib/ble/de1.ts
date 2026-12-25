@@ -173,6 +173,11 @@ export class De1Manager {
 
 	/** Arrival stamp of the last notification from the current DE1 (liveness). */
 	private lastInboundAtMs = 0;
+	/**
+	 * The machine-state byte of the last StateInfo this link delivered, set
+	 * as it arrives, before the core has read it, with the link it came on.
+	 */
+	private latestState: { device: unknown; byte: number } | null = null;
 
 	/** The mid-session dead-link check while the link is ready (`de1-liveness`). */
 	private liveness: De1Liveness | null = null;
@@ -313,7 +318,7 @@ export class De1Manager {
 		}
 		this.sessionId = device.id;
 		this.modelTried = new Set();
-		if (device instanceof BleDevice) device.prioritizeConnect();
+		if (device instanceof BleDevice) device.setConnectRole('de1');
 		// Reconnect episodes are recorded as "DE1"; READY waits for the
 		// post-connect profile sync (CremaApp marks it).
 		device.setReconnectTimeline?.('DE1', true);
@@ -365,6 +370,8 @@ export class De1Manager {
 			// Hold the reconnect loop synchronously, before anything can drop
 			// the link again: the re-seed below judges this link first.
 			device.holdReconnect?.();
+			// The re-seed reads the state again; the old report isn't this link's.
+			this.latestState = null;
 			void this.reseedAfterReconnect(device);
 		});
 		// One sink for all characteristics — preserves arrival order + tallies
@@ -377,6 +384,9 @@ export class De1Manager {
 			const source = sourceFor(notification.characteristic);
 			if (source === null) {
 				return;
+			}
+			if (source === 'De1State' && notification.data.length > 0) {
+				this.latestState = { device, byte: notification.data[0] };
 			}
 			// Count the notification per source and stamp the arrival — live
 			// proof the device is streaming decodable DE1 data. Published at
@@ -512,8 +522,8 @@ export class De1Manager {
 	 * synthesise a profile header / frame ack for bytes that never reached
 	 * the DE1 (cohort review 02 P0-2).
 	 *
-	 * `guard`, when given, is checked when the write reaches the head of the
-	 * GATT queue; a refusal sends nothing and resolves `false` (the caller's
+	 * `guard`, when given, is checked at the write itself, after every await
+	 * of its queued step ({@link De1Transport.writeIf}); a refusal sends nothing and resolves `false` (the caller's
 	 * guard knows it refused). `settled` hears the write's result inside the
 	 * same queued step, so a failure is recorded before the next queued write
 	 * checks its guard. The profile upload passes its generation rule through
@@ -610,6 +620,7 @@ export class De1Manager {
 
 	/** Feed a StateInfo read to the core, as its notification would be. */
 	private feedState(data: Uint8Array): void {
+		if (data.length > 0) this.latestState = { device: this.device, byte: data[0] };
 		const atMs = performance.now();
 		this.lastInboundAtMs = atMs;
 		void this.core
@@ -741,7 +752,18 @@ export class De1Manager {
 	 * the output (a scale-timer stop, the failure of an upload the drop cut
 	 * short) routes like any other.
 	 */
+	/**
+	 * The DE1's machine state as this link last reported it, ahead of the
+	 * core: what a hub's power write is checked against just before it goes
+	 * out (#828). `null` with no link or no report on it yet.
+	 */
+	latestMachineStateByte(): number | null {
+		const latest = this.latestState;
+		return latest !== null && this.device !== null && latest.device === this.device ? latest.byte : null;
+	}
+
 	private notifyLinkLost(): void {
+		this.latestState = null;
 		this.core
 			.de1LinkLost()
 			.then(this.callbacks.onCoreOutput)

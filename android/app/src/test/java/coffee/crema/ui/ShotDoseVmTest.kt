@@ -75,9 +75,15 @@ class ShotDoseVmTest {
         return vm
     }
 
-    private fun MainViewModel.remaining(id: String) = VmHarness.ownState(this).beans.single { it.id == id }.remaining
+    private fun MainViewModel.remaining(id: String): Float? {
+        VmHarness.settleBags(this)
+        return VmHarness.ownState(this).beans.single { it.id == id }.remaining
+    }
 
-    private fun MainViewModel.row(id: String) = VmHarness.rows(this).single { it.id == id }
+    private fun MainViewModel.row(id: String): coffee.crema.history.ShotRow {
+        VmHarness.settleBags(this)
+        return VmHarness.rows(this).single { it.id == id }
+    }
 
     /** Step the dose to [doseG] on the shot's detail and Save (X43). */
     private fun MainViewModel.setShotDose(id: String, doseG: Float): Boolean {

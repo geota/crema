@@ -104,13 +104,13 @@ data class LiveTelemetry(
 /**
  * The WEIGHT readout: the scale's weight (floored at 0, a post-stop cup-lift
  * would read crazy-negative), or with none the core's flow estimate, marked
- * as one ("≈ 36.0", "g est.") so it is never read as a scale weight.
+ * as one ("36.0", "g est.") so it is never read as a scale weight.
  */
 fun LiveTelemetry.weightReadout(unit: String): Measurement {
     val est = estimatedWeightG
     if (scaleWeightG != null || est == null) return convertWeight(scaleWeightG?.coerceAtLeast(0f), unit)
     val m = convertWeight(est, unit)
-    return Measurement("\u2248 ${m.value}", "${m.unit} est.")
+    return Measurement(m.value, "${m.unit} est.")
 }
 
 /** The latest sample as the debug readout's line, or null before the first. */

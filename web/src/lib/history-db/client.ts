@@ -33,10 +33,7 @@
  *   from 1 s to 60 s (N1); it queues for the lock.
  * - **Pending journal** (M5): a capture journals its row with its write's
  *   seq, before the write goes (F2). The owner tab drains the journal
- *   (`pending.ts`) when its Worker gets the lock, when a client says hello, and
- *   on a `storage` event.
- * - **The flip** (N4): a stage-1 tab that hears it calls `onFlipped`, and the
- *   shell reloads when it may.
+ *   (`pending.ts`) when its Worker gets the lock and when a client says hello.
  * - **Factory reset** (S10): {@link HistoryDbClient.stop} closes, pauses and
  *   releases before any removal, and never takes the lock again.
  */
@@ -58,6 +55,7 @@ import {
 	PROTOCOL_VERSION,
 	acceptsOwner,
 	type Applied,
+	type BagDebit,
 	type Change,
 	type ChangeSet,
 	type Drained,
@@ -149,11 +147,6 @@ export interface ClientOptions {
 	events?: PageEvents;
 	tab?: string;
 	now?(): number;
-	/**
-	 * A stage-1 tab heard the flip (SPEC §11): `history.db` is the truth now,
-	 * so it must stop writing the P3 store and reload (N4).
-	 */
-	onFlipped?(): void;
 	/** The page's timers (the tests freeze them with the tab). */
 	timers?: Timers;
 }
@@ -190,7 +183,7 @@ interface Pending {
 	/** A once-only call: the owner tab it went to (#310 R1w). */
 	to?: string;
 	/** A capture's journal entry, and the text it was written with (F2). */
-	capture?: { key: string; text: string; rowJson: string };
+	capture?: { key: string; text: string; kept: string | BagDebit };
 	resolve(value: unknown): void;
 	reject(error: unknown): void;
 }
@@ -237,12 +230,13 @@ export class HistoryDbClient {
 	#restartWait = RESTART_FIRST_MS;
 	#restartTimer: unknown = null;
 	#workerStartedAt = 0;
-	#flipped = false;
 	readonly #diagnostics: string[] = [];
 	readonly #unreadable = new Set<string>();
 	#drainAgain = false;
 	readonly #statusListeners = new Set<(s: ClientStatus) => void>();
 	readonly #changeListeners = new Set<(c: ChangeSet) => void>();
+	readonly #busyListeners = new Set<() => void>();
+	readonly #bagsListeners = new Set<() => void>();
 	readonly #unlisten: (() => void)[] = [];
 
 	constructor(o: ClientOptions) {
@@ -265,6 +259,31 @@ export class HistoryDbClient {
 		this.#diagnostics.push(line);
 		if (this.#diagnostics.length > 50) this.#diagnostics.shift();
 		console.warn(`history-db: ${line}`);
+	}
+
+	/** The owner refused a write because a recipe change goes first (`recipeBusy`): it's sent again, and may be given up. */
+	onRecipeBusy(f: () => void): () => void {
+		this.#busyListeners.add(f);
+		return () => this.#busyListeners.delete(f);
+	}
+
+	/** A write takes from a bag, and the library and history.db haven't agreed on
+	 * the bags since the file was opened (`bagsNotReady`, X70). It stays queued;
+	 * {@link resendWrites} once they have. */
+	onBagsNotReady(f: () => void): () => void {
+		this.#bagsListeners.add(f);
+		return () => this.#bagsListeners.delete(f);
+	}
+
+	/** Whether a write waits for its answer. */
+	get writing(): boolean {
+		return this.#outbox.some((p) => !p.skip);
+	}
+
+	/** The queued writes again, and the journal's shots, now: what refused them is over. */
+	resendWrites(): void {
+		for (const p of this.#outbox) this.#transmit(p);
+		if (this.#o.stage === 2) void this.#drain();
 	}
 
 	onStatus(f: (s: ClientStatus) => void): () => void {
@@ -440,20 +459,29 @@ export class HistoryDbClient {
 	 * While the database is unavailable to this tab, it stays journaled for the
 	 * owner's drain.
 	 */
-	async capture(rowJson: string): Promise<'written' | 'journaled'> {
+	capture(rowJson: string): Promise<'written' | 'journaled'> {
+		return this.#journaled(rowJson, { kind: 'upsert', rows: [{ rowJson }] });
+	}
+
+	/** Coffee a shot with no row used (X70), as safe as a {@link capture}. */
+	addDebit(debit: BagDebit, onEmptied?: (beanIds: string[]) => void): Promise<'written' | 'journaled'> {
+		return this.#journaled(debit, { kind: 'addDebit', ...debit }, onEmptied);
+	}
+
+	async #journaled(kept: string | BagDebit, write: Write, onEmptied?: (beanIds: string[]) => void): Promise<'written' | 'journaled'> {
 		const storage = this.#o.storage;
 		if (!storage || this.#o.stage !== 2) throw new HistoryDbError('stage1', 'captures journal on stage 2 only');
 		if (this.#stopped || this.#status.health !== 'ok') {
 			// No write goes: journaled with no seq, for the owner's insert-if-absent.
-			appendPending(storage, rowJson);
+			appendPending(storage, kept);
 			return 'journaled';
 		}
 		// The write's seq is given first and journaled with the row (F2), so a
 		// drain can tell this capture landed even if the shot is deleted after.
-		const req = this.#writeRequest({ kind: 'upsert', rows: [{ rowJson }] });
+		const req = this.#writeRequest(write);
 		let entry: ReturnType<typeof appendPending> | null = null;
 		try {
-			entry = appendPending(storage, rowJson, { tab: this.tab, wseq: req.wseq });
+			entry = appendPending(storage, kept, { tab: this.tab, wseq: req.wseq });
 		} catch (e) {
 			// B3: the journal is full, but the owner is ok: the write still goes,
 			// first in SPEC §9's ladder. If it's given up, the caller hears, and
@@ -463,10 +491,12 @@ export class HistoryDbClient {
 		try {
 			const applied = await this.#queueWrite(
 				req,
-				entry ? { capture: { key: entry.key, text: entry.text, rowJson } } : {}
+				entry ? { capture: { key: entry.key, text: entry.text, kept } } : {}
 			);
 			if (applied.outcome === 'done' || applied.outcome === 'alreadyApplied') {
 				if (entry) removeIfUnchanged(storage, entry.key, entry.text);
+				const emptied = applied.outcome === 'done' ? applied.written.bags?.emptied : undefined;
+				if (emptied?.length) onEmptied?.(emptied);
 				return 'written';
 			}
 		} catch (e) {
@@ -576,6 +606,8 @@ export class HistoryDbClient {
 				// as a no-op that consumes the seq (`#giveUp`).
 				p.answered = true;
 				p.lastError = r.error;
+				if (r.error.code === 'bagsNotReady') for (const f of this.#bagsListeners) f();
+				if (r.error.code === 'recipeBusy') for (const f of this.#busyListeners) f();
 				// A given-up write's no-op failed too: the write hasn't landed.
 				if (p.origin) {
 					p.origin.lastError ??= r.error;
@@ -674,7 +706,7 @@ export class HistoryDbClient {
 	#giveUp(p: Pending): void {
 		const storage = this.#o.storage;
 		if (p.capture && storage) {
-			replaceIfUnchanged(storage, p.capture.key, p.capture.text, entryText({ row: p.capture.rowJson }));
+			replaceIfUnchanged(storage, p.capture.key, p.capture.text, entryText(typeof p.capture.kept === 'string' ? { row: p.capture.kept } : { debit: p.capture.kept }));
 		}
 		const skip = this.#skipFor((p.req as Request & { op: 'write' }).wseq);
 		const i = this.#outbox.indexOf(p);
@@ -718,13 +750,6 @@ export class HistoryDbClient {
 				this.#dropOnce((to) => to !== m.owner.tab);
 				this.#answered(m.owner, m.owner.tab === this.tab);
 				this.#resendAll();
-				return;
-			case 'flipped':
-				// N4: only a stage-1 tab acts; a stage-2 tab already reads history.db.
-				if (this.#o.stage === 1 && !this.#flipped) {
-					this.#flipped = true;
-					this.#o.onFlipped?.();
-				}
 				return;
 			case 'gone':
 				this.#dropOnce((to) => to === m.owner.tab);
@@ -991,9 +1016,11 @@ export class HistoryDbClient {
 			ev.addEventListener(type, f);
 			this.#unlisten.push(() => ev.removeEventListener(type, f));
 		};
-		on('pagehide', () => {
+		on('pagehide', (e: { persisted?: boolean }) => {
 			this.#clearIdle();
 			this.release();
+			// Kept for the Back button only: no open tab to the next page (#1334).
+			if (e.persisted) for (const f of this.#releaseTabLocks.splice(0)) f();
 		});
 		on('pageshow', (e: { persisted?: boolean }) => {
 			if (!e.persisted) return;
@@ -1008,9 +1035,6 @@ export class HistoryDbClient {
 				this.#clearIdle();
 				this.acquire();
 			}
-		});
-		on('storage', (e: { key?: string | null }) => {
-			if (this.#o.stage === 2 && this.#status.ownerHere && e.key?.startsWith(PENDING_KEY_PREFIX)) void this.#drain();
 		});
 	}
 
@@ -1055,6 +1079,7 @@ export class HistoryDbClient {
 						this.#diag(`pending journal entry ${key} isn't a shot row; left in place`);
 					}
 				);
+				if (done.bagsNotReady) for (const f of this.#bagsListeners) f();
 				for (const id of done.refused) this.#diag(`pending journal entry for ${id} was refused by the store; left in place`);
 			} while (this.#drainAgain);
 		};

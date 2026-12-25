@@ -55,6 +55,9 @@ pub(crate) struct ScaleSlot {
     /// it on some frames only (the Eclair's rides the next weight). Cleared
     /// on connect and disconnect.
     pub(crate) battery_percent: Option<u8>,
+    /// Which link this is: a new number on every [`connect`](Self::connect),
+    /// so what was learned on one isn't read into the next.
+    pub(crate) link: u32,
 }
 
 impl Default for ScaleSlot {
@@ -68,6 +71,7 @@ impl Default for ScaleSlot {
             last_reading_g: None,
             last_unit_recovery_write: None,
             battery_percent: None,
+            link: 0,
         }
     }
 }
@@ -80,6 +84,7 @@ impl ScaleSlot {
     /// slot disconnected. The last reading and the recovery throttle are
     /// left as they are, as before the slot existed.
     pub(crate) fn connect(&mut self, advertised_name: &str, services: &[String], now: Duration) {
+        self.link = self.link.wrapping_add(1);
         self.codec = Scale::identify(advertised_name, services);
         if let Some(scale) = &mut self.codec {
             scale.seed_decent_tare_counter(self.decent_tare_counter);
@@ -127,6 +132,7 @@ impl ScaleSlot {
             hds: self.hds.take(),
             watch,
             config_queried: self.config_queried,
+            link: self.link,
             ..ScaleSlot::default()
         }
     }

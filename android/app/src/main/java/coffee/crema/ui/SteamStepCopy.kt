@@ -96,30 +96,53 @@ data class SteamStepFacts(
     val tempUnit: String = "C",
 )
 
+/** The milk a step asks for in this cup, grams: what was set, else the recipe's. */
+fun stepMilkG(step: SteamStepView?, d: StepDetailSteamInner): Float? = step?.setMilkG ?: d.milkG
+
+/** The Steam card's line while a recipe's Steam step sets it (#1207), and what ↺ goes back to while something is set. */
+data class CupSteamLine(val text: String, val backTo: String?)
+
+/** "150 g milk for this cup · Flat white’s 130 g milk", or whose value it is and its time. */
+fun cupSteamLine(step: SteamStepView, d: StepDetailSteamInner, recipe: String, unit: String): CupSteamLine {
+    val steamS = d.steamS
+    val own = when {
+        d.milkG != null -> "$recipe’s ${milkText(d.milkG, unit)} milk"
+        steamS != null -> "$recipe’s ${steamSeconds(steamS)}"
+        else -> "the machine’s time"
+    }
+    val set = step.setMilkG?.let { "${milkText(it, unit)} milk" } ?: step.setS?.let(::steamSeconds)
+    if (set != null) return CupSteamLine("$set for this cup · $own", own)
+    val from = step.milkG?.let { "${milkText(it, unit)} milk" } ?: own
+    val time = step.time.seconds?.takeUnless { d.milkG == null && steamS != null }?.let(::steamSeconds)
+    return CupSteamLine(listOfNotNull(from, time).joinToString(" · ").replaceFirstChar(Char::uppercase), null)
+}
+
 fun steamStepCard(step: SteamStepView, d: StepDetailSteamInner, f: SteamStepFacts): SteamStepCard {
     val time = step.time
-    val planned = milkText(d.milkG, f.unit)
+    val planned = milkText(stepMilkG(step, d), f.unit)
     val seconds = time.seconds?.let(::steamSeconds)
-    val whose = if (time.source == SteamTimeSource.Machine) "the machine’s time" else "this recipe’s time"
-    if (time.notSet != SteamNotSet.SteamOff && d.milkG != null && step.milkG == null && f.scale && f.fromMilk) {
+    val typed = time.source == SteamTimeSource.Typed
+    val whose = if (typed) "the time set for this cup" else if (time.source == SteamTimeSource.Machine) "the machine’s time" else "this recipe’s time"
+    if (!typed && time.notSet != SteamNotSet.SteamOff && d.milkG != null && step.milkG == null && f.scale && f.fromMilk) {
         val heater = f.heater?.let { (c, target) -> "steam heater at ${formatTempCompact(c, f.tempUnit).substringBefore(' ')} of ${formatTempCompact(target, f.tempUnit)}" }
         return SteamStepCard(SteamStepCard.Kind.Weigh, "Add $planned milk", listOfNotNull(f.jug, heater).joinToString(" · ").ifEmpty { null })
     }
     if (time.notSet != null) {
-        val note = SteamNote(step.milkG ?: d.milkG ?: 0f, f.jug, notSet = time.notSet, flowMlS = f.flowMlS)
+        val note = SteamNote(step.milkG ?: stepMilkG(step, d) ?: 0f, f.jug, notSet = time.notSet, flowMlS = f.flowMlS)
         val stops = seconds?.takeIf { time.notSet != SteamNotSet.SteamOff }?.let { "It stops at $it, $whose." }
         return SteamStepCard(SteamStepCard.Kind.NotSet, note.title, listOfNotNull(note.reason(f.unit), stops).joinToString(" "), note.calibrate, ready = note.calibrate)
     }
     if (!time.byMilk) {
-        val sub = if (d.milkG == null && time.source == SteamTimeSource.Step) "The recipe’s time." else "${whose.replaceFirstChar(Char::uppercase)}."
+        val sub = if (typed) "Set for this cup." else if (d.milkG == null && time.source == SteamTimeSource.Step) "The recipe’s time." else "${whose.replaceFirstChar(Char::uppercase)}."
         return SteamStepCard(SteamStepCard.Kind.Time, seconds?.let { "Steam for $it" } ?: "Steam", sub, ready = true)
     }
-    val milkG = step.milkG ?: d.milkG
+    val milkG = step.milkG ?: stepMilkG(step, d)
+    val its = if (step.setMilkG == null) "the recipe’s" else "this cup’s"
     val needed = time.neededS
     val sub = when {
         needed != null -> neededText(milkG, needed, f.unit)
         step.milkG != null -> listOfNotNull("${milkText(milkG, f.unit)} milk", f.jug).joinToString(" in ")
-        else -> "${if (f.scale) "Steam from milk weight is off" else "No scale"}, so ${if (step.onDe1) "it’s set" else "this is"} for the recipe’s $planned milk."
+        else -> "${if (f.scale) "Steam from milk weight is off" else "No scale"}, so ${if (step.onDe1) "it’s set" else "this is"} for $its $planned milk."
     }
     // "Set" only once the DE1 holds it.
     return if (step.onDe1) SteamStepCard(SteamStepCard.Kind.Set, "Steam set · $seconds", sub, ready = true)

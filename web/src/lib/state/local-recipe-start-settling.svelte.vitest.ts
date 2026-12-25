@@ -143,9 +143,9 @@ test('Start while a shot settles is refused with a message, and the shot is kept
 		await shoot();
 		await drive(core.onTick(performance.now()));
 		await settled();
-		const answers = await Promise.all(refused.mock.results.map((r) => r.value));
+		const answers = refused.mock.results.map((r) => r.value as object);
 		for (const kind of ['reading', 'tick'])
-			expect(refused.mock.calls.some(([, , input], i) => input.kind === kind && 'refused' in answers[i]), `a refused ${kind}`).toBe(true);
+			expect(refused.mock.calls.some(([, input], i) => input.kind === kind && 'refused' in answers[i]), `a refused ${kind}`).toBe(true);
 		expect(app.localRecipeStopped).toBe(false);
 		expect(getToasts()).toHaveLength(told);
 		expect(await kept()).toBe(rows + 1);

@@ -53,6 +53,7 @@
 //!   crate; custom profiles call this from the shell via the wasm /
 //!   UniFFI bridges.
 
+pub mod accessory_links;
 pub mod app_settings;
 pub mod archive_plan;
 pub mod auto_tare;
@@ -144,17 +145,20 @@ pub mod recipe;
 pub mod recipe_call;
 pub mod recipe_edit;
 pub mod recipe_grinder;
+pub mod recipe_icon;
 pub mod recipe_import;
 pub mod recipe_legacy;
 pub mod recipe_lists;
 pub mod recipe_outside;
 pub mod recipe_pick;
+pub mod recipe_quick_save;
 pub mod recipe_relay;
 pub mod recipe_save;
 pub mod recipe_share;
 
 pub mod recipe_rules;
 pub mod recipe_run;
+pub mod recipe_status;
 pub mod recipe_store;
 pub mod recipe_templates;
 pub mod recipe_update;
@@ -167,7 +171,9 @@ pub mod run_history;
 pub mod run_record;
 pub mod run_row;
 pub mod saver;
+pub mod saver_feeds;
 pub mod saver_presence;
+pub mod saver_weather;
 pub mod saw_learning;
 pub mod scale_buttons;
 pub mod scale_trust;
@@ -181,6 +187,7 @@ pub mod shot;
 pub mod shot_capture;
 pub mod shot_dose;
 pub mod shot_effects;
+pub mod shot_extraction;
 pub mod shot_grinder;
 pub mod shot_merge;
 pub mod shot_quality;
@@ -188,6 +195,7 @@ pub mod shot_summary;
 pub mod start_policy;
 pub mod steam;
 pub mod steam_calc;
+pub mod steam_input;
 pub mod step_weight;
 pub mod stolen_serials;
 pub mod stop;
@@ -207,6 +215,7 @@ pub mod water;
 pub mod webhook;
 pub mod weight_chip;
 pub mod weight_gate;
+pub mod widget;
 pub mod yield_target;
 
 pub use archive_plan::{
@@ -307,10 +316,11 @@ pub use beanconqueror::{
 };
 pub use blank_bean::{BLANK_BAG_SIZE_G, BlankBeanInput, blank_bean, blank_bean_json};
 pub use bounds::{
-    BrewDefaultsBounds, ProfileEditorBounds, QuickControlBounds, STEAM_TEMP_MIN_C,
-    brew_defaults_bounds, brew_defaults_bounds_json, clamp_steam_temp, profile_editor_bounds,
-    profile_editor_bounds_json, quick_control_bounds, quick_control_bounds_for,
-    quick_control_bounds_for_grinder_json, quick_control_bounds_json,
+    BrewDefaultsBounds, ProfileEditorBounds, QuickControlBounds, RecipeEditorBounds,
+    STEAM_TEMP_MIN_C, brew_defaults_bounds, brew_defaults_bounds_json, clamp_steam_temp,
+    profile_editor_bounds, profile_editor_bounds_json, quick_control_bounds,
+    quick_control_bounds_for, quick_control_bounds_for_grinder_json, quick_control_bounds_json,
+    recipe_editor_bounds, recipe_editor_bounds_json,
 };
 pub use brew::{
     BREW_METHOD_OTHER, BrewHistoryStats, BrewLogGrind, BrewLogGrindInput, BrewLogPrefill,
@@ -375,11 +385,11 @@ pub use cold_maintenance::{
     maintenance_request_allowed, maintenance_request_allowed_by_name, needs_cold_workaround,
 };
 pub use confirm::{
-    BackupDestination, ConfirmAction, ConfirmGate, ConfirmLevel, DiscardChangesText,
-    ERASE_ALL_TYPED_WORD, FIRMWARE_UPDATE_TYPED_WORD, ForgetDeviceInput, ForgetDeviceText,
-    ForgetKind, REPLACE_TYPED_WORD, back_up_first_label, back_up_first_label_json, confirm_gate,
-    confirm_gate_json, discard_changes_text, discard_changes_text_json, forget_device_text,
-    forget_device_text_json,
+    BackupDestination, ConfirmAction, ConfirmGate, ConfirmLevel, ConfirmQuestion, ConfirmText,
+    DiscardChangesText, ERASE_ALL_TYPED_WORD, FIRMWARE_UPDATE_TYPED_WORD, ForgetDeviceInput,
+    ForgetDeviceText, ForgetKind, MaintenanceCycle, REPLACE_TYPED_WORD, back_up_first_label,
+    back_up_first_label_json, confirm_gate, confirm_gate_json, confirm_text, confirm_text_json,
+    discard_changes_text, discard_changes_text_json, forget_device_text, forget_device_text_json,
 };
 pub use connect_sweep::{
     ConnectSweepSettings, USB_CHARGER_CHECK_INTERVAL_MS, UsbChargingMode, usb_charger_decision,
@@ -404,8 +414,8 @@ pub use crema_profile::{
     default_segments_json, from_wire, to_wire, with_ratio_yield_json,
 };
 pub use cup_end::{
-    CUP_UNDO_WINDOW, CupEndInput, CupEndOutput, CupEndReason, CupEnded, CupEvent, CupField,
-    CupState, EndedCup, cup_end_json,
+    BrewReading, CUP_UNDO_WINDOW, CupEndInput, CupEndOutput, CupEndReason, CupEnded, CupEvent,
+    CupField, CupState, EndedCup, cup_end_json,
 };
 pub use cup_lines::{
     CUP_GRIND_RESET_NOTE, CUP_LINE_MAX_VALUES, CupClearedInput, CupClearedLine, CupGrindInput,
@@ -434,8 +444,9 @@ pub use dial_in::{
     dial_in_from_shot_json,
 };
 pub use dose_steady::{
-    AT_ZERO_G, CupDoseOffer, CupOfferContext, DOSE_STEADY_BAND_G, DOSE_STEADY_MIN_READINGS,
-    DOSE_STEADY_MS, SteadyDetector, cup_dose_offer_json,
+    AT_ZERO_G, BREW_WEIGH_BAND, CupDoseOffer, CupOfferContext, DOSE_STEADY_BAND_G,
+    DOSE_STEADY_MIN_READINGS, DOSE_STEADY_MS, DoseWeigh, SteadyDetector, cup_dose_offer_json,
+    dose_weigh,
 };
 pub use effective_profile::{
     BrewTempRange, CupChanges, PREINFUSION_DIAL_MAX_S, PreinfusionDial, STEP_FLOOR_C,
@@ -533,10 +544,13 @@ pub use milk_stop::{
     MilkTarget, ProbeBinding, ProbeSource, SteamEnd, StopOutcome, choose_path, probe_backstop_s,
 };
 pub use mirror_run::{
-    MirrorShot, is_mirror_run_id, mirror_run_id, mirror_run_record, mirror_run_record_json,
-    mirror_shot_ref, mirror_shot_ref_json,
+    MirrorShot, is_mirror_run_id, is_own_run, is_own_run_json, mirror_run_id, mirror_run_record,
+    mirror_run_record_json, mirror_shot_ref, mirror_shot_ref_json,
 };
-pub use mode_tap::{MODE_START_HOLD_MS, ModeTap, ModeTapInput, mode_tap, mode_tap_json};
+pub use mode_tap::{
+    CoffeeButton, CoffeeTap, CoffeeTapInput, MODE_START_HOLD_MS, ModeTap, ModeTapInput, coffee_tap,
+    coffee_tap_json, mode_tap, mode_tap_json,
+};
 pub use mode_targets::{
     ModeTargetInputs, ModeTargets, READY_TOLERANCE_C, group_at_temperature, resolve_mode_targets,
     steam_at_temperature,
@@ -575,9 +589,9 @@ pub use pull_run::{
 };
 pub use quick_save::{
     QuickSaveGrindUndo, QuickSaveInput, QuickSavePlan, QuickSaveProfile, QuickSaveProfileKind,
-    QuickSaveProfileWrite, QuickSaveUndo, QuickSaveUndoInput, QuickSaveUndoOutcome,
-    QuickSaveUndoPlan, quick_save_plan, quick_save_plan_json, quick_save_undo,
-    quick_save_undo_json,
+    QuickSaveProfileWrite, QuickSaveRecipeUndo, QuickSaveUndo, QuickSaveUndoInput,
+    QuickSaveUndoOutcome, QuickSaveUndoPlan, quick_save_plan, quick_save_plan_json,
+    quick_save_undo, quick_save_undo_json,
 };
 pub use recipe::{
     CoffeeRef, DecodeError, GrinderSettingsFor, HandBrew, HandWater, HandWaterTarget,
@@ -594,6 +608,10 @@ pub use recipe_edit::{
     recipe_dirty, recipe_dirty_json, recipe_edit, recipe_edit_json, recipe_editor_view_json,
 };
 pub use recipe_grinder::{RecipeGrinderPick, recipe_grinder_apply, recipe_grinder_apply_json};
+pub use recipe_icon::{
+    RecipeIconChoice, RecipeIconDrawing, RecipeIconGroup, RecipeIconLayer, recipe_icon,
+    recipe_icon_choices, recipe_icon_choices_json, recipe_icon_json,
+};
 pub use recipe_import::{
     ImportChoice, ImportChoices, ImportCoffee, ImportContainer, ImportGrinder, ImportLibraryFacts,
     ImportMatch, ImportOption, ImportPreview, ImportResult, ImportRow, ImportRowKind, ImportWrite,
@@ -615,9 +633,12 @@ pub use recipe_pick::{
     HeadlessSource, PickFacts, PickLock, PickLockReason, PickOrigin, PickRefusal, PickRequest,
     PickRunFacts, PickTarget, PickVerdict, RunEffect, pick_verdict,
 };
+pub use recipe_quick_save::{
+    QuickSaveRecipe, RecipeCupSave, SavedSteam, ShotOneOffs, recipe_quick_save,
+};
 pub use recipe_relay::{
-    RECIPE_FIELDS_MAX_BYTES, RecipeLastRun, RecipeRelayFields, RelayRecipePick, needs_de1,
-    recipe_relay_read, recipe_relay_read_json, recipe_relay_refusal, relayed_run_view,
+    RECIPE_FIELDS_MAX_BYTES, RecipeLastRun, RecipeRelayFields, RecipeSaveTarget, RelayRecipePick,
+    needs_de1, recipe_relay_read, recipe_relay_read_json, recipe_relay_refusal, relayed_run_view,
 };
 pub use recipe_rules::{
     CupDoseFrom, EndRule, MachineSession, RECIPE_MAX_SHOTS, RECIPE_MAX_WATER_STEP_G,
@@ -631,7 +652,7 @@ pub use recipe_run::{
     FlowClaim, FlowEnd, LiveBrewSummaryDraft, MOVED_ON, OpenRunProjection, OwnedShot, OwnerRelease,
     PendingShot, PendingSteam, PendingWater, RUN_TIMEOUT_MS, RecipeRun, ResumeFacts, RunAction,
     RunActionKind, RunArm, RunClosed, RunEvent, RunNow, RunReading, RunScaleState,
-    SCREEN_LONG_STEP_S, end_reason,
+    SCREEN_LONG_STEP_S, SavedShot, end_reason,
 };
 pub use recipe_save::{
     CapturedSession, RECENT_SESSIONS, SavePlan, SavePlanRow, SaveSource, TICK_WINDOW_MS,
@@ -641,6 +662,7 @@ pub use recipe_share::{
     CREMA_RECIPE_FORMAT, CREMA_RECIPE_VERSION, ExportPlan, NEEDS_NEWER_CREMA, recipe_export_plan,
     recipe_export_plan_json,
 };
+pub use recipe_status::{RecipeStatus, RecipeStatusRun, recipe_status};
 pub use recipe_store::{
     LEGACY_FIELDS_KEY, LEGACY_STEP_KIND, MigrateCtx, StoreLoadInput, StoreLoadNotes,
     StoreLoadOutput, legacy_brew_recipe, migrate_recipe, migrate_step, recipe_store_load,
@@ -687,10 +709,26 @@ pub use saver::{
     SaverBeanLine, SaverFreshness, SaverLine, SaverSnapshot, SaverTone, saver_bean_line,
     saver_bean_line_json, saver_status_lines, saver_status_lines_json,
 };
+pub use saver_feeds::{
+    SAVER_FEED_REPLY_MAX, SAVER_FEEDS_MAX, SAVER_WIKIPEDIA_KEY, SaverFeedContent, SaverFeedItem,
+    SaverFeedLink, SaverFeedProblem, SaverFeedReading, SaverHeadline, SaverRecentHeadline,
+    saver_feed, saver_feed_count, saver_feed_count_json, saver_feed_due_ms, saver_feed_due_ms_json,
+    saver_feed_json, saver_feed_link, saver_feed_link_json, saver_feed_name, saver_feed_refusal,
+    saver_feed_refusal_json, saver_feed_row, saver_feed_row_json, saver_headlines,
+    saver_headlines_json, saver_recent_headlines, saver_recent_headlines_json, saver_wikipedia,
+    saver_wikipedia_json, saver_wikipedia_url, saver_wikipedia_url_json,
+};
 pub use saver_presence::{
     SAVER_ATTRIBUTION_WINDOW_MS, SAVER_CACHE_BYTES, SAVER_PHOTO_CAP, SaverBusyInput, SaverChange,
     SaverFrame, SaverFrameInput, SaverPresence, saver_busy, saver_busy_json, saver_dims,
     saver_frame, saver_frame_json,
+};
+pub use saver_weather::{
+    SAVER_WEATHER_CREDIT, SAVER_WEATHER_REFRESH_MS, SAVER_WEATHER_REPLY_MAX, SaverPlace,
+    SaverWeather, SaverWeatherIcon, SaverWeatherLine, saver_place_search_url,
+    saver_place_search_url_json, saver_places, saver_places_json, saver_weather,
+    saver_weather_due_ms, saver_weather_due_ms_json, saver_weather_json, saver_weather_line,
+    saver_weather_line_json, saver_weather_url, saver_weather_url_json,
 };
 pub use scale_buttons::{
     BUTTON_ACTIONS, BUTTON_PILL_MS, BUTTON_PILL_WITH_ACTION_MS, ButtonAction, ButtonContext,
@@ -727,6 +765,10 @@ pub use shot_effects::{
     ShotEffectsInput, shot_bag_move, shot_bag_move_json, shot_debit, shot_debit_json, shot_effects,
     shot_effects_json,
 };
+pub use shot_extraction::{
+    EXTRACTION_HIGH_PCT, EXTRACTION_LOW_PCT, ExtractionFacts, ShotExtraction, ShotExtractionInput,
+    TDS_MAX_PCT, shot_extraction, shot_extraction_json,
+};
 pub use shot_merge::{
     ShotMergeInput, ShotPatch, TagMarks, edited_during_fetch, mark_tag_edit, mark_tag_edit_json,
     merge_remote_shot, merge_remote_shot_json, normalize_tag, normalize_tags, normalize_tags_json,
@@ -749,6 +791,7 @@ pub use steam_calc::{
     SteamCalibration, SteamCalibrationDoc, SteamStopBy, SteamStopRecord, SteamTime, SteamTimeModel,
     steam_time, steam_time_needed,
 };
+pub use steam_input::{NEW_WEIGH_G, SteamInput, SteamRan, SteamSetTo, SteamTimeSource, SteamWeigh};
 pub use step_weight::{SKIP_EVIDENCE_MAX_AGE, SKIP_RETRY_AFTER, SKIP_RETRY_MAX, StepWeightExit};
 pub use stolen_serials::{
     STOLEN_SERIALS_REFRESH_MS, STOLEN_SERIALS_URL, parse_stolen_serials, serial_on_stolen_list,
@@ -820,7 +863,7 @@ pub use wake_schedule::{
 };
 pub use warmup::{
     TimeToReadyView, TtrCopy, TtrSource, TtrStatus, WarmupModel, WarmupRow, time_to_ready_copy,
-    time_to_ready_copy_json,
+    time_to_ready_copy_json, typical_warmup_s,
 };
 pub use water::{WaterEvent, WaterMonitor, WaterRecord, WaterSessionKind};
 pub use webhook::{
@@ -833,6 +876,11 @@ pub use weight_chip::{
     WeightChipView, weight_chip_json,
 };
 pub use weight_gate::{WeightSpikeGate, WeightVerdict};
+pub use widget::{
+    WidgetAction, WidgetButton, WidgetClock, WidgetPanel, WidgetPower, WidgetPowerStatus,
+    WidgetRun, WidgetShot, WidgetSnapshot, WidgetTone, WidgetUnits, WidgetView, widget_record,
+    widget_record_json, widget_view, widget_view_json,
+};
 pub use yield_target::{
     FALLBACK_RATIO, YieldMode, YieldTarget, resolve_yield_g, resolve_yield_g_json,
     switch_yield_mode, switch_yield_mode_json,

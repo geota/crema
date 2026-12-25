@@ -7,10 +7,13 @@ import coffee.crema.core.PickLockReason
 import coffee.crema.core.RecipeRelayFields
 import coffee.crema.core.RecipeRunView
 import coffee.crema.core.RelayRecipePick
-import coffee.crema.core.RunEffect
+import coffee.crema.core.RunActionKind
 import coffee.crema.core.RunHolds
 import coffee.crema.core.RunPhase
+import coffee.crema.core.StartPolicy
 import coffee.crema.core.StepKindName
+import coffee.crema.core.RelayRecipeStepAction
+import coffee.crema.machine.MachineCommand
 import coffee.crema.core.recipeCall
 import coffee.crema.settings.ConfigSnapshot
 import kotlinx.serialization.builtins.nullable
@@ -44,18 +47,23 @@ private val kindJson = Json { classDiscriminator = "kind"; ignoreUnknownKeys = t
 internal fun hubRecipeFields(records: List<JsonElement>, fields: (String) -> String): JsonObject =
     coreJson.parseToJsonElement(fields(buildJsonObject { put("records", JsonArray(records)) }.toString())).jsonObject
 
+/** The recipes a home automation hub can arm: the core's `recipe_menu` over the stored [records]. */
+internal fun hubRecipeMenu(records: List<JsonElement>): List<coffee.crema.core.RecipeSummary> = coreJson.decodeFromString(
+    kotlinx.serialization.builtins.ListSerializer(coffee.crema.core.RecipeSummary.serializer()),
+    recipeCall("recipe_menu", buildJsonObject { put("records", JsonArray(records)) }.toString()),
+)
+
 /**
  * Why this hub refuses [remote]'s pick of recipe [id], or null: the core's
- * gate ([pick] is its `relayRecipePickJson`), then a recipe in progress here,
- * between its steps too ([locked], the note). So a remote's pick never ends a
- * partial run: it has no Undo for that, as a pick on this hub has.
+ * gate ([pick] is its `relayRecipePickJson`). It never lets a remote end a
+ * recipe in progress, between its steps either: a remote has no Undo for that,
+ * as a pick on this hub has.
  */
 internal fun hubPickRefusal(
     id: String,
     remote: String,
     hub: String,
     records: List<JsonElement>,
-    locked: String?,
     pick: (String) -> String,
 ): String? {
     val input = buildJsonObject {
@@ -66,20 +74,31 @@ internal fun hubPickRefusal(
     }
     return when (val answer = kindJson.decodeFromString(RelayRecipePick.serializer(), pick(input.toString()))) {
         is RelayRecipePick.Refused -> answer.content.message
-        // The core's run may be newer than the one shown here.
-        is RelayRecipePick.Allowed -> locked ?: runInProgressNote().takeIf { (answer.content.runEffect as? RunEffect.Ended)?.content?.partial == true }
+        is RelayRecipePick.Allowed -> null
     }
 }
 
-/** What the picker says while a recipe is in progress. */
-private fun runInProgressNote(): String =
-    BrewSelectionRules.lock(shotRunning = false, guidedBrewRunning = true)?.note ?: HUB_RECIPE_BUSY
+/**
+ * What this hub announces for a remote's tap on its [run] ("<who> started
+ * steam"): a flow on the DE1, as for a plain start, or the end of the recipe.
+ * Null for the rest, which the run shows by itself.
+ */
+internal fun relayedTapSaid(tap: MachineCommand.Control, run: RecipeRunView?): String? = when (tap) {
+    is MachineCommand.EndRecipe -> "ended the recipe"
+    is MachineCommand.RecipeStep -> when (run?.steps?.firstOrNull { it.id == tap.step }?.kind.takeIf { tap.action == RelayRecipeStepAction.START_MACHINE }) {
+        StepKindName.Shot -> "started a shot"
+        StepKindName.Steam -> "started steam"
+        StepKindName.Water -> "started hot water"
+        else -> null
+    }
+    else -> null
+}
 
 // ── The remote ──
 
 /** [cfg]'s recipe fields as the core reads them, or null from a hub that sends none. */
 internal fun readHubRecipes(cfg: ConfigSnapshot): RecipeRelayFields? {
-    val sent = listOf("recipeMenu" to cfg.recipeMenu, "recipeRun" to cfg.recipeRun, "lastRun" to cfg.lastRun, "pickLock" to cfg.pickLock)
+    val sent = listOf("recipeMenu" to cfg.recipeMenu, "recipeRun" to cfg.recipeRun, "lastRun" to cfg.lastRun, "pickLock" to cfg.pickLock, "recipeSave" to cfg.recipeSave)
         .mapNotNull { (key, value) -> value?.let { key to it } }.toMap()
     if (sent.isEmpty()) return null
     return coreJson.decodeFromString(RecipeRelayFields.serializer(), recipeCall("recipe_relay_read", JsonObject(sent).toString()))
@@ -93,6 +112,45 @@ internal fun MainUiState.pickerDocRecipes(): List<DocRecipe> = if (mirror != nul
 
 /** The link to the hub is down: its run stands still here, and nothing sent arrives. */
 internal fun MainUiState.hubLinkDown(): Boolean = mirror?.reconnecting == true
+
+/**
+ * Whether the DE1 the shown run is made on starts from the app: the hub's on a
+ * remote, whose own core never reads one, and unknown from an older hub. Only
+ * the runner asks: the rest of a remote doesn't know the hub's group head.
+ */
+internal fun MainUiState.runStartPolicy(): StartPolicy =
+    if (mirror != null) mirror.snapshot?.startPolicy ?: StartPolicy.Unknown else startPolicy
+
+/**
+ * The hub takes this remote's taps on its run: it says it does (an older hub
+ * that sends its run doesn't), the link is up, this remote isn't view-only,
+ * and the hub's clock is known, which each tap's time is on.
+ */
+internal fun MainUiState.hubTakesTaps(): Boolean =
+    mirror?.snapshot?.recipeTaps == true && !hubLinkDown() && !multiDevice.mirrorViewOnly && multiDevice.hubClockKnown
+
+/**
+ * [kind] on the hub's run, for the run and step [at] a button showed, tapped
+ * at [tappedMs] on the hub's clock. Null for what a remote can't ask: Pause,
+ * Resume and "Not part of this recipe" are the hub's own.
+ */
+internal fun hubTap(kind: RunActionKind, at: RunPress, tappedMs: Long): MachineCommand.Control? {
+    val run = at.runId ?: return null
+    val step = at.stepId ?: return null
+    val ms = tappedMs.coerceAtLeast(0).toULong()
+    val action = when (kind) {
+        RunActionKind.Next -> RelayRecipeStepAction.NEXT
+        RunActionKind.Skip -> RelayRecipeStepAction.SKIP
+        RunActionKind.Back -> RelayRecipeStepAction.BACK
+        RunActionKind.Redo -> RelayRecipeStepAction.REDO
+        RunActionKind.MarkDone -> RelayRecipeStepAction.DONE
+        RunActionKind.Start -> RelayRecipeStepAction.START
+        RunActionKind.StartMachine -> RelayRecipeStepAction.START_MACHINE
+        RunActionKind.End -> return MachineCommand.EndRecipe(run, step, ms)
+        RunActionKind.Pause, RunActionKind.Resume, RunActionKind.Detach -> return null
+    }
+    return MachineCommand.RecipeStep(run, step, action, ms)
+}
 
 /** The hub's recipes this remote lists, in the hub's order; empty off a remote. */
 fun MainUiState.hubRecipeRows(): List<DocRecipe> = mirror?.recipes?.recipeMenu.orEmpty().map { r ->

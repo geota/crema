@@ -107,24 +107,43 @@ fn a_remotes_tap_is_the_same_tap_on_the_hub() {
     }
 }
 
-/// Redo names the done step before, as its button does.
+/// A remote's Redo names the step it showed, which must still be the one the
+/// run is on: never the done step before, which the hub's own Redo means.
 #[test]
-fn a_redo_names_the_step_to_redo() {
+fn a_redo_names_the_step_on_screen() {
     let mut hub = running_on(&three_steps(), 0);
     let next = args(&hub, "next", 10_000);
     frame(&mut hub, STEP, &next, 10_000).unwrap();
     let redo = |step: &str, hub: &CremaCore| format!("{},{step},redo,10000", run_id(hub));
-    let other = redo("s_two00001", &hub);
-    assert_eq!(refusal(frame(&mut hub, STEP, &other, 10_000)), MOVED);
-    let done = redo("s_one00001", &hub);
-    frame(&mut hub, STEP, &done, 10_000).unwrap();
-    assert_eq!(
-        hub.recipe_run_view().unwrap().current.as_deref(),
-        Some("s_one00001")
-    );
-    // The same frame again has nothing left to redo.
     let before = state(&hub);
-    refusal(frame(&mut hub, STEP, &done, 10_000));
+    for step in ["s_one00001", "s_two00001"] {
+        let tap = redo(step, &hub);
+        assert_eq!(
+            refusal(frame(&mut hub, STEP, &tap, 10_000)),
+            MOVED,
+            "{step}"
+        );
+        assert_eq!(state(&hub), before, "{step}");
+    }
+}
+
+/// A Redo for a lost step that the hub has marked done since: it would redo
+/// that step again, undoing the hub's own Mark done.
+#[test]
+fn a_redo_on_a_step_since_marked_done_is_refused() {
+    let steps = json!([hand_step("s_one00001"), shot(), hand_step("s_two00001")]);
+    let mut hub = running_on(&steps, 1);
+    // A shot with no telemetry.
+    let _ = hub.on_notification(Source::De1State, &[4, 5], 10_100);
+    let _ = hub.on_notification(Source::De1State, &[2, 0], 23_000);
+    hub.pending_recipe_handoffs.clear();
+    assert_eq!(statuses(&hub)[1], StepStatus::Unconfirmed);
+    let redo = args(&hub, "redo", 23_100);
+    let done = args(&hub, "done", 23_100);
+    frame(&mut hub, STEP, &done, 23_100).unwrap();
+    assert_eq!(statuses(&hub)[1], StepStatus::Done);
+    let before = state(&hub);
+    assert_eq!(refusal(frame(&mut hub, STEP, &redo, 23_200)), MOVED);
     assert_eq!(state(&hub), before);
 }
 
@@ -327,7 +346,7 @@ fn the_shells_json_carries_the_frame() {
     );
     let done = send(STEP, &next).unwrap();
     assert!(done["capture"].is_object(), "{done}");
-    assert!(send("startShot", "").is_err());
+    assert!(send("startShot", "10000").is_err());
 }
 
 /// Every flow asked for in `outs`.
@@ -616,6 +635,86 @@ fn a_remotes_start_begins_any_recipe() {
             let start = word(&hub, "startMachine");
             let out = output(frame(&mut hub, STEP, &start, 2_100).unwrap());
             assert_eq!(flow_requests(&out), vec![requested_state(flow)]);
+        }
+    }
+}
+
+/// X61: a remote's plain Coffee, Steam or Hot water while this hub's recipe
+/// runs or is paused is refused: the remote's step button names its step. An
+/// armed recipe, one that stays on this device, or none refuses nothing.
+#[test]
+fn a_plain_start_waits_for_no_running_recipe() {
+    const FROM_RECIPE: &str = "Start it from the recipe";
+    for on in 0..3 {
+        let hub = running_on(&three_steps(), on);
+        assert_eq!(
+            hub.hub_relay_start_refusal(10_000, 10_000),
+            Some(FROM_RECIPE),
+            "on {on}"
+        );
+    }
+    let mut hub = running_on(&three_steps(), 0);
+    let pause = naming(&hub, RunActionKind::Pause);
+    tap(&mut hub, &pause, now(10_000)).unwrap();
+    assert_eq!(hub.recipe_run_view().unwrap().phase, RunPhase::Paused);
+    assert_eq!(
+        hub.hub_relay_start_refusal(10_000, 10_000),
+        Some(FROM_RECIPE),
+        "paused"
+    );
+
+    let mut armed = synced(&profile("profile:daily"));
+    arm_local(&mut armed, three_steps(), &profile("profile:latte"));
+    let _ = armed.on_tick(10_000);
+    assert_eq!(armed.recipe_run_view().unwrap().phase, RunPhase::Armed);
+    assert_eq!(armed.hub_relay_start_refusal(10_000, 10_000), None, "armed");
+
+    let local = running_on(
+        &json!([hand_step("s_one00001"), hand_step("s_two00001")]),
+        0,
+    );
+    assert_eq!(
+        local.hub_relay_start_refusal(10_000, 10_000),
+        None,
+        "a recipe this device keeps"
+    );
+
+    let mut none = synced(&profile("profile:daily"));
+    let _ = none.on_tick(10_000);
+    assert_eq!(
+        none.hub_relay_start_refusal(10_000, 10_000),
+        None,
+        "no recipe"
+    );
+}
+
+/// X61: a plain start is as late as a recipe tap at the same age, measured on
+/// the later of the shell's reading and the core's clock.
+#[test]
+fn a_plain_start_the_link_held_back_is_refused() {
+    let mut hub = synced(&profile("profile:daily"));
+    let _ = hub.on_tick(20_000);
+    for (tapped, at, acts) in [
+        (20_000, 20_000, true),
+        (20_000 - RELAY_TAP_MAX_AGE_MS, 20_000, true),
+        (20_000 - RELAY_TAP_MAX_AGE_MS - 1, 20_000, false),
+        (0, 20_000, false),
+        (20_000 + RELAY_TAP_MAX_AHEAD_MS, 20_000, true),
+        (20_000 + RELAY_TAP_MAX_AHEAD_MS + 1, 20_000, false),
+        (u64::MAX, 20_000, false),
+        // The shell read its time before the core's clock moved on.
+        (16_000, 18_000, false),
+        // Its own reading is later.
+        (20_000, 23_500, false),
+    ] {
+        let refusal = hub.hub_relay_start_refusal(tapped, at);
+        assert_eq!(
+            refusal.is_none(),
+            acts,
+            "tapped {tapped} at {at}: {refusal:?}"
+        );
+        if !acts {
+            assert_eq!(refusal, Some(LATE));
         }
     }
 }
