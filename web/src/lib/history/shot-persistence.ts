@@ -223,6 +223,7 @@ export function commitShotCompletion(
 		// this shot, which claims it back.
 		const shotGrind = ctx.shotGrind;
 		if (capturedId) shotGrind?.release(capturedId);
+		const grindStands = grindSinceShot();
 		const frozenCtx = {
 			runtime: ctx.runtime,
 			shotStartedAtMs: ctx.shotStartedAtMs,
@@ -236,8 +237,9 @@ export function commitShotCompletion(
 				const record = captured ? bags.record(captured) : null;
 				if (!record) return;
 				if (capturedId) shotGrind?.claim(capturedId);
-				// An undone discard is a kept shot: auto-save counts it.
-				if (effects.autoSave) autoSaveGrind(record);
+				// An undone discard is a kept shot: auto-save counts it, unless
+				// a grind was saved since.
+				if (effects.autoSave && grindStands(record)) autoSaveGrind(record);
 				if (effects.upload && frozenCtx.runtime) {
 					registerUploadBatch(record.id, autoUploadDestinations());
 					frozenCtx.runtime.runFork(pushShotToVisualizer(record.id));
@@ -303,7 +305,7 @@ export function recipeShotPresenter(
 	const toMs = ctx.lastNotificationAtMs ?? performance.now();
 	const grindStands = grindSinceShot();
 	const keepEffects = (record: StoredShot, effects: ShotEffects) => {
-		// The shot may have waited: a grind saved since is newer than its own.
+		// The shot may have waited, or its Undo: a grind saved since is newer than its own.
 		if (effects.autoSave && grindStands(record)) autoSaveGrind(record);
 		if (effects.upload && ctx.runtime) {
 			registerUploadBatch(record.id, autoUploadDestinations());
@@ -575,7 +577,7 @@ const autoSaved = new Map<string, { n: number; grind: string | undefined }>();
 let autoSaves = 0;
 
 /**
- * Taken as a shot finishes, for when it is written, which may be much later:
+ * Taken as a shot finishes, for when it is kept, by a late write or an Undo:
  * whether its bag's grind is still what it was, or what the auto-save of
  * another shot that waited has made it since. Otherwise a person changed it.
  */
