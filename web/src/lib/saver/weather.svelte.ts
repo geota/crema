@@ -20,14 +20,12 @@ import {
 } from '#lib/wasm/de1_wasm.js';
 import { saverClockText } from './overlay.js';
 import { getSaverPrefs, type SaverPrefsStore } from './prefs.svelte.js';
-import { ask, RETRY_MS, wait } from './net.js';
+import { ask, Refresher } from './net.js';
 import { saverWritesStopped } from './saver-writes.js';
 
 /** The last reading. `crema.`-prefixed, so a factory reset removes it. */
 export const SAVER_WEATHER_KEY = 'crema.saver.weather.v1';
 
-/** The least wait after a good fetch, whatever the core answers. */
-const MIN_WAIT_MS = 60_000;
 
 export interface SaverWeatherDeps {
 	fetch?: typeof fetch;
@@ -41,11 +39,13 @@ export class SaverWeatherStore {
 	readonly #fetch: typeof fetch;
 	readonly #now: () => number;
 	readonly #prefs: SaverPrefsStore;
+	readonly #refresher: Refresher;
 
 	constructor(deps: SaverWeatherDeps = {}) {
 		this.#fetch = deps.fetch ?? ((...args) => fetch(...args));
 		this.#now = deps.now ?? (() => Date.now());
 		this.#prefs = deps.prefs ?? getSaverPrefs();
+		this.#refresher = new Refresher(this.#now);
 		const read = readStore<SaverWeather | null>(SAVER_WEATHER_KEY, { what: 'screensaver weather' });
 		this.current = read.kind === 'loaded' ? read.value : null;
 	}
@@ -111,15 +111,10 @@ export class SaverWeatherStore {
 	keepFresh(place: SaverPlace): () => void {
 		const stop = new AbortController();
 		const { signal } = stop;
-		void (async () => {
-			await wait(this.#dueMs(place), signal);
-			while (!signal.aborted) {
-				const reading = await this.#read(place, signal);
-				if (signal.aborted) return;
-				if (reading) this.#keep(reading);
-				await wait(reading ? Math.max(MIN_WAIT_MS, this.#dueMs(place)) : RETRY_MS, signal);
-			}
-		})();
+		void this.#refresher.keep(`${place.latitude},${place.longitude}`, signal, () => this.#dueMs(place), async () => {
+			const reading = await this.#read(place, signal);
+			if (reading && !signal.aborted) this.#keep(reading);
+		});
 		return () => stop.abort();
 	}
 

@@ -31,7 +31,7 @@ import {
 	saverWikipediaJson,
 	saverWikipediaUrlJson
 } from '#lib/wasm/de1_wasm.js';
-import { ask, RETRY_MS, wait } from './net.js';
+import { ask, Refresher } from './net.js';
 import { saverClockText } from './overlay.js';
 import { DEFAULT_SAVER_PREFS, getSaverPrefs, type SaverFeed, type SaverPrefs, type SaverPrefsStore } from './prefs.svelte.js';
 import { saverWritesStopped } from './saver-writes.js';
@@ -41,9 +41,6 @@ export const SAVER_HEADLINES_KEY = 'crema.saver.headlines.v1';
 
 /** Wikipedia beside the feeds' own keys, which are UUIDs. */
 export const WIKIPEDIA_KEY = 'wikipedia';
-
-/** The least wait after a good read, whatever the core answers. */
-const MIN_WAIT_MS = 60_000;
 
 /** A failed Check: a blocked feed and a dead link look the same to a browser. */
 const COULD_NOT_READ =
@@ -129,12 +126,14 @@ export class SaverFeedsStore {
 	readonly #now: () => number;
 	readonly #online: () => boolean;
 	readonly #prefs: SaverPrefsStore;
+	readonly #refresher: Refresher;
 
 	constructor(deps: SaverFeedsDeps = {}) {
 		this.#fetch = deps.fetch ?? ((...args) => fetch(...args));
 		this.#now = () => Math.floor((deps.now ?? Date.now)());
 		this.#online = deps.online ?? (() => navigator.onLine);
 		this.#prefs = deps.prefs ?? getSaverPrefs();
+		this.#refresher = new Refresher(this.#now);
 		const read = readStore<unknown>(SAVER_HEADLINES_KEY, { what: 'screensaver headlines' });
 		this.readings = storedReadings(read.kind === 'loaded' ? read.value : null);
 	}
@@ -189,21 +188,19 @@ export class SaverFeedsStore {
 		return () => stop.abort();
 	}
 
-	async #keepOneFresh(
+	#keepOneFresh(
 		key: string,
 		signal: AbortSignal,
 		read: () => Promise<SaverFeedContent>,
 		reading: (content: SaverFeedContent) => SaverFeedReading
 	): Promise<void> {
-		await wait(this.#dueMs(key), signal);
-		while (!signal.aborted) {
+		return this.#refresher.keep(key, signal, () => this.#dueMs(key), async () => {
 			const content = await read();
 			if (signal.aborted) return;
 			const { [key]: _, ...others } = this.problems;
 			this.problems = content.problem ? { ...others, [key]: content.problem } : others;
 			if (!content.problem) this.#keep({ ...this.readings, [key]: reading(content) });
-			await wait(content.problem ? RETRY_MS : Math.max(MIN_WAIT_MS, this.#dueMs(key)), signal);
-		}
+		});
 	}
 
 	/** Milliseconds until that feed is read again; 0 is now. */

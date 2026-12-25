@@ -43,7 +43,7 @@ describe('privacy policy page', () => {
 
 	it('says what a site sees when a browser reads the screensaver’s feeds', () => {
 		const t = text();
-		expect(t).not.toMatch(/Headlines \(Android\)/);
+		expect(t).not.toMatch(/(Headlines|headlines|you add) \(Android\)/);
 		expect(t).toMatch(/each of these sites also sees Crema's web address/);
 	});
 

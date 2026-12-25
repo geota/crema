@@ -148,6 +148,21 @@ describe('reading', () => {
 		expect(feeds.row(key)).toMatch(/^1 item · read/);
 	});
 
+	it('one that fails is asked once in 5 min, also after the saver goes and comes back', async () => {
+		await setUp(NOTES);
+		sites = {};
+		await pass(30 * MIN);
+		for (let i = 0; i < 4; i++) {
+			const stop = keep();
+			await pass(MIN);
+			stop();
+		}
+		expect(server).toHaveBeenCalledTimes(1);
+		keep();
+		await pass(MIN);
+		expect(server).toHaveBeenCalledTimes(2);
+	});
+
 	it('comes back after a reload with titles only, and a damaged copy is nothing', async () => {
 		await setUp(NOTES);
 		load();
