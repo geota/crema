@@ -99,6 +99,10 @@ interface ShotMeta {
     val brewMethodLabel: String?
     val recipeName: String?
     val waterG: Float?
+    /** Measured strength, % (core `ShotMetadata::tds`). */
+    val tds: Float?
+    /** Extraction yield, % (core `ShotMetadata::extraction_yield`). */
+    val extractionYield: Float?
     val brewTempC: Float?
     /** The recipe run this row was part of (core `StoredShot.run`, a
      *  `RunRef`): stamped by the core and never rewritten here. Kept as the
@@ -169,6 +173,8 @@ data class ShotRow(
     override val brewMethodLabel: String? = null,
     override val recipeName: String? = null,
     override val waterG: Float? = null,
+    override val tds: Float? = null,
+    override val extractionYield: Float? = null,
     override val brewTempC: Float? = null,
     override val run: kotlinx.serialization.json.JsonElement? = null,
     override val runOnly: Boolean = false,
@@ -191,7 +197,7 @@ fun StoredShot.toRow(summary: ShotSummary): ShotRow = ShotRow(
     grinderObserved = grinderObserved, grindRpm = grindRpm, machineSerial = machineSerial,
     machineFirmware = machineFirmware, machineModel = machineModel, brewMethod = brewMethod,
     brewMethodLabel = brewMethodLabel, recipeName = recipeName, waterG = waterG, brewTempC = brewTempC,
-    run = run, runOnly = runOnly, doseSource = doseSource, doseWeighed = doseWeighed, summary = summary,
+    tds = tds, extractionYield = extractionYield, run = run, runOnly = runOnly, doseSource = doseSource, doseWeighed = doseWeighed, summary = summary,
 )
 
 /**
@@ -215,7 +221,7 @@ fun ShotRow.withHeavy(
     pinned = pinned, replay = replay, mirrorCopy = mirrorCopy, grinderObserved = grinderObserved, grindRpm = grindRpm,
     machineSerial = machineSerial, machineFirmware = machineFirmware, machineModel = machineModel,
     brewMethod = brewMethod, brewMethodLabel = brewMethodLabel, recipeName = recipeName, waterG = waterG,
-    brewTempC = brewTempC, run = run, runOnly = runOnly, doseSource = doseSource, doseWeighed = doseWeighed,
+    brewTempC = brewTempC, tds = tds, extractionYield = extractionYield, run = run, runOnly = runOnly, doseSource = doseSource, doseWeighed = doseWeighed,
     brewSeries = brewSeries,
 )
 

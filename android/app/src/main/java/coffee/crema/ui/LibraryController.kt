@@ -4399,6 +4399,8 @@ class LibraryController internal constructor(
                     // skipping them.
                     brewMethod = stored.str("brewMethod"),
                     waterG = meta?.num("waterG")?.toFloat(),
+                    tds = meta?.num("tds")?.toFloat(),
+                    extractionYield = meta?.num("extractionYield")?.toFloat(),
                     brewTempC = stored.num("brewTempTarget")?.toFloat(),
                     // The core's 0: an imported brew never debited its bag.
                     bagDebitG = bean?.let { stored.num("bagDebit")?.toFloat() },
