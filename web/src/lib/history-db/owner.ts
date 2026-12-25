@@ -1089,7 +1089,8 @@ class Owner {
 	/**
 	 * The pending journal's drain (M5, REVIEW-456 F2), each entry in one queued
 	 * call, so no other write runs between its checks and its insert:
-	 * - **An id already there** is left as it is (it may have been edited since).
+	 * - **An id already there** is left as it is (it may have been edited since),
+	 *   but for a later edition of it (below).
 	 * - **An entry with its write's `{tab, wseq}`** is applied *as that write*,
 	 *   through `apply`. If the write already landed, that's `alreadyApplied`
 	 *   and nothing is written, even when the shot has since been deleted, or
@@ -1103,6 +1104,9 @@ class Owner {
 	 *   a seq of its own (`journal:<id>`, 1), so a second drain of the same
 	 *   entry, after a crash between the insert and the key's removal, is
 	 *   `alreadyApplied` and can't bring a deleted shot back.
+	 * - **A later edition** (`rev`, #1343), edited while it waited, goes over the
+	 *   row of an earlier one, once, under a seq of its own; its bag then takes
+	 *   only the difference.
 	 * - **An entry that takes from a bag** (X70) waits while the library and
 	 *   this file haven't agreed on the bags; the others go on.
 	 */
@@ -1148,7 +1152,8 @@ class Owner {
 			const write: Write = e.debit ? { kind: 'addDebit', ...e.debit } : { kind: 'upsert', rows: [{ rowJson: e.row! }] };
 			// A shot with a row has paid: the store knows, for a debit too.
 			const have = (await db.call('get', [id])) as unknown[];
-			if (have.length > 0) {
+			const edited = e.row !== undefined && (e.rev ?? 1) > 1;
+			if (have.length > 0 && !edited) {
 				out.present.push(id);
 				continue;
 			}
@@ -1161,7 +1166,7 @@ class Owner {
 					continue;
 				}
 			}
-			const own = `${e.debit ? 'debit' : 'journal'}:${id}`;
+			const own = `${e.debit ? 'debit' : 'journal'}:${id}${edited ? `:${e.rev}` : ''}`;
 			this.#seen.add(own);
 			if ((await put(id, own, 1, write)) === 'gap') out.waiting.push(id);
 		}
