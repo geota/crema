@@ -80,12 +80,14 @@ private fun MainUiState.withSnapshot(cfg: ConfigSnapshot, m: MirroredSettings): 
         timeToReadyAtWallMs = null,
         qcGrind = cfg.qcGrind,
         // The hub's machine registers (A12, A13, A15) and its line frequency (A14).
-        de1MachineInfo = de1MachineInfo + listOfNotNull(
-            cfg.heaterVoltage?.let { MmrRegister.HeaterVoltage to it.toUInt() },
-            cfg.flowMultiplier?.let { MmrRegister.CalibrationFlowMultiplier to (it * 1000f).roundToInt().toUInt() },
-            cfg.cupWarmerTempC?.let { MmrRegister.CupWarmerTemp to it.toUInt() },
+        de1Device = de1Device.copy(
+            de1MachineInfo = de1MachineInfo + listOfNotNull(
+                cfg.heaterVoltage?.let { MmrRegister.HeaterVoltage to it.toUInt() },
+                cfg.flowMultiplier?.let { MmrRegister.CalibrationFlowMultiplier to (it * 1000f).roundToInt().toUInt() },
+                cfg.cupWarmerTempC?.let { MmrRegister.CupWarmerTemp to it.toUInt() },
+            ),
+            lineFreqHz = cfg.lineFrequencyHz ?: lineFreqHz,
         ),
-        lineFreqHz = cfg.lineFrequencyHz ?: lineFreqHz,
         lineFreqOverride = cfg.lineFrequencyOverride,
         machineSettings = machineSettings.copy(
             stopOnWeight = cfg.stopOnWeight,
