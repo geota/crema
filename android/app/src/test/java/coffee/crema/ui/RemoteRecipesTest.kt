@@ -162,6 +162,9 @@ class RemoteRecipesTest {
 
     // ── The screens ──
 
+    /** The Steam card's step. Not from `vm.ui`: Main publishes that, a turn later when another thread just changed the state. */
+    private fun steamCup(vm: MainViewModel): CupSteam = assertNotNull(VmHarness.ownState(vm).effective().cupSteam())
+
     private fun edit(vm: MainViewModel, f: (MainUiState) -> MainUiState) {
         (MainViewModel::class.java.getDeclaredField("_ui").apply { isAccessible = true }.get(vm) as UiStore).update(f)
         compose.waitForIdle()
@@ -415,8 +418,7 @@ class RemoteRecipesTest {
     fun `the Steam card sets the hub's step for this cup`() {
         val (vm, _) = remote()
         fixture.push(steaming())
-        // Not `vm.ui`: that is published from Main, a turn later when another thread just changed the state.
-        fun cup() = assertNotNull(VmHarness.ownState(vm).effective().cupSteam())
+        fun cup() = steamCup(vm)
         val shown = { cup().step.setMilkG }
         assertTrue(cup().gate.editable)
         fixture.holdReplies = true
@@ -445,7 +447,7 @@ class RemoteRecipesTest {
     fun `an older hub's steam step is only shown`() {
         val (vm, _) = remote()
         fixture.push(steaming(taps = null))
-        val cup = assertNotNull(vm.ui.value.cupSteam())
+        val cup = steamCup(vm)
         assertEquals("130 g milk", "${cup.detail.milkG?.toInt()} g milk")
         assertFalse(cup.gate.editable, "read-only")
     }
@@ -455,7 +457,7 @@ class RemoteRecipesTest {
         fixture.viewOnly = true
         val (vm, _) = remote()
         fixture.push(steaming())
-        assertFalse(assertNotNull(vm.ui.value.cupSteam()).gate.editable)
+        assertFalse(steamCup(vm).gate.editable)
     }
 
     /** A second tap waits for the first one's answer. */
