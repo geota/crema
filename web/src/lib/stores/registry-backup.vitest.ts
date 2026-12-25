@@ -174,6 +174,7 @@ const NOTHING: HeldForBackup = {
 	recipeMeta: { defaults: {}, hiddenBuiltins: [] },
 	settings: () => getSettingsStore().current,
 	mqtt: () => null,
+	headlines: () => null,
 	maintenance: () => getMaintenanceStore().current,
 	visualizerPrefs: visualizerSyncPrefs,
 	flowCalibrationRows: () => 0,
