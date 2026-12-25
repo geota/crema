@@ -542,6 +542,8 @@ export class HistoryStore {
 	private waiting: Waiting | null = null;
 	/** Each waiting shot's last edition ({@link sqliteJournal}). */
 	private readonly waitingRevs = new Map<string, number>();
+	/** Rows a history that was lost held: what they took from a bag, they took there. */
+	private readonly heldByLost = new Set<string>();
 	/** The heavy parts `details` holds of each shot that waits. */
 	private keptCurves = new Map<string, DetailsRecord>();
 	/** The curves of waiting shots, written and deleted in order. */
@@ -1008,6 +1010,7 @@ export class HistoryStore {
 	 */
 	private forgetLostStore(): void {
 		this.loadedShots.clear();
+		for (const id of this.stored) this.heldByLost.add(id);
 		this.stored.clear();
 		this.summaries.clear();
 		this.written.clear();
@@ -1119,12 +1122,12 @@ export class HistoryStore {
 		if (!at) return;
 		const read = () => {
 			const held = this.byId();
-			const out = new Map<string, RowRecord>();
+			const out = new Map<string, { rec: RowRecord; rev: number }>();
 			for (const { value } of pendingEntries(at.storage)) {
-				const row = parseEntry(value)?.row;
-				if (!row) continue;
-				const rec = JSON.parse(row) as RowRecord;
-				if (!held.has(rec.id) && !this.stored.has(rec.id)) out.set(rec.id, rec);
+				const e = parseEntry(value);
+				if (!e?.row) continue;
+				const rec = JSON.parse(e.row) as RowRecord;
+				if (!held.has(rec.id) && !this.stored.has(rec.id)) out.set(rec.id, { rec, rev: e.rev ?? 1 });
 			}
 			return out;
 		};
@@ -1135,8 +1138,10 @@ export class HistoryStore {
 			if (this.mode !== 'blocked' || this.waiting !== at) return;
 			const back: StoredShot[] = [];
 			// Again: one may have landed, or been deleted, meanwhile.
-			for (const [id, rec] of read()) {
+			for (const [id, { rec, rev }] of read()) {
 				if (!ids.includes(id)) continue;
+				// An edit here is a later edition, wherever this one is by then.
+				this.waitingRevs.set(id, Math.max(this.waitingRevs.get(id) ?? 0, rev));
 				const { shot: row, summary = summarize(row) } = shotOfRow(rec);
 				const curve = curves?.get(id);
 				const shot = withDetails(row, curve);
@@ -1344,13 +1349,14 @@ export class HistoryStore {
 		for (const rec of records) {
 			const { shot, summary } = shotOfRow(rec);
 			this.setSummary(shot.id, summary);
-			this.stored.add(shot.id);
 			this.light(shot.id, summary);
 			loadedRows.push(shot);
 		}
 		this.lastSeq = await db.writeSeq().catch(() => 0);
 		// 8 and 9: what an old tab put in the old copy since.
 		const late = await this.lateRows(loadedRows).catch(() => null);
+		// Only now: until here an edit of a shot that waited goes on being journaled.
+		for (const s of loadedRows) this.stored.add(s.id);
 		// After the last await: rows made here during the load stay, and lead.
 		// They're written next, journalled or not: over a row the owner took
 		// from the journal first, which has no curve, and after a loss over
@@ -2471,6 +2477,7 @@ export class HistoryStore {
 		}
 		const ids = fresh.map((s) => s.id);
 		if (unsaved) this.markUnsaved(this.notKept(ids));
+		this.clearKept();
 		this.keepCurves();
 		return ids;
 	}
@@ -3655,8 +3662,10 @@ export class HistoryStore {
 			next = bagDebit == null ? rest : { ...rest, bagDebit };
 		}
 		if (next === shot) return;
-		// One that hasn't landed is still new.
-		if (takes && !next.debitNow) next = { ...next, debitNow: { kind: 'edit', doseG: null } };
+		// One that hasn't landed is still new, and so is one that waits and gets
+		// its first bag. If it landed unseen, history.db takes the difference.
+		const firstBag = !this.stored.has(id) && !this.heldByLost.has(id) && !shot.bean?.beanId && shot.bagDebit == null;
+		if (takes && !next.debitNow) next = { ...next, debitNow: { kind: firstBag ? 'new' : 'edit', doseG: null } };
 		// Edited here before its first write: this tab's own now (REVIEW-476 N5).
 		this.pulled.delete(id);
 		const edited = [...this.shots.slice(0, idx), next, ...this.shots.slice(idx + 1)];

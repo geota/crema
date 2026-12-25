@@ -23,6 +23,7 @@ import { HistoryDbTooNew, SqliteRows, STAGE_UNKNOWN, unavailableClient } from '#
 import { PENDING_KEY_PREFIX } from './names.js';
 import { PENDING_KEY, addPending } from '#lib/history/pending.js';
 import type { StoredShot } from '#lib/history/model.js';
+import type { Bean } from '#lib/bean/model.js';
 import { idbDetails } from '#lib/history-source/details.js';
 import { historyWasmBuilt } from '#lib/history-source/sqlite-kit.js';
 import { openTab, STAGE1, type Env, type Tab } from './test-kit.js';
@@ -465,6 +466,120 @@ describe.runIf(historyWasmBuilt)('the store on stage 2', () => {
 		await agree(t2);
 		await expect.poll(() => entryOf('no-curve')).toBeNull();
 		expect((await dbRows(t2)).get('no-curve')).toMatchObject({ metadata: { notes: 'Example note' }, summary: { ...said, sampleCount: 0, brewSampleCount: 0 } });
+	});
+
+	it('edited after a reload, when its entry was taken in before the edit: the edit still goes over it', async () => {
+		const { t } = await flipped(3);
+		await agree(t);
+		const first = await shutOut();
+		first.recordCaptured(pull('reloaded'), took);
+		await expect.poll(() => first.hasUnsaved).toBe(false);
+		const store = await shutOut();
+		await expect.poll(() => (store as unknown as { shots: StoredShot[] }).shots.length).toBe(1);
+		const { row } = JSON.parse(entryOf('reloaded')!) as { row: string };
+		await t.client.write({ kind: 'upsert', rows: [{ rowJson: row }] });
+		env.storage.removeItem(PENDING_KEY_PREFIX + 'reloaded');
+		store.saveShotEdits('reloaded', { dose: 20 });
+		const t2 = await reboot(t);
+		await agree(t2);
+		await expect.poll(() => entryOf('reloaded')).toBeNull();
+		expect((await dbRows(t2)).get('reloaded')).toMatchObject({ metadata: { dose: 20 } });
+		expect(await held(t2)).toBe(40);
+	});
+
+	const exampleBean = { bean: { id: 'bean:example', name: 'Example bag', roasterId: null, tags: [] } as unknown as Bean, roaster: null };
+	const logged = { method: 'v60', completedAt: 1_790_000_000_000, dose: 18 } as Parameters<HistoryStore['addManualBrew']>[0];
+
+	it('a bag given to a waiting brew that had none is charged once, landed meanwhile or not', async () => {
+		for (const landed of [false, true]) {
+			freshStorage();
+			disk = flipDisk();
+			done = { text: null };
+			env = flipEnv(disk, done);
+			lastPage = null;
+			const { t } = await flipped(3);
+			await agree(t);
+			const store = await shutOut();
+			const { id } = store.addManualBrew(logged);
+			if (landed) {
+				const { row } = JSON.parse(entryOf(id)!) as { row: string };
+				await t.client.write({ kind: 'upsert', rows: [{ rowJson: row }] });
+				env.storage.removeItem(PENDING_KEY_PREFIX + id);
+			}
+			store.saveShotEdits(id, { bean: exampleBean }, undefined, true);
+			const t2 = await reboot(t);
+			await agree(t2);
+			await expect.poll(() => entryOf(id)).toBeNull();
+			expect((await dbRows(t2)).get(id), `landed: ${landed}`).toMatchObject({ bagDebit: 18, bean: { beanId: 'bean:example' } });
+			expect(await held(t2), `landed: ${landed}`).toBe(42);
+		}
+	});
+
+	it('a bag given to a shot that a lost history held is no new charge', async () => {
+		const { t } = await flipped(3);
+		const store = await storeOn(t);
+		await store.ready;
+		const id = store.addManualBrew(logged).id;
+		await store.flushed();
+		const inner = store as unknown as { block(h: 'lost', e: string): void; forgetLostStore(): void; shots: StoredShot[] };
+		inner.block('lost', 'gone');
+		inner.forgetLostStore();
+		store.saveShotEdits(id, { bean: exampleBean }, undefined, true);
+		expect(inner.shots.find((s) => s.id === id)?.debitNow).toMatchObject({ kind: 'edit' });
+	});
+
+	it('the unsaved warning goes when a row storage refused is taken after all, its curve kept long since', async () => {
+		await seedP3(shots(2));
+		const store = await shutOut();
+		store.recordCaptured(pull('again'), took);
+		await expect.poll(() => store.unsavedShots).toEqual([]);
+		const set = env.storage.setItem.bind(env.storage);
+		env.storage.setItem = () => { throw new DOMException('full', 'QuotaExceededError'); };
+		store.setNotes('again', 'Example note');
+		expect(store.unsavedShots).toEqual(['again']);
+		env.storage.setItem = set;
+		store.setNotes('again', 'Another note');
+		await expect.poll(() => store.unsavedShots).toEqual([]);
+	});
+
+	it('an edit made while the rows load is kept if the page goes before the next save', async () => {
+		const { t } = await flipped(3);
+		await agree(t);
+		const first = await shutOut();
+		first.recordCaptured(pull('loading'), took);
+		await expect.poll(() => first.hasUnsaved).toBe(false);
+		let edited = false;
+		let client: Tab['client'] = t.client;
+		let away = true;
+		client = new Proxy(t.client, {
+			get(c, k) {
+				if (k === 'status' && away) return { ...c.status, health: 'unavailable', reason: STAGE_UNKNOWN };
+				if (k === 'read') return async (name: string, arg?: unknown) => {
+					const out = await c.read(name as 'get', arg);
+					// The page goes for good right after this edit.
+					if (name === 'metaValue' && arg === 'p3_migration' && !away && !edited) {
+						edited = true;
+						store.saveShotEdits('loading', { dose: 20 });
+						await new Promise(() => {});
+					}
+					return out;
+				};
+				const v = Reflect.get(c, k, c) as unknown;
+				return typeof v === 'function' ? v.bind(c) : v;
+			}
+		});
+		const store: HistoryStore = new HistoryStore({ waiting: waitingPlaces(), stage2: async () => ({ ...stage2Of(t), client }) });
+		await expect.poll(() => (store as unknown as { shots: StoredShot[] }).shots.length).toBe(1);
+		const { row } = JSON.parse(entryOf('loading')!) as { row: string };
+		await t.client.write({ kind: 'upsert', rows: [{ rowJson: row }] });
+		env.storage.removeItem(PENDING_KEY_PREFIX + 'loading');
+		away = false;
+		void store.retryOpen();
+		await expect.poll(() => edited).toBe(true);
+		const t2 = await reboot(t);
+		await agree(t2);
+		await expect.poll(async () => (await dbRows(t2)).get('loading')?.metadata.dose).toBe(20);
+		expect(await held(t2)).toBe(40);
 	});
 
 	it('a waiting shot deleted takes its row and curve with it, and leaves its coffee', async () => {
