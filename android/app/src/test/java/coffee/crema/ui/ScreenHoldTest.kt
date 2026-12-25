@@ -1,12 +1,8 @@
 package coffee.crema.ui
 
-import coffee.crema.core.BrewRecipe
-import coffee.crema.core.BrewStep
-import coffee.crema.core.BrewStepKind
 import coffee.crema.core.KeepAwakeMode
 import coffee.crema.core.KeepScreenAwake
 import coffee.crema.core.MachineState
-import coffee.crema.core.StepAdvance
 import org.junit.Test
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue

@@ -1219,6 +1219,7 @@ private fun BeanBlock(
                     }
                 }
                 PickerFootRow(
+                    "bag",
                     onOpenLibrary = { open = false; onOpenLibrary() },
                     onNew = { open = false; onNew() },
                     onEdit = { open = false; onEdit() },
@@ -1318,7 +1319,7 @@ private fun GrinderBlock(vm: MainViewModel, ui: coffee.crema.ui.MainUiState, onN
                     }
                     Spacer(Modifier.weight(1f))
                     CremaButton(onClick = { open = false; vm.openDevicesTab("grinder"); onNav("scale") }, variant = CremaButtonVariant.Text, label = "Devices")
-                    PopFootIcon(icon = "plus", onClick = { adding = !adding })
+                    PopFootIcon("plus", "Add a grinder", onClick = { adding = !adding })
                 }
             }
         }

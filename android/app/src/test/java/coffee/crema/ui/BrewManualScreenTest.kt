@@ -1,7 +1,6 @@
 package coffee.crema.ui
 
 import android.app.Application
-import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
