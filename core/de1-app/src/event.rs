@@ -861,10 +861,6 @@ pub enum Event {
         /// Nothing).
         message: Option<String>,
     },
-    /// A scale-button press mapped to Next step, inside a guided brew: the
-    /// shell calls the session's skip (`brew_session_skip`), as its own Skip
-    /// does. Follows the `ScaleButtonAction` with outcome `Done`.
-    ScaleButtonNextStep,
     /// The connected scale reported its dynamic configuration on its command
     /// characteristic (the Bookoo's `ff12` channel).
     ///

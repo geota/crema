@@ -191,7 +191,7 @@ import {
 	shotStarted
 } from '#lib/restore/tab-safety.js';
 import { setFirmwareUnloadGuard } from '#lib/shell/wake-lock.js';
-import { getScreensaver } from '#lib/saver/saver.svelte.js';
+import { getScreensaver, runHoldsSaver } from '#lib/saver/saver.svelte.js';
 import type { FlashShellConditions } from '#lib/core/index.js';
 import {
 	DEVICE_KINDS,
@@ -1952,6 +1952,7 @@ export class CremaApp {
 						.catch(() => undefined);
 				}
 				void this.refreshCup();
+				void this.refreshStopTargets();
 			}
 			if (event.type === 'StoreSelection' && this.replayFiber === null) {
 				// A recipe's prepared Shot step (§3.6): store its profile key and
@@ -1961,6 +1962,8 @@ export class CremaApp {
 				// Undo goes back to it, never to the one before the recipe.
 				const profileId = event.content.stored.activeProfileId;
 				if (profileId) this.#desiredProfileId = profileId;
+				void this.refreshCup();
+				void this.refreshStopTargets();
 			}
 			if (event.type === 'WarmupModelChanged' && this.replayFiber === null) {
 				// A warm-up was learned (#671): save the blob, device-local.
@@ -2048,12 +2051,6 @@ export class CremaApp {
 				if (this.state.current.scaleCapabilities?.buttons == null) void this.#reloadScaleCapabilities();
 			}
 			if (event.type === 'ScaleButtonAction') this.#onScaleButtonAction(event.content);
-			if (event.type === 'ScaleButtonNextStep') {
-				// Next step inside a guided brew: the session's own Skip.
-				void this.brewSessionSkip().catch((e: unknown) =>
-					this.state.log(`Scale button: Next step failed: ${describeError(e)}`)
-				);
-			}
 			if (event.type === 'TareRefusedMidShot') {
 				// The core dropped a tare that landed mid-pour rather than
 				// obeying it (geota/crema#50) — otherwise the Tare control just
@@ -4802,7 +4799,12 @@ export class CremaApp {
 				saver.scheduleWoke();
 				break;
 			case 'MachineStateChanged':
-				saver.machineState(prev, event.content.state, this.firmware.running || this.firmware.holdsLink);
+				saver.machineState(
+					prev,
+					event.content.state,
+					this.firmware.running || this.firmware.holdsLink,
+					runHoldsSaver(this.localRecipeView?.holds.saver ?? false, getGuidedBrewStore().phase)
+				);
 				break;
 		}
 	}

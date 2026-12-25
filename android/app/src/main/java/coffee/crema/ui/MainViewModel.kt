@@ -360,6 +360,7 @@ class MainViewModel @JvmOverloads constructor(
             val p = s.profiles.firstOrNull { it.id == s.activeProfileId }
             Triple(p?.id, p?.dose, p?.yieldOut)
         },
+        storeSelection = { adoptStored(it) },
     )
 
     /** Whether this device sends webhooks: it holds the DE1 (not a remote, not a replay). */
@@ -1979,14 +1980,6 @@ class MainViewModel @JvmOverloads constructor(
         refreshStopTargets = { session.refreshStopTargetProjection() },
         presumeDead = { reason -> scale.presumeDead(reason) },
         presumeDoseDead = { reason -> doseScale.presumeDead(reason) },
-        // The scale's Next on the recipe boot is the runner's Next, and only
-        // where the step takes one (§3.11): never a skip of a machine step.
-        skipBrewStep = {
-            if (_ui.value.recipeRun.onRecipes) viewModelScope.launch {
-                val step = _ui.value.recipeRun.view?.activeStep()
-                if (step?.actions?.next == true) recipeRun.act(coffee.crema.core.RunActionKind.Next)
-            } else guided.brewSessionSkip()
-        },
         markAppSleepRequest = { presence.markAppSleepRequest() },
         onCupReading = { refreshWeightChip() },
         broadcastEvent = { proxy.broadcastEvent(it) },
@@ -3279,6 +3272,27 @@ class MainViewModel @JvmOverloads constructor(
         )
         _ui.update { it.copy(brewLibrary = it.brewLibrary.copy(activeRecipeId = stored.activeRecipeId)) }
         persistPrefs()
+    }
+
+    /**
+     * The core's own selection (`StoreSelection`, recipes-unified §3.6): the
+     * profile of a recipe's prepared Shot step, and the recipe. Only the keys
+     * are stored, as web's `adoptStored` does: the core has the profile. One
+     * no longer in the library shows as no profile, never as the one before
+     * it, which the DE1 doesn't hold. False, with nothing stored, when that
+     * recipe has ended since: a pick made meanwhile stands.
+     */
+    private fun adoptStored(stored: coffee.crema.core.StoredBrewSelection): Boolean {
+        val profileId = stored.activeProfileId?.takeUnless(library::profileGone)
+        recipeRun.refresh()
+        val run = _ui.value.recipeRun
+        if (!run.armedOrLive || run.view?.recipeId != stored.activeRecipeId) return false
+        _ui.update { st ->
+            val at = if (st.activeProfileId == profileId) st else st.withActiveProfileId(profileId)
+            at.copy(brewLibrary = at.brewLibrary.copy(activeRecipeId = stored.activeRecipeId))
+        }
+        persistPrefs()
+        return true
     }
 
     /** No recipe on Brew: Espresso, the profile as it is. */

@@ -2156,7 +2156,7 @@ export enum ButtonAction {
 	 * starts anything.
 	 */
 	StopRunning = "stopRunning",
-	/** The guided brew's skip. Elsewhere it does nothing. */
+	/** Next, on a recipe's hand step. Elsewhere it does nothing. */
 	NextStep = "nextStep",
 	/** Start or stop the scale's own timer. */
 	ScaleTimer = "scaleTimer",
@@ -4016,12 +4016,6 @@ export type Event =
 	 */
 	message?: string;
 }}
-	/**
-	 * A scale-button press mapped to Next step, inside a guided brew: the
-	 * shell calls the session's skip (`brew_session_skip`), as its own Skip
-	 * does. Follows the `ScaleButtonAction` with outcome `Done`.
-	 */
-	| { type: "ScaleButtonNextStep", content?: undefined }
 	/**
 	 * The connected scale reported its dynamic configuration on its command
 	 * characteristic (the Bookoo's `ff12` channel).
@@ -13894,7 +13888,10 @@ export type ButtonOutcome =
 
 /** Why a press did nothing. */
 export type ButtonRefusal = 
-	/** The DE1 sleeps: only Wake / sleep acts. */
+	/**
+	 * The DE1 sleeps: only Wake / sleep acts, and Next step on a recipe that
+	 * doesn't use the DE1.
+	 */
 	| { kind: "Asleep", details?: undefined }
 	/** The DE1 isn't connected (start, wake / sleep). */
 	| { kind: "NotConnected", details?: undefined }
@@ -13921,6 +13918,16 @@ export type ButtonRefusal =
 }}
 	/** Next step outside a guided brew. */
 	| { kind: "NotInRecipe", details?: undefined }
+	/**
+	 * Next step on a step that doesn't take it: a machine step waiting for
+	 * its flow, or a paused one.
+	 */
+	| { kind: "Step", details: {
+	/** The recipe's own words. */
+	message: string;
+}}
+	/** Next step while the DE1 runs a flow: nothing shows. */
+	| { kind: "StepRunning", details?: undefined }
 	/**
 	 * Start while a guided brew is armed, running or paused: the app hides
 	 * its Coffee button there.

@@ -2004,7 +2004,7 @@ enum class ButtonAction(val string: String) {
 	/// starts anything.
 	@SerialName("stopRunning")
 	StopRunning("stopRunning"),
-	/// The guided brew's skip. Elsewhere it does nothing.
+	/// Next, on a recipe's hand step. Elsewhere it does nothing.
 	@SerialName("nextStep")
 	NextStep("nextStep"),
 	/// Start or stop the scale's own timer.
@@ -4386,12 +4386,6 @@ sealed class Event {
 	@Serializable
 	@SerialName("ScaleButtonAction")
 	data class ScaleButtonAction(val content: EventScaleButtonActionInner): Event()
-	/// A scale-button press mapped to Next step, inside a guided brew: the
-	/// shell calls the session's skip (`brew_session_skip`), as its own Skip
-	/// does. Follows the `ScaleButtonAction` with outcome `Done`.
-	@Serializable
-	@SerialName("ScaleButtonNextStep")
-	object ScaleButtonNextStep: Event()
 	/// The connected scale reported its dynamic configuration on its command
 	/// characteristic (the Bookoo's `ff12` channel).
 	/// 
@@ -14387,10 +14381,18 @@ data class ButtonRefusalStartInner (
 	val refusal: StartRefusal
 )
 
+/// Generated type representing the anonymous struct variant `Step` of the `ButtonRefusal` Rust enum
+@Serializable
+data class ButtonRefusalStepInner (
+	/// The recipe's own words.
+	val message: String
+)
+
 /// Why a press did nothing.
 @Serializable
 sealed class ButtonRefusal {
-	/// The DE1 sleeps: only Wake / sleep acts.
+	/// The DE1 sleeps: only Wake / sleep acts, and Next step on a recipe that
+	/// doesn't use the DE1.
 	@Serializable
 	@SerialName("Asleep")
 	object Asleep: ButtonRefusal()
@@ -14438,6 +14440,15 @@ sealed class ButtonRefusal {
 	@Serializable
 	@SerialName("NotInRecipe")
 	object NotInRecipe: ButtonRefusal()
+	/// Next step on a step that doesn't take it: a machine step waiting for
+	/// its flow, or a paused one.
+	@Serializable
+	@SerialName("Step")
+	data class Step(val details: ButtonRefusalStepInner): ButtonRefusal()
+	/// Next step while the DE1 runs a flow: nothing shows.
+	@Serializable
+	@SerialName("StepRunning")
+	object StepRunning: ButtonRefusal()
 	/// Start while a guided brew is armed, running or paused: the app hides
 	/// its Coffee button there.
 	@Serializable

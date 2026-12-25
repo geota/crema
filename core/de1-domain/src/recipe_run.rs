@@ -43,6 +43,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use de1_protocol::MachineState;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use typeshare::typeshare;
@@ -74,6 +75,7 @@ use crate::recipe_view::{
 use crate::run_record::{
     PartDetail, PartRecord, PartStatus, RunPart, RunRecord, RunRef, RunStatus, WaterSource,
 };
+use crate::start_policy::group_head_button;
 use crate::steam_input::{SteamInput, SteamRan, SteamSetTo, SteamTimeSource, SteamWeigh};
 
 /// 20 minutes with no progress ends an in-progress run as Partial (§3.10).
@@ -119,7 +121,8 @@ pub mod end_reason {
     /// was closed" (§3.14).
     pub const TIMED_OUT_CLOSED: &str = "timedOutWhileClosed";
     /// The DE1 was given another profile while a Shot step was prepared:
-    /// "The DE1's profile was changed elsewhere" (§3.6).
+    /// "The DE1's profile was changed elsewhere". Nothing ends a run so any
+    /// more (#1396); runs stored before may have it.
     pub const PROFILE_CHANGED: &str = "profileChanged";
 }
 
@@ -992,10 +995,6 @@ pub struct RecipeRun {
     /// ([`RecipeRun::shot_kept`]), one is matched again.
     discarded: Vec<DiscardedShot>,
     detach: Option<Detach>,
-    /// Deactivated (another profile picked while its close can't be
-    /// proven): its close ends the recipe, never arms the next cup.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    rearm_held: bool,
     /// Brew's Save stored another version of the recipe since the run was
     /// armed ([`RecipeRun::set_next_recipe`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1071,7 +1070,6 @@ impl RecipeRun {
             next_flow_claim: 0,
             discarded: Vec::new(),
             detach: None,
-            rearm_held: false,
             last_run: None,
         }
     }
@@ -1195,12 +1193,6 @@ impl RecipeRun {
     #[must_use]
     pub fn run_id(&self) -> &str {
         &self.run_id
-    }
-
-    /// Deactivate the run: whatever closes it (End, Mark done) ends the
-    /// recipe instead of arming the next cup.
-    pub fn hold_rearm(&mut self) {
-        self.rearm_held = true;
     }
 
     #[must_use]
@@ -1567,20 +1559,6 @@ impl RecipeRun {
             })
     }
 
-    /// The DE1 was given a profile from outside the run while it was armed
-    /// or in progress: it ends as Partial with
-    /// [`end_reason::PROFILE_CHANGED`] (§3.6). Nothing in any other phase.
-    pub fn end_profile_changed(&mut self, now: RunNow) -> Vec<RunEvent> {
-        if !matches!(
-            self.phase,
-            RunPhase::Armed | RunPhase::Running | RunPhase::Paused
-        ) {
-            return Vec::new();
-        }
-        let now = self.local(now);
-        self.close(now, RunStatus::Partial, end_reason::PROFILE_CHANGED)
-    }
-
     /// The current step's index, once the run has started.
     #[must_use]
     pub fn current_index(&self) -> Option<usize> {
@@ -1913,7 +1891,7 @@ impl RecipeRun {
                         refuse("Lost the DE1 here \u{b7} Mark done, Redo or Skip")
                     }
                     RunActionKind::Next if !self.is_hand(self.current) => {
-                        refuse("This step ends with the machine \u{b7} Skip it on screen")
+                        Err(self.machine_step_next())
                     }
                     RunActionKind::Back if self.prev_runnable(self.current).is_none() => {
                         refuse("This is the first step")
@@ -1949,6 +1927,35 @@ impl RecipeRun {
                 _ => refuse("Nothing to start"),
             },
         }
+    }
+
+    /// Why a Next on the pending machine step that is current is refused
+    /// (§3.11): it ends with its own flow, so a stray press never skips it.
+    fn machine_step_next(&self) -> String {
+        let button = match self.doc.steps[self.current].kind {
+            StepKind::Shot(_) => Some(MachineState::Espresso),
+            StepKind::Steam(_) => Some(MachineState::Steam),
+            StepKind::Water(_) => Some(MachineState::HotWater),
+            StepKind::Manual(_) | StepKind::Unknown(_) => None,
+        }
+        .and_then(group_head_button);
+        button.map_or_else(
+            || "This step ends with the machine \u{b7} Skip it on screen".to_owned(),
+            |button| format!("Press {button} on the machine, or Skip on screen"),
+        )
+    }
+
+    /// A Next on the current step, and why the run refuses it now, if it
+    /// does: for a press that names no step, as the scale's (§3.11).
+    #[must_use]
+    pub fn next_here(&self) -> (RunAction, Option<String>) {
+        let action = RunAction {
+            run_id: self.run_id().to_owned(),
+            step_id: self.doc.steps.get(self.current).map(|s| s.id.clone()),
+            action: RunActionKind::Next,
+        };
+        let refusal = self.check(&action).err();
+        (action, refusal)
     }
 
     fn check_step(&self, a: &RunAction, i: usize) -> Result<(), String> {
@@ -2931,7 +2938,7 @@ impl RecipeRun {
                 ended_at_ms: (now.wall_ms > 0).then_some(now.wall_ms),
             })
         });
-        if status == RunStatus::Complete && !self.rearm_held {
+        if status == RunStatus::Complete {
             self.rearm(now, at);
         } else {
             self.phase = RunPhase::Ended;

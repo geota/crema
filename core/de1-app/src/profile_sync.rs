@@ -385,7 +385,7 @@ fn idle_enough(state: MachineState) -> bool {
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum DesiredFrom<'a> {
     /// The shell picked (or re-sent) it, or a start runs it: another profile
-    /// may end this cup and the recipe. `saved` is the saved profile the
+    /// may end this cup. `saved` is the saved profile the
     /// shell sent with it, which comes back when a recipe's values come off;
     /// `None` when the core took the body from its own state, where a
     /// recipe step's values may be in it.
@@ -459,13 +459,12 @@ impl CremaCore {
         self.clock = self.clock.max(now);
         let mut out = CoreOutput::default();
         // A recipe Shot step due now is prepared first, so this change
-        // comes after it.
-        self.drive_recipe_prepare(&mut out);
+        // comes after it; the drive below says what both changed.
+        self.prepare_recipe_shot(&mut out);
         let profile = if let DesiredFrom::Pick { saved } = from {
-            // A pick of another profile ends the recipe; its own profile id
-            // adopts the prepared step's pinned body (`shot_prepare`).
-            self.recipe_profile_picked(profile, saved);
-            profile.map(|p| self.recipe_pinned(p))
+            // A recipe keeps its prepared step's body, whatever is sent: a
+            // pick leaves it first (`shot_prepare`).
+            self.recipe_desired(profile, saved)
         } else {
             // The cup's own refresh re-adopts what is desired now (the
             // prepare may just have changed it), and is never a pick.
@@ -483,7 +482,6 @@ impl CremaCore {
         }
         let qc = self.cup_qc(profile);
         self.adopt_desired_profile(profile, &qc);
-        // A pick that ends the recipe ends it now, its flows allowing.
         self.drive_recipe_prepare(&mut out);
         if !settle {
             self.profile_sync.settle_now();

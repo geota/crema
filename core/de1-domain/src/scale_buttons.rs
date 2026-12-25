@@ -93,7 +93,7 @@ pub enum ButtonAction {
     /// Stop espresso, steam, hot water, flush or a maintenance cycle. Never
     /// starts anything.
     StopRunning,
-    /// The guided brew's skip. Elsewhere it does nothing.
+    /// Next, on a recipe's hand step. Elsewhere it does nothing.
     NextStep,
     /// Start or stop the scale's own timer.
     ScaleTimer,

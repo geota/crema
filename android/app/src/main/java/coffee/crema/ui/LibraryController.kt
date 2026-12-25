@@ -1279,6 +1279,7 @@ class LibraryController internal constructor(
 
     /** Custom-profile persistence — a JSON file in filesDir. */
     private val customProfileStore = CustomProfileStore(app, json)
+    private var customProfilesLoaded = false
 
     /** Pinned built-in ids (Favorites star) — a JSON file in filesDir. */
     private val pinnedProfileStore = PinnedProfileStore(app, json)
@@ -1358,6 +1359,9 @@ class LibraryController internal constructor(
 
     /** Whether [id] resolves to any known profile (built-in or custom). */
     fun hasProfile(id: String): Boolean = profileJsonById.containsKey(id)
+
+    /** Whether [id] was deleted: not in the library, once the customs are in. */
+    fun profileGone(id: String): Boolean = customProfilesLoaded && !hasProfile(id)
 
     /** Whether [id] is a BUILT-IN profile (the config snapshot ships only customs). */
     fun isBuiltinProfile(id: String): Boolean = builtinProfileJson.containsKey(id)
@@ -1928,6 +1932,7 @@ class LibraryController internal constructor(
         // The top-level brew temp follows the first step (the dial's anchor):
         // re-derived for customs saved before that rule.
         customProfilesJson = customProfileStore.load().map(::derivedBrewTemp)
+        customProfilesLoaded = true
         customProfileStore.openSaves()
         refreshProfiles(seedEmpty = true)
     }

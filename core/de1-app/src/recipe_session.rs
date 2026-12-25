@@ -14,6 +14,8 @@ mod origins;
 mod relayed;
 mod rowless_flow;
 mod run_slot;
+#[cfg(test)]
+mod scale_next_tests;
 mod shot_prepare;
 mod steam_one_off;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -49,6 +51,9 @@ use crate::{CaptureOwner, CoreOutput, CremaCore, Event, duration_to_ms, ms_to_du
 /// on the write-behind route, where a close sends its run-only row for the
 /// store to decide (X66).
 pub const GROUP_EVIDENCE_REQUIRED: &str = "Exact durable linked group evidence is required";
+
+/// A run whose close waits for Mark done or End takes nothing else.
+pub(crate) const RECIPE_HAS_ENDED: &str = "This recipe has ended \u{b7} End it to record it";
 
 /// A change that must follow what is still being saved, refused rather than
 /// kept waiting (X62, X66).
@@ -1578,7 +1583,7 @@ impl CremaCore {
     /// What runs on the DE1, a shot still settling its result included: the
     /// run takes no input until it is over. A start only asked for, and a
     /// hand clock, are none.
-    fn flow_lock(&self) -> Option<PickLock> {
+    pub(crate) fn flow_lock(&self) -> Option<PickLock> {
         self.pick_lock()
             .filter(|lock| lock.reason != PickLockReason::Brew)
     }
@@ -1773,7 +1778,6 @@ impl CremaCore {
         // The last run's step layer comes off through its record first, a
         // recipe with no Shot step included.
         self.recipe_unprepare();
-        self.user_session.recipe_end_requested = false;
         self.user_session.recipe_shot_profiles = shot_profiles;
         self.note_armed_by(source);
         self.recipe_local_checkpoint(self.recipe_now(now))

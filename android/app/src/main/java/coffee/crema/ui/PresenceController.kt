@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
@@ -233,6 +234,7 @@ internal class PresenceController(
         // core's rules (de1app gui.tcl:60-64; Decenza main.qml:3019-3027):
         //  • a LIVE *external* transition into Sleep/GoingToSleep (GHC
         //    tap or the machine's own timer) shows the saver — but not
+        //    during a recipe run (#1400), not
         //    a sleep the app asked for ([markAppSleepRequest]: the power
         //    button is a deliberate act, not an idle one), not the first
         //    state report after connect (Decenza's startup grace), and not
@@ -248,6 +250,7 @@ internal class PresenceController(
             state.string,
             SystemClock.elapsedRealtime().toULong(),
             firmwareHolds(),
+            uiState().runHoldsSaver(),
             uiState().saverVisible,
         )
         when (SaverChange.entries.firstOrNull { it.string == change }) {
@@ -269,6 +272,14 @@ internal class PresenceController(
     fun startScreensaverClock(ui: StateFlow<MainUiState>) {
         // The schedule and the idle sleep, one tick while Crema runs.
         idleSleep.start()
+        // A recipe run that starts under the saver takes it down: on its first
+        // pour, or on the hub this remote shows (#1400).
+        scope.launch {
+            ui.map { it.saverVisible && it.runHoldsSaver() }.distinctUntilChanged().filter { it }.collect {
+                updateUi { it.copy(saverVisible = false) }
+                noteDisplayActivity()
+            }
+        }
         scope.launch {
             val prefs = ui.map { it.screensaverAfterMin to it.saverVisible }
                 .distinctUntilChanged()

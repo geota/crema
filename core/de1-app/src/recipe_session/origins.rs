@@ -287,7 +287,7 @@ impl CremaCore {
             return Err("Start needs the local recipe run".into());
         }
         if self.recipe_close_waits() {
-            return Err("This recipe has ended · End it to record it".into());
+            return Err(super::RECIPE_HAS_ENDED.into());
         }
         if let Some(lock) = self
             .pick_lock()

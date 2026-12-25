@@ -2459,28 +2459,6 @@ fn pending_shot_is_the_step_a_shot_counts_for() {
     assert_eq!(run.pending_shot(), None);
 }
 
-#[test]
-fn a_profile_from_outside_ends_the_run_as_partial() {
-    let mut run = armed(americano());
-    let evs = run.end_profile_changed(now(1_000));
-    let record = &closed(&evs).unwrap().record;
-    assert_eq!(record.status, RunStatus::Partial);
-    assert_eq!(
-        record.end_reason.as_deref(),
-        Some(end_reason::PROFILE_CHANGED)
-    );
-    assert!(evs.iter().any(|e| matches!(e, RunEvent::CupEnded)));
-    assert_eq!(run.phase(), RunPhase::Ended);
-    assert_eq!(run.pending_shot(), None);
-    // Only once: an ended run has nothing to end.
-    assert!(run.end_profile_changed(now(2_000)).is_empty());
-    // Nor does a parked one.
-    let mut run = armed(americano());
-    let _ = run.de1_slept();
-    assert_eq!(run.phase(), RunPhase::Parked);
-    assert!(run.end_profile_changed(now(1_000)).is_empty());
-}
-
 /// #940 (R4b follow-up d): a discarded shot whose record later counted is
 /// no Undo target once that hold ends. "Not part of this recipe" took it
 /// out, so the discard's Undo must not put it back on a step.

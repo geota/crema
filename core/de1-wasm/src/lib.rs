@@ -1476,6 +1476,7 @@ impl SaverPresence {
         next: &str,
         now_ms: f64,
         flash_holds: bool,
+        run_holds: bool,
         saver_showing: bool,
     ) -> String {
         let Some(next) = machine_state_named(Some(next.to_owned())) else {
@@ -1486,6 +1487,7 @@ impl SaverPresence {
             next,
             monotonic_ms(now_ms),
             flash_holds,
+            run_holds,
             saver_showing,
         );
         serde_json::to_value(change)

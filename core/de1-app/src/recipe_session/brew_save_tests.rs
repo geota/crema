@@ -41,12 +41,23 @@ fn tell(
     plan: &QuickSaveRecipe,
     undo: bool,
 ) -> CoreOutput {
+    tell_on(core, recipe, plan, undo, &profile("profile:a"))
+}
+
+/// The same, with `body` as every Shot step's profile.
+fn tell_on(
+    core: &mut CremaCore,
+    recipe: &RecipeDoc,
+    plan: &QuickSaveRecipe,
+    undo: bool,
+    body: &CremaProfile,
+) -> CoreOutput {
     while core.take_recipe_session_change().is_some() {}
     let profiles = recipe
         .steps
         .iter()
         .filter(|s| matches!(s.kind, StepKind::Shot(_)))
-        .map(|s| (s.id.clone(), profile("profile:a")))
+        .map(|s| (s.id.clone(), body.clone()))
         .collect();
     let cup = serde_json::from_value(plan.cup.clone()).unwrap();
     let at = now(crate::duration_to_ms(core.clock) + 1);
@@ -588,12 +599,14 @@ fn a_weighed_dose_is_not_saved_and_a_typed_one_stays() {
 fn a_save_leaves_a_big_brews_beans_as_they_were() {
     for typed_since in [false, true] {
         let mut core = synced(&profile("profile:daily"));
+        let mut step = shot(STEP, "profile:a", 45.0);
+        step["doseG"] = json!(18);
         let stored = RecipeDoc::from_value(json!({
             "v": 1, "id": "recipe:t", "name": "Test", "createdAt": 1, "updatedAt": 1,
             "brew": {"method": "pourover", "doseG": 32, "water": {"mode": "ratio", "value": 16}},
             "steps": [
                 pour_over(),
-                shot(STEP, "profile:a", 45.0),
+                step,
             ]
         }))
         .unwrap();
@@ -611,24 +624,30 @@ fn a_save_leaves_a_big_brews_beans_as_they_were() {
         let _ = ack(&mut core, &out, 2_100);
         assert!(core.connect_dose_scale("BOOKOO_SC", &[]).is_some());
         if !typed_since {
-            set(&mut core, CupField::Dose, 19.0);
+            set(&mut core, CupField::Dose, 20.0);
         }
         for i in 0..=12 {
             let beans = crate::scale_trust_tests::bookoo(31.0);
             let _ = core.on_notification(Source::DoseScaleWeight, &beans, 3_000 + i * 100);
         }
         if typed_since {
-            set(&mut core, CupField::Dose, 19.0);
+            set(&mut core, CupField::Dose, 20.0);
         }
         let has = |core: &CremaCore| (dose(core), core.run_brew_dose(), core.dose_follow().status);
         let before = has(&core);
         let beans = if typed_since {
-            (19.0, None, crate::DoseFollowStatus::Typed)
+            (20.0, None, crate::DoseFollowStatus::Typed)
         } else {
-            (19.0, Some(31.0), crate::DoseFollowStatus::Captured)
+            (20.0, Some(31.0), crate::DoseFollowStatus::Captured)
         };
         assert_eq!(before, beans);
-        let (_, plan, _) = save(&mut core, &stored);
+        let (recipe, plan, _) = save(&mut core, &stored);
+        let wrote = recipe.steps.iter().find_map(|s| match &s.kind {
+            StepKind::Shot(s) => Some(s.dose_g),
+            _ => None,
+        });
+        assert_eq!(wrote, Some(Some(20.0)), "typed since {typed_since}");
+        assert_eq!(recipe.brew, stored.brew, "the brew's own dose");
         assert_eq!(has(&core), before, "saved, typed since {typed_since}");
         let _ = tell(&mut core, &stored, &plan, true);
         assert_eq!(has(&core), before, "undone, typed since {typed_since}");
@@ -713,4 +732,99 @@ fn a_restart_keeps_the_save() {
         .expect("done");
     let run = next.user_session.recipe_run.as_ref().unwrap();
     assert_eq!((run.doc(), run.phase()), (&recipe, RunPhase::Armed));
+}
+
+/// `id`, whose first step ends at `g`.
+fn with_exit(id: &str, g: f32) -> CremaProfile {
+    let mut p = profile(id);
+    p.segments[0].weight = Some(g);
+    p
+}
+
+fn exits(p: &CremaProfile) -> Vec<Option<f32>> {
+    let exits = de1_domain::StepWeightExit::for_profile(&de1_domain::to_wire(p));
+    exits.weights().to_vec()
+}
+
+/// A profile sent from before the recipe leaves this cup what Save made the
+/// recipe's (#1396).
+#[test]
+fn an_older_profile_sent_after_a_save_changes_nothing_this_cup_runs() {
+    let (mut core, stored) = one_shot();
+    set(&mut core, CupField::Yield, 40.0);
+    let _ = core.on_tick(4_000);
+    let _ = save(&mut core, &stored);
+    let before = runs(&core);
+    for (sent, at) in [(Some(profile("profile:daily")), 5_000), (None, 6_000)] {
+        let out = send(&mut core, sent.as_ref(), at);
+        assert_eq!(super::stored(&out).len(), 1);
+        assert_eq!(runs(&core), before);
+    }
+}
+
+/// The next cup is armed with the profile's body as it is in the library now:
+/// its step exits too.
+#[test]
+fn the_next_cup_has_the_saved_recipes_step_exits() {
+    let (mut core, stored) = one_shot();
+    set(&mut core, CupField::Yield, 40.0);
+    let plan = plan(&core, &stored);
+    let recipe = RecipeDoc::from_value(plan.doc.clone()).unwrap();
+    let edited = with_exit("profile:a", 4.0);
+    let _ = tell_on(&mut core, &recipe, &plan, false, &edited);
+    assert_eq!(core.active_step_weights(), exits(&profile("profile:a")));
+    let _ = pull(&mut core, 5_000);
+    assert_eq!(core.active_step_weights(), exits(&edited));
+    assert_eq!(stop_g(&core), 40.0);
+}
+
+/// The saved recipe's step runs another profile, or is gone: the last one's
+/// values come off its own body, and the shell stores what the run has now.
+#[test]
+fn a_saved_recipe_without_the_prepared_step_takes_its_values_off() {
+    let b = with_exit("profile:b", 4.0);
+    for (steps, on) in [
+        (json!([shot(STEP, "profile:b", 50.0)]), Some(&b)),
+        (json!([shot(STEP, "profile:b", b.yield_out)]), Some(&b)),
+        (json!([water()]), None),
+    ] {
+        let (mut core, stored) = one_shot();
+        set(&mut core, CupField::Yield, 40.0);
+        let plan = plan(&core, &stored);
+        let _ = tell_on(&mut core, &doc(steps.clone()), &plan, false, &b);
+        assert_eq!(stop_g(&core), 40.0, "this cup");
+        let _ = real_shot(&mut core, 5_000);
+        let mut told: Vec<_> = Vec::new();
+        let _ = core.take_recipe_captured_shot(Default::default());
+        for at in [18_000, 19_000] {
+            told.extend(super::stored(&core.on_tick(at)));
+        }
+        assert_eq!(phase(&core), RunPhase::Armed);
+        let ids: Vec<_> = told.iter().map(|s| s.active_profile_id.clone()).collect();
+        if let Some(b) = on {
+            assert_eq!(ids, [Some(b.id.clone())], "{steps}");
+            assert_eq!(desired(&core).0, b.id);
+            assert_eq!(core.active_step_weights(), exits(b));
+        } else {
+            assert!(ids.is_empty(), "{ids:?}");
+            assert_eq!(
+                desired(&core),
+                ("profile:a".into(), CupChanges::default()),
+                "its own values again"
+            );
+        }
+    }
+}
+
+/// The recipe's profile edited meanwhile: once the recipe is left, the edit
+/// is what the DE1 gets, with the edit's step exits.
+#[test]
+fn an_edit_sent_during_the_recipe_brings_its_step_exits_once_it_is_left() {
+    let (mut core, _) = one_shot();
+    let edited = with_exit("profile:a", 4.0);
+    core.set_active_profile(Some(&de1_domain::to_wire(&edited)));
+    let _ = send(&mut core, Some(&edited), 3_000);
+    assert_eq!(core.active_step_weights(), exits(&profile("profile:a")));
+    quiet_commit(&mut core, &pick_of(PickTarget::Profile, "profile:a"), 4_000);
+    assert_eq!(core.active_step_weights(), exits(&edited));
 }

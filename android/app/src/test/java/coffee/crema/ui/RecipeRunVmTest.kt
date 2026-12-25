@@ -142,6 +142,37 @@ class RecipeRunVmTest {
 
     // ── Arming and the action routing ────────────────────────────────────
 
+    /** §3.11: the core takes the press; the runner shows and saves the step it moved to. */
+    @Test fun `the scale's Next step moves the run on, and a paused run refuses it`() {
+        val vm = session()
+        VmHarness.bridge(vm).connectScale("Skale", emptyList())
+        vm.setScaleButtonAction(
+            "Skale II", 2, false, coffee.crema.core.ButtonContext.Manual, coffee.crema.core.ButtonAction.NextStep,
+        )
+        assertTrue(arm(vm))
+        assertTrue(act(vm, RunActionKind.Start))
+        val steps = assertNotNull(run(vm).view).steps.map { it.id }
+        assertEquals(steps[0], run(vm).view?.current)
+        var at = SystemClock.elapsedRealtime() + 1_000
+        fun press() {
+            at += 1_000
+            VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).onNotification(NotificationSource.SCALE_BUTTON, byteArrayOf(2), at.toULong()))
+            VmHarness.drainCoreLane(vm)
+            VmHarness.idle()
+        }
+        press()
+        VmHarness.idleUntil("the next step") { run(vm).view?.current == steps[1] }
+        assertEquals("Next step", vm.ui.value.scaleButtonPill?.title)
+        VmHarness.idleUntil("saved") { VmHarness.bridge(vm).recipeWaiting() == 0u }
+
+        assertTrue(act(vm, RunActionKind.Pause))
+        press()
+        assertEquals(steps[1], run(vm).view?.current)
+        val pill = assertNotNull(vm.ui.value.scaleButtonPill)
+        assertEquals("It's paused \u00b7 Resume first", pill.title)
+        assertEquals(ScaleButtonPillTone.Refused, pill.tone)
+    }
+
     @Test fun `a built-in arms, starts, steps, goes back and ends`() {
         val vm = session()
         val id = builtinId(vm)
@@ -317,6 +348,42 @@ class RecipeRunVmTest {
         assertFalse(after.runHoldsSaver())
         assertFalse(after.runBlocksFlash())
         assertEquals(false to null, vm.brewKeepAliveForTest)
+    }
+
+    /** #1400: a hand-only run doesn't keep the DE1 awake, so its sleep comes during one. */
+    @Test fun `the saver stays off a run in progress, whatever the DE1 does, and comes back once it is abandoned`() {
+        val vm = session()
+        var at = 1_000uL
+        fun de1(state: Byte) {
+            VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).onNotification(NotificationSource.DE1_STATE, byteArrayOf(state, 0), at))
+            at += 1_000uL
+            VmHarness.drainCoreLane(vm)
+            VmHarness.idle()
+        }
+        fun saver() = VmHarness.ownState(vm).saverVisible
+        vm.setScreensaverAfterMin(1)
+        de1(SLEEP)
+        de1(IDLE)
+        assertTrue(arm(vm))
+        de1(SLEEP)
+        assertTrue(saver(), "an armed recipe holds nothing")
+
+        assertTrue(act(vm, RunActionKind.Start))
+        VmHarness.idle()
+        assertFalse(saver(), "the run takes it down")
+        de1(IDLE)
+        de1(SLEEP)
+        assertFalse(saver(), "the DE1's sleep doesn't raise it")
+        assertTrue(act(vm, RunActionKind.Pause))
+        de1(IDLE)
+        de1(SLEEP)
+        VmHarness.advance(2 * 60_000)
+        assertFalse(saver(), "nor while paused, nor the idle clock")
+
+        VmHarness.advance(25 * 60_000)
+        VmHarness.idle()
+        assertFalse(VmHarness.ownState(vm).runHoldsSaver(), "20 minutes with no progress ended it")
+        assertTrue(saver(), "and the idle clock shows it")
     }
 
     // ── The scale a run weighs on (#877) ─────────────────────────────────
@@ -830,5 +897,10 @@ class RecipeRunVmTest {
         val second = session(boot = AppBootKind.Facade, store = ViewModelStore().also { reopened = it })
         VmHarness.idleUntil("this cup resumed") { "19.5" in VmHarness.bridge(second).cupJson() }
         assertNotEquals(cup, "")
+    }
+
+    private companion object {
+        const val SLEEP: Byte = 0
+        const val IDLE: Byte = 2
     }
 }
