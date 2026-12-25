@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use super::bags::{self, Kind, RecipeEntryTaken, Take};
 use super::error::{Fail, Result, StoreError};
 use super::faults::Faults;
 use super::write::{Outcome, RowIn, upsert_in, upsert_with_active};
@@ -63,6 +64,9 @@ struct Receipt {
     /// landed, so it proves no library effect.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     set_aside: bool,
+    /// Its bags changed with it (X70): the library has no effect to apply.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    took: bool,
 }
 
 /// Compact, local proof for an actual aborted pull still eligible for
@@ -100,6 +104,26 @@ fn write_ground(tx: &Transaction<'_>, proofs: &GroundProofs) -> std::result::Res
         tx.execute("INSERT INTO meta (key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (GROUND_KEY, raw))?;
     }
     Ok(())
+}
+
+/// Whether `shot_id` is an aborted pull whose coffee is off the bag.
+pub(super) fn has_ground_proof(
+    conn: &rusqlite::Connection,
+    shot_id: &str,
+) -> std::result::Result<bool, Fail> {
+    Ok(read_ground(conn)?.contains_key(shot_id))
+}
+
+/// No proof waits for a library any more (X70): the bags are here.
+pub(super) fn acknowledge_all_ground(tx: &Transaction<'_>) -> std::result::Result<(), Fail> {
+    let mut proofs = read_ground(tx)?;
+    if proofs.values().all(|p| p.acknowledged) {
+        return Ok(());
+    }
+    for proof in proofs.values_mut() {
+        proof.acknowledged = true;
+    }
+    write_ground(tx, &proofs)
 }
 
 fn ground_acknowledged(receipt: Option<&Receipt>, proofs: &GroundProofs) -> bool {
@@ -892,6 +916,7 @@ fn validate_ground(
     previous: Option<&Receipt>,
     summary: Option<&OwnedShot>,
     hash: [u8; 32],
+    takes: bool,
     proofs: &mut GroundProofs,
 ) -> std::result::Result<Option<String>, Fail> {
     if let Some(ground) = &c.aborted_ground {
@@ -930,7 +955,7 @@ fn validate_ground(
                     fingerprint: hash,
                 },
                 row_hash: ground_row_hash(&ground.shot_json)?,
-                acknowledged: false,
+                acknowledged: takes,
             },
         );
         return Ok(Some(row.id));
@@ -1183,12 +1208,138 @@ fn without_run_only(c: &RecipeCaptureCommit) -> std::result::Result<RecipeCaptur
     Ok(trimmed)
 }
 
+/// Which of the entry's rows take, and at what dose. One with no plan, an
+/// Undo's or a recovered one, never takes a whole dose.
+fn entry_takes(c: &RecipeCaptureCommit, rows: &[RowIn]) -> BTreeMap<String, Take> {
+    let own = |bag: Option<&de1_domain::BrewDebitBag>, row: &Value| {
+        bag.is_none_or(|b| bean_of(row).as_deref() == Some(b.bean_id.as_str()))
+    };
+    rows.iter()
+        .filter_map(|row| serde_json::from_str::<Value>(&row.row_json).ok())
+        .filter_map(|row| {
+            let id = crate::derive::row_id(&row)?.to_owned();
+            let component = c
+                .component_debit
+                .as_ref()
+                .filter(|d| d.row_id == id && own(d.bag.as_ref(), &row));
+            let brew = c
+                .brew_debit
+                .as_ref()
+                .filter(|d| d.row_id == id && own(d.bag.as_ref(), &row));
+            let take = Take {
+                kind: if component.is_some() || brew.is_some() {
+                    Kind::New
+                } else {
+                    Kind::Edit
+                },
+                dose_g: component.and_then(|d| d.dose_g),
+            };
+            Some((id, take))
+        })
+        .collect()
+}
+
+fn bean_of(row: &Value) -> Option<String> {
+    row.pointer("/bean/beanId")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+/// The bags whose weight here isn't the one the entry's plan was worked out
+/// from: `None` when it can be written as it is. A plan for a shot that is
+/// paid already has nothing to say, and what follows it on its bag is worked
+/// out here.
+fn plan_again(
+    conn: &Connection,
+    c: &RecipeCaptureCommit,
+) -> std::result::Result<Option<Vec<de1_domain::BrewDebitBag>>, Fail> {
+    let ground = c.aborted_ground.as_ref();
+    let shots: Vec<Value> = c
+        .rows
+        .iter()
+        .map(|r| r.row_json.as_str())
+        .chain(ground.map(|g| g.shot_json.as_str()))
+        .filter_map(|raw| serde_json::from_str(raw).ok())
+        .collect();
+    let plans = c
+        .component_debit
+        .as_ref()
+        .or(ground.map(|g| &g.plan))
+        .map(|p| (&p.row_id, p.bag.as_ref(), &p.debit))
+        .into_iter()
+        .chain(
+            c.brew_debit
+                .as_ref()
+                .map(|p| (&p.row_id, p.bag.as_ref(), &p.debit)),
+        );
+    let mut named = BTreeSet::new();
+    let mut paid = BTreeSet::new();
+    let mut now = BTreeMap::new();
+    let mut stale = false;
+    for (row_id, bag, debit) in plans {
+        let Some(bean_id) = shots
+            .iter()
+            .find(|row| crate::derive::row_id(row) == Some(row_id.as_str()))
+            .and_then(bean_of)
+        else {
+            continue;
+        };
+        if bags::is_paid(conn, row_id)? {
+            paid.insert(bean_id);
+            continue;
+        }
+        if paid.contains(&bean_id) {
+            continue;
+        }
+        named.insert(bean_id.clone());
+        let here = match now.get(&bean_id) {
+            Some(weight) => Some(*weight),
+            None => bags::weights_of(conn, &BTreeSet::from([bean_id.clone()]))?
+                .first()
+                .map(|b| b.weight),
+        };
+        // Another bag's plan is refused below; no weight mends it.
+        stale |= bag.is_none_or(|b| b.bean_id == bean_id) && bag.map(|b| b.weight) != here;
+        if let (Some(weight), Some(remaining)) = (here, debit.remaining) {
+            now.insert(
+                bean_id,
+                de1_domain::BagWeight {
+                    remaining,
+                    ..weight
+                },
+            );
+        }
+    }
+    if stale {
+        Ok(Some(bags::weights_of(conn, &named)?))
+    } else {
+        Ok(None)
+    }
+}
+
+/// The entry's rows with the machine's shot before a hand brew: their debits
+/// follow each other.
+fn in_debit_order(c: &RecipeCaptureCommit) -> Vec<RowIn> {
+    let mut rows = c.rows.clone();
+    rows.sort_by_key(|row| {
+        c.brew_debit.as_ref().is_some_and(|brew| {
+            serde_json::from_str::<Value>(&row.row_json)
+                .ok()
+                .is_some_and(|v| crate::derive::row_id(&v) == Some(brew.row_id.as_str()))
+        })
+    });
+    rows
+}
+
+/// `takes`: its bags change here, in this transaction (X70). Without it the
+/// shell applies them to the library afterwards.
 pub(super) fn capture_in(
     tx: &Transaction<'_>,
     st: &mut TxState,
     faults: &Faults,
     c: &RecipeCaptureCommit,
     rpc: Option<(&str, u64, i64)>,
+    takes: bool,
 ) -> std::result::Result<Outcome, Fail> {
     let role: String = tx.query_row("SELECT value FROM meta WHERE key = 'role'", [], |r| {
         r.get(0)
@@ -1287,6 +1438,7 @@ pub(super) fn capture_in(
         previous.as_ref(),
         summary.as_ref(),
         fingerprint,
+        takes,
         &mut ground,
     )?;
     let incoming = new_links(tx, c, summary.as_ref())?;
@@ -1308,7 +1460,15 @@ pub(super) fn capture_in(
         super::run::insert_capture_run_in(tx, st, faults, raw)?;
     }
     let out = if c.released_shots.is_empty() || closed.is_some() {
-        upsert_in(tx, st, faults, &c.rows)?
+        let ordered;
+        let rows = if takes {
+            st.bags.takes = entry_takes(c, &c.rows);
+            ordered = in_debit_order(c);
+            &ordered
+        } else {
+            &c.rows
+        };
+        upsert_in(tx, st, faults, rows)?
     } else {
         upsert_with_active(tx, st, faults, &patches, c.checkpoint.open_run.as_ref())?
     };
@@ -1350,6 +1510,9 @@ pub(super) fn capture_in(
             )?;
         }
     }
+    if let Some(effect) = c.aborted_ground.as_ref().filter(|_| takes) {
+        take_ground(tx, st, effect)?;
+    }
     write_ground(tx, &ground)?;
     faults.hit("recipe_capture.checkpoint")?;
     let receipt = serde_json::to_string(&Receipt {
@@ -1362,11 +1525,29 @@ pub(super) fn capture_in(
         }),
         ground_id,
         set_aside: false,
+        took: takes,
     })
     .map_err(|_| refused("Invalid capture receipt"))?;
     tx.execute("INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", (CHECKPOINT_KEY, receipt))?;
     st.next();
     Ok(out)
+}
+
+/// An aborted pull's coffee, from its own bag.
+fn take_ground(
+    tx: &Transaction<'_>,
+    st: &mut TxState,
+    effect: &de1_domain::AbortedGroundEffect,
+) -> std::result::Result<(), Fail> {
+    let shot: Value = serde_json::from_str(&effect.shot_json).unwrap_or(Value::Null);
+    let bean_id = bean_of(&shot);
+    bags::add_debit_in(
+        tx,
+        st,
+        &effect.plan.row_id,
+        bean_id.as_deref(),
+        effect.plan.dose_g,
+    )
 }
 
 /// The receipt is this exact payload's, landed (not set aside), and when
@@ -1409,10 +1590,13 @@ fn library_effects(
     if item.is_none() && set_aside_receipt(conn, c)? {
         return Ok(NoChange);
     }
-    if landed_receipt(conn, c, item)?.is_none() {
+    let Some(landed) = landed_receipt(conn, c, item)? else {
         return Ok(Blocked {
             reason: "No exact committed capture receipt".into(),
         });
+    };
+    if landed.took {
+        return Ok(NoChange);
     }
     let next = RecipeCaptureEffectMarker {
         stamp: c.checkpoint.stamp.clone(),
@@ -1517,6 +1701,7 @@ fn set_aside_in(
     faults: &Faults,
     c: &RecipeCaptureCommit,
     reason: String,
+    takes: bool,
 ) -> std::result::Result<RecipeEntryWrite, Fail> {
     let mut plain = plain_parts(tx, c)?;
     let rows: Vec<RowIn> = plain
@@ -1526,13 +1711,15 @@ fn set_aside_in(
         .collect();
     if !rows.is_empty() {
         tx.execute_batch("SAVEPOINT entry_plain")?;
-        let (seq_before, dirty_before) = (st.seq, st.dirty);
+        let before = st.mark();
+        if takes {
+            st.bags.takes = entry_takes(c, &rows);
+        }
         match upsert_in(tx, st, faults, &rows) {
             Ok(_) => tx.execute_batch("RELEASE entry_plain")?,
             Err(Fail::Store(StoreError::Refused(why))) => {
                 tx.execute_batch("ROLLBACK TO entry_plain; RELEASE entry_plain")?;
-                st.seq = seq_before;
-                st.dirty = dirty_before;
+                st.rewind(before);
                 plain
                     .left_out
                     .push(format!("The set-aside shots couldn't be saved: {why}"));
@@ -1541,6 +1728,9 @@ fn set_aside_in(
             }
             Err(other) => return Err(other),
         }
+    }
+    if takes {
+        take_plain(tx, st, c, &mut plain)?;
     }
     let previous = read_receipt(tx)?;
     // Only the next number is used up: an entry from another lineage can't
@@ -1565,11 +1755,45 @@ fn set_aside_in(
         rpc: None,
         ground_id: None,
         set_aside: true,
+        took: takes,
     })
     .map_err(|_| refused("Invalid capture receipt"))?;
     tx.execute("INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value", (CHECKPOINT_KEY, receipt))?;
     st.next();
     Ok(RecipeEntryWrite::SetAside { reason, plain })
+}
+
+/// The set-aside's parts have taken their coffee: no debit is left for the
+/// shell, and each row is as it was stored.
+fn take_plain(
+    tx: &Transaction<'_>,
+    st: &mut TxState,
+    c: &RecipeCaptureCommit,
+    plain: &mut RecipeCapturePlain,
+) -> std::result::Result<(), Fail> {
+    for part in &mut plain.parts {
+        part.debit = None;
+        let Some(raw) = &part.row_json else { continue };
+        let row: Value = serde_json::from_str(raw).unwrap_or(Value::Null);
+        let stored: Option<String> = tx
+            .prepare_cached("SELECT row_json FROM shot WHERE id = ?1")?
+            .query_row([crate::derive::row_id(&row)], |r| r.get(0))
+            .optional()?;
+        part.row_json = stored.or(part.row_json.take());
+    }
+    let Some(effect) = &c.aborted_ground else {
+        return Ok(());
+    };
+    let shot: Value = serde_json::from_str(&effect.shot_json).unwrap_or(Value::Null);
+    if effect
+        .plan
+        .bag
+        .as_ref()
+        .is_none_or(|b| bean_of(&shot).as_deref() == Some(b.bean_id.as_str()))
+    {
+        take_ground(tx, st, effect)?;
+    }
+    Ok(())
 }
 
 /// What to keep of a refused capture (#1197): each new shot without its
@@ -1643,6 +1867,30 @@ fn plain_parts(
     }
     plain.parts.append(&mut brews);
     Ok(plain)
+}
+
+/// The next numbered entry, written or set aside.
+fn write_entry_in(
+    tx: &Transaction<'_>,
+    st: &mut TxState,
+    faults: &Faults,
+    c: &RecipeCaptureCommit,
+    takes: bool,
+) -> std::result::Result<RecipeEntryWrite, Fail> {
+    tx.execute_batch("SAVEPOINT entry_body")?;
+    let before = st.mark();
+    match capture_in(tx, st, faults, c, None, takes) {
+        Ok(_) => {
+            tx.execute_batch("RELEASE entry_body")?;
+            Ok(RecipeEntryWrite::Written)
+        }
+        Err(Fail::Store(StoreError::Refused(reason))) => {
+            tx.execute_batch("ROLLBACK TO entry_body; RELEASE entry_body")?;
+            st.rewind(before);
+            set_aside_in(tx, st, faults, c, reason, takes)
+        }
+        Err(other) => Err(other),
+    }
 }
 
 impl Store {
@@ -1773,23 +2021,65 @@ impl Store {
             if let Some(done) = entry_order(tx, c)? {
                 return Ok(done);
             }
-            tx.execute_batch("SAVEPOINT entry_body")?;
-            let (seq_before, dirty_before) = (st.seq, st.dirty);
-            match capture_in(tx, st, faults, c, None) {
-                Ok(_) => {
-                    tx.execute_batch("RELEASE entry_body")?;
-                    Ok(RecipeEntryWrite::Written)
-                }
-                Err(Fail::Store(StoreError::Refused(reason))) => {
-                    tx.execute_batch("ROLLBACK TO entry_body; RELEASE entry_body")?;
-                    st.seq = seq_before;
-                    st.dirty = dirty_before;
-                    set_aside_in(tx, st, faults, c, reason)
-                }
-                Err(other) => Err(other),
-            }
+            write_entry_in(tx, st, faults, c, false)
         })
         .map(|(out, _)| out)
+    }
+
+    /// [`Self::write_recipe_entry`] where this file holds the bags (X70):
+    /// what the entry takes comes off its bags in the same transaction, a
+    /// set-aside's plain shots and an aborted pull included, and an abort's
+    /// proof waits for nothing. The caller has no library effects to settle
+    /// and nothing to acknowledge.
+    ///
+    /// Before [`Store::reconcile_bags`] the answer is
+    /// [`RecipeEntryWrite::NotYet`]. After a lost answer the entry is
+    /// [`RecipeEntryWrite::AlreadyWritten`], and [`Store::bags`] has the
+    /// weights.
+    ///
+    /// # Errors
+    /// As [`Self::write_recipe_entry`].
+    pub fn take_recipe_entry(&mut self, c: &RecipeCaptureCommit) -> Result<RecipeEntryTaken> {
+        self.require_recipe_capture_compatibility()?;
+        let done = |write, ground| RecipeEntryTaken::Done {
+            write,
+            ground,
+            bags: bags::BagMoves::default(),
+        };
+        let out = self.write("apply.commit", "apply.committed", |tx, st, faults| {
+            st.bags.ready()?;
+            let write = match entry_order(tx, c)? {
+                Some(write) => write,
+                None => {
+                    if let Some(bags) = plan_again(tx, c)? {
+                        return Ok(RecipeEntryTaken::PlanAgain { bags });
+                    }
+                    write_entry_in(tx, st, faults, c, true)?
+                }
+            };
+            let ground = landed_receipt(tx, c, None)?
+                .filter(|r| r.ground_id.is_some())
+                .map(|r| RecipeCaptureEffectMarker {
+                    stamp: r.checkpoint.stamp,
+                    fingerprint: r.fingerprint,
+                });
+            Ok(done(write, ground))
+        });
+        match out {
+            Err(StoreError::BagsNotReady) => Ok(done(
+                RecipeEntryWrite::NotYet {
+                    reason: StoreError::BagsNotReady.to_string(),
+                },
+                None,
+            )),
+            Err(e) => Err(e),
+            Ok((RecipeEntryTaken::Done { write, ground, .. }, st)) => Ok(RecipeEntryTaken::Done {
+                write,
+                ground,
+                bags: st.bags.moves(),
+            }),
+            Ok((again, _)) => Ok(again),
+        }
     }
 
     /// [`Self::recipe_capture_library_effects`] for a numbered entry (X66):
