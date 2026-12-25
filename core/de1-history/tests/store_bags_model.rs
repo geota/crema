@@ -379,10 +379,6 @@ impl Model {
                     v["metadata"]["rating"] = json!(5);
                     v.as_object_mut().unwrap().remove("bagDebit");
                     self.saw("rating");
-                } else if let Some(bean) = self.waiting_undo(&id) {
-                    // Another bag would leave the coffee on the first one:
-                    // `an_undone_pulls_coffee_moves_with_an_edit_not_with_its_first_write`.
-                    v["bean"] = bean;
                 }
                 self.queue(Line::Row(v));
             }
@@ -416,25 +412,6 @@ impl Model {
             }
             _ => self.deliver(),
         }
-    }
-
-    /// The bag of an aborted pull whose Undo still waits to be written.
-    fn waiting_undo(&self, id: &str) -> Option<Value> {
-        let paid: bool = self
-            .store
-            .as_ref()
-            .unwrap()
-            .raw()
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM shot_debit WHERE shot_id = ?1)",
-                [id],
-                |r| r.get(0),
-            )
-            .unwrap();
-        self.fold().iter().find_map(|l| match l {
-            Line::Row(v) if paid && l.id() == id => Some(v["bean"].clone()),
-            _ => None,
-        })
     }
 
     fn delete(&mut self, ids: &[String]) {

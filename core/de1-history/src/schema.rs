@@ -52,7 +52,8 @@ ALTER TABLE shot ADD COLUMN run_only INTEGER NOT NULL DEFAULT 0;
 ";
 
 /// Schema 4 (X70): each bag's weight, and what a shot with no row took from
-/// its bag (`grams` is NULL for a deleted row from before `bagDebit`). Older
+/// its bag (`grams` is NULL for a deleted row from before `bagDebit`;
+/// `deleted` tells a shot someone deleted from an aborted pull). Older
 /// builds of schema 3 open the file and ignore both tables, so the floors
 /// stay: the library they keep is what the next [`crate::store::Store::reconcile_bags`]
 /// trusts.
@@ -64,7 +65,8 @@ pub const V4: &str = "CREATE TABLE bag_weight (
 CREATE TABLE shot_debit (
   shot_id TEXT PRIMARY KEY,
   bean_id TEXT,
-  grams   REAL
+  grams   REAL,
+  deleted INTEGER NOT NULL
 ) STRICT;
 ";
 

@@ -395,23 +395,16 @@ fn an_aborted_pull_takes_once_and_its_undo_nothing() {
     ));
 }
 
-/// The bag changed before Undo's row is written: the coffee stays where it
-/// was taken. After that it is an ordinary edit, and moves it.
 #[test]
-fn an_undone_pulls_coffee_moves_with_an_edit_not_with_its_first_write() {
+fn an_aborted_pull_kept_on_another_bag_moves_what_it_took() {
     let (_d, mut s) = store(100.0, 100.0);
     s.add_debit(SHOT, Some(A), Some(18.0)).unwrap();
     put(&mut s, &new(SHOT, B, 18.0));
-    assert_eq!(weights(&mut s), (82.0, 100.0));
-    assert_eq!(debit(&mut s, SHOT), Some(0.0));
-
-    let (_d, mut s) = store(100.0, 100.0);
-    s.add_debit(SHOT, Some(A), Some(18.0)).unwrap();
-    put(&mut s, &new(SHOT, A, 18.0));
-    assert_eq!(weights(&mut s), (82.0, 100.0));
-    put(&mut s, &edit(SHOT, Some(B), Some(18.0)));
     assert_eq!(weights(&mut s), (100.0, 82.0));
-    assert_eq!(debit(&mut s, SHOT), Some(18.0));
+    // One pulled with no bag has taken nothing yet.
+    s.add_debit("shot:2", None, Some(18.0)).unwrap();
+    put(&mut s, &new("shot:2", B, 18.0));
+    assert_eq!(weights(&mut s), (100.0, 64.0));
 }
 
 #[test]
@@ -429,6 +422,7 @@ fn a_late_write_of_a_deleted_shot_moves_no_bag() {
         }),
         ("deleted before its row was written", |s| {
             s.add_debit(SHOT, Some(A), Some(18.0)).unwrap();
+            s.delete(&[SHOT.into()]).unwrap();
         }),
     ];
     for (how, delete) in ways {
