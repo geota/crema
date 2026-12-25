@@ -426,6 +426,53 @@ fn ready_dose(core: &CremaCore, doc: &RecipeDoc) -> (f32, CupDoseFrom) {
     (b.dose_g, b.dose_from)
 }
 
+/// More beans than a shot takes, weighed for the hand brew before a Shot
+/// step: the shot runs its own dose before the brew, during it and after it,
+/// with hot water before the brew too.
+#[test]
+fn a_big_brews_beans_never_reach_the_shot_after_it() {
+    let shot = json!({"id": "s_shot0001", "kind": "shot",
+                      "profile": {"type": "profile", "id": "profile:daily", "name": "daily"},
+                      "yieldTarget": {"mode": "ratio", "value": 2}});
+    let water = json!({"id": "s_water001", "kind": "water",
+                       "amount": {"mode": "grams", "value": 200}});
+    for water_first in [false, true] {
+        let mut d = big("recipe:two", 32.0);
+        let mut steps = vec![pour("s_pour0001", 512.0), shot.clone()];
+        if water_first {
+            steps.insert(0, water.clone());
+        }
+        d.steps = doc(None, json!(steps)).steps;
+        let mut core = on_dose_scale();
+        pick(&mut core, Some(&d), 10);
+        arm(&mut core, d, 50);
+        hold(&mut core, 31.0, 100);
+        assert_eq!(dose(&core), (31.0, CupDoseFrom::Scale));
+        let runs = |core: &CremaCore, when: &str| {
+            assert_eq!(shot_values(core), OWN, "{when}, water first {water_first}");
+            assert_eq!(core.desired_target_yield(), Some(36.0), "{when}");
+        };
+        runs(&core, "armed");
+        if water_first {
+            core.recipe_rowless_started(MachineSession::Water, Duration::from_millis(2_000));
+            core.recipe_rowless_completed(
+                MachineSession::Water,
+                Duration::from_secs(8),
+                None,
+                Duration::from_millis(10_000),
+                &mut crate::CoreOutput::default(),
+            );
+            while core.take_recipe_session_change().is_some() {}
+        } else {
+            act(&mut core, RunActionKind::Start, 3_000);
+        }
+        runs(&core, "brewing");
+        act(&mut core, RunActionKind::Next, 60_000);
+        runs(&core, "at the shot");
+        assert_eq!(dose(&core), (31.0, CupDoseFrom::Scale), "still the brew's");
+    }
+}
+
 /// The pick is the user's, not the DE1 link's: a Disconnect or another DE1
 /// resets the core, and the shells don't pick again.
 #[test]
