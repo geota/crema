@@ -5700,6 +5700,12 @@ impl CremaBridge {
     pub fn recipe_action_outcome_json(&self, request: String) -> Result<String, CremaError> {
         self.recipe_output(self.local_recipe(|c| c.recipe_action_outcome_json(&request)))
     }
+    /// Set a Steam step's grams or seconds for this cup, `{facts?, at, runId,
+    /// stepId, set: {"milkG": 150} | {"steamS": 25} | null}` (#1207); the
+    /// answer is [`Self::recipe_action_outcome_json`]'s.
+    pub fn recipe_set_steam_step_json(&self, request: String) -> Result<String, CremaError> {
+        self.recipe_output(self.local_recipe(|c| c.recipe_set_steam_step_json(&request)))
+    }
     /// Arm from MQTT, Home Assistant or the widget: arm-only (§3.8).
     pub fn recipe_arm_headless_json(&self, request: String) -> Result<String, CremaError> {
         self.local_recipe(|c| c.recipe_arm_headless_json(&request))
@@ -6914,8 +6920,14 @@ impl CremaBridge {
 
     /// The DE1 this link is to (its Bluetooth address). See
     /// `CremaCore::set_de1_link_id`.
-    pub fn set_de1_link_id(&self, id: String) {
-        self.core().set_de1_link_id(&id);
+    pub fn set_de1_link_id(&self, id: String) -> bool {
+        self.core().set_de1_link_id(&id)
+    }
+
+    /// The DE1 this device is paired with (empty: none). See
+    /// `CremaCore::set_remembered_de1`.
+    pub fn set_remembered_de1(&self, id: String) -> bool {
+        self.core().set_remembered_de1(&id)
     }
 
     /// Admit every power write at transport entry. See

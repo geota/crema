@@ -5,11 +5,14 @@ import coffee.crema.ble.ScaleBleManager
 import coffee.crema.core.MachineState
 import coffee.crema.core.MmrRegister
 import coffee.crema.core.SubState
+import coffee.crema.core.WidgetPower
+import coffee.crema.core.WidgetPowerStatus
 import coffee.crema.core.WidgetRun
 import coffee.crema.core.WidgetShot
 import coffee.crema.core.WidgetSnapshot
 import coffee.crema.core.WidgetUnits
 import coffee.crema.core.typicalWarmupS
+import coffee.crema.headless.Asking
 import coffee.crema.history.ShotRow
 import coffee.crema.ui.LiveTelemetry
 import coffee.crema.ui.MainUiState
@@ -25,6 +28,10 @@ class WidgetFacts(
     /** `elapsedRealtime`, the clock of [MainUiState.modeStartedAtMs]. */
     val elapsedMs: Long,
     val firmwareUpdate: Boolean,
+    /** A DE1 is paired, and this device drives it. */
+    val canPower: Boolean,
+    /** The headless window's Wake or Sleep on its way. */
+    val asking: Asking?,
     /** The core's learned warm-ups; read only while the DE1 sleeps. */
     val warmupModel: () -> String,
     val shot: (String) -> ShotRow?,
@@ -43,6 +50,10 @@ fun widgetSnapshotOf(ui: MainUiState, live: LiveTelemetry, f: WidgetFacts): Widg
         substate = ui.machineSubstate?.takeIf { connected }?.let { name -> SubState.entries.firstOrNull { it.string == name } },
         machineError = ui.machineError.takeIf { connected },
         firmwareUpdate = f.firmwareUpdate,
+        canPower = f.canPower,
+        power = f.asking?.let {
+            WidgetPower(if (it.sleep) WidgetPowerStatus.Sleeping else WidgetPowerStatus.Waking, it.atWallMs, "")
+        },
         groupC = live.headTemp.takeIf { connected },
         steamC = live.steamTemp.takeIf { connected },
         tankMl = live.waterLevelMm?.takeIf { connected }?.let { coffee.crema.core.waterTankMl(it).toFloat() },

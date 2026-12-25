@@ -54,7 +54,10 @@ use crate::brew_session::{
 use crate::container::{DeviceRole, TargetMode};
 use crate::cup_lines::weight;
 use crate::ids::new_run_id;
-use crate::recipe::{RecipeDoc, RecipeEntry, ShotStep, StepGroup, StepKind, WaterAmountKind};
+use crate::recipe::{
+    RecipeDoc, RecipeEntry, ShotStep, SteamStep, StepGroup, StepKind, WaterAmountKind,
+};
+use crate::recipe_pick::PickRefusal;
 use crate::recipe_relay::{RecipeLastRun, needs_de1, relayed_run_view};
 use crate::recipe_rules::{
     CupDoseFrom, EndRule, MachineSession, ResolveCup, ResolvedRecipe, StepEnd, WeightRule,
@@ -68,6 +71,7 @@ use crate::recipe_view::{
 use crate::run_record::{
     PartDetail, PartRecord, PartStatus, RunPart, RunRecord, RunRef, RunStatus, WaterSource,
 };
+use crate::steam_input::{SteamInput, SteamRan, SteamSetTo, SteamTimeSource, SteamWeigh};
 
 /// 20 minutes with no progress ends an in-progress run as Partial (§3.10).
 pub const RUN_TIMEOUT_MS: u64 = 20 * 60 * 1000;
@@ -160,8 +164,11 @@ pub struct PendingSteam {
     pub run_id: String,
     pub step_id: String,
     /// "By milk": the steam time comes from these grams (or the milk
-    /// weighed) and the DE1's calibration.
+    /// weighed) and the DE1's calibration. The person's for this cup, else
+    /// the recipe's.
     pub milk_g: Option<f32>,
+    /// What sets its time in this cup.
+    pub input: SteamInput,
     /// "For a time", or by milk with no calibration; `None` = the machine's.
     pub steam_s: Option<f32>,
     /// The heater; `None` = the machine's.
@@ -274,6 +281,9 @@ pub struct FlowEnd {
     pub weighed_g: Option<f32>,
     /// What the milk probe read when steam stopped, °C (milk-probes P6).
     pub finish_measured_c: Option<f32>,
+    /// What a steam ran to, as it began.
+    #[serde(default)]
+    pub steam_ran: Option<SteamRan>,
     /// A shot that ran on a profile other than the step's (an early press
     /// during the upload): recorded and tagged, and the run carries on.
     pub previous_profile: bool,
@@ -752,6 +762,12 @@ struct StepRun {
     weighed_g: Option<f32>,
     /// What the milk probe read when its steam stopped.
     finish_measured_c: Option<f32>,
+    /// What its steam ran to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    steam_ran: Option<SteamRan>,
+    /// What sets this Steam step's time in this cup.
+    #[serde(skip_serializing_if = "SteamInput::unsaved")]
+    steam_input: SteamInput,
     /// Redone: a Redo, or a new flow over a recorded one, replaced its
     /// result.
     redo: bool,
@@ -1163,13 +1179,129 @@ impl RecipeRun {
         Some(PendingSteam {
             run_id: self.run_id.clone(),
             step_id: self.step_id(i),
-            milk_g: step.milk_g,
+            milk_g: self.steam_milk_g(i, step),
+            input: self.steps[i].steam_input.clone(),
             steam_s: step.steam_s,
             steam_temp_c: step.steam_temp_c,
             finish_c: step.finish_or_default_c(),
             vessel_id: step.vessel_id.clone(),
             in_progress: self.in_progress(),
         })
+    }
+
+    /// The grams Steam step `i` asks for in this cup: the person's, else the
+    /// recipe's; `None` for a step "for a time".
+    fn steam_milk_g(&self, i: usize, step: &SteamStep) -> Option<f32> {
+        step.milk_g
+            .map(|planned| match self.steps[i].steam_input.set_to() {
+                Some(SteamSetTo::MilkG(g)) => g,
+                _ => planned,
+            })
+    }
+
+    /// Set Steam step `step_id` for this cup, or take that off again (`None`,
+    /// the card's ↺), with `standing_g` of milk on the scale. It changes
+    /// neither the recipe nor what the run does next.
+    ///
+    /// # Errors
+    /// The message a refusal shows: the run or the step moved on, the step is
+    /// steaming, or the value isn't one the step takes. Nothing changes then.
+    pub fn set_steam_step(
+        &mut self,
+        run_id: &str,
+        step_id: &str,
+        to: Option<SteamSetTo>,
+        standing_g: Option<f32>,
+        now: RunNow,
+    ) -> Result<(), String> {
+        let live = self.in_progress() || matches!(self.phase, RunPhase::Armed | RunPhase::Parked);
+        let i = self.doc.steps.iter().position(|s| s.id == step_id);
+        let Some(i) = i.filter(|&i| run_id == self.run_id && live && self.is_open(i)) else {
+            return Err(MOVED_ON.to_owned());
+        };
+        let StepKind::Steam(step) = &self.doc.steps[i].kind else {
+            return Err("That step isn't a Steam step".to_owned());
+        };
+        if self.flowing_on(i) {
+            return Err(PickRefusal::Steam.message().to_owned());
+        }
+        let to = to.map(|to| to.held_to_bounds(step)).transpose()?;
+        self.steps[i].steam_input.person_sets(to, standing_g);
+        self.last_progress_mono = self.local(now).mono_ms;
+        Ok(())
+    }
+
+    /// `weigh` is the pending Steam step's, newer than all before it. Like
+    /// the ones below, it answers whether what is saved changed.
+    pub fn steam_weighed(&mut self, weigh: SteamWeigh) -> bool {
+        self.change_pending_steam(|input| input.weighed(weigh))
+    }
+
+    /// The person typed the machine's steam time over the pending step's.
+    pub fn steam_machine_typed(&mut self) -> bool {
+        self.change_pending_steam(SteamInput::machine_typed)
+    }
+
+    /// The pending step's weigh gave it a time: the seconds the person set
+    /// before it are over for good.
+    pub fn steam_weigh_timed(&mut self) -> bool {
+        self.change_pending_steam(SteamInput::weigh_timed)
+    }
+
+    /// Each step keeps its own: the others' stay as they are.
+    fn change_pending_steam(&mut self, change: impl FnOnce(&mut SteamInput)) -> bool {
+        self.match_flow(MachineSession::Steam)
+            .is_some_and(|i| self.steps[i].steam_input.change(change))
+    }
+
+    /// The scale holds `milk_g` of milk, or its jug was lifted off (`None`).
+    pub fn steam_scale_holds(&mut self, milk_g: Option<f32>) -> bool {
+        let mut saved = false;
+        for s in &mut self.steps {
+            saved |= s.steam_input.change(|input| input.scale_holds(milk_g));
+        }
+        saved
+    }
+
+    /// What the pending Steam step's steam runs to, as it begins: on a DE1
+    /// set to `set_s` from `source`, for `weighed_g` of milk.
+    #[must_use]
+    pub fn steam_begins(
+        &self,
+        set_s: Option<f32>,
+        source: Option<SteamTimeSource>,
+        weighed_g: Option<f32>,
+    ) -> Option<SteamRan> {
+        let i = self.match_flow(MachineSession::Steam)?;
+        let StepKind::Steam(step) = &self.doc.steps[i].kind else {
+            return None;
+        };
+        Some(SteamRan {
+            target_g: self.steam_milk_g(i, step),
+            weighed_g,
+            set_s,
+            source,
+            milk: step.milk.clone(),
+            finish_c: step.milk_g.map(|_| step.finish_or_default_c()),
+            vessel_id: step.vessel_id.clone(),
+        })
+    }
+
+    /// This cup goes on from `old`, the same recipe armed or parked and armed
+    /// again: what the person set its Steam steps to stays, with the milk
+    /// weighed since, on each step that still takes it.
+    pub fn keep_steam_inputs(&mut self, old: &Self) {
+        if old.doc.id != self.doc.id || !matches!(old.phase, RunPhase::Armed | RunPhase::Parked) {
+            return;
+        }
+        for (step, run) in self.doc.steps.iter().zip(&mut self.steps) {
+            let was = old.doc.steps.iter().position(|s| s.id == step.id);
+            if let StepKind::Steam(s) = &step.kind
+                && let Some(kept) = was.and_then(|i| old.steps[i].steam_input.armed_again(s))
+            {
+                run.steam_input = kept;
+            }
+        }
     }
 
     /// The Shot step the next shot would count for (§3.9): the step whose
@@ -1493,6 +1625,7 @@ impl RecipeRun {
         s.ran_s = None;
         s.weighed_g = None;
         s.finish_measured_c = None;
+        s.steam_ran = None;
         let id = self.step_id(i);
         if self.arm.cup.poured.remove(&id).is_some() {
             self.resolve();
@@ -2285,6 +2418,7 @@ impl RecipeRun {
         s.ran_s = flow.ran_s;
         s.weighed_g = flow.weighed_g;
         s.finish_measured_c = flow.finish_measured_c;
+        s.steam_ran.clone_from(&flow.steam_ran);
         s.held = None;
         self.last_progress_mono = now.mono_ms;
         // A counted flow is no Undo target any more, even once its hold
@@ -2638,7 +2772,9 @@ impl RecipeRun {
                 };
             }
             let last_run = self.last_run.take();
-            *self = Self::arm(self.doc.clone(), arm, new_run_id(), now);
+            let mut next = Self::arm(self.doc.clone(), arm, new_run_id(), now);
+            next.keep_steam_inputs(self);
+            *self = next;
             self.last_run = last_run;
             self.carry_weights(weights);
         }
@@ -2702,17 +2838,21 @@ impl RecipeRun {
                         shot_id: run.flow_id.clone(),
                         previous_profile: run.previous_profile,
                     },
-                    StepKind::Steam(_) => PartDetail::Steam {
-                        target_g: None,
-                        weighed_g: run.weighed_g,
-                        set_s: None,
-                        ran_s: run.ran_s,
-                        time_source: None,
-                        milk: None,
-                        finish_c: None,
-                        finish_measured_c: run.finish_measured_c,
-                        vessel_id: None,
-                    },
+                    StepKind::Steam(_) => {
+                        // As its steam began, whatever the step asks for now.
+                        let steamed = run.steam_ran.clone().unwrap_or_default();
+                        PartDetail::Steam {
+                            target_g: steamed.target_g,
+                            weighed_g: run.weighed_g,
+                            set_s: steamed.set_s,
+                            ran_s: run.ran_s,
+                            time_source: steamed.source.map(|s| s.tag().to_owned()),
+                            milk: steamed.milk,
+                            finish_c: steamed.finish_c,
+                            finish_measured_c: run.finish_measured_c,
+                            vessel_id: steamed.vessel_id,
+                        }
+                    }
                     StepKind::Water(_) => PartDetail::Water {
                         asked_g: resolved.water_g,
                         basis: None,

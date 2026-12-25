@@ -587,6 +587,7 @@ mod tests {
                     ran_s: Some(30.0),
                     weighed_g: Some(36.0),
                     finish_measured_c: None,
+                    steam_ran: None,
                     previous_profile: false,
                     started_ms: at.wall_ms,
                 };
