@@ -21,6 +21,7 @@ use rusqlite::types::Value as Sql;
 use rusqlite::{OptionalExtension, Transaction, params_from_iter};
 use serde_json::Value;
 
+use super::bags::{self, BagMoves, SetBags};
 use super::error::{Fail, Result, StoreError};
 use super::faults::Faults;
 use super::{Role, Store, TxState, change_set};
@@ -41,12 +42,14 @@ pub struct Duplicate {
 }
 
 /// What a write did.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Written {
     /// The change notice.
     pub change: ChangeSet,
     /// Pulled rows skipped as duplicates.
     pub duplicates: Vec<Duplicate>,
+    /// What it did to the bags (X70); empty for rows that leave them alone.
+    pub bags: BagMoves,
 }
 
 /// One client write, for [`Store::apply`].
@@ -54,6 +57,20 @@ pub struct Written {
 pub enum Write {
     /// [`Store::upsert`].
     Upsert(Vec<RowIn>),
+    /// [`Store::restore_batch`]: rows that replace what is here whole, and
+    /// leave the bags alone.
+    Restore(Vec<RowIn>),
+    /// [`Store::add_debit`].
+    AddDebit {
+        /// The shot.
+        shot_id: String,
+        /// Its bag, if it names one.
+        bean_id: Option<String>,
+        /// The coffee it used.
+        dose_g: Option<f32>,
+    },
+    /// [`Store::set_bags`].
+    SetBags(SetBags),
     /// Backup run records merge before their shot rows.
     MergeRuns(Vec<String>),
     /// [`Store::detach_from_run`].
@@ -81,7 +98,7 @@ pub enum Write {
 }
 
 /// What [`Store::apply`] did with a client's write (M11).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Applied {
     /// Applied now, with `rpc_applied` moved to its seq in the same
     /// transaction.
@@ -333,6 +350,7 @@ pub(super) fn upsert_with_active(
     let mut out = Outcome::default();
     let mut owners = None;
     let mut linked = BTreeSet::new();
+    let own_debits = bags::owns_debits(tx, st)?;
     for (i, row) in rows.iter().enumerate() {
         let mut value: Value = serde_json::from_str(&row.row_json)
             .map_err(|e| StoreError::Refused(format!("row {i}: not JSON: {e}")))?;
@@ -351,15 +369,12 @@ pub(super) fn upsert_with_active(
             })
             .optional()?;
         let stored = existing.as_ref().map(|e| e.row_json.as_str());
+        let take = st.bags.take_of(&id, &mut value)?;
         let relinked = super::run::relink(tx, &mut value, stored, &mut owners)?;
-        let row_json = if super::run::guard_shot_ref(tx, &mut value)?
+        let mut edited = super::run::guard_shot_ref(tx, &mut value)?
             || super::recipe_capture::clear_local_detach(tx, &mut value)?
             || relinked
-        {
-            std::borrow::Cow::Owned(value.to_string())
-        } else {
-            std::borrow::Cow::Borrowed(row.row_json.as_str())
-        };
+            || take.stripped;
         super::recipe_capture::guard_active_row(active, &value)?;
         let derived =
             derive_value(&value).map_err(|e| StoreError::Refused(format!("row {i}: {e}")))?;
@@ -388,6 +403,15 @@ pub(super) fn upsert_with_active(
                 continue;
             }
         }
+        if own_debits {
+            let held = existing.as_ref().is_some_and(|e| e.held);
+            edited |= bags::settle_row(tx, st, &id, &mut value, stored, held, take.take)?;
+        }
+        let row_json = if edited {
+            std::borrow::Cow::Owned(value.to_string())
+        } else {
+            std::borrow::Cow::Borrowed(row.row_json.as_str())
+        };
         // A held row that is written again exists again: its hold ends here,
         // or the release would delete it with its details (REVIEW-442 B1).
         // So a held row is never "unchanged". The derive rewrite keeps its
@@ -469,6 +493,38 @@ pub(super) fn upsert_with_active(
     Ok(out)
 }
 
+/// [`upsert_in`] for rows that replace what is here whole and leave the bags
+/// alone: a restore, a copy of another file's rows. Their `bagDebit` stands.
+pub(crate) fn upsert_whole_in(
+    tx: &Transaction<'_>,
+    st: &mut TxState,
+    faults: &Faults,
+    rows: &[RowIn],
+) -> std::result::Result<Outcome, Fail> {
+    let before = std::mem::replace(&mut st.bags.whole, true);
+    let out = upsert_in(tx, st, faults, rows);
+    st.bags.whole = before;
+    out
+}
+
+/// A restore's rows. A backup row is never a pulled duplicate: skipping it
+/// would leave the wipe to remove the local row too (REVIEW-442 note 5).
+pub(crate) fn restore_in(
+    tx: &Transaction<'_>,
+    st: &mut TxState,
+    faults: &Faults,
+    rows: &[RowIn],
+) -> std::result::Result<Outcome, Fail> {
+    let rows: Vec<RowIn> = rows
+        .iter()
+        .map(|r| RowIn {
+            pulled: false,
+            ..r.clone()
+        })
+        .collect();
+    upsert_whole_in(tx, st, faults, &rows)
+}
+
 /// The delete body: each named row's children, then the row (M10).
 /// While an export walk is open, a row of its set isn't removed but held
 /// (`hold_delete = 1`): hidden everywhere, and removed once no walk needs it
@@ -482,6 +538,7 @@ pub(crate) fn delete_in(
 ) -> std::result::Result<Outcome, Fail> {
     super::recipe_capture::guard_active_delete(tx, ids)?;
     let mut out = Outcome::default();
+    let own_debits = bags::owns_debits(tx, st)?;
     for id in ids {
         let found: Option<(i64, String, bool)> = tx
             .prepare_cached("SELECT rid, row_json, hold_delete FROM shot WHERE id = ?1")?
@@ -490,9 +547,15 @@ pub(crate) fn delete_in(
             })
             .optional()?;
         let Some((rid, row_json, held)) = found else {
+            if own_debits {
+                bags::mark_deleted(tx, id)?;
+            }
             continue;
         };
         faults.hit("delete.row")?;
+        if own_debits {
+            bags::leave_receipt(tx, id, &row_json)?;
+        }
         let in_walk = walking
             && tx
                 .prepare_cached("SELECT 1 FROM temp.walk_set WHERE rid = ?1 LIMIT 1")?
@@ -600,6 +663,19 @@ fn write_in(
 ) -> std::result::Result<Outcome, Fail> {
     match write {
         Write::Upsert(rows) => upsert_in(tx, st, faults, rows),
+        Write::Restore(rows) => restore_in(tx, st, faults, rows),
+        Write::AddDebit {
+            shot_id,
+            bean_id,
+            dose_g,
+        } => {
+            bags::add_debit_in(tx, st, shot_id, bean_id.as_deref(), *dose_g)?;
+            Ok(Outcome::default())
+        }
+        Write::SetBags(set) => {
+            bags::set_bags_in(tx, st, set)?;
+            Ok(Outcome::default())
+        }
         Write::MergeRuns(records) => {
             super::run::merge_runs_in(tx, st, faults, records).map(|(_, out)| out)
         }
@@ -607,7 +683,9 @@ fn write_in(
         Write::ReattachToRun { run_id, shot_id } => {
             super::run::reattach_in(tx, st, faults, run_id, shot_id, rpc.2)
         }
-        Write::RecipeCapture(c) => super::recipe_capture::capture_in(tx, st, faults, c, Some(rpc)),
+        Write::RecipeCapture(c) => {
+            super::recipe_capture::capture_in(tx, st, faults, c, Some(rpc), false)
+        }
         Write::Delete(ids) => delete_in(tx, st, faults, ids, walking),
         Write::SetLive(live) => Ok(Outcome {
             kinds: set_live_in(tx, st, live)?,
@@ -649,6 +727,7 @@ impl Outcome {
         Written {
             change: change_set(st, self.upserted, self.deleted, self.kinds),
             duplicates: self.duplicates,
+            bags: st.bags.moves(),
         }
     }
 }
@@ -708,11 +787,13 @@ impl Store {
     /// Seqs start at 1. `at_ms` is when, for [`Store::prune_tabs`].
     ///
     /// # Errors
-    /// As the write's own call.
+    /// As the write's own call. After [`StoreError::BagsNotReady`], as after
+    /// any other error, the seq isn't consumed: the client sends the same
+    /// write again.
     pub fn apply(&mut self, tab: &str, seq: u64, at_ms: i64, write: &Write) -> Result<Applied> {
         let seq_i =
             i64::try_from(seq).map_err(|_| StoreError::Refused("seq out of range".into()))?;
-        if let Write::Upsert(rows) = write {
+        if let Write::Upsert(rows) | Write::Restore(rows) = write {
             self.note_written(rows);
         }
         let walking = self.walks.any();
@@ -734,7 +815,7 @@ impl Store {
             // its seq consumed, so the tab's later writes don't wait on it
             // forever (REVIEW-439 note 7).
             tx.execute_batch("SAVEPOINT apply_body")?;
-            let (seq_before, dirty_before) = (st.seq, st.dirty);
+            let before = st.mark();
             let result = match write_in(tx, st, f, write, walking, (tab, seq, at_ms)) {
                 Ok(out) => {
                     tx.execute_batch("RELEASE apply_body")?;
@@ -742,8 +823,7 @@ impl Store {
                 }
                 Err(Fail::Store(StoreError::Refused(reason))) => {
                     tx.execute_batch("ROLLBACK TO apply_body; RELEASE apply_body")?;
-                    st.seq = seq_before;
-                    st.dirty = dirty_before;
+                    st.rewind(before);
                     Err(Applied::Refused { reason })
                 }
                 Err(other) => return Err(other),
