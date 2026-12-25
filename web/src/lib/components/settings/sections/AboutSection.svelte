@@ -160,6 +160,22 @@
 				</a>
 			</div>
 		</div>
+		<div class="st-row">
+			<div class="st-row-text">
+				<div class="st-row-title">Open-Meteo</div>
+				<div class="st-row-sub">Weather on the screensaver. Data under CC BY 4.0.</div>
+			</div>
+			<div class="st-row-control">
+				<a
+					class="st-btn st-btn-secondary"
+					href="https://open-meteo.com"
+					target="_blank"
+					rel="noreferrer noopener"
+				>
+					<ArrowSquareOutIcon aria-hidden="true" /><span>Visit</span>
+				</a>
+			</div>
+		</div>
 	</div>
 </div>
 
