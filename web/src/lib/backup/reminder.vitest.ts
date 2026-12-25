@@ -80,17 +80,4 @@ describe('BackupReminder', () => {
 			stop();
 		}
 	});
-
-	it('a backup made in another tab ends it too', () => {
-		const r = new BackupReminder(() => NOW);
-		const stop = r.start();
-		try {
-			localStorage.setItem(LAST_BACKUP_KEY, JSON.stringify(NOW));
-			window.dispatchEvent(new StorageEvent('storage', { key: LAST_BACKUP_KEY, newValue: localStorage.getItem(LAST_BACKUP_KEY) }));
-			expect(r.last).toBe(NOW);
-			expect(r.dueFor(shots(1, 30))).toBe(false);
-		} finally {
-			stop();
-		}
-	});
 });

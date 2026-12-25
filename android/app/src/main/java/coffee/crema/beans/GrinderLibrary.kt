@@ -41,7 +41,6 @@ import coffee.crema.core.matchGrindersJson
 import coffee.crema.core.mergeGrinderEditJson
 import coffee.crema.core.mergeBeanEditJson
 import coffee.crema.core.migrateGrinderLibraryJson
-import coffee.crema.core.resolveBagSelectionJson
 import coffee.crema.core.resolveGrinderSwitchJson
 import coffee.crema.core.restoreGrinderJson
 import coffee.crema.core.saveBagGrindJson
@@ -376,10 +375,10 @@ fun bagGrindsToFix(
     core: (String) -> String = ::bagGrindsToFixJson,
 ): List<String> = grinderJson.decodeFromString(ListSerializer(String.serializer()), core(grinderJson.encodeToString(Bean.serializer(), bean)))
 
-/** Selecting a bag, resolved into one change and its one Undo (review F6). */
+/** Selecting a bag, resolved into one change and its one Undo (review F6). [core] is the running core's, which knows its recipe. */
 fun resolveBagSelection(
     input: BagSelectInput,
-    core: (String) -> String = ::resolveBagSelectionJson,
+    core: (String) -> String,
 ): BagSelection = grinderJson.decodeFromString(BagSelection.serializer(), core(grinderJson.encodeToString(BagSelectInput.serializer(), input)))
 
 /**

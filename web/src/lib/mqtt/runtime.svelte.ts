@@ -12,9 +12,9 @@
  * Assistant sees Crema online and the DE1 disconnected.
  *
  * The id is this tab's own: from the DE1 this tab's Bluetooth link is
- * connected to, never from storage other tabs share. Settings changed in
- * any tab apply here at once, and while they are being applied (a
- * remembered password unwrapping) every command is refused.
+ * connected to, never from what's stored. Changed settings apply at once,
+ * and while they are being applied (a remembered password unwrapping) every
+ * command is refused.
  */
 import { MmrRegister, type MqttCompletedShot, type MqttLastShot, type MqttMachine } from '#lib/core/crema-core.js';
 import { mqttMachineId } from '#lib/wasm/de1_wasm.js';

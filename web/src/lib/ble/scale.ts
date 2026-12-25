@@ -426,6 +426,7 @@ export class ScaleManager {
 		this.device = device;
 		const name = this.#slot.name;
 		device.setReconnectTimeline(name);
+		device.setConnectRole(this.role === 'dose' ? 'accessory' : 'cup-scale');
 		// Each callback counts only while this is still the current device: a
 		// replaced device's late events must not touch the new link (the same
 		// rule as the DE1 manager; `disconnect` reports its own teardown).
