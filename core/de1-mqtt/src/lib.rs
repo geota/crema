@@ -17,6 +17,7 @@
 //!   commands switch.
 //! - [`mqtt_link_constants`] and [`mqtt_retry_delay_s`]: the limits,
 //!   timings and refusals both shells' links keep to.
+//! - [`mqtt_client_id`] and [`mqtt_after_drop`]: one publisher per DE1.
 //!
 //! Each has a `_json` twin for the FFI and wasm bridges.
 
@@ -38,8 +39,9 @@ pub use discovery::{
     ha_status_topic,
 };
 pub use link::{
-    BUSY, COMMANDS_OFF, CONNECT_TIMEOUT_S, FIRST_RETRY_S, ID_POLL_MS, KEEP_ALIVE_S, MAX_PACKET,
-    MAX_RETRY_S, MqttLinkConstants, mqtt_link_constants, mqtt_retry_delay_s,
+    ANOTHER_PUBLISHES, ANOTHER_PUBLISHES_HINT, BUSY, COMMANDS_OFF, CONNECT_TIMEOUT_S,
+    FIRST_RETRY_S, ID_POLL_MS, KEEP_ALIVE_S, MAX_PACKET, MAX_RETRY_S, MqttLinkConstants,
+    SESSION_TAKEN_OVER, mqtt_after_drop, mqtt_client_id, mqtt_link_constants, mqtt_retry_delay_s,
 };
 pub use password::{
     PASSWORD_ALPHABET, PASSWORD_CHARS, USERNAME_ANDROID, USERNAME_WEB, format_broker_password,

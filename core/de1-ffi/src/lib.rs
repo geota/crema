@@ -8061,6 +8061,26 @@ pub fn mqtt_retry_delay_s(attempt: u32) -> u32 {
     de1_mqtt::mqtt_retry_delay_s(attempt)
 }
 
+/// The client id every Crema connects to the broker with for this DE1. See
+/// [`de1_mqtt::mqtt_client_id`].
+///
+/// # Errors
+///
+/// When the machine id isn't valid.
+#[uniffi::export]
+pub fn mqtt_client_id(machine_id: String) -> Result<String, CremaError> {
+    de1_mqtt::mqtt_client_id(&machine_id).map_err(CremaError::from)
+}
+
+/// Seconds before the next MQTT connect after a session dropped, or `None` to
+/// wait for the DE1: another Crema publishes it. See
+/// [`de1_mqtt::mqtt_after_drop`].
+#[uniffi::export]
+#[must_use]
+pub fn mqtt_after_drop(reason: Option<u8>, has_de1: bool, attempt: u32) -> Option<u32> {
+    de1_mqtt::mqtt_after_drop(reason, has_de1, attempt)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
