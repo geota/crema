@@ -52,34 +52,6 @@ function logBrew(prefill: Record<string, unknown>): AnyShot {
 }
 
 describe('Log brew', () => {
-	it('saves nothing while a recipe lease fences the library, and once after it (#1063 review 3)', async () => {
-		const library = getBeanStore();
-		library.upsertBean({ ...blankBean('bean:a'), name: 'A', bagSize: 250, remaining: 100 });
-		const { enterLocalRecipeWriter } = await import('#lib/history-db/recipe-capture.js');
-		const saved = vi.fn<(shot: AnyShot) => void>();
-		host = mount(WithAppContext, {
-			target: document.body,
-			props: { app: null, component: LogBrewDialog, props: { onClose: () => {}, onSaved: saved, prefill: { method: 'pourover', dose: 15, beanId: 'bean:a' } } }
-		});
-		flushSync();
-		const save = () => {
-			[...document.querySelectorAll<HTMLButtonElement>('button.bl-btn-primary')].at(-1)!.click();
-			flushSync();
-		};
-		const rows = () => p3RowsOf(getHistoryStore()).live.length;
-		const leave = enterLocalRecipeWriter();
-		try {
-			save();
-			expect(saved, 'the form stays open').not.toHaveBeenCalled();
-			expect(rows(), 'no row without its debit').toBe(0);
-			expect(library.getBean('bean:a')?.remaining).toBe(100);
-		} finally { leave(); }
-		save();
-		expect(saved).toHaveBeenCalledOnce();
-		expect(rows()).toBe(1);
-		expect(library.getBean('bean:a')?.remaining).toBe(85);
-	});
-
 	it('stamps the active grinder, as a shot does (REVIEW-FINAL S4)', () => {
 		const library = getBeanStore();
 		const ek43 = library.addGrinder('EK43')!;

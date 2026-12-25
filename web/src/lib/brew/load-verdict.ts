@@ -35,8 +35,7 @@ import { getBeanStore } from '#lib/bean/store.svelte.js';
 import { getProfileStore } from '#lib/profiles/index.js';
 import { toast } from '#lib/components/shared/toast.svelte.js';
 import { recipeBootGate } from './pick-gate';
-import { LIBRARY_HELD, recipeBootPick } from './recipe-picks';
-import { ordinaryLibraryWritable, whenRecipeChangesSaved } from '#lib/history-db/recipe-capture.js';
+import { recipeBootPick } from './recipe-picks';
 import { requestRecipeGrinder } from '#lib/grinder/apply.js';
 
 export { SaveOrigin };
@@ -133,16 +132,10 @@ export function pickSavedRecipe(id: string): void {
 /**
  * "Start from this shot" (#610) on the recipe boot: the plan's pick, before
  * any part of it is applied, so a refusal changes nothing. Whether to apply
- * the rest: once the recipe it left is saved, as the bag and the grinder are
- * the library's, and unless something else was picked meanwhile. The facade's
- * plan has its lock already.
+ * the rest. The facade's plan has its lock already.
  */
-export async function pickDialIn(plan: DialInPlan): Promise<boolean> {
+export function pickDialIn(plan: DialInPlan): boolean {
 	if (!bootedRecipeApp()) return true;
-	if ((plan.beanId || plan.grinderId) && !ordinaryLibraryWritable()) {
-		toast.info(LIBRARY_HELD);
-		return false;
-	}
 	const origin: PickOrigin = { kind: 'makeAgain' };
 	const { profileId, beanId } = plan;
 	const selection = getBrewSelectionStore();
@@ -153,12 +146,9 @@ export async function pickDialIn(plan: DialInPlan): Promise<boolean> {
 			? { target: PickTarget.Bag, id: beanId, origin }
 			: { target: PickTarget.Grinder, id: plan.grinderId ?? '', origin };
 	const name = (profileId ? profiles.get(profileId)?.name : beanId ? getBeanStore().getBean(beanId)?.name : null) ?? '';
-	const pick = recipeBootPick(request, name, () => {
+	return recipeBootPick(request, name, () => {
 		if (profileId) selection.pickProfile(profileId);
-	});
-	if (!pick) return false;
-	await whenRecipeChangesSaved();
-	return !profileId || (selection.recipeId === null && profiles.activeId === profileId);
+	}) === true;
 }
 
 /**

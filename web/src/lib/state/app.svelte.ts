@@ -1472,8 +1472,8 @@ export class CremaApp {
 		const capture = event.content.recipe_capture ?? null;
 		if (capture === null) {
 			const prepared = prepareOrdinaryShot(context, active);
-			void recipe.ordinaryLibraryEffect(() => commitShotCompletion(event, context, prepared))
-				.catch((e) => this.state.log(`Recipe shot not stored: ${describeError(e)}`));
+			try { commitShotCompletion(event, context, prepared); }
+			catch (e) { this.state.log(`Recipe shot not stored: ${describeError(e)}`); }
 			return;
 		}
 		recipe.completed(
@@ -2085,8 +2085,7 @@ export class CremaApp {
 						},
 						fireWebhook: (eventType, payload) => this.fireWebhook(eventType, payload),
 						mqttShot: (shot) => getMqttRuntime().noteShot(shot),
-						runtime: this.runtime,
-						ordinaryLibraryEffect: this.localRecipe ? (effect) => this.localRecipe!.ordinaryLibraryEffect(effect) : undefined
+						runtime: this.runtime
 					};
 					if (ordered) {
 						ordered.push({ event, context, active: getActiveShotStore().current });
