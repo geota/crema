@@ -4250,6 +4250,7 @@ class LibraryController internal constructor(
         val held = historyStore.holdsBags
         val here = s.beans.associate { it.id to it.weightSet() }
         val replaced = m.updatedBeans.map { it.weightSet().copy(from = here[it.id]) }
+        importReadWeightsForTest()
         val notSet = if (held && replaced.isNotEmpty()) bagNotSet(historyStore.setBags(replaced)) else null
         var skipped = emptyList<Bean>()
         editRows(
@@ -4579,6 +4580,10 @@ class LibraryController internal constructor(
     /** Test seam: imported bytes landed, before their refs are published under the lock. */
     @androidx.annotation.VisibleForTesting
     internal var importPhotosWrittenForTest: suspend () -> Unit = {}
+
+    /** Test seam: an import has read the bags' weights and is about to set those it replaces. */
+    @androidx.annotation.VisibleForTesting
+    internal var importReadWeightsForTest: () -> Unit = {}
 
     /**
      * Store a captured / picked bag photo for [beanId]: read the [uri]'s bytes,
