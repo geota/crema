@@ -544,6 +544,30 @@ internal class RecipeRunController(
         true
     }
 
+    /**
+     * Decide the pick [request] and end the run it leaves (`commit_pick`,
+     * X69). Allowed, the caller makes the selection next, in the same turn.
+     * Main thread; it waits for nothing.
+     */
+    internal fun commitPick(request: coffee.crema.core.PickRequest): PickAnswer {
+        if (!ready()) {
+            // No route takes what ending a run changes: only a pick that ends none goes.
+            val verdict = pickVerdict(request, bridge::pickJson)
+            val ends = (verdict as? coffee.crema.core.PickVerdict.Allowed)?.content?.runEffect is coffee.crema.core.RunEffect.Ended
+            return if (ends) PickAnswer.Refused(HUB_RECIPE_BUSY) else pickAnswer(verdict)
+        }
+        return try {
+            val result = library.commitPick(pickRequestJson(request), mono(), wallClock())
+            applyResult(result)
+            pickAnswer(result)
+        } catch (e: Exception) {
+            log("Pick failed: ${e.message}")
+            PickAnswer.Refused(HUB_RECIPE_BUSY)
+        } finally {
+            refresh()
+        }
+    }
+
     /** A cup change on an attributed run is checkpointed with the run, so a restart resumes both. */
     fun checkpointSoon() {
         if (!ready() || !bridge.recipeAttributedActive()) return
@@ -631,15 +655,6 @@ internal class RecipeRunController(
     private var pumpJob: Job? = null
     private var lastFedWeight: Float? = null
 
-    /** An armed run whose recipe was left for another pick (#1226). The core
-     *  keeps it until the next arm replaces it, so its pour must not start it. */
-    @Volatile private var leftRunId: String? = null
-
-    /** [runId]'s armed run is left for another pick; null: none is. */
-    fun leaveArmed(runId: String?) { leftRunId = runId }
-
-    /** [view] is the armed run [leaveArmed] left. */
-    fun hasLeft(view: RecipeRunView): Boolean = view.phase == RunPhase.Armed && view.runId == leftRunId
     /** Readings over the pour threshold fed in a row while armed. */
     private var armedOverFed = 0
 
@@ -677,7 +692,7 @@ internal class RecipeRunController(
         // both, changing nothing (#1064). Neither waits for a save (X66).
         if (!ready()) return false
         val mono = mono()
-        val reading = pendingReading.getAndSet(null)?.takeIf { !hasLeft(view) && step.group == StepGroup.Hand && it.role == weighsOn(view) }
+        val reading = pendingReading.getAndSet(null)?.takeIf { step.group == StepGroup.Hand && it.role == weighsOn(view) }
         val input = when {
             reading != null && wantsReading(view, reading) -> buildJsonObject {
                 put("kind", "reading")

@@ -805,6 +805,15 @@ class MainViewModel @JvmOverloads constructor(
                 .onFailure { appendLog("Flow calibration save failed: ${it.message}") }
         },
         setActiveProfile = { setActiveProfile(it) },
+        loadSaved = { id, load ->
+            // A save of the profile Brew has already is an edit, not a pick.
+            if (recipePicks.decides && id != effectiveState().activeProfileId) {
+                recipePicks.tryPick(profileRequest(coffee.crema.core.PickTarget.Profile, id, coffee.crema.core.PickOrigin.SaveAsNew), profileName(id), load)
+            } else {
+                load()
+                null
+            }
+        },
         pushActiveProfile = { session.pushStopTargets(effectiveState()) },
         cupSaved = { saved -> session.cupSaved(saved) },
         resolvedCupNow = { session.resolvedCupNow() },
@@ -1098,7 +1107,6 @@ class MainViewModel @JvmOverloads constructor(
     /** This device's picks on the recipe boot, through the core's gate (§3.4). */
     private val recipePicks: RecipePicks by lazy {
         RecipePicks(
-            scope = viewModelScope,
             ask = bridge::pickJson,
             state = { _ui.value },
             run = recipeRun,
@@ -1412,7 +1420,10 @@ class MainViewModel @JvmOverloads constructor(
         override fun applyTareDoseScale() = scaleController.applyTareDoseScale()
         override fun applyHotWaterDose(dose: coffee.crema.core.HotWaterDose) = machineConfig.applyHotWaterDose(dose)
         override fun showConfig(cmd: MachineCommand.Config) = machineConfig.showConfig(cmd)
-        override fun commitConfig(cmd: MachineCommand.Config, relayed: Boolean) = machineConfig.commitConfig(cmd, relayed)
+        override fun commitConfig(cmd: MachineCommand.Config, relayed: Boolean) = machineConfig.commitConfig(cmd, relayed).also {
+            // A peer's profile is what Brew shows here too, over a recipe (X69).
+            if (relayed && cmd is MachineCommand.SetActiveProfile) leaveManualFor(cmd.id)
+        }
         override fun hasProfile(id: String): Boolean = library.hasProfile(id)
         override fun hasBean(id: String): Boolean = _ui.value.beans.any { it.id == id }
         override fun liveGrinder(id: String): coffee.crema.core.Grinder? = _ui.value.liveGrinders.firstOrNull { it.id == id }
@@ -1424,10 +1435,14 @@ class MainViewModel @JvmOverloads constructor(
         // Someone is using Crema on a mirror: that's presence at the machine.
         override fun notePeerActivity() = presence.idleActivity(coffee.crema.core.IdleActivity.Mirror)
         override fun configReady(): Boolean = settings.loaded
-        // A remote's profile pick while this hub runs a shot or a guided
-        // brew (brew-modes §4): the lock's note, else null.
-        // A peer's profile pick asks the same verdict as a local load (#650).
-        override fun profilePickLock(): String? = _ui.value.profileLoadVerdict().takeUnless { it.load }?.message
+        // On the recipe boot the core decides, and ends an armed recipe (X69);
+        // else a peer's pick asks the same verdict as a local load (#650).
+        override fun leaveForProfilePick(id: String, remote: String): String? =
+            if (recipePicks.decides) {
+                recipePicks.refusalOrLeave(profileRequest(coffee.crema.core.PickTarget.Profile, id, coffee.crema.core.PickOrigin.Relay(remote)))
+            } else {
+                _ui.value.profileLoadVerdict().takeUnless { it.load }?.message
+            }
         // As the other library writers say while a recipe capture holds the library.
         override fun libraryHeld(): String? =
             RECIPE_HOLDS_LIBRARY.takeIf { _ui.recipeLibraryBlocked }
@@ -3072,11 +3087,12 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     /**
-     * A profile picked in Brew's picker (brew-modes §2): the only profile
-     * change that leaves Manual. Once the profile took (on a remote, once the
-     * hub took it), the core's pick clears the recipe; a refusal leaves Manual
-     * as it was. Every other profile change (a bag's linked profile, the
-     * Profiles page, Quick Controls, a peer) only updates the stored profile
+     * A profile picked in Brew's picker (brew-modes §2): with a peer's pick
+     * (X69), the only profile change that leaves Manual. Once the profile
+     * took (on a remote, once the hub took it), the core's pick clears the
+     * recipe; a refusal leaves Manual as it was. Every other profile change (a
+     * bag's linked profile, the Profiles page, Quick Controls) only updates
+     * the stored profile
      * and leaves Manual on, as web does (#531) and as follow_hub_profile does.
      */
     fun pickProfile(id: String) {
@@ -3085,10 +3101,12 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     private fun pickProfileAs(target: coffee.crema.core.PickTarget, id: String, origin: coffee.crema.core.PickOrigin, make: () -> Unit): Boolean =
-        recipePicks.pick(
-            coffee.crema.core.PickRequest(target = target, id = id, origin = origin),
-            _ui.value.profiles.firstOrNull { it.id == id }?.name.orEmpty(), make,
-        )
+        recipePicks.pick(profileRequest(target, id, origin), profileName(id), make)
+
+    private fun profileRequest(target: coffee.crema.core.PickTarget, id: String, origin: coffee.crema.core.PickOrigin) =
+        coffee.crema.core.PickRequest(target = target, id = id, origin = origin)
+
+    private fun profileName(id: String): String = _ui.value.profiles.firstOrNull { it.id == id }?.name.orEmpty()
 
     /** A profile pick took: store the core's pick, which clears the recipe. */
     private fun leaveManualFor(profileId: String) {
@@ -3176,7 +3194,6 @@ class MainViewModel @JvmOverloads constructor(
         if (!_ui.value.recipeRun.onRecipes) return RecipePick.refused("$hub can’t take a recipe from a remote")
         hubPickRefusal(
             id, remote, hub, guided.recipes.libraryRows,
-            locked = _ui.value.runningLock()?.takeIf { it.recipesLocked }?.note,
             pick = bridge::relayRecipePickJson,
         )?.let { return RecipePick.refused(it) }
         return askedByRemote { tell ->
@@ -4341,8 +4358,11 @@ class MainViewModel @JvmOverloads constructor(
         val shot = library.findShot(id) ?: return
         val stamp = java.text.SimpleDateFormat("MMM d", java.util.Locale.getDefault())
             .format(java.util.Date(shot.completedAtMs))
-        val plan = dialInPlan(shot.dialInShot(stamp), st.dialInContext())
-        applyDialInPlan(plan, object : DialInSteps {
+        // On the recipe boot the core's gate decides instead of the lock.
+        val gated = recipePicks.decides
+        val context = if (gated) st.dialInContext(coffee.crema.core.BrewPickLockInput(shotRunning = false, guidedBrewRunning = false)) else st.dialInContext()
+        val plan = dialInPlan(shot.dialInShot(stamp), context)
+        val steps = object : DialInSteps {
             override fun activateBean(id: String) { setActiveBean(id) }
             override fun activateGrinder(id: String) { setActiveGrinder(id) }
             override fun loadProfile(id: String) { setActiveProfile(id) }
@@ -4369,7 +4389,19 @@ class MainViewModel @JvmOverloads constructor(
                 overrides.preinf?.let { setCupValue(coffee.crema.core.CupField.Preinf, it.toDouble()) }
             }
             override fun notify(message: String) { notifyUser(message) }
-        })
+        }
+        if (!gated || !plan.apply) return applyDialInPlan(plan, steps)
+        if (plan.beanId != null || plan.grinderId != null) machineActions.libraryHeld()?.let { return notifyUser(it) }
+        // One pick for the whole plan, before any part of it: refused, nothing changes.
+        val profile = plan.profileId
+        val bag = plan.beanId
+        val origin = coffee.crema.core.PickOrigin.MakeAgain
+        val request = when {
+            profile != null -> profileRequest(coffee.crema.core.PickTarget.Profile, profile, origin)
+            bag != null -> bagRequest(bag, origin)
+            else -> coffee.crema.core.PickRequest(target = coffee.crema.core.PickTarget.Grinder, id = plan.grinderId.orEmpty(), origin = origin)
+        }
+        recipePicks.pick(request, profile?.let(::profileName).orEmpty()) { applyDialInPlan(plan, steps) }
     }
 
     /** Apply a Quick-Controls brew override (dose/yield/brew-temp). Transient —
@@ -5535,12 +5567,18 @@ class MainViewModel @JvmOverloads constructor(
         // Another bag is a pick, which the gate decides (§3.4); none is not.
         val st = effectiveState()
         if (id == null || id == st.activeBeanId || !recipePicks.decides) return selectBean(id)
+        // Asked first: a pick refused afterwards would have ended a recipe for nothing.
+        machineActions.libraryHeld()?.let { return notifyUser(it) }
+        recipePicks.pick(bagRequest(id, coffee.crema.core.PickOrigin.Picker), st.beans.firstOrNull { it.id == id }?.name.orEmpty()) { selectBean(id) }
+    }
+
+    private fun bagRequest(id: String, origin: coffee.crema.core.PickOrigin): coffee.crema.core.PickRequest {
+        val st = effectiveState()
         fun linked(bag: String?) = st.beans.firstOrNull { it.id == bag }?.linkedProfileId
-        val request = coffee.crema.core.PickRequest(
-            target = coffee.crema.core.PickTarget.Bag, id = id, origin = coffee.crema.core.PickOrigin.Picker,
+        return coffee.crema.core.PickRequest(
+            target = coffee.crema.core.PickTarget.Bag, id = id, origin = origin,
             bagChangesProfile = linked(id) != linked(st.activeBeanId),
         )
-        recipePicks.pick(request, st.beans.firstOrNull { it.id == id }?.name.orEmpty()) { selectBean(id) }
     }
 
     private fun selectBean(id: String?) {
