@@ -1686,12 +1686,8 @@ class LibraryController internal constructor(
             historyStore.put(madeHere.filter { it.id !in present })
             // A row memory held that the load brought back as another version (a snapshot or
             // the old copy after a mid-session loss): memory's is the newer, as the view's was
-            // (REVIEW-470 B2). The summary isn't compared, and the write keeps the stored one.
-            val loadedById = now.associateBy { it.id }
-            newer = if (merge) session.filter { m ->
-                m.id in present && m.id !in unwritten && loadedById[m.id]?.let { it != m.copy(summary = it.summary) } == true
-            } else emptyList()
-            historyStore.put(newer)
+            // (REVIEW-470 B2).
+            newer = if (merge) historyStore.keepNewer(session) else emptyList()
             val drop = made.map { it.id }.filterNot { it in keep }
             historyStore.drop(drop)
             historyStore.unstage(drop)
