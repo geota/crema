@@ -1,4 +1,6 @@
-- **A shot after a hand brew keeps its own dose** — in a recipe with both, the
-  coffee weighed for the hand brew no longer counts for the shot, also when hot
-  water comes before the brew. The shot step shows the target it runs to, and
-  hot water set as × the shot pours the right amount (#1362).
+- **Hot water "× the shot" follows the shot you pulled** — with no cup scale, a
+  recipe's hot water and its history now use the grams the shot was stopped at.
+  A dose, a used-up weigh or the next shot's profile no longer changes them
+  afterwards (#1362).
+- **A shot after a hand brew keeps its own dose** — the coffee weighed for the
+  hand brew no longer counts for the shot, in any order of steps (#1362).
