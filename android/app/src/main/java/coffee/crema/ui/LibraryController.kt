@@ -4250,6 +4250,7 @@ class LibraryController internal constructor(
         val held = historyStore.holdsBags
         val here = s.beans.associate { it.id to it.weightSet() }
         val replaced = m.updatedBeans.map { it.weightSet().copy(from = here[it.id]) }
+        importReadWeightsForTest()
         val notSet = if (held && replaced.isNotEmpty()) bagNotSet(historyStore.setBags(replaced)) else null
         var skipped = emptyList<Bean>()
         editRows(
@@ -4579,6 +4580,10 @@ class LibraryController internal constructor(
     /** Test seam: imported bytes landed, before their refs are published under the lock. */
     @androidx.annotation.VisibleForTesting
     internal var importPhotosWrittenForTest: suspend () -> Unit = {}
+
+    /** Test seam: an import has read the bags' weights and is about to set those it replaces. */
+    @androidx.annotation.VisibleForTesting
+    internal var importReadWeightsForTest: () -> Unit = {}
 
     /**
      * Store a captured / picked bag photo for [beanId]: read the [uri]'s bytes,
@@ -6054,7 +6059,7 @@ class LibraryController internal constructor(
         val unchanged = coffee.crema.history.ShotSaveResult.Unchanged
         val refusal = coffee.crema.history.ShotSaveResult.Refused
         if (draft.shotId != id) return unchanged
-        if (draft.dateRefused) return refusal
+        if (draft.dateRefused || draft.tdsRefused) return refusal
         val shot = findShot(id) ?: return unchanged
         draft.conflicts(shot).takeIf { it.isNotEmpty() }?.let { return coffee.crema.history.ShotSaveResult.Conflict(it, shot) }
         val s = uiState()
@@ -6086,8 +6091,8 @@ class LibraryController internal constructor(
         val effects = coffee.crema.history.ShotEditEffects.between(shot, target)
         val decent = coffee.crema.history.decentResend(shot, target)
         // The marks before the row changes (saveMarkedEdit), once each.
-        var marked = (effects.annotations || effects.barista) &&
-            markForVisualizer(id, annotations = effects.annotations, barista = effects.barista)
+        var marked = (effects.annotations || effects.barista || effects.extraction) &&
+            markForVisualizer(id, annotations = effects.annotations, barista = effects.barista, extraction = effects.extraction)
         if (effects.tags && shot.visualizerId != null && visualizer.markTagEdited(id, shot.tags, target.tags)) marked = true
         var conflict: ShotRow? = null
         val edit = editShotAndBags(id, nowMs) { row ->
@@ -6339,9 +6344,9 @@ class LibraryController internal constructor(
      * the PATCH sends only that and a failed one is retried by the drain. True
      * when the stored marks must change first ([saveMarkedEdit]).
      */
-    private fun markForVisualizer(id: String, annotations: Boolean = false, barista: Boolean = false): Boolean {
+    private fun markForVisualizer(id: String, annotations: Boolean = false, barista: Boolean = false, extraction: Boolean = false): Boolean {
         if (findShot(id)?.visualizerId == null) return false
-        return visualizer.markShotEdited(id, annotations = annotations, barista = barista)
+        return visualizer.markShotEdited(id, annotations = annotations, barista = barista, extraction = extraction)
     }
 
     /**

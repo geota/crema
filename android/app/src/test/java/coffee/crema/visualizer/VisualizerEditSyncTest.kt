@@ -122,10 +122,15 @@ class VisualizerEditSyncTest {
             str("privacy")?.let { put("privacy", it) }
             // Barista: absent (null) = omitted; blank = "" (a clear). A free field.
             (i["barista"] as? JsonPrimitive)?.contentOrNull?.let { put("barista", it.trim()) }
+            // The TDS and extraction: only with sendExtraction, blank = a clear. Free fields.
+            if ((i["sendExtraction"] as? JsonPrimitive)?.contentOrNull == "true") {
+                put("drink_tds", str("tds") ?: "")
+                put("drink_ey", str("extractionYield") ?: "")
+            }
             (i["tagList"] as? kotlinx.serialization.json.JsonArray)?.let { put("tag_list", it) }
         }.filterKeys { premium == true || it !in premiumOnly }
         val applies = body.keys.any {
-            it == "grinder_model" || it == "barista" || (premium == true && it in premiumOnly)
+            it == "grinder_model" || it == "barista" || it == "drink_tds" || (premium == true && it in premiumOnly)
         }
         if (applies) JsonObject(body).toString() else null
     }
@@ -315,6 +320,30 @@ class VisualizerEditSyncTest {
         settle()
         assertEquals(1, patches().size)
         assertFalse("barista must not ride a rating edit: ${shotBody()}", "barista" in shotBody())
+    }
+
+    @Test
+    fun `an extraction edit sends the TDS and extraction, cleared as empty, and stops once it landed (#767)`() {
+        seed(premium = false)
+        val s = sync().also { runBlocking { it.load() } }
+        val measured = edited.copy(tds = 9.5f, extractionYield = 20.25f)
+        history[edited.id] = measured
+        s.markShotEdited(edited.id, extraction = true)
+        s.patchEditedShot(measured.row())
+        settle()
+        assertEquals(mapOf("drink_tds" to "9.5", "drink_ey" to "20.25"), shotBody(0).mapValues { it.value.jsonPrimitive.content })
+        // Landed: a later rating edit on a free account has nothing left to send.
+        s.markShotEdited(edited.id, annotations = true)
+        s.patchEditedShot(measured.row())
+        settle()
+        assertEquals(1, patches().size)
+        val cleared = edited.copy(tds = null, extractionYield = null)
+        history[edited.id] = cleared
+        s.markShotEdited(edited.id, extraction = true)
+        s.patchEditedShot(cleared.row())
+        settle()
+        assertEquals("", shotBody(1)["drink_tds"]!!.jsonPrimitive.content)
+        assertEquals("", shotBody(1)["drink_ey"]!!.jsonPrimitive.content)
     }
 
     @Test

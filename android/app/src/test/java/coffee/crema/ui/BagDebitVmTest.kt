@@ -618,14 +618,31 @@ class BagDebitVmTest {
         val vm = vmWith(listOf(bag("a", 100f, 250f).copy(name = "Example bag", updatedAt = 1)))
         try {
             vm.logFull("a")
+            // The storage recovers only once the import has read the bag. A shot saved before
+            // that has already taken, and the file's 100 g then replaces the 82 g it left.
+            VmHarness.library(vm).importReadWeightsForTest = { fullStorage(false) }
             vm.importBeanconquerorUri(android.net.Uri.fromFile(archive))
-            fullStorage(false)
-            VmHarness.idleUntil("the import") { "updated 1 bean" in VmHarness.ownState(vm).status }
+            // A try that comes too soon is made again after a delay, on Main's clock.
+            VmHarness.advanceUntil("the import") { "updated 1 bean" in VmHarness.ownState(vm).status }
             VmHarness.settleBags(vm)
             // The file's grams are those the bag had here before the shot: the shot still counts.
             assertEquals(82f to 500f, VmHarness.ownState(vm).beans.single().let { it.remaining to it.bagSize })
         } finally {
             fullStorage(false)
         }
+    }
+
+    @Test
+    fun `a file made before a shot doesn't bring back what the shot took`() {
+        val made = System.currentTimeMillis() - 60_000
+        val archive = archiveOf(vmWith(listOf(bag("a", 100f, 500f).copy(name = "Example bag", updatedAt = made))))
+        store.clear()
+        VmHarness.idle()
+        val vm = vmWith(listOf(bag("a", 100f, 250f).copy(name = "Example bag", updatedAt = 1)))
+        vm.logBrew("a", 18f)
+        assertEquals(82f, vm.remaining("a"))
+        vm.importBeanconquerorUri(android.net.Uri.fromFile(archive))
+        VmHarness.idleUntil("the import") { "Already imported" in VmHarness.ownState(vm).status }
+        assertEquals(82f to 250f, VmHarness.ownState(vm).beans.single().let { it.remaining to it.bagSize })
     }
 }

@@ -4500,6 +4500,7 @@ class MainViewModel @JvmOverloads constructor(
                 shotEdits.saved(draft, library.findShot(id))
             coffee.crema.history.ShotSaveResult.Refused ->
                 if (draft.dateRefused) notifyUser("Fix the date before saving")
+                else if (draft.tdsRefused) notifyUser("Fix the TDS before saving")
             is coffee.crema.history.ShotSaveResult.Conflict -> {
                 shotEdits.rebase(result.row)
                 notifyUser(coffee.crema.history.shotConflictMessage(result.fields))

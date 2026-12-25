@@ -836,6 +836,7 @@ fun HistoryScreen(
                             edits = edits,
                             stored = selected,
                             onDoseChange = { d -> vm.editShotDose(selected, d, gen) },
+                            onTdsChange = { t -> vm.editShot(selected.id, gen) { it.copy(tds = t) } },
                             onSaveEdits = { vm.saveShotEdits(selected.id) },
                             onDiscardEdits = { vm.discardShotEdits(selected.id) },
                             modifier = Modifier.weight(1f).fillMaxHeight(),
@@ -1290,6 +1291,8 @@ private fun ShotDetail(
     stored: HistoryRow? = null,
     /** A dose step (held until Save). */
     onDoseChange: ((Float) -> Unit)? = null,
+    /** The TDS field as typed (#767). */
+    onTdsChange: ((String) -> Unit)? = null,
     /** Save every pending edit: one write, one bag re-settle, one sync. */
     onSaveEdits: (() -> Unit)? = null,
     /** Drop every pending edit (⋮ Discard changes). */
@@ -1751,6 +1754,11 @@ private fun ShotDetail(
             },
             dose = if (!isBrew && stored != null && onDoseChange != null) {
                 { coffee.crema.ui.components.ShotDoseStepper(stored, shot, weightUnit, onDoseChange) }
+            } else {
+                null
+            },
+            tds = if (stored != null && onTdsChange != null) {
+                { coffee.crema.ui.components.ShotTdsField(stored, shot, edits?.draftFor(stored.id)?.tds, onTdsChange) }
             } else {
                 null
             },
