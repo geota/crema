@@ -14068,6 +14068,11 @@ export type ButtonRefusal =
 	 */
 	| { kind: "InRecipe", details?: undefined }
 	/**
+	 * Start while a recipe is picked on Brew but not armed: Manual shows no
+	 * Coffee button (#700).
+	 */
+	| { kind: "RecipePicked", details?: undefined }
+	/**
 	 * Tare while a guided brew runs or is paused: the app's own tare
 	 * refuses it there, since the brew's targets would shift.
 	 */
