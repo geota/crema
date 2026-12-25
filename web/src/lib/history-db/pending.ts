@@ -14,7 +14,7 @@
  *   its write was given up) has no seq, and is inserted only if its id is absent.
  * - **The owner tab's main thread drains it** (a Worker has no
  *   `localStorage`): when its Worker gets the lock, when a client says hello,
- *   on a `storage` event for the prefix, and before `ready`.
+ *   and before `ready`.
  * - **An entry goes only after its own commit**, and only if it still holds
  *   what the drain read: a newer write of the same key waits for the next one.
  * - **A debit can stand in for a row** (X70): the coffee of a shot with no row

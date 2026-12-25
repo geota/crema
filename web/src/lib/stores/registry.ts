@@ -513,11 +513,20 @@ export const STORES: readonly StoreEntry[] = [
 	{
 		kind: 'localStorage',
 		name: 'crema.saver.appearance.v1',
-		what: "the screensaver's look",
+		what: "the screensaver's look and weather place",
 		backup: { not: 'device-local, never in a backup (D1)' },
 		restore: null,
 		reset: 'removed',
 		health: true
+	},
+	{
+		kind: 'localStorage',
+		name: 'crema.saver.weather.v1',
+		what: "the screensaver's last weather reading (#1368)",
+		backup: { not: "device-local, with the place's rounded position (D4)" },
+		restore: null,
+		reset: 'removed',
+		health: false
 	},
 	{
 		kind: 'localStorage',
@@ -720,11 +729,11 @@ export const STORES: readonly StoreEntry[] = [
 	},
 	{
 		kind: 'localStorage',
-		// Not a `crema.` key, so a frozen tab's write freeze leaves it alone.
+		// Written by v0.11.0 to v0.13.0 only, not as a `crema.` key.
 		name: 'crema-frozen-shots',
-		what: 'shots a frozen tab finished during a restore',
+		what: 'shots an older build finished during a restore',
 		// Possible gap, not verified: as crema.history.pending.
-		backup: { not: 'rows waiting for the store: any tab commits them at its next boot' },
+		backup: { not: 'rows waiting for the store: the next start commits them' },
 		restore: null,
 		// Removed by name: the `crema.` sweep doesn't reach it.
 		reset: 'removed',

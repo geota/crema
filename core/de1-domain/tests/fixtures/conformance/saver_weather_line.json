@@ -1,0 +1,312 @@
+{
+  "fn": "saver_weather_line",
+  "cases": [
+    {
+      "name": "Fresh",
+      "input": {
+        "weather": {
+          "latitude": 38.72,
+          "longitude": -9.14,
+          "atUnixMs": 1000000,
+          "tempC": 14.0,
+          "highC": 17.0,
+          "lowC": 9.0,
+          "code": 61,
+          "night": false
+        },
+        "place": {
+          "name": "Lisbon",
+          "label": "Lisbon, Portugal",
+          "latitude": 38.72,
+          "longitude": -9.14
+        },
+        "fahrenheit": false,
+        "readAt": "9:30",
+        "nowUnixMs": 1000000
+      },
+      "expected": {
+        "text": "14° light rain · 17° / 9°",
+        "icon": "rain",
+        "credit": "weather: Open-Meteo.com"
+      }
+    },
+    {
+      "name": "In Fahrenheit",
+      "input": {
+        "weather": {
+          "latitude": 38.72,
+          "longitude": -9.14,
+          "atUnixMs": 1000000,
+          "tempC": 14.0,
+          "highC": 17.0,
+          "lowC": 9.0,
+          "code": 61,
+          "night": false
+        },
+        "place": {
+          "name": "Lisbon",
+          "label": "Lisbon, Portugal",
+          "latitude": 38.72,
+          "longitude": -9.14
+        },
+        "fahrenheit": true,
+        "readAt": "9:30",
+        "nowUnixMs": 1000000
+      },
+      "expected": {
+        "text": "57° light rain · 63° / 48°",
+        "icon": "rain",
+        "credit": "weather: Open-Meteo.com"
+      }
+    },
+    {
+      "name": "Just before the next refresh lands",
+      "input": {
+        "weather": {
+          "latitude": 38.72,
+          "longitude": -9.14,
+          "atUnixMs": 1000000,
+          "tempC": 14.0,
+          "highC": 17.0,
+          "lowC": 9.0,
+          "code": 61,
+          "night": false
+        },
+        "place": {
+          "name": "Lisbon",
+          "label": "Lisbon, Portugal",
+          "latitude": 38.72,
+          "longitude": -9.14
+        },
+        "fahrenheit": false,
+        "readAt": "9:30",
+        "nowUnixMs": 3100000
+      },
+      "expected": {
+        "text": "14° light rain · 17° / 9°",
+        "icon": "rain",
+        "credit": "weather: Open-Meteo.com"
+      }
+    },
+    {
+      "name": "A missed refresh: the temperature and its time",
+      "input": {
+        "weather": {
+          "latitude": 38.72,
+          "longitude": -9.14,
+          "atUnixMs": 1000000,
+          "tempC": 14.0,
+          "highC": 17.0,
+          "lowC": 9.0,
+          "code": 61,
+          "night": false
+        },
+        "place": {
+          "name": "Lisbon",
+          "label": "Lisbon, Portugal",
+          "latitude": 38.72,
+          "longitude": -9.14
+        },
+        "fahrenheit": false,
+        "readAt": "9:30",
+        "nowUnixMs": 3100001
+      },
+      "expected": {
+        "text": "14° · 9:30",
+        "icon": "rain",
+        "credit": "weather: Open-Meteo.com"
+      }
+    },
+    {
+      "name": "At 3 h it still shows",
+      "input": {
+        "weather": {
+          "latitude": 38.72,
+          "longitude": -9.14,
+          "atUnixMs": 1000000,
+          "tempC": 14.0,
+          "highC": 17.0,
+          "lowC": 9.0,
+          "code": 61,
+          "night": false
+        },
+        "place": {
+          "name": "Lisbon",
+          "label": "Lisbon, Portugal",
+          "latitude": 38.72,
+          "longitude": -9.14
+        },
+        "fahrenheit": false,
+        "readAt": "9:30",
+        "nowUnixMs": 11800000
+      },
+      "expected": {
+        "text": "14° · 9:30",
+        "icon": "rain",
+        "credit": "weather: Open-Meteo.com"
+      }
+    },
+    {
+      "name": "Past 3 h it hides",
+      "input": {
+        "weather": {
+          "latitude": 38.72,
+          "longitude": -9.14,
+          "atUnixMs": 1000000,
+          "tempC": 14.0,
+          "highC": 17.0,
+          "lowC": 9.0,
+          "code": 61,
+          "night": false
+        },
+        "place": {
+          "name": "Lisbon",
+          "label": "Lisbon, Portugal",
+          "latitude": 38.72,
+          "longitude": -9.14
+        },
+        "fahrenheit": false,
+        "readAt": "9:30",
+        "nowUnixMs": 11800001
+      },
+      "expected": null
+    },
+    {
+      "name": "A reading from the future hides",
+      "input": {
+        "weather": {
+          "latitude": 38.72,
+          "longitude": -9.14,
+          "atUnixMs": 1000000,
+          "tempC": 14.0,
+          "highC": 17.0,
+          "lowC": 9.0,
+          "code": 61,
+          "night": false
+        },
+        "place": {
+          "name": "Lisbon",
+          "label": "Lisbon, Portugal",
+          "latitude": 38.72,
+          "longitude": -9.14
+        },
+        "fahrenheit": false,
+        "readAt": "9:30",
+        "nowUnixMs": 999999
+      },
+      "expected": null
+    },
+    {
+      "name": "Another place's reading hides",
+      "input": {
+        "weather": {
+          "latitude": 38.72,
+          "longitude": -9.14,
+          "atUnixMs": 1000000,
+          "tempC": 14.0,
+          "highC": 17.0,
+          "lowC": 9.0,
+          "code": 61,
+          "night": false
+        },
+        "place": {
+          "name": "Porto",
+          "label": "Porto, Portugal",
+          "latitude": 41.15,
+          "longitude": -8.61
+        },
+        "fahrenheit": false,
+        "readAt": "9:30",
+        "nowUnixMs": 1000000
+      },
+      "expected": null
+    },
+    {
+      "name": "A clear night",
+      "input": {
+        "weather": {
+          "latitude": 38.72,
+          "longitude": -9.14,
+          "atUnixMs": 1000000,
+          "tempC": 14.0,
+          "highC": 17.0,
+          "lowC": 9.0,
+          "code": 0,
+          "night": true
+        },
+        "place": {
+          "name": "Lisbon",
+          "label": "Lisbon, Portugal",
+          "latitude": 38.72,
+          "longitude": -9.14
+        },
+        "fahrenheit": false,
+        "readAt": "9:30",
+        "nowUnixMs": 1000000
+      },
+      "expected": {
+        "text": "14° clear · 17° / 9°",
+        "icon": "moon",
+        "credit": "weather: Open-Meteo.com"
+      }
+    },
+    {
+      "name": "An unknown code has no words or icon",
+      "input": {
+        "weather": {
+          "latitude": 38.72,
+          "longitude": -9.14,
+          "atUnixMs": 1000000,
+          "tempC": 14.0,
+          "highC": 17.0,
+          "lowC": 9.0,
+          "code": 42,
+          "night": false
+        },
+        "place": {
+          "name": "Lisbon",
+          "label": "Lisbon, Portugal",
+          "latitude": 38.72,
+          "longitude": -9.14
+        },
+        "fahrenheit": false,
+        "readAt": "9:30",
+        "nowUnixMs": 1000000
+      },
+      "expected": {
+        "text": "14° · 17° / 9°",
+        "icon": null,
+        "credit": "weather: Open-Meteo.com"
+      }
+    },
+    {
+      "name": "No high and low, and no minus zero",
+      "input": {
+        "weather": {
+          "latitude": 38.72,
+          "longitude": -9.14,
+          "atUnixMs": 1000000,
+          "tempC": -0.25,
+          "highC": null,
+          "lowC": null,
+          "code": 61,
+          "night": false
+        },
+        "place": {
+          "name": "Lisbon",
+          "label": "Lisbon, Portugal",
+          "latitude": 38.72,
+          "longitude": -9.14
+        },
+        "fahrenheit": false,
+        "readAt": "9:30",
+        "nowUnixMs": 1000000
+      },
+      "expected": {
+        "text": "0° light rain",
+        "icon": "rain",
+        "credit": "weather: Open-Meteo.com"
+      }
+    }
+  ]
+}

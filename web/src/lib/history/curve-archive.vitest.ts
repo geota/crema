@@ -136,10 +136,7 @@ describe('a recovery gives back every curve, not 16', () => {
 		// the 16 kept, so push it out to see the archive bring it back.
 		for (const s of old) await a.loadShot(s.id);
 		await lose(a, old[0].id);
-		const b = await boot(fs.opts);
-		expect(await b.recoverOldCopy()).toBe(true);
-		// A, still lost, finds B's recovery when it hears of it or comes back.
-		expect(await a.startEmpty()).toBe('reopened');
+		expect(await a.recoverOldCopy()).toBe(true);
 		await a.flushed();
 		const { details, rows } = await stored();
 		expect(details.get(made.id)?.samples).toHaveLength(9);
@@ -398,26 +395,8 @@ describe('the archive’s nits (#420 fix check)', () => {
 	});
 });
 
-/** Channels that deliver to each other, as `BroadcastChannel` does. */
-function bus() {
-	const chans = new Set<ChannelLike>();
-	return () => {
-		const c: ChannelLike = {
-			onmessage: null,
-			postMessage(m) {
-				for (const o of chans) if (o !== c) queueMicrotask(() => o.onmessage?.({ data: structuredClone(m) }));
-			},
-			close() {
-				chans.delete(c);
-			}
-		};
-		chans.add(c);
-		return c;
-	};
-}
-
 describe('only a recorded delete removes a file (#420 FC2-S1)', () => {
-	it('probe G: a new tab’s recovery and check leave a stale tab’s only-copy curve, and the stale tab brings it back', async () => {
+	it('probe G: a recovery and the day’s check leave the curve of a shot no copy has', async () => {
 		const fs = memoryFs();
 		const shots = small(20).map((s) => ({ ...s, visualizerId: null }));
 		await seedStore(shots);
@@ -434,17 +413,11 @@ describe('only a recorded delete removes a file (#420 FC2-S1)', () => {
 		// Pushed out of the 16 kept, so A's memory holds it light.
 		for (const s of shots.slice(0, 17)) await a.loadShot(s.id);
 		await lose(a, shots[1].id);
-		// The next morning a new tab recovers today's copy, and runs the day's check.
+		// The next morning a new page recovers today's copy, and runs the day's check.
 		const b = await boot({ ...fs.opts, now: () => Date.now() + 86_400_000 });
 		expect(await b.recoverSnapshot()).toBe(true);
 		await b.archiveCatchUpNow();
 		expect(fs.curves().has(archiveNameOf(m.id)), 'no delete recorded it').toBe(true);
-		// A, left open overnight, comes back and finds B's recovery.
-		expect(await a.startEmpty()).toBe('reopened');
-		await a.flushed();
-		const { rows, details } = await stored();
-		expect(rows.has(m.id)).toBe(true);
-		expect(details.get(m.id)?.samples).toHaveLength(7);
 	});
 
 	it('a file no delete recorded is never removed, though no row or copy holds it', async () => {
@@ -477,31 +450,6 @@ describe('only a recorded delete removes a file (#420 FC2-S1)', () => {
 		await b.archiveCatchUpNow();
 		expect(fs.curves().has(archiveNameOf(shots[0].id))).toBe(false);
 		expect(localStorage.getItem(`crema.history.archiveTombstone:${shots[0].id}`)).toBeNull();
-		expect(fs.curves().has(archiveNameOf(shots[1].id))).toBe(true);
-	});
-
-	it('a delete in another tab, landing while this tab writes that shot’s file, still removes it (FC2-N1)', async () => {
-		const fs = memoryFs();
-		const shots = small(2).map((s) => ({ ...s, visualizerId: null }));
-		await seedStore(shots);
-		const channel = bus();
-		const a = await boot({ ...fs.opts, channel });
-		const b = await boot({ ...fs.opts, channel });
-		// B starts writing X's file, and its close is held.
-		let release = () => {};
-		fs.control.hold = new Promise<void>((r) => (release = r));
-		const x = shots[0].id;
-		const writing = b.archiveCatchUpNow();
-		await until(() => fs.curves().has(archiveNameOf(x)));
-		// A deletes X: its remove finds an empty file, and B hears of it.
-		a.delete(x);
-		await a.flushed();
-		await until(() => b.get(x) === undefined);
-		fs.control.hold = null;
-		release();
-		await writing;
-		await b.archiveSettled();
-		await until(() => !fs.curves().has(archiveNameOf(x)));
 		expect(fs.curves().has(archiveNameOf(shots[1].id))).toBe(true);
 	});
 });

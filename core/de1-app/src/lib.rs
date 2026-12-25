@@ -158,7 +158,6 @@ pub use shot_start::{
 };
 pub use steam_milk::{
     SteamMilkNote, SteamMilkStatus, SteamMilkView, SteamNotSet, SteamStepTime, SteamStepView,
-    SteamTimeSource,
 };
 pub use steam_settings::{SteamCalibrationFlow, SteamCalibrationSummary};
 pub use steam_timers::{SteamCalibrating, SteamRunView, SteamTopUp};
@@ -1253,6 +1252,8 @@ pub struct CremaCore {
     /// the same claim a shot takes, finished at its `WaterSessionCompleted`
     /// or `SteamSessionCompleted`. One flow runs at a time.
     recipe_rowless_claim: Option<(de1_domain::MachineSession, de1_domain::FlowClaim)>,
+    /// What the claimed steam runs to, as it began.
+    recipe_steam_began: Option<de1_domain::SteamRan>,
     /// Finalized recipe captures own their telemetry, identity and
     /// transition together until taken, ordered with rowless owner releases.
     pending_recipe_handoffs: VecDeque<recipe_session::PendingRecipeHandoff>,
@@ -1835,6 +1836,7 @@ impl CremaCore {
             recipe_pour_binding: None,
             recipe_flow_request: false,
             recipe_rowless_claim: None,
+            recipe_steam_began: None,
             pending_recipe_handoffs: VecDeque::new(),
             recipe_capture_seq: 0,
             capture_owner: CaptureOwner::Ordinary,
@@ -4173,6 +4175,9 @@ impl CremaCore {
     pub fn set_read_only(&mut self, value: bool) {
         if self.read_only != value {
             self.invalidate_prepared_state();
+            // A mirror runs no vessel step, so tares go unseen (#925).
+            self.vessel_cup.zero_unwatched();
+            self.vessel_dose.zero_unwatched();
         }
         self.read_only = value;
     }
@@ -4308,6 +4313,7 @@ impl CremaCore {
         self.milk_update(&mut out);
         self.lift_eco_for_recipe(&mut out);
         self.drive_shot_settings(&mut out, false);
+        self.save_steam_steps();
         // A flow-calibration write waiting for the machine to go quiet.
         self.flow_cal_pump(&mut out);
         self.gate_read_only(out)
@@ -4504,6 +4510,7 @@ impl CremaCore {
         // the scale stream stalls (the tick is the shells' periodic watchdog).
         self.maybe_finalize_post_shot_settle(now, &mut out);
         self.tick_recipe_run(now, &mut out);
+        self.save_steam_steps();
         // A flow-calibration write waiting for the machine to go quiet.
         self.flow_cal_pump(&mut out);
         self.gate_read_only(out)

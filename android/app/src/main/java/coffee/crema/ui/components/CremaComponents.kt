@@ -98,6 +98,12 @@ import coffee.crema.ui.TelemetrySample
 import com.adamglin.PhosphorIcons
 import com.adamglin.phosphoricons.Regular
 import com.adamglin.phosphoricons.regular.ArrowCounterClockwise
+import com.adamglin.phosphoricons.regular.CloudSun
+import com.adamglin.phosphoricons.regular.CloudMoon
+import com.adamglin.phosphoricons.regular.CloudFog
+import com.adamglin.phosphoricons.regular.CloudRain
+import com.adamglin.phosphoricons.regular.CloudSnow
+import com.adamglin.phosphoricons.regular.CloudLightning
 import com.adamglin.phosphoricons.regular.LockKey
 import com.adamglin.phosphoricons.regular.Flame
 import com.adamglin.phosphoricons.regular.ArrowDown
@@ -279,6 +285,12 @@ internal fun phIconVector(name: String): ImageVector? {
         "cloud-arrow-down" -> PhosphorIcons.Regular.CloudArrowDown
         "cloud-arrow-up" -> PhosphorIcons.Regular.CloudArrowUp
         "cloud-check" -> PhosphorIcons.Regular.CloudCheck
+        "cloud-sun" -> PhosphorIcons.Regular.CloudSun
+        "cloud-moon" -> PhosphorIcons.Regular.CloudMoon
+        "cloud-fog" -> PhosphorIcons.Regular.CloudFog
+        "cloud-rain" -> PhosphorIcons.Regular.CloudRain
+        "cloud-snow" -> PhosphorIcons.Regular.CloudSnow
+        "cloud-lightning" -> PhosphorIcons.Regular.CloudLightning
         "check" -> PhosphorIcons.Regular.Check
         "cube" -> PhosphorIcons.Regular.Cube
         "house" -> PhosphorIcons.Regular.House

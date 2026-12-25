@@ -67,14 +67,9 @@ import type { StoredShot } from './model';
 import { readCaptureKeep } from '#lib/capture/limit.js';
 import { pruneCaptures } from '#lib/capture/prune.js';
 import {
-	FROZEN_SHOTS_KEY,
 	dropFrozenShots,
-	peekFrozenShots,
-	restoreFrozen,
-	stashFrozenShot,
-	type LockManagerLike
+	peekFrozenShots
 } from '#lib/restore/tab-safety.js';
-import { freezeOverlay } from '#lib/restore/freeze-overlay.svelte.js';
 import { isBrewLog } from './model';
 import type { UiSnapshot } from '#lib/state/ui-state.svelte.js';
 import type { DiscardUndo, KeptCapture, RecipeCaptureCoordinator, RecipePresenter, RecipeRefusal } from './recipe-capture.js';
@@ -213,13 +208,6 @@ export function commitShotCompletion(
 		clearActive();
 		return;
 	}
-	if (restoreFrozen()) {
-		// A restore runs in another tab, and every write here is being dropped:
-		// keep the shot for after the reload, which records it the normal way.
-		if (captured && effects.record) keepFrozenShot(captured, effects, dose);
-		clearActive();
-		return;
-	}
 	// The bag the shot debits is the one it recorded (frozen by the core at
 	// shot start), never a later selection.
 	const beanId = recordedBeanId(captured);
@@ -332,7 +320,7 @@ export function recipeShotPresenter(
 	return ({ capture, unowned, physical, undo, emptied }) => {
 		for (const beanId of emptied) void promptBagEmpty(beanId);
 		if (unowned) {
-			presentUnownedShot(unowned, ctx, keepEffects);
+			presentUnownedShot(unowned, ctx, coordinator, keepEffects);
 			return;
 		}
 		if (!physical) return;
@@ -367,36 +355,42 @@ export function recipeShotPresenter(
 				return result;
 			});
 			if ('refused' in result) return result;
-			const row = await result.ordinary;
+			let row: Record<string, unknown> | null;
+			try { row = await result.ordinary; }
+			catch { return { refused: KEEP_NOT_STORED }; }
 			if (row) await coordinator.ordinaryLibraryEffect(() => kept(coerceStoredShot(row)));
 			return null;
 		};
-		offerDiscardUndo(`Aborted shot discarded (${(event.content.duration / 1000).toFixed(1)} s)`, undo, keep);
+		offerDiscardUndo(`Aborted shot discarded (${(event.content.duration / 1000).toFixed(1)} s)`, keep, () => undo.free());
 	};
 }
 
-/** The Undo of a discarded recipe shot. Refused while something is still
- * being saved, it says so and stays on offer: nothing else has the shot. */
-function offerDiscardUndo(message: string, undo: DiscardUndo, keep: () => Promise<RecipeRefusal | null>): void {
+/** The storage took none of a kept shot. */
+const KEEP_NOT_STORED = 'Couldn’t save the discarded shot · Try again';
+
+/** The Undo of a discarded shot on the recipe page. Refused while something
+ * is still being saved, or when the shot couldn't be stored, it says so and
+ * stays on offer: nothing else has the shot. `letGo` once it is given up. */
+function offerDiscardUndo(message: string, keep: () => Promise<RecipeRefusal | null>, letGo: () => void = () => {}): void {
 	let taken = false;
 	toast.action(message, 'Undo', () => {
 		taken = true;
 		void keep().then((refusal) => {
-			if (refusal) offerDiscardUndo(refusal.refused, undo, keep);
+			if (refusal) offerDiscardUndo(refusal.refused, keep, letGo);
 		}).catch(() => {
-			undo.free();
+			letGo();
 			toast.error('Cannot keep the discarded recipe shot');
 		});
-	}, 8000, 'info', { onDismiss: () => { if (!taken) undo.free(); } });
+	}, 8000, 'info', { onDismiss: () => { if (!taken) letGo(); } });
 }
 
 /**
  * An unowned (claimless) shot the write-behind delivered: its row and bag
  * debit already landed. Only the kept-shot effects run here, from the facts
- * frozen with its delivery. An aborted pull offers its Undo, which keeps the
- * delivered row as an ordinary write with fresh admission; history knows it paid.
+ * frozen with its delivery. An aborted pull offers its Undo, which stores the
+ * shot in the inbox before it lets go of it; history knows it paid.
  */
-function presentUnownedShot(unowned: UnownedDelivery, ctx: ShotCompletionContext, keepEffects: (record: StoredShot, effects: ShotEffects) => void): void {
+function presentUnownedShot(unowned: UnownedDelivery, ctx: ShotCompletionContext, coordinator: RecipeCaptureCoordinator, keepEffects: (record: StoredShot, effects: ShotEffects) => void): void {
 	const present = unowned.present as { shotJson: string; content: ShotCompletedEvent['content']; doseG: number | null };
 	const shot = JSON.parse(present.shotJson) as Record<string, unknown>;
 	const effectsInput: ShotEffectsInput = { disposition: ShotDisposition[present.content.disposition ?? 'Record'], recordedHere: true, replay: false };
@@ -411,15 +405,17 @@ function presentUnownedShot(unowned: UnownedDelivery, ctx: ShotCompletionContext
 		return;
 	}
 	ctx.shotGrind?.release(id);
-	toast.action(`Aborted shot discarded (${(present.content.duration / 1000).toFixed(1)} s)`, 'Undo', () => {
-		const keep = () => {
-			const record = getHistoryStore().recordCaptured(shot, { kind: 'new', doseG: present.doseG });
-			if (!record) return;
+	offerDiscardUndo(`Aborted shot discarded (${(present.content.duration / 1000).toFixed(1)} s)`, async () => {
+		let written: KeptCapture;
+		try { written = await coordinator.keepPlain(shot, present.doseG); }
+		catch { return { refused: KEEP_NOT_STORED }; }
+		for (const bag of written.emptied) void promptBagEmpty(bag);
+		const record = coerceStoredShot(shot);
+		if (record) await coordinator.ordinaryLibraryEffect(() => {
 			ctx.shotGrind?.claim(id);
 			keepEffects(record, effects);
-		};
-		if (ctx.ordinaryLibraryEffect) void ctx.ordinaryLibraryEffect(keep).catch(() => toast.error('Cannot keep the discarded shot'));
-		else keep();
+		});
+		return null;
 	});
 }
 
@@ -449,53 +445,26 @@ function recordedBeanId(captured: Record<string, unknown> | null): string | null
 	return bean?.beanId || null;
 }
 
-/** Keep a shot finished in a frozen tab; if that fails, the overlay offers it. */
-function keepFrozenShot(captured: Record<string, unknown>, effects: ShotEffects, dose: number | null): void {
-	// `live`: the reload debits and auto-saves it (a replay does neither).
-	const kept = stashFrozenShot({ captured, beanId: recordedBeanId(captured), dose, live: effects.debit });
-	if (!kept) freezeOverlay.keep(captured);
-}
-
 /**
- * Record the shots a frozen tab finished before it reloaded: the row, its
+ * Record the shots an older build kept when a restore in another tab had
+ * frozen the one that finished them (v0.11.0 to v0.13.0): the row, its
  * series, the bag debit and the uploads, as {@link commitShotCompletion}
- * would have. The raw capture is lost: IndexedDB was closed during the freeze.
- * The webhook isn't sent: it would arrive late, out of the shot's moment.
- * Not while this tab is frozen, as every write would be dropped: the shots
- * wait for a boot that isn't. Each is recorded before it's forgotten, and an
- * id history already has (a duplicated tab, a boot that stopped part-way) is
- * only forgotten.
+ * would have. The webhook isn't sent: it would arrive late, out of the shot's
+ * moment. Each is recorded before it's forgotten, and an id history already
+ * has (a boot that stopped part-way) is only forgotten. Nothing writes them
+ * now: delete this once those builds are two releases old.
  */
-export async function commitFrozenShots(
-	runtime: AppRuntime | null,
-	locks: LockManagerLike | undefined = typeof navigator === 'undefined' ? undefined : navigator.locks
-): Promise<void> {
+export async function commitFrozenShots(runtime: AppRuntime | null): Promise<void> {
 	// Not loaded is not empty: an id the history holds would look new, and its
 	// shot would be recorded, and its bag debited, twice. The stash waits.
 	if (!(await getHistoryStore().readyWithin())) return;
-	// Tabs reloading together each see the same stash: one at a time, so a
-	// kept shot is recorded and uploaded once. Without Web Locks, as before.
 	// Fenced (the recipe app is writing a capture): asked again each time the
 	// library is admitted, in this session (#1063 review 2.3).
-	for (;;) {
-		let fenced = false;
-		if (!locks) fenced = !(await commitFrozenShotsNow(runtime));
-		else {
-			try {
-				fenced = !(await locks.request(FROZEN_SHOTS_KEY, { mode: 'exclusive' }, () => commitFrozenShotsNow(runtime)));
-			} catch {
-				// The lock was refused (an opaque origin): the stash stays for a later boot.
-				return;
-			}
-		}
-		if (!fenced) return;
-		await whenOrdinaryLibraryWritable();
-	}
+	while (!(await commitFrozenShotsNow(runtime))) await whenOrdinaryLibraryWritable();
 }
 
 /** False when the library was fenced and the stash waits. */
 async function commitFrozenShotsNow(runtime: AppRuntime | null): Promise<boolean> {
-	if (restoreFrozen()) return true;
 	if (!peekFrozenShots().length) return true;
 	// Each row and its bag debit together, or neither (#1063 review 3): while
 	// a recipe capture fences the library, the stash waits. All of it but the

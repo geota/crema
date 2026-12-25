@@ -225,6 +225,8 @@ describe('F2: a leftover journal entry and the user’s delete', () => {
 		env.bus.route = (m, from, _to, name) =>
 			hold && name === RPC_CHANNEL && from === b.ctx && (m as { op?: string }).op === 'write' ? 'drop' : undefined;
 		const c = b.client.capture(row('shot2', 0));
+		// A hello starts the drain.
+		openTab(env, STAGE2);
 		await settle(500);
 		expect(f.rows.has('shot2')).toBe(true);
 		await Promise.all([a.client.write(rate('shot2', 5)), settle(500)]);
@@ -363,24 +365,6 @@ describe('notes', () => {
 		expect(a.client.status).toMatchObject({ health: 'unavailable', reason: 'owner:unavailable:paused' });
 	});
 
-	test('N4: a stage-1 tab that hears the flip reloads, once; a stage-2 tab doesn’t', async () => {
-		const env = new Env();
-		let reloads = 0;
-		openTab(env, STAGE1, { onFlipped: () => reloads++ });
-		const env2 = new Env();
-		let reloads2 = 0;
-		openTab(env2, STAGE2, { onFlipped: () => reloads2++ });
-		await settle();
-		for (const e of [env, env2]) {
-			const ch = e.bus.channel(RPC_CHANNEL, 'flipper');
-			ch.postMessage({ t: 'flipped', v: PROTOCOL_VERSION, build: 'new', generation: 0 });
-			ch.postMessage({ t: 'flipped', v: PROTOCOL_VERSION, build: 'new', generation: 0 });
-		}
-		await settle();
-		expect(reloads).toBe(1);
-		expect(reloads2).toBe(0);
-	});
-
 	test('N5: an entry that isn’t JSON stays, with one diagnostics line', async () => {
 		const env = new Env();
 		env.disk.plant('db', 0, 'history.db', 'authority');
@@ -388,25 +372,11 @@ describe('notes', () => {
 		const a = openTab(env, STAGE2);
 		await settle(1_000);
 		env.storage.as('elsewhere', () => appendPending(env.storage, row('shot6', 0)));
+		// Its hello drains again.
+		openTab(env, STAGE2);
 		await settle(1_000);
 		expect(env.storage.keys()).toEqual([pendingKey('junk')]);
 		expect(a.client.diagnostics.filter((d) => d.includes(pendingKey('junk')))).toHaveLength(1);
-	});
-});
-
-describe('N4: reloading for the flip', () => {
-	test('waits for a moment the shell allows, then reloads once', async () => {
-		const { reloadWhenIdle } = await import('./start');
-		let allowed = false;
-		let reloads = 0;
-		reloadWhenIdle(() => allowed, () => reloads++);
-		await settle(12_000);
-		expect(reloads).toBe(0);
-		allowed = true;
-		await settle(6_000);
-		expect(reloads).toBe(1);
-		await settle(20_000);
-		expect(reloads).toBe(1);
 	});
 });
 

@@ -29,6 +29,17 @@ const RUN_REFRESH_MS: i64 = 5_000;
 const IDLE_REFRESH_MS: i64 = 60_000;
 /// Past this age the system's own half-hourly update redraws the label.
 const REDRAW_MAX_AGE_MS: i64 = 30 * 60_000;
+/// A Wake may wait this long for its answer: the headless window's connect
+/// and answer times. Past it the app that asked is gone.
+const WAKING_MAX_MS: i64 = 12 * 60_000;
+/// The same for a Sleep.
+const SLEEPING_MAX_MS: i64 = 4 * 60_000;
+/// No link after this long: the widget says it is still trying.
+const CONNECT_SLOW_MS: i64 = 20_000;
+/// A Wake or Sleep that failed shows this long, or until the DE1 connects…
+const POWER_FAILED_MS: i64 = 15 * 60_000;
+/// …and this long over a DE1 that is connected.
+const POWER_FAILED_LIVE_MS: i64 = 60_000;
 /// A run's start may wobble this much between two readings of its clock.
 const START_JITTER_MS: i64 = 2_000;
 
@@ -70,6 +81,64 @@ pub struct WidgetRun {
     pub flow: Option<f32>,
 }
 
+/// How the Wake or Sleep asked last stands.
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WidgetPowerStatus {
+    /// Asked, and not answered yet.
+    Waking,
+    Sleeping,
+    /// No link to the DE1 in time.
+    WakeUnreachable,
+    SleepUnreachable,
+    /// It didn't happen; [`WidgetPower::why`] says more.
+    NotWoken,
+    NotAsleep,
+    /// A Sleep went out, and the DE1 never said it sleeps.
+    SleepUnconfirmed,
+    /// A Sleep found the DE1 doing something.
+    Busy,
+}
+
+/// A Wake or Sleep with no app open: the headless window's, by its own word.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WidgetPower {
+    pub status: WidgetPowerStatus,
+    /// When it was asked, or failed. Unix ms.
+    #[typeshare(serialized_as = "I64")]
+    pub at_ms: i64,
+    #[serde(default)]
+    pub why: String,
+}
+
+impl WidgetPower {
+    fn pending(&self) -> bool {
+        matches!(
+            self.status,
+            WidgetPowerStatus::Waking | WidgetPowerStatus::Sleeping
+        )
+    }
+
+    /// How long it shows over `s`, or `None` when `s` has outrun it.
+    fn shows_for(&self, s: &WidgetSnapshot) -> Option<i64> {
+        let asleep = matches!(
+            s.state,
+            Some(MachineState::Sleep | MachineState::GoingToSleep)
+        );
+        match self.status {
+            WidgetPowerStatus::Waking => {
+                (!s.connected || s.state.is_none() || asleep).then_some(WAKING_MAX_MS)
+            }
+            WidgetPowerStatus::Sleeping => (!s.connected || !asleep).then_some(SLEEPING_MAX_MS),
+            _ if s.connected => Some(POWER_FAILED_LIVE_MS),
+            _ => Some(POWER_FAILED_MS),
+        }
+    }
+}
+
 /// The device's display units, as its settings store them.
 #[typeshare]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,6 +172,10 @@ pub struct WidgetSnapshot {
     /// The fault the core surfaces.
     pub machine_error: Option<String>,
     pub firmware_update: bool,
+    /// This device wakes and sleeps the DE1 with no app open: one is paired,
+    /// and no hub drives it.
+    pub can_power: bool,
+    pub power: Option<WidgetPower>,
     pub group_c: Option<f32>,
     pub steam_c: Option<f32>,
     pub tank_ml: Option<f32>,
@@ -154,7 +227,8 @@ pub enum WidgetTone {
     Muted,
 }
 
-/// What a button or a tap does. All of them open Crema.
+/// What a button or a tap does. Wake and Sleep happen in place; the others
+/// open Crema.
 #[typeshare]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -164,6 +238,10 @@ pub enum WidgetAction {
     OpenHistory,
     /// The last shot, to rate it.
     RateShot,
+    /// Only ever wakes the DE1.
+    Wake,
+    /// Only ever puts it to sleep.
+    Sleep,
 }
 
 /// One button.
@@ -172,6 +250,8 @@ pub enum WidgetAction {
 #[serde(rename_all = "camelCase")]
 pub struct WidgetButton {
     pub label: String,
+    /// What a screen reader says, when the label isn't enough.
+    pub description: String,
     pub action: WidgetAction,
     /// The filled one.
     pub primary: bool,
@@ -244,6 +324,19 @@ pub fn widget_record(
         last.and_then(|l| l.seen_at_ms)
     };
     let Some(last) = last else { return Some(next) };
+    // A failure outlives the session that had it, until the DE1 connects or
+    // does something else. Its time while connected runs out for good.
+    let kept_ms = if last.connected {
+        POWER_FAILED_LIVE_MS
+    } else {
+        POWER_FAILED_MS
+    };
+    if next.power.is_none() && !(next.connected && (!last.connected || last.state != next.state)) {
+        next.power = last
+            .power
+            .clone()
+            .filter(|p| !p.pending() && (0..kept_ms).contains(&(next.captured_at_ms - p.at_ms)));
+    }
     if let (Some(run), Some(before)) = (&mut next.run, &last.run)
         && last.state == next.state
         && (run.started_at_ms - before.started_at_ms).abs() <= START_JITTER_MS
@@ -415,9 +508,37 @@ fn lines(all: impl IntoIterator<Item = String>) -> Vec<String> {
 fn button(label: &str, action: WidgetAction, primary: bool) -> WidgetButton {
     WidgetButton {
         label: label.to_owned(),
+        description: match action {
+            WidgetAction::Wake => "Wake the DE1",
+            WidgetAction::Sleep => "Put the DE1 to sleep",
+            _ => "",
+        }
+        .to_owned(),
         action,
         primary,
     }
+}
+
+/// Wake, when this device may.
+fn wake(s: &WidgetSnapshot) -> Option<WidgetButton> {
+    s.can_power
+        .then(|| button("Wake", WidgetAction::Wake, true))
+}
+
+/// Sleep, when this device may.
+fn sleep(s: &WidgetSnapshot) -> Option<WidgetButton> {
+    s.can_power
+        .then(|| button("Sleep", WidgetAction::Sleep, false))
+}
+
+/// `first`, if there is one, then `rest`.
+fn buttons(first: Option<WidgetButton>, rest: WidgetButton) -> Vec<WidgetButton> {
+    first.into_iter().chain([rest]).collect()
+}
+
+/// `only`, else `other`: where there is room for one.
+fn one_button(only: Option<WidgetButton>, other: WidgetButton) -> Vec<WidgetButton> {
+    vec![only.unwrap_or(other)]
 }
 
 /// What a running state is called, `None` for a state that isn't one of
@@ -469,8 +590,14 @@ pub fn widget_view(
     // One from the future (the clock was set back) has no age to trust.
     let stale = live && !(-60_000..WIDGET_STALE_MS).contains(&age);
 
+    let power = s.power.as_ref().filter(|p| {
+        !s.firmware_update
+            && p.shows_for(s)
+                .is_some_and(|ms| (0..ms).contains(&(now_ms - p.at_ms)))
+    });
     let shot = s.last_shot.as_ref().filter(|shot| {
         s.connected
+            && power.is_none()
             && matches!(s.state, Some(MachineState::Idle | MachineState::SchedIdle))
             && s.machine_error.is_none()
             && !s.substate.is_some_and(SubState::is_error)
@@ -479,6 +606,8 @@ pub fn widget_view(
 
     let mut view = if s.firmware_update {
         simple("Updating firmware", "don't unplug", WidgetTone::Warm)
+    } else if let Some(power) = power {
+        powering(s, power, now_ms)
     } else if !s.connected {
         not_connected(s, clock, now_ms)
     } else if s.machine_error.is_some()
@@ -505,11 +634,22 @@ pub fn widget_view(
         }
     };
     // A finished shot's facts don't age, and its panel says how old it is.
-    if stale && shot.is_none() {
+    if stale && shot.is_none() && power.is_none() {
         view = out_of_date(s, age);
     }
     view.stale = stale;
-    view.redraw_at_ms = redraw_at(s, shot, live && !stale, live, now_ms);
+    view.redraw_at_ms = match power {
+        Some(p) => {
+            let slow = p.at_ms + CONNECT_SLOW_MS;
+            let over = p.at_ms + p.shows_for(s).unwrap_or_default();
+            Some(if p.pending() && slow > now_ms {
+                slow
+            } else {
+                over
+            })
+        }
+        None => redraw_at(s, shot, live && !stale, live, now_ms),
+    };
     view
 }
 
@@ -557,6 +697,39 @@ fn simple(title: &str, line: &str, tone: WidgetTone) -> WidgetView {
     }
 }
 
+/// A Wake or Sleep on its way, or how it failed.
+fn powering(s: &WidgetSnapshot, power: &WidgetPower, now_ms: i64) -> WidgetView {
+    let trying = if s.connected {
+        "waiting for the DE1"
+    } else if now_ms - power.at_ms < CONNECT_SLOW_MS {
+        "connecting"
+    } else {
+        "still trying"
+    };
+    let far = "out of range or off";
+    let why = power.why.as_str();
+    let (title, line, again) = match power.status {
+        WidgetPowerStatus::Waking => ("Waking…", trying, None),
+        WidgetPowerStatus::Sleeping => ("Going to sleep…", trying, None),
+        WidgetPowerStatus::WakeUnreachable => ("Couldn't reach the DE1", far, wake(s)),
+        WidgetPowerStatus::SleepUnreachable => ("Couldn't reach the DE1", far, sleep(s)),
+        WidgetPowerStatus::NotWoken => ("Couldn't wake the DE1", why, wake(s)),
+        WidgetPowerStatus::NotAsleep => ("The DE1 didn't sleep", why, sleep(s)),
+        WidgetPowerStatus::SleepUnconfirmed => {
+            ("Sleep not confirmed", "the DE1 may still be on", sleep(s))
+        }
+        WidgetPowerStatus::Busy => ("The DE1 is busy", "it wasn't put to sleep", None),
+    };
+    let mut view = simple(title, line, WidgetTone::Normal);
+    if !power.pending() {
+        view.tone = WidgetTone::Warning;
+        let open = button("Open Crema", WidgetAction::OpenBrew, false);
+        view.medium.buttons = one_button(again.clone(), open.clone());
+        view.large.buttons = buttons(again, open);
+    }
+    view
+}
+
 fn not_connected(s: &WidgetSnapshot, clock: &WidgetClock, now_ms: i64) -> WidgetView {
     let title = "Not connected".to_owned();
     let seen = s
@@ -569,23 +742,28 @@ fn not_connected(s: &WidgetSnapshot, clock: &WidgetClock, now_ms: i64) -> Widget
         .filter(|_| s.last_shot.is_some())
         .map(|at| format!("last shot {at}"))
         .unwrap_or_default();
-    let buttons = vec![button("Open Crema", WidgetAction::OpenBrew, false)];
+    let open = button("Open Crema", WidgetAction::OpenBrew, false);
     WidgetView {
         small: WidgetPanel {
             title: title.clone(),
-            lines: vec!["tap to open".to_owned()],
+            lines: if s.can_power {
+                Vec::new()
+            } else {
+                vec!["tap to open".to_owned()]
+            },
+            buttons: wake(s).into_iter().collect(),
             ..WidgetPanel::default()
         },
         medium: WidgetPanel {
             title: title.clone(),
             lines: lines([seen.clone()]),
-            buttons: buttons.clone(),
+            buttons: one_button(wake(s), open.clone()),
             ..WidgetPanel::default()
         },
         large: WidgetPanel {
             title,
             lines: lines([dots([seen, shot])]),
-            buttons,
+            buttons: buttons(wake(s), open),
             ..WidgetPanel::default()
         },
         ..WidgetView::default()
@@ -614,25 +792,28 @@ fn out_of_date(s: &WidgetSnapshot, age: i64) -> WidgetView {
     } else {
         ago(age)
     };
-    let buttons = vec![button("Refresh", WidgetAction::OpenBrew, false)];
+    let refresh = button("Refresh", WidgetAction::OpenBrew, false);
+    // Waking is safe however old the word is; Sleep waits for a fresh one.
+    let wake = wake(s).filter(|_| title == "Asleep");
     WidgetView {
         tone: WidgetTone::Muted,
         small: WidgetPanel {
             title: title.clone(),
             lines: vec![when.clone()],
+            buttons: wake.clone().into_iter().collect(),
             ..WidgetPanel::default()
         },
         medium: WidgetPanel {
             title: title.clone(),
             lines: vec![format!("as of {when}")],
-            buttons: buttons.clone(),
+            buttons: one_button(wake.clone(), refresh.clone()),
             ..WidgetPanel::default()
         },
         large: WidgetPanel {
             title,
             corner: format!("as of {when}"),
             lines: vec!["Crema isn't running, so this can be out of date.".to_owned()],
-            buttons,
+            buttons: buttons(wake, refresh),
             ..WidgetPanel::default()
         },
         ..WidgetView::default()
@@ -667,11 +848,13 @@ fn asleep(s: &WidgetSnapshot, clock: &WidgetClock) -> WidgetView {
         small: WidgetPanel {
             title: title.clone(),
             lines: lines([group.map(|c| u.heating(c, None)).unwrap_or_default()]),
+            buttons: wake(s).into_iter().collect(),
             ..WidgetPanel::default()
         },
         medium: WidgetPanel {
             title: title.clone(),
             lines: lines([at.map(|at| format!("last shot {at}")).unwrap_or_default()]),
+            buttons: wake(s).into_iter().collect(),
             ..WidgetPanel::default()
         },
         large: WidgetPanel {
@@ -680,7 +863,7 @@ fn asleep(s: &WidgetSnapshot, clock: &WidgetClock) -> WidgetView {
                 .map(|c| format!("group {}", u.heating(c, None)))
                 .unwrap_or_default(),
             lines: lines([warmup, last]),
-            buttons: vec![button("Open", WidgetAction::OpenBrew, false)],
+            buttons: buttons(wake(s), button("Open", WidgetAction::OpenBrew, false)),
             ..WidgetPanel::default()
         },
         ..WidgetView::default()
@@ -749,7 +932,7 @@ fn warming(s: &WidgetSnapshot, clock: &WidgetClock) -> WidgetView {
                 group.map(|g| format!("group {g}")).unwrap_or_default(),
                 steam,
             ])]),
-            buttons: vec![button("Open", WidgetAction::OpenBrew, false)],
+            buttons: buttons(sleep(s), button("Open", WidgetAction::OpenBrew, false)),
             ..WidgetPanel::default()
         },
         ..WidgetView::default()
@@ -792,6 +975,7 @@ fn ready(s: &WidgetSnapshot) -> WidgetView {
         small: WidgetPanel {
             title: title.clone(),
             lines: lines([group.clone()]),
+            buttons: sleep(s).into_iter().collect(),
             ..WidgetPanel::default()
         },
         medium: WidgetPanel {
@@ -805,7 +989,7 @@ fn ready(s: &WidgetSnapshot) -> WidgetView {
             corner: dots([on_group, tank]),
             name,
             lines: lines([dots([bean, day]), dots([recipe, grind])]),
-            buttons: vec![button("Open Brew", WidgetAction::OpenBrew, true)],
+            buttons: buttons(sleep(s), button("Open Brew", WidgetAction::OpenBrew, true)),
             ..WidgetPanel::default()
         },
         ..WidgetView::default()
@@ -1401,5 +1585,207 @@ mod tests {
         let mut later = off.clone();
         later.captured_at_ms = NOW + 3_600_000;
         assert!(widget_record(Some(&off), later).is_none());
+    }
+
+    fn acts(panel: &WidgetPanel) -> Vec<(&str, WidgetAction)> {
+        panel
+            .buttons
+            .iter()
+            .map(|b| (b.label.as_str(), b.action))
+            .collect()
+    }
+
+    fn asked(status: WidgetPowerStatus, at_ms: i64) -> WidgetPower {
+        WidgetPower {
+            status,
+            at_ms,
+            why: String::new(),
+        }
+    }
+
+    #[test]
+    fn wake_and_sleep_show_only_where_this_device_may() {
+        let mut s = idle();
+        let mut off = WidgetSnapshot {
+            connected: false,
+            ..idle()
+        };
+        let powers = |v: &WidgetView| {
+            [&v.small, &v.medium, &v.large].map(|p| {
+                p.buttons
+                    .iter()
+                    .any(|b| matches!(b.action, WidgetAction::Wake | WidgetAction::Sleep))
+            })
+        };
+        assert_eq!(powers(&view(&s, NOW)), [false; 3]);
+        assert_eq!(powers(&view(&off, NOW)), [false; 3]);
+        s.can_power = true;
+        off.can_power = true;
+        let ready = view(&s, NOW);
+        assert_eq!(acts(&ready.small), [("Sleep", WidgetAction::Sleep)]);
+        assert_eq!(acts(&ready.medium), vec![]);
+        assert_eq!(acts(&ready.large)[0], ("Sleep", WidgetAction::Sleep));
+        for v in [view(&off, NOW), {
+            s.state = Some(MachineState::Sleep);
+            view(&s, NOW)
+        }] {
+            for panel in [&v.small, &v.medium, &v.large] {
+                assert_eq!(acts(panel)[0], ("Wake", WidgetAction::Wake));
+            }
+        }
+        // A stale word may offer Wake, never Sleep.
+        assert_eq!(
+            acts(&view(&s, NOW + WIDGET_STALE_MS).medium),
+            [("Wake", WidgetAction::Wake)]
+        );
+        s.state = Some(MachineState::Idle);
+        assert_eq!(powers(&view(&s, NOW + WIDGET_STALE_MS)), [false; 3]);
+        s.firmware_update = true;
+        assert_eq!(powers(&view(&s, NOW)), [false; 3]);
+        off.firmware_update = true;
+        off.power = Some(asked(WidgetPowerStatus::NotWoken, NOW));
+        assert_eq!(powers(&view(&off, NOW)), [false; 3]);
+    }
+
+    #[test]
+    fn a_wake_shows_until_the_de1_answers() {
+        let mut s = WidgetSnapshot {
+            connected: false,
+            can_power: true,
+            power: Some(asked(WidgetPowerStatus::Waking, NOW)),
+            ..idle()
+        };
+        let v = view(&s, NOW + 1_000);
+        assert_eq!(
+            (v.medium.title.as_str(), v.medium.lines[0].as_str()),
+            ("Waking…", "connecting")
+        );
+        assert_eq!(acts(&v.large), vec![]);
+        assert_eq!(v.redraw_at_ms, Some(NOW + CONNECT_SLOW_MS));
+        let v = view(&s, NOW + CONNECT_SLOW_MS);
+        assert_eq!(v.medium.lines, ["still trying"]);
+        // The app that asked died: no "Waking…" for good.
+        assert_eq!(v.redraw_at_ms, Some(NOW + WAKING_MAX_MS));
+        assert_eq!(view(&s, NOW + WAKING_MAX_MS).medium.title, "Not connected");
+        s.connected = true;
+        s.state = Some(MachineState::Sleep);
+        assert_eq!(view(&s, NOW).medium.lines, ["waiting for the DE1"]);
+        s.state = Some(MachineState::Idle);
+        assert_eq!(view(&s, NOW).medium.title, "Ready");
+        s.power = Some(asked(WidgetPowerStatus::Sleeping, NOW));
+        assert_eq!(view(&s, NOW).medium.title, "Going to sleep…");
+        s.state = Some(MachineState::Sleep);
+        assert_eq!(view(&s, NOW).medium.title, "Asleep");
+    }
+
+    #[test]
+    fn a_failure_outlives_its_session_until_the_de1_connects() {
+        let failed = WidgetSnapshot {
+            connected: false,
+            can_power: true,
+            power: Some(asked(WidgetPowerStatus::WakeUnreachable, NOW)),
+            ..idle()
+        };
+        let v = view(&failed, NOW);
+        assert_eq!(v.medium.title, "Couldn't reach the DE1");
+        assert_eq!(acts(&v.medium), [("Wake", WidgetAction::Wake)]);
+        // Each names what its tap does.
+        for (status, title, button) in [
+            (
+                WidgetPowerStatus::SleepUnreachable,
+                "Couldn't reach the DE1",
+                ("Sleep", WidgetAction::Sleep),
+            ),
+            (
+                WidgetPowerStatus::NotWoken,
+                "Couldn't wake the DE1",
+                ("Wake", WidgetAction::Wake),
+            ),
+            (
+                WidgetPowerStatus::NotAsleep,
+                "The DE1 didn't sleep",
+                ("Sleep", WidgetAction::Sleep),
+            ),
+            (
+                WidgetPowerStatus::SleepUnconfirmed,
+                "Sleep not confirmed",
+                ("Sleep", WidgetAction::Sleep),
+            ),
+        ] {
+            let s = WidgetSnapshot {
+                power: Some(asked(status, NOW)),
+                ..failed.clone()
+            };
+            let v = view(&s, NOW);
+            assert_eq!(v.medium.title, title);
+            assert_eq!(acts(&v.medium), [button], "{title}");
+            assert_eq!(acts(&v.large)[0], button, "{title}");
+        }
+        assert_eq!(
+            view(&failed, NOW + POWER_FAILED_MS).medium.title,
+            "Not connected"
+        );
+        let next = WidgetSnapshot {
+            captured_at_ms: NOW + 5_000,
+            power: None,
+            ..failed.clone()
+        };
+        assert_eq!(widget_record(Some(&failed), next.clone()), None);
+        let changed = WidgetSnapshot {
+            theme: "dark".into(),
+            ..next.clone()
+        };
+        assert_eq!(
+            widget_record(Some(&failed), changed).unwrap().power,
+            failed.power
+        );
+        let linked = WidgetSnapshot {
+            connected: true,
+            ..next.clone()
+        };
+        assert_eq!(widget_record(Some(&failed), linked).unwrap().power, None);
+        // A wake on its way isn't kept: only the app that asks says so.
+        let asking = WidgetSnapshot {
+            power: Some(asked(WidgetPowerStatus::Waking, NOW)),
+            ..failed
+        };
+        assert_eq!(widget_record(Some(&asking), next).unwrap().power, None);
+    }
+
+    /// Its minute passed while connected: a disconnect doesn't bring it back.
+    #[test]
+    fn a_failure_that_ran_out_while_connected_is_gone() {
+        let failed = WidgetSnapshot {
+            can_power: true,
+            power: Some(asked(WidgetPowerStatus::NotAsleep, NOW)),
+            ..idle()
+        };
+        for (after_ms, kept) in [
+            (POWER_FAILED_LIVE_MS - 1, true),
+            (POWER_FAILED_LIVE_MS, false),
+        ] {
+            let off = WidgetSnapshot {
+                captured_at_ms: NOW + after_ms,
+                connected: false,
+                state: None,
+                power: None,
+                ..failed.clone()
+            };
+            let off = widget_record(Some(&failed), off).expect("disconnected");
+            assert_eq!(off.power.is_some(), kept, "after {after_ms} ms");
+        }
+    }
+
+    #[test]
+    fn a_refused_sleep_shows_briefly_over_a_running_shot() {
+        let mut s = idle();
+        s.can_power = true;
+        s.state = Some(MachineState::Espresso);
+        s.power = Some(asked(WidgetPowerStatus::Busy, NOW));
+        assert_eq!(view(&s, NOW).medium.title, "The DE1 is busy");
+        assert_ne!(
+            view(&s, NOW + POWER_FAILED_LIVE_MS).medium.title,
+            "The DE1 is busy"
+        );
     }
 }

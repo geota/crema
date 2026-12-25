@@ -8767,7 +8767,11 @@ data class MqttLinkConstants (
 	/// [`COMMANDS_OFF`].
 	val commandsOff: String,
 	/// [`BUSY`].
-	val busy: String
+	val busy: String,
+	/// [`ANOTHER_PUBLISHES`].
+	val anotherPublishes: String,
+	/// [`ANOTHER_PUBLISHES_HINT`].
+	val anotherPublishesHint: String
 )
 
 /// [`mqtt_machine_id_json`]'s request.
@@ -11557,6 +11561,17 @@ data class SaverLine (
 	val tone: SaverTone
 )
 
+/// A place the user chose, its position rounded to 2 decimals.
+@Serializable
+data class SaverPlace (
+	/// "Lisbon".
+	val name: String,
+	/// "Lisbon, Portugal"; with its region when two results read the same.
+	val label: String,
+	val latitude: Double,
+	val longitude: Double
+)
+
 /// Inputs that the saver needs from the shell's machine snapshot. No reading
 /// means no claim about the machine's state.
 @Serializable
@@ -11574,6 +11589,53 @@ data class SaverSnapshot (
 	val tankDepthMm: Float? = null,
 	val refillThresholdMm: Float? = null,
 	val maintenance: MaintenanceReadout? = null
+)
+
+/// One forecast reading, as the shell keeps it on the device.
+@Serializable
+data class SaverWeather (
+	/// The position it was read for: another place's reading never shows.
+	val latitude: Double,
+	val longitude: Double,
+	val atUnixMs: Long,
+	val tempC: Float,
+	val highC: Float? = null,
+	val lowC: Float? = null,
+	/// The WMO weather code; `None` when the reply had none.
+	val code: UByte? = null,
+	val night: Boolean
+)
+
+/// The glyph beside the weather, for the shell's own icon set.
+@Serializable
+enum class SaverWeatherIcon(val string: String) {
+	@SerialName("sun")
+	Sun("sun"),
+	@SerialName("moon")
+	Moon("moon"),
+	@SerialName("cloudSun")
+	CloudSun("cloudSun"),
+	@SerialName("cloudMoon")
+	CloudMoon("cloudMoon"),
+	@SerialName("cloud")
+	Cloud("cloud"),
+	@SerialName("fog")
+	Fog("fog"),
+	@SerialName("rain")
+	Rain("rain"),
+	@SerialName("snow")
+	Snow("snow"),
+	@SerialName("thunder")
+	Thunder("thunder"),
+}
+
+/// The weather row of the overlay card.
+@Serializable
+data class SaverWeatherLine (
+	val text: String,
+	val icon: SaverWeatherIcon? = null,
+	/// Shown on the card whenever the row is on.
+	val credit: String
 )
 
 /// What a connected scale can do, beyond reporting a bare weight.
@@ -12888,9 +12950,13 @@ enum class SteamTimeSource(val string: String) {
 	/// The calibration, for the milk weighed for the step.
 	@SerialName("weighed")
 	Weighed("weighed"),
-	/// The calibration, for the grams the step names.
+	/// The calibration, for the grams the step names, or the ones the person
+	/// set for this cup.
 	@SerialName("planned")
 	Planned("planned"),
+	/// The seconds the person set for this cup.
+	@SerialName("typed")
+	Typed("typed"),
 	/// The step's own seconds.
 	@SerialName("step")
 	Step("step"),
@@ -12928,6 +12994,11 @@ data class SteamStepView (
 	val milkG: Float? = null,
 	/// The jug it was weighed in.
 	val containerId: String? = null,
+	/// The grams the person set for this cup, in the step's place. They stay
+	/// the target once milk is weighed.
+	val setMilkG: Float? = null,
+	/// The seconds the person set for this cup, while they are the time.
+	val setS: Float? = null,
 	val time: SteamStepTime,
 	/// The DE1 holds that time.
 	val onDe1: Boolean
@@ -13427,7 +13498,8 @@ data class WeightChipView (
 	val shows: WeightChipShows
 )
 
-/// What a button or a tap does. All of them open Crema.
+/// What a button or a tap does. Wake and Sleep happen in place; the others
+/// open Crema.
 @Serializable
 enum class WidgetAction(val string: String) {
 	@SerialName("openBrew")
@@ -13437,12 +13509,20 @@ enum class WidgetAction(val string: String) {
 	/// The last shot, to rate it.
 	@SerialName("rateShot")
 	RateShot("rateShot"),
+	/// Only ever wakes the DE1.
+	@SerialName("wake")
+	Wake("wake"),
+	/// Only ever puts it to sleep.
+	@SerialName("sleep")
+	Sleep("sleep"),
 }
 
 /// One button.
 @Serializable
 data class WidgetButton (
 	val label: String,
+	/// What a screen reader says, when the label isn't enough.
+	val description: String,
 	val action: WidgetAction,
 	/// The filled one.
 	val primary: Boolean
@@ -13480,6 +13560,41 @@ data class WidgetPanel (
 	val bar: Boolean,
 	val lines: List<String>,
 	val buttons: List<WidgetButton>
+)
+
+/// How the Wake or Sleep asked last stands.
+@Serializable
+enum class WidgetPowerStatus(val string: String) {
+	/// Asked, and not answered yet.
+	@SerialName("waking")
+	Waking("waking"),
+	@SerialName("sleeping")
+	Sleeping("sleeping"),
+	/// No link to the DE1 in time.
+	@SerialName("wakeUnreachable")
+	WakeUnreachable("wakeUnreachable"),
+	@SerialName("sleepUnreachable")
+	SleepUnreachable("sleepUnreachable"),
+	/// It didn't happen; [`WidgetPower::why`] says more.
+	@SerialName("notWoken")
+	NotWoken("notWoken"),
+	@SerialName("notAsleep")
+	NotAsleep("notAsleep"),
+	/// A Sleep went out, and the DE1 never said it sleeps.
+	@SerialName("sleepUnconfirmed")
+	SleepUnconfirmed("sleepUnconfirmed"),
+	/// A Sleep found the DE1 doing something.
+	@SerialName("busy")
+	Busy("busy"),
+}
+
+/// A Wake or Sleep with no app open: the headless window's, by its own word.
+@Serializable
+data class WidgetPower (
+	val status: WidgetPowerStatus,
+	/// When it was asked, or failed. Unix ms.
+	val atMs: Long,
+	val why: String? = null
 )
 
 /// What runs now: a shot, steam, hot water or a flush.
@@ -13541,6 +13656,10 @@ data class WidgetSnapshot (
 	/// The fault the core surfaces.
 	val machineError: String? = null,
 	val firmwareUpdate: Boolean,
+	/// This device wakes and sleeps the DE1 with no app open: one is paired,
+	/// and no hub drives it.
+	val canPower: Boolean,
+	val power: WidgetPower? = null,
 	val groupC: Float? = null,
 	val steamC: Float? = null,
 	val tankMl: Float? = null,

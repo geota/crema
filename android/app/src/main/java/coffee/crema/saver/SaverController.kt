@@ -2,6 +2,8 @@ package coffee.crema.saver
 
 import android.content.Context
 import android.net.Uri
+import coffee.crema.core.SaverPlace
+import coffee.crema.core.SaverWeather
 import coffee.crema.persist.SafeFile
 import coffee.crema.persist.StoreLock
 import kotlinx.coroutines.CancellationException
@@ -11,9 +13,13 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -44,11 +50,15 @@ internal data class SaverPrefs(
     val beansOn: Boolean = false,
     val lastShotOn: Boolean = false,
     val corner: SaverCorner = SaverCorner.BottomLeft,
+    /** Off without a place, so nothing is fetched before one is chosen. */
+    val weatherOn: Boolean = false,
+    val weatherPlace: SaverPlace? = null,
 ) {
     fun normalized() = copy(
         everySeconds = everySeconds.takeIf { it in listOf(10, 30, 60, 300) } ?: 30,
         brightness = brightness.coerceIn(1, 100),
         nightStart = nightStart.coerceIn(0, 1439), nightEnd = nightEnd.coerceIn(0, 1439),
+        weatherOn = weatherOn && weatherPlace != null,
     )
     fun enabled(source: PickedPhotoSource) = when (source) {
         PickedPhotoSource.Device -> deviceOn
@@ -77,6 +87,8 @@ internal data class SaverLibraryUi(
     val completedCopy: SaverCopyProgress? = null,
     val newPhotos: Set<SaverPhoto> = emptySet(),
     val unavailable: Set<SaverPhoto> = emptySet(),
+    /** The last reading, perhaps old; the core says whether it still shows. */
+    val weather: SaverWeather? = null,
 ) {
     fun photos(): Set<SaverPhoto> = ((folder as? FolderListing.Ready)?.photos.orEmpty() + copies).toSet()
 
@@ -98,10 +110,18 @@ internal data class SaverLibraryUi(
  *  result. Writes and erase share the saver lane; the initial load observes
  *  the app's StoreLock so a replacement VM cannot load a half-erased library.
  */
-internal class SaverController(context: Context, private val scope: CoroutineScope, private val notice: (String) -> Unit) {
+internal class SaverController(
+    context: Context,
+    private val scope: CoroutineScope,
+    private val weatherSource: SaverWeatherSource = SaverWeatherSource(),
+    private val now: () -> Long = System::currentTimeMillis,
+    private val notice: (String) -> Unit,
+) {
     val folder = SaverFolder(context)
     val copied = CopiedPhotoStore(context)
     private val file = File(context.noBackupFilesDir, "saver/appearance.json")
+    // Holds the place's position, so out of backups like the place itself.
+    private val weatherFile = File(context.noBackupFilesDir, "saver/weather.json")
     private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true }
     private val _state = MutableStateFlow(SaverLibraryUi())
     val state = _state.asStateFlow()
@@ -109,7 +129,11 @@ internal class SaverController(context: Context, private val scope: CoroutineSco
     private var erasing = false
     private var work: Job? = null
     private var importWork: Job? = null
-    private companion object { val lane = Mutex() }
+    private companion object {
+        val lane = Mutex()
+        /** After a failed fetch; a good one waits for the core's refresh time. */
+        const val WEATHER_RETRY_MS = 5 * 60_000L
+    }
 
     init {
         work = scope.launch {
@@ -118,7 +142,7 @@ internal class SaverController(context: Context, private val scope: CoroutineSco
                     lane.withLock {
                         if (!erasing) {
                             if (!folder.cleanupAtLoad()) notice("Couldn't clear temporary screensaver photos; cleanup will be retried")
-                            _state.value = readLibrary(readPrefs())
+                            _state.value = readLibrary(readPrefs()).copy(weather = readWeather())
                         }
                     }
                 }
@@ -138,6 +162,10 @@ internal class SaverController(context: Context, private val scope: CoroutineSco
     }
     private suspend fun savePrefs(prefs: SaverPrefs) = withContext(Dispatchers.IO) {
         SafeFile.write(file, json.encodeToString(prefs.normalized()), keepBackup = false)
+    }
+    private suspend fun readWeather(): SaverWeather? = withContext(Dispatchers.IO) {
+        if (!weatherFile.exists()) null
+        else try { json.decodeFromString<SaverWeather>(weatherFile.readText()) } catch (_: Exception) { null }
     }
     private suspend fun readLibrary(prefs: SaverPrefs, refreshFolder: Boolean = true): SaverLibraryUi {
         val listing = if (refreshFolder) folder.list() else _state.value.folder
@@ -239,6 +267,51 @@ internal class SaverController(context: Context, private val scope: CoroutineSco
         importWork?.cancel()
     }
 
+    suspend fun searchPlaces(name: String): FoundPlaces = weatherSource.places(name)
+
+    fun chooseWeatherPlace(place: SaverPlace) = edit(refresh = false) { prefs ->
+        if (place != prefs.weatherPlace) dropWeather()
+        prefs.copy(weatherPlace = place, weatherOn = true)
+    }
+
+    fun forgetWeatherPlace() = edit(refresh = false) { prefs ->
+        dropWeather()
+        prefs.copy(weatherPlace = null, weatherOn = false)
+    }
+
+    /** In [lane]: the old place's reading and position go with it. */
+    private suspend fun dropWeather() {
+        withContext(Dispatchers.IO) { SafeFile.erase(weatherFile) }
+        _state.update { it.copy(weather = null) }
+    }
+
+    /**
+     * Keeps the weather fresh while collected: the saver runs it while it is
+     * up and not dimmed. Asks for nothing while weather is off or has no
+     * place. A failure keeps the last reading and tries again later.
+     */
+    suspend fun keepWeather() {
+        _state.map { s -> s.prefs.weatherPlace.takeIf { s.ready && s.prefs.weatherOn } }
+            .distinctUntilChanged()
+            .collectLatest { place ->
+                while (place != null) {
+                    val due = saverWeatherDueMs(_state.value.weather, place, now())
+                    if (due > 0) { delay(due); continue }
+                    val reading = weatherSource.weather(place, now)
+                    if (reading == null || !keepReading(place, reading)) delay(WEATHER_RETRY_MS)
+                }
+            }
+    }
+
+    private suspend fun keepReading(place: SaverPlace, reading: SaverWeather): Boolean = lane.withLock {
+        val prefs = _state.value.prefs
+        if (erasing || !prefs.weatherOn || prefs.weatherPlace != place) return@withLock false
+        _state.update { it.copy(weather = reading) }
+        // A copy for the next start only: the row works without it.
+        withContext(Dispatchers.IO) { runCatching { SafeFile.write(weatherFile, json.encodeToString(reading), keepBackup = false) } }
+        true
+    }
+
     fun remove(photo: CopiedPhoto) = remove(setOf(photo))
 
     fun remove(photos: Set<CopiedPhoto>) = edit(refreshFolder = false) { prefs ->
@@ -264,6 +337,7 @@ internal class SaverController(context: Context, private val scope: CoroutineSco
                 if (!runCatching { folder.clear() }.getOrDefault(false)) add("screensaver folder")
                 if (!runCatching { copied.clear() }.getOrDefault(false)) add("screensaver photo copies")
                 if (!runCatching { withContext(Dispatchers.IO) { SafeFile.erase(file) } }.getOrDefault(false)) add("screensaver appearance")
+                if (!runCatching { withContext(Dispatchers.IO) { SafeFile.erase(weatherFile) } }.getOrDefault(false)) add("screensaver weather")
             }
         } finally {
             erasing = false

@@ -8448,6 +8448,10 @@ export interface MqttLinkConstants {
 	commandsOff: string;
 	/** [`BUSY`]. */
 	busy: string;
+	/** [`ANOTHER_PUBLISHES`]. */
+	anotherPublishes: string;
+	/** [`ANOTHER_PUBLISHES_HINT`]. */
+	anotherPublishesHint: string;
 }
 
 /** [`mqtt_machine_id_json`]'s request. */
@@ -11067,6 +11071,16 @@ export interface SaverLine {
 	tone: SaverTone;
 }
 
+/** A place the user chose, its position rounded to 2 decimals. */
+export interface SaverPlace {
+	/** "Lisbon". */
+	name: string;
+	/** "Lisbon, Portugal"; with its region when two results read the same. */
+	label: string;
+	latitude: number;
+	longitude: number;
+}
+
 /**
  * Inputs that the saver needs from the shell's machine snapshot. No reading
  * means no claim about the machine's state.
@@ -11085,6 +11099,41 @@ export interface SaverSnapshot {
 	tankDepthMm?: number;
 	refillThresholdMm?: number;
 	maintenance?: MaintenanceReadout;
+}
+
+/** One forecast reading, as the shell keeps it on the device. */
+export interface SaverWeather {
+	/** The position it was read for: another place's reading never shows. */
+	latitude: number;
+	longitude: number;
+	atUnixMs: number;
+	tempC: number;
+	highC?: number;
+	lowC?: number;
+	/** The WMO weather code; `None` when the reply had none. */
+	code?: number;
+	night: boolean;
+}
+
+/** The glyph beside the weather, for the shell's own icon set. */
+export enum SaverWeatherIcon {
+	Sun = "sun",
+	Moon = "moon",
+	CloudSun = "cloudSun",
+	CloudMoon = "cloudMoon",
+	Cloud = "cloud",
+	Fog = "fog",
+	Rain = "rain",
+	Snow = "snow",
+	Thunder = "thunder",
+}
+
+/** The weather row of the overlay card. */
+export interface SaverWeatherLine {
+	text: string;
+	icon?: SaverWeatherIcon;
+	/** Shown on the card whenever the row is on. */
+	credit: string;
 }
 
 /**
@@ -12517,8 +12566,13 @@ export enum SteamCalibrating {
 export enum SteamTimeSource {
 	/** The calibration, for the milk weighed for the step. */
 	Weighed = "weighed",
-	/** The calibration, for the grams the step names. */
+	/**
+	 * The calibration, for the grams the step names, or the ones the person
+	 * set for this cup.
+	 */
 	Planned = "planned",
+	/** The seconds the person set for this cup. */
+	Typed = "typed",
 	/** The step's own seconds. */
 	Step = "step",
 	/** The machine's steam time: the step names none, or the user typed one. */
@@ -12560,6 +12614,13 @@ export interface SteamStepView {
 	milkG?: number;
 	/** The jug it was weighed in. */
 	containerId?: string;
+	/**
+	 * The grams the person set for this cup, in the step's place. They stay
+	 * the target once milk is weighed.
+	 */
+	setMilkG?: number;
+	/** The seconds the person set for this cup, while they are the time. */
+	setS?: number;
 	time: SteamStepTime;
 	/** The DE1 holds that time. */
 	onDe1: boolean;
@@ -13094,17 +13155,26 @@ export interface WeightChipView {
 	shows: WeightChipShows;
 }
 
-/** What a button or a tap does. All of them open Crema. */
+/**
+ * What a button or a tap does. Wake and Sleep happen in place; the others
+ * open Crema.
+ */
 export enum WidgetAction {
 	OpenBrew = "openBrew",
 	OpenHistory = "openHistory",
 	/** The last shot, to rate it. */
 	RateShot = "rateShot",
+	/** Only ever wakes the DE1. */
+	Wake = "wake",
+	/** Only ever puts it to sleep. */
+	Sleep = "sleep",
 }
 
 /** One button. */
 export interface WidgetButton {
 	label: string;
+	/** What a screen reader says, when the label isn't enough. */
+	description: string;
 	action: WidgetAction;
 	/** The filled one. */
 	primary: boolean;
@@ -13140,6 +13210,31 @@ export interface WidgetPanel {
 	bar: boolean;
 	lines: string[];
 	buttons: WidgetButton[];
+}
+
+/** How the Wake or Sleep asked last stands. */
+export enum WidgetPowerStatus {
+	/** Asked, and not answered yet. */
+	Waking = "waking",
+	Sleeping = "sleeping",
+	/** No link to the DE1 in time. */
+	WakeUnreachable = "wakeUnreachable",
+	SleepUnreachable = "sleepUnreachable",
+	/** It didn't happen; [`WidgetPower::why`] says more. */
+	NotWoken = "notWoken",
+	NotAsleep = "notAsleep",
+	/** A Sleep went out, and the DE1 never said it sleeps. */
+	SleepUnconfirmed = "sleepUnconfirmed",
+	/** A Sleep found the DE1 doing something. */
+	Busy = "busy",
+}
+
+/** A Wake or Sleep with no app open: the headless window's, by its own word. */
+export interface WidgetPower {
+	status: WidgetPowerStatus;
+	/** When it was asked, or failed. Unix ms. */
+	atMs: number;
+	why?: string;
 }
 
 /** What runs now: a shot, steam, hot water or a flush. */
@@ -13197,6 +13292,12 @@ export interface WidgetSnapshot {
 	/** The fault the core surfaces. */
 	machineError?: string;
 	firmwareUpdate: boolean;
+	/**
+	 * This device wakes and sleeps the DE1 with no app open: one is paired,
+	 * and no hub drives it.
+	 */
+	canPower: boolean;
+	power?: WidgetPower;
 	groupC?: number;
 	steamC?: number;
 	tankMl?: number;

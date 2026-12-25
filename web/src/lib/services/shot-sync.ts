@@ -90,7 +90,7 @@ import { pullRules } from '#lib/visualizer/pull-run-core.js';
 import { noteRateLimited, storePace, waitFor } from '#lib/visualizer/pace.js';
 import { acquireRunLock } from '#lib/visualizer/run-lock.js';
 import { readPoison, writePoison } from '#lib/visualizer/poison.js';
-import { restoreFrozen, restoringInThisTab } from '#lib/restore/tab-safety.js';
+import { restoringInThisTab } from '#lib/restore/tab-safety.js';
 import { coolingDown } from '#lib/visualizer/pace.js';
 import {
 	isBrewLog,
@@ -531,11 +531,8 @@ export interface PullApplied {
 	repairing: boolean;
 }
 
-/** A pull that didn't run: another tab holds it, or is restoring. */
+/** A pull that didn't run: another holds the lock, or a restore is running. */
 const BUSY: PullApplied = { outcome: { kind: 'Busy' }, pulled: 0, refused: 0, repairing: false };
-
-/** A restore is applying, in this tab or another: sync waits for it. */
-const restoring = (): boolean => restoreFrozen() || restoringInThisTab();
 
 /** Rows a list page asks for: the most Visualizer gives. */
 const RUN_PAGE_ITEMS = 100;
@@ -1177,8 +1174,8 @@ export const ShotSyncLive = Layer.effect(
 			// Not from an account this device can't name.
 			if (readSyncConfig().accountUnconfirmed) return yield* new NotAuthenticatedError();
 			yield* requireConnected;
-			// A restore, here or in another tab: its rows aren't settled yet.
-			if (restoring()) return { ...BUSY, outcome: { kind: 'Busy', restore: true } } satisfies PullApplied;
+			// A restore is running: its rows aren't settled yet.
+			if (restoringInThisTab()) return { ...BUSY, outcome: { kind: 'Busy', restore: true } } satisfies PullApplied;
 			// Not loaded is not empty: with no rows, every remote shot would look new.
 			if (!(yield* Effect.promise(() => history.readyWithin()))) return BUSY;
 			const release = yield* Effect.promise(acquireRunLock);
@@ -1228,7 +1225,7 @@ export const ShotSyncLive = Layer.effect(
 				let page = 1;
 				let ownDeletes = 0;
 				walk: for (;;) {
-					if (restoring()) {
+					if (restoringInThisTab()) {
 						// What it applied stays; the cursor, the poison list and the
 						// rest wait for the next run, after the restore.
 						appendSyncLog({

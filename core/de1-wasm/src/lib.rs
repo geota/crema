@@ -1245,6 +1245,60 @@ pub fn saver_bean_line_json(input_json: &str) -> Result<String, String> {
     de1_domain::saver_bean_line_json(input_json)
 }
 
+/// The Open-Meteo search for a typed place (#830): a name in, a URL or `null`
+/// out.
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = saverPlaceSearchUrlJson)]
+pub fn saver_place_search_url_json(input_json: &str) -> Result<String, String> {
+    de1_domain::saver_place_search_url_json(input_json)
+}
+
+/// The Open-Meteo forecast request for a `SaverPlace` (#830): a URL or `null`.
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = saverWeatherUrlJson)]
+pub fn saver_weather_url_json(input_json: &str) -> Result<String, String> {
+    de1_domain::saver_weather_url_json(input_json)
+}
+
+/// The places in a search's reply (#830): its text in, `SaverPlace`s out, or
+/// `null` when it can't be read.
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = saverPlacesJson)]
+pub fn saver_places_json(input_json: &str) -> Result<String, String> {
+    de1_domain::saver_places_json(input_json)
+}
+
+/// The reading in a forecast's reply (#830): `{ reply, place, atUnixMs }` in, a
+/// `SaverWeather` or `null` out.
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = saverWeatherJson)]
+pub fn saver_weather_json(input_json: &str) -> Result<String, String> {
+    de1_domain::saver_weather_json(input_json)
+}
+
+/// Milliseconds until the weather is fetched again (#830):
+/// `{ weather, place, nowUnixMs }` in.
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = saverWeatherDueMsJson)]
+pub fn saver_weather_due_ms_json(input_json: &str) -> Result<String, String> {
+    de1_domain::saver_weather_due_ms_json(input_json)
+}
+
+/// The screensaver's weather row (#830):
+/// `{ weather, place, fahrenheit, readAt, nowUnixMs }` in, a `SaverWeatherLine`
+/// or `null` out.
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = saverWeatherLineJson)]
+pub fn saver_weather_line_json(input_json: &str) -> Result<String, String> {
+    de1_domain::saver_weather_line_json(input_json)
+}
+
 /// Whether the idle screensaver waits (SS3, #841): a `SaverBusyInput` JSON
 /// in, a JSON boolean out. See `de1_domain::saver_busy`.
 ///
@@ -5207,6 +5261,14 @@ impl CremaBridge {
             .local_recipe_core()?
             .recipe_action_outcome_json(request)
     }
+    /// Set a Steam step's grams or seconds for this cup, `{facts?, at, runId,
+    /// stepId, set: {"milkG": 150} | {"steamS": 25} | null}` (#1207); the
+    /// answer is [`Self::recipe_action_outcome_json`]'s.
+    pub fn recipe_set_steam_step_json(&self, request: &str) -> Result<String, String> {
+        self.state()
+            .local_recipe_core()?
+            .recipe_set_steam_step_json(request)
+    }
     /// Start on a machine step with no history facts (X62, `{at, action}`):
     /// the same answer as [`Self::recipe_action_outcome_json`]'s, so the
     /// shell needn't take its history cut for it.
@@ -7576,6 +7638,25 @@ pub fn mqtt_link_constants_json() -> String {
 #[must_use]
 pub fn mqtt_retry_delay_s(attempt: u32) -> u32 {
     de1_mqtt::mqtt_retry_delay_s(attempt)
+}
+
+/// The client id every Crema connects to the broker with for this DE1.
+///
+/// # Errors
+///
+/// When the machine id isn't valid.
+#[wasm_bindgen(js_name = mqttClientId)]
+pub fn mqtt_client_id(machine_id: &str) -> Result<String, String> {
+    de1_mqtt::mqtt_client_id(machine_id)
+}
+
+/// Seconds before the next MQTT connect after a session dropped (`reason`: the
+/// broker's DISCONNECT code, if any), or `undefined` to wait for the DE1:
+/// another Crema publishes it.
+#[wasm_bindgen(js_name = mqttAfterDrop)]
+#[must_use]
+pub fn mqtt_after_drop(reason: Option<u8>, has_de1: bool, attempt: u32) -> Option<u32> {
+    de1_mqtt::mqtt_after_drop(reason, has_de1, attempt)
 }
 
 #[cfg(test)]
