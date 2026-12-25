@@ -7,6 +7,8 @@
 	 *
 	 * - Left column: the run clock, then the steps (glyph, label, the core's
 	 *   key numbers, status), the current one highlighted.
+	 * - On a phone the steps come last, under the step card: a long list would
+	 *   push the card's words off the screen.
 	 * - Tiles: Weight / Flow against the step's target, then the current step:
 	 *   its prep and body lines, its clock (the time left on a countdown) and
 	 *   progress, and the actions the core allows on it. Its label and numbers
@@ -73,6 +75,7 @@
 		tareFlash = false,
 		dose = null,
 		steam = null,
+		phone = false,
 		chart
 	}: {
 		run: RecipeRun;
@@ -109,6 +112,8 @@
 			onStart: () => void;
 			onStop: () => void;
 		} | null;
+		/** One column: the step's card comes before the list, as on Android's phone. */
+		phone?: boolean;
 		/** The curve of the shot this run has made. */
 		chart?: Snippet;
 	} = $props();
@@ -334,7 +339,7 @@
 <div class="crema-dash-main mb rr" data-testid="recipe-runner">
 	<div class="crema-dash-timercol">
 		<ExtractionTimer seconds={run.elapsedMs / 1000} step={caption} />
-		<ManualSteps items={rows} current={currentIndex} />
+		{#if !phone}<ManualSteps items={rows} current={currentIndex} />{/if}
 	</div>
 	<div class="crema-dash-chartcol">
 		<div class="crema-readouts mb-tiles">
@@ -398,6 +403,7 @@
 		{#if run.stopped}
 			<p class="rr-stopped" role="alert">The recipe is waiting to be saved. Reload to finish it.</p>
 		{/if}
+		{#if phone}<ManualSteps items={rows} current={currentIndex} follow={false} />{/if}
 	</div>
 </div>
 {/if}

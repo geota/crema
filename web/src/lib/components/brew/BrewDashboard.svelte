@@ -3031,6 +3031,7 @@
 							onTare={tapTareManual}
 							dose={runnerDose}
 							steam={runnerSteam}
+							phone
 						/>
 					{:else}
 						<PhoneManualBrew {run} connected={scaleConnected} weightG={ui.scaleWeight} onTare={tapTareManual} />

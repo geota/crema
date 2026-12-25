@@ -27,6 +27,7 @@
 		steps = [],
 		items,
 		current = null,
+		follow = true,
 		footer
 	}: {
 		steps?: readonly BrewStep[];
@@ -34,6 +35,8 @@
 		items?: readonly StepRow[];
 		/** The current step's index; `null` = none (the brew finished). */
 		current?: number | null;
+		/** Keep the current step in view. Off under the step's card, where it would scroll that card away. */
+		follow?: boolean;
 		/** Under the list: the scale line and the setup toggles. */
 		footer?: Snippet;
 	} = $props();
@@ -50,6 +53,7 @@
 
 	/** Keep the current step in view as the brew moves on. */
 	function followCurrent(list: HTMLOListElement) {
+		if (!follow) return;
 		const i = current;
 		const el = i == null ? null : list.children[i];
 		if (el instanceof HTMLElement && typeof el.scrollIntoView === 'function') {

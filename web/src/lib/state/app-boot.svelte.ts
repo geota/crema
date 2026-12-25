@@ -10,8 +10,9 @@
  *   `createCremaApp` exactly as before: guided brews run on the old facade,
  *   and the recipe runner isn't offered. No new migration is started here.
  *
- * The recipe boot is behind a build-time switch, off by default
- * (`VITE_RECIPE_BOOT=1` turns it on). With it on, `+layout.ts` takes no
+ * The recipe boot is behind a build-time switch, `VITE_RECIPE_BOOT`: on in
+ * production builds (`.env.production`), off in dev and the unit tests
+ * unless set to 1. With it on, `+layout.ts` takes no
  * ordinary admission on the recipe boot, the recipe app admits the page's
  * ordinary writers between its leases. While it's off, every tab boots the facade
  * exactly as before, and no history line is shown.
@@ -33,7 +34,7 @@ export interface HistoryBootChoice {
 	readonly choice: { readonly stage: number; readonly unavailable?: string };
 }
 
-/** The build's switch for the recipe boot: off unless `VITE_RECIPE_BOOT=1`. */
+/** The build's switch for the recipe boot: on where `VITE_RECIPE_BOOT` is 1, as `.env.production` sets it. */
 export const RECIPE_BOOT_ENABLED: boolean = import.meta.env.VITE_RECIPE_BOOT === '1';
 
 /** The choice, from the switch and the history boot. */
