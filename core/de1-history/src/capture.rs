@@ -106,6 +106,12 @@ pub struct RecipeCaptureCommit {
     /// transaction before advancing the receipt.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub session_only: bool,
+    /// The close's run-only row goes in only if the run has no row in
+    /// History when this lands (X66). The store decides inside its own
+    /// write: when the run has one, the row is left out and the stored run
+    /// record names no summary row.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub run_only_if_no_rows: bool,
 }
 
 /// The one immutable outstanding local capture in the shell's durable
@@ -136,7 +142,42 @@ impl RecipeCaptureJournalItem {
 pub enum RecipeCaptureDelivery {
     Ready,
     Committed,
-    Blocked { reason: String },
+    /// It doesn't follow the stored checkpoint, so it can never land: as
+    /// definite as a refused apply (#1187), and it changed nothing.
+    Refused {
+        reason: String,
+    },
+    Blocked {
+        reason: String,
+    },
+}
+
+/// What the store made of a numbered recipe entry (X66): written, or a
+/// verdict, in one transaction. Only [`Self::NotYet`] is retried.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(
+    tag = "state",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum RecipeEntryWrite {
+    /// Written now.
+    Written,
+    /// Its number is already used: written before, or set aside before.
+    AlreadyWritten,
+    /// An earlier number isn't written yet, or an earlier abort waits for
+    /// its library acknowledgement: send it again later, in order.
+    NotYet { reason: String },
+    /// The store will never take it. Its number is used up and its new
+    /// shots were written as plain rows with no recipe (#1197), in the same
+    /// transaction; the shell applies `plain`'s bag debits.
+    SetAside {
+        reason: String,
+        plain: RecipeCapturePlain,
+    },
+    /// It belongs to a history that is gone (erased, or restored over):
+    /// nothing is written, not even a plain shot.
+    Discarded,
 }
 
 /// Device-local marker stored atomically with affected bean weights, never
@@ -175,6 +216,55 @@ pub enum RecipeCaptureLibraryEffects {
     },
 }
 
+/// What is kept of a capture the store refuses (#1187): its new shots as
+/// plain rows with no recipe, each with its own bag debit. The shape of the
+/// shells' unowned delivery, which is how each lands, in this order.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecipeCapturePlain {
+    /// The machine's shot before a hand brew, as their debits follow each
+    /// other. Empty when the capture brings nothing new.
+    pub parts: Vec<RecipePlainPart>,
+    /// What was left out and why, for the app's log.
+    pub left_out: Vec<String>,
+    /// One of its new shots could not be kept: it is not in history.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub shot_lost: bool,
+}
+
+/// One new shot and its bag debit.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecipePlainPart {
+    /// `None` for an aborted shot: only its ground coffee counts.
+    pub row_json: Option<String>,
+    pub debit: Option<RecipePlainDebit>,
+}
+
+/// An exact bag update: the bag was at `before` when the shot was captured.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecipePlainDebit {
+    pub bean_id: String,
+    pub before: f32,
+    pub remaining: f32,
+}
+
+#[cfg(feature = "store")]
+impl RecipePlainDebit {
+    pub(crate) fn new(
+        bag: Option<&de1_domain::BrewDebitBag>,
+        debit: &de1_domain::ShotDebit,
+    ) -> Option<Self> {
+        let bag = bag?;
+        Some(Self {
+            bean_id: bag.bean_id.clone(),
+            before: bag.weight.remaining,
+            remaining: debit.remaining?,
+        })
+    }
+}
+
 impl RecipeCaptureCommit {
     /// Fingerprint the exact serialized immutable payload, not the RPC
     /// envelope. The original envelope is checked separately at delivery.
@@ -190,6 +280,25 @@ pub struct RecipeCaptureEffectsInput {
     pub item: RecipeCaptureJournalItem,
     pub marker: Option<RecipeCaptureEffectMarker>,
     pub bags: Vec<de1_domain::BrewDebitBag>,
+}
+
+/// A numbered entry's library effects (X66): its commit, as written, with
+/// the library's marker and bags now.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RecipeEntryEffectsInput {
+    pub commit: RecipeCaptureCommit,
+    pub marker: Option<RecipeCaptureEffectMarker>,
+    pub bags: Vec<de1_domain::BrewDebitBag>,
+}
+
+/// A numbered entry's spent grounds, acknowledged after the marker and
+/// weights are saved (X66).
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RecipeEntryGroundAck {
+    pub commit: RecipeCaptureCommit,
+    pub marker: RecipeCaptureEffectMarker,
 }
 
 /// Exact physical-abort library acknowledgement after saving the marker.

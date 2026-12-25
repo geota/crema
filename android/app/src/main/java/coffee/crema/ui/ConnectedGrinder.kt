@@ -62,6 +62,9 @@ data class ConnectedGrinderUi(
     val lastGrind: GrindSession? = null,
     /** Drops within [EARLY_DROP_MS] of connecting, this session (§2.7). */
     val earlyDrops: Int = 0,
+    /** Its presets (the export on this connection), for the bag editor's
+     *  Preset field (GW3); null until the export answers. */
+    val presets: List<coffee.crema.core.GrinderPreset>? = null,
 )
 
 /** After this many `NoFirstReading`s in a row on a grinder that answered
@@ -175,7 +178,7 @@ val BLUETOOTH_GRINDER_MODELS: Set<String> = setOf(GrinderController.GRINDER_MODE
  * rail" switch: someone with only a Niche Zero never sees it.
  */
 val MainUiState.hasBluetoothGrinder: Boolean
-    get() = proxyRole != "secondary" &&
+    get() = multiDevice.proxyRole != "secondary" &&
         grinders.any { it.isLive && (it.presetId in BLUETOOTH_GRINDER_MODELS || it.id == grinderLinkedId) }
 
 /** The Devices sheet's grinder row and the rail's grinder dot show: the switch

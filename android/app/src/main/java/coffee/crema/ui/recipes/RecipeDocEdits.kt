@@ -3,13 +3,19 @@ package coffee.crema.ui.recipes
 import coffee.crema.brew.CoreJson
 import coffee.crema.core.EditRefusal
 import coffee.crema.core.RecipeEditOp
+import coffee.crema.core.RecipeEditOpAddStepInner
 import coffee.crema.core.RecipeEditorView
 import coffee.crema.core.RecipeFacts
+import coffee.crema.core.RecipeTemplateInfo
+import coffee.crema.core.StepKindName
+import coffee.crema.core.TemplateCtx
 import coffee.crema.core.ViewUnits
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -62,6 +68,16 @@ data class RecipeDocDraft(
     val sheet: String? = null,
 ) {
     val id: String get() = view.id
+
+    /** The grinder models it keeps settings for, as stored. */
+    internal fun grinderModels(): List<String> = ((doc as? JsonObject)?.get("grinderSettings") as? JsonArray).orEmpty()
+        .mapNotNull { ((it as? JsonObject)?.get("grinderModel") as? JsonPrimitive)?.content }
+
+    /** Its Steam steps as stored, by id. */
+    internal fun steamSteps(): List<Pair<String, String>> = view.steps.filter { it.kind == StepKindName.Steam }.mapNotNull { s ->
+        val step = ((doc as? JsonObject)?.get("steps") as? JsonArray)?.firstOrNull { ((it as? JsonObject)?.get("id") as? JsonPrimitive)?.content == s.id }
+        step?.let { s.id to it.toString() }
+    }
 }
 
 /**
@@ -81,20 +97,79 @@ class RecipeDocEdits(
     private val _state = MutableStateFlow<RecipeDocDraft?>(null)
     val state: StateFlow<RecipeDocDraft?> = _state.asStateFlow()
 
-    /** Open the stored recipe [id] (a built-in opens read-only). False when it can't be read. */
-    /** Recipe [id]'s steps as the core draws them, without opening it: the runner's view before a run is armed. */
-    fun previewSteps(id: String): List<coffee.crema.core.StepView>? {
+    /** Recipe [id] as the core draws it, without opening it: the runner's view before a run is armed. */
+    fun preview(id: String): RecipeEditorView? {
         val doc = docOf(id)?.let { runCatching { CoreJson.parseToJsonElement(it) }.getOrNull() } ?: return null
-        return view(doc)?.steps
+        return view(doc)
     }
 
+    /** [preview]'s steps. */
+    fun previewSteps(id: String): List<coffee.crema.core.StepView>? = preview(id)?.steps
+
+    /**
+     * Stored recipe [id] as its Library card and picker row draw it: the
+     * core's summary (its hand brew's method, dose and water) and its steps'
+     * labels. Without them when it can't be read.
+     */
+    fun card(id: String, name: String, method: String?): coffee.crema.ui.DocRecipe {
+        val doc = docOf(id)?.let { runCatching { CoreJson.parseToJsonElement(it) }.getOrNull() }
+            ?: return coffee.crema.ui.DocRecipe(id, name, method)
+        val summary = runCatching {
+            val input = buildJsonObject {
+                put("doc", doc)
+                put("units", TypedJson.encodeToJsonElement(ViewUnits.serializer(), units()))
+            }
+            TypedJson.decodeFromString(coffee.crema.core.RecipeSummary.serializer(), core("recipe_summary", input.toString()))
+        }.getOrNull()
+        return coffee.crema.ui.DocRecipe(id, name, method, summary, view(doc)?.steps?.map { it.label }.orEmpty())
+    }
+
+    /**
+     * A copy of stored recipe [id], stored and opened in the editor: a fresh
+     * id, "<name> (copy)", credited "Adapted from …", unpinned and never
+     * made (the core's `recipe_row_copy`). False when it can't be read or
+     * stored.
+     */
+    fun duplicate(owner: String, id: String): Boolean {
+        val input = buildJsonObject {
+            put("row", stored(id) ?: return false)
+            put("id", newId())
+            put("now", clock())
+        }
+        val copy = runCatching { core("recipe_row_copy", input.toString()) }.getOrNull() ?: return false
+        return open(owner, store(copy) ?: return false)
+    }
+
+    /** The stored recipe (or built-in) [id], or null. */
+    fun stored(id: String): JsonObject? = docOf(id)?.let { runCatching { CoreJson.parseToJsonElement(it) }.getOrNull() } as? JsonObject
+
     fun open(owner: String, id: String): Boolean {
-        val doc = docOf(id)?.let { runCatching { CoreJson.parseToJsonElement(it) }.getOrNull() } ?: return false
+        val doc = stored(id) ?: return false
         return start(owner, doc, isNew = false)
     }
 
     /** A blank recipe: no steps, no name (the core suggests one as steps land). */
     fun openNew(owner: String): Boolean = start(owner, blank(newId(), clock()), isNew = true)
+
+    /** A hand brew with one pour, for [method]. */
+    fun openByHand(owner: String, method: String): Boolean =
+        openNew(owner) && apply(RecipeEditOp.AddStep(RecipeEditOpAddStepInner(kind = StepKindName.Pour, method = method)))
+
+    /** The drinks a new recipe can start from, in the core's order. */
+    fun templates(): List<RecipeTemplateInfo> = runCatching {
+        TypedJson.decodeFromString(ListSerializer(RecipeTemplateInfo.serializer()), core("recipe_templates", "{}"))
+    }.getOrDefault(emptyList())
+
+    /** The drink [slug], its Shot pinned as [ctx] says. False when the core makes none (a Shot with no profile). */
+    fun openTemplate(owner: String, slug: String, ctx: TemplateCtx): Boolean {
+        val input = buildJsonObject {
+            put("slug", slug)
+            put("ctx", TypedJson.encodeToJsonElement(TemplateCtx.serializer(), ctx))
+            put("id", newId())
+            put("nowMs", clock())
+        }
+        return runCatching { core("recipe_from_template", input.toString()) }.getOrNull()?.let { openUnsaved(owner, it) } ?: false
+    }
 
     /** A recipe made elsewhere and not stored yet (Save as recipe, a template): Save adds it. */
     fun openUnsaved(owner: String, docJson: String): Boolean {

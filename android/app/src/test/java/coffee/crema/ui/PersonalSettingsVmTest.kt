@@ -52,7 +52,7 @@ class PersonalSettingsVmTest {
         assertEquals("dark", s.themeMode)
         assertEquals(137, s.screensaverAfterMin)
         assertEquals(coffee.crema.core.KeepScreenAwake(coffee.crema.core.KeepAwakeMode.Minutes, 203u), s.keepScreenAwake)
-        assertEquals("10.0.0.2", s.proxyPrimaryHost)
+        assertEquals("10.0.0.2", s.multiDevice.proxyPrimaryHost)
         val prefs = File(VmHarness.app().filesDir, "prefs.json")
         VmHarness.idleUntil("the last save") { savedPrefs(prefs).contains("10.0.0.2") }
         stores.forEach { it.clear() }
@@ -67,6 +67,6 @@ class PersonalSettingsVmTest {
         assertEquals(17f, next.defaultDoseG)
         assertEquals(91f, next.defaultBrewTempC)
         assertFalse("pressure" in next.chartChannels)
-        assertTrue(next.proxyPrimaryHost == "10.0.0.2")
+        assertTrue(next.multiDevice.proxyPrimaryHost == "10.0.0.2")
     }
 }

@@ -4,6 +4,7 @@ import coffee.crema.core.PlanCode
 import coffee.crema.core.PlanNote
 import coffee.crema.core.RestoreMode
 import coffee.crema.core.RestorePlan
+import coffee.crema.persist.PlanPart
 
 /** The bags a report counts: the plan's beans without tombstones (#488 review S5). */
 private fun bags(plan: RestorePlan): coffee.crema.core.BagCounts = plan.bagCounts ?: plan.beans.let {
@@ -142,21 +143,38 @@ private val STEP_NAMES = mapOf(
 
 /**
  * The store files a plan wrote, by name, as Drive's pre-damage pin names its
- * damage: a row store it added to, overwrote or removed from, a line it
- * applied. Settings and maintenance only when step 8 ran.
+ * damage: each store a part of the plan that changed writes
+ * ([coffee.crema.persist.RestoreRule.writtenBy]).
  */
 fun writtenStores(plan: RestorePlan, singletonsSkipped: Boolean): Set<String> {
+    val changed = changedParts(plan, singletonsSkipped)
+    return coffee.crema.persist.Store.entries
+        .filter { store -> store.restore?.writtenBy.orEmpty().any { it in changed } }
+        .mapTo(LinkedHashSet()) { it.healthFile }
+}
+
+/**
+ * The parts of [plan] that change something: a row store it adds to,
+ * overwrites or removes from, a line it applies. Settings and maintenance
+ * only when step 8 ran.
+ */
+fun changedParts(plan: RestorePlan, singletonsSkipped: Boolean): Set<PlanPart> {
     fun coffee.crema.core.StorePlan.changed() = add.isNotEmpty() || overwrite.isNotEmpty() || remove.isNotEmpty()
     val apply = coffee.crema.core.PlanAction.Apply
-    return buildSet {
-        if (plan.beans.changed() || plan.roasters.changed()) add("beanLibrary.json")
-        if (plan.profiles.changed()) add("customProfiles.json")
-        if (plan.recipes.changed() || plan.recipeMeta.action == apply) add(coffee.crema.brew.RecipeLibraryStore.LIBRARY_FILE)
-        if (plan.customMethods.changed()) add(coffee.crema.brew.RecipeLibraryStore.METHODS_FILE)
-        if (plan.recipeMeta.action == apply) add(coffee.crema.brew.RecipeLibraryStore.META_FILE)
-        if (plan.profileMeta.action == apply) { add("pinnedProfiles.json"); add("hiddenProfiles.json") }
-        if (!singletonsSkipped && plan.settings.common == apply) add("prefs.json")
-        if (!singletonsSkipped && plan.maintenance == apply) add("maintenance.json")
+    return PlanPart.entries.filterTo(LinkedHashSet()) { part ->
+        when (part) {
+            PlanPart.BEANS -> plan.beans.changed()
+            PlanPart.ROASTERS -> plan.roasters.changed()
+            PlanPart.GRINDERS -> plan.grinders.changed()
+            PlanPart.CONTAINERS -> plan.containers.changed()
+            PlanPart.PROFILES -> plan.profiles.changed()
+            PlanPart.RECIPES -> plan.recipes.changed()
+            PlanPart.CUSTOM_METHODS -> plan.customMethods.changed()
+            PlanPart.RECIPE_META -> plan.recipeMeta.action == apply
+            PlanPart.PROFILE_META -> plan.profileMeta.action == apply
+            PlanPart.SETTINGS -> !singletonsSkipped && plan.settings.common == apply
+            PlanPart.MAINTENANCE -> !singletonsSkipped && plan.maintenance == apply
+        }
     }
 }
 
@@ -177,7 +195,12 @@ fun outcomeMessage(outcome: RestoreOutcome): String = when (outcome) {
     is RestoreOutcome.Unconfirmed -> "Nothing was changed: this restore needs your yes first."
     is RestoreOutcome.Stopped -> {
         val landed = outcome.landed.mapNotNull { STEP_NAMES[it] }
-        "Restore stopped: storage may be full." +
+        val reason = outcome.reason
+        if (reason != null) {
+            // It said why: not storage (#1262).
+            "Restore stopped at ${STEP_NAMES[outcome.at] ?: "a step"}: $reason." +
+                (if (landed.isNotEmpty()) " ${landed.joinToString(", ")} were restored; the rest weren't." else " Nothing was changed.")
+        } else "Restore stopped: storage may be full." +
             (if (landed.isNotEmpty()) " ${landed.joinToString(", ")} were restored; the rest weren't." else "") +
             " Free up space and run it again."
     }

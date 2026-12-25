@@ -16,13 +16,13 @@ use serde_json::{Map, Value};
 use typeshare::typeshare;
 
 use crate::brew::{StepAdvance, brew_method_preset, normalize_brew_method};
-use crate::container::{Contents, Target, TargetMode};
+use crate::container::{Contents, DeviceRole, Target, TargetMode};
 use crate::hot_water::HOT_WATER_DEFAULT_RATIO;
 use crate::recipe::{
     CoffeeRef, GrinderSettingsFor, HandBrew, HandWater, HandWaterTarget, ManualKind, ManualStep,
     MilkKind, ProfileChoice, RecipeDoc, RecipeIcon, RecipeStep, RecipeYield, ShotStep, SteamStep,
     StepKind, StepKindName, StepTarget, Texture, WaterAmount, WaterAmountKind, WaterStep,
-    derived_step_id, json_value_eq, step_kind_info,
+    derived_step_id, is_scale, json_value_eq, step_kind_info,
 };
 use crate::recipe_rules::RECIPE_STEP_CAP;
 use crate::recipe_validate::RecipeFacts;
@@ -173,6 +173,12 @@ pub enum RecipeEditOp {
         coffee: Option<UsualCoffee>,
         grinder_id: Option<String>,
     },
+    /// The scale a recipe with no machine step weighs on (DECISIONS X48):
+    /// the cup scale or the dose scale.
+    #[serde(rename_all = "camelCase")]
+    SetWeighOn {
+        on: DeviceRole,
+    },
     /// One grinder model's settings, a JSON object; `None` removes them.
     #[serde(rename_all = "camelCase")]
     SetGrinderSettings {
@@ -242,7 +248,8 @@ pub enum EditRefusal {
     /// A Shot step needs a profile.
     NeedsProfile,
     /// A number that isn't finite, or below zero; a target of 0 g; settings
-    /// that aren't an object; fields that don't make a recipe.
+    /// that aren't an object; a device that isn't a scale; fields that don't
+    /// make a recipe.
     BadValue,
 }
 
@@ -585,6 +592,12 @@ fn apply(doc: &mut RecipeDoc, op: RecipeEditOp) -> Edit {
             });
             doc.usually.grinder_id = text(grinder_id);
         }
+        O::SetWeighOn { on } => {
+            if !is_scale(on) {
+                return Err(EditRefusal::BadValue);
+            }
+            doc.weigh_on = on;
+        }
         O::SetGrinderSettings {
             model,
             settings_json,
@@ -680,7 +693,8 @@ fn apply(doc: &mut RecipeDoc, op: RecipeEditOp) -> Edit {
 }
 
 /// The undo of a change from `before` to `after`: the stored top-level
-/// fields that differ, as they were.
+/// fields that differ, as they were. One only written after the change (the
+/// dose scale's `weighOn`) goes back to unset.
 fn undo_of(before: &Value, after: &Value) -> Option<RecipeEditOp> {
     let (Value::Object(b), Value::Object(a)) = (before, after) else {
         return None;
@@ -690,6 +704,9 @@ fn undo_of(before: &Value, after: &Value) -> Option<RecipeEditOp> {
         if !a.get(k).is_some_and(|w| json_value_eq(v, w)) {
             fields.insert(k.clone(), v.clone());
         }
+    }
+    for k in a.keys().filter(|k| !b.contains_key(*k)) {
+        fields.insert(k.clone(), Value::Null);
     }
     (!fields.is_empty()).then_some(RecipeEditOp::RestoreFields {
         fields: Value::Object(fields),
@@ -705,9 +722,20 @@ pub fn recipe_edit(
     facts: &RecipeFacts,
     units: &ViewUnits,
 ) -> RecipeEditResult {
+    recipe_edits(doc, vec![op], facts, units)
+}
+
+/// Several ops as one edit, with one undo: all of them, or none when one is
+/// refused.
+pub(crate) fn recipe_edits(
+    doc: RecipeDoc,
+    ops: Vec<RecipeEditOp>,
+    facts: &RecipeFacts,
+    units: &ViewUnits,
+) -> RecipeEditResult {
     let before = written(&doc);
     let mut next = doc.clone();
-    let (doc, refused) = match apply(&mut next, op) {
+    let (doc, refused) = match ops.into_iter().try_for_each(|op| apply(&mut next, op)) {
         Ok(()) => (next, None),
         Err(r) => (doc, Some(r)),
     };

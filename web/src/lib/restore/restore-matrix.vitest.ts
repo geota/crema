@@ -114,7 +114,7 @@ async function boot() {
 type App = Awaited<ReturnType<typeof boot>>;
 
 function depsFor(app: App, more: Partial<Parameters<App['engine']['runRestore']>[3]> = {}) {
-	return { singletons: app.backup.webSingletons().sink, locks: new FakeLocks(), machineWaitMs: 200, progressMs: 1_000, ...more };
+	return { singletons: app.backup.webSingletons().sink, locks: new FakeLocks(), machineWaitMs: 200, ...more };
 }
 
 beforeEach(() => {
@@ -656,7 +656,7 @@ describe(`the shared matrix, on real web stores (${backend})`, () => {
 				// The file path: the zip read a piece at a time through its central directory (#310 P2w-b).
 				prepared = await app.engine.prepareBackupFile(new Blob([backupFile(backup) as BlobPart]), c.name);
 				const locks = new FakeLocks();
-				// A shot running in another tab.
+				// A shot is running.
 				if (c.local.machineBusy) releases.push(await locks.hold(app.tabs.MACHINE_BUSY_LOCK, 'shared'));
 				plan = await app.engine.planNow(prepared, mode, revive, locks);
 			} finally {

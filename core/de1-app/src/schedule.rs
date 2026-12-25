@@ -67,6 +67,9 @@ pub(crate) const BENGLE_PUSH_RETRY: Duration = Duration::from_secs(2);
 /// failed.
 pub(crate) const BENGLE_PUSH_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// [`SCHEDULE_GRACE_MS`] on the core's clock.
+const SCHEDULE_GRACE: Duration = Duration::from_millis(SCHEDULE_GRACE_MS.unsigned_abs());
+
 /// The first firmware whose scheduled wake (`SchedIdle`) works (de1app
 /// `machine.tcl:1248-1251`).
 pub(crate) const SCHED_IDLE_MIN_FIRMWARE: u32 = 1293;
@@ -262,13 +265,17 @@ impl CremaCore {
                 let _ = self.ask_power(
                     action,
                     PowerSource::Schedule { occurrence_ms },
-                    PowerDeadline::Local(local_ms + SCHEDULE_GRACE_MS),
+                    PowerDeadline::Local {
+                        until: local_ms + SCHEDULE_GRACE_MS,
+                        core: self.clock + SCHEDULE_GRACE,
+                    },
                     false,
                 );
             }
         }
         self.admit_power(Some(local_ms), None, &mut out);
         self.schedule_hold = self.in_bengle_window(local_ms);
+        self.check_bengle_found_awake();
         self.bengle_push_timeout();
         self.maybe_push_bengle_schedule(local_ms, &mut out);
         self.maybe_resync_bengle_clock(local_ms, &mut out);
@@ -364,12 +371,11 @@ impl CremaCore {
         if due != Due::Wake || self.schedule_overruled(late_ms) {
             return None;
         }
-        let grace = Duration::from_millis(u64::try_from(SCHEDULE_GRACE_MS).unwrap_or(0));
         let instant = self.clock.saturating_sub(Duration::from_millis(late_ms));
         let id = self.ask_power(
             PowerAction::Wake,
             PowerSource::Schedule { occurrence_ms },
-            PowerDeadline::Core(instant + grace),
+            PowerDeadline::Core(instant + SCHEDULE_GRACE),
             false,
         )?;
         self.power_auth.machine = Some((id, ticket.machine.trim().to_uppercase()));
@@ -950,6 +956,157 @@ mod tests {
         );
     }
 
+    /// The link drops at `down` and comes back at `up` with the machine
+    /// reporting `state`; the schedule and idle ticks run all along.
+    fn away(core: &mut CremaCore, down: i64, up: i64, state: u8) -> Vec<i64> {
+        let ms = |t: i64| u64::try_from(t - MONDAY).unwrap();
+        let _ = core.de1_link_lost();
+        core.idle_sleep(IdleSleepInput::Link { ready: false }, ms(down));
+        let (sleeps, _) = run_idle(core, down, up);
+        core.idle_sleep(IdleSleepInput::Link { ready: true }, ms(up));
+        state_at(core, state, up);
+        sleeps
+    }
+
+    /// #1029 (1026-8): a Bengle asleep when the link dropped wakes itself
+    /// for its 07:00-08:00 window while Crema is away, and Crema is back
+    /// only after the schedule's grace, so no wake intent is left to note
+    /// it. Found awake in its window, the wake is unattended all the same:
+    /// with Never the window's hold keeps it awake and the cap sleeps it
+    /// 2 h after the window. Found awake after the window, it is not known
+    /// to be the window's, and Never holds. A model read after the first
+    /// report is waited for.
+    #[test]
+    fn a_bengle_found_awake_in_its_window_after_the_grace_gets_the_cap() {
+        for (back, capped, model_late) in [
+            (7 * H + 20 * 60_000, true, false),
+            (7 * H + 20 * 60_000, true, true),
+            (8 * H + 20 * 60_000, false, false),
+        ] {
+            let mut core = bengle(0);
+            let mut s = wake_only();
+            s.wakes[0].keep_awake_min = Some(60);
+            core.idle_sleep(IdleSleepInput::Configure { minutes: 0 }, 0);
+            core.set_machine_schedule(s, MONDAY);
+            if model_late {
+                // A new link reads the model after its first state report.
+                core.de1_machine_model = None;
+            }
+            let mut sleeps = away(&mut core, MONDAY + 6 * H, MONDAY + back, 2);
+            assert!(sleeps.is_empty(), "nothing sent while away: {sleeps:?}");
+            if model_late {
+                tick_at(&mut core, MONDAY + back + 1_000);
+                core.de1_machine_model = Some(128);
+            }
+            let (later, blocked) = run_idle(&mut core, MONDAY + back + 60_000, MONDAY + 12 * H);
+            sleeps.extend(later);
+            assert_eq!(blocked, 0);
+            if capped {
+                assert_eq!(sleeps.len(), 1, "{sleeps:?}");
+                let after_window = (sleeps[0] - MONDAY - 8 * H) / 60_000;
+                assert!(
+                    (119..=122).contains(&after_window),
+                    "slept {after_window} min after the window"
+                );
+            } else {
+                assert!(
+                    sleeps.is_empty(),
+                    "found awake after its window: {sleeps:?}"
+                );
+            }
+        }
+    }
+
+    /// #1029 (1026-8): a Bengle found awake in its window that sleeps again
+    /// before the next tick (someone slept it) is not left with a cap
+    /// waiting: a wake at the group head soon after is the user's, and
+    /// Never holds.
+    #[test]
+    fn a_bengle_asleep_again_by_the_tick_gets_no_cap() {
+        let mut core = bengle(0);
+        let mut s = wake_only();
+        s.wakes[0].keep_awake_min = Some(60);
+        core.idle_sleep(IdleSleepInput::Configure { minutes: 0 }, 0);
+        core.set_machine_schedule(s, MONDAY);
+        let back = MONDAY + 7 * H + 20 * 60_000;
+        let mut sleeps = away(&mut core, MONDAY + 6 * H, back, 2);
+        state_at(&mut core, 0, back + 20_000);
+        let (later, _) = run_idle(&mut core, back + 60_000, back + 120_000);
+        sleeps.extend(later);
+        // Woken again at the group head a minute later.
+        state_at(&mut core, 2, back + 120_000);
+        let (later, _) = run_idle(&mut core, back + 180_000, MONDAY + 14 * H);
+        sleeps.extend(later);
+        assert!(sleeps.is_empty(), "{sleeps:?}");
+    }
+
+    /// #1104 review 2: Crema is back after the grace and finds the Bengle
+    /// asleep (its window's wake didn't happen, or it was slept), and the
+    /// user wakes it at the group head before the next tick; or Crema finds
+    /// it awake and the user touches Crema's screen before the tick. Either
+    /// way the wake is the user's: Never holds.
+    #[test]
+    fn a_users_wake_or_touch_before_the_tick_keeps_never() {
+        for touched in [false, true] {
+            let mut core = bengle(0);
+            let mut s = wake_only();
+            s.wakes[0].keep_awake_min = Some(60);
+            core.idle_sleep(IdleSleepInput::Configure { minutes: 0 }, 0);
+            core.set_machine_schedule(s, MONDAY);
+            let back = MONDAY + 7 * H + 20 * 60_000;
+            let found = if touched { 2 } else { 0 };
+            let mut sleeps = away(&mut core, MONDAY + 6 * H, back, found);
+            if touched {
+                core.idle_sleep(
+                    IdleSleepInput::Activity {
+                        kind: IdleActivity::Touch,
+                    },
+                    u64::try_from(back + 10_000 - MONDAY).unwrap(),
+                );
+            } else {
+                // Woken at the group head.
+                state_at(&mut core, 2, back + 10_000);
+            }
+            let (later, _) = run_idle(&mut core, back + 60_000, MONDAY + 14 * H);
+            sleeps.extend(later);
+            assert!(sleeps.is_empty(), "touched={touched}: {sleeps:?}");
+        }
+    }
+
+    /// #1029 (1026-8): a link that flaps inside the window, the Bengle
+    /// awake on both sides and in use at Crema's screen, is no new wake:
+    /// Never holds.
+    #[test]
+    fn a_bengle_seen_awake_before_a_drop_in_its_window_keeps_never() {
+        let mut core = bengle(2);
+        let mut s = wake_only();
+        s.wakes[0].keep_awake_min = Some(60);
+        core.idle_sleep(IdleSleepInput::Configure { minutes: 0 }, 0);
+        core.set_machine_schedule(s, MONDAY);
+        run_idle(&mut core, MONDAY + 7 * H, MONDAY + 7 * H + 2 * 60_000);
+        // Used at the screen after the window began: attended (X36a).
+        core.idle_sleep(
+            IdleSleepInput::Activity {
+                kind: IdleActivity::Touch,
+            },
+            u64::try_from(7 * H + 2 * 60_000).unwrap(),
+        );
+        run_idle(
+            &mut core,
+            MONDAY + 7 * H + 2 * 60_000,
+            MONDAY + 7 * H + 5 * 60_000,
+        );
+        let mut sleeps = away(
+            &mut core,
+            MONDAY + 7 * H + 5 * 60_000,
+            MONDAY + 7 * H + 10 * 60_000,
+            2,
+        );
+        let (later, _) = run_idle(&mut core, MONDAY + 7 * H + 11 * 60_000, MONDAY + 12 * H);
+        sleeps.extend(later);
+        assert!(sleeps.is_empty(), "{sleeps:?}");
+    }
+
     /// #678 item 2: during a flash, ticks across a due wake report at most
     /// one lockout and write nothing; a wake still inside its grace
     /// (`SCHEDULE_GRACE_MS`) goes out after the flash.
@@ -1305,6 +1462,7 @@ mod tests {
     #[test]
     fn a_wake_lost_with_the_link_goes_out_once_more() {
         let mut core = linked(0);
+        core.set_de1_link_id(MACHINE);
         core.set_machine_schedule(wake_only(), MONDAY);
         let out = tick_at(&mut core, MONDAY + 7 * H);
         assert_eq!(state_writes(&out).len(), 1);
@@ -1313,6 +1471,7 @@ mod tests {
             core.de1_link_lost();
             core.idle_sleep(IdleSleepInput::Link { ready: false }, 0);
             core.reset();
+            core.set_de1_link_id(MACHINE);
             core.idle_sleep(IdleSleepInput::Link { ready: true }, 0);
             state_at(core, 0, at);
         };
@@ -2583,6 +2742,115 @@ mod tests {
         let token = admission(&answer.out).unwrap();
         report_at(&mut core, 2, due + 3_000);
         assert!(!core.accept_power(&token, secs(7 * 3_600 + 4)));
+    }
+
+    /// #1029 (1027-5): the scheduled wake binds to the first link that
+    /// reports, and waits there for the DE1's model (the alarm's) or the
+    /// next tick (the tick's). That link dropping meanwhile keeps it: it
+    /// goes out on the next link, once, inside the grace, and not to a
+    /// machine found awake there.
+    #[test]
+    fn a_scheduled_wake_not_out_yet_survives_a_link_drop() {
+        let due = MONDAY + 7 * H;
+        for alarm in [true, false] {
+            for (back, found, expected) in [
+                (due + 60_000, 0, 1),
+                (due + 60_000, 2, 0),
+                (due + SCHEDULE_GRACE_MS + 60_000, 0, 0),
+            ] {
+                let mut core = armed(0);
+                core.set_machine_schedule(wake_only(), due - 60_000);
+                drop_link(&mut core, due - 30_000);
+                if alarm {
+                    alarm_at(&mut core, due, due, due + 1_000);
+                } else {
+                    tick_at(&mut core, due + 1_000);
+                }
+                // A link that reports Sleep and drops before the wake.
+                core.de1_machine_model = None;
+                link_up(&mut core, due + 5_000, MACHINE);
+                let out = report_at(&mut core, 0, due + 6_000);
+                assert!(state_writes(&out).is_empty());
+                drop_link(&mut core, due + 7_000);
+                core.de1_machine_model = Some(1);
+                link_up(&mut core, back, MACHINE);
+                let mut sent = state_writes(&report_at(&mut core, found, back + 1_000)).len();
+                for at in [2_000, 3_000, 40_000] {
+                    sent += state_writes(&tick_at(&mut core, back + at)).len();
+                }
+                assert_eq!(
+                    sent,
+                    expected,
+                    "alarm={alarm} back={} found={found}",
+                    back - due
+                );
+            }
+        }
+    }
+
+    /// The tick's wake, asked with the link down, that a link to one DE1
+    /// took up never goes to another. A link that dropped before it was
+    /// ready, its DE1 not named, took nothing up: the wake stands for the
+    /// next, as it was asked.
+    #[test]
+    fn a_scheduled_wake_kept_across_a_drop_stays_with_its_machine() {
+        const OTHER: &str = "AA:BB:CC:DD:EE:99";
+        let due = MONDAY + 7 * H;
+        for (first, next, expected) in [
+            (Some(MACHINE), MACHINE, 1),
+            (Some(MACHINE), OTHER, 0),
+            (None, MACHINE, 1),
+        ] {
+            let mut core = armed(0);
+            core.set_machine_schedule(wake_only(), due - 60_000);
+            drop_link(&mut core, due - 30_000);
+            tick_at(&mut core, due + 1_000);
+            if let Some(machine) = first {
+                link_up(&mut core, due + 5_000, machine);
+            }
+            let out = report_at(&mut core, 0, due + 6_000);
+            assert!(state_writes(&out).is_empty());
+            drop_link(&mut core, due + 7_000);
+            link_up(&mut core, due + 60_000, next);
+            let mut sent = state_writes(&report_at(&mut core, 0, due + 61_000)).len();
+            sent += state_writes(&tick_at(&mut core, due + 62_000)).len();
+            assert_eq!(sent, expected, "{first:?} then {next}");
+        }
+    }
+
+    /// The grace runs on the core's clock too: a wall clock set back while
+    /// the link is down doesn't let the wake go out late (#1029).
+    #[test]
+    fn a_clock_set_back_does_not_extend_a_wakes_grace() {
+        let due = MONDAY + 7 * H;
+        for (after, expected) in [(9 * M, 1), (11 * M, 0)] {
+            let mut core = armed(0);
+            core.set_machine_schedule(wake_only(), due - 60_000);
+            drop_link(&mut core, due - 30_000);
+            tick_at(&mut core, due);
+            link_up(&mut core, due + after, MACHINE);
+            report_at(&mut core, 0, due + after);
+            // The wall clock went back 30 min; the core's didn't.
+            let local = due + after - 30 * M;
+            let since = Duration::from_millis(u64::try_from(due + after - MONDAY).unwrap());
+            let out = core.schedule_tick(local, local, since);
+            assert_eq!(state_writes(&out).len(), expected, "{after} ms after");
+        }
+    }
+
+    fn drop_link(core: &mut CremaCore, local: i64) {
+        let since = u64::try_from(local - MONDAY).unwrap();
+        let _ = core.on_tick(since);
+        let _ = core.de1_link_lost();
+        core.idle_sleep(IdleSleepInput::Link { ready: false }, since);
+    }
+
+    /// A link to `machine` is ready at local `local`.
+    fn link_up(core: &mut CremaCore, local: i64, machine: &str) {
+        let since = u64::try_from(local - MONDAY).unwrap();
+        let _ = core.on_tick(since);
+        core.set_de1_link_id(machine);
+        core.idle_sleep(IdleSleepInput::Link { ready: true }, since);
     }
 
     /// The same for the tick's own wake and the idle timer's sleep: every

@@ -22,7 +22,7 @@ import coffee.crema.core.Grinder
 
 /** The library file this device keeps, from this state: every row, grinders included, and both pointers. */
 /** The library as saved and synced: bag tombstones included (#488 review S5). */
-internal fun MainUiState.libraryFile(): BeanLibrary = BeanLibrary(beans.withTombstones(), roasters.withTombstones(), activeBeanId, grinders, activeGrinderId)
+internal fun MainUiState.libraryFile(): BeanLibrary = BeanLibrary(beans.withTombstones(), roasters.withTombstones(), activeBeanId, grinders, activeGrinderId, containers.withTombstones())
 
 /** The grinders the pickers list: owned, not archived. */
 val MainUiState.liveGrinders: List<Grinder> get() = grinders.filter { it.isLive }
@@ -269,3 +269,42 @@ fun MainUiState.hubGrinderFollowing(): String? =
 fun coffee.crema.core.FollowStatus.collarSetsGrind(): Boolean =
     this == coffee.crema.core.FollowStatus.Following || this == coffee.crema.core.FollowStatus.Waiting
 
+
+/**
+ * What the connected grinder is set to now (the core's live settings) and
+ * the grinder record it is linked to: Brew's Save writes a speed or preset
+ * change alone (#1099 review).
+ */
+data class LinkedGrinderSettings(
+    val grinderId: String,
+    val settings: coffee.crema.core.GrinderSyncSettings,
+)
+
+/** Brew's grind note for a bag pick's grinder apply (grind-by-weight GW3). */
+data class GrinderApplyNote(
+    /** The core's words, verbatim ("Motto 80 set to 1200 rpm"). */
+    val message: String,
+    /** Writes are on their way, or wait for the grinder to be idle. */
+    val pending: Boolean,
+    /** It stopped: shown as a warning. */
+    val failed: Boolean,
+    /** Undo is offered (something was written, and this isn't an Undo). */
+    val canUndo: Boolean,
+)
+
+/**
+ * The note while the apply belongs to what Brew has selected: the pick's bag
+ * and grinder. Another bag or grinder since: nothing (the core dropped it
+ * and its Undo). Null with no apply, or a recipe's ([recipeGrinderNote]).
+ */
+fun MainUiState.grinderApplyNote(): GrinderApplyNote? {
+    val view = grinderApply ?: return null
+    val pick = grinderApplyFor ?: return null
+    if (view.message.isEmpty() || pick.recipeId != null || !hasPick(pick)) return null
+    return GrinderApplyNote(
+        message = view.message,
+        pending = view.status is coffee.crema.core.GrinderApplyStatus.Pending,
+        failed = view.status is coffee.crema.core.GrinderApplyStatus.Failed,
+        canUndo = view.canUndo,
+    )
+}

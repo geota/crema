@@ -44,6 +44,8 @@ export interface ReloadInputs {
 	readonly guidedBrewLive: boolean;
 	/** A firmware update is being transferred or applied. */
 	readonly firmwareBusy: boolean;
+	/** A recipe change waits to be saved (the recipe writers' one fence). */
+	readonly recipeUnsaved: boolean;
 }
 
 /**
@@ -56,11 +58,18 @@ const PARKED_STATES: ReadonlySet<string> = new Set(['Idle', 'Sleep', 'GoingToSle
 
 /** True when applying an update now would interrupt nothing. */
 export function canReloadNow(inputs: ReloadInputs): boolean {
-	if (inputs.shotInProgress || inputs.guidedBrewLive || inputs.firmwareBusy) return false;
+	if (inputs.shotInProgress || inputs.guidedBrewLive || inputs.firmwareBusy || inputs.recipeUnsaved) return false;
 	// A link that is coming back is not "no machine": wait until it settles.
 	if (inputs.link === 'transient') return false;
 	if (inputs.link === 'down') return true;
 	return inputs.machineStateName !== null && PARKED_STATES.has(inputs.machineStateName);
+}
+
+/** What a reload tapped too early says: why it waits, and that it comes back. */
+export function reloadDeferredLine(what: 'reload' | 'update', saving: boolean): string {
+	return saving
+		? `Crema is still saving — the ${what} will be offered again once that is done.`
+		: `The machine is busy — the ${what} will be offered again once it is idle.`;
 }
 
 /** The slice of the UI snapshot {@link reloadInputsOf} reads. */
@@ -78,7 +87,8 @@ export interface ReloadSnapshot {
 export function reloadInputsOf(
 	snapshot: ReloadSnapshot | null | undefined,
 	guidedBrewPhase: string,
-	firmwareRunning: boolean
+	firmwareRunning: boolean,
+	recipeUnsaved: boolean
 ): ReloadInputs {
 	return {
 		link: reloadLinkOf(snapshot?.de1State),
@@ -86,6 +96,7 @@ export function reloadInputsOf(
 		shotInProgress: snapshot?.shotInProgress ?? false,
 		guidedBrewLive:
 			guidedBrewPhase === 'armed' || guidedBrewPhase === 'running' || guidedBrewPhase === 'paused',
-		firmwareBusy: firmwareRunning
+		firmwareBusy: firmwareRunning,
+		recipeUnsaved
 	};
 }

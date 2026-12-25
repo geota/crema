@@ -39,7 +39,7 @@ import {
 import { De1Liveness } from './de1-liveness';
 import { HOLLOW_LINK_STATUS, stuckLinkHint } from './stuck-link';
 import type { BleConnectionState } from './connection-state';
-import { De1Uuids, de1NotificationSource } from './de1-uuids';
+import { De1Uuids, de1ModelSubscriptions, de1NotificationSource } from './de1-uuids';
 import {
 	advertisingStatus,
 	BleDevice,
@@ -66,6 +66,7 @@ type De1NotificationSource = Extract<
 	| 'De1FrameAck'
 	| 'De1Calibration'
 	| 'De1Version'
+	| 'De1BengleSample'
 >;
 
 /**
@@ -134,6 +135,8 @@ export interface De1ManagerCallbacks {
 	onState: (state: De1State) => void;
 	/** The connection-diagnostics snapshot changed — fold it into UI state. */
 	onDiagnostics: (diagnostics: De1Diagnostics) => void;
+	/** Whether the link is ready and the machine idle now ({@link De1Manager.subscribeForModel}). */
+	idleAndReady?: () => boolean;
 }
 
 /**
@@ -145,6 +148,8 @@ export const STOP_BYTE = 0x02;
 
 export class De1Manager {
 	private device: De1Transport | null = null;
+	/** The DE1 the core's session belongs to; null after a Disconnect. */
+	private sessionId: string | null = null;
 
 	/**
 	 * The live connection-diagnostics snapshot. Mutated through {@link patchDiagnostics}
@@ -168,6 +173,11 @@ export class De1Manager {
 
 	/** Arrival stamp of the last notification from the current DE1 (liveness). */
 	private lastInboundAtMs = 0;
+	/**
+	 * The machine-state byte of the last StateInfo this link delivered, set
+	 * as it arrives, before the core has read it, with the link it came on.
+	 */
+	private latestState: { device: unknown; byte: number } | null = null;
 
 	/** The mid-session dead-link check while the link is ready (`de1-liveness`). */
 	private liveness: De1Liveness | null = null;
@@ -298,7 +308,17 @@ export class De1Manager {
 	/** Wire a chosen device and run the connect program (both connect paths). */
 	private async attach(device: De1Transport): Promise<void> {
 		this.device = device;
-		if (device instanceof BleDevice) device.prioritizeConnect();
+		// The core keeps its session across a drop, so a steam or shot resumes
+		// on the same DE1. Another one starts afresh, as after Disconnect (#1095).
+		if (this.sessionId !== null && this.sessionId !== device.id) {
+			void this.core
+				.reset()
+				.then(this.callbacks.onCoreOutput)
+				.catch(() => undefined);
+		}
+		this.sessionId = device.id;
+		this.modelTried = new Set();
+		if (device instanceof BleDevice) device.setConnectRole('de1');
 		// Reconnect episodes are recorded as "DE1"; READY waits for the
 		// post-connect profile sync (CremaApp marks it).
 		device.setReconnectTimeline?.('DE1', true);
@@ -319,6 +339,7 @@ export class De1Manager {
 		});
 		device.onReconnectAttempt((attempt) => {
 			if (this.device !== device) return;
+			this.modelTried = new Set();
 			this.stopLiveness();
 			// The link is gone; the core keeps the session for a resume but
 			// stops the scale's timer if a shot had it running (once per
@@ -349,6 +370,8 @@ export class De1Manager {
 			// Hold the reconnect loop synchronously, before anything can drop
 			// the link again: the re-seed below judges this link first.
 			device.holdReconnect?.();
+			// The re-seed reads the state again; the old report isn't this link's.
+			this.latestState = null;
 			void this.reseedAfterReconnect(device);
 		});
 		// One sink for all characteristics — preserves arrival order + tallies
@@ -361,6 +384,9 @@ export class De1Manager {
 			const source = sourceFor(notification.characteristic);
 			if (source === null) {
 				return;
+			}
+			if (source === 'De1State' && notification.data.length > 0) {
+				this.latestState = { device, byte: notification.data[0] };
 			}
 			// Count the notification per source and stamp the arrival — live
 			// proof the device is streaming decodable DE1 data. Published at
@@ -496,8 +522,8 @@ export class De1Manager {
 	 * synthesise a profile header / frame ack for bytes that never reached
 	 * the DE1 (cohort review 02 P0-2).
 	 *
-	 * `guard`, when given, is checked when the write reaches the head of the
-	 * GATT queue; a refusal sends nothing and resolves `false` (the caller's
+	 * `guard`, when given, is checked at the write itself, after every await
+	 * of its queued step ({@link De1Transport.writeIf}); a refusal sends nothing and resolves `false` (the caller's
 	 * guard knows it refused). `settled` hears the write's result inside the
 	 * same queued step, so a failure is recorded before the next queued write
 	 * checks its guard. The profile upload passes its generation rule through
@@ -594,6 +620,7 @@ export class De1Manager {
 
 	/** Feed a StateInfo read to the core, as its notification would be. */
 	private feedState(data: Uint8Array): void {
+		if (data.length > 0) this.latestState = { device: this.device, byte: data[0] };
 		const atMs = performance.now();
 		this.lastInboundAtMs = atMs;
 		void this.core
@@ -619,6 +646,59 @@ export class De1Manager {
 	setFwMapListener(listener: ((data: Uint8Array, atMs: number) => void) | null): void {
 		this.fwMapListener = listener;
 	}
+
+	/** The DE1 answered its `MachineModel` register: see {@link subscribeForModel}. */
+	onMachineModel(model: number): void {
+		const device = this.device;
+		if (device === null) return;
+		this.machineModel = { device, model };
+		void this.subscribeForModel();
+	}
+
+	/**
+	 * Subscribe to what the core's table adds for this DE1's model. On a
+	 * Bengle that is its own sample (`0xA013`) for the wired milk probe
+	 * (#854); a classic DE1 adds nothing, so nothing is sent to it.
+	 *
+	 * Additive: the connect-time subscriptions stay as they are, and `0xA00D`
+	 * stays the shot sample. It never costs the link, so it waits for an idle
+	 * machine on a ready link and is tried once per link: the app calls this
+	 * on each of those, after a reconnect too (the transport doesn't replay
+	 * it).
+	 */
+	async subscribeForModel(): Promise<void> {
+		const known = this.machineModel;
+		if (known === null || known.device !== this.device) return;
+		const { device, model } = known;
+		const tried = this.modelTried;
+		const guard = () =>
+			this.device === device &&
+			this.modelTried === tried &&
+			!this.firmwareExclusive &&
+			this.callbacks.idleAndReady?.() === true;
+		for (const sub of de1ModelSubscriptions(model)) {
+			if (tried.has(sub.characteristic) || !guard()) continue;
+			tried.add(sub.characteristic);
+			try {
+				const on = await device.startOptionalNotifications?.(
+					De1Uuids.SERVICE,
+					sub.characteristic,
+					guard
+				);
+				if (on) this.callbacks.onStatus(`DE1 ${sub.name} ${sub.short} subscribed`);
+				// Held back at its turn: the next idle asks again.
+				else if (on === false) tried.delete(sub.characteristic);
+			} catch (error) {
+				this.callbacks.onStatus(`DE1 ${sub.name} ${sub.short} subscribe failed: ${describeError(error)}`);
+			}
+		}
+	}
+
+	/** The connected DE1's model, kept over its reconnects. */
+	private machineModel: { device: De1Transport; model: number } | null = null;
+
+	/** What {@link subscribeForModel} asked for on this link; a new set for each link. */
+	private modelTried = new Set<string>();
 
 	/** Observe link loss (and auto-reconnect recovery); returns the unsubscribe. */
 	addLinkListener(listener: { lost(): void; restored?(): void }): () => void {
@@ -672,7 +752,18 @@ export class De1Manager {
 	 * the output (a scale-timer stop, the failure of an upload the drop cut
 	 * short) routes like any other.
 	 */
+	/**
+	 * The DE1's machine state as this link last reported it, ahead of the
+	 * core: what a hub's power write is checked against just before it goes
+	 * out (#828). `null` with no link or no report on it yet.
+	 */
+	latestMachineStateByte(): number | null {
+		const latest = this.latestState;
+		return latest !== null && this.device !== null && latest.device === this.device ? latest.byte : null;
+	}
+
 	private notifyLinkLost(): void {
+		this.latestState = null;
 		this.core
 			.de1LinkLost()
 			.then(this.callbacks.onCoreOutput)
@@ -830,6 +921,7 @@ export class De1Manager {
 	/** Disconnect the DE1 and discard the core's session state. */
 	async disconnect(): Promise<void> {
 		this.dropDevice();
+		this.sessionId = null;
 		// The reset's output is the scale-timer stop for a mid-shot teardown.
 		this.callbacks.onCoreOutput(await this.core.reset());
 		// Clear the diagnostics — the device is gone, so its name / id / GATT
@@ -877,6 +969,7 @@ function freshCounts(): Record<De1NotificationSource, number> {
 		De1ShotSettings: 0,
 		De1FrameAck: 0,
 		De1Calibration: 0,
-		De1Version: 0
+		De1Version: 0,
+		De1BengleSample: 0
 	};
 }

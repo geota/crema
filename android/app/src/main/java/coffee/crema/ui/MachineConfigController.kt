@@ -158,8 +158,12 @@ internal class MachineConfigController(
             is MachineCommand.SetQc -> {
                 persistPrefs()
                 when (cmd.field) {
+                    // The user's steam time wins over one set from milk weight,
+                    // even an equal one: it goes as theirs, not in the targets
+                    // (#847, #1095).
+                    QcField.STEAM_TIME -> lane.route("Set steam time") { bridge.setSteamTime(cmd.value) }
                     // One read-modify-write packet carries these and the dose.
-                    QcField.STEAM_TIME, QcField.STEAM_TEMP, QcField.HOT_WATER_TEMP -> applySteamHotWater()
+                    QcField.STEAM_TEMP, QcField.HOT_WATER_TEMP -> applySteamHotWater()
                     QcField.HOT_WATER_VOLUME -> {
                         // A bare volume edit (no remote sends one since relay v4):
                         // it switched the dose to volume mode (`applyTo`).
@@ -213,6 +217,7 @@ internal class MachineConfigController(
         configureIdleSleep(state.idleSleepMin)
         pushSchedule()
         pushScaleButtons(state)
+        pushSteamFromMilk(state)
         // The saved mains pin (#651): before any telemetry, so volume never
         // integrates on the host clock while a pin is set.
         runCatching { bridge.setLineFrequencyOverride(state.lineFreqOverride) }
@@ -225,6 +230,14 @@ internal class MachineConfigController(
     fun pushScaleButtons(state: MainUiState) {
         runCatching { bridge.setScaleButtons(scaleButtonsJson(state.scaleButtons)) }
             .onFailure { appendLog("Set scale buttons failed: ${it.message}") }
+    }
+
+    /** "Steam from milk weight" and "Learn from my stops" (#848) to the core. A
+     *  remote's own core sets no steam time and learns nothing: the hub does.
+     *  Runs with [pushCoreInputs] and on every edit. */
+    fun pushSteamFromMilk(state: MainUiState) = lane.route("Steam from milk weight") {
+        bridge.setSteamLearnFromStops(state.mirror == null && state.steamLearnFromStops)
+        bridge.setSteamFromMilk(state.mirror == null && state.steamFromMilk)
     }
 
     // ── Quick-Controls steam / hot-water ──────────────────────────────────────
@@ -243,10 +256,9 @@ internal class MachineConfigController(
             hotWaterTempC = ui.qcHotWaterTempC,
             hotWater = ui.hotWaterDose(),
         )
-        lane.route("Set steam/hot-water") {
+        lane.route("Set steam/hot-water", then = ::refreshHotWaterTarget) {
             bridge.setSteamHotwaterTargets(json.encodeToString(SteamHotWaterTargets.serializer(), targets))
         }
-        refreshHotWaterTarget()
     }
 
     /** Re-read the core's hot-water target after an input change of this
@@ -289,12 +301,8 @@ internal class MachineConfigController(
                 appendLog("Heater voltage $volts ignored (only 120 / 230 allowed)")
                 return
             }
-            val raw = runCatching { bridge.setHeaterVoltage(volts.toUByte()) }.getOrElse {
-                appendLog("Set heater voltage failed: ${it.message}")
-                return
-            }
-            lane.deliver(raw)
-            runCatching { bridge.readMmr(MmrReg.HEATER_VOLTAGE) }.getOrNull()?.let(lane::deliver)
+            lane.route("Set heater voltage") { bridge.setHeaterVoltage(volts.toUByte()) }
+            lane.route("Read heater voltage") { bridge.readMmr(MmrReg.HEATER_VOLTAGE) }
         }
     }
 
@@ -315,7 +323,7 @@ internal class MachineConfigController(
                 return
             }
             val resolved = runCatching { bridge.lineFrequencyHz() }.getOrNull() ?: hz
-            updateUi { it.copy(lineFreqHz = resolved, lineFreqOverride = hz) }
+            updateUi { it.copy(de1Device = it.de1Device.copy(lineFreqHz = resolved), lineFreqOverride = hz) }
             persistPrefs() // a pin survives a relaunch (#651)
             pushConfig() // remotes show the hub's line frequency (§6.1)
         }
@@ -361,7 +369,7 @@ internal class MachineConfigController(
      *  frequency hint can show "Currently locked at X Hz" live while on Auto. */
     fun refreshLineFrequency() {
         val resolved = runCatching { bridge.lineFrequencyHz() }.getOrNull()
-        updateUi { it.copy(lineFreqHz = resolved) }
+        updateUi { it.copy(de1Device = it.de1Device.copy(lineFreqHz = resolved)) }
     }
 
     /**
@@ -374,7 +382,7 @@ internal class MachineConfigController(
                 appendLog("Set max shot duration failed: ${it.message}")
             }
             if (seconds != null) {
-                updateUi { it.copy(maxShotDurationS = seconds) }
+                updateUi { it.copy(machineSettings = it.machineSettings.copy(maxShotDurationS = seconds)) }
                 persistPrefs() // also pushes the hub's snapshot (§6.1)
             }
             refreshStopTargetProjection()
@@ -387,7 +395,7 @@ internal class MachineConfigController(
      * on the next Idle entry or reconnect (as on web).
      */
     fun setWeightUnit(unit: String) {
-        updateUi { it.copy(weightUnit = unit) }
+        updateUi { it.copy(deviceSettings = it.deviceSettings.copy(weightUnit = unit)) }
         persistPrefs()
         val wire = coreWeightUnit(unit)
         runCatching { bridge.setWeightUnitPref(wire) }.onFailure {
@@ -406,7 +414,7 @@ internal class MachineConfigController(
      *  Persisted; re-arms the once-per-dip warning so a raised threshold can
      *  fire on the very next level report. */
     fun setWaterWarnMl(ml: Float) {
-        updateUi { it.copy(waterWarnMl = ml) }
+        updateUi { it.copy(machineSettings = it.machineSettings.copy(waterWarnMl = ml)) }
         persistPrefs()
         // The core's monitor re-arms on a threshold change.
         lane.post { runCatching { bridge.setWaterWarnMl(ml) } }
@@ -418,7 +426,7 @@ internal class MachineConfigController(
     fun setWaterRefillPointMm(mm: Float) {
         editOwnSetting(Setting.WATER_REFILL_POINT) {
             val clamped = mm.coerceIn(REFILL_POINT_MIN_MM, REFILL_POINT_MAX_MM)
-            updateUi { it.copy(waterRefillPointMm = clamped) }
+            updateUi { it.copy(machineSettings = it.machineSettings.copy(waterRefillPointMm = clamped)) }
             persistPrefs()
             lane.route("Set refill point") { bridge.setRefillThreshold(clamped) }
         }
@@ -428,7 +436,7 @@ internal class MachineConfigController(
      *  machine immediately; re-seeded on every connect. */
     fun setFanThreshold(tempC: Float) {
         editOwnSetting(Setting.FAN_THRESHOLD) {
-            updateUi { it.copy(fanThresholdC = tempC) }
+            updateUi { it.copy(machineSettings = it.machineSettings.copy(fanThresholdC = tempC)) }
             persistPrefs()
             lane.route("Set fan threshold") {
                 bridge.setFanThreshold(tempC.roundToInt().coerceIn(0, 60).toUByte())
@@ -439,7 +447,7 @@ internal class MachineConfigController(
     /** Opt-in "require scale to start" block (geota/crema#29). Persisted. */
     fun setRequireScale(on: Boolean) {
         editOwnSetting(Setting.REQUIRE_SCALE) {
-            updateUi { it.copy(requireScale = on) }
+            updateUi { it.copy(machineSettings = it.machineSettings.copy(requireScale = on)) }
             persistPrefs()
             pushStartSettings()
         }
@@ -449,7 +457,7 @@ internal class MachineConfigController(
      *  immediately; re-seeded on every connect. */
     fun setSteamTwoTap(enabled: Boolean) {
         editOwnSetting(Setting.STEAM_TWO_TAP) {
-            updateUi { it.copy(steamTwoTap = enabled) }
+            updateUi { it.copy(machineSettings = it.machineSettings.copy(steamTwoTap = enabled)) }
             persistPrefs()
             lane.route("Set steam two-tap stop") {
                 bridge.setSteamTwoTapStop(if (enabled) 1u else 0u)
@@ -461,7 +469,7 @@ internal class MachineConfigController(
      *  which runs the start (F16). */
     fun setPreFlush(enabled: Boolean) {
         editOwnSetting(Setting.PRE_FLUSH) {
-            updateUi { it.copy(preFlush = enabled) }
+            updateUi { it.copy(machineSettings = it.machineSettings.copy(preFlush = enabled)) }
             persistPrefs()
             pushStartSettings()
         }
@@ -471,7 +479,7 @@ internal class MachineConfigController(
      *  which runs the purge (F16). */
     fun setSteamPurge(enabled: Boolean) {
         editOwnSetting(Setting.STEAM_PURGE) {
-            updateUi { it.copy(steamPurge = enabled) }
+            updateUi { it.copy(machineSettings = it.machineSettings.copy(steamPurge = enabled)) }
             persistPrefs()
             pushStartSettings()
         }

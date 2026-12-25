@@ -12,8 +12,12 @@ import coffee.crema.beans.grinderNamed
 import coffee.crema.beans.mergeBeanImport
 import coffee.crema.beans.newBean
 import coffee.crema.beans.newRoaster
+import coffee.crema.beans.weightSet
 import coffee.crema.core.BackupCounts
 import coffee.crema.core.profilesToExportJson as coreProfilesToExport
+import coffee.crema.mqtt.forBackup
+import coffee.crema.mqtt.mqttSettingsFromBackup
+import coffee.crema.saver.headlinesForBackup
 import java.io.File
 import coffee.crema.drive.BackupZip
 import coffee.crema.core.Bean
@@ -35,8 +39,6 @@ import coffee.crema.core.cremaProfileToWire
 import coffee.crema.core.effectiveCremaProfile
 import coffee.crema.core.withDerivedBrewTemp
 import coffee.crema.core.preinfusionSeconds
-import coffee.crema.core.resettleRemaining
-import coffee.crema.core.resettledBagDebit
 import coffee.crema.history.editedDose
 import coffee.crema.core.ShotCaptureContext
 import coffee.crema.core.ShotSelections
@@ -62,8 +64,7 @@ import coffee.crema.history.HistoryStore
 import coffee.crema.history.RecipeCaptureFifo
 import coffee.crema.history.RecipePhysicalContext
 import coffee.crema.history.RecipeCompletionFacts
-import coffee.crema.history.RecipeCaptureCut
-import coffee.crema.history.RecipeCaptureJournal
+import coffee.crema.history.RecipeEntryCut
 import coffee.crema.history.effectiveGrindSetting
 import coffee.crema.machine.CommandOutcome
 import coffee.crema.beans.savedGrind
@@ -128,9 +129,14 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.onTimeout
 import coffee.crema.history.deleting
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -148,8 +154,13 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.floatOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import coffee.crema.core.ShotMachine
+import coffee.crema.persist.Eraser
+import coffee.crema.history.toHistory
+import coffee.crema.history.toSet as toWeightSet
 
 /*
  * The library controller — profiles (built-in + custom + editor), the bean
@@ -170,7 +181,7 @@ import coffee.crema.core.ShotMachine
  * (relay guard + stop targets), the restored-settings/maintenance apply, the
  * prefs snapshot, and the SAW-model persist.
  */
-class LibraryController(
+class LibraryController internal constructor(
     private val app: Application,
     private val json: Json,
     private val scope: CoroutineScope,
@@ -204,30 +215,44 @@ class LibraryController(
     /** Synchronously update the UI snapshot (the VM's `_ui.update`). Keeps the rows. */
     private val updateUi: ((MainUiState) -> MainUiState) -> Unit,
     /** Change the history or the bean library: [UiStore.edit]. */
-    private val editRows: EditRows,
+    private val applyRows: EditRows,
     /** Surface a user-facing message (the VM's snackbar channel). */
     private val notify: (String) -> Unit,
+    /** Show a message on this hub's paired remotes; nothing off the hub. */
+    private val tellRemotes: (String) -> Unit = {},
     /** Append to the session event log. */
     private val appendLog: (String) -> Unit,
     /** Send a webhook event (#661): the sender decides whether it goes out. */
     private val fireWebhook: (String, JsonObject) -> Unit = { _, _ -> },
+    /** The same finished shot for MQTT's `shot` topic (#827), when its webhook fires. */
+    private val mqttShot: (coffee.crema.core.MqttCompletedShot) -> Unit = {},
+    /** A bag pick's grinder settings, for the core to send (GW3). */
+    private val applyGrinderSettings: (coffee.crema.core.GrinderApplyTarget) -> Unit = {},
+    /** What a grinder record's grinder is set to now, while connected and linked (GW3). */
+    private val grinderSettingsFor: (String?) -> coffee.crema.core.GrinderSyncSettings? = { null },
     /** The current prefs snapshot (the backup's portable-settings source). */
     private val currentPrefs: () -> AppPrefs,
+    /** This device's MQTT: its settings go in a backup, never the password (#1296). */
+    private val mqtt: () -> coffee.crema.mqtt.MqttController,
+    /** This device's screensaver: its headlines go in a backup (#830). */
+    private val saver: () -> coffee.crema.saver.SaverController,
     /** Persist the learned SAW drip model (bridge + SawModelStore; VM). */
     private val persistSawModel: suspend () -> Unit,
     /** Persist the flow-calibration ledger (#673; bridge + FlowCalibrationStore; VM). */
     private val persistFlowCalibration: suspend () -> Unit = {},
     /** The VM's setActiveProfile — relay guard + persistPrefs + stop targets. */
     private val setActiveProfile: (String) -> Unit,
+    /** Load the profile a Save just wrote, with the block: a pick, so the core
+     *  may refuse it (its message is returned, and nothing was loaded). */
+    private val loadSaved: (id: String, load: () -> Unit) -> String? = { _, load -> load(); null },
     /** Push the active profile on screen to the core again (its bytes changed
      *  in place without a load); the core's profile sync waits for Idle. */
     private val pushActiveProfile: () -> Unit,
-    /** A Save wrote this cup to the profile in [String] (its JSON): the core
-     *  ends the cup and takes that profile in one step (#662). */
-    private val cupSaved: (String?) -> Unit = {},
-    /** This cup as the core holds it now, after any queued cup change (the
-     *  device holding the machine; `null` on a remote): what Save writes. */
-    private val resolvedCupNow: () -> coffee.crema.core.ResolvedCup? = { null },
+    /** A Save wrote this cup's changes to the profile in [String] (its JSON):
+     *  the core ends the cup and takes that profile in one step (#662). */
+    private val cupSaved: (String, coffee.crema.core.CupChanges) -> Unit = { _, _ -> },
+    /** The core's side of a Save. */
+    private val brewSave: BrewSaveCore,
     /** Restore what the last cup end cleared (a Save's Undo), with the
      *  profile body it put back. */
     private val undoCupEnd: (String?) -> Unit = {},
@@ -265,10 +290,108 @@ class LibraryController(
     /** Bean-library persistence — a JSON file in filesDir. */
     private val library = LibraryStore(app, json)
 
+    /** The library, for history.db to keep its copy of the bags' weights right (X70). Declared before the store that has it. */
+    private val bagLibrary = object : coffee.crema.history.BagLibrary {
+        // An id that isn't in the file yet says nothing: then history.db compares the
+        // file, as the next start would.
+        override fun stored(): coffee.crema.core.HistoryLibraryBags? {
+            val here = uiStore.storedBags() ?: return null
+            val saved = library.saved
+            return if (saved == null || saved.bagsId == here.id) here
+            else here.copy(id = saved.bagsId, bags = saved.beans.filter { it.deletedAt == null }.map { it.weightSet().toHistory() })
+        }
+
+        override fun reconciled(held: coffee.crema.core.HistoryHeldBags) {
+            val was = uiStore.storedBags()
+            uiStore.weigh(held.bags.map { it.toWeightSet() }, bagsId = held.id)
+            // Bags here that the file, and so history.db, didn't have.
+            val known = held.bags.mapTo(HashSet()) { it.beanId }
+            was?.bags?.filterNot { it.beanId in known }?.takeIf { it.isNotEmpty() }?.let { new -> historyStore.bagsChanged(new.associate { it.beanId to it.toWeightSet() }) }
+            if (library.saved?.bagsId != held.id || uiStore.storedBags() != was) saveBagCopy() else confirmBags(held.id)
+        }
+
+        override fun moved(bags: List<coffee.crema.beans.BagWeightSet>, emptied: List<String>) {
+            uiStore.weigh(bags, atMs = System.currentTimeMillis())
+            saveBagCopy()
+            for (id in emptied) uiState().beans.firstOrNull { it.id == id }?.let(::onBagEmptied)
+        }
+
+        // Not stamped as edited: the edit, import or restore that sets them has its own stamp.
+        override fun set(bags: List<coffee.crema.beans.BagWeightSet>) {
+            uiStore.weigh(bags)
+            saveBagCopy()
+        }
+    }
+
+    /** The library isn't saved with the weights history.db gave it. A kill now is made up for at the next start. */
+    @Volatile private var bagCopyOwed = false
+    /** The library's id history.db knows is saved. */
+    @Volatile private var confirmedBagsId: String? = null
+    /** Test seam: the last weight set for an edit. */
+    @androidx.annotation.VisibleForTesting
+    @Volatile internal var bagWork: Job? = null
+
+    /** Test seam: every shot has taken from its bag, and every weight asked for is set. */
+    @get:androidx.annotation.VisibleForTesting
+    internal val bagsSettledForTest: Boolean get() = historyStore.takesWaiting() == 0 && bagWork?.isCompleted != false
+
+    private fun saveBagCopy() {
+        bagCopyOwed = true
+        scope.launch { writeBagCopy() }
+    }
+
+    private suspend fun writeBagCopy() {
+        if (!bagCopyOwed) return
+        bagCopyOwed = false
+        if (!saveLibrary(uiStore.librarySnapshot())) bagCopyOwed = true
+    }
+
+    /** Set bags' weights in history.db, and here after. Unless it can, they stay, and the person is told. */
+    private suspend fun setBags(bags: List<coffee.crema.beans.BagWeightSet>): Boolean {
+        val out = historyStore.setBags(bags)
+        // The rest of the edit is saved, and its editor closed: say what isn't.
+        when (out) {
+            coffee.crema.history.BagSet.SET -> {}
+            coffee.crema.history.BagSet.WAITING -> notify("The bag was saved, but its weight wasn't changed: a shot is still being saved. Try again in a moment.")
+            coffee.crema.history.BagSet.UNAVAILABLE -> notify("The bag was saved, but its weight wasn't changed: history isn't available.")
+        }
+        return out == coffee.crema.history.BagSet.SET
+    }
+
+    /** Why a bag's weight isn't set, for the person. */
+    private fun bagNotSet(out: coffee.crema.history.BagSet): String? = when (out) {
+        coffee.crema.history.BagSet.SET -> null
+        coffee.crema.history.BagSet.WAITING -> "Still saving a shot. Try again in a moment."
+        coffee.crema.history.BagSet.UNAVAILABLE -> "History isn't available, so the bag's weight can't be changed."
+    }
+
     /** Shot-history persistence — a JSON file in filesDir. */
-    private val historyStore = HistoryStore(app, json).also { store ->
-        // The core's held heads are part of the one recipe fence (#1047 R2).
-        store.recipeHeadPending = { bridge.recipePendingKind() != null }
+    private val historyStore: HistoryStore = HistoryStore(app, json).also { store ->
+        // What waits in the core, numbered and not yet in the inbox, is part
+        // of the one recipe fence (#1047 R2, X66).
+        store.recipeHeadPending = {
+            bridge.recipeWaiting() > 0u || bridge.recipePendingKind() != null ||
+                recipeFifoDelegate.isInitialized() && recipeFifo.holds
+        }
+        store.recipeRefused = { appendLog(it) }
+        store.bagLibrary = bagLibrary
+        uiStore.bagHolder = object : UiStore.BagHolder {
+            override val holds get() = store.holdsBags
+            override fun changed(bags: Map<String, coffee.crema.beans.BagWeightSet?>) = store.bagsChanged(bags)
+            override fun set(bags: List<coffee.crema.beans.BagWeightSet>) {
+                // Asked for before returning, so a shot made next comes off it.
+                bagWork = scope.launch(start = CoroutineStart.UNDISPATCHED) { setBags(bags) }
+            }
+        }
+        // The core words it, once per recipe (#1323); the remotes may have
+        // been told that the recipe ended, so they get the same note.
+        store.recipeSetAside = { change ->
+            scope.launch {
+                runCatching { bridge.recipeRefusedLine(change.toString()) }
+                    .onFailure { appendLog("Refused recipe change not shown: ${it.message}") }
+                    .getOrNull()?.let { notify(it); tellRemotes(it) }
+            }
+        }
     }
 
     // The local recipe route (recipes-unified R12): opened by the stage-2
@@ -282,15 +405,22 @@ class LibraryController(
     }
     private val recipeFifoDelegate = lazy { RecipeCaptureFifo(bridge, json, recipeInbox) }
     private val recipeFifo by recipeFifoDelegate
+
+    /** Under the FIFO's lock, then the route's: the one order the two are
+     * taken in (intake holds the FIFO's and asks for the route's). */
+    private inline fun <T> fifoThenRoute(block: () -> T): T =
+        if (recipeFifoDelegate.isInitialized()) synchronized(recipeFifo) { synchronized(recipeRouteLock, block) }
+        else synchronized(recipeRouteLock, block)
     // Each context is keyed by its native completion identity
     // (`ShotCompleted.recipe_capture`), so only that completion's head takes it.
     private val recipeContexts = LinkedHashMap<UInt, RecipePhysicalContext>()
     // The one drain consumer, started with the route and stopped on close.
     // Producers only signal; a conflated channel keeps a signal sent while a
     // round runs, so it always goes round again. Only the consumer decides
-    // whether it is blocked: after a failed round it waits for the explicit retry.
+    // whether it is blocked: after a failed round it waits for a retry, its
+    // own timer's or an explicit one.
     // Two conflated signals: a wake from any producer, and the explicit
-    // retry, which is the only way past a failed round. Guarded by
+    // retry, which goes past a failed round at once. Guarded by
     // [recipeRouteLock]; one consumer per open route.
     private class RecipeConsumer(
         val wake: kotlinx.coroutines.channels.Channel<Unit>,
@@ -303,25 +433,26 @@ class LibraryController(
     @Volatile private var recipeRounds = 0
     // Earlier heads may finish before a later head blocks the cut. Keep their
     // physical post-processing receipts until the whole UI cut can publish.
-    private val recipePresentation = mutableListOf<RecipeCaptureCut.Receipt>()
+    private val recipePresentation = mutableListOf<RecipeEntryCut.Receipt>()
     private val recipeRouteLock = Any()
     private var recipeRouteClosing = false
     @Volatile private var recipeRouteReady = false
-    private var pendingRecipeResume: RecipeArm? = null
-    private var recipeResumeUncertain = false
     private var expireRecipeDiscard = false
-    private data class RecipeArm(val raw: String, val atMs: Long, var item: RecipeCaptureJournal.Item? = null)
-    private var pendingRecipeArm: RecipeArm? = null
-    private var recipeArmUncertain = false
-    private data class RecipeTransition(val key: String, val raw: String, val atMs: Long,
-        var item: RecipeCaptureJournal.Item? = null)
-    private var pendingRecipeTransition: RecipeTransition? = null
-    private var recipeTransitionUncertain = false
+    // A verdict (set aside, discarded) leaves the core's run ahead of the
+    // store's: the route reopens once nothing waits, re-seeding the run from
+    // the store (X66 item 6).
+    private val recipeReseed = MutableStateFlow(false)
+    /** The last intake left a change in the core: the inbox couldn't take it. */
+    @Volatile private var recipeIntakeFailed = false
     @androidx.annotation.VisibleForTesting
     @Volatile internal var recipeWorkForTest: Job? = null
         private set
 
-    internal val recipeLibraryBlockedForTest get() = uiStore.recipeLibraryBlocked
+    /** A recipe cut runs: what the FIFO holds is its own until it ends. */
+    @Volatile private var recipeCutRunning = false
+
+    /** A recipe entry is still to be written, or being written: the history waits for it. */
+    internal val recipeWaits: Boolean get() = recipeCutRunning || historyStore.recipeBacklog()
 
     @androidx.annotation.VisibleForTesting
     internal fun updateUiForTest(transform: (MainUiState) -> MainUiState) = updateUi(transform)
@@ -340,50 +471,104 @@ class LibraryController(
     @androidx.annotation.VisibleForTesting
     internal val recipeConsumerForTest get() = synchronized(recipeRouteLock) { recipeConsumer }?.job
 
-    /** Runs after a cut's work, while it still holds the writer token. */
+    /** Where intake runs. A test runs it on its caller's own thread: intake
+     * then ends without a suspension, as it now and then does on IO when it is
+     * done before its caller has suspended. */
+    @androidx.annotation.VisibleForTesting
+    @Volatile internal var recipeIntakeContext: kotlin.coroutines.CoroutineContext = kotlinx.coroutines.Dispatchers.IO
+
+    /** Runs after a cut's work, before the cut ends. */
     @androidx.annotation.VisibleForTesting
     @Volatile internal var beforeRecipeCutReleaseForTest: (() -> Unit)? = null
 
-    /** One exclusive UI + history + primary library writer cut. The gate's
-     * original UI snapshot survives a failed first flush as well as capture.
-     * Pending recovery precedes that flush, and no UI library is published
-     * until the durable cut has finished. */
+    /** Room held back for a delivery that fails on a full disk (#1059). */
+    private val spaceReserve by lazy {
+        coffee.crema.history.SpaceReserve(java.io.File(app.noBackupFilesDir, coffee.crema.history.SpaceReserve.FILE_NAME))
+    }
+
+    /** Whether [e] failed for want of space: its own kind, or a disk with less free than the reserve. */
+    private fun outOfSpace(e: Throwable): Boolean =
+        coffee.crema.history.SpaceReserve.isOutOfSpace(e) ||
+            runCatching { historyStore.freeBytes() < coffee.crema.history.SpaceReserve.BYTES }.getOrDefault(false)
+
+    /**
+     * After a failure [e]: release the reserve when [e] was a full disk and
+     * the reserve held space, so the caller can try once more (#1059).
+     * Whether it did.
+     */
+    private fun releaseReserveFor(e: Throwable): Boolean {
+        if (e is kotlinx.coroutines.CancellationException || !outOfSpace(e) || !spaceReserve.release()) return false
+        appendLog("Recipe capture ran out of space: released the reserve and trying again")
+        return true
+    }
+
+    /** Hold the reserve again once there is room to spare for it. */
+    private suspend fun keepSpaceReserve() {
+        if (spaceReserve.held) return
+        withContext(Dispatchers.IO) { runCatching { spaceReserve.ensure(historyStore.freeBytes()) } }
+    }
+
+    /**
+     * [keepSpaceReserve] in the background while the recipe route is open,
+     * whenever space may have come back: after a save, a delete, Free up
+     * space and a storage check (#1082 review). A capture cut that used it
+     * may have left too little to write it again right then.
+     */
+    private fun keepSpaceReserveSoon() {
+        if (!recipeRouteOpen || spaceReserve.held) return
+        spaceReserveWork = scope.launch { keepSpaceReserve() }
+    }
+
+    /** Test seam: the last background [keepSpaceReserveSoon]. */
+    @androidx.annotation.VisibleForTesting
+    @Volatile internal var spaceReserveWork: Job? = null
+
+    /** Test seam: whether the space reserve is on disk. */
+    @androidx.annotation.VisibleForTesting
+    internal val spaceReserveHeldForTest: Boolean get() = spaceReserve.held
+
+    /**
+     * [recipeCutOnce], and for a delivery ([spaceRetry] true) once more when
+     * it failed on a full disk and the reserve could be released (#1059): a
+     * shot waiting in the inbox fences every history delete and Free up
+     * space, so without this nothing in Crema could free the room it needs.
+     * The second cut recovers what the first left exactly as a later retry
+     * would. Once it works, the reserve comes back when there is room.
+     */
     private suspend fun <T> recipeCut(
         preflight: () -> Unit = {},
         route: Boolean = true,
-        block: (RecipeCaptureCut, RecipeCaptureCut.Receipt?) -> T,
+        spaceRetry: () -> Boolean = { false },
+        block: (RecipeEntryCut) -> T,
+    ): T {
+        val result = try {
+            recipeCutOnce(preflight, route, block)
+        } catch (e: Exception) {
+            if (!spaceRetry() || !releaseReserveFor(e)) throw e
+            recipeCutOnce(preflight, route, block)
+        }
+        if (spaceRetry()) keepSpaceReserve()
+        return result
+    }
+
+    /** One exclusive cut of the history. The library isn't part of it: a person changes that as usual meanwhile (X70). */
+    private suspend fun <T> recipeCutOnce(
+        preflight: () -> Unit = {},
+        route: Boolean = true,
+        block: (RecipeEntryCut) -> T,
     ): T = coffee.crema.persist.StoreLock.mutex.withLock {
-        val owner = synchronized(recipeRouteLock) {
+        synchronized(recipeRouteLock) {
             val state = uiState()
-            check((!route || recipeRouteOpen && !recipeRouteClosing) && !restoreRunning() && state.mirror == null && !state.replayPrimary)
+            check((!route || recipeRouteOpen && !recipeRouteClosing) && !restoreRunning() && state.mirror == null && !state.multiDevice.replayPrimary)
             preflight()
-            uiStore.beginRecipeCut()
+            recipeCutRunning = true
         }
         withContext(NonCancellable) {
             try {
-                // A recovered item's inbox entry goes before its effects land,
-                // as in delivery (#1040 review 1).
-                val (result, snapshot) = historyStore.withRecipeCaptureCut(library, { recipeInbox.remove(it.sourceId) }) { cut, recovered ->
-                    if (recovered != null) owner.flushed = true
-                    if (!owner.flushed) {
-                        // The retained owner advances only after its ORIGINAL
-                        // snapshot passes epoch and marker admission. It may
-                        // then retry an uncertain write, never a refused CAS.
-                        cut.flushBeforeCapture(owner.snapshot) { admitted -> owner.snapshot = admitted }
-                        owner.flushed = true
-                    }
-                    block(cut, recovered) to cut.librarySnapshot()
-                }
-                beforeRecipeCutReleaseForTest?.invoke()
-                // A cut that stopped at a held head, or left any backlog,
-                // keeps ordinary writers out until one clears it (#1047 R2).
-                uiStore.finishRecipeCut(owner, snapshot, backlog = historyStore.recipeBacklog())
-                result
-            } catch (e: Throwable) {
-                uiStore.blockRecipeCut(owner)
-                throw e
+                historyStore.withRecipeEntryCut(block).also { beforeRecipeCutReleaseForTest?.invoke() }
             } finally {
-                synchronized(recipeRouteLock) {
+                recipeCutRunning = false
+                fifoThenRoute {
                     if (recipeFifoDelegate.isInitialized()) {
                         if (recipeRouteClosing) recipeFifo.close()
                         else if (expireRecipeDiscard) recipeFifo.expireDiscard()
@@ -391,72 +576,55 @@ class LibraryController(
                     expireRecipeDiscard = false
                 }
                 historyStore.recipeCutEnded()
+                // Edits made while its entries waited go in now.
+                if (historyStore.changesWaitForRecipe) scope.launch { persistHistory() }
             }
         }
     }
 
-    /** Open the route once startup has loaded (the stage-2 boot, [AppBoot]),
-     * with recovery before arming or other native input. A recovered process
-     * cannot synthesize Undo. A failure leaves the route closed or stopped;
-     * the boot never falls back to the facade around it. */
+    /** Open the route once startup has loaded (the stage-2 boot, [AppBoot]):
+     * everything the inbox holds is written first, then the core opens the
+     * write-behind route from the store's identity and last checkpoint and
+     * resumes the run as the store has it (X66). A recovered process cannot
+     * synthesize Undo. A failure leaves the route closed or stopped; the
+     * boot never falls back to the facade around it. */
     internal suspend fun enableRecipeRoute(
         monoMs: Long = android.os.SystemClock.elapsedRealtime(),
         atMs: Long = System.currentTimeMillis(),
     ) {
         awaitRows()
-        check(historyStore.supportsRuns && uiState().mirror == null && !uiState().replayPrimary)
+        check(historyStore.supportsRuns && uiState().mirror == null && !uiState().multiDevice.replayPrimary)
         synchronized(recipeRouteLock) {
-            check(!recipeRouteClosing && !recipeRouteReady && !recipeResumeUncertain)
+            check(!recipeRouteClosing && !recipeRouteReady)
             recipeRouteOpen = true
         }
-        recipeCut { cut, recovered ->
-            val held = pendingRecipeResume
-            if (held != null) {
-                if (recovered != null) check(held.item?.raw == recovered.item.raw)
-                else {
-                    val item = held.item ?: cut.prepare(json.parseToJsonElement(held.raw).jsonObject, held.atMs).also { held.item = it }
-                    cut.commit(item)
-                }
-                pendingRecipeResume = null
-            } else {
-                // Completions stored before a kill are delivered first, in
-                // order, so the checkpoint read next already includes them.
-                recipeFifo.drain(cut, recovered, atMs, recipePresentation::add, ::unownedDelivery)
-                // A rebuilt owner reads only the durable checkpoint after exact
-                // journal recovery. It never recreates a prior physical Undo.
-                val checkpoint = cut.checkpoint()
-                if (checkpoint != null) {
-                    val facts = cut.facts()
-                    val input = """{"facts":$facts,"checkpoint":$checkpoint,"at":{"monoMs":$monoMs,"wallMs":$atMs}}"""
-                    val raw = try { bridge.recipeResumeLocalJson(input) } catch (e: Exception) {
-                        recipeResumeUncertain = true
-                        throw e
-                    }
-                    if (raw != "null") {
-                        val resume = RecipeArm(raw, atMs).also { pendingRecipeResume = it }
-                        val item = cut.prepare(json.parseToJsonElement(raw).jsonObject, atMs).also { resume.item = it }
-                        cut.commit(item)
-                        pendingRecipeResume = null
-                    }
-                }
-            }
+        recipeCut(spaceRetry = { true }) { cut ->
+            // What a kill left is written first, in order, so the
+            // checkpoint read next already includes it.
+            recipeFifo.adoptLegacyJournal(app.filesDir)
+            recipeFifo.deliver(cut, recipePresentation::add, ::unownedDelivery)
+            check(recipeInbox.size() == 0) { "A recipe change waits for an earlier one's acknowledgement" }
+            openRecipeRoute(cut, monoMs, atMs)
+            recipeReseed.value = false
         }
-        // From here every recordable completion carries a native identity
-        // and queues for the one consumer, never the ordinary slot.
-        bridge.recipeSetLocalCapture(true)
         recipeRouteReady = true
         startRecipeConsumer()
     }
 
-    /** Whether the open route stopped: a native reply was lost or a delivery
-     * is waiting for its durable acknowledgement. Only a restart recovers it;
-     * no recipe input runs meanwhile. */
-    internal val recipeRouteStopped: Boolean
-        get() = recipeRouteOpen &&
-            (recipeResumeUncertain || recipeArmUncertain || recipeTransitionUncertain || uiStore.recipeLibraryHeld)
+    /** The core opens the write-behind route from the store's identity and
+     * last checkpoint: from here every completion and tap is queued as a
+     * numbered entry for the one consumer. */
+    private fun openRecipeRoute(cut: RecipeEntryCut, monoMs: Long, atMs: Long) =
+        bridge.recipeOpenRouteJson(routeRequest(cut, monoMs, atMs))
 
-    /** The library waits for a capture's durable acknowledgement (no cut in flight). */
-    internal val recipeLibraryHeld: Boolean get() = uiStore.recipeLibraryHeld
+    private fun routeRequest(cut: RecipeEntryCut, monoMs: Long, atMs: Long): String {
+        val (authority, checkpoint) = cut.route()
+        return buildJsonObject {
+            put("authority", authority)
+            put("checkpoint", checkpoint)
+            put("at", buildJsonObject { put("monoMs", monoMs); put("wallMs", atMs) })
+        }.toString()
+    }
 
     /** The route is open and has recovered: it takes input. */
     internal val recipeRouteReadyNow: Boolean get() = recipeRouteOpen && recipeRouteReady
@@ -464,184 +632,188 @@ class LibraryController(
     /** The history store runs on its stage-2 authority (the boot selector's input). */
     internal val historySupportsRuns: Boolean get() = historyStore.supportsRuns
 
-    /** The route takes a new input now: ready, not stopped, and nothing
-     * waiting to be delivered first (a completion, a held arm or transition). */
+    /** Everything the route took is written: ready, and nothing waiting
+     * (a completion, a numbered change). No input waits for this (X66). */
     internal val recipeInputSettled: Boolean
-        get() = recipeRouteReady && !recipeRouteStopped && pendingRecipeArm == null && pendingRecipeTransition == null &&
-            !uiStore.recipeLibraryBlocked && recipeFifoDelegate.isInitialized() && recipeFifo.inputSettled &&
+        get() = recipeRouteReady &&
+            !recipeWaits && recipeFifoDelegate.isInitialized() && recipeFifo.inputSettled &&
             synchronized(recipeRouteLock) { recipeContexts.isEmpty() }
 
-    /** Arm through the route: [request] builds the arm from this cut's facts. */
-    internal suspend fun armRecipe(request: (JsonObject) -> String, atMs: Long) {
-        recipeCut(preflight = {
-            check(recipeRouteReady && !recipeArmUncertain && pendingRecipeTransition == null && !recipeTransitionUncertain)
-            check(recipeFifo.inputSettled && recipeContexts.isEmpty())
-        }) { cut, recovered ->
-            val arm = pendingRecipeArm ?: run {
-                check(recovered == null)
-                val input = request(cut.facts())
-                val raw = try { bridge.recipeArmLocalJson(input) } catch (e: Exception) {
-                    recipeArmUncertain = true
-                    throw e
-                }
-                RecipeArm(raw, atMs).also { pendingRecipeArm = it }
-            }
-            if (recovered != null) check(arm.item?.raw == recovered.item.raw)
-            else {
-                val item = arm.item ?: cut.prepare(json.parseToJsonElement(arm.raw).jsonObject, arm.atMs).also { arm.item = it }
-                cut.commit(item)
-            }
-            pendingRecipeArm = null
-        }
+    /** A tap goes to the core now: the route is open and recovered, and the
+     * store isn't being restored. Saves failing stop no tap: what it changes
+     * waits behind them; only a new recipe is refused (X66 item 6). */
+    private fun checkRecipeRoute() = synchronized(recipeRouteLock) {
+        val state = uiState()
+        check(recipeRouteOpen && !recipeRouteClosing && recipeRouteReady && !restoreRunning() && state.mirror == null && !state.multiDevice.replayPrimary)
     }
 
-    /** Discrete non-physical transitions use the same UI/history/library cut
-     * as captured shots. Retain the full native reply before parsing or I/O;
-     * only the original action may retry an uncertain delivery. */
-    private suspend fun recipeTransition(
-        key: String,
-        atMs: Long,
-        captureOf: (JsonObject) -> JsonObject?,
-        request: (RecipeCaptureCut) -> String,
-        apply: (RecipeCaptureCut, String) -> String,
-        /** An exception the core raises only before it changes anything (a
-         * refusal): reported as `{"refused": message}`, the route goes on. */
-        refused: (Exception) -> Boolean = { false },
-    ): JsonObject {
-        return recipeCut(preflight = {
-            check(recipeRouteReady && pendingRecipeArm == null && !recipeArmUncertain && !recipeTransitionUncertain)
-            check(recipeFifo.inputSettled && recipeContexts.isEmpty())
-            check(pendingRecipeTransition?.key.let { it == null || it == key }) { "An earlier recipe transition is awaiting acknowledgement" }
-        }) { cut, recovered ->
-            val held = pendingRecipeTransition ?: run {
-                check(recovered == null) { "An earlier recipe capture must be reconciled first" }
-                val input = request(cut) // a failed authoritative read has not taken native input yet
-                val raw = try { apply(cut, input) } catch (e: Exception) {
-                    if (refused(e)) return@recipeCut buildJsonObject { put("refused", e.message ?: "Refused") }
-                    recipeTransitionUncertain = true
-                    throw e
-                }
-                RecipeTransition(key, raw, atMs).also { pendingRecipeTransition = it }
-            }
-            val result = json.parseToJsonElement(held.raw).jsonObject
-            // An observed input (a reading, a tick) changes no durable
-            // checkpoint: there is nothing to commit.
-            val capture = captureOf(result)
-            if (recovered != null) check(held.item?.raw == recovered.item.raw)
-            else if (capture != null) {
-                val item = held.item ?: cut.prepare(capture, held.atMs).also { held.item = it }
-                cut.commit(item)
-            }
-            pendingRecipeTransition = null
-            result
-        }
+    /**
+     * Arm through the route: the core queues the arm as a numbered entry
+     * and the consumer writes it afterwards; [request] takes no history
+     * facts (X66). The core's expected refusal (a flow on the DE1, a recipe
+     * already running, saves failing) changed nothing: its message is
+     * returned, and the route goes on (#1064). Null once armed. [arm] is the
+     * bridge's: this app's own, or a headless source's.
+     */
+    internal suspend fun armRecipe(arm: (String) -> String = bridge::recipeArmLocalOutcomeJson, request: () -> String): String? {
+        checkRecipeRoute()
+        val raw = arm(request())
+        intakeNow()
+        signalRecipeDrain()
+        // Armed: JSON null; refused: `{"refused": message}`.
+        return ((json.parseToJsonElement(raw) as? JsonObject)?.get("refused") as? JsonPrimitive)?.content?.also { retryRecipeDrain() }
     }
 
-    /** The runner's own actions (Back, Redo, Mark done); no physical command
-     * is sent. Terminal MarkDone uses native proof from the exact held
-     * authority, not the display cache, visible row count, or an inferred
-     * open group. */
+    /** A tap on the run: the core applies it and queues what changed as a
+     * numbered entry, which the consumer writes afterwards (X66). */
+    private suspend fun recipeTransition(apply: () -> String): JsonObject {
+        checkRecipeRoute()
+        val result = json.parseToJsonElement(apply())
+        // A command for the DE1 (a machine step's Start) goes out as soon as
+        // the caller has the answer: its intake doesn't hold it up.
+        val commands = ((result as? JsonObject)?.get("output") as? JsonObject)?.get("commands") as? JsonArray
+        if (commands.isNullOrEmpty()) intakeNow() else scope.launch { intakeNow() }
+        signalRecipeDrain()
+        return result as? JsonObject ?: JsonObject(emptyMap())
+    }
+
+    private fun at(monoMs: Long, atMs: Long) = buildJsonObject { put("monoMs", monoMs); put("wallMs", atMs) }
+
+    /** The runner's own actions (Back, Redo, Mark done). Closing the run ends
+     * this cup, so the answer may carry a command (a Bookoo Ultra gets the
+     * profile's dose back): it goes out with the rest of the answer. The
+     * core's refusal ("Finish steaming first") comes back as
+     * `{"refused": message}`: it changed nothing, and the route goes on. */
     internal suspend fun recipeRunnerAction(runId: String, stepId: String, action: String, monoMs: Long, atMs: Long): JsonObject {
         check(action in setOf("back", "redo", "markDone"))
-        val key = "runner:$runId:$stepId:$action"
-        return recipeTransition(key, atMs, { result ->
-            check(result.getValue("output").jsonObject.getValue("commands").jsonArray.isEmpty()) { "Runner action emitted a physical command" }
-            result.getValue("capture").jsonObject
-        }, request = { cut ->
-            buildJsonObject {
-                put("facts", cut.facts())
-                put("at", buildJsonObject { put("monoMs", monoMs); put("wallMs", atMs) })
+        return recipeTransition {
+            bridge.recipeActionOutcomeJson(buildJsonObject {
+                put("at", at(monoMs, atMs))
                 put("action", buildJsonObject { put("runId", runId); put("stepId", stepId); put("action", action) })
-                if (action == "markDone") put("groupEvidence", cut.groupEvidence())
-            }.toString()
-        }, apply = { _, input -> bridge.recipeRunnerActionJson(input) })
+            }.toString())
+        }
     }
 
     /**
      * A hand input on the run ([input]: an action, a reading or a tick, the
-     * core's `HandInput`). An observed reading or tick commits nothing; a
-     * step change commits its checkpoint. [key] names the input, so only the
-     * same input retries a delivery whose acknowledgement was lost. A close
-     * the core can't prove without this cut's linked-group evidence is
-     * refused unchanged, then sent again with it.
+     * core's `HandInput`). The core's expected refusal ("Finish steaming
+     * first") comes back as `{"refused": message}`: it changed nothing, and
+     * the route goes on (#1064).
      */
-    internal suspend fun recipeHandInput(key: String, input: JsonObject, monoMs: Long, atMs: Long): JsonObject =
-        recipeTransition(key, atMs, { it["capture"] as? JsonObject }, request = { cut ->
-            buildJsonObject {
-                put("facts", cut.facts())
-                put("at", buildJsonObject { put("monoMs", monoMs); put("wallMs", atMs) })
-                put("input", input)
-            }.toString()
-        }, apply = { cut, request ->
-            try {
-                bridge.recipeHandInputJson(request)
-            } catch (e: coffee.crema.core.CremaException) {
-                if (e.message?.contains(coffee.crema.core.recipeGroupEvidenceRequired()) != true) throw e
-                val withEvidence = JsonObject(json.parseToJsonElement(request).jsonObject + ("groupEvidence" to cut.groupEvidence()))
-                bridge.recipeHandInputJson(withEvidence.toString())
-            }
-        })
+    internal suspend fun recipeHandInput(input: JsonObject, monoMs: Long, atMs: Long): JsonObject = recipeTransition {
+        bridge.recipeHandInputOutcomeJson(buildJsonObject {
+            put("at", at(monoMs, atMs))
+            put("input", input)
+        }.toString())
+    }
 
     /**
-     * Skip, End, Pause or Resume on a machine step (`recipe_action`, rule E
-     * of #839): the runner's, with its contract. The cut's linked-group
-     * evidence goes with it, so a close can be proven.
+     * Decide a pick and end the run it leaves (`commit_pick`, X69). It waits
+     * for nothing, so the selection is made in the same turn: what it queued
+     * is written after that, by the consumer, in a later turn.
      */
+    internal fun commitPick(request: JsonElement, monoMs: Long, atMs: Long): JsonObject {
+        checkRecipeRoute()
+        val result = json.parseToJsonElement(bridge.commitPickJson(buildJsonObject {
+            put("request", request)
+            put("at", at(monoMs, atMs))
+        }.toString())).jsonObject
+        scope.launch {
+            intakeNow()
+            signalRecipeDrain()
+        }
+        return result
+    }
+
+    /** Skip, End, Pause or Resume on a machine step (`recipe_action`, rule E
+     * of #839): the runner's, with its contract. */
     internal suspend fun recipeMachineStepAction(runId: String, stepId: String?, action: String, monoMs: Long, atMs: Long): JsonObject {
         check(action in setOf("skip", "end", "pause", "resume"))
-        return recipeTransition("machine:$runId:${stepId.orEmpty()}:$action", atMs, { it["capture"] as? JsonObject }, request = { cut ->
-            buildJsonObject {
-                put("facts", cut.facts())
-                put("at", buildJsonObject { put("monoMs", monoMs); put("wallMs", atMs) })
+        return recipeTransition {
+            bridge.recipeActionOutcomeJson(buildJsonObject {
+                put("at", at(monoMs, atMs))
                 put("action", buildJsonObject {
                     put("runId", runId)
                     stepId?.let { put("stepId", it) }
                     put("action", action)
                 })
-                put("groupEvidence", cut.groupEvidence())
-            }.toString()
-        }, apply = { _, input -> bridge.recipeActionJson(input) })
+            }.toString())
+        }
     }
 
     /**
      * Start the named machine step on the DE1 (`recipe_action` with
      * `startMachine`, §3.7, #808): the core's own start path for that flow,
      * as the Coffee button. The returned output carries its commands; the
-     * caller delivers it on the core lane.
+     * caller delivers it on the core lane. Start changes no checkpoint (the
+     * run moves when the machine reports the flow): a refusal ("Finish the
+     * current shot first") is only a message, and has what waits tried
+     * again: it may be why.
      */
-    internal suspend fun recipeStartMachine(runId: String, stepId: String, monoMs: Long, atMs: Long): JsonObject =
-        recipeTransition("start:$runId:$stepId", atMs, { it["capture"] as? JsonObject }, request = { cut ->
-            buildJsonObject {
-                put("facts", cut.facts())
-                put("at", buildJsonObject { put("monoMs", monoMs); put("wallMs", atMs) })
-                put("action", buildJsonObject { put("runId", runId); put("stepId", stepId); put("action", "startMachine") })
-            }.toString()
-        }, apply = { _, input -> bridge.recipeActionJson(input) },
-            // Start changes no checkpoint (the run moves when the machine
-            // reports the flow): a refusal ("Finish the current shot first")
-            // is only a message.
-            refused = { it is coffee.crema.core.CremaException })
+    internal suspend fun recipeStartMachine(runId: String, stepId: String, monoMs: Long, atMs: Long): JsonObject = recipeTransition {
+        bridge.recipeActionOutcomeJson(buildJsonObject {
+            put("at", at(monoMs, atMs))
+            put("action", buildJsonObject { put("runId", runId); put("stepId", stepId); put("action", "startMachine") })
+        }.toString())
+    }.also { if ("refused" in it) retryRecipeDrain() }
+
+    /**
+     * A remote's tap on the run (`hub_apply_relay_command`, §7.1): its frame,
+     * for the core to decode, check and apply. [now] is read as the core
+     * gets it, so the tap's age is the core's to judge.
+     */
+    internal suspend fun recipeRelayedTap(method: String, args: String, now: () -> Pair<Long, Long>): JsonObject =
+        recipeTransition {
+            val (monoMs, wallMs) = now()
+            bridge.hubApplyRelayCommandJson(buildJsonObject {
+                put("at", at(monoMs, wallMs))
+                put("method", method)
+                put("args", args)
+            }.toString())
+        }
+
+    /**
+     * Set Steam step [stepId] for this cup, `{"milkG": 150}` or
+     * `{"steamS": 25}`, or null for the recipe's own
+     * (`recipe_set_steam_step`, #1207), with a run action's contract.
+     */
+    internal suspend fun recipeSetSteamStep(runId: String, stepId: String, set: JsonElement, monoMs: Long, atMs: Long): JsonObject = recipeTransition {
+        bridge.recipeSetSteamStepJson(buildJsonObject {
+            put("at", at(monoMs, atMs))
+            put("runId", runId)
+            put("stepId", stepId)
+            put("set", set)
+        }.toString())
+    }
+
+    /** Brew's Save stored a recipe, or its Undo did ([request]:
+     *  `recipe_saved_json`, #1390), with a run action's contract. */
+    internal suspend fun recipeSaved(request: JsonObject, monoMs: Long, atMs: Long): JsonObject = recipeTransition {
+        bridge.recipeSavedJson(JsonObject(request + ("at" to at(monoMs, atMs))).toString())
+    }
 
     /** "↺ Not part of this recipe" (§3.9): take [shotId], the flow of the
-     * offered machine step, out of the run. Its row stays; its run link goes. */
-    internal suspend fun recipeDetach(runId: String, stepId: String, shotId: String, monoMs: Long, atMs: Long): JsonObject =
-        recipeTransition("detach:$runId:$stepId", atMs, { it }, request = { cut ->
-            buildJsonObject {
-                put("facts", cut.facts())
-                put("at", buildJsonObject { put("monoMs", monoMs); put("wallMs", atMs) })
+     * offered machine step, out of the run. Its row stays; its run link goes.
+     * The change edits a stored row, so the core numbers it for a write now,
+     * only with nothing of its own waiting ("Still saving…"); it is stored
+     * behind the inbox's entries and written in order. The core refuses
+     * before it changes anything: `{"refused": message}`. */
+    internal suspend fun recipeDetach(runId: String, stepId: String, shotId: String, monoMs: Long, atMs: Long): JsonObject = recipeTransition {
+        recipeFifo.numberNow {
+            bridge.recipeDetachLocalOutcomeJson(buildJsonObject {
+                put("at", at(monoMs, atMs))
                 put("action", buildJsonObject { put("runId", runId); put("stepId", stepId); put("action", "detach") })
                 put("shotId", shotId)
-            }.toString()
-        }, apply = { _, input -> bridge.recipeDetachLocalJson(input) })
+            }.toString())
+        }
+    }
 
     /** Checkpoint the live native session (the cup and the run) in history:
      * after a cup change on an attributed run, and after a genuine reset/lost
      * first flow, which has no positive row release (never a fabricated shot). */
-    internal suspend fun recipeCheckpoint(monoMs: Long, atMs: Long, key: String = "loss-checkpoint"): JsonObject =
-        recipeTransition(key, atMs, { it }, request = { cut ->
-            val facts = cut.facts()
-            """{"facts":$facts,"at":{"monoMs":$monoMs,"wallMs":$atMs}}"""
-        }, apply = { _, input -> bridge.recipeCheckpointLocalJson(input) })
+    internal suspend fun recipeCheckpoint(monoMs: Long, atMs: Long): JsonObject = recipeTransition {
+        bridge.recipeCheckpointLocalJson(buildJsonObject { put("at", at(monoMs, atMs)) }.toString())
+    }
 
     /** Reset/loss can enqueue a native rowless head without a ShotCompleted
      * event. Called after the actual CoreLane output application; only the
@@ -649,18 +821,17 @@ class LibraryController(
     internal fun afterCoreOutputApplied() {
         if (!recipeRouteOpen || !recipeRouteReady) return
         val state = uiState()
-        if (state.mirror == null && !state.replayPrimary && bridge.recipePendingKind() == "session") {
+        if (state.mirror == null && !state.multiDevice.replayPrimary && bridge.recipePendingKind() != null) {
             signalRecipeDrain()
+            scope.launch { intakeNow() }
         }
     }
 
-    internal suspend fun drainRecipeCaptures(atMs: Long): List<RecipeCaptureCut.Receipt> {
-        return recipeCut(preflight = {
-            check(recipeRouteReady && pendingRecipeArm == null && !recipeArmUncertain && pendingRecipeTransition == null && !recipeTransitionUncertain)
-        }) { cut, recovered ->
-            recipeFifo.drain(cut, recovered, atMs, recipePresentation::add, ::unownedDelivery)
+    /** Write what the inbox holds, in order; returns how many were written. */
+    internal suspend fun drainRecipeCaptures(atMs: Long): Int =
+        recipeCut(preflight = { check(recipeRouteReady) }, spaceRetry = { true }) { cut ->
+            recipeFifo.deliver(cut, recipePresentation::add, ::unownedDelivery)
         }
-    }
 
     /**
      * Until no recipe capture waits: delivered by the route's consumer, or by
@@ -674,18 +845,19 @@ class LibraryController(
     }
 
     /**
-     * Boot recovery, whatever the route (#1040 review 2): a capture a kill
-     * left in the journal or the inbox is delivered at startup, in delivery
-     * order, before the fenced library opens to ordinary writers. A failure
-     * leaves it fenced; the next start or the route tries again.
+     * Boot recovery, whatever the route (#1040 review 2): what a kill left
+     * in the inbox (or an older version's journal) is written at startup,
+     * in order. A failure leaves it there, and the history's writes waiting;
+     * the next start or the route tries again.
      */
     internal suspend fun recoverRecipeCapturesAtBoot() {
         if (!coffee.crema.history.recipeCapturePending(app.filesDir)) return
         awaitRows()
         if (!historyStore.supportsRuns) return
         try {
-            recipeCut(route = false) { cut, recovered ->
-                recipeFifo.drain(cut, recovered, System.currentTimeMillis(), recipePresentation::add, ::unownedDelivery)
+            recipeCut(route = false, spaceRetry = { true }) { cut ->
+                recipeFifo.adoptLegacyJournal(app.filesDir)
+                recipeFifo.deliver(cut, recipePresentation::add, ::unownedDelivery)
             }
             val receipts = recipePresentation.toList()
             recipePresentation.clear()
@@ -714,8 +886,8 @@ class LibraryController(
         // Every completion the route saw is stored before it lets go; the
         // next route delivers it.
         if (recipeFifoDelegate.isInitialized()) intakeRecipeHeads()
-        synchronized(recipeRouteLock) {
-            if (!uiStore.recipeCutInFlight && recipeFifoDelegate.isInitialized()) recipeFifo.close()
+        fifoThenRoute {
+            if (!recipeCutRunning && recipeFifoDelegate.isInitialized()) recipeFifo.close()
         }
         // Later completions are ordinary again, and the attribution and run
         // the route owned go with it: nothing queues for a consumer that
@@ -731,14 +903,23 @@ class LibraryController(
      * heads stay in the core and the next round tries again. Returns how
      * many heads it stored. */
     private fun intakeRecipeHeads(): Int {
+        fun intake() = recipeFifo.intake(
+            contextFor = { capture -> synchronized(recipeRouteLock) { recipeContexts[capture] } },
+            consumed = { capture -> synchronized(recipeRouteLock) { recipeContexts.remove(capture) } },
+        )
         return try {
-            recipeFifo.intake(
-                contextFor = { capture -> synchronized(recipeRouteLock) { recipeContexts[capture] } },
-                consumed = { capture -> synchronized(recipeRouteLock) { recipeContexts.remove(capture) } },
-            )
+            try {
+                intake()
+            } catch (e: Exception) {
+                // A full disk: once more with the reserve released (#1059).
+                // Storing a head the inbox already holds is a no-op.
+                if (!releaseReserveFor(e)) throw e
+                intake()
+            }.also { recipeIntakeFailed = false }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
+            recipeIntakeFailed = true
             appendLog("Recipe capture outage: ${e.message}")
             0
         }
@@ -759,6 +940,19 @@ class LibraryController(
             check(recipeContexts.put(capture, context) == null) { "Recipe completion $capture delivered twice" }
         }
         signalRecipeDrain()
+        scope.launch { intakeNow() }
+    }
+
+    /**
+     * Intake now, on the caller's turn (the consumer contract): what the
+     * core just queued is in the inbox before the tap is answered, not
+     * after whatever the consumer is writing meanwhile. A failure leaves it
+     * in the core for the consumer's next round.
+     */
+    private suspend fun intakeNow() {
+        if (!recipeRouteOpen || !recipeRouteReady || !recipeFifoDelegate.isInitialized()) return
+        // Never cancelled halfway: the tap's answer follows it.
+        withContext(NonCancellable + recipeIntakeContext) { intakeRecipeHeads() }
     }
 
     /** Producers only signal; the consumer alone decides what to do. */
@@ -766,12 +960,14 @@ class LibraryController(
         synchronized(recipeRouteLock) { recipeConsumer }?.wake?.trySend(Unit)
     }
 
-    /** The explicit retry after a failed round: the only way past a block. */
-    @androidx.annotation.VisibleForTesting
-    @Suppress("UNUSED_PARAMETER")
-    internal fun retryRecipeCompletionForTest(atMs: Long) {
+    /** Try what waits now, not at the consumer's own next retry. */
+    private fun retryRecipeDrain() {
         synchronized(recipeRouteLock) { recipeConsumer }?.retry?.trySend(Unit)
     }
+
+    @androidx.annotation.VisibleForTesting
+    @Suppress("UNUSED_PARAMETER")
+    internal fun retryRecipeCompletionForTest(atMs: Long) = retryRecipeDrain()
 
     private fun startRecipeConsumer() {
         val conflated = kotlinx.coroutines.channels.Channel.CONFLATED
@@ -780,22 +976,36 @@ class LibraryController(
             check(recipeConsumer == null) { "Recipe drain consumer already started" }
             recipeConsumer = consumer
             // Work queued before the route was ready is drained at once.
-            if (recipeContexts.isNotEmpty() || recipeInbox.size() > 0) consumer.wake.trySend(Unit)
+            // So is what the route's open queued (a resumed run's change).
+            if (recipeContexts.isNotEmpty() || recipeInbox.size() > 0 || bridge.recipeWaiting() > 0u) consumer.wake.trySend(Unit)
         }
-        consumer.job = scope.launch { consumeRecipeSignals(consumer) }
+        // Always in a turn of its own, never inside the one that signalled it
+        // (`Main.immediate` would): a pick's parts are all made in the
+        // pick's turn (X69).
+        consumer.job = scope.launch(kotlinx.coroutines.Dispatchers.Main) { consumeRecipeSignals(consumer) }
     }
 
-    /** The consumer loop: receive, drain one round, present its receipts. */
+    /** The consumer loop: receive, drain one round, present its receipts.
+     * After a round that failed it tries again by itself, at
+     * [RECIPE_RETRY_DELAYS_MS]: a store or a disk that recovers says so to
+     * nobody, and until a round succeeds no recipe arms or starts. */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     private suspend fun consumeRecipeSignals(consumer: RecipeConsumer) {
-        // The consumer's own state: after a failed round it is blocked, and
-        // only the explicit retry runs another; a wake is dropped, never spun
-        // on (the retry drains everything waiting).
+        // The consumer's own state: after a failed delivery it is blocked,
+        // and only a retry delivers again; a wake only takes in, never spins
+        // on the store (the retry drains everything waiting).
         var blocked = false
+        // Failed tries in a row, and when the next one is due. A time, not a
+        // delay from the last signal: wakes keep coming and don't put it off.
+        var failures = 0
+        var retryAt: Long? = null
         while (true) {
             val retried = kotlinx.coroutines.selects.select<Boolean?> {
                 consumer.wake.onReceiveCatching { if (it.isClosed) null else false }
                 consumer.retry.onReceiveCatching { if (it.isClosed) null else true }
+                retryAt?.let { at -> onTimeout((at - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0)) { true } }
             } ?: break
+            var reseedFailed = false
             recipeRounds++
             try {
                 // Until neither moves (#1040 review 3): intake, then delivery,
@@ -805,11 +1015,11 @@ class LibraryController(
                 // delivery: a blocked consumer still stores every completion.
                 var deliver = !blocked || retried
                 do {
-                    val taken = withContext(kotlinx.coroutines.Dispatchers.IO) { intakeRecipeHeads() }
+                    val taken = withContext(recipeIntakeContext) { intakeRecipeHeads() }
                     var delivered = 0
                     if (deliver) {
                         try {
-                            delivered = drainRecipeCaptures(System.currentTimeMillis()).size
+                            delivered = drainRecipeCaptures(System.currentTimeMillis())
                             // Every receipt here, unowned ones included, is durable already.
                             val receipts = recipePresentation.toList()
                             recipePresentation.clear()
@@ -824,11 +1034,70 @@ class LibraryController(
                         }
                     }
                 } while ((taken > 0 || delivered > 0) && bridge.recipePendingKind() != null)
+                if (!blocked) {
+                    try {
+                        reseedRecipeRoute()
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // The route closed meanwhile, or the store failed: the next round tries again.
+                        reseedFailed = true
+                        appendLog("Recipe route not reopened: ${e.message}")
+                    }
+                }
             } finally {
+                // Saves failing stop a new recipe (X66 item 6): the core
+                // refuses an arm, and a Start, with the waiting line. A full
+                // disk fails the inbox first, with nothing there to deliver.
+                val failing = blocked || recipeIntakeFailed
+                runCatching { bridge.recipeSetSavesFailing(failing, recipeWaiting()) }
+                if (!failing && !reseedFailed) {
+                    failures = 0
+                    retryAt = null
+                } else if (retried || retryAt == null) {
+                    retryAt = android.os.SystemClock.elapsedRealtime() + RECIPE_RETRY_DELAYS_MS[failures.coerceAtMost(RECIPE_RETRY_DELAYS_MS.lastIndex)]
+                    failures++
+                }
                 recipeRounds--
                 afterRecipeRound()
             }
         }
+    }
+
+    /** Changes waiting to be written: the core's queue and the inbox. */
+    private fun recipeWaiting(): UInt =
+        bridge.recipeWaiting() + (runCatching { recipeInbox.size() }.getOrDefault(0)).toUInt()
+
+    /**
+     * After a verdict (an entry set aside or discarded) the core's run is
+     * ahead of the store's. Once nothing waits, the route reopens from the
+     * store, which re-seeds the run as stored (X66 item 6); until then later
+     * entries of the same run may be set aside too.
+     */
+    private suspend fun reseedRecipeRoute() {
+        // A remote has no route to reopen: once it is unpaired.
+        if (!recipeReseed.value || uiState().mirror != null) return
+        recipeCut(preflight = { check(recipeRouteReady) }) { cut ->
+            if (synchronized(recipeRouteLock) { recipeContexts.isNotEmpty() }) return@recipeCut
+            // One step in the core, only while nothing waits there either:
+            // a change queued meanwhile is never dropped with the old route.
+            val reopened = recipeFifo.reseedIfQuiet {
+                bridge.recipeReopenRouteJson(routeRequest(cut, android.os.SystemClock.elapsedRealtime(), System.currentTimeMillis()))
+            }
+            if (!reopened) return@recipeCut
+            recipeReseed.value = false
+            appendLog("Recipe route reopened from history")
+            // What the resume queued (a run that timed out meanwhile).
+            if (bridge.recipeWaiting() > 0u) signalRecipeDrain()
+        }
+    }
+
+    /** Reopen the route from the history as [reseedRecipeRoute] does, for a
+     * device that was a remote meanwhile (#860). Returns once it has. */
+    internal suspend fun reopenRecipeRoute() {
+        recipeReseed.value = true
+        retryRecipeDrain()
+        recipeReseed.first { !it }
     }
 
     /** After each delivery round of the route's consumer: the run's view may
@@ -836,37 +1105,33 @@ class LibraryController(
     internal var afterRecipeRound: () -> Unit = {}
 
     /**
-     * An unowned shot's exact delivery, frozen once under the cut: its native
-     * row (with the bag's tags and what it took) and the bag update from the
-     * cut's own library. The dose is the one the core recorded, else the
-     * fallback frozen at completion, never one resolved again now.
+     * An unowned shot's exact delivery, frozen once: its native row (with
+     * the bag's tags), which takes from its bag as it lands, or, while an
+     * aborted pull waits for its Undo, what it takes with no row (X70). The
+     * dose is the one the core recorded, else the fallback frozen at
+     * completion, never one resolved again now.
      */
-    private fun unownedDelivery(shot: coffee.crema.history.RecipeOrdinaryShot, cut: RecipeCaptureCut): JsonObject {
+    private fun unownedDelivery(shot: coffee.crema.history.RecipeOrdinaryShot): JsonObject {
         val facts = checkNotNull(shot.context.event) { "Unowned completion has no event facts" }
         val effects = shotEffects(facts.disposition, recordedHere = true, replay = false)
         val raw = json.parseToJsonElement(shot.storedShotJson).jsonObject
         val captured = checkNotNull(storedShotFromBackupJson(raw, json)) { "Unowned shot is not a stored shot" }
         val dose = captured.doseG ?: shot.context.fallbackDoseG
-        val bagId = captured.bean?.beanId?.takeIf { it.isNotBlank() }
-        val bag = bagId?.let { id -> cut.librarySnapshot().library.beans.firstOrNull { it.id == id && it.deletedAt == null } }
-        val plan = bagId?.let { shotDebit(ShotDebitInput(hasBag = true, bag = bag?.weight(), doseG = dose, debit = effects.debit)) }
         val tags = (raw["bean"] as? JsonObject)?.get("tags") as? JsonArray
         val row = JsonObject(raw.toMutableMap().apply {
             // The shot's tags are its bag's at the start, as the ordinary path.
             if (tags.isNullOrEmpty()) remove("tags") else put("tags", tags)
-            plan?.bagDebit?.let { put("bagDebit", JsonPrimitive(it)) }
-        }).toString()
+        })
         val recorded = effects.record && !effects.offerUndo
         return buildJsonObject {
-            put("rowJson", if (recorded) JsonPrimitive(row) else JsonNull)
-            val left = plan?.remaining
-            if (bag != null && left != null) put("debit", buildJsonObject {
-                put("beanId", bag.id)
-                put("before", bag.remaining ?: 0f)
-                put("remaining", left)
-            }) else put("debit", JsonNull)
+            put("rowJson", if (recorded) JsonPrimitive((if (effects.debit) coffee.crema.history.takingRow(row, dose) else row).toString()) else JsonNull)
+            put("take", if (recorded || !effects.debit) JsonNull else buildJsonObject {
+                put("shotId", captured.id)
+                put("beanId", captured.bean?.beanId)
+                put("doseG", dose)
+            })
             put("present", buildJsonObject {
-                put("shotJson", row)
+                put("shotJson", row.toString())
                 put("disposition", json.encodeToJsonElement(ShotDisposition.serializer(), facts.disposition))
                 put("durationMs", facts.durationMs)
                 put("yieldG", facts.yieldG)
@@ -874,36 +1139,33 @@ class LibraryController(
                 put("peakTemp", facts.peakTemp)
                 put("peakWeightG", facts.peakWeightG)
                 put("doseG", dose)
-                put("emptied", plan?.emptied == true)
             })
         }
     }
 
     /** An unowned shot's kept-shot effects, after its row and debit landed. */
-    private fun presentUnownedReceipt(receipt: RecipeCaptureCut.Receipt) {
-        val p = receipt.item.ordinary.getValue("present").jsonObject
+    private fun presentUnownedReceipt(unowned: JsonObject) {
+        // A refused capture with no shot to show (#1187).
+        val p = unowned["present"] as? JsonObject ?: return
         fun num(k: String) = (p[k] as? JsonPrimitive)?.floatOrNull
         val disposition = json.decodeFromJsonElement(ShotDisposition.serializer(), p.getValue("disposition"))
         val effects = shotEffects(disposition, recordedHere = true, replay = false)
         val shotJson = p.getValue("shotJson").jsonPrimitive.content
         val captured = storedShotFromBackupJson(json.parseToJsonElement(shotJson).jsonObject, json) ?: return
-        val shot = captured.copy(peakPressure = num("peakPressure"), peakTemp = num("peakTemp"), peakWeightG = num("peakWeightG"),
-            bagDebitG = (json.parseToJsonElement(shotJson).jsonObject["bagDebit"] as? JsonPrimitive)?.floatOrNull)
+        val shot = captured.copy(peakPressure = num("peakPressure") ?: captured.peakPressure, peakTemp = num("peakTemp") ?: captured.peakTemp,
+            peakWeightG = num("peakWeightG") ?: captured.peakWeightG,
+            // For an Undo's row: history.db knows its coffee is paid.
+            debitNow = coffee.crema.history.DebitNow(coffee.crema.history.DebitNow.NEW, num("doseG")).takeIf { effects.debit })
         val dose = num("doseG")
-        val durationMs = p.getValue("durationMs").jsonPrimitive.content.toLong()
-        val yieldG = num("yieldG")
+        val durationMs = (p["durationMs"] as? JsonPrimitive)?.longOrNull ?: shot.durationMs
+        val yieldG = num("yieldG") ?: shot.yieldG
         if (!effects.record && !effects.offerUndo) {
             runCatching { bridge.releaseShotGrind(shot.id) }
             appendLog("Cleaning run finished — not recorded as a shot")
             return
         }
         if (effects.debit) onShotGround(shot.grinderId, dose)
-        if (p["emptied"]?.jsonPrimitive?.content == "true") uiState().beans.firstOrNull { it.id == shot.bean?.beanId }?.let(::onBagEmptied)
-        if (effects.webhook) {
-            val ratio = if (dose != null && yieldG != null) coffee.crema.core.brewRatio(dose, yieldG) else null
-            fireWebhook("shotCompleted", coffee.crema.net.shotCompletedPayload(shot.profileName, shot.profileId, durationMs, yieldG,
-                shot.peakPressure, shot.peakTemp, ratio))
-        }
+        if (effects.webhook) announceShot(shot, ShotEffectsInput(disposition, recordedHere = true, replay = false), dose, durationMs, yieldG)
         if (effects.offerUndo) {
             discardedShot = shot to effects
             runCatching { bridge.releaseShotGrind(shot.id) }
@@ -919,9 +1181,35 @@ class LibraryController(
         scope.launch { persistFlowCalibration() }
     }
 
-    private fun presentRecipeReceipt(receipt: RecipeCaptureCut.Receipt) {
-        if (receipt.item.unowned) return presentUnownedReceipt(receipt)
-        val capture = receipt.item.capture
+    /** The finished [shot]'s webhook (#661) and MQTT's `shot` topic (#827), which share the core's gate ([facts]). */
+    private fun announceShot(shot: StoredShot, facts: ShotEffectsInput, dose: Float?, durationMs: Long, yieldG: Float?) {
+        val ratio = if (dose != null && yieldG != null) coffee.crema.core.brewRatio(dose, yieldG) else null
+        fireWebhook(
+            "shotCompleted",
+            coffee.crema.net.shotCompletedPayload(shot.profileName, shot.profileId, durationMs, yieldG, shot.peakPressure, shot.peakTemp, ratio),
+        )
+        mqttShot(
+            coffee.crema.core.MqttCompletedShot(
+                id = shot.id,
+                effects = facts,
+                completedAtMs = shot.completedAtMs,
+                profile = shot.profileName,
+                bean = shot.bean?.name,
+                doseG = dose,
+                yieldG = yieldG,
+                durationS = durationMs / 1000f,
+                stopReason = shot.stopReason,
+                stopEstimated = shot.stopEstimated,
+                stopByScaleButton = shot.stopByScaleButton,
+            ),
+        )
+    }
+
+    private fun presentRecipeReceipt(receipt: RecipeEntryCut.Receipt) {
+        if (receipt.refused != null) recipeReseed.value = true
+        if (receipt.unowned != null) return presentUnownedReceipt(receipt.unowned)
+        if (receipt.refused != null) return
+        val capture = receipt.capture ?: return
         val ground = capture["aborted_ground"] as? JsonObject
         val physical = capture["component_debit"] as? JsonObject ?: ground?.get("plan") as? JsonObject
         val rawRows = (capture["rows"] as? JsonArray).orEmpty().map { row ->
@@ -934,12 +1222,8 @@ class LibraryController(
         if (physical != null && shot != null) {
             val dose = physical["doseG"]?.jsonPrimitive?.floatOrNull
             onShotGround(shot.grinderId, dose)
-            val debit = physical["debit"] as? JsonObject
-            val emptied = debit?.get("emptied")?.jsonPrimitive?.content == "true"
-            if (emptied) uiState().beans.firstOrNull { it.id == shot.bean?.beanId }?.let(::onBagEmptied)
-            fireWebhook("shotCompleted", coffee.crema.net.shotCompletedPayload(shot.profileName, shot.profileId,
-                shot.durationMs, shot.yieldG, shot.peakPressure, shot.peakTemp,
-                if (dose != null && shot.yieldG != null) coffee.crema.core.brewRatio(dose, shot.yieldG) else null))
+            val disposition = if (ground != null) ShotDisposition.DiscardAborted else ShotDisposition.Record
+            announceShot(shot, ShotEffectsInput(disposition, recordedHere = true, replay = false), dose, shot.durationMs, shot.yieldG)
         }
         if (ground != null && receipt.abortProof != null && recipeFifo.canKeepDiscard) {
             discardedShot = null
@@ -986,7 +1270,7 @@ class LibraryController(
         scope.launch {
             val file = backupStamps.fileBackupAtMs
             val dismissed = backupStamps.reminderDismissedAtMs
-            updateUi { it.copy(fileBackupAtMs = file, backupReminderDismissedAtMs = dismissed) }
+            updateUi { it.copy(storedData = it.storedData.copy(fileBackupAtMs = file, backupReminderDismissedAtMs = dismissed)) }
         }
         // What the screens show of the whole history (#310 A3b): worked out off the
         // main thread whenever the store's rows change, the newest change winning.
@@ -1000,6 +1284,7 @@ class LibraryController(
 
     /** Custom-profile persistence — a JSON file in filesDir. */
     private val customProfileStore = CustomProfileStore(app, json)
+    private var customProfilesLoaded = false
 
     /** Pinned built-in ids (Favorites star) — a JSON file in filesDir. */
     private val pinnedProfileStore = PinnedProfileStore(app, json)
@@ -1071,11 +1356,17 @@ class LibraryController(
     /** The complete profile JSON for [id] (built-in or custom), or null. */
     fun profileJson(id: String): String? = profileJsonById[id]
 
-    /** Every custom profile, as core JSON (a recipe import matches against them). */
+    /** Every custom profile, as core JSON (what a shared recipe embeds). */
     fun customProfiles(): List<String> = customProfilesJson
+
+    /** Every profile, as core JSON, built-ins too (a recipe import matches against them). */
+    fun allProfiles(): Collection<String> = profileJsonById.values
 
     /** Whether [id] resolves to any known profile (built-in or custom). */
     fun hasProfile(id: String): Boolean = profileJsonById.containsKey(id)
+
+    /** Whether [id] was deleted: not in the library, once the customs are in. */
+    fun profileGone(id: String): Boolean = customProfilesLoaded && !hasProfile(id)
 
     /** Whether [id] is a BUILT-IN profile (the config snapshot ships only customs). */
     fun isBuiltinProfile(id: String): Boolean = builtinProfileJson.containsKey(id)
@@ -1160,6 +1451,28 @@ class LibraryController(
         coffee.crema.persist.StoreHealth.UNAVAILABLE -> coffee.crema.core.LocalHealth.Unavailable
     }
 
+    /** When a bag's grind for a grinder was last saved here (bag, grinder), for [autoSaveGrind]. The
+     * bag's own `updatedAt` can't say: a shot's debit stamps it too. */
+    private val grindSavedAt = java.util.concurrent.ConcurrentHashMap<Pair<String, String>, Long>()
+
+    /** Every library edit here, noting the grinds it saves ([grindSavedAt]). */
+    private fun editRows(rows: (LibraryRows) -> LibraryRows, rest: (MainUiState) -> MainUiState) {
+        var saved = emptyList<Pair<String, String>>()
+        applyRows({ before ->
+            rows(before).also { after ->
+                val was = before.beans.associateBy { it.id }
+                saved = after.beans.flatMap { b ->
+                    val a = was[b.id]
+                    if (a == null || a.grinds == b.grinds) return@flatMap emptyList()
+                    (a.grinds.orEmpty() + b.grinds.orEmpty()).map { it.grinderId }.distinct()
+                        .filter { a.savedGrind(it)?.grind != b.savedGrind(it)?.grind }.map { b.id to it }
+                }
+            }
+        }, rest)
+        val now = System.currentTimeMillis()
+        saved.forEach { grindSavedAt[it] = now }
+    }
+
     private fun editBeans(edit: (BeanRows) -> BeanRows) = editRows({ it.copy(beans = edit(it.beans)) }, { it })
 
     private fun editRoasters(edit: (RoasterRows) -> RoasterRows) = editRows({ it.copy(roasters = edit(it.roasters)) }, { it })
@@ -1229,10 +1542,11 @@ class LibraryController(
 
     private suspend fun noteUnsaved() {
         val unsaved = historyUnsaved
-        if (uiState().historyUnsaved != unsaved) updateUi { it.copy(historyUnsaved = unsaved) }
+        if (uiState().historyUnsaved != unsaved) updateUi { it.copy(storedData = it.storedData.copy(historyUnsaved = unsaved)) }
         // The statfs after a save, off the main thread (PR #1014 review 14).
         val free = withContext(Dispatchers.IO) { historyStore.freeBytes() }
         storageLevelIs(free)
+        keepSpaceReserveSoon()
     }
 
     /**
@@ -1240,25 +1554,30 @@ class LibraryController(
      * (#310 P6a, SPEC §1): after each save (off the main thread), at load and
      * on resume. A statfs, cheap enough for every save. The getting-full
      * notice, once dismissed, comes back only after the space recovers and
-     * runs low again.
+     * runs low again. What couldn't be saved before is tried again.
      */
-    fun checkStorage() = storageLevelIs(historyStore.freeBytes())
+    fun checkStorage() {
+        storageLevelIs(historyStore.freeBytes())
+        keepSpaceReserveSoon()
+        if (historyUnsaved.isNotEmpty() || historyStore.takesWaiting() > 0) scope.launch { persistHistory() }
+        if (bagCopyOwed) scope.launch { writeBagCopy() }
+    }
 
     private fun storageLevelIs(freeBytes: Long) {
         val level = coffee.crema.history.StorageSpace.levelOf(freeBytes)
         val s = uiState()
         if (s.storageLevel == level) return
-        updateUi { it.copy(storageLevel = level, storageNoticeDismissed = it.storageNoticeDismissed && level != coffee.crema.history.StorageLevel.OK) }
+        updateUi { it.copy(storedData = it.storedData.copy(storageLevel = level, storageNoticeDismissed = it.storageNoticeDismissed && level != coffee.crema.history.StorageLevel.OK)) }
     }
 
     /** The user dismissed the getting-full notice. */
-    fun dismissStorageNotice() = updateUi { it.copy(storageNoticeDismissed = true) }
+    fun dismissStorageNotice() = updateUi { it.copy(storedData = it.storedData.copy(storageNoticeDismissed = true)) }
 
     /** Not now: the backup reminder stays away for another 14 days, and until there are newer shots (#619). */
     fun dismissBackupReminder() {
         val at = System.currentTimeMillis()
         backupStamps.noteDismissed(at)
-        updateUi { it.copy(backupReminderDismissedAtMs = at) }
+        updateUi { it.copy(storedData = it.storedData.copy(backupReminderDismissedAtMs = at)) }
     }
 
     /**
@@ -1288,6 +1607,8 @@ class LibraryController(
         }
         uiStore.installLibrary(snapshot)
         library.openSaves()
+        // Off this chain: the history may still be opening, and moving its rows.
+        scope.launch { historyStore.libraryRead() }
     }
 
     /**
@@ -1313,6 +1634,10 @@ class LibraryController(
         merge: Boolean,
         session: List<ShotRow> = emptyList(),
     ): Int {
+        // A change the store's journal couldn't land and set aside is said, not only logged (#1262).
+        historyStore.takeRefusedChanges().takeIf { it > 0 }?.let { n ->
+            notify(if (n == 1) "1 change couldn't be saved" else "$n changes couldn't be saved")
+        }
         var madeHere: List<ShotRow> = emptyList()
         var newer: List<ShotRow> = emptyList()
         var dropped = 0
@@ -1351,7 +1676,7 @@ class LibraryController(
                     rows.with(merged.rows)
                 }
             }
-            updateUi { it.copy(historyLoaded = true, historyHealth = load.health, historyLost = historyStore.lostChoices, historyError = historyStore.lastError, historyFlipError = historyStore.flipError) }
+            updateUi { it.copy(storedData = it.storedData.copy(historyLoaded = true, historyHealth = load.health, historyLost = historyStore.lostChoices, historyError = historyStore.lastError, historyFlipError = historyStore.flipError)) }
             historySettled = when (load.health) {
                 // A damaged shots.json moved as nothing: its rows, pinned ones too, weren't read.
                 HistoryHealth.OK -> !historyStore.sourceDamaged
@@ -1420,12 +1745,14 @@ class LibraryController(
         val session = historyStore.rows()
         val load = historyStore.retry()
         if (load.health == before && load.health != HistoryHealth.LEGACY) {
-            updateUi { it.copy(historyError = historyStore.lastError) }
+            updateUi { it.copy(storedData = it.storedData.copy(historyError = historyStore.lastError)) }
             return
         }
         landed = CompletableDeferred()
         _rowsReadyFlow.value = false
         land(load, landed, merge = true, session = session)
+        // What waits to be written goes again, into the store that opened.
+        retryRecipeDrain()
     }
 
     /** What the user chose for a lost store: each is explicit (SPEC §6). */
@@ -1547,6 +1874,25 @@ class LibraryController(
     /** The run record [id] as stored, or null. */
     suspend fun runJson(id: String): String? = historyStore.runJson(id)
 
+    /** Shot [id] out of its recipe run ([HistoryStore.takeOutOfRun]). Throws with nothing changed. */
+    suspend fun takeOutOfRun(id: String) {
+        check(!restoreRunning()) { "A restore is running" }
+        historyStore.takeOutOfRun(id)
+    }
+
+    /** Its Undo ([HistoryStore.putBackInRun]). */
+    suspend fun putBackInRun(runId: String, id: String) {
+        check(!restoreRunning()) { "A restore is running" }
+        historyStore.putBackInRun(runId, id)
+    }
+
+    /** The run records of [ids] as stored; a missing one is left out. */
+    suspend fun runsJson(ids: List<String>): List<String> = historyStore.runsJson(ids)
+
+    /** Shot [id]'s row in the core's shape, or null when it isn't in the history any more. Throws when it can't be read. */
+    suspend fun coreShotRow(id: String): String? =
+        historyStore.nativeRowJson(id) ?: loadShot(id)?.let { coffee.crema.visualizer.wireShotJson(it, forBackup = true).toString() }
+
     suspend fun loadShotOrNull(id: String): StoredShot? =
         runCatching { loadShot(id) }.onFailure { appendLog("Couldn't read shot $id: ${it.message}") }.getOrNull()
 
@@ -1565,7 +1911,7 @@ class LibraryController(
     }
 
     /** Rows whose curve or row couldn't be saved: the lasting banner's. */
-    val historyUnsaved: Set<String> get() = historyStore.unsavedCurves + historyStore.journaled
+    val historyUnsaved: Set<String> get() = historyStore.notSaved
 
     /** Load the pinned/hidden built-in overlays at startup (before the customs). */
     suspend fun loadProfileMeta() {
@@ -1591,6 +1937,7 @@ class LibraryController(
         // The top-level brew temp follows the first step (the dial's anchor):
         // re-derived for customs saved before that rule.
         customProfilesJson = customProfileStore.load().map(::derivedBrewTemp)
+        customProfilesLoaded = true
         customProfileStore.openSaves()
         refreshProfiles(seedEmpty = true)
     }
@@ -1718,8 +2065,10 @@ class LibraryController(
         val seq: Long,
         /** What the Save wrote, for the core's guarded Undo (`quick_save_undo`, REVIEW-CORE M2). */
         val wrote: coffee.crema.core.QuickSaveUndo,
-        /** The profile's body before the Save. */
-        val previousJson: String,
+        /** The profile's body before the Save; null when it wrote a recipe. */
+        val previousJson: String? = null,
+        /** What the core is told of a recipe's Undo ([QuickSaveRecipe.cup]). */
+        val cup: JsonElement = JsonNull,
     )
 
     private var quickSaveUndo: QuickSaveUndo? = null
@@ -1736,22 +2085,27 @@ class LibraryController(
      * it back ([QuickSavePlan.activateCopy], #611). A copy without a name
      * writes nothing (the prompt asks first). A Save that writes retires the
      * older Save's Undo message (follow-up 3). Runs on the device that owns
-     * the session: a remote sends it here (review F8).
+     * the session: a remote sends it here (review F8). With a recipe armed the
+     * dials go to its steps instead (#1390), unless [toProfile].
      */
-    fun quickSave(
+    suspend fun quickSave(
         copyName: String? = null,
         asNew: Boolean = false,
+        toProfile: Boolean = copyName != null,
         now: Long = System.currentTimeMillis(),
         grindOnly: Boolean = false,
-    ): CommandOutcome {
+    ): CommandOutcome = brewSave.inTurn { quickSaveInTurn(copyName, asNew, toProfile, now, grindOnly) }
+
+    private suspend fun quickSaveInTurn(copyName: String?, asNew: Boolean, toProfile: Boolean, now: Long, grindOnly: Boolean): CommandOutcome {
         // The selections and dials on screen: on the hub (where a remote's Save
         // lands too, review F8) they are its own; a remote sends Save there.
         // This cup as the core holds it now, so a Save right after a tap
         // writes the tap (#751 review).
-        val s = effectiveState().let { st -> resolvedCupNow()?.let { st.copy(resolvedCup = it) } ?: st }
-        val plan = s.quickSavePlan().let { p ->
+        val read = brewSave.read()
+        val s = effectiveState().let { st -> read.cup?.let { st.copy(resolvedCup = it) } ?: st }
+        val plan = quickSavePlan(s.quickSaveInput(read.recipe).copy(toProfile = toProfile)).let { p ->
             // The ready card's grind line saves the grind alone (#662).
-            if (grindOnly) p.copy(writesRecipe = false, enabled = p.grind != null) else p
+            if (grindOnly) p.copy(writesRecipe = false, recipe = null, enabled = p.grind != null) else p
         }
         if (!plan.enabled) return CommandOutcome.Refused("Nothing to save")
         val copying = plan.writesRecipe && (asNew || plan.profileWrite == coffee.crema.core.QuickSaveProfileWrite.Copy)
@@ -1782,8 +2136,24 @@ class LibraryController(
         }
         val parts = mutableListOf<String>()
         var undo: QuickSaveUndo? = null
+        plan.recipe?.let { to ->
+            val before = brewSave.recipe(to.id)
+            if (before == null || !brewSave.putRecipe(to.doc.toString())) return CommandOutcome.Refused("Couldn’t save the recipe")
+            val stored = brewSave.recipe(to.id) ?: to.doc.toString()
+            brewSave.recipeSaved(stored, to.cup, undo = false)
+            val name = to.name.ifBlank { "recipe" }
+            parts += "Saved to $name"
+            val wrote = coffee.crema.core.QuickSaveUndo(
+                profileId = "",
+                profileName = name,
+                writtenProfile = JsonNull,
+                recipe = coffee.crema.core.QuickSaveRecipeUndo(to.id, name, json.parseToJsonElement(before), json.parseToJsonElement(stored)),
+            )
+            undo = QuickSaveUndo(++quickSaveSeq, wrote, cup = to.cup)
+        }
         // A copy the lock kept from loading: the message offers "Load now".
         var heldCopy: String? = null
+        var heldNote = plan.copyLoadNote
         if (written != null && base != null) {
             val id = plan.profileId!!
             if (copying) {
@@ -1794,11 +2164,16 @@ class LibraryController(
                 // profile (a shot, its start or a guided brew: §4, #611). The
                 // core's plan decides; held back, the message offers Load now.
                 val copyId = profileIdOf(written, json)
-                if (plan.activateCopy) {
-                    // The copy holds this cup's values: the core ends the cup
-                    // and takes the copy in one step, before the pick.
-                    cupSaved(written)
-                    copyId?.let { setActiveProfile(it) }
+                if (plan.activateCopy && copyId != null) {
+                    loadSaved(copyId) {
+                        // The copy holds this cup's values: the core ends the cup
+                        // and takes the copy in one step, before the pick.
+                        cupSaved(written, s.cupChanges())
+                        setActiveProfile(copyId)
+                    }?.let { refused ->
+                        heldCopy = copyId
+                        heldNote = refused
+                    }
                 } else {
                     heldCopy = copyId
                 }
@@ -1809,7 +2184,7 @@ class LibraryController(
                 persistCustomProfiles()
                 // The values live in the profile now: the core ends this cup and
                 // takes the profile as written in one step (no target moves).
-                cupSaved(written)
+                cupSaved(written, s.cupChanges())
                 parts += "“${plan.profileName}” updated"
                 val wrote = coffee.crema.core.QuickSaveUndo(
                     profileId = id,
@@ -1824,13 +2199,16 @@ class LibraryController(
         if (grind != null && beanId != null) {
             val grinder = s.activeGrinder()
             val slot = grinder?.id ?: coffee.crema.beans.NO_GRINDER_ID
+            // With the grinder linked and connected, its preset and speeds now
+            // are saved with the grind (grind-by-weight GW3, Brew's Save).
+            val settings = grinderSettingsFor(grinder?.id)
             var saved: coffee.crema.core.GrindSave? = null
             var before: coffee.crema.core.Bean? = null
             editBeans { rows ->
                 rows.mapped { b ->
                     if (b.id != beanId) return@mapped b
                     before = b
-                    val out = runCatching { coffee.crema.beans.saveBagGrind(b, grinder, grind, now) }
+                    val out = runCatching { coffee.crema.beans.saveBagGrind(b, grinder, grind, now, settings) }
                         .onFailure { appendLog("Save grind failed: ${it.message}") }.getOrNull()
                     saved = out
                     out?.bean ?: b
@@ -1866,7 +2244,7 @@ class LibraryController(
                 appendLog(message)
                 updateUi { it.copy(quickSaveUndo = UndoNotice(message, undo.seq)) }
             }
-            held != null -> offerLoadNow(listOfNotNull(message, plan.copyLoadNote).joinToString(" · "), held)
+            held != null -> offerLoadNow(listOfNotNull(message, heldNote).joinToString(" · "), held)
             else -> notify(message)
         }
         return CommandOutcome.Accepted
@@ -1896,21 +2274,28 @@ class LibraryController(
      *  each half comes back only while it is still what the Save wrote, so an
      *  edit made since (a star, a rename, a new grind) stands. The profile's
      *  body brings its dial back, unless the user dialled again since. */
-    fun undoQuickSave(seq: Long, now: Long = System.currentTimeMillis()) {
+    suspend fun undoQuickSave(seq: Long, now: Long = System.currentTimeMillis()) = brewSave.inTurn { undoInTurn(seq, now) }
+
+    private suspend fun undoInTurn(seq: Long, now: Long) {
         val u = quickSaveUndo?.takeIf { it.seq == seq } ?: return
         quickSaveUndo = null
         updateUi { st -> if (st.quickSaveUndo?.seq == seq) st.copy(quickSaveUndo = null) else st }
         val profileId = u.wrote.profileId
         val nowProfile = customProfilesJson.firstOrNull { profileIdOf(it, json) == profileId }
             ?.let { runCatching { json.parseToJsonElement(it) }.getOrNull() } ?: JsonNull
+        val nowRecipe = u.wrote.recipe?.let { brewSave.recipe(it.id) }?.let { json.parseToJsonElement(it) }
         val nowBag = u.wrote.grind?.let { g -> uiState().beans.firstOrNull { it.id == g.beanId } }
         val plan = runCatching {
-            coffee.crema.ui.quickSaveUndo(coffee.crema.core.QuickSaveUndoInput(undo = u.wrote, nowProfile = nowProfile, nowBag = nowBag), now)
+            coffee.crema.ui.quickSaveUndo(coffee.crema.core.QuickSaveUndoInput(undo = u.wrote, nowProfile = nowProfile, nowBag = nowBag, nowRecipe = nowRecipe), now)
         }.getOrElse {
             appendLog("Save undo failed: ${it.message}")
             return
         }
-        if (plan.restoreProfile) {
+        plan.restoreRecipe?.let { back ->
+            if (!brewSave.putRecipe(back.toString())) return notify("Couldn’t save the recipe")
+            brewSave.recipeSaved(brewSave.recipe(u.wrote.recipe?.id.orEmpty()) ?: back.toString(), u.cup, undo = true)
+        }
+        if (plan.restoreProfile && u.previousJson != null) {
             customProfilesJson = customProfilesJson.map { if (profileIdOf(it, json) == profileId) u.previousJson else it }
             refreshProfiles()
             persistCustomProfiles()
@@ -2127,16 +2512,17 @@ class LibraryController(
         // loaded, the message names the saved profile (a built-in's edit is a
         // new copy) and offers Load now.
         val load = effectiveState().saveLoadPlan(editorOrigin)
-        if (load.load) setActiveProfile(id)
+        val refused = if (load.load) loadSaved(id) { setActiveProfile(id) } else null
+        val loaded = load.load && refused == null
         persistCustomProfiles()
         // An in-place edit of the profile that is already active: nothing to
         // load, but the core gets its new bytes now (as a load would), and the
         // message offers no Load now.
         val alreadyActive = effectiveState().activeProfileId == id
-        if (!load.load && alreadyActive) pushActiveProfile()
-        if (!load.load && load.offerLoadNow && !alreadyActive) {
+        if (!loaded && alreadyActive) pushActiveProfile()
+        if (!loaded && (load.offerLoadNow || refused != null) && !alreadyActive) {
             val shown = name.trim().ifEmpty { "Profile" }
-            offerLoadNow(listOfNotNull("Saved “$shown”", load.note).joinToString(" · "), id)
+            offerLoadNow(listOfNotNull("Saved “$shown”", refused ?: load.note).joinToString(" · "), id)
         }
     }
 
@@ -2595,13 +2981,12 @@ class LibraryController(
     /**
      * A backup's snapshot at one acknowledged capture boundary (#1033 D):
      * under the store lock a recipe cut holds to its end, with no capture
-     * pending and the UI library not held behind a failed cut, the bags are
-     * read and the history walk is opened, so both come from the same side
+     * pending, the bags are read and the history walk is opened, so both come from the same side
      * of every local capture. Null + a notice while a capture is pending.
      */
     private suspend fun atCaptureBoundary(snapshot: () -> BackupSnapshot?): BackupSnapshot? =
         coffee.crema.persist.StoreLock.mutex.withLock {
-            if (library.recipeCapturePending() || uiStore.recipeLibraryBlocked) {
+            if (historyStore.recipeBacklog()) {
                 notify("A recipe shot is still being saved. Back up once it's done.")
                 return@withLock null
             }
@@ -2613,26 +2998,21 @@ class LibraryController(
     private fun backupSnapshot(quiet: Boolean = false, hasRuns: Boolean): BackupSnapshot? {
         val customs = customProfilesJson
         val s = uiState()
-        // "Nothing to back up" only when EVERYTHING the bundle carries is empty /
-        // default — not just the four data types. Customised settings (theme,
-        // units, …) and pinned / hidden built-ins are backup-worthy on their own,
-        // even with no custom profiles / beans / shots. Match web's
-        // `settingsAreDefault` gate so the same app state gives the same answer on
-        // both shells (issue 06 F2; web previously said "back up", Android "nothing").
         // Brew recipes: every stored row, verbatim — built-ins are bundled.
         val userRecipes = recipeRows()
         // Every row the store holds (#310 A3b), each read whole one at a time by the walk.
         val shots = historyRows()
-        val noData = customs.isEmpty() && s.beans.isEmpty() && s.roasters.isEmpty() && shots.isEmpty() &&
-            userRecipes.isEmpty() && s.customMethods.isEmpty() && !hasRuns
-        val noProfileOrg = pinnedIds.isEmpty() && hiddenIds.isEmpty() &&
-            s.lastRecipeByMethod.isEmpty() && s.hiddenBuiltinRecipes.isEmpty()
-        // As a fresh install leaves them, by the core's rule: a first launch fills
-        // the hot-water fields, so they never equal the raw defaults.
-        val settingsDefault = coffee.crema.core.commonIsPristine(
-            json.encodeToString(coffee.crema.core.CommonSettings.serializer(), currentPrefs().toCommonSettings()),
-        ) && currentPrefs().qcGrind == null
-        if (noData && noProfileOrg && settingsDefault) {
+        // "Nothing to back up" only when no section the stores fill holds anything ([BackupGate]).
+        // The flow-calibration ledger (#673): the core's copy, seeded at startup.
+        val flowCalibration = runCatching { bridge.flowCalibrationJson() }.getOrNull()
+        val visualizerPrefs = visualizer.backupPrefs()
+        val mqttSettings = mqtt().settings.value.forBackup(json)
+        val headlines = saver().state.value.prefs.headlinesForBackup()
+        val gate = BackupGate(
+            customs, s, pinnedIds, hiddenIds, userRecipes, hasShots = shots.isNotEmpty(), hasRuns = hasRuns, prefs = currentPrefs(), json = json,
+            visualizerPrefs = visualizerPrefs, flowCalibration = flowCalibration, deletedShots = deletedShots, mqtt = mqttSettings, headlines = headlines,
+        )
+        if (!gate.holdsAnything()) {
             if (!quiet) notify("Nothing to back up yet")
             return null
         }
@@ -2640,14 +3020,15 @@ class LibraryController(
         val missingCurves = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
         val full: (ShotRow) -> coffee.crema.history.StoredShot = { historyStore.loadFull(it, missingCurves) }
         return BackupSnapshot(
-            customs, s, pinnedIds, hiddenIds, currentPrefs(), visualizer.backupPrefs(), userRecipes,
+            customs, s, pinnedIds, hiddenIds, currentPrefs(), visualizerPrefs, userRecipes,
             shots = shots,
             full = full,
             missingCurves = missingCurves,
-            // The flow-calibration ledger (#673): the core's copy, seeded at startup.
-            flowCalibration = runCatching { bridge.flowCalibrationJson() }.getOrNull(),
+            flowCalibration = flowCalibration,
             // The deleted-shots ledger (#944, X28); loaded before a backup is built.
             deletedShots = deletedShots,
+            mqtt = mqttSettings,
+            headlines = headlines,
             // On history.db (#310 A5) the backup walks the store's export walk, which holds a
             // delete made during it (S6), each row read whole here, its missing curves counted.
             source = historyStore.backupSource(full),
@@ -2685,6 +3066,8 @@ class LibraryController(
             awaitRows()
             // Nor before the deleted-shots ledger (#944): unloaded reads as empty.
             deletedShotsLoaded.await()
+            mqtt().awaitLoaded()
+            saver().awaitLoaded()
             if (cancel.get()) {
                 notify("Backup cancelled: nothing was saved.")
                 return null
@@ -2737,6 +3120,12 @@ class LibraryController(
         var taken: BackupSnapshot? = null
         return try {
             val hasRuns = historyStore.hasRunRecords()
+            // A shot still to be saved isn't in the backup's rows, and its coffee isn't off the bag (X70).
+            if (historyStore.holdsBags) historyStore.setBags(emptyList())
+            historyStore.takesWaiting().takeIf { it > 0 }?.let { n ->
+                notify("$n shot${if (n == 1) " is" else "s are"} still being saved. Back up once ${if (n == 1) "it's" else "they're"} done.")
+                return null
+            }
             taken = atCaptureBoundary { backupSnapshot(hasRuns = hasRuns) } ?: return null
             val snap = taken
             snapshotThenBuild({ snap }, Dispatchers.Default) { streamBackupNow(it, kind, cancel).also { built = it } }
@@ -2745,7 +3134,7 @@ class LibraryController(
             throw c
         } finally {
             taken?.releaseWalk()
-            updateUi { it.copy(backupProgress = it.backupProgress - kind) }
+            updateUi { it.copy(storedData = it.storedData.copy(backupProgress = it.backupProgress - kind)) }
         }
     }
 
@@ -2759,7 +3148,7 @@ class LibraryController(
                 snap, json, System.currentTimeMillis(), coffee.crema.BuildConfig.VERSION_NAME, deviceLabel(),
                 photos, backupTempFile(cache),
                 stop = { if (cancel.get()) throw BackupCancelled() },
-                onProgress = { p -> updateUi { it.copy(backupProgress = it.backupProgress + (kind to p)) } },
+                onProgress = { p -> updateUi { it.copy(storedData = it.storedData.copy(backupProgress = it.backupProgress + (kind to p))) } },
                 shotJson = backupShotJson,
             )
         }.fold(
@@ -2808,7 +3197,7 @@ class LibraryController(
      * when there's nothing to back up, or before the rows are in.
      */
     suspend fun backupMark(): String? {
-        if (!rowsReady || !deletedShotsLoaded.isCompleted) return null
+        if (!rowsReady || !deletedShotsLoaded.isCompleted || !mqtt().isLoaded || !saver().isLoaded) return null
         val snap = backupSnapshot(quiet = true, hasRuns = historyStore.hasRunRecords()) ?: return null
         return withContext(Dispatchers.Default) {
             snap.history.writeMark()?.let { backupMark(it, backupEnvelope(snap, json).toString(), photosOf(snap)) }
@@ -2885,8 +3274,29 @@ class LibraryController(
     /** `history.db`'s `write_seq` when this restore's step 7 began (M3), or null on `shots.db`. */
     @Volatile private var restoreSeq: ULong? = null
 
-    /** Step 7 on P3a's `shots.db` (#310 R1a), or on `history.db` (A5): the store's memory, and the store under it. */
-    private val shotsDbRestore = object : coffee.crema.history.ShotsRestore {
+    /** The shots a plan writes whole: in Replace all of them; in Merge, all but its fills. */
+    private fun writesWhole(plan: coffee.crema.core.RestorePlan): (String) -> Boolean {
+        if (plan.mode == coffee.crema.core.RestoreMode.Replace) return { true }
+        val whole = with(plan.shots) { (overwrite + revive + add).toHashSet() }
+        return { it in whole }
+    }
+
+    /**
+     * Step 7 on P3a's `shots.db` (#310 R1a), or on `history.db` (A5): the store's memory, and the store under it.
+     *
+     * On `history.db` every row is written in the core's shape (#1262): a
+     * shot the plan writes whole patches the backup's own row, so a field
+     * this app doesn't model comes back as the backup holds it; a Merge's
+     * fill patches the row here with the backup's curve. An edit fenced by a
+     * capture stops the restore, with why. A row the core writer refuses is
+     * left out and said ([refused]): the others still land.
+     */
+    private inner class RestoringShots(private val records: coffee.crema.restore.RestoreRecords, plan: coffee.crema.core.RestorePlan) : coffee.crema.history.ShotsRestore {
+        private val whole = writesWhole(plan)
+
+        /** The shots the history wouldn't take. */
+        val refused = mutableSetOf<String>()
+
         override suspend fun rows(): List<ShotRow> = allShots()
 
         override fun hasCurve(row: ShotRow): Boolean = this@LibraryController.hasCurve(row)
@@ -2902,34 +3312,53 @@ class LibraryController(
             // by a restore, and a Replace's bound row must never read as unbound
             // (REVIEW-467 N3). A row the plan leaves out stays in the store: only the
             // named remove takes one (rule 1).
-            editHistory { rows -> rows.with(next(rows).also { out = it }.next) }
+            val why = historyStore.editOrWhy { rows -> rowsForEdit(rows).with(next(rows).also { out = it }.next) }
+            why?.let { throw coffee.crema.restore.RestoreRefusal("the history refused the backup’s shots ($it)") }
             val settled = checkNotNull(out)
             beforeRestoreRows?.invoke()
             return settled
         }
 
         override fun stage(shot: coffee.crema.history.StoredShot) {
+            check(historyStore.rowsRefusal(listOf(shot.id)) == null) { "Recipe capture is pending" }
             historyStore.stage(shot)
+            historyStore.restoring(listOf(shot.id))
+            if (whole(shot.id)) records.parsed.shotRows[shot.id]?.let { historyStore.stageBase(shot.id, it) }
         }
 
-        override suspend fun merge(rows: List<ShotRow>): Boolean = persistHistoryAll(rows)
+        override suspend fun merge(rows: List<ShotRow>): Boolean {
+            if (persistHistoryAll(rows)) return true
+            // A row the history refuses for what it holds is refused each time: said at the end,
+            // and the rest lands. False only for rows still waiting (the disk).
+            val no = historyStore.takeRefusedRows(rows.map { it.id })
+            refused += no
+            return no.isNotEmpty() && persistHistoryAll(rows)
+        }
 
         // The plan named them, less the rows still listed: the backup's ids are already out. On
         // history.db only rows made before the run began go (M3, #310 A5).
         override suspend fun remove(named: List<String>, backupIds: Set<String>) = historyStore.restoreRemove(named, backupIds, restoreSeq)
     }
 
+    /** [store]'s health, as a restore's plan is told it. */
+    private fun restoreHealthOf(store: coffee.crema.persist.Store): coffee.crema.core.LocalHealth = when (store) {
+        // A lost store takes no restore until the user chooses its way back (the banner):
+        // a merge would only go to the journal (#408 N3).
+        coffee.crema.persist.Store.SHOT_HISTORY ->
+            if (historyStore.health == HistoryHealth.LOST) coffee.crema.core.LocalHealth.Unavailable else coreHealth(historyStore.storeHealth)
+        else -> coreHealth(coffee.crema.persist.Stores.health(java.io.File(app.filesDir, store.healthFile)))
+    }
+
     /** The stores a restore writes, through the library's state. */
     fun restoreSink(deps: RestoreDeps): coffee.crema.restore.RestoreSink = object : coffee.crema.restore.RestoreSink {
+        /** What the backup holds is what History shows afterwards: a delete still owed lands first (#1313). */
+        override suspend fun restoreStarts() = historyStore.awaitDeletes()
+
         override suspend fun localState(): coffee.crema.core.LocalState {
             awaitRows()
             // Merge leaves out a backup shot deleted here whose row is gone (#956).
             deletedShotsLoaded.await()
             val s = uiState()
-            fun health(store: String, file: String) = coffee.crema.core.LocalStoreHealth(
-                store,
-                coreHealth(coffee.crema.persist.Stores.health(java.io.File(app.filesDir, file))),
-            )
             // Every row, past the view's cap too: the plan must know them (#310 P3a).
             val shots = allShots()
             val deleted = visualizer.deletedShotIds() - shots.mapTo(HashSet()) { it.id }
@@ -2939,23 +3368,10 @@ class LibraryController(
                 historyCapacity = historyStore.capacity?.toUInt(),
                 machineBusy = deps.machineBusy(),
                 runs = if (historyStore.supportsRuns) emptyList() else null,
-                health = listOf(
-                    // A lost store takes no restore until the user chooses its way back (the banner):
-                    // a merge would only go to the journal (#408 N3).
-                    coffee.crema.core.LocalStoreHealth(
-                        "shots",
-                        if (historyStore.health == HistoryHealth.LOST) coffee.crema.core.LocalHealth.Unavailable else coreHealth(historyStore.storeHealth),
-                    ),
-                    health("beans", LibraryStore.FILE_NAME),
-                    health("profiles", CustomProfileStore.FILE_NAME),
-                    health("recipes", coffee.crema.brew.RecipeLibraryStore.LIBRARY_FILE),
-                    health("customMethods", coffee.crema.brew.RecipeLibraryStore.METHODS_FILE),
-                    health("recipeMeta", coffee.crema.brew.RecipeLibraryStore.META_FILE),
-                    health("settings", coffee.crema.settings.SettingsStore.FILE_NAME),
-                    health("maintenance", coffee.crema.maintenance.MaintenanceStore.FILE_NAME),
-                    health("profileMeta", PinnedProfileStore.FILE_NAME),
-                    health("profileMeta", HiddenProfileStore.FILE_NAME),
-                ),
+                // Each store the registry reports to a restore, in its order.
+                health = coffee.crema.persist.Store.restoreHealth.map { store ->
+                    coffee.crema.core.LocalStoreHealth(store.restore!!.health!!, restoreHealthOf(store))
+                },
                 // Bag tombstones too, named, so Replace keeps them (#488 review S5).
                 beans = s.beans.withTombstones().map { it.id },
                 deletedBeans = s.beans.withTombstones().filter { it.deletedAt != null }.map { it.id },
@@ -2964,6 +3380,8 @@ class LibraryController(
                 deletedRoasters = s.roasters.withTombstones().filter { it.deletedAt != null }.map { it.id },
                 // #488: grinder records, archived and tombstones included, and the device's pointer.
                 grinders = s.grinders.map { it.id },
+                // #670: every container row, tombstones too, so a Merge keeps one deleted here deleted.
+                containers = s.containers.withTombstones().map { it.id },
                 activeGrinderId = s.activeGrinderId,
                 profiles = customProfilesJson.mapNotNull { profileIdOf(it, json) },
                 // Every stored row, tombstones and opaque rows included.
@@ -3013,13 +3431,24 @@ class LibraryController(
         }
 
         override suspend fun applyLibrary(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords): Boolean {
+            // All the weights there are, in history.db first, in one transaction (X70).
+            val held = historyStore.holdsBags
+            if (held) {
+                val here = uiState().beans.withTombstones()
+                val next = coffee.crema.restore.nextRows(here, records.parsed.beans, plan.beans) { it.id }
+                // A bag the restore leaves alone keeps the weight it has when this lands.
+                val kept = here.associateBy { it.id }
+                val out = historyStore.setBags(next.filter { it.deletedAt == null }.map { b -> b.weightSet().let { w -> if (kept[b.id] === b) w.copy(from = w) else w } }, all = true)
+                bagNotSet(out)?.let { appendLog("Restore: $it"); return false }
+            }
             editRows(
                 { rows ->
                     rows.copy(
                         beans = rows.beans.with(coffee.crema.restore.nextRows(rows.beans, records.parsed.beans, plan.beans) { it.id }),
                         roasters = rows.roasters.with(coffee.crema.restore.nextRows(rows.roasters, records.parsed.roasters, plan.roasters) { it.id }),
                         grinders = rows.grinders.with(coffee.crema.restore.nextRows(rows.grinders, records.parsed.grinders, plan.grinders) { it.id }),
-                    ).let { next -> next.copy(beans = next.beans.with(keepingGrinds(next.beans, rows.beans, plan.beansKeepGrinds))) }
+                        containers = rows.containers.with(coffee.crema.restore.nextRows(rows.containers, records.parsed.containers, plan.containers) { it.id }),
+                    ).let { next -> next.copy(beans = next.beans.with(keepingGrinds(next.beans, rows.beans, plan.beansKeepGrinds)), sets = if (held) emptyList() else next.beans.map { it.weightSet() }) }
                 },
                 // No bean or grinder is picked for the user: an active one the backup lacks goes, and "none" lasts.
                 { st ->
@@ -3029,7 +3458,7 @@ class LibraryController(
                     )
                 },
             )
-            return library.save(uiStore.librarySnapshot())
+            return saveLibrary(uiStore.librarySnapshot())
         }
 
         override suspend fun applyProfiles(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords): Boolean {
@@ -3055,6 +3484,16 @@ class LibraryController(
         override suspend fun applyShots(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords): Int? =
             applyShotRows(plan, records)
 
+        /** The backup's rows step 7 writes over rows held in the core's shape, checked before step 1 (#1262). */
+        override suspend fun shotsRefusal(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords): String? {
+            // First, every time: step 7 can't write or remove a row while a capture is on its way in.
+            historyStore.recipeBacklogRefusal()?.let { return it }
+            // Nor bring back a row whose delete is still to land (#1313).
+            if (historyStore.deletesOwed()) return "a deleted shot is still being removed; try again in a moment"
+            // Its weights go to history.db, once no shot waits to take from one (X70).
+            return if (historyStore.holdsBags) bagNotSet(historyStore.setBags(emptyList())) else null
+        }
+
         /** The deleted-shots ledger (#944, X28), after the history: the backup's
          *  entries are added to this device's, in either mode. */
         override suspend fun applyDeletedShots(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords): Boolean {
@@ -3064,16 +3503,17 @@ class LibraryController(
 
         private suspend fun applyShotRows(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords): Int? {
             val replace = plan.mode == coffee.crema.core.RestoreMode.Replace
-            if (!historyStore.restoreRuns(records.parsed.runs)) return null
-            if (historyStore.usesSql) return applyShotsToStore(plan, records, replace)
+            var gone = emptyList<String>()
+            if (!historyStore.restoreRuns(records.parsed.runs) { gone = it }) return null
+            if (historyStore.usesSql) return applyShotsToStore(plan, records, replace, gone)
             // Series first, with no change to memory.
-            val first = coffee.crema.restore.nextShots(historyRows(), records.parsed.shots, plan.shots, replace, ::hasCurve, historyStore::rowFor)
+            val first = coffee.crema.restore.nextShots(historyRows(), records.parsed.shots, plan.shots, replace, hasCurve = ::hasCurve, rowOf = historyStore::rowFor)
             var failed = historyStore.writeSeriesOf(first.series)
             afterRestoreSeries?.invoke()
             // Then, over the rows as they are now: the legacy list is the file.
             var second = first
             editHistory { rows ->
-                second = coffee.crema.restore.nextShots(rows, records.parsed.shots, plan.shots, replace, ::hasCurve, historyStore::rowFor)
+                second = coffee.crema.restore.nextShots(rows, records.parsed.shots, plan.shots, replace, hasCurve = ::hasCurve, rowOf = historyStore::rowFor)
                 rows.with(second.next)
             }
             // Their heavy parts wait for the save (#310 P4a), staged only now: staged
@@ -3096,14 +3536,21 @@ class LibraryController(
          * instead keeps the union for good (its `runDeletes` skips ids still
          * listed), which loses nothing. The view takes the newest rows.
          */
-        private suspend fun applyShotsToStore(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords, replace: Boolean): Int? {
+        private suspend fun applyShotsToStore(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords, replace: Boolean, gone: List<String>): Int? {
             // Step 0 (M3): a row written after this is never in the wipe.
             restoreSeq = historyStore.restoreBegin()
+            val to = RestoringShots(records, plan)
             return coffee.crema.restore.restoreShots(
-                shotsDbRestore, plan, records, replace,
+                to, plan, records, replace, gone,
                 afterSeries = { afterRestoreSeries?.invoke() },
                 beforeRemove = { beforeRestoreRemove?.invoke() },
-            )
+            ).also {
+                val n = to.refused.size
+                if (n > 0) {
+                    appendLog("The history refused $n of the backup's shots: ${to.refused.take(5).joinToString()}")
+                    notify(if (n == 1) "1 shot in the backup couldn't be restored" else "$n shots in the backup couldn't be restored")
+                }
+            }
         }
 
         override suspend fun applySingletons(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords): coffee.crema.restore.SingletonRestoreResult {
@@ -3128,6 +3575,8 @@ class LibraryController(
                     }
                 } ?: p.prefs?.takeIf { extras }
                 if (target != null) ok = deps.restoreSettings(target.keepingWebhook(now)) && ok
+                p.headlines?.let { ok = saver().restoreHeadlines(it, plan.mode == coffee.crema.core.RestoreMode.Replace) && ok }
+                if (extras) p.mqtt?.let { ok = restoreMqtt(it, plan.mode == coffee.crema.core.RestoreMode.Replace) && ok }
             }
             if (plan.maintenance == coffee.crema.core.PlanAction.Apply) {
                 p.maintenance?.let { ok = deps.restoreMaintenance(it) && ok }
@@ -3148,6 +3597,13 @@ class LibraryController(
                 }
             }
             return coffee.crema.restore.SingletonRestoreResult(ok, flowCalibrationKept)
+        }
+
+        /** The backup's MQTT settings (#1296), left off; a merge keeps the ones set up here. */
+        private suspend fun restoreMqtt(backup: JsonObject, replace: Boolean): Boolean {
+            mqtt().awaitLoaded()
+            if (!replace && mqtt().settings.value.forBackup(json) != null) return true
+            return mqtt().restore(mqttSettingsFromBackup(backup, json))
         }
 
         override suspend fun runDeletes(deletes: coffee.crema.restore.MarkerDeletes): Boolean {
@@ -3298,7 +3754,7 @@ class LibraryController(
     private fun noteFileBackup() {
         val at = System.currentTimeMillis()
         backupStamps.noteFileBackup(at)
-        updateUi { it.copy(fileBackupAtMs = at) }
+        updateUi { it.copy(storedData = it.storedData.copy(fileBackupAtMs = at)) }
     }
 
     /** Test seam: runs as a backup's walk starts, after its snapshot (REVIEW-440's probe holds it there). */
@@ -3323,48 +3779,99 @@ class LibraryController(
 
     /**
      * Remove a stored shot from the local history. Persisted: the returned job
-     * completes once the ledger and the row's delete are on disk.
+     * completes once the ledger and the row's delete are on disk, or once a
+     * failed ledger save has left the row where it was. [ledgerSaved] runs
+     * once the ledger is on disk, before the row goes (the Visualizer
+     * tombstone: never for a delete that doesn't happen).
      */
-    fun deleteShot(id: String): Job {
+    fun deleteShot(id: String, ledgerSaved: () -> Unit = {}): Job {
         // Its import key goes on the deleted-shots ledger first (#723), so a
         // re-import of the same archive can't bring it back.
-        val ledgerSaved = findShot(id)?.let { row -> noteShotsDeleted(listOf(row.deleting())) }
-        // Gone from every reader at once.
-        historyStore.forget(listOf(id))
+        val ledger = findShot(id)?.let { row -> noteShotsDeleted(listOf(row.deleting())) }
         // The one way a row leaves the store: named (#310 P3a). The legacy
         // backend's list save goes first, so its series go only after. The
-        // row is already gone from memory, so the delete must reach the disk
-        // even if the ViewModel ends meanwhile (the user leaves right after):
-        // started whatever the scope's state, and not cancelled by it, or the
-        // row comes back at the next launch (#754).
+        // delete must reach the disk even if the ViewModel ends meanwhile
+        // (the user leaves right after): started whatever the scope's state,
+        // and not cancelled by it, or the row comes back at the next launch
+        // (#754).
         return scope.launch(start = CoroutineStart.ATOMIC) {
             withContext(NonCancellable) {
+                // The ledger reaches the disk before the row is touched at
+                // all (#1034 A6): a crash after it still keeps a re-import
+                // out, and a ledger that didn't land leaves the row as it
+                // was. Hidden earlier, a save meanwhile (the legacy
+                // backend's whole-list write) would drop it without its
+                // entry, and a Merge from an older backup would bring it back.
+                if (ledger != null && !ledger.saved.await()) {
+                    undoShotsDeleted(ledger)
+                    appendLog("Deleting shot $id failed: the deleted-shots list couldn't be saved")
+                    notify("The shot wasn't deleted: Crema couldn't save its list of deleted shots")
+                    return@withContext
+                }
+                ledgerSaved()
+                // Gone from every reader at once.
+                historyStore.forget(listOf(id))
                 persistHistory()
                 deleteSavedForTest()
-                // The ledger reaches the disk before the row leaves it: a
-                // crash between the two then still keeps a re-import out.
-                ledgerSaved?.join()
                 historyStore.delete(listOf(id))
+                keepSpaceReserveSoon()
             }
         }
     }
 
     /**
-     * Add [shots] to the deleted-shots ledger (#723) now, before their rows
-     * go, then persist it. Before the first load they wait in [ledgerPending].
+     * A delete's ledger entries: [saved] completes with whether the ledger
+     * holding them reached the disk, and [undoShotsDeleted] takes them back
+     * out. [replaced] are the entries the record took out (a same-key entry,
+     * or one past the cap), known when the ledger was loaded.
      */
-    private fun noteShotsDeleted(shots: List<coffee.crema.core.DeletingShot>): Job? {
+    private class LedgerNote(
+        val saved: kotlinx.coroutines.Deferred<Boolean>,
+        val ids: Set<String>,
+        val at: Long,
+        val replaced: List<coffee.crema.core.DeletedShot>,
+    )
+
+    /**
+     * Add [shots] to the deleted-shots ledger (#723) now, before their rows
+     * go, then persist it. Before the first load they wait in [ledgerPending],
+     * and the save waits for the load.
+     */
+    private fun noteShotsDeleted(shots: List<coffee.crema.core.DeletingShot>): LedgerNote {
         val at = System.currentTimeMillis()
-        val loaded = synchronized(ledgerLock) {
+        var replaced = emptyList<coffee.crema.core.DeletedShot>()
+        synchronized(ledgerLock) {
             if (ledgerLoaded) {
-                deletedShots = coffee.crema.history.recordDeletedShots(deletedShots, shots, at)
+                val before = deletedShots
+                deletedShots = coffee.crema.history.recordDeletedShots(before, shots, at)
+                replaced = before - deletedShots.toSet()
             } else {
                 ledgerPending += shots to at
             }
-            ledgerLoaded
         }
         // Started whatever the scope's state, like the row's delete (#754).
-        return if (loaded) scope.launch(start = CoroutineStart.ATOMIC) { withContext(NonCancellable) { saveDeletedShots() } } else null
+        val saved = scope.async(start = CoroutineStart.ATOMIC) {
+            withContext(NonCancellable) {
+                deletedShotsLoaded.await()
+                saveDeletedShots()
+            }
+        }
+        return LedgerNote(saved, shots.mapNotNullTo(HashSet()) { it.shotId }, at, replaced)
+    }
+
+    /**
+     * Take a delete's entries back off the ledger, its save having failed: the
+     * rows stay, and an entry for a live row would keep it out of a restore.
+     * What the record replaced comes back. Saved, as a later delete's save may
+     * have written the entries meanwhile.
+     */
+    private suspend fun undoShotsDeleted(note: LedgerNote) {
+        synchronized(ledgerLock) {
+            val kept = deletedShots.filterNot { it.shotId in note.ids && it.deletedAt == note.at }
+            deletedShots = if (note.replaced.isEmpty()) kept
+            else coffee.crema.history.recordDeletedShots(kept, emptyList(), System.currentTimeMillis(), restored = note.replaced)
+        }
+        if (!saveDeletedShots()) appendLog("The deleted-shots list couldn't be saved after a failed delete")
     }
 
     /** Load the ledger, fold in the deletes made before it, and save those. */
@@ -3412,8 +3919,9 @@ class LibraryController(
      *  via [refreshProfiles]. The disk half is [eraseStoredData]. The VM
      *  composes both with its settings + maintenance resets. */
     fun eraseAll() {
-        uiStore.requireLibraryWritable()
         if (recipeRouteOpen) closeRecipeRoute()
+        // A discarded shot goes too: no Undo brings it back.
+        consumeDiscardToast()
         customProfilesJson = emptyList()
         pinnedIds = emptySet()
         hiddenIds = emptySet()
@@ -3423,7 +3931,7 @@ class LibraryController(
         // Gone from every reader at once; the disk half erases the store ([eraseStoredData]).
         historyStore.forget(historyRows().map { it.id })
         editRows(
-            { it.copy(beans = it.beans.with(emptyList()), roasters = it.roasters.with(emptyList()), grinders = it.grinders.with(emptyList())) },
+            { it.copy(beans = it.beans.with(emptyList()), roasters = it.roasters.with(emptyList()), grinders = it.grinders.with(emptyList()), containers = it.containers.with(emptyList())) },
             { it.copy(activeBeanId = null, activeProfileId = null, activeGrinderId = null, profileCleared = false, profileLastUsed = emptyMap()) },
         )
         // Back to a fresh install's selection.
@@ -3431,35 +3939,51 @@ class LibraryController(
     }
 
     /**
-     * The disk half of [eraseAll]: delete each library store's file and every
-     * copy of it (`.bak`, `.tmp`, `.corrupt-*`) rather than saving an empty
-     * value, which would keep the full old file as `.bak` (final review 05
-     * N-1), plus the bag photos and the last-shot diagnostic (review 05 P2-1).
+     * The disk half of [eraseAll], the library's share of Erase all data:
+     * [eraseStored] for each of [LIBRARY_ERASERS], in order.
      */
-    suspend fun eraseStoredData(): List<String> {
+    suspend fun eraseStoredData(): List<String> = LIBRARY_ERASERS.flatMap { eraseStored(it) }
+
+    /**
+     * One of the library's erase calls ([LIBRARY_ERASERS]): delete each store's file
+     * and every copy of it (`.bak`, `.tmp`, `.corrupt-*`) rather than saving
+     * an empty value, which would keep the full old file as `.bak` (final
+     * review 05 N-1), plus the bag photos and the last-shot diagnostic
+     * (review 05 P2-1). Returns what it couldn't delete; a store file that
+     * stays is reported by [coffee.crema.persist.eraseStore] too.
+     */
+    suspend fun eraseStored(eraser: Eraser): List<String> = when (eraser) {
         // Every completion the recipe route stored ([eraseAll] closed it):
         // none outlives the data it would land in (#1033 D).
-        withContext(Dispatchers.IO) { recipeInbox.clear() }
-        val libraryStayed = library.erase()
-        if (libraryStayed.isEmpty()) uiStore.resetLibraryStamp(library.loadSnapshot())
-        val historyStayed = historyStore.erase()
-        customProfileStore.erase()
-        pinnedProfileStore.erase()
-        hiddenProfileStore.erase()
-        synchronized(ledgerLock) {
-            deletedShots = emptyList()
-            ledgerPending.clear()
+        Eraser.RECIPE_CAPTURES -> withContext(Dispatchers.IO) {
+            recipeInbox.clear()
+            val refused = java.io.File(app.filesDir, RecipeEntryCut.REFUSED_NAME)
+            if (coffee.crema.persist.SafeFile.erase(refused)) emptyList() else listOf(refused.name)
         }
-        deletedShotStore.erase()
-        deletedShotsUnavailable = false
-        withContext(Dispatchers.IO) { profileUseStore.erase() }
-        withContext(Dispatchers.IO) {
-            BeanImageStore.deleteAll(app)
-            coffee.crema.diag.ShotDiag.clear(app)
-            // The shots' replayable captures, the whole directory (#645).
-            shotCaptures.erase()
+        Eraser.BEAN_LIBRARY -> library.erase().also { if (it.isEmpty()) uiStore.resetLibraryStamp(library.loadSnapshot()) }
+        // A lost or unreadable store's banner goes with it, but not when a file stayed:
+        // a restore still refuses then, and the banner says why.
+        Eraser.SHOT_HISTORY -> historyStore.erase().also { stayed ->
+            if (stayed.isEmpty()) updateUi { it.copy(storedData = it.storedData.copy(historyHealth = historyStore.health, historyLost = null, historyError = null, historyFlipError = null)) }
         }
-        return libraryStayed + historyStayed
+        Eraser.CUSTOM_PROFILES -> emptyList<String>().also { customProfileStore.erase() }
+        Eraser.PINNED_PROFILES -> emptyList<String>().also { pinnedProfileStore.erase() }
+        Eraser.HIDDEN_PROFILES -> emptyList<String>().also { hiddenProfileStore.erase() }
+        Eraser.DELETED_SHOTS -> {
+            synchronized(ledgerLock) {
+                deletedShots = emptyList()
+                ledgerPending.clear()
+            }
+            deletedShotStore.erase()
+            deletedShotsUnavailable = false
+            emptyList()
+        }
+        Eraser.PROFILE_USE -> emptyList<String>().also { withContext(Dispatchers.IO) { profileUseStore.erase() } }
+        Eraser.BEAN_PHOTOS -> emptyList<String>().also { withContext(Dispatchers.IO) { BeanImageStore.deleteAll(app) } }
+        Eraser.SHOT_DIAG -> emptyList<String>().also { withContext(Dispatchers.IO) { coffee.crema.diag.ShotDiag.clear(app) } }
+        // The shots' replayable captures, the whole directory (#645).
+        Eraser.SHOT_CAPTURES -> emptyList<String>().also { withContext(Dispatchers.IO) { shotCaptures.erase() } }
+        else -> error("$eraser isn't the library's to erase")
     }
 
     // ── Visualizer sync hooks (pull/backfill/synced stamps) ──────────────────
@@ -3570,15 +4094,28 @@ class LibraryController(
     /** Persist the current bean library (beans + roasters + active selection). */
     fun persistLibrary() {
         val snapshot = uiStore.librarySnapshot()
-        // Queue before returning, so the exclusive recipe cut waits for all
-        // saves already launched from ordinary UI mutations.
-        scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { library.save(snapshot) }
+        // Queue before returning: saves run in the order they were asked for.
+        scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { saveLibrary(snapshot) }
+    }
+
+    /** Every ordinary save of the library: with the bags' weights as they are when it runs. */
+    private suspend fun saveLibrary(snapshot: LibraryStore.Snapshot): Boolean =
+        library.save(snapshot) { uiState().beans.withTombstones() }.also { saved ->
+            if (saved) snapshot.bagsId?.let {
+                scope.launch { historyStore.tellBagsNow() }
+                confirmBags(it)
+            }
+        }
+
+    /** The library is saved with the id [id]. Not awaited: a caller may hold what the history's lock waits for. */
+    private fun confirmBags(id: String) {
+        if (id != confirmedBagsId) scope.launch { if (historyStore.confirmBags(id)) confirmedBagsId = id }
     }
 
     /** [persistLibrary], awaited: the remote → standalone commit saves the
      *  adopted bean before the role switch starts (spec §7.5, I3). */
     suspend fun persistLibraryNow() {
-        library.save(uiStore.librarySnapshot())
+        saveLibrary(uiStore.librarySnapshot())
     }
 
     /**
@@ -3638,14 +4175,14 @@ class LibraryController(
     }
 
     /** The picked file's name for the core's read plan ([pickedArchiveName]). */
-    private fun pickedName(uri: Uri, bytes: ByteArray): String {
-        val shown = runCatching {
-            app.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                if (c.moveToFirst()) c.getString(0) else null
-            }
-        }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/')
-        return pickedArchiveName(shown, bytes)
-    }
+    private fun pickedName(uri: Uri, bytes: ByteArray): String = pickedArchiveName(shownName(uri), bytes)
+
+    /** The picked file's name as its provider gives it. */
+    fun shownName(uri: Uri): String? = runCatching {
+        app.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/')
 
     /** Every stored shot as the import's dedupe sees it. */
     private fun shotKeys(): List<ShotKey> = allShots().map { ShotKey(it.completedAtMs, it.bean?.name) }
@@ -3709,18 +4246,28 @@ class LibraryController(
         // preview isn't overwritten.
         var applied: ArchiveApplyPlan? = null
         val keys = shotKeys()
+        // On history.db a bag the import replaces is weighed there first; when it can't be, the bag is left as it is (X70).
+        val held = historyStore.holdsBags
+        val here = s.beans.associate { it.id to it.weightSet() }
+        val replaced = m.updatedBeans.map { it.weightSet().copy(from = here[it.id]) }
+        val notSet = if (held && replaced.isNotEmpty()) bagNotSet(historyStore.setBags(replaced)) else null
+        var skipped = emptyList<Bean>()
         editRows(
             { rows ->
                 // A retried edit starts clean: a failed retry must not leave the
                 // first attempt's plan to land shots and photos without its bags.
                 applied = null
-                val again = plan(rows.beans, rows.roasters, rows.grinders, keys) ?: return@editRows rows
+                val planned = plan(rows.beans, rows.roasters, rows.grinders, keys) ?: return@editRows rows
+                skipped = if (notSet == null) emptyList() else planned.merge.updatedBeans
+                val again = if (skipped.isEmpty()) planned else planned.withoutBagUpdates()
                 applied = again
                 val merge = again.merge
                 rows.copy(
                     beans = rows.beans.with(rows.beans.replacingById(merge.updatedBeans) { it.id } + merge.newBeans),
                     roasters = rows.roasters.with(rows.roasters.replacingById(merge.updatedRoasters) { it.id } + merge.newRoasters),
                     grinders = rows.grinders.with(rows.grinders.replacingById(merge.updatedGrinders) { it.id } + merge.newGrinders),
+                    // A bag the import replaces takes the file's weight.
+                    sets = if (held) emptyList() else merge.updatedBeans.map { it.weightSet() },
                 )
             },
             // An import never selects a bag (REVIEW-FINAL-2 SF2, as web): "No
@@ -3781,6 +4328,7 @@ class LibraryController(
                 if (pn > 0) append(" · $pn photo${if (pn == 1) "" else "s"}")
                 append(droppedNotice(mergedShots.dropped))
                 append(leftOutNotice(read, landed.shotsDeleted))
+                if (skipped.isNotEmpty()) append(". Not updated: ${skipped.joinToString { it.name }}. $notSet")
             },
         ) }
     }
@@ -3851,6 +4399,8 @@ class LibraryController(
                     // skipping them.
                     brewMethod = stored.str("brewMethod"),
                     waterG = meta?.num("waterG")?.toFloat(),
+                    tds = meta?.num("tds")?.toFloat(),
+                    extractionYield = meta?.num("extractionYield")?.toFloat(),
                     brewTempC = stored.num("brewTempTarget")?.toFloat(),
                     // The core's 0: an imported brew never debited its bag.
                     bagDebitG = bean?.let { stored.num("bagDebit")?.toFloat() },
@@ -3994,6 +4544,8 @@ class LibraryController(
                 }
                 val updated = edited.copy(roasterId = roasterId, updatedAt = now)
                 rows.copy(
+                    // Only a Remaining or a size changed here: an edit that touched neither sets nothing.
+                    sets = listOfNotNull(current?.weightSet()?.let { was -> updated.weightSet().takeIf { it != was }?.copy(from = was) }),
                     beans = rows.beans.with(if (current == null) rows.beans + updated else rows.beans.map { if (it.id == id) updated else it }),
                     roasters = rows.roasters.with(roasters),
                 )
@@ -4078,7 +4630,6 @@ class LibraryController(
      * the bags it returns, and only onto bags that still have none.
      */
     fun migrateGrinderLibrary(now: Long = System.currentTimeMillis()) {
-        if (uiStore.recipeLibraryBlocked) return
         val s = uiState()
         // Only over a library and settings that read (REVIEW-CORE H5): the core runs nothing otherwise.
         val settingsFile = java.io.File(app.filesDir, coffee.crema.settings.SettingsStore.FILE_NAME)
@@ -4302,6 +4853,56 @@ class LibraryController(
         return true
     }
 
+    // ── Containers (#670) ───────────────────────────────────────────────────
+
+    /**
+     * Save the Containers sheet: over container [id], or as a new one when
+     * [id] is null or gone (deleted since, so nothing typed is lost). Null
+     * when saved, else why it can't be.
+     */
+    fun saveContainer(id: String?, draft: coffee.crema.core.ContainerDraft, now: Long = System.currentTimeMillis()): String? {
+        val existing = id?.let { i -> uiState().containers.firstOrNull { it.id == i } }
+        val out = runCatching {
+            if (existing != null) coffee.crema.beans.editContainer(existing, draft, now) else coffee.crema.beans.addContainer(draft, now)
+        }.getOrElse {
+            appendLog("Save container failed: ${it.message}")
+            return "Couldn't save this container"
+        }
+        return when (out) {
+            is coffee.crema.core.ContainerEdit.Refused -> out.details
+            is coffee.crema.core.ContainerEdit.Saved -> {
+                putContainer(out.details)
+                null
+            }
+        }
+    }
+
+    /** Delete container [id]: its tombstone stays, so a restore can't bring it back. */
+    fun deleteContainer(id: String, now: Long = System.currentTimeMillis()) {
+        val existing = uiState().containers.firstOrNull { it.id == id } ?: return
+        val gone = runCatching { coffee.crema.beans.deleteContainer(existing, now) }.getOrElse {
+            appendLog("Delete container failed: ${it.message}")
+            return
+        }
+        putContainer(gone)
+    }
+
+    /** [container] into the library, replacing the row with its id. */
+    private fun putContainer(container: coffee.crema.core.Container) {
+        editRows(
+            { rows ->
+                val next = if (rows.containers.any { it.id == container.id }) {
+                    rows.containers.map { if (it.id == container.id) container else it }
+                } else {
+                    rows.containers + container
+                }
+                rows.copy(containers = rows.containers.with(next))
+            },
+            { it },
+        )
+        persistLibrary()
+    }
+
     /** The bag's newest grind per grinder, from the history this device holds. */
     fun lastGrindsForBag(beanId: String): List<coffee.crema.core.LastGrind> =
         coffee.crema.beans.lastGrindsForBag(beanId, historyStore.rows())
@@ -4386,12 +4987,18 @@ class LibraryController(
                     // A pick onto the followed grinder: "set the collar to …" (§5.3).
                     followedGrinderId = followedGrinderId(),
                 ),
+                // The running core, as the change is applied: an armed recipe
+                // may keep its own profile (#1307).
+                bridge::resolveBagSelectionJson,
             )
         }.getOrElse {
             appendLog("Bag selection failed: ${it.message}")
             return null
         }
         if (resolved.changed) applySelectionChange(resolved.change)
+        // The bag's grinder settings go to the core, which sends them only
+        // when it may (grind-by-weight GW3, the Off switch included).
+        resolved.grinderApply?.let { applyGrinderSettings(it) }
         val worded = resolved.changed || !resolved.notices.isNullOrEmpty()
         if (relayed) return resolved.takeIf { worded }
         showBagSelection(resolved, relayed = false, grinderNameBefore = null)
@@ -4436,7 +5043,9 @@ class LibraryController(
     }
 
     /** Save Brew's grind to the bag alone: the ready card's grind line (#662). */
-    fun saveBrewGrindOnly() = quickSave(grindOnly = true)
+    fun saveBrewGrindOnly() {
+        scope.launch { quickSave(grindOnly = true) }
+    }
 
     /** Undo the bag selection [seq] (core `bag_selection_undo`, REVIEW-CORE H4):
      *  each part goes back only while it's still what the selection set, so a
@@ -4475,12 +5084,15 @@ class LibraryController(
      * Auto-save (#488, review F8): after a kept shot recorded on this device,
      * with "Save each shot's grind to its bag" on, its grind is saved for its
      * bag and grinder as Brew's Save would. A remote's mirror copy never
-     * saves. A message only when the saved value changed.
+     * saves. A message only when the saved value changed. A shot written late
+     * leaves a grind saved after it finished alone.
      */
     private fun autoSaveGrind(shot: coffee.crema.history.ShotMeta, now: Long = System.currentTimeMillis()) {
         val s = uiState()
         if (s.grindAutoSave != true) return
         val beanId = shot.bean?.beanId ?: return
+        val slot = beanId to (shot.grinderId?.takeIf { it.isNotBlank() } ?: coffee.crema.beans.NO_GRINDER_ID)
+        if ((grindSavedAt[slot] ?: 0) > shot.completedAtMs) return
         var saved: coffee.crema.core.GrindSave? = null
         editBeans { rows ->
             rows.mapped { b ->
@@ -4504,6 +5116,8 @@ class LibraryController(
             }
         }
         val out = saved ?: return
+        // As of the shot, so the next one that waited still saves its own.
+        grindSavedAt[slot] = shot.completedAtMs
         if (!out.changed) return
         persistLibrary()
         val grind = shot.grindSetting?.takeIf { it.isNotBlank() } ?: return
@@ -4800,6 +5414,8 @@ class LibraryController(
         peakWeightG: Float? = null,
         sampleCount: UInt,
         recipeCapture: UInt? = null,
+        /** What the shot was as it started (#860): null when this device didn't see it start. */
+        atStart: ShotStartClaim? = null,
     ) {
         // What the completion does is the core's rule (REVIEW-CORE M4): only
         // the device that records the shot acts on it. A remote's mirror copy
@@ -4807,6 +5423,9 @@ class LibraryController(
         // debits its own copy of the hub's bag, uploads or auto-saves; a replay
         // touches nothing real but still uploads.
         val s = effectiveState()
+        // A remote's copy of the hub's shot, as it was when the shot started:
+        // a link that went or came back meanwhile changes neither (#860).
+        val mirrored = atStart?.mirrorCopy ?: (s.mirror != null)
         // Explicit synthetic route only: native allocated identity and exact
         // physical handoff replace the legacy assembly/debit, never both.
         // The event's own native identity decides: it names the handoff this
@@ -4817,7 +5436,7 @@ class LibraryController(
         // too, so none waits in the core's one-shot ordinary slot. No
         // identity: nothing recordable was queued (a cleaning run, no
         // telemetry, or no route), and the ordinary take below applies.
-        if (recipeCapture != null && recipeRouteOpen && s.mirror == null && !s.replayPrimary) {
+        if (recipeCapture != null && recipeRouteOpen && !mirrored && !s.multiDevice.replayPrimary) {
             val ctx = ShotCaptureContext(completedAt = now, id = shotId, barista = s.baristaName.trim().ifEmpty { null },
                 machine = liveMachine(), replay = false, mirrorCopy = false)
             val fallback = s.profiles.firstOrNull { it.id == s.activeProfileId }?.dose
@@ -4825,7 +5444,8 @@ class LibraryController(
             queueRecipeCompletion(recipeCapture, RecipePhysicalContext(ctx, fallback, facts))
             return
         }
-        val effects = shotEffects(disposition, recordedHere = s.mirror == null, replay = s.replayPrimary)
+        val facts = ShotEffectsInput(disposition, recordedHere = !mirrored, replay = s.multiDevice.replayPrimary)
+        val effects = shotEffects(facts.disposition, facts.recordedHere, facts.replay)
         // SkipCleaning: machine maintenance runs in the DE1's Espresso state, so a
         // cleaning/backflush profile would be recorded as a shot — skip the
         // capture entirely (no history row, no Visualizer, no bean debit;
@@ -4836,7 +5456,7 @@ class LibraryController(
             // completion (web takes it whatever the disposition too). Nothing
             // was ground for it: the grind before it goes back (review #554 S2).
             runCatching {
-                val taken = bridge.takeStoredShot(json.encodeToString(ShotCaptureContext.serializer(), ShotCaptureContext(completedAt = now, replay = s.replayPrimary)))
+                val taken = bridge.takeStoredShot(json.encodeToString(ShotCaptureContext.serializer(), ShotCaptureContext(completedAt = now, replay = s.multiDevice.replayPrimary)))
                 ((json.parseToJsonElement(taken) as? JsonObject)?.get("id") as? JsonPrimitive)
                     ?.takeIf { it.isString }?.content?.let { bridge.releaseShotGrind(it) }
             }
@@ -4859,16 +5479,52 @@ class LibraryController(
             // carries the serial the server verifies.
             machine = liveMachine(),
             // A replay's row carries the replay mark (#488 batch 6).
-            replay = s.replayPrimary,
+            replay = s.multiDevice.replayPrimary,
             // A remote's copy of the hub's shot carries the mirror-copy mark
             // (#488 follow-up 51): a History move of it then moves nothing.
-            mirrorCopy = s.mirror != null,
+            mirrorCopy = mirrored,
+            // And the hub's run and step it was pulled for (#860).
+            mirrorRun = atStart?.run?.takeIf { mirrored },
         )
         assembling()
         val assembled = runCatching {
             bridge.takeStoredShot(json.encodeToString(ShotCaptureContext.serializer(), ctx))
         }.onFailure { appendLog("Shot assembly failed: ${it.message}") }.getOrNull()
-        recordAssembledShot(assembled, s, effects, durationMs, yieldG, peakPressure, peakTemp, peakWeightG)
+        recordAssembledShot(assembled, s, facts, effects, durationMs, yieldG, peakPressure, peakTemp, peakWeightG)
+        // A shot of a run the hub has closed already: its record gets the link.
+        if (ctx.mirrorRun != null) s.mirror?.snapshot?.lastRun?.let { last -> scope.launch { keepMirrorRun(last) } }
+    }
+
+    private val mirrorRunLock = kotlinx.coroutines.sync.Mutex()
+
+    /**
+     * Keep this remote's copy of the hub's closed run [last] (#860, §7.1):
+     * the core's `mirror_run_record` over the copies of its shots here, and
+     * the copy stored already. Only once one of its shots is here: a run this
+     * device was away for gets no row. Nothing is written when the stored
+     * copy says it all, as after every reconnect.
+     */
+    suspend fun keepMirrorRun(last: JsonElement) = mirrorRunLock.withLock {
+        val hubId = ((last as? JsonObject)?.get("id") as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return@withLock
+        // The copy's id, as the core's `mirror_run_id` makes it: the shots here name it.
+        val id = "mirror:$hubId"
+        val shots = historyRows()
+            .mapNotNull { row -> (row.run as? JsonObject)?.let { row to it } }
+            .filter { (_, run) -> (run["runId"] as? JsonPrimitive)?.content == id }
+            .sortedBy { (row, _) -> row.completedAtMs }
+            .map { (row, run) -> buildJsonObject { put("stepId", run["stepId"] ?: JsonPrimitive("")); put("shotId", row.id) } }
+        if (shots.isEmpty()) return@withLock
+        val stored = historyStore.runJson(id)
+        val input = buildJsonObject {
+            put("lastRun", last)
+            put("shots", JsonArray(shots))
+            put("seenAtMs", System.currentTimeMillis())
+            if (stored != null) put("stored", json.parseToJsonElement(stored))
+        }
+        val record = runCatching { coffee.crema.core.recipeCall("mirror_run_record", input.toString()) }
+            .onFailure { appendLog("Mirror run failed: ${it.message}") }.getOrNull() ?: return@withLock
+        if (json.parseToJsonElement(record) == JsonNull) return@withLock
+        if (!historyStore.putRun(record)) appendLog("Mirror run $id wasn't written")
     }
 
     /** Record a shot the core assembled ([captureCompletedShot]'s ordinary
@@ -4876,6 +5532,7 @@ class LibraryController(
     private fun recordAssembledShot(
         assembled: String?,
         s: MainUiState,
+        facts: ShotEffectsInput,
         effects: coffee.crema.core.ShotEffects,
         durationMs: Long,
         yieldG: Float?,
@@ -4909,19 +5566,28 @@ class LibraryController(
         val dose = captured.doseG ?: captured.profileId?.let { id ->
             (s.mirroredProfile?.takeIf { it.id == id } ?: s.profiles.firstOrNull { it.id == id })?.dose
         }
-        val bagDebit = debitShot(captured.bean?.beanId, dose, effects.debit)
+        // On history.db the row takes as it lands, and an aborted pull, with
+        // no row until its Undo, takes by itself (X70).
+        val bagId = captured.bean?.beanId?.takeIf { it.isNotBlank() }
+        val takes = historyStore.holdsBags
+        val charged = if (takes) {
+            captured.copy(
+                bagDebitG = 0f.takeIf { bagId != null && !effects.debit },
+                debitNow = coffee.crema.history.DebitNow(coffee.crema.history.DebitNow.NEW, dose).takeIf { bagId != null && effects.debit },
+            )
+        } else {
+            captured.copy(bagDebitG = debitShot(bagId, dose, effects.debit))
+        }
+        if (effects.offerUndo) charged.debitNow?.let {
+            historyStore.oweDebit(coffee.crema.history.BagDebitLine(charged.id, bagId, dose))
+            bagWork = scope.launch(start = CoroutineStart.UNDISPATCHED) { historyStore.flush() }
+        }
         // The same rule counts the shot for the shower screen and its dose for
         // the grinder's burrs.
         if (effects.debit) onShotGround(captured.grinderId, dose)
-        val shot = captured.copy(bagDebitG = bagDebit)
+        val shot = charged
         // Its webhook (#661), an aborted pull's too: the core's rule says whether this device sends it.
-        if (effects.webhook) {
-            val ratio = if (dose != null && yieldG != null) coffee.crema.core.brewRatio(dose, yieldG) else null
-            fireWebhook(
-                "shotCompleted",
-                coffee.crema.net.shotCompletedPayload(shot.profileName, shot.profileId, durationMs, yieldG, peakPressure, peakTemp, ratio),
-            )
-        }
+        if (effects.webhook) announceShot(shot, facts, dose, durationMs, yieldG)
         // Aborted-shot auto-discard (Decenza abortedshotclassifier.h:19-25,
         // validated over 882 shots): under 10 s of flow AND under 5 g in the
         // cup is an aborted pull, not a shot — it would only pollute history
@@ -4949,11 +5615,12 @@ class LibraryController(
             addMade(row, cut)
             // Its capture's context line reads the shot as the core assembled it (#872).
             captureShot = assembled?.let { shot.id to it }
-            // Its capture waits for this save attempt (#645, review-759).
-            keptSave = scope.launch { persistHistory() }
+            // Its capture waits for this save attempt (#645, review-759). Asked for here, not
+            // once Main gets to it: a session that ends first would lose the shot and its debit.
+            keptSave = scope.launch(start = CoroutineStart.UNDISPATCHED) { persistHistory() }
             cut.say()
             kept(row, effects)
-            if (s.mirror == null && !s.replayPrimary) onShotKept(shot)
+            if (s.mirror == null && !s.multiDevice.replayPrimary) onShotKept(shot)
         }
         // Persist the learned SAW drip model — a weight-stopped shot just
         // added a training sample in the core.
@@ -4983,7 +5650,7 @@ class LibraryController(
         val s = uiState()
         val recorded = captureShot?.takeIf { it.first == id }?.second
         captureShot = null
-        if (jsonl.isBlank() || s.bleSessionsKeep == coffee.crema.ble.BleSessionRecorder.SESSIONS_OFF || s.replayPrimary || s.mirror != null) return
+        if (jsonl.isBlank() || s.bleSessionsKeep == coffee.crema.ble.BleSessionRecorder.SESSIONS_OFF || s.multiDevice.replayPrimary || s.mirror != null) return
         // The shot-context line after the core's prelude (#872): the line web
         // writes too, so a replay restores the shot's selections on both.
         val line = if (recorded != null && toMs != null) captureContextLine(recorded, atStart, toMs) else null
@@ -5126,15 +5793,14 @@ class LibraryController(
         val now = System.currentTimeMillis()
         var planned: ShotDebit? = null
         var bag: Bean? = null
-        editBeans { rows ->
+        editRows({ rows ->
             // A tombstone isn't a bag this device holds.
-            val row = rows.firstOrNull { it.id == id && it.deletedAt == null }
+            val row = rows.beans.firstOrNull { it.id == id && it.deletedAt == null }
             val plan = shotDebit(ShotDebitInput(hasBag = true, bag = row?.weight(), doseG = dose, debit = debit))
             planned = plan
             bag = row
-            val left = plan.remaining
-            if (row == null || left == null) rows else rows.mapped { if (it.id == id) it.copy(remaining = left, updatedAt = now) else it }
-        }
+            rows.setting(listOfNotNull(plan.remaining?.let { row?.weightSet(it) }), now)
+        }, { it })
         val plan = planned ?: return 0f
         if (plan.remaining != null) persistLibrary()
         if (plan.emptied) bag?.let(::onBagEmptied)
@@ -5212,8 +5878,9 @@ class LibraryController(
         // brew counts for its bag's newest grind on that grinder and uploads
         // under it; the grind is text on its scale, 0 kept.
         val stamp = brewLogGrind(input.grinder, input.grind)
-        // Burn the dose down from the bag — the whole point of the feature.
-        val bagDebit = debitShot(bean?.id, input.doseG, debit = true)
+        // Burn the dose down from the bag — the whole point of the feature. On history.db the row does as it lands.
+        val takes = historyStore.holdsBags
+        val bagDebit = if (takes) null else debitShot(bean?.id, input.doseG, debit = true)
         val shot = StoredShot(
             id = coffee.crema.core.newShotId(),
             completedAtMs = input.completedAtMs,
@@ -5221,6 +5888,7 @@ class LibraryController(
             yieldG = input.yieldG,
             doseG = input.doseG,
             bagDebitG = bagDebit,
+            debitNow = coffee.crema.history.DebitNow(coffee.crema.history.DebitNow.NEW).takeIf { takes && bean != null },
             grindSetting = stamp.grind,
             grinderId = stamp.grinderId,
             grinderModel = stamp.grinderName,
@@ -5279,35 +5947,10 @@ class LibraryController(
         val shot = findShot(id) ?: return
         if (!shot.isManualLog) return
         if (completedAtMs != null && brewDateError(completedAtMs, nowMs) != null) return
-        // Re-settle inventory with the row, using the OLD dose — the core's
-        // resettleRemaining (only the net change moves, and no more comes back
-        // than the row took; null = nothing to persist, including an unchanged
-        // dose). Both from the rows as they stand, in one write.
-        var bagMoved = false
-        // The row as the store holds it now, and its bag's change worked out from it,
-        // in one step: the bag's delta lands on the bag as it stands (#324).
-        historyStore.update(id) { row ->
-            var bagDebit = row.bagDebitG
-            bagMoved = false
-            if (doseG != null) {
-                editBeans { beans ->
-                    // The update can run its lambda again: from scratch each time.
-                    bagDebit = row.bagDebitG
-                    bagMoved = false
-                    beans.firstOrNull { it.id == row.bean?.beanId }?.let { bean ->
-                        val rem = bean.remaining ?: 0f
-                        val size = bean.bagSize ?: 0f
-                        bagDebit = resettledBagDebit(rem, size, row.bagDebitG, row.doseG ?: 0f, doseG)
-                        resettleRemaining(rem, size, row.bagDebitG, row.doseG ?: 0f, doseG)?.let { next ->
-                            bagMoved = true
-                            beans.mapped { if (it.id == bean.id) it.copy(remaining = next, updatedAt = nowMs) else it }
-                        }
-                    } ?: beans
-                }
-            }
+        if (doseG != null && bagsHeld()) return
+        val edit = editShotAndBags(id, nowMs) { row ->
             row.copy(
                 doseG = doseG ?: row.doseG,
-                bagDebitG = bagDebit,
                 waterG = waterG ?: row.waterG,
                 yieldG = yieldG ?: row.yieldG,
                 brewTempC = brewTempC ?: row.brewTempC,
@@ -5315,8 +5958,52 @@ class LibraryController(
                 completedAtMs = completedAtMs ?: row.completedAtMs,
             )
         } ?: return
-        if (bagMoved) persistLibrary()
-        saveHistory()
+        if (!edit.refused) saveHistory()
+    }
+
+    /** What [editShotAndBags] did: [refused] when the bags couldn't move, so the row didn't change; the bag it [emptied]. */
+    private class ShotAndBags(val refused: Boolean = false, val emptied: Bean? = null)
+
+    /**
+     * Change the shot [id] by [change] and what it took from its bags
+     * ([shotBags]), in one step on the row and the bags as they stand (#324):
+     * the one path for a new bag or dose on a stored shot. [change] returns
+     * null to leave the row. The library is persisted; the history isn't.
+     * Null when the store holds no such row.
+     */
+    private fun editShotAndBags(id: String, nowMs: Long, change: (ShotRow) -> ShotRow?): ShotAndBags? {
+        val remote = uiState().mirror != null
+        var out = ShotAndBags()
+        var moved = false
+        historyStore.update(id) { row ->
+            out = ShotAndBags()
+            moved = false
+            val next = change(row) ?: return@update row
+            if (row.bean?.beanId == next.bean?.beanId && row.doseG == next.doseG) return@update next
+            // On history.db the row moves its bags as it lands (X70). One that hasn't landed is still new;
+            // an old mirror copy, told from the row alone as below, moves none, and is marked as the
+            // copy it is, so a later edit moves none either, wherever it is made.
+            if (historyStore.holdsBags) {
+                val copy = remote && !row.isBrewLog && row.bagDebitG == null && row.debitNow == null
+                return@update next.copy(mirrorCopy = next.mirrorCopy || copy, debitNow = row.debitNow ?: coffee.crema.history.DebitNow(coffee.crema.history.DebitNow.EDIT))
+            }
+            var bagDebit = row.bagDebitG
+            editRows({ rows ->
+                // The flags describe the row, not the device (REVIEW-521 M1): a row a
+                // remote recorded itself (a logged brew, a shot from when it held the
+                // machine) moves as on any device. Only a row with no recorded take at
+                // all is guessed to be an old mirror copy (review 3).
+                val bags = shotBags(rows.beans, row, next, legacyMirrorRow = remote && !row.isBrewLog && row.bagDebitG == null)
+                out = ShotAndBags(refused = bags == null, emptied = bags?.emptied)
+                moved = !bags?.sets.isNullOrEmpty()
+                if (bags != null) bagDebit = bags.bagDebit
+                rows.setting(bags?.sets.orEmpty(), nowMs)
+            }, { it })
+            if (out.refused) row else next.copy(bagDebitG = bagDebit)
+        } ?: return null
+        if (moved) persistLibrary()
+        if (out.refused) appendLog("Changing the shot failed: the bag move was refused")
+        return out
     }
 
     /** What the history edits did (tests read it): row saves, PATCHes scheduled and sent, Decent re-sends. */
@@ -5355,22 +6042,14 @@ class LibraryController(
      * the UI. Each step's state is thread-safe (the store's lock, the UI
      * store's atomic updates).
      *
-     * The bags follow the row's recorded take (`bagDebitG`), never a weight
-     * difference: a new bag is the core's `shot_bag_move` with the dose the
-     * row has (the old bag gets back what the row took, the new bag gives what
-     * a recorded shot would), then a new dose is the core's
-     * `resettleRemaining` on the bag the shot now names. A replay, a mirror
-     * copy of the hub's shot, or an older row a remote can't tell from one
-     * (no recorded `bagDebitG` at all; a recorded 0 is a recorded take,
-     * review 3) moves no bag, old or new, whatever it records (review 7). On
-     * a remote the edit stays on this device's copy: no shot edit goes over
-     * the relay. The bag-empty prompt reads the new bag's final balance,
-     * once (review 12).
+     * The bags follow by [shotBags]' rule. On a remote the edit stays on this
+     * device's copy: no shot edit goes over the relay. The bag-empty prompt
+     * reads the new bag's final balance, once (review 12).
      *
      * Tags go on as a net change ([ShotEditDraft.applyTo]) and are marked once
      * with it (#626, #942), so the website's own tag edits stay.
      */
-    fun saveShotEdits(id: String, draft: coffee.crema.history.ShotEditDraft, nowMs: Long = System.currentTimeMillis()): coffee.crema.history.ShotSaveResult {
+    suspend fun saveShotEdits(id: String, draft: coffee.crema.history.ShotEditDraft, nowMs: Long = System.currentTimeMillis()): coffee.crema.history.ShotSaveResult {
         shotEditCounts.saveThread = Thread.currentThread().name.substringBefore(" @")
         val unchanged = coffee.crema.history.ShotSaveResult.Unchanged
         val refusal = coffee.crema.history.ShotSaveResult.Refused
@@ -5388,131 +6067,76 @@ class LibraryController(
         }
         val target = draft.applyTo(shot, freshBean)
         if (target == shot) return unchanged
+        // A recipe shot's recorded facts (its bag, dose, yield, time, grinder) stay as the
+        // capture wrote them (#1034): a Save that changes one is refused whole.
+        if (historyStore.isRecipeRow(id) && !historyStore.nativeEditable(shot, target)) {
+            appendLog("Saving the shot's edits refused: a recipe shot's recorded facts can't be edited")
+            notify("A recipe shot's bag, dose and other recorded facts can't be edited")
+            return refusal
+        }
         if (shot.isManualLog && target.completedAtMs != shot.completedAtMs &&
             brewDateError(target.completedAtMs, nowMs) != null
         ) return refusal
+        // A bag's weight can't change while a recipe entry waits to be written (it may debit
+        // the same bag): wait for it, or say so and keep the draft.
+        if ((target.bean?.beanId != shot.bean?.beanId || target.doseG != shot.doseG) && !awaitBagsWritable()) {
+            notify(RECIPE_STILL_SAVING)
+            return refusal
+        }
         val effects = coffee.crema.history.ShotEditEffects.between(shot, target)
         val decent = coffee.crema.history.decentResend(shot, target)
         // The marks before the row changes (saveMarkedEdit), once each.
         var marked = (effects.annotations || effects.barista) &&
             markForVisualizer(id, annotations = effects.annotations, barista = effects.barista)
         if (effects.tags && shot.visualizerId != null && visualizer.markTagEdited(id, shot.tags, target.tags)) marked = true
-        var bagsMoved = false
-        var emptied: coffee.crema.core.Bean? = null
-        var refused = false
         var conflict: ShotRow? = null
-        // The row as the store holds it now, and its bags' change worked out
-        // from it, in one step: the deltas land on the bags as they stand (#324).
-        historyStore.update(id) { row ->
-            bagsMoved = false
-            emptied = null
-            refused = false
-            conflict = null
+        val edit = editShotAndBags(id, nowMs) { row ->
             // Changed elsewhere between the check above and now: refuse too.
-            if (draft.conflicts(row).isNotEmpty()) {
-                conflict = row
-                return@update row
-            }
-            val next = draft.applyTo(row, freshBean)
-            val beanMoves = row.bean?.beanId != next.bean?.beanId
-            val doseMoves = row.doseG != next.doseG
-            // The flags describe the row, not the device (setShotBean, REVIEW-521 M1):
-            // only a row with no recorded take at all is the legacy guess (review 3).
-            val legacyMirrorRow = s.mirror != null && !row.isBrewLog && row.bagDebitG == null
-            var bagDebit = row.bagDebitG
-            if (beanMoves || doseMoves) {
-                editBeans { beans ->
-                    // The edit can run its lambda again: from scratch each time.
-                    bagDebit = row.bagDebitG
-                    bagsMoved = false
-                    emptied = null
-                    refused = false
-                    fun held(bid: String?) = bid?.let { b -> beans.firstOrNull { it.id == b && it.deletedAt == null } }
-                    val left = HashMap<String, Float>()
-                    val oldBagId = row.bean?.beanId
-                    val newBagId = next.bean?.beanId
-                    if (beanMoves) {
-                        val plan = shotBagMove(
-                            ShotBagMoveInput(
-                                fromBagId = oldBagId,
-                                fromBag = held(oldBagId)?.weight(),
-                                toBagId = newBagId,
-                                toBag = held(newBagId)?.weight(),
-                                bagDebit = row.bagDebitG,
-                                // The dose the row took with; a new one re-settles below.
-                                doseG = row.doseG,
-                                remote = false,
-                                replay = row.replay,
-                                mirrorCopy = row.mirrorCopy,
-                                mirrorRow = legacyMirrorRow,
-                            ),
-                        )
-                        if (plan == null) {
-                            refused = true
-                            return@editBeans beans
-                        }
-                        if (plan.moves) {
-                            oldBagId?.let { b -> plan.fromRemaining?.let { left[b] = it } }
-                            newBagId?.let { b -> plan.toRemaining?.let { left[b] = it } }
-                            bagDebit = plan.bagDebit
-                        }
-                    }
-                    val movesBag = !row.replay && !row.mirrorCopy && !legacyMirrorRow
-                    if (doseMoves && movesBag) {
-                        held(newBagId)?.let { bag ->
-                            val rem = left[bag.id] ?: bag.remaining ?: 0f
-                            val size = bag.bagSize ?: 0f
-                            val old = row.doseG ?: 0f
-                            val new = next.doseG ?: 0f
-                            val taken = bagDebit
-                            bagDebit = resettledBagDebit(rem, size, taken, old, new)
-                            resettleRemaining(rem, size, taken, old, new)?.let { left[bag.id] = it }
-                        }
-                    }
-                    // The prompt reads where the new bag ends up, once: a move
-                    // that empties it but a smaller dose that leaves grams is
-                    // no empty bag, and a dose alone that empties it is one.
-                    emptied = held(newBagId)?.takeIf { bag -> left[bag.id] == 0f && (bag.remaining ?: 0f) > 0f }
-                    bagsMoved = left.isNotEmpty()
-                    if (left.isEmpty()) beans
-                    else beans.mapped { b -> left[b.id]?.takeIf { b.deletedAt == null }?.let { b.copy(remaining = it, updatedAt = nowMs) } ?: b }
-                }
-            }
-            if (refused) row else next.copy(bagDebitG = bagDebit)
+            conflict = row.takeIf { draft.conflicts(it).isNotEmpty() }
+            if (conflict == null) draft.applyTo(row, freshBean) else null
         } ?: return unchanged
         conflict?.let { row ->
             return coffee.crema.history.ShotSaveResult.Conflict(draft.conflicts(row), row)
         }
-        if (refused) {
-            appendLog("Saving the shot's edits failed: the bag move was refused")
-            return refusal
-        }
-        if (bagsMoved) persistLibrary()
+        if (edit.refused) return refusal
         saveMarkedEdit(marked)
         if (effects.patch) schedulePatchEdited(id)
         if (decent) resendDecent(id)
-        emptied?.let(::onBagEmptied)
+        edit.emptied?.let(::onBagEmptied)
         return coffee.crema.history.ShotSaveResult.Saved
     }
 
-    /** Test-enabled native annotation route: no staged flat row or side file,
-     * projection only after the authoritative raw patch succeeds. */
-    private fun editNativeIfEnabled(id: String, transform: (ShotRow) -> ShotRow, after: () -> Unit = {}): Boolean {
-        if (!recipeRouteOpen || !historyStore.isNativeCaptureRow(id)) return false
-        uiStore.requireLibraryWritable()
-        recipeWorkForTest = scope.launch {
-            runCatching { historyStore.editNativeMetadata(id, transform) }
-                .onSuccess { if (it != null) after() }
-                .onFailure { appendLog("Native shot edit blocked: ${it.message}") }
-        }
+    /** Until no recipe entry waits, for at most [BAGS_WAIT_MS]: whether the bags can change now. */
+    private suspend fun awaitBagsWritable(): Boolean {
+        kotlinx.coroutines.withTimeoutOrNull(BAGS_WAIT_MS) { historyStore.awaitNoRecipeBacklog() }
+        return !historyStore.recipeBacklog()
+    }
+
+    /** Whether a bag's weight can't change now, and so neither does its shot: said when so. */
+    private fun bagsHeld(): Boolean = historyStore.recipeBacklog().also { if (it) notify(RECIPE_STILL_SAVING) }
+
+    /** A recipe-captured row's annotation edit (#1034), in memory at once and
+     * written as any edit is: a recipe entry still to be written holds it
+     * back, never drops it ([HistoryStore.rowsRefusal]). Local only but for
+     * [after]. False for any other row. */
+    private fun editRecipeRow(id: String, transform: (ShotRow) -> ShotRow, after: () -> Unit = {}): Boolean {
+        if (!historyStore.isRecipeRow(id)) return false
+        if (historyStore.update(id, transform) == null) return true
+        after()
+        recipeWorkForTest = scope.launch { persistHistory() }
         return true
     }
 
     /** Apply a user rating / tasting-notes edit to a logged shot. Persisted.
      *  An already-uploaded shot mirrors the edit to Visualizer (soft). */
     fun updateShot(id: String, rating: Int, notes: String) {
-        if (editNativeIfEnabled(id, { it.copy(rating = rating.coerceIn(0, 5).takeIf { r -> r > 0 }, notes = notes.ifBlank { null }) },
-                { resendDecent(id) })) return
+        // The notes the caller read go in only if they are an edit, so a quick
+        // rating never puts back notes a Save landed meanwhile (#1096 review).
+        val shown = findShot(id)?.notes
+        val newNotes = notes.ifBlank { null }
+        if (editRecipeRow(id, { row ->
+                row.copy(rating = rating.coerceIn(0, 5).takeIf { r -> r > 0 }, notes = if (newNotes != shown) newNotes else row.notes)
+            }, { resendDecent(id) })) return
         val marked = markForVisualizer(id, annotations = true)
         historyStore.update(id) { it.copy(rating = rating.coerceIn(0, 5).takeIf { r -> r > 0 }, notes = notes.ifBlank { null }) }
         saveMarkedEdit(marked)
@@ -5527,7 +6151,7 @@ class LibraryController(
      * would be a no-op round trip.
      */
     fun setShotNextPlan(id: String, nextPlan: String) {
-        if (editNativeIfEnabled(id, { it.copy(nextPlan = nextPlan.ifBlank { null }) })) return
+        if (editRecipeRow(id, { it.copy(nextPlan = nextPlan.ifBlank { null }) })) return
         historyStore.update(id) { it.copy(nextPlan = nextPlan.ifBlank { null }) } ?: return
         saveHistory()
     }
@@ -5538,7 +6162,7 @@ class LibraryController(
      * so nothing goes to Visualizer.
      */
     fun setShotPinned(id: String, pinned: Boolean) {
-        if (editNativeIfEnabled(id, { it.copy(pinned = pinned) })) return
+        if (editRecipeRow(id, { it.copy(pinned = pinned) })) return
         historyStore.update(id) { it.copy(pinned = pinned) }
         saveHistory()
     }
@@ -5688,73 +6312,23 @@ class LibraryController(
      * the physical pull, not the attribution.
      */
     fun setShotBean(id: String, beanId: String?) {
-        if (!historyStore.ordinaryRowsWritable(listOf(id))) return
+        // A recipe shot's bag is a recorded fact (#1034).
+        if (historyStore.isRecipeRow(id)) return
         val s = uiState()
         val shot = findShot(id) ?: return
         val oldBeanId = shot.bean?.beanId
         if (oldBeanId == beanId) return // same attribution — nothing to do
+        if (bagsHeld()) return
         val bean = beanId?.let { bid -> s.beans.firstOrNull { it.id == bid } }
         val roasterName = bean?.roasterId?.let { rid -> s.roasters.firstOrNull { it.id == rid }?.name }
         // The core's snapshot (REVIEW-FINAL S2, N6): the bag's notes, never
         // its legacy grind and grinder.
         val beanSnapshot = bean?.let { shotBeanSnapshot(it, roasterName) }
-        // Move the bag debit with the attribution (core `shot_bag_move`, review
-        // MF1): the old bag gets back only what the row took, and the new bag
-        // is debited only where a recorded shot would be (not on a remote, not
-        // for a replay), with the row recording what it took. Read from what
-        // the bags hold now. Web's moveShotBag is the same rule.
-        val toBagId = bean?.id
-        // The flags describe the row, not the device (REVIEW-521 M1). The hub's
-        // watched-shot copies carry the mirror-copy mark (#488 follow-up 51) and
-        // move nothing. For an older row without it, the guess below counts in
-        // the core only when the row records no debit (null, from before
-        // `shot_debit`). A row this device recorded (a logged brew, a shot from
-        // when it held the machine) moves as on any device: credit the old bag,
-        // debit the new.
-        val mirrorRow = s.mirror != null && !shot.isBrewLog && shot.bagDebitG == null
-        val now = System.currentTimeMillis()
-        var planned: ShotBagMove? = null
-        editBeans { rows ->
-            fun held(bid: String?) = bid?.let { b -> rows.firstOrNull { it.id == b && it.deletedAt == null } }
-            val plan = shotBagMove(
-                ShotBagMoveInput(
-                    fromBagId = oldBeanId,
-                    fromBag = held(oldBeanId)?.weight(),
-                    toBagId = toBagId,
-                    toBag = held(toBagId)?.weight(),
-                    bagDebit = shot.bagDebitG,
-                    doseG = shot.doseG,
-                    // Deprecated in the core (read as `mirrorRow`).
-                    remote = false,
-                    replay = shot.replay,
-                    mirrorCopy = shot.mirrorCopy,
-                    // Legacy only: before `shot_debit` this shell wrote null on a
-                    // remote's mirror rows, and they took nothing (REVIEW-518
-                    // follow-up 1).
-                    mirrorRow = mirrorRow,
-                ),
-            )
-            planned = plan
-            if (plan == null || (plan.fromRemaining == null && plan.toRemaining == null)) {
-                rows
-            } else {
-                rows.mapped { row ->
-                    val left = when (row.id) {
-                        oldBeanId -> plan.fromRemaining
-                        toBagId -> plan.toRemaining
-                        else -> null
-                    }
-                    if (left == null || row.deletedAt != null) row else row.copy(remaining = left, updatedAt = now)
-                }
-            }
-        }
-        val plan = planned ?: return appendLog("Moving the shot to another bag failed")
-        if (!plan.moves) return
-        if (plan.fromRemaining != null || plan.toRemaining != null) persistLibrary()
-        if (plan.toEmptied) bean?.let(::onBagEmptied)
-        val bagDebit = plan.bagDebit
+        // The bag debit moves with the attribution. The mark goes before the row changes.
         val marked = markForVisualizer(id, annotations = true)
-        historyStore.update(id) { it.copy(bean = beanSnapshot, bagDebitG = bagDebit) }
+        val edit = editShotAndBags(id, System.currentTimeMillis()) { it.copy(bean = beanSnapshot) } ?: return
+        if (edit.refused) return
+        edit.emptied?.let(::onBagEmptied)
         saveMarkedEdit(marked)
         schedulePatchEdited(id)
         resendDecent(id)
@@ -5809,16 +6383,18 @@ class LibraryController(
 
     /** Undo an aborted-shot discard: persist the held shot after all. */
     fun undoDiscardShot() {
-        if (recipeRouteOpen && (recipeFifo.canKeepDiscard || recipeFifo.keepPending)) {
-            if (uiStore.recipeCutInFlight) return
+        if (recipeRouteOpen && recipeFifoDelegate.isInitialized() && recipeFifo.canKeepDiscard) {
+            if (recipeCutRunning) return
             recipeWorkForTest = scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 val now = System.currentTimeMillis()
-                runCatching { recipeCut(preflight = {
-                    check(pendingRecipeTransition == null && !recipeTransitionUncertain && pendingRecipeArm == null)
-                }) { cut, recovered ->
-                    recipeFifo.keepDiscard(cut, recovered, android.os.SystemClock.elapsedRealtime(), now)
+                runCatching { recipeCut { cut ->
+                    // Refused while anything waits; else stored, and written now.
+                    recipeFifo.keepDiscard(cut, android.os.SystemClock.elapsedRealtime(), now).also {
+                        recipeFifo.deliver(cut, recipePresentation::add, ::unownedDelivery)
+                    }
                 } }.onSuccess { result ->
-                    val id = result.ordinaryId ?: (result.receipt?.item?.capture?.get("rows") as? JsonArray)
+                    // A set-aside keep (#1187) keeps its shot as a plain row with the same id.
+                    val id = result.ordinaryId ?: (result.capture?.get("rows") as? JsonArray)
                         ?.firstOrNull()?.jsonObject?.get("row_json")?.jsonPrimitive?.content
                         ?.let { json.parseToJsonElement(it).jsonObject.getValue("id").jsonPrimitive.content }
                     val row = id?.let(::findShot)
@@ -5827,7 +6403,15 @@ class LibraryController(
                             lastShot = LastShot(row.durationMs, row.yieldG, row.peakPressure, row.peakTemp, row.completedAtMs, row.id)) }
                         kept(row, shotEffects(ShotDisposition.Record, recordedHere = true, replay = false))
                     }
-                }.onFailure { appendLog("Recipe Keep blocked: ${it.message}") }
+                }.onFailure {
+                    appendLog("Recipe Keep blocked: ${it.message}")
+                    // Something is still being saved: Undo stays, to try again (X66 item 4).
+                    val saving = coffee.crema.core.recipeStillSaving()
+                    if (it.message?.contains(saving) == true) notify(saving)
+                    // Kept by the core already: its shot is written with what waits.
+                    if (!recipeFifo.canKeepDiscard) updateUi { s -> s.copy(discardToastMessage = null) }
+                }
+                signalRecipeDrain()
             }
             return
         }
@@ -5858,8 +6442,8 @@ class LibraryController(
 
     /** The discard snackbar timed out / was dismissed — drop the held shot. */
     fun consumeDiscardToast() {
-        if (recipeRouteOpen && recipeFifoDelegate.isInitialized()) synchronized(recipeRouteLock) {
-            if (uiStore.recipeCutInFlight) expireRecipeDiscard = true else recipeFifo.expireDiscard()
+        if (recipeRouteOpen && recipeFifoDelegate.isInitialized()) fifoThenRoute {
+            if (recipeCutRunning) expireRecipeDiscard = true else recipeFifo.expireDiscard()
         }
         discardedShot = null
         updateUi { it.copy(discardToastMessage = null) }
@@ -6052,6 +6636,12 @@ internal fun rpmEditGrind(shot: coffee.crema.history.ShotMeta, rpm: Int?): coffe
 internal fun rpmEditBean(bean: coffee.crema.core.ShotBean?, edit: coffee.crema.core.RpmEditGrind): coffee.crema.core.ShotBean? =
     if (edit.clearBeanGrind) bean?.copy(grinderSetting = null) else bean
 
+/** The library's erase calls ([LibraryController.eraseStored]), in [Eraser] order. */
+internal val LIBRARY_ERASERS: List<Eraser> = listOf(
+    Eraser.RECIPE_CAPTURES, Eraser.BEAN_LIBRARY, Eraser.SHOT_HISTORY, Eraser.CUSTOM_PROFILES, Eraser.PINNED_PROFILES,
+    Eraser.HIDDEN_PROFILES, Eraser.DELETED_SHOTS, Eraser.PROFILE_USE, Eraser.BEAN_PHOTOS, Eraser.SHOT_DIAG, Eraser.SHOT_CAPTURES,
+)
+
 /** The speed a shot keeps when its grind is edited to [grind] (core
  *  `grind_edit_rpm`, web's `grindEditSpeed`): one typed in the grind
  *  ("15 1300rpm") wins, else the one it had (review #555 M1). */
@@ -6082,3 +6672,12 @@ internal fun uniqueName(name: String, taken: MutableSet<String>): String {
     return candidate
 }
 
+/** A shot's new bag or dose can't be set while a recipe entry waits to be written. */
+internal const val RECIPE_STILL_SAVING = "A recipe shot is still being saved. Try again in a moment."
+
+/** How long a Save that moves a bag's weight waits for the recipe entries ahead of it. */
+private const val BAGS_WAIT_MS = 10_000L
+
+/** When the recipe consumer tries again after a round that failed, the last
+ *  one over and over (the core's `profile_sync::RETRY_DELAYS`). */
+internal val RECIPE_RETRY_DELAYS_MS = listOf(3_000L, 10_000L, 30_000L)

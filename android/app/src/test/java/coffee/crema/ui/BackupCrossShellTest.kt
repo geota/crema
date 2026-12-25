@@ -130,6 +130,21 @@ class BackupCrossShellTest {
         File(fixtures, "android-backup.crema.jsonl").writeText(jsonl)
     }
 
+    /** GW2 review: a bag's grinder settings keep a newer Crema's keys
+     *  through an Android restore and the next backup, as the core does. */
+    @Test
+    fun `grinder settings keep unknown keys through a restore`() {
+        val bean = parseBackupBytes(fixture("web-backup.crema.jsonl").toByteArray(), json, 0L).beans.single()
+        val settings = """{"preset":{"index":2,"uid":"u-1","name":"Espresso"},"grindRpm":1200,"burrTemp":31}"""
+        val grinds = """[{"grinderId":"grinder:placeholder","grinderName":"Placeholder Grinder","grind":"4","starred":true,"settings":$settings}]"""
+        val row = JsonObject(json.encodeToJsonElement(Bean.serializer(), bean).jsonObject + ("grinds" to json.parseToJsonElement(grinds)))
+        val restored = json.decodeFromJsonElement(Bean.serializer(), row)
+        val again = json.encodeToJsonElement(Bean.serializer(), restored).jsonObject
+        val kept = (again["grinds"] as kotlinx.serialization.json.JsonArray).single().jsonObject["settings"]!!.jsonObject
+        assertEquals(JsonPrimitive(31), kept["burrTemp"], "a newer Crema's key: $kept")
+        assertEquals(json.parseToJsonElement(settings), kept)
+    }
+
     @Test
     fun `a web backup restores on Android`() {
         val parsed = parseBackupBytes(fixture("web-backup.crema.jsonl").toByteArray(), json, 0L)

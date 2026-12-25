@@ -7,16 +7,25 @@
 	 *
 	 * - Left column: the run clock, then the steps (glyph, label, the core's
 	 *   key numbers, status), the current one highlighted.
+	 * - On a phone the steps come last, under the step card: a long list would
+	 *   push the card's words off the screen.
 	 * - Tiles: Weight / Flow against the step's target, then the current step:
 	 *   its prep and body lines, its clock (the time left on a countdown) and
 	 *   progress, and the actions the core allows on it. Its label and numbers
 	 *   are its highlighted row, so the card doesn't repeat them.
 	 * - The big clock is the run's elapsed time; the card's is the step's.
-	 * - No chart area: the page takes its content's height until this path
-	 *   has a live series to draw.
+	 * - While its shot runs Brew shows the espresso page instead (#856, X56);
+	 *   after it, `chart` is that shot's curve, under the step card.
 	 * - Before the run moves (no run, or armed): one card, the recipe and its
 	 *   steps, nothing else (Android's ready card, #1060): no clock at 0:00, no
 	 *   second card saying the same.
+	 * - A recipe that weighs on the dose scale (#877): the ready card shows that
+	 *   scale's live weight and a Tare button (Crema never tares it by itself),
+	 *   the tile its weight and flow, and the step card the core's note when it
+	 *   drops or comes back.
+	 * - A Steam step (#856): the milk to pour, the time set for it, then the
+	 *   steam itself; the minute after it, the wand and Top up 5 s wait under
+	 *   the next step or on the Done card. The weight tile is the jug's milk.
 	 * - A finished run's Done card in place of the runner: its recipe, total
 	 *   time, step lines, the History row's rating and Notes in History, with
 	 *   a close button. The next cup the core arms under it isn't shown; the
@@ -24,11 +33,18 @@
 	 *
 	 * The foot (Start / Pause / End) stays in `BrewDashboard`.
 	 */
+	import type { Snippet } from 'svelte';
 	import XIcon from 'phosphor-svelte/lib/XIcon';
 	import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimpleIcon';
-	import { ClockCounts, RunActionKind, RunPhase, StepKindName, StepStatus, type StepView } from '#lib/core/crema-core.js';
+	import CheckIcon from 'phosphor-svelte/lib/CheckIcon';
+	import HouseIcon from 'phosphor-svelte/lib/HouseIcon';
+	import ScalesIcon from 'phosphor-svelte/lib/ScalesIcon';
+	import WarningIcon from 'phosphor-svelte/lib/WarningIcon';
+	import { ClockCounts, DeviceRole, RunActionKind, RunPhase, RunScaleNoteKind, StepKindName, type SteamRunView, type StepView } from '#lib/core/crema-core.js';
 	import type { DocRecipe } from '#lib/brew/recipes.svelte.js';
-	import { previewSteps, type RecipeRun } from '#lib/brew/recipe-run.svelte.js';
+	import { previewSteps, recipeWeighsOn, type FootPress, type RecipeRun } from '#lib/brew/recipe-run.svelte.js';
+	import { armedOver, canUndoHubRecipe, undoHubRecipe } from '#lib/brew/hub-recipe.svelte.js';
+	import { runWeighsOn } from '#lib/brew/recipe-scale.js';
 	import { methodLabel } from '#lib/brew/methods.js';
 	import type { ShotRow } from '#lib/history/model.js';
 	import StarRating from '#lib/components/common/StarRating.svelte';
@@ -36,7 +52,15 @@
 	import { convertWeight, getSettingsStore } from '#lib/settings/index.js';
 	import ExtractionTimer from '../ExtractionTimer.svelte';
 	import ChannelReadout from '../ChannelReadout.svelte';
-	import ManualSteps, { type StepRow } from './ManualSteps.svelte';
+	import ManualSteps from './ManualSteps.svelte';
+	import { currentRow, stepRows } from './step-rows.js';
+	import SteamAfter from '#lib/components/steam/SteamAfter.svelte';
+	import SteamRunCard from '#lib/components/steam/SteamRunCard.svelte';
+	import SteamStepCard from '#lib/components/steam/SteamStepCard.svelte';
+	import type { VesselReadout } from '#lib/scale/vessel.js';
+	import { stepCard, stepMilkG } from '#lib/steam/copy.js';
+	import { jugName } from '#lib/steam/jug.js';
+	import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
 
 	let {
 		run,
@@ -48,7 +72,11 @@
 		weightG,
 		flowGs,
 		onTare,
-		tareFlash = false
+		tareFlash = false,
+		dose = null,
+		steam = null,
+		phone = false,
+		chart
 	}: {
 		run: RecipeRun;
 		/** Brew's selected recipe: the ready card's, before a run of it is armed. */
@@ -58,20 +86,73 @@
 		onRate?: (id: string, rating: number) => void;
 		/** Open the row in History, for its notes. */
 		onNotes?: (id: string) => void;
+		/** The brew scale: whether it is connected, and what it reads. */
 		connected: boolean;
-		/** Live net weight, grams, from the scale the recipe weighs on. */
 		weightG: number | null;
 		flowGs: number | null;
 		onTare?: () => void;
 		tareFlash?: boolean;
+		/** The dose scale, for a recipe that weighs on it. */
+		dose?: { connected: boolean; weightG: number | null; flowGs: number | null; onTare: () => void } | null;
+		/** Brew's side of a Steam step. */
+		steam?: {
+			/** The steam running now, and for how long. */
+			run: SteamRunView | null;
+			elapsedSec: number;
+			/** Nothing flows: the DE1 could steam again (Brew's steam card shows then). */
+			rest: boolean;
+			/** The steam heater while it is still warming, °C. */
+			heater: { c: number; targetC: number } | null;
+			/** This DE1 starts steam only at its group head. */
+			groupHead: boolean;
+			/** The milk is on the dose scale, so the tile is that scale's. */
+			onDose: boolean;
+			/** The jug on that scale, as Brew's weight tile reads it. */
+			vessel: VesselReadout | null;
+			onStart: () => void;
+			onStop: () => void;
+		} | null;
+		/** One column: the step's card comes before the list, as on Android's phone. */
+		phone?: boolean;
+		/** The curve of the shot this run has made. */
+		chart?: Snippet;
 	} = $props();
 
 	const prefs = $derived(getSettingsStore().current);
 	const view = $derived(run.view);
 	const current = $derived(run.current);
-	const weightM = $derived(convertWeight(connected ? weightG : null, prefs.weightUnit));
-	const targetM = $derived(convertWeight(current?.target?.g ?? null, prefs.weightUnit));
-	const flowVal = $derived(connected && flowGs != null && Number.isFinite(flowGs) ? flowGs.toFixed(1) : '—');
+	/** The current step, when it is a Steam step. */
+	const steamDetail = $derived(run.live && current?.detail?.type === 'steam' ? current.detail.content : null);
+	/** The run weighs on the dose scale: the tile is that scale's. */
+	const runOnDose = $derived(runWeighsOn(view) === DeviceRole.DoseScale);
+	const doseG = $derived(dose?.connected && dose.weightG != null ? Math.max(0, dose.weightG) : null);
+	const doseM = $derived(convertWeight(doseG, prefs.weightUnit));
+	/** The scale the tile shows: on a Steam step the one the milk is on. */
+	const tileOnDose = $derived(steamDetail && steam ? steam.onDose : runOnDose);
+	const weightM = $derived(tileOnDose ? doseM : convertWeight(connected ? weightG : null, prefs.weightUnit));
+	const steamMilk = getSteamMilkStore();
+	/** The Steam step in this cup: what was set for it, and its time. */
+	const steamStep = $derived(steamDetail && steamMilk.view?.step?.stepId === current?.id ? (steamMilk.view?.step ?? null) : null);
+	/** The milk it asks for in this cup, grams. */
+	const askedG = $derived(steamDetail && steamStep ? stepMilkG(steamStep, steamDetail) : steamDetail?.milkG);
+	const targetM = $derived(convertWeight(current?.target?.g ?? askedG ?? null, prefs.weightUnit));
+	const steamCard = $derived.by(() => {
+		if (!steamDetail || !steamStep) return null;
+		const step = steamStep;
+		return stepCard(step, steamDetail, {
+			jug: jugName(step.containerId ?? steamDetail.vesselId),
+			scale: connected || dose?.connected === true,
+			fromMilk: prefs.steamFromMilk,
+			heater: steam?.heater ?? null,
+			flowMlS: steamMilk.view?.flowMlS,
+			weight: prefs.weightUnit,
+			temp: prefs.tempUnit
+		});
+	});
+	/** The weight tile on a Steam step: the milk in the jug, against the step's. */
+	const jugTile = $derived(steamDetail ? (steam?.vessel ?? null) : null);
+	const liveFlow = $derived(tileOnDose ? (dose?.connected ? dose.flowGs : null) : connected ? flowGs : null);
+	const flowVal = $derived(liveFlow != null && Number.isFinite(liveFlow) ? liveFlow.toFixed(1) : '—');
 
 	/** The run that just finished, in place of the runner. */
 	const finished = $derived(run.finished);
@@ -87,7 +168,10 @@
 		const k = view?.steps?.[0]?.kind;
 		return k === StepKindName.Bloom || k === StepKindName.Pour;
 	});
-	const readySteps = $derived<StepView[]>(armedHere ? (view?.steps ?? []) : recipe ? previewSteps(recipe.id) : []);
+	/** The ready card's recipe weighs on the dose scale: only Start starts it, armed or not. */
+	const readyOnDose = $derived((recipe ? recipeWeighsOn(recipe.id) : runWeighsOn(view)) === DeviceRole.DoseScale);
+	const ready = $derived(armedHere ? view : recipe ? run.ready(recipe.id) : null);
+	const readySteps = $derived<StepView[]>(ready?.steps ?? (recipe ? previewSteps(recipe.id) : []));
 	const readyName = $derived(recipe?.name ?? view?.recipeName ?? 'Recipe');
 	// A recipe of mixed steps has no method: no label, never "Steps".
 	const readyMethod = $derived(recipe?.method ? methodLabel(recipe.method) : null);
@@ -113,37 +197,37 @@
 	function mss(s: number): string {
 		return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 	}
+	/** The core's word on the run's scale: lost, back, or back with another zero (#877). */
+	const scaleNote = $derived(view?.scaleNote ?? null);
+	/** While that scale's weight says nothing, neither does the step's target: only a time left is shown. */
+	const blind = $derived(scaleNote != null && scaleNote.kind !== RunScaleNoteKind.Back);
 	const stepCountsDown = $derived(view?.stepClock?.counts === ClockCounts.Down);
 
-	const STATUS_LABEL: Partial<Record<StepStatus, string>> = {
-		[StepStatus.Done]: 'Done',
-		[StepStatus.Skipped]: 'Skipped',
-		[StepStatus.Redone]: 'Redone',
-		[StepStatus.Unconfirmed]: 'Not confirmed',
-		[StepStatus.NotRun]: 'Not run'
-	};
+	/**
+	 * What the step's buttons showed at pointer-down: a pointer click acts on
+	 * that alone, as the main button (#1057). A keyboard click acts on what
+	 * the focused button shows.
+	 */
+	let pressed: FootPress | null = null;
+	function stepClick(e: MouseEvent, kind: RunActionKind): void {
+		const press = e.detail ? pressed : null;
+		pressed = null;
+		void run.act(kind, undefined, press);
+	}
 
-	/** The steps as Manual's list draws them: the core's label, key numbers and outcome. */
-	const rows = $derived<StepRow[]>(
-		(view?.steps ?? []).map((s) => ({
-			label: s.label,
-			spec: s.primary ?? '',
-			note: s.secondary ?? null,
-			tap: s.ends.holdsForTap,
-			status: STATUS_LABEL[s.status] ?? null
-		}))
-	);
-	const currentIndex = $derived(view?.steps.findIndex((s) => s.id === view.current) ?? -1);
+	const rows = $derived(stepRows(view));
+	const currentIndex = $derived(currentRow(view));
 
 	/** The current step's actions, as the core allows them. */
 	const stepActions = $derived.by(() => {
 		const a = current?.actions;
-		if (!a || !run.live) return [];
+		// A steam on its step has its own buttons.
+		if (!a || !run.live || (steamDetail && steam?.run)) return [];
 		// While the machine pours, steams or pulls, the core takes no Pause or
 		// Skip: they wait for the flow (#1057).
 		const flowing = recipeFlowRunning();
 		return [
-			run.phase === RunPhase.Running && { kind: RunActionKind.Pause, label: 'Pause', waits: flowing },
+			run.phase === RunPhase.Running && !steamDetail && { kind: RunActionKind.Pause, label: 'Pause', waits: flowing },
 			run.phase === RunPhase.Paused && { kind: RunActionKind.Resume, label: 'Resume' },
 			a.back && { kind: RunActionKind.Back, label: 'Back' },
 			a.redo && { kind: RunActionKind.Redo, label: 'Redo' },
@@ -153,6 +237,20 @@
 		].filter((x): x is { kind: RunActionKind; label: string; waits?: boolean } => !!x);
 	});
 </script>
+
+{#snippet steaming()}
+	{#if steam?.run}
+		<SteamRunCard bare run={steam.run} elapsedSec={steam.elapsedSec} unit={prefs.weightUnit} onSooner={steamMilk.stopSooner} onStop={steam.onStop} />
+	{/if}
+{/snippet}
+<!-- A steam off its step (a top up, the group head), and the minute after one. -->
+{#snippet steamAfter()}
+	{#if steam?.run && !steamDetail}
+		<div class="rr-after">{@render steaming()}</div>
+	{:else if steam?.rest && steamMilk.view?.topUp}
+		<div class="rr-after"><SteamAfter topUp={steamMilk.view.topUp} lastStop={steamMilk.lastStop} onTopUp={steamMilk.topUp} onStart={steam.onStart} /></div>
+	{/if}
+{/snippet}
 
 {#if !run.live}
 	<!-- The dashboard's frame (its padding), one column. -->
@@ -173,6 +271,7 @@
 				<ul class="rr-done">
 					{#each f.card.lines as line, i (i)}<li>{line}</li>{/each}
 				</ul>
+				{@render steamAfter()}
 				{#if f.card.resetLine}<p class="rr-note">{f.card.resetLine}</p>{/if}
 				{#if f.card.grindLine}<p class="rr-note">{f.card.grindLine}</p>{/if}
 				{#if doneRow}
@@ -190,7 +289,36 @@
 			<section class="rr-sheet" data-testid="recipe-run-ready">
 				{#if readyMethod}<div class="t-eyebrow rr-accent">{readyMethod}</div>{/if}
 				<h2 class="rr-title">{readyName}</h2>
-				{#if armedHere && startsOnPour}<p class="rr-note">{view?.startNote ?? 'Pour to start, or tap Start'}</p>{/if}
+				{#if readyOnDose}
+					<p class="rr-note">Tap Start when you pour</p>
+					<div class="rr-scale" data-testid="recipe-ready-dose">
+						<span class="rr-dot" class:is-on={dose?.connected} aria-hidden="true"></span>
+						{#if dose?.connected}
+							<span>Dose scale</span>
+							<span class="rr-scale-g">{doseM.value} {doseM.unit}</span>
+							<button type="button" class="rr-btn rr-scale-tare" onclick={dose.onTare}>Tare</button>
+						{:else}
+							<span class="rr-scale-off">The dose scale isn’t connected. Connect it, or start now and tap Next yourself.</span>
+						{/if}
+					</div>
+				{:else if armedHere && startsOnPour && !armedOver(view)}<p class="rr-note">{view?.startNote ?? 'Pour to start, or tap Start'}</p>{/if}
+				{#if armedHere && armedOver(view)}
+					<!-- A hub armed it (#865): where it came from, and the way back. -->
+					<p class="rr-note rr-armed" role="status" data-testid="recipe-armed-over">
+						<HouseIcon aria-hidden="true" />
+						<span>{armedOver(view)}</span>
+						{#if canUndoHubRecipe(view)}
+							<button type="button" class="rr-link" onclick={undoHubRecipe}>Undo</button>
+						{/if}
+					</p>
+				{/if}
+				{#if ready?.brewNote}
+					<!-- This cup's own dose, and what it does to the targets (designs/recipes/runner.html). -->
+					<p class="rr-brew-note" role="status" data-testid="recipe-brew-note">
+						<ScalesIcon aria-hidden="true" />
+						<span>{ready.brewNote}</span>
+					</p>
+				{/if}
 				{#if readySteps.length > 0}
 					<ol class="rr-ready-steps">
 						{#each readySteps as s (s.id)}
@@ -211,17 +339,19 @@
 <div class="crema-dash-main mb rr" data-testid="recipe-runner">
 	<div class="crema-dash-timercol">
 		<ExtractionTimer seconds={run.elapsedMs / 1000} step={caption} />
-		<ManualSteps items={rows} current={currentIndex} />
+		{#if !phone}<ManualSteps items={rows} current={currentIndex} />{/if}
 	</div>
 	<div class="crema-dash-chartcol">
 		<div class="crema-readouts mb-tiles">
 			<ChannelReadout
 				icon="scales"
-				label="WEIGHT"
-				value={weightM.value}
+				label={tileOnDose ? 'DOSE SCALE' : 'WEIGHT'}
+				value={jugTile?.number ?? weightM.value}
 				unit={weightM.unit}
 				color="var(--tel-weight)"
-				target={current?.target && run.live ? targetM.value : undefined}
+				dimmed={jugTile?.muted ?? false}
+				note={jugTile?.muted ? jugTile.line : null}
+				target={(current?.target || askedG != null) && run.live ? targetM.value : undefined}
 				secondaryLabel="FLOW"
 				secondaryValue={flowVal}
 				secondaryUnit="g/s"
@@ -237,12 +367,22 @@
 						{#if current.body}<p class="rr-body">{current.body}</p>{/if}
 						<!-- The time left on a timed step, else the step's target: never a second
 						     elapsed clock, the big clock is the run's (Android's stepFigure). -->
-						{#if stepCountsDown && run.stepClockMs != null}
+						{#if scaleNote}
+							<p class="rr-scale-note" data-kind={scaleNote.kind} data-testid="recipe-scale-note">
+								{#if scaleNote.kind === RunScaleNoteKind.Back}<CheckIcon aria-hidden="true" />{:else}<WarningIcon aria-hidden="true" />{/if}
+								<span><b>{scaleNote.title}</b>{#if scaleNote.body}{' '}{scaleNote.body}{/if}</span>
+							</p>
+						{/if}
+						{#if steamDetail && steam?.run}
+							{@render steaming()}
+						{:else if steamCard && steam}
+							<SteamStepCard card={steamCard} poured={(steamMilk.view?.milkG ?? 0) / (askedG || 1)} groupHead={steam.groupHead} onCalibrate={steamMilk.openSheet} />
+						{:else if stepCountsDown && run.stepClockMs != null}
 							<div class="rr-clock">{countdown(run.stepClockMs)} <span class="rr-clock-unit">left</span></div>
-						{:else if current.primary}
+						{:else if current.primary && !blind}
 							<div class="rr-clock">{current.primary}</div>
 						{/if}
-						{#if current.progress != null}
+						{#if current.progress != null && (!blind || stepCountsDown)}
 							<div class="rr-progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(current.progress * 100)}>
 								<span style="width:{Math.min(100, Math.max(0, current.progress * 100))}%"></span>
 							</div>
@@ -250,17 +390,20 @@
 						{#if stepActions.length > 0}
 							<div class="rr-actions">
 								{#each stepActions as a (a.kind)}
-									<button type="button" class="rr-btn" disabled={run.busy || a.waits} onclick={() => void run.act(a.kind)}>{a.label}</button>
+									<button type="button" class="rr-btn" disabled={run.busy || a.waits} onpointerdown={() => (pressed = run.press)} onclick={(e) => stepClick(e, a.kind)}>{a.label}</button>
 								{/each}
 							</div>
 						{/if}
+						{@render steamAfter()}
 					{/if}
 				</div>
 			</div>
 		</div>
+		{@render chart?.()}
 		{#if run.stopped}
 			<p class="rr-stopped" role="alert">The recipe is waiting to be saved. Reload to finish it.</p>
 		{/if}
+		{#if phone}<ManualSteps items={rows} current={currentIndex} follow={false} />{/if}
 	</div>
 </div>
 {/if}
@@ -291,6 +434,11 @@
 		border-radius: var(--radius-md);
 		background: rgba(var(--tint-rgb), 0.04);
 		font-family: var(--font-sans);
+	}
+	.rr-after {
+		margin: 8px 0;
+		padding-top: 10px;
+		border-top: 1px solid rgba(var(--tint-rgb), 0.1);
 	}
 	.rr-clock {
 		font-family: var(--font-mono);
@@ -395,6 +543,74 @@
 	}
 	.rr-body {
 		color: var(--fg-2);
+	}
+	.rr-scale {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		min-height: 32px;
+		font-size: 14px;
+		color: var(--fg-1);
+	}
+	.rr-dot {
+		flex: none;
+		width: 8px;
+		height: 8px;
+		border-radius: 50%;
+		background: var(--warning);
+	}
+	.rr-dot.is-on {
+		background: var(--success);
+	}
+	.rr-scale-g {
+		font-family: var(--font-mono);
+		font-size: 16px;
+		font-variant-numeric: tabular-nums;
+		color: var(--tel-weight);
+	}
+	.rr-scale-tare {
+		margin-left: auto;
+	}
+	.rr-scale-off {
+		color: var(--warning);
+	}
+	.rr-scale-note {
+		margin: 0;
+		display: flex;
+		gap: 8px;
+		font-size: 14px;
+		color: var(--fg-1);
+	}
+	.rr-scale-note :global(svg) {
+		flex: none;
+		margin-top: 2px;
+		font-size: 18px;
+		color: var(--warning);
+	}
+	.rr-scale-note[data-kind='back'] :global(svg) {
+		color: var(--success);
+	}
+	.rr-armed {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+	}
+	.rr-brew-note {
+		margin: 0;
+		display: flex;
+		gap: 10px;
+		padding: 10px 12px;
+		border-radius: 12px;
+		background: rgba(var(--warning-rgb), 0.1);
+		font-size: 13px;
+		line-height: 1.45;
+		color: var(--fg-2);
+	}
+	.rr-brew-note :global(svg) {
+		flex: none;
+		margin-top: 1px;
+		font-size: 16px;
+		color: var(--warning);
 	}
 	.rr-progress {
 		height: 4px;

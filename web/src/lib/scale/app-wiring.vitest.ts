@@ -1,14 +1,14 @@
 /**
  * The app's handling of the core's scale-button events (#672): a
  * `ScaleButtonAction` logs, pills (with the model the scale identified as)
- * and pulses; `ScaleButtonNextStep` runs the guided brew's skip; a
+ * and pulses; a
  * `ScaleButtonPressed` lights its row and re-reads capabilities that don't
  * list buttons yet (a Decent Scale reports them after its first press).
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { initTestWasm } from '#lib/testing/test-init.js';
 import { getSettingsStore } from '#lib/settings/index.js';
-import { ButtonAction, ButtonKind, ScaleRole, type Event as CoreEvent } from '#lib/core/crema-core.js';
+import { ButtonAction, ButtonKind, ScaleRole, type ButtonRefusal, type Event as CoreEvent } from '#lib/core/crema-core.js';
 import { getScaleButtonFeedback } from './button-feedback.svelte.js';
 
 beforeAll(async () => {
@@ -26,11 +26,6 @@ async function makeApp() {
 		{
 			get: (_t, key) => {
 				if (key === 'setScaleButtons') return () => undefined;
-				if (key === 'brewSessionSkip')
-					return async () => {
-						calls.push('skip');
-						return { events: [], commands: [] };
-					};
 				if (key === 'scaleCapabilities')
 					return async () => {
 						calls.push('caps');
@@ -101,10 +96,24 @@ describe('scale-button events in the app', () => {
 		expect(app.state.current.eventLog[0]?.text).toContain('Tare, done');
 	});
 
-	it('Next step runs the guided brew’s skip', async () => {
-		const { apply, calls } = await makeApp();
-		apply([{ type: 'ScaleButtonNextStep' }]);
-		await vi.waitFor(() => expect(calls).toContain('skip'));
+	it('a refused Next step says why in the refused pill, and on a running flow shows none', async () => {
+		const { apply } = await makeApp();
+		const press = (reason: ButtonRefusal, message?: string): CoreEvent => ({
+			type: 'ScaleButtonAction',
+			content: {
+				role: ScaleRole.Cup,
+				button: 2,
+				long: false,
+				action: ButtonAction.NextStep,
+				outcome: { kind: 'Refused', details: { reason } },
+				message
+			}
+		});
+		apply([press({ kind: 'StepRunning' })]);
+		expect(fb.pill).toBeNull();
+		const message = 'Press Steam on the machine, or Skip on screen';
+		apply([press({ kind: 'Step', details: { message } }, message)]);
+		expect(fb.pill).toMatchObject({ title: message, tone: 'refused' });
 	});
 
 	it('a press lights its row and re-reads capabilities without buttons', async () => {

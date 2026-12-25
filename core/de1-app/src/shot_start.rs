@@ -66,6 +66,7 @@ use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
 
 use crate::machine_requests::{Initiator, MAX_HOLD};
+use crate::profile_sync::DesiredFrom;
 use crate::{CoreOutput, CremaCore, Event, ms_to_duration};
 
 /// How long a start waits for the DE1 to hold its profile.
@@ -360,7 +361,8 @@ struct FlowEntry {
     since: Duration,
     waits: bool,
     hinted: bool,
-    /// Not a recipe's machine Start (`CremaCore::recipe_flow_request`).
+    /// Offer Try again: not for a recipe's machine Start
+    /// (`CremaCore::recipe_flow_request`), nor a top-up's steam.
     retry: bool,
 }
 
@@ -370,16 +372,35 @@ pub(crate) struct ShotStarter {
     start: Option<Start>,
     purge_at: Option<Duration>,
     flow_entry: Option<FlowEntry>,
+    /// A start dropped where no output was at hand
+    /// ([`drop_left_start`](CremaCore::drop_left_start)): its end, for the
+    /// next output ([`report_left_start`](CremaCore::report_left_start)).
+    left: Vec<Event>,
 }
 
 impl CremaCore {
     /// Start an espresso shot with `profile` and the Quick Controls overrides
-    /// `qc` — see the module docs.
+    /// `qc` — see the module docs. `profile` is the saved one, as the shell's
+    /// library has it.
     pub fn start_shot(
         &mut self,
         profile: &CremaProfile,
         qc: &CupChanges,
         now: Duration,
+    ) -> StartShotResult {
+        self.start_shot_for(profile, Some(profile), qc, now, None)
+    }
+
+    /// [`start_shot`](Self::start_shot), for the recipe step `binding` was
+    /// tapped on if it came from the runner. `saved` is the shell's saved
+    /// profile, `None` when `profile` came from the core's own state.
+    pub(crate) fn start_shot_for(
+        &mut self,
+        profile: &CremaProfile,
+        saved: Option<&CremaProfile>,
+        qc: &CupChanges,
+        now: Duration,
+        binding: Option<crate::recipe_session::StartBinding>,
     ) -> StartShotResult {
         self.invalidate_prepared_state();
         self.clock = self.clock.max(now);
@@ -397,8 +418,8 @@ impl CremaCore {
         }
         // Accepted: this start replaces any earlier one, and its binding.
         // A refused start (AlreadyStarting) leaves the pending one bound.
-        // A runner Start binds itself after this returns.
-        self.recipe_shot_binding = None;
+        self.report_left_start(&mut out);
+        self.recipe_shot_binding = binding;
         // This cup's changes go over the start's Quick Controls (#659).
         let merged = self.cup_qc_over(Some(profile), qc);
         if self.stops_on_weight(profile, &merged) && !self.scale_link().is_fresh() {
@@ -412,6 +433,7 @@ impl CremaCore {
         // tapped during an upload) would go out and then be stopped by the
         // shot's Espresso.
         self.drop_held_request();
+        self.drop_attended_wake();
         // A start is the user doing something (the idle-sleep timer).
         self.idle_sleep.note_activity();
         self.starter.start = Some(Start {
@@ -428,7 +450,13 @@ impl CremaCore {
         // A start doesn't wait for the dial's settle (`DESIGN.md` §3.10),
         // and is the user there: a profile a resume restored uploads now.
         self.profile_sync.attended();
-        let desired = self.set_desired_profile_settling(Some(profile), qc, self.clock, false);
+        let desired = self.set_desired_profile_as(
+            Some(profile),
+            qc,
+            self.clock,
+            false,
+            DesiredFrom::Pick { saved },
+        );
         out.events.extend(desired.events);
         out.commands.extend(desired.commands);
         let status = self.profile_sync_status();
@@ -574,8 +602,6 @@ impl CremaCore {
         if !self.recipe_start_still_bound(out) {
             return;
         }
-        // Dispatched: the start is the machine's now.
-        self.recipe_shot_binding = None;
         self.set_start_phase(
             Phase::Requested {
                 since: self.clock,
@@ -584,7 +610,12 @@ impl CremaCore {
             },
             out,
         );
-        let _ = self.issue_state_request(MachineState::Espresso, Initiator::Start, None, out);
+        let issued = self.issue_state_request(MachineState::Espresso, Initiator::Start, None, out);
+        if issued != Some(false) {
+            // Sent: the start is the machine's now. Held, it stays bound
+            // until the guard lets it out (`drive_held_request`).
+            self.recipe_shot_binding = None;
+        }
     }
 
     fn set_start_phase(&mut self, phase: Phase, out: &mut CoreOutput) {
@@ -602,6 +633,7 @@ impl CremaCore {
 
     /// End the pending start with `end`.
     fn end_start(&mut self, end: StartEnd, out: &mut CoreOutput) {
+        self.report_left_start(out);
         self.recipe_shot_binding = None;
         if self.starter.start.take().is_some() {
             let message = end.message();
@@ -629,7 +661,10 @@ impl CremaCore {
                 since: self.clock,
                 waits: self.start_policy().may_wait_for_press(),
                 hinted: false,
-                retry: !self.recipe_flow_request,
+                // A top-up's 5 s lapse: a later try would steam for the full
+                // time (#848).
+                retry: !(self.recipe_flow_request
+                    || (state == MachineState::Steam && self.steam_milk.timers.topping_up())),
             });
         }
     }
@@ -687,19 +722,60 @@ impl CremaCore {
     /// holds (the run or the step was replaced, or the run deactivated)
     /// is cancelled before anything is sent: false then.
     fn recipe_start_still_bound(&mut self, out: &mut CoreOutput) -> bool {
-        if self.recipe_start_binding_holds(
-            self.recipe_shot_binding.as_ref(),
-            de1_domain::MachineSession::Shot,
-        ) {
+        if self.shot_binding_holds() {
             return true;
         }
-        self.cancel_start(out);
+        self.drop_left_start();
+        self.report_left_start(out);
         false
+    }
+
+    /// The runner's shot start, if one is bound, still addresses its step.
+    pub(crate) fn shot_binding_holds(&self) -> bool {
+        self.recipe_start_binding_holds(
+            self.recipe_shot_binding.as_ref(),
+            de1_domain::MachineSession::Shot,
+        )
+    }
+
+    /// The shot's half of [`drop_left_start`](Self::drop_left_start). Nothing
+    /// is bound for a plain Start, or once Espresso went out.
+    pub(crate) fn drop_left_shot_start(&mut self) {
+        if !self.shot_binding_holds() {
+            let mut ended = CoreOutput::default();
+            self.cancel_start(&mut ended);
+            self.starter.left = ended.events;
+        }
+    }
+
+    /// Tell the shells of a start dropped since the last output. It runs
+    /// before any new start's progress, and on the tick at the latest.
+    pub(crate) fn report_left_start(&mut self, out: &mut CoreOutput) {
+        out.events.append(&mut self.starter.left);
     }
 
     /// A start is running, at any stage.
     pub(crate) fn start_running(&self) -> bool {
         self.starter.start.is_some()
+    }
+
+    /// A start waits, or went out and the DE1 hasn't begun it yet: a shot's
+    /// at any stage, any request held behind the guard, a steam, water or
+    /// flush request.
+    pub(crate) fn start_under_way(&self) -> bool {
+        self.start_running() || self.request_held() || self.starter.flow_entry.is_some()
+    }
+
+    /// What the start on its way makes, if one is
+    /// ([`start_under_way`](Self::start_under_way)). A held power request
+    /// makes nothing.
+    pub(crate) fn starting_mode(&self) -> Option<de1_domain::session::ActiveMode> {
+        if self.start_running() {
+            return Some(de1_domain::session::ActiveMode::Espresso);
+        }
+        self.held_state()
+            .or_else(|| self.starter.flow_entry.map(|entry| entry.state))
+            .and_then(de1_domain::session::ActiveMode::of)
     }
 
     /// A start is past its sync stage: the profile sync must not upload.
@@ -733,6 +809,7 @@ impl CremaCore {
 
     /// The flush request went out: the entry clock starts now.
     pub(crate) fn start_on_flush_written(&mut self) {
+        self.note_start_flush_sent();
         let deadline = self.clock + PRESHOT_FLUSH_ENTRY_TIMEOUT;
         if let Some(Start {
             phase: Phase::Flushing { enter_by, .. },

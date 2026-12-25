@@ -8,34 +8,6 @@ internal fun MachineState?.isAsleep(): Boolean =
     this == MachineState.Sleep || this == MachineState.GoingToSleep
 
 /**
- * Does this machine-state report raise the screensaver?
- *
- * Only an *external* sleep does — a GHC tap, or the DE1's own sleep timer.
- * Three things must not:
- *  • a sleep the app itself asked for ([appAskedForSleep], the power button):
- *    it's a deliberate act, not an idle one. Raising the saver over it made
- *    manual sleep near-unusable — the next tap dismissed the saver and woke
- *    the machine straight back up;
- *  • the first report after connect ([prev] == null): connecting to an
- *    already-asleep DE1 must not hijack the UI (Decenza's startup grace);
- *  • a report that only re-states a sleep we're already in.
- *
- * [appAskedForSleep] is a lambda, and called last, because it *consumes* the
- * marker: it may only be spent on a real awake→asleep transition, never on
- * the unrelated state reports that can land between the write and the sleep.
- * Top-level + `internal` so the decision is pure and unit-testable without a
- * DE1 (the BLE round-trip that drives it isn't).
- */
-internal fun shouldRaiseSaver(
-    prev: MachineState?,
-    next: MachineState,
-    appAskedForSleep: () -> Boolean,
-): Boolean {
-    if (prev == null || !next.isAsleep() || prev.isAsleep()) return false
-    return !appAskedForSleep()
-}
-
-/**
  * Whether an AUTOMATIC sleep request (screensaver coupling, sleep-on-quit)
  * would be latched by the DE1 and fire right after the user refills the tank
  * instead of sleeping the machine now — firmware < 1357 (or unknown) in

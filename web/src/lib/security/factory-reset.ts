@@ -11,12 +11,14 @@
  *     the local wipe. Decent has no revoke endpoint, so only Visualizer and
  *     Google Drive are revoked.
  *  2. **IndexedDB.** Every database the app creates — per-shot captures, the
- *     history telemetry series, bean bag photos, the secret-box key — plus any
+ *     history telemetry series, bean bag photos, the secret-box key, the
+ *     screensaver folder's handle — plus any
  *     other `crema-*` database the browser lists. The stores that cache a
  *     connection close it on `versionchange`, so this tab never blocks its own
  *     delete; another open Crema tab can, which the result reports. Then
  *     the history's rows snapshot in the origin private file system, which a
- *     newer build writes (#310).
+ *     newer build writes (#310), and the screensaver's copied photos and
+ *     decode cache (`crema-saver`).
  *  3. **The SQLite history's files.** Every origin-private entry whose name
  *     starts with `.crema-history-` (both pools, any repair generations, the
  *     done-record last), which a newer build writes (SQLite history H0). This
@@ -41,38 +43,22 @@
  * not touched.
  */
 
-import { DB_NAME as CAPTURES_DB } from '#lib/capture/store.js';
-import { DB_NAME as SERIES_DB } from '#lib/history/series-store.js';
-import { DB_NAME as BEAN_IMAGES_DB } from '#lib/bean/image-storage.js';
-import { DB_NAME as KEYS_DB } from '#lib/security/secret-box.js';
-import { HISTORY_CURVES_NAME, HISTORY_DB_NAME, HISTORY_SNAPSHOT_NAME } from '#lib/history/store-names.js';
 import { stopArchiveWrites } from '#lib/history/archive-writes.js';
 import { withTimeout } from '#lib/utils/timeout.js';
 import { BACKUP_TEMP_PREFIX } from '#lib/backup/temp-names.js';
-import { FROZEN_SHOTS_KEY } from '#lib/restore/tab-safety.js';
-import {
-	DB_POOL_DIR,
-	DONE_RECORD_NAME,
-	HISTORY_SQLITE_OPFS_PREFIX,
-	INDEX_POOL_DIR,
-	MARKER_KEY,
-	PENDING_KEY_PREFIX
-} from '#lib/history-db/names.js';
-import { RECIPE_INBOX_NAME, RECIPE_JOURNAL_NAME } from '#lib/history-db/recipe-capture.js';
+import { DONE_RECORD_NAME, HISTORY_SQLITE_OPFS_PREFIX } from '#lib/history-db/names.js';
+import { RECIPE_INBOX_NAME, stopRecipeWrites } from '#lib/history-db/recipe-capture.js';
+import { SAVER_OPFS_DIR } from '#lib/saver/photo-types.js';
+import { stopSaverWrites } from '#lib/saver/saver-writes.js';
+import { keptWhileSqliteStays, resetDatabases, resetFiles, resetKeysOutsideSweep } from '#lib/stores/registry.js';
 
 
 /**
  * Every IndexedDB database the web app creates, and `crema-history`, which a
  * newer build does: a reset after a rollback must take it too, even where the
- * browser can't list databases (#310 P0).
+ * browser can't list databases (#310 P0). From the store registry.
  */
-export const CREMA_DATABASES: readonly string[] = [
-	CAPTURES_DB,
-	SERIES_DB,
-	BEAN_IMAGES_DB,
-	KEYS_DB,
-	HISTORY_DB_NAME
-];
+export const CREMA_DATABASES: readonly string[] = resetDatabases();
 
 /** Prefix of every Crema web-storage key. */
 const STORAGE_PREFIX = 'crema.';
@@ -121,7 +107,7 @@ async function privateFilesRoot(): Promise<FileSystemDirectoryHandle | undefined
 /** Remove one of the history's private-file directories (the rows snapshots, the curve archive): false only when it's there and stays. */
 async function removeSnapshot(
 	root: () => Promise<FileSystemDirectoryHandle | undefined>,
-	name: string = HISTORY_SNAPSHOT_NAME
+	name: string
 ): Promise<boolean> {
 	try {
 		const dir = await root();
@@ -189,7 +175,7 @@ async function removeSqliteHistory(root: PrivateRoot): Promise<string[]> {
 	const dir = root.dir;
 	if (!dir) return [];
 	// The known names even where the root can't be listed; every other one it lists.
-	const names = new Set<string>([INDEX_POOL_DIR, DB_POOL_DIR]);
+	const names = new Set<string>(resetFiles('sqlite'));
 	for (const name of root.names ?? []) if (name.startsWith(HISTORY_SQLITE_OPFS_PREFIX)) names.add(name);
 	names.delete(DONE_RECORD_NAME);
 	const stayed: string[] = [];
@@ -257,7 +243,7 @@ async function cremaDatabaseNames(idb: IDBFactory): Promise<string[]> {
 
 /** The SQLite history's marker and pending journal, kept when one of its files stays (S10). */
 function isSqliteHistoryKey(key: string): boolean {
-	return key === MARKER_KEY || key.startsWith(PENDING_KEY_PREFIX);
+	return keptWhileSqliteStays(key);
 }
 
 function clearPrefixed(storage: Storage | undefined, keep: (key: string) => boolean = () => false): number {
@@ -299,16 +285,35 @@ export async function factoryResetLocalData(deps: FactoryResetDeps = {}): Promis
 
 	// Another tab holding the file is the usual reason it stays, as for a
 	// database, so it's reported with them.
-	if (!(await removeSnapshot(deps.privateFiles ?? privateFilesRoot))) databasesFailed.push(HISTORY_SNAPSHOT_NAME);
+	for (const name of resetFiles('first')) {
+		if (!(await removeSnapshot(deps.privateFiles ?? privateFilesRoot, name))) databasesFailed.push(name);
+	}
 	// No archive write may land after the directory goes: stop them, and wait
 	// for the ones in flight, first.
 	await stopArchiveWrites();
-	if (!(await removeSnapshot(deps.privateFiles ?? privateFilesRoot, HISTORY_CURVES_NAME))) databasesFailed.push(HISTORY_CURVES_NAME);
-	// The local recipe capture's journal and inbox (#1033 D): no completion
-	// outlives the history it would land in.
-	for (const name of [RECIPE_JOURNAL_NAME, RECIPE_INBOX_NAME]) {
+	for (const name of resetFiles('afterArchiveWrites')) {
 		if (!(await removeSnapshot(deps.privateFiles ?? privateFilesRoot, name))) databasesFailed.push(name);
 	}
+	// The recipe app's inbox (#1033 D, X66): no change outlives the history it
+	// would land in. Its writes stop the same way as the screensaver's below.
+	const recipeStopped = await withTimeout(stopRecipeWrites(), deleteTimeoutMs).then(
+		() => true,
+		() => false
+	);
+	// The screensaver's copied photos and decode cache (#841): stop its
+	// writes, and wait for the ones in flight, first. The wait is bounded:
+	// later writes are refused anyway, and the wipe always goes on. A write
+	// still running may land after the removal, so the folder is then
+	// reported, and the user runs the reset again.
+	const saverStopped = await withTimeout(stopSaverWrites(), deleteTimeoutMs).then(
+		() => true,
+		() => false
+	);
+	for (const name of resetFiles('afterSaverWrites')) {
+		if (!(await removeSnapshot(deps.privateFiles ?? privateFilesRoot, name))) databasesFailed.push(name);
+	}
+	if (!saverStopped && !databasesFailed.includes(SAVER_OPFS_DIR)) databasesFailed.push(SAVER_OPFS_DIR);
+	if (!recipeStopped && !databasesFailed.includes(RECIPE_INBOX_NAME)) databasesFailed.push(RECIPE_INBOX_NAME);
 
 	// Before any `crema.*` key goes: the marker must outlive every file it names (S10).
 	const privateRoot = await readPrivateRoot(deps.privateFiles ?? privateFilesRoot);
@@ -317,11 +322,19 @@ export async function factoryResetLocalData(deps: FactoryResetDeps = {}): Promis
 	const keep = sqliteStayed.length > 0 ? isSqliteHistoryKey : undefined;
 
 	const storageKeysRemoved = clearPrefixed(local, keep) + clearPrefixed(session, keep);
-	// Shots a frozen tab kept: not a `crema.` key, so a freeze can't drop them.
-	try {
-		local?.removeItem(FROZEN_SHOTS_KEY);
-	} catch {
-		// Nothing to protect: the reset still happened.
+	// Keys outside the sweep, by name: the shots an older build kept,
+	// not a `crema.` key.
+	for (const [storage, kind] of [
+		[local, 'localStorage'],
+		[session, 'sessionStorage']
+	] as const) {
+		for (const key of resetKeysOutsideSweep(kind, STORAGE_PREFIX)) {
+			try {
+				storage?.removeItem(key);
+			} catch {
+				// Nothing to protect: the reset still happened.
+			}
+		}
 	}
 	return { databasesDeleted, databasesFailed, storageKeysRemoved, revokeFailures };
 }

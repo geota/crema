@@ -1205,8 +1205,9 @@
    ============================================================================ */
 
 /* Tablet landscape and narrower — cap the Quick Sheet at 4 columns so the
-   five- and six-control modes stay legible. */
-@media (max-width: 1024px) {
+   five- and six-control modes stay legible. Six steppers side by side run
+   over each other up to 1160px (#1136). */
+@media (max-width: 1160px) {
   .qsheet-g-grid.is-five,
   .qsheet-g-grid.is-six {
     grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -1256,7 +1257,7 @@
 }
 .qsheet .qcs-btn { min-height: 44px; }
 .qsheet-g-grid.is-six .qcs-btn { width: 36px; flex-basis: 36px; }
-@media (min-width: 1200px) {
+@media (min-width: 1300px) {
   .qsheet-g-grid.is-six .qcs-btn { width: 44px; flex-basis: 44px; }
 }
 .qsheet .qchip { min-height: 40px; align-items: center; }
@@ -1280,6 +1281,15 @@
 .qsheet-g-grid .qchipr { container-type: inline-size; }
 @container (max-width: 200px) {
   .qchip-unit { display: none; }
+}
+
+/* "STEAM TIME | FLOW | TEMP" is about 180px wide: where the columns are
+   narrower it ran into "HOT WATER" (#1133), so the headings are set tighter.
+   Six columns up to 1279px, four up to 880px. */
+@media (min-width: 1161px) and (max-width: 1279px), (min-width: 821px) and (max-width: 880px) {
+  .qsheet-g-grid.is-six .qsplit-prefix,
+  .qsheet-g-grid.is-six .qsplit-toggle { font-size: 10px; letter-spacing: 0.02em; }
+  .qsheet-g-grid.is-six .qsplit-toggle { gap: 4px; }
 }
 
 /* ── Hot water: the amount mode lives in the label (spec §2.7) ────────────

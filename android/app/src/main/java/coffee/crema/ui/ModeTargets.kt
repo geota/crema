@@ -65,10 +65,13 @@ fun modeTargets(ui: MainUiState): ModeTargets {
 @Composable
 fun rememberModeTargets(ui: MainUiState): ModeTargets {
     val flushDeci = ui.de1MachineInfo[MmrRegister.FlushTemp]
-    return remember(
+    val targets = remember(
         ui.de1ShotSettings, flushDeci, ui.qcSteamTempC, ui.qcSteamTimeS,
         ui.qcHotWaterTempC, ui.hotWaterTarget, ui.qcFlushTempC, ui.qcFlushTimeS,
     ) { modeTargets(ui) }
+    // −5 s stops a steam before the DE1's own timer (#848).
+    val stopsAtS = ui.steamMilk.view?.running?.stopsAtS ?: return targets
+    return targets.copy(steamTimeoutS = stopsAtS)
 }
 
 /**

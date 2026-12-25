@@ -9,17 +9,26 @@
  *   sort ({@link profileSortKeys}).
  * - {@link rankForPicker}: a picker's order: the loaded profile, then pinned,
  *   then the rest, each group in the order given.
+ * - {@link profileChooserView}: the recipe Shot step's chooser: Used lately,
+ *   the rows and one row of chips, for a chip and a search.
  *
  * This module only maps the web's profile model to the core's rows and back.
  */
 import {
 	ListKind,
+	type ProfileChooserQuery,
+	type ProfileChooserView,
 	type ProfileLibraryQuery,
 	type ProfileLibraryView,
 	type ProfileRow,
 	type SortKeyList
 } from '#lib/core/crema-core.js';
-import { profileLibraryViewJson, rankForPickerJson } from '#lib/wasm/de1_wasm.js';
+import {
+	profileChooserViewJson,
+	profileLibraryViewJson,
+	profileSubline as wasmProfileSubline,
+	rankForPickerJson
+} from '#lib/wasm/de1_wasm.js';
 import { sortKeys } from '#lib/bean/list-view.js';
 import type { CremaProfile } from './model';
 
@@ -92,4 +101,29 @@ export function rankForPicker<T extends { id: string; pinned?: boolean }>(
 	} catch {
 		return [...items];
 	}
+}
+
+/**
+ * The recipe Shot step's profile chooser for `query`, over `visible` (the
+ * library, `store.all`). A failed core call shows the profiles as they come,
+ * with no chips.
+ */
+export function profileChooserView(
+	visible: readonly CremaProfile[],
+	query: ProfileChooserQuery
+): ProfileChooserView {
+	try {
+		const profiles = visible.map(profileRow);
+		return JSON.parse(
+			profileChooserViewJson(JSON.stringify({ profiles, hiddenIds: [], query }))
+		) as ProfileChooserView;
+	} catch (err) {
+		console.error('Profile chooser view failed', err);
+		return { recentIds: [], ids: visible.map((p) => p.id), chips: [] };
+	}
+}
+
+/** A chooser row's second line: the author and the drink, e.g. "Decent · Espresso". */
+export function profileSubline(p: CremaProfile): string {
+	return wasmProfileSubline(p.author ?? '', p.beverageType ?? undefined);
 }

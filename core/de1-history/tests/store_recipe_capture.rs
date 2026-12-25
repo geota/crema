@@ -11,7 +11,8 @@ use de1_domain::RunRef;
 use de1_history::store::{
     Applied, CaptureAuthority, CaptureCheckpoint, CaptureRevision, Heavy, OpenOptions,
     OpenRunProjection, OwnedShot, OwnerRelease, RecipeCaptureCommit, RecipeCaptureDelivery,
-    RecipeCaptureJournalItem, RecipeCaptureLibraryEffects, Role, RowIn, Store, Write,
+    RecipeCaptureJournalItem, RecipeCaptureLibraryEffects, RecipeEntryWrite, Role, RowIn, Store,
+    Write,
 };
 use serde_json::{Value, json};
 
@@ -75,6 +76,7 @@ fn active() -> RecipeCaptureCommit {
         prior_abort: None,
         expected_library_effect: None,
         session_only: false,
+        run_only_if_no_rows: false,
     }
 }
 
@@ -684,16 +686,200 @@ fn journal_recovery_distinguishes_an_exact_receipt_from_a_consumed_or_stale_sequ
         s.recipe_capture_library_effects(&close, None, &[]).unwrap(),
         RecipeCaptureLibraryEffects::NoChange
     );
+    // Behind a later one it can never land again; its shot is already there.
     assert!(matches!(
         s.recipe_capture_delivery(&recovered).unwrap(),
-        Blocked { .. }
+        RecipeCaptureDelivery::Refused { .. }
     ));
+    let plain = s.plain_recipe_capture(&recovered).unwrap();
+    assert!(plain.parts.is_empty() && plain.left_out.is_empty());
     let mut other = close;
     other.capture.checkpoint.stamp.authority.epoch = "other-example-epoch".into();
     assert!(matches!(
         s.recipe_capture_delivery(&other).unwrap(),
         Blocked { .. }
     ));
+}
+
+/// #1187: a capture an older version refused, whose sequence is consumed,
+/// was never sent again: the app stayed closed. Its sequence is given back
+/// only while the receipt is still exactly its predecessor, so never for a
+/// capture that landed, and the receipt check itself doesn't change.
+#[test]
+fn a_refused_captures_sequence_is_given_back_only_when_it_never_landed() {
+    use RecipeCaptureDelivery::{Blocked, Committed, Ready};
+    let d = dir();
+    let mut s = create(&file(&d, "test.db"));
+    let item = RecipeCaptureJournalItem {
+        tab: "recipe:example".into(),
+        seq: 1,
+        at_ms: 100,
+        capture: bind(&mut s, active()),
+    };
+    // Nothing consumed: nothing to give back.
+    assert!(!s.give_back_refused_recipe_capture(&item).unwrap());
+    let consume = |s: &Store, tab: &str, at_ms: i64| {
+        s.raw()
+            .execute(
+                "INSERT INTO rpc_applied (tab, seq, at_ms) VALUES (?1, 1, ?2)",
+                (tab, at_ms),
+            )
+            .unwrap();
+    };
+    consume(&s, &item.tab, item.at_ms);
+    assert!(matches!(
+        s.recipe_capture_delivery(&item).unwrap(),
+        Blocked { .. }
+    ));
+    // Another delivery's sequence is not this item's refusal.
+    let mut other_time = item.clone();
+    other_time.at_ms += 1;
+    assert!(!s.give_back_refused_recipe_capture(&other_time).unwrap());
+    // Nor is it given back against another predecessor or authority.
+    let mut other_stamp = item.clone();
+    other_stamp.capture.checkpoint.stamp.revision += 1;
+    assert!(!s.give_back_refused_recipe_capture(&other_stamp).unwrap());
+    let mut other_epoch = item.clone();
+    other_epoch.capture.checkpoint.stamp.authority.epoch = "other-example-epoch".into();
+    assert!(!s.give_back_refused_recipe_capture(&other_epoch).unwrap());
+    assert!(matches!(
+        s.recipe_capture_delivery(&item).unwrap(),
+        Blocked { .. }
+    ));
+
+    assert!(s.give_back_refused_recipe_capture(&item).unwrap());
+    assert_eq!(s.recipe_capture_delivery(&item).unwrap(), Ready);
+    assert!(matches!(
+        s.apply_recipe_capture_journal(&item).unwrap(),
+        Applied::Done(_)
+    ));
+    assert_eq!(s.recipe_capture_delivery(&item).unwrap(), Committed);
+    // Landed: never given back, so never applied twice.
+    assert!(!s.give_back_refused_recipe_capture(&item).unwrap());
+    assert!(matches!(
+        s.apply_recipe_capture_journal(&item).unwrap(),
+        Applied::AlreadyApplied { .. }
+    ));
+}
+
+/// #1187: the shot of a capture the store refuses is kept without its
+/// recipe. Nothing is offered for a capture that landed, nor a row history
+/// already holds.
+#[test]
+fn a_refused_captures_shot_is_kept_without_its_recipe() {
+    let d = dir();
+    let mut s = create(&file(&d, "test.db"));
+    let item = |c: RecipeCaptureCommit| RecipeCaptureJournalItem {
+        tab: "recipe:example".into(),
+        seq: 1,
+        at_ms: 100,
+        capture: c,
+    };
+    let shot = json!({"formatVersion":1,"id":SHOT,"completedAt":12,"record":{"duration":1000,"samples":[]},"future":{"keep":[1,2]}});
+    let mut first = item(bind(&mut s, active()));
+    let mut linked = shot.clone();
+    linked["run"] = json!(link());
+    linked["recipeName"] = "Example drink".into();
+    first.capture.rows[0].row_json = linked.to_string();
+    let plain = s.plain_recipe_capture(&first).unwrap();
+    assert!(plain.left_out.is_empty());
+    let [part] = plain.parts.as_slice() else {
+        panic!("one shot")
+    };
+    assert_eq!(part.debit, None);
+    let row: Value = serde_json::from_str(part.row_json.as_deref().unwrap()).unwrap();
+    assert_eq!(row, shot, "every other field stays");
+    // A whole-run row says nothing without its run.
+    let mut summary = first.clone();
+    linked["runOnly"] = true.into();
+    summary.capture.rows[0].row_json = linked.to_string();
+    assert!(s.plain_recipe_capture(&summary).unwrap().parts.is_empty());
+
+    // Already in history: left as it is.
+    s.upsert(&[RowIn::new(part.row_json.clone().unwrap())])
+        .unwrap();
+    assert!(s.plain_recipe_capture(&first).unwrap().parts.is_empty());
+
+    // Landed: never offered as a plain shot too.
+    let mut s = create(&file(&d, "landed.db"));
+    let landed = item(bind(&mut s, active()));
+    assert!(matches!(
+        s.apply_recipe_capture_journal(&landed).unwrap(),
+        Applied::Done(_)
+    ));
+    assert!(s.plain_recipe_capture(&landed).is_err());
+}
+
+/// #1187: a refused close keeps its machine shot and its hand brew, each
+/// with its own debit: never another bag's, and never held up by a row
+/// that can't be read.
+#[test]
+fn a_refused_close_keeps_every_shot_with_its_own_debit() {
+    const BREW: &str = "brew:example";
+    let plan = |row: &str, bag: &str, before: f32, left: f32| {
+        json!({"rowId":row,"bag":{"beanId":bag,"weight":{"remaining":before,"bagSize":250.0}},"doseG":before - left,
+            "debit":{"remaining":left,"bagDebit":before - left,"emptied":false}})
+    };
+    let row = |id: &str, hand: bool| {
+        let mut row = json!({"formatVersion":1,"id":id,"completedAt":12,"run":link(),"bagDebit":18.0,
+            "bean":{"beanId":"bean:example","name":"Example bag"},"record":{"duration":1000,"samples":[]}});
+        if hand {
+            row["brewMethod"] = "v60".into();
+        }
+        RowIn::new(row.to_string())
+    };
+    let d = dir();
+    let mut s = create(&file(&d, "test.db"));
+    let mut close = bind(&mut s, active());
+    // The hand brew first: the shot's debit still comes before it.
+    close.rows = vec![row(BREW, true), row(SHOT, false)];
+    let debits = |c: &mut RecipeCaptureCommit, shot_bag: &str| {
+        c.component_debit =
+            serde_json::from_value(plan(SHOT, shot_bag, 250.0, 232.0)).expect("a component plan");
+        let mut brew = plan(BREW, "bean:example", 232.0, 212.0);
+        brew.as_object_mut().unwrap().remove("doseG");
+        c.brew_debit = serde_json::from_value(brew).expect("a brew plan");
+    };
+    debits(&mut close, "bean:example");
+    let mut item = RecipeCaptureJournalItem {
+        tab: "recipe:example".into(),
+        seq: 1,
+        at_ms: 100,
+        capture: close,
+    };
+    // Each part as (id, bagDebit, the bag before, the bag after).
+    let mut parts = |item: &RecipeCaptureJournalItem| {
+        let plain = s.plain_recipe_capture(item).unwrap();
+        let parts: Vec<_> = plain
+            .parts
+            .iter()
+            .map(|p| {
+                let row: Value = serde_json::from_str(p.row_json.as_deref().unwrap()).unwrap();
+                assert!(row.get("run").is_none());
+                (
+                    row["id"].as_str().unwrap().to_owned(),
+                    row["bagDebit"].as_f64().unwrap(),
+                    p.debit.as_ref().map(|d| (d.before, d.remaining)),
+                )
+            })
+            .collect();
+        (parts, plain.left_out.len(), plain.shot_lost)
+    };
+    let shot = (SHOT.to_owned(), 18.0, Some((250.0, 232.0)));
+    let brew = (BREW.to_owned(), 18.0, Some((232.0, 212.0)));
+    assert_eq!(parts(&item), (vec![shot.clone(), brew.clone()], 0, false));
+
+    // Planned for another bag: the shot is kept, and no bag pays for it.
+    debits(&mut item.capture, "bean:other");
+    let undebited = (SHOT.to_owned(), 0.0, None);
+    assert_eq!(parts(&item), (vec![undebited, brew], 1, false));
+
+    // An unreadable brew, and then one that isn't a shot at all: not kept.
+    debits(&mut item.capture, "bean:example");
+    for damaged in ["{", r#"{"id":"brew:example"}"#] {
+        item.capture.rows[0].row_json = damaged.into();
+        assert_eq!(parts(&item), (vec![shot.clone()], 1, true), "{damaged}");
+    }
 }
 
 #[test]
@@ -1132,7 +1318,10 @@ fn portable_cut_preserves_exact_old_links_and_run_version_during_detach() {
         s.portable_export_runs_after(after.token, "", 10).unwrap(),
         vec![updated]
     );
-    assert_eq!(s.export_next(after.token, 1).unwrap()[0].row_json, detached);
+    // The run's other step keeps it in History, in the new walk only.
+    let rows = s.export_next(after.token, 2).unwrap();
+    assert!(rows[0].row_json.contains("\"runOnly\":true"));
+    assert_eq!(rows[1].row_json, detached);
     s.export_end(before.token).unwrap();
     s.export_end(after.token).unwrap();
     s.export_end(ordinary_walk.token).unwrap();
@@ -1291,4 +1480,216 @@ fn portable_cut_cleanup_failure_leaves_walk_open_and_retryable() {
     s.export_end(cut.token).unwrap();
     assert!(s.export_rewind(cut.token).is_err());
     assert!(s.portable_export_runs_after(cut.token, "", 10).is_err());
+}
+
+/// Every table's rows and every `meta` value of a file, but for the rows of
+/// `shot` and what is derived from them: what the row upgrade must bring over.
+fn beside_the_rows(s: &Store) -> std::collections::BTreeMap<String, Vec<String>> {
+    let conn = s.raw();
+    let tables: Vec<String> = conn
+        .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'shot_fts%' AND name NOT IN ('shot', 'shot_tag', 'shot_heavy') ORDER BY name")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    tables
+        .into_iter()
+        .map(|t| {
+            let mut st = conn
+                .prepare(&format!("SELECT * FROM {t} ORDER BY 1"))
+                .unwrap();
+            let n = st.column_count();
+            let rows = st
+                .query_map([], |r| {
+                    (0..n)
+                        .map(|i| {
+                            r.get::<_, rusqlite::types::Value>(i)
+                                .map(|v| format!("{v:?}"))
+                        })
+                        .collect::<rusqlite::Result<Vec<_>>>()
+                        .map(|v| v.join("|"))
+                })
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            (t, rows)
+        })
+        .collect()
+}
+
+/// #1333: the row upgrade's copy is a finished truth file of the next
+/// generation, and goes on with the recipe the source had open.
+fn upgraded(s: &Store, dest: &std::path::Path, generation: u32) -> Store {
+    s.upgrade_copy_to(dest, None, common::journal(), generation)
+        .unwrap();
+    let mut copy = reopen(dest);
+    copy.set_migration_done(9).unwrap();
+    assert_eq!(copy.info().generation, generation);
+    copy
+}
+
+fn finish_migration(s: &Store) {
+    s.raw()
+        .execute(
+            "INSERT INTO meta (key, value) VALUES ('migration', '{\"state\":\"done\"}')",
+            [],
+        )
+        .unwrap();
+}
+
+#[test]
+fn the_row_upgrade_brings_over_everything_beside_the_rows() {
+    let d = dir();
+    let mut s = create(&file(&d, "history.db"));
+    finish_migration(&s);
+    let c = bind(&mut s, active());
+    assert_eq!(c.checkpoint.stamp.authority.generation, 1);
+    assert!(matches!(apply(&mut s, "tab", 1, &c), Applied::Done(_)));
+    // Something in every table and every kind of `meta` value.
+    s.raw()
+        .execute_batch(
+            "INSERT INTO run (id, started_at, status, updated_at, row_json) VALUES ('run:old', 1, 'complete', 2, '{}');
+             INSERT INTO live_bean (bean_id, coffee_key) VALUES ('bean:example', 'k');
+             INSERT INTO live_bean_tag (tag, tag_folded, bean_id) VALUES ('T', 't', 'bean:example');
+             INSERT INTO live_method (method, label_folded) VALUES ('v60', 'v60');
+             INSERT INTO migration_source (id) VALUES ('shot:old');
+             INSERT INTO meta (key, value) VALUES ('late_baseline', '{}'), ('p3_migration', '{}'), ('late_ids', '[]'), ('recipe_capture_ground', '{}'), ('recipe_capture_detach:shot:x', '{}');",
+        )
+        .unwrap();
+    // The bags' weights and receipts (X70), once the schema has them.
+    for (table, row) in [
+        ("bag_weight", "('bean:example', 82, 250)"),
+        ("shot_debit", "('shot:gone', 'bean:example', 18, 1)"),
+    ] {
+        if beside_the_rows(&s).contains_key(table) {
+            s.raw()
+                .execute(&format!("INSERT INTO {table} VALUES {row}"), [])
+                .unwrap();
+        }
+    }
+    let before = beside_the_rows(&s);
+    for (table, rows) in &before {
+        assert!(
+            !rows.is_empty(),
+            "{table} needs a row here, and a thought about the row upgrade"
+        );
+    }
+    let copy = upgraded(&s, &file(&d, "history-2.db"), 2);
+    let mut after = beside_the_rows(&copy);
+    let mut want = before;
+    // The file's own: which one it is, how it was made, its session.
+    let own = |row: &String| {
+        [
+            "generation",
+            "migration",
+            "row_shape",
+            "open",
+            "quick_check_ms",
+            "recipe_capture_generation",
+        ]
+        .iter()
+        .any(|k| row.starts_with(&format!("Text(\"{k}\")|")))
+    };
+    for side in [&mut after, &mut want] {
+        side.get_mut("meta").unwrap().retain(|r| !own(r));
+    }
+    assert_eq!(after, want);
+}
+
+#[test]
+fn a_recipe_in_progress_goes_on_after_the_row_upgrade() {
+    let d = dir();
+    let mut s = create(&file(&d, "history.db"));
+    finish_migration(&s);
+    let c = bind(&mut s, active());
+    assert_eq!(c.checkpoint.stamp.authority.generation, 1);
+    assert_eq!(s.write_recipe_entry(&c).unwrap(), RecipeEntryWrite::Written);
+    // Twice: a later upgrade carries it on as well.
+    let one = upgraded(&s, &file(&d, "history-2.db"), 2);
+    one.raw()
+        .execute("DELETE FROM meta WHERE key = 'row_shape'", [])
+        .unwrap();
+    let two = upgraded(&one, &file(&d, "history-3.db"), 3);
+    for mut copy in [one, two] {
+        assert_eq!(
+            copy.prepare_recipe_capture_authority().unwrap(),
+            c.checkpoint.stamp.authority
+        );
+        assert_eq!(
+            copy.recipe_capture_checkpoint().unwrap(),
+            Some(c.checkpoint.clone())
+        );
+        // An entry delivered again after a kill is known, and the next one lands.
+        assert_eq!(
+            copy.write_recipe_entry(&c).unwrap(),
+            RecipeEntryWrite::AlreadyWritten
+        );
+        let close = close_after(&mut copy, &c);
+        assert_eq!(
+            copy.write_recipe_entry(&close).unwrap(),
+            RecipeEntryWrite::Written
+        );
+        assert!(copy.get_run(RUN).unwrap().is_some());
+    }
+}
+
+#[test]
+fn the_row_upgrade_makes_no_other_authority_valid_and_an_older_version_can_make_its_own() {
+    let d = dir();
+    let mut s = create(&file(&d, "history.db"));
+    finish_migration(&s);
+    let c = bind(&mut s, active());
+    assert_eq!(c.checkpoint.stamp.authority.generation, 1);
+    assert_eq!(s.write_recipe_entry(&c).unwrap(), RecipeEntryWrite::Written);
+    // One this file couldn't use is no use in the copy either.
+    let stale = s
+        .meta_value("recipe_capture_authority")
+        .unwrap()
+        .unwrap()
+        .replace("\"generation\":1", "\"generation\":7");
+    let set = |s: &Store, raw: &str| {
+        s.raw()
+            .execute(
+                "UPDATE meta SET value = ?1 WHERE key = 'recipe_capture_authority'",
+                [raw],
+            )
+            .unwrap();
+    };
+    set(&s, &stale);
+    let mut copy = upgraded(&s, &file(&d, "history-2.db"), 2);
+    assert_eq!(copy.recipe_capture_checkpoint().unwrap(), None);
+    assert_ne!(
+        copy.prepare_recipe_capture_authority().unwrap().epoch,
+        c.checkpoint.stamp.authority.epoch
+    );
+
+    set(&s, &stale.replace("\"generation\":7", "\"generation\":1"));
+    let mut copy = upgraded(&s, &file(&d, "history-4.db"), 4);
+    // An older version knows only the file's own generation: it makes its own
+    // authority, which this version then keeps.
+    set(
+        &copy,
+        &stale.replace("\"generation\":7", "\"generation\":4"),
+    );
+    assert_eq!(
+        copy.prepare_recipe_capture_authority().unwrap().generation,
+        4
+    );
+    // A recovery is another history: nothing is carried into it.
+    set(
+        &copy,
+        &stale.replace("\"generation\":7", "\"generation\":1"),
+    );
+    assert!(copy.recipe_capture_checkpoint().unwrap().is_some());
+    copy.set_recovery(
+        5,
+        &de1_history::store::Recovery {
+            migration_source: vec![],
+            late_baseline: "{}".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(copy.recipe_capture_checkpoint().unwrap(), None);
+    assert_eq!(copy.meta_value("recipe_capture_generation").unwrap(), None);
 }

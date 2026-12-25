@@ -755,14 +755,7 @@ class ProxyControllerModeTest {
 
     /** Run the controller's scope until [done] holds, for work that crosses
      *  a real socket (the relay server's bind). */
-    private fun runUntil(what: String, done: () -> Boolean) {
-        val deadline = System.nanoTime() + 10_000_000_000L
-        while (!done()) {
-            check(System.nanoTime() < deadline) { "Timed out waiting for $what" }
-            scheduler.runCurrent()
-            Thread.sleep(5)
-        }
-    }
+    private fun runUntil(what: String, done: () -> Boolean) = coffee.crema.waitUntil(what) { done() || scheduler.runCurrent().let { done() } }
 
     /** Owner decision (validation P1b): the hub binds its last relay port
      *  again, so a remote's saved host:port reaches it after a restart. A
@@ -770,8 +763,7 @@ class ProxyControllerModeTest {
     @Test
     fun `the hub binds its last relay port again`() {
         val portFile = java.io.File(app.filesDir, "relayPort")
-        val wanted = java.net.ServerSocket(0).use { it.localPort }
-        portFile.writeText("$wanted")
+        val wanted = coffee.crema.ble.proxy.saveFreeHubPort(app.filesDir)
         controller.setHubMode(true)
         advance(1_000)
         runUntil("the relay") { log.any { "LAN relay listening" in it } }
@@ -797,8 +789,7 @@ class ProxyControllerModeTest {
      *  then resumes once the relay serves: no refusal at any point. */
     @Test
     fun `a loading hub doesn't refuse a paired remote`() {
-        val port = java.net.ServerSocket(0).use { it.localPort }
-        java.io.File(app.filesDir, "relayPort").writeText("$port")
+        val port = coffee.crema.ble.proxy.saveFreeHubPort(app.filesDir)
         val loaded = kotlinx.coroutines.CompletableDeferred<Unit>()
         val hub = newController(prefsReady = { loaded.await() })
         val hubKeys = (relayStore().load() as RelayKeyLoad.Ready).keys
@@ -815,10 +806,10 @@ class ProxyControllerModeTest {
                 onRefused = { reason, _, _ -> refusals += reason },
                 onWelcome = { _, _ -> welcomed.set(true) },
             )
-            val until = System.nanoTime() + 1_500_000_000L
-            while (System.nanoTime() < until) {
-                scheduler.runCurrent()
-                Thread.sleep(10)
+            // The remote met the closed port and dialed again, while the hub loads.
+            runUntil("the remote's second dial") {
+                org.robolectric.shadows.ShadowLog.getLogsForTag("ReconnectingClientLink")
+                    .any { "127.0.0.1:$port" in it.msg && "(attempt 2)" in it.msg }
             }
             assertTrue(log.none { "LAN relay listening" in it }, "not serving while loading: $log")
             assertEquals(emptyList(), refusals.toList(), "no refusal while loading")

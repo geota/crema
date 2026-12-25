@@ -57,7 +57,9 @@ import {
 } from '#lib/bean/index.js';
 import { dismissConfirm, getActiveDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
 import { dismissToast, getToasts } from '#lib/components/shared/toast.svelte.js';
+import { getHistoryStore } from '#lib/history/index.js';
 import { getProfileStore } from '#lib/profiles/index.js';
+import { heldBags } from '#lib/testing/held-bags.js';
 import { changeEveryField } from '#lib/testing/edit-every-field.js';
 import BeanEditPage from './BeanEditPage.svelte';
 import RoasterEditor from './RoasterEditor.svelte';
@@ -237,7 +239,7 @@ describe('the bag editor keeps a draft', () => {
 	}
 
 	it('resizing a bag that ran out leaves it empty: a resize is not a refill (REVIEW-CORE H6)', async () => {
-		library.upsertBean({ ...bag(), remaining: 0 });
+		library.saveEditedBean({ ...bag(), remaining: 0 }, true);
 		const root = mountEditor(BeanEditPage, { bean: library.getBean('bean:a')! });
 		button(root, '340g').click();
 		flushSync();
@@ -251,7 +253,7 @@ describe('the bag editor keeps a draft', () => {
 	});
 
 	it('a bag with no size before starts full at its first size', async () => {
-		library.upsertBean({ ...bag(), bagSize: 0, remaining: 0 });
+		library.saveEditedBean({ ...bag(), bagSize: 0, remaining: 0 }, true);
 		const root = mountEditor(BeanEditPage, { bean: library.getBean('bean:a')! });
 		button(root, '340g').click();
 		flushSync();
@@ -260,6 +262,17 @@ describe('the bag editor keeps a draft', () => {
 		await tick();
 		await tick();
 		expect(library.getBean('bean:a')!.remaining).toBe(340);
+	});
+
+	it('renaming a bag with no size keeps what it has left (X70)', async () => {
+		library.saveEditedBean({ ...bag(), bagSize: 0, remaining: 90 }, true);
+		const root = mountEditor(BeanEditPage, { bean: library.getBean('bean:a')! });
+		type(inputWith(root, 'Guji'), 'Renamed');
+		expect(shownRemaining(root)).toBe('90');
+		button(root, 'Save').click();
+		await tick();
+		await tick();
+		expect(library.getBean('bean:a')).toMatchObject({ name: 'Renamed', bagSize: 0, remaining: 90 });
 	});
 
 	it('Remaining set in the editor stands over a resize', async () => {
@@ -273,6 +286,57 @@ describe('the bag editor keeps a draft', () => {
 		await tick();
 		await tick();
 		expect(library.getBean('bean:a')!.remaining).toBe(201);
+	});
+
+	it('where history holds the weights and can\'t be used, all but the weight is saved, and the person is told (X70)', async () => {
+		const root = mountEditor(BeanEditPage, { bean: bag() });
+		library.bagsAreHistorys();
+		onTestFinished(() => library.bagsAreOwn());
+		type(inputWith(root, 'Guji'), 'Guji Natural');
+		root.querySelector<HTMLButtonElement>('button[aria-label="Increase Remaining"]')!.click();
+		flushSync();
+		button(root, 'Save').click();
+		await vi.waitFor(() => expect(getToasts().map((t) => t.message)).toContain('History isn’t available, so the bag’s weight can’t be changed.'));
+		expect(library.getBean('bean:a')).toMatchObject({ name: 'Guji Natural', remaining: 200 });
+	});
+
+	it('while a shot still waits, nothing is saved and the page stays open; then all of it is (X70)', async () => {
+		const root = mountEditor(BeanEditPage, { bean: bag() });
+		const held = await heldBags(library);
+		onTestFinished(() => held.release());
+		const land = vi.spyOn(getHistoryStore(), 'landTakes').mockResolvedValue(false);
+		onTestFinished(() => land.mockRestore());
+		type(inputWith(root, 'Guji'), 'Guji Natural');
+		root.querySelector<HTMLButtonElement>('button[aria-label="Increase Remaining"]')!.click();
+		flushSync();
+		const typed = shownRemaining(root);
+		button(root, 'Save').click();
+		await vi.waitFor(() => expect(getToasts().map((t) => t.message)).toContain('Still saving a shot. Try again in a moment.'));
+		await tick();
+		expect(library.getBean('bean:a')).toMatchObject({ name: 'Guji', remaining: 200 });
+		expect(nav.goto).not.toHaveBeenCalled();
+		expect(shownRemaining(root)).toBe(typed);
+		land.mockResolvedValue(true);
+		button(root, 'Save').click();
+		await vi.waitFor(() => expect(library.getBean('bean:a')).toMatchObject({ name: 'Guji Natural', remaining: Number(typed) }));
+		expect(held.of('bean:a')?.remaining).toBe(Number(typed));
+	});
+
+	it('a size corrected while a shot still lands keeps what the shot took (X70)', async () => {
+		const root = mountEditor(BeanEditPage, { bean: bag() });
+		const held = await heldBags(library);
+		onTestFinished(() => held.release());
+		const land = vi.spyOn(getHistoryStore(), 'landTakes').mockImplementation(async () => {
+			held.take('bean:a', 18);
+			return true;
+		});
+		onTestFinished(() => land.mockRestore());
+		button(root, '340g').click();
+		flushSync();
+		button(root, 'Save').click();
+		await vi.waitFor(() => expect(library.getBean('bean:a')).toMatchObject({ bagSize: 340 }));
+		expect(held.of('bean:a')).toEqual({ remaining: 182, bagSize: 340 });
+		expect(library.getBean('bean:a')).toMatchObject({ remaining: 182 });
 	});
 });
 

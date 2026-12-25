@@ -97,6 +97,9 @@ class RelayedVerbPrimaryDispatchTest {
         "quickSave.asNew" to Effect(prime = { it.setCupValue(coffee.crema.core.CupField.Dose, 20.5); VmHarness.settleCup(it) }) { s -> s.profiles.count { it.name == "Blooming 2" } == 2 },
     )
 
+    /** Every tap on the hub's recipe run (#860). */
+    private val recipeTaps = RELAYED_VERB_SAMPLES.map { it.fixture }.filter { it.startsWith("recipeStep.") || it.startsWith("setSteamStep.") || it == "endRecipe" }
+
     /** Fixtures the primary refuses in this setup, with the reason's text.
      *  `bean-1` is a bean from the secondary's own library, which this
      *  primary doesn't have. */
@@ -104,10 +107,19 @@ class RelayedVerbPrimaryDispatchTest {
         "setActiveBean" to "That bean isn\u2019t on",
         // Nothing dialled yet: the primary has nothing to save.
         "quickSave" to "Nothing to save",
-    )
+        "quickSave.profile" to "Nothing to save",
+        // This hub is on the facade, which runs no recipes; one that does is
+        // HubRecipePickTest's (#859).
+        "setActiveRecipe" to "can\u2019t take a recipe from a remote",
+        // No scale here; with one, RemoteVesselsTest picks (#677).
+        "pickContainer" to "scale isn\u2019t connected",
+        "pickContainer.dose" to "scale isn\u2019t connected",
+        "pickContainer.none" to "scale isn\u2019t connected",
+    ) + recipeTaps.associateWith { "can\u2019t take a recipe from a remote" }
 
     /** What a refused fixture must leave as it was. */
-    private val unchanged: Map<String, (MainUiState) -> Any?> = mapOf("setActiveBean" to { it.activeBeanId })
+    private val unchanged = mapOf<String, (MainUiState) -> Any?>("setActiveBean" to { it.activeBeanId }, "setActiveRecipe" to { it.activeRecipeId }) +
+        recipeTaps.associateWith { { s: MainUiState -> s.recipeRun } }
 
     @Before
     fun pairWithThePrimary() {
@@ -145,7 +157,18 @@ class RelayedVerbPrimaryDispatchTest {
     }
 
     /** Send [text] as the secondary and return the primary's one reply. */
-    private fun relay(text: String): Frame {
+    /** [text] with a start's tapped time made now on this hub's clock (X61):
+     *  a fixture's own would be long past. */
+    private fun tappedNow(text: String): String {
+        val control = FrameCodec.decode(text) as? Frame.Control ?: return text
+        if (withSampleTap(control.method, control.args).second == null) return text
+        val now = android.os.SystemClock.elapsedRealtime().toString()
+        val args = if (control.method == "startShot") now else "${control.args.substringBefore(',')},$now"
+        return FrameCodec.encode(control.copy(args = args))
+    }
+
+    private fun relay(fixture: String): Frame {
+        val text = tappedNow(fixture)
         val before = replies.size
         scope.launch { client.sendRaw(text) }
         // The reply can wait on work off the main looper (the core lane, a
@@ -333,7 +356,7 @@ class RelayedVerbPrimaryDispatchTest {
     @Test
     fun `the paired remote is listed under Remotes connected`() {
         VmHarness.idle()
-        assertEquals(listOf(RemoteClient("phone-1", "Phone", canControl = true)), vm.ui.value.remotes)
+        assertEquals(listOf(RemoteClient("phone-1", "Phone", canControl = true)), vm.ui.value.multiDevice.remotes)
     }
 
     /** AC-43 (relay v4 R4), the hub half: a relayed steam, hot-water or
@@ -378,6 +401,8 @@ class RelayedVerbPrimaryDispatchTest {
         vm.setQcHotWaterVolume(200f)
         VmHarness.idle()
         assertEquals(ratio.copy(mode = HotWaterMode.Volume, volumeMl = 200f), vm.ui.value.hotWaterDose())
+        // The push is the core's call in its turn on the lane (#1256).
+        VmHarness.drainCoreLane(vm)
         val target = coreJson.decodeFromString(HotWaterTarget.serializer(), VmHarness.bridge(vm).hotWaterTargetJson())
         assertEquals(HotWaterMode.Volume to 200f, target.mode to target.volumeMl, "pushed")
         assertTrue(VmHarness.log(vm).any { it.contains("Hot-water volume 200 ml: switched to volume mode") }, "logged")

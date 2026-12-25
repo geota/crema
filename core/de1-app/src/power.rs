@@ -3,7 +3,8 @@
 //! It is the only thing that writes power.
 //!
 //! Every wake or sleep Crema asks for by itself or for the user goes through
-//! [`PowerIntent`]: the power button and a notification or widget
+//! [`PowerIntent`]: every Wake button ([`CremaCore::request_wake`]), the
+//! power button's sleep, and a notification or widget
 //! ([`PowerSource::User`]), a headless window's wake nobody watches
 //! ([`PowerSource::Unattended`]), a schedule occurrence
 //! ([`PowerSource::Schedule`]) and the idle-sleep timer
@@ -48,8 +49,9 @@
 //! profile upload's guard, and a guarded sleep's prepared command. An
 //! intent binds to the link that is up when it is asked (or, asked with no
 //! link, to the next one), state report or not (#1027b review 8): that link
-//! dropping drops it unless its write went out and may be the one lost
-//! (#1027 review 3). Someone at Crema's screen drops a pending sleep:
+//! dropping drops a sleep, and leaves a wake to the next link within its
+//! deadline, if that link is to the same DE1 (#1027 review 3, #1029).
+//! Someone at Crema's screen drops a pending sleep:
 //! presence vetoes sleeping the machine, as it restarts the idle countdown.
 //! While an intent stands, the idle-sleep countdown is pinned, so the timer
 //! never doubles a sleep or undoes a wake, and the timer's own Sleep is an
@@ -122,7 +124,9 @@ pub enum PowerEnd {
     /// A newer ask replaced it, or a schedule edit removed it.
     Superseded,
     /// Its link dropped before the machine showed it: a sleep, sent or
-    /// not, or a wake not sent (a sent wake gets one more try).
+    /// not, or a wake already sent twice, or one whose next link is to
+    /// another DE1 (or one the core can't name). Or its DE1 was forgotten or
+    /// replaced ([`CremaCore::set_remembered_de1`]).
     LinkLost,
     /// Someone at Crema's screen (a sleep only).
     Attended,
@@ -172,9 +176,11 @@ pub(crate) enum PowerDeadline {
     /// On the core's clock.
     Core(Duration),
     /// On the local wall clock (a schedule's grace: a laptop that slept
-    /// through it must not wake the machine late). Checked only where the
+    /// through it must not wake the machine late), checked only where the
     /// local time is known, the tick; nothing goes out where it can't be.
-    Local(i64),
+    /// On the core's clock too, so a wall clock set back can't extend it
+    /// (#1029).
+    Local { until: i64, core: Duration },
 }
 
 /// See the module docs.
@@ -193,6 +199,9 @@ pub(crate) struct PowerIntent {
     sent_on: Option<u32>,
     /// How many times its command went out.
     sends: u8,
+    /// A Wake someone tapped: its running out is said
+    /// ([`Event::WakeExpired`]).
+    tapped: bool,
 }
 
 /// The last wake or sleep command written, until the machine shows its
@@ -220,11 +229,22 @@ pub(crate) struct PowerAuthority {
     /// The intent an alarm bound to its machine: its id and the machine's
     /// id (upper case).
     pub(crate) machine: Option<(u32, String)>,
+    /// The wake kept across a link drop: its intent's id and the DE1 that
+    /// link was to. It goes out only to that one (#1029).
+    kept: Option<(u32, String)>,
+    /// The DE1 this device is paired with (upper case): what an ask with no
+    /// link is for.
+    remembered: Option<String>,
     /// The shell admits every power write at transport entry.
     pub(crate) transport_admission: bool,
     /// The last transport token's number.
     tokens: u32,
+    /// A tapped Wake ran out: [`Event::WakeExpired`] is owed.
+    wake_expired: bool,
 }
+
+/// What [`Event::WakeExpired`] says.
+const WAKE_EXPIRED: &str = "The DE1 didn’t wake. Try again.";
 
 /// What [`CremaCore::admit_power`] found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -316,6 +336,14 @@ impl CremaCore {
             {
                 self.power_auth.machine = None;
             }
+            if self
+                .power_auth
+                .kept
+                .as_ref()
+                .is_some_and(|(of, _)| *of == intent.id)
+            {
+                self.power_auth.kept = None;
+            }
             let by_state = matches!(why, PowerEnd::Answered { .. } | PowerEnd::Overruled);
             self.drop_requests_of(intent.id, !by_state);
             if self.power_ends.len() == POWER_ENDS_KEPT {
@@ -344,10 +372,49 @@ impl CremaCore {
         })
     }
 
+    /// A wake Crema sent on this link is still going: until when, at the
+    /// latest. `None` once the machine reports awake, the link drops or
+    /// [`POWER_EFFECT_WAIT`] passes. It goes by the last state report, not by
+    /// the flight alone: the report that ends it reaches the profile sync
+    /// before [`settle_power`](Self::settle_power).
+    pub(crate) fn waking_until(&self) -> Option<Duration> {
+        self.power_flight
+            .filter(|f| {
+                f.action == PowerAction::Wake
+                    && f.link == self.link.generation
+                    && self.clock < f.until
+                    && self.last_state.is_some_and(|i| asleep(i.state))
+            })
+            .map(|f| f.until)
+    }
+
     /// Record a new intent, superseding whatever stood (see the module
     /// docs). `guarded`: see the module docs. Its id; `None`, recording
-    /// nothing, on a read-only mirror.
+    /// nothing, on a read-only mirror, or for a wake while a start tapped
+    /// from Sleep is held: that start wakes the machine itself, and a wake
+    /// never cancels one.
     pub(crate) fn ask_power(
+        &mut self,
+        action: PowerAction,
+        source: PowerSource,
+        deadline: PowerDeadline,
+        guarded: bool,
+    ) -> Option<u32> {
+        if action == PowerAction::Wake && self.held_start_wakes() {
+            return None;
+        }
+        self.record_power(action, source, deadline, guarded)
+    }
+
+    /// A held request carries the wake that stands.
+    fn held_start_wakes(&self) -> bool {
+        self.power_intent
+            .is_some_and(|i| i.action == PowerAction::Wake && self.holds_request_of(i.id))
+    }
+
+    /// [`ask_power`](Self::ask_power), or the intent a user's own request
+    /// carries, which replaces a held one.
+    fn record_power(
         &mut self,
         action: PowerAction,
         source: PowerSource,
@@ -367,12 +434,14 @@ impl CremaCore {
             link: self.current_link(),
             sent_on: None,
             sends: 0,
+            tapped: false,
         };
         if let Some(p) = prev.filter(|p| p.action == action) {
             // The same direction again: what already went out for it counts.
             next.link = p.link.or(next.link);
             next.sent_on = p.sent_on;
             next.sends = p.sends;
+            next.tapped = p.tapped;
         }
         self.end_power(PowerEnd::Superseded);
         self.power_seq = self.power_seq.wrapping_add(1);
@@ -389,7 +458,63 @@ impl CremaCore {
     /// carries it ([`power_request_issued`](Self::power_request_issued)).
     pub(crate) fn ask_user_power(&mut self, action: PowerAction) -> Option<u32> {
         let deadline = PowerDeadline::Core(self.clock + POWER_ASK_TTL);
-        self.ask_power(action, PowerSource::User, deadline, false)
+        self.record_power(action, PowerSource::User, deadline, false)
+    }
+
+    /// A Stop, a start or a cancel after a wake someone asked for: that wake
+    /// goes no further (#1301). A schedule's own wake stands.
+    pub(crate) fn drop_attended_wake(&mut self) {
+        if !self.read_only
+            && self.power_intent.is_some_and(|i| {
+                i.action == PowerAction::Wake
+                    && matches!(i.source, PowerSource::User | PowerSource::Unattended)
+            })
+        {
+            self.end_power(PowerEnd::Superseded);
+        }
+    }
+
+    /// Intent `id` is a Wake someone tapped.
+    pub(crate) fn note_wake_tapped(&mut self, id: u32) {
+        if let Some(intent) = self.power_intent.as_mut().filter(|i| i.id == id) {
+            intent.tapped = true;
+        }
+    }
+
+    /// When a tapped Wake runs out, just past its deadline: a tick then says
+    /// so on time.
+    pub(crate) fn tapped_wake_deadline(&self) -> Option<Duration> {
+        self.power_intent
+            .filter(|i| i.tapped)
+            .and_then(|i| match i.deadline {
+                PowerDeadline::Core(until) => Some(until + Duration::from_millis(1)),
+                PowerDeadline::Local { .. } => None,
+            })
+    }
+
+    /// Say that a tapped Wake ran out, once.
+    pub(crate) fn say_wake_expired(&mut self, out: &mut CoreOutput) {
+        if std::mem::take(&mut self.power_auth.wake_expired) {
+            out.events.push(Event::WakeExpired {
+                message: WAKE_EXPIRED.to_owned(),
+            });
+        }
+    }
+
+    /// Before a user's new Wake: a command that went out and showed nothing
+    /// within [`POWER_EFFECT_WAIT`] was lost, so it no longer counts as
+    /// sent, and this tap writes again.
+    pub(crate) fn forget_lost_power(&mut self) {
+        let on_its_way = self
+            .power_flight
+            .is_some_and(|f| f.link == self.link.generation && self.clock < f.until);
+        if self.read_only || on_its_way {
+            return;
+        }
+        self.link.headless_written = false;
+        if let Some(intent) = self.power_intent.as_mut() {
+            intent.sent_on = None;
+        }
     }
 
     /// The request carrying intent `id` went out (`sent`), or is held
@@ -448,7 +573,9 @@ impl CremaCore {
         let Some(mut intent) = self.power_intent else {
             return false;
         };
-        if report {
+        // A wake binds only to a link that is up: one that drops while still
+        // being set up, its DE1 not named yet, leaves it as it was asked.
+        if report && (intent.action == PowerAction::Sleep || self.current_link().is_some()) {
             intent.link.get_or_insert(self.link.generation);
             self.power_intent = Some(intent);
         }
@@ -514,7 +641,7 @@ impl CremaCore {
         };
         // A deadline this call can't check (local time unknown off the
         // tick) admits nothing now.
-        if matches!(intent.deadline, PowerDeadline::Local(_)) && local_ms.is_none() {
+        if matches!(intent.deadline, PowerDeadline::Local { .. }) && local_ms.is_none() {
             return Err(Admit::Wait(HeadlessOutcome::NotReady));
         }
         let (Some(link), Some(state)) = (self.ready_link(), self.last_state.map(|i| i.state))
@@ -522,6 +649,7 @@ impl CremaCore {
             return Err(Admit::Wait(HeadlessOutcome::NotReady));
         };
         self.power_machine_check(intent.id)?;
+        self.power_kept_check(intent.id)?;
         if self.firmware_locks_writes() {
             return Err(Admit::Wait(HeadlessOutcome::FirmwareUpdate));
         }
@@ -595,7 +723,9 @@ impl CremaCore {
         prepare: Option<&str>,
         out: &mut CoreOutput,
     ) -> Admit {
-        let (intent, link, target) = match self.power_fence(local_ms) {
+        let fence = self.power_fence(local_ms);
+        self.say_wake_expired(out);
+        let (intent, link, target) = match fence {
             Ok(admitted) => admitted,
             Err(admit) => return admit,
         };
@@ -656,6 +786,20 @@ impl CremaCore {
         Ok(())
     }
 
+    /// A wake kept across a link drop goes out only to the DE1 that link was
+    /// to; another, or one the shell didn't name, ends it.
+    fn power_kept_check(&mut self, id: u32) -> Result<(), Admit> {
+        let other =
+            self.power_auth.kept.as_ref().is_some_and(|(of, machine)| {
+                *of == id && self.de1_link_id.as_ref() != Some(machine)
+            });
+        if other {
+            self.end_power(PowerEnd::LinkLost);
+            return Err(Admit::Gone);
+        }
+        Ok(())
+    }
+
     /// Whether the shell admits power writes at transport entry (see the
     /// module docs). Off by default; a shell turns it on once.
     pub fn set_power_transport_admission(&mut self, on: bool) {
@@ -663,6 +807,36 @@ impl CremaCore {
         if !on {
             self.invalidate_prepared_state();
         }
+    }
+
+    /// [`accept_power`](Self::accept_power) with `latest`, the state byte the
+    /// link last reported, which it can know before the core does (a report
+    /// waits its turn). Refused when it isn't where the command makes sense,
+    /// however old the core's own report is, or isn't known yet: the intent
+    /// stands, and goes out from the next report or tick that finds it so. A
+    /// token another preparation replaced changes nothing.
+    pub fn accept_power_at(&mut self, token: &str, now: Duration, latest: Option<u8>) -> bool {
+        let Some(target) = self.prepared_target(token) else {
+            return false;
+        };
+        let there = match (target, latest) {
+            (MachineState::Sleep, Some(byte)) => [
+                MachineState::Idle,
+                MachineState::SchedIdle,
+                MachineState::Refill,
+            ]
+            .iter()
+            .any(|s| *s as u8 == byte),
+            (_, Some(byte)) => [MachineState::Sleep, MachineState::GoingToSleep]
+                .iter()
+                .any(|s| *s as u8 == byte),
+            _ => false,
+        };
+        if !there {
+            self.invalidate_prepared_state();
+            return false;
+        }
+        self.accept_power(token, now)
     }
 
     /// The shell's final admission, at transport entry, for the power write
@@ -676,10 +850,32 @@ impl CremaCore {
     }
 
     /// The DE1 this link is to (the shell's device id, its Bluetooth
-    /// address; empty: unknown). Set on every link; a reset forgets it.
-    pub fn set_de1_link_id(&mut self, id: &str) {
+    /// address, or the browser's; empty: unknown). Set on every link before it
+    /// is said to be ready; the link's end and a reset forget it. The DE1 it
+    /// names is the paired one from here on: whether that replaced another
+    /// ([`set_remembered_de1`](Self::set_remembered_de1)).
+    pub fn set_de1_link_id(&mut self, id: &str) -> bool {
+        let named = id.trim().to_uppercase();
+        self.de1_link_id = (!named.is_empty()).then_some(named);
+        // Steam data of a DE1 with no readable serial is kept under it.
+        self.steam_milk_link_id();
+        // A mirror's link is to its hub's DE1, not the one paired here.
+        !self.read_only && self.de1_link_id.is_some() && self.set_remembered_de1(id)
+    }
+
+    /// The DE1 this device is paired with (empty: none, or forgotten). When
+    /// it takes the place of another, the wake or sleep that stands was asked
+    /// of that one, whoever asked it: it ends here, and nothing of it reaches
+    /// the next DE1. Returns whether it did take another's place.
+    pub fn set_remembered_de1(&mut self, id: &str) -> bool {
         let id = id.trim().to_uppercase();
-        self.de1_link_id = (!id.is_empty()).then_some(id);
+        let next = (!id.is_empty()).then_some(id);
+        let prev = std::mem::replace(&mut self.power_auth.remembered, next);
+        let gone = prev.is_some() && prev != self.power_auth.remembered;
+        if gone && !self.read_only {
+            self.end_power(PowerEnd::LinkLost);
+        }
+        gone
     }
 
     /// The schedule revision the shell committed (B1-4): bumped by every
@@ -697,9 +893,12 @@ impl CremaCore {
         let clock = self.clock;
         let expired = self.power_intent.is_some_and(|i| match i.deadline {
             PowerDeadline::Core(until) => clock > until,
-            PowerDeadline::Local(until) => local_ms.is_some_and(|local| local > until),
+            PowerDeadline::Local { until, core } => {
+                clock > core || local_ms.is_some_and(|local| local > until)
+            }
         });
         if expired {
+            self.power_auth.wake_expired |= self.power_intent.is_some_and(|i| i.tapped);
             self.end_power(PowerEnd::Expired);
         }
     }
@@ -755,7 +954,7 @@ impl CremaCore {
         // A local deadline was checked where the write was prepared, on the
         // tick; a core deadline and everything else are checked here again.
         let local = self.power_intent.and_then(|i| match i.deadline {
-            PowerDeadline::Local(until) => Some(until),
+            PowerDeadline::Local { until, .. } => Some(until),
             PowerDeadline::Core(_) => None,
         });
         match self.power_fence(local) {
@@ -765,6 +964,42 @@ impl CremaCore {
                 true
             }
             _ => false,
+        }
+    }
+
+    /// A state report (before `last_state` takes it). The first on a link
+    /// that finds the machine awake, last seen asleep or never, may be a
+    /// Bengle that woke itself for its window while Crema was away; the
+    /// next schedule tick, with the local clock and the model, decides
+    /// ([`check_bengle_found_awake`](Self::check_bengle_found_awake)). It
+    /// is decided from the state found then: a machine found asleep and
+    /// woken after is someone's wake, and one that sleeps before the tick
+    /// is no longer that wake (#1104 review 2). A machine last seen awake
+    /// (a link that flapped) is not one either: its wake was judged when it
+    /// was seen, and a reconnect never restarts the cap.
+    pub(crate) fn note_report_for_found_wake(&mut self, first_on_link: bool, state: MachineState) {
+        if first_on_link {
+            self.bengle_found_awake =
+                !asleep(state) && self.last_state.is_none_or(|s| asleep(s.state));
+        } else if asleep(state) {
+            self.bengle_found_awake = false;
+        }
+    }
+
+    /// #1029 (1026-8): a Bengle found awake on a link's first report,
+    /// inside one of its scheduled wake windows, woke itself for it while
+    /// Crema was away (past the schedule's grace, so no intent is left to
+    /// note it). That wake is unattended (X36), as one Crema sees is: the
+    /// window's hold keeps it awake, and the cap sleeps it after, even with
+    /// "Sleep after" Never. Waits for the model; nothing for a classic
+    /// DE1 or outside a window.
+    pub(crate) fn check_bengle_found_awake(&mut self) {
+        if !self.bengle_found_awake || self.de1_machine_model.is_none() {
+            return;
+        }
+        self.bengle_found_awake = false;
+        if self.schedule_hold {
+            self.idle_sleep.note_unattended_wake();
         }
     }
 
@@ -780,14 +1015,17 @@ impl CremaCore {
     }
 
     /// The link is going: the command on its way with it is forgotten, and
-    /// an intent bound to it is dropped, unless it is a wake whose command
-    /// went out on it and may be the one lost, which waits for the next
-    /// link (once), going out only to a machine seen asleep there. A sleep
+    /// a sleep bound to it is dropped. A wake waits for the next link, inside
+    /// its deadline, going out only to the same DE1, seen asleep there: one not
+    /// out yet (#1029 1027-5: a sleep's report, the DE1's model or the next
+    /// tick was still due) as it stands, and one whose command went out, and
+    /// may be the one lost, once more ([`POWER_MAX_SENDS`]). A sleep
     /// is never sent again: one that went out unseen could undo a wake at
     /// the machine's button during the drop (decaid wakes only a machine it
     /// sees asleep, and never resends a sleep). Call before the generation
     /// moves on.
     pub(crate) fn power_link_lost(&mut self) {
+        let here = self.de1_link_id.take();
         if self.read_only {
             return;
         }
@@ -796,16 +1034,22 @@ impl CremaCore {
         let Some(intent) = self.power_intent.as_mut() else {
             return;
         };
-        if intent.link != Some(link) {
+        let wake = intent.action == PowerAction::Wake;
+        // A link whose DE1 was named was up, whether or not it reported.
+        if intent.link != Some(link) && !(wake && here.is_some()) {
             return;
         }
-        if intent.action == PowerAction::Wake
-            && intent.sent_on == Some(link)
-            && intent.sends < POWER_MAX_SENDS
-        {
-            intent.link = None;
-        } else {
-            self.end_power(PowerEnd::LinkLost);
+        let same = self
+            .power_auth
+            .kept
+            .as_ref()
+            .is_none_or(|(_, machine)| here.as_ref() == Some(machine));
+        match here {
+            Some(machine) if wake && same && intent.sends < POWER_MAX_SENDS => {
+                intent.link = None;
+                self.power_auth.kept = Some((intent.id, machine));
+            }
+            _ => self.end_power(PowerEnd::LinkLost),
         }
     }
 
@@ -922,10 +1166,21 @@ mod tests {
             .sum()
     }
 
+    const HOME: &str = "AA:BB:CC:DD:EE:01";
+    const OTHER: &str = "AA:BB:CC:DD:EE:02";
+
+    /// The link drops and comes back to the same DE1.
     fn drop_and_return(core: &mut CremaCore, at_ms: u64) {
+        core.set_de1_link_id(HOME);
+        drop_and_link(core, at_ms, HOME);
+    }
+
+    /// The link drops, and the next is to `machine` (empty: not named).
+    fn drop_and_link(core: &mut CremaCore, at_ms: u64, machine: &str) {
         let _ = core.de1_link_lost();
         core.idle_sleep(IdleSleepInput::Link { ready: false }, at_ms);
         let _ = core.on_tick(at_ms);
+        core.set_de1_link_id(machine);
         core.idle_sleep(IdleSleepInput::Link { ready: true }, at_ms);
     }
 
@@ -1480,5 +1735,186 @@ mod tests {
         );
         let out = report(&mut core, IDLE, 3_000);
         assert_eq!(sleeps(&out), 0);
+    }
+
+    /// Already so since #1031, pinned for #1029 (1027-10): with transport
+    /// admission on, the idle timer's own
+    /// Sleep is prepared like any other, and refused at transport entry once
+    /// a shot started, or someone touched the screen, while it was queued.
+    #[test]
+    fn a_queued_idle_sleep_is_checked_again_at_transport() {
+        let due = 1_000 + 30 * MIN;
+        for (change, accepted) in [("none", true), ("shot", false), ("touch", false)] {
+            let mut core = linked(IDLE);
+            core.set_power_transport_admission(true);
+            assert_eq!(idle_ticks(&mut core, 1_000, due), 0);
+            let _ = core.on_tick(due);
+            let out = core.idle_sleep(IdleSleepInput::Tick, due);
+            assert_eq!(sleeps(&out), 1);
+            let token = out
+                .events
+                .iter()
+                .find_map(|e| match e {
+                    crate::Event::PowerAdmission { token } => Some(token.clone()),
+                    _ => None,
+                })
+                .expect("prepared");
+            match change {
+                "shot" => {
+                    report(&mut core, ESPRESSO, due + 500);
+                }
+                "touch" => {
+                    core.idle_sleep(
+                        IdleSleepInput::Activity {
+                            kind: IdleActivity::Touch,
+                        },
+                        due + 500,
+                    );
+                }
+                _ => {}
+            }
+            let at = Duration::from_millis(due + 1_000);
+            assert_eq!(core.accept_power(&token, at), accepted, "{change}");
+        }
+    }
+
+    /// #1029 (1027-5): a Wake asked while a Sleep is on its way waits for
+    /// the Sleep's report. The link dropping first keeps it: the reconnect
+    /// finds the machine asleep and wakes it, or awake (the Sleep was the one
+    /// lost) and sends nothing. Past its deadline it is gone.
+    #[test]
+    fn a_wake_waiting_on_a_sleep_survives_the_link() {
+        for (found, back_ms, expected) in [(SLEEP, 4_000, 1), (IDLE, 4_000, 0), (SLEEP, 70_000, 0)]
+        {
+            let mut core = linked(IDLE);
+            assert_eq!(core.headless_sleep(secs(1)).0, HeadlessOutcome::Sent);
+            let ask = core.headless_wake_until(secs(2), false, None);
+            assert_eq!(ask.outcome, HeadlessOutcome::NotReady);
+            drop_and_return(&mut core, 3_000);
+            let id = ask.intent.expect("it stands");
+            assert_eq!(core.power_status(id), PowerStatus::Waiting);
+            let _ = core.on_tick(back_ms);
+            let out = report(&mut core, found, back_ms);
+            assert_eq!(wakes(&out), expected, "{found:?} at {back_ms}");
+            assert_eq!(sleeps(&out), 0);
+            // Once: the report that follows sends no second one.
+            assert_eq!(wakes(&report(&mut core, [0, 1], back_ms + 500)), 0);
+        }
+    }
+
+    /// An ask with no link yet is for the paired DE1: forgetting it, or
+    /// linking to another, ends the ask, wake or sleep, whoever made it. The
+    /// first pairing, and the same DE1 again, end nothing.
+    #[test]
+    fn an_ask_never_outlives_its_paired_machine() {
+        for sleep in [false, true] {
+            for (paired, forget, to, stands) in [
+                (HOME, false, HOME, true),
+                ("", false, HOME, true),
+                (HOME, false, OTHER, false),
+                (HOME, true, OTHER, false),
+                (HOME, true, HOME, false),
+            ] {
+                let label = format!("sleep={sleep} {paired:?} forget={forget} to {to:?}");
+                let mut core = CremaCore::new();
+                core.set_remembered_de1(paired);
+                let until = Some(secs(600));
+                if sleep {
+                    let _ = core.headless_sleep_until(secs(1), until);
+                } else {
+                    let _ = core.headless_wake_until(secs(1), true, until);
+                }
+                let id = core.power_intent().expect("it stands").id;
+                if forget {
+                    assert!(core.set_remembered_de1(""), "{label}");
+                }
+                assert_eq!(core.set_de1_link_id(to), !stands && !forget, "{label}");
+                core.idle_sleep(IdleSleepInput::Link { ready: true }, 2_000);
+                let out = report(&mut core, if sleep { IDLE } else { SLEEP }, 3_000);
+                assert_eq!(wakes(&out) + sleeps(&out), usize::from(stands), "{label}");
+                if !stands {
+                    let end = PowerStatus::Ended(PowerEnd::LinkLost);
+                    assert_eq!(core.power_status(id), end, "{label}");
+                }
+            }
+        }
+    }
+
+    /// A wake kept across a drop is for the DE1 it was asked of: the next
+    /// link to another one, or to one the shell didn't name, ends it, waiting
+    /// or sent. So does a drop from a link that was never named.
+    #[test]
+    fn a_kept_wake_never_goes_to_another_machine() {
+        for waiting in [true, false] {
+            for (from, to, expected) in [
+                (HOME, HOME, 1),
+                (HOME, OTHER, 0),
+                (HOME, "", 0),
+                ("", HOME, 0),
+                ("", "", 0),
+            ] {
+                let mut core = linked(if waiting { IDLE } else { SLEEP });
+                core.set_de1_link_id(from);
+                if waiting {
+                    assert_eq!(core.headless_sleep(secs(1)).0, HeadlessOutcome::Sent);
+                }
+                let id = core
+                    .headless_wake_until(secs(2), false, None)
+                    .intent
+                    .expect("it stands");
+                drop_and_link(&mut core, 3_000, to);
+                let out = report(&mut core, SLEEP, 4_000);
+                let label = format!("waiting={waiting} {from:?} to {to:?}");
+                assert_eq!(wakes(&out), expected, "{label}");
+                if expected == 0 {
+                    let end = PowerStatus::Ended(PowerEnd::LinkLost);
+                    assert_eq!(core.power_status(id), end, "{label}");
+                    // Back home later: it is gone.
+                    drop_and_link(&mut core, 5_000, HOME);
+                    assert_eq!(wakes(&report(&mut core, SLEEP, 6_000)), 0, "{label}");
+                }
+            }
+        }
+        // Another DE1's link that drops before its first report ends it too,
+        // whichever comes next.
+        for next in [HOME, OTHER] {
+            let mut core = linked(SLEEP);
+            core.set_de1_link_id(HOME);
+            assert_eq!(wakes(&core.headless_wake(secs(2), false).1), 1);
+            drop_and_link(&mut core, 3_000, OTHER);
+            drop_and_link(&mut core, 4_000, next);
+            assert_eq!(wakes(&report(&mut core, SLEEP, 5_000)), 0, "{next}");
+        }
+        // A link the shell says nothing of isn't taken for the last one.
+        let mut core = linked(SLEEP);
+        core.set_de1_link_id(HOME);
+        assert_eq!(wakes(&core.headless_wake(secs(2), false).1), 1);
+        let _ = core.de1_link_lost();
+        core.idle_sleep(IdleSleepInput::Link { ready: true }, 3_000);
+        assert_eq!(wakes(&report(&mut core, SLEEP, 3_000)), 0);
+        // An ended one leaves nothing on the next ask, of another DE1.
+        let mut core = linked(SLEEP);
+        core.set_de1_link_id(HOME);
+        let id = core.headless_wake_until(secs(2), false, None).intent;
+        drop_and_link(&mut core, 3_000, OTHER);
+        core.cancel_power(id.expect("it stands"));
+        assert_eq!(report(&mut core, SLEEP, 4_000).state_requests().len(), 0);
+        assert_eq!(wakes(&core.headless_wake(secs(5), false).1), 1);
+        drop_and_link(&mut core, 6_000, OTHER);
+        assert_eq!(wakes(&report(&mut core, SLEEP, 7_000)), 1);
+    }
+
+    /// Already so before #1029, pinned here because a wake can now be kept
+    /// without having gone out: a wake that went out on two links is dropped
+    /// with the second.
+    #[test]
+    fn a_wake_sent_twice_is_not_sent_on_a_third_link() {
+        let mut core = linked(SLEEP);
+        assert_eq!(wakes(&core.headless_wake(secs(2), false).1), 1);
+        drop_and_return(&mut core, 3_000);
+        assert_eq!(wakes(&report(&mut core, SLEEP, 4_000)), 1);
+        drop_and_return(&mut core, 5_000);
+        assert_eq!(wakes(&report(&mut core, SLEEP, 6_000)), 0);
+        assert!(core.power_intent().is_none());
     }
 }

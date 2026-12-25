@@ -3,7 +3,7 @@
  * (an owner change mid-drain), interleaved at every step: no entry is lost,
  * none is applied over a newer edit, and the journal ends empty. Then the
  * journal through real tabs: a frozen owner, a read-only tab's capture, and
- * the drains a hello, a lock and a `storage` event start.
+ * the drains a hello and a lock start.
  */
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { appendPending, drainPending, NOTHING_DRAINED, pendingKey } from './pending';
@@ -57,10 +57,10 @@ describe('every interleaving of two appenders, two drains and an edit', () => {
 					commits[d] = () => {
 						const out: Drained = { ...NOTHING_DRAINED, inserted: [], present: [] };
 						for (const { row: r } of entries) {
-							const id = JSON.parse(r).id;
+							const id = JSON.parse(r!).id;
 							if (store.has(id)) out.present.push(id);
 							else {
-								store.set(id, r);
+								store.set(id, r!);
 								out.inserted.push(id);
 							}
 						}
@@ -87,10 +87,10 @@ describe('every interleaving of two appenders, two drains and an edit', () => {
 			await drainPending(storage, async (entries) => {
 				const out: Drained = { ...NOTHING_DRAINED, inserted: [], present: [] };
 				for (const { row: r } of entries) {
-					const id = JSON.parse(r).id;
+					const id = JSON.parse(r!).id;
 					if (store.has(id)) out.present.push(id);
 					else {
-						store.set(id, r);
+						store.set(id, r!);
 						out.inserted.push(id);
 					}
 				}
@@ -164,19 +164,6 @@ describe('the journal through tabs', () => {
 		openTab(env, STAGE2);
 		await settle(1_000);
 		expect(f.rows.get('shot:1')).toBe(row('shot:1', 4));
-		expect(env.storage.keys()).toEqual([]);
-	});
-
-	test('the owner drains on a storage event for the prefix', async () => {
-		vi.useFakeTimers();
-		const env = new Env();
-		const f = env.disk.plant('db', 0, 'history.db', 'authority');
-		openTab(env, STAGE2);
-		await settle(1_000);
-		// Another tab (an older build, or one whose owner was gone) journals a shot.
-		env.storage.as('elsewhere', () => env.storage.setItem(pendingKey('shot:9'), row('shot:9', 0)));
-		await settle(1_000);
-		expect(f.rows.has('shot:9')).toBe(true);
 		expect(env.storage.keys()).toEqual([]);
 	});
 

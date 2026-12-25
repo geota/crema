@@ -64,6 +64,9 @@
 //!   and connection generation) and ignores readings from any other; times
 //!   strictly increase within it. Once the stop fires, the binding, lead and
 //!   target it fired with are frozen for the record.
+//! - **Never longer.** Its target only goes down: a higher one is for the next
+//!   steam ([`MilkStop::set_target`]), and −5 s lowers it by what the milk
+//!   gains in that time ([`MilkStop::stop_sooner`]).
 //! - **Evidence before learning.** [`MilkStop::lead_sample_s`] teaches the
 //!   lead only from an app stop the machine honoured, with the lead actually
 //!   applied after the cap, and from finish readings that agree.
@@ -72,6 +75,7 @@ use std::collections::VecDeque;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use typeshare::typeshare;
 
 use crate::milk_lead::MAX_IMPLIED_LEAD_S;
 
@@ -147,6 +151,11 @@ pub const MIN_VALID_C: f32 = -10.0;
 /// The highest reading the logic accepts, °C (spec §3.1).
 pub const MAX_VALID_C: f32 = 110.0;
 
+/// The fastest rise −5 s reckons with, °C/s, so one bad reading in the fit
+/// can't end the steam much too early: 60 g at pyDE1's 250 cal/s
+/// (`steam_to_temperature.py:96-97`), less than anyone steams (Crema's own).
+pub const MAX_RISE_C_PER_S: f32 = 4.0;
+
 /// Neighbouring finish readings further apart than this don't agree, so the
 /// session teaches the lead nothing: the same 3 °C the drop check uses
 /// (Crema's own).
@@ -165,6 +174,7 @@ pub const BACKSTOP_FACTOR: f32 = 1.3;
 pub const BACKSTOP_MIN_EXTRA_S: f32 = 10.0;
 
 /// Where the reading comes from (spec §3.1).
+#[typeshare]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProbeSource {
     /// The Bengle's wired probe, read from the `0xA013` sample.
@@ -226,6 +236,7 @@ impl MilkTarget {
 }
 
 /// Who stops steam on temperature this session (spec §3.2's table).
+#[typeshare]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MilkStopPath {
     /// No probe stop: no probe, or no target. The DE1 timer stops.
@@ -298,6 +309,7 @@ pub enum MilkStopWait {
 }
 
 /// Why the probe stop gave up for the rest of the session.
+#[typeshare]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MilkDisarmReason {
     /// The probe's link was lost: "Probe lost · stopping on the timer" (P4).
@@ -357,6 +369,7 @@ pub enum SteamEnd {
 }
 
 /// Why steam stopped, for the record (spec §3.6).
+#[typeshare]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MilkStopCause {
     /// Crema's probe stop (app path).
@@ -375,6 +388,7 @@ pub enum MilkStopCause {
 }
 
 /// When and why the probe stop disarmed.
+#[typeshare]
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct MilkDisarm {
     /// Why.
@@ -384,6 +398,7 @@ pub struct MilkDisarm {
 }
 
 /// The probe part of a steam record (spec §3.6).
+#[typeshare]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MilkProbeRecord {
     /// The probe.
@@ -469,9 +484,23 @@ pub struct MilkStop {
     /// When the current run of readings at `target + 2 °C` began.
     over_since_ms: Option<u64>,
     terminal: Option<Terminal>,
+    /// The lowest target so far: the session never goes back above it.
+    lowest: Option<MilkTarget>,
+    /// The seconds −5 s still has to take off, until the milk is seen rising.
+    sooner_owed_s: f32,
+    sooner: Option<MilkSooner>,
     readings: Vec<Reading>,
     dropped: u32,
     foreign: u32,
+}
+
+/// What −5 s did to the session's target.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MilkSooner {
+    /// The seconds taken off in all.
+    pub seconds: f32,
+    /// The target before the first, °C.
+    pub than_c: f32,
 }
 
 impl MilkStop {
@@ -480,6 +509,9 @@ impl MilkStop {
     pub fn new(cfg: MilkStopConfig) -> Self {
         Self {
             path: choose_path(&cfg),
+            lowest: cfg.target,
+            sooner_owed_s: 0.0,
+            sooner: None,
             cfg,
             flowing_since_ms: None,
             flowed_ms: 0,
@@ -642,15 +674,87 @@ impl MilkStop {
 
     /// The target changed mid-session. The app path enforces it from now;
     /// the firmware still holds the old one until the next Idle, so the
-    /// session leaves the firmware path (spec §3.3).
+    /// session leaves the firmware path (spec §3.3). Nothing makes a running
+    /// steam longer (X57): one above the session's lowest so far waits for the
+    /// next steam.
     pub fn set_target(&mut self, target: Option<MilkTarget>) {
-        if matches!(self.terminal, Some(Terminal::Fired(_))) {
+        let target = match (target, self.lowest) {
+            (Some(t), Some(low)) if t.celsius() > low.celsius() => Some(low),
+            _ => target,
+        };
+        if matches!(self.terminal, Some(Terminal::Fired(_))) || target == self.cfg.target {
             return;
         }
+        self.lowest = target.or(self.lowest);
         self.cfg.target = target;
         self.cfg.firmware_confirmed = false;
         self.over_since_ms = None;
         self.path = choose_path(&self.cfg);
+    }
+
+    /// The person took back their yes: no probe stop from now on. A cue goes
+    /// too, and a stop that fired if the caller has `withdrawn` it; one the
+    /// machine took stays for the record.
+    pub fn turn_off(&mut self, withdrawn: bool) {
+        if self
+            .fired()
+            .is_some_and(|f| withdrawn || f.kind == MilkStopFire::Cue)
+        {
+            self.terminal = None;
+        }
+        self.set_target(None);
+    }
+
+    /// −5 s with the probe in charge: stop `by` sooner than the probe would.
+    /// The target drops by what the milk gains in that time, once the rate is
+    /// known and the last two readings rise. Returns the stop when the milk is already there.
+    pub fn stop_sooner(&mut self, by: Duration, now_ms: u64) -> Option<MilkStopFire> {
+        if self.path == MilkStopPath::Off || self.terminal.is_some() {
+            return None;
+        }
+        self.sooner_owed_s += by.as_secs_f32();
+        self.evaluate(now_ms)
+    }
+
+    /// What −5 s took off so far.
+    #[must_use]
+    pub fn sooner(&self) -> Option<MilkSooner> {
+        self.sooner
+    }
+
+    fn take_sooner(&mut self) {
+        let Some(target) = self.cfg.target.filter(|_| self.sooner_owed_s > 0.0) else {
+            return;
+        };
+        // A probe that froze keeps a rise in its fit for a while: wait for two
+        // readings that rise.
+        let mut newest = self.fit.iter().rev();
+        let rising = newest
+            .next()
+            .zip(newest.next())
+            .is_some_and(|(last, before)| last.c > before.c);
+        let Some(rate) = self.rate_c_per_s().filter(|r| rising && *r > 0.0) else {
+            return;
+        };
+        let by_s = std::mem::take(&mut self.sooner_owed_s);
+        let lower = target.celsius() - rate.min(MAX_RISE_C_PER_S) * by_s;
+        self.sooner = Some(MilkSooner {
+            seconds: self.sooner.map_or(0.0, |s| s.seconds) + by_s,
+            than_c: self.sooner.map_or(target.celsius(), |s| s.than_c),
+        });
+        // Milk colder than that stops on the first reading all the same.
+        self.set_target(Some(MilkTarget(lower.max(f32::MIN_POSITIVE))));
+    }
+
+    /// Crema may no longer stop this machine (its Group Head Controller was
+    /// read, or changed, after the steam began): from now on the session only
+    /// cues, and a stop that fired but wasn't carried out becomes the cue.
+    pub fn observe_only(&mut self) {
+        self.cfg.app_stop_verified = false;
+        self.path = choose_path(&self.cfg);
+        if let Some(Terminal::Fired(f)) = &mut self.terminal {
+            f.kind = MilkStopFire::Cue;
+        }
     }
 
     /// Where the probe stop stands at `now_ms`.
@@ -747,6 +851,7 @@ impl MilkStop {
     ///   was acknowledged and the machine, not the user, ended the steam;
     /// - flow ended within [`MAX_STOP_RESPONSE`] of the request, at a rate of
     ///   at least [`MIN_LEARN_RATE_C_PER_S`];
+    /// - −5 s didn't move the target: the milk may have been past it already;
     /// - the finish readings agree: two readings either side of the stop,
     ///   consecutive and fresh, each within [`FINISH_AGREE_C`] of the next;
     /// - the sample is plausible, `0..=`[`MAX_IMPLIED_LEAD_S`]
@@ -756,6 +861,7 @@ impl MilkStop {
         let f = self.fired()?;
         if f.kind != MilkStopFire::Probe
             || self.path != MilkStopPath::App
+            || self.sooner.is_some()
             || !outcome.stop_acknowledged
             || outcome.end == SteamEnd::User
         {
@@ -841,6 +947,7 @@ impl MilkStop {
         if self.state(now_ms) != MilkStopState::Armed {
             return None;
         }
+        self.take_sooner();
         let target_t = self.cfg.target?;
         let probe = self.cfg.probe?;
         let target = target_t.celsius();

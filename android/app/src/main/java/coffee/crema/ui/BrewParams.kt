@@ -82,6 +82,16 @@ fun MainUiState.fromCup(field: coffee.crema.core.CupField): Boolean {
 fun MainUiState.hasCupChanges(): Boolean =
     coffee.crema.core.CupField.entries.any { fromCup(it) }
 
+/** The values set since [before]; null when none is. */
+internal fun coffee.crema.core.CupChanges.changedSince(before: coffee.crema.core.CupChanges): coffee.crema.core.CupChanges? =
+    coffee.crema.core.CupChanges(
+        dose = dose.takeIf { it != before.dose },
+        yield = yield.takeIf { it != before.yield },
+        ratio = ratio.takeIf { it != before.ratio },
+        brewTemp = brewTemp.takeIf { it != before.brewTemp },
+        preinf = preinf.takeIf { it != before.preinf },
+    ).takeIf { it != coffee.crema.core.CupChanges() }
+
 /** This cup's changes as the core's `CupChanges`: what a Save writes to the
  *  profile (a weighed dose stays with the cup). */
 fun MainUiState.cupChanges(): coffee.crema.core.CupChanges {

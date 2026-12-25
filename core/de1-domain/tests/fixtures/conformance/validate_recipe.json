@@ -609,7 +609,13 @@
 				{
 					"code": "grinderSettingsOtherModel",
 					"stepId": null,
-					"text": "Grinder settings for motto, which isn't in Devices",
+					"text": "Grinder settings for a grinder that isn't in Devices",
+					"tier": "info"
+				},
+				{
+					"code": "grinderSettingsOtherModel",
+					"stepId": null,
+					"text": "Grinder settings for BOOKOO Motto 80, which isn't in Devices",
 					"tier": "info"
 				},
 				{
@@ -629,6 +635,12 @@
 					"grinderSettings": [
 						{
 							"grinderModel": "motto",
+							"settings": {
+								"rpm": 80
+							}
+						},
+						{
+							"grinderModel": "bookoo-motto-80",
 							"settings": {
 								"rpm": 80
 							}

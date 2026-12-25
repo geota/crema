@@ -1,11 +1,14 @@
 package coffee.crema.ui
 
+import coffee.crema.machine.toRelay
 import coffee.crema.ble.ScaleBleManager
 import coffee.crema.core.CremaBridge
 import coffee.crema.core.Event
 import coffee.crema.core.ScaleCapabilities
 import coffee.crema.settings.Setting
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 
@@ -35,8 +38,6 @@ internal class ScaleController(
     private val presumeDead: suspend (String) -> Unit,
     /** The dose scale's twin of [presumeDead]. */
     private val presumeDoseDead: suspend (String) -> Unit = {},
-    /** A scale-button press mapped to Next step: the guided brew's own skip. */
-    private val skipBrewStep: () -> Unit = {},
     /** A press put the DE1 to sleep: not idleness, so no screensaver (as the
      *  power button marks it). */
     private val markAppSleepRequest: () -> Unit = {},
@@ -48,6 +49,8 @@ internal class ScaleController(
     private val broadcastEvent: (String) -> Unit = {},
     /** Save the prefs (the "Set up" nudge is remembered per device). */
     private val persistPrefs: () -> Unit = {},
+    /** Whether the scale in a role has a live link now. */
+    private val scaleReady: (coffee.crema.core.ScaleRole) -> Boolean = { true },
 ) {
     /** Whether the low-battery snackbar fired for the current scale
      *  connection (issue #29) — reset in [clearScaleSessionUi] so the next
@@ -67,15 +70,16 @@ internal class ScaleController(
     init {
         // The dose scale's live weight (#665), for its Devices card and the role sheet.
         lane.on<Event.DoseScaleReading> { event ->
-            updateLive { it.copy(doseScaleWeightG = event.content.weight) }
+            updateLive { it.copy(doseScaleWeightG = event.content.weight, doseScaleNetG = event.content.net, doseScaleFlowGPerS = event.content.flow) }
             // Its battery for the Devices card (#665 a4): only on a change.
             val battery = event.content.battery?.toInt()
-            if (uiState().doseScale.battery != battery) updateUi { it.copy(doseScale = it.doseScale.copy(battery = battery)) }
+            if (uiState().doseScale.battery != battery) updateUi { it.copy(scales = it.scales.copy(doseScale = it.doseScale.copy(battery = battery))) }
         }
         lane.on<Event.ScaleReading> { event ->
             val r = event.content
             updateLive { it.copy(
                 scaleWeightG = r.weight,
+                scaleNetG = r.net,
                 // Native per-packet flow when the scale reports one (Bookoo),
                 // else the core's derived estimate (FlowEstimator) — web
                 // parity (`device_flow ?? flow`). Binding only device_flow
@@ -91,16 +95,18 @@ internal class ScaleController(
             // scales that do not report a setting, in which case the
             // control keeps its last value.
             updateUi { it.copy(
-                scaleVolume = r.device_volume?.toInt() ?: it.scaleVolume,
-                scaleStandbyMinutes = r.device_standby?.toInt()
-                    ?: it.scaleStandbyMinutes,
-                cupScale = it.cupScale.copy(batteryPercent = r.device_battery?.toInt() ?: it.scaleBatteryPercent),
-                scaleFlowSmoothing = r.device_flow_smoothing
-                    ?: it.scaleFlowSmoothing,
-                scaleAutoStop = r.device_auto_stop?.toInt()
-                    ?: it.scaleAutoStop,
-                scaleEchoed = it.scaleEchoed.withEchoes(
-                    r.device_volume != null, r.device_standby != null, r.device_flow_smoothing != null, r.device_auto_stop != null,
+                scales = it.scales.copy(
+                    scaleVolume = r.device_volume?.toInt() ?: it.scaleVolume,
+                    scaleStandbyMinutes = r.device_standby?.toInt()
+                        ?: it.scaleStandbyMinutes,
+                    cupScale = it.cupScale.copy(batteryPercent = r.device_battery?.toInt() ?: it.scaleBatteryPercent),
+                    scaleFlowSmoothing = r.device_flow_smoothing
+                        ?: it.scaleFlowSmoothing,
+                    scaleAutoStop = r.device_auto_stop?.toInt()
+                        ?: it.scaleAutoStop,
+                    scaleEchoed = it.scaleEchoed.withEchoes(
+                        r.device_volume != null, r.device_standby != null, r.device_flow_smoothing != null, r.device_auto_stop != null,
+                    ),
                 ),
             ) }
             // Weight is high-rate; do not flood the log with every reading.
@@ -119,7 +125,22 @@ internal class ScaleController(
         lane.on<Event.TareRefusedMidShot> {
             appendLog("Tare refused — a shot is pouring")
             // A scale button's tare says so in its own pill.
-            if (!buttonPressInFlight) notify("Tare ignored — a shot is running. Taring now would break stop-at-weight.")
+            if (!buttonPressInFlight) notify(TARE_REFUSED)
+        }
+        // The vessels on the scales (#670): drawn by [vesselReadout].
+        lane.on<Event.VesselChanged> { event ->
+            updateLive { it.withVessel(event.content.scale, it.vessel(event.content.scale).after(event.content)) }
+        }
+        lane.on<Event.MeasureChanged> { event ->
+            val m = event.content.measure
+            updateLive { it.withVessel(m.scale, it.vessel(m.scale).copy(measure = m)) }
+        }
+        // The same, while hot water pours (#1120).
+        lane.on<Event.TareRefusedHotWater> {
+            appendLog("Tare refused — hot water is pouring")
+            if (!buttonPressInFlight) {
+                notify("Tare ignored — hot water is pouring. Taring now would lose the weight poured so far.")
+            }
         }
         lane.on<Event.ScaleStale> {
             updateLive { it.copy(scaleWeightG = null) }
@@ -137,10 +158,14 @@ internal class ScaleController(
                 scope.launch { presumeDead(event.content.reason.string) }
             }
         }
+        lane.on<Event.DoseScaleStale> {
+            updateLive { it.copy(doseScaleWeightG = null, doseScaleFlowGPerS = null) }
+            appendLog("Dose scale stale")
+        }
         lane.on<Event.DoseScaleLinkDead> { event ->
             // The dose slot's dead link (as ScaleLinkDead): tear it down so its
             // reconnect supervisor recovers it, only while it still claims READY.
-            updateLive { it.copy(doseScaleWeightG = null) }
+            updateLive { it.copy(doseScaleWeightG = null, doseScaleFlowGPerS = null) }
             appendLog("Dose scale link dead: ${event.content.reason.string}")
             if (uiState().doseScale.link == ScaleBleManager.State.READY) {
                 scope.launch { presumeDoseDead(event.content.reason.string) }
@@ -155,20 +180,19 @@ internal class ScaleController(
             // A Decent Scale reports its buttons only after its first press:
             // read the capabilities again so the Scale buttons section shows.
             if (uiState().scaleCapabilities != null && uiState().scaleCapabilities?.buttons == null) {
-                readScaleCapabilities()?.let { caps -> updateUi { it.copy(cupScale = it.cupScale.copy(capabilities = caps)) } }
+                readScaleCapabilities()?.let { caps -> updateUi { it.copy(scales = it.scales.copy(cupScale = it.cupScale.copy(capabilities = caps))) } }
             }
             // Press-to-find and the rail dot's pulse.
             val press = ScaleButtonPress(button, ++pressSeq)
-            updateUi { it.copy(cupScale = it.cupScale.copy(buttonPress = press)) }
+            updateUi { it.copy(scales = it.scales.copy(cupScale = it.cupScale.copy(buttonPress = press))) }
         }
         lane.on<Event.ScaleButtonAction> { event -> onButtonAction(event.content) }
         // The dose scale's presses: press-to-find in its Buttons rows (#665 a4).
         lane.on<Event.DoseScaleButtonPressed> { event ->
             appendLog("Dose scale button pressed: ${event.content.button}")
             val press = ScaleButtonPress(event.content.button.toInt(), ++pressSeq)
-            updateUi { it.copy(doseScale = it.doseScale.copy(lastPress = press)) }
+            updateUi { it.copy(scales = it.scales.copy(doseScale = it.doseScale.copy(lastPress = press))) }
         }
-        lane.on<Event.ScaleButtonNextStep> { skipBrewStep() }
         lane.on<Event.ScaleConfig> { event ->
             val c = event.content
             // The Bookoo's `ff12` command channel reports its dynamic
@@ -179,18 +203,20 @@ internal class ScaleController(
             // the last value for the rest, the same two-way pattern the
             // weight-stream settings use.
             updateUi { it.copy(
-                scaleAntiMistouch = c.anti_mistouch ?: it.scaleAntiMistouch,
-                scaleActiveMode = c.active_mode?.toInt() ?: it.scaleActiveMode,
-                // The `03 0c` serial response carries firmware + serial;
-                // the `03 0e` settings response leaves both null — fold in
-                // whatever is present and keep the last value otherwise.
-                cupScale = it.cupScale.copy(firmware = c.firmware ?: it.scaleFirmware, serial = c.serial ?: it.scaleSerial),
+                scales = it.scales.copy(
+                    scaleAntiMistouch = c.anti_mistouch ?: it.scaleAntiMistouch,
+                    scaleActiveMode = c.active_mode?.toInt() ?: it.scaleActiveMode,
+                    // The `03 0c` serial response carries firmware + serial;
+                    // the `03 0e` settings response leaves both null — fold in
+                    // whatever is present and keep the last value otherwise.
+                    cupScale = it.cupScale.copy(firmware = c.firmware ?: it.scaleFirmware, serial = c.serial ?: it.scaleSerial),
+                ),
             ) }
             // Some capabilities (a Bookoo's auto-stop, power-off and
             // keep-awake) depend on the firmware just reported: read them
             // again. The heartbeat loop picks up a new cadence on its own.
             if (c.firmware != null && uiState().scaleCapabilities != null) {
-                readScaleCapabilities()?.let { caps -> updateUi { it.copy(cupScale = it.cupScale.copy(capabilities = caps)) } }
+                readScaleCapabilities()?.let { caps -> updateUi { it.copy(scales = it.scales.copy(cupScale = it.cupScale.copy(capabilities = caps))) } }
             }
             when {
                 c.anti_mistouch != null ->
@@ -234,23 +260,25 @@ internal class ScaleController(
             updateUi { it.copy(lastStopReason = coffee.crema.core.StopReason.ScaleButton) }
         }
         val feedbackOn = s.showButtonFeedback != false
-        // Every remote shows the note too ("Off: presses still work, quietly").
-        if (feedbackOn) a.message?.let(broadcastEvent)
+        // The remotes hear only what changed the machine ("Off: presses still work, quietly").
+        if (feedbackOn && tellsRemotes(a)) a.message?.let(broadcastEvent)
         val pill = scaleButtonPill(
             a, s.scaleModel, kind, feedbackOn, s.saverVisible, s.scaleButtonsNudged, pillSeq + 1,
         ) ?: return
         pillSeq = pill.seq
         val nudge = pill.action == ScaleButtonPillAction.SetUp
         updateUi { it.copy(
-            cupScale = it.cupScale.copy(buttonPill = pill),
-            scaleButtonsNudged = if (nudge && pill.model != null) it.scaleButtonsNudged + pill.model else it.scaleButtonsNudged,
+            scales = it.scales.copy(
+                cupScale = it.cupScale.copy(buttonPill = pill),
+                scaleButtonsNudged = if (nudge && pill.model != null) it.scaleButtonsNudged + pill.model else it.scaleButtonsNudged,
+            ),
         ) }
         if (nudge) persistPrefs()
     }
 
     /** The pill [seq] went (its time ran out, or it was dismissed). */
     fun dismissScaleButtonPill(seq: Long) {
-        updateUi { if (it.scaleButtonPill?.seq == seq) it.copy(cupScale = it.cupScale.copy(buttonPill = null)) else it }
+        updateUi { if (it.scaleButtonPill?.seq == seq) it.copy(scales = it.scales.copy(cupScale = it.cupScale.copy(buttonPill = null))) else it }
     }
 
     /** Run [edit] unless this device is a remote ([refusesOwnEdit]). */
@@ -277,32 +305,38 @@ internal class ScaleController(
         lane.post { scaleLowBatteryWarned = false }
         refreshStopTargets()
         updateUi { it.copy(
-            scaleVolume = DEFAULT_SCALE_VOLUME,
-            scaleStandbyMinutes = DEFAULT_SCALE_STANDBY_MINUTES,
-            scaleFlowSmoothing = false,
-            scaleAutoStop = null,
-            scaleAutoStopFor = emptyMap(),
-            scaleAntiMistouch = false,
-            scaleActiveMode = null,
-            scaleEchoed = emptySet(),
-            // Drop the capabilities so the config UI hides until the next
-            // scale, and the scale's identity so the card clears for it.
-            cupScale = it.cupScale.copy(
-                capabilities = null,
-                batteryPercent = null,
-                name = null,
-                model = null,
-                buttonPress = null,
-                firmware = null,
-                serial = null,
+            scales = it.scales.copy(
+                scaleVolume = DEFAULT_SCALE_VOLUME,
+                scaleStandbyMinutes = DEFAULT_SCALE_STANDBY_MINUTES,
+                scaleFlowSmoothing = false,
+                scaleAutoStop = null,
+                scaleAutoStopFor = emptyMap(),
+                scaleAntiMistouch = false,
+                scaleActiveMode = null,
+                scaleEchoed = emptySet(),
+                // Drop the capabilities so the config UI hides until the next
+                // scale, and the scale's identity so the card clears for it.
+                cupScale = it.cupScale.copy(
+                    capabilities = null,
+                    batteryPercent = null,
+                    name = null,
+                    model = null,
+                    buttonPress = null,
+                    firmware = null,
+                    serial = null,
+                ),
             ),
         ) }
-        updateLive { it.copy(
-            scaleWeightG = null,
-            scaleFlowGPerS = null,
-            scaleTimerMs = null,
-        ) }
+        clearReading()
     }
+
+    /** The cup scale's link ended: its last reading goes. The core's slot is empty by
+     *  then, so no [Event.ScaleStale] follows to clear it. */
+    fun clearReading() = updateLive { it.copy(
+        scaleWeightG = null,
+        scaleFlowGPerS = null,
+        scaleTimerMs = null,
+    ) }
 
     /**
      * Read the connected scale's [ScaleCapabilities] from the core and fold
@@ -341,7 +375,7 @@ internal class ScaleController(
     private fun refreshScaleCapabilitiesOnCoreLane(advertisedName: String, model: String?) {
         val caps = readScaleCapabilities()
         updateUi { it.copy(
-            cupScale = it.cupScale.copy(capabilities = caps, name = advertisedName, model = model),
+            scales = it.scales.copy(cupScale = it.cupScale.copy(capabilities = caps, name = advertisedName, model = model)),
         ) }
 
         val queryRaw = runCatching { bridge.queryScaleSettings() }.getOrElse {
@@ -372,7 +406,7 @@ internal class ScaleController(
             } else {
                 level
             }
-            updateUi { it.copy(scaleVolume = clamped) }
+            updateUi { it.copy(scales = it.scales.copy(scaleVolume = clamped)) }
             val raw = runCatching {
                 bridge.setScaleVolume(clamped.toUByte())
             }.getOrElse {
@@ -403,7 +437,7 @@ internal class ScaleController(
             } else {
                 minutes
             }
-            updateUi { it.copy(scaleStandbyMinutes = clamped) }
+            updateUi { it.copy(scales = it.scales.copy(scaleStandbyMinutes = clamped)) }
             val raw = runCatching {
                 bridge.setScaleStandby(clamped.toUByte())
             }.getOrElse {
@@ -424,7 +458,7 @@ internal class ScaleController(
      */
     fun setScaleFlowSmoothing(enabled: Boolean) {
         editOwn(Setting.SCALE_FLOW_SMOOTHING) {
-            updateUi { it.copy(scaleFlowSmoothing = enabled) }
+            updateUi { it.copy(scales = it.scales.copy(scaleFlowSmoothing = enabled)) }
             val raw = runCatching {
                 bridge.setScaleFlowSmoothing(enabled)
             }.getOrElse {
@@ -444,7 +478,7 @@ internal class ScaleController(
      */
     fun setScaleAntiMistouch(enabled: Boolean) {
         editOwn(Setting.SCALE_ANTI_MISTOUCH) {
-            updateUi { it.copy(scaleAntiMistouch = enabled) }
+            updateUi { it.copy(scales = it.scales.copy(scaleAntiMistouch = enabled)) }
             val raw = runCatching {
                 bridge.setScaleAntiMistouch(enabled)
             }.getOrElse {
@@ -470,7 +504,7 @@ internal class ScaleController(
      */
     fun setScaleMode(modeId: Int) {
         editOwn(Setting.SCALE_MODE) {
-            updateUi { it.copy(scaleActiveMode = modeId) }
+            updateUi { it.copy(scales = it.scales.copy(scaleActiveMode = modeId)) }
             val raw = runCatching {
                 bridge.setScaleMode(modeId.toUByte())
             }.getOrElse {
@@ -493,7 +527,7 @@ internal class ScaleController(
      */
     fun setScaleAutoStop(modeId: Int) {
         editOwn(Setting.SCALE_AUTO_STOP) {
-            updateUi { it.copy(scaleAutoStop = modeId) }
+            updateUi { it.copy(scales = it.scales.copy(scaleAutoStop = modeId)) }
             val raw = runCatching {
                 bridge.setScaleAutoStop(modeId.toUByte())
             }.getOrElse {
@@ -518,7 +552,7 @@ internal class ScaleController(
                 return
             }
             if (!raw.contains("WriteScale")) return
-            updateUi { it.copy(scaleAutoStopFor = it.scaleAutoStopFor + (targetId to modeId)) }
+            updateUi { it.copy(scales = it.scales.copy(scaleAutoStopFor = it.scaleAutoStopFor + (targetId to modeId))) }
             lane.deliver(raw)
         }
     }
@@ -541,6 +575,57 @@ internal class ScaleController(
         }
         lane.deliver(raw)
     }
+
+    /** Hand the core the container library, tombstones included (#670). */
+    fun pushContainers(containers: List<coffee.crema.core.Container>) =
+        lane.route("Containers") { bridge.setContainers(coffee.crema.beans.containersJson(containers)) }
+
+    /** Pick the vessel on [role]'s scale by hand, or none with null (#670). Sends nothing to the scale. */
+    fun pickContainer(role: coffee.crema.core.ScaleRole, containerId: String?) {
+        // The link itself, not the screen's state: that hears of a drop a moment later.
+        if (!scaleReady(role)) return
+        lane.route("Pick container") { bridge.pickContainer(role.string, containerId) }
+    }
+
+    /** A remote's pick (#677): the core's `hub_pick_container`, which refuses with a reason
+     *  what [pickContainer] ignores. On the lane with its output, as [pickContainer] is: of two
+     *  picks, the later one is what the core has and what is shown. Sends nothing to the scale. */
+    fun applyContainerPick(role: coffee.crema.core.ScaleRole, containerId: String?): Deferred<coffee.crema.machine.CommandOutcome> =
+        scope.async(lane.dispatcher) {
+            try {
+                when (val pick = bridge.hubPickContainer(role.toRelay(), containerId, scaleUp = scaleReady(role))) {
+                    is coffee.crema.core.RelayedPick.Picked -> {
+                        // The core has it by now, whatever showing it does.
+                        runCatching { lane.applyJson(pick.output) }.onFailure { appendLog("Pick container: ${it.message}") }
+                        coffee.crema.machine.CommandOutcome.Accepted
+                    }
+                    is coffee.crema.core.RelayedPick.Refused -> coffee.crema.machine.CommandOutcome.Refused(pick.reason)
+                }
+            } catch (e: Exception) {
+                // A failure is this pick's refusal, and must not end [scope].
+                coffee.crema.machine.CommandOutcome.Refused(e.message ?: "control failed")
+            }
+        }
+
+    /** The steady weight on [role]'s scale, or null while it moves: the Containers sheet's empty weight. */
+    fun steadyWeightG(role: coffee.crema.core.ScaleRole): Float? = runCatching { bridge.steadyWeightG(role.string) }.getOrNull()
+
+    /**
+     * Drop the vessel shown on a scale once the core has none: a disconnect
+     * clears it there and reports nothing. A link that only dropped keeps it,
+     * for when the scale is back. On the lane, after the events before it.
+     */
+    fun syncVessels() = lane.post {
+        for (role in coffee.crema.core.ScaleRole.entries) {
+            if (runCatching { bridge.activeVessel(role.string) }.getOrNull() != null) continue
+            updateLive { if (it.vessel(role).source == null) it else it.withVessel(role, VesselView.NONE) }
+        }
+    }
+
+    /** Why a tare during a shot, or a tap on the weight during hot water, did nothing. */
+    fun sayTareRefused(hotWater: Boolean) = notify(
+        if (hotWater) "Tare ignored — hot water is pouring. Taring now could make it pour too much." else TARE_REFUSED,
+    )
 
     /**
      * Beep the connected scale (locate / test tone). Capability-gated — the
@@ -573,4 +658,33 @@ internal class ScaleController(
         }
         lane.deliver(raw)
     }
+
+    /**
+     * Stop the connected scale's built-in timer: the core's `stop_timer`, the
+     * same per-scale frames web sends (a Difluid's stop is followed by its
+     * reset frame). Capability-gated in the core like [startScaleTimer].
+     */
+    fun stopScaleTimer() {
+        val raw = runCatching { bridge.stopTimer() }.getOrElse {
+            appendLog("Stop timer failed: ${it.message}")
+            return
+        }
+        lane.deliver(raw)
+    }
+
+    /**
+     * Reset the connected scale's built-in timer to zero: the core's
+     * `reset_timer`, as web sends it (a Bookoo's reset is preceded by a
+     * stop). Capability-gated in the core like [startScaleTimer].
+     */
+    fun resetScaleTimer() {
+        val raw = runCatching { bridge.resetTimer() }.getOrElse {
+            appendLog("Reset timer failed: ${it.message}")
+            return
+        }
+        lane.deliver(raw)
+    }
 }
+
+/** A tare during a shot, refused. */
+private const val TARE_REFUSED = "Tare ignored — a shot is running. Taring now would break stop-at-weight."

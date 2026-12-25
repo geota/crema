@@ -19,7 +19,8 @@ class NoHistoryListInUiStateTest {
         assertFalse(Collection::class.java.isAssignableFrom(HistoryState::class.java), "HistoryState is no collection")
         assertFalse(Iterable::class.java.isAssignableFrom(HistoryState::class.java), "nor anything to walk")
         val edits = LibraryRows::class.java.declaredFields.filterNot { java.lang.reflect.Modifier.isStatic(it.modifiers) }.map { it.name }.toSet()
-        assertEquals(setOf("beans", "roasters", "grinders"), edits, "the UI state's edits carry no history rows")
+        // `sets`: bags' weights (X70).
+        assertEquals(setOf("beans", "roasters", "grinders", "containers", "sets"), edits, "the UI state's edits carry no history rows")
     }
 
     @Test

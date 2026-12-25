@@ -4,8 +4,12 @@
 		resolveModeTargets as wasmResolveModeTargets,
 		steam_at_temperature as wasmSteamAtTemperature,
 		group_at_temperature as wasmGroupAtTemperature,
+		coffeeTapJson,
+		modeTapJson,
 	} from '#lib/wasm/de1_wasm.js';
-	import type { ModeTargetInputs, ModeTargets } from '#lib/core/crema-core.js';
+	import type { CoffeeTapInput, GrinderSyncSettings, ModeTapInput, ModeTargetInputs, ModeTargets } from '#lib/core/crema-core.js';
+	import { PressShown } from '#lib/brew/press-shown.js';
+	import { CoffeeButton, CoffeeTap, ModeTap } from '#lib/core/crema-core.js';
 	import { onMount, tick, untrack } from 'svelte';
 	import Icon from '#lib/icons/Icon.svelte';
 	import ArrowCounterClockwiseIcon from 'phosphor-svelte/lib/ArrowCounterClockwiseIcon';
@@ -37,7 +41,7 @@
 	 * four readouts, the Yield / Ratio cards and the chart all read the live
 	 * `UiSnapshot`. The **control** side (the Quick Sheet steppers, favorites
 	 * selection and the Start / Stop button) drives the real DE1 through the
-	 * orchestrator — `toggleRun` runs / stops a shot (`app.startShot` /
+	 * orchestrator — `tapCoffee` wakes the DE1, or runs / stops a shot (`app.startShot` /
 	 * `app.stopShot`, with lazy profile re-upload + optional group flush), and
 	 * the steppers edit the live Quick-Sheet params.
 	 *
@@ -77,6 +81,12 @@
 	} from '#lib/brew/hot-water.js';
 	import ModeChip from './ModeChip.svelte';
 	import ModeCard from './ModeCard.svelte';
+	import SteamRunCard from '#lib/components/steam/SteamRunCard.svelte';
+	import SteamRestCard from '#lib/components/steam/SteamRestCard.svelte';
+	import { milkTemp, probeRun } from '#lib/steam/probe.js';
+	import { getMilkProbeStore } from '#lib/steam/probe.svelte.js';
+	import { cupSteam } from '#lib/steam/cup-steam.js';
+	import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
 	import BrewStatusCard from './BrewStatusCard.svelte';
 	import FlowCalChip from '../flow-cal/FlowCalChip.svelte';
 	import { getFlowCalStore } from '#lib/flow-cal/store.svelte.js';
@@ -101,7 +111,12 @@
 	} from '#lib/profiles/index.js';
 	import { formatRatio } from '#lib/utils/ratio.js';
 	import { doseStepperView, weightChipDisplay, type DoseAction } from '#lib/brew/dose-brew.js';
-	import { PickerLayout, WeightChipShows } from '#lib/core/crema-core.js';
+	import { PickerLayout, ScaleRole, VesselChipTap, WeightChipShows } from '#lib/core/crema-core.js';
+	import { cupScaleBusy, vesselReadout } from '#lib/scale/vessel.js';
+	import { ContainerShape } from '#lib/bean/container.js';
+	import VesselChip from '#lib/components/containers/VesselChip.svelte';
+	import VesselLine from '#lib/components/containers/VesselLine.svelte';
+	import VesselSheets, { type VesselSheet } from '#lib/components/containers/VesselSheets.svelte';
 	import { recipeBootPickLock } from '#lib/brew/pick-gate.js';
 	import { NO_DOSE_SCALE } from '#lib/state/ui-state.svelte.js';
 	import {
@@ -116,12 +131,14 @@
 		showsEmptyBagBanner,
 		type Bean,
 		type Roaster, activateBean } from '#lib/bean/index.js';
+	import { selectBag } from '#lib/bean/activate.js';
 	import { scoreMap, searchBeans } from '#lib/bean/search.js';
 	import type { GrinderChoice, LastGrind } from '#lib/bean/grinder.js';
 	import { grinderRowViews, grindView } from '#lib/brew/grind-view.js';
 	import { selectGrinder } from '#lib/bean/activate.js';
 	import { hasVariableSpeed, isLiveGrinder } from '#lib/bean/grinder.js';
 	import { followDisplay, getGrinderFollow, type FollowCell } from '#lib/grinder/follow.svelte.js';
+	import { grinderApplyNote } from '#lib/grinder/apply.js';
 	import { devicesHref } from '#lib/components/grinders/devices-link.js';
 	import type { GrinderPickRow } from '#lib/components/grinders/GrinderPicker.svelte';
 	import { getBrewGrind } from '#lib/brew/grind-session.svelte.js';
@@ -133,9 +150,10 @@
 		runQuickSave,
 		undoQuickSave,
 		type QuickSaveDeps,
+		type QuickSaveResult,
 		type QuickSaveUndo
 	} from '#lib/brew/quick-save.js';
-	import { loadProfile, profileLoadVerdict } from '#lib/brew/load-verdict.js';
+	import { loadProfile, loadSaved, pickBrewProfile, pickBrewRecipe, pickDialIn, pickSavedRecipe, profileLoadVerdict, SaveOrigin } from '#lib/brew/load-verdict.js';
 	import { keepToastsAbove } from '#lib/components/shared/toast-inset.svelte.js';
 	import { getCremaAppContext } from '#lib/shell/app-context.js';
 	import { getActiveShotStore, getBrewContext, getMachineReadout } from '#lib/state/index.js';
@@ -148,11 +166,13 @@
 	import { type PickerItem } from './HeaderPicker.svelte';
 	import ManualBrew from './manual/ManualBrew.svelte';
 	import RecipeRunner from './manual/RecipeRunner.svelte';
+	import RecipeShotSteps from './manual/RecipeShotSteps.svelte';
+	import type { StepList } from './manual/step-rows.js';
 	import RecipeDocEditor from '#lib/components/recipes/RecipeDocEditor.svelte';
 	import type { RecipeDocJson } from '#lib/brew/recipe-doc.js';
-	import { docPickerRow, docRecipeLine, RecipeRun, samePress, type FootPress } from '#lib/brew/recipe-run.svelte.js';
+	import { docPickerRow, docRecipeLine, previewSteps, RecipeRun, samePress, shotProfiles, type FlowStop, type FootPress } from '#lib/brew/recipe-run.svelte.js';
 	import { describeError } from '#lib/utils/error.js';
-	import { RunActionKind, RunPhase } from '#lib/core/crema-core.js';
+	import { DeviceRole, RunActionKind, RunPhase, StartPolicy, StepKindName } from '#lib/core/crema-core.js';
 	import PhoneManualBrew from './manual/PhoneManualBrew.svelte';
 	import RecipeEditor from '#lib/components/brewlog/RecipeEditor.svelte';
 	import LogBrewDialog from '#lib/components/brewlog/LogBrewDialog.svelte';
@@ -166,6 +186,7 @@
 	import { getGuidedBrewStore } from '#lib/brew/session.svelte.js';
 	import {
 		getRecipeStore,
+		type RecipeRow,
 		isBuiltinRecipe,
 		newRecipeFor,
 		recipeEstimateLabel
@@ -178,6 +199,8 @@
 	import CupChip from './CupChip.svelte';
 	import CupLines from './CupLines.svelte';
 	import LastShotCard from './LastShotCard.svelte';
+	import SaverAllowChip from '#lib/saver/SaverAllowChip.svelte';
+	import { getSaverPrefs } from '#lib/saver/prefs.svelte.js';
 	import DialInCard from './DialInCard.svelte';
 	import { takePendingDialIn } from './dial-in.svelte';
 	import {
@@ -261,24 +284,44 @@
 		}
 	});
 	const modeReady = $derived(ui.de1State === 'ready');
+	// ── Steam from milk weight (#848) ────────────────────────────────────
+	const steam = getSteamMilkStore();
+	/** The steam running now, with when it stops; null outside one. */
+	const steamRun = $derived(modeState === 'steaming' ? (steam.view?.running ?? null) : null);
+	/** The steam card at rest: the steam just ended, or the last milk weigh. */
+	const steamRest = $derived(
+		modeState === 'idle' && !ui.shotInProgress && (steam.view?.topUp || steam.view?.note) ? steam.view : null
+	);
 
 	// Every tap sends its request, on every machine (#808, #811), as
 	// de1app's `start_*` do: a machine that starts flows only from its group
 	// head lights the matching button and waits for the press. Brew looks
 	// the same whatever the machine; the core words a slow start.
 
-	/** Tap handlers — write RequestedState; cancel returns to Idle. */
+	/** The recipe runner's Steam step: write RequestedState; cancel returns to Idle. */
 	function tapSteam(): void {
 		void appCtx().app?.requestMachineState(MachineState.Steam);
 	}
-	function tapWater(): void {
-		void appCtx().app?.requestMachineState(MachineState.HotWater);
-	}
-	function tapFlush(): void {
-		void appCtx().app?.requestMachineState(MachineState.HotWaterRinse);
-	}
 	function cancelMode(): void {
 		void appCtx().app?.requestMachineState(MachineState.Idle);
+	}
+	/**
+	 * A Steam, Hot water or Flush chip's tap (X60): it does what the chip
+	 * showed when touched, `showedStop` for its run's Stop. The core's
+	 * `mode_tap` decides: a Stop always goes at once, and a start does
+	 * nothing for a second after a run ends. `mode` is the chip's run.
+	 */
+	function modeTap(mode: MachineState, showedStop: boolean): void {
+		const ended = ui.runEndedAt;
+		const input: ModeTapInput = ended === null ? { showedStop } : { showedStop, sinceRunEndMs: performance.now() - ended };
+		let tap: ModeTap;
+		try {
+			tap = JSON.parse(modeTapJson(JSON.stringify(input))) as ModeTap;
+		} catch {
+			tap = showedStop ? ModeTap.Stop : ModeTap.Nothing;
+		}
+		if (tap === ModeTap.Stop) cancelMode();
+		else if (tap === ModeTap.Start) void appCtx().app?.requestMachineState(mode);
 	}
 
 	// ── Unit preferences (real — the lib/settings store) ─────────────────
@@ -428,7 +471,7 @@
 	});
 	/** Target seconds for the active mode — 0 when idle. */
 	const modeTargetSec = $derived(
-		modeState === 'idle' ? 0 : MODE_TARGET_SEC[modeState]
+		modeState === 'idle' ? 0 : (steamRun?.stopsAtS ?? MODE_TARGET_SEC[modeState])
 	);
 	/** Progress percentage 0-100 for the mode card's bar. */
 	const modeProgressPct = $derived(modeTargetSec > 0
@@ -483,6 +526,17 @@
 		? `${modeElapsedSec.toFixed(1)} / ${modeTargetSec.toFixed(1)} s`
 			: MODE_TARGET_LABEL.steaming
 	);
+	/** The Steam chip's line while a milk probe is in charge (#857); else null. */
+	const probe = getMilkProbeStore();
+	const probeChipSub = $derived.by(() => {
+		if (modeState === 'steaming') {
+			const run = steamRun && !steamRun.puffing ? probeRun(probe.view, steamRun.stopsAtS ?? null, prefs.tempUnit) : null;
+			return !run?.leads ? null : run.stopNow ? 'stop now' : `${run.reading} → ${run.to}`;
+		}
+		if (!probe.stopsNext) return null;
+		const to = milkTemp(probe.view?.targetC, prefs.tempUnit);
+		return phoneLayout.current ? to : `milk to ${to}`;
+	});
 	const waterChipSub = $derived(
 		modeState === 'dispensing' && ui.hotWaterTarget
 			? hotWaterRunning(ui.hotWaterTarget, modeElapsedSec, hotWaterUnits)
@@ -498,7 +552,7 @@
 		modeChipSubs({
 			mode: modeState,
 			elapsedS: modeElapsedSec,
-			targets: modeTargets,
+			targets: steamRun?.stopsAtS == null ? modeTargets : { ...modeTargets, steamTimeoutS: steamRun.stopsAtS },
 			hotWater: ui.hotWaterTarget ?? null,
 			tempUnit: prefs.tempUnit,
 			units: hotWaterUnits,
@@ -654,11 +708,14 @@
 				case // Steam temp/time + the hot-water temperature share the one
 				// cuuid_0B packet with the hot-water dose — persist, then the
 				// app's one push sends them from the settings store (issue 14).
+				// The steam time goes as the user's own, which wins over one
+				// set from milk weight (#1095).
 				'steamTime':
 				case 'steamTemp':
 				case 'waterTemp': {
 						settings.set(QC_SETTING[key as keyof typeof QC_SETTING], value);
-						void app?.pushSteamHotwater();
+						if (key === 'steamTime') void app?.setSteamTime(value);
+						else void app?.pushSteamHotwater();
 						break;
 					}
 				case // Steam flow + flush temp/time are standalone MMR writes.
@@ -696,7 +753,11 @@
 		{
 			fromCup,
 			write: (key, value) => void app?.setCupValue(CUP_FIELD[key], value),
-			reset: () => void app?.resetCup(),
+			reset: () => {
+				void app?.resetCup();
+				// The recipe's Steam step is this cup's too (#1207).
+				if (steamCup && (steamCup.step.setMilkG != null || steamCup.step.setS != null)) steamCup.set(null);
+			},
 			below: () => belowSeed,
 			changes: () => {
 				const c = cupChanges();
@@ -738,52 +799,99 @@
 		shotRunning: ui.shotInProgress || ui.shotStarting,
 		guidedBrewRunning: guidedBrewRunning(getGuidedBrewStore().phase)
 	});
-	const quickSave = $derived(
+	/**
+	 * What the active grinder is set to now while the connected grinder is
+	 * linked to it, as JSON: read on each reading (the core's view isn't
+	 * reactive), and only a changed value moves Save's plan.
+	 */
+	const grinderSettingsJson = $derived.by(() => {
+		void ui.grinder.reading;
+		const live = app?.grinderSettingsFor(beanLibrary.activeGrinder?.id) ?? null;
+		return live === null ? null : JSON.stringify(live);
+	});
+	/** The armed recipe with this cup's values in it: where Save puts them (#1390). */
+	const recipeToSave = $derived.by(() => {
+		const id = app?.localRecipeView?.recipeId;
+		const doc = id ? getRecipeStore().doc(id) : null;
+		return doc ? (app?.recipeToSave(doc) ?? null) : null;
+	});
+	const savePlan = (toProfile: boolean) =>
 		quickSavePlan({
 			bean: beanLibrary.activeBean,
 			grinder: beanLibrary.activeGrinder,
 			brewGrind: brewGrind.value,
 			profile: activeProfile ?? null,
 			overrides: activeProfile ? effectiveOverrides() : {},
-			lock: lockInput
-		})
-	);
+			lock: lockInput,
+			grinderSettings: grinderSettingsJson === null ? null : (JSON.parse(grinderSettingsJson) as GrinderSyncSettings),
+			recipe: recipeToSave,
+			toProfile
+		});
+	const quickSave = $derived(savePlan(false));
 	const quickSaveDeps: QuickSaveDeps = {
-		beans: beanLibrary,
+		beans: {
+			getBean: (id) => beanLibrary.getBean(id),
+			// With the grinder linked and connected, its preset and speeds now
+			// are saved with the grind (grind-by-weight, Brew's Save).
+			saveBagGrind: (beanId, grinder, grind) =>
+				beanLibrary.saveBagGrind(beanId, grinder, grind, app?.grinderSettingsFor(grinder?.id) ?? null),
+			storeBagFromCore: (bean) => beanLibrary.storeBagFromCore(bean)
+		},
 		profiles: profileStore,
+		recipes: getRecipeStore(),
 		bake: effectiveCremaProfile,
 		newId: newProfileId,
 		// The core ends this cup as saved to the copy before it is picked.
-		beforeActivate: (copy) => void app?.cupSaved(copy)
+		beforeActivate: (copy) => void app?.cupSaved(copy),
+		pickCopy: (copy, make) => {
+			const plan = loadSaved(copy.id, copy.name, SaveOrigin.QuickControls, make);
+			return plan.load ? null : (plan.note ?? '');
+		}
 	};
 	/** The last Save's message: a newer Save replaces it, so an older Undo can't linger. */
 	let quickSaveToast: number | null = null;
 
-	async function runSave(asNew: boolean): Promise<void> {
+	/** Tell the core what a Save, or its Undo, left in the armed recipe. */
+	async function recipeStored(doc: RecipeRow, cup: unknown, undo: boolean): Promise<void> {
+		const refused = await app?.recipeSaved(doc, shotProfiles(JSON.stringify(doc)), cup, undo);
+		if (refused) toast.info(refused);
+	}
+
+	/** `to`: "Save as new…", or "Save to profile instead…" of an armed recipe. */
+	async function runSave(to: 'owner' | 'new' | 'profile' = 'owner'): Promise<void> {
+		const asNew = to === 'new';
 		// This cup as the core holds it now: a Save right after a tap writes
 		// the tap (#751 review).
 		await app?.refreshCup();
+		const plan = to === 'profile' ? savePlan(true) : quickSave;
 		let copyName: string | null = null;
-		if (quickSave.needsName || (asNew && quickSave.offersSaveAsNew)) {
+		if (plan.needsName || (asNew && plan.offersSaveAsNew)) {
 			copyName =
 				(
 					await promptDialog({
 						title: asNew ? 'Save as new profile' : 'Save a copy',
 						message: 'Profile name:',
-						initialValue: quickSave.copyNameSeed,
+						initialValue: plan.copyNameSeed,
 						confirmLabel: 'Save'
 					})
 				)?.trim() || null;
 			if (!copyName) return;
 		}
 		const profile = activeProfile ?? null;
-		const result = runQuickSave(quickSave, quickSaveDeps, {
-			profile,
-			overrides: profile ? effectiveOverrides() : {},
-			copyName,
-			asNew
-		});
+		let result: QuickSaveResult | null;
+		try {
+			result = runQuickSave(plan, quickSaveDeps, {
+				profile,
+				overrides: profile ? effectiveOverrides() : {},
+				copyName,
+				asNew
+			});
+		} catch (e) {
+			toast.error(e instanceof Error ? e.message : String(e));
+			return;
+		}
 		if (!result) return;
+		if (result.savedRecipe) await recipeStored(result.savedRecipe.doc, result.savedRecipe.cup, false);
 		// An in-place write: the core ends this cup and takes the profile the
 		// Save wrote, in one step (#662), so no target moves in between. A copy
 		// made active was told before its pick; a copy held back, or the grind
@@ -865,7 +973,10 @@
 		const bag = beanLibrary.activeBean;
 		const grind = grindInfo.saveGrind;
 		if (!bag || grind === null) return;
-		beanLibrary.saveBagGrind(bag.id, beanLibrary.activeGrinder, grind);
+		// With the grinder linked and connected, its preset and speeds now
+		// are saved with the grind (grind-by-weight, Brew's Save).
+		const settings = app?.grinderSettingsFor(beanLibrary.activeGrinderId) ?? null;
+		beanLibrary.saveBagGrind(bag.id, beanLibrary.activeGrinder, grind, settings);
 		toast.success(`Grind ${grindInfo.value} saved to ${bag.name}`);
 	}
 	/** A ready-card line's button: Save the ended values (they come back as
@@ -879,14 +990,21 @@
 		// when nothing came back (the window passed), nothing is saved.
 		if (!(await app?.undoCupEnd())) return;
 		await tick();
-		await runSave(false);
+		await runSave();
 	}
 
 	/** Undo an in-place Save: the profile (if unchanged since) and this cup it ended. */
 	async function undoSave(u: QuickSaveUndo): Promise<void> {
 		quickSaveToast = null;
-		const r = undoQuickSave(u, quickSaveDeps);
-		if (r.profileRestored && profileStore.activeId === u.core.profileId) {
+		let r: ReturnType<typeof undoQuickSave>;
+		try {
+			r = undoQuickSave(u, quickSaveDeps);
+		} catch (e) {
+			toast.error(e instanceof Error ? e.message : String(e));
+			return;
+		}
+		if (r.recipeRestored) await recipeStored(r.recipeRestored, u.cup, true);
+		if (r.profileRestored && u.previous && profileStore.activeId === u.core.profileId) {
 			await tick();
 			// The cup comes back unless a value moved since (the core closes
 			// its Undo window on any new change).
@@ -922,6 +1040,17 @@
 	 * start, so a stopped pre-flush never ends in a shot (05 F2).
 	 */
 	const stoppable = $derived(running || ui.shotStarting);
+	/**
+	 * What Brew's own Stop does now, for a recipe, which hides
+	 * it: a shot's, or a service mode's. None for a steam that an app stop
+	 * isn't known to end, as on the steam card.
+	 */
+	const flowStop = $derived.by<FlowStop>(() => {
+		if (stoppable) return 'stop';
+		if (modeState === 'idle') return null;
+		if (steamRun?.appStop === false) return 'end';
+		return steamRun?.puffing ? 'purge' : 'stop';
+	});
 
 	const p = $derived(params.current);
 
@@ -1034,6 +1163,8 @@
 	const elapsedSec = $derived(ui.shotElapsed / 1000);
 	/** The just-finished shot's summary, or null. */
 	const lastShot = $derived(ui.completedShot);
+	/** The screensaver shows photos: its folder's "Allow" chip may show. */
+	const saverPhotos = $derived(getSaverPrefs().current.background === 'photos');
 	/** Show the Last-shot card once a shot has finished, until the next starts. */
 	const showLastShot = $derived(lastShot !== null && !ui.shotInProgress);
 
@@ -1104,8 +1235,10 @@
 			dialInShot(shot, new Date(shot.completedAt).toLocaleDateString()),
 			live
 		);
+		if (plan.apply && !pickDialIn(plan)) return;
 		await applyDialInPlan(plan, {
-			activateBean,
+			// A part of the plan's one pick (`pickDialIn`): the gate isn't asked again.
+			activateBean: selectBag,
 			activateGrinder: (id) => beanLibrary.setActiveGrinder(id),
 			loadProfile: (id) => {
 				const profile = profileStore.get(id);
@@ -1143,6 +1276,9 @@
 				return 'Extraction';
 		}
 	});
+
+	/** The big clock counts the steam, through the puff, while one runs (#848). */
+	const steamClock = $derived(modeState === 'steaming' && !ui.shotInProgress);
 
 	/** Format a channel value, or a dim dash when there is no reading. */
 	const fmt = (v: number | null | undefined, digits = 1): string =>
@@ -1214,21 +1350,32 @@
 	/**
 	 * Weight readout, in the chosen weight unit. With no scale weight, the
 	 * core's flow estimate (no scale connected) stands in, marked as an
-	 * estimate ("≈ 36.0 g est.") so it's never read as a scale weight.
+	 * estimate ("36.0 g est.") so it's never read as a scale weight.
 	 */
 	const weightM = $derived.by(() => {
 		const est = weight == null && !pinnedSample ? ui.estimatedWeight : null;
 		if (est == null) return convertWeight(weight, prefs.weightUnit);
 		const m = convertWeight(est, prefs.weightUnit);
-		return { value: `≈ ${m.value}`, unit: `${m.unit} est.` };
+		return { value: m.value, unit: `${m.unit} est.` };
 	});
+	/** The container on the cup scale, as its readout shows it (#670). */
+	const cupVessel = $derived(vesselReadout(ScaleRole.Cup, ui, beanLibrary.allContainers, prefs.weightUnit));
+	const cupHoldsMilk = $derived(ui.vessels?.[ScaleRole.Cup].measure?.contents === 'milk');
 	/**
 	 * The weight feeding the Yield / Ratio cards: live during a shot, then held
 	 * at the last shot's final yield once it completes — so those cards read as
 	 * the shot's result rather than the drifting scale. The 4-up WEIGHT readout
 	 * and the foot keep the live `weight`.
 	 */
-	const shotWeight = $derived(showLastShot && lastShot ? lastShot.yieldOut : weight);
+	const shotWeight = $derived(
+		showLastShot && lastShot
+			? lastShot.yieldOut
+			: // Between shots, what's in the container, as the weight tile reads (#670).
+				// Milk isn't coffee: it counts as an empty scale (#1131).
+				!ui.shotInProgress && !running && !pinnedSample && cupVessel
+				? cupHoldsMilk ? 0 : cupVessel.grams
+				: weight
+	);
 	/** Yield / Ratio weight in the chosen weight unit. */
 	const shotWeightM = $derived(convertWeight(shotWeight, prefs.weightUnit));
 	/** Brew-temperature target, in the chosen temperature unit. */
@@ -1374,7 +1521,7 @@
 	const maxVolumePct = $derived.by(() => {
 		const cap = stopTargets?.volumeMl ?? 0;
 		if (cap <= 0) return 0;
-		return Math.min(100, (ui.dispensedVolume ?? 0) / cap * 100);
+		return Math.min(100, ui.shotVolume / cap * 100);
 	});
 	/** Whether to render the Max Duration target card. */
 	const maxDurationCardVisible = $derived(stopTargets?.maxTimeS != null);
@@ -1426,7 +1573,7 @@
 				label: 'Volume',
 				icon: 'drop-half',
 				color: 'var(--tel-flow)',
-				live: (ui.dispensedVolume ?? 0).toFixed(0),
+				live: ui.shotVolume.toFixed(0),
 				target: String(stopTargets?.volumeMl ?? ''),
 				unit: 'ml',
 				pct: maxVolumePct
@@ -1474,14 +1621,47 @@
 	 */
 	const recipeRun = new RecipeRun({
 		app: () => app,
-		weighScaleConnected: () => scaleConnected,
-		recipeId: () => selection.runnerRecipe?.id ?? null
+		scaleConnected: (role) => (role === DeviceRole.DoseScale ? doseScale.state === 'ready' : scaleConnected),
+		recipeId: () => selection.runnerRecipe?.id ?? null,
+		flow: () => flowStop,
+		stopFlow: async () => (stoppable ? await stopShot() : cancelMode())
 	});
 	/** The History row the finished recipe run wrote: its Done card's rating and notes. */
 	const recipeDoneRow = historyReads.watch(() => (recipeRun.finished ? runRow(recipeRun.finished.card.runId) : null), null);
 	const onRecipes = $derived(recipeRun.enabled);
+	/** The big button stops a flow now, where the recipe hides Brew's own Stop. */
+	const footStops = $derived(onRecipes && (recipeRun.foot === 'stop' || recipeRun.foot === 'purge'));
+	/** It ends something: red, with a square. A machine step's Start in a running recipe doesn't. */
+	const footEnds = $derived(footStops || recipeRun.foot === 'end');
 	/** Manual shows while a recipe is selected, and while a brew runs or waits to be saved. */
 	const manual = $derived(selection.manual || !run.idle || recipeRun.armedOrLive);
+	/** The run's steps, or with no run the selected recipe's, none of them current. */
+	const recipeSteps = $derived.by<StepList>(() => {
+		if (recipeRun.armedOrLive && recipeRun.view) return recipeRun.view;
+		const recipe = selection.runnerRecipe;
+		return { steps: recipe ? previewSteps(recipe.id) : [] };
+	});
+	/**
+	 * A recipe's shot runs or is starting (#856, X56): Brew shows it on the
+	 * espresso page, the recipe's steps in the Phase card's place. So does a
+	 * shot begun at the group head before a run is armed. The foot stays the
+	 * recipe's. A tap never tares while it starts, as on the step page.
+	 */
+	const recipeShot = $derived(
+		onRecipes && stoppable && recipeSteps.steps.some((s) => s.kind === StepKindName.Shot)
+	);
+	/** This cup's changes are an espresso shot's: a recipe with no Shot step doesn't use them. */
+	const cupChipShown = $derived(!manual || recipeSteps.steps.some((s) => s.kind === StepKindName.Shot));
+	/**
+	 * The live run's own shot, finished: its curve stays under the step card,
+	 * where there is room. After a start stopped before it poured there is none:
+	 * the samples are then an earlier shot's.
+	 */
+	const recipeCurve = $derived(
+		recipeRun.view?.runId === app?.shotRecipeRun &&
+			ui.shotTelemetry.length > 0 &&
+			recipeSteps.steps.some((s) => s.kind === StepKindName.Shot)
+	);
 	/**
 	 * The picker lock. On the recipe boot, the core's gate: anything being
 	 * made locks every row (§3.4). On the facade, a shot locks the profile
@@ -1552,7 +1732,7 @@
 		// On the recipe boot, the recipes only its runner brews (a machine step, a tea; Android #1066).
 		for (const d of selection.runnableDocRecipes) {
 			const row = docPickerRow(d);
-			rows.push({ id: row.id, primary: row.name, secondary: row.line || undefined, method: row.method, search: row.search });
+			rows.push({ id: row.id, primary: row.name, secondary: row.line || undefined, method: row.method, icon: row.icon, search: row.search });
 		}
 		return rows;
 	});
@@ -1580,7 +1760,7 @@
 		if (isBuiltinRecipe(r.id)) {
 			const copy = recipeStore.duplicate(r.id);
 			if (!copy) return;
-			selection.pickRecipe(copy.id);
+			pickSavedRecipe(copy.id);
 			openRecipeEditor(copy, false);
 		} else {
 			openRecipeEditor(r, false);
@@ -1591,7 +1771,7 @@
 		const saved = recipeStore.saveEdit(r);
 		recipeEditing = null;
 		recipeEditingNew = false;
-		if (!pickLock?.recipesLocked) selection.pickRecipe(saved.id);
+		pickSavedRecipe(saved.id);
 	}
 
 	/** Manual's big button: Start brew, Start now (armed), Finish, Save brew…. */
@@ -1623,7 +1803,18 @@
 		if (onRecipes) {
 			// Android's RunFoot: one Start throughout (#1060): it arms and starts
 			// in one tap, starts an armed cup, or a machine step's flow (R9, #808).
-			return recipeRun.foot === 'end' ? 'End' : 'Start';
+			switch (recipeRun.foot) {
+				case 'end':
+					return 'End';
+				case 'stop':
+					return 'Stop';
+				case 'purge':
+					return 'Purge';
+				case 'startSteam':
+					return 'Start steam';
+				default:
+					return 'Start';
+			}
 		}
 		switch (run.phase) {
 			case 'armed':
@@ -1675,10 +1866,7 @@
 		// The selected recipe, or one only the runner brews (a machine step, a tea; Android #1066).
 		const r = selection.runnerRecipe;
 		if (!r) return;
-		if (!(await recipeRun.armAndStart(r.id))) {
-			toast.info("This recipe can't run here.");
-			return;
-		}
+		if (!(await recipeRun.armAndStart(r.id))) return; // it has said why
 		// Its method's default follows what was made; a recipe with no dose line has none.
 		if (selection.recipe) recipeStore.touch(selection.recipe);
 	}
@@ -1874,8 +2062,17 @@
 		const v = grindView({ bag: beanLibrary.activeBean, grinder: beanLibrary.activeGrinder, brewGrind: brewGrind.value });
 		// "Grind 480 μm · from grinder" in the header and the strip.
 		const label = followCell?.following && v.recorded !== null ? `${v.label} · from grinder` : v.label;
-		return { ...v, label, follow: followCell };
+		return { ...v, label, follow: followCell, apply: applyNote };
 	});
+	/** An automatic grinder apply's note (GW3), while it is the selected bag's and grinder's. */
+	const applyNote = $derived(
+		grinderApplyNote(
+			ui.grinderApply,
+			app?.grinderApplyFor ?? null,
+			{ beanId: beanLibrary.activeBeanId, grinderId: beanLibrary.activeGrinderId, recipeId: selection.runnerRecipe?.id ?? null },
+			() => void app?.undoGrinderApply()
+		)
+	);
 	/** The selected bag's newest grind per grinder, for the picker rows. */
 	const bagLastGrinds = getHistoryReads().watch(
 		() => (beanLibrary.activeBeanId ? lastGrinds(beanLibrary.activeBeanId) : null),
@@ -1945,32 +2142,6 @@
 
 	// ── The phone layout (≤ 600 px) ──────────────────────────────────────
 	let overflowOpen = $state(false);
-	/** Android's top-bar actions, around the bar's Devices and Settings. */
-	usePhoneBar(() => ({
-		actions: [
-			// Manual has no Quick Controls (brew modes §3).
-			...(manual
-				? []
-				: [
-						{
-							id: 'quick',
-							label: 'Quick Controls',
-							icon: SlidersHorizontalIcon,
-							haspopup: 'dialog' as const,
-							onclick: () => (quickSheetOpen = true)
-						}
-					]),
-			'devices',
-			'settings',
-			{
-				id: 'more',
-				label: 'More actions',
-				icon: DotsThreeVerticalIcon,
-				haspopup: 'dialog',
-				onclick: () => (overflowOpen = true)
-			}
-		]
-	}));
 
 	/** The strip's bottom row (#488, board PhoneBrew2): "Grind 480 μm · Motto 80". */
 	const stripSpecLine = $derived.by(() => {
@@ -2018,7 +2189,7 @@
 				// On the recipe boot, the recipes only its runner brews (Android #1066), after the rest.
 				selection.runnableDocRecipes.map((d) => {
 					const row = docPickerRow(d);
-					return { id: row.id, name: row.name, meta: row.line, method: row.method, search: row.search };
+					return { id: row.id, name: row.name, meta: row.line, method: row.method, icon: row.icon, search: row.search };
 				})
 			)
 			.sort((a, b) => Number(b.id === selection.runnerRecipe?.id) - Number(a.id === selection.runnerRecipe?.id));
@@ -2132,7 +2303,7 @@
 			sub: modeReady ? undefined : 'Connect the DE1 first',
 			disabled: !modeReady,
 			dividerAbove: true,
-			onclick: () => void app?.requestMachineState(asleep ? MachineState.Idle : MachineState.Sleep)
+			onclick: () => void (asleep ? app?.wakeMachine() : app?.requestMachineState(MachineState.Sleep))
 		});
 		return items;
 	});
@@ -2164,7 +2335,7 @@
 			toast.info(verdict.message ?? "Couldn't load the profile");
 			return;
 		}
-		selection.pickProfile(profile.id);
+		if (!pickBrewProfile(profile.id)) return;
 		// Picking a profile resolves the "Select a profile first" blocker
 		// (and any sync-failed banner — the user's natural next move is
 		// to tap Coffee again, which retries the upload).
@@ -2336,7 +2507,9 @@
 	$effect(() => () => clearTimeout(tarePulseTimer));
 	/** Tapping the weight card tares — only while a scale is connected and
 	 *  no shot is pulling (a mid-shot tare would corrupt stop-at-weight). */
-	const tareOnTap = $derived(scaleConnected && !running);
+	const tareOnTap = $derived(scaleConnected && !running && !recipeShot);
+	/** A tap during a shot: no tare goes out, and the tile says why. */
+	const tareRefused = $derived(scaleConnected && running);
 	// ── The dose scale on Brew (#666) ─────────────────────────────────────
 	const doseScale = $derived(ui.doseScale ?? NO_DOSE_SCALE);
 	const doseName = $derived(doseScale.name ?? 'Dose scale');
@@ -2352,20 +2525,59 @@
 		void chipNow;
 		return app?.weightChip(manual) ?? WeightChipShows.Scale;
 	});
+	const doseVessel = $derived(vesselReadout(ScaleRole.Dose, ui, beanLibrary.allContainers, prefs.weightUnit));
 	const chip = $derived(
-		weightChipDisplay(chipShows, { follow: doseScale.follow, doseName, ratio })
+		weightChipDisplay(chipShows, { follow: doseScale.follow, doseName, ratio, noTare: doseVessel?.doseLine != null })
 	);
-	/** The weight tile's value: the dose scale's when it follows the dose, else today's. */
-	const chipWeightM = $derived(
-		chip.scale === 'dose' ? convertWeight(chip.doseG, prefs.weightUnit) : weightM
+	// ── The vessel on the tile's scale (#670) ─────────────────────────────
+	const vessel = $derived(chip.scale === 'dose' ? doseVessel : cupVessel);
+	/** The cup tile reads the vessel, but the shot's own weight while one runs, as Yield and Ratio do. */
+	const cupTileVessel = $derived(running || ui.shotInProgress || pinnedSample ? null : cupVessel);
+	/**
+	 * The weight tile's value: the dose scale's when it follows the dose, the
+	 * vessel's net or its step's, else today's.
+	 */
+	const chipWeightM = $derived.by(() => {
+		const v = chip.scale === 'cup' ? cupTileVessel : !pinnedSample && doseVessel?.progress != null ? doseVessel : null;
+		if (v) return { value: v.number, unit: v.unit };
+		return chip.scale === 'dose' ? convertWeight(chip.doseG, prefs.weightUnit) : weightM;
+	});
+	/** What the tile says under its number before the vessel line. */
+	const vesselLead = $derived(chip.note ?? (running ? `target ${yieldTarget.value} ${weightM.unit}` : null));
+	/** The dose tile's note already says "no tare needed". */
+	const vesselOnLine = $derived(
+		vessel != null && (chip.scale === 'cup' || vessel.progress != null || vessel.warns || vessel.muted)
 	);
+	let vesselSheet = $state.raw<VesselSheet>(null);
+	const scaleUp = (role: ScaleRole): boolean => (role === ScaleRole.Dose ? doseScale.state === 'ready' : scaleConnected);
+	// Sheets close when a shot or hot water starts (never over Stop), and the
+	// picker when its scale drops: what's on it when it's back isn't known.
+	const openVesselSheet = $derived(
+		cupScaleBusy(ui) || (vesselSheet?.kind === 'picker' && !scaleUp(vesselSheet.role)) ? null : vesselSheet
+	);
+	$effect(() => {
+		// Closed, not hidden: it doesn't come back by itself.
+		if (vesselSheet && !openVesselSheet) vesselSheet = null;
+	});
+	const tileRole = $derived(chip.scale === 'dose' ? ScaleRole.Dose : ScaleRole.Cup);
+	const tileScaleUp = $derived(scaleUp(tileRole));
+	function openPicker(): void {
+		vesselSheet = { kind: 'picker', role: tileRole };
+	}
+	function tapVesselChip(): void {
+		if (!tileScaleUp) return;
+		const other = ui.vessels?.[tileRole].others[0];
+		if (vessel?.chipTap === VesselChipTap.Switch && other) void app?.pickContainer(tileRole, other);
+		else openPicker();
+	}
 	/** The Dose stepper's dose-scale extras (badge, line, action). */
 	const doseInfo = $derived(
 		doseStepperView({
 			follow: doseScale.follow,
 			doseName,
 			unit: prefs.weightUnit,
-			ratio
+			ratio,
+			vesselLine: doseVessel?.doseLine ?? null
 		})
 	);
 	function onDoseAction(kind: DoseAction): void {
@@ -2373,9 +2585,9 @@
 		if (kind === 'pause' || kind === 'resume') void app.setDoseFollowPaused(kind === 'pause');
 		else if (kind === 'offer') void app.useCupWeightAsDose();
 	}
-	/** Tapping the weight tile tares the scale it shows. */
-	function tapChip(): void {
-		if (chip.scale === 'dose') {
+	/** Tapping the weight tile tares the scale it shows; a sheet's "Tare now", its own. */
+	function tapChip(role: ScaleRole = tileRole): void {
+		if (role === ScaleRole.Dose) {
 			if (!app || doseScale.state !== 'ready') return;
 			void app.tareDoseScale();
 			tarePulse = true;
@@ -2385,8 +2597,83 @@
 		}
 		tapTare();
 	}
+	/**
+	 * A recipe's milk is on the dose scale: the core weighs the jug on either.
+	 * The jug weighed, else any jug; the cup scale's wins while it stands there.
+	 */
+	const milkOnDose = $derived.by(() => {
+		if (!scaleConnected && doseScale.state === 'ready') return true;
+		const weighed = steam.view?.containerId ?? steam.view?.step?.containerId;
+		const jugOn = (role: ScaleRole) => {
+			const id = ui.vessels[role].containerId;
+			return id !== null && (weighed ? id === weighed : beanLibrary.allContainers.find((c) => c.id === id)?.shape === ContainerShape.Jug);
+		};
+		return jugOn(ScaleRole.Dose) && (!jugOn(ScaleRole.Cup) || cupVessel?.muted === true);
+	});
+	/** The recipe's Steam step the Steam card sets for this cup (#1207); null without one. */
+	const steamCup = $derived(
+		cupSteam(recipeRun.view, steam.view?.step, (runId, stepId, to) => {
+			void app?.setSteamStep(runId, stepId, to).then(
+				(refused) => refused && toast.info(refused),
+				() => toast.info('That wasn’t set. Try again.')
+			);
+		})
+	);
+	/**
+	 * Manual has no Quick Controls (brew modes §3), except while the recipe has
+	 * a Steam step to come: the Steam card sets it for this cup (#1207).
+	 */
+	const quickOffered = $derived(!manual || steamCup !== null);
+	// Withdrawn while open, the sheet must not come back by itself later.
+	$effect(() => {
+		if (!quickOffered) quickSheetOpen = false;
+	});
+	/** Android's top-bar actions, around the bar's Devices and Settings. */
+	usePhoneBar(() => ({
+		actions: [
+			...(!quickOffered
+				? []
+				: [
+						{
+							id: 'quick',
+							label: 'Quick Controls',
+							icon: SlidersHorizontalIcon,
+							haspopup: 'dialog' as const,
+							onclick: () => (quickSheetOpen = true)
+						}
+					]),
+			'devices',
+			'settings',
+			{
+				id: 'more',
+				label: 'More actions',
+				icon: DotsThreeVerticalIcon,
+				haspopup: 'dialog',
+				onclick: () => (overflowOpen = true)
+			}
+		]
+	}));
+	/** What the recipe runner needs of Brew for a Steam step (#856). */
+	const runnerSteam = $derived({
+		run: ui.shotInProgress ? null : steamRun,
+		rest: modeState === 'idle' && !ui.shotInProgress,
+		elapsedSec: modeElapsedSec,
+		heater: ui.latestTelemetry && !steamHot ? { c: ui.latestTelemetry.steamTemp, targetC: modeTargets.steamTempC } : null,
+		groupHead: ui.startPolicy === StartPolicy.GroupHeadOnly,
+		onDose: milkOnDose,
+		vessel: milkOnDose ? doseVessel : cupTileVessel,
+		onStart: tapSteam,
+		onStop: cancelMode
+	});
+	/** The dose scale as the recipe runner shows it, for a recipe that weighs on it (#877). */
+	const runnerDose = $derived({
+		connected: doseScale.state === 'ready',
+		weightG: doseScale.weight,
+		flowGs: doseScale.flow,
+		onTare: () => tapChip(ScaleRole.Dose)
+	});
 	/** The weight tile's tap tares the scale it shows: the dose scale's whenever it's up. */
-	const chipTappable = $derived(chip.scale === 'dose' ? doseScale.state === 'ready' : tareOnTap);
+	const chipTappable = $derived(chip.scale === 'dose' ? doseScale.state === 'ready' : tareOnTap || tareRefused);
 	/** Manual's weight tile tares before the brew (never mid-brew: the targets would shift). */
 	function tapTareManual(): void {
 		if (!app || !scaleConnected || !(run.idle || run.phase === 'armed')) return;
@@ -2396,6 +2683,7 @@
 		tarePulseTimer = setTimeout(() => tarePulse = false, 600);
 	}
 	function tapTare(): void {
+		if (app && tareRefused) app.sayTareRefused();
 		if (!app || !tareOnTap) return;
 		void app.tareScale();
 		tarePulse = true;
@@ -2403,13 +2691,38 @@
 		tarePulseTimer = setTimeout(() => tarePulse = false, 600);
 	}
 
-	async function toggleRun(): Promise<void> {
+	async function stopShot(): Promise<void> {
+		shotStartError = null;
+		await app?.stopShot();
+	}
+
+	/** What the Coffee button shows (#1299): Stop, then Wake while the DE1 sleeps. */
+	const coffeeShows = $derived(
+		stoppable ? CoffeeButton.Stop : ui.machineStateName === MachineState.Sleep ? CoffeeButton.Wake : CoffeeButton.Coffee
+	);
+	const coffeePress = new PressShown(() => coffeeShows);
+
+	/**
+	 * The Coffee button's tap (#1299): it does what it showed when touched.
+	 * The core's `coffee_tap` decides: a sleeping DE1 is only woken, so no
+	 * start check (a missing scale, say) gets in the way.
+	 */
+	async function tapCoffee(showed: CoffeeButton): Promise<void> {
 		if (!app) return;
-		if (stoppable) {
-			shotStartError = null;
-			await app.stopShot();
-			return;
+		const input: CoffeeTapInput = { showed, asleep: ui.machineStateName === MachineState.Sleep };
+		let tap: CoffeeTap;
+		try {
+			tap = JSON.parse(coffeeTapJson(JSON.stringify(input))) as CoffeeTap;
+		} catch {
+			tap = showed === CoffeeButton.Stop ? CoffeeTap.Stop : CoffeeTap.Nothing;
 		}
+		if (tap === CoffeeTap.Stop) return stopShot();
+		if (tap === CoffeeTap.Wake) return void app.wakeMachine();
+		if (tap === CoffeeTap.Start) return startShot();
+	}
+
+	async function startShot(): Promise<void> {
+		if (!app) return;
 		// `startShot` claims the start synchronously, so the button reads Stop
 		// before this returns; the orchestrator refuses a second start anyway.
 		shotStartError = null;
@@ -2468,18 +2781,24 @@
 
 {#snippet cupChip()}
 	<CupChip
-		view={app?.cupView ?? null}
+		view={cupChipShown ? (app?.cupView ?? null) : null}
 		saveLabel={quickSave.label}
 		saveEnabled={quickSave.enabled}
 		onReset={resetCupItem}
 		onResetAll={resetAllCup}
-		onSave={() => void runSave(false)}
+		onSave={() => void runSave()}
 		onSaveGrind={saveBrewGrind}
 	/>
 {/snippet}
 {#snippet cupLines()}
 	<CupLines lines={app?.cupView?.lines ?? []} onAction={(line) => void cupLineAction(line)} />
 {/snippet}
+{#snippet vesselLine()}
+	{#if vessel}
+		<VesselLine {vessel} lead={vesselLead} onLedger={running ? undefined : () => (vesselSheet = { kind: 'ledger', role: tileRole })} />
+	{/if}
+{/snippet}
+
 {#snippet liveChart()}
 	<LiveChart
 		compact={phoneLayout.current}
@@ -2533,8 +2852,8 @@
 		atTemperature={steamHot}
 		icon="cloud"
 		label="Steam"
-		sub={phoneLayout.current ? phoneChipSubs.steam : steamChipSub}
-		onTap={() => modeState === 'steaming' ? cancelMode() : tapSteam()}
+		sub={probeChipSub ?? (phoneLayout.current ? phoneChipSubs.steam : steamChipSub)}
+		onTap={(stop) => modeTap(MachineState.Steam, stop)}
 	/>
 	{/if}
 	{#if !manual || !phoneLayout.current}
@@ -2546,7 +2865,7 @@
 		icon="drop"
 		label={phoneLayout.current ? 'Water' : 'Hot water'}
 		sub={phoneLayout.current ? phoneChipSubs.water : waterChipSub}
-		onTap={() => modeState === 'dispensing' ? cancelMode() : tapWater()}
+		onTap={(stop) => modeTap(MachineState.HotWater, stop)}
 	/>
 	{/if}
 	{#if !manual}
@@ -2558,7 +2877,7 @@
 		icon="sparkle"
 		label="Flush"
 		sub={phoneLayout.current ? phoneChipSubs.flush : flushChipSub}
-		onTap={() => modeState === 'flushing' ? cancelMode() : tapFlush()}
+		onTap={(stop) => modeTap(MachineState.HotWaterRinse, stop)}
 	/>
 	{/if}
 {/snippet}
@@ -2569,8 +2888,8 @@
 	<!-- Manual's Coffee: Start brew, then Start now / Finish / Save brew…. -->
 	<button
 		class="crema-bigbtn"
-		class:running={onRecipes ? recipeRun.live : run.phase === 'running' || run.phase === 'paused'}
-		disabled={onRecipes ? recipeRun.busy || recipeRun.stopped || (!recipeRun.armedOrLive && !selection.runnerRecipe) : run.idle && !selection.recipe}
+		class:running={onRecipes ? footEnds : run.phase === 'running' || run.phase === 'paused'}
+		disabled={footStops ? stoppable && !modeReady : onRecipes ? recipeRun.busy || recipeRun.stopped || (!recipeRun.armedOrLive && !selection.runnerRecipe) : run.idle && !selection.recipe}
 		onpointerdown={() => (footPressed = onRecipes ? recipeRun.press : null)}
 		onpointercancel={() => (footPressed = null)}
 		onpointerleave={(e) => {
@@ -2580,8 +2899,8 @@
 		onclick={footClick}
 	>
 		{#if onRecipes}
-			{#if recipeRun.live}<StopIcon weight="fill" aria-hidden="true" />
-			{:else if recipeRun.view?.runId && recipeRun.phase === RunPhase.Armed}<PlayIcon weight="fill" aria-hidden="true" />
+			{#if footEnds}<StopIcon weight="fill" aria-hidden="true" />
+			{:else if recipeRun.foot !== 'arm'}<PlayIcon weight="fill" aria-hidden="true" />
 			{:else}<CoffeeIcon weight="fill" aria-hidden="true" />{/if}
 		{:else if run.phase === 'armed'}<PlayIcon weight="fill" aria-hidden="true" />
 		{:else if run.phase === 'running' || run.phase === 'paused'}<StopIcon weight="fill" aria-hidden="true" />
@@ -2595,11 +2914,14 @@
 	<button
 		class="crema-bigbtn"
 		class:running={stoppable}
-		class:is-syncing={profileSyncing && !stoppable}
+		class:is-syncing={profileSyncing && coffeeShows === CoffeeButton.Coffee}
 		disabled={!modeReady}
-		onclick={toggleRun}
+		onpointerdown={coffeePress.down}
+		onpointercancel={coffeePress.forget}
+		onblur={coffeePress.forget}
+		onclick={(e) => void tapCoffee(coffeePress.take(e))}
 	>
-		{#if profileSyncing && !stoppable}
+		{#if profileSyncing && coffeeShows === CoffeeButton.Coffee}
 			<!-- Sync pip — visible only while a profile upload
 			     is in flight on the Coffee leg (not while the
 			     shot is already running). Spinner glyph + the
@@ -2610,13 +2932,15 @@
 			<span>Syncing to DE1…</span>
 		{:else}
 			{#if !phoneLayout.current}
-				<Icon cls={'ph-fill ph-' + (stoppable ? 'stop' : 'coffee')} aria-hidden="true" />
+				<Icon cls={'ph-fill ph-' + (stoppable ? 'stop' : coffeeShows === CoffeeButton.Wake ? 'sun' : 'coffee')} aria-hidden="true" />
 			{:else if stoppable}
 				<StopIcon aria-hidden="true" />
+			{:else if coffeeShows === CoffeeButton.Wake}
+				<SunIcon weight="fill" aria-hidden="true" />
 			{:else}
 				<CoffeeIcon aria-hidden="true" />
 			{/if}
-			<span>{stoppable ? 'Stop' : 'Coffee'}</span>
+			<span>{stoppable ? 'Stop' : coffeeShows === CoffeeButton.Wake ? 'Wake' : 'Coffee'}</span>
 		{/if}
 	</button>
 {/snippet}
@@ -2631,6 +2955,28 @@
 		onClose={() => (bagPickerOpen = false)}
 	/>
 {/if}
+
+<VesselSheets
+	app={app ?? null}
+	sheet={openVesselSheet}
+	readout={openVesselSheet?.role === ScaleRole.Dose ? doseVessel : cupVessel}
+	canTare={openVesselSheet != null && scaleUp(openVesselSheet.role)}
+	onTare={tapChip}
+	onClose={() => (vesselSheet = null)}
+/>
+
+{#snippet steamRestCard()}
+	{#if steamRest}
+		<SteamRestCard
+			view={steamRest}
+			lastStop={steam.lastStop}
+			unit={prefs.weightUnit}
+			phone={phoneLayout.current}
+			onTopUp={steam.topUp}
+			onCalibrate={steam.openSheet}
+		/>
+	{/if}
+{/snippet}
 
 <div class="qcontain">
 	{#if phoneLayout.current}
@@ -2660,7 +3006,7 @@
 				allBeans={allStripBeans}
 				activeRecipeId={manual ? (run.recipe?.id ?? selection.runnerRecipe?.id ?? null) : null}
 				onSelectRecipe={(id) => {
-					if (!pickLock?.recipesLocked) selection.pickRecipe(id);
+					if (!pickLock?.recipesLocked) pickBrewRecipe(id, { kind: 'favourite' });
 				}}
 				onAllRecipes={() => void goto(`${resolve('/profiles')}?filter=recipes`)}
 				recipesCollapsed={stripPicker?.collapsed ?? false}
@@ -2670,8 +3016,7 @@
 				activeProfileId={profileStore.activeId}
 				activeBeanId={beanLibrary.activeBeanId}
 				onSelectProfile={(id) => {
-					if (pickLock) return;
-					selection.pickProfile(id);
+					if (pickLock || !pickBrewProfile(id)) return;
 					shotStartError = null;
 				}}
 				onSelectBean={(id) => activateBean(id)}
@@ -2679,7 +3024,7 @@
 				onAllBeans={() => void goto(resolve('beans'))}
 			/>
 			{@render cupChip()}
-			{#if manual}
+			{#if manual && !recipeShot}
 				<div class="pbrew-body">
 					{#if onRecipes}
 						<RecipeRunner
@@ -2692,13 +3037,27 @@
 							weightG={ui.scaleWeight}
 							flowGs={ui.scaleFlow}
 							onTare={tapTareManual}
+							dose={runnerDose}
+							steam={runnerSteam}
+							phone
 						/>
 					{:else}
 						<PhoneManualBrew {run} connected={scaleConnected} weightG={ui.scaleWeight} onTare={tapTareManual} />
 					{/if}
 				</div>
 			{:else}
-			{#if modeBanner && !ui.shotInProgress}
+			{#if steamRun && !ui.shotInProgress}
+				<SteamRunCard
+					run={steamRun}
+					elapsedSec={modeElapsedSec}
+					unit={prefs.weightUnit}
+					phone
+					onSooner={steam.stopSooner}
+					onStop={cancelMode}
+				/>
+			{:else if steamRest && !recipeShot}
+				{@render steamRestCard()}
+			{:else if modeBanner && !ui.shotInProgress}
 				<PhoneModeBanner
 					label={modeBanner.label}
 					meta={modeBanner.meta}
@@ -2708,7 +3067,7 @@
 				/>
 			{/if}
 			<div class="pbrew-body">
-				{#if ui.shotInProgress}
+				{#if ui.shotInProgress || recipeShot}
 					<PhoneShotTimer
 						seconds={elapsedSec}
 						phase={phaseLabel}
@@ -2716,6 +3075,7 @@
 						yieldText={yieldLine}
 						yieldPct={barPct}
 					/>
+					{#if recipeShot}<RecipeShotSteps view={recipeSteps} phone />{/if}
 					<div class="pbrew-chips">
 						<PhoneDualChip
 							label="Pressure"
@@ -2778,7 +3138,7 @@
 						temp={brewTempTarget}
 						preinfSeconds={p.preinf}
 						pressure={readyPressure}
-						estTime={estimatedShotSeconds(activeProfile?.segments)}
+						estTime={estimatedShotSeconds(activeProfile)}
 					/>
 					{@render cupLines()}
 					{#if showLastShot && lastShot}
@@ -2810,13 +3170,17 @@
 						}}
 						scale={chip.scale === 'dose'
 							? { value: tileMeasure(chipWeightM), ok: doseScale.state === 'ready' }
-							: { value: scaleConnected ? tileMeasure(weightM) : UNKNOWN_VALUE, ok: scaleConnected }}
+							: { value: scaleConnected ? tileMeasure(cupTileVessel ? { value: cupTileVessel.number, unit: weightM.unit } : weightM) : UNKNOWN_VALUE, ok: scaleConnected }}
 						scaleLabel={chip.phoneLabel}
 						scaleNote={chip.phoneNote}
-						onTare={chipTappable ? tapChip : undefined}
+						{vessel}
+						onChip={tapVesselChip}
+						onHold={tileScaleUp ? openPicker : undefined}
+						onTare={chipTappable ? () => tapChip() : undefined}
 						{tarePulse}
 					/>
 					{#if showStatusCard && brewStatus}<BrewStatusCard {...brewStatus} />{/if}
+					{#if saverPhotos}<SaverAllowChip />{/if}
 				{/if}
 			</div>
 			{/if}
@@ -2827,21 +3191,23 @@
 		</div>
 		<PhoneQuickSheet
 			{params}
-			open={quickSheetOpen && !manual}
+			open={quickSheetOpen && quickOffered}
 			onClose={() => (quickSheetOpen = false)}
 			{yieldTargetOn}
 			{onToggleYieldTarget}
 			onToggleStopOnWeight={toggleStopOnWeight}
 			onToggleAutoTare={toggleAutoTare}
 			onToggleSteamEco={toggleSteamEco}
-			onSave={() => void runSave(false)}
+			{steamCup}
+			onSave={() => void runSave()}
 			saveEnabled={quickSave.enabled}
 				saveIncludesGrind={quickSave.includesGrind}
 				saveLabel={quickSave.label}
 				grindInfo={grindInfo}
 				{doseInfo}
 				{onDoseAction}
-			onSaveAsNew={quickSave.offersSaveAsNew ? () => void runSave(true) : undefined}
+			onSaveAsNew={quickSave.offersSaveAsNew ? () => void runSave('new') : undefined}
+			onSaveToProfile={quickSave.offersSaveToProfile ? () => void runSave('profile') : undefined}
 		/>
 		<PhoneOverflowSheet
 			open={overflowOpen}
@@ -2887,15 +3253,15 @@
 				quickSheetOpen={quickSheetOpen}
 				onEditProfile={editActiveProfile}
 				onSelectProfile={(id) => {
-					if (pickLock) return;
-					selection.pickProfile(id);
+					if (pickLock || !pickBrewProfile(id)) return;
 					shotStartError = null;
 				}}
 				recipe={recipeHeader}
+				recipeQuick={quickOffered}
 				{recipeItems}
 				activeRecipeId={manual ? (run.recipe?.id ?? selection.runnerRecipe?.id ?? null) : null}
 				{pickLock}
-				onSelectRecipe={(id) => selection.pickRecipe(id)}
+				onSelectRecipe={(id) => pickBrewRecipe(id)}
 				onAddRecipe={() => openRecipeEditor(newRecipeFor(run.recipe?.method ?? 'pourover'), true)}
 				onRecipeLibrary={() => void goto(`${resolve('/profiles')}?filter=recipes`)}
 				onEditRecipe={pickLock?.recipesLocked ? undefined : editSelectedRecipe}
@@ -2909,7 +3275,7 @@
 			/>
 			{@render cupChip()}
 
-			{#if manual}
+			{#if manual && !recipeShot}
 				<!-- Manual (brew modes §3): the guided brew in the dashboard's frame. -->
 				{#if onRecipes}
 				<RecipeRunner
@@ -2923,6 +3289,9 @@
 					flowGs={ui.scaleFlow}
 					onTare={tapTareManual}
 					tareFlash={tarePulse}
+					dose={runnerDose}
+					steam={runnerSteam}
+					chart={recipeCurve ? chartPanel : undefined}
 				/>
 				{:else}
 				<ManualBrew
@@ -2941,11 +3310,18 @@
 					{#if ttrView && ttrCopy}
 						<TimeToReadyTimer view={ttrView} copy={ttrCopy} tempUnit={prefs.tempUnit} />
 					{:else}
-						<ExtractionTimer seconds={elapsedSec} step={phaseLabel} />
+						<ExtractionTimer
+							seconds={steamClock ? modeElapsedSec : elapsedSec}
+							step={steamClock ? 'Steaming' : phaseLabel}
+						/>
 					{/if}
 					<div class="crema-dash-targets">
-						<!-- Stop-conditions (Yield / Volume / Time) — renders nothing when none apply. -->
-						<MaxStopConditionsCard rows={stopConditionRows} none={noStopCondition} />
+						<!-- Stop-conditions (Yield / Volume / Time) — renders nothing when none apply.
+						     They end a shot, never a steam, hot water or flush, whose water would
+						     count toward the shot's volume here. -->
+						{#if modeState === 'idle'}
+							<MaxStopConditionsCard rows={stopConditionRows} none={noStopCondition} />
+						{/if}
 						<!-- Brew ratio — live during a shot, then the last shot's, vs target. -->
 						<div class="crema-target">
 							<div class="t-eyebrow">Ratio</div>
@@ -2957,8 +3333,20 @@
 						<!-- Phase + Last-shot only fit the left column when the Quick Sheet is
 						     closed; the open sheet would overlap them. The Phase card flex-grows
 						     to fill the column's remaining height. -->
-						{#if !quickSheetOpen}
-							{#if modeState !== 'idle'}
+						{#if recipeShot}
+							<RecipeShotSteps view={recipeSteps} />
+						{:else if !quickSheetOpen}
+							{#if steamRun}
+								<SteamRunCard
+									run={steamRun}
+									elapsedSec={modeElapsedSec}
+									unit={prefs.weightUnit}
+									onSooner={steam.stopSooner}
+									onStop={cancelMode}
+								/>
+							{:else if steamRest}
+								{@render steamRestCard()}
+							{:else if modeState !== 'idle'}
 								<ModeCard
 									label={modeCardView.label}
 									icon={modeCardView.icon}
@@ -2979,6 +3367,8 @@
 							<!-- The status card takes the Last shot / Dial-in slot while it
 							     shows; dismissing it brings that card back. -->
 							{@render cupLines()}
+							<!-- The screensaver folder waits for a click (SS3, #841). -->
+							{#if saverPhotos}<SaverAllowChip />{/if}
 							{#if showStatusCard && brewStatus}
 								<BrewStatusCard {...brewStatus} />
 							{:else if showLastShot && lastShot}
@@ -3049,10 +3439,14 @@
 							secondaryValue={chip.scale === 'dose' ? undefined : weightFlowVal}
 							secondaryUnit="g/s"
 							secondaryColor="var(--tel-weight-2)"
-							onclick={chipTappable ? tapChip : undefined}
+							onclick={chipTappable ? () => tapChip() : undefined}
+							onhold={tileScaleUp ? openPicker : undefined}
+							dimmed={chip.scale === 'cup' && cupTileVessel?.muted === true && cupTileVessel.unit.endsWith('held')}
 							flash={tarePulse}
+							line={vesselOnLine ? vesselLine : undefined}
 						>
 							{#snippet labelExtra()}
+								{#if vessel}<VesselChip {vessel} onTap={tapVesselChip} />{/if}
 								{#if chip.weighed}<span class="dose-weighed-tag">weighed</span>{/if}
 							{/snippet}
 						</ChannelReadout>
@@ -3135,7 +3529,7 @@
 				pinnedBeans={pinnedBeans}
 				roasters={beanLibrary.roasters}
 				activeBeanId={beanLibrary.activeBeanId}
-				open={quickSheetOpen && !manual}
+				open={quickSheetOpen && quickOffered}
 				onSelectFavorite={selectFavorite}
 				profileLock={pickLock?.note ?? null}
 				onSelectBean={selectBean}
@@ -3144,15 +3538,17 @@
 				onToggleStopOnWeight={toggleStopOnWeight}
 				yieldTargetOn={yieldTargetOn}
 				onToggleYieldTarget={onToggleYieldTarget}
-				onSave={() => void runSave(false)}
+				onSave={() => void runSave()}
 				saveEnabled={quickSave.enabled}
 				saveIncludesGrind={quickSave.includesGrind}
 				saveLabel={quickSave.label}
 				grindInfo={grindInfo}
 				{doseInfo}
 				{onDoseAction}
-				onSaveAsNew={quickSave.offersSaveAsNew ? () => void runSave(true) : undefined}
+				onSaveAsNew={quickSave.offersSaveAsNew ? () => void runSave('new') : undefined}
+				onSaveToProfile={quickSave.offersSaveToProfile ? () => void runSave('profile') : undefined}
 				onToggleSteamEco={toggleSteamEco}
+				{steamCup}
 			/>
 		</div>
 	{/if}

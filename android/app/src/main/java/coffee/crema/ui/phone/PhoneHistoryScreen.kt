@@ -1,6 +1,7 @@
 package coffee.crema.ui.phone
 
 import coffee.crema.core.ConfirmAction
+import coffee.crema.ui.recipes.historyShotTime
 import coffee.crema.ui.liveGrinders
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -39,6 +40,7 @@ import coffee.crema.history.hasBrewSeries
 import coffee.crema.history.estimateLabel
 import androidx.compose.ui.platform.testTag
 import coffee.crema.history.estimateModelLine
+import coffee.crema.history.scaleStopLine
 import coffee.crema.history.shownEstimateG
 import coffee.crema.core.daysOffRoast as coreDaysOffRoast
 import coffee.crema.ui.freshnessColor
@@ -97,6 +99,7 @@ import coffee.crema.history.isBrewLog
 import coffee.crema.ui.UploadPip
 import coffee.crema.ui.uploadPipFor
 import coffee.crema.ui.shareUploadedLink
+import coffee.crema.ui.recipes.runRowRoom
 
 /*
  * PhoneHistoryScreen — the handset shot log (port of
@@ -235,6 +238,9 @@ fun PhoneHistoryScreen(
     // (with one part only, the VM opens it without the sheet).
     val openRecipeEditor = { onNav(coffee.crema.ui.brewlog.RECIPE_EDIT_ROUTE) }
     coffee.crema.ui.recipes.SaveAsRecipeSheet(vm, onOpened = openRecipeEditor)
+    coffee.crema.ui.recipes.UpdateRecipeSheet(vm.recipeUpdates)
+    val updatable = coffee.crema.ui.recipes.rememberUpdatableRecipe(vm, detail, ui)
+    val runSection = coffee.crema.ui.recipes.rememberRunSection(vm, detail, ui)
     if (detail != null) {
         BackHandler { detailId = null }
         PhoneShotDetail(
@@ -260,6 +266,24 @@ fun PhoneHistoryScreen(
             onDownloadCapture = { exportScope.launch { vm.shotCaptureFile(detail.id)?.let { (name, text) -> launchSave(name, text) } } },
             onLogAgain = { openLogBrew(detail) },
             onSaveAsRecipe = { vm.startSaveAsRecipe(coffee.crema.ui.recipes.RecipeDocOwner.HISTORY, detail.id, openRecipeEditor) }.takeIf { ui.recipeRun.onRecipes },
+            runSection = runSection,
+            runActions = coffee.crema.ui.recipes.RunSectionActions(
+                shotTime = ui::historyShotTime,
+                onOpenShot = { id ->
+                    val go = { detailId = id }
+                    phoneLeaveGuard?.leaveThen(go) ?: go()
+                },
+                // Only picks; asked first, so a refusal costs no unsaved edits.
+                onMakeAgain = { id ->
+                    val go = { if (vm.makeAgain(id)) onNav("brew") }
+                    if (vm.mayMakeAgain(id)) phoneLeaveGuard?.leaveThen(go) ?: go()
+                },
+                updateRecipe = updatable,
+                onUpdateRecipe = { vm.startRecipeUpdate(detail.id) },
+                onEditRecipe = { vm.editRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.HISTORY, it); openRecipeEditor() },
+                onSaveAsRecipe = { vm.startSaveAsRecipe(coffee.crema.ui.recipes.RecipeDocOwner.HISTORY, detail.id, openRecipeEditor) },
+                onTakeOut = { said -> vm.runTakeOut.start(detail, said) },
+            ),
         )
         return
     }
@@ -536,13 +560,9 @@ fun PhoneHistoryScreen(
                     else -> filtered.indexOf(k)?.let(layout::itemOfRow)
                 }
             }
-            coffee.crema.ui.TrackVisibleRows(filtered, listState) { item ->
-                when (val it = layout.itemAt(item)) {
-                    is coffee.crema.history.DayLayout.Item.Row -> it.index
-                    else -> layout.itemAt((item + 1).coerceAtMost(layout.size - 1)).let { n -> (n as? coffee.crema.history.DayLayout.Item.Row)?.index ?: 0 }
-                }
-            }
+            coffee.crema.ui.TrackVisibleRows(filtered, listState, layout::nearestRow)
             coffee.crema.ui.RevealRow(filtered, listState, if (detail == null) reveal else null, toItem = layout::itemOfRow) { reveal = null }
+            val runRows = coffee.crema.ui.recipes.rememberRunRows(vm, filtered, listState, ui, layout::nearestRow)
             LazyColumn(
                 state = listState,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -574,6 +594,8 @@ fun PhoneHistoryScreen(
                             } else {
                                 PhoneShotRow(
                                     shot = shot,
+                                    recipe = runRows[shot.id],
+                                    linesKept = coffee.crema.ui.recipes.linesKept(shot, ui.recipeRun.onRecipes),
                                     syncing = shot.id in ui.sharing.uploadingShotIds,
                                     pip = uploadPipFor(ui.sharing.uploadTargets[shot.id].orEmpty()),
                                     weightUnit = ui.weightUnit,
@@ -680,8 +702,12 @@ private fun PhoneStatTile(label: String, value: String, modifier: Modifier = Mod
 
 // ── Shot row (proto .ph-row) ─────────────────────────────────────────────────
 @Composable
-private fun PhoneShotRow(
+internal fun PhoneShotRow(
     shot: HistoryRow,
+    /** What the row says about the recipe it came from; null = it came from none, or its run isn't read yet. */
+    recipe: coffee.crema.core.RunRowView?,
+    /** The lines it keeps room for under its name ([coffee.crema.ui.recipes.linesKept]). */
+    linesKept: Int,
     syncing: Boolean,
     /** Cloud status across every enabled destination. */
     pip: UploadPip = UploadPip.Local,
@@ -707,14 +733,14 @@ private fun PhoneShotRow(
         if (selecting) RowCheck(picked)
         // The sparkline slot: the row's stored spark (#310 P4a), drawn from the
         // DE1 telemetry or a guided brew's weight curve; else the method mark
-        // tile (issue #10).
+        // tile (issue #10). A recipe's row wears its recipe's mark instead, as drawn.
         val spark = remember(shot.summary.spark) { coffee.crema.history.decodeSpark(shot.summary.spark) }
         val sparkModifier = Modifier
             .width(58.dp)
             .height(36.dp)
             .clip(RoundedCornerShape(8.dp))
             .background(MaterialTheme.colorScheme.surfaceContainer)
-        if (spark != null) {
+        if (spark != null && recipe == null) {
             coffee.crema.ui.components.ShotSparkChart(
                 spark = spark,
                 insetDp = 3f,
@@ -722,18 +748,29 @@ private fun PhoneShotRow(
                 flowStroke = 1.2f,
                 modifier = sparkModifier,
             )
+        } else if (recipe != null) {
+            coffee.crema.ui.brewlog.RowRecipeIcon(recipe, badgeDp = 30)
         } else {
             RowMethodMark(shot.methodOf)
         }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        val line = if (recipe != null) coffee.crema.ui.recipes.runRowLine(recipe, shot) else shot.beanGrindLine
+        Column(
+            Modifier.weight(1f).runRowRoom(linesKept, recipe?.parts, line, 2.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                val rowName = coffee.crema.history.shotTitle(shot)
-                Text(
-                    (if (shot.isManualLog) "$rowName · logged" else rowName) + if (shot.pinned) " · pinned" else "",
-                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
+                val marks = (if (shot.isManualLog) " · logged" else "") + if (shot.pinned) " · pinned" else ""
+                val nameStyle = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium)
+                if (recipe != null) {
+                    coffee.crema.ui.recipes.RunRowTitle(recipe, marks, nameStyle, Modifier.weight(1f).padding(end = 8.dp))
+                } else {
+                    Text(
+                        coffee.crema.history.shotTitle(shot) + marks,
+                        style = nameStyle,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
                 Text(
                     // Compact-relative per-row time (issue 43), replacing the HH:mm
                     // clock — matches tablet/web vocabulary. Day-section headers
@@ -744,13 +781,12 @@ private fun PhoneShotRow(
                 )
             }
             // Bean + the grind it was pulled at (issue #16); no line without either.
-            shot.beanGrindLine?.let {
-                Text(
-                    it,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
+            val lineStyle = MaterialTheme.typography.bodySmall
+            val lineColor = MaterialTheme.colorScheme.onSurfaceVariant
+            if (linesKept > 0) {
+                coffee.crema.ui.recipes.RunRowLines(recipe?.parts, line, lineStyle, lineColor)
+            } else if (line != null) {
+                Text(line, style = lineStyle, color = lineColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             // One glance-able journal line: the forward-looking plan when set,
             // else the tasting notes. Absent \u2192 no extra line (tablet parity).
@@ -772,16 +808,21 @@ private fun PhoneShotRow(
                     starDp = 11,
                     emptyTint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f),
                 )
-                RowMono(shotRatioLabel(shot) ?: "—")
-                // Filter brews speak water-in where espresso speaks yield
-                // (issue #10) — never a dash next to a 1:16 ratio.
-                val rowOut = if (shot.methodOf != null && shot.methodOf != "espresso") {
-                    shot.waterG ?: shot.yieldG
+                val runTime = recipe?.time
+                if (runTime != null) {
+                    RowMono(runTime)
                 } else {
-                    shot.yieldG
+                    RowMono(shotRatioLabel(shot) ?: "—")
+                    // Filter brews speak water-in where espresso speaks yield
+                    // (issue #10) — never a dash next to a 1:16 ratio.
+                    val rowOut = if (shot.methodOf != null && shot.methodOf != "espresso") {
+                        shot.waterG ?: shot.yieldG
+                    } else {
+                        shot.yieldG
+                    }
+                    RowMono(rowOut?.let { convertWeight(it, weightUnit).let { m -> "${m.value}${m.unit}" } } ?: shot.estimateLabel(weightUnit) ?: "—")
+                    RowMono(if (shot.durationMs > 0) formatShotDuration(shot.durationMs).replace(" ", "") else "—")
                 }
-                RowMono(rowOut?.let { convertWeight(it, weightUnit).let { m -> "${m.value}${m.unit}" } } ?: shot.estimateLabel(weightUnit) ?: "—")
-                RowMono(if (shot.durationMs > 0) formatShotDuration(shot.durationMs).replace(" ", "") else "—")
             }
         }
         when {
@@ -833,6 +874,9 @@ private fun PhoneShotDetail(
     onLogAgain: (() -> Unit)? = null,
     /** Save as recipe (recipes-unified §6.1): the Includes sheet; null without the recipe boot. */
     onSaveAsRecipe: (() -> Unit)? = null,
+    /** The row's Recipe section (recipes-unified §4.6), and what its buttons do; null = not in a run. */
+    runSection: coffee.crema.ui.recipes.RunSection? = null,
+    runActions: coffee.crema.ui.recipes.RunSectionActions? = null,
 ) {
     val tel = CremaTheme.telemetry
     // Brew Log rows (issue #10).
@@ -865,7 +909,7 @@ private fun PhoneShotDetail(
         dirty = unsaved,
         handleBack = false,
         onLeave = {
-            edits.discard()
+            edits.discard(stored.id)
             if (leavingBack) {
                 leavingBack = false
                 onBack()
@@ -887,7 +931,7 @@ private fun PhoneShotDetail(
         if (unsaved && leaveGuard != null) leaveGuard.leaveThen { confirmDelete = true } else confirmDelete = true
     }
     // A draft left from another shot (one opened from elsewhere) is dropped.
-    LaunchedEffect(stored.id) { if (edits.draft.let { it != null && it.shotId != stored.id }) edits.discard() }
+    LaunchedEffect(stored.id) { edits.draft?.takeIf { it.shotId != stored.id }?.let { edits.discard(it.shotId) } }
 
     Scaffold(
         topBar = {
@@ -992,6 +1036,8 @@ private fun PhoneShotDetail(
                 }
             }
 
+            if (runSection != null && runActions != null) coffee.crema.ui.recipes.RunSectionCard(runSection, runActions, phone = true)
+
             // Chart card + legend. Brew rows (issue #10): a guided session
             // draws its weight curve with stage bands; a manual log shows no
             // chart card at all — the screen tightens up.
@@ -1068,8 +1114,17 @@ private fun PhoneShotDetail(
                 DetailMetric(shot.peakTemp?.let { "${dPeakT.value}${dPeakT.unit}" } ?: "—", "Peak temp", tel.temp, Modifier.weight(1f))
                 val est = shot.shownEstimateG?.let { convertWeight(it, weightUnit) }
                 DetailMetric(
-                    shot.yieldG?.let { "${dYield.value}${dYield.unit}" } ?: est?.let { "\u2248${it.value}${it.unit}" } ?: "—",
+                    shot.yieldG?.let { "${dYield.value}${dYield.unit}" } ?: est?.let { "${it.value}${it.unit}" } ?: "—",
                     if (est != null) "Yield est." else "Yield", tel.weight, Modifier.weight(1f),
+                )
+            }
+            shot.scaleStopLine()?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth().testTag("scale-stop"),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 )
             }
             // The pour's averages (#299), beside the peaks; nothing without a pour.
@@ -1320,7 +1375,13 @@ private fun PhoneShotDetail(
             "x", coffee.crema.ui.components.DISCARD_CHANGES_LABEL,
             sub = if (unsaved) "Back to the saved shot" else "Nothing to discard",
             disabled = !unsaved,
-        ) { edits.discard() }
+        ) { edits.discard(shot.id) }
+        // The Recipe section's ⋯, here on a phone.
+        val recipeItems = if (runSection != null && runActions != null) {
+            coffee.crema.ui.recipes.recipeMenu(runSection, runActions).map { SheetItem(it.icon, it.label) { it.onClick() } }
+        } else {
+            emptyList()
+        }
         CremaOverflowSheet(
             title = shotTitle(shot) + " · " + remember(shot.completedAtMs) {
                 java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(shot.completedAtMs))
@@ -1330,7 +1391,8 @@ private fun PhoneShotDetail(
                     // Brew rows (issue #10): the machine + Visualizer actions
                     // don't apply — logged brews are local-only.
                     add(SheetItem("download-simple", "Download brew", sub = "Community v2 (.shot.json)") { onExport() })
-                    onSaveAsRecipe?.let { add(SheetItem("book-open", "Save as recipe…", sub = "Its method, dose, water and pours") { it() }) }
+                    recipeItems.forEach(::add)
+                    onSaveAsRecipe?.takeIf { runSection == null }?.let { add(SheetItem("book-open", "Save as recipe…", sub = "Its method, dose, water and pours") { it() }) }
                     add(pinSheetItem(shot) { vm.setShotPinned(shot.id, it) })
                     add(SheetItem(divider = true))
                     add(discardItem)
@@ -1338,7 +1400,8 @@ private fun PhoneShotDetail(
                     return@buildList
                 }
                 add(SheetItem("arrow-counter-clockwise", "Load profile only", sub = "Just this shot’s recipe, nothing else") { onLoadOnBrew() })
-                onSaveAsRecipe?.let { add(SheetItem("book-open", "Save as recipe…", sub = "Its profile, dose and yield") { it() }) }
+                recipeItems.forEach(::add)
+                onSaveAsRecipe?.takeIf { runSection == null }?.let { add(SheetItem("book-open", "Save as recipe…", sub = "Its profile, dose and yield") { it() }) }
                 add(SheetItem("download-simple", "Download shot", sub = "Community v2 (.shot.json)") { onExport() })
                 // #645: the shot's raw BLE bytes, as web offers; greyed out without one.
                 add(
@@ -1380,8 +1443,7 @@ private fun PhoneShotDetail(
 
     if (confirmDelete) {
         coffee.crema.ui.components.DeleteWithVisualizerDialog(
-            title = "Delete shot?",
-            body = { remote -> coffee.crema.ui.screens.deleteBody(shot, remote) },
+            text = { remote -> coffee.crema.ui.screens.deleteText(shot, remote) },
             what = "shot",
             action = ConfirmAction.DeleteShot,
             remoteAvailable = vm.canDeleteShotOnVisualizer(shot),

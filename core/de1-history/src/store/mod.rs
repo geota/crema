@@ -18,6 +18,7 @@
 //! connections to two different files are fine.
 
 mod backup;
+mod bags;
 mod error;
 mod export;
 pub mod faults;
@@ -41,8 +42,12 @@ pub use crate::capture::{
     CaptureAuthority, CaptureCheckpoint, CaptureRevision, OpenRunProjection, OwnedShot,
     OwnerRelease, RecipeCaptureBagUpdate, RecipeCaptureCommit, RecipeCaptureDelivery,
     RecipeCaptureEffectMarker, RecipeCaptureJournalItem, RecipeCaptureLibraryEffects,
+    RecipeCapturePlain, RecipeEntryWrite,
 };
-pub use backup::{FlipInit, Recovery};
+pub use backup::{FlipInit, ROW_SHAPE_CORE, Recovery, UPGRADING};
+pub use bags::{
+    BagMoves, HistoryBags, LibraryBags, RecipeEntryTaken, RowDebit, SetBags, WaitingDebit,
+};
 pub use error::{Result, StoreError};
 pub use export::{ExportWalk, PortableExportWalk, RidId};
 pub use faults::Faults;
@@ -327,6 +332,10 @@ struct Opened {
 pub(crate) struct TxState {
     seq: u64,
     dirty: bool,
+    /// An export walk is open, so a delete may have to hold its row.
+    walking: bool,
+    /// What this write may do to the bags, and what it did.
+    pub(crate) bags: bags::Bags,
 }
 
 impl TxState {
@@ -337,6 +346,31 @@ impl TxState {
             self.seq += 1;
         }
         self.seq
+    }
+}
+
+/// Where a savepoint began, for [`TxState::rewind`].
+pub(crate) struct Mark {
+    seq: u64,
+    dirty: bool,
+    bags: bags::Bags,
+}
+
+impl TxState {
+    /// Before a savepoint whose rollback [`TxState::rewind`] follows.
+    pub(crate) fn mark(&self) -> Mark {
+        Mark {
+            seq: self.seq,
+            dirty: self.dirty,
+            bags: self.bags.clone(),
+        }
+    }
+
+    /// Forgets what a rolled-back savepoint did.
+    pub(crate) fn rewind(&mut self, to: Mark) {
+        self.seq = to.seq;
+        self.dirty = to.dirty;
+        self.bags = to.bags;
     }
 }
 
@@ -358,6 +392,9 @@ pub struct Store {
     derive_batch_rows: u32,
     quick_checked: bool,
     walks: export::Walks,
+    /// The library and this file agreed on the bags since the open
+    /// ([`Store::reconcile_bags`]): rows may take from them.
+    bags_ready: bool,
     /// A removal by absence under way (the full diff's last step).
     absent: Option<index::AbsentScan>,
     /// The index is set aside after a reopen, unchecked
@@ -425,6 +462,7 @@ impl Store {
             quick_checked: opened.quick_checked,
             walks,
             fts_suspect: false,
+            bags_ready: false,
             absent: None,
             faults: Faults::default(),
             poisoned: None,
@@ -573,6 +611,8 @@ impl Store {
                 let mut st = TxState {
                     seq: self.write_seq,
                     dirty: false,
+                    walking: self.walks.any(),
+                    bags: bags::Bags::new(self.info.role, self.bags_ready),
                 };
                 let mut run = || -> std::result::Result<T, Fail> {
                     let tx =

@@ -26,12 +26,14 @@ class MultiDeviceCopyTest {
         hasMachine: Boolean = true,
         viewOnly: Boolean = false,
     ) = MainUiState(
-        proxyRole = "secondary",
-        proxyPrimaryHost = "192.168.1.20",
-        mirroringPrimaryName = name,
-        mirrorReconnecting = reconnecting,
-        remoteHubHasMachine = hasMachine,
-        mirrorViewOnly = viewOnly,
+        multiDevice = MultiDeviceUi(
+            proxyRole = "secondary",
+            proxyPrimaryHost = "192.168.1.20",
+            mirroringPrimaryName = name,
+            mirrorReconnecting = reconnecting,
+            remoteHubHasMachine = hasMachine,
+            mirrorViewOnly = viewOnly,
+        ),
     )
 
     /** AC-7: the status line follows the link and the hub's roster. */
@@ -51,14 +53,14 @@ class MultiDeviceCopyTest {
     @Test
     fun `the re-find's verdicts while the link redials`() {
         val unverified = "Couldn't verify Kitchen tablet. If Crema on Kitchen tablet was reset or reinstalled, pair again."
-        val gaveUp = remote(reconnecting = true).copy(refindGaveUp = true)
+        val gaveUp = remote(reconnecting = true).run { copy(multiDevice = multiDevice.copy(refindGaveUp = true)) }
         assertEquals(unverified, gaveUp.remoteStatus())
         assertTrue(gaveUp.canConnectDirectly())
-        val stopped = remote(reconnecting = true).copy(hubStoppedHosting = true)
+        val stopped = remote(reconnecting = true).run { copy(multiDevice = multiDevice.copy(hubStoppedHosting = true)) }
         assertEquals("Kitchen tablet isn't a hub any more", stopped.remoteStatus())
         assertTrue(stopped.canConnectDirectly())
-        assertEquals(unverified, stopped.copy(refindGaveUp = true).remoteStatus(), "the give-up comes first")
-        assertEquals("Connected through Kitchen tablet", remote().copy(hubStoppedHosting = true, refindGaveUp = true).remoteStatus())
+        assertEquals(unverified, stopped.copy(multiDevice = stopped.multiDevice.copy(refindGaveUp = true)).remoteStatus(), "the give-up comes first")
+        assertEquals("Connected through Kitchen tablet", remote().run { copy(multiDevice = multiDevice.copy(hubStoppedHosting = true, refindGaveUp = true)) }.remoteStatus())
     }
 
     /** AC-7: before the Welcome names the hub, the line names the address it
@@ -66,15 +68,15 @@ class MultiDeviceCopyTest {
     @Test
     fun `before the hub is named the line uses its address`() {
         assertEquals("Reconnecting to 192.168.1.20…", remote(name = "", reconnecting = true).remoteStatus())
-        assertEquals("Reconnecting to the hub…", remote(name = "", reconnecting = true).copy(proxyPrimaryHost = "").remoteStatus())
+        assertEquals("Reconnecting to the hub…", remote(name = "", reconnecting = true).run { copy(multiDevice = multiDevice.copy(proxyPrimaryHost = "")) }.remoteStatus())
     }
 
     /** AC-37 (pure half): only a remote has a status line — the tablet's top-bar
      *  chip and the phone's banner show exactly while it is non-null. */
     @Test
     fun `only a remote has a status line`() {
-        assertNull(MainUiState(proxyRole = "normal").remoteStatus())
-        assertNull(MainUiState(proxyRole = "primary").remoteStatus())
+        assertNull(MainUiState(multiDevice = MultiDeviceUi(proxyRole = "normal")).remoteStatus())
+        assertNull(MainUiState(multiDevice = MultiDeviceUi(proxyRole = "primary")).remoteStatus())
         assertTrue(remote().remoteStatus() != null)
     }
 
@@ -83,7 +85,7 @@ class MultiDeviceCopyTest {
         assertFalse(remote().canConnectDirectly())
         assertTrue(remote(reconnecting = true).canConnectDirectly())
         assertTrue(remote(hasMachine = false).canConnectDirectly())
-        assertFalse(MainUiState(proxyRole = "normal").canConnectDirectly())
+        assertFalse(MainUiState(multiDevice = MultiDeviceUi(proxyRole = "normal")).canConnectDirectly())
     }
 
     /** AC-6: Hub mode is disabled on a remote whose hub (which proved its
@@ -93,8 +95,8 @@ class MultiDeviceCopyTest {
         assertEquals("Turn off hub mode on Kitchen tablet first", remote().hubModeBlockedReason())
         assertNull(remote(hasMachine = false).hubModeBlockedReason(), "a hub without the machine")
         assertNull(remote(reconnecting = true).hubModeBlockedReason(), "a hub that's gone")
-        assertNull(MainUiState(proxyRole = "normal").hubModeBlockedReason())
-        assertNull(MainUiState(proxyRole = "primary", hubHoldingMachine = kitchen).hubModeBlockedReason(), "a hub can always turn it off")
+        assertNull(MainUiState(multiDevice = MultiDeviceUi(proxyRole = "normal")).hubModeBlockedReason())
+        assertNull(MainUiState(multiDevice = MultiDeviceUi(proxyRole = "primary", hubHoldingMachine = kitchen)).hubModeBlockedReason(), "a hub can always turn it off")
     }
 
     /** Security review: a discovered hub's advertisement is unauthenticated, so
@@ -103,7 +105,7 @@ class MultiDeviceCopyTest {
      *  "a device on this network". */
     @Test
     fun `a discovered hub only warns, and is named only when paired and pinned`() {
-        val unpaired = MainUiState(proxyRole = "normal", hubHoldingMachine = kitchen)
+        val unpaired = MainUiState(multiDevice = MultiDeviceUi(proxyRole = "normal", hubHoldingMachine = kitchen))
         assertNull(unpaired.hubModeBlockedReason(), "an advertisement never blocks Hub mode")
         assertEquals(
             "A device on this network says it's the hub — turning on Hub mode here will fail to connect while it holds the machine",
@@ -111,21 +113,21 @@ class MultiDeviceCopyTest {
         )
         assertEquals(unpaired.discoveredHubWarning(), unpaired.hubModeSubtitle("tablet"))
         // A pin for another hub isn't this one.
-        assertFalse(unpaired.copy(pairedHubs = listOf(pin("bbbbbbbb00", "192.168.1.99"))).isVerifiedHub(kitchen))
+        assertFalse(unpaired.copy(multiDevice = unpaired.multiDevice.copy(pairedHubs = listOf(pin("bbbbbbbb00", "192.168.1.99")))).isVerifiedHub(kitchen))
 
-        val pinned = unpaired.copy(pairedHubs = listOf(pin("aaaaaaaa00", kitchen.host)))
+        val pinned = unpaired.copy(multiDevice = unpaired.multiDevice.copy(pairedHubs = listOf(pin("aaaaaaaa00", kitchen.host))))
         assertTrue(pinned.isVerifiedHub(kitchen))
         assertEquals(
             "Kitchen tablet is already the hub for this machine — turning on Hub mode here will fail to connect while it holds the machine",
             pinned.discoveredHubWarning(),
         )
-        assertNull(MainUiState(proxyRole = "primary", hubHoldingMachine = kitchen).discoveredHubWarning())
+        assertNull(MainUiState(multiDevice = MultiDeviceUi(proxyRole = "primary", hubHoldingMachine = kitchen)).discoveredHubWarning())
     }
 
     /** AC-6: the switch's subtitle says that turning it off frees the machine. */
     @Test
     fun `the hub mode subtitle says turning it off frees the machine`() {
-        val hub = MainUiState(proxyRole = "primary")
+        val hub = MainUiState(multiDevice = MultiDeviceUi(proxyRole = "primary"))
         assertEquals("This tablet will disconnect from the machine so another device can connect.", hub.hubModeSubtitle("tablet"))
         assertEquals("This phone will disconnect from the machine so another device can connect.", hub.hubModeSubtitle("phone"))
         assertEquals("Turn off hub mode on Kitchen tablet first", remote().hubModeSubtitle("tablet"))
@@ -143,7 +145,7 @@ class MultiDeviceCopyTest {
             turnOffHubToConnect(kitchen, verified = false),
         )
         assertEquals("Connect through it", connectThroughLabel(kitchen, verified = false))
-        assertEquals(turnOffHubToConnect(kitchen, verified = false), MainUiState(hubHoldingMachine = kitchen).turnOffHubCopy())
+        assertEquals(turnOffHubToConnect(kitchen, verified = false), MainUiState(multiDevice = MultiDeviceUi(hubHoldingMachine = kitchen)).turnOffHubCopy())
     }
 
     /** AC-37: the picker's restart sub is gone (the debug role selector it
@@ -173,10 +175,14 @@ class MultiDeviceCopyTest {
      *  never claims "Connected through" while the hub has no machine. */
     @Test
     fun `the phone brew cue follows the status line`() {
-        assertEquals("· Connected through Kitchen tablet", remote().remoteBrewCue())
-        assertEquals("· Kitchen tablet isn't connected to the machine", remote(hasMachine = false).remoteBrewCue())
-        assertEquals("· Reconnecting to Kitchen tablet…", remote(reconnecting = true).remoteBrewCue())
-        assertNull(MainUiState().remoteBrewCue())
+        assertEquals("· Connected through Kitchen tablet", remote().remoteBrewCue(connected = true))
+        assertEquals("· Kitchen tablet isn't connected to the machine", remote(hasMachine = false).remoteBrewCue(connected = true))
+        assertEquals("· Reconnecting to Kitchen tablet…", remote(reconnecting = true).remoteBrewCue(connected = true))
+        assertNull(MainUiState().remoteBrewCue(connected = true))
+        // Beside "Not connected": the reason, never "Connected through".
+        assertNull(remote().remoteBrewCue(connected = false))
+        assertEquals("· Kitchen tablet isn't connected to the machine", remote(hasMachine = false).remoteBrewCue(connected = false))
+        assertEquals("· Reconnecting to Kitchen tablet…", remote(reconnecting = true).remoteBrewCue(connected = false))
     }
 
     /** Validation D2: the Devices sheet says the turn-off-hub sentence once,
@@ -188,9 +194,15 @@ class MultiDeviceCopyTest {
         assertEquals(2, Regex("HubHoldsMachineNotice\\(").findAll(sheets).count(), "the notice on both layouts")
     }
 
+    private val INTERNAL_MIRROR = setOf(
+        "\"mirror\"", "\"mirrorCopy\"", "\"mirror_shot_ref\"", "\"mirror_run_record\"", "\"mirror:\$hubId\"",
+    )
+
     /** Validation D4: no user-facing string says "mirror" any more (hub and
-     *  remote wording). Log lines, the wire's `"mirror"` scope and the shot
-     *  row's `"mirrorCopy"` key (core `StoredShot::mirror_copy`) are exempt. */
+     *  remote wording). Log lines, the wire's `"mirror"` scope, the shot
+     *  row's `"mirrorCopy"` key (core `StoredShot::mirror_copy`), and the core
+     *  calls and run-copy id of a remote's copy of the hub's run (#860) are
+     *  exempt. */
     @Test
     fun `no user-facing string says mirror`() {
         val literal = Regex("\"[^\"\\n]*[Mm]irror[^\"\\n]*\"")
@@ -201,7 +213,7 @@ class MultiDeviceCopyTest {
                     val code = line.trim()
                     if (code.startsWith("*") || code.startsWith("//") || code.startsWith("/*")) return@flatMap emptyList()
                     if (listOf("appendLog(", "Log.", "log(").any { it in line }) return@flatMap emptyList()
-                    literal.findAll(line).map { it.value }.filter { it != "\"mirror\"" && it != "\"mirrorCopy\"" }.map { "$path:${i + 1}: $it" }.toList()
+                    literal.findAll(line).map { it.value }.filter { it !in INTERNAL_MIRROR }.map { "$path:${i + 1}: $it" }.toList()
                 }
             }
         assertEquals(emptyList(), hits)
@@ -297,28 +309,28 @@ class MultiDeviceCopyTest {
      *  Connecting, never Connected. */
     @Test
     fun `a remote says connecting until its hub welcomes it`() {
-        assertEquals("Connecting through Kitchen tablet…", remote(reconnecting = true).copy(remoteConnecting = true).remoteStatus())
-        assertEquals("Connecting through Kitchen tablet…", remote().copy(remoteConnecting = true).remoteStatus())
+        assertEquals("Connecting through Kitchen tablet…", remote(reconnecting = true).run { copy(multiDevice = multiDevice.copy(remoteConnecting = true)) }.remoteStatus())
+        assertEquals("Connecting through Kitchen tablet…", remote().run { copy(multiDevice = multiDevice.copy(remoteConnecting = true)) }.remoteStatus())
     }
 
     /** §6.3, §6.4: Pair again only where the remote must pair before it dials. */
     @Test
     fun `pair again is offered after the upgrade and once the hub couldn't be verified`() {
         assertFalse(remote().canPairAgain())
-        assertTrue(remote().copy(relayNeedsRepair = true).canPairAgain())
-        assertEquals("Crema updated how devices connect. Pair again with Kitchen tablet.", remote().copy(relayNeedsRepair = true).remoteStatus())
-        assertTrue(remote(reconnecting = true).copy(refindGaveUp = true).canPairAgain())
-        assertFalse(remote(reconnecting = true).copy(refindGaveUp = true, relayKeysUnavailable = true).canPairAgain(), "no keys, no pairing")
-        assertFalse(MainUiState(proxyRole = "normal", relayNeedsRepair = true).canPairAgain())
+        assertTrue(remote().run { copy(multiDevice = multiDevice.copy(relayNeedsRepair = true)) }.canPairAgain())
+        assertEquals("Crema updated how devices connect. Pair again with Kitchen tablet.", remote().run { copy(multiDevice = multiDevice.copy(relayNeedsRepair = true)) }.remoteStatus())
+        assertTrue(remote(reconnecting = true).run { copy(multiDevice = multiDevice.copy(refindGaveUp = true)) }.canPairAgain())
+        assertFalse(remote(reconnecting = true).run { copy(multiDevice = multiDevice.copy(refindGaveUp = true, relayKeysUnavailable = true)) }.canPairAgain(), "no keys, no pairing")
+        assertFalse(MainUiState(multiDevice = MultiDeviceUi(proxyRole = "normal", relayNeedsRepair = true)).canPairAgain())
     }
 
     /** #578 follow-up: keys that couldn't be read say Restart; a damaged file, which no restart fixes, says Reset. */
     @Test
     fun `damaged pairing keys point to Reset pairing key, unreadable ones to a restart`() {
-        assertEquals("Pairing keys couldn't be read. Restart Crema to try again.", remote().copy(relayKeysUnavailable = true).remoteStatus())
+        assertEquals("Pairing keys couldn't be read. Restart Crema to try again.", remote().run { copy(multiDevice = multiDevice.copy(relayKeysUnavailable = true)) }.remoteStatus())
         assertEquals(
             "This device's pairing keys are damaged. Reset pairing key in Paired devices; every paired device then has to pair again.",
-            remote().copy(relayKeysUnavailable = true, relayKeysDamaged = true).remoteStatus(),
+            remote().run { copy(multiDevice = multiDevice.copy(relayKeysUnavailable = true, relayKeysDamaged = true)) }.remoteStatus(),
         )
     }
 
@@ -326,7 +338,7 @@ class MultiDeviceCopyTest {
     @Test
     fun `the picker labels paired and outdated hubs`() {
         val withKid = kitchen.copy(kid = "aaaaaaaa")
-        val ui = MainUiState(pairedHubs = listOf(pin("aaaaaaaa00", "10.0.0.9")))
+        val ui = MainUiState(multiDevice = MultiDeviceUi(pairedHubs = listOf(pin("aaaaaaaa00", "10.0.0.9"))))
         assertEquals("Paired · holds the DE1 · 192.168.1.20", ui.pickerLine(withKid), "the kid matches a pin, wherever it is")
         assertEquals("Says it's a hub · unverified · 192.168.1.20", ui.pickerLine(withKid.copy(kid = "bbbbbbbb")))
         assertEquals("Needs a Crema update · 192.168.1.20", ui.pickerLine(kitchen.copy(version = 3)))
@@ -339,7 +351,7 @@ class MultiDeviceCopyTest {
         assertEquals("Last seen 3 days ago · replaced", lastSeenReplaced(now - 3 * 86_400_000L, now))
         assertEquals("Never seen · replaced", lastSeenReplaced(0, now))
         val old = pin("aaaaaaaa00", kitchen.host).copy(superseded = true)
-        assertFalse(MainUiState(pairedHubs = listOf(old)).isVerifiedHub(kitchen.copy(kid = "aaaaaaaa")))
-        assertFalse(MainUiState(pairedHubs = listOf(old)).isVerifiedHub(kitchen))
+        assertFalse(MainUiState(multiDevice = MultiDeviceUi(pairedHubs = listOf(old))).isVerifiedHub(kitchen.copy(kid = "aaaaaaaa")))
+        assertFalse(MainUiState(multiDevice = MultiDeviceUi(pairedHubs = listOf(old))).isVerifiedHub(kitchen))
     }
 }

@@ -3,6 +3,7 @@ package coffee.crema.machine
 import coffee.crema.core.HotWaterDose
 import coffee.crema.core.HotWaterMode
 import coffee.crema.core.MachineRequest
+import coffee.crema.core.RelayRecipeStepAction
 import coffee.crema.ui.applyTo
 import kotlin.reflect.KClass
 import kotlin.test.Test
@@ -26,7 +27,13 @@ class MachineCommandCodecTest {
         MachineCommand.SetGrind("14.5"),
         MachineCommand.SetGrind("2.1.3"),
         MachineCommand.SetGrind("4⅓"),
+        MachineCommand.SetActiveRecipe("recipe:r"),
+        MachineCommand.PickContainer(coffee.crema.core.ScaleRole.Cup, "container:a"),
+        MachineCommand.PickContainer(coffee.crema.core.ScaleRole.Dose, null),
+        MachineCommand.EndRecipe("run:r", "s_a", 42uL),
+        MachineCommand.SetSteamStep("run:r", "s_a", null, 42uL),
         MachineCommand.QuickSave(null, asNew = false),
+        MachineCommand.QuickSave(null, asNew = false, toProfile = true),
         MachineCommand.QuickSave("Blooming 2", asNew = false),
         MachineCommand.QuickSave("Blooming 2", asNew = true),
         MachineCommand.SetStopOnWeight(true),
@@ -38,7 +45,8 @@ class MachineCommandCodecTest {
         MachineCommand.ResetCup(),
         MachineCommand.ResetCup(coffee.crema.core.CupField.Yield),
         MachineCommand.SetHotWaterDose(HotWaterDose(HotWaterMode.Ratio, 30f, false, 150f, 3f)),
-    ) + QcField.entries.map { MachineCommand.SetQc(it, inRange(it)) } +
+    ) + RelayRecipeStepAction.entries.map { MachineCommand.RecipeStep("run:r", "s_a", it, 42uL) } +
+        QcField.entries.map { MachineCommand.SetQc(it, inRange(it)) } +
         MachineCommand::class.leaves().mapNotNull { it.objectInstance as MachineCommand? }
 
     private fun inRange(field: QcField): Float = when (field) {
@@ -65,10 +73,11 @@ class MachineCommandCodecTest {
     @Test
     fun `every relayable command round-trips through its wire form`() {
         for (cmd in samples.filterIsInstance<MachineCommand.Relayable>().filter { it.sentByRemotes() }) {
-            val wire = assertNotNull(MachineCommandCodec.encode(cmd), "$cmd")
-            val back = assertIs<MachineCommandCodec.Decoded.Valid>(MachineCommandCodec.decode(wire.method, wire.args), "$cmd").command
-            // Wake shares Stop's IDLE on this wire; the primary applies the same write.
-            assertEquals(if (cmd == MachineCommand.Wake) MachineCommand.Stop else cmd, back, "$cmd via $wire")
+            val wire = assertNotNull(MachineCommandCodec.encode(cmd, 42u), "$cmd")
+            val back = assertIs<MachineCommandCodec.Decoded.Valid>(MachineCommandCodec.decode(wire.method, wire.args), "$cmd")
+            assertEquals(cmd, back.command, "$cmd via $wire")
+            // X61: a start carries its tapped time; nothing else does.
+            assertEquals(42uL.takeIf { MachineCommandCodec.tapped(cmd) }, back.tappedMs, "$cmd via $wire")
         }
     }
 
@@ -80,19 +89,24 @@ class MachineCommandCodecTest {
     }
 
     @Test
-    fun `machine states are distinct intents, and Espresso only starts a shot`() {
-        assertEquals(MachineCommand.StartShot, ok("machineState", "ESPRESSO").command)
+    fun `machine states are distinct intents, and a start says when it was tapped`() {
         assertEquals(MachineCommand.Stop, ok("machineState", "IDLE").command)
         assertEquals(MachineCommand.Sleep, ok("machineState", "SLEEP").command)
-        assertEquals(MachineCommand.StartSteam, ok("machineState", "STEAM").command)
-        assertEquals(MachineCommandCodec.Wire("machineState", "IDLE"), MachineCommandCodec.encode(MachineCommand.Wake))
-        assertEquals(MachineCommandCodec.Wire("startShot", ""), MachineCommandCodec.encode(MachineCommand.StartShot))
+        assertEquals(MachineCommandCodec.Decoded.Valid(MachineCommand.StartSteam, 9u), ok("machineState", "STEAM,9"))
+        assertEquals(MachineCommandCodec.Decoded.Valid(MachineCommand.StartShot, 7u), ok("startShot", "7"))
+        assertEquals(MachineCommandCodec.Wire("machineState", "IDLE"), MachineCommandCodec.encode(MachineCommand.Stop))
+        assertEquals(MachineCommandCodec.Wire("wake", ""), MachineCommandCodec.encode(MachineCommand.Wake))
+        assertEquals(MachineCommand.Wake, ok("wake").command)
+        assertEquals(MachineCommandCodec.Wire("startShot", "7"), MachineCommandCodec.encode(MachineCommand.StartShot, 7u))
+        assertEquals(MachineCommandCodec.Wire("machineState", "HOT_WATER,0"), MachineCommandCodec.encode(MachineCommand.StartHotWater))
+        // X61: an older build's start, with no time, and its raw Espresso are refused.
+        refused("machineState", "ESPRESSO"); refused("machineState", "STEAM"); refused("startShot")
     }
 
     @Test
     fun `only the machine states the UI sends are relayable`() {
-        val sent = listOf("SLEEP", "IDLE", "ESPRESSO", "STEAM", "HOT_WATER", "FLUSH", "STEAM_RINSE", "DESCALE", "CLEAN")
-        sent.forEach { ok("machineState", it) }
+        val sent = listOf("SLEEP", "IDLE", "STEAM", "HOT_WATER", "FLUSH", "STEAM_RINSE", "DESCALE", "CLEAN")
+        sent.forEach { ok("machineState", if (it == "STEAM" || it == "HOT_WATER") "$it,1" else it) }
         assertEquals(sent.toSet(), MachineCommandCodec.RELAYABLE_STATES)
         MachineRequest.entries.map { it.name }.filterNot { it in sent }.forEach { refused("machineState", it) }
         refused("machineState", "")
@@ -173,7 +187,7 @@ class MachineCommandCodecTest {
         assertEquals(null, MachineCommand.SetQc(QcField.STEAM_TEMP, 0f).refusal()) // heater off
         assertEquals(null, MachineCommand.SetQc(QcField.STEAM_TEMP, 148f).refusal())
         assertNotNull(MachineCommand.SetQc(QcField.STEAM_TEMP, 120f).refusal()) // the band the firmware snaps to off
-        assertNotNull(MachineCommand.SetQc(QcField.STEAM_TIME, 61f).refusal())
+        assertNotNull(MachineCommand.SetQc(QcField.STEAM_TIME, 121f).refusal()) // over the 120 s cap (#847)
         assertNotNull(MachineCommand.SetQc(QcField.HOT_WATER_VOLUME, 501f).refusal())
         assertNotNull(MachineCommand.SetQc(QcField.FLUSH_TEMP, Float.NaN).refusal())
     }
@@ -200,7 +214,8 @@ class MachineCommandCodecTest {
         refused("setActiveProfile", "x".repeat(200)); refused("setActiveProfile", "a\nb")
         assertEquals(MachineCommand.SetActiveBean(null), ok("setActiveBean", "").command)
         ok("setActiveBean", "bean-1"); refused("setActiveBean", "a\u0000b")
-        for (v in listOf("startShot", "cancelMaintenance", "tareScale", "resetCup")) {
+        ok("startShot", "0"); refused("startShot", "x")
+        for (v in listOf("cancelMaintenance", "tareScale", "resetCup")) {
             ok(v); refused(v, "x")
         }
     }

@@ -12,15 +12,15 @@
 	import ArrowUpIcon from 'phosphor-svelte/lib/ArrowUpIcon';
 	import CaretLeftIcon from 'phosphor-svelte/lib/CaretLeftIcon';
 	import CaretRightIcon from 'phosphor-svelte/lib/CaretRightIcon';
+	import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimpleIcon';
 	import PlusIcon from 'phosphor-svelte/lib/PlusIcon';
 	import TrashIcon from 'phosphor-svelte/lib/TrashIcon';
-	import type { RecipeEditOp, StepField, StepKindInfo, StepView } from '#lib/core/crema-core.js';
-	import { DeviceRole, StepKindName, YieldMode } from '#lib/core/crema-core.js';
+	import type { RecipeEditOp, StepField, StepKindInfo, SteamStepTime, StepView } from '#lib/core/crema-core.js';
+	import { DeviceRole, IssueCode, StepKindName, YieldMode } from '#lib/core/crema-core.js';
 	import {
 		editRecipe,
 		editorView,
 		recipeDirty,
-		recipeExportPlan,
 		recipeFacts,
 		refusalText,
 		suggestionText,
@@ -33,15 +33,25 @@
 	import { coffeeKey } from '#lib/history/search.js';
 	import { confirmDiscardChanges, guardUnsavedChanges } from '#lib/beans/unsaved-guard.js';
 	import { confirmAction } from '#lib/components/shared/confirm-dialog.svelte.js';
-	import { deleteRecipeText } from '#lib/components/shared/confirm-copy.js';
+	import { confirmText } from '#lib/components/shared/confirm-copy.js';
 	import { toast } from '#lib/components/shared/toast.svelte.js';
-	import { downloadBlob } from '#lib/utils/download.js';
 	import StGroup from '#lib/components/settings/StGroup.svelte';
 	import StRow from '#lib/components/settings/StRow.svelte';
 	import StStepper from '#lib/components/settings/StStepper.svelte';
 	import StSegment from '#lib/components/settings/StSegment.svelte';
 	import StSelect from '#lib/components/settings/StSelect.svelte';
 	import StToggle from '#lib/components/settings/StToggle.svelte';
+	import { getCremaAppContext } from '#lib/shell/app-context.js';
+	import { getSettingsStore } from '#lib/settings/index.js';
+	import { stepEditLine } from '#lib/steam/copy.js';
+	import { jugName } from '#lib/steam/jug.js';
+	import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
+	import { recipeEditorBounds } from '#lib/core/bounds.js';
+	import BagGrindSettings from '#lib/components/beans/BagGrindSettings.svelte';
+	import { recipeIcon, recipeIconLabel } from '#lib/brew/recipe-icon.js';
+	import RecipeIcon from './RecipeIcon.svelte';
+	import RecipeIconSheet from './RecipeIconSheet.svelte';
+	import RecipeShareSheet from './RecipeShareSheet.svelte';
 	import RecipeStepSheet from './RecipeStepSheet.svelte';
 	import { stepIcon } from './step-glyph.js';
 
@@ -62,9 +72,14 @@
 		onClose: () => void;
 	} = $props();
 
+	// The core's recipe editor table (#1240), as Android's.
+	const rb = recipeEditorBounds();
+
 	const recipes = getRecipeStore();
 	const beans = getBeanStore();
 	const profileStore = getProfileStore();
+	/** The app's, for its dose scale; none outside the shell (a test's mount). */
+	const appCtx = getCremaAppContext() as ReturnType<typeof getCremaAppContext> | undefined;
 
 	// svelte-ignore state_referenced_locally
 	let saved = $state.raw<RecipeDocJson>(doc);
@@ -72,16 +87,36 @@
 	let draft = $state.raw<RecipeDocJson>(doc);
 	const facts = $derived(recipeFacts());
 	const view = $derived(editorView(draft, facts));
-	const dirty = $derived(isNew || recipeDirty(saved, draft));
+	/** Something to lose: a new recipe that is still empty has nothing (Android's rule). */
+	const hasContent = $derived(view.steps.length > 0 || view.brew != null || view.name.trim() !== '');
+	const dirty = $derived((isNew && hasContent) || recipeDirty(saved, draft));
 
 	/** The step whose sheet is open, by id. */
 	let openStep = $state<string | null>(null);
 	let adding = $state(false);
 	const openView = $derived(openStep ? view.steps.find((s) => s.id === openStep) : undefined);
 
+	/** Each Steam step's time on this DE1, by step id (#856); the calibration, the flow and the machine's own time change it. */
+	const steam = getSteamMilkStore();
+	let steamTimes = $state.raw<Record<string, SteamStepTime | null>>({});
+	$effect(() => {
+		void [steam.view, steam.points, beans.containers];
+		const steps = (draft.steps as { id: string; kind: string }[]).filter((s) => s.kind === 'steam');
+		let stale = false;
+		void Promise.all(steps.map(async (s) => [s.id, await steam.stepPreview(JSON.stringify(s))] as const)).then((times) => {
+			if (!stale) steamTimes = Object.fromEntries(times);
+		});
+		return () => (stale = true);
+	});
+	/** A step's second line: a Steam step's milk, jug and time, which the core's words leave to the shell. */
+	function secondLine(step: StepView): string | null {
+		if (step.detail?.type !== 'steam') return step.secondary ?? null;
+		const d = step.detail.content;
+		return stepEditLine(d, steamTimes[step.id] ?? null, jugName(d.vesselId), getSettingsStore().current.tempUnit) || null;
+	}
+
 	const guard = guardUnsavedChanges(() => dirty);
 
-	const profiles = $derived(profileStore.all.map((p) => ({ id: p.id, name: p.name })));
 	const methods = $derived(brewMethodPresets().filter((m) => !isEspressoMethod(m.id)));
 	const roasterName = (id: string | null | undefined): string | undefined =>
 		id ? beans.allRoasters.find((r) => r.id === id)?.name : undefined;
@@ -97,7 +132,53 @@
 
 	const suggested = $derived(suggestionText(view.suggestedName, (m) => methodLabel(m)));
 	const title = $derived(view.name || suggested);
-	const recipeIssues = $derived(view.issues.filter((i) => !i.stepId));
+	/**
+	 * "Weigh on" (#877): the core offers it only with no step that needs the
+	 * machine. Without a dose scale there is nothing to choose, unless the
+	 * recipe already uses one.
+	 */
+	const doseScale = $derived(appCtx?.()?.app?.state.current.doseScale);
+	const weighOn = $derived(
+		view.weighOn === DeviceRole.DoseScale || (view.weighOn != null && (doseScale?.remembered || doseScale?.state === 'ready')) ? view.weighOn : null
+	);
+	/**
+	 * The Grinder settings group (#861): the core's rows, with the connected
+	 * grinder's presets and settings. A single grinder of a model goes by its
+	 * own name. A model Crema can't set has no fields: its kept settings show
+	 * as a line, with a Clear (X58(3)).
+	 */
+	const app = $derived(appCtx?.()?.app ?? null);
+	/** The connected grinder's reading: the live settings follow it. */
+	const grinderReading = $derived(app?.state.current.grinder?.reading ?? null);
+	function liveSettings(id: string, _reading: unknown) {
+		return app?.grinderSettingsFor(id) ?? null;
+	}
+	const grinderRows = $derived(
+		view.grinders.map((g) => {
+			const mine = beans.grinders.filter((m) => m.presetId === g.model);
+			const linked = mine.map((m) => ({ id: m.id, live: liveSettings(m.id, grinderReading) })).find((m) => m.live !== null);
+			return {
+				...g,
+				name: mine.length === 1 ? mine[0].name : g.name,
+				live: linked?.live ?? null,
+				presets: linked ? (app?.grinderPresetsFor(linked.id) ?? null) : null,
+				state: !g.settable
+					? "Crema can't set this grinder · not sent"
+					: linked
+						? 'Connected'
+						: g.onDevices
+							? 'Not connected'
+							: 'Not on Devices · sent only to a grinder of this model'
+			};
+		})
+	);
+	/** The group says itself that a grinder isn't in Devices; the note stays for a model it doesn't show. */
+	const allGrindersShown = $derived(
+		((draft.grinderSettings ?? []) as { grinderModel: string }[]).every((s) => view.grinders.some((g) => g.model === s.grinderModel))
+	);
+	const recipeIssues = $derived(
+		view.issues.filter((i) => !i.stepId && !(allGrindersShown && i.code === IssueCode.GrinderSettingsOtherModel))
+	);
 
 	/** Apply one op to the draft; a refusal says why and changes nothing. */
 	function apply(op: RecipeEditOp): ReturnType<typeof editRecipe> | null {
@@ -171,17 +252,17 @@
 		onClose();
 	}
 
-	function share(): void {
-		try {
-			const plan = recipeExportPlan(saved);
-			downloadBlob(plan.fileName, new Blob([plan.text], { type: 'application/json' }));
-		} catch (e) {
-			toast.error(`Couldn't share it: ${e instanceof Error ? e.message : String(e)}`);
-		}
-	}
+	/** The icon picker is open. */
+	let pickingIcon = $state(false);
+	const method = $derived(view.brew?.method ?? null);
+	/** The Icon row's words: the pick's, or Automatic. A name from a newer Crema draws the plain cup and has none. */
+	const iconText = $derived(view.icon ? (recipeIconLabel(recipeIcon(view.icon, null).name) ?? 'Not in this version') : 'Automatic');
+
+	/** The share sheet is open, on the recipe as it is stored. */
+	let sharing = $state(false);
 
 	async function remove_recipe(): Promise<void> {
-		if (!(await confirmAction({ type: 'deleteRecipe' }, deleteRecipeText(title)))) return;
+		if (!(await confirmAction({ type: 'deleteRecipe' }, confirmText({ type: 'deleteRecipe', content: title })))) return;
 		recipes.remove(saved.id);
 		guard.release();
 		onClose();
@@ -202,7 +283,7 @@
 
 	function onKey(e: KeyboardEvent): void {
 		// A sheet on top takes its own Escape first.
-		if (e.key !== 'Escape' || e.defaultPrevented || openStep) return;
+		if (e.key !== 'Escape' || e.defaultPrevented || openStep || sharing || pickingIcon) return;
 		e.preventDefault();
 		if (adding) adding = false;
 		else void requestClose();
@@ -211,7 +292,7 @@
 	const machineLine = $derived(
 		view.needs.includes(DeviceRole.De1)
 			? 'You press each machine step on the DE1; Crema follows along.'
-			: 'Nothing: you pour by hand. It runs on the device you start it on, with its cup scale.'
+			: `Nothing: you pour by hand. It runs on the device you start it on, with its ${view.weighOn === DeviceRole.DoseScale ? 'dose' : 'cup'} scale.`
 	);
 </script>
 
@@ -232,10 +313,12 @@
 
 	<div class="rde-body">
 		<section class="rde-hero">
-			<span class="rde-hero-tile">
-				{#if view.steps[0]}
-					{@const Icon = stepIcon(view.brew ? StepKindName.Pour : view.steps[0].kind)}
-					<Icon aria-hidden="true" />
+			<span class="rde-hero-icon">
+				<RecipeIcon icon={view.icon} {method} size={72} />
+				{#if !view.readOnly}
+					<button class="rde-hero-edit" onclick={() => (pickingIcon = true)} aria-label="Change the icon" data-testid="recipe-icon-edit">
+						<PencilSimpleIcon aria-hidden="true" />
+					</button>
 				{/if}
 			</span>
 			<div class="rde-hero-main">
@@ -278,7 +361,7 @@
 					</StRow>
 					<StRow title="Coffee" sub="This recipe's. This cup's dose, weighed or typed, beats it.">
 						{#snippet control()}
-							<StStepper value={b.doseG} unit="g" step={0.5} decimals={1} min={1} max={100} label="Coffee" onCommit={(g) => apply({ type: 'setBrew', content: { change: { type: 'doseG', content: { g } } } })} />
+							<StStepper value={b.doseG} unit="g" step={rb.brewDoseG.step} decimals={1} min={rb.brewDoseG.min} max={rb.brewDoseG.max} label="Coffee" onCommit={(g) => apply({ type: 'setBrew', content: { change: { type: 'doseG', content: { g } } } })} />
 						{/snippet}
 					</StRow>
 					<StRow title="Water" sub={b.water.mode === 'ratio' ? `${Math.round(b.waterG)} g for this dose` : `1:${(b.waterG / b.doseG).toFixed(1)}`}>
@@ -293,16 +376,16 @@
 									onChange={(mode) => apply({ type: 'setBrew', content: { change: { type: 'waterMode', content: { mode: mode as YieldMode } } } })}
 								/>
 								{#if b.water.mode === 'grams'}
-									<StStepper value={b.water.value} unit="g" step={5} min={10} max={2000} label="Water" onCommit={(value) => apply({ type: 'setBrew', content: { change: { type: 'water', content: { water: { mode: 'grams', value } } } } })} />
+									<StStepper value={b.water.value} unit="g" step={rb.brewWaterG.step} min={rb.brewWaterG.min} max={rb.brewWaterG.max} label="Water" onCommit={(value) => apply({ type: 'setBrew', content: { change: { type: 'water', content: { water: { mode: 'grams', value } } } } })} />
 								{:else}
-									<StStepper value={b.water.value} unit="×" step={0.5} decimals={1} min={1} max={30} label="Ratio" onCommit={(value) => apply({ type: 'setBrew', content: { change: { type: 'water', content: { water: { mode: 'ratio', value } } } } })} />
+									<StStepper value={b.water.value} unit="×" step={rb.brewRatio.step} decimals={1} min={rb.brewRatio.min} max={rb.brewRatio.max} label="Ratio" onCommit={(value) => apply({ type: 'setBrew', content: { change: { type: 'water', content: { water: { mode: 'ratio', value } } } } })} />
 								{/if}
 							</div>
 						{/snippet}
 					</StRow>
 					<StRow title="Temperature" sub="The kettle: for the record, Crema doesn't heat it">
 						{#snippet control()}
-							<StStepper value={b.tempC ?? 94} unit="°C" min={40} max={100} label="Temperature" onCommit={(c) => apply({ type: 'setBrew', content: { change: { type: 'tempC', content: { c } } } })} />
+							<StStepper value={b.tempC ?? 94} unit="°C" step={rb.brewTempC.step} min={rb.brewTempC.min} max={rb.brewTempC.max} label="Temperature" onCommit={(c) => apply({ type: 'setBrew', content: { change: { type: 'tempC', content: { c } } } })} />
 						{/snippet}
 					</StRow>
 					<StRow title="Remove hand brew" sub="The steps stay; their weights stop following a dose">
@@ -314,16 +397,31 @@
 			{/if}
 
 			<StGroup title="Steps" sub="White numbers belong to this recipe; grey ones say where they come from">
+				{#if weighOn}
+					<StRow title="Weigh on" sub="For every weight in these steps">
+						{#snippet control()}
+							<StSegment
+								value={weighOn}
+								options={[
+									{ value: DeviceRole.CupScale, label: 'Brew scale' },
+									{ value: DeviceRole.DoseScale, label: 'Dose scale' }
+								]}
+								onChange={(on) => apply({ type: 'setWeighOn', content: { on: on as DeviceRole } })}
+							/>
+						{/snippet}
+					</StRow>
+				{/if}
 				<ol class="rde-steps">
 					{#each view.steps as step, i (step.id)}
 						{@const Icon = stepIcon(step.kind)}
+						{@const second = secondLine(step)}
 						<li class="rde-step" data-testid="recipe-step">
 							<button class="rde-step-main" onclick={() => (openStep = step.id)} aria-label={`Edit ${step.label}`}>
 								<span class="rde-tile" data-group={step.group}><Icon aria-hidden="true" /><span class="rde-n">{step.number}</span></span>
 								<span class="rde-step-text">
 									<span class="rde-step-label" class:rde-suggested={step.labelIsDefault}>{step.label}</span>
 									{#if step.primary}<span class="rde-step-primary">{step.primary}</span>{/if}
-									{#if step.secondary}<span class="rde-step-secondary">{step.secondary}</span>{/if}
+									{#if second}<span class="rde-step-secondary">{second}</span>{/if}
 									{#if step.prep}<span class="rde-step-secondary">Before: {step.prep}</span>{/if}
 									{#each step.issues as issue (issue.code + issue.text)}
 										<span class="rde-step-issue" data-tier={issue.tier}>{issue.text}</span>
@@ -381,10 +479,45 @@
 				</StRow>
 			</StGroup>
 
+			{#if grinderRows.length}
+				<StGroup title="Grinder settings" sub="Sent to the grinder when you pick this recipe. An empty field uses the bag's.">
+					{#each grinderRows as g (g.model)}
+						<div class="rde-gs" data-testid="recipe-grinder-settings">
+							<div class="rde-gs-text"><span class="st-row-title">{g.name}</span><span class="st-row-sub">{g.state}</span></div>
+							{#if g.settable}
+								<BagGrindSettings
+									settings={g.settings ?? undefined}
+									settable={g.settable}
+									presetId={g.model}
+									presets={g.presets}
+									live={g.live}
+									label={g.name}
+									onChange={(next) => apply({ type: 'setGrinderSettings', content: { model: g.model, settingsJson: next ? JSON.stringify(next) : undefined } })}
+								/>
+							{:else}
+								<div class="rde-gs-kept">
+									<span>{g.summary}</span>
+									<button class="rde-link" onclick={() => apply({ type: 'setGrinderSettings', content: { model: g.model } })} aria-label={`Clear the settings for ${g.name}`}>Clear</button>
+								</div>
+							{/if}
+						</div>
+					{/each}
+				</StGroup>
+			{/if}
+
 			<StGroup title="Details">
 				<StRow title="Name">
 					{#snippet control()}
 						<input class="rde-in" value={view.name} placeholder={suggested} onchange={(e) => apply({ type: 'setName', content: { name: nameText(e) } })} data-testid="recipe-name" />
+					{/snippet}
+				</StRow>
+				<StRow title="Icon" sub="Shown in the picker, on the strip and in History">
+					{#snippet control()}
+						<button class="rde-icon-row" onclick={() => (pickingIcon = true)} data-testid="recipe-icon">
+							<RecipeIcon icon={view.icon} {method} size={28} />
+							{iconText}
+							<CaretRightIcon aria-hidden="true" />
+						</button>
 					{/snippet}
 				</StRow>
 				<StRow title="For" sub="Who usually drinks it">
@@ -412,7 +545,7 @@
 
 		<footer class="rde-foot">
 			{#if !isNew}
-				<button class="rde-btn" onclick={share} data-testid="recipe-share">Share… <span class="rde-sub">Crema format</span></button>
+				<button class="rde-btn" onclick={() => (sharing = true)} data-testid="recipe-share">Share…</button>
 			{/if}
 			{#if !isNew && !view.readOnly}
 				<button class="rde-btn rde-danger" onclick={() => void remove_recipe()}>Delete</button>
@@ -445,11 +578,28 @@
 {#if openView}
 	<RecipeStepSheet
 		step={openView}
-		{profiles}
+		profiles={profileStore.all}
+		jugs={beans.containers}
+		steamTime={steamTimes[openView.id] ?? null}
+		readOnly={view.readOnly}
 		onField={field(openView.id)}
 		onLabel={(label) => openView && apply({ type: 'setStepLabel', content: { id: openView.id, label } })}
 		onClose={() => (openStep = null)}
 	/>
+{/if}
+
+{#if pickingIcon}
+	<RecipeIconSheet
+		name={title}
+		icon={view.icon ?? null}
+		{method}
+		onPick={(glyph) => apply({ type: 'setIcon', content: { glyph: glyph ?? undefined } })}
+		onClose={() => (pickingIcon = false)}
+	/>
+{/if}
+
+{#if sharing}
+	<RecipeShareSheet doc={saved} onClose={() => (sharing = false)} />
 {/if}
 
 <style>
@@ -524,10 +674,6 @@
 	.rde-danger {
 		color: var(--danger);
 	}
-	.rde-sub {
-		color: var(--fg-3);
-		font-size: 12px;
-	}
 	.rde-body {
 		flex: 1;
 		overflow-y: auto;
@@ -548,15 +694,37 @@
 		background: rgba(var(--tint-rgb), 0.04);
 		border: 1px solid rgba(var(--tint-rgb), 0.08);
 	}
-	.rde-hero-tile {
+	.rde-hero-icon {
+		position: relative;
 		flex: none;
+		align-self: flex-start;
+	}
+	.rde-hero-edit {
+		position: absolute;
+		right: -8px;
+		bottom: -8px;
 		display: grid;
 		place-items: center;
-		width: 72px;
-		height: 72px;
-		border-radius: var(--radius-md, 14px);
-		background: rgba(var(--tint-rgb), 0.08);
-		font-size: 34px;
+		width: 32px;
+		height: 32px;
+		padding: 0;
+		border-radius: 50%;
+		border: 1px solid rgba(var(--tint-rgb), 0.12);
+		background: var(--bg-surface-2);
+		color: var(--fg-1);
+		cursor: pointer;
+	}
+	.rde-icon-row {
+		display: inline-flex;
+		align-items: center;
+		gap: 10px;
+		min-height: 40px;
+		background: transparent;
+		border: 0;
+		color: var(--fg-1);
+		font: inherit;
+		font-size: 14px;
+		cursor: pointer;
 	}
 	.rde-hero-main {
 		min-width: 0;
@@ -740,6 +908,32 @@
 		margin: 0 4px;
 		font-size: 12px;
 		color: var(--fg-3);
+	}
+	.rde-gs {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 10px;
+		padding: 14px 18px;
+	}
+	.rde-gs + .rde-gs {
+		border-top: 1px solid rgba(var(--tint-rgb), 0.08);
+	}
+	.rde-gs-text {
+		display: flex;
+		flex-direction: column;
+		gap: 3px;
+		flex: 1 1 100%;
+	}
+	.rde-gs :global(.bgs) {
+		padding: 0;
+	}
+	.rde-gs-kept {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 10px;
+		flex: 1 1 100%;
+		color: var(--fg-2);
 	}
 	.rde-in {
 		font: inherit;

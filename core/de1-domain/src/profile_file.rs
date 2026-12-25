@@ -40,6 +40,7 @@ use crate::error::ImportError;
 use crate::ids::new_profile_id;
 use crate::profile_bounds::MAX_PROFILE_STEPS;
 use crate::profile_import::{export_v2_json_with, import_legacy_tcl, import_v2_json};
+use crate::yield_target::YieldMode;
 
 /// The most profiles one file imports; the rest are reported as one error.
 pub const MAX_PROFILES_PER_FILE: usize = 1000;
@@ -279,13 +280,30 @@ pub fn profiles_to_export_json(input_json: &str) -> Result<String, String> {
 }
 
 /// Crema's extension object for `p`: the library metadata v2 has no field for.
+/// The yield mode is written only for a profile that holds a ratio.
 fn extension(p: &CremaProfile) -> Value {
-    serde_json::json!({
+    let mut ext = serde_json::json!({
         "tags": p.tags,
         "roast": p.roast,
         "stopOnWeight": p.stop_on_weight,
         "autoTare": p.auto_tare,
-    })
+    });
+    if !p.yield_mode.is_grams() {
+        ext["yieldMode"] = serde_json::json!(p.yield_mode);
+        ext["targetRatio"] = serde_json::json!(p.target_ratio);
+    }
+    ext
+}
+
+/// One community-v2 profile object, with Crema's extension applied when it
+/// has one.
+pub(crate) fn read_v2(mut obj: Map<String, Value>) -> Result<CremaProfile, ImportError> {
+    let ext = obj.remove(CREMA_KEY);
+    let mut p = from_wire(&import_v2_json(&Value::Object(obj).to_string())?);
+    if let Some(Value::Object(ext)) = ext {
+        apply_extension(&mut p, &ext);
+    }
+    Ok(p)
 }
 
 /// Apply an extension object read back from an exported profile. A key that
@@ -308,6 +326,17 @@ fn apply_extension(p: &mut CremaProfile, ext: &Map<String, Value>) {
     }
     if let Some(on) = ext.get("autoTare").and_then(Value::as_bool) {
         p.auto_tare = on;
+    }
+    if let Some(YieldMode::Ratio) = ext
+        .get("yieldMode")
+        .and_then(|v| YieldMode::deserialize(v).ok())
+        && let Some(ratio) = ext
+            .get("targetRatio")
+            .and_then(|v| f32::deserialize(v).ok())
+            .filter(|r| r.is_finite() && *r > 0.0)
+    {
+        p.yield_mode = YieldMode::Ratio;
+        p.target_ratio = ratio;
     }
 }
 
@@ -378,17 +407,9 @@ impl Importer {
     }
 
     /// A community-v2 profile object.
-    fn v2(&mut self, item: Option<u32>, mut obj: Map<String, Value>) {
-        let ext = obj.remove(CREMA_KEY);
-        let text = Value::Object(obj).to_string();
-        match import_v2_json(&text) {
-            Ok(wire) => {
-                let mut p = from_wire(&wire);
-                if let Some(Value::Object(ext)) = ext {
-                    apply_extension(&mut p, &ext);
-                }
-                self.profile(p);
-            }
+    fn v2(&mut self, item: Option<u32>, obj: Map<String, Value>) {
+        match read_v2(obj) {
+            Ok(p) => self.profile(p),
             Err(e) => self.error(item, e.to_string()),
         }
     }

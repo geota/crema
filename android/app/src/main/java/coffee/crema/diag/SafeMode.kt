@@ -1,7 +1,10 @@
 package coffee.crema.diag
 
 import android.content.Context
+import coffee.crema.persist.ResetRule
 import coffee.crema.persist.SafeFile
+import coffee.crema.persist.Store
+import coffee.crema.settings.AppPrefs
 import coffee.crema.settings.SettingsStore
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -54,13 +57,24 @@ object SafeMode {
     }
 
     /**
-     * The "Reset device" unbrick: clear the saved DE1 + scale so the next launch
-     * doesn't auto-connect, preserving every other pref. Suspends (file IO) — it
-     * must complete before the ViewModel reads prefs on construction.
+     * The "Reset device" unbrick: each store the registry says forgets its remembered
+     * devices ([ResetRule.FORGETS_DEVICES]) does, so the next launch doesn't auto-connect;
+     * every other store, and every other pref, stays. Suspends (file IO) — it must complete
+     * before the ViewModel reads prefs on construction.
      */
     suspend fun resetDevices(ctx: Context) {
-        val store = SettingsStore(ctx.applicationContext, json)
-        val prefs = store.load()
-        store.save(prefs.copy(de1Address = null, scaleAddress = null, grinderAddress = null))
+        for (store in Store.entries) {
+            if (store.reset == ResetRule.FORGETS_DEVICES) forgetDevices(ctx, store)
+        }
     }
+
+    private suspend fun forgetDevices(ctx: Context, store: Store) {
+        check(store == Store.SETTINGS) { "$store has no remembered devices to forget" }
+        val settings = SettingsStore(ctx.applicationContext, json)
+        settings.save(withoutRememberedDevices(settings.load()))
+    }
+
+    /** [prefs] with no device left that connects at launch: the DE1, both scales, the grinder and the thermometer (#1146). */
+    internal fun withoutRememberedDevices(prefs: AppPrefs): AppPrefs =
+        prefs.copy(de1Address = null, scaleAddress = null, doseScaleAddress = null, grinderAddress = null, thermometerAddress = null)
 }

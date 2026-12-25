@@ -88,9 +88,15 @@ class ShotEditsVmTest {
         return vm
     }
 
-    private fun MainViewModel.remaining(id: String) = VmHarness.ownState(this).beans.single { it.id == id }.remaining
+    private fun MainViewModel.remaining(id: String): Float? {
+        VmHarness.settleBags(this)
+        return VmHarness.ownState(this).beans.single { it.id == id }.remaining
+    }
 
-    private fun MainViewModel.row(id: String = "s") = VmHarness.rows(this).single { it.id == id }
+    private fun MainViewModel.row(id: String = "s"): coffee.crema.history.ShotRow {
+        VmHarness.settleBags(this)
+        return VmHarness.rows(this).single { it.id == id }
+    }
 
     /** Shot detail's Save, awaited: whether it wrote. */
     private fun MainViewModel.save(id: String = "s") = saveResult(id) == coffee.crema.history.ShotSaveResult.Saved
@@ -163,7 +169,7 @@ class ShotEditsVmTest {
         val gen = vm.shotEdits.generation
         vm.editMany()
         vm.editShotBean(before, null)
-        vm.discardShotEdits()
+        vm.discardShotEdits("s")
         assertNull(vm.shotEdits.draft)
         assertFalse(vm.shotEdits.unsaved(before))
         assertEquals(gen + 1, vm.shotEdits.generation, "the fields reset")
@@ -196,6 +202,31 @@ class ShotEditsVmTest {
         assertTrue(vm.shotEdits.unsaved(before), "a changed note counts")
     }
 
+    /** #1082 review: a slow Save of shot A ends after the user discarded A
+     * and typed notes on shot B. A's Save and a Discard of A leave B's draft. */
+    @Test
+    fun `a slow Save of one shot keeps the next shot's draft`() {
+        val vm = vmWith(listOf(bag("a")), listOf(shot("s"), shot("t", beanId = null, bagDebit = null)))
+        vm.editShot("s") { it.copy(notes = "Example note A") }
+        val saving = kotlin.test.assertNotNull(vm.shotEdits.draftFor("s"), "the draft A's Save took")
+        // While A's Save waits on the history writer: Discard A, then type on B.
+        vm.discardShotEdits("s")
+        vm.editShot("t") { it.copy(notes = "Example note B") }
+        val gen = vm.shotEdits.generation
+        // A's Save ends.
+        vm.shotEdits.saved(saving, vm.row("s"))
+        assertEquals("Example note B", vm.shotEdits.draftFor("t")?.notes, "B's notes stay")
+        assertEquals(gen, vm.shotEdits.generation, "B's fields aren't reset")
+        vm.shotEdits.saved(saving, null)
+        vm.discardShotEdits("s")
+        assertEquals("Example note B", vm.shotEdits.draftFor("t")?.notes, "a Discard of A leaves B's notes")
+        assertEquals(gen, vm.shotEdits.generation)
+        assertTrue(vm.save("t"))
+        VmHarness.idle()
+        assertEquals("Example note B", vm.row("t").notes)
+        assertNull(vm.shotEdits.draft)
+    }
+
     @Test
     fun `Discard changes puts the saved shot back on screen`() {
         val vm = vmWith(listOf(bag("a")), listOf(shot()))
@@ -203,7 +234,7 @@ class ShotEditsVmTest {
         vm.editMany()
         assertEquals(20f, vm.shotEdits.shown(before).doseG)
         val counts = vm.counts()
-        vm.discardShotEdits()
+        vm.discardShotEdits("s")
         assertFalse(vm.shotEdits.unsaved(before), "Save and Discard changes grey out")
         assertSame(before, vm.shotEdits.shown(before), "the detail shows the shot as saved")
         assertEquals("weighed on Lunar", shotDoseCaption(vm.shotEdits.shown(before), pending = false, weightUnit = "g"))
@@ -339,6 +370,35 @@ class ShotEditsVmTest {
         }
     }
 
+    /** The copy was never paid for, so it stays one once its bag is changed: an edit after the device stops being a remote takes nothing either. */
+    @Test
+    fun `an old mirror copy moved on a remote is still a copy when the device isn't one`() {
+        val row0 = StoredShot(
+            id = "older", completedAtMs = 1_700_000_000_000, durationMs = 28_000, doseG = 18f,
+            bean = ShotBean(beanId = RemoteFixture.BEAN_S, name = "Bag S"),
+        )
+        runBlocking { HistoryStore(VmHarness.app(), coreJson).save(listOf(row0)) }
+        val bags = listOf(bag(RemoteFixture.BEAN_P), bag(RemoteFixture.BEAN_S))
+        val vm = fixture.start(library = BeanLibrary(bags, emptyList(), RemoteFixture.BEAN_P))
+        fixture.push()
+        VmHarness.idleUntil("the row") { VmHarness.rows(vm).size == 1 }
+        vm.editShotBean(vm.row("older"), RemoteFixture.BEAN_P)
+        assertTrue(vm.save("older"))
+        VmHarness.settleBags(vm)
+        val moved = VmHarness.whole(vm, "older")
+        assertEquals(RemoteFixture.BEAN_P, moved.bean?.beanId)
+        // This device on its own again.
+        VmHarness.end(store)
+        fixture.kill()
+        VmHarness.persistRole("normal")
+        runBlocking { HistoryStore(VmHarness.app(), coreJson).erase() }
+        val own = vmWith(bags, listOf(moved))
+        own.editShotDose(own.row("older"), 21f)
+        assertTrue(own.save("older"))
+        VmHarness.settleBags(own)
+        for (b in bags) assertEquals(200f, own.remaining(b.id), b.id)
+    }
+
     @Test
     fun `a logged brew's facts and dose save together and re-settle its bag once`() {
         val brew = shot(bagDebit = 15f, doseG = 15f).copy(
@@ -378,6 +438,7 @@ class ShotEditsVmTest {
     /** A change made elsewhere (another device's sync, a Visualizer pull) to the stored row. */
     private fun MainViewModel.changedElsewhere(change: (coffee.crema.history.ShotRow) -> coffee.crema.history.ShotRow) {
         VmHarness.library(this).historyStoreForTest.update("s", change)
+        VmHarness.onMain("the change saved") { VmHarness.library(this).historyStoreForTest.flush() }
     }
 
     @Test

@@ -97,7 +97,7 @@ internal fun SaverSettingsRows(controller: SaverController, style: CremaStepperS
             FolderListing.NotChosen -> "Choose a folder under Pictures. New photos appear by themselves."
             FolderListing.Missing -> "Folder not found · Choose again"
             is FolderListing.Ready -> {
-                val total = if (listing.total > FOLDER_PHOTO_CAP) "Showing the newest ${listing.photos.size} of ${listing.total}" else "$count photos"
+                val total = if (listing.total > folderPhotoCap) "Showing the newest ${listing.photos.size} of ${listing.total}" else "$count photos"
                 "${if (count == 0) "No photos in ${listing.name}" else total} · stays in sync · checked ${saverClockText(listing.checkedAtMs)}"
             }
         }
@@ -208,8 +208,10 @@ internal fun SaverSettingsRows(controller: SaverController, style: CremaStepperS
     }
     CremaSettingsRow("Clock") { CremaSwitch(p.clockOn, { on -> controller.update { it.copy(clockOn = on) } }, enabled = enabled) }
     CremaSettingsRow("Machine") { CremaSwitch(p.machineOn, { on -> controller.update { it.copy(machineOn = on) } }, enabled = enabled) }
+    SaverWeatherRow(controller, p, enabled)
     CremaSettingsRow("Beans") { CremaSwitch(p.beansOn, { on -> controller.update { it.copy(beansOn = on) } }, enabled = enabled) }
     CremaSettingsRow("Last shot") { CremaSwitch(p.lastShotOn, { on -> controller.update { it.copy(lastShotOn = on) } }, enabled = enabled) }
+    SaverHeadlineRows(controller, library, enabled)
     if (p.background != SaverBackground.Clock) CremaSettingsRow("Overlay corner", "Moves to the opposite corner every 30 min.", stacked = true) {
         var open by remember { mutableStateOf(false) }
         Box {

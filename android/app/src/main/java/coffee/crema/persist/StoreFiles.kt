@@ -30,6 +30,14 @@ data class KeptAside(
 /** How a store's load went. A store nothing has loaded yet is [LOADING]. */
 enum class StoreHealth { LOADING, OK, ABSENT, DAMAGED, UNAVAILABLE }
 
+/** The health a load's [outcome] gives its store. */
+fun healthOf(outcome: SafeLoad<*>): StoreHealth = when (outcome) {
+    SafeLoad.Absent -> StoreHealth.ABSENT
+    is SafeLoad.Loaded -> StoreHealth.OK
+    is SafeLoad.Corrupt -> StoreHealth.DAMAGED
+    is SafeLoad.Unavailable -> StoreHealth.UNAVAILABLE
+}
+
 /** A store whose saves are being refused, for the banner. */
 data class RefusedStore(val what: String, val file: File)
 
@@ -55,12 +63,7 @@ object Stores {
 
     internal fun record(target: File, what: String, outcome: SafeLoad<*>) {
         whats[target.path] = what
-        health[target.path] = when (outcome) {
-            SafeLoad.Absent -> StoreHealth.ABSENT
-            is SafeLoad.Loaded -> StoreHealth.OK
-            is SafeLoad.Corrupt -> StoreHealth.DAMAGED
-            is SafeLoad.Unavailable -> StoreHealth.UNAVAILABLE
-        }
+        health[target.path] = healthOf(outcome)
         val refused = SafeFile.isBlocked(target)
         _refused.update { list ->
             val others = list.filterNot { it.file == target }
@@ -74,21 +77,46 @@ object Stores {
         health[target.path] = value
     }
 
+    /** [target]'s health, for a store with no user-facing name: a restore reads it, a backup's gaps don't list it. */
+    internal fun noteHealth(target: File, value: StoreHealth) {
+        health[target.path] = value
+    }
+
     /** A new session: nothing has loaded for it yet. A refusal stays until a
      *  load settles it, as [SafeFile] still holds it. */
     internal fun forgetHealth() = health.clear()
 
-    /** [target] has gone (Erase all data): nothing is left to refuse. */
+    /** [target] has gone (Erase all data): nothing is left to refuse. A store this session had
+     *  loaded is absent now, as on a new install, not one still to load: a restore may follow. */
     internal fun forget(target: File) {
-        health.remove(target.path)
+        health.computeIfPresent(target.path) { _, _ -> StoreHealth.ABSENT }
         whats.remove(target.path)
         _refused.update { list -> list.filterNot { it.file == target } }
     }
+
+    /** Store files an erase couldn't delete since [takeEraseLeft] last took them. */
+    private val eraseLeft = Collections.synchronizedList(mutableListOf<String>())
+
+    /**
+     * [target] stayed through an erase (#1015): it is reported with what
+     * else stayed, and a store this session had loaded can't be read now.
+     * Memory is empty and the file still holds the old data, so a restore
+     * refuses the store rather than write over it, as the history does
+     * (#1127), and a backup says it's missing.
+     */
+    internal fun eraseFailed(target: File) {
+        eraseLeft += target.name
+        health.computeIfPresent(target.path) { _, _ -> StoreHealth.UNAVAILABLE }
+    }
+
+    /** The store files erases left since the last call, by name. */
+    fun takeEraseLeft(): List<String> = synchronized(eraseLeft) { eraseLeft.toList().also { eraseLeft.clear() } }
 
     /** Test seam: forget everything between tests. */
     internal fun resetForTest() {
         health.clear()
         whats.clear()
+        eraseLeft.clear()
         _refused.value = emptyList()
     }
 }
@@ -277,13 +305,13 @@ fun <T : Any> loadItem(target: File, what: String?, open: Boolean, decode: (Stri
  * always lands: a cancelled scope can't drop it while it waits its turn, or the
  * store's file would stay behind what the user saw. True when stored.
  */
-suspend fun saveStore(target: File, what: String, keepBackup: Boolean = true, encode: () -> String): Boolean {
+suspend fun saveStore(target: File, what: String, keepBackup: Boolean = true, saved: () -> Unit = {}, encode: () -> String): Boolean {
     if (!SaveFloor.admit(target, what)) return false
     return withContext(NonCancellable) {
         inSaveOrder(target) {
             runCatching(encode)
                 .onFailure { persistLog("couldn't encode ${target.name}: ${it.message}") }
-                .map { saveItem(target, it, keepBackup) }
+                .map { text -> saveItem(target, text, keepBackup).also { if (it) saved() } }
                 .getOrDefault(false)
         }
     }
@@ -307,14 +335,26 @@ private val saveQueues = ConcurrentHashMap<String, Mutex>()
  * Run [block] on IO, after every earlier call for [target], for a store saved as
  * whole snapshots. [SafeFile] keeps overlapping saves from colliding, but not in
  * order: two launched in a row hop to IO on their own, and the older snapshot
- * could land last. The queue is taken before the hop, so call order wins. A
- * caller on Main releases its turn on Main, so never block Main on this queue.
+ * could land last. A call takes its place on [SAVE_QUEUE], one thread, so call
+ * order wins. It gets and gives up its turn there too, never on the caller's
+ * thread: a Main blocked on the next save would otherwise wait forever for the
+ * one before it to end on Main (as the history store's lock, REVIEW-475 R1).
  */
-suspend fun <T> inSaveOrder(target: File, block: () -> T): T =
+suspend fun <T> inSaveOrder(target: File, block: () -> T): T = withContext(SAVE_QUEUE) {
     saveQueues.getOrPut(target.path) { Mutex() }.withLock { withContext(Dispatchers.IO) { block() } }
+}
+
+/** Where [inSaveOrder] keeps its queues. It runs none of the disk work, so a slow store holds up no other. */
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+private val SAVE_QUEUE = Dispatchers.IO.limitedParallelism(1)
 
 /** [SafeFile.erase], logging a file that could not be deleted; true when gone. */
 fun eraseStore(target: File): Boolean =
     SafeFile.erase(target).also { gone ->
-        if (gone) Stores.forget(target) else persistLog("couldn't erase every copy of ${target.name}")
+        if (gone) {
+            Stores.forget(target)
+        } else {
+            persistLog("couldn't erase every copy of ${target.name}")
+            Stores.eraseFailed(target)
+        }
     }

@@ -12,15 +12,18 @@
  *   bundled; restore unzips them and replays each back into IndexedDB keyed by
  *   the bean id.
  *
- * Excluded from the bundle: Visualizer OAuth tokens (separate storage) and any
- * per-device state. The web has no persisted BLE address (Web Bluetooth
- * re-pairs each session), so the whole settings bundle is portable; it's tagged
- * `_shell: 'web'` so a restore only re-applies settings on a matching shell
- * (the cross-shell DATA still restores either way).
+ * Excluded from the bundle: Visualizer OAuth tokens and the MQTT broker
+ * password (separate storage), and any per-device state. The web has no
+ * persisted BLE address (Web Bluetooth re-pairs each session), so the whole
+ * settings bundle is portable; it's tagged `_shell: 'web'` so a restore only
+ * re-applies settings on a matching shell (the cross-shell DATA still
+ * restores either way).
  */
 
 import { exportBackupBundle, guardRestoredVisualizerPrefs, webhookRestoreHoldJson } from '#lib/wasm/de1_wasm.js';
 import { getBeanStore } from '#lib/bean/index.js';
+import { beansWeighing } from '#lib/bean/store.svelte.js';
+import { BAG_NOT_SET } from '#lib/history/history-bags.js';
 import { refusedNoSamples } from '#lib/history/model.js';
 import { ShotsMoved, getHistorySource, type ExportShots } from '#lib/history-source/source.js';
 import {
@@ -36,11 +39,21 @@ import {
 import { getProfileStore } from '#lib/profiles/index.js';
 import { getRecipeStore, type RecipeBackupMeta } from '#lib/brew/recipes.svelte.js';
 import { getCustomMethodStore } from '#lib/brew/custom-methods.svelte.js';
-import { getMaintenanceStore } from '#lib/maintenance/index.js';
-import { flowCalibrationForBackup, restoreFlowCalibration } from '#lib/state/flow-calibration-store.js';
+import { getMaintenanceStore, maintenanceIsFresh } from '#lib/maintenance/index.js';
+import {
+	flowCalibrationForBackup,
+	flowCalibrationRowCount,
+	restoreFlowCalibration
+} from '#lib/state/flow-calibration-store.js';
 import { deletedShots } from '#lib/history/deleted-shots.js';
-import { visualizerSyncPrefs, applyVisualizerSyncPrefs } from '#lib/visualizer/sync-config.js';
+import {
+	visualizerSyncPrefs,
+	visualizerSyncPrefsAreDefault,
+	applyVisualizerSyncPrefs
+} from '#lib/visualizer/sync-config.js';
 import { getBeanImageStore, refForBean } from '#lib/bean/image-storage.js';
+import { getMqttSettings, mqttForBackup, type MqttBackup } from '#lib/mqtt/settings.svelte.js';
+import { getSaverFeeds, type SaverHeadlinesBackup } from '#lib/saver/feeds.svelte.js';
 import { webhookUrlVerdict } from '#lib/services/webhook-url.js';
 import { strToU8, strFromU8 } from 'fflate';
 import { writeZip } from '#lib/utils/zip.js';
@@ -51,7 +64,7 @@ import { noteBackupMade } from './last-backup';
 export { LAST_BACKUP_KEY, lastBackupAt, noteBackupMade, validBackupTime } from './last-backup';
 import { downloadBlob, filenameStamp } from '#lib/utils/download.js';
 import type { Bean, Roaster } from '#lib/bean/model.js';
-import type { StoredShot } from '#lib/history/index.js';
+import { getHistoryStore, type StoredShot } from '#lib/history/index.js';
 import type { CremaProfile } from '#lib/profiles/model.js';
 import { PlanAction, Verdict, type RestorePlan } from '#lib/core/crema-core.js';
 import {
@@ -74,6 +87,7 @@ import type {
 } from '#lib/core/crema-core.js';
 import { archiveLayout, photoMember } from './layout';
 import { recipeCapturePending } from '#lib/history-db/recipe-capture.js';
+import { backupSections, type BackupSection } from '#lib/stores/registry.js';
 
 /** localStorage key for the user's custom profiles (a `CremaProfile[]`). Mirror
  *  of `profiles/store`'s `CUSTOM_KEY` — read directly so the bundle carries the
@@ -317,6 +331,12 @@ interface BackupParts {
 	roasters: readonly Roaster[];
 }
 
+/** Why a backup stops: `waiting` shots (0: not known how many) are in neither the rows nor the weights. */
+function stillSaving(waiting: number): string {
+	if (waiting === 0) return BAG_NOT_SET.waiting;
+	return `${waiting === 1 ? '1 shot is' : `${waiting} shots are`} still being saved and would be missing from the backup. Try again in a moment.`;
+}
+
 /**
  * Snapshot what a backup carries, or null when there's nothing to back up.
  * Waits for the stored series, so no shot goes out without its curve, and
@@ -329,37 +349,155 @@ async function backupParts(): Promise<BackupParts | null> {
 	if (!(await history.seriesReady())) {
 		throw new Error('Shot data is still loading — try again in a moment.');
 	}
-	// One capture boundary (#1033 D): the bags and the shots come from the
-	// same side of every local recipe capture. None may be pending, and none
-	// may land between the bags' snapshot and the walk's.
-	const before = await captureMark(history);
 	const beanStore = getBeanStore();
 	const settings = getSettingsStore();
-	const customProfiles = storedCustomProfiles();
-	// Tombstones too (#488 review S5): a restore keeps a bag deleted here deleted.
-	const beans = beanStore.allBeans;
-	// Tombstones too (#488 review SF1): a roaster deleted here stays deleted.
-	const roasters = beanStore.allRoasters;
-	// Every live shot, the ones past the view too, each whole (#310 P3w), as
-	// the source reads them: a snapshot, or the walk (R1w).
-	const shots = await history.exportShots();
-	try {
-		if ((await captureMark(history)) !== before) throw new Error(CAPTURE_PENDING);
-		return await backupPartsAround(shots, customProfiles, beans, roasters, settings, await shots.runs?.());
-	} catch (e) {
-		// Nothing of a walk outlives the backup that began it.
-		await shots.close();
-		throw e;
+	for (let attempt = 1; ; attempt++) {
+		// One capture boundary (#1033 D): the bags and the shots come from the
+		// same side of every local recipe capture. None may be pending, and
+		// none may land between the bags' snapshot and the walk's.
+		const before = await captureMark(history);
+		// Where history.db holds the bags (X70) their weights come from the walk's
+		// own cut, so shots and bags match whatever lands. One that hasn't landed
+		// would be missing from both.
+		const inHistory = beanStore.historyHoldsBags;
+		if (inHistory && !(await getHistoryStore().landTakes())) throw new Error(stillSaving(getHistoryStore().waitingTakes));
+		// The same for an ordinary shot (#1015): its row and its bag's debit
+		// land together, in this tab's memory. The bags are taken first, then
+		// the rows recorded so far reach the store the walk reads, so every
+		// debit in the bags has its shot in the walk. A shot finished from here
+		// until the walk has begun changes the bags, and the backup starts
+		// again: it would otherwise carry that shot beside its bag's balance
+		// from before it, and a restore would put the dose back in the bag.
+		// Tombstones too (#488 review S5): a restore keeps a bag deleted here deleted.
+		let beans = beanStore.allBeans;
+		await getHistoryStore().queuedWritesLanded();
+		const customProfiles = storedCustomProfiles();
+		// Tombstones too (#488 review SF1): a roaster deleted here stays deleted.
+		const roasters = beanStore.allRoasters;
+		// Every live shot, the ones past the view too, each whole (#310 P3w), as
+		// the source reads them: a snapshot, or the walk (R1w).
+		const shots = await history.exportShots();
+		try {
+			if ((await captureMark(history)) !== before) throw new Error(CAPTURE_PENDING);
+			// A shot moves its bag's balance. Any other edit (a photo, a note)
+			// doesn't touch what the shots have to match, so it starts nothing over.
+			if (inHistory) {
+				const bags = await shots.bags?.();
+				if (!bags) throw new Error('The bags can’t be read from the history. Try again in a moment.');
+				beans = beansWeighing(beans, new Map(bags.map((b) => [b.beanId, b.weight])));
+			} else if (bagBalances(beanStore.allBeans) !== bagBalances(beans)) {
+				if (attempt >= BAG_CHANGE_TRIES) throw new Error(SHOT_LANDED);
+				await shots.close();
+				continue;
+			}
+			return await backupPartsAround(shots, customProfiles, beans, roasters, settings, await shots.runs?.());
+		} catch (e) {
+			// Nothing of a walk outlives the backup that began it.
+			await shots.close();
+			throw e;
+		}
 	}
 }
 
 const CAPTURE_PENDING = 'A recipe shot is still being saved — try again in a moment.';
+const SHOT_LANDED = 'The bags changed while the backup began — try again in a moment.';
+/** How many times a backup starts over when the bags change under it. */
+const BAG_CHANGE_TRIES = 3;
+
+/** What a shot changes in the bags: which there are, and what's left in each. */
+function bagBalances(beans: readonly Bean[]): string {
+	return JSON.stringify(beans.map((b) => [b.id, b.remaining]));
+}
 
 /** Where local recipe capture stands: its last acknowledged checkpoint.
  * Throws while a capture is pending. */
 async function captureMark(history: ReturnType<typeof getHistorySource>): Promise<string> {
 	if (await recipeCapturePending()) throw new Error(CAPTURE_PENDING);
 	return JSON.stringify((await history.recipeCheckpoint?.())?.stamp ?? null);
+}
+
+/** What the "nothing to back up" check reads; the lists it may not need, as calls. */
+export interface HeldForBackup {
+	customProfiles: readonly unknown[];
+	beans: readonly unknown[];
+	roasters: readonly unknown[];
+	grinders: () => readonly unknown[];
+	containers: () => readonly unknown[];
+	/** The shots' count. */
+	shots: number;
+	runs: readonly string[] | undefined;
+	recipes: readonly unknown[];
+	customMethods: readonly unknown[];
+	profileMeta: { pinned: readonly string[]; hiddenBuiltins: readonly string[] };
+	recipeMeta: { defaults: Readonly<Record<string, string>>; hiddenBuiltins: readonly string[] };
+	settings: () => Settings;
+	/** The MQTT settings a backup carries (#1296), or `null` when never set up. */
+	mqtt: () => MqttBackup | null;
+	/** The saver's headlines a backup carries (#1368), or `null` when never set up. */
+	headlines: () => SaverHeadlinesBackup | null;
+	maintenance: () => MaintenanceState;
+	visualizerPrefs: () => VisualizerSyncPrefs;
+	/** The flow-calibration ledger's rows, across machines. */
+	flowCalibrationRows: () => number;
+	deletedShots: () => readonly unknown[];
+}
+
+/**
+ * Whether `section` holds something worth a backup on its own: something a
+ * fresh install doesn't have, so a fresh install has nothing to back up.
+ */
+export function backupHolds(section: BackupSection, held: HeldForBackup): boolean {
+	switch (section) {
+		case 'profiles':
+			return held.customProfiles.length > 0;
+		case 'beans':
+			return held.beans.length > 0;
+		case 'roasters':
+			return held.roasters.length > 0;
+		case 'grinders':
+			return held.grinders().length > 0;
+		case 'containers':
+			return held.containers().length > 0;
+		case 'shots':
+			return held.shots > 0;
+		case 'runs':
+			return !!held.runs?.length;
+		case 'recipes':
+			return held.recipes.length > 0;
+		case 'customMethods':
+			return held.customMethods.length > 0;
+		case 'profileMeta':
+			return held.profileMeta.pinned.length > 0 || held.profileMeta.hiddenBuiltins.length > 0;
+		case 'recipeMeta':
+			return Object.keys(held.recipeMeta.defaults).length > 0 || held.recipeMeta.hiddenBuiltins.length > 0;
+		case 'settings':
+			return held.mqtt() !== null || held.headlines() !== null || !settingsAreDefault(held.settings());
+		case 'maintenance':
+			return !maintenanceIsFresh(held.maintenance());
+		case 'visualizerPrefs':
+			return !visualizerSyncPrefsAreDefault(held.visualizerPrefs());
+		case 'flowCalibration':
+			return held.flowCalibrationRows() > 0;
+		case 'deletedShots':
+			return held.deletedShots().length > 0;
+		// A photo is a bag's, so the bag already counts.
+		case 'photos':
+			return false;
+		default:
+			return unknownSection(section);
+	}
+}
+
+function unknownSection(section: never): never {
+	throw new Error(`No backup rule for section ${String(section)}`);
+}
+
+/** No section of the registry's holds anything: the "nothing to back up" check. */
+export function nothingToBackUp(held: HeldForBackup): boolean {
+	const sections = backupSections();
+	// The settings last, as before: theirs is the one check that calls the core.
+	const last = sections.filter((s) => s === 'settings');
+	return ![...sections.filter((s) => s !== 'settings'), ...last].some((section) => backupHolds(section, held));
 }
 
 /** The rest of {@link backupParts}, around the shots it took. */
@@ -380,29 +518,37 @@ async function backupPartsAround(
 	// The user's own brew methods, tombstones included (`kind:"brewMethod"`).
 	const customMethods = getCustomMethodStore().backupMethods();
 
-	// "Nothing to back up" only when EVERYTHING the bundle carries is empty/default —
-	// not just the four data types. Customised settings (theme, units, …) and
-	// pinned / hidden built-in profiles are backup-worthy on their own, even with no
-	// custom profiles / beans / shots yet.
-	const noData =
-		customProfiles.length === 0 &&
-		beans.length === 0 &&
-		roasters.length === 0 &&
-		getBeanStore().allGrinders.length === 0 &&
-		shots.total === 0 &&
-		!runs?.length &&
-		recipes.length === 0 &&
-		customMethods.length === 0;
-	const noProfileOrg =
-		meta.pinned.length === 0 &&
-		meta.hiddenBuiltins.length === 0 &&
-		Object.keys(recipeMeta.defaults).length === 0 &&
-		recipeMeta.hiddenBuiltins.length === 0;
-	if (noData && noProfileOrg && settingsAreDefault(settings.current)) {
+	// "Nothing to back up" only when no section the bundle carries holds
+	// anything — not just the four data types. Customised settings (theme,
+	// units, …) and pinned / hidden built-in profiles are backup-worthy on their
+	// own, even with no custom profiles / beans / shots yet.
+	const held: HeldForBackup = {
+		customProfiles,
+		beans,
+		roasters,
+		grinders: () => getBeanStore().allGrinders,
+		containers: () => getBeanStore().allContainers,
+		shots: shots.total,
+		runs,
+		recipes,
+		customMethods,
+		profileMeta: meta,
+		recipeMeta,
+		settings: () => settings.current,
+		mqtt: mqttForBackup,
+		headlines: () => getSaverFeeds().forBackup(),
+		maintenance: () => getMaintenanceStore().current,
+		visualizerPrefs: visualizerSyncPrefs,
+		flowCalibrationRows: flowCalibrationRowCount,
+		deletedShots
+	};
+	if (nothingToBackUp(held)) {
 		await shots.close();
 		return null;
 	}
 
+	const mqtt = mqttForBackup();
+	const headlines = getSaverFeeds().forBackup();
 	const envelope = {
 		...(runs?.length ? { runs } : {}),
 		profiles: rowStrings(customProfiles),
@@ -412,6 +558,9 @@ async function backupPartsAround(
 		// as `grinder` lines with a `grinderCount`, so a restore on either
 		// shell brings them back and a Replace knows the backup carries them.
 		grinders: rowStrings(getBeanStore().allGrinders),
+		// Containers (#670), tombstones included: `container` lines and a
+		// `containerCount`, by the same rule.
+		containers: rowStrings(getBeanStore().allContainers),
 		recipes: rowStrings(recipes),
 		customMethods: rowStrings(customMethods),
 		// Settings line: the shared cross-shell `common` block (CommonSettings —
@@ -421,7 +570,11 @@ async function backupPartsAround(
 		settings: {
 			common: settingsToCommon(settings.current),
 			_shell: 'web',
-			...settingsPlatformExtras(settings.current)
+			...settingsPlatformExtras(settings.current),
+			// The MQTT settings (#1296), never the password; re-applied only on web.
+			...(mqtt && { mqtt }),
+			// The saver's headlines and feeds (#1368), one shape on both shells.
+			...(headlines && { headlines })
 		},
 		// Profile organisation — pinned + hidden built-in ids (cross-shell) plus
 		// the web-native overrides superset. Custom-profile pins ride in the
@@ -738,6 +891,13 @@ export function applyHeldRestoreChanges(held: HeldRestoreChanges): void {
 	}
 }
 
+/** The backup's MQTT settings (#1296), left off; a merge keeps the ones set up here. */
+function restoreMqtt(mqtt: unknown, replace: boolean): boolean {
+	if (mqtt === null || typeof mqtt !== 'object') return true;
+	if (!replace && mqttForBackup() !== null) return true;
+	return getMqttSettings().restore(mqtt);
+}
+
 /**
  * The settings-like lines a restore applies at step 8, by the plan. A backup's
  * webhook and wider Visualizer sharing are never applied here: they come back
@@ -767,7 +927,10 @@ export function webSingletons(): { sink: SingletonSink; held: () => HeldRestoreC
 						if (key in settings) next[key] = settings[key];
 					}
 				}
-				return store.replaceAll(keepWebhook(next, before) as unknown as typeof store.current);
+				const saved = store.replaceAll(keepWebhook(next, before) as unknown as typeof store.current);
+				// From either shell's backup (#1368).
+				const headlines = getSaverFeeds().restore(settings.headlines, replace);
+				return (!extras || restoreMqtt(settings.mqtt, replace)) && headlines && saved;
 			}
 			if (!extras) return true;
 			// A line from before `common`: the recognised keys, over this device's.

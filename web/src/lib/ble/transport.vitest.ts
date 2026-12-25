@@ -20,6 +20,7 @@ import {
 	isChooserCancelled,
 	reconnectDelayMs
 } from './transport.ts';
+import { holdAccessories, releaseAccessories } from './connect-gate.ts';
 import { STUCK_LINK_MISSES, stuckLinkHint } from './stuck-link.ts';
 import { ReconnectTimelineRecorder } from './reconnect-timeline.ts';
 
@@ -294,6 +295,7 @@ function watchingSetup() {
 		ble,
 		recorder,
 		characteristic,
+		service,
 		drop: () => {
 			gatt.connected = false;
 			target.dispatchEvent(new Event('gattserverdisconnected'));
@@ -491,7 +493,7 @@ describe('BleDevice shared connect gate', () => {
 	it('gives DE1 priority and holds the gate through primary service discovery', async () => {
 		const scale = watchingSetup();
 		const de1 = watchingSetup();
-		de1.ble.prioritizeConnect();
+		de1.ble.setConnectRole('de1');
 		scale.script.ok = true;
 		de1.script.ok = true;
 		let finishConnect!: () => void;
@@ -534,6 +536,123 @@ describe('BleDevice shared connect gate', () => {
 		await Promise.all([connecting, cancelled]);
 		expect(queued.gatt.connect).not.toHaveBeenCalled();
 		active.ble.disconnect();
+	});
+});
+
+/** #884, the rule of Android's LinkScheduler. */
+describe('BleDevice connects while a shot runs', () => {
+	afterEach(releaseAccessories);
+
+	const accessory = () => {
+		const t = watchingSetup();
+		t.ble.setConnectRole('accessory');
+		t.script.ok = true;
+		return t;
+	};
+
+	it('an accessory waits for the shot to end, and never holds up the DE1 or the cup scale', async () => {
+		holdAccessories(180_000);
+		const grinder = accessory();
+		const waiting = grinder.ble.connectGatt();
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(grinder.gatt.connect).not.toHaveBeenCalled();
+		// Both connect at once, though the accessory asked first.
+		const cup = watchingSetup();
+		const de1 = watchingSetup();
+		de1.ble.setConnectRole('de1');
+		cup.script.ok = de1.script.ok = true;
+		const both = Promise.all([cup.ble.connectGatt(), de1.ble.connectGatt()]);
+		await vi.advanceTimersByTimeAsync(0);
+		await both;
+		expect(cup.ble.connectionState).toBe('connected');
+		expect(de1.ble.connectionState).toBe('connected');
+		expect(grinder.gatt.connect).not.toHaveBeenCalled();
+		releaseAccessories();
+		await waiting;
+		expect(grinder.ble.connectionState).toBe('connected');
+		for (const t of [grinder, cup, de1]) t.ble.disconnect();
+	});
+
+	it('the wait ends at its cap, even if the shot never does', async () => {
+		holdAccessories(180_000);
+		const grinder = accessory();
+		const waiting = grinder.ble.connectGatt();
+		await vi.advanceTimersByTimeAsync(179_999);
+		expect(grinder.gatt.connect).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(1);
+		await waiting;
+		expect(grinder.gatt.connect).toHaveBeenCalledOnce();
+		grinder.ble.disconnect();
+	});
+
+	it('an accessory disconnected while it waits stops waiting at once', async () => {
+		holdAccessories(180_000);
+		const grinder = accessory();
+		const cancelled = expect(grinder.ble.connectGatt()).rejects.toThrow('Device was disconnected');
+		await vi.advanceTimersByTimeAsync(0);
+		grinder.ble.disconnect();
+		await cancelled;
+		releaseAccessories();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(grinder.gatt.connect).not.toHaveBeenCalled();
+	});
+
+	/** A connected device that drops during a shot, or just before it, and is back in reach by the second attempt. */
+	async function dropMidShot(role: 'de1' | 'cup-scale' | 'accessory', before = false) {
+		const t = watchingSetup();
+		t.ble.setConnectRole(role);
+		t.script.ok = true;
+		await t.ble.connectGatt();
+		t.gatt.connect.mockClear();
+		if (!before) holdAccessories(180_000);
+		// Out of reach for the first attempt, so the next one looks for it first.
+		t.script.ok = false;
+		t.drop();
+		await vi.advanceTimersByTimeAsync(FIRST_MISS_MS);
+		t.gatt.connect.mockClear();
+		holdAccessories(180_000);
+		t.script.ok = true;
+		await vi.advanceTimersByTimeAsync(reconnectDelayMs(2));
+		const watched = t.device.watchAdvertisements.mock.calls.length;
+		t.advertise(-50);
+		await vi.advanceTimersByTimeAsync(0);
+		return { t, watched };
+	}
+
+	it.each(['de1', 'cup-scale'] as const)('the %s still looks and reconnects during a shot', async (role) => {
+		const { t, watched } = await dropMidShot(role);
+		expect(watched).toBe(1);
+		expect(t.ble.connectionState).toBe('connected');
+		t.ble.disconnect();
+	});
+
+	it.each([
+		['during', false],
+		['just before', true]
+	])('an accessory that drops %s a shot neither looks nor connects until it ends, even when kicked', async (_when, before) => {
+		const { t, watched } = await dropMidShot('accessory', before);
+		expect(watched).toBe(0);
+		await vi.advanceTimersByTimeAsync(30_000);
+		t.ble.kick('user-retry');
+		await vi.advanceTimersByTimeAsync(30_000);
+		expect(t.gatt.connect).not.toHaveBeenCalled();
+		expect(t.device.watchAdvertisements).not.toHaveBeenCalled();
+		releaseAccessories();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(t.ble.connectionState).toBe('connected');
+		t.ble.disconnect();
+	});
+
+	it('an accessory waiting out a shot looks for its device once it ends', async () => {
+		const { t } = await dropMidShot('accessory', true);
+		await vi.advanceTimersByTimeAsync(60_000);
+		releaseAccessories();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(t.device.watchAdvertisements).toHaveBeenCalledOnce();
+		t.advertise(-50);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(t.ble.connectionState).toBe('connected');
+		t.ble.disconnect();
 	});
 });
 
@@ -656,6 +775,58 @@ describe('BleDevice GATT time limits', () => {
 		await vi.advanceTimersByTimeAsync(0);
 		await expect(second).resolves.toBeUndefined();
 		expect(t.gatt.disconnect).not.toHaveBeenCalled();
+		t.ble.disconnect();
+	});
+});
+
+describe('BleDevice optional subscriptions (#854)', () => {
+	async function connected() {
+		const t = watchingSetup();
+		t.script.ok = true;
+		await t.ble.connectGatt();
+		return t;
+	}
+
+	it('one that never answers is given up: the link stays and the next write goes', async () => {
+		const t = await connected();
+		t.characteristic.startNotifications.mockImplementationOnce(() => new Promise(() => undefined));
+		const hung = t.ble.startOptionalNotifications('a000', 'a013', () => true).catch((e: unknown) => e);
+		const write = t.ble.write('a000', 'a00d', new Uint8Array([1]));
+		await vi.advanceTimersByTimeAsync(GATT_TIMEOUTS.optionalMs);
+		expect(await hung).toBeInstanceOf(GattTimeoutError);
+		await write;
+		expect(t.gatt.disconnect).not.toHaveBeenCalled();
+		expect(t.ble.connectionState).toBe('connected');
+		t.ble.disconnect();
+	});
+
+	it('one that worked is not replayed by a reconnect, which needs only the recorded ones', async () => {
+		const t = await connected();
+		await t.ble.startNotifications('a000', 'a00d');
+		expect(await t.ble.startOptionalNotifications('a000', 'a013', () => true)).toBe(true);
+		expect(t.characteristic.startNotifications).toHaveBeenCalledTimes(2);
+		t.drop();
+		await vi.advanceTimersByTimeAsync(reconnectDelayMs(1));
+		expect(t.ble.connectionState).toBe('connected');
+		expect(t.characteristic.startNotifications).toHaveBeenCalledTimes(3);
+		t.ble.disconnect();
+	});
+
+	it('its guard is asked at its turn in the queue', async () => {
+		const t = await connected();
+		let idle = true;
+		let finish!: () => void;
+		t.characteristic.writeValueWithResponse.mockImplementationOnce(
+			() => new Promise<undefined>((r) => (finish = () => r(undefined)))
+		);
+		const write = t.ble.write('a000', 'a00d', new Uint8Array([1]));
+		const asked = t.ble.startOptionalNotifications('a000', 'a013', () => idle);
+		await vi.advanceTimersByTimeAsync(0);
+		idle = false;
+		finish();
+		await write;
+		expect(await asked).toBe(false);
+		expect(t.characteristic.startNotifications).not.toHaveBeenCalled();
 		t.ble.disconnect();
 	});
 });
@@ -866,6 +1037,29 @@ describe('BleDevice write and writeIf share one body (V3 #10)', () => {
 		await expect(t.ble.writeIf('a000', 'a00d', new Uint8Array([1]), () => false)).resolves.toBe(false);
 		expect(t.characteristic.writeValueWithResponse).not.toHaveBeenCalled();
 		t.ble.disconnect();
+	});
+
+	it('the guard is the last thing before the write: a change during the lookup refuses it (#1295 review)', async () => {
+		for (const urgent of [false, true]) {
+			const t = watchingSetup();
+			t.script.ok = true;
+			await t.ble.connectGatt();
+			// The first write of a link looks the characteristic up; the
+			// DE1 reports a new state while it does.
+			let stillAsleep = true;
+			t.service.getCharacteristic.mockImplementationOnce(async () => {
+				stillAsleep = false;
+				return t.characteristic;
+			});
+			const settled = vi.fn();
+			const written = urgent
+				? t.ble.writeUrgent('a000', 'a00d', new Uint8Array([2]), () => stillAsleep)
+				: t.ble.writeIf('a000', 'a00d', new Uint8Array([2]), () => stillAsleep, settled);
+			await expect(written).resolves.toBe(false);
+			expect(t.characteristic.writeValueWithResponse).not.toHaveBeenCalled();
+			expect(settled).not.toHaveBeenCalled();
+			t.ble.disconnect();
+		}
 	});
 
 	it('writeIf is bounded like write(): a hung write times out, settles false and drops the link', async () => {

@@ -18,4 +18,10 @@ describe('CSP directives', () => {
 			expect(scriptSrc).not.toContain(bad);
 		}
 	});
+
+	it('lets MQTT reach a broker over WebSocket, and nothing over plain http', () => {
+		const connectSrc = (CSP_DIRECTIVES['connect-src'] ?? []) as string[];
+		expect(connectSrc).toEqual(['self', 'https:', 'ws:', 'wss:']);
+		expect(connectSrc).not.toContain('http:');
+	});
 });

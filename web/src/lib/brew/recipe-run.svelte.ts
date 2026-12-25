@@ -9,7 +9,7 @@
  * (`startMachine`, R9 §3.7, #808), Back, Redo and Mark done to the runner's,
  * everything else as a hand input.
  */
-import { ClockCounts, RunActionKind, RunPhase, StepGroup, StepStatus, type DoneCard, type RecipeRunView, type StepView } from '#lib/core/crema-core.js';
+import { ClockCounts, DeviceRole, RunActionKind, RunPhase, StepGroup, StepKindName, StepStatus, type DoneCard, type RecipeEditorView, type RecipeRunView, type StepView } from '#lib/core/crema-core.js';
 import { untrack } from 'svelte';
 import { toast } from '#lib/components/shared/toast.svelte.js';
 import type { CremaApp } from '#lib/state/app.svelte.js';
@@ -22,14 +22,6 @@ import { getProfileStore } from '#lib/profiles/index.js';
 
 /** The actions the runner's own entry takes (`recipe_live_runner_action`). */
 const RUNNER_ACTIONS: ReadonlySet<RunActionKind> = new Set([RunActionKind.Back, RunActionKind.Redo, RunActionKind.MarkDone]);
-/** The actions that name a step. */
-const STEP_ACTIONS: ReadonlySet<RunActionKind> = new Set([
-	RunActionKind.Next,
-	RunActionKind.Skip,
-	RunActionKind.Back,
-	RunActionKind.Redo,
-	RunActionKind.MarkDone
-]);
 
 /** On a machine step these are the runner's, not the hand input's (§3.10). */
 const MACHINE_STEP_ACTIONS: ReadonlySet<RunActionKind> = new Set([RunActionKind.Pause, RunActionKind.Resume, RunActionKind.Skip, RunActionKind.End]);
@@ -37,8 +29,11 @@ const MACHINE_STEP_ACTIONS: ReadonlySet<RunActionKind> = new Set([RunActionKind.
 /** Phases a machine step's Start is taken in: never a paused or parked run (§3.7). */
 const START_PHASES: ReadonlySet<RunPhase> = new Set([RunPhase.Armed, RunPhase.Running]);
 
-/** The runner's main button (Android's `RunFoot`): arm, Start, a machine step's Start, End. */
-export type RunFoot = 'arm' | 'start' | 'startMachine' | 'end';
+/** The runner's main button (Android's `RunFoot`): arm, Start, a machine step's Start, Start steam, a flow's Stop or Purge, End. */
+export type RunFoot = 'arm' | 'start' | 'startMachine' | 'startSteam' | 'stop' | 'purge' | 'end';
+
+/** What Brew's own Stop would do now: stop a flow, purge a puffing wand, nothing to a steam only the group head ends (`end`), or no flow. */
+export type FlowStop = 'stop' | 'purge' | 'end' | null;
 
 /** The step a Start is for: the current one, or the first while armed. */
 export function activeStep(view: RecipeRunView | null | undefined): StepView | undefined {
@@ -47,21 +42,36 @@ export function activeStep(view: RecipeRunView | null | undefined): StepView | u
 }
 
 /**
+ * Whether the tap that starts a recipe on `step` starts the machine too. A
+ * Steam step waits for its own Start steam, with the wand in the milk (#856).
+ */
+const startsMachine = (step: StepView | undefined): boolean => step?.group === StepGroup.Machine && step.kind !== StepKindName.Steam;
+
+/**
  * The main button for `view` (Android's `runFoot`). Armed, it follows the
  * step the core points at (`view.current`, the first runnable one), never
  * `steps[0]`: a run whose first step can't run here starts on the next.
  * An armed run of another recipe than `recipeId` (Brew's selection) is
- * re-armed: the button starts what Brew shows.
+ * re-armed: the button starts what Brew shows. A flow Brew could
+ * stop (`flow`) makes it that Stop, whatever the step, and with no run (a
+ * shot begun at the group head): Brew's own is hidden wherever this shows.
  */
-export function runFoot(view: RecipeRunView | null | undefined, recipeId?: string | null): RunFoot {
+export function runFoot(view: RecipeRunView | null | undefined, recipeId?: string | null, flow: FlowStop = null): RunFoot {
+	if (flow === 'end') return runLive(view) ? 'end' : restFoot(view, recipeId);
+	return flow ?? restFoot(view, recipeId);
+}
+
+/** {@link runFoot} with no flow to stop. */
+function restFoot(view: RecipeRunView | null | undefined, recipeId?: string | null): RunFoot {
 	if (!view?.runId) return 'arm';
 	if (view.phase === RunPhase.Armed) {
 		if (recipeId != null && view.recipeId !== recipeId) return 'arm';
-		return activeStep(view)?.group === StepGroup.Machine ? 'startMachine' : 'start';
+		return startsMachine(activeStep(view)) ? 'startMachine' : 'start';
 	}
 	if (runLive(view)) {
 		const c = activeStep(view);
-		return c?.group === StepGroup.Machine && c.status === StepStatus.Current ? 'startMachine' : 'end';
+		if (c?.group !== StepGroup.Machine || c.status !== StepStatus.Current) return 'end';
+		return c.kind === StepKindName.Steam ? 'startSteam' : 'startMachine';
 	}
 	return 'arm';
 }
@@ -77,23 +87,29 @@ export interface FootPress {
 }
 
 /** The main button's identity for `view`: a change of any part is a new button. */
-export function footPress(view: RecipeRunView | null | undefined, recipeId?: string | null): FootPress {
-	return { foot: runFoot(view, recipeId), runId: view?.runId ?? null, stepId: activeStep(view)?.id ?? null };
+export function footPress(view: RecipeRunView | null | undefined, recipeId?: string | null, flow: FlowStop = null): FootPress {
+	return { foot: runFoot(view, recipeId, flow), runId: view?.runId ?? null, stepId: activeStep(view)?.id ?? null };
 }
 
-/**
- * Recipe `id`'s steps as the core draws them, before a run is armed
- * (Android's `previewSteps`): the ready card lists them. Empty when the
- * recipe can't be read.
- */
-export function previewSteps(id: string): StepView[] {
+/** Recipe `id` as the core draws it, before a run is armed; null when it can't be read. */
+function recipePreview(id: string): RecipeEditorView | null {
 	const doc = getRecipeStore().docJson(id);
-	if (!doc) return [];
+	if (!doc) return null;
 	try {
-		return editorView(JSON.parse(doc)).steps;
+		return editorView(JSON.parse(doc));
 	} catch {
-		return [];
+		return null;
 	}
+}
+
+/** Recipe `id`'s steps (Android's `previewSteps`): the ready card lists them. Empty when it can't be read. */
+export function previewSteps(id: string): StepView[] {
+	return recipePreview(id)?.steps ?? [];
+}
+
+/** The scale recipe `id` weighs on (#877): the brew scale unless it chose the dose scale. */
+export function recipeWeighsOn(id: string): DeviceRole {
+	return recipePreview(id)?.weighOn ?? DeviceRole.CupScale;
 }
 
 /**
@@ -110,11 +126,11 @@ export function docRecipeLine(r: DocRecipe): string {
 
 /**
  * A recipe only the runner brews as a row of Brew's pickers (Android
- * #1066): its line, and its method's mark (a cup for mixed steps).
+ * #1066): its line, and what its icon is drawn from.
  */
-export function docPickerRow(d: DocRecipe): { id: string; name: string; line: string; method: string; search: string } {
+export function docPickerRow(d: DocRecipe): { id: string; name: string; line: string; method: string; icon: string | null; search: string } {
 	const line = docRecipeLine(d);
-	return { id: d.id, name: d.name, line, method: d.method ?? 'espresso', search: `${d.name} ${line}`.toLowerCase() };
+	return { id: d.id, name: d.name, line, method: d.method ?? 'espresso', icon: d.icon ?? null, search: `${d.name} ${line}`.toLowerCase() };
 }
 
 /** A finished run's Done card as Brew shows it: the core's card and the recipe it was. */
@@ -125,12 +141,12 @@ export interface FinishedRun {
 
 /**
  * The Done card after `view` (Android's `finishedAfter`, #1060): a run
- * moving clears it; the core's card for a run not shown yet replaces it;
+ * moving, or one a hub armed (#865), clears it; the core's card for a run not shown yet replaces it;
  * otherwise it stays, past the core's 60 s fade. The card the person
  * `closed` doesn't come back.
  */
 export function finishedAfter(shown: FinishedRun | null, view: RecipeRunView | null | undefined, closed: string | null): FinishedRun | null {
-	if (runLive(view)) return null;
+	if (runLive(view) || (view?.phase === RunPhase.Armed && view.armedBy != null)) return null;
 	const card = view?.done;
 	if (!card) return shown;
 	if (card.runId === closed) return null;
@@ -206,6 +222,17 @@ export function shotProfiles(docJson: string): Record<string, unknown> {
 	return out;
 }
 
+/** What an arm of recipe `id` says of this cup: its connected scale, the units and whether the first pour starts it. */
+export function armPlan(id: string, connected: (role: DeviceRole) => boolean, startOnPour: boolean) {
+	const prefs = getSettingsStore().current;
+	return {
+		cup: { scales: armScales(recipeWeighsOn(id), connected) },
+		units: { weight: prefs.weightUnit, temp: prefs.tempUnit },
+		startOnPour,
+		sensorLagMs: 0
+	};
+}
+
 /** A step clock, ms, at `now`: remaining when it counts down, else elapsed. */
 export function stepClockAt(c: NonNullable<RecipeRunView['stepClock']>, now: number): number {
 	const m = moved(c.running, c.atMs, now);
@@ -216,8 +243,12 @@ export interface RecipeRunInputs {
 	app: () => CremaApp | null;
 	/** Brew's selected recipe: an armed run of another is re-armed by Start. */
 	recipeId?: () => string | null;
-	/** Whether the scale the recipe weighs on is connected (see `recipe-scale.ts`). */
-	weighScaleConnected: () => boolean;
+	/** What Brew's own Stop would do now. */
+	flow?: () => FlowStop;
+	/** Brew's own Stop. */
+	stopFlow?: () => Promise<void>;
+	/** Whether the scale in a role is connected (see `recipe-scale.ts`). */
+	scaleConnected: (role: DeviceRole) => boolean;
 }
 
 export class RecipeRun {
@@ -250,7 +281,7 @@ export class RecipeRun {
 	get enabled(): boolean {
 		return this.#in.app()?.localRecipesEnabled ?? false;
 	}
-	/** Recipe input stopped (a capture waits to be saved): only a reload recovers. */
+	/** Recipe input stopped (the core was reset or failed): only a reload recovers. */
 	get stopped(): boolean {
 		return this.#in.app()?.localRecipeStopped ?? false;
 	}
@@ -296,19 +327,29 @@ export class RecipeRun {
 		return this.#in.recipeId?.() ?? null;
 	}
 
+	/** Recipe `id` as it would start now, with this cup's dose; null when the core can't say. */
+	ready(id: string): RecipeRunView | null {
+		const doc = getRecipeStore().docJson(id);
+		return doc ? (this.#in.app()?.recipeReadyView(doc) ?? null) : null;
+	}
+
 	/** Arm `recipeId` for this cup. False when it can't be run here. */
 	async arm(recipeId: string, startOnPour = true): Promise<boolean> {
 		const app = this.#in.app();
 		const doc = getRecipeStore().docJson(recipeId);
-		if (!app?.localRecipesEnabled || !doc) return false;
-		const prefs = getSettingsStore().current;
-		const arm = {
-			cup: { scales: armScales(this.#in.weighScaleConnected()) },
-			units: { weight: prefs.weightUnit, temp: prefs.tempUnit },
-			startOnPour,
-			sensorLagMs: 0
-		};
-		await this.#do(() => app.armLocalRecipe(doc, arm, {}, shotProfiles(doc)));
+		if (!app?.localRecipesEnabled || !doc) {
+			toast.info("This recipe can't run here.");
+			return false;
+		}
+		const arm = armPlan(recipeId, this.#in.scaleConnected, startOnPour);
+		let refused: string | null = null;
+		await this.#do(async () => {
+			refused = await app.armLocalRecipe(doc, arm, {}, shotProfiles(doc));
+		});
+		if (refused) {
+			toast.info(refused);
+			return false;
+		}
 		return true;
 	}
 
@@ -320,28 +361,40 @@ export class RecipeRun {
 	async armAndStart(recipeId: string): Promise<boolean> {
 		if (!(await this.arm(recipeId))) return false;
 		const v = this.view;
-		if (v?.phase !== RunPhase.Armed || v.recipeId !== recipeId) return false;
+		if (v?.phase !== RunPhase.Armed || v.recipeId !== recipeId) {
+			toast.info("This recipe can't run here.");
+			return false;
+		}
 		await this.act(RunActionKind.Start);
 		return true;
 	}
 
-	/** Take `action` on the run (on `stepId`, or the current step). */
-	async act(action: RunActionKind, stepId?: string): Promise<void> {
+	/**
+	 * Take `action` on the run (on `stepId`, or the current step). With
+	 * `press`, what its button showed when pressed, only while the run is
+	 * still on that step.
+	 */
+	async act(action: RunActionKind, stepId?: string, press: FootPress | null = null): Promise<void> {
 		const app = this.#in.app();
 		const runId = this.view?.runId;
 		if (!app || !runId) return;
+		if (press && (press.runId !== runId || press.stepId !== this.press.stepId)) {
+			toast.info('That has already moved on');
+			return;
+		}
 		// Start on a machine step is the core's start for its flow (as Android).
-		if (action === RunActionKind.StartMachine || (action === RunActionKind.Start && activeStep(this.view)?.group === StepGroup.Machine)) {
+		if (action === RunActionKind.StartMachine || (action === RunActionKind.Start && startsMachine(activeStep(this.view)))) {
 			await this.startMachine(stepId);
 			return;
 		}
-		// A step's actions name their step; the run's (Start, Pause, Resume, End) don't.
-		const sid = STEP_ACTIONS.has(action) ? (stepId ?? this.view?.current) : undefined;
+		// The step shown: the core refuses the tap if the run left it while
+		// this waited its turn. Start names none.
+		const sid = action === RunActionKind.Start ? undefined : (stepId ?? this.view?.current);
 		const req = sid ? { runId, action, stepId: sid } : { runId, action };
 		const onMachine = runLive(this.view) && this.current?.group === StepGroup.Machine && MACHINE_STEP_ACTIONS.has(action);
 		let refused: string | null = null;
 		await this.#do(async () => {
-			if (RUNNER_ACTIONS.has(action)) await app.localRecipeRunnerAction(req);
+			if (RUNNER_ACTIONS.has(action)) refused = await app.localRecipeRunnerAction(req);
 			else refused = await (onMachine ? app.localRecipeMachineStepAction(req) : app.localRecipeHandAction(req));
 		});
 		// The core refused, changing nothing: only a message.
@@ -350,12 +403,12 @@ export class RecipeRun {
 
 	/** The main button now (Android's `RunFoot`). */
 	get foot(): RunFoot {
-		return runFoot(this.view, this.#recipeId);
+		return runFoot(this.view, this.#recipeId, this.#in.flow?.());
 	}
 
 	/** The main button's identity now. */
 	get press(): FootPress {
-		return footPress(this.view, this.#recipeId);
+		return footPress(this.view, this.#recipeId, this.#in.flow?.());
 	}
 
 	/**
@@ -370,14 +423,16 @@ export class RecipeRun {
 			toast.info('That has already moved on');
 			return;
 		}
-		if (press.foot === 'start') await this.act(RunActionKind.Start);
-		else if (press.foot === 'startMachine') await this.startMachine(press.stepId ?? undefined);
+		// Not an action on the run: it goes on when the flow ends, as for any end.
+		if (press.foot === 'stop' || press.foot === 'purge') await this.#in.stopFlow?.();
+		else if (press.foot === 'start') await this.act(RunActionKind.Start);
+		else if (press.foot === 'startMachine' || press.foot === 'startSteam') await this.startMachine(press.stepId ?? undefined);
 		else await this.act(RunActionKind.End);
 	}
 
 	/**
 	 * Start the machine step `stepId` (else the active one): the core starts
-	 * its Shot on the step's frozen profile, or its Hot water. False, with a
+	 * its Shot on the step's frozen profile, its Steam or its Hot water. False, with a
 	 * message, when it can't here or the core refuses; a refusal changes
 	 * nothing.
 	 */

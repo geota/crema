@@ -67,6 +67,7 @@ import coffee.crema.ble.ScaleBleManager
 import coffee.crema.ble.De1Uuids
 import coffee.crema.ble.proxy.DeviceInfo
 import coffee.crema.machine.CommandOutcome
+import coffee.crema.machine.RecipePick
 import coffee.crema.machine.MachineActions
 import coffee.crema.machine.MachineCommand
 import coffee.crema.machine.MachineCommands
@@ -85,8 +86,11 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -111,6 +115,7 @@ import coffee.crema.decent.DecentStore
 import coffee.crema.decent.DecentSync
 import coffee.crema.decent.UniffiDecentCore
 import coffee.crema.decent.decentShotRecordJson
+import coffee.crema.ui.brewlog.brewStop
 
 
 /**
@@ -123,6 +128,9 @@ import coffee.crema.decent.decentShotRecordJson
  */
 /** The least time between two grinder-driven snapshot pushes (§6.2: at most 2 Hz). */
 private const val GRINDER_SNAPSHOT_MIN_MS = 500L
+
+/** At most one read of the recipes a hub's remotes show (#859) per this long: a pour changes the run's view with every reading. */
+private const val HUB_RECIPES_MIN_MS = 150L
 
 /** How often a running headless window checks its deadlines. */
 private const val WINDOW_CHECK_MS = 15_000L
@@ -140,7 +148,7 @@ class MainViewModel @JvmOverloads constructor(
     private val saveSession = SafeFile.startSession()
 
     /** Local display photos and appearance; not part of the machine settings wire. */
-    internal val saver by lazy { coffee.crema.saver.SaverController(app, viewModelScope, ::notifyUser) }
+    internal val saver by lazy { coffee.crema.saver.SaverController(app, viewModelScope, notice = ::notifyUser) }
 
     /**
      * UI-only startup work waiting for the first [setAppForeground]`(true)`:
@@ -206,18 +214,24 @@ class MainViewModel @JvmOverloads constructor(
         scope = viewModelScope,
         json = json,
         log = { appendLog(it) },
-        writeDe1 = { target, bytes, urgent, ackUploadId, beforeWrite ->
+        writeDe1 = { target, bytes, urgent, ackUploadId, beforeWrite, order ->
             de1WritesForTest?.invoke(target, bytes, urgent)
             de1TransportForTest?.invoke(beforeWrite)
-                ?: ble.writeCharacteristic(target, bytes, urgent = urgent, ackUploadId = ackUploadId, beforeWrite = beforeWrite)
+                ?: ble.writeCharacteristic(target, bytes, urgent = urgent, ackUploadId = ackUploadId, beforeWrite = beforeWrite, order = order)
         },
         writeScale = { bytes -> scale.writeCommand(bytes) },
         writeGrinder = { bytes -> grinder.writeCommand(bytes) },
+        mayWriteGrinderSettings = { _ui.value.mayWriteGrinderSettings() },
+        grinderWriteWithheld = { bridge.grinderWriteWithheld() },
         writeDoseScale = { bytes -> doseScale.writeCommand(bytes) },
         readState = { ble.readState() },
         profileWriteFailed = { id -> bridge.profileWriteFailed(SystemClock.elapsedRealtime().toULong(), id) },
         mmrWriteResult = { data, ok -> bridge.onMmrWriteResult(data, ok) },
-        acceptPower = { token -> bridge.acceptPower(token, SystemClock.elapsedRealtime().toULong()) },
+        shotSettingsWriteResult = { data, delivered ->
+            if (delivered == null) bridge.shotSettingsWriteUnknown(data) else bridge.shotSettingsWriteResult(data, delivered)
+        },
+        // The link can know the DE1 pours before the core has read it.
+        acceptPower = { token -> bridge.acceptPower(token, SystemClock.elapsedRealtime().toULong(), latestDe1State()) },
         faults = faults,
         afterOutputApplied = {
             library.afterCoreOutputApplied()
@@ -230,6 +244,9 @@ class MainViewModel @JvmOverloads constructor(
     @androidx.annotation.VisibleForTesting
     @Volatile
     internal var de1WritesForTest: ((coffee.crema.core.WriteTarget, ByteArray, Boolean) -> Unit)? = null
+
+    /** The DE1 state byte the link reported last, ahead of the core's. */
+    private fun latestDe1State(): UByte? = ble.latestStateByte?.toUByte()
 
     /** A DE1 link for tests: takes each write instead of the BLE manager,
      *  running its transport-entry check as the manager does ([CoreLane]'s
@@ -295,6 +312,7 @@ class MainViewModel @JvmOverloads constructor(
         effectiveState = { effectiveState() },
         appendLog = { appendLog(it) },
         notify = { notifyUser(it) },
+        tellRemotes = { proxy.broadcastEvent(it) },
         onMachineState = { prev, state, mode -> presence.onMachineState(prev, state, mode) },
         setLinkPriority = { high ->
             // The shot window: the dose scale and the grinder wait to connect
@@ -302,9 +320,9 @@ class MainViewModel @JvmOverloads constructor(
             proxy.transport.setShotActive(high)
             ble.setConnectionPriority(high = high)
         },
-        captureCompletedShot = { durationMs, yieldG, peakPressure, peakTemp, completedAtMs, id, disposition, peakWeightG, sampleCount, recipeCapture ->
+        captureCompletedShot = { durationMs, yieldG, peakPressure, peakTemp, completedAtMs, id, disposition, peakWeightG, sampleCount, recipeCapture, atStart ->
             library.captureCompletedShot(durationMs, yieldG, peakPressure, peakTemp, completedAtMs, id, disposition, peakWeightG = peakWeightG,
-                sampleCount = sampleCount, recipeCapture = recipeCapture)
+                sampleCount = sampleCount, recipeCapture = recipeCapture, atStart = atStart)
         },
         saveShotCapture = { id, jsonl, atStart, toMs -> library.saveShotCapture(id, jsonl, atStart, toMs) },
         setHotWaterTarget = { machineConfig.setHotWaterTarget(it) },
@@ -329,6 +347,7 @@ class MainViewModel @JvmOverloads constructor(
                     .onFailure { appendLog("Warm-up model save failed: ${it.message}") }
             }
         },
+        recipeToSave = { recipeRun.recipeToSave() },
         persistCup = {
             val blob = bridge.cupJson()
             viewModelScope.launch {
@@ -343,10 +362,11 @@ class MainViewModel @JvmOverloads constructor(
             val p = s.profiles.firstOrNull { it.id == s.activeProfileId }
             Triple(p?.id, p?.dose, p?.yieldOut)
         },
+        storeSelection = { adoptStored(it) },
     )
 
     /** Whether this device sends webhooks: it holds the DE1 (not a remote, not a replay). */
-    internal fun webhooksSendHere(): Boolean = _ui.value.let { it.mirror == null && !it.replayPrimary }
+    internal fun webhooksSendHere(): Boolean = _ui.value.let { it.mirror == null && !it.multiDevice.replayPrimary }
 
     /** Outgoing webhooks (#661): the core's rules; only the device holding the DE1 sends. */
     private val webhooks: coffee.crema.net.WebhookSender by lazy {
@@ -357,6 +377,204 @@ class MainViewModel @JvmOverloads constructor(
             log = { appendLog(it) },
             json = json,
         )
+    }
+
+    /** MQTT's own thread: the link, its timers and the controller run one at a time here. */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val mqttDispatcher = Dispatchers.Default.limitedParallelism(1)
+
+    /**
+     * MQTT to the user's own broker (#827): publishes the DE1 and takes the
+     * hub's commands (behind the switch, off by default). It runs in this
+     * session, so in a headless window too. The password stays in the shell.
+     */
+    internal val mqtt: coffee.crema.mqtt.MqttController by lazy {
+        coffee.crema.mqtt.MqttController(
+            scope = viewModelScope,
+            dispatcher = mqttDispatcher,
+            port = mqttPort,
+            power = coffee.crema.mqtt.MqttPower(
+                core = coffee.crema.mqtt.MqttPowerBridge(bridge) { appendLog(it) },
+                deliver = { output, guard, written -> lane.deliver(output, guard, written) },
+                apply = { output -> lane.deliver(output) },
+                latestState = { ble.latestStateByte },
+                now = { android.os.SystemClock.elapsedRealtime() },
+                sleepAccepted = { presence.markAppSleepRequest() },
+            ),
+            settingsStore = coffee.crema.mqtt.MqttSettingsStore(getApplication(), json),
+            secretStore = coffee.crema.mqtt.MqttCredentialStore(getApplication(), json),
+            connector = coffee.crema.mqtt.MqttConnectors.default,
+        )
+    }
+
+    /** The Home automation page's setup sheet (#827). */
+    internal val mqttSetup: coffee.crema.mqtt.MqttSetup by lazy {
+        val finder = coffee.crema.mqtt.MqttFinder(getApplication<Application>())
+        coffee.crema.mqtt.MqttSetup(viewModelScope, mqtt, finder::search)
+    }
+
+    /** Open it once Crema may use the local network, which the search and the broker both need. */
+    internal fun openMqttSetup(step: coffee.crema.mqtt.MqttSetupStep = coffee.crema.mqtt.MqttSetupStep.Find, tls: Boolean? = null) =
+        localNetwork.withAccess { mqttSetup.open(step, tls) }
+
+    /** The broker password on the clipboard: marked sensitive, and gone after a minute. */
+    internal fun copyBrokerPassword(password: String) = secretClipboard.copy(password)
+
+    /** Crema is in front again: a copied password past its minute goes now. */
+    internal fun clearCopiedPassword() = secretClipboard.onFront()
+    private val secretClipboard by lazy { coffee.crema.mqtt.SecretClipboard(getApplication<Application>(), viewModelScope) }
+
+    /** What MQTT reads from this session. */
+    internal val mqttPort: coffee.crema.mqtt.MqttSessionPort = object : coffee.crema.mqtt.MqttSessionPort {
+        override fun holdsDe1() = webhooksSendHere()
+
+        override fun machineId(): String? {
+            val st = _ui.value
+            if (st.bleState != De1BleManager.State.READY) return null
+            // Not read yet: wait, so the id doesn't change once it is.
+            if (MmrRegister.SerialNumber !in st.de1MachineInfo) return null
+            val serial = st.de1MachineInfo[MmrRegister.SerialNumber]?.takeIf { it != 0u }?.toString()
+            val request = coffee.crema.core.MqttMachineIdRequest(serial = serial, bleAddress = ble.connectedAddress)
+            return runCatching {
+                json.decodeFromString<String?>(
+                    coffee.crema.core.mqttMachineIdJson(json.encodeToString(coffee.crema.core.MqttMachineIdRequest.serializer(), request)),
+                )
+            }.getOrNull()
+        }
+
+        override fun lastShot(): coffee.crema.mqtt.MqttRecordedShot? =
+            _ui.value.lastShot?.takeIf { it.id != null && it.completedAtMs > 0 }?.let {
+                coffee.crema.mqtt.MqttRecordedShot(
+                    completedAtMs = it.completedAtMs,
+                    shot = coffee.crema.core.MqttLastShot(
+                        yieldG = it.yieldG,
+                        durationS = it.durationMs / 1000f,
+                        endedAt = java.time.Instant.ofEpochMilli(it.completedAtMs).toString(),
+                    ),
+                )
+            }
+
+        override fun inputs(nowMs: Long, bound: Boolean, lastShot: coffee.crema.core.MqttLastShot?): coffee.crema.core.MqttInputs {
+            val st = _ui.value
+            val live = _live.value
+            val connected = bound && st.bleState == De1BleManager.State.READY
+            val mm = live.waterLevelMm
+            val fw = firmware.ui.value
+            return coffee.crema.mqtt.mqttInputs(
+                coffee.crema.mqtt.MqttFacts(
+                    nowMs = nowMs,
+                    connected = connected,
+                    state = st.machineStateName,
+                    substate = st.machineSubstate,
+                    firmwareUpdate = fw.running || fw.holdsLink,
+                    groupC = live.headTemp,
+                    steamC = live.steamTemp,
+                    tankMm = mm,
+                    tankMl = mm?.let { coffee.crema.core.waterTankMl(it).toFloat() },
+                    tankPct = mm?.let { coffee.crema.core.waterTankPercent(it).toFloat() },
+                    timeToReady = st.timeToReady,
+                    profile = st.profiles.firstOrNull { it.id == st.activeProfileId }?.name,
+                    bean = st.activeBeanId?.let { id -> st.beans.firstOrNull { it.id == id }?.name },
+                    recipe = recipeStatus(),
+                    scaleConnected = st.scaleState == ScaleBleManager.State.READY,
+                    lastShot = lastShot,
+                    descaleDue = st.maintenanceReadout?.let { !it.descaleOk },
+                    filterDue = st.maintenanceReadout?.let { !it.filterOk },
+                    machineError = st.machineError,
+                    elapsedS = live.shotElapsedMs / 1000f,
+                    pressure = live.pressure,
+                    flow = live.flow,
+                    weight = live.scaleWeightG,
+                ),
+            )
+        }
+
+        override fun machine(): coffee.crema.core.MqttMachine {
+            val st = _ui.value
+            val model = coffee.crema.decent.decentModelName(st.de1MachineInfo[MmrRegister.MachineModel])
+            return coffee.crema.core.MqttMachine(
+                variant = model?.takeIf { it.startsWith("DE1") }?.removePrefix("DE1")?.trim()?.takeIf { it.isNotEmpty() },
+                firmware = st.de1Firmware,
+                cremaVersion = coffee.crema.BuildConfig.VERSION_NAME,
+            )
+        }
+
+        override fun menus() = coffee.crema.core.MqttMenus(
+            // A hidden built-in keeps its pin, but isn't offered.
+            profiles = _ui.value.let { st -> st.profiles.filter { it.pinned && it.id !in st.hiddenProfileIds } }
+                .map { coffee.crema.core.MqttPinned(it.id, it.name, custom = it.source == "custom") },
+            recipes = if (_ui.value.runsRecipes) hubMenu() else emptyList(),
+        )
+
+        // Asked and made in one main-thread turn, as every pick is (X69).
+        override suspend fun pickProfile(id: String, authorized: () -> Boolean): String? = withContext(Dispatchers.Main.immediate) {
+            if (!authorized()) return@withContext coffee.crema.mqtt.mqttLink.commandsOff
+            pickProfileForHub(id)
+        }
+
+        override suspend fun armRecipe(id: String, authorized: () -> Boolean): String? = withContext(Dispatchers.Main.immediate) {
+            armRecipeForHub(id) { if (authorized()) null else coffee.crema.mqtt.mqttLink.commandsOff }
+        }
+
+        override fun log(line: String) = appendLog(line)
+    }
+
+    /** The recipe armed or in progress for MQTT, and the last one that closed; null when this device runs none. */
+    private fun recipeStatus(): coffee.crema.core.RecipeStatus? {
+        if (!_ui.value.runsRecipes) return null
+        return runCatching { json.decodeFromString(coffee.crema.core.RecipeStatus.serializer(), bridge.recipeStatusJson()) }
+            .getOrElse { appendLog("Recipe status failed: ${it.message}"); null }
+    }
+
+    /** The last menu read for a hub, by the library's rows: it is asked for every second. */
+    private var hubMenu: Pair<List<kotlinx.serialization.json.JsonElement>, List<coffee.crema.core.MqttPinned>>? = null
+
+    /** The pinned recipes that need the DE1, as a hub's menu lists them (the core's `recipe_menu`). */
+    private fun hubMenu(): List<coffee.crema.core.MqttPinned> {
+        val rows = guided.recipes.libraryRows
+        hubMenu?.takeIf { it.first === rows }?.let { return it.second }
+        return runCatching { hubRecipeMenu(rows) }
+            .getOrElse { appendLog("Recipes for the hub failed: ${it.message}"); emptyList() }
+            .map { coffee.crema.core.MqttPinned(it.id, it.name, custom = !guided.recipes.isBuiltin(it.id)) }
+            .also { hubMenu = rows to it }
+    }
+
+    /**
+     * A hub's pick of recipe [id] (#865): null once it is armed and what Brew
+     * shows, or why not. It goes the way a remote's pick does, as a headless
+     * source, so the core can only arm it. [refusal] is asked in the turn of
+     * the arm.
+     */
+    private suspend fun armRecipeForHub(id: String, refusal: () -> String?): String? {
+        refusal()?.let { return it }
+        if (!settings.loaded) return "Crema is starting up"
+        if (firmware.ui.value.let { it.running || it.holdsLink }) return "The DE1 is updating its firmware"
+        if (!_ui.value.runsRecipes) return "This device can’t run recipes now"
+        val origin = coffee.crema.core.HeadlessSource.Mqtt
+        var why: String? = null
+        val armed = recipePicks.headlessPick(
+            // Never by the cup on the scale: whoever picked isn't at it.
+            arm = { now -> recipeRun.arm(id, startOnPour = false, headless = HeadlessArm(origin) { now(); refusal() }) { why = it } },
+            select = {
+                selectRecipe(id, guidedRecipe(id))
+                // Sets no grinder: the core only drops what the pick before left waiting.
+                grinderController.applyRecipeSettings(id, guided.recipeDocJson(id), coffee.crema.core.PickOrigin.Headless(origin))
+            },
+        )
+        return if (armed) null else why ?: HUB_RECIPE_BUSY
+    }
+
+    /** A hub's pick of profile [id] (#1322): null once it is what Brew shows, or why not. */
+    private fun pickProfileForHub(id: String): String? {
+        if (!settings.loaded) return "Crema is starting up"
+        if (firmware.ui.value.let { it.running || it.holdsLink }) return "The DE1 is updating its firmware"
+        if (!library.hasProfile(id)) return "That profile is gone"
+        val origin = coffee.crema.core.PickOrigin.Headless(coffee.crema.core.HeadlessSource.Mqtt)
+        machineActions.leaveForProfilePick(id, origin)?.let { return it }
+        val pick = MachineCommand.SetActiveProfile(id)
+        machineActions.showConfig(pick)
+        machineActions.commitConfig(pick, relayed = true)
+        return null
     }
 
     /**
@@ -440,6 +658,9 @@ class MainViewModel @JvmOverloads constructor(
     private val flowCalibrationStore = FlowCalibrationStore(app)
     /** The learned warm-ups (#671): device-local, never in a backup. */
     private val warmupModelStore = coffee.crema.settings.WarmupModelStore(app)
+    private val milkLeadStore = coffee.crema.settings.MilkLeadStore(app)
+    private val steamCalibrationStore = coffee.crema.settings.SteamCalibrationStore(app)
+    private val milkStopStore = coffee.crema.settings.MilkStopStore(app)
     /** This cup (#662), saved until it ends; device-local, never in a backup. */
     private val cupStore = coffee.crema.settings.CupStore(app)
     /** Water accumulation and the maintenance readouts ([MaintenanceController]). */
@@ -644,11 +865,17 @@ class MainViewModel @JvmOverloads constructor(
         driveBusy = { drive.state.value.busy },
         restoreRunning = { restoreState() == coffee.crema.restore.RestoreState.RUNNING },
         updateUi = { transform -> _ui.update(transform) },
-        editRows = { rows, rest -> _ui.edit(rows, rest) },
+        applyRows = { rows, rest -> _ui.edit(rows, rest) },
         notify = { notifyUser(it) },
+        tellRemotes = { proxy.broadcastEvent(it) },
         appendLog = { appendLog(it) },
         fireWebhook = { type, payload -> webhooks.fire(type, payload) },
+        mqttShot = { mqtt.noteShot(it) },
+        applyGrinderSettings = { target -> grinderController.applyBagSettings(target) },
+        grinderSettingsFor = { id -> grinderController.liveSettingsFor(id) },
         currentPrefs = { currentPrefs() },
+        mqtt = { mqtt },
+        saver = { saver },
         persistSawModel = {
             runCatching { sawModelStore.save(bridge.sawModelJson()) }
                 .onFailure { appendLog("SAW model save failed: ${it.message}") }
@@ -658,9 +885,25 @@ class MainViewModel @JvmOverloads constructor(
                 .onFailure { appendLog("Flow calibration save failed: ${it.message}") }
         },
         setActiveProfile = { setActiveProfile(it) },
+        loadSaved = { id, load ->
+            // A save of the profile Brew has already is an edit, not a pick.
+            if (recipePicks.decides && id != effectiveState().activeProfileId) {
+                recipePicks.tryPick(profileRequest(coffee.crema.core.PickTarget.Profile, id, coffee.crema.core.PickOrigin.SaveAsNew), profileName(id), load)
+            } else {
+                load()
+                null
+            }
+        },
         pushActiveProfile = { session.pushStopTargets(effectiveState()) },
-        cupSaved = { saved -> session.cupSaved(saved) },
-        resolvedCupNow = { session.resolvedCupNow() },
+        cupSaved = { saved, wrote -> session.cupSaved(saved, wrote) },
+        brewSave = object : BrewSaveCore {
+            override suspend fun <T> inTurn(block: suspend () -> T): T = recipeRun.inTurn(block)
+            override suspend fun read(): BrewSaveCup = session.cupToSave()
+            override fun recipe(id: String): String? = guided.recipeDocJson(id)
+            override fun putRecipe(doc: String): Boolean = guided.putRecipeDoc(doc)
+            override suspend fun recipeSaved(doc: String, cup: kotlinx.serialization.json.JsonElement, undo: Boolean) =
+                recipeRun.recipeSaved(doc, cup, undo)
+        },
         undoCupEnd = { restored -> if (_ui.value.mirror == null) session.undoCupEnd(restored) },
         onProfileCleared = {
             persistPrefs()
@@ -726,23 +969,45 @@ class MainViewModel @JvmOverloads constructor(
     /** A new, blank recipe in the editor. */
     fun newRecipeDoc(owner: String): Boolean = guided.docEdits.openNew(owner)
 
+    /** The drink [template] in the editor (#856): the bag's own profile for its shot, else Brew's. Only a drink with a shot needs one. */
+    fun newRecipeFromTemplate(owner: String, template: coffee.crema.core.RecipeTemplateInfo): Boolean {
+        val s = effectiveState()
+        val profile = s.activeProfile() ?: s.profiles.firstOrNull()
+        if (profile == null && coffee.crema.core.StepKindName.Shot.string in template.kinds) {
+            notifyUser("Add a profile first: a drink needs one for its shot")
+            return false
+        }
+        val ctx = coffee.crema.core.TemplateCtx(
+            bagProfileLink = s.activeBag()?.linkedProfileId != null,
+            currentProfile = profile?.let { coffee.crema.core.ShotProfile(id = it.id, name = it.name, beanProfile = false) },
+        )
+        return guided.docEdits.openTemplate(owner, template.slug, ctx)
+    }
+
     /** Save the editor's recipe and close it. */
     fun saveRecipeDoc(): String? = guided.docEdits.save()
 
-    /**
-     * Share the editor's recipe as Crema's file (`<name>.crema-recipe.json`),
-     * with the custom profiles its shots use embedded.
-     */
-    fun shareRecipeDoc() {
-        val d = guided.docEdits.state.value ?: return
-        val profiles = d.view.steps.mapNotNull { (it.detail as? coffee.crema.core.StepDetail.Shot)?.content?.profileId }
-            .distinct()
-            .filterNot { library.isBuiltinProfile(it) }
-            .mapNotNull { library.profileJson(it) }
-        val plan = coffee.crema.ui.recipes.RecipeShare.exportPlan({ f: String, j: String -> coffee.crema.core.recipeCall(f, j) }, d.doc.toString(), profiles)
-        if (plan == null || !shareFile(getApplication(), plan.fileName, "application/json", plan.text.toByteArray(), "Share recipe")) {
-            notifyUser("Couldn’t share that recipe.")
+    private val _recipeShare = kotlinx.coroutines.flow.MutableStateFlow<coffee.crema.ui.recipes.RecipeSharing?>(null)
+
+    /** The open share sheet (recipes-unified §7.3), or null. */
+    val recipeShare: kotlinx.coroutines.flow.StateFlow<coffee.crema.ui.recipes.RecipeSharing?> = _recipeShare
+
+    /** Open the share sheet on the editor's recipe. */
+    fun shareRecipeDoc() = openRecipeShare(guided.docEdits.state.value?.doc as? kotlinx.serialization.json.JsonObject)
+
+    /** Open the share sheet on the stored recipe (or built-in) [id]. */
+    fun shareRecipe(id: String) = openRecipeShare(guided.docEdits.stored(id))
+
+    private fun openRecipeShare(doc: kotlinx.serialization.json.JsonObject?) {
+        val s = _ui.value
+        _recipeShare.value = doc?.let {
+            coffee.crema.ui.recipes.RecipeShare.formats({ f: String, j: String -> coffee.crema.core.recipeCall(f, j) }, it, library.customProfiles(), s.grinders, s.containers)
         }
+        if (_recipeShare.value == null) notifyUser("Couldn’t share that recipe.")
+    }
+
+    fun closeRecipeShare() {
+        _recipeShare.value = null
     }
 
     private val _recipeImport = kotlinx.coroutines.flow.MutableStateFlow<coffee.crema.ui.recipes.RecipeImportPreview?>(null)
@@ -753,17 +1018,35 @@ class MainViewModel @JvmOverloads constructor(
     /** Read a recipe file (Crema's, a DSx2 favourite, a Decenza recipe) into a preview. */
     fun previewRecipeImport(uri: android.net.Uri) {
         viewModelScope.launch {
-            val text = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                runCatching { getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.readBytes() }?.decodeToString() }.getOrNull()
+            val (name, text) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                library.shownName(uri) to runCatching {
+                    getApplication<Application>().contentResolver.openInputStream(uri)
+                        ?.use { coffee.crema.ui.recipes.RecipeShare.readFile({ f: String, j: String -> coffee.crema.core.recipeCall(f, j) }, it) }
+                }.getOrNull()
             }
             if (text.isNullOrBlank()) { notifyUser("Couldn’t read that file."); return@launch }
-            val lib = _ui.value.brewLibrary
-            val names = lib.brewRecipes.map { it.name } + lib.docRecipes.map { it.name }
-            val ids = lib.brewRecipes.map { it.id } + lib.docRecipes.map { it.id }
-            coffee.crema.ui.recipes.RecipeShare.preview({ f: String, j: String -> coffee.crema.core.recipeCall(f, j) }, text, names, ids, library.customProfiles())
+            val s = _ui.value
+            // Every recipe here, one this build can't read included.
+            val recipes = guided.recipeDetailRows().orEmpty()
+            coffee.crema.ui.recipes.RecipeShare.preview(
+                { f: String, j: String -> coffee.crema.core.recipeCall(f, j) }, text,
+                recipeNames = recipes.filter { it.deletedAt == null }.mapNotNull { it.name },
+                recipeIds = recipes.map { it.id },
+                profilesJson = library.allProfiles(),
+                coffees = coffee.crema.ui.recipes.openCoffees(s),
+                grinders = s.liveGrinders,
+                containers = s.containers.toList(),
+                units = coffee.crema.core.ViewUnits(weight = s.weightUnit, temp = s.tempUnit),
+                fileName = name.orEmpty(),
+            )
                 .onSuccess { _recipeImport.value = it }
                 .onFailure { notifyUser("Couldn’t import that recipe — ${it.message}") }
         }
+    }
+
+    /** Answer the previewed row that asks about [key]: [id], or null for none of them. */
+    fun chooseInRecipeImport(key: String, id: String?) {
+        _recipeImport.value = _recipeImport.value?.let { it.copy(picks = it.picks + (key to id)) }
     }
 
     fun cancelRecipeImport() {
@@ -772,14 +1055,13 @@ class MainViewModel @JvmOverloads constructor(
 
     /** Import the previewed recipe: its new profiles, then the recipe; it shows in the Library. */
     fun applyRecipeImport() {
-        val preview = _recipeImport.value ?: return
+        val preview = _recipeImport.value?.takeIf { it.settled } ?: return
         _recipeImport.value = null
-        if (preview.needsNewerCrema) { notifyUser("Needs a newer Crema."); return }
         viewModelScope.launch {
             val result = coffee.crema.ui.recipes.RecipeShare.apply(
                 { f: String, j: String -> coffee.crema.core.recipeCall(f, j) }, preview,
                 recipeId = coffee.crema.core.newRecipeId(),
-                newProfileId = coffee.crema.core.newProfileId(),
+                newProfileIds = List(preview.profileCount) { coffee.crema.core.newProfileId() },
                 nowMs = System.currentTimeMillis(),
             ).getOrElse { notifyUser("Couldn’t import that recipe — ${it.message}"); return@launch }
             // Profiles first: a stored recipe never names a profile that isn't there yet.
@@ -809,8 +1091,7 @@ class MainViewModel @JvmOverloads constructor(
     fun startSaveAsRecipe(owner: String, id: String, onOpened: () -> Unit = {}) {
         viewModelScope.launch {
             val shot = library.loadShotOrNull(id) ?: run { notifyUser("Couldn’t read that shot just now."); return@launch }
-            val runId = (shot.run as? kotlinx.serialization.json.JsonObject)?.get("runId")
-                ?.let { it as? kotlinx.serialization.json.JsonPrimitive }?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
+            val runId = coffee.crema.ui.recipes.runIdOf(shot.run)
             val source = when {
                 runId != null -> {
                     val run = library.runJson(runId)?.let { runCatching { kotlinx.serialization.json.Json.parseToJsonElement(it) }.getOrNull() }
@@ -828,6 +1109,131 @@ class MainViewModel @JvmOverloads constructor(
                     if (plan.rows.size <= 1 && confirmSaveAsRecipe(plan.rows.map { true })) onOpened()
                 }
                 .onFailure { notifyUser(it.message ?: "Couldn’t save that as a recipe.") }
+        }
+    }
+
+    /** "Update … from this" (recipes-unified §4.6, #863): its sheet and its Undo. */
+    val recipeUpdates: coffee.crema.ui.recipes.RecipeUpdates get() = guided.docUpdates
+
+    /** "Not part of a recipe" (§4.3, #1225): a shot out of its run, and its Undo. */
+    val runTakeOut = coffee.crema.ui.recipes.RunTakeOut(
+        scope = viewModelScope,
+        takeOut = { library.takeOutOfRun(it) },
+        putBack = { run, shot -> library.putBackInRun(run, shot) },
+        notify = ::notifyUser,
+        log = { appendLog(it) },
+    )
+
+    /** The name of the recipe [row]'s run can update; null when none was kept or read, or it is gone or a built-in. */
+    suspend fun updatableRecipe(row: coffee.crema.history.ShotRow): String? = try {
+        coffee.crema.ui.recipes.runIdOf(row.run)?.let { library.runJson(it) }?.let { recipeUpdates.nameOf(it) }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
+
+    /** [row]'s Recipe section (§4.6, #1218); null = not in a run, or the run can't be read. */
+    suspend fun runSection(row: coffee.crema.history.ShotRow): coffee.crema.ui.recipes.RunSection? = try {
+        val core = { f: String, j: String -> coffee.crema.core.recipeCall(f, j) }
+        val units = coffee.crema.core.ViewUnits(weight = _ui.value.weightUnit, temp = _ui.value.tempUnit)
+        val recipes = guided.recipeDetailRows()
+        val runId = coffee.crema.ui.recipes.runIdOf(row.run)
+        if (runId != null) {
+            library.runJson(runId)?.let { run ->
+                // A shot that can't be read leaves out only its own numbers.
+                val shots = coffee.crema.ui.recipes.runShotIds(run).mapNotNull { id -> if (library.findShot(id) == null) null else coreShotRowOrNull(id) }
+                coffee.crema.ui.recipes.RunSections.ofRun(core, row.id, run, shots, recipes, units)
+            }
+        } else if (!row.recipeName.isNullOrBlank()) {
+            library.loadShotOrNull(row.id)?.let {
+                coffee.crema.ui.recipes.RunSections.ofLegacy(core, row.id, coffee.crema.visualizer.wireShotJson(it, forBackup = true), recipes, units)
+            }
+        } else {
+            null
+        }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
+
+    /** What [rows] say about the recipes they came from (§4.6, #1224), by row id. */
+    suspend fun runRows(rows: List<coffee.crema.history.ShotRow>): Map<String, coffee.crema.core.RunRowView> = try {
+        val units = coffee.crema.core.ViewUnits(weight = _ui.value.weightUnit, temp = _ui.value.tempUnit)
+        val recipes = guided.recipeDetailRows()
+        val ids = rows.mapNotNull { coffee.crema.ui.recipes.runIdOf(it.run) }.distinct()
+        val runs = if (ids.isEmpty()) emptyList() else library.runsJson(ids)
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            coffee.crema.ui.recipes.RunRows.views({ f, j -> coffee.crema.core.recipeCall(f, j) }, rows, runs, recipes, units)
+        }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        emptyMap()
+    }
+
+    private suspend fun coreShotRowOrNull(id: String): String? = try {
+        library.coreShotRow(id)
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
+
+    /** Whether Make again (§4.6) may pick recipe [id] now; says what to finish when not. Picks nothing. */
+    fun mayMakeAgain(id: String): Boolean {
+        // A remote's pick is the hub's to answer, never by a run held here.
+        if (_ui.value.mirror != null) return true
+        val refusal = recipePicks.refusal(recipeRequest(id, coffee.crema.core.PickOrigin.MakeAgain)) ?: return true
+        notifyUser(refusal)
+        return false
+    }
+
+    private fun recipeRequest(id: String, origin: coffee.crema.core.PickOrigin) =
+        coffee.crema.core.PickRequest(target = coffee.crema.core.PickTarget.Recipe, id = id, origin = origin)
+
+    /** This device's picks on the recipe boot, through the core's gate (§3.4). */
+    private val recipePicks: RecipePicks by lazy {
+        RecipePicks(
+            ask = bridge::pickJson,
+            state = { _ui.value },
+            run = recipeRun,
+            restore = object : RecipePicks.Restore {
+                override fun bag(id: String?) = selectBean(id)
+                override fun profile(id: String) = setActiveProfile(id)
+                override fun recipe(id: String?) = if (id == null) clearRecipe() else selectRecipe(id, guidedRecipe(id))
+            },
+            show = { notice -> _ui.update { it.copy(recipePickUndo = notice) } },
+            notify = { notifyUser(it) },
+        )
+    }
+
+    /** Undo the pick [seq] that ended a recipe: the selection before it. */
+    fun undoRecipePick(seq: Long) = recipePicks.undo(seq)
+
+    /** The runner card's Undo on a recipe a hub armed. */
+    fun undoHubRecipe() = recipePicks.undoHeadless()
+
+    /** The pick [seq]'s message went without Undo. */
+    fun consumeRecipePickUndo(seq: Long) = recipePicks.dropUndo(seq)
+
+    /** Make again (§4.6): pick recipe [id] in Brew, whose Start arms and starts it. Whether it was picked. */
+    fun makeAgain(id: String): Boolean = pickRecipe(id, coffee.crema.core.PickOrigin.MakeAgain)
+
+    /** Open what row [id]'s run did differently from its recipe. Nothing is written here. */
+    fun startRecipeUpdate(id: String) {
+        viewModelScope.launch {
+            val row = library.findShot(id) ?: return@launch
+            runCatching {
+                val run = coffee.crema.ui.recipes.runIdOf(row.run)?.let { library.runJson(it) } ?: error("Couldn’t read that run just now.")
+                // A shot deleted since only leaves its own differences out.
+                val shots = coffee.crema.ui.recipes.runShotIds(run).mapNotNull { library.coreShotRow(it) }
+                recipeUpdates.open(run, shots, row.completedAtMs)
+            }.onFailure {
+                if (it is kotlinx.coroutines.CancellationException) throw it
+                notifyUser(it.message ?: "Couldn’t read that run just now.")
+            }
         }
     }
 
@@ -849,6 +1255,11 @@ class MainViewModel @JvmOverloads constructor(
     fun editRecipeDoc(owner: String, id: String) {
         val target = if (guided.isBuiltinRecipe(id)) duplicateBrewRecipe(id)?.id ?: return else id
         if (!guided.docEdits.open(owner, target)) notifyUser("That recipe can’t be opened here.")
+    }
+
+    /** A copy of the stored recipe document [id] (one only the editor shows), stored and opened in the editor. */
+    fun duplicateStoredRecipeDoc(owner: String, id: String) {
+        if (!guided.docEdits.duplicate(owner, id)) notifyUser("That recipe can’t be copied here.")
     }
 
     /** A built-in's editable copy (credited), opened in its place. */
@@ -873,6 +1284,7 @@ class MainViewModel @JvmOverloads constructor(
         // The unified store's row as the core runs it (a built-in converted
         // by the core); null for a row this build can't read.
         recipeDocJson = { id -> guided.recipeDocJson(id) },
+        recipeWeighsOn = ::recipeWeighsOn,
         scaleConnected = { role ->
             when (role) {
                 coffee.crema.core.DeviceRole.CupScale -> _ui.value.scaleState == coffee.crema.ble.ScaleBleManager.State.READY
@@ -889,14 +1301,20 @@ class MainViewModel @JvmOverloads constructor(
         },
         cue = { guided.playBrewCue(it) },
         notify = { notifyUser(it) },
+        runChanged = {
+            steamMilk.runChanged()
+            // What Save would write to it too.
+            session.refreshCup()
+        },
         log = { appendLog(it) },
     ).also { run ->
         lane.on<coffee.crema.core.Event.ScaleReading> { e -> run.onReading(coffee.crema.core.DeviceRole.CupScale, e.content.weight, e.content.flow) }
-        lane.on<coffee.crema.core.Event.DoseScaleReading> { e -> run.onReading(coffee.crema.core.DeviceRole.DoseScale, e.content.weight, null) }
+        lane.on<coffee.crema.core.Event.DoseScaleReading> { e -> run.onReading(coffee.crema.core.DeviceRole.DoseScale, e.content.weight, e.content.flow) }
         // A cup change on an attributed run is checkpointed with the run.
         lane.on<coffee.crema.core.Event.CupChanged> { run.checkpointSoon() }
         lane.on<coffee.crema.core.Event.CupEnded> { run.checkpointSoon() }
         library.afterRecipeRound = { run.refresh() }
+        guided.onLibraryChange = { session.refreshCup() }
     }
 
     /** Tests: the run's keep-alive leg and its wake-lock end. */
@@ -906,6 +1324,13 @@ class MainViewModel @JvmOverloads constructor(
     /** Arm the selected recipe on the runner (the big button's first press). */
     /** Recipe [recipeId]'s steps, for the runner before it is armed (null: none to show). */
     fun recipePreviewSteps(recipeId: String): List<coffee.crema.core.StepView>? = guided.docEdits.previewSteps(recipeId)
+
+    /** Recipe [recipeId] before it is armed, with this cup's dose (#861). */
+    fun recipeReadyView(recipeId: String): coffee.crema.core.RecipeRunView? = recipeRun.readyView(recipeId)
+
+    /** The scale recipe [recipeId] weighs on (#877): the brew scale unless it chose the dose scale. */
+    fun recipeWeighsOn(recipeId: String): coffee.crema.core.DeviceRole =
+        guided.docEdits.preview(recipeId)?.weighOn ?: coffee.crema.core.DeviceRole.CupScale
 
     fun recipeArm(recipeId: String) {
         viewModelScope.launch { recipeRun.arm(recipeId) }
@@ -925,9 +1350,52 @@ class MainViewModel @JvmOverloads constructor(
         viewModelScope.launch { recipeRun.armAndStart(recipeId) }
     }
 
-    /** Take [kind] on the run, on [stepId] or the step it lands on. */
-    fun recipeAct(kind: coffee.crema.core.RunActionKind, stepId: String? = null) {
-        viewModelScope.launch { recipeRun.act(kind, stepId) }
+    /** Take [kind] on the run, on [stepId] or the step it lands on; with [pressed], only if the run is still there. */
+    fun recipeAct(kind: coffee.crema.core.RunActionKind, stepId: String? = null, pressed: RunPress? = null) {
+        viewModelScope.launch { recipeRun.act(kind, stepId, pressed) }
+    }
+
+    /**
+     * Take [kind] on the hub's run from this remote (#860), for the run and
+     * step the button [pressed] showed. The hub's core decides; its run shows
+     * what came of it, and a refusal is a message.
+     */
+    fun hubRecipeAct(kind: coffee.crema.core.RunActionKind, pressed: RunPress) {
+        if (_ui.value.mirror?.recipeTapping != false) return
+        val tappedMs = proxy.hubNowMs() ?: return notifyUser(coffee.crema.machine.RelayMachine.UNREACHABLE)
+        val tap = hubTap(kind, pressed, tappedMs) ?: return
+        val waiting = { on: Boolean -> _ui.update { it.copy(mirror = it.mirror?.copy(recipeTapping = on)) } }
+        waiting(true)
+        machine.execute(tap) { waiting(false) }
+    }
+
+    /**
+     * Set the recipe's Steam step [cup] for this cup, here or on the hub; null
+     * goes back to the recipe's (#1207). Never the own steam time
+     * ([setQcSteamTime]). A remote shows it at once, until the hub's snapshot has it.
+     */
+    fun setSteamStep(cup: CupSteam, set: coffee.crema.core.RelaySteamStepSet?) {
+        if (_ui.value.mirror == null) {
+            viewModelScope.launch { recipeRun.setSteamStep(cup.runId, cup.step.stepId, set) }
+            return
+        }
+        val tappedMs = proxy.hubNowMs() ?: return notifyUser(coffee.crema.machine.RelayMachine.UNREACHABLE)
+        var gen = 0L
+        _ui.update { s ->
+            val (next, at) = s.mirror?.withSteamStep(cup.step.stepId, set) ?: return@update s
+            gen = at
+            s.copy(mirror = next)
+        }
+        val cmd = MachineCommand.SetSteamStep(cup.runId, cup.step.stepId, set, tappedMs.coerceAtLeast(0).toULong())
+        machine.execute(cmd) { outcome ->
+            _ui.update { it.copy(mirror = it.mirror?.steamStepSettled(gen, accepted = outcome is CommandOutcome.Accepted)) }
+        }
+    }
+
+    /** Quick Controls' Reset: this cup's changes, and the recipe's Steam step's (#1207). */
+    fun resetQuickControls() {
+        resetCup()
+        effectiveState().cupSteam()?.takeIf { it.isSet && it.gate.editable }?.let { setSteamStep(it, null) }
     }
 
     /** "↺ Not part of this recipe" on the offered machine step. */
@@ -963,12 +1431,17 @@ class MainViewModel @JvmOverloads constructor(
      * stale against a start queued on the lane.
      */
     private val coreTicker by lazy {
-        CoreTicker(viewModelScope) {
-            kotlinx.coroutines.withContext(lane.dispatcher) {
-                lane.applyJson(bridge.onTick(SystemClock.elapsedRealtime().toULong()))
-                refreshWeightChip()
-            }
-        }
+        CoreTicker(viewModelScope) { coreTick() }
+    }
+
+    /** One tick. The wall clock goes with it: the core stamps a steam's end
+     *  and a dose capture with it, and has no clock of its own. */
+    @androidx.annotation.VisibleForTesting
+    internal suspend fun coreTick() = kotlinx.coroutines.withContext(lane.dispatcher) {
+        val now = SystemClock.elapsedRealtime().toULong()
+        bridge.setWallClock(now, System.currentTimeMillis().toULong())
+        lane.applyJson(bridge.onTick(now))
+        refreshWeightChip()
     }
 
     /** The core's wake hint (`WakeAt`, F16): one one-shot tick on the core
@@ -990,9 +1463,11 @@ class MainViewModel @JvmOverloads constructor(
     fun brewSessionArm(recipe: coffee.crema.core.BrewRecipe, startOnPour: Boolean) {
         // The facade's runner never runs beside the recipe route.
         if (_ui.value.recipeRun.onRecipes) return
+        // A paired remote runs no recipe of its own (O1).
+        if (_ui.value.mirror != null) return
         // A brew started anywhere selects its
         // recipe, so Brew shows it in Manual on either layout (brew-modes §2).
-        if (_ui.value.activeRecipeId != recipe.id) pickRecipe(recipe.id)
+        if (_ui.value.activeRecipeId != recipe.id) pickRecipe(recipe.id, origin = null)
         guided.brewSessionArm(recipe, startOnPour)
     }
 
@@ -1037,7 +1512,7 @@ class MainViewModel @JvmOverloads constructor(
         val saved = guided.saveRecipeEdit() ?: return
         // Brew's editor (Duplicate to edit, + New recipe) comes back on the
         // saved recipe: Manual brews what was just saved.
-        if (owner == coffee.crema.ui.brewlog.RecipeEditOwner.BREW) pickRecipe(saved.id)
+        if (owner == coffee.crema.ui.brewlog.RecipeEditOwner.BREW && _ui.value.mirror == null) pickRecipe(saved.id, origin = null)
     }
 
     // Your own brewing methods.
@@ -1063,13 +1538,20 @@ class MainViewModel @JvmOverloads constructor(
      */
     private val machineActions = object : MachineActions {
         override fun applyStartShot(): CommandOutcome = session.applyStartShot()
+        override fun relayStartRefusal(tappedMs: ULong): String? =
+            bridge.hubRelayStartRefusal(tappedMs, android.os.SystemClock.elapsedRealtime().coerceAtLeast(0).toULong())
         override fun applyMachineState(request: MachineRequest) = session.applyMachineState(request)
+        override fun applyWake() = session.applyWake()
         override fun applyCancelMaintenance() = session.applyCancelMaintenance()
         override fun applyTareScale() = scaleController.applyTareScale()
         override fun applyTareDoseScale() = scaleController.applyTareDoseScale()
+        override fun applyContainerPick(role: coffee.crema.core.ScaleRole, containerId: String?) = scaleController.applyContainerPick(role, containerId)
         override fun applyHotWaterDose(dose: coffee.crema.core.HotWaterDose) = machineConfig.applyHotWaterDose(dose)
         override fun showConfig(cmd: MachineCommand.Config) = machineConfig.showConfig(cmd)
-        override fun commitConfig(cmd: MachineCommand.Config, relayed: Boolean) = machineConfig.commitConfig(cmd, relayed)
+        override fun commitConfig(cmd: MachineCommand.Config, relayed: Boolean) = machineConfig.commitConfig(cmd, relayed).also {
+            // A peer's profile is what Brew shows here too, over a recipe (X69).
+            if (relayed && cmd is MachineCommand.SetActiveProfile) leaveManualFor(cmd.id)
+        }
         override fun hasProfile(id: String): Boolean = library.hasProfile(id)
         override fun hasBean(id: String): Boolean = _ui.value.beans.any { it.id == id }
         override fun liveGrinder(id: String): coffee.crema.core.Grinder? = _ui.value.liveGrinders.firstOrNull { it.id == id }
@@ -1077,14 +1559,33 @@ class MainViewModel @JvmOverloads constructor(
         // remote's grind dial is refused, not silently reverted.
         override fun grindFollowedBy(): String? = _ui.value.takeIf { it.grinderFollow.status.collarSetsGrind() }
             ?.let { s -> s.grinders.firstOrNull { it.id == s.grinderFollow.grinder_id }?.name ?: grinderModelName(s.connectedGrinder.model) }
-        override fun applyQuickSave(copyName: String?, asNew: Boolean): CommandOutcome = library.quickSave(copyName, asNew)
+        override fun applyQuickSave(save: MachineCommand.QuickSave, done: (CommandOutcome) -> Unit) {
+            viewModelScope.launch {
+                done(
+                    try {
+                        library.quickSave(save.copyName, save.asNew, save.toProfile)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        appendLog("Save failed: ${e.message}")
+                        CommandOutcome.Refused("Save failed")
+                    },
+                )
+            }
+        }
         // Someone is using Crema on a mirror: that's presence at the machine.
         override fun notePeerActivity() = presence.idleActivity(coffee.crema.core.IdleActivity.Mirror)
         override fun configReady(): Boolean = settings.loaded
-        // A remote's profile pick while this hub runs a shot or a guided
-        // brew (brew-modes §4): the lock's note, else null.
-        // A peer's profile pick asks the same verdict as a local load (#650).
-        override fun profilePickLock(): String? = _ui.value.profileLoadVerdict().takeUnless { it.load }?.message
+        // On the recipe boot the core decides, and ends an armed recipe (X69);
+        // else a peer's pick asks the same verdict as a local load (#650).
+        override fun leaveForProfilePick(id: String, origin: coffee.crema.core.PickOrigin): String? =
+            if (recipePicks.decides) {
+                recipePicks.refusalOrLeave(profileRequest(coffee.crema.core.PickTarget.Profile, id, origin))
+            } else {
+                _ui.value.profileLoadVerdict().takeUnless { it.load }?.message
+            }
+        override fun applyRecipePick(id: String, remote: String) = pickRecipeFor(id, remote)
+        override fun applyRecipeTap(tap: MachineCommand.Control) = tapRecipeFor(tap)
     }
 
     /**
@@ -1120,6 +1621,8 @@ class MainViewModel @JvmOverloads constructor(
         disconnectDevices = {
             cancelPendingScalePairing()
             ble.disconnect(); connection.disconnectScale(); grinder.disconnect()
+            thermometerController.onRoleSwitch()
+            steamMilk.closeCalibration()
         },
         connectScale = { connectScale() },
         scaleAttachWanted = {
@@ -1134,14 +1637,18 @@ class MainViewModel @JvmOverloads constructor(
         applyGrinder = { remoteConfig.applyRemoteGrinder(it) },
         snapshotDoseFollow = { remoteConfig.doseFollowUpdateJson() },
         applyDoseFollow = { remoteConfig.applyRemoteDoseFollow(it) },
+        snapshotMilkProbe = { remoteConfig.milkProbeUpdateJson() },
+        applyMilkProbe = { remoteConfig.applyRemoteMilkProbe(it) },
+        snapshotVessels = { remoteConfig.vesselsUpdateJson() },
+        applyVessels = { remoteConfig.applyRemoteVessels(it) },
         // The devices this primary holds: the DE1, plus the scale when one is
         // connected (issue 04) — its advertised name lets a secondary's scale
         // manager scan-match + re-derive the codec via connectScale.
         roster = {
             buildList {
-                ble.connectedAddress?.let { add(DeviceInfo(it, "DE1", "de1", "CONNECTED")) }
+                ble.connectedAddress?.let { add(hubDe1(it, ble.state.value)) }
                 scale.connectedAddress?.let { addr ->
-                    add(DeviceInfo(addr, scale.connectedName ?: "Scale", "scale", "CONNECTED"))
+                    add(hubScale(addr, scale.connectedName, scale.state.value))
                 }
             }
         },
@@ -1149,9 +1656,12 @@ class MainViewModel @JvmOverloads constructor(
         // streams — the DE1 ShotSample and the scale weight — stay live-only or
         // the mirror's core double-counts (issue 04; M1-PROTOCOL §5).
         isSnapshotChar = { _, char -> char != De1Uuids.SHOT_SAMPLE && char != scale.weightNotifyChar },
-        // Remotes see grinder summaries, never its raw GATT (grinder-ble §6.2).
-        isRelayedService = { it !in grinderController.serviceUuids },
-        isRelayedDevice = { address -> !grinderController.isGrinderAddress(address) },
+        // Remotes see grinder summaries, never its raw GATT (grinder-ble
+        // §6.2), and the hub's view of the milk probe, never the thermometer's.
+        isRelayedService = { it !in grinderController.serviceUuids && it !in thermometerController.serviceUuids },
+        isRelayedDevice = { address ->
+            !grinderController.isGrinderAddress(address) && !thermometerController.isThermometerAddress(address)
+        },
         firmwareHoldsLink = { runCatching { bridge.firmwareLocksWrites() }.getOrDefault(false) },
         onRoleStarting = { role, refind ->
             cancelPendingScalePairing()
@@ -1166,15 +1676,17 @@ class MainViewModel @JvmOverloads constructor(
         onModeApplied = { role, host, port ->
             _ui.update {
                 it.copy(
-                    proxyRole = role,
-                    // Keep the secondary target sticky across mode changes: only a
-                    // `secondary` switch updates host/port. Otherwise stopping a mirror
-                    // (→ normal) would wipe the debug/manual peer from the picker, so on
-                    // a network with no NSD you couldn't re-mirror without re-seeding it.
-                    proxyPrimaryHost = if (role == "secondary") host else it.proxyPrimaryHost,
-                    proxyPrimaryPort = if (role == "secondary") port else it.proxyPrimaryPort,
-                    // A new remote target's Welcome names its hub again.
-                    mirroringPrimaryName = "",
+                    multiDevice = it.multiDevice.copy(
+                        proxyRole = role,
+                        // Keep the secondary target sticky across mode changes: only a
+                        // `secondary` switch updates host/port. Otherwise stopping a mirror
+                        // (→ normal) would wipe the debug/manual peer from the picker, so on
+                        // a network with no NSD you couldn't re-mirror without re-seeding it.
+                        proxyPrimaryHost = if (role == "secondary") host else it.multiDevice.proxyPrimaryHost,
+                        proxyPrimaryPort = if (role == "secondary") port else it.multiDevice.proxyPrimaryPort,
+                        // A new remote target's Welcome names its hub again.
+                        mirroringPrimaryName = "",
+                    ),
                 )
             }
             persistPrefs()
@@ -1184,6 +1696,7 @@ class MainViewModel @JvmOverloads constructor(
             // Nor the dose link: back off the remote role (its own transport
             // in place now), the remembered dose scale connects again.
             if (role != "secondary") doseConnection.setRemoteRole(false)
+            thermometerController.onRoleApplied()
         },
         // The re-find reattached on a new port of the saved host: that is
         // the remote's target now (same role, same hub, nothing to drop).
@@ -1192,7 +1705,7 @@ class MainViewModel @JvmOverloads constructor(
         onTargetMoved = { host, port ->
             viewModelScope.launch {
                 settings.ready.await()
-                _ui.update { it.copy(proxyPrimaryHost = host, proxyPrimaryPort = port) }
+                _ui.update { it.copy(multiDevice = it.multiDevice.copy(proxyPrimaryHost = host, proxyPrimaryPort = port)) }
                 persistPrefs()
             }
         },
@@ -1221,7 +1734,7 @@ class MainViewModel @JvmOverloads constructor(
      */
     private val localNetwork = LocalNetworkGate(
         isGranted = { hasLocalNetworkAccess() },
-        publish = { access -> _ui.update { it.copy(localNetwork = access) } },
+        publish = { access -> _ui.update { it.copy(multiDevice = it.multiDevice.copy(localNetwork = access)) } },
         notify = { notifyUser(it) },
         onGranted = { proxy.onLocalNetworkGranted() },
         // Headless, nobody can answer the dialog: never ask, run nothing.
@@ -1250,7 +1763,7 @@ class MainViewModel @JvmOverloads constructor(
         hasProfile = { library.hasProfile(it) },
         adoptCustomProfile = { library.adoptCustomProfile(it) },
         persistLibraryNow = { library.persistLibraryNow() },
-        grinderReading = { _live.value.grinderReading },
+        live = { _live.value },
         onPendingSettled = { session.refreshCupNow() },
         hubRetention = { flowCal.ui.value.retention },
         onHubRetention = { view ->
@@ -1258,6 +1771,7 @@ class MainViewModel @JvmOverloads constructor(
                 .onFailure { appendLog("Hub weight estimate model failed: ${it.message}") }
             flowCal.refresh()
         },
+        hubRecipeFields = ::ownRecipeFields,
     )
 
     /**
@@ -1336,6 +1850,7 @@ class MainViewModel @JvmOverloads constructor(
             connection.setFirmwareFlashActive(active)
             doseConnection.setFirmwareFlashActive(active)
             grinderController.onFirmwareFlash(active)
+            thermometerController.onFirmwareFlash(active)
         },
         afterRelease = { session.afterFirmwareRelease() },
         restoreRunning = { restoreState() == coffee.crema.restore.RestoreState.RUNNING },
@@ -1398,7 +1913,7 @@ class MainViewModel @JvmOverloads constructor(
             bridge.doseScaleCapabilities()?.let { json.decodeFromString(coffee.crema.core.ScaleCapabilities.serializer(), it) }
         }.getOrNull()
         doseScaleHeartbeatMs = caps?.heartbeat_interval_ms?.toLong()
-        _ui.update { it.copy(doseScale = it.doseScale.copy(caps = caps, model = model)) }
+        _ui.update { it.copy(scales = it.scales.copy(doseScale = it.doseScale.copy(caps = caps, model = model))) }
     }
 
     /** The dose scale's link (#665): the same [ScaleRoleLink] as the cup
@@ -1434,6 +1949,10 @@ class MainViewModel @JvmOverloads constructor(
             !manager.connectedAddress.equals(address, ignoreCase = true) &&
             otherScaleAddresses(role).none { it?.equals(address, ignoreCase = true) == true }
     }
+
+    /** The Scales sheet is open and shows the chooser inside its rows, so
+     *  the pairing dialog stays closed (scale-page-redesign.md, answer 3). */
+    internal val scalesSheetOpen = kotlinx.coroutines.flow.MutableStateFlow(false)
 
     internal val scalePairing = ScalePairing(
         scope = viewModelScope,
@@ -1491,18 +2010,14 @@ class MainViewModel @JvmOverloads constructor(
         refreshStopTargets = { session.refreshStopTargetProjection() },
         presumeDead = { reason -> scale.presumeDead(reason) },
         presumeDoseDead = { reason -> doseScale.presumeDead(reason) },
-        // The scale's Next on the recipe boot is the runner's Next, and only
-        // where the step takes one (§3.11): never a skip of a machine step.
-        skipBrewStep = {
-            if (_ui.value.recipeRun.onRecipes) viewModelScope.launch {
-                val step = _ui.value.recipeRun.view?.activeStep()
-                if (step?.actions?.next == true) recipeRun.act(coffee.crema.core.RunActionKind.Next)
-            } else guided.brewSessionSkip()
-        },
         markAppSleepRequest = { presence.markAppSleepRequest() },
         onCupReading = { refreshWeightChip() },
         broadcastEvent = { proxy.broadcastEvent(it) },
         persistPrefs = { persistPrefs() },
+        scaleReady = { role ->
+            val link = if (role == coffee.crema.core.ScaleRole.Dose) doseScale else scale
+            link.state.value == ScaleBleManager.State.READY
+        },
     )
 
     /**
@@ -1586,9 +2101,85 @@ class MainViewModel @JvmOverloads constructor(
         setCoreLink = { id -> lane.deliver(bridge.setGrinderLink(id)) },
         effectiveState = { effectiveState() },
         setCorePaused = { paused -> lane.deliver(bridge.setGrinderFollowPaused(paused)) },
+        applyBag = { target, now ->
+            lane.deliver(bridge.grinderApply(json.encodeToString(coffee.crema.core.GrinderApplyTarget.serializer(), target), now.toULong()))
+        },
+        undoApply = { now -> lane.deliver(bridge.grinderApplyUndo(now.toULong())) },
+        applyRecipe = { pick, now ->
+            lane.deliver(bridge.grinderPickRecipe(coreJson.encodeToString(coffee.crema.core.RecipeGrinderPick.serializer(), pick), now.toULong()))
+        },
+        setCoreRecipe = { id, model -> bridge.setBrewRecipe(id, model) },
+        coreLiveSettings = { bridge.grinderLiveSettings() },
         // The collar sets Brew's grind: the typed-grind path, persisted and mirrored.
         applyFollowGrind = { grind -> machine.execute(MachineCommand.SetGrind(grind)) },
     )
+
+    /** The milk thermometer (#853, alpha): its BLE manager, and the controller
+     *  that owns its lifecycle. */
+    private val thermometer = coffee.crema.ble.ThermometerBleManager(
+        transport = proxy.transport,
+        bridge = bridge,
+        recorder = bleRecorder,
+        onCoreOutput = lane::deliver,
+        onStatus = { line -> appendLog(line) },
+    )
+
+    /** Steam from milk weight (#848): the view, the calibration and its store. */
+    internal val steamMilk = SteamMilkController(
+        scope = viewModelScope,
+        lane = lane,
+        bridge = bridge,
+        store = steamCalibrationStore,
+        uiState = { _ui.value },
+        updateUi = { transform -> _ui.update(transform) },
+        log = { appendLog(it) },
+    )
+
+    /** Whether a milk probe may stop steam (#857). */
+    internal val milkStop = MilkStopController(
+        scope = viewModelScope,
+        lane = lane,
+        bridge = bridge,
+        store = milkStopStore,
+        uiState = { _ui.value },
+        updateUi = { transform -> _ui.update(transform) },
+        log = { appendLog(it) },
+        cue = { guided.playBrewCue("boundary") },
+    )
+
+    private val thermometerController: ThermometerController = ThermometerController(
+        scope = viewModelScope,
+        lane = lane,
+        manager = thermometer,
+        bleScanner = bleScanner,
+        transport = proxy.transport,
+        uiState = { _ui.value },
+        updateUi = { transform -> _ui.update(transform) },
+        appendLog = { appendLog(it) },
+        persistPrefs = { persistPrefs() },
+    )
+
+    init {
+        // The milk probe's view: what a hub sends its remotes. A remote shows
+        // the hub's instead.
+        lane.on<Event.MilkProbe> { e ->
+            if (_ui.value.mirror == null) _ui.update { it.copy(milkProbe = e.content.view) }
+        }
+        lane.on<Event.MilkLeadChanged> {
+            val document = bridge.milkLeadJson()
+            viewModelScope.launch {
+                runCatching { milkLeadStore.save(document) }
+                    .onFailure { appendLog("Milk thermometer lead save failed: ${it.message}") }
+            }
+        }
+        // A Bengle's own sample, for its wired milk probe (#853). A remote
+        // reads the hub's view, not the sample.
+        lane.on<Event.MmrValue> { e ->
+            if (e.content.register == MmrRegister.MachineModel && _ui.value.multiDevice.proxyRole != "secondary") {
+                ble.onMachineModel(e.content.value)
+            }
+        }
+    }
 
     /**
      * The device-connection controller (review #43) — DE1/scale connect and
@@ -1623,6 +2214,7 @@ class MainViewModel @JvmOverloads constructor(
         // Foreground, unlock, Bluetooth back on, presence: the grinder too.
         kickOthers = { trigger ->
             grinderController.kickReconnect(trigger)
+            thermometerController.kickReconnect(trigger)
             doseConnection.kick(trigger)
         },
         onDe1Ready = {
@@ -1647,7 +2239,8 @@ class MainViewModel @JvmOverloads constructor(
             }
             // The DE1 this link is to: a scheduled wake goes out only to the
             // one its alarm was armed for (B1-4 review 1).
-            ble.connectedAddress?.let { bridge.setDe1LinkId(it) }
+            // Another than the paired one ends what was asked of that one.
+            ble.connectedAddress?.let { if (bridge.setDe1LinkId(it)) window.onDe1Gone() }
             presence.linkIdleSleep(true)
             // Re-assert the stop targets on every (re)connect. The core now
             // carries them across `reset()` itself, so this is belt-and-braces
@@ -1655,6 +2248,9 @@ class MainViewModel @JvmOverloads constructor(
             // and an unarmed auto-stop if the core is ever rebuilt some other
             // way (geota/crema#56). Pure core state, no BLE.
             session.pushStopTargets()
+            steamMilk.onDe1Ready()
+            // A disconnect or another DE1 resets the core, milk stop and all.
+            milkStop.push()
             // "Keep connected in the background" sets up Android's "nearby"
             // association once — a few seconds in, once the machine state is
             // known (it only runs on an idle machine).
@@ -1669,6 +2265,9 @@ class MainViewModel @JvmOverloads constructor(
             firmwareCtl.setupDone = false
             session.sweepRunner.onDropped()
             presence.linkIdleSleep(false)
+            // A steam-timeout packet still queued was for this link (#847).
+            lane.de1LinkLost()
+            steamMilk.onDe1Dropped()
             // The last state the DE1 reported is history once the link is
             // gone. Until the next connect's StateInfo seed read lands, the
             // Brew hero must say "syncing", not replay "Idle" from before the
@@ -1748,9 +2347,11 @@ class MainViewModel @JvmOverloads constructor(
             bridge = bridge,
             deliver = { raw, guard -> lane.deliver(raw, beforeDe1Write = guard) },
             notificationAuthorized = { receipt -> notificationSleepAuthorized(receipt) },
+            latestState = { latestDe1State() },
             leg = bgConnection,
             keepAwake = { presence.idleActivity(coffee.crema.core.IdleActivity.Command) },
             preflight = { windowPreflight() },
+            de1Ready = { connection.state.value.de1 == De1BleManager.State.READY },
             endSession = { endWindowSession() },
             appendLog = { appendLog(it) },
         ),
@@ -1786,6 +2387,34 @@ class MainViewModel @JvmOverloads constructor(
     @androidx.annotation.VisibleForTesting
     internal lateinit var historyLoad: kotlinx.coroutines.Job
 
+    /** The home-screen widget's snapshots (#824), headless too. Declared above
+     *  the init block that loads the prefs, which start it: that load can
+     *  land before this constructor returns. */
+    private val widgetWriter by lazy {
+        coffee.crema.widget.WidgetSnapshotWriter(
+            context = getApplication(),
+            scope = viewModelScope,
+            changes = ui,
+            ready = { devicesHydrated },
+            shotsReady = { library.rowsReady },
+        ) {
+            val fw = firmware.ui.value
+            coffee.crema.widget.widgetSnapshotOf(
+                effectiveState(),
+                _live.value,
+                coffee.crema.widget.WidgetFacts(
+                    nowMs = System.currentTimeMillis(),
+                    elapsedMs = SystemClock.elapsedRealtime(),
+                    firmwareUpdate = fw.running || fw.holdsLink,
+                    canPower = noticeMachine() != null,
+                    asking = window.asking,
+                    warmupModel = bridge::warmupModelJson,
+                    shot = library::findShot,
+                ),
+            )
+        }
+    }
+
     // ── `init` blocks: every property is declared above this point (P3-2) ──
 
     init {
@@ -1802,6 +2431,8 @@ class MainViewModel @JvmOverloads constructor(
         afterFirstForeground { if (proxy.state.value.role != "normal") localNetwork.ask() }
         // Seed the recipe library from disk and keep the custom-method labels current.
         guided.load()
+        // MQTT starts once its settings and password load, if it is on (#827).
+        mqtt.start()
         // Temporary backup files a killed process left (#310 P2a).
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) { sweepBackupTemp(app.cacheDir, keepMs = 0) }
     }
@@ -1857,12 +2488,12 @@ class MainViewModel @JvmOverloads constructor(
                 keptAside = keptAside + KeptAsideNotices.drain()
                 val msg = KeptAsideNotices.message(keptAside)
                 appendLog(msg)
-                _ui.update { it.copy(keptAsideNotice = msg) }
+                _ui.update { it.copy(storedData = it.storedData.copy(keptAsideNotice = msg)) }
             }
         }
         // A store that couldn't be read refuses saves: the banner stays while it does.
         viewModelScope.launch {
-            Stores.refused.collect { refused -> _ui.update { it.copy(refusedStores = refused) } }
+            Stores.refused.collect { refused -> _ui.update { it.copy(storedData = it.storedData.copy(refusedStores = refused)) } }
         }
         // A save that came before its store loaded was refused: say so, once.
         viewModelScope.launch {
@@ -1882,6 +2513,64 @@ class MainViewModel @JvmOverloads constructor(
             ui.map { library.shotSelectionsOf(it) }
                 .distinctUntilChanged()
                 .collect { library.pushShotSelections(it) }
+        }
+        // Devices → Grinder "Apply bag and recipe settings to the grinder" goes to the
+        // core as it changes (and once at start): off, a bag pick writes
+        // nothing to the grinder (grind-by-weight GW3).
+        viewModelScope.launch {
+            _ui.state.map { it.grinderApplySettings }
+                .distinctUntilChanged()
+                .collect { on -> lane.deliver(bridge.setGrinderApplyEnabled(on)) }
+        }
+        // Brew's recipe and the active grinder's model (#861): a recipe's
+        // grinder settings go out only while both are the pick's.
+        viewModelScope.launch {
+            _ui.state.distinctUntilChangedBy { it.selectedRecipeId() to it.activeGrinderModel() }
+                .collect { grinderController.pushBrewRecipe(it) }
+        }
+        // Brew's recipe itself (#1216): its hand brew sets how much the dose
+        // scale takes. One not read yet says nothing.
+        viewModelScope.launch {
+            _ui.state.map { it.activeRecipeId to it.brewLibrary }
+                .distinctUntilChanged { a, b -> a.first == b.first && a.second === b.second }
+                .map { (id, _) -> id to id?.let(guided::recipeDocJson) }
+                .distinctUntilChanged()
+                .collect { (id, doc) ->
+                    if (id != null && doc == null) return@collect
+                    lane.route("Picked recipe") { bridge.setPickedRecipe(doc, SystemClock.elapsedRealtime().toULong()) }
+                }
+        }
+        // The stored containers (#670): the core recognises a vessel by them.
+        viewModelScope.launch {
+            _ui.state.map { it.containers }
+                .distinctUntilChanged { a, b -> a === b }
+                .collect {
+                    scaleController.pushContainers(it.withTombstones())
+                    // …and a hub's remotes pick from them (#677).
+                    if (_ui.value.multiDevice.proxyRole == "primary") proxy.pushConfig()
+                }
+        }
+        // A scale that's gone took its vessel with it, unreported (#670).
+        viewModelScope.launch {
+            _ui.state.map { it.scaleState to it.doseScale.link }
+                .distinctUntilChanged()
+                .collect { scaleController.syncVessels() }
+        }
+        // The hub's recipes, run and pick lock ride the snapshot (#859): a
+        // change to what its remotes show of them re-sends it. The core's
+        // fields stay equal while a step only runs.
+        viewModelScope.launch {
+            _ui.state
+                .filter { it.multiDevice.proxyRole == "primary" && it.runsRecipes }
+                .map { s -> listOf(s.recipeRun.view, s.brewLibrary.docRecipes, s.brewLibrary.brewRecipes, s.machineStateName, s.shotStarting, s.shotInProgress) }
+                .distinctUntilChanged()
+                .conflate()
+                .map {
+                    kotlinx.coroutines.delay(HUB_RECIPES_MIN_MS)
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { ownRecipeFields() }
+                }
+                .distinctUntilChanged()
+                .collect { proxy.pushConfig() }
         }
         // A hub's remotes hold no live copy of its stock or its bags: a change
         // to the active bag's weights, its name or its saved grind for the
@@ -1949,13 +2638,13 @@ class MainViewModel @JvmOverloads constructor(
      */
     fun freeUpSpace(plan: coffee.crema.history.FreeUpPlan, backup: coffee.crema.history.FreeUpBackup) {
         if (_ui.value.freeUpRunning) return
-        _ui.update { it.copy(freeUpRunning = true) }
+        _ui.update { it.copy(storedData = it.storedData.copy(freeUpRunning = true)) }
         viewModelScope.launch {
             try {
                 runFreeUp(plan, backup)
             } finally {
                 freeUpSaveReply = null
-                _ui.update { it.copy(freeUpRunning = false, freeUpSave = null) }
+                _ui.update { it.copy(storedData = it.storedData.copy(freeUpRunning = false, freeUpSave = null)) }
             }
         }
     }
@@ -1975,11 +2664,11 @@ class MainViewModel @JvmOverloads constructor(
             coffee.crema.history.FreeUpBackup.FILE -> {
                 val zip = library.buildFreeUpBackup() ?: return nothing("The backup didn't finish")
                 val reply = kotlinx.coroutines.CompletableDeferred<Uri?>().also { freeUpSaveReply = it }
-                _ui.update { it.copy(freeUpSave = library.backupFileName()) }
+                _ui.update { it.copy(storedData = it.storedData.copy(freeUpSave = library.backupFileName())) }
                 val uri = try {
                     reply.await()
                 } finally {
-                    _ui.update { it.copy(freeUpSave = null) }
+                    _ui.update { it.copy(storedData = it.storedData.copy(freeUpSave = null)) }
                 }
                 if (uri == null) {
                     coffee.crema.ui.releaseBackupFile(zip.file)
@@ -2029,7 +2718,7 @@ class MainViewModel @JvmOverloads constructor(
 
     /** The lost banner's choice: rebuild from the snapshot, recover the old copy, or start empty. */
     fun resolveLostHistory(choice: LibraryController.LostChoice) = viewModelScope.launch {
-        if (_ui.recipeLibraryBlocked) {
+        if (library.recipeWaits) {
             notifyUser("History recovery waits for the recipe capture")
             return@launch
         }
@@ -2056,7 +2745,7 @@ class MainViewModel @JvmOverloads constructor(
      *  rename fails too, the banner stays. */
     fun putStoreAside(store: RefusedStore) = viewModelScope.launch {
         storeReload.withLock {
-            if (_ui.recipeLibraryBlocked && store.file.name in setOf(LibraryStore.FILE_NAME, HistoryStore.FILE_NAME)) {
+            if (library.recipeWaits && store.file.name == HistoryStore.FILE_NAME) {
                 notifyUser("Store recovery waits for the recipe capture")
                 return@withLock
             }
@@ -2108,7 +2797,7 @@ class MainViewModel @JvmOverloads constructor(
 
     /** The kept-aside snackbar was dismissed or timed out. */
     fun consumeKeptAsideNotice() {
-        _ui.update { it.copy(keptAsideNotice = null) }
+        _ui.update { it.copy(storedData = it.storedData.copy(keptAsideNotice = null)) }
     }
 
     /** Share the kept-aside copies (the snackbar's "Share") through the system
@@ -2195,39 +2884,42 @@ class MainViewModel @JvmOverloads constructor(
                 }
                 _ui.update {
                     it.copy(
-                        peers = ps.peers,
-                        mirrorReconnecting = ps.mirrorReconnecting,
-                        mirrorViewOnly = ps.mirrorViewOnly,
-                        pendingPairing = ps.pendingPairing,
-                        pairingSecondsLeft = ps.pairingSecondsLeft,
-                        pairingLockedSecondsLeft = ps.pairingLockedSecondsLeft,
-                        // Relay v4: the pins are the paired devices (never persisted with the prefs).
-                        pairedDevices = ps.pairedRemotes.map { r -> PairedDevice(r.id, r.name, r.scope == "control", r.lastSeenMs) },
-                        remoteConnecting = ps.remoteConnecting,
-                        pairedHubs = ps.pairedHubs,
-                        relayPairing = ps.pairing,
-                        relayKeysUnavailable = ps.relayKeysUnavailable,
-                        relayKeysDamaged = ps.relayKeysDamaged,
-                        relayKeyResetNotice = ps.keyResetNotice,
-                        relayNeedsRepair = ps.needsRepair,
-                        relayUpgradeNotice = ps.upgradeNotice,
-                        remotes = ps.remotes,
+                        multiDevice = it.multiDevice.copy(
+                            peers = ps.peers,
+                            mirrorReconnecting = ps.mirrorReconnecting,
+                            mirrorViewOnly = ps.mirrorViewOnly,
+                            hubClockKnown = ps.hubClockKnown,
+                            pendingPairing = ps.pendingPairing,
+                            pairingSecondsLeft = ps.pairingSecondsLeft,
+                            pairingLockedSecondsLeft = ps.pairingLockedSecondsLeft,
+                            // Relay v4: the pins are the paired devices (never persisted with the prefs).
+                            pairedDevices = ps.pairedRemotes.map { r -> PairedDevice(r.id, r.name, r.scope == "control", r.lastSeenMs) },
+                            remoteConnecting = ps.remoteConnecting,
+                            pairedHubs = ps.pairedHubs,
+                            relayPairing = ps.pairing,
+                            relayKeysUnavailable = ps.relayKeysUnavailable,
+                            relayKeysDamaged = ps.relayKeysDamaged,
+                            relayKeyResetNotice = ps.keyResetNotice,
+                            relayNeedsRepair = ps.needsRepair,
+                            relayUpgradeNotice = ps.upgradeNotice,
+                            remotes = ps.remotes,
+                            // The Welcome names the hub before its first snapshot does.
+                            mirroringPrimaryName = ps.hubName.ifBlank { it.multiDevice.mirroringPrimaryName },
+                            remoteHubHasMachine = ps.hubHasMachine,
+                            refindGaveUp = ps.refindGaveUp,
+                            hubStoppedHosting = ps.hubStoppedHosting,
+                            hubHoldingMachine = if (ps.role == "normal") {
+                                ps.peers.firstOrNull { p -> p.isMirrorSource && p.id != proxy.instanceId }
+                            } else {
+                                null
+                            },
+                            pairedHubPinned = ps.pairedHubPinned,
+                        ),
                         // The link to the hub dropped: pending edits become
                         // unconfirmed (never resent) until it's back.
                         mirror = it.mirror?.let { m ->
                             if (ps.mirrorReconnecting && !m.reconnecting) m.reconnectingNow() else m
                         },
-                        // The Welcome names the hub before its first snapshot does.
-                        mirroringPrimaryName = ps.hubName.ifBlank { it.mirroringPrimaryName },
-                        remoteHubHasMachine = ps.hubHasMachine,
-                        refindGaveUp = ps.refindGaveUp,
-                        hubStoppedHosting = ps.hubStoppedHosting,
-                        hubHoldingMachine = if (ps.role == "normal") {
-                            ps.peers.firstOrNull { p -> p.isMirrorSource && p.id != proxy.instanceId }
-                        } else {
-                            null
-                        },
-                        pairedHubPinned = ps.pairedHubPinned,
                     )
                 }
             }
@@ -2253,7 +2945,7 @@ class MainViewModel @JvmOverloads constructor(
         viewModelScope.launch {
             doseConnection.state.collect { ds ->
                 _ui.update {
-                    it.copy(doseScale = it.doseScale.copy(link = ds.link, reconnecting = ds.reconnecting, rememberedAddress = ds.rememberedAddress, rememberedName = ds.rememberedName))
+                    it.copy(scales = it.scales.copy(doseScale = it.doseScale.copy(link = ds.link, reconnecting = ds.reconnecting, rememberedAddress = ds.rememberedAddress, rememberedName = ds.rememberedName)))
                 }
             }
         }
@@ -2284,6 +2976,7 @@ class MainViewModel @JvmOverloads constructor(
         viewModelScope.launch { scale.state.collect { coreTicker.onScaleState(it) } }
         // …and a grinder alone too: its first-reading and silence deadlines.
         viewModelScope.launch { grinder.state.collect { coreTicker.onGrinderState(it) } }
+        viewModelScope.launch { thermometer.state.collect { coreTicker.onThermometerState(it) } }
         // A hub sends its grinder block to its remotes when it changes, at
         // most twice a second (grinder-ble §6.2), on its own: a turning collar
         // doesn't re-send the snapshot and its custom profile. A remote's
@@ -2297,14 +2990,62 @@ class MainViewModel @JvmOverloads constructor(
                     kotlinx.coroutines.delay(GRINDER_SNAPSHOT_MIN_MS)
                 }
         }
-        // …and its dose follow (#667) when the hub's core says it moved, at
+        // …and its dose follow (#667) with the dose scale's live weight, at
         // most twice a second: a live dose weight doesn't re-send the snapshot.
         viewModelScope.launch {
-            ui.map { (it.doseFollow to doseScaleSnapshot(it)).takeIf { _ -> it.mirror == null } }
+            kotlinx.coroutines.flow.combine(ui, _live) { s, l -> (s.hubDoseFollow(l) to doseScaleSnapshot(s)).takeIf { s.mirror == null } }
                 .distinctUntilChanged()
                 .conflate()
                 .collect {
                     runCatching { proxy.pushDoseFollow() }
+                    kotlinx.coroutines.delay(GRINDER_SNAPSHOT_MIN_MS)
+                }
+        }
+        // …and the containers on its scales (#677): at once when what turns a
+        // reading into the net weight moved, so a remote's weight is never
+        // wrong for long, and at most twice a second when only the measures
+        // did. With the dose scale's, its live weight, which is net too.
+        viewModelScope.launch {
+            kotlinx.coroutines.flow.combine(ui, _live) { s, l -> if (s.multiDevice.proxyRole == "primary") s.vesselInputs(l) else null }
+                .distinctUntilChanged()
+                .conflate()
+                .map { runCatching { it?.snapshot() }.getOrNull() }
+                .flowOn(kotlinx.coroutines.Dispatchers.Default)
+                .sendVessels(GRINDER_SNAPSHOT_MIN_MS, SystemClock::elapsedRealtime) { withDose ->
+                    if (withDose) runCatching { proxy.pushDoseFollow() }
+                    runCatching { proxy.pushVessels() }
+                }
+        }
+        // Whether its DE1 starts from the app (#860): read once a link, so a
+        // snapshot sent before that gets a new one after it.
+        viewModelScope.launch {
+            _ui.state.map { it.startPolicy }
+                .distinctUntilChanged()
+                .collect { if (_ui.value.mirror == null) proxy.pushConfig() }
+        }
+        // A remote keeps its copy of each run the hub closes (#860).
+        viewModelScope.launch {
+            _ui.state.map { it.mirror?.snapshot?.lastRun }
+                .distinctUntilChanged()
+                .collect { last -> if (last != null) runCatching { library.keepMirrorRun(last) }.onFailure { appendLog("Mirror run failed: ${it.message}") } }
+        }
+        // …and its milk probe (#853), at the same pace.
+        viewModelScope.launch {
+            _ui.state.map { it.milkProbe.takeIf { _ -> it.mirror == null } }
+                .distinctUntilChanged()
+                .conflate()
+                .collect {
+                    runCatching { proxy.pushMilkProbe() }
+                    kotlinx.coroutines.delay(GRINDER_SNAPSHOT_MIN_MS)
+                }
+        }
+        // …and its steam from milk weight (#848), with the snapshot.
+        viewModelScope.launch {
+            _ui.state.map { s -> s.steamMilkSnapshot().takeIf { s.mirror == null } }
+                .distinctUntilChanged()
+                .conflate()
+                .collect {
+                    if (_ui.value.mirror == null) proxy.pushConfig()
                     kotlinx.coroutines.delay(GRINDER_SNAPSHOT_MIN_MS)
                 }
         }
@@ -2313,6 +3054,7 @@ class MainViewModel @JvmOverloads constructor(
                 .distinctUntilChanged().collect { if (_ui.value.mirror == null) proxy.pushConfig() }
         }
         grinderController.start()
+        thermometerController.start()
         viewModelScope.launch {
             var scaleWasReady = false
             connection.state.collect { cs ->
@@ -2323,16 +3065,21 @@ class MainViewModel @JvmOverloads constructor(
                     webhooks.fire("scaleConnected", coffee.crema.net.scaleConnectedPayload(_ui.value.scaleName ?: cs.rememberedScaleName))
                 }
                 scaleWasReady = scaleReady
+                if (cs.scale == ScaleBleManager.State.DISCONNECTED && _ui.value.scaleState != cs.scale) scaleController.clearReading()
                 _ui.update {
                     it.copy(
                         bleState = cs.de1,
-                        cupScale = it.cupScale.copy(state = cs.scale, reconnecting = cs.scaleReconnecting),
-                        de1BluetoothAddress = cs.de1Address,
+                        scales = it.scales.copy(
+                            cupScale = it.cupScale.copy(state = cs.scale, reconnecting = cs.scaleReconnecting),
+                            rememberedScaleAddress = cs.rememberedScaleAddress,
+                            rememberedScaleName = cs.rememberedScaleName,
+                        ),
+                        de1Device = it.de1Device.copy(
+                            de1BluetoothAddress = cs.de1Address,
+                            rememberedDe1Address = cs.rememberedDe1Address,
+                            de1Reconnecting = cs.de1Reconnecting,
+                        ),
                         bluetoothOn = cs.bluetoothOn,
-                        rememberedDe1Address = cs.rememberedDe1Address,
-                        rememberedScaleAddress = cs.rememberedScaleAddress,
-                        rememberedScaleName = cs.rememberedScaleName,
-                        de1Reconnecting = cs.de1Reconnecting,
                     )
                 }
                 // The background keep-alive is wanted whenever a DE1 connection
@@ -2404,6 +3151,13 @@ class MainViewModel @JvmOverloads constructor(
                 if (!coffee.crema.saver.SaverFolder(app).cleanupAtLoad()) {
                     notifyUser("Couldn't clear temporary screensaver photos; cleanup will be retried")
                 }
+                // The steam calibration (#848) before the settings, whose load
+                // starts the DE1's connect.
+                runCatching { steamMilk.seed() }
+                    .onFailure { appendLog("Steam calibration load failed: ${it.message}") }
+                // And whether a milk probe may stop steam (#857), the same way.
+                runCatching { milkStop.seed() }
+                    .onFailure { appendLog("Milk probe answer load failed: ${it.message}") }
                 library.loadLibrary()
                 loadPrefs()
                 // Grinder records and bag grinds (#488): once the library and the
@@ -2421,6 +3175,9 @@ class MainViewModel @JvmOverloads constructor(
                 // The learned warm-ups (#671); an unparsable blob loads empty.
                 runCatching { warmupModelStore.load().let { bridge.loadWarmupModelJson(it) } }
                     .onFailure { appendLog("Warm-up model seed failed: ${it.message}") }
+                // The thermometers' learned leads (#853), the same way.
+                runCatching { milkLeadStore.load().let { bridge.loadMilkLeadJson(it) } }
+                    .onFailure { appendLog("Milk thermometer lead load failed: ${it.message}") }
                 library.loadProfileMeta()
                 library.loadCustomProfiles()
                 // Seed the core's stop targets from the profile just restored.
@@ -2439,7 +3196,7 @@ class MainViewModel @JvmOverloads constructor(
                 }
                 // A restore a kill left part-way says so; one that finished runs its deletes.
                 restoreEngine.checkAtBoot()?.let { name ->
-                    _ui.update { it.copy(interruptedRestore = name) }
+                    _ui.update { it.copy(storedData = it.storedData.copy(interruptedRestore = name)) }
                     notifyUser("Your last restore from $name didn't finish. Run it again to complete it.")
                 }
                 // A local recipe capture a kill left in its journal or inbox is
@@ -2526,20 +3283,36 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     /**
-     * A profile picked in Brew's picker (brew-modes §2): the only profile
-     * change that leaves Manual. Once the profile took (on a remote, once the
-     * hub took it), the core's pick clears the recipe; a refusal leaves Manual
-     * as it was. Every other profile change (a bag's linked profile, the
-     * Profiles page, Quick Controls, a peer) only updates the stored profile
+     * A profile picked in Brew's picker (brew-modes §2): with a peer's pick
+     * (X69), the only profile change that leaves Manual. Once the profile
+     * took (on a remote, once the hub took it), the core's pick clears the
+     * recipe; a refusal leaves Manual as it was. Every other profile change (a
+     * bag's linked profile, the Profiles page, Quick Controls) only updates
+     * the stored profile
      * and leaves Manual on, as web does (#531) and as follow_hub_profile does.
      */
-    fun pickProfile(id: String) = setActiveProfile(id) { outcome ->
-        if (outcome !is CommandOutcome.Refused) leaveManualFor(id)
+    fun pickProfile(id: String) {
+        val make = { setActiveProfile(id) { outcome -> if (outcome !is CommandOutcome.Refused) leaveManualFor(id) } }
+        if (recipePicks.decides) pickProfileAs(coffee.crema.core.PickTarget.Profile, id, coffee.crema.core.PickOrigin.Picker, make) else make()
     }
+
+    private fun pickProfileAs(target: coffee.crema.core.PickTarget, id: String, origin: coffee.crema.core.PickOrigin, make: () -> Unit): Boolean =
+        recipePicks.pick(profileRequest(target, id, origin), profileName(id), make)
+
+    private fun profileRequest(target: coffee.crema.core.PickTarget, id: String, origin: coffee.crema.core.PickOrigin) =
+        coffee.crema.core.PickRequest(target = target, id = id, origin = origin)
+
+    private fun profileName(id: String): String = _ui.value.profiles.firstOrNull { it.id == id }?.name.orEmpty()
 
     /** A profile pick took: store the core's pick, which clears the recipe. */
     private fun leaveManualFor(profileId: String) {
         val st = _ui.value
+        // On a remote the hub's recipe leaves Brew; this device's own waits
+        // for it to be unpaired (O1).
+        if (st.mirror != null) {
+            _ui.update { it.copy(mirror = it.mirror?.copy(pickedRecipe = null)) }
+            return
+        }
         if (st.activeRecipeId == null) return
         // A guided brew keeps its recipe (§4: no row changes during one): a
         // profile that changes under it (a linked bag, a Quick Save copy, a
@@ -2554,25 +3327,134 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     /**
-     * Pick recipe [id] in Brew's picker (brew-modes §2): Brew turns to Manual.
-     * Local on every device (recipes are per device, §5), so nothing is
-     * relayed; the profile stays for Espresso. Refused while the lock (§4)
-     * covers recipe rows: a guided brew runs here.
+     * The core's own selection (`StoreSelection`, recipes-unified §3.6): the
+     * profile of a recipe's prepared Shot step, and the recipe. Only the keys
+     * are stored, as web's `adoptStored` does: the core has the profile. One
+     * no longer in the library shows as no profile, never as the one before
+     * it, which the DE1 doesn't hold. False, with nothing stored, when that
+     * recipe has ended since: a pick made meanwhile stands.
      */
-    fun pickRecipe(id: String) {
+    private fun adoptStored(stored: coffee.crema.core.StoredBrewSelection): Boolean {
+        val profileId = stored.activeProfileId?.takeUnless(library::profileGone)
+        recipeRun.refresh()
+        val run = _ui.value.recipeRun
+        if (!run.armedOrLive || run.view?.recipeId != stored.activeRecipeId) return false
+        _ui.update { st ->
+            val at = if (st.activeProfileId == profileId) st else st.withActiveProfileId(profileId)
+            at.copy(brewLibrary = at.brewLibrary.copy(activeRecipeId = stored.activeRecipeId))
+        }
+        persistPrefs()
+        return true
+    }
+
+    /** No recipe on Brew: Espresso, the profile as it is. */
+    private fun clearRecipe() {
+        _ui.update { it.copy(brewLibrary = it.brewLibrary.copy(activeRecipeId = null)) }
+        persistPrefs()
+    }
+
+    /**
+     * Pick recipe [id] in Brew's picker (brew-modes §2): Brew turns to Manual.
+     * Local to this device, except on a remote, which picks the hub's recipes
+     * ([pickHubRecipe]); the profile stays for Espresso. On the recipe boot
+     * the core's gate decides ([RecipePicks]), and a recipe only its runner
+     * brews (a machine step, a tea) is picked too. On the facade it is refused
+     * while the lock (§4) covers recipe rows. Whether it was picked.
+     */
+    fun pickRecipe(id: String, origin: coffee.crema.core.PickOrigin? = coffee.crema.core.PickOrigin.Picker): Boolean {
         val st = _ui.value
-        val recipe = st.builtinRecipes.firstOrNull { it.id == id }
-            ?: st.brewRecipes.firstOrNull { it.id == id && it.deletedAt == null }
-            ?: return
-        effectiveState().brewPickLock()?.takeIf { it.recipesLocked }?.let { notifyUser(it.note); return }
+        if (st.mirror != null) return pickHubRecipe(id)
+        val recipe = guidedRecipe(id)
+        val doc = st.runnableDocRecipes().firstOrNull { it.id == id }
+        if (recipe == null && doc == null) return false
+        // A person's pick also sets the grinder; a select-only one (origin null) doesn't.
+        val make = {
+            selectRecipe(id, recipe)
+            origin?.let { grinderController.applyRecipeSettings(id, guided.recipeDocJson(id), it) }
+        }
+        if (recipePicks.decides) {
+            return recipePicks.pick(recipeRequest(id, origin ?: coffee.crema.core.PickOrigin.Picker), recipe?.name ?: doc?.name.orEmpty()) { make() }
+        }
+        effectiveState().brewPickLock()?.takeIf { it.recipesLocked }?.let { notifyUser(it.note); return false }
+        make()
+        return true
+    }
+
+    /** Recipe [id] as the guided engine brews it, or null when it can't. */
+    private fun guidedRecipe(id: String): coffee.crema.core.BrewRecipe? = _ui.value.let { st ->
+        st.builtinRecipes.firstOrNull { it.id == id } ?: st.brewRecipes.firstOrNull { it.id == id && it.deletedAt == null }
+    }
+
+    /**
+     * Pick the hub's recipe [id] on this remote (#859): the hub checks it,
+     * arms it and says why not. Brew shows it once the hub took it. Whether
+     * it was sent.
+     */
+    private fun pickHubRecipe(id: String): Boolean {
+        effectiveState().brewPickLock()?.let { notifyUser(it.note); return false }
+        machine.execute(MachineCommand.SetActiveRecipe(id)) { outcome ->
+            if (outcome is CommandOutcome.Accepted) _ui.update { it.copy(mirror = it.mirror?.copy(pickedRecipe = id)) }
+        }
+        return true
+    }
+
+    /** This hub's recipe fields for its remotes, or null when it runs no recipes. */
+    private fun ownRecipeFields(): kotlinx.serialization.json.JsonObject? {
+        if (!_ui.value.runsRecipes) return null
+        return runCatching { hubRecipeFields(guided.recipes.libraryRows, bridge::recipeRelayFieldsJson) }
+            .getOrElse { appendLog("Recipes for remotes failed: ${it.message}"); null }
+    }
+
+    /** [remote]'s pick of this hub's recipe [id] ([MachineActions.applyRecipePick]). */
+    private fun pickRecipeFor(id: String, remote: String): RecipePick {
+        val hub = deviceLabel()
+        if (!_ui.value.runsRecipes) return RecipePick.refused("$hub can’t take a recipe from a remote")
+        hubPickRefusal(
+            id, remote, hub, guided.recipes.libraryRows,
+            pick = bridge::relayRecipePickJson,
+        )?.let { return RecipePick.refused(it) }
+        return askedByRemote { tell ->
+            // Never by the cup on the scale: whoever picked isn't at it.
+            recipeRun.arm(id, startOnPour = false, tell = tell).also { armed ->
+                if (armed) {
+                    selectRecipe(id, _ui.value.brewRecipes.firstOrNull { it.id == id && it.deletedAt == null })
+                    // A remote is the hub's remote control: its pick sets this grinder.
+                    grinderController.applyRecipeSettings(id, guided.recipeDocJson(id), coffee.crema.core.PickOrigin.Relay(remote))
+                }
+            }
+        }
+    }
+
+    /** A remote's tap on this hub's run ([MachineActions.applyRecipeTap]). */
+    private fun tapRecipeFor(tap: MachineCommand.Control): RecipePick {
+        val wire = coffee.crema.machine.MachineCommandCodec.encode(tap)
+        if (wire == null || !_ui.value.runsRecipes) return RecipePick.refused("${deviceLabel()} can’t take a recipe from a remote")
+        return askedByRemote(said = relayedTapSaid(tap, _ui.value.recipeRun.view)) { tell ->
+            recipeRun.relayedTap(wire.method, wire.args, tell)
+        }
+    }
+
+    /** Ask the recipe route what a remote asked ([ask]: whether it was done); its answer is the core's. */
+    private fun askedByRemote(said: String? = null, ask: suspend (tell: (String) -> Unit) -> Boolean): RecipePick {
+        val answer = viewModelScope.async {
+            var why: String? = null
+            if (ask { why = it }) CommandOutcome.Accepted else CommandOutcome.Refused(why ?: HUB_RECIPE_BUSY)
+        }
+        return RecipePick(answer, said)
+    }
+
+    /** Make [id] Brew's recipe; [recipe] is it as the guided engine brews it, when it can. */
+    private fun selectRecipe(id: String, recipe: coffee.crema.core.BrewRecipe?) {
         val stored = BrewSelectionRules.pick(
-            st.storedBrewSelection(),
+            _ui.value.storedBrewSelection(),
             coffee.crema.core.BrewSelection(coffee.crema.core.BrewSelectionKind.Recipe, id),
         )
         _ui.update { it.copy(brewLibrary = it.brewLibrary.copy(activeRecipeId = stored.activeRecipeId)) }
         // The guided engine brews the setup's recipe; recents follow the pick.
-        guided.selectGuidedRecipe(recipe)
-        guided.setDefaultBrewRecipe(recipe)
+        if (recipe != null) {
+            guided.selectGuidedRecipe(recipe)
+            guided.setDefaultBrewRecipe(recipe)
+        }
         persistPrefs()
     }
 
@@ -2582,12 +3464,15 @@ class MainViewModel @JvmOverloads constructor(
     /** Toggle a profile's Favorites star (custom JSON patch / pinned-ids set). */
     fun togglePinProfile(id: String) = library.togglePinProfile(id)
 
-    /** Quick Controls' Save: each changed part to its owner ([LibraryController.quickSave]). */
-    /** Quick Controls' Save: here, or on a remote sent to the hub, which saves to its own bag and profile (#488, review F8). */
-    fun quickSave(copyName: String? = null, asNew: Boolean = false) = machine.execute(MachineCommand.QuickSave(copyName, asNew))
+    /** Quick Controls' Save, each changed part to its owner ([LibraryController.quickSave]): here, or on a remote
+     *  sent to the hub, which saves to its own bag, recipe and profile (#488, review F8). [toProfile]: "Save to profile instead…". */
+    fun quickSave(copyName: String? = null, asNew: Boolean = false, toProfile: Boolean = copyName != null) =
+        machine.execute(MachineCommand.QuickSave(copyName, asNew, toProfile))
 
     /** Undo the in-place Quick Controls Save [seq]. */
-    fun undoQuickSave(seq: Long) = library.undoQuickSave(seq)
+    fun undoQuickSave(seq: Long) {
+        viewModelScope.launch { library.undoQuickSave(seq) }
+    }
 
     // ── Grinders and bag grinds (#488) ────────────────────────────────────────
 
@@ -2667,6 +3552,10 @@ class MainViewModel @JvmOverloads constructor(
      * `profile_load_verdict`). True when the load went ahead.
      */
     fun loadProfile(id: String): Boolean {
+        // On the recipe boot the core's gate decides, and a load ends a run between steps (§3.4).
+        if (recipePicks.decides) {
+            return pickProfileAs(coffee.crema.core.PickTarget.LibraryLoad, id, coffee.crema.core.PickOrigin.ProfilesLoad) { setActiveProfile(id) }
+        }
         val verdict = effectiveState().profileLoadVerdict()
         if (!verdict.load) {
             verdict.message?.let { notifyUser(it) }
@@ -3052,14 +3941,16 @@ class MainViewModel @JvmOverloads constructor(
         val (title, message) = coffee.crema.restore.confirmText(pending.plan)
         _ui.update {
             it.copy(
-                restoreReport = RestoreReportUi(
-                    title = title,
-                    message = listOfNotNull(lead, message, "Screensaver photos and folders are not part of backups; choose them again on another device.").joinToString(" "),
-                    confirm = pending.plan.confirm,
-                    bringBack = pending.deletedHere,
-                    reviving = pending.revive,
-                    offerBackUpFirst = pending.kind == coffee.crema.restore.RestoreKind.REPLACE,
-                    backingUp = backingUp,
+                storedData = it.storedData.copy(
+                    restoreReport = RestoreReportUi(
+                        title = title,
+                        message = listOfNotNull(lead, message, "Screensaver photos and folders are not part of backups; choose them again on another device.").joinToString(" "),
+                        confirm = pending.plan.confirm,
+                        bringBack = pending.deletedHere,
+                        reviving = pending.revive,
+                        offerBackUpFirst = pending.kind == coffee.crema.restore.RestoreKind.REPLACE,
+                        backingUp = backingUp,
+                    ),
                 ),
             )
         }
@@ -3080,7 +3971,7 @@ class MainViewModel @JvmOverloads constructor(
                 return
             }
         }
-        _ui.update { it.copy(restoreReport = null) }
+        _ui.update { it.copy(storedData = it.storedData.copy(restoreReport = null)) }
         viewModelScope.launch { runPending(pending) }
     }
 
@@ -3107,7 +3998,7 @@ class MainViewModel @JvmOverloads constructor(
     private fun backUpThen(toDrive: Boolean, replace: Boolean) {
         val pending = pendingRestore ?: return
         if (_ui.value.restoreReport?.backingUp != false) return
-        _ui.update { it.copy(restoreReport = it.restoreReport?.copy(backingUp = true)) }
+        _ui.update { it.copy(storedData = it.storedData.copy(restoreReport = it.restoreReport?.copy(backingUp = true))) }
         viewModelScope.launch {
             val (saved, line) = try {
                 backUpBeforeRestore(toDrive) { pendingRestore === pending && _ui.value.restoreReport != null }
@@ -3118,7 +4009,7 @@ class MainViewModel @JvmOverloads constructor(
                 false to "The backup failed, so nothing was saved."
             } finally {
                 restoreSaveReply = null
-                _ui.update { it.copy(restoreSave = null) }
+                _ui.update { it.copy(storedData = it.storedData.copy(restoreSave = null)) }
             }
             // Only the report still open says it; one dismissed or replaced has had its notices.
             if (pendingRestore !== pending || _ui.value.restoreReport == null) return@launch
@@ -3157,11 +4048,11 @@ class MainViewModel @JvmOverloads constructor(
         }
         restoreSavePickerFailed = false
         val reply = kotlinx.coroutines.CompletableDeferred<Uri?>().also { restoreSaveReply = it }
-        _ui.update { it.copy(restoreSave = library.backupFileName()) }
+        _ui.update { it.copy(storedData = it.storedData.copy(restoreSave = library.backupFileName())) }
         val uri = try {
             reply.await()
         } finally {
-            _ui.update { it.copy(restoreSave = null) }
+            _ui.update { it.copy(storedData = it.storedData.copy(restoreSave = null)) }
         }
         if (uri == null) {
             coffee.crema.ui.releaseBackupFile(zip.file)
@@ -3200,17 +4091,17 @@ class MainViewModel @JvmOverloads constructor(
 
     /** The interrupted-restore notice's Dismiss: its marker finishes, so its deletes still run. */
     fun dismissInterruptedRestore() {
-        _ui.update { it.copy(interruptedRestore = null) }
+        _ui.update { it.copy(storedData = it.storedData.copy(interruptedRestore = null)) }
         viewModelScope.launch { restoreEngine.dismissLeftover() }
     }
 
     /** The notice's Later: hidden until the next launch, the marker kept. */
-    fun laterInterruptedRestore() = _ui.update { it.copy(interruptedRestore = null) }
+    fun laterInterruptedRestore() = _ui.update { it.copy(storedData = it.storedData.copy(interruptedRestore = null)) }
 
     /** The report was dismissed: nothing runs. */
     fun dismissRestore() {
         pendingRestore = null
-        _ui.update { it.copy(restoreReport = null) }
+        _ui.update { it.copy(storedData = it.storedData.copy(restoreReport = null)) }
     }
 
     /**
@@ -3264,10 +4155,6 @@ class MainViewModel @JvmOverloads constructor(
     @Volatile internal var restoreDeletesOwed: Job? = null
 
     private suspend fun runPendingHeld(pending: PendingRestore) {
-        if (_ui.recipeLibraryBlocked) {
-            notifyUser("Restore is unavailable until the recipe capture is recovered")
-            return
-        }
         // A plan that changed since the records were read may name other shots.
         val want = coffee.crema.restore.RestoreRecords.shotsTheRunWrites(pending.plan)
         if (want != pending.recordShots) {
@@ -3371,13 +4258,13 @@ class MainViewModel @JvmOverloads constructor(
      * its remote copy back (web parity); [alsoOnVisualizer] deletes that copy too,
      * retried on each sync until it lands. A shot never uploaded just goes.
      * The returned job completes once the local delete is on disk (null: no
-     * such shot).
+     * such shot). The tombstone goes once the local delete can go ahead (its
+     * deleted-shots entry is saved), before the row leaves: a delete that
+     * failed locally removes nothing on Visualizer (#1082 review).
      */
     fun deleteShot(id: String, alsoOnVisualizer: Boolean = false): kotlinx.coroutines.Job? {
         val shot = library.findShot(id) ?: return null
-        val written = library.deleteShot(id)
-        visualizer.tombstoneDeleted(shot, deleteRemote = alsoOnVisualizer)
-        return written
+        return library.deleteShot(id) { visualizer.tombstoneDeleted(shot, deleteRemote = alsoOnVisualizer) }
     }
 
     /** Every history row, newest first: the store's (#310 A3b). Over every row: read it off the main thread. */
@@ -3621,8 +4508,8 @@ class MainViewModel @JvmOverloads constructor(
         return result
     }
 
-    /** Drop every pending edit. */
-    fun discardShotEdits() = shotEdits.discard()
+    /** Drop [id]'s pending edits. */
+    fun discardShotEdits(id: String) = shotEdits.discard(id)
 
     // ── Brew Log (issue #10) ─────────────────────────────────────────
     /** Record a manual brew / guided-session result; debits the bag. */
@@ -3687,10 +4574,14 @@ class MainViewModel @JvmOverloads constructor(
         val shot = library.findShot(id) ?: return
         val stamp = java.text.SimpleDateFormat("MMM d", java.util.Locale.getDefault())
             .format(java.util.Date(shot.completedAtMs))
-        val plan = dialInPlan(shot.dialInShot(stamp), st.dialInContext())
-        applyDialInPlan(plan, object : DialInSteps {
-            override fun activateBean(id: String) { setActiveBean(id) }
-            override fun activateGrinder(id: String) { setActiveGrinder(id) }
+        // On the recipe boot the core's gate decides instead of the lock.
+        val gated = recipePicks.decides
+        val context = if (gated) st.dialInContext(coffee.crema.core.BrewPickLockInput(shotRunning = false, guidedBrewRunning = false)) else st.dialInContext()
+        val plan = dialInPlan(shot.dialInShot(stamp), context)
+        val steps = object : DialInSteps {
+            // Parts of the plan's one pick: the gate isn't asked again for each.
+            override fun activateBean(id: String) { selectBean(id) }
+            override fun activateGrinder(id: String) { selectGrinder(id, grinderName(id)) }
             override fun loadProfile(id: String) { setActiveProfile(id) }
             // A remote relays the grind as text too ("2.1.3").
             override fun setGrind(grind: String) {
@@ -3715,7 +4606,18 @@ class MainViewModel @JvmOverloads constructor(
                 overrides.preinf?.let { setCupValue(coffee.crema.core.CupField.Preinf, it.toDouble()) }
             }
             override fun notify(message: String) { notifyUser(message) }
-        })
+        }
+        if (!gated || !plan.apply) return applyDialInPlan(plan, steps)
+        // One pick for the whole plan, before any part of it: refused, nothing changes.
+        val profile = plan.profileId
+        val bag = plan.beanId
+        val origin = coffee.crema.core.PickOrigin.MakeAgain
+        val request = when {
+            profile != null -> profileRequest(coffee.crema.core.PickTarget.Profile, profile, origin)
+            bag != null -> bagRequest(bag, origin)
+            else -> coffee.crema.core.PickRequest(target = coffee.crema.core.PickTarget.Grinder, id = plan.grinderId.orEmpty(), origin = origin)
+        }
+        recipePicks.pick(request, profile?.let(::profileName).orEmpty()) { applyDialInPlan(plan, steps) }
     }
 
     /** Apply a Quick-Controls brew override (dose/yield/brew-temp). Transient —
@@ -3917,11 +4819,55 @@ class MainViewModel @JvmOverloads constructor(
      *  waits for the press. */
     fun steam() = machine.execute(MachineCommand.StartSteam)
 
+    /** The calibration sheet's button: Brew's Steam chip and Stop, only while
+     *  [button] is still what it does. A shot may have begun since it was drawn. */
+    fun tapSheetSteam(button: SheetSteam) {
+        val now = effectiveState()
+        if (now.sheetSteam() != button) return
+        if (button != SheetSteam.Steam) stopShot() else if (now.sheetSteamReady()) steam()
+    }
+
+    /** Start steam in a recipe's Top up: Brew's Steam, only on a DE1 at rest.
+     *  Hot water or a shot may have begun since it was drawn, and steam ends either. */
+    fun tapRecipeTopUpSteam() {
+        if (effectiveState().steamAtRest()) steam()
+    }
+
     /** Start hot water (see [steam]). */
     fun hotWater() = machine.execute(MachineCommand.StartHotWater)
 
     /** Start a group-head flush / rinse (see [steam]). */
     fun flush() = machine.execute(MachineCommand.StartFlush)
+
+    /**
+     * Brew's Steam, Hot water or Flush button (X60): it does what it showed
+     * when it was touched, [showedStop] for its run's Stop. The core's
+     * `mode_tap` decides: a Stop always goes at once, and a start does
+     * nothing for a second after a run ends. [mode] is the button's run.
+     */
+    fun modeTap(mode: coffee.crema.core.MachineState, showedStop: Boolean) {
+        val since = _ui.value.runEndedAtMs?.let { (android.os.SystemClock.elapsedRealtime() - it).toDouble() }
+        val input = coffee.crema.core.ModeTapInput(showedStop = showedStop, sinceRunEndMs = since)
+        val tap = runCatching {
+            json.decodeFromString(
+                coffee.crema.core.ModeTap.serializer(),
+                coffee.crema.core.modeTapJson(json.encodeToString(coffee.crema.core.ModeTapInput.serializer(), input)),
+            )
+        }.getOrElse {
+            appendLog("Brew button: the core's answer failed (${it.message})")
+            if (showedStop) coffee.crema.core.ModeTap.Stop else coffee.crema.core.ModeTap.Nothing
+        }
+        when (tap) {
+            coffee.crema.core.ModeTap.Stop -> stopShot()
+            coffee.crema.core.ModeTap.Start -> when (mode) {
+                coffee.crema.core.MachineState.Steam -> steam()
+                coffee.crema.core.MachineState.HotWater -> hotWater()
+                coffee.crema.core.MachineState.HotWaterRinse -> flush()
+                else -> Unit
+            }
+            coffee.crema.core.ModeTap.Nothing -> appendLog("Brew ${mode.string}: not started, a run ended under a second ago")
+        }
+    }
 
     /** The "Try again" on a steam / hot water / flush that never began (#653):
      *  ask for the same flow again, through the same gate. */
@@ -3967,6 +4913,31 @@ class MainViewModel @JvmOverloads constructor(
         machine.execute(MachineCommand.StartShot)
     }
 
+    /**
+     * Brew's Coffee button (#1299): it does what it [showed] when it was
+     * touched. The core's `coffee_tap` decides: a sleeping DE1 is only woken,
+     * so no start check (a missing scale, say) gets in the way.
+     */
+    fun coffeeTap(showed: coffee.crema.core.CoffeeButton) {
+        val asleep = _ui.value.machineStateName == coffee.crema.core.MachineState.Sleep
+        val input = coffee.crema.core.CoffeeTapInput(showed = showed, asleep = asleep)
+        val tap = runCatching {
+            json.decodeFromString(
+                coffee.crema.core.CoffeeTap.serializer(),
+                coffee.crema.core.coffeeTapJson(json.encodeToString(coffee.crema.core.CoffeeTapInput.serializer(), input)),
+            )
+        }.getOrElse {
+            appendLog("Coffee button: the core's answer failed (${it.message})")
+            if (showed == coffee.crema.core.CoffeeButton.Stop) coffee.crema.core.CoffeeTap.Stop else coffee.crema.core.CoffeeTap.Nothing
+        }
+        when (tap) {
+            coffee.crema.core.CoffeeTap.Stop -> stopShot()
+            coffee.crema.core.CoffeeTap.Wake -> wake()
+            coffee.crema.core.CoffeeTap.Start -> startShot()
+            coffee.crema.core.CoffeeTap.Nothing -> appendLog("Coffee button: the DE1 is already awake")
+        }
+    }
+
     /** The ✕ on Brew's "Can't start shot" card. */
     fun dismissShotStartError() = _ui.update { it.copy(shotStartError = null, shotStartConnect = false) }
 
@@ -4001,7 +4972,7 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
-    /** The answer to [requestDisconnect]'s question, [coffee.crema.ui.DISCONNECT_WHILE_POURING_TEXT]. */
+    /** The answer to [requestDisconnect]'s question, [coffee.crema.core.ConfirmQuestion.DisconnectWhilePouring]. */
     fun answerDisconnect(disconnect: Boolean) {
         _ui.update { it.copy(disconnectConfirm = false) }
         val forgetting = forgetAfterDisconnect
@@ -4111,8 +5082,8 @@ class MainViewModel @JvmOverloads constructor(
         dismissUpgradeBanner = ::dismissUpgradeNotice,
     )
 
-    /** Wake a sleeping DE1 (the request also stops anything running, so a
-     *  mirror sends it only while it shows the machine asleep). */
+    /** Wake a sleeping DE1: every Wake control, the screensaver and the scale
+     *  button's pill. It never stops anything (#1301). */
     fun wake() = machine.execute(MachineCommand.Wake)
 
     /** Put the DE1 to sleep. Marked here too, for a mirror's own screensaver. */
@@ -4128,9 +5099,15 @@ class MainViewModel @JvmOverloads constructor(
     /** Stop a running shot (return to idle). */
     fun stopShot() = machine.execute(MachineCommand.Stop)
 
+    /** Stop or Purge in a recipe's foot: Brew's Stop, only while [button] is
+     *  still what it does. The flow may have changed since it was drawn. */
+    internal fun tapRecipeStop(button: coffee.crema.ui.brewlog.RunFoot) {
+        if (effectiveState().brewStop() == button) stopShot()
+    }
+
     /** Smart-charging mode for the DE1's USB port. Persisted; the next minute's check applies it. */
     fun setUsbChargingMode(mode: String) {
-        _ui.update { it.copy(usbChargingMode = mode) }
+        _ui.update { it.copy(machineSettings = it.machineSettings.copy(usbChargingMode = mode)) }
         persistPrefs()
         session.usbChargerTick()
     }
@@ -4160,7 +5137,7 @@ class MainViewModel @JvmOverloads constructor(
     /** Daily automatic release check toggle. Turning it on runs a check right
      *  away if one is due. */
     fun setAutoUpdateCheck(on: Boolean) {
-        _ui.update { it.copy(autoUpdateCheck = on) }
+        _ui.update { it.copy(deviceSettings = it.deviceSettings.copy(autoUpdateCheck = on)) }
         persistPrefs()
         if (on) maybeAutoUpdateCheck()
     }
@@ -4175,7 +5152,7 @@ class MainViewModel @JvmOverloads constructor(
         val now = System.currentTimeMillis()
         val last = s.lastUpdateCheckAtMs
         if (last != null && now - last < AUTO_UPDATE_CHECK_INTERVAL_MS) return
-        _ui.update { it.copy(lastUpdateCheckAtMs = now) }
+        _ui.update { it.copy(deviceSettings = it.deviceSettings.copy(lastUpdateCheckAtMs = now)) }
         persistPrefs()
         viewModelScope.launch {
             val info = coffee.crema.update.checkForUpdates(json)
@@ -4193,7 +5170,7 @@ class MainViewModel @JvmOverloads constructor(
                 candidate != _ui.value.lastSeenLatestVersion
             ) {
                 notifyUser("Update available — Crema $candidate (you’re on $current)")
-                _ui.update { it.copy(lastSeenLatestVersion = candidate) }
+                _ui.update { it.copy(deviceSettings = it.deviceSettings.copy(lastSeenLatestVersion = candidate)) }
                 persistPrefs()
             }
         }
@@ -4313,6 +5290,9 @@ class MainViewModel @JvmOverloads constructor(
      */
     fun setStopOnWeight(enabled: Boolean) = machine.execute(MachineCommand.SetStopOnWeight(enabled))
 
+    /** Quick Controls' yield dot: this profile's weight target on or off, the setting unchanged. */
+    fun setYieldTarget(on: Boolean) = session.setYieldTarget(on)
+
     /**
      * Opt into the profile's max-volume stop racing stop-at-weight while a
      * scale is connected (Settings → Shot behaviour). Off (default) = volume
@@ -4322,7 +5302,7 @@ class MainViewModel @JvmOverloads constructor(
      */
     fun setVolumeStopWithScale(on: Boolean) {
         editOwnSetting(Setting.VOLUME_STOP_WITH_SCALE) {
-            _ui.update { it.copy(volumeStopWithScale = on) }
+            _ui.update { it.copy(machineSettings = it.machineSettings.copy(volumeStopWithScale = on)) }
             runCatching { bridge.setVolumeStopWithScale(on) }.onFailure {
                 appendLog("Set volume-stop-with-scale failed: ${it.message}")
             }
@@ -4337,12 +5317,26 @@ class MainViewModel @JvmOverloads constructor(
      */
     fun setFlowEstimateStop(on: Boolean) {
         editOwnSetting(Setting.FLOW_ESTIMATE_STOP) {
-            _ui.update { it.copy(flowEstimateStop = on) }
+            _ui.update { it.copy(machineSettings = it.machineSettings.copy(flowEstimateStop = on)) }
             runCatching { bridge.setFlowEstimateStop(on) }.onFailure {
                 appendLog("Set flow-estimate stop failed: ${it.message}")
             }
             persistPrefs()
         }
+    }
+
+    /** "Steam from milk weight" (#848): the core follows it ([steamMilk]). */
+    fun setSteamFromMilk(on: Boolean) = editOwnSetting(Setting.STEAM_FROM_MILK) {
+        _ui.update { it.copy(machineSettings = it.machineSettings.copy(steamFromMilk = on)) }
+        machineConfig.pushSteamFromMilk(_ui.value)
+        persistPrefs()
+    }
+
+    /** "Learn from my stops" (#848), opt-in. */
+    fun setSteamLearnFromStops(on: Boolean) = editOwnSetting(Setting.STEAM_LEARN_FROM_STOPS) {
+        _ui.update { it.copy(machineSettings = it.machineSettings.copy(steamLearnFromStops = on)) }
+        machineConfig.pushSteamFromMilk(_ui.value)
+        persistPrefs()
     }
 
     // ── Auto-connect (per device) ─────────────────────────────────────────────
@@ -4380,7 +5374,7 @@ class MainViewModel @JvmOverloads constructor(
      * The answer to Forget's question (#618). Yes: no more reconnects (after
      * a dropout or on launch), the "nearby" association goes, and the device
      * disconnects, a deliberate disconnect, not a dropout. A DE1 that is
-     * pouring asks [coffee.crema.ui.DISCONNECT_WHILE_POURING_TEXT] first, and is forgotten only
+     * pouring asks [coffee.crema.core.ConfirmQuestion.DisconnectWhilePouring] first, and is forgotten only
      * when that is confirmed too.
      */
     fun answerForget(forget: Boolean) {
@@ -4431,7 +5425,12 @@ class MainViewModel @JvmOverloads constructor(
         // Forgetting the DE1 also drops its companion association.
         if (!on) connection.state.value.rememberedDe1Address?.let { if (companion.isAssociated(it)) companion.remove(it) }
         connection.setDe1AutoConnect(on)
-        if (!on) refreshCompanion()
+        if (!on) {
+            // Nothing asked of the forgotten DE1 reaches the next one.
+            bridge.setRememberedDe1("")
+            window.onDe1Gone()
+            refreshCompanion()
+        }
     }
 
     /** Per-device "Auto-connect" toggle for the scale (the scale-side twin). */
@@ -4447,15 +5446,10 @@ class MainViewModel @JvmOverloads constructor(
      */
     fun setSteamEco(enabled: Boolean) {
         editOwnSetting(Setting.STEAM_ECO) {
-            _ui.update { it.copy(steamEco = enabled) }
+            _ui.update { it.copy(machineSettings = it.machineSettings.copy(steamEco = enabled)) }
             persistPrefs()
-            val raw = runCatching {
-                bridge.enableSteamEcoMode(enabled, SystemClock.elapsedRealtime().toULong())
-            }.getOrElse {
-                appendLog("Set steam eco failed: ${it.message}")
-                return
-            }
-            lane.deliver(raw)
+            val at = SystemClock.elapsedRealtime().toULong()
+            lane.route("Set steam eco") { bridge.enableSteamEcoMode(enabled, at) }
         }
     }
 
@@ -4556,20 +5550,20 @@ class MainViewModel @JvmOverloads constructor(
     /** Daily automatic Google Drive backup toggle (issue #36). Turning it on
      *  runs a backup right away if one is due. */
     fun setAutoDriveBackup(on: Boolean) {
-        _ui.update { it.copy(autoDriveBackup = on) }
+        _ui.update { it.copy(deviceSettings = it.deviceSettings.copy(autoDriveBackup = on)) }
         persistPrefs()
         if (on) drive.autoBackupIfDue(true, _ui.value.driveBackupWeekly, _ui.value.driveBackupWifiOnly)
     }
 
     /** Automatic Drive backup weekly rather than daily (#311). Persisted, device-local. */
     fun setDriveBackupWeekly(weekly: Boolean) {
-        _ui.update { it.copy(driveBackupWeekly = weekly) }
+        _ui.update { it.copy(deviceSettings = it.deviceSettings.copy(driveBackupWeekly = weekly)) }
         persistPrefs()
     }
 
     /** Automatic backups only on Wi-Fi (#311). Persisted, device-local. */
     fun setDriveBackupWifiOnly(on: Boolean) {
-        _ui.update { it.copy(driveBackupWifiOnly = on) }
+        _ui.update { it.copy(deviceSettings = it.deviceSettings.copy(driveBackupWifiOnly = on)) }
         persistPrefs()
         if (!on) drive.autoBackupIfDue(_ui.value.autoDriveBackup, _ui.value.driveBackupWeekly, false)
     }
@@ -4585,7 +5579,7 @@ class MainViewModel @JvmOverloads constructor(
      * the sessions past it go now, pinned shots' sessions spared.
      */
     fun setBleSessionsKeep(keep: Int) {
-        _ui.update { it.copy(bleSessionsKeep = keep) }
+        _ui.update { it.copy(deviceSettings = it.deviceSettings.copy(bleSessionsKeep = keep)) }
         persistPrefs()
         bleRecorder.pruneTo(keep)
     }
@@ -4642,8 +5636,8 @@ class MainViewModel @JvmOverloads constructor(
      * replay, partial cold hydration, or a role in transition. */
     internal fun noticeMachine(): coffee.crema.NoticeMachine? {
         val state = _ui.value
-        if (!devicesHydrated || state.mirror != null || proxy.state.value.role != state.proxyRole) return null
-        return coffee.crema.NoticeMachine.of(connection.state.value.rememberedDe1Address, state.proxyRole, state.replayPrimary)
+        if (!devicesHydrated || state.mirror != null || proxy.state.value.role != state.multiDevice.proxyRole) return null
+        return coffee.crema.NoticeMachine.of(connection.state.value.rememberedDe1Address, state.multiDevice.proxyRole, state.multiDevice.replayPrimary)
     }
 
     private fun noticeMachineReady(machine: coffee.crema.NoticeMachine): Boolean {
@@ -4673,7 +5667,7 @@ class MainViewModel @JvmOverloads constructor(
      * later doesn't post a stale reminder.
      */
     private fun checkDescaleDue(state: coffee.crema.core.MaintenanceState, readout: coffee.crema.core.MaintenanceReadout?) {
-        if (readout == null || _ui.value.mirror != null || _ui.value.proxyRole == "secondary") return
+        if (readout == null || _ui.value.mirror != null || _ui.value.multiDevice.proxyRole == "secondary") return
         val app = getApplication<Application>()
         val notified = coffee.crema.NotificationSwitches.descaleNotifiedFor(app)
         if (!coffee.crema.descaleNoticeDue(readout.descaleEnabled, readout.descaleOk, state.descaleAtMs, notified)) return
@@ -4695,6 +5689,27 @@ class MainViewModel @JvmOverloads constructor(
 
     /** Devices → Grinder "Show in Devices and the rail" (off by default). */
     fun setGrinderInDevices(enabled: Boolean) = settings.setGrinderInDevices(enabled)
+
+    /** Devices → Grinder "Apply bag and recipe settings to the grinder" (on by default, GW3). */
+    fun setGrinderApplySettings(enabled: Boolean) = settings.setGrinderApplySettings(enabled)
+
+    /** Brew's grind note's Undo: put back what the last apply changed (GW3). */
+    fun undoGrinderApply() = grinderController.undoApply()
+
+    /** The recipe's grinder message [seq] left Brew (#861). */
+    fun consumeRecipeGrinderNote(seq: Long) = grinderController.consumeRecipeNote(seq)
+
+    /** What grinder record [grinderId]'s grinder is set to now: the live
+     *  settings while the connected grinder is linked to it, else null (GW3). */
+    fun grinderSettingsFor(grinderId: String?): coffee.crema.core.GrinderSyncSettings? =
+        grinderController.liveSettingsFor(grinderId)
+
+    /** The grinder record the connected grinder is linked to while it is live, else null (GW3). */
+    fun connectedGrinderRecordId(): String? = grinderController.linkedRecordWhileLive()
+
+    /** The connected grinder's presets while it is linked to [grinderId] (GW3). */
+    fun grinderPresetsFor(grinderId: String?): List<coffee.crema.core.GrinderPreset>? =
+        grinderController.presetsFor(grinderId)
 
     /**
      * Devices → Scale → Scale buttons: what [button] (long press: [long]) of
@@ -4773,6 +5788,22 @@ class MainViewModel @JvmOverloads constructor(
 
     /** Set (or with `null`, clear) the active bean (the Brew bean block). Persisted. */
     fun setActiveBean(id: String?) {
+        // Another bag is a pick, which the gate decides (§3.4); none is not.
+        val st = effectiveState()
+        if (id == null || id == st.activeBeanId || !recipePicks.decides) return selectBean(id)
+        recipePicks.pick(bagRequest(id, coffee.crema.core.PickOrigin.Picker), st.beans.firstOrNull { it.id == id }?.name.orEmpty()) { selectBean(id) }
+    }
+
+    private fun bagRequest(id: String, origin: coffee.crema.core.PickOrigin): coffee.crema.core.PickRequest {
+        val st = effectiveState()
+        fun linked(bag: String?) = st.beans.firstOrNull { it.id == bag }?.linkedProfileId
+        return coffee.crema.core.PickRequest(
+            target = coffee.crema.core.PickTarget.Bag, id = id, origin = origin,
+            bagChangesProfile = linked(id) != linked(st.activeBeanId),
+        )
+    }
+
+    private fun selectBean(id: String?) {
         // On a remote the hub answers a pick with what it changed (F6): shown
         // here, with this device's own Undo, which needs the name of the hub's
         // grinder before the pick.
@@ -4785,8 +5816,18 @@ class MainViewModel @JvmOverloads constructor(
     /** Pick Brew's grinder (#488), or none: on a remote, relayed to the hub
      *  like a bag pick, with the picked record's name, so the hub checks it
      *  is the same grinder (follow-up 19). The pickers list this device's own. */
-    fun setActiveGrinder(id: String?) =
-        machine.execute(MachineCommand.SetActiveGrinder(id, id?.let { g -> _ui.value.grinders.firstOrNull { it.id == g }?.name }))
+    fun setActiveGrinder(id: String?) {
+        val name = id?.let(::grinderName)
+        val make = { selectGrinder(id, name) }
+        val request = coffee.crema.core.PickRequest(
+            target = coffee.crema.core.PickTarget.Grinder, id = id.orEmpty(), origin = coffee.crema.core.PickOrigin.Picker,
+        )
+        if (recipePicks.decides) recipePicks.pick(request, name.orEmpty(), make) else make()
+    }
+
+    private fun grinderName(id: String): String? = _ui.value.grinders.firstOrNull { it.id == id }?.name
+
+    private fun selectGrinder(id: String?, name: String?) = machine.execute(MachineCommand.SetActiveGrinder(id, name))
 
     // ── Maintenance — see [MaintenanceController] ───────────────────────────
 
@@ -4838,6 +5879,7 @@ class MainViewModel @JvmOverloads constructor(
         resumeCoreState()
         // Hydrate the remembered addresses, arm each manager's reconnect loop,
         // and cold-start auto-connect to each remembered device.
+        bridge.setRememberedDe1(p.de1Address.orEmpty())
         connection.hydrateRemembered(p.de1Address, p.scaleAddress, p.scaleName)
         // A headless window waits for this to know whether a DE1 is paired.
         devicesHydrated = true
@@ -4845,11 +5887,14 @@ class MainViewModel @JvmOverloads constructor(
         viewModelScope.launch(Dispatchers.IO) { coffee.crema.headless.WakeAlarms.rearm(getApplication()) }
         coffee.crema.MachineNotices.revokeIfMachineChanged(getApplication(), noticeMachine())
         window.check()
+        widgetWriter.start()
         // The dose scale (#665): "Fill Brew's dose" to the core, then its link.
-        _ui.update { it.copy(doseScale = it.doseScale.copy(fillBrew = p.doseScaleFillBrew)) }
+        _ui.update { it.copy(scales = it.scales.copy(doseScale = it.doseScale.copy(fillBrew = p.doseScaleFillBrew))) }
         lane.route("Dose fill") { bridge.setDoseFillEnabled(p.doseScaleFillBrew) }
         doseConnection.hydrate(p.doseScaleAddress, p.doseScaleName)
+        settings.devicesRestored()
         grinderController.hydrate()
+        thermometerController.hydrate()
         // Companion associations: the system's list is the truth (a removal in
         // system settings wins over the stored id); restart presence observation.
         refreshCompanion()
@@ -4889,7 +5934,7 @@ class MainViewModel @JvmOverloads constructor(
         editOwnSetting(Setting.IDLE_SLEEP) {
             val choices = idleSleepChoices()
             val snapped = choices[idleSleepIndex(minutes, choices)]
-            _ui.update { it.copy(idleSleepMin = snapped) }
+            _ui.update { it.copy(machineSettings = it.machineSettings.copy(idleSleepMin = snapped)) }
             persistPrefs()
             presence.configureIdleSleep(snapped)
         }
@@ -4941,7 +5986,7 @@ class MainViewModel @JvmOverloads constructor(
      */
     fun setMachineSchedule(schedule: coffee.crema.core.MachineSchedule) {
         editOwnSetting(Setting.MACHINE_SCHEDULE) {
-            _ui.update { it.copy(machineSchedule = schedule) }
+            _ui.update { it.copy(machineSettings = it.machineSettings.copy(machineSchedule = schedule)) }
             persistPrefs()
             presence.pushSchedule()
         }
@@ -4955,7 +6000,7 @@ class MainViewModel @JvmOverloads constructor(
      *  Persisted as an explicit value (overriding the form-factor default); the
      *  keep-alive service still only engages while the device is charging. */
     fun setKeepConnectedScreenOff(on: Boolean) {
-        _ui.update { it.copy(keepConnectedScreenOff = on) }
+        _ui.update { it.copy(deviceSettings = it.deviceSettings.copy(keepConnectedScreenOff = on)) }
         persistPrefs()
         bgConnection.setEnabled(on)
         if (on) presence.setUpNearby(explicit = true)
@@ -5078,7 +6123,7 @@ class MainViewModel @JvmOverloads constructor(
                 return coffee.crema.headless.Preflight.Fail("The Shot done notice is no longer current for this machine.")
             }
         }
-        if (_ui.value.proxyRole == "secondary") {
+        if (_ui.value.multiDevice.proxyRole == "secondary") {
             return coffee.crema.headless.Preflight.Fail("This device is a remote: its hub drives the DE1.")
         }
         if (connection.state.value.rememberedDe1Address == null) {
@@ -5092,9 +6137,28 @@ class MainViewModel @JvmOverloads constructor(
     private fun endWindowSession() {
         val owner = getApplication<Application>() as? coffee.crema.SessionOwner ?: return
         android.os.Handler(android.os.Looper.getMainLooper()).post {
-            if (owner.liveSession() === this) owner.endSession(coffee.crema.SessionEnd.HeadlessDone)
+            if (owner.liveSession() !== this) return@post
+            // A window started on this session after that one ended (an
+            // action queued ahead of this post) keeps it, and owns it now
+            // (#1029 1027-11).
+            if (window.live) {
+                window.adoptSession()
+                return@post
+            }
+            // Someone opened Crema in the same gap: the session is the
+            // screen's now, so only the window's own leg goes.
+            if (attended) {
+                bgConnection.stopHeadlessLeg()
+                return@post
+            }
+            owner.endSession(coffee.crema.SessionEnd.HeadlessDone)
         }
+        afterWindowEndPostedForTest?.invoke()
     }
+
+    /** Test seam: runs right after a window's end posts the session's end. */
+    @androidx.annotation.VisibleForTesting
+    internal var afterWindowEndPostedForTest: (() -> Unit)? = null
 
     /** Run [block] on Main (from the lane). */
     private fun onMain(block: () -> Unit) {
@@ -5110,6 +6174,10 @@ class MainViewModel @JvmOverloads constructor(
 
     /** Tap-to-wake: dismiss the saver (and, if set, wake a sleeping DE1). */
     fun dismissSaver() = presence.dismissSaver()
+
+    /** Test seam: the machine's sleep is one the idle timer sent (a saver tap may wake it). */
+    @androidx.annotation.VisibleForTesting
+    internal val sleepIsIdleTimersForTest: Boolean get() = presence.sleepIsIdleTimers
 
     /** Set the screensaver idle timeout, minutes (0 = never). Persisted. */
     fun setScreensaverAfterMin(minutes: Int) = settings.setScreensaverAfterMin(minutes)
@@ -5153,12 +6221,8 @@ class MainViewModel @JvmOverloads constructor(
      *  register so the UI reflects what the machine accepted. */
     fun setCupWarmerTemp(tempC: Int) {
         editOwnSetting(Setting.CUP_WARMER_TEMP) {
-            val raw = runCatching { bridge.setCupWarmerTemperature(tempC.coerceIn(0, 80).toUByte()) }.getOrElse {
-                appendLog("Set cup warmer temp failed: ${it.message}")
-                return
-            }
-            lane.deliver(raw)
-            runCatching { bridge.readMmr(MmrReg.CUP_WARMER_TEMP) }.getOrNull()?.let(lane::deliver)
+            lane.route("Set cup warmer temp") { bridge.setCupWarmerTemperature(tempC.coerceIn(0, 80).toUByte()) }
+            lane.route("Read cup warmer temp") { bridge.readMmr(MmrReg.CUP_WARMER_TEMP) }
         }
     }
 
@@ -5173,7 +6237,7 @@ class MainViewModel @JvmOverloads constructor(
     /** Debug: replay a captured shot as a fake DE1 when primary (emulator demos).
      *  Restart-to-apply (read at primary-start). Off = a real primary uses live BT. */
     fun setReplayPrimary(enabled: Boolean) {
-        if (enabled != _ui.value.replayPrimary) coffee.crema.MachineNotices.clearShotDone(getApplication())
+        if (enabled != _ui.value.multiDevice.replayPrimary) coffee.crema.MachineNotices.clearShotDone(getApplication())
         settings.setReplayPrimary(enabled)
     }
 
@@ -5234,9 +6298,14 @@ class MainViewModel @JvmOverloads constructor(
      * history, custom profiles, recipes, preferences, maintenance counters,
      * the learned stop-at-weight model, BLE session captures, and the
      * Visualizer / Decent / Google Drive stores (sign-ins, sharing settings,
-     * sync cursors and activity logs). Built-in profiles remain (they aren't
+     * sync cursors and activity logs), and the paired devices, as the web's
+     * factory reset does (#1152). Built-in profiles remain (they aren't
      * user data); the active profile reseeds to the first built-in via
      * [refreshProfiles]. Irreversible.
+     *
+     * Refused, with nothing erased, while [eraseRefusal] has a reason. Waits
+     * for the startup load, which would otherwise put what it read before the
+     * erase back in memory, pairings included.
      *
      * Memory first, so nothing can save the old values again; then, in one
      * coroutine, every store file is DELETED with all its copies (`.bak`,
@@ -5246,8 +6315,15 @@ class MainViewModel @JvmOverloads constructor(
      * after their tokens are gone from disk.
      */
     fun eraseAll(): Job {
-        _ui.requireLibraryWritable()
+        eraseRefusal()?.let { why ->
+            notifyUser(why)
+            return kotlinx.coroutines.CompletableDeferred(Unit)
+        }
+        if (!startupLoad.isCompleted) return eraseOnceLoaded()
         saver.beginErase()
+        // Before the settings go back to their defaults: none of those are
+        // written to a DE1 this device is leaving.
+        forgetAllDevices()
         coffee.crema.MachineNotices.clearShotDone(getApplication())
         // Reset the maintenance counters too (a fresh-install state).
         val freshMaintenance = maintenance.erase()
@@ -5258,6 +6334,11 @@ class MainViewModel @JvmOverloads constructor(
         lane.post { runCatching { bridge.loadFlowCalibrationJson(null) } }
         // And no learned warm-ups (#671).
         lane.post { runCatching { bridge.loadWarmupModelJson(null) } }
+        // Nor learned thermometer leads (#853).
+        lane.post { runCatching { bridge.loadMilkLeadJson(null) } }
+        // Nor the steam calibration and its stops (#848).
+        steamMilk.eraseInMemory()
+        milkStop.eraseInMemory()
         // This cup goes with the rest (#662): the core starts an empty one.
         lane.post { runCatching { lane.applyJson(bridge.loadCupJson(null, android.os.SystemClock.elapsedRealtime().toULong())) } }
         // Every preference back to its default in memory too (barista name,
@@ -5273,6 +6354,60 @@ class MainViewModel @JvmOverloads constructor(
         return viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.ATOMIC) {
             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { eraseStored(freshMaintenance) }
         }
+    }
+
+    /** [eraseAll] once the startup load, and the capture recovery it starts,
+     *  are done. It runs though the user leaves meanwhile: the load ends with
+     *  the ViewModel, so only what is stored is left to erase. */
+    private fun eraseOnceLoaded(): Job = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.ATOMIC) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+            startupLoad.join()
+            recipeBootRecovery?.join()
+            if (viewModelScope.coroutineContext[Job]?.isActive == true) {
+                eraseAll().join()
+            } else {
+                companion.removeAll()
+                eraseStored(maintenance.erase())
+            }
+        }
+    }
+
+    /**
+     * Why Erase can't run now, or null (#1152). It disconnects the DE1:
+     * Crema's stops need that link while espresso, steam, water or a flush
+     * runs, and a firmware update is written over it.
+     */
+    private fun eraseRefusal(): String? = when {
+        firmwareHolds() -> ERASE_WHILE_UPDATING
+        holdsDe1Link() && (_ui.value.machineStateName?.isAppStartedFlow() == true ||
+            runCatching { bridge.disconnectNeedsConfirm() }.getOrDefault(false)) -> ERASE_WHILE_RUNNING
+        else -> null
+    }
+
+    /** This device itself is linked to the DE1 now. Not after a drop (the core
+     *  keeps the shot open for a reconnect), nor on a remote, whose DE1 is its
+     *  hub's and stays connected there. */
+    private fun holdsDe1Link(): Boolean =
+        _ui.value.multiDevice.proxyRole != "secondary" && ble.state.value == De1BleManager.State.READY
+
+    /**
+     * Erase's share of the paired devices (#1152): the DE1, both scales, the
+     * grinder and the milk thermometer are forgotten and disconnected, or a
+     * later save would write their addresses back. Every companion
+     * association goes, and so does what Crema remembers having asked.
+     */
+    private fun forgetAllDevices() {
+        presence.cancelNearbySetup()
+        settings.eraseDeviceValues()
+        lane.route("Dose fill") { bridge.setDoseFillEnabled(_ui.value.doseScale.fillBrew) }
+        scalePairing.cancel()
+        connection.forgetScale()
+        doseConnection.disconnect(forget = true)
+        grinderController.forget()
+        thermometerController.forget()
+        forgetDe1Now()
+        companion.removeAll()
+        refreshCompanion()
     }
 
     /** Test seam: runs between Erase's history erase and the rest of its disk half (#760). */
@@ -5291,28 +6426,58 @@ class MainViewModel @JvmOverloads constructor(
         notifyUser(eraseNotice(left))
     }
 
-    /** [eraseStored] under the lock: what couldn't be deleted. */
+    /** [eraseStored] under the lock: each of the registry's erase calls in order, then
+     *  every copy left in `filesDir`. What couldn't be deleted. */
     private suspend fun eraseStoredLocked(freshMaintenance: coffee.crema.core.MaintenanceState): List<String> {
-        val historyStayed = library.eraseStoredData()
-        eraseHeldForTest()
-        guided.eraseStoredData()
-        settings.erase()
-        maintenance.eraseStored(freshMaintenance)
-        sawModelStore.erase()
-        flowCalibrationStore.erase()
-        warmupModelStore.erase()
-        cupStore.erase()
-        // Sign-ins are personal data too (review 05 P2-1), and so are the
-        // sync logs, settings and cursors (final review 04 P3-3).
-        visualizer.eraseAll()
-        decent.eraseAll()
-        drive.eraseAll()
-        // The relay key store, relay-lost/ and the v3 pairing file (SR-3a).
-        proxy.eraseRelayData()
-        val saverStayed = saver.eraseLocked()
+        coffee.crema.persist.Stores.takeEraseLeft()
+        val stayed = mutableListOf<String>()
+        for (eraser in coffee.crema.persist.Store.erasers) {
+            stayed += eraseOne(eraser, freshMaintenance)
+            if (eraser == LIBRARY_ERASERS.last()) eraseHeldForTest()
+        }
         return kotlinx.coroutines.withContext(Dispatchers.IO) {
-            bleRecorder.eraseCaptures()
-            historyStayed + saverStayed + coffee.crema.persist.SafeFile.eraseCopiesIn(getApplication<Application>().filesDir)
+            // A store file an erase call left reports itself too (#1015): once.
+            val left = coffee.crema.persist.Stores.takeEraseLeft().filterNot { n -> stayed.any { it == n || it.endsWith("/$n") } }
+            (stayed + left + coffee.crema.persist.SafeFile.eraseCopiesIn(getApplication<Application>().filesDir)).distinct()
+        }
+    }
+
+    /** One of Erase all data's calls ([coffee.crema.persist.Eraser]): what it couldn't delete. */
+    private suspend fun eraseOne(eraser: coffee.crema.persist.Eraser, freshMaintenance: coffee.crema.core.MaintenanceState): List<String> {
+        val none = emptyList<String>()
+        return when (eraser) {
+            coffee.crema.persist.Eraser.RECIPE_CAPTURES, coffee.crema.persist.Eraser.BEAN_LIBRARY,
+            coffee.crema.persist.Eraser.SHOT_HISTORY, coffee.crema.persist.Eraser.CUSTOM_PROFILES,
+            coffee.crema.persist.Eraser.PINNED_PROFILES, coffee.crema.persist.Eraser.HIDDEN_PROFILES,
+            coffee.crema.persist.Eraser.DELETED_SHOTS, coffee.crema.persist.Eraser.PROFILE_USE,
+            coffee.crema.persist.Eraser.BEAN_PHOTOS, coffee.crema.persist.Eraser.SHOT_DIAG,
+            coffee.crema.persist.Eraser.SHOT_CAPTURES,
+            -> library.eraseStored(eraser)
+            coffee.crema.persist.Eraser.RECIPES -> none.also { guided.eraseStoredData() }
+            coffee.crema.persist.Eraser.SETTINGS -> none.also { settings.erase() }
+            coffee.crema.persist.Eraser.WAKE_ALARM -> kotlinx.coroutines.withContext(Dispatchers.IO) {
+                if (coffee.crema.headless.WakeAlarms.erase(getApplication())) none else listOf(coffee.crema.headless.WakeAlarms.FILE)
+            }
+            coffee.crema.persist.Eraser.MAINTENANCE -> none.also { maintenance.eraseStored(freshMaintenance) }
+            coffee.crema.persist.Eraser.SAW_MODEL -> none.also { sawModelStore.erase() }
+            coffee.crema.persist.Eraser.FLOW_CALIBRATION -> none.also { flowCalibrationStore.erase() }
+            coffee.crema.persist.Eraser.WARMUP_MODEL -> none.also { warmupModelStore.erase() }
+            coffee.crema.persist.Eraser.MILK_LEAD -> none.also { milkLeadStore.erase() }
+            coffee.crema.persist.Eraser.MILK_STOP -> none.also { milkStopStore.erase() }
+            coffee.crema.persist.Eraser.STEAM_CALIBRATION -> none.also { steamCalibrationStore.erase() }
+            coffee.crema.persist.Eraser.CUP -> none.also { cupStore.erase() }
+            // Sign-ins are personal data too (review 05 P2-1), and so are the
+            // sync logs, settings and cursors (final review 04 P3-3).
+            coffee.crema.persist.Eraser.VISUALIZER -> none.also { visualizer.eraseAll() }
+            coffee.crema.persist.Eraser.DECENT -> none.also { decent.eraseAll() }
+            coffee.crema.persist.Eraser.DRIVE -> none.also { drive.eraseAll() }
+            coffee.crema.persist.Eraser.MQTT -> mqtt.eraseStored()
+            // The relay key store, relay-lost/ and the v3 pairing file (SR-3a).
+            coffee.crema.persist.Eraser.RELAY -> none.also { proxy.eraseRelayData() }
+            coffee.crema.persist.Eraser.SCREENSAVER -> saver.eraseLocked()
+            coffee.crema.persist.Eraser.WIDGET -> coffee.crema.widget.WidgetStore.erase(getApplication())
+            coffee.crema.persist.Eraser.BLE_CAPTURES -> none.also { kotlinx.coroutines.withContext(Dispatchers.IO) { bleRecorder.eraseCaptures() } }
+            coffee.crema.persist.Eraser.CRASH_REPORTS -> kotlinx.coroutines.withContext(Dispatchers.IO) { coffee.crema.diag.CrashReporter.erase(getApplication()) }
         }
     }
 
@@ -5320,22 +6485,22 @@ class MainViewModel @JvmOverloads constructor(
      *  [ConnectionController.connectScale]. Independent of the DE1. */
     fun connectScale() {
         if (proxy.modeChanging) return
-        if (_ui.value.proxyRole == "secondary") connection.connectScale()
+        if (_ui.value.multiDevice.proxyRole == "secondary") connection.connectScale()
         else reconnectOrPairScale(ScaleRole.Cup)
     }
 
     private fun scaleAssignmentAllowed(): Boolean = devicesHydrated && _ui.value.scaleAssignmentIdle() &&
-        _ui.value.proxyRole != "secondary" && !firmwareHolds() && !proxy.modeChanging &&
+        _ui.value.multiDevice.proxyRole != "secondary" && !firmwareHolds() && !proxy.modeChanging &&
         !runCatching { bridge.disconnectNeedsConfirm() }.getOrDefault(true)
 
     private fun scalePairingAllowed(): Boolean = scaleAssignmentAllowed() &&
-        _ui.value.proxyRole != "secondary" && _ui.value.bluetoothOn && !firmwareHolds() && !proxy.modeChanging
+        _ui.value.multiDevice.proxyRole != "secondary" && _ui.value.bluetoothOn && !firmwareHolds() && !proxy.modeChanging
 
     /** User pairing: a bounded shared scan, then an explicit role/device choice.
      * The remote's scale attach is still roster-driven, not local discovery. */
     fun pairScale(role: ScaleRole) {
         if (proxy.modeChanging) return
-        if (_ui.value.proxyRole == "secondary") {
+        if (_ui.value.multiDevice.proxyRole == "secondary") {
             if (role == ScaleRole.Cup) connectScale()
             return
         }
@@ -5390,6 +6555,20 @@ class MainViewModel @JvmOverloads constructor(
     /** "Add Motto 80 to your grinders": add it from the catalogue and link it. */
     fun addConnectedGrinder() = grinderController.addAndLink()
 
+    // ── Milk thermometer — see [ThermometerController] ──────────────────────
+
+    /** Scan for a milk thermometer and connect it (#853). */
+    fun connectThermometer() = thermometerController.connect()
+
+    /** Drop the thermometer's link, keeping it remembered. */
+    fun disconnectThermometer() = thermometerController.disconnect()
+
+    /** "Retry now" while it reconnects. */
+    fun retryThermometer() = thermometerController.kickReconnect(coffee.crema.ble.ReconnectTrigger.USER_RETRY)
+
+    /** Forget the thermometer: it stops connecting by itself. */
+    fun forgetThermometer() = thermometerController.forget()
+
     // ── Scale — see [ScaleController] ───────────────────────────────────────
 
     /** Set the connected scale's beeper volume (clamped to its range). */
@@ -5421,11 +6600,33 @@ class MainViewModel @JvmOverloads constructor(
     /** Tare the dose scale (#667): this device's core, or the hub's from a remote. */
     fun tareDoseScale() = machine.execute(MachineCommand.TareDoseScale)
 
+    /** A tap on Brew's weight (#670): [tareScale], but while espresso runs nothing is sent and
+     *  the message says why. The core refuses only once the shot has started. */
+    fun tapToTare() = if (ui.value.machineStateName == coffee.crema.core.MachineState.Espresso) sayTareRefused() else tareScale()
+
+    /** Say why a tap on the weight sent no tare: a shot, or hot water. */
+    fun sayTareRefused() = scaleController.sayTareRefused(hotWater = ui.value.machineStateName == coffee.crema.core.MachineState.HotWater)
+
+    /** Pick the vessel on [role]'s scale by hand, or none with null (#670). A remote asks its
+     *  hub, and shows the pick once the hub sends it (#677). */
+    fun pickContainer(role: coffee.crema.core.ScaleRole, containerId: String?) =
+        if (_ui.value.vesselsHere) scaleController.pickContainer(role, containerId)
+        else machine.execute(MachineCommand.PickContainer(role, containerId))
+
+    /** The steady weight on [role]'s scale, grams, or null while it moves (#670). */
+    fun steadyWeightG(role: coffee.crema.core.ScaleRole): Float? = scaleController.steadyWeightG(role)
+
+    /** Save the Containers sheet over container [id], or as a new one; null when saved, else why not. */
+    fun saveContainer(id: String?, draft: coffee.crema.core.ContainerDraft): String? = library.saveContainer(id, draft)
+
+    /** Delete a container; one on a scale now clears. */
+    fun deleteContainer(id: String) = library.deleteContainer(id)
+
     /** Brew's "Pause following" / "Resume following" (#665): the dose
      *  scale's steady weight stops filling the dose for today. This
      *  device's own follow; a remote shows the hub's. */
     fun setDoseFollowPaused(paused: Boolean) {
-        if (_ui.value.proxyRole == "secondary") return
+        if (_ui.value.multiDevice.proxyRole == "secondary") return
         lane.route("Dose follow pause") { bridge.setDoseFollowPaused(paused) }
     }
 
@@ -5437,7 +6638,7 @@ class MainViewModel @JvmOverloads constructor(
      */
     internal fun refreshWeightChip() {
         val ui = _ui.value
-        val relayed = if (ui.proxyRole == "secondary") ui.doseFollow?.status?.string else null
+        val relayed = if (ui.multiDevice.proxyRole == "secondary") ui.doseFollow?.status?.string else null
         val recipe = ui.guidedBrew.phase in RECIPE_RUN_PHASES
         val shows = runCatching {
             json.decodeFromString(
@@ -5459,16 +6660,17 @@ class MainViewModel @JvmOverloads constructor(
     /** Brew's one-scale "Use 18.3 g as dose" (#665): the cup scale's steady
      *  weight, as the core offers it, becomes this cup's dose. */
     fun useCupWeightAsDose() {
-        if (_ui.value.proxyRole == "secondary") return
-        lane.route("Use cup weight as dose") {
-            bridge.useCupWeightAsDose(android.os.SystemClock.elapsedRealtime().toULong(), System.currentTimeMillis().toULong())
-        }
+        if (_ui.value.multiDevice.proxyRole == "secondary") return
+        // When it was tapped, not when its turn on the lane comes.
+        val at = android.os.SystemClock.elapsedRealtime().toULong()
+        val wall = System.currentTimeMillis().toULong()
+        lane.route("Use cup weight as dose") { bridge.useCupWeightAsDose(at, wall) }
     }
 
     /** Connect a dose scale beside the cup scale (#665): a scan that passes
      *  over the cup scale. */
     fun connectDoseScale() {
-        if (_ui.value.proxyRole == "secondary" || proxy.modeChanging || scalePairing.pending) return
+        if (_ui.value.multiDevice.proxyRole == "secondary" || proxy.modeChanging || scalePairing.pending) return
         if (doseConnection.state.value.rememberedAddress != null) doseConnection.connectRemembered()
         else pairScale(ScaleRole.Dose)
     }
@@ -5476,22 +6678,22 @@ class MainViewModel @JvmOverloads constructor(
     fun reconnectOrPairScale(role: ScaleRole) {
         if (proxy.modeChanging || scalePairing.pending) return
         if (role == ScaleRole.Dose) { connectDoseScale(); return }
-        if (_ui.value.proxyRole == "secondary") connectScale()
+        if (_ui.value.multiDevice.proxyRole == "secondary") connectScale()
         else if (connection.state.value.rememberedScaleAddress != null) connection.connectRememberedScale()
         else pairScale(role)
     }
 
     /** Disconnect without changing the remembered dose assignment. */
     fun disconnectDoseScale() {
-        if (_ui.value.proxyRole == "secondary") return
+        if (_ui.value.multiDevice.proxyRole == "secondary") return
         scalePairing.cancelRole(ScaleRole.Dose)
-        _ui.update { it.copy(doseScale = it.doseScale.copy(caps = null, battery = null, model = null, lastPress = null)) }
+        _ui.update { it.copy(scales = it.scales.copy(doseScale = it.doseScale.copy(caps = null, battery = null, model = null, lastPress = null))) }
         doseConnection.disconnect(forget = false)
     }
 
     /** "Fill Brew's dose" on the Dose card: off, the dose scale only shows a weight. */
     fun setDoseScaleFillBrew(on: Boolean) {
-        _ui.update { it.copy(doseScale = it.doseScale.copy(fillBrew = on)) }
+        _ui.update { it.copy(scales = it.scales.copy(doseScale = it.doseScale.copy(fillBrew = on))) }
         lane.route("Dose fill") { bridge.setDoseFillEnabled(on) }
         persistPrefs()
     }
@@ -5504,6 +6706,12 @@ class MainViewModel @JvmOverloads constructor(
 
     /** Start the connected scale's built-in timer. */
     fun startScaleTimer() = scaleController.startScaleTimer()
+
+    /** Stop the connected scale's built-in timer (Devices › Scale's timer toggle). */
+    fun stopScaleTimer() = scaleController.stopScaleTimer()
+
+    /** Reset the connected scale's built-in timer to zero. */
+    fun resetScaleTimer() = scaleController.resetScaleTimer()
 
     /**
      * "Send logs to Decent support", step 1: what would go — the same text as
@@ -5563,12 +6771,19 @@ class MainViewModel @JvmOverloads constructor(
         if (window.live) coffee.crema.headless.WindowActionReceiver.cancelBackstop(getApplication())
         // Unregister the power receiver + stop the keep-alive service (#65).
         bgConnection.close()
+        // The widget stops showing this session's machine (#824).
+        if (coffee.crema.widget.WidgetStore.placed.value) {
+            coffee.crema.widget.WidgetStore.post { coffee.crema.widget.WidgetStore.disconnected(getApplication()) }
+        }
+        // The broker hears the connection drop; its will says Crema went offline.
+        mqtt.link.closeNow()
         teardownAfterQuitWrite(ProcessScope.main, quitWrite, QUIT_WRITE_BUDGET_MS + QUIT_TEARDOWN_SLACK_MS) {
             presence.clearQuitSleep()
             // Adapter watcher off, scans cancelled, both device links down…
             connection.close()
             doseConnection.close()
             grinderController.close()
+            thermometerController.close()
             // The recorder is process-scoped: don't let it pin this VM.
             coffee.crema.diag.ReconnectTimelines.recorder.releaseOnFinished(timelineLogHook)
             // Close the transport last — it unregisters the Nordic environment's
@@ -5606,6 +6821,12 @@ class MainViewModel @JvmOverloads constructor(
 
         const val ERASED = "Erased all Crema data on this device"
 
+        /** Erase refused while the DE1 runs (#1152). */
+        const val ERASE_WHILE_RUNNING = "The DE1 is running, so nothing was erased. Try again when it's done."
+
+        /** Erase refused while a firmware update holds the DE1's link (#1152). */
+        const val ERASE_WHILE_UPDATING = "A firmware update is running, so nothing was erased. Try again when it's done."
+
         /** An older pick's restore found the device changed after a newer pick (#413). */
         const val PICK_AGAIN = "That backup changed while restoring; pick it again."
 
@@ -5627,18 +6848,8 @@ class MainViewModel @JvmOverloads constructor(
         }
 
         /** The stores a backup's counts can't see: when one is newly kept aside
-         *  as damaged, Drive keeps the daily backup from before it. */
-        val PRE_DAMAGE_STORES = listOf(
-            coffee.crema.beans.LibraryStore.FILE_NAME,
-            coffee.crema.profiles.CustomProfileStore.FILE_NAME,
-            coffee.crema.brew.RecipeFileStore.FILE_NAME,
-            coffee.crema.brew.RecipeLibraryStore.LIBRARY_FILE,
-            coffee.crema.brew.RecipeLibraryStore.METHODS_FILE,
-            coffee.crema.settings.SettingsStore.FILE_NAME,
-            coffee.crema.profiles.PinnedProfileStore.FILE_NAME,
-            coffee.crema.profiles.HiddenProfileStore.FILE_NAME,
-            coffee.crema.maintenance.MaintenanceStore.FILE_NAME,
-        )
+         *  as damaged, Drive keeps the daily backup from before it ([coffee.crema.persist.Store.drivePin]). */
+        val PRE_DAMAGE_STORES: List<String> get() = coffee.crema.persist.Store.drivePinFiles
 
         /**
          * Tests set this before building a VM to hold its startup load until
@@ -5670,6 +6881,8 @@ internal fun MainUiState.commonSettings(): CommonSettings = AppPrefs(
     stopOnWeight = stopOnWeight,
     volumeStopWithScale = volumeStopWithScale,
     flowEstimateStop = flowEstimateStop,
+    steamFromMilk = steamFromMilk,
+    steamLearnFromStops = steamLearnFromStops,
     requireScale = requireScale,
     steamEco = steamEco,
     steamTwoTap = steamTwoTap,
@@ -5690,6 +6903,7 @@ internal fun MainUiState.commonSettings(): CommonSettings = AppPrefs(
     brewCueHaptics = brewCueHaptics,
     grindAutoSave = grindAutoSave,
     grinderInDevices = grinderInDevices,
+    grinderApplySettings = grinderApplySettings,
     scaleButtons = scaleButtons,
     showButtonFeedback = showButtonFeedback,
     smoothPressure = smoothPressure,

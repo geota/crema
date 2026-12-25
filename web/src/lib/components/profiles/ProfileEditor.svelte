@@ -54,8 +54,9 @@
 	import { formatWeight, getSettingsStore } from '#lib/settings/index.js';
 	import { getCremaAppContext } from '#lib/shell/app-context.js';
 	import { toast } from '#lib/components/shared/toast.svelte.js';
-	import { currentPickLockInput, SaveOrigin, saveLoadPlan, showSaved } from '#lib/brew/load-verdict.js';
+	import { loadSaved, SaveOrigin, showSaved } from '#lib/brew/load-verdict.js';
 	import { confirmDiscardChanges, guardUnsavedChanges } from '#lib/beans/unsaved-guard.js';
+	import { sameRecord } from '#lib/utils/same-record.js';
 	import { phoneLayout } from '#lib/shell/phone.svelte.js';
 	import { usePhoneBar } from '#lib/shell/phone-bar.svelte.js';
 	import PhoneOverflowSheet, { type OverflowItem } from '#lib/shell/PhoneOverflowSheet.svelte';
@@ -116,8 +117,12 @@
 	const appCtx = getCremaAppContext();
 	const app = $derived(appCtx().app);
 
-	/** Whether the draft differs from its loaded baseline (dirty flag). */
-	let dirty = $state(false);
+	/**
+	 * Whether the user has edited the draft since it opened (or since Discard):
+	 * from then on {@link baseline} is held. An edit put back keeps it, so ask
+	 * {@link dirty} whether there is anything to lose.
+	 */
+	let touched = $state(false);
 
 	/**
 	 * The profile as the library holds it now, as the editor would open on it.
@@ -165,7 +170,7 @@
 	$effect.pre(() => {
 		const next = stored;
 		const here = storedInPlace;
-		if (!dirty) {
+		if (!touched) {
 			baseline = next;
 			inPlace = here;
 		}
@@ -192,6 +197,8 @@
 	 * reassigns it back to a fresh copy of the baseline.
 	 */
 	let draft = $derived.by<CremaProfile>(() => baseline ?? blankProfile());
+	/** Unsaved changes: the draft's values differ from its baseline's (#602). */
+	const dirty = $derived(touched && !sameRecord(draft, baseline));
 	/**
 	 * The explicitly-selected segment id, or `null` to fall back to the
 	 * draft's second (or first) segment — see {@link activeSegId}.
@@ -225,19 +232,19 @@
 	 * The profile's brew temperature is its first step's (the dial's anchor),
 	 * and its range keeps every step inside the core's bounds. Editing it
 	 * shifts every step by the core, keeping the shape — Decenza's
-	 * `applyTemperatureToProfile` — and marks the draft dirty; editing
+	 * `applyTemperatureToProfile` — and marks the draft touched; editing
 	 * segment 0's own temperature moves it the same way.
 	 */
 	const brewTemp = $derived(brewTempRange(draft));
 	function setBrewTemp(v: number): void {
 		draft = effectiveCremaProfile(draft, { brewTemp: v });
-		dirty = true;
+		touched = true;
 	}
 
-	/** Patch the draft and mark it dirty. */
+	/** Patch the draft and mark it touched. */
 	function patch(p: Partial<CremaProfile>): void {
 		draft = { ...draft, ...p };
-		dirty = true;
+		touched = true;
 	}
 
 	/** Apply a `{ time, target }` patch from the curve editor to one segment. */
@@ -246,7 +253,7 @@
 			...draft,
 			segments: draft.segments.map((s) => s.id === id ? { ...s, ...p } : s)
 		};
-		dirty = true;
+		touched = true;
 	}
 
 	/** The DE1 runs at most this many frames (core `MAX_PROFILE_STEPS`). */
@@ -273,7 +280,7 @@
 		};
 		draft = { ...draft, segments: [...draft.segments, seg] };
 		selectedSegId = seg.id;
-		dirty = true;
+		touched = true;
 	}
 
 	/** Delete a segment (the profile keeps at least one). */
@@ -281,7 +288,7 @@
 		if (draft.segments.length <= 1) return;
 		draft = { ...draft, segments: draft.segments.filter((s) => s.id !== id) };
 		if (activeSegId === id) selectedSegId = draft.segments[0]?.id ?? null;
-		dirty = true;
+		touched = true;
 	}
 
 	/**
@@ -298,7 +305,7 @@
 		const [moved] = segs.splice(from, 1);
 		segs.splice(to, 0, moved);
 		draft = { ...draft, segments: segs };
-		dirty = true;
+		touched = true;
 	}
 
 	/** Reset the segments to a fresh default list. */
@@ -306,7 +313,7 @@
 		const fresh = blankProfile().segments;
 		draft = { ...draft, segments: fresh };
 		selectedSegId = fresh[1]?.id ?? fresh[0].id;
-		dirty = true;
+		touched = true;
 	}
 
 	/**
@@ -345,13 +352,12 @@
 				}
 			: merged(draft);
 		store.save(toSave);
-		const plan = saveLoadPlan(origin, currentPickLockInput());
-		if (plan.load) store.setActive(toSave.id);
-		else if (plan.offerLoadNow && store.activeId !== toSave.id) showSaved(toSave.name, toSave.id, plan);
+		const plan = loadSaved(toSave.id, toSave.name, origin);
+		if (!plan.load && plan.offerLoadNow && store.activeId !== toSave.id) showSaved(toSave.name, toSave.id, plan);
 		// The active profile changed: it is the core's desired profile again,
 		// and the core's profile sync puts the edited bytes on the DE1.
 		if (app && store.activeId === toSave.id) void app.setDesiredProfile(toSave);
-		dirty = false;
+		touched = false;
 		void goto(returnPath);
 	}
 
@@ -380,14 +386,14 @@
 		draft = { ...base, segments: base.segments.map((s) => ({ ...s })) };
 		isCreateOverride = null;
 		selectedSegId = null;
-		dirty = false;
+		touched = false;
 	}
 
 	/** Duplicate the current draft into a brand-new profile draft. */
 	function duplicateDraft(): void {
 		draft = duplicateProfile(draft);
 		isCreateOverride = true;
-		dirty = true;
+		touched = true;
 	}
 
 	/**

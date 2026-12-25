@@ -1,6 +1,7 @@
 package coffee.crema.ui
 
 import coffee.crema.core.ConfirmAction
+import coffee.crema.core.ConfirmQuestion
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,10 +51,10 @@ internal fun RelayPairingRows(ui: MainUiState, actions: RelayPairingActions, sta
     var forgetHub by remember { mutableStateOf<coffee.crema.ble.proxy.RelayHubPin?>(null) }
     var resetKey by remember { mutableStateOf(false) }
 
-    if (ui.relayKeysUnavailable) {
+    if (ui.multiDevice.relayKeysUnavailable) {
         CremaSettingsRow(
-            if (ui.relayKeysDamaged) "Pairing keys are damaged" else "Pairing keys couldn't be read",
-            if (ui.relayKeysDamaged) {
+            if (ui.multiDevice.relayKeysDamaged) "Pairing keys are damaged" else "Pairing keys couldn't be read",
+            if (ui.multiDevice.relayKeysDamaged) {
                 "A restart won't fix this. Reset this device's pairing key: every paired device has to pair with it again."
             } else {
                 "Restart Crema to try again. If this keeps happening, reset this device's pairing key: every paired device has to pair with it again."
@@ -64,15 +65,15 @@ internal fun RelayPairingRows(ui: MainUiState, actions: RelayPairingActions, sta
             CremaButton(onClick = { resetKey = true }, variant = CremaButtonVariant.Text, label = "Reset")
         }
     } else {
-        val hub = ui.proxyRole == "primary"
-        if (hub && ui.relayUpgradeNotice) {
+        val hub = ui.multiDevice.proxyRole == "primary"
+        if (hub && ui.multiDevice.relayUpgradeNotice) {
             CremaSettingsRow("Pair your phones again", UPGRADE_HUB_COPY, stacked = stacked) {
                 CremaButton(onClick = actions.dismissUpgradeBanner, variant = CremaButtonVariant.Text, label = "Dismiss")
             }
         }
         if (hub) {
-            val open = ui.pairingSecondsLeft
-            val locked = ui.pairingLockedSecondsLeft
+            val open = ui.multiDevice.pairingSecondsLeft
+            val locked = ui.multiDevice.pairingLockedSecondsLeft
             CremaSettingsRow(pairWindowTitle(open, locked), pairWindowLine(open, locked, deviceLabel()), stacked = stacked) {
                 CremaButton(
                     onClick = { if (open > 0) actions.closeWindow() else actions.openWindow() },
@@ -81,16 +82,16 @@ internal fun RelayPairingRows(ui: MainUiState, actions: RelayPairingActions, sta
                     label = if (open > 0) "Stop" else "Pair",
                 )
             }
-            if (ui.pairedDevices.isEmpty()) {
+            if (ui.multiDevice.pairedDevices.isEmpty()) {
                 CremaSettingsRow("No paired devices", "Phones and tablets you pair with this hub appear here.", stacked = stacked)
             }
-            ui.pairedDevices.forEach { d ->
+            ui.multiDevice.pairedDevices.forEach { d ->
                 CremaSettingsRow(d.name, "${scopeLabel(d.canControl)} · ${lastConnected(d.lastSeenMs, nowMs)}", stacked = stacked) {
                     CremaButton(onClick = { forgetRemote = d }, variant = CremaButtonVariant.Text, label = "Forget")
                 }
             }
         }
-        ui.pairedHubs.forEach { h ->
+        ui.multiDevice.pairedHubs.forEach { h ->
             val line = if (h.superseded) lastSeenReplaced(h.lastSeenMs, nowMs) else "Paired hub · ${lastConnected(h.lastSeenMs, nowMs)}"
             CremaSettingsRow(h.name, line, stacked = stacked) {
                 androidx.compose.foundation.layout.Row {
@@ -99,39 +100,42 @@ internal fun RelayPairingRows(ui: MainUiState, actions: RelayPairingActions, sta
                 }
             }
         }
-        if (!hub && ui.pairedHubs.isEmpty()) {
+        if (!hub && ui.multiDevice.pairedHubs.isEmpty()) {
             CremaSettingsRow("No paired hubs", "Hubs this device connects through appear here once paired.", stacked = stacked)
         }
-        CremaSettingsRow("Reset pairing key", RESET_KEY_BODY, last = true, stacked = stacked) {
+        CremaSettingsRow("Reset pairing key", RESET_KEY_SUB, last = true, stacked = stacked) {
             CremaButton(onClick = { resetKey = true }, variant = CremaButtonVariant.Text, danger = true, label = "Reset")
         }
     }
 
     forgetRemote?.let { d ->
+        val text = confirmText(ConfirmQuestion.ForgetRelayRemote(d.name))
         CremaConfirmDialog(
-            title = FORGET_REMOTE_TITLE,
-            body = forgetRemoteBody(d.name),
-            confirmLabel = "Forget",
+            title = text.title,
+            body = text.body,
+            confirmLabel = text.confirmLabel,
             action = ConfirmAction.ForgetRelayRemote,
             onConfirm = { forgetRemote = null; actions.forgetRemote(d.id) },
             onDismiss = { forgetRemote = null },
         )
     }
     forgetHub?.let { h ->
+        val text = confirmText(ConfirmQuestion.ForgetRelayHub(h.name))
         CremaConfirmDialog(
-            title = FORGET_HUB_TITLE,
-            body = forgetHubBody(h.name),
-            confirmLabel = "Forget",
+            title = text.title,
+            body = text.body,
+            confirmLabel = text.confirmLabel,
             action = ConfirmAction.ForgetRelayHub,
             onConfirm = { forgetHub = null; actions.forgetHub(h.id) },
             onDismiss = { forgetHub = null },
         )
     }
     if (resetKey) {
+        val text = confirmText(ConfirmQuestion.ResetRelayKey)
         CremaConfirmDialog(
-            title = RESET_KEY_TITLE,
-            body = RESET_KEY_BODY,
-            confirmLabel = "Reset",
+            title = text.title,
+            body = text.body,
+            confirmLabel = text.confirmLabel,
             action = ConfirmAction.ResetRelayKey,
             onConfirm = { resetKey = false; actions.resetKey() },
             onDismiss = { resetKey = false },

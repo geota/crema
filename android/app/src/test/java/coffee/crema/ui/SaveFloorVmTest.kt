@@ -120,7 +120,7 @@ class SaveFloorVmTest {
         assertTrue(prefs.renameTo(File(prefs.path + ".tmp")))
         val vm = build()
         VmHarness.awaitStartupLoaded(vm)
-        assertEquals("primary", vm.ui.value.proxyRole)
+        assertEquals("primary", vm.ui.value.multiDevice.proxyRole)
     }
 
     @Test

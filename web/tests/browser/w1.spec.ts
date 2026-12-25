@@ -149,7 +149,11 @@ test('a frozen owner: the other tab goes read-only and journals a shot; thawed, 
 		await other.eval(`window.h1.until({ health: 'ok', ownerHere: false })`);
 
 		await owner.send('Page.setWebLifecycleState', { state: 'frozen' });
-		void other.eval(`window.h1.read('count', {})`);
+		// The freeze lands a moment after its reply, so the owner may still answer
+		// a first read: ask until one goes unanswered.
+		void other.eval(`(async () => {
+			while ((await window.h1.read('count', {})).ok) await new Promise((r) => setTimeout(r, 100));
+		})()`);
 		const s = await other.eval<{ health: string; reason: string; message: string }>(
 			`window.h1.until({ health: 'unavailable', reason: 'noAnswer' }, 15000)`
 		);

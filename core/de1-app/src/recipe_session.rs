@@ -4,57 +4,89 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+mod brew_save;
 mod capture_wire;
+mod cup_dose;
+pub(crate) use cup_dose::PickedBrew;
+#[cfg(test)]
+mod cup_dose_tests;
 mod origins;
+mod relayed;
+mod rowless_flow;
+mod run_slot;
+#[cfg(test)]
+mod scale_next_tests;
 mod shot_prepare;
-mod water_flow;
+mod steam_one_off;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod write_behind_tests;
 
 pub use capture_wire::{
     RecipeShotHandoff, recipe_entry_session_capture_json, recipe_entry_unowned_json,
 };
 pub(crate) use origins::ArmedBy;
+pub(crate) use origins::StartBinding;
 pub use origins::{ActionOrigin, HeadlessArm, RelayToken};
+pub(crate) use run_slot::RunSlot;
 pub(crate) use shot_prepare::PreparedShot;
 
 use de1_domain::{
     AbortedGroundEffect, BrewDebitBag, BrewDebitPlan, BrewRecipe, BrewSessionSummary,
     CaptureAuthority, CaptureCheckpoint, CaptureRevision, ComponentDebitPlan, CupChanges, CupEvent,
     CupState, DeviceRole, FlowEnd, IssueTier, LiveBrewSummaryDraft, MachineSession, MigrateCtx,
-    OpenRunProjection, OwnedShot, OwnerRelease, ProfileChoice, RecipeDoc, RecipeEntry, RecipeFacts,
-    RecipeRun, RecipeRunView, ResumeFacts, RunAction, RunActionKind, RunArm, RunEvent, RunHolds,
-    RunNow, RunPhase, RunReading, ShotCaptureContext, ShotDisposition, StepGroup, StepKind,
-    StoredShot, migrate_recipe, new_run_id, validate_recipe,
+    OpenRunProjection, OwnedShot, OwnerRelease, PickLock, PickLockReason, ProfileChoice, RecipeDoc,
+    RecipeEntry, RecipeFacts, RecipeRun, RecipeRunView, ResumeFacts, RunAction, RunActionKind,
+    RunArm, RunEvent, RunHolds, RunNow, RunPhase, RunReading, ShotCaptureContext, ShotDisposition,
+    StepGroup, StepKind, StoredShot, migrate_recipe, new_run_id, validate_recipe,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use typeshare::typeshare;
 
 use de1_domain::session::ActiveMode;
 
 use crate::{CaptureOwner, CoreOutput, CremaCore, Event, duration_to_ms, ms_to_duration};
 
 /// The refusal of a terminal recipe transition that needs the exact durable
-/// linked-group evidence of its cut; the shell fetches it and retries.
+/// linked-group evidence of its cut; the shell fetches it and retries. Not
+/// on the write-behind route, where a close sends its run-only row for the
+/// store to decide (X66).
 pub const GROUP_EVIDENCE_REQUIRED: &str = "Exact durable linked group evidence is required";
 
-/// The actual state that refuses a pick, not a lock supplied by a shell.
-#[typeshare]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum PickLockReason {
-    Shot,
-    Steam,
-    Water,
-    Flush,
-    Brew,
+/// A run whose close waits for Mark done or End takes nothing else.
+pub(crate) const RECIPE_HAS_ENDED: &str = "This recipe has ended \u{b7} End it to record it";
+
+/// A change that must follow what is still being saved, refused rather than
+/// kept waiting (X62, X66).
+pub const STILL_SAVING: &str = "Still saving what just finished \u{b7} Try again in a moment";
+
+/// The one line both shells show while entries wait to be saved (X66): `n`
+/// is the core's queue ([`CremaCore::recipe_waiting`]) plus the shell's
+/// inbox entries not yet written. `None` when nothing waits.
+#[must_use]
+pub fn recipe_waiting_line(n: u32) -> Option<String> {
+    (n > 0).then(|| format!("{n} waiting to be saved"))
 }
 
-#[typeshare]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PickLock {
-    pub reason: PickLockReason,
-    pub note: String,
+/// What [`CremaCore::recipe_refused_line`] said last: the recipe's run, and
+/// whether it said that something made isn't in History.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RefusedSaid {
+    run_id: String,
+    lost: bool,
+}
+
+/// The write-behind route (X66). Every durable change is queued as an entry
+/// numbered here, in the store's order; the shell writes them afterwards.
+/// Nothing of it is persisted: the store and the shell's inbox are the
+/// record, and the route opens only once the inbox is written, from the
+/// store's last checkpoint.
+#[derive(Debug, Clone)]
+pub(crate) struct WriteBehind {
+    authority: CaptureAuthority,
+    /// The last number given, starting from the store's own.
+    last: Option<CaptureRevision>,
+    /// While the shell's writes keep failing, how many wait to be saved.
+    failing: Option<u32>,
 }
 
 /// A finalized attributed shot and its transition at that physical end.
@@ -216,6 +248,8 @@ pub(crate) struct PendingRecipeShot {
     replaced_shots: Vec<OwnedShot>,
     brew_summary: Option<LiveBrewSummaryDraft>,
     discard_at_stop: Option<DiscardedRecipeShot>,
+    /// Its number in the store's order (X66).
+    revision: Option<CaptureRevision>,
 }
 
 /// A run ownership change or a whole-run summary close. It shares the same
@@ -235,6 +269,18 @@ pub struct RecipeSessionChange {
     pub brew_debit: Option<BrewDebitPlan>,
     /// A discrete checkpoint without a new row, close, or owner release.
     pub session_only: bool,
+    /// A hand brew's summary, frozen at the close and finished against the
+    /// bag when the entry is delivered (X66): then `summary_row` and
+    /// `brew_debit` stay empty until delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brew_draft: Option<LiveBrewSummaryDraft>,
+    /// `summary_row` is a run-only row the store adds only if the run has
+    /// no row in History by then (X66).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub run_only_if_no_rows: bool,
+    /// What the shell logs about this change, never stored.
+    #[serde(skip)]
+    pub note: Option<String>,
 }
 
 /// Dormant hand-side inputs to the same attributed runner. Machine flow
@@ -269,6 +315,16 @@ pub enum RecipeHandChange {
 pub enum RecipeActionError {
     Refused(String),
     Failed(String),
+}
+
+/// What `mode` refuses a pick for.
+pub(crate) fn mode_lock(mode: ActiveMode) -> PickLockReason {
+    match mode {
+        ActiveMode::Espresso => PickLockReason::Shot,
+        ActiveMode::Steam | ActiveMode::SteamRinse => PickLockReason::Steam,
+        ActiveMode::HotWater => PickLockReason::Water,
+        ActiveMode::Flush => PickLockReason::Flush,
+    }
 }
 
 impl RecipeActionError {
@@ -335,12 +391,13 @@ pub(crate) struct PendingUnownedShot {
 pub(crate) enum PendingRecipeHandoff {
     Shot(Box<PendingRecipeShot>),
     Unowned(Box<PendingUnownedShot>),
-    /// A rowless change and its native identity.
-    Session(Box<RecipeSessionChange>, String),
+    /// A rowless change, its native identity and its number (X66).
+    Session(Box<RecipeSessionChange>, String, Option<CaptureRevision>),
 }
 
-/// Version of [`RecipeCaptureEntry`]'s stored form.
-pub const CAPTURE_ENTRY_VERSION: u32 = 2;
+/// Version of [`RecipeCaptureEntry`]'s stored form. Version 3 adds the
+/// entry's number (X66); version 2 entries, with none, still read.
+pub const CAPTURE_ENTRY_VERSION: u32 = 3;
 
 /// One completion exactly as the shell's durable capture inbox stores it
 /// before the native FIFO lets it go. Delivery prepares it later, in inbox
@@ -363,6 +420,10 @@ pub enum RecipeCaptureEntry {
         capture_id: u32,
         ctx: ShotCaptureContext,
         capture: Box<RecipeCapturedShot>,
+        /// Its number in the store's order, given when it was queued
+        /// (X66); none on the route that numbers at delivery.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<CaptureRevision>,
     },
     /// A claimless recordable shot for the ordinary row path.
     Unowned {
@@ -379,6 +440,9 @@ pub enum RecipeCaptureEntry {
         /// Minted when the change was queued.
         id: String,
         change: Box<RecipeSessionChange>,
+        /// As for a shot.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<CaptureRevision>,
     },
 }
 
@@ -388,6 +452,15 @@ impl RecipeCaptureEntry {
     pub fn id(&self) -> &str {
         match self {
             Self::Shot { id, .. } | Self::Unowned { id, .. } | Self::Session { id, .. } => id,
+        }
+    }
+
+    /// Its number in the store's order (X66), if it was given one.
+    #[must_use]
+    pub fn revision(&self) -> Option<&CaptureRevision> {
+        match self {
+            Self::Shot { revision, .. } | Self::Session { revision, .. } => revision.as_ref(),
+            Self::Unowned { .. } => None,
         }
     }
 
@@ -412,7 +485,7 @@ impl RecipeCaptureEntry {
         let v = match &entry {
             Self::Shot { v, .. } | Self::Unowned { v, .. } | Self::Session { v, .. } => *v,
         };
-        if v != CAPTURE_ENTRY_VERSION {
+        if v != CAPTURE_ENTRY_VERSION && v != 2 {
             return Err(format!("Unsupported capture entry version {v}"));
         }
         Ok(entry)
@@ -433,7 +506,7 @@ impl PendingRecipeHandoff {
         match self {
             Self::Shot(shot) => &shot.id,
             Self::Unowned(shot) => &shot.id,
-            Self::Session(_, id) => id,
+            Self::Session(_, id, _) => id,
         }
     }
 
@@ -451,7 +524,7 @@ impl PendingRecipeHandoff {
         match self {
             Self::Shot(shot) => !shot.session_json.is_empty(),
             Self::Unowned(_) => true,
-            Self::Session(change, _) => !change.session_json.is_empty(),
+            Self::Session(change, ..) => !change.session_json.is_empty(),
         }
     }
 
@@ -462,7 +535,7 @@ impl PendingRecipeHandoff {
                 shot.open_run = open_run;
             }
             Self::Unowned(_) => {}
-            Self::Session(change, _) => {
+            Self::Session(change, ..) => {
                 change.session_json = session_json;
                 change.open_run = open_run;
             }
@@ -476,6 +549,29 @@ struct DiscardedRecipeShot {
     id: String,
     run_id: String,
     at_stop: CupChanges,
+    /// The weigh the shot began with: keeping the shot uses it up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reading_seq: Option<u64>,
+}
+
+/// The run-only row of a run closing with no shot owned (X66), with the
+/// record naming it. The store adds it only if the run has no row by then.
+/// When the recipe doesn't allow one, the run closes without it, and the
+/// reason is the note the shell logs.
+fn run_only_close(
+    record: &mut de1_domain::RunRecord,
+    duration_ms: u64,
+) -> (Option<StoredShot>, Option<String>) {
+    record.summary_shot_id = Some(de1_domain::new_shot_id());
+    let row = record.run_only_row_for_empty_group(Duration::from_millis(duration_ms));
+    if row.is_none() {
+        record.summary_shot_id = None;
+        return (
+            None,
+            Some("No proven run-only summary: the run closed without one".into()),
+        );
+    }
+    (row, None)
 }
 
 const SESSION_VERSION: u32 = 1;
@@ -566,7 +662,9 @@ impl CremaCore {
     }
 
     /// The current physical start, not the later shell's history event.
-    pub(crate) fn recipe_shot_started(&mut self, now: Duration) {
+    /// Called before the shot's dose is locked, so a hand brew it passes over
+    /// keeps its beans.
+    pub(crate) fn recipe_shot_started(&mut self, now: Duration, out: &mut CoreOutput) {
         self.recipe_shot_lost(now);
         if !self.user_session.recipe_attribution
             || self.read_only
@@ -575,34 +673,39 @@ impl CremaCore {
         {
             return;
         }
-        self.recipe_shot_claim = self.recipe_flow_claim(MachineSession::Shot, now);
+        self.recipe_shot_claim = self.recipe_flow_claim(MachineSession::Shot, now, out);
     }
 
     /// A physical start of a `kind` flow claims the step it counts for
     /// (§3.9). A start that begins an armed run takes the cup's dose
-    /// reading as the run's. Shot and hot-water starts both come here.
+    /// reading as the run's. Shot, hot-water and steam starts all come here.
     pub(crate) fn recipe_flow_claim(
         &mut self,
         kind: MachineSession,
         now: Duration,
+        out: &mut CoreOutput,
     ) -> Option<de1_domain::FlowClaim> {
         if self.recipe_close_waits() {
             // A deactivated run whose close waits counts no flow.
             return None;
         }
         let at = self.recipe_now(now);
-        let run = self.user_session.recipe_run.as_mut()?;
-        let was_armed = run.phase() == RunPhase::Armed;
-        let (claim, _) = run.flow_started_claim(kind, at);
-        if claim.is_some() && was_armed {
-            self.user_session.recipe_reading_seq = self
-                .user_session
-                .cup
-                .dose_reading
-                .filter(|r| !r.spent)
-                .map(|r| r.seq);
+        let (claim, began) = self.change_recipe_run(|run| {
+            let was_armed = run.phase() == RunPhase::Armed;
+            let (claim, _) = run.flow_started_claim(kind, at);
+            (claim, was_armed && run.phase() != RunPhase::Armed)
+        })?;
+        // A steam that may be a purge hasn't begun the run yet.
+        if claim.is_some() && began {
+            self.recipe_take_dose_reading();
         }
+        self.recipe_brew_began(out);
         claim
+    }
+
+    /// The run begins: the cup's unspent dose reading is its own.
+    pub(crate) fn recipe_take_dose_reading(&mut self) {
+        self.user_session.recipe_reading_seq = self.run_reading_seq();
     }
 
     pub(crate) fn recipe_shot_lost(&mut self, now: Duration) {
@@ -613,21 +716,23 @@ impl CremaCore {
     }
 
     fn recipe_lose_claim(&mut self, claim: &de1_domain::FlowClaim) {
-        let Some(run) = &mut self.user_session.recipe_run else {
+        let Some((previous, open)) = self.change_recipe_run(|run| {
+            let previous = run.open_projection().and_then(|open| {
+                open.shots
+                    .into_iter()
+                    .find(|owner| &owner.link == claim.run_ref())
+            });
+            run.flow_lost_claimed(claim, MachineSession::Shot);
+            (previous, run.open_projection())
+        }) else {
             return;
         };
-        let previous = run.open_projection().and_then(|open| {
-            open.shots
-                .into_iter()
-                .find(|owner| &owner.link == claim.run_ref())
-        });
-        run.flow_lost_claimed(claim, MachineSession::Shot);
         // Losing a first shot has no previous row to reconcile. Losing a
         // redo clears that step's positive result, but the old physical row
         // still exists and stays linked to this run.
         if !self.read_only
             && let Some(owner) = previous
-            && let Some(open) = run.open_projection()
+            && let Some(open) = open
             && !open.shots.contains(&owner)
         {
             let change = RecipeSessionChange {
@@ -639,6 +744,9 @@ impl CremaCore {
                 summary_row: None,
                 brew_debit: None,
                 session_only: false,
+                brew_draft: None,
+                run_only_if_no_rows: false,
+                note: None,
             };
             self.queue_session_handoff(change);
         }
@@ -682,22 +790,22 @@ impl CremaCore {
                     )
                 });
             if owns_cup {
-                self.cup_recipe_shot_completed(false, now, out);
+                self.cup_recipe_shot_completed(false, None, now, out);
             }
             return owns_cup;
         };
         let Some(shot) = self.pending_shot.as_ref() else {
             self.recipe_lose_claim(&claim);
-            self.cup_recipe_shot_completed(false, now, out);
+            self.cup_recipe_shot_completed(false, None, now, out);
             return true;
         };
         let at = self.recipe_now(now);
-        let Some(run) = self.user_session.recipe_run.as_mut() else {
+        let Some(run) = self.user_session.recipe_run.as_ref() else {
             return false;
         };
         if shot.record.samples.is_empty() || disposition == ShotDisposition::SkipCleaning {
             self.recipe_lose_claim(&claim);
-            self.cup_recipe_shot_completed(false, now, out);
+            self.cup_recipe_shot_completed(false, None, now, out);
             return true;
         }
         let Some(shot) = self.pending_shot.take() else {
@@ -712,29 +820,32 @@ impl CremaCore {
                         if shot.as_run.as_ref().is_some_and(|ran| ran.profile.id != *id)))
         });
         let before = run.open_projection();
-        let mut events = run.flow_ended_claimed(
-            &claim,
-            &FlowEnd {
-                kind: MachineSession::Shot,
-                id: id.clone(),
-                kept: disposition == ShotDisposition::Record,
-                ran_s: Some(shot.record.duration.as_secs_f32()),
-                weighed_g: shot.final_weight,
-                previous_profile,
-                started_ms: claim.started_ms(),
-            },
-            at,
-        );
+        let end = FlowEnd {
+            kind: MachineSession::Shot,
+            id: id.clone(),
+            kept: disposition == ShotDisposition::Record,
+            ran_s: Some(shot.record.duration.as_secs_f32()),
+            weighed_g: shot.final_weight,
+            finish_measured_c: None,
+            steam_ran: None,
+            previous_profile,
+            started_ms: claim.started_ms(),
+        };
+        let mut events = self
+            .change_recipe_run(|run| run.flow_ended_claimed(&claim, &end, at))
+            .unwrap_or_default();
         let replaced_shots = replaced_shots(before, &events, &id);
         let brew_summary = live_brew_summary(
             &mut events,
             self.user_session.recipe_brew_selections.as_ref(),
         );
+        let reading_seq = self.recipe_shot_reading();
         let discard_at_stop =
             (disposition == ShotDisposition::DiscardAborted).then(|| DiscardedRecipeShot {
                 id: id.clone(),
                 run_id: claim.run_ref().run_id.clone(),
                 at_stop: self.recipe_cup_at_stop(),
+                reading_seq,
             });
         let ended = events
             .iter()
@@ -752,10 +863,12 @@ impl CremaCore {
             out.events.extend(release.events);
             out.commands.extend(release.commands);
         }
-        self.cup_recipe_shot_completed(ended, now, out);
+        let spent = reading_seq.filter(|_| disposition == ShotDisposition::Record);
+        self.cup_recipe_shot_completed(ended, spent, now, out);
         self.refresh_armed_recipe_brew_selections();
         let flow_cal_draft = self.take_flow_cal_shot_draft();
         let capture_id = self.next_recipe_capture_id();
+        let revision = self.recipe_number_next(&claim.run_ref().run_id);
         self.pending_recipe_handoffs
             .push_back(PendingRecipeHandoff::Shot(Box::new(PendingRecipeShot {
                 capture_id,
@@ -770,17 +883,143 @@ impl CremaCore {
                 replaced_shots,
                 brew_summary,
                 discard_at_stop,
+                revision,
             })));
         true
     }
 
-    /// Queue a rowless change under a fresh native identity.
+    /// Queue a rowless change under a fresh native identity, and on the
+    /// write-behind route its number (X66).
     pub(crate) fn queue_session_handoff(&mut self, change: RecipeSessionChange) {
+        let revision = self.recipe_number_next(&change.run_id);
         self.pending_recipe_handoffs
             .push_back(PendingRecipeHandoff::Session(
                 Box::new(change),
                 de1_domain::new_handoff_id(),
+                revision,
             ));
+    }
+
+    /// The next number in the store's order, on the write-behind route: the
+    /// same lineage as the last, or a new one named after `run_id` when the
+    /// store has none yet, as the store numbers them.
+    pub(crate) fn recipe_number_next(&mut self, run_id: &str) -> Option<CaptureRevision> {
+        let route = self.recipe_write_behind.as_mut()?;
+        let next = route.last.as_ref().map_or_else(
+            || CaptureRevision {
+                authority: route.authority.clone(),
+                lineage: run_id.to_owned(),
+                revision: 1,
+            },
+            |last| CaptureRevision {
+                revision: last.revision + 1,
+                ..last.clone()
+            },
+        );
+        route.last = Some(next.clone());
+        Some(next)
+    }
+
+    /// Whether the write-behind route is open (X66).
+    #[must_use]
+    pub fn recipe_write_behind(&self) -> bool {
+        self.recipe_write_behind.is_some()
+    }
+
+    /// How many entries wait in the core's queue (X66). The shell adds its
+    /// inbox entries not yet written: an entry leaves this queue when the
+    /// shell has stored it, so it is never counted twice.
+    #[must_use]
+    pub fn recipe_waiting(&self) -> u32 {
+        u32::try_from(self.pending_recipe_handoffs.len()).unwrap_or(u32::MAX)
+    }
+
+    /// The shell's word after each round of writes (X66): whether they keep
+    /// failing, and how many wait. While they fail no recipe arms and no
+    /// recipe Start goes to the machine, each refused with the waiting line.
+    /// Back to "ok" when the route opens again.
+    pub fn recipe_set_saves_failing(&mut self, failing: bool, waiting: u32) {
+        if let Some(route) = self.recipe_write_behind.as_mut() {
+            route.failing = failing.then_some(waiting.max(1));
+        }
+    }
+
+    /// The refusal while saves keep failing (X66), if they do.
+    #[must_use]
+    pub(crate) fn recipe_saves_refusal(&self) -> Option<String> {
+        let waiting = self.recipe_write_behind.as_ref()?.failing?;
+        recipe_waiting_line(waiting)
+    }
+
+    /// A change that edits stored rows (detach, keep) goes straight to the
+    /// store under the shell's cut, so nothing may wait ahead of it there
+    /// (X66): refused, not kept waiting.
+    pub(crate) fn recipe_nothing_waiting(&self) -> Result<(), RecipeActionError> {
+        if self.pending_recipe_handoffs.is_empty() {
+            Ok(())
+        } else {
+            Err(RecipeActionError::refused(STILL_SAVING))
+        }
+    }
+
+    /// Open the write-behind route (X66) from the store's identity and its
+    /// last checkpoint, once the shell's inbox is fully written: the next
+    /// number follows the store's, and the run comes back as the store has
+    /// it. A checkpoint with no attributed run opens the route with none.
+    /// What the resumed run's close changes is queued as the first entry.
+    ///
+    /// # Errors
+    /// Not a fresh local session, a checkpoint of another identity, or a run
+    /// that can't be resumed (nothing changes: the route stays closed).
+    pub fn recipe_open_route(
+        &mut self,
+        authority: CaptureAuthority,
+        checkpoint: Option<&CaptureCheckpoint>,
+        at: RunNow,
+    ) -> Result<(), String> {
+        if self.read_only
+            || self.user_session.recipe_attribution
+            || self.user_session.recipe_run.is_some()
+            || !self.pending_recipe_handoffs.is_empty()
+            || authority.epoch.trim().is_empty()
+        {
+            return Err("The route opens on a fresh local session".into());
+        }
+        if checkpoint.is_some_and(|c| {
+            c.stamp.authority != authority
+                || c.stamp.lineage.trim().is_empty()
+                || c.stamp.revision == 0
+        }) {
+            return Err("Local recipe checkpoint authority or revision changed".into());
+        }
+        let resumable = checkpoint.filter(|c| {
+            serde_json::from_str::<Value>(&c.session_json).is_ok_and(|v| {
+                v.get("attributed").and_then(Value::as_bool) == Some(true)
+                    && v.get("run").is_some_and(|r| !r.is_null())
+            })
+        });
+        self.recipe_write_behind = Some(WriteBehind {
+            authority,
+            last: checkpoint.map(|c| c.stamp.clone()),
+            failing: None,
+        });
+        let resumed = match resumable {
+            Some(c) => self.recipe_resume_local(c, &c.stamp, at),
+            None => Ok(None),
+        };
+        match resumed {
+            Ok(change) => {
+                self.capture_owner = CaptureOwner::Local;
+                if let Some(change) = change {
+                    self.queue_session_handoff(change);
+                }
+                Ok(())
+            }
+            Err(e) => {
+                self.recipe_write_behind = None;
+                Err(e)
+            }
+        }
     }
 
     fn next_recipe_capture_id(&mut self) -> u32 {
@@ -860,6 +1099,9 @@ impl CremaCore {
                 summary_row: None,
                 brew_debit: None,
                 session_only: true,
+                brew_draft: None,
+                run_only_if_no_rows: false,
+                note: None,
             };
             self.queue_session_handoff(change);
             self.seal_recipe_handoff(now);
@@ -951,6 +1193,7 @@ impl CremaCore {
                         ground_planned: false,
                         discard_at_stop: pending.discard_at_stop.clone(),
                     }),
+                    revision: pending.revision.clone(),
                 })
             }
             (PendingRecipeHandoff::Unowned(pending), Some(ctx)) => {
@@ -965,11 +1208,12 @@ impl CremaCore {
                     shot: Box::new(shot),
                 })
             }
-            (PendingRecipeHandoff::Session(change, id), None) => {
+            (PendingRecipeHandoff::Session(change, id, revision), None) => {
                 Some(RecipeCaptureEntry::Session {
                     v: CAPTURE_ENTRY_VERSION,
                     id: id.clone(),
                     change: change.clone(),
+                    revision: revision.clone(),
                 })
             }
             _ => None,
@@ -988,13 +1232,14 @@ impl CremaCore {
         };
         let want = shot.checkpoint.as_deref()?;
         match queued.next()? {
-            PendingRecipeHandoff::Session(change, id)
+            PendingRecipeHandoff::Session(change, id, revision)
                 if id == want && !change.session_json.is_empty() =>
             {
                 Some(RecipeCaptureEntry::Session {
                     v: CAPTURE_ENTRY_VERSION,
                     id: id.clone(),
                     change: change.clone(),
+                    revision: revision.clone(),
                 })
             }
             _ => None,
@@ -1070,6 +1315,11 @@ impl CremaCore {
         &mut self,
         ctx: ShotCaptureContext,
     ) -> Option<RecipeCapturedShot> {
+        // A numbered entry goes only through the inbox's take, which keeps
+        // its number (X66).
+        if self.recipe_write_behind.is_some() {
+            return None;
+        }
         let capture_id = match self.pending_recipe_handoffs.front()? {
             PendingRecipeHandoff::Shot(p) => p.capture_id,
             _ => return None,
@@ -1086,6 +1336,9 @@ impl CremaCore {
     /// as shot captures. Neither take can skip a different kind at its head.
     /// Callers must commit and acknowledge each handoff in order.
     pub fn take_recipe_session_change(&mut self) -> Option<RecipeSessionChange> {
+        if self.recipe_write_behind.is_some() {
+            return None;
+        }
         let entry = self.recipe_head_entry(None, None)?;
         self.recipe_ack_entry(&entry).ok()?;
         match entry {
@@ -1128,31 +1381,36 @@ impl CremaCore {
         action: &RunAction,
         shot_id: &str,
         now_ms: u64,
-    ) -> Result<RecipeSessionChange, String> {
+    ) -> Result<RecipeSessionChange, RecipeActionError> {
         if !self.user_session.recipe_attribution
             || self.read_only
             || action.action != RunActionKind::Detach
         {
             return Err("Not a live recipe detach".into());
         }
-        if !self.pending_recipe_handoffs.is_empty() {
-            return Err("Drain the earlier recipe capture first".into());
+        if self.recipe_write_behind.is_some() {
+            self.recipe_nothing_waiting()?;
+        } else if !self.pending_recipe_handoffs.is_empty() {
+            return Err(RecipeActionError::refused(
+                "Drain the earlier recipe capture first",
+            ));
         }
-        if self
+        // A flow on the DE1 says which ("Finish steaming first").
+        if let Some(lock) = self
             .pick_lock()
-            .is_some_and(|lock| lock.reason != PickLockReason::Brew)
+            .filter(|lock| lock.reason != PickLockReason::Brew)
         {
-            return Err("Finish the current physical flow first".into());
+            return Err(RecipeActionError::refused(lock.note));
         }
         let run = self
             .user_session
             .recipe_run
             .as_ref()
-            .ok_or("No active recipe")?;
+            .ok_or_else(|| RecipeActionError::refused("No active recipe"))?;
         let open = run
             .open_projection()
             .filter(|open| open.run_id == action.run_id)
-            .ok_or("That run has ended")?;
+            .ok_or_else(|| RecipeActionError::refused("That run has ended"))?;
         let owner = open
             .shots
             .into_iter()
@@ -1160,7 +1418,9 @@ impl CremaCore {
                 owner.id == shot_id
                     && Some(owner.link.step_id.as_str()) == action.step_id.as_deref()
             })
-            .ok_or("No matching positive shot owner at that step")?;
+            .ok_or_else(|| {
+                RecipeActionError::refused("No matching positive shot owner at that step")
+            })?;
         let now = self.clock.max(ms_to_duration(now_ms));
         let at = self.recipe_now(now);
         let recipe_name = run.doc().name.clone();
@@ -1177,10 +1437,10 @@ impl CremaCore {
                     _ => None,
                 })
                 .unwrap_or("That shot is no longer detachable");
-            return Err(message.to_owned());
+            return Err(RecipeActionError::refused(message));
         }
         let open_run = candidate.open_projection();
-        self.user_session.recipe_run = Some(candidate);
+        self.set_recipe_run(Some(candidate));
         self.clock = now;
         Ok(RecipeSessionChange {
             run_id: owner.link.run_id.clone(),
@@ -1191,6 +1451,9 @@ impl CremaCore {
             summary_row: None,
             brew_debit: None,
             session_only: false,
+            brew_draft: None,
+            run_only_if_no_rows: false,
+            note: None,
         })
     }
 
@@ -1223,6 +1486,9 @@ impl CremaCore {
         {
             return Err("Not the original live discarded shot".into());
         }
+        if self.recipe_write_behind.is_some() && !self.pending_recipe_handoffs.is_empty() {
+            return Err(STILL_SAVING.into());
+        }
         if !self.pending_recipe_handoffs.is_empty() {
             return Err("Drain the earlier recipe capture first".into());
         }
@@ -1237,12 +1503,15 @@ impl CremaCore {
         let mut recipe_name = None;
         if !physical_busy
             && self.user_session.recipe_attribution
-            && let Some(run) = &mut self.user_session.recipe_run
+            && let Some(run) = self.user_session.recipe_run.as_ref()
             && run.run_id() == discard.run_id
         {
             before = run.open_projection();
             recipe_name = Some(run.doc().name.clone());
-            events = run.shot_kept(&capture.shot.id, at);
+            events = self
+                .change_recipe_run(|run| run.shot_kept(&capture.shot.id, at))
+                .unwrap_or_default();
+            self.report_left_start(&mut out);
         }
         let link = events.iter().find_map(|event| match event {
             RunEvent::FlowCounted { flow_id, run_ref } if flow_id == &capture.shot.id => {
@@ -1250,7 +1519,7 @@ impl CremaCore {
             }
             _ => None,
         });
-        let at_stop = discard.at_stop;
+        let (at_stop, reading_seq) = (discard.at_stop, discard.reading_seq);
         capture.pending_brew_summary = live_brew_summary(
             &mut events,
             self.user_session.recipe_brew_selections.as_ref(),
@@ -1263,6 +1532,11 @@ impl CremaCore {
             capture.shot.run = Some(link);
             capture.shot.recipe_name = recipe_name;
             self.clock = now;
+            if let Some(seq) = reading_seq {
+                let o = self.cup_spend_reading(seq, now);
+                out.events.extend(o.events);
+                out.commands.extend(o.commands);
+            }
             if capture
                 .events
                 .iter()
@@ -1286,6 +1560,34 @@ impl CremaCore {
         Ok(out)
     }
 
+    /// Why a recipe can't arm now, if it can't: a flow on the DE1 (its
+    /// note, "Finish steaming first"), or a recipe already running. An
+    /// expected refusal: it changes nothing, and the shell shows it.
+    #[must_use]
+    pub fn recipe_arm_refusal(&self) -> Option<String> {
+        match self.pick_lock() {
+            Some(lock) if lock.reason != PickLockReason::Brew => Some(lock.note),
+            Some(_) => Some("Finish the current recipe first".to_owned()),
+            None if self
+                .user_session
+                .recipe_run
+                .as_ref()
+                .is_some_and(|run| matches!(run.phase(), RunPhase::Running | RunPhase::Paused)) =>
+            {
+                Some("Finish the current recipe first".to_owned())
+            }
+            None => self.recipe_saves_refusal(),
+        }
+    }
+
+    /// What runs on the DE1, a shot still settling its result included: the
+    /// run takes no input until it is over. A start only asked for, and a
+    /// hand clock, are none.
+    pub(crate) fn flow_lock(&self) -> Option<PickLock> {
+        self.pick_lock()
+            .filter(|lock| lock.reason != PickLockReason::Brew)
+    }
+
     /// Whether any selection may change right now. A hand clock locks only
     /// once started; an armed or parked recipe does not. Physical machine
     /// activity always wins, including a shot still settling its result.
@@ -1294,15 +1596,10 @@ impl CremaCore {
         let machine_mode = self
             .last_state
             .and_then(|state| ActiveMode::of(state.state));
-        let (reason, note) = match machine_mode {
-            Some(ActiveMode::Espresso) => (PickLockReason::Shot, "Finish the current shot first"),
-            Some(ActiveMode::Steam | ActiveMode::SteamRinse) => {
-                (PickLockReason::Steam, "Finish steaming first")
-            }
-            Some(ActiveMode::HotWater) => (PickLockReason::Water, "Finish the hot water first"),
-            Some(ActiveMode::Flush) => (PickLockReason::Flush, "Finish flushing first"),
+        let reason = match machine_mode {
+            Some(mode) => mode_lock(mode),
             None if self.shot_started.is_some() || self.post_shot_settle.is_some() => {
-                (PickLockReason::Shot, "Finish the current shot first")
+                PickLockReason::Shot
             }
             None if !self.recipe_close_waits()
                 && self.user_session.recipe_run.as_ref().is_some_and(|run| {
@@ -1311,13 +1608,13 @@ impl CremaCore {
                         .is_some_and(|step| step.group() == StepGroup::Hand)
                 }) =>
             {
-                (PickLockReason::Brew, "Finish the current brew first")
+                PickLockReason::Brew
             }
             None => return None,
         };
         Some(PickLock {
             reason,
-            note: note.to_owned(),
+            note: reason.message().to_owned(),
         })
     }
 
@@ -1327,7 +1624,9 @@ impl CremaCore {
         self.user_session.recipe_run.as_ref().map(|r| {
             let view = RecipeRunView {
                 armed_by: self.recipe_armed_by(r.run_id()),
-                ..r.view(self.recipe_now(self.clock))
+                scale_note: self.run_scale_state().map(|s| r.dose_scale_note(s)),
+                flow_running: self.flow_lock().is_some(),
+                ..r.view_with_previews(self.recipe_now(self.clock), self.recipe_shot_previews())
             };
             if !self.recipe_close_waits() {
                 return view;
@@ -1440,20 +1739,19 @@ impl CremaCore {
         source: Option<de1_domain::HeadlessSource>,
     ) -> Result<RecipeSessionChange, String> {
         shot_prepare::check_shot_profiles(&doc, &shot_profiles)?;
+        // On the write-behind route the arm queues behind what waits (X66).
         if self.read_only
             || authority.epoch.trim().is_empty()
-            || !self.pending_recipe_handoffs.is_empty()
+            || (self.recipe_write_behind.is_none() && !self.pending_recipe_handoffs.is_empty())
+            || self
+                .recipe_write_behind
+                .as_ref()
+                .is_some_and(|route| &route.authority != authority)
         {
             return Err("Recipe arm requires the local history authority".into());
         }
-        if self.pick_lock().is_some()
-            || self
-                .user_session
-                .recipe_run
-                .as_ref()
-                .is_some_and(|run| matches!(run.phase(), RunPhase::Running | RunPhase::Paused))
-        {
-            return Err("Finish the current recipe or physical flow first".into());
+        if let Some(refusal) = self.recipe_arm_refusal() {
+            return Err(refusal);
         }
         if let Some(issue) = validate_recipe(&doc, facts)
             .into_iter()
@@ -1472,12 +1770,14 @@ impl CremaCore {
             .brew
             .as_ref()
             .map(|_| self.user_session.shot_selections.clone());
-        self.user_session.recipe_run =
-            Some(RecipeRun::arm(doc, arm, new_run_id(), self.recipe_now(now)));
+        let mut run = RecipeRun::arm(doc, arm, new_run_id(), self.recipe_now(now));
+        if let Some(old) = self.user_session.recipe_run.as_ref() {
+            run.keep_steam_inputs(old);
+        }
+        self.set_recipe_run(Some(run));
         // The last run's step layer comes off through its record first, a
         // recipe with no Shot step included.
         self.recipe_unprepare();
-        self.user_session.recipe_end_requested = false;
         self.user_session.recipe_shot_profiles = shot_profiles;
         self.note_armed_by(source);
         self.recipe_local_checkpoint(self.recipe_now(now))
@@ -1534,7 +1834,8 @@ impl CremaCore {
 
     /// Skip, End, Pause or Resume on a machine step (Shot, Water, Steam):
     /// the runner's, with the runner's contract (a close needs the group's
-    /// evidence).
+    /// evidence). Also a remote's Start, which begins the recipe and nothing
+    /// else.
     pub(crate) fn recipe_live_machine_step_action(
         &mut self,
         action: RunAction,
@@ -1544,10 +1845,15 @@ impl CremaCore {
     ) -> Result<RecipeHandChange, RecipeActionError> {
         if !matches!(
             action.action,
-            RunActionKind::Skip | RunActionKind::End | RunActionKind::Pause | RunActionKind::Resume
+            RunActionKind::Start
+                | RunActionKind::Skip
+                | RunActionKind::End
+                | RunActionKind::Pause
+                | RunActionKind::Resume
         ) {
-            return Err("Not a machine step's Skip, End, Pause or Resume".into());
+            return Err("Not a machine step's Start, Skip, End, Pause or Resume".into());
         }
+        self.recipe_action_is_current(&action)?;
         if group_evidence.is_some_and(|g| g.run_id != action.run_id) {
             return Err("Linked group evidence addresses another run".into());
         }
@@ -1577,6 +1883,7 @@ impl CremaCore {
         ) {
             return Err("Not a recipe runner navigation or recovery action".into());
         }
+        self.recipe_action_is_current(&action)?;
         if group_evidence.is_some_and(|g| g.run_id != action.run_id) {
             return Err("Linked group evidence addresses another run".into());
         }
@@ -1589,6 +1896,27 @@ impl CremaCore {
         )
     }
 
+    /// A tap acts on the run and step it was made on. One that waited for the
+    /// store while those moved on by themselves (a timed step ended) is
+    /// refused, never taken by what came after.
+    fn recipe_action_is_current(&self, action: &RunAction) -> Result<(), RecipeActionError> {
+        self.recipe_input_is_local()?;
+        match self.user_session.recipe_run.as_ref() {
+            Some(run) if !run.moved_on(action) => Ok(()),
+            _ => Err(RecipeActionError::refused(de1_domain::MOVED_ON)),
+        }
+    }
+
+    /// Only the device that runs the recipe takes its input.
+    fn recipe_input_is_local(&self) -> Result<(), RecipeActionError> {
+        if self.read_only || !self.user_session.recipe_attribution {
+            return Err(RecipeActionError::refused(
+                "Do this on the device running the recipe",
+            ));
+        }
+        Ok(())
+    }
+
     fn recipe_live_input(
         &mut self,
         input: RecipeHandInput,
@@ -1597,17 +1925,37 @@ impl CremaCore {
         hand_only: bool,
         has_linked_rows: Option<bool>,
     ) -> Result<RecipeHandChange, RecipeActionError> {
-        if self.read_only
-            || !self.user_session.recipe_attribution
-            || !self.pending_recipe_handoffs.is_empty()
-            || self
-                .pick_lock()
-                .is_some_and(|lock| lock.reason != PickLockReason::Brew)
-            || at.mono_ms < duration_to_ms(self.clock)
-        {
-            return Err(RecipeActionError::refused(
-                "Recipe input requires a quiet ordered local run",
-            ));
+        let clock_ms = duration_to_ms(self.clock);
+        let late_ms = clock_ms.saturating_sub(at.mono_ms);
+        let at = if let RecipeHandInput::Action(action) = &input {
+            self.recipe_action_is_current(action)?;
+            // A tap is stamped before it waits for the store, and a tick or a
+            // notification can move the clock on meanwhile: it counts as now.
+            RunNow {
+                mono_ms: at.mono_ms + late_ms,
+                // 0 is "unknown" ([`Self::wall_ms_at`]) and stays so.
+                wall_ms: if at.wall_ms == 0 {
+                    0
+                } else {
+                    at.wall_ms + late_ms
+                },
+            }
+        } else {
+            at
+        };
+        // A flow on the DE1 says which ("Finish steaming first").
+        if let Some(lock) = self.flow_lock() {
+            return Err(RecipeActionError::refused(lock.note));
+        }
+        self.recipe_input_is_local()?;
+        // On the write-behind route a change queues behind what waits (X66).
+        if self.recipe_write_behind.is_none() && !self.pending_recipe_handoffs.is_empty() {
+            return Err(RecipeActionError::refused(STILL_SAVING));
+        }
+        // A reading or a tick keeps its place: one from before the clock
+        // would feed the run out of order.
+        if at.mono_ms < clock_ms {
+            return Err(RecipeActionError::refused("That reading came too late"));
         }
         let run = self
             .user_session
@@ -1619,11 +1967,17 @@ impl CremaCore {
         let index = run.active_index();
         // A tick drives the run's clocks on any step: the timeout, the Done
         // card's fade, the Detach offer's end. Only a hand step's timers move.
+        let step = index.and_then(|i| run.doc().steps.get(i));
+        // A recipe that begins with steam starts like one with a hand step:
+        // its steam has a tap of its own (#856).
+        let starts_before_steam = matches!(
+            &input,
+            RecipeHandInput::Action(a) if a.action == RunActionKind::Start
+        ) && step.is_some_and(|s| matches!(s.kind, StepKind::Steam(_)));
         if hand_only
             && !matches!(input, RecipeHandInput::Tick)
-            && !index
-                .and_then(|i| run.doc().steps.get(i))
-                .is_some_and(|s| s.group() == StepGroup::Hand)
+            && !starts_before_steam
+            && !step.is_some_and(|s| s.group() == StepGroup::Hand)
         {
             return Err(RecipeActionError::refused(
                 "This is not an active hand step",
@@ -1667,6 +2021,9 @@ impl CremaCore {
         let next = candidate.open_projection();
         let mut summary_row = None;
         let mut brew_debit = None;
+        let mut brew_draft = None;
+        let mut run_only_if_no_rows = false;
+        let mut note = None;
         let closed = events.iter_mut().find_map(|event| match event {
             RunEvent::Closed(closed) => Some(closed),
             _ => None,
@@ -1681,12 +2038,29 @@ impl CremaCore {
                 let mut draft = closed
                     .live_brew_draft(selections)
                     .ok_or("Cannot capture the actual hand brew")?;
-                let (row, plan) = draft.finish(bag)?;
-                if !closed.record.matches_live_brew_row(&row, &plan) {
-                    return Err("Invalid live hand-brew summary".into());
+                if self.recipe_write_behind.is_some() {
+                    // Its debit is planned when the entry is written, against
+                    // the bag then (X66).
+                    brew_draft = Some(draft);
+                } else {
+                    let (row, plan) = draft.finish(bag)?;
+                    if !closed.record.matches_live_brew_row(&row, &plan) {
+                        return Err("Invalid live hand-brew summary".into());
+                    }
+                    summary_row = Some(Box::new(row));
+                    brew_debit = Some(plan);
                 }
-                summary_row = Some(Box::new(row));
-                brew_debit = Some(plan);
+            } else if before.as_ref().is_none_or(|old| old.shots.is_empty())
+                && self.recipe_write_behind.is_some()
+            {
+                // No shot is owned: the run gets its light run-only row if it
+                // has no row in History when this lands, which only the store
+                // knows then, rows written just before included (X66). A
+                // redo whose row stays linked keeps the run out of it.
+                let (row, why) = run_only_close(&mut closed.record, closed.duration_ms);
+                run_only_if_no_rows = row.is_some();
+                summary_row = row.map(Box::new);
+                note = why;
             } else if before.as_ref().is_none_or(|old| old.shots.is_empty()) {
                 // MarkDone can close an interrupted redo whose old row still
                 // represents the durable group but no longer owns a part.
@@ -1724,27 +2098,23 @@ impl CremaCore {
             || events
                 .iter()
                 .any(|event| matches!(event, RunEvent::Started | RunEvent::StepChanged { .. }));
-        let now = ms_to_duration(at.mono_ms);
+        let now = self.clock.max(ms_to_duration(at.mono_ms));
         self.note_wall_clock(now, at.wall_ms);
         self.clock = now;
         if events
             .iter()
             .any(|event| matches!(event, RunEvent::Started))
         {
-            self.user_session.recipe_reading_seq = self
-                .user_session
-                .cup
-                .dose_reading
-                .filter(|r| !r.spent)
-                .map(|r| r.seq);
+            self.recipe_take_dose_reading();
         }
-        self.user_session.recipe_run = Some(candidate);
+        self.set_recipe_run(Some(candidate));
         if !session_only {
             // Closed: a close that was waiting has been made.
             self.user_session.recipe_close_pending = None;
         }
         self.refresh_armed_recipe_brew_selections();
         let mut output = CoreOutput::default();
+        self.recipe_brew_began(&mut output);
         if events
             .iter()
             .any(|event| matches!(event, RunEvent::CupEnded))
@@ -1753,8 +2123,11 @@ impl CremaCore {
             self.cup_recipe_end_at(self.user_session.cup.changes, now, &mut output);
         }
         if !checkpoint {
+            // No output goes with it: a start's end not told yet stays for
+            // the next one.
             return Ok(RecipeHandChange::Observed(events));
         }
+        self.report_left_start(&mut output);
         Ok(RecipeHandChange::Checkpoint {
             change: Box::new(RecipeSessionChange {
                 run_id,
@@ -1765,6 +2138,9 @@ impl CremaCore {
                 summary_row,
                 brew_debit,
                 session_only,
+                brew_draft,
+                run_only_if_no_rows,
+                note,
             }),
             output,
         })
@@ -1779,7 +2155,7 @@ impl CremaCore {
     pub fn recipe_local_checkpoint(&self, at: RunNow) -> Result<RecipeSessionChange, String> {
         if self.read_only
             || !self.user_session.recipe_attribution
-            || !self.pending_recipe_handoffs.is_empty()
+            || (self.recipe_write_behind.is_none() && !self.pending_recipe_handoffs.is_empty())
         {
             return Err("No ordered local recipe checkpoint available".into());
         }
@@ -1797,6 +2173,9 @@ impl CremaCore {
             summary_row: None,
             brew_debit: None,
             session_only: true,
+            brew_draft: None,
+            run_only_if_no_rows: false,
+            note: None,
         })
     }
 
@@ -1860,6 +2239,8 @@ impl CremaCore {
         let next = run.open_projection();
         let mut releases = Vec::new();
         let mut summary_row = None;
+        let mut run_only_if_no_rows = false;
+        let mut note = None;
         let mut closed = events.iter_mut().find_map(|e| match e {
             RunEvent::Closed(closed) => Some(closed),
             _ => None,
@@ -1882,6 +2263,12 @@ impl CremaCore {
                     .recovered_brew_row(selections)
                     .ok_or("Resume close has no proven hand-brew summary")?;
                 summary_row = Some(Box::new(row));
+            } else if old.shots.is_empty() && self.recipe_write_behind.is_some() {
+                // As a live close: the store decides (X66).
+                let (row, why) = run_only_close(&mut closed.record, closed.duration_ms);
+                run_only_if_no_rows = row.is_some();
+                summary_row = row.map(Box::new);
+                note = why;
             } else if old.shots.is_empty() {
                 closed.record.summary_shot_id = Some(de1_domain::new_shot_id());
                 let row = closed
@@ -1953,10 +2340,10 @@ impl CremaCore {
         self.attribute_locally();
         self.user_session.recipe_reading_seq = snapshot.recipe_reading_seq;
         self.user_session.recipe_brew_selections = snapshot.recipe_brew_selections;
-        self.user_session.recipe_run = Some(run);
         self.user_session.recipe_shot_profiles = snapshot.recipe_shot_profiles;
         self.user_session.recipe_armed_by = snapshot.recipe_armed_by;
         self.user_session.recipe_close_pending = snapshot.recipe_close_pending;
+        self.set_recipe_run(Some(run));
         // M10: a resume prepares nothing, so it uploads nothing with nobody
         // there; the step stays as it was prepared before (§3.14).
         self.recipe_resumed_prepared(snapshot.recipe_prepared);
@@ -1970,6 +2357,9 @@ impl CremaCore {
             summary_row,
             brew_debit: None,
             session_only,
+            brew_draft: None,
+            run_only_if_no_rows,
+            note,
         }))
     }
 
@@ -2029,12 +2419,12 @@ impl CremaCore {
         self.seed_session_cup(snapshot.cup);
         self.note_wall_clock(now, now_wall_ms);
         self.clock = self.clock.max(now);
-        self.user_session.recipe_run = None;
+        self.set_recipe_run(None);
         let mut out = CoreOutput::default();
         if let Some(saved) = snapshot.run {
             match RecipeRun::resume(saved, at, facts) {
                 Ok((run, events)) => {
-                    self.user_session.recipe_run = Some(run);
+                    self.set_recipe_run(Some(run));
                     self.map_legacy_run_events(events, now, &mut out);
                 }
                 Err(message) => out.events.push(Event::DecodeError {
@@ -2081,12 +2471,8 @@ impl CremaCore {
                     sensor_lag_ms: duration_to_ms(lag),
                     ..RunArm::default()
                 };
-                self.user_session.recipe_run = Some(RecipeRun::arm(
-                    doc,
-                    arm,
-                    new_run_id(),
-                    self.recipe_now(self.clock),
-                ));
+                let run = RecipeRun::arm(doc, arm, new_run_id(), self.recipe_now(self.clock));
+                self.set_recipe_run(Some(run));
             }
             Err(e) => out.events.push(Event::DecodeError {
                 message: format!("brew_session_arm: bad recipe JSON: {e}"),
@@ -2125,7 +2511,7 @@ impl CremaCore {
     /// Drop the session without a summary (backing out or discarding).
     pub fn brew_session_cancel(&mut self) -> CoreOutput {
         if !self.user_session.recipe_attribution {
-            self.user_session.recipe_run = None;
+            self.set_recipe_run(None);
         }
         CoreOutput::default()
     }
@@ -2142,7 +2528,7 @@ impl CremaCore {
         if self.user_session.recipe_attribution {
             return out;
         }
-        let Some(run) = self.user_session.recipe_run.as_mut() else {
+        let Some(run) = self.user_session.recipe_run.as_ref() else {
             return out;
         };
         if !allowed(run.phase()) {
@@ -2161,8 +2547,8 @@ impl CremaCore {
             step_id,
             action: kind,
         };
-        let events = run.action(&action, at);
-        self.map_legacy_run_events(events, now, &mut out);
+        let events = self.change_recipe_run(|run| run.action(&action, at));
+        self.map_legacy_run_events(events.unwrap_or_default(), now, &mut out);
         out
     }
 
@@ -2175,7 +2561,7 @@ impl CremaCore {
         for event in events {
             match event {
                 RunEvent::Started => {
-                    if let Some(run) = &self.user_session.recipe_run
+                    if let Some(run) = self.user_session.recipe_run.as_ref()
                         && let Some(brew) = &run.doc().brew
                     {
                         out.events.push(Event::BrewSessionStarted {
@@ -2198,7 +2584,7 @@ impl CremaCore {
                     step_index: u32::try_from(index).unwrap_or(u32::MAX),
                 }),
                 RunEvent::Closed(closed) => {
-                    self.user_session.recipe_run = None;
+                    self.set_recipe_run(None);
                     if let RecipeEntry::Doc(doc) = &closed.record.recipe
                         && let Some(brew) = &doc.brew
                     {
@@ -2235,15 +2621,12 @@ impl CremaCore {
             return;
         }
         let at = self.recipe_now(now);
-        if let Some(run) = self.user_session.recipe_run.as_mut() {
-            let events = run.reading(
-                &RunReading {
-                    role: DeviceRole::CupScale,
-                    weight_g: weight,
-                    flow_g_s: Some(flow),
-                },
-                at,
-            );
+        let reading = RunReading {
+            role: DeviceRole::CupScale,
+            weight_g: weight,
+            flow_g_s: Some(flow),
+        };
+        if let Some(events) = self.change_recipe_run(|run| run.reading(&reading, at)) {
             self.map_legacy_run_events(events, now, out);
         }
     }
@@ -2253,8 +2636,7 @@ impl CremaCore {
             return;
         }
         let at = self.recipe_now(now);
-        if let Some(run) = self.user_session.recipe_run.as_mut() {
-            let events = run.tick_legacy_brew(at);
+        if let Some(events) = self.change_recipe_run(|run| run.tick_legacy_brew(at)) {
             self.map_legacy_run_events(events, now, out);
         }
     }
@@ -2292,7 +2674,7 @@ mod tests {
             "createdAt":1, "updatedAt":1
         }))
         .unwrap();
-        core.user_session.recipe_run = Some(RecipeRun::arm(
+        *core.user_session.recipe_run.for_test() = Some(RecipeRun::arm(
             doc,
             RunArm::default(),
             "run:example".into(),
@@ -2398,6 +2780,7 @@ mod tests {
             prior_abort: None,
             expected_library_effect: None,
             session_only: false,
+            run_only_if_no_rows: false,
             closed_run_json: capture.events.into_iter().find_map(|e| match e {
                 RunEvent::Closed(closed) => Some(serde_json::to_string(&closed.record).unwrap()),
                 _ => None,
@@ -2437,6 +2820,7 @@ mod tests {
             prior_abort: None,
             expected_library_effect: None,
             session_only: change.session_only,
+            run_only_if_no_rows: change.run_only_if_no_rows,
         }
     }
 
@@ -2450,6 +2834,8 @@ mod tests {
         let doc = attributed_core(2)
             .user_session
             .recipe_run
+            .for_test()
+            .take()
             .unwrap()
             .doc()
             .clone();
@@ -2550,14 +2936,20 @@ mod tests {
             .row_json
             .clone();
         let at = core.recipe_now(ms_to_duration(13_100));
-        let events = core.user_session.recipe_run.as_mut().unwrap().action(
-            &RunAction {
-                run_id: owner.link.run_id.clone(),
-                step_id: Some(owner.link.step_id.clone()),
-                action: RunActionKind::Redo,
-            },
-            at,
-        );
+        let events = core
+            .user_session
+            .recipe_run
+            .for_test()
+            .as_mut()
+            .unwrap()
+            .action(
+                &RunAction {
+                    run_id: owner.link.run_id.clone(),
+                    step_id: Some(owner.link.step_id.clone()),
+                    action: RunActionKind::Redo,
+                },
+                at,
+            );
         assert!(!events.iter().any(|e| matches!(e, RunEvent::Refused { .. })));
         start_shot(&mut core, 14_000, true);
         let in_flow = session_commit(
@@ -2711,14 +3103,20 @@ mod tests {
             mono_ms: 1_000,
             wall_ms: 101_000,
         };
-        let started = core.user_session.recipe_run.as_mut().unwrap().action(
-            &RunAction {
-                run_id: arm.run_id.clone(),
-                step_id: None,
-                action: RunActionKind::Start,
-            },
-            at,
-        );
+        let started = core
+            .user_session
+            .recipe_run
+            .for_test()
+            .as_mut()
+            .unwrap()
+            .action(
+                &RunAction {
+                    run_id: arm.run_id.clone(),
+                    step_id: None,
+                    action: RunActionKind::Start,
+                },
+                at,
+            );
         assert!(started.iter().any(|e| matches!(e, RunEvent::Started)));
         let started = session_commit(
             core.recipe_local_checkpoint(at).unwrap(),
@@ -2929,7 +3327,7 @@ mod tests {
                 .unwrap(),
             Applied::Done(_)
         ));
-        let run = core.user_session.recipe_run.as_mut().unwrap();
+        let run = core.user_session.recipe_run.for_test().as_mut().unwrap();
         let at = RunNow {
             mono_ms: 1_000,
             wall_ms: 101_000,
@@ -4101,14 +4499,20 @@ mod tests {
             .row_json
             .clone();
         let at = core.recipe_now(ms_to_duration(13_100));
-        let events = core.user_session.recipe_run.as_mut().unwrap().action(
-            &RunAction {
-                run_id: owner.link.run_id.clone(),
-                step_id: Some(owner.link.step_id.clone()),
-                action: RunActionKind::Redo,
-            },
-            at,
-        );
+        let events = core
+            .user_session
+            .recipe_run
+            .for_test()
+            .as_mut()
+            .unwrap()
+            .action(
+                &RunAction {
+                    run_id: owner.link.run_id.clone(),
+                    step_id: Some(owner.link.step_id.clone()),
+                    action: RunActionKind::Redo,
+                },
+                at,
+            );
         assert!(!events.iter().any(|e| matches!(e, RunEvent::Refused { .. })));
         start_shot(&mut core, 14_000, true);
         let in_flow = session_commit(
@@ -4363,7 +4767,7 @@ mod tests {
             .clone();
 
         let at = core.recipe_now(ms_to_duration(13_100));
-        let run = core.user_session.recipe_run.as_mut().unwrap();
+        let run = core.user_session.recipe_run.for_test().as_mut().unwrap();
         let events = run.action(
             &RunAction {
                 run_id: old_owner.link.run_id.clone(),
@@ -4494,14 +4898,22 @@ mod tests {
         };
         let mut stale = action.clone();
         stale.run_id = "run:stale-example".into();
-        assert!(
-            core.recipe_detach_active_shot(&stale, &owner.id, 13_100)
-                .is_err()
-        );
-        assert!(
-            core.recipe_detach_active_shot(&action, "shot:stale-result", 13_100)
-                .is_err()
-        );
+        // Expected, and only a message.
+        assert!(matches!(
+            core.recipe_detach_active_shot(&stale, &owner.id, 13_100),
+            Err(RecipeActionError::Refused(_))
+        ));
+        assert!(matches!(
+            core.recipe_detach_active_shot(&action, "shot:stale-result", 13_100),
+            Err(RecipeActionError::Refused(_))
+        ));
+        // A role change between the tap and the core is a failure, not one.
+        core.read_only = true;
+        assert!(matches!(
+            core.recipe_detach_active_shot(&action, &owner.id, 13_100),
+            Err(RecipeActionError::Failed(_))
+        ));
+        core.read_only = false;
         let change = core
             .recipe_detach_active_shot(&action, &owner.id, 13_100)
             .unwrap();
@@ -4693,7 +5105,7 @@ mod tests {
             "steps": steps
         }))
         .unwrap();
-        core.user_session.recipe_run = Some(RecipeRun::arm(
+        *core.user_session.recipe_run.for_test() = Some(RecipeRun::arm(
             doc,
             RunArm::default(),
             "run:example".into(),
@@ -4817,7 +5229,7 @@ mod tests {
             .row_json
             .clone();
         let at = core.recipe_now(ms_to_duration(13_100));
-        let run = core.user_session.recipe_run.as_mut().unwrap();
+        let run = core.user_session.recipe_run.for_test().as_mut().unwrap();
         let events = run.action(
             &RunAction {
                 run_id: old_owner.link.run_id.clone(),
@@ -4925,7 +5337,7 @@ mod tests {
         let first = captured(&mut core);
         let old = first.open_run.unwrap().shots[0].clone();
         let at = core.recipe_now(ms_to_duration(13_100));
-        let run = core.user_session.recipe_run.as_mut().unwrap();
+        let run = core.user_session.recipe_run.for_test().as_mut().unwrap();
         let events = run.action(
             &RunAction {
                 run_id: old.link.run_id.clone(),
@@ -4972,7 +5384,8 @@ mod tests {
         assert_eq!(first.shot.id, "shot:actual-first");
         assert!(first.events.iter().any(|e| matches!(e, RunEvent::FlowCounted { flow_id, run_ref } if flow_id == &first.shot.id && run_ref == first_link)));
         assert_eq!(core.user_session.cup.changes.yield_g, Some(40.0));
-        assert!(!core.user_session.cup.dose_reading.unwrap().spent);
+        // The weigh was the first shot's alone (#861).
+        assert!(core.user_session.cup.dose_reading.unwrap().spent);
         core.recipe_shot_mint = || "shot:actual-second".into();
         let second_end = kept_shot(&mut core, 14_000);
         assert_eq!(
@@ -5121,7 +5534,12 @@ mod tests {
         core.recipe_shot_mint = || "shot:earlier-linked".into();
         let linked = completion_capture(&kept_shot(&mut core, 1_000)).unwrap();
         // The next cup was rearmed, then parked. Its physical shot is plain.
-        core.user_session.recipe_run.as_mut().unwrap().de1_slept();
+        core.user_session
+            .recipe_run
+            .for_test()
+            .as_mut()
+            .unwrap()
+            .de1_slept();
         start_shot(&mut core, 14_000, false);
         let mut plain_sample = SHOT_SAMPLE;
         plain_sample[17] = 6;
@@ -5179,7 +5597,7 @@ mod tests {
         assert!(prior.shot.run.is_some());
         let owner = prior.open_run.as_ref().unwrap().shots[0].clone();
         let at = core.recipe_now(ms_to_duration(13_100));
-        let run = core.user_session.recipe_run.as_mut().unwrap();
+        let run = core.user_session.recipe_run.for_test().as_mut().unwrap();
         let events = run.action(
             &RunAction {
                 run_id: owner.link.run_id.clone(),
@@ -5268,7 +5686,12 @@ mod tests {
     #[test]
     fn claimless_completion_with_an_empty_fifo_queues_with_its_own_identity() {
         let mut core = attributed_core(1);
-        core.user_session.recipe_run.as_mut().unwrap().de1_slept();
+        core.user_session
+            .recipe_run
+            .for_test()
+            .as_mut()
+            .unwrap()
+            .de1_slept();
         core.recipe_shot_mint = || "shot:plain-native".into();
         let done = kept_shot(&mut core, 1_000);
         let capture = completion_capture(&done).expect("an unowned identity");
@@ -5435,7 +5858,12 @@ mod tests {
     #[test]
     fn an_unowned_completion_is_checkpointed_by_a_native_head_behind_it() {
         let mut core = attributed_core(1);
-        core.user_session.recipe_run.as_mut().unwrap().de1_slept();
+        core.user_session
+            .recipe_run
+            .for_test()
+            .as_mut()
+            .unwrap()
+            .de1_slept();
         core.recipe_shot_mint = || "shot:plain-native".into();
         let capture =
             completion_capture(&kept_shot(&mut core, 1_000)).expect("an unowned identity");
@@ -5513,7 +5941,7 @@ mod tests {
         );
         assert!(!core.recipe_local_capture_active());
         assert!(!core.recipe_attributed_active());
-        assert!(core.user_session.recipe_run.is_none());
+        assert!(core.user_session.recipe_run.as_ref().is_none());
         assert_eq!(core.recipe_pending_kind(), None);
         let done = kept_shot(&mut core, 20_000);
         assert_eq!(completion_capture(&done), None);
@@ -5755,6 +6183,81 @@ mod tests {
         }
     }
 
+    /// A phone that pairs keeps its run out of sight. The mirrored stream is
+    /// the hub's machine: its sleep, steam, water, shots, scale and an hour
+    /// of ticks neither start, move, park nor end the run, and queue nothing.
+    #[test]
+    fn the_hubs_machine_never_moves_a_run_held_by_a_mirror() {
+        use crate::scale_trust_tests::bookoo;
+        let brew = || {
+            let doc = de1_domain::RecipeDoc::from_value(serde_json::json!({
+                "v":1, "id":"recipe:example", "name":"Example brew",
+                "brew":{"method":"pourover", "doseG":15, "water":{"mode":"ratio", "value":16}},
+                "steps":[{"id":"s_pour0001", "kind":"pour", "advance":"manual",
+                          "target":{"mode":"total", "g":240, "on":"cupScale"}}],
+                "createdAt":1, "updatedAt":1
+            }))
+            .unwrap();
+            let arm = RunArm {
+                start_on_pour: true,
+                ..RunArm::default()
+            };
+            let mut core = attributed_core(1);
+            let at = core.recipe_now(Duration::ZERO);
+            core.set_recipe_run(Some(RecipeRun::arm(doc, arm, "run:brew".into(), at)));
+            core
+        };
+        let state = |core: &CremaCore| {
+            let run = core.user_session.recipe_run.as_ref().unwrap();
+            let snapshot = run.snapshot(core.recipe_now(Duration::ZERO));
+            (run.phase(), snapshot["run"].clone())
+        };
+        let mut second_shot = attributed_core(2);
+        let _ = kept_shot(&mut second_shot, 1_000);
+        while second_shot
+            .take_recipe_captured_shot(ShotCaptureContext::default())
+            .is_some()
+        {}
+        for (mut core, phase) in [
+            (attributed_core(1), RunPhase::Armed),
+            (second_shot, RunPhase::Running),
+            (brew(), RunPhase::Armed),
+        ] {
+            let _ = core.reset();
+            let before = state(&core);
+            assert_eq!(before.0, phase);
+            let queued = core.pending_recipe_handoffs.len();
+            core.set_read_only(true);
+            core.connect_scale("BOOKOO_SC", &[]);
+            for (i, info) in [[2, 0], [0, 0], [2, 0], [5, 7], [2, 0], [6, 5], [2, 0]]
+                .iter()
+                .enumerate()
+            {
+                let at = 20_000 + 10_000 * u64::try_from(i).unwrap();
+                core.on_notification(crate::Source::De1State, info, at);
+            }
+            for (i, g) in [0.0, 0.0, 30.0, 60.0, 90.0, 120.0].iter().enumerate() {
+                let at = 100_000 + 300 * u64::try_from(i).unwrap();
+                let out = core.on_notification(crate::Source::ScaleWeight, &bookoo(*g), at);
+                assert!(
+                    out.events
+                        .iter()
+                        .any(|e| matches!(e, Event::ScaleReading { .. }))
+                );
+            }
+            let _ = kept_shot(&mut core, 110_000);
+            for minute in 3..64 {
+                let _ = core.on_tick(minute * 60_000);
+            }
+            core.on_notification(crate::Source::De1State, &[0, 0], 64 * 60_000);
+            let _ = core.de1_link_lost();
+            let _ = core.reset();
+            core.set_read_only(false);
+            assert_eq!(state(&core), before);
+            assert_eq!(core.pending_recipe_handoffs.len(), queued);
+        }
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn physical_abort_ground_receipt_precedes_undo_and_survives_later_markers() {
@@ -5767,6 +6270,8 @@ mod tests {
             let doc = attributed_core(2)
                 .user_session
                 .recipe_run
+                .for_test()
+                .take()
                 .unwrap()
                 .doc()
                 .clone();
@@ -6363,7 +6868,7 @@ mod tests {
         let out = fresh.session_resume(&old.cup_json(), 0, 101_000).unwrap();
         assert!(out.commands.is_empty());
         assert_eq!(fresh.cup(), old.cup());
-        assert!(fresh.user_session.recipe_run.is_none());
+        assert!(fresh.user_session.recipe_run.as_ref().is_none());
 
         let mut raw: Value = serde_json::from_str(&old.session_state_json(0, 100_000)).unwrap();
         raw["run"] = serde_json::json!({"v": 99});
@@ -6375,7 +6880,7 @@ mod tests {
                 .any(|e| matches!(e, Event::DecodeError { .. }))
         );
         assert_eq!(fresh.cup(), old.cup());
-        assert!(fresh.user_session.recipe_run.is_none());
+        assert!(fresh.user_session.recipe_run.as_ref().is_none());
 
         raw["v"] = serde_json::json!(99);
         assert!(fresh.session_resume(&raw.to_string(), 0, 101_000).is_err());

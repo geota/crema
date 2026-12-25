@@ -83,6 +83,7 @@ describe('one Save for every field (X43)', () => {
 		expect(t.out.mark).toHaveBeenCalledWith({
 			annotations: true,
 			barista: true,
+			extraction: false,
 			tags: { before: ['house'], after: ['house', 'washed'] }
 		});
 		expect(t.out.visualizer).toHaveBeenCalledTimes(1);
@@ -163,6 +164,7 @@ describe('tags: the net change, marked once (#626/#942)', () => {
 		expect(t.out.mark).toHaveBeenCalledExactlyOnceWith({
 			annotations: false,
 			barista: false,
+			extraction: false,
 			tags: { before: ['a', 'b'], after: ['b', 'c'] }
 		});
 		expect(t.out.visualizer).toHaveBeenCalledOnce();
@@ -172,7 +174,7 @@ describe('tags: the net change, marked once (#626/#942)', () => {
 	it('a tag added and removed again is no tag edit at all', () => {
 		const t = setup(machineShot({ rating: 1 }, { visualizerId: 'viz:1', tags: ['a'] } as Partial<StoredShot>));
 		t.save({ tags: ['a'], rating: 2 });
-		expect(t.out.mark).toHaveBeenCalledExactlyOnceWith({ annotations: true, barista: false, tags: null });
+		expect(t.out.mark).toHaveBeenCalledExactlyOnceWith({ annotations: true, barista: false, extraction: false, tags: null });
 	});
 
 	it('a tag a pull added while the edit waited stays; only the net change is marked', () => {
@@ -184,6 +186,7 @@ describe('tags: the net change, marked once (#626/#942)', () => {
 		expect(t.out.mark).toHaveBeenCalledExactlyOnceWith({
 			annotations: false,
 			barista: false,
+			extraction: false,
 			tags: { before: ['a', 'b', 'web'], after: ['b', 'web', 'c'] }
 		});
 	});
@@ -522,5 +525,66 @@ describe('PR #1014 review fixes', () => {
 		);
 		expect(out).toEqual({ kind: 'refused', message: 'Fix the date before saving.' });
 		expect(t.row().metadata.rating ?? 0).toBe(0);
+	});
+});
+
+describe('the TDS and the extraction it gives (#767)', () => {
+	const V = { visualizerId: 'viz:1' } as Partial<StoredShot>;
+	const MEASURED = { dose: 18, yieldOut: 38.2, tds: 9.35, extractionYield: 19.84 };
+
+	it('a typed TDS stores both, and marks only them', () => {
+		const t = setup(machineShot({ dose: 18, yieldOut: 38.2 }, V));
+		expect(t.save({ tds: '9,35' })).toEqual(new Set(['extraction']));
+		expect(t.row().metadata).toMatchObject({ tds: 9.35, extractionYield: 19.84 });
+		expect(t.out.mark).toHaveBeenCalledWith({ annotations: false, barista: false, extraction: true, tags: null });
+		expect(t.out.visualizer).toHaveBeenCalledOnce();
+		expect(t.out.decent).toHaveBeenCalledOnce();
+	});
+
+	it('clearing the field removes both', () => {
+		const t = setup(machineShot(MEASURED, V));
+		t.save({ tds: '' });
+		expect(t.row().metadata).toMatchObject({ tds: null, extractionYield: null });
+	});
+
+	it('a dose edit works the extraction out again, and marks it', () => {
+		const t = setup(machineShot(MEASURED, V));
+		t.save({ dose: 18.5 });
+		expect(t.row().metadata).toMatchObject({ dose: 18.5, tds: 9.35, extractionYield: 19.31 });
+		expect(t.out.mark).toHaveBeenCalledWith(expect.objectContaining({ annotations: true, extraction: true }));
+	});
+
+	it('an imported extraction stays through another edit; a dose edit without a TDS marks none', () => {
+		const t = setup(machineShot({ ...MEASURED, extractionYield: 20.5 }, V));
+		t.save({ rating: 4 });
+		expect(t.row().metadata.extractionYield).toBe(20.5);
+		const u = setup(machineShot({ dose: 18, yieldOut: 38.2 }, V));
+		u.save({ dose: 18.5 });
+		expect(u.out.mark).toHaveBeenCalledWith(expect.objectContaining({ extraction: false }));
+	});
+
+	it("a logged espresso's yield edit works it out; a hand brew's water never stands in", () => {
+		const log = { manual: true, brewMethod: 'espresso' } as unknown as Partial<StoredShot>;
+		const t = setup(machineShot({ dose: 18, yieldOut: null, tds: 9.35 }, log));
+		expect(applyShotEdits(t.row(), { yieldOut: 38.2 }, { grinders: [], manual: true }).metadata.extractionYield).toBe(19.84);
+		const v60 = machineShot({ dose: 15, yieldOut: null, waterG: 250 }, { brewMethod: 'v60' } as Partial<StoredShot>);
+		const after = applyShotEdits(v60, { tds: '1.35' }, { grinders: [], manual: true });
+		expect(after.metadata).toMatchObject({ tds: 1.35, extractionYield: null });
+	});
+
+	it('a refused TDS stays in the draft as typed, and is never saved', () => {
+		const t = setup(machineShot(MEASURED, V));
+		const base = t.row();
+		const draft = pruneDraft(base, { tds: '93.5', rating: 4 }, { grinders: [] }, { asTyped: true });
+		expect(draft.tds).toBe('93.5');
+		const outcome = saveShotDraft('shot:m', draft, base, { history: t.history, beans: t.beans }, t.out);
+		expect(outcome).toMatchObject({ kind: 'refused' });
+		expect(t.persist).not.toHaveBeenCalled();
+	});
+
+	it('a TDS changed elsewhere since is a conflict', () => {
+		const base = machineShot(MEASURED);
+		const stored = machineShot({ ...MEASURED, tds: 8 });
+		expect(draftConflicts(base, stored, { tds: '9.5' })).toEqual(['TDS']);
 	});
 });

@@ -8,16 +8,10 @@
  * write: nothing is cleared, and `remove` names ids, so a shot that lands
  * during the restore survives it.
  *
- * Other tabs (PR7t's rules, and the design's six for PR7w):
- * 1. `crema-restore` is taken before `started` is posted and held until
- *    after `done`.
- * 2. `done` is posted from a `finally`, on failure too.
- * 3. `done` follows the last write.
- * 4. `progress` goes at least every {@link PROGRESS_MS}, inside long steps
- *    too: it's the heartbeat a tab without Web Locks waits on.
- * 5. Every message goes through `announceRestore`, which carries this tab's id.
- * 6. The busy lock at step 8 isn't proof that no shot runs: a shot that starts
- *    while step 8 waits is refused the lock, and a frozen tab stashes it.
+ * Crema runs in one tab (#1334). `crema-restore` is held from before the first
+ * write until after the last, so one restore runs at a time. The busy lock at
+ * step 8 isn't proof that no shot runs: one that starts while step 8 waits is
+ * refused the lock, and is saved as any shot.
  */
 import {
 	BackupImporter,
@@ -39,21 +33,22 @@ import {
 import { getBeanStore } from '#lib/bean/index.js';
 import { coerceBean, coerceRoaster, type Bean, type Roaster } from '#lib/bean/model.js';
 import { coerceGrinder, type Grinder } from '#lib/bean/grinder.js';
-import { runGrinderMigration } from '#lib/bean/store.svelte.js';
+import { coerceContainer, type Container } from '#lib/bean/container.js';
+import { bagsOf, runGrinderMigration } from '#lib/bean/store.svelte.js';
+import { BAG_NOT_SET, bagsSettable, setBags } from '#lib/history/history-bags.js';
 import { getBeanImageStore, refForBean } from '#lib/bean/image-storage.js';
 import type { StoredShot } from '#lib/history/index.js';
-import { coerceStoredShot } from '#lib/history/store.svelte.js';
+import { coerceStoredShot, getHistoryStore } from '#lib/history/store.svelte.js';
 import { getHistorySource } from '#lib/history-source/source.js';
+import { recipeCapturePending } from '#lib/history-db/recipe-capture.js';
 import { getProfileStore } from '#lib/profiles/index.js';
 import type { CremaProfile } from '#lib/profiles/model.js';
 import { getRecipeStore, type RecipeRow } from '#lib/brew/recipes.svelte.js';
-import { BUILTIN_LAST_USED_KEY, RECIPES_KEY } from '#lib/brew/recipe-library-load.js';
 import { getCustomMethodStore, isCustomMethodId } from '#lib/brew/custom-methods.svelte.js';
 import type { BrewRecipe, CustomBrewMethod, DeletedShot } from '#lib/core/crema-core.js';
 import { getSettingsStore, settingsToCommon } from '#lib/settings/index.js';
 import { getMaintenanceStore } from '#lib/maintenance/index.js';
 import {
-	FLOW_CALIBRATION_KEY,
 	flowCalibrationRowCount,
 	readFlowCalibrationBlob,
 	type FlowCalibrationRestoreResult
@@ -63,6 +58,7 @@ import { visualizerSyncPrefs } from '#lib/visualizer/sync-config.js';
 import { dequeueEntry } from '#lib/services/queue-store.js';
 import { cancelUnboundTombstone, releaseRemoteOut } from '#lib/visualizer/upload-marks.js';
 import { storeHealth } from '#lib/utils/storage.js';
+import { restoreHealthLines } from '#lib/stores/registry.js';
 import { assertImportSize, unzipImportSync } from '#lib/utils/import-limits.js';
 import {
 	BACKUP_READ_LIMITS,
@@ -84,7 +80,6 @@ import {
 import {
 	MACHINE_BUSY_LOCK,
 	RESTORE_LOCK,
-	announceRestore,
 	getMachineBusy,
 	markRestoringHere,
 	shotIsOpen,
@@ -95,8 +90,6 @@ import { archiveLayout, photoBeanId } from '#lib/backup/layout.js';
 
 export { localShotsOf, nextShots, type LocalShot } from './shots';
 
-/** The most time between two `progress` posts (rule 4: under 10 s). */
-export const PROGRESS_MS = 5_000;
 /** How long step 8 waits for a shot or flash to end. */
 export const MACHINE_WAIT_MS = 120_000;
 
@@ -335,8 +328,8 @@ async function prepareZip(
 	};
 }
 
-/** Whether another tab has a shot or flash: the busy lock is held somewhere. */
-async function busyElsewhere(locks: LockManagerLike | undefined): Promise<boolean> {
+/** Whether a shot or flash holds the busy lock. */
+async function busyLockHeld(locks: LockManagerLike | undefined): Promise<boolean> {
 	const query = (locks as { query?: () => Promise<{ held?: { name?: string }[] }> } | undefined)?.query;
 	if (!query) return false;
 	try {
@@ -392,29 +385,19 @@ export async function buildLocalState(locks: LockManagerLike | undefined = defau
 	// The ledger is read when it's asked for: a key storage won't read refuses
 	// the plan, so a restore never writes over rows it couldn't see (#697).
 	readFlowCalibrationBlob();
-	const health: { store: string; health: string }[] = (
-		[
-			['beans', 'crema.beans.v1'],
-			['profiles', 'crema.profiles.custom.v1'],
-			['recipes', RECIPES_KEY],
-			['customMethods', 'crema.brewMethods.custom.v1'],
-			['settings', 'crema.settings.v1'],
-			['maintenance', 'crema.maintenance.v2'],
-			['profileMeta', 'crema.profiles.builtinOverrides.v1'],
-			['profileMeta', 'crema.profiles.hiddenBuiltins.v1'],
-			['recipeMeta', BUILTIN_LAST_USED_KEY],
-			['recipeMeta', 'crema.brewRecipes.hiddenBuiltins.v1'],
-			['flowCalibration', FLOW_CALIBRATION_KEY]
-		] as const
-	).map(([store, key]) => ({ store, health: storeHealth(key) }));
-	// The rows' health is the history store's: `crema-history`, or the old copy on the legacy backend.
-	health.unshift({ store: 'shots', health: history.rowsHealth() });
+	// In the registry's order, which the core's first refusal goes by. The
+	// rows' health is the history store's: `crema-history`, or the old copy on
+	// the legacy backend.
+	const health: { store: string; health: string }[] = restoreHealthLines().map((line) => ({
+		store: line.store,
+		health: line.from === 'historyRows' ? history.rowsHealth() : storeHealth(line.name)
+	}));
 	const ledger = readDeletedShots();
 	return {
 		shell: 'web',
 		// Every row is kept on `crema-history`, past the view (SPEC §7).
 		historyCapacity: history.restoreCapacity,
-		machineBusy: getMachineBusy().busy || shotIsOpen() || (await busyElsewhere(locks)),
+		machineBusy: getMachineBusy().busy || shotIsOpen() || (await busyLockHeld(locks)),
 		health,
 		// Tombstones too, named, so Replace keeps them (#488 review S5).
 		beans: beans.allBeans.map((b) => b.id),
@@ -422,6 +405,8 @@ export async function buildLocalState(locks: LockManagerLike | undefined = defau
 		roasters: beans.allRoasters.map((r) => r.id),
 		deletedRoasters: beans.allRoasters.filter((r) => r.deletedAt != null).map((r) => r.id),
 		grinders: beans.allGrinders.map((g) => g.id),
+		// Every row, tombstones too: a Merge keeps one deleted here deleted.
+		containers: beans.allContainers.map((c) => c.id),
 		profiles: profiles.customProfiles.map((p) => p.id),
 		recipes: recipes.ownRecipes.map((r) => r.id),
 		customMethods: methods.everything.map((m) => m.id),
@@ -465,6 +450,12 @@ export function planFor(
 	) as RestorePlan;
 }
 
+/** Nothing of a restore runs over a recipe change not yet saved, one only in
+ * this page's memory included (X66): the writers' one fence. */
+async function refuseWhileRecipeWaits(): Promise<void> {
+	if (await recipeCapturePending()) throw new Error('A recipe shot is still being saved. Nothing was changed: try again in a moment.');
+}
+
 /** Plan against this device as it is now. */
 export async function planNow(
 	prepared: PreparedBackup,
@@ -472,6 +463,7 @@ export async function planNow(
 	reviveDeleted = false,
 	locks: LockManagerLike | undefined = defaultLocks()
 ): Promise<RestorePlan> {
+	await refuseWhileRecipeWaits();
 	const local = await buildLocalState(locks);
 	// A re-run after an interrupted one of this same backup, by its header
 	// (DECISIONS §7): the beans it added aren't this device's own bag.
@@ -493,6 +485,7 @@ export interface BackupRecords {
 	beans: Bean[];
 	roasters: Roaster[];
 	grinders: Grinder[];
+	containers: Container[];
 	shots: StoredShot[];
 	runs: string[];
 	recipes: (RecipeRow & { id: string })[];
@@ -536,6 +529,7 @@ export async function readRecords(prepared: PreparedBackup, shots?: ReadonlySet<
 		beans: [],
 		roasters: [],
 		grinders: [],
+		containers: [],
 		shots: [],
 		runs: [],
 		recipes: [],
@@ -584,8 +578,7 @@ export async function readRecords(prepared: PreparedBackup, shots?: ReadonlySet<
 					out.grinders.push(one(r.grinder, 'grinder', coerceGrinder));
 					break;
 				case 'container':
-					// Containers (#668) have no store on this shell until #670: a
-					// backup's container lines are read past, not refused.
+					out.containers.push(one(r.container, 'container', coerceContainer));
 					break;
 				case 'recipe':
 					out.recipes.push(one(r.recipe, 'recipe', withId<RecipeRow & { id: string }>));
@@ -703,7 +696,7 @@ export type RestoreOutcome =
 	| { kind: 'changed'; plan: RestorePlan }
 	/** The plan asks for the user's yes, and none was given: nothing ran. */
 	| { kind: 'unconfirmed'; plan: RestorePlan }
-	/** Another tab is restoring. */
+	/** A restore is running already. */
 	| { kind: 'busy' }
 	| {
 			kind: 'done';
@@ -743,7 +736,6 @@ export interface RestoreDeps {
 	/** Test seam: the series writes of step 7, batched by default. */
 	writeSeries?: (rows: readonly StoredShot[]) => Promise<void>;
 	machineWaitMs?: number;
-	progressMs?: number;
 	now?: () => number;
 }
 
@@ -755,7 +747,7 @@ function sameNumbers(a: RestorePlan, b: RestorePlan): boolean {
 /**
  * Run a restore. With `expected`, the plan the user confirmed: if the device
  * changed since, nothing runs and the new plan comes back. Holds
- * `crema-restore` from before `started` until after `done`.
+ * `crema-restore` throughout.
  */
 export async function runRestore(
 	prepared: PreparedBackup,
@@ -801,24 +793,17 @@ async function runWithoutLocks(
 	}
 }
 
-/** Step 0's machine check: exclusive and never waiting, released once `started` is out. */
-async function machineFree(locks: LockManagerLike | undefined, announce: () => void): Promise<boolean> {
+/** Step 0's machine check: exclusive and never waiting, let go at once. */
+async function machineFree(locks: LockManagerLike | undefined): Promise<boolean> {
 	if (getMachineBusy().busy || shotIsOpen()) return false;
-	if (!locks) {
-		announce();
-		return true;
-	}
+	if (!locks) return true;
 	let free = false;
 	try {
 		await locks.request(MACHINE_BUSY_LOCK, { mode: 'exclusive', ifAvailable: true }, (lock) => {
-			if (lock === null) return;
-			free = true;
-			// `started` goes while this is held, so a shot can't slip in unseen.
-			announce();
+			free = lock !== null;
 		});
 	} catch {
 		free = true;
-		announce();
 	}
 	return free;
 }
@@ -843,8 +828,8 @@ async function underMachine(
 	try {
 		let ran = false;
 		await locks.request(MACHINE_BUSY_LOCK, { mode: 'exclusive', signal: abort.signal }, async () => {
-			// Rule 6: this lock says no shot holds it now, not that none will
-			// start; one that does is refused the lock and kept by its tab.
+			// This lock says no shot holds it now, not that none will start;
+			// one that does is refused the lock, and saved as any shot.
 			if (shotIsOpen() || getMachineBusy().busy) return;
 			await run();
 			ran = true;
@@ -876,13 +861,12 @@ async function holdingRestore(
 		throw new Error('Run history cannot be stored here. Nothing was changed.');
 	}
 
-	let started = false;
-	const free = await machineFree(locks, () => {
-		markRestoringHere(true);
-		announceRestore('started');
-		started = true;
-	});
-	if (!free) {
+	// Again: the backup's rows take a while to read.
+	await refuseWhileRecipeWaits();
+	// The bags' weights can be set: no shot waits to take from one after (X70).
+	const settable = await bagsSettable(getBeanStore(), getHistoryStore());
+	if (settable !== 'set') throw new Error(`${BAG_NOT_SET[settable]} Nothing was changed.`);
+	if (!(await machineFree(locks))) {
 		return {
 			kind: 'refused',
 			plan: {
@@ -892,15 +876,12 @@ async function holdingRestore(
 			}
 		};
 	}
-	const heartbeat = setInterval(() => announceRestore('progress'), deps.progressMs ?? PROGRESS_MS);
+	markRestoringHere(true);
 	const resumeDeletes = getHistorySource().pauseDeletes();
 	try {
 		return await applyPlan(prepared, plan, records, deps, locks);
 	} finally {
-		clearInterval(heartbeat);
 		resumeDeletes();
-		// After the last write (rule 3), from a finally (rule 2), under the lock (rule 1).
-		if (started) announceRestore('done');
 		markRestoringHere(false);
 	}
 }
@@ -988,19 +969,27 @@ async function applyPlan(
 		return stopped('recipes');
 	}
 
-	// 5. Roasters, grinders and beans, one blob, and the active bean and
+	// 5. Roasters, grinders, containers and beans, one blob, and the active bean and
 	// grinder. Then the library migration, so bags from an older app get
 	// their saved grinds.
 	if (
-		!(await step('beans', () => {
+		!(await step('beans', async () => {
 			const beans = getBeanStore();
-			const ok = beans.restoreLibrary(
-				keepLocalGrinds(nextRows(beans.allBeans, records.beans, plan.beans), beans.allBeans, plan.beansKeepGrinds),
-				nextRows(beans.allRoasters, records.roasters, plan.roasters),
-				plan.clearActiveBean,
-				nextRows(beans.allGrinders, records.grinders, plan.grinders),
-				plan.clearActiveGrinder
-			);
+			const next = () =>
+				keepLocalGrinds(nextRows(beans.allBeans, records.beans, plan.beans), beans.allBeans, plan.beansKeepGrinds);
+			let ok = false;
+			// All the weights there are, in history.db first where it holds them.
+			const set = await setBags(beans, () => bagsOf(next()), () => {
+				ok = beans.restoreLibrary(
+					next(),
+					nextRows(beans.allRoasters, records.roasters, plan.roasters),
+					plan.clearActiveBean,
+					nextRows(beans.allGrinders, records.grinders, plan.grinders),
+					plan.clearActiveGrinder,
+					nextRows(beans.allContainers, records.containers, plan.containers)
+				);
+			}, getHistoryStore(), true);
+			if (set !== 'set') return false;
 			// The settings grinder the restore brings, when it applies them
 			// (step 8): an older backup's grinder becomes the active one.
 			const common = records.settings?.common as { grinderModel?: unknown } | undefined;

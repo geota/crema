@@ -8,14 +8,21 @@ import coffee.crema.core.TimeToReadyView
 import coffee.crema.core.TtrSource
 import coffee.crema.core.TtrStatus
 import coffee.crema.ui.effective
+import coffee.crema.ui.GrinderDeviceUi
 import coffee.crema.ui.MainUiState
 import coffee.crema.ui.coreJson
 import coffee.crema.ui.knownOnRemote
+import coffee.crema.ui.runStartPolicy
+import coffee.crema.ui.sheetSteam
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -38,6 +45,16 @@ class ConfigSnapshotGoldenTest {
         hotWaterTarget = HotWaterTarget(
             mode = HotWaterMode.Time, timeS = 45f, basis = HotWaterBasis.NotApplicable,
             wireVolumeMl = 0f, wireTimeoutS = 45f,
+        ),
+        startPolicy = coffee.crema.core.StartPolicy.AppStart,
+        recipeTaps = true,
+        steamStepTaps = true,
+        // #677: the hub's containers, for a remote's picker.
+        containers = listOf(
+            coffee.crema.core.Container(
+                id = "container:jug", name = "Small jug", emptyG = 226f, capacityG = 350f, shape = coffee.crema.core.ContainerShape.Jug,
+                usualScale = coffee.crema.core.UsualScale.Cup, usualContents = "milk", createdAt = 1, updatedAt = 1,
+            ),
         ),
         // #671: the hub's time to ready, for a remote's phone card.
         timeToReady = TimeToReadyView(
@@ -65,12 +82,45 @@ class ConfigSnapshotGoldenTest {
             scaleName = "Lunar", capturedAtMs = 1_796_000_000_000L, aboveRange = false,
         ),
         doseScale = DoseScaleSnapshot(connected = true, name = "Lunar"),
+        // #853: the hub core's milk probe.
+        milkProbe = coffee.crema.core.MilkProbeView(
+            status = coffee.crema.core.MilkProbeStatus.Armed, source = coffee.crema.core.ProbeSource.DecentTemp,
+            milkC = 42f, targetC = 60f, path = coffee.crema.core.MilkStopPath.App, firmwarePending = false,
+        ),
+        // #677: the containers on the hub's scales.
+        vessels = VesselsSnapshot(
+            cup = coffee.crema.core.RelayedVessel(
+                container = coffee.crema.core.Container(
+                    id = "container:jug", name = "Small jug", emptyG = 226f, capacityG = 350f,
+                    shape = coffee.crema.core.ContainerShape.Jug, usualScale = coffee.crema.core.UsualScale.Cup, usualContents = "milk",
+                    createdAt = 1, updatedAt = 1,
+                ),
+                otherNames = listOf("Mug"), unrecognised = false, anySaved = true, offsetG = -226f,
+                measure = coffee.crema.core.MeasureView(
+                    scale = coffee.crema.core.ScaleRole.Cup, contents = "milk", target = null, stepG = 150.5f, vesselTotalG = 150.5f, scaleZeroG = 0f, ledger = emptyList(),
+                ),
+            ),
+        ),
+        // #848: the hub core's steam from milk weight.
+        steamMilk = SteamMilkSnapshot(
+            view = coffee.crema.core.SteamMilkView(
+                status = coffee.crema.core.SteamMilkStatus.Set, milkG = 142f, containerId = "container:s", seconds = 34f, flowMlS = 1.2f,
+                appliedS = 34f, appliedMilkG = 142f,
+                note = coffee.crema.core.SteamMilkNote(milkG = 142f, containerId = "container:s", seconds = 34f),
+            ),
+            jug = "Small jug", appliedAtWallMs = 1_796_000_000_000L,
+        ),
         // #678 item 5: the hub's schedule, shown read-only on a remote.
         machineSchedule = coffee.crema.core.MachineSchedule(
             enabled = true,
             wakes = listOf(coffee.crema.core.WakeTime(hour = 7u, minute = 0u, days = listOf(1u, 2u, 3u, 4u, 5u), enabled = true)),
             sleeps = listOf(coffee.crema.core.SleepTime(hour = 22u, minute = 0u, days = emptyList(), enabled = true)),
         ),
+        // #859: the core's recipe fields, as its own golden has them.
+        recipeMenu = RECIPE_FIELDS["recipeMenu"],
+        recipeRun = RECIPE_FIELDS["recipeRun"],
+        lastRun = RECIPE_FIELDS["lastRun"],
+        pickLock = RECIPE_FIELDS["pickLock"],
     )
 
     /** #747: the hub's weight estimate model rides the snapshot; an older hub's has none. */
@@ -92,6 +142,24 @@ class ConfigSnapshotGoldenTest {
         kotlin.test.assertEquals("Heating · ready in ~3 min", coffee.crema.ui.timeToReadyCopy(remote.timeToReady)?.phone)
         val older = MainUiState(mirror = MirroredSettings().applied(snapshot.copy(timeToReady = null), null, null)).effective()
         kotlin.test.assertNull(older.timeToReady)
+    }
+
+    /** #860: a remote's own core never reads the hub's GhcInfo. From an older hub, or with a policy this build doesn't know, it's unknown. */
+    @Test
+    fun `a remote reads from the hub whether its DE1 starts from the app`() {
+        fun shown(json: String) = MainUiState(
+            startPolicy = coffee.crema.core.StartPolicy.AppStart,
+            mirror = MirroredSettings().applied(coffee.crema.ui.coreJson.decodeFromString(ConfigSnapshot.serializer(), json), null, null),
+        ).effective()
+        val sent = coffee.crema.ui.coreJson.encodeToString(ConfigSnapshot.serializer(), snapshot.copy(startPolicy = coffee.crema.core.StartPolicy.GroupHeadOnly))
+        kotlin.test.assertEquals(coffee.crema.core.StartPolicy.GroupHeadOnly, shown(sent).runStartPolicy())
+        kotlin.test.assertEquals(coffee.crema.core.StartPolicy.Unknown, shown(sent.replace("\"GroupHeadOnly\"", "\"Later\"")).runStartPolicy())
+        val older = coffee.crema.ui.coreJson.encodeToString(ConfigSnapshot.serializer(), snapshot.copy(startPolicy = null))
+        kotlin.test.assertEquals(coffee.crema.core.StartPolicy.Unknown, shown(older).runStartPolicy())
+        // Only the runner: a remote never reads the hub's GhcInfo, so Settings and the Steam sheet keep to this device's own.
+        val paired = MainUiState(mirror = MirroredSettings().applied(snapshot.copy(startPolicy = coffee.crema.core.StartPolicy.AppStart), null, null)).effective()
+        kotlin.test.assertEquals("Not read", coffee.crema.ui.screens.ghcStatus(paired).first)
+        kotlin.test.assertNull(paired.sheetSteam())
     }
 
     /** #678 item 5: a remote shows the hub's schedule read-only; a hub
@@ -122,6 +190,60 @@ class ConfigSnapshotGoldenTest {
             assertTrue(gone !in keys, "$gone is not sent")
         }
     }
+
+    /** #859: the core's recipe fields ride the snapshot under the names it
+     *  gives them, value for value, and the core reads them back. */
+    @Test
+    fun `the hub's recipe fields are the core's, embedded as they are`() {
+        assertEquals(setOf("recipeMenu", "recipeRun", "lastRun", "pickLock"), RECIPE_FIELDS.keys)
+        val sent = coreJson.parseToJsonElement(Golden.require("config-snapshot/schema.json")).jsonObject
+        assertEquals<Map<String, JsonElement>>(RECIPE_FIELDS, sent.filterKeys { it in RECIPE_FIELDS.keys })
+        val read = readRecipes(JsonObject(sent))
+        assertEquals(listOf("recipe:white"), read.recipeMenu?.map { it.id })
+        assertEquals("run:two", read.recipeRun?.runId)
+        assertEquals("run:one", read.lastRun?.id)
+        assertEquals("Finish the current brew first", read.pickLock?.note)
+    }
+
+    /** #859: an older hub's snapshot has none of them, which is not "no
+     *  recipes": the remote then has nothing to offer. */
+    @Test
+    fun `an older hub's snapshot has no recipe fields`() {
+        val full = coreJson.parseToJsonElement(Golden.require("config-snapshot/schema.json")).jsonObject
+        val old = coreJson.decodeFromString(ConfigSnapshot.serializer(), JsonObject(full - RECIPE_FIELDS.keys).toString())
+        assertEquals(listOf(null, null, null, null), listOf(old.recipeMenu, old.recipeRun, old.lastRun, old.pickLock))
+        assertEquals(coffee.crema.core.RecipeRelayFields(), readRecipes(JsonObject(full - RECIPE_FIELDS.keys)))
+        // What this build's hub sends until it fills them: the older form.
+        val unsent = coreJson.encodeToString(ConfigSnapshot.serializer(), old)
+        assertEquals(full.keys - RECIPE_FIELDS.keys, coreJson.parseToJsonElement(unsent).jsonObject.keys)
+    }
+
+    /** #859: a step kind, phase or lock this build doesn't know never costs
+     *  the remote the rest of the hub's snapshot. */
+    @Test
+    fun `a newer hub's recipe values don't fail the snapshot`() {
+        val full = coreJson.parseToJsonElement(Golden.require("config-snapshot/schema.json")).jsonObject
+        val newer = JsonObject(
+            full + mapOf(
+                "recipeRun" to coreJson.parseToJsonElement(full["recipeRun"].toString().replace("\"kind\":\"steam\"", "\"kind\":\"froth\"")),
+                "lastRun" to JsonPrimitive("gone"),
+                "pickLock" to coreJson.parseToJsonElement("""{"reason":"frothing","note":"Finish frothing first"}"""),
+            ),
+        )
+        val decoded = coreJson.decodeFromString(ConfigSnapshot.serializer(), newer.toString())
+        assertEquals(snapshot.copy(recipeRun = newer["recipeRun"], lastRun = newer["lastRun"], pickLock = newer["pickLock"]), decoded)
+        val read = readRecipes(newer)
+        assertEquals(listOf("unknown"), read.recipeRun?.steps?.filter { it.kind == null }?.map { it.glyph })
+        assertEquals(3, read.recipeRun?.steps?.size)
+        assertNull(read.lastRun)
+        assertEquals("Finish frothing first", read.pickLock?.note)
+    }
+
+    private fun readRecipes(snapshot: JsonObject): coffee.crema.core.RecipeRelayFields =
+        coreJson.decodeFromString(
+            coffee.crema.core.RecipeRelayFields.serializer(),
+            coffee.crema.core.recipeCall("recipe_relay_read", snapshot.toString()),
+        )
 
     /** #488 round 2: the hub's Brew grind is text ("2.1.3" too); an older hub's number reads as its digits. */
     @Test
@@ -209,10 +331,12 @@ class ConfigSnapshotGoldenTest {
         )
         // Built from a live hub state that knows the serial's tail and the address.
         val ui = MainUiState(
-            connectedGrinderAddress = "AA:BB:CC:DD:EE:01",
-            rememberedGrinderAddress = "AA:BB:CC:DD:EE:01",
-            connectedGrinder = coffee.crema.ui.ConnectedGrinderUi(
-                status = coffee.crema.ui.GrinderLinkStatus.LIVE, model = "bookoo-motto-80", firmware = "1.3.11.1020", serialTail = "2355",
+            grinderDevice = GrinderDeviceUi(
+                connectedGrinderAddress = "AA:BB:CC:DD:EE:01",
+                rememberedGrinderAddress = "AA:BB:CC:DD:EE:01",
+                connectedGrinder = coffee.crema.ui.ConnectedGrinderUi(
+                    status = coffee.crema.ui.GrinderLinkStatus.LIVE, model = "bookoo-motto-80", firmware = "1.3.11.1020", serialTail = "2355",
+                ),
             ),
         )
         val built = coreJson.encodeToString(GrinderSnapshot.serializer(), coffee.crema.ui.grinderSnapshot(ui, null)!!)
@@ -255,7 +379,45 @@ class ConfigSnapshotGoldenTest {
         assertFailsWith<SerializationException> { coreJson.decodeFromString(DoseFollowUpdate.serializer(), """{"doseFollow":null}""") }
     }
 
+    /** #853: the milk probe on its own, in a `Frame.MilkProbe` between
+     *  snapshots, and a snapshot from a hub that has none. */
+    @Test
+    fun `the milk probe update is the snapshot's view and a rev`() {
+        val update = MilkProbeUpdate(rev = 10, milkProbe = snapshot.milkProbe)
+        val text = coreJson.encodeToString(MilkProbeUpdate.serializer(), update)
+        Golden.check("config-snapshot/milk-probe-update.json", text)
+        // The core's frame fixture carries the same document.
+        val frame = coreJson.parseToJsonElement(Golden.require("frames/milkProbe.json")).jsonObject
+        kotlin.test.assertEquals(text, (frame["json"] as kotlinx.serialization.json.JsonPrimitive).content)
+        val schema = coreJson.parseToJsonElement(Golden.require("config-snapshot/schema.json")).jsonObject
+        kotlin.test.assertEquals(schema["milkProbe"], coreJson.parseToJsonElement(text).jsonObject["milkProbe"])
+        val old = coreJson.decodeFromString(ConfigSnapshot.serializer(), JsonObject(schema - "milkProbe").toString())
+        kotlin.test.assertNull(old.milkProbe)
+        assertFailsWith<SerializationException> { coreJson.decodeFromString(MilkProbeUpdate.serializer(), """{"milkProbe":null}""") }
+    }
+
+    /** #677: the containers on their own, in a `Frame.Vessels` between
+     *  snapshots, and a snapshot from a hub that sends none. */
+    @Test
+    fun `the containers update is the snapshot's containers and a rev`() {
+        val update = VesselsUpdate(rev = 11, vessels = snapshot.vessels)
+        val text = coreJson.encodeToString(VesselsUpdate.serializer(), update)
+        Golden.check("config-snapshot/vessels-update.json", text)
+        val frame = coreJson.parseToJsonElement(Golden.require("frames/vessels.json")).jsonObject
+        kotlin.test.assertEquals(text, (frame["json"] as kotlinx.serialization.json.JsonPrimitive).content)
+        val schema = coreJson.parseToJsonElement(Golden.require("config-snapshot/schema.json")).jsonObject
+        kotlin.test.assertEquals(schema["vessels"], coreJson.parseToJsonElement(text).jsonObject["vessels"])
+        val old = coreJson.decodeFromString(ConfigSnapshot.serializer(), JsonObject(schema - "vessels").toString())
+        kotlin.test.assertNull(old.vessels)
+        assertFailsWith<SerializationException> { coreJson.decodeFromString(VesselsUpdate.serializer(), """{"vessels":null}""") }
+    }
+
     companion object {
+        /** `recipe_relay_fields` as the core's test pins it (#859). */
+        private val RECIPE_FIELDS: JsonObject by lazy {
+            coreJson.parseToJsonElement(Golden.require("config-snapshot/recipe-fields.json")).jsonObject
+        }
+
         /** A hub that learned 9 g from 12 weighed shots (#747). */
         val HUB_RETENTION = coffee.crema.core.RetentionView(
             machine = coffee.crema.core.FlowCalMachine.Ready, useDefaults = false,

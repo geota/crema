@@ -188,6 +188,31 @@ describe('Show in Devices and the rail', () => {
 	});
 });
 
+describe('Apply bag and recipe settings to the grinder', () => {
+	const toggle = (target: HTMLElement) =>
+		[...target.querySelectorAll<HTMLButtonElement>('[role="switch"]')].find((b) =>
+			b.getAttribute('aria-labelledby')?.endsWith('-apply')
+		) ?? null;
+
+	it('is offered, on by default, with a Bluetooth grinder, and turns off', () => {
+		const motto = lib.addGrinder('', MOTTO)!;
+		links.link('dev-1', motto.id);
+		const { target } = render(live());
+		const sw = toggle(target)!;
+		expect(target.textContent).toContain('Apply bag and recipe settings to the grinder');
+		expect(sw.getAttribute('aria-checked')).toBe('true');
+		sw.click();
+		flushSync();
+		expect(getSettingsStore().current.grinderApplySettings).toBe(false);
+		expect(sw.getAttribute('aria-checked')).toBe('false');
+	});
+
+	it('is not offered without a Bluetooth grinder', () => {
+		lib.addGrinder('Niche Zero');
+		expect(toggle(render(NO_GRINDER).target)).toBeNull();
+	});
+});
+
 describe('the card’s words', () => {
 	const entry = { id: MOTTO, name: 'BOOKOO Motto 80', maker: 'BOOKOO', model: 'Motto 80' } as never;
 

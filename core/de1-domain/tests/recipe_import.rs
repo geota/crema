@@ -1,7 +1,7 @@
 //! Import fixtures use the real source serializers' shapes and invented
 //! names/values. No source file is executed and no machine state is loaded.
 use de1_domain::recipe_import::{
-    ImportChoices, ImportCoffee, ImportContainer, ImportGrinder, ImportLibraryFacts,
+    ImportChoices, ImportCoffee, ImportContainer, ImportGrinder, ImportLibraryFacts, ImportPreview,
     import_profile_fingerprint, recipe_import_apply, recipe_import_preview,
 };
 use de1_domain::{RecipeEntry, StepKind};
@@ -13,7 +13,7 @@ fn choices() -> ImportChoices {
     ImportChoices {
         recipe_id: "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd00".into(),
         now_ms: 1790000000000,
-        new_profile_id: Some("01910f80-7a3b-7c54-b2d1-23a4f8e9cd01".into()),
+        new_profile_ids: vec!["01910f80-7a3b-7c54-b2d1-23a4f8e9cd01".into()],
         grind_bag_id: None,
         references: Default::default(),
     }
@@ -69,24 +69,51 @@ fn dsx2_favorite_has_no_embedded_profile_and_does_not_resolve_by_title() {
     );
 }
 
+/// #1241: a DSx2 latte steams. The flow and the jug are named as left out;
+/// steam turned off in the file is no Steam step.
 #[test]
-fn milk_favorite_retains_steam_and_is_unarmable() {
+fn a_dsx2_latte_gets_a_plain_steam_step() {
     let source = DSX2.replace("workflow espresso", "workflow latte");
     let preview = recipe_import_preview(source.as_bytes(), &ImportLibraryFacts::default()).unwrap();
-    assert!(preview.needs_newer_crema);
-    let result = recipe_import_apply(&preview, &choices()).unwrap();
-    let RecipeEntry::Opaque(v) = &result.recipes[0] else {
-        panic!("milk drink must not arm")
-    };
-    assert_eq!(v["steps"][1]["kind"], "steam");
-    assert_eq!(v["steps"][1]["steamS"], 37.0);
-    assert_eq!(v["steps"][1]["flowMlPerSec"], 2.5);
-    assert_eq!(v["steps"][1]["disabled"], false);
-    let step = de1_domain::RecipeStep::from_value(v["steps"][1].clone(), "step-example");
-    assert!(
-        matches!(step.kind, StepKind::Steam(s) if s.disabled == Some(false) && s.flow_ml_per_sec == Some(2.5))
+    assert!(!preview.needs_newer_crema);
+    let left: Vec<_> = preview
+        .rows
+        .iter()
+        .filter(|r| r.what == "Steam flow" || r.what == "Jug")
+        .map(|r| (r.what.as_str(), r.theirs.as_str()))
+        .collect();
+    assert_eq!(
+        left,
+        [("Steam flow", "2.5 ml/s"), ("Jug", "size s \u{b7} auto")]
     );
-    assert_eq!(v["importSource"], source);
+    let result = recipe_import_apply(&preview, &choices()).unwrap();
+    let RecipeEntry::Doc(recipe) = &result.recipes[0] else {
+        panic!("a latte is a recipe Crema makes")
+    };
+    let StepKind::Steam(s) = &recipe.steps[1].kind else {
+        panic!("steam step")
+    };
+    assert_eq!((s.steam_s, s.steam_temp_c), (Some(37.0), Some(155.0)));
+    assert_eq!(
+        (s.flow_ml_per_sec, s.disabled, s.heater_off),
+        (None, None, None)
+    );
+    assert!(
+        recipe.steps[1].extra.is_empty(),
+        "{:?}",
+        recipe.steps[1].extra
+    );
+    assert_eq!(recipe.extra["importSource"], source);
+
+    let off = source.replace("steam_disabled 0", "steam_disabled 1");
+    let preview = recipe_import_preview(off.as_bytes(), &ImportLibraryFacts::default()).unwrap();
+    assert_eq!(preview.steps.len(), 1);
+    assert!(
+        preview
+            .rows
+            .iter()
+            .any(|r| r.what == "Steam" && r.theirs == "steam off")
+    );
 }
 
 #[test]
@@ -386,34 +413,77 @@ fn xbloom_pours_keep_per_pour_settings_and_pause_after_pour() {
     assert_eq!(recipe["importSource"], source);
 }
 
+/// #1241: Decenza's milk becomes a plain Steam step; its "Heater off"
+/// choice, which wins over a pitcher, is no Steam step and is named.
 #[test]
-fn decenza_explicit_heater_off_is_not_an_absent_steam_setting() {
-    let file = json!({"id":1,"name":"Example drink","profileTitle":"Example profile","steam":{"hasMilk":false,"heaterOff":true}});
+fn decenza_milk_steams_and_heater_off_does_not() {
+    let file = json!({"id":2,"name":"Example drink","profileTitle":"Example profile","steam":{"hasMilk":true,"pitcherName":"Example pitcher","milkWeightG":130,"durationSec":30,"flow":150}});
     let p =
         recipe_import_preview(file.to_string().as_bytes(), &ImportLibraryFacts::default()).unwrap();
-    assert!(p.needs_newer_crema);
-    let r = recipe_import_apply(&p, &choices()).unwrap();
-    let RecipeEntry::Opaque(v) = &r.recipes[0] else {
-        panic!("explicit heater intent must gate cup")
-    };
-    let step = de1_domain::RecipeStep::from_value(v["steps"][1].clone(), "s_steam");
+    assert!(!p.needs_newer_crema);
     assert!(
-        matches!(step.kind, StepKind::Steam(s) if s.heater_off == Some(true) && s.steam_temp_c.is_none())
+        p.rows
+            .iter()
+            .any(|r| r.what == "Steam flow" && r.theirs == "1.5 ml/s")
     );
-    let file = json!({"id":2,"name":"Example drink","profileTitle":"Example profile","steam":{"hasMilk":true,"pitcherName":"Example pitcher","milkWeightG":130,"durationSec":30}});
-    let p =
-        recipe_import_preview(file.to_string().as_bytes(), &ImportLibraryFacts::default()).unwrap();
     let r = recipe_import_apply(&p, &choices()).unwrap();
-    let RecipeEntry::Opaque(v) = &r.recipes[0] else {
-        panic!("steam gated")
+    let RecipeEntry::Doc(recipe) = &r.recipes[0] else {
+        panic!("a milk drink is a recipe Crema makes")
     };
-    let step = de1_domain::RecipeStep::from_value(v["steps"][1].clone(), "s_steam");
-    let StepKind::Steam(s) = step.kind else {
+    let StepKind::Steam(s) = &recipe.steps[1].kind else {
         panic!("typed steam")
     };
-    assert_eq!(s.heater_off, None);
+    assert_eq!((s.milk_g, s.steam_s), (Some(130.0), Some(30.0)));
+    assert_eq!((s.heater_off, s.flow_ml_per_sec), (None, None));
     assert!(s.vessel_id.is_none());
-    assert_eq!(s.vessel_snapshot.unwrap().empty_g, None);
+    assert_eq!(s.vessel_snapshot.as_ref().unwrap().empty_g, None);
+
+    // A time past the editor's: the milk's weight times it on a calibrated
+    // machine, so the preview says the file's time is only the fallback
+    // (#1274 review).
+    let file = json!({"id":2,"name":"Example drink","profileTitle":"Example profile","steam":{"hasMilk":true,"milkWeightG":130,"durationSec":150}});
+    let p =
+        recipe_import_preview(file.to_string().as_bytes(), &ImportLibraryFacts::default()).unwrap();
+    let row = p
+        .rows
+        .iter()
+        .find(|r| r.what == "Step 2 steam time")
+        .unwrap();
+    assert_eq!(
+        (row.theirs.as_str(), row.ours.as_str()),
+        (
+            "150 s",
+            "120 s: the most Crema takes; used only when the milk\u{2019}s weight gives no time (a calibrated machine times it by the milk)"
+        )
+    );
+    // Without milk the time is the time.
+    let file = json!({"id":2,"name":"Example drink","profileTitle":"Example profile","steam":{"hasMilk":true,"durationSec":150}});
+    let p =
+        recipe_import_preview(file.to_string().as_bytes(), &ImportLibraryFacts::default()).unwrap();
+    let row = p
+        .rows
+        .iter()
+        .find(|r| r.what == "Step 2 steam time")
+        .unwrap();
+    assert_eq!(row.ours, "120 s: the most Crema takes");
+
+    for steam in [
+        json!({"hasMilk":false,"heaterOff":true}),
+        json!({"hasMilk":true,"heaterOff":true,"pitcherName":"Example pitcher"}),
+    ] {
+        let file =
+            json!({"id":1,"name":"Example drink","profileTitle":"Example profile","steam":steam});
+        let p = recipe_import_preview(file.to_string().as_bytes(), &ImportLibraryFacts::default())
+            .unwrap();
+        assert!(!p.needs_newer_crema);
+        assert_eq!(p.steps.len(), 1, "{steam}");
+        assert!(
+            p.rows
+                .iter()
+                .any(|r| r.what == "Steam" && r.theirs == "Heater off"),
+            "{steam}"
+        );
+    }
 }
 
 #[test]
@@ -514,10 +584,13 @@ fn imported_grind_writes_only_an_explicit_open_bag_and_selected_grinder() {
     assert!(recipe_import_apply(&preview, &chosen).is_err());
 }
 
+/// Apply reads the file again: a preview edited to drop a step that needs
+/// a newer Crema still saves a recipe that can't be made.
 #[test]
-fn edited_preview_does_not_make_a_milk_drink_armable() {
-    let source = DSX2.replace("workflow espresso", "workflow latte");
+fn an_edited_preview_does_not_make_a_gated_drink_armable() {
+    let source = DSX2.replace("workflow espresso", "workflow long");
     let preview = recipe_import_preview(source.as_bytes(), &ImportLibraryFacts::default()).unwrap();
+    assert!(preview.needs_newer_crema);
     let mut saved = serde_json::to_value(preview).unwrap();
     saved["needsNewerCrema"] = json!(false);
     saved["steps"] = json!([]);
@@ -784,7 +857,7 @@ fn a_crema_share_file_matches_its_profile_already_here() {
     };
     let preview = recipe_import_preview(shared().as_bytes(), &library).unwrap();
     let mut c = choices();
-    c.new_profile_id = None;
+    c.new_profile_ids.clear();
     let result = recipe_import_apply(&preview, &c).unwrap();
     assert!(result.profiles.is_empty());
     let RecipeEntry::Doc(doc) = &result.recipes[0] else {
@@ -855,6 +928,15 @@ fn a_file_over_the_cap_is_refused_before_parsing() {
         recipe_import_preview(big.as_bytes(), &ImportLibraryFacts::default()).unwrap_err(),
         de1_domain::recipe_import::TOO_LARGE
     );
+    // What the shells ask before they read a file whole.
+    let limits: Value =
+        serde_json::from_str(&de1_domain::recipe_call("recipe_file_limits", "{}").unwrap())
+            .unwrap();
+    assert_eq!(
+        limits,
+        json!({"maxBytes": de1_domain::recipe_import::IMPORT_MAX_BYTES,
+            "tooLarge": de1_domain::recipe_import::TOO_LARGE})
+    );
     let at_cap = vec![b' '; de1_domain::recipe_import::IMPORT_MAX_BYTES];
     assert_ne!(
         recipe_import_preview(&at_cap, &ImportLibraryFacts::default()).unwrap_err(),
@@ -863,14 +945,44 @@ fn a_file_over_the_cap_is_refused_before_parsing() {
 }
 
 #[test]
-fn a_crema_share_file_with_two_custom_profiles_is_refused() {
+fn a_crema_share_file_with_several_custom_profiles_round_trips() {
     let doc = json!({"v": 1, "id": "recipe:two", "name": "Two shots", "steps": [
         {"id": "s_1", "kind": "shot", "profile": {"type": "profile", "id": "p-a", "name": "A"}},
-        {"id": "s_2", "kind": "shot", "profile": {"type": "beanProfile", "fallbackId": "p-b", "fallbackName": "B"}}
+        {"id": "s_2", "kind": "shot", "profile": {"type": "beanProfile", "fallbackId": "p-b", "fallbackName": "B"}},
+        {"id": "s_3", "kind": "shot", "profile": {"type": "profile", "id": "p-a", "name": "A"}}
     ]});
     let plan =
         de1_domain::recipe_export_plan(&doc, &[custom("p-a"), custom("p-b")], &[], &[]).unwrap();
-    assert!(recipe_import_preview(plan.text.as_bytes(), &ImportLibraryFacts::default()).is_err());
+    let keys = |library: &ImportLibraryFacts| {
+        let preview = recipe_import_preview(plan.text.as_bytes(), library).unwrap();
+        assert!(preview.matches.iter().all(|m| m.required));
+        preview
+            .matches
+            .into_iter()
+            .map(|m| m.key)
+            .collect::<Vec<_>>()
+    };
+    let empty = ImportLibraryFacts::default();
+    assert_eq!(keys(&empty), ["profile", "profile:2"]);
+    let preview = recipe_import_preview(plan.text.as_bytes(), &empty).unwrap();
+    let ids = |c: &ImportChoices| {
+        let result = recipe_import_apply(&preview, c)?;
+        let doc = serde_json::to_value(&result.recipes[0]).unwrap();
+        let of = |i: usize, key: &str| doc["steps"][i]["profile"][key].as_str().unwrap().to_owned();
+        assert_eq!(of(2, "id"), of(0, "id"), "a shared profile comes once");
+        let names: Vec<_> = result.profiles.iter().map(|p| p.name.clone()).collect();
+        assert_eq!(names, ["Example profile", "Example profile (2)"]);
+        assert_eq!(of(1, "fallbackName"), names[1]);
+        let own: Vec<_> = result.profiles.iter().map(|p| p.id.clone()).collect();
+        assert_eq!(own, [of(0, "id"), of(1, "fallbackId")]);
+        Ok::<_, String>(own)
+    };
+    let mut c = choices();
+    assert!(ids(&c).is_err(), "each needs its own fresh id");
+    c.new_profile_ids.push(c.new_profile_ids[0].clone());
+    assert!(ids(&c).is_err(), "and not the same one");
+    c.new_profile_ids[1] = "01910f80-7a3b-7c54-b2d1-23a4f8e9cd09".into();
+    assert_eq!(ids(&c).unwrap(), c.new_profile_ids);
 }
 
 #[test]
@@ -892,4 +1004,656 @@ fn a_crema_bean_profile_fallback_is_relinked() {
         json!(result.profiles[0].id)
     );
     assert!(raw["steps"][0]["profile"].get("id").is_none());
+}
+
+/// Files made to fill the app: a recipe of very many steps, whoever wrote it.
+#[test]
+fn a_recipe_of_too_many_steps_is_refused() {
+    use de1_domain::recipe_import::{IMPORT_MAX_STEPS, TOO_MANY_STEPS};
+    let steps = |n: usize| vec![json!({"kind": "stir", "advance": "manual"}); n];
+    let crema = |n: usize| {
+        json!({"format": "crema.recipe", "version": 1, "profiles": [], "refs": {},
+            "recipe": {"v": 1, "id": "recipe:x", "name": "Long", "steps": steps(n)}})
+    };
+    let pour = json!({"volume_ml": 10, "pattern": 1, "pause_s": 5});
+    let xbloom = |n: usize| json!({"name": "Long", "dose_g": 10, "ratio": "1:15", "water_ratio": 150, "pours": vec![pour.clone(); n]});
+    let library = ImportLibraryFacts::default();
+    // Each xBloom pour is a pour and a wait.
+    for (file, ok) in [
+        (crema(IMPORT_MAX_STEPS), true),
+        (crema(IMPORT_MAX_STEPS + 1), false),
+        (xbloom(IMPORT_MAX_STEPS / 2), true),
+        (xbloom(IMPORT_MAX_STEPS / 2 + 1), false),
+    ] {
+        let read = recipe_import_preview(file.to_string().as_bytes(), &library);
+        assert_eq!(
+            read.map(|p| p.steps.len()).map_err(|e| e == TOO_MANY_STEPS),
+            if ok { Ok(IMPORT_MAX_STEPS) } else { Err(true) }
+        );
+    }
+    // Nor through a preview handed back with another source.
+    let mut preview = recipe_import_preview(crema(1).to_string().as_bytes(), &library)
+        .map(|p| serde_json::to_value(p).unwrap())
+        .unwrap();
+    preview["source"] = json!(crema(IMPORT_MAX_STEPS + 1).to_string());
+    let preview = serde_json::from_value(preview).unwrap();
+    assert_eq!(
+        recipe_import_apply(&preview, &choices()).unwrap_err(),
+        TOO_MANY_STEPS
+    );
+}
+
+/// Grind lives on the bag: the file's goes to the notes, or to the bag the
+/// person picks, never to both.
+#[test]
+fn an_imported_grind_is_kept_in_the_notes() {
+    let mut file = json!({"id":"w","name":"Example workflow","description":"","profile":profile(),
+        "context":{"grinderModel":"Example grinder","grinderSetting":"14"}});
+    let notes = |file: &Value| {
+        let p = recipe_import_preview(file.to_string().as_bytes(), &ImportLibraryFacts::default())
+            .unwrap();
+        serde_json::to_value(recipe_import_apply(&p, &choices()).unwrap()).unwrap()["recipes"][0]["notes"].clone()
+    };
+    assert_eq!(notes(&file), "Grind: 14 (Example grinder)");
+    file["description"] = json!("Sweet");
+    assert_eq!(notes(&file), "Sweet\nGrind: 14 (Example grinder)");
+    let decenza = json!({"id":1,"name":"Example","profileTitle":"Example profile","grindPinned":"4.5","rpmPinned":80});
+    assert_eq!(notes(&decenza), "Grind: 4.5 (80 rpm)");
+}
+
+/// Ext F4 and the drawn "Step 4 · Flush": a friend's newer step comes along,
+/// and the preview says so.
+#[test]
+fn a_crema_file_with_a_step_from_a_newer_crema_imports_it_as_it_is() {
+    let file = |step: Value| {
+        json!({"format": "crema.recipe", "version": 1, "profiles": [], "refs": {},
+            "recipe": {"v": 1, "id": "recipe:x", "name": "Cup", "createdAt": 1, "updatedAt": 1,
+                "steps": [{"id": "s_1", "kind": "stir", "advance": "manual"}, step]}})
+        .to_string()
+    };
+    let library = ImportLibraryFacts::default();
+    let text = file(
+        json!({"id": "s_2", "kind": "flush", "group": "machine", "label": "Flush", "seconds": 5}),
+    );
+    let preview = recipe_import_preview(text.as_bytes(), &library).unwrap();
+    assert_eq!(
+        said(&preview),
+        ["Info | Step 2 | Flush · from a newer Crema | kept as it is, skipped when run here"]
+    );
+    assert!(!preview.needs_newer_crema, "the rest of it runs");
+    let result = recipe_import_apply(&preview, &choices()).unwrap();
+    let RecipeEntry::Doc(doc) = &result.recipes[0] else {
+        panic!("a recipe with a step to skip is still typed")
+    };
+    let StepKind::Unknown(step) = &doc.steps[1].kind else {
+        panic!("flush is unknown here")
+    };
+    assert_eq!(step["seconds"], 5);
+    // Not a step at all: refused in the preview, never a crash on Import.
+    for junk in [json!(5), json!([]), Value::Null] {
+        assert!(recipe_import_preview(file(junk).as_bytes(), &library).is_err());
+    }
+    let brew = text.replace("\"name\":\"Cup\"", "\"name\":\"Cup\",\"brew\":7");
+    assert_ne!(brew, text);
+    assert!(recipe_import_preview(brew.as_bytes(), &library).is_err());
+}
+
+fn crema_file(steps: Value) -> String {
+    json!({"format": "crema.recipe", "version": 1, "profiles": [], "refs": {},
+        "recipe": {"v": 1, "id": "recipe:x", "name": "Cup", "steps": steps}})
+    .to_string()
+}
+
+/// Review of #1227: a step this build knows but can't read was saved as one
+/// to skip, so the recipe would run without its shot.
+#[test]
+fn a_known_step_with_a_bad_value_is_refused() {
+    let library = ImportLibraryFacts::default();
+    let stir = json!({"id": "s_1", "kind": "stir", "advance": "manual"});
+    for bad in [
+        json!({"kind": "shot", "profile": {"type": "profile", "id": "p", "name": "P"}, "doseG": "18"}),
+        json!({"kind": "shot"}),
+        json!({"kind": "stir", "advance": "manual", "label": 5}),
+        json!({"kind": "stir", "advance": "manual", "requires": "later"}),
+        json!({"kind": 5}),
+        json!({"label": "No kind"}),
+    ] {
+        let file = crema_file(json!([stir, bad]));
+        assert!(
+            recipe_import_preview(file.as_bytes(), &library).is_err(),
+            "{bad}"
+        );
+    }
+    // A newer Crema's step says so with its kind or what it requires.
+    for newer in [
+        json!({"kind": "flush"}),
+        json!({"kind": "stir", "advance": "manual", "requires": ["later"]}),
+    ] {
+        let file = crema_file(json!([stir, newer]));
+        assert!(
+            recipe_import_preview(file.as_bytes(), &library).is_ok(),
+            "{newer}"
+        );
+    }
+}
+
+/// The count is checked before a step is read: the file's steps are all bad,
+/// and the answer is that there are too many.
+#[test]
+fn steps_are_counted_before_they_are_read() {
+    use de1_domain::recipe_import::{IMPORT_MAX_STEPS, TOO_MANY_STEPS};
+    let many = IMPORT_MAX_STEPS + 1;
+    let crema = crema_file(json!(vec![Value::Null; many]));
+    let pours = |pours: Value, bypass: u8| {
+        json!({"name": "Long", "dose_g": 10, "ratio": "1:15", "water_ratio": 150, "pours": pours,
+            "bypass_water_enabled": bypass})
+        .to_string()
+    };
+    let half = IMPORT_MAX_STEPS / 2;
+    for file in [
+        crema,
+        pours(json!(vec![Value::Null; many]), 2),
+        // A wait after each pour, and the bypass pour, count too.
+        pours(json!(vec![json!({"pause_s": 5}); half + 1]), 2),
+        pours(json!(vec![json!({"pause_s": 5}); half]), 1),
+    ] {
+        let err = recipe_import_preview(file.as_bytes(), &ImportLibraryFacts::default());
+        assert_eq!(err.unwrap_err(), TOO_MANY_STEPS);
+    }
+}
+
+/// The rows as "kind | what | theirs | ours", with `?` on one to choose for.
+fn said(p: &ImportPreview) -> Vec<String> {
+    p.rows
+        .iter()
+        .map(|r| {
+            let ask = if r.choice.is_some() { "?" } else { "" };
+            format!("{:?}{ask} | {} | {} | {}", r.kind, r.what, r.theirs, r.ours)
+        })
+        .collect()
+}
+
+#[test]
+fn a_decenza_file_says_what_becomes_of_each_part() {
+    let file = json!({"id": 3, "name": "Example long black", "profileTitle": "Example profile",
+        "profileJson": profile().to_string(), "doseG": 19, "yieldMode": "ratio", "yieldValue": 2.1,
+        "coffeeName": "Example coffee", "roasterName": "Example roaster", "grindPinned": "4.5",
+        "hotWaterJson": json!({"hasWater": true, "vesselName": "Example cup", "volume": 110,
+            "mode": "weight", "flowRate": 65, "temperatureC": 88, "order": "before"}).to_string()});
+    let see = |library: &ImportLibraryFacts| {
+        said(&recipe_import_preview(file.to_string().as_bytes(), library).unwrap())
+    };
+    let rows = see(&ImportLibraryFacts::default());
+    for row in [
+        "New | Profile | Example profile · in the file | new: added to Profiles",
+        "Ok | Dose, yield | 19 g → 1:2.1 | in the Shot step",
+        "Ok | Water | 110 g · 88 °C · order: before | Hot water step first",
+        "Info | Coffee | Example coffee · Example roaster | no open bag: kept as Usually with",
+        "Info | Grind | “4.5” | moved to Notes: grind lives on the bag",
+        "Drop | Container | Example cup | not in your containers: none",
+    ] {
+        assert!(rows.iter().any(|r| r == row), "{row}\n{rows:#?}");
+    }
+    let library = ImportLibraryFacts {
+        recipe_names: vec!["Example long black".into()],
+        ..Default::default()
+    };
+    assert_eq!(
+        see(&library)[0],
+        "Warn | Name | Example long black | you have one: imports as “Example long black (2)”"
+    );
+}
+
+#[test]
+fn a_decaid_file_names_the_settings_it_leaves_out() {
+    let file = json!({"id": "w", "name": "Example", "description": "", "profile": profile(),
+        "steamSettings": {"targetTemperature": 150, "duration": 50, "flow": 0.8},
+        "hotWaterData": {"targetTemperature": 75, "duration": 30, "volume": 50, "flow": 10},
+        "rinseData": {"targetTemperature": 90, "duration": 10, "flow": 6},
+        "context": {"targetDoseWeight": 17, "targetYield": 34}});
+    let p =
+        recipe_import_preview(file.to_string().as_bytes(), &ImportLibraryFacts::default()).unwrap();
+    let rows = said(&p);
+    for row in [
+        "Drop | Steam | 50 s · 150 °C | not carried: decaid keeps this with every workflow",
+        "Drop | Hot water | 50 ml · 75 °C | not carried: decaid keeps this with every workflow",
+        "Drop | Rinse | 10 s · 90 °C | not carried: decaid keeps this with every workflow",
+    ] {
+        assert!(rows.iter().any(|r| r == row), "{row}\n{rows:#?}");
+    }
+    assert_eq!(p.steps.len(), 1, "the shot only");
+}
+
+#[test]
+fn an_xbloom_file_says_crema_cant_guide_it() {
+    let bytes = std::fs::read("fuzz/corpus/fuzz_recipe_import/xbloom.json").unwrap();
+    let p = recipe_import_preview(&bytes, &ImportLibraryFacts::default()).unwrap();
+    assert!(p.needs_newer_crema && p.summary.is_none());
+    assert_eq!(
+        said(&p).last().unwrap(),
+        "Warn | To make it | xBloom’s own pours | Crema can’t guide xBloom recipes yet: kept, but it can’t be made here"
+    );
+}
+
+/// Two of yours with the file's profile: neither is taken without asking, and
+/// the file's own can still be added.
+#[test]
+fn two_profiles_that_match_are_a_question() {
+    let (mut library, _) = local_profile_choice();
+    let mut twin = library.profiles[0].clone();
+    twin.id = "twin".into();
+    twin.name = "Example twin".into();
+    library.profiles.push(twin);
+    let file = json!({"id": "w", "name": "Example", "profile": profile(), "context": {"targetDoseWeight": 17}});
+    let p = recipe_import_preview(file.to_string().as_bytes(), &library).unwrap();
+    let choice = p.rows.iter().find_map(|r| r.choice.clone()).unwrap();
+    assert_eq!(choice.key, "profile");
+    assert_eq!(choice.options.len(), 2);
+    assert_eq!(choice.none, "Add the one in the file");
+    let apply = |pick: Option<&str>| {
+        let mut c = choices();
+        c.references.insert("profile".into(), pick.map(Into::into));
+        recipe_import_apply(&p, &c).unwrap()
+    };
+    assert!(apply(Some("twin")).profiles.is_empty());
+    assert_eq!(apply(None).profiles.len(), 1);
+}
+
+/// "Import without it": the recipe is stored, and says its profile is missing.
+#[test]
+fn a_recipe_can_come_in_without_its_profile() {
+    let (library, _) = local_profile_choice();
+    let file = json!({"id": 1, "name": "Example", "profileTitle": "Nobody has this"});
+    let p = recipe_import_preview(file.to_string().as_bytes(), &library).unwrap();
+    assert_eq!(p.rows[0].choice.as_ref().unwrap().none, "Import without it");
+    let mut c = choices();
+    c.references.insert("profile".into(), None);
+    let result = recipe_import_apply(&p, &c).unwrap();
+    assert!(matches!(result.recipes[0], RecipeEntry::Doc(_)));
+}
+
+/// A profile by title alone, or a container by name alone, is a question.
+#[test]
+fn only_what_the_file_leaves_open_asks_for_a_choice() {
+    let (library, _) = local_profile_choice();
+    let asks = |p: &ImportPreview| -> Vec<String> {
+        p.rows
+            .iter()
+            .filter_map(|r| r.choice.as_ref().map(|c| c.key.clone()))
+            .collect()
+    };
+    let title = library.profiles[0].name.clone();
+    let by_title = json!({"id": 1, "name": "Example", "profileTitle": title});
+    let p = recipe_import_preview(by_title.to_string().as_bytes(), &library).unwrap();
+    assert_eq!(asks(&p), ["profile"], "{:#?}", p.rows);
+    // None of that name: nothing to choose from, so it is said instead.
+    let p = recipe_import_preview(
+        by_title.to_string().as_bytes(),
+        &ImportLibraryFacts::default(),
+    )
+    .unwrap();
+    assert!(asks(&p).is_empty());
+    assert!(said(&p)[0].ends_with("not in the file: choose one in the editor"));
+}
+
+/// Two jugs of one name are the same within 5 g, and not beyond.
+#[test]
+fn a_container_matches_within_five_grams() {
+    let mut file: Value = serde_json::from_str(&shared()).unwrap();
+    file["recipe"]["steps"] =
+        json!([{"id": "s_1", "kind": "steam", "steamS": 20, "vesselId": "vessel:1"}]);
+    file["refs"]["containers"] =
+        json!([{"id": "vessel:1", "name": "Small jug", "emptyWeightG": 340.0}]);
+    let see = |g: f32| {
+        let library = ImportLibraryFacts {
+            containers: vec![ImportContainer {
+                id: "jug".into(),
+                name: "Small jug".into(),
+                empty_weight_g: g,
+            }],
+            ..Default::default()
+        };
+        let p = recipe_import_preview(file.to_string().as_bytes(), &library).unwrap();
+        said(&p)
+            .into_iter()
+            .find(|r| r.contains("Container"))
+            .unwrap()
+    };
+    assert_eq!(
+        see(342.0),
+        "Ok | Container | Small jug · 340 g | your Small jug · 342 g"
+    );
+    assert_eq!(
+        see(346.0),
+        "Drop | Container | Small jug · 340 g | not in your containers: none"
+    );
+}
+
+/// Review of #1252, finding 6: a grinder value the file can't have is said
+/// in the preview; the recipe comes in as it is, and its pick sends none of
+/// that grinder's settings.
+#[test]
+fn an_unreadable_grinder_setting_is_said() {
+    let stir = json!({"id": "s_1", "kind": "stir", "advance": "manual"});
+    let file = |settings: Value| {
+        let mut v: Value = serde_json::from_str(&crema_file(json!([stir]))).unwrap();
+        v["recipe"]["grinderSettings"] = json!([
+            {"grinderModel": "bookoo-motto-80", "settings": settings},
+            {"grinderModel": "example-model", "settings": {"grindRpm": -1}}
+        ]);
+        v.to_string()
+    };
+    let warned = |settings: Value| {
+        let p = recipe_import_preview(file(settings).as_bytes(), &ImportLibraryFacts::default())
+            .unwrap();
+        p.rows
+            .iter()
+            .filter(|r| r.what == "Grinder settings")
+            .map(|r| (r.theirs.clone(), r.ours.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        warned(json!({"grindRpm": -1, "feedRpm": 30})),
+        [(
+            "BOOKOO Motto 80".to_owned(),
+            "a value Crema can\u{2019}t read: none of them is sent".to_owned()
+        )]
+    );
+    assert!(warned(json!({"grindRpm": 1200, "feedRpm": 30})).is_empty());
+}
+
+/// The rows the fitting adds (#1240): what, theirs, ours.
+fn changed(p: &ImportPreview) -> Vec<(String, String, String)> {
+    p.rows
+        .iter()
+        .filter(|r| {
+            r.ours.contains("Crema takes")
+                || r.ours.contains("Crema pours")
+                || r.ours.contains("\u{201d} takes")
+        })
+        .map(|r| (r.what.clone(), r.theirs.clone(), r.ours.clone()))
+        .collect()
+}
+
+fn row(what: &str, theirs: &str, ours: &str) -> (String, String, String) {
+    (what.into(), theirs.into(), ours.into())
+}
+
+/// #1240: a file's values are kept inside the editor's ranges, and the
+/// preview says what was changed, with the old and the new value.
+#[test]
+fn an_import_keeps_steps_inside_the_editors_bounds_and_says_so() {
+    let steps = json!([
+        {"id": "s_1", "kind": "steam", "steamS": 121, "milkG": 5, "steamTempC": 130, "finishC": 60},
+        {"id": "s_2", "kind": "water", "amount": {"mode": "grams", "value": 900}, "tempC": 30},
+        {"id": "s_3", "kind": "wait", "advance": "auto", "durationS": 50000},
+        {"id": "s_4", "kind": "steam", "steamS": 30, "steamTempC": 160}
+    ]);
+    let file = crema_file(steps);
+    let library = ImportLibraryFacts::default();
+    let p = recipe_import_preview(file.as_bytes(), &library).unwrap();
+    assert_eq!(
+        changed(&p),
+        [
+            row("Step 1 milk", "5 g", "10 g: the least Crema takes"),
+            row(
+                "Step 1 steam time",
+                "121 s",
+                "120 s: the most Crema takes; used only when the milk\u{2019}s weight gives no time (a calibrated machine times it by the milk)"
+            ),
+            row(
+                "Step 1 steam heater",
+                "130 \u{b0}C",
+                "135 \u{b0}C: the least Crema takes"
+            ),
+            row(
+                "Step 2 temperature",
+                "30 \u{b0}C",
+                "40 \u{b0}C: the least Crema takes"
+            ),
+            row("Step 2 water", "900 g", "250 g: the most Crema takes"),
+            row("Step 3 time", "50000 s", "43200 s: the most Crema takes"),
+        ]
+    );
+    let r = serde_json::to_value(recipe_import_apply(&p, &choices()).unwrap()).unwrap();
+    let s = &r["recipes"][0]["steps"];
+    assert_eq!(
+        (
+            &s[0]["steamS"],
+            &s[0]["milkG"],
+            &s[0]["steamTempC"],
+            &s[0]["finishC"]
+        ),
+        (&json!(120.0), &json!(10.0), &json!(135.0), &json!(60.0))
+    );
+    assert_eq!(s[1]["amount"]["value"], 250.0);
+    assert_eq!(s[2]["durationS"], 43200);
+    assert_eq!(
+        (&s[3]["steamS"], &s[3]["steamTempC"]),
+        (&json!(30.0), &json!(160.0))
+    );
+
+    // A DSx2 latte's steam time too, in the person's units.
+    let source = DSX2
+        .replace("workflow espresso", "workflow latte")
+        .replace("steam_timeout 37", "steam_timeout 300");
+    let units = de1_domain::ViewUnits {
+        weight: "oz".into(),
+        temp: "F".into(),
+    };
+    let p = de1_domain::recipe_import_preview_in(source.as_bytes(), &library, &units).unwrap();
+    assert_eq!(
+        changed(&p),
+        [row(
+            "Step 2 steam time",
+            "300 s",
+            "120 s: the most Crema takes"
+        )]
+    );
+    assert_eq!(p.steps[1]["steamS"], 120.0);
+
+    // A DSx2 latte's heater below the range (#1274 review): a step never
+    // turns the heater off, so the preview says what will run, the least
+    // Crema takes, not "off", and the step keeps it.
+    let source = DSX2
+        .replace("workflow espresso", "workflow latte")
+        .replace("steam_temperature 155", "steam_temperature 120");
+    let p = recipe_import_preview(source.as_bytes(), &library).unwrap();
+    assert_eq!(
+        changed(&p),
+        [row(
+            "Step 2 steam heater",
+            "120 \u{b0}C",
+            "135 \u{b0}C: the least Crema takes"
+        )]
+    );
+    assert_eq!(p.steps[1]["steamTempC"], 135.0);
+}
+
+/// #1240: a profile the file brings is kept inside the profile editor's
+/// ranges; what it leaves unset stays unset.
+#[test]
+fn an_import_keeps_its_profiles_inside_the_editors_bounds() {
+    let mut hot = profile();
+    hot["steps"][0]["temperature"] = json!(110);
+    hot["steps"][0]["pressure"] = json!(14);
+    let file = json!({"id": 1, "name": "Example drink", "profileTitle": "Example profile",
+        "profileJson": hot.to_string()});
+    let p =
+        recipe_import_preview(file.to_string().as_bytes(), &ImportLibraryFacts::default()).unwrap();
+    assert_eq!(
+        changed(&p),
+        [
+            row(
+                "\u{201c}Example profile\u{201d} step 1 target",
+                "14 bar",
+                "12 bar: the most Crema takes"
+            ),
+            row(
+                "\u{201c}Example profile\u{201d} step 1 temperature",
+                "110 \u{b0}C",
+                "105 \u{b0}C: the most Crema takes"
+            ),
+        ]
+    );
+    let r = recipe_import_apply(&p, &choices()).unwrap();
+    let saved = &r.profiles[0];
+    assert_eq!(
+        (saved.segments[0].target, saved.segments[0].temp),
+        (12.0, 105.0)
+    );
+    assert_eq!(saved.brew_temp, 105.0);
+    assert_eq!(saved.tank_temperature_c, 0.0, "0 = keep the machine's");
+
+    // Inside the ranges, or off by a file's rounding: nothing is said or
+    // changed.
+    let mut noisy = profile();
+    noisy["steps"][0]["pressure"] = json!(-0.000_000_4);
+    let file = json!({"id": 1, "name": "Example drink", "profileTitle": "Example profile",
+        "profileJson": noisy.to_string()});
+    let p =
+        recipe_import_preview(file.to_string().as_bytes(), &ImportLibraryFacts::default()).unwrap();
+    assert!(changed(&p).is_empty(), "{:?}", p.rows);
+}
+
+/// #1240 with Decent's own tea profile (105 °C, above what the editor
+/// types): a recipe that embeds it still finds the built-in, matched as the
+/// file has it, and a copy of it keeps its 105 °C.
+#[test]
+fn a_profile_crema_has_matches_before_it_is_fitted() {
+    let ours: Vec<de1_domain::crema_profile::CremaProfile> =
+        serde_json::from_str(&de1_domain::crema_profile::builtin_crema_profiles_json()).unwrap();
+    let ours = ours
+        .into_iter()
+        .find(|p| p.name == "Tea portafilter/black tea")
+        .unwrap();
+    assert!(ours.segments.iter().any(|s| s.temp > 100.0), "the case");
+    // As a de1app v2 file, which Decenza embeds.
+    let tea = de1_domain::export_profile_file(std::slice::from_ref(&ours)).unwrap();
+    let file = json!({"id": 1, "name": "Example tea", "profileTitle": "Tea portafilter/black tea",
+        "profileJson": tea});
+    let library = ImportLibraryFacts {
+        profiles: vec![ours.clone()],
+        ..Default::default()
+    };
+    let p = recipe_import_preview(file.to_string().as_bytes(), &library).unwrap();
+    let m = p.matches.iter().find(|m| m.key == "profile").unwrap();
+    assert_eq!(m.suggested_id.as_deref(), Some(ours.id.as_str()));
+    assert!(changed(&p).is_empty(), "{:#?}", p.rows);
+    let r = recipe_import_apply(&p, &choices()).unwrap();
+    assert!(r.profiles.is_empty(), "no copy is added");
+
+    // Without it here, the copy added keeps its 105 °C: nothing to say.
+    let p =
+        recipe_import_preview(file.to_string().as_bytes(), &ImportLibraryFacts::default()).unwrap();
+    assert!(changed(&p).is_empty(), "{:#?}", p.rows);
+    let r = recipe_import_apply(&p, &choices()).unwrap();
+    assert!(r.profiles[0].segments.iter().any(|s| s.temp == 105.0));
+
+    // A profile of yours past what an import keeps (110 °C) is still found as
+    // yours: matched as the file has it, before fitting, and nothing to say.
+    let mut hot = ours.clone();
+    hot.id = "profile:example-hot-tea".into();
+    hot.name = "Example hot tea".into();
+    for s in hot.segments.iter_mut().filter(|s| s.temp > 100.0) {
+        s.temp = 110.0;
+    }
+    let file = json!({"id": 1, "name": "Example tea", "profileTitle": "Example hot tea",
+        "profileJson": de1_domain::export_profile_file(std::slice::from_ref(&hot)).unwrap()});
+    let library = ImportLibraryFacts {
+        profiles: vec![hot.clone()],
+        ..Default::default()
+    };
+    let p = recipe_import_preview(file.to_string().as_bytes(), &library).unwrap();
+    let m = p.matches.iter().find(|m| m.key == "profile").unwrap();
+    assert_eq!(m.suggested_id.as_deref(), Some(hot.id.as_str()));
+    assert!(changed(&p).is_empty(), "{:#?}", p.rows);
+    // Without it here, the copy added is kept at 105 °C, and the preview says so.
+    let p =
+        recipe_import_preview(file.to_string().as_bytes(), &ImportLibraryFacts::default()).unwrap();
+    assert!(!changed(&p).is_empty(), "{:#?}", p.rows);
+    let r = recipe_import_apply(&p, &choices()).unwrap();
+    assert!(r.profiles[0].segments.iter().all(|s| s.temp <= 105.0));
+}
+
+/// X68: a Water step's × the shot stops where the shot the recipe sets
+/// reaches 250 g, what the machine is sent: after a 60 g shot, 4.1 ×.
+#[test]
+fn an_import_caps_water_times_the_shot_at_what_the_machine_pours() {
+    let steps = json!([
+        {"id": "s_1", "kind": "shot", "profile": {"type": "profile", "id": "p-a", "name": "A"},
+            "doseG": 20.0, "yieldTarget": {"mode": "grams", "value": 60.0}},
+        {"id": "s_2", "kind": "water", "amount": {"mode": "timesShot", "value": 6}},
+        {"id": "s_3", "kind": "shot", "profile": {"type": "profile", "id": "p-a", "name": "A"},
+            "doseG": 20.0, "yieldTarget": {"mode": "ratio", "value": 2.0}},
+        {"id": "s_4", "kind": "water", "amount": {"mode": "timesShot", "value": 3}},
+        {"id": "s_5", "kind": "water", "amount": {"mode": "timesShot", "value": 9}}
+    ]);
+    let p = recipe_import_preview(crema_file(steps).as_bytes(), &ImportLibraryFacts::default())
+        .unwrap();
+    let water: Vec<_> = changed(&p)
+        .into_iter()
+        .filter(|(what, ..)| what.ends_with("water"))
+        .collect();
+    assert_eq!(
+        water,
+        [
+            row(
+                "Step 2 water",
+                "6\u{d7} the shot",
+                "4.1\u{d7} the shot: 250 g, the most Crema pours"
+            ),
+            // Past the editor's 6 ×, and past 250 g after a 40 g shot: one row.
+            row(
+                "Step 5 water",
+                "9\u{d7} the shot",
+                "6\u{d7} the shot: the most Crema takes"
+            ),
+        ]
+    );
+    assert_eq!(p.steps[1]["amount"]["value"], 4.1_f32);
+    assert_eq!(p.steps[3]["amount"]["value"], 3);
+}
+
+/// #1274 review: an offset that takes the profile past 100 °C, which the
+/// runner refuses whole (it runs the profile's own temperature), stops
+/// where it runs, and the preview says so: +15 on a 96 °C profile is +4.
+#[test]
+fn an_import_keeps_a_temperature_offset_where_the_profile_runs() {
+    let mut hot = profile();
+    hot["steps"][0]["temperature"] = json!(96);
+    let file = |offset: f32| {
+        json!({"id": 3, "name": "Example drink", "profileTitle": "Example profile",
+            "profileJson": hot.to_string(), "doseG": 18, "tempOffsetC": offset})
+    };
+    let p = recipe_import_preview(
+        file(15.0).to_string().as_bytes(),
+        &ImportLibraryFacts::default(),
+    )
+    .unwrap();
+    let offset: Vec<_> = changed(&p)
+        .into_iter()
+        .filter(|(what, ..)| what.ends_with("temperature offset"))
+        .collect();
+    assert_eq!(
+        offset,
+        [row(
+            "Step 1 temperature offset",
+            "15 \u{b0}C",
+            "4 \u{b0}C: the most \u{201c}Example profile\u{201d} takes"
+        )]
+    );
+    assert_eq!(p.steps[0]["tempOffsetC"], 4.0);
+    // Within it: kept, nothing said.
+    let p = recipe_import_preview(
+        file(3.0).to_string().as_bytes(),
+        &ImportLibraryFacts::default(),
+    )
+    .unwrap();
+    assert!(
+        changed(&p)
+            .iter()
+            .all(|(what, ..)| !what.ends_with("temperature offset"))
+    );
+    assert_eq!(p.steps[0]["tempOffsetC"], 3.0);
 }

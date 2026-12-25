@@ -45,6 +45,7 @@ describe('Brew in Manual mode (wide)', () => {
 		app = {
 			setCupValue: vi.fn(async () => {}),
 		refreshCup: vi.fn(async () => {}),
+		grinderSettingsFor: () => null,
 		setCupGrind: vi.fn(),
 		// Brew's weight tile (#666): one scale, today's tile.
 		weightChip: () => 'Scale',

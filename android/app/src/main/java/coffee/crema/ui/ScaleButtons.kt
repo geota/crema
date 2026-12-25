@@ -85,6 +85,18 @@ internal fun scaleButtonLogLine(a: EventScaleButtonActionInner, kind: ButtonKind
         "${buttonActionLabel(a.action)}: $outcome" + (a.message?.let { " — $it" } ?: "")
 }
 
+/**
+ * Whether the remotes hear about a press (#700): only one that started or
+ * stopped the machine, or woke it or put it to sleep. A tare, the scale's
+ * timer, a recipe's Next step, a refusal and an unmapped button matter only
+ * to whoever stands at the scale.
+ */
+internal fun tellsRemotes(a: EventScaleButtonActionInner): Boolean =
+    a.outcome == ButtonOutcome.Done && when (a.action) {
+        ButtonAction.StartStopShot, ButtonAction.StopRunning, ButtonAction.WakeSleep -> true
+        ButtonAction.Tare, ButtonAction.NextStep, ButtonAction.ScaleTimer, ButtonAction.Nothing -> false
+    }
+
 private fun refusalName(r: ButtonRefusal): String = when (r) {
     is ButtonRefusal.Start -> "start: ${r.details.refusal}"
     else -> r::class.simpleName ?: "refused"

@@ -235,6 +235,7 @@ impl CremaCore {
         if let Some(out) = self.refuse_if_firmware_locked("cancel_maintenance") {
             return out;
         }
+        self.drop_attended_wake();
         let mut out = CoreOutput::default();
         let Some(phase) = self.maintenance.as_ref().map(|run| run.phase) else {
             return out;

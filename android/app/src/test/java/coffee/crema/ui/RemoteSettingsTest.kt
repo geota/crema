@@ -57,12 +57,7 @@ class RemoteSettingsTest {
         vm.switchToNormal()
         VmHarness.idle()
         if (vm.ui.value.adoptPrompt != null) vm.resolveAdoption(useHub = false)
-        val deadline = System.nanoTime() + 10_000_000_000L
-        while (VmHarness.proxyController(vm).state.value.role != "normal") {
-            check(System.nanoTime() < deadline) { "still a remote" }
-            VmHarness.advance(50)
-            Thread.sleep(5)
-        }
+        VmHarness.advanceUntil("the normal role") { VmHarness.proxyController(vm).state.value.role == "normal" }
     }
 
     private fun idleRelays(count: Int) = VmHarness.idleUntil("$count controls at the hub") { fixture.handled.size >= count }
@@ -95,6 +90,7 @@ class RemoteSettingsTest {
         fixture.push()
         val ui = vm.ui.value
         assertEquals(S.stopOnWeight, ui.stopOnWeight)
+        assertNull(ui.yieldTargetOn(), "no yield dot: the hub's isn't relayed")
         assertEquals(S.autoTare, ui.autoTare)
         assertEquals(S.maxShotDurationS, ui.maxShotDurationS)
         // The Settings grinder is retired (REVIEW-FINAL N8): the own one shows.
@@ -409,14 +405,7 @@ class RemoteSettingsTest {
 
     /** Advance the main looper's clock in steps, letting socket threads
      *  post back, until [done] holds (the re-find waits on that clock). */
-    private fun untilClock(what: String, done: () -> Boolean) {
-        val deadline = System.nanoTime() + 20_000_000_000L
-        while (!done()) {
-            check(System.nanoTime() < deadline) { "timed out waiting for $what" }
-            VmHarness.advance(250)
-            Thread.sleep(10)
-        }
-    }
+    private fun untilClock(what: String, done: () -> Boolean) = VmHarness.advanceUntil(what, stepMs = 250, timeoutMs = 20_000, done = done)
 
     /** AC-26: the hub restarts with this remote attached. Until it reattaches
      *  the remote keeps the last values, marked reconnecting (relayed rows
@@ -431,7 +420,7 @@ class RemoteSettingsTest {
         val after = S.copy(stopOnWeight = false, qcGrind = "9", rev = 0)
         fixture.hubConfig = coreJson.encodeToString(coffee.crema.settings.ConfigSnapshot.serializer(), after)
         fixture.restart()
-        VmHarness.idleUntil("the remote to notice") { vm.ui.value.mirrorReconnecting }
+        VmHarness.idleUntil("the remote to notice") { vm.ui.value.multiDevice.mirrorReconnecting }
         assertEquals(shown, abOfUi(vm.ui.value), "the last values stay")
         assertTrue(VmHarness.ownState(vm).mirror!!.reconnecting)
         for (setting in Setting.entries.filter { it.group != SettingGroup.C_PERSONAL && vm.ui.value.knownOnRemote(it) }) {
@@ -439,7 +428,7 @@ class RemoteSettingsTest {
             assertEquals(expected, vm.ui.value.availability(setting), "$setting while the hub is down")
         }
         assertEquals(abOf(P), abOf(savedPrefs()))
-        untilClock("the reattach") { fixture.hub.remotes().isNotEmpty() && !vm.ui.value.mirrorReconnecting }
+        untilClock("the reattach") { fixture.hub.remotes().isNotEmpty() && !vm.ui.value.multiDevice.mirrorReconnecting }
         VmHarness.idleUntil("the restarted hub's snapshot") { vm.ui.value.qcGrind == "9" }
         assertEquals("9", vm.ui.value.qcGrind)
         assertEquals(false, vm.ui.value.stopOnWeight)
@@ -460,7 +449,7 @@ class RemoteSettingsTest {
             while (streaming.get()) {
                 // Espresso (4), pouring (5).
                 fixture.hub.onInbound("AA:BB", coffee.crema.ble.De1Uuids.SERVICE, coffee.crema.ble.De1Uuids.STATE_INFO, byteArrayOf(4, 5), t++)
-                Thread.sleep(20)
+                Thread.sleep(20) // sleep-ok: the hub's live state stream ticks in real time while the remote attaches
             }
         }
         try {

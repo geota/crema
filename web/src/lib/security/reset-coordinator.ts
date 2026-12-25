@@ -2,21 +2,14 @@
  * `#lib/security/reset-coordinator.js` — keep a factory reset from being
  * undone by the live app (final review 05 N-3, 06 #12).
  *
- * Every open Crema tab holds its settings, library and history in memory and
- * writes them back on its next change; a shot that completes reopens and
- * refills IndexedDB. So while a reset runs, and until each tab reloads, no
- * tab may write Crema data:
- *
- *  - The resetting tab announces `started` on the `crema-reset`
- *    BroadcastChannel, revokes the sign-ins (which still needs the stored
- *    tokens and the secret-box key), then calls {@link freezeCremaWrites}
- *    just before the wipe, and reloads as soon as the wipe returns — with no
- *    dialog in between. What the user must still be told (a database another
- *    tab held open) travels across the reload in a session report
- *    ({@link stashResetReport} / {@link takeResetReport}).
- *  - Every other tab ({@link installResetListener}) freezes its writes the
- *    moment it hears `started` and reloads on `done`, or after
- *    {@link FALLBACK_RELOAD_MS} if the resetting tab went away.
+ * Crema holds its settings, library and history in memory and writes them back
+ * on the next change; a shot that completes reopens and refills IndexedDB. So
+ * the resetting page revokes the sign-ins (which still needs the stored tokens
+ * and the secret-box key), calls {@link freezeCremaWrites} just before the
+ * wipe, and reloads as soon as the wipe returns, with no dialog in between.
+ * What the user must still be told (a database something held open) travels
+ * across the reload in a session report ({@link stashResetReport} /
+ * {@link takeResetReport}).
  *
  * "Freeze" is enforced at the two storage entry points rather than in each of
  * the app's ~20 writers: `Storage.prototype.setItem` drops `crema.*` keys and
@@ -24,10 +17,8 @@
  * reloads — so it cannot leak into normal use.
  */
 
-/** BroadcastChannel name every Crema tab listens on. */
-export const RESET_CHANNEL = 'crema-reset';
-/** Another tab reloads anyway after this long without `done`. */
-export const FALLBACK_RELOAD_MS = 30_000;
+import { stopSaverWrites } from '#lib/saver/saver-writes.js';
+
 /**
  * sessionStorage key for the post-reload report. Deliberately not a `crema.`
  * key: it is written after the wipe and must survive the freeze. It holds no
@@ -37,8 +28,6 @@ export const RESET_REPORT_KEY = 'crema-reset-report';
 
 const STORAGE_PREFIX = 'crema.';
 const DATABASE_PREFIX = 'crema-';
-
-export type ResetMessage = { type: 'started' } | { type: 'done' };
 
 /** What the reloaded tab tells the user. */
 export interface ResetReport {
@@ -58,18 +47,9 @@ export interface FreezeTargets {
 }
 
 let frozen = false;
-/**
- * Set once THIS tab announced a reset. A BroadcastChannel delivers to every
- * other channel object of the same name, including the layout's listener in
- * the resetting tab itself, which must not freeze early: the revokes still
- * need the secret-box key.
- */
-let resettingHere = false;
-
 /** Test seam: forget this module's state. */
 export function resetCoordinatorForTest(): void {
 	frozen = false;
-	resettingHere = false;
 }
 
 /** Has this tab frozen its Crema writes (a reset is under way)? */
@@ -84,6 +64,9 @@ export function cremaWritesFrozen(): boolean {
  */
 export function freezeCremaWrites(targets: FreezeTargets = {}): void {
 	frozen = true;
+	// The screensaver's photo writes go through the private file system,
+	// which the wrappers below don't reach (#841).
+	void stopSaverWrites();
 	const proto =
 		targets.storageProto ?? (typeof Storage === 'undefined' ? undefined : Storage.prototype);
 	if (proto && !(proto.setItem as { cremaFrozen?: boolean }).cremaFrozen) {
@@ -107,68 +90,6 @@ export function freezeCremaWrites(targets: FreezeTargets = {}): void {
 		(guarded as { cremaFrozen?: boolean }).cremaFrozen = true;
 		idb.open = guarded;
 	}
-}
-
-function channel(): BroadcastChannel | null {
-	try {
-		return typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel(RESET_CHANNEL);
-	} catch {
-		return null;
-	}
-}
-
-/** Tell every other Crema tab about the reset. Best-effort. */
-export function announceReset(message: ResetMessage): void {
-	if (message.type === 'started') resettingHere = true;
-	const ch = channel();
-	if (!ch) return;
-	try {
-		ch.postMessage(message);
-	} finally {
-		ch.close();
-	}
-}
-
-export interface ResetListenerOptions {
-	/** How to reload (default `location.reload()`). */
-	reload?: () => void;
-	/** How to freeze (default {@link freezeCremaWrites} on the globals). */
-	freeze?: () => void;
-	fallbackMs?: number;
-}
-
-/**
- * In every tab: freeze on `started`, reload on `done` (or after the fallback
- * delay). Returns a function that stops listening.
- */
-export function installResetListener(options: ResetListenerOptions = {}): () => void {
-	const ch = channel();
-	if (!ch) return () => {};
-	const reload = options.reload ?? (() => location.reload());
-	const freeze = options.freeze ?? (() => freezeCremaWrites());
-	let fallback: ReturnType<typeof setTimeout> | null = null;
-	let reloaded = false;
-	const reloadOnce = (): void => {
-		if (reloaded) return;
-		reloaded = true;
-		if (fallback) clearTimeout(fallback);
-		reload();
-	};
-	ch.onmessage = (e: MessageEvent<ResetMessage>) => {
-		// The resetting tab runs its own freeze and reload.
-		if (resettingHere) return;
-		if (e.data?.type === 'started') {
-			freeze();
-			fallback ??= setTimeout(reloadOnce, options.fallbackMs ?? FALLBACK_RELOAD_MS);
-		} else if (e.data?.type === 'done') {
-			freeze();
-			reloadOnce();
-		}
-	};
-	return () => {
-		if (fallback) clearTimeout(fallback);
-		ch.close();
-	};
 }
 
 /** Keep the outcome for the reloaded page. Best-effort. */

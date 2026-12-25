@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { initTestWasm } from '#lib/testing/test-init.js';
+import { accessoryShotHoldMaxMs } from '#lib/wasm/de1_wasm.js';
+import { releaseAccessories, shotHoldOver } from './connect-gate';
 import {
 	ADVERTISEMENT_TIMEOUT_MS,
 	LAST_DEVICES_KEY,
@@ -61,7 +64,8 @@ describe('device memory', () => {
 			de1: { id: 'de1-id', name: 'DE1' },
 			scale: { id: 'sc-id', name: 'BOOKOO_SC' },
 			'dose-scale': { id: 'dose-id', name: 'Skale' },
-			grinder: null
+			grinder: null,
+			thermometer: null
 		});
 	});
 
@@ -75,7 +79,7 @@ describe('device memory', () => {
 
 	it('reads a malformed entry as nothing remembered', () => {
 		localStorage.setItem(LAST_DEVICES_KEY, JSON.stringify({ de1: { id: 3 }, scale: 'x' }));
-		expect(readLastDevices()).toEqual({ de1: null, scale: null, 'dose-scale': null, grinder: null });
+		expect(readLastDevices()).toEqual({ de1: null, scale: null, 'dose-scale': null, grinder: null, thermometer: null });
 	});
 });
 
@@ -87,14 +91,16 @@ describe('LaunchReconnect', () => {
 			de1: 'unsupported',
 			scale: 'unsupported',
 			'dose-scale': 'unsupported',
-			grinder: 'unsupported'
+			grinder: 'unsupported',
+			thermometer: 'unsupported'
 		});
 		const b = runner(new LaunchReconnect(), {} as Bluetooth);
 		expect(await b.done).toEqual({
 			de1: 'unsupported',
 			scale: 'unsupported',
 			'dose-scale': 'unsupported',
-			grinder: 'unsupported'
+			grinder: 'unsupported',
+			thermometer: 'unsupported'
 		});
 		expect(a.connect).not.toHaveBeenCalled();
 		expect(b.connect).not.toHaveBeenCalled();
@@ -110,7 +116,8 @@ describe('LaunchReconnect', () => {
 			de1: 'connecting',
 			scale: 'connecting',
 			'dose-scale': 'not-remembered',
-			grinder: 'not-remembered'
+			grinder: 'not-remembered',
+			thermometer: 'not-remembered'
 		});
 		expect(r.connect).toHaveBeenCalledWith('de1', de1);
 		expect(r.connect).toHaveBeenCalledWith('scale', scale);
@@ -160,7 +167,8 @@ describe('LaunchReconnect', () => {
 			de1: 'not-found',
 			scale: 'not-remembered',
 			'dose-scale': 'not-remembered',
-			grinder: 'not-remembered'
+			grinder: 'not-remembered',
+			thermometer: 'not-remembered'
 		});
 		expect(r.connect).not.toHaveBeenCalled();
 	});
@@ -396,6 +404,49 @@ describe('CremaApp wiring', () => {
 			advertise(scale);
 			await vi.waitFor(() => expect(spies.scaleKnown).toHaveBeenCalledWith(scale));
 		} finally {
+			app.dispose();
+		}
+	});
+
+	it('during a shot the cup scale keeps its retries, and the dose scale, grinder and thermometer wait', async () => {
+		vi.useFakeTimers();
+		rememberDevice('scale', { id: 'sc-id', name: 'BOOKOO_SC' });
+		rememberDevice('dose-scale', { id: 'dose-id', name: 'Skale' });
+		rememberDevice('grinder', { id: 'gr-id', name: 'Grinder' });
+		rememberDevice('thermometer', { id: 'th-id', name: 'Thermometer' });
+		await initTestWasm();
+		expect(accessoryShotHoldMaxMs()).toBe(180_000);
+		const { app } = await makeApp();
+		const scale = fakeDevice('sc-id', 'BOOKOO_SC', true);
+		const held = [fakeDevice('dose-id', 'Skale', true), fakeDevice('gr-id', 'Grinder', true), fakeDevice('th-id', 'Thermometer', true)];
+		const inner = app as unknown as {
+			applyCoreOutput(o: unknown): void;
+			de1: { callbacks: { onState(s: string): void } };
+		};
+		const shot = (type: 'ShotStarted' | 'ShotCompleted') => inner.applyCoreOutput({ events: [{ type, content: {} }], commands: [] });
+		let over = false;
+		const waitForHold = () => void shotHoldOver(new AbortController().signal).then(() => (over = true));
+		try {
+			shot('ShotStarted');
+			void app.reconnectLastOnLaunch(fakeBluetooth([scale, ...held]));
+			await vi.advanceTimersByTimeAsync(ADVERTISEMENT_TIMEOUT_MS);
+			expect(scale.watchAdvertisements).toHaveBeenCalledOnce();
+			await vi.advanceTimersByTimeAsync(SCALE_LAUNCH_RETRY_MS);
+			expect(scale.watchAdvertisements).toHaveBeenCalledTimes(2);
+			for (const d of held) expect(d.watchAdvertisements).not.toHaveBeenCalled();
+			shot('ShotCompleted');
+			await vi.advanceTimersByTimeAsync(0);
+			for (const d of held) expect(d.watchAdvertisements).toHaveBeenCalledOnce();
+			// The DE1's link going ends the wait too, as on Android.
+			shot('ShotStarted');
+			waitForHold();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(over).toBe(false);
+			inner.de1.callbacks.onState('disconnected');
+			await vi.advanceTimersByTimeAsync(0);
+			expect(over).toBe(true);
+		} finally {
+			releaseAccessories();
 			app.dispose();
 		}
 	});

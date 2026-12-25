@@ -114,7 +114,7 @@ enum class Setting(
     SCALE_MODE(A, RO, SettingStore.SCALE, null, MirrorSource.NONE_AVAILABLE, null, false, listOf("$VM.setScaleMode(Int)"), uiField = "scaleActiveMode"),
     SCALE_AUTO_STOP(A, RO, SettingStore.SCALE, null, MirrorSource.SCALE_ECHO, null, false, listOf("$VM.setScaleAutoStop(Int)", "$VM.setScaleAutoStopFor(Int, Int)"), uiField = "scaleAutoStop"),
 
-    // ── B: session (18) ──────────────────────────────────────────────────────
+    // ── B: session (20) ──────────────────────────────────────────────────────
     STOP_ON_WEIGHT(B, REL, AP, "stopOnWeight", SNAP, "stopOnWeight", true, listOf("$VM.setStopOnWeight(Boolean)")),
     AUTO_TARE(B, REL, AP, "autoTare", SNAP, "autoTare", true, listOf("$VM.setAutoTare(Boolean)")),
     MAX_SHOT_DURATION(B, RO, AP, "maxShotDurationS", SNAP, "maxShotDurationS", true, listOf("$VM.setMaxShotDuration(Float?)")),
@@ -125,6 +125,10 @@ enum class Setting(
     FLOW_ESTIMATE_STOP(B, RO, AP, "flowEstimateStop", UNKNOWN, null, false, listOf("$VM.setFlowEstimateStop(Boolean)")),
     PRE_FLUSH(B, RO, AP, "preFlush", SNAP, "preFlush", true, listOf("$VM.setPreFlush(Boolean)")),
     STEAM_PURGE(B, RO, AP, "steamPurge", SNAP, "steamPurge", true, listOf("$VM.setSteamPurge(Boolean)")),
+    /** Steam time from milk weight (#848): the device holding the DE1 sets
+     *  it; the snapshot doesn't carry these. */
+    STEAM_FROM_MILK(B, RO, AP, "steamFromMilk", UNKNOWN, null, false, listOf("$VM.setSteamFromMilk(Boolean)")),
+    STEAM_LEARN_FROM_STOPS(B, RO, AP, "steamLearnFromStops", UNKNOWN, null, false, listOf("$VM.setSteamLearnFromStops(Boolean)")),
     IDLE_SLEEP(B, RO, AP, "idleSleepMin", SNAP, "idleSleepMin", true, listOf("$VM.setIdleSleepMin(Int)")),
     /** The hub wakes and sleeps the machine, so its schedule is the one that
      *  counts; the snapshot doesn't carry it, so a remote can't show it. */
@@ -171,6 +175,7 @@ enum class Setting(
     BREW_CUE_HAPTICS(C, LOC, AP, "brewCueHaptics", NONE, null, false, listOf("$VM.setBrewCueHaptics(Boolean)")),
     GRIND_AUTO_SAVE(C, LOC, AP, "grindAutoSave", NONE, null, false, listOf("$VM.setGrindAutoSave(Boolean)")),
     GRINDER_IN_DEVICES(C, LOC, AP, "grinderInDevices", NONE, null, false, listOf("$VM.setGrinderInDevices(Boolean)")),
+    GRINDER_APPLY_SETTINGS(C, LOC, AP, "grinderApplySettings", NONE, null, false, listOf("$VM.setGrinderApplySettings(Boolean)")),
     /** What the scale's own buttons do (#672). Only the hub's core dispatches
      *  presses; a remote keeps its own map for when it stands alone. */
     SCALE_BUTTONS(C, LOC, AP, "scaleButtons", NONE, null, false, listOf(
@@ -216,6 +221,9 @@ enum class Setting(
     DOSE_SCALE_FILL_BREW(C, LOC, AP, "doseScaleFillBrew", NONE, null, false, listOf("$VM.setDoseScaleFillBrew(Boolean)"), uiField = "doseScale"),
     GRINDER_ADDRESS(C, LOC, AP, "grinderAddress", NONE, null, false, listOf("GrinderController.forget()"), uiField = "rememberedGrinderAddress"),
     GRINDER_NAME(C, LOC, AP, "grinderName", NONE, null, false, emptyList(), uiField = "rememberedGrinderName"),
+    /** The remembered milk thermometer (#853). */
+    THERMOMETER_ADDRESS(C, LOC, AP, "thermometerAddress", NONE, null, false, listOf("ThermometerController.forget()"), uiField = "rememberedThermometerAddress"),
+    THERMOMETER_NAME(C, LOC, AP, "thermometerName", NONE, null, false, emptyList(), uiField = "rememberedThermometerName"),
     GRINDER_LINKED_ADDRESS(C, LOC, AP, "grinderLinkedAddress", NONE, null, false, emptyList()),
     GRINDER_LINKED_ID(C, LOC, AP, "grinderLinkedId", NONE, null, false, listOf("$VM.linkConnectedGrinder(String?)")),
     DE1_COMPANION_ID(C, LOC, AP, "de1CompanionId", NONE, null, false, emptyList(), uiField = null),
@@ -315,11 +323,13 @@ val NOT_SETTINGS: Map<String, String> = mapOf(
     "$VM.setDefaultBrewRecipe(BrewRecipe)" to "library pointer (lastRecipeByMethod)",
     "$VM.setGuidedStartOnPour(Boolean)" to "guided-setup selection",
     "$VM.setDoseFollowPaused(Boolean)" to "the core's dose follow for today (#665), not persisted",
+    "$VM.setYieldTarget(Boolean)" to "the core's yield dot, on again with another profile (#601), not persisted",
     "$VM.setRecipeEditMethod(String)" to "screen-local draft",
     "$VM.setMethodEditStyle(BrewMethodStyle)" to "screen-local draft",
     "$VM.togglePinProfile(String)" to "library data",
     "$VM.setBeanImageFromUri(String, Uri)" to "library data",
     "$VM.toggleBeanFavourite(String)" to "library data",
+    "$VM.setSteamStep(CupSteam, RelaySteamStepSet?)" to "this cup's Steam step (#1207), in the core's run",
     "$VM.setShotPrivacy(String, String?)" to "library data (a shot)",
     "$VM.setShotGrind(String, Double?, GrindScale)" to "library data (a shot)",
     "$VM.setShotBean(String, String?)" to "library data (a shot)",
@@ -380,9 +390,26 @@ val SNAPSHOT_META: Set<String> = setOf(
     // The hub's dose follow (#667) and scale role identities are device
     // readouts, never adopted as settings.
     "doseFollow", "doseScale", "brewScale",
+    // The hub's milk probe (#853): a readout, never adopted.
+    "milkProbe",
+    // The containers on the hub's scales (#677): a readout, never stored.
+    "vessels",
+    // The hub's steam from milk weight (#848): a readout, never adopted.
+    "steamMilk",
     // The hub's learned weight estimate (#747): a readout of its model,
     // not a setting, never adopted.
     "retention",
+    // The hub's recipes, run, last run and pick lock (#859): readouts of the
+    // hub, never adopted. A pick is a command, not a setting.
+    "recipeMenu", "recipeRun", "lastRun", "pickLock", "recipeSave",
+    // Whether the hub's DE1 starts from the app (#860): a readout of it.
+    "startPolicy",
+    // The hub takes a remote's taps on its run (#860).
+    "recipeTaps",
+    // The hub takes a remote's edit of its Steam step (#1207).
+    "steamStepTaps",
+    // The hub's containers, for a remote's picker (#677): never stored here.
+    "containers",
 )
 
 /** The setting a #203 [MachineCommand.Config] edits. Exhaustive, so a new

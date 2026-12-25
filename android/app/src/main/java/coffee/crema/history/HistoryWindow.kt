@@ -63,7 +63,10 @@ interface ShotList {
     fun keyAt(i: Int): Any = rowAt(i)?.id ?: i
 
     /** Rows [first] to [last] are on screen: load what's missing around them. */
-    fun visible(first: Int, last: Int) {}
+    fun visible(first: Int, last: Int)
+
+    /** What [visible] was told last; the last is under the first before it was told anything. */
+    val shown: Pair<Int, Int>
 
     /** [id]'s position in the list, or null when the query doesn't list it. */
     suspend fun indexOf(id: String): Int?
@@ -83,6 +86,13 @@ class MemoryShotList(val rows: List<ShotRow>) : ShotList {
     private val positions by lazy { HashMap<String, Int>(rows.size * 2).apply { rows.forEachIndexed { i, r -> put(r.id, i) } } }
 
     override val count: Int get() = rows.size
+
+    override var shown = 0 to -1
+        private set
+
+    override fun visible(first: Int, last: Int) {
+        shown = first to last
+    }
 
     override fun rowAt(i: Int): ShotRow? = rows.getOrNull(i)
 
@@ -228,6 +238,10 @@ class DayLayout(counts: List<Int>, descending: Boolean, val lead: Int = 0, priva
         data object Lead : Item
     }
 
+    /** The row list item [item] shows, or the one after a header or the lead. */
+    fun nearestRow(item: Int): Int =
+        (itemAt(item) as? Item.Row ?: itemAt((item + 1).coerceAtMost(size - 1)) as? Item.Row)?.index ?: 0
+
     fun itemAt(item: Int): Item {
         if (item < lead) return Item.Lead
         var at = lead
@@ -306,7 +320,8 @@ class IndexWindow(
     private var noticeSeq = 0uL
 
     private var lastNotice = -1L
-    private var shown = 0 to -1
+    override var shown = 0 to -1
+        private set
     private var edges: List<Long>? = null
     private var statsJob: Job? = null
     private var facetsJob: Job? = null
@@ -446,13 +461,24 @@ class IndexWindow(
         put(p, Loaded(rows, page.first, page.last, atGen))
     }
 
+    /** The count is in, and every row on screen ([visible]; the first page until told): it can be drawn with no skeleton. */
+    val drawable: Boolean
+        get() {
+            val c = count ?: return false
+            val first = shown.first.coerceIn(0, (c - 1).coerceAtLeast(0))
+            val last = shown.second.coerceIn(first, (c - 1).coerceAtLeast(first))
+            return c == 0 || (first / pageSize..last / pageSize).all { it in pages }
+        }
+
     /** The visible pages and one of lead each way. */
     private fun wanted(): IntRange {
         val c = count ?: return IntRange.EMPTY
         if (c == 0) return IntRange.EMPTY
-        val (first, last) = shown
+        // A place past the end of a list that got shorter is its last row, as in [drawable].
+        val first = shown.first.coerceIn(0, c - 1)
+        val last = shown.second
         val lastPage = (c - 1) / pageSize
-        return (first.coerceAtLeast(0) / pageSize - 1).coerceAtLeast(0)..(last.coerceAtLeast(first).coerceAtLeast(0) / pageSize + 1).coerceAtMost(lastPage)
+        return (first / pageSize - 1).coerceAtLeast(0)..(last.coerceAtLeast(first) / pageSize + 1).coerceAtMost(lastPage)
     }
 
     /**

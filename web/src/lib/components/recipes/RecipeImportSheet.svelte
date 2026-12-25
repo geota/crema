@@ -1,26 +1,33 @@
 <script lang="ts">
 	/**
-	 * Import a recipe (recipes-unified §7.3): a Crema share file, a DSx2
-	 * favourite or a Decenza recipe. The core's preview names the recipe
-	 * (a clash gets "(2)"), what it couldn't map, and each reference with
-	 * this library's candidates; the profile is the one that matters. Apply
-	 * writes the recipe and any profile it brought along. Import never
-	 * loads anything (A32).
+	 * Import a recipe (recipes-unified §7.3, designs/recipes/model.html screen 3):
+	 * what becomes of each thing the file names, before anything is written. The
+	 * rows and their words are the core's. Apply writes the recipe and any profile
+	 * it brought along. Import never loads anything (A32).
 	 */
+	import type { Component } from 'svelte';
+	import CheckIcon from 'phosphor-svelte/lib/CheckIcon';
+	import InfoIcon from 'phosphor-svelte/lib/InfoIcon';
+	import PlusIcon from 'phosphor-svelte/lib/PlusIcon';
+	import WarningIcon from 'phosphor-svelte/lib/WarningIcon';
 	import XIcon from 'phosphor-svelte/lib/XIcon';
 	import type { CremaProfile } from '#lib/profiles/model.js';
 	import {
 		importApply,
 		importLibrary,
 		importPreview,
+		isProfileMatch,
 		mintProfileId,
 		mintRecipeId,
-		type ImportMatch,
 		type RecipeDocJson
 	} from '#lib/brew/recipe-doc.js';
 	import { getRecipeStore } from '#lib/brew/recipes.svelte.js';
-	import { getBeanStore } from '#lib/bean/store.svelte.js';
 	import { getProfileStore } from '#lib/profiles/store.svelte.js';
+	import MethodMark from '#lib/components/brewlog/MethodMark.svelte';
+	import { ImportRowKind, StepKindName } from '#lib/core/crema-core.js';
+	import { phoneLayout } from '#lib/shell/phone.svelte.js';
+	import PhoneSheet from '#lib/shell/PhoneSheet.svelte';
+	import { stepIcon } from './step-glyph.js';
 	import { toast } from '#lib/components/shared/toast.svelte.js';
 
 	let {
@@ -38,20 +45,22 @@
 
 	const recipes = getRecipeStore();
 	const profiles = getProfileStore();
-	const beans = getBeanStore();
 
-	const FORMATS: Record<string, string> = {
-		crema: 'Crema format',
-		dsx2: 'DSx2 favourite',
-		decenza: 'Decenza recipe',
-		decaid: 'decaid workflow',
-		xbloom: 'xBloom recipe'
+	const ICONS: Record<ImportRowKind, Component> = {
+		[ImportRowKind.Ok]: CheckIcon,
+		[ImportRowKind.New]: PlusIcon,
+		[ImportRowKind.Warn]: WarningIcon,
+		[ImportRowKind.Drop]: XIcon,
+		[ImportRowKind.Info]: InfoIcon
 	};
+	const KINDS: ReadonlySet<unknown> = new Set(Object.values(StepKindName));
 
 	// svelte-ignore state_referenced_locally
 	const preview = (() => {
-		const names = [...recipes.all.map((r) => r.name), ...recipes.docOnlyRows.map((r) => r.name), ...recipes.builtins.map((r) => r.name)];
-		const ids = [...recipes.all.map((r) => r.id), ...recipes.docOnlyRows.map((r) => r.id), ...recipes.builtins.map((r) => r.id)];
+		// Every recipe here, one this build can't read included.
+		const rows = recipes.detailRows ?? [];
+		const names = rows.filter((r) => r.deletedAt == null).map((r) => r.name ?? '');
+		const ids = rows.map((r) => r.id);
 		try {
 			return { ok: true as const, preview: importPreview(text, importLibrary(names, ids)) };
 		} catch (e) {
@@ -59,234 +68,262 @@
 		}
 	})();
 
-	/** The user's pick per reference: an id, `''` for none, absent for the suggestion. */
-	let picks = $state<Record<string, string>>(
-		preview.ok ? Object.fromEntries(preview.preview.matches.map((m) => [m.key, m.suggestedId ?? ''])) : {}
+	/** The recipe's steps as the library's chain shows them. */
+	const chain = preview.ok
+		? preview.preview.steps.map((s, i) => ({
+				icon: stepIcon(KINDS.has(s.kind) ? (s.kind as StepKindName) : undefined),
+				text: preview.preview.summary?.chain?.[i]?.text
+			}))
+		: [];
+
+	/** The person's choice per row that asks: an id, null for none of them. */
+	const picks = $state<Record<string, string | null | undefined>>({});
+	const settled = $derived(
+		preview.ok && preview.preview.rows.every((r) => !r.choice || picks[r.choice.key] !== undefined)
 	);
 
-	function labelFor(m: ImportMatch): string {
-		if (m.key === 'profile') return 'Profile';
-		if (m.key === 'coffee') return 'Coffee';
-		if (m.key === 'grinder') return 'Grinder';
-		return 'Vessel';
-	}
-
-	function candidateName(m: ImportMatch, id: string): string {
-		if (m.key === 'profile') return profiles.get(id)?.name ?? id;
-		if (m.key === 'grinder') return beans.allGrinders.find((g) => g.id === id)?.name ?? id;
-		return id;
-	}
-
-	function noneLabel(m: ImportMatch): string {
-		return m.key === 'profile' ? 'Its own profile (a copy when the file has one)' : 'None';
-	}
-
 	function apply(): void {
-		if (!preview.ok) return;
+		if (!preview.ok || !settled) return;
 		try {
 			const result = importApply(preview.preview, {
 				recipeId: mintRecipeId(),
 				nowMs: Date.now(),
-				newProfileId: mintProfileId(),
-				references: Object.fromEntries(Object.entries(picks).map(([k, v]) => [k, v === '' ? null : v]))
+				newProfileIds: preview.preview.matches.filter(isProfileMatch).map(() => mintProfileId()),
+				// The importer settles the rest as its rows say.
+				references: $state.snapshot(picks) as Record<string, string | null>
 			});
 			for (const p of result.profiles) profiles.save(p as CremaProfile);
-			for (const r of result.recipes) recipes.putDoc(r);
+			for (const r of result.recipes) if (!recipes.putDoc(r)) throw new Error("Couldn't write the library");
 			const doc = result.recipes[0];
 			toast.success(`${preview.preview.name} imported`);
-			if (doc) onImported?.(doc);
+			// The editor can't open a recipe this build can't read.
+			if (doc && !preview.preview.needsNewerCrema) onImported?.(doc);
 			onClose();
 		} catch (e) {
 			toast.error(e instanceof Error ? e.message : String(e));
 		}
 	}
-
-	function onKey(e: KeyboardEvent): void {
-		if (e.key === 'Escape') {
-			e.preventDefault();
-			onClose();
-		}
-	}
 </script>
 
-<svelte:window onkeydown={onKey} />
+{#snippet foot()}
+	<div class="im-foot">
+		<span class="im-never">Import never loads it on Brew</span>
+		<button type="button" class="st-btn st-btn-secondary" onclick={onClose}>Cancel</button>
+		<button type="button" class="st-btn st-btn-primary" onclick={apply} disabled={!settled} data-testid="import-apply">Import</button>
+	</div>
+{/snippet}
 
-<div class="im-scrim" onclick={onClose} onkeydown={onKey} role="button" tabindex="-1" aria-label="Close"></div>
-<div class="im" role="dialog" aria-modal="true" aria-labelledby="im-title" tabindex="-1" data-testid="recipe-import">
-	<header class="im-head">
-		<h3 id="im-title">Import recipe</h3>
-		<button class="im-x" onclick={onClose} aria-label="Close"><XIcon aria-hidden="true" /></button>
-	</header>
-	<div class="im-body">
-		<div class="im-file">{fileName}</div>
+<PhoneSheet
+	open
+	{onClose}
+	title="Import recipe"
+	subtitle={preview.ok ? `${fileName} · ${preview.preview.formatLabel}` : fileName}
+	dialog={!phoneLayout.current}
+	{foot}
+>
+	<div class="im" data-testid="recipe-import">
 		{#if !preview.ok}
-			<p class="im-error" data-testid="import-error">{preview.error}</p>
+			<p class="im-error" role="alert" data-testid="import-error">{preview.error}</p>
 		{:else}
 			{@const p = preview.preview}
-			<div class="im-name">{p.name}</div>
-			<div class="im-meta">{FORMATS[p.format] ?? p.format} · {p.steps.length} {p.steps.length === 1 ? 'step' : 'steps'}</div>
-			{#if p.clashes.length}
-				<p class="im-note">You already have "{p.clashes[0]}", so this one is "{p.name}".</p>
-			{/if}
-			{#if p.needsNewerCrema}
-				<p class="im-warn">Needs a newer Crema to run. It is kept whole and listed, but can't be picked yet.</p>
-			{/if}
-			{#if p.unknownParts.length}
-				<p class="im-note">Kept as they are: {p.unknownParts.join(', ')}.</p>
-			{/if}
-			{#if p.matches.length}
-				<div class="im-eyebrow">Match to yours</div>
-				{#each p.matches as m (m.key)}
-					<label class="im-row">
-						<span class="im-l">{labelFor(m)}<span class="im-src">{m.name ?? ''}</span></span>
-						<select bind:value={picks[m.key]} data-testid={`import-pick-${m.key}`}>
-							<option value="">{noneLabel(m)}</option>
-							{#each m.candidates as id (id)}
-								<option value={id}>{candidateName(m, id)}{id === m.suggestedId ? ' (same)' : ''}</option>
-							{/each}
-						</select>
-					</label>
+			<div class="im-top">
+				<span class="im-icon"><MethodMark method={p.summary?.method || 'espresso'} size={26} /></span>
+				<div>
+					<div class="im-name" data-testid="import-name">{p.name}</div>
+					<div class="im-chain">
+						{#each chain as link, i (i)}
+							{@const StepIcon = link.icon}
+							<span class="im-link"><StepIcon aria-hidden="true" />{link.text ?? ''}</span>
+						{/each}
+					</div>
+				</div>
+			</div>
+			<div class="im-head">
+				<span class="im-eyebrow">How it matched</span>
+				<span class="im-sub">Nothing is written until you import</span>
+			</div>
+			<ul class="im-rows">
+				{#each p.rows as row, i (i)}
+					{@const RowIcon = ICONS[row.kind]}
+					<li class="im-row" data-kind={row.kind} data-testid="import-row">
+						<span class="im-mark"><RowIcon aria-hidden="true" /></span>
+						<span class="im-what">{row.what}</span>
+						<span class="im-theirs">{row.theirs}</span>
+						{#if row.choice}
+							{@const choice = row.choice}
+							<select
+								class="im-ours im-pick"
+								aria-label="{row.what}: {row.theirs}"
+								bind:value={picks[choice.key]}
+								data-testid="import-choice"
+							>
+								<option value={undefined} disabled>{row.ours}</option>
+								{#each choice.options as o (o.id)}<option value={o.id}>{o.name}</option>{/each}
+								<option value={null}>{choice.none}</option>
+							</select>
+						{:else}
+							<span class="im-ours">{row.ours}</span>
+						{/if}
+					</li>
 				{/each}
-			{/if}
-			<p class="im-note">Importing adds it to Recipes. Nothing loads on the machine.</p>
+			</ul>
 		{/if}
 	</div>
-	<footer class="im-foot">
-		<button class="im-btn" onclick={onClose}>Cancel</button>
-		<button class="im-btn im-primary" onclick={apply} disabled={!preview.ok} data-testid="import-apply">Import</button>
-	</footer>
-</div>
+</PhoneSheet>
 
 <style>
-	.im-scrim {
-		position: fixed;
-		inset: 0;
-		background: rgba(var(--scrim-rgb, 0, 0, 0), 0.55);
-		z-index: 74;
-	}
 	.im {
-		position: fixed;
-		top: 50%;
-		left: 50%;
-		transform: translate(-50%, -50%);
-		width: min(560px, calc(100vw - 24px));
-		max-height: calc(100dvh - 48px);
-		background: var(--bg-page);
-		border: 1px solid rgba(var(--tint-rgb), 0.14);
-		border-radius: var(--radius-lg);
-		z-index: 75;
 		display: flex;
 		flex-direction: column;
-		box-shadow: var(--shadow-lg);
+		gap: 10px;
+		font-family: var(--font-sans);
+		color: var(--fg-1);
 	}
-	.im-head {
+	.im-top {
 		display: flex;
 		align-items: center;
-		justify-content: space-between;
-		padding: 18px 20px 6px;
+		gap: 14px;
+		margin-bottom: 6px;
 	}
-	.im-head h3 {
-		margin: 0;
-		font-family: var(--font-serif);
-		font-weight: 500;
-		font-size: 22px;
-	}
-	.im-x {
-		background: transparent;
-		border: 0;
-		color: var(--fg-3);
-		font-size: 18px;
-		cursor: pointer;
-	}
-	.im-body {
-		overflow-y: auto;
-		padding: 4px 20px 12px;
+	.im-icon {
+		flex: none;
 		display: flex;
-		flex-direction: column;
-		gap: 8px;
-	}
-	.im-file {
-		font-family: var(--font-mono);
-		font-size: 12px;
-		color: var(--fg-3);
+		align-items: center;
+		justify-content: center;
+		width: 48px;
+		height: 48px;
+		border-radius: var(--radius-md);
+		background: rgba(var(--tint-rgb), 0.05);
+		color: var(--fg-accent);
 	}
 	.im-name {
 		font-family: var(--font-serif);
 		font-size: 24px;
+		line-height: 1.2;
+		overflow-wrap: anywhere;
 	}
-	.im-meta {
-		font-size: 13px;
+	.im-chain {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 2px 14px;
+		margin-top: 4px;
+		font-size: 12.5px;
 		color: var(--fg-2);
+	}
+	.im-link {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+	}
+	.im-head {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		gap: 2px 10px;
 	}
 	.im-eyebrow {
-		margin-top: 8px;
-		font-size: 10px;
+		font-size: 11px;
+		font-weight: 700;
 		letter-spacing: 0.12em;
 		text-transform: uppercase;
-		color: var(--fg-2);
+		color: var(--fg-3);
+	}
+	.im-sub {
+		font-size: 12px;
+		color: var(--fg-3);
+	}
+	.im-rows {
+		margin: 0;
+		padding: 0;
+		list-style: none;
+		border: 1px solid rgba(var(--tint-rgb), 0.08);
+		border-radius: var(--radius-md);
+		background: rgba(var(--tint-rgb), 0.03);
 	}
 	.im-row {
-		display: flex;
-		align-items: center;
-		gap: 12px;
+		display: grid;
+		grid-template-columns: 20px 96px 1fr minmax(0, 230px);
+		gap: 4px 12px;
+		align-items: start;
+		padding: 11px 16px;
+		font-size: 13px;
+		line-height: 1.4;
 	}
-	.im-l {
-		width: 140px;
-		flex: none;
-		display: flex;
-		flex-direction: column;
-		font-size: 14px;
+	.im-row + .im-row {
+		border-top: 1px solid rgba(var(--tint-rgb), 0.06);
 	}
-	.im-src {
-		font-size: 11px;
+	.im-mark {
+		display: flex;
+		margin-top: 1px;
+		font-size: 16px;
 		color: var(--fg-3);
 	}
-	.im-row select {
-		flex: 1;
-		min-width: 0;
-		font: inherit;
-		color: var(--fg-1);
-		background: rgba(var(--tint-rgb), 0.05);
-		border: 1px solid rgba(var(--tint-rgb), 0.14);
-		border-radius: var(--radius-sm);
-		padding: 8px;
+	.im-row[data-kind='ok'] .im-mark {
+		color: var(--success);
 	}
-	.im-note {
-		margin: 0;
-		font-size: 13px;
+	.im-row[data-kind='new'] .im-mark {
+		color: var(--fg-2);
+	}
+	.im-what {
+		font-size: 12px;
+		font-weight: 600;
 		color: var(--fg-3);
 	}
-	.im-warn {
-		margin: 0;
-		font-size: 13px;
+	.im-theirs {
+		font-weight: 500;
+		overflow-wrap: anywhere;
+	}
+	.im-ours {
+		font-size: 12px;
+		text-align: right;
+		overflow-wrap: anywhere;
+		color: var(--fg-2);
+	}
+	.im-row[data-kind='warn'] :is(.im-mark, .im-ours) {
 		color: var(--warning);
 	}
+	/* Too narrow for four columns: what becomes of it goes under what it is. */
+	@media (max-width: 600px) {
+		.im-row {
+			grid-template-columns: 20px 76px 1fr;
+		}
+		.im-ours {
+			grid-column: 3;
+			text-align: left;
+		}
+	}
+	.im-ours.im-pick {
+		width: 100%;
+		min-width: 0;
+		min-height: 36px;
+		padding: 6px 8px;
+		font: inherit;
+		font-size: 12px;
+		text-align: left;
+		border: 1px solid var(--warning);
+		border-radius: var(--radius-sm);
+		background: rgba(var(--tint-rgb), 0.05);
+	}
 	.im-error {
+		margin: 0;
 		color: var(--danger);
 	}
 	.im-foot {
 		display: flex;
-		justify-content: flex-end;
+		align-items: center;
 		gap: 10px;
-		padding: 12px 20px 18px;
 	}
-	.im-btn {
-		font: inherit;
-		font-size: 14px;
-		padding: 8px 16px;
-		border-radius: 999px;
-		border: 1px solid rgba(var(--tint-rgb), 0.18);
-		background: transparent;
-		color: var(--fg-1);
-		cursor: pointer;
+	.im-never {
+		flex: 1;
+		font-size: 12px;
+		color: var(--fg-3);
 	}
-	.im-btn:disabled {
+	.im-foot .st-btn {
+		min-height: 40px;
+		font-size: 13px;
+	}
+	.im-foot .st-btn:disabled {
 		opacity: 0.45;
 		cursor: default;
-	}
-	.im-primary {
-		background: var(--copper-500);
-		border-color: var(--copper-500);
-		color: var(--fg-on-accent);
 	}
 </style>

@@ -1271,6 +1271,32 @@ mod tests {
         );
     }
 
+    /// GW2: a saved grind's grinder settings, extras from a newer Crema
+    /// included, ride through a backup and its restore unchanged.
+    #[test]
+    fn grinder_settings_on_a_saved_grind_survive_a_backup() {
+        let mut bean = sample_bean("bean:b1", "Yirg", None);
+        let settings: crate::GrinderSyncSettings = serde_json::from_str(
+            r#"{"preset":{"index":2,"uid":"0123456789abcdef0123456789abcdef","name":"Espresso"},"grindRpm":1200,"feedRpm":30,"burrTemp":31}"#,
+        )
+        .unwrap();
+        bean.grinds = Some(vec![crate::BagGrind {
+            grinder_id: "grinder:motto".into(),
+            grinder_name: "Motto 80".into(),
+            grind: "480".into(),
+            starred: true,
+            family: None,
+            settings: Some(settings),
+        }]);
+        let envelope = serde_json::json!({ "beans": [bean.clone()] });
+        let jsonl = export(&envelope).jsonl;
+        assert!(jsonl.contains(r#""burrTemp":31"#), "{jsonl}");
+        let plan = parse_backup_jsonl(&jsonl);
+        assert_eq!(plan.beans, std::slice::from_ref(&bean));
+        let imported = crate::backup_plan::import_backup_bytes(jsonl.as_bytes());
+        assert_eq!(imported.beans[0].grinds, bean.grinds);
+    }
+
     /// #488: the pre-#488 grinder fields (`Bean::grinder`,
     /// `Bean::grinder_setting`, `CommonSettings::grinder_model`), the saved
     /// grinds and the grinder records ride through a backup and a

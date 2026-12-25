@@ -20,6 +20,8 @@
 	import type { DoseAction, DoseStepperView } from '#lib/brew/dose-brew.js';
 	import PreinfFlushStepper from './PreinfFlushStepper.svelte';
 	import SteamStepper from './SteamStepper.svelte';
+	import type { CupSteam } from '#lib/steam/cup-steam.js';
+	import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
 	import WaterStepper from './WaterStepper.svelte';
 	import YieldRatioStepper from './YieldRatioStepper.svelte';
 	import type { BrewParamState } from './brew-params.svelte';
@@ -33,6 +35,7 @@
 		onToggleStopOnWeight,
 		onToggleAutoTare,
 		onToggleSteamEco,
+		steamCup = null,
 		onSave,
 		saveEnabled = false,
 		saveIncludesGrind = false,
@@ -40,7 +43,8 @@
 		grindInfo = null,
 		doseInfo = null,
 		onDoseAction,
-		onSaveAsNew
+		onSaveAsNew,
+		onSaveToProfile
 	}: {
 		params: BrewParamState;
 		open: boolean;
@@ -50,6 +54,8 @@
 		onToggleStopOnWeight: (enabled: boolean) => void;
 		onToggleAutoTare: (enabled: boolean) => void;
 		onToggleSteamEco: (enabled: boolean) => void;
+		/** The recipe's Steam step the Steam card sets for this cup (#1207). */
+		steamCup?: CupSteam | null;
 		/** Save: each changed part to its owner (`#lib/brew/quick-save.js`). */
 		onSave?: () => void;
 		/** Save has something to write; off otherwise. */
@@ -65,6 +71,8 @@
 		onDoseAction?: (kind: DoseAction) => void;
 		/** "Save as new…": set when Save would update a custom profile in place. */
 		onSaveAsNew?: () => void;
+		/** The armed recipe's Save, to the profile instead (#1390); absent = not offered. */
+		onSaveToProfile?: () => void;
 	} = $props();
 
 	const settings = getSettingsStore();
@@ -92,6 +100,12 @@
 		},
 		{ label: 'Steam eco mode', on: prefs.steamEcoMode, flip: onToggleSteamEco }
 	]);
+
+	/** Quick Controls makes way for the calibration sheet (#848). */
+	function calibrateSteam(): void {
+		onClose();
+		void getSteamMilkStore().openSheet();
+	}
 </script>
 
 {#snippet toggle(label: string, on: boolean, color: string, flip: () => void)}
@@ -127,7 +141,7 @@
 				</div>
 				<div class="pqs-cell"><BrewTempStepper {params} /></div>
 				<div class="pqs-cell"><PreinfFlushStepper {params} /></div>
-				<div class="pqs-cell is-wide"><SteamStepper {params} /></div>
+				<div class="pqs-cell is-wide"><SteamStepper {params} onCalibrate={calibrateSteam} cup={steamCup} /></div>
 				<div class="pqs-cell is-wide"><WaterStepper {params} /></div>
 			</div>
 		{:else if tab === 'chart'}
@@ -165,6 +179,9 @@
 			</button>
 			{#if onSaveAsNew}
 				<button type="button" class="pqs-btn" onclick={onSaveAsNew}>Save as new…</button>
+			{/if}
+			{#if onSaveToProfile}
+				<button type="button" class="pqs-btn" onclick={onSaveToProfile}>Save to profile instead…</button>
 			{/if}
 			{#if onSave}
 				<button type="button" class="pqs-btn is-primary" onclick={onSave} disabled={!saveEnabled}>

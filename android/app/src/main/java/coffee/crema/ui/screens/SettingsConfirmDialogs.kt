@@ -25,6 +25,8 @@ import coffee.crema.ui.components.CremaButton
 import coffee.crema.ui.components.CremaButtonVariant
 import coffee.crema.ui.components.CremaConfirmDialog
 import coffee.crema.core.ConfirmAction
+import coffee.crema.core.ConfirmQuestion
+import coffee.crema.ui.confirmText
 import coffee.crema.core.ConfirmLevel
 import coffee.crema.ui.components.DriveBackupPicker
 import coffee.crema.ui.components.backupDate
@@ -129,28 +131,34 @@ fun rememberSettingsConfirmState(vm: MainViewModel): SettingsConfirmState {
  */
 @Composable
 fun SettingsConfirmDialogs(state: SettingsConfirmState, vm: MainViewModel, ui: MainUiState) {
-    if (state.confirmResetPrefs) CremaConfirmDialog(
-        title = coffee.crema.ui.RESET_PREFERENCES_TEXT.title,
-        body = coffee.crema.ui.RESET_PREFERENCES_TEXT.body,
-        confirmLabel = coffee.crema.ui.RESET_PREFERENCES_TEXT.confirmLabel,
-        action = ConfirmAction.ResetPreferences,
-        onConfirm = { vm.resetPreferences(); state.confirmResetPrefs = false },
-        onDismiss = { state.confirmResetPrefs = false },
-    )
-    if (state.confirmErase) CremaConfirmDialog(
-        title = coffee.crema.ui.ERASE_ALL_TEXT.title,
-        body = coffee.crema.ui.ERASE_ALL_TEXT.body,
-        confirmLabel = coffee.crema.ui.ERASE_ALL_TEXT.confirmLabel,
-        action = ConfirmAction.EraseAll,
-        onConfirm = { vm.eraseAll(); state.confirmErase = false },
-        onDismiss = { state.confirmErase = false },
-    )
+    if (state.confirmResetPrefs) {
+        val text = confirmText(ConfirmQuestion.ResetPreferences)
+        CremaConfirmDialog(
+            title = text.title,
+            body = text.body,
+            confirmLabel = text.confirmLabel,
+            action = ConfirmAction.ResetPreferences,
+            onConfirm = { vm.resetPreferences(); state.confirmResetPrefs = false },
+            onDismiss = { state.confirmResetPrefs = false },
+        )
+    }
+    if (state.confirmErase) {
+        val text = confirmText(ConfirmQuestion.EraseAll)
+        CremaConfirmDialog(
+            title = text.title,
+            body = text.body,
+            confirmLabel = text.confirmLabel,
+            action = ConfirmAction.EraseAll,
+            onConfirm = { vm.eraseAll(); state.confirmErase = false },
+            onDismiss = { state.confirmErase = false },
+        )
+    }
     // Heater voltage is service-grade and HARDWARE-DAMAGING if mis-set: the
     // web's MainsConfirmModal makes the user literally type the voltage, so the
     // dialog here requires the same typed value before Confirm arms.
     // The staged value is one of the row's choices ("120", "230"), so always a number.
     state.pendingHeaterVoltage?.toUShortOrNull()?.let { volts ->
-        val text = coffee.crema.ui.mainsVoltageText(volts.toInt())
+        val text = confirmText(ConfirmQuestion.SetMainsVoltage(volts))
         CremaConfirmDialog(
             title = text.title,
             body = text.body,
@@ -168,7 +176,7 @@ fun SettingsConfirmDialogs(state: SettingsConfirmState, vm: MainViewModel, ui: M
     // mis-set: typed back like the voltage, but not shown as destructive (#602).
     // The staged value is one of the row's choices ("50", "60"), so always a number.
     state.pendingLineFreq?.toUShortOrNull()?.let { hz ->
-        val text = coffee.crema.ui.mainsFrequencyText(hz.toInt())
+        val text = confirmText(ConfirmQuestion.SetMainsFrequency(hz))
         CremaConfirmDialog(
             title = text.title,
             body = text.body,
@@ -193,7 +201,7 @@ fun SettingsConfirmDialogs(state: SettingsConfirmState, vm: MainViewModel, ui: M
             val name = vm.ui.value.profiles.firstOrNull { it.id == p.profileId }?.name ?: "The active profile"
             " $name uses its own value (${coffee.crema.ui.FlowCalText.times(p.value)}). This applies to profiles without one."
         } ?: ""
-        val text = coffee.crema.ui.setFlowDefaultText(fmt("%.2f", mult))
+        val text = confirmText(ConfirmQuestion.SetFlowDefault(fmt("%.2f", mult)))
         CremaConfirmDialog(
             title = text.title,
             body = text.body + ownNote,

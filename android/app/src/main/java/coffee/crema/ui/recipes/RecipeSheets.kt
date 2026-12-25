@@ -32,9 +32,8 @@ import coffee.crema.ui.components.CremaButtonVariant
 import coffee.crema.ui.components.Eyebrow
 
 /*
- * The two small sheets around the editor (R11): Save as recipe's Includes
- * (one tick per row the core offers) and a recipe file's import preview
- * (what it brings, what it matched, what this build can't read).
+ * The small sheet around the editor (R11): Save as recipe's Includes, one
+ * tick per row the core offers.
  */
 
 /** Save as recipe's Includes sheet; [onOpened] runs once the recipe is open in the editor. */
@@ -67,39 +66,8 @@ fun SaveAsRecipeSheet(vm: MainViewModel, onOpened: () -> Unit = {}) {
     }
 }
 
-/** A read recipe file, before it's imported. */
 @Composable
-fun RecipeImportSheet(vm: MainViewModel) {
-    val preview by vm.recipeImport.collectAsStateWithLifecycle()
-    val p = preview ?: return
-    SmallSheet(onDismiss = vm::cancelRecipeImport, tag = "recipe-import") {
-        Eyebrow("Import recipe · ${p.format}")
-        Text(p.name.ifBlank { "Untitled recipe" }, style = MaterialTheme.typography.titleMedium)
-        if (p.needsNewerCrema) Note("This recipe needs a newer Crema.")
-        p.clashes.forEach { Note(it) }
-        p.matches.forEach { m ->
-            Note(
-                buildString {
-                    append(m.name ?: m.key)
-                    append(if (m.matched) " — found here" else if (m.required) " — not found; needed to run" else " — not found")
-                },
-            )
-        }
-        if (p.unknownParts.isNotEmpty()) Note("Not brought over: " + p.unknownParts.joinToString(", "))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
-            CremaButton(onClick = vm::cancelRecipeImport, variant = CremaButtonVariant.Outlined, label = "Cancel")
-            CremaButton(
-                onClick = vm::applyRecipeImport,
-                label = "Import",
-                enabled = !p.needsNewerCrema,
-                modifier = Modifier.testTag("recipe-import-apply"),
-            )
-        }
-    }
-}
-
-@Composable
-private fun SmallSheet(onDismiss: () -> Unit, tag: String, content: @Composable () -> Unit) {
+internal fun SmallSheet(onDismiss: () -> Unit, tag: String, content: @Composable () -> Unit) {
     Dialog(onDismissRequest = onDismiss) {
         Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface, modifier = Modifier.widthIn(max = 480.dp).testTag(tag)) {
             Column(
@@ -110,15 +78,55 @@ private fun SmallSheet(onDismiss: () -> Unit, tag: String, content: @Composable 
     }
 }
 
-/** A Library card for a recipe only the step editor can show (no legacy projection). */
+/**
+ * A Library card for a recipe only the step editor can show (no legacy
+ * projection: a shot or water step, a tea; #1066), in every recipe card's
+ * shape ([coffee.crema.ui.brewlog.RecipeCardLayout]): its hand brew's
+ * method and numbers from the core's summary where it has one, its steps,
+ * Make it now, and ⋯ with Edit, Duplicate, Share and Delete.
+ */
 @Composable
-fun DocRecipeCard(r: coffee.crema.ui.DocRecipe, onOpen: () -> Unit) {
-    coffee.crema.ui.components.CremaCard(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen).testTag("doc-recipe-card"),
-    ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(r.name.ifBlank { "Untitled recipe" }, style = MaterialTheme.typography.titleMedium)
-            Note(r.method?.let { coffee.crema.brew.methodLabel(it) } ?: "Steps")
-        }
-    }
+fun DocRecipeCard(
+    r: coffee.crema.ui.DocRecipe,
+    onBrew: () -> Unit = {},
+    onDuplicate: () -> Unit = {},
+    onDelete: () -> Unit = {},
+    onShare: () -> Unit = {},
+    onOpen: () -> Unit,
+) {
+    coffee.crema.ui.brewlog.RecipeCardLayout(
+        picked = r.picked,
+        method = r.methodId,
+        eyebrow = r.methodName,
+        name = r.name,
+        brewLine = r.brewLine,
+        stepChain = r.stepChain,
+        onBrew = onBrew,
+        modifier = Modifier.testTag("doc-recipe-card"),
+        menu = { askDelete ->
+            listOf(
+                coffee.crema.ui.components.OverflowItem("pencil-simple", "Edit", onOpen),
+                coffee.crema.ui.components.OverflowItem("copy", "Duplicate", onDuplicate),
+                coffee.crema.ui.components.OverflowItem("share-network", "Share…", onShare),
+                coffee.crema.ui.components.OverflowItem("trash", "Delete recipe", askDelete, danger = true),
+            )
+        },
+        onDelete = onDelete,
+    )
+}
+
+/** The Library card of a recipe this build can't read: its name and why, and only Delete. */
+@Composable
+fun UnusableRecipeCard(r: coffee.crema.ui.UnusableRecipe, onDelete: () -> Unit) {
+    coffee.crema.ui.brewlog.RecipeCardLayout(
+        picked = null,
+        method = null,
+        eyebrow = null,
+        name = r.name,
+        stepChain = r.why,
+        onBrew = null,
+        modifier = Modifier.testTag("unusable-recipe-card"),
+        menu = { askDelete -> listOf(coffee.crema.ui.components.OverflowItem("trash", "Delete recipe", askDelete, danger = true)) },
+        onDelete = onDelete,
+    )
 }

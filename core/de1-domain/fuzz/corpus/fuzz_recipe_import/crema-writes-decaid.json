@@ -1,0 +1,204 @@
+{
+  "context": {
+    "coffeeName": "Example coffee",
+    "coffeeRoaster": "Example roaster",
+    "extras": {
+      "crema.recipe": {
+        "format": "crema.recipe",
+        "profiles": [
+          {
+            "id": "0191-custom",
+            "profile": {
+              "author": "",
+              "beverage_type": "espresso",
+              "crema": {
+                "autoTare": true,
+                "roast": null,
+                "stopOnWeight": true,
+                "tags": [
+                  "Built-in"
+                ]
+              },
+              "grinder_dose_weight": 18.0,
+              "hidden": 0,
+              "lang": "",
+              "legacy_profile_type": "settings_2c",
+              "notes": "",
+              "steps": [
+                {
+                  "exit": {
+                    "condition": "over",
+                    "type": "pressure",
+                    "value": 3.3
+                  },
+                  "flow": 4.1,
+                  "name": "Fill",
+                  "pressure": 0.0,
+                  "pump": "flow",
+                  "seconds": 8.0,
+                  "sensor": "coffee",
+                  "temperature": 92.0,
+                  "transition": "fast",
+                  "volume": 100,
+                  "weight": null
+                },
+                {
+                  "flow": 0.0,
+                  "limiter": {
+                    "range": 0.6,
+                    "value": 3.5
+                  },
+                  "name": "Pull",
+                  "pressure": 8.6,
+                  "pump": "pressure",
+                  "seconds": 25.0,
+                  "sensor": "coffee",
+                  "temperature": 91.5,
+                  "transition": "smooth",
+                  "volume": 0,
+                  "weight": 30.5
+                }
+              ],
+              "tank_temperature": 0.0,
+              "target_volume": 120.0,
+              "target_volume_count_start": 1,
+              "target_weight": 36.0,
+              "title": "Example profile",
+              "type": "advanced",
+              "version": "2"
+            }
+          }
+        ],
+        "recipe": {
+          "createdAt": 1,
+          "id": "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd00",
+          "name": "Morning cup",
+          "notes": "Example note",
+          "steps": [
+            {
+              "doseG": 18.2,
+              "id": "s_shot0001",
+              "kind": "shot",
+              "profile": {
+                "id": "0191-custom",
+                "name": "Example profile",
+                "type": "profile"
+              },
+              "tempOffsetC": 1.5,
+              "yieldTarget": {
+                "mode": "ratio",
+                "value": 2.0
+              }
+            },
+            {
+              "amount": {
+                "mode": "timesShot",
+                "value": 2
+              },
+              "id": "s_water001",
+              "kind": "water"
+            },
+            {
+              "advance": "manual",
+              "id": "s_stir0001",
+              "kind": "stir"
+            }
+          ],
+          "updatedAt": 1,
+          "usually": {
+            "coffee": {
+              "coffeeKey": "k",
+              "name": "Example coffee",
+              "roaster": "Example roaster"
+            },
+            "grinderId": "grinder"
+          },
+          "v": 1
+        },
+        "refs": {
+          "containers": [],
+          "grinders": [
+            {
+              "id": "grinder",
+              "name": "Example grinder",
+              "presetId": null
+            }
+          ]
+        },
+        "sent": {
+          "hotWaterData": {
+            "duration": 30,
+            "flow": 10,
+            "targetTemperature": 75,
+            "volume": 73
+          }
+        },
+        "shotSeal": "c93affb8b9844a94fb2b973107126748666156e2a7253e2b68be7b49b17e6447",
+        "version": 1
+      }
+    },
+    "grinderModel": "Example grinder",
+    "targetDoseWeight": 18.2,
+    "targetYield": 36.4
+  },
+  "description": "Example note",
+  "hotWaterData": {
+    "duration": 30,
+    "flow": 10,
+    "targetTemperature": 75,
+    "volume": 73
+  },
+  "id": "recipe:01910f80-7a3b-7c54-b2d1-23a4f8e9cd00",
+  "name": "Morning cup",
+  "profile": {
+    "author": "",
+    "beverage_type": "espresso",
+    "grinder_dose_weight": 18.2,
+    "hidden": 0,
+    "lang": "",
+    "legacy_profile_type": "settings_2c",
+    "notes": "",
+    "steps": [
+      {
+        "exit": {
+          "condition": "over",
+          "type": "pressure",
+          "value": 3.3
+        },
+        "flow": 4.1,
+        "name": "Fill",
+        "pressure": 0.0,
+        "pump": "flow",
+        "seconds": 8.0,
+        "sensor": "coffee",
+        "temperature": 93.5,
+        "transition": "fast",
+        "volume": 100,
+        "weight": null
+      },
+      {
+        "flow": 0.0,
+        "limiter": {
+          "range": 0.6,
+          "value": 3.5
+        },
+        "name": "Pull",
+        "pressure": 8.6,
+        "pump": "pressure",
+        "seconds": 25.0,
+        "sensor": "coffee",
+        "temperature": 93.0,
+        "transition": "smooth",
+        "volume": 0,
+        "weight": 30.5
+      }
+    ],
+    "tank_temperature": 0.0,
+    "target_volume": 120.0,
+    "target_volume_count_start": 1,
+    "target_weight": 36.4,
+    "title": "Example profile",
+    "type": "advanced",
+    "version": "2"
+  }
+}

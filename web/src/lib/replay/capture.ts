@@ -178,6 +178,12 @@ export function sourceFromName(name: string): NotificationSource | undefined {
 			return 'ScaleWeight';
 		case 'SCALE_FF12':
 			return 'ScaleCommand';
+		case 'DE1_BENGLE_SAMPLE':
+			return 'De1BengleSample';
+		case 'THERMOMETER':
+			return 'ThermometerNotify';
+		case 'THERMOMETER_BATTERY':
+			return 'ThermometerBattery';
 		default:
 			return undefined;
 	}

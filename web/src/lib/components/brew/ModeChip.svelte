@@ -14,7 +14,12 @@
 	 * The chip is a single button. The HANDOFF spec says "tap to start,
 	 * again to cancel" — the same click handler fires from any state, the
 	 * orchestrator decides whether to request the mode or return to Idle.
+	 *
+	 * A tap acts on what the chip showed when it was touched (X60): a run
+	 * can end, or start at the group head, between the touch and the
+	 * release (`PressShown`).
 	 */
+	import { PressShown } from '#lib/brew/press-shown.js';
 	import Icon from '#lib/icons/Icon.svelte';
 	import XIcon from 'phosphor-svelte/lib/XIcon';
 
@@ -50,9 +55,15 @@
 		label: string;
 		/** Sub-label (e.g. `'148 °C · 8 s'` or `'In progress'`). */
 		sub?: string;
-		/** Click handler. Caller decides start-vs-cancel from `active`. */
-		onTap?: () => void;
+		/**
+		 * Click handler, with whether the chip showed its run's Stop (`active`)
+		 * when it was touched. The caller decides start-vs-cancel from it.
+		 */
+		onTap?: (showedStop: boolean) => void;
 	} = $props();
+
+	/** What the chip showed when it was touched. */
+	const press = new PressShown(() => active);
 </script>
 
 <button
@@ -66,7 +77,10 @@
 	class:is-cold={!atTemperature}
 	disabled={!ready}
 	aria-label={active ? `Cancel ${label}` : `Start ${label}`}
-	onclick={() => onTap?.()}
+	onpointerdown={press.down}
+	onpointercancel={press.forget}
+	onblur={press.forget}
+	onclick={(e) => onTap?.(press.take(e))}
 >
 	<Icon name={icon} weight="duotone" aria-hidden="true" />
 	<span class="mc-chip-text">

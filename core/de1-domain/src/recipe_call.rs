@@ -15,18 +15,28 @@
 //! checks the two agree), and a vector file
 //! `tests/fixtures/conformance/<fn>.json`. No bridge or runner changes.
 
+use crate::mirror_run::{is_own_run_json, mirror_run_record_json, mirror_shot_ref_json};
 use crate::recipe_edit::{recipe_dirty_json, recipe_edit_json, recipe_editor_view_json};
-use crate::recipe_import::{recipe_import_apply_json, recipe_import_preview_json};
+use crate::recipe_grinder::recipe_grinder_apply_json;
+use crate::recipe_icon::{recipe_icon_choices_json, recipe_icon_json};
+use crate::recipe_import::{
+    recipe_file_limits_json, recipe_import_apply_json, recipe_import_preview_json,
+};
 use crate::recipe_lists::{recipe_library_view_json, recipe_menu_json, recipe_picker_view_json};
+use crate::recipe_outside::recipe_share_formats_json;
+use crate::recipe_relay::recipe_relay_read_json;
 use crate::recipe_save::{recipe_from_plan_json, save_as_recipe_plan_json};
 use crate::recipe_share::recipe_export_plan_json;
 
 use crate::recipe_legacy::{
-    recipe_from_legacy_json, recipe_legacy_views_json, recipe_row_set_json,
+    recipe_from_legacy_json, recipe_legacy_views_json, recipe_row_copy_json, recipe_row_set_json,
 };
 use crate::recipe_rules::{resolve_steps_json, step_end_json};
 use crate::recipe_store::recipe_store_load_json;
-use crate::recipe_templates::{recipe_from_template_json, recipe_templates_json};
+use crate::recipe_templates::{
+    recipe_from_template_json, recipe_templates_json, steam_step_options_json,
+};
+use crate::recipe_update::{apply_recipe_update_json, recipe_update_diff_json};
 use crate::recipe_validate::validate_recipe_json;
 use crate::recipe_view::{recipe_armed_view_json, recipe_doc_summary_json};
 
@@ -40,16 +50,22 @@ pub const RECIPE_CALL_FNS: &[&str] = &[
     "recipe_legacy_views",
     "recipe_from_legacy",
     "recipe_row_set",
+    "recipe_row_copy",
     "recipe_edit",
     "recipe_editor_view",
     "recipe_dirty",
+    "recipe_file_limits",
     "recipe_import_preview",
     "recipe_import_apply",
+    "recipe_grinder_apply",
     "recipe_summary",
+    "recipe_icon",
+    "recipe_icon_choices",
     "recipe_armed_view",
     "validate_recipe",
     "builtin_recipes",
     "recipe_templates",
+    "steam_step_options",
     "recipe_from_template",
     "resolve_steps",
     "step_end",
@@ -57,9 +73,18 @@ pub const RECIPE_CALL_FNS: &[&str] = &[
     "recipe_library_view",
     "recipe_picker_view",
     "recipe_menu",
+    "recipe_relay_read",
+    "is_own_run",
+    "mirror_shot_ref",
+    "mirror_run_record",
     "save_as_recipe_plan",
     "recipe_from_plan",
     "recipe_export_plan",
+    "recipe_share_formats",
+    "recipe_update_diff",
+    "apply_recipe_update",
+    "run_detail_view",
+    "run_row_views",
 ];
 
 /// Call the recipe function `fn_name` with a JSON input; its JSON output.
@@ -72,18 +97,24 @@ pub fn recipe_call(fn_name: &str, input_json: &str) -> Result<String, String> {
         "recipe_legacy_views" => recipe_legacy_views_json(input_json),
         "recipe_from_legacy" => recipe_from_legacy_json(input_json),
         "recipe_row_set" => recipe_row_set_json(input_json),
+        "recipe_row_copy" => recipe_row_copy_json(input_json),
         "recipe_edit" => recipe_edit_json(input_json),
         "recipe_editor_view" => recipe_editor_view_json(input_json),
         "recipe_dirty" => recipe_dirty_json(input_json),
+        "recipe_file_limits" => no_input(input_json, recipe_file_limits_json),
         "recipe_import_preview" => recipe_import_preview_json(input_json),
         "recipe_import_apply" => recipe_import_apply_json(input_json),
+        "recipe_grinder_apply" => recipe_grinder_apply_json(input_json),
 
         "recipe_summary" => recipe_doc_summary_json(input_json),
+        "recipe_icon" => recipe_icon_json(input_json),
         "recipe_armed_view" => recipe_armed_view_json(input_json),
         "validate_recipe" => validate_recipe_json(input_json),
         // No input: the core's own files.
+        "recipe_icon_choices" => no_input(input_json, recipe_icon_choices_json),
         "builtin_recipes" => no_input(input_json, crate::builtin_recipes_json),
         "recipe_templates" => no_input(input_json, recipe_templates_json),
+        "steam_step_options" => no_input(input_json, steam_step_options_json),
         "recipe_from_template" => recipe_from_template_json(input_json),
         "resolve_steps" => resolve_steps_json(input_json),
         "step_end" => step_end_json(input_json),
@@ -91,9 +122,18 @@ pub fn recipe_call(fn_name: &str, input_json: &str) -> Result<String, String> {
         "recipe_library_view" => recipe_library_view_json(input_json),
         "recipe_picker_view" => recipe_picker_view_json(input_json),
         "recipe_menu" => recipe_menu_json(input_json),
+        "recipe_relay_read" => recipe_relay_read_json(input_json),
+        "is_own_run" => is_own_run_json(input_json),
+        "mirror_shot_ref" => mirror_shot_ref_json(input_json),
+        "mirror_run_record" => mirror_run_record_json(input_json),
         "save_as_recipe_plan" => save_as_recipe_plan_json(input_json),
         "recipe_from_plan" => recipe_from_plan_json(input_json),
         "recipe_export_plan" => recipe_export_plan_json(input_json),
+        "recipe_share_formats" => recipe_share_formats_json(input_json),
+        "recipe_update_diff" => recipe_update_diff_json(input_json),
+        "apply_recipe_update" => apply_recipe_update_json(input_json),
+        "run_detail_view" => crate::run_detail_view_json(input_json),
+        "run_row_views" => crate::run_row_views_json(input_json),
         _ => Err(format!("recipe_call: no function `{fn_name}`")),
     }
 }

@@ -8,6 +8,10 @@ import coffee.crema.core.CremaBridge
 import coffee.crema.core.Event
 import coffee.crema.core.IdleActivity
 import coffee.crema.core.MachineState
+import coffee.crema.core.SaverBusyInput
+import coffee.crema.core.SaverChange
+import coffee.crema.core.SaverPresence
+import coffee.crema.saver.saverBusy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -16,6 +20,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
@@ -23,7 +28,7 @@ import kotlinx.coroutines.launch
  *  enough for the machine state to arrive (it only runs on an idle machine). */
 private const val NEARBY_SETUP_DELAY_MS = 5_000L
 
-/** How long a Sleep state report is still attributable to our own request
+/** How long after the idle timer's Sleep a quit doesn't send another
  *  (BLE write → firmware → notify, plus a GoingToSleep dwell). */
 private const val APP_SLEEP_WINDOW_MS = 15_000L
 
@@ -108,15 +113,16 @@ internal class PresenceController(
     @Volatile
     var appInForeground = appInForeground
 
-    /** Monotonic ms of the last sleep the app itself asked for (the Brew power
-     *  button, the phone menu, a mirrored peer), or 0 once consumed. */
-    @Volatile
-    private var appSleepRequestedAtMs: Long = 0L
+    /** The core's saver rules (`de1_domain::SaverPresence`, #1088): which
+     *  sleep raises the saver, which wake dismisses it, and whether a tap
+     *  wakes the DE1 (#1077). It keeps the marks — the app's own sleep, the
+     *  idle timer's Sleep, the schedule's wake — on the monotonic clock. */
+    private val saver = SaverPresence()
 
-    /** Monotonic ms of the schedule's last wake, or 0: the machine waking
-     *  right after it doesn't dismiss the saver (it's no one at the machine). */
-    @Volatile
-    private var scheduledWakeAtMs: Long = 0L
+    /** Test seam: the sleep the machine is in now is one the idle timer sent
+     *  (only that one a saver tap undoes). */
+    @androidx.annotation.VisibleForTesting
+    internal val sleepIsIdleTimers: Boolean get() = saver.sleepIsIdleTimers()
 
     /** This instance's sleep-on-quit registration ([installQuitSleep]). */
     private var quitSleepRegistration: Any? = null
@@ -130,6 +136,7 @@ internal class PresenceController(
     init {
         lane.on<Event.IdleSleepRequested> {
             lastIdleSleepAtMs = SystemClock.elapsedRealtime()
+            saver.idleSleepSent(lastIdleSleepAtMs.toULong())
             appendLog("Idle for ${uiState().idleSleepMin} min — putting the DE1 to sleep")
         }
         lane.on<Event.IdleSleepBlocked> { event ->
@@ -144,7 +151,7 @@ internal class PresenceController(
         lane.on<Event.ScheduleWoke> {
             // de1app `sent_scheduled_idle` (`machine.tcl:1255-1257`): the wake
             // that follows isn't someone at the machine.
-            scheduledWakeAtMs = SystemClock.elapsedRealtime()
+            saver.scheduleWoke(SystemClock.elapsedRealtime().toULong())
             appendLog("Schedule — waking the DE1")
         }
         lane.on<Event.ScheduleSlept> {
@@ -208,11 +215,13 @@ internal class PresenceController(
     // ── Sleep & screensaver ───────────────────────────────────────────────────
 
     /** A sleep the app asked for is deliberate, not idle: mark it so the
-     *  Sleep state report that follows doesn't raise the screensaver (see
-     *  [appAskedForSleep]). Both ends of a mirrored session (the secondary
-     *  that tapped, the primary that writes) mark it. */
+     *  Sleep state report that follows doesn't raise the screensaver. The
+     *  core takes a sleep within 15 s of the mark for it, and spends the
+     *  mark on the next awake→asleep transition only, so a write that never
+     *  lands can't swallow a later external sleep. Both ends of a mirrored
+     *  session (the secondary that tapped, the primary that writes) mark it. */
     fun markAppSleepRequest() {
-        appSleepRequestedAtMs = SystemClock.elapsedRealtime()
+        saver.appSleepRequested(SystemClock.elapsedRealtime().toULong())
     }
 
     /**
@@ -221,53 +230,40 @@ internal class PresenceController(
      * Called from the VM's `MachineStateChanged` handler, on the core lane.
      */
     fun onMachineState(prevState: MachineState?, state: MachineState, mode: Boolean) {
-        // Screensaver ↔ machine-sleep coupling, both directions
-        // (de1app gui.tcl:60-64; Decenza main.qml:3019-3027):
+        // Screensaver ↔ machine-sleep coupling, both directions, by the
+        // core's rules (de1app gui.tcl:60-64; Decenza main.qml:3019-3027):
         //  • a LIVE *external* transition into Sleep/GoingToSleep (GHC
         //    tap or the machine's own timer) shows the saver — but not
-        //    a sleep the app asked for ([appAskedForSleep]: the power
-        //    button is a deliberate act, not an idle one, and raising
-        //    the saver over it made manual sleep near-unusable — the
-        //    next tap woke the machine straight back up), and not the
-        //    first state report after connect (Decenza's startup grace:
-        //    connecting to an already-asleep DE1 must not hijack the UI);
+        //    during a recipe run (#1400), not
+        //    a sleep the app asked for ([markAppSleepRequest]: the power
+        //    button is a deliberate act, not an idle one), not the first
+        //    state report after connect (Decenza's startup grace), and not
+        //    a firmware flash's own Sleep (audit L8);
         //  • the machine waking EXTERNALLY while the saver is up
-        //    dismisses it (no wake() needed — it's already awake);
+        //    dismisses it (no wake() needed — it's already awake), unless
+        //    the schedule woke it, and so does a shot, steam, hot water or a
+        //    flush beginning, at the DE1 or from any app;
         //  • entering any active mode counts as user presence.
-        val asleep = state.isAsleep()
-        val wasAsleep = prevState.isAsleep()
-        // The flash's own Sleep is not the user walking away (audit L8).
-        if (!firmwareHolds() && shouldRaiseSaver(prevState, state, ::appAskedForSleep)) {
-            updateUi { it.copy(saverVisible = true) }
-        } else if (!asleep && wasAsleep && uiState().saverVisible && !scheduledWake()) {
-            updateUi { it.copy(saverVisible = false) }
-            noteDisplayActivity()
+        // The core also notes whose sleep this is, for the saver tap ([dismissSaver]).
+        val change = saver.machineState(
+            prevState?.string,
+            state.string,
+            SystemClock.elapsedRealtime().toULong(),
+            firmwareHolds(),
+            uiState().runHoldsSaver(),
+            uiState().saverVisible,
+        )
+        when (SaverChange.entries.firstOrNull { it.string == change }) {
+            SaverChange.Raise -> updateUi { it.copy(saverVisible = true) }
+            SaverChange.Dismiss -> {
+                updateUi { it.copy(saverVisible = false) }
+                noteDisplayActivity()
+            }
+            SaverChange.Keep, null -> Unit
         }
         // The saver's idle clock only — the core's idle-sleep timer sees
         // every machine state itself.
         if (mode || state == MachineState.Espresso) noteDisplayActivity()
-    }
-
-    /** The machine just woke on the schedule, not by someone's hand. */
-    private fun scheduledWake(): Boolean {
-        if (scheduledWakeAtMs == 0L) return false
-        val fresh = SystemClock.elapsedRealtime() - scheduledWakeAtMs < APP_SLEEP_WINDOW_MS
-        scheduledWakeAtMs = 0L
-        return fresh
-    }
-
-    /** True while a Sleep state report can still be attributed to our own
-     *  request. Deliberately putting the machine to sleep from the app must
-     *  not raise the saver — only an *external* sleep (a GHC tap, the DE1's
-     *  own sleep timer) does. Time-boxed rather than a sticky flag so a write
-     *  that never lands can't swallow a later external sleep. Consuming it at
-     *  the transition keeps the coupled sleep in [showSaver] a no-op (the
-     *  saver is already up by then). */
-    private fun appAskedForSleep(): Boolean {
-        if (appSleepRequestedAtMs == 0L) return false
-        val fresh = SystemClock.elapsedRealtime() - appSleepRequestedAtMs < APP_SLEEP_WINDOW_MS
-        appSleepRequestedAtMs = 0L
-        return fresh
     }
 
     /** Start the display-only saver on its idle deadline, never while the
@@ -276,6 +272,14 @@ internal class PresenceController(
     fun startScreensaverClock(ui: StateFlow<MainUiState>) {
         // The schedule and the idle sleep, one tick while Crema runs.
         idleSleep.start()
+        // A recipe run that starts under the saver takes it down: on its first
+        // pour, or on the hub this remote shows (#1400).
+        scope.launch {
+            ui.map { it.saverVisible && it.runHoldsSaver() }.distinctUntilChanged().filter { it }.collect {
+                updateUi { it.copy(saverVisible = false) }
+                noteDisplayActivity()
+            }
+        }
         scope.launch {
             val prefs = ui.map { it.screensaverAfterMin to it.saverVisible }
                 .distinctUntilChanged()
@@ -299,13 +303,17 @@ internal class PresenceController(
         }
     }
 
-    /** Machine states / app work that must never be interrupted by the saver. */
-    private fun machineBusyForSaver(s: MainUiState): Boolean =
-        firmwareHolds() || s.shotInProgress || s.profileUploading || s.runHoldsSaver() ||
-            s.machineStateName in setOf(
-                MachineState.Espresso, MachineState.Steam, MachineState.HotWater,
-                MachineState.HotWaterRinse, MachineState.Descale, MachineState.Clean,
-            )
+    /** Machine states / app work that must never be interrupted by the saver
+     *  (the core's `saver_busy`). */
+    private fun machineBusyForSaver(s: MainUiState): Boolean = saverBusy(
+        SaverBusyInput(
+            flashHolds = firmwareHolds(),
+            shotRunning = s.shotInProgress,
+            profileUploading = s.profileUploading,
+            runHoldsSaver = s.runHoldsSaver(),
+            machineState = s.machineStateName,
+        ),
+    )
 
     /** Show the saver. Display only: the machine sleeps on the idle-sleep
      *  timer ("Sleep after"), whatever the saver does. */
@@ -314,21 +322,18 @@ internal class PresenceController(
     }
 
     /** Tap-to-wake: dismiss the saver, re-arm the idle clock, and — when
-     *  [MainUiState.wakeMachineWithSaver] is on — wake the DE1 if we (or the
-     *  GHC) put it to sleep, so one tap does both, like de1app's saver button
-     *  and Decenza's ScreensaverPage.wake(). With it off the tap only clears
-     *  the overlay: you can use the app (history, profiles) without heating
-     *  the machine, and the power button wakes it when you mean to. */
+     *  [MainUiState.wakeMachineWithSaver] is on — wake the DE1 if the app's
+     *  own idle timer put it to sleep, so one tap undoes what the app did
+     *  (the core's `SaverPresence::tap_wakes`). A sleep someone chose (a GHC
+     *  tap, the power button, the schedule) stays: the tap only clears the
+     *  overlay, and the power button wakes it when you mean to. With the
+     *  setting off the tap never wakes. */
     fun dismissSaver() {
         noteUserInteraction()
         if (!uiState().saverVisible) return
         updateUi { it.copy(saverVisible = false) }
-        if (uiState().wakeMachineWithSaver &&
-            de1Ready() &&
-            uiState().machineStateName == MachineState.Sleep
-        ) {
-            wake()
-        }
+        val s = uiState()
+        if (saver.tapWakes(s.wakeMachineWithSaver, de1Ready(), s.machineStateName?.string)) wake()
     }
 
     /** Install sleep-on-quit, once, from the VM's `init`; [clearQuitSleep]
@@ -354,7 +359,7 @@ internal class PresenceController(
                 s.machineStateName != MachineState.Sleep &&
                 s.machineStateName != MachineState.GoingToSleep &&
                 !sleepLatchesInRefill(s)
-            val primary = s.proxyRole != "secondary"
+            val primary = s.multiDevice.proxyRole != "secondary"
             // The idle timer may have sent Sleep moments ago (not yet
             // confirmed): don't send a second one.
             val notDoubled = quitSleepAllowed(lastIdleSleepAtMs, SystemClock.elapsedRealtime(), APP_SLEEP_WINDOW_MS)
@@ -366,7 +371,7 @@ internal class PresenceController(
             } else {
                 Log.i(
                     "QuitSleep",
-                    "quit — sleep skipped (on=${s.sleepOnQuit} state=${s.machineStateName} role=${s.proxyRole} idleSleepPending=${!notDoubled})",
+                    "quit — sleep skipped (on=${s.sleepOnQuit} state=${s.machineStateName} role=${s.multiDevice.proxyRole} idleSleepPending=${!notDoubled})",
                 )
                 null
             }
@@ -392,9 +397,11 @@ internal class PresenceController(
         val associatedAny = companion.associated.value.isNotEmpty()
         updateUi {
             it.copy(
-                companionSupported = companion.isSupported,
-                de1Companion = companion.isAssociated(cs.rememberedDe1Address),
-                cupScale = it.cupScale.copy(companion = companion.isAssociated(cs.rememberedScaleAddress)),
+                de1Device = it.de1Device.copy(
+                    companionSupported = companion.isSupported,
+                    de1Companion = companion.isAssociated(cs.rememberedDe1Address),
+                ),
+                scales = it.scales.copy(cupScale = it.cupScale.copy(companion = companion.isAssociated(cs.rememberedScaleAddress))),
             )
         }
         // The CDM background-FGS-start exemption applies once an association exists.
@@ -429,7 +436,7 @@ internal class PresenceController(
     fun setUpNearby(explicit: Boolean) {
         if (!companion.isSupported) return
         val s = uiState()
-        if (!s.keepConnectedScreenOff || s.proxyRole == "secondary" || s.companionRequest != null) return
+        if (!s.keepConnectedScreenOff || s.multiDevice.proxyRole == "secondary" || s.companionRequest != null) return
         val address = connectionState().rememberedDe1Address ?: return
         if (companion.isAssociated(address)) return
         if (!explicit && coffee.crema.ble.companion.normalizeAddress(address) in s.companionDeclined) return
@@ -442,7 +449,16 @@ internal class PresenceController(
             disconnect()
         }
         notify("Android will ask to confirm the DE1 once, so Crema can reconnect in the background")
-        updateUi { it.copy(companionRequest = coffee.crema.ble.companion.CompanionDevice.DE1) }
+        updateUi { it.copy(de1Device = it.de1Device.copy(companionRequest = coffee.crema.ble.companion.CompanionDevice.DE1)) }
+    }
+
+    /** Erase forgot the DE1: no "nearby" setup starts for it, and one already
+     *  open neither reconnects it nor keeps its association ([onCompanionAssociated]). */
+    fun cancelNearbySetup() {
+        nearbySetupJob?.cancel()
+        nearbySetupJob = null
+        nearbyPausedAddress = null
+        updateUi { it.copy(de1Device = it.de1Device.copy(companionRequest = null)) }
     }
 
     /** Reconnect the DE1 link the setup paused, if it paused one. */
@@ -463,8 +479,15 @@ internal class PresenceController(
 
     /** The system dialog created the association. */
     fun onCompanionAssociated(device: coffee.crema.ble.companion.CompanionDevice, address: String, id: Int?) {
+        if (companionTargetAddress(device) == null) {
+            // Forgotten while the system's dialog was open.
+            companion.discard(address, id)
+            updateUi { it.copy(de1Device = it.de1Device.copy(companionRequest = null)) }
+            appendLog("Companion setup: the device was forgotten meanwhile")
+            return
+        }
         val observing = companion.onAssociated(address, id)
-        updateUi { it.copy(companionRequest = null) }
+        updateUi { it.copy(de1Device = it.de1Device.copy(companionRequest = null)) }
         refreshCompanion()
         resumeAfterNearby()
         val name = if (device == coffee.crema.ble.companion.CompanionDevice.DE1) "the DE1" else "the scale"
@@ -481,8 +504,10 @@ internal class PresenceController(
         val address = connectionState().rememberedDe1Address?.let { coffee.crema.ble.companion.normalizeAddress(it) }
         updateUi {
             it.copy(
-                companionRequest = null,
-                companionDeclined = if (address == null) it.companionDeclined else (it.companionDeclined + address).distinct(),
+                de1Device = it.de1Device.copy(
+                    companionRequest = null,
+                    companionDeclined = if (address == null) it.companionDeclined else (it.companionDeclined + address).distinct(),
+                ),
             )
         }
         persistPrefs()

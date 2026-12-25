@@ -52,6 +52,7 @@ pub enum RelayFrame {
         authority: String,
         roster: Vec<RelayDeviceInfo>,
         scope: String,
+        t: Option<i64>,
     },
     /// The hub's devices.
     Roster { devices: Vec<RelayDeviceInfo> },
@@ -117,6 +118,10 @@ pub enum RelayFrame {
     Grinder { json: String },
     /// The hub's dose follow on its own (#667).
     DoseFollow { json: String },
+    /// The hub's milk probe on its own (#852).
+    MilkProbe { json: String },
+    /// The containers on the hub's scales on their own (#677).
+    Vessels { json: String },
     /// A who-drove-it notice.
     Event { text: String },
 }
@@ -129,11 +134,13 @@ impl From<RelayFrame> for app::Frame {
                 authority,
                 roster,
                 scope,
+                t,
             } => Self::Welcome {
                 primary_name,
                 authority,
                 roster: roster.into_iter().map(Into::into).collect(),
                 scope,
+                t,
             },
             RelayFrame::Roster { devices } => Self::Roster {
                 devices: devices.into_iter().map(Into::into).collect(),
@@ -192,6 +199,8 @@ impl From<RelayFrame> for app::Frame {
             RelayFrame::Config { json } => Self::Config { json },
             RelayFrame::Grinder { json } => Self::Grinder { json },
             RelayFrame::DoseFollow { json } => Self::DoseFollow { json },
+            RelayFrame::MilkProbe { json } => Self::MilkProbe { json },
+            RelayFrame::Vessels { json } => Self::Vessels { json },
             RelayFrame::Event { text } => Self::Event { text },
         }
     }
@@ -205,11 +214,13 @@ impl From<app::Frame> for RelayFrame {
                 authority,
                 roster,
                 scope,
+                t,
             } => Self::Welcome {
                 primary_name,
                 authority,
                 roster: roster.into_iter().map(Into::into).collect(),
                 scope,
+                t,
             },
             app::Frame::Roster { devices } => Self::Roster {
                 devices: devices.into_iter().map(Into::into).collect(),
@@ -268,6 +279,8 @@ impl From<app::Frame> for RelayFrame {
             app::Frame::Config { json } => Self::Config { json },
             app::Frame::Grinder { json } => Self::Grinder { json },
             app::Frame::DoseFollow { json } => Self::DoseFollow { json },
+            app::Frame::MilkProbe { json } => Self::MilkProbe { json },
+            app::Frame::Vessels { json } => Self::Vessels { json },
             app::Frame::Event { text } => Self::Event { text },
         }
     }
@@ -325,6 +338,56 @@ pub fn relay_frame_types() -> Vec<String> {
 mod tests {
     use super::*;
 
+    /// A hub's own recipe with no end of text and steps (an imported one
+    /// has no limit on either) leaves room in the relay's message for the
+    /// rest of the snapshot, as that message is really encoded (#859).
+    #[test]
+    fn an_oversized_recipe_leaves_room_for_the_snapshot() {
+        let body = "\u{1}\"\\\u{2615}".repeat(5_000);
+        let step = |i: usize| serde_json::json!({"id": format!("s_{i:08}"), "kind": "instruction", "label": body, "body": body});
+        let mut steps: Vec<_> = (0..40).map(step).collect();
+        steps.push(serde_json::json!({"id": "s_steam001", "kind": "steam", "milkG": 130}));
+        let record = serde_json::json!({"v": 1, "id": "recipe:d", "name": body, "createdAt": 1, "updatedAt": 1, "pinRank": 0, "steps": steps});
+        let view = de1_domain::recipe_armed_view(
+            &de1_domain::RecipeDoc::from_value(record.clone()).unwrap(),
+            &de1_domain::ResolveCup::default(),
+            &de1_domain::ViewUnits::default(),
+            Some("run:one".into()),
+        );
+        let whole = de1_domain::RecipeRelayFields {
+            recipe_menu: Some(de1_domain::recipe_hub_menu(&[record])),
+            recipe_run: Some(view.clone()),
+            last_run: Some(de1_domain::RecipeLastRun {
+                id: "run:zero".into(),
+                view,
+                ended_at_ms: Some(1_790_000_000_000),
+            }),
+            pick_lock: None,
+            recipe_save: Some(de1_domain::RecipeSaveTarget {
+                name: body,
+                changed: true,
+            }),
+        };
+        let message = |fields: &de1_domain::RecipeRelayFields| {
+            let json = serde_json::to_string(fields).unwrap();
+            de1_relay_app::frame::encode_frame(&de1_relay_app::frame::Frame::Config { json }).len()
+        };
+        let max = de1_domain::RECIPE_FIELDS_MAX_BYTES;
+        assert!(
+            message(&whole) > de1_relay::MAX_MESSAGE_BYTES,
+            "too big to send as it is"
+        );
+        let fitted = whole.fitted(max);
+        assert!(message(&fitted) <= max + 64, "{}", message(&fitted));
+        assert_eq!(
+            fitted.recipe_run.unwrap().steps.len(),
+            41,
+            "the run still shows"
+        );
+        assert_eq!(fitted.last_run, None);
+        assert!(max * 4 <= de1_relay::MAX_MESSAGE_BYTES);
+    }
+
     #[test]
     fn a_frame_crosses_both_ways() {
         let frame = RelayFrame::Roster {
@@ -351,6 +414,6 @@ mod tests {
                 type_name: "x".into()
             }
         );
-        assert_eq!(relay_frame_types().len(), 21);
+        assert_eq!(relay_frame_types().len(), 23);
     }
 }

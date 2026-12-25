@@ -56,7 +56,7 @@
  * map this onto their own state enums and the UI's enabled rules.
  */
 import { waitForAdvertisement } from './advertisements';
-import { withConnectGate } from './connect-gate';
+import { shotHoldOver, withConnectGate, type ConnectRole } from './connect-gate';
 import type { De1Transport } from './de1-transport';
 import {
 	reconnectTimelines,
@@ -131,10 +131,17 @@ const GATT_CONNECT_TIMEOUT_MS = 20_000;
 /** Longest any other GATT operation (lookup, subscribe, read, write) may run. */
 const GATT_OP_TIMEOUT_MS = 10_000;
 
+/**
+ * Longest an optional subscribe may hold the queue ({@link
+ * BleDevice.startOptionalNotifications}): a stop waits behind it.
+ */
+const OPTIONAL_SUBSCRIBE_TIMEOUT_MS = 2_000;
+
 /** Exported for tests. */
 export const GATT_TIMEOUTS = {
 	connectMs: GATT_CONNECT_TIMEOUT_MS,
-	operationMs: GATT_OP_TIMEOUT_MS
+	operationMs: GATT_OP_TIMEOUT_MS,
+	optionalMs: OPTIONAL_SUBSCRIBE_TIMEOUT_MS
 } as const;
 
 /** A GATT operation that never settled within its time limit. */
@@ -318,7 +325,7 @@ export class BleDevice implements De1Transport {
 	 */
 	private readonly gattQueue = new GattQueue();
 	private readonly connectAbort = new AbortController();
-	private connectPriority = false;
+	private connectRole: ConnectRole = 'cup-scale';
 	private serviceUuids: readonly string[] = [];
 
 	/**
@@ -580,9 +587,9 @@ export class BleDevice implements De1Transport {
 		this.timelineExpectsPostConnect = expectPostConnect;
 	}
 
-	/** Give the DE1 priority when it and another device are waiting to connect. */
-	prioritizeConnect(): void {
-		this.connectPriority = true;
+	/** Whose link this is, for the shared connect slot: the cup scale's unless set. */
+	setConnectRole(role: ConnectRole): void {
+		this.connectRole = role;
 	}
 
 	/**
@@ -691,7 +698,7 @@ export class BleDevice implements De1Transport {
 				// replacement connect and interfere with its shared link (audit r10 L-1).
 				this.assertLive();
 				try {
-					await withConnectGate(this.connectPriority, () => this.connectAndDiscover(gatt, services));
+					await withConnectGate(this.connectRole, this.connectAbort.signal, () => this.connectAndDiscover(gatt, services));
 					return;
 				} catch (error) {
 					this.assertLive();
@@ -832,6 +839,28 @@ export class BleDevice implements De1Transport {
 	}
 
 	/**
+	 * Subscribe to a characteristic the link works without — see
+	 * {@link De1Transport.startOptionalNotifications}. Not {@link bounded}: a
+	 * timeout there drops the link. Not recorded, so never replayed.
+	 */
+	startOptionalNotifications(
+		serviceUuid: string,
+		characteristicUuid: string,
+		guard: () => boolean
+	): Promise<boolean> {
+		return this.gattQueue.enqueue(async () => {
+			if (!guard()) return false;
+			this.assertLive();
+			await withGattTimeout(
+				this.subscribeRaw(serviceUuid, characteristicUuid),
+				OPTIONAL_SUBSCRIBE_TIMEOUT_MS,
+				'optional subscribe'
+			);
+			return true;
+		});
+	}
+
+	/**
 	 * Resolve a characteristic, attach the value-change listener, and enable
 	 * notifications. The un-queued body of {@link startNotifications}, also
 	 * called by the reconnect loop's replay.
@@ -865,39 +894,44 @@ export class BleDevice implements De1Transport {
 		data: Uint8Array,
 		withResponse = true
 	): Promise<void> {
-		return this.gattQueue.enqueue(() =>
-			this.writeNow(serviceUuid, characteristicUuid, data, withResponse)
-		);
+		return this.gattQueue.enqueue(async () => {
+			await this.writeNow(serviceUuid, characteristicUuid, data, withResponse);
+		});
 	}
 
 	/**
-	 * Write `data` only if `guard()` still holds when the write's queued step
-	 * starts — see {@link De1Transport.writeIf}. Resolves `false` (nothing
-	 * sent) when the guard refuses.
+	 * Write `data` only if `guard()` still holds at the write itself — see
+	 * {@link De1Transport.writeIf}. The guard runs after every await of the
+	 * step (the characteristic lookup included), immediately before
+	 * `writeValue`, so nothing it reads can change between its yes and the
+	 * write. Resolves `false` (nothing sent) when the guard refuses.
 	 */
 	writeIf(
 		serviceUuid: string,
 		characteristicUuid: string,
 		data: Uint8Array,
 		guard: () => boolean,
-		settled?: (written: boolean) => void
+		settled?: (written: boolean) => void,
+		withResponse = true
 	): Promise<boolean> {
 		return this.gattQueue.enqueue(async () => {
-			if (!guard()) return false;
+			let written: boolean;
 			try {
-				await this.writeNow(serviceUuid, characteristicUuid, data, true);
+				written = await this.writeNow(serviceUuid, characteristicUuid, data, withResponse, guard);
 			} catch (error) {
 				settled?.(false);
 				throw error;
 			}
-			settled?.(true);
-			return true;
+			// A refusal is the guard's own answer: its caller knows.
+			if (written) settled?.(true);
+			return written;
 		});
 	}
 
 	/**
 	 * Write `data` ahead of every queued write, only if `guard()` still holds
-	 * when it starts — see {@link De1Transport.writeUrgent}.
+	 * at the write itself (as {@link writeIf}) — see
+	 * {@link De1Transport.writeUrgent}.
 	 */
 	writeUrgent(
 		serviceUuid: string,
@@ -905,31 +939,33 @@ export class BleDevice implements De1Transport {
 		data: Uint8Array,
 		guard: () => boolean
 	): Promise<boolean> {
-		return this.gattQueue.enqueueFront(async () => {
-			if (!guard()) return false;
-			await this.writeNow(serviceUuid, characteristicUuid, data, true);
-			return true;
-		});
+		return this.gattQueue.enqueueFront(() => this.writeNow(serviceUuid, characteristicUuid, data, true, guard));
 	}
 
 	/**
-	 * The un-queued body of {@link write} and {@link writeIf}: resolve the
-	 * characteristic (cached after the first lookup) and write, bounded like
-	 * every GATT step. Callers run it inside one queued step (V3 #10: the two
-	 * had separate copies that could drift).
+	 * The un-queued body of {@link write}, {@link writeIf} and
+	 * {@link writeUrgent}: resolve the characteristic (cached after the
+	 * first lookup) and write, bounded like every GATT step. Callers run it
+	 * inside one queued step (V3 #10: the copies could drift).
+	 *
+	 * `guard`, when given, is the last thing before the write: after every
+	 * await, with nothing between its answer and `writeValue`. Resolves
+	 * `false` when it refuses (nothing sent), `true` once written.
 	 */
 	private writeNow(
 		serviceUuid: string,
 		characteristicUuid: string,
 		data: Uint8Array,
-		withResponse: boolean
-	): Promise<void> {
+		withResponse: boolean,
+		guard?: () => boolean
+	): Promise<boolean> {
 		return this.bounded('write', async () => {
 			this.assertLive();
 			let characteristic = this.characteristics.get(characteristicUuid.toLowerCase());
 			if (characteristic === undefined) {
 				characteristic = await this.resolveCharacteristic(serviceUuid, characteristicUuid);
 			}
+			if (guard !== undefined && !guard()) return false;
 			// `writeValueWithResponse` is the equivalent of the Android
 			// transport's acknowledged write; copy into a fresh buffer for a
 			// clean ArrayBuffer. `withResponse = false` for characteristics
@@ -940,6 +976,7 @@ export class BleDevice implements De1Transport {
 			} else {
 				await characteristic.writeValueWithoutResponse(buffer);
 			}
+			return true;
 		});
 	}
 
@@ -1136,6 +1173,14 @@ export class BleDevice implements De1Transport {
 			if (this.userDisconnected) {
 				this.reconnecting = false;
 				return;
+			}
+			// An accessory's search shares the radio with a running shot too.
+			if (kickedBy === null && this.connectRole === 'accessory') {
+				({ kickedBy } = await this.waitOrKick(shotHoldOver));
+				if (this.userDisconnected) {
+					this.reconnecting = false;
+					return;
+				}
 			}
 			let missedAdvertisement = false;
 			if (

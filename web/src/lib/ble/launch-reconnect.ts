@@ -31,15 +31,16 @@
 
 import { isJsonObject, readJson, writeJson } from '#lib/utils/storage.js';
 import { waitForAdvertisement } from './advertisements';
+import { shotHoldOver } from './connect-gate';
 
 /**
  * The devices the app connects (the grinder only with the beta on). `scale`
  * is the cup scale; `dose-scale` the second scale beside the grinder (#666).
  */
-export type DeviceKind = 'de1' | 'scale' | 'dose-scale' | 'grinder';
+export type DeviceKind = 'de1' | 'scale' | 'dose-scale' | 'grinder' | 'thermometer';
 
 /** Every {@link DeviceKind}, in launch order. */
-export const DEVICE_KINDS: readonly DeviceKind[] = ['de1', 'scale', 'dose-scale', 'grinder'];
+export const DEVICE_KINDS: readonly DeviceKind[] = ['de1', 'scale', 'dose-scale', 'grinder', 'thermometer'];
 
 /**
  * The kinds whose launch connect goes out before the dose scale's: it never
@@ -47,6 +48,9 @@ export const DEVICE_KINDS: readonly DeviceKind[] = ['de1', 'scale', 'dose-scale'
  * connect waits until each of these has started its connect or given up.
  */
 const BEFORE_DOSE_SCALE: readonly DeviceKind[] = ['de1', 'scale'];
+
+/** The kinds that wait while a shot runs, their search included (`connect-gate.ts`). */
+const WAITS_FOR_SHOT: readonly DeviceKind[] = ['dose-scale', 'grinder', 'thermometer'];
 
 /**
  * How long launch waits for the remembered dose scale to advertise, ms: the
@@ -97,7 +101,8 @@ export function readLastDevices(): LastDevices {
 		de1: raw ? asRemembered(raw.de1) : null,
 		scale: raw ? asRemembered(raw.scale) : null,
 		'dose-scale': raw ? asRemembered(raw['dose-scale']) : null,
-		grinder: raw ? asRemembered(raw.grinder) : null
+		grinder: raw ? asRemembered(raw.grinder) : null,
+		thermometer: raw ? asRemembered(raw.thermometer) : null
 	};
 }
 
@@ -215,7 +220,8 @@ export class LaunchReconnect {
 		de1: null,
 		scale: null,
 		'dose-scale': null,
-		grinder: null
+		grinder: null,
+		thermometer: null
 	};
 
 	/** Stop a pending launch reconnect for `kind` (the user took over). */
@@ -241,6 +247,9 @@ export class LaunchReconnect {
 		bluetooth: Bluetooth | undefined;
 		isIdle: (kind: DeviceKind) => boolean;
 		connect: (kind: DeviceKind, device: BluetoothDevice) => Promise<void>;
+		/** `kind`'s part of the pass ended. It never waits for another kind's:
+		 *  an accessory's may last as long as a shot. */
+		onSettled?: (kind: DeviceKind, outcome: LaunchOutcome) => void;
 		timeoutMs?: number;
 	}): Promise<Record<DeviceKind, LaunchOutcome>> {
 		const { bluetooth } = opts;
@@ -249,7 +258,8 @@ export class LaunchReconnect {
 				de1: 'unsupported',
 				scale: 'unsupported',
 				'dose-scale': 'unsupported',
-				grinder: 'unsupported'
+				grinder: 'unsupported',
+				thermometer: 'unsupported'
 			};
 		}
 		const last = readLastDevices();
@@ -260,16 +270,18 @@ export class LaunchReconnect {
 			(kind) => new Promise<void>((resolve) => opened.set(kind, resolve))
 		);
 		const open = (kind: DeviceKind): void => opened.get(kind)?.();
-		const [de1, scale, doseScale, grinder] = await Promise.all(
+		const [de1, scale, doseScale, grinder, thermometer] = await Promise.all(
 			DEVICE_KINDS.map(async (kind): Promise<LaunchOutcome> => {
 				try {
-					return await this.#runOne(kind, last[kind], opts, open, gates);
+					const outcome = await this.#runOne(kind, last[kind], opts, open, gates);
+					opts.onSettled?.(kind, outcome);
+					return outcome;
 				} finally {
 					open(kind);
 				}
 			})
 		);
-		return { de1: de1!, scale: scale!, 'dose-scale': doseScale!, grinder: grinder! };
+		return { de1: de1!, scale: scale!, 'dose-scale': doseScale!, grinder: grinder!, thermometer: thermometer! };
 	}
 
 	/** One kind's launch pass (see {@link run}). */
@@ -294,10 +306,11 @@ export class LaunchReconnect {
 		const abort = new AbortController();
 		this.#pending[kind] = abort;
 		try {
+			if (WAITS_FOR_SHOT.includes(kind)) await shotHoldOver(abort.signal);
 			return await reconnectOnLaunch({
 				bluetooth,
 				remembered,
-				allowNameFallback: kind !== 'scale' && kind !== 'dose-scale',
+				allowNameFallback: kind === 'de1' || kind === 'grinder',
 				signal: abort.signal,
 				timeoutMs:
 					opts.timeoutMs ??

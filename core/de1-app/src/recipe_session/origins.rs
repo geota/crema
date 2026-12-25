@@ -19,7 +19,7 @@
 //!   app's own button for its flow, the same as Coffee (#808): espresso
 //!   through today's start sequence (`shot_start.rs`) with the step's
 //!   frozen profile and values (its layered body, never another profile),
-//!   hot water as the app's own button requests it, under every start
+//!   hot water and steam as the app's own buttons request them, under every start
 //!   policy (`GroupHeadOnly` and `Unknown` included, as the Coffee button
 //!   and a scale-button start send). This departs from §3.7, which refuses
 //!   Start on a group-head machine; the spec follows #808.
@@ -29,11 +29,14 @@
 //!     is stale, or on a mirror. The flow then counts for it as any press
 //!     does.
 //!   - **Bound to its run and step.** A Start that doesn't go at once (a
-//!     shot waiting on its upload or flush, a pour held behind the guard)
+//!     shot waiting on its upload or flush, a pour or steam held behind the guard)
 //!     is checked again before it is sent, and dropped if the run or step
-//!     was replaced or the run deactivated meanwhile.
-//!   - **Steam is refused** until its completion reaches the run (R13,
-//!     R14): a Start would leave the card on Steam.
+//!     was replaced or the run deactivated meanwhile. A remote's is dropped
+//!     too once its tap is too old ([`super::relayed`]), or the DE1 is no
+//!     longer known to start from the app.
+//!   - **Steam is never chained.** It takes a tap of its own in a run that
+//!     has started, never the one that starts the recipe; the wand must be
+//!     in the milk. A shell sends it only from a Steam card (#856).
 //! - **Skip, End, Pause and Resume on a machine step** are the runner's,
 //!   with its contract (a close needs the group's evidence); on a hand step
 //!   they stay the hand input's. A tick reaches the run on any step, so the
@@ -41,6 +44,7 @@
 //!   happen on machine steps too.
 use super::*;
 use crate::MachineState;
+use de1_domain::recipe_pick::{PickOrigin, PickRequest, PickTarget, PickVerdict};
 use de1_domain::{CremaProfile, HeadlessSource};
 
 /// Who asked for a run action (§3.8). A headless source has no variant: it
@@ -56,16 +60,50 @@ pub enum ActionOrigin {
 /// Proof that an action came through the core's relay decoder. Only the
 /// core mints one, so no shell, MQTT or widget path can claim it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RelayToken(());
+pub struct RelayToken {
+    /// The last moment, on the core's clock, its tap still counts.
+    fresh_until_ms: u64,
+}
 
 impl RelayToken {
-    /// The hub's relay decoder (§7.1) mints one per decoded command.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the hub's recipe relay decoder (M6) mints it")
-    )]
-    pub(crate) fn mint() -> Self {
-        Self(())
+    /// The hub's relay decoder ([`super::relayed`], §7.1) mints one per
+    /// decoded command.
+    pub(super) fn mint(fresh_until_ms: u64) -> Self {
+        Self { fresh_until_ms }
+    }
+}
+
+/// A runner Start not yet sent: the run and step it was admitted for, and
+/// the limits of a remote's.
+#[derive(Debug, Clone)]
+pub(crate) struct StartBinding {
+    action: RunAction,
+    remote: Option<RemoteStart>,
+}
+
+/// A remote's Start, which only goes to a DE1 known to start from the app.
+#[derive(Debug, Clone, Copy)]
+struct RemoteStart {
+    /// The last moment it may go; `None` once its pre-shot flush went out,
+    /// the start's own first write.
+    fresh_until: Option<Duration>,
+}
+
+impl StartBinding {
+    fn new(action: &RunAction, origin: &ActionOrigin) -> Self {
+        Self {
+            action: action.clone(),
+            remote: match origin {
+                ActionOrigin::LocalTap => None,
+                ActionOrigin::Relayed(token) => Some(RemoteStart {
+                    fresh_until: Some(ms_to_duration(token.fresh_until_ms)),
+                }),
+            },
+        }
+    }
+
+    fn fresh_until(&self) -> Option<Duration> {
+        self.remote.and_then(|remote| remote.fresh_until)
     }
 }
 
@@ -89,11 +127,30 @@ pub(crate) struct ArmedBy {
 }
 
 impl CremaCore {
-    /// Arm a recipe from a headless source (§3.8): the local arm, and only
-    /// the arm. See the module docs.
+    /// Why a headless `source` can't arm recipe `id` now: the pick gate's
+    /// answer (§3.4), which also counts a start still waiting to go, then
+    /// what refuses any arm ([`Self::recipe_arm_refusal`]). An expected
+    /// refusal: it changes nothing.
+    #[must_use]
+    pub fn recipe_headless_refusal(&self, source: HeadlessSource, id: &str) -> Option<String> {
+        let request = PickRequest {
+            target: PickTarget::Recipe,
+            id: id.to_owned(),
+            origin: PickOrigin::Headless(source),
+            bag_changes_profile: None,
+        };
+        match self.pick(&request) {
+            PickVerdict::Refused { message, .. } => Some(message),
+            PickVerdict::Allowed { .. } => self.recipe_arm_refusal(),
+        }
+    }
+
+    /// Arm a recipe from a headless source (§3.8): the pick gate, then the
+    /// local arm, and only the arm. See the module docs.
     ///
     /// # Errors
-    /// As [`recipe_attributed_arm_with_profiles`](Self::recipe_attributed_arm_with_profiles).
+    /// [`Self::recipe_headless_refusal`], or as
+    /// [`recipe_attributed_arm_with_profiles`](Self::recipe_attributed_arm_with_profiles).
     pub fn recipe_arm_headless(
         &mut self,
         arm: HeadlessArm,
@@ -107,7 +164,10 @@ impl CremaCore {
             plan,
             shot_profiles,
         } = arm;
-        self.recipe_arm_from(
+        if let Some(refusal) = self.recipe_headless_refusal(source, &recipe.id) {
+            return Err(refusal);
+        }
+        let change = self.recipe_arm_from(
             recipe,
             plan,
             shot_profiles,
@@ -115,7 +175,11 @@ impl CremaCore {
             authority,
             at,
             Some(source),
-        )
+        )?;
+        // Somebody chose, as in a pick: a profile restored at a relaunch may
+        // upload now (while the DE1 is idle).
+        self.profile_sync.attended();
+        Ok(change)
     }
 
     /// The source that armed `run_id`, if a headless one did.
@@ -157,6 +221,12 @@ impl CremaCore {
         bag: Option<&BrewDebitBag>,
         group_evidence: Option<&de1_history::capture::RecipeCaptureGroupEvidence>,
     ) -> Result<RecipeHandChange, RecipeActionError> {
+        // Only this device's own tap counts as now when the clock moved on
+        // while it waited for the store. A remote's was made on what the
+        // remote showed, so a late one is refused.
+        if !matches!(origin, ActionOrigin::LocalTap) && at.mono_ms < duration_to_ms(self.clock) {
+            return Err(RecipeActionError::refused("That tap came too late"));
+        }
         match action.action {
             RunActionKind::StartMachine => self
                 .recipe_start_machine(&action, origin, at)
@@ -172,6 +242,11 @@ impl CremaCore {
             | RunActionKind::Resume
                 if self.recipe_on_machine_step() =>
             {
+                self.recipe_live_machine_step_action(action, at, bag, group_evidence)
+            }
+            // A remote begins a recipe and starts its first flow in two taps,
+            // so its Start takes any first step.
+            RunActionKind::Start if matches!(origin, ActionOrigin::Relayed(_)) => {
                 self.recipe_live_machine_step_action(action, at, bag, group_evidence)
             }
             RunActionKind::Start
@@ -205,14 +280,14 @@ impl CremaCore {
     fn recipe_start_machine_or_refuse(
         &mut self,
         action: &RunAction,
-        _origin: &ActionOrigin,
+        origin: &ActionOrigin,
         at: RunNow,
     ) -> Result<CoreOutput, String> {
         if self.read_only || !self.user_session.recipe_attribution {
             return Err("Start needs the local recipe run".into());
         }
         if self.recipe_close_waits() {
-            return Err("This recipe has ended · End it to record it".into());
+            return Err(super::RECIPE_HAS_ENDED.into());
         }
         if let Some(lock) = self
             .pick_lock()
@@ -220,12 +295,20 @@ impl CremaCore {
         {
             return Err(lock.note);
         }
+        // The next shot couldn't be saved either (X66), whoever taps.
+        if let Some(refusal) = self.recipe_saves_refusal() {
+            return Err(refusal);
+        }
         let run = self
             .user_session
             .recipe_run
             .as_ref()
             .ok_or("No local recipe run")?;
         let kind = run.start_flow(action)?;
+        let binding = StartBinding::new(action, origin);
+        if binding.remote.is_some() {
+            self.remote_start_refusal()?;
+        }
         let now = self.clock.max(ms_to_duration(at.mono_ms));
         self.clock = now;
         match kind {
@@ -239,30 +322,75 @@ impl CremaCore {
                     .and_then(|id| self.recipe_step_profile(id))
                     .ok_or("This shot's profile wasn't saved with the recipe · Arm it again")?;
                 let qc = self.user_session.shell_qc;
-                let started = self.start_shot(&profile, &qc, now);
+                // Bound to the run and step until its Espresso goes out.
+                let started = self.start_shot_for(&profile, None, &qc, now, Some(binding));
                 if !started.accepted {
                     return Err(started
                         .message
                         .unwrap_or_else(|| "The shot didn't start".to_owned()));
                 }
-                // Checked again before Espresso is asked for; cleared then,
-                // at the start's end, or by the next start.
-                self.recipe_shot_binding = Some(action.clone());
                 Ok(started.output)
             }
-            MachineSession::Water => {
+            // Start only asks for the state, so a steam's time must be on
+            // the DE1 already ([`crate::packet_sync`]): it would run for the
+            // one the DE1 holds, not the one shown.
+            MachineSession::Water | MachineSession::Steam => {
+                if kind == MachineSession::Steam
+                    && let Some(refusal) = self.steam_time_refusal()
+                {
+                    return Err(refusal.to_owned());
+                }
+                let state = match kind {
+                    MachineSession::Steam => MachineState::Steam,
+                    _ => MachineState::HotWater,
+                };
                 self.recipe_flow_request = true;
-                let out = self.request_machine_state(MachineState::HotWater);
+                let mut out = self.request_machine_state(state);
                 self.recipe_flow_request = false;
                 if self.request_held() {
-                    self.recipe_pour_binding = Some(action.clone());
+                    self.recipe_pour_binding = Some(binding);
+                    // A remote's wait may end before the hold does.
+                    self.emit_wake(&mut out);
                 }
                 Ok(out)
             }
-            // A steam's end doesn't reach the run until R13/R14 wire it:
-            // a Start would leave the card on Steam.
-            MachineSession::Steam => Err("Start the steam on the machine for now".into()),
         }
+    }
+
+    /// Why a remote's Start on the current step isn't taken, where the hub's
+    /// own might be ([`super::relayed`]).
+    fn remote_start_refusal(&self) -> Result<(), String> {
+        if !self.recipe_step_is_current() {
+            let armed = self
+                .user_session
+                .recipe_run
+                .as_ref()
+                .is_some_and(|run| run.phase() == RunPhase::Armed);
+            return Err(if armed {
+                "Start the recipe first"
+            } else {
+                "Redo this step first"
+            }
+            .to_owned());
+        }
+        if self.start_policy() != de1_domain::StartPolicy::AppStart {
+            return Err("Start this step at the DE1".to_owned());
+        }
+        if self.start_under_way() {
+            return Err("It\u{2019}s already starting".to_owned());
+        }
+        Ok(())
+    }
+
+    /// The run is going and its step is Current: not Unconfirmed, whose flow
+    /// was lost and which the runner offers Redo for.
+    fn recipe_step_is_current(&self) -> bool {
+        self.user_session.recipe_run.as_ref().is_some_and(|run| {
+            run.phase() == RunPhase::Running
+                && run
+                    .current_index()
+                    .is_some_and(|i| run.step_status(i) == Some(de1_domain::StepStatus::Current))
+        })
     }
 
     /// The current step is a machine step (Shot, Water, Steam).
@@ -282,13 +410,19 @@ impl CremaCore {
     /// none is bound.
     pub(crate) fn recipe_start_binding_holds(
         &self,
-        binding: Option<&RunAction>,
+        binding: Option<&StartBinding>,
         kind: MachineSession,
     ) -> bool {
-        let Some(action) = binding else {
+        let Some(binding) = binding else {
             return true;
         };
-        !self.read_only
+        let action = &binding.action;
+        let remote_holds = binding.remote.is_none()
+            || (!self.start_expired(Some(binding))
+                && self.recipe_step_is_current()
+                && self.start_policy() == de1_domain::StartPolicy::AppStart);
+        remote_holds
+            && !self.read_only
             && self.user_session.recipe_attribution
             && !self.recipe_close_waits()
             && self
@@ -296,6 +430,42 @@ impl CremaCore {
                 .recipe_run
                 .as_ref()
                 .is_some_and(|run| run.start_flow(action) == Ok(kind))
+    }
+
+    /// `binding` is a remote's and its tap is too old to go now.
+    pub(crate) fn start_expired(&self, binding: Option<&StartBinding>) -> bool {
+        binding
+            .and_then(StartBinding::fresh_until)
+            .is_some_and(|until| self.clock > until)
+    }
+
+    /// When a remote's waiting Start is to be dropped: just past its tap's
+    /// last fresh moment. Only while that Start does wait.
+    pub(crate) fn remote_start_deadline(&self) -> Option<Duration> {
+        let shot = self
+            .recipe_shot_binding
+            .as_ref()
+            .filter(|_| self.start_running());
+        let pour = self
+            .recipe_pour_binding
+            .as_ref()
+            .filter(|_| self.request_held());
+        [shot, pour]
+            .into_iter()
+            .filter_map(|binding| binding?.fresh_until())
+            .min()
+            .map(|until| until + Duration::from_millis(1))
+    }
+
+    /// The bound shot Start's pre-shot flush went out: the tap was acted on.
+    pub(crate) fn note_start_flush_sent(&mut self) {
+        if let Some(remote) = self
+            .recipe_shot_binding
+            .as_mut()
+            .and_then(|binding| binding.remote.as_mut())
+        {
+            remote.fresh_until = None;
+        }
     }
 }
 

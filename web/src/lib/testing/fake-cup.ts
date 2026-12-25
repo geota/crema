@@ -70,6 +70,9 @@ export function fakeCupApp<T extends object>(extra: T) {
 		cupSaved: vi.fn(async () => {
 			changes.value = {};
 		}),
+		// No grinder connected: Save stores no grinder settings (GW3).
+		grinderSettingsFor: () => null,
+		grinderApplyFor: null,
 		...extra
 	};
 	return app;

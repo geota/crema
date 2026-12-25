@@ -55,7 +55,7 @@ class ShotEditsGuardTest {
                     rememberConfirmLeave(dirty = unsaved, handleBack = unsaved, onLeave = discard)
                     val natural = listedSelection()
                     val shown = shotDetailShown(natural, "a".takeIf { unsaved }, unsaved)
-                    HoldEditedShot(natural, "a", unsaved, guard, discard) { hold ->
+                    HoldEditedShot(natural, "a", unsaved, guard, { id -> assertEquals("a", id); discard() }) { hold ->
                         val wantPicked = picked
                         val wantHeld = held
                         picked = hold

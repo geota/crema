@@ -22,12 +22,13 @@
  * ({@link restoreDeletedShots}). Android keeps the same ledger.
  *
  * An entry also holds the shot's id (#1013), so a Merge restore leaves out
- * that very shot; such an entry is kept under its id. A ledger this load
- * couldn't read is reported ({@link readDeletedShots}), and Merge is refused.
+ * that very shot; such an entry is kept under its id. A ledger some of which
+ * couldn't be read is reported ({@link readDeletedShots}), and Merge is
+ * refused, on every load until Erase all data (#1034 W8).
  */
 import type { DeletedShot, DeletingShot } from '#lib/core/crema-core.js';
 import { recordDeletedShotsJson } from '#lib/wasm/de1_wasm.js';
-import { readJson, readStored, writeStore } from '#lib/utils/storage.js';
+import { hasKeptAside, readJson, readStored, writeStore } from '#lib/utils/storage.js';
 
 /** localStorage key of the single list an earlier version kept, newest delete first. */
 export const DELETED_SHOTS_KEY = 'crema.history.deletedShots.v1';
@@ -131,22 +132,25 @@ function moveLegacyList(nowMs: number): void {
 }
 
 /**
- * Drop the entries the core's cap leaves out (the oldest deletes) and any
- * that don't read. Only keys this scan saw: one another tab wrote since is
- * left alone.
+ * Drop the entries the core's cap leaves out (the oldest deletes). Only keys
+ * this scan saw: one another tab wrote since is left alone. An entry that
+ * doesn't read stays where it is (#1034 W8): it is how every later load,
+ * not only this one, knows the ledger may be missing a delete. Erase all
+ * data removes it.
  */
 function pruneEntries(nowMs: number): void {
-	const { entries, unreadable } = scanEntries();
+	const { entries } = scanEntries();
 	const kept = new Set(fold([...entries.values()], [], nowMs).map(entryKey));
-	for (const k of [...entries.keys(), ...unreadable]) {
+	for (const k of entries.keys()) {
 		if (!kept.has(k)) localStorage.removeItem(k);
 	}
 }
 
 /**
- * Whether this load found any of the ledger unreadable. It stays set: an
- * unreadable entry is pruned and a bad legacy list kept aside, so a later
- * read can't tell the deletes it lost (#1013). Erase all data reloads.
+ * Whether this load found any of the ledger unreadable. It stays set for the
+ * load, and the next load finds the same: an unreadable entry is kept, and a
+ * bad legacy list's copy kept aside counts too (#1013, #1034 W8). Erase all
+ * data clears both.
  */
 let unreadableThisLoad = false;
 
@@ -165,6 +169,8 @@ export function readDeletedShots(): { entries: DeletedShot[]; unavailable: boole
 		unreadableThisLoad = true;
 		legacy = readJson<DeletedShot[]>(DELETED_SHOTS_KEY, [], { valid: validLedger });
 	}
+	// A bad legacy list an earlier load kept aside: the deletes it held are lost.
+	if (hasKeptAside(DELETED_SHOTS_KEY)) unreadableThisLoad = true;
 	const scan = scanEntries();
 	if (scan.failed || scan.unreadable.length > 0) unreadableThisLoad = true;
 	const entries = [...legacy, ...scan.entries.values()];

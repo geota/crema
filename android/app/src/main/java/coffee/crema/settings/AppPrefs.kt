@@ -120,6 +120,12 @@ data class AppPrefs(
      *  weight the core estimates from the DE1's flow. Default OFF. Shared
      *  ([CommonSettings.flowEstimateStop], unset when off). */
     val flowEstimateStop: Boolean = false,
+    /** "Steam from milk weight" (#847): a milk weigh sets the steam time.
+     *  Default ON. Shared ([CommonSettings.steamFromMilk], unset when on). */
+    val steamFromMilk: Boolean = true,
+    /** Opt-in: "Learn from my stops" (#848). Default OFF. Shared
+     *  ([CommonSettings.steamLearnFromStops], unset when off). */
+    val steamLearnFromStops: Boolean = false,
     /** Opt-in: refuse to start a shot when stop-at-weight would arm (a weight
      *  target resolves) but no scale is connected — the de1app
      *  `start_espresso_only_if_scale_connected` / reaprime `blockOnNoScale`
@@ -182,6 +188,10 @@ data class AppPrefs(
      *  Default OFF. Shared ([CommonSettings.grinderInDevices]), so a backup
      *  restores it on either shell, off as well as on. */
     val grinderInDevices: Boolean = false,
+    /** "Apply bag and recipe settings to the grinder" (Devices → Grinder, grind-by-weight
+     *  GW3): a bag pick sets the grinder's preset and speeds, with Undo on
+     *  Brew. Default ON. Shared ([CommonSettings.grinderApplySettings]). */
+    val grinderApplySettings: Boolean = true,
     // ── Scale buttons (scale-buttons.md, #672) ──────────────────────────────
     /** What the scale's own buttons do: entries keyed by model, role, button,
      *  long press and context; empty = the core's defaults (circle / O =
@@ -356,6 +366,9 @@ data class AppPrefs(
      *  a grinder's identity is stored like a scale's and the DE1's). */
     val grinderAddress: String? = null,
     val grinderName: String? = null,
+    /** The remembered milk thermometer (#853): stored like the grinder's. */
+    val thermometerAddress: String? = null,
+    val thermometerName: String? = null,
     /** The owned grinder record ([coffee.crema.core.Grinder] id) the grinder at
      *  [grinderLinkedAddress] is linked to (SPEC grinder-ble §6.1). Per device,
      *  beside the address it belongs to; not library data. */
@@ -439,6 +452,8 @@ fun AppPrefs.toCommonSettings(): CommonSettings = CommonSettings(
     volumeStopWithScale = volumeStopWithScale,
     // Unset when off, like a setting never chosen.
     flowEstimateStop = flowEstimateStop.takeIf { it },
+    steamFromMilk = steamFromMilk.takeIf { !it },
+    steamLearnFromStops = steamLearnFromStops.takeIf { it },
     requireScale = requireScale,
     steamEco = steamEco,
     steamTwoTap = steamTwoTap,
@@ -460,6 +475,8 @@ fun AppPrefs.toCommonSettings(): CommonSettings = CommonSettings(
     grindAutoSave = grindAutoSave,
     // Unset when off, like a setting never chosen.
     grinderInDevices = grinderInDevices.takeIf { it },
+    // Unset when on (the default), like a setting never chosen.
+    grinderApplySettings = grinderApplySettings.takeIf { !it },
     scaleButtons = scaleButtons,
     showButtonFeedback = showButtonFeedback,
     // Unset when on, like a setting never chosen.
@@ -500,6 +517,8 @@ fun AppPrefs.withCommonSettings(cIn: CommonSettings): AppPrefs = sanitizeCommonS
     stopOnWeight = c.stopOnWeight,
     volumeStopWithScale = c.volumeStopWithScale!!,
     flowEstimateStop = c.flowEstimateStop == true,
+    steamFromMilk = c.steamFromMilk != false,
+    steamLearnFromStops = c.steamLearnFromStops == true,
     requireScale = c.requireScale!!,
     steamEco = c.steamEco,
     steamTwoTap = c.steamTwoTap!!,
@@ -520,6 +539,7 @@ fun AppPrefs.withCommonSettings(cIn: CommonSettings): AppPrefs = sanitizeCommonS
     brewCueHaptics = c.brewCueHaptics,
     grindAutoSave = c.grindAutoSave,
     grinderInDevices = c.grinderInDevices == true,
+    grinderApplySettings = c.grinderApplySettings != false,
     scaleButtons = c.scaleButtons,
     showButtonFeedback = c.showButtonFeedback,
     smoothPressure = c.smoothPressure,
@@ -637,6 +657,8 @@ private data class PersistedPrefs(
     val doseScaleFillBrew: Boolean = true,
     val grinderAddress: String? = null,
     val grinderName: String? = null,
+    val thermometerAddress: String? = null,
+    val thermometerName: String? = null,
     val grinderLinkedAddress: String? = null,
     val grinderLinkedId: String? = null,
     val proxyRole: String = "normal",
@@ -679,6 +701,8 @@ private fun AppPrefs.toPersisted(): PersistedPrefs = PersistedPrefs(
     doseScaleFillBrew = doseScaleFillBrew,
     grinderAddress = grinderAddress,
     grinderName = grinderName,
+    thermometerAddress = thermometerAddress,
+    thermometerName = thermometerName,
     grinderLinkedAddress = grinderLinkedAddress,
     grinderLinkedId = grinderLinkedId,
     proxyRole = proxyRole,
@@ -719,6 +743,8 @@ private fun PersistedPrefs.toAppPrefs(): AppPrefs = AppPrefs().withCommonSetting
     doseScaleFillBrew = doseScaleFillBrew,
     grinderAddress = grinderAddress,
     grinderName = grinderName,
+    thermometerAddress = thermometerAddress,
+    thermometerName = thermometerName,
     grinderLinkedAddress = grinderLinkedAddress,
     grinderLinkedId = grinderLinkedId,
     proxyRole = proxyRole,
@@ -847,6 +873,17 @@ data class ConfigSnapshot(
      *  Null from a hub without one. Also sent on its own in a
      *  `DoseFollowUpdate`. */
     val doseFollow: coffee.crema.core.DoseFollowView? = null,
+    /** The hub's milk probe (#853, alpha): what its core shows, for display.
+     *  A remote never stops a steam itself. Null from a hub that has seen no
+     *  probe. Also sent on its own in a [MilkProbeUpdate]. */
+    val milkProbe: coffee.crema.core.MilkProbeView? = null,
+    /** The containers on the hub's scales (#677), for display: a remote's own
+     *  core has none. Null from an older hub. Also sent on its own in a
+     *  [VesselsUpdate]. */
+    val vessels: VesselsSnapshot? = null,
+    /** The hub's steam from milk weight (#848), for display: its core sets the
+     *  time. Null from a hub without one. */
+    val steamMilk: SteamMilkSnapshot? = null,
     /** The hub's dose scale (#667): its link and name; null = none. */
     val doseScale: DoseScaleSnapshot? = null,
     /** Display-only hub Brew scale identity and connection, independent of a remote's attachment. */
@@ -855,6 +892,34 @@ data class ConfigSnapshot(
      *  "Set on ‹hub›", and never arms one of its own. Absent from a hub before
      *  #678, and then unknown on the remote, never "Off". */
     val machineSchedule: coffee.crema.core.MachineSchedule? = null,
+    // ── The hub's recipes (#859, recipes-unified §7.1): the core's
+    // `recipe_relay_fields`, embedded as they are. Kept as JSON so a value
+    // from a newer hub can't fail the whole snapshot: a remote reads them
+    // with the core's `recipe_relay_read`, never with a serializer. ─────────
+    /** The hub's pinned and recent recipes that need the DE1. Null from a hub
+     *  before #859, which doesn't know `setActiveRecipe` either. */
+    val recipeMenu: JsonElement? = null,
+    /** The hub's run, armed or in progress. */
+    val recipeRun: JsonElement? = null,
+    /** The last run that closed, until the next one does. */
+    val lastRun: JsonElement? = null,
+    /** Why the hub refuses every pick now. */
+    val pickLock: JsonElement? = null,
+    /** The recipe the hub's Save writes to now (#1390). */
+    val recipeSave: JsonElement? = null,
+    /** Whether the hub's DE1 starts from the app (#860): a remote's own
+     *  read-only core never says, and the hub takes its machine starts only
+     *  when it does. Null from an older hub, which takes none. */
+    val startPolicy: coffee.crema.core.StartPolicy? = null,
+    /** This hub takes a remote's taps on its run (#860). An older hub that
+     *  sends its run takes none: its remotes show it with nothing to tap. */
+    val recipeTaps: Boolean? = null,
+    /** This hub takes a remote's `setSteamStep` (#1207). From an older hub,
+     *  a remote's Steam card shows the step and changes nothing. */
+    val steamStepTaps: Boolean? = null,
+    /** The hub's containers, for a remote's picker (#677). Null from an older
+     *  hub, which doesn't take `pickContainer` either. */
+    val containers: List<coffee.crema.core.Container>? = null,
 )
 
 /**
@@ -901,6 +966,17 @@ data class GrinderUpdate(
     val grinder: GrinderSnapshot? = null,
 )
 
+/** The hub's steam from milk weight in a snapshot (#848): the core's view,
+ *  without what only the hub can do. */
+@Serializable
+data class SteamMilkSnapshot(
+    val view: coffee.crema.core.SteamMilkView,
+    /** The jug's name: a remote's own containers aren't the hub's. */
+    val jug: String? = null,
+    /** When the steam time was set, the hub's wall clock, Unix ms. */
+    val appliedAtWallMs: Long? = null,
+)
+
 /** The hub's dose scale in a snapshot (#667): whether it is connected now,
  *  and its model. */
 @Serializable
@@ -922,6 +998,36 @@ data class DoseFollowUpdate(
     val rev: Long,
     val doseFollow: coffee.crema.core.DoseFollowView? = null,
     val doseScale: DoseScaleSnapshot? = null,
+)
+
+/**
+ * The hub's milk probe on its own, in a `Frame.MilkProbe` (#853): a warming
+ * jug without the rest of the snapshot. [rev] comes from the same counter as
+ * [ConfigSnapshot.rev], so a remote keeps whichever of the two is newer.
+ */
+@Serializable
+data class MilkProbeUpdate(
+    val rev: Long,
+    val milkProbe: coffee.crema.core.MilkProbeView? = null,
+)
+
+/** The container on each of the hub's scales (#677), as its core relays it;
+ *  null with nothing to say of that scale. */
+@Serializable
+data class VesselsSnapshot(
+    val cup: coffee.crema.core.RelayedVessel? = null,
+    val dose: coffee.crema.core.RelayedVessel? = null,
+)
+
+/**
+ * The containers on the hub's scales on their own, in a `Frame.Vessels`
+ * (#677). [rev] comes from the same counter as [ConfigSnapshot.rev], so a
+ * remote keeps whichever of the two is newer.
+ */
+@Serializable
+data class VesselsUpdate(
+    val rev: Long,
+    val vessels: VesselsSnapshot? = null,
 )
 
 /** Decode `prefs.json`'s text: the nested shape, or a pre-unification FLAT

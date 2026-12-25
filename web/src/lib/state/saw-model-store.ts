@@ -12,7 +12,7 @@
  * No UI: the bytes are kept for manual recovery and a warning is logged.
  */
 import type { SawModelLoad } from '#lib/core/crema-core.js';
-import { followOtherTabs, quarantineStored, writeJsonChecked } from '#lib/utils/storage.js';
+import { quarantineStored, storedText, writeJsonChecked } from '#lib/utils/storage.js';
 
 /** localStorage key for the persisted model blob. */
 export const SAW_MODEL_KEY = 'crema.saw-model.v1';
@@ -42,8 +42,6 @@ export interface SawModelCore extends SawModelLoader {
 let seeded = false;
 /** The bridge's panic-reset count at the seed. */
 let seededRecoveries = 0;
-/** Stops following other tabs' saves. */
-let unfollow: (() => void) | null = null;
 
 function holdsTheSeed(core: SawModelLoader): boolean {
 	return seeded && (core.panicRecoveries?.() ?? 0) === seededRecoveries;
@@ -77,8 +75,6 @@ export function reseedSawModelAfterReset(core: SawModelLoader): Promise<SawModel
 export function resetSawModelStoreForTest(): void {
 	seeded = false;
 	seededRecoveries = 0;
-	unfollow?.();
-	unfollow = null;
 }
 
 /**
@@ -113,37 +109,10 @@ export async function seedSawModel(
 	now: () => Date = () => new Date()
 ): Promise<SawModelLoad> {
 	seeded = false;
-	followOtherTabsModel(core);
+	const judged = storedText(SAW_MODEL_KEY);
 	const outcome = await core.loadSawModelJson(readSawModelBlob());
 	seededRecoveries = core.panicRecoveries?.() ?? 0;
 	seeded = outcome.type !== 'Corrupt' ||
-		quarantineStored(SAW_MODEL_KEY, outcome.content.raw, outcome.content.error, undefined, now());
+		quarantineStored(SAW_MODEL_KEY, outcome.content.raw, outcome.content.error, undefined, now(), judged);
 	return outcome;
-}
-
-/**
- * Another tab saved the model (#697): this tab's core takes it, so a tab that
- * later takes the DE1 link never saves a stale model over another tab's
- * learning. One the core can't read stops this tab's saves until a reload.
- */
-function followOtherTabsModel(core: SawModelLoader): void {
-	unfollow?.();
-	unfollow = followOtherTabs(
-		SAW_MODEL_KEY,
-		(v) => typeof v === 'string',
-		(value) => {
-			seeded = false;
-			void core
-				.loadSawModelJson(value as string)
-				.then((outcome) => {
-					if (outcome.type === 'Corrupt') {
-						console.warn(`[SAW] Another tab's ${SAW_MODEL_KEY} doesn't read; saves stop until a reload`);
-						return;
-					}
-					seeded = true;
-					seededRecoveries = core.panicRecoveries?.() ?? 0;
-				})
-				.catch(() => undefined);
-		}
-	);
 }

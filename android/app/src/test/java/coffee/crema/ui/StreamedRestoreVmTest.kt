@@ -331,8 +331,9 @@ class StreamedRestoreVmTest {
             val file = backupWithShots(10, 1_790_000_000_000)
             vm.startRestoreFile(file, "ten", MainViewModel.RestoreMode.MERGE)
             VmHarness.idleUntil("the report") { vm.ui.value.restoreReport != null }
-            for (i in 0 until 5) vm.deleteShot("here$i")
-            VmHarness.idle()
+            // Each delete's rows go once its ledger entry is saved (#1082 review).
+            val deletes = (0 until 5).map { i -> checkNotNull(vm.deleteShot("here$i")) }
+            for (d in deletes) VmHarness.awaitJob("the delete", d)
             val before = vm.ui.value.userMessages.size
             vm.confirmRestore()
             VmHarness.idleUntil("the report again", 60_000) { vm.ui.value.restoreReport != null || vm.ui.value.userMessages.size > before }
@@ -397,8 +398,7 @@ class StreamedRestoreVmTest {
         val file = backupWithShots(3, 1_790_000_000_000)
         restoreAll(vm, file, MainViewModel.RestoreMode.MERGE)
         assertEquals(setOf("s0", "s1", "s2"), VmHarness.rows(vm).map { it.id }.toSet())
-        vm.deleteShot("s1")
-        VmHarness.idle()
+        VmHarness.awaitJob("the delete", checkNotNull(vm.deleteShot("s1")))
 
         // The records the first plan reads already hold the shot deleted here,
         // so either answer to the report runs from one read.
@@ -509,9 +509,12 @@ class StreamedRestoreVmTest {
         vm.startRestoreFile(second, "second", MainViewModel.RestoreMode.WIPE)
         VmHarness.idleUntil("the second report") { vm.ui.value.restoreReport != null }
         // The second report replaced the first's hold; the run still holds its stage.
-        // (Deletes run on IO: give a wrong release time to land.)
-        val deleted = (1..20).any { Thread.sleep(100); !firstStage.exists() }
-        assertTrue(!deleted, "the running restore's stage was deleted")
+        // Stage deletes run one at a time on their own IO lane: once a no-op
+        // queued now has run there, a wrong release's delete has too.
+        val cleanup = MainViewModel::class.java.getDeclaredField("stageCleanup").apply { isAccessible = true }.get(vm)
+            as kotlinx.coroutines.CoroutineDispatcher
+        kotlinx.coroutines.runBlocking(cleanup) {}
+        assertTrue(firstStage.exists(), "the running restore's stage was deleted")
 
         val before = vm.ui.value.userMessages.size
         go.complete(Unit)
@@ -546,11 +549,7 @@ class StreamedRestoreVmTest {
         // On Main.immediate each runs on this thread until it first suspends;
         // the looper isn't idled in between, so a first that waits for Main still waits.
         vm.viewModelScope.launch { first = vm.newRestoreStage() }
-        val deadline = System.nanoTime() + 10_000_000_000L
-        while (stages.listFiles()?.toSet().orEmpty().minus(before).isEmpty()) {
-            check(System.nanoTime() < deadline) { "the first stage was never made" }
-            Thread.sleep(5)
-        }
+        coffee.crema.waitUntil("the first stage") { stages.listFiles()?.toSet().orEmpty().minus(before).isNotEmpty() }
         vm.viewModelScope.launch { second = vm.newRestoreStage() }
         VmHarness.idleUntil("both stages") { first != null && second != null }
         assertTrue(first != second, "two stages")
@@ -658,8 +657,9 @@ class StreamedRestoreVmTest {
             assertNotNull(vm.ui.value.restoreReport, "the first report is still open")
 
             // Room for all ten now: the first's run reads its backup again for them.
-            for (i in 0 until 5) vm.deleteShot("here$i")
-            VmHarness.idle()
+            // Each delete's rows go once its ledger entry is saved (#1082 review).
+            val deletes = (0 until 5).map { i -> checkNotNull(vm.deleteShot("here$i")) }
+            for (d in deletes) VmHarness.awaitJob("the delete", d)
             val asked = vm.ui.value.userMessages.size
             vm.confirmRestore()
             VmHarness.idleUntil("the report again", 60_000) { vm.ui.value.restoreReport != null || vm.ui.value.userMessages.size > asked }

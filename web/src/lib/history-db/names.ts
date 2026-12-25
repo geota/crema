@@ -27,6 +27,8 @@ export const DONE_RECORD_NAME = '.crema-history-done.json';
 export const MARKER_KEY = 'crema.history.sqlite';
 /** Each pending-journal entry's `localStorage` key: this plus the shot id. */
 export const PENDING_KEY_PREFIX = 'crema.history.sqlite.pending.';
+/** Each waiting edit's `localStorage` key: this plus the shot id (`history/edit-journal.ts`). */
+export const EDIT_KEY_PREFIX = 'crema.history.sqlite.edit.';
 
 /** Stage 1's index file, in `crema-index`. */
 export const INDEX_FILE = 'history-index.db';

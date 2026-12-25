@@ -1,0 +1,35 @@
+{
+  "fn": "saver_weather_url",
+  "cases": [
+    {
+      "name": "Only the position, to 2 decimals",
+      "input": {
+        "name": "Lisbon",
+        "label": "Lisbon, Portugal",
+        "latitude": 38.71667,
+        "longitude": -9.13933
+      },
+      "expected": "https://api.open-meteo.com/v1/forecast?latitude=38.72&longitude=-9.14&current=temperature_2m,weather_code,is_day&daily=temperature_2m_max,temperature_2m_min&forecast_days=1&timezone=auto"
+    },
+    {
+      "name": "Near zero has no minus sign",
+      "input": {
+        "name": "Lisbon",
+        "label": "Lisbon, Portugal",
+        "latitude": -0.001,
+        "longitude": 0
+      },
+      "expected": "https://api.open-meteo.com/v1/forecast?latitude=0.00&longitude=0.00&current=temperature_2m,weather_code,is_day&daily=temperature_2m_max,temperature_2m_min&forecast_days=1&timezone=auto"
+    },
+    {
+      "name": "A position off the globe asks for nothing",
+      "input": {
+        "name": "Lisbon",
+        "label": "Lisbon, Portugal",
+        "latitude": 123,
+        "longitude": -9.14
+      },
+      "expected": null
+    }
+  ]
+}

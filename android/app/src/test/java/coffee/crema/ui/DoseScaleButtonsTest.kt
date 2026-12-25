@@ -2,10 +2,8 @@ package coffee.crema.ui
 
 import coffee.crema.core.ButtonAction
 import coffee.crema.core.ButtonContext
-import coffee.crema.core.ButtonKind
 import coffee.crema.core.ButtonMapEntry
 import coffee.crema.core.ScaleRole
-import coffee.crema.ui.components.doseButtonsSub
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -50,14 +48,5 @@ class DoseScaleButtonsTest {
             assertFalse(a in dose, "$a")
         }
         assertEquals(SCALE_BUTTON_ACTIONS, scaleButtonActions(ScaleRole.Cup))
-    }
-
-    @Test
-    fun `the card's Buttons line says what the buttons do`() {
-        assertEquals("Circle tares this scale. Start / stop shot isn't offered here.", doseButtonsSub(ButtonKind.CircleSquare))
-        assertEquals(
-            "Circle: Wake / sleep DE1 · Square: Tare. Start / stop shot isn't offered here.",
-            doseButtonsSub(ButtonKind.CircleSquare, ButtonAction.WakeSleep, ButtonAction.Tare),
-        )
     }
 }

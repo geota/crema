@@ -4,6 +4,7 @@ import coffee.crema.core.ConfirmAction
 import coffee.crema.beans.archiveFormat
 import coffee.crema.core.ArchiveFormat
 import coffee.crema.ui.grinderRailDot
+import coffee.crema.ui.probeRailDot
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -264,6 +265,8 @@ fun BeansScreen(
             devicesTab = ui.devicesTab,
             onOpenDevicesTab = vm::openDevicesTab,
             grinderDot = ui.grinderRailDot(),
+            probeDot = ui.probeRailDot(),
+            doseScaleConnected = ui.doseScale.link == coffee.crema.ble.ScaleBleManager.State.READY,
         )
         Column(Modifier.weight(1f).fillMaxHeight()) {
             Row(
@@ -781,8 +784,7 @@ private fun BeanCard(
     }
     if (confirmDelete) {
         coffee.crema.ui.components.DeleteWithVisualizerDialog(
-            title = "Delete bag?",
-            body = { remote -> coffee.crema.ui.deleteBagBody(bean.name, remote) },
+            text = { remote -> coffee.crema.ui.deleteBagText(bean.name, remote) },
             what = "bag",
             action = ConfirmAction.DeleteBag,
             remoteAvailable = remoteDeleteAvailable,

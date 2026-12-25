@@ -7,6 +7,7 @@ import coffee.crema.beans.BeanLibrary
 import coffee.crema.history.DeletedShotStore
 import coffee.crema.history.HistoryStore
 import coffee.crema.history.StoredShot
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.jsonObject
 import org.junit.After
@@ -190,13 +191,13 @@ class DeletedShotsVmTest {
         val vm = vmWith()
         import(vm)
         val (a, b) = shots(vm)
-        // Two deletes back to back: each key is on the ledger at once, with no save in between.
+        // Two deletes back to back: each key is on the ledger at once, with no
+        // save in between. The rows go once the ledger is saved (#1082 review).
         val first = checkNotNull(vm.deleteShot(a.id))
         val second = checkNotNull(vm.deleteShot(b.id))
-        assertTrue(shots(vm).isEmpty())
         import(vm)
-        assertTrue(shots(vm).isEmpty(), "neither comes back, saved or not")
         VmHarness.onMain("both deletes written") { first.join(); second.join() }
+        assertTrue(shots(vm).isEmpty(), "neither comes back, saved or not")
         assertEquals(2, ledgerFile().readText().count { it == '{' })
     }
 
@@ -269,6 +270,72 @@ class DeletedShotsVmTest {
         assertFalse(shots(again).any { it.id == gone.id }, "the journaled delete lands at the next start")
     }
 
+    /** [vm]'s next delete, held between the history save and the row's delete until the returned gate completes. */
+    private fun holdDelete(vm: MainViewModel, id: String): Pair<kotlinx.coroutines.CompletableDeferred<Unit>, kotlinx.coroutines.Job> {
+        val held = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        VmHarness.library(vm).deleteSavedForTest = {
+            held.complete(Unit)
+            release.await()
+        }
+        val written = checkNotNull(vm.deleteShot(id))
+        VmHarness.idleUntil("the delete held") { held.isCompleted }
+        return release to written
+    }
+
+    /**
+     * #1313: a Replace started while a delete is still landing waits for it,
+     * then brings the shot back: what the backup holds is what History shows,
+     * on screen and on disk.
+     */
+    @Test
+    fun `a Replace started while a delete lands brings the shot back`() {
+        val vm = vmWith()
+        import(vm)
+        VmHarness.idleUntil("the import written") { VmHarness.truthIds(vm).size == 2 }
+        val backup = checkNotNull(VmHarness.backupBytes(vm))
+        val all = shots(vm).map { it.id }.toSet()
+        val (release, written) = holdDelete(vm, all.first())
+        var wroteRows = false
+        VmHarness.library(vm).beforeRestoreRows = { wroteRows = true }
+        val before = VmHarness.restoredCount(vm)
+        val restore = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch {
+            vm.restoreBackupBytes(backup, MainViewModel.RestoreMode.WIPE)
+        }
+        // Long enough for a restore that doesn't wait to write its rows.
+        runCatching { VmHarness.idleUntil("rows written over the delete", timeoutMs = 1_000) { wroteRows } }
+        val early = wroteRows
+        release.complete(Unit)
+        VmHarness.awaitJob("the delete", written)
+        VmHarness.awaitJob("the restore", restore)
+        VmHarness.awaitRestored(vm, before)
+        assertEquals(all, shots(vm).map { it.id }.toSet(), "every shot of the backup (rows written before the delete landed: $early)")
+        assertEquals(all, VmHarness.truthIds(vm), "on disk too")
+        assertFalse(early, "no row is written while the delete is owed")
+    }
+
+    /** #1313: a delete that doesn't land in time stops the restore before it changes anything, and says why. */
+    @Test
+    fun `a Replace over a delete that never lands changes nothing and says so`() {
+        val vm = vmWith()
+        import(vm)
+        VmHarness.idleUntil("the import written") { VmHarness.truthIds(vm).size == 2 }
+        val backup = checkNotNull(VmHarness.backupBytes(vm))
+        val (gone, kept) = shots(vm).map { it.id }
+        val (release, written) = holdDelete(vm, gone)
+        VmHarness.library(vm).historyStoreForTest.deletesWaitMs = 50
+        val before = VmHarness.restoredCount(vm)
+        VmHarness.onMain("the restore") { vm.restoreBackupBytes(backup, MainViewModel.RestoreMode.WIPE) }
+        assertEquals(before, VmHarness.restoredCount(vm))
+        assertTrue("a deleted shot is still being removed" in vm.ui.value.userMessages.last(), vm.ui.value.userMessages.last())
+        assertEquals(listOf(kept), shots(vm).map { it.id })
+        release.complete(Unit)
+        VmHarness.awaitJob("the delete", written)
+        // Run again once it has landed: everything is back.
+        VmHarness.restore(vm, backup, MainViewModel.RestoreMode.WIPE)
+        assertEquals(setOf(gone, kept), VmHarness.truthIds(vm))
+    }
+
     /**
      * #759 review: the ledger reaches the disk before the row leaves it, so a
      * crash between the two still keeps a re-import out.
@@ -290,8 +357,10 @@ class DeletedShotsVmTest {
         try {
             val written = checkNotNull(vm.deleteShot(gone.id))
             VmHarness.idleUntil("the ledger write held") { held.count == 0L }
-            // Give the delete every chance to run ahead of the ledger.
-            repeat(20) { VmHarness.idle(); Thread.sleep(10) }
+            VmHarness.idle()
+            // The delete waits for the ledger before it touches the row at all:
+            // its first step, taking the row from every reader, hasn't run.
+            assertTrue(gone.id in shots(vm).map { it.id }, "the row stays listed until the ledger is on disk")
             assertTrue(gone.id in VmHarness.truthIds(vm), "the row stays on disk until the ledger is")
             release.countDown()
             VmHarness.onMain("the delete written") { written.join() }
@@ -301,5 +370,39 @@ class DeletedShotsVmTest {
             release.countDown()
             coffee.crema.persist.SafeFile.beforeRename = {}
         }
+    }
+    /**
+     * #1034 A6: the ledger's save failed, so the delete doesn't go ahead. The
+     * row stays on the disk and comes back to the list, and the ledger keeps
+     * no entry for it: a row gone without its entry would let a Merge from an
+     * older backup bring the shot back after a restart.
+     */
+    @Test
+    fun `a delete whose ledger save fails keeps the row`() {
+        val vm = vmWith(listOf(StoredShot(id = "shot-1", completedAtMs = 1_700_000_000_100, durationMs = 30_000, visualizerId = "viz-1")))
+        coffee.crema.persist.SafeFile.beforeRename = { tmp ->
+            if (tmp.name.startsWith(DeletedShotStore.FILE_NAME)) throw java.io.IOException("synthetic ledger write failure")
+        }
+        try {
+            // Also on Visualizer: a delete that fails here removes nothing there (#1082 review).
+            val written = checkNotNull(vm.deleteShot("shot-1", alsoOnVisualizer = true))
+            // The delete's whole work: its undo, the notice, and no tombstone.
+            VmHarness.onMain("the failed delete") { written.join() }
+        } finally {
+            coffee.crema.persist.SafeFile.beforeRename = {}
+        }
+        VmHarness.idle()
+        assertTrue(vm.visualizer.shotTombstones.isEmpty(), "no tombstone, so no remote delete")
+        assertTrue("shot-1" in VmHarness.truthIds(vm), "the row stays on the disk")
+        assertEquals(listOf("shot-1"), shots(vm).map { it.id }, "and back in the list")
+        assertTrue(localState(vm).deletedShots.none { it.shotId == "shot-1" }, "no ledger entry for a shot still here")
+        assertTrue(vm.ui.value.userMessages.any { it.startsWith("The shot wasn't deleted") }, "${vm.ui.value.userMessages}")
+
+        // The next delete, with the ledger writable again, goes through, tombstone and all.
+        val again = checkNotNull(vm.deleteShot("shot-1", alsoOnVisualizer = true))
+        VmHarness.onMain("the delete written") { again.join() }
+        assertFalse("shot-1" in VmHarness.truthIds(vm))
+        assertTrue(ledgerFile().readText().contains("shot-1"))
+        VmHarness.idleUntil("the tombstone", 10_000) { vm.visualizer.shotTombstones.isNotEmpty() }
     }
 }

@@ -41,6 +41,11 @@ pub enum Frame {
         /// `"control"` or `"mirror"`; required, and anything but
         /// `"control"` is view-only.
         scope: String,
+        /// The hub's monotonic clock as it sent this, ms, as a
+        /// [`Frame::Notify`]'s `t`: the remote can tell the hub's time (a
+        /// recipe tap carries it) before the DE1 has sent anything. `None`
+        /// from a hub before it.
+        t: Option<i64>,
     },
     /// The devices the hub holds, pushed when they change.
     Roster {
@@ -135,6 +140,20 @@ pub enum Frame {
     DoseFollow {
         json: String,
     },
+    /// The hub's milk probe on its own (#852): its `MilkProbeView`, an
+    /// app-level JSON blob numbered from the snapshots' counter like
+    /// [`Frame::Grinder`], so a warming jug doesn't re-send the snapshot. A
+    /// remote that doesn't know it skips it.
+    MilkProbe {
+        json: String,
+    },
+    /// The containers on the hub's scales on their own (#677), an app-level
+    /// JSON blob numbered from the snapshots' counter like
+    /// [`Frame::Grinder`], so a weight or a tare doesn't re-send the
+    /// snapshot. A remote that doesn't know it skips it.
+    Vessels {
+        json: String,
+    },
     /// A display-only "who drove the machine" notice.
     Event {
         text: String,
@@ -142,7 +161,7 @@ pub enum Frame {
 }
 
 /// Every frame `type` this codec knows.
-pub const FRAME_TYPES: [&str; 21] = [
+pub const FRAME_TYPES: [&str; 23] = [
     "welcome",
     "roster",
     "attach",
@@ -163,6 +182,8 @@ pub const FRAME_TYPES: [&str; 21] = [
     "config",
     "grinder",
     "doseFollow",
+    "milkProbe",
+    "vessels",
     "event",
 ];
 
@@ -224,6 +245,8 @@ impl Frame {
             Self::Config { .. } => "config",
             Self::Grinder { .. } => "grinder",
             Self::DoseFollow { .. } => "doseFollow",
+            Self::MilkProbe { .. } => "milkProbe",
+            Self::Vessels { .. } => "vessels",
             Self::Event { .. } => "event",
         }
     }
@@ -264,6 +287,13 @@ impl Writer {
         self
     }
 
+    fn opt_long(&mut self, key: &str, value: Option<i64>) -> &mut Self {
+        if let Some(v) = value {
+            self.long(key, v);
+        }
+        self
+    }
+
     fn devices(&mut self, key: &str, devices: &[DeviceInfo]) -> &mut Self {
         self.key(key);
         self.0.push('[');
@@ -301,11 +331,13 @@ pub fn encode_frame(frame: &Frame) -> String {
             authority,
             roster,
             scope,
+            t,
         } => w
             .str("primaryName", primary_name)
             .str("authority", authority)
             .devices("roster", roster)
-            .str("scope", scope),
+            .str("scope", scope)
+            .opt_long("t", *t),
         Frame::Roster { devices } => w.devices("devices", devices),
         Frame::Attach { id, address }
         | Frame::Detach { id, address }
@@ -365,9 +397,11 @@ pub fn encode_frame(frame: &Frame) -> String {
             .long("t", *t)
             .opt("src", src.as_deref()),
         Frame::State { address, state } => w.str("address", address).str("state", state),
-        Frame::Config { json } | Frame::Grinder { json } | Frame::DoseFollow { json } => {
-            w.str("json", json)
-        }
+        Frame::Config { json }
+        | Frame::Grinder { json }
+        | Frame::DoseFollow { json }
+        | Frame::MilkProbe { json }
+        | Frame::Vessels { json } => w.str("json", json),
         Frame::Event { text } => w.str("text", text),
     }
     .done()
@@ -426,6 +460,13 @@ impl Fields<'_> {
             Some(_) => return bad(format!("{}: '{key}' must be a number", self.type_name)),
         };
         json::parse_long(content).or_else(|e| bad(format!("{}: '{key}': {e}", self.type_name)))
+    }
+
+    fn opt_long(&self, key: &str) -> Result<Option<i64>, FrameError> {
+        match self.field(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(_) => self.long(key).map(Some),
+        }
     }
 
     fn devices(&self, key: &str) -> Result<Vec<DeviceInfo>, FrameError> {
@@ -495,6 +536,7 @@ pub fn decode_frame(text: &str) -> Result<Decoded, FrameError> {
             authority: f.str("authority")?,
             roster: f.devices("roster")?,
             scope: f.str("scope")?,
+            t: f.opt_long("t")?,
         },
         "roster" => Frame::Roster {
             devices: f.devices("devices")?,
@@ -574,6 +616,12 @@ pub fn decode_frame(text: &str) -> Result<Decoded, FrameError> {
             json: f.str("json")?,
         },
         "doseFollow" => Frame::DoseFollow {
+            json: f.str("json")?,
+        },
+        "milkProbe" => Frame::MilkProbe {
+            json: f.str("json")?,
+        },
+        "vessels" => Frame::Vessels {
             json: f.str("json")?,
         },
         "event" => Frame::Event {

@@ -28,14 +28,12 @@ import {
 	sanitizeCommonSettingsJson
 } from '#lib/wasm/de1_wasm.js';
 import {
-	followOtherTabs,
 	isJsonObject,
 	readJson,
 	readStore,
 	writeJson,
 	writeJsonChecked
 } from '#lib/utils/storage.js';
-import { onShotFinished, shotIsOpen } from '#lib/restore/tab-safety.js';
 import { readSyncConfig } from '#lib/visualizer/sync-config.js';
 import { webhookUrlVerdict } from '#lib/services/webhook-url.js';
 import type {
@@ -118,10 +116,13 @@ export interface Settings {
 	theme: ThemePref;
 	/** Card padding / stepper sizing. App preference (no live surface yet). */
 	density: Density;
-	/** Legacy saver flag, kept until the web saver ships. */
-	screensaver: boolean;
-	/** "Keep screen awake" (X41, amended 2026-12-09). Device-local. Web has
-	 *  no saver yet, so only `minutes`, `always` and `device` are offered. */
+	/** "Screensaver after", minutes; 0 is never (X41, SS3 #841). Device-local,
+	 *  Android's `screensaverAfterMin`. Replaces the old `screensaver` flag. */
+	screensaverAfterMin: number;
+	/** "Wake machine with screensaver": a tap on the saver also wakes a DE1
+	 *  that Crema's own idle timer put to sleep (#1077). Device-local. */
+	wakeMachineWithSaver: boolean;
+	/** "Keep screen awake" (X41, amended 2026-12-09). Device-local. */
 	keepScreenAwake: KeepScreenAwake;
 	/** Weight display unit. */
 	weightUnit: WeightUnit;
@@ -251,6 +252,16 @@ export interface Settings {
 	 * (geota/crema#34).
 	 */
 	steamTwoTapStop: boolean;
+	/**
+	 * "Steam from milk weight" (#847): a milk weigh sets the steam time. On
+	 * by default. Shared (`CommonSettings.steamFromMilk`, unset when on).
+	 */
+	steamFromMilk: boolean;
+	/**
+	 * Opt-in: "Learn from my stops" (#848). Shared
+	 * (`CommonSettings.steamLearnFromStops`, unset when off).
+	 */
+	steamLearnFromStops: boolean;
 	/**
 	 * Fan-on temperature threshold, °C (MMR `FanThreshold`, 0..=60 —
 	 * de1app/Decenza's range; default 55 splits their 60 and reaprime's
@@ -410,6 +421,13 @@ export interface Settings {
 	 */
 	grinderInDevices: boolean;
 	/**
+	 * Devices → Grinder's "Apply bag and recipe settings to the grinder" (A16, #861): a bag
+	 * pick sets the grinder's preset and speeds, with an Undo on Brew. On by
+	 * default. Shared with Android (`CommonSettings.grinderApplySettings`,
+	 * unset when on), so a backup restores it on either shell.
+	 */
+	grinderApplySettings: boolean;
+	/**
 	 * Devices → Scale → "Scale buttons" (`scale-buttons.md`, #672): what the
 	 * scale's own buttons do, per model. Empty = the defaults (circle / O =
 	 * Tare, square / [] = Nothing). Shared with Android
@@ -427,15 +445,21 @@ export interface Settings {
 	showDebugPanel: boolean;
 }
 
-/** Web's "Keep screen awake" default: no saver to wait for, so the device
- *  setting decides; 30 min is the duration offered on switching to a time. */
+/** Web's "Keep screen awake" default: the device setting decides (a browser
+ *  tab is often a laptop); 30 min is the duration offered on switching to a
+ *  time. */
 const WEB_KEEP_AWAKE_DEFAULT: KeepScreenAwake = Object.freeze({ mode: KeepAwakeMode.Device, minutes: 30 });
+
+/** "Screensaver after" by default, minutes: Android's tablet default (the old
+ *  web flag was on by default too). */
+export const DEFAULT_SCREENSAVER_AFTER_MIN = 30;
 
 /** The web-only settings' defaults — every field that isn't in the core's
  *  `CommonSettings` (see `PLATFORM_KEYS`). */
 const PLATFORM_DEFAULTS = {
 	density: 'comfortable',
-	screensaver: true,
+	screensaverAfterMin: DEFAULT_SCREENSAVER_AFTER_MIN,
+	wakeMachineWithSaver: true,
 	keepScreenAwake: WEB_KEEP_AWAKE_DEFAULT,
 	lineFrequencyHz: 0
 } as const satisfies Pick<Settings, (typeof PLATFORM_KEYS)[number]>;
@@ -466,6 +490,8 @@ const COMMON_KEYS = [
 	'idleSleepMin',
 	'machineSchedule',
 	'steamTwoTapStop',
+	'steamFromMilk',
+	'steamLearnFromStops',
 	'fanThresholdC',
 	'usbChargingMode',
 	'grinderModel',
@@ -474,6 +500,7 @@ const COMMON_KEYS = [
 	'brewCueSound',
 	'grindAutoSave',
 	'grinderInDevices',
+	'grinderApplySettings',
 	'scaleButtons',
 	'showButtonFeedback',
 	'smoothPressure',
@@ -553,7 +580,8 @@ const CHART_FLAG_TO_KEY: ReadonlyArray<readonly [keyof Settings, string]> = [
  *  persisted alongside `common` and `_shell:'web'`-tagged in a backup. */
 const PLATFORM_KEYS = [
 	'density',
-	'screensaver',
+	'screensaverAfterMin',
+	'wakeMachineWithSaver',
 	'keepScreenAwake',
 	'lineFrequencyHz'
 ] as const satisfies ReadonlyArray<keyof Settings>;
@@ -579,6 +607,9 @@ export function settingsToCommon(s: Settings): CommonSettings {
 		requireScale: s.requireScale,
 		steamEco: s.steamEcoMode,
 		steamTwoTap: s.steamTwoTapStop,
+		// Unset at the default, like a setting never chosen.
+		steamFromMilk: s.steamFromMilk === false ? false : undefined,
+		steamLearnFromStops: s.steamLearnFromStops ? true : undefined,
 		fanThresholdC: s.fanThresholdC,
 		usbChargingMode: s.usbChargingMode,
 		preFlush: s.groupFlushBeforeShot,
@@ -596,6 +627,8 @@ export function settingsToCommon(s: Settings): CommonSettings {
 		brewCueSound: s.brewCueSound ?? undefined,
 		grindAutoSave: s.grindAutoSave ?? undefined,
 		grinderInDevices: s.grinderInDevices ? true : undefined,
+		// Unset when on, like a setting never chosen.
+		grinderApplySettings: s.grinderApplySettings === false ? false : undefined,
 		scaleButtons: Array.isArray(s.scaleButtons) ? s.scaleButtons : [],
 		// Unset when on, like a setting never chosen.
 		showButtonFeedback: s.showButtonFeedback === false ? false : undefined,
@@ -627,9 +660,26 @@ export function settingsToCommon(s: Settings): CommonSettings {
 	};
 }
 
-/** The "Keep screen awake" choices web offers: no saver here, so no
- *  "Until the screensaver starts". */
-const WEB_KEEP_AWAKE_MODES: readonly string[] = [KeepAwakeMode.Minutes, KeepAwakeMode.Always, KeepAwakeMode.Device];
+/** The "Keep screen awake" choices web offers: all of Android's. */
+const WEB_KEEP_AWAKE_MODES: readonly string[] = [KeepAwakeMode.UntilSaver, KeepAwakeMode.Minutes, KeepAwakeMode.Always, KeepAwakeMode.Device];
+
+/** A stored "Screensaver after": whole minutes, 0 (never) or more, bounded
+ *  by the Android preference's integer range; anything else is the default. */
+export function screensaverAfterOf(value: unknown): number {
+	return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 2147483647
+		? value
+		: DEFAULT_SCREENSAVER_AFTER_MIN;
+}
+
+/** The display settings read field by field, as stored or restored. */
+function withDisplayKeys(s: Settings): Settings {
+	return {
+		...s,
+		keepScreenAwake: keepScreenAwakeOf(s.keepScreenAwake),
+		screensaverAfterMin: screensaverAfterOf(s.screensaverAfterMin),
+		wakeMachineWithSaver: typeof s.wakeMachineWithSaver === 'boolean' ? s.wakeMachineWithSaver : true
+	};
+}
 
 /** A stored "Keep screen awake" choice, or the web default (No, use device
  *  setting) for anything unknown or old. Minutes are bounded by the Android
@@ -687,8 +737,7 @@ export function applyCommonToSettings(cIn: CommonSettings, s: Settings): Setting
 	const c = sanitizeCommon(cIn);
 	const on = new Set(c.chartChannels);
 	return {
-		...s,
-		keepScreenAwake: keepScreenAwakeOf(s.keepScreenAwake),
+		...withDisplayKeys(s),
 		theme: c.themeMode === 'light' || c.themeMode === 'system' ? c.themeMode : 'dark',
 		maxShotDurationS: c.maxShotDurationS,
 		autoTareOnShotStart: c.autoTare,
@@ -698,6 +747,8 @@ export function applyCommonToSettings(cIn: CommonSettings, s: Settings): Setting
 		steamEcoMode: c.steamEco,
 		requireScale: c.requireScale,
 		steamTwoTapStop: c.steamTwoTap,
+		steamFromMilk: c.steamFromMilk !== false,
+		steamLearnFromStops: c.steamLearnFromStops === true,
 		fanThresholdC: c.fanThresholdC,
 		usbChargingMode: parseUsbChargingMode(c.usbChargingMode),
 		groupFlushBeforeShot: c.preFlush,
@@ -721,6 +772,7 @@ export function applyCommonToSettings(cIn: CommonSettings, s: Settings): Setting
 		brewCueSound: c.brewCueSound ?? null,
 		grindAutoSave: c.grindAutoSave ?? null,
 		grinderInDevices: c.grinderInDevices === true,
+		grinderApplySettings: c.grinderApplySettings !== false,
 		scaleButtons: c.scaleButtons ?? [],
 		showButtonFeedback: c.showButtonFeedback !== false,
 		smoothPressure: c.smoothPressure !== false,
@@ -874,6 +926,8 @@ function settingsOf(stored: Record<string, unknown> | null): Settings {
 		for (const k of PLATFORM_KEYS) {
 			if (k in stored) (platform as Record<string, unknown>)[k] = stored[k];
 		}
+		// The old "Screensaver" switch (#841): off stays off.
+		if (!('screensaverAfterMin' in stored) && stored.screensaver === false) platform.screensaverAfterMin = 0;
 		return applyCommonToSettings(withLegacyPlatformKeys(stored.common as CommonSettings, stored), {
 			...DEFAULT_SETTINGS,
 			...platform
@@ -941,34 +995,6 @@ export class SettingsStore {
 				if (this.current.theme === 'system') applyTheme('system');
 			});
 		}
-		// Another tab's preferences are taken, not written back over (#333),
-		// and pushed as a whole-bundle change is (`onReplaced`, the app's
-		// `pushSettings`), so the core's stop rules and the steam and hot-water
-		// packet match what this tab shows (#380 review S2). Not while a shot
-		// runs here: the push re-targets its auto-stop. Once it ends, once.
-		followOtherTabs(SETTINGS_KEY, isJsonObject, (v) => {
-			this.current = settingsOf(v as Record<string, unknown>);
-			applyTheme(this.current.theme);
-			this.pushAdopted();
-		});
-	}
-
-	/** An adopt's push waits for the shot running here. */
-	private adoptPushHeld = false;
-
-	/** Push adopted settings, after the shot if one runs here. */
-	private pushAdopted(): void {
-		if (!shotIsOpen()) {
-			this.onReplaced?.();
-			return;
-		}
-		if (this.adoptPushHeld) return;
-		this.adoptPushHeld = true;
-		const stop = onShotFinished(() => {
-			stop();
-			this.adoptPushHeld = false;
-			this.onReplaced?.();
-		});
 	}
 
 	/** Persist the preference bundle to localStorage in the nested cross-shell
@@ -1019,7 +1045,7 @@ export class SettingsStore {
 	 * `data-theme` on `<html>` so the switch is immediate and end-to-end.
 	 */
 	set<K extends keyof Settings>(key: K, value: Settings[K]): void {
-		this.current = { ...this.current, [key]: key === 'keepScreenAwake' ? keepScreenAwakeOf(value) : value };
+		this.current = withDisplayKeys({ ...this.current, [key]: value });
 		if (key === 'theme') applyTheme(this.current.theme);
 		this.persist();
 	}
@@ -1032,7 +1058,7 @@ export class SettingsStore {
 	replaceAll(next: Settings): boolean {
 		// A backup with no hot-water mode goes through the core's rule — its
 		// own fields, never this device's marker.
-		const normalized = { ...next, keepScreenAwake: keepScreenAwakeOf(next.keepScreenAwake) };
+		const normalized = withDisplayKeys(next);
 		this.current = normalized.qcHotWaterMode == null ? withHotWaterDose(normalized, hotWaterDoseOf(normalized)) : normalized;
 		applyTheme(this.current.theme);
 		const stored = this.persist();

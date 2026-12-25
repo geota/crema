@@ -8,6 +8,7 @@ import { initTestWasm } from '#lib/testing/test-init.js';
 import { getActiveShotStore } from '#lib/state/active-shot.svelte.js';
 import type { ShotCaptureContext, ShotSelections } from '#lib/core/crema-core.js';
 import { blankBean, getBeanStore } from '#lib/bean/index.js';
+import { dismissToast, getToasts } from '#lib/components/shared/toast.svelte.js';
 import { getSettingsStore } from '#lib/settings/index.js';
 import type { StoredShot } from './model';
 
@@ -113,6 +114,43 @@ describe('auto-save after a kept shot', () => {
 			{ grinderId: 'grinder:other', grinderName: 'Other', grind: '3', starred: true },
 			{ grinderId: g.id, grinderName: g.name, grind: '14', starred: false }
 		]);
+	});
+});
+
+describe('auto-save after the Undo of a discarded shot', () => {
+	/** Discards an aborted shot ground at 14, does `then`, and taps Undo: the bag's grind after. */
+	function undone(then: (save: (grind: string) => void) => void): string | undefined {
+		const library = getBeanStore();
+		getSettingsStore().set('grindAutoSave', true);
+		const g = library.addGrinder('Niche Zero')!;
+		library.upsertBean({ ...blankBean('bean:a'), name: 'A' });
+		library.saveBagGrind('bean:a', g, '12');
+		commitShotCompletion({ content: { duration: 2_000, disposition: 'DiscardAborted' } } as unknown as Event, {
+			snapshot: { activeProfileName: null },
+			shotStartedAtMs: null,
+			lastNotificationAtMs: null,
+			sliceJsonl: async () => '',
+			fireWebhook: () => {},
+			takeStoredShot: () => ({
+				formatVersion: 3, id: `shot:undone-${g.id}`, completedAt: Date.now(), profileName: 'x', profile: null, stopReason: null,
+				bean: { beanId: 'bean:a', name: 'A' }, grinderId: g.id, grinderModel: g.name,
+				metadata: { dose: null, grinderSetting: '14' }, record: { duration: 2_000, samples: [{ elapsed: 0 }] }
+			}),
+			runtime: null
+		} as unknown as Parameters<typeof commitShotCompletion>[1]);
+		then((grind) => void library.saveBagGrind('bean:a', g, grind));
+		const offer = getToasts().filter((t) => t.message.startsWith('Aborted shot discarded')).at(-1)!;
+		offer.action!.run();
+		dismissToast(offer.id);
+		return library.getBean('bean:a')?.grinds?.find((r) => r.grinderId === g.id)?.grind;
+	}
+
+	it('saves the shot\'s grind', () => {
+		expect(undone(() => {})).toBe('14');
+	});
+
+	it('leaves one saved since the shot', () => {
+		expect(undone((save) => save('16'))).toBe('16');
 	});
 });
 

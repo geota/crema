@@ -2,6 +2,7 @@ package coffee.crema.ui.screens
 
 import coffee.crema.core.ConfirmAction
 import coffee.crema.ui.grinderRailDot
+import coffee.crema.ui.probeRailDot
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -37,6 +38,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -172,10 +174,11 @@ fun ProfilesScreen(
         .mapNotNull { m -> vm.defaultBrewRecipeFor(m)?.id }.toSet()
     // The editor opens in place as a side sheet over a VM-held draft
     // (RecipeEditorSheet, below) — it survives a rotation to the phone shell.
+    var newRecipe by rememberSaveable { mutableStateOf(false) }
     val editRecipe: (BrewRecipe, Boolean) -> Unit = { r, isNew ->
         when {
             // The recipe boot (R11): the step editor over the stored document.
-            ui.recipeRun.onRecipes && isNew -> vm.newRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.PROFILES)
+            ui.recipeRun.onRecipes && isNew -> newRecipe = true
             ui.recipeRun.onRecipes -> vm.editRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.PROFILES, r.id)
             else -> vm.openRecipeEdit(coffee.crema.ui.brewlog.RecipeEditOwner.PROFILES, r, isNew)
         }
@@ -194,6 +197,8 @@ fun ProfilesScreen(
             devicesTab = ui.devicesTab,
             onOpenDevicesTab = vm::openDevicesTab,
             grinderDot = ui.grinderRailDot(),
+            probeDot = ui.probeRailDot(),
+            doseScaleConnected = ui.doseScale.link == coffee.crema.ble.ScaleBleManager.State.READY,
         )
         Column(Modifier.weight(1f).fillMaxHeight()) {
             // Command bar: title · search · actions in one row. On a narrow 7"/
@@ -375,13 +380,23 @@ fun ProfilesScreen(
                             isHidden = r.id in ui.hiddenBuiltinRecipes,
                             onSetHidden = { h -> vm.setBuiltinRecipeHidden(r.id, h) },
                             onBrew = { vm.pickRecipe(r.id); onNav("brew") },
+                            onShare = { vm.shareRecipe(r.id) }.takeIf { ui.recipeRun.onRecipes },
                         )
                     }
                     // Recipes only the step editor can show (R11: made there, saved
                     // from a shot or imported) — no legacy projection to draw a card from.
                     if (ui.recipeRun.onRecipes) {
                         items(ui.brewLibrary.docRecipes.filter { query.isBlank() || it.name.contains(query, ignoreCase = true) }, key = { "doc:" + it.id }) { r ->
-                            coffee.crema.ui.recipes.DocRecipeCard(r) { vm.editRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.PROFILES, r.id) }
+                            coffee.crema.ui.recipes.DocRecipeCard(
+                                r,
+                                onBrew = { vm.pickRecipe(r.id); onNav("brew") },
+                                onDuplicate = { vm.duplicateStoredRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.PROFILES, r.id) },
+                                onDelete = { vm.deleteBrewRecipe(r.id) },
+                                onShare = { vm.shareRecipe(r.id) },
+                            ) { vm.editRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.PROFILES, r.id) }
+                        }
+                        items(ui.brewLibrary.unusableRecipes.filter { query.isBlank() || it.name.contains(query, ignoreCase = true) }, key = { "doc:" + it.id }) { r ->
+                            coffee.crema.ui.recipes.UnusableRecipeCard(r, onDelete = { vm.deleteBrewRecipe(r.id) })
                         }
                     }
                     if (hiddenRecipeCount > 0) {
@@ -451,7 +466,7 @@ fun ProfilesScreen(
 
     coffee.crema.ui.brewlog.RecipeEditorSheet(vm, owner = coffee.crema.ui.brewlog.RecipeEditOwner.PROFILES)
     coffee.crema.ui.recipes.RecipeDocEditorSheet(vm, owner = coffee.crema.ui.recipes.RecipeDocOwner.PROFILES)
-    coffee.crema.ui.recipes.RecipeImportSheet(vm)
+    if (newRecipe) coffee.crema.ui.recipes.NewRecipeSheet(vm, coffee.crema.ui.recipes.RecipeDocOwner.PROFILES, onClose = { newRecipe = false })
 }
 
 @Composable
@@ -581,10 +596,11 @@ private fun ProfileCard(
         }
     }
     if (confirmDelete) {
+        val text = coffee.crema.ui.deleteProfileText(profile.name, linkedBags)
         CremaConfirmDialog(
-            title = "Delete profile?",
-            body = coffee.crema.ui.profileDeleteBody(profile.name, linkedBags),
-            confirmLabel = "Delete",
+            title = text.title,
+            body = text.body,
+            confirmLabel = text.confirmLabel,
             action = ConfirmAction.DeleteProfile,
             onConfirm = { onDelete(); confirmDelete = false },
             onDismiss = { confirmDelete = false },

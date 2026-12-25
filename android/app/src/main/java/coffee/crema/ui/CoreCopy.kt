@@ -20,4 +20,16 @@ internal object CoreCopy {
 
     /** "Stop on estimated weight without a scale" (#588), with its limits. */
     val flowEstimateStop: SettingCopy by lazy { load("flowEstimateStop") }
+
+    /** "Wake machine with screensaver" (#1077, #1088): a tap wakes only the idle timer's sleep. */
+    val wakeMachineWithSaver: SettingCopy by lazy { load("wakeMachineWithSaver") }
+
+    /** Brew's note for milk weighed on a DE1 with no calibration (#848). */
+    val steamNotCalibrated: SettingCopy by lazy { load("steamNotCalibrated") }
+
+    /** The calibration sheet's milk row with no jug on the scale (#848). */
+    val steamCalibrationMilk: SettingCopy by lazy { load("steamCalibrationMilk") }
+
+    /** "Add a flow" with one flow calibrated (#848): `{flow}` stands for it. */
+    val steamOneFlow: SettingCopy by lazy { load("steamOneFlow") }
 }

@@ -29,13 +29,17 @@ import type {
 import type {
 	GrindSession,
 	GrinderCapabilities,
+	GrinderApplyView,
 	GrinderInfo,
+	GrinderPreset,
 	GrinderReading,
 	HotWaterTarget,
+	MilkProbeView,
 	TimeToReadyView
 } from '#lib/core/crema-core.js';
 import type { BleConnectionState } from '#lib/ble/connection-state.js';
 import type { GrinderProblem } from '#lib/ble/grinder.js';
+import type { ThermometerProblem } from '#lib/ble/thermometer.js';
 import { ButtonAction, StartPolicy, StopReason, SubState } from '#lib/core/crema-core.js';
 import { buttonActionLogLine } from '#lib/scale/button-actions.js';
 import { MaintenanceFailure, ScaleLinkDeadReason, ScaleTimerStage } from '#lib/core/crema-core.js';
@@ -51,7 +55,8 @@ import {
 	waterConstants as wasmWaterConstants,
 	subStateErrorMessage
 } from '#lib/wasm/de1_wasm.js';
-import type { DoseFollowView, WaterConstants } from '#lib/core/crema-core.js';
+import type { DoseFollowView, MeasureView, WaterConstants } from '#lib/core/crema-core.js';
+import { ScaleRole, VesselSource } from '#lib/core/crema-core.js';
 
 /** Default scale beeper-volume step shown before the first live reading. */
 export const DEFAULT_SCALE_VOLUME = 3;
@@ -255,6 +260,8 @@ export interface UiSnapshot {
 	readonly telemetry: string | null;
 	/** Latest scale weight in grams, or null before the first reading. */
 	readonly scaleWeight: number | null;
+	/** That reading's net of the vessel on the scale (#670), or null with none on it. */
+	readonly scaleNet: number | null;
 	/**
 	 * The running shot's cup weight estimated from the DE1's flow, grams
 	 * (`Event::Telemetry.estimated_weight`): only while no scale speaks for
@@ -350,6 +357,12 @@ export interface UiSnapshot {
 	 * `ShotStarted`; updated on every `Telemetry` event.
 	 */
 	readonly dispensedVolume: number;
+	/**
+	 * The running or last shot's own volume, ml: {@link dispensedVolume} while
+	 * the DE1 is in Espresso, then held. Steam, hot water and a flush count
+	 * into that one, so what the shot's volume stop is shown against is this.
+	 */
+	readonly shotVolume: number;
 	/**
 	 * Zero-based index of the profile frame the DE1 is currently executing,
 	 * from `Event::ShotFrameChanged`. Reset to `0` on `ShotStarted`; drives the
@@ -514,6 +527,13 @@ export interface UiSnapshot {
 	 */
 	readonly idleSince: number | null;
 
+	/**
+	 * When the machine last left a run (a shot, steam, hot water or a flush),
+	 * on `performance.now()`, or `null` when none has ended this session.
+	 * Brew's Steam, Hot water and Flush start nothing for a second after (X60).
+	 */
+	readonly runEndedAt: number | null;
+
 	// ---- Capture replay (developer tool) ---------------------------------
 	//
 	// State for the Settings → Advanced "Replay a capture" developer control:
@@ -525,9 +545,45 @@ export interface UiSnapshot {
 
 	/** The connected grinder (beta, Devices → Grinder). */
 	readonly grinder: ConnectedGrinderView;
+	/** The milk thermometer's link, or {@link NO_THERMOMETER}. */
+	readonly thermometer: ThermometerView;
+	/** The milk probe as the core sees it, wired or BLE; null until there was one. */
+	readonly milkProbe: MilkProbeView | null;
+	/**
+	 * The last automatic grinder apply (grind-by-weight GW3): Brew's grind
+	 * note with its Undo, the core's words verbatim. Null when there is none
+	 * or it was dropped. Kept across a drop, which it may report.
+	 */
+	readonly grinderApply: GrinderApplyView | null;
 
 	/** The dose scale beside the grinder (#666), or {@link NO_DOSE_SCALE}. */
 	readonly doseScale: DoseScaleView;
+	/** The vessel on each scale (#670), as the core last reported it. */
+	readonly vessels: Readonly<Record<ScaleRole, VesselView>>;
+}
+
+/** The vessel on one scale: which container, how it got there, and what its net weight means. */
+export interface VesselView {
+	/** The active container's id, or null with none (or one that matches nothing). */
+	readonly containerId: string | null;
+	/** How it came to be there; null before any. */
+	readonly source: VesselSource | null;
+	/** Other containers the reading also matched: the chip offers them. */
+	readonly others: readonly string[];
+	/** What the net weight means now, with the ledger; null with no vessel. */
+	readonly measure: MeasureView | null;
+}
+
+/** No vessel on a scale. */
+export const NO_VESSEL: VesselView = { containerId: null, source: null, others: [], measure: null };
+
+/** `view` after the core reports a vessel change. */
+function vesselAfter(view: VesselView, e: Extract<Event, { type: 'VesselChanged' }>['content']): VesselView {
+	if (e.source === VesselSource.Cleared) return NO_VESSEL;
+	const containerId = e.container_id ?? null;
+	// Put back: the same vessel, with what was in it.
+	if (e.source === VesselSource.Returned && containerId === view.containerId) return { ...view, source: e.source };
+	return { containerId, source: e.source, others: e.others, measure: null };
 }
 
 /**
@@ -547,6 +603,10 @@ export interface DoseScaleView {
 	readonly remembered: boolean;
 	/** The latest dose-scale weight, grams; null when disconnected or stale. */
 	readonly weight: number | null;
+	/** The flow onto it, g/s, while a recipe run weighs on it (#877); else null. */
+	readonly flow: number | null;
+	/** That reading's net of the vessel on it (#670), or null with none on it. */
+	readonly net: number | null;
 	/** The dose follow as the core last reported it, or null before any. */
 	readonly follow: DoseFollowView | null;
 	/** What the connected dose scale can do (its buttons), or null. */
@@ -566,6 +626,8 @@ export const NO_DOSE_SCALE: DoseScaleView = {
 	model: null,
 	remembered: false,
 	weight: null,
+	flow: null,
+	net: null,
 	follow: null,
 	capabilities: null,
 	fillBrew: true
@@ -595,7 +657,25 @@ export interface ConnectedGrinderView {
 	readonly lastRun: GrindSession | null;
 	/** Why the link ended without a retry, or null. */
 	readonly problem: GrinderProblem | null;
+	/** The grinder's presets from its export on this connection, or null. */
+	readonly presets: readonly GrinderPreset[] | null;
 }
+
+/**
+ * The BLE milk thermometer's link (alpha, #854). What it reads is in
+ * {@link UiSnapshot.milkProbe}, with the Bengle's wired probe.
+ */
+export interface ThermometerView {
+	/** The link's coarse state. */
+	readonly state: BleConnectionState;
+	/** The model id the core identified, or null. */
+	readonly model: string | null;
+	/** Why the link ended without a retry, or null. */
+	readonly problem: ThermometerProblem | null;
+}
+
+/** No thermometer connected. */
+export const NO_THERMOMETER: ThermometerView = { state: 'idle', model: null, problem: null };
 
 /** No grinder connected. */
 export const NO_GRINDER: ConnectedGrinderView = {
@@ -607,7 +687,8 @@ export const NO_GRINDER: ConnectedGrinderView = {
 	info: null,
 	reading: null,
 	lastRun: null,
-	problem: null
+	problem: null,
+	presets: null
 };
 
 /**
@@ -782,6 +863,7 @@ export const INITIAL_SNAPSHOT: UiSnapshot = {
 	shotPhase: null,
 	telemetry: null,
 	scaleWeight: null,
+	scaleNet: null,
 	estimatedWeight: null,
 	scaleFlow: null,
 	scaleTimer: null,
@@ -807,6 +889,7 @@ export const INITIAL_SNAPSHOT: UiSnapshot = {
 	shotInProgress: false,
 	shotElapsed: 0,
 	dispensedVolume: 0,
+	shotVolume: 0,
 	shotFrame: 0,
 	completedShot: null,
 	de1Diagnostics: EMPTY_DE1_DIAGNOSTICS,
@@ -825,9 +908,14 @@ export const INITIAL_SNAPSHOT: UiSnapshot = {
 	machineError: null,
 	maintenance: null,
 	idleSince: null,
+	runEndedAt: null,
 	replay: null,
 	grinder: NO_GRINDER,
-	doseScale: NO_DOSE_SCALE
+	thermometer: NO_THERMOMETER,
+	milkProbe: null,
+	grinderApply: null,
+	doseScale: NO_DOSE_SCALE,
+	vessels: { [ScaleRole.Cup]: NO_VESSEL, [ScaleRole.Dose]: NO_VESSEL }
 };
 
 // The DE1 tank-level → ml lookup moved to the core 2026-05-22
@@ -951,6 +1039,11 @@ export function substateLabel(substate: SubState): string {
 	return substate === SubState.RefillStopped ? 'Refill stopped' : substate;
 }
 
+/** A run: a shot, steam, hot water or a flush (the core's `is_flow_state`). */
+function isRun(state: MachineState | null): boolean {
+	return state === 'Espresso' || state === 'Steam' || state === 'HotWater' || state === 'HotWaterRinse';
+}
+
 /**
  * Fold one core `Event` into a snapshot, returning the next snapshot.
  *
@@ -1000,6 +1093,8 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 			// idle-elapsed readout can count up from it. Only re-stamp on the
 			// transition *into* rest, not on every notification while resting.
 			const enteringRest = resting && snapshot.idleSince === null;
+			// X60: a run ended (into Idle, Sleep or anything not a run).
+			const runEnded = isRun(snapshot.machineStateName) && !isRun(stateName);
 			return {
 				...snapshot,
 				machineState,
@@ -1009,6 +1104,7 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 				...(espressoEntering ? { shotInProgress: true } : null),
 				...(enteringRest ? { idleSince: performance.now() } : null),
 				...(resting ? null : { idleSince: null }),
+				...(runEnded ? { runEndedAt: performance.now() } : null),
 				eventLog: appendLog(snapshot.eventLog, `MachineState -> ${machineState}`)
 			};
 		}
@@ -1054,6 +1150,7 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 				shotInProgress: true,
 				shotElapsed: 0,
 				dispensedVolume: 0,
+				shotVolume: 0,
 				shotFrame: 0,
 				estimatedWeight: null,
 				// Fresh shot — the previous stop attribution no longer applies.
@@ -1123,6 +1220,8 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 				shotTelemetry: series,
 				shotElapsed: t.elapsed,
 				dispensedVolume: t.dispensed_volume,
+				shotVolume:
+					snapshot.machineStateName === 'Espresso' ? t.dispensed_volume : snapshot.shotVolume,
 				// Held between samples outside a shot, like the last shot's curve.
 				estimatedWeight: snapshot.shotInProgress
 					? (t.estimated_weight ?? null)
@@ -1145,6 +1244,7 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 			return {
 				...snapshot,
 				scaleWeight: r.weight,
+				scaleNet: r.net ?? null,
 				scaleFlow: r.device_flow ?? r.flow ?? null,
 				scaleTimer: r.device_timer ?? null,
 				scaleVolume: r.device_volume ?? snapshot.scaleVolume,
@@ -1358,6 +1458,7 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 			return {
 				...snapshot,
 				scaleWeight: null,
+				scaleFlow: null,
 				eventLog: appendLog(snapshot.eventLog, 'Scale stale')
 			};
 		case 'ScaleLinkDead':
@@ -1396,6 +1497,11 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 				...snapshot,
 				eventLog: appendLog(snapshot.eventLog, 'Tare refused — a shot is pouring')
 			};
+		case 'TareRefusedHotWater':
+			return {
+				...snapshot,
+				eventLog: appendLog(snapshot.eventLog, 'Tare refused — hot water is pouring')
+			};
 		case 'ScaleTimerUnresponsive':
 			// Diagnostic (#654): the scale's timer didn't follow the shot.
 			return {
@@ -1433,9 +1539,6 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 				eventLog: appendLog(snapshot.eventLog, buttonActionLogLine(event.content))
 			};
 		}
-		case 'ScaleButtonNextStep':
-			// The app calls the guided brew's skip; nothing to fold here.
-			return snapshot;
 		case 'ScaleConfig': {
 			const c = event.content;
 			// The Bookoo's `ff12` channel reports its dynamic config: a `03 0c`
@@ -1765,11 +1868,34 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 		case 'GrinderWriteFailed':
 			return { ...snapshot, eventLog: appendLog(snapshot.eventLog, event.content.message) };
 		// The dose scale (#666). High-rate readings are not logged.
-		case 'DoseScaleReading':
+		case 'VesselChanged': {
+			const scale = event.content.scale;
 			return {
 				...snapshot,
-				doseScale: { ...snapshot.doseScale, weight: event.content.weight }
+				vessels: { ...snapshot.vessels, [scale]: vesselAfter(snapshot.vessels[scale], event.content) }
 			};
+		}
+		case 'MeasureChanged': {
+			const { measure } = event.content;
+			const view = snapshot.vessels[measure.scale];
+			return { ...snapshot, vessels: { ...snapshot.vessels, [measure.scale]: { ...view, measure } } };
+		}
+		case 'DoseScaleReading': {
+			const { weight, net = null, flow = null } = event.content;
+			const { follow } = snapshot.doseScale;
+			return {
+				...snapshot,
+				doseScale: {
+					...snapshot.doseScale,
+					weight,
+					flow,
+					net,
+					// `DoseFollowChanged` comes only when the status moves: the live
+					// weight it carries moves here, less the container (as the core reads it).
+					follow: follow && { ...follow, liveG: net ?? weight }
+				}
+			};
+		}
 		case 'DoseFollowChanged':
 			return {
 				...snapshot,
@@ -1778,14 +1904,14 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 		case 'DoseScaleStale':
 			return {
 				...snapshot,
-				doseScale: { ...snapshot.doseScale, weight: null },
+				doseScale: { ...snapshot.doseScale, weight: null, flow: null },
 				eventLog: appendLog(snapshot.eventLog, 'Dose scale stopped reporting')
 			};
 		case 'DoseScaleLinkDead':
 			// The app drops the link so the reconnect loop recovers it.
 			return {
 				...snapshot,
-				doseScale: { ...snapshot.doseScale, weight: null },
+				doseScale: { ...snapshot.doseScale, weight: null, flow: null },
 				eventLog: appendLog(
 					snapshot.eventLog,
 					event.content.reason === ScaleLinkDeadReason.Silent
@@ -1797,21 +1923,50 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 		// `ResolvedCup`. A dose-scale button press has no web action yet (#672).
 		case 'FollowDose':
 		case 'DoseScaleButtonPressed':
-		// Vessels on the scales (#669): the Containers screens and chips come
-		// with #670.
-		case 'VesselChanged':
-		case 'MeasureChanged':
 		// Follow mode (grinder-ble G3): the core API lands first; the web
 		// shell's Brew follow-mode UI and grind application come with G3 shells.
 		case 'GrinderFollowChanged':
 		case 'FollowGrind':
-		// Write successes and presets: no screen shows them yet, and preset
-		// names (the user's own) stay out of the log. The capabilities land
-		// in the app's grinder view.
+		// Write successes: no screen shows them. The capabilities land in the
+		// app's grinder view.
 		case 'GrinderWriteDone':
-		case 'GrinderPresets':
 		case 'GrinderCapabilitiesChanged':
+		// Steam from milk weight (#848) lives in `#lib/steam/store`.
+		case 'SteamFromMilk':
+		case 'SteamCalibrationChanged':
+		case 'SteamStopRecorded':
 			return snapshot;
+		// The milk probe (#852, #854). Its readings aren't logged: they come
+		// up to twice a second.
+		case 'MilkProbe':
+			return { ...snapshot, milkProbe: event.content.view };
+		case 'MilkProbeRecorded': {
+			const { stop, reading_at_stop_c: at, peak_after_stop_c: peak } = event.content.record;
+			const milk = at == null ? 'no milk reading at the stop' : `milk ${at.toFixed(1)} °C at the stop`;
+			return {
+				...snapshot,
+				eventLog: appendLog(
+					snapshot.eventLog,
+					`Steam ended (${stop}): ${milk}${peak == null ? '' : `, peak ${peak.toFixed(1)} °C`}`
+				)
+			};
+		}
+		case 'ThermometerReady':
+			return {
+				...snapshot,
+				eventLog: appendLog(snapshot.eventLog, `Thermometer ready: ${event.content.info.name}`)
+			};
+		// The app saves the leads; the manager logs a dead link.
+		case 'MilkLeadChanged':
+		case 'ThermometerLinkDead':
+			return snapshot;
+		case 'GrinderPresets':
+			return { ...snapshot, grinder: { ...snapshot.grinder, presets: event.content.presets } };
+		// Brew's grind note: the core's view, cleared when dropped.
+		case 'GrinderApply': {
+			const apply = event.content.apply;
+			return { ...snapshot, grinderApply: apply.status.type === 'Dropped' ? null : apply };
+		}
 		case 'UnknownMachineByte':
 			return {
 				...snapshot,
@@ -1868,6 +2023,8 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 			};
 		case 'GroupHeadStartUnchecked':
 			return snapshot;
+		case 'WakeExpired':
+			return { ...snapshot, eventLog: appendLog(snapshot.eventLog, event.content.message) };
 		case 'MachineRequestDropped':
 			return {
 				...snapshot,
@@ -1898,8 +2055,8 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 			return { ...snapshot, eventLog: appendLog(snapshot.eventLog, 'Schedule — waking the DE1') };
 		case 'ScheduleSlept':
 			return { ...snapshot, eventLog: appendLog(snapshot.eventLog, 'Schedule — putting the DE1 to sleep') };
-		// Android's alarm and transport admission (B1-4): the web keeps the
-		// cap in the running core and writes what the core admits at once.
+		// Android's alarm (B1-4): the web keeps the cap in the running core.
+		// `applyCoreOutput` reads the admission's token (#1301).
 		case 'UnattendedWake':
 		case 'PowerAdmission':
 			return snapshot;

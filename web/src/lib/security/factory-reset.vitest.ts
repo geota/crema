@@ -1,9 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
 import { CREMA_DATABASES, factoryResetLocalData } from './factory-reset';
 import { getCaptureStore } from '#lib/capture/store.js';
 import { putSeries } from '#lib/history/series-store.js';
 import { createIndexedDbKeyProvider } from './secret-box';
+import { onStopSaverWrites, resumeSaverWritesForTest, saverWritesStopped } from '#lib/saver/saver-writes.js';
 
 /**
  * Review 05 P2-1: a factory reset must erase what the dialog and the privacy
@@ -23,6 +24,7 @@ beforeEach(() => {
 });
 afterEach(() => {
 	(globalThis as { indexedDB?: IDBFactory }).indexedDB = realIdb;
+	resumeSaverWritesForTest();
 });
 
 async function cremaDatabases(): Promise<string[]> {
@@ -51,7 +53,8 @@ describe('factoryResetLocalData', () => {
 			'crema-captures',
 			'crema-history',
 			'crema-history-series',
-			'crema-keys'
+			'crema-keys',
+			'crema-saver'
 		]);
 	});
 
@@ -63,6 +66,9 @@ describe('factoryResetLocalData', () => {
 			// The local recipe capture's journal and inbox (#1033 D).
 			['crema-recipe-capture.v1.json', 'journal'],
 			['crema-recipe-inbox.v1.json', 'inbox'],
+			['crema-recipe-refused.v1.json', 'refused'],
+			// The screensaver's copies and decode cache (#841).
+			['crema-saver', 'photos'],
 			['other', 'kept']
 		]);
 		const root = {
@@ -81,6 +87,61 @@ describe('factoryResetLocalData', () => {
 		expect(again.databasesFailed, 'no snapshot is not a failure').toEqual([]);
 	});
 
+	it('a saver write that never ends bounds the wait: the wipe goes on and the folder is reported', async () => {
+		const off = onStopSaverWrites(() => new Promise<void>(() => {}));
+		try {
+			const files = new Set(['crema-saver', 'other']);
+			const root = {
+				removeEntry: async (name: string) => {
+					if (!files.delete(name)) throw new DOMException('gone', 'NotFoundError');
+				}
+			} as unknown as FileSystemDirectoryHandle;
+			const result = await factoryResetLocalData({ privateFiles: async () => root, deleteTimeoutMs: 20 });
+			expect(saverWritesStopped(), 'later writes are refused at once').toBe(true);
+			expect([...files], 'the folder is still removed').toEqual(['other']);
+			expect(result.databasesFailed, 'run the reset again').toEqual(['crema-saver']);
+		} finally {
+			off();
+		}
+	});
+
+	it('no recipe change is stored after the erase, and one still being stored is reported (X66)', async () => {
+		const { recipeInbox, recipeRefused, resumeRecipeWritesForTest } = await import('#lib/history-db/recipe-capture.js');
+		const head = (id: string) => ({ core: JSON.stringify({ kind: 'session', id }), fallbackDoseG: null, content: null });
+		const files = new Set<string>();
+		let end!: (e: Error) => void;
+		const hung = new Promise<never>((_, reject) => { end = reject; });
+		const root = {
+			getFileHandle: async (name: string, o?: { create?: boolean }) => {
+				if (!files.has(name) && !o?.create) throw new DOMException('missing', 'NotFoundError');
+				files.add(name);
+				return { getFile: async () => ({ text: async () => '' }), createWritable: () => hung };
+			},
+			removeEntry: async (name: string) => {
+				if (!files.delete(name)) throw new DOMException('gone', 'NotFoundError');
+			}
+		};
+		const had = Object.getOwnPropertyDescriptor(navigator, 'storage');
+		Object.defineProperty(navigator, 'storage', { configurable: true, value: { getDirectory: async () => root } });
+		let writing: Promise<void> | undefined;
+		resumeRecipeWritesForTest(); // the resets above stopped them
+		try {
+			writing = recipeInbox.append(head('handoff:a')).catch(() => {});
+			await vi.waitFor(() => expect(files.has('crema-recipe-inbox.v1.json')).toBe(true));
+			const result = await factoryResetLocalData({ privateFiles: async () => root as unknown as FileSystemDirectoryHandle, deleteTimeoutMs: 20 });
+			expect(result.databasesFailed).toEqual(['crema-recipe-inbox.v1.json']);
+			expect([...files]).toEqual([]);
+			await expect(recipeRefused.keep({ id: 'handoff:b', at: 1, reason: 'Example refusal', entry: {}, stateOnly: true })).rejects.toThrow('being erased');
+			expect([...files]).toEqual([]);
+		} finally {
+			end(new Error('over'));
+			await writing;
+			resumeRecipeWritesForTest();
+			if (had) Object.defineProperty(navigator, 'storage', had);
+			else Reflect.deleteProperty(navigator, 'storage');
+		}
+	});
+
 	it('a snapshot that stays is reported, like a database another tab holds', async () => {
 		const root = {
 			removeEntry: async () => {
@@ -93,6 +154,8 @@ describe('factoryResetLocalData', () => {
 			'crema-history-curves',
 			'crema-recipe-capture.v1.json',
 			'crema-recipe-inbox.v1.json',
+			'crema-recipe-refused.v1.json',
+			'crema-saver',
 			'.crema-history-index',
 			'.crema-history-db'
 		]);

@@ -1,0 +1,577 @@
+{
+	"cases": [
+		{
+			"expected": [
+				{
+					"drinker": "Sam",
+					"icon": "flatwhite",
+					"method": null,
+					"name": "Flat white",
+					"note": null,
+					"parts": "+ milk 152 g · 33 s",
+					"tags": [],
+					"time": null
+				}
+			],
+			"input": {
+				"library": [
+					{
+						"id": "recipe:example",
+						"name": "Flat white"
+					}
+				],
+				"rows": [
+					{
+						"id": "shot:1",
+						"metadata": {
+							"drinker": "Sam"
+						},
+						"record": {
+							"duration": 29400
+						},
+						"run": {
+							"runId": "run:1",
+							"stepCount": 2,
+							"stepId": "s_shot0001",
+							"stepNo": 1
+						}
+					}
+				],
+				"runs": [
+					{
+						"endReason": "done",
+						"endedAt": 126000,
+						"id": "run:1",
+						"parts": [
+							{
+								"kind": "shot",
+								"shotId": "shot:1",
+								"status": "done",
+								"stepId": "s_shot0001"
+							},
+							{
+								"kind": "steam",
+								"ranS": 33.2,
+								"status": "done",
+								"stepId": "s_steam001",
+								"weighedG": 151.6
+							}
+						],
+						"recipe": {
+							"createdAt": 1,
+							"icon": {
+								"name": "flatwhite",
+								"type": "glyph"
+							},
+							"id": "recipe:example",
+							"name": "Flat white",
+							"steps": [
+								{
+									"id": "s_shot0001",
+									"kind": "shot",
+									"profile": {
+										"id": "p",
+										"name": "Example profile",
+										"type": "profile"
+									}
+								},
+								{
+									"id": "s_steam001",
+									"kind": "steam",
+									"milk": "oat",
+									"milkG": 130
+								}
+							],
+							"updatedAt": 1,
+							"v": 1
+						},
+						"recipeId": "recipe:example",
+						"recipeName": "Flat white",
+						"startedAt": 1000,
+						"status": "complete"
+					}
+				]
+			},
+			"name": "A shot, and what its milk did"
+		},
+		{
+			"expected": [
+				{
+					"drinker": null,
+					"icon": "flatwhite",
+					"method": null,
+					"name": "Flat white",
+					"note": null,
+					"parts": null,
+					"tags": [
+						{
+							"text": "2 of 3",
+							"warn": false
+						}
+					],
+					"time": null
+				},
+				{
+					"drinker": null,
+					"icon": "flatwhite",
+					"method": null,
+					"name": "Flat white",
+					"note": null,
+					"parts": "milk not run · ended early",
+					"tags": [
+						{
+							"text": "1 of 3",
+							"warn": false
+						},
+						{
+							"text": "partial",
+							"warn": true
+						}
+					],
+					"time": null
+				}
+			],
+			"input": {
+				"library": [
+					{
+						"id": "recipe:example",
+						"name": "Flat white"
+					}
+				],
+				"rows": [
+					{
+						"id": "shot:3",
+						"metadata": {},
+						"record": {
+							"duration": 29400
+						},
+						"run": {
+							"runId": "run:2",
+							"stepCount": 2,
+							"stepId": "s_shot0001",
+							"stepNo": 1
+						}
+					},
+					{
+						"id": "shot:2",
+						"metadata": {},
+						"record": {
+							"duration": 29400
+						},
+						"run": {
+							"runId": "run:2",
+							"stepCount": 2,
+							"stepId": "s_shot0001",
+							"stepNo": 1
+						}
+					}
+				],
+				"runs": [
+					{
+						"endReason": "ended",
+						"endedAt": 126000,
+						"id": "run:2",
+						"parts": [
+							{
+								"kind": "shot",
+								"shotId": "shot:2",
+								"status": "done",
+								"stepId": "s_shot0001"
+							},
+							{
+								"kind": "shot",
+								"shotId": "shot:3",
+								"status": "done",
+								"stepId": "s_shot0002"
+							},
+							{
+								"kind": "steam",
+								"status": "notRun",
+								"stepId": "s_steam001"
+							}
+						],
+						"recipe": {
+							"createdAt": 1,
+							"icon": {
+								"name": "flatwhite",
+								"type": "glyph"
+							},
+							"id": "recipe:example",
+							"name": "Flat white",
+							"steps": [
+								{
+									"id": "s_shot0001",
+									"kind": "shot",
+									"profile": {
+										"id": "p",
+										"name": "Example profile",
+										"type": "profile"
+									}
+								},
+								{
+									"id": "s_shot0002",
+									"kind": "shot",
+									"profile": {
+										"id": "p",
+										"name": "Example profile",
+										"type": "profile"
+									}
+								},
+								{
+									"id": "s_steam001",
+									"kind": "steam",
+									"milk": "oat",
+									"milkG": 130
+								}
+							],
+							"updatedAt": 1,
+							"v": 1
+						},
+						"recipeId": "recipe:example",
+						"recipeName": "Flat white",
+						"startedAt": 1000,
+						"status": "partial"
+					}
+				]
+			},
+			"name": "Two shots of a run that ended early"
+		},
+		{
+			"expected": [
+				{
+					"drinker": null,
+					"icon": null,
+					"method": "v60",
+					"name": "Flat white",
+					"note": null,
+					"parts": "bloom 51 · pours 163, 271 · 3:34",
+					"tags": [
+						{
+							"text": "recipe deleted",
+							"warn": false
+						}
+					],
+					"time": null
+				},
+				{
+					"drinker": null,
+					"icon": "flatwhite",
+					"method": null,
+					"name": "Flat white",
+					"note": "A recipe run · no shot",
+					"parts": "sencha 3 g · steep 3:00",
+					"tags": [
+						{
+							"text": "recipe deleted",
+							"warn": false
+						}
+					],
+					"time": "2 min 05 s"
+				}
+			],
+			"input": {
+				"library": [],
+				"rows": [
+					{
+						"id": "shot:4",
+						"metadata": {},
+						"record": {
+							"duration": 214000
+						},
+						"run": {
+							"runId": "run:3",
+							"stepCount": 2,
+							"stepId": "s_shot0001",
+							"stepNo": 1
+						}
+					},
+					{
+						"id": "shot:5",
+						"metadata": {},
+						"record": {
+							"duration": 29400
+						},
+						"run": {
+							"runId": "run:4",
+							"stepCount": 2,
+							"stepId": "s_shot0001",
+							"stepNo": 1
+						},
+						"runOnly": true
+					}
+				],
+				"runs": [
+					{
+						"endReason": "done",
+						"endedAt": 126000,
+						"id": "run:4",
+						"parts": [
+							{
+								"kind": "manual",
+								"reachedG": 3,
+								"status": "done",
+								"stepId": "s_add00001",
+								"title": "Add"
+							},
+							{
+								"kind": "manual",
+								"status": "done",
+								"stepId": "s_steep001",
+								"title": "Steep",
+								"tookS": 180
+							}
+						],
+						"recipe": {
+							"createdAt": 1,
+							"icon": {
+								"name": "flatwhite",
+								"type": "glyph"
+							},
+							"id": "recipe:example",
+							"name": "Flat white",
+							"steps": [
+								{
+									"contents": "sencha",
+									"id": "s_add00001",
+									"kind": "add",
+									"target": {
+										"g": 3,
+										"mode": "add"
+									}
+								},
+								{
+									"durationS": 180,
+									"id": "s_steep001",
+									"kind": "steep"
+								}
+							],
+							"updatedAt": 1,
+							"v": 1
+						},
+						"recipeId": "recipe:example",
+						"recipeName": "Flat white",
+						"startedAt": 1000,
+						"status": "complete",
+						"summaryShotId": "shot:5"
+					},
+					{
+						"endReason": "done",
+						"endedAt": 126000,
+						"id": "run:3",
+						"parts": [
+							{
+								"kind": "manual",
+								"reachedG": 51,
+								"status": "done",
+								"stepId": "s_bloom001",
+								"tookS": 45
+							},
+							{
+								"kind": "manual",
+								"reachedG": 163.2,
+								"status": "done",
+								"stepId": "s_pour0001",
+								"tookS": 30
+							},
+							{
+								"kind": "manual",
+								"reachedG": 271,
+								"status": "done",
+								"stepId": "s_pour0002",
+								"tookS": 30
+							}
+						],
+						"recipe": {
+							"brew": {
+								"doseG": 16,
+								"method": "v60",
+								"water": {
+									"mode": "grams",
+									"value": 270
+								}
+							},
+							"createdAt": 1,
+							"id": "recipe:example",
+							"name": "Flat white",
+							"steps": [
+								{
+									"id": "s_bloom001",
+									"kind": "bloom",
+									"target": {
+										"g": 45,
+										"mode": "total"
+									}
+								},
+								{
+									"id": "s_pour0001",
+									"kind": "pour",
+									"target": {
+										"g": 160,
+										"mode": "total"
+									}
+								},
+								{
+									"id": "s_pour0002",
+									"kind": "pour",
+									"target": {
+										"g": 270,
+										"mode": "total"
+									}
+								}
+							],
+							"updatedAt": 1,
+							"v": 1
+						},
+						"recipeId": "recipe:example",
+						"recipeName": "Flat white",
+						"startedAt": 1000,
+						"status": "complete",
+						"summaryShotId": "shot:4"
+					}
+				]
+			},
+			"name": "A hand brew, and a run with no shot"
+		},
+		{
+			"expected": [
+				{
+					"drinker": null,
+					"icon": "flatwhite",
+					"method": null,
+					"name": "Flat white",
+					"note": null,
+					"parts": "+ milk 5.36 oz · 33 s",
+					"tags": [],
+					"time": null
+				}
+			],
+			"input": {
+				"rows": [
+					{
+						"id": "shot:1",
+						"metadata": {},
+						"record": {
+							"duration": 29400
+						},
+						"run": {
+							"runId": "run:1",
+							"stepCount": 2,
+							"stepId": "s_shot0001",
+							"stepNo": 1
+						}
+					}
+				],
+				"runs": [
+					{
+						"endReason": "done",
+						"endedAt": 126000,
+						"id": "run:1",
+						"parts": [
+							{
+								"kind": "shot",
+								"shotId": "shot:1",
+								"status": "done",
+								"stepId": "s_shot0001"
+							},
+							{
+								"kind": "steam",
+								"ranS": 33.2,
+								"status": "done",
+								"stepId": "s_steam001",
+								"weighedG": 151.6
+							}
+						],
+						"recipe": {
+							"createdAt": 1,
+							"icon": {
+								"name": "flatwhite",
+								"type": "glyph"
+							},
+							"id": "recipe:example",
+							"name": "Flat white",
+							"steps": [
+								{
+									"id": "s_shot0001",
+									"kind": "shot",
+									"profile": {
+										"id": "p",
+										"name": "Example profile",
+										"type": "profile"
+									}
+								},
+								{
+									"id": "s_steam001",
+									"kind": "steam",
+									"milk": "oat",
+									"milkG": 130
+								}
+							],
+							"updatedAt": 1,
+							"v": 1
+						},
+						"recipeId": "recipe:example",
+						"recipeName": "Flat white",
+						"startedAt": 1000,
+						"status": "complete"
+					}
+				],
+				"units": {
+					"temp": "F",
+					"weight": "oz"
+				}
+			},
+			"name": "In ounces"
+		},
+		{
+			"expected": [
+				null,
+				{
+					"drinker": null,
+					"icon": null,
+					"method": "aeropress",
+					"name": "Office brew",
+					"note": "guided, before recipes",
+					"parts": null,
+					"tags": [],
+					"time": null
+				},
+				null
+			],
+			"input": {
+				"library": [
+					{
+						"id": "recipe:example",
+						"name": "Flat white"
+					}
+				],
+				"rows": [
+					{
+						"id": "shot:6",
+						"profileName": "Example profile"
+					},
+					{
+						"brewMethod": "aeropress",
+						"id": "shot:7",
+						"metadata": {},
+						"recipeName": "Office brew"
+					},
+					{
+						"id": "shot:8",
+						"metadata": {},
+						"record": {
+							"duration": 29400
+						},
+						"run": {
+							"runId": "run:gone",
+							"stepCount": 2,
+							"stepId": "s_shot0001",
+							"stepNo": 1
+						}
+					}
+				]
+			},
+			"name": "A shot, a guided brew from before recipes, and a run that is gone"
+		}
+	],
+	"fn": "run_row_views"
+}

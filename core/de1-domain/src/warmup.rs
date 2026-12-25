@@ -411,6 +411,17 @@ pub fn time_to_ready_copy_json(input_json: &str) -> Result<String, String> {
     serde_json::to_string(&time_to_ready_copy(&view)).map_err(|e| e.to_string())
 }
 
+/// The usual warm-up of machine `serial` from `head_c` to `target_c`, whole
+/// seconds, from the learned blob; `None` with too few learned, or already
+/// warm.
+#[must_use]
+pub fn typical_warmup_s(model_json: &str, serial: u32, head_c: f32, target_c: f32) -> Option<u32> {
+    let model = WarmupModel::load_json(Some(model_json));
+    let (secs, _) = prior_eta_s(model.rows(serial), head_c, target_c)?;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // checked range
+    (secs >= f64::from(ALMOST_READY_S) && secs <= MAX_ETA_S).then(|| secs.round() as u32)
+}
+
 /// The learned warm-ups, per machine: the persisted blob. Device-local and
 /// not in backups. Keyed by the DE1's serial (MMR `SerialNumber`) as a
 /// decimal string.

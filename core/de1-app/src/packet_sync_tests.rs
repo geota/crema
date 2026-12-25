@@ -53,6 +53,8 @@ fn connected(dose: HotWaterDose) -> CremaCore {
     core.set_ghc_info_for_test(Some(0));
     core.link.settled = true;
     let _ = state(&mut core, 2, 0, 0);
+    // The shells' seed read of the packet.
+    core.steam_timeout_on_de1 = Some(12);
     let _ = core.set_steam_hotwater_targets(&targets(dose));
     core
 }
@@ -338,6 +340,124 @@ fn packet_waits_for_a_scale_reading() {
     assert!(core.scale_operational(), "a fresh reading");
 }
 
+/// The packets that change the steam timeout: idle-only (#847).
+fn idle_only_timeouts(out: &CoreOutput) -> Vec<f32> {
+    out.commands
+        .iter()
+        .filter_map(|c| match c {
+            Command::WriteCharacteristic {
+                target: WriteTarget::De1ShotSettingsWhenIdle,
+                data,
+            } => ShotSettings::decode(data).ok().map(|p| p.steam_timeout_s),
+            _ => None,
+        })
+        .collect()
+}
+
+/// I31 (#847): the steam timeout changes only on an idle DE1. A time typed
+/// before steam starts in eco isn't in the eco flush (it keeps the DE1's
+/// 12 s); asleep a packet keeps it too; the change goes out idle-only once
+/// the DE1 is idle.
+#[test]
+fn the_steam_timeout_changes_only_on_an_idle_de1() {
+    // Typed while asleep with eco engaged; then steam at the group head.
+    let mut core = connected(ratio(3.0));
+    let _ = core.enable_steam_eco_mode(true, 0);
+    let _ = core.on_tick(600_000);
+    let _ = state(&mut core, 0, 0, 600_100);
+    let asleep = core.set_steam_time(40.0);
+    assert!(idle_only_timeouts(&asleep).is_empty());
+    assert!(packets(&asleep).iter().all(|p| p.steam_timeout_s == 12.0));
+    let flush = state(&mut core, 5, 7, 600_500);
+    let p = packets(&flush);
+    assert_eq!(
+        p.last().map(|p| (p.steam_temp_c, p.steam_timeout_s)),
+        Some((148.0, 12.0)),
+        "the flush restores the target, not the time"
+    );
+    assert!(idle_only_timeouts(&flush).is_empty());
+    // Idle: the change goes out, idle-only.
+    assert_eq!(idle_only_timeouts(&state(&mut core, 2, 0, 640_000)), [40.0]);
+}
+
+/// The idle-only packets' bytes, for reporting their outcome.
+fn idle_only_bytes(out: &CoreOutput) -> Vec<Vec<u8>> {
+    out.commands
+        .iter()
+        .filter_map(|c| match c {
+            Command::WriteCharacteristic {
+                target: WriteTarget::De1ShotSettingsWhenIdle,
+                data,
+            } => Some(data.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// #1095: a time typed at Idle waits in the shell's queue, and steam starts
+/// in eco before the shell reports it. The eco flush waits for that outcome
+/// and then carries what the DE1 holds: the new time if it landed, the old
+/// one if the guard held it. It never puts the old time back behind the new.
+#[test]
+fn an_eco_flush_waits_for_a_timeout_write_in_flight() {
+    for (delivered, timeout) in [(true, 40.0), (false, 12.0)] {
+        let mut core = connected(ratio(3.0));
+        let _ = core.enable_steam_eco_mode(true, 0);
+        let _ = core.on_tick(600_000);
+        let typed = core.set_steam_time(40.0);
+        assert_eq!(idle_only_timeouts(&typed), [40.0]);
+        let flush = state(&mut core, 5, 7, 600_500);
+        assert!(
+            packets(&flush).is_empty(),
+            "the flush waits for the outcome"
+        );
+        assert!(idle_only_timeouts(&flush).is_empty());
+        let out = core.shot_settings_write_result(&idle_only_bytes(&typed)[0], delivered);
+        assert_eq!(
+            packets(&out)
+                .last()
+                .map(|p| (p.steam_temp_c, p.steam_timeout_s)),
+            Some((148.0, timeout)),
+            "delivered {delivered}: the flush restores the target on what the DE1 holds"
+        );
+        assert!(idle_only_timeouts(&out).is_empty());
+    }
+}
+
+/// #1095: the shells forget the DE1's state when the link drops, and their
+/// idle-only guards read it. The first report on the next link reaches them
+/// even when it repeats the state from before the drop; later repeats don't.
+#[test]
+fn the_first_state_on_a_link_is_reported_even_unchanged() {
+    let changed = |out: &CoreOutput| {
+        out.events
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    Event::MachineStateChanged {
+                        state: MachineState::Idle,
+                        ..
+                    }
+                )
+            })
+            .count()
+    };
+    let mut core = connected(ratio(3.0));
+    assert_eq!(
+        changed(&state(&mut core, 2, 0, 1_000)),
+        0,
+        "a repeat on one link"
+    );
+    let _ = core.de1_link_lost();
+    assert_eq!(
+        changed(&state(&mut core, 2, 0, 5_000)),
+        1,
+        "the next link hears Idle"
+    );
+    assert_eq!(changed(&state(&mut core, 2, 0, 5_100)), 0);
+}
+
 /// Validation P3-1: an eco change flushes the packet only in Steam (leaving
 /// eco as a steam session starts). Eco turned off mid-pour writes nothing
 /// until the pour ends.
@@ -389,6 +509,7 @@ fn packet_deferred_in_flow_and_unknown_states() {
     // Unknown state.
     let mut core = CremaCore::new();
     core.link.settled = true;
+    core.steam_timeout_on_de1 = Some(12);
     assert!(packets(&core.set_steam_hotwater_targets(&targets(volume(150.0)))).is_empty());
     assert!(packets(&core.on_tick(100)).is_empty());
     assert_eq!(packets(&state(&mut core, 2, 0, 200)).len(), 1);
@@ -579,7 +700,9 @@ fn failed_seed_read_doesnt_swallow_a_foreign_change() {
     let _ = state(&mut core, 2, 0, 100);
     // No seed reply this generation.
     let sweep = core.connect_sweep(&sweep_settings(), 200);
-    let mine = packets(&sweep).pop().expect("the sweep writes");
+    let sent = idle_only_bytes(&sweep);
+    let mine = ShotSettings::decode(&sent[0]).expect("the sweep writes");
+    let _ = core.shot_settings_write_result(&sent[0], true);
     let foreign = ShotSettings {
         hot_water_volume_ml: 60.0,
         ..mine.clone()
@@ -591,6 +714,102 @@ fn failed_seed_read_doesnt_swallow_a_foreign_change() {
             .contains(&Event::ShotSettingsForeignChange { restored: true })
     );
     assert_eq!(packets(&out), vec![mine]);
+}
+
+/// #1095: with the seed read failed, Crema doesn't know the DE1's steam
+/// timeout, so the sweep's packet may change it: it goes idle-only. Steam
+/// started at the group head before it left the queue keeps the machine's
+/// own timer, and the next idle DE1 gets the packet.
+#[test]
+fn a_failed_seed_read_changes_no_timeout_mid_steam() {
+    let mut core = connected(volume(150.0));
+    let _ = core.de1_link_lost();
+    let _ = state(&mut core, 2, 0, 100);
+    let sweep = core.connect_sweep(&sweep_settings(), 200);
+    assert!(packets(&sweep).is_empty(), "no ordinary packet");
+    let sent = idle_only_bytes(&sweep);
+    assert_eq!(sent.len(), 1);
+    let steaming = state(&mut core, 5, 7, 300);
+    assert!(packets(&steaming).is_empty());
+    let held = core.shot_settings_write_result(&sent[0], false);
+    assert!(packets(&held).is_empty() && idle_only_bytes(&held).is_empty());
+    let idle = state(&mut core, 2, 0, 30_000);
+    assert_eq!(idle_only_bytes(&idle), sent, "the next idle DE1 gets it");
+    let landed = core.shot_settings_write_result(&sent[0], true);
+    assert!(packets(&landed).is_empty() && idle_only_bytes(&landed).is_empty());
+    assert!(core.on_tick(31_000).commands.is_empty(), "once");
+}
+
+/// #1095: with the seed read failed, a DE1 found asleep gets no packet: one
+/// queued then could land on a steam started right after the wake. The idle
+/// DE1 gets it, idle-only. Turning the heater off doesn't wait, nor does a
+/// pour's dose.
+#[test]
+fn a_failed_seed_read_sends_a_sleeping_de1_nothing() {
+    let mut core = connected(volume(150.0));
+    let _ = core.de1_link_lost();
+    let _ = state(&mut core, 0, 0, 100);
+    let sweep = core.connect_sweep(&sweep_settings(), 200);
+    assert!(packets(&sweep).is_empty() && idle_only_bytes(&sweep).is_empty());
+    let woken = state(&mut core, 2, 0, 5_000);
+    assert!(packets(&woken).is_empty());
+    assert_eq!(idle_only_bytes(&woken).len(), 1);
+
+    let mut core = connected(volume(150.0));
+    let _ = core.de1_link_lost();
+    let _ = state(&mut core, 0, 0, 100);
+    let _ = core.connect_sweep(&sweep_settings(), 200);
+    let mut off = targets(volume(150.0));
+    off.steam_temp_c = 0.0;
+    let off = packets(&core.set_steam_hotwater_targets(&off));
+    assert_eq!(
+        off.iter().map(|p| p.steam_temp_c).collect::<Vec<_>>(),
+        [0.0]
+    );
+
+    let mut core = connected(volume(150.0));
+    let _ = core.de1_link_lost();
+    let _ = state(&mut core, 0, 0, 100);
+    let _ = core.connect_sweep(&sweep_settings(), 200);
+    let pour = packets(&core.request_machine_state(MachineState::HotWater));
+    assert_eq!(
+        pour.iter()
+            .map(|p| p.hot_water_volume_ml)
+            .collect::<Vec<_>>(),
+        [150.0]
+    );
+}
+
+/// #1130 review: with the seed read failed, the user turns the steam heater
+/// off just before steam starts at the group head. The guard holds the
+/// packets, the sweep's and the edit's; the heater still goes off during that
+/// steam, whatever its timer. Any other target waits for the next idle DE1.
+#[test]
+fn steam_off_reaches_a_steaming_de1_whose_timeout_is_unknown() {
+    for (target_c, sent_mid_steam) in [(0.0, true), (100.0, true), (140.0, false)] {
+        let mut core = connected(volume(150.0));
+        let _ = core.de1_link_lost();
+        let _ = state(&mut core, 2, 0, 100);
+        let sweep = core.connect_sweep(&sweep_settings(), 200);
+        let mut edit = targets(volume(150.0));
+        edit.steam_temp_c = target_c;
+        let queued = core.set_steam_hotwater_targets(&edit);
+        let _ = state(&mut core, 5, 7, 300);
+        let mut mid_steam = Vec::new();
+        for data in [idle_only_bytes(&sweep), idle_only_bytes(&queued)].concat() {
+            let out = core.shot_settings_write_result(&data, false);
+            assert!(idle_only_bytes(&out).is_empty());
+            mid_steam.extend(packets(&out).iter().map(|p| p.steam_temp_c));
+        }
+        let expected = if sent_mid_steam { vec![0.0] } else { vec![] };
+        assert_eq!(mid_steam, expected, "target {target_c} °C");
+        let idle = state(&mut core, 2, 0, 30_000);
+        assert_eq!(
+            idle_only_bytes(&idle).is_empty() && packets(&idle).is_empty(),
+            sent_mid_steam,
+            "target {target_c} °C: what waited goes on the idle DE1"
+        );
+    }
 }
 
 /// Validation P3-4: during a firmware flash the packet is neither written
@@ -665,6 +884,7 @@ fn reconnect_retells_the_target() {
 fn hot_water_target_event_matches_packet() {
     let mut core = CremaCore::new();
     core.link.settled = true;
+    core.steam_timeout_on_de1 = Some(12);
     let _ = state(&mut core, 2, 0, 0);
     core.set_test_profile_yield(Some(50.0));
     let out = core.set_steam_hotwater_targets(&targets(ratio(3.0)));
@@ -993,7 +1213,7 @@ mod recipe_overlay {
     /// Arm `steps` as the attributed run, the one whose flows count.
     fn arm(core: &mut CremaCore, steps: Value) {
         core.user_session.recipe_attribution = true;
-        core.user_session.recipe_run = Some(RecipeRun::arm(
+        *core.user_session.recipe_run.for_test() = Some(RecipeRun::arm(
             doc(steps),
             RunArm::default(),
             "run:1".into(),
@@ -1002,7 +1222,11 @@ mod recipe_overlay {
     }
 
     fn run(core: &mut CremaCore) -> &mut RecipeRun {
-        core.user_session.recipe_run.as_mut().expect("a run")
+        core.user_session
+            .recipe_run
+            .for_test()
+            .as_mut()
+            .expect("a run")
     }
 
     /// A shot counted from start to end, with what the cup scale weighed:
@@ -1016,6 +1240,8 @@ mod recipe_overlay {
             kept: true,
             ran_s: Some(10.0),
             weighed_g,
+            finish_measured_c: None,
+            steam_ran: None,
             previous_profile: false,
             started_ms: now(at).wall_ms,
         };
@@ -1366,7 +1592,7 @@ mod recipe_overlay {
         let _ = state(&mut core, 6, 5, 60_000);
         let _ = state(&mut core, 2, 0, 70_000);
         assert!(core.pending_recipe_handoffs.is_empty());
-        assert!(core.recipe_water_claim.is_none());
+        assert!(core.recipe_rowless_claim.is_none());
         assert_eq!(ml(&core), 150.0);
     }
 
@@ -1449,6 +1675,7 @@ mod recipe_overlay {
         let _ = core.reset();
         assert_eq!(statuses(&core)[0], StepStatus::Unconfirmed);
         core.link.settled = true;
+        core.steam_timeout_on_de1 = Some(12);
         // The rest of that pour, first seen mid-flow, claims nothing.
         let _ = state(&mut core, 6, 5, 2_500);
         let out = state(&mut core, 2, 0, 3_000);
@@ -1518,4 +1745,236 @@ mod recipe_overlay {
         assert!(core.pending_recipe_handoffs.is_empty());
         assert_eq!(run(&mut core).phase(), de1_domain::RunPhase::Armed);
     }
+}
+
+/// #1098 review 1: the shell never reports an idle-only packet. A packet
+/// held behind it (here the time typed back) goes once the outcome is
+/// overdue, idle-only since the DE1's timeout is in doubt; a read-back
+/// showing the packet ends the wait at once.
+#[test]
+fn a_lost_outcome_holds_other_packets_only_until_its_deadline() {
+    let mut core = connected(ratio(3.0));
+    let typed = core.set_steam_time(40.0);
+    assert_eq!(idle_only_timeouts(&typed), [40.0]);
+    let back = core.set_steam_time(12.0);
+    assert!(packets(&back).is_empty() && idle_only_bytes(&back).is_empty());
+    assert!(idle_only_bytes(&core.on_tick(29_000)).is_empty());
+    let late = core.on_tick(31_000);
+    assert_eq!(idle_only_timeouts(&late), [12.0], "sent, idle-only");
+    assert!(packets(&late).is_empty());
+
+    // Steaming, a read-back of the packet: it landed, and the held edit
+    // goes as an ordinary packet once the flow ends.
+    let mut core = connected(ratio(3.0));
+    let typed = core.set_steam_time(40.0);
+    let _ = state(&mut core, 5, 7, 500);
+    let mut edit = targets(ratio(3.0));
+    edit.steam_timeout_s = 40.0;
+    edit.hot_water_temp_c = 85.0;
+    let held = core.set_steam_hotwater_targets(&edit);
+    assert!(packets(&held).is_empty());
+    let _ = core.on_notification(Source::De1ShotSettings, &idle_only_bytes(&typed)[0], 1_000);
+    let idle = state(&mut core, 2, 0, 9_000);
+    assert!(idle_only_bytes(&idle).is_empty());
+    assert_eq!(
+        packets(&idle)
+            .last()
+            .map(|p| (p.steam_timeout_s, p.hot_water_temp_c)),
+        Some((40.0, 85.0))
+    );
+}
+
+/// #1098 review 2: a dose changed while a steam-time outcome is pending
+/// still reaches the pour; the steam time goes again on the next idle DE1
+/// if the two packets raced.
+#[test]
+fn a_pour_gets_its_dose_behind_an_unreported_steam_time() {
+    let mut core = connected(volume(150.0));
+    let typed = core.set_steam_time(40.0);
+    let _ = state(&mut core, 5, 7, 1_000);
+    let mut edit = targets(volume(200.0));
+    edit.steam_timeout_s = 40.0;
+    let _ = core.set_steam_hotwater_targets(&edit);
+    let pour = core.request_machine_state(MachineState::HotWater);
+    let p = packets(&pour);
+    assert_eq!(
+        p.last().map(|p| (p.hot_water_volume_ml, p.steam_timeout_s)),
+        Some((200.0, 12.0)),
+        "the dose, on the timeout the DE1 is known to hold"
+    );
+    assert!(pour.commands.iter().any(|c| matches!(
+        c,
+        Command::WriteCharacteristic { target: WriteTarget::De1RequestedState, data }
+            if data == &[requested_state(MachineState::HotWater)]
+    )));
+    // The steam time landed too: which packet the DE1 took last is unknown.
+    let _ = core.shot_settings_write_result(&idle_only_bytes(&typed)[0], true);
+    let _ = state(&mut core, 3, 0, 9_000);
+    let idle = state(&mut core, 2, 0, 20_000);
+    assert_eq!(idle_only_timeouts(&idle), [40.0], "sent again on Idle");
+}
+
+/// #1095: a new steam time's write timed out, and Hot Water is tapped in that
+/// steam. The pour's packet carries the new time, not the old one the write
+/// may have replaced, and the next idle DE1 settles it.
+#[test]
+fn a_pour_with_the_timeout_in_doubt_carries_the_wanted_time() {
+    let mut core = connected(volume(150.0));
+    let typed = core.set_steam_time(40.0);
+    let _ = state(&mut core, 5, 7, 1_000);
+    let _ = core.shot_settings_write_unknown(&idle_only_bytes(&typed)[0]);
+    let pour = core.request_machine_state(MachineState::HotWater);
+    assert!(idle_only_bytes(&pour).is_empty());
+    let sent: Vec<_> = packets(&pour)
+        .iter()
+        .map(|p| (p.hot_water_volume_ml, p.steam_timeout_s))
+        .collect();
+    assert_eq!(sent, [(150.0, 40.0)]);
+    let _ = state(&mut core, 6, 5, 2_000);
+    let idle = state(&mut core, 2, 0, 20_000);
+    assert_eq!(idle_only_timeouts(&idle), [40.0]);
+    let settled = core.shot_settings_write_result(&idle_only_bytes(&idle)[0], true);
+    assert!(idle_only_bytes(&settled).is_empty());
+    assert!(core.on_tick(21_000).commands.is_empty(), "once");
+}
+
+/// #1095: with the timeout in doubt, the pour's packet goes idle-only, and
+/// the shell drops it as the DE1 already pours. The dose still goes.
+#[test]
+fn a_dose_the_guard_held_still_reaches_the_pour() {
+    let mut core = connected(volume(150.0));
+    let typed = core.set_steam_time(40.0);
+    let _ = core.shot_settings_write_unknown(&idle_only_bytes(&typed)[0]);
+    let pour = {
+        let mut edit = targets(volume(200.0));
+        edit.steam_timeout_s = 40.0;
+        let mut out = core.set_steam_hotwater_targets(&edit);
+        out.commands
+            .extend(core.request_machine_state(MachineState::HotWater).commands);
+        out
+    };
+    assert!(packets(&pour).is_empty());
+    let queued = idle_only_bytes(&pour);
+    assert!(!queued.is_empty());
+    let _ = state(&mut core, 6, 5, 1_000);
+    let mut sent = Vec::new();
+    for data in &queued {
+        sent.extend(packets(&core.shot_settings_write_result(data, false)));
+    }
+    assert_eq!(
+        sent.iter()
+            .map(|p| p.hot_water_volume_ml)
+            .collect::<Vec<_>>(),
+        [200.0]
+    );
+    let idle = state(&mut core, 2, 0, 20_000);
+    assert_eq!(idle_only_timeouts(&idle), [40.0], "and the steam time");
+}
+
+/// From Idle, the pour's packet behind an unreported steam time goes
+/// idle-only: the DE1 takes both in order, and no ordinary packet moves
+/// its timeout (I31).
+#[test]
+fn a_pour_from_idle_sends_its_packet_idle_only() {
+    let mut core = connected(volume(150.0));
+    let _ = core.set_steam_time(40.0);
+    let mut edit = targets(volume(200.0));
+    edit.steam_timeout_s = 12.0;
+    let _ = core.set_steam_time(12.0);
+    let _ = core.set_steam_hotwater_targets(&edit);
+    let pour = core.request_machine_state(MachineState::HotWater);
+    assert!(packets(&pour).is_empty(), "no ordinary packet");
+    let sent: Vec<_> = idle_only_bytes(&pour)
+        .iter()
+        .filter_map(|b| ShotSettings::decode(b).ok())
+        .map(|p| (p.hot_water_volume_ml, p.steam_timeout_s))
+        .collect();
+    assert_eq!(sent, [(200.0, 12.0)]);
+    let last = pour.commands.last();
+    assert!(matches!(
+        last,
+        Some(Command::WriteCharacteristic { target: WriteTarget::De1RequestedState, data })
+            if data == &[requested_state(MachineState::HotWater)]
+    ));
+}
+
+/// #1098 review 3: a timed-out write may have landed. Steaming, no packet
+/// is built on the old timeout; the next idle DE1 is sent the new one.
+#[test]
+fn an_unknown_outcome_builds_nothing_on_the_old_timeout() {
+    let mut core = connected(ratio(3.0));
+    let _ = core.enable_steam_eco_mode(true, 0);
+    let _ = core.on_tick(600_000);
+    let typed = core.set_steam_time(40.0);
+    let _ = state(&mut core, 5, 7, 600_500);
+    let out = core.shot_settings_write_unknown(&idle_only_bytes(&typed)[0]);
+    assert!(packets(&out).is_empty(), "no flush on a timeout in doubt");
+    assert!(idle_only_bytes(&out).is_empty());
+    let idle = state(&mut core, 2, 0, 640_000);
+    assert_eq!(idle_only_timeouts(&idle), [40.0]);
+    let settled = core.shot_settings_write_result(&idle_only_bytes(&idle)[0], true);
+    assert!(idle_only_bytes(&settled).is_empty());
+}
+
+/// #1098 review 2: a write times out, and its retry on Idle lands. That
+/// confirmation ends the doubt: nothing is sent again on later Idle ticks.
+#[test]
+fn a_confirmed_retry_ends_the_doubt() {
+    let mut core = connected(ratio(3.0));
+    let typed = core.set_steam_time(40.0);
+    let _ = core.shot_settings_write_unknown(&idle_only_bytes(&typed)[0]);
+    let retry = core.on_tick(1_000);
+    assert_eq!(idle_only_timeouts(&retry), [40.0]);
+    let _ = core.shot_settings_write_result(&idle_only_bytes(&retry)[0], true);
+    for t in [2_000, 3_000, 60_000] {
+        let tick = core.on_tick(t);
+        assert!(idle_only_bytes(&tick).is_empty(), "nothing again at {t} ms");
+        assert!(packets(&tick).is_empty());
+    }
+}
+
+/// #1098 review 4: two idle-only packets land out of order (Android's
+/// sweep packet waited behind its MMR writes). Each outcome drains its own;
+/// an older packet landing last is followed by the wanted one again.
+#[test]
+fn an_older_packet_landing_last_is_followed_by_the_wanted_one() {
+    let mut core = connected(ratio(3.0));
+    let sweep = core.set_steam_time(30.0);
+    let stepper = core.set_steam_time(45.0);
+    let (old, new) = (
+        idle_only_bytes(&sweep)[0].clone(),
+        idle_only_bytes(&stepper)[0].clone(),
+    );
+    let first = core.shot_settings_write_result(&new, true);
+    assert!(idle_only_bytes(&first).is_empty());
+    let last = core.shot_settings_write_result(&old, true);
+    assert_eq!(idle_only_timeouts(&last), [45.0], "the DE1 holds 30 s");
+    // In order, nothing more.
+    let mut core = connected(ratio(3.0));
+    let sweep = core.set_steam_time(30.0);
+    let stepper = core.set_steam_time(45.0);
+    let a = core.shot_settings_write_result(&idle_only_bytes(&sweep)[0], true);
+    let b = core.shot_settings_write_result(&idle_only_bytes(&stepper)[0], true);
+    assert!(idle_only_bytes(&a).is_empty() && idle_only_bytes(&b).is_empty());
+}
+
+/// #1143: Android skips an older packet once a newer one landed, and reports
+/// it as unknown. The core then sends the wanted packet once more, never the
+/// skipped one's values. "Not delivered" would put the steam time back to
+/// what the DE1 held before.
+#[test]
+fn a_packet_skipped_for_a_newer_one_is_not_sent_again() {
+    let mut core = connected(ratio(3.0));
+    let sweep = core.set_steam_time(30.0);
+    let stepper = core.set_steam_time(45.0);
+    let first = core.shot_settings_write_result(&idle_only_bytes(&stepper)[0], true);
+    assert!(idle_only_bytes(&first).is_empty());
+    let mut again = core.shot_settings_write_unknown(&idle_only_bytes(&sweep)[0]);
+    if idle_only_bytes(&again).is_empty() {
+        again = core.on_tick(1_000);
+    }
+    assert_eq!(idle_only_timeouts(&again), [45.0], "the wanted time");
+    let settled = core.shot_settings_write_result(&idle_only_bytes(&again)[0], true);
+    assert!(idle_only_bytes(&settled).is_empty());
+    assert!(idle_only_bytes(&core.on_tick(2_000)).is_empty(), "once");
 }

@@ -1,9 +1,8 @@
 {
-	"note": "Release 1's drink templates (recipes-unified §5.3). Starting points: each is checked with a barista before it ships (checked: false until then). A template isn't a recipe: recipe_from_template mints the id and step ids and pins the Shot's profile. Steps are in RecipeStep's stored shape, without id, and a Shot without profile.",
+	"note": "The drink templates (recipes-unified §5.3). Starting points: each is checked with a barista before it ships (checked: false until then). A template isn't a recipe: recipe_from_template mints the id and step ids and pins the Shot's profile. Steps are in RecipeStep's stored shape, without id, and a Shot without profile.",
 	"templates": [
 		{
 			"slug": "espresso",
-			"release": 1,
 			"checked": false,
 			"name": "Espresso",
 			"icon": "espresso",
@@ -13,7 +12,6 @@
 		},
 		{
 			"slug": "americano",
-			"release": 1,
 			"checked": false,
 			"name": "Americano",
 			"icon": "americano",
@@ -24,7 +22,6 @@
 		},
 		{
 			"slug": "long-black",
-			"release": 1,
 			"checked": false,
 			"name": "Long black",
 			"icon": "longblack",
@@ -34,8 +31,58 @@
 			]
 		},
 		{
+			"slug": "white-americano",
+			"checked": false,
+			"name": "White Americano",
+			"icon": "whiteam",
+			"steps": [
+				{ "group": "machine", "label": null, "prep": null, "requires": [], "kind": "shot", "doseG": null, "yieldTarget": null, "tempOffsetC": null, "preinfS": null },
+				{ "group": "machine", "label": null, "prep": null, "requires": [], "kind": "water", "amount": { "mode": "grams", "value": 70 }, "tempC": null, "vesselId": null },
+				{ "group": "machine", "label": null, "prep": null, "requires": [], "kind": "steam", "milkG": 80, "steamS": null, "steamTempC": null, "milk": null, "finishC": null, "texture": null, "vesselId": null }
+			]
+		},
+		{
+			"slug": "cortado",
+			"checked": false,
+			"name": "Cortado",
+			"icon": "cortado",
+			"steps": [
+				{ "group": "machine", "label": null, "prep": null, "requires": [], "kind": "shot", "doseG": null, "yieldTarget": null, "tempOffsetC": null, "preinfS": null },
+				{ "group": "machine", "label": null, "prep": null, "requires": [], "kind": "steam", "milkG": 60, "steamS": null, "steamTempC": null, "milk": null, "finishC": null, "texture": null, "vesselId": null }
+			]
+		},
+		{
+			"slug": "flat-white",
+			"checked": false,
+			"name": "Flat white",
+			"icon": "flatwhite",
+			"steps": [
+				{ "group": "machine", "label": null, "prep": null, "requires": [], "kind": "shot", "doseG": null, "yieldTarget": null, "tempOffsetC": null, "preinfS": null },
+				{ "group": "machine", "label": null, "prep": null, "requires": [], "kind": "steam", "milkG": 130, "steamS": null, "steamTempC": null, "milk": null, "finishC": null, "texture": null, "vesselId": null }
+			]
+		},
+		{
+			"slug": "cappuccino",
+			"checked": false,
+			"name": "Cappuccino",
+			"icon": "cappuccino",
+			"steps": [
+				{ "group": "machine", "label": null, "prep": null, "requires": [], "kind": "shot", "doseG": null, "yieldTarget": null, "tempOffsetC": null, "preinfS": null },
+				{ "group": "machine", "label": null, "prep": null, "requires": [], "kind": "steam", "milkG": 150, "steamS": null, "steamTempC": null, "milk": null, "finishC": null, "texture": null, "vesselId": null }
+			]
+		},
+		{
+			"slug": "latte",
+			"checked": false,
+			"name": "Latte",
+			"icon": "latte",
+			"steps": [
+				{ "group": "machine", "label": null, "prep": null, "requires": [], "kind": "shot", "doseG": null, "yieldTarget": null, "tempOffsetC": null, "preinfS": null },
+				{ "group": "machine", "label": null, "prep": null, "requires": [], "kind": "steam", "milkG": 200, "steamS": null, "steamTempC": null, "milk": null, "finishC": null, "texture": null, "vesselId": null }
+			]
+		},
+		{
 			"slug": "iced-latte",
-			"release": 1,
 			"checked": false,
 			"name": "Iced latte",
 			"icon": "iced",
@@ -47,7 +94,6 @@
 		},
 		{
 			"slug": "tea",
-			"release": 1,
 			"checked": false,
 			"name": "Tea",
 			"icon": "tea",
@@ -56,6 +102,25 @@
 				{ "group": "machine", "label": null, "prep": null, "requires": [], "kind": "water", "amount": { "mode": "grams", "value": 250 }, "tempC": 85, "vesselId": null },
 				{ "group": "hand", "label": null, "prep": null, "requires": [], "kind": "steep", "body": null, "target": null, "contents": null, "durationS": 180, "advance": "auto", "vesselId": null },
 				{ "group": "hand", "label": "Remove the leaves", "prep": null, "requires": [], "kind": "instruction", "body": null, "target": null, "contents": null, "durationS": null, "advance": "manual", "vesselId": null }
+			]
+		},
+		{
+			"slug": "hot-chocolate",
+			"checked": false,
+			"name": "Hot chocolate",
+			"icon": "hotchoc",
+			"steps": [
+				{ "group": "machine", "label": null, "prep": null, "requires": [], "kind": "steam", "milkG": 200, "steamS": null, "steamTempC": null, "milk": null, "finishC": null, "texture": null, "vesselId": null },
+				{ "group": "hand", "label": "Stir in 20 g cocoa", "prep": null, "requires": [], "kind": "instruction", "body": null, "target": { "mode": "add", "g": 20, "on": "cupScale" }, "contents": "cocoa", "durationS": null, "advance": "manual", "vesselId": null }
+			]
+		},
+		{
+			"slug": "babyccino",
+			"checked": false,
+			"name": "Babyccino",
+			"icon": "babyccino",
+			"steps": [
+				{ "group": "machine", "label": null, "prep": null, "requires": [], "kind": "steam", "milkG": 80, "steamS": null, "steamTempC": null, "milk": null, "finishC": 50, "texture": null, "vesselId": null }
 			]
 		}
 	]

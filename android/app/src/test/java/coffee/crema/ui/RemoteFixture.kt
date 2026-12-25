@@ -10,6 +10,7 @@ import coffee.crema.settings.AppPrefs
 import coffee.crema.settings.ConfigSnapshot
 import coffee.crema.ble.proxy.Peer
 import kotlinx.coroutines.flow.MutableStateFlow
+import org.robolectric.shadows.ShadowLog
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -71,12 +72,12 @@ internal class RemoteFixture(private val store: ViewModelStore) {
     var peers: MutableStateFlow<List<Peer>>? = null
 
     /** Restore a remote with [own] as its settings and [library] as its own
-     *  library, and wait for the hub's Welcome. */
-    fun start(own: AppPrefs = P, library: BeanLibrary = LIBRARY, onBuilt: (MainViewModel) -> Unit = {}): MainViewModel {
+     *  library ([keepLibrary]: the one on disk), and wait for the hub's Welcome. */
+    fun start(own: AppPrefs = P, library: BeanLibrary = LIBRARY, keepLibrary: Boolean = false, onBuilt: (MainViewModel) -> Unit = {}): MainViewModel {
         val dir = VmHarness.app().filesDir
         val (relayStore, keys) = VmHarness.relayStore()
         remoteKeys = keys
-        File(dir, "beanLibrary.json").writeText(coreJson.encodeToString(BeanLibrary.serializer(), library))
+        if (!keepLibrary) File(dir, "beanLibrary.json").writeText(coreJson.encodeToString(BeanLibrary.serializer(), library))
         serve()
         VmHarness.pinHub(relayStore, hubKeys, endpoint.port)
         writePrefs(own.copy(proxyRole = "secondary", proxyPrimaryHost = "127.0.0.1", proxyPrimaryPort = endpoint.port))
@@ -86,13 +87,17 @@ internal class RemoteFixture(private val store: ViewModelStore) {
         VmHarness.idle()
         VmHarness.awaitPrefsLoaded(vm)
         try {
-            VmHarness.idleUntil("the hub's Welcome") { hub.remotes().isNotEmpty() && !vm.ui.value.mirrorReconnecting }
+            VmHarness.idleUntilLinked("the hub's Welcome") { hub.remotes().isNotEmpty() && !vm.ui.value.multiDevice.mirrorReconnecting }
         } catch (e: IllegalStateException) {
             // Timed out under load in PR-6's validation: say where it stuck.
             val ps = VmHarness.proxyController(vm).state.value
             throw IllegalStateException(
                 "${e.message}; hub remotes ${hub.remotes().size}, role ${ps.role}, reconnecting ${ps.mirrorReconnecting}, " +
-                    "dials ${endpoint.dials}\nlog:\n${VmHarness.log(vm).take(20).joinToString("\n")}",
+                    "dials ${endpoint.dials}\nlog:\n${VmHarness.log(vm).take(20).joinToString("\n")}" +
+                    "\nlink:\n" + ShadowLog.getLogs()
+                        .filter { it.tag.contains("Relay") || it.tag.contains("Proxy") || it.tag.contains("Link") }
+                        .takeLast(20)
+                        .joinToString("\n") { "${it.tag}: ${it.msg} ${it.throwable ?: ""}" },
                 e,
             )
         }
@@ -138,6 +143,22 @@ internal class RemoteFixture(private val store: ViewModelStore) {
         val update = coffee.crema.settings.DoseFollowUpdate(rev = revs.incrementAndGet(), doseFollow = doseFollow, doseScale = doseScale)
         hub.pushDoseFollow(coreJson.encodeToString(coffee.crema.settings.DoseFollowUpdate.serializer(), update))
         VmHarness.idleUntil("the dose follow update") { VmHarness.ownState(vm).mirror?.doseRev == update.rev }
+    }
+
+    /** The hub pushes [milkProbe] on its own (a `Frame.MilkProbe`, #853) with
+     *  its next `rev`; waits until the remote applied it. */
+    fun pushMilkProbe(milkProbe: coffee.crema.core.MilkProbeView?) {
+        val update = coffee.crema.settings.MilkProbeUpdate(rev = revs.incrementAndGet(), milkProbe = milkProbe)
+        hub.pushMilkProbe(coreJson.encodeToString(coffee.crema.settings.MilkProbeUpdate.serializer(), update))
+        VmHarness.idleUntil("the milk probe update") { VmHarness.ownState(vm).mirror?.milkProbeRev == update.rev }
+    }
+
+    /** The hub pushes [vessels] on their own (a `Frame.Vessels`, #677) with
+     *  its next `rev`; waits until the remote applied them. */
+    fun pushVessels(vessels: coffee.crema.settings.VesselsSnapshot?) {
+        val update = coffee.crema.settings.VesselsUpdate(rev = revs.incrementAndGet(), vessels = vessels)
+        hub.pushVessels(coreJson.encodeToString(coffee.crema.settings.VesselsUpdate.serializer(), update))
+        VmHarness.idleUntil("the containers update") { VmHarness.ownState(vm).mirror?.vesselsRev == update.rev }
     }
 
     /** The hub's snapshot counter: the rev of the last snapshot it pushed. */
@@ -304,11 +325,11 @@ internal class RemoteFixture(private val store: ViewModelStore) {
          *  fields while a save is renaming the file read as the last value. */
         fun savedPrefs(): AppPrefs {
             val file = File(VmHarness.app().filesDir, "prefs.json")
-            repeat(50) {
-                runCatching { return coffee.crema.settings.decodePrefs(coreJson, file.readText()) }
-                Thread.sleep(5)
-            }
-            return coffee.crema.settings.decodePrefs(coreJson, file.readText())
+            fun read() = coffee.crema.settings.decodePrefs(coreJson, file.readText())
+            var prefs: AppPrefs? = null
+            // A miss is a save's rename in flight: read again until it lands.
+            runCatching { coffee.crema.waitUntil("prefs.json whole", 250) { runCatching { read() }.getOrNull()?.also { prefs = it } != null } }
+            return prefs ?: read()
         }
 
         /** The bean library's active bean on disk. */

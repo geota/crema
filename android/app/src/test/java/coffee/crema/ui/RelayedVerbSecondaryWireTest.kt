@@ -3,6 +3,8 @@ package coffee.crema.ui
 import android.app.Application
 import androidx.lifecycle.ViewModelStore
 import coffee.crema.ble.proxy.DeviceInfo
+import coffee.crema.ble.proxy.Frame
+import coffee.crema.ble.proxy.FrameCodec
 import coffee.crema.ble.proxy.Golden
 import coffee.crema.ble.proxy.TestHubServer
 import coffee.crema.ble.proxy.RelayHub
@@ -20,6 +22,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 /**
@@ -121,15 +124,22 @@ class RelayedVerbSecondaryWireTest {
             VmHarness.idleUntil("${sample.fixture} on the wire") { controlTexts().size > before }
             val sent = controlTexts()
             assertEquals(before + 1, sent.size, "${sample.fixture} sent more than one control")
+            // A start's tapped time is this remote's reading of the hub's clock (X61).
+            val control = assertIs<Frame.Control>(FrameCodec.decode(sent.last()))
+            val (args, tapped) = withSampleTap(control.method, control.args)
+            if (tapped != null) {
+                val hubNow = android.os.SystemClock.elapsedRealtime()
+                assertTrue(tapped in (hubNow - 5_000)..hubNow, "${sample.fixture} tapped at $tapped, the hub's clock reads $hubNow")
+            }
             assertEquals(
                 Golden.require("control/${sample.fixture}.json"),
-                sent.last().replaceFirst(CORRELATION_ID, "\"id\":1"),
+                FrameCodec.encode(Frame.Control(1, control.method, args)),
                 "${sample.fixture}: the secondary's wire form differs from the golden fixture",
             )
         }
         // And the primary's hub decoded every one of them back to the same verb.
         VmHarness.idleUntil("the primary to handle every control") { handled.size == senders.size }
-        assertEquals(senders.map { it.method to it.args }, handled.toList())
+        assertEquals(senders.map { it.method to it.args }, handled.map { (m, a) -> m to withSampleTap(m, a).first })
     }
 
     /** AC-15: the Quick Controls machine settings (steam, hot water, flush)
@@ -158,7 +168,7 @@ class RelayedVerbSecondaryWireTest {
 
     /** What a secondary keeps to itself: the debug panel's raw Espresso (a
      *  shot is relayed only as startShot), and a Wake while its view of the
-     *  machine isn't asleep (that IDLE would stop whatever is running). */
+     *  machine isn't asleep. */
     @Test
     fun `raw espresso and a wake of an awake machine stay on the secondary`() {
         vm.startEspresso()
@@ -169,6 +179,17 @@ class RelayedVerbSecondaryWireTest {
         assertEquals(listOf("tareScale" to ""), handled.toList())
         val notices = vm.ui.value.userMessages
         assertTrue(notices.any { "Not available on a remote" in it }, "$notices")
+    }
+
+    /** #1301: a Wake has its own verb, never Stop's IDLE. */
+    @Test
+    fun `a wake of a sleeping machine leaves as its own verb`() {
+        VmHarness.deliverCoreOutput(vm, """{"events":[{"type":"MachineStateChanged","content":{"state":"Sleep","substate":"Ready"}}],"commands":[]}""")
+        VmHarness.drainCoreLane(vm)
+        VmHarness.idleUntil("the remote to show it asleep") { vm.ui.value.machineStateName == coffee.crema.core.MachineState.Sleep }
+        vm.coffeeTap(coffee.crema.core.CoffeeButton.Wake)
+        VmHarness.idleUntil("the primary to handle it") { handled.isNotEmpty() }
+        assertEquals(listOf("wake" to ""), handled.toList())
     }
 
     /** A config verb is applied on the secondary at once, then reverted when
@@ -203,6 +224,5 @@ class RelayedVerbSecondaryWireTest {
     private companion object {
         /** ProxyController.applyModeLocked's settle delay (150 ms), with margin. */
         const val MODE_SWITCH_SETTLE_MS = 200L
-        val CORRELATION_ID = Regex("\"id\":\\d+")
     }
 }

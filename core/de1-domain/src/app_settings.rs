@@ -18,7 +18,7 @@
 //!
 //! NOT here (per-device / per-shell platform extras, kept shell-local and
 //! `_shell`-tagged in a backup): BLE addresses, `activeProfileId`, LAN-proxy /
-//! paired-devices, `qcGrind` (Android-only), and web's `density` / `screensaver`
+//! paired-devices, `qcGrind` (Android-only), and web's `density` / `screensaverAfterMin`
 //! / `lineFrequencyHz`. `smoothPressure` was a web platform key until X8
 //! (#630) made it common ("Telemetry rate" was removed then), and the
 //! webhooks were until #661 (X19).
@@ -83,6 +83,15 @@ pub struct CommonSettings {
     /// Written to the machine on change and re-seeded on connect. `None`
     /// means "unset", read as `false` (firmware purges immediately on stop).
     pub steam_two_tap: Option<bool>,
+    /// "Steam from milk weight" (#847): set the DE1's steam time from a milk
+    /// weigh. Default on (it does nothing without a calibration). `None` =
+    /// never set, read as on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub steam_from_milk: Option<bool>,
+    /// "Learn from my stops" (#848, A10): opt-in, a steam the user stops
+    /// before its timer is learned from. `None` = never set, read as off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub steam_learn_from_stops: Option<bool>,
     /// Fan-on temperature threshold, °C (MMR `FanThreshold`, clamped 0..=60
     /// — de1app/Decenza's range). Re-seeded on every connect — the DE1
     /// boots with a low firmware default and de1app rewrote it each
@@ -174,6 +183,12 @@ pub struct CommonSettings {
     /// Shared so a backup restores it on either shell, off as well as on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub grinder_in_devices: Option<bool>,
+    /// "Apply bag settings to the grinder" (grind-by-weight A16, Devices →
+    /// Grinder): a bag pick sets the grinder's preset and speeds, with an
+    /// Undo on Brew. `None` = never set, read as **on**. Shared so a backup
+    /// restores it on either shell, off as well as on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grinder_apply_settings: Option<bool>,
     /// Default barista name, stamped on each new shot's
     /// [`ShotMetadata::barista`](crate::ShotMetadata::barista). `None` (or
     /// blank) = no default; `Option` so an older `prefs.json` / backup still
@@ -264,6 +279,8 @@ impl Default for CommonSettings {
             require_scale: None,
             steam_eco: false,
             steam_two_tap: None,
+            steam_from_milk: None,
+            steam_learn_from_stops: None,
             fan_threshold_c: None,
             pre_flush: false,
             steam_purge: false,
@@ -291,6 +308,7 @@ impl Default for CommonSettings {
             grinder_model: String::new(),
             grind_auto_save: None,
             grinder_in_devices: None,
+            grinder_apply_settings: None,
             barista_name: None,
             idle_sleep_min: None,
             qc_steam_time_s: 12.0,
@@ -668,6 +686,25 @@ mod tests {
         assert_eq!(back.scale_buttons, with.scale_buttons);
     }
 
+    /// #700: one action a newer build added must not drop the other buttons.
+    #[test]
+    fn an_unknown_button_action_keeps_the_rest_of_the_map() {
+        let s = sanitize_common_settings(&serde_json::json!({
+            "scaleButtons": [
+                {"model": "Skale II", "button": 1, "action": "openGarage"},
+                {"model": "Skale II", "button": 2, "action": "startStopShot"},
+            ]
+        }));
+        let actions: Vec<_> = s.scale_buttons.iter().map(|e| e.action).collect();
+        assert_eq!(
+            actions,
+            [
+                crate::ButtonAction::Nothing,
+                crate::ButtonAction::StartStopShot
+            ]
+        );
+    }
+
     use super::*;
 
     #[test]
@@ -727,6 +764,26 @@ mod tests {
     }
 
     #[test]
+    fn grinder_apply_settings_is_unset_until_chosen_and_travels_both_ways() {
+        let c: CommonSettings = serde_json::from_str(r#"{"themeMode":"light"}"#).unwrap();
+        assert_eq!(c.grinder_apply_settings, None);
+        assert!(
+            !serde_json::to_string(&c)
+                .unwrap()
+                .contains("grinderApplySettings")
+        );
+        for on in [true, false] {
+            let c = CommonSettings {
+                grinder_apply_settings: Some(on),
+                ..CommonSettings::default()
+            };
+            let back: CommonSettings =
+                serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+            assert_eq!(back.grinder_apply_settings, Some(on));
+        }
+    }
+
+    #[test]
     fn flow_estimate_stop_is_off_until_chosen_and_travels_both_ways() {
         let c: CommonSettings = serde_json::from_str(r#"{"themeMode":"light"}"#).unwrap();
         assert_eq!(c.flow_estimate_stop, None);
@@ -743,6 +800,26 @@ mod tests {
             let back: CommonSettings =
                 serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
             assert_eq!(back.flow_estimate_stop, Some(on));
+        }
+    }
+
+    #[test]
+    fn the_steam_from_milk_switches_stay_unset_until_chosen_and_travel_both_ways() {
+        let c: CommonSettings = serde_json::from_str(r#"{"steamTwoTap":true}"#).unwrap();
+        // Unset reads as on and as off, so an old blob must not read `false`.
+        assert_eq!((c.steam_from_milk, c.steam_learn_from_stops), (None, None));
+        let json = serde_json::to_string(&c.sanitized()).unwrap();
+        assert!(!json.contains("steamFromMilk") && !json.contains("steamLearnFromStops"));
+        for on in [true, false] {
+            let c = CommonSettings {
+                steam_from_milk: Some(on),
+                steam_learn_from_stops: Some(!on),
+                ..CommonSettings::default()
+            };
+            let back: CommonSettings =
+                serde_json::from_str(&serde_json::to_string(&c.sanitized()).unwrap()).unwrap();
+            assert_eq!(back.steam_from_milk, Some(on));
+            assert_eq!(back.steam_learn_from_stops, Some(!on));
         }
     }
 
@@ -1058,7 +1135,8 @@ mod tests {
             s.qc_steam_temp_c, 0.0,
             "1–134 °C snaps to off, as the firmware does"
         );
-        assert_eq!((s.qc_steam_flow_ml_s, s.qc_steam_time_s), (3.0, 60.0));
+        // The steam time cap is 120 s (A13, #847).
+        assert_eq!((s.qc_steam_flow_ml_s, s.qc_steam_time_s), (3.0, 120.0));
         assert_eq!((s.qc_flush_time_s, s.qc_flush_temp_c), (1.0, 60.0));
         assert_eq!((s.default_dose_g, s.default_ratio), (30.0, 5.0));
         assert_eq!((s.default_brew_temp_c, s.default_preinfuse_s), (80.0, 60.0));

@@ -77,7 +77,7 @@ class CoreShotAssemblyTest {
     @Test
     fun `a shot is recorded through the core assembly`() {
         val vm = VmHarness.build(store)
-        VmHarness.awaitPrefsLoaded(vm)
+        VmHarness.awaitStartupLoaded(vm)
         vm.addAndSelectGrinder("EK43")
         vm.setBaristaName("Sam")
         VmHarness.idle()
@@ -95,7 +95,7 @@ class CoreShotAssemblyTest {
     @Test
     fun `the stored series is the full record`() {
         val vm = VmHarness.build(store)
-        VmHarness.awaitPrefsLoaded(vm)
+        VmHarness.awaitStartupLoaded(vm)
         val before = VmHarness.rows(vm).size
         pour(vm, 260) // 65 s of samples: past the old 200-point cut
         val shot = recorded(vm, before)
@@ -109,7 +109,7 @@ class CoreShotAssemblyTest {
     @Test
     fun `shot_edit_during_assembly_survives`() {
         val vm = VmHarness.build(store)
-        VmHarness.awaitPrefsLoaded(vm)
+        VmHarness.awaitStartupLoaded(vm)
         pour(vm, 48)
         val first = recorded(vm, 0)
         VmHarness.library(vm).assembling = { vm.updateShot(first.id, 5, "lovely") }
@@ -130,11 +130,13 @@ class CoreShotAssemblyTest {
             .writeText(coreJson.encodeToString(coffee.crema.beans.BeanLibrary.serializer(), library))
         val vm = VmHarness.build(store)
         VmHarness.awaitStartupLoaded(vm)
-        VmHarness.library(vm).assembling = { vm.library().mutateBean(bag.id) { it.copy(remaining = 150f) } }
+        VmHarness.library(vm).assembling = { vm.library().updateBean(bag.id, "") { it.copy(remaining = 150f) } }
         pour(vm, 48)
-        recorded(vm, 0)
-        val left = vm.ui.value.beans.single().remaining!!
-        assertTrue(left <= 150f, "left $left: the shot debited the 200 g it read")
+        val shot = recorded(vm, 0)
+        VmHarness.settleBags(vm)
+        val took = VmHarness.rows(vm).single { it.id == shot.id }.bagDebitG!!
+        assertTrue(took > 0f)
+        assertEquals(150f - took, vm.ui.value.beans.single().remaining, "the shot comes off the weight typed before it")
     }
 
     private fun MainViewModel.library() = VmHarness.library(this)
@@ -207,7 +209,7 @@ class CoreShotAssemblyTest {
     @Test
     fun `the grinder model is frozen at capture`() {
         val vm = VmHarness.build(store)
-        VmHarness.awaitPrefsLoaded(vm)
+        VmHarness.awaitStartupLoaded(vm)
         vm.addAndSelectGrinder("EK43")
         VmHarness.idle()
         val before = VmHarness.rows(vm).size
@@ -223,7 +225,7 @@ class CoreShotAssemblyTest {
     @Test
     fun `a shot export re-imports`() {
         val vm = VmHarness.build(store)
-        VmHarness.awaitPrefsLoaded(vm)
+        VmHarness.awaitStartupLoaded(vm)
         val before = VmHarness.rows(vm).size
         pour(vm, 48)
         val recorded = recorded(vm, before)
@@ -272,7 +274,7 @@ class CoreShotAssemblyTest {
     fun `regenerates the Android shot fixture when asked`() {
         if (System.getenv("CREMA_REGEN_SHOT_FIXTURES") != "1") return
         val vm = VmHarness.build(store)
-        VmHarness.awaitPrefsLoaded(vm)
+        VmHarness.awaitStartupLoaded(vm)
         fixtures.mkdirs()
         File(fixtures, "android-shots.crema.jsonl")
             .writeText(shotHistoryJsonl(listOf(recordedShot(vm)), 1_790_000_000_000, "fixture"))
@@ -281,7 +283,7 @@ class CoreShotAssemblyTest {
     @Test
     fun `frame 0 is the first frame, not unknown`() {
         val vm = VmHarness.build(store)
-        VmHarness.awaitPrefsLoaded(vm)
+        VmHarness.awaitStartupLoaded(vm)
         val shot = recordedShot(vm)
         val frames = listOf(0, 2, 2, 3)
         assertEquals(frames, shot.samples.take(4).map { it.frameNumber }, "the core's record")
@@ -304,7 +306,7 @@ class CoreShotAssemblyTest {
     @Test
     fun `a web shot export imports on Android`() {
         val vm = VmHarness.build(store)
-        VmHarness.awaitPrefsLoaded(vm)
+        VmHarness.awaitStartupLoaded(vm)
         val text = File(fixtures, "web-shots.crema.jsonl").readText()
         assertEquals("Imported 1 shot(s)", pickAndImport(vm, "web-shots.crema.jsonl", text))
         val shot = VmHarness.whole(vm, VmHarness.rows(vm).first().id)
@@ -322,7 +324,7 @@ class CoreShotAssemblyTest {
     @Test
     fun `the committed Android shot export imports on Android`() {
         val vm = VmHarness.build(store)
-        VmHarness.awaitPrefsLoaded(vm)
+        VmHarness.awaitStartupLoaded(vm)
         val text = File(fixtures, "android-shots.crema.jsonl").readText()
         assertTrue(text.lines().first().contains("crema/v1"))
         assertEquals("Imported 1 shot(s)", pickAndImport(vm, "android-shots.crema.jsonl", text))

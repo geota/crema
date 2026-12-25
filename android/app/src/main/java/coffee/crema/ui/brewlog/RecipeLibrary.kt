@@ -10,10 +10,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -238,89 +238,138 @@ fun BrewRecipeCard(
     onSetHidden: (Boolean) -> Unit = {},
     /** Pick this recipe and go to Brew: the card's primary action. */
     onBrew: () -> Unit = {},
+    /** Open the share sheet; null on the boot that has no recipe documents. */
+    onShare: (() -> Unit)? = null,
+) {
+    RecipeCardLayout(
+        // A recipe with a picked icon is never one of these: it has a DocRecipeCard.
+        picked = null,
+        method = recipe.method,
+        eyebrow = methodLabel(recipe.method),
+        badges = {
+            if (isBuiltin) RecipeBadge(if (isHidden) "HIDDEN" else "BUILT-IN", primary = false)
+            if (isDefault) RecipeBadge("DEFAULT", primary = true)
+        },
+        name = recipe.name,
+        credit = { RecipeCreditLine(recipe) },
+        brewLine = buildString {
+            append("${recipe.doseG.roundToInt()} g · ${recipe.waterG.roundToInt()} g water")
+            recipe.tempC?.let { append(" · ${it.roundToInt()} °C") }
+            recipeEstimateLabel(recipe)?.let { append(" · ~$it") }
+        },
+        stepChain = recipeStepChain(recipe),
+        notes = { RecipeNotesLine(recipe, maxLines = 2) },
+        onBrew = onBrew,
+        modifier = modifier,
+        menu = { askDelete ->
+            buildList {
+                if (isBuiltin) {
+                    add(OverflowItem("copy", "Duplicate to edit", onDuplicate))
+                } else {
+                    add(OverflowItem("pencil-simple", "Edit", onEdit))
+                    add(OverflowItem("copy", "Duplicate", onDuplicate))
+                }
+                if (!isDefault) add(OverflowItem("star", "Make default", onMakeDefault))
+                onShare?.let { add(OverflowItem("share-network", "Share…", it)) }
+                when {
+                    !isBuiltin -> add(OverflowItem("trash", "Delete recipe", askDelete, danger = true))
+                    isHidden -> add(OverflowItem("arrow-counter-clockwise", "Unhide recipe", { onSetHidden(false) }))
+                    else -> add(OverflowItem("archive", "Hide recipe", { onSetHidden(true) }))
+                }
+            }
+        },
+        onDelete = onDelete,
+    )
+}
+
+/**
+ * Every Library recipe card's one shape (#1066, web #1065): the method's
+ * icon and label (left out for a recipe with no hand brew) with the badges,
+ * the name, the credit, the hand brew's numbers where it has them, the
+ * steps, the notes, then Make it now and ⋯ for everything else. [menu]
+ * gets the Delete confirmation's opener.
+ */
+@Composable
+fun RecipeCardLayout(
+    /** Its picked icon's name, else its method's brewer is drawn, else a cup. */
+    picked: String?,
+    method: String?,
+    eyebrow: String?,
+    name: String,
+    stepChain: String,
+    /** Null = it can't be made here: no Make it now. */
+    onBrew: (() -> Unit)?,
+    menu: (askDelete: () -> Unit) -> List<OverflowItem>,
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier,
+    badges: @Composable () -> Unit = {},
+    credit: @Composable () -> Unit = {},
+    brewLine: String? = null,
+    notes: @Composable () -> Unit = {},
 ) {
     var confirmDelete by remember { mutableStateOf(false) }
     CremaCard(modifier = modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Row(
-                    Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    PhIcon(methodIcon(recipe.method), sizeDp = 13, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Eyebrow(methodLabel(recipe.method))
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (isBuiltin) RecipeBadge(if (isHidden) "HIDDEN" else "BUILT-IN", primary = false)
-                    if (isDefault) RecipeBadge("DEFAULT", primary = true)
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                coffee.crema.ui.recipes.RecipeIcon(picked, method, sizeDp = 40)
+                Column(Modifier.weight(1f)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) { eyebrow?.let { Eyebrow(it) } }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { badges() }
+                    }
+                    Text(
+                        name.ifBlank { "Untitled recipe" },
+                        style = MaterialTheme.typography.titleLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
-            Text(
-                recipe.name,
-                style = MaterialTheme.typography.titleLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            RecipeCreditLine(recipe)
-            Text(
-                buildString {
-                    append("${recipe.doseG.roundToInt()} g · ${recipe.waterG.roundToInt()} g water")
-                    recipe.tempC?.let { append(" · ${it.roundToInt()} °C") }
-                    recipeEstimateLabel(recipe)?.let { append(" · ~$it") }
-                },
-                style = TextStyle(fontFamily = JetBrainsMono, fontSize = 11.5.sp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Text(
-                recipeStepChain(recipe),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            RecipeNotesLine(recipe, maxLines = 2)
+            credit()
+            brewLine?.let {
+                Text(
+                    it,
+                    style = TextStyle(fontFamily = JetBrainsMono, fontSize = 11.5.sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (stepChain.isNotBlank()) {
+                Text(
+                    stepChain,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            notes()
             Row(
                 Modifier.padding(top = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                // Brew is the card's one primary action, built-ins included;
-                // editing is beside it, duplicating in the menu.
-                CremaButton(
+                // Make it now is the card's one primary action, built-ins
+                // included; everything else is in ⋯.
+                if (onBrew == null) Spacer(Modifier.weight(1f)) else CremaButton(
                     onClick = onBrew,
                     modifier = Modifier.weight(1f).testTag("recipe-brew"),
-                    icon = methodIcon(recipe.method),
-                    label = "Brew",
+                    icon = methodIcon(method),
+                    label = "Make it now",
                 )
-                if (!isBuiltin) {
-                    FilledTonalIconButton(onClick = onEdit, modifier = Modifier.testTag("recipe-edit")) {
-                        PhIcon("pencil-simple", sizeDp = 18, contentDescription = "Edit recipe")
-                    }
-                }
-                CremaOverflowMenu(
-                    items = buildList {
-                        add(OverflowItem("copy", if (isBuiltin) "Duplicate to edit" else "Duplicate", onDuplicate))
-                        if (!isDefault) add(OverflowItem("star", "Make default", onMakeDefault))
-                        if (isBuiltin) {
-                            if (isHidden) {
-                                add(OverflowItem("arrow-counter-clockwise", "Unhide recipe", { onSetHidden(false) }))
-                            } else {
-                                add(OverflowItem("archive", "Hide recipe", { onSetHidden(true) }))
-                            }
-                        } else {
-                            add(OverflowItem("trash", "Delete recipe", { confirmDelete = true }, danger = true))
-                        }
-                    },
-                )
+                Box(Modifier.testTag("recipe-menu")) { CremaOverflowMenu(items = menu { confirmDelete = true }) }
             }
         }
     }
     if (confirmDelete) {
+        val text = coffee.crema.ui.confirmText(coffee.crema.core.ConfirmQuestion.DeleteRecipe(name))
         CremaConfirmDialog(
-            title = "Delete recipe?",
-            body = coffee.crema.ui.deleteRecipeBody(recipe.name),
-            confirmLabel = "Delete",
+            title = text.title,
+            body = text.body,
+            confirmLabel = text.confirmLabel,
             action = ConfirmAction.DeleteRecipe,
             onConfirm = { onDelete(); confirmDelete = false },
             onDismiss = { confirmDelete = false },

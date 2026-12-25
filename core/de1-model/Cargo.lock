@@ -140,7 +140,9 @@ dependencies = [
  "de1-grinder",
  "de1-history",
  "de1-protocol",
+ "de1-relay-app",
  "de1-scale",
+ "de1-thermometer",
  "serde",
  "serde_json",
  "thiserror",
@@ -160,6 +162,7 @@ name = "de1-domain"
 version = "0.1.0"
 dependencies = [
  "de1-protocol",
+ "quick-xml",
  "regex-lite",
  "serde",
  "serde_json",
@@ -213,9 +216,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "de1-relay-app"
+version = "0.1.0"
+dependencies = [
+ "de1-domain",
+ "serde_json",
+]
+
+[[package]]
 name = "de1-scale"
 version = "0.1.0"
 dependencies = [
+ "serde",
+ "typeshare-annotation",
+]
+
+[[package]]
+name = "de1-thermometer"
+version = "0.1.0"
+dependencies = [
+ "de1-device",
  "serde",
  "typeshare-annotation",
 ]
@@ -419,6 +439,15 @@ name = "quick-error"
 version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a1d01941d82fa2ab50be1e79e6714289dd7cde78eba4c074bc5a4374f650dfe0"
+
+[[package]]
+name = "quick-xml"
+version = "0.43.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2163a4eb88ec81db00536d33b0a98bc395555c95c6df9da1e5e12b9733b40d7"
+dependencies = [
+ "memchr",
+]
 
 [[package]]
 name = "quote"

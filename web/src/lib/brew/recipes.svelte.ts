@@ -27,9 +27,8 @@ import type {
 	StoreLoadNotes
 } from '#lib/core/crema-core.js';
 import { BrewStepKind, PickerLayout, PickerRole, StepAdvance } from '#lib/core/crema-core.js';
-import type { RecipeLibraryQuery, RecipeLibraryView, RecipePickerView } from '#lib/core/crema-core.js';
+import type { RecipeLibraryQuery, RecipeLibraryView, RecipePickerView, RecipeSummary, RunDetailRecipe } from '#lib/core/crema-core.js';
 import {
-	followOtherTabs,
 	isJsonObject,
 	noteStoreHealth,
 	readStore,
@@ -194,6 +193,8 @@ export interface DocRecipe {
 	id: string;
 	name: string;
 	method: string | null;
+	/** The icon picked for it, by name. */
+	icon?: string | null;
 }
 
 /** One stored row as today's screens read it (core `recipe_legacy_views`). */
@@ -201,6 +202,8 @@ interface LegacyRow {
 	id: string | null;
 	name: string | null;
 	method: string | null;
+	/** The icon picked for it, by name. */
+	icon?: string;
 	/** The row as a `BrewRecipe`; `null` when it can't be shown whole. */
 	recipe: BrewRecipe | null;
 	pinRank: number | null;
@@ -208,6 +211,16 @@ interface LegacyRow {
 	updatedAt: number | null;
 	deletedAt: number | null;
 	opaque: boolean;
+	/** Why an opaque row can't be made, for its card. */
+	unusable?: string;
+}
+
+/** A stored recipe this build can't read: the Library lists it, and it can only be deleted. */
+export interface UnusableRecipe {
+	id: string;
+	name: string;
+	/** "Needs a newer Crema". */
+	why: string;
 }
 
 function call<T>(fn: string, input: unknown): T {
@@ -283,19 +296,6 @@ export class RecipeStore {
 		this.load();
 		const notice = readStore<{ count: number }>(MIGRATION_NOTICE_KEY, { what: 'recipe notice', valid: isNotice });
 		this.migrationNotice = notice.kind === 'loaded' ? notice.value.count : null;
-		// Another tab's library is taken, not written back over (#333).
-		followOtherTabs(RECIPES_KEY, Array.isArray, (v) => {
-			this.rows = (v as unknown[]).filter(isRow);
-		});
-		followOtherTabs(BUILTIN_LAST_USED_KEY, isTimes, (v) => {
-			this.builtinLast = v as Record<string, number>;
-		});
-		followOtherTabs(HIDDEN_KEY, Array.isArray, (v) => {
-			this.hidden = v as string[];
-		});
-		followOtherTabs(MIGRATION_NOTICE_KEY, isNotice, (v) => {
-			this.migrationNotice = (v as { count: number }).count;
-		});
 	}
 
 	/** Hide the migration notice, everywhere it shows. */
@@ -353,6 +353,15 @@ export class RecipeStore {
 	get libraryRows(): readonly RecipeRow[] {
 		return this.rows;
 	}
+
+	/** The recipes a home automation hub can arm: the pinned ones that need the DE1, as the core's `recipe_menu` lists them. */
+	readonly hubMenu: readonly RecipeSummary[] = $derived.by(() => {
+		try {
+			return call<RecipeSummary[]>('recipe_menu', { records: this.rows });
+		} catch {
+			return [];
+		}
+	});
 
 	/** Built-in id → when it was last used on this device. */
 	get builtinLastUsedAt(): Readonly<Record<string, number>> {
@@ -430,15 +439,43 @@ export class RecipeStore {
 		return json ? (JSON.parse(json) as RecipeRow & { id: string }) : null;
 	}
 
+	/** Whether no recipe has this id any more: deleted, and not a built-in. */
+	isGone(id: string): boolean {
+		return !isBuiltinRecipe(id) && !this.rows.some((r) => r.id === id && r.deletedAt == null);
+	}
+
+	/**
+	 * Every recipe, deleted ones and built-ins too, as History's Recipe
+	 * section asks (§4.6). Null when the library couldn't be read: that says
+	 * nothing about a recipe.
+	 */
+	get detailRows(): RunDetailRecipe[] | null {
+		if (this.frozen) return null;
+		return [
+			...this.views.flatMap((v) =>
+				v.id ? [{ id: v.id, name: v.name ?? '', deletedAt: v.deletedAt ?? undefined, unreadable: v.opaque }] : []
+			),
+			...builtinRecipes().map((r) => ({ id: r.id, name: r.name, unreadable: false }))
+		];
+	}
+
 	/**
 	 * The live stored recipes today's screens can't show (a Shot, Water or
 	 * mixed recipe), by name: the one editor lists them on the recipe boot.
-	 * A row from a newer Crema is left out (it can't be edited here).
+	 * A row this build can't read is left out (`unusableRows`).
 	 */
 	get docOnlyRows(): DocRecipe[] {
 		return this.views
 			.filter((v) => v.id && v.deletedAt == null && !v.opaque && v.recipe == null)
-			.map((v) => ({ id: v.id as string, name: v.name ?? '', method: v.method ?? null }))
+			.map((v) => ({ id: v.id as string, name: v.name ?? '', method: v.method ?? null, icon: v.icon }))
+			.sort((a, b) => a.name.localeCompare(b.name));
+	}
+
+	/** The live stored recipes this build can't read, by name. */
+	get unusableRows(): UnusableRecipe[] {
+		return this.views
+			.filter((v) => v.id && v.deletedAt == null && v.opaque)
+			.map((v) => ({ id: v.id as string, name: v.name ?? '', why: v.unusable ?? '' }))
 			.sort((a, b) => a.name.localeCompare(b.name));
 	}
 
@@ -583,6 +620,22 @@ export class RecipeStore {
 		) as BrewRecipe;
 		this.upsert(copy);
 		return this.get(copy.id) ?? copy;
+	}
+
+	/**
+	 * A copy of stored recipe `id`, whatever its steps (core
+	 * `recipe_row_copy`, {@link duplicate}'s rule on the document): its id, or
+	 * null when it can't be read or stored.
+	 */
+	duplicateDoc(id: string): string | null {
+		const row = this.doc(id);
+		if (!row) return null;
+		try {
+			const copy = call<RecipeRow & { id: string }>('recipe_row_copy', { row, id: recipeId(), now: Date.now() });
+			return this.putDoc(copy) ? copy.id : null;
+		} catch {
+			return null;
+		}
 	}
 
 	/** Set top-level times on the row `id` (core `recipe_row_set`). */

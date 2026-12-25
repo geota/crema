@@ -2,17 +2,17 @@
  * The recipe runner on the real local recipe app (R10): a built-in recipe is
  * armed through `RecipeRun`, in the unified shape the store hands the core,
  * and Start, Next, Back and End reach the core's run. The scale it reports is
- * the seam's (#877, Option A: the cup scale).
+ * the recipe's own (#877).
  */
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { flushSync } from 'svelte';
-import { ClockCounts, DeviceRole, PickTarget, RunActionKind, RunPhase, StepGroup, StepStatus, type RecipeRunView, type StepView } from '#lib/core/crema-core.js';
+import { ClockCounts, DeviceRole, PickTarget, RunActionKind, RunPhase, StepGroup, StepKindName, StepStatus, type RecipeRunView, type StepView } from '#lib/core/crema-core.js';
 import { recipeJournal } from '#lib/history-db/recipe-capture.js';
 import { Env, openTab } from '#lib/history-db/test-kit.js';
 import { freshStorage } from '#lib/history/idb-test-kit.js';
 import { freshFile, memoryDetails, memoryDisk } from '#lib/history-source/sqlite-kit.js';
 import { drive, explicitTicks, journalFile } from '#lib/state/local-recipe-kit.js';
-import { armScales, handWeighRole } from './recipe-scale';
+import { armScales, runWeighsOn } from './recipe-scale';
 import { runArmedOrLive, runClockAt, runLive, stepClockAt } from './recipe-run.svelte';
 
 const { bootHistoryDb } = vi.hoisted(() => ({ bootHistoryDb: vi.fn() }));
@@ -25,10 +25,12 @@ vi.mock('#lib/history-db/start.js', async (importOriginal) => ({
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
-test('the scale seam is the cup scale today (#877, Option A)', () => {
-	expect(handWeighRole()).toBe(DeviceRole.CupScale);
-	expect(armScales(true)).toEqual([DeviceRole.CupScale]);
-	expect(armScales(false)).toEqual([]);
+test("an arm reports the recipe's own scale, when it is connected (#877)", () => {
+	expect(runWeighsOn(null)).toBe(DeviceRole.CupScale);
+	for (const role of [DeviceRole.CupScale, DeviceRole.DoseScale]) {
+		expect(armScales(role, () => true)).toEqual([role]);
+		expect(armScales(role, (r) => r !== role)).toEqual([]);
+	}
 });
 
 test('a built-in arms, starts, steps, goes back and ends on the real local recipe app', async () => {
@@ -59,7 +61,7 @@ test('a built-in arms, starts, steps, goes back and ends on the real local recip
 	const arm = vi.spyOn(app, 'armLocalRecipe');
 	let run!: InstanceType<typeof RecipeRun>;
 	const stop = $effect.root(() => {
-		run = new RecipeRun({ app: () => app, weighScaleConnected: () => true });
+		run = new RecipeRun({ app: () => app, scaleConnected: () => true });
 	});
 	try {
 		expect(await drive(run.arm('builtin:kasuya-4-6', false))).toBe(true);
@@ -138,11 +140,57 @@ test('the main button follows Android: a machine step\'s Start, and who may take
 
 	expect(machineStartRefusal(view(RunPhase.Running, [pour, shot], 's_shot'), 's_shot', true)).toBeNull();
 	expect(machineStartRefusal(view(RunPhase.Armed, [shot]), undefined, true)).toBeNull();
+	// Steam (#856): its own Start while it is current, and never by the recipe's Start.
+	const steam = { ...shot, id: 's_steam', kind: StepKindName.Steam } as StepView;
+	const onSteam = view(RunPhase.Running, [pour, steam], 's_steam');
+	expect(runFoot(onSteam)).toBe('startSteam');
+	expect(runFoot(view(RunPhase.Armed, [steam, pour]))).toBe('start');
+	expect(runFoot(view(RunPhase.Running, [{ ...steam, status: StepStatus.Unconfirmed } as StepView], 's_steam'))).toBe('end');
+	// Steaming: Stop, or End where only the group head stops it.
+	expect(runFoot(onSteam, null, 'stop')).toBe('stop');
+	expect(runFoot(onSteam, null, 'end')).toBe('end');
+	expect(runFoot(view(RunPhase.Armed, [shot]), null, 'end')).toBe('startMachine');
+	expect(machineStartRefusal(onSteam, 's_steam', true)).toBeNull();
+	expect(machineStartRefusal(onSteam, 's_steam', false)).toBe('Start it on the device running the recipe');
 	expect(machineStartRefusal(view(RunPhase.Running, [pour, shot], 's_shot'), 's_shot', false)).toBe('Start it on the device running the recipe');
 	expect(machineStartRefusal(view(RunPhase.Running, [pour, shot], 's_shot'), 's_pour', true)).toBe('Not on this step');
 	expect(machineStartRefusal(view(RunPhase.Running, [pour, shot], 's_pour'), undefined, true)).toBe('Not on this step');
 	for (const phase of [RunPhase.Paused, RunPhase.Parked]) {
 		expect(machineStartRefusal(view(phase, [pour, shot], 's_shot'), 's_shot', true)).toBe('Not on this step');
+	}
+});
+
+test('a flow makes the main button its Stop or Purge, another button than Start or End', async () => {
+	const { footPress, runFoot, samePress } = await import('./recipe-run.svelte');
+	const step = (id: string, group: StepGroup, status = StepStatus.Current) => ({ id, group, status }) as unknown as StepView;
+	const view = (phase: RunPhase, steps: StepView[], current?: string) =>
+		({ runId: 'run:1', recipeId: 'recipe:a', phase, steps, current, clock: { elapsedMs: 0, atMs: 0, running: false }, holds: {} }) as unknown as RecipeRunView;
+	const shot = step('s_shot', StepGroup.Machine);
+	const onShot = view(RunPhase.Running, [shot], 's_shot');
+	// Its first step starting, the run paused, a second flow on a step that waits for
+	// the person's word, a hand step, an armed run of another recipe, and no run.
+	for (const v of [onShot, view(RunPhase.Armed, [shot]), view(RunPhase.Paused, [shot], 's_shot'), view(RunPhase.Running, [step('s_shot', StepGroup.Machine, StepStatus.Unconfirmed)], 's_shot'), view(RunPhase.Running, [step('s_pour', StepGroup.Hand)], 's_pour'), { ...view(RunPhase.Armed, [shot]), recipeId: 'recipe:b' }, null]) {
+		expect(runFoot(v, 'recipe:a', 'stop')).toBe('stop');
+		expect(runFoot(v, 'recipe:a', 'purge')).toBe('purge');
+		expect(samePress(footPress(v, 'recipe:a', 'stop'), footPress(v, 'recipe:a'))).toBe(false);
+		expect(samePress(footPress(v, 'recipe:a', 'stop'), footPress(v, 'recipe:a', 'purge'))).toBe(false);
+	}
+});
+
+test('a flow makes the main button its Stop or Purge, another button than Start or End', async () => {
+	const { footPress, runFoot, samePress } = await import('./recipe-run.svelte');
+	const step = (id: string, group: StepGroup, status = StepStatus.Current) => ({ id, group, status }) as unknown as StepView;
+	const view = (phase: RunPhase, steps: StepView[], current?: string) =>
+		({ runId: 'run:1', recipeId: 'recipe:a', phase, steps, current, clock: { elapsedMs: 0, atMs: 0, running: false }, holds: {} }) as unknown as RecipeRunView;
+	const shot = step('s_shot', StepGroup.Machine);
+	const onShot = view(RunPhase.Running, [shot], 's_shot');
+	// Its first step starting, the run paused, a second flow on a step that waits for
+	// the person's word, a hand step, an armed run of another recipe, and no run.
+	for (const v of [onShot, view(RunPhase.Armed, [shot]), view(RunPhase.Paused, [shot], 's_shot'), view(RunPhase.Running, [step('s_shot', StepGroup.Machine, StepStatus.Unconfirmed)], 's_shot'), view(RunPhase.Running, [step('s_pour', StepGroup.Hand)], 's_pour'), { ...view(RunPhase.Armed, [shot]), recipeId: 'recipe:b' }, null]) {
+		expect(runFoot(v, 'recipe:a', 'stop')).toBe('stop');
+		expect(runFoot(v, 'recipe:a', 'purge')).toBe('purge');
+		expect(samePress(footPress(v, 'recipe:a', 'stop'), footPress(v, 'recipe:a'))).toBe(false);
+		expect(samePress(footPress(v, 'recipe:a', 'stop'), footPress(v, 'recipe:a', 'purge'))).toBe(false);
 	}
 });
 
@@ -166,11 +214,11 @@ test('the main button acts on what it showed: a press begun on End never starts 
 		localRecipeHandAction: vi.fn(async () => null),
 		localRecipeMachineStepAction: vi.fn(async () => null),
 		localRecipeStartMachine: vi.fn(async () => null),
-		localRecipeRunnerAction: vi.fn(async () => {})
+		localRecipeRunnerAction: vi.fn(async () => null)
 	};
 	let run!: InstanceType<typeof RecipeRun>;
 	const stop = $effect.root(() => {
-		run = new RecipeRun({ app: () => app as never, weighScaleConnected: () => false });
+		run = new RecipeRun({ app: () => app as never, scaleConnected: () => false });
 	});
 	try {
 		const pressed = run.press;
@@ -186,6 +234,15 @@ test('the main button acts on what it showed: a press begun on End never starts 
 		// A press on the Start it showed is taken, on its own step.
 		await run.actFoot(run.press);
 		expect(app.localRecipeStartMachine).toHaveBeenCalledWith({ runId: 'run:1', stepId: 's_shot', action: RunActionKind.StartMachine });
+		// A step button's the same: a press on the step left does nothing.
+		await run.act(RunActionKind.Skip, undefined, pressed);
+		expect(app.localRecipeMachineStepAction).not.toHaveBeenCalled();
+		// One on this step names it, End and Pause too: the core refuses them
+		// if the run leaves it while they wait their turn.
+		for (const action of [RunActionKind.Skip, RunActionKind.Pause, RunActionKind.End]) {
+			await run.act(action, undefined, run.press);
+			expect(app.localRecipeMachineStepAction).toHaveBeenLastCalledWith({ runId: 'run:1', stepId: 's_shot', action });
+		}
 	} finally {
 		stop();
 	}

@@ -69,9 +69,10 @@ class HistoryListState(
 /**
  * [filters] over the index ([MainViewModel.historyIndexReads]) or, while it
  * can't answer, over the history store's rows ([MainViewModel.historyRows]). A search waits [SEARCH_DEBOUNCE_MS] for
- * typing to pause. A new query keeps the last list on screen until its count
- * is in, so a filter change never flashes skeletons. [dayEdges] asks for the
- * phone's day groups.
+ * typing to pause. What is on screen stays, its strip and groups with it, until
+ * the index has the rows to draw in its place: so neither a filter change nor
+ * the index becoming ready with History open (a moment after the start) empties
+ * the list or flashes skeletons. [dayEdges] asks for the phone's day groups.
  */
 @Composable
 fun rememberHistoryList(vm: MainViewModel, ui: MainUiState, filters: HistoryFilters, dayEdges: List<Long>?): HistoryListState {
@@ -83,33 +84,33 @@ fun rememberHistoryList(vm: MainViewModel, ui: MainUiState, filters: HistoryFilt
     val live = remember(ui.beans, ui.roasters, ui.customMethods) {
         coffee.crema.history.historyLiveOf(ui.beans, ui.roasters, ui.customMethods)
     }
+    val last = remember { LastHistoryList() }
     val r = reads
     if (r != null) {
         val parent = rememberCoroutineScope()
         val query = settled.query()
         val window = remember(r, query) {
             val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext[kotlinx.coroutines.Job]))
-            IndexWindow(query, r, scope) to scope
+            IndexWindow(query, r, scope).also { w ->
+                // The same list from another source: it reads the rows on screen, not the first page.
+                if (last.query == query) last.state?.list?.shown?.let { (first, end) -> w.visible(first, end) }
+            } to scope
         }
         DisposableEffect(window) { onDispose { window.second.cancel() } }
-        var shown by remember(r) { mutableStateOf(window.first) }
-        LaunchedEffect(window) {
-            snapshotFlow { window.first.count != null || window.first.failed != null }.first { it }
-            shown = window.first
-        }
         LaunchedEffect(window, dayEdges) { window.first.dayEdges(dayEdges) }
-        val w = if (shown.failed != null || window.first.count != null || window.first.failed != null) window.first else shown
+        val w = window.first
         if (w.failed == null) {
-            var lastStats by remember { mutableStateOf<BrewHistoryStats?>(null) }
-            w.stats?.let { lastStats = it }
+            val before = last.state
+            if (before != null && last.window !== w && (!w.drawable || dayEdges != null && w.groups == null)) return before
             val facets = w.facets?.let { f ->
                 remember(f, settled.bean, liveCoffee) {
                     HistoryFacetView.fromIndex(f, settled.bean, liveCoffee) { w.rowAt(0)?.bean?.name }
                 }
             }
-            var lastFacets by remember { mutableStateOf(HistoryFacetView.EMPTY) }
-            facets?.let { lastFacets = it }
-            return HistoryListState(w, w.stats ?: lastStats, facets ?: lastFacets, w.groups.takeIf { dayEdges != null }, fromIndex = true)
+            return HistoryListState(
+                w, w.stats ?: before?.stats, facets ?: before?.facets ?: HistoryFacetView.EMPTY,
+                w.groups.takeIf { dayEdges != null }, fromIndex = true,
+            ).also { last.keep(it, query, w) }
         }
         // The index failed mid-read (closed for an erase, say): the in-memory rows, below.
     }
@@ -134,7 +135,23 @@ fun rememberHistoryList(vm: MainViewModel, ui: MainUiState, filters: HistoryFilt
         }
     }
     val groups = remember(rows, dayEdges) { dayEdges?.let { DayGroups.counts(rows, it) } }
-    return HistoryListState(list, stats, facets, groups, fromIndex = false)
+    return HistoryListState(list, stats, facets, groups, fromIndex = false).also { last.keep(it, settled.query(), null) }
+}
+
+/** What [rememberHistoryList] drew last, and what it came from: the [window], or the rows in memory (null). */
+private class LastHistoryList {
+    var state: HistoryListState? = null
+        private set
+    var query: coffee.crema.core.HistoryQuery? = null
+        private set
+    var window: IndexWindow? = null
+        private set
+
+    fun keep(state: HistoryListState, query: coffee.crema.core.HistoryQuery, window: IndexWindow?) {
+        this.state = state
+        this.query = query
+        this.window = window
+    }
 }
 
 /** [filters] with the search held until typing pauses [SEARCH_DEBOUNCE_MS]; every other filter at once. */

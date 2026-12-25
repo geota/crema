@@ -3472,3 +3472,541 @@ fn a_shot_opened_after_a_lost_flowing_report_is_not_judged_late() {
             .collect::<Vec<_>>()
     );
 }
+
+/// #1080: the nightly's case (seed b83eef5a), shrunk. On a burst-pace scale a
+/// 5 g hand lands on the cup 0.4 s into the pour, at a burst's first reading:
+/// judged across the 500 ms between bursts, the step is inside the band and
+/// reads as coffee (§3.5's limit), and the flow estimate, a few merged
+/// readings long since the tare, carried it over 0.5 g/s for the gate's
+/// whole hold. The gate opened on the hand at 4 ml poured; the hand lifting
+/// was then a disturbance after the gate, and the estimate ran on from its
+/// 5 g, an `EstimatedWeight` stop at a true 19.3 g of 36. The gate now asks
+/// the cup to have really gained its flow over the hold (`GATE_RISE_G`), so
+/// the lift is a disturbance before it: blind, late, never early. Every 5 to
+/// 8 g hand that opens a burst in the first second of flow holds the same.
+#[test]
+fn a_hand_held_still_at_a_bursts_start_never_stops_the_shot_early() {
+    let case = |at_ms: u64, grams: f32| RealCase {
+        setup: Case {
+            params: De1Params {
+                preinfusion: false,
+                ending: Ending::None,
+                idle_ignored: 2,
+                two_tap_steam: false,
+                unknown_pour: false,
+                heating_ms: 1000,
+            },
+            headspace_ml: 0.0,
+            lane_timeout_ms: 10_000,
+            read_only: false,
+            pre_flush: false,
+            pace: None,
+            untared_cup_g: None,
+            tare_latency_ms: 800,
+            ghc_info: Some(0),
+            ledger: vec![],
+            ops: vec![Op::DoseScaleConnect],
+        },
+        pace: ScalePace {
+            every_ms: 100,
+            burst_ms: 500,
+            jitter_ms: 0,
+        },
+        jitter_seed: 1_351_334_638_987_819_811,
+        retention_g: 2.0,
+        dose_g: 14.0,
+        shots: vec![
+            (
+                vec![
+                    Op::DoseScaleConnect,
+                    Op::Advance { ms: 5_200 },
+                    Op::DoseScaleDrop,
+                    Op::Advance { ms: 8_700 },
+                ],
+                RealShot {
+                    start: Op::GroupHead(MachineState::Espresso),
+                    disturbance: None,
+                    during: vec![],
+                },
+            ),
+            (
+                vec![
+                    Op::Advance { ms: 200 },
+                    Op::Advance { ms: 21_700 },
+                    Op::Advance { ms: 13_400 },
+                    Op::DoseWeigh { grams: 0.0 },
+                    Op::DoseWeigh { grams: 14.0 },
+                    Op::Advance { ms: 23_800 },
+                    Op::Advance { ms: 7_800 },
+                    Op::DoseWeigh { grams: 14.0 },
+                    Op::Advance { ms: 5_900 },
+                    Op::Advance { ms: 3_900 },
+                ],
+                RealShot {
+                    start: Op::GroupHead(MachineState::Espresso),
+                    disturbance: Some(Disturbance::Touch {
+                        at_ms,
+                        grams,
+                        ms: 1_200,
+                    }),
+                    during: vec![],
+                },
+            ),
+        ],
+    };
+    for at_ms in [1_900, 2_400] {
+        for grams in [5.0, 6.0, 7.0, 8.0] {
+            let case = case(at_ms, grams);
+            let (world, _) = run_realistic(&case);
+            assert!(
+                !world
+                    .violations
+                    .iter()
+                    .any(|v| v.invariant == Invariant::NoEarlyStop),
+                "{grams} g at {at_ms}: {:?}",
+                world.violations
+            );
+            assert!(
+                world.stops.iter().all(|&(_, g)| g >= 33.0),
+                "{grams} g at {at_ms}: {:?}",
+                world.stops
+            );
+            let broken = unlisted(&case);
+            assert!(broken.is_empty(), "{grams} g at {at_ms}: {broken:#?}");
+        }
+    }
+}
+
+/// #1053: the nightly's case (seed e8329b62), shrunk. The app relaunches
+/// while the DE1's link is down, and the next shot's scale power-cycles as
+/// water reaches the puck: the session is blind (#753 step 2) and must end on
+/// its ledger's water leg. The sim made the relaunched core with no connect
+/// setup and on the link's return replayed only build, serial and flow
+/// multiplier, never the machine model, so the core knew no machine, used no
+/// ledger, and ran to the 114 ml backstop (a true 73.8 g of 36). A shell
+/// reads the whole identity table on every connect; so does the sim now.
+#[test]
+fn a_relaunch_while_the_de1_is_away_still_bounds_a_blind_shot() {
+    let case = RealCase {
+        setup: Case {
+            params: De1Params {
+                preinfusion: true,
+                ending: Ending::None,
+                idle_ignored: 5,
+                two_tap_steam: false,
+                unknown_pour: false,
+                heating_ms: 1000,
+            },
+            headspace_ml: 50.0,
+            lane_timeout_ms: 5_000,
+            read_only: false,
+            pre_flush: false,
+            pace: None,
+            untared_cup_g: None,
+            tare_latency_ms: 500,
+            ghc_info: Some(0),
+            ledger: machine_ledger(18.0, 0.0),
+            ops: vec![],
+        },
+        pace: ScalePace {
+            every_ms: 200,
+            burst_ms: 0,
+            jitter_ms: 0,
+        },
+        jitter_seed: 10_297_698_743_881_188_949,
+        retention_g: 2.0,
+        dose_g: 14.0,
+        shots: vec![
+            (
+                vec![Op::LinkDown { ms: 100 }, Op::Attach],
+                RealShot {
+                    start: Op::GroupHead(MachineState::Espresso),
+                    disturbance: None,
+                    during: vec![],
+                },
+            ),
+            (
+                vec![],
+                RealShot {
+                    start: Op::GroupHead(MachineState::Espresso),
+                    disturbance: Some(Disturbance::PowerCycle {
+                        at_ms: 1_500,
+                        ms: 1_000,
+                    }),
+                    during: vec![],
+                },
+            ),
+        ],
+    };
+    let (world, _) = run_realistic(&case);
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+    // The relaunched core knows its machine once the link is back.
+    assert_eq!(
+        world.flow_cal_view().machine,
+        de1_app::FlowCalMachine::Ready
+    );
+    // The first shot on weight; the blind one on the water leg, not the
+    // backstop.
+    assert!(
+        matches!(
+            world.stops.as_slice(),
+            [(StopReason::Weight, _), (StopReason::Volume, g)] if *g < 36.0 + 10.0
+        ),
+        "{:?}",
+        world.stops
+    );
+    let broken = unlisted(&case);
+    assert!(broken.is_empty(), "{broken:#?}");
+}
+
+/// #1053: a core made while the DE1's link is down, by a relaunch or a reset,
+/// gets the shell's whole connect setup when the link is back, the machine
+/// model with it.
+#[test]
+fn a_core_made_while_the_link_is_down_reads_its_identity_on_return() {
+    for op in [Op::Attach, Op::De1Reset] {
+        let mut world = World::new(De1Params::default(), 0.0, 5_000, false, false);
+        world.apply(&Op::LinkDown { ms: 1_000 });
+        world.apply(&op);
+        world.apply(&Op::Advance { ms: 2_000 });
+        assert_eq!(
+            world.flow_cal_view().machine,
+            de1_app::FlowCalMachine::Ready,
+            "{op:?}"
+        );
+    }
+}
+
+/// #1090: the nightly's multi-fault case (seed 0d6d5b5c), shrunk. With the
+/// DE1's link down, a reset rebuilds the core, and the user asks for Steam
+/// before the rebuilt core's next input. The core went back to clock 0, so
+/// it stamped the request's hold of machine writes from 0, not the 1.1 s the
+/// shells' clock read: the hold ran out 1.1 s early, and once the link was
+/// back (#1081's connect setup gives the core its machine) the profile
+/// switch's flow write landed inside it, where the oracle allows a second.
+/// The reset keeps the clock now.
+#[test]
+fn a_request_after_a_reset_holds_flow_writes_its_whole_hold() {
+    let case = Case {
+        params: De1Params {
+            preinfusion: false,
+            ending: Ending::None,
+            idle_ignored: 0,
+            two_tap_steam: false,
+            unknown_pour: false,
+            heating_ms: 1000,
+        },
+        headspace_ml: 0.0,
+        lane_timeout_ms: 5_000,
+        read_only: false,
+        pre_flush: false,
+        pace: None,
+        untared_cup_g: None,
+        tare_latency_ms: 200,
+        ghc_info: Some(0),
+        ledger: vec![],
+        ops: vec![
+            Op::LinkDown { ms: 17_400 },
+            Op::AppStart { yield_g: 18.0 },
+            Op::Advance { ms: 100 },
+            Op::PressLit,
+            Op::De1Reset,
+            Op::MuteSamples { ms: 100 },
+            Op::AppRequest(MachineState::Steam),
+            Op::SwitchProfile,
+        ],
+    };
+    let world = run(&case);
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+    // The profile switch's write still goes out, after the hold.
+    assert!(world.coverage.flow_writes > 0, "a flow write was judged");
+}
+
+/// #1111: the nightly's case (seed f6cedbd2), shrunk. A 10 Hz scale goes
+/// quiet for 1.5 s at a true 26.8 g, then sends its 15 queued readings 5 ms
+/// apart. The long gap restarted the stop's estimate, so the window held only
+/// the backlog: two readings about 70 ms apart, 1.6 g of pour between them,
+/// read as a flow of over 20 g/s, and the lead stopped the shot at 29.97 g of
+/// 36. The backlog is now spaced at the scale's own interval. Swept over the
+/// stall's start and the backlog's spacing around the case.
+#[test]
+fn a_backlog_after_a_long_stall_never_stops_the_shot_early() {
+    let case = |at_ms: u64, ms: u64, spacing_ms: u64| RealCase {
+        setup: Case {
+            params: De1Params {
+                preinfusion: false,
+                ending: Ending::Late,
+                idle_ignored: 0,
+                two_tap_steam: false,
+                unknown_pour: false,
+                heating_ms: 1000,
+            },
+            headspace_ml: 0.0,
+            lane_timeout_ms: 10_000,
+            read_only: false,
+            pre_flush: true,
+            pace: None,
+            untared_cup_g: Some(10.0),
+            tare_latency_ms: 100,
+            ghc_info: Some(0),
+            ledger: vec![],
+            ops: vec![Op::DoseScaleConnect, Op::FlowEstimateStop(true)],
+        },
+        pace: ScalePace {
+            every_ms: 100,
+            burst_ms: 0,
+            jitter_ms: 40,
+        },
+        jitter_seed: 13_289_589_829_917_463_745,
+        retention_g: 2.0,
+        dose_g: 16.0,
+        shots: vec![(
+            vec![
+                Op::DoseWeigh { grams: 16.0 },
+                Op::DoseWeigh { grams: 16.0 },
+                Op::DoseWeigh { grams: 16.0 },
+                Op::DoseScaleDrop,
+                Op::DoseWeigh { grams: 16.0 },
+                Op::DoseScaleDrop,
+                Op::DoseScaleConnect,
+            ],
+            RealShot {
+                start: Op::GroupHead(MachineState::Espresso),
+                disturbance: Some(Disturbance::ShortStall {
+                    at_ms,
+                    ms,
+                    backlog: Some((100, spacing_ms)),
+                }),
+                during: vec![],
+            },
+        )],
+    };
+    for at_ms in (22_300..=24_300).step_by(500) {
+        for ms in [1_000, 1_500] {
+            for spacing_ms in [1, 4, 5] {
+                let case = case(at_ms, ms, spacing_ms);
+                let (world, _) = run_realistic(&case);
+                let &[(reason, cup_g)] = &world.stops[..] else {
+                    panic!("one stop: {:?}", world.stops);
+                };
+                assert_eq!(reason, StopReason::Weight);
+                assert!(
+                    (33.5..38.0).contains(&cup_g),
+                    "{cup_g} g: a {ms} ms stall from {at_ms} ms, {spacing_ms} ms apart"
+                );
+                let broken = unlisted(&case);
+                assert!(broken.is_empty(), "{broken:#?}");
+            }
+        }
+    }
+}
+
+/// #1404, the nightly's shrunk case. A ratio target of 30 g outlives a shot
+/// on a cleaning profile, which the oracle can't call kept or not. In the next
+/// shot the profile is switched away and back with 27.9 g in the cup: that ends
+/// the ratio, so the target falls to the profile's 18 g and the core stops at
+/// once. The target moved mid-shot, so I13-late and I22 don't judge it.
+#[test]
+fn a_target_a_switch_moved_under_a_cup_in_doubt_is_not_judged_late() {
+    let case = RealCase {
+        setup: Case {
+            params: De1Params {
+                preinfusion: false,
+                ending: Ending::None,
+                idle_ignored: 0,
+                two_tap_steam: false,
+                unknown_pour: false,
+                heating_ms: 1000,
+            },
+            headspace_ml: 0.0,
+            lane_timeout_ms: 10000,
+            read_only: false,
+            pre_flush: true,
+            pace: None,
+            untared_cup_g: None,
+            tare_latency_ms: 500,
+            ghc_info: Some(0),
+            ledger: vec![
+                LedgerSpec {
+                    profile_b: false,
+                    c_shot: 1.0,
+                    v_ml: 27.756527,
+                    settled_g: 36.41673,
+                    dose_g: 18.0,
+                    machine: true,
+                },
+                LedgerSpec {
+                    profile_b: false,
+                    c_shot: 1.0,
+                    v_ml: 26.500595,
+                    settled_g: 35.01309,
+                    dose_g: 18.0,
+                    machine: true,
+                },
+                LedgerSpec {
+                    profile_b: false,
+                    c_shot: 1.0,
+                    v_ml: 31.641975,
+                    settled_g: 39.960606,
+                    dose_g: 18.0,
+                    machine: true,
+                },
+                LedgerSpec {
+                    profile_b: false,
+                    c_shot: 1.0,
+                    v_ml: 27.972702,
+                    settled_g: 36.839104,
+                    dose_g: 18.0,
+                    machine: true,
+                },
+                LedgerSpec {
+                    profile_b: false,
+                    c_shot: 1.0,
+                    v_ml: 28.589462,
+                    settled_g: 35.58727,
+                    dose_g: 18.0,
+                    machine: true,
+                },
+                LedgerSpec {
+                    profile_b: false,
+                    c_shot: 1.0,
+                    v_ml: 31.997505,
+                    settled_g: 38.83715,
+                    dose_g: 18.0,
+                    machine: true,
+                },
+                LedgerSpec {
+                    profile_b: false,
+                    c_shot: 1.0,
+                    v_ml: 25.283024,
+                    settled_g: 33.094418,
+                    dose_g: 18.0,
+                    machine: true,
+                },
+                LedgerSpec {
+                    profile_b: false,
+                    c_shot: 1.0,
+                    v_ml: 36.00076,
+                    settled_g: 42.481388,
+                    dose_g: 18.0,
+                    machine: true,
+                },
+                LedgerSpec {
+                    profile_b: false,
+                    c_shot: 1.0,
+                    v_ml: 25.34827,
+                    settled_g: 34.60794,
+                    dose_g: 18.0,
+                    machine: true,
+                },
+                LedgerSpec {
+                    profile_b: false,
+                    c_shot: 1.0,
+                    v_ml: 23.684717,
+                    settled_g: 32.242554,
+                    dose_g: 18.0,
+                    machine: true,
+                },
+                LedgerSpec {
+                    profile_b: false,
+                    c_shot: 1.0,
+                    v_ml: 31.376305,
+                    settled_g: 39.682106,
+                    dose_g: 18.0,
+                    machine: true,
+                },
+                LedgerSpec {
+                    profile_b: false,
+                    c_shot: 1.0,
+                    v_ml: 24.744991,
+                    settled_g: 32.497013,
+                    dose_g: 18.0,
+                    machine: true,
+                },
+                LedgerSpec {
+                    profile_b: false,
+                    c_shot: 1.0,
+                    v_ml: 29.509624,
+                    settled_g: 37.356476,
+                    dose_g: 18.0,
+                    machine: true,
+                },
+                LedgerSpec {
+                    profile_b: false,
+                    c_shot: 1.0,
+                    v_ml: 34.420795,
+                    settled_g: 41.065933,
+                    dose_g: 18.0,
+                    machine: true,
+                },
+                LedgerSpec {
+                    profile_b: false,
+                    c_shot: 1.0,
+                    v_ml: 24.615986,
+                    settled_g: 33.41763,
+                    dose_g: 18.0,
+                    machine: true,
+                },
+                LedgerSpec {
+                    profile_b: false,
+                    c_shot: 1.0,
+                    v_ml: 23.151094,
+                    settled_g: 31.796299,
+                    dose_g: 18.0,
+                    machine: true,
+                },
+            ],
+            ops: vec![Op::DoseScaleConnect],
+        },
+        pace: ScalePace {
+            every_ms: 100,
+            burst_ms: 0,
+            jitter_ms: 40,
+        },
+        jitter_seed: 3348469372054643838,
+        retention_g: 2.0,
+        dose_g: 20.0,
+        shots: vec![
+            (
+                vec![
+                    Op::DoseWeigh { grams: 20.0 },
+                    Op::DialRatio(Some(1.5)),
+                    Op::Advance { ms: 2700 },
+                    Op::SetStepWeight(None),
+                ],
+                RealShot {
+                    start: Op::GroupHead(MachineState::Espresso),
+                    disturbance: None,
+                    during: vec![],
+                },
+            ),
+            (
+                vec![
+                    Op::AppStart { yield_g: 18.0 },
+                    Op::DoseScaleConnect,
+                    Op::Advance { ms: 9100 },
+                    Op::Advance { ms: 13700 },
+                    Op::SwitchProfile,
+                    Op::DoseScaleDrop,
+                    Op::DoseWeigh { grams: 0.0 },
+                    Op::Advance { ms: 13600 },
+                    Op::DoseWeigh { grams: 20.0 },
+                    Op::SwitchProfile,
+                ],
+                RealShot {
+                    start: Op::GroupHead(MachineState::Espresso),
+                    disturbance: None,
+                    during: vec![],
+                },
+            ),
+        ],
+    };
+    let (world, _) = run_realistic(&case);
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+    // As soon as the target was under the cup.
+    assert!(
+        matches!(world.stops[..], [_, (StopReason::Weight, g)] if (27.9..28.5).contains(&g)),
+        "{:?}",
+        world.stops
+    );
+}

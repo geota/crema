@@ -72,7 +72,7 @@ function resetAll(): void {
 }
 
 function deps(more: Partial<RestoreDeps> = {}): RestoreDeps {
-	return { singletons: webSingletons().sink, locks: new FakeLocks(), machineWaitMs: 200, progressMs: 5, ...more };
+	return { singletons: webSingletons().sink, locks: new FakeLocks(), machineWaitMs: 200, ...more };
 }
 
 /** A backup's JSONL with `n` shots, the newest at `newest`, a minute apart: the export's own bytes. */

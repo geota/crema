@@ -56,6 +56,7 @@ describe('the Brew steam clock', () => {
 		const app = {
 			setCupValue: vi.fn(async () => {}),
 		refreshCup: vi.fn(async () => {}),
+		grinderSettingsFor: () => null,
 		setCupGrind: vi.fn(),
 		// Brew's weight tile (#666): one scale, today's tile.
 		weightChip: () => 'Scale',
@@ -80,6 +81,11 @@ describe('the Brew steam clock', () => {
 		return chip.querySelector('.mc-chip-sub')?.textContent?.trim() ?? '';
 	}
 
+	/** The big clock's caption and time. */
+	function bigClock(root: HTMLElement): string {
+		return root.querySelector('.crema-timer')?.textContent?.replace(/\s+/g, '') ?? '';
+	}
+
 	async function advance(ms: number): Promise<void> {
 		vi.advanceTimersByTime(ms);
 		flushSync();
@@ -95,10 +101,12 @@ describe('the Brew steam clock', () => {
 		await state(STEAM, STEAMING);
 		await advance(2_000);
 		expect(chipSub(root, 'Steam'), 'steaming counts').toMatch(/^2\.0 \//);
+		expect(bigClock(root)).toBe('Steaming00:02.0');
 
 		await state(STEAM, PUFFING);
 		await advance(4_000);
 		expect(chipSub(root, 'Steam'), 'the puff holds the count').toMatch(/^2\.0 \//);
+		expect(bigClock(root)).toBe('Steaming00:02.0');
 	});
 
 	it('flush keeps the wall clock', async () => {
@@ -106,5 +114,6 @@ describe('the Brew steam clock', () => {
 		const root = await render(MachineState.HotWaterRinse);
 		await advance(2_000);
 		expect(chipSub(root, 'Flush')).toMatch(/^2\.0 \//);
+		expect(bigClock(root)).toBe('Ready00:00.0');
 	});
 });

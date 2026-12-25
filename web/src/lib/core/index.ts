@@ -23,21 +23,27 @@
 
 import type {
 	CoreOutput,
+	GrinderApplyTarget,
 	GrinderCapabilities,
+	GrinderSyncSettings,
 	GrinderUuids,
 	ScaleCapabilities,
 	ScaleUuids,
+	ThermometerUuids,
 	DoseFollowView,
 	TimedSample,
 	WeightChipView
 } from './crema-core';
 import type { CalTarget, MmrRegister } from './crema-core';
+import type { Container, ScaleRole } from './crema-core';
+import type { CalibrationPoint, SteamCalibration, SteamCalibrationSummary, SteamMilkView, SteamStepTime } from './crema-core';
 import type { ShotQualityInput, ShotQualityReport, SawModelLoad, FlowCalView, FlowCalShotLine, RetentionView } from './crema-core';
 import type { FlashBlocker, FlashShellConditions, FlashStep } from './crema-core';
 import type {
 	BrewDefaults,
 	CupField,
 	ProfileSyncOutput,
+	RecipeGrinderPick,
 	ProfileSyncStatus,
 	ResolvedCup,
 	CupView,
@@ -321,13 +327,27 @@ export type NotificationSource =
 	| 'GrinderNotify'
 	| 'DoseScaleWeight'
 	| 'DoseScaleCommand'
-	| 'DoseScaleButton';
+	| 'DoseScaleButton'
+	| 'De1BengleSample'
+	| 'ThermometerNotify'
+	| 'ThermometerBattery';
 
 /**
  * The async core facade. One instance owns one `CremaBridge`; obtain it from
  * {@link loadCore}. Methods that take raw bytes / produce a `CoreOutput`
  * mirror the bridge surface; `reset` is passed through.
  */
+/** What a headless wake or sleep did (`de1_app::HeadlessOutcome`). */
+export type HeadlessOutcome = 'Sent' | 'AlreadyThere' | 'NotReady' | 'FirmwareUpdate' | 'Busy' | 'ReadOnly' | 'Gone';
+
+/** A headless ask's answer: what it did, and the core's output to apply. */
+export interface HeadlessAnswer {
+	outcome: HeadlessOutcome;
+	/** The power intent it became, for `cancelPower`; `null` when none stands. */
+	intent: number | null;
+	output: CoreOutput;
+}
+
 export interface CremaCore {
 	/** Exact ordered capture surface on this same guarded bridge. No second core. */
 	readonly recipeCore?: import('#lib/history/recipe-capture.js').RecipeCore;
@@ -413,6 +433,13 @@ export interface CremaCore {
 	 * it reads, never writes. Optional so test fakes needn't carry it.
 	 */
 	pick?(requestJson: string): string;
+	/** What selecting a bag changes, with the core's own run (#1307): a `BagSelectInput` JSON in, a `BagSelection` JSON out. */
+	resolveBagSelection?(inputJson: string): string;
+	/**
+	 * A recipe not armed yet with the dose this cup would give it: `{ doc,
+	 * units? }` JSON in, a `RecipeRunView` JSON out. Synchronous: it only reads.
+	 */
+	recipeReadyView?(requestJson: string): string;
 	/** Start an armed guided session's clock (the Start tap). */
 	brewSessionBegin(nowMs: number): Promise<CoreOutput>;
 	/** Freeze a running guided session's clock. */
@@ -558,6 +585,16 @@ export interface CremaCore {
 	onDoseScaleWriteResult(ok: boolean): Promise<CoreOutput>;
 	/** "Fill Brew's dose" on or off (device-local, re-applied at launch). */
 	setDoseFillEnabled(enabled: boolean): Promise<CoreOutput>;
+	/** The recipe picked on Brew (a `RecipeDoc` JSON), or null for a profile: its hand brew sets how much the dose scale takes (#1216). */
+	setPickedRecipe(docJson: string | null): Promise<CoreOutput>;
+	/** The container library (#670), tombstones included: recognition matches against it. */
+	setContainers(containers: readonly Container[]): Promise<CoreOutput>;
+	/** Pick the vessel on `role`'s scale by hand, or none with `null`. */
+	pickContainer(role: ScaleRole, containerId: string | null): Promise<CoreOutput>;
+	/** The container active on `role`'s scale, or `null`. Synchronous. */
+	activeVessel(role: ScaleRole): string | null;
+	/** The steady weight on `role`'s scale, raw grams, or `null` while it moves. Synchronous. */
+	steadyWeightG(role: ScaleRole): number | null;
 	/** The dose follow now. Synchronous. */
 	doseFollow(): DoseFollowView;
 	/**
@@ -579,6 +616,25 @@ export interface CremaCore {
 	 * scale it follows. Synchronous.
 	 */
 	weightChip(nowMs: number, recipeRun: boolean): WeightChipView;
+	/**
+	 * Connect a BLE milk thermometer from its discovered GATT `serviceUuids`
+	 * (#854). Resolves to its model id, or `undefined` if Crema knows none.
+	 * `deviceId` is the browser's id for it: its learned lead is kept under
+	 * it. A fresh driver each call: every connect and reconnect makes one.
+	 */
+	connectThermometer(deviceId: string, serviceUuids: readonly string[]): Promise<string | undefined>;
+	/** Subscribed to its readings at `nowMs`: the first-reading deadline runs from here. */
+	thermometerSubscribed(nowMs: number): Promise<void>;
+	/** The thermometer link dropped: a running probe stop disarms. */
+	disconnectThermometer(): Promise<CoreOutput>;
+	/** The connected thermometer's GATT UUIDs, or `undefined` with none. */
+	thermometerUuids(): Promise<ThermometerUuids | undefined>;
+	/** The Steam card's "Stop at", °C; `null` turns the probe stop off. */
+	setMilkStopTarget(targetC: number | null): Promise<CoreOutput>;
+	/** Every thermometer's learned lead, one document to save whole. */
+	milkLeadJson(): Promise<string>;
+	/** Load the saved {@link milkLeadJson} document. */
+	loadMilkLeadJson(json: string | null): Promise<void>;
 	/**
 	 * Identify and connect a grinder from its BLE `advertisedName` and the
 	 * discovered GATT `serviceUuids`. Resolves to its model id (the grinder
@@ -617,6 +673,43 @@ export interface CremaCore {
 	setGrinderLink(grinderId: string | null): Promise<CoreOutput>;
 	/** "Pause following" for this session, or resume (which takes the grinder's value again). */
 	setGrinderFollowPaused(paused: boolean): Promise<CoreOutput>;
+	/**
+	 * Devices › Grinder's switch for automatic grinder settings (A16). The
+	 * core starts off: pass the stored setting (on by default) at start.
+	 * Off drops a waiting apply and the Undo.
+	 */
+	setGrinderApplyEnabled(enabled: boolean): Promise<CoreOutput>;
+	/**
+	 * A bag pick's grinder settings (`BagSelection.grinderApply`): sent once
+	 * every hold has cleared. The output may carry `GrinderApply` and the
+	 * grinder writes.
+	 */
+	grinderApply(target: GrinderApplyTarget): Promise<CoreOutput>;
+	/**
+	 * Brew's selected recipe (`null` in Espresso) and the active grinder's
+	 * catalogue model: a recipe pick's settings go out only while both are
+	 * the pick's. Sends nothing.
+	 */
+	setBrewRecipe(recipeId: string | null, grinderModel: string | null): void;
+	/**
+	 * A recipe pick's one submission for the grinder (#861), for every recipe
+	 * pick: it also cancels what the pick before left waiting.
+	 */
+	grinderPickRecipe(pick: RecipeGrinderPick): Promise<CoreOutput>;
+	/** The grind note's Undo of the last grinder apply. */
+	grinderApplyUndo(): Promise<CoreOutput>;
+	/**
+	 * The shell held back an apply's grinder write whole (its first frame
+	 * reached the queue's head after the switch went off or Brew left the
+	 * bag): the core frees the request slot and drops the apply.
+	 */
+	grinderWriteWithheld(): Promise<CoreOutput>;
+	/**
+	 * What the connected grinder is set to now, for Brew's Save and the bag
+	 * editor's "Use the grinder's current settings"; `null` with none.
+	 * Synchronous.
+	 */
+	grinderLiveSettings(): GrinderSyncSettings | null;
 	/**
 	 * The grinder record whose grind the collar sets now (a bag pick's and a
 	 * grinder switch's `followedGrinderId`), or `null`. Synchronous.
@@ -1068,12 +1161,36 @@ export interface CremaCore {
 	/**
 	 * Ask the DE1 to enter a machine state — Sleep (0), Idle (1),
 	 * Espresso (2), Steam (3), HotWater (4), Flush (5), Descale (6),
-	 * Clean (7). Writes one byte to RequestedState (cuuid_02). Idle
-	 * also stops a running shot and wakes from sleep. Most non-Sleep /
+	 * Clean (7). Writes one byte to RequestedState (cuuid_02). Idle is
+	 * Stop; a Wake is {@link requestWake}, never this. Most non-Sleep /
 	 * Idle states are normally initiated by the on-machine touch
 	 * buttons; the shell exposes them for completeness.
 	 */
 	requestMachineState(state: import('./crema-core').MachineState): Promise<CoreOutput>;
+	/**
+	 * A user's Wake, from any button or screen: written only to a DE1 still
+	 * asleep at the write, never a Stop. `CremaCore::request_wake` (#1301).
+	 */
+	requestWake(): Promise<HeadlessAnswer>;
+	/**
+	 * Whether the wake or sleep the core prepared under `token`
+	 * (`PowerAdmission`) may be written now, as it leaves the GATT queue.
+	 * `latestState`: the state byte the link last reported, which can be
+	 * ahead of the core's. Synchronous, so nothing comes between the answer
+	 * and the write. `CremaCore::accept_power_at`.
+	 */
+	acceptPower(token: string, nowMs: number, latestState: number | null): boolean;
+	/**
+	 * The one-way wake at the core's `nowMs` (`performance.now()`): a write
+	 * only to a DE1 still asleep, so it never stops a shot as Stop's Idle
+	 * would. An ask: it may wait for the link and goes out when
+	 * the core admits it. `CremaCore::headless_wake` (#828).
+	 */
+	headlessWake(nowMs: number, unattended: boolean): Promise<HeadlessAnswer>;
+	/** The one-way sleep: a write only to a DE1 still resting. `CremaCore::headless_sleep` (#828). */
+	headlessSleep(nowMs: number): Promise<HeadlessAnswer>;
+	/** The asker withdraws power intent `intent`: nothing of it goes out after. `CremaCore::cancel_power`. */
+	cancelPower(intent: number): Promise<void>;
 	/**
 	 * Cancel the maintenance cycle the core is following — a Descale /
 	 * Clean / AirPurge held for preheat on old DE1 firmware (< 1356 or
@@ -1109,6 +1226,12 @@ export interface CremaCore {
 		nowMs: number
 	): Promise<CoreOutput>;
 	/**
+	 * Name the DE1 a new link is to (`CremaCore::set_de1_link_id`): the
+	 * browser's id for it, empty when not known. Before the link is said to be
+	 * ready; the core forgets it when the link ends.
+	 */
+	setDe1LinkId(id: string): Promise<void>;
+	/**
 	 * Set the scheduled wake / sleep (`CremaCore::set_machine_schedule`) at
 	 * local wall-clock `localMs` ({@link localNowMs}). A Bengle gets its
 	 * firmware wake windows in the output.
@@ -1135,6 +1258,51 @@ export interface CremaCore {
 	 * a Bengle's wake-schedule push lands once all its writes did.
 	 */
 	onMmrWriteResult(data: Uint8Array, ok: boolean): Promise<CoreOutput>;
+	/**
+	 * Report one `De1ShotSettingsWhenIdle` write's outcome
+	 * (`CremaCore::shot_settings_write_result`, #847): `delivered` false when
+	 * its idle guard held it, so the core writes it again on the next idle
+	 * DE1.
+	 */
+	shotSettingsWriteResult(data: Uint8Array, delivered: boolean): Promise<CoreOutput>;
+	/**
+	 * Report a `De1ShotSettingsWhenIdle` write that failed or was skipped
+	 * (`CremaCore::shot_settings_write_unknown`, #1095): the DE1 may hold it.
+	 */
+	shotSettingsWriteUnknown(data: Uint8Array): Promise<CoreOutput>;
+	/**
+	 * The user typed a steam time (`CremaCore::set_steam_time`, #847): it wins
+	 * over a time set from milk weight.
+	 */
+	setSteamTime(seconds: number): Promise<CoreOutput>;
+	/** Steam from milk weight on or off (`CremaCore::set_steam_from_milk`, #847). */
+	setSteamFromMilk(enabled: boolean): Promise<CoreOutput>;
+	/** "Learn from my stops" on or off (`CremaCore::set_steam_learn_from_stops`, #848). */
+	setSteamLearnFromStops(enabled: boolean): Promise<void>;
+	/** The Steam card's "from milk weight" state now; changes arrive as `SteamFromMilk`. */
+	steamFromMilkView(): Promise<SteamMilkView>;
+	/** −5 s on the running steam (#848): a stop request, never a timer write. */
+	steamStopSooner(): Promise<CoreOutput>;
+	/** "Top up 5 s" (#848): the next steam runs 5 s. Does nothing unless offered. */
+	steamTopUp(): Promise<CoreOutput>;
+	/** The calibration sheet opened or closed (#848): 120 s on the DE1's timer while open. */
+	setSteamCalibrating(open: boolean): Promise<CoreOutput>;
+	/** Seconds `milkG` would steam with `point` saved, or null when it gives no time. */
+	steamCalibrationPreview(point: CalibrationPoint, milkG: number): Promise<number | null>;
+	/** What a recipe's Steam step (as stored) would steam for with no milk weighed yet (#856); null for another kind. */
+	steamStepPreview(stepJson: string): Promise<SteamStepTime | null>;
+	/** Every DE1's steam calibration and stops, saved on `SteamCalibrationChanged`. */
+	steamCalibrationJson(): Promise<string>;
+	/** Seed the steam calibration from its stored document (null: none). */
+	loadSteamCalibrationJson(json: string | null): Promise<CoreOutput>;
+	/** The connected DE1's steam calibration (empty before its serial is read). */
+	steamCalibrationPoints(): Promise<SteamCalibration>;
+	/** The connected DE1's calibrated flows, each with the time `milkG` steams for, and its recorded stops. */
+	steamCalibrationSummary(milkG: number | null): Promise<SteamCalibrationSummary>;
+	/** Add a point to the connected DE1's calibration. Throws the core's reason. */
+	addSteamCalibrationPoint(point: CalibrationPoint): Promise<CoreOutput>;
+	/** Remove the connected DE1's points made at `atMs`. */
+	removeSteamCalibrationPoint(atMs: number): Promise<CoreOutput>;
 	/** Tell the firmware whether the user is present (distinct from feature flags). */
 	setUserPresent(present: boolean): Promise<CoreOutput>;
 	/** Set the firmware feature-flag bitmask (distinct from user-present). */
@@ -1350,6 +1518,12 @@ async function createCore(): Promise<CremaCore> {
 				return wasm.NotificationSource.DoseScaleCommand;
 			case 'DoseScaleButton':
 				return wasm.NotificationSource.DoseScaleButton;
+			case 'De1BengleSample':
+				return wasm.NotificationSource.De1BengleSample;
+			case 'ThermometerNotify':
+				return wasm.NotificationSource.ThermometerNotify;
+			case 'ThermometerBattery':
+				return wasm.NotificationSource.ThermometerBattery;
 		}
 	};
 
@@ -1414,6 +1588,12 @@ async function createCore(): Promise<CremaCore> {
 		},
 		pick(requestJson) {
 			return bridge.pick_json(requestJson);
+		},
+		resolveBagSelection(inputJson) {
+			return bridge.resolve_bag_selection_json(inputJson);
+		},
+		recipeReadyView(requestJson) {
+			return bridge.recipe_ready_view_json(requestJson);
 		},
 		async brewSessionArm(recipeJson, startOnPour) {
 			return parseOutput(bridge.brew_session_arm(recipeJson, startOnPour));
@@ -1551,6 +1731,21 @@ async function createCore(): Promise<CremaCore> {
 		async setDoseFillEnabled(enabled) {
 			return parseOutput(bridge.set_dose_fill_enabled(enabled));
 		},
+		async setPickedRecipe(docJson) {
+			return parseOutput(bridge.set_picked_recipe(docJson ?? undefined, performance.now()));
+		},
+		async setContainers(containers) {
+			return parseOutput(bridge.set_containers(JSON.stringify(containers)));
+		},
+		async pickContainer(role, containerId) {
+			return parseOutput(bridge.pick_container(role, containerId ?? undefined));
+		},
+		activeVessel(role) {
+			return bridge.active_vessel(role) ?? null;
+		},
+		steadyWeightG(role) {
+			return bridge.steady_weight_g(role) ?? null;
+		},
 		doseFollow() {
 			return JSON.parse(bridge.dose_follow()) as DoseFollowView;
 		},
@@ -1568,6 +1763,28 @@ async function createCore(): Promise<CremaCore> {
 		},
 		setWallClock(nowMs, wallMs) {
 			bridge.set_wall_clock(BigInt(Math.max(0, Math.round(nowMs))), BigInt(Math.max(0, Math.round(wallMs))));
+		},
+		async connectThermometer(deviceId, serviceUuids) {
+			return bridge.connect_thermometer(deviceId, [...serviceUuids]);
+		},
+		async thermometerSubscribed(nowMs) {
+			bridge.thermometer_subscribed(nowMs);
+		},
+		async disconnectThermometer() {
+			return parseOutput(bridge.disconnect_thermometer());
+		},
+		async thermometerUuids() {
+			const raw = bridge.thermometer_uuids();
+			return raw === undefined ? undefined : (JSON.parse(raw) as ThermometerUuids);
+		},
+		async setMilkStopTarget(targetC) {
+			return parseOutput(bridge.set_milk_stop_target(targetC ?? undefined));
+		},
+		async milkLeadJson() {
+			return bridge.milk_lead_json();
+		},
+		async loadMilkLeadJson(json) {
+			bridge.load_milk_lead_json(json ?? undefined);
 		},
 		async connectGrinder(advertisedName, serviceUuids) {
 			return bridge.connect_grinder(advertisedName, [...serviceUuids]);
@@ -1594,6 +1811,28 @@ async function createCore(): Promise<CremaCore> {
 		},
 		async setGrinderFollowPaused(paused) {
 			return parseOutput(bridge.set_grinder_follow_paused(paused));
+		},
+		async setGrinderApplyEnabled(enabled) {
+			return parseOutput(bridge.set_grinder_apply_enabled(enabled));
+		},
+		async grinderApply(target) {
+			return parseOutput(bridge.grinder_apply(JSON.stringify(target), performance.now()));
+		},
+		setBrewRecipe(recipeId, grinderModel) {
+			bridge.set_brew_recipe(recipeId ?? undefined, grinderModel ?? undefined);
+		},
+		async grinderPickRecipe(pick) {
+			return parseOutput(bridge.grinder_pick_recipe(JSON.stringify(pick), performance.now()));
+		},
+		async grinderApplyUndo() {
+			return parseOutput(bridge.grinder_apply_undo(performance.now()));
+		},
+		async grinderWriteWithheld() {
+			return parseOutput(bridge.grinder_write_withheld());
+		},
+		grinderLiveSettings() {
+			const raw = bridge.grinder_live_settings();
+			return raw === undefined ? null : (JSON.parse(raw) as GrinderSyncSettings);
 		},
 		followedGrinderId() {
 			return bridge.followed_grinder_id() ?? null;
@@ -1920,6 +2159,21 @@ async function createCore(): Promise<CremaCore> {
 			}
 			return parseOutput(bridge.request_machine_state(req));
 		},
+		async requestWake() {
+			return JSON.parse(bridge.request_wake()) as HeadlessAnswer;
+		},
+		acceptPower(token, nowMs, latestState) {
+			return bridge.accept_power(token, nowMs, latestState ?? undefined);
+		},
+		async headlessWake(nowMs, unattended) {
+			return JSON.parse(bridge.headless_wake(nowMs, unattended)) as HeadlessAnswer;
+		},
+		async headlessSleep(nowMs) {
+			return JSON.parse(bridge.headless_sleep(nowMs)) as HeadlessAnswer;
+		},
+		async cancelPower(intent) {
+			bridge.cancel_power(intent);
+		},
 		async cancelMaintenance() {
 			return parseOutput(bridge.cancel_maintenance());
 		},
@@ -1936,6 +2190,9 @@ async function createCore(): Promise<CremaCore> {
 		async idleSleep(input, nowMs) {
 			return parseOutput(bridge.idle_sleep(JSON.stringify(input), nowMs));
 		},
+		async setDe1LinkId(id) {
+			bridge.set_de1_link_id(id);
+		},
 		async setMachineSchedule(schedule, localMs) {
 			return parseOutput(bridge.set_machine_schedule(JSON.stringify(schedule), localMs));
 		},
@@ -1944,6 +2201,58 @@ async function createCore(): Promise<CremaCore> {
 		},
 		async onMmrWriteResult(data, ok) {
 			return parseOutput(bridge.on_mmr_write_result(data, ok));
+		},
+		async shotSettingsWriteResult(data, delivered) {
+			return parseOutput(bridge.shot_settings_write_result(data, delivered));
+		},
+		async shotSettingsWriteUnknown(data) {
+			return parseOutput(bridge.shot_settings_write_unknown(data));
+		},
+		async setSteamTime(seconds) {
+			return parseOutput(bridge.set_steam_time(seconds));
+		},
+		async setSteamFromMilk(enabled) {
+			return parseOutput(bridge.set_steam_from_milk(enabled));
+		},
+		async setSteamLearnFromStops(enabled) {
+			bridge.set_steam_learn_from_stops(enabled);
+		},
+		async steamFromMilkView() {
+			return JSON.parse(bridge.steam_from_milk_view_json()) as SteamMilkView;
+		},
+		async steamStopSooner() {
+			return parseOutput(bridge.steam_stop_sooner());
+		},
+		async steamTopUp() {
+			return parseOutput(bridge.steam_top_up());
+		},
+		async setSteamCalibrating(open) {
+			return parseOutput(bridge.set_steam_calibrating(open));
+		},
+		async steamCalibrationPreview(point, milkG) {
+			return bridge.steam_calibration_preview(JSON.stringify(point), milkG) ?? null;
+		},
+		async steamStepPreview(stepJson) {
+			const time = bridge.steam_step_preview(stepJson);
+			return time ? (JSON.parse(time) as SteamStepTime) : null;
+		},
+		async steamCalibrationJson() {
+			return bridge.steam_calibration_json();
+		},
+		async loadSteamCalibrationJson(json) {
+			return parseOutput(bridge.load_steam_calibration_json(json));
+		},
+		async steamCalibrationPoints() {
+			return JSON.parse(bridge.steam_calibration_points_json()) as SteamCalibration;
+		},
+		async steamCalibrationSummary(milkG) {
+			return JSON.parse(bridge.steam_calibration_summary_json(milkG)) as SteamCalibrationSummary;
+		},
+		async addSteamCalibrationPoint(point) {
+			return parseOutput(bridge.add_steam_calibration_point(JSON.stringify(point)));
+		},
+		async removeSteamCalibrationPoint(atMs) {
+			return parseOutput(bridge.remove_steam_calibration_point(BigInt(atMs)));
 		},
 		async setUserPresent(present) {
 			return parseOutput(bridge.set_user_present(present));
@@ -2045,7 +2354,8 @@ export type {
 	GrinderUuids,
 	GrindSession
 } from './crema-core';
-export { FollowStatus, GrinderLinkDeadReason, GrinderState } from './crema-core';
+export { FollowStatus, GrinderLinkDeadReason, GrinderState, ThermometerLinkDeadReason } from './crema-core';
+export type { MilkProbeView, ThermometerUuids } from './crema-core';
 export type { GrinderFollowView } from './crema-core';
 export type { CupChanges, ProfileSyncStatus } from './crema-core';
 export type {

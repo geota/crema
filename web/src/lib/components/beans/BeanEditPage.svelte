@@ -56,6 +56,9 @@
 		setBeanFrozen,
 		type Bean,
 		type Roaster, activateBean, selectGrinder } from '#lib/bean/index.js';
+	import { bagsOf } from '#lib/bean/store.svelte.js';
+	import { getHistoryStore } from '#lib/history/index.js';
+	import { BAG_NOT_SET, setBags } from '#lib/history/history-bags.js';
 	import BeanImage from './BeanImage.svelte';
 	import BeanDeleteSplit from './BeanDeleteSplit.svelte';
 	import BagGrindsEditor from './BagGrindsEditor.svelte';
@@ -216,8 +219,8 @@
 	let remainingTouched = $state(false);
 	/**
 	 * Remaining as shown and saved, by the core's rule (`edited_remaining`):
-	 * a new bag, or one with no size before, starts full at its size; a bag
-	 * that had a size keeps what it has left, so a resize never refills one
+	 * a new bag, or one given its first size, starts full at that size; any
+	 * other bag keeps what it has left, so a resize never refills one
 	 * that ran out (GEN2: nor resets a half-used one). Save leaves it to the
 	 * stored bag's (its debits) unless it changed here.
 	 */
@@ -461,10 +464,13 @@
 		else if (!activeDraft && activeNow) library.setActiveBean(null);
 	}
 
+	/** A Save waits for the history to take a weight. */
+	let saving = false;
+
 	async function save(): Promise<void> {
 		// A photo still being stored: saving now would drop it and orphan its
 		// blob (REVIEW-497 follow-up 3). Save is off until it lands.
-		if (photoUploading) return;
+		if (photoUploading || saving) return;
 		attempted = true;
 		urlTouched = true;
 		await tick();
@@ -538,17 +544,46 @@
 				name: draftRecord.name === base.name ? base.name : draftRecord.name.trim()
 			});
 			let merged: Bean;
+			// Both onto the bag as it is when they run: a weight is set in the
+			// history first, which takes a moment, and a shot may land in it.
+			const weighed = () => {
+				const now = library.getBean(base.id);
+				if (!now) throw new Error(GONE_MESSAGE);
+				return bagsOf([mergeBeanEdit(base, edited(draftRecord.roasterId), now)]);
+			};
+			const write = (setWeight: boolean): void => {
+				const now = library.getBean(base.id);
+				if (!now) throw new Error(GONE_MESSAGE);
+				if (roasterTouched) merged = mergeBeanEdit(base, edited(roasterForSave()?.id ?? null), now);
+				else merged = mergeBeanEdit(base, edited(draftRecord.roasterId), now);
+				if (!sameRecord(merged, now)) library.saveEditedBean(merged, setWeight);
+			};
+			saving = true;
 			try {
 				// The merge first, with the roaster as it was: a typed or picked
 				// roaster is created only once the bag can be saved (REVIEW-497
 				// follow-up 2), then merged in.
 				merged = mergeBeanEdit(base, edited(draftRecord.roasterId), stored);
-				if (roasterTouched) merged = mergeBeanEdit(base, edited(roasterForSave()?.id ?? null), stored);
+				// Remaining and the size are set only when the person changed one here.
+				if (remainingTouched || draftRecord.bagSize !== base.bagSize) {
+					const set = await setBags(library, weighed, () => write(true), getHistoryStore());
+					if (set === 'waiting') {
+						// Nothing is saved, and the page stays open: a moment later all of it is.
+						toast.error(BAG_NOT_SET.waiting);
+						return;
+					}
+					if (set !== 'set') {
+						// The rest of the bag is saved.
+						write(false);
+						toast.error(BAG_NOT_SET[set]);
+					}
+				} else write(false);
 			} catch (e) {
 				toast.error(`Could not save the bag: ${e instanceof Error ? e.message : String(e)}`);
 				return;
+			} finally {
+				saving = false;
 			}
-			if (!sameRecord(merged, stored)) library.saveEditedBean(merged);
 			saveStaged(merged);
 			saved = true;
 			// The photos this Save replaced or removed, and those picked and dropped.

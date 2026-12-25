@@ -2,6 +2,9 @@ package coffee.crema.machine
 
 import coffee.crema.core.HotWaterDose
 import coffee.crema.core.MachineRequest
+import coffee.crema.core.RelayRecipeStepAction
+import coffee.crema.core.RelaySteamStepSet
+import coffee.crema.core.ScaleRole
 import coffee.crema.profiles.ProfileBounds
 
 /**
@@ -61,12 +64,11 @@ sealed interface MachineCommand {
         override val request get() = MachineRequest.IDLE
     }
 
-    /** Wake a sleeping machine. The same DE1 request as [Stop], so a mirror
-     *  sends it only while its view shows the machine asleep. */
-    data object Wake : StateRequest {
-        override val request get() = MachineRequest.IDLE
+    /** Wake a sleeping machine, one way: the device holding it writes it only
+     *  while the DE1 still sleeps, never as [Stop]'s Idle (#1301). */
+    data object Wake : Control {
         override fun senderRefusal(machineState: String?): String? =
-            if (machineState in ASLEEP) null else "The machine isn’t asleep"
+            if (machineState in ASLEEP) null else NOT_ASLEEP
     }
 
     data object Sleep : StateRequest {
@@ -107,6 +109,37 @@ sealed interface MachineCommand {
     /** Tare the dose scale (#667): the core's `tare_dose_scale`, from this
      *  device or relayed from a remote, the same writes either way. */
     data object TareDoseScale : Control
+
+    /**
+     * A remote's pick of the container on one of the hub's scales, null for
+     * none (#677). The hub's core decides (`hub_pick_container`); nothing is
+     * sent to the scale. This device's own pick is its core's `pick_container`.
+     */
+    data class PickContainer(val role: ScaleRole, val containerId: String?) : Control
+
+    /**
+     * Pick one of the hub's recipes by its id (recipes-unified §7.1): the hub
+     * arms it through the core's pick gate. Like [QuickSave], a remote shows
+     * nothing until the hub's snapshot arrives. A pick never starts the
+     * machine or a step.
+     */
+    data class SetActiveRecipe(val id: String) : Control
+
+    /**
+     * A remote's tap on the hub's recipe run (recipes-unified §7.1): what it
+     * asks of [step] of [run], the ones it showed, at [tappedMs] on the hub's
+     * clock. The hub's core decodes and applies the frame as it came
+     * (`hub_apply_relay_command`), and refuses one on a step since left or
+     * one the link held back.
+     */
+    data class RecipeStep(val run: String, val step: String, val action: RelayRecipeStepAction, val tappedMs: ULong) : Control
+
+    /** End the hub's recipe run, from the [step] shown: as [RecipeStep]. */
+    data class EndRecipe(val run: String, val step: String, val tappedMs: ULong) : Control
+
+    /** Set Steam step [step] of the hub's run for this cup, null for the
+     *  recipe's own (#1207): as [RecipeStep]. Never the hub's own steam time. */
+    data class SetSteamStep(val run: String, val step: String, val set: RelaySteamStepSet?, val tappedMs: ULong) : Control
 
     /** Select the active profile. A primary refuses an id its library lacks. */
     data class SetActiveProfile(val id: String) : Config
@@ -156,9 +189,11 @@ sealed interface MachineCommand {
      * its owner ([coffee.crema.ui.quickSavePlan]). A remote sends it rather
      * than writing its own library, which the hub never reads, and shows
      * nothing until the hub's snapshot and message arrive. [copyName] names a
-     * copy (a built-in's, or "Save as new…" when [asNew]).
+     * copy (a built-in's, or "Save as new…" when [asNew]). With a recipe armed
+     * the cup goes to it, unless [toProfile] ("Save to profile instead…", and
+     * always with a [copyName]).
      */
-    data class QuickSave(val copyName: String?, val asNew: Boolean) : Control
+    data class QuickSave(val copyName: String?, val asNew: Boolean, val toProfile: Boolean = copyName != null) : Control
 
     /** The debug panel's raw Espresso request: skips the start sequence, so it
      *  never leaves the device holding the machine. */

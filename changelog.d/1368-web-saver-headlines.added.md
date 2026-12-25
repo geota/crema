@@ -1,0 +1,2 @@
+- **Headlines on the screensaver** — Wikipedia's "In the news" and up to 5 RSS, Atom or JSON feeds you add, 1 to 3 at a time, each with its source. Off by default, in Settings › Display › Screensaver. Your browser reads each feed directly, over https only, and keeps its titles only. Many sites don't let a browser read their feed; those may work in the Android app (#1368). Web.
+- **Screensaver headlines in backups** — your feeds and their switches are in backups, and a backup from Android restores them on the web and the other way round (#1368). Android and Web.

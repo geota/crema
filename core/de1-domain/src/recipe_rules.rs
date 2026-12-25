@@ -27,6 +27,7 @@ use crate::recipe::{
     HandWaterTarget, ManualKind, ManualStep, RecipeDoc, RecipeStep, StepGroup, StepKind,
     StepKindName, WaterAmountKind,
 };
+use crate::recipe_view::recipe_weighs_on;
 use crate::yield_target::YieldTarget;
 
 /// The most steps the editor adds (§2.11). Migration and import never
@@ -223,7 +224,8 @@ pub enum CupDoseFrom {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ResolveCup {
-    /// This cup's dose, grams; `None` = the recipe's.
+    /// This cup's dose, grams; `None` = the recipe's. In a recipe with a hand
+    /// brew it is the brew's, never a Shot step's.
     pub dose_g: Option<f32>,
     /// Where [`Self::dose_g`] came from; ignored without one.
     pub dose_from: CupDoseFrom,
@@ -231,6 +233,12 @@ pub struct ResolveCup {
     pub scales: Option<Vec<DeviceRole>>,
     /// Grams out of each Shot step already poured this cup, by step id.
     pub poured: BTreeMap<String, f32>,
+    /// Grams out the DE1 was told to stop each Shot step at, by step id: kept
+    /// from its shot, so nothing that changes later moves it. 0 = that shot
+    /// had no target. It stands in for the step's own numbers; a step with
+    /// none here resolves from those.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub shot_targets: BTreeMap<String, f32>,
 }
 
 /// The hand brew for this cup.
@@ -265,11 +273,13 @@ pub struct ResolvedTarget {
     pub stored_g: f32,
     /// Whether it follows this cup's dose (ratio mode, a Bloom or Pour total).
     pub scaled: bool,
-    /// The scale's role, as the step names it.
+    /// The scale's role, as the step names it. Every target of a recipe that
+    /// weighs on the dose scale ([`recipe_weighs_on`]) is on the dose scale.
     pub on: DeviceRole,
     /// The scale it is weighed on now: its role, else the cup scale; `None`
     /// = no scale, so the step waits for a tap. Its role when the scales
-    /// aren't known.
+    /// aren't known, or when the recipe weighs on the dose scale: such a run
+    /// waits for that scale and never takes the other one instead.
     pub weighed_on: Option<DeviceRole>,
 }
 
@@ -286,7 +296,8 @@ pub struct ResolvedStep {
     /// A Water step's grams: as stored, or × the shot as poured (else its
     /// target), rounded to the gram; `None` when × the shot has no shot.
     pub water_g: Option<f32>,
-    /// A Shot step's target grams out: its grams target, else its ratio ×
+    /// A Shot step's target grams out: what the DE1 is told
+    /// ([`ResolveCup::shot_targets`]), else its grams target, else its ratio ×
     /// its dose (or this cup's); `None` = the profile's. Its measured yield
     /// instead feeds subsequent × shot Water steps.
     pub shot_out_g: Option<f32>,
@@ -354,6 +365,7 @@ pub fn resolve_steps(doc: &RecipeDoc, cup: &ResolveCup) -> ResolvedRecipe {
     let ratio_mode = brew.as_ref().is_some_and(|b| b.ratio.is_some());
     let factor = brew.as_ref().map_or(1.0, |b| b.factor);
     let scales = cup.scales.as_deref();
+    let on_dose = recipe_weighs_on(doc) == DeviceRole::DoseScale;
     let mut last_shot_out: Option<Option<f32>> = None;
     let mut steps = Vec::with_capacity(doc.steps.len());
     for step in &doc.steps {
@@ -363,11 +375,20 @@ pub fn resolve_steps(doc: &RecipeDoc, cup: &ResolveCup) -> ResolvedRecipe {
         let mut duration_s = None;
         match &step.kind {
             StepKind::Shot(s) => {
-                let dose = finite_pos(s.dose_g).or_else(|| finite_pos(cup.dose_g));
-                shot_out_g = match s.yield_target.as_ref().map(|y| y.target) {
-                    Some(YieldTarget::Grams(g)) => finite_pos(Some(g)),
-                    Some(YieldTarget::Ratio(r)) => dose.map(|d| d * r).filter(|g| g.is_finite()),
-                    None => None,
+                // A hand brew's dose is the brew's alone: a shot beside it
+                // runs its own, or its profile's.
+                let cup_dose = finite_pos(cup.dose_g).filter(|_| doc.brew.is_none());
+                let dose = finite_pos(s.dose_g).or(cup_dose);
+                shot_out_g = match (
+                    cup.shot_targets.get(&step.id),
+                    s.yield_target.as_ref().map(|y| y.target),
+                ) {
+                    (Some(g), _) => finite_pos(Some(*g)),
+                    (None, Some(YieldTarget::Grams(g))) => finite_pos(Some(g)),
+                    (None, Some(YieldTarget::Ratio(r))) => {
+                        dose.map(|d| d * r).filter(|g| g.is_finite())
+                    }
+                    (None, None) => None,
                 };
                 last_shot_out = Some(finite_pos(cup.poured.get(&step.id).copied()).or(shot_out_g));
             }
@@ -394,8 +415,12 @@ pub fn resolve_steps(doc: &RecipeDoc, cup: &ResolveCup) -> ResolvedRecipe {
                         g,
                         stored_g: t.g,
                         scaled,
-                        on: t.on,
-                        weighed_on: weighed_on(t.on, scales),
+                        on: if on_dose { DeviceRole::DoseScale } else { t.on },
+                        weighed_on: if on_dose {
+                            Some(DeviceRole::DoseScale)
+                        } else {
+                            weighed_on(t.on, scales)
+                        },
                     }
                 });
             }
@@ -467,6 +492,63 @@ mod tests {
             json!({"id": "s_1", "kind": kind, "target": target, "durationS": duration, "advance": advance}),
             "s_x",
         )
+    }
+
+    /// The cup's dose is the hand brew's, wherever the brew stands: a Shot
+    /// step beside it runs its own dose, else what its profile gives.
+    #[test]
+    fn a_hand_brews_dose_is_never_a_shots() {
+        let shot = |dose: Option<f32>| {
+            json!({"id": "s_shot0001", "kind": "shot", "doseG": dose,
+                   "profile": {"type": "profile", "id": "profile:a", "name": "a"},
+                   "yieldTarget": {"mode": "ratio", "value": 2}})
+        };
+        let water = json!({"id": "s_water001", "kind": "water",
+                           "amount": {"mode": "timesShot", "value": 2}});
+        let pour = json!({"id": "s_pour0001", "kind": "pour", "advance": "manual",
+                          "target": {"mode": "total", "g": 400, "on": "cupScale"}});
+        let brew = json!({"method": "pourover", "doseG": 25,
+                          "water": {"mode": "ratio", "value": 16}});
+        let resolve = |brew: Option<&serde_json::Value>, steps, known: Option<f32>| {
+            let mut doc = json!({"v": 1, "id": "recipe:t", "name": "Test",
+                                 "createdAt": 1, "updatedAt": 1, "steps": steps});
+            if let Some(b) = brew {
+                doc["brew"] = b.clone();
+            }
+            let cup = ResolveCup {
+                dose_g: Some(28.0),
+                dose_from: CupDoseFrom::Scale,
+                shot_targets: known
+                    .map(|g| ("s_shot0001".to_owned(), g))
+                    .into_iter()
+                    .collect(),
+                ..ResolveCup::default()
+            };
+            let r = resolve_steps(&RecipeDoc::from_value(doc).unwrap(), &cup);
+            let at = |id: &str| r.steps.iter().find(|s| s.id == id).unwrap().clone();
+            (at("s_shot0001").shot_out_g, at("s_water001").water_g)
+        };
+        for steps in [
+            json!([pour, shot(None), water]),
+            json!([shot(None), water, pour]),
+        ] {
+            assert_eq!(resolve(Some(&brew), steps.clone(), None), (None, None));
+            let known = (Some(36.0), Some(72.0));
+            assert_eq!(resolve(Some(&brew), steps, Some(36.0)), known);
+        }
+        let own = json!([pour, shot(Some(17.0)), water]);
+        assert_eq!(
+            resolve(Some(&brew), own, Some(36.0)),
+            (Some(36.0), Some(72.0)),
+            "what the DE1 is told, not the step's own numbers"
+        );
+        let own = json!([pour, shot(Some(17.0)), water]);
+        assert_eq!(resolve(Some(&brew), own, None), (Some(34.0), Some(68.0)));
+        let own = json!([pour, shot(Some(17.0)), water]);
+        assert_eq!(resolve(Some(&brew), own, Some(0.0)), (None, None));
+        // With no hand brew the cup's dose is the shot's.
+        let alone = json!([shot(None), water]);
+        assert_eq!(resolve(None, alone, None), (Some(56.0), Some(112.0)));
     }
 
     #[test]

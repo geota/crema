@@ -60,6 +60,7 @@ import coffee.crema.ui.screens.cleanRow
 import coffee.crema.ui.screens.screenRow
 import coffee.crema.ui.screens.burrRows
 import coffee.crema.ui.liveGrinders
+import coffee.crema.ui.screens.HOME_AUTOMATION
 import coffee.crema.ui.screens.SettingsConfirmDialogs
 import coffee.crema.ui.screens.cpuBoardLabel
 import coffee.crema.ui.screens.rememberSettingsConfirmState
@@ -153,13 +154,16 @@ fun PhoneSettingsScreen(
         "machine" to "Machine", "peripherals" to "Peripherals", "notifications" to "Notifications", "brew" to "Brew defaults",
         "water" to "Water & maintenance", "display" to "Display & units", "sharing" to "Sharing",
         "calibration" to "Calibration", "advanced" to "Advanced", "about" to "About",
+        HOME_AUTOMATION to "Home automation",
     )
 
     val current = section
     if (current != null) {
-        BackHandler { section = null }
+        // Home automation is a page under Sharing.
+        val up = { section = if (current == HOME_AUTOMATION) "sharing" else null }
+        BackHandler { up() }
         Scaffold(
-            topBar = { CremaPhoneBackBar(title = sectionTitle[current] ?: "Settings", onBack = { section = null }) },
+            topBar = { CremaPhoneBackBar(title = sectionTitle[current] ?: "Settings", onBack = up) },
             containerColor = MaterialTheme.colorScheme.background,
         ) { inner ->
             Column(
@@ -202,7 +206,18 @@ fun PhoneSettingsScreen(
                             volumeUnit = ui.volumeUnit,
                             waterLevelUnit = ui.waterLevelUnit,
                         )
-                        "sharing" -> SharingSection(vm, ui.let { it }, confirm.launchSave, confirm.launchSaveFile, confirm.launchRestore, confirm.launchDe1appImport, onResync = { confirm.pendingResync = true })
+                        "sharing" -> SharingSection(vm, ui.let { it }, confirm.launchSave, confirm.launchSaveFile, confirm.launchRestore, confirm.launchDe1appImport, onResync = { confirm.pendingResync = true }, onHomeAutomation = { section = HOME_AUTOMATION })
+                        HOME_AUTOMATION -> {
+                            Text(
+                                coffee.crema.ui.components.HOME_AUTOMATION_SUB,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                            )
+                            coffee.crema.ui.components.HomeAutomationPage(vm, ui) { title, content ->
+                                coffee.crema.ui.phone.components.SettingsGroup(title) { content() }
+                            }
+                        }
                         "calibration" -> CalibrationSection(
                             vm, ui.let { it }, connected,
                             onApplyFlow = { confirm.pendingFlowMultiplier = it },
@@ -619,6 +634,7 @@ private fun BrewDefaultsSection(vm: MainViewModel, ui: coffee.crema.ui.MainUiSta
         CremaSettingsRow("Two-tap steam stop", "First stop tap ends steaming without the wand's auto-purge; tap again to purge. Written to the machine.", gate = ui.gate(Setting.STEAM_TWO_TAP)) { CremaSwitch(ui.steamTwoTap, vm::setSteamTwoTap) }
         CremaSettingsRow("Steam eco", steamEcoSub(ui.tempUnit), last = true, gate = ui.gate(Setting.STEAM_ECO)) { CremaSwitch(ui.steamEco, vm::setSteamEco) }
     }
+    SettingsGroup("Steam from milk weight") { coffee.crema.ui.screens.SteamFromMilkSettings(ui, vm, wide = false) }
 }
 
 @Composable
@@ -864,7 +880,7 @@ private fun DisplaySection(
     SettingsGroup("Screensaver") {
         DisplayIdleRows(screensaverAfterMin, vm::setScreensaverAfterMin, keepScreenAwake, vm::setKeepScreenAwake, CremaStepperStyle.BareCompact)
         coffee.crema.ui.components.SaverSettingsRows(vm.saver, CremaStepperStyle.BareCompact)
-        CremaSettingsRow("Wake machine with screensaver", WAKE_WITH_SAVER_HINT) { CremaSwitch(wakeMachineWithSaver, vm::setWakeMachineWithSaver) }
+        CremaSettingsRow(coffee.crema.ui.CoreCopy.wakeMachineWithSaver.title, coffee.crema.ui.CoreCopy.wakeMachineWithSaver.sub) { CremaSwitch(wakeMachineWithSaver, vm::setWakeMachineWithSaver) }
         CremaSettingsRow("Keep screen on during brewing", "Holds the display awake while a shot, steam, hot water or a flush runs.", last = true) { CremaSwitch(keepScreenOnBrew, vm::setKeepScreenOnBrew) }
     }
     SettingsGroup("Guided brew cues") {
@@ -929,6 +945,7 @@ private fun SharingSection(
     launchRestore: (MainViewModel.RestoreMode) -> Unit,
     launchDe1appImport: () -> Unit,
     onResync: () -> Unit,
+    onHomeAutomation: () -> Unit,
 ) {
     val vz = ui.visualizer
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -1177,6 +1194,11 @@ private fun SharingSection(
             CremaButton(onClick = { exportScope.launch { launchSave("crema-history.crema.jsonl", vm.shotsJson(null)) } }, variant = CremaButtonVariant.Outlined, icon = "download-simple", label = "Export")
         }
     }
+    SettingsGroup("Other integrations") {
+        CremaSettingsRow("Home automation", "Publish the DE1 to your MQTT broker: Home Assistant, openHAB, Node-RED.", last = true) {
+            CremaButton(onClick = onHomeAutomation, variant = CremaButtonVariant.Outlined, label = "Open")
+        }
+    }
 }
 
 @Composable
@@ -1337,16 +1359,16 @@ private fun AdvancedSection(
         // connect through it. Becoming a remote is "Connect through" in the
         // Devices sheet.
         HubModeRow(ui, device = "phone", onHubMode = vm::setHubMode)
-        if (ui.proxyRole == "primary") {
+        if (ui.multiDevice.proxyRole == "primary") {
             CremaSettingsRow("Replay capture as DE1", "Emulator only: replay the newest recorded shot as a fake DE1 instead of live Bluetooth. Restart to apply.") {
-                CremaSwitch(ui.replayPrimary, vm::setReplayPrimary)
+                CremaSwitch(ui.multiDevice.replayPrimary, vm::setReplayPrimary)
             }
         }
         // The manual hub address, in every role: it feeds the Devices sheet's
         // manual row on an emulator or a network without NSD.
         CremaSettingsRow("Hub host", "An IP, or 10.0.2.2 for an adb-forwarded emulator.") {
             CremaTextField(
-                value = ui.proxyPrimaryHost,
+                value = ui.multiDevice.proxyPrimaryHost,
                 onValueChange = vm::setProxyPrimaryHost,
                 placeholder = "10.0.2.2",
                 singleLine = true,
@@ -1355,7 +1377,7 @@ private fun AdvancedSection(
         }
         CremaSettingsRow("Hub port", "The relay port — see the hub's log line.", last = true) {
             CremaTextField(
-                value = if (ui.proxyPrimaryPort > 0) ui.proxyPrimaryPort.toString() else "",
+                value = if (ui.multiDevice.proxyPrimaryPort > 0) ui.multiDevice.proxyPrimaryPort.toString() else "",
                 onValueChange = { vm.setProxyPrimaryPort(it.filter(Char::isDigit).take(5).toIntOrNull() ?: 0) },
                 placeholder = "8080",
                 singleLine = true,
@@ -1445,8 +1467,14 @@ private fun AboutSection(vm: MainViewModel, ui: coffee.crema.ui.MainUiState) {
         CremaSettingsRow("Decent Espresso", "The folks who make the DE1.") {
             CremaButton(onClick = { openLink("https://decentespresso.com") }, variant = CremaButtonVariant.Outlined, icon = "arrow-square-out", label = "Visit")
         }
-        CremaSettingsRow("Visualizer", "Optional cloud sync for shots and beans.", last = true) {
+        CremaSettingsRow("Visualizer", "Optional cloud sync for shots and beans.") {
             CremaButton(onClick = { openLink("https://visualizer.coffee") }, variant = CremaButtonVariant.Outlined, icon = "arrow-square-out", label = "Visit")
+        }
+        CremaSettingsRow("Open-Meteo", "Weather on the screensaver. Data under CC BY 4.0.") {
+            CremaButton(onClick = { openLink("https://open-meteo.com") }, variant = CremaButtonVariant.Outlined, icon = "arrow-square-out", label = "Visit")
+        }
+        CremaSettingsRow("Wikipedia", "Headlines on the screensaver, shortened. Text under CC BY-SA 4.0.", last = true) {
+            CremaButton(onClick = { openLink("https://en.wikipedia.org/wiki/Portal:Current_events") }, variant = CremaButtonVariant.Outlined, icon = "arrow-square-out", label = "Visit")
         }
     }
     SettingsGroup("Open source libraries") {

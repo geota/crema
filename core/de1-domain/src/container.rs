@@ -403,6 +403,14 @@ pub fn coerce_container(value: &serde_json::Value) -> Option<Container> {
     })
 }
 
+/// [`coerce_container`] over JSON: a stored row in, the [`Container`] out,
+/// or `None` when it can't be one (or doesn't parse).
+#[must_use]
+pub fn coerce_container_json(raw_json: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(raw_json).ok()?;
+    serde_json::to_string(&coerce_container(&value)?).ok()
+}
+
 /// A new container from `draft`, or the sheet's reason it can't be saved.
 ///
 /// # Errors

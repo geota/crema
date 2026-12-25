@@ -56,7 +56,7 @@
 
 use serde::de::DeserializeOwned;
 use serde::ser::SerializeMap;
-use serde::{Deserialize, Serialize, Serializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use typeshare::typeshare;
@@ -446,6 +446,39 @@ impl MilkKind {
         }
     }
 
+    /// The milks a Steam step offers; the first is the default.
+    pub(crate) const OFFERED: [Self; 6] = [
+        Self::Dairy,
+        Self::DairyLowFat,
+        Self::Oat,
+        Self::Soy,
+        Self::Almond,
+        Self::Coconut,
+    ];
+
+    /// Its name as both shells show it: an unknown one as it is stored.
+    pub(crate) fn name(&self) -> &str {
+        match self {
+            Self::Dairy => "Dairy",
+            Self::DairyLowFat => "Low-fat",
+            Self::Oat => "Oat",
+            Self::Soy => "Soy",
+            Self::Almond => "Almond",
+            Self::Coconut => "Coconut",
+            Self::Other(s) => s,
+        }
+    }
+
+    /// The finish this milk is steamed to when the step names none, °C
+    /// (`milk/02-design.md` decision 6): plant milks 55, the rest 60.
+    #[must_use]
+    pub fn default_finish_c(&self) -> f32 {
+        match self {
+            Self::Oat | Self::Soy | Self::Almond | Self::Coconut => 55.0,
+            Self::Dairy | Self::DairyLowFat | Self::Other(_) => crate::steam_calc::DEFAULT_FINISH_C,
+        }
+    }
+
     pub(crate) fn from_wire(s: String) -> Self {
         match s.as_str() {
             "dairy" => Self::Dairy,
@@ -462,6 +495,12 @@ impl MilkKind {
 impl Serialize for MilkKind {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         s.serialize_str(self.wire())
+    }
+}
+
+impl<'de> Deserialize<'de> for MilkKind {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        String::deserialize(d).map(Self::from_wire)
     }
 }
 
@@ -855,6 +894,20 @@ pub struct SteamStep {
 }
 
 impl SteamStep {
+    /// The finish the milk is steamed to, °C: the step's, else its milk's.
+    #[must_use]
+    pub fn finish_or_default_c(&self) -> f32 {
+        self.finish_c.unwrap_or(self.milk_finish_c())
+    }
+
+    /// Its milk's own finish, °C.
+    pub(crate) fn milk_finish_c(&self) -> f32 {
+        self.milk
+            .as_ref()
+            .unwrap_or(&MilkKind::Dairy)
+            .default_finish_c()
+    }
+
     const KEYS: &[&str] = &[
         "milkG",
         "steamS",
@@ -1169,6 +1222,26 @@ impl RecipeStep {
             Ok(step) => step,
             Err(_) => Self::unknown(v, fallback_id),
         }
+    }
+
+    /// Whether this is a step from a newer Crema: one kept whole because it
+    /// has a kind, or requires something, this build doesn't know. A step of
+    /// a known kind that just won't decode is not.
+    pub(crate) fn is_newer(&self) -> bool {
+        let StepKind::Unknown(v) = &self.kind else {
+            return false;
+        };
+        let Some(kind) = v.get("kind").and_then(Value::as_str) else {
+            return false;
+        };
+        StepKindName::from_wire(kind).is_none()
+            || v.get("requires")
+                .and_then(Value::as_array)
+                .is_some_and(|tags| {
+                    tags.iter()
+                        .filter_map(Value::as_str)
+                        .any(|t| !KNOWN_STEP_TAGS.contains(&t))
+                })
     }
 
     fn unknown(v: Value, fallback_id: &str) -> Self {
@@ -1718,6 +1791,12 @@ pub struct RecipeDoc {
     pub steps: Vec<RecipeStep>,
     pub brew: Option<HandBrew>,
     pub usually: Usually,
+    /// The scale the recipe's hand steps weigh on (DECISIONS X48): the cup
+    /// scale, or the dose scale. Only written when it is the dose scale, so
+    /// a recipe without the key reads as the cup scale. A recipe with a
+    /// machine step keeps the cup scale whatever this says: ask
+    /// [`crate::recipe_weighs_on`].
+    pub weigh_on: DeviceRole,
     pub grinder_settings: Vec<GrinderSettingsFor>,
     /// `None` = drawn from the steps or the method's brewer.
     pub icon: Option<RecipeIcon>,
@@ -1737,6 +1816,11 @@ pub struct RecipeDoc {
     pub extra: Map<String, Value>,
 }
 
+/// Whether a role is a scale a recipe can weigh on.
+pub(crate) fn is_scale(role: DeviceRole) -> bool {
+    matches!(role, DeviceRole::CupScale | DeviceRole::DoseScale)
+}
+
 impl RecipeDoc {
     /// Every key the document writes itself.
     pub const KEYS: &[&str] = &[
@@ -1747,6 +1831,7 @@ impl RecipeDoc {
         "steps",
         "brew",
         "usually",
+        "weighOn",
         "grinderSettings",
         "icon",
         "pinRank",
@@ -1810,6 +1895,10 @@ impl RecipeDoc {
                 .collect::<Decoded<_>>()?,
             Some(_) => return Err(DecodeError::new("grinderSettings: not a list")),
         };
+        let weigh_on = o.opt_parse::<DeviceRole>("weighOn")?.unwrap_or_default();
+        if !is_scale(weigh_on) {
+            return Err(DecodeError::new("weighOn: not a scale"));
+        }
         let brew = o.take("brew").map(HandBrew::from_value).transpose()?;
         if brew.as_ref().is_some_and(|b| {
             matches!(b.water.target, HandWaterTarget::VolumeMl(_))
@@ -1831,6 +1920,7 @@ impl RecipeDoc {
                 .map(Usually::from_value)
                 .transpose()?
                 .unwrap_or_default(),
+            weigh_on,
             grinder_settings,
             icon: o.take("icon").map(RecipeIcon::from_value),
             pin_rank: o.opt_u32("pinRank")?,
@@ -1858,6 +1948,9 @@ impl Serialize for RecipeDoc {
         m.serialize_entry("steps", &self.steps)?;
         m.serialize_entry("brew", &self.brew)?;
         m.serialize_entry("usually", &self.usually)?;
+        if self.weigh_on != DeviceRole::CupScale {
+            m.serialize_entry("weighOn", &self.weigh_on)?;
+        }
         m.serialize_entry("grinderSettings", &self.grinder_settings)?;
         m.serialize_entry("icon", &self.icon)?;
         m.serialize_entry("pinRank", &self.pin_rank)?;

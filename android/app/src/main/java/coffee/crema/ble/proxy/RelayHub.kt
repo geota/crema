@@ -2,6 +2,7 @@ package coffee.crema.ble.proxy
 
 import android.util.Log
 import coffee.crema.ble.BleTransport
+import coffee.crema.ble.De1Uuids
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
@@ -82,6 +83,9 @@ class RelayHub(
      * primary's heap. Tests that need a tiny or unlimited outbox pass one.
      */
     private val clientCapacity: Int = DEFAULT_CLIENT_CAPACITY,
+    /** This hub's clock, the one its notifications are stamped with: in each
+     *  Welcome, so a remote knows it before the DE1 sends anything. */
+    private val uptimeMs: () -> Long = { android.os.SystemClock.elapsedRealtime() },
     /**
      * Dispatch a relayed user-intent [Frame.Control] from a secondary to the
      * primary's command router (the machine command seam in production):
@@ -144,6 +148,9 @@ class RelayHub(
         src: String? = null,
     ) {
         if (!isRelayedService(service) || !isRelayedDevice(address)) return
+        // A remote's core ignores the Bengle's own sample and shows the hub's
+        // [Frame.MilkProbe] instead (#853).
+        if (char == De1Uuids.BENGLE_SAMPLE) return
         val frame = Frame.Notify(address, service.toString(), char.toString(), Hex.encode(data), atMs, src)
         val key = cacheKey(address, char)
         val seq = seqGen.incrementAndGet()
@@ -218,6 +225,23 @@ class RelayHub(
     fun pushDoseFollow(json: String) {
         if (json.isEmpty()) return
         val frame = Frame.DoseFollow(json)
+        for (c in clients) if (c.approved) deliver(c, frame)
+    }
+
+    /** Push [json], the hub's milk probe on its own (a `MilkProbeUpdate`), to
+     *  every admitted secondary: a warming jug without the rest of the
+     *  snapshot (#853). */
+    fun pushMilkProbe(json: String) {
+        if (json.isEmpty()) return
+        val frame = Frame.MilkProbe(json)
+        for (c in clients) if (c.approved) deliver(c, frame)
+    }
+
+    /** Push [json], the containers on the hub's scales on their own (a
+     *  `VesselsUpdate`), to every admitted secondary (#677). */
+    fun pushVessels(json: String) {
+        if (json.isEmpty()) return
+        val frame = Frame.Vessels(json)
         for (c in clients) if (c.approved) deliver(c, frame)
     }
 
@@ -297,7 +321,7 @@ class RelayHub(
             runCatching { link.revoke() }
             return@coroutineScope
         }
-        deliver(session, Frame.Welcome(primaryName, AUTHORITY_PRIMARY, rosterNow(), if (peer.canControl) SCOPE_CONTROL else SCOPE_MIRROR))
+        deliver(session, Frame.Welcome(primaryName, AUTHORITY_PRIMARY, rosterNow(), if (peer.canControl) SCOPE_CONTROL else SCOPE_MIRROR, t = uptimeMs()))
         onClientsChanged() // the hub's Remotes list shows it
         val reader = launch { readFrames(session, link) }
         // One writer drains the outbox to the link, so the primary's notification
@@ -338,7 +362,15 @@ class RelayHub(
         // arrived: a setting then a Start must not swap. Off the read loop, so
         // reads aren't held up behind a control.
         val controls = Channel<Frame.Control>(CONTROL_QUEUE_CAPACITY)
-        launch { for (frame in controls) handleControl(session, frame) }
+        val ended = java.util.concurrent.atomic.AtomicBoolean(false)
+        launch {
+            for (frame in controls) {
+                // From a remote that has gone: nobody is there to see them
+                // act, nor to hear the answer.
+                if (ended.get() && frame.method in SESSION_METHODS) continue
+                handleControl(session, frame)
+            }
+        }
         try {
             link.incoming().collect { frame ->
                 // A revoked session serves nothing more (its link is closing).
@@ -352,12 +384,14 @@ class RelayHub(
                 // Controls join the session's ordered queue.
                 when (frame) {
                     is Frame.Read -> launch { handleRead(session, frame) }
-                    is Frame.Control ->
+                    is Frame.Control -> {
                         if (!controls.trySend(frame).isSuccess) deliver(session, Frame.ControlErr(frame.id, CONTROLS_BUSY))
+                    }
                     else -> handle(session, frame)
                 }
             }
         } finally {
+            ended.set(true)
             controls.close()
         }
     }
@@ -571,3 +605,8 @@ class RelayHub(
 
 /** A remote's read of a device or service the hub never relays (the grinder). */
 const val NOT_RELAYED = "not-relayed"
+
+/** The relayed methods that act on what the remote's session showed: a tap on
+ *  the hub's recipe run (#860), and a pick of the container on its scale
+ *  (#677). None goes out on, or runs for, another session. */
+val SESSION_METHODS: Set<String> = setOf("recipeStep", "endRecipe", "setSteamStep", "pickContainer")

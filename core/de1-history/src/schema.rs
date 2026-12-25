@@ -12,7 +12,7 @@ pub const APPLICATION_ID: i32 = 0x4352_4D48;
 
 /// The schema version this build writes. A file of an older version is
 /// upgraded at open, step by step ([`UPGRADES`]).
-pub const SCHEMA_V: u32 = 3;
+pub const SCHEMA_V: u32 = 4;
 
 /// An older reader cannot export an active linked group consistently (X42).
 /// Reject old readers as well as writers before any attributed capture.
@@ -51,6 +51,25 @@ ALTER TABLE shot ADD COLUMN in_recipe INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE shot ADD COLUMN run_only INTEGER NOT NULL DEFAULT 0;
 ";
 
+/// Schema 4 (X70): each bag's weight, and what a shot with no row took from
+/// its bag (`grams` is NULL for a deleted row from before `bagDebit`;
+/// `deleted` tells a shot someone deleted from an aborted pull). Older
+/// builds of schema 3 open the file and ignore both tables, so the floors
+/// stay: the library they keep is what the next [`crate::store::Store::reconcile_bags`]
+/// trusts.
+pub const V4: &str = "CREATE TABLE bag_weight (
+  bean_id   TEXT PRIMARY KEY,
+  remaining REAL NOT NULL,
+  bag_size  REAL NOT NULL
+) STRICT;
+CREATE TABLE shot_debit (
+  shot_id TEXT PRIMARY KEY,
+  bean_id TEXT,
+  grams   REAL,
+  deleted INTEGER NOT NULL
+) STRICT;
+";
+
 /// Every upgrade, in order. Step `n` takes a file from `to - 1` to `to`.
 pub const UPGRADES: &[Upgrade] = &[
     Upgrade {
@@ -65,6 +84,12 @@ pub const UPGRADES: &[Upgrade] = &[
         min_reader_v: MIN_READER_V,
         min_writer_v: MIN_WRITER_V,
         sql: "",
+    },
+    Upgrade {
+        to: 4,
+        min_reader_v: MIN_READER_V,
+        min_writer_v: MIN_WRITER_V,
+        sql: V4,
     },
 ];
 

@@ -35,6 +35,7 @@ class HeadlessWindowTest {
         override fun wallNow() = 1_700_000_000_000L + clock
         override fun timeLabel(wallMs: Long) = "T$wallMs"
         override fun preflight() = preflight
+        override fun de1Ready() = linkReady
         override fun startLeg(): LegStart {
             calls += "startLeg"
             legOn = leg != LegStart.Refused
@@ -237,8 +238,22 @@ class HeadlessWindowTest {
             admit(prepared = false)
         }
 
-        /** The core's side of the link: a drop ends an intent bound to it,
-         *  but a sent wake, which may go out once more on the next. */
+        /** The idle timer ran out: the core's own Sleep is on its way. */
+        fun idleSleep() {
+            inFlight = true
+            flight = true
+            writes += "sleep"
+        }
+
+        /** A schedule's sleep time: the core's newest ask, whatever stood. */
+        fun scheduledSleep() {
+            if (intent != null) end(PowerEnd.Superseded)
+            intent = Intent(++seq, sleep = true, guarded = false)
+            admit(prepared = false)
+        }
+
+        /** The core's side of the link: a drop ends a sleep bound to it; a
+         *  wake waits for the next (a sent one goes out once more). */
         fun link(ready: Boolean) {
             linkReady = ready
             if (ready) return
@@ -247,7 +262,7 @@ class HeadlessWindowTest {
             flight = null
             val i = intent ?: return
             if (!i.bound) return
-            if (i.sentOnLink && !i.sleep) {
+            if (!i.sleep) {
                 i.sentOnLink = false
                 i.bound = false
             } else {
@@ -691,7 +706,72 @@ class HeadlessWindowTest {
         port.clock += 1
         window.check()
         assertNull(window.phase, "the Sleeping deadline ends it")
+        assertEquals(listOf<WindowNotice>(WindowNotice.SleepUnconfirmed), port.notices)
         assertEquals(listOf("endSession"), port.calls.filter { it == "endSession" })
+    }
+
+    /** Said only for a Sleep a person asked for, and only with nobody in Crema. */
+    @Test
+    fun an_unconfirmed_sleep_nobody_waits_for_is_not_said() {
+        for (backstop in listOf(true, false)) {
+            port.link(false)
+            window.start(if (backstop) WindowReason.SleepBackstop else WindowReason.WidgetSleep, builtSession = true, appInFront = false)
+            link(true)
+            report(asleep = false)
+            assertEquals(HeadlessWindow.Phase.Sleeping, window.phase)
+            if (!backstop) window.onAppForeground()
+            port.clock += HeadlessWindow.SLEEP_CONFIRM_MS
+            window.check()
+            assertNull(window.phase)
+            assertTrue(port.notices.isEmpty(), "backstop=$backstop: ${port.notices}")
+        }
+    }
+
+    /** The link was READY before the window started: its first drop is a
+     *  drop, and the Wake behind the Sleep gets its ten minutes. */
+    @Test
+    fun a_window_on_a_ready_link_sees_its_first_drop() {
+        port.link(true)
+        port.report(false)
+        ask(WindowReason.WidgetSleep)
+        assertEquals(HeadlessWindow.Phase.Sleeping, window.phase)
+        ask(WindowReason.WidgetWake)
+        link(false)
+        port.clock += HeadlessWindow.SLEEP_CONFIRM_MS * 2
+        window.check()
+        assertEquals(HeadlessWindow.Phase.Connecting, window.phase, "still waiting for the link")
+        link(true)
+        report(asleep = true)
+        assertEquals(HeadlessWindow.Phase.Waking, window.phase)
+    }
+
+    /** Its DE1 forgotten or replaced, a window ends in every phase; it says
+     *  so only for an ask on its way with nobody in Crema. */
+    @Test
+    fun a_window_ends_when_its_de1_is_gone() {
+        for (sleep in listOf(false, true)) {
+            port.link(false)
+            ask(if (sleep) WindowReason.WidgetSleep else WindowReason.WidgetWake)
+            assertEquals(HeadlessWindow.Phase.Connecting, window.phase)
+            window.onDe1Gone()
+            assertNull(window.phase)
+            assertNull(port.intentId)
+            assertEquals(sleep, port.notices.single() is WindowNotice.CouldNotSleep)
+            port.notices.clear()
+        }
+        startWake()
+        window.onAppForeground()
+        window.onDe1Gone()
+        assertNull(window.phase)
+        startWake()
+        link(true)
+        report(asleep = true)
+        report(asleep = false)
+        assertEquals(HeadlessWindow.Phase.Awake, window.phase)
+        window.onDe1Gone()
+        assertNull(window.phase)
+        assertTrue(port.notices.isEmpty())
+        window.onDe1Gone()
     }
 
     @Test
@@ -773,6 +853,45 @@ class HeadlessWindowTest {
         assertEquals(0, port.sleeps, "the ceiling never writes Sleep")
     }
 
+    /** #1015: the core's Sleep went out at its time and the DE1 stayed
+     *  awake; the core counts down again. The window keeps the old ceiling
+     *  (no new wake lock or backstop past it) and ends there, "still awake".
+     *  The user's Keep awake moves it again. */
+    @Test
+    fun an_unconfirmed_idle_sleep_does_not_rearm_the_window() {
+        awake()
+        port.due = port.clock + 30 * MIN
+        window.check()
+        val ceiling = port.clock + 30 * MIN + HeadlessWindow.CEILING_SLACK_MS
+        port.clock += 30 * MIN
+        port.due = port.clock + 60 * MIN // fired, not confirmed: counted down again
+        window.check()
+        assertEquals(HeadlessWindow.Phase.Awake, window.phase)
+        assertEquals(window.windowId to ceiling, port.backstop, "the backstop stays at the old ceiling")
+        port.clock = ceiling
+        window.check()
+        assertNull(window.phase)
+        assertEquals(WindowNotice.StillAwake, port.notices.single())
+        assertEquals(0, port.sleeps)
+    }
+
+    @Test
+    fun keep_awake_after_an_unconfirmed_idle_sleep_moves_the_ceiling() {
+        awake()
+        port.due = port.clock + 30 * MIN
+        window.check()
+        port.clock += 30 * MIN
+        port.due = port.clock + 60 * MIN
+        window.check()
+        window.keepAwake(window.windowId)
+        port.due = port.clock + 30 * MIN
+        window.check()
+        assertEquals(window.windowId to port.clock + 30 * MIN + HeadlessWindow.CEILING_SLACK_MS, port.backstop)
+        port.clock += 20 * MIN
+        window.check()
+        assertEquals(HeadlessWindow.Phase.Awake, window.phase)
+    }
+
     @Test
     fun keep_awake_is_the_users_wake_and_shows_the_new_sleep_time() {
         awake()
@@ -796,6 +915,25 @@ class HeadlessWindowTest {
         val ceiling = port.clock + 30 * MIN + HeadlessWindow.CEILING_SLACK_MS
         assertEquals(window.windowId to ceiling, port.backstop)
         assertEquals(ceiling + HeadlessWindow.REARM_SLACK_MS, port.wakeLockUntil)
+    }
+
+    /** #1029 (1027-12): the ceiling moved on by less than the slack, so the
+     *  armed backstop stayed; when that one fires early it is used up, and
+     *  the window arms one for the deadline it has now. */
+    @Test
+    fun a_backstop_that_fired_early_is_armed_again() {
+        awake()
+        port.due = port.clock + 30 * MIN
+        window.check()
+        val ceiling = port.clock + 30 * MIN + HeadlessWindow.CEILING_SLACK_MS
+        assertEquals(window.windowId to ceiling, port.backstop)
+        port.due = port.due!! + 30_000
+        window.check()
+        assertEquals(window.windowId to ceiling, port.backstop, "a small move keeps the armed one")
+        port.clock = ceiling
+        window.onBackstop(window.windowId)
+        assertEquals(HeadlessWindow.Phase.Awake, window.phase, "the ceiling moved on")
+        assertEquals(window.windowId to ceiling + 30_000, port.backstop, "the used-up backstop is armed again")
     }
 
     @Test
@@ -963,6 +1101,96 @@ class HeadlessWindowTest {
         assertEquals(1, port.calls.count { it == "cancelBackstop" })
     }
 
+    // ── A Wake asked while a Sleep is on its way, then a drop (#1029 1027-5) ──
+
+    /** A Sleep written and not reported yet, the widget's Wake, then the drop. */
+    private fun wakeOverALostSleep() {
+        ask(WindowReason.WidgetSleep)
+        link(true)
+        report(asleep = false)
+        assertEquals(HeadlessWindow.Phase.Sleeping, window.phase)
+        ask(WindowReason.WidgetWake)
+        link(false)
+    }
+
+    @Test
+    fun a_wake_over_a_lost_sleep_waits_a_wakes_connect_time() {
+        wakeOverALostSleep()
+        assertEquals(HeadlessWindow.Phase.Connecting, window.phase)
+        assertEquals(false, window.asking?.sleep)
+        port.clock += HeadlessWindow.SLEEP_CONFIRM_MS + 1
+        window.check()
+        assertTrue(window.live, "not the Sleep's minute")
+        port.clock += HeadlessWindow.CONNECT_TIMEOUT_MS - HeadlessWindow.SLEEP_CONFIRM_MS - 2
+        window.check()
+        assertTrue(window.live)
+        port.clock += 1
+        window.check()
+        assertNull(window.phase)
+        assertFalse((port.notices.single() as WindowNotice.Unreachable).sleep, "couldn't reach it to wake it")
+    }
+
+    @Test
+    fun a_wake_over_a_lost_sleep_goes_out_on_the_next_link() {
+        wakeOverALostSleep()
+        port.clock += 5 * MIN
+        window.check()
+        link(true)
+        report(asleep = true)
+        assertEquals(listOf("sleep", "wake"), port.writes)
+        assertEquals(HeadlessWindow.Phase.Waking, window.phase)
+        report(asleep = false)
+        assertEquals(HeadlessWindow.Phase.Awake, window.phase)
+        assertTrue(port.notices.isEmpty())
+    }
+
+    /** A flapping link doesn't stretch it: the time runs from the ask. */
+    @Test
+    fun drops_do_not_stretch_the_connect_time() {
+        wakeOverALostSleep()
+        repeat(9) {
+            port.clock += MIN
+            port.linkReady = true
+            window.onLink(true)
+            port.linkReady = false
+            window.onLink(false)
+        }
+        assertTrue(window.live)
+        port.clock += MIN
+        window.check()
+        assertNull(window.phase)
+    }
+
+    /** With the link up and the Sleep never reported, the minute stands, and the Wake's failure is said. */
+    @Test
+    fun a_wake_behind_a_sleep_never_reported_says_it_failed() {
+        ask(WindowReason.WidgetSleep)
+        link(true)
+        report(asleep = false)
+        ask(WindowReason.WidgetWake)
+        port.clock += HeadlessWindow.SLEEP_CONFIRM_MS
+        window.check()
+        assertNull(window.phase)
+        assertTrue(port.notices.single() is WindowNotice.CouldNotWake)
+    }
+
+    /** What the widget shows as on its way (#824). */
+    @Test
+    fun asking_is_the_newest_ask_until_the_de1_answers() {
+        assertNull(window.asking)
+        startWake()
+        assertEquals(false, window.asking?.sleep)
+        link(true)
+        report(asleep = true)
+        assertEquals(false, window.asking?.sleep)
+        report(asleep = false)
+        assertNull(window.asking, "awake")
+        ask(WindowReason.WidgetSleep)
+        assertEquals(true, window.asking?.sleep)
+        report(asleep = true)
+        assertNull(window.asking)
+    }
+
     // ── The last ask wins, in the core (#968, #1027 review) ────────────
 
     /** #968 item 1: widget Wake, then widget Sleep before the link is
@@ -1089,6 +1317,114 @@ class HeadlessWindowTest {
         assertEquals(HeadlessWindow.Phase.Waking, window.phase)
         report(asleep = false)
         assertEquals(HeadlessWindow.Phase.Awake, window.phase)
+    }
+
+    /** #1029 (1027b-10): Keep awake as the idle timer's Sleep is landing.
+     *  The Sleep's report doesn't end the window: the core wakes the DE1
+     *  again and the window follows it. [late]: the core had that report, and
+     *  sent the wake, before the window heard it. */
+    @Test
+    fun keep_awake_as_the_idle_sleep_lands_wakes_the_de1_again() {
+        for (late in listOf(false, true)) {
+            val port = FakePort()
+            val window = HeadlessWindow(port)
+            fun report(asleep: Boolean) {
+                port.report(asleep)
+                window.onMachineState(asleep)
+            }
+            window.start(WindowReason.WidgetWake, builtSession = true, appInFront = false)
+            port.link(true)
+            window.onLink(true)
+            report(true)
+            report(false)
+            port.idleSleep()
+            if (late) port.report(true)
+            window.keepAwake(window.windowId)
+            if (late) window.onMachineState(true) else report(true)
+            assertEquals(listOf("wake", "sleep", "wake"), port.writes, "late=$late")
+            assertEquals(HeadlessWindow.Phase.Waking, window.phase, "late=$late")
+            assertEquals(0, port.calls.count { it == "endSession" }, "late=$late")
+            report(false)
+            assertEquals(HeadlessWindow.Phase.Awake, window.phase, "late=$late")
+            // Answered: the next Sleep ends the window as before.
+            port.idleSleep()
+            report(true)
+            assertNull(window.phase, "late=$late")
+            assertEquals(1, port.calls.count { it == "endSession" }, "late=$late")
+        }
+    }
+
+    /** The same with the core holding the wake back for now (a write it
+     *  waits for): the window waits with it. */
+    @Test
+    fun keep_awake_held_back_as_the_idle_sleep_lands_keeps_the_window() {
+        awake()
+        port.idleSleep()
+        window.keepAwake(window.windowId)
+        port.fence = HeadlessOutcome.NOT_READY
+        report(asleep = true)
+        assertEquals(HeadlessWindow.Phase.Connecting, window.phase)
+        port.fence = null
+        // The core's next tick sends it.
+        port.report(true)
+        window.check()
+        assertEquals(listOf("wake", "sleep", "wake"), port.writes)
+        assertEquals(HeadlessWindow.Phase.Waking, window.phase)
+    }
+
+    /** A scheduled Sleep supersedes a Keep awake not sent yet, the DE1
+     *  already asleep: the Sleep's report is past, so the window ends here
+     *  rather than wait for another until its ceiling. */
+    @Test
+    fun a_scheduled_sleep_over_a_waiting_keep_awake_ends_the_window() {
+        awake()
+        port.idleSleep()
+        window.keepAwake(window.windowId)
+        port.fence = HeadlessOutcome.NOT_READY
+        report(asleep = true)
+        assertEquals(HeadlessWindow.Phase.Connecting, window.phase)
+        port.scheduledSleep()
+        window.check()
+        assertNull(window.phase)
+        assertNull(port.backstop)
+        assertEquals(1, port.calls.count { it == "endSession" })
+        assertEquals(listOf("wake", "sleep"), port.writes)
+    }
+
+    /** The same with Keep awake's wake already out: the window sees the DE1
+     *  wake and the scheduled Sleep land, then ends. */
+    @Test
+    fun a_scheduled_sleep_over_a_sent_keep_awake_is_seen_through() {
+        awake()
+        port.idleSleep()
+        window.keepAwake(window.windowId)
+        report(asleep = true)
+        assertEquals(HeadlessWindow.Phase.Waking, window.phase)
+        port.scheduledSleep()
+        window.check()
+        assertEquals(HeadlessWindow.Phase.Waking, window.phase)
+        report(asleep = false)
+        assertEquals(HeadlessWindow.Phase.Awake, window.phase)
+        report(asleep = true)
+        assertNull(window.phase)
+        assertEquals(listOf("wake", "sleep", "wake", "sleep"), port.writes)
+    }
+
+    /** Keep awake's wake went out, then Sleep now, all before the window
+     *  heard the idle Sleep's report: the Sleep still goes out once the wake
+     *  lands. */
+    @Test
+    fun a_sleep_now_behind_keep_awakes_wake_still_goes_out() {
+        awake()
+        port.idleSleep()
+        port.report(true)
+        window.keepAwake(window.windowId)
+        window.sleepNow(window.windowId)
+        window.onMachineState(true)
+        report(asleep = false)
+        assertEquals(listOf("wake", "sleep", "wake", "sleep"), port.writes)
+        report(asleep = true)
+        assertNull(window.phase)
     }
 
     /** Sleep now the core can't take yet (a profile upload's guard) waits in

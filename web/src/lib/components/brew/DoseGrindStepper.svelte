@@ -80,6 +80,12 @@
 	const setGrindText = (t: string): void => brewGrind.set(t);
 	/** Follow mode (a connected grinder, spec grinder-ble §5): the collar sets the grind. */
 	const follow = $derived(grind?.follow ?? null);
+	/**
+	 * An automatic grinder apply's note (GW3). It and follow mode's notes go on
+	 * their own line under the cell, one at a time: the label row has no room
+	 * for them. While an apply's note shows, it takes the line.
+	 */
+	const apply = $derived(grind?.apply ?? null);
 </script>
 
 {#snippet rangeWarning()}
@@ -99,30 +105,8 @@
 		{#if p.doseGrindMode === 'dose' && dose?.badge}
 			<span class={['qdg-badge', { 'is-typed': dose.badge === 'Typed' }]}>{dose.badge}</span>
 		{/if}
-		{#if !follow?.suggest && !follow?.note}
-			{#if p.doseGrindMode === 'grind' && grind?.marker}
-				<span class="qcs-sup qdg-marker"><GrindMarker text={grind.marker} title={grind.markerTitle} /></span>
-			{/if}
-		{:else}
-			<span class="qdg-side">
-				{#if follow?.suggest}
-					{@const s = follow.suggest}
-					<button
-						type="button"
-						class="qdg-follow-btn"
-						title="{s.name} is connected"
-						onclick={() => follow.onUse(s.grinderId)}>Use {s.name}</button
-					>
-				{:else if follow?.note}
-					<span class="qdg-note">{follow.note}</span>
-					{#if follow.canResume}
-						<button type="button" class="qdg-follow-btn" onclick={follow.onResume}>Resume</button>
-					{/if}
-				{/if}
-				{#if p.doseGrindMode === 'grind' && grind?.marker}
-					<span class="qcs-sup qdg-marker"><GrindMarker text={grind.marker} title={grind.markerTitle} /></span>
-				{/if}
-			</span>
+		{#if p.doseGrindMode === 'grind' && grind?.marker}
+			<span class="qcs-sup qdg-marker"><GrindMarker text={grind.marker} title={grind.markerTitle} /></span>
 		{/if}
 	</div>
 	{#if p.doseGrindMode === 'dose'}
@@ -138,8 +122,8 @@
 			overriddenTooltip="Overriding default {doseSeedLabel}"
 		/>
 		{#if dose?.line || dose?.action}
-			<div class="qdg-dose" data-testid="dose-follow-line">
-				{#if dose.line}<span class="qdg-dose-line">{dose.line}</span>{/if}
+			<div class="qdg-line" data-testid="dose-follow-line">
+				{#if dose.line}<span class="qdg-line-text">{dose.line}</span>{/if}
 				{#if dose.action}
 					{@const action = dose.action}
 					<button type="button" class="qdg-follow-btn" onclick={() => onDoseAction?.(action.kind)}
@@ -188,6 +172,28 @@
 			fmt={grindFmt}
 		/>
 	{/if}
+	{#if apply || follow?.suggest || follow?.note}
+		<div class="qdg-line" data-testid="grinder-line">
+			{#if apply}
+				<span class={['qdg-line-text', { 'qdg-warn': apply.failed }]} role="status"
+					>{apply.message}{apply.pending ? '\u2026' : ''}</span
+				>
+				{#if apply.onUndo}
+					<button type="button" class="qdg-follow-btn" onclick={apply.onUndo}>Undo</button>
+				{/if}
+			{:else if follow?.suggest}
+				{@const s = follow.suggest}
+				<button type="button" class="qdg-follow-btn" title="{s.name} is connected" onclick={() => follow.onUse(s.grinderId)}
+					>Use {s.name}</button
+				>
+			{:else if follow?.note}
+				<span class="qdg-line-text">{follow.note}</span>
+				{#if follow.canResume}
+					<button type="button" class="qdg-follow-btn" onclick={follow.onResume}>Resume</button>
+				{/if}
+			{/if}
+		</div>
+	{/if}
 </div>
 
 <style>
@@ -199,21 +205,6 @@
 	}
 	.qdg-marker {
 		display: inline-flex;
-	}
-	.qdg-side {
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
-		min-width: 0;
-	}
-	/* Follow mode's notes and buttons sit in the label row, inside its
-	   height: small type, no vertical padding. */
-	.qdg-note {
-		font-size: 11px;
-		color: var(--fg-3);
-		white-space: nowrap;
-		overflow: hidden;
-		text-overflow: ellipsis;
 	}
 	.qdg-follow-btn {
 		border: 1px solid rgba(var(--copper-rgb), 0.5);
@@ -243,14 +234,15 @@
 		background: rgba(var(--tint-rgb), 0.08);
 		color: var(--fg-3);
 	}
-	.qdg-dose {
+	/* A line under the stepper or the cell, with its one action: it wraps. */
+	.qdg-line {
 		display: flex;
 		flex-wrap: wrap;
 		align-items: center;
 		gap: 4px 8px;
 		margin-top: 6px;
 	}
-	.qdg-dose-line {
+	.qdg-line-text {
 		font-size: 11px;
 		color: var(--fg-3);
 	}

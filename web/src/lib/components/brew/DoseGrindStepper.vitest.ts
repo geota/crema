@@ -17,6 +17,7 @@ import { BrewParamState } from './brew-params.svelte';
 import { DoseFollowStatus, FollowStatus, type DoseFollowView } from '#lib/core/crema-core.js';
 import { doseStepperView, type DoseStepperView } from '#lib/brew/dose-brew.js';
 import { followDisplay, type FollowCell } from '#lib/grinder/follow.svelte.js';
+import type { GrinderApplyNote } from '#lib/grinder/apply.js';
 
 beforeAll(async () => {
 	await initTestWasm();
@@ -43,12 +44,12 @@ afterEach(() => {
 });
 
 /** The Dose | Grind card on its Grind side, showing Brew's grind as it is now. */
-function render(follow: FollowCell | null = null): HTMLElement {
+function render(follow: FollowCell | null = null, apply: GrinderApplyNote | null = null): HTMLElement {
 	if (component) unmount(component);
 	document.body.innerHTML = '';
 	const params = new BrewParamState(() => ({ dose: 18, yield: 36, brewTemp: 93, preinf: 8 }));
 	params.set('doseGrindMode', 'grind');
-	const grind = { ...grindView({ bag: null, grinder, brewGrind: getBrewGrind().value }), follow };
+	const grind = { ...grindView({ bag: null, grinder, brewGrind: getBrewGrind().value }), follow, apply };
 	const target = document.body.appendChild(document.createElement('div'));
 	component = mount(WithAppContext, { target, props: { app: null, component: DoseGrindStepper, props: { params, grind } } });
 	flushSync();
@@ -140,11 +141,11 @@ describe('the Grind cell in follow mode (spec grinder-ble §5.2)', () => {
 		expect(calls).toEqual(['pause']);
 	});
 
-	it('paused: the stepper is back, with Resume in the label row', () => {
+	it('paused: the stepper is back, with Resume on the line under the cell', () => {
 		getBrewGrind().set('480');
 		const root = render(cell(FollowStatus.Paused));
 		expect(root.querySelector('[aria-label="Increase Grind"]')).not.toBeNull();
-		expect(root.querySelector('.qdg-note')!.textContent).toBe('Following paused');
+		expect(root.querySelector('[data-testid="grinder-line"] .qdg-line-text')!.textContent).toBe('Following paused');
 		root.querySelector<HTMLButtonElement>('.qdg-follow-btn')!.click();
 		expect(calls).toEqual(['resume']);
 	});
@@ -161,8 +162,55 @@ describe('the Grind cell in follow mode (spec grinder-ble §5.2)', () => {
 	it('nothing grinder-related: the label row and the stepper are as without a grinder', () => {
 		getBrewGrind().set('6');
 		const root = render(null);
-		expect(root.querySelector('.qdg-side')).toBeNull();
+		expect(root.querySelector('[data-testid="grinder-line"]')).toBeNull();
 		expect(root.querySelector('[aria-label="Increase Grind"]')).not.toBeNull();
+	});
+});
+
+describe("the Grind cell's grinder apply note (GW3)", () => {
+	const note = (over: Partial<GrinderApplyNote>): GrinderApplyNote => ({
+		message: 'Motto 80 set to 1200 rpm',
+		pending: false,
+		failed: false,
+		onUndo: null,
+		...over
+	});
+
+	it('applied: the core\'s words with Undo, which goes to the app', () => {
+		const onUndo = vi.fn();
+		const root = render(null, note({ onUndo }));
+		expect(root.querySelector('[role="status"]')!.textContent).toBe('Motto 80 set to 1200 rpm');
+		// Never in the label row: there is no room for it there, so it was cut to "Mot…".
+		expect(root.querySelector('.qdg-label-row')!.textContent).not.toContain('Motto');
+		root.querySelector<HTMLButtonElement>('.qdg-follow-btn')!.click();
+		expect(onUndo).toHaveBeenCalledOnce();
+	});
+
+	it('pending: an ellipsis and no Undo; failed: a warning', () => {
+		let root = render(null, note({ message: 'Setting Motto 80 to 1200 rpm', pending: true }));
+		expect(root.querySelector('[role="status"]')!.textContent).toBe('Setting Motto 80 to 1200 rpm\u2026');
+		expect(root.querySelector('.qdg-follow-btn')).toBeNull();
+		root = render(null, note({ message: "Couldn't set Motto 80: it didn't answer", failed: true }));
+		expect(root.querySelector('[role="status"]')!.classList.contains('qdg-warn')).toBe(true);
+	});
+
+	it("takes the follow note's place while shown", () => {
+		const follow = {
+			...followDisplay({
+				view: { status: FollowStatus.Paused, grinderId: 'grinder:garage' } as never,
+				staleSince: null,
+				liveValue: null,
+				variableSpeed: false,
+				nameOf: () => 'Garage Grinder'
+			}),
+			onPause: vi.fn(),
+			onResume: vi.fn(),
+			onUse: vi.fn(),
+			onDevices: vi.fn()
+		};
+		const root = render(follow, note({}));
+		expect(root.querySelector('[data-testid="grinder-line"]')!.textContent).toContain('Motto 80 set to 1200 rpm');
+		expect(root.querySelector('[data-testid="grinder-line"]')!.textContent).not.toContain('Resume');
 	});
 });
 

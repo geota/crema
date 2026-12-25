@@ -26,7 +26,10 @@ class RemoteDoseFollowTest {
     private val store = ViewModelStore()
     private val fixture = RemoteFixture(store)
 
-    @After fun tearDown() = VmHarness.end(store)
+    @After fun tearDown() {
+        VmHarness.end(store)
+        fixture.kill()
+    }
 
     private val captured = DoseFollowView(
         status = DoseFollowStatus.Captured, doseG = 18.2f, liveG = 18.2f, scaleName = "Lunar",
@@ -69,8 +72,8 @@ class RemoteDoseFollowTest {
 
     @Test
     fun `disconnected remembered scales remain in the hub summary without full addresses`() {
-        val ui = MainUiState(rememberedScaleAddress = "AA:BB:CC:DD:EE:01", rememberedScaleName = "Scale one",
-            doseScale = DoseScaleUi(rememberedAddress = "AA:BB:CC:DD:EE:02", rememberedName = "Scale two"))
+        val ui = MainUiState(scales = ScalesUi(rememberedScaleAddress = "AA:BB:CC:DD:EE:01", rememberedScaleName = "Scale one",
+            doseScale = DoseScaleUi(rememberedAddress = "AA:BB:CC:DD:EE:02", rememberedName = "Scale two")))
         assertEquals(DoseScaleSnapshot(false, "Scale one", "…EE01"), brewScaleSnapshot(ui))
         assertEquals(DoseScaleSnapshot(false, "Scale two", "…EE02"), doseScaleSnapshot(ui))
     }

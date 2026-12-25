@@ -33,7 +33,8 @@ describe('De1Manager.writeStop', () => {
 		const { loadCore } = await import('#lib/core/index.js');
 		const core = await loadCore();
 		core.reset();
-		// No flow session: the core's Idle is a plain write of its Idle byte.
+		// To a sleeping machine the core's Idle is a wake, a plain write of its Idle byte.
+		await core.onNotification('De1State', new Uint8Array([0, 0]), performance.now());
 		const out = await core.requestMachineState(MachineState.Idle);
 		const idle = out.commands.find(
 			(c) => c.type === 'WriteCharacteristic' && c.content.target === WriteTarget.De1RequestedState

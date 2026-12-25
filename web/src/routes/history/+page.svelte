@@ -73,6 +73,7 @@
 		historyDroppedNotice,
 		selectedShot,
 		shotStamp,
+		shotTime,
 		filterScopeKey,
 		type SelectionPin
 	} from '#lib/history/index.js';
@@ -85,6 +86,7 @@
 	import PhoneShotRow from '#lib/components/history/PhoneShotRow.svelte';
 	import VirtualShotList from '#lib/components/history/VirtualShotList.svelte';
 	import { arrayItems } from '#lib/components/history/virtual-window.js';
+	import { RunRows, runRowsRange } from '#lib/history/run-rows.svelte.js';
 	import { HistoryListModel } from '#lib/history/list-model.svelte.js';
 	import type { SortDir, SortField } from '#lib/history/list-filter.js';
 	import {
@@ -94,6 +96,7 @@
 		rowSamples,
 		ROW_GAP,
 		setRowHeight,
+		RECIPE_RATIO_FROM,
 		STACK_BELOW,
 		type ListItem
 	} from '#lib/history/list-items.js';
@@ -119,6 +122,8 @@
 	import SplitButton from '#lib/components/shared/SplitButton.svelte';
 	import { getBeanStore } from '#lib/bean/index.js';
 	import { promptBagEmpty } from '#lib/bean/bag-empty-prompt.js';
+	import { goto } from '$app/navigation';
+	import { resolve } from '$app/paths';
 	import { onMount, tick, untrack } from 'svelte';
 	import { appendSyncLog, readSyncConfig } from '#lib/visualizer/index.js';
 	import { uploadPending } from '#lib/history/store.svelte.js';
@@ -136,7 +141,8 @@
 	import { recallView } from '#lib/state/view-memory.js';
 	import { persistView, useScrollMemory } from '#lib/state/use-view-memory.svelte.js';
 	import { historyDb } from '#lib/history-db/start.js';
-	import type { ClientStatus } from '#lib/history-db/client.js';
+	import { HistoryDbError, type ClientStatus } from '#lib/history-db/client.js';
+	import type { RunEdit } from '#lib/history-db/protocol.js';
 	import { maySearch, MIN_SEARCH_CHARS } from '#lib/history-db/window.svelte.js';
 	import { DevOracle, loadReference, ORACLE_ON } from '#lib/history-db/oracle.js';
 	import { IndexList } from '#lib/history/index-list.svelte.js';
@@ -148,7 +154,11 @@
 	import { COFFEE_FILTER_PREFIX as COFFEE_PREFIX } from '#lib/history/search.js';
 	import { RECIPE_BOOT_ENABLED } from '#lib/state/app-boot.svelte.js';
 	import SaveAsRecipeSheet from '#lib/components/recipes/SaveAsRecipeSheet.svelte';
-	import { mintRecipeId, recipeFromPlan, saveAsRecipePlan, type RecipeDocJson, type SaveSource } from '#lib/brew/recipe-doc.js';
+	import UpdateRecipeSheet from '#lib/components/recipes/UpdateRecipeSheet.svelte';
+	import { mintRecipeId, recipeFromPlan, runShotIds, saveAsRecipePlan, type RecipeDocJson, type RunRecordJson, type SaveSource } from '#lib/brew/recipe-doc.js';
+	import { legacyRunSection, runSection } from '#lib/history/run-detail.js';
+	import { brewRecipe, mayBrewRecipe } from '#lib/brew/load-verdict.js';
+	import { getRecipeStore, isBuiltinRecipe } from '#lib/brew/recipes.svelte.js';
 	import RecipeDocEditor from '#lib/components/recipes/RecipeDocEditor.svelte';
 	import { passesChip, type HistoryChip } from '#lib/history/list-filter.js';
 
@@ -725,17 +735,29 @@
 	let saveFrom = $state<{ source: SaveSource; from: string } | null>(null);
 	/** A recipe made from one part, open unsaved in the editor. */
 	let saveEditing = $state<RecipeDocJson | null>(null);
+	/** The recipe opened from the Recipe section's Edit (§4.6). */
+	let recipeEditing = $state.raw<RecipeDocJson | null>(null);
 	/**
 	 * Save row `id` as a recipe: the Includes sheet for a shot, or a hand brew
 	 * with its marks. With one part only (a lone shot) there is nothing to
 	 * choose, so the recipe opens in the editor straight away (as Android).
+	 * A run whose recipe was deleted saves the copy the run kept (§4.6).
 	 */
 	async function saveAsRecipeById(id: string): Promise<void> {
 		const shot = await store.loadShot(id);
 		if (!shot) return;
 		const brew = methodOf(shot) != null;
-		const time = new Date(shot.completedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-		const source: SaveSource = brew ? { kind: 'handBrew', shot } : { kind: 'shot', shot };
+		const time = shotTime(shot.completedAt);
+		let source: SaveSource = brew ? { kind: 'handBrew', shot } : { kind: 'shot', shot };
+		const run = shot.run ? await store.loadRun(shot.run.runId) : null;
+		if (run && recipes.isGone(run.recipeId)) {
+			try {
+				saveAsRecipePlan({ kind: 'run', run });
+				source = { kind: 'run', run };
+			} catch {
+				// A copy this build can't read: the row itself still saves.
+			}
+		}
 		try {
 			const plan = saveAsRecipePlan(source);
 			if (plan.rows.length === 1) {
@@ -746,6 +768,32 @@
 			// The sheet says why it can't.
 		}
 		saveFrom = { source, from: brew ? `the brew at ${time}` : `the shot at ${time}` };
+	}
+
+	// ── Update … from this (recipes-unified §4.6, #863) ─────────────────
+	const recipes = getRecipeStore();
+	/** The selected row's run, once read. */
+	let runOfRow = $state.raw<{ runId: string; run: RunRecordJson | null } | null>(null);
+	let updateFrom = $state.raw<{ rowId: string; run: RunRecordJson; shots: unknown[]; from: string } | null>(null);
+
+	async function openUpdate(row: Row): Promise<void> {
+		if (!row.run) return;
+		try {
+			const run = await store.loadRun(row.run.runId);
+			if (!run) throw new Error("This run's record couldn't be read");
+			// A shot deleted since only leaves its own differences out.
+			const shots = (await store.loadMany(runShotIds(run))).filter((s) => s.deletedAt == null);
+			if (selected?.id !== row.id) return;
+			updateFrom = {
+				rowId: row.id,
+				run,
+				// The numbers, not the curves.
+				shots: shots.map(({ id, yieldTarget, preinfuseTarget, metadata }) => ({ id, yieldTarget, preinfuseTarget, metadata })),
+				from: shotTime(row.completedAt)
+			};
+		} catch (e) {
+			toast.error(e instanceof Error ? e.message : String(e));
+		}
 	}
 	/**
 	 * The active bean filter — `all` or a bean id, matched against the
@@ -1320,6 +1368,102 @@
 	});
 	/** {@link selectedRow} as it is now: the detail shows an edit at once. */
 	const selected = $derived(selectedRow ? current(selectedRow) : undefined);
+	/** Moves when anything in the history changed: the run is read again. */
+	let historyChanges = $state(0);
+	$effect(() => db?.onChange(() => historyChanges++));
+	const selectedRunId = $derived(RECIPE_BOOT_ENABLED ? (selected?.run?.runId ?? null) : null);
+	$effect(() => {
+		const runId = selectedRunId;
+		if (!runId) return;
+		void historyChanges;
+		let stale = false;
+		void store.loadRun(runId).then((run) => {
+			if (!stale) runOfRow = { runId, run };
+		});
+		return () => (stale = true);
+	});
+	/** The recipe the selected row can update: its run's, live and the person's own. */
+	const updatable = $derived.by(() => {
+		const run = runOfRow && runOfRow.runId === selectedRunId ? runOfRow.run : null;
+		if (!run || isBuiltinRecipe(run.recipeId)) return null;
+		const doc = recipes.doc(run.recipeId);
+		return doc ? { name: String(doc.name || run.recipeName || 'recipe') } : null;
+	});
+	/** A guided brew from before recipes (§4.5): its stage marks, once read. */
+	let legacyRow = $state.raw<StoredShot | null>(null);
+	const legacyId = $derived(
+		RECIPE_BOOT_ENABLED && selected && !selected.run && selected.recipeName?.trim() ? selected.id : null
+	);
+	$effect(() => {
+		const id = legacyId;
+		if (!id) return;
+		let stale = false;
+		void store
+			.loadShot(id)
+			.then((s) => {
+				if (!stale && s) legacyRow = s;
+			})
+			.catch(() => undefined);
+		return () => (stale = true);
+	});
+	/** The selected row's Recipe section (§4.6); null = it has none, or its run can't be read. */
+	const runView = $derived.by(() => {
+		if (legacyId) return legacyRow?.id === legacyId ? legacyRunSection(legacyRow, recipes.detailRows) : null;
+		const run = runOfRow && runOfRow.runId === selectedRunId ? runOfRow.run : null;
+		return run && runSection(run, (id) => liveShot(store.get(id)), recipes.detailRows);
+	});
+	/** "Not part of a recipe" (§4.3): the shot out of its run, with Undo. `said` is the core's line. */
+	async function takeOutOfRecipe(shotId: string, runId: string, said: string): Promise<void> {
+		// Under the Recipes chip its row goes: the shot stays open.
+		if (selected?.id === shotId) {
+			selectedId = shotId;
+			pin = { id: shotId, scope: filterScope };
+		}
+		await editRun({ kind: 'detachFromRun', shotId }, 'Couldn’t take the shot out of its recipe', () => {
+			toast.action(said, 'Undo', () => void editRun({ kind: 'reattachToRun', runId, shotId }, 'Couldn’t put the shot back in its recipe'));
+		});
+	}
+	/** One run edit. A failed one changed nothing: it says why, or can be tried again. */
+	async function editRun(edit: RunEdit, failed: string, done?: () => void): Promise<void> {
+		try {
+			await store.editRun(edit);
+		} catch (e) {
+			if (e instanceof HistoryDbError && e.code === 'refused') toast.error(`${failed}: ${e.message}`);
+			else toast.action(`${failed}.`, 'Try again', () => void editRun(edit, failed, done));
+			return;
+		}
+		done?.();
+	}
+	const recipeRun = $derived.by(() => {
+		const view = runView;
+		if (!view) return null;
+		const rowId = selected?.id;
+		const runId = selectedRunId;
+		const said = view.parts.find((p) => p.shotId != null && p.shotId === rowId)?.takeOut;
+		const recipeId = runOfRow && runOfRow.runId === selectedRunId ? runOfRow.run?.recipeId : undefined;
+		return {
+			view,
+			shotTime: (id: string): string | null => {
+				const s = liveShot(store.get(id));
+				return s ? shotTime(s.completedAt) : null;
+			},
+			openShot: openRunShot,
+			mayMakeAgain: (): boolean => view.makeAgain != null && mayBrewRecipe(view.makeAgain, { kind: 'makeAgain' }),
+			// Only picks: Brew's foot arms and starts it (§3.4).
+			makeAgain: (): void => {
+				if (view.makeAgain && brewRecipe(view.makeAgain, { kind: 'makeAgain' })) void goto(resolve('/'));
+			},
+			edit:
+				updatable && recipeId
+					? { name: updatable.name, open: () => void (recipeEditing = recipes.doc(recipeId)) }
+					: null,
+			takeOut: rowId && runId && said ? () => void takeOutOfRecipe(rowId, runId, said) : null
+		};
+	});
+	// Another row (or Back on a phone) closes the sheet: nothing was written.
+	$effect(() => {
+		if (updateFrom && selected?.id !== updateFrom.rowId) updateFrom = null;
+	});
 	/** Showing the detail screen: false when the entry's shot no longer exists. */
 	const phoneDetail = $derived(phoneShot !== null && selected?.id === phoneShot);
 	// Leaving the detail screen hands focus back to the row it opened from,
@@ -1440,6 +1584,15 @@
 	/** The open shot's detail: the phone bar's Save calls into its draft. */
 	let shotDetail = $state<ReturnType<typeof ShotDetail>>();
 	const afterDiscard = (go: () => void): Promise<boolean> => hold.afterDiscard(go);
+
+	/** Open another shot of the selected row's run, also when the filters hide it. */
+	function openRunShot(id: string): void {
+		void afterDiscard(() => {
+			selectedId = id;
+			pin = { id, scope: filterScope };
+			openShot(id);
+		});
+	}
 
 	/** Tap a row: select it and, at phone width, open its detail screen. */
 	function showShot(id: string): void {
@@ -1663,6 +1816,26 @@
 		return untrack(() => listItems(rows, { headings, now, current }));
 	});
 	const listedItems = $derived(indexList ? indexList.items : arrayItems(listed));
+	/** The items on screen, for the recipes their rows came from (§4.6, #1224). */
+	let listRange = $state.raw({ start: 0, end: 0 });
+	const runRange = $derived(runRowsRange(listRange.start, listRange.end, listedItems.count));
+	const runRowsFrom = $derived(runRange.start);
+	const runRowsTo = $derived(runRange.end);
+	const runRows = RECIPE_BOOT_ENABLED
+		? new RunRows({
+				rows: () => {
+					const rows: Row[] = [];
+					for (let i = runRowsFrom; i < runRowsTo; i++) {
+						const it = listedItems.at(i);
+						if (it.kind === 'row') rows.push(current(it.row));
+					}
+					return rows;
+				},
+				library: () => recipes.detailRows,
+				loadRuns: (ids) => store.loadRuns(ids),
+				onChange: db ? (f) => db.onChange(f) : undefined
+			})
+		: null;
 	/**
 	 * Each item kind's height, measured from hidden samples so the rows grow
 	 * with the text size (#423); the default-size heights until then.
@@ -1671,6 +1844,8 @@
 	const rowSampleItems = $derived(rowSamples(phoneLayout.current));
 	/** The wide rows on two lines: large text for the list's width (#423). */
 	let rowsStacked = $state(false);
+	/** The wide rows are too narrow for a recipe's ratio beside its name. */
+	let rowsNarrow = $state(false);
 </script>
 
 <svelte:head>
@@ -2090,17 +2265,24 @@
 					bind:this={shotList}
 					items={listedItems}
 					keyOf={(it) => it.key}
-					heightOf={(it) => rowHeight(it, phoneLayout.current, rowHeights)}
+					heightOf={(it) =>
+						rowHeight(it, phoneLayout.current, rowHeights, it.kind === 'row' && (!!it.recipe || (!!runRows && it.row.run != null)))}
 					samples={rowSampleItems}
 					onmeasure={(it, h) => setRowHeight(rowHeights, phoneLayout.current, it, h)}
-					ontextwidth={(w) => (rowsStacked = w < STACK_BELOW)}
+					ontextwidth={(w) => {
+						rowsStacked = w < STACK_BELOW;
+						rowsNarrow = w < RECIPE_RATIO_FROM;
+					}}
 					scroller={() => (phoneLayout.current ? pageEl : listEl)}
 					label={rowNoun === 'brew' ? 'Brews' : 'Shots'}
 					setSize={listCount ?? 0}
 					positionOf={(it) => (it.kind === 'head' ? null : it.pos)}
 					gap={ROW_GAP}
 					locate={indexList ? (key) => indexList!.locate(key) : undefined}
-					onrange={(start, end) => indexList?.visibleItems(start, end)}
+					onrange={(start, end) => {
+						listRange = { start, end };
+						indexList?.visibleItems(start, end);
+					}}
 				>
 					{#snippet item(it)}
 						{#if it.kind === 'head'}
@@ -2111,9 +2293,11 @@
 						{:else}
 							{@const s = current(it.row)}
 							{@const pip = pipFor(s)}
+							{@const recipe = it.recipe ?? runRows?.of(s.id) ?? null}
 							{#if phoneLayout.current}
 								<PhoneShotRow
 									shot={s}
+									{recipe}
 									selecting={selectMode}
 									picked={selectedIdSet.has(s.id)}
 									dimmed={selectedIds.length >= COMPARE_MAX && !selectedIdSet.has(s.id)}
@@ -2124,11 +2308,13 @@
 							{:else}
 								<ShotRow
 									shot={s}
+									{recipe}
 									active={selected?.id === s.id}
 									selectable={selectMode}
 									selected={selectedIdSet.has(s.id)}
 									selectionDisabled={selectedIds.length >= COMPARE_MAX}
 									stacked={rowsStacked}
+									narrow={rowsNarrow && !rowsStacked}
 									syncPip={pip.pip}
 									syncTitle={pip.title}
 									onclick={() => (selectMode ? toggleCompareSelection(s.id) : showShot(s.id))}
@@ -2200,6 +2386,8 @@
 						onUpload={uploadShotTo}
 						onLogAgain={logAgainById}
 						onSaveAsRecipe={RECIPE_BOOT_ENABLED ? (id) => void saveAsRecipeById(id) : null}
+						updateRecipe={updatable && { name: updatable.name, open: () => selected && void openUpdate(selected) }}
+						{recipeRun}
 						onUnsavedChange={(unsaved, id, saveable) => hold.report(unsaved, id, saveable)}
 					/>
 				{/key}
@@ -2271,6 +2459,14 @@
 
 {#if saveFrom}
 	<SaveAsRecipeSheet source={saveFrom.source} from={saveFrom.from} onClose={() => (saveFrom = null)} />
+{/if}
+{#if updateFrom}
+	<UpdateRecipeSheet run={updateFrom.run} shots={updateFrom.shots} from={updateFrom.from} onClose={() => (updateFrom = null)} />
+{/if}
+{#if recipeEditing}
+	{#key recipeEditing.id}
+		<RecipeDocEditor doc={recipeEditing} backLabel="History" onClose={() => (recipeEditing = null)} />
+	{/key}
 {/if}
 {#if saveEditing}
 	{#key saveEditing.id}

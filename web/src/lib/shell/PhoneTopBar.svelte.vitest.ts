@@ -252,7 +252,7 @@ describe('PhoneTopBar', () => {
 		const dose = document.querySelector<HTMLButtonElement>('[aria-label="Pair dose scale"]')!;
 		dose.click();
 		flushSync();
-		expect(document.body.textContent).toContain('Choosing in browser…');
+		expect(document.body.textContent).toContain('Choose the scale in your browser’s window');
 		expect(cup.disabled).toBe(true);
 		expect(dose.disabled).toBe(true);
 		cup.click();

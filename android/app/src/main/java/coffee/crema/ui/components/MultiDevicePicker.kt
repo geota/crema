@@ -100,7 +100,7 @@ fun MultiDeviceSection(
     // API 37+: without local network access none of this works (NSD finds
     // no one, the hub accepts no remote, a remote reaches no hub). Denied for
     // good, only the app's Settings page can turn it back on.
-    val access = ui.localNetwork
+    val access = ui.multiDevice.localNetwork
     if (access != LocalNetworkAccess.GRANTED) {
         val context = LocalContext.current
         MirrorRow(
@@ -113,8 +113,8 @@ fun MultiDeviceSection(
 
     // Hub: we hold the DE1 → list the remotes connected through us, read-only.
     // Pairing and Forget live in Settings ▸ Advanced ▸ Paired devices.
-    if (ui.proxyRole == "primary") {
-        if (ui.remotes.isEmpty()) {
+    if (ui.multiDevice.proxyRole == "primary") {
+        if (ui.multiDevice.remotes.isEmpty()) {
             Text(
                 "No remotes are connected. To add one, open Settings ▸ Advanced ▸ Paired devices ▸ Pair a device.",
                 style = MaterialTheme.typography.bodySmall,
@@ -126,7 +126,7 @@ fun MultiDeviceSection(
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            ui.remotes.forEach { remote ->
+            ui.multiDevice.remotes.forEach { remote ->
                 RemoteRow(name = remote.clientName, viewOnly = !remote.canControl)
             }
         }
@@ -135,7 +135,7 @@ fun MultiDeviceSection(
 
     // A remote: the status line, Stop, and Connect directly when the hub
     // can't give us the machine.
-    if (ui.proxyRole == "secondary") {
+    if (ui.multiDevice.proxyRole == "secondary") {
         MirrorRow(
             title = ui.remoteStatus().orEmpty(),
             sub = if (ui.canConnectDirectly()) {
@@ -168,8 +168,8 @@ fun MultiDeviceSection(
     // NSD-discovered hubs holding the DE1, plus the manual peer (for
     // emulators / when NSD can't run). A hub on the old protocol is listed
     // but can't be picked: it needs a Crema update.
-    val sources = ui.peers.filter { it.role == "primary" && it.holdsDe1 && it.port > 0 }
-    val manualHost = ui.proxyPrimaryHost.takeIf { it.isNotBlank() }
+    val sources = ui.multiDevice.peers.filter { it.role == "primary" && it.holdsDe1 && it.port > 0 }
+    val manualHost = ui.multiDevice.proxyPrimaryHost.takeIf { it.isNotBlank() }
     if (sources.isEmpty() && manualHost == null) {
         // Without local network access the row above already says why.
         if (access == LocalNetworkAccess.GRANTED) {
@@ -195,9 +195,9 @@ fun MultiDeviceSection(
     manualHost?.let { host ->
         MirrorRow(
             title = "Manual hub",
-            sub = "$host:${ui.proxyPrimaryPort}",
+            sub = "$host:${ui.multiDevice.proxyPrimaryPort}",
             action = "Connect through",
-            onClick = { onMirrorFrom(host, ui.proxyPrimaryPort) },
+            onClick = { onMirrorFrom(host, ui.multiDevice.proxyPrimaryPort) },
         )
     }
 }
@@ -217,7 +217,7 @@ fun HubModeRow(ui: MainUiState, device: String, onHubMode: (on: Boolean, anyway:
     var confirming by remember { mutableStateOf(false) }
     CremaSettingsRow("Hub mode", ui.hubModeSubtitle(device), last = last) {
         CremaSwitch(
-            checked = ui.proxyRole == "primary",
+            checked = ui.multiDevice.proxyRole == "primary",
             onCheckedChange = { on -> if (on && warning != null) confirming = true else onHubMode(on, false) },
             enabled = blocked == null,
         )
@@ -244,7 +244,7 @@ fun HubModeRow(ui: MainUiState, device: String, onHubMode: (on: Boolean, anyway:
  */
 @Composable
 fun HubHoldsMachineNotice(ui: MainUiState, onConnectThrough: (host: String, port: Int) -> Unit, modifier: Modifier = Modifier) {
-    val hub = ui.hubHoldingMachine ?: return
+    val hub = ui.multiDevice.hubHoldingMachine ?: return
     val verified = ui.isVerifiedHub(hub)
     Row(
         modifier.fillMaxWidth().padding(vertical = 6.dp),
@@ -294,6 +294,7 @@ fun RemoteStatusChip(status: String, onClick: () -> Unit) {
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
                 PhIcon("caret-right", sizeDp = 14)
             }

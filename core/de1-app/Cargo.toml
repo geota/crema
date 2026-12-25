@@ -12,9 +12,12 @@ de1-protocol = { path = "../de1-protocol" }
 de1-domain = { path = "../de1-domain" }
 # Shared pure immutable history capture payload; no store/SQLite feature.
 de1-history = { path = "../de1-history" }
+# A remote's recipe taps are decoded where they are applied (§3.8).
+de1-relay-app = { path = "../de1-relay-app" }
 de1-scale = { path = "../de1-scale", features = ["serde"] }
 de1-device = { path = "../de1-device" }
 de1-grinder = { path = "../de1-grinder" }
+de1-thermometer = { path = "../de1-thermometer" }
 thiserror.workspace = true
 serde.workspace = true
 serde_json.workspace = true

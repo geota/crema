@@ -69,6 +69,7 @@ class PairingFlowTest {
 
     /** A hub listening, its window open; returns its relay port. */
     private fun openHub(h: ProxyController): Int {
+        coffee.crema.ble.proxy.saveFreeHubPort(VmHarness.app().filesDir)
         h.setHubMode(true)
         waitFor("the hub listening") { hubLines.any { "LAN relay listening" in it } }
         h.openPairingWindow()
@@ -92,7 +93,7 @@ class PairingFlowTest {
         val seen = Seen()
         watchScope.launch {
             vm.ui.collect { ui ->
-                if (seen.states.lastOrNull() != ui.relayPairing) seen.states += ui.relayPairing
+                if (seen.states.lastOrNull() != ui.multiDevice.relayPairing) seen.states += ui.multiDevice.relayPairing
                 ui.remoteStatus()?.let { if (seen.statuses.lastOrNull() != it) seen.statuses += it }
             }
         }
@@ -100,8 +101,42 @@ class PairingFlowTest {
     }
 
     private fun shownCode(vm: MainViewModel, attempt: Int): PairingState.ShowCode {
-        waitFor("code attempt $attempt") { (vm.ui.value.relayPairing as? PairingState.ShowCode)?.attempt == attempt }
-        return vm.ui.value.relayPairing as PairingState.ShowCode
+        waitFor("code attempt $attempt") { (vm.ui.value.multiDevice.relayPairing as? PairingState.ShowCode)?.attempt == attempt }
+        return vm.ui.value.multiDevice.relayPairing as PairingState.ShowCode
+    }
+
+    /** AC-35: until the hub answers, the sheet says Waiting and shows no code.
+     *  The hub here accepts and never answers: the UI state keeps only the
+     *  latest value, so against a live hub a busy main thread can go from Idle
+     *  to the code with the Waiting between never seen (#1015). */
+    @Test
+    fun `a hub that hasn't answered shows waiting and no code`() {
+        java.net.ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1")).use { silent ->
+            val vm = remote()
+            dump = remoteDump(vm)
+            val seen = watch(vm)
+            vm.switchToSecondary("127.0.0.1", silent.localPort)
+            waitFor("Waiting") { vm.ui.value.multiDevice.relayPairing is PairingState.Waiting }
+            assertTrue(seen.states.none { it is PairingState.ShowCode }, "${seen.states}")
+            vm.cancelRemotePairing()
+            waitFor("the cancel") { vm.ui.value.multiDevice.relayPairing == PairingState.Idle }
+        }
+    }
+
+    /** AC-56: until the hub welcomes the remote, the status says Connecting
+     *  through, never Connected. A silent hub again, for the same reason. */
+    @Test
+    fun `a hub that hasn't welcomed the remote shows connecting through`() {
+        java.net.ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1")).use { silent ->
+            val (relayStore, _) = VmHarness.relayStore()
+            VmHarness.pinHub(relayStore, coffee.crema.core.RelayKeys.generate(), silent.localPort)
+            VmHarness.persistRole("secondary", "127.0.0.1", silent.localPort)
+            val vm = remote()
+            dump = remoteDump(vm)
+            val seen = watch(vm)
+            waitFor("Connecting through") { vm.ui.value.remoteStatus() == "Connecting through Kitchen tablet…" }
+            assertTrue(seen.statuses.none { it.startsWith("Connected through") }, "${seen.statuses}")
+        }
     }
 
     /** AC-35 and AC-56: no code before AWAITING_CODE, then the code with its
@@ -114,12 +149,9 @@ class PairingFlowTest {
         val port = openHub(h)
         val vm = remote()
         dump = remoteDump(vm)
-        val seen = watch(vm)
 
         vm.switchToSecondary("127.0.0.1", port)
         val code = shownCode(vm, attempt = 1)
-        val firstShown = seen.states.indexOfFirst { it is PairingState.ShowCode }
-        assertTrue(seen.states.take(firstShown).any { it is PairingState.Waiting }, "Waiting (no code) before the code: ${seen.states}")
         assertEquals(6, code.code.length)
         val left = code.expiresAtMs - System.currentTimeMillis()
         assertTrue(left in 1..120_000, "a countdown of at most 2 minutes: $left")
@@ -134,11 +166,8 @@ class PairingFlowTest {
         assertTrue(hubLines.any { it == "notify: ${pairedRemote(deviceLabel(), canControl = false)}" }, "$hubLines")
         untilClock("connected through the hub") { vm.ui.value.remoteStatus()?.startsWith("Connected through") == true }
         assertEquals("Connected through ${code.hubName} · view-only", vm.ui.value.remoteStatus())
-        val connecting = seen.statuses.indexOfFirst { it.startsWith("Connecting through") }
-        val connected = seen.statuses.indexOfFirst { it.startsWith("Connected through") }
-        assertTrue(connecting in 0 until connected, "Connecting through before the Welcome, then Connected: ${seen.statuses}")
-        assertEquals(PairingState.Idle, vm.ui.value.relayPairing)
-        assertEquals(listOf(code.hubName), vm.ui.value.pairedHubs.map { it.name })
+        assertEquals(PairingState.Idle, vm.ui.value.multiDevice.relayPairing)
+        assertEquals(listOf(code.hubName), vm.ui.value.multiDevice.pairedHubs.map { it.name })
     }
 
     /** AC-36: a wrong code gives a new code on the remote and "(2 of 3)" on
@@ -178,8 +207,8 @@ class PairingFlowTest {
         assertTrue(hubLines.any { it == "notify: $LOCKED_OUT_COPY" }, "$hubLines")
         assertTrue(h.state.value.pairingLockedSecondsLeft in 50..60, "${h.state.value.pairingLockedSecondsLeft}")
         assertTrue(pairWindowTitle(h.state.value.pairingSecondsLeft, h.state.value.pairingLockedSecondsLeft).startsWith("Pairing paused · "))
-        waitFor("the remote's final failure") { vm.ui.value.relayPairing is PairingState.Failed }
-        assertTrue(vm.ui.value.pairedHubs.isEmpty())
+        waitFor("the remote's final failure") { vm.ui.value.multiDevice.relayPairing is PairingState.Failed }
+        assertTrue(vm.ui.value.multiDevice.pairedHubs.isEmpty())
     }
 
     /** §6.3, §2.10: the hub's key changed (reset or reinstalled, or another
@@ -195,7 +224,8 @@ class PairingFlowTest {
         VmHarness.persistRole("secondary", "127.0.0.1", port)
         val vm = remote()
         dump = remoteDump(vm)
-        val oldPin = vm.ui.value.pairedHubs.single().id
+        waitFor("the old pin on screen") { vm.ui.value.multiDevice.pairedHubs.isNotEmpty() }
+        val oldPin = vm.ui.value.multiDevice.pairedHubs.single().id
         // The hub doesn't hold the pinned key: the re-find gives up, and Pair
         // again is offered (it never pairs by itself).
         untilClock("the re-find's give-up") { vm.ui.value.canPairAgain() }
@@ -207,9 +237,10 @@ class PairingFlowTest {
         try {
             untilClock("the key-changed line") { hubKeyChanged(code.hubName) in vm.ui.value.userMessages }
         } catch (e: IllegalStateException) {
-            throw IllegalStateException("${e.message}; messages ${vm.ui.value.userMessages.takeLast(5)}, pairing ${vm.ui.value.relayPairing}, hub ${hubLines.takeLast(5)}", e)
+            throw IllegalStateException("${e.message}; messages ${vm.ui.value.userMessages.takeLast(5)}, pairing ${vm.ui.value.multiDevice.relayPairing}, hub ${hubLines.takeLast(5)}", e)
         }
-        val pins = vm.ui.value.pairedHubs
+        waitFor("both pins on screen") { vm.ui.value.multiDevice.pairedHubs.size == 2 }
+        val pins = vm.ui.value.multiDevice.pairedHubs
         assertEquals(2, pins.size, "$pins")
         assertTrue(pins.single { it.id == oldPin }.superseded, "the old pin stays, superseded, to forget")
         assertTrue(!pins.single { it.id != oldPin }.superseded)
@@ -230,20 +261,13 @@ class PairingFlowTest {
         dump = remoteDump(vm)
         val seen = watch(vm)
         untilClock("the refusal") { vm.ui.value.userMessages.any { "removed this device" in it } }
-        untilClock("normal") { vm.ui.value.proxyRole == "normal" }
+        untilClock("normal") { vm.ui.value.multiDevice.proxyRole == "normal" }
         assertTrue(seen.statuses.none { it.startsWith("Connected through") }, "${seen.statuses}")
     }
 
     /** Wait on [done] while Main's virtual clock moves too: a mode switch
      *  waits out short delays (the radio settle) on it. */
-    private fun untilClock(what: String, done: () -> Boolean) {
-        val deadline = System.nanoTime() + 15_000_000_000L
-        while (!done()) {
-            VmHarness.advance(50)
-            check(System.nanoTime() < deadline) { "Timed out waiting for $what" }
-            Thread.sleep(5)
-        }
-    }
+    private fun untilClock(what: String, done: () -> Boolean) = VmHarness.advanceUntil(what, timeoutMs = 15_000, done = done)
 
     /** What [waitFor] prints when it times out: both sides' state and logs. */
     @Volatile private var dump: () -> String = { "" }
@@ -259,7 +283,7 @@ class PairingFlowTest {
 
     private fun remoteDump(vm: MainViewModel): () -> String = {
         val hubState = hub?.state?.value
-        "remote pairing ${vm.ui.value.relayPairing}, role ${vm.ui.value.proxyRole}; hub prompt ${hubState?.pendingPairing}, " +
+        "remote pairing ${vm.ui.value.multiDevice.relayPairing}, role ${vm.ui.value.multiDevice.proxyRole}; hub prompt ${hubState?.pendingPairing}, " +
             "locked ${hubState?.pairingLockedSecondsLeft}\nremote log:\n${VmHarness.log(vm).take(30).joinToString("\n")}"
     }
 

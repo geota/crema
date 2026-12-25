@@ -67,7 +67,7 @@ test('StoreSelection stores the keys only, and a Skip queued behind it never end
 	const { RecipeRun } = await import('./recipe-run.svelte');
 	let run!: InstanceType<typeof RecipeRun>;
 	const stop = $effect.root(() => {
-		run = new RecipeRun({ app: () => app, weighScaleConnected: () => false });
+		run = new RecipeRun({ app: () => app, scaleConnected: () => false });
 	});
 	try {
 		const core = (app as unknown as { core: import('#lib/core/index.js').CremaCore }).core;
@@ -97,6 +97,25 @@ test('StoreSelection stores the keys only, and a Skip queued behind it never end
 		expect(run.phase).toBe(RunPhase.Running);
 		expect(run.current?.id).toBe('s_shot0002');
 		expect(app.localRecipeStopped).toBe(false);
+
+		// Ended, the recipe's values come off the profile: Brew reads its own
+		// yield again, as the DE1 will pull it (#1396).
+		const { getCremaUiState } = await import('#lib/state/ui-state.svelte.js');
+		const shown = () => [app.resolvedCup?.yieldG?.value, getCremaUiState().current.stopTargets?.weightConfiguredG];
+		const before = shown();
+
+		// Its profile deleted: Brew shows none, never the one before, and the
+		// recipe keeps its shot and stop target.
+		profiles.delete('profile:second');
+		expect(activated).toHaveBeenLastCalledWith(null);
+		await drive(core.onTick(performance.now()));
+		for (let i = 0; i < 50; i++) await vi.advanceTimersByTimeAsync(1);
+		expect({ active: profiles.activeId, phase: run.phase, shown: shown() }).toEqual({ active: null, phase: RunPhase.Running, shown: before });
+		await drive(run.act(RunActionKind.End));
+		await drive(core.onTick(performance.now()));
+		for (let i = 0; i < 50; i++) await vi.advanceTimersByTimeAsync(1);
+		expect(run.phase).toBe(RunPhase.Ended);
+		expect({ before, after: shown() }).toEqual({ before: [36, 36], after: [40, 40] });
 	} finally {
 		stop();
 		app.dispose?.();

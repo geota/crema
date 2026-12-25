@@ -116,7 +116,15 @@ impl SimDe1 {
             in_mode_ms: 0,
             flowing_ms: 0,
             poured_ml: 0.0,
-            settings: None,
+            // A DE1 always holds a packet: the bounds it used with none
+            // (60 s steam, 250 ml / 60 s hot water), so I31 has a baseline
+            // from the first write (#1095).
+            settings: Some(ShotSettings {
+                steam_timeout_s: 60.0,
+                hot_water_volume_ml: 250.0,
+                hot_water_timeout_s: 60.0,
+                ..ShotSettings::default()
+            }),
             ignored_left: params.idle_ignored,
             winding_down: false,
             group_flow: 0.0,
@@ -241,6 +249,8 @@ impl SimDe1 {
                 VecDeque::from([(SubState::Pouring, u64::MAX)])
             }
             MachineState::Steam => VecDeque::from([(SubState::Steaming, u64::MAX)]),
+            // Asleep until an Idle request wakes it (#847's property).
+            MachineState::Sleep => VecDeque::from([(SubState::Ready, u64::MAX)]),
             _ => VecDeque::new(),
         };
         self.sync_sub();
@@ -294,7 +304,10 @@ impl SimDe1 {
                 // ended, and the shot poured on under endless retries.
                 (MachineState::Idle, _) | (_, SubState::Ending) => {}
                 _ if self.winding_down && self.state != MachineState::Steam => {}
-                (MachineState::Sleep, _) => self.state = MachineState::Idle,
+                (MachineState::Sleep, _) => {
+                    self.script.clear();
+                    self.sync_sub();
+                }
                 (MachineState::Steam, SubState::Puffing) => {
                     self.script.clear();
                     self.sync_sub();
@@ -323,6 +336,18 @@ impl SimDe1 {
         {
             self.enter(state);
         }
+    }
+
+    /// The steam timeout the DE1 holds, seconds, once a packet landed.
+    #[must_use]
+    pub fn steam_timeout_s(&self) -> Option<f32> {
+        self.settings.as_ref().map(|s| s.steam_timeout_s)
+    }
+
+    /// The packet the DE1 holds, as a read returns it.
+    #[must_use]
+    pub fn settings_bytes(&self) -> Option<Vec<u8>> {
+        self.settings.as_ref().map(|s| s.encode().to_vec())
     }
 
     /// A write to the shot-settings characteristic landed.
@@ -1115,6 +1140,13 @@ pub struct Write {
     /// The flow multiplier register (`0x80383C`): `Some(Some(raw))` writes
     /// it, `Some(None)` reads it (#674).
     pub flow_mult: Option<Option<u32>>,
+    /// A `De1ShotSettingsWhenIdle` packet: the shell's guard drops it unless
+    /// the DE1 is idle when it leaves the queue, and reports the outcome.
+    pub idle_only: bool,
+    /// Reordered, or a hot-water pour's packet built behind an unreported
+    /// idle-only one: it may land on a DE1 holding what its builder didn't
+    /// know (#847, #1192).
+    pub raced: bool,
 }
 
 /// A shell's GATT lane: one write at a time. A stop goes to the front of the
@@ -1168,6 +1200,14 @@ impl SimLane {
         }
     }
 
+    /// An idle-only packet is queued or on the air: its outcome isn't
+    /// reported yet.
+    #[must_use]
+    pub fn holds_idle_only(&self) -> bool {
+        self.queue.iter().any(|w| w.idle_only)
+            || self.in_flight.as_ref().is_some_and(|(w, ..)| w.idle_only)
+    }
+
     /// `Command::CancelStop`: a stop not yet on the air is dropped.
     pub fn cancel_stop(&mut self) {
         self.queue.retain(|w| !is_stop(w));
@@ -1181,16 +1221,32 @@ impl SimLane {
 
     /// The writes that landed by `now`.
     pub fn step(&mut self, now: u64) -> Vec<Write> {
+        self.step_guarded(now, true).0
+    }
+
+    /// The writes that landed by `now`, and the idle-only ones that didn't:
+    /// held by the shell's guard as they left the queue (the DE1 wasn't
+    /// `idle`), or hung.
+    pub fn step_guarded(&mut self, now: u64, idle: bool) -> (Vec<Write>, Vec<Write>) {
         let mut landed = Vec::new();
+        let mut refused = Vec::new();
         loop {
             if self.in_flight.is_none() {
                 if self.reorder_next && self.queue.len() >= 2 {
                     self.queue.swap(0, 1);
                     self.reorder_next = false;
+                    // Out of order, each lands on a DE1 its builder didn't
+                    // know.
+                    self.queue[0].raced = true;
+                    self.queue[1].raced = true;
                 }
                 let Some(write) = self.queue.pop_front() else {
-                    return landed;
+                    return (landed, refused);
                 };
+                if write.idle_only && !idle {
+                    refused.push(write);
+                    continue;
+                }
                 let hung = std::mem::take(&mut self.hang_next);
                 let delay = std::mem::take(&mut self.delay_next_ms);
                 let took = if hung {
@@ -1204,11 +1260,13 @@ impl SimLane {
                 Some((write, done, hung)) if done <= now => {
                     if !hung {
                         landed.push(write);
+                    } else if write.idle_only {
+                        refused.push(write);
                     }
                 }
                 other => {
                     self.in_flight = other;
-                    return landed;
+                    return (landed, refused);
                 }
             }
         }
@@ -1544,6 +1602,7 @@ mod tests {
             profile: None,
             stop: false,
             flow_mult: None,
+            ..Write::default()
         }
     }
 

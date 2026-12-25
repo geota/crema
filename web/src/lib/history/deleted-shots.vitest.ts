@@ -95,14 +95,22 @@ describe('the deleted-shots ledger', () => {
 		['an entry that does not read', () => localStorage.setItem(`${DELETED_SHOT_PREFIX}1|x`, 'not json')],
 		['a legacy list of the wrong shape', () => localStorage.setItem(DELETED_SHOTS_KEY, '{"not":"a list"}')],
 		['a legacy list that is not JSON', () => localStorage.setItem(DELETED_SHOTS_KEY, '[{')]
-	])('%s is reported unavailable for the rest of this load (#1013)', (_, damage) => {
+	])('%s is reported unavailable, after a later delete and a reload too, until Erase all data (#1013, #1034 W8)', (_, damage) => {
 		recordDeletedShots([{ completedAt: 1_700_000_000_100, shotId: 'shot-a' }], 1);
 		expect(readDeletedShots().unavailable).toBe(false);
 		damage();
 		expect(readDeletedShots().unavailable).toBe(true);
-		// The next delete prunes or sets aside what didn't read; the loss stays known.
+		// The next delete sets aside a bad legacy list and leaves an entry that
+		// didn't read where it is; the loss stays known.
 		recordDeletedShots([{ completedAt: 1_700_000_000_900, shotId: 'shot-b' }], 2);
 		expect(readDeletedShots()).toMatchObject({ unavailable: true });
+		// A reload: what this load saw isn't in memory any more, and the
+		// ledger still says it may be missing deletes, so Merge stays refused.
+		resetDeletedShotsForTest();
+		expect(readDeletedShots().unavailable).toBe(true);
+		expect(deletedShots().map((e) => e.shotId)).toEqual(['shot-b', 'shot-a']);
+		// Erase all data wipes every crema.* key, and the ledger reads whole again.
+		localStorage.clear();
 		resetDeletedShotsForTest();
 		expect(readDeletedShots().unavailable).toBe(false);
 	});

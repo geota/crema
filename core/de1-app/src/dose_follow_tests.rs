@@ -1144,6 +1144,10 @@ fn dose_buttons_follow_the_map() {
     );
     // Asleep, a tare is refused; Wake / sleep wakes the DE1.
     let mut core = dose_button_core(vec![dose_entry(2, ButtonAction::WakeSleep)]);
+    core.idle_sleep(
+        de1_domain::idle_sleep::IdleSleepInput::Link { ready: true },
+        10,
+    );
     core.on_notification(Source::De1State, &[0, 0], 10);
     let out = core.on_notification(Source::DoseScaleWeight, &decent_button(1), 1_000);
     assert!(matches!(
@@ -1687,5 +1691,173 @@ fn the_dose_scales_battery_rides_its_reading_and_goes_with_the_link() {
     assert_eq!(
         core.dose_scale.battery_percent, None,
         "a new link reports its own"
+    );
+}
+
+// ---- A recipe run on the dose scale (#877, DECISIONS X48) ----------------
+
+/// The flow of each dose-scale reading in `out`.
+fn dose_flows(out: &CoreOutput) -> Vec<Option<f32>> {
+    out.events
+        .iter()
+        .filter_map(|e| match e {
+            Event::DoseScaleReading { flow, .. } => Some(*flow),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `core` with a one-pour recipe under way that weighs on `on`.
+fn run_on(core: &mut CremaCore, on: &str) {
+    let doc = de1_domain::RecipeDoc::from_value(serde_json::json!({
+        "v": 1, "id": "recipe:t", "name": "Test", "createdAt": 1, "updatedAt": 1, "weighOn": on,
+        "steps": [{"id": "s_pour0001", "kind": "pour", "target": {"mode": "total", "g": 250}}]
+    }))
+    .unwrap();
+    let at = de1_domain::RunNow {
+        mono_ms: 0,
+        wall_ms: wall(0),
+    };
+    let mut run =
+        de1_domain::RecipeRun::arm(doc, de1_domain::RunArm::default(), "run:1".into(), at);
+    run.action(
+        &de1_domain::RunAction {
+            run_id: "run:1".into(),
+            step_id: None,
+            action: de1_domain::RunActionKind::Start,
+        },
+        at,
+    );
+    *core.user_session.recipe_run.for_test() = Some(run);
+}
+
+#[test]
+fn a_run_on_the_dose_scale_pours_water_not_beans() {
+    let mut core = with_dose_scale(&grams("a", 36.0));
+    run_on(&mut core, "doseScale");
+    // A 20 g bloom held still is in the dose range: no capture.
+    let out = weigh(&mut core, 20.0, 1_000);
+    assert!(follow_doses(&out).is_empty());
+    // A steady pour at 5 g/s has its flow, writes nothing, and asks for no tare.
+    let mut out = CoreOutput::default();
+    for i in 0..=30_u64 {
+        let g = 20.0 + i as f32 * 0.5;
+        let o = core.on_notification(Source::DoseScaleWeight, &bookoo(g), 3_000 + i * 100);
+        out.events.extend(o.events);
+        out.commands.extend(o.commands);
+    }
+    let last = dose_flows(&out).pop().flatten().expect("a flow");
+    assert!((last - 5.0).abs() < 0.3, "{last}");
+    assert!(out.commands.is_empty(), "{:?}", out.commands);
+    weigh(&mut core, 180.0, 8_000);
+    assert!(!core.dose_follow().above_range);
+    // The run over, the next cup's beans fill the dose as before.
+    *core.user_session.recipe_run.for_test() = None;
+    weigh(&mut core, 0.0, 12_000);
+    let out = weigh(&mut core, 18.0, 14_000);
+    assert_eq!(follow_doses(&out), [18.0]);
+    assert!(dose_flows(&out).iter().all(Option::is_none));
+}
+
+#[test]
+fn a_run_on_the_cup_scale_leaves_the_dose_scale_to_the_beans() {
+    let mut core = with_dose_scale(&grams("a", 36.0));
+    run_on(&mut core, "cupScale");
+    let out = weigh(&mut core, 18.0, 1_000);
+    assert_eq!(follow_doses(&out), [18.0]);
+    assert!(dose_flows(&out).iter().all(Option::is_none));
+}
+
+/// The dose scale connects again.
+fn connect_dose(core: &mut CremaCore) {
+    assert!(core.connect_dose_scale("BOOKOO_SC", &[]).is_some());
+}
+
+/// The run view's note on its scale (#877): its kind, title and body.
+fn scale_note(core: &CremaCore) -> Option<(de1_domain::RunScaleNoteKind, String, String)> {
+    let note = core.recipe_run_view()?.scale_note?;
+    Some((note.kind, note.title, note.body.unwrap_or_default()))
+}
+
+#[test]
+fn a_run_says_when_its_dose_scale_drops_and_when_it_is_back() {
+    use de1_domain::RunScaleNoteKind::{Back, Lost};
+    let mut core = with_dose_scale(&grams("a", 36.0));
+    run_on(&mut core, "doseScale");
+    weigh(&mut core, 96.4, 1_000);
+    assert_eq!(scale_note(&core), None);
+    let _ = core.disconnect_dose_scale();
+    let lost = (
+        Lost,
+        "Dose scale lost at 96 g.".to_owned(),
+        "The brew goes on, and Crema keeps trying to reconnect. \
+         If it isn\u{2019}t back by 250 g, tap Next."
+            .to_owned(),
+    );
+    assert_eq!(scale_note(&core), Some(lost.clone()));
+    // Connected isn't back: it has to read.
+    connect_dose(&mut core);
+    assert_eq!(scale_note(&core), Some(lost));
+    let _ = core.on_notification(Source::DoseScaleWeight, &bookoo(131.8), 20_000);
+    let back = (Back, "The dose scale is back.".to_owned(), String::new());
+    assert_eq!(scale_note(&core), Some(back));
+    let _ = core.on_notification(Source::DoseScaleWeight, &bookoo(140.0), 24_900);
+    assert!(scale_note(&core).is_some());
+    let _ = core.on_notification(Source::DoseScaleWeight, &bookoo(141.0), 25_000);
+    assert_eq!(scale_note(&core), None);
+}
+
+#[test]
+fn a_dose_scale_that_comes_back_at_zero_stays_noted_for_the_run() {
+    use de1_domain::RunScaleNoteKind::{Lost, Rezeroed};
+    let mut core = with_dose_scale(&grams("a", 36.0));
+    run_on(&mut core, "doseScale");
+    weigh(&mut core, 96.0, 1_000);
+    let drop_and_read = |core: &mut CremaCore, g: f32, t: u64| {
+        let _ = core.disconnect_dose_scale();
+        assert_eq!(scale_note(core).unwrap().0, Lost);
+        connect_dose(core);
+        let _ = core.on_notification(Source::DoseScaleWeight, &bookoo(g), t);
+    };
+    drop_and_read(&mut core, -0.2, 20_000);
+    let off = (
+        Rezeroed,
+        "The dose scale came back at 0 g.".to_owned(),
+        "It read 96 g before, so its weights are off for this brew. \
+         Tap Next yourself at each step."
+            .to_owned(),
+    );
+    assert_eq!(scale_note(&core), Some(off.clone()));
+    // Another drop that keeps that zero doesn't make its weights right.
+    let _ = core.on_notification(Source::DoseScaleWeight, &bookoo(40.0), 40_000);
+    assert_eq!(scale_note(&core), Some(off.clone()));
+    drop_and_read(&mut core, 42.0, 50_000);
+    assert_eq!(scale_note(&core), Some(off));
+    // The run over, nothing is said.
+    *core.user_session.recipe_run.for_test() = None;
+    assert!(core.run_scale_state().is_none());
+}
+
+#[test]
+fn only_a_run_on_the_dose_scale_speaks_of_it() {
+    // The cup scale's run doesn't care.
+    let mut core = with_dose_scale(&grams("a", 36.0));
+    run_on(&mut core, "cupScale");
+    weigh(&mut core, 96.0, 1_000);
+    let _ = core.disconnect_dose_scale();
+    assert_eq!(scale_note(&core), None);
+    // Started without it: there is nothing to lose.
+    run_on(&mut core, "doseScale");
+    let _ = core.disconnect_dose_scale();
+    assert_eq!(scale_note(&core), None);
+    // Nearly empty when it dropped: no weight is off.
+    connect_dose(&mut core);
+    weigh(&mut core, 4.0, 10_000);
+    let _ = core.disconnect_dose_scale();
+    connect_dose(&mut core);
+    let _ = core.on_notification(Source::DoseScaleWeight, &bookoo(0.0), 20_000);
+    assert_eq!(
+        scale_note(&core).unwrap().0,
+        de1_domain::RunScaleNoteKind::Back
     );
 }

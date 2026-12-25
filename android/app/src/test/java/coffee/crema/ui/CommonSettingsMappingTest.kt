@@ -32,7 +32,8 @@ class CommonSettingsMappingTest {
         grinderModel = "Niche", baristaName = "Ana", idleSleepMin = 60u,
         qcSteamTimeS = 30f, qcSteamFlowMlS = 1.6f, qcSteamTempC = 150f, qcHotWaterTempC = 85f, qcHotWaterVolumeMl = 200f,
         qcHotWaterMode = HotWaterMode.Time, qcHotWaterTimeS = 45f, qcHotWaterTimeNoLimit = true, qcHotWaterRatio = 2.5f,
-        qcFlushTimeS = 6f, qcFlushTempC = 93f, grindAutoSave = true, grinderInDevices = true, flowEstimateStop = true,
+        qcFlushTimeS = 6f, qcFlushTempC = 93f, grindAutoSave = true, grinderInDevices = true, grinderApplySettings = false, flowEstimateStop = true,
+        steamFromMilk = false, steamLearnFromStops = true,
         scaleButtons = listOf(
             coffee.crema.core.ButtonMapEntry(
                 model = "Skale II", role = coffee.crema.core.ScaleRole.Cup, button = 2u.toUByte(), long = false,
@@ -70,7 +71,7 @@ class CommonSettingsMappingTest {
     fun `every shared field survives the MainUiState mapping`() {
         val values = json.encodeToJsonElement(CommonSettings.serializer(), nonDefault).jsonObject
         val ctor = MainUiState::class.primaryConstructor!!
-        val args = ctor.parameters.filter { it.name in values }.associateWith { p ->
+        fun <T> args(of: kotlin.reflect.KFunction<T>) = of.parameters.filter { it.name in values }.associateWith { p ->
             val v: Any? = CommonSettings::class.members.first { it.name == p.name }.call(nonDefault)
             when {
                 p.name == "chartChannels" -> (v as List<*>).toSet()
@@ -82,7 +83,20 @@ class CommonSettingsMappingTest {
         // The webhook settings ride in one MainUiState field (#661).
         val webhooks = ctor.parameters.first { it.name == "webhooks" } to
             WebhookSettingsUi(nonDefault.webhookEnabled!!, nonDefault.webhookUrl!!, nonDefault.webhookEvents!!)
-        val ui = ctor.callBy(args + webhooks)
+        // The scale-button settings ride in the scales group (#880).
+        val scales = ctor.parameters.first { it.name == "scales" } to
+            ScalesUi(scaleButtons = nonDefault.scaleButtons, showButtonFeedback = nonDefault.showButtonFeedback)
+        // The grinder's two settings ride in the connected grinder's group (#880).
+        val grinderDevice = ctor.parameters.first { it.name == "grinderDevice" } to GrinderDeviceUi(
+            grinderInDevices = nonDefault.grinderInDevices!!, grinderApplySettings = nonDefault.grinderApplySettings!!,
+        )
+        // This device's own settings ride in theirs (#880), under the same names.
+        val device = DeviceSettingsUi::class.primaryConstructor!!
+        val deviceSettings = ctor.parameters.first { it.name == "deviceSettings" } to device.callBy(args(device))
+        // As do the machine's and the shot's (#880).
+        val machine = MachineSettingsUi::class.primaryConstructor!!
+        val machineSettings = ctor.parameters.first { it.name == "machineSettings" } to machine.callBy(args(machine))
+        val ui = ctor.callBy(args(ctor) + webhooks + scales + grinderDevice + deviceSettings + machineSettings)
         assertEquals(nonDefault, ui.commonSettings())
     }
 }

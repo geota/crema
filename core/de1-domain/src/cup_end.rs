@@ -108,6 +108,21 @@ pub struct EndedCup {
     pub reason: Option<CupEndReason>,
 }
 
+/// Beans weighed for a hand brew that takes more than a shot's dose (#1216).
+/// Gone once the brew ends, its recipe is left, or a newer weigh counts.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrewReading {
+    /// The weighed dose, grams.
+    pub g: f32,
+    /// Its place in this cup's dose order ([`CupState::seq`]).
+    #[typeshare(serialized_as = "U64")]
+    pub seq: u64,
+    /// The recipe it was weighed for: no other one gets it.
+    pub recipe_id: String,
+}
+
 /// This cup: its one-off changes, the profile they were set on, the dose
 /// reading, and the last ended set.
 #[typeshare]
@@ -145,6 +160,10 @@ pub struct CupState {
     /// cup, so a restart mid-shot keeps it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub held_reading: Option<DoseReading>,
+    /// A weigh over the Quick Controls range (#1216), for one recipe's hand
+    /// brew. A slot of its own: nothing that reads this cup's dose sees it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub brew_reading: Option<BrewReading>,
     /// When a value last changed, Unix ms (the "Set yesterday" chip, L4-2).
     #[typeshare(serialized_as = "Option<U64>")]
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -185,6 +204,19 @@ pub enum CupEvent {
         /// Now, Unix ms.
         now_ms: u64,
     },
+    /// The dose scale weighed `g` grams for the hand brew of `recipe_id`,
+    /// more than a shot's dose.
+    WeighBrew {
+        /// The reading, grams.
+        g: f32,
+        /// The recipe it is for.
+        recipe_id: String,
+        /// The reading of the same beans before the last were added, by its
+        /// `seq`: it was never a dose.
+        replaces: Option<u64>,
+    },
+    /// The recipe the brew's weigh was for is no longer picked.
+    BrewLeft,
     /// The dose scale weighed `g` grams during a shot: held for the next
     /// one, its place in the dose order taken now.
     WeighHeld {
@@ -232,8 +264,8 @@ pub enum CupEvent {
         #[serde(default = "yes")]
         reading_before_start: bool,
     },
-    /// The owning recipe run ended. Its component shots do not spend the
-    /// cup: the runner's one close does. Use the state at the run's actual
+    /// The owning recipe run ended. Its component shots use up only the
+    /// weigh they ran with (#861), not the cup: the runner's one close does. Use the state at the run's actual
     /// ending boundary, even if its final shot was assembled after settling.
     RecipeEnded {
         /// Changes to end; a newer edit stays for the next cup.
@@ -244,6 +276,12 @@ pub enum CupEvent {
     },
     /// Save wrote the changes to their owner.
     Saved,
+    /// Save wrote `wrote` to a recipe's step: the values still as written
+    /// end, and one changed since stays (settings-layering §2.9).
+    SavedToStep {
+        /// What Save wrote.
+        wrote: CupChanges,
+    },
     /// Reset all.
     Reset,
     /// Restore the last ended set.
@@ -277,12 +315,12 @@ impl CupState {
         Some(CupEnded { reason, ended })
     }
 
-    /// A kept shot ran `ran` (the changes at its stop): end the values still
-    /// as they ran, and keep what changed since, which is the next cup's. The
+    /// A kept shot ran `ran` (the changes at its stop), or Save wrote it: end
+    /// the values still as they were then, and keep what changed since, which is the next cup's. The
     /// yield and ratio count as one value. A cup already ended in between
     /// (a Reset or Save in the drip settle) has nothing left as it ran: then
     /// nothing ends and the Undo set stays.
-    fn end_done(&mut self, ran: CupChanges) -> Option<CupEnded> {
+    fn end_as_were(&mut self, reason: CupEndReason, ran: CupChanges) -> Option<CupEnded> {
         let now = self.changes;
         let pair = |c: &CupChanges| (c.yield_g, c.ratio);
         let same = |a: Option<f32>, b: Option<f32>| a.is_some() && a == b;
@@ -315,7 +353,7 @@ impl CupState {
             dose_typed_at_ms: self.dose_typed_at_ms,
             dose_typed_seq: self.dose_typed_seq,
             changed_at_ms: self.changed_at_ms,
-            reason: Some(CupEndReason::Done),
+            reason: Some(reason),
         });
         self.changes = next;
         if next.dose.is_none() {
@@ -326,10 +364,7 @@ impl CupState {
             self.profile_id = None;
             self.changed_at_ms = None;
         }
-        Some(CupEnded {
-            reason: CupEndReason::Done,
-            ended,
-        })
+        Some(CupEnded { reason, ended })
     }
 
     /// Apply one event; the end it caused, if any.
@@ -345,6 +380,7 @@ impl CupState {
             CupEvent::Weigh { g, now_ms } => {
                 if g.is_finite() && *g > 0.0 {
                     self.seq += 1;
+                    self.brew_reading = None;
                     self.dose_reading = Some(DoseReading {
                         g: *g,
                         at_ms: *now_ms,
@@ -352,6 +388,28 @@ impl CupState {
                         spent: false,
                     });
                 }
+                None
+            }
+            CupEvent::WeighBrew {
+                g,
+                recipe_id,
+                replaces,
+            } => {
+                if g.is_finite() && *g > 0.0 {
+                    let same = |r: &mut DoseReading| !r.spent && Some(r.seq) == *replaces;
+                    self.dose_reading.take_if(same);
+                    self.held_reading.take_if(same);
+                    self.seq += 1;
+                    self.brew_reading = Some(BrewReading {
+                        g: *g,
+                        seq: self.seq,
+                        recipe_id: recipe_id.clone(),
+                    });
+                }
+                None
+            }
+            CupEvent::BrewLeft => {
+                self.brew_reading = None;
                 None
             }
             CupEvent::WeighHeld { g, now_ms } => {
@@ -377,6 +435,7 @@ impl CupState {
                     && self.dose_reading.is_none_or(|r| held.seq > r.seq)
                 {
                     self.dose_reading = Some(held);
+                    self.brew_reading.take_if(|b| b.seq < held.seq);
                 }
                 None
             }
@@ -415,7 +474,7 @@ impl CupState {
                 if *reading_before_start && let Some(reading) = &mut self.dose_reading {
                     reading.spent = true;
                 }
-                self.end_done(at_stop.unwrap_or(self.changes))
+                self.end_as_were(CupEndReason::Done, at_stop.unwrap_or(self.changes))
             }
             CupEvent::RecipeEnded {
                 at_end,
@@ -426,9 +485,11 @@ impl CupState {
                 {
                     reading.spent = true;
                 }
-                self.end_done(*at_end)
+                self.brew_reading.take_if(|b| Some(b.seq) == *reading_seq);
+                self.end_as_were(CupEndReason::Done, *at_end)
             }
             CupEvent::Saved => self.end(CupEndReason::Saved),
+            CupEvent::SavedToStep { wrote } => self.end_as_were(CupEndReason::Saved, *wrote),
             CupEvent::Reset => self.end(CupEndReason::Reset),
             CupEvent::Undo => {
                 if let Some(e) = self.last_ended.take() {

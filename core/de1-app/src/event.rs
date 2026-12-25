@@ -101,6 +101,15 @@ pub enum Source {
     /// The dose scale's button characteristic (as
     /// [`ScaleButton`](Self::ScaleButton), for the dose slot).
     DoseScaleButton,
+    /// The Bengle's high-resolution sample (`0xA013`): only its wired milk
+    /// probe is used (#852).
+    De1BengleSample,
+    /// The connected milk thermometer's notify characteristic
+    /// (`de1_thermometer::ThermometerUuids::notify`).
+    ThermometerNotify,
+    /// Its battery characteristic, read or notified
+    /// (`de1_thermometer::ThermometerUuids::battery`, MEATER).
+    ThermometerBattery,
 }
 
 /// Something the core observed that the UI may want to react to.
@@ -206,6 +215,13 @@ pub enum Event {
         /// The preparation's token.
         token: String,
     },
+    /// A Wake someone tapped ([`CremaCore::request_wake`](crate::CremaCore::request_wake))
+    /// ran out with the DE1 still not awake. Show `message`; a hub tells its
+    /// remotes too, one of which may have asked.
+    WakeExpired {
+        /// The sentence to show.
+        message: String,
+    },
     /// The idle-sleep timer ("Sleep after") sent Sleep — see
     /// [`de1_domain::idle_sleep`]. Once per countdown: a Sleep is never
     /// retried. The shells log it; the Sleep report that follows raises the
@@ -287,7 +303,7 @@ pub enum Event {
         /// what the puck and group keep. Only during a shot no scale speaks
         /// for (none connected, or none has reported), seen from its start
         /// and with a dose; `None` otherwise. **An estimate, never a scale
-        /// weight**: shells show it marked as one ("≈ 36 g est.").
+        /// weight**: shells show it marked as one ("36 g est.").
         estimated_weight: Option<f32>,
         /// The water this sample adds to the filter / descale counters, ml —
         /// the volume integrator's increment (gap-capped at
@@ -331,7 +347,8 @@ pub enum Event {
         /// selector reflect the real current mode.
         device_auto_stop: Option<u8>,
         /// The reading less the active vessel's zero (#669), grams: what's in
-        /// the vessel. `None` with no vessel on. `weight` stays as it was.
+        /// the vessel. `None` with no vessel on, or with it off the scale.
+        /// `weight` stays as it was.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         net: Option<f32>,
     },
@@ -555,6 +572,48 @@ pub enum Event {
         /// Which threshold the steam telemetry tripped.
         reason: SteamClogReason,
     },
+    /// Steam time from milk weight (#847): the Steam card's "from milk
+    /// weight" state changed (a weigh, a computed or set time, a status).
+    /// A remote shows the hub's from its snapshot.
+    SteamFromMilk {
+        view: crate::steam_milk::SteamMilkView,
+    },
+    /// The steam calibration or its stop records changed: the shell saves
+    /// [`CremaCore::steam_calibration_json`](crate::CremaCore::steam_calibration_json)
+    /// (device-local, never in a backup).
+    SteamCalibrationChanged,
+    /// A steam session ended (A11, #847): its stop, for the Done card's
+    /// "Use 24 s for 128 g as a calibration point?".
+    SteamStopRecorded { record: de1_domain::SteamStopRecord },
+    /// The milk probe changed: its reading, the target, or where its steam
+    /// stop stands (milk-probes spec §3.5, #852).
+    MilkProbe {
+        view: crate::milk_probe::MilkProbeView,
+    },
+    /// What the milk probe measured for the steam that ended at `at_ms`
+    /// ([`SteamStopRecord::at_ms`](de1_domain::SteamStopRecord::at_ms)), ten
+    /// seconds after it stopped. Already filed on that stop.
+    MilkProbeRecorded {
+        #[typeshare(serialized_as = "I64")]
+        at_ms: i64,
+        record: de1_domain::MilkProbeRecord,
+    },
+    /// A thermometer's learned lead changed: the shell replaces its saved
+    /// [`CremaCore::milk_lead_json`](crate::CremaCore::milk_lead_json) as one
+    /// document (device-local, never in a backup).
+    MilkLeadChanged,
+    /// The connected milk thermometer answered: its first valid reading.
+    ThermometerReady {
+        info: de1_thermometer::ThermometerInfo,
+    },
+    /// The thermometer link looks dead. The shell drops the link and
+    /// reconnects (a fresh driver); steam stops on its timer.
+    ThermometerLinkDead {
+        /// The shell's id for it, as it connected it: one queued from a
+        /// thermometer since replaced is not the new one's (#1095).
+        device_id: String,
+        reason: de1_thermometer::ThermometerLinkDeadReason,
+    },
     /// Steam eco mode engaged or disengaged. When it changes, an accompanying
     /// [`Command`] rewrites the DE1's steam target temperature.
     SteamEcoModeChanged {
@@ -590,6 +649,11 @@ pub enum Event {
         /// with no vessel on.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         net: Option<f32>,
+        /// Grams per second, while a recipe run under way weighs on this
+        /// scale (#877); `None` otherwise. The runner's flow, as
+        /// `ScaleReading`'s is on the cup scale.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        flow: Option<f32>,
     },
     /// The vessel on a scale changed (#669): recognised, picked, put back,
     /// gone, or one that matches nothing went on.
@@ -682,7 +746,9 @@ pub enum Event {
     },
     /// What the connected grinder accepts changed: its firmware was
     /// confirmed (at `GrinderReady` or `GrinderInfoChanged`), which fills
-    /// `commands`. Replaces what `grinder_capabilities` said at identify.
+    /// `commands`; its session stopped (`GrinderUnsupported`,
+    /// `GrinderLinkDead`), or this core became a read-only mirror, which
+    /// empties them. Replaces what `grinder_capabilities` said at identify.
     GrinderCapabilitiesChanged {
         /// What it reports and accepts now.
         capabilities: de1_grinder::GrinderCapabilities,
@@ -691,6 +757,14 @@ pub enum Event {
     GrinderPresets {
         /// The presets that decoded, in the grinder's order.
         presets: Vec<GrinderPreset>,
+    },
+    /// Grinder settings sync (grind-by-weight GW2, A16): a bag pick's
+    /// settings are on their way to the grinder, were applied, failed, or
+    /// were dropped. Brew's grind chip shows `message` verbatim, with Undo
+    /// (`grinder_apply_undo`) when `can_undo`.
+    GrinderApply {
+        /// The apply's state.
+        apply: crate::grinder::GrinderApplyView,
     },
     /// Follow mode changed (SPEC grinder-ble §5): what Brew's Grind cell
     /// shows — following, paused, stale, the "Use ‹grinder›" chip.
@@ -745,6 +819,11 @@ pub enum Event {
     /// Only the MANUAL entry point is guarded. The automatic tare at shot
     /// start goes through the shared command helper and is unaffected.
     TareRefusedMidShot,
+    /// A manual tare arrived while hot water was pouring and was refused
+    /// (#1120): it would reset the weight the pour is measured by, and the
+    /// DE1 could pour more than was asked for. The automatic tare at the
+    /// pour's start is unaffected.
+    TareRefusedHotWater,
     /// The scale's timer did not follow Crema's timer commands this shot
     /// (#654): a Bookoo ignores a reset while its timer runs, and a Mini
     /// outside Timer mode ignores them all. Diagnostic only; the shells log
@@ -782,10 +861,6 @@ pub enum Event {
         /// Nothing).
         message: Option<String>,
     },
-    /// A scale-button press mapped to Next step, inside a guided brew: the
-    /// shell calls the session's skip (`brew_session_skip`), as its own Skip
-    /// does. Follows the `ScaleButtonAction` with outcome `Done`.
-    ScaleButtonNextStep,
     /// The connected scale reported its dynamic configuration on its command
     /// characteristic (the Bookoo's `ff12` channel).
     ///
@@ -1311,6 +1386,14 @@ pub enum WriteTarget {
     De1RequestedState,
     /// The DE1 steam / hot-water `ShotSettings` characteristic (`cuuid_0B`).
     De1ShotSettings,
+    /// The same characteristic (`cuuid_0B`), for a packet that changes the
+    /// steam timeout (#847). The core builds one only while the DE1 is
+    /// `Idle`; the shell writes it only if, when it reaches the head of the
+    /// queue, its last `MachineStateChanged` is still `Idle` on the same
+    /// connection (the profile writes' guard, for this packet), and reports
+    /// the outcome to `shot_settings_write_result`. A queued timeout change
+    /// never reaches a DE1 that started steaming.
+    De1ShotSettingsWhenIdle,
     /// The DE1 `ReadFromMMR` characteristic (`cuuid_05`) — an MMR read request
     /// is *written* here; the DE1 answers on the same characteristic's notify.
     De1MmrRequest,
@@ -1377,10 +1460,19 @@ pub enum Command {
     WriteGrinder {
         /// The bytes to write.
         data: Vec<u8>,
+        /// A frame of a bag pick's settings write (or its Undo's). A shell
+        /// whose writes wait in a queue checks, when the message's first
+        /// frame reaches the head, that the apply switch is still on and
+        /// Brew still has the pick's bag; if not, it sends none of the
+        /// message's frames and calls `grinder_write_withheld` (#1099
+        /// review).
+        #[serde(default)]
+        apply: bool,
     },
     /// Stop the machine: write Idle to the requested-state characteristic
     /// (`0x02`) now, on the urgent lane, ahead of anything queued. Only the
-    /// core emits it, and only while a flow session is open. A shell keeps at
+    /// core emits it: while a flow session is open, and for the user's Stop
+    /// to a machine that isn't asleep (X60). A shell keeps at
     /// most one outstanding: a second is dropped while one is queued or in
     /// flight.
     Stop,

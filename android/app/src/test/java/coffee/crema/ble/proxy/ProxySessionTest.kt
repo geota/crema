@@ -1,6 +1,7 @@
 package coffee.crema.ble.proxy
 
 import coffee.crema.ble.BleTransport
+import coffee.crema.waitUntil
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -107,6 +108,47 @@ class ProxySessionTest {
         }
     }
 
+    /** A tap on the hub's run was made on what that session showed: it never goes out on the next one. */
+    @Test
+    fun `a tap ends with its session and never goes out on the next`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val link = ScriptedSessionLink()
+            val known = CopyOnWriteArrayList<Boolean>()
+            val proxy = ProxyTransport(link, scope, requestTimeoutMs = 10_000, onHubClock = { known += it }, now = { 5_000 })
+            suspend fun tap() = withTimeout(1_000) { proxy.sendControl("recipeStep", "run:r,s_a,next,1", thisSession = true) }
+            assertTrue(tap() is ControlReply.NotSent, "no session yet")
+
+            link.start(1)
+            link.receive(welcome().copy(t = 900))
+            waitFor { known.lastOrNull() == true }
+            assertEquals(900L, proxy.hubNowMs())
+            // The link is gone, and its end not yet heard of.
+            link.drop()
+            assertTrue(tap() is ControlReply.NotSent)
+            link.start(2)
+            waitFor { known.lastOrNull() == false }
+            assertEquals(null, proxy.hubNowMs())
+            assertTrue(tap() is ControlReply.NotSent, "not welcomed yet")
+            welcomeOn(link)
+            delay(100)
+            assertTrue(link.sent.none { it.second is Frame.Control }, "${link.sent}")
+
+            // On a session that is up it goes out as any control.
+            val sent = scope.async { proxy.sendControl("recipeStep", "run:r,s_a,next,2", thisSession = true) }
+            waitFor { link.sent.any { it.second is Frame.Control } }
+            link.receive(Frame.ControlOk((link.sent.last().second as Frame.Control).id))
+            assertTrue(sent.await() is ControlReply.Ok)
+            // That hub sends no time: still unknown until a notification.
+            assertEquals(null, proxy.hubNowMs())
+            link.receive(Frame.Notify(addr, service.toString(), stateChar.toString(), "0200", 700))
+            waitFor { known.lastOrNull() == true }
+            assertEquals(listOf(true, false, true), known.toList())
+        } finally {
+            scope.cancel()
+        }
+    }
+
     @Test
     fun `a terminal refusal fails requests at once`() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -135,8 +177,9 @@ class ProxySessionTest {
         val trust = TestHubTrust(hubKeys) // pins nobody
         val acceptor = SecureRelayAcceptor(hub, trust)
         val dials = AtomicInteger(0)
-        val server = LanRelayServer(handler = { ws, address -> dials.incrementAndGet(); acceptor.accept(ws, address) })
-        val port = server.start()
+        val port = freeHubPort()
+        val server = LanRelayServer(handler = { ws, address -> dials.incrementAndGet(); acceptor.accept(ws, address) }, requestedPort = port)
+        server.startOnOwnPort(port)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
             val refusals = CopyOnWriteArrayList<String>()
@@ -308,7 +351,7 @@ class ProxySessionTest {
         stoppedFirst.stop()
         assertTrue(runCatching { stoppedFirst.start() }.isFailure, "a stopped relay doesn't start")
         repeat(20) {
-            val port = java.net.ServerSocket(0).use { it.localPort }
+            val port = freeHubPort()
             val server = LanRelayServer(noop, requestedPort = port)
             val starting = async(Dispatchers.Default) { runCatching { server.start() } }
             server.stop() // a fast primary -> normal switch
@@ -317,13 +360,9 @@ class ProxySessionTest {
             // under load can trail stop() by a moment: the port must stop
             // accepting within 2 s, and stay closed. A listener left running
             // would keep accepting and fail this.
-            val deadline = System.nanoTime() + 2_000_000_000L
-            var accepted = true
-            while (accepted && System.nanoTime() < deadline) {
-                accepted = runCatching { java.net.Socket("127.0.0.1", port).close() }.isSuccess
-                if (accepted) Thread.sleep(20)
+            waitUntil("no listener left on :$port (round $it)", 2_000) {
+                runCatching { java.net.Socket("127.0.0.1", port).close() }.isFailure
             }
-            assertTrue(!accepted, "no listener left on :$port (round $it)")
         }
     }
 

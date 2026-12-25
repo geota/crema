@@ -526,9 +526,12 @@ summary:focus-visible,
   background: var(--bg-page);
 }
 .crema-dash-foot.is-split {
-  grid-template-columns: 1fr auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   gap: 24px;
 }
+/* The meta strip wraps, so a long machine state or "refill soon" never pushes
+   the Coffee button off the screen (#1136). */
+.crema-dash-foot .crema-foot-meta { flex-wrap: wrap; row-gap: 4px; min-width: 0; }
 .crema-foot-divider {
   display: inline-block;
   width: 1px;
@@ -758,26 +761,32 @@ summary:focus-visible,
    column actually gets (rail + timer column vary), not on the viewport. */
 .crema-readouts { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .crema-dash-chartcol { container-type: inline-size; container-name: brew-chartcol; }
-@container brew-chartcol (max-width: 760px) {
+/* Four across needs tiles about 280px wide: a narrower one cuts off its second
+   value ("12.34 bar·s²/ml²", or the flow beside a container's chip, #1133). */
+@container brew-chartcol (max-width: 1160px) {
   .crema-readouts { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   .crema-readout { padding: 10px 14px; }
+}
+/* Manual: one weight tile, and the rest for the step card, whose title names
+   the target ("Bloom to 50 g") and was cut short at half the width. */
+@container brew-chartcol (min-width: 600px) and (max-width: 1160px) {
+  .crema-readouts.mb-tiles { grid-template-columns: 270px minmax(0, 1fr); }
 }
 @container brew-chartcol (max-width: 440px) {
   .crema-readouts { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* Narrow landscape tablets (1024x768, 1180x820, 1112x834 …) — the one-row
-   foot (meta cluster | 3 chips + Coffee) needs about 1100 px, so below that
+   foot (meta cluster | 3 chips + Coffee) needs about 1300 px, so below that
    it splits into two rows: the meta strip on top, the action row full width
    underneath with cells that may shrink. The Coffee button always stays on
    screen (cohort review 07 #1). */
-@media (max-width: 1200px) {
+@media (max-width: 1300px) {
   .crema-dash-foot.is-split {
     grid-template-columns: minmax(0, 1fr);
     gap: 10px;
     padding: 12px 20px 14px;
   }
-  .crema-dash-foot .crema-foot-meta { flex-wrap: wrap; row-gap: 4px; min-width: 0; }
   .crema-dash-foot .crema-foot-actions {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr)) auto minmax(0, 1.15fr);
@@ -914,7 +923,6 @@ summary:focus-visible,
 /* Brew's picker sections: Recipes, then Profiles (recipes-unified §5.2). */
 .hpick-section + .hpick-section { margin-top: 6px; padding-top: 6px; border-top: 1px solid rgba(var(--tint-rgb), 0.08); }
 .hpick-section-head { padding: 6px 8px 4px; font: 600 11px/1.2 var(--font-sans); letter-spacing: 0.1em; text-transform: uppercase; color: var(--fg-3); }
-.hpick-method { background: var(--bg-page); color: var(--fg-accent); }
 .hpick-item:disabled { cursor: default; opacity: 0.45; }
 .hpick-item:disabled:hover { background: transparent; }
 .hpick-locked { padding: 0 8px 4px; font-family: var(--font-sans); font-size: 12px; color: var(--warning); }

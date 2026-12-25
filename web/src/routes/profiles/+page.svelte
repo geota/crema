@@ -6,10 +6,12 @@
 	import { docRecipeLine } from '#lib/brew/recipe-run.svelte.js';
 	import DotsThreeVerticalIcon from 'phosphor-svelte/lib/DotsThreeVerticalIcon';
 	import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimpleIcon';
+	import ShareNetworkIcon from 'phosphor-svelte/lib/ShareNetworkIcon';
 	import RecipeDocEditor from '#lib/components/recipes/RecipeDocEditor.svelte';
 	import NewRecipeSheet from '#lib/components/recipes/NewRecipeSheet.svelte';
 	import RecipeImportSheet from '#lib/components/recipes/RecipeImportSheet.svelte';
-	import { importLibrary, importPreview, type RecipeDocJson } from '#lib/brew/recipe-doc.js';
+	import RecipeShareSheet from '#lib/components/recipes/RecipeShareSheet.svelte';
+	import { importLibrary, importPreview, recipeFileLimits, type RecipeDocJson } from '#lib/brew/recipe-doc.js';
 	import DownloadSimpleIcon from 'phosphor-svelte/lib/DownloadSimpleIcon';
 	import MagnifyingGlassIcon from 'phosphor-svelte/lib/MagnifyingGlassIcon';
 	import PlusIcon from 'phosphor-svelte/lib/PlusIcon';
@@ -51,6 +53,7 @@
 	} from '#lib/brew/recipes.svelte.js';
 	import { methodLabel } from '#lib/brew/methods.js';
 	import MethodMark from '#lib/components/brewlog/MethodMark.svelte';
+	import RecipeIcon from '#lib/components/recipes/RecipeIcon.svelte';
 	import RecipeCredit from '#lib/components/brewlog/RecipeCredit.svelte';
 	import RecipeNotes from '#lib/components/brewlog/RecipeNotes.svelte';
 	import RecipeEditor from '#lib/components/brewlog/RecipeEditor.svelte';
@@ -68,7 +71,7 @@
 	import { toast } from '#lib/components/shared/toast.svelte.js';
 	import { getBeanStore } from '#lib/bean/index.js';
 	import { bagsPreferring } from '#lib/profiles/delete-confirm.js';
-	import { deleteBrewMethodText, deleteProfileText, deleteRecipeText } from '#lib/components/shared/confirm-copy.js';
+	import { confirmText, deleteBrewMethodText, deleteProfileText } from '#lib/components/shared/confirm-copy.js';
 	import CustomMethodDialog from '#lib/components/brewlog/CustomMethodDialog.svelte';
 	import type { CustomBrewMethod } from '#lib/core/crema-core.js';
 	import {
@@ -538,9 +541,17 @@
 		if (files.length === 0) return;
 		// On the recipe boot a recipe file opens the recipe import (R11).
 		if (RECIPE_BOOT_ENABLED && files.length === 1) {
-			const text = await files[0].text();
-			if (isRecipeFile(files[0].name, text)) {
-				recipeImport = { text, fileName: files[0].name };
+			const [file] = files;
+			const { maxBytes, tooLarge } = recipeFileLimits();
+			if (file.size <= maxBytes) {
+				const text = await file.text();
+				if (isRecipeFile(file.name, text)) {
+					recipeImport = { text, fileName: file.name };
+					return;
+				}
+			} else if (isRecipeName(file.name)) {
+				// Turned away unread. Another large file may hold profiles.
+				importBanner = { kind: 'error', message: `${file.name}: ${tooLarge}` };
 				return;
 			}
 		}
@@ -653,9 +664,19 @@
 		if (doc) docEditing = { doc, isNew: false };
 	}
 
+	/** The recipe in the share sheet. */
+	let docSharing = $state.raw<RecipeDocJson | null>(null);
+
+	/** A card menu's Share… (R11): nothing on the old boot, which has no documents. */
+	function shareItems(id: string): OverflowItem[] {
+		const doc = RECIPE_BOOT_ENABLED ? recipeStore.doc(id) : null;
+		return doc ? [{ id: 'share', icon: ShareNetworkIcon, label: 'Share…', onclick: () => (docSharing = doc) }] : [];
+	}
+
 	/** A Crema share file by name, else anything the recipe importer reads. */
+	const isRecipeName = (name: string): boolean => name.toLowerCase().endsWith('.crema-recipe.json');
 	function isRecipeFile(name: string, text: string): boolean {
-		if (name.toLowerCase().endsWith('.crema-recipe.json')) return true;
+		if (isRecipeName(name)) return true;
 		try {
 			importPreview(text, importLibrary([], []));
 			return true;
@@ -730,6 +751,7 @@
 			});
 		}
 		items.push(
+			...shareItems(r.id),
 			builtin
 				? {
 						id: 'hide',
@@ -766,8 +788,15 @@
 		}
 	}
 
-	async function removeRecipe(r: BrewRecipe): Promise<void> {
-		if (await confirmAction({ type: 'deleteRecipe' }, deleteRecipeText(r.name))) {
+	/** "Duplicate" on a recipe only the step editor shows. */
+	function duplicateDoc(id: string): void {
+		const copy = recipeStore.duplicateDoc(id);
+		if (copy) editDoc(copy);
+		else toast.error("Couldn't duplicate it");
+	}
+
+	async function removeRecipe(r: { id: string; name: string }): Promise<void> {
+		if (await confirmAction({ type: 'deleteRecipe' }, confirmText({ type: 'deleteRecipe', content: r.name }))) {
 			recipeStore.remove(r.id);
 		}
 	}
@@ -984,7 +1013,7 @@
 					</button>
 				</div>
 			{/if}
-			{#if RECIPE_BOOT_ENABLED && recipeStore.docOnlyRows.length > 0}
+			{#if RECIPE_BOOT_ENABLED && recipeStore.docOnlyRows.length + recipeStore.unusableRows.length > 0}
 				<div class="pp-recipe-group" data-testid="doc-recipes">
 					<div class="pp-recipe-group-head">Drinks and mixed recipes</div>
 					<div class="pp-recipes-grid">
@@ -992,20 +1021,44 @@
 							<!-- The same card as the others (Android #1066): the method's mark, the name, its line, Make it now. -->
 							{@const line = docRecipeLine(r)}
 							<div class="pp-recipe-card" data-scroll-key={r.id} data-testid="doc-recipe-card">
-								<div class="pp-recipe-top">
-									<span class="pp-recipe-method">
-										<MethodMark method={r.method ?? 'espresso'} size={14} />
-										{#if r.method}{methodLabel(r.method)}{/if}
-									</span>
+								<div class="pp-recipe-head">
+									<RecipeIcon icon={r.icon} method={r.method} size={40} />
+									<div class="pp-recipe-titles">
+										{#if r.method}
+											<div class="pp-recipe-top"><span class="pp-recipe-method">{methodLabel(r.method)}</span></div>
+										{/if}
+										<div class="pp-recipe-name">{r.name || 'New recipe'}</div>
+									</div>
 								</div>
-								<div class="pp-recipe-name">{r.name || 'New recipe'}</div>
 								{#if line && !r.method}<div class="pp-recipe-steps">{line}</div>{/if}
 								{@render recipeActions(
 									r.id,
 									r.name || 'New recipe',
 									appBoot.kind === 'recipes',
-									() => [{ id: 'edit', icon: PencilSimpleIcon, label: 'Edit', onclick: () => editDoc(r.id) }],
+									() => [
+										{ id: 'edit', icon: PencilSimpleIcon, label: 'Edit', onclick: () => editDoc(r.id) },
+										{ id: 'duplicate', icon: CopyIcon, label: 'Duplicate', onclick: () => duplicateDoc(r.id) },
+										...shareItems(r.id)
+									],
 									r.method ?? 'espresso'
+								)}
+							</div>
+						{/each}
+						{#each recipeStore.unusableRows as r (r.id)}
+							{@const name = r.name || 'Untitled recipe'}
+							<!-- A recipe this build can't read: never made, opened or shared. -->
+							<div class="pp-recipe-card" data-scroll-key={r.id} data-testid="unusable-recipe-card">
+								<div class="pp-recipe-head">
+									<RecipeIcon size={40} />
+									<div class="pp-recipe-titles"><div class="pp-recipe-name">{name}</div></div>
+								</div>
+								<div class="pp-recipe-steps">{r.why}</div>
+								{@render recipeActions(
+									r.id,
+									name,
+									false,
+									() => [{ id: 'delete', icon: TrashIcon, label: 'Delete recipe', danger: true, onclick: () => void removeRecipe({ id: r.id, name }) }],
+									'espresso'
 								)}
 							</div>
 						{/each}
@@ -1025,26 +1078,31 @@
 								{@const hidden = builtin && recipeStore.isHidden(r.id)}
 								{@const estimate = recipeEstimateLabel(r)}
 								<div class="pp-recipe-card" class:is-hidden={hidden} data-scroll-key={r.id}>
-									<div class="pp-recipe-top">
-										<span class="pp-recipe-badges">
-											{#if builtin}
-												<span
-													class="pp-recipe-builtin"
-													title="Ships with Crema — read-only; duplicate it to make your own version"
-													>BUILT-IN</span
-												>
-											{/if}
-											{#if hidden}<span class="pp-recipe-builtin">HIDDEN</span>{/if}
-										</span>
-										{#if isDefaultRecipe(r)}
-											<span
-												class="pp-recipe-default"
-												title="The Scale page opens this recipe for {methodLabel(r.method)}"
-												>DEFAULT</span
-											>
-										{/if}
+									<div class="pp-recipe-head">
+										<RecipeIcon method={r.method} size={40} />
+										<div class="pp-recipe-titles">
+											<div class="pp-recipe-top">
+												<span class="pp-recipe-badges">
+													{#if builtin}
+														<span
+															class="pp-recipe-builtin"
+															title="Ships with Crema — read-only; duplicate it to make your own version"
+															>BUILT-IN</span
+														>
+													{/if}
+													{#if hidden}<span class="pp-recipe-builtin">HIDDEN</span>{/if}
+												</span>
+												{#if isDefaultRecipe(r)}
+													<span
+														class="pp-recipe-default"
+														title="The Scale page opens this recipe for {methodLabel(r.method)}"
+														>DEFAULT</span
+													>
+												{/if}
+											</div>
+											<div class="pp-recipe-name">{r.name}</div>
+										</div>
 									</div>
-									<div class="pp-recipe-name">{r.name}</div>
 									<RecipeCredit credit={r.credit} sourceUrl={r.sourceUrl} />
 									<div class="pp-recipe-meta">
 										{r.doseG} g · {r.waterG} g water{#if r.tempC != null}
@@ -1246,6 +1304,10 @@
 	{#key docEditing.doc.id}
 		<RecipeDocEditor doc={docEditing.doc} isNew={docEditing.isNew} onClose={() => (docEditing = null)} />
 	{/key}
+{/if}
+
+{#if docSharing}
+	<RecipeShareSheet doc={docSharing} onClose={() => (docSharing = null)} />
 {/if}
 
 {#if recipeImport}
@@ -1529,6 +1591,15 @@
 		border: 1px solid rgba(var(--tint-rgb), 0.1);
 		border-radius: var(--radius-md);
 		padding: 14px 16px;
+	}
+	.pp-recipe-head {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+	}
+	.pp-recipe-titles {
+		flex: 1;
+		min-width: 0;
 	}
 	.pp-recipe-top {
 		display: flex;

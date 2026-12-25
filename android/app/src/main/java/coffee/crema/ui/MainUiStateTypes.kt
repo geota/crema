@@ -74,6 +74,9 @@ data class StopTargetsView(
     val weightBlocked: String? = null,
     /** The core's note for [weightBlocked], the same on both shells. */
     val weightBlockedNote: String? = null,
+    /** Quick Controls' yield dot is off. The core turns it back on for another
+     *  profile (`DESIGN.md` §3.10), so the dot reads it from here. */
+    val weightTargetDisabled: Boolean = false,
 ) {
     /** Human reason for a configured-but-unarmable weight stop: the core's. */
     val weightBlockedLabel: String? get() = weightBlockedNote
@@ -82,6 +85,11 @@ data class StopTargetsView(
      *  profile limits end it. */
     val none: Boolean get() = weightG == null && volumeMl == null && maxTimeS == null
 }
+
+/** Quick Controls' yield dot: the weight target is on. Null on a remote, which
+ *  has no dot: the flag is the hub's core's and isn't relayed. */
+fun MainUiState.yieldTargetOn(): Boolean? =
+    if (mirror != null) null else stopTargets?.weightTargetDisabled != true
 
 /**
  * The guided-brew session's SHELL state (issue #10) — the core's

@@ -495,6 +495,21 @@ impl<'a> Row<'a> {
     }
 }
 
+/// Whether the person put anything on a row: a note, a plan for next time, a
+/// rating, a tag or a pin.
+pub(crate) fn written_on(row: &Value) -> bool {
+    let Some(r) = row.as_object().map(Row) else {
+        return false;
+    };
+    let said = |key| r.meta_text(key).is_some_and(|s| !s.trim().is_empty());
+    said("notes")
+        || said("nextPlan")
+        || r.number(&["metadata", "rating"], "rating")
+            .is_some_and(|n| n > 0.0)
+        || !own_tags(&r).is_empty()
+        || r.top("pinned").and_then(Value::as_bool) == Some(true)
+}
+
 /// The live libraries as the store's mirror tables hold them (SPEC §4):
 /// `live_bean`, `live_bean_tag` and `live_method`.
 #[derive(Debug, Clone, PartialEq, Default)]

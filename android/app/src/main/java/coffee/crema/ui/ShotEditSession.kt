@@ -69,19 +69,26 @@ class ShotEditSession(
     /**
      * A Save of [saved] finished: the draft goes, unless the user edited on
      * while it ran; then what they edited stays, from the row as stored now.
+     * A draft for another shot isn't this Save's and stays: a slow Save of
+     * one shot must never drop edits typed on the next (#1082 review).
      */
     fun saved(saved: ShotEditDraft, row: ShotRow?) {
         val now = draft
-        if (now == null || now === saved || now.shotId != saved.shotId || row == null) {
-            discard()
+        if (now == null || now.shotId != saved.shotId) return
+        if (now === saved || row == null) {
+            discard(saved.shotId)
             return
         }
         draft = now.copy(base = row).pruned().takeIf { it.unsaved(row) }
         if (draft == null) generation++
     }
 
-    /** Drop every pending edit (Discard changes, or leaving with Discard). */
-    fun discard() {
+    /**
+     * Drop [id]'s pending edits (Discard changes, or leaving with Discard).
+     * A draft for another shot stays.
+     */
+    fun discard(id: String) {
+        if (draft?.shotId != id) return
         draft = null
         generation++
     }
@@ -101,7 +108,7 @@ fun <T> shotDetailShown(listed: T?, edited: T?, unsaved: Boolean): T? =
  * shot with unsaved edits ([editedId]), [hold] pins the edited shot in the
  * detail and returns how to restore the selection the change asked for; then
  * "Discard unsaved changes?" asks through [guard]. Discard drops the edits
- * ([discard], the confirm-leave's own) and restores; Keep editing leaves the
+ * ([discard] of the edited shot, the confirm-leave's own) and restores; Keep editing leaves the
  * shot held. Without a guard (a preview) the edits go at once.
  */
 @androidx.compose.runtime.Composable
@@ -110,7 +117,7 @@ fun HoldEditedShot(
     editedId: String?,
     unsaved: Boolean,
     guard: coffee.crema.ui.components.LeaveGuard?,
-    discard: () -> Unit,
+    discard: (editedId: String) -> Unit,
     hold: (editedId: String) -> (() -> Unit),
 ) {
     val diverged = unsaved && editedId != null && listedId != editedId
@@ -120,7 +127,7 @@ fun HoldEditedShot(
         if (!diverged) return@LaunchedEffect
         val restore = holdNow.value(editedId)
         if (guard == null) {
-            discardNow.value()
+            discardNow.value(editedId)
             restore()
         } else {
             guard.leaveThen(restore)

@@ -22,36 +22,66 @@ internal data class RelayedVerbSample(
     val send: ((MainViewModel) -> Unit)?,
 )
 
+/** The tapped time a start's fixture carries (X61). */
+internal const val TAPPED_SAMPLE_MS = 123_456L
+
+/** [args] of [method] with a start's tapped time, a remote's reading of the
+ *  hub's clock, as [TAPPED_SAMPLE_MS], and the time it replaced (null for
+ *  anything that isn't a start). */
+internal fun withSampleTap(method: String, args: String): Pair<String, Long?> = when {
+    method == "startShot" -> TAPPED_SAMPLE_MS.toString() to args.toLongOrNull()
+    method == "machineState" && args.substringBefore(',') in setOf("STEAM", "HOT_WATER") && ',' in args ->
+        "${args.substringBefore(',')},$TAPPED_SAMPLE_MS" to args.substringAfter(',').toLongOrNull()
+    else -> args to null
+}
+
 /** A built-in profile (core/de1-domain/profiles/builtin.json), so the primary
  *  can actually select it. */
 internal const val SAMPLE_PROFILE_ID = "019e5fb5-63b5-7333-a2ac-34b9f4f0e604"
 
 /** A grinder the primary owns (its library has it), so it can select it;
  *  the secondary owns a record of the same name. */
+internal const val SAMPLE_CONTAINER_ID = "container:0190a1b2-0000-7000-8000-000000000001"
 internal const val SAMPLE_GRINDER_ID = "grinder:niche-zero"
 internal const val SAMPLE_GRINDER_NAME = "Niche Zero"
 
 internal val RELAYED_VERB_SAMPLES: List<RelayedVerbSample> = listOf(
     // Machine control (MachineCommand.Control): forwarded, nothing applied locally.
     RelayedVerbSample("machineState.SLEEP", "machineState", "SLEEP") { it.sleep() },
+    // Sent only while the machine sleeps: its own test.
+    RelayedVerbSample("wake", "wake", "", send = null),
     RelayedVerbSample("machineState.IDLE", "machineState", "IDLE") { it.stopShot() },
-    // The debug panel's raw Espresso before the command seam. This build keeps
-    // it on the device holding the machine; a primary runs an older build's
-    // as a guarded StartShot.
-    RelayedVerbSample("machineState.ESPRESSO", "machineState", "ESPRESSO", send = null),
-    RelayedVerbSample("machineState.STEAM", "machineState", "STEAM") { it.steam() },
-    RelayedVerbSample("machineState.HOT_WATER", "machineState", "HOT_WATER") { it.hotWater() },
+    // X61: a start says when it was tapped, on the hub's clock. A remote's
+    // own reading stands in for 123456 ([TAPPED_SAMPLE_MS]).
+    RelayedVerbSample("machineState.STEAM", "machineState", "STEAM,$TAPPED_SAMPLE_MS") { it.steam() },
+    RelayedVerbSample("machineState.HOT_WATER", "machineState", "HOT_WATER,$TAPPED_SAMPLE_MS") { it.hotWater() },
     RelayedVerbSample("machineState.FLUSH", "machineState", "FLUSH") { it.flush() },
     RelayedVerbSample("machineState.STEAM_RINSE", "machineState", "STEAM_RINSE") { it.startSteamRinse() },
     RelayedVerbSample("machineState.DESCALE", "machineState", "DESCALE") { it.startDescale() },
     RelayedVerbSample("machineState.CLEAN", "machineState", "CLEAN") { it.startClean() },
-    RelayedVerbSample("startShot", "startShot", "") { it.startShot() },
+    RelayedVerbSample("startShot", "startShot", "$TAPPED_SAMPLE_MS") { it.startShot() },
     RelayedVerbSample("cancelMaintenance", "cancelMaintenance", "") { it.cancelMaintenance() },
     RelayedVerbSample("tareScale", "tareScale", "") { it.tareScale() },
     // #667: the hub's dose scale, tared from a remote.
     RelayedVerbSample("tareDoseScale", "tareDoseScale", "") { it.tareDoseScale() },
+    // #677: the container on one of the hub's scales, or none.
+    RelayedVerbSample("pickContainer", "pickContainer", "cup,$SAMPLE_CONTAINER_ID") { it.pickContainer(coffee.crema.core.ScaleRole.Cup, SAMPLE_CONTAINER_ID) },
+    RelayedVerbSample("pickContainer.dose", "pickContainer", "dose,$SAMPLE_CONTAINER_ID") { it.pickContainer(coffee.crema.core.ScaleRole.Dose, SAMPLE_CONTAINER_ID) },
+    RelayedVerbSample("pickContainer.none", "pickContainer", "cup,") { it.pickContainer(coffee.crema.core.ScaleRole.Cup, null) },
     // Session config (MachineCommand.Config): applied locally, reverted on refusal.
     RelayedVerbSample("setActiveProfile", "setActiveProfile", SAMPLE_PROFILE_ID) { it.setActiveProfile(SAMPLE_PROFILE_ID) },
+    // #859: one of the hub's recipes. No screen sends it yet: the remote's
+    // picker comes with the shell half.
+    RelayedVerbSample("setActiveRecipe", "setActiveRecipe", "recipe:0190a1b2-0000-7000-8000-000000000001", send = null),
+    // #860: taps on the hub's recipe run. No screen sends one yet.
+    *listOf("next", "skip", "back", "redo", "done", "start", "startMachine").map {
+        RelayedVerbSample("recipeStep.$it", "recipeStep", "run:0190a1b2-0000-7000-8000-000000000001,s_k3x9q2ab,$it,123456", send = null)
+    }.toTypedArray(),
+    RelayedVerbSample("endRecipe", "endRecipe", "run:0190a1b2-0000-7000-8000-000000000001,s_k3x9q2ab,123456", send = null),
+    // #1207: the hub's Steam step for this cup.
+    *listOf("milk" to "150g", "time" to "25s", "reset" to "reset").map { (name, value) ->
+        RelayedVerbSample("setSteamStep.$name", "setSteamStep", "run:0190a1b2-0000-7000-8000-000000000001,s_k3x9q2ab,$value,123456", send = null)
+    }.toTypedArray(),
     RelayedVerbSample("setActiveBean", "setActiveBean", "bean-1") { it.setActiveBean("bean-1") },
     RelayedVerbSample("setActiveBean.none", "setActiveBean", "") { it.setActiveBean(null) },
     // #488: the grinder pick, relayed like the bag pick.
@@ -60,6 +90,7 @@ internal val RELAYED_VERB_SAMPLES: List<RelayedVerbSample> = listOf(
     RelayedVerbSample("setActiveGrinder.none", "setActiveGrinder", "") { it.setActiveGrinder(null) },
     // #488 (review F8): Quick Controls' Save, which the hub runs on its own bag and profile.
     RelayedVerbSample("quickSave", "quickSave", "") { it.quickSave() },
+    RelayedVerbSample("quickSave.profile", "quickSave", "profile") { it.quickSave(toProfile = true) },
     RelayedVerbSample("quickSave.copy", "quickSave", "copy:Blooming 2") { it.quickSave("Blooming 2") },
     RelayedVerbSample("quickSave.asNew", "quickSave", "new:Blooming 2") { it.quickSave("Blooming 2", asNew = true) },
     RelayedVerbSample("setStopOnWeight", "setStopOnWeight", "true") { it.setStopOnWeight(true) },

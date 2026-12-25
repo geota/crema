@@ -385,6 +385,7 @@ pub fn migrate_recipe(v: &Value, ctx: MigrateCtx) -> Result<RecipeDoc, DecodeErr
         steps,
         brew: Some(brew),
         usually: Usually::default(),
+        weigh_on: DeviceRole::default(),
         grinder_settings: Vec::new(),
         icon: None,
         pin_rank: ctx.pin_rank,
@@ -631,6 +632,7 @@ pub fn legacy_brew_recipe(doc: &RecipeDoc) -> Option<BrewRecipe> {
         && doc.usually == Usually::default()
         && doc.grinder_settings.is_empty()
         && doc.icon.is_none()
+        && doc.weigh_on == DeviceRole::CupScale
         && doc.drinker.is_none()
         && doc.provenance.is_none();
     if !plain {

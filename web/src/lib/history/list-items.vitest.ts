@@ -50,6 +50,9 @@ describe('listItems', () => {
 	});
 });
 
+/** The wide and phone rows' samples, in order. */
+const LINES = ['row', 'note', 'parts', 'both'];
+
 describe('measured heights (#423)', () => {
 	it('starts from the default-size heights, in a copy of its own', () => {
 		const h = fallbackRowHeights();
@@ -59,8 +62,8 @@ describe('measured heights (#423)', () => {
 	});
 
 	it('one sample of each kind the layout draws, keyed by layout', () => {
-		expect(rowSamples(false).map((i) => i.key)).toEqual(['sample:wide:row', 'sample:wide:note']);
-		expect(rowSamples(true).map((i) => i.key)).toEqual(['sample:phone:row', 'sample:phone:note', 'sample:phone:head']);
+		expect(rowSamples(false).map((i) => i.key)).toEqual(LINES.map((l) => `sample:wide:${l}`));
+		expect(rowSamples(true).map((i) => i.key)).toEqual([...LINES, 'head'].map((l) => `sample:phone:${l}`));
 		const [plain, noted] = rowSamples(false);
 		expect(plain.kind === 'row' && plain.note).toBe(false);
 		expect(noted.kind === 'row' && noted.note).toBe(true);
@@ -68,13 +71,18 @@ describe('measured heights (#423)', () => {
 
 	it('a measured sample sets the height of its kind in its layout, and only that', () => {
 		const h = fallbackRowHeights();
-		const [wideRow, wideNote] = rowSamples(false);
-		const [, phoneNote, phoneHead] = rowSamples(true);
+		const [wideRow, wideNote, wideParts] = rowSamples(false);
+		const [, phoneNote, , phoneBoth, phoneHead] = rowSamples(true);
 		setRowHeight(h, false, wideRow, 117);
 		setRowHeight(h, false, wideNote, 128);
 		setRowHeight(h, true, phoneNote, 168);
 		setRowHeight(h, true, phoneHead, 49);
-		expect(h).toEqual({ wide: { row: 117, note: 128 }, phone: { row: 78, note: 168, head: 49 } });
+		setRowHeight(h, false, wideParts, 90);
+		setRowHeight(h, true, phoneBoth, 190);
+		expect(h).toEqual({
+			wide: { row: 117, note: 128, parts: 90, both: 96 },
+			phone: { row: 78, note: 168, parts: 98, both: 190, head: 49 }
+		});
 
 		const [head, a] = listItems(rows, { headings: true, now, current: (r) => r });
 		const b = listItems(rows, { headings: false, now, current: (r) => r })[1];

@@ -38,6 +38,10 @@ private fun MainUiState.project(m: MirroredSettings): MainUiState {
     var s = this
     m.snapshot?.let { s = s.withSnapshot(it, m) }
     for (edit in m.pending.values.sortedBy { it.generation }) s = edit.command.applyTo(s)
+    // A paired remote brews no recipe of its own (O1): the picked one waits
+    // in this device's settings until it is unpaired. A brew begun before
+    // pairing keeps its page until it ends.
+    if (!guidedBrewHolds()) s = s.copy(brewLibrary = s.brewLibrary.copy(activeRecipeId = null))
     return s
 }
 
@@ -55,6 +59,9 @@ private fun MainUiState.withSnapshot(cfg: ConfigSnapshot, m: MirroredSettings): 
         mirroredBagEmpty = cfg.activeBagEmpty,
         brewParams = brew,
         doseFollow = m.doseFollow,
+        milkProbe = m.milkProbe,
+        // The hub's steam from milk weight (#848): never this device's own.
+        steamMilk = SteamMilkUi(view = cfg.steamMilk?.view?.let { v -> v.copy(step = v.step?.let { m.steamStep?.over(it) ?: it }) }, appliedAtWallMs = cfg.steamMilk?.appliedAtWallMs, hubJug = cfg.steamMilk?.jug),
         activeBeanId = cfg.activeBeanId,
         mirroredBag = mirroredBagOf(cfg),
         activeGrinderId = cfg.activeGrinderId,
@@ -66,47 +73,51 @@ private fun MainUiState.withSnapshot(cfg: ConfigSnapshot, m: MirroredSettings): 
                 updatedAt = 0L,
             )
         },
-        stopOnWeight = cfg.stopOnWeight,
-        autoTare = cfg.autoTare,
-        maxShotDurationS = cfg.maxShotDurationS,
-        qcSteamTimeS = cfg.qcSteamTimeS,
-        qcSteamFlowMlS = cfg.qcSteamFlowMlS,
-        qcSteamTempC = cfg.qcSteamTempC,
-        qcHotWaterTempC = cfg.qcHotWaterTempC,
-        qcHotWaterVolumeMl = cfg.qcHotWaterVolumeMl,
-        // The hub's dose where its snapshot carries it (unknown rows show "—"),
-        // and the hub's own resolved target for the readout and chips.
-        qcHotWaterMode = cfg.qcHotWaterMode ?: qcHotWaterMode,
-        qcHotWaterTimeS = cfg.qcHotWaterTimeS ?: qcHotWaterTimeS,
-        qcHotWaterTimeNoLimit = cfg.qcHotWaterTimeNoLimit ?: qcHotWaterTimeNoLimit,
-        qcHotWaterRatio = cfg.qcHotWaterRatio ?: qcHotWaterRatio,
+        // The hub's own resolved target, for the readout and chips.
         hotWaterTarget = cfg.hotWaterTarget,
         // The hub's time to ready (#671): a remote's own core never runs it.
         timeToReady = cfg.timeToReady,
         timeToReadyAtWallMs = null,
-        qcFlushTimeS = cfg.qcFlushTimeS,
-        qcFlushTempC = cfg.qcFlushTempC,
         qcGrind = cfg.qcGrind,
-        steamEco = cfg.steamEco,
-        steamTwoTap = cfg.steamTwoTap,
-        fanThresholdC = cfg.fanThresholdC,
-        waterRefillPointMm = cfg.waterRefillPointMm,
-        volumeStopWithScale = cfg.volumeStopWithScale,
-        requireScale = cfg.requireScale,
-        preFlush = cfg.preFlush,
-        steamPurge = cfg.steamPurge,
-        idleSleepMin = cfg.idleSleepMin,
         // The hub's machine registers (A12, A13, A15) and its line frequency (A14).
-        de1MachineInfo = de1MachineInfo + listOfNotNull(
-            cfg.heaterVoltage?.let { MmrRegister.HeaterVoltage to it.toUInt() },
-            cfg.flowMultiplier?.let { MmrRegister.CalibrationFlowMultiplier to (it * 1000f).roundToInt().toUInt() },
-            cfg.cupWarmerTempC?.let { MmrRegister.CupWarmerTemp to it.toUInt() },
+        de1Device = de1Device.copy(
+            de1MachineInfo = de1MachineInfo + listOfNotNull(
+                cfg.heaterVoltage?.let { MmrRegister.HeaterVoltage to it.toUInt() },
+                cfg.flowMultiplier?.let { MmrRegister.CalibrationFlowMultiplier to (it * 1000f).roundToInt().toUInt() },
+                cfg.cupWarmerTempC?.let { MmrRegister.CupWarmerTemp to it.toUInt() },
+            ),
+            lineFreqHz = cfg.lineFrequencyHz ?: lineFreqHz,
         ),
-        lineFreqHz = cfg.lineFrequencyHz ?: lineFreqHz,
         lineFreqOverride = cfg.lineFrequencyOverride,
-        // The hub's schedule (#678), shown read-only; unknown stays this
-        // device's own value behind the "Waiting for" gate.
-        machineSchedule = cfg.machineSchedule ?: machineSchedule,
+        machineSettings = machineSettings.copy(
+            stopOnWeight = cfg.stopOnWeight,
+            autoTare = cfg.autoTare,
+            maxShotDurationS = cfg.maxShotDurationS,
+            qcSteamTimeS = cfg.qcSteamTimeS,
+            qcSteamFlowMlS = cfg.qcSteamFlowMlS,
+            qcSteamTempC = cfg.qcSteamTempC,
+            qcHotWaterTempC = cfg.qcHotWaterTempC,
+            qcHotWaterVolumeMl = cfg.qcHotWaterVolumeMl,
+            // The hub's dose where its snapshot carries it (unknown rows show "—").
+            qcHotWaterMode = cfg.qcHotWaterMode ?: qcHotWaterMode,
+            qcHotWaterTimeS = cfg.qcHotWaterTimeS ?: qcHotWaterTimeS,
+            qcHotWaterTimeNoLimit = cfg.qcHotWaterTimeNoLimit ?: qcHotWaterTimeNoLimit,
+            qcHotWaterRatio = cfg.qcHotWaterRatio ?: qcHotWaterRatio,
+            qcFlushTimeS = cfg.qcFlushTimeS,
+            qcFlushTempC = cfg.qcFlushTempC,
+            steamEco = cfg.steamEco,
+            steamTwoTap = cfg.steamTwoTap,
+            fanThresholdC = cfg.fanThresholdC,
+            waterRefillPointMm = cfg.waterRefillPointMm,
+            volumeStopWithScale = cfg.volumeStopWithScale,
+            requireScale = cfg.requireScale,
+            preFlush = cfg.preFlush,
+            steamPurge = cfg.steamPurge,
+            idleSleepMin = cfg.idleSleepMin,
+            // The hub's schedule (#678), shown read-only; unknown stays this
+            // device's own value behind the "Waiting for" gate.
+            machineSchedule = cfg.machineSchedule ?: machineSchedule,
+        ),
     )
 }
 
@@ -148,18 +159,18 @@ fun MachineCommand.Config.applyTo(s: MainUiState): MainUiState = when (this) {
     // As text, as sent (#488 round 2).
     // The text its refusal checked: trimmed (REVIEW-526).
     is MachineCommand.SetGrind -> s.copy(qcGrind = grind.trim())
-    is MachineCommand.SetStopOnWeight -> s.copy(stopOnWeight = on)
-    is MachineCommand.SetAutoTare -> s.copy(autoTare = on)
+    is MachineCommand.SetStopOnWeight -> s.copy(machineSettings = s.machineSettings.copy(stopOnWeight = on))
+    is MachineCommand.SetAutoTare -> s.copy(machineSettings = s.machineSettings.copy(autoTare = on))
     is MachineCommand.SetQc -> when (field) {
-        QcField.STEAM_TIME -> s.copy(qcSteamTimeS = value)
-        QcField.STEAM_FLOW -> s.copy(qcSteamFlowMlS = value)
-        QcField.STEAM_TEMP -> s.copy(qcSteamTempC = value)
-        QcField.HOT_WATER_TEMP -> s.copy(qcHotWaterTempC = value)
+        QcField.STEAM_TIME -> s.copy(machineSettings = s.machineSettings.copy(qcSteamTimeS = value))
+        QcField.STEAM_FLOW -> s.copy(machineSettings = s.machineSettings.copy(qcSteamFlowMlS = value))
+        QcField.STEAM_TEMP -> s.copy(machineSettings = s.machineSettings.copy(qcSteamTempC = value))
+        QcField.HOT_WATER_TEMP -> s.copy(machineSettings = s.machineSettings.copy(qcHotWaterTempC = value))
         // An older remote's volume verb: the hub sets the volume and switches
         // to volume mode, so the edit has a visible effect (spec §4).
-        QcField.HOT_WATER_VOLUME -> s.copy(qcHotWaterVolumeMl = value, qcHotWaterMode = coffee.crema.core.HotWaterMode.Volume)
-        QcField.FLUSH_TIME -> s.copy(qcFlushTimeS = value)
-        QcField.FLUSH_TEMP -> s.copy(qcFlushTempC = value)
+        QcField.HOT_WATER_VOLUME -> s.copy(machineSettings = s.machineSettings.copy(qcHotWaterVolumeMl = value, qcHotWaterMode = coffee.crema.core.HotWaterMode.Volume))
+        QcField.FLUSH_TIME -> s.copy(machineSettings = s.machineSettings.copy(qcFlushTimeS = value))
+        QcField.FLUSH_TEMP -> s.copy(machineSettings = s.machineSettings.copy(qcFlushTempC = value))
     }
     // A remote's edit, laid over the hub's cup until the hub's snapshot shows it.
     is MachineCommand.AdjustCup -> s.copy(brewParams = (s.brewParams ?: coffee.crema.core.CupChanges()).with(changes))
@@ -204,8 +215,8 @@ fun MainUiState.availability(setting: coffee.crema.settings.Setting): SettingAva
     if (!knownOnRemote(setting)) return SettingAvailability.UNKNOWN
     return when (setting.onRemote) {
         coffee.crema.settings.OnRemote.RELAYED -> when {
-            mirrorViewOnly -> SettingAvailability.VIEW_ONLY
-            m.reconnecting || mirrorReconnecting -> SettingAvailability.OFFLINE
+            multiDevice.mirrorViewOnly -> SettingAvailability.VIEW_ONLY
+            m.reconnecting || multiDevice.mirrorReconnecting -> SettingAvailability.OFFLINE
             setting in m.unconfirmed -> SettingAvailability.UNCONFIRMED
             setting in m.pending -> SettingAvailability.PENDING
             else -> SettingAvailability.VIA_HUB

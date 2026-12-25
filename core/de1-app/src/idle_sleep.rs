@@ -67,6 +67,8 @@ impl CremaCore {
                 ) {
                     self.idle_sleep.note_attended();
                     self.power_attended();
+                    // A Bengle found awake is someone's now (#1104 review 2).
+                    self.bengle_found_awake = false;
                 }
                 // No presence poke into a DE1 a firmware flash holds (its
                 // transfer, erase hold or reboot window): the activity still
@@ -106,6 +108,7 @@ impl CremaCore {
                     // hasn't shown yet: the timer never doubles a sleep or
                     // undoes a wake (#1026 review 4, #1027 review 1).
                     self.power_expire(None);
+                    self.say_wake_expired(&mut out);
                     let busy = self.idle_sleep_busy()
                         || self.state_write_contended()
                         || self.schedule_holds_idle_sleep()

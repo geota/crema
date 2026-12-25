@@ -101,19 +101,35 @@ internal class GuidedBrewController(
         clock = System::currentTimeMillis,
     )
 
+    /** "Update … from this" (#863), over the same store as the editor. */
+    val docUpdates = coffee.crema.ui.recipes.RecipeUpdates(
+        core = { f: String, j: String -> coffee.crema.core.recipeCall(f, j) },
+        facts = ::recipeFacts,
+        units = { coffee.crema.core.ViewUnits(weight = uiState().weightUnit, temp = uiState().tempUnit) },
+        // A built-in is read-only: never offered.
+        docOf = { id -> if (recipes.isBuiltin(id)) null else recipes.docJson(id) },
+        putDoc = { json -> recipes.putDoc(json).also { ok -> if (ok) syncLibrary() } },
+        notify = notify,
+        clock = System::currentTimeMillis,
+    )
+
+    /** Every recipe as History's Recipe section asks (§4.6); null when the library couldn't be read. */
+    fun recipeDetailRows(): List<coffee.crema.core.RunDetailRecipe>? = coffee.crema.ui.recipes.RunSections.libraryOf(recipes)
+
     /** What the editor checks a recipe against: the library's ids and the scales connected now. */
     private fun recipeFacts(): coffee.crema.core.RecipeFacts {
         val s = uiState()
         return coffee.crema.core.RecipeFacts(
             library = coffee.crema.core.RecipeLibraryFacts(
                 profileIds = s.profiles.map { it.id },
-                openCoffeeKeys = emptyList(),
+                openCoffeeKeys = coffee.crema.ui.recipes.openCoffees(s).map { it.key },
                 grinderIds = s.grinders.filter { it.deletedAt == null }.map { it.id },
                 grinderModels = s.grinders.filter { it.deletedAt == null }.mapNotNull { it.presetId },
             ),
             device = coffee.crema.core.RecipeDeviceFacts(
-                scales = RecipeScale.armScales(recipeScaleConnected),
-                steamCalibrated = false,
+                scales = RecipeScale.connectedScales(recipeScaleConnected),
+                // Its own row says when the milk can't set the time, and why (SteamStepRows).
+                steamCalibrated = true,
             ),
         )
     }
@@ -228,9 +244,11 @@ internal class GuidedBrewController(
                 builtinRecipes = recipes.builtins,
                 customMethods = recipes.customMethods,
                 migrationNotice = recipes.migrationNotice,
-                docRecipes = recipes.docOnly().map { DocRecipe(it.id.orEmpty(), it.name.orEmpty(), it.method) },
+                docRecipes = recipes.docOnly().map { docEdits.card(it.id.orEmpty(), it.name.orEmpty(), it.method) },
+                unusableRecipes = recipes.unusable().map { UnusableRecipe(it.id.orEmpty(), it.name.orEmpty(), it.unusable.orEmpty()) },
             ))
         }
+        onLibraryChange()
     }
 
     /**
@@ -239,6 +257,12 @@ internal class GuidedBrewController(
      * or a row this build keeps opaque (it never runs).
      */
     fun recipeDocJson(id: String): String? = recipes.docJson(id)
+
+    /** Store recipe [doc] whole (Brew's Save, #1390); false when it wasn't. */
+    fun putRecipeDoc(doc: String): Boolean = recipes.putDoc(doc).also { if (it) syncLibrary() }
+
+    /** A recipe changed here: what Save would write may have too. */
+    var onLibraryChange: () -> Unit = {}
 
     /** Hide the migration notice ("Your guided brews are recipes now") everywhere it shows. */
     fun dismissMigrationNotice() {

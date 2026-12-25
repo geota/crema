@@ -69,12 +69,10 @@ class HistoryStoreLockTest {
             assertNotNull(other, "round $round: store B's save waited forever on the lock store A held")
             assertTrue(other, "round $round")
             // Main is free again: A's save comes back to it and finishes.
-            val until = System.currentTimeMillis() + 20_000
-            while (!saved.isCompleted && System.currentTimeMillis() < until) {
+            coffee.crema.waitUntil("round $round: store A's save to finish", timeoutMs = 20_000) {
                 shadowIdle()
-                Thread.sleep(5)
+                saved.isCompleted
             }
-            assertTrue(saved.isCompleted, "round $round: store A's save finished")
         }
     }
 

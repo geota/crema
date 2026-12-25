@@ -272,8 +272,7 @@ fun AlsoDeleteOnVisualizer(checked: Boolean, onChange: (Boolean) -> Unit, what: 
  */
 @Composable
 fun DeleteWithVisualizerDialog(
-    title: String,
-    body: (alsoOnVisualizer: Boolean) -> String,
+    text: (alsoOnVisualizer: Boolean) -> coffee.crema.core.ConfirmText,
     what: String,
     /** The delete this confirms ([ConfirmAction.DeleteBag], [ConfirmAction.DeleteShot]): its gate is the core's. */
     action: ConfirmAction,
@@ -282,10 +281,11 @@ fun DeleteWithVisualizerDialog(
     onDismiss: () -> Unit,
 ) {
     var alsoRemote by remember { mutableStateOf(false) }
+    val words = text(remoteAvailable && alsoRemote)
     CremaConfirmDialog(
-        title = title,
-        body = body(remoteAvailable && alsoRemote),
-        confirmLabel = "Delete",
+        title = words.title,
+        body = words.body,
+        confirmLabel = words.confirmLabel,
         action = action,
         onConfirm = { onConfirm(remoteAvailable && alsoRemote) },
         onDismiss = onDismiss,
@@ -311,10 +311,15 @@ fun RoasterDeleteDialog(
     var alsoRemote by remember { mutableStateOf(false) }
     val bags = coffee.crema.ui.plural(linkedBagCount, "bag")
     val remote = remoteAvailable(cascade)
+    val text = coffee.crema.ui.confirmText(
+        coffee.crema.core.ConfirmQuestion.DeleteRoaster(
+            coffee.crema.core.ConfirmQuestionDeleteRoasterInner(roasterName, linkedBagCount.toUInt(), cascade, remote && alsoRemote),
+        ),
+    )
     CremaConfirmDialog(
-        title = "Delete roaster?",
-        body = coffee.crema.ui.deleteRoasterBody(roasterName, linkedBagCount, cascade && linkedBagCount > 0, remote && alsoRemote),
-        confirmLabel = coffee.crema.ui.deleteRoasterLabel(linkedBagCount, cascade),
+        title = text.title,
+        body = text.body,
+        confirmLabel = text.confirmLabel,
         action = ConfirmAction.DeleteRoaster,
         onConfirm = { onConfirm(remote && alsoRemote, cascade && linkedBagCount > 0) },
         onDismiss = onDismiss,

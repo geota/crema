@@ -16,13 +16,15 @@ import kotlin.test.assertTrue
 class ScaleRoleViewTest {
 
     private fun cup(state: ScaleBleManager.State, reconnecting: Boolean = false) = MainUiState(
-        cupScale = CupScaleUi(state = state, reconnecting = reconnecting),
-        rememberedScaleAddress = "AA:AA:AA:AA:AA:01",
-        rememberedScaleName = "BOOKOO_SC 1111",
+        scales = ScalesUi(
+            cupScale = CupScaleUi(state = state, reconnecting = reconnecting),
+            rememberedScaleAddress = "AA:AA:AA:AA:AA:01",
+            rememberedScaleName = "BOOKOO_SC 1111",
+        ),
     )
 
     private fun dose(link: ScaleBleManager.State, reconnecting: Boolean = false) = MainUiState(
-        doseScale = DoseScaleUi(link = link, reconnecting = reconnecting, rememberedAddress = "AA:AA:AA:AA:AA:02", rememberedName = "BOOKOO_SC 2222"),
+        scales = ScalesUi(doseScale = DoseScaleUi(link = link, reconnecting = reconnecting, rememberedAddress = "AA:AA:AA:AA:AA:02", rememberedName = "BOOKOO_SC 2222")),
     )
 
     @Test
@@ -53,7 +55,7 @@ class ScaleRoleViewTest {
 
     @Test
     fun `a scale being paired for the first time has nothing to forget`() {
-        val ui = MainUiState(cupScale = CupScaleUi(state = ScaleBleManager.State.CONNECTING))
+        val ui = MainUiState(scales = ScalesUi(cupScale = CupScaleUi(state = ScaleBleManager.State.CONNECTING)))
         val v = ui.scaleRoleView(ScaleRole.Cup)
         assertEquals("Cancel", v.linkAction)
         assertFalse(v.showRetry)
@@ -62,7 +64,7 @@ class ScaleRoleViewTest {
 
     @Test
     fun `a remote shows the hub's scale and offers no local actions`() {
-        val v = cup(ScaleBleManager.State.CONNECTING).copy(proxyRole = "secondary").scaleRoleView(ScaleRole.Cup)
+        val v = cup(ScaleBleManager.State.CONNECTING).run { copy(multiDevice = multiDevice.copy(proxyRole = "secondary")) }.scaleRoleView(ScaleRole.Cup)
         assertFalse(v.showRetry)
         assertFalse(v.showAssignmentActions)
     }

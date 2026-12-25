@@ -31,6 +31,10 @@ data class LiveTelemetry(
     val steamTemp: Float? = null,
     /** Running shot volume dispensed so far, ml — integrated by the core. */
     val dispensedVolume: Float? = null,
+    /** The running or last shot's own volume, ml: [dispensedVolume] while the DE1
+     *  is in Espresso, then held. Steam, hot water and a flush count into that
+     *  one, so what the shot's volume stop is shown against is this. */
+    val shotVolume: Float? = null,
     /** Puck resistance, `bar/(ml/s)²` — pump-flow derived, or null near zero flow. */
     val resistance: Float? = null,
     /** Scale-derived puck resistance, `bar/(g/s)²` — preferred when a scale is paired. */
@@ -54,6 +58,16 @@ data class LiveTelemetry(
     val scaleWeightG: Float? = null,
     /** The dose scale's live weight, grams (#665); null with no dose scale. */
     val doseScaleWeightG: Float? = null,
+    /** The flow onto the dose scale, g/s, while a recipe run weighs on it (#877); else null. */
+    val doseScaleFlowGPerS: Float? = null,
+    /** [scaleWeightG]'s net of the vessel on the scale (#670); null with none on it. */
+    val scaleNetG: Float? = null,
+    /** [doseScaleWeightG]'s net of the vessel on the dose scale (#670). */
+    val doseScaleNetG: Float? = null,
+    /** The vessel on the cup scale (#670), as the core last reported it. */
+    val cupVessel: VesselView = VesselView.NONE,
+    /** The vessel on the dose scale (#670). */
+    val doseVessel: VesselView = VesselView.NONE,
     /** Which scale Brew's one weight chip follows (#665, the core's
      *  `weight_chip`), refreshed on the core tick; null before the first. */
     val weightChip: coffee.crema.core.WeightChipShows? = null,
@@ -90,13 +104,13 @@ data class LiveTelemetry(
 /**
  * The WEIGHT readout: the scale's weight (floored at 0, a post-stop cup-lift
  * would read crazy-negative), or with none the core's flow estimate, marked
- * as one ("≈ 36.0", "g est.") so it is never read as a scale weight.
+ * as one ("36.0", "g est.") so it is never read as a scale weight.
  */
 fun LiveTelemetry.weightReadout(unit: String): Measurement {
     val est = estimatedWeightG
     if (scaleWeightG != null || est == null) return convertWeight(scaleWeightG?.coerceAtLeast(0f), unit)
     val m = convertWeight(est, unit)
-    return Measurement("\u2248 ${m.value}", "${m.unit} est.")
+    return Measurement(m.value, "${m.unit} est.")
 }
 
 /** The latest sample as the debug readout's line, or null before the first. */

@@ -1,0 +1,326 @@
+{
+	"title": "Quick Controls",
+	"actions": [
+		{
+			"id": "tabs",
+			"shown": {
+				"webPhone": ["Dial-in", "Chart", "Shot"],
+				"androidPhone": ["Dial-in", "Chart", "Shot"]
+			},
+			"gaps": {
+				"webWide": "One panel shows everything",
+				"androidWide": "One panel shows everything"
+			}
+		},
+		{
+			"id": "dose",
+			"shown": {
+				"webWide": "Dose",
+				"webPhone": "Dose",
+				"androidWide": "DOSE",
+				"androidPhone": "DOSE"
+			}
+		},
+		{
+			"id": "grind",
+			"shown": {
+				"webWide": "Grind",
+				"webPhone": "Grind",
+				"androidWide": "GRIND",
+				"androidPhone": "GRIND"
+			}
+		},
+		{
+			"id": "yield",
+			"shown": {
+				"webWide": "g",
+				"webPhone": "g",
+				"androidWide": "G",
+				"androidPhone": "G"
+			}
+		},
+		{
+			"id": "ratio",
+			"shown": {
+				"webWide": "1:x",
+				"webPhone": "1:x",
+				"androidWide": "1:X",
+				"androidPhone": "1:X"
+			}
+		},
+		{
+			"id": "yield-target-off",
+			"shown": {
+				"webWide": "Yield target on (tap to turn off until you pick another profile)",
+				"webPhone": "Yield target on (tap to turn off until you pick another profile)",
+				"androidWide": "Yield target on (tap to turn off until you pick another profile)",
+				"androidPhone": "Yield target on (tap to turn off until you pick another profile)"
+			}
+		},
+		{
+			"id": "brew-temperature",
+			"shown": {
+				"webWide": "temp ×4",
+				"webPhone": "Brew temp",
+				"androidWide": "TEMP ×4",
+				"androidPhone": "BREW TEMP"
+			}
+		},
+		{
+			"id": "preinfusion",
+			"shown": {
+				"webWide": "pre-infuse",
+				"webPhone": "Pre-inf",
+				"androidWide": "PRE-INFUSE",
+				"androidPhone": "PRE-INF"
+			}
+		},
+		{
+			"id": "flush-time",
+			"shown": {
+				"webWide": "time ×2",
+				"webPhone": "time ×2",
+				"androidWide": "TIME ×2",
+				"androidPhone": "TIME ×2"
+			}
+		},
+		{
+			"id": "flush-temperature",
+			"shown": {
+				"webWide": "temp ×4",
+				"webPhone": "temp ×3",
+				"androidWide": "TEMP ×4",
+				"androidPhone": "TEMP ×3"
+			}
+		},
+		{
+			"id": "steam-time",
+			"shown": {
+				"webWide": "time ×2",
+				"webPhone": "time ×2",
+				"androidWide": "TIME ×2",
+				"androidPhone": "TIME ×2"
+			}
+		},
+		{
+			"id": "steam-flow",
+			"shown": {
+				"webWide": "flow",
+				"webPhone": "flow",
+				"androidWide": "FLOW",
+				"androidPhone": "FLOW"
+			}
+		},
+		{
+			"id": "steam-temperature",
+			"shown": {
+				"webWide": "temp ×4",
+				"webPhone": "temp ×3",
+				"androidWide": "TEMP ×4",
+				"androidPhone": "TEMP ×3"
+			}
+		},
+		{
+			"id": "water-ratio",
+			"shown": {
+				"webWide": "ratio",
+				"webPhone": "ratio",
+				"androidWide": "RATIO",
+				"androidPhone": "RATIO"
+			}
+		},
+		{
+			"id": "water-temperature",
+			"shown": {
+				"webWide": "temp ×4",
+				"webPhone": "temp ×3",
+				"androidWide": "TEMP ×4",
+				"androidPhone": "TEMP ×3"
+			}
+		},
+		{
+			"id": "chart-pressure",
+			"shown": {
+				"webWide": "Pressure",
+				"webPhone": "Pressure",
+				"androidWide": "Pressure",
+				"androidPhone": "Pressure"
+			}
+		},
+		{
+			"id": "chart-resistance",
+			"shown": {
+				"webWide": "Resistance",
+				"webPhone": "Resistance",
+				"androidWide": "Resistance",
+				"androidPhone": "Resistance"
+			}
+		},
+		{
+			"id": "chart-flow",
+			"shown": {
+				"webWide": "Flow ×2",
+				"webPhone": "Flow",
+				"androidWide": "Flow ×2",
+				"androidPhone": "Flow"
+			}
+		},
+		{
+			"id": "chart-volume",
+			"shown": {
+				"webWide": "Volume",
+				"webPhone": "Volume",
+				"androidWide": "Volume",
+				"androidPhone": "Volume"
+			}
+		},
+		{
+			"id": "chart-coffee-temperature",
+			"shown": {
+				"webWide": "Coffee",
+				"webPhone": "Coffee temp",
+				"androidWide": "Coffee",
+				"androidPhone": "Coffee temp"
+			}
+		},
+		{
+			"id": "chart-water-temperature",
+			"shown": {
+				"webWide": "Water",
+				"webPhone": "Water temp",
+				"androidWide": "Water",
+				"androidPhone": "Water temp"
+			}
+		},
+		{
+			"id": "chart-weight",
+			"shown": {
+				"webWide": "Weight",
+				"webPhone": "Weight",
+				"androidWide": "Weight",
+				"androidPhone": "Weight"
+			}
+		},
+		{
+			"id": "chart-weight-flow",
+			"shown": {
+				"webWide": "Flow ×2",
+				"webPhone": "Weight flow",
+				"androidWide": "Flow ×2",
+				"androidPhone": "Weight flow"
+			}
+		},
+		{
+			"id": "stop-on-weight",
+			"shown": {
+				"webWide": "Stop on weight",
+				"webPhone": "Stop on weight",
+				"androidWide": "Stop on weight",
+				"androidPhone": "Stop on weight"
+			}
+		},
+		{
+			"id": "auto-tare",
+			"shown": {
+				"webWide": "Auto-tare",
+				"webPhone": "Auto-tare on start",
+				"androidWide": "Auto-tare",
+				"androidPhone": "Auto-tare on start"
+			}
+		},
+		{
+			"id": "pre-flush",
+			"shown": {
+				"webWide": "Pre-flush",
+				"webPhone": "Pre-flush before shot",
+				"androidWide": "Pre-flush",
+				"androidPhone": "Pre-flush before shot"
+			}
+		},
+		{
+			"id": "steam-purge",
+			"shown": {
+				"webWide": "Steam purge",
+				"webPhone": "Steam purge after",
+				"androidWide": "Steam purge",
+				"androidPhone": "Steam purge after"
+			}
+		},
+		{
+			"id": "steam-eco",
+			"shown": {
+				"webWide": "Steam eco",
+				"webPhone": "Steam eco mode",
+				"androidWide": "Steam eco",
+				"androidPhone": "Steam eco mode"
+			}
+		},
+		{
+			"id": "reset",
+			"shown": {
+				"webWide": "Reset",
+				"webPhone": "Reset",
+				"androidWide": "Reset",
+				"androidPhone": "Reset"
+			}
+		},
+		{
+			"id": "save",
+			"shown": {
+				"webWide": "Save to Example Profile",
+				"webPhone": "Save to Example Profile",
+				"androidWide": "Save to Example Profile",
+				"androidPhone": "Save to Example Profile ×2"
+			}
+		},
+		{
+			"id": "save-as-new",
+			"shown": {
+				"webWide": "Save as new…",
+				"webPhone": "Save as new…",
+				"androidWide": "Save as new…",
+				"androidPhone": "Save as new…"
+			}
+		},
+		{
+			"id": "save-to-recipe",
+			"shown": {
+				"webWide": "Save to Example Steps",
+				"webPhone": "Save to Example Steps",
+				"androidWide": "Save to Example Steps",
+				"androidPhone": "Save to Example Steps ×2"
+			}
+		},
+		{
+			"id": "save-to-profile-instead",
+			"shown": {
+				"webWide": "Save to profile instead…",
+				"webPhone": "Save to profile instead…",
+				"androidWide": "Save to profile instead…",
+				"androidPhone": "Save to profile instead…"
+			}
+		},
+		{
+			"id": "pick-favourite",
+			"shown": {
+				"webWide": ["Example Profile 1:2", "E Example Bag Example Roaster", "Scroll favorites left", "Scroll favorites right"],
+				"androidWide": ["Example Profile", "Example Bag"]
+			},
+			"gaps": {
+				"webPhone": "The phone's sheet has no favourites: Brew's own picker is above it",
+				"androidPhone": "The phone's sheet has no favourites: Brew's own picker is above it"
+			}
+		},
+		{
+			"id": "search-favourites",
+			"shown": {
+				"webWide": "Search profiles and beans",
+				"androidWide": "Search profiles + beans"
+			},
+			"gaps": {
+				"webPhone": "The phone's sheet has no favourites: Brew's own picker is above it",
+				"androidPhone": "The phone's sheet has no favourites: Brew's own picker is above it"
+			}
+		}
+	]
+}
