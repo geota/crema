@@ -130,8 +130,13 @@ internal data class JournalEntry(
     /** [put] replaces the stored row whole ([HistoryAuthority.Write.whole]). */
     val whole: Boolean = false,
     val debit: BagDebitLine? = null,
+    /** [put]'s, which its own JSON never carries. */
+    val debitNow: DebitNow? = null,
 ) {
     val id: String? get() = put?.id ?: delete ?: debit?.shotId
+
+    /** [put] as it was journaled. */
+    val row: StoredShot? get() = put?.let { if (debitNow == null) it else it.copy(debitNow = debitNow) }
 }
 
 /** What a load gave: the rows in view, newest first, and how many are hidden past the cap (none from P6a). */
@@ -1404,7 +1409,7 @@ class HistoryStore(
         val entries = journalEntries()
         val changes = JournalChange.of(entries)
         val held = linesBehindRecipe(a, entries).toHashSet()
-        val mayTake = takes && changes.any { it.takes } && !fixedBagPlanWaits(context.filesDir) && reconcileBags(a) &&
+        val mayTake = takes && changes.any { it.takes } && reconcileBags(a) &&
             runCatching { tellBags(a) }.isSuccess
         for (c in changes) {
             if (c.id in held) continue
@@ -1520,9 +1525,8 @@ class HistoryStore(
         if (d.deleted) a.db.now { it.delete(listOf(d.shotId)) }
     }
 
-    /** Each debit still [owed], into [a]. One whose plan is behind a recipe entry's waits for it. */
+    /** Each debit still [owed], into [a]. */
     private fun landOwed(a: HistoryAuthority) {
-        if (owed.isEmpty() || fixedBagPlanWaits(context.filesDir)) return
         for (d in owed.values.toList()) {
             diskFullForTest()
             addDebit(a, d)
@@ -3053,9 +3057,9 @@ class HistoryStore(
             if (free.isNotEmpty()) writeLocked(free)
             return false
         }
-        // What takes from a bag lands once the bags are ready, and behind a recipe entry whose plan can't change (X70).
+        // What takes from a bag lands once the bags are ready (X70).
         val a = auth?.takeIf { mode == Mode.AUTH }
-        if (a != null && changed.any { it.debitNow != null } && (!reconcileBags(a) || fixedBagPlanWaits(context.filesDir))) {
+        if (a != null && changed.any { it.debitNow != null } && !reconcileBags(a)) {
             val (waits, free) = changed.partition { it.debitNow != null }
             waits.forEach(::keepBehindRecipe)
             if (free.isNotEmpty()) writeLocked(free)
@@ -3316,7 +3320,7 @@ class HistoryStore(
      */
     private fun journalRow(row: StoredShot): Boolean {
         val curveOnDisk = row.samples.isEmpty() || series.write(row.id, row.samples).also { if (it) onDisk += row.id }
-        return appendJournal(JournalEntry(put = if (curveOnDisk) row.copy(samples = emptyList()) else row, whole = row.id in restored)).also {
+        return appendJournal(JournalEntry(put = if (curveOnDisk) row.copy(samples = emptyList()) else row, whole = row.id in restored, debitNow = row.debitNow)).also {
             if (it) journaled = journaled + row.id
             onlyInMemory = if (it) onlyInMemory - row.id else onlyInMemory + row.id
         }

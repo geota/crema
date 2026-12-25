@@ -122,7 +122,9 @@ internal class HistoryAuthority(
             if (w.base == null && before != null && isRecipeRun(before.run)) {
                 recipeFactChange(before, target)?.let { throw CoreRowRefused("A recipe shot's recorded facts can't be edited: $it") }
             }
-            val row = coreRow(tables, w.base ?: stored?.takeIf { isNativeRow(it) }, target)
+            // Nor does a restore's own row bring one: only this app says what takes.
+            val base = w.base?.let { if (DebitNow.FIELD in it) JsonObject(it - DebitNow.FIELD) else it }
+            val row = coreRow(tables, base ?: stored?.takeIf { isNativeRow(it) }, target)
             if (row.profileLeft) profileless += id
             targets[id] = row.target
             val take = w.shot.debitNow?.takeUnless { w.whole }

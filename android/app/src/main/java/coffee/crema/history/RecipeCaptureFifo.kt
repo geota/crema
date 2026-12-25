@@ -215,8 +215,8 @@ internal class RecipeCaptureFifo(
         }
         // An older version's unowned journal item, with the rest of its chain.
         (progress?.get("unowned") as? JsonObject)?.let { return cut.landUnowned(it) }
-        fun built(): JsonObject = build(cut, entry).also { entry = inbox.update(entry, buildJsonObject { put("commit", it) }) }
-        var commit = progress?.get("commit") as? JsonObject ?: built()
+        fun recorded(commit: JsonObject) = commit.also { entry = inbox.update(entry, buildJsonObject { put("commit", it) }) }
+        var commit = progress?.get("commit") as? JsonObject ?: recorded(build(cut, entry))
         fun write() = cut.write(commit) { plain ->
             entry = inbox.update(entry, buildJsonObject { put("commit", commit); put("plain", plain) })
         }
@@ -224,9 +224,10 @@ internal class RecipeCaptureFifo(
         var tries = 0
         while (landed == null) {
             // Worked out from another weight: nothing was written. With the
-            // weights as they are, build it again, its Undo's handle too.
-            check(entry.kind != "commit" && tries++ < 5) { "A recipe change no longer fits its bag" }
-            commit = built()
+            // weights as they are, build it again, its Undo's handle too; a
+            // commit with no core entry is only planned again.
+            check(tries++ < 5) { "A recipe change no longer fits its bag" }
+            commit = recorded(if (entry.kind == "commit") replanned(commit, cut.bags()) else build(cut, entry))
             landed = write()
         }
         val receipt = landed

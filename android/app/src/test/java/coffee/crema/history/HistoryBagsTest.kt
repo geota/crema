@@ -11,6 +11,8 @@ import coffee.crema.persist.SafeFile
 import coffee.crema.ui.coreJson
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import org.junit.After
 import org.junit.Before
@@ -374,6 +376,97 @@ class HistoryBagsTest {
         assertEquals(182f, library.bags["a"])
     }
 
+    /** What takes from a bag is this app's to say: no file's JSON does, only its own journal line. */
+    @Test fun `no shot from outside can take from a bag`() = runBlocking<Unit> {
+        val asked = shot("s1")
+        assertFalse(DebitNow.FIELD in coreJson.encodeToString(StoredShot.serializer(), asked))
+        val flat = coreJson.encodeToString(StoredShot.serializer(), asked).dropLast(1) + ""","debitNow":{"kind":"new","doseG":18}}"""
+        assertNull(coreJson.decodeFromString(StoredShot.serializer(), flat).debitNow)
+        val line = coreJson.encodeToString(JournalEntry.serializer(), JournalEntry(put = asked, debitNow = asked.debitNow))
+        assertEquals(asked, coreJson.decodeFromString(JournalEntry.serializer(), line).row)
+
+        val library = Library()
+        val s = open(library)
+        // A backup's row, written as its file has it, whole and as a merge.
+        val wire = coffee.crema.visualizer.wireShotJson(asked, forBackup = true)
+        for ((id, whole) in listOf("w1" to true, "w2" to false)) {
+            val raw = JsonObject(wire + mapOf("id" to JsonPrimitive(id), DebitNow.FIELD to DebitNow(DebitNow.NEW, 18f).toJson()))
+            val parsed = checkNotNull(coffee.crema.visualizer.storedShotFromBackupJson(raw, coreJson))
+            assertNull(parsed.debitNow)
+            s.stageBase(id, raw)
+            if (whole) s.restoring(listOf(id))
+            assertTrue(s.save(s.rows().map { it.light() } + parsed))
+            assertFalse(DebitNow.FIELD in s.truthRowJsonForTest(id)!!)
+        }
+        assertEquals(200f, library.bags["a"])
+    }
+
+    @Test fun `an Undo's shot moved to another bag takes its coffee along`() = runBlocking<Unit> {
+        val library = Library()
+        val s = open(library)
+        s.oweDebit(BagDebitLine("s1", "a", 18f))
+        s.flush()
+        s.save(listOf(shot("s1")))
+        s.update("s1") { it.copy(bean = ShotBean(beanId = "b", name = "Example bag"), debitNow = DebitNow(DebitNow.EDIT)) }
+        assertTrue(s.flush())
+        assertEquals(mapOf("a" to 200f, "b" to 82f), library.bags)
+        assertEquals("18.0", debitOf(s, "s1"))
+    }
+
+    @Test fun `a shot that waited for the library at a kill takes at the next start`() = runBlocking<Unit> {
+        val library = Library().apply { read = false }
+        val s = open(library)
+        s.save(listOf(shot("s1")))
+        s.oweDebit(BagDebitLine("s2", "b", 18f))
+        s.flush()
+        s.closeForTest()
+        val next = library.relaunched().apply { read = false }
+        val s2 = open(next)
+        assertEquals(2, s2.takesWaiting())
+        next.read = true
+        s2.libraryRead()
+        assertEquals(mapOf("a" to 182f, "b" to 82f), next.saved)
+    }
+
+    /** Written while the file is copied: only the journal has them, and the new file gets them with the weights. */
+    @Test fun `what takes during the row upgrade takes in the new file`() = runBlocking<Unit> {
+        stores.last().closeForTest()
+        FlatHistoryFixture.plant(app.filesDir)
+        HistoryStore.rowUpgradeEnabled = false
+        try {
+            val library = Library()
+            val old = open(library)
+            old.oweDebit(BagDebitLine("before", "b", 18f))
+            old.flush()
+            old.closeForTest()
+            HistoryStore.rowUpgradeEnabled = true
+            val next = library.relaunched()
+            val s = HistoryStore(app, coreJson, 7).also { it.bagLibrary = next; stores += it }
+            var ran = false
+            HistoryRowUpgrade.duringForTest = {
+                HistoryRowUpgrade.duringForTest = null
+                ran = true
+                runBlocking {
+                    s.save(listOf(shot("made"), shot("before", bag = "b")))
+                    s.oweDebit(BagDebitLine("aborted", "a", 10f))
+                    s.flush()
+                    assertEquals(BagSet.UNAVAILABLE, s.setBags(listOf(BagWeightSet("a", 90f, 250f)), waitMs = 0))
+                }
+            }
+            s.loadAll()
+            s.flush()
+            assertTrue(ran)
+            assertEquals(mapOf("a" to 172f, "b" to 82f), next.saved, "18 g and 10 g from a; b's was paid before")
+            assertEquals("18.0", debitOf(s, "made"))
+            assertEquals("18.0", debitOf(s, "before"))
+            val (_, last) = relaunch(s, next)
+            assertEquals(next.saved, last.bags)
+        } finally {
+            HistoryRowUpgrade.duringForTest = null
+            HistoryStore.rowUpgradeEnabled = HistoryStore.ROW_UPGRADE_IN_BUILD
+        }
+    }
+
     @Test fun `a shot's journal lines are one change`() {
         val base = shot("s1")
         fun one(vararg e: JournalEntry) = JournalChange.of(e.toList()).single()
@@ -403,10 +496,8 @@ class HistoryBagsTest {
             fun read(progress: String) = inbox.update(inbox.head()!!, Json.parseToJsonElement(progress).jsonObject)
                 .let { waitingDebits(app.filesDir) }.map { listOf(it.shotId, it.before, it.grams, it.written) }
             inbox.append("""{"v":2,"id":"handoff:example","kind":"commit"}""", null, null)
-            assertFalse(fixedBagPlanWaits(app.filesDir))
             assertEquals(listOf(listOf<Any>("shot:x", 40f, 18f, false), listOf<Any>("brew:y", 22f, 15f, false)),
                 read("""{"commit":{"brew_debit":${plan("brew:y", 22, 7)},"aborted_ground":{"plan":${plan("shot:x", 40, 22)},"shotJson":"{\"id\":\"shot:x\"}"}}}"""))
-            assertTrue(fixedBagPlanWaits(app.filesDir), "a commit that can't be worked out again")
             assertEquals(listOf(listOf<Any>("shot:x", 40f, 18f, true), listOf<Any>("shot:z", 22f, 4f, true)),
                 read("""{"commit":{"aborted_ground":{"shotJson":"{\"id\":\"shot:x\"}"}},"plain":{"reason":"r","parts":[
                     {"rowJson":null,"debit":{"beanId":"a","before":40,"remaining":22}},

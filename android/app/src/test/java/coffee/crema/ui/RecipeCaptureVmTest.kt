@@ -58,6 +58,8 @@ class RecipeCaptureVmTest {
     /** Delivery recording what it built in an inbox entry (X66): the step before anything is written. */
     private fun recording(f: File) = f.name.endsWith(".json.tmp") && "\"progress\"" in f.readText()
     private fun progressOf(f: File) = obj(f.readText()).getValue("progress").jsonObject
+    /** The library's bag as saved, or null while a save is swapping the file. */
+    private fun savedBag(file: File) = runCatching { obj(file.readText()).getValue("beans").jsonArray.single().jsonObject }.getOrNull()
     private fun waits(controller: LibraryController) = controller.recipeInboxKindsForTest.isNotEmpty()
     private fun remaining(vm: MainViewModel) = VmHarness.ownState(vm).beans.single().remaining
     private fun waitWork(controller: LibraryController) = VmHarness.idleUntil("recipe controller work") {
@@ -155,8 +157,9 @@ class RecipeCaptureVmTest {
         assertFalse(pending())
         assertFalse(VmHarness.onMain("pre-capture library snapshot") { LibraryStore(VmHarness.app(), coreJson).save(old) { old.library.beans } })
         controller.mutateBean(bagId) { it.copy(name = "Renamed bag") }
-        VmHarness.idleUntil("the next save") { file.readText().contains("Renamed bag") }
-        assertEquals("22.0", obj(file.readText()).getValue("beans").jsonArray.single().jsonObject.getValue("remaining").jsonPrimitive.content, "and the copy of its weight")
+        VmHarness.idleUntil("the next save, with the copy of its weight") {
+            savedBag(file)?.let { it.getValue("name").jsonPrimitive.content == "Renamed bag" && it.getValue("remaining").jsonPrimitive.content == "22.0" } == true
+        }
         assertEquals(22f, remaining(vm))
 
         // The actual Undo handler holds the returned capture and exact identity on failure.
@@ -195,7 +198,7 @@ class RecipeCaptureVmTest {
         val vm = setup()
         val controller = VmHarness.library(vm)
         val file = File(VmHarness.app().filesDir, LibraryStore.FILE_NAME)
-        fun onDisk() = obj(file.readText()).getValue("beans").jsonArray.single().jsonObject.getValue("remaining").jsonPrimitive.content
+        fun onDisk() = savedBag(file)?.getValue("remaining")?.jsonPrimitive?.content
         SafeFile.beforeRename = { if (it.name == "${file.name}.tmp") throw IOException("synthetic bag rename failure") }
         finish(vm, 1_000uL, 1_000uL, ShotDisposition.DiscardAborted)
         assertFalse(controller.recipeLibraryBlockedForTest)

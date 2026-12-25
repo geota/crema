@@ -145,6 +145,9 @@ internal class RecipeEntryCut(
 
     fun flushBeforeCapture(snapshot: LibraryStore.Snapshot, admitted: (LibraryStore.Snapshot) -> Unit) =
         library.flushBeforeCapture(snapshot, admitted)
+    /** The bags as history.db has them. */
+    fun bags(): List<coffee.crema.core.HistoryBag> = db.now { it.bags() }?.bags.orEmpty()
+
     fun librarySnapshot(): LibraryStore.Snapshot = library.snapshot()
 
     /**
@@ -160,7 +163,7 @@ internal class RecipeEntryCut(
             put("expected", if (checkpoint == JsonNull) JsonNull else checkpoint.jsonObject.getValue("stamp"))
         }
         put("marker", JsonNull)
-        put("bags", JsonArray(db.now { it.bags() }?.bags.orEmpty().map { bag ->
+        put("bags", JsonArray(bags().map { bag ->
             buildJsonObject {
                 put("beanId", bag.beanId)
                 put("weight", buildJsonObject { put("remaining", bag.remaining); put("bagSize", bag.bagSize) })
@@ -187,7 +190,7 @@ internal class RecipeEntryCut(
         onBags(BagMoves.of(answer.getValue("bags").jsonObject))
         val result = answer.getValue("write").jsonObject
         // Its answer was lost once: the weights are as that write left them.
-        if (result.kind() == "alreadyWritten") db.now { it.bags() }?.let { held -> onBags(BagMoves(held.bags.map { it.toSet() }, emptyList())) }
+        if (result.kind() == "alreadyWritten") onBags(BagMoves(bags().map { it.toSet() }, emptyList()))
         return when (result.kind()) {
             "written", "alreadyWritten" ->
                 Receipt(capture = commit, abortProof = answer["ground"] as? JsonObject).also(onReceipt)

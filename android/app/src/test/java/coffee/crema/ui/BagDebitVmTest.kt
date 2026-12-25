@@ -454,6 +454,20 @@ class BagDebitVmTest {
     }
 
     @Test
+    fun `an imported shot file that asks to take from a bag takes nothing`() {
+        val vm = vmWith(listOf(bag("a", 200f, 250f)))
+        val flat = coreJson.encodeToString(StoredShot.serializer(), row("outside", "a", bagDebit = null))
+        val file = File.createTempFile("shots", ".json").apply {
+            deleteOnExit()
+            writeText("[" + flat.dropLast(1) + ",\"debitNow\":{\"kind\":\"new\",\"doseG\":18}}]")
+        }
+        vm.importShots(android.net.Uri.fromFile(file))
+        VmHarness.idleUntil("the import") { VmHarness.rows(vm).any { it.id == "outside" } }
+        VmHarness.onMain("the save") { VmHarness.library(vm).historyStoreForTest.flush() }
+        assertEquals(200f, vm.remaining("a"))
+    }
+
+    @Test
     fun `an import skips and names a bag it can't weigh`() {
         val source = vmWith(listOf(bag("a", 90f, 250f).copy(name = "Example bag", updatedAt = 1_000)))
         val archive = File.createTempFile("beans", ".zip").apply {

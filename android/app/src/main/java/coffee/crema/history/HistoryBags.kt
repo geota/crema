@@ -6,6 +6,7 @@ import coffee.crema.core.HistoryBagMoves
 import coffee.crema.core.HistoryLibraryBags
 import coffee.crema.core.HistoryHeldBags
 import coffee.crema.core.HistoryWaitingDebit
+import coffee.crema.core.shotDebitJson
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -146,7 +147,7 @@ internal class JournalChange(val id: String) {
             whole = false
             delete = true
         }
-        val next = e.put ?: return
+        val next = e.row ?: return
         val had = put
         whole = e.whole || whole && next.debitNow == null
         fillProfile = e.fillProfile ?: fillProfile
@@ -172,17 +173,57 @@ internal class JournalChange(val id: String) {
 internal fun StoredShot.unpaid(): BagDebitLine? = debitNow?.takeIf { it.isNew }?.let { BagDebitLine(id, bean?.beanId, doseG ?: it.doseG, deleted = true) }
 
 /**
- * Whether a recipe entry waits whose plan for a bag was worked out when it was
- * numbered and can't be worked out again (a closed hand brew's, or a kept
- * shot's): whatever else takes from a bag comes after it. An inbox that can't
- * be read holds nothing back.
+ * [commit] with its debits worked out from the weights in [bags], for an
+ * entry the core can't build again (a kept shot's, a detach's): it is
+ * numbered, so only the plans and their rows' `bagDebit` change. The
+ * machine's shot comes before a hand brew on its bag. A plan the store has
+ * paid already isn't looked at there.
  */
-internal fun fixedBagPlanWaits(filesDir: File): Boolean = runCatching {
-    val dir = File(filesDir, RecipeCaptureInbox.DIR_NAME)
-    RecipeCaptureInbox.pending(dir) && RecipeCaptureInbox(dir).entries().any { e ->
-        e.kind == "commit" && e.progress?.obj("commit").let { c -> c?.obj("brew_debit") != null || c?.obj("component_debit") != null }
+internal fun replanned(commit: JsonObject, bags: List<HistoryBag>): JsonObject {
+    val weights = bags.associateTo(HashMap()) { it.beanId to it }
+    val rows = (commit["rows"] as? JsonArray).orEmpty().map { it.jsonObject }.toMutableList()
+    val out = LinkedHashMap(commit)
+
+    /** [plan] of [shot] from the weights now, and the shot with what it takes. */
+    fun again(plan: JsonObject, shot: JsonObject, doseG: Float?): Pair<JsonObject, JsonPrimitive> {
+        val beanId = shot.obj("bean")?.text("beanId")
+        val held = beanId?.let(weights::get)
+        val weight = held?.let { buildJsonObject { put("remaining", it.remaining); put("bagSize", it.bagSize) } }
+        val debit = Json.parseToJsonElement(shotDebitJson(buildJsonObject {
+            put("hasBag", beanId != null)
+            put("bag", weight ?: JsonNull)
+            put("doseG", doseG)
+            put("debit", true)
+        }.toString())).jsonObject
+        if (held != null) debit["remaining"].grams()?.let { weights[held.beanId] = held.copy(remaining = it) }
+        val bag = weight?.let { buildJsonObject { put("beanId", beanId); put("weight", it) } }
+        val took = debit["bagDebit"]?.takeUnless { it == JsonNull }
+        val row = if (took == null) shot - "bagDebit" else shot + ("bagDebit" to took)
+        return JsonObject(plan + mapOf("bag" to (bag ?: JsonNull), "debit" to debit)) to JsonPrimitive(JsonObject(row).toString())
     }
-}.getOrDefault(false)
+
+    fun ofRow(name: String, doseG: (plan: JsonObject, shot: JsonObject) -> Float?) {
+        val plan = commit.obj(name) ?: return
+        for ((i, row) in rows.withIndex()) {
+            val shot = Json.parseToJsonElement(row.getValue("row_json").jsonPrimitive.content).jsonObject
+            if (shot.text("id") != plan.text("rowId")) continue
+            val (next, raw) = again(plan, shot, doseG(plan, shot))
+            out[name] = next
+            rows[i] = JsonObject(row + ("row_json" to raw))
+            return
+        }
+    }
+
+    ofRow("component_debit") { plan, _ -> plan["doseG"].grams() }
+    commit.obj("aborted_ground")?.let { ground ->
+        val plan = ground.getValue("plan").jsonObject
+        val (next, raw) = again(plan, Json.parseToJsonElement(ground.getValue("shotJson").jsonPrimitive.content).jsonObject, plan["doseG"].grams())
+        out["aborted_ground"] = JsonObject(ground + mapOf("plan" to next, "shotJson" to raw))
+    }
+    ofRow("brew_debit") { _, shot -> shot.obj("metadata")?.get("dose").grams() }
+    out["rows"] = JsonArray(rows)
+    return JsonObject(out)
+}
 
 /**
  * The debits an older version froze for the head of its inbox and may not

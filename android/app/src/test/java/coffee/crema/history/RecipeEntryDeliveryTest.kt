@@ -243,6 +243,38 @@ class RecipeEntryDeliveryTest {
         }
     }
 
+    /** A kept shot's commit has no core entry to build it from again: with other weights it is planned again as it stands. */
+    @Test
+    fun `a kept shot's hand brew takes from what another shot left`() = runBlocking<Unit> {
+        seed()
+        var db = db("keep-replanned")
+        val core = core()
+        val dir = File(app.filesDir, "keep-replanned-inbox")
+        val fifo = RecipeCaptureFifo(core, coreJson, RecipeCaptureInbox(dir)).also { closing += it }
+        try {
+            open(db, core)
+            armBrewThenShot(core)
+            pull(core, seconds = 1)
+            fifo.intake(::physical) {}
+            cut(db) { fifo.deliver(it) }
+            assertNotNull(cut(db) { fifo.keepDiscard(it, 2_100, 102_100) }.capture)
+            // Killed, and another shot is written first.
+            db = reopen("keep-replanned", db)
+            ready(db)
+            db.now { it.addDebit("shot:other", "bean:example", 10f) }
+            val after = RecipeCaptureFifo(core(), coreJson, RecipeCaptureInbox(dir)).also { closing += it }
+            val receipts = mutableListOf<RecipeEntryCut.Receipt>()
+            assertEquals(1, cut<Int>(db) { after.deliver(it, receipts::add) })
+            assertNull(receipts.single().refused)
+            assertEquals(0f, remaining(db), "22 g, less 10 g, and 12 g of the brew's 15")
+            val brew = assertNotNull(receipts.single().capture).getValue("brew_debit").jsonObject.getValue("rowId").jsonPrimitive.content
+            assertEquals(12f, obj(db.now { it.get(listOf(brew)) }.single().rowJson).getValue("bagDebit").jsonPrimitive.content.toFloat())
+            assertFalse(RecipeCaptureInbox.pending(dir))
+        } finally {
+            db.closeAll()
+        }
+    }
+
     /** X66 item 4: the library's facts would go stale under what is written
      * first, so Keep waits for it, and Undo stays good. */
     @Test
