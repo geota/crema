@@ -19,9 +19,7 @@ What one layout has and another doesn't. Generated: change the files in `core/co
 | Quick Controls | pick favourite | Yes | The phone's sheet has no favourites: Brew's own picker is above it | Yes | The phone's sheet has no favourites: Brew's own picker is above it |
 | Quick Controls | search favourites | Yes | The phone's sheet has no favourites: Brew's own picker is above it | It is there, but the field has no label to read | The phone's sheet has no favourites: Brew's own picker is above it |
 | Roaster | delete everywhere | Yes | The delete dialog asks | The delete dialog asks | The delete dialog asks |
-| Shot | view upload | Missing: a copy with a public page offers only Share link | Missing: a copy with a public page offers only Share link | Yes | Yes |
 | Shot | delete everywhere | Yes | Yes | The delete dialog asks | The delete dialog asks |
-| Recipe (machine steps) | duplicate | Missing: an own step recipe can't be copied on the web | Missing: an own step recipe can't be copied on the web | Yes | Yes |
 | Recipe (machine steps) | delete | In the recipe's editor | In the recipe's editor | Yes | Yes |
 
 ## Settings a platform rules out

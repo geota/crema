@@ -1,0 +1,1 @@
+- **Two actions web was missing** — a recipe with machine steps can be duplicated from its ⋮ menu, and an uploaded shot with a public page offers "View on Visualizer" beside "Share link". Web.

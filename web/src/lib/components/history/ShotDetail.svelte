@@ -361,7 +361,7 @@
 
 	const uploadEntry = $derived(uploadMenuEntry(uploadTargets, { replay: shot.replay === true }));
 	const viewRows = $derived(viewableTargets(uploadTargets));
-	const shareableCount = $derived(viewRows.filter((t) => t.shareable).length);
+	const shareRows = $derived(viewRows.filter((t) => t.shareable));
 
 	// ── Brew Log rows (issue #10) ────────────────────────────────────────
 	/** The row's brew method — `null` for machine espresso. */
@@ -936,7 +936,11 @@
 		}
 	}
 
-	/** Open an uploaded copy that has no public page (the owner's account view). */
+	/** What "View on X" opens: the copy's public page, else the account's history. */
+	const viewSub = (t: UploadTarget): string =>
+		t.shareable ? 'Open this shot in a new tab.' : `Open your ${t.name} shot history in a new tab.`;
+
+	/** Open an uploaded copy: see {@link viewSub}. */
 	function openView(target: UploadTarget): void {
 		if (target.viewUrl) window.open(target.viewUrl, '_blank', 'noopener');
 	}
@@ -1049,22 +1053,23 @@
 				disabled: !uploadEntry.enabled || !onUpload,
 				onclick: () => onUpload?.(shotId, uploadEntry.targets)
 			},
-			...viewRows.map((t): OverflowItem =>
-				t.shareable
-					? {
-							id: `share-${t.name}`,
-							icon: ShareNetworkIcon,
-							label: shareableCount === 1 ? 'Share link' : `Share ${t.name} link`,
-							sub: `Copies the ${t.name} link — anyone with it can view the shot.`,
-							onclick: () => void shareLink(t)
-						}
-					: {
-							id: `view-${t.name}`,
-							icon: ArrowSquareOutIcon,
-							label: `View on ${t.name}`,
-							sub: `Open your ${t.name} shot history in a new tab.`,
-							onclick: () => openView(t)
-						}
+			...viewRows.map(
+				(t): OverflowItem => ({
+					id: `view-${t.name}`,
+					icon: ArrowSquareOutIcon,
+					label: `View on ${t.name}`,
+					sub: viewSub(t),
+					onclick: () => openView(t)
+				})
+			),
+			...shareRows.map(
+				(t): OverflowItem => ({
+					id: `share-${t.name}`,
+					icon: ShareNetworkIcon,
+					label: shareRows.length === 1 ? 'Share link' : `Share ${t.name} link`,
+					sub: `Copies the ${t.name} link — anyone with it can view the shot.`,
+					onclick: () => void shareLink(t)
+				})
 			),
 			...pinItem,
 			...del
@@ -1711,26 +1716,22 @@
 						disabled: !uploadEntry.enabled || !onUpload,
 						onclick: () => onUpload?.(shotId, uploadEntry.targets)
 					},
+					...viewRows.map((t) => ({
+						icon: 'ph-duotone ph-arrow-square-out',
+						title: `View on ${t.name}`,
+						sub: viewSub(t),
+						onclick: () => openView(t)
+					})),
 					// Share = the public link to an uploaded copy: one row when the
 					// shot is on one destination, one per destination when on both.
 					// A copy with no public page (a Decent upload whose serial or
-					// server id is unknown) gets "View on X" — the owner's account
-					// page — and never the "anyone can view" copy.
-					...viewRows.map((t) =>
-						t.shareable
-							? {
-									icon: 'ph-duotone ph-share-network',
-									title: shareableCount === 1 ? 'Share link' : `Share ${t.name} link`,
-									sub: `Copies the ${t.name} link — anyone with it can view the shot.`,
-									onclick: () => void shareLink(t)
-								}
-							: {
-									icon: 'ph-duotone ph-arrow-square-out',
-									title: `View on ${t.name}`,
-									sub: `Open your ${t.name} shot history in a new tab.`,
-									onclick: () => openView(t)
-								}
-					)
+					// server id is unknown) never gets the "anyone can view" copy.
+					...shareRows.map((t) => ({
+						icon: 'ph-duotone ph-share-network',
+						title: shareRows.length === 1 ? 'Share link' : `Share ${t.name} link`,
+						sub: `Copies the ${t.name} link — anyone with it can view the shot.`,
+						onclick: () => void shareLink(t)
+					}))
 				]}
 			/>
 			{/if}
