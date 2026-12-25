@@ -44,11 +44,10 @@ internal object VmHarness {
     val keystore = FakeKeystore()
 
     /**
-     * The boot the next [build] takes (R12's selector, [AppBoot]): the facade
-     * by default, so the tests written for it keep it; a recipe-runner test
-     * sets [AppBootKind.Recipes], or null for the selector's own choice.
-     * A session that starts as a remote or a replay takes the selector's own
-     * choice instead of the facade: only the build switch gives it that (#860).
+     * The boot the next [build] takes ([AppBoot]): the facade by default, so
+     * the tests written for it keep it; a recipe-runner test sets
+     * [AppBootKind.Recipes], or null for the app's own, the same.
+     * A session that starts as a remote or a replay takes the app's own (#860).
      * Reset by [end]. Activity-made sessions take the facade too.
      */
     @Volatile var boot: AppBootKind? = AppBootKind.Facade
