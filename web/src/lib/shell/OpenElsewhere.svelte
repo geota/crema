@@ -1,8 +1,8 @@
 <script lang="ts">
 	/**
 	 * `OpenElsewhere`: what a second tab shows while another tab of this
-	 * origin owns the recipe app (1c). This tab builds no writers, so nothing
-	 * it could do would race the other tab's captures.
+	 * origin has the app (#1334). This tab reads and writes nothing, and never
+	 * takes over: the other one may be running a shot.
 	 */
 	import ArrowClockwiseIcon from 'phosphor-svelte/lib/ArrowClockwiseIcon';
 	import BrowsersIcon from 'phosphor-svelte/lib/BrowsersIcon';
@@ -14,10 +14,10 @@
 	<section class="oe-card" role="status">
 		<BrowsersIcon aria-hidden="true" class="oe-icon" />
 		<h1 class="t-h3">Crema is open in another tab</h1>
-		<p class="t-body-sm">Use that tab, or close it and reload this one.</p>
+		<p class="t-body-sm">Use that tab or window, or close it and try again.</p>
 		<button type="button" class="oe-btn" onclick={onReload}>
 			<ArrowClockwiseIcon aria-hidden="true" />
-			<span>Reload</span>
+			<span>Try again</span>
 		</button>
 	</section>
 </main>

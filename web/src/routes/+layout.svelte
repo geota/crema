@@ -92,8 +92,10 @@
 	import type { LayoutProps } from './$types';
 
 	let { children, data }: LayoutProps = $props();
-	/** Another tab owns the recipe app (1c): this one shows so and builds nothing. */
+	/** Another tab has the app (#1334): this one shows so and builds nothing. */
 	let elsewhere = $state(false);
+	/** Settings opens these in a tab of their own, and they use nothing of the app. */
+	const legalPage = $derived(page.route.id === '/privacy' || page.route.id === '/terms');
 
 	/** The phone tab bar, hidden on the pushed editors (Android parity). */
 	const tabBar = $derived(showsPhoneTabs(page.route.id));
@@ -497,7 +499,7 @@
 	<!-- No core, no app: the routes and chrome all depend on it. -->
 	<CoreLoadFailed message={data.coreError} />
 {:else if elsewhere || data.elsewhere}
-	<OpenElsewhere />
+	{#if legalPage}{@render children()}{:else}<OpenElsewhere />{/if}
 {:else if data.admission === 'recipes' && loadState === 'failed'}
 	<!-- The recipe boot failed: no writer is admitted, so nothing that reads
 	     or writes the stores renders. A lost or unopenable history still

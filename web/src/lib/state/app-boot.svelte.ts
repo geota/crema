@@ -13,8 +13,7 @@
  * The recipe boot is behind a build-time switch, off by default
  * (`VITE_RECIPE_BOOT=1` turns it on). With it on, `+layout.ts` takes no
  * ordinary admission on the recipe boot, the recipe app admits the page's
- * ordinary writers between its leases, and one tab per origin owns it
- * (`boot-admission.ts`, 1c). While it's off, every tab boots the facade
+ * ordinary writers between its leases. While it's off, every tab boots the facade
  * exactly as before, and no history line is shown.
  *
  * Once `recipes` is chosen, a failure to boot it is the boot's failure: a
@@ -24,7 +23,7 @@
 import type { AppRuntime } from '#lib/effect/runtime.js';
 import type { RecipeRunView } from '#lib/core/crema-core.js';
 import type { CremaApp } from './app.svelte.js';
-import { OpenElsewhereError, releaseAppOwner, releaseOrdinaryAdmission, takeAppOwner, takeOrdinaryAdmission } from './boot-admission.js';
+import { OpenElsewhereError, releaseOrdinaryAdmission, takeAppOwner, takeOrdinaryAdmission } from './boot-admission.js';
 
 export type AppBootKind = 'recipes' | 'facade';
 
@@ -89,25 +88,15 @@ async function defaultDeps(): Promise<BootDeps> {
 		else library.bagsAreOwn();
 		return app.createCremaApp(runtime);
 	};
-	// The recipe app is one tab's per origin (1c). A layout that predicted an
-	// ordinary boot let its admission go first: the app's own leases need it.
-	// Ownership goes when its boot fails, or once the torn-down app's recipe
-	// input has stopped (#1063 review 5): no tab is kept out by one that
-	// never ran the recipe app, or no longer does.
-	// A page refused as open elsewhere lets its admission go too: held for
-	// the page's life, it would fence the owner's leases (#1059).
+	// A layout that predicted an ordinary boot lets its admission go first:
+	// the app's own leases need it. The page keeps the app's lock whatever
+	// becomes of the boot (#1334): a failed one still offers the history's
+	// recovery, which writes.
 	const recipes = async (runtime: AppRuntime | null) => {
 		const owns = await takeAppOwner();
 		releaseOrdinaryAdmission();
 		if (!owns) throw new OpenElsewhereError();
-		let booted: CremaApp;
-		try { booted = await app.createLocalRecipeApp(runtime); }
-		catch (e) {
-			releaseAppOwner();
-			throw e;
-		}
-		void booted.recipeStopped.then(releaseAppOwner);
-		return booted;
+		return app.createLocalRecipeApp(runtime);
 	};
 	return { history: () => bootHistoryDb(), recipes, facade };
 }

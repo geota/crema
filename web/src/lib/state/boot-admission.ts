@@ -50,15 +50,14 @@ export async function decideBootAdmission(deps: BootAdmissionDeps = defaultDeps(
 	return record.kind === 'done' || record.kind === 'unreadable' ? 'recipes' : 'ordinary';
 }
 
-/** Whether this build and browser can boot the recipe app at all: the switch on and the staged history boot. */
-export function recipeBootPossible(): boolean {
-	return RECIPE_BOOT_ENABLED && stagedBootActive();
-}
-
-/** The recipe app's owner: one recipe tab per origin (1c). */
+/**
+ * The app's one tab per origin (#1334): every boot holds this lock for the
+ * page's life, before it reads or recovers anything. The name is the recipe
+ * boot's own from before (1c), so an older build's recipe tab counts too.
+ */
 export const APP_OWNER_LOCK = 'crema-recipe-app-owner';
 
-/** Another tab owns the recipe app: this one shows so and writes nothing. */
+/** Another tab has the app: this one shows so and writes nothing. */
 export class OpenElsewhereError extends Error {
 	constructor() { super('Crema is open in another tab'); }
 }
@@ -66,14 +65,32 @@ export class OpenElsewhereError extends Error {
 let owner: Promise<boolean> | null = null;
 let releaseOwner: (() => void) | null = null;
 
-/** Own the recipe app for this page's life, once. False: another tab owns it. */
+/** How long a page waits for the lock: a reload can start before the page it
+ * replaces has let it go. */
+export const APP_OWNER_WAIT_MS = 2_000;
+
+/**
+ * Own the app for this page's life, once. False: another tab has it, frozen
+ * or stuck ones too. It is never taken from that tab, which may be running a
+ * shot or hold one it hasn't saved; closing it lets the lock go.
+ *
+ * A browser with no Web Locks can't tell, so every page there owns the app.
+ * It runs neither history.db nor the recipe app, which need them.
+ */
 export function takeAppOwner(): Promise<boolean> {
 	owner ??= new Promise<boolean>((resolve, reject) => {
-		if (!navigator.locks) throw new Error('The recipe app requires Web Locks');
-		navigator.locks.request(APP_OWNER_LOCK, { mode: 'exclusive', ifAvailable: true }, (lock) => {
-			resolve(lock !== null);
-			return lock ? new Promise<void>((release) => { releaseOwner = release; }) : undefined;
-		}).catch(reject);
+		if (!navigator.locks) return resolve(true);
+		const giveUp = new AbortController();
+		const timer = setTimeout(() => giveUp.abort(), APP_OWNER_WAIT_MS);
+		navigator.locks.request(APP_OWNER_LOCK, { mode: 'exclusive', signal: giveUp.signal }, () => {
+			clearTimeout(timer);
+			resolve(true);
+			return new Promise<void>((release) => { releaseOwner = release; });
+		}).catch((e: unknown) => {
+			clearTimeout(timer);
+			if (giveUp.signal.aborted) resolve(false);
+			else reject(e);
+		});
 	}).catch((e: unknown) => {
 		owner = null;
 		throw e;
@@ -81,7 +98,17 @@ export function takeAppOwner(): Promise<boolean> {
 	return owner;
 }
 
-/** Tests and a hot reload: let the ownership go. */
+/**
+ * A page the browser keeps for its Back button lets the app go, or a sign-in's
+ * way back would be refused with no other tab to close. Shown again, it
+ * starts over: another page may have had the app since.
+ */
+export function letAppGoWhenKept(reload: () => void = () => location.reload()): void {
+	window.addEventListener('pagehide', (e) => { if (e.persisted) releaseAppOwner(); });
+	window.addEventListener('pageshow', (e) => { if (e.persisted) reload(); });
+}
+
+/** A page that can't load or is left, a hot reload and tests: let the ownership go. */
 export function releaseAppOwner(): void {
 	owner = null;
 	releaseOwner?.();
