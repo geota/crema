@@ -127,9 +127,12 @@ class DocRecipeBrewScreenTest {
 
     // ── The foot's Stop while the machine step's flow runs ───────────────
 
+    /** The screen is up. Before that `compose.waitForIdle()` has nothing to wait for, and takes two real seconds to say so (#881). */
+    private var shown = false
+
     private fun edit(vm: MainViewModel, f: (MainUiState) -> MainUiState) {
         (MainViewModel::class.java.getDeclaredField("_ui").apply { isAccessible = true }.get(vm) as UiStore).update(f)
-        compose.waitForIdle()
+        if (shown) compose.waitForIdle()
     }
 
     private fun de1(vm: MainViewModel, state: Int, sub: Int) {
@@ -151,6 +154,7 @@ class DocRecipeBrewScreenTest {
         VmHarness.idle()
         edit(vm) { it.copy(bleState = De1BleManager.State.READY) }
         compose.setContent { CremaTheme { if (phone) PhoneBrewScreen(vm, onNav = {}, onConnect = {}) else BrewScreen(vm, onNav = {}, onConnect = {}) } }
+        shown = true
         if (armed) assertTrue(VmHarness.onMain("armed") { vm.recipeRun.arm(id) })
         compose.waitForIdle()
         return vm

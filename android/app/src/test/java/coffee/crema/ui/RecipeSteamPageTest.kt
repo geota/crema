@@ -96,6 +96,9 @@ class RecipeSteamPageTest {
 
     private fun now() = SystemClock.elapsedRealtime().toULong()
 
+    /** The screen is up. Before that `compose.waitForIdle()` has nothing to wait for, and takes two real seconds to say so (#881). */
+    private var shown = false
+
     private fun settle() {
         // Twice: what main hands the lane (the DE1's echo of a write the
         // lane made) is applied before anything is read from the core.
@@ -103,7 +106,7 @@ class RecipeSteamPageTest {
             VmHarness.drainCoreLane(vm)
             VmHarness.idle()
         }
-        compose.waitForIdle()
+        if (shown) compose.waitForIdle()
     }
 
     private fun de1(state: Int, sub: Int) = feed(NotificationSource.DE1_STATE, byteArrayOf(state.toByte(), sub.toByte()))
@@ -145,6 +148,7 @@ class RecipeSteamPageTest {
         VmHarness.idle()
         vm.pickRecipe(id)
         compose.setContent { CremaTheme { if (phone) PhoneBrewScreen(vm, onNav = {}, onConnect = {}) else BrewScreen(vm, onNav = {}, onConnect = {}) } }
+        shown = true
         // The DE1's link, as its manager has it.
         val ble = MainViewModel::class.java.getDeclaredField("ble").apply { isAccessible = true }.get(vm)
         @Suppress("UNCHECKED_CAST")
