@@ -284,7 +284,7 @@
 			including the Limited Use requirements.
 		</p>
 
-		<h3>3.8 Screensaver Weather and Headlines (Android)</h3>
+		<h3>3.8 Screensaver Weather and Headlines</h3>
 		<p>
 			Both are off until you turn them on in Settings &rarr; Screensaver.
 			They refresh every 30 minutes, only while the screensaver is showing.
@@ -298,12 +298,12 @@
 				location is not used.
 			</li>
 			<li>
-				<strong>Wikipedia headlines</strong> are read from Wikimedia
+				<strong>Wikipedia headlines (Android)</strong> are read from Wikimedia
 				(<code>api.wikimedia.org</code>). The request names only the app and
 				the date.
 			</li>
 			<li>
-				<strong>Feeds you add</strong> are read directly from the site you
+				<strong>Feeds you add (Android)</strong> are read directly from the site you
 				give, when you check the link and at each refresh. The site sees your
 				IP address, the app's name and the link itself. The link is kept on
 				your device and in the backups you make.
