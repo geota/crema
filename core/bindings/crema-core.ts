@@ -11072,6 +11072,15 @@ export interface SaverBusyInput {
 	machineState?: MachineState;
 }
 
+/** One item of a feed. */
+export interface SaverFeedItem {
+	title: string;
+	/** Its page: always https. Untrusted, and perhaps secret, as the feed's own. */
+	link?: string;
+	/** When it came out. */
+	atUnixMs?: number;
+}
+
 /** Why a feed can't be added or read. */
 export enum SaverFeedProblem {
 	/** Not a web link. */
@@ -11090,12 +11099,12 @@ export enum SaverFeedProblem {
 	NotAFeed = "notAFeed",
 }
 
-/** A feed's reply, read: `name` and `titles`, or a `problem`. */
+/** A feed's reply, read: `name` and `items`, or a `problem`. */
 export interface SaverFeedContent {
 	/** The feed's own name; empty when it gives none. */
 	name: string;
 	/** In the feed's own order, at most 20. */
-	titles: string[];
+	items: SaverFeedItem[];
 	problem?: SaverFeedProblem;
 }
 
@@ -11111,13 +11120,13 @@ export interface SaverFeedLink {
 
 /**
  * One feed's last good read, as the shell keeps it on the device. It holds
- * no link: `key` is the shell's own id for the feed.
+ * no link of the feed's own: `key` is the shell's own id for the feed.
  */
 export interface SaverFeedReading {
 	key: string;
 	/** The line under its headlines. */
 	source: string;
-	titles: string[];
+	items: SaverFeedItem[];
 	atUnixMs: number;
 }
 
@@ -11177,6 +11186,17 @@ export interface SaverPlace {
 	label: string;
 	latitude: number;
 	longitude: number;
+}
+
+/** A line of Recent headlines. */
+export interface SaverRecentHeadline {
+	text: string;
+	/**
+	 * "Coffee notes · your feed · 2 h ago · example.org": the site a tap opens
+	 * is always named, as the feed chose it.
+	 */
+	detail: string;
+	link?: string;
 }
 
 /**
@@ -13335,6 +13355,31 @@ export interface WidgetPower {
 	why?: string;
 }
 
+/** A step of the recipe on Brew. */
+export interface WidgetStep {
+	/** None for a step of a newer Crema. */
+	kind?: StepKindName;
+	label: string;
+	/** Its main value: "18 → 36 g", "to 162 g". */
+	key?: string;
+	/** 1-based, and how many the recipe has. */
+	number: number;
+	of: number;
+}
+
+/**
+ * The recipe on Brew (#865): armed, in progress, or parked because the DE1
+ * slept. Shown only: the widget arms and starts none.
+ */
+export interface WidgetRecipe {
+	name: string;
+	phase: RunPhase;
+	/** The current step; the first of an armed one. */
+	step?: WidgetStep;
+	/** When its running clock began, Unix ms. */
+	startedAtMs?: number;
+}
+
 /** What runs now: a shot, steam, hot water or a flush. */
 export interface WidgetRun {
 	/** Unix ms. */
@@ -13413,6 +13458,7 @@ export interface WidgetSnapshot {
 	doseG?: number;
 	yieldG?: number;
 	run?: WidgetRun;
+	recipe?: WidgetRecipe;
 	lastShot?: WidgetShot;
 	units: WidgetUnits;
 	/** The app's theme setting: `"light"`, `"dark"`, else the system's. */

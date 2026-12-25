@@ -11555,6 +11555,16 @@ data class SaverBusyInput (
 	val machineState: MachineState? = null
 )
 
+/// One item of a feed.
+@Serializable
+data class SaverFeedItem (
+	val title: String,
+	/// Its page: always https. Untrusted, and perhaps secret, as the feed's own.
+	val link: String? = null,
+	/// When it came out.
+	val atUnixMs: Long? = null
+)
+
 /// Why a feed can't be added or read.
 @Serializable
 enum class SaverFeedProblem(val string: String) {
@@ -11581,13 +11591,13 @@ enum class SaverFeedProblem(val string: String) {
 	NotAFeed("notAFeed"),
 }
 
-/// A feed's reply, read: `name` and `titles`, or a `problem`.
+/// A feed's reply, read: `name` and `items`, or a `problem`.
 @Serializable
 data class SaverFeedContent (
 	/// The feed's own name; empty when it gives none.
 	val name: String,
 	/// In the feed's own order, at most 20.
-	val titles: List<String>,
+	val items: List<SaverFeedItem>,
 	val problem: SaverFeedProblem? = null
 )
 
@@ -11603,13 +11613,13 @@ data class SaverFeedLink (
 )
 
 /// One feed's last good read, as the shell keeps it on the device. It holds
-/// no link: `key` is the shell's own id for the feed.
+/// no link of the feed's own: `key` is the shell's own id for the feed.
 @Serializable
 data class SaverFeedReading (
 	val key: String,
 	/// The line under its headlines.
 	val source: String,
-	val titles: List<String>,
+	val items: List<SaverFeedItem>,
 	val atUnixMs: Long
 )
 
@@ -11678,6 +11688,16 @@ data class SaverPlace (
 	val label: String,
 	val latitude: Double,
 	val longitude: Double
+)
+
+/// A line of Recent headlines.
+@Serializable
+data class SaverRecentHeadline (
+	val text: String,
+	/// "Coffee notes · your feed · 2 h ago · example.org": the site a tap opens
+	/// is always named, as the feed chose it.
+	val detail: String,
+	val link: String? = null
 )
 
 /// Inputs that the saver needs from the shell's machine snapshot. No reading
@@ -13705,6 +13725,31 @@ data class WidgetPower (
 	val why: String? = null
 )
 
+/// A step of the recipe on Brew.
+@Serializable
+data class WidgetStep (
+	/// None for a step of a newer Crema.
+	val kind: StepKindName? = null,
+	val label: String,
+	/// Its main value: "18 → 36 g", "to 162 g".
+	val key: String? = null,
+	/// 1-based, and how many the recipe has.
+	val number: UInt,
+	val of: UInt
+)
+
+/// The recipe on Brew (#865): armed, in progress, or parked because the DE1
+/// slept. Shown only: the widget arms and starts none.
+@Serializable
+data class WidgetRecipe (
+	val name: String,
+	val phase: RunPhase,
+	/// The current step; the first of an armed one.
+	val step: WidgetStep? = null,
+	/// When its running clock began, Unix ms.
+	val startedAtMs: Long? = null
+)
+
 /// What runs now: a shot, steam, hot water or a flush.
 @Serializable
 data class WidgetRun (
@@ -13785,6 +13830,7 @@ data class WidgetSnapshot (
 	val doseG: Float? = null,
 	val yieldG: Float? = null,
 	val run: WidgetRun? = null,
+	val recipe: WidgetRecipe? = null,
 	val lastShot: WidgetShot? = null,
 	val units: WidgetUnits,
 	/// The app's theme setting: `"light"`, `"dark"`, else the system's.

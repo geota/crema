@@ -1,15 +1,22 @@
 package coffee.crema.ui.components
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -18,7 +25,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
@@ -29,21 +39,27 @@ import coffee.crema.core.saverWikipediaKey
 import coffee.crema.saver.SaverController
 import coffee.crema.saver.SaverFeedCheck
 import coffee.crema.saver.SaverLibraryUi
+import coffee.crema.saver.saverFeedCount
 import coffee.crema.saver.saverFeedRow
+import coffee.crema.saver.saverRecentHeadlines
+import coffee.crema.ui.openInBrowser
+import coffee.crema.ui.theme.Newsreader
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /** Headlines on the screensaver (#830, D5): Wikipedia, and the feeds the person adds. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SaverHeadlineRows(controller: SaverController, library: SaverLibraryUi, enabled: Boolean) {
     val p = library.prefs
     var adding by remember { mutableStateOf(false) }
+    var recent by remember { mutableStateOf(false) }
     CremaSettingsRow("Headlines", "Off by default. They sit under the other rows with their source, and change every 20 s. They aren’t links.") {
         CremaSwitch(p.headlinesOn, { on -> controller.update { it.copy(headlinesOn = on) } }, modifier = Modifier.semantics { contentDescription = "Headlines" }, enabled = enabled)
     }
     if (!p.headlinesOn) return
     /** A feed's state; nothing before its first read. */
-    fun state(key: String) = saverFeedRow(library.headlines[key], library.feedProblems[key]).takeIf { key in library.headlines || key in library.feedProblems }
+    fun state(key: String) = saverFeedRow(library.headlines[key], library.feedProblems[key], System.currentTimeMillis()).takeIf { key in library.headlines || key in library.feedProblems }
     CremaSettingsRow("Wikipedia · In the news", listOfNotNull("Built in · Wikimedia’s free feed · CC BY-SA", state(saverWikipediaKey())).joinToString(" · ")) {
         CremaSwitch(p.wikipediaOn, { on -> controller.update { it.copy(wikipediaOn = on) } }, modifier = Modifier.semantics { contentDescription = "Wikipedia" }, enabled = enabled)
     }
@@ -52,17 +68,55 @@ internal fun SaverHeadlineRows(controller: SaverController, library: SaverLibrar
             modifier = Modifier.semantics { contentDescription = "Remove ${feed.name}" })
     }
     val max = saverFeedsMax().toInt()
-    CremaSettingsRow("Your feeds", "Feeds you add are read directly by this device, on your terms with the publisher. Up to $max; titles only, no images.") {
+    CremaSettingsRow("Your feeds", "Feeds you add are read directly by this device, on your terms with the publisher. Up to $max; no images or articles.") {
         CremaButton(onClick = { adding = true }, label = "Add a feed", enabled = enabled && p.feeds.size < max, variant = CremaButtonVariant.Outlined)
     }
     CremaSettingsRow("How many at a time", "Fewer show when the screen is too short.", stacked = true) {
         CremaSegmentedButton((1..3).map { SegOption("$it", "$it") }, "${p.headlinesAtOnce}",
             { n -> controller.update { it.copy(headlinesAtOnce = n.toInt()) } }, fillWidth = true, enabled = enabled)
     }
+    CremaSettingsRow("Recent headlines", "The last 20, with links, to read in your browser.") {
+        CremaButton(onClick = { recent = true }, label = "Show", variant = CremaButtonVariant.Outlined,
+            modifier = Modifier.semantics { contentDescription = "Show recent headlines" })
+    }
+    if (recent) ModalBottomSheet(onDismissRequest = { recent = false }, containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
+        RecentHeadlines(library)
+    }
     if (adding) {
         val close = { adding = false }
         AlertDialog(onDismissRequest = close, title = { Text("Add a feed") }, text = { AddFeedForm(controller, enabled, close) },
             confirmButton = { CremaButton(onClick = close, label = "Cancel", variant = CremaButtonVariant.Text) })
+    }
+}
+
+/** The headlines read last. A tap opens a headline's page in the browser; Crema never reads the page. */
+@Composable
+internal fun RecentHeadlines(library: SaverLibraryUi) {
+    val context = LocalContext.current
+    val readings = library.shownReadings()
+    val headlines = remember(readings) { saverRecentHeadlines(readings, System.currentTimeMillis()) }
+    var noBrowser by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(start = 20.dp, end = 20.dp, bottom = 20.dp)) {
+        Text("Recent headlines", style = MaterialTheme.typography.titleLarge)
+        Text(
+            if (noBrowser) "This device has no browser to open that in."
+            else if (headlines.isEmpty()) "Nothing read yet. Headlines are read while the screensaver is showing."
+            else "Tap one to open its page in your browser.",
+            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp, bottom = 8.dp),
+        )
+        for (headline in headlines) {
+            val link = headline.link
+            val open = if (link == null) Modifier
+                else Modifier.clickable(onClickLabel = "Open in the browser", role = Role.Button) { noBrowser = !openInBrowser(context, link) }
+            HorizontalDivider()
+            Row(open.fillMaxWidth().heightIn(min = 56.dp).padding(vertical = 10.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(headline.text, style = MaterialTheme.typography.bodyLarge.copy(fontFamily = Newsreader))
+                    Text(headline.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (link != null) PhIcon("arrow-square-out", tint = MaterialTheme.colorScheme.onSurfaceVariant, sizeDp = 18, contentDescription = null)
+            }
+        }
     }
 }
 
@@ -96,9 +150,9 @@ internal fun AddFeedForm(controller: SaverController, enabled: Boolean, close: (
                 CremaButton(onClick = start, label = "Check again", variant = CremaButtonVariant.Outlined)
             }
             is SaverFeedCheck.Found -> {
-                val titles = found.reading.titles
-                Text("${found.feed.name} · ${if (titles.size == 1) "1 item" else "${titles.size} items"}", style = MaterialTheme.typography.bodyLarge)
-                titles.firstOrNull()?.let { Text("“$it”", style = MaterialTheme.typography.bodyMedium) }
+                val items = found.reading.items
+                Text("${found.feed.name} · ${saverFeedCount(items, found.reading.atUnixMs)}", style = MaterialTheme.typography.bodyLarge)
+                items.firstOrNull()?.let { Text("“${it.title}”", style = MaterialTheme.typography.bodyMedium) }
                 CremaButton(onClick = { controller.addFeed(found); close() }, label = "Add", enabled = enabled)
             }
         }

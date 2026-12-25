@@ -164,12 +164,14 @@ describe('reading', () => {
 		expect(server).toHaveBeenCalledTimes(2);
 	});
 
-	it('comes back after a reload with titles only, and a damaged copy is nothing', async () => {
+	it('comes back after a reload without its link, and a damaged or older copy is nothing', async () => {
 		await setUp(NOTES);
 		load();
 		expect(texts()).toEqual(['Washed and natural', 'A longer rest']);
 		expect(localStorage.getItem(SAVER_HEADLINES_KEY)).not.toContain('example.org');
-		localStorage.setItem(SAVER_HEADLINES_KEY, '[{"key":"x","titles":7},null]');
+		const stored = (rest: object) => ({ key: 'x', source: 'X', atUnixMs: 1, ...rest });
+		const bad = [null, {}, { titles: ['Old'] }, { items: 7 }, { items: [null] }, { items: [{ title: 'A', link: 7 }] }, { items: [{ title: 'A', atUnixMs: '1' }] }];
+		localStorage.setItem(SAVER_HEADLINES_KEY, JSON.stringify(bad.map((b) => b && stored(b))));
 		load();
 		expect(feeds.readings).toEqual({});
 	});
@@ -235,7 +237,7 @@ describe('checking a link', () => {
 			}
 		});
 		const { feed, reading } = await found(NOTES);
-		expect([feed.name, ...reading.titles]).toEqual(['Café', 'Crème brûlée']);
+		expect([feed.name, ...reading.items.map((i) => i.title)]).toEqual(['Café', 'Crème brûlée']);
 	});
 
 	it('adds a feed once, and 5 at most', async () => {
