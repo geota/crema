@@ -193,8 +193,9 @@ pub(crate) struct ScaleButtons {
     pub(crate) map: Vec<ButtonMapEntry>,
     /// When each `(button, long)` was last handled.
     last: Vec<((u8, bool), Duration)>,
-    /// The scale timer was last started by a press.
-    timer_running: bool,
+    /// The last timer command to this scale was a start: a press's, a shot's
+    /// or the app's ([`CremaCore::push_timer_command`]).
+    pub(crate) timer_running: bool,
     /// When to turn the scale's LCD off again.
     lcd_off_at: Option<Duration>,
 }
@@ -582,19 +583,14 @@ impl CremaCore {
             return Err(ButtonRefusal::NoTimer);
         }
         // de1app's [] button: stop a running timer, else reset and start it
-        // (`bluetooth.tcl:3149-3156`).
+        // (`bluetooth.tcl:3149-3156`). A shot's start and stop count too.
         let running = self.scale_buttons.timer_running;
-        let mut writes = Vec::new();
         if running {
-            writes.extend(scale.timer_writes(TimerCommand::Stop));
+            self.push_timer_command(TimerCommand::Stop, out);
         } else {
-            writes.extend(scale.timer_writes(TimerCommand::Reset));
-            writes.extend(scale.timer_writes(TimerCommand::Start));
+            self.push_timer_command(TimerCommand::Reset, out);
+            self.push_timer_command(TimerCommand::Start, out);
         }
-        for data in writes {
-            Self::push_scale_write(out, data);
-        }
-        self.scale_buttons.timer_running = !running;
         Ok(if running {
             "Scale timer stopped"
         } else {
@@ -1564,6 +1560,278 @@ mod tests {
             scale_writes(&stop),
             vec![vec![de1_scale::skale::CMD_TIMER_STOP]]
         );
+    }
+
+    const T_RESET: u8 = de1_scale::skale::CMD_TIMER_RESET;
+    const T_START: u8 = de1_scale::skale::CMD_TIMER_START;
+    const T_STOP: u8 = de1_scale::skale::CMD_TIMER_STOP;
+    const HEATING: [u8; 2] = [4, 1];
+
+    /// `core()` with square mapped to the scale timer.
+    fn timer_core() -> CremaCore {
+        let mut core = core();
+        map(&mut core, 2, ButtonContext::Any, ButtonAction::ScaleTimer);
+        core
+    }
+
+    /// The timer button's press at `at_ms`: what the scale is sent, and the pill.
+    fn timer_press(core: &mut CremaCore, at_ms: u64) -> (Vec<u8>, String) {
+        let out = press(core, 2, at_ms);
+        let sent = scale_writes(&out).concat();
+        (sent, message(&out).expect("a message"))
+    }
+
+    fn starts() -> (Vec<u8>, String) {
+        (vec![T_RESET, T_START], "Scale timer started".to_owned())
+    }
+
+    fn stops() -> (Vec<u8>, String) {
+        (vec![T_STOP], "Scale timer stopped".to_owned())
+    }
+
+    /// #700: a shot's own start and stop count for the timer button.
+    #[test]
+    fn the_timer_button_follows_the_shot() {
+        for auto_tare in [true, false] {
+            let mut core = timer_core();
+            core.set_auto_tare(auto_tare);
+            let _ = report(&mut core, ESPRESSO, 3_000);
+            assert_eq!(timer_press(&mut core, 5_000), stops(), "{auto_tare}");
+            assert_eq!(timer_press(&mut core, 6_000), starts(), "{auto_tare}");
+            let _ = report(&mut core, IDLE, 30_000);
+            assert_eq!(timer_press(&mut core, 31_000), starts(), "{auto_tare}");
+            // Started by the button, then a shot: its end stopped it.
+            let _ = report(&mut core, ESPRESSO, 40_000);
+            let _ = report(&mut core, IDLE, 70_000);
+            assert_eq!(timer_press(&mut core, 71_000), starts(), "{auto_tare}");
+            assert_eq!(timer_press(&mut core, 72_000), stops(), "{auto_tare}");
+        }
+    }
+
+    /// The shot's reset, before first flow, leaves the timer at 0: a press starts it.
+    #[test]
+    fn the_timer_button_starts_while_a_shot_heats() {
+        let mut core = timer_core();
+        assert_eq!(timer_press(&mut core, 2_000), starts());
+        let _ = report(&mut core, HEATING, 3_000);
+        assert_eq!(timer_press(&mut core, 4_000), starts());
+    }
+
+    /// The DE1's link drops mid-shot: Crema stops the timer, so a press starts it.
+    #[test]
+    fn the_timer_button_starts_after_a_drop_mid_shot() {
+        for reset in [false, true] {
+            let mut core = timer_core();
+            assert_eq!(timer_press(&mut core, 2_000), starts());
+            let _ = report(&mut core, ESPRESSO, 3_000);
+            let out = core.de1_link_lost();
+            assert_eq!(scale_writes(&out), [[T_STOP]]);
+            if reset {
+                assert!(scale_writes(&core.reset()).is_empty());
+            }
+            assert_eq!(timer_press(&mut core, 5_000), starts());
+            assert_eq!(timer_press(&mut core, 6_000), stops());
+        }
+    }
+
+    /// Crema can't know a timer that kept running over a reconnect: start afresh.
+    #[test]
+    fn the_timer_button_starts_afresh_after_the_scale_reconnects() {
+        for in_shot in [false, true] {
+            let mut core = timer_core();
+            if in_shot {
+                let _ = report(&mut core, ESPRESSO, 3_000);
+            } else {
+                assert_eq!(timer_press(&mut core, 3_000), starts());
+            }
+            core.disconnect_scale();
+            core.connect_scale("Skale", &[]);
+            assert_eq!(timer_press(&mut core, 5_000), starts(), "{in_shot}");
+        }
+    }
+
+    /// The app's timer buttons count too.
+    #[test]
+    fn the_timer_button_follows_the_apps_timer_commands() {
+        let mut core = timer_core();
+        let _ = core.start_timer();
+        assert_eq!(timer_press(&mut core, 2_000), stops());
+        let _ = core.start_timer();
+        let _ = core.stop_timer();
+        assert_eq!(timer_press(&mut core, 3_000), starts());
+        let _ = core.reset_timer();
+        assert_eq!(timer_press(&mut core, 4_000), starts());
+    }
+
+    /// The dose scale has no timer action, and its link and presses leave the
+    /// cup scale's timer alone.
+    #[test]
+    fn the_dose_scale_never_touches_the_cup_timer() {
+        let mut core = timer_core();
+        let mut entries = core.scale_buttons.map.clone();
+        entries.push(ButtonMapEntry {
+            role: ScaleRole::Dose,
+            ..entries[0].clone()
+        });
+        core.set_scale_buttons(entries);
+        core.connect_dose_scale("Skale", &[]);
+        assert_eq!(timer_press(&mut core, 2_000), starts());
+        let out = core.on_notification(Source::DoseScaleButton, &[2], 3_000);
+        assert!(out.commands.is_empty(), "{:?}", out.commands);
+        core.disconnect_dose_scale();
+        core.connect_dose_scale("Skale", &[]);
+        assert_eq!(timer_press(&mut core, 4_000), stops(), "still running");
+        // A shot's timer goes to the cup scale only.
+        for (packet, at) in [(HEATING, 5_000), (ESPRESSO, 9_000), (IDLE, 40_000)] {
+            let out = report(&mut core, packet, at);
+            assert!(
+                !out.commands
+                    .iter()
+                    .any(|c| matches!(c, Command::WriteDoseScale { .. })),
+                "{:?}",
+                out.commands
+            );
+        }
+    }
+
+    /// A Decent Scale frame: `body` and its XOR.
+    fn decent(body: &[u8]) -> Vec<u8> {
+        let mut frame = body.to_vec();
+        frame.push(body.iter().fold(0, |x, b| x ^ b));
+        frame
+    }
+
+    /// A press of the Decent Scale's [] as it arrives, with the weights.
+    fn decent_press(core: &mut CremaCore, at_ms: u64) -> CoreOutput {
+        let frame = decent(&[0x03, 0xAA, 0x02, 0x01, 0x00, 0x00]);
+        core.on_notification(Source::ScaleWeight, &frame, at_ms)
+    }
+
+    /// `timer_core()` with a Decent Scale.
+    fn decent_core() -> CremaCore {
+        let mut core = timer_core();
+        core.connect_scale("Decent Scale", &[]);
+        let mut entries = core.scale_buttons.map.clone();
+        entries[0].model = "Decent Scale".to_owned();
+        core.set_scale_buttons(entries);
+        core
+    }
+
+    /// 0.0 g from a Decent Scale of unknown firmware, which gets each command
+    /// twice, or, `proven`, in v1.2's timestamped frame, which gets it once.
+    fn decent_zero(proven: bool) -> Vec<u8> {
+        if proven {
+            decent(&[0x03, 0xCE, 0, 0, 1, 2, 3, 0, 0])
+        } else {
+            decent(&[0x03, 0xCE, 0, 0, 0, 0])
+        }
+    }
+
+    /// Everything a whole shot sends the scale, each write with its time:
+    /// `press` during it, if any, but without what the presses send.
+    fn shot_writes(
+        core: &mut CremaCore,
+        zero_g: &[u8],
+        press: Option<fn(&mut CremaCore, u64) -> CoreOutput>,
+    ) -> Vec<(u64, Vec<u8>)> {
+        let mut sent = Vec::new();
+        let mut say = |at: u64, out: &CoreOutput| {
+            sent.extend(scale_writes(out).into_iter().map(|w| (at, w)));
+        };
+        for at in (2_000..45_000).step_by(100) {
+            let state = match at {
+                3_000 => Some(HEATING),
+                8_000 => Some([4, 4]),
+                15_000 => Some(ESPRESSO),
+                40_000 => Some(IDLE),
+                _ => None,
+            };
+            if let Some(packet) = state {
+                say(at, &report(core, packet, at));
+            }
+            let weight = core.on_notification(Source::ScaleWeight, zero_g, at + 10);
+            say(at + 10, &weight);
+            if let Some(press) = press
+                && at % 5_000 == 1_000
+            {
+                let out = press(core, at + 20);
+                assert!(!scale_writes(&out).is_empty(), "a press at {at} acts");
+            }
+        }
+        sent
+    }
+
+    /// The button never changes the shot's own commands: the same list, with
+    /// and without presses, as before the button followed the shot (#700).
+    #[test]
+    fn a_press_changes_none_of_the_shots_scale_commands() {
+        for press in [
+            None,
+            Some((|core, at| press(core, 2, at)) as fn(&mut _, _) -> _),
+        ] {
+            for auto_tare in [true, false] {
+                let mut core = timer_core();
+                core.set_auto_tare(auto_tare);
+                let sent = shot_writes(&mut core, &[1, 0, 0, 0, 0], press);
+                let mut expected = vec![
+                    (3_000, vec![0xD0]),
+                    (3_310, vec![0x10]),
+                    (8_000, vec![0xDD]),
+                    // The LCD back on, then the timer's stop.
+                    (40_000, vec![0xED]),
+                    (40_000, vec![0xEC]),
+                    (40_000, vec![0x03]),
+                    (40_000, vec![0xD1]),
+                ];
+                if !auto_tare {
+                    expected.remove(1);
+                }
+                assert_eq!(sent, expected, "auto-tare {auto_tare}");
+            }
+        }
+    }
+
+    /// The same on a Decent Scale, whether it gets each command twice or once.
+    #[test]
+    fn a_press_changes_none_of_the_shots_decent_scale_commands() {
+        for press in [None, Some(decent_press as fn(&mut _, _) -> _)] {
+            for (proven, copies) in [(false, 2), (true, 1)] {
+                for auto_tare in [true, false] {
+                    let mut core = decent_core();
+                    core.set_auto_tare(auto_tare);
+                    let sent = shot_writes(&mut core, &decent_zero(proven), press);
+                    let mut expected = Vec::new();
+                    let mut sends = |at: u64, frame: [u8; 7], times: usize| {
+                        expected.extend(vec![(at, frame.to_vec()); times]);
+                    };
+                    sends(3_000, [0x03, 0x0B, 0x02, 0, 0, 0, 0x0A], copies);
+                    if auto_tare {
+                        sends(3_310, [0x03, 0x0F, 0xFD, 0, 0, 0, 0xF1], copies);
+                    }
+                    sends(8_000, [0x03, 0x0B, 0x03, 0, 0, 0, 0x0B], copies);
+                    // The LCD back on, always once, then the timer's stop.
+                    sends(40_000, [0x03, 0x0A, 0x01, 0x01, 0, 0x01, 0x08], 1);
+                    sends(40_000, [0x03, 0x0B, 0, 0, 0, 0, 0x08], copies);
+                    assert_eq!(sent, expected, "{copies} {auto_tare}");
+                }
+            }
+        }
+    }
+
+    /// The Decent Scale's button follows the shot too, with its own frames.
+    #[test]
+    fn the_decent_timer_button_follows_the_shot() {
+        for (proven, copies) in [(false, 2), (true, 1)] {
+            let mut core = decent_core();
+            let _ = core.on_notification(Source::ScaleWeight, &decent_zero(proven), 2_000);
+            let stop = vec![vec![0x03, 0x0B, 0x00, 0x00, 0x00, 0x00, 0x08]; copies];
+            let mut start = vec![vec![0x03, 0x0B, 0x02, 0x00, 0x00, 0x00, 0x0A]; copies];
+            start.extend(vec![vec![0x03, 0x0B, 0x03, 0x00, 0x00, 0x00, 0x0B]; copies]);
+            let _ = report(&mut core, ESPRESSO, 3_000);
+            assert_eq!(scale_writes(&decent_press(&mut core, 5_000)), stop);
+            let _ = report(&mut core, IDLE, 30_000);
+            assert_eq!(scale_writes(&decent_press(&mut core, 31_000)), start);
+        }
     }
 
     #[test]
