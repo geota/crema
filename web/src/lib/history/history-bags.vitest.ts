@@ -20,7 +20,7 @@ import { RecipeCaptureCoordinator } from './recipe-capture.js';
 import { freshStorage } from './idb-test-kit.js';
 import type { StoredShot } from './model.js';
 import { saveShotEdits } from './shot-edits.js';
-import { HistoryStore } from './store.svelte.js';
+import { HistoryStore, type ManualBrewInput } from './store.svelte.js';
 import { summarize } from './summary.js';
 
 beforeAll(initTestWasm);
@@ -44,6 +44,11 @@ const shot = (id: string, dose: number | null = 18, bag = 'a') => ({
 }) as unknown as StoredShot;
 const NEW = { kind: 'new', doseG: null } as const;
 const captured = (s: StoredShot) => s as unknown as Record<string, unknown>;
+
+const BREW: ManualBrewInput = {
+	method: 'v60', completedAt: 1_700_000_000_000, bean: shot('x').bean!, dose: 18, waterG: null, yieldOut: null,
+	grinderSetting: null, brewTempC: null, durationMs: null, rating: null, notes: null, nextPlan: null
+};
 
 interface Page {
 	store: HistoryStore;
@@ -468,6 +473,41 @@ test('what an older version left written but not paid is charged at the first st
 	const next = await open(waiting);
 	expect(await weights(next)).toEqual([85, 85, 85]);
 	next.kill();
+});
+
+test('a brew logged by hand outlives a page that goes right after Save, and takes its dose once', async () => {
+	const { open, weights, stored } = await setup();
+	const p = await open();
+	const { id } = p.store.addManualBrew(BREW, true);
+	p.store.setNotes(id, 'Sweet');
+	expect(p.store.waitingTakes).toBe(1);
+	p.kill();
+	for (let i = 0; i < 2; i++) {
+		const next = await open();
+		await advance(2_000);
+		expect(await stored(next, id)).toMatchObject({ bagDebit: 18, brewMethod: 'v60', metadata: { notes: 'Sweet' } });
+		expect(await weights(next)).toEqual([82, 82, 82]);
+		expect(localStorage.getItem(pendingKey(id))).toBeNull();
+		next.kill();
+	}
+});
+
+test('a brew logged by hand that lands leaves nothing in the journal, nor does one deleted at once', async () => {
+	const { open, weights, stored } = await setup();
+	const p = await open();
+	const brew = () => p.store.addManualBrew(BREW, true).id;
+	const kept = brew();
+	await advance(500);
+	expect(localStorage.getItem(pendingKey(kept))).toBeNull();
+	p.store.setNotes(kept, 'Sweet');
+	expect(localStorage.getItem(pendingKey(kept)), 'stored: its edits are not journaled as a new row').toBeNull();
+	const gone = brew();
+	p.store.delete(gone);
+	await advance(2_000);
+	expect(localStorage.getItem(pendingKey(gone))).toBeNull();
+	expect(await stored(p, gone)).toBeNull();
+	expect(await weights(p)).toEqual([64, 64, 64]);
+	p.kill();
 });
 
 // Last: from here the page's ordinary writers need the coordinator's admission.

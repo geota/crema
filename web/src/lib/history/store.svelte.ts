@@ -542,6 +542,8 @@ export class HistoryStore {
 	private reopenRun: Promise<boolean> | null = null;
 	/** Shots made before the boot decided, whose rows wait in the journal. */
 	private bootJournal = new Set<string>();
+	/** Brews logged by hand that the store doesn't hold yet, and the row the journal has of each (#1331). */
+	private logged = new Map<string, StoredShot | null>();
 	/**
 	 * Shots this tab held when its store went missing under it: memory is now
 	 * their only copy, newer than the old copy or a snapshot. A recovery writes
@@ -1953,6 +1955,7 @@ export class HistoryStore {
 	}
 
 	private forget(id: string): void {
+		this.logged.delete(id);
 		this.loadedShots.delete(id);
 		this.fills.delete(id);
 		this.written.delete(id);
@@ -2000,6 +2003,7 @@ export class HistoryStore {
 		if (this.mode === 'booting') {
 			for (const id of this.journalNew(false)) this.bootJournal.add(id);
 		}
+		this.journalLogged();
 		if (this.ownerBusy || this.waitingEdits.size > 0 || recipeChangesWaiting()) this.keepEdits();
 		this.settleView();
 		this.scheduleFlush();
@@ -2214,6 +2218,7 @@ export class HistoryStore {
 		for (const w of writes) {
 			const id = w.shot.id;
 			this.stored.add(id);
+			this.logged.delete(id);
 			const got = written.get(id);
 			if (got) {
 				this.setSummary(id, got.summary);
@@ -2361,6 +2366,20 @@ export class HistoryStore {
 		const gone = new Set(ids);
 		const next = this.unsavedIds.filter((id) => !gone.has(id));
 		if (next.length !== this.unsavedIds.length) this.unsavedIds = next;
+	}
+
+	/**
+	 * A brew logged by hand has no copy but memory's until its write lands: its
+	 * row goes in the journal at once, and again with each edit until then, so a
+	 * reload right after Save keeps it (#1331). A machine shot has its frozen copy,
+	 * curve and all, which must not go for a row without one.
+	 */
+	private journalLogged(): void {
+		if (!this.stage2 || this.mode !== 'idb') return;
+		for (const [id, kept] of this.logged) {
+			const shot = this.byId().get(id);
+			if (shot && shot !== kept && this.journal.add(shot, this.summaries.get(id) ?? summarize(shot))) this.logged.set(id, shot);
+		}
 	}
 
 	/** The store can't be written: new shots go to the journal, so a reload keeps them. */
@@ -4251,6 +4270,7 @@ export class HistoryStore {
 			...(takes ? { debitNow: { kind: 'new', doseG: null } } : {})
 		};
 		this.insertMade(record);
+		this.logged.set(record.id, null);
 		this.persist();
 		return record;
 	}
