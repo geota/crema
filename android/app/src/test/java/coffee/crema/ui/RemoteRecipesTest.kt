@@ -152,6 +152,18 @@ class RemoteRecipesTest {
     }
 
     @Test
+    fun `the hub's run takes this remote's saver down once it is in progress, and not while armed`() {
+        val (vm, _) = remote()
+        fixture.push(snapshot())
+        edit(vm) { it.copy(saverVisible = true) }
+        fixture.push(snapshot(hubRun("armed", null)))
+        VmHarness.idle()
+        assertTrue(VmHarness.ownState(vm).saverVisible)
+        fixture.push(snapshot(hubRun("running", "s_steam001")))
+        VmHarness.idleUntil("the saver to go") { !VmHarness.ownState(vm).saverVisible }
+    }
+
+    @Test
     fun `an older hub's remote has no recipes to offer`() {
         val (vm, _) = remote()
         fixture.push(S)

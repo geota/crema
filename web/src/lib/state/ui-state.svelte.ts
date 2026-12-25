@@ -1539,9 +1539,6 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 				eventLog: appendLog(snapshot.eventLog, buttonActionLogLine(event.content))
 			};
 		}
-		case 'ScaleButtonNextStep':
-			// The app calls the guided brew's skip; nothing to fold here.
-			return snapshot;
 		case 'ScaleConfig': {
 			const c = event.content;
 			// The Bookoo's `ff12` channel reports its dynamic config: a `03 0c`

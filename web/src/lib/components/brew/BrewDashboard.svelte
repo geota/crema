@@ -1650,6 +1650,8 @@
 	const recipeShot = $derived(
 		onRecipes && stoppable && recipeSteps.steps.some((s) => s.kind === StepKindName.Shot)
 	);
+	/** This cup's changes are an espresso shot's: a recipe with no Shot step doesn't use them. */
+	const cupChipShown = $derived(!manual || recipeSteps.steps.some((s) => s.kind === StepKindName.Shot));
 	/**
 	 * The live run's own shot, finished: its curve stays under the step card,
 	 * where there is room. After a start stopped before it poured there is none:
@@ -2771,7 +2773,7 @@
 
 {#snippet cupChip()}
 	<CupChip
-		view={app?.cupView ?? null}
+		view={cupChipShown ? (app?.cupView ?? null) : null}
 		saveLabel={quickSave.label}
 		saveEnabled={quickSave.enabled}
 		onReset={resetCupItem}
