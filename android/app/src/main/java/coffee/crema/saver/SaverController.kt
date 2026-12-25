@@ -9,8 +9,11 @@ import coffee.crema.core.SaverPlace
 import coffee.crema.core.SaverWeather
 import coffee.crema.core.saverFeedsMax
 import coffee.crema.persist.SafeFile
+import coffee.crema.persist.StoreHealth
 import coffee.crema.persist.StoreLock
+import coffee.crema.persist.Stores
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -31,7 +34,9 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import java.io.File
+import java.io.IOException
 import java.util.UUID
 
 @Serializable internal enum class SaverBackground { Clock, Photos, Black }
@@ -61,7 +66,7 @@ internal data class SaverPrefs(
     val headlinesOn: Boolean = false,
     /** Wikipedia's own switch, under [headlinesOn]. */
     val wikipediaOn: Boolean = true,
-    /** On this device only, like everything here: their links can hold a secret. */
+    /** Their links can hold a secret. They are in backups, unlike the rest of the saver ([headlinesForBackup]). */
     val feeds: List<SaverFeed> = emptyList(),
     val headlinesAtOnce: Int = 1,
 ) {
@@ -175,6 +180,8 @@ internal class SaverController(
     private var erasing = false
     private var work: Job? = null
     private var importWork: Job? = null
+    /** The settings are in [state], or won't be: the photos may still be loading. */
+    private val prefsRead = CompletableDeferred<Unit>()
     private companion object {
         val lane = Mutex()
         /** After a failed fetch; a good one waits for the core's refresh time. */
@@ -187,27 +194,63 @@ internal class SaverController(
                 StoreLock.mutex.withLock {
                     lane.withLock {
                         if (!erasing) {
+                            val prefs = readPrefs()
+                            _state.update { it.copy(prefs = prefs) }
+                            prefsRead.complete(Unit)
                             if (!folder.cleanupAtLoad()) notice("Couldn't clear temporary screensaver photos; cleanup will be retried")
-                            _state.value = readLibrary(readPrefs()).copy(weather = readWeather(), headlines = readHeadlines())
+                            _state.value = readLibrary(prefs).copy(weather = readWeather(), headlines = readHeadlines())
                         }
                     }
                 }
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) {
                 if (!erasing) {
-                    _state.value = SaverLibraryUi(ready = true, busy = false)
+                    // The settings stay: the next save, or a backup, would lose them.
+                    _state.value = SaverLibraryUi(prefs = _state.value.prefs, ready = true, busy = false)
                     notice("Couldn't read screensaver sources. Choose again or check your photos.")
                 }
             }
-        }
+        }.also { it.invokeOnCompletion { prefsRead.complete(Unit) } }
     }
 
+    /** Whether [headlinesForBackup] says what is stored. */
+    val isLoaded: Boolean get() = prefsRead.isCompleted
+
+    suspend fun awaitLoaded() = prefsRead.await()
+
+    /**
+     * A backup's headlines over this device's. Unless [replace], ones set up
+     * here stay. False when they couldn't be stored; nothing changed then.
+     * A restore holds [StoreLock], which this controller's own load waits for:
+     * so this never waits for that load, and before it reads the files itself.
+     */
+    suspend fun restoreHeadlines(backup: JsonObject, replace: Boolean): Boolean = scope.async {
+        lane.withLock {
+            if (erasing) return@withLock false
+            val (old, read) = if (isLoaded) _state.value.prefs to _state.value.headlines else readPrefs() to readHeadlines()
+            if (!replace && old.headlinesForBackup() != null) return@withLock true
+            val next = old.withHeadlinesFrom(backup, feedSource::link)
+            try { savePrefs(next) } catch (e: CancellationException) { throw e } catch (_: Exception) { return@withLock false }
+            val kept = next.feeds.mapTo(mutableSetOf(WIKIPEDIA_KEY)) { it.key }
+            _state.update { it.copy(prefs = next, feedProblems = it.feedProblems.filterKeys(kept::contains)) }
+            keepHeadlines(read.filterKeys(kept::contains))
+            true
+        }
+    }.await()
+
     private suspend fun readPrefs(): SaverPrefs = withContext(Dispatchers.IO) {
-        if (!file.exists()) SaverPrefs()
-        else try { json.decodeFromString<SaverPrefs>(file.readText()).normalized() } catch (_: Exception) { SaverPrefs() }
+        val (prefs, health) =
+            if (!file.exists()) SaverPrefs() to StoreHealth.ABSENT
+            else try { json.decodeFromString<SaverPrefs>(file.readText()).normalized() to StoreHealth.OK }
+            catch (_: IOException) { SaverPrefs() to StoreHealth.UNAVAILABLE }
+            catch (_: Exception) { SaverPrefs() to StoreHealth.DAMAGED }
+        // A backup made now says what it is missing. The file isn't kept aside to share: it can hold a feed's secret.
+        Stores.recordHealth(file, "screensaver settings", health)
+        prefs
     }
     private suspend fun savePrefs(prefs: SaverPrefs) = withContext(Dispatchers.IO) {
         SafeFile.write(file, json.encodeToString(prefs.normalized()), keepBackup = false)
+        Stores.recordHealth(file, "screensaver settings", StoreHealth.OK)
     }
     private suspend fun readWeather(): SaverWeather? = withContext(Dispatchers.IO) {
         if (!weatherFile.exists()) null
@@ -446,6 +489,7 @@ internal class SaverController(
                 if (!runCatching { folder.clear() }.getOrDefault(false)) add("screensaver folder")
                 if (!runCatching { copied.clear() }.getOrDefault(false)) add("screensaver photo copies")
                 if (!runCatching { withContext(Dispatchers.IO) { SafeFile.erase(file) } }.getOrDefault(false)) add("screensaver appearance")
+                else Stores.forget(file)
                 if (!runCatching { withContext(Dispatchers.IO) { SafeFile.erase(weatherFile) } }.getOrDefault(false)) add("screensaver weather")
                 if (!runCatching { withContext(Dispatchers.IO) { SafeFile.erase(feedsFile) } }.getOrDefault(false)) add("screensaver headlines")
             }

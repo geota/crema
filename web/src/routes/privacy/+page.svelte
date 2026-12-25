@@ -306,7 +306,7 @@
 				<strong>Feeds you add</strong> are read directly from the site you
 				give, when you check the link and at each refresh. The site sees your
 				IP address, the app's name and the link itself. The link is kept on
-				your device and is not included in backups.
+				your device and in the backups you make.
 			</li>
 		</ul>
 	</section>

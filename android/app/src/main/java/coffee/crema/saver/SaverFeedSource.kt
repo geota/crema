@@ -22,9 +22,9 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 
 /**
- * A feed the person added. [url] can hold a secret token: it is kept on this
- * device only, and never goes into a log, a report, a notice or a screen,
- * which name the feed or its [host]. [key] is what its reading is filed under.
+ * A feed the person added. [url] can hold a secret token: it is in the saver's
+ * settings file and in backups, and never goes into a log, a report, a notice
+ * or a screen, which name the feed or its [host]. [key] is what its reading is filed under.
  */
 @Serializable
 internal data class SaverFeed(val key: String, val url: String, val host: String, val name: String) {

@@ -323,8 +323,11 @@ enum class Store(
             // Only its own folders in `copied/`, one per photo source.
             StorePath(StoreRoot.NO_BACKUP, "saver/copied/device", dir = true), StorePath(StoreRoot.NO_BACKUP, "saver/copied/google-photos", dir = true),
         ),
+        // Its headlines only (#830): the photos, look and weather are this device's own.
+        backup = setOf(BackupSection.SETTINGS),
+        restore = RestoreRule(RestoreStep.SETTINGS, writtenBy = setOf(PlanPart.SETTINGS)),
         erase = Eraser.SCREENSAVER,
-        why = "the screensaver's photos, look, weather and feeds, on this device",
+        health = true,
     ),
     BLE_CAPTURES(
         dirs("captures") + StorePath(StoreRoot.EXTERNAL, "captures", dir = true),
