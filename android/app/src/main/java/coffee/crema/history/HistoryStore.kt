@@ -1593,8 +1593,11 @@ class HistoryStore(
             } else {
                 tellBags(a)
                 diskFullForTest()
-                a.db.now { it.setBags(bags.map { b -> b.toHistory() }, emptyList(), all) }
-                bagLibrary?.set(bags)
+                // Over the weights as the shots just written left them.
+                val held = bags.takeIf { b -> b.any { it.from != null } }?.let { a.db.now { it.bags() } }?.bags.orEmpty().associate { it.beanId to it.toSet() }
+                val set = bags.map { it.over(held[it.beanId]) }
+                a.db.now { it.setBags(set.map { b -> b.toHistory() }, emptyList(), all) }
+                bagLibrary?.set(set)
                 BagSet.SET
             }
         }
@@ -1609,6 +1612,15 @@ class HistoryStore(
     suspend fun confirmBags(id: String): Boolean = lockedOnIo {
         val a = auth?.takeIf { mode == Mode.AUTH && bagsReady } ?: return@lockedOnIo false
         runCatching { a.db.now { it.confirmBags(id) } }.isSuccess
+    }
+
+    /** The library is saved with the bags that entered or left it: `history.db` hears now, not at the next shot. */
+    suspend fun tellBagsNow() {
+        if (synchronized(bagsToTell) { bagsToTell.isEmpty() }) return
+        lockedOnIo {
+            val a = auth?.takeIf { mode == Mode.AUTH && bagsReady } ?: return@lockedOnIo
+            runCatching { tellBags(a) }.onFailure { persistLine("bags: history wasn't told what changed: ${it.message}") }
+        }
     }
 
     /**

@@ -158,6 +158,7 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import coffee.crema.core.ShotMachine
 import coffee.crema.persist.Eraser
+import coffee.crema.history.toHistory
 import coffee.crema.history.toSet as toWeightSet
 
 /*
@@ -289,12 +290,22 @@ class LibraryController(
 
     /** The library, for history.db to keep its copy of the bags' weights right (X70). Declared before the store that has it. */
     private val bagLibrary = object : coffee.crema.history.BagLibrary {
-        override fun stored() = uiStore.storedBags()
+        // An id that isn't in the file yet says nothing: then history.db compares the
+        // file, as the next start would.
+        override fun stored(): coffee.crema.core.HistoryLibraryBags? {
+            val here = uiStore.storedBags() ?: return null
+            val saved = library.saved
+            return if (saved == null || saved.bagsId == here.id) here
+            else here.copy(id = saved.bagsId, bags = saved.beans.filter { it.deletedAt == null }.map { it.weightSet().toHistory() })
+        }
 
         override fun reconciled(held: coffee.crema.core.HistoryHeldBags) {
             val was = uiStore.storedBags()
             uiStore.weigh(held.bags.map { it.toWeightSet() }, bagsId = held.id)
-            if (uiStore.storedBags() != was) saveBagCopy() else confirmBags(held.id)
+            // Bags here that the file, and so history.db, didn't have.
+            val known = held.bags.mapTo(HashSet()) { it.beanId }
+            was?.bags?.filterNot { it.beanId in known }?.takeIf { it.isNotEmpty() }?.let { new -> historyStore.bagsChanged(new.associate { it.beanId to it.toWeightSet() }) }
+            if (library.saved?.bagsId != held.id || uiStore.storedBags() != was) saveBagCopy() else confirmBags(held.id)
         }
 
         override fun moved(bags: List<coffee.crema.beans.BagWeightSet>, emptied: List<String>) {
@@ -350,7 +361,7 @@ class LibraryController(
     }
 
     /** Shot-history persistence — a JSON file in filesDir. */
-    private val historyStore = HistoryStore(app, json).also { store ->
+    private val historyStore: HistoryStore = HistoryStore(app, json).also { store ->
         // What waits in the core, numbered and not yet in the inbox, is part
         // of the one recipe fence (#1047 R2, X66).
         store.recipeHeadPending = {
@@ -1497,11 +1508,13 @@ class LibraryController(
      * (#310 P6a, SPEC §1): after each save (off the main thread), at load and
      * on resume. A statfs, cheap enough for every save. The getting-full
      * notice, once dismissed, comes back only after the space recovers and
-     * runs low again.
+     * runs low again. What couldn't be saved before is tried again.
      */
     fun checkStorage() {
         storageLevelIs(historyStore.freeBytes())
         keepSpaceReserveSoon()
+        if (historyUnsaved.isNotEmpty() || historyStore.takesWaiting() > 0) scope.launch { persistHistory() }
+        if (bagCopyOwed) scope.launch { writeBagCopy() }
     }
 
     private fun storageLevelIs(freeBytes: Long) {
@@ -3343,8 +3356,11 @@ class LibraryController(
             // All the weights there are, in history.db first, in one transaction (X70).
             val held = historyStore.holdsBags
             if (held) {
-                val next = coffee.crema.restore.nextRows(uiState().beans.withTombstones(), records.parsed.beans, plan.beans) { it.id }
-                val out = historyStore.setBags(next.filter { it.deletedAt == null }.map { it.weightSet() }, all = true)
+                val here = uiState().beans.withTombstones()
+                val next = coffee.crema.restore.nextRows(here, records.parsed.beans, plan.beans) { it.id }
+                // A bag the restore leaves alone keeps the weight it has when this lands.
+                val kept = here.associateBy { it.id }
+                val out = historyStore.setBags(next.filter { it.deletedAt == null }.map { b -> b.weightSet().let { w -> if (kept[b.id] === b) w.copy(from = w) else w } }, all = true)
                 bagNotSet(out)?.let { appendLog("Restore: $it"); return false }
             }
             editRows(
@@ -4006,7 +4022,10 @@ class LibraryController(
     /** Every ordinary save of the library: with the bags' weights as they are when it runs. */
     private suspend fun saveLibrary(snapshot: LibraryStore.Snapshot): Boolean =
         library.save(snapshot) { uiState().beans.withTombstones() }.also { saved ->
-            if (saved) snapshot.bagsId?.let(::confirmBags)
+            if (saved) snapshot.bagsId?.let {
+                scope.launch { historyStore.tellBagsNow() }
+                confirmBags(it)
+            }
         }
 
     /** The library is saved with the id [id]. Not awaited: a caller may hold what the history's lock waits for. */
@@ -4150,7 +4169,8 @@ class LibraryController(
         val keys = shotKeys()
         // On history.db a bag the import replaces is weighed there first; when it can't be, the bag is left as it is (X70).
         val held = historyStore.holdsBags
-        val replaced = m.updatedBeans.map { it.weightSet() }
+        val here = s.beans.associate { it.id to it.weightSet() }
+        val replaced = m.updatedBeans.map { it.weightSet().copy(from = here[it.id]) }
         val notSet = if (held && replaced.isNotEmpty()) bagNotSet(historyStore.setBags(replaced)) else null
         var skipped = emptyList<Bean>()
         editRows(
@@ -4444,7 +4464,7 @@ class LibraryController(
                 val updated = edited.copy(roasterId = roasterId, updatedAt = now)
                 rows.copy(
                     // Only a Remaining or a size changed here: an edit that touched neither sets nothing.
-                    sets = listOfNotNull(updated.weightSet().takeIf { current != null && it != current.weightSet() }),
+                    sets = listOfNotNull(current?.weightSet()?.let { was -> updated.weightSet().takeIf { it != was }?.copy(from = was) }),
                     beans = rows.beans.with(if (current == null) rows.beans + updated else rows.beans.map { if (it.id == id) updated else it }),
                     roasters = rows.roasters.with(roasters),
                 )

@@ -84,6 +84,12 @@ class LibraryStore(private val context: Context, private val json: Json) {
         val library: BeanLibrary, val marker: JsonObject?, val epoch: Long, val pending: Boolean = false,
         val bagsId: String? = null, val readable: Boolean = true,
     )
+    /** The file as this app last read or wrote it: its history id, and its bags. */
+    internal class Saved(val bagsId: String?, val beans: List<Bean>)
+
+    @Volatile internal var saved: Saved? = null
+        private set
+
     private val epoch get() = epochs.computeIfAbsent(file.absolutePath) { AtomicLong() }
 
     /** Load ordinary data normally; a pending capture is always primary-only. */
@@ -95,9 +101,10 @@ class LibraryStore(private val context: Context, private val json: Json) {
         if (coffee.crema.history.recipeCapturePending(context.filesDir)) {
             val cut = strictCut(epoch.get(), epoch.get())
             Stores.record(file, WHAT, SafeLoad.Loaded(cut.library))
+            saved = Saved(cut.bagsId, cut.library.beans)
             return@inSaveOrder cut.snapshot().copy(pending = true)
         }
-        when (val outcome = loadStore(file, WHAT, open = false) { raw ->
+        val read = when (val outcome = loadStore(file, WHAT, open = false) { raw ->
             val obj = Json.parseToJsonElement(raw).jsonObject
             Snapshot(decode(raw), obj[MARKER]?.takeUnless { it == JsonNull }?.jsonObject, epoch.get(), bagsId = bagsIdOf(obj))
         }) {
@@ -105,6 +112,8 @@ class LibraryStore(private val context: Context, private val json: Json) {
             SafeLoad.Absent, is SafeLoad.Corrupt, is SafeLoad.Unavailable ->
                 Snapshot(BeanLibrary(), null, epoch.get(), readable = outcome !is SafeLoad.Unavailable)
         }
+        saved = Saved(read.bagsId, read.library.beans)
+        read
     }
 
     /** The library is in the UI state: a save can't carry defaults now. */
@@ -125,15 +134,19 @@ class LibraryStore(private val context: Context, private val json: Json) {
      * current marker is never fetched for a previously built snapshot. The
      * bags' weights are [held]'s, read as the save runs: an older snapshot
      * that lands late can't undo one ([savedOver]). */
-    internal suspend fun save(snapshot: Snapshot, held: () -> List<Bean>): Boolean = saveStore(file, WHAT, keepBackup = snapshot.marker == null) {
-        check(epoch.get() == snapshot.epoch) { "A newer recipe library cut owns this file" }
-        check(!coffee.crema.history.recipeCapturePending(context.filesDir)) { "Recipe capture is pending" }
-        val raw = readRecipePrimary(file)
-        val primary = raw?.let { Json.parseToJsonElement(it).jsonObject }
-        val actual = primary?.get(MARKER)?.takeUnless { it == JsonNull }?.jsonObject
-        check(actual == snapshot.marker) { "Recipe library marker changed" }
-        check(snapshot.marker == null || raw != null) { "Recipe library primary is missing" }
-        encodeLocal(snapshot.library.copy(beans = snapshot.library.beans.savedOver(held())), actual, snapshot.bagsId)
+    internal suspend fun save(snapshot: Snapshot, held: () -> List<Bean>): Boolean {
+        var beans = snapshot.library.beans
+        return saveStore(file, WHAT, keepBackup = snapshot.marker == null, saved = { saved = Saved(snapshot.bagsId, beans) }) {
+            check(epoch.get() == snapshot.epoch) { "A newer recipe library cut owns this file" }
+            check(!coffee.crema.history.recipeCapturePending(context.filesDir)) { "Recipe capture is pending" }
+            val raw = readRecipePrimary(file)
+            val primary = raw?.let { Json.parseToJsonElement(it).jsonObject }
+            val actual = primary?.get(MARKER)?.takeUnless { it == JsonNull }?.jsonObject
+            check(actual == snapshot.marker) { "Recipe library marker changed" }
+            check(snapshot.marker == null || raw != null) { "Recipe library primary is missing" }
+            beans = beans.savedOver(held())
+            encodeLocal(snapshot.library.copy(beans = beans), actual, snapshot.bagsId)
+        }
     }
 
     private fun bagsIdOf(stored: JsonObject?): String? = (stored?.get(BAGS_ID) as? JsonPrimitive)?.contentOrNull
@@ -150,6 +163,7 @@ class LibraryStore(private val context: Context, private val json: Json) {
     /** Delete the store file and every copy of it (Erase all data; final review 05 N-1). */
     suspend fun erase(): List<String> = inSaveOrder(file) {
         epoch.incrementAndGet()
+        saved = null
         listOfNotNull(
             journalFile.name.takeUnless { eraseStore(journalFile) },
             file.name.takeUnless { eraseStore(file) },
@@ -203,6 +217,7 @@ class LibraryStore(private val context: Context, private val json: Json) {
             SafeFile.write(file, encodeLocal(snapshot.library, marker, snapshot.bagsId), keepBackup = marker == null)
             library = snapshot.library
             bagsId = snapshot.bagsId
+            saved = Saved(bagsId, library.beans)
         }
     }
 

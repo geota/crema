@@ -318,6 +318,23 @@ class HistoryBagsTest {
         assertEquals(0, s.takesWaiting())
     }
 
+    @Test fun `a weight set first thing after history is opened again lands, over a shot that waited`() = runBlocking<Unit> {
+        val library = Library()
+        val s = open(library)
+        s.save(listOf(shot("s1")))
+        s.retry()
+        assertEquals(BagSet.SET, s.setBags(listOf(BagWeightSet("a", 90f, 250f))))
+        assertEquals(90f, library.bags["a"])
+        s.retry()
+        val was = BagWeightSet("a", 90f, 250f)
+        assertEquals(BagSet.SET, s.setBags(listOf(BagWeightSet("a", 90f, 500f, from = was))))
+        s.save(listOf(shot("s2")))
+        assertEquals(72f, library.bags["a"])
+        // Worked out before that shot: only the size was changed.
+        assertEquals(BagSet.SET, s.setBags(listOf(BagWeightSet("a", 90f, 340f, from = was.copy(bagSize = 500f)))))
+        assertEquals(72f, library.bags["a"])
+    }
+
     /** The upgrade copies the weights, receipts and id with the rows: what waits takes once, whether the
      * upgrade ends, dies anywhere (each kill point), or is refused and the old file stays. */
     @Test fun `a shot journaled before the row upgrade takes once after it, however that ends`() = runBlocking<Unit> {

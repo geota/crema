@@ -486,4 +486,132 @@ class BagDebitVmTest {
             fullStorage(false)
         }
     }
+
+    private fun MainViewModel.logFull(beanId: String) {
+        fullStorage(true)
+        addManualBrew(LibraryController.ManualBrewInput(
+            method = "espresso", completedAtMs = 1_700_000_000_000, beanId = beanId, doseG = 18f, waterG = null,
+            yieldG = 36f, grind = null, brewTempC = null, durationMs = 28_000, rating = null, notes = null, nextPlan = null,
+        ))
+        VmHarness.idleUntil("the shot in the journal") { VmHarness.library(this).historyUnsaved.isNotEmpty() }
+    }
+
+    private fun relaunch(vms: ViewModelStore = store): MainViewModel {
+        vms.clear()
+        VmHarness.idle()
+        return VmHarness.build(store).also { VmHarness.idle(); VmHarness.awaitStartupLoaded(it) }
+    }
+
+    @Test
+    fun `a size typed while a shot waits keeps what the shot took`() {
+        val vm = vmWith(listOf(bag("a", 100f, 250f)))
+        try {
+            vm.logFull("a")
+            val opened = VmHarness.ownState(vm).beans.single()
+            assertEquals(100f, opened.remaining)
+            vm.updateBean("a", "", null, opened) { it.copy(bagSize = 500f) }
+            fullStorage(false)
+            VmHarness.settleBags(vm)
+            assertEquals(82f to 500f, VmHarness.ownState(vm).beans.single().let { it.remaining to it.bagSize })
+        } finally {
+            fullStorage(false)
+        }
+    }
+
+    @Test
+    fun `storage that recovers lets a waiting shot take, without another edit`() {
+        val vm = vmWith(listOf(bag("a", 200f, 250f)))
+        try {
+            vm.logFull("a")
+            fullStorage(false)
+            VmHarness.library(vm).checkStorage()
+            VmHarness.idleUntil("the shot saved") { VmHarness.library(vm).historyUnsaved.isEmpty() }
+            assertEquals(182f, vm.remaining("a"))
+        } finally {
+            fullStorage(false)
+        }
+    }
+
+    /** The library can't be saved with history's id; history is opened again, and then the app is killed. */
+    @Test
+    fun `an id the library never saved doesn't pass for a saved one`() {
+        val inTheWay = File(VmHarness.app().filesDir, "${LibraryStore.FILE_NAME}.tmp")
+        runBlocking { LibraryStore(VmHarness.app(), coreJson).save(BeanLibrary(listOf(bag("a", 200f, 250f)), emptyList(), null)) }
+        File(inTheWay, "x").mkdirs()
+        try {
+            val vm = VmHarness.build(store).also { VmHarness.idle(); VmHarness.awaitStartupLoaded(it) }
+            vm.logBrew("a", 18f)
+            VmHarness.onMain("history opened again") { VmHarness.library(vm).historyStoreForTest.libraryRead() }
+            vm.startNewBean()
+            vm.updateBean(VmHarness.ownState(vm).draftBean!!.id, "") { it.copy(name = "Example bag two", remaining = 250f, bagSize = 250f) }
+            VmHarness.idle()
+            VmHarness.onMain("and again") { VmHarness.library(vm).historyStoreForTest.libraryRead() }
+            val second = VmHarness.ownState(vm).beans.single { it.id != "a" }
+            assertEquals(182f, vm.remaining("a"))
+            vm.logBrew(second.id, 18f)
+            assertEquals(second.remaining!! - 18f, vm.remaining(second.id), "a bag the file lacks is known too")
+            assertEquals(200f, libraryOnDisk().beans.single().remaining, "never saved")
+        } finally {
+            inTheWay.deleteRecursively()
+        }
+        assertEquals(182f, relaunch().remaining("a"))
+    }
+
+    private fun archiveOf(vm: MainViewModel) = File.createTempFile("beans", ".zip").apply {
+        deleteOnExit()
+        writeBytes(checkNotNull(VmHarness.onMain("the archive") { vm.beansArchiveBytes(coffee.crema.core.ArchiveFormat.CremaLibrary) }))
+    }
+
+    @Test
+    fun `a bag deleted and imported again has the file's weight after a kill`() {
+        val vm = vmWith(listOf(bag("a", 200f, 250f)))
+        val archive = archiveOf(vm)
+        vm.updateBean("a", "", null, VmHarness.ownState(vm).beans.single()) { it.copy(remaining = 20f) }
+        VmHarness.settleBags(vm)
+        vm.deleteBean("a")
+        VmHarness.idle()
+        vm.importBeanconquerorUri(android.net.Uri.fromFile(archive))
+        VmHarness.idleUntil("the import saved") { libraryOnDisk().beans.singleOrNull()?.remaining == 200f }
+        VmHarness.idle()
+        assertEquals(200f, relaunch().remaining("a"))
+    }
+
+    @Test
+    fun `a bag an import skips doesn't take its photo either`() {
+        val source = vmWith(listOf(bag("a", 90f, 250f).copy(name = "Example bag", updatedAt = 1_000, imageRef = coffee.crema.beans.BeanImageStore.refForBean("a"))))
+        coffee.crema.beans.BeanImageStore.put(VmHarness.app(), "a", byteArrayOf(-1, -40, -1, 1, 2, 3))
+        val archive = archiveOf(source)
+        store.clear()
+        VmHarness.idle()
+        coffee.crema.beans.BeanImageStore.delete(VmHarness.app(), "a")
+        val vm = vmWith(listOf(bag("a", 200f, 340f).copy(name = "Example bag", updatedAt = 1)))
+        try {
+            fullStorage(true)
+            vm.importBeanconquerorUri(android.net.Uri.fromFile(archive))
+            VmHarness.idleUntil("the import") { "Not updated: Example bag." in VmHarness.ownState(vm).status }
+            VmHarness.ownState(vm).beans.single().let { assertEquals(null to 1L, it.imageRef to it.updatedAt) }
+        } finally {
+            fullStorage(false)
+        }
+    }
+
+    @Test
+    fun `an import that replaces a bag while a shot waits brings what the file has`() {
+        val source = vmWith(listOf(bag("a", 100f, 500f).copy(name = "Example bag", updatedAt = 9_000_000_000_000)))
+        val archive = archiveOf(source)
+        store.clear()
+        VmHarness.idle()
+        val vm = vmWith(listOf(bag("a", 100f, 250f).copy(name = "Example bag", updatedAt = 1)))
+        try {
+            vm.logFull("a")
+            vm.importBeanconquerorUri(android.net.Uri.fromFile(archive))
+            fullStorage(false)
+            VmHarness.idleUntil("the import") { "updated 1 bean" in VmHarness.ownState(vm).status }
+            VmHarness.settleBags(vm)
+            // The file's grams are those the bag had here before the shot: the shot still counts.
+            assertEquals(82f to 500f, VmHarness.ownState(vm).beans.single().let { it.remaining to it.bagSize })
+        } finally {
+            fullStorage(false)
+        }
+    }
 }
