@@ -17,10 +17,10 @@ import { BackupDestination, PlanCode, RestoreMode, Verdict } from '#lib/core/cre
 import {
 	MACHINE_BUSY_LOCK,
 	RESTORE_LOCK,
-	TAB_ID,
 	resetTabSafetyForTest,
-	type RestoreMessage
+	restoringInThisTab
 } from './tab-safety';
+import { getHistorySource } from '#lib/history-source/source.js';
 import { decodeRows, planNow, prepareBackup, runRestore, type RestoreDeps } from './engine';
 import {
 	OLDER_PICK,
@@ -115,28 +115,18 @@ async function backupOf(beanIds: string[], shotIds: string[], bean: (id: string)
 	return prepareBackup(built.jsonl, 'test backup');
 }
 
-/** Every message this tab posts, with what the locks held at that moment. */
-function captureMessages(locks: FakeLocks, onPost?: (m: RestoreMessage) => void) {
-	const posts: { message: RestoreMessage; restoreHeld: boolean; marker: string | null }[] = [];
-	vi.stubGlobal(
-		'BroadcastChannel',
-		class {
-			postMessage(m: RestoreMessage) {
-				posts.push({
-					message: m,
-					restoreHeld: locks.held.some((l) => l.name === RESTORE_LOCK),
-					marker: readMarker()?.phase ?? null
-				});
-				onPost?.(m);
-			}
-			close() {}
-		}
-	);
-	return posts;
+/** Run `then` once the restore has the machine's go-ahead, before its first write. */
+function onStarted(then: () => void): void {
+	const history = getHistorySource();
+	const pause = history.pauseDeletes.bind(history);
+	vi.spyOn(history, 'pauseDeletes').mockImplementation(() => {
+		then();
+		return pause();
+	});
 }
 
 function deps(locks: FakeLocks | undefined, more: Partial<RestoreDeps> = {}): RestoreDeps {
-	return { singletons: webSingletons().sink, locks, machineWaitMs: 200, progressMs: 5, ...more };
+	return { singletons: webSingletons().sink, locks, machineWaitMs: 200, ...more };
 }
 
 const settle = (ms = 0) => new Promise((r) => setTimeout(r, ms));
@@ -146,88 +136,70 @@ beforeEach(() => {
 	resetTabSafetyForTest();
 });
 afterEach(() => {
+	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
 	vi.useRealTimers();
 });
 
-describe('the restoring tab and the others (PR7w rules)', () => {
-	it('holds crema-restore from before started until after done, and posts done after the last write', async () => {
+describe('a restore, a shot and another restore', () => {
+	it('holds crema-restore from before its first write until after the last', async () => {
 		const prepared = await backupOf(['b1'], ['s1']);
 		const locks = new FakeLocks();
-		const posts = captureMessages(locks);
-		const out = await runRestore(prepared, 'merge', {}, deps(locks));
-		expect(out.kind).toBe('done');
-		const types = posts.map((p) => p.message.type);
-		expect(types[0]).toBe('started');
-		expect(types.at(-1)).toBe('done');
-		expect(posts.every((p) => p.restoreHeld)).toBe(true);
-		// The last write, the marker's finishing phase, comes before `done`.
-		expect(posts.at(-1)?.marker).toBe('finishing');
+		const held: boolean[] = [];
+		const setItem = localStorage.setItem.bind(localStorage);
+		vi.spyOn(localStorage, 'setItem').mockImplementation((k, v) => {
+			held.push(locks.held.some((l) => l.name === RESTORE_LOCK));
+			setItem(k, v);
+		});
+		expect((await runRestore(prepared, 'merge', {}, deps(locks))).kind).toBe('done');
+		expect(held.length).toBeGreaterThan(1);
+		expect(held.every(Boolean)).toBe(true);
+		expect(readMarker()?.phase).toBe('finishing');
 		expect(locks.held).toEqual([]);
 	});
 
-	it('tags every message with this tab', async () => {
+	it('sync waits for it, and goes on after one that stopped part-way', async () => {
 		const prepared = await backupOf(['b1'], ['s1']);
-		const locks = new FakeLocks();
-		const posts = captureMessages(locks);
-		await runRestore(prepared, 'merge', {}, deps(locks));
-		expect(posts.length).toBeGreaterThan(1);
-		expect(posts.every((p) => p.message.from === TAB_ID)).toBe(true);
-	});
-
-	it('posts done from a finally when a step fails', async () => {
-		const prepared = await backupOf(['b1'], ['s1']);
-		const locks = new FakeLocks();
-		const posts = captureMessages(locks);
-		const out = await runRestore(prepared, 'merge', {}, deps(locks, { failAt: 'beans' }));
+		let during = false;
+		onStarted(() => { during = restoringInThisTab(); });
+		const out = await runRestore(prepared, 'merge', {}, deps(new FakeLocks(), { failAt: 'beans' }));
 		expect(out).toMatchObject({ kind: 'stopped', at: 'beans', landed: ['marker', 'tombstones', 'photos', 'recipes'] });
-		expect(posts.at(-1)?.message.type).toBe('done');
+		expect(during).toBe(true);
+		expect(restoringInThisTab()).toBe(false);
 		expect(readMarker()?.phase).toBe('applying');
 	});
 
-	it('sends progress inside a long step: step 8 waiting on a shot', async () => {
+	it('step 8 waits for a shot that started meanwhile', async () => {
 		const prepared = await backupOf(['b1'], ['s1']);
 		const locks = new FakeLocks();
-		let shotOver: (() => void) | null = null;
-		// Step 8 queues for the machine: only the posts made while it waits count.
-		const waiting = async () => (await locks.query()).pending.some((l) => l.name === MACHINE_BUSY_LOCK);
-		let during = 0;
-		let enough!: () => void;
-		const threePosts = new Promise<void>((r) => (enough = r));
-		const posts = captureMessages(locks, (m) => {
-			// A shot starts in another tab just as the restore begins.
-			if (m.type === 'started') void locks.hold(MACHINE_BUSY_LOCK, 'shared').then((r) => (shotOver = r));
-			if (m.type === 'progress') void waiting().then((w) => w && ++during === 3 && enough());
-		});
-		const running = runRestore(prepared, 'merge', {}, deps(locks, { machineWaitMs: 5_000 }));
-		// The posts themselves, not a time they should fit in: a busy machine is slower (#1015).
-		await threePosts;
-		expect(posts.some((p) => p.message.type === 'done')).toBe(false);
-		shotOver!();
-		await running;
-		expect(posts.at(-1)?.message.type).toBe('done');
+		let shotOver!: () => void;
+		onStarted(() => void locks.hold(MACHINE_BUSY_LOCK, 'shared').then((r) => (shotOver = r)));
+		let ended = false;
+		const running = runRestore(prepared, 'merge', {}, deps(locks, { machineWaitMs: 5_000 })).finally(() => (ended = true));
+		await expect.poll(async () => (await locks.query()).pending.some((l) => l.name === MACHINE_BUSY_LOCK)).toBe(true);
+		await settle(20);
+		expect(ended).toBe(false);
+		shotOver();
+		expect(await running).toMatchObject({ kind: 'done', singletonsSkipped: false });
 	});
 
-	it('another tab restoring: nothing runs', async () => {
+	it('a restore already running: nothing runs', async () => {
 		const prepared = await backupOf(['b1'], ['s1']);
 		const locks = new FakeLocks();
 		const release = await locks.hold(RESTORE_LOCK);
-		const posts = captureMessages(locks);
 		expect((await runRestore(prepared, 'merge', {}, deps(locks))).kind).toBe('busy');
-		expect(posts).toEqual([]);
+		expect(readMarker()).toBeNull();
 		expect(getBeanStore().beans).toEqual([]);
 		release();
 	});
 
-	it('a shot or flash in any tab refuses at step 0, before started', async () => {
+	it('a shot or flash refuses at step 0, before any write', async () => {
 		const prepared = await backupOf(['b1'], ['s1']);
 		const locks = new FakeLocks();
 		const release = await locks.hold(MACHINE_BUSY_LOCK, 'shared');
-		const posts = captureMessages(locks);
 		const out = await runRestore(prepared, 'merge', {}, deps(locks));
 		expect(out.kind).toBe('refused');
 		if (out.kind === 'refused') expect(out.plan.refusals[0].code).toBe(PlanCode.MachineBusy);
-		expect(posts).toEqual([]);
 		expect(getBeanStore().beans).toEqual([]);
 		expect(readMarker()).toBeNull();
 		release();
@@ -239,10 +211,9 @@ describe('the restoring tab and the others (PR7w rules)', () => {
 		// A shot that took the lock after the plan's look at it.
 		locks.query = async () => ({ held: [], pending: [] });
 		const release = await locks.hold(MACHINE_BUSY_LOCK, 'shared');
-		const posts = captureMessages(locks);
 		const out = await runRestore(prepared, 'merge', {}, deps(locks));
 		expect(out.kind).toBe('refused');
-		expect(posts).toEqual([]);
+		expect(readMarker()).toBeNull();
 		expect(getBeanStore().beans).toEqual([]);
 		release();
 	});
@@ -250,9 +221,7 @@ describe('the restoring tab and the others (PR7w rules)', () => {
 	it('a shot that outlasts step 8 skips settings and says so', async () => {
 		const prepared = await backupOf(['b1'], ['s1']);
 		const locks = new FakeLocks();
-		captureMessages(locks, (m) => {
-			if (m.type === 'started') void locks.hold(MACHINE_BUSY_LOCK, 'shared');
-		});
+		onStarted(() => void locks.hold(MACHINE_BUSY_LOCK, 'shared'));
 		const expected = await planNow(prepared, 'wipe', false, new FakeLocks());
 		const out = await runRestore(prepared, 'wipe', { expected }, deps(locks, { machineWaitMs: 30 }));
 		expect(out).toMatchObject({ kind: 'done', singletonsSkipped: true, settingsApplied: false });
@@ -262,7 +231,6 @@ describe('the restoring tab and the others (PR7w rules)', () => {
 
 	it('without Web Locks a restore still runs, one at a time', async () => {
 		const prepared = await backupOf(['b1'], ['s1']);
-		captureMessages(new FakeLocks());
 		const first = runRestore(prepared, 'merge', {}, deps(undefined));
 		const second = await runRestore(prepared, 'merge', {}, deps(undefined));
 		expect(second.kind).toBe('busy');
@@ -274,7 +242,6 @@ describe('the plan, written per store', () => {
 	it('Merge adds what is missing and keeps every local row as it is', async () => {
 		const prepared = await backupOf(['b1', 'b2'], ['s1']);
 		getBeanStore().bulkAdd([{ ...blankBean('b1'), name: 'Mine' }, { ...blankBean('b9'), name: 'Only here' }], []);
-		captureMessages(new FakeLocks());
 		const out = await runRestore(prepared, 'merge', {}, deps(new FakeLocks()));
 		expect(out.kind).toBe('done');
 		const beans = getBeanStore();
@@ -286,7 +253,6 @@ describe('the plan, written per store', () => {
 	it('Replace removes by name and leaves the deletes to the marker', async () => {
 		const prepared = await backupOf(['b1'], ['s1']);
 		getHistoryStore().insertPulled(shot('s7'));
-		captureMessages(new FakeLocks());
 		const plan = await planNow(prepared, 'wipe', false, new FakeLocks());
 		expect(plan.verdict).toBe(Verdict.Confirm);
 		expect(plan.shots.remove).toEqual(['s7']);
@@ -306,7 +272,6 @@ describe('the plan, written per store', () => {
 		const prepared = await prepareBackup(built.jsonl, 'test backup');
 		getBeanStore().bulkAdd([{ ...blankBean('b3'), name: 'Gone here', visualizerId: 'v3' }], []);
 		getBeanStore().deleteBean('b3');
-		captureMessages(new FakeLocks());
 		const plan = await planNow(prepared, 'wipe', false, new FakeLocks());
 		expect(plan.beans.remove).toEqual([]);
 		expect(confirmText(plan).message).toContain('Sets up 1 bag.');
@@ -330,7 +295,6 @@ describe('the plan, written per store', () => {
 		const prepared = await prepareBackup(built.jsonl, 'test backup');
 		getBeanStore().bulkAdd([], [{ ...blankRoaster('Gone here'), id: 'roaster:3', visualizerId: 'v3' }]);
 		getBeanStore().deleteRoaster('roaster:3', { localOnly: true });
-		captureMessages(new FakeLocks());
 		const merge = await planNow(prepared, 'merge', false, new FakeLocks());
 		expect(merge.roasterCounts?.add).toBe(1);
 		expect(confirmText(merge).message).toContain('1 roaster');
@@ -347,7 +311,6 @@ describe('the plan, written per store', () => {
 	it('a shot from elsewhere on a bean already here pays nothing from this bag', async () => {
 		const prepared = await backupOf(['b1', 'b2'], ['s1', 's2'], (id) => (id === 's1' ? 'b1' : 'b2'));
 		getBeanStore().bulkAdd([{ ...blankBean('b1'), name: 'Mine' }], []);
-		captureMessages(new FakeLocks());
 		await runRestore(prepared, 'merge', {}, deps(new FakeLocks()));
 		expect(getHistoryStore().get('s1')?.bagDebit).toBe(0);
 		expect(getHistoryStore().get('s2')?.bagDebit).toBe(18);
@@ -356,7 +319,6 @@ describe('the plan, written per store', () => {
 	it('Merge fills a curve this device lost, and nothing else of the row', async () => {
 		const prepared = await backupOf(['b1'], ['s1']);
 		getHistoryStore().insertPulled(shot('s1', { record: { duration: 0, samples: [] }, metadata: { ...metadata, dose: 20 } }));
-		captureMessages(new FakeLocks());
 		const plan = await planNow(prepared, 'merge', false, new FakeLocks());
 		expect(plan.shots.fill).toEqual(['s1']);
 		await runRestore(prepared, 'merge', { expected: plan }, deps(new FakeLocks()));
@@ -371,7 +333,6 @@ describe('the plan, written per store', () => {
 		getHistoryStore().insertPulled(shot('s1', { visualizerId: 'v1' } as never));
 		getHistoryStore().delete('s1', { deleteRemote: true });
 		enqueueEntry({ entity: 'shot', id: 's1', op: 'delete', visualizerId: 'v1' });
-		captureMessages(new FakeLocks());
 		const kept = await planNow(prepared, 'merge', false, new FakeLocks());
 		expect(kept.shots.deletedHere).toEqual(['s1']);
 		expect(confirmText(kept).message).toContain('deleted here and stays deleted');
@@ -393,7 +354,6 @@ describe('the plan, written per store', () => {
 		getHistoryStore().delete('s1000');
 		expect(getHistoryStore().get('s1000')).toBeUndefined();
 		expect(deletedShots()).toHaveLength(1);
-		captureMessages(new FakeLocks());
 		const plan = await planNow(prepared, 'merge', false, new FakeLocks());
 		expect(plan.shots.deletedLeftOut).toEqual(['s1000']);
 		expect(plan.shots.add).toEqual(['s3000']);
@@ -445,7 +405,6 @@ describe('the plan, written per store', () => {
 
 	it('a device that changed while the report was open runs nothing and shows the new numbers', async () => {
 		const prepared = await backupOf(['b1'], ['s1']);
-		captureMessages(new FakeLocks());
 		const seen = await planNow(prepared, 'merge', false, new FakeLocks());
 		getBeanStore().bulkAdd([{ ...blankBean('b1'), name: 'Added meanwhile' }], []);
 		const out = await runRestore(prepared, 'merge', { expected: seen }, deps(new FakeLocks()));
@@ -487,7 +446,6 @@ describe('the #363 review', () => {
 	async function stubDuringStep7(mode: 'merge' | 'wipe') {
 		const prepared = await backupOf(['b1'], ['shot:remote:9']);
 		const history = getHistoryStore();
-		captureMessages(new FakeLocks());
 		const plan = await planNow(prepared, mode, false, new FakeLocks());
 		expect(plan.shots.add).toEqual(['shot:remote:9']);
 		const written: string[][] = [];
@@ -535,7 +493,6 @@ describe('the #363 review', () => {
 		const prepared = await backupOf(['b1'], ['s1']);
 		const history = getHistoryStore();
 		history.insertPulled(shot('s2'));
-		captureMessages(new FakeLocks());
 		const plan = await planNow(prepared, 'merge', false, new FakeLocks());
 		const out = await runRestore(
 			prepared,
@@ -561,7 +518,6 @@ describe('the #363 review', () => {
 	it('a plan that needs a yes does nothing without one', async () => {
 		const prepared = await backupOf(['b1'], ['s1']);
 		getBeanStore().bulkAdd([{ ...blankBean('b9'), name: 'Only here' }], []);
-		captureMessages(new FakeLocks());
 		const out = await runRestore(prepared, 'wipe', {}, deps(new FakeLocks()));
 		expect(out.kind).toBe('unconfirmed');
 		expect(getBeanStore().getBean('b9')).not.toBeNull();
@@ -595,7 +551,6 @@ describe('the #363 review', () => {
 			if (key === MARKER_KEY && value.includes('"finishing"')) throw new DOMException('full', 'QuotaExceededError');
 			return real.call(this, key, value);
 		});
-		captureMessages(new FakeLocks());
 		try {
 			const out = await runRestore(prepared, 'merge', {}, deps(new FakeLocks()));
 			expect(out).toMatchObject({ kind: 'done', markerDropped: true });
@@ -633,8 +588,7 @@ describe('the #363 review', () => {
 			plan: (revive) => planNow(prepared, 'merge', revive, new FakeLocks()),
 			run: (revive, expected) => {
 				runs.push(revive);
-				captureMessages(new FakeLocks());
-				return runRestore(prepared, 'merge', { reviveDeleted: revive, expected }, deps(new FakeLocks()));
+						return runRestore(prepared, 'merge', { reviveDeleted: revive, expected }, deps(new FakeLocks()));
 			},
 			confirm: async (o) => {
 				seen.push({
@@ -843,8 +797,7 @@ describe('the confirm gate comes from the plan (#608)', () => {
 			plan: (revive) => planNow(prepared, 'wipe', revive, new FakeLocks()),
 			run: (revive, expected) => {
 				runs.push(revive);
-				captureMessages(new FakeLocks());
-				return runRestore(prepared, 'wipe', { reviveDeleted: revive, expected }, deps(new FakeLocks()));
+						return runRestore(prepared, 'wipe', { reviveDeleted: revive, expected }, deps(new FakeLocks()));
 			},
 			confirm: async (c) => {
 				shown.push({
@@ -942,8 +895,7 @@ describe('the confirm gate comes from the plan (#608)', () => {
 		const { outcome } = await restoreFlow('merge', {
 			plan: (revive) => planNow(prepared, 'merge', revive, new FakeLocks()),
 			run: (revive, expected) => {
-				captureMessages(new FakeLocks());
-				return runRestore(prepared, 'merge', { reviveDeleted: revive, expected }, deps(new FakeLocks()));
+						return runRestore(prepared, 'merge', { reviveDeleted: revive, expected }, deps(new FakeLocks()));
 			},
 			confirm: async () => {
 				asked.push('confirm');
@@ -978,7 +930,6 @@ describe('the confirm gate comes from the plan (#608)', () => {
 describe('added beans, only for the same backup (DECISIONS §7)', () => {
 	it('an interrupted restore A carries to A again, from a file or Drive, and not to backup B', async () => {
 		const a = await backupOf(['n1'], ['s1'], () => 'n1');
-		captureMessages(new FakeLocks());
 		const clean = await planNow(a, 'merge', false, new FakeLocks());
 		expect(clean.beans.add).toEqual(['n1']);
 		const stopped = await runRestore(a, 'merge', { expected: clean }, deps(new FakeLocks(), { failAt: 'profiles' }));
@@ -1022,7 +973,6 @@ describe('added beans, only for the same backup (DECISIONS §7)', () => {
 
 	it('a restore of A from a file, cut off, then run again from Drive, keeps its debits', async () => {
 		const a = await backupOf(['n1'], ['s1'], () => 'n1');
-		captureMessages(new FakeLocks());
 		const fromFile = prepareBackup(a.jsonl, 'crema-backup.crema.zip');
 		const first = await planNow(fromFile, 'merge', false, new FakeLocks());
 		await runRestore(fromFile, 'merge', { expected: first }, deps(new FakeLocks(), { failAt: 'profiles' }));
@@ -1049,8 +999,7 @@ describe('a damaged first line or a BOM (REVIEW-378)', () => {
 			expect(replace.verdict).toBe(Verdict.Refused);
 			const merge = await planNow(prepared, 'merge', false, new FakeLocks());
 			expect(merge.verdict).toBe(Verdict.Confirm);
-			captureMessages(new FakeLocks());
-			const out = await runRestore(prepared, 'merge', { expected: merge }, deps(new FakeLocks()));
+				const out = await runRestore(prepared, 'merge', { expected: merge }, deps(new FakeLocks()));
 			expect(out.kind).toBe('done');
 			expect(getBeanStore().getBean('b1')).not.toBeNull();
 			expect(getHistoryStore().get('s1')).toBeDefined();

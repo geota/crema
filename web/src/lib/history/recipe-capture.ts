@@ -13,7 +13,6 @@ import {
 import type { BagMoves } from '#lib/history-db/protocol.js';
 import type { DebitNow } from './model.js';
 import { HistoryBags, isBagsNotReady, waitingDebits } from './history-bags.js';
-import { restoreFrozen } from '#lib/restore/tab-safety.js';
 
 type At = RunNow;
 export type RecipeCore = Pick<CremaBridge, 'recipe_attributed_active' | 'recipe_pending_kind' | 'recipe_pending_capture' | 'recipe_pending_head_id' | 'recipe_run_view_json' |
@@ -111,7 +110,7 @@ const message = (e: unknown): string => (e instanceof Error ? e.message : String
  */
 export class RecipeCaptureCoordinator {
 	/** Each completion's facts and what shows it, kept for its own native identity alone. */
-	#completions = new Map<number, { facts: RecipeCompletion; present: RecipePresenter; frozen: (shot: Record<string, unknown>) => void }>();
+	#completions = new Map<number, { facts: RecipeCompletion; present: RecipePresenter }>();
 	/** What shows a commit numbered at once, by its entry's id. */
 	#commits = new Map<string, RecipePresenter>();
 	/** A commit numbered at once that the inbox doesn't hold yet. */
@@ -268,10 +267,9 @@ export class RecipeCaptureCoordinator {
 		return id;
 	}
 
-	/** A finished shot: `present` shows it once written, `frozen` keeps it as
-	 * a plain one if a restore in another tab has frozen this one. */
-	completed(facts: RecipeCompletion, present: RecipePresenter, frozen: (shot: Record<string, unknown>) => void): void {
-		this.#completions.set(facts.capture, { facts, present, frozen });
+	/** A finished shot: `present` shows it once written. */
+	completed(facts: RecipeCompletion, present: RecipePresenter): void {
+		this.#completions.set(facts.capture, { facts, present });
 	}
 
 	// ── Intake ─────────────────────────────────────────────────────────────
@@ -324,14 +322,6 @@ export class RecipeCaptureCoordinator {
 			if (shot === undefined) break;
 			const entry = this.core.recipe_head_entry_json(capture ?? undefined, shot ? JSON.stringify(shot.facts.ctx) : undefined);
 			if (entry === 'null') break; // not sealed yet
-			if (shot && restoreFrozen()) {
-				// Its history is being replaced: kept for after the reload, as any shot.
-				const row = plainShot(entry);
-				this.core.recipe_ack_entry_json(entry);
-				this.#completions.delete(capture!);
-				shot.frozen(row);
-				continue;
-			}
 			const head = { core: entry, fallbackDoseG: shot?.facts.fallbackDoseG ?? null, content: shot?.facts.content ?? null };
 			// An unowned shot's checkpoint is stored with it in one write and
 			// released with it: a kill keeps both or neither (#1047 R4).

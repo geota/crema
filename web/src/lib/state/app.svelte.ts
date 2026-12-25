@@ -1434,8 +1434,7 @@ export class CremaApp {
 		}
 		recipe.completed(
 			{ ctx: captureContext(active), capture, content: event.content, fallbackDoseG: active?.dose ?? null },
-			recipeShotPresenter(event, context, recipe, (out) => this.applyCoreOutput(out), active, (work) => this.#queueRecipe(work)),
-			(captured) => commitShotCompletion(event, context, { active, captured })
+			recipeShotPresenter(event, context, recipe, (out) => this.applyCoreOutput(out), active, (work) => this.#queueRecipe(work))
 		);
 	}
 
