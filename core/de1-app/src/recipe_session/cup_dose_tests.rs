@@ -426,6 +426,19 @@ fn ready_dose(core: &CremaCore, doc: &RecipeDoc) -> (f32, CupDoseFrom) {
     (b.dose_g, b.dose_from)
 }
 
+/// The pick is the user's, not the DE1 link's: a Disconnect or another DE1
+/// resets the core, and the shells don't pick again.
+#[test]
+fn a_disconnect_keeps_the_picked_brew() {
+    let d = big("recipe:two", 32.0);
+    let mut core = on_dose_scale();
+    pick(&mut core, Some(&d), 10);
+    let _ = core.reset();
+    hold(&mut core, 31.0, 100);
+    assert_eq!(ready_dose(&core, &d), (31.0, CupDoseFrom::Scale));
+    assert_eq!(shot_values(&core), OWN);
+}
+
 #[test]
 fn a_big_brews_beans_reach_only_the_brew() {
     let d = big("recipe:two", 32.0);

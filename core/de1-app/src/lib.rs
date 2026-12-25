@@ -4754,6 +4754,9 @@ impl CremaCore {
         // Cup, guided run, selections, preferences and learned SAW data are
         // carried as one user session, with no link state in it.
         let user_session = std::mem::take(&mut self.user_session);
+        // Brew's pick is the user's, and the shells send it only when it
+        // changes (#1216).
+        let picked_brew = self.picked_brew.take();
         // The clock is the shells' monotonic time: a rebuilt core that went
         // back to zero stamped a request made before its next input from 0,
         // so the request's hold of machine writes had lapsed by then (#1090).
@@ -4761,6 +4764,7 @@ impl CremaCore {
         *self = CremaCore::new();
         self.clock = clock;
         self.user_session = user_session;
+        self.picked_brew = picked_brew;
         self.pending_shot = pending_shot;
         self.pending_recipe_handoffs = pending_recipe_handoffs;
         self.recipe_capture_seq = recipe_capture_seq;

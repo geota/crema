@@ -126,6 +126,30 @@ describe('CremaApp dose scale', () => {
 		expect(picked.slice(2)).toEqual([null]);
 	});
 
+	it("a core that reset after an internal error gets Brew's recipe again (#1216)", async () => {
+		const { getRecipeStore } = await import('#lib/brew/recipes.svelte.js');
+		const { getBrewSelectionStore } = await import('#lib/brew/selection.svelte.js');
+		const picked: (string | null)[] = [];
+		let resets = 0;
+		const { internals } = await makeApp({
+			panicRecoveries: () => resets,
+			setPickedRecipe: async (doc: string | null) => {
+				picked.push(doc);
+				return { events: [], commands: [] };
+			}
+		});
+		const recipe = getRecipeStore().builtins[0];
+		getBrewSelectionStore().pickRecipe(recipe.id);
+		flushSync();
+		const before = picked.length;
+		resets = 1;
+		internals.applyCoreOutput({ events: [], commands: [] });
+		expect(picked).toHaveLength(before + 1);
+		expect(JSON.parse(picked.at(-1)!)).toMatchObject({ id: recipe.id });
+		getBrewSelectionStore().clearRecipe();
+		flushSync();
+	});
+
 	it('dose readings and the follow fold into the dose scale view', async () => {
 		const { app, internals } = await makeApp();
 		internals.applyCoreOutput({
