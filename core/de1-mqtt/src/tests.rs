@@ -1295,3 +1295,30 @@ fn commands_go_off_when_crema_stops_signing_in() {
     assert_eq!(carry(false, false), r#"{"password":true,"commands":true}"#);
     assert_eq!(carry(false, true), r#"{"password":true,"commands":true}"#);
 }
+
+/// #1351: only a device without the DE1 whose session was taken over stays
+/// off the broker. Any other drop comes back on the usual back-off, so nothing
+/// changes for a lone device.
+#[test]
+fn a_session_taken_over_comes_back_only_with_the_de1() {
+    for attempt in [0, 3, u32::MAX] {
+        let retry = Some(mqtt_retry_delay_s(attempt));
+        assert_eq!(mqtt_after_drop(Some(0x8E), false, attempt), None);
+        assert_eq!(mqtt_after_drop(Some(0x8E), true, attempt), retry);
+        // No reason (the link just dropped), the broker shutting down, a
+        // keep-alive timeout, the server moved.
+        for reason in [None, Some(0x8B), Some(0x8D), Some(0x9D)] {
+            for has_de1 in [false, true] {
+                assert_eq!(mqtt_after_drop(reason, has_de1, attempt), retry);
+            }
+        }
+    }
+}
+
+#[test]
+fn every_crema_has_one_client_id_per_de1() {
+    assert_eq!(mqtt_client_id("1234").unwrap(), "crema-1234");
+    for bad in ["", "a/b", "a#", "+"] {
+        assert!(mqtt_client_id(bad).is_err(), "{bad}");
+    }
+}
