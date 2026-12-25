@@ -477,9 +477,6 @@ class MainViewModel @JvmOverloads constructor(
                     descaleDue = st.maintenanceReadout?.let { !it.descaleOk },
                     filterDue = st.maintenanceReadout?.let { !it.filterOk },
                     machineError = st.machineError,
-                    // The `shot` topic needs the shot's completion, which
-                    // LibraryController owns (X66 rewrite): later.
-                    completedShot = null,
                     elapsedS = live.shotElapsedMs / 1000f,
                     pressure = live.pressure,
                     flow = live.flow,
@@ -791,8 +788,10 @@ class MainViewModel @JvmOverloads constructor(
         updateUi = { transform -> _ui.update(transform) },
         editRows = { rows, rest -> _ui.edit(rows, rest) },
         notify = { notifyUser(it) },
+        tellRemotes = { proxy.broadcastEvent(it) },
         appendLog = { appendLog(it) },
         fireWebhook = { type, payload -> webhooks.fire(type, payload) },
+        mqttShot = { mqtt.noteShot(it) },
         applyGrinderSettings = { target -> grinderController.applyBagSettings(target) },
         grinderSettingsFor = { id -> grinderController.liveSettingsFor(id) },
         currentPrefs = { currentPrefs() },

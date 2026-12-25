@@ -8615,15 +8615,21 @@ data class MqttCompletedShot (
 	/// `ShotCompleted`'s facts: only a shot whose webhook fires publishes,
 	/// so never a replay or a remote's copy.
 	val effects: ShotEffectsInput,
-	/// ISO-8601 UTC.
-	val endedAt: String,
+	/// When it finished, Unix epoch ms.
+	val completedAtMs: Long,
+	/// The recorded shot's own profile and bag, never the ones active now.
 	val profile: String? = null,
 	val bean: String? = null,
 	val doseG: Float? = null,
+	/// The weighed yield; an estimate isn't one.
 	val yieldG: Float? = null,
 	val durationS: Float? = null,
-	val ratio: Float? = null,
-	val stopReason: String? = null
+	/// The stored shot's `stop_reason`, as it is stored (`Weight`, …).
+	val stopReason: String? = null,
+	/// The stored shot's `stop_estimated`.
+	val stopEstimated: Boolean,
+	/// The stored shot's `stop_by_scale_button`.
+	val stopByScaleButton: Boolean
 )
 
 /// One live sample, for `…/live`.
@@ -8676,7 +8682,9 @@ data class MqttInputs (
 	val filterDue: Boolean? = null,
 	/// The machine error showing now, if any.
 	val machineError: String? = null,
-	/// The shot that just completed, until the shell drops it.
+	/// The shot that just completed. The shell passes it once, while the
+	/// broker link it finished on is up: one that ended while the broker
+	/// was away is dropped, never sent late.
 	val completedShot: MqttCompletedShot? = null,
 	/// The newest live sample, while something pours.
 	val live: MqttLiveSample? = null

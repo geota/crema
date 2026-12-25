@@ -5,7 +5,7 @@
  * restarts under the new DE1's id.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MachineState, MmrRegister } from '#lib/core/crema-core.js';
+import { MachineState, MmrRegister, ShotDisposition } from '#lib/core/crema-core.js';
 import { INITIAL_SNAPSHOT, type UiSnapshot } from '#lib/state/ui-state.svelte.js';
 import type { CremaApp } from '#lib/state/index.js';
 import type { MqttClientLike, MqttConnectOptions } from './link.svelte.ts';
@@ -13,6 +13,16 @@ import { MqttRuntime } from './runtime.svelte.ts';
 import { DEFAULT_MQTT_SETTINGS, DEFAULT_PUBLISH, type MqttSettingsStore } from './settings.svelte.ts';
 import { createPasswordVault, type PasswordVault } from './credentials.ts';
 import type { MqttCompletedShot } from '#lib/core/crema-core.js';
+
+/** A shot this tab recorded, finished at `completedAtMs`. */
+const finished = (id: string, completedAtMs = Date.now()): MqttCompletedShot => ({
+	id,
+	effects: { disposition: ShotDisposition.Record, recordedHere: true, replay: false },
+	completedAtMs,
+	yieldG: 36,
+	stopEstimated: false,
+	stopByScaleButton: false
+});
 
 /** The settings store, as one tab sees it: `set` is a change from any tab. */
 class FakeSettings {
@@ -265,7 +275,7 @@ describe('MqttRuntime', () => {
 
 	it("never sends one broker's shot to the next (#1295 review)", async () => {
 		const c = await linked(1);
-		runtime.noteShot({ id: 'first-broker-shot', effects: { disposition: 'Record', recordedHere: true, replay: false }, endedAt: '2026-12-21T07:00:00Z', yieldG: 36 } as unknown as MqttCompletedShot);
+		runtime.noteShot(finished('first-broker-shot'));
 		await vi.advanceTimersByTimeAsync(1500);
 		expect(c.published.some((p) => p.payload.includes('first-broker-shot'))).toBe(true);
 		// Another broker, same DE1.
@@ -274,22 +284,20 @@ describe('MqttRuntime', () => {
 		const next = await linked(2);
 		await vi.advanceTimersByTimeAsync(1500);
 		expect(next.published.some((p) => p.payload.includes('first-broker-shot'))).toBe(false);
-		expect(next.published.some((p) => p.payload.includes('2026-12-21T07:00:00Z'))).toBe(false);
+		expect(next.lastState('1234')).toMatchObject({ last_shot: null });
 	});
 
 	it('publishes only a shot that finished while connected, for the bound DE1 (#1295 review)', async () => {
-		const shot = (id: string): MqttCompletedShot =>
-			({ id, effects: { disposition: 'Record', recordedHere: true, replay: false }, endedAt: '2026-12-21T07:00:00Z', yieldG: 36 }) as unknown as MqttCompletedShot;
 		// Off: a shot made now is never announced later.
 		settings.set({ enabled: false });
 		await vi.advanceTimersByTimeAsync(0);
-		runtime.noteShot(shot('off-shot'));
+		runtime.noteShot(finished('off-shot'));
 		settings.set({ enabled: true });
 		const c = await linked(2);
 		await vi.advanceTimersByTimeAsync(1500);
 		expect(c.published.some((p) => p.payload.includes('off-shot'))).toBe(false);
 		// Connected and bound: announced.
-		runtime.noteShot(shot('live-shot'));
+		runtime.noteShot(finished('live-shot'));
 		await vi.advanceTimersByTimeAsync(1500);
 		expect(c.published.some((p) => p.payload.includes('live-shot'))).toBe(true);
 		// Another DE1: the cache goes with the old one.
@@ -298,6 +306,26 @@ describe('MqttRuntime', () => {
 		const next = await linked(3);
 		await vi.advanceTimersByTimeAsync(1500);
 		expect(next.published.some((p) => p.payload.includes('live-shot'))).toBe(false);
+	});
+
+	it('publishes a shot now or never: one that ended while the broker was away is dropped (#827)', async () => {
+		const shots = () => clients.flatMap((c) => c.published.filter((p) => p.topic.endsWith('/shot')).map((p) => (JSON.parse(p.payload) as { id: string }).id));
+		const c = await linked(1);
+		const first = Date.now();
+		runtime.noteShot(finished('connected'));
+		// At once, and once.
+		expect(shots()).toEqual(['connected']);
+		await vi.advanceTimersByTimeAsync(3000);
+		c.emit('close');
+		const away = Date.now();
+		runtime.noteShot(finished('broker-away'));
+		await vi.advanceTimersByTimeAsync(5000);
+		await linked(2);
+		// Heard of only once the broker is back, as a recipe's shot can be.
+		runtime.noteShot(finished('ended-while-away', away));
+		await vi.advanceTimersByTimeAsync(3000);
+		expect(shots()).toEqual(['connected']);
+		expect(clients.at(-1)!.lastState('1234')).toMatchObject({ last_shot: { ended_at: new Date(first).toISOString() } });
 	});
 
 	it('keeps the last id for availability while no DE1 is connected', async () => {

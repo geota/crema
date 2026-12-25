@@ -227,6 +227,9 @@ pub struct RecipeCapturePlain {
     pub parts: Vec<RecipePlainPart>,
     /// What was left out and why, for the app's log.
     pub left_out: Vec<String>,
+    /// One of its new shots could not be kept: it is not in history.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub shot_lost: bool,
 }
 
 /// One new shot and its bag debit.

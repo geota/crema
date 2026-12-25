@@ -31,6 +31,7 @@ import {
 } from '#lib/wasm/de1_wasm.js';
 import { mqttLink, retryDelayS } from './link-constants.ts';
 import type {
+	MqttCompletedShot,
 	MqttCommand,
 	MqttInbound,
 	MqttInputs,
@@ -237,6 +238,20 @@ export class MqttLink {
 		await new Promise<void>((resolve) => client.end(false, {}, resolve));
 	}
 
+	/** The broker session up now was up when a shot finished. */
+	upSince(completedAtMs: number): boolean {
+		return this.#connected && completedAtMs >= this.#connectedAt;
+	}
+
+	/**
+	 * Publish a shot that just finished, now or never: one that finished
+	 * while the broker was away is dropped, also when it is heard of only
+	 * once the broker is back.
+	 */
+	publishShot(shot: MqttCompletedShot): void {
+		if (this.#client && this.#config && this.upSince(shot.completedAtMs)) this.#publishDiff(this.#client, this.#config, shot);
+	}
+
 	/** Drop the client and the timers without a word to the broker. */
 	#close(): void {
 		this.#generation++;
@@ -380,7 +395,7 @@ export class MqttLink {
 		return set.filter((p) => p.payload.length > 0).length;
 	}
 
-	#publishDiff(client: MqttClientLike, config: MqttLinkConfig): void {
+	#publishDiff(client: MqttClientLike, config: MqttLinkConfig, completedShot?: MqttCompletedShot): void {
 		try {
 			if (config.settings.discovery) {
 				const key = JSON.stringify({
@@ -399,7 +414,7 @@ export class MqttLink {
 				settings: config.settings,
 				machineId: config.machineId,
 				memory: this.#memory,
-				inputs: this.#host.inputs(this.#clock.now())
+				inputs: { ...this.#host.inputs(this.#clock.now()), completedShot }
 			});
 			this.#memory = out.memory;
 			for (const p of out.publications) this.#send(client, p);

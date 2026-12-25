@@ -22,6 +22,33 @@ fn refusal_as_result(result: Result<String, RecipeActionError>) -> Result<String
     }
 }
 
+/// A refused change and the store's answer, as far as
+/// [`CremaCore::recipe_refused_line`] reads them.
+#[derive(Debug, Deserialize)]
+struct RefusedRequest {
+    commit: RefusedCommit,
+    plain: RefusedPlain,
+}
+#[derive(Debug, Deserialize)]
+struct RefusedCommit {
+    run_id: String,
+    #[serde(default)]
+    closed_run_json: Option<String>,
+}
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RefusedPlain {
+    parts: Vec<RefusedPart>,
+    #[serde(default)]
+    shot_lost: bool,
+}
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RefusedPart {
+    #[serde(default)]
+    row_json: Option<String>,
+}
+
 /// Facts from one local library cut and, on the route that numbers at
 /// delivery, the current writable authority and its predecessor, supplied,
 /// never guessed by the core. A numbered entry (X66) carries its own
@@ -595,6 +622,37 @@ impl CremaCore {
     pub fn recipe_open_route_json(&mut self, request: &str) -> Result<(), String> {
         let r: OpenRouteRequest = parse(request)?;
         self.recipe_open_route(r.authority, r.checkpoint.as_ref(), r.at)
+    }
+    /// What to tell the person when the store has set a recipe's change
+    /// aside for good (#1323): once per recipe, and again only if something
+    /// it made couldn't be kept either. `request` is
+    /// `{commit, plain}`: the change, and the store's answer to it. `None`
+    /// when it was said already, or when only the run's progress was
+    /// refused, which leaves nothing missing from History.
+    ///
+    /// # Errors
+    /// An unreadable request.
+    pub fn recipe_refused_line(&mut self, request: &str) -> Result<Option<String>, String> {
+        let r: RefusedRequest = parse(request)?;
+        let kept = r.plain.parts.iter().any(|p| p.row_json.is_some());
+        let lost = r.plain.shot_lost;
+        if !kept && !lost && r.commit.closed_run_json.is_none() {
+            return Ok(None);
+        }
+        let said = self.recipe_refused_said.as_ref();
+        if said.is_some_and(|s| s.run_id == r.commit.run_id && (s.lost || !lost)) {
+            return Ok(None);
+        }
+        self.recipe_refused_said = Some(RefusedSaid {
+            run_id: r.commit.run_id,
+            lost,
+        });
+        let line = "The recipe\u{2019}s record couldn\u{2019}t be saved";
+        Ok(Some(match (kept, lost) {
+            (_, true) => format!("{line}, and not everything it made is in History"),
+            (true, false) => format!("{line}. What it made is in History"),
+            (false, false) => line.to_owned(),
+        }))
     }
     /// Reopen the write-behind route after a verdict (X66 item 6), as
     /// [`Self::recipe_open_route_json`] takes it, in one step and only while

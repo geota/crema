@@ -1,4 +1,5 @@
 import { getBeanLibraryStoreForRecovery, runGrinderMigration } from '#lib/bean/store.svelte.js';
+import { toast } from '#lib/components/shared/toast.svelte.js';
 import { loadCore } from '#lib/core/index.js';
 import { recipeCapturePending } from '#lib/history-db/recipe-capture.js';
 import { bootHistoryDb } from '#lib/history-db/start.js';
@@ -27,6 +28,7 @@ export async function recoverRecipeCaptureAtBoot(opts: { owner?: () => Promise<b
 	// admission, so it runs under the same lock once the backlog is in.
 	const library = getBeanLibraryStoreForRecovery();
 	const recipe = new RecipeCaptureCoordinator(core.recipeCore, boot.client, library);
+	recipe.onRefused = (line) => { toast.error(line); };
 	try { return await recipe.deliverBacklog(() => { runGrinderMigration(library); }); }
 	finally { await recipe.close(); }
 }
