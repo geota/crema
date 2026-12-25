@@ -280,6 +280,29 @@ test('one tab runs Crema: a second one is refused until the first is closed (#13
 	}
 });
 
+test('a tab of a build from before the one-tab lock keeps a new one out until it is closed (#1334)', async ({ context, page }) => {
+	const site = await serveCopy();
+	try {
+		// What such a build holds while it is open.
+		fs.writeFileSync(path.join(site.root, 'older.html'), `<title>older</title><script>
+			navigator.locks.request('crema-history-tab:older', () => { document.title = 'held'; return new Promise(() => {}); });
+		</script>`);
+		await page.goto(`${site.url}/older.html`);
+		await expect(page).toHaveTitle('held');
+		const second = await context.newPage();
+		await second.goto(site.url);
+		await expect(second.getByRole('heading', { name: ELSEWHERE })).toBeVisible({ timeout: 15_000 });
+		// The older tab, reloaded into this build, is not kept out by the one it refused.
+		await page.goto(site.url);
+		await expectShell(page);
+		await page.close();
+		await second.getByRole('button', { name: 'Try again' }).click();
+		await expectShell(second);
+	} finally {
+		await site.close();
+	}
+});
+
 test('a reload, and coming back from another site, start Crema again (#1334)', async ({ page }) => {
 	const site = await serveCopy();
 	const other = await serveCopy();
