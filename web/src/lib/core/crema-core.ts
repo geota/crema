@@ -9325,8 +9325,8 @@ export interface QuickSaveUndoInput {
 	nowProfile: unknown;
 	/** The bag as stored now; `None` = it is gone. */
 	nowBag?: Bean;
-	/** The recipe as stored now; `null` = it is gone, or the Save wrote none. */
-	nowRecipe: unknown;
+	/** The recipe as stored now; `None` = it is gone, or the Save wrote none. */
+	nowRecipe?: unknown;
 }
 
 /** How an Undo came out; the shells word the message. */

@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use typeshare::typeshare;
 
+use crate::brew_builtin::is_builtin_recipe;
 use crate::crema_profile::CremaProfile;
 use crate::effective_profile::{CupChanges, brew_temp_anchor};
 use crate::recipe::{ProfileChoice, RecipeDoc, ShotStep, StepKind};
@@ -131,15 +132,15 @@ fn shot_fields(
 }
 
 /// What Save writes to `stored`, the recipe `run` runs, as it is in the
-/// library now. `None` when this cup has nothing for it: Save then does what
-/// it does with no recipe armed.
+/// library now. `None` when this cup has nothing for it, or it is a built-in:
+/// Save then does what it does with no recipe armed.
 #[must_use]
 pub fn recipe_quick_save(
     stored: &RecipeDoc,
     run: &RecipeRun,
     shot: Option<&ShotOneOffs<'_>>,
 ) -> Option<QuickSaveRecipe> {
-    if stored.id != run.doc().id {
+    if stored.id != run.doc().id || is_builtin_recipe(&stored.id) {
         return None;
     }
     let step = |doc: &RecipeDoc, id: &str| {

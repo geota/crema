@@ -9686,8 +9686,8 @@ data class QuickSaveUndoInput (
 	val nowProfile: kotlinx.serialization.json.JsonElement,
 	/// The bag as stored now; `None` = it is gone.
 	val nowBag: Bean? = null,
-	/// The recipe as stored now; `null` = it is gone, or the Save wrote none.
-	val nowRecipe: kotlinx.serialization.json.JsonElement
+	/// The recipe as stored now; `None` = it is gone, or the Save wrote none.
+	val nowRecipe: kotlinx.serialization.json.JsonElement? = null
 )
 
 /// How an Undo came out; the shells word the message.

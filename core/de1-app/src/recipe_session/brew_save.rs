@@ -59,7 +59,7 @@ impl CremaCore {
     /// # Errors
     /// Refused: the recipe isn't this device's armed one any more, it can't
     /// be run as it is, or an earlier change is still being saved. The run is
-    /// as it was then, and so is the library.
+    /// as it was then; the library has `recipe` all the same.
     pub fn recipe_saved(
         &mut self,
         recipe: RecipeDoc,

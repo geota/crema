@@ -298,6 +298,29 @@ fn a_weighed_dose_is_not_saved_and_a_typed_one_stays() {
     assert_eq!(dose(&core), 19.0);
 }
 
+/// A built-in recipe can't be edited: Save does what it does without one.
+#[test]
+fn a_built_in_recipe_takes_no_save() {
+    let mut core = synced(&profile("profile:daily"));
+    let mut stored = doc(json!([shot(STEP, "profile:a", 45.0)]));
+    stored.id = "builtin:stumptown-chemex".into();
+    core.recipe_attributed_arm_with_profiles(
+        stored.clone(),
+        RunArm::default(),
+        [(STEP.to_owned(), profile("profile:a"))].into(),
+        &RecipeFacts::default(),
+        &authority(),
+        now(crate::duration_to_ms(core.clock) + 1),
+    )
+    .expect("armed");
+    let _ = core.on_tick(1_000);
+    let out = core.on_tick(2_000);
+    let _ = ack(&mut core, &out, 2_100);
+    set(&mut core, CupField::Yield, 40.0);
+    assert_eq!(stop_g(&core), 40.0);
+    assert_eq!(core.recipe_quick_save(&stored), None);
+}
+
 /// A restart after the Save, mid-cup: this cup and the next as saved.
 #[test]
 fn a_restart_keeps_the_save() {
