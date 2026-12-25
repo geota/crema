@@ -229,6 +229,16 @@ pub struct ResolveCup {
     pub dose_g: Option<f32>,
     /// Where [`Self::dose_g`] came from; ignored without one.
     pub dose_from: CupDoseFrom,
+    /// The person kept the recipe's water with a typed dose ("Keep 250 g",
+    /// #1215): nothing scales. Read only when [`Self::dose_from`] is typed.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub keep_water: bool,
+    /// The weigh a typed dose stands over: what "Back to" returns to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub weighed_g: Option<f32>,
+    /// Save made the typed dose the recipe's: no change of this cup any more.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub dose_saved: bool,
     /// The scale roles connected now; `None` = not known (no scale checks).
     pub scales: Option<Vec<DeviceRole>>,
     /// Grams out of each Shot step already poured this cup, by step id.
@@ -241,6 +251,21 @@ pub struct ResolveCup {
     pub shot_targets: BTreeMap<String, f32>,
 }
 
+impl ResolveCup {
+    /// The cup a hand brew was resolved from. A typed dose whose pours
+    /// weren't scaled had its water kept.
+    #[must_use]
+    #[expect(clippy::float_cmp, reason = "1 is set, never computed")]
+    pub fn of_brew(brew: &ResolvedBrew) -> Self {
+        Self {
+            dose_g: Some(brew.dose_g),
+            dose_from: brew.dose_from,
+            keep_water: brew.dose_from == CupDoseFrom::Typed && brew.factor == 1.0,
+            ..Self::default()
+        }
+    }
+}
+
 /// The hand brew for this cup.
 #[typeshare]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -250,13 +275,15 @@ pub struct ResolvedBrew {
     /// The dose this cup uses.
     pub dose_g: f32,
     pub dose_from: CupDoseFrom,
-    /// The water for this cup, grams: as stored in grams mode, dose × ratio
-    /// rounded to the gram in ratio mode.
+    /// The water for this cup, grams: dose × ratio rounded to the gram in
+    /// ratio mode; in grams mode as stored, or × [`Self::factor`] with a
+    /// typed dose.
     pub water_g: f32,
     /// The ratio, in ratio mode.
     pub ratio: Option<f32>,
-    /// What Bloom and Pour totals are multiplied by: this cup's dose ÷ the
-    /// recipe's in ratio mode, else 1.
+    /// What Bloom and Pour targets are multiplied by: this cup's dose ÷ the
+    /// recipe's in ratio mode or with a typed dose, else 1. Always 1 when the
+    /// person kept the water.
     pub factor: f32,
     pub temp_c: Option<f32>,
 }
@@ -271,7 +298,8 @@ pub struct ResolvedTarget {
     pub g: f32,
     /// As stored on the step.
     pub stored_g: f32,
-    /// Whether it follows this cup's dose (ratio mode, a Bloom or Pour total).
+    /// Whether it follows this cup's dose: a Bloom or Pour, in ratio mode or
+    /// with a typed dose.
     pub scaled: bool,
     /// The scale's role, as the step names it. Every target of a recipe that
     /// weighs on the dose scale ([`recipe_weighs_on`]) is on the dose scale.
@@ -336,16 +364,21 @@ fn resolve_brew(doc: &RecipeDoc, cup: &ResolveCup) -> Option<ResolvedBrew> {
         Some(d) => (d, cup.dose_from),
         None => (b.dose_g, CupDoseFrom::Recipe),
     };
+    let kept = dose_from == CupDoseFrom::Typed && cup.keep_water;
+    let by_dose = finite_pos(Some(b.dose_g)).map_or(1.0, |recipe| dose_g / recipe);
     let (water_g, ratio, factor) = match b.water.target {
         HandWaterTarget::VolumeMl(_) => return None,
-        HandWaterTarget::Mass(YieldTarget::Grams(g)) => (g, None, 1.0),
-        HandWaterTarget::Mass(YieldTarget::Ratio(r)) => {
-            let factor = match finite_pos(Some(b.dose_g)) {
-                Some(recipe_dose) => dose_g / recipe_dose,
-                None => 1.0,
-            };
-            ((dose_g * r).round(), Some(r), factor)
+        HandWaterTarget::Mass(YieldTarget::Grams(g)) => {
+            if dose_from == CupDoseFrom::Typed && !kept && by_dose != 1.0 {
+                ((g * by_dose).round(), None, by_dose)
+            } else {
+                (g, None, 1.0)
+            }
         }
+        HandWaterTarget::Mass(YieldTarget::Ratio(r)) if kept => {
+            ((b.dose_g * r).round(), Some(r), 1.0)
+        }
+        HandWaterTarget::Mass(YieldTarget::Ratio(r)) => ((dose_g * r).round(), Some(r), by_dose),
     };
     Some(ResolvedBrew {
         method: b.method.clone(),
@@ -358,12 +391,106 @@ fn resolve_brew(doc: &RecipeDoc, cup: &ResolveCup) -> Option<ResolvedBrew> {
     })
 }
 
+/// A Bloom or a Pour: water onto the coffee.
+pub(crate) const fn is_pour(kind: ManualKind) -> bool {
+    matches!(kind, ManualKind::Bloom | ManualKind::Pour)
+}
+
+/// How this cup's Bloom and Pour targets follow its dose. Each running total
+/// is scaled and rounded, and a pour is the difference between two of them,
+/// so the pours add up to the water shown.
+struct Pours {
+    follows: bool,
+    factor: f32,
+    /// The recipe's own water, and this cup's.
+    recipe_water: f32,
+    water_g: f32,
+    /// The recipe's totals count what Add steps (ice) put on the scale
+    /// first, which doesn't follow the dose.
+    count_adds: bool,
+    adds: f32,
+    /// The recipe's running total of water so far.
+    poured: f32,
+}
+
+impl Pours {
+    #[expect(clippy::float_cmp, reason = "1 is set, never computed")]
+    fn new(doc: &RecipeDoc, brew: Option<&ResolvedBrew>) -> Self {
+        let recipe_water = match doc.brew.as_ref().map(|b| (b.water.target, b.dose_g)) {
+            Some((HandWaterTarget::Mass(YieldTarget::Grams(g)), _)) => g,
+            Some((HandWaterTarget::Mass(YieldTarget::Ratio(r)), dose)) => dose * r,
+            _ => 0.0,
+        };
+        // The last total, and what was added before it.
+        let (mut last, mut adds, mut before) = (None, 0.0, 0.0);
+        for step in &doc.steps {
+            let StepKind::Manual(m) = &step.kind else {
+                continue;
+            };
+            match m.target.as_ref().map(|t| t.target).filter(Target::is_valid) {
+                Some(t) if is_pour(m.kind) && t.mode == TargetMode::Total => {
+                    (last, before) = (Some(t.g), adds);
+                }
+                Some(t) if m.kind == ManualKind::Add && t.mode == TargetMode::Add => adds += t.g,
+                _ => {}
+            }
+        }
+        Self {
+            follows: brew.is_some_and(|b| b.ratio.is_some() || b.factor != 1.0),
+            factor: brew.map_or(1.0, |b| b.factor),
+            recipe_water,
+            water_g: brew.map_or(0.0, |b| b.water_g),
+            count_adds: last
+                .is_some_and(|t| (t - recipe_water - before).abs() < (t - recipe_water).abs()),
+            adds: 0.0,
+            poured: 0.0,
+        }
+    }
+
+    /// A running total of water for this cup. The recipe's whole water is the
+    /// water shown, whatever its ratio was rounded to.
+    #[expect(clippy::float_cmp, reason = "1 is set, never computed")]
+    fn water(&self, total: f32) -> f32 {
+        if self.factor != 1.0 && (total - self.recipe_water).abs() <= 1.0 {
+            self.water_g
+        } else {
+            (total * self.factor).round()
+        }
+    }
+
+    /// A Manual step's grams for this cup, and whether they follow its dose.
+    fn target(&mut self, kind: ManualKind, t: Target) -> (f32, bool) {
+        if !is_pour(kind) {
+            if self.count_adds && kind == ManualKind::Add && t.mode == TargetMode::Add {
+                self.adds += t.g;
+            }
+            return (t.g, false);
+        }
+        let g = match t.mode {
+            TargetMode::Total => {
+                let adds = if t.g > self.adds { self.adds } else { 0.0 };
+                self.poured = t.g - adds;
+                adds + self.water(self.poured)
+            }
+            TargetMode::Add => {
+                let before = self.water(self.poured);
+                self.poured += t.g;
+                self.water(self.poured) - before
+            }
+        };
+        if self.follows {
+            (g, true)
+        } else {
+            (t.g, false)
+        }
+    }
+}
+
 /// Every step's targets, grams and end for this cup (§2.7).
 #[must_use]
 pub fn resolve_steps(doc: &RecipeDoc, cup: &ResolveCup) -> ResolvedRecipe {
     let brew = resolve_brew(doc, cup);
-    let ratio_mode = brew.as_ref().is_some_and(|b| b.ratio.is_some());
-    let factor = brew.as_ref().map_or(1.0, |b| b.factor);
+    let mut pours = Pours::new(doc, brew.as_ref());
     let scales = cup.scales.as_deref();
     let on_dose = recipe_weighs_on(doc) == DeviceRole::DoseScale;
     let mut last_shot_out: Option<Option<f32>> = None;
@@ -406,10 +533,7 @@ pub fn resolve_steps(doc: &RecipeDoc, cup: &ResolveCup) -> ResolvedRecipe {
                 duration_s = m.duration_s;
                 target = m.target.as_ref().filter(|t| t.target.is_valid()).map(|t| {
                     let t = t.target;
-                    let water_total = matches!(m.kind, ManualKind::Bloom | ManualKind::Pour)
-                        && t.mode == TargetMode::Total;
-                    let scaled = ratio_mode && water_total;
-                    let g = if scaled { (t.g * factor).round() } else { t.g };
+                    let (g, scaled) = pours.target(m.kind, t);
                     ResolvedTarget {
                         mode: t.mode,
                         g,

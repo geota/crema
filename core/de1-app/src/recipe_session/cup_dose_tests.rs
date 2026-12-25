@@ -674,3 +674,373 @@ fn a_brews_beans_weighed_during_a_shot_leave_the_shot_alone() {
     assert_eq!(core.user_session.cup.held_reading, None);
     assert_eq!(ready_dose(&core, &d).0, 39.0);
 }
+
+// ── A dose typed for the hand brew (#1215) ──────────────────────────────
+
+fn type_dose(
+    core: &mut CremaCore,
+    g: Option<f32>,
+    keep_water: Option<bool>,
+    at: u64,
+) -> Result<crate::CoreOutput, String> {
+    let out = core.set_brew_dose(
+        "recipe:t",
+        g,
+        keep_water,
+        Duration::from_millis(at),
+        WALL0 + at,
+    );
+    if let Ok(out) = &out {
+        assert!(out.commands.is_empty(), "it writes nothing: {out:?}");
+    }
+    out
+}
+
+/// The ready card of `doc`: its dose, source, water and buttons.
+fn card(core: &CremaCore, doc: &RecipeDoc) -> (f32, CupDoseFrom, f32, Vec<String>) {
+    let request = json!({ "doc": doc }).to_string();
+    let view = core.recipe_ready_view_json(&request).unwrap();
+    let view: de1_domain::RecipeRunView = serde_json::from_str(&view).unwrap();
+    shown(&view)
+}
+
+fn shown(view: &de1_domain::RecipeRunView) -> (f32, CupDoseFrom, f32, Vec<String>) {
+    let d = view.brew_dose.clone().unwrap();
+    let buttons = d.water_action.map(|a| a.label).into_iter();
+    let water = view.brew.as_ref().unwrap().water_g;
+    (d.g, d.from, water, buttons.chain(d.back_label).collect())
+}
+
+/// The chip, and the ready card's lines.
+fn chip(core: &CremaCore, at: u64) -> (Option<String>, Vec<String>) {
+    let view = core.cup_view(&de1_domain::CupViewRequest {
+        defaults: de1_domain::BrewDefaults::default(),
+        grind: None,
+        now_ms: WALL0 + at,
+        tz_offset_min: 0,
+        temp_unit: "C".into(),
+        weight_unit: "g".into(),
+    });
+    (view.chip, view.lines.into_iter().map(|l| l.text).collect())
+}
+
+fn words(of: &[&str]) -> Vec<String> {
+    of.iter().map(|&s| s.to_owned()).collect()
+}
+
+fn to_done(core: &mut CremaCore, at: u64) {
+    act(core, RunActionKind::Start, at);
+    act(core, RunActionKind::Next, at + 1_000);
+    act(core, RunActionKind::Next, at + 2_000);
+    assert_eq!(core.recipe_run_view().unwrap().phase, RunPhase::Armed);
+}
+
+/// Typed before any run, on both kinds of recipe: the pours follow, "Keep"
+/// puts the recipe's back, and "Back to" ends it. The espresso cup is as it was.
+#[test]
+fn a_typed_dose_is_the_ready_cards_until_back() {
+    for mode in ["grams", "ratio"] {
+        let mut core = on_dose_scale();
+        let recipe = v60(mode);
+        pick(&mut core, Some(&recipe), 0);
+        type_dose(&mut core, Some(20.0), None, 1_000).unwrap();
+        let typed = CupDoseFrom::Typed;
+        let follows = words(&["Keep 240 g", "Back to 15 g"]);
+        assert_eq!(
+            card(&core, &recipe),
+            (20.0, typed, 320.0, follows),
+            "{mode}"
+        );
+        assert_eq!(
+            chip(&core, 1_500),
+            (Some("This cup \u{b7} 20 g".into()), vec![])
+        );
+        assert_eq!(shot_values(&core), OWN);
+
+        type_dose(&mut core, Some(20.0), Some(true), 2_000).unwrap();
+        // A new number keeps what was asked of the water.
+        type_dose(&mut core, Some(18.0), None, 3_000).unwrap();
+        let kept = words(&["Scale to 288 g", "Back to 15 g"]);
+        assert_eq!(card(&core, &recipe), (18.0, typed, 240.0, kept), "{mode}");
+
+        type_dose(&mut core, None, None, 4_000).unwrap();
+        assert_eq!(
+            card(&core, &recipe),
+            (15.0, CupDoseFrom::Recipe, 240.0, vec![])
+        );
+        assert_eq!(chip(&core, 4_500), (None, vec![]));
+        let _ = core.undo_cup_end(Duration::from_millis(5_000));
+        assert_eq!(card(&core, &recipe).0, 18.0);
+    }
+}
+
+#[test]
+fn the_newest_of_the_typed_dose_and_the_weigh_wins() {
+    let mut core = core();
+    let recipe = v60("grams");
+    pick(&mut core, Some(&recipe), 0);
+    type_dose(&mut core, Some(20.0), None, 1_000).unwrap();
+    weigh(&mut core, 16.2, 2_000);
+    // The weighed rule comes with it: a grams recipe keeps its water.
+    let weighed = (16.2, CupDoseFrom::Scale, 240.0, vec![]);
+    assert_eq!(card(&core, &recipe), weighed);
+    assert_eq!(chip(&core, 2_500), (None, vec![]));
+    type_dose(&mut core, Some(20.0), None, 3_000).unwrap();
+    let over = words(&["Keep 240 g", "Back to 16.2 g weighed"]);
+    assert_eq!(
+        card(&core, &recipe),
+        (20.0, CupDoseFrom::Typed, 320.0, over)
+    );
+    // The recipe's own dose is a change too while a weigh is under it.
+    type_dose(&mut core, Some(15.0), None, 4_000).unwrap();
+    assert_eq!(card(&core, &recipe).0, 15.0);
+    type_dose(&mut core, None, None, 5_000).unwrap();
+    assert_eq!(card(&core, &recipe), weighed);
+}
+
+/// Once the hand steps begin the pours made were for the old total.
+#[test]
+fn a_typed_dose_locks_at_the_first_hand_step_and_ends_at_done() {
+    let mut core = core();
+    let recipe = v60("grams");
+    pick(&mut core, Some(&recipe), 0);
+    type_dose(&mut core, Some(20.0), None, 1_000).unwrap();
+    arm(&mut core, recipe.clone(), 2_000);
+    let pours = |core: &CremaCore| {
+        let view = core.recipe_run_view().unwrap();
+        let of = |s: &de1_domain::StepView| s.primary.clone();
+        view.steps.iter().filter_map(of).collect::<Vec<_>>()
+    };
+    assert_eq!(pours(&core), ["to 80 g", "to 320 g"]);
+    act(&mut core, RunActionKind::Start, 3_000);
+    let locked = Err(de1_domain::BREW_DOSE_LOCKED.to_owned());
+    for (g, keep) in [(Some(18.0), None), (Some(20.0), Some(true)), (None, None)] {
+        assert_eq!(type_dose(&mut core, g, keep, 3_500), locked);
+    }
+    let dose = core.recipe_run_view().unwrap().brew_dose.unwrap();
+    assert!(!dose.open);
+    let line = "Coffee 20 g \u{b7} typed for this cup";
+    assert_eq!(dose.locked_line.as_deref(), Some(line));
+    assert_eq!(chip(&core, 3_600), (None, vec![]));
+
+    act(&mut core, RunActionKind::Next, 4_000);
+    let RecipeHandChange::Checkpoint { change, .. } = act(&mut core, RunActionKind::Next, 5_000)
+    else {
+        panic!("closed");
+    };
+    let record = change
+        .events
+        .iter()
+        .find_map(|e| match e {
+            de1_domain::RunEvent::Closed(c) => Some(&c.record),
+            _ => None,
+        })
+        .expect("a record");
+    let brew = record.resolved_brew.as_ref().unwrap();
+    assert_eq!((brew.dose_g, brew.dose_from), (20.0, CupDoseFrom::Typed));
+    assert_eq!(brew.water_g, 320.0);
+    // The next cup is the recipe's, and says so with its own Save.
+    assert_eq!(pours(&core), ["to 60 g", "to 240 g"]);
+    let back = words(&["Back to 15 g dose for next cup"]);
+    assert_eq!(chip(&core, 5_500), (None, back));
+    // Its Save brings the dose back and writes it, as a profile's does.
+    assert_eq!(core.recipe_quick_save(&recipe), None);
+    let _ = core.undo_cup_end(Duration::from_millis(6_000));
+    assert_eq!(pours(&core), ["to 80 g", "to 320 g"]);
+    let plan = core.recipe_quick_save(&recipe).expect("Save");
+    assert_eq!(plan.doc["brew"]["doseG"], json!(20.0));
+}
+
+/// A typed dose a weigh replaced is over: nothing speaks of it later.
+#[test]
+fn a_replaced_typed_dose_ends_unsaid() {
+    let recipe = v60("grams");
+    let typed_then_weighed = || {
+        let mut core = core();
+        pick(&mut core, Some(&recipe), 0);
+        type_dose(&mut core, Some(20.0), None, 1_000).unwrap();
+        weigh(&mut core, 16.2, 2_000);
+        core
+    };
+    let mut core = typed_then_weighed();
+    arm(&mut core, recipe.clone(), 3_000);
+    to_done(&mut core, 4_000);
+    assert_eq!(chip(&core, 7_000), (None, vec![]));
+
+    let mut core = typed_then_weighed();
+    let json = serde_json::to_string(&big("recipe:other", 30.0)).unwrap();
+    let out = core.set_picked_recipe_json(Some(&json), 3_000).unwrap();
+    let ended = |e: &crate::Event| matches!(e, crate::Event::CupEnded { .. });
+    assert!(!out.events.iter().any(ended), "{:?}", out.events);
+}
+
+/// The recipe's id says whose it is; another pick ends it, with Undo.
+#[test]
+fn a_typed_dose_is_one_recipes_only() {
+    let mut core = core();
+    let other = big("recipe:other", 30.0);
+    pick(&mut core, Some(&other), 0);
+    let refused = Err(de1_domain::BREW_DOSE_OTHER_RECIPE.to_owned());
+    assert_eq!(type_dose(&mut core, Some(20.0), None, 500), refused);
+    let recipe = v60("grams");
+    pick(&mut core, Some(&recipe), 1_000);
+    for g in [0.0, 201.0, f32::NAN] {
+        assert!(type_dose(&mut core, Some(g), None, 1_500).is_err());
+    }
+    type_dose(&mut core, Some(20.0), None, 2_000).unwrap();
+    let json = serde_json::to_string(&other).unwrap();
+    let out = core.set_picked_recipe_json(Some(&json), 3_000).unwrap();
+    assert!(out.events.iter().any(|e| matches!(
+        e,
+        crate::Event::CupEnded { brew_g: Some(g), .. } if *g == 20.0
+    )));
+    assert_eq!(card(&core, &other).0, 30.0);
+    // The shell's Undo picks the recipe back too, after or before.
+    let _ = core.undo_cup_end(Duration::from_millis(3_500));
+    pick(&mut core, Some(&recipe), 4_000);
+    assert_eq!(card(&core, &recipe).0, 20.0);
+}
+
+#[test]
+fn a_relaunch_keeps_a_typed_dose_and_whether_its_water_was_kept() {
+    let mut core = core();
+    let recipe = v60("grams");
+    pick(&mut core, Some(&recipe), 0);
+    type_dose(&mut core, Some(20.0), Some(true), 1_000).unwrap();
+    let before = card(&core, &recipe);
+    let mut next = CremaCore::new();
+    let _ = next.load_cup_json(Some(&core.cup_json()), Duration::ZERO);
+    pick(&mut next, Some(&recipe), 10);
+    assert_eq!(card(&next, &recipe), before);
+}
+
+/// A typed dose uses no weigh: the beans on the scale stay the shot's.
+#[test]
+fn a_weigh_under_a_typed_dose_is_left_for_the_shot() {
+    let shot = json!({"id": "s_shot0001", "kind": "shot",
+                      "profile": {"type": "profile", "id": "profile:daily", "name": "daily"}});
+    let steps = json!([pour("s_pour0001", 240.0), shot]);
+    let brew = json!({"method": "pourover", "doseG": 15, "water": {"mode": "grams", "value": 240}});
+    let recipe = doc(Some(brew), steps);
+    for typed in [false, true] {
+        let mut core = core();
+        pick(&mut core, Some(&recipe), 0);
+        weigh(&mut core, 16.2, 1_000);
+        if typed {
+            type_dose(&mut core, Some(20.0), None, 2_000).unwrap();
+        }
+        arm(&mut core, recipe.clone(), 3_000);
+        act(&mut core, RunActionKind::Start, 4_000);
+        let spent = core.user_session.cup.dose_reading.unwrap().spent;
+        assert_eq!(spent, !typed);
+    }
+}
+
+/// Behind a Shot step a weigh is the shot's, but a typed number says whose it
+/// is: open until the first hand step.
+#[test]
+fn a_brew_behind_a_shot_takes_a_typed_dose_and_no_weigh() {
+    let shot = json!({"id": "s_shot0001", "kind": "shot",
+                      "profile": {"type": "profile", "id": "profile:daily", "name": "daily"}});
+    let brew = json!({"method": "pourover", "doseG": 15, "water": {"mode": "grams", "value": 240}});
+    let recipe = doc(Some(brew), json!([shot, pour("s_pour0001", 240.0)]));
+    let mut core = core();
+    pick(&mut core, Some(&recipe), 0);
+    type_dose(&mut core, Some(20.0), None, 1_000).unwrap();
+    weigh(&mut core, 18.0, 2_000);
+    let follows = words(&["Keep 240 g", "Back to 15 g"]);
+    assert_eq!(
+        card(&core, &recipe),
+        (20.0, CupDoseFrom::Typed, 320.0, follows)
+    );
+    let view = core.recipe_ready_view_json(&json!({ "doc": recipe }).to_string());
+    assert!(view.unwrap().contains("Pour-over dose"));
+}
+
+/// Save makes the recipe the cup, with no run armed too, and changes nothing
+/// of this one; its Undo neither. A later edit of the recipe stands.
+#[test]
+fn saving_a_typed_dose_leaves_the_cup_as_it_is() {
+    for keep in [false, true] {
+        let mut core = core();
+        let recipe = v60("grams");
+        pick(&mut core, Some(&recipe), 0);
+        assert_eq!(core.recipe_quick_save(&recipe), None);
+        type_dose(&mut core, Some(20.0), Some(keep), 1_000).unwrap();
+        let before = card(&core, &recipe);
+        let plan = core.recipe_quick_save(&recipe).unwrap();
+        assert!(plan.changed && !plan.copy);
+        let saved = RecipeDoc::from_value(plan.doc).unwrap();
+        pick(&mut core, Some(&saved), 2_000);
+        let after = card(&core, &saved);
+        let own = CupDoseFrom::Recipe;
+        assert_eq!(after, (before.0, own, before.2, vec![]), "kept: {keep}");
+        assert_eq!(chip(&core, 2_500), (None, vec![]));
+        assert_eq!(core.recipe_quick_save(&saved), None);
+
+        pick(&mut core, Some(&recipe), 3_000);
+        assert_eq!(card(&core, &recipe), before);
+
+        pick(&mut core, Some(&saved), 4_000);
+        let mut edited = saved.clone();
+        edited.brew.as_mut().unwrap().dose_g = 22.0;
+        pick(&mut core, Some(&edited), 5_000);
+        assert_eq!(card(&core, &edited).0, 22.0);
+    }
+}
+
+/// A run armed before the Save runs on its own copy, as this cup.
+#[test]
+fn an_armed_run_makes_the_same_cup_after_a_save() {
+    let mut core = core();
+    let recipe = v60("grams");
+    pick(&mut core, Some(&recipe), 0);
+    arm(&mut core, recipe.clone(), 500);
+    type_dose(&mut core, Some(20.0), None, 1_000).unwrap();
+    let before = brew(&core);
+    let plan = core.recipe_quick_save(&recipe).unwrap();
+    let saved = RecipeDoc::from_value(plan.doc).unwrap();
+    let cup = serde_json::from_value(plan.cup).unwrap();
+    let facts = RecipeFacts::default();
+    core.recipe_saved(
+        saved.clone(),
+        Default::default(),
+        &facts,
+        &cup,
+        false,
+        now(2_000),
+    )
+    .unwrap();
+    pick(&mut core, Some(&saved), 2_100);
+    assert_eq!(brew(&core), before);
+    let (_, from, _, buttons) = shown(&core.recipe_run_view().unwrap());
+    assert_eq!((from, buttons), (CupDoseFrom::Recipe, vec![]));
+    to_done(&mut core, 3_000);
+    assert_eq!(chip(&core, 6_000), (None, vec![]));
+    let next = brew(&core);
+    let own = (20.0, CupDoseFrom::Recipe, 320.0);
+    assert_eq!((next.dose_g, next.dose_from, next.water_g), own);
+}
+
+/// The owner's second answer: Save on a built-in is the person's own copy.
+#[test]
+fn a_built_in_is_saved_as_a_copy() {
+    let builtin = de1_domain::builtin_recipe_docs()[0].clone();
+    let mut core = core();
+    pick(&mut core, Some(&builtin), 0);
+    assert_eq!(core.recipe_quick_save(&builtin), None);
+    let at = Duration::from_millis(1_000);
+    core.set_brew_dose(&builtin.id, Some(20.0), None, at, WALL0)
+        .unwrap();
+    let recipe = core.recipe_quick_save(&builtin).unwrap();
+    assert!(recipe.copy);
+    let water = &recipe.doc["brew"]["water"]["value"];
+    assert_eq!(water, &json!(333.0));
+    let plan = de1_domain::quick_save_plan(&de1_domain::QuickSaveInput {
+        recipe: Some(recipe),
+        ..Default::default()
+    });
+    assert!(plan.enabled && plan.needs_name);
+    assert_eq!(plan.label, "Save copy\u{2026}");
+    assert_eq!(plan.copy_name_seed, format!("{} (copy)", builtin.name));
+}

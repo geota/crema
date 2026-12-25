@@ -174,7 +174,8 @@ pub struct QuickSavePlan {
     /// built-in (it asks for a name), else "Save" (the grind alone, or
     /// nothing to write). "Save to ‹recipe›" for an armed one.
     pub label: String,
-    /// The armed recipe Save writes, instead of a profile.
+    /// The armed recipe Save writes, instead of a profile: in place, or as a
+    /// copy under the name asked for ([`QuickSaveRecipe::copy`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recipe: Option<QuickSaveRecipe>,
     /// "Save to profile instead…" is offered: the dials would go to the
@@ -238,18 +239,22 @@ pub fn quick_save_plan(input: &QuickSaveInput) -> QuickSavePlan {
         profile_write,
         writes_recipe,
         enabled,
-        needs_name: enabled && profile_write == QuickSaveProfileWrite::Copy,
+        needs_name: enabled
+            && (profile_write == QuickSaveProfileWrite::Copy || armed.is_some_and(|r| r.copy)),
         offers_save_as_new: enabled && profile_write == QuickSaveProfileWrite::InPlace,
-        copy_name_seed: profile
-            .map(|p| p.name.trim())
+        copy_name_seed: armed
+            .filter(|r| r.copy)
+            .map(|r| r.name.trim())
+            .or(profile.map(|p| p.name.trim()))
             .filter(|n| !n.is_empty())
             .map(|n| format!("{n} (copy)"))
             .unwrap_or_default(),
         activate_copy: copy_load.load,
         copy_load_note: copy_load.note,
-        label: match armed.map(|r| r.name.trim()) {
-            Some("") => "Save to recipe".to_owned(),
-            Some(name) => format!("Save to {name}"),
+        label: match armed.map(|r| (r.copy, r.name.trim())) {
+            Some((true, _)) => save_label(QuickSaveProfileWrite::Copy, None),
+            Some((false, "")) => "Save to recipe".to_owned(),
+            Some((false, name)) => format!("Save to {name}"),
             None => save_label(profile_write, profile.map(|p| p.name.trim())),
         },
         recipe: armed.cloned(),

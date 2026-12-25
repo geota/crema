@@ -92,7 +92,7 @@ internal fun MainUiState.quickSaveInput(recipe: QuickSaveRecipe? = recipeSaveSho
  *  remote); the Save itself asks the core again. */
 private fun MainUiState.recipeSaveShown(): QuickSaveRecipe? =
     (if (mirror == null) recipeRun.save else mirror.recipes?.recipeSave)
-        ?.let { QuickSaveRecipe(id = "", name = it.name, doc = JsonNull, changed = it.changed, cup = JsonNull) }
+        ?.let { QuickSaveRecipe(id = "", name = it.name, doc = JsonNull, changed = it.changed, copy = it.copy == true, cup = JsonNull) }
 
 /** The core's side of Brew's Save, and the recipe library it writes. */
 internal interface BrewSaveCore {

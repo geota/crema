@@ -248,7 +248,7 @@ async function quickControls(phone: boolean): Promise<string[]> {
 			const clock = { elapsedMs: 0, atMs: 0, running: false };
 			const view = { runId: 'run:a', recipeId: STEPS.id, recipeName: STEPS.name, phase: RunPhase.Armed, steps: [steamStep], clock, holds: {} };
 			Object.defineProperty(app, 'localRecipeView', { get: () => view });
-			app.recipeToSave = (doc) => ({ id: STEPS.id, name: STEPS.name, doc, cup: doc, changed: true });
+			app.recipeToSave = (doc) => ({ id: STEPS.id, name: STEPS.name, doc, cup: doc, changed: true, copy: false });
 		}
 		await open('/', BrewDashboard, app, { ui: getCremaUiState().current });
 		if (pick === 'recipe') {

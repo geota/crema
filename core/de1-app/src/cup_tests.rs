@@ -86,7 +86,7 @@ fn disposition(out: &CoreOutput) -> Option<ShotDisposition> {
 
 fn ended(out: &CoreOutput) -> Option<(CupEndReason, CupChanges)> {
     out.events.iter().find_map(|e| match e {
-        Event::CupEnded { reason, ended } => Some((*reason, *ended)),
+        Event::CupEnded { reason, ended, .. } => Some((*reason, *ended)),
         _ => None,
     })
 }

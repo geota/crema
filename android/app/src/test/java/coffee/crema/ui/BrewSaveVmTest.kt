@@ -264,7 +264,8 @@ class BrewSaveVmTest {
         vm.pickRecipe("recipe:pour")
         settle(vm)
         setYield(vm, 41.0)
-        assertNotNull(vm.cupView()?.chip, "the shot's changes are still there")
+        assertTrue(own(vm).hasCupChanges(), "the shot's changes are still there")
+        assertEquals(null, vm.cupView()?.chip, "and the core shows none beside a hand brew")
         compose.waitForIdle()
         compose.onNode(chip).assertDoesNotExist()
     }

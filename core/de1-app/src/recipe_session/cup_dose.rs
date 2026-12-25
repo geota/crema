@@ -1,12 +1,15 @@
 //! A hand brew's dose (dual-scale.md flow E, #861): the beans weighed for
 //! this cup go to the armed recipe's hand brew, and lock when its hand steps
-//! begin. Only a ratio brew's water and its Bloom and Pour totals scale with
-//! it (`resolve_steps`). Nothing here writes to a scale or the DE1.
+//! begin. A dose typed for it (#1215) goes the same way; the newest of the two
+//! wins. What scales with it is `resolve_steps`'s. Nothing here writes to a
+//! scale or the DE1.
 use std::time::Duration;
 
 use de1_domain::{
-    CupDoseFrom, CupEvent, DoseReading, DoseWeigh, RecipeDoc, ResolveCup, RunPhase, StepKind,
-    ViewUnits, cup_dose, dose_weigh, recipe_armed_view, recipe_brew_dose_step,
+    BREW_DOSE_LOCKED, BREW_DOSE_MAX_G, BREW_DOSE_MIN_G, BREW_DOSE_OTHER_RECIPE, BrewDose,
+    BrewTyped, CupBrewInput, CupDoseFrom, CupEndReason, CupEvent, DoseReading, DoseWeigh,
+    RecipeDoc, ResolveCup, RunPhase, StepKind, ViewUnits, brew_dose_label, cup_dose, dose_weigh,
+    recipe_armed_view, recipe_brew_dose_step, recipe_brew_step, typed_brew_dose,
 };
 
 use crate::CremaCore;
@@ -20,26 +23,56 @@ struct ReadyRequest {
     units: ViewUnits,
 }
 
-/// The recipe picked on Brew, when it has a hand brew that takes this cup's
-/// dose.
+/// [`CremaCore::set_brew_dose_json`]'s request.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BrewDoseRequest {
+    recipe_id: String,
+    #[serde(default)]
+    g: Option<f32>,
+    #[serde(default)]
+    keep_water: Option<bool>,
+}
+
+/// The recipe picked on Brew, when it has a hand brew.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PickedBrew {
     recipe_id: String,
     dose_g: f32,
+    /// Beans weighed now are its: no Shot step comes first.
+    weighs: bool,
+    /// Its dose can be typed ([`recipe_brew_step`]).
+    types: bool,
+    label: &'static str,
+    shot: bool,
 }
 
-fn brew_of(doc: &RecipeDoc) -> Option<PickedBrew> {
-    recipe_brew_dose_step(doc)?;
+fn any_brew_of(doc: &RecipeDoc) -> Option<PickedBrew> {
     Some(PickedBrew {
         recipe_id: doc.id.clone(),
         dose_g: doc.brew.as_ref()?.dose_g,
+        weighs: recipe_brew_dose_step(doc).is_some(),
+        types: recipe_brew_step(doc).is_some(),
+        label: brew_dose_label(doc),
+        shot: has_shot(doc),
     })
+}
+
+/// The hand brew that takes the beans weighed now.
+fn brew_of(doc: &RecipeDoc) -> Option<PickedBrew> {
+    any_brew_of(doc).filter(|b| b.weighs)
+}
+
+fn has_shot(doc: &RecipeDoc) -> bool {
+    let shot = |s: &de1_domain::RecipeStep| matches!(s.kind, StepKind::Shot(_));
+    doc.steps.iter().any(shot)
 }
 
 impl CremaCore {
     /// The recipe picked on Brew, armed or not (#1216): its hand brew sets
     /// how much the dose scale takes. `None`: a profile, or nothing. Beans
-    /// weighed for a recipe no longer picked are let go. Shells call it when
+    /// weighed for a recipe no longer picked are let go, and a dose typed for
+    /// it ends, with Undo. Shells call it when
     /// the pick or the recipe changes, and at start once both are known.
     ///
     /// # Errors
@@ -55,18 +88,26 @@ impl CremaCore {
                 RecipeDoc::from_value(v).map_err(|e| e.to_string())
             })
             .transpose()?;
-        self.picked_brew = doc.as_ref().and_then(brew_of);
+        self.drop_replaced_brew_dose();
+        self.picked_brew = doc.as_ref().and_then(any_brew_of);
         let now = crate::ms_to_duration(now_ms);
         let id = doc.as_ref().map(|d| d.id.as_str());
-        let left = self
-            .user_session
-            .cup
-            .brew_reading
-            .as_ref()
-            .is_some_and(|b| Some(b.recipe_id.as_str()) != id);
+        let cup = &self.user_session.cup;
+        let weighed = cup.brew_reading.as_ref().map(|b| &b.recipe_id);
+        let typed = cup.brew_typed.as_ref().map(|b| &b.recipe_id);
+        let left = [weighed, typed]
+            .into_iter()
+            .flatten()
+            .any(|b| Some(b.as_str()) != id);
         let mut out = crate::CoreOutput::default();
         if left {
             out = self.cup_event(&CupEvent::BrewLeft, now);
+        } else if let Some(brew) = &self.picked_brew {
+            let stored = CupEvent::BrewRecipeDose {
+                recipe_id: brew.recipe_id.clone(),
+                recipe_g: brew.dose_g,
+            };
+            out = self.cup_event(&stored, now);
         }
         self.dose_brew_changed(&mut out);
         Ok(out)
@@ -85,8 +126,156 @@ impl CremaCore {
             {
                 brew_of(run.doc())
             }
-            _ => self.picked_brew.clone(),
+            _ => self.picked_brew.clone().filter(|b| b.weighs),
         }
+    }
+
+    /// The hand brew on Brew, and whether its dose can still change: the
+    /// run's, else the picked recipe's.
+    fn brew_on_brew(&self) -> Option<(PickedBrew, bool)> {
+        let run = (self.user_session.recipe_run.as_ref())
+            .filter(|_| self.user_session.recipe_attribution)
+            .filter(|run| {
+                let armed = run.phase() == RunPhase::Armed;
+                let picked = self.picked_brew.as_ref().map(|b| b.recipe_id.as_str());
+                (armed && picked.is_none_or(|id| id == run.doc().id))
+                    || matches!(run.phase(), RunPhase::Running | RunPhase::Paused)
+            });
+        match run {
+            Some(run) => any_brew_of(run.doc()).map(|b| (b, run.brew_open())),
+            None => self.picked_brew.clone().map(|b| (b, true)),
+        }
+    }
+
+    /// Type this cup's dose for the hand brew of `recipe_id` (#1215), from
+    /// this device or a remote; `None` ends it ("Back to", ↺). `keep_water`
+    /// keeps the recipe's water, or scales it with the dose; `None` leaves
+    /// that as it is.
+    ///
+    /// # Errors
+    /// The words for the person: another recipe is on Brew, its hand steps
+    /// have begun, or the dose is out of range. Nothing changes then.
+    pub fn set_brew_dose(
+        &mut self,
+        recipe_id: &str,
+        g: Option<f32>,
+        keep_water: Option<bool>,
+        now: Duration,
+        wall_ms: u64,
+    ) -> Result<crate::CoreOutput, String> {
+        let (brew, open) = self
+            .brew_on_brew()
+            .filter(|(b, _)| b.recipe_id == recipe_id && b.types && !self.read_only)
+            .ok_or(BREW_DOSE_OTHER_RECIPE)?;
+        if !open {
+            return Err(BREW_DOSE_LOCKED.to_owned());
+        }
+        let g = g
+            .map(|g| {
+                typed_brew_dose(g).ok_or_else(|| {
+                    format!("The coffee can be {BREW_DOSE_MIN_G} to {BREW_DOSE_MAX_G} g")
+                })
+            })
+            .transpose()?;
+        let held = (self.user_session.cup.brew_typed.as_ref())
+            .filter(|b| b.recipe_id == recipe_id && !b.saved);
+        let keep_water = keep_water.unwrap_or_else(|| held.is_some_and(|b| b.keep_water));
+        // The recipe's own dose is no change, unless a weigh is under it.
+        let own = |g: f32| (g - brew.dose_g).abs() < 0.05;
+        let g = g.filter(|g| !own(*g) || self.brew_weigh_over(&brew).is_some());
+        self.note_wall_clock(now, wall_ms);
+        let typed = CupEvent::TypeBrew {
+            g,
+            recipe_id: brew.recipe_id,
+            recipe_g: brew.dose_g,
+            keep_water,
+            now_ms: wall_ms,
+        };
+        Ok(self.cup_event(&typed, now))
+    }
+
+    /// The JSON face of [`Self::set_brew_dose`]: `{ recipeId, g?, keepWater? }`
+    /// in, a `CoreOutput` out.
+    ///
+    /// # Errors
+    /// On malformed input, and as [`Self::set_brew_dose`].
+    pub fn set_brew_dose_json(
+        &mut self,
+        request: &str,
+        now_ms: u64,
+        wall_ms: u64,
+    ) -> Result<crate::CoreOutput, String> {
+        let r: BrewDoseRequest = serde_json::from_str(request).map_err(|e| e.to_string())?;
+        let now = crate::ms_to_duration(now_ms);
+        self.set_brew_dose(&r.recipe_id, r.g, r.keep_water, now, wall_ms)
+    }
+
+    /// The dose typed for the hand brew of `doc`, unless a newer weigh is its.
+    fn brew_typed(&self, doc: &RecipeDoc) -> Option<&BrewTyped> {
+        recipe_brew_step(doc)?;
+        self.typed_for(&any_brew_of(doc)?)
+    }
+
+    /// The dose typed for `brew`, unless a newer weigh is its.
+    fn typed_for(&self, brew: &PickedBrew) -> Option<&BrewTyped> {
+        let cup = &self.user_session.cup;
+        let weighs = [
+            cup.dose_reading.map(|r| r.seq),
+            cup.brew_reading.as_ref().map(|r| r.seq),
+        ];
+        let newest = weighs.into_iter().flatten().max();
+        cup.brew_typed
+            .as_ref()
+            .filter(|b| b.recipe_id == brew.recipe_id && !(brew.weighs && newest > Some(b.seq)))
+    }
+
+    /// A typed dose that a newer weigh replaced goes, once it can't come back:
+    /// the brew begins, or its recipe is left.
+    pub(crate) fn drop_replaced_brew_dose(&mut self) {
+        let Some((brew, _)) = self.brew_on_brew() else {
+            return;
+        };
+        if self.typed_for(&brew).is_none() {
+            let cup = &mut self.user_session.cup;
+            cup.brew_typed.take_if(|b| b.recipe_id == brew.recipe_id);
+        }
+    }
+
+    /// The typed dose Save writes to `stored`. The last cup's comes back
+    /// first, by the Undo of its end.
+    pub(crate) fn brew_dose_to_save(&self, stored: &RecipeDoc) -> Option<BrewDose> {
+        let typed = self.brew_typed(stored).filter(|b| !b.saved)?;
+        Some(BrewDose {
+            g: typed.g,
+            from: CupDoseFrom::Typed,
+            keep_water: typed.keep_water,
+            weighed_g: None,
+            saved: false,
+        })
+    }
+
+    /// The typed dose that ended with the last cup, while its Undo is open.
+    fn brew_ended(&self, now_ms: u64) -> Option<&BrewTyped> {
+        let ended = self.user_session.cup.last_ended.as_ref()?;
+        let shown = ended.reason == Some(CupEndReason::Done) && self.cup_undo_open_at_wall(now_ms);
+        ended.brew.as_ref().filter(|_| shown)
+    }
+
+    /// The hand brew's part of the "This cup" chip and lines.
+    pub(crate) fn cup_brew_input(&self, now_ms: u64) -> Option<CupBrewInput> {
+        let (brew, open) = self.brew_on_brew()?;
+        let run = self.user_session.recipe_run.as_ref();
+        let typed = self.typed_for(&brew).filter(|b| open && !b.saved);
+        let idle = run.is_none_or(|r| !matches!(r.phase(), RunPhase::Running | RunPhase::Paused));
+        let ended = self.brew_ended(now_ms);
+        let back = ended.filter(|b| idle && b.recipe_id == brew.recipe_id);
+        Some(CupBrewInput {
+            label: brew.label.to_owned(),
+            typed_g: typed.map(|b| b.g),
+            typed_at_ms: typed.map(|b| b.at_ms),
+            back_g: back.map(|_| brew.dose_g),
+            shot: brew.shot,
+        })
     }
 
     /// What `g` grams on the dose scale is now.
@@ -123,11 +312,8 @@ impl CremaCore {
     pub fn recipe_ready_view_json(&self, request: &str) -> Result<String, String> {
         let r: ReadyRequest = serde_json::from_str(request).map_err(|e| e.to_string())?;
         let doc = RecipeDoc::from_value(r.doc).map_err(|e| e.to_string())?;
-        let cup = ResolveCup {
-            dose_g: recipe_brew_dose_step(&doc).and_then(|_| self.cup_brew_dose(&doc)),
-            dose_from: CupDoseFrom::Scale,
-            ..ResolveCup::default()
-        };
+        let mut cup = ResolveCup::default();
+        BrewDose::put(self.cup_brew_dose(&doc), &mut cup);
         serde_json::to_string(&recipe_armed_view(&doc, &cup, &r.units, None))
             .map_err(|e| e.to_string())
     }
@@ -154,8 +340,8 @@ impl CremaCore {
         (fits && !typed_since).then_some((weigh.g, weigh.seq))
     }
 
-    /// The run's hand brew's dose from the scale.
-    pub(crate) fn run_brew_dose(&self) -> Option<f32> {
+    /// The run's hand brew's dose, typed or from the scale.
+    pub(crate) fn run_brew_dose(&self) -> Option<BrewDose> {
         let run = self.user_session.recipe_run.as_ref()?;
         self.cup_brew_dose(run.doc())
     }
@@ -170,10 +356,41 @@ impl CremaCore {
             .or_else(|| self.unspent_reading().map(|r| r.seq))
     }
 
-    /// The weigh as the hand brew of `doc`'s dose, grams.
-    fn cup_brew_dose(&self, doc: &RecipeDoc) -> Option<f32> {
-        self.brew_only_weigh(doc)
-            .map(|(g, _)| g)
+    /// The dose this cup gives the hand brew of `doc`: the newest of the typed
+    /// one and the weigh.
+    fn cup_brew_dose(&self, doc: &RecipeDoc) -> Option<BrewDose> {
+        let weighed = brew_of(doc).and_then(|_| {
+            self.brew_only_weigh(doc)
+                .map(|(g, _)| g)
+                .or_else(|| self.cup_weigh_dose())
+        });
+        let Some(typed) = self.brew_typed(doc) else {
+            return weighed.map(BrewDose::weighed);
+        };
+        // Saved, the stored recipe has it: only a run on its older copy still
+        // needs it.
+        let own = doc.brew.as_ref().map(|b| b.dose_g);
+        if typed.saved && own.is_some_and(|g| (g - typed.g).abs() < 0.05) {
+            return None;
+        }
+        Some(BrewDose {
+            g: typed.g,
+            from: CupDoseFrom::Typed,
+            keep_water: typed.keep_water,
+            weighed_g: weighed,
+            saved: typed.saved,
+        })
+    }
+
+    /// The weigh under a dose typed for `brew`.
+    fn brew_weigh_over(&self, brew: &PickedBrew) -> Option<f32> {
+        if !brew.weighs {
+            return None;
+        }
+        let cup = &self.user_session.cup;
+        let own = cup.brew_reading.as_ref();
+        own.filter(|r| r.recipe_id == brew.recipe_id)
+            .map(|r| r.g)
             .or_else(|| self.cup_weigh_dose())
     }
 
@@ -182,6 +399,7 @@ impl CremaCore {
     pub(crate) fn brew_waits_on_cup_dose(&self) -> bool {
         self.user_session.recipe_run.as_ref().is_some_and(|run| {
             run.brew_dose_open()
+                && self.brew_typed(run.doc()).is_none()
                 && self.brew_only_weigh(run.doc()).is_none()
                 && self.cup_weigh_dose().is_some()
         })
@@ -211,7 +429,7 @@ impl CremaCore {
 
     /// The cup's dose was `was`: an open hand brew follows a change. A weigh
     /// that another shot spent leaves it with the recipe's dose.
-    pub(crate) fn recipe_follow_brew_dose(&mut self, was: Option<f32>) {
+    pub(crate) fn recipe_follow_brew_dose(&mut self, was: Option<BrewDose>) {
         let is = self.run_brew_dose();
         if self.read_only || !self.user_session.recipe_attribution || is == was {
             return;
@@ -220,11 +438,11 @@ impl CremaCore {
             return;
         };
         let held = run.cup_dose_g();
-        if !run.brew_dose_open() || (is.is_none() && held != was) {
+        if !run.brew_open() || (is.is_none() && held != was.map(|d| d.g)) {
             return;
         }
         let in_progress = run.phase() != RunPhase::Armed;
-        self.change_recipe_run(|run| run.set_weighed_dose(is));
+        self.change_recipe_run(|run| run.set_brew_dose(is));
         if in_progress {
             // Weighed while a machine step before the brew ran.
             self.recipe_take_dose_reading();
@@ -232,7 +450,8 @@ impl CremaCore {
     }
 
     /// A newly armed hand brew with no dose of its own takes the cup's. Not
-    /// the weigh of the run that just ended, which its end spends next.
+    /// the weigh of the run that just ended, which its end spends next; a dose
+    /// typed for that run goes with its end too, and the run follows.
     pub(crate) fn recipe_fill_brew_dose(&mut self) {
         let Some(dose) = self.run_brew_dose() else {
             return;
@@ -240,16 +459,17 @@ impl CremaCore {
         let ended = self.user_session.recipe_reading_seq;
         if self.read_only
             || !self.user_session.recipe_attribution
-            || self.run_reading_seq().is_some_and(|seq| Some(seq) == ended)
+            || (dose.from == CupDoseFrom::Scale
+                && self.run_reading_seq().is_some_and(|seq| Some(seq) == ended))
         {
             return;
         }
         if let Some(run) = self.user_session.recipe_run.for_dose()
             && run.phase() == RunPhase::Armed
             && run.cup_dose_g().is_none()
-            && run.brew_dose_open()
+            && run.brew_open()
         {
-            run.set_weighed_dose(Some(dose));
+            run.set_brew_dose(Some(dose));
         }
     }
 
@@ -261,13 +481,11 @@ impl CremaCore {
     pub(crate) fn recipe_brew_began(&mut self, out: &mut crate::CoreOutput) {
         let uses_it = self.user_session.recipe_run.as_ref().is_some_and(|run| {
             run.brew_dose_step().is_some()
+                // A typed dose used no weigh: that one is the shot's.
+                && run.cup_dose_from() != CupDoseFrom::Typed
                 && matches!(run.phase(), RunPhase::Running | RunPhase::Paused)
                 && !run.brew_dose_open()
-                && run
-                    .doc()
-                    .steps
-                    .iter()
-                    .any(|s| matches!(s.kind, StepKind::Shot(_)))
+                && has_shot(run.doc())
         });
         if uses_it && let Some(seq) = self.user_session.recipe_reading_seq {
             let now = self.clock;
