@@ -56,6 +56,14 @@
 			}
 		},
 		{
+			"id": "tds",
+			"shown": { "webWide": "TDS", "webPhone": "TDS" },
+			"gaps": {
+				"androidWide": "Coming in the next pull request (#767)",
+				"androidPhone": "Coming in the next pull request (#767)"
+			}
+		},
+		{
 			"id": "tasting-notes",
 			"shown": {
 				"webWide": "Tasting notes",

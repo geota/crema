@@ -4,8 +4,8 @@
  * Save writes it.
  *
  * Rating, notes, the next-time plan, tags, grind and speed, bean, grinder,
- * barista and drinker, privacy, the dose, and a manual log's facts all join the
- * same {@link ShotEditDraft}. The detail shows the row with the draft applied
+ * barista and drinker, privacy, the dose, the TDS, and a manual log's facts all
+ * join the same {@link ShotEditDraft}. The detail shows the row with the draft applied
  * ({@link applyShotEdits}), so a derived value such as the ratio reads as the
  * Save would store it. Nothing is written, re-settled or synced until Save
  * ({@link saveShotEdits}): one row write, one bag settle, one set of Visualizer
@@ -23,6 +23,7 @@ import { grinderIdForName } from '#lib/bean/grinder.js';
 import type { Grinder } from '#lib/bean/grinder.js';
 import { brewDateError } from './brew-date';
 import { editedShotDose } from './dose-edit';
+import { shotExtraction } from './extraction';
 import { editShotGrind, editShotRpm, isManualLog, snapshotFromBean, type AnyShot, type StoredShot } from './model';
 
 /** A shot's per-upload Visualizer privacy. */
@@ -62,6 +63,8 @@ export interface ShotEditDraft {
 	 * `edit_shot_dose` (its source becomes typed); a manual log's is its fact.
 	 */
 	readonly dose?: number | null;
+	/** The TDS field as typed, percent; blank clears it (#767). */
+	readonly tds?: string;
 	/** A manual log's facts; ignored on any other row. */
 	readonly waterG?: number | null;
 	readonly yieldOut?: number | null;
@@ -128,16 +131,24 @@ export function applyShotEdits<T extends AnyShot | StoredShot>(row: T, draft: Sh
 	} else if (draft.dose !== undefined) {
 		const edit = editedShotDose(s, draft.dose ?? 0);
 		// The same dose is no edit: a weighed dose stays weighed.
-		if (edit.dose === (s.metadata.dose ?? null)) return s as T;
-		const { dose: _dose, doseSource: _source, ...rest } = s.metadata;
-		s = {
-			...s,
-			metadata: {
-				...rest,
-				...(edit.dose != null ? { dose: edit.dose } : {}),
-				...(edit.doseSource != null ? { doseSource: edit.doseSource } : {})
-			}
-		};
+		if (edit.dose !== (s.metadata.dose ?? null)) {
+			const { dose: _dose, doseSource: _source, ...rest } = s.metadata;
+			s = {
+				...s,
+				metadata: {
+					...rest,
+					...(edit.dose != null ? { dose: edit.dose } : {}),
+					...(edit.doseSource != null ? { doseSource: edit.doseSource } : {})
+				}
+			};
+		}
+	}
+	// The extraction follows the TDS, the dose and the yield. A row with
+	// neither value and no TDS typed has nothing to work out.
+	const measured = row.metadata.tds != null || row.metadata.extractionYield != null;
+	if (draft.tds !== undefined || (measured && (draft.dose !== undefined || draft.yieldOut !== undefined))) {
+		const next = shotExtraction(row, s, draft.tds);
+		if (next.changed) meta({ tds: next.tds, extractionYield: next.extractionYield });
 	}
 	return s as T;
 }
@@ -170,6 +181,7 @@ const FIELDS = {
 	tags: (s: StoredShot) => s.tags ?? [],
 	privacy: (s: StoredShot) => s.privacy ?? null,
 	dose: (s: StoredShot) => [s.metadata.dose ?? null, s.metadata.doseSource ?? null],
+	extraction: (s: StoredShot) => [s.metadata.tds ?? null, s.metadata.extractionYield ?? null],
 	facts: (s: StoredShot) => [
 		s.metadata.waterG ?? null,
 		s.metadata.yieldOut ?? null,
@@ -211,6 +223,8 @@ export function changedFields(before: AnyShot | StoredShot, after: AnyShot | Sto
 export interface ShotEditMarks {
 	readonly annotations: boolean;
 	readonly barista: boolean;
+	/** The TDS or the extraction it gives. */
+	readonly extraction: boolean;
 	/** The tags as stored and as saved; set only when they changed. */
 	readonly tags: { readonly before: readonly string[]; readonly after: readonly string[] } | null;
 }
@@ -218,7 +232,7 @@ export interface ShotEditMarks {
 /** Fields Visualizer's annotations PATCH carries. */
 const ANNOTATIONS: readonly ShotEditField[] = ['rating', 'notes', 'privacy', 'grinderModel', 'grind', 'bean', 'dose'];
 /** Fields the Decent copy carries (its workflow context names both people). */
-const DECENT: readonly ShotEditField[] = ['rating', 'notes', 'grinderModel', 'grind', 'bean', 'dose', 'barista', 'drinker'];
+const DECENT: readonly ShotEditField[] = ['rating', 'notes', 'grinderModel', 'grind', 'bean', 'dose', 'extraction', 'barista', 'drinker'];
 
 /** What a Save of `changed` owes the remote copies, by today's per-field rules. */
 export function editEffects(
@@ -229,11 +243,12 @@ export function editEffects(
 	const marks: ShotEditMarks = {
 		annotations: ANNOTATIONS.some((f) => changed.has(f)),
 		barista: changed.has('barista'),
+		extraction: changed.has('extraction'),
 		tags: changed.has('tags') ? { before: before.tags ?? [], after: after.tags ?? [] } : null
 	};
 	return {
 		marks,
-		visualizer: marks.annotations || marks.barista || marks.tags !== null,
+		visualizer: marks.annotations || marks.barista || marks.extraction || marks.tags !== null,
 		decent: DECENT.some((f) => changed.has(f))
 	};
 }
@@ -316,7 +331,7 @@ export function saveShotEdits(
 	if (changed.size === 0) return null;
 	const effects = editEffects(row, after, changed);
 	const { marks } = effects;
-	if (marks.annotations || marks.barista || marks.tags) out.mark(marks);
+	if (marks.annotations || marks.barista || marks.extraction || marks.tags) out.mark(marks);
 
 	const fromBagId = row.bean?.beanId ?? null;
 	const toBagId = after.bean?.beanId ?? null;
@@ -349,7 +364,7 @@ export function saveShotEdits(
 // ── The draft's base, conflicts and net tags (PR #1014 review 6, 10) ─────
 
 /** The draft keys that hold text as typed. */
-const TEXT_KEYS = ['notes', 'nextPlan', 'grinderModel', 'barista', 'drinker'] as const;
+const TEXT_KEYS = ['notes', 'nextPlan', 'grinderModel', 'barista', 'drinker', 'tds'] as const;
 type TextKey = (typeof TEXT_KEYS)[number];
 
 /** Every draft key that is an edit of its own (`tagsBase` goes with `tags`). */
@@ -366,6 +381,7 @@ const EDIT_KEYS = [
 	'drinker',
 	'privacy',
 	'dose',
+	'tds',
 	'waterG',
 	'yieldOut',
 	'brewTempC',
@@ -373,7 +389,7 @@ const EDIT_KEYS = [
 	'completedAt'
 ] as const satisfies readonly (keyof ShotEditDraft)[];
 
-/** A text key's text as the row stores it. */
+/** A text key's text as the row stores it, and its field shows it. */
 function storedText(row: AnyShot | StoredShot, key: TextKey): string {
 	switch (key) {
 		case 'notes':
@@ -386,6 +402,8 @@ function storedText(row: AnyShot | StoredShot, key: TextKey): string {
 			return row.metadata.barista ?? '';
 		case 'drinker':
 			return row.metadata.drinker ?? '';
+		case 'tds':
+			return shotExtraction(row, row).tdsField;
 	}
 }
 
@@ -435,6 +453,7 @@ const CONFLICTS: readonly (readonly [string, readonly (keyof ShotEditDraft)[], (
 	['drinker', ['drinker'], (s) => s.metadata.drinker ?? null],
 	['privacy', ['privacy'], (s) => s.privacy ?? null],
 	['dose', ['dose'], (s) => s.metadata.dose ?? null],
+	['TDS', ['tds'], (s) => s.metadata.tds ?? null],
 	['water', ['waterG'], (s) => s.metadata.waterG ?? null],
 	['yield', ['yieldOut'], (s) => s.metadata.yieldOut ?? null],
 	['temperature', ['brewTempC'], (s) => s.brewTempTarget ?? null],
@@ -509,7 +528,7 @@ export type ShotSaveOutcome =
 	| { readonly kind: 'saved'; readonly changed: Set<ShotEditField> }
 	/** Nothing to write (no net change, the row gone): the draft goes. */
 	| { readonly kind: 'unchanged' }
-	/** Refused (a refused date): nothing written, the draft stays. */
+	/** Refused (a refused date or TDS): nothing written, the draft stays. */
 	| { readonly kind: 'refused'; readonly message: string }
 	/**
 	 * A field the draft edits changed elsewhere since it began: nothing
@@ -543,6 +562,9 @@ export function saveShotDraft(
 	}
 	if (isManualLog(row) && net.completedAt !== undefined && brewDateError(net.completedAt, Date.now())) {
 		return { kind: 'refused', message: 'Fix the date before saving.' };
+	}
+	if (draft.tds !== undefined && shotExtraction(row, row, draft.tds).refused) {
+		return { kind: 'refused', message: 'Fix the TDS before saving.' };
 	}
 	const changed = saveShotEdits(id, net, stores, out);
 	return changed ? { kind: 'saved', changed } : { kind: 'unchanged' };

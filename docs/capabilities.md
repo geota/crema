@@ -14,6 +14,7 @@ What one layout has and another doesn't. Generated: change the files in `core/co
 | Quick Controls | pick favourite | Yes | The phone's sheet has no favourites: Brew's own picker is above it | Yes | The phone's sheet has no favourites: Brew's own picker is above it |
 | Quick Controls | search favourites | Yes | The phone's sheet has no favourites: Brew's own picker is above it | Yes | The phone's sheet has no favourites: Brew's own picker is above it |
 | Roaster | delete everywhere | Yes | The delete dialog asks | The delete dialog asks | The delete dialog asks |
+| Shot | tds | Yes | Yes | Coming in the next pull request (#767) | Coming in the next pull request (#767) |
 | Shot | delete everywhere | Yes | Yes | The delete dialog asks | The delete dialog asks |
 | Recipe (machine steps) | delete | In the recipe's editor | In the recipe's editor | Yes | Yes |
 
