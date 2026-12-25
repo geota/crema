@@ -586,10 +586,10 @@ class RecipePicksVmTest {
 
     private val picked = "A recipe is picked \u00b7 Pick a profile to start a shot"
 
-    /** Press the button mapped to Start / stop shot; the pill's words. */
-    private fun pressStart(vm: MainViewModel): String? {
+    /** Press the button mapped to Start / stop shot at [at]; the pill's words. */
+    private fun pressStart(vm: MainViewModel, at: Long): String? {
         VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).onNotification(
-            NotificationSource.SCALE_BUTTON, byteArrayOf(2), SystemClock.elapsedRealtime().toULong(),
+            NotificationSource.SCALE_BUTTON, byteArrayOf(2), at.toULong(),
         ))
         VmHarness.drainCoreLane(vm)
         VmHarness.idle()
@@ -617,11 +617,12 @@ class RecipePicksVmTest {
         tap(vm) { vm.pickRecipe(id) }
         assertTrue(state(vm).inManualMode())
         assertFalse(state(vm).recipeRun.armedOrLive, "picked, not armed")
-        val before = pressStart(vm)
+        val at = SystemClock.elapsedRealtime()
+        val before = pressStart(vm, at)
         tap(vm) { then(vm, id) }
         assertFalse(state(vm).inManualMode(), "Brew shows the profile")
-        SystemClock.sleep(1_000)
-        return before to pressStart(vm)
+        // Past the button's debounce.
+        return before to pressStart(vm, maxOf(at, SystemClock.elapsedRealtime()) + 1_000)
     }
 
     @Test
