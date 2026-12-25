@@ -415,7 +415,8 @@ class RemoteRecipesTest {
     fun `the Steam card sets the hub's step for this cup`() {
         val (vm, _) = remote()
         fixture.push(steaming())
-        fun cup() = assertNotNull(vm.ui.value.cupSteam())
+        // Not `vm.ui`: that is published from Main, a turn later when another thread just changed the state.
+        fun cup() = assertNotNull(VmHarness.ownState(vm).effective().cupSteam())
         val shown = { cup().step.setMilkG }
         assertTrue(cup().gate.editable)
         fixture.holdReplies = true
