@@ -15,6 +15,7 @@ import coffee.crema.history.Stage2Rule
 import coffee.crema.machine.CommandOutcome
 import coffee.crema.persist.SafeFile
 import coffee.crema.persist.StoreLock
+import coffee.crema.profiles.toEdit
 import coffee.crema.settings.ConfigSnapshot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -342,13 +343,34 @@ class HubRecipePickTest {
     }
 
     @Test
-    fun `a home automation hub is offered the pinned profiles only`() {
+    fun `a home automation hub is offered the pinned profiles, not the hidden ones, and told which are custom`() {
         val vm = hub()
         val profiles = VmHarness.ownState(vm).profiles
         assertEquals(profiles.filter { it.pinned }.map { it.id }, vm.mqttPort.pinnedProfiles().map { it.id })
         val one = profiles.first { !it.pinned }
         VmHarness.onMain("the pin") { vm.togglePinProfile(one.id) }
-        VmHarness.idleUntil("pinned") { vm.mqttPort.pinnedProfiles().any { it.id == one.id && it.name == one.name } }
+        fun offered(id: String) = vm.mqttPort.pinnedProfiles().singleOrNull { it.id == id }
+        VmHarness.idleUntil("pinned") { offered(one.id) != null }
+        assertEquals(one.name to false, offered(one.id)?.let { it.name to it.custom })
+
+        // The user's own copy, of the same name.
+        VmHarness.onMain("a copy") { vm.duplicateProfile(one.id, coffee.crema.core.SaveOrigin.Library) }
+        val copy = assertNotNull(VmHarness.ownState(vm).editingProfileId)
+        VmHarness.onMain("its save") {
+            vm.saveProfile(
+                id = copy, name = one.name, roast = one.roast, tags = one.tags, pinned = true, notes = one.notes,
+                author = one.author, beverageType = one.beverageType, dose = 18f, yieldOut = 36f, brewTemp = one.brewTemp,
+                maxTotalVolumeMl = one.maxTotalVolumeMl, preinfuseStepCount = one.preinfuseStepCount,
+                tankTemperatureC = one.tankTemperatureC, segments = one.segments.map { it.toEdit(one.brewTemp) },
+            )
+        }
+        VmHarness.idleUntil("the copy pinned") { offered(copy) != null }
+        assertEquals(one.name to true, offered(copy)?.let { it.name to it.custom })
+
+        VmHarness.onMain("the hide") { vm.archiveBuiltinProfile(one.id) }
+        VmHarness.idleUntil("hidden") { one.id in VmHarness.ownState(vm).hiddenProfileIds }
+        assertTrue(VmHarness.ownState(vm).profiles.first { it.id == one.id }.pinned, "it keeps its pin")
+        assertNull(offered(one.id))
     }
 
     @Test

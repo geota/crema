@@ -8689,7 +8689,9 @@ data class MqttInputs (
 @Serializable
 data class MqttPinnedProfile (
 	val id: String,
-	val name: String
+	val name: String,
+	/// The user's own, not a built-in.
+	val custom: Boolean
 )
 
 /// [`parse_mqtt_command_json`]'s request.

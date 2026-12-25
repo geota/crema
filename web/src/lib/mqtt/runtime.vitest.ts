@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MachineState, MmrRegister, ShotDisposition } from '#lib/core/crema-core.js';
 import { INITIAL_SNAPSHOT, type UiSnapshot } from '#lib/state/ui-state.svelte.js';
 import type { CremaApp } from '#lib/state/index.js';
+import { blankProfile, getProfileStore } from '#lib/profiles/index.js';
 import type { MqttClientLike, MqttConnectOptions } from './link.svelte.ts';
 import { MqttRuntime } from './runtime.svelte.ts';
 import { DEFAULT_MQTT_SETTINGS, DEFAULT_PUBLISH, type MqttSettingsStore } from './settings.svelte.ts';
@@ -157,6 +158,20 @@ describe('MqttRuntime', () => {
 		expect(c.lastState('1234')).toMatchObject({ connected: true });
 		await command(c, '1234');
 		expect(powered).toEqual([true]);
+	});
+
+	it('picks the custom profile of a name it shares with a pinned built-in', async () => {
+		const profiles = getProfileStore();
+		await profiles.ensureLoaded();
+		const [builtin, active] = profiles.all.filter((p) => p.source === 'builtin');
+		if (!builtin.pinned) profiles.togglePin(builtin.id);
+		profiles.save({ ...blankProfile(), id: 'profile:own', name: builtin.name, pinned: true });
+		profiles.setActive(active.id);
+		const c = await linked(1);
+		c.emit('message', 'crema/1234/profile/set', new TextEncoder().encode(builtin.name), { retain: false });
+		await vi.advanceTimersByTimeAsync(0);
+		expect(profiles.activeId).toBe('profile:own');
+		expect(powered).toEqual([]);
 	});
 
 	it("never drives another DE1 through the first one's topics", async () => {

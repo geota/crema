@@ -21,6 +21,8 @@ use crate::settings::{MqttSettings, check_machine_id, topic};
 pub struct MqttPinnedProfile {
     pub id: String,
     pub name: String,
+    /// The user's own, not a built-in.
+    pub custom: bool,
 }
 
 /// The machine, for the device block.
@@ -79,20 +81,21 @@ fn selected_option(options: &[&str]) -> String {
 }
 
 /// The profile select's options: pinned, named, each name once, at most
-/// [`MAX_SELECT_OPTIONS`].
+/// [`MAX_SELECT_OPTIONS`]. Of a custom profile and a built-in with one name,
+/// the custom one, whatever order the shell lists them in.
 pub(crate) fn select_options(pinned: &[MqttPinnedProfile]) -> Vec<&MqttPinnedProfile> {
     let mut options: Vec<&MqttPinnedProfile> = Vec::new();
     for p in pinned {
         let name = p.name.trim();
-        if name.is_empty()
-            || name.len() > MAX_OPTION_LEN
-            || options.iter().any(|o| o.name.trim() == name)
-        {
+        if name.is_empty() || name.len() > MAX_OPTION_LEN {
             continue;
         }
-        options.push(p);
-        if options.len() == MAX_SELECT_OPTIONS {
-            break;
+        if let Some(same) = options.iter_mut().find(|o| o.name.trim() == name) {
+            if p.custom && !same.custom {
+                *same = p;
+            }
+        } else if options.len() < MAX_SELECT_OPTIONS {
+            options.push(p);
         }
     }
     options

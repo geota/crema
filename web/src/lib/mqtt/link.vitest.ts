@@ -105,7 +105,7 @@ function rig(): Rig {
 		refusal: null as string | null,
 		inputs: (now: number) => inputs(host.state, host.readiness, now),
 		machine: () => ({ variant: 'PRO', firmware: '1352', cremaVersion: '0.0.5' }),
-		pins: [{ id: 'p-1', name: 'Example Profile' }],
+		pins: [{ id: 'p-1', name: 'Example Profile', custom: false }],
 		pinned: () => host.pins,
 		run: async (c: MqttCommand) => {
 			ran.push(c);
@@ -204,7 +204,7 @@ describe('MqttLink', () => {
 		const c = await connected(r);
 		const options = () => c.published.filter((p) => p.topic.endsWith('/profile_select/config')).map((p) => JSON.parse(p.payload).options);
 		expect(options()).toEqual([['Example Profile']]);
-		r.host.pins = [...r.host.pins, { id: 'p-2', name: 'Other Profile' }];
+		r.host.pins = [...r.host.pins, { id: 'p-2', name: 'Other Profile', custom: false }];
 		r.clock.advance(1_000);
 		expect(options().at(-1)).toEqual(['Example Profile', 'Other Profile']);
 		c.published = [];

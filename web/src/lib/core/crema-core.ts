@@ -8367,6 +8367,8 @@ export interface MqttInputs {
 export interface MqttPinnedProfile {
 	id: string;
 	name: string;
+	/** The user's own, not a built-in. */
+	custom: boolean;
 }
 
 /** [`parse_mqtt_command_json`]'s request. */

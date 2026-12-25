@@ -97,7 +97,7 @@ class MqttControllerTest {
 
         override fun machine() = MqttMachine(cremaVersion = "test")
 
-        var pins = listOf(MqttPinnedProfile("p-1", "Placeholder Profile"))
+        var pins = listOf(MqttPinnedProfile("p-1", "Placeholder Profile", custom = false))
         val picked = mutableListOf<String>()
 
         /** Run as a pick reaches its turn. */
@@ -274,7 +274,7 @@ class MqttControllerTest {
         runCurrent()
         fun options() = r.clients.single().published.filter { it.topic == "de1-a/config" }.map { it.payload }
         assertEquals(listOf("Placeholder Profile"), options())
-        r.port.pins += MqttPinnedProfile("p-2", "Other Profile")
+        r.port.pins += MqttPinnedProfile("p-2", "Other Profile", custom = false)
         testScheduler.advanceTimeBy(2_500)
         runCurrent()
         assertEquals(listOf("Placeholder Profile", "Placeholder Profile, Other Profile"), options())

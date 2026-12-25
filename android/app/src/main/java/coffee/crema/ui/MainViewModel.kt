@@ -495,7 +495,9 @@ class MainViewModel @JvmOverloads constructor(
             )
         }
 
-        override fun pinnedProfiles() = _ui.value.profiles.filter { it.pinned }.map { coffee.crema.core.MqttPinnedProfile(it.id, it.name) }
+        // A hidden built-in keeps its pin, but isn't offered.
+        override fun pinnedProfiles() = _ui.value.let { st -> st.profiles.filter { it.pinned && it.id !in st.hiddenProfileIds } }
+            .map { coffee.crema.core.MqttPinnedProfile(it.id, it.name, custom = it.source == "custom") }
 
         // Asked and made in one main-thread turn, as every pick is (X69).
         override suspend fun pickProfile(id: String, authorized: () -> Boolean): String? = withContext(Dispatchers.Main.immediate) {

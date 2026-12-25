@@ -53,10 +53,12 @@ fn pinned() -> Vec<MqttPinnedProfile> {
         MqttPinnedProfile {
             id: "p-1".into(),
             name: "Example Profile".into(),
+            custom: false,
         },
         MqttPinnedProfile {
             id: "p-2".into(),
             name: "Other Profile".into(),
+            custom: false,
         },
     ]
 }
@@ -482,6 +484,7 @@ fn the_profile_select_shows_only_its_own_options() {
     let pins = [MqttPinnedProfile {
         id: "p-q".into(),
         name: "Say \"hi\" }} {% raw %} \\ \u{2615}".into(),
+        custom: false,
     }];
     let publications = ha_discovery(&settings(), ID, &machine(), &pins).unwrap();
     assert_eq!(
@@ -493,16 +496,48 @@ fn the_profile_select_shows_only_its_own_options() {
     );
 }
 
+/// A custom copy and the built-in of one name: the custom one, whichever
+/// the shell lists first, and past the last option too.
+#[test]
+fn a_custom_profile_wins_its_name_over_a_built_in() {
+    let pin = |id: &str, name: &str, custom| MqttPinnedProfile {
+        id: id.into(),
+        name: name.into(),
+        custom,
+    };
+    let builtin = pin("builtin", "Same Name", false);
+    let own = pin("own", " Same Name ", true);
+    let mut many = vec![builtin.clone()];
+    many.extend((0..30).map(|n| pin(&format!("p-{n}"), &format!("Profile {n}"), false)));
+    many.push(own.clone());
+    let idle = at(MachineState::Idle, MqttReadiness::Ready);
+    let topic = format!("crema/{ID}/profile/set");
+    for pins in [
+        vec![builtin.clone(), own.clone()],
+        vec![own.clone(), builtin],
+        many,
+    ] {
+        assert_eq!(
+            parse_mqtt_command(&settings(), ID, &idle, &pins, &topic, b"Same Name", false).unwrap(),
+            MqttInbound::Run {
+                command: MqttCommand::SelectProfile { id: "own".into() }
+            }
+        );
+    }
+}
+
 #[test]
 fn the_profile_select_lists_each_pinned_name_once_up_to_twenty() {
     let many: Vec<MqttPinnedProfile> = (0..30)
         .map(|n| MqttPinnedProfile {
             id: format!("p-{n}"),
             name: format!("Profile {}", n % 25),
+            custom: false,
         })
         .chain([MqttPinnedProfile {
             id: "blank".into(),
             name: "  ".into(),
+            custom: false,
         }])
         .collect();
     let publications = ha_discovery(&settings(), ID, &machine(), &many).unwrap();
@@ -972,6 +1007,7 @@ fn invalid_utf8_is_refused_never_repaired() {
     let pins = vec![MqttPinnedProfile {
         id: "p-r".into(),
         name: "Blend \u{FFFD}".into(),
+        custom: false,
     }];
     let idle = at(MachineState::Idle, MqttReadiness::Ready);
     let topic = format!("crema/{ID}/profile/set");

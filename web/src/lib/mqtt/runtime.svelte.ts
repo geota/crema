@@ -269,7 +269,7 @@ export class MqttRuntime {
 			pinned: () =>
 				getProfileStore()
 					.all.filter((p) => p.pinned)
-					.map((p) => ({ id: p.id, name: p.name })),
+					.map((p) => ({ id: p.id, name: p.name, custom: p.source === 'custom' })),
 			run: async (command) => {
 				const app = this.#app;
 				if (!app) return "Crema isn't ready";
