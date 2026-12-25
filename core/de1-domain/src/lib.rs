@@ -151,6 +151,7 @@ pub mod recipe_legacy;
 pub mod recipe_lists;
 pub mod recipe_outside;
 pub mod recipe_pick;
+pub mod recipe_quick_save;
 pub mod recipe_relay;
 pub mod recipe_save;
 pub mod recipe_share;
@@ -587,9 +588,9 @@ pub use pull_run::{
 };
 pub use quick_save::{
     QuickSaveGrindUndo, QuickSaveInput, QuickSavePlan, QuickSaveProfile, QuickSaveProfileKind,
-    QuickSaveProfileWrite, QuickSaveUndo, QuickSaveUndoInput, QuickSaveUndoOutcome,
-    QuickSaveUndoPlan, quick_save_plan, quick_save_plan_json, quick_save_undo,
-    quick_save_undo_json,
+    QuickSaveProfileWrite, QuickSaveRecipeUndo, QuickSaveUndo, QuickSaveUndoInput,
+    QuickSaveUndoOutcome, QuickSaveUndoPlan, quick_save_plan, quick_save_plan_json,
+    quick_save_undo, quick_save_undo_json,
 };
 pub use recipe::{
     CoffeeRef, DecodeError, GrinderSettingsFor, HandBrew, HandWater, HandWaterTarget,
@@ -631,6 +632,9 @@ pub use recipe_pick::{
     HeadlessSource, PickFacts, PickLock, PickLockReason, PickOrigin, PickRefusal, PickRequest,
     PickRunFacts, PickTarget, PickVerdict, RunEffect, pick_verdict,
 };
+pub use recipe_quick_save::{
+    QuickSaveRecipe, RecipeCupSave, SavedSteam, ShotOneOffs, recipe_quick_save,
+};
 pub use recipe_relay::{
     RECIPE_FIELDS_MAX_BYTES, RecipeLastRun, RecipeRelayFields, RelayRecipePick, needs_de1,
     recipe_relay_read, recipe_relay_read_json, recipe_relay_refusal, relayed_run_view,
@@ -647,7 +651,7 @@ pub use recipe_run::{
     FlowClaim, FlowEnd, LiveBrewSummaryDraft, MOVED_ON, OpenRunProjection, OwnedShot, OwnerRelease,
     PendingShot, PendingSteam, PendingWater, RUN_TIMEOUT_MS, RecipeRun, ResumeFacts, RunAction,
     RunActionKind, RunArm, RunClosed, RunEvent, RunNow, RunReading, RunScaleState,
-    SCREEN_LONG_STEP_S, end_reason,
+    SCREEN_LONG_STEP_S, SavedShot, end_reason,
 };
 pub use recipe_save::{
     CapturedSession, RECENT_SESSIONS, SavePlan, SavePlanRow, SaveSource, TICK_WINDOW_MS,

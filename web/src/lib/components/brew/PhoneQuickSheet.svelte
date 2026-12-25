@@ -43,7 +43,8 @@
 		grindInfo = null,
 		doseInfo = null,
 		onDoseAction,
-		onSaveAsNew
+		onSaveAsNew,
+		onSaveToProfile
 	}: {
 		params: BrewParamState;
 		open: boolean;
@@ -70,6 +71,8 @@
 		onDoseAction?: (kind: DoseAction) => void;
 		/** "Save as new…": set when Save would update a custom profile in place. */
 		onSaveAsNew?: () => void;
+		/** The armed recipe's Save, to the profile instead (#1390); absent = not offered. */
+		onSaveToProfile?: () => void;
 	} = $props();
 
 	const settings = getSettingsStore();
@@ -176,6 +179,9 @@
 			</button>
 			{#if onSaveAsNew}
 				<button type="button" class="pqs-btn" onclick={onSaveAsNew}>Save as new…</button>
+			{/if}
+			{#if onSaveToProfile}
+				<button type="button" class="pqs-btn" onclick={onSaveToProfile}>Save to profile instead…</button>
 			{/if}
 			{#if onSave}
 				<button type="button" class="pqs-btn is-primary" onclick={onSave} disabled={!saveEnabled}>

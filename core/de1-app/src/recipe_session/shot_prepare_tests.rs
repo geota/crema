@@ -2749,3 +2749,7 @@ fn a_weigh_with_no_hand_brew_before_the_shot_is_the_shots() {
         assert_eq!(view.brew.map(|b| b.dose_g), brew.map(|_| 25.0));
     }
 }
+
+/// Brew's Save on the armed recipe (#1390).
+#[path = "brew_save_tests.rs"]
+mod brew_save;

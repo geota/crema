@@ -710,7 +710,8 @@ class HubRecipePickTest {
         VmHarness.idle()
         val runId = assertNotNull(run(vm)?.runId)
         val own = VmHarness.ownState(vm).qcSteamTimeS
-        fun step() = VmHarness.ownState(vm).steamMilk.view?.step
+        // The card's view is read again on the core lane, after the answer.
+        fun step() = VmHarness.settleCup(vm).let { VmHarness.ownState(vm).steamMilk.view?.step }
         assertEquals(true, coreJson.decodeFromString(ConfigSnapshot.serializer(), VmHarness.remoteConfig(vm).configSnapshotJson()).steamStepTaps)
         assertEquals(CommandOutcome.Accepted, tap(vm, "setSteamStep", "$runId,s_steam000,150g"))
         assertEquals(150f, step()?.setMilkG)

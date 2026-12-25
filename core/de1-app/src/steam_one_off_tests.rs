@@ -1073,3 +1073,160 @@ fn each_step_keeps_its_own_weigh() {
         assert_eq!(wanted(&core).0, 45.0, "typed: {typed}");
     }
 }
+
+// ── Brew's Save (settings-layering §2.9, #1390) ──
+
+fn recipe(steps: &Value) -> RecipeDoc {
+    RecipeDoc::from_value(json!({
+        "v": 1, "id": "recipe:example", "name": "Example drink", "steps": steps,
+        "createdAt": 1, "updatedAt": 1
+    }))
+    .unwrap()
+}
+
+/// Tell the core `doc` is stored, by a Save of `plan` or its Undo.
+fn tell(core: &mut CremaCore, doc: &RecipeDoc, plan: &de1_domain::QuickSaveRecipe, undo: bool) {
+    saved(core);
+    let cup = serde_json::from_value(plan.cup.clone()).unwrap();
+    let (facts, now) = (RecipeFacts::default(), at(core));
+    let change = core.recipe_saved(doc.clone(), Default::default(), &facts, &cup, undo, now);
+    let Ok(RecipeHandChange::Checkpoint { mut output, .. }) = change else {
+        panic!("{change:?}");
+    };
+    report(core, &mut output, true);
+}
+
+fn save(core: &mut CremaCore, steps: &Value) -> (RecipeDoc, de1_domain::QuickSaveRecipe) {
+    let plan = core.recipe_quick_save(&recipe(steps)).expect("to save");
+    assert!(plan.changed);
+    let doc = RecipeDoc::from_value(plan.doc.clone()).unwrap();
+    tell(core, &doc, &plan, false);
+    (doc, plan)
+}
+
+/// 150 g saved over the recipe's 130 g: this cup's time stays, nothing is
+/// "set for this cup" any more, and the next cup asks for 150 g too.
+#[test]
+fn saved_milk_is_the_next_cups() {
+    let steps = json!([by_milk(), pour()]);
+    let mut core = ready();
+    arm(&mut core, "recipe:example", &steps);
+    act(&mut core, RunActionKind::Start);
+    let _ = set(&mut core, SteamSetTo::MilkG(150.0));
+    let _ = tick(&mut core, 1_000);
+    let time = wanted(&core).0;
+    let (doc, _) = save(&mut core, &steps);
+    assert_eq!(wanted(&core).0, time);
+    assert_eq!(step_view(&core).set_milk_g, None);
+    let row = core.recipe_run_view().unwrap().steps.remove(0);
+    assert_eq!(row.primary.as_deref(), Some("150 g milk"));
+    let detail = serde_json::to_value(&row.detail).unwrap();
+    assert_eq!(detail["content"]["milkG"], json!(150.0));
+    // The reset has nothing to take back.
+    let _ = try_set(&mut core, STEP, None).unwrap();
+    assert_eq!(wanted(&core).0, time);
+    assert_eq!(core.recipe_quick_save(&doc), None);
+
+    let only = json!([by_milk()]);
+    let mut core = ready();
+    arm(&mut core, "recipe:example", &only);
+    act(&mut core, RunActionKind::Start);
+    let _ = set(&mut core, SteamSetTo::MilkG(150.0));
+    let _ = save(&mut core, &only);
+    let record = steam(&mut core, 5_000, 34).expect("closed");
+    let de1_domain::RecipeEntry::Doc(asked) = &record.recipe else {
+        panic!("no recipe");
+    };
+    assert_eq!(**asked, recipe(&only), "what the recipe asked for");
+    assert_eq!(reset_line(&core), None);
+    assert_eq!(wanted(&core).0, time, "the next cup");
+}
+
+/// Seconds go to a step that steams for a time. On a step by milk they would
+/// do nothing next time, so they stay this cup's.
+#[test]
+fn seconds_are_saved_on_a_timed_step_only() {
+    let timed = json!([for_a_time(STEP, 40.0)]);
+    let mut core = ready();
+    arm(&mut core, "recipe:example", &timed);
+    let _ = set(&mut core, SteamSetTo::SteamS(25.0));
+    let _ = save(&mut core, &timed);
+    assert_eq!(step_view(&core).set_s, None);
+    assert_eq!(step_view(&core).time.source, SteamTimeSource::Step);
+    assert_eq!(wanted(&core).0, 25.0);
+    assert!(steam(&mut core, 5_000, 25).is_some());
+    assert_eq!((wanted(&core).0, reset_line(&core)), (25.0, None));
+
+    let steps = json!([by_milk()]);
+    let core = at_25_s(&steps);
+    assert_eq!(core.recipe_quick_save(&recipe(&steps)), None);
+}
+
+/// Each Steam step gets its own value, the later one's too.
+#[test]
+fn each_steam_step_gets_its_own_value() {
+    let steps = json!([by_milk(), for_a_time("s_steam002", 40.0)]);
+    let mut core = ready();
+    arm(&mut core, "recipe:example", &steps);
+    let _ = set(&mut core, SteamSetTo::MilkG(150.0));
+    let _ = try_set(&mut core, "s_steam002", Some(SteamSetTo::SteamS(20.0))).unwrap();
+    let (doc, _) = save(&mut core, &steps);
+    let doc = serde_json::to_value(&doc).unwrap();
+    assert_eq!(doc["steps"][0]["milkG"], json!(150.0));
+    assert_eq!(doc["steps"][0]["steamS"], json!(25.0));
+    assert_eq!(doc["steps"][1]["steamS"], json!(20.0));
+}
+
+/// Undo while the cup is made: the value is this cup's again, and its reset
+/// goes back to the recipe's.
+#[test]
+fn undo_makes_the_milk_this_cups_again() {
+    let steps = json!([by_milk(), pour()]);
+    let mut core = ready();
+    arm(&mut core, "recipe:example", &steps);
+    act(&mut core, RunActionKind::Start);
+    let _ = set(&mut core, SteamSetTo::MilkG(150.0));
+    let time = wanted(&core).0;
+    let (_, plan) = save(&mut core, &steps);
+    tell(&mut core, &recipe(&steps), &plan, true);
+    assert_eq!(step_view(&core).set_milk_g, Some(150.0));
+    assert_eq!(wanted(&core).0, time);
+    let _ = try_set(&mut core, STEP, None).unwrap();
+    assert_eq!(wanted(&core).0, 29.0);
+}
+
+/// Save changes neither the time nor which of a weigh and a value is newer.
+#[test]
+fn a_saved_value_keeps_its_order_against_a_weigh() {
+    let steps = json!([by_milk(), pour()]);
+    let mut core = ready();
+    arm(&mut core, "recipe:example", &steps);
+    let _ = weigh(&mut core, 200.0, 1_000);
+    let _ = set(&mut core, SteamSetTo::MilkG(150.0));
+    let _ = save(&mut core, &steps);
+    assert_eq!(wanted(&core).0, 34.0);
+    let _ = hold(&mut core, JUG_G + 200.3, 6_000, 8_000);
+    assert_eq!(wanted(&core).0, 34.0, "the jug still standing there");
+    let _ = hold(&mut core, JUG_G + 160.3, 8_100, 10_000);
+    assert_eq!(wanted(&core).0, 36.0, "weighed since");
+}
+
+/// The Undo makes the value this cup's own again, unless its steam runs.
+#[test]
+fn an_undone_save_during_steam_leaves_the_step() {
+    let steps = json!([for_a_time(STEP, 12.0), pour()]);
+    for steaming in [false, true] {
+        let mut core = ready();
+        arm(&mut core, "recipe:example", &steps);
+        let _ = set(&mut core, SteamSetTo::SteamS(20.0));
+        let (_, plan) = save(&mut core, &steps);
+        assert_eq!((wanted(&core).0, step_view(&core).set_s), (20.0, None));
+        if steaming {
+            let _ = state(&mut core, 5, 7, 5_000);
+        }
+        tell(&mut core, &recipe(&steps), &plan, true);
+        assert_eq!(wanted(&core).0, 20.0);
+        let own = (!steaming).then_some(20.0);
+        assert_eq!(step_view(&core).set_s, own, "{steaming}");
+    }
+}

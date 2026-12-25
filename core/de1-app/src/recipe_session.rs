@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+mod brew_save;
 mod capture_wire;
 mod cup_dose;
 pub(crate) use cup_dose::PickedBrew;
