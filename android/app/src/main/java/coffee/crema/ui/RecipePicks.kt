@@ -127,6 +127,41 @@ internal class RecipePicks(
         show(notice)
     }
 
+    /** What Brew showed before a hub's pick, and the run that pick armed. */
+    private var headless: Triple<String, Selection, Selection>? = null
+
+    /**
+     * A hub's pick (#865): [arm] arms it, whether it did, then [select] shows
+     * it on Brew. The runner's card says where it came from, with an Undo
+     * until the recipe starts ([undoHeadless]).
+     */
+    suspend fun headlessPick(arm: suspend () -> Boolean, select: () -> Unit): Boolean {
+        if (!arm()) return false
+        val before = selection()
+        select()
+        val runId = state().recipeRun.view?.runId
+        headless = runId?.let { Triple(it, before, selection()) }
+        run.offerHeadlessUndo(runId)
+        return true
+    }
+
+    /**
+     * Undo a hub's pick: its run is disarmed, and Brew shows what it did
+     * before, unless something else was picked since. It arms nothing.
+     */
+    fun undoHeadless() {
+        run.refresh()
+        val (runId, before, after) = headless ?: return
+        val recipeRun = state().recipeRun
+        if (recipeRun.view?.runId != runId || recipeRun.live) return
+        // Back to the profile: a pick that ends an armed run of any recipe.
+        refusalOrLeave(PickRequest(target = PickTarget.Profile, id = state().activeProfileId.orEmpty(), origin = PickOrigin.Picker))
+            ?.let { return notify(it) }
+        headless = null
+        run.offerHeadlessUndo(null)
+        if (selection().recipe == after.recipe && before.recipe != after.recipe) restore.recipe(before.recipe)
+    }
+
     /** The message [seq] went: its pick stands. */
     fun dropUndo(seq: Long) {
         if (undo?.notice?.seq != seq) return

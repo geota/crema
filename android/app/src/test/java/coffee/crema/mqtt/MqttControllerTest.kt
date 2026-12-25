@@ -10,7 +10,8 @@ import coffee.crema.core.MqttInputs
 import coffee.crema.core.MqttLastShot
 import coffee.crema.core.MqttMachine
 import coffee.crema.core.MqttMemory
-import coffee.crema.core.MqttPinnedProfile
+import coffee.crema.core.MqttMenus
+import coffee.crema.core.MqttPinned
 import coffee.crema.core.MqttPublished
 import coffee.crema.core.MqttReadiness
 import coffee.crema.core.MqttSettings
@@ -97,18 +98,27 @@ class MqttControllerTest {
 
         override fun machine() = MqttMachine(cremaVersion = "test")
 
-        var pins = listOf(MqttPinnedProfile("p-1", "Placeholder Profile", custom = false))
+        var pins = listOf(MqttPinned("p-1", "Placeholder Profile", custom = false))
         val picked = mutableListOf<String>()
 
         /** Run as a pick reaches its turn. */
         var atPick: () -> Unit = {}
 
-        override fun pinnedProfiles() = pins
+        override fun menus() = MqttMenus(profiles = pins, recipes = emptyList())
 
         override suspend fun pickProfile(id: String, authorized: () -> Boolean): String? {
             atPick()
             if (!authorized()) return mqttLink.commandsOff
             picked += id
+            return null
+        }
+
+        val armed = mutableListOf<String>()
+
+        override suspend fun armRecipe(id: String, authorized: () -> Boolean): String? {
+            atPick()
+            if (!authorized()) return mqttLink.commandsOff
+            armed += id
             return null
         }
 
@@ -124,12 +134,12 @@ class MqttControllerTest {
         override fun will(settings: MqttSettings, machineId: String) = p("$machineId/will", "offline")
         override fun online(settings: MqttSettings, machineId: String) = failWith?.let { error(it) } ?: p("$machineId/online", "online")
         override fun subscriptions(settings: MqttSettings, machineId: String) = listOf("$machineId/power/set")
-        override fun discovery(settings: MqttSettings, machineId: String, machine: MqttMachine, pinned: List<MqttPinnedProfile>) = listOf(p("$machineId/config", pinned.joinToString { it.name }))
+        override fun discovery(settings: MqttSettings, machineId: String, machine: MqttMachine, pinned: MqttMenus) = listOf(p("$machineId/config", pinned.profiles.joinToString { it.name }))
         override fun discoveryRemoval(settings: MqttSettings, machineId: String) = listOf(p("$machineId/config", ""))
         override fun publications(settings: MqttSettings, machineId: String, memory: MqttMemory, inputs: MqttInputs) =
             MqttPublished(listOf(p("$machineId/state", "{\"connected\":${inputs.connected},\"last\":\"${inputs.lastShot?.endedAt}\"}")) + listOfNotNull(inputs.completedShot?.let { p("$machineId/shot", it.id) }), memory)
-        override fun parse(settings: MqttSettings, machineId: String, inputs: MqttInputs, pinned: List<MqttPinnedProfile>, topic: String, payload: ByteArray, retained: Boolean) = failWith?.let { error(it) } ?: answer
-        override fun refused(settings: MqttSettings, machineId: String, topic: String, reason: String) = p("$machineId/event", reason)
+        override fun parse(settings: MqttSettings, machineId: String, inputs: MqttInputs, pinned: MqttMenus, topic: String, payload: ByteArray, retained: Boolean) = failWith?.let { error(it) } ?: answer
+        override fun refused(settings: MqttSettings, machineId: String, topic: String, reason: String) = listOf(p("$machineId/event", reason))
         override fun check(settings: MqttSettings): String? = null
     }
 
@@ -268,13 +278,30 @@ class MqttControllerTest {
         assertTrue(r.written.isEmpty(), "a pick writes no power command")
     }
 
+    @Test fun `a recipe pick runs while everything holds, and not once commands went off before its turn`() = runTest {
+        val r = Rig(this, on)
+        r.core.answer = MqttInbound.Run(MqttInboundRunInner(MqttCommand.ArmRecipe(coffee.crema.core.MqttCommandArmRecipeInner("recipe:white"))))
+        r.controller.start()
+        runCurrent()
+        r.clients.single().events.onMessage("de1-a/recipe/set", "Placeholder White".toByteArray(), retained = false)
+        runCurrent()
+        assertEquals(listOf("recipe:white"), r.port.armed)
+
+        r.port.atPick = { r.controller.update { it.copy(publish = it.publish.copy(commands = false)) } }
+        r.clients.single().events.onMessage("de1-a/recipe/set", "Placeholder White".toByteArray(), retained = false)
+        runCurrent()
+        assertEquals(listOf("recipe:white"), r.port.armed, "nothing more")
+        assertTrue(r.controller.link.lastCommand.value!!.refused)
+        assertTrue(r.written.isEmpty(), "an arm writes no power command")
+    }
+
     @Test fun `a changed pin is announced again`() = runTest {
         val r = Rig(this, on)
         r.controller.start()
         runCurrent()
         fun options() = r.clients.single().published.filter { it.topic == "de1-a/config" }.map { it.payload }
         assertEquals(listOf("Placeholder Profile"), options())
-        r.port.pins += MqttPinnedProfile("p-2", "Other Profile", custom = false)
+        r.port.pins += MqttPinned("p-2", "Other Profile", custom = false)
         testScheduler.advanceTimeBy(2_500)
         runCurrent()
         assertEquals(listOf("Placeholder Profile", "Placeholder Profile, Other Profile"), options())

@@ -66,6 +66,8 @@ data class RecipeRunUi(
     val shotRunId: String? = null,
     /** Why the core's gate refuses every pick now ([gatePickLock]), or null. */
     val pickLock: coffee.crema.core.BrewPickLock? = null,
+    /** The run a hub armed whose pick this session can still undo ([RecipePicks.undoHeadless]). */
+    val headlessUndo: String? = null,
 ) {
     val onRecipes: Boolean get() = boot == AppBootKind.Recipes
     val live: Boolean get() = runLive(view)
@@ -74,6 +76,9 @@ data class RecipeRunUi(
     val pullsShot: Boolean get() = view?.steps.orEmpty().any { it.kind == StepKindName.Shot }
     val current: StepView? get() = view?.current?.let { id -> view.steps.firstOrNull { it.id == id } }
 }
+
+/** Who arms a recipe with nobody at the app, and why it may not any more ([refusal], asked in the turn of the arm). */
+internal class HeadlessArm(val source: coffee.crema.core.HeadlessSource, val refusal: () -> String?)
 
 /**
  * A finished run's Done card: the core's card (its lines outlive its fade
@@ -362,6 +367,9 @@ internal class RecipeRunController(
         applyHolds()
     }
 
+    /** The run a hub armed that Undo still takes back; null for none. */
+    internal fun offerHeadlessUndo(runId: String?) = update { it.copy(headlessUndo = runId) }
+
     /** Re-read the core's view, and map its holds. Any thread. */
     fun refresh() {
         if (!uiFlow.value.runsRecipes || released) return
@@ -443,11 +451,13 @@ internal class RecipeRunController(
      * Arm [recipeId] for this cup from the doc-JSON seam. False when it can't
      * run here (no doc, a blocking issue, a run in progress, a flow on the
      * machine), with a message, which [tell] shows: here, or on the remote
-     * that picked it (#859).
+     * that picked it (#859). For a [headless] source it goes through the
+     * core's arm-only entry, which can start nothing (#865).
      */
     suspend fun arm(
         recipeId: String,
         startOnPour: Boolean = true,
+        headless: HeadlessArm? = null,
         tell: (String) -> Unit = notify,
     ): Boolean = userOp(tell) {
         val s = uiFlow.value
@@ -459,10 +469,13 @@ internal class RecipeRunController(
         val arm = armJson(s, startOnPour, recipeWeighsOn(recipeId))
         // A flow on the DE1: the core refuses the arm with a message ("Finish
         // steaming first"), and the route goes on (#1064).
-        val refusal = library.armRecipe {
+        // Asked in the turn of the arm: nothing below waits before it.
+        headless?.refusal()?.let { return@userOp refuse(it, tell) }
+        val refusal = library.armRecipe(if (headless == null) bridge::recipeArmLocalOutcomeJson else bridge::recipeArmHeadlessJson) {
             buildJsonObject {
                 putJsonObject("at") { put("monoMs", mono); put("wallMs", wall) }
                 put("recipe", kotlinx.serialization.json.Json.parseToJsonElement(doc))
+                headless?.let { put("source", it.source.string) }
                 put("arm", arm)
                 putJsonObject("validation") {}
                 put("shotProfiles", shotProfiles(doc))

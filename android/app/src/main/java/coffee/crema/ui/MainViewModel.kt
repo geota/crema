@@ -472,6 +472,7 @@ class MainViewModel @JvmOverloads constructor(
                     timeToReady = st.timeToReady,
                     profile = st.profiles.firstOrNull { it.id == st.activeProfileId }?.name,
                     bean = st.activeBeanId?.let { id -> st.beans.firstOrNull { it.id == id }?.name },
+                    recipe = recipeStatus(),
                     scaleConnected = st.scaleState == ScaleBleManager.State.READY,
                     lastShot = lastShot,
                     descaleDue = st.maintenanceReadout?.let { !it.descaleOk },
@@ -495,9 +496,12 @@ class MainViewModel @JvmOverloads constructor(
             )
         }
 
-        // A hidden built-in keeps its pin, but isn't offered.
-        override fun pinnedProfiles() = _ui.value.let { st -> st.profiles.filter { it.pinned && it.id !in st.hiddenProfileIds } }
-            .map { coffee.crema.core.MqttPinnedProfile(it.id, it.name, custom = it.source == "custom") }
+        override fun menus() = coffee.crema.core.MqttMenus(
+            // A hidden built-in keeps its pin, but isn't offered.
+            profiles = _ui.value.let { st -> st.profiles.filter { it.pinned && it.id !in st.hiddenProfileIds } }
+                .map { coffee.crema.core.MqttPinned(it.id, it.name, custom = it.source == "custom") },
+            recipes = if (_ui.value.runsRecipes) hubMenu() else emptyList(),
+        )
 
         // Asked and made in one main-thread turn, as every pick is (X69).
         override suspend fun pickProfile(id: String, authorized: () -> Boolean): String? = withContext(Dispatchers.Main.immediate) {
@@ -505,7 +509,56 @@ class MainViewModel @JvmOverloads constructor(
             pickProfileForHub(id)
         }
 
+        override suspend fun armRecipe(id: String, authorized: () -> Boolean): String? = withContext(Dispatchers.Main.immediate) {
+            armRecipeForHub(id) { if (authorized()) null else coffee.crema.mqtt.mqttLink.commandsOff }
+        }
+
         override fun log(line: String) = appendLog(line)
+    }
+
+    /** The recipe armed or in progress for MQTT, and the last one that closed; null when this device runs none. */
+    private fun recipeStatus(): coffee.crema.core.RecipeStatus? {
+        if (!_ui.value.runsRecipes) return null
+        return runCatching { json.decodeFromString(coffee.crema.core.RecipeStatus.serializer(), bridge.recipeStatusJson()) }
+            .getOrElse { appendLog("Recipe status failed: ${it.message}"); null }
+    }
+
+    /** The last menu read for a hub, by the library's rows: it is asked for every second. */
+    private var hubMenu: Pair<List<kotlinx.serialization.json.JsonElement>, List<coffee.crema.core.MqttPinned>>? = null
+
+    /** The pinned recipes that need the DE1, as a hub's menu lists them (the core's `recipe_menu`). */
+    private fun hubMenu(): List<coffee.crema.core.MqttPinned> {
+        val rows = guided.recipes.libraryRows
+        hubMenu?.takeIf { it.first === rows }?.let { return it.second }
+        return runCatching { hubRecipeMenu(rows) }
+            .getOrElse { appendLog("Recipes for the hub failed: ${it.message}"); emptyList() }
+            .map { coffee.crema.core.MqttPinned(it.id, it.name, custom = !guided.recipes.isBuiltin(it.id)) }
+            .also { hubMenu = rows to it }
+    }
+
+    /**
+     * A hub's pick of recipe [id] (#865): null once it is armed and what Brew
+     * shows, or why not. It goes the way a remote's pick does, as a headless
+     * source, so the core can only arm it. [refusal] is asked in the turn of
+     * the arm.
+     */
+    private suspend fun armRecipeForHub(id: String, refusal: () -> String?): String? {
+        refusal()?.let { return it }
+        if (!settings.loaded) return "Crema is starting up"
+        if (firmware.ui.value.let { it.running || it.holdsLink }) return "The DE1 is updating its firmware"
+        if (!_ui.value.runsRecipes) return "This device can’t run recipes now"
+        val origin = coffee.crema.core.HeadlessSource.Mqtt
+        var why: String? = null
+        val armed = recipePicks.headlessPick(
+            // Never by the cup on the scale: whoever picked isn't at it.
+            arm = { recipeRun.arm(id, startOnPour = false, headless = HeadlessArm(origin, refusal)) { why = it } },
+            select = {
+                selectRecipe(id, guidedRecipe(id))
+                // Sets no grinder: the core only drops what the pick before left waiting.
+                grinderController.applyRecipeSettings(id, guided.recipeDocJson(id), coffee.crema.core.PickOrigin.Headless(origin))
+            },
+        )
+        return if (armed) null else why ?: HUB_RECIPE_BUSY
     }
 
     /** A hub's pick of profile [id] (#1322): null once it is what Brew shows, or why not. */
@@ -1147,6 +1200,9 @@ class MainViewModel @JvmOverloads constructor(
 
     /** Undo the pick [seq] that ended a recipe: the selection before it. */
     fun undoRecipePick(seq: Long) = recipePicks.undo(seq)
+
+    /** The runner card's Undo on a recipe a hub armed. */
+    fun undoHubRecipe() = recipePicks.undoHeadless()
 
     /** The pick [seq]'s message went without Undo. */
     fun consumeRecipePickUndo(seq: Long) = recipePicks.dropUndo(seq)

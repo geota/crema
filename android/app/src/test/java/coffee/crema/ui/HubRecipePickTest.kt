@@ -372,10 +372,10 @@ class HubRecipePickTest {
     fun `a home automation hub is offered the pinned profiles, not the hidden ones, and told which are custom`() {
         val vm = hub()
         val profiles = VmHarness.ownState(vm).profiles
-        assertEquals(profiles.filter { it.pinned }.map { it.id }, vm.mqttPort.pinnedProfiles().map { it.id })
+        assertEquals(profiles.filter { it.pinned }.map { it.id }, vm.mqttPort.menus().profiles.map { it.id })
         val one = profiles.first { !it.pinned }
         VmHarness.onMain("the pin") { vm.togglePinProfile(one.id) }
-        fun offered(id: String) = vm.mqttPort.pinnedProfiles().singleOrNull { it.id == id }
+        fun offered(id: String) = vm.mqttPort.menus().profiles.singleOrNull { it.id == id }
         VmHarness.idleUntil("pinned") { offered(one.id) != null }
         assertEquals(one.name to false, offered(one.id)?.let { it.name to it.custom })
 
@@ -397,6 +397,99 @@ class HubRecipePickTest {
         VmHarness.idleUntil("hidden") { one.id in VmHarness.ownState(vm).hiddenProfileIds }
         assertTrue(VmHarness.ownState(vm).profiles.first { it.id == one.id }.pinned, "it keeps its pin")
         assertNull(offered(one.id))
+    }
+
+    /** A home automation hub's recipe pick (#865), as its MQTT command reaches the session. */
+    private fun hubArm(vm: MainViewModel, id: String, authorized: () -> Boolean = { true }): String? =
+        VmHarness.onMain("the hub's recipe") { vm.mqttPort.armRecipe(id, authorized) }.also { VmHarness.idle() }
+
+    private fun recipeOnBrew(vm: MainViewModel) = VmHarness.ownState(vm).let { listOf(it.activeRecipeId, it.activeProfileId, run(vm)?.runId, run(vm)?.phase) }
+
+    @Test
+    fun `a hub arms a pinned recipe, says so on the card, and starts nothing`() {
+        val vm = hub()
+        val byHand = recipe(vm, "v60", listOf(pour), byHand = true)
+        val id = recipe(vm, "white")
+        assertEquals(listOf(id), vm.mqttPort.menus().recipes.map { it.id }, "only the pinned recipes that need the DE1")
+        val profile = VmHarness.ownState(vm).activeProfileId
+        val armedAs = { vm.mqttPort.inputs(0, true, null).recipe }
+        assertNull(armedAs()?.name)
+
+        assertNull(hubArm(vm, id))
+        assertEquals(listOf(id, profile, run(vm)?.runId, RunPhase.Armed), recipeOnBrew(vm))
+        assertEquals(coffee.crema.core.HeadlessSource.Mqtt, run(vm)?.armedBy)
+        assertEquals("Armed over MQTT", coffee.crema.ui.brewlog.armedOver(VmHarness.ownState(vm).recipeRun, id))
+        assertNull(coffee.crema.ui.brewlog.armedOver(VmHarness.ownState(vm).recipeRun, byHand))
+        assertEquals("Example white", armedAs()?.name)
+        assertFalse(VmHarness.ownState(vm).shotStarting)
+
+        // Undo: disarmed, and Brew as it was. It arms nothing.
+        VmHarness.onMain("Undo") { vm.undoHubRecipe() }
+        VmHarness.idle()
+        assertEquals(null to profile, VmHarness.ownState(vm).let { it.activeRecipeId to it.activeProfileId })
+        assertFalse(VmHarness.ownState(vm).recipeRun.armedOrLive)
+        assertNull(VmHarness.ownState(vm).recipeRun.headlessUndo)
+    }
+
+    @Test
+    fun `an Undo of a hub's recipe shows the recipe before it, and is gone once it starts`() {
+        val vm = hub()
+        val first = recipe(vm, "first", listOf(instruction))
+        val second = recipe(vm, "second", listOf(instruction))
+        assertEquals(CommandOutcome.Accepted, pick(vm, first))
+        assertNull(hubArm(vm, second))
+        VmHarness.onMain("Undo") { vm.undoHubRecipe() }
+        VmHarness.idle()
+        assertEquals(first, VmHarness.ownState(vm).activeRecipeId)
+        assertFalse(VmHarness.ownState(vm).recipeRun.armedOrLive, "Undo arms nothing")
+
+        assertNull(hubArm(vm, second))
+        act(vm, RunActionKind.Start)
+        val started = recipeOnBrew(vm)
+        assertNull(coffee.crema.ui.brewlog.armedOver(VmHarness.ownState(vm).recipeRun, second))
+        VmHarness.onMain("a late Undo") { vm.undoHubRecipe() }
+        VmHarness.idle()
+        assertEquals(started, recipeOnBrew(vm))
+    }
+
+    @Test
+    fun `a hub's recipe changes nothing while a recipe is in progress, the machine runs, or commands are off`() {
+        val vm = hub()
+        val first = recipe(vm, "first", listOf(instruction))
+        val other = recipe(vm, "other")
+        assertEquals(CommandOutcome.Accepted, pick(vm, first))
+        val armed = recipeOnBrew(vm)
+        assertEquals("Commands are off in Crema", hubArm(vm, other) { false })
+        // They go off while the arm waits its turn.
+        var asked = 0
+        assertEquals("Commands are off in Crema", hubArm(vm, other) { asked++ == 0 })
+        assertNotNull(hubArm(vm, "recipe:gone"))
+        assertEquals(armed, recipeOnBrew(vm))
+
+        act(vm, RunActionKind.Start)
+        act(vm, RunActionKind.Next)
+        val between = recipeOnBrew(vm)
+        assertNotNull(hubArm(vm, other))
+        assertEquals(between, recipeOnBrew(vm))
+
+        act(vm, RunActionKind.End)
+        de1(vm, 5)
+        val steaming = recipeOnBrew(vm)
+        assertEquals("Finish steaming first", hubArm(vm, other))
+        assertEquals(steaming, recipeOnBrew(vm))
+    }
+
+    /** #861: nobody at the app picked it. */
+    @Test
+    fun `a hub's recipe sets no grinder`() {
+        val vm = hub()
+        val motto = assertNotNull(vm.addGrinder("", "bookoo-motto-80"))
+        VmHarness.onMain("the grinder") { vm.setActiveGrinder(motto.id) }
+        val id = recipe(vm, "turbo", extra = """"grinderSettings":[{"grinderModel":"bookoo-motto-80","settings":{"grindRpm":1200}}],""")
+        assertNull(hubArm(vm, id))
+        VmHarness.drainCoreLane(vm)
+        repeat(10) { VmHarness.advance(100) }
+        assertNull(VmHarness.ownState(vm).recipeGrinderNote())
     }
 
     @Test
