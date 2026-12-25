@@ -73,7 +73,7 @@
 	import { getSettingsStore } from '#lib/settings/index.js';
 	import { getMqttRuntime } from '#lib/mqtt/runtime.svelte.js';
 	import { installServiceWorker, type Handle as ServiceWorkerHandle } from '#lib/pwa/register.js';
-	import { canReloadNow, reloadInputsOf, type ReloadInputs } from '#lib/pwa/update-gate.js';
+	import { canReloadNow, reloadDeferredLine, reloadInputsOf, type ReloadInputs } from '#lib/pwa/update-gate.js';
 	import CoreLoadFailed from '#lib/shell/CoreLoadFailed.svelte';
 	import OpenElsewhere from '#lib/shell/OpenElsewhere.svelte';
 	import { OpenElsewhereError } from '#lib/state/boot-admission.js';
@@ -184,7 +184,7 @@
 				},
 				// Tapped mid-shot (or mid-steam): not now; offered again once idle.
 				onDeferred: () =>
-					toast.info('The machine is busy — the update will be offered again once it is idle.', 6000)
+					toast.info(reloadDeferredLine('update', recipeChangesWaiting()), 6000)
 			});
 		}
 		// Web Bluetooth is Chromium-only. The app still loads on Firefox / Safari /
