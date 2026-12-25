@@ -677,6 +677,47 @@ class RecipeRunVmTest {
         VmHarness.idleUntil("the hot water asked for") { hotWater in asked }
     }
 
+    /** The core's outputs, the consumer's rounds and the taps re-read the view
+     *  on threads of their own. One held up between its read and its publish
+     *  put its older view over a newer one, where it stayed until the run
+     *  moved again: the next tap was then refused, as not on this step. */
+    @Test fun `a view read earlier never replaces one read later`() {
+        val vm = session()
+        onWaterStep(vm)
+        val stepId = assertNotNull(run(vm).view?.current)
+        fun core(action: String) = VmHarness.bridge(vm).recipeActionOutcomeJson(
+            """{"at":{"monoMs":${SystemClock.elapsedRealtime()},"wallMs":${System.currentTimeMillis()}},""" +
+                """"action":{"runId":"${run(vm).view!!.runId}","stepId":"$stepId","action":"$action"}}""",
+        )
+        // Holds up the first refresh between its read and its publish, until
+        // the later one is done, or shows that it waits its turn.
+        val held = java.util.concurrent.CountDownLatch(1)
+        val later = java.util.concurrent.CountDownLatch(1)
+        val publish = RecipeRunController::class.java.getDeclaredField("updateUi").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val real = publish.get(vm.recipeRun) as ((MainUiState) -> MainUiState) -> Unit
+        publish.set(vm.recipeRun, { change: (MainUiState) -> MainUiState ->
+            if (Thread.currentThread().name == "earlier refresh" && held.count > 0) {
+                held.countDown()
+                later.await(500, java.util.concurrent.TimeUnit.MILLISECONDS)
+            }
+            real(change)
+        })
+        try {
+            core("pause")
+            val earlier = kotlin.concurrent.thread(name = "earlier refresh") { vm.recipeRun.refresh() }
+            assertTrue(held.await(10, java.util.concurrent.TimeUnit.SECONDS))
+            core("resume")
+            vm.recipeRun.refresh()
+            later.countDown()
+            earlier.join()
+        } finally {
+            publish.set(vm.recipeRun, real)
+        }
+        assertEquals(RunPhase.Running, run(vm).view?.phase)
+        assertTrue(act(vm, RunActionKind.Pause), "the step's button takes the tap")
+    }
+
     /** The tries come 3, 10, then every 30 s after the last, and a tap
      *  between them doesn't put the next one off. */
     @Test fun `the consumer's own tries back off, and taps don't delay them`() {
