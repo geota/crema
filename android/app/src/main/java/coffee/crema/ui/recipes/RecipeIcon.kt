@@ -28,9 +28,11 @@ import coffee.crema.brew.CustomMethods
 import coffee.crema.brew.customMethodIcon
 import coffee.crema.brew.isCustomMethodId
 import coffee.crema.core.RecipeIconDrawing
+import coffee.crema.core.RecipeIconGroup
 import coffee.crema.core.RecipeIconLayer
 import coffee.crema.core.recipeCall
 import coffee.crema.ui.coreJson
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.util.concurrent.ConcurrentHashMap
@@ -57,6 +59,18 @@ private fun iconOf(picked: String?, method: String?, methodIcon: String?): Parse
         }
         ParsedIcon(coreJson.decodeFromString(RecipeIconDrawing.serializer(), recipeCall("recipe_icon", input.toString())))
     }
+
+/** The icons a person can pick, in the picker's sections (`recipe_icon_choices`). */
+internal val recipeIconGroups: List<RecipeIconGroup> by lazy {
+    coreJson.decodeFromString(ListSerializer(RecipeIconGroup.serializer()), recipeCall("recipe_icon_choices", "{}"))
+}
+
+/** What the editor's Icon row says: the pick's name, or Automatic. A name from a newer Crema has none here. */
+internal fun recipeIconWords(picked: String?): String {
+    if (picked == null) return "Automatic"
+    val name = iconOf(picked, null, null).drawing.name
+    return recipeIconGroups.flatMap { it.icons }.firstOrNull { it.name == name }?.label ?: "Not in this version"
+}
 
 /**
  * A recipe's own icon (#1229): the one [picked] for it, else its [method]'s
