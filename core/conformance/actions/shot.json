@@ -57,10 +57,11 @@
 		},
 		{
 			"id": "tds",
-			"shown": { "webWide": "TDS", "webPhone": "TDS" },
-			"gaps": {
-				"androidWide": "Coming in the next pull request (#767)",
-				"androidPhone": "Coming in the next pull request (#767)"
+			"shown": {
+				"webWide": "TDS",
+				"webPhone": "TDS",
+				"androidWide": "TDS",
+				"androidPhone": "TDS"
 			}
 		},
 		{
