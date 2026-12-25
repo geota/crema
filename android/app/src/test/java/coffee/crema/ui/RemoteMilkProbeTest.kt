@@ -13,6 +13,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * The hub's milk probe (#853; spec §3.1: the hub owns the probe and the
@@ -67,7 +68,7 @@ class RemoteMilkProbeTest {
         VmHarness.drainCoreLane(vm)
         VmHarness.idle()
         assertEquals(coffee.crema.settings.MilkStopAnswer(), VmHarness.ownState(vm).milkStop.answer)
-        assertNull(vm.ui.value.guidedBrew.cueKind)
+        assertTrue(VmHarness.guidedBrew(vm).cuesForTest.isEmpty())
     }
 
     /** Both frames share the hub's counter: an older snapshot never undoes a newer update. */

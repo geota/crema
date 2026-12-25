@@ -170,7 +170,7 @@ class OwnStateReadsTest {
         ),
         "LibraryController.kt" to setOf("quickSaveInTurn", "captureCompletedShot"),
         "GuidedBrewController.kt" to setOf(
-            "guidedBeanId", "openGuidedLogBrew", "openLogBrew", "defaultBrewRecipeFor", "resolveGuidedSetup",
+            "openLogBrew", "defaultBrewRecipeFor",
         ),
         "MachineSessionController.kt" to setOf("shotDiagSummary", "pushStopTargets"),
     )

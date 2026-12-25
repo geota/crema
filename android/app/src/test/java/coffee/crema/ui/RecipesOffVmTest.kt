@@ -33,8 +33,7 @@ import kotlin.test.assertTrue
 
 /**
  * Starts on which the shot history can't hold a recipe run (#860): recipes
- * are there to see, pick and edit, none starts, and Brew says why. There is
- * no other way to brew one.
+ * are there to see, pick and edit, none starts, and Brew says why.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [35])
@@ -52,7 +51,6 @@ class RecipesOffVmTest {
 
     /** The app as built, once its boot is decided. */
     private fun start(): MainViewModel {
-        VmHarness.boot = null
         return VmHarness.build(store).also { vm ->
             VmHarness.awaitStartupLoaded(vm)
             VmHarness.idleUntil("the boot") { run(vm).off != null || VmHarness.library(vm).recipeRouteReadyNow }
@@ -100,10 +98,6 @@ class RecipesOffVmTest {
         VmHarness.idle()
         assertTrue(why.line in VmHarness.ownState(vm).userMessages.drop(said), "${VmHarness.ownState(vm).userMessages}")
         assertNull(run(vm).view)
-        // The guided brew isn't there in its place.
-        vm.brewSessionArm(VmHarness.ownState(vm).builtinRecipes.first(), startOnPour = false)
-        VmHarness.idle()
-        assertEquals("idle", VmHarness.ownState(vm).guidedBrew.phase)
         // Back to espresso, for a shot.
         val profile = VmHarness.ownState(vm).profiles.first().id
         vm.pickProfile(profile)

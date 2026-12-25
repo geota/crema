@@ -826,12 +826,11 @@ class MainActivity : ComponentActivity() {
                 // phone and a sheet on its owning tab on the tablet; the draft is
                 // VM-held, so the incoming host just needs the right route.
                 val logBrewOwner = viewModel.logBrew.collectAsStateWithLifecycle().value?.owner
-                // The guided-brew recipe editor (issue #10 Phase 2): the same
-                // hand-off — a pushed `recipe-edit` route on the phone, a side
-                // sheet on the owning tab (Scale or Profiles) on the tablet.
-                // The step editor (R11) rides the same route: one editor is open at a time.
+                // The recipe editor (R11): the same hand-off — a pushed
+                // `recipe-edit` route on the phone, a side sheet on the owning
+                // tab on the tablet.
                 val recipeDocEdit = viewModel.recipeDocEdit.collectAsStateWithLifecycle().value
-                val recipeEditOwner = viewModel.recipeEdit.collectAsStateWithLifecycle().value?.owner ?: recipeDocEdit?.owner
+                val recipeEditOwner = recipeDocEdit?.owner
                 // The brewing-method dialog (issue #10 feedback) rides on top of
                 // either: a pushed `method-edit` route on the phone (over the
                 // form that opened it), a side sheet on the tablet.
@@ -992,14 +991,7 @@ class MainActivity : ComponentActivity() {
                             coffee.crema.ui.brewlog.LogBrewScreen(viewModel, onBack = back)
                         },
                         recipeEditContent = { back ->
-                            // Fixed for the entry's life: closing the step editor must not
-                            // swap in the legacy one (and pop twice) as the route leaves.
-                            val doc = remember { viewModel.recipeDocEdit.value != null }
-                            if (doc) {
-                                coffee.crema.ui.recipes.RecipeDocEditorScreen(viewModel, onBack = back)
-                            } else {
-                                coffee.crema.ui.brewlog.RecipeEditorScreen(viewModel, onBack = back)
-                            }
+                            coffee.crema.ui.recipes.RecipeDocEditorScreen(viewModel, onBack = back)
                         },
                         methodEditContent = { back ->
                             coffee.crema.ui.brewlog.MethodEditScreen(viewModel, onBack = back)

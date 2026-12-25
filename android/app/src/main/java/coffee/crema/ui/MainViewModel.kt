@@ -925,22 +925,16 @@ class MainViewModel @JvmOverloads constructor(
         onShotKept = { onShotKept(it) },
     )
 
-    // ── Guided brew sessions, recipes, custom methods and the Brew Log ────
-    // (issue #10) — see [GuidedBrewController]. It registers the session
-    // handlers on [lane] as it is built; its drafts and selections are
-    // re-exposed below so the screens keep reading the VM.
+    // ── Recipes, custom methods and the Brew Log ──────────────────────────
+    // (issue #10) — see [GuidedBrewController]. Its drafts are re-exposed
+    // below so the screens keep reading the VM.
 
     private val guided: GuidedBrewController = GuidedBrewController(
         app = app,
-        json = json,
         scope = viewModelScope,
-        bridge = bridge,
-        lane = lane,
         uiFlow = _ui.state,
-        liveState = { _live.value },
         effectiveState = { effectiveState() },
         updateUi = { transform -> _ui.update(transform) },
-        setBrewSessionActive = { bgConnection.setBrewSessionActive(it) },
         persistPrefs = { persistPrefs() },
         addManualBrew = { library.addManualBrew(it) },
         retagBrewMethod = { id, method, label -> library.retagBrewMethod(id, method, label) },
@@ -985,7 +979,13 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     /** Save the editor's recipe and close it. */
-    fun saveRecipeDoc(): String? = guided.docEdits.save()
+    fun saveRecipeDoc(): String? {
+        val onBrew = guided.docEdits.state.value?.owner == coffee.crema.ui.recipes.RecipeDocOwner.BREW
+        val id = guided.docEdits.save() ?: return null
+        // Made on Brew (new, or a built-in's copy): it is what Brew brews next.
+        if (onBrew && _ui.value.mirror == null && id != _ui.value.activeRecipeId) pickRecipe(id, origin = null)
+        return id
+    }
 
     private val _recipeShare = kotlinx.coroutines.flow.MutableStateFlow<coffee.crema.ui.recipes.RecipeSharing?>(null)
 
@@ -1193,7 +1193,7 @@ class MainViewModel @JvmOverloads constructor(
     private fun recipeRequest(id: String, origin: coffee.crema.core.PickOrigin) =
         coffee.crema.core.PickRequest(target = coffee.crema.core.PickTarget.Recipe, id = id, origin = origin)
 
-    /** This device's picks on the recipe boot, through the core's gate (§3.4). */
+    /** This device's picks, through the core's gate (§3.4). */
     private val recipePicks: RecipePicks by lazy {
         RecipePicks(
             ask = bridge::pickJson,
@@ -1270,7 +1270,7 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     /**
-     * The recipe runner on the stage-2 boot (R12): the core's run view, the
+     * The recipe runner (R12): the core's run view, the
      * actions, the readings and the holds. Recipes arm from the unified
      * store ([coffee.crema.brew.RecipeLibraryStore.docJson]).
      */
@@ -1292,9 +1292,8 @@ class MainViewModel @JvmOverloads constructor(
                 else -> false
             }
         },
-        // RunHolds.keep_alive replaces the guided brew's keep-alive on this
-        // boot (session-holder §7.8): the same leg, still charging only, with
-        // a timed wake lock.
+        // RunHolds.keep_alive (session-holder §7.8): charging only, with a
+        // timed wake lock.
         keepAlive = { active, until ->
             bgConnection.setBrewSessionActive(active)
             bgConnection.setBrewSessionLockUntil(until)
@@ -1403,17 +1402,8 @@ class MainViewModel @JvmOverloads constructor(
         viewModelScope.launch { recipeRun.detach() }
     }
 
-    /** The running session's weight curve + stage marks, for the live chart. */
-    val liveBrewSeries: StateFlow<coffee.crema.core.BrewSeries> get() = guided.liveBrewSeries
-
     /** The open Log-brew form's draft, or null (see [NavRestore.restoreRoute]). */
     val logBrew: StateFlow<coffee.crema.ui.brewlog.BrewLogDraft?> get() = guided.logBrew
-
-    /** The guided brew's setup picks (recipe, start-on-pour, bean). */
-    val guidedSetup: StateFlow<coffee.crema.ui.brewlog.GuidedBrewSetup> get() = guided.guidedSetup
-
-    /** The open recipe editor's working copy, or null. */
-    val recipeEdit: StateFlow<coffee.crema.ui.brewlog.RecipeEditDraft?> get() = guided.recipeEdit
 
     /** The add / edit method dialog's draft, or null. */
     val methodEdit: StateFlow<coffee.crema.ui.brewlog.MethodEditDraft?> get() = guided.methodEdit
@@ -1459,33 +1449,7 @@ class MainViewModel @JvmOverloads constructor(
     @androidx.annotation.VisibleForTesting
     internal val wakePending: Boolean get() = wake.pending
 
-    /** Arm a session for [recipe]; [startOnPour] starts it at the first pour. */
-    fun brewSessionArm(recipe: coffee.crema.core.BrewRecipe, startOnPour: Boolean) {
-        // The facade's runner never runs beside the recipe route.
-        if (_ui.value.recipeRun.onRecipes) return
-        // A paired remote runs no recipe of its own (O1).
-        if (_ui.value.mirror != null) return
-        // A brew started anywhere selects its
-        // recipe, so Brew shows it in Manual on either layout (brew-modes §2).
-        if (_ui.value.activeRecipeId != recipe.id) pickRecipe(recipe.id, origin = null)
-        guided.brewSessionArm(recipe, startOnPour)
-    }
-
-    /** Start an armed session's clock (the Start tap). */
-    fun brewSessionBegin() = guided.brewSessionBegin()
-    fun brewSessionPause() = guided.brewSessionPause()
-    fun brewSessionResume() = guided.brewSessionResume()
-    fun brewSessionSkip() = guided.brewSessionSkip()
-    fun brewSessionFinish() = guided.brewSessionFinish()
-
-    /** Drop the session without a summary (backing out of setup / discard). */
-    fun brewSessionCancel() = guided.brewSessionCancel()
-
-    /** Clear a finished session's summary card (after save or discard). */
-    fun brewSessionClearSummary() = guided.brewSessionClearSummary()
-
     // Recipe library.
-    fun upsertBrewRecipe(recipe: coffee.crema.core.BrewRecipe) = guided.upsertBrewRecipe(recipe)
     fun duplicateBrewRecipe(id: String): coffee.crema.core.BrewRecipe? = guided.duplicateBrewRecipe(id)
     fun isBuiltinRecipe(id: String): Boolean = guided.isBuiltinRecipe(id)
     fun deleteBrewRecipe(id: String) = guided.deleteBrewRecipe(id)
@@ -1496,24 +1460,6 @@ class MainViewModel @JvmOverloads constructor(
     fun recipeDocJson(id: String): String? = guided.recipeDocJson(id)
     /** Hide the recipe migration notice everywhere it shows. */
     fun dismissRecipeMigrationNotice() = guided.dismissMigrationNotice()
-
-    // Setup selections + the recipe editor.
-    fun selectGuidedRecipe(recipe: coffee.crema.core.BrewRecipe) = guided.selectGuidedRecipe(recipe)
-    fun setGuidedStartOnPour(on: Boolean) = guided.setGuidedStartOnPour(on)
-    fun guidedBeanId(st: MainUiState = effectiveState()): String? = guided.guidedBeanId(st)
-    fun openRecipeEdit(owner: String, recipe: coffee.crema.core.BrewRecipe, isNew: Boolean = false) =
-        guided.openRecipeEdit(owner, recipe, isNew)
-    fun updateRecipeEdit(transform: (coffee.crema.ui.brewlog.RecipeEditDraft) -> coffee.crema.ui.brewlog.RecipeEditDraft) =
-        guided.updateRecipeEdit(transform)
-    fun setRecipeEditMethod(method: String) = guided.setRecipeEditMethod(method)
-    fun closeRecipeEdit() = guided.closeRecipeEdit()
-    fun saveRecipeEdit() {
-        val owner = guided.recipeEdit.value?.owner
-        val saved = guided.saveRecipeEdit() ?: return
-        // Brew's editor (Duplicate to edit, + New recipe) comes back on the
-        // saved recipe: Manual brews what was just saved.
-        if (owner == coffee.crema.ui.brewlog.RecipeEditOwner.BREW && _ui.value.mirror == null) pickRecipe(saved.id, origin = null)
-    }
 
     // Your own brewing methods.
     fun openNewMethod(target: String, label: String = "") = guided.openNewMethod(target, label)
@@ -1526,9 +1472,6 @@ class MainViewModel @JvmOverloads constructor(
     fun deleteCustomMethod(id: String) = guided.deleteCustomMethod(id)
     fun acceptSaveMethodPrompt() = guided.acceptSaveMethodPrompt()
     fun dismissSaveMethodPrompt() = guided.dismissSaveMethodPrompt()
-
-    /** The finished session's "Save brew…": the Log-brew form, pre-filled with measured truth. */
-    fun openGuidedLogBrew(owner: String = coffee.crema.ui.brewlog.BrewLogOwner.BREW) = guided.openGuidedLogBrew(owner)
 
     /**
      * What this device does for each [MachineCommand]: the bodies behind the
@@ -1576,8 +1519,8 @@ class MainViewModel @JvmOverloads constructor(
         // Someone is using Crema on a mirror: that's presence at the machine.
         override fun notePeerActivity() = presence.idleActivity(coffee.crema.core.IdleActivity.Mirror)
         override fun configReady(): Boolean = settings.loaded
-        // On the recipe boot the core decides, and ends an armed recipe (X69);
-        // else a peer's pick asks the same verdict as a local load (#650).
+        // The core decides, and ends an armed recipe (X69); on a remote
+        // a peer's pick asks the same verdict as a local load (#650).
         override fun leaveForProfilePick(id: String, origin: coffee.crema.core.PickOrigin): String? =
             if (recipePicks.decides) {
                 recipePicks.refusalOrLeave(profileRequest(coffee.crema.core.PickTarget.Profile, id, origin))
@@ -2534,10 +2477,10 @@ class MainViewModel @JvmOverloads constructor(
         // restore); before the library and the boot are known, one that can't
         // be read says nothing.
         viewModelScope.launch {
-            _ui.state.map { Triple(it.activeRecipeId, it.brewLibrary, it.recipeRun.boot) to it }
+            _ui.state.map { Triple(it.activeRecipeId, it.brewLibrary, it.recipeRun.booted) to it }
                 .distinctUntilChanged { (a, _), (b, _) -> a.first == b.first && a.second === b.second && a.third == b.third }
                 .map { (_, st) ->
-                    val known = st.builtinRecipes.isNotEmpty() && st.recipeRun.boot != null
+                    val known = st.builtinRecipes.isNotEmpty() && st.recipeRun.booted
                     val id = if (known) st.selectedRecipeId() else st.activeRecipeId
                     id to id?.let(guided::recipeDocJson)
                 }
@@ -3238,9 +3181,8 @@ class MainViewModel @JvmOverloads constructor(
             // A load that failed before the prefs still lets a hub serve.
             settings.ready.complete(Unit)
         }
-        // The boot selector (R12): once startup has loaded (outside its store
-        // lock, which the route's cut takes), the recipe route opens on the
-        // stage-2 authority; otherwise the facade runs as before.
+        // Once startup has loaded (outside its store lock, which the route's
+        // cut takes), the recipe route opens, or recipes are off (R12).
         viewModelScope.launch {
             startupLoad.join()
             recipeRun.boot()
@@ -3321,7 +3263,7 @@ class MainViewModel @JvmOverloads constructor(
             return
         }
         if (st.activeRecipeId == null) return
-        // A guided brew keeps its recipe (§4: no row changes during one): a
+        // A running brew keeps its recipe (§4: no row changes during one): a
         // profile that changes under it (a linked bag, a Quick Save copy, a
         // peer's edit) must not take Brew off its Manual page (REVIEW-532 M1).
         if (st.brewPickLock()?.recipesLocked == true) return
@@ -3363,31 +3305,24 @@ class MainViewModel @JvmOverloads constructor(
     /**
      * Pick recipe [id] in Brew's picker (brew-modes §2): Brew turns to Manual.
      * Local to this device, except on a remote, which picks the hub's recipes
-     * ([pickHubRecipe]); the profile stays for Espresso. On the recipe boot
-     * the core's gate decides ([RecipePicks]), and a recipe only its runner
-     * brews (a machine step, a tea) is picked too. On the facade it is refused
-     * while the lock (§4) covers recipe rows. Whether it was picked.
+     * ([pickHubRecipe]); the profile stays for Espresso. The core's gate
+     * decides ([RecipePicks]). Whether it was picked.
      */
     fun pickRecipe(id: String, origin: coffee.crema.core.PickOrigin? = coffee.crema.core.PickOrigin.Picker): Boolean {
         val st = _ui.value
         if (st.mirror != null) return pickHubRecipe(id)
         val recipe = guidedRecipe(id)
-        val doc = st.runnableDocRecipes().firstOrNull { it.id == id }
+        val doc = st.brewLibrary.docRecipes.firstOrNull { it.id == id }
         if (recipe == null && doc == null) return false
         // A person's pick also sets the grinder; a select-only one (origin null) doesn't.
         val make = {
             selectRecipe(id, recipe)
             origin?.let { grinderController.applyRecipeSettings(id, guided.recipeDocJson(id), it) }
         }
-        if (recipePicks.decides) {
-            return recipePicks.pick(recipeRequest(id, origin ?: coffee.crema.core.PickOrigin.Picker), recipe?.name ?: doc?.name.orEmpty()) { make() }
-        }
-        effectiveState().brewPickLock()?.takeIf { it.recipesLocked }?.let { notifyUser(it.note); return false }
-        make()
-        return true
+        return recipePicks.pick(recipeRequest(id, origin ?: coffee.crema.core.PickOrigin.Picker), recipe?.name ?: doc?.name.orEmpty()) { make() }
     }
 
-    /** Recipe [id] as the guided engine brews it, or null when it can't. */
+    /** Recipe [id]'s hand-brew form, or null when it has none. */
     private fun guidedRecipe(id: String): coffee.crema.core.BrewRecipe? = _ui.value.let { st ->
         st.builtinRecipes.firstOrNull { it.id == id } ?: st.brewRecipes.firstOrNull { it.id == id && it.deletedAt == null }
     }
@@ -3450,18 +3385,15 @@ class MainViewModel @JvmOverloads constructor(
         return RecipePick(answer, said)
     }
 
-    /** Make [id] Brew's recipe; [recipe] is it as the guided engine brews it, when it can. */
+    /** Make [id] Brew's recipe; [recipe] is its hand-brew form, when it has one. */
     private fun selectRecipe(id: String, recipe: coffee.crema.core.BrewRecipe?) {
         val stored = BrewSelectionRules.pick(
             _ui.value.storedBrewSelection(),
             coffee.crema.core.BrewSelection(coffee.crema.core.BrewSelectionKind.Recipe, id),
         )
         _ui.update { it.copy(brewLibrary = it.brewLibrary.copy(activeRecipeId = stored.activeRecipeId)) }
-        // The guided engine brews the setup's recipe; recents follow the pick.
-        if (recipe != null) {
-            guided.selectGuidedRecipe(recipe)
-            guided.setDefaultBrewRecipe(recipe)
-        }
+        // Recents follow the pick.
+        recipe?.let(guided::setDefaultBrewRecipe)
         persistPrefs()
     }
 
@@ -3559,7 +3491,7 @@ class MainViewModel @JvmOverloads constructor(
      * `profile_load_verdict`). True when the load went ahead.
      */
     fun loadProfile(id: String): Boolean {
-        // On the recipe boot the core's gate decides, and a load ends a run between steps (§3.4).
+        // The core's gate decides, and a load ends a run between steps (§3.4).
         if (recipePicks.decides) {
             return pickProfileAs(coffee.crema.core.PickTarget.LibraryLoad, id, coffee.crema.core.PickOrigin.ProfilesLoad) { setActiveProfile(id) }
         }
@@ -4582,7 +4514,7 @@ class MainViewModel @JvmOverloads constructor(
         val shot = library.findShot(id) ?: return
         val stamp = java.text.SimpleDateFormat("MMM d", java.util.Locale.getDefault())
             .format(java.util.Date(shot.completedAtMs))
-        // On the recipe boot the core's gate decides instead of the lock.
+        // The core's gate decides instead of the lock, except on a remote.
         val gated = recipePicks.decides
         val context = if (gated) st.dialInContext(coffee.crema.core.BrewPickLockInput(shotRunning = false, guidedBrewRunning = false)) else st.dialInContext()
         val plan = dialInPlan(shot.dialInShot(stamp), context)
@@ -5880,8 +5812,6 @@ class MainViewModel @JvmOverloads constructor(
         // the hub's values: a snapshot that landed before the load finished
         // isn't clobbered by this device's own (§7.4).
         machineConfig.pushCoreInputs(effectiveState())
-        // The Brew setup opens on the most recent method, now it's known.
-        guided.resolveGuidedSetup()
         // Core state comes back before anything connects (deep dive §7.2), so
         // the connect sweep sees it.
         resumeCoreState()
@@ -6647,11 +6577,10 @@ class MainViewModel @JvmOverloads constructor(
     internal fun refreshWeightChip() {
         val ui = _ui.value
         val relayed = if (ui.multiDevice.proxyRole == "secondary") ui.doseFollow?.status?.string else null
-        val recipe = ui.guidedBrew.phase in RECIPE_RUN_PHASES
         val shows = runCatching {
             json.decodeFromString(
                 coffee.crema.core.WeightChipView.serializer(),
-                bridge.weightChip(SystemClock.elapsedRealtime().toULong(), recipe, relayed),
+                bridge.weightChip(SystemClock.elapsedRealtime().toULong(), false, relayed),
             ).shows
         }.getOrNull() ?: return
         if (_live.value.weightChip != shows) _live.update { it.copy(weightChip = shows) }
@@ -6811,10 +6740,6 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     internal companion object {
-        /** The guided-brew phases of a recipe run: Brew's weight chip stays
-         *  on the cup scale (#665). */
-        val RECIPE_RUN_PHASES = setOf("armed", "running", "paused")
-
         /** The live libraries reach the history index this long after their last change: a bean edit's burst writes once. */
         const val LIVE_SETTLE_MS = 250L
 

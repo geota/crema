@@ -161,15 +161,14 @@ class MilkStopVmTest {
             VmHarness.deliverCoreOutput(vm, """{"events":[{"type":"MilkProbe","content":{"view":{"status":"$status","path":"ObserveOnly","firmwarePending":false,"targetC":60.0}}}],"commands":[]}""")
             settle(vm)
         }
-        fun cued() = vm.ui.value.guidedBrew.cueKind
+        fun cues() = VmHarness.guidedBrew(vm).cuesForTest.toList()
         say("Armed")
-        assertNull(cued())
+        assertEquals(emptyList(), cues())
         say("StopNow")
-        assertEquals("boundary", cued())
-        val at = assertNotNull(vm.ui.value.guidedBrew.cueAtRealtime)
+        assertEquals(listOf("boundary"), cues())
         VmHarness.advance(1_000)
         say("StopNow")
-        assertEquals(at, vm.ui.value.guidedBrew.cueAtRealtime)
+        assertEquals(listOf("boundary"), cues())
     }
 
     @Test

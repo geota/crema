@@ -57,22 +57,6 @@ class RecipeLibraryRulesTest {
         assertNull(RecipeLibraryRules.defaultFor("espresso", listOf(mine), builtins, emptyMap(), defaults))
     }
 
-    @Test fun `the picker lists visible built-ins first then the users recipes`() {
-        val mine = r("recipe:mine")
-        val ids = RecipeLibraryRules.pickerFor("pourover", listOf(mine, r("recipe:ap", method = "aeropress")), builtins, setOf(kasuya.id))
-            .map { it.id }
-        assertEquals(listOf(v60.id, mine.id), ids)
-        // A hidden built-in that is the current selection stays listed.
-        val kept = RecipeLibraryRules.pickerFor("pourover", listOf(mine), builtins, setOf(kasuya.id), keep = kasuya.id)
-        assertEquals(listOf(v60.id, kasuya.id, mine.id), kept.map { it.id })
-    }
-
-    @Test fun `saving only becomes the default when the method has neither pointer nor built-in`() {
-        assertFalse(RecipeLibraryRules.becomesDefaultOnSave("pourover", emptyMap(), defaults))
-        assertTrue(RecipeLibraryRules.becomesDefaultOnSave("espresso", emptyMap(), defaults))
-        assertFalse(RecipeLibraryRules.becomesDefaultOnSave("espresso", mapOf("espresso" to "recipe:e"), defaults))
-    }
-
     @Test fun `duplicate hands the recipe to the core and decodes the copy`() {
         val copy = RecipeLibraryRules.duplicate(v60, "recipe:new", 9L) { json, id, now ->
             val src = CoreJson.decodeFromString(BrewRecipe.serializer(), json)
@@ -127,24 +111,7 @@ class RecipeLibraryRulesTest {
         assertEquals(240_000L, recipeEstimate(v60) { """{"totalMs":240000,"openEnded":false}""" }?.totalMs)
     }
 
-    @Test fun `a drawdown's expected time reads as guidance, other timed steps as a countdown`() {
-        val drawdown = BrewStep(kind = BrewStepKind.Drawdown, durationS = 55, advance = StepAdvance.Manual)
-        assertTrue(hasExpectedDuration(drawdown))
-        assertEquals("about 0:55 · until you tap", stepSpec(drawdown))
-        assertFalse(hasExpectedDuration(drawdown.copy(durationS = null)))
-        assertEquals("until you tap", stepSpec(drawdown.copy(durationS = null)))
-        val stir = BrewStep(kind = BrewStepKind.Stir, durationS = 5, advance = StepAdvance.Manual)
-        assertFalse(hasExpectedDuration(stir))
-        assertEquals("0:05", stepSpec(stir))
-    }
-
-    @Test fun `a new recipe is the core blank named with the UI label`() {
-        val blank = newRecipeFor("chemex", 7L, newId = { "recipe:n" }) { m, id, now ->
-            CoreJson.encodeToString(BrewRecipe.serializer(), r(id, method = m, name = "").copy(createdAt = now))
-        }
-        assertEquals("recipe:n", blank.id)
-        assertEquals("chemex", blank.method)
-        assertEquals("Chemex recipe", blank.name)
+    @Test fun `a method's label and icon`() {
         assertEquals("Kalita Wave", methodLabel("kalita_wave"))
         assertEquals("waves", methodIcon("kalita_wave"))
         assertEquals("hourglass-simple", methodIcon("chemex"))

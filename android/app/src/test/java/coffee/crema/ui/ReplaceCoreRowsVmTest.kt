@@ -53,7 +53,6 @@ class ReplaceCoreRowsVmTest {
         ?.takeUnless { it == JsonNull }?.jsonPrimitive?.content?.toUInt()
 
     private fun session(): MainViewModel {
-        VmHarness.boot = AppBootKind.Recipes
         val vm = VmHarness.build(viewModels)
         VmHarness.awaitStartupLoaded(vm)
         VmHarness.idleUntil("the boot") { VmHarness.library(vm).recipeRouteReadyNow }

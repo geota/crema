@@ -120,31 +120,6 @@ val BUILTIN_BREW_RECIPES: List<BrewRecipe> by lazy {
     CoreJson.decodeFromString<List<BrewRecipe>>(builtinBrewRecipesJson())
 }
 
-/**
- * The "+ New recipe" starting point for a method — the core's
- * `blank_recipe` (preset numbers, one pour, no credit), named with the UI's
- * copy ("Chemex recipe"). The runnable per-method defaults are the credited
- * built-ins, not this. A custom method starts from its style instead — the
- * core's `blank_recipe_for_style` (pour / pour + steep / pour + steep + press).
- * [core] and [styleCore] are the FFI calls, injectable for JVM tests.
- */
-fun newRecipeFor(
-    method: String,
-    nowMs: Long,
-    newId: () -> String = ::newRecipeId,
-    custom: CustomBrewMethod? = if (isCustomMethodId(method)) CustomMethods.find(method) else null,
-    styleCore: (String, String, Long) -> String = ::blankRecipeForStyleJson,
-    core: (String, String, Long) -> String = ::blankRecipeJson,
-): BrewRecipe {
-    val raw = if (custom != null) {
-        styleCore(CoreJson.encodeToString(CustomBrewMethod.serializer(), custom.copy(style = custom.style ?: BrewMethodStyle.Percolation)), newId(), nowMs)
-    } else {
-        core(method, newId(), nowMs)
-    }
-    val recipe = CoreJson.decodeFromString(BrewRecipe.serializer(), raw)
-    return recipe.copy(name = "${methodShortLabel(method)} recipe")
-}
-
 /** Display label for a step's kind. */
 fun stepKindLabel(kind: BrewStepKind): String = when (kind) {
     BrewStepKind.Bloom -> "Bloom"
@@ -155,37 +130,6 @@ fun stepKindLabel(kind: BrewStepKind): String = when (kind) {
     BrewStepKind.Press -> "Press"
     BrewStepKind.Drawdown -> "Drawdown"
     BrewStepKind.Other -> "Step"
-}
-
-/**
- * A step's display name: its own [BrewStep.label] when set ("Second pour"),
- * else its kind's label — the web guided panel's rule.
- */
-fun stepLabel(step: BrewStep): String = step.label?.trim()?.takeIf { it.isNotEmpty() } ?: stepKindLabel(step.kind)
-
-/**
- * Whether a step's duration is an expectation, not a countdown — the core's
- * `BrewStep::has_expected_duration` (a tap-to-finish drawdown with a
- * duration). The session never advances or cues it on time; the live card
- * shows "about 0:40 left", then "+0:12 over". The web's `hasExpectedDuration`.
- */
-fun hasExpectedDuration(step: BrewStep?): Boolean =
-    step != null && step.kind == BrewStepKind.Drawdown && step.advance == StepAdvance.Manual && step.durationS != null
-
-/** "to 250 g · 0:45" / "about 0:55 · until you tap" (a drawdown's expected
- *  time) / "until you tap" — one spec line per step, the web's rule. */
-fun stepSpec(step: BrewStep): String {
-    val parts = mutableListOf<String>()
-    step.targetWaterG?.let { parts.add("to ${it.roundToInt()} g") }
-    val d = step.durationS
-    if (d != null && hasExpectedDuration(step)) {
-        parts.add("about ${formatClock(d * 1000)}")
-        parts.add("until you tap")
-    } else if (d != null) {
-        parts.add(formatClock(d * 1000))
-    }
-    if (parts.isEmpty()) parts.add("until you tap")
-    return parts.joinToString(" · ")
 }
 
 /** "3:05" — m:ss for any duration in ms; "12:00:00" (h:mm:ss) from an hour up

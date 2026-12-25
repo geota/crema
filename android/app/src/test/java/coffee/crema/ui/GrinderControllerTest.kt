@@ -228,7 +228,7 @@ class GrinderControllerTest {
         val id = "recipe:$slug"
         ui.update {
             it.copy(
-                recipeRun = it.recipeRun.copy(boot = AppBootKind.Recipes),
+                recipeRun = it.recipeRun.copy(booted = true),
                 brewLibrary = it.brewLibrary.copy(docRecipes = listOf(DocRecipe(id, "Placeholder", null)), activeRecipeId = id),
             )
         }

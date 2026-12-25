@@ -252,7 +252,6 @@ class ScreenActionsTest {
         val bag = newBean("Example Bag", "roaster:a", null, null, 1L).copy(id = "bean:a", updatedAt = 1L)
         File(dir, "beanLibrary.json").writeText(coreJson.encodeToString(BeanLibrary.serializer(), BeanLibrary(listOf(bag), listOf(roaster, twin))))
         File(dir, "decent.json").writeText("""{"email":"user@example.com","token":"not-a-token"}""")
-        VmHarness.boot = AppBootKind.Recipes
         vm = VmHarness.build(store)
         VmHarness.awaitStartupLoaded(vm)
         VmHarness.idleUntil("the recipe boot") { VmHarness.library(vm).recipeRouteReadyNow }

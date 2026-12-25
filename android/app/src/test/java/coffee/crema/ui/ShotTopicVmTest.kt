@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModelStore
 import coffee.crema.core.MqttCompletedShot
 import coffee.crema.core.NotificationSource
 import coffee.crema.core.ShotDisposition
+import coffee.crema.history.HistoryStore
 import coffee.crema.history.Stage2Rule
 import coffee.crema.persist.SafeFile
 import kotlinx.serialization.json.JsonNull
@@ -36,13 +37,12 @@ class ShotTopicVmTest {
         VmHarness.end(viewModels)
     }
 
-    /** Pull a shot with [disposition]; its completion's wall-clock time. */
-    private fun pull(boot: AppBootKind, disposition: ShotDisposition): Long {
-        VmHarness.boot = boot
+    /** Pull a shot with [disposition], [recipes] running or off (a history not moved yet); its completion's wall-clock time. */
+    private fun pull(recipes: Boolean, disposition: ShotDisposition): Long {
+        HistoryStore.stage2Enabled = recipes
         val vm = VmHarness.build(viewModels)
         VmHarness.awaitStartupLoaded(vm)
         val library = VmHarness.library(vm)
-        if (boot == AppBootKind.Recipes) VmHarness.idleUntil("the boot") { library.recipeRouteReadyNow }
         LibraryController::class.java.getDeclaredField("mqttShot").apply { isAccessible = true }
             .set(library, { shot: MqttCompletedShot -> told += shot; Unit })
         val core = VmHarness.bridge(vm)
@@ -60,7 +60,7 @@ class ShotTopicVmTest {
         val capture = coreJson.parseToJsonElement(done).jsonObject.getValue("events").jsonArray
             .single { it.jsonObject.getValue("type").jsonPrimitive.content == "ShotCompleted" }
             .jsonObject.getValue("content").jsonObject["recipe_capture"]?.takeUnless { it == JsonNull }?.jsonPrimitive?.content?.toUInt()
-        assertEquals(boot == AppBootKind.Recipes, capture != null, "the route under test")
+        assertEquals(recipes, capture != null, "the route under test")
         val ended = System.currentTimeMillis()
         library.captureCompletedShot(12_000L, 36f, null, null, now = ended, shotId = "shot:example",
             disposition = disposition, sampleCount = 1u, recipeCapture = capture)
@@ -81,14 +81,14 @@ class ShotTopicVmTest {
         assertTrue(shot.effects.recordedHere && !shot.effects.replay)
     }
 
-    @Test fun `a recorded shot`() = toldOnce(pull(AppBootKind.Facade, ShotDisposition.Record), ShotDisposition.Record)
+    @Test fun `a recorded shot`() = toldOnce(pull(recipes = false, ShotDisposition.Record), ShotDisposition.Record)
 
-    @Test fun `an aborted pull, as its webhook`() = toldOnce(pull(AppBootKind.Facade, ShotDisposition.DiscardAborted), ShotDisposition.DiscardAborted)
+    @Test fun `an aborted pull, as its webhook`() = toldOnce(pull(recipes = false, ShotDisposition.DiscardAborted), ShotDisposition.DiscardAborted)
 
-    @Test fun `a shot the recipe app wrote behind`() = toldOnce(pull(AppBootKind.Recipes, ShotDisposition.Record), ShotDisposition.Record)
+    @Test fun `a shot the recipe app wrote behind`() = toldOnce(pull(recipes = true, ShotDisposition.Record), ShotDisposition.Record)
 
     @Test fun `a cleaning run is never told`() {
-        pull(AppBootKind.Facade, ShotDisposition.SkipCleaning)
+        pull(recipes = false, ShotDisposition.SkipCleaning)
         assertTrue(told.isEmpty())
     }
 }
