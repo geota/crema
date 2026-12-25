@@ -57,10 +57,13 @@ class SteamSheetButtonTest {
 
     @After fun tearDown() = VmHarness.end(store)
 
+    /** The screen is up. Before that `compose.waitForIdle()` has nothing to wait for, and takes two real seconds to say so (#881). */
+    private var shown = false
+
     private fun settle(vm: MainViewModel) {
         VmHarness.drainCoreLane(vm)
         VmHarness.idle()
-        compose.waitForIdle()
+        if (shown) compose.waitForIdle()
     }
 
     private fun feed(vm: MainViewModel, source: NotificationSource, data: ByteArray) {
@@ -100,6 +103,7 @@ class SteamSheetButtonTest {
             val ui by vm.ui.collectAsState()
             CremaTheme { CalibrateSteamSheet(ui.over(), vm, wide = true) }
         }
+        shown = true
         settle(vm)
         return vm
     }

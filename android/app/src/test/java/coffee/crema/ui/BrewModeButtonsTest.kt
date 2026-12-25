@@ -56,10 +56,13 @@ class BrewModeButtonsTest {
 
     private fun now() = SystemClock.elapsedRealtime().toULong()
 
+    /** The screen is up. Before that `compose.waitForIdle()` has nothing to wait for, and takes two real seconds to say so (#881). */
+    private var shown = false
+
     private fun settle() {
         VmHarness.drainCoreLane(vm)
         VmHarness.idle()
-        compose.waitForIdle()
+        if (shown) compose.waitForIdle()
     }
 
     private fun de1(state: Int, sub: Int) {
@@ -101,6 +104,7 @@ class BrewModeButtonsTest {
         VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).connectSweep("{}", now()))
         settle()
         compose.setContent { CremaTheme { if (phone) PhoneBrewScreen(vm, onNav = {}, onConnect = {}) else BrewScreen(vm, onNav = {}, onConnect = {}) } }
+        shown = true
         val ble = MainViewModel::class.java.getDeclaredField("ble").apply { isAccessible = true }.get(vm)
         @Suppress("UNCHECKED_CAST")
         (De1BleManager::class.java.getDeclaredField("_state").apply { isAccessible = true }.get(ble) as MutableStateFlow<De1BleManager.State>)
