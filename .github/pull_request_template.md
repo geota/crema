@@ -2,6 +2,10 @@
 
 ## Tests
 
+## The other layouts
+
+Behaviour change on one shell? Link the other shell's PR, or the row in `docs/capabilities.md` that says why not.
+
 ## Pre-review checklist
 
 See [.github/REVIEW_CHECKLIST.md](REVIEW_CHECKLIST.md). For each item, say "probe test" or "doesn't apply, because …":
