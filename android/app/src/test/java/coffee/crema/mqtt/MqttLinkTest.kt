@@ -128,6 +128,15 @@ class MqttLinkTest {
             return answer
         }
 
+        var de1 = true
+        var yielded = 0
+
+        override fun hasDe1() = de1
+
+        override fun takenOver() {
+            yielded++
+        }
+
         override fun log(line: String) {
             lines += line
         }
@@ -177,10 +186,10 @@ class MqttLinkTest {
         runCurrent()
         val authorized = r.host.authorizedAtRun!!
         assertTrue(authorized())
-        r.clients.single().events.onLost()
+        r.clients.single().events.onLost(null)
         // Ends at once, before the link's own thread hears of it.
         assertFalse(authorized())
-        advanceTimeBy(MqttLink.retryDelayS(0) * 1000L + 1)
+        advanceTimeBy(2 * 1000L + 1)
         runCurrent()
         assertIs<MqttLinkStatus.Connected>(r.link.status.value)
         assertFalse(authorized())
@@ -232,7 +241,7 @@ class MqttLinkTest {
         advanceTimeBy(2_001)
         runCurrent()
         assertEquals(4, (r.link.status.value as MqttLinkStatus.Retrying).inS)
-        assertEquals(60, MqttLink.retryDelayS(20))
+        assertEquals(60, MqttCore.afterDropS(null, hasDe1 = false, 20))
     }
 
     @Test fun `a flood is cut to what may wait, and a command that waited too long is refused`() = runTest {
@@ -269,7 +278,7 @@ class MqttLinkTest {
         runCurrent()
         fun dropAfter(ms: Long): Int {
             advanceTimeBy(ms)
-            r.clients.last().events.onLost()
+            r.clients.last().events.onLost(null)
             runCurrent()
             val inS = assertIs<MqttLinkStatus.Retrying>(r.link.status.value).inS
             advanceTimeBy(inS * 1000L)
@@ -278,6 +287,56 @@ class MqttLinkTest {
         }
         assertEquals(listOf(2, 4, 8), listOf(dropAfter(5_000), dropAfter(5_000), dropAfter(59_999)))
         assertEquals(2, dropAfter(60_000))
+    }
+
+    @Test fun `it stays off a session another Crema took over, unless this device has the DE1 (#1351)`() = runTest {
+        val r = Rig(this)
+        r.link.start(config())
+        runCurrent()
+        assertEquals("crema-de1-test", r.options.single().clientId)
+        fun lost(reason: Int?) {
+            r.clients.last().events.onLost(reason)
+            runCurrent()
+        }
+        fun retried() {
+            val inS = assertIs<MqttLinkStatus.Retrying>(r.link.status.value).inS
+            advanceTimeBy(inS * 1000L)
+            runCurrent()
+            assertIs<MqttLinkStatus.Connected>(r.link.status.value)
+        }
+        lost(0x8E)
+        retried()
+        r.host.de1 = false
+        // Any other end is retried, with the DE1 or without.
+        lost(0x8B)
+        retried()
+        lost(null)
+        retried()
+        assertEquals(0, r.host.yielded)
+        val last = r.clients.last()
+        last.published.clear()
+        lost(0x8E)
+        assertEquals(1, r.host.yielded)
+        assertEquals(MqttLinkStatus.Off, r.link.status.value)
+        assertNull(r.link.session)
+        // A command that was still on its way runs nowhere here.
+        last.events.onMessage("crema/de1-test/power/set", "ON".toByteArray(), retained = false)
+        advanceTimeBy(600_000)
+        runCurrent()
+        assertEquals(4, r.clients.size)
+        assertEquals(emptyList(), last.published)
+        assertEquals(emptyList(), r.host.ran)
+    }
+
+    @Test fun `a command that waited its turn doesn't run once the session was taken over (#1351)`() = runTest {
+        val r = Rig(this)
+        r.link.start(config())
+        runCurrent()
+        val events = r.clients.single().events
+        events.onMessage("crema/de1-test/power/set", "ON".toByteArray(), retained = false)
+        events.onLost(0x8E)
+        runCurrent()
+        assertTrue(r.host.ran.isEmpty() || !r.host.authorizedAtRun!!())
     }
 
     @Test fun `an untrusted certificate stops trying until the user trusts it`() = runTest {

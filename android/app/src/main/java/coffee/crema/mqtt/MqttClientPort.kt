@@ -45,8 +45,11 @@ interface MqttClientEvents {
     /** A message on a subscribed topic, its bytes as received. */
     fun onMessage(topic: String, payload: ByteArray, retained: Boolean)
 
-    /** The connection dropped (not after [MqttClientPort.disconnect] or [MqttClientPort.close]). */
-    fun onLost()
+    /**
+     * The connection dropped (not after [MqttClientPort.disconnect] or [MqttClientPort.close]).
+     * [reason]: the broker's MQTT 5 DISCONNECT code, or null when it sent none.
+     */
+    fun onLost(reason: Int?)
 }
 
 interface MqttClientPort {
