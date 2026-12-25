@@ -839,9 +839,9 @@ pub use weight_chip::{
 };
 pub use weight_gate::{WeightSpikeGate, WeightVerdict};
 pub use widget::{
-    WidgetAction, WidgetButton, WidgetClock, WidgetPanel, WidgetRun, WidgetShot, WidgetSnapshot,
-    WidgetTone, WidgetUnits, WidgetView, widget_record, widget_record_json, widget_view,
-    widget_view_json,
+    WidgetAction, WidgetButton, WidgetClock, WidgetPanel, WidgetPower, WidgetPowerStatus,
+    WidgetRun, WidgetShot, WidgetSnapshot, WidgetTone, WidgetUnits, WidgetView, widget_record,
+    widget_record_json, widget_view, widget_view_json,
 };
 pub use yield_target::{
     FALLBACK_RATIO, YieldMode, YieldTarget, resolve_yield_g, resolve_yield_g_json,
