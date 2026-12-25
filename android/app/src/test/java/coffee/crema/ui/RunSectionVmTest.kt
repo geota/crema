@@ -12,7 +12,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertAny
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onChildren
 import androidx.compose.ui.test.onNodeWithTag
@@ -57,6 +57,10 @@ import kotlin.test.assertTrue
 @Config(application = Application::class, sdk = [35])
 class RunSectionVmTest {
     @get:Rule(order = 0) val stage2 = Stage2Rule(enabled = true)
+    // v2: what a screen reads off the main thread comes back on it, as on a
+    // device. The first rule goes on right there on the IO thread and can lay
+    // the screen out while the test does ("performMeasureAndLayout called
+    // during measure layout").
     @get:Rule(order = 1) val compose = createComposeRule()
     private val viewModels = ViewModelStore()
 

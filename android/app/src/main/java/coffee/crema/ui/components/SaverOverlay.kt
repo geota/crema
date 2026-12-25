@@ -7,8 +7,10 @@ import androidx.compose.foundation.background
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -43,6 +45,8 @@ import coffee.crema.core.SaverFrame
 import coffee.crema.core.SaverFreshness
 import coffee.crema.core.SaverLine
 import coffee.crema.core.SaverTone
+import coffee.crema.core.SaverWeatherIcon
+import coffee.crema.core.SaverWeatherLine
 import coffee.crema.saver.*
 import coffee.crema.ui.MainUiState
 import coffee.crema.ui.activeBag
@@ -101,6 +105,15 @@ internal fun SaverOverlay(
         if (p.beansOn) saverBeanLine(bag, dose, wallMs) else null
     }
     val lastShot = remember(ui.lastShot, ui.weightUnit, p.lastShotOn) { if (p.lastShotOn) ui.lastShot?.saverText(ui.weightUnit) else null }
+    val weather = remember(library.weather, p.weatherOn, p.weatherPlace, ui.tempUnit, wallMs / 60_000) {
+        // The clock itself: `wallMs` can be 10 s behind a reading just fetched.
+        if (p.weatherOn) saverWeatherLine(library.weather, p.weatherPlace, ui.tempUnit, System.currentTimeMillis()) else null
+    }
+    // Only while the saver is up, and never behind the dim clock.
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(controller, lifecycle, forceClock) {
+        if (!forceClock) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { controller.keepWeather() }
+    }
     var photoVisible by remember(background) { mutableStateOf(false) }
     val brightness = when {
         background == SaverBackground.Black || forceClock -> 0.05f
@@ -116,10 +129,10 @@ internal fun SaverOverlay(
             SaverPhotoBackground(controller, library, p.fit, p.everySeconds * 1000L, !ValueAnimator.areAnimatorsEnabled()) { hasPhoto ->
                 SideEffect { photoVisible = hasPhoto }
                 SaverCard(p, timeText, if (hasPhoto) SaverBackground.Photos else SaverBackground.Clock, !hasPhoto,
-                    machine, bean, lastShot, frame)
+                    machine, weather, bean, lastShot, frame)
             }
         } else {
-            SaverCard(p, timeText, background, forceClock, machine, bean, lastShot, frame)
+            SaverCard(p, timeText, background, forceClock, machine, weather, bean, lastShot, frame)
         }
     }
 }
@@ -179,6 +192,7 @@ private fun SaverCard(
     background: SaverBackground,
     forceClock: Boolean,
     machine: List<SaverLine>,
+    weather: SaverWeatherLine?,
     bean: SaverBeanLine?,
     lastShot: String?,
     frame: SaverFrame,
@@ -196,8 +210,9 @@ private fun SaverCard(
     }
     val textColor = if (photo) Color(0xFFEDE6DD) else Color(0xFF8A8A8A)
     val optional = listOfNotNull(
-        bean?.let { line -> listOfNotNull(line.text.takeIf { it.isNotBlank() }, line.shotsLeft).joinToString(" · ") to line.freshness },
-        lastShot?.let { it to null },
+        weather?.let { CardRow(it.text, icon = it.icon) },
+        bean?.let { line -> listOfNotNull(line.text.takeIf { it.isNotBlank() }, line.shotsLeft).joinToString(" · ").let { CardRow(it, freshness = line.freshness) } },
+        lastShot?.let { CardRow(it) },
     )
     val room = (3 - machine.size).coerceAtLeast(0)
     val extras = if (optional.size <= room) optional else List(room) { i -> optional[((frame.rotation + i) % optional.size).toInt()] }
@@ -213,7 +228,7 @@ private fun SaverCard(
                     SaverTone.Warning -> Color(0xFFC58B8B)
                 })
             }
-            extras.forEach { (text, freshness) -> SaverCardText(text, if (photo) when (freshness) {
+            extras.forEach { (text, freshness, icon) -> SaverCardText(text, icon = icon, color = if (photo) when (freshness) {
                 SaverFreshness.Best -> FreshnessPalette.Best
                 SaverFreshness.Ok -> FreshnessPalette.Ok
                 SaverFreshness.Bad -> FreshnessPalette.Bad
@@ -221,12 +236,32 @@ private fun SaverCard(
                 SaverFreshness.Unknown -> FreshnessPalette.Unknown
                 null -> textColor
             } else Color(0xFF6E6E6E)) }
+            // CC BY 4.0 asks for the credit wherever the data shows.
+            weather?.let { SaverCardText(it.credit, Color(0xFF6E6E6E).takeUnless { photo } ?: textColor, size = 11) }
         }
     }
 }
 
-@Composable private fun SaverCardText(text: String, color: Color) {
-    Text(text, style = TextStyle(fontFamily = JetBrainsMono, fontSize = 15.sp), color = color, modifier = Modifier.padding(top = 7.dp))
+/** One of the card's optional rows. */
+private data class CardRow(val text: String, val freshness: SaverFreshness? = null, val icon: SaverWeatherIcon? = null)
+
+@Composable private fun SaverCardText(text: String, color: Color, icon: SaverWeatherIcon? = null, size: Int = 15) {
+    Row(Modifier.padding(top = 7.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+        icon?.let { PhIcon(weatherGlyph(it), tint = color, sizeDp = 16, contentDescription = null) }
+        Text(text, style = TextStyle(fontFamily = JetBrainsMono, fontSize = size.sp), color = color)
+    }
+}
+
+private fun weatherGlyph(icon: SaverWeatherIcon): String = when (icon) {
+    SaverWeatherIcon.Sun -> "sun"
+    SaverWeatherIcon.Moon -> "moon"
+    SaverWeatherIcon.CloudSun -> "cloud-sun"
+    SaverWeatherIcon.CloudMoon -> "cloud-moon"
+    SaverWeatherIcon.Cloud -> "cloud"
+    SaverWeatherIcon.Fog -> "cloud-fog"
+    SaverWeatherIcon.Rain -> "cloud-rain"
+    SaverWeatherIcon.Snow -> "cloud-snow"
+    SaverWeatherIcon.Thunder -> "cloud-lightning"
 }
 
 private fun opposite(corner: SaverCorner): SaverCorner = when (corner) {

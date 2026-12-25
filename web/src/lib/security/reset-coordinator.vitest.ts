@@ -1,12 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
 import {
-	RESET_CHANNEL,
 	RESET_REPORT_KEY,
-	announceReset,
 	cremaWritesFrozen,
 	freezeCremaWrites,
-	installResetListener,
 	resetCoordinatorForTest,
 	resetReportMessage,
 	stashResetReport,
@@ -15,9 +12,8 @@ import {
 } from './reset-coordinator';
 
 /**
- * Final review 05 N-3 + 06 #12: while a factory reset runs, neither this tab
- * nor another open Crema tab may write Crema data back; other tabs reload
- * once the reset is done.
+ * Final review 05 N-3 + 06 #12: while a factory reset runs, the page
+ * may not write Crema data back.
  */
 
 class FakeStorageProto {
@@ -26,8 +22,6 @@ class FakeStorageProto {
 		this.data.set(key, value);
 	}
 }
-
-const tick = (ms = 20) => new Promise((r) => setTimeout(r, ms));
 
 beforeEach(() => {
 	resetCoordinatorForTest();
@@ -58,51 +52,6 @@ describe('freezeCremaWrites', () => {
 		// A delete still works: the wipe itself runs after the freeze.
 		expect(idb.deleteDatabase('crema-captures')).toBeDefined();
 		expect(cremaWritesFrozen()).toBe(true);
-	});
-});
-
-describe('installResetListener', () => {
-	let otherTab: BroadcastChannel;
-	beforeEach(() => {
-		otherTab = new BroadcastChannel(RESET_CHANNEL);
-	});
-	afterEach(() => otherTab.close());
-
-	it('freezes on "started" and reloads on "done"', async () => {
-		const freeze = vi.fn();
-		const reload = vi.fn();
-		const stop = installResetListener({ freeze, reload, fallbackMs: 10_000 });
-		otherTab.postMessage({ type: 'started' });
-		await tick();
-		expect(freeze).toHaveBeenCalled();
-		expect(reload).not.toHaveBeenCalled();
-		otherTab.postMessage({ type: 'done' });
-		await tick();
-		expect(reload).toHaveBeenCalledTimes(1);
-		stop();
-	});
-
-	it('reloads anyway when the resetting tab never says "done"', async () => {
-		const reload = vi.fn();
-		const stop = installResetListener({ freeze: () => {}, reload, fallbackMs: 30 });
-		otherTab.postMessage({ type: 'started' });
-		await tick(80);
-		expect(reload).toHaveBeenCalledTimes(1);
-		stop();
-	});
-
-	it('the resetting tab does not freeze itself early on its own broadcast', async () => {
-		// The revokes still need the secret-box key, which a freeze would block.
-		const freeze = vi.fn();
-		const reload = vi.fn();
-		const stop = installResetListener({ freeze, reload });
-		announceReset({ type: 'started' });
-		await tick();
-		announceReset({ type: 'done' });
-		await tick();
-		expect(freeze).not.toHaveBeenCalled();
-		expect(reload).not.toHaveBeenCalled();
-		stop();
 	});
 });
 

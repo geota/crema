@@ -25,6 +25,7 @@ import androidx.glance.appwidget.AndroidRemoteViews
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.LinearProgressIndicator
 import androidx.glance.appwidget.SizeMode
+import androidx.glance.appwidget.action.actionSendBroadcast
 import androidx.glance.appwidget.action.actionStartActivity
 import androidx.glance.appwidget.appWidgetBackground
 import androidx.glance.appwidget.cornerRadius
@@ -43,6 +44,8 @@ import androidx.glance.layout.padding
 import androidx.glance.layout.size
 import androidx.glance.layout.width
 import androidx.glance.layout.wrapContentHeight
+import androidx.glance.semantics.contentDescription
+import androidx.glance.semantics.semantics
 import androidx.glance.text.FontFamily
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
@@ -63,7 +66,8 @@ import androidx.glance.unit.ColorProvider as GlanceColor
 /**
  * The home-screen widget (#824, planning/specs/android-widget.md): the
  * core's [WidgetView] in Crema's own colours, at 2×1, 2×2 and 4×2. It only
- * draws; [WidgetStore] holds what. Every tap opens Crema.
+ * draws; [WidgetStore] holds what. A tap opens Crema, or is a Wake or Sleep
+ * for [WidgetPowerReceiver].
  */
 class CremaWidget : GlanceAppWidget() {
     override val sizeMode = SizeMode.Responsive(setOf(SMALL, MEDIUM, LARGE, MEDIUM.tall(), LARGE.tall()))
@@ -124,18 +128,20 @@ internal fun WidgetContent(drawing: WidgetDrawing) {
     val view = drawing.view
     val colors = WidgetColors(drawing.theme)
     val size = LocalSize.current
-    val open = open(view.tap, drawing.shotId)
+    val open = act(view.tap, drawing.shotId)
     val card = GlanceModifier.fillMaxSize().appWidgetBackground().background(colors.surface)
         .cornerRadius(android.R.dimen.system_app_widget_background_radius).clickable(open)
     if (size.height < CremaWidget.MEDIUM.height) {
-        Column(card.padding(horizontal = 14.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Small(view, view.small, colors)
+        Row(card.padding(horizontal = 14.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(GlanceModifier.defaultWeight()) { Small(view, view.small, colors) }
+            view.small.buttons.forEach { Pill(it, colors, act(it.action, drawing.shotId), slim = true) }
         }
     } else {
         val large = size.width >= CremaWidget.LARGE.width
         val whole = if (large) view.large else view.medium
-        // On a launcher with low cells the words stay; the card's own tap opens Crema.
-        val panel = if (size.height < CremaWidget.BUTTONS_HEIGHT) whole.copy(buttons = emptyList()) else whole
+        // On a launcher with low cells the words of a full panel stay; the card's own tap opens Crema.
+        val full = whole.name.isNotEmpty() || whole.value.isNotEmpty()
+        val panel = if (full && size.height < CremaWidget.BUTTONS_HEIGHT) whole.copy(buttons = emptyList()) else whole
         Column(card.padding(horizontal = 14.dp, vertical = 12.dp)) {
             Panel(view, panel, large, colors, drawing.shotId)
         }
@@ -147,11 +153,11 @@ private fun Small(view: WidgetView, panel: WidgetPanel, colors: WidgetColors) {
     val tone = colors.tone(view.tone)
     // The state is said first, so the eyebrow leads.
     if (panel.eyebrow.isNotEmpty()) Eyebrow(panel.eyebrow, colors.quiet)
-    if (panel.title.isNotEmpty()) Words(panel.title, tone, 15.sp, weight = FontWeight.Medium)
+    if (panel.title.isNotEmpty()) Words(panel.title, tone, 15.sp, weight = FontWeight.Medium, lines = 2)
     if (panel.timer || panel.amount.isNotEmpty()) {
         Row(verticalAlignment = Alignment.Bottom) { Running(view, panel, colors, 20.sp, 14.sp) }
     }
-    panel.lines.forEach { Words(it, colors.quiet, 11.sp, FontFamily.Monospace) }
+    Lines(panel, colors)
     if (panel.bar) {
         Spacer(GlanceModifier.height(4.dp))
         Bar(view, tone, colors)
@@ -164,13 +170,13 @@ private fun androidx.glance.layout.ColumnScope.Panel(view: WidgetView, panel: Wi
     val headed = panel.eyebrow.isNotEmpty()
     Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         if (headed) Eyebrow(panel.eyebrow, if (view.tone == WidgetTone.Normal) colors.quiet else tone)
-        else Words(panel.title, tone, 15.sp, weight = FontWeight.Medium)
+        else Words(panel.title, tone, 15.sp, weight = FontWeight.Medium, lines = 2)
         if (panel.corner.isNotEmpty()) {
             Spacer(GlanceModifier.defaultWeight())
             Words(panel.corner, colors.quiet, 11.sp, FontFamily.Monospace)
         }
     }
-    if (headed && panel.title.isNotEmpty()) Words(panel.title, tone, 15.sp, weight = FontWeight.Medium)
+    if (headed && panel.title.isNotEmpty()) Words(panel.title, tone, 15.sp, weight = FontWeight.Medium, lines = 2)
     if (panel.name.isNotEmpty()) Words(panel.name, colors.text, 19.sp, FontFamily.Serif)
     if (panel.value.isNotEmpty()) {
         // Two weights and an arrow are longer than a time.
@@ -194,16 +200,23 @@ private fun androidx.glance.layout.ColumnScope.Panel(view: WidgetView, panel: Wi
         Bar(view, if (panel.timer) colors.amount else tone, colors)
         Spacer(GlanceModifier.height(4.dp))
     }
-    panel.lines.forEach { Words(it, colors.quiet, 11.sp, FontFamily.Monospace) }
+    Lines(panel, colors)
     if (panel.buttons.isNotEmpty()) {
         Spacer(GlanceModifier.defaultWeight())
         Row {
             panel.buttons.forEachIndexed { i, button ->
                 if (i > 0) Spacer(GlanceModifier.width(8.dp))
-                Pill(button, colors, open(button.action, shotId))
+                Pill(button, colors, act(button.action, shotId))
             }
         }
     }
+}
+
+/** One line alone, a reason say, may wrap. */
+@Composable
+private fun Lines(panel: WidgetPanel, colors: WidgetColors) {
+    val most = if (panel.lines.size == 1) 2 else 1
+    panel.lines.forEach { Words(it, colors.quiet, 11.sp, FontFamily.Monospace, lines = most) }
 }
 
 /** The running clock and the amount beside it. */
@@ -249,24 +262,35 @@ private fun Bar(view: WidgetView, color: GlanceColor, colors: WidgetColors) {
 private fun Eyebrow(text: String, color: GlanceColor) = Words(text, color, 11.sp, weight = FontWeight.Bold)
 
 @Composable
-private fun Words(text: String, color: GlanceColor, size: TextUnit, family: FontFamily? = null, weight: FontWeight? = null) {
-    Text(text, maxLines = 1, style = TextStyle(color = color, fontSize = size, fontFamily = family, fontWeight = weight))
+private fun Words(text: String, color: GlanceColor, size: TextUnit, family: FontFamily? = null, weight: FontWeight? = null, lines: Int = 1) {
+    Text(text, maxLines = lines, style = TextStyle(color = color, fontSize = size, fontFamily = family, fontWeight = weight))
 }
 
 @Composable
-private fun Pill(button: WidgetButton, colors: WidgetColors, action: Action) {
+private fun Pill(button: WidgetButton, colors: WidgetColors, action: Action, slim: Boolean = false) {
     Box(
-        GlanceModifier.height(40.dp).background(if (button.primary) colors.accent else colors.button)
-            .cornerRadius(20.dp).padding(horizontal = 16.dp).clickable(action),
+        GlanceModifier.semantics { contentDescription = button.description.ifEmpty { button.label } }.height(40.dp).background(if (button.primary) colors.accent else colors.button)
+            .cornerRadius(20.dp).padding(horizontal = if (slim) 12.dp else 16.dp).clickable(action),
         contentAlignment = Alignment.Center,
     ) {
         Words(button.label, if (button.primary) colors.onAccent else colors.text, 13.sp, weight = FontWeight.Medium)
     }
 }
 
-/** Open Crema where [action] says. The identifier keeps the taps' pending intents apart. */
+/** Wake and Sleep go to the receiver; the rest open Crema where [action] says. */
 @Composable
-private fun open(action: WidgetAction, shotId: String?): Action = actionStartActivity(openIntent(LocalContext.current, action, shotId))
+private fun act(action: WidgetAction, shotId: String?): Action {
+    val context = LocalContext.current
+    return powerIntent(context, action)?.let { actionSendBroadcast(it) } ?: actionStartActivity(openIntent(context, action, shotId))
+}
+
+internal fun powerIntent(context: Context, action: WidgetAction): Intent? = when (action) {
+    WidgetAction.Wake -> WidgetPowerReceiver.ACTION_WAKE
+    WidgetAction.Sleep -> WidgetPowerReceiver.ACTION_SLEEP
+    else -> null
+}?.let { Intent(context, WidgetPowerReceiver::class.java).setAction(it) }
+
+/** The identifier keeps the taps' pending intents apart. */
 
 internal fun openIntent(context: Context, action: WidgetAction, shotId: String?): Intent {
     val intent = Intent(context, MainActivity::class.java)

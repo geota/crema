@@ -3,6 +3,7 @@
 //! off), the stop records and the per-DE1 calibration.
 #![allow(clippy::cast_precision_loss)]
 
+use de1_domain::SteamTimeSource;
 use de1_domain::{
     CalibrationPoint, CalibrationSource, Container, ContainerShape, Contents, SteamStopBy,
 };
@@ -1106,18 +1107,18 @@ mod steam_step {
 
     use super::*;
 
-    const STEP: &str = "s_steam001";
+    pub(super) const STEP: &str = "s_steam001";
 
     /// 130 g of milk: 29 s at this DE1's calibration.
-    fn by_milk() -> Value {
+    pub(super) fn by_milk() -> Value {
         json!({"id": STEP, "kind": "steam", "milkG": 130, "steamS": 25, "steamTempC": 160})
     }
 
-    fn for_a_time(id: &str, steam_s: f32) -> Value {
+    pub(super) fn for_a_time(id: &str, steam_s: f32) -> Value {
         json!({"id": id, "kind": "steam", "steamS": steam_s})
     }
 
-    fn pour() -> Value {
+    pub(super) fn pour() -> Value {
         json!({"id": "s_pour0001", "kind": "pour", "targetWaterG": 250})
     }
 
@@ -1166,25 +1167,25 @@ mod steam_step {
     }
 
     /// A tick, its idle-only packets delivered.
-    fn tick(core: &mut CremaCore, at: u64) -> CoreOutput {
+    pub(super) fn tick(core: &mut CremaCore, at: u64) -> CoreOutput {
         let mut out = core.on_tick(at);
         report(core, &mut out, true);
         out
     }
 
     /// The steam (time, temperature) of the packet the DE1 is to hold.
-    fn wanted(core: &CremaCore) -> (f32, f32) {
+    pub(super) fn wanted(core: &CremaCore) -> (f32, f32) {
         let p = core.desired_shot_settings().unwrap();
         (p.steam_timeout_s, p.steam_temp_c)
     }
 
-    fn step_statuses(core: &CremaCore) -> Vec<StepStatus> {
+    pub(super) fn step_statuses(core: &CremaCore) -> Vec<StepStatus> {
         let run = core.user_session.recipe_run.as_ref().expect("a run");
         let now = core.recipe_now(core.clock);
         run.view(now).steps.iter().map(|s| s.status).collect()
     }
 
-    fn users(core: &CremaCore) -> Option<SteamHotWaterTargets> {
+    pub(super) fn users(core: &CremaCore) -> Option<SteamHotWaterTargets> {
         core.user_session.steam_hotwater_targets.clone()
     }
 
@@ -1898,3 +1899,7 @@ mod timers;
 /// "Learn from my stops" (A10).
 #[path = "steam_learn_tests.rs"]
 mod learn;
+
+/// A recipe's Steam step set for this cup (#1207).
+#[path = "steam_one_off_tests.rs"]
+mod one_off;

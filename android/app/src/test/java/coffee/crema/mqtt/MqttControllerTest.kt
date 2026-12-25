@@ -591,7 +591,7 @@ class MqttControllerTest {
         advanceTimeBy(1_500)
         assertTrue("during" in last(r.clients.single()))
         // A dropped link to the same broker keeps it.
-        r.clients.single().events.onLost()
+        r.clients.single().events.onLost(null)
         advanceTimeBy(5_000)
         assertEquals(2, r.clients.size)
         assertTrue("during" in last(r.clients.last()))
@@ -623,7 +623,7 @@ class MqttControllerTest {
         advanceTimeBy(5_000)
         assertEquals(listOf("connected"), shots())
 
-        r.clients.single().events.onLost()
+        r.clients.single().events.onLost(null)
         val away = testScheduler.currentTime
         ended("broker-away")
         advanceTimeBy(5_000)
@@ -671,6 +671,84 @@ class MqttControllerTest {
         assertEquals(MqttLinkStatus.Off, r.controller.link.status.value)
     }
 
+    /** Another Crema connected to the DE1 and took the session (#1351). */
+    private fun TestScope.takenOver(): Rig {
+        val r = Rig(this, on)
+        r.controller.start()
+        runCurrent()
+        r.port.id = null
+        r.clients.single().events.onLost(0x8E)
+        runCurrent()
+        assertEquals(MqttWaiting.TakenOver, r.controller.waiting.value)
+        assertEquals(MqttLinkStatus.Off, r.controller.link.status.value)
+        r.clients.single().published.clear()
+        return r
+    }
+
+    private fun TestScope.poll() {
+        advanceTimeBy(mqttLink.idPollMs.toLong() + 1)
+        runCurrent()
+    }
+
+    @Test fun `taken over, it waits for the DE1, then publishes again (#1351)`() = runTest {
+        val r = takenOver()
+        advanceTimeBy(600_000)
+        runCurrent()
+        assertEquals(1, r.clients.size)
+        r.port.id = "de1-a"
+        poll()
+        assertEquals(2, r.clients.size)
+        assertEquals("crema-de1-a", r.clients.last().options.clientId)
+        assertNull(r.controller.waiting.value)
+    }
+
+    @Test fun `taken over, no settings change and no Reconnect connects (#1351)`() = runTest {
+        val r = takenOver()
+        r.controller.update { it.copy(publish = it.publish.copy(includeNames = !it.publish.includeNames)) }
+        runCurrent()
+        r.controller.reconnect()
+        runCurrent()
+        // Through a wait of another kind, too.
+        r.controller.update { it.copy(host = "") }
+        runCurrent()
+        assertEquals(MqttWaiting.Address, r.controller.waiting.value)
+        r.controller.connect(typed(password)) { it.copy(host = "other.local") }
+        poll()
+        assertEquals(MqttWaiting.TakenOver, r.controller.waiting.value)
+        assertEquals(1, r.clients.size)
+        r.port.id = "de1-a"
+        poll()
+        assertEquals("other.local", r.clients[1].options.host)
+    }
+
+    @Test fun `taken over, turning MQTT off leaves the other's entities alone (#1351)`() = runTest {
+        val r = takenOver()
+        r.controller.update(remove = true) { it.copy(enabled = false) }
+        runCurrent()
+        assertNull(r.controller.waiting.value)
+        r.controller.update { it.copy(enabled = true) }
+        poll()
+        assertEquals(MqttWaiting.TakenOver, r.controller.waiting.value)
+        assertEquals(emptyList(), r.clients.single().published)
+        assertEquals(1, r.clients.size)
+    }
+
+    @Test fun `with the DE1 it takes its session back, and without it a lone device still retries (#1351)`() = runTest {
+        val r = Rig(this, on)
+        r.controller.start()
+        runCurrent()
+        for ((id, reason) in listOf("de1-a" to 0x8E, null to null, null to 0x8B)) {
+            r.port.id = id
+            val before = r.clients.size
+            r.clients.last().events.onLost(reason)
+            runCurrent()
+            advanceTimeBy(60_000)
+            runCurrent()
+            assertEquals(before + 1, r.clients.size)
+            assertNull(r.controller.waiting.value)
+        }
+    }
+
     @Test fun `erase all data turns it off and keeps nothing`() = runTest {
         val r = Rig(this, on)
         r.controller.start()
@@ -688,7 +766,7 @@ class MqttControllerTest {
         val c = r.clients.single()
         c.events.onMessage("de1-a/power/set", "ON".toByteArray(), retained = false)
         runCurrent()
-        c.events.onLost()
+        c.events.onLost(null)
         advanceTimeBy(5_000)
         runCurrent()
         r.controller.update(remove = true) { it.copy(enabled = false) }

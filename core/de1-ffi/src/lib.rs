@@ -1684,6 +1684,67 @@ pub fn saver_bean_line_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::saver_bean_line_json(&input_json).map_err(crema_err)
 }
 
+/// The Open-Meteo search for a typed place (#830): a name in, a URL or `null`
+/// out.
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn saver_place_search_url_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::saver_place_search_url_json(&input_json).map_err(crema_err)
+}
+
+/// The Open-Meteo forecast request for a `SaverPlace` (#830): a URL or `null`.
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn saver_weather_url_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::saver_weather_url_json(&input_json).map_err(crema_err)
+}
+
+/// The places in a search's reply (#830): its text in, `SaverPlace`s out, or
+/// `null` when it can't be read.
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn saver_places_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::saver_places_json(&input_json).map_err(crema_err)
+}
+
+/// The reading in a forecast's reply (#830): `{ reply, place, atUnixMs }` in, a
+/// `SaverWeather` or `null` out.
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn saver_weather_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::saver_weather_json(&input_json).map_err(crema_err)
+}
+
+/// Milliseconds until the weather is fetched again (#830):
+/// `{ weather, place, nowUnixMs }` in.
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn saver_weather_due_ms_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::saver_weather_due_ms_json(&input_json).map_err(crema_err)
+}
+
+/// The screensaver's weather row (#830):
+/// `{ weather, place, fahrenheit, readAt, nowUnixMs }` in, a `SaverWeatherLine`
+/// or `null` out.
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn saver_weather_line_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::saver_weather_line_json(&input_json).map_err(crema_err)
+}
+
+/// The largest weather or place-search reply a shell reads, in bytes (#830).
+#[uniffi::export]
+#[must_use]
+pub fn saver_weather_reply_max() -> u64 {
+    de1_domain::SAVER_WEATHER_REPLY_MAX as u64
+}
+
 /// The newest photos a screensaver slideshow keeps from a folder (SS2, #841).
 #[uniffi::export]
 #[must_use]
@@ -5700,6 +5761,12 @@ impl CremaBridge {
     pub fn recipe_action_outcome_json(&self, request: String) -> Result<String, CremaError> {
         self.recipe_output(self.local_recipe(|c| c.recipe_action_outcome_json(&request)))
     }
+    /// Set a Steam step's grams or seconds for this cup, `{facts?, at, runId,
+    /// stepId, set: {"milkG": 150} | {"steamS": 25} | null}` (#1207); the
+    /// answer is [`Self::recipe_action_outcome_json`]'s.
+    pub fn recipe_set_steam_step_json(&self, request: String) -> Result<String, CremaError> {
+        self.recipe_output(self.local_recipe(|c| c.recipe_set_steam_step_json(&request)))
+    }
     /// Arm from MQTT, Home Assistant or the widget: arm-only (§3.8).
     pub fn recipe_arm_headless_json(&self, request: String) -> Result<String, CremaError> {
         self.local_recipe(|c| c.recipe_arm_headless_json(&request))
@@ -6914,8 +6981,14 @@ impl CremaBridge {
 
     /// The DE1 this link is to (its Bluetooth address). See
     /// `CremaCore::set_de1_link_id`.
-    pub fn set_de1_link_id(&self, id: String) {
-        self.core().set_de1_link_id(&id);
+    pub fn set_de1_link_id(&self, id: String) -> bool {
+        self.core().set_de1_link_id(&id)
+    }
+
+    /// The DE1 this device is paired with (empty: none). See
+    /// `CremaCore::set_remembered_de1`.
+    pub fn set_remembered_de1(&self, id: String) -> bool {
+        self.core().set_remembered_de1(&id)
     }
 
     /// Admit every power write at transport entry. See

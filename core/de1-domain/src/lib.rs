@@ -169,6 +169,7 @@ pub mod run_record;
 pub mod run_row;
 pub mod saver;
 pub mod saver_presence;
+pub mod saver_weather;
 pub mod saw_learning;
 pub mod scale_buttons;
 pub mod scale_trust;
@@ -189,6 +190,7 @@ pub mod shot_summary;
 pub mod start_policy;
 pub mod steam;
 pub mod steam_calc;
+pub mod steam_input;
 pub mod step_weight;
 pub mod stolen_serials;
 pub mod stop;
@@ -698,6 +700,13 @@ pub use saver_presence::{
     SaverFrame, SaverFrameInput, SaverPresence, saver_busy, saver_busy_json, saver_dims,
     saver_frame, saver_frame_json,
 };
+pub use saver_weather::{
+    SAVER_WEATHER_CREDIT, SAVER_WEATHER_REFRESH_MS, SAVER_WEATHER_REPLY_MAX, SaverPlace,
+    SaverWeather, SaverWeatherIcon, SaverWeatherLine, saver_place_search_url,
+    saver_place_search_url_json, saver_places, saver_places_json, saver_weather,
+    saver_weather_due_ms, saver_weather_due_ms_json, saver_weather_json, saver_weather_line,
+    saver_weather_line_json, saver_weather_url, saver_weather_url_json,
+};
 pub use scale_buttons::{
     BUTTON_ACTIONS, BUTTON_PILL_MS, BUTTON_PILL_WITH_ACTION_MS, ButtonAction, ButtonContext,
     ButtonMapEntry, ResolvedAction, SAME_AS_ABOVE, ScaleRole, button_actions_for,
@@ -755,6 +764,7 @@ pub use steam_calc::{
     SteamCalibration, SteamCalibrationDoc, SteamStopBy, SteamStopRecord, SteamTime, SteamTimeModel,
     steam_time, steam_time_needed,
 };
+pub use steam_input::{NEW_WEIGH_G, SteamInput, SteamRan, SteamSetTo, SteamTimeSource, SteamWeigh};
 pub use step_weight::{SKIP_EVIDENCE_MAX_AGE, SKIP_RETRY_AFTER, SKIP_RETRY_MAX, StepWeightExit};
 pub use stolen_serials::{
     STOLEN_SERIALS_REFRESH_MS, STOLEN_SERIALS_URL, parse_stolen_serials, serial_on_stolen_list,
@@ -840,9 +850,9 @@ pub use weight_chip::{
 };
 pub use weight_gate::{WeightSpikeGate, WeightVerdict};
 pub use widget::{
-    WidgetAction, WidgetButton, WidgetClock, WidgetPanel, WidgetRun, WidgetShot, WidgetSnapshot,
-    WidgetTone, WidgetUnits, WidgetView, widget_record, widget_record_json, widget_view,
-    widget_view_json,
+    WidgetAction, WidgetButton, WidgetClock, WidgetPanel, WidgetPower, WidgetPowerStatus,
+    WidgetRun, WidgetShot, WidgetSnapshot, WidgetTone, WidgetUnits, WidgetView, widget_record,
+    widget_record_json, widget_view, widget_view_json,
 };
 pub use yield_target::{
     FALLBACK_RATIO, YieldMode, YieldTarget, resolve_yield_g, resolve_yield_g_json,

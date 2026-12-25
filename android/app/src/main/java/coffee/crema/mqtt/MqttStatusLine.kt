@@ -31,6 +31,7 @@ fun mqttStatusLine(
             MqttTone.Bad,
         )
         MqttWaiting.De1 -> return MqttStatusLine("Waiting for the DE1", "Crema connects to the broker once the DE1 is connected.", MqttTone.Idle)
+        MqttWaiting.TakenOver -> return MqttStatusLine(mqttLink.anotherPublishes, mqttLink.anotherPublishesHint, MqttTone.Idle)
         MqttWaiting.Remote -> return MqttStatusLine("Not connected", "The device that holds the DE1 publishes it.", MqttTone.Idle)
         null -> Unit
     }
