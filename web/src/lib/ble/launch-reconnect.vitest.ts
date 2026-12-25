@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setShotActive, shotHoldOver } from './connect-gate';
 import {
 	ADVERTISEMENT_TIMEOUT_MS,
 	LAST_DEVICES_KEY,
@@ -401,6 +402,47 @@ describe('CremaApp wiring', () => {
 			advertise(scale);
 			await vi.waitFor(() => expect(spies.scaleKnown).toHaveBeenCalledWith(scale));
 		} finally {
+			app.dispose();
+		}
+	});
+
+	it('during a shot the cup scale keeps its retries, and the dose scale, grinder and thermometer wait', async () => {
+		vi.useFakeTimers();
+		rememberDevice('scale', { id: 'sc-id', name: 'BOOKOO_SC' });
+		rememberDevice('dose-scale', { id: 'dose-id', name: 'Skale' });
+		rememberDevice('grinder', { id: 'gr-id', name: 'Grinder' });
+		rememberDevice('thermometer', { id: 'th-id', name: 'Thermometer' });
+		const { app } = await makeApp();
+		const scale = fakeDevice('sc-id', 'BOOKOO_SC', true);
+		const held = [fakeDevice('dose-id', 'Skale', true), fakeDevice('gr-id', 'Grinder', true), fakeDevice('th-id', 'Thermometer', true)];
+		const inner = app as unknown as {
+			applyCoreOutput(o: unknown): void;
+			de1: { callbacks: { onState(s: string): void } };
+		};
+		const shot = (type: 'ShotStarted' | 'ShotCompleted') => inner.applyCoreOutput({ events: [{ type, content: {} }], commands: [] });
+		let over = false;
+		const waitForHold = () => void shotHoldOver(new AbortController().signal).then(() => (over = true));
+		try {
+			shot('ShotStarted');
+			void app.reconnectLastOnLaunch(fakeBluetooth([scale, ...held]));
+			await vi.advanceTimersByTimeAsync(ADVERTISEMENT_TIMEOUT_MS);
+			expect(scale.watchAdvertisements).toHaveBeenCalledOnce();
+			await vi.advanceTimersByTimeAsync(SCALE_LAUNCH_RETRY_MS);
+			expect(scale.watchAdvertisements).toHaveBeenCalledTimes(2);
+			for (const d of held) expect(d.watchAdvertisements).not.toHaveBeenCalled();
+			shot('ShotCompleted');
+			await vi.advanceTimersByTimeAsync(0);
+			for (const d of held) expect(d.watchAdvertisements).toHaveBeenCalledOnce();
+			// The DE1's link going ends the wait too, as on Android.
+			shot('ShotStarted');
+			waitForHold();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(over).toBe(false);
+			inner.de1.callbacks.onState('disconnected');
+			await vi.advanceTimersByTimeAsync(0);
+			expect(over).toBe(true);
+		} finally {
+			setShotActive(false);
 			app.dispose();
 		}
 	});

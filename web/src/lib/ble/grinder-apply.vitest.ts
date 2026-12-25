@@ -69,6 +69,7 @@ function fakeGrinder(id = 'grinder-A') {
 		disconnect: vi.fn(),
 		setSink: (s: typeof sink) => (sink = s),
 		setReconnectTimeline: () => undefined,
+		setConnectRole: vi.fn(),
 		onDisconnected: () => undefined,
 		onStateChanged: () => undefined,
 		onReconnectAttempt: () => undefined,
