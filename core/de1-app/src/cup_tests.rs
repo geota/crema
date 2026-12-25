@@ -16,6 +16,7 @@ use de1_domain::{
 };
 use de1_protocol::{MachineState, requested_state};
 
+use crate::scale_buttons::{ButtonOutcome, ButtonRefusal};
 use crate::scale_estimate_tests::honoured_stop_into_settle;
 use crate::scale_trust_tests::bookoo;
 use crate::{Command, CoreOutput, CremaCore, Event, Source, WriteTarget};
@@ -1104,4 +1105,78 @@ fn a_button_start_keeps_the_shells_own_overrides() {
     assert!(core.shot_starting());
     assert_eq!(desired_qc(&core), before);
     assert_eq!(core.user_session.shell_qc, shell);
+}
+
+/// #700: "Require scale to start" goes by the yield the shot will stop at,
+/// this cup's included, whoever starts it: a yield dialled on a profile with
+/// none is refused with no scale reading, and one set to 0 for the cup, or
+/// turned off with the yield dot, stops on nothing and starts.
+#[test]
+fn the_scale_check_reads_this_cups_yield_whoever_starts() {
+    #[derive(Debug, Clone, Copy)]
+    enum Yield {
+        Own,
+        Cup(f32),
+        DotOff,
+    }
+    let refused = [
+        (36.0, Yield::Own, true),
+        (0.0, Yield::Own, false),
+        (0.0, Yield::Cup(40.0), true),
+        (36.0, Yield::Cup(0.0), false),
+        (36.0, Yield::DotOff, false),
+    ];
+    for by in [StartedBy::Coffee, StartedBy::ScaleButton] {
+        for (own, set, refused) in refused {
+            let what = format!("{by:?}, {own} g, {set:?}");
+            let mut core = started(by);
+            let _ = core.request_machine_state(MachineState::Idle);
+            core.reset_cup(ms(6_000));
+            core.set_start_settings(false, true, false);
+            pick(&mut core, &grams("b", own), 7_000);
+            match set {
+                Yield::Own => {}
+                Yield::Cup(g) => {
+                    core.set_cup_value(CupField::Yield, Some(g), ms(7_100), wall(7_100));
+                }
+                Yield::DotOff => core.set_weight_target_disabled(true),
+            }
+            let upload = core.on_tick(8_000);
+            land(&mut core, &upload, 8_100);
+            let _ = core.on_tick(9_000);
+            let out = match by {
+                StartedBy::Coffee => {
+                    let r = core.start_shot(&grams("b", own), &CupChanges::default(), ms(9_500));
+                    assert_eq!(
+                        r.refusal,
+                        refused.then_some(crate::StartRefusal::ScaleRequired),
+                        "{what}"
+                    );
+                    r.output
+                }
+                StartedBy::ScaleButton => {
+                    let out = press(&mut core, 9_500);
+                    let by_scale = out.events.iter().any(|e| {
+                        matches!(
+                            e,
+                            Event::ScaleButtonAction {
+                                outcome: ButtonOutcome::Refused {
+                                    reason: ButtonRefusal::Start {
+                                        refusal: crate::StartRefusal::ScaleRequired
+                                    }
+                                },
+                                ..
+                            }
+                        )
+                    });
+                    assert_eq!(by_scale, refused, "{what}");
+                    out
+                }
+            };
+            assert_eq!(core.shot_starting(), !refused, "{what}");
+            assert_eq!(out.state_requests().is_empty(), refused, "{what}");
+            // The check says what the stop will do.
+            assert_eq!(core.weight_intent().is_some(), refused, "{what}");
+        }
+    }
 }

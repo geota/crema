@@ -411,8 +411,11 @@ impl CremaCore {
         // Every check reads the profile this shot runs: a prepared recipe
         // step's layered body, its targets included (`shot_prepare`).
         let profile = &self.next_shot_profile(profile);
+        // This cup's changes go over the start's Quick Controls (#659): the
+        // checks go by the yield the shot will stop at.
+        let merged = self.cup_qc_over(Some(profile), qc);
         let mut out = CoreOutput::default();
-        if let Some(refusal) = self.start_refusal(profile, qc) {
+        if let Some(refusal) = self.start_refusal(profile, &merged) {
             return StartShotResult {
                 accepted: false,
                 message: Some(refusal.message()),
@@ -424,8 +427,6 @@ impl CremaCore {
         // A refused start (AlreadyStarting) leaves the pending one bound.
         self.report_left_start(&mut out);
         self.recipe_shot_binding = binding;
-        // This cup's changes go over the start's Quick Controls (#659).
-        let merged = self.cup_qc_over(Some(profile), qc);
         if self.stops_on_weight(profile, &merged) && !self.scale_link().is_fresh() {
             out.events.push(Event::StartNotice {
                 notice: self.no_scale_check().into(),
@@ -558,23 +559,15 @@ impl CremaCore {
         }
     }
 
-    /// Whether this shot stops on weight: stop-on-weight on and a weight
-    /// target — the Quick Controls yield if set, else the profile's (the
-    /// stop-at-weight precedence, `effective_target_weight`).
+    /// Whether this shot stops on weight: stop-on-weight on, the yield dot on
+    /// and a target, resolved as the stop itself will be once `profile` with
+    /// `qc` is the desired one ([`target_yield`](crate::target_yield)): a
+    /// dialled yield of 0 is no target.
     fn stops_on_weight(&self, profile: &CremaProfile, qc: &CupChanges) -> bool {
-        let positive = |g: f32| g.is_finite() && g > 0.0;
-        // A dialled yield of 0 falls back to the profile's own target (or a
-        // ratio dialled instead), a ratio resolved at the dose (#658).
-        let target = qc.yield_g.filter(|g| positive(*g)).or_else(|| {
-            let rest = CupChanges {
-                yield_g: None,
-                ..*qc
-            };
-            Some(de1_domain::resolved_yield_g(profile, &rest, None)).filter(|g| positive(*g))
-        });
+        let qc = de1_domain::normalize_cup_changes(profile, qc);
         self.user_session.stop_on_weight
             && !self.user_session.weight_target_disabled
-            && target.is_some()
+            && crate::target_yield(profile, &qc, None).is_some()
     }
 
     /// The DE1 holds the start's profile: the pre-flush, or Espresso.
@@ -1718,24 +1711,25 @@ mod tests {
         )));
     }
 
-    /// AC-F16.6: the scale gate uses the stop-at-weight target — a Quick
-    /// Controls yield of 0 falls back to the profile's 36 g.
+    /// AC-F16.6: the scale gate uses the stop-at-weight target: the profile's
+    /// 36 g, and none with a Quick Controls yield of 0, as the stop has it.
     #[test]
     fn f16_6_the_scale_gate_uses_saws_target() {
         let zero = CupChanges {
             yield_g: Some(0.0),
             ..CupChanges::default()
         };
+        let own = CupChanges::default();
         // Require-scale: refused, nothing written.
         let mut core = connected(false);
         core.set_stop_on_weight(true);
         core.set_start_settings(false, true, false);
-        let r = core.start_shot(&profile(36.0), &zero, Duration::from_millis(2_000));
+        let r = core.start_shot(&profile(36.0), &own, Duration::from_millis(2_000));
         assert_eq!(r.refusal, Some(StartRefusal::ScaleRequired));
         assert!(r.output.commands.is_empty());
         // Off: a notice, and the start runs.
         core.set_start_settings(false, false, false);
-        let r = core.start_shot(&profile(36.0), &zero, Duration::from_millis(2_100));
+        let r = core.start_shot(&profile(36.0), &own, Duration::from_millis(2_100));
         assert!(r.accepted);
         assert!(r.output.events.contains(&Event::StartNotice {
             notice: StartCheck::NoScale.into()
@@ -1745,7 +1739,7 @@ mod tests {
         core.set_stop_on_weight(true);
         core.set_flow_estimate_stop(true);
         core.set_test_profile_yield(Some(36.0));
-        let r = core.start_shot(&profile(36.0), &zero, Duration::from_millis(2_000));
+        let r = core.start_shot(&profile(36.0), &own, Duration::from_millis(2_000));
         assert!(r.accepted);
         assert!(
             r.output.events.contains(&Event::StartNotice {
@@ -1754,18 +1748,21 @@ mod tests {
             "{:?}",
             r.output.events
         );
-        // No target anywhere: no check.
-        let mut core = connected(false);
-        core.set_stop_on_weight(true);
-        core.set_start_settings(false, true, false);
-        let r = core.start_shot(&profile(0.0), &zero, Duration::from_millis(2_000));
-        assert!(r.accepted);
-        assert!(
-            !r.output
-                .events
-                .iter()
-                .any(|e| matches!(e, Event::StartNotice { .. }))
-        );
+        // No target: no check, and the shot doesn't stop on weight.
+        for (p, qc) in [(profile(0.0), own), (profile(36.0), zero)] {
+            let mut core = connected(false);
+            core.set_stop_on_weight(true);
+            core.set_start_settings(false, true, false);
+            let r = core.start_shot(&p, &qc, Duration::from_millis(2_000));
+            assert!(r.accepted);
+            assert!(
+                !r.output
+                    .events
+                    .iter()
+                    .any(|e| matches!(e, Event::StartNotice { .. }))
+            );
+            assert_eq!(core.weight_intent(), None);
+        }
     }
 
     fn steam_session(core: &mut CremaCore, end_ms: u64) -> CoreOutput {
