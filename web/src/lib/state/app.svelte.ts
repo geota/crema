@@ -2022,12 +2022,6 @@ export class CremaApp {
 				if (this.state.current.scaleCapabilities?.buttons == null) void this.#reloadScaleCapabilities();
 			}
 			if (event.type === 'ScaleButtonAction') this.#onScaleButtonAction(event.content);
-			if (event.type === 'ScaleButtonNextStep') {
-				// Next step inside a guided brew: the session's own Skip.
-				void this.brewSessionSkip().catch((e: unknown) =>
-					this.state.log(`Scale button: Next step failed: ${describeError(e)}`)
-				);
-			}
 			if (event.type === 'TareRefusedMidShot') {
 				// The core dropped a tare that landed mid-pour rather than
 				// obeying it (geota/crema#50) — otherwise the Tare control just

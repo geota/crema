@@ -43,6 +43,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use de1_protocol::MachineState;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use typeshare::typeshare;
@@ -71,6 +72,7 @@ use crate::recipe_view::{
 use crate::run_record::{
     PartDetail, PartRecord, PartStatus, RunPart, RunRecord, RunRef, RunStatus, WaterSource,
 };
+use crate::start_policy::group_head_button;
 use crate::steam_input::{SteamInput, SteamRan, SteamSetTo, SteamTimeSource, SteamWeigh};
 
 /// 20 minutes with no progress ends an in-progress run as Partial (§3.10).
@@ -1757,7 +1759,7 @@ impl RecipeRun {
                         refuse("Lost the DE1 here \u{b7} Mark done, Redo or Skip")
                     }
                     RunActionKind::Next if !self.is_hand(self.current) => {
-                        refuse("This step ends with the machine \u{b7} Skip it on screen")
+                        Err(self.machine_step_next())
                     }
                     RunActionKind::Back if self.prev_runnable(self.current).is_none() => {
                         refuse("This is the first step")
@@ -1793,6 +1795,35 @@ impl RecipeRun {
                 _ => refuse("Nothing to start"),
             },
         }
+    }
+
+    /// Why a Next on the pending machine step that is current is refused
+    /// (§3.11): it ends with its own flow, so a stray press never skips it.
+    fn machine_step_next(&self) -> String {
+        let button = match self.doc.steps[self.current].kind {
+            StepKind::Shot(_) => Some(MachineState::Espresso),
+            StepKind::Steam(_) => Some(MachineState::Steam),
+            StepKind::Water(_) => Some(MachineState::HotWater),
+            StepKind::Manual(_) | StepKind::Unknown(_) => None,
+        }
+        .and_then(group_head_button);
+        button.map_or_else(
+            || "This step ends with the machine \u{b7} Skip it on screen".to_owned(),
+            |button| format!("Press {button} on the machine, or Skip on screen"),
+        )
+    }
+
+    /// A Next on the current step, and why the run refuses it now, if it
+    /// does: for a press that names no step, as the scale's (§3.11).
+    #[must_use]
+    pub fn next_here(&self) -> (RunAction, Option<String>) {
+        let action = RunAction {
+            run_id: self.run_id().to_owned(),
+            step_id: self.doc.steps.get(self.current).map(|s| s.id.clone()),
+            action: RunActionKind::Next,
+        };
+        let refusal = self.check(&action).err();
+        (action, refusal)
     }
 
     fn check_step(&self, a: &RunAction, i: usize) -> Result<(), String> {

@@ -1979,14 +1979,6 @@ class MainViewModel @JvmOverloads constructor(
         refreshStopTargets = { session.refreshStopTargetProjection() },
         presumeDead = { reason -> scale.presumeDead(reason) },
         presumeDoseDead = { reason -> doseScale.presumeDead(reason) },
-        // The scale's Next on the recipe boot is the runner's Next, and only
-        // where the step takes one (§3.11): never a skip of a machine step.
-        skipBrewStep = {
-            if (_ui.value.recipeRun.onRecipes) viewModelScope.launch {
-                val step = _ui.value.recipeRun.view?.activeStep()
-                if (step?.actions?.next == true) recipeRun.act(coffee.crema.core.RunActionKind.Next)
-            } else guided.brewSessionSkip()
-        },
         markAppSleepRequest = { presence.markAppSleepRequest() },
         onCupReading = { refreshWeightChip() },
         broadcastEvent = { proxy.broadcastEvent(it) },

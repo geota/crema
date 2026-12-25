@@ -20,16 +20,23 @@
 //!    the Coffee button would start), [`request_machine_state`]
 //!    (CremaCore::request_machine_state) and
 //!    [`cancel_maintenance`](CremaCore::cancel_maintenance).
-//! 5. **Reports** [`Event::ScaleButtonPressed`] (the activity log),
-//!    [`Event::ScaleButtonAction`] with the outcome and the pill's sentence,
-//!    and for Next step in a guided brew [`Event::ScaleButtonNextStep`] (the
-//!    shell calls its skip; the session's UI lives there).
+//! 5. **Reports** [`Event::ScaleButtonPressed`] (the activity log)
+//!    and [`Event::ScaleButtonAction`] with the outcome and the pill's
+//!    sentence.
 //!
-//! **While the DE1 sleeps** only Wake / sleep acts; every other action is
-//! refused (`Asleep`). A Decent Scale lights its LCD on a press, so the core
-//! turns it off again [`LCD_REDISABLE_DELAY`] later, as de1app does
-//! (`bluetooth.tcl:3141`, `after 1000 decentscale_disable_lcd`) — unless the
-//! press woke the DE1, or it woke since. Sleep is refused while anything
+//! **Next step** (`recipes-unified.md` §3.11) is the Next of the recipe
+//! running on this device, made here: on a hand step it moves the run on, as
+//! the screen's own Next does. A machine step waiting for its flow refuses it
+//! ("Press Steam on the machine, or Skip on screen"), so a stray press never
+//! skips the milk; so does a paused step. While the DE1 runs a flow it does
+//! nothing and shows nothing: that step ends itself.
+//!
+//! **While the DE1 sleeps** only Wake / sleep acts, and Next step on a running
+//! recipe that doesn't use the DE1 (a pour-over), which leaves the LCD lit;
+//! every other action is refused (`Asleep`). A Decent Scale lights its LCD on
+//! a press, so the core turns it off again [`LCD_REDISABLE_DELAY`] later, as
+//! de1app does (`bluetooth.tcl:3141`, `after 1000 decentscale_disable_lcd`) —
+//! unless the press woke the DE1, or it woke since. Sleep is refused while anything
 //! pours, during a maintenance cycle, and in Refill on firmware that would
 //! latch it.
 //!
@@ -51,7 +58,7 @@ use std::time::Duration;
 
 use de1_domain::is_run_now_state;
 use de1_domain::{
-    ButtonAction, ButtonContext, ButtonMapEntry, RunPhase, ScaleRole, StopReason,
+    ButtonAction, ButtonContext, ButtonMapEntry, RunPhase, ScaleRole, StopReason, needs_de1,
     resolve_button_action,
 };
 use de1_protocol::{MachineState, sleep_request_latches_in_refill};
@@ -59,8 +66,9 @@ use de1_scale::{ButtonKind, ButtonPress, TimerCommand};
 use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
 
+use crate::recipe_session::{RECIPE_HAS_ENDED, RecipeActionError, STILL_SAVING};
 use crate::shot_start::StartRefusal;
-use crate::{CoreOutput, CremaCore, Event};
+use crate::{CoreOutput, CremaCore, Event, duration_to_ms};
 
 /// The same `(button, long)` again within this is the same press.
 pub const BUTTON_DEBOUNCE: Duration = Duration::from_millis(400);
@@ -75,7 +83,8 @@ pub const LCD_REDISABLE_DELAY: Duration = Duration::from_millis(1_000);
 #[serde(tag = "kind", content = "details")]
 #[non_exhaustive]
 pub enum ButtonRefusal {
-    /// The DE1 sleeps: only Wake / sleep acts.
+    /// The DE1 sleeps: only Wake / sleep acts, and Next step on a recipe that
+    /// doesn't use the DE1.
     Asleep,
     /// The DE1 isn't connected (start, wake / sleep).
     NotConnected,
@@ -102,6 +111,14 @@ pub enum ButtonRefusal {
     },
     /// Next step outside a guided brew.
     NotInRecipe,
+    /// Next step on a step that doesn't take it: a machine step waiting for
+    /// its flow, or a paused one.
+    Step {
+        /// The recipe's own words.
+        message: String,
+    },
+    /// Next step while the DE1 runs a flow: nothing shows.
+    StepRunning,
     /// Start while a guided brew is armed, running or paused: the app hides
     /// its Coffee button there.
     InRecipe,
@@ -134,6 +151,8 @@ impl ButtonRefusal {
             Self::NoProfile => "Can’t start shot · no profile selected".to_owned(),
             Self::Start { refusal } => refusal.message(),
             Self::NotInRecipe => "Next step does nothing here".to_owned(),
+            Self::Step { message } => message.clone(),
+            Self::StepRunning => "The machine is running this step".to_owned(),
             Self::InRecipe => "Can’t start a shot during a recipe".to_owned(),
             Self::TareInRecipe => "Can’t tare mid-brew · the targets would shift".to_owned(),
             Self::Busy => "Can’t sleep while the DE1 is busy".to_owned(),
@@ -271,6 +290,7 @@ impl CremaCore {
             context,
         );
         let asleep = self.de1_asleep();
+        let hands_free = resolved.action == ButtonAction::NextStep && self.recipe_without_de1();
         let (outcome, message) = match resolved.action {
             ButtonAction::Nothing if resolved.stored => (ButtonOutcome::Done, None),
             ButtonAction::Nothing => (
@@ -281,21 +301,23 @@ impl CremaCore {
                 )),
             ),
             ButtonAction::WakeSleep => self.button_wake_sleep(asleep, out),
+            ButtonAction::NextStep if hands_free => self.button_next_step(out),
             _ if asleep => (
                 ButtonOutcome::Refused {
                     reason: ButtonRefusal::Asleep,
                 },
                 Some(ButtonRefusal::Asleep.message()),
             ),
-            action => self.run_button_action(action, context, out),
+            ButtonAction::NextStep => self.button_next_step(out),
+            action => self.run_button_action(action, out),
         };
         // A press that woke the DE1 leaves the LCD to the Idle transition.
         let woke = resolved.action == ButtonAction::WakeSleep && outcome == ButtonOutcome::Done;
-        if asleep && redisables_lcd && !woke {
+        // One for a hand brew leaves it lit: the scale is being read.
+        if asleep && redisables_lcd && !woke && !hands_free {
             self.scale_buttons.lcd_off_at = Some(now + LCD_REDISABLE_DELAY);
             self.emit_wake(out);
         }
-        let next_step = resolved.action == ButtonAction::NextStep && outcome == ButtonOutcome::Done;
         out.events.push(Event::ScaleButtonAction {
             role: ScaleRole::Cup,
             button: press.button,
@@ -304,9 +326,6 @@ impl CremaCore {
             outcome,
             message,
         });
-        if next_step {
-            out.events.push(Event::ScaleButtonNextStep);
-        }
     }
 
     /// The pending LCD-off falls due (from [`on_tick`](Self::on_tick)).
@@ -330,6 +349,17 @@ impl CremaCore {
             .recipe_run
             .as_ref()
             .is_some_and(|s| matches!(s.phase(), RunPhase::Running | RunPhase::Paused))
+    }
+
+    /// The recipe running (or paused) on this device doesn't use the DE1, so
+    /// its Next step has nothing to do with the DE1's sleep.
+    fn recipe_without_de1(&self) -> bool {
+        self.brew_session_live()
+            && self
+                .user_session
+                .recipe_run
+                .as_ref()
+                .is_some_and(|run| !needs_de1(run.doc()))
     }
 
     /// Sleep would interrupt a maintenance cycle, or be latched by older
@@ -361,23 +391,15 @@ impl CremaCore {
     fn run_button_action(
         &mut self,
         action: ButtonAction,
-        context: ButtonContext,
         out: &mut CoreOutput,
     ) -> (ButtonOutcome, Option<String>) {
         let done = match action {
             ButtonAction::Tare => self.button_tare(out),
             ButtonAction::StartStopShot => self.button_start_stop(out),
             ButtonAction::StopRunning => self.button_stop_running(out),
-            ButtonAction::NextStep => {
-                if context == ButtonContext::Manual {
-                    Ok("Next step")
-                } else {
-                    Err(ButtonRefusal::NotInRecipe)
-                }
-            }
             ButtonAction::ScaleTimer => self.button_scale_timer(out),
             // Handled by the caller.
-            ButtonAction::WakeSleep | ButtonAction::Nothing => Ok(""),
+            ButtonAction::WakeSleep | ButtonAction::NextStep | ButtonAction::Nothing => Ok(""),
         };
         Self::outcome(done)
     }
@@ -392,6 +414,49 @@ impl CremaCore {
                 (ButtonOutcome::Refused { reason }, Some(message))
             }
         }
+    }
+
+    /// Next step on the recipe this device runs (see the module docs).
+    fn button_next_step(&mut self, out: &mut CoreOutput) -> (ButtonOutcome, Option<String>) {
+        if self.brew_session_live() && self.flow_lock().is_some() {
+            let reason = ButtonRefusal::StepRunning;
+            return (ButtonOutcome::Refused { reason }, None);
+        }
+        Self::outcome(self.recipe_next_by_button(out))
+    }
+
+    fn recipe_next_by_button(
+        &mut self,
+        out: &mut CoreOutput,
+    ) -> Result<&'static str, ButtonRefusal> {
+        let step = |message: String| ButtonRefusal::Step { message };
+        let Some(run) = self
+            .user_session
+            .recipe_run
+            .as_ref()
+            .filter(|_| self.brew_session_live())
+        else {
+            return Err(ButtonRefusal::NotInRecipe);
+        };
+        let (next, refusal) = run.next_here();
+        if self.recipe_close_waits() {
+            return Err(step(RECIPE_HAS_ENDED.to_owned()));
+        }
+        if let Some(message) = refusal {
+            return Err(step(message));
+        }
+        let moved = if self.user_session.recipe_attribution {
+            let at = self.recipe_now(self.clock);
+            self.recipe_action_queued(next, at).map_err(|e| match e {
+                RecipeActionError::Refused(message) => step(message),
+                RecipeActionError::Failed(_) => step(STILL_SAVING.to_owned()),
+            })?
+        } else {
+            self.brew_session_skip(duration_to_ms(self.clock))
+        };
+        out.events.extend(moved.events);
+        out.commands.extend(moved.commands);
+        Ok("Next step")
     }
 
     fn button_tare(&mut self, out: &mut CoreOutput) -> Result<&'static str, ButtonRefusal> {
@@ -795,13 +860,16 @@ mod tests {
         let _ = core.brew_session_begin(3_500);
         let next = press(&mut core, 2, 4_000);
         assert_eq!(actions(&next), done(ButtonAction::NextStep));
-        assert!(next.events.contains(&Event::ScaleButtonNextStep));
-        // Paused still counts as during the recipe.
+        // Paused still counts as during the recipe, but moves nothing on.
         let _ = core.brew_session_pause(4_100);
+        let paused = press(&mut core, 2, 5_000);
         assert_eq!(
-            actions(&press(&mut core, 2, 5_000)),
-            done(ButtonAction::NextStep)
+            message(&paused).as_deref(),
+            Some("It's paused \u{b7} Resume first")
         );
+        let [(ButtonAction::NextStep, ButtonOutcome::Refused { .. })] = actions(&paused)[..] else {
+            panic!("refused: {paused:?}");
+        };
     }
 
     #[test]
@@ -813,7 +881,6 @@ mod tests {
             actions(&out),
             refused(ButtonAction::NextStep, ButtonRefusal::NotInRecipe)
         );
-        assert!(!out.events.contains(&Event::ScaleButtonNextStep));
     }
 
     #[test]
