@@ -8,8 +8,8 @@ import kotlinx.serialization.json.Json
 /*
  * Shot detail's one save model (X43, amended 2026-12-10): every field edit on
  * a shot's detail (rating, notes, next plan, tags, grind and speed, bean,
- * grinder, barista and drinker, privacy, a machine shot's dose, a logged
- * brew's facts) waits in one [ShotEditDraft] until Save, which writes the row
+ * grinder, barista and drinker, privacy, a machine shot's dose, the TDS,
+ * a logged brew's facts) waits in one [ShotEditDraft] until Save, which writes the row
  * once, re-settles the bags once and syncs once
  * (`LibraryController.saveShotEdits`); Discard drops it. Web's
  * `#lib/history/shot-edits.ts` is the same model.
@@ -52,6 +52,8 @@ data class ShotEditDraft(
     val privacy: Edit<String?>? = null,
     /** A machine shot's dose as the core's edit leaves it; a logged brew's dose (source kept). */
     val dose: EditedDose? = null,
+    /** The TDS field as typed, percent; blank clears it (#767). */
+    val tds: String? = null,
     val waterG: Float? = null,
     val yieldG: Float? = null,
     val brewTempC: Float? = null,
@@ -106,6 +108,13 @@ data class ShotEditDraft(
             durationMs?.let { next = next.copy(durationMs = it) }
             completedAtMs?.let { next = next.copy(completedAtMs = it) }
         }
+        // The extraction follows the TDS, the dose and the yield. A row with
+        // neither value and no TDS typed has nothing to work out.
+        val measured = row.tds != null || row.extractionYield != null
+        if (tds != null || (measured && (next.doseG != row.doseG || next.yieldG != row.yieldG))) {
+            val reading = shotExtraction(row, next, tds)
+            if (reading.changed) next = next.copy(tds = reading.tds?.toFloat(), extractionYield = reading.extractionYield?.toFloat())
+        }
         rating?.let { r -> next = next.copy(rating = r.coerceIn(0, 5).takeIf { it > 0 }) }
         notes?.let { next = next.copy(notes = it.ifBlank { null }) }
         nextPlan?.let { next = next.copy(nextPlan = it.ifBlank { null }) }
@@ -149,11 +158,16 @@ data class ShotEditDraft(
         return copy(tags = wanted, tagsBase = (removed + wanted.filter { it !in added }).distinct())
     }
 
-    /** Whether the draft has anything the user hasn't saved: a net change, or a refused date waiting. */
-    fun unsaved(row: ShotRow): Boolean = row.id == shotId && (dateRefused || applyTo(row) != row)
+    /** The TDS field holds a value the core refuses: Save is off until it's corrected. */
+    val tdsRefused: Boolean by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        tds != null && tdsRefused(tds)
+    }
 
-    /** Whether Save may run on [row]: a net change and no refused date. */
-    fun saveable(row: ShotRow): Boolean = !dateRefused && changes(row)
+    /** Whether the draft has anything the user hasn't saved: a net change, or a refused date or TDS waiting. */
+    fun unsaved(row: ShotRow): Boolean = row.id == shotId && (dateRefused || tdsRefused || applyTo(row) != row)
+
+    /** Whether Save may run on [row]: a net change and no refused date or TDS. */
+    fun saveable(row: ShotRow): Boolean = !dateRefused && !tdsRefused && changes(row)
 
     /**
      * This draft without the fields that leave [base] as it was: a field
@@ -181,6 +195,7 @@ data class ShotEditDraft(
             drinker = drinker?.takeIf { none.copy(drinker = it).moves() },
             privacy = privacy?.takeIf { none.copy(privacy = it).moves() },
             dose = dose?.takeIf { none.copy(dose = it).moves() },
+            tds = tds?.takeIf { it != shotExtraction(b, b, null).tdsField },
             waterG = waterG?.takeIf { none.copy(waterG = it).moves() },
             yieldG = yieldG?.takeIf { none.copy(yieldG = it).moves() },
             brewTempC = brewTempC?.takeIf { none.copy(brewTempC = it).moves() },
@@ -212,6 +227,7 @@ data class ShotEditDraft(
         check("drinker", drinker != null) { it.drinker }
         check("privacy", privacy != null) { it.privacy }
         check("dose", dose != null) { it.doseG }
+        check("TDS", tds != null) { it.tds }
         check("water", waterG != null) { it.waterG }
         check("yield", yieldG != null) { it.yieldG }
         check("temperature", brewTempC != null) { it.brewTempC }
@@ -248,7 +264,7 @@ sealed interface ShotSaveResult {
     /** Nothing to write: no net change, or the row is gone. The draft goes. */
     data object Unchanged : ShotSaveResult
 
-    /** Refused (a refused date, a refused bag move): nothing written, the draft stays. */
+    /** Refused (a refused date or TDS, a refused bag move): nothing written, the draft stays. */
     data object Refused : ShotSaveResult
 
     /**
@@ -266,6 +282,8 @@ data class ShotEditEffects(
     val annotations: Boolean,
     /** Mark the uploaded copy's barista. */
     val barista: Boolean,
+    /** The TDS or the extraction changed: mark the uploaded copy's. */
+    val extraction: Boolean,
     /** The tags changed: mark the net change. */
     val tags: Boolean,
     /** The bag or the dose changed: the bags re-settle. */
@@ -273,7 +291,7 @@ data class ShotEditEffects(
     val dose: Boolean,
 ) {
     /** One PATCH to the uploaded copy. */
-    val patch: Boolean get() = annotations || barista || tags
+    val patch: Boolean get() = annotations || barista || extraction || tags
 
     companion object {
         fun between(before: ShotRow, after: ShotRow): ShotEditEffects {
@@ -287,6 +305,7 @@ data class ShotEditEffects(
             return ShotEditEffects(
                 annotations = annotations,
                 barista = before.barista != after.barista,
+                extraction = before.tds != after.tds || before.extractionYield != after.extractionYield,
                 tags = before.tags != after.tags,
                 bean = bean,
                 dose = dose,
@@ -297,13 +316,14 @@ data class ShotEditEffects(
 
 /**
  * Whether the Decent copy is re-sent: its workflow record carries the rating,
- * notes, grind, grinder, bean, dose and both people, but not the privacy, the
+ * notes, grind, grinder, bean, dose, TDS, extraction and both people, but not the privacy, the
  * tags or the next plan (the single saves' rules).
  */
 fun decentResend(before: ShotRow, after: ShotRow): Boolean =
     before.rating != after.rating || before.notes != after.notes || before.grindSetting != after.grindSetting ||
         before.grindRpm != after.grindRpm || before.grinderModel != after.grinderModel || before.bean != after.bean ||
-        before.doseG != after.doseG || before.barista != after.barista || before.drinker != after.drinker
+        before.doseG != after.doseG || before.tds != after.tds || before.extractionYield != after.extractionYield ||
+        before.barista != after.barista || before.drinker != after.drinker
 
 private val tagStrings = ListSerializer(String.serializer())
 

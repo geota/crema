@@ -75,6 +75,8 @@ fun ShotDoseStepper(
             CremaStepper(
                 value = (shown.doseG ?: shown.weighedGrams() ?: 18f).toDouble(),
                 unit = "g",
+                // No dose shows none; the first step starts from the weighed one.
+                blank = if (shown.doseG == null) StepperBlank("", shown.weighedGrams()?.toDouble() ?: 18.0) else null,
                 onChange = { onChange(it.toFloat()) },
                 // A typed dose joins the draft as it's typed (review 8).
                 commitAsTyped = true,
@@ -98,7 +100,8 @@ fun ShotDoseStepper(
 /**
  * Grind and Dose side by side, wrapping Dose onto its own line only when
  * the two don't fit. [dose] is null on a brew log (its dose is one of its
- * facts); [grind] is the grind stepper with its label.
+ * facts); [grind] is the grind stepper with its label. [tds] takes a line of
+ * its own under them.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -106,6 +109,7 @@ fun ShotGrindDoseRow(
     grind: @Composable () -> Unit,
     dose: (@Composable () -> Unit)?,
     modifier: Modifier = Modifier,
+    tds: (@Composable () -> Unit)? = null,
 ) {
     FlowRow(
         modifier.fillMaxWidth(),
@@ -115,6 +119,7 @@ fun ShotGrindDoseRow(
     ) {
         grind()
         dose?.invoke()
+        tds?.invoke()
     }
 }
 

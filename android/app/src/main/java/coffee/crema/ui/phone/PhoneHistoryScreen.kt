@@ -1280,6 +1280,14 @@ private fun PhoneShotDetail(
                         } else {
                             null
                         },
+                        tds = {
+                            coffee.crema.ui.components.ShotTdsField(
+                                stored,
+                                shot,
+                                edits.draftFor(stored.id)?.tds,
+                                { t -> vm.editShot(stored.id, gen) { it.copy(tds = t) } },
+                            )
+                        },
                     )
                     // The grinder's speed and what the connected grinder said (grinder-ble §4.2, §7).
                     run {
