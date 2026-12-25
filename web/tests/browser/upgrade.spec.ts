@@ -22,6 +22,9 @@
  * 0.10.0 caps the pre-P3 store at 300 rows, so 300 is the real case; 5,000
  * is a stress case no 0.10.0 profile holds.
  *
+ * Also a history lost after the upgrade, and the ways back from the failed
+ * start it gives (#1343).
+ *
  * Runs with `pnpm test:pwa`, after `pnpm build`.
  */
 import fs from 'node:fs';
@@ -481,6 +484,103 @@ test('0.10.0, the tab killed mid-migration and mid-flip, then relaunched: every 
 			expect(canonical(fieldsOf(truth.rows[id]))).toBe(canonical(r));
 			expect(truth.details[id] ?? 0).toBe(l.series[id]?.length ?? 0);
 		}
+	} finally {
+		await site.close();
+	}
+});
+
+/**
+ * A lost history on a launch: the recipe app can't start, and the screen that
+ * says so offers the ways back (#1343). Each one has to work from there, its
+ * question included, and Crema has to start on the history it made.
+ */
+/** `n` shots on `history.db`, then its pool gone while the marker still says it is the history. */
+async function loseHistory(ctx: BrowserContext, site: Site, n: number, before?: (app: Page) => Promise<void>): Promise<Legacy> {
+	const l = legacy(n);
+	const setup = await ctx.newPage();
+	await plant(setup, site, l);
+	await setup.close();
+	await (await launch(ctx, site, 'p3'))!.close();
+	const app = (await launch(ctx, site, 'flipped'))!;
+	await before?.(app);
+	await app.close();
+	const page = await ctx.newPage();
+	await page.goto(site.url + BLANK);
+	await page.evaluate(async () => {
+		const root = await navigator.storage.getDirectory();
+		await root.removeEntry('.crema-history-db', { recursive: true });
+	});
+	await page.close();
+	return l;
+}
+
+/** The app opened on the lost history: the failed start, with the ways back. */
+async function openLost(ctx: BrowserContext, site: Site): Promise<Page> {
+	const page = await ctx.newPage();
+	await page.goto(site.url);
+	await expect(page.getByText('storage is missing from this browser')).toBeVisible({ timeout: 60_000 });
+	await expect(page.locator('.clf-shell')).toBeVisible();
+	return page;
+}
+
+/** Crema runs: its screens are there and the failed start isn't. */
+async function expectStarted(page: Page): Promise<void> {
+	await expect(page.locator('.shell-content')).toBeVisible({ timeout: 60_000 });
+	await expect(page.locator('.clf-shell')).toHaveCount(0);
+	await expect(page.getByText('storage is missing from this browser')).toHaveCount(0);
+}
+
+test('a lost history, Start empty from the failed start: asked first, then Crema starts with no shots', async ({ context }) => {
+	test.setTimeout(180_000);
+	const site = await serve();
+	try {
+		await loseHistory(context, site, 20);
+		const page = await openLost(context, site);
+		await page.getByRole('button', { name: 'Start empty' }).click();
+		const dialog = page.getByRole('dialog').or(page.getByRole('alertdialog'));
+		await expect(dialog).toBeVisible({ timeout: 5_000 });
+		await dialog.getByRole('button', { name: 'Cancel' }).click();
+		await expect(dialog).toHaveCount(0);
+		await expect(page.locator('.clf-shell'), 'nothing chosen yet').toBeVisible();
+		await page.getByRole('button', { name: 'Start empty' }).click();
+		await dialog.getByRole('button', { name: 'Start empty' }).click();
+		await expectStarted(page);
+		await page.close();
+		expect((await readTruth(context, site, 2)).count).toBe(0);
+	} finally {
+		await site.close();
+	}
+});
+
+test('a lost history, Restore a backup from the failed start: Crema starts on Settings, and the backup brings the shots back', async ({ context }, testInfo) => {
+	test.setTimeout(240_000);
+	const site = await serve();
+	try {
+		const backup = testInfo.outputPath('backup.zip');
+		const l = await loseHistory(context, site, 20, async (app) => {
+			await app.goto(`${site.url}/settings#sharing`);
+			const [download] = await Promise.all([
+				app.waitForEvent('download', { timeout: 60_000 }),
+				app.getByRole('main').getByRole('button', { name: 'Back up', exact: true }).last().click()
+			]);
+			await download.saveAs(backup);
+		});
+		const page = await openLost(context, site);
+		await page.getByRole('button', { name: 'Restore a backup' }).click();
+		const dialog = page.getByRole('dialog').or(page.getByRole('alertdialog'));
+		await expect(dialog).toBeVisible({ timeout: 5_000 });
+		await dialog.getByRole('button', { name: 'Continue' }).click();
+		await expectStarted(page);
+		await expect(page).toHaveURL(/\/settings#sharing$/);
+		const [chooser] = await Promise.all([
+			page.waitForEvent('filechooser'),
+			page.getByRole('button', { name: 'Merge', exact: true }).first().click()
+		]);
+		await chooser.setFiles(backup);
+		await expect(page.getByText(/20 shots/).first()).toBeVisible({ timeout: 60_000 });
+		await page.close();
+		const truth = await readTruth(context, site, 2);
+		expect(Object.keys(truth.rows).sort()).toEqual(l.rows.map((r) => String(r.id)).sort());
 	} finally {
 		await site.close();
 	}

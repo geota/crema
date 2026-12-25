@@ -153,6 +153,13 @@
 		return (app?.firmware.running ?? false) || (app?.firmware.holdsLink ?? false);
 	}
 
+	/** A failed start's history is back: start whole, on `to` when given. A
+	 * navigation wouldn't do, as one that changes only the hash loads nothing. */
+	function startAgain(to?: string): void {
+		if (to) window.history.replaceState(window.history.state, '', to);
+		location.reload();
+	}
+
 	onMount(async () => {
 		if (data.coreError !== null) {
 			// The writer admission or core load failed (see +layout.ts). Do
@@ -457,9 +464,12 @@
 	<!-- The recipe boot failed: no writer is admitted, so nothing that reads
 	     or writes the stores renders. A lost or unopenable history still
 	     shows its recovery choices (the daily copy, Start empty), or a
-	     reload would only fail again (#1063 review 2.1). -->
-	<HistoryStorageStrip />
+	     reload would only fail again (#1063 review 2.1). They ask first, so
+	     the dialog and toast hosts are here too (#1343). -->
+	<HistoryStorageStrip restart={startAgain} />
 	<CoreLoadFailed message={loadError} />
+	<ConfirmDialog />
+	<ToastHost />
 {:else if data.admission === 'recipes' && loadState !== 'ready'}
 	<!-- The recipe boot recovers and is admitted before any screen reads the
 	     stores (#1063 review 1): Brew's bean library migrates on first use. -->
