@@ -157,12 +157,10 @@
 		{
 			"id": "view-upload",
 			"shown": {
+				"webWide": "View on Visualizer",
+				"webPhone": "View on Visualizer",
 				"androidWide": "View on Visualizer",
 				"androidPhone": "View on Visualizer"
-			},
-			"gaps": {
-				"webWide": "Missing: a copy with a public page offers only Share link",
-				"webPhone": "Missing: a copy with a public page offers only Share link"
 			}
 		},
 		{
