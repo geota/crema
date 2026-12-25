@@ -100,6 +100,8 @@ export class SqliteRows {
 	readonly #details: DetailsStore;
 	// Ordered captures hold the whole shot in SQLite, not P3 details.
 	readonly #inlineRows = new Set<string>();
+	/** One of these rows may be older than the stored one by now: the Worker changed (`HistoryStore.catchUp`). */
+	stale: (ids: readonly string[]) => boolean = () => false;
 
 	constructor(client: SqliteClient, details: DetailsStore) {
 		this.#c = client;
@@ -276,6 +278,7 @@ export class SqliteRows {
 		}
 		const restored = whole.length ? this.#check(await this.#c.write({ kind: 'restore', rows: whole })) : null;
 		if (rows.length === 0) return { seq: restored ?? (await this.writeSeq()), written, duplicates: [], emptied: [] };
+		if (this.stale(shots.map((w) => w.shot.id))) throw new Error('The shot history’s Worker changed before the write.');
 		const a = await this.#c.write({ kind: 'upsert', rows });
 		const seq = this.#check(a) ?? (await this.writeSeq());
 		// N8: a pulled row another row already holds wasn't stored. Its

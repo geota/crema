@@ -98,6 +98,22 @@ describe('the lost banner', () => {
 		expect(p3RowsOf(await boot()).raw).toHaveLength(2);
 	});
 
+	it('asks for a download before the reload while a curve is only here', async () => {
+		await writeOldCopy([realShot(0, realSamples(4))]);
+		const a = await boot();
+		const b = await boot();
+		await deleteHistoryDb();
+		const made = b.recordCaptured(realShot(9, realSamples(4)) as unknown as Record<string, unknown>)!;
+		await b.flushed();
+		a.setRating(realShot(0, realSamples(4)).id, 2);
+		await a.flushed();
+		expect([a.health, b.health]).toEqual(['lost', 'lost']);
+		expect(b.unsavedShots).toContain(made.id);
+		expect(await a.recoverOldCopy()).toBe(true);
+		expect(await b.startEmpty()).toBe(false);
+		expect(b.storageError).toMatch(/Download .* then reload Crema/);
+	});
+
 	it('Restore a backup opens Settings once the history starts empty', async () => {
 		await writeOldCopy([realShot(0, realSamples(4))]);
 		await boot();

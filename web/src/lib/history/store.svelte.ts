@@ -557,6 +557,17 @@ export class HistoryStore {
 	private flushQueued = false;
 	/** The store's write counter, as this tab last saw it. */
 	private lastSeq = 0;
+	/**
+	 * `history.db`'s write counter at the load, then at its last notice. Never
+	 * at the store's own writes: one that lands without its notice must show.
+	 */
+	private noticed = 0;
+	/**
+	 * Set, anew each time, while `history.db` has no Worker here: one that died
+	 * may have written rows and not said so. Cleared by {@link catchUp}, and no
+	 * stored row is written before.
+	 */
+	private behind: symbol | null = null;
 	private channel: ChannelLike | null = null;
 	/** Ids `history.db`'s notices named, waiting for the load or a restore to end. */
 	private heard = new Set<string>();
@@ -576,9 +587,9 @@ export class HistoryStore {
 	/**
 	 * Edits of stored rows the store couldn't take yet, by id: the fields
 	 * changed, and the text the journal keeps them as (`null`: it couldn't,
-	 * and memory is the only copy). `adopted` ones a page before this left.
+	 * and memory is the only copy).
 	 */
-	private waitingEdits = new Map<string, { edit: RowEdit; text: string | null; adopted: boolean }>();
+	private waitingEdits = new Map<string, { edit: RowEdit; text: string | null }>();
 	/** The owner refused this tab's last write: a recipe change goes first. */
 	private ownerBusy = false;
 	private waitingRetry: ReturnType<typeof setTimeout> | null = null;
@@ -1168,6 +1179,8 @@ export class HistoryStore {
 		const db = this.db!;
 		let records: RowRecord[];
 		try {
+			// Before the rows: what lands while they're read shows as unheard.
+			if (this.sqlite) this.noticed = await this.sqlite.writeSeq().catch(() => 0);
 			records = await db.allRows().catch(() => db.allRows());
 			// Test seam: the load held between reading the rows and taking them.
 			await this.opts.migrationFault?.('loaded-rows');
@@ -1660,8 +1673,17 @@ export class HistoryStore {
 	/** Stage 2: every write to `history.db`, the store's own and the core's, as the owner posts it (SPEC §10). */
 	private listenToClient(s2: Stage2): void {
 		this.unlistenClient?.();
+		this.behind = null;
+		if (this.sqlite) this.sqlite.stale = (ids) => this.behind !== null && ids.some((id) => this.stored.has(id));
+		const offStatus = s2.client.onStatus((s) => {
+			if (this.stage2 !== s2) return;
+			if (!s.ownerHere) this.behind = Symbol('behind');
+			else if (this.behind) this.scheduleFlush();
+		});
 		const offChange = s2.client.onChange((c) => {
 			if (this.stage2 !== s2) return;
+			// Behind, a new Worker's notice must not hide one its last never sent.
+			if (!this.behind) this.noticed = Math.max(this.noticed, c.seq);
 			for (const id of [...c.upserted, ...c.deleted]) this.heard.add(id);
 			if (this.loadedFlag && this.mode === 'idb' && this.deletesPaused === 0) this.applyHeard();
 		});
@@ -1671,6 +1693,7 @@ export class HistoryStore {
 			this.keepEdits();
 		});
 		this.unlistenClient = () => {
+			offStatus();
 			offChange();
 			offBusy();
 		};
@@ -1723,6 +1746,43 @@ export class HistoryStore {
 	private async onResume(): Promise<void> {
 		if (this.healthState === 'unavailable') await this.retryOpen();
 		else if (this.loadedFlag && this.mode === 'idb' && this.deletesPaused === 0) this.applyHeard();
+		if (this.behind) this.scheduleFlush();
+	}
+
+	/**
+	 * After a change of Worker: if `history.db` moved past its last notice, take
+	 * every row as it is stored, deletes included, with the edits made here put
+	 * back on top. Only from {@link writeChain}, so nothing is written meanwhile.
+	 * False when it couldn't be read, or kept moving: tried again later.
+	 */
+	private async catchUp(): Promise<boolean> {
+		const db = this.sqlite;
+		if (!db || this.mode !== 'idb') return true;
+		this.adopting += 1;
+		try {
+			for (let i = 0; i < 3; i++) {
+				const since = this.behind;
+				const seq = await db.writeSeq();
+				if (seq !== this.noticed) {
+					const held = [...this.stored];
+					const rows = new Map((await db.allRows()).map((r) => [r.id, r]));
+					if ((await db.writeSeq()) !== seq) continue;
+					if (this.sqlite !== db || this.mode !== 'idb') return false;
+					if (this.behind !== since) continue;
+					this.keepEdits();
+					this.adoptRecords(rows, [...new Set([...held, ...rows.keys()])], true);
+					this.noticed = seq;
+				}
+				if (this.behind !== since) continue;
+				this.behind = null;
+				return true;
+			}
+		} catch {
+			// The Worker isn't back yet, or went again.
+		} finally {
+			this.adopting -= 1;
+		}
+		return false;
 	}
 
 	/** An ordered recipe capture was committed by the authority, not by
@@ -1755,9 +1815,10 @@ export class HistoryStore {
 	/**
 	 * Take what the store holds for `ids` over memory. A row this tab changed
 	 * and hasn't written stays, and goes out next; a row the store no longer
-	 * has was deleted there, by name.
+	 * has was deleted there, by name. `missed` ({@link catchUp}): nothing of
+	 * memory's copy stays but its edits and a curve still to be written.
 	 */
-	private adoptRecords(found: Map<string, RowRecord>, ids: readonly string[]): void {
+	private adoptRecords(found: Map<string, RowRecord>, ids: readonly string[], missed = false): void {
 		if (this.mode !== 'idb') return;
 		const scope = new Set(ids);
 		const dirty = new Set(this.dirtyRowIds());
@@ -1774,7 +1835,8 @@ export class HistoryStore {
 			// A row whose heavy parts wait to be written, or are being written,
 			// keeps memory's copy: the store's would drop them (#420 N1).
 			const waiting = rec ? this.waitingEdits.get(s.id) : undefined;
-			if ((dirty.has(s.id) && !waiting) || this.dirtyDetails.has(s.id) || this.writingDetails.has(s.id)) {
+			const heavy = this.dirtyDetails.has(s.id) || this.writingDetails.has(s.id);
+			if (!missed && ((dirty.has(s.id) && !waiting) || heavy)) {
 				next.push(s);
 				continue;
 			}
@@ -1791,6 +1853,14 @@ export class HistoryStore {
 				continue;
 			}
 			const { shot, summary } = shotOfRow(rec);
+			if (heavy) {
+				const row: StoredShot = { ...shot, profile: s.profile, record: { ...shot.record, samples: s.record.samples } };
+				if (s.brewSeries) row.brewSeries = s.brewSeries;
+				this.written.set(s.id, shot);
+				next.push(waiting ? withEdit(row, waiting.edit) : row);
+				changed = true;
+				continue;
+			}
 			const before = this.summaries.get(s.id);
 			this.setSummary(s.id, summary);
 			const sameHeavy =
@@ -1908,7 +1978,7 @@ export class HistoryStore {
 			const kept = keepEdit(storage, id, text);
 			// What an earlier edit left there isn't this row any more.
 			if (!kept) dropEdit(storage, id);
-			this.waitingEdits.set(id, { edit, text: kept ? text : null, adopted: false });
+			this.waitingEdits.set(id, { edit, text: kept ? text : null });
 			if (!kept) this.markUnsaved([id]);
 			else if (was && was.text === null && !this.dirtyDetails.has(id)) this.clearUnsaved([id]);
 		}
@@ -1931,10 +2001,10 @@ export class HistoryStore {
 
 	/** Looks again shortly while edits wait: nothing else may come to save them. */
 	private retryWaiting(): void {
-		if (this.waitingRetry || this.waitingEdits.size === 0) return;
+		if (this.waitingRetry || (this.waitingEdits.size === 0 && !this.behind)) return;
 		this.waitingRetry = setTimeout(() => {
 			this.waitingRetry = null;
-			if (this.mode === 'idb' && this.waitingEdits.size > 0) this.scheduleFlush();
+			if (this.mode === 'idb' && (this.waitingEdits.size > 0 || this.behind)) this.scheduleFlush();
 		}, this.ownerBusy || recipeChangesWaiting() ? WAITING_RETRY_MS : FAILED_RETRY_MS);
 	}
 
@@ -1954,26 +2024,9 @@ export class HistoryStore {
 				dropEdit(storage, s.id);
 				return s;
 			}
-			this.waitingEdits.set(s.id, { ...k, adopted: true });
+			this.waitingEdits.set(s.id, k);
 			return next;
 		});
-	}
-
-	/**
-	 * Edits a page before this left, whose entry another tab has written or
-	 * replaced since: that tab's is the newer one, so this tab's goes.
-	 */
-	private dropTakenEdits(): void {
-		const storage = this.stage2?.storage;
-		if (!storage) return;
-		const taken = [...this.waitingEdits].filter(([id, w]) => w.adopted && keptEdit(storage, id) !== w.text).map(([id]) => id);
-		if (taken.length === 0) return;
-		for (const id of taken) {
-			this.waitingEdits.delete(id);
-			this.heard.add(id);
-		}
-		this.shots = this.shots.map((s) => (taken.includes(s.id) ? (this.written.get(s.id) ?? s) : s)).sort(byDateThenId);
-		this.applyHeard();
 	}
 
 	private scheduleFlush(): void {
@@ -2008,15 +2061,16 @@ export class HistoryStore {
 			this.journalNew();
 			return;
 		}
+		const current = !this.behind || (await this.catchUp());
 		if (this.mode !== 'idb' || !this.db) return;
 		// Rows that changed, and rows whose curve still isn't stored, whatever
 		// changed: an unsaved curve goes with every later save (M1).
-		this.dropTakenEdits();
 		let ids = [...new Set([...this.dirtyRowIds(), ...this.dirtyDetails, ...this.unsavedIds])];
-		if (this.sqlite && recipeChangesWaiting()) {
-			// The owner would refuse them until the recipe change is in (#1315).
+		if (this.sqlite && (!current || recipeChangesWaiting())) {
+			// The owner would refuse them until the recipe change is in (#1315). And
+			// a stored row that may have changed there would go over what did.
 			this.keepEdits();
-			ids = ids.filter((id) => !this.waitingEdits.has(id));
+			ids = ids.filter((id) => !this.waitingEdits.has(id) && (current || !this.stored.has(id)));
 		}
 		if (ids.length === 0) {
 			this.retryWaiting();
@@ -2688,6 +2742,8 @@ export class HistoryStore {
 		for (let i = 0; i < want.length; i += 25) {
 			const part = want.slice(i, i + 25);
 			const run = this.writeChain.then(async () => {
+				// Not caught up: the next load tries again.
+				if (this.behind && !(await this.catchUp())) return;
 				const db = this.db;
 				if (!db || this.mode !== 'idb') return;
 				const writes: ShotWrite[] = [];
@@ -2820,14 +2876,17 @@ export class HistoryStore {
 		return { state: 'done', sourceHash: hashText(raw ?? ''), sourceIds: ids, doneAt: this.now() };
 	}
 
-	/** Whether the store that was lost holds a finished history after all. Never creates it. */
-	private async isBack(): Promise<boolean> {
+	/**
+	 * Whether the store that was lost holds a finished history after all, or
+	 * null when it can't be read: that isn't "nothing there". Never creates it.
+	 */
+	private async isBack(): Promise<boolean | null> {
 		const db = this.newDb(() => true);
 		try {
 			await db.open();
 			return (await db.meta<MigrationRecord>(META_MIGRATION))?.state === 'done';
-		} catch {
-			return false;
+		} catch (e) {
+			return e instanceof HistoryDbLost ? false : null;
 		} finally {
 			db.close();
 		}
@@ -2836,14 +2895,18 @@ export class HistoryStore {
 	/**
 	 * A recovery the user chose, for a store that is lost. Under the migration
 	 * lock, and only if the store is still lost: one that holds a history again
-	 * is never cleared (M3), and a reload opens it.
+	 * is never cleared (M3), and a reload opens it. Nor is one that can't be read.
 	 */
 	private async recoverWith(fill: (db: HistoryDb) => Promise<number | false>): Promise<boolean> {
 		if (this.healthState !== 'lost') return false;
 		return this.underLock(MIGRATION_LOCK, async (): Promise<boolean> => {
 			if (this.healthState !== 'lost') return false;
-			if (await this.isBack()) {
-				this.lastError = 'Your shot history is there again. Reload Crema to open it.';
+			const back = await this.isBack();
+			if (back !== false) {
+				this.lastError =
+					back === null
+						? 'Crema couldn’t check whether your shot history is still there, so nothing was changed. Try again.'
+						: `Your shot history is there again. ${this.unsavedIds.length > 0 ? 'Download the shots that are only in this tab, then reload' : 'Reload'} Crema to open it.`;
 				return false;
 			}
 			let making = true;
