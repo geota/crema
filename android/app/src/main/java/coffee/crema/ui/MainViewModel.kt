@@ -2449,6 +2449,18 @@ class MainViewModel @JvmOverloads constructor(
             _ui.state.distinctUntilChangedBy { it.selectedRecipeId() to it.activeGrinderModel() }
                 .collect { grinderController.pushBrewRecipe(it) }
         }
+        // Brew's recipe itself (#1216): its hand brew sets how much the dose
+        // scale takes. One not read yet says nothing.
+        viewModelScope.launch {
+            _ui.state.map { it.activeRecipeId to it.brewLibrary }
+                .distinctUntilChanged { a, b -> a.first == b.first && a.second === b.second }
+                .map { (id, _) -> id to id?.let(guided::recipeDocJson) }
+                .distinctUntilChanged()
+                .collect { (id, doc) ->
+                    if (id != null && doc == null) return@collect
+                    lane.route("Picked recipe") { bridge.setPickedRecipe(doc, SystemClock.elapsedRealtime().toULong()) }
+                }
+        }
         // The stored containers (#670): the core recognises a vessel by them.
         viewModelScope.launch {
             _ui.state.map { it.containers }

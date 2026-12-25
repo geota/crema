@@ -5145,6 +5145,20 @@ impl CremaBridge {
     pub fn recipe_run_view_json(&self) -> Result<String, String> {
         self.state().core.recipe_run_view_json()
     }
+    /// The recipe picked on Brew, a `RecipeDoc` JSON, or none for a profile
+    /// (#1216): its hand brew sets how much the dose scale takes. Call it when
+    /// the pick or the recipe changes, and once both are known at start. A
+    /// JSON [`CoreOutput`].
+    pub fn set_picked_recipe(
+        &self,
+        doc_json: Option<String>,
+        now_ms: f64,
+    ) -> Result<String, String> {
+        self.state()
+            .core
+            .set_picked_recipe_json(doc_json.as_deref(), now_ms as u64)
+            .map(json)
+    }
     /// The recipe picked on Brew before Start arms it, with this cup's dose:
     /// `{ doc, units? }` JSON in, a `RecipeRunView` JSON out.
     pub fn recipe_ready_view_json(&self, request: &str) -> Result<String, String> {

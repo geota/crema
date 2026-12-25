@@ -886,6 +886,8 @@ pub struct CremaCore {
     dose_scale: scale_slot::ScaleSlot,
     /// The dose follow: steadiness, the capture, its claim (#664).
     dose_follow: dose_follow::DoseFollow,
+    /// The recipe picked on Brew, for what the dose scale takes (#1216).
+    picked_brew: Option<recipe_session::PickedBrew>,
     /// The user's container library, from the shell ([`set_containers`](Self::set_containers), #669).
     containers: Vec<de1_domain::Container>,
     /// When each container was last made active: recognition prefers the
@@ -1741,6 +1743,7 @@ impl CremaCore {
             scale: scale_slot::ScaleSlot::default(),
             dose_scale: scale_slot::ScaleSlot::default(),
             dose_follow: dose_follow::DoseFollow::default(),
+            picked_brew: None,
             containers: Vec::new(),
             container_last_used: std::collections::HashMap::new(),
             vessel_cup: vessel::VesselSlot::new(de1_domain::ScaleRole::Cup),
@@ -4758,6 +4761,9 @@ impl CremaCore {
         // Cup, guided run, selections, preferences and learned SAW data are
         // carried as one user session, with no link state in it.
         let user_session = std::mem::take(&mut self.user_session);
+        // Brew's pick is the user's, and the shells send it only when it
+        // changes (#1216).
+        let picked_brew = self.picked_brew.take();
         // The clock is the shells' monotonic time: a rebuilt core that went
         // back to zero stamped a request made before its next input from 0,
         // so the request's hold of machine writes had lapsed by then (#1090).
@@ -4765,6 +4771,7 @@ impl CremaCore {
         *self = CremaCore::new();
         self.clock = clock;
         self.user_session = user_session;
+        self.picked_brew = picked_brew;
         self.pending_shot = pending_shot;
         self.pending_recipe_handoffs = pending_recipe_handoffs;
         self.recipe_capture_seq = recipe_capture_seq;

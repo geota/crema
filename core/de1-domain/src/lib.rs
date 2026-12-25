@@ -411,8 +411,8 @@ pub use crema_profile::{
     default_segments_json, from_wire, to_wire, with_ratio_yield_json,
 };
 pub use cup_end::{
-    CUP_UNDO_WINDOW, CupEndInput, CupEndOutput, CupEndReason, CupEnded, CupEvent, CupField,
-    CupState, EndedCup, cup_end_json,
+    BrewReading, CUP_UNDO_WINDOW, CupEndInput, CupEndOutput, CupEndReason, CupEnded, CupEvent,
+    CupField, CupState, EndedCup, cup_end_json,
 };
 pub use cup_lines::{
     CUP_GRIND_RESET_NOTE, CUP_LINE_MAX_VALUES, CupClearedInput, CupClearedLine, CupGrindInput,
@@ -441,8 +441,9 @@ pub use dial_in::{
     dial_in_from_shot_json,
 };
 pub use dose_steady::{
-    AT_ZERO_G, CupDoseOffer, CupOfferContext, DOSE_STEADY_BAND_G, DOSE_STEADY_MIN_READINGS,
-    DOSE_STEADY_MS, SteadyDetector, cup_dose_offer_json,
+    AT_ZERO_G, BREW_WEIGH_BAND, CupDoseOffer, CupOfferContext, DOSE_STEADY_BAND_G,
+    DOSE_STEADY_MIN_READINGS, DOSE_STEADY_MS, DoseWeigh, SteadyDetector, cup_dose_offer_json,
+    dose_weigh,
 };
 pub use effective_profile::{
     BrewTempRange, CupChanges, PREINFUSION_DIAL_MAX_S, PreinfusionDial, STEP_FLOOR_C,

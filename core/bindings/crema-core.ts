@@ -1828,6 +1828,19 @@ export interface BrewPickLockInput {
 }
 
 /**
+ * Beans weighed for a hand brew that takes more than a shot's dose (#1216).
+ * Gone once the brew ends, its recipe is left, or a newer weigh counts.
+ */
+export interface BrewReading {
+	/** The weighed dose, grams. */
+	g: number;
+	/** Its place in this cup's dose order ([`CupState::seq`]). */
+	seq: number;
+	/** The recipe it was weighed for: no other one gets it. */
+	recipeId: string;
+}
+
+/**
  * What a [`BrewStep`] is, for its icon / default label. Lowercase wire
  * spelling, like [`BeverageType`](crate::BeverageType).
  */
@@ -4819,6 +4832,11 @@ export interface CupState {
 	 * cup, so a restart mid-shot keeps it.
 	 */
 	heldReading?: DoseReading;
+	/**
+	 * A weigh over the Quick Controls range (#1216), for one recipe's hand
+	 * brew. A slot of its own: nothing that reads this cup's dose sees it.
+	 */
+	brewReading?: BrewReading;
 	/** When a value last changed, Unix ms (the "Set yesterday" chip, L4-2). */
 	changedAtMs?: number;
 	/** The last ended set, for Undo, until the next end or shot start. */
