@@ -1351,12 +1351,29 @@ pub fn saver_feed_due_ms_json(input_json: &str) -> Result<String, String> {
 }
 
 /// The line under a feed's name in Settings (#830):
-/// `{ items, readAt, problem }` in.
+/// `{ items, readAt, problem, nowUnixMs }` in.
 /// # Errors
 /// Throws on malformed input.
 #[wasm_bindgen(js_name = saverFeedRowJson)]
 pub fn saver_feed_row_json(input_json: &str) -> Result<String, String> {
     de1_domain::saver_feed_row_json(input_json)
+}
+
+/// "20 items, newest 2 h ago" (#1379): `{ items, nowUnixMs }` in.
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = saverFeedCountJson)]
+pub fn saver_feed_count_json(input_json: &str) -> Result<String, String> {
+    de1_domain::saver_feed_count_json(input_json)
+}
+
+/// The headlines read last, for Settings (#1379): `{ readings, nowUnixMs }`
+/// in, `SaverRecentHeadline`s out.
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = saverRecentHeadlinesJson)]
+pub fn saver_recent_headlines_json(input_json: &str) -> Result<String, String> {
+    de1_domain::saver_recent_headlines_json(input_json)
 }
 
 /// Why a feed wasn't added (#830): a `SaverFeedProblem` in, the line out.
@@ -5159,6 +5176,10 @@ impl CremaBridge {
             .set_picked_recipe_json(doc_json.as_deref(), now_ms as u64)
             .map(json)
     }
+    /// What the run says to Home Assistant: a `RecipeStatus` JSON.
+    pub fn recipe_status_json(&self) -> Result<String, String> {
+        self.state().core.recipe_status_json()
+    }
     /// The recipe picked on Brew before Start arms it, with this cup's dose:
     /// `{ doc, units? }` JSON in, a `RecipeRunView` JSON out.
     pub fn recipe_ready_view_json(&self, request: &str) -> Result<String, String> {
@@ -5193,6 +5214,13 @@ impl CremaBridge {
         self.state()
             .local_recipe_core()?
             .recipe_arm_local_outcome_json(request)
+    }
+    /// Arm from MQTT or Home Assistant: arm-only (§3.8). An expected refusal
+    /// is an ordinary result, `{"refused": message}`.
+    pub fn recipe_arm_headless_json(&self, request: &str) -> Result<String, String> {
+        self.state()
+            .local_recipe_core()?
+            .recipe_arm_headless_json(request)
     }
     pub fn recipe_checkpoint_local_json(&self, request: &str) -> Result<String, String> {
         self.state()

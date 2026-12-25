@@ -740,11 +740,11 @@ fn every_change_of_the_run_takes_its_waiting_shot_start_along() {
         assert!(plain.accepted, "{case}: {:?}", plain.message);
     };
 
-    // Another recipe, armed from Home Assistant.
+    // Another recipe, armed here.
     let mut core = synced(&daily);
     arm_local(&mut core, json!([shot(), water()]), &latte);
     let _ = start(&mut core, "s_shot0001", &ActionOrigin::LocalTap, 1_000).unwrap();
-    arm_headless(&mut core, json!([water()]), &latte);
+    arm_local(&mut core, json!([water()]), &latte);
     gone(&mut core, &CoreOutput::default(), 1_500, "another recipe");
 
     // Detach: the first shot is to do again, so the second's Start isn't due.
@@ -804,6 +804,48 @@ fn every_change_of_the_run_takes_its_waiting_shot_start_along() {
     gone(&mut core, &kept, 4_000, "undo");
 }
 
+/// A start someone at the machine asked for, still waiting on its upload,
+/// refuses a headless arm as it refuses any pick (§3.4): the arm would
+/// change the profile under it, or drop it.
+#[test]
+fn a_waiting_start_refuses_a_headless_arm() {
+    let latte = profile("profile:latte");
+    let other = profile("profile:other");
+    let try_arm = |core: &mut CremaCore, at: u64| {
+        core.recipe_arm_headless(
+            HeadlessArm {
+                source: HeadlessSource::Mqtt,
+                shot_profiles: profiles(&json!([shot()]), &latte),
+                recipe: doc(json!([shot()])),
+                plan: RunArm::default(),
+            },
+            &RecipeFacts::default(),
+            &authority(),
+            now(at),
+        )
+        .map(|_| ())
+    };
+    // The Coffee button's start.
+    let mut core = synced(&profile("profile:daily"));
+    let started = core.start_shot(&other, &CupChanges::default(), Duration::from_millis(1_000));
+    assert!(started.accepted && core.shot_starting());
+    assert_eq!(
+        try_arm(&mut core, 1_100),
+        Err("Finish the current shot first".to_owned())
+    );
+    assert!(core.recipe_run_view().is_none(), "nothing armed");
+    assert!(core.shot_starting(), "the start still waits");
+
+    // A recipe's own.
+    let mut core = synced(&profile("profile:daily"));
+    arm_local(&mut core, json!([shot(), water()]), &latte);
+    let _ = start(&mut core, "s_shot0001", &ActionOrigin::LocalTap, 1_000).unwrap();
+    let run = run_id(&core);
+    assert!(try_arm(&mut core, 1_100).is_err());
+    assert_eq!(run_id(&core), run);
+    assert!(core.shot_starting(), "the start still waits");
+}
+
 /// A runner tick that changes nothing has no output of its own, so a start
 /// dropped by the arm before it is told in the next one.
 #[test]
@@ -812,7 +854,7 @@ fn a_dropped_start_outlasts_a_tick_with_no_output() {
     let mut core = synced(&profile("profile:daily"));
     arm_local(&mut core, json!([shot(), water()]), &latte);
     let _ = start(&mut core, "s_shot0001", &ActionOrigin::LocalTap, 1_000).unwrap();
-    arm_headless(&mut core, json!([water()]), &latte);
+    arm_local(&mut core, json!([water()]), &latte);
     let tick = core
         .recipe_live_hand_input(crate::RecipeHandInput::Tick, now(1_200), None)
         .unwrap();
@@ -998,7 +1040,7 @@ fn a_start_for_a_replaced_run_is_dropped_before_it_goes() {
     arm_local(&mut core, json!([shot(), water()]), &latte);
     let out = start(&mut core, "s_shot0001", &ActionOrigin::LocalTap, 1_000).unwrap();
     assert!(flow_requests(&out).is_empty(), "waiting on the upload");
-    arm_headless(&mut core, json!([water()]), &latte);
+    arm_local(&mut core, json!([water()]), &latte);
     let mut outs = ack_out(&mut core, &out, 1_500);
     outs.push(core.on_tick(2_000));
     outs.push(core.on_tick(3_000));
@@ -1023,7 +1065,7 @@ fn a_start_for_a_replaced_run_is_dropped_before_it_goes() {
     );
     let out = start(&mut core, "s_water001", &ActionOrigin::LocalTap, 1_100).unwrap();
     assert!(flow_requests(&out).is_empty(), "held behind the upload");
-    arm_headless(&mut core, json!([water()]), &latte);
+    arm_local(&mut core, json!([water()]), &latte);
     let mut outs = ack_out(&mut core, &upload, 1_500);
     outs.push(core.on_tick(2_000));
     assert!(outs.iter().all(|o| flow_requests(o).is_empty()));
@@ -1282,7 +1324,7 @@ fn a_refused_second_start_keeps_the_first_bound() {
         start(&mut core, "s_shot0001", &ActionOrigin::LocalTap, 1_100).is_err(),
         "the second is refused"
     );
-    arm_headless(&mut core, json!([water()]), &latte);
+    arm_local(&mut core, json!([water()]), &latte);
     let mut outs = ack_out(&mut core, &out, 1_500);
     outs.push(core.on_tick(2_000));
     outs.push(core.on_tick(3_000));

@@ -6,7 +6,7 @@ import coffee.crema.core.MqttInbound
 import coffee.crema.core.MqttInputs
 import coffee.crema.core.MqttMachine
 import coffee.crema.core.MqttMemory
-import coffee.crema.core.MqttPinnedProfile
+import coffee.crema.core.MqttMenus
 import coffee.crema.core.MqttSettings
 import coffee.crema.core.Publication
 import coffee.crema.ui.CoreLane.Companion.failureLabel
@@ -72,8 +72,8 @@ interface MqttLinkHost {
     /** The device's model, firmware and Crema's version. */
     fun machine(): MqttMachine
 
-    /** The profiles a hub can pick. */
-    fun pinnedProfiles(): List<MqttPinnedProfile>
+    /** The profiles and recipes a hub can pick. */
+    fun menus(): MqttMenus
 
     /**
      * Run a command the core let through. [authorized] holds while the
@@ -405,21 +405,21 @@ class MqttLink(
     /** The discovery set (or its removal with discovery off). The entity count. */
     private fun publishDiscovery(c: MqttClientPort, cfg: MqttLinkConfig): Int {
         val machine = host.machine()
-        val pinned = host.pinnedProfiles()
-        discoveryKey = discoveryKeyOf(cfg, machine, pinned)
-        val set = if (cfg.settings.discovery) core.discovery(cfg.settings, cfg.machineId, machine, pinned)
+        val menus = host.menus()
+        discoveryKey = discoveryKeyOf(cfg, machine, menus)
+        val set = if (cfg.settings.discovery) core.discovery(cfg.settings, cfg.machineId, machine, menus)
         else core.discoveryRemoval(cfg.settings, cfg.machineId)
         set.forEach(c::publish)
         return set.count { it.payload.isNotEmpty() }
     }
 
-    private fun discoveryKeyOf(cfg: MqttLinkConfig, machine: MqttMachine, pinned: List<MqttPinnedProfile>) =
-        "${cfg.settings}|${cfg.machineId}|$machine|$pinned"
+    private fun discoveryKeyOf(cfg: MqttLinkConfig, machine: MqttMachine, menus: MqttMenus) =
+        "${cfg.settings}|${cfg.machineId}|$machine|$menus"
 
     private fun publishDiff(c: MqttClientPort, cfg: MqttLinkConfig, completedShot: MqttCompletedShot? = null) {
         try {
-            if (cfg.settings.discovery && discoveryKeyOf(cfg, host.machine(), host.pinnedProfiles()) != discoveryKey) {
-                // The DE1's model or firmware changed, or the pinned profiles did.
+            if (cfg.settings.discovery && discoveryKeyOf(cfg, host.machine(), host.menus()) != discoveryKey) {
+                // The DE1's model or firmware changed, or what a hub can pick did.
                 val entities = publishDiscovery(c, cfg)
                 if (_status.value is MqttLinkStatus.Connected) _status.value = MqttLinkStatus.Connected(entities)
             }
@@ -434,7 +434,7 @@ class MqttLink(
     private suspend fun onMessage(c: MqttClientPort, cfg: MqttLinkConfig, message: Message) {
         val topic = message.topic
         val inbound = try {
-            core.parse(cfg.settings, cfg.machineId, host.inputs(now()), host.pinnedProfiles(), topic, message.payload, message.retained)
+            core.parse(cfg.settings, cfg.machineId, host.inputs(now()), host.menus(), topic, message.payload, message.retained)
         } catch (e: Exception) {
             host.log("MQTT: couldn't read a message (${failureLabel(e)})")
             return
@@ -460,7 +460,7 @@ class MqttLink(
                 _lastCommand.value = MqttLastCommand("$what refused: $refusal", now(), refused = true)
                 host.log("MQTT: refused $what ($refusal)")
                 try {
-                    core.refused(cfg.settings, cfg.machineId, topic, refusal)?.let { if (client === c) c.publish(it) }
+                    core.refused(cfg.settings, cfg.machineId, topic, refusal).forEach { if (client === c) c.publish(it) }
                 } catch (e: Exception) {
                     host.log("MQTT: couldn't publish (${failureLabel(e)})")
                 }
@@ -468,7 +468,7 @@ class MqttLink(
             is MqttInbound.Refused -> {
                 _lastCommand.value = MqttLastCommand("refused: ${inbound.content.reason}", now(), refused = true)
                 host.log("MQTT: refused a command (${inbound.content.reason})")
-                c.publish(inbound.content.publication)
+                inbound.content.publications.forEach(c::publish)
             }
             is MqttInbound.Ignored -> host.log("MQTT: ${inbound.content.reason}")
             MqttInbound.HomeAssistantOnline -> try {
@@ -499,6 +499,7 @@ class MqttLink(
             MqttCommand.WakeIfAsleep -> "power ON"
             MqttCommand.SleepIfIdle -> "power OFF"
             is MqttCommand.SelectProfile -> "profile pick"
+            is MqttCommand.ArmRecipe -> "recipe pick"
         }
     }
 }

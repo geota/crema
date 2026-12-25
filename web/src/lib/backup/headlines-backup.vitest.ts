@@ -62,7 +62,7 @@ it.each(['web', 'android'])('comes back from a backup of %s, and the saver here 
 });
 
 it('over its own feed it keeps the key and the last titles, and forgets the others', async () => {
-	const reading = (key: string) => ({ key, source: `${key} · your feed`, titles: ['A title'], atUnixMs: 1 });
+	const reading = (key: string) => ({ key, source: `${key} · your feed`, items: [{ title: 'A title' }], atUnixMs: 1 });
 	getSaverPrefs().update({ feeds: [...MINE.feeds!, { key: 'key-2', url: 'https://b.example.org/', host: 'b.example.org', name: 'B' }] });
 	localStorage.setItem(SAVER_HEADLINES_KEY, JSON.stringify([reading('key-1'), reading('key-2')]));
 	await restoreBackup(bundle(BLOCK), 'wipe');
