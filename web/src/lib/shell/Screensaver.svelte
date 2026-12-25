@@ -19,8 +19,9 @@
 	import { onMount, untrack } from 'svelte';
 	import { fade } from 'svelte/transition';
 	import { FreshnessPalette } from '#lib/saver/palette.js';
-	import { SaverFreshness, SaverTone, SaverWeatherIcon, type SaverPlace } from '#lib/core/crema-core.js';
+	import { SaverFreshness, SaverTone, SaverWeatherIcon, type SaverHeadline, type SaverPlace } from '#lib/core/crema-core.js';
 	import type { SaverPrefs, SaverCorner } from '#lib/saver/prefs.svelte.js';
+	import type { SaverSources } from '#lib/saver/feeds.svelte.js';
 	import type { SaverPhoto, SaverPhotoSource } from '#lib/saver/photo-types.js';
 	import { SAVER_RELIST_MS } from '#lib/saver/photo-types.js';
 	import { saverFrame } from '#lib/saver/rules.js';
@@ -38,6 +39,8 @@
 		edge = 2560,
 		onTap,
 		keepWeather,
+		headlines,
+		keepHeadlines,
 		now = () => performance.now(),
 		wallNow = () => Date.now()
 	}: {
@@ -54,6 +57,10 @@
 		onTap: () => void;
 		/** Keep the place's weather fresh until the returned function is called. */
 		keepWeather?: (place: SaverPlace) => () => void;
+		/** The headlines to show now, at most `count`. */
+		headlines?: (rotation: number, count: number) => SaverHeadline[];
+		/** Keep the headlines fresh until the returned function is called. */
+		keepHeadlines?: (sources: SaverSources) => () => void;
 		now?: () => number;
 		wallNow?: () => number;
 	} = $props();
@@ -100,6 +107,23 @@
 	let pageVisible = $state(document.visibilityState === 'visible');
 	const weatherPlace = $derived(prefs.weatherOn && pageVisible && !frame.dimClock ? prefs.weatherPlace : null);
 	$effect(() => (weatherPlace && keepWeather ? untrack(() => keepWeather(weatherPlace)) : undefined));
+	const wantsHeadlines = $derived(prefs.headlinesOn && pageVisible && !frame.dimClock);
+	$effect(() => {
+		if (!wantsHeadlines || !keepHeadlines) return;
+		const sources = { wikipediaOn: prefs.wikipediaOn, feeds: prefs.feeds };
+		return untrack(() => keepHeadlines(sources));
+	});
+
+	/** As many headlines as fit under the other rows, with two lines each: the sizes in the styles below, px. */
+	let innerHeight = $state(0);
+	const headlineRoom = $derived.by(() => {
+		const clock = prefs.clockOn || frame.dimClock ? (clockLook ? 71 : 53) : 0;
+		const others = clock + 28 * rows.length + (weather ? 22 : 0) + (photoLook ? 32 : 0) + 7;
+		return Math.floor((innerHeight - 48 - others) / 78);
+	});
+	const shownHeadlines = $derived(
+		prefs.headlinesOn && headlines ? headlines(frame.rotation, Math.min(prefs.headlinesAtOnce, headlineRoom)) : []
+	);
 
 	const WEATHER_ICONS: Record<SaverWeatherIcon, string> = {
 		[SaverWeatherIcon.Sun]: 'sun',
@@ -277,6 +301,8 @@
 	});
 </script>
 
+<svelte:window bind:innerHeight />
+
 <div
 	{@attach focusOnMount}
 	class="saver"
@@ -320,6 +346,12 @@
 				<!-- CC BY 4.0 asks for the credit wherever the data shows. -->
 				<div class="credit" style:color={photoLook ? '#EDE6DD' : '#6E6E6E'}>{weather.credit}</div>
 			{/if}
+			{#each shownHeadlines as headline, i (i)}
+				<div class={['headline', { ruled: i === 0 }]} style:color={photoLook ? '#EDE6DD' : '#8A8A8A'}>
+					<div class="headline-text">{headline.text}</div>
+					<div class="headline-source" style:color={photoLook ? '#A89F93' : '#6E6E6E'}>{headline.source}</div>
+				</div>
+			{/each}
 		</div>
 	</div>
 </div>
@@ -423,5 +455,33 @@
 	.credit {
 		font-size: 11px;
 		padding-top: 7px;
+	}
+	.headline {
+		max-width: min(560px, 100%);
+		padding-top: 9px;
+	}
+	/* A thin line sets the first apart from the rows above. */
+	.headline.ruled {
+		margin-top: 9px;
+		padding-top: 7px;
+		border-top: 1px solid rgba(138, 138, 138, 0.35);
+	}
+	.headline-text {
+		font-family: var(--font-serif);
+		font-size: 17px;
+		line-height: 23px;
+		overflow-wrap: anywhere;
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 2;
+		line-clamp: 2;
+		overflow: hidden;
+	}
+	.headline-source {
+		font-size: 11px;
+		line-height: 15px;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 </style>

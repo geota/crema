@@ -581,6 +581,60 @@ fn a_weighed_dose_is_not_saved_and_a_typed_one_stays() {
     assert_eq!((dose(&core), shows(&core)), (18.7, 18.7));
 }
 
+/// Beans weighed for a big hand brew (#1216) aren't the shot's: a dose typed
+/// before or since is saved, and its place among them stays once it is the
+/// recipe's.
+#[test]
+fn a_save_leaves_a_big_brews_beans_as_they_were() {
+    for typed_since in [false, true] {
+        let mut core = synced(&profile("profile:daily"));
+        let stored = RecipeDoc::from_value(json!({
+            "v": 1, "id": "recipe:t", "name": "Test", "createdAt": 1, "updatedAt": 1,
+            "brew": {"method": "pourover", "doseG": 32, "water": {"mode": "ratio", "value": 16}},
+            "steps": [
+                pour_over(),
+                shot(STEP, "profile:a", 45.0),
+            ]
+        }))
+        .unwrap();
+        core.recipe_attributed_arm_with_profiles(
+            stored.clone(),
+            RunArm::default(),
+            BTreeMap::from([(STEP.to_owned(), profile("profile:a"))]),
+            &RecipeFacts::default(),
+            &authority(),
+            now(100),
+        )
+        .expect("armed");
+        let _ = core.on_tick(1_000);
+        let out = core.on_tick(2_000);
+        let _ = ack(&mut core, &out, 2_100);
+        assert!(core.connect_dose_scale("BOOKOO_SC", &[]).is_some());
+        if !typed_since {
+            set(&mut core, CupField::Dose, 19.0);
+        }
+        for i in 0..=12 {
+            let beans = crate::scale_trust_tests::bookoo(31.0);
+            let _ = core.on_notification(Source::DoseScaleWeight, &beans, 3_000 + i * 100);
+        }
+        if typed_since {
+            set(&mut core, CupField::Dose, 19.0);
+        }
+        let has = |core: &CremaCore| (dose(core), core.run_brew_dose(), core.dose_follow().status);
+        let before = has(&core);
+        let beans = if typed_since {
+            (19.0, None, crate::DoseFollowStatus::Typed)
+        } else {
+            (19.0, Some(31.0), crate::DoseFollowStatus::Captured)
+        };
+        assert_eq!(before, beans);
+        let (_, plan, _) = save(&mut core, &stored);
+        assert_eq!(has(&core), before, "saved, typed since {typed_since}");
+        let _ = tell(&mut core, &stored, &plan, true);
+        assert_eq!(has(&core), before, "undone, typed since {typed_since}");
+    }
+}
+
 /// A built-in recipe can't be edited: Save does what it does without one.
 #[test]
 fn a_built_in_recipe_takes_no_save() {

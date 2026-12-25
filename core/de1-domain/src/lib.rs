@@ -412,8 +412,8 @@ pub use crema_profile::{
     default_segments_json, from_wire, to_wire, with_ratio_yield_json,
 };
 pub use cup_end::{
-    CUP_UNDO_WINDOW, CupEndInput, CupEndOutput, CupEndReason, CupEnded, CupEvent, CupField,
-    CupState, EndedCup, cup_end_json,
+    BrewReading, CUP_UNDO_WINDOW, CupEndInput, CupEndOutput, CupEndReason, CupEnded, CupEvent,
+    CupField, CupState, EndedCup, cup_end_json,
 };
 pub use cup_lines::{
     CUP_GRIND_RESET_NOTE, CUP_LINE_MAX_VALUES, CupClearedInput, CupClearedLine, CupGrindInput,
@@ -442,8 +442,9 @@ pub use dial_in::{
     dial_in_from_shot_json,
 };
 pub use dose_steady::{
-    AT_ZERO_G, CupDoseOffer, CupOfferContext, DOSE_STEADY_BAND_G, DOSE_STEADY_MIN_READINGS,
-    DOSE_STEADY_MS, SteadyDetector, cup_dose_offer_json,
+    AT_ZERO_G, BREW_WEIGH_BAND, CupDoseOffer, CupOfferContext, DOSE_STEADY_BAND_G,
+    DOSE_STEADY_MIN_READINGS, DOSE_STEADY_MS, DoseWeigh, SteadyDetector, cup_dose_offer_json,
+    dose_weigh,
 };
 pub use effective_profile::{
     BrewTempRange, CupChanges, PREINFUSION_DIAL_MAX_S, PreinfusionDial, STEP_FLOOR_C,
@@ -706,12 +707,12 @@ pub use saver::{
     saver_bean_line_json, saver_status_lines, saver_status_lines_json,
 };
 pub use saver_feeds::{
-    SAVER_FEED_REPLY_MAX, SAVER_FEEDS_MAX, SaverFeedContent, SaverFeedLink, SaverFeedProblem,
-    SaverFeedReading, SaverHeadline, saver_feed, saver_feed_due_ms, saver_feed_due_ms_json,
-    saver_feed_json, saver_feed_link, saver_feed_link_json, saver_feed_name, saver_feed_refusal,
-    saver_feed_refusal_json, saver_feed_row, saver_feed_row_json, saver_headlines,
-    saver_headlines_json, saver_wikipedia, saver_wikipedia_json, saver_wikipedia_url,
-    saver_wikipedia_url_json,
+    SAVER_FEED_REPLY_MAX, SAVER_FEEDS_MAX, SAVER_WIKIPEDIA_KEY, SaverFeedContent, SaverFeedLink,
+    SaverFeedProblem, SaverFeedReading, SaverHeadline, saver_feed, saver_feed_due_ms,
+    saver_feed_due_ms_json, saver_feed_json, saver_feed_link, saver_feed_link_json,
+    saver_feed_name, saver_feed_refusal, saver_feed_refusal_json, saver_feed_row,
+    saver_feed_row_json, saver_headlines, saver_headlines_json, saver_wikipedia,
+    saver_wikipedia_json, saver_wikipedia_url, saver_wikipedia_url_json,
 };
 pub use saver_presence::{
     SAVER_ATTRIBUTION_WINDOW_MS, SAVER_CACHE_BYTES, SAVER_PHOTO_CAP, SaverBusyInput, SaverChange,

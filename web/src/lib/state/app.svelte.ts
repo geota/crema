@@ -837,6 +837,8 @@ export class CremaApp {
 			this.#syncVessel(ScaleRole.Cup);
 			this.#syncVessel(ScaleRole.Dose);
 			this.#pushContainers();
+			// Nor Brew's recipe: its effect runs only when the pick changes (#1216).
+			this.#pushPickedRecipe(this.#pickedRecipeDoc());
 			this.coreResetNotice.onReset();
 		});
 		// Logged once with the bridge's own message as context; the per-call
@@ -1251,6 +1253,13 @@ export class CremaApp {
 				const model = getBeanStore().activeGrinder?.presetId ?? null;
 				if (!this.#replaying) this.core.setBrewRecipe(recipeId, model);
 			});
+			// Brew's recipe itself (#1216): its hand brew sets how much the dose
+			// scale takes. One that can't be read says nothing.
+			const pickedDoc = $derived.by(() => this.#pickedRecipeDoc());
+			$effect(() => {
+				const doc = pickedDoc;
+				if (!this.#replaying) untrack(() => this.#pushPickedRecipe(doc));
+			});
 			// A recipe pick's grinder message, at the bottom of Brew (#861).
 			const recipeApply = $derived.by(() => {
 				const owner = this.#grinderApplyFor;
@@ -1354,6 +1363,7 @@ export class CremaApp {
 			// Dose-follow inputs that set or drop this cup's dose reading.
 			useCupWeightAsDose: (...args: Parameters<CremaCore['useCupWeightAsDose']>) => cup(() => raw.useCupWeightAsDose(...args), this.#recipeNow(args[0], args[1])),
 			setDoseFillEnabled: (enabled: boolean) => cup(() => raw.setDoseFillEnabled(enabled), now()),
+			setPickedRecipe: (docJson: string | null) => cup(() => raw.setPickedRecipe(docJson), now()),
 			setDesiredProfile: (...args: Parameters<CremaCore['setDesiredProfile']>) => this.#orderedRecipeInput(() => raw.setDesiredProfile(...args), (result) => result.output, this.#recipeNow(args[1]), { device: true }),
 			// Scale lifecycle shares the weight notifications' FIFO: a reading
 			// queued behind another input runs against the scale state it
@@ -3305,6 +3315,21 @@ export class CremaApp {
 			.setContainers(getBeanStore().allContainers)
 			.then((out) => this.applyCoreOutput(out))
 			.catch((e: unknown) => this.state.log(`Containers: update failed: ${describeError(e)}`));
+	}
+
+	/** Brew's recipe as its document: null for a profile, undefined for one that can't be read. */
+	#pickedRecipeDoc(): string | null | undefined {
+		const { recipeId } = this.brewPicks;
+		return recipeId == null ? null : (getRecipeStore().docJson(recipeId) ?? undefined);
+	}
+
+	/** Hand the core Brew's recipe; one that can't be read says nothing. */
+	#pushPickedRecipe(doc: string | null | undefined): void {
+		if (doc === undefined) return;
+		void this.core
+			.setPickedRecipe(doc)
+			.then((out) => this.applyCoreOutput(out))
+			.catch((e: unknown) => this.state.log(`Picked recipe not handed to the core: ${describeError(e)}`));
 	}
 
 	/**

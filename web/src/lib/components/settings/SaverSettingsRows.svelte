@@ -4,7 +4,7 @@
 	 * `SaverSettingsRows` plus "Screensaver after" and "Wake machine with
 	 * screensaver". "Screensaver after" and the wake switch are settings
 	 * (`#lib/settings`); the appearance is this display's own
-	 * (`#lib/saver/prefs`), never in a backup (D1).
+	 * (`#lib/saver/prefs`), and of it only the headlines are in a backup.
 	 */
 	import { getSettingsStore } from '#lib/settings/index.js';
 	import { getSaverPrefs, type SaverBackground, type SaverCorner } from '#lib/saver/prefs.svelte.js';
@@ -15,6 +15,7 @@
 	import StStepper from './StStepper.svelte';
 	import SaverPhotoRows from './SaverPhotoRows.svelte';
 	import SaverWeatherRow from './SaverWeatherRow.svelte';
+	import SaverHeadlineRows from './SaverHeadlineRows.svelte';
 	import { settingCopy } from '#lib/core/setting-copy.js';
 
 	const settings = getSettingsStore();
@@ -196,6 +197,7 @@
 		<StToggle on={p.lastShotOn} onChange={(v) => saverPrefs.update({ lastShotOn: v })} label="Last shot" />
 	{/snippet}
 </StRow>
+<SaverHeadlineRows />
 {#if p.background !== 'clock'}
 	<StRow title="Overlay corner" sub="Moves to the opposite corner every 30 min.">
 		{#snippet control()}

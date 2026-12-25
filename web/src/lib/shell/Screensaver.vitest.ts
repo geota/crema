@@ -5,7 +5,7 @@
  * the folder.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { flushSync, mount, unmount } from 'svelte';
+import { flushSync, mount, unmount, type ComponentProps } from 'svelte';
 import { SaverTone, SaverWeatherIcon, type SaverPlace, type SaverWeatherLine } from '#lib/core/crema-core.js';
 import { DEFAULT_SAVER_PREFS, type SaverPrefs } from '#lib/saver/prefs.svelte.js';
 import type { SaverFolderState, SaverPhoto, SaverPhotoSource } from '#lib/saver/photo-types.js';
@@ -23,7 +23,7 @@ afterEach(() => {
 /** Noon on a day, local time. */
 const NOON = new Date(2026, 5, 1, 12, 0).getTime();
 
-function render(opts: { prefs?: Partial<SaverPrefs>; wall?: number; idle?: number; photos?: SaverPhotoSource; weather?: SaverWeatherLine; keepWeather?: (place: SaverPlace) => () => void } = {}) {
+function render(opts: { prefs?: Partial<SaverPrefs>; wall?: number; idle?: number; photos?: SaverPhotoSource; weather?: SaverWeatherLine; keepWeather?: (place: SaverPlace) => () => void; more?: Partial<ComponentProps<typeof Screensaver>> } = {}) {
 	const onTap = vi.fn();
 	const target = document.createElement('div');
 	document.body.appendChild(target);
@@ -43,7 +43,8 @@ function render(opts: { prefs?: Partial<SaverPrefs>; wall?: number; idle?: numbe
 			onTap,
 			keepWeather: opts.keepWeather,
 			now: () => 1_000,
-			wallNow: () => opts.wall ?? NOON
+			wallNow: () => opts.wall ?? NOON,
+			...opts.more
 		}
 	});
 	flushSync();
@@ -203,5 +204,59 @@ describe('weather (#1368)', () => {
 		document.dispatchEvent(new Event('visibilitychange'));
 		flushSync();
 		expect(keepWeather).toHaveBeenCalledTimes(2);
+	});
+});
+
+describe('headlines (#1368)', () => {
+	const feeds = [{ key: 'key-1', url: 'https://feeds.example.org/', host: 'feeds.example.org', name: 'Coffee notes' }];
+	const on = { headlinesOn: true, feeds };
+	const headlines = vi.fn((_rotation: number, count: number) =>
+		Array.from({ length: Math.max(0, count) }, (_, i) => ({ text: `Headline ${i + 1}`, source: 'Coffee notes · your feed' }))
+	);
+	const room = window.innerHeight;
+	afterEach(() => {
+		window.innerHeight = room;
+	});
+
+	it('shows as many as asked for, each with its source, and fewer on a short screen', () => {
+		const shown = render({ prefs: { ...on, headlinesAtOnce: 3 }, more: { headlines } }).target;
+		expect(shown.querySelectorAll('.headline')).toHaveLength(3);
+		expect(shown.querySelector('.headline')!.textContent).toBe('Headline 1 Coffee notes · your feed');
+		expect(shown.querySelector('a')).toBeNull();
+		window.innerHeight = 260;
+		window.dispatchEvent(new Event('resize'));
+		flushSync();
+		expect(shown.querySelectorAll('.headline')).toHaveLength(1);
+		if (component) unmount(component);
+		component = null;
+		expect(render({ prefs: { feeds }, more: { headlines } }).target.querySelector('.headline')).toBeNull();
+	});
+
+	it('is kept fresh while the saver is seen, and not off, behind the dim clock or in a hidden tab', () => {
+		vi.useFakeTimers();
+		const stop = vi.fn();
+		const keepHeadlines = vi.fn(() => stop);
+		const next = (opts: Parameters<typeof render>[0]) => {
+			if (component) unmount(component);
+			component = null;
+			keepHeadlines.mockClear();
+			stop.mockClear();
+			render({ ...opts, more: { headlines, keepHeadlines } });
+		};
+		next({ prefs: { feeds } });
+		expect(keepHeadlines).not.toHaveBeenCalled();
+		next({ prefs: on, wall: new Date(2026, 5, 1, 23, 0).getTime() });
+		expect(keepHeadlines).not.toHaveBeenCalled();
+		next({ prefs: on });
+		expect(keepHeadlines).toHaveBeenCalledExactlyOnceWith({ wikipediaOn: true, feeds });
+		// The card's own 10 s tick doesn't start the reads again.
+		vi.advanceTimersByTime(60_000);
+		flushSync();
+		expect(keepHeadlines).toHaveBeenCalledTimes(1);
+		const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+		document.dispatchEvent(new Event('visibilitychange'));
+		flushSync();
+		expect(stop).toHaveBeenCalledTimes(1);
+		visibility.mockRestore();
 	});
 });

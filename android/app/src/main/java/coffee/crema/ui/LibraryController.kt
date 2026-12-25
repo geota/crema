@@ -3569,7 +3569,7 @@ class LibraryController internal constructor(
                     }
                 } ?: p.prefs?.takeIf { extras }
                 if (target != null) ok = deps.restoreSettings(target.keepingWebhook(now)) && ok
-                if (extras) p.headlines?.let { ok = saver().restoreHeadlines(it, plan.mode == coffee.crema.core.RestoreMode.Replace) && ok }
+                p.headlines?.let { ok = saver().restoreHeadlines(it, plan.mode == coffee.crema.core.RestoreMode.Replace) && ok }
                 if (extras) p.mqtt?.let { ok = restoreMqtt(it, plan.mode == coffee.crema.core.RestoreMode.Replace) && ok }
             }
             if (plan.maintenance == coffee.crema.core.PlanAction.Apply) {

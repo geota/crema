@@ -91,6 +91,20 @@ it('keeps the last value for 3 h with its time, and tries again every 5 min', as
 	expect(weather.line('C')?.text).toMatch(/^16°/);
 });
 
+it('a failing service is asked once in 5 min, also after the saver goes and comes back', async () => {
+	weather.choose(lisbon);
+	reply = () => { throw new TypeError('no network'); };
+	for (let i = 0; i < 4; i++) {
+		const stop = keep();
+		await pass(MIN);
+		stop();
+	}
+	expect(server).toHaveBeenCalledTimes(1);
+	keep();
+	await pass(MIN);
+	expect(server).toHaveBeenCalledTimes(2);
+});
+
 it('changes nothing on a reply it can’t read', async () => {
 	weather.choose(lisbon);
 	keep();

@@ -305,7 +305,7 @@ impl CremaCore {
     /// doses until the next weigh. A no-op for any other reading.
     pub(crate) fn cup_spend_reading(&mut self, seq: u64, now: Duration) -> CoreOutput {
         let mut out = CoreOutput::default();
-        let was = self.cup_brew_dose();
+        let was = self.run_brew_dose();
         if let Some(reading) = &mut self.user_session.cup.dose_reading
             && reading.seq == seq
             && !reading.spent
@@ -315,11 +315,21 @@ impl CremaCore {
             out.events.push(Event::CupChanged);
             self.refresh_cup_targets(now, &mut out);
         }
+        if self
+            .user_session
+            .cup
+            .brew_reading
+            .take_if(|b| b.seq == seq)
+            .is_some()
+        {
+            self.recipe_follow_brew_dose(was);
+            out.events.push(Event::CupChanged);
+        }
         out
     }
 
     /// The weigh `seq` is about to be used up: a typed dose that is only its
-    /// value, past the 30-minute window ([`cup_brew_dose`](Self::cup_brew_dose)),
+    /// value, past the 30-minute window ([`cup_weigh_dose`](Self::cup_weigh_dose)),
     /// goes with it. One typed before a weigh that still counts stays: it is
     /// the shot's.
     pub(crate) fn cup_drop_expired_weigh(&mut self, seq: u64) {
@@ -731,11 +741,11 @@ impl CremaCore {
 
     /// Apply `event` to the cup: emit its end and [`Event::CupChanged`] when
     /// the persisted cup changed, then let the desired profile follow.
-    fn cup_event(&mut self, event: &CupEvent, now: Duration) -> CoreOutput {
+    pub(crate) fn cup_event(&mut self, event: &CupEvent, now: Duration) -> CoreOutput {
         self.clock = self.clock.max(now);
         let mut out = CoreOutput::default();
         let before = persisted(&self.user_session.cup);
-        let brew_dose = self.cup_brew_dose();
+        let brew_dose = self.run_brew_dose();
         if let Some(ended) = self.user_session.cup.apply(event) {
             self.cup_ended_at = Some(self.clock);
             out.events.push(Event::CupEnded {

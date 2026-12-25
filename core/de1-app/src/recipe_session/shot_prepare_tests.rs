@@ -2734,6 +2734,56 @@ fn a_dose_typed_for_the_shot_stays_when_the_brew_takes_its_weigh() {
     assert_ran(&core, 40.0, "after the shot");
 }
 
+/// Over 30 g the brew's beans have a place of their own (#1216): the shot and
+/// its water follow the dose typed or weighed for the shot, or the profile's.
+#[test]
+fn a_big_brews_beans_leave_the_shot_and_its_water_their_own_dose() {
+    for (typed, weighed, target) in [
+        (None, None, 36.0),
+        (Some(20.0), None, 40.0),
+        (None, Some(19.0), 38.0),
+    ] {
+        let mut core = cup_of(
+            json!([
+                pour_over(),
+                ratio_shot("s_shot0001", "profile:a", None),
+                times_two()
+            ]),
+            true,
+            &[("s_shot0001", &dosed("profile:a", 18.0))],
+            weighed.unwrap_or(0.0),
+        );
+        let at = Duration::from_millis;
+        if typed.is_some() {
+            let _ = core.set_cup_value(de1_domain::CupField::Dose, typed, at(1_100), 1_100);
+        }
+        let _ = core.set_cup_brew_reading(31.0, None, at(1_200));
+        let _ = core.on_tick(1_300);
+        let case = format!("{typed:?} {weighed:?}");
+        let runs = |core: &CremaCore, when: &str| {
+            assert_eq!(core.desired_target_yield(), Some(target), "{case} {when}");
+            let (shot, hot, _) = shown(core);
+            assert!(
+                shot.ends_with(&format!(" {target} g")),
+                "{case} {when}: {shot}"
+            );
+            assert!(
+                hot.contains(&format!("{} g", target * 2.0)),
+                "{case} {when}: {hot}"
+            );
+            let brew = core.recipe_run_view().unwrap().brew.unwrap();
+            assert_eq!(brew.dose_g, 31.0, "{case} {when}: the brew's");
+        };
+        runs(&core, "armed");
+        hand(&mut core, RunActionKind::Start, 2_000);
+        runs(&core, "brewing");
+        hand(&mut core, RunActionKind::Next, 30_000);
+        let _ = real_shot(&mut core, 40_000);
+        let _ = core.on_tick(56_000);
+        assert_ran(&core, target, &format!("{case} after the shot"));
+    }
+}
+
 /// With no hand brew the weigh is the shot's, as before; with one after the
 /// shot it is too, and the brew keeps the recipe's dose.
 #[test]

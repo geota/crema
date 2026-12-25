@@ -359,3 +359,318 @@ fn the_ready_view_has_the_weighed_dose_before_any_run() {
     act(&mut core, RunActionKind::Start, 3_000);
     assert_eq!(core.recipe_run_view().unwrap().brew_note, None);
 }
+
+// ── More than 30 g (#1216) ──────────────────────────────────────────────
+
+/// A 1:16 hand brew of `dose_g`, one pour.
+fn big(id: &str, dose_g: f32) -> RecipeDoc {
+    let mut d = doc(
+        Some(json!({"method": "pourover", "doseG": dose_g,
+                    "water": {"mode": "ratio", "value": 16}})),
+        json!([pour("s_pour0001", dose_g * 16.0)]),
+    );
+    d.id = id.to_owned();
+    d
+}
+
+fn pick(core: &mut CremaCore, doc: Option<&RecipeDoc>, at: u64) {
+    let json = doc.map(|d| serde_json::to_string(d).unwrap());
+    let out = core.set_picked_recipe_json(json.as_deref(), at).unwrap();
+    assert!(out.commands.is_empty(), "a pick writes nothing: {out:?}");
+}
+
+/// A core on an 18 g profile at 1:2, its dose scale connected.
+fn on_dose_scale() -> CremaCore {
+    let mut core = core();
+    let daily = de1_domain::CremaProfile {
+        id: "profile:daily".into(),
+        dose: 18.0,
+        yield_mode: de1_domain::YieldMode::Ratio,
+        target_ratio: 2.0,
+        ..de1_domain::blank_profile(&de1_domain::BrewDefaults::default())
+    };
+    let _ = core.set_desired_profile(
+        Some(&daily.with_ratio_yield()),
+        &de1_domain::CupChanges::default(),
+        Duration::ZERO,
+    );
+    core.set_wall_clock(0, WALL0);
+    assert!(core.connect_dose_scale("BOOKOO_SC", &[]).is_some());
+    core
+}
+
+/// Hold `g` on the dose scale for 1.2 s. It never writes to the DE1.
+fn hold(core: &mut CremaCore, g: f32, from: u64) {
+    for i in 0..=12 {
+        let out = core.on_notification(
+            crate::Source::DoseScaleWeight,
+            &crate::scale_trust_tests::bookoo(g),
+            from + i * 100,
+        );
+        assert!(out.commands.is_empty(), "{:?}", out.commands);
+    }
+}
+
+/// What a shot would run: its dose, where it came from, its yield.
+fn shot_values(core: &CremaCore) -> (f32, Option<de1_domain::SourceNote>, f32) {
+    let r = core.resolved_cup(&de1_domain::BrewDefaults::default());
+    (r.dose.value, r.dose.note, r.yield_g.value)
+}
+
+const OWN: (f32, Option<de1_domain::SourceNote>, f32) = (18.0, None, 36.0);
+
+fn ready_dose(core: &CremaCore, doc: &RecipeDoc) -> (f32, CupDoseFrom) {
+    let view: de1_domain::RecipeRunView = serde_json::from_str(
+        &core
+            .recipe_ready_view_json(&json!({ "doc": doc }).to_string())
+            .unwrap(),
+    )
+    .unwrap();
+    let b = view.brew.unwrap();
+    (b.dose_g, b.dose_from)
+}
+
+/// More beans than a shot takes, weighed for the hand brew before a Shot
+/// step: the shot runs its own dose before the brew, during it and after it,
+/// with hot water before the brew too.
+#[test]
+fn a_big_brews_beans_never_reach_the_shot_after_it() {
+    let shot = json!({"id": "s_shot0001", "kind": "shot",
+                      "profile": {"type": "profile", "id": "profile:daily", "name": "daily"},
+                      "yieldTarget": {"mode": "ratio", "value": 2}});
+    let water = json!({"id": "s_water001", "kind": "water",
+                       "amount": {"mode": "grams", "value": 200}});
+    for water_first in [false, true] {
+        let mut d = big("recipe:two", 32.0);
+        let mut steps = vec![pour("s_pour0001", 512.0), shot.clone()];
+        if water_first {
+            steps.insert(0, water.clone());
+        }
+        d.steps = doc(None, json!(steps)).steps;
+        let mut core = on_dose_scale();
+        pick(&mut core, Some(&d), 10);
+        arm(&mut core, d, 50);
+        hold(&mut core, 31.0, 100);
+        assert_eq!(dose(&core), (31.0, CupDoseFrom::Scale));
+        let runs = |core: &CremaCore, when: &str| {
+            assert_eq!(shot_values(core), OWN, "{when}, water first {water_first}");
+            assert_eq!(core.desired_target_yield(), Some(36.0), "{when}");
+        };
+        runs(&core, "armed");
+        if water_first {
+            let out = &mut crate::CoreOutput::default();
+            core.recipe_rowless_started(MachineSession::Water, Duration::from_secs(2), out);
+            core.recipe_rowless_completed(
+                MachineSession::Water,
+                Duration::from_secs(8),
+                None,
+                Duration::from_secs(10),
+                out,
+            );
+            while core.take_recipe_session_change().is_some() {}
+        } else {
+            act(&mut core, RunActionKind::Start, 3_000);
+        }
+        runs(&core, "brewing");
+        act(&mut core, RunActionKind::Next, 60_000);
+        runs(&core, "at the shot");
+        assert_eq!(dose(&core), (31.0, CupDoseFrom::Scale), "still the brew's");
+    }
+}
+
+/// The pick is the user's, not the DE1 link's: a Disconnect or another DE1
+/// resets the core, and the shells don't pick again.
+#[test]
+fn a_disconnect_keeps_the_picked_brew() {
+    let d = big("recipe:two", 32.0);
+    let mut core = on_dose_scale();
+    pick(&mut core, Some(&d), 10);
+    let _ = core.reset();
+    hold(&mut core, 31.0, 100);
+    assert_eq!(ready_dose(&core, &d), (31.0, CupDoseFrom::Scale));
+    assert_eq!(shot_values(&core), OWN);
+}
+
+#[test]
+fn a_big_brews_beans_reach_only_the_brew() {
+    let d = big("recipe:two", 32.0);
+    // Picked, then armed; or armed first.
+    for armed_first in [false, true] {
+        let mut core = on_dose_scale();
+        pick(&mut core, Some(&d), 10);
+        if armed_first {
+            arm(&mut core, d.clone(), 50);
+        }
+        hold(&mut core, 31.0, 100);
+        assert_eq!(ready_dose(&core, &d), (31.0, CupDoseFrom::Scale));
+        assert_eq!(shot_values(&core), OWN);
+        assert_eq!(core.user_session.cup.dose_reading, None);
+        let view = core.dose_follow();
+        assert_eq!(view.status, crate::DoseFollowStatus::Captured);
+        assert_eq!((view.dose_g, view.above_range), (Some(31.0), false));
+        if !armed_first {
+            arm(&mut core, d.clone(), 2_000);
+        }
+        assert_eq!(dose(&core), (31.0, CupDoseFrom::Scale));
+        assert_eq!(brew(&core).water_g, 496.0);
+        // Its window makes no typed dose of it.
+        let past = 40 * 60_000;
+        let _ = core.on_tick(past);
+        assert_eq!(core.user_session.cup.changes.dose, None);
+        assert_eq!(dose(&core), (31.0, CupDoseFrom::Scale));
+        act(&mut core, RunActionKind::Start, past + 100);
+        act(&mut core, RunActionKind::Next, past + 60_000);
+        // The next cup is the recipe's again.
+        assert_eq!(dose(&core), (32.0, CupDoseFrom::Recipe));
+        assert_eq!(core.user_session.cup.brew_reading, None);
+        hold(&mut core, 0.0, past + 61_000);
+        assert_eq!(core.dose_follow().status, crate::DoseFollowStatus::Used);
+        assert_eq!(shot_values(&core), OWN);
+    }
+}
+
+/// 18 g on the way to 35 g: never a dose, once the rest is on.
+#[test]
+fn a_pause_on_the_way_is_not_a_dose() {
+    let d = big("recipe:two", 35.0);
+    let mut core = on_dose_scale();
+    pick(&mut core, Some(&d), 10);
+    hold(&mut core, 19.0, 100);
+    assert_eq!(shot_values(&core).0, 19.0);
+    hold(&mut core, 35.0, 2_000);
+    assert_eq!(ready_dose(&core, &d), (35.0, CupDoseFrom::Scale));
+    assert_eq!(shot_values(&core), OWN, "19 g was never a dose");
+    // Weighed for a shot, taken off, then the brew's beans: both stand.
+    let mut core = on_dose_scale();
+    pick(&mut core, Some(&d), 10);
+    hold(&mut core, 19.0, 100);
+    hold(&mut core, 0.0, 2_000);
+    hold(&mut core, 35.0, 4_000);
+    assert_eq!(ready_dose(&core, &d).0, 35.0);
+    assert_eq!(shot_values(&core).0, 19.0);
+    // That one's window doesn't take the brew's away.
+    let _ = core.on_tick(40 * 60_000);
+    assert_eq!(core.user_session.cup.changes.dose, Some(19.0));
+    assert_eq!(ready_dose(&core, &d).0, 35.0);
+    // A newer weigh, or a dose typed since, does.
+    hold(&mut core, 0.0, 2_500_000);
+    hold(&mut core, 28.0, 2_502_000);
+    assert_eq!(ready_dose(&core, &d).0, 28.0);
+    assert_eq!(core.user_session.cup.brew_reading, None);
+    hold(&mut core, 35.0, 2_504_000);
+    let at = 2_506_000;
+    let _ = core.set_cup_value(
+        CupField::Dose,
+        Some(20.0),
+        Duration::from_millis(at),
+        WALL0 + at,
+    );
+    assert_eq!(ready_dose(&core, &d), (35.0, CupDoseFrom::Recipe));
+    assert_eq!(core.dose_follow().status, crate::DoseFollowStatus::Typed);
+}
+
+#[test]
+fn an_untared_cup_is_not_beans() {
+    let over = |core: &mut CremaCore, g: f32, at: u64| {
+        hold(core, g, at);
+        assert_eq!(core.user_session.cup.brew_reading, None, "{g} g");
+        assert_eq!(shot_values(core), OWN);
+        core.dose_follow().above_range
+    };
+    // 60 g on a 40 g recipe, and on none, on a recipe that fits 30 g.
+    for d in [
+        Some(big("recipe:a", 40.0)),
+        None,
+        Some(big("recipe:b", 15.0)),
+    ] {
+        let mut core = on_dose_scale();
+        pick(&mut core, d.as_ref(), 10);
+        assert!(over(&mut core, 60.0, 100));
+    }
+    // On a 100 g one it is on the way there.
+    let mut core = on_dose_scale();
+    pick(&mut core, Some(&big("recipe:c", 100.0)), 10);
+    assert!(!over(&mut core, 60.0, 100));
+}
+
+#[test]
+fn a_recipe_left_or_changed_lets_its_beans_go() {
+    let (d, other) = (big("recipe:two", 40.0), big("recipe:other", 40.0));
+    for next in [None, Some(&other)] {
+        let mut core = on_dose_scale();
+        pick(&mut core, Some(&d), 10);
+        hold(&mut core, 38.0, 100);
+        // The same recipe again keeps them.
+        pick(&mut core, Some(&d), 1_900);
+        assert_eq!(ready_dose(&core, &d).0, 38.0);
+        // Another one never gets them, even before the shell says so.
+        assert_eq!(ready_dose(&core, &other), (40.0, CupDoseFrom::Recipe));
+        pick(&mut core, next, 2_000);
+        assert_eq!(core.user_session.cup.brew_reading, None);
+        assert_eq!(core.dose_follow().status, crate::DoseFollowStatus::Waiting);
+        pick(&mut core, Some(&d), 2_100);
+        assert_eq!(ready_dose(&core, &d), (40.0, CupDoseFrom::Recipe));
+        assert_eq!(shot_values(&core), OWN);
+    }
+    // Edited to a dose they no longer fit.
+    let mut core = on_dose_scale();
+    pick(&mut core, Some(&d), 10);
+    hold(&mut core, 38.0, 100);
+    let small = big("recipe:two", 20.0);
+    pick(&mut core, Some(&small), 2_000);
+    assert_eq!(ready_dose(&core, &small), (20.0, CupDoseFrom::Recipe));
+}
+
+/// The cup as the shell saved it, with no run; and an armed run's checkpoint.
+#[test]
+fn a_restart_keeps_the_brews_beans_for_their_recipe() {
+    let d = big("recipe:two", 40.0);
+    let mut old = on_dose_scale();
+    pick(&mut old, Some(&d), 10);
+    hold(&mut old, 38.0, 100);
+    let saved = old.cup_json();
+    let mut core = on_dose_scale();
+    let _ = core.load_cup_json(Some(&saved), Duration::ZERO);
+    assert_eq!(shot_values(&core), OWN);
+    pick(&mut core, Some(&d), 10);
+    assert_eq!(ready_dose(&core, &d), (38.0, CupDoseFrom::Scale));
+
+    arm(&mut old, d, 2_000);
+    let change = old.recipe_local_checkpoint(now(5_000)).unwrap();
+    let revision = de1_domain::CaptureRevision {
+        authority: authority(),
+        lineage: "test".into(),
+        revision: 1,
+    };
+    let checkpoint = de1_domain::CaptureCheckpoint {
+        stamp: revision.clone(),
+        session_json: change.session_json,
+        open_run: change.open_run,
+    };
+    let mut core = on_dose_scale();
+    core.recipe_resume_local(&checkpoint, &revision, now(6_000))
+        .unwrap();
+    assert_eq!(dose(&core), (38.0, CupDoseFrom::Scale));
+    assert_eq!(shot_values(&core), OWN);
+}
+
+/// Beans for the brew weighed while a shot runs: that shot's weigh stays its
+/// own, and the next shot has none.
+#[test]
+fn a_brews_beans_weighed_during_a_shot_leave_the_shot_alone() {
+    let d = big("recipe:two", 40.0);
+    let mut core = on_dose_scale();
+    pick(&mut core, Some(&d), 10);
+    hold(&mut core, 18.5, 100);
+    let _ = core.on_notification(crate::Source::De1State, &[4, 5], 2_000);
+    hold(&mut core, 38.0, 3_000);
+    assert_eq!(core.user_session.cup.dose_reading.unwrap().g, 18.5);
+    assert_eq!(ready_dose(&core, &d).0, 38.0);
+    // A pause during the shot, held for the next, is taken back too.
+    hold(&mut core, 0.0, 5_000);
+    hold(&mut core, 20.0, 7_000);
+    assert!(core.user_session.cup.held_reading.is_some());
+    hold(&mut core, 39.0, 9_000);
+    assert_eq!(core.user_session.cup.held_reading, None);
+    assert_eq!(ready_dose(&core, &d).0, 39.0);
+}
