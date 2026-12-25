@@ -116,7 +116,7 @@ import {
 	seedFlowCalibration
 } from './flow-calibration-store';
 import { getSettingsStore, settingsToCommon } from '#lib/settings/index.js';
-import { cupClearedLineJson } from '#lib/wasm/de1_wasm.js';
+import { accessoryShotHoldMaxMs, cupClearedLineJson } from '#lib/wasm/de1_wasm.js';
 import { getFlowCalStore } from '#lib/flow-cal/store.svelte.js';
 import { getMilkProbeStore } from '#lib/steam/probe.svelte.js';
 import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
@@ -157,7 +157,7 @@ import {
 	waterTankPercent,
 	type UiSnapshot
 } from './ui-state.svelte';
-import { setShotActive } from '#lib/ble/connect-gate.js';
+import { holdAccessories, releaseAccessories } from '#lib/ble/connect-gate.js';
 import { getActiveShotStore, type ActiveShotData } from './active-shot.svelte';
 import { ConnectSweepRunner, readBatteryPercent } from './connect-sweep';
 import { IdleSleepRunner } from './idle-sleep';
@@ -891,7 +891,7 @@ export class CremaApp {
 				// A shot's hold outlives the drop for a while: a reconnect may finish it.
 				shotLinkDown(de1State !== 'ready' && de1State !== 'subscribing');
 				// The accessories needn't wait for a shot this link can't show (as Android).
-				if (de1State !== 'ready') setShotActive(false);
+				if (de1State !== 'ready') releaseAccessories();
 				if (de1State !== 'ready' && de1State !== 'subscribing') {
 					this.state.patch({ machineState: null, machineStateName: null, machineSubstate: null });
 					// A steam-timeout packet still queued was for this link (#847).
@@ -1956,7 +1956,7 @@ export class CremaApp {
 				// Until its completion is committed, a reload would lose it.
 				shotStarted();
 				// The dose scale, grinder and thermometer wait to connect while it runs.
-				if (!this.#replaying) setShotActive(true);
+				if (!this.#replaying) holdAccessories(accessoryShotHoldMaxMs());
 				// The last shot's scale-button stop mark goes with it.
 				getScaleButtonFeedback().shotStarted();
 				// A machine-button shot can start under the empty-bag prompt: it
@@ -2024,7 +2024,7 @@ export class CremaApp {
 				dismissToast(this.#groupHeadBanner);
 			}
 			if (event.type === 'ShotCompleted') {
-				if (!this.#replaying) setShotActive(false);
+				if (!this.#replaying) releaseAccessories();
 				// Persist the shot's history row, run live-only side effects
 				// (bean burn-down, webhook), enqueue the Visualizer push,
 				// and persist the capture slice with both META preludes.

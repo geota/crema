@@ -389,6 +389,7 @@ class LinkSchedulerTest {
                 ranAt = currentTime
             }
         }
+        assertEquals(180_000L, LinkScheduler.SHOT_HOLD_MAX_MS)
         advanceTimeBy(LinkScheduler.SHOT_HOLD_MAX_MS - 1)
         assertEquals(-1L, ranAt, "held while the shot runs")
         advanceTimeBy(LinkScheduler.PAUSE_MS + 2)

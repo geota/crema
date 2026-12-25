@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { setShotActive, shotHoldOver } from './connect-gate';
+import { initTestWasm } from '#lib/testing/test-init.js';
+import { accessoryShotHoldMaxMs } from '#lib/wasm/de1_wasm.js';
+import { releaseAccessories, shotHoldOver } from './connect-gate';
 import {
 	ADVERTISEMENT_TIMEOUT_MS,
 	LAST_DEVICES_KEY,
@@ -412,6 +414,8 @@ describe('CremaApp wiring', () => {
 		rememberDevice('dose-scale', { id: 'dose-id', name: 'Skale' });
 		rememberDevice('grinder', { id: 'gr-id', name: 'Grinder' });
 		rememberDevice('thermometer', { id: 'th-id', name: 'Thermometer' });
+		await initTestWasm();
+		expect(accessoryShotHoldMaxMs()).toBe(180_000);
 		const { app } = await makeApp();
 		const scale = fakeDevice('sc-id', 'BOOKOO_SC', true);
 		const held = [fakeDevice('dose-id', 'Skale', true), fakeDevice('gr-id', 'Grinder', true), fakeDevice('th-id', 'Thermometer', true)];
@@ -442,7 +446,7 @@ describe('CremaApp wiring', () => {
 			await vi.advanceTimersByTimeAsync(0);
 			expect(over).toBe(true);
 		} finally {
-			setShotActive(false);
+			releaseAccessories();
 			app.dispose();
 		}
 	});

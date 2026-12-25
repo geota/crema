@@ -20,7 +20,7 @@ import {
 	isChooserCancelled,
 	reconnectDelayMs
 } from './transport.ts';
-import { SHOT_HOLD_MAX_MS, setShotActive } from './connect-gate.ts';
+import { holdAccessories, releaseAccessories } from './connect-gate.ts';
 import { STUCK_LINK_MISSES, stuckLinkHint } from './stuck-link.ts';
 import { ReconnectTimelineRecorder } from './reconnect-timeline.ts';
 
@@ -541,7 +541,7 @@ describe('BleDevice shared connect gate', () => {
 
 /** #884, the rule of Android's LinkScheduler. */
 describe('BleDevice connects while a shot runs', () => {
-	afterEach(() => setShotActive(false));
+	afterEach(releaseAccessories);
 
 	const accessory = () => {
 		const t = watchingSetup();
@@ -551,7 +551,7 @@ describe('BleDevice connects while a shot runs', () => {
 	};
 
 	it('an accessory waits for the shot to end, and never holds up the DE1 or the cup scale', async () => {
-		setShotActive(true);
+		holdAccessories(180_000);
 		const grinder = accessory();
 		const waiting = grinder.ble.connectGatt();
 		await vi.advanceTimersByTimeAsync(60_000);
@@ -567,15 +567,14 @@ describe('BleDevice connects while a shot runs', () => {
 		expect(cup.ble.connectionState).toBe('connected');
 		expect(de1.ble.connectionState).toBe('connected');
 		expect(grinder.gatt.connect).not.toHaveBeenCalled();
-		setShotActive(false);
+		releaseAccessories();
 		await waiting;
 		expect(grinder.ble.connectionState).toBe('connected');
 		for (const t of [grinder, cup, de1]) t.ble.disconnect();
 	});
 
-	it('the wait ends after 3 minutes, even if the shot never does', async () => {
-		expect(SHOT_HOLD_MAX_MS).toBe(180_000);
-		setShotActive(true);
+	it('the wait ends at its cap, even if the shot never does', async () => {
+		holdAccessories(180_000);
 		const grinder = accessory();
 		const waiting = grinder.ble.connectGatt();
 		await vi.advanceTimersByTimeAsync(179_999);
@@ -587,13 +586,13 @@ describe('BleDevice connects while a shot runs', () => {
 	});
 
 	it('an accessory disconnected while it waits stops waiting at once', async () => {
-		setShotActive(true);
+		holdAccessories(180_000);
 		const grinder = accessory();
 		const cancelled = expect(grinder.ble.connectGatt()).rejects.toThrow('Device was disconnected');
 		await vi.advanceTimersByTimeAsync(0);
 		grinder.ble.disconnect();
 		await cancelled;
-		setShotActive(false);
+		releaseAccessories();
 		await vi.advanceTimersByTimeAsync(0);
 		expect(grinder.gatt.connect).not.toHaveBeenCalled();
 	});
@@ -605,13 +604,13 @@ describe('BleDevice connects while a shot runs', () => {
 		t.script.ok = true;
 		await t.ble.connectGatt();
 		t.gatt.connect.mockClear();
-		if (!before) setShotActive(true);
+		if (!before) holdAccessories(180_000);
 		// Out of reach for the first attempt, so the next one looks for it first.
 		t.script.ok = false;
 		t.drop();
 		await vi.advanceTimersByTimeAsync(FIRST_MISS_MS);
 		t.gatt.connect.mockClear();
-		setShotActive(true);
+		holdAccessories(180_000);
 		t.script.ok = true;
 		await vi.advanceTimersByTimeAsync(reconnectDelayMs(2));
 		const watched = t.device.watchAdvertisements.mock.calls.length;
@@ -638,7 +637,7 @@ describe('BleDevice connects while a shot runs', () => {
 		await vi.advanceTimersByTimeAsync(30_000);
 		expect(t.gatt.connect).not.toHaveBeenCalled();
 		expect(t.device.watchAdvertisements).not.toHaveBeenCalled();
-		setShotActive(false);
+		releaseAccessories();
 		await vi.advanceTimersByTimeAsync(0);
 		expect(t.ble.connectionState).toBe('connected');
 		t.ble.disconnect();
@@ -647,7 +646,7 @@ describe('BleDevice connects while a shot runs', () => {
 	it('an accessory waiting out a shot looks for its device once it ends', async () => {
 		const { t } = await dropMidShot('accessory', true);
 		await vi.advanceTimersByTimeAsync(60_000);
-		setShotActive(false);
+		releaseAccessories();
 		await vi.advanceTimersByTimeAsync(0);
 		expect(t.device.watchAdvertisements).toHaveBeenCalledOnce();
 		t.advertise(-50);

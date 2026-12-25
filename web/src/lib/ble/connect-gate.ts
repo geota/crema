@@ -12,9 +12,6 @@
  */
 export type ConnectRole = 'de1' | 'cup-scale' | 'accessory';
 
-/** The longest a shot holds the accessories back, ms (Android's `SHOT_HOLD_MAX_MS`). */
-export const SHOT_HOLD_MAX_MS = 3 * 60_000;
-
 interface Waiter {
 	readonly role: ConnectRole;
 	readonly start: () => void;
@@ -37,17 +34,18 @@ function next(): void {
 }
 
 /**
- * A shot started (`true`) or ended (`false`; also when the DE1's link goes).
- * Capped at {@link SHOT_HOLD_MAX_MS}, so a shot whose end never comes can't
- * keep the accessories away. A connect already under way is left alone.
+ * A shot runs: the accessories wait until {@link releaseAccessories}, at most
+ * `maxMs` (the core's `accessoryShotHoldMaxMs`), so a shot whose end never
+ * comes can't keep them away. A connect already under way is left alone.
  */
-export function setShotActive(active: boolean): void {
-	if (active === (holdTimer !== null)) return;
-	if (active) {
-		holdTimer = setTimeout(() => setShotActive(false), SHOT_HOLD_MAX_MS);
-		return;
-	}
-	if (holdTimer !== null) clearTimeout(holdTimer);
+export function holdAccessories(maxMs: number): void {
+	holdTimer ??= setTimeout(releaseAccessories, maxMs);
+}
+
+/** The shot ended, or the DE1's link went. */
+export function releaseAccessories(): void {
+	if (holdTimer === null) return;
+	clearTimeout(holdTimer);
 	holdTimer = null;
 	for (const over of [...holdWaiters]) over();
 	if (!busy) next();
