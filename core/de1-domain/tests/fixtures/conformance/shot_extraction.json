@@ -1,0 +1,95 @@
+{
+  "fn": "shot_extraction",
+  "cases": [
+    {
+      "name": "empty",
+      "input": {"stored": {"tds": null, "extractionYield": null, "dose": 18.0, "yieldG": 38.2}, "dose": 18.0, "yieldG": 38.2},
+      "expected": {"tds": null, "extractionYield": null, "changed": false, "tdsField": "", "extracted": null, "refused": null, "note": null, "warning": null}
+    },
+    {
+      "name": "typed",
+      "input": {"stored": {"tds": null, "extractionYield": null, "dose": 18.0, "yieldG": 38.2}, "dose": 18.0, "yieldG": 38.2, "tdsText": "9.35"},
+      "expected": {"tds": 9.35, "extractionYield": 19.84, "changed": true, "tdsField": "", "extracted": "19.8%", "refused": null, "note": null, "warning": null}
+    },
+    {
+      "name": "a comma is a decimal point",
+      "input": {"stored": {"tds": null, "extractionYield": null, "dose": 18.0, "yieldG": 38.2}, "dose": 18.0, "yieldG": 38.2, "tdsText": "9,35"},
+      "expected": {"tds": 9.35, "extractionYield": 19.84, "changed": true, "tdsField": "", "extracted": "19.8%", "refused": null, "note": null, "warning": null}
+    },
+    {
+      "name": "typed past the hundredth",
+      "input": {"stored": {"tds": null, "extractionYield": null, "dose": 18.0, "yieldG": 38.2}, "dose": 18.0, "yieldG": 38.2, "tdsText": "9.3549"},
+      "expected": {"tds": 9.35, "extractionYield": 19.84, "changed": true, "tdsField": "", "extracted": "19.8%", "refused": null, "note": null, "warning": null}
+    },
+    {
+      "name": "saved",
+      "input": {"stored": {"tds": 9.35, "extractionYield": 19.84, "dose": 18.0, "yieldG": 38.2}, "dose": 18.0, "yieldG": 38.2},
+      "expected": {"tds": 9.35, "extractionYield": 19.84, "changed": false, "tdsField": "9.35", "extracted": "19.8%", "refused": null, "note": null, "warning": null}
+    },
+    {
+      "name": "cleared",
+      "input": {"stored": {"tds": 9.35, "extractionYield": 19.84, "dose": 18.0, "yieldG": 38.2}, "dose": 18.0, "yieldG": 38.2, "tdsText": " "},
+      "expected": {"tds": null, "extractionYield": null, "changed": true, "tdsField": "9.35", "extracted": null, "refused": null, "note": null, "warning": null}
+    },
+    {
+      "name": "over 35 is refused, the stored values stay",
+      "input": {"stored": {"tds": 9.35, "extractionYield": 19.84, "dose": 18.0, "yieldG": 38.2}, "dose": 18.0, "yieldG": 38.2, "tdsText": "93.5"},
+      "expected": {"tds": 9.35, "extractionYield": 19.84, "changed": false, "tdsField": "9.35", "extracted": null, "refused": "TDS goes from 0 to 35%.", "note": null, "warning": null}
+    },
+    {
+      "name": "unlikely low",
+      "input": {"stored": {"tds": null, "extractionYield": null, "dose": 18.0, "yieldG": 38.2}, "dose": 18.0, "yieldG": 38.2, "tdsText": "0.94"},
+      "expected": {"tds": 0.94, "extractionYield": 1.99, "changed": true, "tdsField": "", "extracted": "2.0%", "refused": null, "note": null, "warning": "Very little for a shot. Check the TDS, dose and yield."}
+    },
+    {
+      "name": "unlikely high",
+      "input": {"stored": {"tds": null, "extractionYield": null, "dose": 18.0, "yieldG": 38.2}, "dose": 18.0, "yieldG": 38.2, "tdsText": "19.35"},
+      "expected": {"tds": 19.35, "extractionYield": 41.07, "changed": true, "tdsField": "", "extracted": "41.1%", "refused": null, "note": null, "warning": "More than coffee can give. Check the TDS, dose and yield."}
+    },
+    {
+      "name": "no dose",
+      "input": {"stored": {"tds": null, "extractionYield": null, "dose": null, "yieldG": 38.2}, "yieldG": 38.2, "tdsText": "9.35"},
+      "expected": {"tds": 9.35, "extractionYield": null, "changed": true, "tdsField": "", "extracted": null, "refused": null, "note": "Set the dose to see extraction.", "warning": null}
+    },
+    {
+      "name": "the dose set after the TDS",
+      "input": {"stored": {"tds": 9.35, "extractionYield": null, "dose": null, "yieldG": 38.2}, "dose": 18.0, "yieldG": 38.2},
+      "expected": {"tds": 9.35, "extractionYield": 19.84, "changed": true, "tdsField": "9.35", "extracted": "19.8%", "refused": null, "note": null, "warning": null}
+    },
+    {
+      "name": "no scale weighed the shot",
+      "input": {"stored": {"tds": null, "extractionYield": null, "dose": 18.0, "yieldG": null}, "dose": 18.0, "tdsText": "9.35"},
+      "expected": {"tds": 9.35, "extractionYield": null, "changed": true, "tdsField": "", "extracted": null, "refused": null, "note": "No extraction: no scale weighed this shot.", "warning": null}
+    },
+    {
+      "name": "a pour-over knows only its water",
+      "input": {"stored": {"tds": null, "extractionYield": null, "dose": 15.0, "yieldG": null}, "dose": 15.0, "tdsText": "1.35", "brewMethod": "v60"},
+      "expected": {"tds": 1.35, "extractionYield": null, "changed": true, "tdsField": "", "extracted": null, "refused": null, "note": "No extraction: the drink wasn’t weighed, only the water.", "warning": null}
+    },
+    {
+      "name": "a logged espresso can set its yield",
+      "input": {"stored": {"tds": null, "extractionYield": null, "dose": 18.0, "yieldG": null}, "dose": 18.0, "tdsText": "9.35", "brewMethod": "espresso"},
+      "expected": {"tds": 9.35, "extractionYield": null, "changed": true, "tdsField": "", "extracted": null, "refused": null, "note": "Set the yield to see extraction.", "warning": null}
+    },
+    {
+      "name": "the extraction follows a dose edit",
+      "input": {"stored": {"tds": 9.35, "extractionYield": 19.84, "dose": 18.0, "yieldG": 38.2}, "dose": 18.5, "yieldG": 38.2},
+      "expected": {"tds": 9.35, "extractionYield": 19.31, "changed": true, "tdsField": "9.35", "extracted": "19.3%", "refused": null, "note": null, "warning": null}
+    },
+    {
+      "name": "an imported extraction stays",
+      "input": {"stored": {"tds": 9.1, "extractionYield": 20.5, "dose": 18.0, "yieldG": 38.2}, "dose": 18.0, "yieldG": 38.2},
+      "expected": {"tds": 9.1, "extractionYield": 20.5, "changed": false, "tdsField": "9.1", "extracted": "20.5%", "refused": null, "note": null, "warning": null}
+    },
+    {
+      "name": "an imported extraction goes with the dose it was for",
+      "input": {"stored": {"tds": null, "extractionYield": 20.5, "dose": 18.0, "yieldG": 38.2}, "dose": 17.0, "yieldG": 38.2},
+      "expected": {"tds": null, "extractionYield": null, "changed": true, "tdsField": "", "extracted": null, "refused": null, "note": null, "warning": null}
+    },
+    {
+      "name": "an imported TDS alone shows its extraction, with nothing to save",
+      "input": {"stored": {"tds": 9.35, "extractionYield": null, "dose": 18.0, "yieldG": 38.2}, "dose": 18.0, "yieldG": 38.2},
+      "expected": {"tds": 9.35, "extractionYield": 19.84, "changed": false, "tdsField": "9.35", "extracted": "19.8%", "refused": null, "note": null, "warning": null}
+    }
+  ]
+}

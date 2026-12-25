@@ -5546,6 +5546,18 @@ export interface ExportedPreset {
 	index: number;
 }
 
+/** What a shot has stored that its extraction depends on. */
+export interface ExtractionFacts {
+	/** Total dissolved solids, percent. */
+	tds?: number;
+	/** Extraction yield, percent. */
+	extractionYield?: number;
+	/** Dose, grams. */
+	dose?: number;
+	/** The drink's weight, grams; never an estimate, never water in. */
+	yieldG?: number;
+}
+
 /** A row that failed this run and may hold the cursor. */
 export interface FailedRow {
 	id: string;
@@ -11996,6 +12008,52 @@ export interface ShotEffects {
 	upload: boolean;
 }
 
+/**
+ * A shot's TDS and extraction, as Save would store them and as the detail
+ * shows them.
+ */
+export interface ShotExtraction {
+	/** The TDS to store, percent. A refused one leaves the stored TDS. */
+	tds?: number;
+	/** The extraction yield to store, percent. */
+	extractionYield?: number;
+	/**
+	 * The TDS, the dose or the yield moved, so Save writes both values.
+	 * `false` leaves the row's own values alone.
+	 */
+	changed: boolean;
+	/**
+	 * The stored TDS as the field shows it before any typing ("9.35"); ""
+	 * with none.
+	 */
+	tdsField: string;
+	/** The extraction as shown beside the field ("19.8%"). */
+	extracted?: string;
+	/** The typed TDS can't be right: what to say. Save is off meanwhile. */
+	refused?: string;
+	/** Why a TDS gives no extraction. */
+	note?: string;
+	/** The extraction looks unlikely. It never stops a Save. */
+	warning?: string;
+}
+
+/**
+ * What [`shot_extraction`] reads: the shot as stored, and as its draft
+ * shows it.
+ */
+export interface ShotExtractionInput {
+	/** The shot as stored. */
+	stored: ExtractionFacts;
+	/** The dose the detail shows, grams (the stored one unless edited). */
+	dose?: number;
+	/** The drink's weight the detail shows, grams. */
+	yieldG?: number;
+	/** The TDS field as typed: blank clears it, absent is untouched. */
+	tdsText?: string;
+	/** The shot's `brewMethod`; absent on a machine shot. */
+	brewMethod?: string;
+}
+
 /** Where a shot's grinder observation came from. */
 export enum ObservationSource {
 	/**
@@ -12194,6 +12252,19 @@ export interface ShotPatchInputs {
 	 * zero or not finite leaves the remote value alone.
 	 */
 	beanWeight?: number;
+	/**
+	 * The TDS or the extraction was edited here: send [`Self::tds`] and
+	 * [`Self::extraction_yield`] (free-account fields). Otherwise the remote
+	 * values stay, since Crema doesn't pull them (#767).
+	 */
+	sendExtraction?: boolean;
+	/**
+	 * Total dissolved solids, percent → `drink_tds`. With
+	 * [`Self::send_extraction`], `None` clears the remote one.
+	 */
+	tds?: number;
+	/** Extraction yield, percent → `drink_ey`, as [`Self::tds`]. */
+	extractionYield?: number;
 }
 
 /**

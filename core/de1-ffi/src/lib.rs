@@ -1411,6 +1411,17 @@ pub fn edit_shot_dose_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::edit_shot_dose_json(&input_json).map_err(crema_err)
 }
 
+/// A shot's TDS and extraction as its draft leaves them (#767): a
+/// `ShotExtractionInput` JSON in, a `ShotExtraction` JSON out. See
+/// [`de1_domain::shot_extraction`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn shot_extraction_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::shot_extraction_json(&input_json).map_err(crema_err)
+}
+
 /// Shot detail's dose line with its source (#666, X43): `{ dose,
 /// doseSource, doseWeighed, weightUnit }` in, `{ line }` out ("18.4 g ·
 /// typed (weighed 18.1 g)", or null with no dose). See

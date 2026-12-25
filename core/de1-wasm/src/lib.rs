@@ -991,6 +991,17 @@ pub fn edit_shot_dose_json(input_json: &str) -> Result<String, String> {
     de1_domain::edit_shot_dose_json(input_json)
 }
 
+/// A shot's TDS and extraction as its draft leaves them (#767): a
+/// `ShotExtractionInput` JSON in, a `ShotExtraction` JSON out. See
+/// `de1_domain::shot_extraction`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = shotExtractionJson)]
+pub fn shot_extraction_json(input_json: &str) -> Result<String, String> {
+    de1_domain::shot_extraction_json(input_json)
+}
+
 /// Shot detail's dose line with its source (#666, X43): `{ dose, doseSource,
 /// doseWeighed, weightUnit }` in, `{ line }` out ("18.4 g · typed (weighed
 /// 18.1 g)", or null with no dose). See `de1_domain::dose_provenance_line`.
