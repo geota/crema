@@ -36,6 +36,8 @@ pub const SAVER_FEEDS_MAX: usize = 5;
 /// An item dated this far ahead is taken as just out: clocks differ. Further
 /// ahead its date is wrong, and it counts as undated.
 const AHEAD_MS: i64 = 60 * 60_000;
+/// What Wikipedia's reading is filed under, beside the feeds' own keys (UUIDs).
+pub const SAVER_WIKIPEDIA_KEY: &str = "wikipedia";
 /// Headlines kept of one feed, and in all.
 const ITEMS_MAX: usize = 20;
 /// The deepest element read.

@@ -1,5 +1,8 @@
 package coffee.crema.settings
 
+import coffee.crema.core.RelaySteamStepSet
+import coffee.crema.core.SteamStepView
+import coffee.crema.core.SteamTimeSource
 import coffee.crema.machine.CommandOutcome
 import coffee.crema.machine.MachineCommand
 import coffee.crema.profiles.CremaProfile
@@ -68,6 +71,8 @@ data class MirroredSettings(
     val pickedRecipe: String? = null,
     /** A tap on the hub's run waits for its answer (#860): its buttons wait too. */
     val recipeTapping: Boolean = false,
+    /** The hub's Steam step as last set from here, until its snapshot shows it (#1207). */
+    val steamStep: SteamStepEdit? = null,
     /** The last pending edit's generation. */
     val generation: Long = 0L,
 ) {
@@ -87,6 +92,7 @@ data class MirroredSettings(
         unconfirmed = emptySet(),
         cupHeld = false,
         recipes = recipes,
+        steamStep = steamStep?.takeUnless { it.answered },
         lastRev = cfg.rev,
     ).let { if (it.isGrinderStale(cfg.rev)) it else it.copy(grinder = cfg.grinder, grinderRev = cfg.rev) }
         .let { if (it.isDoseStale(cfg.rev)) it else it.copy(doseFollow = cfg.doseFollow, doseScale = cfg.doseScale, doseRev = cfg.rev) }
@@ -126,7 +132,7 @@ data class MirroredSettings(
      *  run may be over, so its recipes wait for this session's first snapshot. */
     fun welcomed(hubName: String): MirroredSettings =
         copy(
-            reconnecting = false, lostAtMs = null, recipes = null, lastRev = null, grinderRev = null, doseRev = null, milkProbe = null, milkProbeRev = null,
+            reconnecting = false, lostAtMs = null, recipes = null, steamStep = null, lastRev = null, grinderRev = null, doseRev = null, milkProbe = null, milkProbeRev = null,
             hubName = hubName.ifBlank { this.hubName },
         )
 
@@ -135,6 +141,20 @@ data class MirroredSettings(
         val gen = generation + 1
         val key = cmd.setting()
         return copy(generation = gen, pending = pending + (key to PendingEdit(cmd, gen)), unconfirmed = unconfirmed - key) to gen
+    }
+
+    /** Show the hub's Steam step [stepId] set to [set] until it answers; with the edit's generation. */
+    fun withSteamStep(stepId: String, set: RelaySteamStepSet?): Pair<MirroredSettings, Long> {
+        val gen = generation + 1
+        return copy(generation = gen, steamStep = SteamStepEdit(stepId, set, gen)) to gen
+    }
+
+    /** The hub answered the Steam step's edit made at [generation]; a later one wins.
+     *  An accepted edit stays until a snapshot has it, which may have come first. */
+    fun steamStepSettled(generation: Long, accepted: Boolean): MirroredSettings {
+        val edit = steamStep?.takeIf { it.generation == generation } ?: return this
+        val shown = snapshot?.steamMilk?.view?.step?.let { it == edit.over(it) } == true
+        return copy(steamStep = edit.copy(answered = true).takeIf { accepted && !shown })
     }
 
     /** The hub answered the edit of [key] made at [generation]. A later edit of
@@ -148,6 +168,20 @@ data class MirroredSettings(
             is CommandOutcome.Refused -> copy(pending = pending - key, cupHeld = cupHeld && key != Setting.BREW_PARAMS)
             is CommandOutcome.Unknown -> copy(unconfirmed = unconfirmed + key)
         }
+    }
+}
+
+/** A remote's edit of the hub's Steam step for this cup, on its way or waiting for the hub's snapshot. */
+data class SteamStepEdit(val stepId: String, val set: RelaySteamStepSet?, val generation: Long, val answered: Boolean = false) {
+    /** [step] with this edit; its time from the milk is the hub's to say. */
+    fun over(step: SteamStepView): SteamStepView {
+        if (step.stepId != stepId) return step
+        val seconds = (set as? RelaySteamStepSet.SteamS)?.seconds?.toFloat()
+        return step.copy(
+            setMilkG = (set as? RelaySteamStepSet.MilkG)?.grams?.toFloat(),
+            setS = seconds,
+            time = if (seconds == null) step.time else step.time.copy(seconds = seconds, source = SteamTimeSource.Typed),
+        )
     }
 }
 

@@ -3,6 +3,7 @@ package coffee.crema.machine
 import coffee.crema.core.HotWaterDose
 import coffee.crema.core.MachineRequest
 import coffee.crema.core.RelayRecipeStepAction
+import coffee.crema.core.RelaySteamStepSet
 import coffee.crema.profiles.ProfileBounds
 
 /**
@@ -127,6 +128,10 @@ sealed interface MachineCommand {
 
     /** End the hub's recipe run, from the [step] shown: as [RecipeStep]. */
     data class EndRecipe(val run: String, val step: String, val tappedMs: ULong) : Control
+
+    /** Set Steam step [step] of the hub's run for this cup, null for the
+     *  recipe's own (#1207): as [RecipeStep]. Never the hub's own steam time. */
+    data class SetSteamStep(val run: String, val step: String, val set: RelaySteamStepSet?, val tappedMs: ULong) : Control
 
     /** Select the active profile. A primary refuses an id its library lacks. */
     data class SetActiveProfile(val id: String) : Config

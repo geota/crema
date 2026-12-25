@@ -1844,6 +1844,13 @@ pub fn saver_feeds_max() -> u32 {
     u32::try_from(de1_domain::SAVER_FEEDS_MAX).unwrap_or(u32::MAX)
 }
 
+/// What Wikipedia's reading is filed under, beside the feeds' own keys (#830).
+#[uniffi::export]
+#[must_use]
+pub fn saver_wikipedia_key() -> String {
+    de1_domain::SAVER_WIKIPEDIA_KEY.to_owned()
+}
+
 /// The newest photos a screensaver slideshow keeps from a folder (SS2, #841).
 #[uniffi::export]
 #[must_use]

@@ -513,8 +513,9 @@ export const STORES: readonly StoreEntry[] = [
 	{
 		kind: 'localStorage',
 		name: 'crema.saver.appearance.v1',
-		what: "the screensaver's look and weather place",
-		backup: { not: 'device-local, never in a backup (D1)' },
+		what: "the screensaver's look, weather place and headline feeds",
+		// The headlines only, in the settings line (#1368); the rest is device-local (D1).
+		backup: { sections: ['settings'] },
 		restore: null,
 		reset: 'removed',
 		health: true
@@ -524,6 +525,15 @@ export const STORES: readonly StoreEntry[] = [
 		name: 'crema.saver.weather.v1',
 		what: "the screensaver's last weather reading (#1368)",
 		backup: { not: "device-local, with the place's rounded position (D4)" },
+		restore: null,
+		reset: 'removed',
+		health: false
+	},
+	{
+		kind: 'localStorage',
+		name: 'crema.saver.headlines.v1',
+		what: "the screensaver's last headlines (#1368)",
+		backup: { not: 'read again from their feeds' },
 		restore: null,
 		reset: 'removed',
 		health: false
