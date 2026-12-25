@@ -129,6 +129,26 @@ describe('RecipeRunner', () => {
 		expect(act).toHaveBeenCalledWith(RunActionKind.Next, undefined, null);
 	});
 
+	it('on a phone the step card comes before the list, and the list never scrolls it away', () => {
+		const scroll = vi.fn();
+		const had = Element.prototype.scrollIntoView;
+		Element.prototype.scrollIntoView = scroll;
+		try {
+			const { run } = fakeRun({ current: 's2', steps: [step('s1', 1, StepStatus.Done), step('s2', 2, StepStatus.Current, { body: 'Pour slowly' })] });
+			const cardFirst = (t: HTMLElement) =>
+				!!(t.querySelector('.rr-card')!.compareDocumentPosition(t.querySelector('.ms')!) & Node.DOCUMENT_POSITION_FOLLOWING);
+			const phone = render(run, { phone: true });
+			expect(phone.querySelectorAll('.ms')).toHaveLength(1);
+			expect(cardFirst(phone)).toBe(true);
+			expect(scroll).not.toHaveBeenCalled();
+			unmount(component!);
+			expect(cardFirst(render(run))).toBe(false);
+			expect(scroll).toHaveBeenCalled();
+		} finally {
+			Element.prototype.scrollIntoView = had;
+		}
+	});
+
 	it('a press on a step button carries the step it showed, not the one it was released on', () => {
 		const press = { foot: 'end', runId: 'run:1', stepId: 's1' };
 		const { run, act } = fakeRun(

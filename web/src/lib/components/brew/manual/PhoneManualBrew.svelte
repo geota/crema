@@ -26,7 +26,7 @@
 
 <div class="pmb">
 	<ManualStepCard {run} {connected} {weightG} phone />
-	<ManualSteps steps={run.steps} current={run.phase === 'done' ? null : run.stepIndex}>
+	<ManualSteps steps={run.steps} current={run.phase === 'done' ? null : run.stepIndex} follow={false}>
 		{#snippet footer()}
 			<ManualScaleLine {run} {connected} {onTare} />
 		{/snippet}
