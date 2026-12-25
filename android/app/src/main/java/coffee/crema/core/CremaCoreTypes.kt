@@ -5671,6 +5671,19 @@ data class ExportedPreset (
 	val index: UByte
 )
 
+/// What a shot has stored that its extraction depends on.
+@Serializable
+data class ExtractionFacts (
+	/// Total dissolved solids, percent.
+	val tds: Double? = null,
+	/// Extraction yield, percent.
+	val extractionYield: Double? = null,
+	/// Dose, grams.
+	val dose: Double? = null,
+	/// The drink's weight, grams; never an estimate, never water in.
+	val yieldG: Double? = null
+)
+
 /// A row that failed this run and may hold the cursor.
 @Serializable
 data class FailedRow (
@@ -12402,6 +12415,46 @@ data class ShotEffects (
 	val upload: Boolean
 )
 
+/// A shot's TDS and extraction, as Save would store them and as the detail
+/// shows them.
+@Serializable
+data class ShotExtraction (
+	/// The TDS to store, percent. A refused one leaves the stored TDS.
+	val tds: Double? = null,
+	/// The extraction yield to store, percent.
+	val extractionYield: Double? = null,
+	/// The TDS, the dose or the yield moved, so Save writes both values.
+	/// `false` leaves the row's own values alone.
+	val changed: Boolean,
+	/// The stored TDS as the field shows it before any typing ("9.35"); ""
+	/// with none.
+	val tdsField: String,
+	/// The extraction as shown beside the field ("19.8%").
+	val extracted: String? = null,
+	/// The typed TDS can't be right: what to say. Save is off meanwhile.
+	val refused: String? = null,
+	/// Why a TDS gives no extraction.
+	val note: String? = null,
+	/// The extraction looks unlikely. It never stops a Save.
+	val warning: String? = null
+)
+
+/// What [`shot_extraction`] reads: the shot as stored, and as its draft
+/// shows it.
+@Serializable
+data class ShotExtractionInput (
+	/// The shot as stored.
+	val stored: ExtractionFacts,
+	/// The dose the detail shows, grams (the stored one unless edited).
+	val dose: Double? = null,
+	/// The drink's weight the detail shows, grams.
+	val yieldG: Double? = null,
+	/// The TDS field as typed: blank clears it, absent is untouched.
+	val tdsText: String? = null,
+	/// The shot's `brewMethod`; absent on a machine shot.
+	val brewMethod: String? = null
+)
+
 /// Where a shot's grinder observation came from.
 @Serializable
 enum class ObservationSource(val string: String) {
@@ -12587,7 +12640,16 @@ data class ShotPatchInputs (
 	/// The shot's dose, grams → `bean_weight` (#899), so a dose edit reaches
 	/// the uploaded copy as a grind edit does. A free-account field. `None`,
 	/// zero or not finite leaves the remote value alone.
-	val beanWeight: Double? = null
+	val beanWeight: Double? = null,
+	/// The TDS or the extraction was edited here: send [`Self::tds`] and
+	/// [`Self::extraction_yield`] (free-account fields). Otherwise the remote
+	/// values stay, since Crema doesn't pull them (#767).
+	val sendExtraction: Boolean? = null,
+	/// Total dissolved solids, percent → `drink_tds`. With
+	/// [`Self::send_extraction`], `None` clears the remote one.
+	val tds: Double? = null,
+	/// Extraction yield, percent → `drink_ey`, as [`Self::tds`].
+	val extractionYield: Double? = null
 )
 
 /// Pre-computed summary peaks over a [`ShotRecord`]'s telemetry —

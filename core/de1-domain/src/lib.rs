@@ -187,6 +187,7 @@ pub mod shot;
 pub mod shot_capture;
 pub mod shot_dose;
 pub mod shot_effects;
+pub mod shot_extraction;
 pub mod shot_grinder;
 pub mod shot_merge;
 pub mod shot_quality;
@@ -763,6 +764,10 @@ pub use shot_effects::{
     BagWeight, ShotBagMove, ShotBagMoveInput, ShotDebit, ShotDebitInput, ShotEffects,
     ShotEffectsInput, shot_bag_move, shot_bag_move_json, shot_debit, shot_debit_json, shot_effects,
     shot_effects_json,
+};
+pub use shot_extraction::{
+    EXTRACTION_HIGH_PCT, EXTRACTION_LOW_PCT, ExtractionFacts, ShotExtraction, ShotExtractionInput,
+    TDS_MAX_PCT, shot_extraction, shot_extraction_json,
 };
 pub use shot_merge::{
     ShotMergeInput, ShotPatch, TagMarks, edited_during_fetch, mark_tag_edit, mark_tag_edit_json,
