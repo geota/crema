@@ -75,7 +75,7 @@ class SaverRulesTest {
     @Test fun `presence takes machine states by their names`() {
         val p = SaverPresence()
         fun report(prev: MachineState?, next: MachineState, now: Long, showing: Boolean = false): SaverChange {
-            val change = p.machineState(prev?.string, next.string, now.toULong(), false, showing)
+            val change = p.machineState(prev?.string, next.string, now.toULong(), false, false, showing)
             return SaverChange.entries.first { it.string == change }
         }
         assertEquals(SaverChange.Keep, report(null, MachineState.Sleep, 1_000))

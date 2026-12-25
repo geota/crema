@@ -11,10 +11,10 @@ import {
 	MqttReadiness,
 	SubState,
 	TtrStatus,
-	type MqttCompletedShot,
 	type MqttInputs,
 	type MqttLastShot,
-	type MqttLiveSample
+	type MqttLiveSample,
+	type RecipeStatus
 } from '#lib/core/crema-core.js';
 import type { UiSnapshot } from '#lib/state/ui-state.svelte.js';
 
@@ -25,13 +25,13 @@ export interface MqttShellFacts {
 	readonly firmwareUpdate: boolean;
 	/** The active bag's name, if any. */
 	readonly bean: string | null;
+	/** The recipe armed or in progress, and the last one that closed; `null` when this tab runs none. */
+	readonly recipe: RecipeStatus | null;
 	/** The maintenance readout's due flags; `null` before it loads. */
 	readonly descaleDue: boolean | null;
 	readonly filterDue: boolean | null;
 	/** The last shot this tab finished, for the state topic. */
 	readonly lastShot: MqttLastShot | null;
-	/** The last shot this tab finished, for the `shot` topic (once per id). */
-	readonly completedShot: MqttCompletedShot | null;
 	/** The tank in ml and percent, and its depth in mm. */
 	readonly tank: { readonly ml: number | null; readonly pct: number | null; readonly mm: number | null };
 }
@@ -106,12 +106,12 @@ export function mqttInputs(s: UiSnapshot, f: MqttShellFacts): MqttInputs {
 		readyInS: connected && heating ? (finite(ttr?.secs) ?? undefined) : undefined,
 		profile: s.activeProfileName ?? undefined,
 		bean: f.bean ?? undefined,
+		recipe: f.recipe ?? undefined,
 		scaleConnected: s.scaleState === 'ready',
 		lastShot: f.lastShot ?? undefined,
 		descaleDue: f.descaleDue ?? undefined,
 		filterDue: f.filterDue ?? undefined,
 		machineError: connected ? (s.machineError ?? undefined) : undefined,
-		completedShot: f.completedShot ?? undefined,
 		live: liveSample(s, connected && making)
 	};
 }

@@ -2,6 +2,7 @@ package coffee.crema.ui
 
 import android.app.Application
 import android.os.SystemClock
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -15,6 +16,7 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelStore
@@ -229,6 +231,9 @@ class RecipeShotPageTest {
         de1(2, 0)
         VmHarness.onMain("ended") { vm.recipeRun.act(RunActionKind.End) }
         VmHarness.idleUntil("the recipe ended") { !run.armedOrLive }
+        // The core's next tick takes the recipe's values off the profile.
+        VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).onTick(SystemClock.elapsedRealtime().toULong()))
+        settle()
         val own = assertNotNull(ui.activeProfile()).yieldOut
         pour()
         assertTrue(!run.armedOrLive)
@@ -241,6 +246,26 @@ class RecipeShotPageTest {
         compose.waitForIdle()
         assertTrue(!there("recipe-shot-steps") && !there("recipe-curve"), "its page is back")
     }
+
+    /** X69: a profile picked on a remote is what Brew shows here, over an armed recipe. */
+    private fun remoteProfile(phone: Boolean) {
+        brew(phone) { shot -> listOf(hand("s_cup00000", "Warm the cup"), shot("s_shot0000", 36)) }
+        arm()
+        compose.onNodeWithTag("recipe-main").assertExists()
+        val other = ui.profiles.last { it.id != ui.activeProfileId }
+        VmHarness.onMain("the remote's pick") { VmHarness.proxyController(vm).handleRelayedControl("setActiveProfile", other.id, "remote-1", "Example phone") }
+        settle()
+        compose.waitForIdle()
+        compose.onNodeWithTag("recipe-main").assertDoesNotExist()
+        assertTrue(compose.onAllNodesWithText(other.name, substring = true).fetchSemanticsNodes().isNotEmpty(), "the profile's name")
+    }
+
+    @Test
+    fun `a remote's profile pick takes Brew off its recipe on the tablet`() = remoteProfile(phone = false)
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp-port")
+    fun `a remote's profile pick takes Brew off its recipe on the phone`() = remoteProfile(phone = true)
 
     @Test
     fun `a group-head shot with no run armed is on the espresso page on the tablet`() = groupHead(phone = false)
@@ -255,6 +280,28 @@ class RecipeShotPageTest {
         pour()
         assertTrue(!there("recipe-shot-steps") && there("recipe-run-ready"))
     }
+
+    private fun armedByHub(phone: Boolean) {
+        brew(phone) { shot -> listOf(shot("s_shot0001", 31), hand("s_serve001", "Serve")) }
+        assertTrue(!there("recipe-armed-over"))
+        VmHarness.idleUntil("armed") { VmHarness.onMain("the hub's recipe") { vm.mqttPort.armRecipe(id) { true } } == null }
+        compose.waitForIdle()
+        assertTrue(there("recipe-run-ready") && there("recipe-armed-over"))
+        seen("Armed over MQTT")
+        assertTrue(compose.onAllNodesWithText("Pour to start", substring = true).fetchSemanticsNodes().isEmpty(), "no pour starts it")
+        compose.onNodeWithTag("recipe-armed-undo").performSemanticsAction(SemanticsActions.OnClick)
+        settle()
+        compose.waitForIdle()
+        assertTrue(!there("recipe-armed-over"))
+        assertTrue(!run.armedOrLive && !ui.shotStarting)
+    }
+
+    @Test
+    fun `a recipe a hub armed says so, with an Undo, on the tablet`() = armedByHub(phone = false)
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp-port")
+    fun `a recipe a hub armed says so, with an Undo, on the phone`() = armedByHub(phone = true)
 
     /** The curve is the run's own shot's, whatever its step says. */
     @Test
@@ -274,7 +321,7 @@ class RecipeShotPageTest {
         stepPage("skipped", curve = false)
     }
 
-    /** Run [during] with the store taken, as while another write lands: a tap or a save waits for it. */
+    /** Run [during] with the store taken, as while another write lands: a save waits for it, a tap doesn't (X66). */
     private fun whileStoreBusy(during: () -> Unit) {
         VmHarness.idleUntil("the store") { coffee.crema.persist.StoreLock.mutex.tryLock() }
         try { during() } finally { coffee.crema.persist.StoreLock.mutex.unlock() }
@@ -292,7 +339,7 @@ class RecipeShotPageTest {
     }
 
     @Test
-    fun `a tap isn't lost when the core's clock moves on while it waits for the store`() {
+    fun `a tap goes through while the store is busy, and is written after`() {
         brew(phone = false, steps)
         arm()
         compose.onNodeWithTag("recipe-main").performClick()
@@ -303,18 +350,18 @@ class RecipeShotPageTest {
             val told = ui.userMessages
             whileStoreBusy {
                 vm.recipeAct(kind)
-                settle()
-                assertTrue(run.busy, "$kind waits")
+                VmHarness.idleUntil("$kind answered") { !run.busy && run.view?.current == then }
                 tick()
+                assertTrue(!VmHarness.library(vm).recipeInputSettled, "$kind waits to be written")
             }
-            VmHarness.idleUntil("$kind answered") { !run.busy }
-            assertEquals(then, run.view?.current, "$kind: ${ui.userMessages}")
             assertEquals(told, ui.userMessages)
+            VmHarness.idleUntil("$kind written") { VmHarness.library(vm).recipeInputSettled }
+            assertEquals(then, run.view?.current, "$kind: ${ui.userMessages}")
         }
     }
 
     @Test
-    fun `Next right after hot water waits for the pour to be saved, then ends the recipe`() {
+    fun `Next right after hot water ends the recipe while the pour is still being saved`() {
         brew(phone = false) { shot -> listOf(shot("s_shot0001", 31), hand("s_serve001", "Serve")) }
         arm()
         start()
@@ -327,11 +374,10 @@ class RecipeShotPageTest {
             assertTrue(!VmHarness.library(vm).recipeInputSettled, "still saving")
             told = ui.userMessages
             vm.recipeAct(RunActionKind.Next)
-            settle()
-            tick()
-            assertTrue(run.live && run.busy, "Next waits: ${ui.userMessages}")
+            VmHarness.idleUntil("Next answered") { !run.busy && !run.live }
+            assertTrue(!VmHarness.library(vm).recipeInputSettled, "the pour still waits")
         }
-        VmHarness.idleUntil("Next answered") { !run.busy }
+        VmHarness.idleUntil("all written") { VmHarness.library(vm).recipeInputSettled }
         assertTrue(!run.live, "the recipe ended: ${ui.userMessages}")
         assertTrue(ui.userMessages.none { "busy" in it }, "${ui.userMessages - told.toSet()}")
     }
@@ -347,14 +393,14 @@ class RecipeShotPageTest {
             // The recipe's hot water, poured at the group head meanwhile: done
             // by the tap's turn, or still running.
             val done = kind == RunActionKind.Next || kind == RunActionKind.Skip
-            whileStoreBusy {
-                vm.recipeAct(kind)
-                settle()
-                de1(6, 5)
-                VmHarness.advance(10_000)
-                if (done) de1(2, 0)
-                assertEquals(if (done) "s_shot0001" else "s_water001", run.view?.current)
-            }
+            // The button as shown before the machine moved the run on.
+            val shown = assertNotNull(run.view?.press)
+            de1(6, 5)
+            VmHarness.advance(10_000)
+            if (done) de1(2, 0)
+            settle()
+            assertEquals(if (done) "s_shot0001" else "s_water001", run.view?.current)
+            vm.recipeAct(kind, pressed = shown)
             VmHarness.idleUntil("$kind answered") { !run.busy }
             assertEquals(told + 1, ui.userMessages.count { it == "That has already moved on" }, "$kind: ${ui.userMessages}")
             if (!done) de1(2, 0)

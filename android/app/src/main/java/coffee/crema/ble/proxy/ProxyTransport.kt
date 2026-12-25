@@ -98,6 +98,9 @@ class ProxyTransport(
     /** Invoked with a [Frame.MilkProbe]'s JSON: the hub's milk probe on its
      *  own, between snapshots (#853). Default no-op. */
     private val onMilkProbe: (json: String) -> Unit = {},
+    /** Invoked with a [Frame.Vessels]'s JSON: the containers on the hub's
+     *  scales, between snapshots (#677). Default no-op. */
+    private val onVessels: (json: String) -> Unit = {},
     /** Invoked with the granted scope ([SCOPE_CONTROL] / [SCOPE_MIRROR]) and the
      *  hub's name from each [Frame.Welcome], so the remote can reflect view-only
      *  state and name its hub before the first config snapshot. Default no-op. */
@@ -269,6 +272,7 @@ class ProxyTransport(
             is Frame.Grinder -> onGrinder(frame.json)
             is Frame.DoseFollow -> onDoseFollow(frame.json)
             is Frame.MilkProbe -> onMilkProbe(frame.json)
+            is Frame.Vessels -> onVessels(frame.json)
             is Frame.Event -> onEvent(frame.text)
             else -> Log.w(TAG, "Secondary ignoring unexpected server frame: ${frame::class.simpleName}")
         }
@@ -292,6 +296,10 @@ class ProxyTransport(
         // The first session may take a while (the hub restarting): no timeout.
         val settled = handshake.first { it !is Handshake.Pending }
         if (settled is Handshake.Refused) throw settled.error
+        // The hub is looking for it itself: an attach would succeed with no device behind it.
+        if (roster.value.any { it.address == device.address && parseState(it.state) == BleTransport.ConnState.FAILED }) {
+            error("the hub has lost ${device.name ?: "it"}")
+        }
         val id = nextId.getAndIncrement()
         val reply = request(id) { Frame.Attach(id, device.address) }
         if (reply is Frame.ControlErr) error("attach refused: ${reply.reason}")

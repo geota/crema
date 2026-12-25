@@ -926,8 +926,8 @@ export enum SelectionNoticeKind {
 	/** The bag's linked profile isn't in this library: nothing was loaded. */
 	LinkedProfileMissing = "linkedProfileMissing",
 	/**
-	 * A shot or a guided brew is in progress: the linked profile wasn't
-	 * loaded.
+	 * A shot or a guided brew is in progress, or an armed recipe keeps its
+	 * own: the linked profile wasn't loaded.
 	 */
 	ProfileNotLoaded = "profileNotLoaded",
 }
@@ -1828,6 +1828,19 @@ export interface BrewPickLockInput {
 }
 
 /**
+ * Beans weighed for a hand brew that takes more than a shot's dose (#1216).
+ * Gone once the brew ends, its recipe is left, or a newer weigh counts.
+ */
+export interface BrewReading {
+	/** The weighed dose, grams. */
+	g: number;
+	/** Its place in this cup's dose order ([`CupState::seq`]). */
+	seq: number;
+	/** The recipe it was weighed for: no other one gets it. */
+	recipeId: string;
+}
+
+/**
  * What a [`BrewStep`] is, for its icon / default label. Lowercase wire
  * spelling, like [`BeverageType`](crate::BeverageType).
  */
@@ -2143,13 +2156,16 @@ export enum ButtonAction {
 	 * starts anything.
 	 */
 	StopRunning = "stopRunning",
-	/** The guided brew's skip. Elsewhere it does nothing. */
+	/** Next, on a recipe's hand step. Elsewhere it does nothing. */
 	NextStep = "nextStep",
 	/** Start or stop the scale's own timer. */
 	ScaleTimer = "scaleTimer",
 	/** Wake a sleeping DE1, or put an awake one to sleep (not mid-shot). */
 	WakeSleep = "wakeSleep",
-	/** Nothing. */
+	/**
+	 * Nothing. An action a newer build added reads as this too, so the rest
+	 * of the map still loads.
+	 */
 	Nothing = "nothing",
 }
 
@@ -2535,6 +2551,24 @@ export interface ChainLink {
 	text?: string;
 }
 
+/** What Brew's Coffee button shows: Stop before Wake, Wake before Coffee. */
+export enum CoffeeButton {
+	/** A shot runs or is starting. */
+	Stop = "stop",
+	/** The DE1 is asleep. */
+	Wake = "wake",
+	/** Neither: a tap starts a shot. */
+	Coffee = "coffee",
+}
+
+/** [`coffee_tap`]'s input. */
+export interface CoffeeTapInput {
+	/** What the button showed when it was touched. */
+	showed: CoffeeButton;
+	/** The DE1 is asleep now. */
+	asleep: boolean;
+}
+
 /** One wake time. */
 export interface WakeTime {
 	/** Hour, 0–23. */
@@ -2902,6 +2936,14 @@ export interface ConfirmGate {
 	ignoreCase: boolean;
 }
 
+/** A confirm's words. */
+export interface ConfirmText {
+	title: string;
+	/** Empty for the firmware update, whose step shows the builds instead. */
+	body: string;
+	confirmLabel: string;
+}
+
 /**
  * What the user set: the mode plus every mode's value, so switching modes
  * brings each value back.
@@ -3172,6 +3214,15 @@ export type Event =
 	token: string;
 }}
 	/**
+	 * A Wake someone tapped ([`CremaCore::request_wake`](crate::CremaCore::request_wake))
+	 * ran out with the DE1 still not awake. Show `message`; a hub tells its
+	 * remotes too, one of which may have asked.
+	 */
+	| { type: "WakeExpired", content: {
+	/** The sentence to show. */
+	message: string;
+}}
+	/**
 	 * The idle-sleep timer ("Sleep after") sent Sleep — see
 	 * [`de1_domain::idle_sleep`]. Once per countdown: a Sleep is never
 	 * retried. The shells log it; the Sleep report that follows raises the
@@ -3269,7 +3320,7 @@ export type Event =
 	 * what the puck and group keep. Only during a shot no scale speaks
 	 * for (none connected, or none has reported), seen from its start
 	 * and with a dose; `None` otherwise. **An estimate, never a scale
-	 * weight**: shells show it marked as one ("≈ 36 g est.").
+	 * weight**: shells show it marked as one ("36 g est.").
 	 */
 	estimated_weight?: number;
 	/**
@@ -3976,12 +4027,6 @@ export type Event =
 	 */
 	message?: string;
 }}
-	/**
-	 * A scale-button press mapped to Next step, inside a guided brew: the
-	 * shell calls the session's skip (`brew_session_skip`), as its own Skip
-	 * does. Follows the `ScaleButtonAction` with outcome `Done`.
-	 */
-	| { type: "ScaleButtonNextStep", content?: undefined }
 	/**
 	 * The connected scale reported its dynamic configuration on its command
 	 * characteristic (the Bookoo's `ff12` channel).
@@ -4792,6 +4837,11 @@ export interface CupState {
 	 * cup, so a restart mid-shot keeps it.
 	 */
 	heldReading?: DoseReading;
+	/**
+	 * A weigh over the Quick Controls range (#1216), for one recipe's hand
+	 * brew. A slot of its own: nothing that reads this cup's dose sees it.
+	 */
+	brewReading?: BrewReading;
 	/** When a value last changed, Unix ms (the "Set yesterday" chip, L4-2). */
 	changedAtMs?: number;
 	/** The last ended set, for Undo, until the next end or shot start. */
@@ -5494,6 +5544,18 @@ export interface ExportedPreset {
 	name: string;
 	/** Its slot, 0-based. */
 	index: number;
+}
+
+/** What a shot has stored that its extraction depends on. */
+export interface ExtractionFacts {
+	/** Total dissolved solids, percent. */
+	tds?: number;
+	/** Extraction yield, percent. */
+	extractionYield?: number;
+	/** Dose, grams. */
+	dose?: number;
+	/** The drink's weight, grams; never an estimate, never water in. */
+	yieldG?: number;
 }
 
 /** A row that failed this run and may hold the cursor. */
@@ -8050,6 +8112,35 @@ export interface ModeTargets {
 	flushTimeS: number;
 }
 
+/** Where a broker is. */
+export interface MqttBrokerAddress {
+	host: string;
+	port: number;
+	/** Whether the connection is encrypted. */
+	tls: boolean;
+	/** The WebSocket path, on web. */
+	path?: string;
+}
+
+/** What the new broker keeps from the old one. */
+export interface MqttBrokerCarry {
+	/** The kept password may go to it; else it is typed again, or a new one made. */
+	password: boolean;
+	/** The commands switch stays as it is; else it goes off. */
+	commands: boolean;
+}
+
+/** [`mqtt_broker_carry`]'s request: the broker and sign-in before and after. */
+export interface MqttBrokerChange {
+	/** The broker confirmed before; `None` with none. */
+	from?: MqttBrokerAddress;
+	to: MqttBrokerAddress;
+	/** Whether Crema signed in (with a password) before. */
+	signedIn: boolean;
+	/** Whether it signs in now. */
+	signsIn: boolean;
+}
+
 /**
  * The MQTT settings the core reads. No credentials: the shells keep the
  * broker address, the username and the password, and the core never sees
@@ -8070,18 +8161,11 @@ export interface MqttSettings {
 	/** `…/live` during a shot, steam, water and flush: opt-in. */
 	live: boolean;
 	/**
-	 * Commands from the broker (power, and profile picks where the shell
-	 * offers them): off until the user turns them on (B5).
+	 * Commands from the broker (power, and profile and recipe picks): off until the
+	 * user turns them on (B5).
 	 */
 	commands: boolean;
-	/**
-	 * Whether this shell offers profile picks from the broker: the select
-	 * and its `profile/set` topic. Not a user's choice. Off until a shell can
-	 * keep a pick's authority up to the profile's write, so a deferred or
-	 * retried upload can't outlive the commands switch (#828).
-	 */
-	profilePicks: boolean;
-	/** Bean and profile names in what Crema publishes. */
+	/** Bean, profile and recipe names in what Crema publishes. */
 	includeNames: boolean;
 }
 
@@ -8178,6 +8262,26 @@ export enum MqttReadiness {
 	Flushing = "flushing",
 }
 
+/** The last run that closed. */
+export interface RecipeStatusRun {
+	runId: string;
+	name: string;
+	/** Every step done or skipped; else it ended early. */
+	completed: boolean;
+}
+
+/** The run now, and the last one that closed. */
+export interface RecipeStatus {
+	/**
+	 * The recipe armed or in progress; `None` for none, one that was left
+	 * or parked, or one that doesn't use the DE1.
+	 */
+	name?: string;
+	/** Its step ("Shot · 1 of 2"), or [`STEP_DONE`]. */
+	step?: string;
+	lastRun?: RecipeStatusRun;
+}
+
 /** The last shot, as the state topic carries it. */
 export interface MqttLastShot {
 	yieldG?: number;
@@ -8233,15 +8337,21 @@ export interface MqttCompletedShot {
 	 * so never a replay or a remote's copy.
 	 */
 	effects: ShotEffectsInput;
-	/** ISO-8601 UTC. */
-	endedAt: string;
+	/** When it finished, Unix epoch ms. */
+	completedAtMs: number;
+	/** The recorded shot's own profile and bag, never the ones active now. */
 	profile?: string;
 	bean?: string;
 	doseG?: number;
+	/** The weighed yield; an estimate isn't one. */
 	yieldG?: number;
 	durationS?: number;
-	ratio?: number;
+	/** The stored shot's `stop_reason`, as it is stored (`Weight`, …). */
 	stopReason?: string;
+	/** The stored shot's `stop_estimated`. */
+	stopEstimated: boolean;
+	/** The stored shot's `stop_by_scale_button`. */
+	stopByScaleButton: boolean;
 }
 
 /** One live sample, for `…/live`. */
@@ -8286,6 +8396,11 @@ export interface MqttInputs {
 	readyInS?: number;
 	profile?: string;
 	bean?: string;
+	/**
+	 * The run, from `CremaCore::recipe_status`; `None` where the app runs
+	 * no recipes.
+	 */
+	recipe?: RecipeStatus;
 	scaleConnected: boolean;
 	lastShot?: MqttLastShot;
 	/** From history, when the shell has it. */
@@ -8298,16 +8413,29 @@ export interface MqttInputs {
 	filterDue?: boolean;
 	/** The machine error showing now, if any. */
 	machineError?: string;
-	/** The shot that just completed, until the shell drops it. */
+	/**
+	 * The shot that just completed. The shell passes it once, while the
+	 * broker link it finished on is up: one that ended while the broker
+	 * was away is dropped, never sent late.
+	 */
 	completedShot?: MqttCompletedShot;
 	/** The newest live sample, while something pours. */
 	live?: MqttLiveSample;
 }
 
-/** A pinned profile, as the profile select lists it. */
-export interface MqttPinnedProfile {
+/** A pinned profile or recipe, as its select lists it. */
+export interface MqttPinned {
 	id: string;
 	name: string;
+	/** The user's own, not a built-in. */
+	custom: boolean;
+}
+
+/** What a hub can pick, each in the order Brew lists it. */
+export interface MqttMenus {
+	profiles: MqttPinned[];
+	/** The pinned recipes that need the DE1 (`recipe_menu`). */
+	recipes: MqttPinned[];
 }
 
 /** [`parse_mqtt_command_json`]'s request. */
@@ -8315,7 +8443,7 @@ export interface MqttCommandRequest {
 	settings: MqttSettings;
 	machineId: string;
 	inputs: MqttInputs;
-	pinned: MqttPinnedProfile[];
+	pinned: MqttMenus;
 	topic: string;
 	/**
 	 * The message's bytes as received, undecoded: the core alone decodes
@@ -8343,7 +8471,36 @@ export interface MqttDiscoveryRequest {
 	settings: MqttSettings;
 	machineId: string;
 	machine: MqttMachine;
-	pinned: MqttPinnedProfile[];
+	pinned: MqttMenus;
+}
+
+/** [`mqtt_link_constants`]' answer. */
+export interface MqttLinkConstants {
+	/**
+	 * The longest command payload the core reads ([`MAX_PAYLOAD`]): a
+	 * shell passes at most one byte more, and longer is refused unread.
+	 */
+	maxPayload: number;
+	/** [`MAX_PACKET`]. */
+	maxPacket: number;
+	/** [`KEEP_ALIVE_S`]. */
+	keepAliveS: number;
+	/** [`CONNECT_TIMEOUT_S`]. */
+	connectTimeoutS: number;
+	/** [`ID_POLL_MS`]. */
+	idPollMs: number;
+	/** [`STABLE_SESSION_S`]. */
+	stableSessionS: number;
+	/** Random bytes a shell draws for a password Crema makes ([`PASSWORD_CHARS`]). */
+	passwordBytes: number;
+	/** [`COMMANDS_OFF`]. */
+	commandsOff: string;
+	/** [`BUSY`]. */
+	busy: string;
+	/** [`ANOTHER_PUBLISHES`]. */
+	anotherPublishes: string;
+	/** [`ANOTHER_PUBLISHES_HINT`]. */
+	anotherPublishesHint: string;
 }
 
 /** [`mqtt_machine_id_json`]'s request. */
@@ -8362,6 +8519,8 @@ export interface MqttMemory {
 	shotId?: string;
 	/** The machine error last published, while it shows. */
 	machineError?: string;
+	/** The last recipe run that had closed. */
+	recipeRun?: string;
 }
 
 /** [`mqtt_publications_json`]'s request. */
@@ -9063,6 +9222,23 @@ export interface QuickSaveProfile {
 	kind: QuickSaveProfileKind;
 }
 
+/** The armed recipe as Save writes it. */
+export interface QuickSaveRecipe {
+	/** Its library id. */
+	id: string;
+	/** Its name. */
+	name: string;
+	/** The recipe with this cup's values in it: what Save stores. */
+	doc: unknown;
+	/** It differs from the stored one; else there is nothing to write. */
+	changed: boolean;
+	/**
+	 * What the core is told once it is stored, and once it is undone: a
+	 * [`RecipeCupSave`], passed back as it is.
+	 */
+	cup: unknown;
+}
+
 /**
  * What [`quick_save_plan`] reads: the state on screen (on a remote, the
  * hub's).
@@ -9094,6 +9270,14 @@ export interface QuickSaveInput {
 	 * speed or preset alone is a change worth saving (#1099 review).
 	 */
 	grinderSettings?: GrinderSyncSettings;
+	/**
+	 * The armed recipe with this cup's values in it (the core's
+	 * `recipe_quick_save_json`); `None` = none armed, or none of the values
+	 * is one of its steps'.
+	 */
+	recipe?: QuickSaveRecipe;
+	/** "Save to profile instead…" was picked: the plan as with no recipe. */
+	toProfile?: boolean;
 }
 
 /** How Save writes the recipe. */
@@ -9161,9 +9345,28 @@ export interface QuickSavePlan {
 	 * The Save button's label, naming where it writes (#662): "Save to
 	 * ‹profile›" for a custom profile updated in place, "Save copy…" for a
 	 * built-in (it asks for a name), else "Save" (the grind alone, or
-	 * nothing to write).
+	 * nothing to write). "Save to ‹recipe›" for an armed one.
 	 */
 	label: string;
+	/** The armed recipe Save writes, instead of a profile. */
+	recipe?: QuickSaveRecipe;
+	/**
+	 * "Save to profile instead…" is offered: the dials would go to the
+	 * recipe. Absent is `false`.
+	 */
+	offersSaveToProfile?: boolean;
+}
+
+/** The armed recipe a Save wrote, for its Undo. */
+export interface QuickSaveRecipeUndo {
+	/** Its id. */
+	id: string;
+	/** Its name, for the message. */
+	name: string;
+	/** The stored recipe before the Save. */
+	before: unknown;
+	/** The stored recipe as the Save wrote it: it is put back only over this. */
+	written: unknown;
 }
 
 /** What an in-place Save wrote, for its Undo. */
@@ -9179,6 +9382,8 @@ export interface QuickSaveUndo {
 	writtenProfile: unknown;
 	/** The grind the same Save wrote, if it wrote one. */
 	grind?: QuickSaveGrindUndo;
+	/** The recipe the Save wrote instead of a profile. */
+	recipe?: QuickSaveRecipeUndo;
 }
 
 /** What [`quick_save_undo`] reads: the Undo and the state now. */
@@ -9189,6 +9394,8 @@ export interface QuickSaveUndoInput {
 	nowProfile: unknown;
 	/** The bag as stored now; `None` = it is gone. */
 	nowBag?: Bean;
+	/** The recipe as stored now; `None` = it is gone, or the Save wrote none. */
+	nowRecipe?: unknown;
 }
 
 /** How an Undo came out; the shells word the message. */
@@ -9215,7 +9422,9 @@ export interface QuickSaveUndoPlan {
 	 * to leave the bag alone.
 	 */
 	restoreBean?: Bean;
-	/** How it came out. */
+	/** The recipe to store, as it was before the Save; `None` to leave it. */
+	restoreRecipe?: unknown;
+	/** How it came out; the recipe counts as the profile does. */
 	outcome: QuickSaveUndoOutcome;
 }
 
@@ -9695,6 +9904,54 @@ export interface RecipeGrinderPick {
 	unreadable?: string;
 }
 
+/** One icon a person can pick for a recipe. */
+export interface RecipeIconChoice {
+	/** What `SetIcon` stores, and [`recipe_icon`] draws. */
+	name: string;
+	label: string;
+}
+
+/** One path of a drawing. */
+export interface RecipeIconLayer {
+	/** SVG path data, in the drawing's box. */
+	d: string;
+	/**
+	 * `#RRGGBB`, or a theme colour: `ink` (main text), `line` (quiet text),
+	 * `tint` (the overlay tint), `water` or `steam` (the mode hues).
+	 */
+	color: string;
+	/** `None` = 1. */
+	opacity?: number;
+	/** The stroke's width, with round caps and joins; `None` = filled. */
+	width?: number;
+	/** Drawn only inside [`RecipeIconDrawing::clip`]. */
+	clip?: boolean;
+}
+
+/** A recipe's icon, ready to paint. */
+export interface RecipeIconDrawing {
+	/** Which drawing it is: "flatwhite", "v60", "plain". */
+	name: string;
+	/** The side of the square box the paths are drawn in. */
+	size: number;
+	/**
+	 * A brewer or glyph: drawn at 62% on a soft tile, where a cup fills the
+	 * whole icon.
+	 */
+	tile: boolean;
+	/** The path the layers marked `clip` are cut to: a cup's body. */
+	clip?: string;
+	/** Painted in order. */
+	layers: RecipeIconLayer[];
+}
+
+/** A section of the icon picker. */
+export interface RecipeIconGroup {
+	title: string;
+	sub: string;
+	icons: RecipeIconChoice[];
+}
+
 /** A run's phase. */
 export enum RunPhase {
 	/** Selected and ready; nothing has run. */
@@ -9873,6 +10130,12 @@ export interface RecipeRunView {
 	 * "Armed by Home Assistant · Undo". `None` for a local arm.
 	 */
 	armedBy?: HeadlessSource;
+	/**
+	 * A shot, steam, hot water or a flush runs on the DE1, or a shot is
+	 * still settling: Pause and Skip wait for it. A start only asked for
+	 * doesn't count. It says nothing about whether a pick is allowed.
+	 */
+	flowRunning?: boolean;
 }
 
 /** The hub's last closed run. */
@@ -10003,6 +10266,17 @@ export interface RecipeSummary {
 }
 
 /**
+ * The armed recipe as Brew's Save button needs it: what a
+ * [`crate::QuickSaveRecipe`] says, without the recipe.
+ */
+export interface RecipeSaveTarget {
+	/** The recipe's name. */
+	name: string;
+	/** Save would change it. */
+	changed: boolean;
+}
+
+/**
  * The recipe fields of the hub's config snapshot. The hub embeds them as
  * they are, under these names.
  */
@@ -10022,6 +10296,11 @@ export interface RecipeRelayFields {
 	lastRun?: RecipeLastRun;
 	/** Why the hub refuses every pick now. */
 	pickLock?: PickLock;
+	/**
+	 * The recipe Brew's Save on the hub writes to now (#1390); `None` =
+	 * Save is the profile's.
+	 */
+	recipeSave?: RecipeSaveTarget;
 }
 
 /** What one row of "In the file" is, for its icon. */
@@ -10197,6 +10476,42 @@ export interface RecordDeletedInput {
 	restored?: DeletedShot[];
 }
 
+/** What a hub sends of the vessel on one of its scales. */
+export interface RelayedVessel {
+	/** The hub's container, by value: a remote never stores it. */
+	container?: Container;
+	/** The names of the other containers the reading matched. */
+	otherNames: string[];
+	/** Something is on the scale that no saved container matches. */
+	unrecognised: boolean;
+	/** The hub has a container saved: with none, nothing is asked. */
+	anySaved: boolean;
+	/**
+	 * What the scale's reading takes to be the net weight, grams; absent
+	 * with no vessel, or with it off the scale.
+	 */
+	offsetG?: number;
+	/** What the net weight means, and the ledger. */
+	measure?: MeasureView;
+}
+
+/** What a remote draws a [`RelayedVessel`] from. */
+export interface RelayedVesselInput {
+	scale: ScaleRole;
+	vessel: RelayedVessel;
+	/** The scale's reading as this remote has it, grams, container and all. */
+	rawG?: number;
+	/** A shot or hot water runs on this scale. */
+	busy?: boolean;
+	/**
+	 * This remote can pick a container: not view-only, on a hub that takes
+	 * its picks.
+	 */
+	canPick?: boolean;
+	/** The remote's own weight unit: `grams` or `ounces`. */
+	unit?: string;
+}
+
 /** What [`edited_remaining`] reads: the bag editor's size and remaining. */
 export interface RemainingEdit {
 	/** The bag the editor opened on; `None` for a new bag. */
@@ -10319,7 +10634,8 @@ export interface ResolvedStep {
 	 */
 	waterG?: number;
 	/**
-	 * A Shot step's target grams out: its grams target, else its ratio ×
+	 * A Shot step's target grams out: what the DE1 is told
+	 * ([`ResolveCup::shot_targets`]), else its grams target, else its ratio ×
 	 * its dose (or this cup's); `None` = the profile's. Its measured yield
 	 * instead feeds subsequent × shot Water steps.
 	 */
@@ -10915,6 +11231,64 @@ export interface SaverBusyInput {
 	machineState?: MachineState;
 }
 
+/** One item of a feed. */
+export interface SaverFeedItem {
+	title: string;
+	/** Its page: always https. Untrusted, and perhaps secret, as the feed's own. */
+	link?: string;
+	/** When it came out. */
+	atUnixMs?: number;
+}
+
+/** Why a feed can't be added or read. */
+export enum SaverFeedProblem {
+	/** Not a web link. */
+	BadLink = "badLink",
+	/** The link holds a user name or password. */
+	Login = "login",
+	/** It only answers over http, or sends the reader there. */
+	HttpOnly = "httpOnly",
+	/** No network, no answer, or a refusal. */
+	Unreachable = "unreachable",
+	/** Over [`SAVER_FEED_REPLY_MAX`]. */
+	TooLarge = "tooLarge",
+	/** Not UTF-8. */
+	TextFormat = "textFormat",
+	/** Not RSS, Atom or JSON Feed, or damaged. */
+	NotAFeed = "notAFeed",
+}
+
+/** A feed's reply, read: `name` and `items`, or a `problem`. */
+export interface SaverFeedContent {
+	/** The feed's own name; empty when it gives none. */
+	name: string;
+	/** In the feed's own order, at most 20. */
+	items: SaverFeedItem[];
+	problem?: SaverFeedProblem;
+}
+
+/** What a pasted link comes to: `url` and `host`, or a `problem`. */
+export interface SaverFeedLink {
+	/** Always https. Secret: see the module's note. */
+	url?: string;
+	host?: string;
+	/** It was pasted as `http://`, so a refused https says "http only". */
+	wasHttp: boolean;
+	problem?: SaverFeedProblem;
+}
+
+/**
+ * One feed's last good read, as the shell keeps it on the device. It holds
+ * no link of the feed's own: `key` is the shell's own id for the feed.
+ */
+export interface SaverFeedReading {
+	key: string;
+	/** The line under its headlines. */
+	source: string;
+	items: SaverFeedItem[];
+	atUnixMs: number;
+}
+
 /** How the saver draws this frame. */
 export interface SaverFrame {
 	/** Night hours or long idle: any background falls back to the dim clock. */
@@ -10944,6 +11318,12 @@ export interface SaverFrameInput {
 	nightEnd: number;
 }
 
+/** A headline on the card, with its source under it. */
+export interface SaverHeadline {
+	text: string;
+	source: string;
+}
+
 /** Machine overlay colour role, not an actual colour. */
 export enum SaverTone {
 	Normal = "normal",
@@ -10955,6 +11335,27 @@ export enum SaverTone {
 export interface SaverLine {
 	text: string;
 	tone: SaverTone;
+}
+
+/** A place the user chose, its position rounded to 2 decimals. */
+export interface SaverPlace {
+	/** "Lisbon". */
+	name: string;
+	/** "Lisbon, Portugal"; with its region when two results read the same. */
+	label: string;
+	latitude: number;
+	longitude: number;
+}
+
+/** A line of Recent headlines. */
+export interface SaverRecentHeadline {
+	text: string;
+	/**
+	 * "Coffee notes · your feed · 2 h ago · example.org": the site a tap opens
+	 * is always named, as the feed chose it.
+	 */
+	detail: string;
+	link?: string;
 }
 
 /**
@@ -10975,6 +11376,41 @@ export interface SaverSnapshot {
 	tankDepthMm?: number;
 	refillThresholdMm?: number;
 	maintenance?: MaintenanceReadout;
+}
+
+/** One forecast reading, as the shell keeps it on the device. */
+export interface SaverWeather {
+	/** The position it was read for: another place's reading never shows. */
+	latitude: number;
+	longitude: number;
+	atUnixMs: number;
+	tempC: number;
+	highC?: number;
+	lowC?: number;
+	/** The WMO weather code; `None` when the reply had none. */
+	code?: number;
+	night: boolean;
+}
+
+/** The glyph beside the weather, for the shell's own icon set. */
+export enum SaverWeatherIcon {
+	Sun = "sun",
+	Moon = "moon",
+	CloudSun = "cloudSun",
+	CloudMoon = "cloudMoon",
+	Cloud = "cloud",
+	Fog = "fog",
+	Rain = "rain",
+	Snow = "snow",
+	Thunder = "thunder",
+}
+
+/** The weather row of the overlay card. */
+export interface SaverWeatherLine {
+	text: string;
+	icon?: SaverWeatherIcon;
+	/** Shown on the card whenever the row is on. */
+	credit: string;
 }
 
 /**
@@ -11577,6 +12013,52 @@ export interface ShotEffects {
 	upload: boolean;
 }
 
+/**
+ * A shot's TDS and extraction, as Save would store them and as the detail
+ * shows them.
+ */
+export interface ShotExtraction {
+	/** The TDS to store, percent. A refused one leaves the stored TDS. */
+	tds?: number;
+	/** The extraction yield to store, percent. */
+	extractionYield?: number;
+	/**
+	 * The TDS, the dose or the yield moved, so Save writes both values.
+	 * `false` leaves the row's own values alone.
+	 */
+	changed: boolean;
+	/**
+	 * The stored TDS as the field shows it before any typing ("9.35"); ""
+	 * with none.
+	 */
+	tdsField: string;
+	/** The extraction as shown beside the field ("19.8%"). */
+	extracted?: string;
+	/** The typed TDS can't be right: what to say. Save is off meanwhile. */
+	refused?: string;
+	/** Why a TDS gives no extraction. */
+	note?: string;
+	/** The extraction looks unlikely. It never stops a Save. */
+	warning?: string;
+}
+
+/**
+ * What [`shot_extraction`] reads: the shot as stored, and as its draft
+ * shows it.
+ */
+export interface ShotExtractionInput {
+	/** The shot as stored. */
+	stored: ExtractionFacts;
+	/** The dose the detail shows, grams (the stored one unless edited). */
+	dose?: number;
+	/** The drink's weight the detail shows, grams. */
+	yieldG?: number;
+	/** The TDS field as typed: blank clears it, absent is untouched. */
+	tdsText?: string;
+	/** The shot's `brewMethod`; absent on a machine shot. */
+	brewMethod?: string;
+}
+
 /** Where a shot's grinder observation came from. */
 export enum ObservationSource {
 	/**
@@ -11775,6 +12257,19 @@ export interface ShotPatchInputs {
 	 * zero or not finite leaves the remote value alone.
 	 */
 	beanWeight?: number;
+	/**
+	 * The TDS or the extraction was edited here: send [`Self::tds`] and
+	 * [`Self::extraction_yield`] (free-account fields). Otherwise the remote
+	 * values stay, since Crema doesn't pull them (#767).
+	 */
+	sendExtraction?: boolean;
+	/**
+	 * Total dissolved solids, percent → `drink_tds`. With
+	 * [`Self::send_extraction`], `None` clears the remote one.
+	 */
+	tds?: number;
+	/** Extraction yield, percent → `drink_ey`, as [`Self::tds`]. */
+	extractionYield?: number;
 }
 
 /**
@@ -12407,8 +12902,13 @@ export enum SteamCalibrating {
 export enum SteamTimeSource {
 	/** The calibration, for the milk weighed for the step. */
 	Weighed = "weighed",
-	/** The calibration, for the grams the step names. */
+	/**
+	 * The calibration, for the grams the step names, or the ones the person
+	 * set for this cup.
+	 */
 	Planned = "planned",
+	/** The seconds the person set for this cup. */
+	Typed = "typed",
 	/** The step's own seconds. */
 	Step = "step",
 	/** The machine's steam time: the step names none, or the user typed one. */
@@ -12450,6 +12950,13 @@ export interface SteamStepView {
 	milkG?: number;
 	/** The jug it was weighed in. */
 	containerId?: string;
+	/**
+	 * The grams the person set for this cup, in the step's place. They stay
+	 * the target once milk is weighed.
+	 */
+	setMilkG?: number;
+	/** The seconds the person set for this cup, while they are the time. */
+	setS?: number;
 	time: SteamStepTime;
 	/** The DE1 holds that time. */
 	onDe1: boolean;
@@ -12985,6 +13492,231 @@ export interface WeightChipView {
 }
 
 /**
+ * What a button or a tap does. Wake and Sleep happen in place; the others
+ * open Crema.
+ */
+export enum WidgetAction {
+	OpenBrew = "openBrew",
+	OpenHistory = "openHistory",
+	/** The last shot, to rate it. */
+	RateShot = "rateShot",
+	/** Only ever wakes the DE1. */
+	Wake = "wake",
+	/** Only ever puts it to sleep. */
+	Sleep = "sleep",
+}
+
+/** One button. */
+export interface WidgetButton {
+	label: string;
+	/** What a screen reader says, when the label isn't enough. */
+	description: string;
+	action: WidgetAction;
+	/** The filled one. */
+	primary: boolean;
+}
+
+/** The clock times of a snapshot, in the device's locale. */
+export interface WidgetClock {
+	/** The last shot's end: "8:04", "yesterday 8:04". */
+	lastShot?: string;
+	/** When it should be ready: "7:42". */
+	ready?: string;
+}
+
+/** What one size shows, top to bottom. Empty fields aren't drawn. */
+export interface WidgetPanel {
+	/** The small capitals over a readout: "Heating · ready in". */
+	eyebrow: string;
+	/** The state word: "Ready". */
+	title: string;
+	/** Beside the title at the right: "group 92.0 °C". */
+	corner: string;
+	/** The profile, in the serif face. */
+	name: string;
+	/** The running clock, from [`WidgetView::started_at_ms`]. */
+	timer: boolean;
+	/** The big readout, and its unit: "~3" "min". */
+	value: string;
+	unit: string;
+	/** The amount in the cup, and what it is against: "31.2" "/ 40.0 g". */
+	amount: string;
+	amountUnit: string;
+	/** Whether [`WidgetView::progress`] shows. */
+	bar: boolean;
+	lines: string[];
+	buttons: WidgetButton[];
+}
+
+/** How the Wake or Sleep asked last stands. */
+export enum WidgetPowerStatus {
+	/** Asked, and not answered yet. */
+	Waking = "waking",
+	Sleeping = "sleeping",
+	/** No link to the DE1 in time. */
+	WakeUnreachable = "wakeUnreachable",
+	SleepUnreachable = "sleepUnreachable",
+	/** It didn't happen; [`WidgetPower::why`] says more. */
+	NotWoken = "notWoken",
+	NotAsleep = "notAsleep",
+	/** A Sleep went out, and the DE1 never said it sleeps. */
+	SleepUnconfirmed = "sleepUnconfirmed",
+	/** A Sleep found the DE1 doing something. */
+	Busy = "busy",
+}
+
+/** A Wake or Sleep with no app open: the headless window's, by its own word. */
+export interface WidgetPower {
+	status: WidgetPowerStatus;
+	/** When it was asked, or failed. Unix ms. */
+	atMs: number;
+	why?: string;
+}
+
+/** A step of the recipe on Brew. */
+export interface WidgetStep {
+	/** None for a step of a newer Crema. */
+	kind?: StepKindName;
+	label: string;
+	/** Its main value: "18 → 36 g", "to 162 g". */
+	key?: string;
+	/** 1-based, and how many the recipe has. */
+	number: number;
+	of: number;
+}
+
+/**
+ * The recipe on Brew (#865): armed, in progress, or parked because the DE1
+ * slept. Shown only: the widget arms and starts none.
+ */
+export interface WidgetRecipe {
+	name: string;
+	phase: RunPhase;
+	/** The current step; the first of an armed one. */
+	step?: WidgetStep;
+	/** When its running clock began, Unix ms. */
+	startedAtMs?: number;
+}
+
+/** What runs now: a shot, steam, hot water or a flush. */
+export interface WidgetRun {
+	/** Unix ms. */
+	startedAtMs: number;
+	/** The scale's weight; none without a scale. */
+	weightG?: number;
+	volumeMl?: number;
+	targetG?: number;
+	targetMl?: number;
+	targetS?: number;
+	bar?: number;
+	flow?: number;
+}
+
+/** The last finished shot, as history has it. */
+export interface WidgetShot {
+	id: string;
+	/** Unix ms. */
+	endedAtMs: number;
+	doseG?: number;
+	yieldG?: number;
+	durationS: number;
+	peakBar?: number;
+	profile?: string;
+	bean?: string;
+	grind?: string;
+	/** 1 to 5; none or 0 when not rated yet. */
+	rating?: number;
+}
+
+/** The device's display units, as its settings store them. */
+export interface WidgetUnits {
+	/** `"F"`, else Celsius. */
+	temp: string;
+	/** `"oz"`, else grams. */
+	weight: string;
+	/** `"psi"`, else bar. */
+	pressure: string;
+	/** `"floz"`, else ml. */
+	volume: string;
+}
+
+/** All the widget knows of Crema. */
+export interface WidgetSnapshot {
+	/** When the app wrote it, Unix ms. */
+	capturedAtMs: number;
+	/** When the DE1 was last connected, Unix ms ([`widget_record`] keeps it). */
+	seenAtMs?: number;
+	/** The DE1's link is ready, or the hub's on a remote. */
+	connected: boolean;
+	state?: MachineState;
+	substate?: SubState;
+	/** The fault the core surfaces. */
+	machineError?: string;
+	firmwareUpdate: boolean;
+	/**
+	 * This device wakes and sleeps the DE1 with no app open: one is paired,
+	 * and no hub drives it.
+	 */
+	canPower: boolean;
+	power?: WidgetPower;
+	groupC?: number;
+	steamC?: number;
+	tankMl?: number;
+	timeToReady?: TimeToReadyView;
+	/** When it should be ready, Unix ms. */
+	readyAtMs?: number;
+	/** The usual warm-up from the temperature now, seconds. */
+	warmupS?: number;
+	/** The next shot. */
+	profile?: string;
+	bean?: string;
+	/** Days off roast. */
+	beanDays?: number;
+	grind?: string;
+	doseG?: number;
+	yieldG?: number;
+	run?: WidgetRun;
+	recipe?: WidgetRecipe;
+	lastShot?: WidgetShot;
+	units: WidgetUnits;
+	/** The app's theme setting: `"light"`, `"dark"`, else the system's. */
+	theme: string;
+}
+
+/** A colour role. */
+export enum WidgetTone {
+	Normal = "normal",
+	/** Ready. */
+	Good = "good",
+	/** Heating. */
+	Warm = "warm",
+	Warning = "warning",
+	/** Out of date. */
+	Muted = "muted",
+}
+
+/** The widget, ready to draw. */
+export interface WidgetView {
+	tone: WidgetTone;
+	/** The snapshot is too old to show live values from. */
+	stale: boolean;
+	/** 0 to 1. */
+	progress?: number;
+	/** The running clock's start, Unix ms. */
+	startedAtMs?: number;
+	/** What a tap outside the buttons does. */
+	tap: WidgetAction;
+	/** 2×1. */
+	small: WidgetPanel;
+	/** 2×2. */
+	medium: WidgetPanel;
+	/** 4×2. */
+	large: WidgetPanel;
+	/** When to draw it again with no new snapshot, Unix ms. */
+	redrawAtMs?: number;
+}
+
+/**
  * The bean / grinder journal fields Visualizer's native detail flattens
  * onto the shot row (`bean_brand`, `bean_type`, …). All optional — the
  * pull materialises a local bean snapshot only from what's present.
@@ -13290,7 +14022,10 @@ export type ButtonOutcome =
 
 /** Why a press did nothing. */
 export type ButtonRefusal = 
-	/** The DE1 sleeps: only Wake / sleep acts. */
+	/**
+	 * The DE1 sleeps: only Wake / sleep acts, and Next step on a recipe that
+	 * doesn't use the DE1.
+	 */
 	| { kind: "Asleep", details?: undefined }
 	/** The DE1 isn't connected (start, wake / sleep). */
 	| { kind: "NotConnected", details?: undefined }
@@ -13317,6 +14052,16 @@ export type ButtonRefusal =
 }}
 	/** Next step outside a guided brew. */
 	| { kind: "NotInRecipe", details?: undefined }
+	/**
+	 * Next step on a step that doesn't take it: a machine step waiting for
+	 * its flow, or a paused one.
+	 */
+	| { kind: "Step", details: {
+	/** The recipe's own words. */
+	message: string;
+}}
+	/** Next step while the DE1 runs a flow: nothing shows. */
+	| { kind: "StepRunning", details?: undefined }
 	/**
 	 * Start while a guided brew is armed, running or paused: the app hides
 	 * its Coffee button there.
@@ -13365,6 +14110,18 @@ export type CaptureKeep =
 }}
 	/** Every capture: nothing is deleted by count. */
 	| { kind: "All", details?: undefined };
+
+/** What a tap on Brew's Coffee button does. */
+export enum CoffeeTap {
+	/** Stop the shot, or cancel its start. */
+	Stop = "stop",
+	/** Wake the DE1, and start nothing. */
+	Wake = "wake",
+	/** Start a shot. */
+	Start = "start",
+	/** Nothing: the DE1 is already awake. */
+	Nothing = "nothing",
+}
 
 /**
  * The direction of an exit comparison. Lowercase wire spelling
@@ -13440,6 +14197,82 @@ export type ConfirmAction =
 	/** Set the machine-wide flow multiplier. */
 	| { type: "setFlowDefault", content?: undefined }
 	/** Put the machine-wide flow multiplier back to its default. */
+	| { type: "resetFlowDefault", content?: undefined };
+
+/**
+ * What a confirm asks about, with the values its words name. Dates and
+ * sizes arrive as the shell shows them. The restore, discard and forget
+ * questions have their own words: the restore plan, [`discard_changes_text`]
+ * and [`forget_device_text`].
+ */
+export type ConfirmQuestion = 
+	| { type: "eraseAll", content?: undefined }
+	| { type: "resetPreferences", content?: undefined }
+	| { type: "resetMachineSettings", content?: undefined }
+	| { type: "startEmptyHistory", content?: undefined }
+	| { type: "disconnectWhilePouring", content?: undefined }
+	/** A shot, by its profile (or method) and when it was pulled. */
+	| { type: "deleteShot", content: {
+	name: string;
+	pulled?: string;
+	pinned: boolean;
+	onVisualizer: boolean;
+}}
+	| { type: "deleteBag", content: {
+	name: string;
+	onVisualizer: boolean;
+}}
+	/** A roaster with `bags` filed under it, kept or deleted too. */
+	| { type: "deleteRoaster", content: {
+	name: string;
+	bags: number;
+	deleteBags: boolean;
+	onVisualizer: boolean;
+}}
+	/** A custom profile that `bags` prefer: they lose the link. */
+	| { type: "deleteProfile", content: {
+	name: string;
+	bags: number;
+}}
+	| { type: "deleteRecipe", content: string }
+	/** A custom brew method; its `recipes` stay. */
+	| { type: "deleteBrewMethod", content: {
+	name: string;
+	recipes: number;
+}}
+	| { type: "removeGrinder", content: string }
+	/** Delete the shots dated before a day. */
+	| { type: "freeUpSpace", content: {
+	shots: number;
+	before: string;
+	size: string;
+	pinnedKept: number;
+	backUp: boolean;
+}}
+	/** Delete this many raw captures. */
+	| { type: "deleteCaptures", content: number }
+	/**
+	 * Keep `keep` automatic Drive copies. `doomed` is how many today's
+	 * listing puts past that, `None` when Drive couldn't be listed. The next
+	 * backup adds a copy, which can push one more out, so it's "at least".
+	 */
+	| { type: "deleteDriveCopies", content: {
+	keep: number;
+	doomed?: number;
+}}
+	/** Forget a paired remote, on the hub. */
+	| { type: "forgetRelayRemote", content: string }
+	/** Forget the hub, on a remote. */
+	| { type: "forgetRelayHub", content: string }
+	| { type: "resetRelayKey", content?: undefined }
+	| { type: "startMaintenance", content: MaintenanceCycle }
+	| { type: "firmwareUpdate", content?: undefined }
+	| { type: "setMainsVoltage", content: number }
+	| { type: "setMainsFrequency", content: number }
+	| { type: "calibrateSensor", content: CalTarget }
+	| { type: "resetSensorCalibration", content: CalTarget }
+	/** The new machine-wide flow multiplier, as shown ("1.05"). */
+	| { type: "setFlowDefault", content: string }
 	| { type: "resetFlowDefault", content?: undefined };
 
 /** What an add or an edit gives the shell: the container, or the reason. */
@@ -13953,6 +14786,13 @@ export type MaintenanceAction =
 	enabled: boolean;
 }};
 
+/** The maintenance cycles that ask before they start. */
+export enum MaintenanceCycle {
+	Descale = "descale",
+	Clean = "clean",
+	SteamRinse = "steamRinse",
+}
+
 /**
  * Why a held cold-maintenance request ended [`MaintenancePhase::Failed`] —
  * carried by `Event::MaintenanceProgress` so the shells can say what
@@ -14170,8 +15010,8 @@ export enum ModeTap {
 export type MqttCommand = 
 	/**
 	 * Wake the DE1 if it is still asleep when written: only through
-	 * `CremaCore::headless_wake`, never the LAN remote's Wake (the same
-	 * write as Stop), which would end a shot started since the parse.
+	 * `CremaCore::headless_wake`, never Stop's Idle, which would end a
+	 * shot started since the parse.
 	 */
 	| { type: "WakeIfAsleep", content?: undefined }
 	/**
@@ -14181,10 +15021,18 @@ export type MqttCommand =
 	 */
 	| { type: "SleepIfIdle", content?: undefined }
 	/**
-	 * Select this pinned profile, through the LAN remote's request path
-	 * and its gates.
+	 * Select this pinned profile, once `CremaCore::commit_pick` allows it
+	 * (`PickOrigin::Headless`). Also the one already active: Brew may show a
+	 * recipe instead of it.
 	 */
 	| { type: "SelectProfile", content: {
+	id: string;
+}}
+	/**
+	 * Arm this pinned recipe, only through `CremaCore::recipe_arm_headless`,
+	 * whose gate may still refuse. Never a start.
+	 */
+	| { type: "ArmRecipe", content: {
 	id: string;
 }};
 
@@ -14195,14 +15043,14 @@ export type MqttInbound =
 	command: MqttCommand;
 }}
 	/**
-	 * Already so (power ON on an awake DE1, OFF on a sleeping one, the
-	 * active profile): nothing to do and nothing to say.
+	 * Already so (power ON on an awake DE1, OFF on a sleeping one):
+	 * nothing to do and nothing to say.
 	 */
 	| { type: "Unchanged", content?: undefined }
-	/** Refused: publish `publication` and change nothing. */
+	/** Refused: publish `publications` and change nothing. */
 	| { type: "Refused", content: {
 	reason: string;
-	publication: Publication;
+	publications: Publication[];
 }}
 	/** Not run, and nothing to publish: log the reason. A retained command. */
 	| { type: "Ignored", content: {
@@ -14956,7 +15804,8 @@ export enum StopReason {
 	 * what's running (`scale-buttons.md`). Not an auto-stop: no leg fired,
 	 * so it never trains the drip model. A stored shot records it as a
 	 * manual stop (no `stop_reason`, which older builds parse) with
-	 * `stop_by_scale_button`; the shells show it on the live Last shot card.
+	 * `stop_by_scale_button`; the shells show it on the live Last shot card and in
+	 * History.
 	 */
 	ScaleButton = "ScaleButton",
 	/**

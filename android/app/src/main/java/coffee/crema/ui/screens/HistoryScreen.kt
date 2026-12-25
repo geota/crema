@@ -71,6 +71,7 @@ import coffee.crema.history.ShotMeta
 import coffee.crema.history.StoredShot
 import androidx.compose.ui.platform.testTag
 import coffee.crema.history.estimateModelLine
+import coffee.crema.history.scaleStopLine
 import coffee.crema.history.shownEstimateG
 import coffee.crema.history.ShotRow as HistoryRow
 import coffee.crema.history.joined
@@ -835,6 +836,7 @@ fun HistoryScreen(
                             edits = edits,
                             stored = selected,
                             onDoseChange = { d -> vm.editShotDose(selected, d, gen) },
+                            onTdsChange = { t -> vm.editShot(selected.id, gen) { it.copy(tds = t) } },
                             onSaveEdits = { vm.saveShotEdits(selected.id) },
                             onDiscardEdits = { vm.discardShotEdits(selected.id) },
                             modifier = Modifier.weight(1f).fillMaxHeight(),
@@ -1028,8 +1030,10 @@ internal fun ShotRow(
                         .clip(RoundedCornerShape(6.dp))
                         .background(MaterialTheme.colorScheme.surfaceContainerLowest),
                 )
+            } else if (recipe != null) {
+                coffee.crema.ui.brewlog.RowRecipeIcon(recipe, badgeDp = 34)
             } else {
-                RowMethodMark(recipe?.method ?: shot.methodOf)
+                RowMethodMark(shot.methodOf)
             }
         }
         val main: @Composable (Modifier) -> Unit = { place ->
@@ -1099,7 +1103,7 @@ internal fun ShotRow(
             } else {
                 val est = shot.shownEstimateG?.let { convertWeight(it, weightUnit) }
                 if (est != null) {
-                    RowMetric("\u2248${est.value}", est.unit, "Yield est.")
+                    RowMetric(est.value, est.unit, "Yield est.")
                 } else {
                     val rowYield = convertWeight(shot.yieldG, weightUnit)
                     RowMetric(rowYield.value, shot.yieldG?.let { rowYield.unit }, "Yield")
@@ -1287,6 +1291,8 @@ private fun ShotDetail(
     stored: HistoryRow? = null,
     /** A dose step (held until Save). */
     onDoseChange: ((Float) -> Unit)? = null,
+    /** The TDS field as typed (#767). */
+    onTdsChange: ((String) -> Unit)? = null,
     /** Save every pending edit: one write, one bag re-settle, one sync. */
     onSaveEdits: (() -> Unit)? = null,
     /** Drop every pending edit (⋮ Discard changes). */
@@ -1517,8 +1523,7 @@ private fun ShotDetail(
         ) {
         if (confirmDelete) {
             coffee.crema.ui.components.DeleteWithVisualizerDialog(
-                title = "Delete shot?",
-                body = { remote -> deleteBody(shot, remote) },
+                text = { remote -> deleteText(shot, remote) },
                 what = "shot",
                 action = ConfirmAction.DeleteShot,
                 remoteAvailable = remoteDeleteAvailable,
@@ -1659,12 +1664,20 @@ private fun ShotDetail(
             MetricCard("Peak wt", mPeakWt.value, peakWt?.let { mPeakWt.unit }, Modifier.weight(1f))
             val est = shot.shownEstimateG?.let { convertWeight(it, weightUnit) }
             if (est != null) {
-                MetricCard("Yield est.", "\u2248${est.value}", est.unit, Modifier.weight(1f))
+                MetricCard("Yield est.", est.value, est.unit, Modifier.weight(1f))
             } else {
                 MetricCard("Yield", mYield.value, shot.yieldG?.let { mYield.unit }, Modifier.weight(1f))
             }
             MetricCard("Ratio", shotRatio(shot) ?: "—", null, Modifier.weight(1f), isText = true)
             MetricCard("Samples", shot.summary.sampleCount?.let { "$it" } ?: "—", null, Modifier.weight(1f))
+        }
+        shot.scaleStopLine()?.let {
+            Text(
+                it,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag("scale-stop"),
+            )
         }
         // The pour's averages (#299), beside the peaks; nothing without a pour.
         pourAverageLine(pourAverages, pressureUnit, tempUnit)?.let {
@@ -1741,6 +1754,11 @@ private fun ShotDetail(
             },
             dose = if (!isBrew && stored != null && onDoseChange != null) {
                 { coffee.crema.ui.components.ShotDoseStepper(stored, shot, weightUnit, onDoseChange) }
+            } else {
+                null
+            },
+            tds = if (stored != null && onTdsChange != null) {
+                { coffee.crema.ui.components.ShotTdsField(stored, shot, edits?.draftFor(stored.id)?.tds, onTdsChange) }
             } else {
                 null
             },
@@ -1880,9 +1898,9 @@ internal fun shotDeleteName(shot: ShotMeta): String {
     }
 }
 
-/** The Delete shot body (X44): the shot named by its profile (or method), date and time. */
-internal fun deleteBody(shot: ShotMeta, remote: Boolean, nowMs: Long = System.currentTimeMillis()): String =
-    coffee.crema.ui.deleteShotBody(
+/** The Delete shot words (X44): the shot named by its profile (or method), date and time. */
+internal fun deleteText(shot: ShotMeta, remote: Boolean, nowMs: Long = System.currentTimeMillis()): coffee.crema.core.ConfirmText =
+    coffee.crema.ui.deleteShotText(
         name = shotDeleteName(shot),
         whenText = shot.completedAtMs.takeIf { it > 0 }?.let { coffee.crema.ui.shotWhen(it, nowMs) },
         pinned = shot.pinned,

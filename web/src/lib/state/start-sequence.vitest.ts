@@ -313,9 +313,8 @@ describe('the core runs the start (F16b, web)', () => {
 		const action = vi.spyOn(toast, 'action');
 		const h = await harness({ preFlush: false, stopOnWeight: true, requireScale: true });
 		const { ScaleRequiredError } = await import('#lib/state/app.svelte.js');
-		// This cup's yield of 0 falls back to the profile's yield, as the
-		// stop-at-weight does: the check runs (it used to be skipped).
-		await h.app.setCupValue(CupField.Yield, 0);
+		// The profile's own yield is the shot's stop target.
+		expect((await h.core.stopTargetsProjection()).weightConfigured).toBeGreaterThan(0);
 		await expect(h.app.startShot()).rejects.toBeInstanceOf(ScaleRequiredError);
 		expect(h.requested).toEqual([]);
 		expect(action.mock.calls.some(([, label]) => label === 'Connect')).toBe(true);
@@ -323,6 +322,22 @@ describe('the core runs the start (F16b, web)', () => {
 		const { scaleRequiredNotice } = await import('#lib/ble/device-copy.js');
 		expect(action.mock.calls.some(([m]) => m === scaleRequiredNotice(false).message)).toBe(true);
 		expect(h.app.state.current.shotStarting).toBe(false);
+	});
+
+	it('require-scale lets a cup with a yield of 0 start: nothing stops it on weight (#700)', async () => {
+		const action = vi.spyOn(toast, 'action');
+		const h = await harness({ preFlush: false, stopOnWeight: true, requireScale: true });
+		await h.app.setCupValue(CupField.Yield, 0);
+		// Past any upload the change makes, and the download guard after it.
+		await vi.advanceTimersByTimeAsync(1_200);
+		expect((await h.core.stopTargetsProjection()).weightConfigured).toBeNull();
+		const start = h.app.startShot();
+		await settle();
+		expect(h.requested).toEqual([ESPRESSO]);
+		expect(action.mock.calls.some(([m]) => String(m).startsWith('No scale connected'))).toBe(false);
+		await h.report(ESPRESSO, POURING);
+		await start;
+		expect((await h.core.stopTargetsProjection()).weightConfigured, 'during the shot').toBeNull();
 	});
 
 	it('without require-scale the start runs with a non-blocking notice', async () => {

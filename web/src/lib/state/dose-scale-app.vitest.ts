@@ -7,6 +7,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Effect } from 'effect';
+import { flushSync } from 'svelte';
 import type { AppRuntime } from '#lib/effect/runtime.js';
 import { readLastDevices, rememberDevice } from '#lib/ble/launch-reconnect.js';
 import { getCremaUiState, INITIAL_SNAPSHOT } from '#lib/state/ui-state.svelte.js';
@@ -95,6 +96,58 @@ describe('CremaApp dose scale', () => {
 		expect(app.state.current.scaleState).toBe('idle');
 		internals.doseScale.callbacks.onState('disconnected');
 		expect(app.state.current.doseScale).toMatchObject({ state: 'disconnected', remembered: true });
+	});
+
+	it("the core learns Brew's recipe, for how much the dose scale takes (#1216)", async () => {
+		const { getRecipeStore } = await import('#lib/brew/recipes.svelte.js');
+		const { getBrewSelectionStore } = await import('#lib/brew/selection.svelte.js');
+		const picked: (string | null)[] = [];
+		await makeApp({
+			setPickedRecipe: async (doc: string | null) => {
+				picked.push(doc);
+				return { events: [], commands: [] };
+			}
+		});
+		const selection = getBrewSelectionStore();
+		selection.clearRecipe();
+		flushSync();
+		expect(picked).toEqual([null]);
+		const recipe = getRecipeStore().builtins[0];
+		selection.pickRecipe(recipe.id);
+		flushSync();
+		expect(JSON.parse(picked[1]!)).toMatchObject({ id: recipe.id, brew: { doseG: recipe.doseG } });
+		// One whose document can't be read says nothing: its beans stay.
+		vi.spyOn(getRecipeStore(), 'docJson').mockReturnValue(null);
+		selection.pickRecipe(getRecipeStore().builtins[1].id);
+		flushSync();
+		expect(picked).toHaveLength(2);
+		selection.clearRecipe();
+		flushSync();
+		expect(picked.slice(2)).toEqual([null]);
+	});
+
+	it("a core that reset after an internal error gets Brew's recipe again (#1216)", async () => {
+		const { getRecipeStore } = await import('#lib/brew/recipes.svelte.js');
+		const { getBrewSelectionStore } = await import('#lib/brew/selection.svelte.js');
+		const picked: (string | null)[] = [];
+		let resets = 0;
+		const { internals } = await makeApp({
+			panicRecoveries: () => resets,
+			setPickedRecipe: async (doc: string | null) => {
+				picked.push(doc);
+				return { events: [], commands: [] };
+			}
+		});
+		const recipe = getRecipeStore().builtins[0];
+		getBrewSelectionStore().pickRecipe(recipe.id);
+		flushSync();
+		const before = picked.length;
+		resets = 1;
+		internals.applyCoreOutput({ events: [], commands: [] });
+		expect(picked).toHaveLength(before + 1);
+		expect(JSON.parse(picked.at(-1)!)).toMatchObject({ id: recipe.id });
+		getBrewSelectionStore().clearRecipe();
+		flushSync();
 	});
 
 	it('dose readings and the follow fold into the dose scale view', async () => {

@@ -74,6 +74,21 @@ fn crema_err<E: std::fmt::Display>(e: E) -> CremaError {
     CremaError::Failed(e.to_string())
 }
 
+/// How a remote's container pick ended (#677).
+#[derive(uniffi::Enum)]
+pub enum RelayedPick {
+    /// Picked: a JSON [`CoreOutput`].
+    Picked {
+        /// The output to apply.
+        output: String,
+    },
+    /// Nothing changed.
+    Refused {
+        /// Why, for the remote's user.
+        reason: String,
+    },
+}
+
 /// Which BLE characteristic an incoming notification came from — mirrors
 /// [`de1_app::Source`] across the FFI boundary.
 #[derive(uniffi::Enum)]
@@ -520,6 +535,20 @@ pub fn recipe_entry_unowned_json(entry_json: String) -> Result<String, CremaErro
 #[uniffi::export]
 pub fn recipe_group_evidence_required() -> String {
     de1_app::GROUP_EVIDENCE_REQUIRED.to_owned()
+}
+
+/// The one line for `n` recipe changes waiting to be saved (X66): "N
+/// waiting to be saved", or none at 0. From the core, so both shells say it
+/// alike.
+#[uniffi::export]
+pub fn recipe_waiting_line(n: u32) -> Option<String> {
+    de1_app::recipe_waiting_line(n)
+}
+
+/// A change refused because what just finished is still being saved.
+#[uniffi::export]
+pub fn recipe_still_saving() -> String {
+    de1_app::STILL_SAVING.to_owned()
 }
 
 /// Mint a fresh stored-shot id — a UUID v7 carrying the `shot:` prefix, the
@@ -1397,6 +1426,17 @@ pub fn edit_shot_dose_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::edit_shot_dose_json(&input_json).map_err(crema_err)
 }
 
+/// A shot's TDS and extraction as its draft leaves them (#767): a
+/// `ShotExtractionInput` JSON in, a `ShotExtraction` JSON out. See
+/// [`de1_domain::shot_extraction`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn shot_extraction_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::shot_extraction_json(&input_json).map_err(crema_err)
+}
+
 /// Shot detail's dose line with its source (#666, X43): `{ dose,
 /// doseSource, doseWeighed, weightUnit }` in, `{ line }` out ("18.4 g ·
 /// typed (weighed 18.1 g)", or null with no dose). See
@@ -1617,6 +1657,42 @@ pub fn time_to_ready_copy_json(input_json: String) -> Result<String, CremaError>
     de1_domain::time_to_ready_copy_json(&input_json).map_err(crema_err)
 }
 
+/// The usual warm-up of machine `serial` from `head_c` to `target_c`,
+/// seconds. See [`de1_domain::typical_warmup_s`].
+#[uniffi::export]
+pub fn typical_warmup_s(
+    model_json: String,
+    serial: u32,
+    head_c: f32,
+    target_c: f32,
+) -> Option<u32> {
+    de1_domain::typical_warmup_s(&model_json, serial, head_c, target_c)
+}
+
+/// The home-screen widget's snapshot to store (#824), or `null` when
+/// nothing worth storing changed. See [`de1_domain::widget_record_json`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn widget_record_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::widget_record_json(&input_json).map_err(crema_err)
+}
+
+/// What the home-screen widget shows at `now_ms` (#824), as a JSON
+/// `WidgetView`. See [`de1_domain::widget_view_json`].
+///
+/// # Errors
+/// On malformed `clock_json`; a bad snapshot reads as Not connected.
+#[uniffi::export]
+pub fn widget_view_json(
+    snapshot_json: Option<String>,
+    clock_json: String,
+    now_ms: i64,
+) -> Result<String, CremaError> {
+    de1_domain::widget_view_json(snapshot_json.as_deref(), &clock_json, now_ms).map_err(crema_err)
+}
+
 /// Machine overlay lines for both savers (#829), from `SaverSnapshot` and
 /// optional `TimeToReadyView`, encoded as JSON.
 /// # Errors
@@ -1632,6 +1708,173 @@ pub fn saver_status_lines_json(input_json: String) -> Result<String, CremaError>
 #[uniffi::export]
 pub fn saver_bean_line_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::saver_bean_line_json(&input_json).map_err(crema_err)
+}
+
+/// The Open-Meteo search for a typed place (#830): a name in, a URL or `null`
+/// out.
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn saver_place_search_url_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::saver_place_search_url_json(&input_json).map_err(crema_err)
+}
+
+/// The Open-Meteo forecast request for a `SaverPlace` (#830): a URL or `null`.
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn saver_weather_url_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::saver_weather_url_json(&input_json).map_err(crema_err)
+}
+
+/// The places in a search's reply (#830): its text in, `SaverPlace`s out, or
+/// `null` when it can't be read.
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn saver_places_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::saver_places_json(&input_json).map_err(crema_err)
+}
+
+/// The reading in a forecast's reply (#830): `{ reply, place, atUnixMs }` in, a
+/// `SaverWeather` or `null` out.
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn saver_weather_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::saver_weather_json(&input_json).map_err(crema_err)
+}
+
+/// Milliseconds until the weather is fetched again (#830):
+/// `{ weather, place, nowUnixMs }` in.
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn saver_weather_due_ms_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::saver_weather_due_ms_json(&input_json).map_err(crema_err)
+}
+
+/// The screensaver's weather row (#830):
+/// `{ weather, place, fahrenheit, readAt, nowUnixMs }` in, a `SaverWeatherLine`
+/// or `null` out.
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn saver_weather_line_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::saver_weather_line_json(&input_json).map_err(crema_err)
+}
+
+/// The largest weather or place-search reply a shell reads, in bytes (#830).
+#[uniffi::export]
+#[must_use]
+pub fn saver_weather_reply_max() -> u64 {
+    de1_domain::SAVER_WEATHER_REPLY_MAX as u64
+}
+
+/// A pasted feed link as the https address to read (#830): a `SaverFeedLink`.
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn saver_feed_link_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::saver_feed_link_json(&input_json).map_err(crema_err)
+}
+
+/// Reads an RSS, Atom or JSON Feed reply (#830): `{ reply, host }` in, a
+/// `SaverFeedContent` out.
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn saver_feed_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::saver_feed_json(&input_json).map_err(crema_err)
+}
+
+/// Today's Wikipedia "In the news" page (#830): the time in ms in, a URL out.
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn saver_wikipedia_url_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::saver_wikipedia_url_json(&input_json).map_err(crema_err)
+}
+
+/// Reads Wikipedia's reply (#830): its text in, a `SaverFeedContent` out.
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn saver_wikipedia_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::saver_wikipedia_json(&input_json).map_err(crema_err)
+}
+
+/// The headlines on the saver now (#830):
+/// `{ readings, nowUnixMs, rotation, count }` in, `SaverHeadline`s out.
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn saver_headlines_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::saver_headlines_json(&input_json).map_err(crema_err)
+}
+
+/// Milliseconds until a feed is read again (#830):
+/// `{ readAtUnixMs, nowUnixMs }` in.
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn saver_feed_due_ms_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::saver_feed_due_ms_json(&input_json).map_err(crema_err)
+}
+
+/// The line under a feed's name in Settings (#830):
+/// `{ items, readAt, problem, nowUnixMs }` in.
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn saver_feed_row_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::saver_feed_row_json(&input_json).map_err(crema_err)
+}
+
+/// "20 items, newest 2 h ago" (#1379): `{ items, nowUnixMs }` in.
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn saver_feed_count_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::saver_feed_count_json(&input_json).map_err(crema_err)
+}
+
+/// The headlines read last, for Settings (#1379): `{ readings, nowUnixMs }`
+/// in, `SaverRecentHeadline`s out.
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn saver_recent_headlines_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::saver_recent_headlines_json(&input_json).map_err(crema_err)
+}
+
+/// Why a feed wasn't added (#830): a `SaverFeedProblem` in, the line out.
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn saver_feed_refusal_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::saver_feed_refusal_json(&input_json).map_err(crema_err)
+}
+
+/// The largest feed reply a shell reads, in bytes after decompression (#830).
+#[uniffi::export]
+#[must_use]
+pub fn saver_feed_reply_max() -> u64 {
+    de1_domain::SAVER_FEED_REPLY_MAX as u64
+}
+
+/// The feeds a person can add to the screensaver (#830).
+#[uniffi::export]
+#[must_use]
+pub fn saver_feeds_max() -> u32 {
+    u32::try_from(de1_domain::SAVER_FEEDS_MAX).unwrap_or(u32::MAX)
+}
+
+/// What Wikipedia's reading is filed under, beside the feeds' own keys (#830).
+#[uniffi::export]
+#[must_use]
+pub fn saver_wikipedia_key() -> String {
+    de1_domain::SAVER_WIKIPEDIA_KEY.to_owned()
 }
 
 /// The newest photos a screensaver slideshow keeps from a folder (SS2, #841).
@@ -1734,6 +1977,7 @@ impl SaverPresence {
         next: String,
         now_ms: u64,
         flash_holds: bool,
+        run_holds: bool,
         saver_showing: bool,
     ) -> String {
         let Some(next) = machine_state_named(Some(next)) else {
@@ -1744,6 +1988,7 @@ impl SaverPresence {
             next,
             now_ms,
             flash_holds,
+            run_holds,
             saver_showing,
         );
         serde_json::to_value(change)
@@ -1771,6 +2016,13 @@ pub fn bag_prompt_shows_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::bag_prompt_shows_json(&input_json).map_err(crema_err)
 }
 
+/// The longest a shot keeps the dose scale, grinder and milk thermometer from
+/// connecting, ms (#884).
+#[uniffi::export]
+pub fn accessory_shot_hold_max_ms() -> u32 {
+    de1_domain::accessory_links::SHOT_HOLD_MAX_MS
+}
+
 /// How long a new empty-bag prompt ignores taps, ms (#620).
 #[uniffi::export]
 pub fn bag_prompt_arm_ms() -> u32 {
@@ -1786,6 +2038,17 @@ pub fn bag_prompt_arm_ms() -> u32 {
 #[uniffi::export]
 pub fn mode_tap_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::mode_tap_json(&input_json).map_err(crema_err)
+}
+
+/// What a tap on Brew's Coffee button does (#1299): a `CoffeeTapInput` JSON
+/// in, a `CoffeeTap` JSON out. A sleeping DE1 is only woken. See
+/// [`de1_domain::coffee_tap`].
+///
+/// # Errors
+/// On malformed input, or one missing a field.
+#[uniffi::export]
+pub fn coffee_tap_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::coffee_tap_json(&input_json).map_err(crema_err)
 }
 
 /// The profile library as a view model (#623): `{ profiles: ProfileRow[],
@@ -2847,6 +3110,26 @@ pub fn close_containers_json(input_json: String) -> Result<String, CremaError> {
 #[uniffi::export]
 pub fn vessel_readout_json(input_json: String) -> Result<String, CremaError> {
     de1_app::vessel_readout::vessel_readout_json(&input_json).map_err(crema_err)
+}
+
+/// What a hub sends its remotes of the vessel on a scale, or null (#677). See
+/// `de1_app::relayed_vessel`.
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn relayed_vessel_json(input_json: String) -> Result<String, CremaError> {
+    de1_app::relayed_vessel::relayed_vessel_json(&input_json).map_err(crema_err)
+}
+
+/// The hub's vessel as a remote draws it, or null (#677). See
+/// `de1_app::relayed_vessel`.
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn relayed_vessel_readout_json(input_json: String) -> Result<String, CremaError> {
+    de1_app::relayed_vessel::relayed_vessel_readout_json(&input_json).map_err(crema_err)
 }
 
 /// The picker's or the Containers list's rows (#670). See
@@ -5440,6 +5723,25 @@ impl CremaBridge {
     pub fn recipe_run_view_json(&self) -> Result<String, CremaError> {
         self.core().recipe_run_view_json().map_err(crema_err)
     }
+    /// The recipe picked on Brew, a `RecipeDoc` JSON, or `None` for a profile
+    /// (#1216): its hand brew sets how much the dose scale takes. Call it when
+    /// the pick or the recipe changes, and once both are known at start. A
+    /// JSON [`CoreOutput`].
+    pub fn set_picked_recipe(
+        &self,
+        doc_json: Option<String>,
+        now_ms: u64,
+    ) -> Result<String, CremaError> {
+        let out = self
+            .core()
+            .set_picked_recipe_json(doc_json.as_deref(), now_ms)
+            .map_err(crema_err)?;
+        Ok(self.emit(out))
+    }
+    /// What the run says to Home Assistant: a `RecipeStatus` JSON.
+    pub fn recipe_status_json(&self) -> Result<String, CremaError> {
+        self.core().recipe_status_json().map_err(crema_err)
+    }
     /// The recipe picked on Brew before Start arms it, with this cup's dose:
     /// `{ doc, units? }` JSON in, a `RecipeRunView` JSON out.
     pub fn recipe_ready_view_json(&self, request: String) -> Result<String, CremaError> {
@@ -5451,6 +5753,20 @@ impl CremaBridge {
     /// `PickVerdict` JSON out, from the core's own lock and run.
     pub fn pick_json(&self, request: String) -> Result<String, CremaError> {
         self.core().pick_json(&request).map_err(crema_err)
+    }
+    /// What selecting a bag changes, with the run this core holds (#1307): a
+    /// `BagSelectInput` JSON in, a `BagSelection` JSON out.
+    pub fn resolve_bag_selection_json(&self, input: String) -> Result<String, CremaError> {
+        self.core()
+            .resolve_bag_selection_json(&input)
+            .map_err(crema_err)
+    }
+    /// Make a pick (X69): `{ request: PickRequest, at }` JSON in; the gate's
+    /// answer and what to send out, `{ verdict, output }`. An allowed pick
+    /// has ended the run it leaves; the shell makes the selection next.
+    /// `{"refused": message}` when the run's End was refused: nothing changed.
+    pub fn commit_pick_json(&self, request: String) -> Result<String, CremaError> {
+        self.recipe_output(self.local_recipe(|c| c.commit_pick_json(&request)))
     }
     /// The config snapshot's recipe fields for the remotes (§7.1):
     /// `{ records }` in, a `RecipeRelayFields` JSON out.
@@ -5540,6 +5856,40 @@ impl CremaBridge {
     pub fn recipe_retire_route(&self) -> Result<u32, CremaError> {
         self.local_recipe(|c| Ok(c.recipe_retire_route()))
     }
+    /// Open the write-behind route (X66), `{authority, checkpoint, at}`,
+    /// once the inbox is fully written: from here taps take no history facts
+    /// and every change is queued as a numbered entry.
+    pub fn recipe_open_route_json(&self, request: String) -> Result<(), CremaError> {
+        self.local_recipe(|c| c.recipe_open_route_json(&request))
+    }
+    /// What to tell the person when the store has set a recipe's change aside
+    /// for good (#1323), or none. `request`: `{commit, plain}`.
+    pub fn recipe_refused_line(&self, request: String) -> Result<Option<String>, CremaError> {
+        self.local_recipe(|c| c.recipe_refused_line(&request))
+    }
+    /// Reopen the write-behind route after a verdict (X66 item 6), in one
+    /// step and only while nothing waits in the core; false while something
+    /// does.
+    pub fn recipe_reopen_route_json(&self, request: String) -> Result<bool, CremaError> {
+        self.local_recipe(|c| c.recipe_reopen_route_json(&request))
+    }
+    /// Recipe changes queued in the core, not yet taken into the inbox.
+    pub fn recipe_waiting(&self) -> u32 {
+        if self.read_only.load(Ordering::Relaxed) {
+            0
+        } else {
+            self.core().recipe_waiting()
+        }
+    }
+    /// After each consumer round: whether saves keep failing, and how many
+    /// changes wait (the core's and the inbox's). While failing, no recipe
+    /// arms and no recipe Start goes to the machine.
+    pub fn recipe_set_saves_failing(&self, failing: bool, waiting: u32) -> Result<(), CremaError> {
+        self.local_recipe(|c| {
+            c.recipe_set_saves_failing(failing, waiting);
+            Ok(())
+        })
+    }
     pub fn recipe_set_local_capture(&self, enabled: bool) -> Result<(), CremaError> {
         self.local_recipe(|c| {
             c.recipe_set_local_capture(enabled);
@@ -5584,22 +5934,25 @@ impl CremaBridge {
     pub fn recipe_action_outcome_json(&self, request: String) -> Result<String, CremaError> {
         self.recipe_output(self.local_recipe(|c| c.recipe_action_outcome_json(&request)))
     }
-    /// Start on a machine step from this app's UI with no history facts
-    /// (X62, `{at, action}`): the same answer as
-    /// [`Self::recipe_action_outcome_json`]'s, without the history cut.
-    pub fn recipe_start_machine_outcome_json(&self, request: String) -> Result<String, CremaError> {
-        self.recipe_output(self.local_recipe(|c| c.recipe_start_machine_outcome_json(&request)))
+    /// Set a Steam step's grams or seconds for this cup, `{facts?, at, runId,
+    /// stepId, set: {"milkG": 150} | {"steamS": 25} | null}` (#1207); the
+    /// answer is [`Self::recipe_action_outcome_json`]'s.
+    pub fn recipe_set_steam_step_json(&self, request: String) -> Result<String, CremaError> {
+        self.recipe_output(self.local_recipe(|c| c.recipe_set_steam_step_json(&request)))
     }
-    /// A remote's Start on a machine step with no history facts (X62,
-    /// `{at, method, args}`): the same answer as
-    /// [`Self::hub_apply_relay_command_json`]'s for that frame.
-    pub fn hub_relay_start_machine_outcome_json(
-        &self,
-        request: String,
-    ) -> Result<String, CremaError> {
-        self.recipe_output(self.local_recipe(|c| c.hub_relay_start_machine_outcome_json(&request)))
+    /// The armed recipe with this cup's values in it (#1390), `{recipe}` as
+    /// stored: a `QuickSaveRecipe` or `null`, the Save plan's `recipe`.
+    pub fn recipe_quick_save_json(&self, request: String) -> Result<String, CremaError> {
+        self.local_recipe(|c| c.recipe_quick_save_json(&request))
     }
-    /// Arm from MQTT, Home Assistant or the widget: arm-only (§3.8).
+    /// That recipe is stored, or with `undo` the one before it is again:
+    /// `{facts?, at, recipe, validation, shotProfiles, cup, undo?}`; the
+    /// answer is [`Self::recipe_action_outcome_json`]'s.
+    pub fn recipe_saved_json(&self, request: String) -> Result<String, CremaError> {
+        self.recipe_output(self.local_recipe(|c| c.recipe_saved_json(&request)))
+    }
+    /// Arm from MQTT, Home Assistant or the widget: arm-only (§3.8). An
+    /// expected refusal is an ordinary result, `{"refused": message}`.
     pub fn recipe_arm_headless_json(&self, request: String) -> Result<String, CremaError> {
         self.local_recipe(|c| c.recipe_arm_headless_json(&request))
     }
@@ -5910,6 +6263,28 @@ impl CremaBridge {
     ) -> Result<String, CremaError> {
         let role = scale_role(&role)?;
         Ok(self.emit(self.core().pick_container(role, container_id.as_deref())))
+    }
+
+    /// A remote's pick on this hub (#677), or why not. `scale_up`: that
+    /// scale's link is up now. See
+    /// [`de1_app::CremaCore::hub_pick_container`].
+    pub fn hub_pick_container(
+        &self,
+        role: relay_command::RelayScaleRole,
+        container_id: Option<String>,
+        scale_up: bool,
+    ) -> RelayedPick {
+        let picked = self
+            .core()
+            .hub_pick_container(role.into(), container_id.as_deref(), scale_up);
+        match picked {
+            Ok(out) => RelayedPick::Picked {
+                output: self.emit(out),
+            },
+            Err(reason) => RelayedPick::Refused {
+                reason: reason.to_owned(),
+            },
+        }
     }
 
     /// The container active on `role`'s scale (`"cup"` / `"dose"`), or
@@ -6751,6 +7126,18 @@ impl CremaBridge {
         }
     }
 
+    /// A user's Wake, from any button, screen or paired remote: written only
+    /// to a DE1 still asleep at the write, never a Stop. See
+    /// `CremaCore::request_wake`.
+    pub fn request_wake(&self) -> HeadlessResult {
+        let answer = self.core().request_wake();
+        HeadlessResult {
+            outcome: answer.outcome.into(),
+            intent: answer.intent,
+            output: self.emit(answer.out),
+        }
+    }
+
     /// The schedule's alarm hands its `ticket` to the core at local
     /// `local_ms`, UTC `utc_ms` and core clock `now_ms`: the schedule's own
     /// power intent, if the ticket still holds and something is due. See
@@ -6801,8 +7188,14 @@ impl CremaBridge {
 
     /// The DE1 this link is to (its Bluetooth address). See
     /// `CremaCore::set_de1_link_id`.
-    pub fn set_de1_link_id(&self, id: String) {
-        self.core().set_de1_link_id(&id);
+    pub fn set_de1_link_id(&self, id: String) -> bool {
+        self.core().set_de1_link_id(&id)
+    }
+
+    /// The DE1 this device is paired with (empty: none). See
+    /// `CremaCore::set_remembered_de1`.
+    pub fn set_remembered_de1(&self, id: String) -> bool {
+        self.core().set_remembered_de1(&id)
     }
 
     /// Admit every power write at transport entry. See
@@ -6812,10 +7205,14 @@ impl CremaBridge {
     }
 
     /// The final admission of a power write at transport entry. See
-    /// `CremaCore::accept_power`.
-    pub fn accept_power(&self, token: String, now_ms: u64) -> bool {
-        self.core()
-            .accept_power(&token, std::time::Duration::from_millis(now_ms))
+    /// `latest_state`: the state byte the link last reported, which can be
+    /// ahead of the core's. `CremaCore::accept_power_at`.
+    pub fn accept_power(&self, token: String, now_ms: u64, latest_state: Option<u8>) -> bool {
+        self.core().accept_power_at(
+            &token,
+            std::time::Duration::from_millis(now_ms),
+            latest_state,
+        )
     }
 
     /// What became of power intent `intent`. See `CremaCore::power_status`.
@@ -7822,6 +8219,16 @@ pub fn mqtt_settings_check_json(settings_json: String) -> Result<String, CremaEr
     de1_mqtt::mqtt_settings_check_json(&settings_json).map_err(CremaError::from)
 }
 
+/// An `MqttBrokerChange` in; an `MqttBrokerCarry` out: what another broker keeps.
+///
+/// # Errors
+///
+/// Returns a [`CremaError`] on malformed input.
+#[uniffi::export]
+pub fn mqtt_broker_carry_json(request_json: String) -> Result<String, CremaError> {
+    de1_mqtt::mqtt_broker_carry_json(&request_json).map_err(CremaError::from)
+}
+
 /// An `MqttMachineIdRequest` in; the machine id as a JSON string, or `null`.
 ///
 /// # Errors
@@ -7923,6 +8330,42 @@ pub fn mqtt_command_refused_json(request_json: String) -> Result<String, CremaEr
 #[uniffi::export]
 pub fn format_broker_password(bytes: Vec<u8>) -> Result<String, CremaError> {
     de1_mqtt::format_broker_password(&bytes).map_err(CremaError::from)
+}
+
+/// The limits, timings and refusals both shells' MQTT links keep to (an
+/// `MqttLinkConstants` JSON). See [`de1_mqtt::mqtt_link_constants`].
+#[uniffi::export]
+#[must_use]
+pub fn mqtt_link_constants_json() -> String {
+    de1_mqtt::mqtt_link_constants_json()
+}
+
+/// Seconds before the next MQTT connect after `attempt` failed tries in a
+/// row. See [`de1_mqtt::mqtt_retry_delay_s`].
+#[uniffi::export]
+#[must_use]
+pub fn mqtt_retry_delay_s(attempt: u32) -> u32 {
+    de1_mqtt::mqtt_retry_delay_s(attempt)
+}
+
+/// The client id every Crema connects to the broker with for this DE1. See
+/// [`de1_mqtt::mqtt_client_id`].
+///
+/// # Errors
+///
+/// When the machine id isn't valid.
+#[uniffi::export]
+pub fn mqtt_client_id(machine_id: String) -> Result<String, CremaError> {
+    de1_mqtt::mqtt_client_id(&machine_id).map_err(CremaError::from)
+}
+
+/// Seconds before the next MQTT connect after a session dropped, or `None` to
+/// wait for the DE1: another Crema publishes it. See
+/// [`de1_mqtt::mqtt_after_drop`].
+#[uniffi::export]
+#[must_use]
+pub fn mqtt_after_drop(reason: Option<u8>, has_de1: bool, attempt: u32) -> Option<u32> {
+    de1_mqtt::mqtt_after_drop(reason, has_de1, attempt)
 }
 
 #[cfg(test)]
@@ -8839,16 +9282,16 @@ mod tests {
         let s = |name: &str| Some(name.to_owned());
         let p = SaverPresence::new();
         assert_eq!(
-            p.machine_state(None, "Sleep".into(), 1, false, false),
+            p.machine_state(None, "Sleep".into(), 1, false, false, false),
             "keep"
         );
         assert_eq!(
-            p.machine_state(s("Sleep"), "Idle".into(), 2, false, false),
+            p.machine_state(s("Sleep"), "Idle".into(), 2, false, false, false),
             "keep"
         );
         p.idle_sleep_sent(10);
         assert_eq!(
-            p.machine_state(s("Idle"), "Sleep".into(), 20, false, false),
+            p.machine_state(s("Idle"), "Sleep".into(), 20, false, false, false),
             "raise"
         );
         assert!(p.sleep_is_idle_timers());
@@ -8856,21 +9299,21 @@ mod tests {
         assert!(!p.tap_wakes(true, true, s("GoingToSleep")));
         assert!(!p.tap_wakes(true, true, s("Nonsense")));
         assert_eq!(
-            p.machine_state(s("Sleep"), "Idle".into(), 30, false, true),
+            p.machine_state(s("Sleep"), "Idle".into(), 30, false, false, true),
             "dismiss"
         );
         assert_eq!(
-            p.machine_state(s("Idle"), "Nonsense".into(), 40, false, false),
+            p.machine_state(s("Idle"), "Nonsense".into(), 40, false, false, false),
             "keep"
         );
         p.app_sleep_requested(50);
         assert_eq!(
-            p.machine_state(s("Idle"), "GoingToSleep".into(), 60, false, false),
+            p.machine_state(s("Idle"), "GoingToSleep".into(), 60, false, false, false),
             "keep"
         );
         p.schedule_woke(70);
         assert_eq!(
-            p.machine_state(s("Sleep"), "Idle".into(), 80, false, true),
+            p.machine_state(s("Sleep"), "Idle".into(), 80, false, false, true),
             "keep"
         );
         assert_eq!(saver_photo_cap(), 500);
@@ -8911,4 +9354,14 @@ pub fn step_holds_screen_json(input_json: String) -> Result<String, CremaError> 
 #[uniffi::export]
 pub fn confirm_gate_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::confirm_gate_json(&input_json).map_err(crema_err)
+}
+
+/// The words of a confirm (#602, X44): a `ConfirmQuestion` in, its
+/// `ConfirmText` out.
+///
+/// # Errors
+/// A malformed `input_json`.
+#[uniffi::export]
+pub fn confirm_text_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::confirm_text_json(&input_json).map_err(crema_err)
 }

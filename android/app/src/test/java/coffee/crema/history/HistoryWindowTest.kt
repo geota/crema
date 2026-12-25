@@ -334,6 +334,14 @@ class HistoryWindowTest {
         assertNull(window(reads, filters(text = "nothing matches")).indexOf("d1500"), "a query that doesn't list it")
     }
 
+    @Test fun `a place past the end of a shorter list loads its last rows`() = runBlocking<Unit> {
+        val (_, reads) = indexed(List(60) { i -> shot("s${i.toString().padStart(2, '0')}", 100_000L - i) })
+        // Told where it was before its count is in, as when the list is read again.
+        val w = withContext(main) { IndexWindow(filters().query(), reads, scope, pageSize = 10, settleMs = 0).also { it.visible(500, 510) } }
+        until("drawn") { w.drawable }
+        assertEquals("s59", withContext(main) { w.rowAt(59)?.id })
+    }
+
     // ── Stats ────────────────────────────────────────────────────────────────
 
     @Test fun `the stat strip is worked out on Dispatchers Default, on both paths, and they agree`() = runBlocking<Unit> {

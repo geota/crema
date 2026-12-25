@@ -1,0 +1,283 @@
+{
+  "fn": "saver_headlines",
+  "cases": [
+    {
+      "name": "Feeds take turns",
+      "input": {
+        "readings": [
+          {
+            "key": "a",
+            "source": "Coffee notes",
+            "atUnixMs": 1000,
+            "items": [
+              {
+                "title": "a1",
+                "link": null,
+                "atUnixMs": null
+              },
+              {
+                "title": "a2",
+                "link": null,
+                "atUnixMs": null
+              },
+              {
+                "title": "a3",
+                "link": null,
+                "atUnixMs": null
+              }
+            ]
+          },
+          {
+            "key": "b",
+            "source": "Wikipedia · In the news",
+            "atUnixMs": 1000,
+            "items": [
+              {
+                "title": "b1",
+                "link": null,
+                "atUnixMs": null
+              }
+            ]
+          }
+        ],
+        "nowUnixMs": 1000,
+        "rotation": 0,
+        "count": 3
+      },
+      "expected": [
+        {
+          "text": "a1",
+          "source": "Coffee notes"
+        },
+        {
+          "text": "b1",
+          "source": "Wikipedia · In the news"
+        },
+        {
+          "text": "a2",
+          "source": "Coffee notes"
+        }
+      ]
+    },
+    {
+      "name": "The last page fills from the first",
+      "input": {
+        "readings": [
+          {
+            "key": "a",
+            "source": "Coffee notes",
+            "atUnixMs": 1000,
+            "items": [
+              {
+                "title": "a1",
+                "link": null,
+                "atUnixMs": null
+              },
+              {
+                "title": "a2",
+                "link": null,
+                "atUnixMs": null
+              },
+              {
+                "title": "a3",
+                "link": null,
+                "atUnixMs": null
+              }
+            ]
+          },
+          {
+            "key": "b",
+            "source": "Wikipedia · In the news",
+            "atUnixMs": 1000,
+            "items": [
+              {
+                "title": "b1",
+                "link": null,
+                "atUnixMs": null
+              }
+            ]
+          }
+        ],
+        "nowUnixMs": 1000,
+        "rotation": 1,
+        "count": 3
+      },
+      "expected": [
+        {
+          "text": "a3",
+          "source": "Coffee notes"
+        },
+        {
+          "text": "a1",
+          "source": "Coffee notes"
+        },
+        {
+          "text": "b1",
+          "source": "Wikipedia · In the news"
+        }
+      ]
+    },
+    {
+      "name": "One at a time",
+      "input": {
+        "readings": [
+          {
+            "key": "a",
+            "source": "Coffee notes",
+            "atUnixMs": 1000,
+            "items": [
+              {
+                "title": "a1",
+                "link": null,
+                "atUnixMs": null
+              },
+              {
+                "title": "a2",
+                "link": null,
+                "atUnixMs": null
+              },
+              {
+                "title": "a3",
+                "link": null,
+                "atUnixMs": null
+              }
+            ]
+          },
+          {
+            "key": "b",
+            "source": "Wikipedia · In the news",
+            "atUnixMs": 1000,
+            "items": [
+              {
+                "title": "b1",
+                "link": null,
+                "atUnixMs": null
+              }
+            ]
+          }
+        ],
+        "nowUnixMs": 1000,
+        "rotation": 5,
+        "count": 1
+      },
+      "expected": [
+        {
+          "text": "b1",
+          "source": "Wikipedia · In the news"
+        }
+      ]
+    },
+    {
+      "name": "At 3 h they stay",
+      "input": {
+        "readings": [
+          {
+            "key": "b",
+            "source": "Wikipedia · In the news",
+            "atUnixMs": 1000,
+            "items": [
+              {
+                "title": "b1",
+                "link": null,
+                "atUnixMs": null
+              }
+            ]
+          }
+        ],
+        "nowUnixMs": 10801000,
+        "rotation": 0,
+        "count": 1
+      },
+      "expected": [
+        {
+          "text": "b1",
+          "source": "Wikipedia · In the news"
+        }
+      ]
+    },
+    {
+      "name": "Past 3 h they hide",
+      "input": {
+        "readings": [
+          {
+            "key": "b",
+            "source": "Wikipedia · In the news",
+            "atUnixMs": 1000,
+            "items": [
+              {
+                "title": "b1",
+                "link": null,
+                "atUnixMs": null
+              }
+            ]
+          }
+        ],
+        "nowUnixMs": 10801001,
+        "rotation": 0,
+        "count": 1
+      },
+      "expected": []
+    },
+    {
+      "name": "From the future they hide",
+      "input": {
+        "readings": [
+          {
+            "key": "b",
+            "source": "Wikipedia · In the news",
+            "atUnixMs": 1000,
+            "items": [
+              {
+                "title": "b1",
+                "link": null,
+                "atUnixMs": null
+              }
+            ]
+          }
+        ],
+        "nowUnixMs": 999,
+        "rotation": 0,
+        "count": 1
+      },
+      "expected": []
+    },
+    {
+      "name": "Never the same one twice",
+      "input": {
+        "readings": [
+          {
+            "key": "b",
+            "source": "Wikipedia · In the news",
+            "atUnixMs": 1000,
+            "items": [
+              {
+                "title": "b1",
+                "link": null,
+                "atUnixMs": null
+              }
+            ]
+          }
+        ],
+        "nowUnixMs": 1000,
+        "rotation": 0,
+        "count": 3
+      },
+      "expected": [
+        {
+          "text": "b1",
+          "source": "Wikipedia · In the news"
+        }
+      ]
+    },
+    {
+      "name": "Nothing read",
+      "input": {
+        "readings": [],
+        "nowUnixMs": 1000,
+        "rotation": 0,
+        "count": 1
+      },
+      "expected": []
+    }
+  ]
+}

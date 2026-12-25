@@ -12,15 +12,20 @@
  * Assistant sees Crema online and the DE1 disconnected.
  *
  * The id is this tab's own: from the DE1 this tab's Bluetooth link is
- * connected to, never from storage other tabs share. Settings changed in
- * any tab apply here at once, and while they are being applied (a
- * remembered password unwrapping) every command is refused.
+ * connected to, never from what's stored. Changed settings apply at once,
+ * and while they are being applied (a remembered password unwrapping) every
+ * command is refused.
  */
 import { MmrRegister, type MqttCompletedShot, type MqttLastShot, type MqttMachine } from '#lib/core/crema-core.js';
 import { mqttMachineId } from '#lib/wasm/de1_wasm.js';
 import type { CremaApp } from '#lib/state/index.js';
 import { waterTankMl, waterTankPercent } from '#lib/state/ui-state.svelte.js';
 import { getBeanStore } from '#lib/bean/store.svelte.js';
+import { pickProfileForHub } from '#lib/brew/load-verdict.js';
+import { armRecipeForHub } from '#lib/brew/hub-recipe.svelte.js';
+import { getRecipeStore } from '#lib/brew/recipes.svelte.js';
+import { bootedRecipeApp } from '#lib/state/app-boot.svelte.js';
+import { getProfileStore } from '#lib/profiles/index.js';
 import { getMaintenanceStore } from '#lib/maintenance/store.svelte.js';
 import { decentModelName } from '#lib/decent/shot-record.js';
 import { brokerUrlVerdict } from './broker-url.ts';
@@ -28,13 +33,13 @@ import { passwordVault, type PasswordVault } from './credentials.ts';
 import { mqttInputs } from './inputs.ts';
 import { connectMqtt, MqttLink, type MqttConnect, type MqttLinkHost } from './link.svelte.ts';
 import { runHubCommand } from './commands.ts';
+import { mqttLink } from './link-constants.ts';
 import { getMqttSettings, WEB_USERNAME, type MqttSettingsStore } from './settings.svelte.ts';
 
 /** Why the link isn't running although MQTT is on. */
-export type MqttWaiting = 'password' | 'de1' | 'address' | null;
+export type MqttWaiting = 'password' | 'de1' | 'address' | 'takenOver' | null;
 
 /** How often to check which DE1 is connected. */
-const ID_POLL_MS = 3000;
 
 /**
  * The DE1's id for the topics: its serial, else this browser's id for the
@@ -69,7 +74,11 @@ export class MqttRuntime {
 	#idPoll: ReturnType<typeof setInterval> | null = null;
 	#lastShot: MqttLastShot | null = null;
 	#machine: MqttMachine | null = null;
-	#completedShot: MqttCompletedShot | null = null;
+	/**
+	 * Another Crema has the DE1 and publishes it (#1351): this tab connects to
+	 * the broker again only once it has a DE1, whatever is changed meanwhile.
+	 */
+	#yielded = false;
 	/** The config the link runs with, to restart only on a change. */
 	#running = '';
 	#applying: Promise<void> = Promise.resolve();
@@ -109,21 +118,29 @@ export class MqttRuntime {
 		};
 	}
 
+	/** Erase all data: off for good, and, when connected, the entities out of Home Assistant. */
+	async erase(): Promise<void> {
+		this.#unsubscribe?.();
+		this.#unsubscribe = null;
+		this.#app = null;
+		await this.apply(true);
+	}
+
 	/**
 	 * A shot this tab finished whose webhook fires: the `shot` topic and the
 	 * state's last shot. Only one that finished while the link is connected,
 	 * for the DE1 it publishes: a shot from while MQTT was off, or from
-	 * another DE1, is never announced later (#1295 review).
+	 * another DE1, is never announced later (#1295 review), nor one heard of
+	 * only once the broker is back.
 	 */
 	noteShot(shot: MqttCompletedShot): void {
 		const app = this.#app;
-		if (!app || this.link.status.kind !== 'connected' || !this.#bound(app)) return;
-		this.#completedShot = shot;
-		this.#lastShot = { yieldG: shot.yieldG, durationS: shot.durationS, profile: shot.profile, endedAt: shot.endedAt };
+		if (!app || !this.link.upSince(shot.completedAtMs) || !this.#bound(app)) return;
+		this.#lastShot = { yieldG: shot.yieldG, durationS: shot.durationS, profile: shot.profile, endedAt: new Date(shot.completedAtMs).toISOString() };
+		this.link.publishShot(shot);
 	}
 
 	#forgetShots(): void {
-		this.#completedShot = null;
 		this.#lastShot = null;
 	}
 
@@ -164,6 +181,8 @@ export class MqttRuntime {
 		const machineId = de1MachineId(app) ?? this.#machineId;
 		this.#pollForId();
 		if (!machineId) return this.#wait('de1');
+		if (de1MachineId(app) !== null) this.#yielded = false;
+		if (this.#yielded) return this.#wait('takenOver');
 		if (machineId !== this.#machineId) {
 			this.#machine = null;
 			this.#forgetShots();
@@ -188,13 +207,13 @@ export class MqttRuntime {
 		this.#forgetShots();
 	}
 
-	/** Restart under the connected DE1's id once it differs from the link's. */
+	/** Restart under the connected DE1's id once it differs from the link's, or once this tab has a DE1 again. */
 	#pollForId(): void {
 		if (this.#idPoll !== null) return;
 		this.#idPoll = setInterval(() => {
 			const id = this.#app ? de1MachineId(this.#app) : null;
-			if (id !== null && id !== this.#machineId) void this.apply();
-		}, ID_POLL_MS);
+			if (id !== null && (id !== this.#machineId || this.#yielded)) void this.apply();
+		}, mqttLink().idPollMs);
 	}
 
 	/**
@@ -245,10 +264,10 @@ export class MqttRuntime {
 					nowMs,
 					firmwareUpdate: app.firmware.running || app.firmware.holdsLink,
 					bean: getBeanStore().activeBean?.name ?? null,
+					recipe: bootedRecipeApp()?.recipeStatus() ?? null,
 					descaleDue: readout ? !readout.descaleOk : null,
 					filterDue: readout ? !readout.filterOk : null,
 					lastShot: this.#lastShot,
-					completedShot: this.#completedShot,
 					tank: { ml: waterTankMl(snap.waterLevel), pct: waterTankPercent(snap.waterLevel), mm: snap.waterLevel }
 				});
 			},
@@ -266,12 +285,28 @@ export class MqttRuntime {
 				};
 				return this.#machine;
 			},
+			menus: () => ({
+				profiles: getProfileStore()
+					.all.filter((p) => p.pinned)
+					.map((p) => ({ id: p.id, name: p.name, custom: p.source === 'custom' })),
+				// The stored recipes are the user's own: no built-in needs the DE1.
+				recipes: bootedRecipeApp() ? getRecipeStore().hubMenu.map((r) => ({ id: r.id, name: r.name, custom: true })) : []
+			}),
+			hasDe1: () => this.#app !== null && this.#bound(this.#app),
+			takenOver: () => {
+				this.#yielded = true;
+				void this.apply();
+			},
 			run: async (command) => {
 				const app = this.#app;
 				if (!app) return "Crema isn't ready";
 				// Never drive a DE1 other than the one these topics name.
 				if (!this.#bound(app)) return "The DE1 isn't connected";
-				return runHubCommand(command, app, this.#authority(app));
+				return runHubCommand(
+					command,
+					{ hubPower: (wake, authorized) => app.hubPower(wake, authorized), pickProfile: pickProfileForHub, armRecipe: armRecipeForHub },
+					this.#authority(app)
+				);
 			},
 			log: (line) => this.#app?.state.log(line),
 			localNetworkDenied: async () => {

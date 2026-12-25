@@ -3,6 +3,7 @@ package coffee.crema.ui
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import androidx.core.net.toUri
 
 /*
@@ -18,6 +19,20 @@ import androidx.core.net.toUri
 fun shareUploadedLink(context: Context, target: UploadTarget) {
     val url = target.shareUrl ?: return
     shareText(context, url, "Espresso shot on ${target.name}", "Share ${target.name} link")
+}
+
+/**
+ * Opens a web page a feed named, untrusted, in a browser. Not in whichever
+ * app claims the address: the selector asks for one that opens any https page.
+ * False when there is none.
+ */
+fun openInBrowser(context: Context, url: String): Boolean {
+    if (!url.startsWith("https://")) return false
+    fun view(uri: Uri) = Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE)
+    return try {
+        context.startActivity(view(url.toUri()).apply { selector = view(Uri.fromParts("https", "", null)) })
+        true
+    } catch (_: ActivityNotFoundException) { false }
 }
 
 /** "View on X" — open the uploaded copy (or the account's history page) in the browser. */

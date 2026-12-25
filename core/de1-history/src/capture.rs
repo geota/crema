@@ -227,6 +227,9 @@ pub struct RecipeCapturePlain {
     pub parts: Vec<RecipePlainPart>,
     /// What was left out and why, for the app's log.
     pub left_out: Vec<String>,
+    /// One of its new shots could not be kept: it is not in history.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub shot_lost: bool,
 }
 
 /// One new shot and its bag debit.
@@ -277,6 +280,25 @@ pub struct RecipeCaptureEffectsInput {
     pub item: RecipeCaptureJournalItem,
     pub marker: Option<RecipeCaptureEffectMarker>,
     pub bags: Vec<de1_domain::BrewDebitBag>,
+}
+
+/// A numbered entry's library effects (X66): its commit, as written, with
+/// the library's marker and bags now.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RecipeEntryEffectsInput {
+    pub commit: RecipeCaptureCommit,
+    pub marker: Option<RecipeCaptureEffectMarker>,
+    pub bags: Vec<de1_domain::BrewDebitBag>,
+}
+
+/// A numbered entry's spent grounds, acknowledged after the marker and
+/// weights are saved (X66).
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RecipeEntryGroundAck {
+    pub commit: RecipeCaptureCommit,
+    pub marker: RecipeCaptureEffectMarker,
 }
 
 /// Exact physical-abort library acknowledgement after saving the marker.

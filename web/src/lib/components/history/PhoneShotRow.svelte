@@ -12,6 +12,7 @@
 	import CloudWarningIcon from 'phosphor-svelte/lib/CloudWarningIcon';
 	import DeviceMobileIcon from 'phosphor-svelte/lib/DeviceMobileIcon';
 	import MethodMark from '#lib/components/brewlog/MethodMark.svelte';
+	import RecipeIcon from '#lib/components/recipes/RecipeIcon.svelte';
 	import StarRating from '#lib/components/common/StarRating.svelte';
 	import { shotTitle } from '#lib/brew/methods.js';
 	import {
@@ -82,7 +83,7 @@
 			const est = method && method !== 'espresso' ? null : estimatedYieldOf(shot);
 			if (est == null) return '—';
 			const m = convertWeight(est, settings.current.weightUnit);
-			return `≈${m.value}${m.unit} est.`;
+			return `${m.value}${m.unit} est.`;
 		}
 		const m = convertWeight(grams, settings.current.weightUnit);
 		return `${m.value}${m.unit}`;
@@ -117,11 +118,13 @@
 			{#if picked}<CheckCircleIcon weight="fill" />{:else}<CircleIcon />{/if}
 		</span>
 	{/if}
-	<span class={['psr-spark', { 'is-mark': !hasCurve }]}>
+	<span class={['psr-spark', { 'is-mark': !hasCurve, 'is-recipe': recipe }]}>
 		{#if hasCurve}
 			<SparkChart spark={shot.summary.spark} width={58} height={36} />
+		{:else if recipe}
+			<RecipeIcon icon={recipe.icon} method={recipe.method} size={28} />
 		{:else}
-			<MethodMark method={recipe?.method ?? method} size={16} />
+			<MethodMark {method} size={16} />
 		{/if}
 	</span>
 	<span class="psr-main">
@@ -214,6 +217,14 @@
 		background: none;
 		color: var(--fg-accent);
 		opacity: 0.8;
+	}
+	/* A recipe's icon, on its badge. */
+	.psr-spark.is-recipe {
+		width: 30px;
+		height: 30px;
+		border-radius: 10px;
+		background: rgba(var(--tint-rgb), 0.045);
+		opacity: 1;
 	}
 	.psr-main {
 		flex: 1 1 auto;

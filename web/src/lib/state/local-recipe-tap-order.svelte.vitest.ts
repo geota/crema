@@ -16,7 +16,6 @@ vi.mock('#lib/history-db/start.js', async (importOriginal) => ({
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import { RunActionKind, RunPhase } from '#lib/core/crema-core.js';
 import type { CremaCore } from '#lib/core/index.js';
-import type { RecipeCaptureCoordinator } from '#lib/history/recipe-capture.js';
 import { recipeJournal } from '#lib/history-db/recipe-capture.js';
 import { Env, openTab } from '#lib/history-db/test-kit.js';
 import { freshStorage } from '#lib/history/idb-test-kit.js';
@@ -56,17 +55,19 @@ test('a tap waiting behind device input and ticks is taken, and only on the step
 	);
 	explicitTicks(app);
 	const core = (app as unknown as { core: CremaCore }).core;
-	const recipe = (app as unknown as { localRecipe: RecipeCaptureCoordinator }).localRecipe;
+	const raw = await drive((await import('#lib/core/index.js')).loadCore());
 	getRecipeStore().putDoc(RECIPE);
 
 	let run!: RecipeRun;
 	const stop = $effect.root(() => { run = new RecipeRun({ app: () => app, scaleConnected: () => false, recipeId: () => RECIPE.id }); });
 	const told = () => getToasts().map((t) => t.message).filter((m) => !m.startsWith('Scale battery'));
 	const at = () => app.localRecipeView!.current;
-	/** The store busy for `ms`, then while `during` queues input, 200 ms apart; then everything settles. */
-	const whileSaving = async (during: (() => Promise<unknown>)[], ms = 1) => {
+	/** The core busy with an input for `ms`, then while `during` queues more, 200 ms apart; then everything settles. */
+	const whileBusy = async (during: (() => Promise<unknown>)[], ms = 1) => {
 		let free!: () => void;
-		const held = recipe.exclusive(() => new Promise<void>((r) => (free = r)));
+		const gate = new Promise<void>((r) => (free = r));
+		const slow = vi.spyOn(raw, 'onTick').mockImplementationOnce(async () => { await gate; return { events: [], commands: [] }; });
+		const held = core.onTick(performance.now());
 		await vi.advanceTimersByTimeAsync(ms);
 		const queued: Promise<unknown>[] = [];
 		for (const input of during) {
@@ -75,6 +76,7 @@ test('a tap waiting behind device input and ticks is taken, and only on the step
 		}
 		free();
 		await drive(Promise.all([held, ...queued]));
+		slow.mockRestore();
 	};
 	const tick = () => core.onTick(performance.now());
 	const weigh = () => core.onNotification('ScaleWeight', bookoo(3), performance.now());
@@ -87,15 +89,15 @@ test('a tap waiting behind device input and ticks is taken, and only on the step
 		expect(at()).toBe('s_hand0001');
 
 		// Input before the tap and after it: it goes, once.
-		await whileSaving([tick, weigh, () => run.act(RunActionKind.Next), tick, weigh, state]);
+		await whileBusy([tick, weigh, () => run.act(RunActionKind.Next), tick, weigh, state]);
 		expect(at()).toBe('s_hand0002');
-		await whileSaving([() => run.act(RunActionKind.Skip), tick, weigh]);
+		await whileBusy([() => run.act(RunActionKind.Skip), tick, weigh]);
 		expect(at()).toBe('s_hand0003');
-		await whileSaving([tick, state, () => run.act(RunActionKind.Back), tick]);
+		await whileBusy([tick, state, () => run.act(RunActionKind.Back), tick]);
 		expect(at()).toBe('s_hand0002');
-		await whileSaving([tick, () => run.act(RunActionKind.Pause), tick]);
+		await whileBusy([tick, () => run.act(RunActionKind.Pause), tick]);
 		expect(app.localRecipeView!.phase).toBe(RunPhase.Paused);
-		await whileSaving([tick, () => run.act(RunActionKind.Resume), tick]);
+		await whileBusy([tick, () => run.act(RunActionKind.Resume), tick]);
 		expect(app.localRecipeView!.phase).toBe(RunPhase.Running);
 		// The core's clock already past the tap's own time: the tap counts as now.
 		for (const [action, then] of [[RunActionKind.Next, 's_hand0003'], [RunActionKind.Back, 's_hand0002']] as const) {
@@ -116,7 +118,7 @@ test('a tap waiting behind device input and ticks is taken, and only on the step
 					? app.localRecipeRunnerAction({ runId, action: RunActionKind.Back, stepId: 's_hand0004' })
 					: app.localRecipeHandAction({ runId, action: RunActionKind.Next, stepId: at()! }))).toBeNull();
 			}
-			await whileSaving([tick, () => run.act(action)], 31_000);
+			await whileBusy([tick, () => run.act(action)], 31_000);
 			expect(at(), action).toBe('s_hand0004');
 			expect(app.localRecipeView!.phase, action).toBe(RunPhase.Running);
 			// The last one's message has gone by now.
@@ -125,7 +127,7 @@ test('a tap waiting behind device input and ticks is taken, and only on the step
 		expect(app.localRecipeStopped).toBe(false);
 
 		// End on the step it shows still ends the run.
-		await whileSaving([tick, () => run.act(RunActionKind.End), tick]);
+		await whileBusy([tick, () => run.act(RunActionKind.End), tick]);
 		expect(app.localRecipeView!.phase).not.toBe(RunPhase.Running);
 	} finally {
 		stop();

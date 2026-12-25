@@ -50,8 +50,13 @@ object MachineNotices {
     const val EXTRA_OPEN_SHOT = "coffee.crema.OPEN_SHOT"
     const val EXTRA_OPEN_SETTINGS = "coffee.crema.OPEN_SETTINGS"
 
+    /** The widget's: "brew" or "history" (#824). */
+    const val EXTRA_OPEN_PAGE = "coffee.crema.OPEN_PAGE"
+
     /** Settings › Water & maintenance, the section Descale due opens. */
     const val MAINTENANCE_SECTION = "water"
+
+    private val PAGES = setOf("brew", "history")
 
     private const val EXTRA_RECEIPT = "coffee.crema.SHOT_NOTICE_RECEIPT"
     private var receipt: ShotSleepReceipt? = null
@@ -60,15 +65,19 @@ object MachineNotices {
     internal sealed interface Destination {
         data class History(val shotId: String) : Destination
         data object Maintenance : Destination
+        data class Page(val route: String) : Destination
     }
 
     /** MainActivity is exported; extras are untrusted input, not routes. */
     internal fun takeDestination(intent: Intent): Destination? = runCatching {
         val shot = intent.getStringExtra(EXTRA_OPEN_SHOT)
         val section = intent.getStringExtra(EXTRA_OPEN_SETTINGS)
+        val page = intent.getStringExtra(EXTRA_OPEN_PAGE)
+        intent.removeExtra(EXTRA_OPEN_PAGE)
         intent.removeExtra(EXTRA_OPEN_SHOT)
         intent.removeExtra(EXTRA_OPEN_SETTINGS)
         when {
+            page != null -> Destination.Page(page).takeIf { shot == null && section == null && page in PAGES }
             shot != null && section == null && validNoticeShotId(shot) -> Destination.History(shot)
             shot == null && section == MAINTENANCE_SECTION -> Destination.Maintenance
             else -> null

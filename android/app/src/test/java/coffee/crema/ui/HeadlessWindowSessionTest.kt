@@ -305,7 +305,9 @@ class HeadlessWindowSessionTest {
         }
         val ticket = coffee.crema.core.ScheduleTicket(1L, 1L, 1uL, "02:00:00:00:00:01")
         val committed = {
-            coffee.crema.settings.decodePrefs(coreJson, java.io.File(app.filesDir, "prefs.json").readText()).machineSchedule?.enabled
+            // As the app reads it: a save replaces the file in two renames.
+            val read = coffee.crema.persist.SafeFile.peek(java.io.File(app.filesDir, "prefs.json")) { coffee.crema.settings.decodePrefs(coreJson, it) }
+            (read as? coffee.crema.persist.SafeLoad.Loaded)?.value?.machineSchedule?.enabled
         }
         val vm = startWindow(WindowReason.ScheduledWake(ticket)) { vm ->
             assertFalse(vm.settingsLoadedForTest, "the load is held")
@@ -417,8 +419,10 @@ class HeadlessWindowSessionTest {
         VmHarness.idle()
     }
 
-    private fun state(vm: MainViewModel, state: Int, substate: Int = 0) =
+    private fun state(vm: MainViewModel, state: Int, substate: Int = 0) {
+        VmHarness.linkState(vm, state)
         notify(vm, coffee.crema.core.NotificationSource.DE1_STATE, byteArrayOf(state.toByte(), substate.toByte()))
+    }
 
     /**
      * Session-holder deep dive §7.6 row 27: a shot pulled at the group head
@@ -428,6 +432,78 @@ class HeadlessWindowSessionTest {
      */
     @Test
     fun row27_aGroupHeadShotDuringAWindowIsRecordedAsIfTheAppWereOpen() {
+        val offered = mutableListOf<String>()
+        val vm = windowMidShot(offered)
+        state(vm, IDLE)
+        VmHarness.idleUntil("the shot to be recorded", 5_000) { VmHarness.rows(vm).isNotEmpty() }
+        val shot = VmHarness.whole(vm, VmHarness.rows(vm).first().id)
+        assertEquals("a", shot.bean?.beanId)
+        // The bag pays in the row's own write (X70), not as the row shows.
+        VmHarness.settleBags(vm)
+        assertTrue(VmHarness.ownState(vm).beans.single().remaining!! < 200f, "the bag is debited")
+        assertEquals(listOf(shot.id), offered, "offered for upload")
+        assertEquals(HeadlessWindow.Phase.Awake, vm.windowForTest.phase)
+        assertSame(vm, app.liveSession())
+
+        // The core's idle timer (or anyone) sleeps it: the window ends the session.
+        state(vm, SLEEP)
+        awaitWindowEnded(vm)
+        VmHarness.idleUntil("the session ended") { app.liveSession() == null }
+        assertEquals(0, quitFires, "HeadlessDone skips sleep-on-quit")
+    }
+
+    /** The next session's own reading of the shot and its bag: paid together, once. */
+    private fun assertPaidAtTheNextStart() {
+        val next = androidx.lifecycle.ViewModelStore()
+        try {
+            val vm = VmHarness.build(next).also { VmHarness.idle(); VmHarness.awaitStartupLoaded(it) }
+            VmHarness.settleBags(vm)
+            val took = assertNotNull(VmHarness.rows(vm).singleOrNull(), "the shot is kept").bagDebitG
+            assertTrue(took != null && took > 0f, "it took $took")
+            assertEquals(200f - took, VmHarness.ownState(vm).beans.single().remaining)
+        } finally {
+            VmHarness.end(next)
+        }
+    }
+
+    @Test
+    fun aWindowThatEndsWhileItsShotIsBeingWrittenStillDebitsTheBag() {
+        val vm = windowMidShot()
+        val writing = java.util.concurrent.CountDownLatch(1)
+        val ended = java.util.concurrent.CountDownLatch(1)
+        coffee.crema.history.HistoryAuthority.afterUpsert = { _, _ ->
+            writing.countDown()
+            ended.await(20, java.util.concurrent.TimeUnit.SECONDS)
+        }
+        try {
+            state(vm, IDLE)
+            VmHarness.idleUntil("the shot's write") { writing.count == 0L }
+            assertEquals(200f, VmHarness.ownState(vm).beans.single().remaining, "not yet")
+            state(vm, SLEEP)
+            awaitWindowEnded(vm)
+            VmHarness.idleUntil("the session ended") { app.liveSession() == null }
+        } finally {
+            coffee.crema.history.HistoryAuthority.afterUpsert = { _, _ -> }
+            ended.countDown()
+        }
+        assertPaidAtTheNextStart()
+    }
+
+    @Test
+    fun aSessionThatEndsBeforeItsShotsWriteWasPostedStillWritesIt() {
+        val vm = windowMidShot()
+        VmHarness.linkState(vm, IDLE)
+        VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).onNotification(coffee.crema.core.NotificationSource.DE1_STATE, byteArrayOf(IDLE.toByte(), 0), clock))
+        // The core lane has the shot; what it posted to Main hasn't run.
+        VmHarness.drainCoreLane(vm)
+        app.endSession(SessionEnd.HeadlessDone)
+        VmHarness.idle()
+        VmHarness.settleEnded()
+        assertPaidAtTheNextStart()
+    }
+
+    /** A window that woke the DE1, 12 s into a pour at the group head, on a 200 g bag. */
+    private fun windowMidShot(offered: MutableList<String> = mutableListOf()): MainViewModel {
         coffee.crema.persist.SafeFile.openAllForTest()
         kotlinx.coroutines.runBlocking {
             val prefs = coffee.crema.settings.SettingsStore(app, coreJson)
@@ -443,7 +519,6 @@ class HeadlessWindowSessionTest {
         runService()
         VmHarness.awaitStartupLoaded(vm)
         VmHarness.idleUntil("connecting") { vm.windowForTest.phase == HeadlessWindow.Phase.Connecting }
-        val offered = mutableListOf<String>()
         VmHarness.library(vm).offeredForUpload = { offered += it.id }
 
         // The DE1 link comes up, as the BLE manager reports it, asleep.
@@ -466,20 +541,7 @@ class HeadlessWindowSessionTest {
             notify(vm, coffee.crema.core.NotificationSource.DE1_SHOT_SAMPLE, sampleIn(listOf(0, 2, 2, 3)[minOf(i - 1, 3)]))
             assertEquals(HeadlessWindow.Phase.Awake, vm.windowForTest.phase, "a flow state never ends the window")
         }
-        state(vm, IDLE)
-        VmHarness.idleUntil("the shot to be recorded", 5_000) { VmHarness.rows(vm).isNotEmpty() }
-        val shot = VmHarness.whole(vm, VmHarness.rows(vm).first().id)
-        assertEquals("a", shot.bean?.beanId)
-        assertTrue(VmHarness.ownState(vm).beans.single().remaining!! < 200f, "the bag is debited")
-        assertEquals(listOf(shot.id), offered, "offered for upload")
-        assertEquals(HeadlessWindow.Phase.Awake, vm.windowForTest.phase)
-        assertSame(vm, app.liveSession())
-
-        // The core's idle timer (or anyone) sleeps it: the window ends the session.
-        state(vm, SLEEP)
-        awaitWindowEnded(vm)
-        VmHarness.idleUntil("the session ended") { app.liveSession() == null }
-        assertEquals(0, quitFires, "HeadlessDone skips sleep-on-quit")
+        return vm
     }
 
     /** A notification at the core's own clock (`elapsedRealtime`), as the
@@ -491,8 +553,10 @@ class HeadlessWindowSessionTest {
         VmHarness.idle()
     }
 
-    private fun stateNow(vm: MainViewModel, state: Int, substate: Int = 0) =
+    private fun stateNow(vm: MainViewModel, state: Int, substate: Int = 0) {
+        VmHarness.linkState(vm, state)
         notifyNow(vm, coffee.crema.core.NotificationSource.DE1_STATE, byteArrayOf(state.toByte(), substate.toByte()))
+    }
 
     /**
      * Row 27's companion (#1027 review): the core's idle deadline ("Sleep

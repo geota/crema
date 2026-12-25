@@ -7,6 +7,7 @@ import coffee.crema.beans.BeanLibrary
 import coffee.crema.history.DeletedShotStore
 import coffee.crema.history.HistoryStore
 import coffee.crema.history.StoredShot
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.jsonObject
 import org.junit.After
@@ -267,6 +268,72 @@ class DeletedShotsVmTest {
         val again = VmHarness.build(store)
         VmHarness.awaitStartupLoaded(again)
         assertFalse(shots(again).any { it.id == gone.id }, "the journaled delete lands at the next start")
+    }
+
+    /** [vm]'s next delete, held between the history save and the row's delete until the returned gate completes. */
+    private fun holdDelete(vm: MainViewModel, id: String): Pair<kotlinx.coroutines.CompletableDeferred<Unit>, kotlinx.coroutines.Job> {
+        val held = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        VmHarness.library(vm).deleteSavedForTest = {
+            held.complete(Unit)
+            release.await()
+        }
+        val written = checkNotNull(vm.deleteShot(id))
+        VmHarness.idleUntil("the delete held") { held.isCompleted }
+        return release to written
+    }
+
+    /**
+     * #1313: a Replace started while a delete is still landing waits for it,
+     * then brings the shot back: what the backup holds is what History shows,
+     * on screen and on disk.
+     */
+    @Test
+    fun `a Replace started while a delete lands brings the shot back`() {
+        val vm = vmWith()
+        import(vm)
+        VmHarness.idleUntil("the import written") { VmHarness.truthIds(vm).size == 2 }
+        val backup = checkNotNull(VmHarness.backupBytes(vm))
+        val all = shots(vm).map { it.id }.toSet()
+        val (release, written) = holdDelete(vm, all.first())
+        var wroteRows = false
+        VmHarness.library(vm).beforeRestoreRows = { wroteRows = true }
+        val before = VmHarness.restoredCount(vm)
+        val restore = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch {
+            vm.restoreBackupBytes(backup, MainViewModel.RestoreMode.WIPE)
+        }
+        // Long enough for a restore that doesn't wait to write its rows.
+        runCatching { VmHarness.idleUntil("rows written over the delete", timeoutMs = 1_000) { wroteRows } }
+        val early = wroteRows
+        release.complete(Unit)
+        VmHarness.awaitJob("the delete", written)
+        VmHarness.awaitJob("the restore", restore)
+        VmHarness.awaitRestored(vm, before)
+        assertEquals(all, shots(vm).map { it.id }.toSet(), "every shot of the backup (rows written before the delete landed: $early)")
+        assertEquals(all, VmHarness.truthIds(vm), "on disk too")
+        assertFalse(early, "no row is written while the delete is owed")
+    }
+
+    /** #1313: a delete that doesn't land in time stops the restore before it changes anything, and says why. */
+    @Test
+    fun `a Replace over a delete that never lands changes nothing and says so`() {
+        val vm = vmWith()
+        import(vm)
+        VmHarness.idleUntil("the import written") { VmHarness.truthIds(vm).size == 2 }
+        val backup = checkNotNull(VmHarness.backupBytes(vm))
+        val (gone, kept) = shots(vm).map { it.id }
+        val (release, written) = holdDelete(vm, gone)
+        VmHarness.library(vm).historyStoreForTest.deletesWaitMs = 50
+        val before = VmHarness.restoredCount(vm)
+        VmHarness.onMain("the restore") { vm.restoreBackupBytes(backup, MainViewModel.RestoreMode.WIPE) }
+        assertEquals(before, VmHarness.restoredCount(vm))
+        assertTrue("a deleted shot is still being removed" in vm.ui.value.userMessages.last(), vm.ui.value.userMessages.last())
+        assertEquals(listOf(kept), shots(vm).map { it.id })
+        release.complete(Unit)
+        VmHarness.awaitJob("the delete", written)
+        // Run again once it has landed: everything is back.
+        VmHarness.restore(vm, backup, MainViewModel.RestoreMode.WIPE)
+        assertEquals(setOf(gone, kept), VmHarness.truthIds(vm))
     }
 
     /**

@@ -23,20 +23,23 @@ import kotlinx.serialization.json.JsonObject
  *  it has a yield. Shown marked as an estimate, never as the yield. */
 val ShotMeta.shownEstimateG: Float? get() = estimatedYieldG?.takeIf { yieldG == null && it > 0f }
 
-/** "≈36.0g est." for [ShotMeta.shownEstimateG], or null. */
+/** "36.0g est." for [ShotMeta.shownEstimateG], or null. */
 fun ShotMeta.estimateLabel(weightUnit: String): String? = shownEstimateG?.let {
     val m = coffee.crema.ui.convertWeight(it, weightUnit)
-    "\u2248${m.value}${m.unit} est."
+    "${m.value}${m.unit} est."
 }
 
-/** "≈ 35.2 g est. · learned from 12 weighed shots" (#675, §9.6.8) for a
+/** "35.2 g est. · learned from 12 weighed shots" (#675, §9.6.8) for a
  *  shot whose estimate a learned retention made; [suffix] is the core's
  *  (empty with the standard values, and then no line). */
 fun ShotMeta.estimateModelLine(weightUnit: String, suffix: String): String? =
     shownEstimateG?.takeIf { suffix.isNotEmpty() }?.let {
         val m = coffee.crema.ui.convertWeight(it, weightUnit)
-        "\u2248 ${m.value} ${m.unit} est.$suffix"
+        "${m.value} ${m.unit} est.$suffix"
     }
+
+/** "Stopped with the scale button", as the live Last shot card says it (#700); null for any other stop. */
+fun ShotMeta.scaleStopLine(): String? = "Stopped with the scale button".takeIf { stopByScaleButton }
 
 /** What a [StoredShot] and a [ShotRow] share: everything but the heavy parts. */
 interface ShotMeta {
@@ -46,6 +49,7 @@ interface ShotMeta {
     val yieldG: Float?
     val doseG: Float?
     val bagDebitG: Float?
+    val debitNow: DebitNow?
     val grindSetting: String?
     val yieldTargetG: Float?
     val peakPressure: Float?
@@ -95,6 +99,10 @@ interface ShotMeta {
     val brewMethodLabel: String?
     val recipeName: String?
     val waterG: Float?
+    /** Measured strength, % (core `ShotMetadata::tds`). */
+    val tds: Float?
+    /** Extraction yield, % (core `ShotMetadata::extraction_yield`). */
+    val extractionYield: Float?
     val brewTempC: Float?
     /** The recipe run this row was part of (core `StoredShot.run`, a
      *  `RunRef`): stamped by the core and never rewritten here. Kept as the
@@ -122,6 +130,8 @@ data class ShotRow(
     override val yieldG: Float? = null,
     override val doseG: Float? = null,
     override val bagDebitG: Float? = null,
+    /** [StoredShot.debitNow]. */
+    override val debitNow: DebitNow? = null,
     override val grindSetting: String? = null,
     override val yieldTargetG: Float? = null,
     override val peakPressure: Float? = null,
@@ -163,6 +173,8 @@ data class ShotRow(
     override val brewMethodLabel: String? = null,
     override val recipeName: String? = null,
     override val waterG: Float? = null,
+    override val tds: Float? = null,
+    override val extractionYield: Float? = null,
     override val brewTempC: Float? = null,
     override val run: kotlinx.serialization.json.JsonElement? = null,
     override val runOnly: Boolean = false,
@@ -175,7 +187,7 @@ data class ShotRow(
 /** [this] as a row with [summary]: its series, profile and brew series left behind. */
 fun StoredShot.toRow(summary: ShotSummary): ShotRow = ShotRow(
     id = id, completedAtMs = completedAtMs, durationMs = durationMs, yieldG = yieldG, doseG = doseG,
-    bagDebitG = bagDebitG, grindSetting = grindSetting, yieldTargetG = yieldTargetG, peakPressure = peakPressure,
+    bagDebitG = bagDebitG, debitNow = debitNow, grindSetting = grindSetting, yieldTargetG = yieldTargetG, peakPressure = peakPressure,
     peakTemp = peakTemp, peakWeightG = peakWeightG, profileName = profileName, profileId = profileId, bean = bean, rating = rating,
     notes = notes, nextPlan = nextPlan, barista = barista, drinker = drinker, grinderModel = grinderModel, grinderId = grinderId,
     tags = tags, preinfuseTargetS = preinfuseTargetS, stopOnWeight = stopOnWeight, autoTare = autoTare,
@@ -185,7 +197,7 @@ fun StoredShot.toRow(summary: ShotSummary): ShotRow = ShotRow(
     grinderObserved = grinderObserved, grindRpm = grindRpm, machineSerial = machineSerial,
     machineFirmware = machineFirmware, machineModel = machineModel, brewMethod = brewMethod,
     brewMethodLabel = brewMethodLabel, recipeName = recipeName, waterG = waterG, brewTempC = brewTempC,
-    run = run, runOnly = runOnly, doseSource = doseSource, doseWeighed = doseWeighed, summary = summary,
+    tds = tds, extractionYield = extractionYield, run = run, runOnly = runOnly, doseSource = doseSource, doseWeighed = doseWeighed, summary = summary,
 )
 
 /**
@@ -199,7 +211,7 @@ fun ShotRow.withHeavy(
     brewSeries: BrewSeries?,
 ): StoredShot = StoredShot(
     id = id, completedAtMs = completedAtMs, durationMs = durationMs, yieldG = yieldG, doseG = doseG,
-    bagDebitG = bagDebitG, grindSetting = grindSetting, yieldTargetG = yieldTargetG, peakPressure = peakPressure,
+    bagDebitG = bagDebitG, debitNow = debitNow, grindSetting = grindSetting, yieldTargetG = yieldTargetG, peakPressure = peakPressure,
     peakTemp = peakTemp, peakWeightG = peakWeightG, profileName = profileName, profileId = profileId, profile = profile, bean = bean,
     rating = rating, notes = notes, nextPlan = nextPlan, barista = barista, drinker = drinker,
     grinderModel = grinderModel, grinderId = grinderId, samples = samples, tags = tags, preinfuseTargetS = preinfuseTargetS,
@@ -209,7 +221,7 @@ fun ShotRow.withHeavy(
     pinned = pinned, replay = replay, mirrorCopy = mirrorCopy, grinderObserved = grinderObserved, grindRpm = grindRpm,
     machineSerial = machineSerial, machineFirmware = machineFirmware, machineModel = machineModel,
     brewMethod = brewMethod, brewMethodLabel = brewMethodLabel, recipeName = recipeName, waterG = waterG,
-    brewTempC = brewTempC, run = run, runOnly = runOnly, doseSource = doseSource, doseWeighed = doseWeighed,
+    brewTempC = brewTempC, tds = tds, extractionYield = extractionYield, run = run, runOnly = runOnly, doseSource = doseSource, doseWeighed = doseWeighed,
     brewSeries = brewSeries,
 )
 

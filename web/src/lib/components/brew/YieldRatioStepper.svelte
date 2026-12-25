@@ -24,10 +24,10 @@
 	}: {
 		params: BrewParamState;
 		/**
-		 * Whether weight-stop is engaged for this shot. The label dot
-		 * renders lit when `true`. Click → flip via {@link onDot}; off
-		 * suppresses SAW for this shot (the parent pushes
-		 * `applyWeightTargetDisabled(true)` to the core).
+		 * Whether the weight target is on: the label dot is lit. A click
+		 * flips it via {@link onDot}; off lasts until another profile is
+		 * picked (the parent pushes `applyWeightTargetDisabled(true)` to the
+		 * core, which turns it back on).
 		 */
 		dotOn?: boolean;
 		/** Called when the user clicks the dot. The parent flips state. */
@@ -63,8 +63,8 @@
 					onclick={onDot}
 					aria-pressed={dotOn}
 					aria-label={dotOn
-						? 'Yield target on (click to disable for this shot)'
-						: 'Yield target off (click to enable for this shot)'}
+						? 'Yield target on (tap to turn off until you pick another profile)'
+						: 'Yield target off (tap to turn on)'}
 				></button>
 			{/if}
 			<QuickSplitLabel

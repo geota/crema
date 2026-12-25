@@ -4,15 +4,20 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+mod brew_save;
 mod capture_wire;
 mod cup_dose;
+pub(crate) use cup_dose::PickedBrew;
 #[cfg(test)]
 mod cup_dose_tests;
 mod origins;
 mod relayed;
 mod rowless_flow;
 mod run_slot;
+#[cfg(test)]
+mod scale_next_tests;
 mod shot_prepare;
+mod steam_one_off;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod write_behind_tests;
 
@@ -47,6 +52,9 @@ use crate::{CaptureOwner, CoreOutput, CremaCore, Event, duration_to_ms, ms_to_du
 /// store to decide (X66).
 pub const GROUP_EVIDENCE_REQUIRED: &str = "Exact durable linked group evidence is required";
 
+/// A run whose close waits for Mark done or End takes nothing else.
+pub(crate) const RECIPE_HAS_ENDED: &str = "This recipe has ended \u{b7} End it to record it";
+
 /// A change that must follow what is still being saved, refused rather than
 /// kept waiting (X62, X66).
 pub const STILL_SAVING: &str = "Still saving what just finished \u{b7} Try again in a moment";
@@ -57,6 +65,14 @@ pub const STILL_SAVING: &str = "Still saving what just finished \u{b7} Try again
 #[must_use]
 pub fn recipe_waiting_line(n: u32) -> Option<String> {
     (n > 0).then(|| format!("{n} waiting to be saved"))
+}
+
+/// What [`CremaCore::recipe_refused_line`] said last: the recipe's run, and
+/// whether it said that something made isn't in History.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RefusedSaid {
+    run_id: String,
+    lost: bool,
 }
 
 /// The write-behind route (X66). Every durable change is queued as an entry
@@ -299,6 +315,16 @@ pub enum RecipeHandChange {
 pub enum RecipeActionError {
     Refused(String),
     Failed(String),
+}
+
+/// What `mode` refuses a pick for.
+pub(crate) fn mode_lock(mode: ActiveMode) -> PickLockReason {
+    match mode {
+        ActiveMode::Espresso => PickLockReason::Shot,
+        ActiveMode::Steam | ActiveMode::SteamRinse => PickLockReason::Steam,
+        ActiveMode::HotWater => PickLockReason::Water,
+        ActiveMode::Flush => PickLockReason::Flush,
+    }
 }
 
 impl RecipeActionError {
@@ -636,7 +662,9 @@ impl CremaCore {
     }
 
     /// The current physical start, not the later shell's history event.
-    pub(crate) fn recipe_shot_started(&mut self, now: Duration) {
+    /// Called before the shot's dose is locked, so a hand brew it passes over
+    /// keeps its beans.
+    pub(crate) fn recipe_shot_started(&mut self, now: Duration, out: &mut CoreOutput) {
         self.recipe_shot_lost(now);
         if !self.user_session.recipe_attribution
             || self.read_only
@@ -645,7 +673,7 @@ impl CremaCore {
         {
             return;
         }
-        self.recipe_shot_claim = self.recipe_flow_claim(MachineSession::Shot, now);
+        self.recipe_shot_claim = self.recipe_flow_claim(MachineSession::Shot, now, out);
     }
 
     /// A physical start of a `kind` flow claims the step it counts for
@@ -655,6 +683,7 @@ impl CremaCore {
         &mut self,
         kind: MachineSession,
         now: Duration,
+        out: &mut CoreOutput,
     ) -> Option<de1_domain::FlowClaim> {
         if self.recipe_close_waits() {
             // A deactivated run whose close waits counts no flow.
@@ -670,17 +699,13 @@ impl CremaCore {
         if claim.is_some() && began {
             self.recipe_take_dose_reading();
         }
+        self.recipe_brew_began(out);
         claim
     }
 
     /// The run begins: the cup's unspent dose reading is its own.
     pub(crate) fn recipe_take_dose_reading(&mut self) {
-        self.user_session.recipe_reading_seq = self
-            .user_session
-            .cup
-            .dose_reading
-            .filter(|r| !r.spent)
-            .map(|r| r.seq);
+        self.user_session.recipe_reading_seq = self.run_reading_seq();
     }
 
     pub(crate) fn recipe_shot_lost(&mut self, now: Duration) {
@@ -802,6 +827,7 @@ impl CremaCore {
             ran_s: Some(shot.record.duration.as_secs_f32()),
             weighed_g: shot.final_weight,
             finish_measured_c: None,
+            steam_ran: None,
             previous_profile,
             started_ms: claim.started_ms(),
         };
@@ -1554,6 +1580,14 @@ impl CremaCore {
         }
     }
 
+    /// What runs on the DE1, a shot still settling its result included: the
+    /// run takes no input until it is over. A start only asked for, and a
+    /// hand clock, are none.
+    pub(crate) fn flow_lock(&self) -> Option<PickLock> {
+        self.pick_lock()
+            .filter(|lock| lock.reason != PickLockReason::Brew)
+    }
+
     /// Whether any selection may change right now. A hand clock locks only
     /// once started; an armed or parked recipe does not. Physical machine
     /// activity always wins, including a shot still settling its result.
@@ -1563,10 +1597,7 @@ impl CremaCore {
             .last_state
             .and_then(|state| ActiveMode::of(state.state));
         let reason = match machine_mode {
-            Some(ActiveMode::Espresso) => PickLockReason::Shot,
-            Some(ActiveMode::Steam | ActiveMode::SteamRinse) => PickLockReason::Steam,
-            Some(ActiveMode::HotWater) => PickLockReason::Water,
-            Some(ActiveMode::Flush) => PickLockReason::Flush,
+            Some(mode) => mode_lock(mode),
             None if self.shot_started.is_some() || self.post_shot_settle.is_some() => {
                 PickLockReason::Shot
             }
@@ -1594,7 +1625,8 @@ impl CremaCore {
             let view = RecipeRunView {
                 armed_by: self.recipe_armed_by(r.run_id()),
                 scale_note: self.run_scale_state().map(|s| r.dose_scale_note(s)),
-                ..r.view(self.recipe_now(self.clock))
+                flow_running: self.flow_lock().is_some(),
+                ..r.view_with_previews(self.recipe_now(self.clock), self.recipe_shot_previews())
             };
             if !self.recipe_close_waits() {
                 return view;
@@ -1738,12 +1770,14 @@ impl CremaCore {
             .brew
             .as_ref()
             .map(|_| self.user_session.shot_selections.clone());
-        let run = RecipeRun::arm(doc, arm, new_run_id(), self.recipe_now(now));
+        let mut run = RecipeRun::arm(doc, arm, new_run_id(), self.recipe_now(now));
+        if let Some(old) = self.user_session.recipe_run.as_ref() {
+            run.keep_steam_inputs(old);
+        }
         self.set_recipe_run(Some(run));
         // The last run's step layer comes off through its record first, a
         // recipe with no Shot step included.
         self.recipe_unprepare();
-        self.user_session.recipe_end_requested = false;
         self.user_session.recipe_shot_profiles = shot_profiles;
         self.note_armed_by(source);
         self.recipe_local_checkpoint(self.recipe_now(now))
@@ -1910,10 +1944,7 @@ impl CremaCore {
             at
         };
         // A flow on the DE1 says which ("Finish steaming first").
-        if let Some(lock) = self
-            .pick_lock()
-            .filter(|lock| lock.reason != PickLockReason::Brew)
-        {
+        if let Some(lock) = self.flow_lock() {
             return Err(RecipeActionError::refused(lock.note));
         }
         self.recipe_input_is_local()?;
@@ -2083,12 +2114,7 @@ impl CremaCore {
         }
         self.refresh_armed_recipe_brew_selections();
         let mut output = CoreOutput::default();
-        if events
-            .iter()
-            .any(|event| matches!(event, RunEvent::Started))
-        {
-            self.recipe_brew_began(&mut output);
-        }
+        self.recipe_brew_began(&mut output);
         if events
             .iter()
             .any(|event| matches!(event, RunEvent::CupEnded))
@@ -6154,6 +6180,81 @@ mod tests {
                 .unwrap();
             assert_eq!(row.id, "shot:legacy");
             assert!(row.run.is_none());
+        }
+    }
+
+    /// A phone that pairs keeps its run out of sight. The mirrored stream is
+    /// the hub's machine: its sleep, steam, water, shots, scale and an hour
+    /// of ticks neither start, move, park nor end the run, and queue nothing.
+    #[test]
+    fn the_hubs_machine_never_moves_a_run_held_by_a_mirror() {
+        use crate::scale_trust_tests::bookoo;
+        let brew = || {
+            let doc = de1_domain::RecipeDoc::from_value(serde_json::json!({
+                "v":1, "id":"recipe:example", "name":"Example brew",
+                "brew":{"method":"pourover", "doseG":15, "water":{"mode":"ratio", "value":16}},
+                "steps":[{"id":"s_pour0001", "kind":"pour", "advance":"manual",
+                          "target":{"mode":"total", "g":240, "on":"cupScale"}}],
+                "createdAt":1, "updatedAt":1
+            }))
+            .unwrap();
+            let arm = RunArm {
+                start_on_pour: true,
+                ..RunArm::default()
+            };
+            let mut core = attributed_core(1);
+            let at = core.recipe_now(Duration::ZERO);
+            core.set_recipe_run(Some(RecipeRun::arm(doc, arm, "run:brew".into(), at)));
+            core
+        };
+        let state = |core: &CremaCore| {
+            let run = core.user_session.recipe_run.as_ref().unwrap();
+            let snapshot = run.snapshot(core.recipe_now(Duration::ZERO));
+            (run.phase(), snapshot["run"].clone())
+        };
+        let mut second_shot = attributed_core(2);
+        let _ = kept_shot(&mut second_shot, 1_000);
+        while second_shot
+            .take_recipe_captured_shot(ShotCaptureContext::default())
+            .is_some()
+        {}
+        for (mut core, phase) in [
+            (attributed_core(1), RunPhase::Armed),
+            (second_shot, RunPhase::Running),
+            (brew(), RunPhase::Armed),
+        ] {
+            let _ = core.reset();
+            let before = state(&core);
+            assert_eq!(before.0, phase);
+            let queued = core.pending_recipe_handoffs.len();
+            core.set_read_only(true);
+            core.connect_scale("BOOKOO_SC", &[]);
+            for (i, info) in [[2, 0], [0, 0], [2, 0], [5, 7], [2, 0], [6, 5], [2, 0]]
+                .iter()
+                .enumerate()
+            {
+                let at = 20_000 + 10_000 * u64::try_from(i).unwrap();
+                core.on_notification(crate::Source::De1State, info, at);
+            }
+            for (i, g) in [0.0, 0.0, 30.0, 60.0, 90.0, 120.0].iter().enumerate() {
+                let at = 100_000 + 300 * u64::try_from(i).unwrap();
+                let out = core.on_notification(crate::Source::ScaleWeight, &bookoo(*g), at);
+                assert!(
+                    out.events
+                        .iter()
+                        .any(|e| matches!(e, Event::ScaleReading { .. }))
+                );
+            }
+            let _ = kept_shot(&mut core, 110_000);
+            for minute in 3..64 {
+                let _ = core.on_tick(minute * 60_000);
+            }
+            core.on_notification(crate::Source::De1State, &[0, 0], 64 * 60_000);
+            let _ = core.de1_link_lost();
+            let _ = core.reset();
+            core.set_read_only(false);
+            assert_eq!(state(&core), before);
+            assert_eq!(core.pending_recipe_handoffs.len(), queued);
         }
     }
 

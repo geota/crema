@@ -66,6 +66,7 @@ use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
 
 use crate::machine_requests::{Initiator, MAX_HOLD};
+use crate::profile_sync::DesiredFrom;
 use crate::{CoreOutput, CremaCore, Event, ms_to_duration};
 
 /// How long a start waits for the DE1 to hold its profile.
@@ -379,32 +380,42 @@ pub(crate) struct ShotStarter {
 
 impl CremaCore {
     /// Start an espresso shot with `profile` and the Quick Controls overrides
-    /// `qc` — see the module docs.
+    /// `qc` — see the module docs. `profile` is the saved one, as the shell's
+    /// library has it.
     pub fn start_shot(
         &mut self,
         profile: &CremaProfile,
         qc: &CupChanges,
         now: Duration,
     ) -> StartShotResult {
-        self.start_shot_for(profile, qc, now, None)
+        self.start_shot_for(profile, Some(qc), now, None)
     }
 
     /// [`start_shot`](Self::start_shot), for the recipe step `binding` was
-    /// tapped on if it came from the runner.
+    /// tapped on if it came from the runner. `shell_qc` is what a shell sent
+    /// with its saved `profile`. `None` when the start is the core's own and
+    /// `profile` came from its state: the shell's last overrides then stand.
+    /// A core caller has none to give: the desired profile's carry this cup's
+    /// changes, which would outlive the cup as the shell's (#700).
     pub(crate) fn start_shot_for(
         &mut self,
         profile: &CremaProfile,
-        qc: &CupChanges,
+        shell_qc: Option<&CupChanges>,
         now: Duration,
         binding: Option<crate::recipe_session::StartBinding>,
     ) -> StartShotResult {
         self.invalidate_prepared_state();
         self.clock = self.clock.max(now);
+        let saved = shell_qc.map(|_| profile);
+        let qc = &shell_qc.copied().unwrap_or(self.user_session.shell_qc);
         // Every check reads the profile this shot runs: a prepared recipe
         // step's layered body, its targets included (`shot_prepare`).
         let profile = &self.next_shot_profile(profile);
+        // This cup's changes go over the start's Quick Controls (#659): the
+        // checks go by the yield the shot will stop at.
+        let merged = self.cup_qc_over(Some(profile), qc);
         let mut out = CoreOutput::default();
-        if let Some(refusal) = self.start_refusal(profile, qc) {
+        if let Some(refusal) = self.start_refusal(profile, &merged) {
             return StartShotResult {
                 accepted: false,
                 message: Some(refusal.message()),
@@ -416,8 +427,6 @@ impl CremaCore {
         // A refused start (AlreadyStarting) leaves the pending one bound.
         self.report_left_start(&mut out);
         self.recipe_shot_binding = binding;
-        // This cup's changes go over the start's Quick Controls (#659).
-        let merged = self.cup_qc_over(Some(profile), qc);
         if self.stops_on_weight(profile, &merged) && !self.scale_link().is_fresh() {
             out.events.push(Event::StartNotice {
                 notice: self.no_scale_check().into(),
@@ -429,6 +438,7 @@ impl CremaCore {
         // tapped during an upload) would go out and then be stopped by the
         // shot's Espresso.
         self.drop_held_request();
+        self.drop_attended_wake();
         // A start is the user doing something (the idle-sleep timer).
         self.idle_sleep.note_activity();
         self.starter.start = Some(Start {
@@ -445,7 +455,13 @@ impl CremaCore {
         // A start doesn't wait for the dial's settle (`DESIGN.md` §3.10),
         // and is the user there: a profile a resume restored uploads now.
         self.profile_sync.attended();
-        let desired = self.set_desired_profile_settling(Some(profile), qc, self.clock, false);
+        let desired = self.set_desired_profile_as(
+            Some(profile),
+            qc,
+            self.clock,
+            false,
+            DesiredFrom::Pick { saved },
+        );
         out.events.extend(desired.events);
         out.commands.extend(desired.commands);
         let status = self.profile_sync_status();
@@ -543,23 +559,15 @@ impl CremaCore {
         }
     }
 
-    /// Whether this shot stops on weight: stop-on-weight on and a weight
-    /// target — the Quick Controls yield if set, else the profile's (the
-    /// stop-at-weight precedence, `effective_target_weight`).
+    /// Whether this shot stops on weight: stop-on-weight on, the yield dot on
+    /// and a target, resolved as the stop itself will be once `profile` with
+    /// `qc` is the desired one ([`target_yield`](crate::target_yield)): a
+    /// dialled yield of 0 is no target.
     fn stops_on_weight(&self, profile: &CremaProfile, qc: &CupChanges) -> bool {
-        let positive = |g: f32| g.is_finite() && g > 0.0;
-        // A dialled yield of 0 falls back to the profile's own target (or a
-        // ratio dialled instead), a ratio resolved at the dose (#658).
-        let target = qc.yield_g.filter(|g| positive(*g)).or_else(|| {
-            let rest = CupChanges {
-                yield_g: None,
-                ..*qc
-            };
-            Some(de1_domain::resolved_yield_g(profile, &rest, None)).filter(|g| positive(*g))
-        });
+        let qc = de1_domain::normalize_cup_changes(profile, qc);
         self.user_session.stop_on_weight
             && !self.user_session.weight_target_disabled
-            && target.is_some()
+            && crate::target_yield(profile, &qc, None).is_some()
     }
 
     /// The DE1 holds the start's profile: the pre-flush, or Espresso.
@@ -753,6 +761,18 @@ impl CremaCore {
     /// flush request.
     pub(crate) fn start_under_way(&self) -> bool {
         self.start_running() || self.request_held() || self.starter.flow_entry.is_some()
+    }
+
+    /// What the start on its way makes, if one is
+    /// ([`start_under_way`](Self::start_under_way)). A held power request
+    /// makes nothing.
+    pub(crate) fn starting_mode(&self) -> Option<de1_domain::session::ActiveMode> {
+        if self.start_running() {
+            return Some(de1_domain::session::ActiveMode::Espresso);
+        }
+        self.held_state()
+            .or_else(|| self.starter.flow_entry.map(|entry| entry.state))
+            .and_then(de1_domain::session::ActiveMode::of)
     }
 
     /// A start is past its sync stage: the profile sync must not upload.
@@ -1691,24 +1711,25 @@ mod tests {
         )));
     }
 
-    /// AC-F16.6: the scale gate uses the stop-at-weight target — a Quick
-    /// Controls yield of 0 falls back to the profile's 36 g.
+    /// AC-F16.6: the scale gate uses the stop-at-weight target: the profile's
+    /// 36 g, and none with a Quick Controls yield of 0, as the stop has it.
     #[test]
     fn f16_6_the_scale_gate_uses_saws_target() {
         let zero = CupChanges {
             yield_g: Some(0.0),
             ..CupChanges::default()
         };
+        let own = CupChanges::default();
         // Require-scale: refused, nothing written.
         let mut core = connected(false);
         core.set_stop_on_weight(true);
         core.set_start_settings(false, true, false);
-        let r = core.start_shot(&profile(36.0), &zero, Duration::from_millis(2_000));
+        let r = core.start_shot(&profile(36.0), &own, Duration::from_millis(2_000));
         assert_eq!(r.refusal, Some(StartRefusal::ScaleRequired));
         assert!(r.output.commands.is_empty());
         // Off: a notice, and the start runs.
         core.set_start_settings(false, false, false);
-        let r = core.start_shot(&profile(36.0), &zero, Duration::from_millis(2_100));
+        let r = core.start_shot(&profile(36.0), &own, Duration::from_millis(2_100));
         assert!(r.accepted);
         assert!(r.output.events.contains(&Event::StartNotice {
             notice: StartCheck::NoScale.into()
@@ -1718,7 +1739,7 @@ mod tests {
         core.set_stop_on_weight(true);
         core.set_flow_estimate_stop(true);
         core.set_test_profile_yield(Some(36.0));
-        let r = core.start_shot(&profile(36.0), &zero, Duration::from_millis(2_000));
+        let r = core.start_shot(&profile(36.0), &own, Duration::from_millis(2_000));
         assert!(r.accepted);
         assert!(
             r.output.events.contains(&Event::StartNotice {
@@ -1727,18 +1748,21 @@ mod tests {
             "{:?}",
             r.output.events
         );
-        // No target anywhere: no check.
-        let mut core = connected(false);
-        core.set_stop_on_weight(true);
-        core.set_start_settings(false, true, false);
-        let r = core.start_shot(&profile(0.0), &zero, Duration::from_millis(2_000));
-        assert!(r.accepted);
-        assert!(
-            !r.output
-                .events
-                .iter()
-                .any(|e| matches!(e, Event::StartNotice { .. }))
-        );
+        // No target: no check, and the shot doesn't stop on weight.
+        for (p, qc) in [(profile(0.0), own), (profile(36.0), zero)] {
+            let mut core = connected(false);
+            core.set_stop_on_weight(true);
+            core.set_start_settings(false, true, false);
+            let r = core.start_shot(&p, &qc, Duration::from_millis(2_000));
+            assert!(r.accepted);
+            assert!(
+                !r.output
+                    .events
+                    .iter()
+                    .any(|e| matches!(e, Event::StartNotice { .. }))
+            );
+            assert_eq!(core.weight_intent(), None);
+        }
     }
 
     fn steam_session(core: &mut CremaCore, end_ms: u64) -> CoreOutput {

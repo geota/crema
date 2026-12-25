@@ -47,6 +47,7 @@ import { stopArchiveWrites } from '#lib/history/archive-writes.js';
 import { withTimeout } from '#lib/utils/timeout.js';
 import { BACKUP_TEMP_PREFIX } from '#lib/backup/temp-names.js';
 import { DONE_RECORD_NAME, HISTORY_SQLITE_OPFS_PREFIX } from '#lib/history-db/names.js';
+import { RECIPE_INBOX_NAME, stopRecipeWrites } from '#lib/history-db/recipe-capture.js';
 import { SAVER_OPFS_DIR } from '#lib/saver/photo-types.js';
 import { stopSaverWrites } from '#lib/saver/saver-writes.js';
 import { keptWhileSqliteStays, resetDatabases, resetFiles, resetKeysOutsideSweep } from '#lib/stores/registry.js';
@@ -293,8 +294,12 @@ export async function factoryResetLocalData(deps: FactoryResetDeps = {}): Promis
 	for (const name of resetFiles('afterArchiveWrites')) {
 		if (!(await removeSnapshot(deps.privateFiles ?? privateFilesRoot, name))) databasesFailed.push(name);
 	}
-	// The local recipe capture's journal and inbox (#1033 D): no completion
-	// outlives the history it would land in.
+	// The recipe app's inbox (#1033 D, X66): no change outlives the history it
+	// would land in. Its writes stop the same way as the screensaver's below.
+	const recipeStopped = await withTimeout(stopRecipeWrites(), deleteTimeoutMs).then(
+		() => true,
+		() => false
+	);
 	// The screensaver's copied photos and decode cache (#841): stop its
 	// writes, and wait for the ones in flight, first. The wait is bounded:
 	// later writes are refused anyway, and the wipe always goes on. A write
@@ -308,6 +313,7 @@ export async function factoryResetLocalData(deps: FactoryResetDeps = {}): Promis
 		if (!(await removeSnapshot(deps.privateFiles ?? privateFilesRoot, name))) databasesFailed.push(name);
 	}
 	if (!saverStopped && !databasesFailed.includes(SAVER_OPFS_DIR)) databasesFailed.push(SAVER_OPFS_DIR);
+	if (!recipeStopped && !databasesFailed.includes(RECIPE_INBOX_NAME)) databasesFailed.push(RECIPE_INBOX_NAME);
 
 	// Before any `crema.*` key goes: the marker must outlive every file it names (S10).
 	const privateRoot = await readPrivateRoot(deps.privateFiles ?? privateFilesRoot);
@@ -316,8 +322,8 @@ export async function factoryResetLocalData(deps: FactoryResetDeps = {}): Promis
 	const keep = sqliteStayed.length > 0 ? isSqliteHistoryKey : undefined;
 
 	const storageKeysRemoved = clearPrefixed(local, keep) + clearPrefixed(session, keep);
-	// Keys outside the sweep, by name: the shots a frozen tab kept, not a
-	// `crema.` key, so a freeze can't drop them.
+	// Keys outside the sweep, by name: the shots an older build kept,
+	// not a `crema.` key.
 	for (const [storage, kind] of [
 		[local, 'localStorage'],
 		[session, 'sessionStorage']

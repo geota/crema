@@ -8,7 +8,6 @@ import coffee.crema.core.RecipeRelayFields
 import coffee.crema.core.RecipeRunView
 import coffee.crema.core.RelayRecipePick
 import coffee.crema.core.RunActionKind
-import coffee.crema.core.RunEffect
 import coffee.crema.core.RunHolds
 import coffee.crema.core.RunPhase
 import coffee.crema.core.StartPolicy
@@ -48,18 +47,23 @@ private val kindJson = Json { classDiscriminator = "kind"; ignoreUnknownKeys = t
 internal fun hubRecipeFields(records: List<JsonElement>, fields: (String) -> String): JsonObject =
     coreJson.parseToJsonElement(fields(buildJsonObject { put("records", JsonArray(records)) }.toString())).jsonObject
 
+/** The recipes a home automation hub can arm: the core's `recipe_menu` over the stored [records]. */
+internal fun hubRecipeMenu(records: List<JsonElement>): List<coffee.crema.core.RecipeSummary> = coreJson.decodeFromString(
+    kotlinx.serialization.builtins.ListSerializer(coffee.crema.core.RecipeSummary.serializer()),
+    recipeCall("recipe_menu", buildJsonObject { put("records", JsonArray(records)) }.toString()),
+)
+
 /**
  * Why this hub refuses [remote]'s pick of recipe [id], or null: the core's
- * gate ([pick] is its `relayRecipePickJson`), then a recipe in progress here,
- * between its steps too ([locked], the note). So a remote's pick never ends a
- * partial run: it has no Undo for that, as a pick on this hub has.
+ * gate ([pick] is its `relayRecipePickJson`). It never lets a remote end a
+ * recipe in progress, between its steps either: a remote has no Undo for that,
+ * as a pick on this hub has.
  */
 internal fun hubPickRefusal(
     id: String,
     remote: String,
     hub: String,
     records: List<JsonElement>,
-    locked: String?,
     pick: (String) -> String,
 ): String? {
     val input = buildJsonObject {
@@ -70,8 +74,7 @@ internal fun hubPickRefusal(
     }
     return when (val answer = kindJson.decodeFromString(RelayRecipePick.serializer(), pick(input.toString()))) {
         is RelayRecipePick.Refused -> answer.content.message
-        // The core's run may be newer than the one shown here.
-        is RelayRecipePick.Allowed -> locked ?: runInProgressNote().takeIf { (answer.content.runEffect as? RunEffect.Ended)?.content?.partial == true }
+        is RelayRecipePick.Allowed -> null
     }
 }
 
@@ -91,15 +94,11 @@ internal fun relayedTapSaid(tap: MachineCommand.Control, run: RecipeRunView?): S
     else -> null
 }
 
-/** What the picker says while a recipe is in progress. */
-private fun runInProgressNote(): String =
-    BrewSelectionRules.lock(shotRunning = false, guidedBrewRunning = true)?.note ?: HUB_RECIPE_BUSY
-
 // ── The remote ──
 
 /** [cfg]'s recipe fields as the core reads them, or null from a hub that sends none. */
 internal fun readHubRecipes(cfg: ConfigSnapshot): RecipeRelayFields? {
-    val sent = listOf("recipeMenu" to cfg.recipeMenu, "recipeRun" to cfg.recipeRun, "lastRun" to cfg.lastRun, "pickLock" to cfg.pickLock)
+    val sent = listOf("recipeMenu" to cfg.recipeMenu, "recipeRun" to cfg.recipeRun, "lastRun" to cfg.lastRun, "pickLock" to cfg.pickLock, "recipeSave" to cfg.recipeSave)
         .mapNotNull { (key, value) -> value?.let { key to it } }.toMap()
     if (sent.isEmpty()) return null
     return coreJson.decodeFromString(RecipeRelayFields.serializer(), recipeCall("recipe_relay_read", JsonObject(sent).toString()))
@@ -121,9 +120,6 @@ internal fun MainUiState.hubLinkDown(): Boolean = mirror?.reconnecting == true
  */
 internal fun MainUiState.runStartPolicy(): StartPolicy =
     if (mirror != null) mirror.snapshot?.startPolicy ?: StartPolicy.Unknown else startPolicy
-
-/** The control methods that tap on the hub's run: none waits for a later session. */
-internal val RECIPE_TAPS = coffee.crema.ble.proxy.RECIPE_TAP_METHODS
 
 /**
  * The hub takes this remote's taps on its run: it says it does (an older hub

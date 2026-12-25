@@ -215,6 +215,13 @@ pub enum Event {
         /// The preparation's token.
         token: String,
     },
+    /// A Wake someone tapped ([`CremaCore::request_wake`](crate::CremaCore::request_wake))
+    /// ran out with the DE1 still not awake. Show `message`; a hub tells its
+    /// remotes too, one of which may have asked.
+    WakeExpired {
+        /// The sentence to show.
+        message: String,
+    },
     /// The idle-sleep timer ("Sleep after") sent Sleep — see
     /// [`de1_domain::idle_sleep`]. Once per countdown: a Sleep is never
     /// retried. The shells log it; the Sleep report that follows raises the
@@ -296,7 +303,7 @@ pub enum Event {
         /// what the puck and group keep. Only during a shot no scale speaks
         /// for (none connected, or none has reported), seen from its start
         /// and with a dose; `None` otherwise. **An estimate, never a scale
-        /// weight**: shells show it marked as one ("≈ 36 g est.").
+        /// weight**: shells show it marked as one ("36 g est.").
         estimated_weight: Option<f32>,
         /// The water this sample adds to the filter / descale counters, ml —
         /// the volume integrator's increment (gap-capped at
@@ -854,10 +861,6 @@ pub enum Event {
         /// Nothing).
         message: Option<String>,
     },
-    /// A scale-button press mapped to Next step, inside a guided brew: the
-    /// shell calls the session's skip (`brew_session_skip`), as its own Skip
-    /// does. Follows the `ScaleButtonAction` with outcome `Done`.
-    ScaleButtonNextStep,
     /// The connected scale reported its dynamic configuration on its command
     /// characteristic (the Bookoo's `ff12` channel).
     ///

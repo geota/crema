@@ -21,9 +21,7 @@ class RelayedCommandDispatcherTest {
     private val laneExecutor = Executors.newSingleThreadExecutor { Thread(it, LANE) }
     private val actions = RecordingMachineActions()
     private val announced = CopyOnWriteArrayList<String>()
-    private var machineIdle = false
     private var hostNameThrows = false
-    private var machineIdleThrows = false
     private var announceThrows = false
     private val logged = CopyOnWriteArrayList<String>()
     private val phone = CommandOrigin("phone-1", "Phone")
@@ -31,7 +29,6 @@ class RelayedCommandDispatcherTest {
     private val dispatcher = RelayedCommandDispatcher(
         machine = LocalMachine(actions, notify = {}, hostName = { "Tablet" }),
         hostName = { check(!hostNameThrows) { "hostName failed" }; "Tablet" },
-        machineIdle = { check(!machineIdleThrows) { "machineIdle failed" }; machineIdle },
         announce = { text, _ -> check(!announceThrows) { "announce failed" }; announced += text },
         log = { logged += it },
         lane = laneExecutor.asCoroutineDispatcher(),
@@ -65,7 +62,7 @@ class RelayedCommandDispatcherTest {
 
     /** #859: a recipe pick answers once the recipe is armed, and holds no other peer's command meanwhile. */
     @Test
-    fun `a relayed recipe pick answers when the hub armed it, and a Stop doesn't wait for it`() {
+    fun `a relayed recipe pick answers when the hub armed it, and another remote's Stop doesn't wait for it`() {
         assertEquals(CommandOutcome.Accepted, dispatch("setActiveRecipe", "recipe:r"))
         assertEquals("recipePick(recipe:r, phone-1)", actions.applied.single())
         assertEquals(1, actions.peerActivity)
@@ -78,14 +75,10 @@ class RelayedCommandDispatcherTest {
             val pick = launch(start = CoroutineStart.UNDISPATCHED) { answered = dispatcher.dispatch("setActiveRecipe", "recipe:r", phone) }
             assertEquals(CommandOutcome.Accepted, dispatcher.dispatch("machineState", "IDLE", CommandOrigin("phone-2", "Other phone")))
             assertEquals(null, answered, "the pick still waits")
-            // It never answers: given up, and the remote hears it wasn't taken.
+            actions.recipePick.complete(CommandOutcome.Accepted)
             pick.join()
-            assertEquals(CommandOutcome.Refused(coffee.crema.ui.HUB_RECIPE_BUSY), answered)
-            assertEquals(1, actions.recipePicksGivenUp)
+            assertEquals(CommandOutcome.Accepted, answered)
         }
-        // Too late to give up: nobody knows yet, and it isn't called taken.
-        actions.recipePickWaits = false
-        assertIs<CommandOutcome.Unknown>(dispatch("setActiveRecipe", "recipe:r"))
     }
 
     @Test
@@ -230,13 +223,29 @@ class RelayedCommandDispatcherTest {
     }
 
     @Test
-    fun `a relayed idle reads as a wake on an idle machine and a stop otherwise`() {
-        machineIdle = false
-        dispatch("machineState", "IDLE")
-        machineIdle = true
-        dispatch("machineState", "IDLE")
-        assertEquals(listOf("Phone stopped the machine", "Phone woke the machine"), announced.toList())
-        assertEquals(listOf("machineState(IDLE)", "machineState(IDLE)"), actions.applied.toList())
+    fun `a relayed Wake runs the one-way wake, a relayed IDLE is Stop`() {
+        assertEquals(CommandOutcome.Accepted, dispatch("wake"))
+        assertEquals(CommandOutcome.Accepted, dispatch("machineState", "IDLE"))
+        assertEquals(listOf("wake", "machineState(IDLE)"), actions.applied.toList())
+        assertEquals(listOf("Phone woke the machine", "Phone stopped the machine"), announced.toList())
+    }
+
+    /** #1301: a Wake that comes late says so, and nobody hears it woke anything. */
+    @Test
+    fun `a Wake that finds the machine awake is refused, and stops nothing`() {
+        actions.asleep = false
+        assertEquals(CommandOutcome.Refused("The machine isn’t asleep"), dispatch("wake"))
+        assertEquals(listOf("wake"), actions.applied.toList())
+        assertTrue(announced.isEmpty(), "$announced")
+    }
+
+    @Test
+    fun `an unknown verb is refused, not read as Wake or Stop`() {
+        for (method in listOf("Wake", "wakeUp", "stop")) {
+            assertEquals(CommandOutcome.Refused("unknown relayed control: $method"), dispatch(method))
+        }
+        assertIs<CommandOutcome.Refused>(dispatch("wake", "IDLE"))
+        assertTrue(actions.applied.isEmpty(), "${actions.applied}")
     }
 
     @Test
@@ -275,10 +284,6 @@ class RelayedCommandDispatcherTest {
         hostNameThrows = true
         assertEquals(CommandOutcome.Refused("hostName failed"), dispatch("tareScale"))
         hostNameThrows = false
-
-        machineIdleThrows = true // phrase() words an IDLE with it
-        assertEquals(CommandOutcome.Refused("machineIdle failed"), dispatch("machineState", "IDLE"))
-        machineIdleThrows = false
 
         assertTrue(actions.applied.isEmpty(), "nothing ran: ${actions.applied}")
         assertTrue(announced.isEmpty(), "$announced")

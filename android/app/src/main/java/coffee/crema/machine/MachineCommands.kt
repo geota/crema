@@ -64,12 +64,22 @@ interface MachineActions {
     /** A user's machine-state request: cancels a pending shot start, then writes. */
     fun applyMachineState(request: MachineRequest)
 
+    /** The core's one-way wake (`CremaCore::request_wake`): written only to a
+     *  DE1 still asleep at the write, stopping nothing. False when it is
+     *  already awake. */
+    fun applyWake(): Boolean
+
     fun applyCancelMaintenance()
 
     fun applyTareScale()
 
     /** Tare the dose scale: the core's `tare_dose_scale` (#667). */
     fun applyTareDoseScale()
+
+    /** A remote's pick of the container on [role]'s scale, null for none
+     *  (#677): the core's `hub_pick_container`, refused with its reason. It
+     *  takes its turn behind this device's own picks, and answers once done. */
+    fun applyContainerPick(role: coffee.crema.core.ScaleRole, containerId: String?): Deferred<CommandOutcome>
 
     /** A new hot-water dose on the device holding the machine: store it,
      *  push it to the core, show it to remotes. */
@@ -93,10 +103,12 @@ interface MachineActions {
     /** This device's live grinder [id] (#488), or null when it has none. */
     fun liveGrinder(id: String): coffee.crema.core.Grinder? = null
 
-    /** Quick Controls' Save on this device's own bag and profile (#488,
-     *  review F8): refused when there is nothing to save. */
-    fun applyQuickSave(copyName: String?, asNew: Boolean): CommandOutcome =
-        CommandOutcome.Refused("Nothing to save")
+    /** Quick Controls' Save on this device's own bag, recipe and profile
+     *  (#488, review F8), after the cup changes already on their way to the
+     *  core. [done] hears how it went, on Main: refused when there is nothing
+     *  to save. */
+    fun applyQuickSave(save: MachineCommand.QuickSave, done: (CommandOutcome) -> Unit) =
+        done(CommandOutcome.Refused("Nothing to save"))
 
     /** A peer used Crema to drive this machine: presence at the machine. */
     fun notePeerActivity()
@@ -105,13 +117,10 @@ interface MachineActions {
      *  (before that, the prefs load would overwrite it after the reply). */
     fun configReady(): Boolean = true
 
-    /** Why a peer may not change this device's profile now (brew-modes §4: a
-     *  shot or a guided brew runs here), worded for the peer; null = it may. */
-    fun profilePickLock(): String? = null
-
-    /** Why this device's bag and grinder can't change now (a recipe capture
-     *  holds the library while it saves), worded for whoever asked; null = they can. */
-    fun libraryHeld(): String? = null
+    /** [origin] (a peer or a hub) picks profile [id]: why it may not now (something is
+     *  being made here, or a recipe is in progress), worded for whoever asked. Null = it
+     *  may, and an armed recipe has been left for it: the pick is made next. */
+    fun leaveForProfilePick(id: String, origin: coffee.crema.core.PickOrigin): String? = null
 
     /**
      * A peer's pick of this device's recipe [id] (recipes-unified §7.1), from
@@ -124,7 +133,7 @@ interface MachineActions {
 
     /**
      * A peer's tap [tap] on this device's recipe run (§7.1): a
-     * [MachineCommand.RecipeStep] or [MachineCommand.EndRecipe], whose frame
+     * [MachineCommand.RecipeStep], [MachineCommand.EndRecipe] or [MachineCommand.SetSteamStep], whose frame
      * the core decodes, checks and applies (`hub_apply_relay_command`).
      */
     fun applyRecipeTap(tap: MachineCommand.Control): RecipePick =
@@ -132,14 +141,13 @@ interface MachineActions {
 }
 
 /**
- * A peer's recipe pick, or its tap on the run, on its way to the core.
- * [giveUp] ends the wait for [answer]: true when the core hadn't been asked
- * yet, and now never will be; false when it is too late to take back. [said]
- * is what to announce once it is accepted ("started steam"), if anything.
+ * A peer's recipe or container pick, or its tap on the run, on its way to the core.
+ * [answer] is the core's; [said] is what to announce once it is accepted
+ * ("started steam"), if anything.
  */
-class RecipePick(val answer: Deferred<CommandOutcome>, val said: String? = null, val giveUp: () -> Boolean) {
+class RecipePick(val answer: Deferred<CommandOutcome>, val said: String? = null) {
     companion object {
-        fun refused(why: String) = RecipePick(CompletableDeferred(CommandOutcome.Refused(why))) { true }
+        fun refused(why: String) = RecipePick(CompletableDeferred(CommandOutcome.Refused(why)))
     }
 }
 
@@ -158,6 +166,13 @@ class LocalMachine(
 ) : MachineCommands {
 
     override fun execute(cmd: MachineCommand, onOutcome: (CommandOutcome) -> Unit) {
+        // Its answer takes a moment.
+        if (cmd is MachineCommand.QuickSave) {
+            return actions.applyQuickSave(cmd) { outcome ->
+                if (outcome is CommandOutcome.Refused) notify(outcome.reason)
+                onOutcome(outcome)
+            }
+        }
         val outcome = run(cmd, origin = null)
         if (outcome is CommandOutcome.Refused) {
             if (cmd == MachineCommand.StartShot) startRefused(outcome.reason) else notify(outcome.reason)
@@ -169,36 +184,35 @@ class LocalMachine(
     fun run(cmd: MachineCommand, origin: CommandOrigin?): CommandOutcome = when (cmd) {
         MachineCommand.StartShot -> actions.applyStartShot()
         is MachineCommand.StateRequest -> accepted { actions.applyMachineState(cmd.request) }
+        // Here an awake DE1 is what was wanted; a peer hears its tap did nothing.
+        MachineCommand.Wake ->
+            if (actions.applyWake() || origin == null) CommandOutcome.Accepted else CommandOutcome.Refused(NOT_ASLEEP)
         MachineCommand.CancelMaintenance -> accepted { actions.applyCancelMaintenance() }
         MachineCommand.TareScale -> accepted { actions.applyTareScale() }
         MachineCommand.TareDoseScale -> accepted { actions.applyTareDoseScale() }
-        is MachineCommand.QuickSave -> if (origin != null && !actions.configReady()) {
-            CommandOutcome.Refused("${hostName()} is starting up")
-        } else {
-            actions.applyQuickSave(cmd.copyName, cmd.asNew)
-        }
+        // Only a peer sends it, and its answer takes a moment: [pickContainer].
+        is MachineCommand.PickContainer -> CommandOutcome.Refused("Pick it on the scale")
+        // Its answer takes a moment: [execute] and [quickSave].
+        is MachineCommand.QuickSave -> CommandOutcome.Refused("Save it in Brew")
         // Only a peer sends it, and its answer takes a moment: [pickRecipe].
         is MachineCommand.SetActiveRecipe -> CommandOutcome.Refused("Pick it in Brew")
         // The hub's core applies a peer's frame itself: [tapRecipe].
-        is MachineCommand.RecipeStep, is MachineCommand.EndRecipe -> CommandOutcome.Refused("Do this on the device running the recipe")
+        is MachineCommand.RecipeStep, is MachineCommand.EndRecipe, is MachineCommand.SetSteamStep -> CommandOutcome.Refused("Do this on the device running the recipe")
         // A peer's config edit before this device loaded its config would be
         // overwritten by the load after its reply (review 17).
         is MachineCommand.Config -> {
-            // A peer's profile pick while a shot or guided brew runs here
-            // (brew-modes §4): this device's own picker is locked the same way.
-            val locked = if (origin != null && cmd is MachineCommand.SetActiveProfile) actions.profilePickLock() else null
             // A peer's grind dial while this device's grinder collar sets the
             // grind (owner decision 5): refused with the hub's words.
             val followed = if (origin != null && cmd is MachineCommand.SetGrind) actions.grindFollowedBy() else null
-            // A bag or grinder pick while a recipe capture holds the library: refused
-            // with a message, never thrown from the pick.
-            val held = if (cmd is MachineCommand.SetActiveBean || cmd is MachineCommand.SetActiveGrinder) actions.libraryHeld() else null
             when {
                 origin != null && !actions.configReady() -> CommandOutcome.Refused("${hostName()} is starting up")
-                held != null -> CommandOutcome.Refused(held)
-                locked != null -> CommandOutcome.Refused(locked)
                 followed != null -> CommandOutcome.Refused(grindFollowsMessage(followed, hostName()))
                 else -> {
+                    // A peer's profile pick while something is made here
+                    // (brew-modes §4). Asked last: allowed, it leaves an armed recipe.
+                    if (origin != null && cmd is MachineCommand.SetActiveProfile) {
+                        actions.leaveForProfilePick(cmd.id, coffee.crema.core.PickOrigin.Relay(origin.id.orEmpty()))?.let { return CommandOutcome.Refused(it) }
+                    }
                     actions.showConfig(cmd)
                     // A peer's bag pick answers with what it changed (F6).
                     actions.commitConfig(cmd, relayed = origin != null)?.let { CommandOutcome.BagPicked(it) }
@@ -214,6 +228,18 @@ class LocalMachine(
     fun pickRecipe(cmd: MachineCommand.SetActiveRecipe, origin: CommandOrigin): RecipePick =
         if (!actions.configReady()) RecipePick.refused("${hostName()} is starting up")
         else actions.applyRecipePick(cmd.id, origin.id.orEmpty())
+
+    /** A peer's pick of the container on a scale, and its answer once it's done here. */
+    fun pickContainer(cmd: MachineCommand.PickContainer): RecipePick =
+        RecipePick(actions.applyContainerPick(cmd.role, cmd.containerId))
+
+    /** A peer's Save, and its answer once this device saved. */
+    fun quickSave(cmd: MachineCommand.QuickSave): RecipePick {
+        if (!actions.configReady()) return RecipePick.refused("${hostName()} is starting up")
+        val answer = CompletableDeferred<CommandOutcome>()
+        actions.applyQuickSave(cmd) { answer.complete(it) }
+        return RecipePick(answer)
+    }
 
     /** Why a peer's start tapped at [tappedMs] isn't run now, or null (X61). */
     fun relayStartRefusal(tappedMs: ULong): String? = actions.relayStartRefusal(tappedMs)
@@ -241,9 +267,10 @@ class LocalMachine(
                 else -> null
             }
         }
-        MachineCommand.StartShot, is MachineCommand.StateRequest, MachineCommand.CancelMaintenance,
-        MachineCommand.TareScale, MachineCommand.TareDoseScale, is MachineCommand.QuickSave, is MachineCommand.SetActiveRecipe,
-        is MachineCommand.RecipeStep, is MachineCommand.EndRecipe, is MachineCommand.SetStopOnWeight,
+        MachineCommand.StartShot, is MachineCommand.StateRequest, MachineCommand.Wake, MachineCommand.CancelMaintenance,
+        // The hub's core checks a container itself.
+        MachineCommand.TareScale, MachineCommand.TareDoseScale, is MachineCommand.PickContainer, is MachineCommand.QuickSave, is MachineCommand.SetActiveRecipe,
+        is MachineCommand.RecipeStep, is MachineCommand.EndRecipe, is MachineCommand.SetSteamStep, is MachineCommand.SetStopOnWeight,
         is MachineCommand.SetAutoTare, is MachineCommand.SetQc, is MachineCommand.SetGrind, is MachineCommand.AdjustCup,
         is MachineCommand.ResetCup -> null
     }
@@ -256,6 +283,9 @@ class LocalMachine(
         return CommandOutcome.Accepted
     }
 }
+
+/** Why a remote's Wake did nothing. */
+internal const val NOT_ASLEEP = "The machine isn’t asleep"
 
 /** Owner decision 5's words: "The grind follows Motto 80 on Kitchen tablet". */
 fun grindFollowsMessage(grinder: String, host: String): String = "The grind follows $grinder on $host"

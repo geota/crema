@@ -19,8 +19,8 @@ import { clientPort } from '../../../src/lib/history-source/port.ts';
 import { idbDetails } from '../../../src/lib/history-source/details.ts';
 import initCore, { CremaBridge, NotificationSource } from '../../../src/lib/wasm/de1_wasm.js';
 import { RecipeCaptureCoordinator } from '../../../src/lib/history/recipe-capture.ts';
-import { recipeJournal, holdOrdinaryRecipeWriter, type CaptureCommit, type CaptureItem, type CaptureMarker, type BagUpdate, type LibraryFacts } from '../../../src/lib/history-db/recipe-capture.ts';
-import type { OnceName } from '../../../src/lib/history-db/protocol.ts';
+import { recipeInbox, holdOrdinaryRecipeWriter, type CaptureCommit, type EntryProgress, type LibraryFacts } from '../../../src/lib/history-db/recipe-capture.ts';
+import type { BagOf, HistoryBags, OnceName, ReadName } from '../../../src/lib/history-db/protocol.ts';
 import type { ExportShots, RestoreShotsInput } from '../../../src/lib/history-source/types.ts';
 
 const g = Number(new URLSearchParams(location.search).get('g') ?? 0);
@@ -50,14 +50,14 @@ const summarize = (s: StoredShot): ShotSummary =>
 // Stage 2 finds `crema-history` there; this profile is the test's own, so make it.
 const details = idbDetails(new HistoryDb({ expectExisting: () => false }));
 
-/** Stop after the `at`th upsert lands, until `go`. */
+/** Stop after the `at`th write of rows lands, until `go`: a restore's own kind, or an upsert. */
 const gate = { at: 0, n: 0, paused: false, go: () => {} };
 const base = clientPort(client);
 const port: HistoryDbPort = {
 	...base,
 	async write(w: Write) {
 		const out = await base.write(w);
-		if (w.kind === 'upsert' && gate.at > 0 && ++gate.n === gate.at) {
+		if ((w.kind === 'upsert' || w.kind === 'restore') && gate.at > 0 && ++gate.n === gate.at) {
 			gate.paused = true;
 			await new Promise<void>((r) => (gate.go = r));
 			gate.paused = false;
@@ -72,12 +72,14 @@ const err = (e: unknown) => ({ ok: false, code: (e as { code?: string }).code ??
 let cut: ExportShots | null = null;
 
 // R6 fault boundaries use the real core, history client/owner, and OPFS
-// journal. This isolated test profile's synthetic library uses one checked
-// localStorage envelope; BeanLibraryStore itself is exercised in Vitest.
+// inbox. This isolated test profile's synthetic library is one localStorage
+// envelope, a copy of history.db's weights with its id (X70); BeanLibraryStore
+// itself is exercised in Vitest.
 const RECIPE_LIBRARY = 'recipe-test-library';
-const initialLibrary: LibraryFacts = { marker: null, bags: [{ beanId: 'bean:example', weight: { remaining: 40, bagSize: 40 } }] };
-const recipeFacts = (): LibraryFacts => JSON.parse(localStorage.getItem(RECIPE_LIBRARY) ?? JSON.stringify(initialLibrary));
-let recipePhase: 'journal' | 'apply' | 'marker' | 'ack' | null = null;
+const recipeLibrary = (): { id: string | null; bags: BagOf[] } =>
+	JSON.parse(localStorage.getItem(RECIPE_LIBRARY) ?? '{"id":null,"bags":[{"beanId":"bean:example","weight":{"remaining":40,"bagSize":40}}]}');
+const recipeFacts = (): LibraryFacts => ({ marker: null, bags: recipeLibrary().bags });
+let recipePhase: 'record' | 'take' | 'copy' | null = null;
 let recipePaused = false;
 async function pauseRecipe() { recipePaused = true; await new Promise<void>(() => {}); }
 async function createRecipeCoordinator() {
@@ -85,33 +87,40 @@ async function createRecipeCoordinator() {
 	const core = new CremaBridge();
 	const history = {
 		async once<T>(name: OnceName, arg?: unknown): Promise<T> {
-			if (recipePhase === 'marker' && name === 'recipeCaptureAckGround') await pauseRecipe();
 			const out = await client.once<T>(name, arg);
-			if ((recipePhase === 'apply' && name === 'recipeCaptureApply') || (recipePhase === 'ack' && name === 'recipeCaptureAckGround')) await pauseRecipe();
+			if (recipePhase === 'take' && name === 'recipeEntryTake' && (arg as CaptureCommit).aborted_ground) await pauseRecipe();
 			return out;
 		},
+		read: <T>(name: ReadName, ...args: unknown[]) => client.read<T>(name, ...args),
 		capture: (row: string) => client.capture(row)
 	};
 	const library = {
 		recipeCaptureFacts: recipeFacts,
-		saveRecipeCaptureEffects(expected: LibraryFacts, marker: CaptureMarker, updates: BagUpdate[]) {
-			const facts = recipeFacts();
-			if (JSON.stringify(facts) !== JSON.stringify(expected)) throw new Error('Library changed');
-			const bags = facts.bags.map((b) => {
-				const change = updates.find((u) => u.beanId === b.beanId);
-				return change ? { ...b, weight: { ...b.weight, remaining: change.remaining } } : b;
-			});
-			localStorage.setItem(RECIPE_LIBRARY, JSON.stringify({ marker, bags }));
+		storedBags: recipeLibrary,
+		takeHistoryBags: (held: HistoryBags) => localStorage.setItem(RECIPE_LIBRARY, JSON.stringify(held)),
+		// No bag enters, leaves or is weighed here.
+		holdBags: () => {},
+		bagsToTell: null,
+		bagsTold: () => {},
+		bagsAreHistorys: () => {},
+		onBagsMoved: () => {},
+		onBagsStored: () => {},
+		// Only a recipe's own shot here: none lands without one.
+		unownedDebitPlan: () => null
+	};
+	const inbox = {
+		...recipeInbox,
+		async update(id: string, progress: EntryProgress) {
+			await recipeInbox.update(id, progress);
+			if (recipePhase === 'record' && 'commit' in progress && progress.commit.aborted_ground) await pauseRecipe();
+		},
+		async remove(id: string) {
+			const progress = (await recipeInbox.entries()).find((e) => e.id === id)?.progress;
+			if (recipePhase === 'copy' && progress && 'commit' in progress && progress.commit.aborted_ground) await pauseRecipe();
+			await recipeInbox.remove(id);
 		}
 	};
-	const journal = {
-		...recipeJournal,
-		async save(item: CaptureItem) {
-			await recipeJournal.save(item);
-			if (recipePhase === 'journal' && item.capture.aborted_ground) await pauseRecipe();
-		}
-	};
-	return { core, coordinator: new RecipeCaptureCoordinator(core, history, library, journal) };
+	return { core, coordinator: new RecipeCaptureCoordinator(core, history, library, inbox) };
 }
 
 const r1w = {
@@ -121,32 +130,35 @@ const r1w = {
 		const recipe = { v: 1, id: 'recipe:example', name: 'Example', createdAt: 1, updatedAt: 1, steps: [
 			{ id: 's_shot0001', kind: 'shot', profile: { type: 'profile', id: 'profile:example', name: 'Example' }, doseG: 18, yieldTarget: { mode: 'grams', value: 36 } }
 		] };
-		await coordinator.exclusive(async (lease) => {
-			await lease.recover();
-			core.set_shot_selections(JSON.stringify({ bean: { beanId: 'bean:example', name: 'Example bag' } }));
-			core.on_notification(NotificationSource.De1State, new Uint8Array([2, 0]), 0);
-			await lease.input(null, (facts) => ({ capture: JSON.parse(core.recipe_arm_local_json(JSON.stringify({ facts,
-				at: { monoMs: 0, wallMs: 100_000 }, recipe, arm: {}, validation: {} }))) as CaptureCommit, output: null }));
-		});
+		const at = { monoMs: 0, wallMs: 100_000 };
+		await coordinator.open(at, () => {});
+		core.set_shot_selections(JSON.stringify({ bean: { beanId: 'bean:example', name: 'Example bag' } }));
+		core.on_notification(NotificationSource.De1State, new Uint8Array([2, 0]), 0);
+		const refused = coordinator.arm(at, JSON.stringify(recipe), {}, {} as Parameters<typeof coordinator.arm>[3]);
+		if (refused) throw new Error(refused.refused);
 		recipePhase = phase;
-		await coordinator.exclusive(async (lease) => {
-			await lease.recover();
-			core.on_notification(NotificationSource.De1State, new Uint8Array([4, 5]), 1000);
-			core.on_notification(NotificationSource.De1ShotSample, new Uint8Array([0x12, 0x34, 0x90, 0x00, 0x28, 0x00, 0x5C, 0x80, 0x00, 0x58, 0x00, 0x5A, 0x00, 0x5D, 0x00, 0x60, 0x40, 0x03, 0x96]), 1250);
-			const out = core.on_notification(NotificationSource.De1State, new Uint8Array([2, 0]), 2000);
-			// The completion's own native identity names its head.
-			const done = (JSON.parse(out) as { events: { type: string; content?: { recipe_capture?: number | null } }[] }).events.find((e) => e.type === 'ShotCompleted');
-			await lease.drain({ ctx: { completedAt: 102_000 }, capture: done?.content?.recipe_capture ?? null }, 18, () => {});
-		});
+		core.on_notification(NotificationSource.De1State, new Uint8Array([4, 5]), 1000);
+		core.on_notification(NotificationSource.De1ShotSample, new Uint8Array([0x12, 0x34, 0x90, 0x00, 0x28, 0x00, 0x5C, 0x80, 0x00, 0x58, 0x00, 0x5A, 0x00, 0x5D, 0x00, 0x60, 0x40, 0x03, 0x96]), 1250);
+		const out = core.on_notification(NotificationSource.De1State, new Uint8Array([2, 0]), 2000);
+		// The completion's own native identity names its head.
+		const done = (JSON.parse(out) as { events: { type: string; content?: { recipe_capture?: number | null } }[] }).events.find((e) => e.type === 'ShotCompleted');
+		coordinator.completed({ ctx: { completedAt: 102_000 } as never, capture: done!.content!.recipe_capture!, content: { duration: 1_000, disposition: 'DiscardAborted' }, fallbackDoseG: 18 }, () => {}, () => {});
+		coordinator.wake();
 	},
 	recipePaused: () => recipePaused,
-	recipeJournal: () => recipeJournal.read(),
+	/** What the inbox's first entry writes, as recorded in it. */
+	async recipeEntry(): Promise<CaptureCommit | null> {
+		const progress = (await recipeInbox.entries())[0]?.progress;
+		return progress && 'commit' in progress ? progress.commit : null;
+	},
 	recipeFacts,
-	recipeDelivery: (item: CaptureItem) => client.once('recipeCaptureDelivery', item),
+	/** What history.db holds the bag at. */
+	recipeHeld: async () => (await client.read<HistoryBags | null>('bags'))?.bags[0]?.weight.remaining ?? null,
+	recipeCheckpoint: () => client.once('recipeCaptureCheckpoint'),
 	async recipeRecover() {
 		const { core, coordinator } = await createRecipeCoordinator();
-		try { await coordinator.exclusive((lease) => lease.recover()); }
-		finally { coordinator.dispose(); core.free(); }
+		try { await coordinator.deliverBacklog(() => {}); }
+		finally { await coordinator.close(); core.free(); }
 	},
 	async ordinaryAdmission() {
 		try { const release = await holdOrdinaryRecipeWriter(); release(); return { ok: true }; }

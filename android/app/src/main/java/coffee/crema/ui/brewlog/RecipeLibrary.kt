@@ -242,7 +242,9 @@ fun BrewRecipeCard(
     onShare: (() -> Unit)? = null,
 ) {
     RecipeCardLayout(
-        icon = methodIcon(recipe.method),
+        // A recipe with a picked icon is never one of these: it has a DocRecipeCard.
+        picked = null,
+        method = recipe.method,
         eyebrow = methodLabel(recipe.method),
         badges = {
             if (isBuiltin) RecipeBadge(if (isHidden) "HIDDEN" else "BUILT-IN", primary = false)
@@ -289,7 +291,9 @@ fun BrewRecipeCard(
  */
 @Composable
 fun RecipeCardLayout(
-    icon: String,
+    /** Its picked icon's name, else its method's brewer is drawn, else a cup. */
+    picked: String?,
+    method: String?,
     eyebrow: String?,
     name: String,
     stepChain: String,
@@ -306,23 +310,25 @@ fun RecipeCardLayout(
     var confirmDelete by remember { mutableStateOf(false) }
     CremaCard(modifier = modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Row(
-                    Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    PhIcon(icon, sizeDp = 13, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    eyebrow?.let { Eyebrow(it) }
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                coffee.crema.ui.recipes.RecipeIcon(picked, method, sizeDp = 40)
+                Column(Modifier.weight(1f)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) { eyebrow?.let { Eyebrow(it) } }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { badges() }
+                    }
+                    Text(
+                        name.ifBlank { "Untitled recipe" },
+                        style = MaterialTheme.typography.titleLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { badges() }
             }
-            Text(
-                name.ifBlank { "Untitled recipe" },
-                style = MaterialTheme.typography.titleLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
             credit()
             brewLine?.let {
                 Text(
@@ -351,7 +357,7 @@ fun RecipeCardLayout(
                 if (onBrew == null) Spacer(Modifier.weight(1f)) else CremaButton(
                     onClick = onBrew,
                     modifier = Modifier.weight(1f).testTag("recipe-brew"),
-                    icon = icon,
+                    icon = methodIcon(method),
                     label = "Make it now",
                 )
                 Box(Modifier.testTag("recipe-menu")) { CremaOverflowMenu(items = menu { confirmDelete = true }) }
@@ -359,10 +365,11 @@ fun RecipeCardLayout(
         }
     }
     if (confirmDelete) {
+        val text = coffee.crema.ui.confirmText(coffee.crema.core.ConfirmQuestion.DeleteRecipe(name))
         CremaConfirmDialog(
-            title = "Delete recipe?",
-            body = coffee.crema.ui.deleteRecipeBody(name),
-            confirmLabel = "Delete",
+            title = text.title,
+            body = text.body,
+            confirmLabel = text.confirmLabel,
             action = ConfirmAction.DeleteRecipe,
             onConfirm = { onDelete(); confirmDelete = false },
             onDismiss = { confirmDelete = false },

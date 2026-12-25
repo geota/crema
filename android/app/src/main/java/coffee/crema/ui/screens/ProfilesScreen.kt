@@ -596,10 +596,11 @@ private fun ProfileCard(
         }
     }
     if (confirmDelete) {
+        val text = coffee.crema.ui.deleteProfileText(profile.name, linkedBags)
         CremaConfirmDialog(
-            title = "Delete profile?",
-            body = coffee.crema.ui.profileDeleteBody(profile.name, linkedBags),
-            confirmLabel = "Delete",
+            title = text.title,
+            body = text.body,
+            confirmLabel = text.confirmLabel,
             action = ConfirmAction.DeleteProfile,
             onConfirm = { onDelete(); confirmDelete = false },
             onDismiss = { confirmDelete = false },

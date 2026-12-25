@@ -7,6 +7,8 @@
 	 *
 	 * - Left column: the run clock, then the steps (glyph, label, the core's
 	 *   key numbers, status), the current one highlighted.
+	 * - On a phone the steps come last, under the step card: a long list would
+	 *   push the card's words off the screen.
 	 * - Tiles: Weight / Flow against the step's target, then the current step:
 	 *   its prep and body lines, its clock (the time left on a countdown) and
 	 *   progress, and the actions the core allows on it. Its label and numbers
@@ -35,11 +37,13 @@
 	import XIcon from 'phosphor-svelte/lib/XIcon';
 	import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimpleIcon';
 	import CheckIcon from 'phosphor-svelte/lib/CheckIcon';
+	import HouseIcon from 'phosphor-svelte/lib/HouseIcon';
 	import ScalesIcon from 'phosphor-svelte/lib/ScalesIcon';
 	import WarningIcon from 'phosphor-svelte/lib/WarningIcon';
 	import { ClockCounts, DeviceRole, RunActionKind, RunPhase, RunScaleNoteKind, StepKindName, type SteamRunView, type StepView } from '#lib/core/crema-core.js';
 	import type { DocRecipe } from '#lib/brew/recipes.svelte.js';
 	import { previewSteps, recipeWeighsOn, type FootPress, type RecipeRun } from '#lib/brew/recipe-run.svelte.js';
+	import { armedOver, canUndoHubRecipe, undoHubRecipe } from '#lib/brew/hub-recipe.svelte.js';
 	import { runWeighsOn } from '#lib/brew/recipe-scale.js';
 	import { methodLabel } from '#lib/brew/methods.js';
 	import type { ShotRow } from '#lib/history/model.js';
@@ -54,7 +58,7 @@
 	import SteamRunCard from '#lib/components/steam/SteamRunCard.svelte';
 	import SteamStepCard from '#lib/components/steam/SteamStepCard.svelte';
 	import type { VesselReadout } from '#lib/scale/vessel.js';
-	import { stepCard } from '#lib/steam/copy.js';
+	import { stepCard, stepMilkG } from '#lib/steam/copy.js';
 	import { jugName } from '#lib/steam/jug.js';
 	import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
 
@@ -71,6 +75,7 @@
 		tareFlash = false,
 		dose = null,
 		steam = null,
+		phone = false,
 		chart
 	}: {
 		run: RecipeRun;
@@ -107,6 +112,8 @@
 			onStart: () => void;
 			onStop: () => void;
 		} | null;
+		/** One column: the step's card comes before the list, as on Android's phone. */
+		phone?: boolean;
 		/** The curve of the shot this run has made. */
 		chart?: Snippet;
 	} = $props();
@@ -123,11 +130,15 @@
 	/** The scale the tile shows: on a Steam step the one the milk is on. */
 	const tileOnDose = $derived(steamDetail && steam ? steam.onDose : runOnDose);
 	const weightM = $derived(tileOnDose ? doseM : convertWeight(connected ? weightG : null, prefs.weightUnit));
-	const targetM = $derived(convertWeight(current?.target?.g ?? steamDetail?.milkG ?? null, prefs.weightUnit));
 	const steamMilk = getSteamMilkStore();
+	/** The Steam step in this cup: what was set for it, and its time. */
+	const steamStep = $derived(steamDetail && steamMilk.view?.step?.stepId === current?.id ? (steamMilk.view?.step ?? null) : null);
+	/** The milk it asks for in this cup, grams. */
+	const askedG = $derived(steamDetail && steamStep ? stepMilkG(steamStep, steamDetail) : steamDetail?.milkG);
+	const targetM = $derived(convertWeight(current?.target?.g ?? askedG ?? null, prefs.weightUnit));
 	const steamCard = $derived.by(() => {
-		const step = steamMilk.view?.step;
-		if (!steamDetail || !step || step.stepId !== current?.id) return null;
+		if (!steamDetail || !steamStep) return null;
+		const step = steamStep;
 		return stepCard(step, steamDetail, {
 			jug: jugName(step.containerId ?? steamDetail.vesselId),
 			scale: connected || dose?.connected === true,
@@ -290,7 +301,17 @@
 							<span class="rr-scale-off">The dose scale isn’t connected. Connect it, or start now and tap Next yourself.</span>
 						{/if}
 					</div>
-				{:else if armedHere && startsOnPour}<p class="rr-note">{view?.startNote ?? 'Pour to start, or tap Start'}</p>{/if}
+				{:else if armedHere && startsOnPour && !armedOver(view)}<p class="rr-note">{view?.startNote ?? 'Pour to start, or tap Start'}</p>{/if}
+				{#if armedHere && armedOver(view)}
+					<!-- A hub armed it (#865): where it came from, and the way back. -->
+					<p class="rr-note rr-armed" role="status" data-testid="recipe-armed-over">
+						<HouseIcon aria-hidden="true" />
+						<span>{armedOver(view)}</span>
+						{#if canUndoHubRecipe(view)}
+							<button type="button" class="rr-link" onclick={undoHubRecipe}>Undo</button>
+						{/if}
+					</p>
+				{/if}
 				{#if ready?.brewNote}
 					<!-- This cup's own dose, and what it does to the targets (designs/recipes/runner.html). -->
 					<p class="rr-brew-note" role="status" data-testid="recipe-brew-note">
@@ -318,7 +339,7 @@
 <div class="crema-dash-main mb rr" data-testid="recipe-runner">
 	<div class="crema-dash-timercol">
 		<ExtractionTimer seconds={run.elapsedMs / 1000} step={caption} />
-		<ManualSteps items={rows} current={currentIndex} />
+		{#if !phone}<ManualSteps items={rows} current={currentIndex} />{/if}
 	</div>
 	<div class="crema-dash-chartcol">
 		<div class="crema-readouts mb-tiles">
@@ -330,7 +351,7 @@
 				color="var(--tel-weight)"
 				dimmed={jugTile?.muted ?? false}
 				note={jugTile?.muted ? jugTile.line : null}
-				target={(current?.target || steamDetail?.milkG != null) && run.live ? targetM.value : undefined}
+				target={(current?.target || askedG != null) && run.live ? targetM.value : undefined}
 				secondaryLabel="FLOW"
 				secondaryValue={flowVal}
 				secondaryUnit="g/s"
@@ -355,7 +376,7 @@
 						{#if steamDetail && steam?.run}
 							{@render steaming()}
 						{:else if steamCard && steam}
-							<SteamStepCard card={steamCard} poured={(steamMilk.view?.milkG ?? 0) / (steamDetail?.milkG || 1)} groupHead={steam.groupHead} onCalibrate={steamMilk.openSheet} />
+							<SteamStepCard card={steamCard} poured={(steamMilk.view?.milkG ?? 0) / (askedG || 1)} groupHead={steam.groupHead} onCalibrate={steamMilk.openSheet} />
 						{:else if stepCountsDown && run.stepClockMs != null}
 							<div class="rr-clock">{countdown(run.stepClockMs)} <span class="rr-clock-unit">left</span></div>
 						{:else if current.primary && !blind}
@@ -382,6 +403,7 @@
 		{#if run.stopped}
 			<p class="rr-stopped" role="alert">The recipe is waiting to be saved. Reload to finish it.</p>
 		{/if}
+		{#if phone}<ManualSteps items={rows} current={currentIndex} follow={false} />{/if}
 	</div>
 </div>
 {/if}
@@ -567,6 +589,11 @@
 	}
 	.rr-scale-note[data-kind='back'] :global(svg) {
 		color: var(--success);
+	}
+	.rr-armed {
+		display: flex;
+		align-items: center;
+		gap: 8px;
 	}
 	.rr-brew-note {
 		margin: 0;

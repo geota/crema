@@ -361,3 +361,45 @@ fn a_shot_that_can_be_taken_out_says_what_stays() {
         assert_eq!(said(parts(), json!([row])), [None, None]);
     }
 }
+
+/// Milk or a time set for the cup shows beside the recipe's, as a shot's
+/// target does.
+#[test]
+fn a_steam_set_for_the_cup_says_both() {
+    let steam = |step: Value, part: Value| {
+        let mut recipe = flat_white();
+        recipe["steps"][1] = step;
+        let mut parts = parts();
+        parts[1] = part;
+        lines(&view(
+            &json!({"run": run(&recipe, parts), "shots": [shot(36.0)]}),
+        ))[1]
+            .clone()
+    };
+    let by_milk = json!({"id": "s_steam001", "kind": "steam", "milkG": 130});
+    let part = |target: f32| {
+        json!({"kind": "steam", "stepId": "s_steam001", "status": "done", "targetG": target,
+               "weighedG": 152, "setS": 34, "timeSource": "weighed", "ranS": 34})
+    };
+    assert_eq!(
+        steam(by_milk.clone(), part(150.0)),
+        "2 Steam | 152 g weighed (asked 130 g \u{b7} this cup 150 g) \u{b7} ran 34 s | -"
+    );
+    assert_eq!(
+        steam(by_milk, part(130.0)),
+        "2 Steam | 152 g weighed (asked 130 g) \u{b7} ran 34 s | -"
+    );
+    let timed = json!({"id": "s_steam001", "kind": "steam", "steamS": 10});
+    let part = |source: &str| {
+        json!({"kind": "steam", "stepId": "s_steam001", "status": "done", "setS": 15,
+               "timeSource": source, "ranS": 15})
+    };
+    assert_eq!(
+        steam(timed.clone(), part("typed")),
+        "2 Steam | ran 15 s (asked 10 s \u{b7} this cup 15 s) | -"
+    );
+    assert_eq!(
+        steam(timed, part("machine")),
+        "2 Steam | ran 15 s (asked 10 s) | -"
+    );
+}

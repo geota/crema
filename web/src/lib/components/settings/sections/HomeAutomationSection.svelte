@@ -11,6 +11,7 @@
 	 */
 	import { onMount } from 'svelte';
 	import LockIcon from 'phosphor-svelte/lib/LockIcon';
+	import { brokerCarry } from '#lib/mqtt/broker-carry.js';
 	import { brokerUrlVerdict } from '#lib/mqtt/broker-url.js';
 	import { generateBrokerPassword, passwordVault, type KeptPassword } from '#lib/mqtt/credentials.js';
 	import { getMqttRuntime } from '#lib/mqtt/runtime.svelte.js';
@@ -42,7 +43,11 @@
 
 	/** The kept password and the broker it is for, read from the vault; never written anywhere else. */
 	let kept = $state<KeptPassword | null>(null);
-	const password = $derived(kept?.password ?? null);
+	/** It was confirmed for another broker than the address typed: never sent there (#827). */
+	const elsewhere = $derived(kept !== null && kept.broker !== null && verdict.ok && !brokerCarry(kept.broker, verdict.url).password);
+	const password = $derived(elsewhere ? null : (kept?.password ?? null));
+	/** Commands went off with a change of broker or sign-in: said until they are on again. */
+	let commandsWentOff = $state(false);
 	let shown = $state(false);
 
 	/** Something typed or made that Connect hasn't confirmed: Connect shows again. */
@@ -95,7 +100,14 @@
 		typed = null;
 		if (signIn === 'generated') await keep(generateBrokerPassword(), null);
 		shown = false;
-		store.update({ signIn });
+		changeBroker({ signIn });
+	}
+
+	/** Change the broker or the sign-in, and note when that turned commands off. */
+	function changeBroker(change: Parameters<typeof store.update>[0]): void {
+		const had = store.current.publish.commands;
+		store.update(change);
+		if (had) commandsWentOff = !store.current.publish.commands;
 	}
 
 	async function setRemember(remember: boolean): Promise<void> {
@@ -130,15 +142,15 @@
 	async function connect(): Promise<void> {
 		if (!verdict.ok) return;
 		if (s.signIn !== 'none') {
-			const next = s.signIn === 'own' ? (typed ?? kept?.password ?? null) : (kept?.password ?? null);
+			const next = s.signIn === 'own' ? (typed ?? password) : password;
 			if (next === null || next.length === 0) {
-				toast.error('Enter the password first.');
+				toast.error(s.signIn === 'own' ? 'Enter the password first.' : 'Make a new password for this broker first.');
 				return;
 			}
 			await keep(next, verdict.url);
 			typed = null;
 		}
-		store.update({ url: url.trim(), username: s.signIn === 'own' ? username.trim() : s.username, enabled: true });
+		changeBroker({ url: url.trim(), username: s.signIn === 'own' ? username.trim() : s.username, enabled: true });
 		// The same settings with a new password still connect again.
 		void runtime.apply(false, true);
 	}
@@ -219,6 +231,7 @@
 								{WEB_USERNAME} · {password === null ? '…' : shown ? password : '•'.repeat(password.length)}
 							</span>
 						</span>
+						{#if elsewhere}<span class="ha-err">The password you had is for another broker. Make a new one for this one.</span>{/if}
 						<span class="ha-actions">
 							<StButton label={shown ? 'Hide' : 'Show'} icon={shown ? 'eye-slash' : 'eye'} onClick={() => (shown = !shown)} />
 							<StButton label="Copy" icon="copy" disabled={password === null} onClick={copyPassword} />
@@ -242,7 +255,7 @@
 								class="ha-input"
 								type="password"
 								aria-label="Password"
-								placeholder="Password"
+								placeholder={elsewhere ? 'Password for this broker' : 'Password'}
 								autocomplete="off"
 								value={typed ?? password ?? ''}
 								oninput={(e) => (typed = e.currentTarget.value)}
@@ -266,7 +279,7 @@
 	{/if}
 	<div class="ha-lock">
 		<LockIcon aria-hidden="true" />
-		<span>This tab session only, or encrypted on this browser if you tick Remember. Never in backups or exports, never sent to your other devices.</span>
+		<span>The password: this tab session only, or encrypted on this browser if you tick Remember. Never in backups or exports, never sent to your other devices.</span>
 	</div>
 </StGroup>
 
@@ -309,10 +322,13 @@
 <StGroup title="Commands from your hub">
 	<StRow
 		title="Allow commands from your hub"
-		sub="Wake and sleep the DE1, never mid-shot. Nothing that pours: shots, steam, water and flush stay at the machine."
+		sub="Wake and sleep the DE1, and pick one of your pinned profiles or recipes, never mid-shot. A recipe it picks waits for you to start it. Nothing that pours: shots, steam, water and flush stay at the machine."
 	>
 		{#snippet control()}
 			<StToggle on={s.publish.commands} onChange={(v) => publish({ commands: v })} label="Allow commands from your hub" />
+		{/snippet}
+		{#snippet hint()}
+			{#if commandsWentOff && !s.publish.commands}Commands are off for this broker. Turn them on again if you want them here.{/if}
 		{/snippet}
 	</StRow>
 </StGroup>

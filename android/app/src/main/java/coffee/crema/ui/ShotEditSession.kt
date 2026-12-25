@@ -47,10 +47,10 @@ class ShotEditSession(
         draft = change(start).pruned()
     }
 
-    /** Whether the detail holds anything unsaved for [row]: a net change, a refused date, a tag being typed. */
+    /** Whether the detail holds anything unsaved for [row]: a net change, a refused date or TDS, a tag being typed. */
     fun unsaved(row: ShotRow?): Boolean = row != null && draftFor(row.id)?.unsaved(row) == true
 
-    /** Whether Save can run for [row]: a net change, no refused date, no Save running. */
+    /** Whether Save can run for [row]: a net change, no refused date or TDS, no Save running. */
     fun saveable(row: ShotRow?): Boolean = !saving && row != null && draftFor(row.id)?.saveable(row) == true
 
     /** [row] as Save would leave it: what the detail shows (a tag still being typed isn't a chip yet). */

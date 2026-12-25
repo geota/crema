@@ -3,6 +3,7 @@ package coffee.crema.ui
 import android.app.Application
 import android.os.SystemClock
 import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewModelScope
 import coffee.crema.core.BrewMode
 import coffee.crema.core.DeviceRole
 import coffee.crema.core.NotificationSource
@@ -11,9 +12,13 @@ import coffee.crema.core.RunPhase
 import coffee.crema.core.ShotDisposition
 import coffee.crema.core.StepGroup
 import coffee.crema.history.HistoryStore
-import coffee.crema.history.RecipeCaptureJournal
+import coffee.crema.history.LegacyRecipeJournal
+import coffee.crema.history.RecipeCaptureInbox
+import coffee.crema.history.RecipeEntryCut
 import coffee.crema.history.Stage2Rule
 import coffee.crema.persist.SafeFile
+import coffee.crema.persist.StoreLock
+import kotlinx.coroutines.async
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.jsonArray
@@ -52,6 +57,8 @@ class RecipeRunVmTest {
 
     @After fun close() {
         AppBoot.enabledForTest = null
+        RecipeEntryCut.refuseForTest = { false }
+        SafeFile.beforeRename = {}
         VmHarness.end(viewModels)
         reopened?.let(VmHarness::end)
     }
@@ -110,19 +117,17 @@ class RecipeRunVmTest {
         VmHarness.idleUntil("the facade armed") { VmHarness.ownState(vm).guidedBrew.phase == "armed" }
     }
 
-    @Test fun `the selector keeps a remote or a replay on the facade`() {
-        assertEquals(AppBootKind.Recipes, AppBoot.choose(supportsRuns = true, remote = false, replay = false, enabled = true))
-        assertEquals(AppBootKind.Facade, AppBoot.choose(supportsRuns = false, remote = false, replay = false, enabled = true))
-        assertEquals(AppBootKind.Facade, AppBoot.choose(supportsRuns = true, remote = true, replay = false, enabled = true))
-        assertEquals(AppBootKind.Facade, AppBoot.choose(supportsRuns = true, remote = false, replay = true, enabled = true))
+    @Test fun `only the switch or a store without runs keeps the facade`() {
+        assertEquals(AppBootKind.Recipes, AppBoot.choose(supportsRuns = true, enabled = true))
+        assertEquals(AppBootKind.Facade, AppBoot.choose(supportsRuns = false, enabled = true))
         // On by default (-PrecipeBoot=0 builds it off); off: the facade.
         assertEquals(true, coffee.crema.BuildConfig.RECIPE_BOOT)
-        assertEquals(AppBootKind.Facade, AppBoot.choose(supportsRuns = true, remote = false, replay = false, enabled = false))
+        assertEquals(AppBootKind.Facade, AppBoot.choose(supportsRuns = true, enabled = false))
     }
 
     @Test fun `a failed recipe boot stops the runner and never falls back to the facade`() {
         // A journal the route can't recover: the route's open fails.
-        File(VmHarness.app().filesDir, RecipeCaptureJournal.FILE_NAME).writeText("{not a journal")
+        File(VmHarness.app().filesDir, LegacyRecipeJournal.FILE_NAME).writeText("{not a journal")
         val vm = session(boot = AppBootKind.Recipes)
         assertEquals(AppBootKind.Recipes, run(vm).boot, "the boot stays the recipe boot")
         assertTrue(run(vm).stopped)
@@ -136,6 +141,37 @@ class RecipeRunVmTest {
     }
 
     // ── Arming and the action routing ────────────────────────────────────
+
+    /** §3.11: the core takes the press; the runner shows and saves the step it moved to. */
+    @Test fun `the scale's Next step moves the run on, and a paused run refuses it`() {
+        val vm = session()
+        VmHarness.bridge(vm).connectScale("Skale", emptyList())
+        vm.setScaleButtonAction(
+            "Skale II", 2, false, coffee.crema.core.ButtonContext.Manual, coffee.crema.core.ButtonAction.NextStep,
+        )
+        assertTrue(arm(vm))
+        assertTrue(act(vm, RunActionKind.Start))
+        val steps = assertNotNull(run(vm).view).steps.map { it.id }
+        assertEquals(steps[0], run(vm).view?.current)
+        var at = SystemClock.elapsedRealtime() + 1_000
+        fun press() {
+            at += 1_000
+            VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).onNotification(NotificationSource.SCALE_BUTTON, byteArrayOf(2), at.toULong()))
+            VmHarness.drainCoreLane(vm)
+            VmHarness.idle()
+        }
+        press()
+        VmHarness.idleUntil("the next step") { run(vm).view?.current == steps[1] }
+        assertEquals("Next step", vm.ui.value.scaleButtonPill?.title)
+        VmHarness.idleUntil("saved") { VmHarness.bridge(vm).recipeWaiting() == 0u }
+
+        assertTrue(act(vm, RunActionKind.Pause))
+        press()
+        assertEquals(steps[1], run(vm).view?.current)
+        val pill = assertNotNull(vm.ui.value.scaleButtonPill)
+        assertEquals("It's paused \u00b7 Resume first", pill.title)
+        assertEquals(ScaleButtonPillTone.Refused, pill.tone)
+    }
 
     @Test fun `a built-in arms, starts, steps, goes back and ends`() {
         val vm = session()
@@ -170,7 +206,8 @@ class RecipeRunVmTest {
         val ended = run(vm).view
         assertTrue(ended == null || !runLive(ended), "ended: ${ended?.phase}")
         assertFalse(run(vm).stopped)
-        assertTrue(VmHarness.library(vm).recipeInputSettled)
+        // What the taps changed is written afterwards (X66).
+        VmHarness.idleUntil("written") { VmHarness.library(vm).recipeInputSettled }
     }
 
     @Test fun `the ready card lists the recipe's steps before the arm, and the armed run's after`() {
@@ -214,6 +251,8 @@ class RecipeRunVmTest {
         val view = run(vm).view
         assertNotNull(finishedAfter(null, null, view, System.currentTimeMillis()), "an unclosed card would show")
         assertNull(finishedAfter(null, null, view, System.currentTimeMillis(), closed = finished.card.runId), "a closed card doesn't come back")
+        val overMqtt = view?.copy(armedBy = coffee.crema.core.HeadlessSource.Mqtt)
+        assertNull(finishedAfter(finished, null, overMqtt, System.currentTimeMillis()), "a recipe a hub armed shows in its place")
     }
 
     @Test fun `an action the step doesn't take is refused without stopping the route`() {
@@ -243,11 +282,7 @@ class RecipeRunVmTest {
         assertTrue(arm(vm))
         state(5, 5)
         // A pour while steaming isn't fed: the run stays armed.
-        for (g in listOf(0f, 5f, 5f)) {
-            vm.recipeRun.onReading(DeviceRole.CupScale, g, null)
-            VmHarness.advance(RecipeRunController.FEED_INTERVAL_MS + 50)
-        }
-        VmHarness.idleUntil("settled") { VmHarness.library(vm).recipeInputSettled }
+        for (g in listOf(0f, 5f, 5f)) VmHarness.feedRecipe(vm, DeviceRole.CupScale, g)
         assertEquals(RunPhase.Armed, run(vm).view?.phase, "a reading while steaming changes nothing")
         assertFalse(run(vm).stopped, "a refused reading doesn't stop the route")
 
@@ -315,6 +350,42 @@ class RecipeRunVmTest {
         assertEquals(false to null, vm.brewKeepAliveForTest)
     }
 
+    /** #1400: a hand-only run doesn't keep the DE1 awake, so its sleep comes during one. */
+    @Test fun `the saver stays off a run in progress, whatever the DE1 does, and comes back once it is abandoned`() {
+        val vm = session()
+        var at = 1_000uL
+        fun de1(state: Byte) {
+            VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).onNotification(NotificationSource.DE1_STATE, byteArrayOf(state, 0), at))
+            at += 1_000uL
+            VmHarness.drainCoreLane(vm)
+            VmHarness.idle()
+        }
+        fun saver() = VmHarness.ownState(vm).saverVisible
+        vm.setScreensaverAfterMin(1)
+        de1(SLEEP)
+        de1(IDLE)
+        assertTrue(arm(vm))
+        de1(SLEEP)
+        assertTrue(saver(), "an armed recipe holds nothing")
+
+        assertTrue(act(vm, RunActionKind.Start))
+        VmHarness.idle()
+        assertFalse(saver(), "the run takes it down")
+        de1(IDLE)
+        de1(SLEEP)
+        assertFalse(saver(), "the DE1's sleep doesn't raise it")
+        assertTrue(act(vm, RunActionKind.Pause))
+        de1(IDLE)
+        de1(SLEEP)
+        VmHarness.advance(2 * 60_000)
+        assertFalse(saver(), "nor while paused, nor the idle clock")
+
+        VmHarness.advance(25 * 60_000)
+        // The timeout's tick is the core's to answer, on its own thread.
+        VmHarness.advanceUntil("20 minutes with no progress to end it") { !VmHarness.ownState(vm).runHoldsSaver() }
+        VmHarness.advanceUntil("the idle clock to show it", stepMs = 1_000) { saver() }
+    }
+
     // ── The scale a run weighs on (#877) ─────────────────────────────────
 
     /** Two pours and a drawdown, weighed on the dose scale. */
@@ -327,11 +398,7 @@ class RecipeRunVmTest {
         return id
     }
 
-    private fun feed(vm: MainViewModel, role: DeviceRole, g: Float, flow: Float? = null) {
-        vm.recipeRun.onReading(role, g, flow)
-        VmHarness.advance(RecipeRunController.FEED_INTERVAL_MS + 50)
-        VmHarness.idleUntil("fed") { VmHarness.library(vm).recipeInputSettled }
-    }
+    private fun feed(vm: MainViewModel, role: DeviceRole, g: Float, flow: Float? = null) = VmHarness.feedRecipe(vm, role, g, flow)
 
     @Test fun `the pour on the brew scale starts an armed run, the dose scale's doesn't`() {
         val vm = session()
@@ -424,7 +491,8 @@ class RecipeRunVmTest {
         assertTrue(act(vm, RunActionKind.End), "ended before any shot")
         val controller = VmHarness.library(vm)
         VmHarness.onMain("the cup's checkpoint") { controller.recipeCheckpoint(60_000, System.currentTimeMillis()) }
-        assertFalse(controller.recipeLibraryBlockedForTest)
+        VmHarness.idleUntil("written") { controller.recipeInputSettled }
+        assertFalse(controller.recipeWaits)
         assertFalse(run(vm).stopped)
         assertTrue(arm(vm, "recipe:example-ended"), "the next arm lands")
     }
@@ -538,6 +606,222 @@ class RecipeRunVmTest {
         }
     }
 
+    // ── Start waits for no save (X62, X66) ───────────────────────────────
+
+    /** The DE1's requested state for hot water (`MachineState::HotWater`). */
+    private val hotWater = 6
+
+    /** Started on a DE1 that starts from the app, and moved onto the recipe's
+     *  water step: the run is live, nothing poured. */
+    private fun onWaterStep(vm: MainViewModel) {
+        VmHarness.appStart(vm)
+        val steps = """{"id":"s_setup001","kind":"instruction","text":"Prepare the cup"},{"id":"s_water001","kind":"water","amount":{"mode":"grams","value":120}},""" +
+            """{"id":"s_serve001","kind":"instruction","text":"Serve"}"""
+        vm.recipeRun.recipeDocJson = { id -> """{"v":1,"id":"$id","name":"Example water","steps":[$steps],"createdAt":1,"updatedAt":1}""".takeIf { id == "recipe:example-water" } }
+        assertTrue(arm(vm, "recipe:example-water"))
+        assertTrue(act(vm, RunActionKind.Start))
+        assertTrue(act(vm, RunActionKind.Next))
+        VmHarness.idleUntil("on the water step") { run(vm).view?.current == "s_water001" && run(vm).view?.phase == RunPhase.Running }
+    }
+
+    /** With the store held, as a save holding it would. */
+    private fun <T> storeHeld(block: () -> T): T {
+        VmHarness.idleUntil("the store is free to hold") { StoreLock.mutex.tryLock() }
+        try {
+            return block()
+        } finally {
+            StoreLock.mutex.unlock()
+        }
+    }
+
+    private fun de1(vm: MainViewModel, state: Byte, sub: Byte) {
+        VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).onNotification(NotificationSource.DE1_STATE, byteArrayOf(state, sub), SystemClock.elapsedRealtime().toULong()))
+        VmHarness.drainCoreLane(vm)
+    }
+
+    private fun nothingAsked(vm: MainViewModel, asked: List<Int>) {
+        VmHarness.drainCoreLane(vm)
+        VmHarness.idle()
+        assertFalse(hotWater in asked, "no water: $asked")
+    }
+
+    @Test fun `Start and End go through while a save holds the store`() {
+        val vm = session()
+        onWaterStep(vm)
+        val asked = VmHarness.de1Requests(vm)
+        storeHeld {
+            assertTrue(act(vm, RunActionKind.StartMachine), "the core took it")
+            VmHarness.idleUntil("the hot water asked for") { hotWater in asked }
+            de1(vm, 6, 5)
+            de1(vm, 2, 0)
+            VmHarness.idleUntil("the water done") { run(vm).view?.current == "s_serve001" }
+            assertTrue(act(vm, RunActionKind.End))
+            assertFalse(runLive(run(vm).view), "ended, the store still held")
+        }
+        VmHarness.idleUntil("written") { VmHarness.library(vm).recipeInputSettled }
+    }
+
+    /** Taps keep their order: an End, then a Start, both made at once. */
+    @Test fun `a Start right behind an End is refused, and asks for no water`() {
+        val vm = session()
+        onWaterStep(vm)
+        val asked = VmHarness.de1Requests(vm)
+        val (end, start) = storeHeld {
+            val end = vm.viewModelScope.async { vm.recipeRun.act(RunActionKind.End) }
+            val start = vm.viewModelScope.async { vm.recipeRun.act(RunActionKind.StartMachine) }
+            VmHarness.idleUntil("End, then Start, the store held") { end.isCompleted && start.isCompleted }
+            end to start
+        }
+        assertTrue(VmHarness.onMain("End") { end.await() }, "End went")
+        assertFalse(VmHarness.onMain("Start") { start.await() }, "Start refused")
+        nothingAsked(vm, asked)
+    }
+
+    /** An espresso begun at the group head reaches the core as the DE1 reports
+     *  it, so a Start after it is refused: no water during extraction. */
+    @Test fun `a Start after an espresso began at the group head is refused`() {
+        val vm = session()
+        onWaterStep(vm)
+        val asked = VmHarness.de1Requests(vm)
+        storeHeld {
+            de1(vm, 4, 5)
+            assertFalse(act(vm, RunActionKind.StartMachine), "refused")
+            nothingAsked(vm, asked)
+        }
+    }
+
+    @Test fun `Start during a restore is refused`() {
+        val vm = session()
+        onWaterStep(vm)
+        val asked = VmHarness.de1Requests(vm)
+        LibraryController::class.java.getDeclaredField("restoreRunning").apply { isAccessible = true }
+            .set(VmHarness.library(vm), { true })
+        assertFalse(act(vm, RunActionKind.StartMachine), "refused")
+        nothingAsked(vm, asked)
+    }
+
+    /** The owner's rule (X62, X66 item 6): while saves keep failing no recipe
+     *  Start goes, since its shot couldn't be saved either. */
+    private fun startWaitsForSaves(fail: () -> Unit, mend: () -> Unit) {
+        val vm = session()
+        val library = VmHarness.library(vm)
+        fail()
+        onWaterStep(vm)
+        val asked = VmHarness.de1Requests(vm)
+        VmHarness.idleUntil("the failed rounds") { library.recipeDrainIdleForTest }
+        assertFalse(act(vm, RunActionKind.StartMachine), "refused")
+        assertTrue("waiting to be saved" in vm.ui.value.userMessages.last(), "${vm.ui.value.userMessages}")
+        nothingAsked(vm, asked)
+
+        mend()
+        // The refused Start has it tried again at once; else its own timer does.
+        VmHarness.advanceUntil("written") { library.recipeInputSettled && library.recipeDrainIdleForTest }
+        assertTrue(act(vm, RunActionKind.StartMachine), "${vm.ui.value.userMessages}")
+        VmHarness.idleUntil("the hot water asked for") { hotWater in asked }
+    }
+
+    /** One failed write, and the store works again: nothing tells the
+     *  consumer, which writes the change once and takes a Start again. */
+    @Test fun `a delivery that failed once is tried again by itself, and Start goes`() {
+        val vm = session()
+        val library = VmHarness.library(vm)
+        onWaterStep(vm)
+        VmHarness.idleUntil("settled") { library.recipeInputSettled && library.recipeDrainIdleForTest }
+        val written = java.util.concurrent.CopyOnWriteArrayList<String>()
+        var fail = true
+        RecipeEntryCut.refuseForTest = { commit ->
+            if (fail) { fail = false; error("Example disk full") }
+            written += commit.toString()
+            false
+        }
+        assertTrue(act(vm, RunActionKind.Pause))
+        VmHarness.idleUntil("the failed round") { !fail && library.recipeDrainIdleForTest }
+        assertTrue(library.recipeWaits)
+        assertEquals(emptyList(), written.toList())
+        VmHarness.advanceUntil("the change written") { library.recipeInputSettled && library.recipeDrainIdleForTest }
+        assertEquals(1, written.size, "written once")
+        assertTrue(act(vm, RunActionKind.Resume))
+        val asked = VmHarness.de1Requests(vm)
+        assertTrue(act(vm, RunActionKind.StartMachine), "${vm.ui.value.userMessages}")
+        VmHarness.idleUntil("the hot water asked for") { hotWater in asked }
+    }
+
+    /** The core's outputs, the consumer's rounds and the taps re-read the view
+     *  on threads of their own. One held up between its read and its publish
+     *  put its older view over a newer one, where it stayed until the run
+     *  moved again: the next tap was then refused, as not on this step. */
+    @Test fun `a view read earlier never replaces one read later`() {
+        val vm = session()
+        onWaterStep(vm)
+        val stepId = assertNotNull(run(vm).view?.current)
+        fun core(action: String) = VmHarness.bridge(vm).recipeActionOutcomeJson(
+            """{"at":{"monoMs":${SystemClock.elapsedRealtime()},"wallMs":${System.currentTimeMillis()}},""" +
+                """"action":{"runId":"${run(vm).view!!.runId}","stepId":"$stepId","action":"$action"}}""",
+        )
+        // Holds up the first refresh between its read and its publish, until
+        // the later one is done, or shows that it waits its turn.
+        val held = java.util.concurrent.CountDownLatch(1)
+        val later = java.util.concurrent.CountDownLatch(1)
+        val publish = RecipeRunController::class.java.getDeclaredField("updateUi").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val real = publish.get(vm.recipeRun) as ((MainUiState) -> MainUiState) -> Unit
+        publish.set(vm.recipeRun, { change: (MainUiState) -> MainUiState ->
+            if (Thread.currentThread().name == "earlier refresh" && held.count > 0) {
+                held.countDown()
+                later.await(500, java.util.concurrent.TimeUnit.MILLISECONDS)
+            }
+            real(change)
+        })
+        try {
+            core("pause")
+            val earlier = kotlin.concurrent.thread(name = "earlier refresh") { vm.recipeRun.refresh() }
+            assertTrue(held.await(10, java.util.concurrent.TimeUnit.SECONDS))
+            core("resume")
+            vm.recipeRun.refresh()
+            later.countDown()
+            earlier.join()
+        } finally {
+            publish.set(vm.recipeRun, real)
+        }
+        assertEquals(RunPhase.Running, run(vm).view?.phase)
+        assertTrue(act(vm, RunActionKind.Pause), "the step's button takes the tap")
+    }
+
+    /** The tries come 3, 10, then every 30 s after the last, and a tap
+     *  between them doesn't put the next one off. */
+    @Test fun `the consumer's own tries back off, and taps don't delay them`() {
+        val vm = session()
+        val library = VmHarness.library(vm)
+        onWaterStep(vm)
+        VmHarness.idleUntil("settled") { library.recipeInputSettled && library.recipeDrainIdleForTest }
+        val tries = java.util.concurrent.atomic.AtomicInteger()
+        RecipeEntryCut.refuseForTest = { tries.incrementAndGet(); error("Example disk full") }
+        fun tried(n: Int) {
+            VmHarness.idleUntil("try $n") { tries.get() >= n && library.recipeDrainIdleForTest }
+            assertEquals(n, tries.get())
+        }
+        assertTrue(act(vm, RunActionKind.Pause))
+        tried(1)
+        for ((i, wait) in listOf(3_000L, 10_000L, 30_000L, 30_000L).withIndex()) {
+            VmHarness.advance(wait - 1_000)
+            assertTrue(act(vm, if (i % 2 == 0) RunActionKind.Resume else RunActionKind.Pause))
+            tried(i + 1)
+            VmHarness.advance(1_000)
+            tried(i + 2)
+        }
+    }
+
+    @Test fun `Start is refused while the store takes no saves`() = startWaitsForSaves(
+        fail = { RecipeEntryCut.refuseForTest = { error("Example failure") } },
+        mend = { RecipeEntryCut.refuseForTest = { false } },
+    )
+
+    /** A full disk: the inbox fails first, and holds nothing to deliver. */
+    @Test fun `Start is refused while the inbox takes no change`() = startWaitsForSaves(
+        fail = { SafeFile.beforeRename = { if (it.path.contains(RecipeCaptureInbox.DIR_NAME)) throw java.io.IOException("Example full disk") } },
+        mend = { SafeFile.beforeRename = {} },
+    )
+
     @Test fun `Start on a machine step goes to the machine, and its flow can be taken out of the recipe`() {
         val vm = session()
         val core = VmHarness.bridge(vm)
@@ -556,7 +840,8 @@ class RecipeRunVmTest {
         // The start's log line lands from the core lane: wait for it.
         VmHarness.idleUntil("the core's shot start ran") { vm.live.value.eventLog.any { "weight stop is off for this shot" in it } }
         assertFalse(run(vm).stopped)
-        assertTrue(VmHarness.library(vm).recipeInputSettled)
+        // What the taps changed is written afterwards (X66).
+        VmHarness.idleUntil("written") { VmHarness.library(vm).recipeInputSettled }
 
         // The shot runs on the machine and lands on the run's step.
         core.setShotSelections("""{"bean":{"name":"Example bag"}}""")
@@ -612,5 +897,10 @@ class RecipeRunVmTest {
         val second = session(boot = AppBootKind.Facade, store = ViewModelStore().also { reopened = it })
         VmHarness.idleUntil("this cup resumed") { "19.5" in VmHarness.bridge(second).cupJson() }
         assertNotEquals(cup, "")
+    }
+
+    private companion object {
+        const val SLEEP: Byte = 0
+        const val IDLE: Byte = 2
     }
 }

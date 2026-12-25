@@ -65,6 +65,18 @@ pub struct RecipeLastRun {
     pub ended_at_ms: Option<u64>,
 }
 
+/// The armed recipe as Brew's Save button needs it: what a
+/// [`crate::QuickSaveRecipe`] says, without the recipe.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecipeSaveTarget {
+    /// The recipe's name.
+    pub name: String,
+    /// Save would change it.
+    pub changed: bool,
+}
+
 /// The recipe fields of the hub's config snapshot. The hub embeds them as
 /// they are, under these names.
 #[typeshare]
@@ -86,6 +98,10 @@ pub struct RecipeRelayFields {
     /// Why the hub refuses every pick now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pick_lock: Option<PickLock>,
+    /// The recipe Brew's Save on the hub writes to now (#1390); `None` =
+    /// Save is the profile's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe_save: Option<RecipeSaveTarget>,
 }
 
 impl RecipeRelayFields {
@@ -100,6 +116,9 @@ impl RecipeRelayFields {
         let fits = |f: &Self| f.message_bytes() <= max;
         if fits(&self) {
             return self;
+        }
+        if let Some(save) = &mut self.recipe_save {
+            cut(&mut save.name);
         }
         self.last_run = None;
         if fits(&self) {
@@ -296,7 +315,7 @@ fn text(v: &Value, key: &str) -> Option<String> {
 /// Read the hub's recipe fields, whatever their version.
 ///
 /// `fields` is an object with any of the snapshot's `recipeMenu`,
-/// `recipeRun`, `lastRun` and `pickLock`, as received. What this build can't
+/// `recipeRun`, `lastRun`, `pickLock` and `recipeSave`, as received. What this build can't
 /// read is dropped at the smallest level it can be: a step of an unknown kind
 /// keeps its words and shows as "made on a newer Crema"; a run in an unknown
 /// phase shows its steps, with nothing to do on them; a run is dropped only
@@ -322,6 +341,7 @@ pub fn recipe_relay_read(fields: &Value) -> RecipeRelayFields {
             .get("pickLock")
             .filter(|l| l.is_object())
             .map(read_lock),
+        recipe_save: soft(fields, "recipeSave"),
     }
 }
 
@@ -400,6 +420,7 @@ fn read_run_fields(v: &Value) -> Option<RecipeRunView> {
         detach_offer: soft(v, "detachOffer"),
         start_note: text(v, "startNote"),
         armed_by: soft(v, "armedBy"),
+        flow_running: soft(v, "flowRunning").unwrap_or_default(),
     })
 }
 

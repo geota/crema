@@ -1,6 +1,6 @@
 //! A remote's taps on this hub's recipe run (`recipes-unified.md` §3.8,
-//! §7.1; M6): `recipeStep` and `endRecipe`, decoded and applied here and
-//! nowhere else.
+//! §7.1; M6): `recipeStep`, `endRecipe` and `setSteamStep` (#1207), decoded
+//! and applied here and nowhere else.
 //!
 //! The hub's shell hands over the `control` frame as it came. This is the
 //! only place that mints a [`RelayToken`], so no shell can pass off a tap of
@@ -38,8 +38,11 @@
 //! while this hub's recipe is running or paused, where the remote's step
 //! button names its step, and when as late as a tap would be. Every other
 //! command, and every start made on the hub, is as before.
-use de1_domain::{BrewDebitBag, MOVED_ON, RunAction, RunActionKind, RunNow, RunPhase, needs_de1};
-use de1_relay_app::command::{RecipeStepAction, RecipeTap};
+use de1_domain::{
+    BrewDebitBag, MOVED_ON, RecipeRun, RunAction, RunActionKind, RunNow, RunPhase, SteamSetTo,
+    needs_de1,
+};
+use de1_relay_app::command::{RecipeStepAction, RecipeTap, SteamStepSet};
 use de1_relay_app::{Decoded, RelayCommand, decode_command};
 
 use super::{ActionOrigin, RecipeActionError, RecipeHandChange, RelayToken};
@@ -68,9 +71,9 @@ fn tap_too_late(tapped_ms: u64, now_ms: u64) -> bool {
 }
 
 impl CremaCore {
-    /// Decode a remote's `recipeStep` or `endRecipe` and apply it to this
-    /// hub's run at `at`, as the same tap on the hub's own runner. See the
-    /// module docs.
+    /// Decode a remote's `recipeStep`, `endRecipe` or `setSteamStep` and
+    /// apply it to this hub's run at `at`, as the same tap on the hub's own
+    /// screens. See the module docs.
     ///
     /// # Errors
     /// [`RecipeActionError::Refused`] with the message for the remote's
@@ -85,9 +88,18 @@ impl CremaCore {
         bag: Option<&BrewDebitBag>,
         group_evidence: Option<&de1_history::capture::RecipeCaptureGroupEvidence>,
     ) -> Result<RecipeHandChange, RecipeActionError> {
-        let (tap, kind) = match decode_command(method, args) {
-            Decoded::Valid(RelayCommand::RecipeStep { tap, action }) => (tap, run_action(action)),
-            Decoded::Valid(RelayCommand::EndRecipe { tap }) => (tap, RunActionKind::End),
+        enum Ask {
+            Act(RunActionKind),
+            Steam(Option<SteamSetTo>),
+        }
+        let (tap, ask) = match decode_command(method, args) {
+            Decoded::Valid(RelayCommand::RecipeStep { tap, action }) => {
+                (tap, Ask::Act(run_action(action)))
+            }
+            Decoded::Valid(RelayCommand::EndRecipe { tap }) => (tap, Ask::Act(RunActionKind::End)),
+            Decoded::Valid(RelayCommand::SetSteamStep { tap, set }) => {
+                (tap, Ask::Steam(set.map(steam_set)))
+            }
             Decoded::Valid(_) => return Err("Not a recipe step command".into()),
             Decoded::Invalid(reason) => return Err(RecipeActionError::refused(reason)),
         };
@@ -105,6 +117,14 @@ impl CremaCore {
         if tap_too_late(tap.tapped_ms, now.mono_ms) {
             return Err(RecipeActionError::refused(RELAY_TAP_TOO_LATE));
         }
+        let kind = match ask {
+            Ask::Act(kind) => kind,
+            // It starts nothing, so it takes no token.
+            Ask::Steam(to) => {
+                self.relay_tap_run(&tap)?;
+                return self.recipe_set_steam_step(&tap.run, &tap.step, to, now);
+            }
+        };
         self.relay_tap_is_current(&tap, kind)?;
         let action = RunAction {
             run_id: tap.run,
@@ -141,6 +161,16 @@ impl CremaCore {
         tap_too_late(tapped_ms, now_ms).then_some(RELAY_TAP_TOO_LATE)
     }
 
+    /// The run the tap names, while it is the one this hub relays.
+    fn relay_tap_run(&self, tap: &RecipeTap) -> Result<&RecipeRun, RecipeActionError> {
+        self.user_session
+            .recipe_run
+            .as_ref()
+            // A recipe that doesn't use the DE1 stays on this device (O1).
+            .filter(|run| run.run_id() == tap.run && needs_de1(run.doc()))
+            .ok_or_else(|| RecipeActionError::refused(MOVED_ON))
+    }
+
     /// The tap's run is the one this hub relays, and a start or a Redo
     /// names the step the run is on: the run checks the step of every other
     /// action, but takes a Start without one, and a Redo on the step before.
@@ -150,26 +180,10 @@ impl CremaCore {
         kind: RunActionKind,
     ) -> Result<(), RecipeActionError> {
         let moved_on = || RecipeActionError::refused(MOVED_ON);
-        let run = self
-            .user_session
-            .recipe_run
-            .as_ref()
-            // A recipe that doesn't use the DE1 stays on this device (O1).
-            .filter(|run| run.run_id() == tap.run && needs_de1(run.doc()))
-            .ok_or_else(moved_on)?;
+        let run = self.relay_tap_run(tap)?;
         if matches!(kind, RunActionKind::Start | RunActionKind::StartMachine)
             && let Some(i) = run.active_index()
             && run.doc().steps[i].id != tap.step
-        {
-            return Err(moved_on());
-        }
-        // A remote's Redo is for the step it shows. The run would read one
-        // on a later step as the done step before, which the hub's own Redo
-        // means: a tap from before a Mark done there would undo it.
-        if kind == RunActionKind::Redo
-            && run
-                .current_index()
-                .is_none_or(|i| run.doc().steps[i].id != tap.step)
         {
             return Err(moved_on());
         }
@@ -187,16 +201,11 @@ impl CremaCore {
     }
 }
 
-/// Whether `method` and `args` are a well-formed remote Start on a machine
-/// step: the one relayed tap that needs no history cut (X62).
-pub(super) fn is_relayed_start_machine(method: &str, args: &str) -> bool {
-    matches!(
-        decode_command(method, args),
-        Decoded::Valid(RelayCommand::RecipeStep {
-            action: RecipeStepAction::StartMachine,
-            ..
-        })
-    )
+fn steam_set(set: SteamStepSet) -> SteamSetTo {
+    match set {
+        SteamStepSet::MilkG(g) => SteamSetTo::MilkG(f32::from(g)),
+        SteamStepSet::SteamS(s) => SteamSetTo::SteamS(f32::from(s)),
+    }
 }
 
 fn run_action(action: RecipeStepAction) -> RunActionKind {

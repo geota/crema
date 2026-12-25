@@ -55,6 +55,7 @@ import coffee.crema.ble.De1BleManager
 import coffee.crema.ble.ScaleBleManager
 import coffee.crema.core.ClockCounts
 import coffee.crema.core.DeviceRole
+import coffee.crema.core.HeadlessSource
 import coffee.crema.core.MachineState
 import coffee.crema.core.RecipeRunView
 import coffee.crema.core.RunActionKind
@@ -82,6 +83,8 @@ import coffee.crema.ui.activeStep
 import coffee.crema.ui.milkOnDose
 import coffee.crema.ui.recipeShot
 import coffee.crema.ui.hubLinkDown
+import coffee.crema.ui.doseReadingG
+import coffee.crema.ui.doseScaleUp
 import coffee.crema.ui.hubTakesTaps
 import coffee.crema.ui.hubTap
 import coffee.crema.ui.remoteHubLabel
@@ -95,6 +98,7 @@ import coffee.crema.core.steamAtTemperature
 import coffee.crema.ui.steamDone
 import coffee.crema.ui.steamRun
 import coffee.crema.ui.steamStepCard
+import coffee.crema.ui.stepMilkG
 import coffee.crema.ui.stepMilkLine
 import coffee.crema.ui.tileVessel
 import coffee.crema.ui.components.SteamAfter
@@ -247,13 +251,13 @@ internal fun readySteps(run: RecipeRunUi, recipeId: String, preview: () -> List<
 
 /**
  * The ready card's line: how an armed run starts, else nothing. On the dose
- * scale only a tap starts it, armed or not.
+ * scale only a tap starts it, armed or not, as when a hub armed it (#865).
  */
 internal fun readyNote(run: RecipeRunUi, recipeId: String, onDose: Boolean = false): String? {
     if (onDose) return "Tap Start when you pour"
     val view = run.view ?: return null
     if (view.runId == null || view.recipeId != recipeId || view.phase != RunPhase.Armed) return null
-    return view.startNote ?: "Pour to start, or tap Start"
+    return view.startNote ?: "Pour to start, or tap Start".takeIf { view.armedBy == null }
 }
 
 /** The runner's page: the steps beside the current step on a wide screen, stacked on a phone. */
@@ -474,14 +478,15 @@ private val TILE_BESIDE_MIN = 560.dp
 @Composable
 private fun RunWeightTile(vm: MainViewModel, ui: MainUiState, modifier: Modifier) {
     val steam = ui.recipeRun.steamStep
-    val target = ui.recipeRun.current?.target?.g ?: steam?.milkG
+    val step = ui.steamMilk.view?.step?.takeIf { it.stepId == ui.recipeRun.view?.current }
+    val target = ui.recipeRun.current?.target?.g ?: steam?.let { stepMilkG(step, it) }
     LiveReadouts(vm.live) { live ->
         val cup = if (steam == null) null else rememberVessel(ui, live, ScaleRole.Cup)
         val onDose = if (steam == null) ui.recipeRun.view.onDose else ui.milkOnDose(live, cup)
         // On a Steam step, the milk in the jug.
         val jug = if (steam == null) null else if (onDose) rememberVessel(ui, live, ScaleRole.Dose) else ui.tileVessel(cup)
         // A dropped or quiet scale's last reading isn't the weight now, nor is its flow.
-        val g = if (onDose) live.doseScaleWeightG.takeIf { ui.doseScale.connected } else live.scaleWeightG.takeIf { ui.scaleState == ScaleBleManager.State.READY }
+        val g = if (onDose) ui.doseReadingG(live).takeIf { ui.doseScaleUp } else live.scaleWeightG.takeIf { ui.scaleState == ScaleBleManager.State.READY }
         val flow = (if (onDose) live.doseScaleFlowGPerS else live.scaleFlowGPerS).takeIf { g != null }
         val weight = convertWeight(g?.coerceAtLeast(0f), ui.weightUnit)
         ChannelCard(
@@ -616,6 +621,7 @@ private fun RunReadyCard(vm: MainViewModel, ui: MainUiState, recipe: coffee.crem
                 Eyebrow(recipe.methodName ?: "Recipe", color = MaterialTheme.colorScheme.primary)
                 Text(recipe.name.ifBlank { "Untitled recipe" }, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 readyNote(run, recipe.id, onDose)?.let { Note(it) }
+                armedOver(run, recipe.id)?.let { ArmedOver(it, onUndo = vm::undoHubRecipe.takeIf { run.headlessUndo == run.view?.runId }) }
                 if (onDose) ReadyDoseScale(vm, ui)
                 brewNote?.let { BrewDoseNote(it) }
             }
@@ -624,6 +630,33 @@ private fun RunReadyCard(vm: MainViewModel, ui: MainUiState, recipe: coffee.crem
                     steps.forEach { s -> RunStepRow(s, current = false) }
                 }
             }
+        }
+    }
+}
+
+/** "Armed over MQTT" on the ready card of [recipeId], when nobody at the app armed it (#865); null otherwise. */
+internal fun armedOver(run: RecipeRunUi, recipeId: String): String? {
+    val view = run.view?.takeIf { it.runId != null && it.recipeId == recipeId && it.phase == RunPhase.Armed } ?: return null
+    return when (view.armedBy) {
+        HeadlessSource.Mqtt -> "Armed over MQTT"
+        HeadlessSource.HomeAssistant -> "Armed by Home Assistant"
+        HeadlessSource.Widget -> "Armed from the widget"
+        null -> null
+    }
+}
+
+/** Where the arm came from, with its Undo while this session has one. */
+@Composable
+private fun ArmedOver(text: String, onUndo: (() -> Unit)?) {
+    Row(
+        Modifier.fillMaxWidth().padding(top = 6.dp).testTag("recipe-armed-over"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        PhIcon("house", sizeDp = 16, tint = MaterialTheme.colorScheme.onSurfaceVariant, contentDescription = null)
+        Note(text)
+        if (onUndo != null) {
+            CremaButton(onClick = onUndo, variant = CremaButtonVariant.Text, label = "Undo", modifier = Modifier.testTag("recipe-armed-undo"))
         }
     }
 }
@@ -674,6 +707,20 @@ private fun RunStepsCard(ui: MainUiState, modifier: Modifier, scroll: Boolean) {
 @Composable
 internal fun rememberRecipeShot(vm: MainViewModel, ui: MainUiState, recipe: coffee.crema.ui.DocRecipe?): ShotSteps? =
     recipe?.let { ui.recipeShot { remember(it.id, ui.brewLibrary) { vm.recipePreviewSteps(it.id) } } }
+
+/**
+ * Whether Brew shows the "This cup" chip: its changes are an espresso shot's,
+ * so not with a recipe that has no Shot step, picked here ([manual], [recipe])
+ * or run by the [hub] (#1215).
+ */
+@Composable
+internal fun cupChipShown(vm: MainViewModel, ui: MainUiState, manual: Boolean, recipe: coffee.crema.ui.DocRecipe?, hub: RecipeRunView?): Boolean {
+    if (!manual && hub == null) return true
+    val steps = hub?.steps
+        ?: ui.recipeRun.view?.takeIf { ui.recipeRun.armedOrLive }?.steps
+        ?: recipe?.let { remember(it.id, ui.brewLibrary) { vm.recipePreviewSteps(it.id) } }
+    return steps.orEmpty().any { it.kind == StepKindName.Shot }
+}
 
 /**
  * The recipe's steps beside its shot (#856, X56), in the Phase card's place on
@@ -863,7 +910,7 @@ private fun RunSteamStep(vm: MainViewModel, ui: MainUiState, detail: StepDetailS
             step, detail,
             SteamStepFacts(
                 jug = ui.jugName(step.containerId ?: detail.vesselId),
-                scale = ui.scaleState == ScaleBleManager.State.READY || ui.doseScale.connected,
+                scale = ui.scaleState == ScaleBleManager.State.READY || ui.doseScaleUp,
                 fromMilk = ui.steamFromMilk,
                 heater = live.steamTemp?.takeIf { !steamAtTemperature(it, targetC) }?.let { it to targetC },
                 flowMlS = ui.steamMilk.view?.flowMlS,
@@ -872,7 +919,7 @@ private fun RunSteamStep(vm: MainViewModel, ui: MainUiState, detail: StepDetailS
             ),
         )
         SteamStepBody(
-            card, poured = (ui.steamMilk.view?.milkG ?: 0f) / (detail.milkG ?: 1f), groupHead = ui.runStartPolicy() == StartPolicy.GroupHeadOnly,
+            card, poured = (ui.steamMilk.view?.milkG ?: 0f) / (stepMilkG(step, detail) ?: 1f), groupHead = ui.runStartPolicy() == StartPolicy.GroupHeadOnly,
             onCalibrate = vm.steamMilk::openCalibration.takeIf { ui.mirror == null }, probe = ui.probePlan(),
         )
     }

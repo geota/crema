@@ -28,8 +28,12 @@ class MachineCommandCodecTest {
         MachineCommand.SetGrind("2.1.3"),
         MachineCommand.SetGrind("4⅓"),
         MachineCommand.SetActiveRecipe("recipe:r"),
+        MachineCommand.PickContainer(coffee.crema.core.ScaleRole.Cup, "container:a"),
+        MachineCommand.PickContainer(coffee.crema.core.ScaleRole.Dose, null),
         MachineCommand.EndRecipe("run:r", "s_a", 42uL),
+        MachineCommand.SetSteamStep("run:r", "s_a", null, 42uL),
         MachineCommand.QuickSave(null, asNew = false),
+        MachineCommand.QuickSave(null, asNew = false, toProfile = true),
         MachineCommand.QuickSave("Blooming 2", asNew = false),
         MachineCommand.QuickSave("Blooming 2", asNew = true),
         MachineCommand.SetStopOnWeight(true),
@@ -71,8 +75,7 @@ class MachineCommandCodecTest {
         for (cmd in samples.filterIsInstance<MachineCommand.Relayable>().filter { it.sentByRemotes() }) {
             val wire = assertNotNull(MachineCommandCodec.encode(cmd, 42u), "$cmd")
             val back = assertIs<MachineCommandCodec.Decoded.Valid>(MachineCommandCodec.decode(wire.method, wire.args), "$cmd")
-            // Wake shares Stop's IDLE on this wire; the primary applies the same write.
-            assertEquals(if (cmd == MachineCommand.Wake) MachineCommand.Stop else cmd, back.command, "$cmd via $wire")
+            assertEquals(cmd, back.command, "$cmd via $wire")
             // X61: a start carries its tapped time; nothing else does.
             assertEquals(42uL.takeIf { MachineCommandCodec.tapped(cmd) }, back.tappedMs, "$cmd via $wire")
         }
@@ -91,7 +94,9 @@ class MachineCommandCodecTest {
         assertEquals(MachineCommand.Sleep, ok("machineState", "SLEEP").command)
         assertEquals(MachineCommandCodec.Decoded.Valid(MachineCommand.StartSteam, 9u), ok("machineState", "STEAM,9"))
         assertEquals(MachineCommandCodec.Decoded.Valid(MachineCommand.StartShot, 7u), ok("startShot", "7"))
-        assertEquals(MachineCommandCodec.Wire("machineState", "IDLE"), MachineCommandCodec.encode(MachineCommand.Wake))
+        assertEquals(MachineCommandCodec.Wire("machineState", "IDLE"), MachineCommandCodec.encode(MachineCommand.Stop))
+        assertEquals(MachineCommandCodec.Wire("wake", ""), MachineCommandCodec.encode(MachineCommand.Wake))
+        assertEquals(MachineCommand.Wake, ok("wake").command)
         assertEquals(MachineCommandCodec.Wire("startShot", "7"), MachineCommandCodec.encode(MachineCommand.StartShot, 7u))
         assertEquals(MachineCommandCodec.Wire("machineState", "HOT_WATER,0"), MachineCommandCodec.encode(MachineCommand.StartHotWater))
         // X61: an older build's start, with no time, and its raw Espresso are refused.

@@ -617,9 +617,9 @@ export function mergeBeanEdit(base: Bean, edited: Bean, current: Bean, nowMs = D
 /**
  * The bag editor's Remaining — `de1_domain::edited_remaining`, the rule
  * Android uses too (REVIEW-CORE H6), both shown while editing and saved:
- * Remaining set here stands; a new bag, or one that had no size, starts full;
- * a bag that had a size keeps its remaining, so resizing one that ran out
- * leaves it empty (a resize is a correction, not a refill). `base` is the bag
+ * Remaining set here stands; a new bag, or one given its first size, starts
+ * full; any other bag keeps its remaining, so resizing one that ran out leaves
+ * it empty (a resize is a correction, not a refill). `base` is the bag
  * the editor opened on, `null` for a new bag.
  */
 export function editedRemaining(

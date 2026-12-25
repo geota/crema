@@ -4,10 +4,12 @@
 		resolveModeTargets as wasmResolveModeTargets,
 		steam_at_temperature as wasmSteamAtTemperature,
 		group_at_temperature as wasmGroupAtTemperature,
+		coffeeTapJson,
 		modeTapJson,
 	} from '#lib/wasm/de1_wasm.js';
-	import type { GrinderSyncSettings, ModeTapInput, ModeTargetInputs, ModeTargets } from '#lib/core/crema-core.js';
-	import { ModeTap } from '#lib/core/crema-core.js';
+	import type { CoffeeTapInput, GrinderSyncSettings, ModeTapInput, ModeTargetInputs, ModeTargets } from '#lib/core/crema-core.js';
+	import { PressShown } from '#lib/brew/press-shown.js';
+	import { CoffeeButton, CoffeeTap, ModeTap } from '#lib/core/crema-core.js';
 	import { onMount, tick, untrack } from 'svelte';
 	import Icon from '#lib/icons/Icon.svelte';
 	import ArrowCounterClockwiseIcon from 'phosphor-svelte/lib/ArrowCounterClockwiseIcon';
@@ -39,7 +41,7 @@
 	 * four readouts, the Yield / Ratio cards and the chart all read the live
 	 * `UiSnapshot`. The **control** side (the Quick Sheet steppers, favorites
 	 * selection and the Start / Stop button) drives the real DE1 through the
-	 * orchestrator — `toggleRun` runs / stops a shot (`app.startShot` /
+	 * orchestrator — `tapCoffee` wakes the DE1, or runs / stops a shot (`app.startShot` /
 	 * `app.stopShot`, with lazy profile re-upload + optional group flush), and
 	 * the steppers edit the live Quick-Sheet params.
 	 *
@@ -83,6 +85,7 @@
 	import SteamRestCard from '#lib/components/steam/SteamRestCard.svelte';
 	import { milkTemp, probeRun } from '#lib/steam/probe.js';
 	import { getMilkProbeStore } from '#lib/steam/probe.svelte.js';
+	import { cupSteam } from '#lib/steam/cup-steam.js';
 	import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
 	import BrewStatusCard from './BrewStatusCard.svelte';
 	import FlowCalChip from '../flow-cal/FlowCalChip.svelte';
@@ -128,6 +131,7 @@
 		showsEmptyBagBanner,
 		type Bean,
 		type Roaster, activateBean } from '#lib/bean/index.js';
+	import { selectBag } from '#lib/bean/activate.js';
 	import { scoreMap, searchBeans } from '#lib/bean/search.js';
 	import type { GrinderChoice, LastGrind } from '#lib/bean/grinder.js';
 	import { grinderRowViews, grindView } from '#lib/brew/grind-view.js';
@@ -146,9 +150,10 @@
 		runQuickSave,
 		undoQuickSave,
 		type QuickSaveDeps,
+		type QuickSaveResult,
 		type QuickSaveUndo
 	} from '#lib/brew/quick-save.js';
-	import { loadProfile, pickBrewProfile, pickBrewRecipe, profileLoadVerdict } from '#lib/brew/load-verdict.js';
+	import { loadProfile, loadSaved, pickBrewProfile, pickBrewRecipe, pickDialIn, pickSavedRecipe, profileLoadVerdict, SaveOrigin } from '#lib/brew/load-verdict.js';
 	import { keepToastsAbove } from '#lib/components/shared/toast-inset.svelte.js';
 	import { getCremaAppContext } from '#lib/shell/app-context.js';
 	import { getActiveShotStore, getBrewContext, getMachineReadout } from '#lib/state/index.js';
@@ -165,7 +170,7 @@
 	import type { StepList } from './manual/step-rows.js';
 	import RecipeDocEditor from '#lib/components/recipes/RecipeDocEditor.svelte';
 	import type { RecipeDocJson } from '#lib/brew/recipe-doc.js';
-	import { docPickerRow, docRecipeLine, previewSteps, RecipeRun, samePress, type FlowStop, type FootPress } from '#lib/brew/recipe-run.svelte.js';
+	import { docPickerRow, docRecipeLine, previewSteps, RecipeRun, samePress, shotProfiles, type FlowStop, type FootPress } from '#lib/brew/recipe-run.svelte.js';
 	import { describeError } from '#lib/utils/error.js';
 	import { DeviceRole, RunActionKind, RunPhase, StartPolicy, StepKindName } from '#lib/core/crema-core.js';
 	import PhoneManualBrew from './manual/PhoneManualBrew.svelte';
@@ -181,6 +186,7 @@
 	import { getGuidedBrewStore } from '#lib/brew/session.svelte.js';
 	import {
 		getRecipeStore,
+		type RecipeRow,
 		isBuiltinRecipe,
 		newRecipeFor,
 		recipeEstimateLabel
@@ -747,7 +753,11 @@
 		{
 			fromCup,
 			write: (key, value) => void app?.setCupValue(CUP_FIELD[key], value),
-			reset: () => void app?.resetCup(),
+			reset: () => {
+				void app?.resetCup();
+				// The recipe's Steam step is this cup's too (#1207).
+				if (steamCup && (steamCup.step.setMilkG != null || steamCup.step.setS != null)) steamCup.set(null);
+			},
 			below: () => belowSeed,
 			changes: () => {
 				const c = cupChanges();
@@ -799,7 +809,13 @@
 		const live = app?.grinderSettingsFor(beanLibrary.activeGrinder?.id) ?? null;
 		return live === null ? null : JSON.stringify(live);
 	});
-	const quickSave = $derived(
+	/** The armed recipe with this cup's values in it: where Save puts them (#1390). */
+	const recipeToSave = $derived.by(() => {
+		const id = app?.localRecipeView?.recipeId;
+		const doc = id ? getRecipeStore().doc(id) : null;
+		return doc ? (app?.recipeToSave(doc) ?? null) : null;
+	});
+	const savePlan = (toProfile: boolean) =>
 		quickSavePlan({
 			bean: beanLibrary.activeBean,
 			grinder: beanLibrary.activeGrinder,
@@ -807,9 +823,11 @@
 			profile: activeProfile ?? null,
 			overrides: activeProfile ? effectiveOverrides() : {},
 			lock: lockInput,
-			grinderSettings: grinderSettingsJson === null ? null : (JSON.parse(grinderSettingsJson) as GrinderSyncSettings)
-		})
-	);
+			grinderSettings: grinderSettingsJson === null ? null : (JSON.parse(grinderSettingsJson) as GrinderSyncSettings),
+			recipe: recipeToSave,
+			toProfile
+		});
+	const quickSave = $derived(savePlan(false));
 	const quickSaveDeps: QuickSaveDeps = {
 		beans: {
 			getBean: (id) => beanLibrary.getBean(id),
@@ -820,39 +838,60 @@
 			storeBagFromCore: (bean) => beanLibrary.storeBagFromCore(bean)
 		},
 		profiles: profileStore,
+		recipes: getRecipeStore(),
 		bake: effectiveCremaProfile,
 		newId: newProfileId,
 		// The core ends this cup as saved to the copy before it is picked.
-		beforeActivate: (copy) => void app?.cupSaved(copy)
+		beforeActivate: (copy) => void app?.cupSaved(copy),
+		pickCopy: (copy, make) => {
+			const plan = loadSaved(copy.id, copy.name, SaveOrigin.QuickControls, make);
+			return plan.load ? null : (plan.note ?? '');
+		}
 	};
 	/** The last Save's message: a newer Save replaces it, so an older Undo can't linger. */
 	let quickSaveToast: number | null = null;
 
-	async function runSave(asNew: boolean): Promise<void> {
+	/** Tell the core what a Save, or its Undo, left in the armed recipe. */
+	async function recipeStored(doc: RecipeRow, cup: unknown, undo: boolean): Promise<void> {
+		const refused = await app?.recipeSaved(doc, shotProfiles(JSON.stringify(doc)), cup, undo);
+		if (refused) toast.info(refused);
+	}
+
+	/** `to`: "Save as new…", or "Save to profile instead…" of an armed recipe. */
+	async function runSave(to: 'owner' | 'new' | 'profile' = 'owner'): Promise<void> {
+		const asNew = to === 'new';
 		// This cup as the core holds it now: a Save right after a tap writes
 		// the tap (#751 review).
 		await app?.refreshCup();
+		const plan = to === 'profile' ? savePlan(true) : quickSave;
 		let copyName: string | null = null;
-		if (quickSave.needsName || (asNew && quickSave.offersSaveAsNew)) {
+		if (plan.needsName || (asNew && plan.offersSaveAsNew)) {
 			copyName =
 				(
 					await promptDialog({
 						title: asNew ? 'Save as new profile' : 'Save a copy',
 						message: 'Profile name:',
-						initialValue: quickSave.copyNameSeed,
+						initialValue: plan.copyNameSeed,
 						confirmLabel: 'Save'
 					})
 				)?.trim() || null;
 			if (!copyName) return;
 		}
 		const profile = activeProfile ?? null;
-		const result = runQuickSave(quickSave, quickSaveDeps, {
-			profile,
-			overrides: profile ? effectiveOverrides() : {},
-			copyName,
-			asNew
-		});
+		let result: QuickSaveResult | null;
+		try {
+			result = runQuickSave(plan, quickSaveDeps, {
+				profile,
+				overrides: profile ? effectiveOverrides() : {},
+				copyName,
+				asNew
+			});
+		} catch (e) {
+			toast.error(e instanceof Error ? e.message : String(e));
+			return;
+		}
 		if (!result) return;
+		if (result.savedRecipe) await recipeStored(result.savedRecipe.doc, result.savedRecipe.cup, false);
 		// An in-place write: the core ends this cup and takes the profile the
 		// Save wrote, in one step (#662), so no target moves in between. A copy
 		// made active was told before its pick; a copy held back, or the grind
@@ -951,14 +990,21 @@
 		// when nothing came back (the window passed), nothing is saved.
 		if (!(await app?.undoCupEnd())) return;
 		await tick();
-		await runSave(false);
+		await runSave();
 	}
 
 	/** Undo an in-place Save: the profile (if unchanged since) and this cup it ended. */
 	async function undoSave(u: QuickSaveUndo): Promise<void> {
 		quickSaveToast = null;
-		const r = undoQuickSave(u, quickSaveDeps);
-		if (r.profileRestored && profileStore.activeId === u.core.profileId) {
+		let r: ReturnType<typeof undoQuickSave>;
+		try {
+			r = undoQuickSave(u, quickSaveDeps);
+		} catch (e) {
+			toast.error(e instanceof Error ? e.message : String(e));
+			return;
+		}
+		if (r.recipeRestored) await recipeStored(r.recipeRestored, u.cup, true);
+		if (r.profileRestored && u.previous && profileStore.activeId === u.core.profileId) {
 			await tick();
 			// The cup comes back unless a value moved since (the core closes
 			// its Undo window on any new change).
@@ -1189,8 +1235,10 @@
 			dialInShot(shot, new Date(shot.completedAt).toLocaleDateString()),
 			live
 		);
+		if (plan.apply && !pickDialIn(plan)) return;
 		await applyDialInPlan(plan, {
-			activateBean,
+			// A part of the plan's one pick (`pickDialIn`): the gate isn't asked again.
+			activateBean: selectBag,
 			activateGrinder: (id) => beanLibrary.setActiveGrinder(id),
 			loadProfile: (id) => {
 				const profile = profileStore.get(id);
@@ -1302,13 +1350,13 @@
 	/**
 	 * Weight readout, in the chosen weight unit. With no scale weight, the
 	 * core's flow estimate (no scale connected) stands in, marked as an
-	 * estimate ("≈ 36.0 g est.") so it's never read as a scale weight.
+	 * estimate ("36.0 g est.") so it's never read as a scale weight.
 	 */
 	const weightM = $derived.by(() => {
 		const est = weight == null && !pinnedSample ? ui.estimatedWeight : null;
 		if (est == null) return convertWeight(weight, prefs.weightUnit);
 		const m = convertWeight(est, prefs.weightUnit);
-		return { value: `≈ ${m.value}`, unit: `${m.unit} est.` };
+		return { value: m.value, unit: `${m.unit} est.` };
 	});
 	/** The container on the cup scale, as its readout shows it (#670). */
 	const cupVessel = $derived(vesselReadout(ScaleRole.Cup, ui, beanLibrary.allContainers, prefs.weightUnit));
@@ -1602,6 +1650,8 @@
 	const recipeShot = $derived(
 		onRecipes && stoppable && recipeSteps.steps.some((s) => s.kind === StepKindName.Shot)
 	);
+	/** This cup's changes are an espresso shot's: a recipe with no Shot step doesn't use them. */
+	const cupChipShown = $derived(!manual || recipeSteps.steps.some((s) => s.kind === StepKindName.Shot));
 	/**
 	 * The live run's own shot, finished: its curve stays under the step card,
 	 * where there is room. After a start stopped before it poured there is none:
@@ -1682,7 +1732,7 @@
 		// On the recipe boot, the recipes only its runner brews (a machine step, a tea; Android #1066).
 		for (const d of selection.runnableDocRecipes) {
 			const row = docPickerRow(d);
-			rows.push({ id: row.id, primary: row.name, secondary: row.line || undefined, method: row.method, search: row.search });
+			rows.push({ id: row.id, primary: row.name, secondary: row.line || undefined, method: row.method, icon: row.icon, search: row.search });
 		}
 		return rows;
 	});
@@ -1710,7 +1760,7 @@
 		if (isBuiltinRecipe(r.id)) {
 			const copy = recipeStore.duplicate(r.id);
 			if (!copy) return;
-			selection.pickRecipe(copy.id);
+			pickSavedRecipe(copy.id);
 			openRecipeEditor(copy, false);
 		} else {
 			openRecipeEditor(r, false);
@@ -1721,7 +1771,7 @@
 		const saved = recipeStore.saveEdit(r);
 		recipeEditing = null;
 		recipeEditingNew = false;
-		if (!pickLock?.recipesLocked) selection.pickRecipe(saved.id);
+		pickSavedRecipe(saved.id);
 	}
 
 	/** Manual's big button: Start brew, Start now (armed), Finish, Save brew…. */
@@ -2092,32 +2142,6 @@
 
 	// ── The phone layout (≤ 600 px) ──────────────────────────────────────
 	let overflowOpen = $state(false);
-	/** Android's top-bar actions, around the bar's Devices and Settings. */
-	usePhoneBar(() => ({
-		actions: [
-			// Manual has no Quick Controls (brew modes §3).
-			...(manual
-				? []
-				: [
-						{
-							id: 'quick',
-							label: 'Quick Controls',
-							icon: SlidersHorizontalIcon,
-							haspopup: 'dialog' as const,
-							onclick: () => (quickSheetOpen = true)
-						}
-					]),
-			'devices',
-			'settings',
-			{
-				id: 'more',
-				label: 'More actions',
-				icon: DotsThreeVerticalIcon,
-				haspopup: 'dialog',
-				onclick: () => (overflowOpen = true)
-			}
-		]
-	}));
 
 	/** The strip's bottom row (#488, board PhoneBrew2): "Grind 480 μm · Motto 80". */
 	const stripSpecLine = $derived.by(() => {
@@ -2165,7 +2189,7 @@
 				// On the recipe boot, the recipes only its runner brews (Android #1066), after the rest.
 				selection.runnableDocRecipes.map((d) => {
 					const row = docPickerRow(d);
-					return { id: row.id, name: row.name, meta: row.line, method: row.method, search: row.search };
+					return { id: row.id, name: row.name, meta: row.line, method: row.method, icon: row.icon, search: row.search };
 				})
 			)
 			.sort((a, b) => Number(b.id === selection.runnerRecipe?.id) - Number(a.id === selection.runnerRecipe?.id));
@@ -2279,7 +2303,7 @@
 			sub: modeReady ? undefined : 'Connect the DE1 first',
 			disabled: !modeReady,
 			dividerAbove: true,
-			onclick: () => void app?.requestMachineState(asleep ? MachineState.Idle : MachineState.Sleep)
+			onclick: () => void (asleep ? app?.wakeMachine() : app?.requestMachineState(MachineState.Sleep))
 		});
 		return items;
 	});
@@ -2586,6 +2610,49 @@
 		};
 		return jugOn(ScaleRole.Dose) && (!jugOn(ScaleRole.Cup) || cupVessel?.muted === true);
 	});
+	/** The recipe's Steam step the Steam card sets for this cup (#1207); null without one. */
+	const steamCup = $derived(
+		cupSteam(recipeRun.view, steam.view?.step, (runId, stepId, to) => {
+			void app?.setSteamStep(runId, stepId, to).then(
+				(refused) => refused && toast.info(refused),
+				() => toast.info('That wasn’t set. Try again.')
+			);
+		})
+	);
+	/**
+	 * Manual has no Quick Controls (brew modes §3), except while the recipe has
+	 * a Steam step to come: the Steam card sets it for this cup (#1207).
+	 */
+	const quickOffered = $derived(!manual || steamCup !== null);
+	// Withdrawn while open, the sheet must not come back by itself later.
+	$effect(() => {
+		if (!quickOffered) quickSheetOpen = false;
+	});
+	/** Android's top-bar actions, around the bar's Devices and Settings. */
+	usePhoneBar(() => ({
+		actions: [
+			...(!quickOffered
+				? []
+				: [
+						{
+							id: 'quick',
+							label: 'Quick Controls',
+							icon: SlidersHorizontalIcon,
+							haspopup: 'dialog' as const,
+							onclick: () => (quickSheetOpen = true)
+						}
+					]),
+			'devices',
+			'settings',
+			{
+				id: 'more',
+				label: 'More actions',
+				icon: DotsThreeVerticalIcon,
+				haspopup: 'dialog',
+				onclick: () => (overflowOpen = true)
+			}
+		]
+	}));
 	/** What the recipe runner needs of Brew for a Steam step (#856). */
 	const runnerSteam = $derived({
 		run: ui.shotInProgress ? null : steamRun,
@@ -2629,9 +2696,33 @@
 		await app?.stopShot();
 	}
 
-	async function toggleRun(): Promise<void> {
+	/** What the Coffee button shows (#1299): Stop, then Wake while the DE1 sleeps. */
+	const coffeeShows = $derived(
+		stoppable ? CoffeeButton.Stop : ui.machineStateName === MachineState.Sleep ? CoffeeButton.Wake : CoffeeButton.Coffee
+	);
+	const coffeePress = new PressShown(() => coffeeShows);
+
+	/**
+	 * The Coffee button's tap (#1299): it does what it showed when touched.
+	 * The core's `coffee_tap` decides: a sleeping DE1 is only woken, so no
+	 * start check (a missing scale, say) gets in the way.
+	 */
+	async function tapCoffee(showed: CoffeeButton): Promise<void> {
 		if (!app) return;
-		if (stoppable) return stopShot();
+		const input: CoffeeTapInput = { showed, asleep: ui.machineStateName === MachineState.Sleep };
+		let tap: CoffeeTap;
+		try {
+			tap = JSON.parse(coffeeTapJson(JSON.stringify(input))) as CoffeeTap;
+		} catch {
+			tap = showed === CoffeeButton.Stop ? CoffeeTap.Stop : CoffeeTap.Nothing;
+		}
+		if (tap === CoffeeTap.Stop) return stopShot();
+		if (tap === CoffeeTap.Wake) return void app.wakeMachine();
+		if (tap === CoffeeTap.Start) return startShot();
+	}
+
+	async function startShot(): Promise<void> {
+		if (!app) return;
 		// `startShot` claims the start synchronously, so the button reads Stop
 		// before this returns; the orchestrator refuses a second start anyway.
 		shotStartError = null;
@@ -2690,12 +2781,12 @@
 
 {#snippet cupChip()}
 	<CupChip
-		view={app?.cupView ?? null}
+		view={cupChipShown ? (app?.cupView ?? null) : null}
 		saveLabel={quickSave.label}
 		saveEnabled={quickSave.enabled}
 		onReset={resetCupItem}
 		onResetAll={resetAllCup}
-		onSave={() => void runSave(false)}
+		onSave={() => void runSave()}
 		onSaveGrind={saveBrewGrind}
 	/>
 {/snippet}
@@ -2823,11 +2914,14 @@
 	<button
 		class="crema-bigbtn"
 		class:running={stoppable}
-		class:is-syncing={profileSyncing && !stoppable}
+		class:is-syncing={profileSyncing && coffeeShows === CoffeeButton.Coffee}
 		disabled={!modeReady}
-		onclick={toggleRun}
+		onpointerdown={coffeePress.down}
+		onpointercancel={coffeePress.forget}
+		onblur={coffeePress.forget}
+		onclick={(e) => void tapCoffee(coffeePress.take(e))}
 	>
-		{#if profileSyncing && !stoppable}
+		{#if profileSyncing && coffeeShows === CoffeeButton.Coffee}
 			<!-- Sync pip — visible only while a profile upload
 			     is in flight on the Coffee leg (not while the
 			     shot is already running). Spinner glyph + the
@@ -2838,13 +2932,15 @@
 			<span>Syncing to DE1…</span>
 		{:else}
 			{#if !phoneLayout.current}
-				<Icon cls={'ph-fill ph-' + (stoppable ? 'stop' : 'coffee')} aria-hidden="true" />
+				<Icon cls={'ph-fill ph-' + (stoppable ? 'stop' : coffeeShows === CoffeeButton.Wake ? 'sun' : 'coffee')} aria-hidden="true" />
 			{:else if stoppable}
 				<StopIcon aria-hidden="true" />
+			{:else if coffeeShows === CoffeeButton.Wake}
+				<SunIcon weight="fill" aria-hidden="true" />
 			{:else}
 				<CoffeeIcon aria-hidden="true" />
 			{/if}
-			<span>{stoppable ? 'Stop' : 'Coffee'}</span>
+			<span>{stoppable ? 'Stop' : coffeeShows === CoffeeButton.Wake ? 'Wake' : 'Coffee'}</span>
 		{/if}
 	</button>
 {/snippet}
@@ -2943,6 +3039,7 @@
 							onTare={tapTareManual}
 							dose={runnerDose}
 							steam={runnerSteam}
+							phone
 						/>
 					{:else}
 						<PhoneManualBrew {run} connected={scaleConnected} weightG={ui.scaleWeight} onTare={tapTareManual} />
@@ -3094,21 +3191,23 @@
 		</div>
 		<PhoneQuickSheet
 			{params}
-			open={quickSheetOpen && !manual}
+			open={quickSheetOpen && quickOffered}
 			onClose={() => (quickSheetOpen = false)}
 			{yieldTargetOn}
 			{onToggleYieldTarget}
 			onToggleStopOnWeight={toggleStopOnWeight}
 			onToggleAutoTare={toggleAutoTare}
 			onToggleSteamEco={toggleSteamEco}
-			onSave={() => void runSave(false)}
+			{steamCup}
+			onSave={() => void runSave()}
 			saveEnabled={quickSave.enabled}
 				saveIncludesGrind={quickSave.includesGrind}
 				saveLabel={quickSave.label}
 				grindInfo={grindInfo}
 				{doseInfo}
 				{onDoseAction}
-			onSaveAsNew={quickSave.offersSaveAsNew ? () => void runSave(true) : undefined}
+			onSaveAsNew={quickSave.offersSaveAsNew ? () => void runSave('new') : undefined}
+			onSaveToProfile={quickSave.offersSaveToProfile ? () => void runSave('profile') : undefined}
 		/>
 		<PhoneOverflowSheet
 			open={overflowOpen}
@@ -3158,6 +3257,7 @@
 					shotStartError = null;
 				}}
 				recipe={recipeHeader}
+				recipeQuick={quickOffered}
 				{recipeItems}
 				activeRecipeId={manual ? (run.recipe?.id ?? selection.runnerRecipe?.id ?? null) : null}
 				{pickLock}
@@ -3429,7 +3529,7 @@
 				pinnedBeans={pinnedBeans}
 				roasters={beanLibrary.roasters}
 				activeBeanId={beanLibrary.activeBeanId}
-				open={quickSheetOpen && !manual}
+				open={quickSheetOpen && quickOffered}
 				onSelectFavorite={selectFavorite}
 				profileLock={pickLock?.note ?? null}
 				onSelectBean={selectBean}
@@ -3438,15 +3538,17 @@
 				onToggleStopOnWeight={toggleStopOnWeight}
 				yieldTargetOn={yieldTargetOn}
 				onToggleYieldTarget={onToggleYieldTarget}
-				onSave={() => void runSave(false)}
+				onSave={() => void runSave()}
 				saveEnabled={quickSave.enabled}
 				saveIncludesGrind={quickSave.includesGrind}
 				saveLabel={quickSave.label}
 				grindInfo={grindInfo}
 				{doseInfo}
 				{onDoseAction}
-				onSaveAsNew={quickSave.offersSaveAsNew ? () => void runSave(true) : undefined}
+				onSaveAsNew={quickSave.offersSaveAsNew ? () => void runSave('new') : undefined}
+				onSaveToProfile={quickSave.offersSaveToProfile ? () => void runSave('profile') : undefined}
 				onToggleSteamEco={toggleSteamEco}
+				{steamCup}
 			/>
 		</div>
 	{/if}

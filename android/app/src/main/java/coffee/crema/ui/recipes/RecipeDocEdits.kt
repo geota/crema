@@ -43,9 +43,6 @@ import kotlinx.serialization.json.put
  */
 private val TypedJson get() = coffee.crema.ui.coreJson
 
-/** A copy's credit prefix (the core's `ADAPTED_FROM`, brew_builtin.rs). */
-private const val ADAPTED_FROM = "Adapted from "
-
 /** Where the editor was opened from: its host draws it, the others don't. */
 object RecipeDocOwner {
     const val PROFILES = "profiles"
@@ -130,24 +127,17 @@ class RecipeDocEdits(
     /**
      * A copy of stored recipe [id], stored and opened in the editor: a fresh
      * id, "<name> (copy)", credited "Adapted from …", unpinned and never
-     * made — the core's `duplicate_recipe` rule for a guided recipe, on the
-     * document. False when it can't be read or stored.
+     * made (the core's `recipe_row_copy`). False when it can't be read or
+     * stored.
      */
     fun duplicate(owner: String, id: String): Boolean {
-        val doc = docOf(id)?.let { runCatching { CoreJson.parseToJsonElement(it) }.getOrNull() } as? JsonObject ?: return false
-        val now = clock()
-        val name = (doc["name"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim().orEmpty()
-        val credit = (doc["credit"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.takeIf { it.isNotEmpty() }
-        val copy = JsonObject(
-            doc.filterKeys { it !in setOf("pinRank", "lastUsedAt", "deletedAt") } + mapOf(
-                "id" to JsonPrimitive(newId()),
-                "name" to JsonPrimitive("$name (copy)"),
-                "createdAt" to JsonPrimitive(now),
-                "updatedAt" to JsonPrimitive(now),
-            ) + (credit?.let { mapOf("credit" to JsonPrimitive(if (it.startsWith(ADAPTED_FROM)) it else ADAPTED_FROM + it)) } ?: emptyMap()),
-        )
-        val stored = store(copy.toString()) ?: return false
-        return open(owner, stored)
+        val input = buildJsonObject {
+            put("row", stored(id) ?: return false)
+            put("id", newId())
+            put("now", clock())
+        }
+        val copy = runCatching { core("recipe_row_copy", input.toString()) }.getOrNull() ?: return false
+        return open(owner, store(copy) ?: return false)
     }
 
     /** The stored recipe (or built-in) [id], or null. */

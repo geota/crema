@@ -119,7 +119,8 @@ describe('HistoryStore reload', () => {
 			firmwareVersion: '1352',
 			model: 'DE1PRO'
 		};
-		const full: Required<StoredShot> = {
+		// `debitNow` is only on a row's way to history.db: never stored.
+		const full: Required<Omit<StoredShot, 'debitNow'>> = {
 			formatVersion: 3,
 			id: 'shot:full',
 			completedAt: 1_700_000_000_000,

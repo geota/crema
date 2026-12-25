@@ -168,7 +168,7 @@ class RelayedVerbSecondaryWireTest {
 
     /** What a secondary keeps to itself: the debug panel's raw Espresso (a
      *  shot is relayed only as startShot), and a Wake while its view of the
-     *  machine isn't asleep (that IDLE would stop whatever is running). */
+     *  machine isn't asleep. */
     @Test
     fun `raw espresso and a wake of an awake machine stay on the secondary`() {
         vm.startEspresso()
@@ -179,6 +179,17 @@ class RelayedVerbSecondaryWireTest {
         assertEquals(listOf("tareScale" to ""), handled.toList())
         val notices = vm.ui.value.userMessages
         assertTrue(notices.any { "Not available on a remote" in it }, "$notices")
+    }
+
+    /** #1301: a Wake has its own verb, never Stop's IDLE. */
+    @Test
+    fun `a wake of a sleeping machine leaves as its own verb`() {
+        VmHarness.deliverCoreOutput(vm, """{"events":[{"type":"MachineStateChanged","content":{"state":"Sleep","substate":"Ready"}}],"commands":[]}""")
+        VmHarness.drainCoreLane(vm)
+        VmHarness.idleUntil("the remote to show it asleep") { vm.ui.value.machineStateName == coffee.crema.core.MachineState.Sleep }
+        vm.coffeeTap(coffee.crema.core.CoffeeButton.Wake)
+        VmHarness.idleUntil("the primary to handle it") { handled.isNotEmpty() }
+        assertEquals(listOf("wake" to ""), handled.toList())
     }
 
     /** A config verb is applied on the secondary at once, then reverted when

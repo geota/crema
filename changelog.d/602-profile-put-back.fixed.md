@@ -1,0 +1,1 @@
+- Web: the profile editor no longer asks to discard changes when an edit was put back to what it was; it compares values, as the other editors and Android do.

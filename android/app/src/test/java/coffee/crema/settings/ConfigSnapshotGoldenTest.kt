@@ -48,6 +48,14 @@ class ConfigSnapshotGoldenTest {
         ),
         startPolicy = coffee.crema.core.StartPolicy.AppStart,
         recipeTaps = true,
+        steamStepTaps = true,
+        // #677: the hub's containers, for a remote's picker.
+        containers = listOf(
+            coffee.crema.core.Container(
+                id = "container:jug", name = "Small jug", emptyG = 226f, capacityG = 350f, shape = coffee.crema.core.ContainerShape.Jug,
+                usualScale = coffee.crema.core.UsualScale.Cup, usualContents = "milk", createdAt = 1, updatedAt = 1,
+            ),
+        ),
         // #671: the hub's time to ready, for a remote's phone card.
         timeToReady = TimeToReadyView(
             status = TtrStatus.Estimating, secs = 170u, readyAtMs = 1_170_000L, headC = 80f, targetC = 88f,
@@ -78,6 +86,20 @@ class ConfigSnapshotGoldenTest {
         milkProbe = coffee.crema.core.MilkProbeView(
             status = coffee.crema.core.MilkProbeStatus.Armed, source = coffee.crema.core.ProbeSource.DecentTemp,
             milkC = 42f, targetC = 60f, path = coffee.crema.core.MilkStopPath.App, firmwarePending = false,
+        ),
+        // #677: the containers on the hub's scales.
+        vessels = VesselsSnapshot(
+            cup = coffee.crema.core.RelayedVessel(
+                container = coffee.crema.core.Container(
+                    id = "container:jug", name = "Small jug", emptyG = 226f, capacityG = 350f,
+                    shape = coffee.crema.core.ContainerShape.Jug, usualScale = coffee.crema.core.UsualScale.Cup, usualContents = "milk",
+                    createdAt = 1, updatedAt = 1,
+                ),
+                otherNames = listOf("Mug"), unrecognised = false, anySaved = true, offsetG = -226f,
+                measure = coffee.crema.core.MeasureView(
+                    scale = coffee.crema.core.ScaleRole.Cup, contents = "milk", target = null, stepG = 150.5f, vesselTotalG = 150.5f, scaleZeroG = 0f, ledger = emptyList(),
+                ),
+            ),
         ),
         // #848: the hub core's steam from milk weight.
         steamMilk = SteamMilkSnapshot(
@@ -372,6 +394,22 @@ class ConfigSnapshotGoldenTest {
         val old = coreJson.decodeFromString(ConfigSnapshot.serializer(), JsonObject(schema - "milkProbe").toString())
         kotlin.test.assertNull(old.milkProbe)
         assertFailsWith<SerializationException> { coreJson.decodeFromString(MilkProbeUpdate.serializer(), """{"milkProbe":null}""") }
+    }
+
+    /** #677: the containers on their own, in a `Frame.Vessels` between
+     *  snapshots, and a snapshot from a hub that sends none. */
+    @Test
+    fun `the containers update is the snapshot's containers and a rev`() {
+        val update = VesselsUpdate(rev = 11, vessels = snapshot.vessels)
+        val text = coreJson.encodeToString(VesselsUpdate.serializer(), update)
+        Golden.check("config-snapshot/vessels-update.json", text)
+        val frame = coreJson.parseToJsonElement(Golden.require("frames/vessels.json")).jsonObject
+        kotlin.test.assertEquals(text, (frame["json"] as kotlinx.serialization.json.JsonPrimitive).content)
+        val schema = coreJson.parseToJsonElement(Golden.require("config-snapshot/schema.json")).jsonObject
+        kotlin.test.assertEquals(schema["vessels"], coreJson.parseToJsonElement(text).jsonObject["vessels"])
+        val old = coreJson.decodeFromString(ConfigSnapshot.serializer(), JsonObject(schema - "vessels").toString())
+        kotlin.test.assertNull(old.vessels)
+        assertFailsWith<SerializationException> { coreJson.decodeFromString(VesselsUpdate.serializer(), """{"vessels":null}""") }
     }
 
     companion object {

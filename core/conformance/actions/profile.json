@@ -1,0 +1,68 @@
+{
+	"title": "Profile",
+	"actions": [
+		{
+			"id": "load",
+			"shown": {
+				"webWide": "Load on Brew",
+				"webPhone": "Load on Brew",
+				"androidWide": "Load on Brew",
+				"androidPhone": "Load on Brew"
+			}
+		},
+		{
+			"id": "pin",
+			"shown": {
+				"webWide": "Pin to favorites",
+				"webPhone": ["Pin 7g basket", "Pin Example Profile", "Pin to favourites"],
+				"androidWide": "star",
+				"androidPhone": ["star", "Pin to favourites"]
+			}
+		},
+		{
+			"id": "edit",
+			"shown": {
+				"webWide": "Edit",
+				"webPhone": ["Edit 7g basket", "Edit Example Profile"],
+				"androidWide": "pencil-simple",
+				"androidPhone": "pencil-simple"
+			}
+		},
+		{
+			"id": "duplicate",
+			"shown": {
+				"webWide": "Duplicate",
+				"webPhone": "Duplicate",
+				"androidWide": "copy",
+				"androidPhone": "Duplicate"
+			}
+		},
+		{
+			"id": "download",
+			"shown": {
+				"webWide": "Download as community v2 .json — re-importable to Crema, reaprime, Visualizer or de1app",
+				"webPhone": "Download",
+				"androidWide": "Export .json",
+				"androidPhone": "Download"
+			}
+		},
+		{
+			"id": "hide",
+			"shown": {
+				"webWide": "Hide from library — restore via the Hidden filter pill",
+				"webPhone": "Hide from library",
+				"androidWide": "Hide from library",
+				"androidPhone": "Hide from library"
+			}
+		},
+		{
+			"id": "delete",
+			"shown": {
+				"webWide": "Delete this custom profile",
+				"webPhone": "Delete profile",
+				"androidWide": "Delete profile",
+				"androidPhone": "Delete profile"
+			}
+		}
+	]
+}

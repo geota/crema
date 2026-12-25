@@ -1,6 +1,8 @@
 package coffee.crema.persist
 
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Rule
@@ -41,5 +43,30 @@ class SaveOrderTest {
         save.join()
         erase.join()
         assertEquals(false, target.exists())
+    }
+
+    /** A test that blocked Main on a save, or on an erase, hung the run until its 40-minute limit. */
+    @Test(timeout = 20_000)
+    fun `a save asked for on a thread that then blocks on the next one still gives up its turn`() {
+        val target = tmp.newFile("store.json")
+        val release = java.util.concurrent.CountDownLatch(1)
+        val landed = CopyOnWriteArrayList<Int>()
+        // One thread, as Main is.
+        java.util.concurrent.Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { main ->
+            val done = CoroutineScope(main).launch {
+                launch(start = CoroutineStart.UNDISPATCHED) {
+                    inSaveOrder(target) {
+                        release.await()
+                        landed += 1
+                    }
+                }
+                runBlocking {
+                    launch(start = CoroutineStart.UNDISPATCHED) { inSaveOrder(target) { landed += 2 } }
+                    release.countDown()
+                }
+            }
+            runBlocking { done.join() }
+        }
+        assertEquals(listOf(1, 2), landed.toList())
     }
 }

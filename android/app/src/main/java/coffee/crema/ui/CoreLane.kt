@@ -160,13 +160,30 @@ internal class CoreLane(
      * single-threaded by construction. The guard also keeps one bad payload
      * from killing the lane.
      */
-    fun deliver(raw: String, beforeDe1Write: (() -> Boolean)? = null) {
+    fun deliver(raw: String, beforeDe1Write: (() -> Boolean)? = null, powerWritten: ((Boolean) -> Unit)? = null) {
         // The link the core produced this output on, stamped now: the lane
         // may run it after the link dropped and another DE1 connected (#1102).
         val link = de1Link
+        val settle = powerWritten?.let(::PowerSettle)
         scope.launch(dispatcher) {
-            runCatching { applyJson(raw, beforeDe1Write, link) }
-                .onFailure { log("Core output application failed: ${failureLabel(it)}") }
+            runCatching { applyJson(raw, beforeDe1Write, link, settle) }
+                .onFailure {
+                    log("Core output application failed: ${failureLabel(it)}")
+                    settle?.invoke(false)
+                }
+        }
+    }
+
+    /**
+     * Says once whether an output's machine-state write reached the DE1:
+     * false when it has none, or it was dropped or held on the way. For an
+     * asker that must know (an MQTT wake or sleep, #827).
+     */
+    internal class PowerSettle(private val report: (Boolean) -> Unit) {
+        private val done = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        operator fun invoke(written: Boolean) {
+            if (done.compareAndSet(false, true)) report(written)
         }
     }
 
@@ -198,20 +215,21 @@ internal class CoreLane(
 
     /** Apply [raw] now, on the caller — which must already be on the lane.
      *  [link]: the DE1 link the core produced it on. */
-    fun applyJson(raw: String, beforeDe1Write: (() -> Boolean)? = null, link: Int = de1Link) {
+    fun applyJson(raw: String, beforeDe1Write: (() -> Boolean)? = null, link: Int = de1Link, settle: PowerSettle? = null) {
         val output: CoreOutput = runCatching {
             json.decodeFromString(CoreOutput.serializer(), raw)
         }.getOrElse {
             log("JSON parse error: ${failureLabel(it)}")
+            settle?.invoke(false)
             return
         }
-        applyOutput(output, beforeDe1Write, link)
+        applyOutput(output, beforeDe1Write, link, settle)
     }
 
     /** Apply [output] now, on the caller — which must already be on the lane.
      *  [link]: the DE1 link the core produced it on; its DE1 writes go only
      *  to that link, and its state reports say nothing of a later one. */
-    fun applyOutput(output: CoreOutput, beforeDe1Write: (() -> Boolean)? = null, link: Int = de1Link) {
+    fun applyOutput(output: CoreOutput, beforeDe1Write: (() -> Boolean)? = null, link: Int = de1Link, settle: PowerSettle? = null) {
         applying = true
         output.events.forEach { event ->
             if (event is Event.MachineStateChanged && link == de1Link) machineState = event.content.state
@@ -251,7 +269,8 @@ internal class CoreLane(
         // the requested-state write goes out only once it accepts it there.
         val powerToken = output.events.firstNotNullOfOrNull { (it as? Event.PowerAdmission)?.content?.token }
         val powerGuard: (() -> Boolean)? = powerToken?.let { token -> { acceptPower?.invoke(token) == true } }
-        if (de1Writes.isNotEmpty()) executeDe1Writes(de1Writes, startedUploadId(output.events), beforeDe1Write, powerGuard, link)
+        if (settle != null && de1Writes.none { it.content.target == WriteTarget.De1RequestedState }) settle(false)
+        if (de1Writes.isNotEmpty()) executeDe1Writes(de1Writes, startedUploadId(output.events), beforeDe1Write, powerGuard, link, settle)
         afterOutputApplied()
     }
 
@@ -393,6 +412,8 @@ internal class CoreLane(
         powerGuard: (() -> Boolean)? = null,
         /** The DE1 link the core produced these writes on. */
         link: Int = de1Link,
+        /** Told whether the machine-state write went out. */
+        settle: PowerSettle? = null,
     ) {
         val batch = writes
         // The profile writes of this output: a header write supersedes every
@@ -410,6 +431,7 @@ internal class CoreLane(
                 // write here, as a lost write (logged). A Stop never comes
                 // this way: it has its own lane above.
                 if (c.content.target == WriteTarget.De1RequestedState && faults.dropRequestedState()) {
+                    settle?.invoke(false)
                     return@executeInOrder
                 }
                 if (profile == null) {
@@ -448,6 +470,7 @@ internal class CoreLane(
                     if (link != de1Link) held = true
                     val delivered = !held &&
                         deliverDe1Write(c, stopWrite = false, beforeDe1Write = guard, place = place)
+                    if (c.content.target == WriteTarget.De1RequestedState) settle?.invoke(delivered)
                     if (c.content.target == WriteTarget.De1MmrWrite) {
                         val bytes = c.content.data.map { it.toByte() }.toByteArray()
                         // Skipped for a newer write of the register: settled,

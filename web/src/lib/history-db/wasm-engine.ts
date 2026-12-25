@@ -15,7 +15,7 @@ import { engineError, type Engine, type EngineDb, type OpenOptions, type PoolInf
 import type { Pool } from './protocol.js';
 
 /** Methods whose one argument is plain text, not JSON. */
-const RAW_TEXT = new Set(['byRemoteId', 'byDecentId', 'lastGrindsForBag', 'appliedSeq', 'exportEnd', 'exportRewind', 'setSourceSeq', 'setMigrationDone', 'metaValue', 'getRun']);
+const RAW_TEXT = new Set(['byRemoteId', 'byDecentId', 'lastGrindsForBag', 'appliedSeq', 'exportEnd', 'exportRewind', 'setSourceSeq', 'setMigrationDone', 'metaValue', 'getRun', 'confirmBags', 'portableExportBags']);
 
 const REPAIR_DONE = '.repair-done';
 

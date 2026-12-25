@@ -6,11 +6,15 @@ import coffee.crema.core.QuickSavePlan
 import coffee.crema.core.QuickSaveProfile
 import coffee.crema.core.QuickSaveProfileKind
 import coffee.crema.core.QuickSaveProfileWrite
+import coffee.crema.core.QuickSaveRecipe
 import coffee.crema.core.QuickSaveUndoInput
 import coffee.crema.core.QuickSaveUndoPlan
+import coffee.crema.core.ResolvedCup
 import coffee.crema.core.quickSavePlanJson
 import coffee.crema.core.quickSaveUndoJson
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 
 /*
  * What Quick Controls' **Save** writes (save-boundary review 2026-11-21, F1),
@@ -23,6 +27,9 @@ import kotlinx.serialization.json.Json
  *    a custom profile is updated in place (with Undo, and "Save as new…"),
  *    a built-in is copied under a name the user gives, made active unless a
  *    shot or guided brew holds the pick (`activateCopy`, #611);
+ *  - a recipe is armed and the cup has values for its steps → they go to the
+ *    recipe instead, with Undo; "Save to profile instead…" is the plan with
+ *    `toProfile` (settings-layering §2.9, #1390);
  *  - nothing differs → Save is off.
  *
  * On a remote the plan is read from the hub's values on screen, and Save is
@@ -48,7 +55,7 @@ val NO_QUICK_SAVE = QuickSavePlan(
 )
 
 /** The plan's input for the state on screen (on a remote, the hub's). */
-internal fun MainUiState.quickSaveInput(): QuickSaveInput {
+internal fun MainUiState.quickSaveInput(recipe: QuickSaveRecipe? = recipeSaveShown()): QuickSaveInput {
     val profile = activeProfile()
     return QuickSaveInput(
         // On a remote, the hub's bag and its saved grind (S8); the hub saves.
@@ -77,8 +84,37 @@ internal fun MainUiState.quickSaveInput(): QuickSaveInput {
         grinderSettings = grinderLiveSettings
             ?.takeIf { mirror == null && it.grinderId == activeGrinder()?.id }
             ?.settings,
+        recipe = recipe,
     )
 }
+
+/** The armed recipe as the plan's label and buttons need it (the hub's on a
+ *  remote); the Save itself asks the core again. */
+private fun MainUiState.recipeSaveShown(): QuickSaveRecipe? =
+    (if (mirror == null) recipeRun.save else mirror.recipes?.recipeSave)
+        ?.let { QuickSaveRecipe(id = "", name = it.name, doc = JsonNull, changed = it.changed, cup = JsonNull) }
+
+/** The core's side of Brew's Save, and the recipe library it writes. */
+internal interface BrewSaveCore {
+    /** [block] in its turn with the taps on the recipe run. */
+    suspend fun <T> inTurn(block: suspend () -> T): T
+
+    /** This cup as the core holds it, after the cup changes already queued. */
+    suspend fun read(): BrewSaveCup
+
+    /** Stored recipe [id], as JSON. */
+    fun recipe(id: String): String?
+
+    /** Store [doc]; false when it couldn't be. */
+    fun putRecipe(doc: String): Boolean
+
+    /** Tell the core stored recipe [doc] is a Save's, planned with [cup], or
+     *  with [undo] the one from before it. */
+    suspend fun recipeSaved(doc: String, cup: JsonElement, undo: Boolean)
+}
+
+/** What a Save reads: this cup, and what of it is the armed recipe's. */
+internal data class BrewSaveCup(val cup: ResolvedCup?, val recipe: QuickSaveRecipe?)
 
 /** The last plan and what it was asked: Brew reads it on every recomposition. */
 private class QuickSaveMemo(val input: QuickSaveInput, val plan: QuickSavePlan)
@@ -98,6 +134,9 @@ fun MainUiState.quickSavePlan(): QuickSavePlan {
     quickSaveMemo = QuickSaveMemo(input, plan)
     return plan
 }
+
+/** "Save to profile instead…" asks for a name: a built-in is saved as a copy. */
+val QuickSavePlan.profileNeedsName: Boolean get() = profileKind == QuickSaveProfileKind.Builtin
 
 /** The core's guarded Undo of an in-place Save ([core] is its UniFFI call). */
 fun quickSaveUndo(

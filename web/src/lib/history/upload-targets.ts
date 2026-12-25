@@ -29,7 +29,7 @@ export interface UploadTarget {
 	 * `viewUrl` is the copy's own public page — safe to hand out as a share
 	 * link ("anyone with it can view"). `false` when it only points at the
 	 * owner's account (a Decent upload whose serial or server id is unknown):
-	 * offer "View on X", never "Share link".
+	 * offer only "View on X", never "Share link".
 	 */
 	shareable: boolean;
 }
@@ -88,8 +88,8 @@ export function uploadMenuEntry(
 }
 
 /**
- * The rows for the destinations that hold the shot and can be opened — a
- * "Share link" row when {@link UploadTarget.shareable}, else "View on X".
+ * The "View on X" rows: the destinations that hold the shot and can be
+ * opened. A {@link UploadTarget.shareable} one has a "Share link" row too.
  */
 export function viewableTargets(all: readonly UploadTarget[]): UploadTarget[] {
 	return all.filter((t) => t.uploaded && t.viewUrl !== null);

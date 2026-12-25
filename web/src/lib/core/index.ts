@@ -433,6 +433,8 @@ export interface CremaCore {
 	 * it reads, never writes. Optional so test fakes needn't carry it.
 	 */
 	pick?(requestJson: string): string;
+	/** What selecting a bag changes, with the core's own run (#1307): a `BagSelectInput` JSON in, a `BagSelection` JSON out. */
+	resolveBagSelection?(inputJson: string): string;
 	/**
 	 * A recipe not armed yet with the dose this cup would give it: `{ doc,
 	 * units? }` JSON in, a `RecipeRunView` JSON out. Synchronous: it only reads.
@@ -583,6 +585,8 @@ export interface CremaCore {
 	onDoseScaleWriteResult(ok: boolean): Promise<CoreOutput>;
 	/** "Fill Brew's dose" on or off (device-local, re-applied at launch). */
 	setDoseFillEnabled(enabled: boolean): Promise<CoreOutput>;
+	/** The recipe picked on Brew (a `RecipeDoc` JSON), or null for a profile: its hand brew sets how much the dose scale takes (#1216). */
+	setPickedRecipe(docJson: string | null): Promise<CoreOutput>;
 	/** The container library (#670), tombstones included: recognition matches against it. */
 	setContainers(containers: readonly Container[]): Promise<CoreOutput>;
 	/** Pick the vessel on `role`'s scale by hand, or none with `null`. */
@@ -1157,16 +1161,29 @@ export interface CremaCore {
 	/**
 	 * Ask the DE1 to enter a machine state — Sleep (0), Idle (1),
 	 * Espresso (2), Steam (3), HotWater (4), Flush (5), Descale (6),
-	 * Clean (7). Writes one byte to RequestedState (cuuid_02). Idle
-	 * also stops a running shot and wakes from sleep. Most non-Sleep /
+	 * Clean (7). Writes one byte to RequestedState (cuuid_02). Idle is
+	 * Stop; a Wake is {@link requestWake}, never this. Most non-Sleep /
 	 * Idle states are normally initiated by the on-machine touch
 	 * buttons; the shell exposes them for completeness.
 	 */
 	requestMachineState(state: import('./crema-core').MachineState): Promise<CoreOutput>;
 	/**
+	 * A user's Wake, from any button or screen: written only to a DE1 still
+	 * asleep at the write, never a Stop. `CremaCore::request_wake` (#1301).
+	 */
+	requestWake(): Promise<HeadlessAnswer>;
+	/**
+	 * Whether the wake or sleep the core prepared under `token`
+	 * (`PowerAdmission`) may be written now, as it leaves the GATT queue.
+	 * `latestState`: the state byte the link last reported, which can be
+	 * ahead of the core's. Synchronous, so nothing comes between the answer
+	 * and the write. `CremaCore::accept_power_at`.
+	 */
+	acceptPower(token: string, nowMs: number, latestState: number | null): boolean;
+	/**
 	 * The one-way wake at the core's `nowMs` (`performance.now()`): a write
-	 * only to a DE1 still asleep, so it never stops a shot as the power
-	 * button's Idle would. An ask: it may wait for the link and goes out when
+	 * only to a DE1 still asleep, so it never stops a shot as Stop's Idle
+	 * would. An ask: it may wait for the link and goes out when
 	 * the core admits it. `CremaCore::headless_wake` (#828).
 	 */
 	headlessWake(nowMs: number, unattended: boolean): Promise<HeadlessAnswer>;
@@ -1572,6 +1589,9 @@ async function createCore(): Promise<CremaCore> {
 		pick(requestJson) {
 			return bridge.pick_json(requestJson);
 		},
+		resolveBagSelection(inputJson) {
+			return bridge.resolve_bag_selection_json(inputJson);
+		},
 		recipeReadyView(requestJson) {
 			return bridge.recipe_ready_view_json(requestJson);
 		},
@@ -1710,6 +1730,9 @@ async function createCore(): Promise<CremaCore> {
 		},
 		async setDoseFillEnabled(enabled) {
 			return parseOutput(bridge.set_dose_fill_enabled(enabled));
+		},
+		async setPickedRecipe(docJson) {
+			return parseOutput(bridge.set_picked_recipe(docJson ?? undefined, performance.now()));
 		},
 		async setContainers(containers) {
 			return parseOutput(bridge.set_containers(JSON.stringify(containers)));
@@ -2135,6 +2158,12 @@ async function createCore(): Promise<CremaCore> {
 				throw new Error(`Machine state ${state} is not requestable from the host`);
 			}
 			return parseOutput(bridge.request_machine_state(req));
+		},
+		async requestWake() {
+			return JSON.parse(bridge.request_wake()) as HeadlessAnswer;
+		},
+		acceptPower(token, nowMs, latestState) {
+			return bridge.accept_power(token, nowMs, latestState ?? undefined);
 		},
 		async headlessWake(nowMs, unattended) {
 			return JSON.parse(bridge.headless_wake(nowMs, unattended)) as HeadlessAnswer;

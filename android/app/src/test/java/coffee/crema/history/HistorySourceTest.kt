@@ -550,6 +550,13 @@ class HistorySourceTest {
 
     private class Device(val source: SqliteHistorySource, val details: FileDetails, val db: HistoryDbBridge) {
         fun ids() = source.allRows().map { it.id }.toSet()
+
+        /** [id]'s curve as stored: in its row when the row is in the core's shape (a restore writes it so, #1262), else its series file. */
+        fun curve(id: String): List<coffee.crema.ui.TelemetrySample> {
+            val raw = db.now { it.get(listOf(id)) }.single().rowJson
+            return if (isNativeRow(raw)) HistoryTables(coffee.crema.ui.coreJson).decodeRow(raw).shot.samples
+            else (details.series.read(id) as SeriesRead.Found).samples
+        }
     }
 
     private fun device(name: String, shots: List<StoredShot>): Device {
@@ -590,7 +597,7 @@ class HistorySourceTest {
             for (row in here.source.allRows()) {
                 val want = if (row.id.startsWith("B")) 5 else 6
                 assertEquals(want, row.summary.sampleCount?.toInt(), "$point ${row.id}")
-                assertEquals(want, (here.details.series.read(row.id) as SeriesRead.Found).samples.size, "$point ${row.id}")
+                assertEquals(want, here.curve(row.id).size, "$point ${row.id}")
             }
         }
     }
@@ -652,7 +659,7 @@ class HistorySourceTest {
         assertEquals(5_000, rows.size)
         for (row in rows) {
             assertEquals(counts[row.id], row.summary.sampleCount?.toInt(), row.id)
-            assertEquals(counts[row.id], (here.details.series.read(row.id) as SeriesRead.Found).samples.size, row.id)
+            assertEquals(counts[row.id], here.curve(row.id).size, row.id)
         }
 
         // And back out, through the walk: every shot with its curve, read back by the core's parser, web's own.

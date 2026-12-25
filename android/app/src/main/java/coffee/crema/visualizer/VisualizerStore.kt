@@ -138,7 +138,8 @@ data class UnboundTombstone(
 /**
  * What a History edit changed on a shot already on Visualizer, until a PATCH
  * carrying it lands (web `PendingEdit`). A PATCH sends only what is marked:
- * the journal fields for [annotations], `barista` for [barista], and for
+ * the journal fields for [annotations], `barista` for [barista], the TDS and
+ * extraction for [extraction] (#767: a pull doesn't bring them), and for
  * [tags] a list built from the server's own (`tag_push_list`), so a change
  * made on the website isn't undone. The set is also the PATCH retry list,
  * walked by the drain.
@@ -149,6 +150,8 @@ data class PendingEdit(
     val annotations: Boolean = false,
     /** The barista changed. */
     val barista: Boolean = false,
+    /** The TDS or the extraction changed. */
+    val extraction: Boolean = false,
     /** What a tag edit added and removed (core `mark_tag_edit`, #626); null = none. */
     val tags: coffee.crema.core.TagMarks? = null,
     /** Visualizer didn't keep the tags sent: the tier is checked (once a day) before they go again. */
@@ -161,7 +164,7 @@ data class PendingEdit(
     val tierProbedAt: Long = 0,
 ) {
     /** Whether this still owes Visualizer anything. */
-    val owes: Boolean get() = annotations || barista || tags.hasMarks()
+    val owes: Boolean get() = annotations || barista || extraction || tags.hasMarks()
 
     /** This and [other] together, due at once (a new edit). [other]'s tag
      *  marks, when it has them, are the newer whole set. A probe stamp and a
@@ -169,6 +172,7 @@ data class PendingEdit(
     fun with(other: PendingEdit) = PendingEdit(
         annotations = annotations || other.annotations,
         barista = barista || other.barista,
+        extraction = extraction || other.extraction,
         tags = other.tags ?: tags,
         tierSignal = tierSignal || other.tierSignal,
         tierProbedAt = maxOf(tierProbedAt, other.tierProbedAt),

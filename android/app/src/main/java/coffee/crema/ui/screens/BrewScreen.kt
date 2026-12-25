@@ -1,5 +1,7 @@
 package coffee.crema.ui.screens
 
+import coffee.crema.ui.coffeeButton
+import coffee.crema.core.CoffeeButton
 import coffee.crema.ui.steamRun
 import coffee.crema.ui.brewlog.StopContainer
 import coffee.crema.ui.brewlog.StopContent
@@ -13,6 +15,7 @@ import coffee.crema.ui.grinderApplyNote
 import coffee.crema.ui.grinderRailDot
 import coffee.crema.ui.probeButtonLine
 import coffee.crema.ui.probeRailDot
+import coffee.crema.ui.components.scaleUp
 import coffee.crema.ui.components.recordPressShown
 import coffee.crema.ui.components.rememberPressShown
 import coffee.crema.ui.components.SteamProbeLine
@@ -172,6 +175,7 @@ import coffee.crema.ui.runnerRecipe
 import coffee.crema.ui.selectedDocRecipe
 import androidx.compose.ui.platform.testTag
 import coffee.crema.ui.StopTargetsView
+import coffee.crema.ui.yieldTargetOn
 import coffee.crema.ui.components.CremaAnchoredPopup
 import coffee.crema.ui.components.CremaCard
 import coffee.crema.ui.components.BrewStatus
@@ -187,7 +191,7 @@ import coffee.crema.ui.components.VesselSheet
 import coffee.crema.ui.components.VesselSheets
 import coffee.crema.ui.tileVessel
 import coffee.crema.ui.components.rememberVesselSheet
-import coffee.crema.ui.vesselsHere
+import coffee.crema.ui.picksVessels
 import coffee.crema.ui.rememberVessel
 import coffee.crema.ui.restingWeightG
 import coffee.crema.ui.components.CremaFreshnessChip
@@ -204,6 +208,9 @@ import coffee.crema.ui.components.SteamRestingCard
 import coffee.crema.ui.components.SteamRunCard
 import coffee.crema.ui.components.hasSteamRestingCard
 import coffee.crema.ui.theme.CremaTheme
+import coffee.crema.ui.components.CremaIconButton
+import coffee.crema.ui.components.CremaIconTone
+import coffee.crema.ui.cupSteam
 import coffee.crema.ui.steamTimeShownS
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -347,6 +354,7 @@ fun BrewScreen(
                 roasters = ui.roasters,
                 onSelectBean = vm::setActiveBean,
                 onOpenQuick = { quickOpen = true },
+                recipeSteam = ui.cupSteam() != null,
                 // Footer/empty-state routes — mirror ProfilesScreen/BeansScreen wiring
                 // (start a fresh editor in the VM, then route to its screen).
                 onOpenProfiles = { onNav(coffee.crema.ui.NavRestore.PROFILES_ONLY) },
@@ -371,7 +379,7 @@ fun BrewScreen(
                 },
                 grinderBlock = { GrinderBlock(vm, ui, onNav) },
             )
-            if (manualRecipe == null && runnerRecipe == null && hubPage == null) coffee.crema.ui.components.CupChip(cupView, ui, vm, Modifier.padding(start = 20.dp, top = 2.dp, bottom = 2.dp))
+            if (coffee.crema.ui.brewlog.cupChipShown(vm, ui, manualRecipe != null || runnerRecipe != null, runnerRecipe, hubPage)) coffee.crema.ui.components.CupChip(cupView, ui, vm, Modifier.padding(start = 20.dp, top = 2.dp, bottom = 2.dp))
             EmptyBagBanner(ui, onSelectBag = vm::setActiveBean, Modifier.padding(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 4.dp))
             // Manual's page (brew-modes §3), the guided-brew engine.
             val guidedNow = coffee.crema.ui.brewlog.rememberGuidedNow(ui.guidedBrew.phase)
@@ -605,7 +613,7 @@ fun BrewScreen(
                             onTareScale = if (scaleConnected && !recipeShot) vm::tapToTare else null,
                             onTareDose = if (recipeShot) null else vm::tareDoseScale,
                             onChip = if (recipeShot) null else { role, vessel -> coffee.crema.ui.components.onVesselChip(vm, ui, role, vessel) { vesselSheet.open(VesselSheet.Kind.PICKER, role) } },
-                            onHold = if (!ui.vesselsHere || recipeShot) null else { role -> vesselSheet.open(VesselSheet.Kind.PICKER, role) },
+                            onHold = if (!ui.picksVessels || recipeShot) null else { role -> vesselSheet.open(VesselSheet.Kind.PICKER, role) },
                             onLedger = if (espressoActive || recipeShot) null else { role -> vesselSheet.open(VesselSheet.Kind.LEDGER, role) },
                             flowChip = { coffee.crema.ui.components.FlowCalChip(flowCalUi.view, compact = false, onOpen = vm.flowCal::open) },
                         )
@@ -658,7 +666,7 @@ fun BrewScreen(
                     waterLevelUnit = ui.waterLevelUnit,
                     connected = connected,
                     scaleConnected = scaleConnected,
-                    showStop = espressoActive || ui.shotStarting,
+                    coffeeShows = ui.coffeeButton(),
                     onPower = { if (ui.machineStateName == MachineState.Sleep) vm.wake() else vm.sleep() },
                     // X60: each acts on what it showed when touched (Stop or its start).
                     onSteam = { stop -> vm.modeTap(MachineState.Steam, stop) },
@@ -667,7 +675,7 @@ fun BrewScreen(
                     // Gated start: upload the active profile, await completion, guard,
                     // then Espresso (vm.startShot). Stop is a direct Idle request,
                     // and also cancels a start still pending (05 F2).
-                    onCoffee = { if (espressoActive || ui.shotStarting) vm.stopShot() else vm.startShot() },
+                    onCoffee = vm::coffeeTap,
                     // Manual (§3): Steam and Flush go, Hot water stays, and
                     // Coffee becomes Start brew (the session's controls while it runs).
                     manualControls = runnerRecipe?.let { r -> { coffee.crema.ui.brewlog.RecipeRunnerControls(vm, ui, r) } } ?: manualRecipe?.let { r ->
@@ -693,6 +701,7 @@ fun BrewScreen(
                 // The core's dial for the profile on screen (range, anchor,
                 // pre-infusion seed): recomputed when the profile changes.
                 val brewDial = remember(ui.activeProfileId, ui.profiles, ui.mirroredProfileJson) { vm.brewDial() }
+                val cupSteam = ui.cupSteam()
                 QuickControlsSheet(
                     brewDial = brewDial,
                     active = active,
@@ -704,6 +713,7 @@ fun BrewScreen(
                     activeBeanId = ui.activeBeanId,
                     autoTare = ui.autoTare,
                     stopOnWeight = ui.stopOnWeight,
+                    yieldTarget = ui.yieldTargetOn(),
                     steamEco = ui.steamEco,
                     preFlush = ui.preFlush,
                     steamPurge = ui.steamPurge,
@@ -724,12 +734,14 @@ fun BrewScreen(
                     onSelectBean = vm::setActiveBean,
                     profileLock = pickLock?.note,
                     onSetCup = vm::setCupValue,
-                    onResetCup = vm::resetCup,
+                    onResetCup = vm::resetQuickControls,
                     onYieldMode = vm::setCupYieldMode,
                     quickSave = ui.quickSavePlan(),
-                    onQuickSave = vm::quickSave,
+                    onQuickSave = { name, asNew -> vm.quickSave(name, asNew) },
+                    onSaveToProfile = { vm.quickSave(toProfile = true) },
                     onAutoTare = vm::setAutoTare,
                     onStopOnWeight = vm::setStopOnWeight,
+                    onYieldTarget = vm::setYieldTarget,
                     onSteamEco = vm::setSteamEco,
                     onPreFlush = vm::setPreFlush,
                     onSteamPurge = vm::setSteamPurge,
@@ -738,6 +750,8 @@ fun BrewScreen(
                         SteamProbeLine(ui, what = time, changing = changing, onChange = onChange)
                         coffee.crema.ui.components.SteamCardLine(ui, time, onCalibrate = { quickOpen = false; vm.steamMilk.openCalibration() })
                     },
+                    cupSteam = cupSteam,
+                    onCupSteam = { set -> cupSteam?.let { vm.setSteamStep(it, set) } },
                     onSteamTime = { vm.setQcSteamTime(it.toFloat()) },
                     onSteamFlow = { vm.setQcSteamFlow(it.toFloat()) },
                     onSteamTemp = { vm.setQcSteamTemp(it.toFloat()) },
@@ -896,6 +910,8 @@ private fun BrewHeader(
     roasters: List<Roaster>,
     onSelectBean: (String) -> Unit,
     onOpenQuick: () -> Unit,
+    /** The picked recipe has a Steam step to come: Quick Controls sets it for this cup (#1207). */
+    recipeSteam: Boolean = false,
     onOpenProfiles: () -> Unit,
     onNewProfile: () -> Unit,
     onEditProfile: () -> Unit,
@@ -952,6 +968,9 @@ private fun BrewHeader(
             onNew = onNewBean,
             onEdit = onEditBean,
         )
+        if (docRecipe != null && recipeSteam) {
+            CremaIconButton(icon = "sliders-horizontal", onClick = onOpenQuick, tone = CremaIconTone.Tonal, contentDescription = "Quick Controls")
+        }
         if (recipe != null || docRecipe != null) {
             // Manual: Quick Controls (the DE1's) gives way to the recipe's editor (§3).
             RecipeEditPill(
@@ -1619,15 +1638,7 @@ private fun RecipePickRow(
         onClick = onClick,
         enabled = enabled,
         leading = {
-            Box(
-                Modifier
-                    .size(width = 48.dp, height = 32.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerLowest),
-                contentAlignment = Alignment.Center,
-            ) {
-                PhIcon(coffee.crema.brew.methodIcon(recipe.method), sizeDp = 18, tint = MaterialTheme.colorScheme.primary)
-            }
+            coffee.crema.ui.recipes.RecipeIcon(null, recipe.method, sizeDp = 32)
         },
         name = recipe.name,
         meta = listOfNotNull(
@@ -1647,15 +1658,7 @@ private fun DocRecipePickRow(recipe: coffee.crema.ui.DocRecipe, active: Boolean,
         onClick = onClick,
         enabled = enabled,
         leading = {
-            Box(
-                Modifier
-                    .size(width = 48.dp, height = 32.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerLowest),
-                contentAlignment = Alignment.Center,
-            ) {
-                PhIcon(recipe.icon, sizeDp = 18, tint = MaterialTheme.colorScheme.primary)
-            }
+            coffee.crema.ui.recipes.RecipeIcon(recipe.picked, recipe.methodId, sizeDp = 32)
         },
         name = recipe.name.ifBlank { "Untitled recipe" },
         meta = recipe.pickerMeta,
@@ -2457,10 +2460,10 @@ private fun ChannelsRow(
                 secLabel = null, secColor = tel.weight2, secValue = "", secUnit = "",
                 target = chip.sub,
                 onTap = onTareDose,
-                onHold = onHold?.takeIf { ui.doseScale.link == ScaleBleManager.State.READY }?.let { hold -> { hold(ScaleRole.Dose) } },
+                onHold = onHold?.takeIf { ui.scaleUp(ScaleRole.Dose) }?.let { hold -> { hold(ScaleRole.Dose) } },
                 primExtra = {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (onChip != null) doseVessel?.let { VesselChip(it, { onChip(ScaleRole.Dose, it) }, Modifier.weight(1f, fill = false), small = true) }
+                        if (onChip != null) doseVessel?.let { VesselChip(it, { onChip(ScaleRole.Dose, it) }.takeIf { _ -> ui.picksVessels }, Modifier.weight(1f, fill = false), small = true) }
                         if (chip.weighed) coffee.crema.ui.components.DoseStepperBadge("weighed")
                     }
                 },
@@ -2480,7 +2483,7 @@ private fun ChannelsRow(
                 target = chip.sub ?: target,
                 onTap = onTareScale,
                 onHold = onHold?.takeIf { onTareScale != null }?.let { hold -> { hold(ScaleRole.Cup) } },
-                primExtra = { if (onChip != null) cupVessel?.let { VesselChip(it, { onChip(ScaleRole.Cup, it) }, small = true) } },
+                primExtra = { if (onChip != null) cupVessel?.let { VesselChip(it, { onChip(ScaleRole.Cup, it) }.takeIf { _ -> ui.picksVessels }, small = true) } },
                 line = cupVessel?.let { v ->
                     { VesselLine(v, onLedger?.let { open -> { open(ScaleRole.Cup) } }, lead = chip.sub ?: target.takeIf { running }) }
                 },
@@ -2622,7 +2625,7 @@ private fun BrewFoot(
     connected: Boolean,
     scaleConnected: Boolean,
     /** The Coffee button reads Stop: a shot runs or a start is pending. */
-    showStop: Boolean,
+    coffeeShows: CoffeeButton,
     /** The Steam button's line while a milk probe is in charge (#857). */
     steamProbeSub: String? = null,
     onPower: () -> Unit,
@@ -2630,7 +2633,7 @@ private fun BrewFoot(
     onSteam: (Boolean) -> Unit,
     onHotWater: (Boolean) -> Unit,
     onFlush: (Boolean) -> Unit,
-    onCoffee: () -> Unit,
+    onCoffee: (CoffeeButton) -> Unit,
     /** Manual (brew-modes §3): its controls in place of Coffee, with Steam and Flush hidden. */
     manualControls: (@Composable () -> Unit)? = null,
     /** In place of Coffee alone: what the hub's run waits for, on a remote (#859). */
@@ -2705,7 +2708,7 @@ private fun BrewFoot(
                 ModeChip("Hot water", waterSub, "drop", CremaTheme.telemetry.modeWater, active = dispensing, enabled = connected, atTemperature = groupHot, tag = "brew-water", onTap = onHotWater)
                 if (manualControls == null) {
                     ModeChip("Flush", flushSub, "sparkle", CremaTheme.telemetry.modeFlush, active = flushing, enabled = connected, atTemperature = groupHot, tag = "brew-flush", onTap = onFlush)
-                    if (coffeePlace != null) coffeePlace() else CoffeeButton(running = showStop, uploading = profileUploading, enabled = connected, onClick = onCoffee)
+                    if (coffeePlace != null) coffeePlace() else CoffeeCta(shows = coffeeShows, uploading = profileUploading, enabled = connected, onTap = onCoffee)
                 } else {
                     manualControls()
                 }
@@ -2817,7 +2820,7 @@ private fun ModeChip(
     /** True when the chip showed its run's Stop (`active`) at the touch (X60). */
     onTap: (Boolean) -> Unit,
 ) {
-    val shown = rememberPressShown(showsStop = active)
+    val shown = rememberPressShown(active)
     val border = if (active) modeColor else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)
     val bg = modeColor.copy(alpha = if (active) 0.20f else 0.14f)
     Row(
@@ -2851,20 +2854,24 @@ private fun ModeChip(
 }
 
 @Composable
-private fun CoffeeButton(running: Boolean, uploading: Boolean, enabled: Boolean, onClick: () -> Unit) {
+private fun CoffeeCta(shows: CoffeeButton, uploading: Boolean, enabled: Boolean, onTap: (CoffeeButton) -> Unit) {
+    val running = shows == CoffeeButton.Stop
+    val shown = rememberPressShown(shows)
     val bg = if (running) StopContainer else MaterialTheme.colorScheme.primary
     val fg = if (running) StopContent else MaterialTheme.colorScheme.onPrimary
     // Tappable to start (Coffee) or stop (Stop); inert while a profile uploads
     // outside a start. Stop always stays tappable.
-    val clickable = enabled && (running || !uploading)
-    val label = when { running -> "Stop"; uploading -> "Uploading…"; else -> "Coffee" }
-    val icon = when { running -> "stop"; uploading -> "arrows-clockwise"; else -> "coffee" }
+    val clickable = enabled && (shows != CoffeeButton.Coffee || !uploading)
+    val label = when { running -> "Stop"; shows == CoffeeButton.Wake -> "Wake"; uploading -> "Uploading…"; else -> "Coffee" }
+    val icon = when { running -> "stop"; shows == CoffeeButton.Wake -> "sun"; uploading -> "arrows-clockwise"; else -> "coffee" }
     Row(
         modifier = Modifier
             .height(56.dp)
             .clip(RoundedCornerShape(999.dp))
             .background(if (clickable || running) bg else bg.copy(alpha = 0.4f))
-            .clickable(enabled = clickable, onClick = onClick)
+            .testTag("brew-coffee")
+            .recordPressShown(shown)
+            .clickable(enabled = clickable) { onTap(shown.take()) }
             .padding(horizontal = 24.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),

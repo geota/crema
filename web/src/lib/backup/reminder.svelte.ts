@@ -17,8 +17,8 @@
  */
 import { backupReminderDueJson } from '#lib/wasm/de1_wasm.js';
 import type { BackupReminderInput } from '#lib/core/crema-core.js';
-import { followOtherTabs, readJson, writeJson } from '#lib/utils/storage.js';
-import { LAST_BACKUP_KEY, lastBackupAt, onBackupMade, validBackupTime } from './last-backup';
+import { readJson, writeJson } from '#lib/utils/storage.js';
+import { lastBackupAt, onBackupMade, validBackupTime } from './last-backup';
 
 const DAY_MS = 24 * 60 * 60_000;
 /** localStorage key: when the reminder was last dismissed (unix ms). */
@@ -85,13 +85,9 @@ export class BackupReminder {
 		writeJson(BACKUP_REMINDER_DISMISSED_KEY, at);
 	}
 
-	/** Follow backups (this tab's and others'), dismissals in other tabs, and the clock. Returns the stop. */
+	/** Follow backups and the clock. Returns the stop. */
 	start(): () => void {
-		const stops = [
-			onBackupMade((at) => (this.last = at)),
-			followOtherTabs(LAST_BACKUP_KEY, validBackupTime, (v) => (this.last = v as number | null)),
-			followOtherTabs(BACKUP_REMINDER_DISMISSED_KEY, validBackupTime, (v) => (this.dismissedAt = v as number | null))
-		];
+		const stopBackups = onBackupMade((at) => (this.last = at));
 		const tick = () => (this.now = this.clock());
 		const timer = setInterval(tick, TICK_MS);
 		const onShow = () => {
@@ -99,7 +95,7 @@ export class BackupReminder {
 		};
 		document.addEventListener('visibilitychange', onShow);
 		return () => {
-			for (const stop of stops) stop();
+			stopBackups();
 			clearInterval(timer);
 			document.removeEventListener('visibilitychange', onShow);
 		};

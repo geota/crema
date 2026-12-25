@@ -1422,6 +1422,7 @@ class VisualizerSync(
         defaultPrivacy = persisted.prefs.privacy,
         sendJournal = edit.annotations,
         sendBarista = edit.barista,
+        sendExtraction = edit.extraction,
     )
 
     /**
@@ -1441,8 +1442,11 @@ class VisualizerSync(
         var repair = false
         pendingEdits.computeIfPresent(localId) { _, cur ->
             val current = now?.let { editInputs(it, sent) }
-            val journalSame = current == null || current.copy(barista = null, tagList = null) == sentInputs.copy(barista = null, tagList = null)
+            fun ShotPatchInputs.journal() = copy(barista = null, tagList = null, sendExtraction = null, tds = null, extractionYield = null)
+            val journalSame = current == null || current.journal() == sentInputs.journal()
             val baristaSame = current == null || current.barista == sentInputs.barista
+            val extractionSame = current == null ||
+                (current.tds == sentInputs.tds && current.extractionYield == sentInputs.extractionYield)
             var tags = cur.tags
             var tierSignal = cur.tierSignal
             if (sentTags != null && pushed != null) {
@@ -1470,6 +1474,7 @@ class VisualizerSync(
             cur.copy(
                 annotations = cur.annotations && !(sent.annotations && journalSame),
                 barista = cur.barista && !(sent.barista && baristaSame),
+                extraction = cur.extraction && !(sent.extraction && extractionSame),
                 tags = tags,
                 tierSignal = tierSignal,
                 attempts = 0,
@@ -1543,15 +1548,15 @@ class VisualizerSync(
 
     /**
      * Mark what a History edit of [localId] changed: the journal fields
-     * ([annotations]) or the barista. In memory at once, so a pull from now on
+     * ([annotations]), the barista, or the TDS and [extraction]. In memory at once, so a pull from now on
      * sees it. True when the stored set must change: the caller then runs
      * [storeMarks] before it queues the row's save, so a kill can't leave the
      * row saved without its mark (a barista clear would be refilled by the next
      * pull, V3 #6). False when the mark was already there, due: a notes
      * keystroke then rewrites nothing.
      */
-    fun markShotEdited(localId: String, annotations: Boolean = false, barista: Boolean = false): Boolean {
-        val edit = PendingEdit(annotations = annotations, barista = barista)
+    fun markShotEdited(localId: String, annotations: Boolean = false, barista: Boolean = false, extraction: Boolean = false): Boolean {
+        val edit = PendingEdit(annotations = annotations, barista = barista, extraction = extraction)
         if (!edit.owes) return false
         var changed = false
         pendingEdits.compute(localId) { _, cur ->
@@ -2669,6 +2674,7 @@ internal fun shotPatchInputs(
     defaultPrivacy: String?,
     sendBarista: Boolean = false,
     sendJournal: Boolean = true,
+    sendExtraction: Boolean = false,
 ): ShotPatchInputs = ShotPatchInputs(
     rating = shot.rating?.toUByte()?.takeIf { sendJournal },
     notes = if (includeNotes && sendJournal) (shot.notes ?: "") else null,
@@ -2695,6 +2701,10 @@ internal fun shotPatchInputs(
     barista = if (sendBarista) baristaOf(shot) else null,
     // Include the dose in an annotation edit PATCH (#899); manual logs stay local-only.
     beanWeight = shot.doseG?.toDouble()?.takeIf { sendJournal },
+    // Only after an edit of either here (#767); a null then clears the remote one.
+    sendExtraction = true.takeIf { sendExtraction },
+    tds = shot.tds?.toDouble()?.takeIf { sendExtraction },
+    extractionYield = shot.extractionYield?.toDouble()?.takeIf { sendExtraction },
 )
 
 /**

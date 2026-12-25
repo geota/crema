@@ -34,6 +34,9 @@
         <exclude domain="file" path="decent.json" />
         <exclude domain="file" path="decent.json.bak" />
         <exclude domain="file" path="decent.json.tmp" />
+        <exclude domain="file" path="mqtt.json" />
+        <exclude domain="file" path="mqtt.json.bak" />
+        <exclude domain="file" path="mqtt.json.tmp" />
         <exclude domain="file" path="drive.json" />
         <exclude domain="file" path="drive.json.bak" />
         <exclude domain="file" path="drive.json.tmp" />
@@ -62,6 +65,9 @@
         <exclude domain="file" path="decent.json" />
         <exclude domain="file" path="decent.json.bak" />
         <exclude domain="file" path="decent.json.tmp" />
+        <exclude domain="file" path="mqtt.json" />
+        <exclude domain="file" path="mqtt.json.bak" />
+        <exclude domain="file" path="mqtt.json.tmp" />
         <exclude domain="file" path="drive.json" />
         <exclude domain="file" path="drive.json.bak" />
         <exclude domain="file" path="drive.json.tmp" />

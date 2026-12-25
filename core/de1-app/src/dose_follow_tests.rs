@@ -1144,6 +1144,10 @@ fn dose_buttons_follow_the_map() {
     );
     // Asleep, a tare is refused; Wake / sleep wakes the DE1.
     let mut core = dose_button_core(vec![dose_entry(2, ButtonAction::WakeSleep)]);
+    core.idle_sleep(
+        de1_domain::idle_sleep::IdleSleepInput::Link { ready: true },
+        10,
+    );
     core.on_notification(Source::De1State, &[0, 0], 10);
     let out = core.on_notification(Source::DoseScaleWeight, &decent_button(1), 1_000);
     assert!(matches!(

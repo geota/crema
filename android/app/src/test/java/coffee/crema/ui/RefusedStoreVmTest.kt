@@ -15,6 +15,7 @@ import coffee.crema.ui.components.refusedStoreText
 import coffee.crema.visualizer.HISTORY_REFUSED_NOTICE
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.jsonObject
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -62,6 +63,19 @@ class RefusedStoreVmTest {
     private fun vm(): MainViewModel {
         val s = ViewModelStore().also(stores::add)
         return VmHarness.build(s).also { VmHarness.idle(); VmHarness.awaitStartupLoaded(it) }
+    }
+
+    /**
+     * The library's text once a reload has saved it again with its bags' id (X70). That save runs in the background after the
+     * reload, and renames the file for a moment: until it is done the file may be there or not (#1384).
+     */
+    private fun savedWithItsBagsId(): String {
+        var text = ""
+        VmHarness.idleUntil("the bags' own save") {
+            text = runCatching { library.readText() }.getOrDefault("")
+            "bagsId" in text
+        }
+        return text
     }
 
     private fun MainViewModel.refused() = ui.value.refusedStores.map { it.what }
@@ -305,7 +319,8 @@ class RefusedStoreVmTest {
         val first = vm.putStoreAside(store)
         val second = vm.putStoreAside(store)
         VmHarness.idleUntil("both taps") { first.isCompleted && second.isCompleted }
-        assertEquals(aBean, library.readText(), "the backup came back, and stayed")
+        fun bags(text: String) = coreJson.decodeFromString(coffee.crema.beans.BeanLibrary.serializer(), text)
+        assertEquals(bags(aBean), bags(savedWithItsBagsId()), "the backup came back, and stayed")
     }
 
     @Test
@@ -332,8 +347,7 @@ class RefusedStoreVmTest {
         val aside = vm.putStoreAside(vm.ui.value.refusedStores.single())
         VmHarness.idleUntil("the set-aside") { aside.isCompleted }
         assertEquals(emptyList(), vm.refused())
-        assertFalse(library.exists())
-        assertEquals(StoreHealth.ABSENT, Stores.health(library))
+        assertEquals(setOf("bagsId"), coreJson.parseToJsonElement(savedWithItsBagsId()).jsonObject.keys, "nothing of the old file")
         assertTrue(saveNow(library, "bean library", """{"beans":[],"roasters":[]}"""))
         val kept = SafeFile.keptAside(library).single()
         kept.setReadable(true)

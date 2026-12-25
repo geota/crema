@@ -8,6 +8,7 @@ import coffee.crema.core.IssueTier
 import coffee.crema.core.MachineState
 import coffee.crema.core.DoneCard
 import coffee.crema.core.RecipeRunView
+import coffee.crema.core.RelaySteamStepSet
 import coffee.crema.core.RunActionKind
 import coffee.crema.core.RunPhase
 import coffee.crema.core.StepGroup
@@ -20,6 +21,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -64,6 +67,10 @@ data class RecipeRunUi(
     val shotRunId: String? = null,
     /** Why the core's gate refuses every pick now ([gatePickLock]), or null. */
     val pickLock: coffee.crema.core.BrewPickLock? = null,
+    /** The armed recipe Brew's Save writes to (#1390), read with `resolvedCup`. */
+    val save: coffee.crema.core.RecipeSaveTarget? = null,
+    /** The run a hub armed whose pick this session can still undo ([RecipePicks.undoHeadless]). */
+    val headlessUndo: String? = null,
 ) {
     val onRecipes: Boolean get() = boot == AppBootKind.Recipes
     val live: Boolean get() = runLive(view)
@@ -73,6 +80,9 @@ data class RecipeRunUi(
     val current: StepView? get() = view?.current?.let { id -> view.steps.firstOrNull { it.id == id } }
 }
 
+/** Who arms a recipe with nobody at the app, and why it may not any more ([refusal], asked in the turn of the arm). */
+internal class HeadlessArm(val source: coffee.crema.core.HeadlessSource, val refusal: () -> String?)
+
 /**
  * A finished run's Done card: the core's card (its lines outlive its fade
  * here), the recipe's name, and the run's total time when this session saw
@@ -81,13 +91,13 @@ data class RecipeRunUi(
 data class FinishedRun(val card: DoneCard, val recipeName: String?, val totalMs: Long?)
 
 /**
- * The Done card after [view]: a run moving clears it; the core's new card
+ * The Done card after [view]: a run moving, or one a hub armed (#865), clears it; the core's new card
  * (a run id not shown yet) replaces it, with the total from [lastLive], the
  * last live view of that run; otherwise it stays, past the core's fade. A
  * card the person [closed] doesn't come back.
  */
 internal fun finishedAfter(shown: FinishedRun?, lastLive: RecipeRunView?, view: RecipeRunView?, nowWall: Long, closed: String? = null): FinishedRun? {
-    if (runLive(view)) return null
+    if (runLive(view) || (view?.phase == RunPhase.Armed && view.armedBy != null)) return null
     val card = view?.done ?: return shown
     if (card.runId == closed) return null
     if (shown?.card?.runId == card.runId) return shown.copy(card = card)
@@ -98,6 +108,18 @@ internal fun finishedAfter(shown: FinishedRun?, lastLive: RecipeRunView?, view: 
         totalMs = same?.clock?.let { coffee.crema.ui.brewlog.runClockAt(it, nowWall) },
     )
 }
+
+/**
+ * This device holds its own recipe runs: it isn't a paired remote, whose hub
+ * does (O1), nor a replay, which records nothing. Otherwise the recipe route
+ * takes no input, and a run in progress waits, out of sight, until it does
+ * again (#860).
+ */
+internal val MainUiState.ownsRuns: Boolean
+    get() = mirror == null && multiDevice.proxyRole != "secondary" && !multiDevice.replayPrimary
+
+/** Recipes run on this device now: the recipe boot, and its own runs. */
+internal val MainUiState.runsRecipes: Boolean get() = recipeRun.onRecipes && ownsRuns
 
 /** Running or paused: it holds the picker and the screen (§3.4, §3.13). */
 fun runLive(view: RecipeRunView?): Boolean =
@@ -157,10 +179,10 @@ data class RunPress(val runId: String?, val stepId: String?)
 /** What a button shown now acts on. */
 internal val RecipeRunView.press: RunPress get() = RunPress(runId, activeStep()?.id)
 
-/** The run holds the saver back: the hub's on a remote (§3.15), `holds.saver` on the recipe boot, else the guided brew. */
+/** The run holds the saver back: the hub's on a remote (§3.15), `holds.saver` on the recipe boot, else the guided brew once it runs. An armed one doesn't (Q1). */
 fun MainUiState.runHoldsSaver(): Boolean =
     if (hubRunHolds()?.saver == true) true
-    else if (recipeRun.onRecipes) recipeRun.view?.holds?.saver == true else guidedBrew.live
+    else if (recipeRun.onRecipes) recipeRun.view?.holds?.saver == true else guidedBrew.phase == "running" || guidedBrew.phase == "paused"
 
 /** A firmware flash waits: `holds.flashBlocked` on the recipe boot, else the guided brew. */
 fun MainUiState.runBlocksFlash(): Boolean =
@@ -192,6 +214,11 @@ fun MainUiState.runHoldsScreen(): Boolean =
  *   the run weighs on (the view's `weighsOn`, #877) while a hand step is
  *   armed on a pour or running, at most every [FEED_INTERVAL_MS]; a tick when the core asks (`nextWakeMs`), on
  *   any step, so a run left on a machine step times out too.
+ * - **Role** ([followRole]): the route opens when this device first holds its
+ *   own runs ([ownsRuns]), at boot or once it stops being a remote. While it
+ *   is a remote or a replay it has no view, no holds and takes no input.
+ *   After a time as a remote the route reopens from the history, so a run
+ *   left in progress comes back by the rules of a relaunch.
  * - **Holds** ([refresh]): the screen hold and its timed end, and the
  *   keep-alive leg with its bounded wake lock (session-holder §7.8). The
  *   saver, the firmware flash and the pick lock read the view in
@@ -218,12 +245,12 @@ internal class RecipeRunController(
     /** Play a cue: `approach` or `boundary`. */
     private val cue: (String) -> Unit,
     private val notify: (String) -> Unit,
+    /** The run changed: what is read beside it (its next Steam step) may have too. */
+    private val runChanged: () -> Unit = {},
     private val log: (String) -> Unit,
     private val monoClock: () -> Long = SystemClock::elapsedRealtime,
     private val wallClock: () -> Long = System::currentTimeMillis,
 ) {
-    init { library.recipeAnswered = ::applyResult }
-
     private fun state(): RecipeRunUi = uiFlow.value.recipeRun
 
     private fun update(transform: (RecipeRunUi) -> RecipeRunUi) =
@@ -244,24 +271,61 @@ internal class RecipeRunController(
 
     // ── Boot ─────────────────────────────────────────────────────────────
 
+    /** This session replays a capture until a restart, whatever the setting says since. */
+    @Volatile private var replayedAtBoot = false
+
     /**
      * Choose the boot once startup has loaded, and on the recipe boot open
-     * the route (journal recovery and resume first). A failure stops the
-     * runner; it never falls back to the facade.
+     * the route once this device holds its own runs ([followRole]).
      */
     suspend fun boot() {
         library.awaitRows()
-        val s = uiFlow.value
+        replayedAtBoot = uiFlow.value.multiDevice.replayPrimary
         val kind = forcedBoot
-            ?: AppBoot.choose(library.historySupportsRuns, remote = s.multiDevice.proxyRole == "secondary", replay = s.multiDevice.replayPrimary)
+            ?: AppBoot.choose(library.historySupportsRuns)
         update { it.copy(boot = kind) }
         log("Boot: ${if (kind == AppBootKind.Recipes) "recipes" else "facade"}")
         if (kind != AppBootKind.Recipes) return
+        // Posted, not immediate: a mode switch sets the role, the mirror and
+        // the core's read-only flag in one turn of the main thread, and the
+        // route opens only on a core that is no mirror any more.
+        scope.launch(Dispatchers.Main) {
+            uiFlow.map { it.ownsRuns }.distinctUntilChanged().collect { followRole(it) }
+        }
+    }
+
+    /** Open the route (journal recovery and resume first) when this device
+     *  first [owns] its runs. After that, let the run go when it no longer
+     *  does, and have the route reopen from the history when it does again:
+     *  the run comes back as after a relaunch, by the same rules. */
+    private suspend fun followRole(owns: Boolean) {
+        when {
+            !owns -> release()
+            bootFailed || replayedAtBoot -> Unit
+            // Not awaited: pairing again must not wait for it.
+            library.recipeRouteReadyNow -> reopening = scope.launch {
+                library.reopenRecipeRoute()
+                released = false
+                // A read that crossed the release may have left its own here.
+                synchronized(viewLock) { lastViewRaw = null }
+                refresh()
+            }
+            else -> openRoute()
+        }
+    }
+
+    /** A failure stops the runner; it never falls back to the facade. */
+    private suspend fun openRoute() {
         try {
             library.enableRecipeRoute(mono(), wallClock())
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (!uiFlow.value.ownsRuns) {
+                // Paired meanwhile: opened once this device is its own again.
+                log("Recipe route not opened on a remote: ${e.message}")
+                return
+            }
             bootFailed = true
             log("Recipe boot failed: ${e.message}")
             notify("Recipes couldn't start. Restart Crema to recover them.")
@@ -273,7 +337,12 @@ internal class RecipeRunController(
     }
 
     /** The route is open and the runner may take input. */
-    private fun ready(): Boolean = state().onRecipes && !bootFailed && !library.recipeRouteStopped && library.recipeRouteReadyNow
+    private fun ready(): Boolean = uiFlow.value.runsRecipes && !released && !bootFailed && library.recipeRouteReadyNow
+
+    /** The core still has the run from before this device was a remote: it
+     *  isn't shown and takes no input until the route has reopened. */
+    @Volatile private var released = false
+    private var reopening: Job? = null
 
     // ── The view and the holds ──────────────────────────────────────────
 
@@ -290,29 +359,53 @@ internal class RecipeRunController(
         if (state().onRecipes && library.recipeRouteReadyNow) refresh()
     }
 
+    /** Not this device's runs now: nothing of one shows or holds here. Its
+     *  last checkpoint stays in the history, for when it is again. */
+    private fun release() {
+        reopening?.cancel()
+        released = library.recipeRouteReadyNow
+        synchronized(viewLock) { lastViewRaw = null }
+        pendingReading.set(null)
+        lastFedWeight = null
+        armedOverFed = 0
+        update { it.copy(view = null, holdsScreen = false, pickLock = null, save = null) }
+        applyHolds()
+    }
+
+    /** The run a hub armed that Undo still takes back; null for none. */
+    internal fun offerHeadlessUndo(runId: String?) = update { it.copy(headlessUndo = runId) }
+
     /** Re-read the core's view, and map its holds. Any thread. */
     fun refresh() {
-        if (!state().onRecipes) return
-        val raw = runCatching { bridge.recipeRunViewJson() }.getOrElse { return }
-        val stopped = bootFailed || library.recipeRouteStopped
+        if (!uiFlow.value.runsRecipes || released) return
+        if (!publishView()) return
+        runChanged()
+        applyHolds()
+        wake.trySend(Unit)
+    }
+
+    /** Read and published under one lock, so a view read earlier never lands
+     *  on one read later. False when it is as shown. */
+    private fun publishView(): Boolean = synchronized(viewLock) {
+        val raw = runCatching { bridge.recipeRunViewJson() }.getOrElse { return false }
+        val stopped = bootFailed
         // Before the run's own change: a machine flow moves the lock alone.
         val lock = gatePickLock(bridge::pickJson)
-        if (lock != state().pickLock) update { it.copy(pickLock = lock) }
-        val view = synchronized(viewLock) {
-            if (raw == lastViewRaw && stopped == lastStopped) return
-            lastViewRaw = raw
-            lastStopped = stopped
-            runCatching { coreJson.decodeFromString(RecipeRunView.serializer().nullable, raw) }
-                .getOrElse { e -> log("Recipe view unreadable: ${e.message}"); return }
+        if (lock != state().pickLock) updateUi { if (!it.ownsRuns) it else it.copy(recipeRun = it.recipeRun.copy(pickLock = lock)) }
+        if (raw == lastViewRaw && stopped == lastStopped) return false
+        lastViewRaw = raw
+        lastStopped = stopped
+        val view = runCatching { coreJson.decodeFromString(RecipeRunView.serializer().nullable, raw) }
+            .getOrElse { e -> log("Recipe view unreadable: ${e.message}"); return false }
+        val before = lastLive
+        if (runLive(view)) lastLive = view
+        val finished = finishedAfter(state().finished, before, view, wallClock(), closedRun)
+        updateUi {
+            // A role change since the read has let the run go.
+            if (!it.ownsRuns) it
+            else it.copy(recipeRun = it.recipeRun.copy(view = view, stopped = stopped, holdsScreen = screenHeld(view), finished = finished))
         }
-        val finished = synchronized(viewLock) {
-            val before = lastLive
-            if (runLive(view)) lastLive = view
-            finishedAfter(state().finished, before, view, wallClock(), closedRun)
-        }
-        update { it.copy(view = view, stopped = stopped, holdsScreen = screenHeld(view), finished = finished) }
-        applyHolds(view)
-        wake.trySend(Unit)
+        true
     }
 
     /** The run whose Done card the person closed. */
@@ -331,14 +424,17 @@ internal class RecipeRunController(
         return holds.screen || (until != null && wallClock() < until)
     }
 
-    private fun applyHolds(view: RecipeRunView?) {
-        val until = view?.holds?.screenUntilMs
-        val keep = view?.holds?.keepAlive == true
-        // Bounded like the headless window: a timed lock that the run's
-        // progress renews, never past the core's 20-minute timeout plus the
-        // window's slack; rounded to the minute so it re-arms rarely.
-        val lock = if (keep) roundUpToMinute(monoClock() + RUN_LOCK_MS) else null
+    /** The shown view's holds, read on the main thread: whichever call lands last applies the newest. */
+    private fun applyHolds() {
         scope.launch(Dispatchers.Main.immediate) {
+            // As the update: a role change since has let the run go.
+            val holds = state().view?.holds?.takeIf { uiFlow.value.ownsRuns }
+            val until = holds?.screenUntilMs
+            val keep = holds?.keepAlive == true
+            // Bounded like the headless window: a timed lock that the run's
+            // progress renews, never past the core's 20-minute timeout plus the
+            // window's slack; rounded to the minute so it re-arms rarely.
+            val lock = if (keep) roundUpToMinute(monoClock() + RUN_LOCK_MS) else null
             screenJob?.cancel()
             screenJob = until?.let { at ->
                 val left = at - wallClock()
@@ -361,14 +457,14 @@ internal class RecipeRunController(
      * Arm [recipeId] for this cup from the doc-JSON seam. False when it can't
      * run here (no doc, a blocking issue, a run in progress, a flow on the
      * machine), with a message, which [tell] shows: here, or on the remote
-     * that picked it (#859). [begin] is asked once the store is this arm's,
-     * right before the core arms: false gives it up.
+     * that picked it (#859). For a [headless] source it goes through the
+     * core's arm-only entry, which can start nothing (#865).
      */
     suspend fun arm(
         recipeId: String,
         startOnPour: Boolean = true,
+        headless: HeadlessArm? = null,
         tell: (String) -> Unit = notify,
-        begin: () -> Boolean = { true },
     ): Boolean = userOp(tell) {
         val s = uiFlow.value
         if (s.recipeRun.live) return@userOp refuse("Finish the current recipe first", tell)
@@ -379,16 +475,18 @@ internal class RecipeRunController(
         val arm = armJson(s, startOnPour, recipeWeighsOn(recipeId))
         // A flow on the DE1: the core refuses the arm with a message ("Finish
         // steaming first"), and the route goes on (#1064).
-        val refusal = library.armRecipe({ facts ->
+        // Asked in the turn of the arm: nothing below waits before it.
+        headless?.refusal()?.let { return@userOp refuse(it, tell) }
+        val refusal = library.armRecipe(if (headless == null) bridge::recipeArmLocalOutcomeJson else bridge::recipeArmHeadlessJson) {
             buildJsonObject {
-                put("facts", facts)
                 putJsonObject("at") { put("monoMs", mono); put("wallMs", wall) }
                 put("recipe", kotlinx.serialization.json.Json.parseToJsonElement(doc))
+                headless?.let { put("source", it.source.string) }
                 put("arm", arm)
                 putJsonObject("validation") {}
                 put("shotProfiles", shotProfiles(doc))
             }.toString()
-        }, wall, begin)
+        }
         refusal?.let { return@userOp refuse(it, tell) }
         true
     }
@@ -466,16 +564,9 @@ internal class RecipeRunController(
             return startMachine(step?.id, pressed)
         }
         val shown = pressed ?: view.press
-        return userOp {
-            try {
-                take(kind, stepId, shown)
-            } catch (e: LibraryController.RecipeStillSaving) {
-                // A shot or a pour just ended: the tap waits for its save, as
-                // web's queue does, then acts only on what it showed.
-                library.awaitRecipeSaved(SAVE_WAIT_MS)
-                take(kind, stepId, shown)
-            }
-        }
+        // A tap never waits for a save: what it changes queues behind
+        // what waits (X66).
+        return userOp { take(kind, stepId, shown) }
     }
 
     /** Send [kind] to the core, for the run and step [shown]. */
@@ -500,29 +591,72 @@ internal class RecipeRunController(
         if (target.group != StepGroup.Hand && kind != RunActionKind.Start) return refuse("Not on this step")
         val action = buildJsonObject {
             put("runId", runId)
-            // The step shown: the core refuses the tap if the run left it
-            // while this waited for the store.
+            // The step shown: the core refuses the tap if the run has
+            // left it since.
             if (kind != RunActionKind.Start) put("stepId", target.id)
             put("action", kind.string)
         }
         val input = buildJsonObject { put("kind", "action"); put("action", action) }
-        return applyOrRefuse(library.recipeHandInput("hand:$runId:${target.id}:${kind.string}", input, mono(), wallClock()))
+        return applyOrRefuse(library.recipeHandInput(input, mono(), wallClock()))
     }
 
     /**
      * A remote's tap on this hub's run (§7.1), as its frame: the core checks
-     * its run, step and age, and applies it. [tell] gets why not, and
-     * [begin] is as [arm]'s.
+     * its run, step and age, and applies it. [tell] gets why not.
      */
-    suspend fun relayedTap(method: String, args: String, tell: (String) -> Unit, begin: () -> Boolean): Boolean = userOp(tell) {
-        val send = suspend { library.recipeRelayedTap(method, args, wallClock(), { mono() to wallClock() }, begin) }
-        val result = try { send() } catch (e: LibraryController.RecipeStillSaving) {
-            library.awaitRecipeSaved(SAVE_WAIT_MS)
-            send()
-        }
+    suspend fun relayedTap(method: String, args: String, tell: (String) -> Unit): Boolean = userOp(tell) {
+        val result = library.recipeRelayedTap(method, args) { mono() to wallClock() }
         (result["refused"] as? JsonPrimitive)?.content?.let { return@userOp refuse(it, tell) }
         applyResult(result)
         true
+    }
+
+    /** Set Steam step [stepId] of run [runId] for this cup; null goes back to the recipe's (#1207). */
+    suspend fun setSteamStep(runId: String, stepId: String, set: RelaySteamStepSet?): Boolean = userOp {
+        val to = when (set) {
+            null -> kotlinx.serialization.json.JsonNull
+            is RelaySteamStepSet.MilkG -> buildJsonObject { put("milkG", set.grams.toInt()) }
+            is RelaySteamStepSet.SteamS -> buildJsonObject { put("steamS", set.seconds.toInt()) }
+        }
+        applyOrRefuse(library.recipeSetSteamStep(runId, stepId, to, mono(), wallClock()))
+    }
+
+    // ── Brew's Save (#1390) ──────────────────────────────────────────────
+
+    /** [block] in its turn with the taps on the run. */
+    suspend fun <T> inTurn(block: suspend () -> T): T = ops.withLock { block() }
+
+    /** The armed recipe as stored, with this cup's values in it; null when
+     *  Save has nothing for a recipe. On the lane, with the cup it is read with. */
+    fun recipeToSave(): coffee.crema.core.QuickSaveRecipe? {
+        if (!ready()) return null
+        val doc = state().view?.recipeId?.let(recipeDocJson) ?: return null
+        return runCatching {
+            val request = buildJsonObject { put("recipe", coreJson.parseToJsonElement(doc)) }
+            coreJson.decodeFromString(coffee.crema.core.QuickSaveRecipe.serializer().nullable, bridge.recipeQuickSaveJson(request.toString()))
+        }.getOrElse { e -> log("Reading what Save writes failed: ${e.message}"); null }
+    }
+
+    /** The library holds [doc] now, by a Save planned with [cup] or by its
+     *  Undo: this cup runs on as it is, the next one is [doc]. [inTurn]. */
+    suspend fun recipeSaved(doc: String, cup: kotlinx.serialization.json.JsonElement, undo: Boolean) {
+        try {
+            val request = buildJsonObject {
+                put("recipe", coreJson.parseToJsonElement(doc))
+                putJsonObject("validation") {}
+                put("shotProfiles", shotProfiles(doc))
+                put("cup", cup)
+                put("undo", undo)
+            }
+            applyOrRefuse(library.recipeSaved(request, mono(), wallClock()))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            failed(e, notify)
+        } finally {
+            refresh()
+            runChanged()
+        }
     }
 
     /** Start the step's machine flow (§3.7): the core's own start, as the Coffee button. */
@@ -561,6 +695,30 @@ internal class RecipeRunController(
         true
     }
 
+    /**
+     * Decide the pick [request] and end the run it leaves (`commit_pick`,
+     * X69). Allowed, the caller makes the selection next, in the same turn.
+     * Main thread; it waits for nothing.
+     */
+    internal fun commitPick(request: coffee.crema.core.PickRequest): PickAnswer {
+        if (!ready()) {
+            // No route takes what ending a run changes: only a pick that ends none goes.
+            val verdict = pickVerdict(request, bridge::pickJson)
+            val ends = (verdict as? coffee.crema.core.PickVerdict.Allowed)?.content?.runEffect is coffee.crema.core.RunEffect.Ended
+            return if (ends) PickAnswer.Refused(HUB_RECIPE_BUSY) else pickAnswer(verdict)
+        }
+        return try {
+            val result = library.commitPick(pickRequestJson(request), mono(), wallClock())
+            applyResult(result)
+            pickAnswer(result)
+        } catch (e: Exception) {
+            log("Pick failed: ${e.message}")
+            PickAnswer.Refused(HUB_RECIPE_BUSY)
+        } finally {
+            refresh()
+        }
+    }
+
     /** A cup change on an attributed run is checkpointed with the run, so a restart resumes both. */
     fun checkpointSoon() {
         if (!ready() || !bridge.recipeAttributedActive()) return
@@ -569,8 +727,8 @@ internal class RecipeRunController(
         scope.launch {
             ops.withLock {
                 checkpointQueued.set(false)
-                if (!library.recipeInputSettled) return@withLock
-                runCatching { library.recipeCheckpoint(mono(), wallClock(), key = "cup-checkpoint") }
+                // Queued behind what waits, never dropped while a save waits (X66).
+                runCatching { library.recipeCheckpoint(mono(), wallClock()) }
                     .onFailure { e -> if (e is CancellationException) throw e else log("Recipe checkpoint failed: ${e.message}") }
                 refresh()
             }
@@ -586,7 +744,10 @@ internal class RecipeRunController(
 
     /** Run one user action under [ops], with the buttons waiting. */
     private suspend fun userOp(tell: (String) -> Unit = notify, block: suspend () -> Boolean): Boolean {
-        if (!ready()) return false
+        if (!ready()) {
+            notHere()?.let(tell)
+            return false
+        }
         return ops.withLock {
             update { it.copy(busy = true) }
             try {
@@ -599,20 +760,30 @@ internal class RecipeRunController(
             } finally {
                 update { it.copy(busy = false) }
                 refresh()
+                // Also when the view reads the same: 130 g set on a 130 g step.
+                runChanged()
             }
+        }
+    }
+
+    /** Why this device runs no recipe of its own now, or null when it does. */
+    private fun notHere(): String? {
+        val s = uiFlow.value
+        return when {
+            !s.recipeRun.onRecipes -> null
+            s.mirror != null || s.multiDevice.proxyRole == "secondary" -> "This device is paired to ${s.remoteHubLabel()}. Your own recipes run here once it’s unpaired."
+            s.multiDevice.replayPrimary -> "Recipes don’t run during a replay."
+            replayedAtBoot -> "Restart Crema to run recipes after a replay."
+            released -> HUB_RECIPE_BUSY
+            else -> null
         }
     }
 
     private fun failed(e: Exception, tell: (String) -> Unit) {
         log("Recipe input failed: ${e.message}")
-        if (library.recipeRouteStopped || library.recipeLibraryHeld) {
-            tell("The recipe stopped and is waiting to be saved. Restart Crema to finish it.")
-        } else {
-            tell(HUB_RECIPE_BUSY)
-        }
+        tell(HUB_RECIPE_BUSY)
     }
 
-    /** A transition's ordinary output goes to the core lane; its cues play. */
     /** Apply [result], or show the core's refusal (it changed nothing); whether it was applied. */
     private fun applyOrRefuse(result: JsonObject): Boolean {
         (result["refused"] as? JsonPrimitive)?.content?.let { return refuse(it) }
@@ -620,6 +791,7 @@ internal class RecipeRunController(
         return true
     }
 
+    /** A transition's ordinary output goes to the core lane; its cues play. */
     private fun applyResult(result: JsonObject) {
         (result["output"] as? JsonObject)?.let { out ->
             val events = out["events"] as? JsonArray
@@ -637,19 +809,21 @@ internal class RecipeRunController(
     private data class Reading(val role: DeviceRole, val weightG: Float, val flowGS: Float?)
 
     private val pendingReading = AtomicReference<Reading?>(null)
+
+    /** Test seam: the pump has a reading to take for the run's step, which it
+     *  does once its spacing's delay has passed. */
+    @androidx.annotation.VisibleForTesting
+    internal val readingWaitsForTest: Boolean
+        get() = pendingReading.get() != null && ready() && state().view?.activeStep() != null
+
+    /** Test seam: a tap or a reading is with the core, on a thread of its own. */
+    @androidx.annotation.VisibleForTesting
+    internal val inputTakenForTest: Boolean get() = ops.isLocked
+
     private val wake = Channel<Unit>(Channel.CONFLATED)
     private var pumpJob: Job? = null
     private var lastFedWeight: Float? = null
 
-    /** An armed run whose recipe was left for another pick (#1226). The core
-     *  keeps it until the next arm replaces it, so its pour must not start it. */
-    @Volatile private var leftRunId: String? = null
-
-    /** [runId]'s armed run is left for another pick; null: none is. */
-    fun leaveArmed(runId: String?) { leftRunId = runId }
-
-    /** [view] is the armed run [leaveArmed] left. */
-    fun hasLeft(view: RecipeRunView): Boolean = view.phase == RunPhase.Armed && view.runId == leftRunId
     /** Readings over the pour threshold fed in a row while armed. */
     private var armedOverFed = 0
 
@@ -658,7 +832,7 @@ internal class RecipeRunController(
 
     /** A scale reading (the lane): kept for the pump when it is the scale the run weighs on. */
     fun onReading(role: DeviceRole, weightG: Float, flowGS: Float?) {
-        if (!state().onRecipes || role != weighsOn(state().view)) return
+        if (!uiFlow.value.runsRecipes || role != weighsOn(state().view)) return
         pendingReading.set(Reading(role, weightG, flowGS))
         wake.trySend(Unit)
     }
@@ -684,10 +858,10 @@ internal class RecipeRunController(
         val step = view.activeStep() ?: return false
         // A tick reaches any step (the run's timeout); only a hand step
         // takes readings. While a flow runs on the DE1 the core refuses
-        // both, changing nothing (#1064).
-        if (!ready() || !library.recipeInputSettled) return false
+        // both, changing nothing (#1064). Neither waits for a save (X66).
+        if (!ready()) return false
         val mono = mono()
-        val reading = pendingReading.getAndSet(null)?.takeIf { !hasLeft(view) && step.group == StepGroup.Hand && it.role == weighsOn(view) }
+        val reading = pendingReading.getAndSet(null)?.takeIf { step.group == StepGroup.Hand && it.role == weighsOn(view) }
         val input = when {
             reading != null && wantsReading(view, reading) -> buildJsonObject {
                 put("kind", "reading")
@@ -700,7 +874,7 @@ internal class RecipeRunController(
         }
         if (!ops.tryLock()) return true
         try {
-            val result = library.recipeHandInput("hand:observe", input, mono, wallClock())
+            val result = library.recipeHandInput(input, mono, wallClock())
             if (result["refused"] != null) return false
             if (reading != null && input["kind"]?.jsonPrimitive?.content == "reading") {
                 lastFedWeight = reading.weightG
@@ -711,7 +885,6 @@ internal class RecipeRunController(
             throw e
         } catch (e: Exception) {
             log("Recipe reading not fed: ${e.message}")
-            if (library.recipeRouteStopped) notify("The recipe stopped and is waiting to be saved. Restart Crema to finish it.")
         } finally {
             ops.unlock()
             refresh()
@@ -750,9 +923,6 @@ internal class RecipeRunController(
 
         /** A press on a run or step since left, as web says it. */
         const val MOVED_ON = "That has already moved on"
-
-        /** The longest a tap waits for what just ended to be saved. */
-        const val SAVE_WAIT_MS = 3_000L
 
         /** Where Start may go to the machine. */
         val START_PHASES = setOf(RunPhase.Armed, RunPhase.Running)

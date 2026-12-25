@@ -1,0 +1,1 @@
+- **Recent headlines** — Settings › Display › Screensaver shows the last 20 headlines read, with their source, age and site. Tap one to open its page in a new tab. A feed's row says how old its newest item is (#1379). Web.

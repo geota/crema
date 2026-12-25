@@ -642,9 +642,21 @@ impl CremaCore {
         }
     }
 
+    /// The request waiting out the guard carries power intent `intent`.
+    pub(crate) fn holds_request_of(&self, intent: u32) -> bool {
+        self.request_guard
+            .held
+            .is_some_and(|held| held.intent == Some(intent))
+    }
+
     /// A request is waiting out the guard.
     pub(crate) fn request_held(&self) -> bool {
         self.request_guard.held.is_some()
+    }
+
+    /// The state the held request asks for.
+    pub(crate) fn held_state(&self) -> Option<MachineState> {
+        self.request_guard.held.map(|held| held.state)
     }
 
     /// The held request is dropped (the link is gone, the machine moved
@@ -737,13 +749,19 @@ impl CremaCore {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
-        // A settling or retrying desired profile uploads at its deadline.
-        let guard = match (guard, self.profile_sync.upload_deadline(self.clock)) {
+        // A settling or retrying desired profile uploads at its deadline, one
+        // held by a wake when that ends (#768).
+        let guard = match (guard, self.profile_upload_deadline()) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
         // A grinder's handshake held by a firmware flash (#969).
         let guard = match (guard, self.held_handshake_deadline()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        // A tapped Wake that ran out is said on time (#1301).
+        let guard = match (guard, self.tapped_wake_deadline()) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };

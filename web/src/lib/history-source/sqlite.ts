@@ -21,7 +21,7 @@
  * and could take the curve of a row an upsert brought back.
  *
  * **Restore: merge, then remove (M3).** `restoreBegin` gives the store's
- * `write_seq`. The plan's rows go in as upserts, details first, each batch a
+ * `write_seq`. The plan's rows go in whole (`restore`), details first, each batch a
  * write in this tab's order. Last, the rows the store held when the restore
  * began (`idsCreatedBefore`), less every id in the backup, and only those the
  * plan names, are deleted. Nothing depends on what one owner wrote: an owner
@@ -42,7 +42,7 @@ import {
 	type RowRecord
 } from '#lib/history/history-db.js';
 import type { StoredShot } from '#lib/history/model.js';
-import type { Applied, ChangeSet, OnceName, Write } from '#lib/history-db/protocol.js';
+import type { Applied, BagOf, ChangeSet, OnceName, Write } from '#lib/history-db/protocol.js';
 import type { StoreHealth } from '#lib/utils/storage.js';
 import type { LocalShot } from '#lib/restore/shots.js';
 import type { DetailsStore } from './details';
@@ -286,6 +286,7 @@ export class SqliteSource implements HistorySource {
 		};
 		return {
 			total: w.count,
+			bags: () => this.#db.once<BagOf[] | null>('portableExportBags', w.token),
 			runs: () => this.#exportRuns(w),
 			pass: () => {
 				const n = passes++;
@@ -475,7 +476,7 @@ export class SqliteSource implements HistorySource {
 			const d = kept.get(s.id);
 			return { rowJson: JSON.stringify(rowOf(s, this.#summarize(withDetails(s, d)))) };
 		});
-		landed(await this.#db.write({ kind: 'upsert', rows }));
+		landed(await this.#db.write({ kind: 'restore', rows }));
 	}
 
 	/**

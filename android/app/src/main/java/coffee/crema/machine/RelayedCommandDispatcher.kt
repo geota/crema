@@ -1,15 +1,10 @@
 package coffee.crema.machine
 
-import coffee.crema.ble.proxy.ControlHurry
-import coffee.crema.ui.HUB_RECIPE_BUSY
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.CoroutineContext
 
 /**
@@ -21,9 +16,9 @@ import kotlin.coroutines.CoroutineContext
  * the order they arrived, and [order] admits them to the lane one at a time,
  * first come first served, so two commands from one peer apply in the order
  * it sent them and two peers never interleave. A Stop takes its turn like the
- * rest: the lane only runs short verb bodies, a recipe tap ahead of it that
- * still waits for the store is given up rather than waited for, and the stop
- * write itself still preempts at the BLE layer.
+ * rest: the lane only runs short verb bodies, a recipe tap ahead of it is
+ * answered without the store (X66), and the stop write itself still preempts
+ * at the BLE layer.
  *
  * Only an accepted command is announced ("<who> started a shot").
  */
@@ -31,9 +26,6 @@ class RelayedCommandDispatcher(
     private val machine: LocalMachine,
     /** This primary's name, for a refusal the secondary shows. */
     private val hostName: () -> String,
-    /** Whether the machine reads idle or asleep: words a relayed IDLE as a
-     *  wake rather than a stop. */
-    private val machineIdle: () -> Boolean,
     /** Tell the other mirrors and this primary's user who drove the machine. */
     private val announce: (text: String, origin: CommandOrigin) -> Unit,
     private val log: (String) -> Unit,
@@ -59,60 +51,39 @@ class RelayedCommandDispatcher(
         val tappedMs = valid.tappedMs
         when (cmd) {
             is MachineCommand.SetActiveRecipe ->
-                return recipe(method, origin, "See if the recipe is ready on ${hostName()}") { machine.pickRecipe(cmd, origin) }
-            is MachineCommand.RecipeStep, is MachineCommand.EndRecipe ->
-                return recipe(method, origin, "Check the recipe on ${hostName()}") { machine.tapRecipe(cmd) }
+                return recipe(method, origin) { machine.pickRecipe(cmd, origin) }
+            is MachineCommand.RecipeStep, is MachineCommand.EndRecipe, is MachineCommand.SetSteamStep ->
+                return recipe(method, origin) { machine.tapRecipe(cmd) }
+            is MachineCommand.QuickSave ->
+                return recipe(method, origin) { machine.quickSave(cmd) }
+            is MachineCommand.PickContainer ->
+                return recipe(method, origin) { machine.pickContainer(cmd) }
             else -> Unit
         }
         return order.withLock { withContext(lane) { run(method, cmd, origin, tappedMs) } }
     }
 
     /**
-     * A recipe pick, or a tap on the run ([ask]), is taken in its turn and
-     * answered once the core has it, which waits for the store. Other peers'
-     * commands don't wait for that, and this peer's next one for at most
-     * [RECIPE_ANSWER_MS]: one still waiting then is given up, and never acts
-     * later. A Stop behind it, or the end of its session ([ControlHurry]),
-     * gives it up at once. One the core has begun is waited for, so a Stop
-     * always comes after it. [unsure] is what to do when it was too late to
-     * give up.
+     * A recipe or container pick, a tap on the run, or a Save ([ask]): asked of the core in its
+     * turn, and answered with what it said. Its change is written afterwards
+     * (X66), so nothing here waits for the store; other peers' commands don't
+     * wait for the answer either.
      */
-    private suspend fun recipe(method: String, origin: CommandOrigin, unsure: String, ask: () -> RecipePick): CommandOutcome {
-        val pick = try {
-            order.withLock {
-                withContext(lane) {
-                    machine.notePeerActivity()
-                    ask()
-                }
+    private suspend fun recipe(method: String, origin: CommandOrigin, ask: () -> RecipePick): CommandOutcome = try {
+        val pick = order.withLock {
+            withContext(lane) {
+                machine.notePeerActivity()
+                ask()
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            return refused(method, e.message ?: "control failed")
         }
-        return try {
-            val hurry = currentCoroutineContext()[ControlHurry]?.now
-            val answered = withTimeoutOrNull(RECIPE_ANSWER_MS) {
-                if (hurry == null) pick.answer.await()
-                else select<CommandOutcome?> { pick.answer.onAwait { it }; hurry.onAwait { null } }
-            }
-            val outcome = answered ?: when {
-                pick.giveUp() -> return refused(method, HUB_RECIPE_BUSY)
-                // Begun: the store is its, and the answer is near.
-                hurry?.isCompleted == true -> withTimeoutOrNull(RECIPE_ANSWER_MS) { pick.answer.await() }
-                else -> null
-            } ?: return CommandOutcome.Unknown("No answer yet. $unsure").also { log("Relayed $method: ${it.detail}") }
-            when (outcome) {
-                is CommandOutcome.Refused -> refused(method, outcome.reason)
-                else -> outcome.also { pick.said?.let { said -> announced(method, said, origin) } }
-            }
-        } catch (e: CancellationException) {
-            // Nobody waits for it any more: it never acts later.
-            pick.giveUp()
-            throw e
-        } catch (e: Throwable) {
-            refused(method, e.message ?: "control failed")
+        when (val outcome = pick.answer.await()) {
+            is CommandOutcome.Refused -> refused(method, outcome.reason)
+            else -> outcome.also { pick.said?.let { said -> announced(method, said, origin) } }
         }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        refused(method, e.message ?: "control failed")
     }
 
     /** Everything here runs inside one catch: a throw anywhere before or in
@@ -166,7 +137,7 @@ class RelayedCommandDispatcher(
     /** The predicate of "<who> …" for a command worth announcing, else null. */
     private fun phrase(cmd: MachineCommand.Relayable): String? = when (cmd) {
         MachineCommand.StartShot -> "started a shot"
-        MachineCommand.Stop -> if (machineIdle()) "woke the machine" else "stopped the machine"
+        MachineCommand.Stop -> "stopped the machine"
         MachineCommand.Wake -> "woke the machine"
         MachineCommand.Sleep -> "put the machine to sleep"
         MachineCommand.StartSteam, MachineCommand.StartSteamRinse -> "started steam"
@@ -176,12 +147,10 @@ class RelayedCommandDispatcher(
         MachineCommand.TareDoseScale -> "tared the dose scale"
         MachineCommand.StartDescale, MachineCommand.StartClean, MachineCommand.CancelMaintenance -> null
         // Its own message reaches the hub's user; the snapshot shows the rest.
-        is MachineCommand.QuickSave, is MachineCommand.SetActiveRecipe, is MachineCommand.RecipeStep, is MachineCommand.EndRecipe -> null
+        is MachineCommand.QuickSave, is MachineCommand.SetActiveRecipe, is MachineCommand.RecipeStep, is MachineCommand.EndRecipe,
+        is MachineCommand.SetSteamStep -> null
+        // The hub's readout shows it (L4-5).
+        is MachineCommand.PickContainer -> null
         is MachineCommand.Config -> null
-    }
-
-    private companion object {
-        /** How long a recipe pick's or tap's answer waits for the store. */
-        const val RECIPE_ANSWER_MS = 400L
     }
 }

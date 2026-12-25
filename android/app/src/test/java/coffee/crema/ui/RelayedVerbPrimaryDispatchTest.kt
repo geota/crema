@@ -98,7 +98,7 @@ class RelayedVerbPrimaryDispatchTest {
     )
 
     /** Every tap on the hub's recipe run (#860). */
-    private val recipeTaps = RELAYED_VERB_SAMPLES.map { it.fixture }.filter { it.startsWith("recipeStep.") || it == "endRecipe" }
+    private val recipeTaps = RELAYED_VERB_SAMPLES.map { it.fixture }.filter { it.startsWith("recipeStep.") || it.startsWith("setSteamStep.") || it == "endRecipe" }
 
     /** Fixtures the primary refuses in this setup, with the reason's text.
      *  `bean-1` is a bean from the secondary's own library, which this
@@ -107,9 +107,14 @@ class RelayedVerbPrimaryDispatchTest {
         "setActiveBean" to "That bean isn\u2019t on",
         // Nothing dialled yet: the primary has nothing to save.
         "quickSave" to "Nothing to save",
+        "quickSave.profile" to "Nothing to save",
         // This hub is on the facade, which runs no recipes; one that does is
         // HubRecipePickTest's (#859).
         "setActiveRecipe" to "can\u2019t take a recipe from a remote",
+        // No scale here; with one, RemoteVesselsTest picks (#677).
+        "pickContainer" to "scale isn\u2019t connected",
+        "pickContainer.dose" to "scale isn\u2019t connected",
+        "pickContainer.none" to "scale isn\u2019t connected",
     ) + recipeTaps.associateWith { "can\u2019t take a recipe from a remote" }
 
     /** What a refused fixture must leave as it was. */

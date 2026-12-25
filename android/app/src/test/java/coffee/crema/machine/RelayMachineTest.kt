@@ -168,11 +168,11 @@ class RelayMachineTest {
     fun `wake is sent only while this mirror shows the machine asleep`() {
         machineState = "Idle"
         assertIs<CommandOutcome.Refused>(run(MachineCommand.Wake))
-        assertTrue(sent.isEmpty(), "an awake machine's IDLE would stop whatever runs")
+        assertTrue(sent.isEmpty(), "there is nothing to wake")
 
         machineState = "Sleep"
         assertEquals(CommandOutcome.Accepted, run(MachineCommand.Wake))
-        assertEquals(listOf(MachineCommandCodec.Wire("machineState", "IDLE")), sent.toList())
+        assertEquals(listOf(MachineCommandCodec.Wire("wake", "")), sent.toList())
     }
 
     /** AC-23: a view-only remote sends nothing at all, Stop included. */

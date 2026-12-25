@@ -7,7 +7,8 @@ const parked: ReloadInputs = {
 	machineStateName: MachineState.Idle,
 	shotInProgress: false,
 	guidedBrewLive: false,
-	firmwareBusy: false
+	firmwareBusy: false,
+	recipeUnsaved: false
 };
 
 describe('canReloadNow', () => {
@@ -49,6 +50,8 @@ describe('canReloadNow', () => {
 		expect(canReloadNow({ ...parked, shotInProgress: true })).toBe(false);
 		expect(canReloadNow({ ...parked, link: 'down', guidedBrewLive: true })).toBe(false);
 		expect(canReloadNow({ ...parked, firmwareBusy: true })).toBe(false);
+		expect(canReloadNow({ ...parked, recipeUnsaved: true })).toBe(false);
+		expect(canReloadNow({ ...parked, link: 'down', recipeUnsaved: true })).toBe(false);
 	});
 });
 
@@ -58,6 +61,7 @@ describe('reloadInputsOf', () => {
 			reloadInputsOf(
 				{ de1State: 'ready', machineStateName: MachineState.Idle, shotInProgress: false },
 				'idle',
+				false,
 				false
 			)
 		).toEqual({
@@ -65,11 +69,12 @@ describe('reloadInputsOf', () => {
 			machineStateName: MachineState.Idle,
 			shotInProgress: false,
 			guidedBrewLive: false,
-			firmwareBusy: false
+			firmwareBusy: false,
+			recipeUnsaved: false
 		});
 		for (const phase of ['armed', 'running', 'paused']) {
-			expect(reloadInputsOf(null, phase, false).guidedBrewLive).toBe(true);
+			expect(reloadInputsOf(null, phase, false, false).guidedBrewLive).toBe(true);
 		}
-		expect(reloadInputsOf(null, 'done', true)).toMatchObject({ link: 'down', guidedBrewLive: false, firmwareBusy: true });
+		expect(reloadInputsOf(null, 'done', true, true)).toMatchObject({ link: 'down', guidedBrewLive: false, firmwareBusy: true, recipeUnsaved: true });
 	});
 });

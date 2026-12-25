@@ -10,6 +10,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -98,7 +99,8 @@ class AdmittedLink(
  *    can go.
  *  - **Shots.** While a shot runs (at most [SHOT_HOLD_MAX_MS]), the dose scale,
  *    the grinder and the thermometer wait, and their background connects are withdrawn until
- *    it ends.
+ *    it ends. One that waits asks for no scan either: a scan shares the radio
+ *    with the DE1's samples and the stop (#884).
  *  - **Background connects.** One that waits for its device ([Admission.Pending])
  *    is withdrawn while another attempt holds the slot, and armed again
  *    after: Nordic starts each with a direct connect of up to 10 s, which
@@ -150,6 +152,10 @@ internal class LinkScheduler<P : Any>(
          *  bounded by the scan start's own wait, so a scan that never comes
          *  back doesn't leave it waiting for good. */
         var downSince: Long = now
+
+        /** Whether it asks for the scan: not while a shot holds it back, and
+         *  its sighting time doesn't run then. */
+        val wantsScan = MutableStateFlow(true)
 
         /** When a background connect's link came up, or null before. */
         var linkedAt: Long? = null
@@ -258,14 +264,16 @@ internal class LinkScheduler<P : Any>(
         val w = synchronized(lock) {
             Waiter(request, seq++, nowMs()).also {
                 waiting += it
+                followShotHoldLocked(it, it.downSince)
                 markScanLocked(it, scanRunning.value && pausedAt == null, it.downSince)
                 if (request.role == LinkRole.DE1) yieldToDe1Locked()
                 bumpLocked()
             }
         }
-        // A sighted attempt keeps the scan running while it waits.
+        // A sighted attempt keeps the scan running while it waits, unless a
+        // shot holds it back.
         val scanning = if (admission is Admission.Sighted) {
-            scope.launch(start = CoroutineStart.UNDISPATCHED) { keepScanning() }
+            scope.launch(start = CoroutineStart.UNDISPATCHED) { w.wantsScan.collectLatest { if (it) keepScanning() } }
         } else {
             null
         }
@@ -428,6 +436,7 @@ internal class LinkScheduler<P : Any>(
             val seen = changes.value
             val wake: Long? = synchronized(lock) {
                 val now = nowMs()
+                followShotHoldLocked(w, now)
                 if (holder == null && bestLocked(now) === w) {
                     waiting -= w
                     val pausedSince = pausedAt
@@ -444,7 +453,7 @@ internal class LinkScheduler<P : Any>(
                 // Nobody who can go: the scan must run.
                 resumeScanIfIdleLocked(now)
                 val timers = mutableListOf<Long>()
-                if (sighted != null && !freshLocked(w, now)) {
+                if (sighted != null && w.wantsScan.value && !freshLocked(w, now)) {
                     val left = when {
                         // Counted only while the physical scan runs.
                         w.scanningSince != null -> sighted.waitMs - w.scanned(now)
@@ -495,7 +504,18 @@ internal class LinkScheduler<P : Any>(
         }
     }
 
-    private fun markScanLocked(w: Waiter, up: Boolean, now: Long) {
+    /** A shot starts or stops holding [w] back: its scan and its sighting time
+     *  stop, or go on from [now]. */
+    private fun followShotHoldLocked(w: Waiter, now: Long) {
+        val held = shotHeldLocked(now, w.request.role)
+        if (held != w.wantsScan.value) return
+        w.wantsScan.value = !held
+        w.downSince = now
+        markScanLocked(w, scanRunning.value && pausedAt == null, now)
+    }
+
+    private fun markScanLocked(w: Waiter, running: Boolean, now: Long) {
+        val up = running && w.wantsScan.value
         val since = w.scanningSince
         if (up && since == null) {
             w.scanningSince = now
@@ -589,8 +609,8 @@ internal class LinkScheduler<P : Any>(
          *  withdrew to close; Nordic can take 500 ms. */
         const val CLOSE_WAIT_MS = 1_000L
 
-        /** The longest a shot holds the dose scale, grinder and thermometer back. */
-        const val SHOT_HOLD_MAX_MS = 3 * 60_000L
+        /** The longest a shot holds the dose scale, grinder and thermometer back: the core's number. */
+        val SHOT_HOLD_MAX_MS: Long by lazy { coffee.crema.core.accessoryShotHoldMaxMs().toLong() }
 
         /** How long a sighted attempt looks for its device. */
         const val SIGHTING_WAIT_MS = 12_000L

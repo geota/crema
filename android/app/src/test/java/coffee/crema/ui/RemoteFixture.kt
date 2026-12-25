@@ -72,12 +72,12 @@ internal class RemoteFixture(private val store: ViewModelStore) {
     var peers: MutableStateFlow<List<Peer>>? = null
 
     /** Restore a remote with [own] as its settings and [library] as its own
-     *  library, and wait for the hub's Welcome. */
-    fun start(own: AppPrefs = P, library: BeanLibrary = LIBRARY, onBuilt: (MainViewModel) -> Unit = {}): MainViewModel {
+     *  library ([keepLibrary]: the one on disk), and wait for the hub's Welcome. */
+    fun start(own: AppPrefs = P, library: BeanLibrary = LIBRARY, keepLibrary: Boolean = false, onBuilt: (MainViewModel) -> Unit = {}): MainViewModel {
         val dir = VmHarness.app().filesDir
         val (relayStore, keys) = VmHarness.relayStore()
         remoteKeys = keys
-        File(dir, "beanLibrary.json").writeText(coreJson.encodeToString(BeanLibrary.serializer(), library))
+        if (!keepLibrary) File(dir, "beanLibrary.json").writeText(coreJson.encodeToString(BeanLibrary.serializer(), library))
         serve()
         VmHarness.pinHub(relayStore, hubKeys, endpoint.port)
         writePrefs(own.copy(proxyRole = "secondary", proxyPrimaryHost = "127.0.0.1", proxyPrimaryPort = endpoint.port))
@@ -151,6 +151,14 @@ internal class RemoteFixture(private val store: ViewModelStore) {
         val update = coffee.crema.settings.MilkProbeUpdate(rev = revs.incrementAndGet(), milkProbe = milkProbe)
         hub.pushMilkProbe(coreJson.encodeToString(coffee.crema.settings.MilkProbeUpdate.serializer(), update))
         VmHarness.idleUntil("the milk probe update") { VmHarness.ownState(vm).mirror?.milkProbeRev == update.rev }
+    }
+
+    /** The hub pushes [vessels] on their own (a `Frame.Vessels`, #677) with
+     *  its next `rev`; waits until the remote applied them. */
+    fun pushVessels(vessels: coffee.crema.settings.VesselsSnapshot?) {
+        val update = coffee.crema.settings.VesselsUpdate(rev = revs.incrementAndGet(), vessels = vessels)
+        hub.pushVessels(coreJson.encodeToString(coffee.crema.settings.VesselsUpdate.serializer(), update))
+        VmHarness.idleUntil("the containers update") { VmHarness.ownState(vm).mirror?.vesselsRev == update.rev }
     }
 
     /** The hub's snapshot counter: the rev of the last snapshot it pushed. */

@@ -166,46 +166,46 @@ describe('deleting a roaster on this device (#488 review SF1)', () => {
 	});
 });
 
-describe('a delete in another tab during a first upload (save-boundaries follow-up 58)', () => {
-	/** Another tab: its own store over the same localStorage, with no mark of its own. */
-	function otherTab(): BeanLibraryStore {
+describe('a delete after a reload during a first upload (save-boundaries follow-up 58)', () => {
+	/** The page after a reload: its own store over the same localStorage, with no mark of its own. */
+	function reloaded(): BeanLibraryStore {
 		return new BeanLibraryStore();
 	}
 
-	it('keeps a tombstone when another tab is uploading the bag', () => {
+	it('keeps a tombstone when the page before was uploading the bag', () => {
 		bag('bean:a');
 		library.beginFirstUpload('bean:a');
-		const other = otherTab();
-		other.deleteBean('bean:a');
-		expect(other.allBeans.map((b) => [b.id, b.deletedAt != null])).toEqual([['bean:a', true]]);
+		const after = reloaded();
+		after.deleteBean('bean:a');
+		expect(after.allBeans.map((b) => [b.id, b.deletedAt != null])).toEqual([['bean:a', true]]);
 		library.endFirstUpload('bean:a');
 		expect(localStorage.getItem('crema.beans.firstUploads.v1')).toBeNull();
 	});
 
-	it('the roaster cascade in another tab keeps one too', () => {
+	it('the roaster cascade keeps one too', () => {
 		library.upsertRoaster({ ...blankRoaster('X'), id: 'roaster:x' });
 		bag('bean:a', { roasterId: 'roaster:x' });
 		library.beginFirstUpload('bean:a');
-		const other = otherTab();
-		other.deleteRoasterAndBeans('roaster:x', { localOnly: true });
-		expect(other.allBeans.map((b) => [b.id, b.deletedAt != null])).toEqual([['bean:a', true]]);
+		const after = reloaded();
+		after.deleteRoasterAndBeans('roaster:x', { localOnly: true });
+		expect(after.allBeans.map((b) => [b.id, b.deletedAt != null])).toEqual([['bean:a', true]]);
 		library.endFirstUpload('bean:a');
 	});
 
-	it('removes the bag once the upload ended, or when the mark is stale (a tab closed mid-POST)', () => {
+	it('removes the bag once the upload ended, or when the mark is stale (a page closed mid-POST)', () => {
 		bag('bean:a');
 		bag('bean:b');
 		library.beginFirstUpload('bean:a');
 		library.endFirstUpload('bean:a');
-		otherTab().deleteBean('bean:a');
-		expect(otherTab().allBeans.map((b) => b.id)).toEqual(['bean:b']);
+		reloaded().deleteBean('bean:a');
+		expect(reloaded().allBeans.map((b) => b.id)).toEqual(['bean:b']);
 		vi.useFakeTimers({ now: Date.now() });
 		try {
 			library.beginFirstUpload('bean:b');
 			vi.setSystemTime(Date.now() + 11 * 60_000);
-			const other = otherTab();
-			other.deleteBean('bean:b');
-			expect(other.allBeans).toEqual([]);
+			const after = reloaded();
+			after.deleteBean('bean:b');
+			expect(after.allBeans).toEqual([]);
 		} finally {
 			library.endFirstUpload('bean:b');
 			vi.useRealTimers();

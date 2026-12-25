@@ -1,0 +1,93 @@
+{
+  "fn": "saver_weather",
+  "cases": [
+    {
+      "name": "A reading for the place",
+      "input": {
+        "reply": "{\"current\": {\"temperature_2m\": 14.5, \"weather_code\": 61, \"is_day\": 1}, \"daily\": {\"temperature_2m_max\": [17.5], \"temperature_2m_min\": [8.5]}}",
+        "place": {
+          "name": "Lisbon",
+          "label": "Lisbon, Portugal",
+          "latitude": 38.72,
+          "longitude": -9.14
+        },
+        "atUnixMs": 1000000
+      },
+      "expected": {
+        "latitude": 38.72,
+        "longitude": -9.14,
+        "atUnixMs": 1000000,
+        "tempC": 14.5,
+        "highC": 17.5,
+        "lowC": 8.5,
+        "code": 61,
+        "night": false
+      }
+    },
+    {
+      "name": "Night, with no high or low",
+      "input": {
+        "reply": "{\"current\": {\"temperature_2m\": 3, \"weather_code\": 0, \"is_day\": 0}, \"daily\": {\"temperature_2m_max\": [null], \"temperature_2m_min\": []}}",
+        "place": {
+          "name": "Lisbon",
+          "label": "Lisbon, Portugal",
+          "latitude": 38.72,
+          "longitude": -9.14
+        },
+        "atUnixMs": 5
+      },
+      "expected": {
+        "latitude": 38.72,
+        "longitude": -9.14,
+        "atUnixMs": 5,
+        "tempC": 3.0,
+        "highC": null,
+        "lowC": null,
+        "code": 0,
+        "night": true
+      }
+    },
+    {
+      "name": "No temperature",
+      "input": {
+        "reply": "{\"current\": {\"weather_code\": 0}}",
+        "place": {
+          "name": "Lisbon",
+          "label": "Lisbon, Portugal",
+          "latitude": 38.72,
+          "longitude": -9.14
+        },
+        "atUnixMs": 5
+      },
+      "expected": null
+    },
+    {
+      "name": "A temperature no place has",
+      "input": {
+        "reply": "{\"current\": {\"temperature_2m\": 999}}",
+        "place": {
+          "name": "Lisbon",
+          "label": "Lisbon, Portugal",
+          "latitude": 38.72,
+          "longitude": -9.14
+        },
+        "atUnixMs": 5
+      },
+      "expected": null
+    },
+    {
+      "name": "Not JSON",
+      "input": {
+        "reply": "<html>",
+        "place": {
+          "name": "Lisbon",
+          "label": "Lisbon, Portugal",
+          "latitude": 38.72,
+          "longitude": -9.14
+        },
+        "atUnixMs": 5
+      },
+      "expected": null
+    }
+  ]
+}

@@ -207,7 +207,7 @@ impl CremaCore {
     }
 
     /// The targets changed: the Steam card, the write, the projection.
-    fn steam_hotwater_targets_changed(&mut self) -> CoreOutput {
+    pub(crate) fn steam_hotwater_targets_changed(&mut self) -> CoreOutput {
         let mut out = CoreOutput::default();
         // Steam off or on, or a typed-over time, changes the Steam card; a
         // time it sets goes out in the one write below (#847).
@@ -333,9 +333,8 @@ impl CremaCore {
 
     /// The pending Water step, if any.
     fn overlay_water(&self) -> Option<PendingWater> {
-        // × the shot falls back to the target yield of the profile it ran.
         self.recipe_overlay()?
-            .pending_water(self.desired_target_yield())
+            .pending_water(|| self.recipe_shot_previews())
     }
 
     /// The pending Steam step, if any.
@@ -601,7 +600,7 @@ impl CremaCore {
     }
 
     /// The DE1 is known to hold the steam time Crema wants on it now.
-    fn wanted_steam_time_held(&self) -> bool {
+    pub(crate) fn wanted_steam_time_held(&self) -> bool {
         self.desired_shot_settings().is_some_and(|wanted| {
             self.known_steam_timeout() == Some(f32::from(wanted.encode()[TIMEOUT_BYTE]))
         })

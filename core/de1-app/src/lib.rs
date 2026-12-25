@@ -51,11 +51,15 @@ mod idle_sleep;
 mod machine_control_tests;
 pub mod machine_requests;
 mod maintenance_run;
+#[cfg(test)]
+mod one_way_wake_tests;
 mod packet_sync;
 #[cfg(test)]
 mod packet_sync_tests;
 mod power;
 mod profile_sync;
+#[cfg(test)]
+mod profile_wake_tests;
 mod recipe_pick;
 mod recipe_relay;
 mod recipe_session;
@@ -77,6 +81,7 @@ pub use schedule::ScheduleTicket;
 pub mod milk_probe;
 #[cfg(test)]
 mod milk_probe_tests;
+pub mod relayed_vessel;
 pub mod shot_start;
 #[cfg(test)]
 mod start_policy_tests;
@@ -145,7 +150,8 @@ pub use profile_sync::{
 pub use recipe_session::{
     ActionOrigin, CAPTURE_ENTRY_VERSION, GROUP_EVIDENCE_REQUIRED, HeadlessArm, RecipeActionError,
     RecipeCaptureEntry, RecipeCapturedShot, RecipeHandChange, RecipeHandInput, RecipeSessionChange,
-    RecipeShotHandoff, RelayToken, recipe_entry_session_capture_json, recipe_entry_unowned_json,
+    RecipeShotHandoff, RelayToken, STILL_SAVING, recipe_entry_session_capture_json,
+    recipe_entry_unowned_json, recipe_waiting_line,
 };
 pub use retention::{RetentionView, retention_shot_suffix};
 pub use scale_buttons::{BUTTON_DEBOUNCE, ButtonOutcome, ButtonRefusal, LCD_REDISABLE_DELAY};
@@ -155,7 +161,6 @@ pub use shot_start::{
 };
 pub use steam_milk::{
     SteamMilkNote, SteamMilkStatus, SteamMilkView, SteamNotSet, SteamStepTime, SteamStepView,
-    SteamTimeSource,
 };
 pub use steam_settings::{SteamCalibrationFlow, SteamCalibrationSummary};
 pub use steam_timers::{SteamCalibrating, SteamRunView, SteamTopUp};
@@ -660,14 +665,24 @@ struct UserSession {
     /// The profile each Shot step runs, frozen at arm (§3.5): step id →
     /// body. A step with none is not prepared.
     recipe_shot_profiles: std::collections::BTreeMap<String, CremaProfile>,
+    /// The prepared step's body is the next cup's (`shot_prepare`): the scale
+    /// and the DE1 hear of it on the next drive.
+    recipe_step_stale: bool,
     /// The Shot step the core prepared on the DE1 (§3.6): its profile is the
     /// desired one, with the step's values, until the run ends.
     recipe_prepared: Option<recipe_session::PreparedShot>,
+    /// The last body the shell sent for the prepared step's profile. The
+    /// step runs its frozen one; this is what comes back when the layer
+    /// comes off, so an edit saved meanwhile isn't undone (`shot_prepare`).
+    recipe_sent_profile: Option<CremaProfile>,
     /// The headless source that armed the run, if one did (§3.8).
     recipe_armed_by: Option<recipe_session::ArmedBy>,
-    /// A pick of another profile asked to end the run, once its flows are
-    /// over (`shot_prepare`).
-    recipe_end_requested: bool,
+    /// The shell is to store the recipe's profile, which it doesn't show:
+    /// the next drive says so (`shot_prepare`).
+    recipe_selection_due: bool,
+    /// The recipe step layer came off, so the next cup changed: the next
+    /// drive says so (`shot_prepare`).
+    recipe_layer_left: bool,
     /// A run whose last step, a pour, completed but whose close needs what
     /// only the shell knows: its overlay is off and no pour counts for it,
     /// until Mark done closes it (`rowless_flow`).
@@ -754,9 +769,12 @@ impl Default for UserSession {
             recipe_reading_seq: None,
             recipe_brew_selections: None,
             recipe_shot_profiles: std::collections::BTreeMap::new(),
+            recipe_step_stale: false,
             recipe_prepared: None,
+            recipe_sent_profile: None,
             recipe_armed_by: None,
-            recipe_end_requested: false,
+            recipe_selection_due: false,
+            recipe_layer_left: false,
             recipe_close_pending: None,
             steam_hotwater_targets: None,
             auto_tare: true,
@@ -879,6 +897,8 @@ pub struct CremaCore {
     dose_scale: scale_slot::ScaleSlot,
     /// The dose follow: steadiness, the capture, its claim (#664).
     dose_follow: dose_follow::DoseFollow,
+    /// The recipe picked on Brew, for what the dose scale takes (#1216).
+    picked_brew: Option<recipe_session::PickedBrew>,
     /// The user's container library, from the shell ([`set_containers`](Self::set_containers), #669).
     containers: Vec<de1_domain::Container>,
     /// When each container was last made active: recognition prefers the
@@ -1048,6 +1068,8 @@ pub struct CremaCore {
     /// [`de1_domain::CUP_UNDO_WINDOW`] at most (X20). Not persisted, as the
     /// Undo set isn't.
     cup_ended_at: Option<Duration>,
+    /// The Shot step the last cup a recipe ended had its changes on.
+    cup_ended_step: Option<String>,
     /// Latched when the untared-cup guard gives up on a virtual zero (see
     /// [`UNTARED_CUP_THRESHOLD_G`]): SAW stays suppressed for the rest of
     /// the shot. Cleared on the next `ShotEvent::Started`.
@@ -1243,6 +1265,8 @@ pub struct CremaCore {
     /// the same claim a shot takes, finished at its `WaterSessionCompleted`
     /// or `SteamSessionCompleted`. One flow runs at a time.
     recipe_rowless_claim: Option<(de1_domain::MachineSession, de1_domain::FlowClaim)>,
+    /// What the claimed steam runs to, as it began.
+    recipe_steam_began: Option<de1_domain::SteamRan>,
     /// Finalized recipe captures own their telemetry, identity and
     /// transition together until taken, ordered with rowless owner releases.
     pending_recipe_handoffs: VecDeque<recipe_session::PendingRecipeHandoff>,
@@ -1257,6 +1281,9 @@ pub struct CremaCore {
     /// The write-behind route (X66): the store's identity and the last
     /// number given to an entry. Carried across a reset with the FIFO.
     recipe_write_behind: Option<recipe_session::WriteBehind>,
+    /// The last refused recipe change the person was told about, so it is
+    /// said once. Carried across a reset.
+    recipe_refused_said: Option<recipe_session::RefusedSaid>,
     #[cfg(test)]
     recipe_shot_mint: fn() -> String,
     /// Rolling BLE-capture buffer + identity-keeper. Fed at the top of
@@ -1729,6 +1756,7 @@ impl CremaCore {
             scale: scale_slot::ScaleSlot::default(),
             dose_scale: scale_slot::ScaleSlot::default(),
             dose_follow: dose_follow::DoseFollow::default(),
+            picked_brew: None,
             containers: Vec::new(),
             container_last_used: std::collections::HashMap::new(),
             vessel_cup: vessel::VesselSlot::new(de1_domain::ScaleRole::Cup),
@@ -1776,6 +1804,7 @@ impl CremaCore {
             shot_cup: None,
             cup_normalized_away: None,
             cup_ended_at: None,
+            cup_ended_step: None,
             untared_cup_tripped: false,
             pre_gate_gap: false,
             saw_zero_offset_g: 0.0,
@@ -1821,10 +1850,12 @@ impl CremaCore {
             recipe_pour_binding: None,
             recipe_flow_request: false,
             recipe_rowless_claim: None,
+            recipe_steam_began: None,
             pending_recipe_handoffs: VecDeque::new(),
             recipe_capture_seq: 0,
             capture_owner: CaptureOwner::Ordinary,
             recipe_write_behind: None,
+            recipe_refused_said: None,
             #[cfg(test)]
             recipe_shot_mint: de1_domain::new_shot_id,
             capture: CaptureRecorder::default(),
@@ -2447,7 +2478,8 @@ impl CremaCore {
 
     /// Build a [`Command`] that asks the DE1 to enter `state` — e.g.
     /// [`MachineState::Espresso`] to start a shot, [`MachineState::Idle`] to
-    /// stop one or wake from sleep.
+    /// stop whatever runs. A Wake is [`request_wake`](Self::request_wake),
+    /// never this Idle, which would stop a DE1 that has woken since (#1301).
     ///
     /// Flow-mode starts (Espresso / Steam / HotWater / HotWaterRinse) get an
     /// `Idle` bounce first when the machine isn't known to be Idle — the
@@ -2529,6 +2561,7 @@ impl CremaCore {
                 self.ask_user_power(crate::power::PowerAction::Wake)
             } else {
                 self.power_attended();
+                self.drop_attended_wake();
                 None
             }
         };
@@ -4156,6 +4189,9 @@ impl CremaCore {
     pub fn set_read_only(&mut self, value: bool) {
         if self.read_only != value {
             self.invalidate_prepared_state();
+            // A mirror runs no vessel step, so tares go unseen (#925).
+            self.vessel_cup.zero_unwatched();
+            self.vessel_dose.zero_unwatched();
         }
         self.read_only = value;
     }
@@ -4291,6 +4327,7 @@ impl CremaCore {
         self.milk_update(&mut out);
         self.lift_eco_for_recipe(&mut out);
         self.drive_shot_settings(&mut out, false);
+        self.save_steam_steps();
         // A flow-calibration write waiting for the machine to go quiet.
         self.flow_cal_pump(&mut out);
         self.gate_read_only(out)
@@ -4487,6 +4524,7 @@ impl CremaCore {
         // the scale stream stalls (the tick is the shells' periodic watchdog).
         self.maybe_finalize_post_shot_settle(now, &mut out);
         self.tick_recipe_run(now, &mut out);
+        self.save_steam_steps();
         // A flow-calibration write waiting for the machine to go quiet.
         self.flow_cal_pump(&mut out);
         self.gate_read_only(out)
@@ -4630,6 +4668,7 @@ impl CremaCore {
         let recipe_capture_seq = self.recipe_capture_seq;
         let capture_owner = self.capture_owner;
         let recipe_write_behind = self.recipe_write_behind.take();
+        let recipe_refused_said = self.recipe_refused_said.take();
         // No session survives a reset, so no stop is owed.
         out.commands.push(Command::CancelStop);
         self.stop_scale_timer_for_link_loss(&mut out);
@@ -4736,6 +4775,9 @@ impl CremaCore {
         // Cup, guided run, selections, preferences and learned SAW data are
         // carried as one user session, with no link state in it.
         let user_session = std::mem::take(&mut self.user_session);
+        // Brew's pick is the user's, and the shells send it only when it
+        // changes (#1216).
+        let picked_brew = self.picked_brew.take();
         // The clock is the shells' monotonic time: a rebuilt core that went
         // back to zero stamped a request made before its next input from 0,
         // so the request's hold of machine writes had lapsed by then (#1090).
@@ -4743,11 +4785,13 @@ impl CremaCore {
         *self = CremaCore::new();
         self.clock = clock;
         self.user_session = user_session;
+        self.picked_brew = picked_brew;
         self.pending_shot = pending_shot;
         self.pending_recipe_handoffs = pending_recipe_handoffs;
         self.recipe_capture_seq = recipe_capture_seq;
         self.capture_owner = capture_owner;
         self.recipe_write_behind = recipe_write_behind;
+        self.recipe_refused_said = recipe_refused_said;
         self.next_upload_id = next_upload_id;
         self.unknown_substates_reported = unknown_substates_reported;
         self.scale_buttons = scale_buttons;
@@ -7035,12 +7079,23 @@ impl CremaCore {
     /// the weight exits is kept, so a re-activation mid-shot can't re-send
     /// a skip.
     ///
+    /// While a recipe holds a Shot step's profile, that one is latched
+    /// whatever the shell sends, as the desired profile is (`shot_prepare`).
+    ///
     /// While a shot runs both are held: the DE1 runs the program the shot
     /// started with (the profile sync waits for Idle), so the app-sent
     /// `SkipToNext` keeps following that program's step weights and its
     /// record keeps that program's beverage type. The new ones apply once
     /// the machine is seen out of Espresso ([`held_activation`](Self::held_activation)).
     pub fn set_active_profile(&mut self, profile: Option<&Profile>) {
+        match self.recipe_held_profile() {
+            Some(held) => self.latch_active_profile(Some(&de1_domain::to_wire(&held))),
+            None => self.latch_active_profile(profile),
+        }
+    }
+
+    /// [`set_active_profile`](Self::set_active_profile), whatever a recipe holds.
+    pub(crate) fn latch_active_profile(&mut self, profile: Option<&Profile>) {
         let beverage_type = profile.map(|p| p.beverage_type).unwrap_or_default();
         let weights = profile.map(StepWeightExit::for_profile).unwrap_or_default();
         // A shot in its drip settle is not recorded yet: hold for it too.
@@ -7586,6 +7641,12 @@ impl CremaCore {
                     self.finalize_shot_completed(settle, now, out);
                 }
                 self.shot_started = Some(now);
+                // A flow first seen mid-pour has something in the cup already:
+                // no tare, here or at first flow (#317).
+                self.shot_began_unseen = self.began_unseen();
+                // The run claims its Shot step first: a hand brew it passes
+                // over keeps its beans, so this shot's dose isn't theirs.
+                self.recipe_shot_started(now, out);
                 // This cup (#659): the profile this shot runs decides whether
                 // its completion ends the cup; the Undo window closes.
                 self.cup_shot_started(now);
@@ -7605,6 +7666,7 @@ impl CremaCore {
                         .filter(|d| d.is_finite() && *d > 0.0)
                         .unwrap_or(0.0),
                 );
+                self.recipe_note_shot_target();
                 // What this shot runs (F10): the profile the DE1 holds, if the
                 // core pushed it on this connection.
                 self.shot_as_run =
@@ -7715,10 +7777,6 @@ impl CremaCore {
                 // transient in as the zero. See `auto_tare_pending` and
                 // `handle_scale_weight`; first flow is the fallback.
                 self.tare_gate = None;
-                // A flow first seen mid-pour has something in the cup already:
-                // no tare, here or at first flow (#317).
-                self.shot_began_unseen = self.began_unseen();
-                self.recipe_shot_started(now);
                 self.auto_tare_pending = self.user_session.auto_tare && !self.shot_began_unseen;
                 self.pre_flow_unwatched = false;
                 // With auto-tare off the user's own zero stands, unless the
@@ -7963,7 +8021,7 @@ impl CremaCore {
                 if kind == de1_domain::WaterSessionKind::HotWater {
                     // The run claims the Water step this pour counts for
                     // (§3.9), as a shot start claims its Shot step.
-                    self.recipe_rowless_started(de1_domain::MachineSession::Water, now);
+                    self.recipe_rowless_started(de1_domain::MachineSession::Water, now, out);
                     if !self.user_session.auto_tare {
                         self.take_users_zero(false);
                     }
@@ -8017,7 +8075,7 @@ impl CremaCore {
                 if self.steam_milk.stand_in_s().is_some() {
                     self.recipe_rowless_lost();
                 } else {
-                    self.recipe_rowless_started(de1_domain::MachineSession::Steam, self.clock);
+                    self.recipe_rowless_started(de1_domain::MachineSession::Steam, self.clock, out);
                 }
                 out.events.push(Event::SteamSessionStarted);
             }

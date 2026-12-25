@@ -14,6 +14,10 @@
 //!   under a name the user gives. The copy is made active unless the pick
 //!   lock holds it back ([`QuickSavePlan::activate_copy`], #611: the core's
 //!   [`crate::save_load_plan`] for Quick Controls).
+//! - **A recipe is armed** and the cup has values for its steps
+//!   ([`crate::recipe_quick_save`]) → the recipe is written instead of the
+//!   profile, with an Undo; "Save to profile instead…" asks for the plan
+//!   again with [`QuickSaveInput::to_profile`] (settings-layering §2.9).
 //! - **Nothing changed** → Save is off.
 //! - **No profile** → Save saves the grind only.
 //!
@@ -38,6 +42,8 @@ use crate::grind_value::{BrewGrindInput, brew_grind_view};
 use crate::grinder::Grinder;
 use crate::grinder_settings::GrinderSyncSettings;
 use crate::load_verdict::{SaveLoadInput, SaveOrigin, save_load_plan};
+use crate::recipe_edit::recipe_dirty;
+use crate::recipe_quick_save::QuickSaveRecipe;
 
 /// The kind of profile Save would write to.
 #[typeshare]
@@ -93,6 +99,14 @@ pub struct QuickSaveInput {
     /// speed or preset alone is a change worth saving (#1099 review).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub grinder_settings: Option<GrinderSyncSettings>,
+    /// The armed recipe with this cup's values in it (the core's
+    /// `recipe_quick_save_json`); `None` = none armed, or none of the values
+    /// is one of its steps'.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recipe: Option<QuickSaveRecipe>,
+    /// "Save to profile instead…" was picked: the plan as with no recipe.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to_profile: Option<bool>,
 }
 
 /// How Save writes the recipe.
@@ -158,8 +172,15 @@ pub struct QuickSavePlan {
     /// The Save button's label, naming where it writes (#662): "Save to
     /// ‹profile›" for a custom profile updated in place, "Save copy…" for a
     /// built-in (it asks for a name), else "Save" (the grind alone, or
-    /// nothing to write).
+    /// nothing to write). "Save to ‹recipe›" for an armed one.
     pub label: String,
+    /// The armed recipe Save writes, instead of a profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe: Option<QuickSaveRecipe>,
+    /// "Save to profile instead…" is offered: the dials would go to the
+    /// recipe. Absent is `false`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offers_save_to_profile: Option<bool>,
 }
 
 /// The Quick Controls Save plan (REVIEW-CORE M2): see the module docs.
@@ -177,7 +198,11 @@ pub fn quick_save_plan(input: &QuickSaveInput) -> QuickSavePlan {
         .filter(|p| p.kind != QuickSaveProfileKind::None);
     let profile_kind = profile.map_or(QuickSaveProfileKind::None, |p| p.kind);
     let recipe_changed = profile.is_some() && !input.recipe_overrides.is_empty();
-    let writes_recipe = recipe_changed;
+    let recipe = input
+        .recipe
+        .as_ref()
+        .filter(|_| input.to_profile != Some(true));
+    let writes_recipe = recipe_changed && recipe.is_none();
     // Brew's grind as it stands, when only the grinder's settings differ
     // from the row's: Save writes them with it (#1099 review).
     let grind = view.save_grind.or_else(|| {
@@ -188,7 +213,8 @@ pub fn quick_save_plan(input: &QuickSaveInput) -> QuickSavePlan {
             .changed
             .then(|| value.to_owned())
     });
-    let enabled = grind.is_some() || writes_recipe;
+    let armed = recipe.filter(|r| r.changed);
+    let enabled = grind.is_some() || writes_recipe || armed.is_some();
     let copy_load = save_load_plan(SaveLoadInput {
         origin: SaveOrigin::QuickControls,
         lock: input.lock,
@@ -221,7 +247,13 @@ pub fn quick_save_plan(input: &QuickSaveInput) -> QuickSavePlan {
             .unwrap_or_default(),
         activate_copy: copy_load.load,
         copy_load_note: copy_load.note,
-        label: save_label(profile_write, profile.map(|p| p.name.trim())),
+        label: match armed.map(|r| r.name.trim()) {
+            Some("") => "Save to recipe".to_owned(),
+            Some(name) => format!("Save to {name}"),
+            None => save_label(profile_write, profile.map(|p| p.name.trim())),
+        },
+        recipe: armed.cloned(),
+        offers_save_to_profile: (armed.is_some() && recipe_changed).then_some(true),
     }
 }
 
@@ -294,6 +326,26 @@ pub struct QuickSaveUndo {
     pub written_profile: serde_json::Value,
     /// The grind the same Save wrote, if it wrote one.
     pub grind: Option<QuickSaveGrindUndo>,
+    /// The recipe the Save wrote instead of a profile.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recipe: Option<QuickSaveRecipeUndo>,
+}
+
+/// The armed recipe a Save wrote, for its Undo.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct QuickSaveRecipeUndo {
+    /// Its id.
+    pub id: String,
+    /// Its name, for the message.
+    pub name: String,
+    /// The stored recipe before the Save.
+    #[typeshare(serialized_as = "Json")]
+    pub before: serde_json::Value,
+    /// The stored recipe as the Save wrote it: it is put back only over this.
+    #[typeshare(serialized_as = "Json")]
+    pub written: serde_json::Value,
 }
 
 /// What [`quick_save_undo`] reads: the Undo and the state now.
@@ -308,6 +360,10 @@ pub struct QuickSaveUndoInput {
     pub now_profile: serde_json::Value,
     /// The bag as stored now; `None` = it is gone.
     pub now_bag: Option<Bean>,
+    /// The recipe as stored now; `None` = it is gone, or the Save wrote none.
+    #[typeshare(serialized_as = "Option<Json>")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub now_recipe: Option<serde_json::Value>,
 }
 
 /// How an Undo came out; the shells word the message.
@@ -336,8 +392,25 @@ pub struct QuickSaveUndoPlan {
     /// The bag to store with the row put back (`updated_at` moved), or `None`
     /// to leave the bag alone.
     pub restore_bean: Option<Bean>,
-    /// How it came out.
+    /// The recipe to store, as it was before the Save; `None` to leave it.
+    #[typeshare(serialized_as = "Option<Json>")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_recipe: Option<serde_json::Value>,
+    /// How it came out; the recipe counts as the profile does.
     pub outcome: QuickSaveUndoOutcome,
+}
+
+/// The recipe as it was before the Save, unless it is gone or was edited
+/// since: then the edit stands. A use since is no edit, and is kept.
+fn recipe_back(undo: &QuickSaveRecipeUndo, now: &serde_json::Value) -> Option<serde_json::Value> {
+    if recipe_dirty(undo.written.clone(), now.clone()) {
+        return None;
+    }
+    let mut back = undo.before.clone();
+    if let (Some(back), Some(used)) = (back.as_object_mut(), now.get("lastUsedAt")) {
+        back.insert("lastUsedAt".to_owned(), used.clone());
+    }
+    Some(back)
 }
 
 /// The Undo of an in-place Save (REVIEW-CORE M2): each half comes back only
@@ -378,8 +451,13 @@ pub fn quick_save_undo(input: &QuickSaveUndoInput, now_ms: i64) -> QuickSaveUndo
         out.updated_at = now_ms.max(bag.updated_at);
         Some(out)
     });
+    let restore_recipe = undo
+        .recipe
+        .as_ref()
+        .and_then(|r| recipe_back(r, input.now_recipe.as_ref()?));
     let grind_back = restore_bean.is_some();
-    let outcome = match (restore_profile, undo.grind.is_some(), grind_back) {
+    let values_back = restore_profile || restore_recipe.is_some();
+    let outcome = match (values_back, undo.grind.is_some(), grind_back) {
         (true, false, _) | (true, true, true) => QuickSaveUndoOutcome::Undone,
         (true, true, false) => QuickSaveUndoOutcome::ProfileOnly,
         (false, _, true) => QuickSaveUndoOutcome::GrindOnly,
@@ -388,6 +466,7 @@ pub fn quick_save_undo(input: &QuickSaveUndoInput, now_ms: i64) -> QuickSaveUndo
     QuickSaveUndoPlan {
         restore_profile,
         restore_bean,
+        restore_recipe,
         outcome,
     }
 }
@@ -472,6 +551,8 @@ mod tests {
         qc: CupChanges,
     ) -> QuickSaveInput {
         QuickSaveInput {
+            recipe: None,
+            to_profile: None,
             bag: Some(bag(vec![row("grinder:ek", "8")])),
             grinder: Some(grinder("grinder:ek", "EK43")),
             brew_grind: brew_grind.map(str::to_owned),
@@ -668,6 +749,7 @@ mod tests {
         let g = grinder(grinder_id, grinder_id);
         let after = save_bag_grind(before, Some(&g), None, grind, NOW).bean;
         let undo = QuickSaveUndo {
+            recipe: None,
             profile_id: "profile:1".into(),
             profile_name: "Blooming".into(),
             written_profile: json!({ "id": "profile:1", "dose": 19 }),
@@ -683,6 +765,7 @@ mod tests {
         let run = |now_profile: serde_json::Value, now_bag: Option<Bean>| {
             quick_save_undo(
                 &QuickSaveUndoInput {
+                    now_recipe: None,
                     undo: undo.clone(),
                     now_profile,
                     now_bag,
@@ -747,6 +830,7 @@ mod tests {
         .bean;
         let plan = quick_save_undo(
             &QuickSaveUndoInput {
+                now_recipe: None,
                 undo,
                 now_profile: json!("changed"),
                 now_bag: Some(auto),
@@ -772,6 +856,7 @@ mod tests {
         let (after, undo) = undo_after_save(&before, "grinder:ek", "9");
         let plan = quick_save_undo(
             &QuickSaveUndoInput {
+                now_recipe: None,
                 undo: undo.clone(),
                 now_profile: undo.written_profile.clone(),
                 now_bag: Some(after.clone()),
@@ -783,6 +868,7 @@ mod tests {
         other.id = "bean:2".into();
         let plan = quick_save_undo(
             &QuickSaveUndoInput {
+                now_recipe: None,
                 undo,
                 now_profile: json!(null),
                 now_bag: Some(other),
@@ -805,6 +891,7 @@ mod tests {
         assert_eq!(after.grinds.as_ref().unwrap().len(), 2);
         let plan = quick_save_undo(
             &QuickSaveUndoInput {
+                now_recipe: None,
                 undo: undo.clone(),
                 now_profile: undo.written_profile.clone(),
                 now_bag: Some(after),
@@ -828,6 +915,7 @@ mod tests {
         let run = |now_bag: Bean| {
             quick_save_undo(
                 &QuickSaveUndoInput {
+                    now_recipe: None,
                     undo: undo.clone(),
                     now_profile: json!(null),
                     now_bag: Some(now_bag),
@@ -867,6 +955,88 @@ mod tests {
             Some(false),
             "a bag with a list, even empty"
         );
+    }
+
+    fn armed(changed: bool) -> QuickSaveRecipe {
+        QuickSaveRecipe {
+            id: "recipe:1".into(),
+            name: "Example drink".into(),
+            changed,
+            ..QuickSaveRecipe::default()
+        }
+    }
+
+    /// settings-layering §2.9: one Save, to the armed recipe, and the profile
+    /// only when asked for.
+    #[test]
+    fn an_armed_recipe_takes_the_save_and_the_profile_only_when_asked() {
+        for kind in [QuickSaveProfileKind::Custom, QuickSaveProfileKind::Builtin] {
+            let mut i = input(Some("9"), profile(kind), dialled());
+            i.recipe = Some(armed(true));
+            let plan = quick_save_plan(&i);
+            assert_eq!(plan.label, "Save to Example drink");
+            assert_eq!(plan.recipe, i.recipe);
+            assert_eq!(plan.profile_write, QuickSaveProfileWrite::None);
+            assert!(!plan.needs_name && !plan.offers_save_as_new && !plan.writes_recipe);
+            assert!(plan.enabled && plan.includes_grind, "the grind goes too");
+            assert_eq!(plan.offers_save_to_profile, Some(true));
+            i.to_profile = Some(true);
+            let instead = quick_save_plan(&i);
+            i.recipe = None;
+            i.to_profile = None;
+            assert_eq!(instead, quick_save_plan(&i), "as with none armed");
+        }
+        // Milk alone: a profile has no place for it.
+        let mut i = input(
+            Some("8"),
+            profile(QuickSaveProfileKind::Custom),
+            CupChanges::default(),
+        );
+        i.recipe = Some(armed(true));
+        let plan = quick_save_plan(&i);
+        assert!(plan.enabled && plan.offers_save_to_profile.is_none());
+        // The recipe has the values already: off, and never the profile.
+        let mut i = input(Some("8"), profile(QuickSaveProfileKind::Custom), dialled());
+        i.recipe = Some(armed(false));
+        let plan = quick_save_plan(&i);
+        assert!(!plan.enabled && plan.recipe.is_none());
+        assert_eq!(plan.profile_write, QuickSaveProfileWrite::None);
+        assert_eq!(plan.label, "Save");
+    }
+
+    #[test]
+    fn a_recipe_edited_since_is_never_put_back() {
+        let stored = |name: &str, updated: u64, used: u64| {
+            json!({"v": 1, "id": "recipe:1", "name": name, "steps": [],
+                   "createdAt": 1, "updatedAt": updated, "lastUsedAt": used})
+        };
+        let undo = QuickSaveUndo {
+            recipe: Some(QuickSaveRecipeUndo {
+                id: "recipe:1".into(),
+                name: "Example drink".into(),
+                before: stored("before", 1, 1),
+                written: stored("written", 2, 1),
+            }),
+            ..QuickSaveUndo::default()
+        };
+        let run = |now| {
+            let input = QuickSaveUndoInput {
+                undo: undo.clone(),
+                now_recipe: now,
+                ..QuickSaveUndoInput::default()
+            };
+            quick_save_undo(&input, NOW)
+        };
+        // Made since, which is no edit: that is kept.
+        let back = run(Some(stored("written", 3, 7)));
+        assert_eq!(back.outcome, QuickSaveUndoOutcome::Undone);
+        assert_eq!(back.restore_recipe, Some(stored("before", 1, 7)));
+        assert!(!back.restore_profile);
+        for now in [Some(stored("edited", 3, 1)), None] {
+            let refused = run(now);
+            assert_eq!(refused.outcome, QuickSaveUndoOutcome::NotUndone);
+            assert_eq!(refused.restore_recipe, None);
+        }
     }
 
     #[test]

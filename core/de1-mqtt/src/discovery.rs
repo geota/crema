@@ -12,15 +12,27 @@ use serde_json::{Map, Value, json};
 use typeshare::typeshare;
 
 use crate::publish::{MqttReadiness, Publication};
-use crate::settings::{MqttSettings, check_machine_id, topic};
+use crate::settings::{MqttSettings, RECIPE_EVENT, check_machine_id, topic};
 
-/// A pinned profile, as the profile select lists it.
+/// A pinned profile or recipe, as its select lists it.
 #[typeshare]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct MqttPinnedProfile {
+pub struct MqttPinned {
     pub id: String,
     pub name: String,
+    /// The user's own, not a built-in.
+    pub custom: bool,
+}
+
+/// What a hub can pick, each in the order Brew lists it.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MqttMenus {
+    pub profiles: Vec<MqttPinned>,
+    /// The pinned recipes that need the DE1 (`recipe_menu`).
+    pub recipes: Vec<MqttPinned>,
 }
 
 /// The machine, for the device block.
@@ -36,9 +48,9 @@ pub struct MqttMachine {
     pub crema_version: String,
 }
 
-/// The most options the profile select lists.
+/// The most options a select lists.
 pub const MAX_SELECT_OPTIONS: usize = 20;
-/// The longest profile name the select lists (Home Assistant's state limit).
+/// The longest name a select lists (Home Assistant's state limit).
 const MAX_OPTION_LEN: usize = 255;
 
 /// Where an entity's value comes from, which decides when it is available.
@@ -68,21 +80,32 @@ fn last_shot(key: &str) -> String {
     format!("{{{{ value_json.last_shot.{key} if value_json.last_shot else None }}}}")
 }
 
-/// The profile select's options: pinned, named, each name once, at most
-/// [`MAX_SELECT_OPTIONS`].
-pub(crate) fn select_options(pinned: &[MqttPinnedProfile]) -> Vec<&MqttPinnedProfile> {
-    let mut options: Vec<&MqttPinnedProfile> = Vec::new();
+/// A select's value: the state's `key` while it is one of `options`, else
+/// none. Home Assistant refuses any other state, and would keep showing the
+/// last one picked. A JSON string is a Jinja string too, escapes included.
+fn selected_option(key: &str, options: &[&str]) -> String {
+    format!(
+        "{{% set p = (value_json.{key} or '') | trim %}}{{{{ p if p in {} else None }}}}",
+        json!(options)
+    )
+}
+
+/// A select's options: pinned, named, each name once, at most
+/// [`MAX_SELECT_OPTIONS`]. Of a custom one and a built-in with one name,
+/// the custom one, whatever order the shell lists them in.
+pub(crate) fn select_options(pinned: &[MqttPinned]) -> Vec<&MqttPinned> {
+    let mut options: Vec<&MqttPinned> = Vec::new();
     for p in pinned {
         let name = p.name.trim();
-        if name.is_empty()
-            || name.len() > MAX_OPTION_LEN
-            || options.iter().any(|o| o.name.trim() == name)
-        {
+        if name.is_empty() || name.len() > MAX_OPTION_LEN {
             continue;
         }
-        options.push(p);
-        if options.len() == MAX_SELECT_OPTIONS {
-            break;
+        if let Some(same) = options.iter_mut().find(|o| o.name.trim() == name) {
+            if p.custom && !same.custom {
+                *same = p;
+            }
+        } else if options.len() < MAX_SELECT_OPTIONS {
+            options.push(p);
         }
     }
     options
@@ -90,16 +113,16 @@ pub(crate) fn select_options(pinned: &[MqttPinnedProfile]) -> Vec<&MqttPinnedPro
 
 /// Every entity Crema can announce, with the ones these settings and pins
 /// leave out as `None`.
-fn entities(
-    settings: &MqttSettings,
-    machine_id: &str,
-    pinned: &[MqttPinnedProfile],
-) -> Vec<(Entity, bool)> {
+fn entities(settings: &MqttSettings, machine_id: &str, pinned: &MqttMenus) -> Vec<(Entity, bool)> {
     let state = topic(settings, machine_id, "state");
-    let options: Vec<&str> = select_options(pinned)
-        .into_iter()
-        .map(|p| p.name.trim())
-        .collect();
+    let names_of = |menu| -> Vec<&str> {
+        select_options(menu)
+            .into_iter()
+            .map(|p| p.name.trim())
+            .collect()
+    };
+    let options = names_of(&pinned.profiles);
+    let recipes = names_of(&pinned.recipes);
     let commands = settings.commands;
     let names = settings.include_names;
     let readiness: Vec<&str> = MqttReadiness::ALL.iter().map(|r| r.as_str()).collect();
@@ -141,13 +164,31 @@ fn entities(
                 config: json!({
                     "command_topic": topic(settings, machine_id, "profile/set"),
                     "state_topic": state,
-                    "value_template": field("profile"),
+                    "value_template": selected_option("profile", &options),
                     "options": options,
                     "icon": "mdi:coffee",
                 }),
             },
             // Home Assistant refuses a select with no options.
-            commands && settings.profile_picks && names && !options.is_empty(),
+            commands && names && !options.is_empty(),
+        ),
+        (
+            // Picking one arms it, and only that: its steps are started at
+            // the machine.
+            Entity {
+                component: "select",
+                object: "recipe",
+                name: "Recipe select",
+                source: Source::App,
+                config: json!({
+                    "command_topic": topic(settings, machine_id, "recipe/set"),
+                    "state_topic": state,
+                    "value_template": selected_option("recipe", &recipes),
+                    "options": recipes,
+                    "icon": "mdi:coffee-maker-check",
+                }),
+            },
+            commands && names && !recipes.is_empty(),
         ),
         (
             sensor(
@@ -261,6 +302,24 @@ fn entities(
                 "Profile",
                 Source::App,
                 json!({"state_topic": state, "value_template": field("profile"), "icon": "mdi:coffee"}),
+            ),
+            names,
+        ),
+        (
+            sensor(
+                "recipe",
+                "Recipe",
+                Source::App,
+                json!({"state_topic": state, "value_template": field("recipe"), "icon": "mdi:coffee-maker-check"}),
+            ),
+            names,
+        ),
+        (
+            sensor(
+                "recipe_step",
+                "Recipe step",
+                Source::App,
+                json!({"state_topic": state, "value_template": field("recipe_step"), "icon": "mdi:format-list-numbered"}),
             ),
             names,
         ),
@@ -433,6 +492,20 @@ fn entities(
             },
             true,
         ),
+        (
+            Entity {
+                component: "event",
+                object: "recipe",
+                name: "Recipe event",
+                source: Source::App,
+                config: json!({
+                    "state_topic": topic(settings, machine_id, RECIPE_EVENT),
+                    "event_types": ["recipe_completed", "recipe_ended", "recipe_refused"],
+                    "icon": "mdi:coffee-maker-check",
+                }),
+            },
+            true,
+        ),
     ]
 }
 
@@ -470,7 +543,7 @@ pub fn ha_discovery(
     settings: &MqttSettings,
     machine_id: &str,
     machine: &MqttMachine,
-    pinned: &[MqttPinnedProfile],
+    pinned: &MqttMenus,
 ) -> Result<Vec<Publication>, String> {
     if !settings.discovery {
         return ha_discovery_removal(settings, machine_id);
@@ -548,7 +621,7 @@ pub fn ha_discovery_removal(
 ) -> Result<Vec<Publication>, String> {
     settings.check()?;
     check_machine_id(machine_id)?;
-    Ok(entities(settings, machine_id, &[])
+    Ok(entities(settings, machine_id, &MqttMenus::default())
         .into_iter()
         .map(|(entity, _)| {
             Publication::retained(config_topic(settings, machine_id, &entity), String::new())
