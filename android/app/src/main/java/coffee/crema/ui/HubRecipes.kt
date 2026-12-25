@@ -108,7 +108,7 @@ internal fun readHubRecipes(cfg: ConfigSnapshot): RecipeRelayFields? {
 internal fun MainUiState.pickerHub(): String? = if (mirror != null) remoteHubLabel() else null
 
 /** The recipes Brew's picker lists that only the runner brews: the hub's on a remote, else this device's. */
-internal fun MainUiState.pickerDocRecipes(): List<DocRecipe> = if (mirror != null) hubRecipeRows() else runnableDocRecipes()
+internal fun MainUiState.pickerDocRecipes(): List<DocRecipe> = if (mirror != null) hubRecipeRows() else brewLibrary.docRecipes
 
 /** The link to the hub is down: its run stands still here, and nothing sent arrives. */
 internal fun MainUiState.hubLinkDown(): Boolean = mirror?.reconnecting == true

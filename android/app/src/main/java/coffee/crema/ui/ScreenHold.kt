@@ -14,7 +14,7 @@ import kotlinx.serialization.builtins.serializer
  * "Keep screen on" (#615): whether Crema holds FLAG_KEEP_SCREEN_ON is the
  * core's `holds_screen`, the same rule web maps to its Screen Wake Lock. The
  * setting holds the screen while a shot, steam, hot water or a flush runs; a
- * live guided step, a firmware flash and "Keep screen awake" (X41) hold it
+ * running recipe's step, a firmware flash and "Keep screen awake" (X41) hold it
  * independently of that setting.
  */
 
@@ -29,8 +29,7 @@ fun holdsScreen(input: ScreenHoldInput): Boolean = runCatching {
 /**
  * The input for the state on screen. [firmwareFlashing] comes from the
  * firmware controller. The run's part is `RunHolds.screen` (and its timed
- * hold) on the recipe boot, else the guided brew's answer (#636): see
- * [runHoldsScreen].
+ * hold): see [runHoldsScreen].
  */
 fun MainUiState.screenHoldInput(firmwareFlashing: Boolean, idleHoldsScreen: Boolean = false): ScreenHoldInput = ScreenHoldInput(
     settingOn = keepScreenOnBrew,

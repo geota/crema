@@ -2,8 +2,6 @@ package coffee.crema.ui
 
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import android.app.Application
@@ -43,19 +41,6 @@ internal object VmHarness {
      *  AndroidKeyStore (installed by [build] and [relayStore]). */
     val keystore = FakeKeystore()
 
-    /**
-     * The boot the next [build] takes ([AppBoot]): the facade by default, so
-     * the tests written for it keep it; a recipe-runner test sets
-     * [AppBootKind.Recipes], or null for the app's own, the same.
-     * A session that starts as a remote or a replay takes the app's own (#860).
-     * Reset by [end]. Activity-made sessions take the facade too.
-     */
-    @Volatile var boot: AppBootKind? = AppBootKind.Facade
-
-    init {
-        AppBoot.forcedForTest = AppBootKind.Facade
-    }
-
     /** A new factory per call: `AndroidViewModelFactory.getInstance` caches the
      *  first test's Application, whose files dir a later test doesn't use. */
     fun build(store: ViewModelStore): MainViewModel =
@@ -65,19 +50,12 @@ internal object VmHarness {
      *  provider, say): the same set-up before and the same tracking after. */
     fun buildWith(make: () -> MainViewModel): MainViewModel {
         val owner = recordOwner()
-        AppBoot.forcedForTest = boot.takeUnless { it == AppBootKind.Facade && startsAsRemoteOrReplay() }
         RelayKeyStore.backendForTests = keystore
         // One restore per process: a test's last one never outlives it.
         coffee.crema.restore.RestoreEngine.resetForTest()
         settleEnded()
         return make().also { built += it; ownerOf[it] = owner ?: "an unnamed test" }
     }
-
-    private fun startsAsRemoteOrReplay(): Boolean = runCatching {
-        val prefs = coreJson.parseToJsonElement(File(app().filesDir, "prefs.json").readText()) as JsonObject
-        fun value(key: String) = (prefs[key] as? JsonPrimitive)?.content
-        value("proxyRole") == "secondary" || value("replayPrimary") == "true"
-    }.getOrDefault(false)
 
     /** The ViewModels built and not yet settled by [settleEnded]. */
     private val built = java.util.concurrent.CopyOnWriteArrayList<MainViewModel>()
@@ -98,8 +76,6 @@ internal object VmHarness {
      * [build] waits 10 s for it, moving the main looper's clock 10 s on.
      */
     fun end(store: ViewModelStore) {
-        boot = AppBootKind.Facade
-        AppBoot.forcedForTest = AppBootKind.Facade
         store.clear()
         idle()
         settleEnded()
@@ -560,7 +536,8 @@ internal object VmHarness {
     /** Wait for the whole startup load (library, prefs, custom profiles, …):
      *  [awaitPrefsLoaded] returns before the custom profiles load, which would
      *  overwrite a profile a test saves in that window, and before the load's
-     *  own push of the desired profile. */
+     *  own push of the desired profile. The recipe route is open too, where it
+     *  opens. */
     fun awaitStartupLoaded(vm: MainViewModel, timeoutMs: Long = LOAD_TIMEOUT_MS) {
         awaitLoad("the startup load", timeoutMs) {
             mapOf(
@@ -568,8 +545,25 @@ internal object VmHarness {
                 "history" to vm.historyLoad.isCompleted,
                 "accounts" to vm.ownStateLoads.all { it.isCompleted },
                 "recipe recovery" to (vm.recipeBootRecovery?.isCompleted != false),
+                "recipe route" to ownState(vm).run {
+                    recipeRun.booted && (!runsRecipes || recipeRun.stopped || library(vm).recipeRouteReadyNow)
+                },
             )
         }
+    }
+
+    /**
+     * Close the recipe route: the shots that follow are recorded the plain
+     * way, as with a history that can't hold runs, a remote's copy or a
+     * route that couldn't open.
+     */
+    fun closeRoute(vm: MainViewModel) = onMain("the route closed") { library(vm).closeRecipeRoute() }
+
+    /** The DE1 starts pouring a shot. */
+    fun startShot(vm: MainViewModel) {
+        val at = android.os.SystemClock.elapsedRealtime().toULong()
+        deliverCoreOutput(vm, bridge(vm).onNotification(coffee.crema.core.NotificationSource.DE1_STATE, byteArrayOf(4, 5), at))
+        idleUntil("the shot") { ownState(vm).shotInProgress }
     }
 
     /** A load takes well under a second (about two with the JVM throttled), but

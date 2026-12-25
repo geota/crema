@@ -125,8 +125,7 @@ import coffee.crema.ui.theme.JetBrainsMono
 /*
  * Brew's Manual page on the recipe runner (recipes-unified §3.2, R12; web's
  * `RecipeRunner.svelte`): the core's `RecipeRunView` in the Manual page's
- * frame, for the stage-2 boot. It takes the guided panel's place; the facade
- * boot keeps `ManualBrew`. Every line and number is the core's.
+ * frame. Every line and number is the core's.
  *
  * - The steps: label, the core's key number, status; the current one
  *   highlighted.
@@ -266,7 +265,7 @@ internal fun readyNote(run: RecipeRunUi, recipeId: String, onDose: Boolean = fal
 internal fun RecipeRunnerBody(
     vm: MainViewModel,
     ui: MainUiState,
-    /** The picked recipe: a guided-brew recipe's, or one only the runner brews (#1066). */
+    /** The picked recipe. */
     recipe: coffee.crema.ui.DocRecipe,
     wide: Boolean,
     modifier: Modifier = Modifier,
@@ -1026,7 +1025,7 @@ internal fun MainUiState.brewStopEnabled(): Boolean =
 @Composable
 internal fun RecipeRunnerControls(vm: MainViewModel, ui: MainUiState, recipe: coffee.crema.ui.DocRecipe, modifier: Modifier = Modifier, fill: Boolean = false) {
     val run = ui.recipeRun
-    val enabled = !run.busy && !run.stopped && run.onRecipes && ui.recipesOffLine() == null
+    val enabled = !run.busy && !run.stopped && run.booted && ui.recipesOffLine() == null
     Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
         // Each label is its own button: a press never lands on one it didn't begin on.
         when (val foot = ui.recipeFoot(recipe.id)) {

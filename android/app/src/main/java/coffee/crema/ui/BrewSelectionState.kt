@@ -26,8 +26,7 @@ object BrewSelectionRules {
 
     /**
      * The recipe [id] is one this device can brew now: a built-in, a custom
-     * recipe that isn't deleted, or one of [docs] (only the recipe boot's
-     * runner brews those, so only it passes them).
+     * recipe that isn't deleted, or one of [docs].
      */
     fun recipeLive(id: String?, recipes: List<BrewRecipe>, builtins: List<BrewRecipe>, docs: List<DocRecipe> = emptyList()): Boolean =
         id != null && (builtins.any { it.id == id } || recipes.any { it.id == id && it.deletedAt == null } || docs.any { it.id == id })
@@ -63,9 +62,6 @@ object BrewSelectionRules {
         coreJson.decodeFromString(
             coffee.crema.core.recipeSummaryJson(coreJson.encodeToString(BrewRecipe.serializer(), recipe)),
         )
-
-    /** A guided brew holds this device: armed, running or paused (not done). */
-    fun guidedBrewRunning(phase: String): Boolean = phase == "armed" || phase == "running" || phase == "paused"
 }
 
 /** One cached [BrewSelectionRules.view] per input, so a recomposition doesn't call the core again. */
@@ -75,7 +71,7 @@ private object BrewViewMemo {
 
 /** Brew's selection and mode on this device. */
 fun MainUiState.brewView(): BrewSelectionView {
-    val key = Triple(activeProfileId, activeRecipeId, BrewSelectionRules.recipeLive(activeRecipeId, brewRecipes, builtinRecipes, runnableDocRecipes()))
+    val key = Triple(activeProfileId, activeRecipeId, BrewSelectionRules.recipeLive(activeRecipeId, brewRecipes, builtinRecipes, brewLibrary.docRecipes))
     BrewViewMemo.last?.let { (k, v) -> if (k == key) return v }
     return BrewSelectionRules.view(key.first, key.second, key.third).also { BrewViewMemo.last = key to it }
 }
@@ -89,49 +85,29 @@ fun MainUiState.selectedRecipe(): BrewRecipe? {
     return builtinRecipes.firstOrNull { it.id == sel.id } ?: brewRecipes.firstOrNull { it.id == sel.id && it.deletedAt == null }
 }
 
-/**
- * The recipe Brew's Manual page shows: the selected one, else a guided brew's
- * own while one exists (armed, running, paused or finished and unsaved). A
- * brew whose recipe was deleted mid-way, or a selection that changed under a
- * finished brew, keeps its page and its Finish / Save brew (REVIEW-532, as
- * web #531). Null = Espresso's page.
- */
-fun MainUiState.manualRecipe(): BrewRecipe? =
-    selectedRecipe() ?: guidedBrew.recipe?.takeIf { guidedBrew.phase != "idle" }
-
-/** The [BrewLibraryUi.docRecipes] this device can brew: all of them on the recipe boot, none on the facade (#1066). */
-fun MainUiState.runnableDocRecipes(): List<DocRecipe> = if (recipeRun.onRecipes) brewLibrary.docRecipes else emptyList()
-
-/** The selected recipe when it's one only the recipe boot's runner brews (a machine step, a tea), else null. */
+/** The selected recipe when it has no hand-brew form (a machine step, a tea), else null. */
 fun MainUiState.selectedDocRecipe(): DocRecipe? {
     val sel = brewView().selection?.takeIf { it.kind == BrewSelectionKind.Recipe } ?: return null
-    return runnableDocRecipes().firstOrNull { it.id == sel.id }
+    return brewLibrary.docRecipes.firstOrNull { it.id == sel.id }
 }
 
-/**
- * The recipe the recipe boot's runner brews on Brew's Manual page: the
- * [manualRecipe], else the [selectedDocRecipe]. Null on the facade or in
- * Espresso.
- */
-fun MainUiState.runnerRecipe(): DocRecipe? =
-    if (!recipeRun.onRecipes) null else manualRecipe()?.asDocRecipe() ?: selectedDocRecipe()
+/** The recipe the runner brews on Brew's Manual page: the selected one. Null in Espresso. */
+fun MainUiState.runnerRecipe(): DocRecipe? = selectedRecipe()?.asDocRecipe() ?: selectedDocRecipe()
 
 /** The stored pair the core reads and writes. */
 fun MainUiState.storedBrewSelection(): StoredBrewSelection = StoredBrewSelection(activeProfileId, activeRecipeId)
 
 /**
- * The picker lock (§4) on this device: a shot on the machine it shows (on a
- * remote, the hub's, from the relayed state) locks the profile rows; its own
- * guided brew locks every row. On a remote the hub's own lock comes first
- * ([hubPickLock]). On the recipe boot the core's gate decides ([gatePickLock]):
- * anything being made locks every row, a run armed or between steps none.
+ * The picker lock (§4) on this device: the core's gate decides
+ * ([gatePickLock]): anything being made locks every row, a run armed or
+ * between steps none. On a remote the hub's own lock comes first
+ * ([hubPickLock]), then a shot on its machine, from the relayed state.
  */
 fun MainUiState.brewPickLock(): BrewPickLock? = when {
-    mirror == null && recipeRun.onRecipes ->
+    mirror == null ->
         recipeRun.pickLock ?: BrewSelectionRules.lock(shotInProgress || shotStarting, guidedBrewRunning = false)?.copy(recipesLocked = true)
     // The hub takes no recipe during a shot.
-    mirror != null -> hubPickLock() ?: runningLock()?.copy(recipesLocked = true)
-    else -> runningLock()
+    else -> hubPickLock() ?: runningLock()?.copy(recipesLocked = true)
 }
 
 /** The lock by [brewPickLockInput]. */
@@ -139,17 +115,15 @@ private fun MainUiState.runningLock(): BrewPickLock? = brewPickLockInput().let {
 
 /**
  * What runs now, as the core's lock reads it: a shot on the machine this
- * device shows (or its start), and this device's own guided brew. The
+ * device shows (or its start), and this device's own recipe. The
  * verdicts ([profileLoadVerdict], [saveLoadPlan], the Quick Save plan) take
  * these facts, so every caller passes the same ones.
  */
 fun MainUiState.brewPickLockInput(): BrewPickLockInput =
     BrewPickLockInput(shotRunning = shotInProgress || shotStarting, guidedBrewRunning = guidedBrewHolds())
 
-/** This device runs a guided brew (armed, running or paused): it holds the profile and Brew's picks.
- *  On the recipe boot, a running or paused recipe does; an armed one doesn't (recipes-unified §3.4). */
-fun MainUiState.guidedBrewHolds(): Boolean =
-    if (recipeRun.onRecipes) recipeRun.live else BrewSelectionRules.guidedBrewRunning(guidedBrew.phase)
+/** A recipe running or paused here holds the profile and Brew's picks; an armed one doesn't (recipes-unified §3.4). */
+fun MainUiState.guidedBrewHolds(): Boolean = recipeRun.live
 
 /** "15 g · 250 g water · 100 °C · ~3:00", the header block's line. */
 fun RecipeSummary.headerLine(): String = buildString {

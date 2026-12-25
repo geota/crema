@@ -109,7 +109,6 @@ class QuickControlsLayoutsTest {
 
     /** With a recipe armed, only a Steam step to come has something to set in Quick Controls (#1207). */
     private fun armed(phone: Boolean) {
-        VmHarness.boot = AppBootKind.Recipes
         vm = VmHarness.build(store)
         VmHarness.awaitStartupLoaded(vm)
         VmHarness.idleUntil("the recipe boot") { VmHarness.library(vm).recipeRouteReadyNow }

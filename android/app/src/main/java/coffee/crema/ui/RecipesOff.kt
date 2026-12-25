@@ -1,32 +1,8 @@
 package coffee.crema.ui
 
 /**
- * Which app this session boots. The app itself always boots **Recipes**: Brew
- * offers the recipe runner, and the recipe route opens
- * ([LibraryController.enableRecipeRoute]) while this device holds its own runs
- * ([ownsRuns]): a paired remote shows its hub's run and a replay only draws,
- * and neither opens one (#860). Where the history can't hold a run, recipes
- * are off and Brew says why ([RecipesOff]); all else works.
- *
- * **Facade** is the guided brew before the runner ([GuidedBrewController]).
- * Only tests boot it, until it is deleted (#860).
- *
- * A failure to open the route is the boot's failure: a local recipe capture
- * may be waiting to be recovered. The runner shows it stopped.
- */
-enum class AppBootKind { Recipes, Facade }
-
-internal object AppBoot {
-    /** Tests: the boot every new session takes (null: the app's own). The
-     *  ViewModel harness sets it per build. */
-    @androidx.annotation.VisibleForTesting
-    @Volatile
-    internal var forcedForTest: AppBootKind? = null
-}
-
-/**
  * Why no recipe can start in this session (#860): a run needs the history.
- * Recipes can still be seen, picked and edited. Decided at boot, so it holds
+ * Recipes can still be seen, picked and edited. Decided once startup has loaded, so it holds
  * until a restart.
  */
 enum class RecipesOff(val line: String) {
