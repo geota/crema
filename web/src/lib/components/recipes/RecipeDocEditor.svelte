@@ -87,7 +87,9 @@
 	let draft = $state.raw<RecipeDocJson>(doc);
 	const facts = $derived(recipeFacts());
 	const view = $derived(editorView(draft, facts));
-	const dirty = $derived(isNew || recipeDirty(saved, draft));
+	/** Something to lose: a new recipe that is still empty has nothing (Android's rule). */
+	const hasContent = $derived(view.steps.length > 0 || view.brew != null || view.name.trim() !== '');
+	const dirty = $derived((isNew && hasContent) || recipeDirty(saved, draft));
 
 	/** The step whose sheet is open, by id. */
 	let openStep = $state<string | null>(null);
