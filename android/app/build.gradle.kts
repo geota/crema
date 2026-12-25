@@ -86,13 +86,6 @@ android {
         versionName = (project.findProperty("versionName") as String?) ?: "0.1"
         // Stamped into the crash report so it names the exact build that failed.
         buildConfigField("String", "GIT_SHA", "\"$gitSha\"")
-        // The recipe boot (recipes-unified R12), on by default (release 1).
-        // `-PrecipeBoot=0` turns it off, to the facade, for one release.
-        buildConfigField(
-            "boolean",
-            "RECIPE_BOOT",
-            ((project.findProperty("recipeBoot") as String?) != "0").toString(),
-        )
 
         // Reversed-client-id redirect scheme for the Google Drive OAuth flow,
         // overridden per build type from the resolved Drive client_id. A safe
@@ -437,7 +430,7 @@ dependencies {
     //   - client-android     : CentralManager.native, Peripheral, scanning
     //   - environment-android: NativeAndroidEnvironment (must be close()d)
     // Server / advertiser modules are intentionally NOT included.
-    val nordicBle = "2.0.0-beta12"
+    val nordicBle = "2.0.0-beta13"
     implementation("no.nordicsemi.kotlin.ble:core:$nordicBle")
     implementation("no.nordicsemi.kotlin.ble:client-android:$nordicBle")
     implementation("no.nordicsemi.kotlin.ble:environment-android:$nordicBle")

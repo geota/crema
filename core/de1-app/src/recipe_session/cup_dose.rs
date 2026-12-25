@@ -70,10 +70,12 @@ fn has_shot(doc: &RecipeDoc) -> bool {
 
 impl CremaCore {
     /// The recipe picked on Brew, armed or not (#1216): its hand brew sets
-    /// how much the dose scale takes. `None`: a profile, or nothing. Beans
-    /// weighed for a recipe no longer picked are let go, and a dose typed for
-    /// it ends, with Undo. Shells call it when
-    /// the pick or the recipe changes, and at start once both are known.
+    /// how much the dose scale takes, and while one is picked a scale button
+    /// starts no shot (#700). `None`: a profile, nothing, or a recipe Brew no
+    /// longer has (deleted, or gone in a restore). Beans weighed for a recipe
+    /// no longer picked are let go, and a dose typed for it ends, with Undo.
+    /// Shells call it when the pick or the recipe changes, and at start once
+    /// both are known.
     ///
     /// # Errors
     /// On malformed input, or a recipe that needs a newer Crema.
@@ -90,6 +92,7 @@ impl CremaCore {
             .transpose()?;
         self.drop_replaced_brew_dose();
         self.picked_brew = doc.as_ref().and_then(any_brew_of);
+        self.recipe_picked = doc.is_some();
         let now = crate::ms_to_duration(now_ms);
         let id = doc.as_ref().map(|d| d.id.as_str());
         let cup = &self.user_session.cup;

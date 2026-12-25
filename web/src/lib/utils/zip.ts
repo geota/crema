@@ -9,7 +9,7 @@
 
 import { zip, type Zippable } from 'fflate';
 
-/** The archive's entries, by entry name, in write order. */
+/** The archive's entries, by entry name, in its directory's order. */
 export type ZipEntries = Record<string, Uint8Array>;
 
 /**
