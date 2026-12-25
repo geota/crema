@@ -31,9 +31,6 @@ internal data class SaverFeed(val key: String, val url: String, val host: String
     override fun toString() = "SaverFeed($host)"
 }
 
-/** Wikipedia's "In the news" beside the feeds' own keys, which are UUIDs. */
-internal const val WIKIPEDIA_KEY = "wikipedia"
-
 @Serializable
 private data class ContentInput(val reply: String, val host: String)
 

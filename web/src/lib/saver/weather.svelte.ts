@@ -20,35 +20,17 @@ import {
 } from '#lib/wasm/de1_wasm.js';
 import { saverClockText } from './overlay.js';
 import { getSaverPrefs, type SaverPrefsStore } from './prefs.svelte.js';
+import { ask, Refresher } from './net.js';
 import { saverWritesStopped } from './saver-writes.js';
 
 /** The last reading. `crema.`-prefixed, so a factory reset removes it. */
 export const SAVER_WEATHER_KEY = 'crema.saver.weather.v1';
 
-/** After a failed fetch; a good one waits for the core's refresh time. */
-const RETRY_MS = 5 * 60_000;
-/** The least wait after a good fetch, whatever the core answers. */
-const MIN_WAIT_MS = 60_000;
-const TIMEOUT_MS = 60_000;
 
 export interface SaverWeatherDeps {
 	fetch?: typeof fetch;
 	now?: () => number;
 	prefs?: SaverPrefsStore;
-}
-
-/** `ms`, or until `signal` stops it. */
-function wait(ms: number, signal: AbortSignal): Promise<void> {
-	return new Promise((resolve) => {
-		if (signal.aborted) return resolve();
-		const done = () => {
-			clearTimeout(timer);
-			signal.removeEventListener('abort', done);
-			resolve();
-		};
-		const timer = setTimeout(done, ms);
-		signal.addEventListener('abort', done);
-	});
 }
 
 export class SaverWeatherStore {
@@ -57,30 +39,20 @@ export class SaverWeatherStore {
 	readonly #fetch: typeof fetch;
 	readonly #now: () => number;
 	readonly #prefs: SaverPrefsStore;
+	readonly #refresher: Refresher;
 
 	constructor(deps: SaverWeatherDeps = {}) {
 		this.#fetch = deps.fetch ?? ((...args) => fetch(...args));
 		this.#now = deps.now ?? (() => Date.now());
 		this.#prefs = deps.prefs ?? getSaverPrefs();
+		this.#refresher = new Refresher(this.#now);
 		const read = readStore<SaverWeather | null>(SAVER_WEATHER_KEY, { what: 'screensaver weather' });
 		this.current = read.kind === 'loaded' ? read.value : null;
 	}
 
 	/** The reply's text, or null: no network, a refusal, or `signal` stopped it. */
 	async #get(url: string, signal?: AbortSignal): Promise<string | null> {
-		const stop = new AbortController();
-		const abort = () => stop.abort();
-		const timer = setTimeout(abort, TIMEOUT_MS);
-		signal?.addEventListener('abort', abort);
-		try {
-			const response = await this.#fetch(url, { signal: stop.signal, credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' });
-			return response.ok ? await response.text() : null;
-		} catch {
-			return null;
-		} finally {
-			clearTimeout(timer);
-			signal?.removeEventListener('abort', abort);
-		}
+		return ask(this.#fetch, url, (response) => response.text(), { signal }).catch(() => null);
 	}
 
 	/** The places with that name; empty when there is none, null when it couldn't be asked. */
@@ -139,15 +111,10 @@ export class SaverWeatherStore {
 	keepFresh(place: SaverPlace): () => void {
 		const stop = new AbortController();
 		const { signal } = stop;
-		void (async () => {
-			await wait(this.#dueMs(place), signal);
-			while (!signal.aborted) {
-				const reading = await this.#read(place, signal);
-				if (signal.aborted) return;
-				if (reading) this.#keep(reading);
-				await wait(reading ? Math.max(MIN_WAIT_MS, this.#dueMs(place)) : RETRY_MS, signal);
-			}
-		})();
+		void this.#refresher.keep(`${place.latitude},${place.longitude}`, signal, () => this.#dueMs(place), async () => {
+			const reading = await this.#read(place, signal);
+			if (reading && !signal.aborted) this.#keep(reading);
+		});
 		return () => stop.abort();
 	}
 

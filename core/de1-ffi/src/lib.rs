@@ -1827,6 +1827,13 @@ pub fn saver_feeds_max() -> u32 {
     u32::try_from(de1_domain::SAVER_FEEDS_MAX).unwrap_or(u32::MAX)
 }
 
+/// What Wikipedia's reading is filed under, beside the feeds' own keys (#830).
+#[uniffi::export]
+#[must_use]
+pub fn saver_wikipedia_key() -> String {
+    de1_domain::SAVER_WIKIPEDIA_KEY.to_owned()
+}
+
 /// The newest photos a screensaver slideshow keeps from a folder (SS2, #841).
 #[uniffi::export]
 #[must_use]
@@ -5650,6 +5657,21 @@ impl CremaBridge {
     }
     pub fn recipe_run_view_json(&self) -> Result<String, CremaError> {
         self.core().recipe_run_view_json().map_err(crema_err)
+    }
+    /// The recipe picked on Brew, a `RecipeDoc` JSON, or `None` for a profile
+    /// (#1216): its hand brew sets how much the dose scale takes. Call it when
+    /// the pick or the recipe changes, and once both are known at start. A
+    /// JSON [`CoreOutput`].
+    pub fn set_picked_recipe(
+        &self,
+        doc_json: Option<String>,
+        now_ms: u64,
+    ) -> Result<String, CremaError> {
+        let out = self
+            .core()
+            .set_picked_recipe_json(doc_json.as_deref(), now_ms)
+            .map_err(crema_err)?;
+        Ok(self.emit(out))
     }
     /// What the run says to Home Assistant: a `RecipeStatus` JSON.
     pub fn recipe_status_json(&self) -> Result<String, CremaError> {

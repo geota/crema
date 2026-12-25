@@ -57,6 +57,7 @@
 	import Screensaver from '#lib/shell/Screensaver.svelte';
 	import { getScreensaver, saverBusyInput, tapSaver } from '#lib/saver/saver.svelte.js';
 	import { getSaverPrefs } from '#lib/saver/prefs.svelte.js';
+	import { getSaverFeeds } from '#lib/saver/feeds.svelte.js';
 	import { getSaverWeather } from '#lib/saver/weather.svelte.js';
 	import { getSaverPhotoLibrary, screenLongEdge } from '#lib/saver/photo-library.svelte.js';
 	import { saverBeanLine, saverBusy, saverStatusLines } from '#lib/saver/rules.js';
@@ -100,6 +101,7 @@
 	const saverPrefs = getSaverPrefs();
 	// Made here, not in the card's `$derived`: one that makes a store doesn't follow it.
 	const saverWeather = getSaverWeather();
+	const saverFeeds = getSaverFeeds();
 	afterNavigate(() => displayClock.activity());
 
 	let app = $state<CremaApp | null>(null);
@@ -506,6 +508,8 @@
 			edge={screenLongEdge()}
 			onTap={onSaverTap}
 			keepWeather={(place) => saverWeather.keepFresh(place)}
+			headlines={(rotation, count) => saverFeeds.headlines(rotation, count)}
+			keepHeadlines={(sources) => saverFeeds.keepFresh(sources)}
 		/>
 	{/if}
 {/if}

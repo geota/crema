@@ -1679,6 +1679,18 @@ data class BrewPickLockInput (
 	val guidedBrewRunning: Boolean
 )
 
+/// Beans weighed for a hand brew that takes more than a shot's dose (#1216).
+/// Gone once the brew ends, its recipe is left, or a newer weigh counts.
+@Serializable
+data class BrewReading (
+	/// The weighed dose, grams.
+	val g: Float,
+	/// Its place in this cup's dose order ([`CupState::seq`]).
+	val seq: Long,
+	/// The recipe it was weighed for: no other one gets it.
+	val recipeId: String
+)
+
 /// What a [`BrewStep`] is, for its icon / default label. Lowercase wire
 /// spelling, like [`BeverageType`](crate::BeverageType).
 @Serializable
@@ -4980,6 +4992,9 @@ data class CupState (
 	/// that shot completes ([`CupEvent::ReleaseHeld`]). Persisted with the
 	/// cup, so a restart mid-shot keeps it.
 	val heldReading: DoseReading? = null,
+	/// A weigh over the Quick Controls range (#1216), for one recipe's hand
+	/// brew. A slot of its own: nothing that reads this cup's dose sees it.
+	val brewReading: BrewReading? = null,
 	/// When a value last changed, Unix ms (the "Set yesterday" chip, L4-2).
 	val changedAtMs: Long? = null,
 	/// The last ended set, for Undo, until the next end or shot start.
