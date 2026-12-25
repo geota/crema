@@ -285,7 +285,9 @@ impl Store {
     /// `generation` and `meta.migration = {state: 'upgrading',
     /// sourceGeneration, sourceSeq}`. An `upgrading` file is no build's truth:
     /// the shell's probe reads it as a leftover, overwritten in place by the
-    /// next try. A crash between the copy and its transaction leaves a
+    /// next try. Everything else the file holds comes with it as it is, the
+    /// recipe capture authority with its checkpoint included (#1333). A crash
+    /// between the copy and its transaction leaves a
     /// finished copy whose `generation` isn't its file's, which no scan takes
     /// as the truth either. The copy is closed when this returns.
     ///
@@ -319,6 +321,8 @@ impl Store {
         let run = || -> std::result::Result<(), StoreError> {
             let tx =
                 Transaction::new_unchecked(&dst, TransactionBehavior::Immediate).map_err(sql)?;
+            // Before the generation moves on: the open run goes with it.
+            super::recipe_capture::carry_authority(&tx).map_err(sql)?;
             for (k, v) in [
                 ("generation", generation.to_string()),
                 ("migration", migration.clone()),
@@ -386,7 +390,7 @@ impl Store {
                 }
             }
             let ins: Vec<RowIn> = present.iter().map(|(_, r)| r.clone()).collect();
-            super::write::upsert_in(tx, st, f, &ins)?;
+            super::write::upsert_whole_in(tx, st, f, &ins)?;
             for (rid, _) in &present {
                 tx.prepare_cached("DELETE FROM shot_heavy WHERE rid = ?1")?
                     .execute([rid])?;
@@ -563,6 +567,8 @@ impl Store {
         let tx =
             Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate).map_err(sql)?;
         super::recipe_capture::invalidate_authority(&tx).map_err(sql)?;
+        // The library's weights are newer than the snapshot's (X70).
+        super::bags::forget_all(&tx).map_err(sql)?;
         for (k, v) in [
             ("generation", generation.to_string()),
             ("late_baseline", init.late_baseline.clone()),
@@ -585,6 +591,7 @@ impl Store {
         .map_err(sql)?;
         tx.commit().map_err(sql)?;
         self.info.generation = generation;
+        self.bags_ready = false;
         Ok(())
     }
 

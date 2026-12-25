@@ -8,7 +8,6 @@ import coffee.crema.core.RecipeRelayFields
 import coffee.crema.core.RecipeRunView
 import coffee.crema.core.RelayRecipePick
 import coffee.crema.core.RunActionKind
-import coffee.crema.core.RunEffect
 import coffee.crema.core.RunHolds
 import coffee.crema.core.RunPhase
 import coffee.crema.core.StartPolicy
@@ -50,16 +49,15 @@ internal fun hubRecipeFields(records: List<JsonElement>, fields: (String) -> Str
 
 /**
  * Why this hub refuses [remote]'s pick of recipe [id], or null: the core's
- * gate ([pick] is its `relayRecipePickJson`), then a recipe in progress here,
- * between its steps too ([locked], the note). So a remote's pick never ends a
- * partial run: it has no Undo for that, as a pick on this hub has.
+ * gate ([pick] is its `relayRecipePickJson`). It never lets a remote end a
+ * recipe in progress, between its steps either: a remote has no Undo for that,
+ * as a pick on this hub has.
  */
 internal fun hubPickRefusal(
     id: String,
     remote: String,
     hub: String,
     records: List<JsonElement>,
-    locked: String?,
     pick: (String) -> String,
 ): String? {
     val input = buildJsonObject {
@@ -70,8 +68,7 @@ internal fun hubPickRefusal(
     }
     return when (val answer = kindJson.decodeFromString(RelayRecipePick.serializer(), pick(input.toString()))) {
         is RelayRecipePick.Refused -> answer.content.message
-        // The core's run may be newer than the one shown here.
-        is RelayRecipePick.Allowed -> locked ?: runInProgressNote().takeIf { (answer.content.runEffect as? RunEffect.Ended)?.content?.partial == true }
+        is RelayRecipePick.Allowed -> null
     }
 }
 
@@ -90,10 +87,6 @@ internal fun relayedTapSaid(tap: MachineCommand.Control, run: RecipeRunView?): S
     }
     else -> null
 }
-
-/** What the picker says while a recipe is in progress. */
-private fun runInProgressNote(): String =
-    BrewSelectionRules.lock(shotRunning = false, guidedBrewRunning = true)?.note ?: HUB_RECIPE_BUSY
 
 // ── The remote ──
 

@@ -34,7 +34,7 @@ use rusqlite::OptionalExtension;
 use serde::Serialize;
 
 use super::error::{Result, Source, StoreError, error_of};
-use super::write::{Heavy, RowIn, Written, upsert_in};
+use super::write::{Heavy, RowIn, Written, upsert_in, upsert_whole_in};
 use super::{Role, Store};
 use crate::change::ChangeSet;
 use crate::derive::{derive_row, row_id};
@@ -138,7 +138,7 @@ impl Store {
                     ..row.clone()
                 });
             }
-            let o = upsert_in(tx, st, f, &fresh)?;
+            let o = upsert_whole_in(tx, st, f, &fresh)?;
             for d in &o.duplicates {
                 out.duplicates.push(d.id.clone());
             }
@@ -291,7 +291,7 @@ pub struct LateRows {
 }
 
 /// What [`Store::import_late_rows`] did.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct LateImported {
     /// The write (pulled duplicates in `duplicates`).
     pub written: Written,
@@ -490,7 +490,7 @@ impl Store {
                     fresh.push(r.clone());
                 }
             }
-            let out = upsert_in(tx, st, f, &fresh)?;
+            let out = upsert_whole_in(tx, st, f, &fresh)?;
             f.hit("late.source")?;
             let added = tx.execute(
                 "INSERT OR IGNORE INTO migration_source (id) SELECT DISTINCT value FROM json_each(?1)",

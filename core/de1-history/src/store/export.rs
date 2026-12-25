@@ -25,12 +25,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use de1_domain::BrewDebitBag;
 use rusqlite::OptionalExtension;
 
 use super::Store;
 use super::error::{Result, Source, StoreError, error_of};
 use super::read::RowOut;
-use super::write::{RowIn, Written, delete_in};
+use super::write::{RowIn, Written, delete_in, restore_in};
 
 /// The export walks open on this connection.
 #[derive(Debug, Default)]
@@ -41,8 +42,9 @@ pub(crate) struct Walks {
     issued: u64,
     /// Open walks, by token: the last place returned.
     active: BTreeMap<u64, i64>,
-    /// Those walks are portable recipe-consistent exports.
-    portable: BTreeSet<u64>,
+    /// Those walks are portable recipe-consistent exports, each with the
+    /// bags' weights at its cut.
+    portable: BTreeMap<u64, Option<Vec<BrewDebitBag>>>,
 }
 
 /// A per-open token base from the clock: 46 bits of it, shifted 16, so the
@@ -82,7 +84,7 @@ impl Walks {
             base,
             issued: 0,
             active: BTreeMap::new(),
-            portable: BTreeSet::new(),
+            portable: BTreeMap::new(),
         }
     }
 
@@ -222,30 +224,34 @@ impl Store {
         let token = self.walks.base + self.walks.issued;
         let token_i =
             i64::try_from(token).map_err(|_| StoreError::Refused("token range".into()))?;
-        let run = || -> std::result::Result<usize, super::error::Fail> {
-            let tx = self.conn.unchecked_transaction()?;
-            tx.execute_batch(WALK_SET)?;
-            tx.execute_batch(PORTABLE_SET)?;
-            let active = super::recipe_capture::active_projection(&tx)?.map(|o| o.run_id);
-            tx.execute("INSERT INTO portable_token(token) VALUES (?1)", [token_i])?;
-            // Only the open run record is left out: it arrives in the first
-            // backup after it closes. Its linked shots are ordinary rows.
-            tx.execute("INSERT INTO portable_run(token,id,row_json) SELECT ?1,id,row_json FROM run WHERE id IS NOT ?2", (token_i, active.as_deref()))?;
-            let n = tx.execute(
-                "INSERT INTO walk_set(token,pos,rid)
+        let run =
+            || -> std::result::Result<(usize, Option<Vec<BrewDebitBag>>), super::error::Fail> {
+                let tx = self.conn.unchecked_transaction()?;
+                tx.execute_batch(WALK_SET)?;
+                tx.execute_batch(PORTABLE_SET)?;
+                let active = super::recipe_capture::active_projection(&tx)?.map(|o| o.run_id);
+                tx.execute("INSERT INTO portable_token(token) VALUES (?1)", [token_i])?;
+                // Only the open run record is left out: it arrives in the first
+                // backup after it closes. Its linked shots are ordinary rows.
+                tx.execute("INSERT INTO portable_run(token,id,row_json) SELECT ?1,id,row_json FROM run WHERE id IS NOT ?2", (token_i, active.as_deref()))?;
+                let n = tx.execute(
+                    "INSERT INTO walk_set(token,pos,rid)
                 SELECT ?1, ROW_NUMBER() OVER (ORDER BY completed_at DESC,id DESC), rid FROM shot
                 WHERE deleted_at IS NULL AND hold_delete=0",
-                [token_i],
-            )?;
-            tx.commit()?;
-            Ok(n)
-        };
-        let n = run().map_err(|e| match e {
+                    [token_i],
+                )?;
+                // The same cut as the rows, so what they took and what is left
+                // agree (X70).
+                let bags = super::bags::held(&tx)?.map(|b| b.bags);
+                tx.commit()?;
+                Ok((n, bags))
+            };
+        let (n, bags) = run().map_err(|e| match e {
             super::error::Fail::Store(e) => e,
             super::error::Fail::Sql(e, source) => error_of(&e, source),
         })?;
         self.walks.active.insert(token, 0);
-        self.walks.portable.insert(token);
+        self.walks.portable.insert(token, bags);
         Ok(PortableExportWalk {
             token,
             count: u32::try_from(n).unwrap_or(u32::MAX),
@@ -265,7 +271,7 @@ impl Store {
         limit: u32,
     ) -> Result<Vec<String>> {
         self.usable()?;
-        if !self.walks.portable.contains(&token) {
+        if !self.walks.portable.contains_key(&token) {
             return Err(StoreError::UnknownWalk(token));
         }
         let token_i = i64::try_from(token).map_err(|_| StoreError::UnknownWalk(token))?;
@@ -278,6 +284,20 @@ impl Store {
                     .collect()
             })
             .map_err(|e| error_of(&e, Source::Session))
+    }
+
+    /// The bags' weights at the portable cut, by id; `None` while the library
+    /// is still their authority ([`Store::reconcile_bags`] never ran).
+    ///
+    /// # Errors
+    /// Unknown or nonportable walk token.
+    pub fn portable_export_bags(&self, token: u64) -> Result<Option<Vec<BrewDebitBag>>> {
+        self.usable()?;
+        self.walks
+            .portable
+            .get(&token)
+            .cloned()
+            .ok_or(StoreError::UnknownWalk(token))
     }
 
     /// The walk's next `n` rows, newest first as the walk began, with their
@@ -294,7 +314,7 @@ impl Store {
             return Err(StoreError::UnknownWalk(token));
         };
         let token_i = i64::try_from(token).map_err(|_| StoreError::UnknownWalk(token))?;
-        let sql = if self.walks.portable.contains(&token) {
+        let sql = if self.walks.portable.contains_key(&token) {
             "SELECT w.pos,s.id,COALESCE(p.row_json,s.row_json) FROM temp.walk_set w JOIN shot s ON s.rid=w.rid
                 LEFT JOIN temp.portable_row p ON p.token=w.token AND p.rid=w.rid
                 WHERE w.token=?1 AND w.pos>?2 ORDER BY w.pos LIMIT ?3"
@@ -352,7 +372,7 @@ impl Store {
             return Err(StoreError::UnknownWalk(token));
         }
         let token_i = i64::try_from(token).map_err(|_| StoreError::UnknownWalk(token))?;
-        if self.walks.portable.contains(&token) {
+        if self.walks.portable.contains_key(&token) {
             let run = || -> rusqlite::Result<()> {
                 let tx = self.conn.unchecked_transaction()?;
                 tx.execute("DELETE FROM temp.walk_set WHERE token=?1", [token_i])?;
@@ -445,21 +465,18 @@ impl Store {
     }
 
     /// One restore batch: an upsert by id, the incoming rows winning (P3
-    /// spec P3). [`Store::upsert`] with every row's `pulled` forced off.
+    /// spec P3). [`Store::upsert`] with every row's `pulled` forced off, and
+    /// each row replacing the stored one whole, `bagDebit` included; no bag
+    /// changes.
     ///
     /// # Errors
     /// As [`Store::upsert`].
     pub fn restore_batch(&mut self, rows: &[RowIn]) -> Result<Written> {
-        // A backup row is never a pulled duplicate: skipping it would leave
-        // the wipe to remove the local row too (REVIEW-442 note 5).
-        let rows: Vec<RowIn> = rows
-            .iter()
-            .map(|r| RowIn {
-                pulled: false,
-                ..r.clone()
-            })
-            .collect();
-        self.upsert(&rows)
+        self.note_written(rows);
+        let (out, st) = self.write("upsert.commit", "upsert.committed", |tx, st, f| {
+            restore_in(tx, st, f, rows)
+        })?;
+        Ok(out.written(&st))
     }
 
     /// Up to `limit` rows, by `rid` after `after_rid`, that the store held

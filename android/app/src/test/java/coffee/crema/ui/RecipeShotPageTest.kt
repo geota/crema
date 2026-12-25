@@ -242,6 +242,26 @@ class RecipeShotPageTest {
         assertTrue(!there("recipe-shot-steps") && !there("recipe-curve"), "its page is back")
     }
 
+    /** X69: a profile picked on a remote is what Brew shows here, over an armed recipe. */
+    private fun remoteProfile(phone: Boolean) {
+        brew(phone) { shot -> listOf(hand("s_cup00000", "Warm the cup"), shot("s_shot0000", 36)) }
+        arm()
+        compose.onNodeWithTag("recipe-main").assertExists()
+        val other = ui.profiles.last { it.id != ui.activeProfileId }
+        VmHarness.onMain("the remote's pick") { VmHarness.proxyController(vm).handleRelayedControl("setActiveProfile", other.id, "remote-1", "Example phone") }
+        settle()
+        compose.waitForIdle()
+        compose.onNodeWithTag("recipe-main").assertDoesNotExist()
+        assertTrue(compose.onAllNodesWithText(other.name, substring = true).fetchSemanticsNodes().isNotEmpty(), "the profile's name")
+    }
+
+    @Test
+    fun `a remote's profile pick takes Brew off its recipe on the tablet`() = remoteProfile(phone = false)
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp-port")
+    fun `a remote's profile pick takes Brew off its recipe on the phone`() = remoteProfile(phone = true)
+
     @Test
     fun `a group-head shot with no run armed is on the espresso page on the tablet`() = groupHead(phone = false)
 

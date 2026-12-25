@@ -62,6 +62,9 @@ pub const POINTS: &[&str] = &[
     // Late rows (SPEC §11 steps 8 and 9).
     "late.commit",
     "late.committed",
+    // The bags (X70): a set, a debit with no row, and the reconcile.
+    "bags.commit",
+    "bags.committed",
     // The run table (recipes-unified §4.1).
     "run.row",
     "recipe_capture.checkpoint",
