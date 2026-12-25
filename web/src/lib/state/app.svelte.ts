@@ -4930,6 +4930,7 @@ export async function createLocalRecipeApp(runtime: AppRuntime | null = null): P
 	// writer is admitted yet, and recovery must precede any library write.
 	const library = getBeanLibraryStoreForRecovery();
 	const recipe = new RecipeCaptureCoordinator(core.recipeCore, boot.client, library);
+	recipe.onRefused = (line) => { toast.error(line); };
 	try {
 		// Recovered, then the idempotent load migration with no ordinary
 		// library writer (another tab's bag debit) between its read of the

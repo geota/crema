@@ -956,6 +956,43 @@ fn waiting_is_counted_once_and_named_in_one_line() {
     );
 }
 
+/// #1323: said once per recipe, and never that something is in History when
+/// it isn't.
+#[test]
+fn a_refused_change_is_said_once_and_says_what_is_in_history() {
+    let mut core = CremaCore::new();
+    let mut say = |run: &str, closed: bool, rows: &[Option<&str>], lost: bool| {
+        let parts: Vec<_> = rows
+            .iter()
+            .map(|r| json!({"rowJson": r, "debit": null}))
+            .collect();
+        let mut plain = json!({"parts": parts, "leftOut": []});
+        if lost {
+            plain["shotLost"] = true.into();
+        }
+        let commit = json!({"run_id": run, "rows": [], "closed_run_json": closed.then_some("{}")});
+        core.recipe_refused_line(&json!({"commit": commit, "plain": plain}).to_string())
+            .unwrap()
+    };
+    let shot = Some("{}");
+    let line = "The recipe\u{2019}s record couldn\u{2019}t be saved";
+    let kept = format!("{line}. What it made is in History");
+    let lost = format!("{line}, and not everything it made is in History");
+    // Only the run's progress, or an aborted pull's coffee: nothing is missing.
+    assert_eq!(say("run:a", false, &[], false), None);
+    assert_eq!(say("run:a", false, &[None], false), None);
+    assert_eq!(say("run:a", false, &[shot], false), Some(kept.clone()));
+    // Its later shots and its close are refused too: said already.
+    assert_eq!(say("run:a", false, &[shot], false), None);
+    assert_eq!(say("run:a", true, &[], false), None);
+    // One that isn't in History is news, once.
+    assert_eq!(say("run:a", false, &[], true), Some(lost.clone()));
+    assert_eq!(say("run:a", true, &[shot], true), None);
+    assert_eq!(say("run:b", true, &[], false).as_deref(), Some(line));
+    assert_eq!(say("run:c", true, &[shot], true), Some(lost));
+    assert!(core.recipe_refused_line("{}").is_err());
+}
+
 impl Model {
     fn act(&mut self, kind: &str) -> Value {
         let (run_id, step, _) = self.run_step().expect("a run");

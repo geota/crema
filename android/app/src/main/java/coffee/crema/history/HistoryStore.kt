@@ -1608,6 +1608,9 @@ class HistoryStore(
     /** A refused capture's reason, for the app's log. */
     internal var recipeRefused: (String) -> Unit = ::persistLine
 
+    /** A change set aside for good, for the person (#1323). Called inside the cut: it must not wait. */
+    internal var recipeSetAside: (kotlinx.serialization.json.JsonObject) -> Unit = {}
+
     internal suspend fun <T> withRecipeEntryCut(
         library: LibraryStore,
         block: (RecipeEntryCut) -> T,
@@ -1619,7 +1622,7 @@ class HistoryStore(
             library.withRecipeCut { cut ->
                 a.source.lock.withThreadLock {
                     block(RecipeEntryCut(a.db, cut, java.io.File(context.filesDir, RecipeEntryCut.REFUSED_NAME),
-                        receipts::add, ordinaryIds::add, recipeRefused))
+                        receipts::add, ordinaryIds::add, recipeRefused, recipeSetAside))
                 }
             }
         } finally {
