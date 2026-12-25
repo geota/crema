@@ -185,6 +185,25 @@ class RecipeCaptureVmTest {
         assertEquals(emptyList(), failures)
     }
 
+    /** #645: a shot's capture is asked for under the completion's id, and kept under its row's, once the row is written. */
+    @Test fun `a recipe's shot that waits to be saved keeps its capture under its row's id`() {
+        val vm = setup()
+        val controller = VmHarness.library(vm)
+        val captures = coffee.crema.capture.ShotCaptureStore(VmHarness.app())
+        SafeFile.beforeRename = { if (recording(it)) throw IOException("the entry can't be saved") }
+        finish(vm, 1_000uL, 12_000uL, ShotDisposition.Record)
+        VmHarness.onMain("the capture") { controller.saveShotCapture("shot:caller-id", "{}\n", toMs = 13_000L) }
+        VmHarness.idle()
+        assertEquals(emptySet(), captures.ids(), "no row yet")
+        SafeFile.beforeRename = {}
+        controller.retryRecipeCompletionForTest(102_000)
+        waitWork(controller)
+        val row = VmHarness.rows(vm).single().id
+        VmHarness.idleUntil("the capture") { captures.ids().isNotEmpty() }
+        assertEquals(setOf(row), captures.ids())
+        assertTrue("Example bag" in captures.read(row)!!, "with the shot's context line")
+    }
+
     /** The one change a waiting entry can feel: its bag is gone when it is written. */
     @Test fun `a shot whose bag was deleted while it waited is saved, and takes from none`() {
         val vm = setup(others = listOf(newBean("Bag b", null, null, null, 1).copy(id = "b", remaining = 100f, bagSize = 250f)))
