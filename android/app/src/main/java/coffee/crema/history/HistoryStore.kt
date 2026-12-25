@@ -1057,12 +1057,13 @@ class HistoryStore(
         if (bad.isNotEmpty()) persistLine("${bad.size} rows couldn't be read and stay in the store as they are")
         // A row with no summary that reads: unknown, so it's neither manual nor "no telemetry".
         val rows = all.map { r -> r.shot.toRow(r.summary ?: unknownSeriesSummary(r.shot)) }
-        seen.clear(); deleting.clear(); pendingHidden.clear(); dirtySummary.clear()
+        seen.clear(); pendingHidden.clear(); dirtySummary.clear()
         synchronized(recent) { recent.clear() }
         // [staged] stays: a shot made before the rows landed still has its heavy parts to write.
         // The new rows replace the old with no gap: readers run outside the lock, and a
         // row missing for a moment would read as gone, or as having no curve (#419 M1).
         replaceRows(rows.associateBy { it.id })
+        deleting.clear()
         adoptJournal(profiled)
         settleLatest()
         withProfile += profiled
@@ -1077,13 +1078,43 @@ class HistoryStore(
         return HistoryLoad(view, hidden.size, health)
     }
 
-    /** [next] in [stored], in place: each row put, then the ones it lacks dropped. Never an empty moment. */
-    private fun replaceRows(next: Map<String, ShotRow>) {
+    /**
+     * [next], the rows a load brought, in [stored], in place: each row put, then
+     * the ones it lacks dropped, never an empty moment. One memory held
+     * that the load doesn't bring, or brings as another version (a snapshot or
+     * the old copy after a loss), is the newer: it goes in again, as an edit
+     * that waits. Decided here, under the lock of the load, so no save can
+     * land in between. A row with an edit waiting keeps that edit. The summary
+     * isn't compared, and the write keeps the stored one.
+     */
+    private fun replaceRows(next: Map<String, ShotRow>) = synchronized(edits) {
+        val newer = stored.values.filter { m -> m.id !in deleting && !latest.containsKey(m.id) && next[m.id].let { it == null || it != m.copy(summary = it.summary) } }
+        for (id in stored.keys) if (id !in next) heldBefore += id
         stored.putAll(next)
         stored.keys.retainAll(next.keys)
+        for (m in newer) latest[m.id] = m
+        if (newer.isNotEmpty()) keptNewer = true
         bumpVersion()
     }
 
+    /** Whether a load left rows of memory's to write again ([replaceRows]), once. */
+    fun takeKeptNewer(): Boolean = keptNewer.also { keptNewer = false }
+    @Volatile private var keptNewer = false
+
+    /** Rows a history that this one replaced held: what they took from a bag, they took there. */
+    private val heldBefore: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /**
+     * What an edit of [row]'s bag or dose asks its bags for ([DebitNow]). A
+     * row that waits unwritten is new still, and so is one that gets its first
+     * bag before any history held it. If it landed unseen, the core finds its
+     * row and takes only the difference. [copy]: an old mirror copy, which
+     * takes nothing.
+     */
+    fun debitOfEdit(row: ShotRow, copy: Boolean): DebitNow {
+        val firstBag = !copy && !stored.containsKey(row.id) && row.id !in heldBefore && row.bean?.beanId == null && row.bagDebitG == null
+        return row.debitNow ?: DebitNow(if (firstBag) DebitNow.NEW else DebitNow.EDIT)
+    }
 
     // ── Stage 2: the flip and history.db (#310 A5, SQLite SPEC §11) ──────────
 
@@ -1497,7 +1528,7 @@ class HistoryStore(
      * `history.db` opens and its own weights replace that copy.
      */
     private fun mayBeOnHistoryDb(s: Stage2State): Boolean =
-        s is Stage2State.Done || s is Stage2State.Unreadable && stage2.generationsNamed().isNotEmpty()
+        s is Stage2State.Done || s is Stage2State.Unreadable && s.mayBeDone && stage2.generationsNamed().isNotEmpty()
 
     /** The library and [a] agree on the bags, once each time the file is opened, before anything takes. False: not now, and what takes waits. */
     private fun reconcileBags(a: HistoryAuthority): Boolean {
@@ -2472,18 +2503,6 @@ class HistoryStore(
     fun put(rows: List<ShotRow>) {
         if (rows.isEmpty()) return
         synchronized(edits) { accept(rows) }
-    }
-
-    /**
-     * Rows memory held before a load ([session]) that it brought back as
-     * another version: memory's goes in again, and those are returned. Not one
-     * with an edit still waiting: that one is newer than [session], and stays.
-     * The summary isn't compared, and the write keeps the stored one.
-     */
-    fun keepNewer(session: List<ShotRow>): List<ShotRow> = synchronized(edits) {
-        session.filter { m ->
-            !latest.containsKey(m.id) && m.id !in deleting && stored[m.id]?.let { it != m.copy(summary = it.summary) } == true
-        }.also(::accept)
     }
 
     /**
@@ -3865,7 +3884,7 @@ class HistoryStore(
         duringEraseForTest?.invoke()
         Stores.forget(dbFile)
         written.clear()
-        stored.clear(); withProfile.clear(); staged.clear(); journaledStage.clear(); legacyHeavy.clear(); seriesWritten.clear(); seen.clear();
+        stored.clear(); heldBefore.clear(); withProfile.clear(); staged.clear(); journaledStage.clear(); legacyHeavy.clear(); seriesWritten.clear(); seen.clear();
         deleted.clear(); writeGen.clear(); unreadNow.clear()
         onDisk.clear(); deleting.clear(); pendingHidden.clear(); dirtySummary.clear(); latest.clear()
         synchronized(recent) { recent.clear() }

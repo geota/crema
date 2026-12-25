@@ -5,3 +5,5 @@
   Android.
 - **An edit made just as the shot history opens again** is kept. Crema could put
   the shot back as it was before the edit (#860). Android.
+- **A bag given later to a shot that waits for the history** is charged for it,
+  as it would be otherwise (#860). Android.
