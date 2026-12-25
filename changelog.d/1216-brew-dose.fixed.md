@@ -1,1 +1,4 @@
-- **The dose scale weighs beans for bigger hand brews** (#1216). While a recipe that takes more than 24 g is picked, the scale takes up to 25% more or less than its dose, also over 30 g. That weight is only the hand brew's: the espresso dose stays as it was.
+- **The dose scale weighs beans for bigger hand brews** — while a recipe
+  that takes more than 24 g is picked, a weight over 30 g counts as its beans
+  when it is within 25% of the recipe's dose. Only the hand brew uses it: the
+  espresso dose stays as it was (#1216).
