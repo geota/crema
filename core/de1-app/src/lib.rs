@@ -51,6 +51,9 @@ mod idle_sleep;
 mod machine_control_tests;
 pub mod machine_requests;
 mod maintenance_run;
+mod one_use;
+#[cfg(test)]
+mod one_use_tests;
 #[cfg(test)]
 mod one_way_wake_tests;
 mod packet_sync;
@@ -4513,6 +4516,7 @@ impl CremaCore {
         self.update_maintenance(now, &mut out);
         // A request waiting out the profile-download guard goes out.
         self.drive_held_request(&mut out);
+        self.expire_prepared_water();
         // A power intent the fence now admits (a guard or an older command
         // waited out).
         self.admit_power(None, None, &mut out);

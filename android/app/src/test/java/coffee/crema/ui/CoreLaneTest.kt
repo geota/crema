@@ -38,7 +38,7 @@ class CoreLaneTest {
 
     private fun TestScope.lane(
         writeDe1: suspend (WriteTarget, Boolean) -> Boolean = { target, urgent -> de1 += target to urgent; true },
-        acceptPower: ((String) -> Boolean)? = null,
+        acceptRequest: ((String) -> Boolean)? = null,
     ) = CoreLane(
         scope = this,
         json = coreJson,
@@ -46,7 +46,7 @@ class CoreLaneTest {
         writeDe1 = { target, _, urgent, _, guard, _ -> if (guard?.invoke() == false) false else writeDe1(target, urgent) },
         writeScale = { scaleWrites += it.toList() },
         profileWriteFailed = { EMPTY },
-        acceptPower = acceptPower,
+        acceptRequest = acceptRequest,
         dispatcher = StandardTestDispatcher(testScheduler),
     )
 
@@ -543,9 +543,9 @@ class CoreLaneTest {
     fun `a power write is admitted by its token at transport entry`() = runTest {
         var accept = false
         val asked = mutableListOf<String>()
-        val lane = lane(acceptPower = { token -> asked += token; accept })
+        val lane = lane(acceptRequest = { token -> asked += token; accept })
         val output = CoreOutput(
-            listOf(Event.PowerAdmission(coffee.crema.core.EventPowerAdmissionInner("power-1-1"))),
+            listOf(Event.RequestAdmission(coffee.crema.core.EventRequestAdmissionInner("power-1-1"))),
             listOf(write(WriteTarget.De1ShotSettings, 0x01), write(WriteTarget.De1RequestedState, 0x00)),
         )
         lane.applyOutput(output)
@@ -569,9 +569,9 @@ class CoreLaneTest {
     /** Both the caller's guard and the core's token must hold. */
     @Test
     fun `a power write needs the caller's guard too`() = runTest {
-        val lane = lane(acceptPower = { true })
+        val lane = lane(acceptRequest = { true })
         val output = CoreOutput(
-            listOf(Event.PowerAdmission(coffee.crema.core.EventPowerAdmissionInner("power-1-1"))),
+            listOf(Event.RequestAdmission(coffee.crema.core.EventRequestAdmissionInner("power-1-1"))),
             listOf(write(WriteTarget.De1RequestedState, 0x00)),
         )
         lane.applyOutput(output, beforeDe1Write = { false })
@@ -579,12 +579,43 @@ class CoreLaneTest {
         assertEquals(emptyList(), de1)
     }
 
+    /** The water after a shot (#864): a write that fails after the core let
+     *  it out is neither sent nor asked about again. */
+    @Test
+    fun `a prepared water that fails is not sent again`() = runTest {
+        val asked = mutableListOf<String>()
+        var tried = 0
+        val lane = lane(writeDe1 = { _, _ -> tried++; error("unplugged") }, acceptRequest = { token -> asked += token; true })
+        lane.applyOutput(preparedWater)
+        advanceUntilIdle()
+        assertEquals(1, tried)
+        assertEquals(listOf("water-1"), asked)
+    }
+
+    /** A Stop that comes while the water is queued: it is dropped, and the
+     *  core is not asked, so nothing counts as sent. */
+    @Test
+    fun `a Stop drops a queued water without asking the core`() = runTest {
+        val asked = mutableListOf<String>()
+        val lane = lane(acceptRequest = { token -> asked += token; true })
+        lane.applyOutput(preparedWater)
+        lane.applyOutput(CoreOutput(emptyList(), listOf(Command.Stop)))
+        advanceUntilIdle()
+        assertEquals(listOf(WriteTarget.De1RequestedState to true), de1, "only the Stop")
+        assertEquals(emptyList(), asked)
+    }
+
+    private val preparedWater = CoreOutput(
+        listOf(Event.RequestAdmission(coffee.crema.core.EventRequestAdmissionInner("water-1"))),
+        listOf(write(WriteTarget.De1RequestedState, 0x06)),
+    )
+
     /** #827: an MQTT wake or sleep learns once whether its write went out. */
     @Test
     fun `a power write's asker is told once whether it went out`() = runTest {
-        val lane = lane(acceptPower = { true })
+        val lane = lane(acceptRequest = { true })
         val output = CoreOutput(
-            listOf(Event.PowerAdmission(coffee.crema.core.EventPowerAdmissionInner("power-1-1"))),
+            listOf(Event.RequestAdmission(coffee.crema.core.EventRequestAdmissionInner("power-1-1"))),
             listOf(write(WriteTarget.De1RequestedState, 0x00)),
         )
         val told = mutableListOf<Boolean>()

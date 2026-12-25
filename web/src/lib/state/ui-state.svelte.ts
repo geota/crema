@@ -2058,7 +2058,7 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 		// Android's alarm (B1-4): the web keeps the cap in the running core.
 		// `applyCoreOutput` reads the admission's token (#1301).
 		case 'UnattendedWake':
-		case 'PowerAdmission':
+		case 'RequestAdmission':
 			return snapshot;
 		case 'IdleSleepRequested':
 			return { ...snapshot, eventLog: appendLog(snapshot.eventLog, 'Idle — putting the DE1 to sleep') };

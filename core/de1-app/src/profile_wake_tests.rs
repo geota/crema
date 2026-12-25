@@ -296,14 +296,14 @@ fn a_pick_during_sleep_still_uploads_and_the_wake_waits_for_it() {
 #[test]
 fn a_wake_admitted_at_transport_entry_holds_the_profile_too() {
     let mut core = holding_asleep();
-    core.set_power_transport_admission(true);
+    core.set_transport_admission(true);
     let asked = core.request_wake();
     let token = asked
         .out
         .events
         .iter()
         .find_map(|e| match e {
-            Event::PowerAdmission { token } => Some(token.clone()),
+            Event::RequestAdmission { token } => Some(token.clone()),
             _ => None,
         })
         .expect("prepared");

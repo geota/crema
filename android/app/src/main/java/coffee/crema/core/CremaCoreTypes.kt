@@ -2996,9 +2996,9 @@ data class EventUnattendedWakeInner (
 	val cap_min: UInt
 )
 
-/// Generated type representing the anonymous struct variant `PowerAdmission` of the `Event` Rust enum
+/// Generated type representing the anonymous struct variant `RequestAdmission` of the `Event` Rust enum
 @Serializable
-data class EventPowerAdmissionInner (
+data class EventRequestAdmissionInner (
 	/// The preparation's token.
 	val token: String
 )
@@ -4010,14 +4010,16 @@ sealed class Event {
 	@Serializable
 	@SerialName("UnattendedWake")
 	data class UnattendedWake(val content: EventUnattendedWakeInner): Event()
-	/// This output's requested-state write is a wake or sleep prepared for
-	/// admission at transport entry: it goes out only if
-	/// [`CremaCore::accept_power`](crate::CremaCore::accept_power)`(token)`
-	/// accepts it there, just before the write (only for a shell that turned
-	/// on [`CremaCore::set_power_transport_admission`](crate::CremaCore::set_power_transport_admission)).
+	/// This output's requested-state write is one the core prepared for
+	/// admission at transport entry (a wake, a sleep, the water after a
+	/// shot): it goes out only if
+	/// [`CremaCore::accept_request`](crate::CremaCore::accept_request)`(token)`
+	/// accepts it there, just before the write, and is never sent twice (only
+	/// for a shell that turned on
+	/// [`CremaCore::set_transport_admission`](crate::CremaCore::set_transport_admission)).
 	@Serializable
-	@SerialName("PowerAdmission")
-	data class PowerAdmission(val content: EventPowerAdmissionInner): Event()
+	@SerialName("RequestAdmission")
+	data class RequestAdmission(val content: EventRequestAdmissionInner): Event()
 	/// A Wake someone tapped ([`CremaCore::request_wake`](crate::CremaCore::request_wake))
 	/// ran out with the DE1 still not awake. Show `message`; a hub tells its
 	/// remotes too, one of which may have asked.

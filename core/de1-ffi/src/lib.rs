@@ -7198,17 +7198,18 @@ impl CremaBridge {
         self.core().set_remembered_de1(&id)
     }
 
-    /// Admit every power write at transport entry. See
-    /// `CremaCore::set_power_transport_admission`.
-    pub fn set_power_transport_admission(&self, on: bool) {
-        self.core().set_power_transport_admission(on);
+    /// Admit every prepared request at transport entry. See
+    /// `CremaCore::set_transport_admission`.
+    pub fn set_transport_admission(&self, on: bool) {
+        self.core().set_transport_admission(on);
     }
 
-    /// The final admission of a power write at transport entry. See
-    /// `latest_state`: the state byte the link last reported, which can be
-    /// ahead of the core's. `CremaCore::accept_power_at`.
-    pub fn accept_power(&self, token: String, now_ms: u64, latest_state: Option<u8>) -> bool {
-        self.core().accept_power_at(
+    /// The final admission of a prepared request (a wake, a sleep, the water
+    /// after a shot) at transport entry. `latest_state`: the state byte the
+    /// link last reported, which can be ahead of the core's. See
+    /// `CremaCore::accept_request`.
+    pub fn accept_request(&self, token: String, now_ms: u64, latest_state: Option<u8>) -> bool {
+        self.core().accept_request(
             &token,
             std::time::Duration::from_millis(now_ms),
             latest_state,

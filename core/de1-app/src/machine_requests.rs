@@ -74,6 +74,7 @@ use de1_protocol::{MachineState, StateInfo, requested_state};
 use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
 
+use crate::one_use::{Prepared, PreparedFor};
 use crate::{Command, CoreOutput, CremaCore, Event, WriteTarget};
 
 /// How long after a profile upload completes the DE1 still aborts a state
@@ -128,10 +129,8 @@ pub(crate) struct RequestGuard {
     wake_sent: Option<Duration>,
     /// A steam rinse this core asked for, so a `Steam` report is read as it.
     steam_rinse: Option<SteamRinseIntent>,
-    /// A one-way quiet state command prepared for the shell's queued write,
-    /// for power intent `.2`: it has no write accounting until the matching
-    /// dispatch is accepted, and dies with its intent.
-    prepared: Option<(MachineState, String, u32)>,
+    /// The one request prepared for the shell's queued write ([`crate::one_use`]).
+    prepared: Option<Prepared>,
 }
 
 /// How long a requested steam rinse may take to start: past this, a `Steam`
@@ -234,6 +233,10 @@ pub(crate) enum Initiator {
     /// The core on its own: a stop, a skip, the purge, idle sleep or a
     /// maintenance release.
     Core,
+    /// The water after a shot (#864, [`crate::one_use`]): HotWater only, to a
+    /// machine reported Idle with no session open. It is never held or sent
+    /// by way of Idle, and never brings a settings packet along.
+    Follow,
 }
 
 /// A request waiting out the guard.
@@ -484,21 +487,56 @@ impl CremaCore {
             state,
             MachineState::Sleep | MachineState::Idle | MachineState::SchedIdle
         ) || !self.quiet_dispatch_ready()
-            || !self.request_state_inner(state, Initiator::Core, out, false)
+            || !self.write_prepared(state, Initiator::Core, out)
         {
             return false;
         }
-        self.request_guard.prepared = Some((state, token, intent));
+        self.set_prepared(Prepared {
+            state,
+            token,
+            whom: PreparedFor::Power(intent),
+        });
         true
     }
 
-    /// The state prepared under `token`, if that is the preparation.
+    /// Push a prepared request's write, with no accounting yet.
+    pub(crate) fn write_prepared(
+        &mut self,
+        state: MachineState,
+        initiator: Initiator,
+        out: &mut CoreOutput,
+    ) -> bool {
+        self.request_state_inner(state, initiator, out, false)
+    }
+
+    pub(crate) fn set_prepared(&mut self, prepared: Prepared) {
+        self.request_guard.prepared = Some(prepared);
+    }
+
+    /// Whom the request under `token` was prepared for, if it still stands.
+    pub(crate) fn prepared_for(&self, token: &str) -> Option<PreparedFor> {
+        self.request_guard
+            .prepared
+            .as_ref()
+            .filter(|p| p.token == token)
+            .map(|p| p.whom)
+    }
+
+    /// The deadline of a prepared water, if that is what stands.
+    pub(crate) fn prepared_water_until(&self) -> Option<Duration> {
+        match self.request_guard.prepared.as_ref()?.whom {
+            PreparedFor::Water { until } => Some(until),
+            PreparedFor::Power(_) => None,
+        }
+    }
+
+    /// The wake or sleep prepared under `token`, if that is the preparation.
     pub(crate) fn prepared_target(&self, token: &str) -> Option<MachineState> {
         self.request_guard
             .prepared
             .as_ref()
-            .filter(|(_, key, _)| key == token)
-            .map(|(target, _, _)| *target)
+            .filter(|p| p.token == token && matches!(p.whom, PreparedFor::Power(_)))
+            .map(|p| p.state)
     }
 
     /// Consume only the matching preparation. The caller reruns its fence
@@ -508,7 +546,7 @@ impl CremaCore {
             .request_guard
             .prepared
             .as_ref()
-            .is_some_and(|(target, key, _)| *target == state && key == token)
+            .is_some_and(|p| p.state == state && p.token == token)
         {
             return false;
         }
@@ -523,7 +561,7 @@ impl CremaCore {
             .request_guard
             .prepared
             .as_ref()
-            .is_some_and(|(_, _, of)| *of == intent)
+            .is_some_and(|p| p.whom == PreparedFor::Power(intent))
         {
             self.invalidate_prepared_state();
         }
@@ -569,6 +607,13 @@ impl CremaCore {
         }
         let current = self.last_state.map(|info| info.state);
         let session_open = self.session.is_some();
+        if initiator == Initiator::Follow
+            && (state != MachineState::HotWater
+                || current != Some(MachineState::Idle)
+                || session_open)
+        {
+            return false;
+        }
         // The user's Stop goes on the urgent lane, ahead of a profile upload
         // or anything else queued, with a session open or not: the run may
         // have ended under the finger, and a Stop is never delayed (X60).
@@ -617,7 +662,7 @@ impl CremaCore {
         // "change the profile, then tap Hot water" pours the new target. It
         // arms nothing: the stop is armed from the state notification, for
         // every initiator.
-        if state == MachineState::HotWater {
+        if state == MachineState::HotWater && initiator != Initiator::Follow {
             self.drive_shot_settings_for_pour(out);
         }
         push_requested_state(state, out);
@@ -638,7 +683,7 @@ impl CremaCore {
         match initiator {
             Initiator::User => true,
             Initiator::Start => self.start_may_bounce(running),
-            Initiator::Core => false,
+            Initiator::Core | Initiator::Follow => false,
         }
     }
 
