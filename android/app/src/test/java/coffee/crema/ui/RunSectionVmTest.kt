@@ -468,7 +468,9 @@ class RunSectionVmTest {
                 }
             }
         }
-        compose.waitUntil(10_000) { VmHarness.idle(); compose.onAllNodesWithTag("run-row-parts", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        // Each row's run is read on its own: wait for both rows' words, not for the first line that shows (#1384).
+        val read = listOf(hasText("+ milk 152 g · 33 s"), hasText("Tea · Sam") and hasText("3 min 40 s"))
+        compose.waitUntil(10_000) { VmHarness.idle(); read.all { compose.onAllNodes(it).fetchSemanticsNodes().isNotEmpty() } }
         compose.onAllNodes(hasText("+ milk 152 g · 33 s")).assertAny(hasText("Example profile", substring = true))
         compose.onAllNodes(hasText("Tea · Sam") and hasText("A recipe run · no shot")).assertCountEquals(1)
         compose.onAllNodes(hasText("Tea · Sam") and hasText("3 min 40 s")).assertCountEquals(1)

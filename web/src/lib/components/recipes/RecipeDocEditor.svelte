@@ -12,6 +12,7 @@
 	import ArrowUpIcon from 'phosphor-svelte/lib/ArrowUpIcon';
 	import CaretLeftIcon from 'phosphor-svelte/lib/CaretLeftIcon';
 	import CaretRightIcon from 'phosphor-svelte/lib/CaretRightIcon';
+	import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimpleIcon';
 	import PlusIcon from 'phosphor-svelte/lib/PlusIcon';
 	import TrashIcon from 'phosphor-svelte/lib/TrashIcon';
 	import type { RecipeEditOp, StepField, StepKindInfo, SteamStepTime, StepView } from '#lib/core/crema-core.js';
@@ -47,6 +48,9 @@
 	import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
 	import { recipeEditorBounds } from '#lib/core/bounds.js';
 	import BagGrindSettings from '#lib/components/beans/BagGrindSettings.svelte';
+	import { recipeIcon, recipeIconLabel } from '#lib/brew/recipe-icon.js';
+	import RecipeIcon from './RecipeIcon.svelte';
+	import RecipeIconSheet from './RecipeIconSheet.svelte';
 	import RecipeShareSheet from './RecipeShareSheet.svelte';
 	import RecipeStepSheet from './RecipeStepSheet.svelte';
 	import { stepIcon } from './step-glyph.js';
@@ -246,6 +250,12 @@
 		onClose();
 	}
 
+	/** The icon picker is open. */
+	let pickingIcon = $state(false);
+	const method = $derived(view.brew?.method ?? null);
+	/** The Icon row's words: the pick's, or Automatic. A name from a newer Crema draws the plain cup and has none. */
+	const iconText = $derived(view.icon ? (recipeIconLabel(recipeIcon(view.icon, null).name) ?? 'Not in this version') : 'Automatic');
+
 	/** The share sheet is open, on the recipe as it is stored. */
 	let sharing = $state(false);
 
@@ -271,7 +281,7 @@
 
 	function onKey(e: KeyboardEvent): void {
 		// A sheet on top takes its own Escape first.
-		if (e.key !== 'Escape' || e.defaultPrevented || openStep || sharing) return;
+		if (e.key !== 'Escape' || e.defaultPrevented || openStep || sharing || pickingIcon) return;
 		e.preventDefault();
 		if (adding) adding = false;
 		else void requestClose();
@@ -301,10 +311,12 @@
 
 	<div class="rde-body">
 		<section class="rde-hero">
-			<span class="rde-hero-tile">
-				{#if view.steps[0]}
-					{@const Icon = stepIcon(view.brew ? StepKindName.Pour : view.steps[0].kind)}
-					<Icon aria-hidden="true" />
+			<span class="rde-hero-icon">
+				<RecipeIcon icon={view.icon} {method} size={72} />
+				{#if !view.readOnly}
+					<button class="rde-hero-edit" onclick={() => (pickingIcon = true)} aria-label="Change the icon" data-testid="recipe-icon-edit">
+						<PencilSimpleIcon aria-hidden="true" />
+					</button>
 				{/if}
 			</span>
 			<div class="rde-hero-main">
@@ -497,6 +509,15 @@
 						<input class="rde-in" value={view.name} placeholder={suggested} onchange={(e) => apply({ type: 'setName', content: { name: nameText(e) } })} data-testid="recipe-name" />
 					{/snippet}
 				</StRow>
+				<StRow title="Icon" sub="Shown in the picker, on the strip and in History">
+					{#snippet control()}
+						<button class="rde-icon-row" onclick={() => (pickingIcon = true)} data-testid="recipe-icon">
+							<RecipeIcon icon={view.icon} {method} size={28} />
+							{iconText}
+							<CaretRightIcon aria-hidden="true" />
+						</button>
+					{/snippet}
+				</StRow>
 				<StRow title="For" sub="Who usually drinks it">
 					{#snippet control()}
 						<input class="rde-in" value={view.details.drinker ?? ''} placeholder="Anyone" onchange={(e) => apply({ type: 'setDetails', content: { drinker: nameText(e) || undefined, notes: view.details.notes } })} />
@@ -562,6 +583,16 @@
 		onField={field(openView.id)}
 		onLabel={(label) => openView && apply({ type: 'setStepLabel', content: { id: openView.id, label } })}
 		onClose={() => (openStep = null)}
+	/>
+{/if}
+
+{#if pickingIcon}
+	<RecipeIconSheet
+		name={title}
+		icon={view.icon ?? null}
+		{method}
+		onPick={(glyph) => apply({ type: 'setIcon', content: { glyph: glyph ?? undefined } })}
+		onClose={() => (pickingIcon = false)}
 	/>
 {/if}
 
@@ -661,15 +692,37 @@
 		background: rgba(var(--tint-rgb), 0.04);
 		border: 1px solid rgba(var(--tint-rgb), 0.08);
 	}
-	.rde-hero-tile {
+	.rde-hero-icon {
+		position: relative;
 		flex: none;
+		align-self: flex-start;
+	}
+	.rde-hero-edit {
+		position: absolute;
+		right: -8px;
+		bottom: -8px;
 		display: grid;
 		place-items: center;
-		width: 72px;
-		height: 72px;
-		border-radius: var(--radius-md, 14px);
-		background: rgba(var(--tint-rgb), 0.08);
-		font-size: 34px;
+		width: 32px;
+		height: 32px;
+		padding: 0;
+		border-radius: 50%;
+		border: 1px solid rgba(var(--tint-rgb), 0.12);
+		background: var(--bg-surface-2);
+		color: var(--fg-1);
+		cursor: pointer;
+	}
+	.rde-icon-row {
+		display: inline-flex;
+		align-items: center;
+		gap: 10px;
+		min-height: 40px;
+		background: transparent;
+		border: 0;
+		color: var(--fg-1);
+		font: inherit;
+		font-size: 14px;
+		cursor: pointer;
 	}
 	.rde-hero-main {
 		min-width: 0;
