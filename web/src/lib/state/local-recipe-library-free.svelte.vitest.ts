@@ -33,6 +33,7 @@ import { getRecipeStore } from '#lib/brew/recipes.svelte.js';
 import { RecipeRun } from '#lib/brew/recipe-run.svelte.js';
 import { recipeBootPick } from '#lib/brew/recipe-picks.js';
 import { activateBean, blankBean, getBeanStore } from '#lib/bean/index.js';
+import { getToasts } from '#lib/components/shared/toast.svelte.js';
 import { getSettingsStore } from '#lib/settings/index.js';
 import type { OnceName } from '#lib/history-db/protocol.js';
 
@@ -71,11 +72,11 @@ test('the library changes as usual while a recipe shot is written, or can\'t be'
 		await drive(core.onNotification('De1State', new Uint8Array([state, sub]), performance.now()));
 		await settle();
 	};
-	/** A shot of 12 s from the bag `bean:shot`, ground at `grind`. */
-	const pull = async (grind: string) => {
+	/** A shot from the bag `bean:shot`, ground at `grind`: 12 s, or an aborted 2 s. */
+	const pull = async (grind: string, samples = 48) => {
 		core.setShotSelections({ bean: { beanId: 'bean:shot', name: 'Shot bag' }, grinderId: grinder.id, grinderName: grinder.name, grind });
 		await machine(4, 5);
-		for (let i = 0; i < 48; i++) {
+		for (let i = 0; i < samples; i++) {
 			await vi.advanceTimersByTimeAsync(250);
 			await drive(core.onNotification('De1ShotSample', SAMPLE, performance.now()));
 		}
@@ -186,13 +187,22 @@ test('the library changes as usual while a recipe shot is written, or can\'t be'
 		expect(shots()).toHaveLength(count + 3);
 		expect(grindOf('bean:shot')).toBe('16');
 
+		// An aborted pull, a grind saved since, then its Undo: the shot is kept, and that grind.
+		await pull('18', 8);
+		library.saveBagGrind('bean:shot', library.getGrinder(grinder.id), '19');
+		getToasts().find((t) => t.message.includes('Aborted shot discarded'))!.action!.run();
+		await settle();
+		await saved(app);
+		expect(shots()).toHaveLength(count + 4);
+		expect(grindOf('bean:shot')).toBe('19');
+
 		// Its own bag deleted while it waits: the shot is saved, and takes from none.
 		await start();
 		room = fillDisk();
 		await pull('17');
 		library.deleteBean('bean:shot');
 		await room();
-		expect(shots()).toHaveLength(count + 4);
+		expect(shots()).toHaveLength(count + 5);
 		expect(shots()[0].bean?.beanId).toBe('bean:shot');
 		expect(shots()[0].bagDebit ?? 0).toBe(0);
 		expect(library.getBean('bean:shot')).toBeNull();
