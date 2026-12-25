@@ -1562,7 +1562,6 @@ mod tests {
         );
     }
 
-    const TARE: u8 = de1_scale::skale::CMD_TARE;
     const T_RESET: u8 = de1_scale::skale::CMD_TIMER_RESET;
     const T_START: u8 = de1_scale::skale::CMD_TIMER_START;
     const T_STOP: u8 = de1_scale::skale::CMD_TIMER_STOP;
@@ -1695,48 +1694,143 @@ mod tests {
         }
     }
 
-    /// Everything a shot sends the scale, in order and with its time, and with
-    /// presses during it. The button never changes the shot's own commands.
+    /// A Decent Scale frame: `body` and its XOR.
+    fn decent(body: &[u8]) -> Vec<u8> {
+        let mut frame = body.to_vec();
+        frame.push(body.iter().fold(0, |x, b| x ^ b));
+        frame
+    }
+
+    /// A press of the Decent Scale's [] as it arrives, with the weights.
+    fn decent_press(core: &mut CremaCore, at_ms: u64) -> CoreOutput {
+        let frame = decent(&[0x03, 0xAA, 0x02, 0x01, 0x00, 0x00]);
+        core.on_notification(Source::ScaleWeight, &frame, at_ms)
+    }
+
+    /// `timer_core()` with a Decent Scale.
+    fn decent_core() -> CremaCore {
+        let mut core = timer_core();
+        core.connect_scale("Decent Scale", &[]);
+        let mut entries = core.scale_buttons.map.clone();
+        entries[0].model = "Decent Scale".to_owned();
+        core.set_scale_buttons(entries);
+        core
+    }
+
+    /// 0.0 g from a Decent Scale of unknown firmware, which gets each command
+    /// twice, or, `proven`, in v1.2's timestamped frame, which gets it once.
+    fn decent_zero(proven: bool) -> Vec<u8> {
+        if proven {
+            decent(&[0x03, 0xCE, 0, 0, 1, 2, 3, 0, 0])
+        } else {
+            decent(&[0x03, 0xCE, 0, 0, 0, 0])
+        }
+    }
+
+    /// Everything a whole shot sends the scale, each write with its time:
+    /// `press` during it, if any, but without what the presses send.
+    fn shot_writes(
+        core: &mut CremaCore,
+        zero_g: &[u8],
+        press: Option<fn(&mut CremaCore, u64) -> CoreOutput>,
+    ) -> Vec<(u64, Vec<u8>)> {
+        let mut sent = Vec::new();
+        let mut say = |at: u64, out: &CoreOutput| {
+            sent.extend(scale_writes(out).into_iter().map(|w| (at, w)));
+        };
+        for at in (2_000..45_000).step_by(100) {
+            let state = match at {
+                3_000 => Some(HEATING),
+                8_000 => Some([4, 4]),
+                15_000 => Some(ESPRESSO),
+                40_000 => Some(IDLE),
+                _ => None,
+            };
+            if let Some(packet) = state {
+                say(at, &report(core, packet, at));
+            }
+            let weight = core.on_notification(Source::ScaleWeight, zero_g, at + 10);
+            say(at + 10, &weight);
+            if let Some(press) = press
+                && at % 5_000 == 1_000
+            {
+                let out = press(core, at + 20);
+                assert!(!scale_writes(&out).is_empty(), "a press at {at} acts");
+            }
+        }
+        sent
+    }
+
+    /// The button never changes the shot's own commands: the same list, with
+    /// and without presses, as before the button followed the shot (#700).
     #[test]
     fn a_press_changes_none_of_the_shots_scale_commands() {
-        /// `(at_ms, byte)` of the shot's own writes; the presses' are left out.
-        fn shot(auto_tare: bool, presses: bool) -> Vec<(u64, u8)> {
-            let mut core = timer_core();
-            core.set_auto_tare(auto_tare);
-            let mut sent = Vec::new();
-            let mut say = |at: u64, out: &CoreOutput| {
-                sent.extend(scale_writes(out).concat().into_iter().map(|b| (at, b)));
-            };
-            for at in (2_000..45_000).step_by(100) {
-                let state = match at {
-                    3_000 => Some(HEATING),
-                    8_000 => Some([4, 4]),
-                    15_000 => Some(ESPRESSO),
-                    40_000 => Some(IDLE),
-                    _ => None,
-                };
-                if let Some(packet) = state {
-                    say(at, &report(&mut core, packet, at));
+        for press in [
+            None,
+            Some((|core, at| press(core, 2, at)) as fn(&mut _, _) -> _),
+        ] {
+            for auto_tare in [true, false] {
+                let mut core = timer_core();
+                core.set_auto_tare(auto_tare);
+                let sent = shot_writes(&mut core, &[1, 0, 0, 0, 0], press);
+                let mut expected = vec![
+                    (3_000, vec![0xD0]),
+                    (3_310, vec![0x10]),
+                    (8_000, vec![0xDD]),
+                    // The LCD back on, then the timer's stop.
+                    (40_000, vec![0xED]),
+                    (40_000, vec![0xEC]),
+                    (40_000, vec![0x03]),
+                    (40_000, vec![0xD1]),
+                ];
+                if !auto_tare {
+                    expected.remove(1);
                 }
-                // 0.0 g, in the Skale's five-byte frame.
-                let weight = core.on_notification(Source::ScaleWeight, &[1, 0, 0, 0, 0], at + 10);
-                say(at + 10, &weight);
-                if presses && at % 5_000 == 1_000 {
-                    assert!(!press(&mut core, 2, at + 20).commands.is_empty());
+                assert_eq!(sent, expected, "auto-tare {auto_tare}");
+            }
+        }
+    }
+
+    /// The same on a Decent Scale, whether it gets each command twice or once.
+    #[test]
+    fn a_press_changes_none_of_the_shots_decent_scale_commands() {
+        for press in [None, Some(decent_press as fn(&mut _, _) -> _)] {
+            for (proven, copies) in [(false, 2), (true, 1)] {
+                for auto_tare in [true, false] {
+                    let mut core = decent_core();
+                    core.set_auto_tare(auto_tare);
+                    let sent = shot_writes(&mut core, &decent_zero(proven), press);
+                    let mut expected = Vec::new();
+                    let mut sends = |at: u64, frame: [u8; 7], times: usize| {
+                        expected.extend(vec![(at, frame.to_vec()); times]);
+                    };
+                    sends(3_000, [0x03, 0x0B, 0x02, 0, 0, 0, 0x0A], copies);
+                    if auto_tare {
+                        sends(3_310, [0x03, 0x0F, 0xFD, 0, 0, 0, 0xF1], copies);
+                    }
+                    sends(8_000, [0x03, 0x0B, 0x03, 0, 0, 0, 0x0B], copies);
+                    // The LCD back on, always once, then the timer's stop.
+                    sends(40_000, [0x03, 0x0A, 0x01, 0x01, 0, 0x01, 0x08], 1);
+                    sends(40_000, [0x03, 0x0B, 0, 0, 0, 0, 0x08], copies);
+                    assert_eq!(sent, expected, "{copies} {auto_tare}");
                 }
             }
-            sent
         }
-        for presses in [false, true] {
-            // The same list as before the button followed the shot (#700). The
-            // three bytes at the end turn the scale's LCD back on.
-            let end = [(40_000, 0xED), (40_000, 0xEC), (40_000, 0x03)];
-            let mut expected = vec![(3_000, T_RESET), (3_310, TARE), (8_000, T_START)];
-            expected.extend(end);
-            expected.push((40_000, T_STOP));
-            assert_eq!(shot(true, presses), expected, "auto-tare on");
-            expected.remove(1);
-            assert_eq!(shot(false, presses), expected, "auto-tare off");
+    }
+
+    /// The Decent Scale's button follows the shot too, with its own frames.
+    #[test]
+    fn the_decent_timer_button_follows_the_shot() {
+        for (proven, copies) in [(false, 2), (true, 1)] {
+            let mut core = decent_core();
+            let _ = core.on_notification(Source::ScaleWeight, &decent_zero(proven), 2_000);
+            let stop = vec![vec![0x03, 0x0B, 0x00, 0x00, 0x00, 0x00, 0x08]; copies];
+            let mut start = vec![vec![0x03, 0x0B, 0x02, 0x00, 0x00, 0x00, 0x0A]; copies];
+            start.extend(vec![vec![0x03, 0x0B, 0x03, 0x00, 0x00, 0x00, 0x0B]; copies]);
+            let _ = report(&mut core, ESPRESSO, 3_000);
+            assert_eq!(scale_writes(&decent_press(&mut core, 5_000)), stop);
+            let _ = report(&mut core, IDLE, 30_000);
+            assert_eq!(scale_writes(&decent_press(&mut core, 31_000)), start);
         }
     }
 
