@@ -9,9 +9,9 @@
  * never by a save's diff, and only:
  * - at a boot at least {@link DELETE_AFTER_MS} after `finishingAt`, as
  *   `setItem` returns before Chromium commits, and a crash could bring back
- *   rows whose curves were already gone; a frozen tab's reload is a boot too;
+ *   rows whose curves were already gone;
  * - when the rows loaded as `ok`, as a corrupt load reads as "not listed";
- * - when no restore is running in any tab;
+ * - when no restore is running;
  * - when the rows no longer list the id.
  */
 import { readStored, storeHealth, writeJsonChecked } from '#lib/utils/storage.js';

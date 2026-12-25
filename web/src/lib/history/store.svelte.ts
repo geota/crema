@@ -2297,8 +2297,9 @@ export class HistoryStore {
 	/**
 	 * A brew logged by hand has no copy but memory's until its write lands: its
 	 * row goes in the journal at once, and again with each edit until then, so a
-	 * reload right after Save keeps it (#1331). A machine shot has its frozen copy,
-	 * curve and all, which must not go for a row without one.
+	 * reload right after Save keeps it (#1331). A machine shot isn't journaled:
+	 * a row there has no curve, and the recipe app's inbox keeps the whole shot
+	 * (but not one an Undo keeps, nor any after a core reset).
 	 */
 	private journalLogged(): void {
 		if (!this.stage2 || this.mode !== 'idb') return;

@@ -10,7 +10,6 @@ import {
 } from '#lib/history-db/recipe-capture.js';
 import type { Applied, BagDebit, BagMoves, BagOf, ChangeSet, HistoryBags, OnceName, SetBags, Write } from '#lib/history-db/protocol.js';
 import { FakeLocks } from '#lib/history-db/test-kit.js';
-import { installRestoreListener, resetTabSafetyForTest } from '#lib/restore/tab-safety.js';
 import { setBags } from './history-bags.js';
 import { RecipeCaptureCoordinator, type KeptCapture, type RecipeCompletionContent } from './recipe-capture.js';
 
@@ -215,7 +214,7 @@ async function pull(f: Fixture, frame: number, ms = 12_000): Promise<number> {
 }
 /** The app's side of a completion, then a wake. */
 function complete(f: Fixture, capture: number, kept: KeptCapture[] = [], content: RecipeCompletionContent = { duration: 12_000, disposition: 'Record' }, fallbackDoseG = 18): void {
-	f.coordinator.completed({ ctx: { completedAt: Date.now() } as never, capture, content, fallbackDoseG }, (k) => { kept.push(k); }, () => {});
+	f.coordinator.completed({ ctx: { completedAt: Date.now() } as never, capture, content, fallbackDoseG }, (k) => { kept.push(k); });
 	f.coordinator.wake();
 }
 const shot = async (f: Fixture, frame: number, kept?: KeptCapture[]) => { complete(f, await pull(f, frame), kept); await settle(); };
@@ -809,26 +808,6 @@ test('a change from an erased history is discarded, and brings no shot back', as
 		expect(left(f)).toBe(60);
 		expect(await f.inbox.entries()).toEqual([]);
 	} finally { await f.close(); }
-});
-
-test('a shot that ends while a restore has frozen this tab is kept as a plain one, not in the inbox', async () => {
-	const f = await fixture();
-	try {
-		await onShotStep(f);
-		const capture = await pull(f, 3);
-		const channel = { onmessage: null, close: () => {} } as unknown as BroadcastChannel;
-		installRestoreListener({ busy: () => true, onFrozen: () => {}, freeze: () => {}, reload: () => {}, channel: () => channel });
-		(channel.onmessage as unknown as (e: { data: unknown }) => void)({ data: { type: 'started' } });
-		const frozen: Record<string, unknown>[] = [];
-		f.coordinator.completed({ ctx: { completedAt: Date.now() } as never, capture, content: { duration: 12_000 }, fallbackDoseG: 18 }, () => {}, (row) => { frozen.push(row); });
-		f.coordinator.wake();
-		await settle();
-		expect(frozen).toHaveLength(1);
-		expect(frameOf(frozen[0])).toBe(3);
-		expect(frozen[0].run).toBeUndefined();
-		expect(await inboxShots(f)).toEqual([]);
-		expect(f.core.recipe_pending_capture()).toBeUndefined();
-	} finally { resetTabSafetyForTest(); await f.close(); }
 });
 
 test('refused entries are kept up to a limit, the session\'s own going first (#1187)', async () => {

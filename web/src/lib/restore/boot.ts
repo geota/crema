@@ -11,7 +11,7 @@ import { toast } from '#lib/components/shared/toast.svelte.js';
 import { RESTORE_LOCK, type LockManagerLike } from './tab-safety';
 import { checkMarkerAtBoot, finishMarker, type MarkerBoot } from './marker';
 
-/** Whether `crema-restore` is held in some tab. */
+/** Whether a restore runs: `crema-restore` is held. */
 async function restoreLockHeld(): Promise<boolean> {
 	const locks =
 		typeof navigator !== 'undefined' && 'locks' in navigator
@@ -27,7 +27,7 @@ async function restoreLockHeld(): Promise<boolean> {
 	}
 }
 
-/** Run once a boot knows it isn't frozen. */
+/** Run at each boot. */
 export async function checkRestoreMarker(): Promise<MarkerBoot> {
 	const history = getHistorySource();
 	// The deletes go by "not listed", which only means something once the rows load.
