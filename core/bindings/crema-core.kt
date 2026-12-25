@@ -12877,9 +12877,13 @@ enum class SteamTimeSource(val string: String) {
 	/// The calibration, for the milk weighed for the step.
 	@SerialName("weighed")
 	Weighed("weighed"),
-	/// The calibration, for the grams the step names.
+	/// The calibration, for the grams the step names, or the ones the person
+	/// set for this cup.
 	@SerialName("planned")
 	Planned("planned"),
+	/// The seconds the person set for this cup.
+	@SerialName("typed")
+	Typed("typed"),
 	/// The step's own seconds.
 	@SerialName("step")
 	Step("step"),
@@ -12917,6 +12921,11 @@ data class SteamStepView (
 	val milkG: Float? = null,
 	/// The jug it was weighed in.
 	val containerId: String? = null,
+	/// The grams the person set for this cup, in the step's place. They stay
+	/// the target once milk is weighed.
+	val setMilkG: Float? = null,
+	/// The seconds the person set for this cup, while they are the time.
+	val setS: Float? = null,
 	val time: SteamStepTime,
 	/// The DE1 holds that time.
 	val onDe1: Boolean

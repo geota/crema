@@ -5700,6 +5700,12 @@ impl CremaBridge {
     pub fn recipe_action_outcome_json(&self, request: String) -> Result<String, CremaError> {
         self.recipe_output(self.local_recipe(|c| c.recipe_action_outcome_json(&request)))
     }
+    /// Set a Steam step's grams or seconds for this cup, `{facts?, at, runId,
+    /// stepId, set: {"milkG": 150} | {"steamS": 25} | null}` (#1207); the
+    /// answer is [`Self::recipe_action_outcome_json`]'s.
+    pub fn recipe_set_steam_step_json(&self, request: String) -> Result<String, CremaError> {
+        self.recipe_output(self.local_recipe(|c| c.recipe_set_steam_step_json(&request)))
+    }
     /// Arm from MQTT, Home Assistant or the widget: arm-only (§3.8).
     pub fn recipe_arm_headless_json(&self, request: String) -> Result<String, CremaError> {
         self.local_recipe(|c| c.recipe_arm_headless_json(&request))

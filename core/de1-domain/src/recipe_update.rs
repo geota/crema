@@ -13,7 +13,9 @@
 //! - **a shot's yield:** the row stores the target the cup ran with, in the
 //!   mode it was set. Where that isn't the target the recipe asked for, the
 //!   person set it;
-//! - **a hand brew's dose:** the record says `typed`.
+//! - **a hand brew's dose:** the record says `typed`;
+//! - **a Steam step's milk or time:** the record keeps the grams the cup asked
+//!   for, and says `typed` for seconds. Milk weighed instead is measured.
 //!
 //! Everything else starts unticked. Most of it is measured: what was poured,
 //! weighed or timed. Two can't be told apart from a measurement or the
@@ -45,6 +47,7 @@ use crate::recipe_rules::{CupDoseFrom, ResolveCup, resolve_steps, step_end};
 use crate::recipe_validate::RecipeFacts;
 use crate::recipe_view::{ViewUnits, WaterMode, mmss, step_views};
 use crate::run_record::{PartDetail, PartStatus, RunPart, RunRecord};
+use crate::steam_input::SteamTimeSource;
 use crate::yield_target::YieldTarget;
 
 /// One difference, as the sheet draws it.
@@ -85,6 +88,7 @@ const NOTE_NONE_TICKED: &str = "Nothing was changed on purpose this cup, so noth
 const SET_BY_HAND: &str = "you set it for this cup";
 /// What an unset value shows.
 const PROFILES: &str = "the profile\u{2019}s";
+const MACHINES: &str = "the machine\u{2019}s";
 
 /// A weight or time of a recipe: finite and above zero.
 pub(crate) fn usable(v: Option<f32>) -> Option<f32> {
@@ -161,6 +165,16 @@ impl ShotNumbers {
             preinf_s: n(&row["preinfuseTarget"]),
         }
     }
+}
+
+/// A Steam part's numbers.
+struct SteamNumbers {
+    /// The grams the cup asked for.
+    target_g: Option<f32>,
+    weighed_g: Option<f32>,
+    /// The seconds the person set for it, when it steamed for them.
+    typed_s: Option<f32>,
+    ran_s: Option<f32>,
 }
 
 struct Rows<'a> {
@@ -297,21 +311,43 @@ impl Rows<'_> {
         self.add(at, "Yield", text, note, false, field);
     }
 
-    /// Whole grams of milk for a step by milk, whole seconds for a timed one.
-    fn steam(&mut self, at: &At, now: &SteamStep, weighed_g: Option<f32>, ran_s: Option<f32>) {
+    /// Whole grams of milk for a step by milk, whole seconds for a timed one:
+    /// what the person set for this cup, else what was measured.
+    fn steam(&mut self, at: &At, now: &SteamStep, asked: &SteamStep, cup: &SteamNumbers) {
+        let secs =
+            |s: Option<f32>| s.map_or_else(|| MACHINES.to_owned(), |s| format!("{} s", num(s, 0)));
         if let Some(g) = now.milk_g {
-            if let Some(milk) = usable(weighed_g.map(f32::round)) {
+            let (milk, note, ticked) = match (asked.milk_g, usable(cup.target_g)) {
+                // The recipe asked for some grams and the cup for others.
+                (Some(r), Some(set)) if !same(r, set) => (Some(set), SET_BY_HAND, same(g, r)),
+                _ => (usable(cup.weighed_g.map(f32::round)), "weighed", false),
+            };
+            if let Some(milk) = milk {
                 let text = (self.w(g), self.w(milk));
                 let field = StepField::MilkG { g: Some(milk) };
-                self.add(at, "Milk", text, "weighed".to_owned(), false, field);
+                self.add(at, "Milk", text, note.to_owned(), ticked, field);
             }
-        } else if let (Some(s), Some(ran)) = (now.steam_s, seconds(ran_s)) {
-            let text = (format!("{} s", num(s, 0)), format!("{ran} s"));
+            return;
+        }
+        let (to, note, ticked) = match (asked.milk_g, usable(cup.typed_s)) {
+            (None, Some(set)) if asked.steam_s.is_none_or(|r| !same(r, set)) => {
+                let unchanged = match (now.steam_s, asked.steam_s) {
+                    (Some(n), Some(r)) => same(n, r),
+                    (n, r) => n.is_none() && r.is_none(),
+                };
+                (Some(set), SET_BY_HAND, unchanged)
+            }
             #[expect(clippy::cast_precision_loss)] // at most a day
-            let field = StepField::SteamS {
-                s: Some(ran as f32),
-            };
-            self.add(at, "Steam time", text, "as it ran".to_owned(), false, field);
+            _ => (
+                now.steam_s.and(seconds(cup.ran_s)).map(|s| s as f32),
+                "as it ran",
+                false,
+            ),
+        };
+        if let Some(to) = to {
+            let text = (secs(now.steam_s), secs(Some(to)));
+            let field = StepField::SteamS { s: Some(to) };
+            self.add(at, "Steam time", text, note.to_owned(), ticked, field);
         }
     }
 
@@ -533,11 +569,25 @@ pub fn recipe_update_diff(
             }
             (
                 StepKind::Steam(now),
-                StepKind::Steam(_),
+                StepKind::Steam(asked),
                 PartDetail::Steam {
-                    weighed_g, ran_s, ..
+                    target_g,
+                    weighed_g,
+                    set_s,
+                    ran_s,
+                    time_source,
+                    ..
                 },
-            ) => out.steam(&at, now, *weighed_g, *ran_s),
+            ) => {
+                let typed = time_source.as_deref() == Some(SteamTimeSource::TYPED);
+                let cup = SteamNumbers {
+                    target_g: *target_g,
+                    weighed_g: *weighed_g,
+                    typed_s: set_s.filter(|_| typed),
+                    ran_s: *ran_s,
+                };
+                out.steam(&at, now, asked, &cup);
+            }
             (
                 StepKind::Water(now),
                 StepKind::Water(asked),
