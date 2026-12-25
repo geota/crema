@@ -359,6 +359,10 @@ mod tests {
                 ended_at_ms: Some(1_790_000_000_000),
             }),
             pick_lock: None,
+            recipe_save: Some(de1_domain::RecipeSaveTarget {
+                name: body,
+                changed: true,
+            }),
         };
         let message = |fields: &de1_domain::RecipeRelayFields| {
             let json = serde_json::to_string(fields).unwrap();

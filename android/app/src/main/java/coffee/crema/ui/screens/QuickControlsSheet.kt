@@ -75,6 +75,7 @@ import coffee.crema.ui.components.QuickSaveNameDialog
 import coffee.crema.ui.components.QuickSavePrompt
 import coffee.crema.ui.components.title
 import coffee.crema.core.QuickSavePlan
+import coffee.crema.ui.profileNeedsName
 import coffee.crema.ui.NO_QUICK_SAVE
 import coffee.crema.ui.components.CremaSearchPill
 import coffee.crema.ui.components.CremaStepper
@@ -153,6 +154,8 @@ fun QuickControlsSheet(
     quickSave: QuickSavePlan = NO_QUICK_SAVE,
     /** Run the Save: a copy's name (null: none needed), and "Save as new…". */
     onQuickSave: (copyName: String?, asNew: Boolean) -> Unit = { _, _ -> },
+    /** "Save to profile instead…" of an armed recipe (#1390). */
+    onSaveToProfile: () -> Unit = {},
     onAutoTare: (Boolean) -> Unit,
     onStopOnWeight: (Boolean) -> Unit,
     onSteamEco: (Boolean) -> Unit,
@@ -271,6 +274,13 @@ fun QuickControlsSheet(
                             onClick = { savePrompt = QuickSavePrompt.AsNew },
                             variant = CremaButtonVariant.Text,
                             label = "Save as new…",
+                        )
+                    }
+                    if (quickSave.offersSaveToProfile == true) {
+                        CremaButton(
+                            onClick = { if (quickSave.profileNeedsName) savePrompt = QuickSavePrompt.Copy else onSaveToProfile() },
+                            variant = CremaButtonVariant.Text,
+                            label = "Save to profile instead…",
                         )
                     }
                     Box {

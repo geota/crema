@@ -7,6 +7,7 @@ import coffee.crema.core.Level
 import coffee.crema.core.YieldTarget
 import coffee.crema.profiles.CremaProfile
 import coffee.crema.profiles.toEdit
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -96,13 +97,31 @@ class CupVmTest {
         activeRatio(vm)
         vm.setCupValue(CupField.Dose, 20.0)
         VmHarness.settleCup(vm)
-        vm.quickSave()
+        vm.quickSave(); VmHarness.settleCup(vm)
         VmHarness.settleCup(vm)
         val saved = vm.ui.value.profiles.first { it.id == "ratio-1" }
         assertEquals(20f, saved.dose)
         assertEquals(40f, saved.yieldOut, "the stored grams follow the ratio (with_ratio_yield)")
         vm.setCupValue(CupField.Dose, 21.0)
         assertEquals(42f, vm.stopAt(), "the saved profile is still a ratio")
+    }
+
+    /** Main doesn't wait for the core while a Save reads the cup (#1390). */
+    @Test
+    fun `a dial turned while a Save is on its way stays this cup's`() {
+        val vm = vm()
+        activeGrams(vm)
+        vm.setCupValue(CupField.Yield, 40.0)
+        VmHarness.settleCup(vm)
+        val hold = java.util.concurrent.CountDownLatch(1)
+        kotlinx.coroutines.CoroutineScope(VmHarness.coreLane(vm).dispatcher).launch { hold.await() }
+        vm.quickSave()
+        vm.setCupValue(CupField.Yield, 41.0)
+        VmHarness.idle()
+        hold.countDown()
+        VmHarness.settleCup(vm); VmHarness.settleCup(vm)
+        assertEquals(40f, vm.ui.value.profiles.first { it.id == "grams-1" }.yieldOut)
+        assertEquals(41f to Level.Cup, vm.ui.value.resolvedCup?.yieldG?.let { it.value to it.from })
     }
 
     @Test

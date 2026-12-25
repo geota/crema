@@ -634,8 +634,8 @@ pub use recipe_quick_save::{
     QuickSaveRecipe, RecipeCupSave, SavedSteam, ShotOneOffs, recipe_quick_save,
 };
 pub use recipe_relay::{
-    RECIPE_FIELDS_MAX_BYTES, RecipeLastRun, RecipeRelayFields, RelayRecipePick, needs_de1,
-    recipe_relay_read, recipe_relay_read_json, recipe_relay_refusal, relayed_run_view,
+    RECIPE_FIELDS_MAX_BYTES, RecipeLastRun, RecipeRelayFields, RecipeSaveTarget, RelayRecipePick,
+    needs_de1, recipe_relay_read, recipe_relay_read_json, recipe_relay_refusal, relayed_run_view,
 };
 pub use recipe_rules::{
     CupDoseFrom, EndRule, MachineSession, RECIPE_MAX_SHOTS, RECIPE_MAX_WATER_STEP_G,

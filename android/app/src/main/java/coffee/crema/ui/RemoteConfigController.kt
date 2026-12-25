@@ -161,6 +161,7 @@ internal class RemoteConfigController(
                 steamStepTaps = true.takeIf { recipes != null },
                 lastRun = recipes?.get("lastRun"),
                 pickLock = recipes?.get("pickLock"),
+                recipeSave = recipes?.get("recipeSave"),
             ),
         )
     }.getOrDefault("")

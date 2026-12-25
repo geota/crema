@@ -1,0 +1,256 @@
+package coffee.crema.ui
+
+import android.app.Application
+import android.os.SystemClock
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.lifecycle.ViewModelStore
+import coffee.crema.core.CupField
+import coffee.crema.core.NotificationSource
+import coffee.crema.core.RelaySteamStepSet
+import coffee.crema.core.RunPhase
+import coffee.crema.history.Stage2Rule
+import coffee.crema.machine.CommandOutcome
+import coffee.crema.persist.SafeFile
+import coffee.crema.settings.ConfigSnapshot
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.After
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** Brew's Save on an armed recipe (#1390, settings-layering §2.9), over a real VM and the real core. */
+@RunWith(RobolectricTestRunner::class)
+@Config(application = Application::class, sdk = [35])
+class BrewSaveVmTest {
+    @get:Rule val stage2 = Stage2Rule(enabled = true)
+    @get:Rule val compose = createComposeRule()
+    private val store = ViewModelStore()
+
+    @Before fun open() = SafeFile.openAllForTest()
+
+    @After fun close() = VmHarness.end(store)
+
+    private val id = "recipe:latte"
+
+    /** Brew with "Example latte" armed: a shot to 45 g, then 40 s of steam. */
+    private fun armed(role: String? = null): MainViewModel {
+        role?.let { VmHarness.persistRole(it) }
+        VmHarness.boot = AppBootKind.Recipes
+        val vm = VmHarness.build(store)
+        VmHarness.awaitStartupLoaded(vm)
+        VmHarness.idleUntil("the recipe boot") { VmHarness.library(vm).recipeRouteReadyNow }
+        de1(vm, 2, 0)
+        store(vm, 45)
+        assertTrue(VmHarness.onMain("the arm") { vm.recipeRun.arm(id) })
+        settle(vm)
+        VmHarness.idleUntil("the shot's cup") { tick(vm); own(vm).resolvedCup?.yieldG?.value == 45f }
+        return vm
+    }
+
+    private fun store(vm: MainViewModel, yieldG: Int) {
+        val profile = own(vm).profiles.first().id
+        val doc = """{"v":1,"id":"$id","name":"Example latte","steps":[
+            {"id":"s_shot0000","kind":"shot","profile":{"type":"profile","id":"$profile","name":"Example"},"doseG":18,"yieldTarget":{"mode":"grams","value":$yieldG}},
+            {"id":"s_steam000","kind":"steam","steamS":40}],"createdAt":1,"updatedAt":1}"""
+        assertNotNull(VmHarness.guidedBrew(vm).docEdits.store(doc))
+        settle(vm)
+    }
+
+    private fun own(vm: MainViewModel) = VmHarness.ownState(vm)
+
+    /** The taps so far, and a Save among them, are done, and the cup shown is read after them. */
+    private fun settle(vm: MainViewModel) {
+        VmHarness.idle()
+        VmHarness.onMain("the taps") { vm.recipeRun.inTurn {} }
+        VmHarness.settleCup(vm)
+    }
+
+    /** The core puts the Shot step on the DE1 on a tick. */
+    private fun tick(vm: MainViewModel) {
+        VmHarness.advance(250)
+        VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).onTick(SystemClock.elapsedRealtime().toULong()))
+        settle(vm)
+    }
+
+    private fun de1(vm: MainViewModel, state: Int, sub: Int) {
+        VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).onNotification(
+            NotificationSource.DE1_STATE, byteArrayOf(state.toByte(), sub.toByte()), SystemClock.elapsedRealtime().toULong(),
+        ))
+        settle(vm)
+    }
+
+    /** A shot of 12 s, kept. */
+    private fun shot(vm: MainViewModel) {
+        de1(vm, 4, 5)
+        VmHarness.advance(250)
+        val sample = byteArrayOf(0x12, 0x34, 0x90.toByte(), 0, 0x28, 0, 0x5c, 0x80.toByte(), 0, 0x58, 0, 0x5a, 0, 0x5d, 0, 0x60, 0x40, 3, 0x96.toByte())
+        VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).onNotification(NotificationSource.DE1_SHOT_SAMPLE, sample, SystemClock.elapsedRealtime().toULong()))
+        settle(vm)
+        VmHarness.advance(12_000)
+        de1(vm, 2, 0)
+        VmHarness.idleUntil("the steam step") { tick(vm); own(vm).recipeRun.view?.current == "s_steam000" }
+    }
+
+    private fun setYield(vm: MainViewModel, g: Double) {
+        vm.setCupValue(CupField.Yield, g)
+        settle(vm)
+    }
+
+    private fun save(vm: MainViewModel, toProfile: Boolean = false) {
+        vm.quickSave(toProfile = toProfile)
+        settle(vm)
+    }
+
+    private fun steps(vm: MainViewModel): List<JsonObject> =
+        coreJson.parseToJsonElement(assertNotNull(VmHarness.guidedBrew(vm).recipeDocJson(id))).jsonObject["steps"]!!.jsonArray.map { it.jsonObject }
+
+    private fun storedYield(vm: MainViewModel) = steps(vm)[0]["yieldTarget"]!!.jsonObject["value"]!!.jsonPrimitive.content.toFloat()
+
+    private fun storedSteam(vm: MainViewModel) = steps(vm)[1]["steamS"]!!.jsonPrimitive.content.toFloat()
+
+    private fun yieldNow(vm: MainViewModel) = own(vm).resolvedCup?.yieldG?.value
+
+    @Test
+    fun `Save writes the armed recipe, and this cup keeps its value`() {
+        val vm = armed()
+        assertEquals("Save", own(vm).quickSavePlan().label)
+        setYield(vm, 40.0)
+        val plan = own(vm).quickSavePlan()
+        assertEquals("Save to Example latte" to true, plan.label to plan.offersSaveToProfile)
+        val profiles = own(vm).profiles
+
+        save(vm)
+        assertEquals(40f, storedYield(vm))
+        assertEquals(profiles, own(vm).profiles, "the profile is left alone")
+        assertEquals(40f, yieldNow(vm))
+        assertEquals("Saved to Example latte", own(vm).quickSaveUndo?.message)
+        assertTrue(!own(vm).hasCupChanges() && !own(vm).quickSavePlan().enabled)
+        vm.resetAllCup(); settle(vm)
+        assertEquals(40f, yieldNow(vm), "Reset has nothing to take back")
+    }
+
+    @Test
+    fun `Undo puts the recipe back, unless it was edited since`() {
+        val vm = armed()
+        setYield(vm, 40.0)
+        save(vm)
+        vm.undoQuickSave(own(vm).quickSaveUndo!!.seq); settle(vm)
+        assertEquals(45f, storedYield(vm))
+        assertEquals(40f to true, yieldNow(vm) to own(vm).hasCupChanges(), "the change is this cup's again")
+        assertNull(own(vm).quickSaveUndo)
+
+        save(vm)
+        val seq = own(vm).quickSaveUndo!!.seq
+        store(vm, 50)
+        vm.undoQuickSave(seq); settle(vm)
+        assertEquals(50f, storedYield(vm), "the later edit stands")
+    }
+
+    @Test
+    fun `Save to profile instead writes the profile and not the recipe`() {
+        val vm = armed()
+        setYield(vm, 40.0)
+        assertTrue(own(vm).quickSavePlan().profileNeedsName, "a built-in is saved as a copy")
+        vm.quickSave("Example copy"); settle(vm)
+        assertEquals(45f, storedYield(vm))
+        assertEquals(40f, own(vm).profiles.first { it.name == "Example copy" }.yieldOut)
+    }
+
+    /** Both values are read behind the taps before the Save, however busy the lane is. */
+    @Test
+    fun `a Save right behind the taps takes them, and waits for nothing on Main`() {
+        val vm = armed()
+        val hold = java.util.concurrent.CountDownLatch(1)
+        CoroutineScope(VmHarness.coreLane(vm).dispatcher).launch { hold.await() }
+        val run = own(vm).recipeRun.view!!.runId!!
+        val before = System.nanoTime()
+        vm.setCupValue(CupField.Yield, 40.0)
+        VmHarness.onMain("the steam time") { vm.recipeRun.setSteamStep(run, "s_steam000", RelaySteamStepSet.SteamS(25u.toUShort())) }
+        vm.quickSave()
+        VmHarness.idle()
+        assertTrue(System.nanoTime() - before < 5_000_000_000, "Main went on")
+        assertEquals(45f, storedYield(vm), "nothing is written before the core has the taps")
+        hold.countDown()
+        settle(vm)
+        assertEquals(40f to 25f, storedYield(vm) to storedSteam(vm))
+    }
+
+    @Test
+    fun `the next cup runs the saved recipe`() {
+        val vm = armed()
+        val run = own(vm).recipeRun.view!!.runId!!
+        setYield(vm, 40.0)
+        assertTrue(VmHarness.onMain("the steam time") { vm.recipeRun.setSteamStep(run, "s_steam000", RelaySteamStepSet.SteamS(25u.toUShort())) })
+        save(vm)
+        shot(vm)
+        de1(vm, 5, 7)
+        VmHarness.advance(25_000)
+        de1(vm, 2, 0)
+        VmHarness.idleUntil("the next cup") { tick(vm); own(vm).recipeRun.view?.let { it.runId != run && it.phase == RunPhase.Armed } == true }
+        VmHarness.idleUntil("its cup") { tick(vm); yieldNow(vm) == 40f }
+        assertTrue(!own(vm).hasCupChanges())
+        assertEquals("25 s", own(vm).recipeRun.view!!.steps[1].primary)
+    }
+
+    private fun offersBoth(phone: Boolean) {
+        val vm = armed()
+        setYield(vm, 40.0)
+        compose.setContent {
+            coffee.crema.ui.theme.CremaTheme {
+                val ui by vm.ui.collectAsState()
+                if (phone) coffee.crema.ui.phone.PhoneQuickSheet(ui, ui.activeProfile(), vm) {}
+                else coffee.crema.ui.screens.BrewScreen(vm, onNav = {}, onConnect = {})
+            }
+        }
+        if (!phone) compose.onNode(hasText("Quick Controls") and hasClickAction()).performClick()
+        compose.onNodeWithText("Save to profile instead…").assertIsDisplayed()
+        compose.onAllNodesWithText("Save to Example latte").onFirst().assertIsDisplayed().performClick()
+        settle(vm)
+        assertEquals(40f, storedYield(vm))
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun `the phone's Quick Controls save to the recipe, or to the profile instead`() = offersBoth(phone = true)
+
+    @Test
+    @Config(qualifiers = "w1280dp-h800dp-land")
+    fun `the tablet's Quick Controls save to the recipe, or to the profile instead`() = offersBoth(phone = false)
+
+    /** A remote's button says where the hub saves, and its Save is the hub's own. */
+    @Test
+    fun `a remote's Save goes to the hub's recipe`() {
+        val vm = armed("primary")
+        setYield(vm, 40.0)
+        val sent = readHubRecipes(coreJson.decodeFromString(ConfigSnapshot.serializer(), VmHarness.remoteConfig(vm).configSnapshotJson()))
+        assertEquals("Example latte" to true, sent?.recipeSave?.let { it.name to it.changed })
+        fun fromRemote(args: String) = VmHarness.onMain("the Save") {
+            VmHarness.proxyController(vm).handleRelayedControl("quickSave", args, "remote-1", "Example phone")
+        }
+        assertEquals(CommandOutcome.Accepted, fromRemote(""))
+        settle(vm)
+        assertEquals(40f to 40f, storedYield(vm) to yieldNow(vm))
+        assertEquals(CommandOutcome.Refused("Nothing to save"), fromRemote(""))
+    }
+}

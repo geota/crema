@@ -10197,6 +10197,17 @@ export interface RecipeSummary {
 }
 
 /**
+ * The armed recipe as Brew's Save button needs it: what a
+ * [`crate::QuickSaveRecipe`] says, without the recipe.
+ */
+export interface RecipeSaveTarget {
+	/** The recipe's name. */
+	name: string;
+	/** Save would change it. */
+	changed: boolean;
+}
+
+/**
  * The recipe fields of the hub's config snapshot. The hub embeds them as
  * they are, under these names.
  */
@@ -10216,6 +10227,11 @@ export interface RecipeRelayFields {
 	lastRun?: RecipeLastRun;
 	/** Why the hub refuses every pick now. */
 	pickLock?: PickLock;
+	/**
+	 * The recipe Brew's Save on the hub writes to now (#1390); `None` =
+	 * Save is the profile's.
+	 */
+	recipeSave?: RecipeSaveTarget;
 }
 
 /** What one row of "In the file" is, for its icon. */

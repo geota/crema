@@ -124,6 +124,8 @@ internal class MachineSessionController(
     private val persistWarmupModel: () -> Unit = {},
     /** Save this cup (#662; device-local, not in backups) on each `CupChanged`. */
     private val persistCup: () -> Unit = {},
+    /** What Save writes to the armed recipe (#1390), read on the lane. */
+    private val recipeToSave: () -> coffee.crema.core.QuickSaveRecipe? = { null },
     /** Post the remote's one "ready" notification (#671 "Tell me when ready"). */
     private val postReadyNotification: () -> Unit = {},
     /** Send a webhook event (#661): the sender decides whether it goes out. */
@@ -998,6 +1000,15 @@ internal class MachineSessionController(
      *  written): the core ends the cup and takes the profile in one step. */
     fun cupSaved(savedJson: String?) = cupCall("Save this cup") { bridge.cupSaved(savedJson, nowMs()) }
 
+    /** [cupSaved], keeping what was set after the Save read this cup as [wrote]. */
+    fun cupSaved(savedJson: String, wrote: CupChanges) {
+        var since: CupChanges? = null
+        cupCall("Save this cup", onOutput = { since?.let(::adjustCup) }) {
+            since = coreCup()?.let { MainUiState(resolvedCup = it).cupChanges().changedSince(wrote) }
+            bridge.cupSaved(savedJson, nowMs())
+        }
+    }
+
     /** A paired remote's relayed cup change (`AdjustCup`, #663): the core
      *  sets each value it carries as this device's Brew screen would. */
     fun adjustCup(changes: CupChanges) = cupCall("Apply a remote's cup change") {
@@ -1071,18 +1082,9 @@ internal class MachineSessionController(
         scope.launch(lane.dispatcher) { refreshCupOnLane() }
     }
 
-    /**
-     * This cup as the core holds it now, after the cup changes queued on the
-     * lane (a short wait for them, at most 250 ms): what a Save writes. The
-     * device holding the machine only; `null` on a remote.
-     */
-    fun resolvedCupNow(): ResolvedCup? {
-        if (uiState().mirror != null) return null
-        kotlinx.coroutines.runBlocking {
-            kotlinx.coroutines.withTimeoutOrNull(250) { kotlinx.coroutines.withContext(lane.dispatcher) {} }
-        }
-        return coreCup()
-    }
+    /** What a Save writes: read on the lane, after the cup changes queued on it. */
+    suspend fun cupToSave(): BrewSaveCup =
+        kotlinx.coroutines.withContext(lane.dispatcher) { BrewSaveCup(coreCup(), recipeToSave()) }
 
     private fun coreCup(): ResolvedCup? {
         val defaults = json.encodeToString(BrewDefaults.serializer(), brewDefaults())
@@ -1141,7 +1143,9 @@ internal class MachineSessionController(
             return
         }
         val cup = runCatching { json.decodeFromString(ResolvedCup.serializer(), raw) }.getOrNull() ?: return
-        updateUi { it.copy(resolvedCup = cup) }
+        // In one step with the cup: Save's button never names the wrong owner for it.
+        val save = if (mirror == null) recipeToSave()?.let { coffee.crema.core.RecipeSaveTarget(it.name, it.changed) } else null
+        updateUi { it.copy(resolvedCup = cup, recipeRun = it.recipeRun.copy(save = save)) }
     }
 
     fun refreshStopTargetProjection() {

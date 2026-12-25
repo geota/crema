@@ -136,7 +136,7 @@ object MachineCommandCodec {
         is MachineCommand.SetGrind -> RelayCommand.SetGrind(grind.wellFormed())
         is MachineCommand.AdjustCup -> RelayCommand.AdjustCup(changes.dose, changes.yield, changes.ratio, changes.brewTemp, changes.preinf)
         is MachineCommand.ResetCup -> RelayCommand.ResetCup(field?.toRelay())
-        is MachineCommand.QuickSave -> RelayCommand.QuickSave(copyName?.wellFormed(), asNew)
+        is MachineCommand.QuickSave -> RelayCommand.QuickSave(copyName?.wellFormed(), asNew, toProfile)
     }
 
     private fun RelayCommand.toMachineCommand(): MachineCommand.Relayable = when (this) {
@@ -166,7 +166,7 @@ object MachineCommandCodec {
         is RelayCommand.SetGrind -> MachineCommand.SetGrind(grind)
         is RelayCommand.AdjustCup -> MachineCommand.AdjustCup(coffee.crema.core.CupChanges(dose = dose, yield = yieldG, ratio = ratio, brewTemp = brewTemp, preinf = preinf))
         is RelayCommand.ResetCup -> MachineCommand.ResetCup(field?.toCup())
-        is RelayCommand.QuickSave -> MachineCommand.QuickSave(copyName, asNew)
+        is RelayCommand.QuickSave -> MachineCommand.QuickSave(copyName, asNew, toProfile)
     }
 
     private fun coffee.crema.core.CupField.toRelay(): coffee.crema.core.RelayCupField = when (this) {

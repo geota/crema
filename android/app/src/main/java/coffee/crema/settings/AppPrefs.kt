@@ -901,6 +901,8 @@ data class ConfigSnapshot(
     val lastRun: JsonElement? = null,
     /** Why the hub refuses every pick now. */
     val pickLock: JsonElement? = null,
+    /** The recipe the hub's Save writes to now (#1390). */
+    val recipeSave: JsonElement? = null,
     /** Whether the hub's DE1 starts from the app (#860): a remote's own
      *  read-only core never says, and the hub takes its machine starts only
      *  when it does. Null from an older hub, which takes none. */

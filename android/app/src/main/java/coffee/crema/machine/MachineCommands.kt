@@ -98,10 +98,12 @@ interface MachineActions {
     /** This device's live grinder [id] (#488), or null when it has none. */
     fun liveGrinder(id: String): coffee.crema.core.Grinder? = null
 
-    /** Quick Controls' Save on this device's own bag and profile (#488,
-     *  review F8): refused when there is nothing to save. */
-    fun applyQuickSave(copyName: String?, asNew: Boolean): CommandOutcome =
-        CommandOutcome.Refused("Nothing to save")
+    /** Quick Controls' Save on this device's own bag, recipe and profile
+     *  (#488, review F8), after the cup changes already on their way to the
+     *  core. [done] hears how it went, on Main: refused when there is nothing
+     *  to save. */
+    fun applyQuickSave(save: MachineCommand.QuickSave, done: (CommandOutcome) -> Unit) =
+        done(CommandOutcome.Refused("Nothing to save"))
 
     /** A peer used Crema to drive this machine: presence at the machine. */
     fun notePeerActivity()
@@ -159,6 +161,13 @@ class LocalMachine(
 ) : MachineCommands {
 
     override fun execute(cmd: MachineCommand, onOutcome: (CommandOutcome) -> Unit) {
+        // Its answer takes a moment.
+        if (cmd is MachineCommand.QuickSave) {
+            return actions.applyQuickSave(cmd) { outcome ->
+                if (outcome is CommandOutcome.Refused) notify(outcome.reason)
+                onOutcome(outcome)
+            }
+        }
         val outcome = run(cmd, origin = null)
         if (outcome is CommandOutcome.Refused) {
             if (cmd == MachineCommand.StartShot) startRefused(outcome.reason) else notify(outcome.reason)
@@ -176,11 +185,8 @@ class LocalMachine(
         MachineCommand.CancelMaintenance -> accepted { actions.applyCancelMaintenance() }
         MachineCommand.TareScale -> accepted { actions.applyTareScale() }
         MachineCommand.TareDoseScale -> accepted { actions.applyTareDoseScale() }
-        is MachineCommand.QuickSave -> if (origin != null && !actions.configReady()) {
-            CommandOutcome.Refused("${hostName()} is starting up")
-        } else {
-            actions.applyQuickSave(cmd.copyName, cmd.asNew)
-        }
+        // Its answer takes a moment: [execute] and [quickSave].
+        is MachineCommand.QuickSave -> CommandOutcome.Refused("Save it in Brew")
         // Only a peer sends it, and its answer takes a moment: [pickRecipe].
         is MachineCommand.SetActiveRecipe -> CommandOutcome.Refused("Pick it in Brew")
         // The hub's core applies a peer's frame itself: [tapRecipe].
@@ -215,6 +221,14 @@ class LocalMachine(
     fun pickRecipe(cmd: MachineCommand.SetActiveRecipe, origin: CommandOrigin): RecipePick =
         if (!actions.configReady()) RecipePick.refused("${hostName()} is starting up")
         else actions.applyRecipePick(cmd.id, origin.id.orEmpty())
+
+    /** A peer's Save, and its answer once this device saved. */
+    fun quickSave(cmd: MachineCommand.QuickSave): RecipePick {
+        if (!actions.configReady()) return RecipePick.refused("${hostName()} is starting up")
+        val answer = CompletableDeferred<CommandOutcome>()
+        actions.applyQuickSave(cmd) { answer.complete(it) }
+        return RecipePick(answer)
+    }
 
     /** Why a peer's start tapped at [tappedMs] isn't run now, or null (X61). */
     fun relayStartRefusal(tappedMs: ULong): String? = actions.relayStartRefusal(tappedMs)

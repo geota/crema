@@ -248,12 +248,11 @@ class LibraryController internal constructor(
     /** Push the active profile on screen to the core again (its bytes changed
      *  in place without a load); the core's profile sync waits for Idle. */
     private val pushActiveProfile: () -> Unit,
-    /** A Save wrote this cup to the profile in [String] (its JSON): the core
-     *  ends the cup and takes that profile in one step (#662). */
-    private val cupSaved: (String?) -> Unit = {},
-    /** This cup as the core holds it now, after any queued cup change (the
-     *  device holding the machine; `null` on a remote): what Save writes. */
-    private val resolvedCupNow: () -> coffee.crema.core.ResolvedCup? = { null },
+    /** A Save wrote this cup's changes to the profile in [String] (its JSON):
+     *  the core ends the cup and takes that profile in one step (#662). */
+    private val cupSaved: (String, coffee.crema.core.CupChanges) -> Unit = { _, _ -> },
+    /** The core's side of a Save. */
+    private val brewSave: BrewSaveCore,
     /** Restore what the last cup end cleared (a Save's Undo), with the
      *  profile body it put back. */
     private val undoCupEnd: (String?) -> Unit = {},
@@ -784,6 +783,12 @@ class LibraryController internal constructor(
             put("stepId", stepId)
             put("set", set)
         }.toString())
+    }
+
+    /** Brew's Save stored a recipe, or its Undo did ([request]:
+     *  `recipe_saved_json`, #1390), with a run action's contract. */
+    internal suspend fun recipeSaved(request: JsonObject, monoMs: Long, atMs: Long): JsonObject = recipeTransition {
+        bridge.recipeSavedJson(JsonObject(request + ("at" to at(monoMs, atMs))).toString())
     }
 
     /** "↺ Not part of this recipe" (§3.9): take [shotId], the flow of the
@@ -2054,8 +2059,10 @@ class LibraryController internal constructor(
         val seq: Long,
         /** What the Save wrote, for the core's guarded Undo (`quick_save_undo`, REVIEW-CORE M2). */
         val wrote: coffee.crema.core.QuickSaveUndo,
-        /** The profile's body before the Save. */
-        val previousJson: String,
+        /** The profile's body before the Save; null when it wrote a recipe. */
+        val previousJson: String? = null,
+        /** What the core is told of a recipe's Undo ([QuickSaveRecipe.cup]). */
+        val cup: JsonElement = JsonNull,
     )
 
     private var quickSaveUndo: QuickSaveUndo? = null
@@ -2072,22 +2079,27 @@ class LibraryController internal constructor(
      * it back ([QuickSavePlan.activateCopy], #611). A copy without a name
      * writes nothing (the prompt asks first). A Save that writes retires the
      * older Save's Undo message (follow-up 3). Runs on the device that owns
-     * the session: a remote sends it here (review F8).
+     * the session: a remote sends it here (review F8). With a recipe armed the
+     * dials go to its steps instead (#1390), unless [toProfile].
      */
-    fun quickSave(
+    suspend fun quickSave(
         copyName: String? = null,
         asNew: Boolean = false,
+        toProfile: Boolean = copyName != null,
         now: Long = System.currentTimeMillis(),
         grindOnly: Boolean = false,
-    ): CommandOutcome {
+    ): CommandOutcome = brewSave.inTurn { quickSaveInTurn(copyName, asNew, toProfile, now, grindOnly) }
+
+    private suspend fun quickSaveInTurn(copyName: String?, asNew: Boolean, toProfile: Boolean, now: Long, grindOnly: Boolean): CommandOutcome {
         // The selections and dials on screen: on the hub (where a remote's Save
         // lands too, review F8) they are its own; a remote sends Save there.
         // This cup as the core holds it now, so a Save right after a tap
         // writes the tap (#751 review).
-        val s = effectiveState().let { st -> resolvedCupNow()?.let { st.copy(resolvedCup = it) } ?: st }
-        val plan = s.quickSavePlan().let { p ->
+        val read = brewSave.read()
+        val s = effectiveState().let { st -> read.cup?.let { st.copy(resolvedCup = it) } ?: st }
+        val plan = quickSavePlan(s.quickSaveInput(read.recipe).copy(toProfile = toProfile)).let { p ->
             // The ready card's grind line saves the grind alone (#662).
-            if (grindOnly) p.copy(writesRecipe = false, enabled = p.grind != null) else p
+            if (grindOnly) p.copy(writesRecipe = false, recipe = null, enabled = p.grind != null) else p
         }
         if (!plan.enabled) return CommandOutcome.Refused("Nothing to save")
         val copying = plan.writesRecipe && (asNew || plan.profileWrite == coffee.crema.core.QuickSaveProfileWrite.Copy)
@@ -2118,6 +2130,21 @@ class LibraryController internal constructor(
         }
         val parts = mutableListOf<String>()
         var undo: QuickSaveUndo? = null
+        plan.recipe?.let { to ->
+            val before = brewSave.recipe(to.id)
+            if (before == null || !brewSave.putRecipe(to.doc.toString())) return CommandOutcome.Refused("Couldn’t save the recipe")
+            val stored = brewSave.recipe(to.id) ?: to.doc.toString()
+            brewSave.recipeSaved(stored, to.cup, undo = false)
+            val name = to.name.ifBlank { "recipe" }
+            parts += "Saved to $name"
+            val wrote = coffee.crema.core.QuickSaveUndo(
+                profileId = "",
+                profileName = name,
+                writtenProfile = JsonNull,
+                recipe = coffee.crema.core.QuickSaveRecipeUndo(to.id, name, json.parseToJsonElement(before), json.parseToJsonElement(stored)),
+            )
+            undo = QuickSaveUndo(++quickSaveSeq, wrote, cup = to.cup)
+        }
         // A copy the lock kept from loading: the message offers "Load now".
         var heldCopy: String? = null
         var heldNote = plan.copyLoadNote
@@ -2135,7 +2162,7 @@ class LibraryController internal constructor(
                     loadSaved(copyId) {
                         // The copy holds this cup's values: the core ends the cup
                         // and takes the copy in one step, before the pick.
-                        cupSaved(written)
+                        cupSaved(written, s.cupChanges())
                         setActiveProfile(copyId)
                     }?.let { refused ->
                         heldCopy = copyId
@@ -2151,7 +2178,7 @@ class LibraryController internal constructor(
                 persistCustomProfiles()
                 // The values live in the profile now: the core ends this cup and
                 // takes the profile as written in one step (no target moves).
-                cupSaved(written)
+                cupSaved(written, s.cupChanges())
                 parts += "“${plan.profileName}” updated"
                 val wrote = coffee.crema.core.QuickSaveUndo(
                     profileId = id,
@@ -2241,21 +2268,28 @@ class LibraryController internal constructor(
      *  each half comes back only while it is still what the Save wrote, so an
      *  edit made since (a star, a rename, a new grind) stands. The profile's
      *  body brings its dial back, unless the user dialled again since. */
-    fun undoQuickSave(seq: Long, now: Long = System.currentTimeMillis()) {
+    suspend fun undoQuickSave(seq: Long, now: Long = System.currentTimeMillis()) = brewSave.inTurn { undoInTurn(seq, now) }
+
+    private suspend fun undoInTurn(seq: Long, now: Long) {
         val u = quickSaveUndo?.takeIf { it.seq == seq } ?: return
         quickSaveUndo = null
         updateUi { st -> if (st.quickSaveUndo?.seq == seq) st.copy(quickSaveUndo = null) else st }
         val profileId = u.wrote.profileId
         val nowProfile = customProfilesJson.firstOrNull { profileIdOf(it, json) == profileId }
             ?.let { runCatching { json.parseToJsonElement(it) }.getOrNull() } ?: JsonNull
+        val nowRecipe = u.wrote.recipe?.let { brewSave.recipe(it.id) }?.let { json.parseToJsonElement(it) }
         val nowBag = u.wrote.grind?.let { g -> uiState().beans.firstOrNull { it.id == g.beanId } }
         val plan = runCatching {
-            coffee.crema.ui.quickSaveUndo(coffee.crema.core.QuickSaveUndoInput(undo = u.wrote, nowProfile = nowProfile, nowBag = nowBag), now)
+            coffee.crema.ui.quickSaveUndo(coffee.crema.core.QuickSaveUndoInput(undo = u.wrote, nowProfile = nowProfile, nowBag = nowBag, nowRecipe = nowRecipe), now)
         }.getOrElse {
             appendLog("Save undo failed: ${it.message}")
             return
         }
-        if (plan.restoreProfile) {
+        plan.restoreRecipe?.let { back ->
+            if (!brewSave.putRecipe(back.toString())) return notify("Couldn’t save the recipe")
+            brewSave.recipeSaved(brewSave.recipe(u.wrote.recipe?.id.orEmpty()) ?: back.toString(), u.cup, undo = true)
+        }
+        if (plan.restoreProfile && u.previousJson != null) {
             customProfilesJson = customProfilesJson.map { if (profileIdOf(it, json) == profileId) u.previousJson else it }
             refreshProfiles()
             persistCustomProfiles()
@@ -5001,7 +5035,9 @@ class LibraryController internal constructor(
     }
 
     /** Save Brew's grind to the bag alone: the ready card's grind line (#662). */
-    fun saveBrewGrindOnly() = quickSave(grindOnly = true)
+    fun saveBrewGrindOnly() {
+        scope.launch { quickSave(grindOnly = true) }
+    }
 
     /** Undo the bag selection [seq] (core `bag_selection_undo`, REVIEW-CORE H4):
      *  each part goes back only while it's still what the selection set, so a

@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use de1_domain::recipe_pick::{PickOrigin, PickRequest, PickTarget, PickVerdict};
 use de1_domain::{
-    RECIPE_FIELDS_MAX_BYTES, RecipeRelayFields, RecipeRun, RelayRecipePick, needs_de1,
-    recipe_hub_menu, recipe_relay_refusal, relayed_run_view,
+    RECIPE_FIELDS_MAX_BYTES, RecipeDoc, RecipeRelayFields, RecipeRun, RecipeSaveTarget,
+    RelayRecipePick, needs_de1, recipe_hub_menu, recipe_relay_refusal, relayed_run_view,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -61,8 +61,20 @@ impl CremaCore {
             recipe_run,
             last_run: last_run.map(Arc::unwrap_or_clone),
             pick_lock: self.pick_lock(),
+            recipe_save: self.recipe_save_target(records),
         }
         .fitted(RECIPE_FIELDS_MAX_BYTES)
+    }
+
+    /// The armed recipe, while this cup has values of its steps.
+    fn recipe_save_target(&self, records: &[Value]) -> Option<RecipeSaveTarget> {
+        let id = self.user_session.recipe_run.as_ref()?.doc().id.as_str();
+        let stored = records.iter().find(|r| r["id"] == id)?;
+        let save = self.recipe_quick_save(&RecipeDoc::from_value(stored.clone()).ok()?)?;
+        Some(RecipeSaveTarget {
+            name: save.name,
+            changed: save.changed,
+        })
     }
 
     /// [`Self::recipe_relay_fields`] over JSON: `{ records }` in, the fields
