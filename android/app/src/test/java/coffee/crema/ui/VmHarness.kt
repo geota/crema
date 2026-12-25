@@ -542,7 +542,9 @@ internal object VmHarness {
     fun awaitPrefsLoaded(vm: MainViewModel) {
         // The history loads apart from the prefs since #310 P3a; tests that read
         // both after this wait for both, as they loaded in one chain before.
-        idleUntil("the prefs load") { prefsLoaded(vm) && vm.historyLoad.isCompleted }
+        awaitLoad("the prefs load", LOAD_TIMEOUT_MS) {
+            mapOf("prefs" to prefsLoaded(vm), "history" to vm.historyLoad.isCompleted)
+        }
     }
 
     /** Whether the VM's startup prefs load has hydrated the UI ([SettingsController.loaded]). */
@@ -560,10 +562,42 @@ internal object VmHarness {
      *  [awaitPrefsLoaded] returns before the custom profiles load, which would
      *  overwrite a profile a test saves in that window, and before the load's
      *  own push of the desired profile. */
-    fun awaitStartupLoaded(vm: MainViewModel) {
-        idleUntil("the startup load") {
-            vm.startupLoad.isCompleted && vm.historyLoad.isCompleted && vm.ownStateLoads.all { it.isCompleted } &&
-                vm.recipeBootRecovery?.isCompleted != false
+    fun awaitStartupLoaded(vm: MainViewModel, timeoutMs: Long = LOAD_TIMEOUT_MS) {
+        awaitLoad("the startup load", timeoutMs) {
+            mapOf(
+                "startup" to vm.startupLoad.isCompleted,
+                "history" to vm.historyLoad.isCompleted,
+                "accounts" to vm.ownStateLoads.all { it.isCompleted },
+                "recipe recovery" to (vm.recipeBootRecovery?.isCompleted != false),
+            )
+        }
+    }
+
+    /** A load takes well under a second (about two with the JVM throttled), but
+     *  one timed out after 10 s on CI and never again. Longer than any stall of
+     *  a runner, and shorter than the build's 3-minute hang watch. */
+    private const val LOAD_TIMEOUT_MS = 60_000L
+
+    /** [idleUntil] every one of [parts] is done. Past 10 s it says on stderr, once,
+     *  what it still waits for, so a load that is only slow leaves a trace; one
+     *  that never ends fails with the same. */
+    private fun awaitLoad(what: String, timeoutMs: Long, parts: () -> Map<String, Boolean>) {
+        val start = System.nanoTime()
+        var told = false
+        fun waitingFor() = "$what still waits for ${parts().filterValues { !it }.keys} after " +
+            "${(System.nanoTime() - start) / 1_000_000}ms, store lock held: ${coffee.crema.persist.StoreLock.mutex.isLocked}, threads in the app:\n" +
+            Thread.getAllStackTraces().filter { (t, stack) -> t != Thread.currentThread() && stack.any { it.className.startsWith("coffee.crema.") } }
+                .entries.joinToString("\n") { (t, stack) -> "\"${t.name}\" ${t.state}\n" + stack.joinToString("\n") { "    at $it" } }
+        try {
+            idleUntil(what, timeoutMs) {
+                if (!told && System.nanoTime() - start > 10_000_000_000) {
+                    told = true
+                    System.err.println("VmHarness: ${waitingFor()}")
+                }
+                parts().values.all { it }
+            }
+        } catch (e: IllegalStateException) {
+            throw IllegalStateException("${e.message}: ${waitingFor()}", e)
         }
     }
 
