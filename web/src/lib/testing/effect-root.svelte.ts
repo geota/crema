@@ -13,3 +13,9 @@ export function runInEffect(fn: () => (() => void) | void): () => void {
 	flushSync();
 	return destroy;
 }
+
+/** `$effect.root` of this module graph's own Svelte: a test that resets its
+ * modules imports this again, or its effects belong to the one before. */
+export function effectRoot(work: () => void): () => void {
+	return $effect.root(work);
+}

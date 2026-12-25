@@ -18,7 +18,8 @@
 	import { onMount, onDestroy, untrack } from 'svelte';
 	import '../app.css';
 	import { type CremaApp } from '#lib/state/index.js';
-	import { bootedRecipeView, createBootedApp } from '#lib/state/app-boot.svelte.js';
+	import { bootedRecipeApp, bootedRecipeView, createBootedApp, RECIPE_BOOT_ENABLED } from '#lib/state/app-boot.svelte.js';
+	import { historyOpening } from '#lib/history/opening.svelte.js';
 	import { CremaSidebar } from '#lib/components/index.js';
 	import DebugPanel from '#lib/shell/DebugPanel.svelte';
 	import ReconnectStrip from '#lib/shell/ReconnectStrip.svelte';
@@ -144,8 +145,14 @@
 			app?.state.current ?? null,
 			recipeHolds?.reloadWaits ? 'running' : getGuidedBrewStore().phase,
 			app?.firmware.running ?? false,
-			recipeChangesWaiting()
+			recipeUnsaved()
 		);
+	}
+
+	/** A recipe change is still being saved. Without the recipe app it waits for
+	 * the history, across any reload. */
+	function recipeUnsaved(): boolean {
+		return bootedRecipeApp() !== null && recipeChangesWaiting();
 	}
 
 	/** A flash runs, or holds the link for its power cycle. */
@@ -196,7 +203,7 @@
 				},
 				// Tapped mid-shot (or mid-steam): not now; offered again once idle.
 				onDeferred: () =>
-					toast.info(reloadDeferredLine('update', recipeChangesWaiting()), 6000)
+					toast.info(reloadDeferredLine('update', recipeUnsaved()), 6000)
 			});
 		}
 		// Web Bluetooth is Chromium-only. The app still loads on Firefox / Safari /
@@ -265,6 +272,7 @@
 			// backoff or the 60 s lurk (timers Chrome throttles in a hidden tab)
 			// tries again now. Debounced per device; a no-op when connected.
 			app?.kickReconnect('foreground');
+			if (RECIPE_BOOT_ENABLED) historyOpening().resume();
 		};
 		// Restored from the back/forward cache: no visibilitychange fires.
 		onPageShow = (e) => {
@@ -279,8 +287,9 @@
 		try {
 			// Thread the runtime into the orchestrator so its Visualizer side
 			// effects (queue lifecycle, shot-completion upload) run on it.
-			// The boot selector: the recipe app on the stage-2 history, else the old facade.
-			app = await createBootedApp(runtime);
+			// The boot selector: the recipe app on the stage-2 history, else the
+			// app without recipes, which the history joins once it opens.
+			app = await createBootedApp(runtime, undefined, data.admission === 'recipes');
 			loadState = 'ready';
 			retryDecent();
 			// Home automation (#828): publishes to the user's broker while this
@@ -435,6 +444,7 @@
 		// The app's own teardown: on the recipe boot its owner goes once its
 		// queued input has finished (#1063 review 2.4).
 		stopMqtt?.();
+		if (RECIPE_BOOT_ENABLED) historyOpening().stop();
 		app?.dispose();
 		void runtime?.dispose();
 	});

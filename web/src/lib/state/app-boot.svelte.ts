@@ -17,14 +17,16 @@
  * ordinary writers between its leases. While it's off, every tab boots the facade
  * exactly as before, and no history line is shown.
  *
- * Once `recipes` is chosen, a failure to boot it is the boot's failure: a
- * local recipe capture may be waiting to be recovered, and the old facade
- * must not write history around it.
+ * Crema always starts (#1343): the history has {@link HISTORY_WAIT_MS} to
+ * open, recipe recovery included. Then the app is built once, without
+ * recipes, and `history/opening.svelte.ts` goes on opening the history, which
+ * joins that app; it never builds a second one. A waiting recipe change keeps
+ * its own fence: the history's Worker writes nothing before it.
  */
 import type { AppRuntime } from '#lib/effect/runtime.js';
 import type { RecipeRunView } from '#lib/core/crema-core.js';
 import type { CremaApp } from './app.svelte.js';
-import { OpenElsewhereError, releaseOrdinaryAdmission, takeAppOwner, takeOrdinaryAdmission } from './boot-admission.js';
+import { OpenElsewhereError, RecipesNotOpen, releaseOrdinaryAdmission, takeAppOwner, takeOrdinaryAdmission } from './boot-admission.js';
 
 export type AppBootKind = 'recipes' | 'facade';
 
@@ -64,8 +66,17 @@ export function bootedRecipeApp(): CremaApp | null {
 	return appBoot.kind === 'recipes' ? booted : null;
 }
 
+/** How long the app waits for the history before it starts without recipes. */
+export const HISTORY_WAIT_MS = 5_000;
+
 export interface BootDeps {
 	history: () => Promise<HistoryBootChoice | null>;
+	/** Open the history whole; whether it is, with the bags agreed. Absent: it is. */
+	open?: () => Promise<boolean>;
+	/** The app runs without recipes: the opener joins the history to it. */
+	without?: () => void;
+	/** The recipe app starts: it writes its own waiting changes from here. */
+	withRecipes?: () => void;
 	recipes: (runtime: AppRuntime | null) => Promise<CremaApp>;
 	/** `takes`: its shots take from their bags in history.db, as it is the truth here. */
 	facade: (runtime: AppRuntime | null, takes: boolean) => Promise<CremaApp>;
@@ -74,8 +85,8 @@ export interface BootDeps {
 }
 
 async function defaultDeps(): Promise<BootDeps> {
-	const [{ bootHistoryDb }, app, bean] = await Promise.all([
-		import('#lib/history-db/start.js'), import('./app.svelte.js'), import('#lib/bean/store.svelte.js')
+	const [{ bootHistoryDb }, app, bean, { historyOpening }] = await Promise.all([
+		import('#lib/history-db/start.js'), import('./app.svelte.js'), import('#lib/bean/store.svelte.js'), import('#lib/history/opening.svelte.js')
 	]);
 	// The facade writes as an ordinary page: its admission was taken at load
 	// unless the layout predicted the recipe boot, and is taken late then.
@@ -99,16 +110,50 @@ async function defaultDeps(): Promise<BootDeps> {
 		if (!owns) throw new OpenElsewhereError();
 		return app.createLocalRecipeApp(runtime);
 	};
-	return { history: () => bootHistoryDb(), recipes, facade };
+	return {
+		history: () => bootHistoryDb(),
+		open: () => historyOpening().try(),
+		without: () => historyOpening().startWithout(),
+		withRecipes: () => historyOpening().startWithRecipes(),
+		recipes,
+		facade
+	};
 }
 
-/** Boot the app this tab's history allows. */
-export async function createBootedApp(runtime: AppRuntime | null, deps?: BootDeps): Promise<CremaApp> {
+/** `p`'s answer, or `late` when it takes longer than `ms`. */
+async function within<T, L>(p: Promise<T>, ms: number, late: L): Promise<T | L> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		return await Promise.race([p, new Promise<L>((resolve) => { timer = setTimeout(() => resolve(late), ms); })]);
+	} finally { clearTimeout(timer); }
+}
+
+/**
+ * Boot the app this tab's history allows. `hasHistory`: whether the page found
+ * a history.db to open, which says where a shot takes from its bag while the
+ * stage itself isn't known yet.
+ */
+export async function createBootedApp(runtime: AppRuntime | null, deps?: BootDeps, hasHistory = false): Promise<CremaApp> {
 	const d = deps ?? (await defaultDeps());
 	const enabled = d.enabled ?? RECIPE_BOOT_ENABLED;
-	const history = await d.history();
-	const kind = chooseAppBoot(history, enabled);
-	const app = await (kind === 'recipes' ? d.recipes(runtime) : d.facade(runtime, enabled && history?.choice.stage === 2));
+	const open = enabled && (!d.open || (await within(d.open(), HISTORY_WAIT_MS, false)));
+	const history = enabled ? await within(d.history(), 0, undefined) : await d.history();
+	let kind = open ? chooseAppBoot(history ?? null, enabled) : 'facade';
+	let app: CremaApp | null = null;
+	if (kind === 'recipes') {
+		try {
+			d.withRecipes?.();
+			app = await d.recipes(runtime);
+		} catch (e) {
+			if (!(e instanceof RecipesNotOpen)) throw e;
+			console.error('[Crema] Recipes did not open; Crema starts without them:', e.cause);
+			kind = 'facade';
+		}
+	}
+	if (!app) {
+		app = await d.facade(runtime, enabled && (history === undefined ? hasHistory : history?.choice.stage === 2));
+		if (enabled) d.without?.();
+	}
 	appBoot.kind = kind;
 	appBoot.held = !enabled;
 	booted = app;

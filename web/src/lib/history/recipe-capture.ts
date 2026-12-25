@@ -173,12 +173,14 @@ export class RecipeCaptureCoordinator {
 		private readonly library: Library,
 		private readonly inbox: RecipeInbox = recipeInbox,
 		private readonly refused: RecipeRefused = recipeRefused,
-		private readonly journal: Pick<typeof recipeJournal, 'read' | 'remove'> = recipeJournal
+		private readonly journal: Pick<typeof recipeJournal, 'read' | 'remove'> = recipeJournal,
+		/** The page's own, where it has one: it outlives this. */
+		private readonly pageBags: HistoryBags | null = null
 	) {
 		requireLocalRecipeWriterAdmission();
 		this.#restarts = core.panic_recoveries();
-		this.bags = new HistoryBags(history, library, async () => waitingDebits(await inbox.entries()));
-		this.bags.onLog = (line) => this.onLog(line);
+		this.bags = pageBags ?? new HistoryBags(history, library, async () => waitingDebits(await inbox.entries()));
+		if (!pageBags) this.bags.onLog = (line) => this.onLog(line);
 	}
 
 	/** The library and history.db in step. */
@@ -894,7 +896,7 @@ export class RecipeCaptureCoordinator {
 		this.#shared = null;
 		this.#library?.();
 		this.#library = null;
-		this.bags.close();
+		if (!this.pageBags) this.bags.close();
 		this.#letBuiltGo();
 	}
 }

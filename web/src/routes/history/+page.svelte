@@ -927,8 +927,9 @@
 		// Not loaded is not empty (#310): nothing here reads the rows until they're in.
 		// The in-memory list: `index_fallback`'s, and the derivations the index
 		// doesn't answer yet (#310 W2, W3), over P3w's rows.
-		rows: () => (store.loaded ? p3RowsOf(store).live : []),
-		get: (id) => (store.loaded ? store.get(id) : undefined),
+		// While the store can't be used, the shots that wait for it (#1343).
+		rows: () => (store.loaded ? p3RowsOf(store).live : store.waitingRows),
+		get: (id) => (store.loaded || store.waitingRows.length > 0 ? store.get(id) : undefined),
 		query: () => q,
 		filters: () => ({
 			cutoff: rangeCutoff(range, nowBucket),
@@ -952,7 +953,7 @@
 	const shots = $derived(model.shots);
 	/** The current copy of a row the derivations hold: a rating or note may have moved since. */
 	function current(row: Row): Row {
-		return (store.loaded ? store.get(row.id) : undefined) ?? row;
+		return (store.loaded || store.waitingRows.length > 0 ? store.get(row.id) : undefined) ?? row;
 	}
 
 	// ── The stage-1 index (#310 W2, SPEC §3, §7) ──────────────────────────
@@ -2013,7 +2014,12 @@
 	{/if}
 
 
-	{#if !store.loaded}
+	{#if !store.loaded && store.waitingRows.length > 0}
+		<p class="hi-waiting" role="status" data-testid="history-waiting">
+			Only shots that wait to be saved show here. Your other shots return when the history opens.
+		</p>
+	{/if}
+	{#if !store.loaded && store.waitingRows.length === 0}
 		<!-- Not loaded is not empty (#310): a skeleton until the rows land. -->
 		<div class="hi-loading" role="status" aria-live="polite" aria-busy="true">
 			{#each { length: 6 } as _, i (i)}
@@ -2841,6 +2847,12 @@
 	}
 
 	/* Empty page state */
+	.hi-waiting {
+		margin: 0;
+		padding: 12px 20px;
+		color: var(--fg-2);
+		font-size: 14px;
+	}
 	.hi-loading {
 		display: flex;
 		flex-direction: column;

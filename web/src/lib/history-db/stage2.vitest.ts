@@ -594,6 +594,60 @@ describe.runIf(historyWasmBuilt)('the store on stage 2', () => {
 		expect(store.unsavedShots).toEqual([]);
 	});
 
+	it('the shots that wait can be listed and read whole while the history can’t be used, and past ones aren’t missing', async () => {
+		await seedP3(shots(2));
+		const store = await shutOut();
+		expect(store.waitingRows).toEqual([]);
+		store.recordCaptured(pull('listed'), took);
+		expect(store.waitingRows.map((s) => s.id)).toEqual(['listed']);
+		expect(store.get('listed')?.id).toBe('listed');
+		expect(store.get('past')).toBeUndefined();
+		expect((await store.loadShot('listed'))?.record.samples.length).toBe(9);
+	});
+
+	it('the file found later: this page moves to it, its shot lands once and takes from the bag once', async () => {
+		const { t } = await flipped(3);
+		await agree(t);
+		const store = await shutOut();
+		store.recordCaptured(pull('found-later'), took);
+		await expect.poll(() => store.hasUnsaved).toBe(false);
+		expect(await store.openAgain(stage2Of(t))).toBe(true);
+		await store.flushed();
+		expect(store.health).toBe('ok');
+		expect(store.waitingRows).toEqual([]);
+		expect((await dbRows(t)).size).toBe(4);
+		expect((await dbRows(t)).get('found-later')).toMatchObject({ bagDebit: 18 });
+		expect(await held(t)).toBe(42);
+		const t2 = await reboot(t);
+		await agree(t2);
+		expect((await dbRows(t2)).size).toBe(4);
+		expect(await held(t2)).toBe(42);
+	});
+
+	it.each([['before', true], ['after', false]] as const)('a waiting shot deleted %s the history took it in stays deleted when the history opens', async (_, first) => {
+		const { t } = await flipped(3);
+		await agree(t);
+		const store = await shutOut();
+		store.recordCaptured(pull('deleted'), took);
+		await expect.poll(() => store.hasUnsaved).toBe(false);
+		const { row } = JSON.parse(entryOf('deleted')!) as { row: string };
+		const take = async () => {
+			await t.client.write({ kind: 'upsert', rows: [{ rowJson: row }] });
+			env.storage.removeItem(PENDING_KEY_PREFIX + 'deleted');
+		};
+		if (!first) await take();
+		store.purgeTombstone('deleted');
+		if (first) await take();
+		expect(await store.openAgain(stage2Of(t))).toBe(true);
+		await store.flushed();
+		expect(store.get('deleted')).toBeUndefined();
+		expect((await dbRows(t)).has('deleted')).toBe(false);
+		expect(await held(t), 'its coffee is used').toBe(42);
+		const again = await storeOn(await reboot(t));
+		await again.ready;
+		expect(again.get('deleted')).toBeUndefined();
+	});
+
 	it('stage 1 after all: rows that waited move to P3’s store with their curves; what history.db is owed stays', async () => {
 		await seedP3(shots(2));
 		const before = new HistoryStore({ waiting: waitingPlaces(), stage2: () => new Promise<Stage2 | null>(() => {}) });
@@ -979,6 +1033,8 @@ describe.runIf(historyWasmBuilt)('W5c: recovery files, the rows snapshot, pulled
 
 	it('the old copy: history-1.db holds the P3 store’s rows', async () => {
 		const { store } = await lostStore(7);
+		expect(store.oldCopy, 'offered').toMatchObject({ rows: 7 });
+		expect(store.oldCopy!.at).toBeGreaterThan(0);
 		expect(await store.recoverOldCopy()).toBe(true);
 		expect((await dbRows(currentTab())).size).toBe(7);
 		const t = await reboot(currentTab());

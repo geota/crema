@@ -183,6 +183,7 @@
 		recipeSummary
 	} from '#lib/brew/selection.svelte.js';
 	import { GuidedRun } from '#lib/brew/guided-run.svelte.js';
+	import { recipesOffLine } from '#lib/history/opening.svelte.js';
 	import { getGuidedBrewStore } from '#lib/brew/session.svelte.js';
 	import {
 		getRecipeStore,
@@ -1629,6 +1630,8 @@
 	/** The History row the finished recipe run wrote: its Done card's rating and notes. */
 	const recipeDoneRow = historyReads.watch(() => (recipeRun.finished ? runRow(recipeRun.finished.card.runId) : null), null);
 	const onRecipes = $derived(recipeRun.enabled);
+	/** Why no recipe can start in this page. */
+	const recipesOff = $derived(recipesOffLine());
 	/** The big button stops a flow now, where the recipe hides Brew's own Stop. */
 	const footStops = $derived(onRecipes && (recipeRun.foot === 'stop' || recipeRun.foot === 'purge'));
 	/** It ends something: red, with a square. A machine step's Start in a running recipe doesn't. */
@@ -1850,7 +1853,8 @@
 				logOpen = true;
 				return;
 			default:
-				if (!(await run.start())) toast.info('App is still loading — try again in a moment.');
+				if (recipesOff) toast.info(recipesOff);
+				else if (!(await run.start())) toast.info('App is still loading — try again in a moment.');
 		}
 	}
 
@@ -2889,7 +2893,7 @@
 	<button
 		class="crema-bigbtn"
 		class:running={onRecipes ? footEnds : run.phase === 'running' || run.phase === 'paused'}
-		disabled={footStops ? stoppable && !modeReady : onRecipes ? recipeRun.busy || recipeRun.stopped || (!recipeRun.armedOrLive && !selection.runnerRecipe) : run.idle && !selection.recipe}
+		disabled={footStops ? stoppable && !modeReady : onRecipes ? recipeRun.busy || recipeRun.stopped || (!recipeRun.armedOrLive && !selection.runnerRecipe) : run.idle && (!selection.recipe || recipesOff !== null)}
 		onpointerdown={() => (footPressed = onRecipes ? recipeRun.press : null)}
 		onpointercancel={() => (footPressed = null)}
 		onpointerleave={(e) => {
@@ -3042,6 +3046,7 @@
 							phone
 						/>
 					{:else}
+						{#if recipesOff}<p class="crema-recipes-off is-phone" role="status" data-testid="recipes-off">{recipesOff}</p>{/if}
 						<PhoneManualBrew {run} connected={scaleConnected} weightG={ui.scaleWeight} onTare={tapTareManual} />
 					{/if}
 				</div>
@@ -3294,6 +3299,7 @@
 					chart={recipeCurve ? chartPanel : undefined}
 				/>
 				{:else}
+				{#if recipesOff}<p class="crema-recipes-off" role="status" data-testid="recipes-off">{recipesOff}</p>{/if}
 				<ManualBrew
 					{run}
 					connected={scaleConnected}
@@ -3586,6 +3592,14 @@
 {/if}
 
 <style>
+	.crema-recipes-off {
+		margin: 12px 28px 0;
+		color: var(--fg-2);
+		font-size: 14px;
+	}
+	.crema-recipes-off.is-phone {
+		margin: 0 0 10px;
+	}
 	/* The phone screen (Android `PhoneBrewScreen`): the strip on top, the foot
 	   pinned above the tab bar, and the cards scroll between them. */
 	/* The weight tile's "weighed" tag (#666): a dose the dose scale held steady. */

@@ -547,6 +547,16 @@ export class HistoryStore {
 	/** The curves of waiting shots, written and deleted in order. */
 	private curveChain: Promise<void> = Promise.resolve();
 	private resolveReady: () => void = () => {};
+	/** Settles once the boot has loaded the rows, or given up. */
+	private booted: Promise<void> = Promise.resolve();
+	/** Shots deleted here while they waited: the store may have taken one in
+	 * meanwhile, so each is deleted there once it opens (#1343). */
+	private readonly deletedWaiting = new Set<string>();
+	/** Opens the history and all that goes with it, where the app has an
+	 * opener (`opening.svelte.ts`); else the store tries by itself. */
+	reopen: (() => Promise<boolean>) | null = null;
+	/** Told that the store can't be used now. */
+	onClosed: (() => void) | null = null;
 	/** Settles once the rows have loaded, on either backend. */
 	readonly ready: Promise<void>;
 
@@ -688,7 +698,7 @@ export class HistoryStore {
 		}
 		if (this.opts.stage2) this.waitIn(this.opts.waiting ?? { storage: localStorage, details: idbDetails(this.newDb(() => true), { bump: false }) });
 		const run = this.opts.stage2 ? this.bootStaged(this.opts.stage2) : this.boot();
-		void run.catch((e) => {
+		this.booted = run.catch((e) => {
 			if (e instanceof TestKill) return;
 			this.block('unavailable', errorText(e));
 		});
@@ -786,6 +796,7 @@ export class HistoryStore {
 			await db.open();
 		} catch (e) {
 			if (e instanceof HistoryDbLost) {
+				await this.readOldStore();
 				this.block('lost', e.message);
 			} else {
 				this.block('unavailable', e instanceof HistoryDbTooNew ? e.message : errorText(e));
@@ -1041,6 +1052,7 @@ export class HistoryStore {
 		this.markUnsaved(this.notKept([...this.bootJournal]));
 		this.bootJournal.clear();
 		void this.bringBack();
+		if (health === 'unavailable') this.onClosed?.();
 	}
 
 	// ── Shots that wait (#1343) ────────────────────────────────────────────
@@ -1344,7 +1356,9 @@ export class HistoryStore {
 		}
 		const before = new Set(this.stored);
 		const loadedRows: StoredShot[] = [];
+		const gone = this.deletedMeanwhile();
 		for (const rec of records) {
+			if (gone.has(rec.id)) continue;
 			const { shot, summary } = shotOfRow(rec);
 			this.setSummary(shot.id, summary);
 			this.light(shot.id, summary);
@@ -1423,6 +1437,7 @@ export class HistoryStore {
 		}
 		this.mode = 'idb';
 		this.markLoadedNow('ok');
+		this.deleteThere([...this.deletedMeanwhile()]);
 		this.scheduleArchiveCatchUp();
 		this.settleView();
 		this.scheduleFlush();
@@ -1434,6 +1449,33 @@ export class HistoryStore {
 		}
 		// Ids noticed during the load.
 		if (this.heard.size > 0) this.applyHeard();
+	}
+
+	/** The shots deleted while they waited, but for one an Undo brought back. */
+	private deletedMeanwhile(): Set<string> {
+		const held = this.byId();
+		for (const id of [...this.deletedWaiting]) if (held.has(id)) this.deletedWaiting.delete(id);
+		return this.deletedWaiting;
+	}
+
+	/** Delete what the store took in after it was deleted here. One it never had is only noted. */
+	private deleteThere(ids: readonly string[]): void {
+		const db = this.db;
+		if (ids.length === 0 || !db || !this.sqlite) return this.deletedWaiting.clear();
+		for (const id of ids) this.removing.add(id);
+		this.writeChain = this.writeChain.then(async () => {
+			try {
+				const seq = await db.delete(ids);
+				this.lastSeq = Math.max(this.lastSeq, seq);
+				this.forgetArchived(ids);
+				for (const id of ids) this.deletedWaiting.delete(id);
+			} catch (e) {
+				this.lastError = errorText(e);
+				toast.error('A shot couldn’t be removed from storage, so it may come back after a reload.');
+			} finally {
+				for (const id of ids) this.removing.delete(id);
+			}
+		});
 	}
 
 	private async lateRows(held: readonly StoredShot[]) {
@@ -1452,6 +1494,21 @@ export class HistoryStore {
 			this.oldCopyInfo = { at, rows };
 		} catch {
 			this.oldCopyInfo = null;
+		}
+	}
+
+	/** Stage 2's old copy: the store its rows came from, for the lost banner. */
+	private async readOldStore(): Promise<void> {
+		this.oldCopyInfo = null;
+		const db = this.newDb(() => true);
+		try {
+			await db.open();
+			const rows = await db.allRows();
+			if (rows.length > 0) this.oldCopyInfo = { at: Math.max(...rows.map((r) => r.completedAt)), rows: rows.length };
+		} catch {
+			// None, or it can't be read: not offered.
+		} finally {
+			db.close();
 		}
 	}
 
@@ -1713,8 +1770,17 @@ export class HistoryStore {
 
 	/** Look up one row by id, tombstone or not, or `undefined` if it is not in the history. */
 	get(id: string): ShotRow | undefined {
-		this.assertLoaded('get');
-		return this.rows().byId.get(id);
+		const row = this.rows().byId.get(id);
+		// One that waits is here, whatever the store holds.
+		if (this.mode !== 'blocked' && (!row || this.stored.has(id))) this.assertLoaded('get');
+		return row;
+	}
+
+	/** The shots that wait for a store that can't be used, newest first: all
+	 * that History can show until it opens (#1343). */
+	get waitingRows(): readonly ShotRow[] {
+		const { all } = this.rows();
+		return this.healthState === 'unavailable' || this.healthState === 'lost' ? all.filter((s) => !this.stored.has(s.id)) : [];
 	}
 
 	/**
@@ -1772,6 +1838,11 @@ export class HistoryStore {
 	 * stops, and never goes on with an empty curve.
 	 */
 	async loadMany(ids: readonly string[], again = true): Promise<StoredShot[]> {
+		if (this.mode === 'blocked') {
+			// A shot that waits is whole here.
+			const waiting = ids.flatMap((id) => (this.stored.has(id) ? [] : (this.byId().get(id) ?? [])));
+			if (waiting.length > 0 && waiting.length === ids.length) return waiting;
+		}
 		await this.whenReady();
 		const held = this.byId();
 		// This call's heavy parts, by id: taken from what's kept now, so a long
@@ -1853,8 +1924,13 @@ export class HistoryStore {
 		};
 	}
 
-	/** This tab from a lost file onto `history-<n>.db`, which a recovery made (S9). */
-	private async moveTo(next: Stage2): Promise<boolean> {
+	/** Open a store that can't be used once more, with all that goes with it. */
+	tryAgain(): Promise<boolean> {
+		return this.reopen ? this.reopen() : this.retryOpen();
+	}
+
+	/** Onto `next`'s file and client. */
+	private follow(next: Stage2): SqliteRows {
 		this.stage2 = next;
 		const db = new SqliteRows(next.client, next.details);
 		this.sqlite = db;
@@ -1862,6 +1938,22 @@ export class HistoryStore {
 		this.waitIn(next);
 		this.listenToClient(next);
 		historyBags()?.follow(next.client);
+		return db;
+	}
+
+	/**
+	 * Load the rows if they aren't, from `next` where which file is the history
+	 * wasn't known before (#1343). Whether they are in.
+	 */
+	async openAgain(next: Stage2 | null): Promise<boolean> {
+		await this.booted;
+		if (next && this.stage2 && next.client !== this.stage2.client && this.healthState === 'unavailable') this.follow(next);
+		return this.loadedFlag || this.retryOpen();
+	}
+
+	/** This tab from a lost file onto `history-<n>.db`, which a recovery made (S9). */
+	private async moveTo(next: Stage2): Promise<boolean> {
+		const db = this.follow(next);
 		this.forgetLostStore();
 		this.mode = 'booting';
 		this.healthState = 'loading';
@@ -1895,7 +1987,7 @@ export class HistoryStore {
 
 	/** Back in view: a store that wouldn't open may open now, and notices whose rows couldn't be read are read again. */
 	private async onResume(): Promise<void> {
-		if (this.healthState === 'unavailable') await this.retryOpen();
+		if (this.healthState === 'unavailable') await this.tryAgain();
 		else if (this.loadedFlag && this.mode === 'idb' && this.deletesPaused === 0) this.applyHeard();
 		if (this.behind) this.scheduleFlush();
 	}
@@ -2499,7 +2591,10 @@ export class HistoryStore {
 			this.forget(id);
 			this.removing.add(id);
 		}
-		if (this.mode !== 'idb') this.dropCurves(waited);
+		if (this.mode !== 'idb') {
+			this.dropCurves(waited);
+			for (const id of waited) this.deletedWaiting.add(id);
+		}
 		this.clearUnsaved(ids);
 		// The debit first, in its row's own place in the journal: a page that dies
 		// in between loses neither.
@@ -3139,7 +3234,9 @@ export class HistoryStore {
 				throw failed ? failed.e : e;
 			}
 			if (!next) throw failed ? failed.e : new Error('the recovered history was not found');
-			return await this.moveTo(next);
+			const moved = await this.moveTo(next);
+			void this.reopen?.();
+			return moved;
 		} finally {
 			this.recovering = false;
 		}

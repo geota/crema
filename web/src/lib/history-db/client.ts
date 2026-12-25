@@ -226,7 +226,7 @@ export class HistoryDbClient {
 	#stopped = false;
 	#releaseTabLocks: (() => void)[] = [];
 	#tabLockHeld = false;
-	#draining: Promise<unknown> | null = null;
+	#draining: Promise<Drained | null> | null = null;
 	#restartWait = RESTART_FIRST_MS;
 	#restartTimer: unknown = null;
 	#workerStartedAt = 0;
@@ -1058,19 +1058,26 @@ export class HistoryDbClient {
 
 	// ── The pending journal ────────────────────────────────────────────────
 
-	/** One drain at a time; a trigger during one runs another after it. */
-	#drain(): Promise<unknown> {
+	/** Put the shots that wait into the database, and say what is left; null
+	 * when that couldn't be asked. The Worker's opening starts one by itself too. */
+	drain(): Promise<Drained | null> {
+		return this.#drain();
+	}
+
+	/** One drain at a time; a trigger during one runs another after it. Null: it failed. */
+	#drain(): Promise<Drained | null> {
 		const storage = this.#o.storage;
-		if (!storage) return Promise.resolve();
+		if (!storage) return Promise.resolve(null);
 		if (this.#draining) {
 			this.#drainAgain = true;
 			return this.#draining;
 		}
 		const run = async () => {
+			let done: Drained;
 			do {
 				this.#drainAgain = false;
-				if (!this.#status.ownerHere || this.#stopped) return;
-				const done = await drainPending(
+				if (!this.#status.ownerHere || this.#stopped) return null;
+				done = await drainPending(
 					storage,
 					(entries) => this.#send(this.#header({ op: 'drain', entries })) as Promise<Drained>,
 					(key) => {
@@ -1082,11 +1089,11 @@ export class HistoryDbClient {
 				if (done.bagsNotReady) for (const f of this.#bagsListeners) f();
 				for (const id of done.refused) this.#diag(`pending journal entry for ${id} was refused by the store; left in place`);
 			} while (this.#drainAgain);
+			return done;
 		};
 		this.#draining = run()
-			.catch(() => {
-				// The entries stay for the next drain.
-			})
+			// The entries stay for the next drain.
+			.catch(() => null)
 			.finally(() => (this.#draining = null));
 		return this.#draining;
 	}

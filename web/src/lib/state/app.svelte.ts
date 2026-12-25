@@ -95,6 +95,7 @@ import {
 import { captureContext, commitShotCompletion, prepareOrdinaryShot, recipeShotPresenter, type ShotCompletedEvent, type ShotCompletionContext } from '#lib/history/shot-persistence.js';
 import { RecipeCaptureCoordinator, type RecipeHandInput, type RecipeHandResult, type RecipeRefusal, type SteamSetTo } from '#lib/history/recipe-capture.js';
 import { recipeChangesHeld, requireLocalRecipeWriterAdmission } from '#lib/history-db/recipe-capture.js';
+import { RecipesNotOpen } from './boot-admission.js';
 import { runWeighsOn } from '#lib/brew/recipe-scale.js';
 import { bootHistoryDb } from '#lib/history-db/start.js';
 import { isCremaJsonl, shotsFromCremaJsonl } from '#lib/history/crema-jsonl.js';
@@ -5070,7 +5071,8 @@ export async function createLocalRecipeApp(runtime: AppRuntime | null = null): P
 	const core = await loadCore();
 	const boot = await bootHistoryDb({ existingAuthorityOnly: true });
 	if (!core.recipeCore || !boot?.client || boot.choice.stage !== 2) throw new Error('Local recipe capture requires the existing history authority');
-	await boot.client.read('writeSeq'); // first owner heartbeat before once-only calls
+	// first owner heartbeat before once-only calls
+	await boot.client.read('writeSeq').catch((e: unknown) => { throw new RecipesNotOpen(e); });
 	// Construct (or read) the library without its load migration: no
 	// writer is admitted yet, and recovery must precede any library write.
 	const library = getBeanLibraryStoreForRecovery();
@@ -5081,11 +5083,13 @@ export async function createLocalRecipeApp(runtime: AppRuntime | null = null): P
 		// library writer (a bag's debit) between its read of the
 		// library and its replacement; then the recipe route opens. While
 		// nothing waits to be written, this page's ordinary writers are
-		// admitted (1c).
-		await recipe.open({ monoMs: Math.floor(performance.now()), wallMs: Date.now() }, () => { runGrinderMigration(library); });
+		// admitted (1c). The route is the last to open: a failure leaves it
+		// closed, and the app may start without recipes.
 		await getHistoryStore().whenReady();
-		return await createAppWithCore(core, runtime, recipe);
-	} catch (e) { await recipe.close(); throw e; }
+		await recipe.open({ monoMs: Math.floor(performance.now()), wallMs: Date.now() }, () => { runGrinderMigration(library); });
+	} catch (e) { await recipe.close(); throw new RecipesNotOpen(e); }
+	try { return await createAppWithCore(core, runtime, recipe); }
+	catch (e) { await recipe.close(); throw e; }
 }
 
 async function createAppWithCore(core: CremaCore, runtime: AppRuntime | null, recipe: RecipeCaptureCoordinator | null): Promise<CremaApp> {

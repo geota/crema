@@ -107,7 +107,13 @@ export function stagedBootActive(): boolean {
 	return HISTORY_FLIP_ENABLED && supported();
 }
 
-let booting: Promise<{ client: HistoryDbClient | null; choice: StageChoice } | null> | null = null;
+/** What this tab's staged boot chose; no client when which file is the history couldn't be told. */
+export interface HistoryBoot {
+	client: HistoryDbClient | null;
+	choice: StageChoice;
+}
+
+let booting: Promise<HistoryBoot | null> | null = null;
 
 /**
  * W5's boot, once per tab: the stage this tab runs on, flipping first when it
@@ -115,28 +121,49 @@ let booting: Promise<{ client: HistoryDbClient | null; choice: StageChoice } | n
  * shell or the history store; the shell's options are used when it asks
  * first (it always does in the app).
  */
-export function bootHistoryDb(opts: StartOptions = {}): Promise<{ client: HistoryDbClient | null; choice: StageChoice } | null> {
+export function bootHistoryDb(opts: StartOptions = {}): Promise<HistoryBoot | null> {
 	if (!stagedBootActive()) return Promise.resolve(null);
 	booting ??= (async () => {
-		const choice = await chooseStage({
-			storage: localStorage,
-			locks: navigator.locks as unknown as LockManagerLike,
-			records: opfsRecords(),
-			windowCount: () => serviceWorkerWindowCount(),
-			makeWorker,
-			channel,
-			now: () => Date.now(),
-			build: __APP_VERSION__,
-			journal: HISTORY_JOURNAL,
-			allowFlip: !opts.existingAuthorityOnly,
-			log: (line) => console.info(`history-stage: ${line}`)
-		});
+		const choice = await choose(!opts.existingAuthorityOnly);
 		// The truth couldn't be told this boot: no client, the store is unavailable (REVIEW-473).
 		if (choice.unavailable) return { client: null, choice };
 		client = clientFor(choice);
 		client.start();
 		return { client, choice };
 	})();
+	return booting;
+}
+
+function choose(allowFlip: boolean): Promise<StageChoice> {
+	return chooseStage({
+		storage: localStorage,
+		locks: navigator.locks as unknown as LockManagerLike,
+		records: opfsRecords(),
+		windowCount: () => serviceWorkerWindowCount(),
+		makeWorker,
+		channel,
+		now: () => Date.now(),
+		build: __APP_VERSION__,
+		journal: HISTORY_JOURNAL,
+		allowFlip,
+		log: (line) => console.info(`history-stage: ${line}`)
+	});
+}
+
+/**
+ * Look for the history again, where the boot couldn't tell which file it is
+ * (#1343). It never makes one, as this page's shots wait for the one there is:
+ * with none found the answer stays, and the next start decides.
+ */
+export async function searchHistoryAgain(): Promise<HistoryBoot | null> {
+	const booted = await bootHistoryDb();
+	if (!booted?.choice.unavailable) return booted;
+	const choice = await choose(false);
+	if (choice.unavailable || choice.stage !== 2) return booted;
+	client = clientFor(choice);
+	client.start();
+	booting = Promise.resolve({ client, choice });
+	moved(client);
 	return booting;
 }
 
@@ -147,7 +174,11 @@ export function bootHistoryDb(opts: StartOptions = {}): Promise<{ client: Histor
  * after the flip (rule 3).
  */
 export async function historyStage(): Promise<Stage2 | null> {
-	const booted = await bootHistoryDb();
+	return stage2Of(await bootHistoryDb());
+}
+
+/** {@link historyStage} of `booted`. */
+export function stage2Of(booted: HistoryBoot | null): Stage2 | null {
 	if (!booted || booted.choice.stage !== 2) return null;
 	return {
 		// Stage 2 with its truth unknown this boot: the store is unavailable, shots to the journal.
@@ -189,12 +220,7 @@ export async function restageHistoryDb(): Promise<Stage2 | null> {
 	client.start();
 	booting = Promise.resolve({ client, choice });
 	moved(client);
-	return {
-		client,
-		details: idbDetails(new HistoryDb({ expectExisting: () => true }), { bump: false }),
-		storage: localStorage,
-		restage: restageHistoryDb
-	};
+	return stage2Of({ client, choice });
 }
 
 /** This tab's history store, if it started. */

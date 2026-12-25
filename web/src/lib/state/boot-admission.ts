@@ -1,8 +1,9 @@
 /**
- * Which writer admission this page takes at load (PR 1c). An ordinary page
- * holds shared admission (`holdOrdinaryRecipeWriter`) for its whole life;
- * the recipe app must not, or its own exclusive capture lock is never
- * available. So `+layout.ts` decides before it takes any admission, from the
+ * Which boot this page expects, and so when its library writes are admitted
+ * (PR 1c): an ordinary page at load; a recipe boot only once the app is built,
+ * so nothing writes the library before a waiting recipe change is recovered.
+ * Neither holds the capture lock, which the history may need at any time to
+ * write that change (#1343). `+layout.ts` decides first, from the
  * history marker (`crema.history.sqlite` says `done`: stage 2 is the truth),
  * or with no such marker from the durable records in OPFS the history boot
  * would find stage 2 from too (#1059):
@@ -10,8 +11,8 @@
  * - **ordinary**: admission is taken at load, as before. Always, while the
  *   recipe boot's switch (`VITE_RECIPE_BOOT`) is off.
  * - **recipes**: none is taken at load. The recipe boot runs under its own
- *   lock. If the history store turns out unavailable on this load, the
- *   facade boots instead and takes admission late (`takeOrdinaryAdmission`).
+ *   lock. If the history doesn't open in time, the app starts without recipes
+ *   and is admitted then (`takeOrdinaryAdmission`).
  */
 import { readMarker, type MarkerStorage } from '#lib/history-db/marker.js';
 import { findHistory, opfsRecords, type RecordReader } from '#lib/history-db/authority.js';
@@ -63,6 +64,11 @@ export const APP_OWNER_LOCK = 'crema-recipe-app-owner';
 /** Another tab has the app: this one shows so and writes nothing. */
 export class OpenElsewhereError extends Error {
 	constructor() { super('Crema is open in another tab'); }
+}
+
+/** Recipes didn't open, and nothing of them runs: Crema starts without (#1343). */
+export class RecipesNotOpen extends Error {
+	constructor(cause: unknown) { super('Recipes did not open', { cause }); }
 }
 
 let owner: Promise<boolean> | null = null;

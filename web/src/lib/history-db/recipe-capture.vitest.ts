@@ -94,25 +94,19 @@ test('an erase waits for the write in flight and refuses the ones after it', asy
 	} finally { resumeRecipeWritesForTest(); }
 });
 
-test('ordinary page admission holds a shared lifetime lock and refuses a pending capture', async () => {
+test('ordinary page admission holds no lock, and a pending capture does not keep it out (#1343)', async () => {
 	const fs = opfs();
 	const locks = new FakeLocks();
 	Object.defineProperty(navigator, 'locks', { configurable: true, value: locks.forCtx('ordinary') });
 	const release = await holdOrdinaryRecipeWriter();
 	expect(() => assertOrdinaryLibraryWriter()).not.toThrow();
 	const recipe = locks.forCtx('recipe');
-	await expect(recipe.request(RECIPE_CAPTURE_LOCK, { mode: 'exclusive', ifAvailable: true }, (lock) => lock)).resolves.toBeNull();
+	await expect(recipe.request(RECIPE_CAPTURE_LOCK, { mode: 'exclusive', ifAvailable: true }, (lock) => lock !== null), 'the history can write a change while the page lives').resolves.toBe(true);
 	release();
-	await recipe.request(RECIPE_CAPTURE_LOCK, { mode: 'exclusive' }, async (lock) => {
-		expect(lock).not.toBeNull();
-		await expect(holdOrdinaryRecipeWriter()).rejects.toThrow('Another tab');
-		expect(() => assertOrdinaryLibraryWriter()).toThrow('admission required');
-		plant(fs);
-	});
-	await expect(holdOrdinaryRecipeWriter()).rejects.toThrow('must be recovered');
 	expect(() => assertOrdinaryLibraryWriter()).toThrow('admission required');
-	await recipe.request(RECIPE_CAPTURE_LOCK, { mode: 'exclusive' }, () => recipeJournal.remove());
+	plant(fs);
 	const again = await holdOrdinaryRecipeWriter();
+	expect(() => assertOrdinaryLibraryWriter()).not.toThrow();
 	again();
 });
 
@@ -124,6 +118,5 @@ test('a storage without a usable OPFS root admits an ordinary page', async () =>
 	Object.defineProperty(navigator, 'locks', { configurable: true, value: locks.forCtx('ordinary') });
 	const release = await holdOrdinaryRecipeWriter();
 	expect(() => assertOrdinaryLibraryWriter()).not.toThrow();
-	await expect(locks.forCtx('recipe').request(RECIPE_CAPTURE_LOCK, { mode: 'exclusive', ifAvailable: true }, (lock) => lock)).resolves.toBeNull();
 	release();
 });

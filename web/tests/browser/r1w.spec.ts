@@ -189,7 +189,8 @@ test.describe('R6 ordered local capture across page death', () => {
 			expect((await on(a, (r) => r.recipeFacts())).bags[0].weight.remaining).toBe(phase === 'copy' ? 22 : 40);
 			const b = await r1w(profile, g, recipeBase);
 			await on(b, (r) => r.until({ health: 'ok', ownerHere: false }));
-			expect(await on(b, (r) => r.ordinaryAdmission())).toMatchObject({ ok: false });
+			// The page may run (#1343); the history takes nothing before the change.
+			expect(await on(b, (r) => r.ordinaryAdmission())).toMatchObject({ ok: true });
 			expect(await on(b, (r) => r.ordinaryMutation())).toMatchObject({ ok: false, code: 'recipeBusy' });
 			await on(b, (r) => r.ordinaryWriteProbe());
 			expect(await on(b, (r) => r.rows())).not.toHaveProperty('ordinary-during-capture');
@@ -207,7 +208,7 @@ test.describe('R6 ordered local capture across page death', () => {
 			const { revision } = commit.checkpoint.stamp;
 			expect((await on(next, (r) => r.recipeCheckpoint()))?.stamp.revision).toBe(phase === 'record' ? revision - 1 : revision);
 			// The crashed holder's lock went, not the waiting change's fence.
-			expect(await on(next, (r) => r.ordinaryAdmission())).toMatchObject({ ok: false });
+			expect(await on(next, (r) => r.ordinaryAdmission())).toMatchObject({ ok: true });
 			expect(await on(next, (r) => r.ordinaryMutation())).toMatchObject({ ok: false, code: 'recipeBusy' });
 			await on(next, (r) => r.recipeRecover());
 			await on(next, (r) => r.recipeRecover());
