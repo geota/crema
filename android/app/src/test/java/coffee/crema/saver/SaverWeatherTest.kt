@@ -104,12 +104,12 @@ class SaverWeatherTest {
             time.runCurrent()
             if (done()) return
             check(System.nanoTime() < limit) { "timed out: $what" }
-            Thread.sleep(2)
+            Thread.sleep(2) // sleep-ok: a poll of real I/O behind virtual time
         }
     }
 
     /** Long enough for a request that shouldn't be there to arrive. */
-    private fun settle() = repeat(30) { time.runCurrent(); Thread.sleep(5) }
+    private fun settle() = repeat(30) { time.runCurrent(); Thread.sleep(5) } // sleep-ok: gives an unwanted request time to arrive
 
     private fun controller() = SaverController(app, scope, source, ::now) { error(it) }.also { c ->
         until("loaded") { c.state.value.ready && !c.state.value.busy }
@@ -321,7 +321,7 @@ class SaverWeatherTest {
 
     @Test fun `the dim night clock asks for nothing`() {
         overlay(night = true)
-        repeat(20) { compose.waitForIdle(); VmHarness.idle(); Thread.sleep(10) }
+        repeat(20) { compose.waitForIdle(); VmHarness.idle(); Thread.sleep(10) } // sleep-ok: as settle()
         assertEquals(0, requests.size)
     }
 }
