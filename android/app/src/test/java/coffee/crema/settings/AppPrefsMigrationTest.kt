@@ -114,4 +114,19 @@ class AppPrefsMigrationTest {
         runBlocking { store().erase() }
         assertFalse(markerFile.exists(), "erased")
     }
+
+    /** v0.13.0 kept "Show in Devices and the rail" beside `common`; it's a shared setting now. */
+    @Test
+    fun `the grinder's Devices switch survives the upgrade from v0_13_0`() {
+        prefsFile.writeText("""{"common":{"tempUnit":"F"},"screensaverAfterMin":0,"grinderInDevices":true}""")
+        assertTrue(load().grinderInDevices)
+        assertTrue(load().grinderInDevices, "and after the first save")
+
+        // Turned off since: today's file has no key beside `common`, and off is unset.
+        runBlocking { store().save(load().copy(grinderInDevices = false)) }
+        assertFalse(load().grinderInDevices)
+        // `common`'s own value wins over an old one beside it.
+        prefsFile.writeText("""{"common":{"grinderInDevices":false},"grinderInDevices":true}""")
+        assertFalse(load().grinderInDevices)
+    }
 }
