@@ -336,14 +336,20 @@ fn a_limit_not_known_to_have_landed_is_not_held() {
     }
 }
 
-/// The DE1's own report of the packet proves it as well as the outcome does.
+/// An outcome was lost, and the packet sent again: the DE1's own report of it
+/// proves it, as everything on its way is that packet.
 /// Another controller's packet ends the proof; Crema puts its own back once
 /// and then leaves it.
 #[test]
 fn a_read_back_proves_the_limit_and_a_foreign_packet_ends_it() {
     let (mut core, out) = claimed(&[water(WATER, 109.0)]);
     let ours = idle_only(&out)[0].clone();
+    let _ = core.shot_settings_write_unknown(&ours);
+    let _ = reading(&mut core, 36.0, 3_020);
+    assert!(!core.water_limit_held());
     let _ = core.on_notification(Source::De1ShotSettings, &ours, 3_050);
+    assert!(core.water_limit_held());
+    let _ = core.shot_settings_write_result(&ours, true);
     assert!(core.water_limit_held());
     let mut theirs = ours.clone();
     theirs[4] = 250;
@@ -362,7 +368,8 @@ fn a_read_back_proves_the_limit_and_a_foreign_packet_ends_it() {
     assert!(!core.water_limit_held());
 }
 
-/// A changed packet needs its own proof: the older one's outcome is not it.
+/// A changed packet needs its own proof: the older one's outcome is not it,
+/// and two on their way together prove neither. It goes once more, alone.
 #[test]
 fn a_replaced_packet_needs_its_own_outcome() {
     let (mut core, out) = claimed(&[water(WATER, 109.0)]);
@@ -372,6 +379,10 @@ fn a_replaced_packet_needs_its_own_outcome() {
     assert_eq!(limits(std::slice::from_ref(&second)), [164.0]);
     let _ = core.shot_settings_write_result(&first, true);
     assert!(!core.water_limit_held());
+    let _ = core.shot_settings_write_result(&second, true);
+    assert!(!core.water_limit_held());
+    let out = reading(&mut core, 36.0, 3_200);
+    assert_eq!(idle_only(&out), std::slice::from_ref(&second));
     let _ = core.shot_settings_write_result(&second, true);
     assert!(core.water_limit_held());
 }
@@ -441,15 +452,18 @@ fn crema_stops_at_the_amount_behind_the_lower_limit() {
 }
 
 /// A packet Crema didn't write: 250 ml is a backstop, as ever, and any less
-/// is the amount the DE1 stops at.
+/// is the amount the DE1 stops at, even the limited packet's own bytes once
+/// that one is known to be gone.
 #[test]
 fn only_250_ml_is_a_backstop_unless_crema_wrote_it_as_one() {
     let (mut core, out) = claimed(&[water(WATER, 109.0)]);
     let mut packet = idle_only(&out)[0].clone();
-    for (ml, backstop) in [(250, true), (249, false), (165, false), (164, true)] {
+    let _ = core.shot_settings_write_result(&packet, true);
+    assert!(core.packet_is_backstop());
+    // Crema has had its one restore, so it leaves these.
+    core.foreign_restore_used = true;
+    for (ml, backstop) in [(250, true), (249, false), (165, false), (164, false)] {
         packet[4] = ml;
-        // Crema has had its one restore, so it leaves this one.
-        core.foreign_restore_used = true;
         let _ = core.on_notification(Source::De1ShotSettings, &packet, 3_100);
         assert_eq!(core.packet_is_backstop(), backstop, "{ml} ml");
     }
@@ -564,6 +578,138 @@ fn the_restore_ends_only_with_the_usual_packet() {
     let out = core.set_steam_hotwater_targets(&hotter);
     assert!(idle_only(&out).is_empty());
     assert_eq!(limits(&ordinary(&out)), [250.0]);
+}
+
+/// The limited packet delivered, and the claim given up: the output that
+/// asks for the usual packet back.
+fn restoring() -> (CremaCore, Vec<u8>, CoreOutput) {
+    let (mut core, out) = claimed(&[water(WATER, 109.0)]);
+    let limited = idle_only(&out)[0].clone();
+    let _ = core.shot_settings_write_result(&limited, true);
+    core.release_water_limit();
+    let out = reading(&mut core, 36.0, 3_200);
+    assert_eq!(limits(&idle_only(&out)), [250.0]);
+    (core, limited, out)
+}
+
+/// #1448 review 1: a refused restore, then the DE1 shows the lower limit it
+/// still holds. The usual packet is still owed, for its outcome.
+#[test]
+fn a_refused_restore_is_still_owed_after_a_read_back() {
+    let (mut core, limited, out) = restoring();
+    let mut next = core.shot_settings_write_result(&idle_only(&out)[0], false);
+    let read = core.on_notification(Source::De1ShotSettings, &limited, 3_250);
+    next.commands.extend(read.commands);
+    next.commands
+        .extend(reading(&mut core, 36.0, 3_400).commands);
+    assert_eq!(limits(&ordinary(&next)), [0.0; 0]);
+    assert_eq!(limits(&idle_only(&next)), [250.0]);
+}
+
+/// #1448 review 2: an outcome overdue by 30 s, and the packet sent again. The
+/// late one is not the retry's, so neither proves the limit; one sent alone
+/// does.
+#[test]
+fn a_late_outcome_does_not_prove_the_retry() {
+    let (mut core, out) = claimed(&[water(WATER, 109.0)]);
+    let limited = idle_only(&out)[0].clone();
+    let out = readings(&mut core, 3_200, 34_000);
+    assert_eq!(idle_only(&out), std::slice::from_ref(&limited), "the retry");
+    let _ = core.shot_settings_write_result(&limited, true);
+    assert!(!core.water_limit_held(), "the retry is still on its way");
+    let mut out = core.shot_settings_write_result(&limited, true);
+    assert!(!core.water_limit_held());
+    out.commands
+        .extend(reading(&mut core, 36.0, 34_200).commands);
+    assert_eq!(idle_only(&out), std::slice::from_ref(&limited), "alone");
+    let _ = core.shot_settings_write_result(&limited, true);
+    assert!(core.water_limit_held());
+}
+
+/// #1448 review 2: another controller's packet shows while an outcome is on
+/// its way. Which came last isn't known, so that outcome proves nothing.
+#[test]
+fn an_outcome_after_a_foreign_packet_proves_nothing() {
+    let (mut core, out) = claimed(&[water(WATER, 109.0)]);
+    let limited = idle_only(&out)[0].clone();
+    let mut theirs = limited.clone();
+    theirs[4] = 200;
+    core.foreign_restore_used = true;
+    let _ = core.on_notification(Source::De1ShotSettings, &theirs, 3_050);
+    let _ = core.shot_settings_write_result(&limited, true);
+    assert!(!core.water_limit_held());
+}
+
+/// #1448 review 3: the scale goes, and it isn't known whether the DE1 took
+/// the packet with the amount. It may still hold 164 ml, so Crema's own
+/// volume stop ends a water started at the group head.
+#[test]
+fn the_volume_stop_stays_while_the_lower_limit_may_be_there() {
+    let (mut core, out) = claimed(&[water(WATER, 109.0)]);
+    let _ = core.shot_settings_write_result(&idle_only(&out)[0], true);
+    core.disconnect_scale();
+    let exact = idle_only(&core.on_tick(3_300));
+    assert_eq!(limits(&exact), [109.0]);
+    assert!(core.packet_is_backstop(), "on its way");
+    let _ = core.shot_settings_write_unknown(&exact[0]);
+    assert!(core.packet_is_backstop());
+    let mut shell = Shell::default();
+    let (reason, ml) = water_runs(&mut core, &mut shell, Scale::LostAtOnce, 4_000).expect("a stop");
+    assert_eq!(reason, StopReason::Volume);
+    assert!((100.0..112.0).contains(&ml), "{ml} ml");
+}
+
+/// #1448 review 3: once the DE1 is known to hold the amount, it stops there
+/// itself, as ever.
+#[test]
+fn the_volume_stop_ends_with_the_lower_limit() {
+    let (mut core, out) = claimed(&[water(WATER, 109.0)]);
+    let _ = core.shot_settings_write_result(&idle_only(&out)[0], true);
+    core.disconnect_scale();
+    let exact = idle_only(&core.on_tick(3_300));
+    let _ = core.shot_settings_write_result(&exact[0], true);
+    assert!(!core.packet_is_backstop());
+}
+
+/// #1448 review 4: after a new link the DE1 shows another packet with the same
+/// 164 ml. That is somebody's amount, and the DE1 stops there.
+#[test]
+fn another_packet_with_the_same_volume_is_no_backstop() {
+    let (mut core, out) = claimed(&[water(WATER, 109.0)]);
+    let limited = idle_only(&out)[0].clone();
+    let _ = core.shot_settings_write_result(&limited, true);
+    let _ = core.reset();
+    let mut theirs = limited.clone();
+    theirs[3] -= 5; // another temperature
+    let _ = state(&mut core, 6, 5, 5_000);
+    let _ = core.on_notification(Source::De1ShotSettings, &theirs, 5_100);
+    assert!(!core.packet_is_backstop());
+}
+
+/// #1448 review 5: the link goes before the usual packet is back. The new
+/// one sends it for its outcome, until it has one.
+#[test]
+fn a_new_link_still_owes_the_usual_packet() {
+    let (mut core, limited, _) = restoring();
+    let _ = core.reset();
+    let _ = core.on_notification(Source::De1ShotSettings, &limited, 5_000);
+    let _ = state(&mut core, 2, 0, 5_050);
+    let _ = weight(&mut core, 36.0, 5_100);
+    let out = core.connect_sweep(&de1_domain::ConnectSweepSettings::default(), 5_200);
+    assert_eq!(limits(&ordinary(&out)), [0.0; 0]);
+    let sent = idle_only(&out);
+    assert_eq!(limits(&sent), [250.0]);
+    let mut out = core.shot_settings_write_unknown(&sent[0]);
+    out.commands
+        .extend(reading(&mut core, 36.0, 5_300).commands);
+    assert_eq!(idle_only(&out), sent, "asked again");
+    let _ = core.shot_settings_write_result(&sent[0], true);
+    let hotter = SteamHotWaterTargets {
+        steam_temp_c: 150.0,
+        ..users_water()
+    };
+    let out = core.set_steam_hotwater_targets(&hotter);
+    assert!(idle_only(&out).is_empty(), "nothing owed any more");
 }
 
 /// Pausing leaves the step next, so its limit stays.

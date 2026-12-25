@@ -605,11 +605,10 @@ impl CremaCore {
         if let Some(event) = self.shot_settings_projection() {
             out.events.push(event);
         }
-        let backstop_ml = self
+        let lower = self
             .hot_water_target()
-            .and_then(|t| t.stop_weight_g)
-            .map(|_| packet.hot_water_volume_ml);
-        self.water_limit.wrote(bytes, backstop_ml, idle_only);
+            .is_some_and(|t| self.is_lower_limit(&t));
+        self.water_limit.wrote(bytes, lower, idle_only);
         self.shot_settings_written = Some(bytes);
         self.steam_hotwater_settings = Some(packet);
         true
@@ -749,9 +748,7 @@ impl CremaCore {
         // its result says later (#1095).
         if let Ok(bytes) = <[u8; 9]>::try_from(data) {
             self.idle_settings_pending.retain(|p| p.bytes != bytes);
-            if self.idle_settings_pending.is_empty() {
-                self.water_limit.holds(bytes, self.shot_settings_written);
-            }
+            self.water_limit.read_back(bytes);
         }
         settings.steam_temp_c = shown_steam;
         self.steam_hotwater_settings = Some(settings);
@@ -781,7 +778,6 @@ impl CremaCore {
         {
             self.idle_settings_pending.clear();
             self.timeout_in_doubt = true;
-            self.water_limit.unsure();
             self.steam_milk_update(out);
             self.drive_deferred(out);
         }
@@ -811,6 +807,7 @@ impl CremaCore {
         let Ok(bytes) = <[u8; 9]>::try_from(data) else {
             return out;
         };
+        self.water_limit.outcome(bytes, delivered);
         // Each outcome is its own packet's: the shell may report them out
         // of order (#1095).
         let Some(i) = self
@@ -827,13 +824,6 @@ impl CremaCore {
             // A pour's packet went after it: which the DE1 took last is
             // unknown.
             self.timeout_in_doubt = true;
-        }
-        if delivered == Some(true) && !pending.raced {
-            if self.idle_settings_pending.is_empty() {
-                self.water_limit.holds(bytes, self.shot_settings_written);
-            }
-        } else {
-            self.water_limit.unsure();
         }
         if delivered == Some(true) {
             self.steam_timeout_on_de1 = Some(bytes[TIMEOUT_BYTE]);
