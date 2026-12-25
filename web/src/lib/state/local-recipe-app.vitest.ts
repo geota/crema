@@ -123,7 +123,6 @@ test('actual dormant app boot recovers the prior journal, orders live core input
 		captures.mockRestore();
 		const shotId = JSON.parse(ground.shotJson).id as string;
 		expect(library.getBean('bean:example')?.remaining).toBe(22);
-		expect(library.recipeCaptureFacts().marker).toBeTruthy();
 		expect(await drive(recipeJournal.read())).toBeNull();
 		expect(ordinary).not.toHaveBeenCalled();
 		const undo = getToasts().find((toast) => toast.action?.label === 'Undo' && toast.message.includes('Aborted shot'));
@@ -176,14 +175,15 @@ test('actual dormant app boot recovers the prior journal, orders live core input
 		await saved(app);
 		expect(rawCapture).not.toHaveBeenCalled();
 		const envelope = unownedSaves.mock.calls.flatMap(([, progress]) => ('unowned' in progress ? [progress] : []))[0];
-		expect(envelope.unowned.debit).toMatchObject({ beanId: 'bean:example', before: 22, remaining: 4 });
 		const ordinaryId = JSON.parse(envelope.unowned.rowJson!).id;
-		expect(JSON.parse(envelope.unowned.rowJson!).bagDebit).toBe(18);
+		expect(JSON.parse(envelope.unowned.rowJson!).debitNow).toMatchObject({ kind: 'new' });
 		rawCapture.mockRestore();
 		unownedSaves.mockRestore();
 		expect(await drive(recipeJournal.read())).toBeNull();
 		await drive(history.flushed());
 		expect((await drive(history.loadShot(ordinaryId)))?.record.samples).toHaveLength(1);
+		expect(history.get(ordinaryId)).toMatchObject({ bagDebit: 18 });
+		expect(history.get(ordinaryId)?.debitNow, 'only on its way there').toBeUndefined();
 		expect(library.getBean('bean:example')?.remaining).toBe(4);
 
 		// Actual machine-step Redo keeps the previous positive owner. A real
@@ -290,7 +290,7 @@ test('actual dormant app boot recovers the prior journal, orders live core input
 		let lost = 0;
 		const fault = vi.spyOn(tab.client, 'once').mockImplementation((async (name: OnceName, arg?: unknown) => {
 			const reply = await once(name, arg);
-			if (name === 'recipeEntryWrite' && !lost++) throw new Error('lost acknowledgement');
+			if (name === 'recipeEntryTake' && !lost++) throw new Error('lost acknowledgement');
 			return reply;
 		}) as typeof tab.client.once);
 		try {

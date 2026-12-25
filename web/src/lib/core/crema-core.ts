@@ -8126,17 +8126,10 @@ export interface MqttSettings {
 	/** `…/live` during a shot, steam, water and flush: opt-in. */
 	live: boolean;
 	/**
-	 * Commands from the broker (power, and profile picks where the shell
-	 * offers them): off until the user turns them on (B5).
+	 * Commands from the broker (power and profile picks): off until the
+	 * user turns them on (B5).
 	 */
 	commands: boolean;
-	/**
-	 * Whether this shell offers profile picks from the broker: the select
-	 * and its `profile/set` topic. Not a user's choice. Off until a shell can
-	 * keep a pick's authority up to the profile's write, so a deferred or
-	 * retried upload can't outlive the commands switch (#828).
-	 */
-	profilePicks: boolean;
 	/** Bean and profile names in what Crema publishes. */
 	includeNames: boolean;
 }
@@ -8374,6 +8367,8 @@ export interface MqttInputs {
 export interface MqttPinnedProfile {
 	id: string;
 	name: string;
+	/** The user's own, not a built-in. */
+	custom: boolean;
 }
 
 /** [`parse_mqtt_command_json`]'s request. */
@@ -8435,8 +8430,6 @@ export interface MqttLinkConstants {
 	commandsOff: string;
 	/** [`BUSY`]. */
 	busy: string;
-	/** [`NO_PICKS`]. */
-	noPicks: string;
 }
 
 /** [`mqtt_machine_id_json`]'s request. */
@@ -14292,8 +14285,9 @@ export type MqttCommand =
 	 */
 	| { type: "SleepIfIdle", content?: undefined }
 	/**
-	 * Select this pinned profile, through the LAN remote's request path
-	 * and its gates.
+	 * Select this pinned profile, once `CremaCore::commit_pick` allows it
+	 * (`PickOrigin::Headless`). Also the one already active: Brew may show a
+	 * recipe instead of it.
 	 */
 	| { type: "SelectProfile", content: {
 	id: string;
@@ -14306,8 +14300,8 @@ export type MqttInbound =
 	command: MqttCommand;
 }}
 	/**
-	 * Already so (power ON on an awake DE1, OFF on a sleeping one, the
-	 * active profile): nothing to do and nothing to say.
+	 * Already so (power ON on an awake DE1, OFF on a sleeping one):
+	 * nothing to do and nothing to say.
 	 */
 	| { type: "Unchanged", content?: undefined }
 	/** Refused: publish `publication` and change nothing. */

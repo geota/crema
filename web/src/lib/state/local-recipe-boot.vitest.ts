@@ -89,7 +89,7 @@ test('fresh local boot recovers, then migrates with every library writer exclude
 		// delivery: the bag's grinder is now a record.
 		expect(migrate).toHaveBeenCalledTimes(1);
 		expect(migrate.mock.contexts[0]).toBe(library);
-		const delivered = once.mock.calls.findIndex(([name]) => name === 'recipeEntryWrite');
+		const delivered = once.mock.calls.findIndex(([name]) => name === 'recipeEntryTake');
 		expect(delivered).toBeGreaterThanOrEqual(0);
 		expect(once.mock.invocationCallOrder[delivered]).toBeLessThan(migrate.mock.invocationCallOrder[0]);
 		expect(during!.exclusive).toBe(true);
@@ -139,7 +139,7 @@ test('fresh local boot recovers, then migrates with every library writer exclude
 		// ones after it, and all of them wait in the inbox.
 		const ask = tab.client.once.bind(tab.client);
 		down = vi.spyOn(tab.client, 'once').mockImplementation((async (name: OnceName, arg?: unknown) => {
-			if (name === 'recipeEntryWrite') throw new Error('store down');
+			if (name === 'recipeEntryTake') throw new Error('store down');
 			return ask(name, arg);
 		}) as typeof tab.client.once);
 		await drive(core.setCupValue(CupField.Yield, 40, await advance(100), Date.now()));

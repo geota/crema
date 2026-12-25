@@ -57,7 +57,9 @@ import {
 } from '#lib/bean/index.js';
 import { dismissConfirm, getActiveDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
 import { dismissToast, getToasts } from '#lib/components/shared/toast.svelte.js';
+import { getHistoryStore } from '#lib/history/index.js';
 import { getProfileStore } from '#lib/profiles/index.js';
+import { heldBags } from '#lib/testing/held-bags.js';
 import { changeEveryField } from '#lib/testing/edit-every-field.js';
 import BeanEditPage from './BeanEditPage.svelte';
 import RoasterEditor from './RoasterEditor.svelte';
@@ -284,6 +286,35 @@ describe('the bag editor keeps a draft', () => {
 		await tick();
 		await tick();
 		expect(library.getBean('bean:a')!.remaining).toBe(201);
+	});
+
+	it('where history holds the weights and can\'t be used, all but the weight is saved, and the person is told (X70)', async () => {
+		const root = mountEditor(BeanEditPage, { bean: bag() });
+		library.bagsAreHistorys();
+		onTestFinished(() => library.bagsAreOwn());
+		type(inputWith(root, 'Guji'), 'Guji Natural');
+		root.querySelector<HTMLButtonElement>('button[aria-label="Increase Remaining"]')!.click();
+		flushSync();
+		button(root, 'Save').click();
+		await vi.waitFor(() => expect(getToasts().map((t) => t.message)).toContain('History isn’t available, so the bag’s weight can’t be changed.'));
+		expect(library.getBean('bean:a')).toMatchObject({ name: 'Guji Natural', remaining: 200 });
+	});
+
+	it('a size corrected while a shot still lands keeps what the shot took (X70)', async () => {
+		const root = mountEditor(BeanEditPage, { bean: bag() });
+		const held = await heldBags(library);
+		onTestFinished(() => held.release());
+		const land = vi.spyOn(getHistoryStore(), 'landTakes').mockImplementation(async () => {
+			held.take('bean:a', 18);
+			return true;
+		});
+		onTestFinished(() => land.mockRestore());
+		button(root, '340g').click();
+		flushSync();
+		button(root, 'Save').click();
+		await vi.waitFor(() => expect(library.getBean('bean:a')).toMatchObject({ bagSize: 340 }));
+		expect(held.of('bean:a')).toEqual({ remaining: 182, bagSize: 340 });
+		expect(library.getBean('bean:a')).toMatchObject({ remaining: 182 });
 	});
 });
 

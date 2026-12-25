@@ -292,6 +292,10 @@ export interface ShotMetadata {
 	targetRatio?: number | null;
 }
 
+/** `new`: a shot not stored yet, which takes its dose. `edit`: a stored one,
+ * which takes or gives back the difference. `doseG`: the dose of a row without one. */
+export interface DebitNow { kind: 'new' | 'edit'; doseG: number | null }
+
 /**
  * One finished shot, persisted by the shell.
  *
@@ -454,6 +458,13 @@ export interface StoredShot {
 	 * the field and on a row with no bag. Core `StoredShot::bag_debit`.
 	 */
 	bagDebit?: number | null;
+	/**
+	 * This row takes from its bag when history.db stores it (X70). Only on its
+	 * way there: the store reads it, and never keeps it. It is part of the row
+	 * so that it is in every place a row waits. Sent again for a row that is
+	 * stored it moves nothing, unless the bag or dose differs.
+	 */
+	debitNow?: DebitNow;
 	/**
 	 * The shot is a replay of a capture, not a live pull (#488 batch 6): it is
 	 * recorded and marked in History, but never uploaded and never debits a

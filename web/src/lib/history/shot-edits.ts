@@ -263,10 +263,12 @@ export interface ShotEditSettled {
 export interface ShotEditStores {
 	readonly history: {
 		get(id: string): AnyShot | undefined;
-		saveShotEdits(id: string, draft: ShotEditDraft, bagDebit?: number | null): void;
+		saveShotEdits(id: string, draft: ShotEditDraft, bagDebit?: number | null, takes?: boolean): void;
 	};
 	readonly beans: {
 		readonly allGrinders: readonly Grinder[];
+		/** history.db moves the bags, with the row (X70). */
+		readonly historyHoldsBags?: boolean;
 		settleShotEdit(input: ShotEditSettle): ShotEditSettled;
 	};
 }
@@ -296,7 +298,8 @@ export interface ShotEditOutlets {
  * back what the row took; the dose it moves is the one the row recorded),
  * then a dose change re-settled on the new bag; a dose change alone through
  * `resettle_remaining`. A replay or a remote's copy of the hub's shot took
- * nothing, so its dose moves no bag.
+ * nothing, so its dose moves no bag. Where history.db holds the bags (X70),
+ * the row says only that it moves them: all of this is then the store's.
  */
 export function saveShotEdits(
 	id: string,
@@ -321,7 +324,9 @@ export function saveShotEdits(
 	const newDoseG = after.metadata.dose ?? null;
 	let bagDebit: number | null | undefined;
 	let emptied: string | null = null;
-	if (fromBagId !== toBagId || oldDoseG !== newDoseG) {
+	const moves = fromBagId !== toBagId || oldDoseG !== newDoseG;
+	const takes = moves && stores.beans.historyHoldsBags === true;
+	if (moves && !takes) {
 		const settled = stores.beans.settleShotEdit({
 			fromBagId,
 			toBagId,
@@ -334,7 +339,7 @@ export function saveShotEdits(
 		if (settled.moves) bagDebit = settled.bagDebit;
 		emptied = settled.emptiedBagId;
 	}
-	stores.history.saveShotEdits(id, draft, bagDebit);
+	stores.history.saveShotEdits(id, draft, bagDebit, takes);
 	if (effects.visualizer) out.visualizer();
 	if (effects.decent) out.decent();
 	if (emptied) out.bagEmptied(emptied);

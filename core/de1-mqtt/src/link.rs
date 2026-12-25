@@ -30,9 +30,6 @@ pub const COMMANDS_OFF: &str = "Commands are off in Crema";
 /// The refusal when the DE1 is too busy for a sleep.
 pub const BUSY: &str = "Not while the DE1 is busy";
 
-/// Refused where profile picks aren't offered (`MqttSettings::profile_picks`).
-pub const NO_PICKS: &str = "Crema doesn't take profile picks from a hub";
-
 /// [`mqtt_link_constants`]' answer.
 #[typeshare]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,8 +54,6 @@ pub struct MqttLinkConstants {
     pub commands_off: String,
     /// [`BUSY`].
     pub busy: String,
-    /// [`NO_PICKS`].
-    pub no_picks: String,
 }
 
 /// The constants above, for the shells.
@@ -74,7 +69,6 @@ pub fn mqtt_link_constants() -> MqttLinkConstants {
         password_bytes: u32::try_from(PASSWORD_CHARS).unwrap_or(u32::MAX),
         commands_off: COMMANDS_OFF.to_owned(),
         busy: BUSY.to_owned(),
-        no_picks: NO_PICKS.to_owned(),
     }
 }
 

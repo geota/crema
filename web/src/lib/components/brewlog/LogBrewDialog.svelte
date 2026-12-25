@@ -336,8 +336,8 @@
 			recipeName: seed?.recipeName ?? null,
 			brewSeries: seed?.brewSeries ?? null,
 			barista: getSettingsStore().current.baristaName?.trim() || null
-		});
-		if (bean) {
+		}, !!bean && library.historyHoldsBags);
+		if (bean && !library.historyHoldsBags) {
 			// The core's debit (`shot_debit`): the grams taken, 0 with no dose.
 			const debit = library.shotDebit(bean.id, dose, true);
 			history.setBagDebit(record.id, debit.bagDebit ?? null);

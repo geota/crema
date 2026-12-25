@@ -8413,14 +8413,9 @@ data class MqttSettings (
 	val entityPrefix: String,
 	/// `…/live` during a shot, steam, water and flush: opt-in.
 	val live: Boolean,
-	/// Commands from the broker (power, and profile picks where the shell
-	/// offers them): off until the user turns them on (B5).
+	/// Commands from the broker (power and profile picks): off until the
+	/// user turns them on (B5).
 	val commands: Boolean,
-	/// Whether this shell offers profile picks from the broker: the select
-	/// and its `profile/set` topic. Not a user's choice. Off until a shell can
-	/// keep a pick's authority up to the profile's write, so a deferred or
-	/// retried upload can't outlive the commands switch (#828).
-	val profilePicks: Boolean,
 	/// Bean and profile names in what Crema publishes.
 	val includeNames: Boolean
 )
@@ -8694,7 +8689,9 @@ data class MqttInputs (
 @Serializable
 data class MqttPinnedProfile (
 	val id: String,
-	val name: String
+	val name: String,
+	/// The user's own, not a built-in.
+	val custom: Boolean
 )
 
 /// [`parse_mqtt_command_json`]'s request.
@@ -8755,9 +8752,7 @@ data class MqttLinkConstants (
 	/// [`COMMANDS_OFF`].
 	val commandsOff: String,
 	/// [`BUSY`].
-	val busy: String,
-	/// [`NO_PICKS`].
-	val noPicks: String
+	val busy: String
 )
 
 /// [`mqtt_machine_id_json`]'s request.
@@ -15162,8 +15157,9 @@ sealed class MqttCommand {
 	@Serializable
 	@SerialName("SleepIfIdle")
 	object SleepIfIdle: MqttCommand()
-	/// Select this pinned profile, through the LAN remote's request path
-	/// and its gates.
+	/// Select this pinned profile, once `CremaCore::commit_pick` allows it
+	/// (`PickOrigin::Headless`). Also the one already active: Brew may show a
+	/// recipe instead of it.
 	@Serializable
 	@SerialName("SelectProfile")
 	data class SelectProfile(val content: MqttCommandSelectProfileInner): MqttCommand()
@@ -15195,8 +15191,8 @@ sealed class MqttInbound {
 	@Serializable
 	@SerialName("Run")
 	data class Run(val content: MqttInboundRunInner): MqttInbound()
-	/// Already so (power ON on an awake DE1, OFF on a sleeping one, the
-	/// active profile): nothing to do and nothing to say.
+	/// Already so (power ON on an awake DE1, OFF on a sleeping one):
+	/// nothing to do and nothing to say.
 	@Serializable
 	@SerialName("Unchanged")
 	object Unchanged: MqttInbound()
