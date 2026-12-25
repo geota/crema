@@ -13,7 +13,9 @@
 //!    keyed by the scale's model, its role (always the cup until dual scale),
 //!    the button, a long press and the context (`Manual` while a guided brew
 //!    runs or is paused, else `Any`). A long press counts as a short one
-//!    until the scale's layout says long presses are verified.
+//!    until the scale's layout says long presses are verified; until then a
+//!    long frame within 2 s of the same button's short one is the same hold
+//!    and does nothing more.
 //! 4. **Runs it through the existing request methods**, so every gate is the
 //!    one the app's own control uses: [`tare_scale`](CremaCore::tare_scale),
 //!    [`start_shot`](CremaCore::start_shot) with the desired profile (the shot
@@ -74,6 +76,11 @@ use crate::{CoreOutput, CremaCore, Event, duration_to_ms};
 
 /// The same `(button, long)` again within this is the same press.
 pub const BUTTON_DEBOUNCE: Duration = Duration::from_millis(400);
+
+/// A long-press frame this soon after the same button's short one is the same
+/// hold, on a scale whose long presses count as short ones (#700). No scale
+/// is known to send both. A Half Decent Scale counts a hold as long at 0.9 s.
+const HOLD_REPEAT: Duration = Duration::from_secs(2);
 
 /// How long after a press on a sleeping DE1 the scale's LCD is turned off
 /// again (de1app `after 1000 decentscale_disable_lcd 0`).
@@ -193,6 +200,8 @@ pub(crate) struct ScaleButtons {
     pub(crate) map: Vec<ButtonMapEntry>,
     /// When each `(button, long)` was last handled.
     last: Vec<((u8, bool), Duration)>,
+    /// When each button's short frame was last handled.
+    last_short: Vec<(u8, Duration)>,
     /// The scale timer was last started by a press.
     timer_running: bool,
     /// When to turn the scale's LCD off again.
@@ -200,9 +209,23 @@ pub(crate) struct ScaleButtons {
 }
 
 impl ScaleButtons {
-    /// A press of `(button, long)` at `now` repeats one handled within
-    /// [`BUTTON_DEBOUNCE`]; otherwise it is recorded as handled.
-    pub(crate) fn debounced(&mut self, button: u8, long: bool, now: Duration) -> bool {
+    /// `press` at `now`, taken as a `long` one or not, repeats one handled
+    /// within [`BUTTON_DEBOUNCE`], or is the long frame of a hold whose short
+    /// one was handled within [`HOLD_REPEAT`]; otherwise it is recorded as
+    /// handled.
+    pub(crate) fn debounced(&mut self, press: ButtonPress, long: bool, now: Duration) -> bool {
+        let button = press.button;
+        // Only while a long press acts as a short one: a long frame on its
+        // own is still a press.
+        if press.long
+            && !long
+            && self
+                .last_short
+                .iter()
+                .any(|(b, at)| *b == button && now.saturating_sub(*at) < HOLD_REPEAT)
+        {
+            return true;
+        }
         let key = (button, long);
         if let Some((_, at)) = self.last.iter_mut().find(|(k, _)| *k == key) {
             if now.saturating_sub(*at) < BUTTON_DEBOUNCE {
@@ -212,12 +235,17 @@ impl ScaleButtons {
         } else {
             self.last.push((key, now));
         }
+        if !press.long {
+            self.last_short.retain(|(b, _)| *b != button);
+            self.last_short.push((button, now));
+        }
         false
     }
 
     /// A new scale link: its presses, timer and LCD start fresh.
     pub(crate) fn scale_changed(&mut self) {
         self.last.clear();
+        self.last_short.clear();
         self.timer_running = false;
         self.lcd_off_at = None;
     }
@@ -274,7 +302,7 @@ impl CremaCore {
         };
         let layout = scale.capabilities().buttons;
         let long = press.long && layout.is_some_and(|l| l.long_press);
-        if self.scale_buttons.debounced(press.button, long, now) {
+        if self.scale_buttons.debounced(press, long, now) {
             return;
         }
         out.events.push(Event::ScaleButtonPressed {
@@ -1492,6 +1520,85 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, Event::ScaleButtonAction { long: false, .. }))
         );
+    }
+
+    /// A Decent Scale's button frame, long or short.
+    fn decent(core: &mut CremaCore, button: u8, long: bool, at_ms: u64) -> CoreOutput {
+        let mut f = [0x03, 0xAA, button, if long { 2 } else { 1 }, 0, 0, 0];
+        f[6] = f[..6].iter().fold(0, |a, b| a ^ b);
+        core.on_notification(Source::ScaleWeight, &f, at_ms)
+    }
+
+    /// Ready to start, on a Decent Scale whose [] starts and stops a shot.
+    fn decent_ready() -> CremaCore {
+        let mut core = ready_to_start();
+        core.connect_scale("Decent Scale", &[]);
+        let mut entries = core.scale_buttons.map.clone();
+        for e in &mut entries {
+            e.model = "Decent Scale".to_owned();
+        }
+        core.set_scale_buttons(entries);
+        core
+    }
+
+    /// #700: a hold that sends a short frame and then a long one is one
+    /// press: it starts the shot and doesn't cancel it.
+    #[test]
+    fn a_long_frame_within_2_s_of_the_buttons_short_one_is_the_same_press() {
+        for gap in [100, 450, 1_000, 1_999] {
+            let mut core = decent_ready();
+            let first = decent(&mut core, 2, false, 3_000);
+            assert_eq!(actions(&first), done(ButtonAction::StartStopShot));
+            assert!(core.shot_starting());
+            let hold = decent(&mut core, 2, true, 3_000 + gap);
+            assert!(actions(&hold).is_empty(), "{gap} ms");
+            assert!(hold.commands.is_empty(), "{gap} ms");
+            assert!(core.shot_starting(), "{gap} ms: not cancelled");
+        }
+        // From 2 s it is a press of its own.
+        let mut core = decent_ready();
+        let _ = decent(&mut core, 2, false, 3_000);
+        let later = decent(&mut core, 2, true, 5_000);
+        assert_eq!(actions(&later), done(ButtonAction::StartStopShot));
+        assert!(!core.shot_starting(), "cancelled");
+    }
+
+    #[test]
+    fn a_long_frame_on_its_own_is_a_press_and_stops_a_shot() {
+        let mut core = decent_ready();
+        let start = decent(&mut core, 2, true, 3_000);
+        assert_eq!(actions(&start), done(ButtonAction::StartStopShot));
+        assert!(core.shot_starting());
+        // Only a short frame makes the next long one a repeat.
+        let _ = report(&mut core, ESPRESSO, 3_500);
+        let stop = decent(&mut core, 2, true, 4_500);
+        assert_eq!(actions(&stop), done(ButtonAction::StartStopShot));
+        assert!(stop.commands.iter().any(|c| matches!(c, Command::Stop)));
+    }
+
+    #[test]
+    fn a_short_press_after_a_short_one_is_never_a_hold() {
+        let mut core = decent_ready();
+        let _ = decent(&mut core, 2, false, 3_000);
+        let second = decent(&mut core, 2, false, 3_500);
+        assert_eq!(actions(&second), done(ButtonAction::StartStopShot));
+        assert!(!core.shot_starting(), "cancelled");
+    }
+
+    #[test]
+    fn a_long_frame_of_the_other_button_or_a_new_link_is_a_press() {
+        let mut core = decent_ready();
+        let tare = decent(&mut core, 1, false, 3_000);
+        assert_eq!(actions(&tare), done(ButtonAction::Tare));
+        let start = decent(&mut core, 2, true, 3_500);
+        assert_eq!(actions(&start), done(ButtonAction::StartStopShot));
+        assert!(core.shot_starting());
+        // The scale connected again: nothing before it counts.
+        let mut core = decent_ready();
+        let _ = decent(&mut core, 1, false, 3_000);
+        core.connect_scale("Decent Scale", &[]);
+        let tare = decent(&mut core, 1, true, 3_500);
+        assert_eq!(actions(&tare), done(ButtonAction::Tare));
     }
 
     #[test]

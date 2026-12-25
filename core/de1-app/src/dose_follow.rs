@@ -1382,7 +1382,7 @@ impl CremaCore {
         };
         let layout = scale.capabilities().buttons;
         let long = press.long && layout.is_some_and(|l| l.long_press);
-        if self.dose_buttons.debounced(press.button, long, now) {
+        if self.dose_buttons.debounced(press, long, now) {
             return;
         }
         out.events.push(Event::DoseScaleButtonPressed {

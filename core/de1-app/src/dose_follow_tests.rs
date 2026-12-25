@@ -736,6 +736,28 @@ fn dose_scale_circle_tares_dose_scale() {
     );
 }
 
+/// #700: as the cup scale's, a long frame soon after the short one is the
+/// same hold; on its own it is a press.
+#[test]
+fn a_dose_scale_hold_is_one_press() {
+    let mut core = CremaCore::new();
+    core.connect_dose_scale("Decent Scale", &[]);
+    core.on_notification(Source::De1State, &[2, 0], 10);
+    let mut long = decent_button(1);
+    long[3] = 2;
+    long[6] ^= 2;
+    let mut presses = |frame: &[u8], at: u64| {
+        core.on_notification(Source::DoseScaleWeight, frame, at)
+            .events
+            .iter()
+            .filter(|e| matches!(e, Event::ScaleButtonAction { .. }))
+            .count()
+    };
+    assert_eq!(presses(&decent_button(1), 1_000), 1);
+    assert_eq!(presses(&long, 2_000), 0, "the same hold");
+    assert_eq!(presses(&long, 4_000), 1, "a press of its own");
+}
+
 #[test]
 fn a_dose_button_never_starts_a_shot() {
     let mut core = CremaCore::new();
