@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelStore
 import coffee.crema.beans.BeanLibrary
 import coffee.crema.beans.LibraryStore
 import coffee.crema.beans.newBean
+import coffee.crema.beans.savedGrind
 import coffee.crema.core.NotificationSource
 import coffee.crema.core.ShotDisposition
 import coffee.crema.history.RecipeEntryCut
@@ -114,12 +115,12 @@ class RecipeCaptureVmTest {
         return core.onNotification(NotificationSource.DE1_STATE, byteArrayOf(2, 0), at + duration)
     }
 
-    private fun finish(vm: MainViewModel, at: ULong, duration: ULong, disposition: ShotDisposition) {
+    private fun finish(vm: MainViewModel, at: ULong, duration: ULong, disposition: ShotDisposition, wall: Long = 100_000L) {
         val core = VmHarness.bridge(vm)
         val done = pull(vm, at, duration)
         assertEquals("shot", core.recipePendingKind())
         VmHarness.library(vm).captureCompletedShot(duration.toLong(), 0f, null, null,
-            now = 100_000L + (at + duration).toLong(), shotId = "shot:caller-id", disposition = disposition, sampleCount = 1u,
+            now = wall + (at + duration).toLong(), shotId = "shot:caller-id", disposition = disposition, sampleCount = 1u,
             recipeCapture = assertNotNull(captureOf(done)))
         waitWork(VmHarness.library(vm))
     }
@@ -198,6 +199,73 @@ class RecipeCaptureVmTest {
         assertFalse(waits(controller))
         assertEquals(1, VmHarness.rows(vm).size)
         assertEquals(listOf("b" to 100f), VmHarness.ownState(vm).beans.map { it.id to it.remaining })
+    }
+
+    /** A shot written late never puts its grind back over one saved after it finished; one saved
+     * before it, or by the shot ahead of it, it replaces as ever. */
+    @Test fun `a shot that waited leaves a grind saved after it alone`() {
+        val vm = setup(grinders = listOf(coffee.crema.core.Grinder(id = "g", name = "Example grinder", scale = coffee.crema.core.GrindScale(0f, 50f, 0.5f, ""), updatedAt = 1L)))
+        val controller = VmHarness.library(vm)
+        VmHarness.onMain("auto-save") { vm.setGrindAutoSave(true) }
+        fun grind() = VmHarness.ownState(vm).beans.single().savedGrind("g")?.grind
+        fun save(grind: String) = VmHarness.onMain("the grind saved") {
+            val opened = VmHarness.ownState(vm).beans.single()
+            vm.updateBean(bagId, "", null, opened) { it.copy(grinds = listOf(coffee.crema.core.BagGrind("g", "Example grinder", grind, starred = false))) }
+        }
+        fun shot(at: ULong, grind: String, wall: Long = 100_000L) {
+            VmHarness.bridge(vm).setShotSelections(
+                """{"bean":{"beanId":"$bagId","name":"Example bag"},"grinderId":"g","grinderName":"Example grinder","grind":"$grind"}""")
+            finish(vm, at, 12_000uL, ShotDisposition.Record, wall)
+        }
+        fun waiting(work: () -> Unit) {
+            SafeFile.beforeRename = { if (recording(it)) throw IOException("the entry can't be saved") }
+            work()
+            assertTrue(waits(controller))
+            SafeFile.beforeRename = {}
+            controller.retryRecipeCompletionForTest(102_000)
+            waitWork(controller)
+            assertFalse(waits(controller))
+        }
+        waiting { shot(1_000uL, "11"); shot(21_000uL, "12") }
+        assertEquals("12", grind(), "the later of two that waited")
+        waiting { shot(41_000uL, "12.5"); save("14") }
+        assertEquals("14", grind(), "saved after the shot")
+        waiting { shot(61_000uL, "13", wall = System.currentTimeMillis()) }
+        assertEquals("13", grind(), "saved before the shot")
+    }
+
+    /** Erase all: an Undo that couldn't be written goes too, and holds no backup back. */
+    @Test fun `erase takes a kept discard that waits along`() {
+        val vm = setup()
+        val controller = VmHarness.library(vm)
+        finish(vm, 1_000uL, 1_000uL, ShotDisposition.DiscardAborted)
+        SafeFile.beforeRename = { if (recording(it)) throw IOException("the shot can't be saved") }
+        vm.undoDiscardShot()
+        waitWork(controller)
+        assertTrue(controller.recipeWaits)
+        val erase = VmHarness.onMain("erase") { vm.eraseAll() }
+        VmHarness.idleUntil("the erase") { erase.isCompleted }
+        SafeFile.beforeRename = {}
+        assertFalse(controller.recipeWaits)
+        assertTrue(VmHarness.rows(vm).isEmpty())
+    }
+
+    @Test fun `a recipe discard shown after an erase began offers no Undo`() = discardMeetsAnErase(arm = true)
+
+    @Test fun `a plain discard shown after an erase began offers no Undo`() = discardMeetsAnErase(arm = false)
+
+    private fun discardMeetsAnErase(arm: Boolean) {
+        val vm = setup(arm = arm)
+        val controller = VmHarness.library(vm)
+        var erase: kotlinx.coroutines.Job? = null
+        controller.beforeRecipeCutReleaseForTest = { controller.beforeRecipeCutReleaseForTest = null; erase = vm.eraseAll() }
+        val done = pull(vm, 1_000uL, 1_000uL)
+        controller.captureCompletedShot(1_000L, 0f, null, null, now = 102_000L, shotId = "shot:caller-id",
+            disposition = ShotDisposition.DiscardAborted, sampleCount = 1u, recipeCapture = assertNotNull(captureOf(done)))
+        VmHarness.idleUntil("the erase, and the round it met") { erase?.isCompleted == true && controller.recipeRoundsInFlightForTest == 0 }
+        assertNull(VmHarness.ownState(vm).discardToastMessage)
+        vm.undoDiscardShot()
+        assertTrue(VmHarness.rows(vm).isEmpty())
     }
 
     /** Erase all, with an entry waiting that can't be saved: it goes too. */

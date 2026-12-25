@@ -214,7 +214,7 @@ class LibraryController(
     /** Synchronously update the UI snapshot (the VM's `_ui.update`). Keeps the rows. */
     private val updateUi: ((MainUiState) -> MainUiState) -> Unit,
     /** Change the history or the bean library: [UiStore.edit]. */
-    private val editRows: EditRows,
+    private val applyRows: EditRows,
     /** Surface a user-facing message (the VM's snackbar channel). */
     private val notify: (String) -> Unit,
     /** Show a message on this hub's paired remotes; nothing off the hub. */
@@ -347,7 +347,9 @@ class LibraryController(
     /** Set bags' weights in history.db, and here after. Unless it can, they stay, and the person is told. */
     private suspend fun setBags(bags: List<coffee.crema.beans.BagWeightSet>): Boolean {
         val out = historyStore.setBags(bags)
-        bagNotSet(out)?.let(notify)
+        // The rest of the edit is saved, and its editor closed: say what isn't.
+        if (out == coffee.crema.history.BagSet.WAITING) notify("The bag's weight wasn't changed: a shot is still being saved. Try again in a moment.")
+        else bagNotSet(out)?.let(notify)
         return out == coffee.crema.history.BagSet.SET
     }
 
@@ -431,6 +433,8 @@ class LibraryController(
     private var recipeRouteClosing = false
     @Volatile private var recipeRouteReady = false
     private var expireRecipeDiscard = false
+    /** Erase all began: what the recipe route still holds or shows is erased with the rest. */
+    @Volatile private var recipeErased = false
     // A verdict (set aside, discarded) leaves the core's run ahead of the
     // store's: the route reopens once nothing waits, re-seeding the run from
     // the store (X66 item 6).
@@ -564,6 +568,7 @@ class LibraryController(
                 fifoThenRoute {
                     if (recipeFifoDelegate.isInitialized()) {
                         if (recipeRouteClosing) recipeFifo.close()
+                        if (recipeErased) recipeFifo.erase()
                         else if (expireRecipeDiscard) recipeFifo.expireDiscard()
                     }
                     expireRecipeDiscard = false
@@ -1178,6 +1183,7 @@ class LibraryController(
     }
 
     private fun presentRecipeReceipt(receipt: RecipeEntryCut.Receipt) {
+        if (recipeErased) return
         if (receipt.refused != null) recipeReseed.value = true
         if (receipt.unowned != null) return presentUnownedReceipt(receipt.unowned)
         if (receipt.refused != null) return
@@ -1417,6 +1423,28 @@ class LibraryController(
         coffee.crema.persist.StoreHealth.ABSENT -> coffee.crema.core.LocalHealth.Absent
         coffee.crema.persist.StoreHealth.DAMAGED -> coffee.crema.core.LocalHealth.Damaged
         coffee.crema.persist.StoreHealth.UNAVAILABLE -> coffee.crema.core.LocalHealth.Unavailable
+    }
+
+    /** When a bag's grind for a grinder was last saved here (bag, grinder), for [autoSaveGrind]. The
+     * bag's own `updatedAt` can't say: a shot's debit stamps it too. */
+    private val grindSavedAt = java.util.concurrent.ConcurrentHashMap<Pair<String, String>, Long>()
+
+    /** Every library edit here, noting the grinds it saves ([grindSavedAt]). */
+    private fun editRows(rows: (LibraryRows) -> LibraryRows, rest: (MainUiState) -> MainUiState) {
+        var saved = emptyList<Pair<String, String>>()
+        applyRows({ before ->
+            rows(before).also { after ->
+                val was = before.beans.associateBy { it.id }
+                saved = after.beans.flatMap { b ->
+                    val a = was[b.id]
+                    if (a == null || a.grinds == b.grinds) return@flatMap emptyList()
+                    (a.grinds.orEmpty() + b.grinds.orEmpty()).map { it.grinderId }.distinct()
+                        .filter { a.savedGrind(it)?.grind != b.savedGrind(it)?.grind }.map { b.id to it }
+                }
+            }
+        }, rest)
+        val now = System.currentTimeMillis()
+        saved.forEach { grindSavedAt[it] = now }
     }
 
     private fun editBeans(edit: (BeanRows) -> BeanRows) = editRows({ it.copy(beans = edit(it.beans)) }, { it })
@@ -3832,6 +3860,10 @@ class LibraryController(
      *  composes both with its settings + maintenance resets. */
     fun eraseAll() {
         if (recipeRouteOpen) closeRecipeRoute()
+        recipeErased = true
+        // A cut still running erases them as it ends.
+        fifoThenRoute { if (!recipeCutRunning && recipeFifoDelegate.isInitialized()) recipeFifo.erase() }
+        consumeDiscardToast()
         customProfilesJson = emptyList()
         pinnedIds = emptySet()
         hiddenIds = emptySet()
@@ -4990,12 +5022,15 @@ class LibraryController(
      * Auto-save (#488, review F8): after a kept shot recorded on this device,
      * with "Save each shot's grind to its bag" on, its grind is saved for its
      * bag and grinder as Brew's Save would. A remote's mirror copy never
-     * saves. A message only when the saved value changed.
+     * saves. A message only when the saved value changed. A shot written late
+     * leaves a grind saved after it finished alone.
      */
     private fun autoSaveGrind(shot: coffee.crema.history.ShotMeta, now: Long = System.currentTimeMillis()) {
         val s = uiState()
         if (s.grindAutoSave != true) return
         val beanId = shot.bean?.beanId ?: return
+        val slot = beanId to (shot.grinderId?.takeIf { it.isNotBlank() } ?: coffee.crema.beans.NO_GRINDER_ID)
+        if ((grindSavedAt[slot] ?: 0) > shot.completedAtMs) return
         var saved: coffee.crema.core.GrindSave? = null
         editBeans { rows ->
             rows.mapped { b ->
@@ -5019,6 +5054,8 @@ class LibraryController(
             }
         }
         val out = saved ?: return
+        // As of the shot, so the next one that waited still saves its own.
+        grindSavedAt[slot] = shot.completedAtMs
         if (!out.changed) return
         persistLibrary()
         val grind = shot.grindSetting?.takeIf { it.isNotBlank() } ?: return

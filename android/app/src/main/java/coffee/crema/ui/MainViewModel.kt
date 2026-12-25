@@ -809,7 +809,7 @@ class MainViewModel @JvmOverloads constructor(
         driveBusy = { drive.state.value.busy },
         restoreRunning = { restoreState() == coffee.crema.restore.RestoreState.RUNNING },
         updateUi = { transform -> _ui.update(transform) },
-        editRows = { rows, rest -> _ui.edit(rows, rest) },
+        applyRows = { rows, rest -> _ui.edit(rows, rest) },
         notify = { notifyUser(it) },
         tellRemotes = { proxy.broadcastEvent(it) },
         appendLog = { appendLog(it) },
