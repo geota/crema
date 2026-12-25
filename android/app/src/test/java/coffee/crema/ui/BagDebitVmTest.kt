@@ -582,7 +582,8 @@ class BagDebitVmTest {
         vm.updateBean("a", "", null, VmHarness.ownState(vm).beans.single()) { it.copy(remaining = 20f) }
         VmHarness.settleBags(vm)
         vm.deleteBean("a")
-        VmHarness.idle()
+        // The file starts at 200 g too: once it has no bag, only the import's save can say so.
+        VmHarness.idleUntil("the delete saved") { libraryOnDisk().beans.isEmpty() }
         vm.importBeanconquerorUri(android.net.Uri.fromFile(archive))
         VmHarness.idleUntil("the import saved") { libraryOnDisk().beans.singleOrNull()?.remaining == 200f }
         VmHarness.idle()
