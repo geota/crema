@@ -20,6 +20,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -98,6 +100,18 @@ internal fun finishedAfter(shown: FinishedRun?, lastLive: RecipeRunView?, view: 
         totalMs = same?.clock?.let { coffee.crema.ui.brewlog.runClockAt(it, nowWall) },
     )
 }
+
+/**
+ * This device holds its own recipe runs: it isn't a paired remote, whose hub
+ * does (O1), nor a replay, which records nothing. Otherwise the recipe route
+ * takes no input, and a run in progress waits, out of sight, until it does
+ * again (#860).
+ */
+internal val MainUiState.ownsRuns: Boolean
+    get() = mirror == null && multiDevice.proxyRole != "secondary" && !multiDevice.replayPrimary
+
+/** Recipes run on this device now: the recipe boot, and its own runs. */
+internal val MainUiState.runsRecipes: Boolean get() = recipeRun.onRecipes && ownsRuns
 
 /** Running or paused: it holds the picker and the screen (§3.4, §3.13). */
 fun runLive(view: RecipeRunView?): Boolean =
@@ -192,6 +206,11 @@ fun MainUiState.runHoldsScreen(): Boolean =
  *   the run weighs on (the view's `weighsOn`, #877) while a hand step is
  *   armed on a pour or running, at most every [FEED_INTERVAL_MS]; a tick when the core asks (`nextWakeMs`), on
  *   any step, so a run left on a machine step times out too.
+ * - **Role** ([followRole]): the route opens when this device first holds its
+ *   own runs ([ownsRuns]), at boot or once it stops being a remote. While it
+ *   is a remote or a replay it has no view, no holds and takes no input.
+ *   After a time as a remote the route reopens from the history, so a run
+ *   left in progress comes back by the rules of a relaunch.
  * - **Holds** ([refresh]): the screen hold and its timed end, and the
  *   keep-alive leg with its bounded wake lock (session-holder §7.8). The
  *   saver, the firmware flash and the pick lock read the view in
@@ -242,24 +261,61 @@ internal class RecipeRunController(
 
     // ── Boot ─────────────────────────────────────────────────────────────
 
+    /** This session replays a capture until a restart, whatever the setting says since. */
+    @Volatile private var replayedAtBoot = false
+
     /**
      * Choose the boot once startup has loaded, and on the recipe boot open
-     * the route (journal recovery and resume first). A failure stops the
-     * runner; it never falls back to the facade.
+     * the route once this device holds its own runs ([followRole]).
      */
     suspend fun boot() {
         library.awaitRows()
-        val s = uiFlow.value
+        replayedAtBoot = uiFlow.value.multiDevice.replayPrimary
         val kind = forcedBoot
-            ?: AppBoot.choose(library.historySupportsRuns, remote = s.multiDevice.proxyRole == "secondary", replay = s.multiDevice.replayPrimary)
+            ?: AppBoot.choose(library.historySupportsRuns)
         update { it.copy(boot = kind) }
         log("Boot: ${if (kind == AppBootKind.Recipes) "recipes" else "facade"}")
         if (kind != AppBootKind.Recipes) return
+        // Posted, not immediate: a mode switch sets the role, the mirror and
+        // the core's read-only flag in one turn of the main thread, and the
+        // route opens only on a core that is no mirror any more.
+        scope.launch(Dispatchers.Main) {
+            uiFlow.map { it.ownsRuns }.distinctUntilChanged().collect { followRole(it) }
+        }
+    }
+
+    /** Open the route (journal recovery and resume first) when this device
+     *  first [owns] its runs. After that, let the run go when it no longer
+     *  does, and have the route reopen from the history when it does again:
+     *  the run comes back as after a relaunch, by the same rules. */
+    private suspend fun followRole(owns: Boolean) {
+        when {
+            !owns -> release()
+            bootFailed || replayedAtBoot -> Unit
+            // Not awaited: pairing again must not wait for it.
+            library.recipeRouteReadyNow -> reopening = scope.launch {
+                library.reopenRecipeRoute()
+                released = false
+                // A read that crossed the release may have left its own here.
+                synchronized(viewLock) { lastViewRaw = null }
+                refresh()
+            }
+            else -> openRoute()
+        }
+    }
+
+    /** A failure stops the runner; it never falls back to the facade. */
+    private suspend fun openRoute() {
         try {
             library.enableRecipeRoute(mono(), wallClock())
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (!uiFlow.value.ownsRuns) {
+                // Paired meanwhile: opened once this device is its own again.
+                log("Recipe route not opened on a remote: ${e.message}")
+                return
+            }
             bootFailed = true
             log("Recipe boot failed: ${e.message}")
             notify("Recipes couldn't start. Restart Crema to recover them.")
@@ -271,7 +327,12 @@ internal class RecipeRunController(
     }
 
     /** The route is open and the runner may take input. */
-    private fun ready(): Boolean = state().onRecipes && !bootFailed && library.recipeRouteReadyNow
+    private fun ready(): Boolean = uiFlow.value.runsRecipes && !released && !bootFailed && library.recipeRouteReadyNow
+
+    /** The core still has the run from before this device was a remote: it
+     *  isn't shown and takes no input until the route has reopened. */
+    @Volatile private var released = false
+    private var reopening: Job? = null
 
     // ── The view and the holds ──────────────────────────────────────────
 
@@ -288,9 +349,22 @@ internal class RecipeRunController(
         if (state().onRecipes && library.recipeRouteReadyNow) refresh()
     }
 
+    /** Not this device's runs now: nothing of one shows or holds here. Its
+     *  last checkpoint stays in the history, for when it is again. */
+    private fun release() {
+        reopening?.cancel()
+        released = library.recipeRouteReadyNow
+        synchronized(viewLock) { lastViewRaw = null }
+        pendingReading.set(null)
+        lastFedWeight = null
+        armedOverFed = 0
+        update { it.copy(view = null, holdsScreen = false, pickLock = null) }
+        applyHolds()
+    }
+
     /** Re-read the core's view, and map its holds. Any thread. */
     fun refresh() {
-        if (!state().onRecipes) return
+        if (!uiFlow.value.runsRecipes || released) return
         if (!publishView()) return
         applyHolds()
         wake.trySend(Unit)
@@ -303,7 +377,7 @@ internal class RecipeRunController(
         val stopped = bootFailed
         // Before the run's own change: a machine flow moves the lock alone.
         val lock = gatePickLock(bridge::pickJson)
-        if (lock != state().pickLock) update { it.copy(pickLock = lock) }
+        if (lock != state().pickLock) updateUi { if (!it.ownsRuns) it else it.copy(recipeRun = it.recipeRun.copy(pickLock = lock)) }
         if (raw == lastViewRaw && stopped == lastStopped) return false
         lastViewRaw = raw
         lastStopped = stopped
@@ -312,7 +386,11 @@ internal class RecipeRunController(
         val before = lastLive
         if (runLive(view)) lastLive = view
         val finished = finishedAfter(state().finished, before, view, wallClock(), closedRun)
-        update { it.copy(view = view, stopped = stopped, holdsScreen = screenHeld(view), finished = finished) }
+        updateUi {
+            // A role change since the read has let the run go.
+            if (!it.ownsRuns) it
+            else it.copy(recipeRun = it.recipeRun.copy(view = view, stopped = stopped, holdsScreen = screenHeld(view), finished = finished))
+        }
         true
     }
 
@@ -335,7 +413,8 @@ internal class RecipeRunController(
     /** The shown view's holds, read on the main thread: whichever call lands last applies the newest. */
     private fun applyHolds() {
         scope.launch(Dispatchers.Main.immediate) {
-            val holds = state().view?.holds
+            // As the update: a role change since has let the run go.
+            val holds = state().view?.holds?.takeIf { uiFlow.value.ownsRuns }
             val until = holds?.screenUntilMs
             val keep = holds?.keepAlive == true
             // Bounded like the headless window: a timed lock that the run's
@@ -549,6 +628,30 @@ internal class RecipeRunController(
         true
     }
 
+    /**
+     * Decide the pick [request] and end the run it leaves (`commit_pick`,
+     * X69). Allowed, the caller makes the selection next, in the same turn.
+     * Main thread; it waits for nothing.
+     */
+    internal fun commitPick(request: coffee.crema.core.PickRequest): PickAnswer {
+        if (!ready()) {
+            // No route takes what ending a run changes: only a pick that ends none goes.
+            val verdict = pickVerdict(request, bridge::pickJson)
+            val ends = (verdict as? coffee.crema.core.PickVerdict.Allowed)?.content?.runEffect is coffee.crema.core.RunEffect.Ended
+            return if (ends) PickAnswer.Refused(HUB_RECIPE_BUSY) else pickAnswer(verdict)
+        }
+        return try {
+            val result = library.commitPick(pickRequestJson(request), mono(), wallClock())
+            applyResult(result)
+            pickAnswer(result)
+        } catch (e: Exception) {
+            log("Pick failed: ${e.message}")
+            PickAnswer.Refused(HUB_RECIPE_BUSY)
+        } finally {
+            refresh()
+        }
+    }
+
     /** A cup change on an attributed run is checkpointed with the run, so a restart resumes both. */
     fun checkpointSoon() {
         if (!ready() || !bridge.recipeAttributedActive()) return
@@ -574,7 +677,10 @@ internal class RecipeRunController(
 
     /** Run one user action under [ops], with the buttons waiting. */
     private suspend fun userOp(tell: (String) -> Unit = notify, block: suspend () -> Boolean): Boolean {
-        if (!ready()) return false
+        if (!ready()) {
+            notHere()?.let(tell)
+            return false
+        }
         return ops.withLock {
             update { it.copy(busy = true) }
             try {
@@ -588,6 +694,19 @@ internal class RecipeRunController(
                 update { it.copy(busy = false) }
                 refresh()
             }
+        }
+    }
+
+    /** Why this device runs no recipe of its own now, or null when it does. */
+    private fun notHere(): String? {
+        val s = uiFlow.value
+        return when {
+            !s.recipeRun.onRecipes -> null
+            s.mirror != null || s.multiDevice.proxyRole == "secondary" -> "This device is paired to ${s.remoteHubLabel()}. Your own recipes run here once it’s unpaired."
+            s.multiDevice.replayPrimary -> "Recipes don’t run during a replay."
+            replayedAtBoot -> "Restart Crema to run recipes after a replay."
+            released -> HUB_RECIPE_BUSY
+            else -> null
         }
     }
 
@@ -636,15 +755,6 @@ internal class RecipeRunController(
     private var pumpJob: Job? = null
     private var lastFedWeight: Float? = null
 
-    /** An armed run whose recipe was left for another pick (#1226). The core
-     *  keeps it until the next arm replaces it, so its pour must not start it. */
-    @Volatile private var leftRunId: String? = null
-
-    /** [runId]'s armed run is left for another pick; null: none is. */
-    fun leaveArmed(runId: String?) { leftRunId = runId }
-
-    /** [view] is the armed run [leaveArmed] left. */
-    fun hasLeft(view: RecipeRunView): Boolean = view.phase == RunPhase.Armed && view.runId == leftRunId
     /** Readings over the pour threshold fed in a row while armed. */
     private var armedOverFed = 0
 
@@ -653,7 +763,7 @@ internal class RecipeRunController(
 
     /** A scale reading (the lane): kept for the pump when it is the scale the run weighs on. */
     fun onReading(role: DeviceRole, weightG: Float, flowGS: Float?) {
-        if (!state().onRecipes || role != weighsOn(state().view)) return
+        if (!uiFlow.value.runsRecipes || role != weighsOn(state().view)) return
         pendingReading.set(Reading(role, weightG, flowGS))
         wake.trySend(Unit)
     }
@@ -682,7 +792,7 @@ internal class RecipeRunController(
         // both, changing nothing (#1064). Neither waits for a save (X66).
         if (!ready()) return false
         val mono = mono()
-        val reading = pendingReading.getAndSet(null)?.takeIf { !hasLeft(view) && step.group == StepGroup.Hand && it.role == weighsOn(view) }
+        val reading = pendingReading.getAndSet(null)?.takeIf { step.group == StepGroup.Hand && it.role == weighsOn(view) }
         val input = when {
             reading != null && wantsReading(view, reading) -> buildJsonObject {
                 put("kind", "reading")

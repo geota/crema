@@ -48,8 +48,8 @@ fun ShotMeta.dialInShot(dateLabel: String): DialInShot = DialInShot(
     autoTare = autoTare,
 )
 
-/** What is live on screen (on a remote, the hub's), for the plan. */
-fun MainUiState.dialInContext(): DialInContext = DialInContext(
+/** What is live on screen (on a remote, the hub's), for the plan. [lock]: what keeps it from applying. */
+fun MainUiState.dialInContext(lock: coffee.crema.core.BrewPickLockInput = brewPickLockInput()): DialInContext = DialInContext(
     beans = beans.map { DialInTarget(it.id, archived = it.archivedAt != null) },
     grinders = grinders.map { DialInTarget(it.id, archived = it.archivedAt != null || it.deletedAt != null) },
     profiles = profiles.map { DialInProfile(it.id, it.name) },
@@ -57,7 +57,7 @@ fun MainUiState.dialInContext(): DialInContext = DialInContext(
     activeGrinderId = activeGrinderId,
     stopOnWeight = stopOnWeight,
     autoTare = autoTare,
-    lock = brewPickLockInput(),
+    lock = lock,
 )
 
 /** How Brew carries a plan out. There is no settings step: the plan never writes a global setting. */

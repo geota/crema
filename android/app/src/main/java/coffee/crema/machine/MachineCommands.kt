@@ -110,9 +110,10 @@ interface MachineActions {
      *  (before that, the prefs load would overwrite it after the reply). */
     fun configReady(): Boolean = true
 
-    /** Why a peer may not change this device's profile now (brew-modes §4: a
-     *  shot or a guided brew runs here), worded for the peer; null = it may. */
-    fun profilePickLock(): String? = null
+    /** Peer [remote] picks profile [id]: why it may not now (something is being
+     *  made here, or a recipe is in progress), worded for the peer. Null = it
+     *  may, and an armed recipe has been left for it: the pick is made next. */
+    fun leaveForProfilePick(id: String, remote: String): String? = null
 
     /** Why this device's bag and grinder can't change now (a recipe capture
      *  holds the library while it saves), worded for whoever asked; null = they can. */
@@ -191,9 +192,6 @@ class LocalMachine(
         // A peer's config edit before this device loaded its config would be
         // overwritten by the load after its reply (review 17).
         is MachineCommand.Config -> {
-            // A peer's profile pick while a shot or guided brew runs here
-            // (brew-modes §4): this device's own picker is locked the same way.
-            val locked = if (origin != null && cmd is MachineCommand.SetActiveProfile) actions.profilePickLock() else null
             // A peer's grind dial while this device's grinder collar sets the
             // grind (owner decision 5): refused with the hub's words.
             val followed = if (origin != null && cmd is MachineCommand.SetGrind) actions.grindFollowedBy() else null
@@ -203,9 +201,13 @@ class LocalMachine(
             when {
                 origin != null && !actions.configReady() -> CommandOutcome.Refused("${hostName()} is starting up")
                 held != null -> CommandOutcome.Refused(held)
-                locked != null -> CommandOutcome.Refused(locked)
                 followed != null -> CommandOutcome.Refused(grindFollowsMessage(followed, hostName()))
                 else -> {
+                    // A peer's profile pick while something is made here
+                    // (brew-modes §4). Asked last: allowed, it leaves an armed recipe.
+                    if (origin != null && cmd is MachineCommand.SetActiveProfile) {
+                        actions.leaveForProfilePick(cmd.id, origin.id.orEmpty())?.let { return CommandOutcome.Refused(it) }
+                    }
                     actions.showConfig(cmd)
                     // A peer's bag pick answers with what it changed (F6).
                     actions.commitConfig(cmd, relayed = origin != null)?.let { CommandOutcome.BagPicked(it) }
