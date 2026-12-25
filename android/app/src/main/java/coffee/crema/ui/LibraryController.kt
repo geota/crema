@@ -237,6 +237,9 @@ class LibraryController(
     private val persistFlowCalibration: suspend () -> Unit = {},
     /** The VM's setActiveProfile — relay guard + persistPrefs + stop targets. */
     private val setActiveProfile: (String) -> Unit,
+    /** Load the profile a Save just wrote, with the block: a pick, so the core
+     *  may refuse it (its message is returned, and nothing was loaded). */
+    private val loadSaved: (id: String, load: () -> Unit) -> String? = { _, load -> load(); null },
     /** Push the active profile on screen to the core again (its bytes changed
      *  in place without a load); the core's profile sync waits for Idle. */
     private val pushActiveProfile: () -> Unit,
@@ -350,7 +353,7 @@ class LibraryController(
     // A verdict (set aside, discarded) leaves the core's run ahead of the
     // store's: the route reopens once nothing waits, re-seeding the run from
     // the store (X66 item 6).
-    @Volatile private var recipeReseed = false
+    private val recipeReseed = MutableStateFlow(false)
     /** The last intake left a change in the core: the inbox couldn't take it. */
     @Volatile private var recipeIntakeFailed = false
     @androidx.annotation.VisibleForTesting
@@ -523,7 +526,7 @@ class LibraryController(
             recipeFifo.deliver(cut, atMs, recipePresentation::add, ::unownedDelivery)
             check(recipeInbox.size() == 0) { "A recipe change waits for an earlier one's acknowledgement" }
             openRecipeRoute(cut, monoMs, atMs)
-            recipeReseed = false
+            recipeReseed.value = false
         }
         recipeRouteReady = true
         startRecipeConsumer()
@@ -622,6 +625,24 @@ class LibraryController(
             put("at", at(monoMs, atMs))
             put("input", input)
         }.toString())
+    }
+
+    /**
+     * Decide a pick and end the run it leaves (`commit_pick`, X69). It waits
+     * for nothing, so the selection is made in the same turn: what it queued
+     * is taken in after that.
+     */
+    internal fun commitPick(request: JsonElement, monoMs: Long, atMs: Long): JsonObject {
+        checkRecipeRoute()
+        val result = json.parseToJsonElement(bridge.commitPickJson(buildJsonObject {
+            put("request", request)
+            put("at", at(monoMs, atMs))
+        }.toString())).jsonObject
+        scope.launch {
+            intakeNow()
+            signalRecipeDrain()
+        }
+        return result
     }
 
     /** Skip, End, Pause or Resume on a machine step (`recipe_action`, rule E
@@ -951,7 +972,8 @@ class LibraryController(
      * entries of the same run may be set aside too.
      */
     private suspend fun reseedRecipeRoute() {
-        if (!recipeReseed) return
+        // A remote has no route to reopen: once it is unpaired.
+        if (!recipeReseed.value || uiState().mirror != null) return
         recipeCut(preflight = { check(recipeRouteReady) }) { cut ->
             if (synchronized(recipeRouteLock) { recipeContexts.isNotEmpty() }) return@recipeCut
             // One step in the core, only while nothing waits there either:
@@ -960,9 +982,19 @@ class LibraryController(
                 bridge.recipeReopenRouteJson(routeRequest(cut, android.os.SystemClock.elapsedRealtime(), System.currentTimeMillis()))
             }
             if (!reopened) return@recipeCut
-            recipeReseed = false
-            appendLog("Recipe route reopened from history after a change it refused")
+            recipeReseed.value = false
+            appendLog("Recipe route reopened from history")
+            // What the resume queued (a run that timed out meanwhile).
+            if (bridge.recipeWaiting() > 0u) signalRecipeDrain()
         }
+    }
+
+    /** Reopen the route from the history as [reseedRecipeRoute] does, for a
+     * device that was a remote meanwhile (#860). Returns once it has. */
+    internal suspend fun reopenRecipeRoute() {
+        recipeReseed.value = true
+        retryRecipeDrain()
+        recipeReseed.first { !it }
     }
 
     /** After each delivery round of the route's consumer: the run's view may
@@ -1076,7 +1108,7 @@ class LibraryController(
     }
 
     private fun presentRecipeReceipt(receipt: RecipeEntryCut.Receipt) {
-        if (receipt.refused != null) recipeReseed = true
+        if (receipt.refused != null) recipeReseed.value = true
         if (receipt.unowned != null) return presentUnownedReceipt(receipt.unowned)
         if (receipt.refused != null) return
         val capture = receipt.capture ?: return
@@ -1973,6 +2005,7 @@ class LibraryController(
         var undo: QuickSaveUndo? = null
         // A copy the lock kept from loading: the message offers "Load now".
         var heldCopy: String? = null
+        var heldNote = plan.copyLoadNote
         if (written != null && base != null) {
             val id = plan.profileId!!
             if (copying) {
@@ -1983,11 +2016,16 @@ class LibraryController(
                 // profile (a shot, its start or a guided brew: §4, #611). The
                 // core's plan decides; held back, the message offers Load now.
                 val copyId = profileIdOf(written, json)
-                if (plan.activateCopy) {
-                    // The copy holds this cup's values: the core ends the cup
-                    // and takes the copy in one step, before the pick.
-                    cupSaved(written)
-                    copyId?.let { setActiveProfile(it) }
+                if (plan.activateCopy && copyId != null) {
+                    loadSaved(copyId) {
+                        // The copy holds this cup's values: the core ends the cup
+                        // and takes the copy in one step, before the pick.
+                        cupSaved(written)
+                        setActiveProfile(copyId)
+                    }?.let { refused ->
+                        heldCopy = copyId
+                        heldNote = refused
+                    }
                 } else {
                     heldCopy = copyId
                 }
@@ -2058,7 +2096,7 @@ class LibraryController(
                 appendLog(message)
                 updateUi { it.copy(quickSaveUndo = UndoNotice(message, undo.seq)) }
             }
-            held != null -> offerLoadNow(listOfNotNull(message, plan.copyLoadNote).joinToString(" · "), held)
+            held != null -> offerLoadNow(listOfNotNull(message, heldNote).joinToString(" · "), held)
             else -> notify(message)
         }
         return CommandOutcome.Accepted
@@ -2319,16 +2357,17 @@ class LibraryController(
         // loaded, the message names the saved profile (a built-in's edit is a
         // new copy) and offers Load now.
         val load = effectiveState().saveLoadPlan(editorOrigin)
-        if (load.load) setActiveProfile(id)
+        val refused = if (load.load) loadSaved(id) { setActiveProfile(id) } else null
+        val loaded = load.load && refused == null
         persistCustomProfiles()
         // An in-place edit of the profile that is already active: nothing to
         // load, but the core gets its new bytes now (as a load would), and the
         // message offers no Load now.
         val alreadyActive = effectiveState().activeProfileId == id
-        if (!load.load && alreadyActive) pushActiveProfile()
-        if (!load.load && load.offerLoadNow && !alreadyActive) {
+        if (!loaded && alreadyActive) pushActiveProfile()
+        if (!loaded && (load.offerLoadNow || refused != null) && !alreadyActive) {
             val shown = name.trim().ifEmpty { "Profile" }
-            offerLoadNow(listOfNotNull("Saved “$shown”", load.note).joinToString(" · "), id)
+            offerLoadNow(listOfNotNull("Saved “$shown”", refused ?: load.note).joinToString(" · "), id)
         }
     }
 

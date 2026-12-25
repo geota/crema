@@ -6178,6 +6178,81 @@ mod tests {
         }
     }
 
+    /// A phone that pairs keeps its run out of sight. The mirrored stream is
+    /// the hub's machine: its sleep, steam, water, shots, scale and an hour
+    /// of ticks neither start, move, park nor end the run, and queue nothing.
+    #[test]
+    fn the_hubs_machine_never_moves_a_run_held_by_a_mirror() {
+        use crate::scale_trust_tests::bookoo;
+        let brew = || {
+            let doc = de1_domain::RecipeDoc::from_value(serde_json::json!({
+                "v":1, "id":"recipe:example", "name":"Example brew",
+                "brew":{"method":"pourover", "doseG":15, "water":{"mode":"ratio", "value":16}},
+                "steps":[{"id":"s_pour0001", "kind":"pour", "advance":"manual",
+                          "target":{"mode":"total", "g":240, "on":"cupScale"}}],
+                "createdAt":1, "updatedAt":1
+            }))
+            .unwrap();
+            let arm = RunArm {
+                start_on_pour: true,
+                ..RunArm::default()
+            };
+            let mut core = attributed_core(1);
+            let at = core.recipe_now(Duration::ZERO);
+            core.set_recipe_run(Some(RecipeRun::arm(doc, arm, "run:brew".into(), at)));
+            core
+        };
+        let state = |core: &CremaCore| {
+            let run = core.user_session.recipe_run.as_ref().unwrap();
+            let snapshot = run.snapshot(core.recipe_now(Duration::ZERO));
+            (run.phase(), snapshot["run"].clone())
+        };
+        let mut second_shot = attributed_core(2);
+        let _ = kept_shot(&mut second_shot, 1_000);
+        while second_shot
+            .take_recipe_captured_shot(ShotCaptureContext::default())
+            .is_some()
+        {}
+        for (mut core, phase) in [
+            (attributed_core(1), RunPhase::Armed),
+            (second_shot, RunPhase::Running),
+            (brew(), RunPhase::Armed),
+        ] {
+            let _ = core.reset();
+            let before = state(&core);
+            assert_eq!(before.0, phase);
+            let queued = core.pending_recipe_handoffs.len();
+            core.set_read_only(true);
+            core.connect_scale("BOOKOO_SC", &[]);
+            for (i, info) in [[2, 0], [0, 0], [2, 0], [5, 7], [2, 0], [6, 5], [2, 0]]
+                .iter()
+                .enumerate()
+            {
+                let at = 20_000 + 10_000 * u64::try_from(i).unwrap();
+                core.on_notification(crate::Source::De1State, info, at);
+            }
+            for (i, g) in [0.0, 0.0, 30.0, 60.0, 90.0, 120.0].iter().enumerate() {
+                let at = 100_000 + 300 * u64::try_from(i).unwrap();
+                let out = core.on_notification(crate::Source::ScaleWeight, &bookoo(*g), at);
+                assert!(
+                    out.events
+                        .iter()
+                        .any(|e| matches!(e, Event::ScaleReading { .. }))
+                );
+            }
+            let _ = kept_shot(&mut core, 110_000);
+            for minute in 3..64 {
+                let _ = core.on_tick(minute * 60_000);
+            }
+            core.on_notification(crate::Source::De1State, &[0, 0], 64 * 60_000);
+            let _ = core.de1_link_lost();
+            let _ = core.reset();
+            core.set_read_only(false);
+            assert_eq!(state(&core), before);
+            assert_eq!(core.pending_recipe_handoffs.len(), queued);
+        }
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn physical_abort_ground_receipt_precedes_undo_and_survives_later_markers() {

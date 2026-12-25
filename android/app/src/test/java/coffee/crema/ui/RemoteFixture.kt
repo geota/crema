@@ -72,12 +72,12 @@ internal class RemoteFixture(private val store: ViewModelStore) {
     var peers: MutableStateFlow<List<Peer>>? = null
 
     /** Restore a remote with [own] as its settings and [library] as its own
-     *  library, and wait for the hub's Welcome. */
-    fun start(own: AppPrefs = P, library: BeanLibrary = LIBRARY, onBuilt: (MainViewModel) -> Unit = {}): MainViewModel {
+     *  library ([keepLibrary]: the one on disk), and wait for the hub's Welcome. */
+    fun start(own: AppPrefs = P, library: BeanLibrary = LIBRARY, keepLibrary: Boolean = false, onBuilt: (MainViewModel) -> Unit = {}): MainViewModel {
         val dir = VmHarness.app().filesDir
         val (relayStore, keys) = VmHarness.relayStore()
         remoteKeys = keys
-        File(dir, "beanLibrary.json").writeText(coreJson.encodeToString(BeanLibrary.serializer(), library))
+        if (!keepLibrary) File(dir, "beanLibrary.json").writeText(coreJson.encodeToString(BeanLibrary.serializer(), library))
         serve()
         VmHarness.pinHub(relayStore, hubKeys, endpoint.port)
         writePrefs(own.copy(proxyRole = "secondary", proxyPrimaryHost = "127.0.0.1", proxyPrimaryPort = endpoint.port))
