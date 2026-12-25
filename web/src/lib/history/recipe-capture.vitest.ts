@@ -1023,10 +1023,200 @@ test('an Undo whose run has moved on keeps the shot as a plain row, with no seco
 		await pass(100);
 		f.core.on_notification(NotificationSource.De1State, new Uint8Array([4, 5]), performance.now());
 		f.core.on_notification(NotificationSource.De1ShotSample, sample, performance.now());
+		// Not stored, it isn't let go of: the same Undo works again.
+		f.failInbox();
+		const refused = f.coordinator.keepDiscard(undo!, mono(), () => {}) as { ordinary: Promise<unknown> };
+		await expect(refused.ordinary).rejects.toThrow('inbox write failed');
+		await settle();
 		const result = f.coordinator.keepDiscard(undo!, mono(), () => {}) as { ordinary: Promise<Record<string, unknown>> | null };
 		expect((await result.ordinary)?.run).toBeUndefined();
 		expect(f.rows([String(physical!.id)]), 'with what it took').toMatchObject([{ bagDebit: 18 }]);
 		expect(left(f)).toBe(42);
+	} finally { await f.close(); }
+});
+
+// ── A core that restarted after an internal error (#1361) ─────────────────
+/** An internal error in the core: the bridge has a new one, and the app hears. */
+function restart(f: Fixture): void {
+	expect(() => f.core.debug_trap()).toThrow();
+	f.coordinator.noticeRestart();
+	f.core.on_notification(NotificationSource.De1State, new Uint8Array([2, 0]), performance.now());
+	select(f);
+}
+
+test.each([false, true])('a restarted core\'s shot 1 is never the old shot 1, still waiting (reload: %s)', async (reload) => {
+	const f = await fixture();
+	try {
+		await f.open();
+		bag(f);
+		f.fail('recipeUnownedRow', 'before', Infinity);
+		const first = await pull(f, 3);
+		const old: KeptCapture[] = [];
+		complete(f, first, old);
+		await settle();
+		const [oldId] = await inboxShots(f);
+
+		restart(f);
+		const second = await pull(f, 4);
+		expect(second, 'the same number').toBe(first);
+		// Its completion hasn't come: it isn't stored with the old one's facts.
+		await f.coordinator.take();
+		expect(f.core.recipe_pending_capture()).toBe(second);
+		const fresh: KeptCapture[] = [];
+		complete(f, second, fresh, { duration: 9_000, disposition: 'Record' });
+		await settle();
+		const ids = await inboxShots(f);
+		expect(ids).toHaveLength(2);
+		expect(new Set(ids).size).toBe(2);
+		expect(ids[0]).toBe(oldId);
+		expect(f.core.recipe_pending_kind(), 'the core let go of it').toBeUndefined();
+		expect((await f.inbox.entries()).map((e) => e.content?.duration)).toEqual([12_000, 9_000]);
+
+		if (reload) await f.kill();
+		f.heal();
+		if (reload) {
+			await f.open();
+			select(f);
+			// The new page's own shot 1.
+			await shot(f, 5, fresh);
+		} else {
+			f.coordinator.retryNow();
+			await settle();
+			expect(old.map(idOf)).toEqual([ids[0]]);
+		}
+		expect(f.rows(ids).map(frameOf).sort()).toEqual([3, 4]);
+		expect(fresh, 'shown as itself').toHaveLength(1);
+		expect(fresh.map((k) => frameOf(f.rows([idOf(k)])[0]))).toEqual([reload ? 5 : 4]);
+		expect(left(f)).toBe(reload ? 6 : 24);
+		expect(await f.inbox.entries()).toEqual([]);
+	} finally { await f.close(); }
+});
+
+test('an acknowledgement for the old core\'s shot 1 never drops the new core\'s', async () => {
+	const f = await fixture();
+	try {
+		await f.open();
+		bag(f);
+		const capture = await pull(f, 3);
+		// The core restarts, and pulls its own shot 1, while the first is being stored.
+		const append = f.inbox.append.bind(f.inbox);
+		let again: () => void = () => {};
+		const pulled = new Promise<void>((resolve) => { again = resolve; });
+		vi.spyOn(f.inbox, 'append').mockImplementationOnce(async (...heads) => {
+			await append(...heads);
+			restart(f);
+			expect(await pull(f, 4)).toBe(capture);
+			again();
+		});
+		const kept: KeptCapture[] = [];
+		complete(f, capture, kept);
+		await pulled;
+		await settle();
+		expect(f.core.recipe_pending_capture(), 'still in the core').toBe(capture);
+		complete(f, capture, kept);
+		await settle();
+		await pass(3_000);
+		expect(kept.map((k) => frameOf(f.rows([idOf(k)])[0]))).toEqual([3, 4]);
+		expect(left(f)).toBe(24);
+	} finally { vi.restoreAllMocks(); await f.close(); }
+});
+
+test('no recipe carries on after a restart: not by an arm, a pick or a reopened route', async () => {
+	const f = await fixture();
+	try {
+		await f.open();
+		await armed(f);
+		tap(f, 'start');
+		await settle();
+		expect(f.coordinator.view).not.toBeNull();
+		// One more change waits, which history will refuse.
+		f.fail('recipeEntryTake', 'before', Infinity);
+		tap(f, 'next');
+		await settle();
+		expect((await f.inbox.entries()).length).toBeGreaterThan(0);
+		restart(f);
+		expect(f.coordinator.view).toBeNull();
+		f.heal();
+		f.refuseWrite('refused here');
+		const reopen = vi.spyOn(f.core, 'recipe_reopen_route_json');
+		f.coordinator.retryNow();
+		await settle();
+		expect(await f.inbox.entries()).toEqual([]);
+		expect(f.log.some((l) => l.includes('refused here'))).toBe(true);
+		expect(reopen).not.toHaveBeenCalled();
+		expect(f.coordinator.attributed).toBe(false);
+		expect(f.coordinator.view).toBeNull();
+		expect(() => arm(f)).toThrow('Missing local recipe authority');
+		expect(f.coordinator.view).toBeNull();
+	} finally { vi.restoreAllMocks(); await f.close(); }
+});
+
+// ── An aborted pull's Undo with no recipe (#1361) ─────────────────────────
+/** An aborted pull, its shot as the Undo has it. `lands`: its debit did. */
+async function abortedPull(f: Fixture, lands: boolean): Promise<Record<string, unknown>> {
+	const kept: KeptCapture[] = [];
+	if (!lands) f.fail('recipeUnownedDebit', 'before', Infinity);
+	complete(f, await pull(f, 3, 1_000), kept, aborted);
+	await settle();
+	expect(await f.held()).toBe(lands ? 42 : 60);
+	const [entry] = await f.inbox.entries();
+	const unowned = lands ? kept[0].unowned! : (entry.progress as { unowned: KeptCapture['unowned'] }).unowned!;
+	return JSON.parse((unowned.present as { shotJson: string }).shotJson) as Record<string, unknown>;
+}
+
+test.each([true, false])('an Undo takes its coffee once (its debit landed first: %s), over a kill too', async (lands) => {
+	const f = await fixture();
+	try {
+		await f.open();
+		bag(f);
+		const pulled = await abortedPull(f, lands);
+		f.fail('recipeUnownedRow', 'after', Infinity);
+		void f.coordinator.keepPlain(pulled, 18);
+		await settle();
+		expect((await f.inbox.entries()).at(-1)?.id).toBe(`keep-${String(pulled.id)}`);
+		await f.kill();
+		f.heal();
+		await f.open();
+		expect(f.rows([String(pulled.id)]), 'kept, with what it took').toMatchObject([{ bagDebit: 18 }]);
+		expect(await f.held()).toBe(42);
+		expect(left(f)).toBe(42);
+		expect(await f.inbox.entries()).toEqual([]);
+	} finally { await f.close(); }
+});
+
+test('an Undo\'s row that lands before the pull\'s own debit pays for both', async () => {
+	const f = await fixture();
+	try {
+		await f.open();
+		bag(f);
+		const pulled = await abortedPull(f, false);
+		const [waiting] = await f.inbox.entries();
+		await f.inbox.remove(waiting.id);
+		f.heal();
+		await f.coordinator.keepPlain(pulled, 18);
+		expect(await f.held()).toBe(42);
+		await f.history.once('recipeUnownedDebit', { shotId: String(pulled.id), beanId: 'bean:example', doseG: 18 });
+		expect(await f.held()).toBe(42);
+		expect(f.rows([String(pulled.id)])).toMatchObject([{ bagDebit: 18 }]);
+	} finally { await f.close(); }
+});
+
+test('an Undo the storage can\'t take is refused, and taken once there is room', async () => {
+	const f = await fixture();
+	try {
+		await f.open();
+		bag(f);
+		const pulled = await abortedPull(f, true);
+		f.failInbox();
+		await expect(f.coordinator.keepPlain(pulled, 18)).rejects.toThrow('inbox write failed');
+		await settle();
+		expect(f.coordinator.waits).toBe(false);
+		expect(f.rows([String(pulled.id)])).toEqual([]);
+		const again = f.coordinator.keepPlain(pulled, 18);
+		expect(f.coordinator.holdsChanges, 'only in memory: no reload').toBe(true);
+		await again;
+		expect(f.rows([String(pulled.id)])).toHaveLength(1);
+		expect(await f.held()).toBe(42);
 	} finally { await f.close(); }
 });
 

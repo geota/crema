@@ -1,0 +1,2 @@
+- A shot pulled after Crema's engine restarted on an internal error, and an aborted shot kept with Undo, are now stored safely before they are saved to the history, so closing the page or a full disk no longer loses them. Web.
+- Tapping Reload while a shot is still being saved now says so, instead of that the machine is busy. Web.

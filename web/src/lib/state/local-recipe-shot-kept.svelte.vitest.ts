@@ -1,7 +1,8 @@
 /**
  * No shot is lost around a recipe (#1187), on the real core and store: one
  * pulled at the group head after a recipe was ended early, one still
- * settling when Start is tapped, and one whose checkpoint the store refuses.
+ * settling when Start is tapped, one whose checkpoint the store refuses, and
+ * those after the core restarted on an internal error (#1361).
  * Its own file: the local recipe session is one per module load.
  */
 import { vi } from 'vitest';
@@ -19,6 +20,7 @@ import type { CremaCore } from '#lib/core/index.js';
 import { recipeJournal, type EntryTaken } from '#lib/history-db/recipe-capture.js';
 import { Env, openTab } from '#lib/history-db/test-kit.js';
 import { freshStorage } from '#lib/history/idb-test-kit.js';
+import { getHistoryStore } from '#lib/history/store.svelte.js';
 import { freshFile, memoryDetails, memoryDisk } from '#lib/history-source/sqlite-kit.js';
 import { RECIPE_FIXTURE, SAMPLE, drive, explicitTicks, journalFile } from '#lib/state/local-recipe-kit.js';
 import { ghcInfoReply } from '#lib/testing/mmr-replies.js';
@@ -26,7 +28,7 @@ import { getProfileStore } from '#lib/profiles/index.js';
 import { blankProfile } from '#lib/profiles/model.js';
 import { getRecipeStore } from '#lib/brew/recipes.svelte.js';
 import { RecipeRun } from '#lib/brew/recipe-run.svelte.js';
-import { getToasts } from '#lib/components/shared/toast.svelte.js';
+import { dismissToast, getToasts } from '#lib/components/shared/toast.svelte.js';
 import type { OnceName } from '#lib/history-db/protocol.js';
 
 beforeEach(() => vi.useFakeTimers());
@@ -63,10 +65,10 @@ test('a shot around a recipe is always kept', async () => {
 		await drive(core.onNotification('De1State', new Uint8Array([state, sub]), performance.now()));
 		await settle();
 	};
-	/** A 12 s shot at the group head. */
-	const shoot = async () => {
+	/** A shot at the group head: 12 s, or an aborted 2 s. */
+	const shoot = async (samples = 48) => {
 		await machine(4, 5);
-		for (let i = 0; i < 48; i++) {
+		for (let i = 0; i < samples; i++) {
 			await vi.advanceTimersByTimeAsync(250);
 			await drive(core.onNotification('De1ShotSample', SAMPLE, performance.now()));
 		}
@@ -150,6 +152,51 @@ test('a shot around a recipe is always kept', async () => {
 		await settle(30_000);
 		expect(await kept()).toBe(before + 4);
 		expect(shotIsOpen()).toBe(false);
+
+		// The core restarts on an internal error: no recipe goes on, and a
+		// shot is still in the inbox before anything lets go of it.
+		const { localRecipe } = app as unknown as { localRecipe: { core: { debug_trap(): void } } };
+		const recordCaptured = vi.spyOn(getHistoryStore(), 'recordCaptured');
+		const toastOf = (text: string) => getToasts().find((t) => t.message.includes(text));
+		expect(() => localRecipe.core.debug_trap()).toThrow();
+		await machine(2, 0);
+		expect(app.localRecipeStopped).toBe(true);
+		expect(toastOf('restarted its engine')).toBeDefined();
+		await shoot();
+		expect(await kept()).toBe(before + 5);
+		expect(await drive(recipeInbox.entries())).toEqual([]);
+
+		// Only in this page's memory, a reload would lose it: it says why it waits, and comes back.
+		const full = vi.spyOn(recipeInbox, 'append').mockRejectedValue(new Error('disk full'));
+		await shoot();
+		expect(await kept()).toBe(before + 5);
+		const reload = toastOf('restarted its engine')!;
+		reload.action!.run();
+		expect(toastOf('restarted its engine')).toBeUndefined();
+		expect(toastOf('Crema is still saving — the reload will be offered again')).toBeDefined();
+		full.mockRestore();
+		await settle(30_000);
+		expect(await kept()).toBe(before + 6);
+		expect(toastOf('restarted its engine')).toBeDefined();
+
+		// An aborted pull's Undo: refused while the storage is full, then stored first and written.
+		await shoot(8);
+		expect(await kept()).toBe(before + 6);
+		const noRoom = vi.spyOn(recipeInbox, 'appendUnowned').mockRejectedValueOnce(new Error('disk full'));
+		const undo = async (text: string) => {
+			const offer = toastOf(text)!;
+			dismissToast(offer.id);
+			offer.action!.run();
+			await settle();
+		};
+		await undo('Aborted shot discarded');
+		expect(await kept()).toBe(before + 6);
+		await undo('Couldn’t save the discarded shot');
+		expect(noRoom.mock.calls.map(([id]) => id.startsWith('keep-shot:'))).toEqual([true, true]);
+		expect(await kept()).toBe(before + 7);
+		expect(recordCaptured, 'nothing went around the inbox').not.toHaveBeenCalled();
+		expect(app.localRecipeStopped).toBe(true);
+		expect(app.localRecipeView).toBeNull();
 	} finally {
 		app.dispose();
 	}

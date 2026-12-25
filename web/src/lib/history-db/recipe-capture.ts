@@ -244,6 +244,9 @@ export function createRecipeInbox(file: InboxFile, capacity = RECIPE_INBOX_CAPAC
 		 * behind what the inbox holds. */
 		appendCommit: (id: string, commit: CaptureCommit): Promise<void> =>
 			mutate((list) => roomy(list, added(list, { id, core: COMMIT_ENTRY, fallbackDoseG: null, content: null, progress: { commit } }))),
+		/** A shot with no recipe that an Undo keeps, the same way. */
+		appendUnowned: (id: string, unowned: UnownedDelivery): Promise<void> =>
+			mutate((list) => roomy(list, added(list, { id, core: COMMIT_ENTRY, fallbackDoseG: null, content: null, progress: { unowned } }))),
 		/** An older version's journal item to the head, for the entry it was
 		 * made from (`source`): that version took it from the head. */
 		adopt: (source: string, progress: EntryProgress): Promise<void> => mutate((list) => {

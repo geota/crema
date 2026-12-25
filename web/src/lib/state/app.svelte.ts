@@ -128,7 +128,7 @@ import { confirmAction } from '#lib/components/shared/confirm-dialog.svelte.js';
 import { CoreRecoveryWatch } from '#lib/core/recovery-watch.js';
 import { runArmedOrLive, runLive } from '#lib/brew/recipe-run.svelte.js';
 import { CoreResetNotice } from '#lib/core/reset-notice.js';
-import { canReloadNow, reloadInputsOf } from '#lib/pwa/update-gate.js';
+import { canReloadNow, reloadDeferredLine, reloadInputsOf } from '#lib/pwa/update-gate.js';
 import { getMaintenanceStore } from '#lib/maintenance/index.js';
 import { parseCaptureFile } from '#lib/replay/index.js';
 import { describeError } from '#lib/utils/error.js';
@@ -761,7 +761,9 @@ export class CremaApp {
 			localRecipe.adopt = (ids) => getHistoryStore().adoptRecipeCaptureRows(ids);
 			localRecipe.afterRound = () => {
 				this.#recipeShotStored();
-				if (!this.#disposed) this.#syncLocalRecipeTick();
+				if (this.#disposed) return;
+				this.#syncLocalRecipeTick();
+				this.coreResetNotice.onStateChange(); // its Reload may have waited for this save
 			};
 		}
 		// The Reload goes through the update offer's idle gate (final review
@@ -800,11 +802,15 @@ export class CremaApp {
 				);
 			},
 			onDeferred: () =>
-				toast.info('The machine is busy — the reload will be offered again once it is idle.', 6000),
+				toast.info(reloadDeferredLine('reload', recipeChangesHeld()), 6000),
 			reload: () => location.reload()
 		});
 		this.#coreRecovery = new CoreRecoveryWatch(core.panicRecoveries?.bind(core), (count) => {
-			if (this.localRecipe) this.#stopRecipeInput();
+			if (this.localRecipe) {
+				this.#stopRecipeInput();
+				// Its shots are still stored before anything lets go of them (#1361).
+				this.localRecipe.noticeRestart();
+			}
 			this.state.log(`Core reset after an internal error (reset #${count})`);
 			// The fresh core runs no upload and numbers uploads from 1 again:
 			// no old batch may write, ack or report into it (C2 P3-1).
@@ -1422,7 +1428,7 @@ export class CremaApp {
 
 	/** A finished shot: the write-behind writes it with the facts of its own
 	 * completion, then shows it. One with no native identity (a cleaning
-	 * run, or a core that was reset) is an ordinary shot. */
+	 * run) is an ordinary shot. */
 	#recipeShotFinished({ event, context, active }: OrderedCompletion): void {
 		const recipe = this.localRecipe!;
 		const capture = event.content.recipe_capture ?? null;

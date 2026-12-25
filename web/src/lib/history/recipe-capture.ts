@@ -15,7 +15,7 @@ import type { DebitNow } from './model.js';
 import { HistoryBags, isBagsNotReady, waitingDebits } from './history-bags.js';
 
 type At = RunNow;
-export type RecipeCore = Pick<CremaBridge, 'recipe_attributed_active' | 'recipe_pending_kind' | 'recipe_pending_capture' | 'recipe_pending_head_id' | 'recipe_run_view_json' |
+export type RecipeCore = Pick<CremaBridge, 'recipe_attributed_active' | 'recipe_set_local_capture' | 'panic_recoveries' | 'recipe_pending_kind' | 'recipe_pending_capture' | 'recipe_pending_head_id' | 'recipe_run_view_json' |
 	'recipe_open_route_json' | 'recipe_reopen_route_json' | 'recipe_refused_line' | 'recipe_waiting' | 'recipe_set_saves_failing' |
 	'recipe_arm_local_outcome_json' | 'recipe_checkpoint_local_json' | 'recipe_hand_input_outcome_json' | 'recipe_action_outcome_json' | 'commit_pick_json' | 'recipe_detach_local_outcome_json' | 'recipe_keep_discard_json' |
 	'recipe_head_entry_json' | 'recipe_ack_entry_json' | 'recipe_head_companion_json' | 'recipe_ack_pair_json'>;
@@ -64,6 +64,9 @@ function isBuilt(entry: RecipeInboxEntry): boolean {
 type UnownedFacts = { shotJson: string; content: RecipeCompletionContent; doseG: number | null; beanId: string | null };
 
 export class DiscardUndo {
+	/** The plain row the core made of it, which it does only once: kept until
+	 * it is stored. */
+	plain: Record<string, unknown> | null = null;
 	constructor(public handle: RecipeShotHandoff | null, readonly proof: CaptureMarker) {}
 	free(): void { this.handle?.free(); this.handle = null; }
 }
@@ -86,7 +89,7 @@ export type KeptCapture = {
 export type RecipePresenter = (kept: KeptCapture) => void | Promise<void>;
 
 type Library = Pick<BeanLibraryStore, 'recipeCaptureFacts'> & ConstructorParameters<typeof HistoryBags>[1];
-type History = Pick<HistoryDbClient, 'capture'> & ConstructorParameters<typeof HistoryBags>[0];
+type History = ConstructorParameters<typeof HistoryBags>[0];
 type Built = { id: string; handle: RecipeShotHandoff; physical: Record<string, unknown> };
 
 const nothingKept: KeptCapture = { capture: null, unowned: null, physical: null, undo: null, emptied: [] };
@@ -109,10 +112,17 @@ const message = (e: unknown): string => (e instanceof Error ? e.message : String
  * left, and holds it shared otherwise.
  */
 export class RecipeCaptureCoordinator {
-	/** Each completion's facts and what shows it, kept for its own native identity alone. */
+	/** Each completion's facts and what shows it, by the core's number for it,
+	 * until its shot is in the inbox. A restarted core numbers from 1 again. */
 	#completions = new Map<number, { facts: RecipeCompletion; present: RecipePresenter }>();
-	/** What shows a commit numbered at once, by its entry's id. */
-	#commits = new Map<string, RecipePresenter>();
+	/** What shows an entry once written, by the entry's id: never used twice. */
+	#presenters = new Map<string, RecipePresenter>();
+	/** Shots an Undo keeps that the inbox doesn't hold yet. */
+	#keeping = 0;
+	/** The core's restarts as last seen, and whether there was one: its run is
+	 * gone, and only a reload brings it back. */
+	#restarts: number;
+	#restarted = false;
 	/** A commit numbered at once that the inbox doesn't hold yet. */
 	#held: { id: string; commit: CaptureCommit } | null = null;
 	/** Whether the inbox may hold an entry: set as one is stored, and by each
@@ -162,6 +172,7 @@ export class RecipeCaptureCoordinator {
 		private readonly journal: Pick<typeof recipeJournal, 'read' | 'remove'> = recipeJournal
 	) {
 		requireLocalRecipeWriterAdmission();
+		this.#restarts = core.panic_recoveries();
 		this.bags = new HistoryBags(history, library, async () => waitingDebits(await inbox.entries()));
 		this.bags.onLog = (line) => this.onLog(line);
 	}
@@ -229,9 +240,11 @@ export class RecipeCaptureCoordinator {
 	/** Keep a discarded shot after all, from its original handle and proof
 	 * only; `present` shows it once written. Refused, with the Undo still
 	 * good, while a change waits, in the inbox too. When the run has moved
-	 * on it is a plain row (`ordinary`, once written) on the ordinary path.
-	 * Either way history knows its coffee is paid. */
+	 * on it is a plain row ({@link keepPlain}: `ordinary`, once written), and
+	 * the Undo is still good if that can't be stored. Either way history
+	 * knows its coffee is paid. */
 	keepDiscard(undo: DiscardUndo, at: At, present: RecipePresenter): { output: CoreOutput; ordinary: Promise<Record<string, unknown>> | null } | RecipeRefusal {
+		if (undo.plain) return { output: { events: [], commands: [] }, ordinary: this.#keepOrdinary(undo.plain) };
 		if (!undo.handle) throw new Error('Discard Undo already consumed');
 		if (this.waits) return { refused: recipeStillSaving() };
 		let raw: string;
@@ -240,18 +253,44 @@ export class RecipeCaptureCoordinator {
 			if (message(e) === recipeStillSaving()) return { refused: message(e) };
 			throw e;
 		}
-		undo.free();
 		const result = JSON.parse(raw) as { capture: CaptureCommit | null; ordinaryRowJson: string | null; output: CoreOutput };
-		if (result.capture) this.#commits.set(this.#hold(result.capture), present);
-		return { output: result.output, ordinary: result.ordinaryRowJson === null ? null : this.#keepOrdinary(result.ordinaryRowJson) };
+		if (result.capture) this.#presenters.set(this.#hold(result.capture), present);
+		undo.free();
+		if (result.ordinaryRowJson === null) return { output: result.output, ordinary: null };
+		const row = JSON.parse(result.ordinaryRowJson) as Record<string, unknown>;
+		if (row.run != null) throw new Error('Attributed row requires its exact recipe capture');
+		undo.plain = row;
+		return { output: result.output, ordinary: this.#keepOrdinary(row) };
 	}
 
-	async #keepOrdinary(rowJson: string): Promise<Record<string, unknown>> {
-		const row = JSON.parse(rowJson) as Record<string, unknown>;
-		if (row.run != null) throw new Error('Attributed row requires its exact recipe capture');
-		await this.history.capture(JSON.stringify(taking(row, null)));
-		await this.adopt([String(row.id)]);
+	async #keepOrdinary(row: Record<string, unknown>): Promise<Record<string, unknown>> {
+		await this.keepPlain(row, null);
 		return row;
+	}
+
+	/**
+	 * Keep a discarded shot as a plain row: in the inbox first, and written
+	 * from there as any shot, tried at once. Resolves once written;
+	 * rejects when the inbox can't take it, and then nothing has it but the
+	 * caller. Its coffee is taken once, by the shot's id: the row finds what
+	 * the aborted pull paid, or pays and the pull's own debit finds the row.
+	 */
+	async keepPlain(shot: Record<string, unknown>, doseG: number | null): Promise<KeptCapture> {
+		const id = `keep-${String(shot.id)}`;
+		const written = new Promise<KeptCapture>((resolve) => { this.#presenters.set(id, resolve); });
+		this.#keeping++;
+		this.#fence();
+		try {
+			await this.#inIntake(() => this.inbox.appendUnowned(id, { rowJson: JSON.stringify(taking(shot, doseG)), debit: null, present: {} }));
+			this.#inInbox = true;
+		} catch (e) {
+			this.#presenters.delete(id);
+			throw e;
+		} finally {
+			this.#keeping--;
+			this.retryNow();
+		}
+		return written;
 	}
 
 	/** Saves that fail refuse an arm and a Start: that tap tries them at once. */
@@ -267,6 +306,23 @@ export class RecipeCaptureCoordinator {
 		return id;
 	}
 
+	/**
+	 * If the core restarted after an internal error, let the new one queue
+	 * its finished shots here too, each with an identity: they are stored
+	 * before anything lets go of them, as before. No recipe carries on: the
+	 * new core has no route and no run. What the old core held and the inbox
+	 * doesn't is gone, with its number's facts.
+	 */
+	noticeRestart(): void {
+		this.core.recipe_waiting(); // the call after the failed one replaces the core
+		const restarts = this.core.panic_recoveries();
+		if (restarts === this.#restarts) return;
+		this.#restarts = restarts;
+		this.#restarted = true;
+		this.#completions.clear();
+		this.core.recipe_set_local_capture(true);
+	}
+
 	/** A finished shot: `present` shows it once written. */
 	completed(facts: RecipeCompletion, present: RecipePresenter): void {
 		this.#completions.set(facts.capture, { facts, present });
@@ -275,7 +331,7 @@ export class RecipeCaptureCoordinator {
 	// ── Intake ─────────────────────────────────────────────────────────────
 
 	/** Whether a change is only in this page's memory. */
-	get holdsChanges(): boolean { return this.#held !== null || this.core.recipe_waiting() > 0; }
+	get holdsChanges(): boolean { return this.#held !== null || this.#keeping > 0 || this.core.recipe_waiting() > 0; }
 	/** Whether a change waits anywhere, as last seen. */
 	get waits(): boolean { return this.holdsChanges || this.#inInbox; }
 	#backlog(): Promise<boolean> { return recipeBacklog(() => this.journal.read(), () => this.inbox.entries(), () => this.holdsChanges); }
@@ -326,6 +382,7 @@ export class RecipeCaptureCoordinator {
 			// An unowned shot's checkpoint is stored with it in one write and
 			// released with it: a kill keeps both or neither (#1047 R4).
 			const companion = this.core.recipe_head_companion_json();
+			if (shot) this.#presenters.set((JSON.parse(entry) as { id: string }).id, shot.present);
 			if (companion === 'null') {
 				await this.inbox.append(head);
 				this.#inInbox = true;
@@ -337,6 +394,7 @@ export class RecipeCaptureCoordinator {
 				this.core.recipe_ack_pair_json(entry, companion);
 				taken += 2;
 			}
+			if (capture !== null) this.#completions.delete(capture); // its own: another core's head isn't acknowledged
 		}
 		return taken;
 	}
@@ -631,10 +689,8 @@ export class RecipeCaptureCoordinator {
 
 	/** Show a written change. It is saved whatever happens here. */
 	async #present(entry: RecipeInboxEntry, kept: KeptCapture): Promise<void> {
-		const { captureId } = JSON.parse(entry.core) as { captureId?: number };
-		const present = captureId === undefined ? this.#commits.get(entry.id) : this.#completions.get(captureId)?.present;
-		this.#commits.delete(entry.id);
-		if (captureId !== undefined) this.#completions.delete(captureId);
+		const present = this.#presenters.get(entry.id);
+		this.#presenters.delete(entry.id);
 		try {
 			const ids = kept.capture ? recipeCommitRows(kept.capture) : [kept.unowned, ...(kept.unowned?.then ?? [])]
 				.flatMap((part) => (part?.rowJson ? [String((JSON.parse(part.rowJson) as { id: unknown }).id)] : []));
@@ -649,13 +705,18 @@ export class RecipeCaptureCoordinator {
 	/** After a verdict, open the route again from the store (X66 item 6),
 	 * once nothing waits here: false until then. The last step is in
 	 * intake's turn, so no change numbered on the old route is being stored
-	 * meanwhile. */
+	 * meanwhile. Never on a restarted core: it would carry the run on
+	 * without the person's settings, which only a reload brings back. */
 	async #reopenRoute(): Promise<boolean> {
+		this.noticeRestart();
+		if (this.#restarted) return true;
 		if (this.holdsChanges || (await this.inbox.entries()).length) return false;
 		await this.#own();
 		const route = await this.#route();
 		return this.#inIntake(async () => {
 			if ((await this.inbox.entries()).length || this.#held) return false;
+			this.noticeRestart();
+			if (this.#restarted) return true;
 			if (!this.core.recipe_reopen_route_json(JSON.stringify({ ...route, at: { monoMs: Math.floor(performance.now()), wallMs: Date.now() } }))) return false;
 			this.#reseed = false;
 			this.onLog('Recipe route reopened from history after a change it refused');
