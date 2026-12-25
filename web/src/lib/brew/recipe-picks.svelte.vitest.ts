@@ -16,7 +16,7 @@ vi.mock('#lib/history-db/start.js', async (importOriginal) => ({
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import { RunActionKind, RunPhase } from '#lib/core/crema-core.js';
 import type { CremaCore } from '#lib/core/index.js';
-import { ordinaryLibraryWritable, recipeJournal } from '#lib/history-db/recipe-capture.js';
+import { recipeJournal } from '#lib/history-db/recipe-capture.js';
 import { Env, openTab } from '#lib/history-db/test-kit.js';
 import { freshStorage } from '#lib/history/idb-test-kit.js';
 import { freshFile, memoryDetails, memoryDisk } from '#lib/history-source/sqlite-kit.js';
@@ -265,28 +265,20 @@ test('a pick ends the run it leaves, armed or between steps, with an Undo that o
 		clearToasts();
 
 		// "Start from this shot" is one pick for its whole plan, made before
-		// any part of it. The rest waits until the library may be written again.
+		// any part of it. The rest follows at once.
 		await betweenSteps();
 		const plan = { apply: true, beanId: 'bean:any', profileId: 'profile:other', overrides: {}, notices: [], message: '' };
-		const rest = pickDialIn(plan);
+		expect(pickDialIn(plan)).toBe(true);
 		expect(runLive(view())).toBe(false);
 		expect([selection.recipeId, profiles.activeId]).toEqual([null, 'profile:other']);
-		expect(await drive(rest)).toBe(true);
-		expect(ordinaryLibraryWritable()).toBe(true);
-		// Another pick meanwhile wins: the plan's rest is dropped.
-		await betweenSteps();
-		const late = pickDialIn(plan);
-		pickBrewRecipe(OTHER.id);
-		expect(await drive(late)).toBe(false);
 
 		// Allowed, the plan is made whole: the machine starting steam while the
 		// recipe it left is saved doesn't refuse the bag after the profile.
 		getBeanStore().upsertBean({ ...blankBean('bean:shot'), name: 'Shot bag' });
 		await betweenSteps();
 		const whole = { ...plan, beanId: 'bean:shot' };
-		const dialIn = pickDialIn(whole);
+		expect(pickDialIn(whole)).toBe(true);
 		await core.onNotification('De1State', new Uint8Array([5, 0]), performance.now());
-		expect(await drive(dialIn)).toBe(true);
 		await drive(applyDialInPlan(whole, {
 			activateBean: selectBag,
 			activateGrinder: () => {},
@@ -309,7 +301,7 @@ test('a pick ends the run it leaves, armed or between steps, with an Undo that o
 		const held = [selection.recipeId, profiles.activeId, view()?.runId];
 		expect(pickBrewRecipe(OTHER.id)).toBe(false);
 		expect(pickBrewProfile('profile:other')).toBe(false);
-		expect(await drive(pickDialIn(plan))).toBe(false);
+		expect(pickDialIn(plan)).toBe(false);
 		expect([selection.recipeId, profiles.activeId, view()?.runId]).toEqual(held);
 		expect(told().length).toBeGreaterThan(0);
 		expect(new Set(told().map((t) => t.message))).toEqual(new Set(['Finish the hot water first']));

@@ -1621,15 +1621,7 @@ private fun RecipePickRow(
         onClick = onClick,
         enabled = enabled,
         leading = {
-            Box(
-                Modifier
-                    .size(width = 48.dp, height = 32.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerLowest),
-                contentAlignment = Alignment.Center,
-            ) {
-                PhIcon(coffee.crema.brew.methodIcon(recipe.method), sizeDp = 18, tint = MaterialTheme.colorScheme.primary)
-            }
+            coffee.crema.ui.recipes.RecipeIcon(null, recipe.method, sizeDp = 32)
         },
         name = recipe.name,
         meta = listOfNotNull(
@@ -1649,15 +1641,7 @@ private fun DocRecipePickRow(recipe: coffee.crema.ui.DocRecipe, active: Boolean,
         onClick = onClick,
         enabled = enabled,
         leading = {
-            Box(
-                Modifier
-                    .size(width = 48.dp, height = 32.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerLowest),
-                contentAlignment = Alignment.Center,
-            ) {
-                PhIcon(recipe.icon, sizeDp = 18, tint = MaterialTheme.colorScheme.primary)
-            }
+            coffee.crema.ui.recipes.RecipeIcon(recipe.picked, recipe.methodId, sizeDp = 32)
         },
         name = recipe.name.ifBlank { "Untitled recipe" },
         meta = recipe.pickerMeta,

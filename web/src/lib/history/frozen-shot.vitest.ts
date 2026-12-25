@@ -52,25 +52,6 @@ describe('a shot an older build kept', () => {
 		expect(p3RowsOf(getHistoryStore()).live.filter((s) => s.id === 'shot:frozen')).toHaveLength(1);
 	});
 
-	it('waits while a recipe lease fences the library, then is recorded with its debit once (#1063 review 3)', async () => {
-		kept('shot:frozen');
-		const { enterLocalRecipeWriter } = await import('#lib/history-db/recipe-capture.js');
-		const leave = enterLocalRecipeWriter();
-		let replay: Promise<void>;
-		try {
-			replay = commitFrozenShots(null);
-			for (let i = 0; i < 20; i++) await Promise.resolve();
-			expect(getHistoryStore().get('shot:frozen'), 'no row without its debit').toBeUndefined();
-			expect(getBeanStore().getBean('a')?.remaining).toBe(100);
-			expect(peekFrozenShots().map((s) => s.captured.id)).toEqual(['shot:frozen']);
-		} finally { leave(); }
-		// Admitted again in the same session: the same replay saves it (#1063 review 2.3).
-		await replay;
-		expect(getHistoryStore().get('shot:frozen')?.bagDebit).toBe(18);
-		expect(getBeanStore().getBean('a')?.remaining).toBe(82);
-		expect(p3RowsOf(getHistoryStore()).live.filter((s) => s.id === 'shot:frozen')).toHaveLength(1);
-	});
-
 	it('where history holds the bags its row takes, and it is kept until that row is safe (X70)', async () => {
 		kept('shot:frozen');
 		const history = getHistoryStore();

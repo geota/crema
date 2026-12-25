@@ -145,6 +145,7 @@ pub mod recipe;
 pub mod recipe_call;
 pub mod recipe_edit;
 pub mod recipe_grinder;
+pub mod recipe_icon;
 pub mod recipe_import;
 pub mod recipe_legacy;
 pub mod recipe_lists;
@@ -169,6 +170,7 @@ pub mod run_record;
 pub mod run_row;
 pub mod saver;
 pub mod saver_presence;
+pub mod saver_weather;
 pub mod saw_learning;
 pub mod scale_buttons;
 pub mod scale_trust;
@@ -601,6 +603,7 @@ pub use recipe_edit::{
     recipe_dirty, recipe_dirty_json, recipe_edit, recipe_edit_json, recipe_editor_view_json,
 };
 pub use recipe_grinder::{RecipeGrinderPick, recipe_grinder_apply, recipe_grinder_apply_json};
+pub use recipe_icon::{RecipeIconDrawing, RecipeIconLayer, recipe_icon, recipe_icon_json};
 pub use recipe_import::{
     ImportChoice, ImportChoices, ImportCoffee, ImportContainer, ImportGrinder, ImportLibraryFacts,
     ImportMatch, ImportOption, ImportPreview, ImportResult, ImportRow, ImportRowKind, ImportWrite,
@@ -698,6 +701,13 @@ pub use saver_presence::{
     SAVER_ATTRIBUTION_WINDOW_MS, SAVER_CACHE_BYTES, SAVER_PHOTO_CAP, SaverBusyInput, SaverChange,
     SaverFrame, SaverFrameInput, SaverPresence, saver_busy, saver_busy_json, saver_dims,
     saver_frame, saver_frame_json,
+};
+pub use saver_weather::{
+    SAVER_WEATHER_CREDIT, SAVER_WEATHER_REFRESH_MS, SAVER_WEATHER_REPLY_MAX, SaverPlace,
+    SaverWeather, SaverWeatherIcon, SaverWeatherLine, saver_place_search_url,
+    saver_place_search_url_json, saver_places, saver_places_json, saver_weather,
+    saver_weather_due_ms, saver_weather_due_ms_json, saver_weather_json, saver_weather_line,
+    saver_weather_line_json, saver_weather_url, saver_weather_url_json,
 };
 pub use scale_buttons::{
     BUTTON_ACTIONS, BUTTON_PILL_MS, BUTTON_PILL_WITH_ACTION_MS, ButtonAction, ButtonContext,

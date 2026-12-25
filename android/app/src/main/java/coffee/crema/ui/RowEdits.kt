@@ -146,15 +146,9 @@ class UiStore(initial: MainUiState) {
     val state: StateFlow<MainUiState> = flow.asStateFlow()
     val value: MainUiState get() = flow.value
 
-    // A logical ownership gate: never hold a thread lock across an IO
-    // suspension. All ordinary library writes enter this monitor first.
+    // An edit and the stamp its save takes are one step. Never held across an IO suspension.
     private val libraryGate = Any()
-    private var token: RecipeOwner? = null
-    private var blocked = false
-    private var blockedOwner: RecipeOwner? = null
-    private var stamp = LibraryStore.Snapshot(initial.libraryFile(), null, 0)
-
-    internal class RecipeOwner internal constructor(var snapshot: LibraryStore.Snapshot, var flushed: Boolean)
+    private var stamp = LibraryStore.Snapshot(initial.libraryFile(), 0)
 
     /** On history.db the bags' weights are there, and the rows here a copy (X70). */
     internal interface BagHolder {
@@ -177,71 +171,23 @@ class UiStore(initial: MainUiState) {
         else HistoryLibraryBags(stamp.bagsId, flow.value.beans.map { it.weightSet().toHistory() }, emptyList())
     }
 
-    /** history.db's weights ([sets]), over the bags here and in what a recipe cut holds; [bagsId]: the
-     * library's from now on. [atMs]: the bags whose weight changed are stamped as edited. */
+    /** history.db's weights ([sets]), over the bags here; [bagsId]: the library's from now on. [atMs]: the bags whose weight changed are stamped as edited. */
     internal fun weigh(sets: List<BagWeightSet>, bagsId: String? = null, atMs: Long? = null) = synchronized(libraryGate) {
         fun weighed(beans: List<Bean>): List<Bean> {
             val next = beans.savedOver(beans, sets)
             val moved = if (atMs == null) emptyList() else next.zip(beans).filter { (a, b) -> a !== b }.map { (a, _) -> a.weightSet() }
             return if (atMs == null) next else next.stampedFor(moved, atMs)
         }
-        fun weighed(s: LibraryStore.Snapshot) = s.copy(library = s.library.copy(beans = weighed(s.library.beans)), bagsId = bagsId ?: s.bagsId)
         flow.update { it.copy(beans = beanViewOf(weighed(it.beans.withTombstones()))) }
-        for (owner in setOfNotNull(token, blockedOwner)) owner.snapshot = weighed(owner.snapshot)
         if (bagsId != null) stamp = stamp.copy(bagsId = bagsId)
-    }
-
-    internal val recipeLibraryBlocked: Boolean get() = synchronized(libraryGate) { blocked || token != null }
-    internal val recipeCutInFlight: Boolean get() = synchronized(libraryGate) { token != null }
-
-    internal fun requireLibraryWritable() = synchronized(libraryGate) {
-        check(!blocked && token == null) { "Recipe capture is awaiting its durable library acknowledgement" }
     }
 
     /** Ordinary library snapshots take their stamp at the same instant. */
     internal fun librarySnapshot(): LibraryStore.Snapshot = synchronized(libraryGate) {
-        requireLibraryWritable()
         stamp.copy(library = flow.value.libraryFile())
     }
 
     internal fun installLibrary(snapshot: LibraryStore.Snapshot) = synchronized(libraryGate) {
-        check(token == null && blockedOwner == null) { "Recipe capture owns the library" }
-        install(snapshot)
-        libraryRead = snapshot.readable
-        blocked = snapshot.pending
-    }
-
-    internal fun resetLibraryStamp(snapshot: LibraryStore.Snapshot) = synchronized(libraryGate) {
-        requireLibraryWritable()
-        stamp = snapshot
-    }
-
-    internal fun beginRecipeCut(): RecipeOwner = synchronized(libraryGate) {
-        check(token == null) { "Another recipe capture owns the library" }
-        (blockedOwner ?: RecipeOwner(stamp.copy(library = flow.value.libraryFile()), blocked)).also { token = it }
-    }
-
-    /** The cut's library is installed. The fence stays closed while
-     * [backlog] remains (#1047 R2): a cut that stops at a held head leaves
-     * no ordinary edit in, so the next cut has no UI snapshot to flush. */
-    internal fun finishRecipeCut(owner: RecipeOwner, snapshot: LibraryStore.Snapshot, backlog: Boolean = false) = synchronized(libraryGate) {
-        check(token === owner) { "Recipe library owner changed" }
-        // The weights here are history.db's, as the last write left them.
-        val now = flow.value.beans.withTombstones()
-        install(if (holder == null) snapshot else snapshot.copy(library = snapshot.library.copy(beans = snapshot.library.beans.savedOver(now)), bagsId = stamp.bagsId))
-        blocked = backlog
-        blockedOwner = null
-        token = null
-    }
-
-    internal fun blockRecipeCut(owner: RecipeOwner) = synchronized(libraryGate) {
-        check(token === owner) { "Recipe library owner changed" }
-        blocked = true
-        blockedOwner = owner
-        token = null // only the explicit recovery route may re-enter
-    }
-
-    private fun install(snapshot: LibraryStore.Snapshot) {
         val lib = snapshot.library
         flow.update {
             it.copy(beans = beanViewOf(lib.beans), roasters = roasterViewOf(lib.roasters), grinders = rowViewOf(lib.grinders),
@@ -249,23 +195,21 @@ class UiStore(initial: MainUiState) {
                 activeBeanId = lib.activeBeanId, activeGrinderId = lib.activeGrinderId)
         }
         stamp = snapshot
+        libraryRead = snapshot.readable
+    }
+
+    internal fun resetLibraryStamp(snapshot: LibraryStore.Snapshot) = synchronized(libraryGate) {
+        stamp = snapshot
     }
 
     /** Apply [transform] to the current state. Rows stay as they are now.
-     * Explicit pointer mutations use [edit]; the check also catches accidental
-     * pointer changes through an ordinary pure UI transform. */
+     * Explicit pointer mutations use [edit]. */
     fun update(transform: (MainUiState) -> MainUiState) = synchronized(libraryGate) {
-        flow.update { current ->
-            val next = transform(current).keepingRowsOf(current)
-            if (next.activeBeanId != current.activeBeanId || next.activeGrinderId != current.activeGrinderId) requireLibraryWritable()
-            next
-        }
+        flow.update { current -> transform(current).keepingRowsOf(current) }
     }
 
-    /** Apply rows plus pointer/other state changes at the actual UI boundary.
-     * A refused recipe gate never invokes the ordinary row edit lambda. */
+    /** Apply rows plus pointer/other state changes at the actual UI boundary. */
     fun edit(rows: (LibraryRows) -> LibraryRows, rest: (MainUiState) -> MainUiState = { it }) = synchronized(libraryGate) {
-        requireLibraryWritable()
         val holder = holder
         var changed = emptyMap<String, BagWeightSet?>()
         var sets = emptyList<BagWeightSet>()

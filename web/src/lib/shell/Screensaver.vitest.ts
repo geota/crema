@@ -6,7 +6,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
-import { SaverTone } from '#lib/core/crema-core.js';
+import { SaverTone, SaverWeatherIcon, type SaverPlace, type SaverWeatherLine } from '#lib/core/crema-core.js';
 import { DEFAULT_SAVER_PREFS, type SaverPrefs } from '#lib/saver/prefs.svelte.js';
 import type { SaverFolderState, SaverPhoto, SaverPhotoSource } from '#lib/saver/photo-types.js';
 import Screensaver from './Screensaver.svelte';
@@ -23,7 +23,7 @@ afterEach(() => {
 /** Noon on a day, local time. */
 const NOON = new Date(2026, 5, 1, 12, 0).getTime();
 
-function render(opts: { prefs?: Partial<SaverPrefs>; wall?: number; idle?: number; photos?: SaverPhotoSource } = {}) {
+function render(opts: { prefs?: Partial<SaverPrefs>; wall?: number; idle?: number; photos?: SaverPhotoSource; weather?: SaverWeatherLine; keepWeather?: (place: SaverPlace) => () => void } = {}) {
 	const onTap = vi.fn();
 	const target = document.createElement('div');
 	document.body.appendChild(target);
@@ -36,10 +36,12 @@ function render(opts: { prefs?: Partial<SaverPrefs>; wall?: number; idle?: numbe
 			overlay: () => ({
 				machine: [{ text: 'Asleep · tap to wake', tone: SaverTone.Normal }],
 				bean: null,
-				lastShot: 'Last shot 8:04 · 36 g · 29 s'
+				lastShot: 'Last shot 8:04 · 36 g · 29 s',
+				weather: opts.weather ?? null
 			}),
 			photos: opts.photos ?? null,
 			onTap,
+			keepWeather: opts.keepWeather,
 			now: () => 1_000,
 			wallNow: () => opts.wall ?? NOON
 		}
@@ -159,5 +161,47 @@ describe('photos', () => {
 		expect(saver.dataset.background).toBe('photos');
 		expect(target.querySelector('img.photo')).toBeNull();
 		expect(target.querySelector('.place.center')).not.toBeNull();
+	});
+});
+
+describe('weather (#1368)', () => {
+	const weatherPlace = { name: 'Lisbon', label: 'Lisbon, Portugal', latitude: 38.72, longitude: -9.14 };
+	const weather = { text: '14° light rain · 17° / 9°', icon: SaverWeatherIcon.Rain, credit: 'weather: Open-Meteo.com' };
+	const on = { weatherOn: true, weatherPlace };
+
+	it('shows its row with a glyph and the credit, only while on', () => {
+		const shown = render({ prefs: on, weather }).target;
+		expect(shown.textContent).toContain(weather.text);
+		expect(shown.textContent).toContain(weather.credit);
+		expect(shown.querySelector('.row svg')).not.toBeNull();
+		if (component) unmount(component);
+		component = null;
+		expect(render({ prefs: { weatherPlace }, weather }).target.textContent).not.toContain('14°');
+	});
+
+	it('is kept fresh while the saver is seen, and not off, behind the dim clock or in a hidden tab', () => {
+		const stop = vi.fn();
+		const keepWeather = vi.fn(() => stop);
+		const next = (opts: Parameters<typeof render>[0]) => {
+			if (component) unmount(component);
+			component = null;
+			keepWeather.mockClear();
+			stop.mockClear();
+			render({ ...opts, keepWeather });
+		};
+		next({ prefs: { weatherPlace } });
+		expect(keepWeather).not.toHaveBeenCalled();
+		next({ prefs: on, wall: new Date(2026, 5, 1, 23, 0).getTime() });
+		expect(keepWeather).not.toHaveBeenCalled();
+		next({ prefs: on });
+		expect(keepWeather).toHaveBeenCalledExactlyOnceWith(weatherPlace);
+		const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+		document.dispatchEvent(new Event('visibilitychange'));
+		flushSync();
+		expect(stop).toHaveBeenCalledTimes(1);
+		visibility.mockRestore();
+		document.dispatchEvent(new Event('visibilitychange'));
+		flushSync();
+		expect(keepWeather).toHaveBeenCalledTimes(2);
 	});
 });

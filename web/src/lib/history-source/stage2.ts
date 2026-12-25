@@ -10,10 +10,12 @@
  * - **`settleHolds()` at boot**: a walk whose tab closed left rows held and
  *   hidden; the first boot that can releases them (rows first, then the
  *   details of exactly those, S6's order since R1w).
+ * - **A recovery** moves to a new file and client, and the seam with it (#1375).
  * - Details are written without `crema-history`'s `meta`: it is the old copy
  *   on stage 2 (rule 3).
  */
-import { bootHistoryDb } from '#lib/history-db/start.js';
+import type { HistoryDbClient } from '#lib/history-db/client.js';
+import { bootHistoryDb, onHistoryDbMoved } from '#lib/history-db/start.js';
 import { HistoryDb } from '#lib/history/history-db.js';
 import { summarize } from '#lib/history/summary.js';
 import type { LockManagerLike } from '#lib/restore/tab-safety.js';
@@ -32,13 +34,15 @@ export async function useStage2Seam(): Promise<boolean> {
 	if (!booted || booted.choice.stage !== 2 || !booted.client) return false;
 	const { client } = booted;
 	const locks = typeof navigator !== 'undefined' ? (navigator.locks as unknown as LockManagerLike | undefined) : undefined;
-	const source = new SqliteSource({
-		db: clientPort(client),
+	const sourceOf = (c: HistoryDbClient) => new SqliteSource({
+		db: clientPort(c),
 		details: idbDetails(new HistoryDb({ expectExisting: () => true }), { bump: false }),
 		summarize,
 		apartFromRestores: apartFromRestores(locks)
 	});
+	const source = sourceOf(client);
 	setHistorySource(source);
+	onHistoryDbMoved((c) => setHistorySource(sourceOf(c)));
 	// The holds a closed tab's walk left: released once the owner answers.
 	const ok = await new Promise<boolean>((resolve) => {
 		if (client.status.health === 'ok') return resolve(true);

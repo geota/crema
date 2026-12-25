@@ -1,6 +1,5 @@
 package coffee.crema.history
 
-import coffee.crema.beans.LibraryStore
 import coffee.crema.core.HistoryRowIn
 import coffee.crema.core.shotSummary
 import coffee.crema.persist.SafeFile
@@ -22,7 +21,7 @@ import java.nio.ByteBuffer
 import java.nio.file.Files
 import java.nio.file.NoSuchFileException
 
-/** Unlike a normal store load, a receipt must never be recreated from backup or quarantine. */
+/** [file] itself, never its backup or a copy kept aside: what it holds was charged as it says. */
 internal fun readRecipePrimary(file: File): String? = try {
     Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(Files.readAllBytes(file.toPath()))).toString()
 } catch (_: NoSuchFileException) {
@@ -90,15 +89,14 @@ internal object LegacyRecipeJournal {
 }
 
 /**
- * Writes numbered recipe entries (X66) under one exclusive cut: the history
- * authority and the library's primary file. The consumer writes its inbox
+ * Writes numbered recipe entries (X66) under one exclusive cut of the history
+ * authority. The consumer writes its inbox
  * head only, then removes it before the next (PR 1's consumer contract).
  * What an entry takes from a bag is in the write's own transaction (X70);
  * the library gets a copy ([onBags]). This class never emits machine commands.
  */
 internal class RecipeEntryCut(
     private val db: HistoryDbBridge,
-    private val library: LibraryStore.RecipeCut,
     private val refusedFile: File,
     private val onReceipt: (Receipt) -> Unit = {},
     private val onOrdinaryRow: (String) -> Unit = {},
@@ -143,12 +141,8 @@ internal class RecipeEntryCut(
         "Recipe capture blocked: ${result["reason"]?.jsonPrimitive?.content ?: "unknown result"}",
     )
 
-    fun flushBeforeCapture(snapshot: LibraryStore.Snapshot, admitted: (LibraryStore.Snapshot) -> Unit) =
-        library.flushBeforeCapture(snapshot, admitted)
     /** The bags as history.db has them. */
     fun bags(): List<coffee.crema.core.HistoryBag> = db.now { it.bags() }?.bags.orEmpty()
-
-    fun librarySnapshot(): LibraryStore.Snapshot = library.snapshot()
 
     /**
      * The facts for building an entry's commit: the bags as history.db has

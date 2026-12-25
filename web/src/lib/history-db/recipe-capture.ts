@@ -244,6 +244,9 @@ export function createRecipeInbox(file: InboxFile, capacity = RECIPE_INBOX_CAPAC
 		 * behind what the inbox holds. */
 		appendCommit: (id: string, commit: CaptureCommit): Promise<void> =>
 			mutate((list) => roomy(list, added(list, { id, core: COMMIT_ENTRY, fallbackDoseG: null, content: null, progress: { commit } }))),
+		/** A shot with no recipe that an Undo keeps, the same way. */
+		appendUnowned: (id: string, unowned: UnownedDelivery): Promise<void> =>
+			mutate((list) => roomy(list, added(list, { id, core: COMMIT_ENTRY, fallbackDoseG: null, content: null, progress: { unowned } }))),
 		/** An older version's journal item to the head, for the entry it was
 		 * made from (`source`): that version took it from the head. */
 		adopt: (source: string, progress: EntryProgress): Promise<void> => mutate((list) => {
@@ -275,15 +278,13 @@ export function journalSourceId(item: RecipeJournalItem): string {
 
 /**
  * Ordinary app pages hold shared admission before constructing any core input,
- * library or history writers, until the page dies. This keeps synchronous
- * library mutators out of another tab's exclusive capture without converting
- * their public APIs into promises. An attributed mode must boot separately;
+ * library or history writers, until the page dies. An attributed mode must boot separately;
  * it cannot upgrade a live ordinary page or write under it.
  * Browsers without OPFS/Web Locks cannot capture attributed recipes at all.
  */
 export async function holdOrdinaryRecipeWriter(): Promise<() => void> {
 	requireLocalRecipeWriterAdmission();
-	if (typeof navigator === 'undefined' || !navigator.locks || !navigator.storage?.getDirectory) return enterOrdinaryWriter();
+	if (typeof navigator === 'undefined' || !navigator.locks || !navigator.storage?.getDirectory) return enterLibraryWriter();
 	return new Promise((resolve, reject) => {
 		void withOrdinaryRecipeWriter(recipeCapturePending, () => new Promise<void>((release) => resolve(release))).catch(reject);
 	});
@@ -325,17 +326,23 @@ export function recipeChangesHeld(): boolean { return recipeChanges?.holdsChange
 /** The fence for a caller that can't wait for a file: an update's reload. */
 export function recipeChangesWaiting(): boolean { return recipeChanges?.waits ?? false; }
 
-// Both boot modes opt into fail-closed admission. In particular, constructing
-// an attributed coordinator cannot leave ordinary writes enabled while it
-// writes, or once its page is torn down.
+// Both boot modes opt into fail-closed admission: a page that has none (a
+// second tab, a recipe boot that failed) writes nothing to the library. The
+// recipe app has it for its page's life, whatever still waits to be written:
+// a shot takes from its bag in history.db (X70), never in the library.
 let admissionRequired = false;
-let ordinaryWriters = 0;
+let libraryWriters = 0;
 export function requireLocalRecipeWriterAdmission(): void { admissionRequired = true; }
-function enterOrdinaryWriter(): () => void {
-	ordinaryWriters++;
-	wakeWritable();
+/** Admit this page's library writes, until the answer is called. */
+export function enterLibraryWriter(): () => void {
+	libraryWriters++;
 	let active = true;
-	return () => { if (active) { active = false; ordinaryWriters--; } };
+	return () => { if (active) { active = false; libraryWriters--; } };
+}
+/** Whether this page may write the library. */
+export function ordinaryLibraryWritable(): boolean { return !admissionRequired || libraryWriters > 0; }
+export function assertOrdinaryLibraryWriter(): void {
+	if (!ordinaryLibraryWritable()) throw new Error('Local library writer admission required');
 }
 
 /** A short ordinary side effect uses the same checked shared admission as a
@@ -347,65 +354,8 @@ export async function withOrdinaryRecipeWriter<T>(pending: () => Promise<boolean
 	return navigator.locks.request(RECIPE_CAPTURE_LOCK, { mode: 'shared', ifAvailable: true }, async (lock) => {
 		if (!lock) throw new Error('Another tab is completing a local recipe. Reload when it is ready.');
 		if (await pending()) throw new Error('A local recipe capture must be recovered before starting another writer.');
-		const leave = enterOrdinaryWriter();
+		const leave = enterLibraryWriter();
 		try { return await work(); }
 		finally { leave(); }
 	});
-}
-
-// In the attributed page the exclusive capture lock spans awaits. Its
-// ordinary synchronous library writers must not touch the envelope then. A
-// committed non-debit effect may write synchronously with an explicit permit.
-let localCapture = false;
-let committedLibraryEffect = false;
-export function enterLocalRecipeWriter(): () => void {
-	if (localCapture) throw new Error('Local recipe writer already held');
-	localCapture = true;
-	return () => {
-		localCapture = false;
-		wakeWritable();
-	};
-}
-export function assertOrdinaryLibraryWriter(): void {
-	if (localCapture && !committedLibraryEffect) throw new Error('Local recipe capture is committing; try again after it finishes');
-	if (admissionRequired && !committedLibraryEffect && ordinaryWriters === 0) throw new Error('Local library writer admission required');
-}
-/** Whether an ordinary library write is admitted now ([assertOrdinaryLibraryWriter]
- * would pass). A save that writes a history row and then the library checks
- * this first, in the same task, so it never leaves a row without its debit
- * (#1063 review 3). */
-export function ordinaryLibraryWritable(): boolean {
-	try { assertOrdinaryLibraryWriter(); }
-	catch { return false; }
-	return true;
-}
-
-const writableWaiters = new Set<() => void>();
-function wakeWritable(): void {
-	if (!writableWaiters.size || !ordinaryLibraryWritable()) return;
-	const waiters = [...writableWaiters];
-	writableWaiters.clear();
-	for (const wake of waiters) wake();
-}
-/** Settles the next time an ordinary library write is admitted (at once
- * if one is now): a save that was refused asks again then (#1063 review
- * 2.3). It may be fenced again by the time it runs: check once more. */
-export function whenOrdinaryLibraryWritable(): Promise<void> {
-	if (ordinaryLibraryWritable()) return Promise.resolve();
-	return new Promise((resolve) => { writableWaiters.add(resolve); });
-}
-/** Settles once no recipe change waits and ordinary library writes go again,
- * at once if so now: for a write that follows a pick. Right after the pick
- * the library may still look writable, as the fence comes up in a moment. */
-export async function whenRecipeChangesSaved(): Promise<void> {
-	while (recipeChangesWaiting() || !ordinaryLibraryWritable()) {
-		if (ordinaryLibraryWritable()) await new Promise((r) => setTimeout(r, 0));
-		else await whenOrdinaryLibraryWritable();
-	}
-}
-export function runCommittedLibraryEffect(effect: () => void): void {
-	if (!localCapture || committedLibraryEffect) throw new Error('Committed effect requires the local recipe writer');
-	committedLibraryEffect = true;
-	try { effect(); }
-	finally { committedLibraryEffect = false; }
 }

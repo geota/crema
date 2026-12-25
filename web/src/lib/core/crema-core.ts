@@ -9785,6 +9785,40 @@ export interface RecipeGrinderPick {
 	unreadable?: string;
 }
 
+/** One path of a drawing. */
+export interface RecipeIconLayer {
+	/** SVG path data, in the drawing's box. */
+	d: string;
+	/**
+	 * `#RRGGBB`, or a theme colour: `ink` (main text), `line` (quiet text),
+	 * `tint` (the overlay tint), `water` or `steam` (the mode hues).
+	 */
+	color: string;
+	/** `None` = 1. */
+	opacity?: number;
+	/** The stroke's width, with round caps and joins; `None` = filled. */
+	width?: number;
+	/** Drawn only inside [`RecipeIconDrawing::clip`]. */
+	clip?: boolean;
+}
+
+/** A recipe's icon, ready to paint. */
+export interface RecipeIconDrawing {
+	/** Which drawing it is: "flatwhite", "v60", "plain". */
+	name: string;
+	/** The side of the square box the paths are drawn in. */
+	size: number;
+	/**
+	 * A brewer or glyph: drawn at 62% on a soft tile, where a cup fills the
+	 * whole icon.
+	 */
+	tile: boolean;
+	/** The path the layers marked `clip` are cut to: a cup's body. */
+	clip?: string;
+	/** Painted in order. */
+	layers: RecipeIconLayer[];
+}
+
 /** A run's phase. */
 export enum RunPhase {
 	/** Selected and ready; nothing has run. */
@@ -11054,6 +11088,16 @@ export interface SaverLine {
 	tone: SaverTone;
 }
 
+/** A place the user chose, its position rounded to 2 decimals. */
+export interface SaverPlace {
+	/** "Lisbon". */
+	name: string;
+	/** "Lisbon, Portugal"; with its region when two results read the same. */
+	label: string;
+	latitude: number;
+	longitude: number;
+}
+
 /**
  * Inputs that the saver needs from the shell's machine snapshot. No reading
  * means no claim about the machine's state.
@@ -11072,6 +11116,41 @@ export interface SaverSnapshot {
 	tankDepthMm?: number;
 	refillThresholdMm?: number;
 	maintenance?: MaintenanceReadout;
+}
+
+/** One forecast reading, as the shell keeps it on the device. */
+export interface SaverWeather {
+	/** The position it was read for: another place's reading never shows. */
+	latitude: number;
+	longitude: number;
+	atUnixMs: number;
+	tempC: number;
+	highC?: number;
+	lowC?: number;
+	/** The WMO weather code; `None` when the reply had none. */
+	code?: number;
+	night: boolean;
+}
+
+/** The glyph beside the weather, for the shell's own icon set. */
+export enum SaverWeatherIcon {
+	Sun = "sun",
+	Moon = "moon",
+	CloudSun = "cloudSun",
+	CloudMoon = "cloudMoon",
+	Cloud = "cloud",
+	Fog = "fog",
+	Rain = "rain",
+	Snow = "snow",
+	Thunder = "thunder",
+}
+
+/** The weather row of the overlay card. */
+export interface SaverWeatherLine {
+	text: string;
+	icon?: SaverWeatherIcon;
+	/** Shown on the card whenever the row is on. */
+	credit: string;
 }
 
 /**

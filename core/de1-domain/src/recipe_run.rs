@@ -2793,7 +2793,7 @@ impl RecipeRun {
             run_id: self.run_id.clone(),
             lines: self.done_lines(),
             duration_ms,
-            reset_line: None,
+            reset_line: self.reset_line(),
             grind_line: None,
             fades_at_ms: now.wall_ms + DONE_FADE_MS,
         };
@@ -2865,6 +2865,24 @@ impl RecipeRun {
 
     fn label(&self, i: usize) -> String {
         self.labels[i].clone()
+    }
+
+    /// "Back to 130 g milk for next cup" (settings-layering §4.3): what the
+    /// steps the person set for this cup go back to.
+    fn reset_line(&self) -> Option<String> {
+        let unit = self.arm.units.weight.as_str();
+        let back: Vec<String> = (self.doc.steps.iter().zip(&self.steps))
+            .filter(|(_, run)| run.steam_input.set_to().is_some())
+            .filter_map(|(step, _)| match &step.kind {
+                StepKind::Steam(s) => Some(match (s.milk_g, s.steam_s) {
+                    (Some(g), _) => format!("{} milk", weight(g, unit)),
+                    (None, Some(s)) => format!("{} s steam", s.round()),
+                    (None, None) => "the machine\u{2019}s steam time".to_owned(),
+                }),
+                _ => None,
+            })
+            .collect();
+        (!back.is_empty()).then(|| format!("Back to {} for next cup", back.join(" \u{b7} ")))
     }
 
     fn done_lines(&self) -> Vec<String> {
@@ -3076,6 +3094,14 @@ impl RecipeRun {
         let mut steps = step_views(&self.doc, resolved, &[], &self.arm.units);
         for (i, v) in steps.iter_mut().enumerate() {
             let run = &self.steps[i];
+            // What the person set a Steam step to for this cup.
+            match run.steam_input.set_to() {
+                Some(SteamSetTo::MilkG(g)) => {
+                    v.primary = Some(format!("{} milk", weight(g, &self.arm.units.weight)));
+                }
+                Some(SteamSetTo::SteamS(s)) => v.primary = Some(format!("{} s", s.round())),
+                None => {}
+            }
             v.status = if self.phase == RunPhase::Armed {
                 if i == self.first_runnable() {
                     StepStatus::Current

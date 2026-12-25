@@ -115,10 +115,6 @@ interface MachineActions {
      *  may, and an armed recipe has been left for it: the pick is made next. */
     fun leaveForProfilePick(id: String, origin: coffee.crema.core.PickOrigin): String? = null
 
-    /** Why this device's bag and grinder can't change now (a recipe capture
-     *  holds the library while it saves), worded for whoever asked; null = they can. */
-    fun libraryHeld(): String? = null
-
     /**
      * A peer's pick of this device's recipe [id] (recipes-unified §7.1), from
      * the peer [remote]: checked by the core's gate before this returns, then
@@ -195,12 +191,8 @@ class LocalMachine(
             // A peer's grind dial while this device's grinder collar sets the
             // grind (owner decision 5): refused with the hub's words.
             val followed = if (origin != null && cmd is MachineCommand.SetGrind) actions.grindFollowedBy() else null
-            // A bag or grinder pick while a recipe capture holds the library: refused
-            // with a message, never thrown from the pick.
-            val held = if (cmd is MachineCommand.SetActiveBean || cmd is MachineCommand.SetActiveGrinder) actions.libraryHeld() else null
             when {
                 origin != null && !actions.configReady() -> CommandOutcome.Refused("${hostName()} is starting up")
-                held != null -> CommandOutcome.Refused(held)
                 followed != null -> CommandOutcome.Refused(grindFollowsMessage(followed, hostName()))
                 else -> {
                     // A peer's profile pick while something is made here
