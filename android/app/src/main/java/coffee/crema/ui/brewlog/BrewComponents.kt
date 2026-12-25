@@ -59,6 +59,19 @@ fun RowMethodMark(method: String?, modifier: Modifier = Modifier) {
     }
 }
 
+/** A recipe's icon on a History row's badge, in place of the row's curve. */
+@Composable
+fun RowRecipeIcon(recipe: coffee.crema.core.RunRowView, badgeDp: Int, modifier: Modifier = Modifier) {
+    Box(
+        modifier
+            .size(badgeDp.dp)
+            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.045f), RoundedCornerShape(10.dp)),
+        contentAlignment = Alignment.Center,
+    ) {
+        coffee.crema.ui.recipes.RecipeIcon(recipe.icon, recipe.method, sizeDp = 28)
+    }
+}
+
 /** Tiny guided-brew weight sparkline with hairline stage ticks. */
 @Composable
 fun BrewSparkChart(series: BrewSeries, modifier: Modifier = Modifier) {

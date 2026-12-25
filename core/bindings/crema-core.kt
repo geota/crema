@@ -884,8 +884,8 @@ enum class SelectionNoticeKind(val string: String) {
 	/// The bag's linked profile isn't in this library: nothing was loaded.
 	@SerialName("linkedProfileMissing")
 	LinkedProfileMissing("linkedProfileMissing"),
-	/// A shot or a guided brew is in progress: the linked profile wasn't
-	/// loaded.
+	/// A shot or a guided brew is in progress, or an armed recipe keeps its
+	/// own: the linked profile wasn't loaded.
 	@SerialName("profileNotLoaded")
 	ProfileNotLoaded("profileNotLoaded"),
 }
@@ -1679,6 +1679,18 @@ data class BrewPickLockInput (
 	val guidedBrewRunning: Boolean
 )
 
+/// Beans weighed for a hand brew that takes more than a shot's dose (#1216).
+/// Gone once the brew ends, its recipe is left, or a newer weigh counts.
+@Serializable
+data class BrewReading (
+	/// The weighed dose, grams.
+	val g: Float,
+	/// Its place in this cup's dose order ([`CupState::seq`]).
+	val seq: Long,
+	/// The recipe it was weighed for: no other one gets it.
+	val recipeId: String
+)
+
 /// What a [`BrewStep`] is, for its icon / default label. Lowercase wire
 /// spelling, like [`BeverageType`](crate::BeverageType).
 @Serializable
@@ -1992,7 +2004,7 @@ enum class ButtonAction(val string: String) {
 	/// starts anything.
 	@SerialName("stopRunning")
 	StopRunning("stopRunning"),
-	/// The guided brew's skip. Elsewhere it does nothing.
+	/// Next, on a recipe's hand step. Elsewhere it does nothing.
 	@SerialName("nextStep")
 	NextStep("nextStep"),
 	/// Start or stop the scale's own timer.
@@ -2001,7 +2013,8 @@ enum class ButtonAction(val string: String) {
 	/// Wake a sleeping DE1, or put an awake one to sleep (not mid-shot).
 	@SerialName("wakeSleep")
 	WakeSleep("wakeSleep"),
-	/// Nothing.
+	/// Nothing. An action a newer build added reads as this too, so the rest
+	/// of the map still loads.
 	@SerialName("nothing")
 	Nothing("nothing"),
 }
@@ -2755,6 +2768,15 @@ data class ConfirmGate (
 	val ignoreCase: Boolean
 )
 
+/// A confirm's words.
+@Serializable
+data class ConfirmText (
+	val title: String,
+	/// Empty for the firmware update, whose step shows the builds instead.
+	val body: String,
+	val confirmLabel: String
+)
+
 /// What the user set: the mode plus every mode's value, so switching modes
 /// brings each value back.
 @Serializable
@@ -2979,6 +3001,13 @@ data class EventUnattendedWakeInner (
 data class EventPowerAdmissionInner (
 	/// The preparation's token.
 	val token: String
+)
+
+/// Generated type representing the anonymous struct variant `WakeExpired` of the `Event` Rust enum
+@Serializable
+data class EventWakeExpiredInner (
+	/// The sentence to show.
+	val message: String
 )
 
 /// Generated type representing the anonymous struct variant `IdleSleepBlocked` of the `Event` Rust enum
@@ -3989,6 +4018,12 @@ sealed class Event {
 	@Serializable
 	@SerialName("PowerAdmission")
 	data class PowerAdmission(val content: EventPowerAdmissionInner): Event()
+	/// A Wake someone tapped ([`CremaCore::request_wake`](crate::CremaCore::request_wake))
+	/// ran out with the DE1 still not awake. Show `message`; a hub tells its
+	/// remotes too, one of which may have asked.
+	@Serializable
+	@SerialName("WakeExpired")
+	data class WakeExpired(val content: EventWakeExpiredInner): Event()
 	/// The idle-sleep timer ("Sleep after") sent Sleep — see
 	/// [`de1_domain::idle_sleep`]. Once per countdown: a Sleep is never
 	/// retried. The shells log it; the Sleep report that follows raises the
@@ -4361,12 +4396,6 @@ sealed class Event {
 	@Serializable
 	@SerialName("ScaleButtonAction")
 	data class ScaleButtonAction(val content: EventScaleButtonActionInner): Event()
-	/// A scale-button press mapped to Next step, inside a guided brew: the
-	/// shell calls the session's skip (`brew_session_skip`), as its own Skip
-	/// does. Follows the `ScaleButtonAction` with outcome `Done`.
-	@Serializable
-	@SerialName("ScaleButtonNextStep")
-	object ScaleButtonNextStep: Event()
 	/// The connected scale reported its dynamic configuration on its command
 	/// characteristic (the Bookoo's `ff12` channel).
 	/// 
@@ -4967,6 +4996,9 @@ data class CupState (
 	/// that shot completes ([`CupEvent::ReleaseHeld`]). Persisted with the
 	/// cup, so a restart mid-shot keeps it.
 	val heldReading: DoseReading? = null,
+	/// A weigh over the Quick Controls range (#1216), for one recipe's hand
+	/// brew. A slot of its own: nothing that reads this cup's dose sees it.
+	val brewReading: BrewReading? = null,
 	/// When a value last changed, Unix ms (the "Set yesterday" chip, L4-2).
 	val changedAtMs: Long? = null,
 	/// The last ended set, for Undo, until the next end or shot start.
@@ -5637,6 +5669,19 @@ data class ExportedPreset (
 	val name: String,
 	/// Its slot, 0-based.
 	val index: UByte
+)
+
+/// What a shot has stored that its extraction depends on.
+@Serializable
+data class ExtractionFacts (
+	/// Total dissolved solids, percent.
+	val tds: Double? = null,
+	/// Extraction yield, percent.
+	val extractionYield: Double? = null,
+	/// Dose, grams.
+	val dose: Double? = null,
+	/// The drink's weight, grams; never an estimate, never water in.
+	val yieldG: Double? = null
 )
 
 /// A row that failed this run and may hold the cursor.
@@ -8400,15 +8445,10 @@ data class MqttSettings (
 	val entityPrefix: String,
 	/// `…/live` during a shot, steam, water and flush: opt-in.
 	val live: Boolean,
-	/// Commands from the broker (power, and profile picks where the shell
-	/// offers them): off until the user turns them on (B5).
+	/// Commands from the broker (power, and profile and recipe picks): off until the
+	/// user turns them on (B5).
 	val commands: Boolean,
-	/// Whether this shell offers profile picks from the broker: the select
-	/// and its `profile/set` topic. Not a user's choice. Off until a shell can
-	/// keep a pick's authority up to the profile's write, so a deferred or
-	/// retried upload can't outlive the commands switch (#828).
-	val profilePicks: Boolean,
-	/// Bean and profile names in what Crema publishes.
+	/// Bean, profile and recipe names in what Crema publishes.
 	val includeNames: Boolean
 )
 
@@ -8548,6 +8588,26 @@ enum class MqttReadiness(val string: String) {
 	Flushing("flushing"),
 }
 
+/// The last run that closed.
+@Serializable
+data class RecipeStatusRun (
+	val runId: String,
+	val name: String,
+	/// Every step done or skipped; else it ended early.
+	val completed: Boolean
+)
+
+/// The run now, and the last one that closed.
+@Serializable
+data class RecipeStatus (
+	/// The recipe armed or in progress; `None` for none, one that was left
+	/// or parked, or one that doesn't use the DE1.
+	val name: String? = null,
+	/// Its step ("Shot · 1 of 2"), or [`STEP_DONE`].
+	val step: String? = null,
+	val lastRun: RecipeStatusRun? = null
+)
+
 /// The last shot, as the state topic carries it.
 @Serializable
 data class MqttLastShot (
@@ -8602,15 +8662,21 @@ data class MqttCompletedShot (
 	/// `ShotCompleted`'s facts: only a shot whose webhook fires publishes,
 	/// so never a replay or a remote's copy.
 	val effects: ShotEffectsInput,
-	/// ISO-8601 UTC.
-	val endedAt: String,
+	/// When it finished, Unix epoch ms.
+	val completedAtMs: Long,
+	/// The recorded shot's own profile and bag, never the ones active now.
 	val profile: String? = null,
 	val bean: String? = null,
 	val doseG: Float? = null,
+	/// The weighed yield; an estimate isn't one.
 	val yieldG: Float? = null,
 	val durationS: Float? = null,
-	val ratio: Float? = null,
-	val stopReason: String? = null
+	/// The stored shot's `stop_reason`, as it is stored (`Weight`, …).
+	val stopReason: String? = null,
+	/// The stored shot's `stop_estimated`.
+	val stopEstimated: Boolean,
+	/// The stored shot's `stop_by_scale_button`.
+	val stopByScaleButton: Boolean
 )
 
 /// One live sample, for `…/live`.
@@ -8651,6 +8717,9 @@ data class MqttInputs (
 	val readyInS: Float? = null,
 	val profile: String? = null,
 	val bean: String? = null,
+	/// The run, from `CremaCore::recipe_status`; `None` where the app runs
+	/// no recipes.
+	val recipe: RecipeStatus? = null,
 	val scaleConnected: Boolean,
 	val lastShot: MqttLastShot? = null,
 	/// From history, when the shell has it.
@@ -8663,17 +8732,29 @@ data class MqttInputs (
 	val filterDue: Boolean? = null,
 	/// The machine error showing now, if any.
 	val machineError: String? = null,
-	/// The shot that just completed, until the shell drops it.
+	/// The shot that just completed. The shell passes it once, while the
+	/// broker link it finished on is up: one that ended while the broker
+	/// was away is dropped, never sent late.
 	val completedShot: MqttCompletedShot? = null,
 	/// The newest live sample, while something pours.
 	val live: MqttLiveSample? = null
 )
 
-/// A pinned profile, as the profile select lists it.
+/// A pinned profile or recipe, as its select lists it.
 @Serializable
-data class MqttPinnedProfile (
+data class MqttPinned (
 	val id: String,
-	val name: String
+	val name: String,
+	/// The user's own, not a built-in.
+	val custom: Boolean
+)
+
+/// What a hub can pick, each in the order Brew lists it.
+@Serializable
+data class MqttMenus (
+	val profiles: List<MqttPinned>,
+	/// The pinned recipes that need the DE1 (`recipe_menu`).
+	val recipes: List<MqttPinned>
 )
 
 /// [`parse_mqtt_command_json`]'s request.
@@ -8682,7 +8763,7 @@ data class MqttCommandRequest (
 	val settings: MqttSettings,
 	val machineId: String,
 	val inputs: MqttInputs,
-	val pinned: List<MqttPinnedProfile>,
+	val pinned: MqttMenus,
 	val topic: String,
 	/// The message's bytes as received, undecoded: the core alone decodes
 	/// them, strictly. A shell passes at most the first `MAX_PAYLOAD + 1`
@@ -8710,7 +8791,7 @@ data class MqttDiscoveryRequest (
 	val settings: MqttSettings,
 	val machineId: String,
 	val machine: MqttMachine,
-	val pinned: List<MqttPinnedProfile>
+	val pinned: MqttMenus
 )
 
 /// [`mqtt_link_constants`]' answer.
@@ -8735,8 +8816,10 @@ data class MqttLinkConstants (
 	val commandsOff: String,
 	/// [`BUSY`].
 	val busy: String,
-	/// [`NO_PICKS`].
-	val noPicks: String
+	/// [`ANOTHER_PUBLISHES`].
+	val anotherPublishes: String,
+	/// [`ANOTHER_PUBLISHES_HINT`].
+	val anotherPublishesHint: String
 )
 
 /// [`mqtt_machine_id_json`]'s request.
@@ -8756,7 +8839,9 @@ data class MqttMemory (
 	/// The id of the last shot published.
 	val shotId: String? = null,
 	/// The machine error last published, while it shows.
-	val machineError: String? = null
+	val machineError: String? = null,
+	/// The last recipe run that had closed.
+	val recipeRun: String? = null
 )
 
 /// [`mqtt_publications_json`]'s request.
@@ -9510,6 +9595,22 @@ data class QuickSaveProfile (
 	val kind: QuickSaveProfileKind
 )
 
+/// The armed recipe as Save writes it.
+@Serializable
+data class QuickSaveRecipe (
+	/// Its library id.
+	val id: String,
+	/// Its name.
+	val name: String,
+	/// The recipe with this cup's values in it: what Save stores.
+	val doc: kotlinx.serialization.json.JsonElement,
+	/// It differs from the stored one; else there is nothing to write.
+	val changed: Boolean,
+	/// What the core is told once it is stored, and once it is undone: a
+	/// [`RecipeCupSave`], passed back as it is.
+	val cup: kotlinx.serialization.json.JsonElement
+)
+
 /// What [`quick_save_plan`] reads: the state on screen (on a remote, the
 /// hub's).
 @Serializable
@@ -9533,7 +9634,13 @@ data class QuickSaveInput (
 	/// `grinder_live_settings`), while the connected grinder is linked to
 	/// it; `None` otherwise. Save stores them with the grind, so a change of
 	/// speed or preset alone is a change worth saving (#1099 review).
-	val grinderSettings: GrinderSyncSettings? = null
+	val grinderSettings: GrinderSyncSettings? = null,
+	/// The armed recipe with this cup's values in it (the core's
+	/// `recipe_quick_save_json`); `None` = none armed, or none of the values
+	/// is one of its steps'.
+	val recipe: QuickSaveRecipe? = null,
+	/// "Save to profile instead…" was picked: the plan as with no recipe.
+	val toProfile: Boolean? = null
 )
 
 /// How Save writes the recipe.
@@ -9597,8 +9704,26 @@ data class QuickSavePlan (
 	/// The Save button's label, naming where it writes (#662): "Save to
 	/// ‹profile›" for a custom profile updated in place, "Save copy…" for a
 	/// built-in (it asks for a name), else "Save" (the grind alone, or
-	/// nothing to write).
-	val label: String
+	/// nothing to write). "Save to ‹recipe›" for an armed one.
+	val label: String,
+	/// The armed recipe Save writes, instead of a profile.
+	val recipe: QuickSaveRecipe? = null,
+	/// "Save to profile instead…" is offered: the dials would go to the
+	/// recipe. Absent is `false`.
+	val offersSaveToProfile: Boolean? = null
+)
+
+/// The armed recipe a Save wrote, for its Undo.
+@Serializable
+data class QuickSaveRecipeUndo (
+	/// Its id.
+	val id: String,
+	/// Its name, for the message.
+	val name: String,
+	/// The stored recipe before the Save.
+	val before: kotlinx.serialization.json.JsonElement,
+	/// The stored recipe as the Save wrote it: it is put back only over this.
+	val written: kotlinx.serialization.json.JsonElement
 )
 
 /// What an in-place Save wrote, for its Undo.
@@ -9612,7 +9737,9 @@ data class QuickSaveUndo (
 	/// restores the profile only over this, compared by value.
 	val writtenProfile: kotlinx.serialization.json.JsonElement,
 	/// The grind the same Save wrote, if it wrote one.
-	val grind: QuickSaveGrindUndo? = null
+	val grind: QuickSaveGrindUndo? = null,
+	/// The recipe the Save wrote instead of a profile.
+	val recipe: QuickSaveRecipeUndo? = null
 )
 
 /// What [`quick_save_undo`] reads: the Undo and the state now.
@@ -9623,7 +9750,9 @@ data class QuickSaveUndoInput (
 	/// The profile's stored body now (as JSON); `null` = it is gone.
 	val nowProfile: kotlinx.serialization.json.JsonElement,
 	/// The bag as stored now; `None` = it is gone.
-	val nowBag: Bean? = null
+	val nowBag: Bean? = null,
+	/// The recipe as stored now; `None` = it is gone, or the Save wrote none.
+	val nowRecipe: kotlinx.serialization.json.JsonElement? = null
 )
 
 /// How an Undo came out; the shells word the message.
@@ -9652,7 +9781,9 @@ data class QuickSaveUndoPlan (
 	/// The bag to store with the row put back (`updated_at` moved), or `None`
 	/// to leave the bag alone.
 	val restoreBean: Bean? = null,
-	/// How it came out.
+	/// The recipe to store, as it was before the Save; `None` to leave it.
+	val restoreRecipe: kotlinx.serialization.json.JsonElement? = null,
+	/// How it came out; the recipe counts as the profile does.
 	val outcome: QuickSaveUndoOutcome
 )
 
@@ -10188,6 +10319,54 @@ data class RecipeGrinderPick (
 	val unreadable: String? = null
 )
 
+/// One icon a person can pick for a recipe.
+@Serializable
+data class RecipeIconChoice (
+	/// What `SetIcon` stores, and [`recipe_icon`] draws.
+	val name: String,
+	val label: String
+)
+
+/// One path of a drawing.
+@Serializable
+data class RecipeIconLayer (
+	/// SVG path data, in the drawing's box.
+	val d: String,
+	/// `#RRGGBB`, or a theme colour: `ink` (main text), `line` (quiet text),
+	/// `tint` (the overlay tint), `water` or `steam` (the mode hues).
+	val color: String,
+	/// `None` = 1.
+	val opacity: Float? = null,
+	/// The stroke's width, with round caps and joins; `None` = filled.
+	val width: Float? = null,
+	/// Drawn only inside [`RecipeIconDrawing::clip`].
+	val clip: Boolean? = null
+)
+
+/// A recipe's icon, ready to paint.
+@Serializable
+data class RecipeIconDrawing (
+	/// Which drawing it is: "flatwhite", "v60", "plain".
+	val name: String,
+	/// The side of the square box the paths are drawn in.
+	val size: Float,
+	/// A brewer or glyph: drawn at 62% on a soft tile, where a cup fills the
+	/// whole icon.
+	val tile: Boolean,
+	/// The path the layers marked `clip` are cut to: a cup's body.
+	val clip: String? = null,
+	/// Painted in order.
+	val layers: List<RecipeIconLayer>
+)
+
+/// A section of the icon picker.
+@Serializable
+data class RecipeIconGroup (
+	val title: String,
+	val sub: String,
+	val icons: List<RecipeIconChoice>
+)
+
 /// A run's phase.
 @Serializable
 enum class RunPhase(val string: String) {
@@ -10495,6 +10674,16 @@ data class RecipeSummary (
 	val needs: List<DeviceRole>? = null
 )
 
+/// The armed recipe as Brew's Save button needs it: what a
+/// [`crate::QuickSaveRecipe`] says, without the recipe.
+@Serializable
+data class RecipeSaveTarget (
+	/// The recipe's name.
+	val name: String,
+	/// Save would change it.
+	val changed: Boolean
+)
+
 /// The recipe fields of the hub's config snapshot. The hub embeds them as
 /// they are, under these names.
 @Serializable
@@ -10509,7 +10698,10 @@ data class RecipeRelayFields (
 	/// that was away still gets it.
 	val lastRun: RecipeLastRun? = null,
 	/// Why the hub refuses every pick now.
-	val pickLock: PickLock? = null
+	val pickLock: PickLock? = null,
+	/// The recipe Brew's Save on the hub writes to now (#1390); `None` =
+	/// Save is the profile's.
+	val recipeSave: RecipeSaveTarget? = null
 )
 
 /// What one row of "In the file" is, for its icon.
@@ -10777,6 +10969,40 @@ data class RecordDeletedInput (
 	val restored: List<DeletedShot>? = null
 )
 
+/// What a hub sends of the vessel on one of its scales.
+@Serializable
+data class RelayedVessel (
+	/// The hub's container, by value: a remote never stores it.
+	val container: Container? = null,
+	/// The names of the other containers the reading matched.
+	val otherNames: List<String>,
+	/// Something is on the scale that no saved container matches.
+	val unrecognised: Boolean,
+	/// The hub has a container saved: with none, nothing is asked.
+	val anySaved: Boolean,
+	/// What the scale's reading takes to be the net weight, grams; absent
+	/// with no vessel, or with it off the scale.
+	val offsetG: Float? = null,
+	/// What the net weight means, and the ledger.
+	val measure: MeasureView? = null
+)
+
+/// What a remote draws a [`RelayedVessel`] from.
+@Serializable
+data class RelayedVesselInput (
+	val scale: ScaleRole,
+	val vessel: RelayedVessel,
+	/// The scale's reading as this remote has it, grams, container and all.
+	val rawG: Float? = null,
+	/// A shot or hot water runs on this scale.
+	val busy: Boolean? = null,
+	/// This remote can pick a container: not view-only, on a hub that takes
+	/// its picks.
+	val canPick: Boolean? = null,
+	/// The remote's own weight unit: `grams` or `ounces`.
+	val unit: String? = null
+)
+
 /// What [`edited_remaining`] reads: the bag editor's size and remaining.
 @Serializable
 data class RemainingEdit (
@@ -10895,7 +11121,8 @@ data class ResolvedStep (
 	/// A Water step's grams: as stored, or × the shot as poured (else its
 	/// target), rounded to the gram; `None` when × the shot has no shot.
 	val waterG: Float? = null,
-	/// A Shot step's target grams out: its grams target, else its ratio ×
+	/// A Shot step's target grams out: what the DE1 is told
+	/// ([`ResolveCup::shot_targets`]), else its grams target, else its ratio ×
 	/// its dose (or this cup's); `None` = the profile's. Its measured yield
 	/// instead feeds subsequent × shot Water steps.
 	val shotOutG: Float? = null,
@@ -11477,6 +11704,74 @@ data class SaverBusyInput (
 	val machineState: MachineState? = null
 )
 
+/// One item of a feed.
+@Serializable
+data class SaverFeedItem (
+	val title: String,
+	/// Its page: always https. Untrusted, and perhaps secret, as the feed's own.
+	val link: String? = null,
+	/// When it came out.
+	val atUnixMs: Long? = null
+)
+
+/// Why a feed can't be added or read.
+@Serializable
+enum class SaverFeedProblem(val string: String) {
+	/// Not a web link.
+	@SerialName("badLink")
+	BadLink("badLink"),
+	/// The link holds a user name or password.
+	@SerialName("login")
+	Login("login"),
+	/// It only answers over http, or sends the reader there.
+	@SerialName("httpOnly")
+	HttpOnly("httpOnly"),
+	/// No network, no answer, or a refusal.
+	@SerialName("unreachable")
+	Unreachable("unreachable"),
+	/// Over [`SAVER_FEED_REPLY_MAX`].
+	@SerialName("tooLarge")
+	TooLarge("tooLarge"),
+	/// Not UTF-8.
+	@SerialName("textFormat")
+	TextFormat("textFormat"),
+	/// Not RSS, Atom or JSON Feed, or damaged.
+	@SerialName("notAFeed")
+	NotAFeed("notAFeed"),
+}
+
+/// A feed's reply, read: `name` and `items`, or a `problem`.
+@Serializable
+data class SaverFeedContent (
+	/// The feed's own name; empty when it gives none.
+	val name: String,
+	/// In the feed's own order, at most 20.
+	val items: List<SaverFeedItem>,
+	val problem: SaverFeedProblem? = null
+)
+
+/// What a pasted link comes to: `url` and `host`, or a `problem`.
+@Serializable
+data class SaverFeedLink (
+	/// Always https. Secret: see the module's note.
+	val url: String? = null,
+	val host: String? = null,
+	/// It was pasted as `http://`, so a refused https says "http only".
+	val wasHttp: Boolean,
+	val problem: SaverFeedProblem? = null
+)
+
+/// One feed's last good read, as the shell keeps it on the device. It holds
+/// no link of the feed's own: `key` is the shell's own id for the feed.
+@Serializable
+data class SaverFeedReading (
+	val key: String,
+	/// The line under its headlines.
+	val source: String,
+	val items: List<SaverFeedItem>,
+	val atUnixMs: Long
+)
+
 /// How the saver draws this frame.
 @Serializable
 data class SaverFrame (
@@ -11508,6 +11803,13 @@ data class SaverFrameInput (
 	val nightEnd: UInt
 )
 
+/// A headline on the card, with its source under it.
+@Serializable
+data class SaverHeadline (
+	val text: String,
+	val source: String
+)
+
 /// Machine overlay colour role, not an actual colour.
 @Serializable
 enum class SaverTone(val string: String) {
@@ -11524,6 +11826,27 @@ enum class SaverTone(val string: String) {
 data class SaverLine (
 	val text: String,
 	val tone: SaverTone
+)
+
+/// A place the user chose, its position rounded to 2 decimals.
+@Serializable
+data class SaverPlace (
+	/// "Lisbon".
+	val name: String,
+	/// "Lisbon, Portugal"; with its region when two results read the same.
+	val label: String,
+	val latitude: Double,
+	val longitude: Double
+)
+
+/// A line of Recent headlines.
+@Serializable
+data class SaverRecentHeadline (
+	val text: String,
+	/// "Coffee notes · your feed · 2 h ago · example.org": the site a tap opens
+	/// is always named, as the feed chose it.
+	val detail: String,
+	val link: String? = null
 )
 
 /// Inputs that the saver needs from the shell's machine snapshot. No reading
@@ -11543,6 +11866,53 @@ data class SaverSnapshot (
 	val tankDepthMm: Float? = null,
 	val refillThresholdMm: Float? = null,
 	val maintenance: MaintenanceReadout? = null
+)
+
+/// One forecast reading, as the shell keeps it on the device.
+@Serializable
+data class SaverWeather (
+	/// The position it was read for: another place's reading never shows.
+	val latitude: Double,
+	val longitude: Double,
+	val atUnixMs: Long,
+	val tempC: Float,
+	val highC: Float? = null,
+	val lowC: Float? = null,
+	/// The WMO weather code; `None` when the reply had none.
+	val code: UByte? = null,
+	val night: Boolean
+)
+
+/// The glyph beside the weather, for the shell's own icon set.
+@Serializable
+enum class SaverWeatherIcon(val string: String) {
+	@SerialName("sun")
+	Sun("sun"),
+	@SerialName("moon")
+	Moon("moon"),
+	@SerialName("cloudSun")
+	CloudSun("cloudSun"),
+	@SerialName("cloudMoon")
+	CloudMoon("cloudMoon"),
+	@SerialName("cloud")
+	Cloud("cloud"),
+	@SerialName("fog")
+	Fog("fog"),
+	@SerialName("rain")
+	Rain("rain"),
+	@SerialName("snow")
+	Snow("snow"),
+	@SerialName("thunder")
+	Thunder("thunder"),
+}
+
+/// The weather row of the overlay card.
+@Serializable
+data class SaverWeatherLine (
+	val text: String,
+	val icon: SaverWeatherIcon? = null,
+	/// Shown on the card whenever the row is on.
+	val credit: String
 )
 
 /// What a connected scale can do, beyond reporting a bare weight.
@@ -12045,6 +12415,46 @@ data class ShotEffects (
 	val upload: Boolean
 )
 
+/// A shot's TDS and extraction, as Save would store them and as the detail
+/// shows them.
+@Serializable
+data class ShotExtraction (
+	/// The TDS to store, percent. A refused one leaves the stored TDS.
+	val tds: Double? = null,
+	/// The extraction yield to store, percent.
+	val extractionYield: Double? = null,
+	/// The TDS, the dose or the yield moved, so Save writes both values.
+	/// `false` leaves the row's own values alone.
+	val changed: Boolean,
+	/// The stored TDS as the field shows it before any typing ("9.35"); ""
+	/// with none.
+	val tdsField: String,
+	/// The extraction as shown beside the field ("19.8%").
+	val extracted: String? = null,
+	/// The typed TDS can't be right: what to say. Save is off meanwhile.
+	val refused: String? = null,
+	/// Why a TDS gives no extraction.
+	val note: String? = null,
+	/// The extraction looks unlikely. It never stops a Save.
+	val warning: String? = null
+)
+
+/// What [`shot_extraction`] reads: the shot as stored, and as its draft
+/// shows it.
+@Serializable
+data class ShotExtractionInput (
+	/// The shot as stored.
+	val stored: ExtractionFacts,
+	/// The dose the detail shows, grams (the stored one unless edited).
+	val dose: Double? = null,
+	/// The drink's weight the detail shows, grams.
+	val yieldG: Double? = null,
+	/// The TDS field as typed: blank clears it, absent is untouched.
+	val tdsText: String? = null,
+	/// The shot's `brewMethod`; absent on a machine shot.
+	val brewMethod: String? = null
+)
+
 /// Where a shot's grinder observation came from.
 @Serializable
 enum class ObservationSource(val string: String) {
@@ -12230,7 +12640,16 @@ data class ShotPatchInputs (
 	/// The shot's dose, grams → `bean_weight` (#899), so a dose edit reaches
 	/// the uploaded copy as a grind edit does. A free-account field. `None`,
 	/// zero or not finite leaves the remote value alone.
-	val beanWeight: Double? = null
+	val beanWeight: Double? = null,
+	/// The TDS or the extraction was edited here: send [`Self::tds`] and
+	/// [`Self::extraction_yield`] (free-account fields). Otherwise the remote
+	/// values stay, since Crema doesn't pull them (#767).
+	val sendExtraction: Boolean? = null,
+	/// Total dissolved solids, percent → `drink_tds`. With
+	/// [`Self::send_extraction`], `None` clears the remote one.
+	val tds: Double? = null,
+	/// Extraction yield, percent → `drink_ey`, as [`Self::tds`].
+	val extractionYield: Double? = null
 )
 
 /// Pre-computed summary peaks over a [`ShotRecord`]'s telemetry —
@@ -12857,9 +13276,13 @@ enum class SteamTimeSource(val string: String) {
 	/// The calibration, for the milk weighed for the step.
 	@SerialName("weighed")
 	Weighed("weighed"),
-	/// The calibration, for the grams the step names.
+	/// The calibration, for the grams the step names, or the ones the person
+	/// set for this cup.
 	@SerialName("planned")
 	Planned("planned"),
+	/// The seconds the person set for this cup.
+	@SerialName("typed")
+	Typed("typed"),
 	/// The step's own seconds.
 	@SerialName("step")
 	Step("step"),
@@ -12897,6 +13320,11 @@ data class SteamStepView (
 	val milkG: Float? = null,
 	/// The jug it was weighed in.
 	val containerId: String? = null,
+	/// The grams the person set for this cup, in the step's place. They stay
+	/// the target once milk is weighed.
+	val setMilkG: Float? = null,
+	/// The seconds the person set for this cup, while they are the time.
+	val setS: Float? = null,
 	val time: SteamStepTime,
 	/// The DE1 holds that time.
 	val onDe1: Boolean
@@ -13396,6 +13824,257 @@ data class WeightChipView (
 	val shows: WeightChipShows
 )
 
+/// What a button or a tap does. Wake and Sleep happen in place; the others
+/// open Crema.
+@Serializable
+enum class WidgetAction(val string: String) {
+	@SerialName("openBrew")
+	OpenBrew("openBrew"),
+	@SerialName("openHistory")
+	OpenHistory("openHistory"),
+	/// The last shot, to rate it.
+	@SerialName("rateShot")
+	RateShot("rateShot"),
+	/// Only ever wakes the DE1.
+	@SerialName("wake")
+	Wake("wake"),
+	/// Only ever puts it to sleep.
+	@SerialName("sleep")
+	Sleep("sleep"),
+}
+
+/// One button.
+@Serializable
+data class WidgetButton (
+	val label: String,
+	/// What a screen reader says, when the label isn't enough.
+	val description: String,
+	val action: WidgetAction,
+	/// The filled one.
+	val primary: Boolean
+)
+
+/// The clock times of a snapshot, in the device's locale.
+@Serializable
+data class WidgetClock (
+	/// The last shot's end: "8:04", "yesterday 8:04".
+	val lastShot: String? = null,
+	/// When it should be ready: "7:42".
+	val ready: String? = null
+)
+
+/// What one size shows, top to bottom. Empty fields aren't drawn.
+@Serializable
+data class WidgetPanel (
+	/// The small capitals over a readout: "Heating · ready in".
+	val eyebrow: String,
+	/// The state word: "Ready".
+	val title: String,
+	/// Beside the title at the right: "group 92.0 °C".
+	val corner: String,
+	/// The profile, in the serif face.
+	val name: String,
+	/// The running clock, from [`WidgetView::started_at_ms`].
+	val timer: Boolean,
+	/// The big readout, and its unit: "~3" "min".
+	val value: String,
+	val unit: String,
+	/// The amount in the cup, and what it is against: "31.2" "/ 40.0 g".
+	val amount: String,
+	val amountUnit: String,
+	/// Whether [`WidgetView::progress`] shows.
+	val bar: Boolean,
+	val lines: List<String>,
+	val buttons: List<WidgetButton>
+)
+
+/// How the Wake or Sleep asked last stands.
+@Serializable
+enum class WidgetPowerStatus(val string: String) {
+	/// Asked, and not answered yet.
+	@SerialName("waking")
+	Waking("waking"),
+	@SerialName("sleeping")
+	Sleeping("sleeping"),
+	/// No link to the DE1 in time.
+	@SerialName("wakeUnreachable")
+	WakeUnreachable("wakeUnreachable"),
+	@SerialName("sleepUnreachable")
+	SleepUnreachable("sleepUnreachable"),
+	/// It didn't happen; [`WidgetPower::why`] says more.
+	@SerialName("notWoken")
+	NotWoken("notWoken"),
+	@SerialName("notAsleep")
+	NotAsleep("notAsleep"),
+	/// A Sleep went out, and the DE1 never said it sleeps.
+	@SerialName("sleepUnconfirmed")
+	SleepUnconfirmed("sleepUnconfirmed"),
+	/// A Sleep found the DE1 doing something.
+	@SerialName("busy")
+	Busy("busy"),
+}
+
+/// A Wake or Sleep with no app open: the headless window's, by its own word.
+@Serializable
+data class WidgetPower (
+	val status: WidgetPowerStatus,
+	/// When it was asked, or failed. Unix ms.
+	val atMs: Long,
+	val why: String? = null
+)
+
+/// A step of the recipe on Brew.
+@Serializable
+data class WidgetStep (
+	/// None for a step of a newer Crema.
+	val kind: StepKindName? = null,
+	val label: String,
+	/// Its main value: "18 → 36 g", "to 162 g".
+	val key: String? = null,
+	/// 1-based, and how many the recipe has.
+	val number: UInt,
+	val of: UInt
+)
+
+/// The recipe on Brew (#865): armed, in progress, or parked because the DE1
+/// slept. Shown only: the widget arms and starts none.
+@Serializable
+data class WidgetRecipe (
+	val name: String,
+	val phase: RunPhase,
+	/// The current step; the first of an armed one.
+	val step: WidgetStep? = null,
+	/// When its running clock began, Unix ms.
+	val startedAtMs: Long? = null
+)
+
+/// What runs now: a shot, steam, hot water or a flush.
+@Serializable
+data class WidgetRun (
+	/// Unix ms.
+	val startedAtMs: Long,
+	/// The scale's weight; none without a scale.
+	val weightG: Float? = null,
+	val volumeMl: Float? = null,
+	val targetG: Float? = null,
+	val targetMl: Float? = null,
+	val targetS: Float? = null,
+	val bar: Float? = null,
+	val flow: Float? = null
+)
+
+/// The last finished shot, as history has it.
+@Serializable
+data class WidgetShot (
+	val id: String,
+	/// Unix ms.
+	val endedAtMs: Long,
+	val doseG: Float? = null,
+	val yieldG: Float? = null,
+	val durationS: Float,
+	val peakBar: Float? = null,
+	val profile: String? = null,
+	val bean: String? = null,
+	val grind: String? = null,
+	/// 1 to 5; none or 0 when not rated yet.
+	val rating: UByte? = null
+)
+
+/// The device's display units, as its settings store them.
+@Serializable
+data class WidgetUnits (
+	/// `"F"`, else Celsius.
+	val temp: String,
+	/// `"oz"`, else grams.
+	val weight: String,
+	/// `"psi"`, else bar.
+	val pressure: String,
+	/// `"floz"`, else ml.
+	val volume: String
+)
+
+/// All the widget knows of Crema.
+@Serializable
+data class WidgetSnapshot (
+	/// When the app wrote it, Unix ms.
+	val capturedAtMs: Long,
+	/// When the DE1 was last connected, Unix ms ([`widget_record`] keeps it).
+	val seenAtMs: Long? = null,
+	/// The DE1's link is ready, or the hub's on a remote.
+	val connected: Boolean,
+	val state: MachineState? = null,
+	val substate: SubState? = null,
+	/// The fault the core surfaces.
+	val machineError: String? = null,
+	val firmwareUpdate: Boolean,
+	/// This device wakes and sleeps the DE1 with no app open: one is paired,
+	/// and no hub drives it.
+	val canPower: Boolean,
+	val power: WidgetPower? = null,
+	val groupC: Float? = null,
+	val steamC: Float? = null,
+	val tankMl: Float? = null,
+	val timeToReady: TimeToReadyView? = null,
+	/// When it should be ready, Unix ms.
+	val readyAtMs: Long? = null,
+	/// The usual warm-up from the temperature now, seconds.
+	val warmupS: UInt? = null,
+	/// The next shot.
+	val profile: String? = null,
+	val bean: String? = null,
+	/// Days off roast.
+	val beanDays: Int? = null,
+	val grind: String? = null,
+	val doseG: Float? = null,
+	val yieldG: Float? = null,
+	val run: WidgetRun? = null,
+	val recipe: WidgetRecipe? = null,
+	val lastShot: WidgetShot? = null,
+	val units: WidgetUnits,
+	/// The app's theme setting: `"light"`, `"dark"`, else the system's.
+	val theme: String
+)
+
+/// A colour role.
+@Serializable
+enum class WidgetTone(val string: String) {
+	@SerialName("normal")
+	Normal("normal"),
+	/// Ready.
+	@SerialName("good")
+	Good("good"),
+	/// Heating.
+	@SerialName("warm")
+	Warm("warm"),
+	@SerialName("warning")
+	Warning("warning"),
+	/// Out of date.
+	@SerialName("muted")
+	Muted("muted"),
+}
+
+/// The widget, ready to draw.
+@Serializable
+data class WidgetView (
+	val tone: WidgetTone,
+	/// The snapshot is too old to show live values from.
+	val stale: Boolean,
+	/// 0 to 1.
+	val progress: Float? = null,
+	/// The running clock's start, Unix ms.
+	val startedAtMs: Long? = null,
+	/// What a tap outside the buttons does.
+	val tap: WidgetAction,
+	/// 2×1.
+	val small: WidgetPanel,
+	/// 2×2.
+	val medium: WidgetPanel,
+	/// 4×2.
+	val large: WidgetPanel,
+	/// When to draw it again with no new snapshot, Unix ms.
+	val redrawAtMs: Long? = null
+)
+
 /// The bean / grinder journal fields Visualizer's native detail flattens
 /// onto the shot row (`bean_brand`, `bean_type`, …). All optional — the
 /// pull materialises a local bean snapshot only from what's present.
@@ -13821,10 +14500,18 @@ data class ButtonRefusalStartInner (
 	val refusal: StartRefusal
 )
 
+/// Generated type representing the anonymous struct variant `Step` of the `ButtonRefusal` Rust enum
+@Serializable
+data class ButtonRefusalStepInner (
+	/// The recipe's own words.
+	val message: String
+)
+
 /// Why a press did nothing.
 @Serializable
 sealed class ButtonRefusal {
-	/// The DE1 sleeps: only Wake / sleep acts.
+	/// The DE1 sleeps: only Wake / sleep acts, and Next step on a recipe that
+	/// doesn't use the DE1.
 	@Serializable
 	@SerialName("Asleep")
 	object Asleep: ButtonRefusal()
@@ -13872,6 +14559,15 @@ sealed class ButtonRefusal {
 	@Serializable
 	@SerialName("NotInRecipe")
 	object NotInRecipe: ButtonRefusal()
+	/// Next step on a step that doesn't take it: a machine step waiting for
+	/// its flow, or a paused one.
+	@Serializable
+	@SerialName("Step")
+	data class Step(val details: ButtonRefusalStepInner): ButtonRefusal()
+	/// Next step while the DE1 runs a flow: nothing shows.
+	@Serializable
+	@SerialName("StepRunning")
+	object StepRunning: ButtonRefusal()
 	/// Start while a guided brew is armed, running or paused: the app hides
 	/// its Coffee button there.
 	@Serializable
@@ -14093,6 +14789,160 @@ sealed class ConfirmAction {
 	@Serializable
 	@SerialName("resetFlowDefault")
 	object ResetFlowDefault: ConfirmAction()
+}
+
+/// Generated type representing the anonymous struct variant `DeleteShot` of the `ConfirmQuestion` Rust enum
+@Serializable
+data class ConfirmQuestionDeleteShotInner (
+	val name: String,
+	val pulled: String? = null,
+	val pinned: Boolean,
+	val onVisualizer: Boolean
+)
+
+/// Generated type representing the anonymous struct variant `DeleteBag` of the `ConfirmQuestion` Rust enum
+@Serializable
+data class ConfirmQuestionDeleteBagInner (
+	val name: String,
+	val onVisualizer: Boolean
+)
+
+/// Generated type representing the anonymous struct variant `DeleteRoaster` of the `ConfirmQuestion` Rust enum
+@Serializable
+data class ConfirmQuestionDeleteRoasterInner (
+	val name: String,
+	val bags: UInt,
+	val deleteBags: Boolean,
+	val onVisualizer: Boolean
+)
+
+/// Generated type representing the anonymous struct variant `DeleteProfile` of the `ConfirmQuestion` Rust enum
+@Serializable
+data class ConfirmQuestionDeleteProfileInner (
+	val name: String,
+	val bags: UInt
+)
+
+/// Generated type representing the anonymous struct variant `DeleteBrewMethod` of the `ConfirmQuestion` Rust enum
+@Serializable
+data class ConfirmQuestionDeleteBrewMethodInner (
+	val name: String,
+	val recipes: UInt
+)
+
+/// Generated type representing the anonymous struct variant `FreeUpSpace` of the `ConfirmQuestion` Rust enum
+@Serializable
+data class ConfirmQuestionFreeUpSpaceInner (
+	val shots: UInt,
+	val before: String,
+	val size: String,
+	val pinnedKept: UInt,
+	val backUp: Boolean
+)
+
+/// Generated type representing the anonymous struct variant `DeleteDriveCopies` of the `ConfirmQuestion` Rust enum
+@Serializable
+data class ConfirmQuestionDeleteDriveCopiesInner (
+	val keep: UInt,
+	val doomed: UInt? = null
+)
+
+/// What a confirm asks about, with the values its words name. Dates and
+/// sizes arrive as the shell shows them. The restore, discard and forget
+/// questions have their own words: the restore plan, [`discard_changes_text`]
+/// and [`forget_device_text`].
+@Serializable
+sealed class ConfirmQuestion {
+	@Serializable
+	@SerialName("eraseAll")
+	object EraseAll: ConfirmQuestion()
+	@Serializable
+	@SerialName("resetPreferences")
+	object ResetPreferences: ConfirmQuestion()
+	@Serializable
+	@SerialName("resetMachineSettings")
+	object ResetMachineSettings: ConfirmQuestion()
+	@Serializable
+	@SerialName("startEmptyHistory")
+	object StartEmptyHistory: ConfirmQuestion()
+	@Serializable
+	@SerialName("disconnectWhilePouring")
+	object DisconnectWhilePouring: ConfirmQuestion()
+	/// A shot, by its profile (or method) and when it was pulled.
+	@Serializable
+	@SerialName("deleteShot")
+	data class DeleteShot(val content: ConfirmQuestionDeleteShotInner): ConfirmQuestion()
+	@Serializable
+	@SerialName("deleteBag")
+	data class DeleteBag(val content: ConfirmQuestionDeleteBagInner): ConfirmQuestion()
+	/// A roaster with `bags` filed under it, kept or deleted too.
+	@Serializable
+	@SerialName("deleteRoaster")
+	data class DeleteRoaster(val content: ConfirmQuestionDeleteRoasterInner): ConfirmQuestion()
+	/// A custom profile that `bags` prefer: they lose the link.
+	@Serializable
+	@SerialName("deleteProfile")
+	data class DeleteProfile(val content: ConfirmQuestionDeleteProfileInner): ConfirmQuestion()
+	@Serializable
+	@SerialName("deleteRecipe")
+	data class DeleteRecipe(val content: String): ConfirmQuestion()
+	/// A custom brew method; its `recipes` stay.
+	@Serializable
+	@SerialName("deleteBrewMethod")
+	data class DeleteBrewMethod(val content: ConfirmQuestionDeleteBrewMethodInner): ConfirmQuestion()
+	@Serializable
+	@SerialName("removeGrinder")
+	data class RemoveGrinder(val content: String): ConfirmQuestion()
+	/// Delete the shots dated before a day.
+	@Serializable
+	@SerialName("freeUpSpace")
+	data class FreeUpSpace(val content: ConfirmQuestionFreeUpSpaceInner): ConfirmQuestion()
+	/// Delete this many raw captures.
+	@Serializable
+	@SerialName("deleteCaptures")
+	data class DeleteCaptures(val content: UInt): ConfirmQuestion()
+	/// Keep `keep` automatic Drive copies. `doomed` is how many today's
+	/// listing puts past that, `None` when Drive couldn't be listed. The next
+	/// backup adds a copy, which can push one more out, so it's "at least".
+	@Serializable
+	@SerialName("deleteDriveCopies")
+	data class DeleteDriveCopies(val content: ConfirmQuestionDeleteDriveCopiesInner): ConfirmQuestion()
+	/// Forget a paired remote, on the hub.
+	@Serializable
+	@SerialName("forgetRelayRemote")
+	data class ForgetRelayRemote(val content: String): ConfirmQuestion()
+	/// Forget the hub, on a remote.
+	@Serializable
+	@SerialName("forgetRelayHub")
+	data class ForgetRelayHub(val content: String): ConfirmQuestion()
+	@Serializable
+	@SerialName("resetRelayKey")
+	object ResetRelayKey: ConfirmQuestion()
+	@Serializable
+	@SerialName("startMaintenance")
+	data class StartMaintenance(val content: MaintenanceCycle): ConfirmQuestion()
+	@Serializable
+	@SerialName("firmwareUpdate")
+	object FirmwareUpdate: ConfirmQuestion()
+	@Serializable
+	@SerialName("setMainsVoltage")
+	data class SetMainsVoltage(val content: UShort): ConfirmQuestion()
+	@Serializable
+	@SerialName("setMainsFrequency")
+	data class SetMainsFrequency(val content: UShort): ConfirmQuestion()
+	@Serializable
+	@SerialName("calibrateSensor")
+	data class CalibrateSensor(val content: CalTarget): ConfirmQuestion()
+	@Serializable
+	@SerialName("resetSensorCalibration")
+	data class ResetSensorCalibration(val content: CalTarget): ConfirmQuestion()
+	/// The new machine-wide flow multiplier, as shown ("1.05").
+	@Serializable
+	@SerialName("setFlowDefault")
+	data class SetFlowDefault(val content: String): ConfirmQuestion()
+	@Serializable
+	@SerialName("resetFlowDefault")
+	object ResetFlowDefault: ConfirmQuestion()
 }
 
 /// What an add or an edit gives the shell: the container, or the reason.
@@ -14891,6 +15741,17 @@ sealed class MaintenanceAction {
 	data class BurrReminder(val content: MaintenanceActionBurrReminderInner): MaintenanceAction()
 }
 
+/// The maintenance cycles that ask before they start.
+@Serializable
+enum class MaintenanceCycle(val string: String) {
+	@SerialName("descale")
+	Descale("descale"),
+	@SerialName("clean")
+	Clean("clean"),
+	@SerialName("steamRinse")
+	SteamRinse("steamRinse"),
+}
+
 /// Why a held cold-maintenance request ended [`MaintenancePhase::Failed`] —
 /// carried by `Event::MaintenanceProgress` so the shells can say what
 /// happened.
@@ -15126,12 +15987,18 @@ data class MqttCommandSelectProfileInner (
 	val id: String
 )
 
+/// Generated type representing the anonymous struct variant `ArmRecipe` of the `MqttCommand` Rust enum
+@Serializable
+data class MqttCommandArmRecipeInner (
+	val id: String
+)
+
 /// A command to run.
 @Serializable
 sealed class MqttCommand {
 	/// Wake the DE1 if it is still asleep when written: only through
-	/// `CremaCore::headless_wake`, never the LAN remote's Wake (the same
-	/// write as Stop), which would end a shot started since the parse.
+	/// `CremaCore::headless_wake`, never Stop's Idle, which would end a
+	/// shot started since the parse.
 	@Serializable
 	@SerialName("WakeIfAsleep")
 	object WakeIfAsleep: MqttCommand()
@@ -15141,11 +16008,17 @@ sealed class MqttCommand {
 	@Serializable
 	@SerialName("SleepIfIdle")
 	object SleepIfIdle: MqttCommand()
-	/// Select this pinned profile, through the LAN remote's request path
-	/// and its gates.
+	/// Select this pinned profile, once `CremaCore::commit_pick` allows it
+	/// (`PickOrigin::Headless`). Also the one already active: Brew may show a
+	/// recipe instead of it.
 	@Serializable
 	@SerialName("SelectProfile")
 	data class SelectProfile(val content: MqttCommandSelectProfileInner): MqttCommand()
+	/// Arm this pinned recipe, only through `CremaCore::recipe_arm_headless`,
+	/// whose gate may still refuse. Never a start.
+	@Serializable
+	@SerialName("ArmRecipe")
+	data class ArmRecipe(val content: MqttCommandArmRecipeInner): MqttCommand()
 }
 
 /// Generated type representing the anonymous struct variant `Run` of the `MqttInbound` Rust enum
@@ -15158,7 +16031,7 @@ data class MqttInboundRunInner (
 @Serializable
 data class MqttInboundRefusedInner (
 	val reason: String,
-	val publication: Publication
+	val publications: List<Publication>
 )
 
 /// Generated type representing the anonymous struct variant `Ignored` of the `MqttInbound` Rust enum
@@ -15174,12 +16047,12 @@ sealed class MqttInbound {
 	@Serializable
 	@SerialName("Run")
 	data class Run(val content: MqttInboundRunInner): MqttInbound()
-	/// Already so (power ON on an awake DE1, OFF on a sleeping one, the
-	/// active profile): nothing to do and nothing to say.
+	/// Already so (power ON on an awake DE1, OFF on a sleeping one):
+	/// nothing to do and nothing to say.
 	@Serializable
 	@SerialName("Unchanged")
 	object Unchanged: MqttInbound()
-	/// Refused: publish `publication` and change nothing.
+	/// Refused: publish `publications` and change nothing.
 	@Serializable
 	@SerialName("Refused")
 	data class Refused(val content: MqttInboundRefusedInner): MqttInbound()
@@ -16374,7 +17247,8 @@ enum class StopReason(val string: String) {
 	/// what's running (`scale-buttons.md`). Not an auto-stop: no leg fired,
 	/// so it never trains the drip model. A stored shot records it as a
 	/// manual stop (no `stop_reason`, which older builds parse) with
-	/// `stop_by_scale_button`; the shells show it on the live Last shot card.
+	/// `stop_by_scale_button`; the shells show it on the live Last shot card and in
+	/// History.
 	@SerialName("ScaleButton")
 	ScaleButton("ScaleButton"),
 	/// The milk probe reached the steam target (`crate::milk_stop`,

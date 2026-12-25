@@ -70,6 +70,53 @@ impl SteadyDetector {
     }
 }
 
+/// How far a weigh over the Quick Controls range may be from the hand brew
+/// recipe's dose, as a part of it (#1216, owner). A weight alone can't tell
+/// beans from a cup that wasn't tared: this is the guard.
+pub const BREW_WEIGH_BAND: f32 = 0.25;
+
+/// What a steady weight on the dose scale is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DoseWeigh {
+    /// Under the range: an empty tared cup, a stray bean.
+    Under,
+    /// In the Quick Controls range (5–30 g): this cup's dose, whatever it is
+    /// for.
+    Cup,
+    /// Over that range and near the hand brew's own dose: the brew's only.
+    Brew,
+    /// Over that range, on the way to a bigger hand brew's dose.
+    Short,
+    /// More than anything wants: a cup that wasn't tared.
+    Over,
+}
+
+/// What `g` grams on the dose scale is, with a hand brew of `brew_dose_g`
+/// (its recipe's) to weigh for, if any.
+#[must_use]
+pub fn dose_weigh(g: f32, brew_dose_g: Option<f32>) -> DoseWeigh {
+    let range = quick_control_bounds().dose_g;
+    let (low, high) = brew_dose_g
+        .filter(|d| d.is_finite())
+        .map_or((range.max, range.max), |d| {
+            (
+                tenth(d * (1.0 - BREW_WEIGH_BAND)),
+                tenth(d * (1.0 + BREW_WEIGH_BAND)),
+            )
+        });
+    if range.contains(g) {
+        DoseWeigh::Cup
+    } else if g < range.min {
+        DoseWeigh::Under
+    } else if g > high {
+        DoseWeigh::Over
+    } else if g < low {
+        DoseWeigh::Short
+    } else {
+        DoseWeigh::Brew
+    }
+}
+
 /// `g` rounded to the display's tenth.
 fn tenth(g: f32) -> f32 {
     (g * 10.0).round() / 10.0

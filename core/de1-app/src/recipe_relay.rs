@@ -5,8 +5,9 @@ use std::sync::Arc;
 
 use de1_domain::recipe_pick::{PickOrigin, PickRequest, PickTarget, PickVerdict};
 use de1_domain::{
-    RECIPE_FIELDS_MAX_BYTES, RecipeRelayFields, RecipeRun, RelayRecipePick, needs_de1,
-    recipe_hub_menu, recipe_relay_refusal, relayed_run_view,
+    RECIPE_FIELDS_MAX_BYTES, RecipeDoc, RecipeRelayFields, RecipeRun, RecipeSaveTarget,
+    RecipeStatus, RelayRecipePick, needs_de1, recipe_hub_menu, recipe_relay_refusal, recipe_status,
+    relayed_run_view,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -61,8 +62,20 @@ impl CremaCore {
             recipe_run,
             last_run: last_run.map(Arc::unwrap_or_clone),
             pick_lock: self.pick_lock(),
+            recipe_save: self.recipe_save_target(records),
         }
         .fitted(RECIPE_FIELDS_MAX_BYTES)
+    }
+
+    /// The armed recipe, while this cup has values of its steps.
+    fn recipe_save_target(&self, records: &[Value]) -> Option<RecipeSaveTarget> {
+        let id = self.user_session.recipe_run.as_ref()?.doc().id.as_str();
+        let stored = records.iter().find(|r| r["id"] == id)?;
+        let save = self.recipe_quick_save(&RecipeDoc::from_value(stored.clone()).ok()?)?;
+        Some(RecipeSaveTarget {
+            name: save.name,
+            changed: save.changed,
+        })
     }
 
     /// [`Self::recipe_relay_fields`] over JSON: `{ records }` in, the fields
@@ -73,6 +86,28 @@ impl CremaCore {
     pub fn recipe_relay_fields_json(&mut self, input_json: &str) -> Result<String, String> {
         let input: FieldsInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
         serde_json::to_string(&self.recipe_relay_fields(&input.records)).map_err(|e| e.to_string())
+    }
+
+    /// What the run says outside Crema: Home Assistant's recipe sensors and
+    /// event (§7.4). Only of a recipe that uses the DE1.
+    #[must_use]
+    pub fn recipe_status(&self) -> RecipeStatus {
+        let run = self.user_session.recipe_run.as_ref();
+        let view = run
+            .filter(|run| needs_de1(run.doc()))
+            .and_then(|_| self.recipe_run_view());
+        let last = run
+            .and_then(RecipeRun::last_run)
+            .or_else(|| self.user_session.recipe_last_run.clone());
+        recipe_status(view.as_ref(), last.as_deref())
+    }
+
+    /// [`Self::recipe_status`] as JSON.
+    ///
+    /// # Errors
+    /// The JSON error string.
+    pub fn recipe_status_json(&self) -> Result<String, String> {
+        serde_json::to_string(&self.recipe_status()).map_err(|e| e.to_string())
     }
 
     /// A remote's `setActiveRecipe` on this hub (§7.1): refused when the

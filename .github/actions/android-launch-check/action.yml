@@ -1,0 +1,97 @@
+# Starts a built, shrunk Crema APK on an emulator (scripts/android-launch-check.sh)
+# and fails when it crashes. The caller checks the repository out and downloads
+# the APK.
+#
+# The APK is the shipped file itself, byte for byte: arm64 only, run on an
+# x86_64 emulator whose Google APIs image translates arm64 code. GitHub's arm64
+# runners have no KVM, and an x86_64 build made for the test would be another
+# APK. So the dex and resources R8 made, the manifest, the signature and the
+# native library are what users get. What it can't show: how the native code
+# runs on a real arm64 CPU, Bluetooth, a vendor's Android, other Android
+# versions than the one below, and Google Play's own split APKs.
+name: Android launch check
+description: Install a built APK on an emulator, open it twice and start it in the background; fail on a crash.
+
+inputs:
+  apk:
+    description: The APK to check (one path).
+    required: true
+  stable-flavor:
+    description: Update from the last stable release's APK of this flavor (`foss` or `play`). Empty for a build without the release signature, which can't update one.
+    default: ''
+  token:
+    description: Token that reads this repository's releases.
+    default: ${{ github.token }}
+
+runs:
+  using: composite
+  steps:
+    - name: Allow KVM
+      shell: bash
+      run: |
+        echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+        sudo udevadm control --reload-rules
+        sudo udevadm trigger --name-match=kvm
+        sleep 1
+        test -w /dev/kvm || { ls -l /dev/kvm; echo "::error::no KVM on this runner"; exit 1; }
+
+    - name: Set up Android SDK
+      uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+
+    - name: Start the emulator
+      shell: bash
+      env:
+        IMAGE: system-images;android-35;google_apis;x86_64
+      run: |
+        set -euo pipefail
+        sdkmanager emulator platform-tools "$IMAGE" > "$RUNNER_TEMP/sdkmanager.log" || { tail -n 40 "$RUNNER_TEMP/sdkmanager.log"; exit 1; }
+        echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+        export PATH="$ANDROID_HOME/platform-tools:$PATH"
+        echo no | avdmanager create avd --force --name launch-check --package "$IMAGE" --device pixel_6
+        nohup "$ANDROID_HOME/emulator/emulator" -avd launch-check -memory 4096 -cores 4 \
+          -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect \
+          > "$RUNNER_TEMP/emulator.log" 2>&1 &
+        for _ in $(seq 180); do
+          if [ "$(timeout 10 adb shell getprop sys.boot_completed 2> /dev/null | tr -d '\r')" = 1 ]; then
+            echo "booted"; exit 0
+          fi
+          sleep 2
+        done
+        tail -n 80 "$RUNNER_TEMP/emulator.log"
+        echo "::error::the emulator didn't boot"
+        exit 1
+
+    - name: Download the last stable release
+      if: inputs.stable-flavor != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        FLAVOR: ${{ inputs.stable-flavor }}
+      run: |
+        set -euo pipefail
+        # No tag: the latest release, never a prerelease (a nightly).
+        gh release download --repo "$GITHUB_REPOSITORY" --pattern "crema-*-$FLAVOR.apk" --dir "$RUNNER_TEMP/stable"
+        ls -l "$RUNNER_TEMP/stable"
+
+    - name: Install, open and restart the app
+      id: check
+      shell: bash
+      env:
+        APK: ${{ inputs.apk }}
+        FLAVOR: ${{ inputs.stable-flavor }}
+        OUT: ${{ runner.temp }}/launch-check
+      run: |
+        set -euo pipefail
+        echo "name=$(basename "$APK" .apk)" >> "$GITHUB_OUTPUT"
+        args=("$APK")
+        if [ -n "$FLAVOR" ]; then args+=("$RUNNER_TEMP"/stable/*.apk); fi
+        scripts/android-launch-check.sh "${args[@]}"
+
+    - name: Keep the log and the last screen
+      if: failure()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: android-launch-check-${{ steps.check.outputs.name || 'setup' }}
+        path: ${{ runner.temp }}/launch-check
+        if-no-files-found: ignore
+        retention-days: 7

@@ -1,16 +1,12 @@
 package coffee.crema.ui
 
 import coffee.crema.core.EventMaintenanceProgressInner
-import coffee.crema.core.MmrRegister
 import coffee.crema.core.ScaleCapabilities
 import coffee.crema.core.Bean
-import coffee.crema.core.Roaster
 import coffee.crema.core.MaintenanceState
 import coffee.crema.drive.DriveSync
 import coffee.crema.core.MaintenanceReadout
 import coffee.crema.beans.LibraryStore
-import coffee.crema.history.HistoryStore
-import coffee.crema.history.StoredShot
 import coffee.crema.maintenance.MaintenanceStore
 import coffee.crema.maintenance.defaultMaintenanceState
 import coffee.crema.settings.AppPrefs
@@ -18,9 +14,6 @@ import coffee.crema.settings.MirroredSettings
 import coffee.crema.visualizer.VisualizerSync
 import coffee.crema.ble.De1BleManager
 import coffee.crema.ble.ScaleBleManager
-import coffee.crema.ble.proxy.Peer
-import coffee.crema.ble.proxy.RemoteClient
-import coffee.crema.core.EventShotSettingsReadInner
 import coffee.crema.core.StopReason
 import coffee.crema.profiles.CremaProfile
 import coffee.crema.core.MachineState
@@ -74,17 +67,6 @@ data class MainUiState(
      *  requested, or running with the descale countdown; null when none is
      *  (including once it finishes or is cancelled). Web: `snapshot.maintenance`. */
     val maintenanceRun: EventMaintenanceProgressInner? = null,
-    /** The DE1's own refill threshold, RAW sensor mm — reported alongside the level in the
-     *  same `Event.WaterLevel` packet as [LiveTelemetry.waterLevelMm] (null before the first report / while
-     *  disconnected). The shell defers to this live machine value for the
-     *  "refill soon" cue rather than a hardcoded constant, matching the web
-     *  shell's `waterRefillThreshold` (issue 29). */
-    val waterRefillThresholdMm: Float? = null,
-    /** The DE1's own steam / hot-water settings (`Event.ShotSettingsRead`) —
-     *  the machine's live targets, read at connect and echoed on change. Null
-     *  until the first read. Drives the mode chips' target sub-labels and the
-     *  steam / hot-water timers (web `ui.de1ShotSettings` parity). */
-    val de1ShotSettings: EventShotSettingsReadInner? = null,
     /** The core's resolved hot-water target (`Event.HotWaterTarget`, or a
      *  re-read after this device's own input changes): the chips and mode
      *  card show its amount. Null until the core has a dose. */
@@ -106,21 +88,7 @@ data class MainUiState(
      *  a flush), or null when none has ended since the app started. Brew's
      *  Steam, Hot water and Flush start nothing for a second after (X60). */
     val runEndedAtMs: Long? = null,
-    /**
-     * The DE1's pre-formatted firmware label (e.g. `"v1.0.142 (API 4)"`), or
-     * null until the machine's `Version` characteristic reply arrives.
-     * Read-only — folded from `Event.Firmware.firmware_string`. Live only with
-     * a connected DE1; the Settings machine rows show "—" otherwise.
-     */
-    val de1Firmware: String? = null,
-    /** The connected DE1's Bluetooth address, for the Settings "BLE" row (the
-     *  web shows the device id here); null when disconnected. */
-    val de1BluetoothAddress: String? = null,
     // ── Auto-connect (per device = a remembered address) ──────────────────────
-    /** The remembered DE1 address; non-null ⟺ the DE1's "Auto-connect" is ON
-     *  (reconnect on drop + connect on launch). Distinct from the LIVE
-     *  [de1BluetoothAddress], which is set only while actually connected. */
-    val rememberedDe1Address: String? = null,
     /** The remembered milk thermometer (#853; the same rule), its advertised
      *  name, and its link, for Devices and the rail. */
     val rememberedThermometerAddress: String? = null,
@@ -132,45 +100,10 @@ data class MainUiState(
     /** A route the app asked the nav host to open (the pill's "Set up" →
      *  `scale`); the host navigates and clears it. */
     val navRequest: String? = null,
-    /** The DE1 is reconnecting (a remembered device between / during
-     *  re-attempts) — the device rows show "Reconnecting…" and "Retry now". */
-    val de1Reconnecting: Boolean = false,
-    // ── Companion-device presence (Android CDM) ──────────────────────────────
-    /** The platform supports companion-device association (else the option is hidden). */
-    val companionSupported: Boolean = false,
-    /** The remembered DE1 has a companion association ("Reconnect when nearby" is on). */
-    val de1Companion: Boolean = false,
-    /** Show the one-time "Reconnect automatically when it's nearby?" offer for this device. */
-    /** The activity should launch the system association dialog for this device. */
-    val companionRequest: coffee.crema.ble.companion.CompanionDevice? = null,
-    /** Addresses whose offer was declined (persisted; never re-offered). */
-    val companionDeclined: List<String> = emptyList(),
-    /**
-     * Raw MMR register values the DE1 reported, keyed by [MmrRegister]. Folded
-     * from each `Event.MmrValue`; values are the **raw** 32-bit words — the UI
-     * applies the per-register scaling (heater-voltage − 1000, flow-multiplier ÷
-     * 1000, GHC-info bitmask, etc.). Populated by the connect-time read sweep
-     * once the DE1 reaches READY; empty when disconnected, so the Settings rows
-     * fall back to "—".
-     */
-    val de1MachineInfo: Map<MmrRegister, UInt> = emptyMap(),
-    /** The connected DE1's serial is on Decent's stolen-machine list
-     *  ([coffee.crema.decent.StolenSerialsCheck]) — a one-line Settings notice. */
-    val serialStolen: Boolean = false,
-    /**
-     * The mains line frequency the core resolved (`50.0` / `60.0` Hz), or `0.0`
-     * when the override is "auto-detect", or null before it is read. A pure
-     * (no-BLE) core read, refreshed by the connect-time sweep. Surfaces the AC
-     * mains-frequency selection in Settings → Advanced.
-     */
-    val lineFreqHz: Float? = null,
     /** The user's AC-frequency OVERRIDE (0 = auto-detect, 50, 60) — kept apart
      *  from the resolved [lineFreqHz] so the toggle reads "Auto" even after the
      *  detector locks a value. */
     val lineFreqOverride: Float = 0f,
-    /** The DE1's temperature and pressure calibration as last read (#631):
-     *  the stored `measured` value, in use and factory, per sensor. */
-    val de1Calibration: Map<coffee.crema.core.CalTarget, CalibrationValues> = emptyMap(),
     /** Summary of the last completed shot (Last-shot card), or null. */
     val lastShot: LastShot? = null,
     /** Which auto-stop condition ended the last shot (weight / volume /
@@ -445,6 +378,9 @@ data class MainUiState(
     /** This device's own settings (#880: grouped), read through the same-named
      *  getters below. */
     val deviceSettings: DeviceSettingsUi = DeviceSettingsUi(),
+    /** The DE1 as a device ([De1DeviceUi]): its address and reconnects, and what
+     *  it reports about itself. */
+    val de1Device: De1DeviceUi = De1DeviceUi(),
     /** Settings › Notifications (X37, #880: grouped). */
     val notifications: NotificationsUi = NotificationsUi(),
 ) {
@@ -579,6 +515,22 @@ data class MainUiState(
     val lastUpdateCheckAtMs get() = deviceSettings.lastUpdateCheckAtMs
     val lastSeenLatestVersion get() = deviceSettings.lastSeenLatestVersion
 
+    // ── The DE1 as a device, read as before (#880) ──
+    val de1Firmware get() = de1Device.de1Firmware
+    val de1BluetoothAddress get() = de1Device.de1BluetoothAddress
+    val rememberedDe1Address get() = de1Device.rememberedDe1Address
+    val de1Reconnecting get() = de1Device.de1Reconnecting
+    val companionSupported get() = de1Device.companionSupported
+    val de1Companion get() = de1Device.de1Companion
+    val companionRequest get() = de1Device.companionRequest
+    val companionDeclined get() = de1Device.companionDeclined
+    val de1MachineInfo get() = de1Device.de1MachineInfo
+    val serialStolen get() = de1Device.serialStolen
+    val lineFreqHz get() = de1Device.lineFreqHz
+    val de1Calibration get() = de1Device.de1Calibration
+    val de1ShotSettings get() = de1Device.de1ShotSettings
+    val waterRefillThresholdMm get() = de1Device.waterRefillThresholdMm
+
     // ── The local brew library, read as before (#880) ──
     val activeRecipeId get() = brewLibrary.activeRecipeId
     val lastBrewLogMethod get() = brewLibrary.lastBrewLogMethod
@@ -656,8 +608,8 @@ data class DocRecipe(
      */
     val methodName: String? get() = methodId?.let { coffee.crema.brew.methodLabel(it) }
 
-    /** Its method's icon; a cup for a recipe with no method. */
-    val icon: String get() = coffee.crema.brew.methodIcon(methodId)
+    /** The icon picked for it, by name; null = its method's brewer, or a cup. */
+    val picked: String? get() = summary?.icon
 
     /** "Shot → Hot water": its plan line, as a recipe card's. */
     val stepChain: String get() = stepLabels.joinToString(" → ")

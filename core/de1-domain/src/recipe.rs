@@ -56,7 +56,7 @@
 
 use serde::de::DeserializeOwned;
 use serde::ser::SerializeMap;
-use serde::{Deserialize, Serialize, Serializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use typeshare::typeshare;
@@ -495,6 +495,12 @@ impl MilkKind {
 impl Serialize for MilkKind {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         s.serialize_str(self.wire())
+    }
+}
+
+impl<'de> Deserialize<'de> for MilkKind {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        String::deserialize(d).map(Self::from_wire)
     }
 }
 

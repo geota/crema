@@ -28,7 +28,7 @@ import {
 	type CremaCore
 } from '#lib/core/index.js';
 import { MilkProbeStatus, ScaleRole } from '#lib/core/crema-core.js';
-import type { GrinderApplyTarget, GrinderPreset, GrinderSyncSettings, PickOrigin, PickRequest, PickVerdict } from '#lib/core/crema-core.js';
+import type { GrinderApplyTarget, GrinderPreset, GrinderSyncSettings, PickOrigin, PickRequest, PickVerdict, QuickSaveRecipe } from '#lib/core/crema-core.js';
 import { ownedByBrew, setGrinderApplySink, type BrewPicks, type GrinderApplyOwner } from '#lib/grinder/apply.js';
 import { RecipeApplyToast } from '#lib/grinder/recipe-apply-toast.js';
 import { recipeGrinderPick } from '#lib/brew/recipe-doc.js';
@@ -56,6 +56,8 @@ import type {
 	ResolvedCup,
 	RecipeRunView,
 	RecipeFacts,
+	RecipeStatus,
+	HeadlessSource,
 	RunAction,
 	RunNow,
 	YieldMode,
@@ -82,7 +84,7 @@ import {
 } from '#lib/ble/index.js';
 import { getBeanStore, getBeanLibraryStore } from '#lib/bean/index.js';
 import { getBeanLibraryStoreForRecovery, runGrinderMigration } from '#lib/bean/store.svelte.js';
-import { setBagPromptMachine } from '#lib/bean/bag-empty-prompt.js';
+import { promptBagEmpty, setBagPromptMachine } from '#lib/bean/bag-empty-prompt.js';
 import {
 	getHistoryStore,
 	snapshotFromBean,
@@ -91,7 +93,7 @@ import {
 	type StoredShot
 } from '#lib/history/index.js';
 import { captureContext, commitShotCompletion, prepareOrdinaryShot, recipeShotPresenter, type ShotCompletedEvent, type ShotCompletionContext } from '#lib/history/shot-persistence.js';
-import { RecipeCaptureCoordinator, type RecipeHandInput, type RecipeHandResult, type RecipeRefusal } from '#lib/history/recipe-capture.js';
+import { RecipeCaptureCoordinator, type RecipeHandInput, type RecipeHandResult, type RecipeRefusal, type SteamSetTo } from '#lib/history/recipe-capture.js';
 import { recipeChangesHeld, requireLocalRecipeWriterAdmission } from '#lib/history-db/recipe-capture.js';
 import { runWeighsOn } from '#lib/brew/recipe-scale.js';
 import { bootHistoryDb } from '#lib/history-db/start.js';
@@ -100,6 +102,7 @@ import {
 	getProfileStore,
 	effectiveCremaProfile,
 	preinfusionSeconds,
+	toCoreProfile,
 	type CremaProfile
 } from '#lib/profiles/index.js';
 import { readJson, writeJson } from '#lib/utils/storage.js';
@@ -116,7 +119,7 @@ import {
 	seedFlowCalibration
 } from './flow-calibration-store';
 import { getSettingsStore, settingsToCommon } from '#lib/settings/index.js';
-import { cupClearedLineJson } from '#lib/wasm/de1_wasm.js';
+import { accessoryShotHoldMaxMs, cupClearedLineJson } from '#lib/wasm/de1_wasm.js';
 import { getFlowCalStore } from '#lib/flow-cal/store.svelte.js';
 import { getMilkProbeStore } from '#lib/steam/probe.svelte.js';
 import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
@@ -124,11 +127,12 @@ import { seedSteamCalibration } from '#lib/steam/calibration-store.js';
 import { dismissToast, toast } from '#lib/components/shared/toast.svelte.js';
 import { isAppStartedFlow } from './start-policy';
 import { forgetDeviceText } from '#lib/ble/device-copy.js';
+import { confirmText } from '#lib/components/shared/confirm-copy.js';
 import { confirmAction } from '#lib/components/shared/confirm-dialog.svelte.js';
 import { CoreRecoveryWatch } from '#lib/core/recovery-watch.js';
 import { runArmedOrLive, runLive } from '#lib/brew/recipe-run.svelte.js';
 import { CoreResetNotice } from '#lib/core/reset-notice.js';
-import { canReloadNow, reloadInputsOf } from '#lib/pwa/update-gate.js';
+import { canReloadNow, reloadDeferredLine, reloadInputsOf } from '#lib/pwa/update-gate.js';
 import { getMaintenanceStore } from '#lib/maintenance/index.js';
 import { parseCaptureFile } from '#lib/replay/index.js';
 import { describeError } from '#lib/utils/error.js';
@@ -157,6 +161,7 @@ import {
 	waterTankPercent,
 	type UiSnapshot
 } from './ui-state.svelte';
+import { holdAccessories, releaseAccessories } from '#lib/ble/connect-gate.js';
 import { getActiveShotStore, type ActiveShotData } from './active-shot.svelte';
 import { ConnectSweepRunner, readBatteryPercent } from './connect-sweep';
 import { IdleSleepRunner } from './idle-sleep';
@@ -187,7 +192,7 @@ import {
 	shotStarted
 } from '#lib/restore/tab-safety.js';
 import { setFirmwareUnloadGuard } from '#lib/shell/wake-lock.js';
-import { getScreensaver } from '#lib/saver/saver.svelte.js';
+import { getScreensaver, runHoldsSaver } from '#lib/saver/saver.svelte.js';
 import type { FlashShellConditions } from '#lib/core/index.js';
 import {
 	DEVICE_KINDS,
@@ -369,13 +374,6 @@ const SLEEP_FROM: ReadonlySet<string> = new Set([
 	'Sleep',
 	'GoingToSleep'
 ]);
-
-/** The question a user Disconnect asks while the machine pours (#320). */
-export const DISCONNECT_WHILE_POURING = {
-	title: 'Disconnect while pouring?',
-	message: "The machine is pouring. If you disconnect, Crema\u2019s stops won\u2019t run.",
-	confirmLabel: 'Disconnect'
-} as const;
 
 /** The five Quick Sheet values a shot records as they were at its start. */
 interface ShotStartBrewParams {
@@ -753,6 +751,7 @@ export class CremaApp {
 		// Only the separate, dormant local-recipe boot constructs this app with
 		// a recovered coordinator. Its actual device managers and ticker get
 		// the ordered ingress, rather than a second core or a test-only runner.
+		const raw = core;
 		if (localRecipe) {
 			core = this.core = this.#recipeIngress(core);
 			localRecipe.onLog = (line) => this.state.log(line);
@@ -760,7 +759,9 @@ export class CremaApp {
 			localRecipe.adopt = (ids) => getHistoryStore().adoptRecipeCaptureRows(ids);
 			localRecipe.afterRound = () => {
 				this.#recipeShotStored();
-				if (!this.#disposed) this.#syncLocalRecipeTick();
+				if (this.#disposed) return;
+				this.#syncLocalRecipeTick();
+				this.coreResetNotice.onStateChange(); // its Reload may have waited for this save
 			};
 		}
 		// The Reload goes through the update offer's idle gate (final review
@@ -799,11 +800,16 @@ export class CremaApp {
 				);
 			},
 			onDeferred: () =>
-				toast.info('The machine is busy — the reload will be offered again once it is idle.', 6000),
+				toast.info(reloadDeferredLine('reload', recipeChangesHeld()), 6000),
 			reload: () => location.reload()
 		});
 		this.#coreRecovery = new CoreRecoveryWatch(core.panicRecoveries?.bind(core), (count) => {
-			if (this.localRecipe) this.#stopRecipeInput();
+			if (this.localRecipe) {
+				this.#stopRecipeInput();
+				// Its shots are still stored before anything lets go of them (#1361).
+				this.localRecipe.noticeRestart();
+			}
+			this.#reseedShotFacts(raw);
 			this.state.log(`Core reset after an internal error (reset #${count})`);
 			// The fresh core runs no upload and numbers uploads from 1 again:
 			// no old batch may write, ack or report into it (C2 P3-1).
@@ -817,6 +823,8 @@ export class CremaApp {
 			void reseedSawModelAfterReset(core).catch(() => undefined);
 			// The thermometer's driver and the learned leads went with it.
 			void seedMilkLead(core).catch(() => undefined);
+			// And the learned warm-ups: the next one learned would be saved over them.
+			void seedWarmupModel(core).catch(() => undefined);
 			// So did the steam calibration and its stops (#848).
 			void this.startSteamMilk().catch(() => undefined);
 			this.startMilkProbe();
@@ -825,6 +833,8 @@ export class CremaApp {
 			this.#syncVessel(ScaleRole.Cup);
 			this.#syncVessel(ScaleRole.Dose);
 			this.#pushContainers();
+			// Nor Brew's recipe: its effect runs only when the pick changes (#1216).
+			this.#pushPickedRecipe(this.#pickedRecipeDoc());
 			this.coreResetNotice.onReset();
 		});
 		// Logged once with the bridge's own message as context; the per-call
@@ -856,7 +866,7 @@ export class CremaApp {
 		});
 		this.ticker = new CoreTicker({
 			core,
-			apply: (out) => this.applyCoreOutput(out),
+			apply: (out) => this.applyTick(out),
 			now: () => performance.now(),
 			// A dose capture's time is wall time (#664): the core learns the
 			// offset with each tick.
@@ -889,6 +899,8 @@ export class CremaApp {
 				// mirrors Android's `onDe1Dropped`.
 				// A shot's hold outlives the drop for a while: a reconnect may finish it.
 				shotLinkDown(de1State !== 'ready' && de1State !== 'subscribing');
+				// The accessories needn't wait for a shot this link can't show (as Android).
+				if (de1State !== 'ready') releaseAccessories();
 				if (de1State !== 'ready' && de1State !== 'subscribing') {
 					this.state.patch({ machineState: null, machineStateName: null, machineSubstate: null });
 					// A steam-timeout packet still queued was for this link (#847).
@@ -1237,6 +1249,13 @@ export class CremaApp {
 				const model = getBeanStore().activeGrinder?.presetId ?? null;
 				if (!this.#replaying) this.core.setBrewRecipe(recipeId, model);
 			});
+			// Brew's recipe itself (#1216): its hand brew sets how much the dose
+			// scale takes. One that can't be read says nothing.
+			const pickedDoc = $derived.by(() => this.#pickedRecipeDoc());
+			$effect(() => {
+				const doc = pickedDoc;
+				if (!this.#replaying) untrack(() => this.#pushPickedRecipe(doc));
+			});
 			// A recipe pick's grinder message, at the bottom of Brew (#861).
 			const recipeApply = $derived.by(() => {
 				const owner = this.#grinderApplyFor;
@@ -1340,6 +1359,7 @@ export class CremaApp {
 			// Dose-follow inputs that set or drop this cup's dose reading.
 			useCupWeightAsDose: (...args: Parameters<CremaCore['useCupWeightAsDose']>) => cup(() => raw.useCupWeightAsDose(...args), this.#recipeNow(args[0], args[1])),
 			setDoseFillEnabled: (enabled: boolean) => cup(() => raw.setDoseFillEnabled(enabled), now()),
+			setPickedRecipe: (docJson: string | null) => cup(() => raw.setPickedRecipe(docJson), now()),
 			setDesiredProfile: (...args: Parameters<CremaCore['setDesiredProfile']>) => this.#orderedRecipeInput(() => raw.setDesiredProfile(...args), (result) => result.output, this.#recipeNow(args[1]), { device: true }),
 			// Scale lifecycle shares the weight notifications' FIFO: a reading
 			// queued behind another input runs against the scale state it
@@ -1374,8 +1394,12 @@ export class CremaApp {
 	#orderedRecipeInput<T>(perform: () => Promise<T>, outputOf: (result: T) => CoreOutput, at: RunNow, { tick = false, discrete = false, device = false } = {}): Promise<T> {
 		return this.#queueRecipe(async () => {
 			let result: T;
-			try { result = await perform(); }
-			catch (e) {
+			try {
+				// Before the input: it may start or end a shot on a core that restarted.
+				this.localRecipe!.noticeRestart();
+				this.#coreRecovery.check();
+				result = await perform();
+			} catch (e) {
 				if (!this.#recipeFailed) this.state.log(`Local recipe input stopped: ${describeError(e)}`);
 				this.#stopRecipeInput();
 				throw e;
@@ -1406,33 +1430,61 @@ export class CremaApp {
 		}, device);
 	}
 
+	/**
+	 * What a shot is recorded with, to a core that restarted (#1361): Brew's
+	 * selections (the bag it takes from, profile, grinder and grind), whether
+	 * the profile is a cleaning run, which is no shot, and the pinned mains
+	 * frequency its volume is counted with. At once, not in recipe input's
+	 * queue, where a shot's start may wait already. None of it sends a
+	 * command. What would is left for the reload the notice asks for: the
+	 * shot settings, the desired profile (it uploads), and the active
+	 * profile's steps, whose weight exits have the core skip a step.
+	 */
+	#reseedShotFacts(raw: CremaCore): void {
+		this.#lastRecipeSelections = null;
+		// A replay hands Brew's over when it ends.
+		if (!this.#replaying) {
+			const selections = this.shotSelections();
+			this.#lastRecipeSelections = JSON.stringify(selections);
+			raw.setShotSelections(selections);
+		}
+		const { lineFrequencyHz: hz } = getSettingsStore().current;
+		void raw.setLineFrequencyOverride(hz === 50 || hz === 60 ? hz : 0).catch(() => undefined);
+		const profiles = getProfileStore();
+		const profile = profiles.activeId ? profiles.get(profiles.activeId) : undefined;
+		if (profile) void raw.setActiveProfile(JSON.stringify({ ...toCoreProfile(profile), steps: [] })).catch(() => undefined);
+	}
+
 	/** A finished shot not yet known to be stored: its hold stays. */
 	#recipeShotUnsaved = false;
+	/** One of them couldn't be stored, so far: only this page has it. */
+	recipeShotNotStored = $state(false);
 	/** Let a finished shot's hold go once nothing is only in this page's
 	 * memory: a restore or a reload waits for that. Asked again after each
 	 * of the write-behind's rounds. */
 	#recipeShotStored(): void {
-		if (!this.#recipeShotUnsaved || this.localRecipe!.holdsChanges || this.state.current.shotInProgress) return;
+		if (!this.#recipeShotUnsaved) return;
+		this.recipeShotNotStored = this.localRecipe!.cannotStore;
+		if (this.localRecipe!.holdsChanges || this.state.current.shotInProgress) return;
 		this.#recipeShotUnsaved = false;
 		shotFinished();
 	}
 
 	/** A finished shot: the write-behind writes it with the facts of its own
 	 * completion, then shows it. One with no native identity (a cleaning
-	 * run, or a core that was reset) is an ordinary shot. */
+	 * run) is an ordinary shot. */
 	#recipeShotFinished({ event, context, active }: OrderedCompletion): void {
 		const recipe = this.localRecipe!;
 		const capture = event.content.recipe_capture ?? null;
 		if (capture === null) {
 			const prepared = prepareOrdinaryShot(context, active);
-			void recipe.ordinaryLibraryEffect(() => commitShotCompletion(event, context, prepared))
-				.catch((e) => this.state.log(`Recipe shot not stored: ${describeError(e)}`));
+			try { commitShotCompletion(event, context, prepared); }
+			catch (e) { this.state.log(`Recipe shot not stored: ${describeError(e)}`); }
 			return;
 		}
 		recipe.completed(
 			{ ctx: captureContext(active), capture, content: event.content, fallbackDoseG: active?.dose ?? null },
-			recipeShotPresenter(event, context, recipe, (out) => this.applyCoreOutput(out), active, (work) => this.#queueRecipe(work)),
-			(captured) => commitShotCompletion(event, context, { active, captured })
+			recipeShotPresenter(event, context, recipe, (out) => this.applyCoreOutput(out), active, (work) => this.#queueRecipe(work))
 		);
 	}
 
@@ -1440,12 +1492,6 @@ export class CremaApp {
 		void this.#recipeRev;
 		return this.localRecipe?.view ?? null;
 	}
-	/**
-	 * An armed run whose recipe was left for another pick (#1226, as Android's
-	 * `leaveArmed`). The core keeps it until the next arm replaces it, so its
-	 * pour must not start it. Null: none is.
-	 */
-	recipeLeftRunId: string | null = null;
 	/**
 	 * The pick gate (§3.4) on the core's own lock and run. Reactive to recipe
 	 * input; `null` when the core can't answer (callers refuse then).
@@ -1458,6 +1504,43 @@ export class CremaApp {
 		} catch {
 			return null;
 		}
+	}
+	/**
+	 * What selecting a bag changes (`resolveBagSelection`), decided by the
+	 * core with its own run: an armed recipe that names its own profile keeps
+	 * it (#1307). `null` when this core can't be asked.
+	 */
+	resolveBagSelection(inputJson: string): string | null {
+		return this.core.resolveBagSelection?.(inputJson) ?? null;
+	}
+	/**
+	 * Make the pick `request` (X69): the core's gate decides it and ends the
+	 * run it leaves, then `make` changes the selection in the same turn. Not
+	 * in recipe input's queue, so nothing can start between the two. What the
+	 * core queued is saved after `make`, which may write the bean library:
+	 * the save fences that. Refused, nothing changed and `make` isn't called;
+	 * `null` when the core can't answer, which refuses too.
+	 */
+	commitPick(request: PickRequest, make: () => void): PickVerdict | RecipeRefusal | null {
+		const recipe = this.localRecipe;
+		if (!recipe || this.#disposed) return null;
+		let answer: ReturnType<RecipeCaptureCoordinator['commitPick']>;
+		try {
+			answer = recipe.commitPick(this.#recipeNow(), request);
+		} catch (e) {
+			this.state.log(`Pick not made: ${describeError(e)}`);
+			return null;
+		}
+		if ('refused' in answer) return answer;
+		try {
+			this.applyCoreOutput(answer.output);
+			if (answer.verdict.kind === 'allowed') make();
+		} finally {
+			void getSteamMilkStore().runChanged();
+			recipe.wake();
+			this.#syncLocalRecipeTick();
+		}
+		return answer.verdict;
 	}
 	/**
 	 * Recipe document `docJson` before Start arms it, with the dose this cup
@@ -1489,8 +1572,6 @@ export class CremaApp {
 		const role = runWeighsOn(view);
 		const dose = role === DeviceRole.DoseScale;
 		if (dose && view?.phase === RunPhase.Armed) return null;
-		// An armed run left for another pick takes no reading: a pour would start it.
-		if (view?.phase === RunPhase.Armed && view.runId === this.recipeLeftRunId) return null;
 		const e = output.events.find((e) => e.type === (dose ? 'DoseScaleReading' : 'ScaleReading'));
 		if (e?.type !== 'DoseScaleReading' && e?.type !== 'ScaleReading') return null;
 		return { kind: 'reading', role, weightG: e.content.weight, flowGS: e.content.flow };
@@ -1517,13 +1598,42 @@ export class CremaApp {
 	/** A tap on the recipe runner: the core answers it at once. */
 	#recipeTap(tap: (recipe: RecipeCaptureCoordinator) => string | null): Promise<string | null> {
 		if (!this.localRecipe) return Promise.reject(new Error('Local attributed recipes are disabled'));
-		return this.#queueRecipe(() => tap(this.localRecipe!));
+		return this.#queueRecipe(() => {
+			const refused = tap(this.localRecipe!);
+			// The Steam card's step is the run's, and a tap sends no event for it.
+			void getSteamMilkStore().runChanged();
+			return refused;
+		});
 	}
 
 	/** Explicit local recipe actions, the runner's (`RecipeRun`). Arm a recipe;
-	 * the core's refusal (it changed nothing) is returned as its message. */
-	armLocalRecipe(recipeJson: string, arm: unknown, validation: RecipeFacts, shotProfiles: Record<string, unknown> = {}): Promise<string | null> {
-		return this.#recipeTap((recipe) => recipe.arm(this.#recipeNow(), recipeJson, arm, validation, shotProfiles)?.refused ?? null);
+	 * the core's refusal (it changed nothing) is returned as its message.
+	 * `headless`: nobody at the app arms it (#865). `refusal` is asked, and
+	 * `armed` told, in the turn of the arm. */
+	armLocalRecipe(
+		recipeJson: string,
+		arm: unknown,
+		validation: RecipeFacts,
+		shotProfiles: Record<string, unknown> = {},
+		headless?: { source: HeadlessSource; refusal: () => string | null; armed: () => void }
+	): Promise<string | null> {
+		return this.#recipeTap((recipe) => {
+			const off = headless?.refusal();
+			if (off) return off;
+			const refused = recipe.arm(this.#recipeNow(), recipeJson, arm, validation, shotProfiles, headless?.source)?.refused ?? null;
+			if (refused === null) headless?.armed();
+			return refused;
+		});
+	}
+
+	/** The recipe armed or in progress and the last one that closed, for MQTT; `null` when this tab runs none. */
+	recipeStatus(): RecipeStatus | null {
+		try {
+			return this.localRecipe?.status ?? null;
+		} catch (e) {
+			this.state.log(`Recipe status failed: ${describeError(e)}`);
+			return null;
+		}
 	}
 
 	/** A run or hand-step action; the core's refusal (it changed nothing) is returned as its message. */
@@ -1554,6 +1664,41 @@ export class CremaApp {
 	/** Back, Redo or Mark done; the core's refusal (it changed nothing) is returned as its message. */
 	localRecipeRunnerAction(action: RunAction): Promise<string | null> {
 		return this.#recipeTap((recipe) => this.#recipeAnswer(recipe.action(this.#recipeNow(), action)));
+	}
+
+	/**
+	 * Set Steam step `stepId` to other milk, or another time, for this cup;
+	 * `null` goes back to the recipe's (#1207). Never the person's own steam
+	 * time. The core's refusal changed nothing and is returned as its message.
+	 */
+	setSteamStep(runId: string, stepId: string, set: SteamSetTo | null): Promise<string | null> {
+		return this.#recipeTap((recipe) => this.#recipeAnswer(recipe.setSteamStep(this.#recipeNow(), runId, stepId, set)));
+	}
+
+	/**
+	 * Stored recipe `doc` with this cup's values in it, for Brew's Save
+	 * (#1390); null when it isn't the armed one, or none of them is its steps'.
+	 */
+	recipeToSave(doc: unknown): QuickSaveRecipe | null {
+		// What it reads in the core: the run, this cup, and the Steam step.
+		void [this.localRecipeView, this.resolvedCup, getSteamMilkStore().view];
+		try {
+			return this.localRecipe?.toSave(doc) ?? null;
+		} catch {
+			return null;
+		}
+	}
+
+	/**
+	 * Brew's Save stored `doc`, or its Undo put it back: this cup keeps its
+	 * values and the next one is `doc`. The core's refusal changed nothing
+	 * and is returned as its message.
+	 */
+	async recipeSaved(doc: unknown, shotProfiles: Record<string, unknown>, cup: unknown, undo = false): Promise<string | null> {
+		const refused = await this.#recipeTap((recipe) => this.#recipeAnswer(recipe.saved(this.#recipeNow(), doc, shotProfiles, cup, undo)));
+		await this.refreshCup();
+		await this.refreshStopTargets();
+		return refused;
 	}
 
 	/** Take a shot out of the run; the core's refusal (it changed nothing) is returned as its message. */
@@ -1618,7 +1763,16 @@ export class CremaApp {
 		});
 	}
 
-	private applyCoreOutput(output: CoreOutput, ordered?: OrderedCompletion[]): void {
+	/** Fold a core tick's output. During a replay the replay's core ticks, and
+	 *  its writes aren't for the live devices (a replayed press on a sleeping
+	 *  DE1 turns the scale's display off a second later). */
+	private applyTick(output: CoreOutput): void {
+		this.applyCoreOutput(this.#replaying ? { ...output, commands: [] } : output);
+	}
+
+	/** `replayed`: the output of a replayed notification. It fills the screen
+	 *  but writes nothing, and a scale press in it gives no feedback of its own. */
+	private applyCoreOutput(output: CoreOutput, ordered?: OrderedCompletion[], replayed = false): void {
 		if (this.#recipeOutputs.has(output)) return;
 		if (this.localRecipe && !ordered && output.events.some((e) => e.type === 'ShotCompleted')) {
 			this.#recipeFailed = true;
@@ -1697,6 +1851,7 @@ export class CremaApp {
 				// The machine ignores Crema's stop: the user must press it.
 				toast.error(event.content.message, 15_000);
 			}
+			if (event.type === 'WakeExpired') toast.info(event.content.message, 6000);
 			if (event.type === 'MachineRequestHeld') {
 				// The user's request waits for the profile to load (up to 3 s).
 				toast.info(REQUEST_HELD_TEXT, 2500);
@@ -1800,6 +1955,7 @@ export class CremaApp {
 						.catch(() => undefined);
 				}
 				void this.refreshCup();
+				void this.refreshStopTargets();
 			}
 			if (event.type === 'StoreSelection' && this.replayFiber === null) {
 				// A recipe's prepared Shot step (§3.6): store its profile key and
@@ -1809,6 +1965,8 @@ export class CremaApp {
 				// Undo goes back to it, never to the one before the recipe.
 				const profileId = event.content.stored.activeProfileId;
 				if (profileId) this.#desiredProfileId = profileId;
+				void this.refreshCup();
+				void this.refreshStopTargets();
 			}
 			if (event.type === 'WarmupModelChanged' && this.replayFiber === null) {
 				// A warm-up was learned (#671): save the blob, device-local.
@@ -1889,19 +2047,13 @@ export class CremaApp {
 					`Stop-at-weight off for this shot — the scale wasn't tared (${Math.round(event.content.weight_g)} g on it)`
 				);
 			}
-			if (event.type === 'ScaleButtonPressed') {
+			if (event.type === 'ScaleButtonPressed' && !replayed) {
 				getScaleButtonFeedback().pressed(event.content.button);
 				// A Decent Scale reports its buttons only after its first
 				// press: read the capabilities again until they say so.
 				if (this.state.current.scaleCapabilities?.buttons == null) void this.#reloadScaleCapabilities();
 			}
-			if (event.type === 'ScaleButtonAction') this.#onScaleButtonAction(event.content);
-			if (event.type === 'ScaleButtonNextStep') {
-				// Next step inside a guided brew: the session's own Skip.
-				void this.brewSessionSkip().catch((e: unknown) =>
-					this.state.log(`Scale button: Next step failed: ${describeError(e)}`)
-				);
-			}
+			if (event.type === 'ScaleButtonAction') this.#onScaleButtonAction(event.content, replayed);
 			if (event.type === 'TareRefusedMidShot') {
 				// The core dropped a tare that landed mid-pour rather than
 				// obeying it (geota/crema#50) — otherwise the Tare control just
@@ -1923,6 +2075,8 @@ export class CremaApp {
 				this.shotRecipeRun = runArmedOrLive(run) ? (run?.runId ?? null) : null;
 				// Until its completion is committed, a reload would lose it.
 				shotStarted();
+				// The dose scale, grinder and thermometer wait to connect while it runs.
+				if (!this.#replaying) holdAccessories(accessoryShotHoldMaxMs());
 				// The last shot's scale-button stop mark goes with it.
 				getScaleButtonFeedback().shotStarted();
 				// A machine-button shot can start under the empty-bag prompt: it
@@ -1990,6 +2144,7 @@ export class CremaApp {
 				dismissToast(this.#groupHeadBanner);
 			}
 			if (event.type === 'ShotCompleted') {
+				if (!this.#replaying) releaseAccessories();
 				// Persist the shot's history row, run live-only side effects
 				// (bean burn-down, webhook), enqueue the Visualizer push,
 				// and persist the capture slice with both META preludes.
@@ -2007,8 +2162,7 @@ export class CremaApp {
 						},
 						fireWebhook: (eventType, payload) => this.fireWebhook(eventType, payload),
 						mqttShot: (shot) => getMqttRuntime().noteShot(shot),
-						runtime: this.runtime,
-						ordinaryLibraryEffect: this.localRecipe ? (effect) => this.localRecipe!.ordinaryLibraryEffect(effect) : undefined
+						runtime: this.runtime
 					};
 					if (ordered) {
 						ordered.push({ event, context, active: getActiveShotStore().current });
@@ -2043,6 +2197,10 @@ export class CremaApp {
 			: null;
 		const hub = this.#hubWrites.get(output) ?? null;
 		this.#hubWrites.delete(output);
+		// A wake or sleep the core prepared: its write is admitted by the core
+		// as it leaves the queue.
+		const admission = output.events.find((e) => e.type === 'PowerAdmission');
+		const powerToken = admission?.type === 'PowerAdmission' ? admission.content.token : null;
 		let hubWrite = false;
 		for (const command of output.commands) {
 			const forHub: boolean =
@@ -2051,7 +2209,7 @@ export class CremaApp {
 				command.type === 'WriteCharacteristic' &&
 				command.content.target === WriteTarget.De1RequestedState;
 			hubWrite ||= forHub;
-			void this.executeCommand(command, batch, applyGate, forHub ? hub : null);
+			void this.executeCommand(command, batch, applyGate, forHub ? hub : null, powerToken);
 		}
 		// Nothing to write after all: the hub hears it wasn't sent.
 		if (hub !== null && !hubWrite) hub.settle(false);
@@ -2262,7 +2420,8 @@ export class CremaApp {
 		command: Command,
 		batch: ProfileWriteBatch | null = null,
 		applyGate: (() => boolean) | null = null,
-		hub: HubWrite | null = null
+		hub: HubWrite | null = null,
+		powerToken: string | null = null
 	): Promise<void> {
 		switch (command.type) {
 			case 'WriteScale': {
@@ -2377,7 +2536,16 @@ export class CremaApp {
 								return false;
 							}
 							if (hubGuard !== null && !hubGuard()) return false;
-							return stateGuard?.() ?? true;
+							if (stateGuard && !stateGuard()) return false;
+							// Last: the core counts what it admits as written.
+							if (
+								powerToken !== null &&
+								!this.core.acceptPower(powerToken, performance.now(), this.de1.latestMachineStateByte())
+							) {
+								this.state.log(`Machine-state write ${command.content.data[0]} dropped: the DE1 moved on`);
+								return false;
+							}
+							return true;
 						}
 					: stateGuard;
 				// The result is recorded inside the queued step (`settled`), so a
@@ -2531,7 +2699,7 @@ export class CremaApp {
 		// A core that can't answer (stopped after repeated panics) runs no
 		// stops: never let it block the teardown (REVIEW-399 M1).
 		const pouring = (await this.core.disconnectNeedsConfirm().catch(() => false)) === true;
-		if (pouring && !(await confirmAction({ type: 'disconnectWhilePouring' }, DISCONNECT_WHILE_POURING))) return false;
+		if (pouring && !(await confirmAction({ type: 'disconnectWhilePouring' }, confirmText({ type: 'disconnectWhilePouring' })))) return false;
 		this.#launch.cancel('de1');
 		// No reconnect on its own this session; the next launch reconnects it (X11).
 		this.#userTookOver.de1 = true;
@@ -2622,7 +2790,7 @@ export class CremaApp {
 		only?: DeviceKind
 	): Promise<void> {
 		if (this.#disposed) return;
-		const outcomes = await this.#launch.run({
+		await this.#launch.run({
 			bluetooth,
 			isIdle: (kind) => {
 				if (only !== undefined && kind !== only) return false;
@@ -2658,22 +2826,19 @@ export class CremaApp {
 				} else {
 					await this.thermometer.connectKnown(device);
 				}
+			},
+			onSettled: (kind, outcome) => {
+				if (kind !== 'scale' && kind !== 'dose-scale') return;
+				if (only !== undefined && only !== kind) return;
+				const state = kind === 'scale' ? this.state.current.scaleState : this.state.current.doseScale.state;
+				// Still remembered, still down, and the user hasn't taken it over:
+				// not found, its connect failed, or the pass was held for now (a
+				// chooser open for the other role, a firmware flash).
+				const down = state === 'idle' || state === 'disconnected' || state === 'failed';
+				const missed = down && !this.#userTookOver[kind] && readLastDevices()[kind] != null;
+				if (missed && outcome !== 'unsupported') this.#retryScaleLater(kind, bluetooth);
 			}
 		});
-		for (const kind of ['scale', 'dose-scale'] as const) {
-			if (only !== undefined && only !== kind) continue;
-			const state = kind === 'scale' ? this.state.current.scaleState : this.state.current.doseScale.state;
-			// Still remembered, still down, and the user hasn't taken it over:
-			// not found, its connect failed, or the pass was held for now (a
-			// chooser open for the other role, a firmware flash).
-			const down = state === 'idle' || state === 'disconnected' || state === 'failed';
-			const missed =
-				outcomes[kind] !== 'unsupported' &&
-				down &&
-				!this.#userTookOver[kind] &&
-				readLastDevices()[kind] != null;
-			if (missed) this.#retryScaleLater(kind, bluetooth);
-		}
 	}
 
 	/** The next pass for a remembered scale the last one couldn't reach. */
@@ -3178,6 +3343,21 @@ export class CremaApp {
 			.catch((e: unknown) => this.state.log(`Containers: update failed: ${describeError(e)}`));
 	}
 
+	/** Brew's recipe as its document: null for a profile, undefined for one that can't be read. */
+	#pickedRecipeDoc(): string | null | undefined {
+		const { recipeId } = this.brewPicks;
+		return recipeId == null ? null : (getRecipeStore().docJson(recipeId) ?? undefined);
+	}
+
+	/** Hand the core Brew's recipe; one that can't be read says nothing. */
+	#pushPickedRecipe(doc: string | null | undefined): void {
+		if (doc === undefined) return;
+		void this.core
+			.setPickedRecipe(doc)
+			.then((out) => this.applyCoreOutput(out))
+			.catch((e: unknown) => this.state.log(`Picked recipe not handed to the core: ${describeError(e)}`));
+	}
+
 	/**
 	 * Drop the vessel shown on `role`'s scale once the core has none: a
 	 * disconnect clears it there and reports nothing. A link that only dropped
@@ -3595,17 +3775,17 @@ export class CremaApp {
 	 * the pill, the rail pulse and, for a stop, the chart mark. The activity
 	 * log line is the `ui-state` fold's.
 	 */
-	#onScaleButtonAction(content: ButtonActionEvent): void {
+	#onScaleButtonAction(content: ButtonActionEvent, replayed: boolean): void {
 		const snap = this.state.current;
 		const last = snap.shotTelemetry.at(-1);
 		getScaleButtonFeedback().action(content, {
 			model: snap.scaleModel,
 			layout: snap.scaleCapabilities?.buttons,
-			showPill: getSettingsStore().current.showButtonFeedback !== false,
+			showPill: !replayed && getSettingsStore().current.showButtonFeedback !== false,
 			shotInProgress: snap.shotInProgress,
 			shotElapsedSec: last ? last.elapsed / 1000 : null,
 			onSetUp: () => void goto(`${devicesHref('scale')}#scale-buttons`),
-			onWake: () => void this.requestMachineState(MachineState.Idle).catch(() => undefined)
+			onWake: () => void this.wakeMachine().catch(() => undefined)
 		});
 	}
 
@@ -4171,7 +4351,7 @@ export class CremaApp {
 				void this.core.onTick(now).catch(() => {}).finally(() => { this.#localTickPending = false; });
 				return;
 			}
-			void this.core.onTick(now).then((out) => this.applyCoreOutput(out));
+			void this.core.onTick(now).then((out) => this.applyTick(out));
 			// Feed the live session chart (display-only; the core records
 			// the series that gets saved).
 			const snap = this.state.current;
@@ -4494,7 +4674,7 @@ export class CremaApp {
 	 */
 	private readonly wake = new WakeTimer(
 		() => performance.now(),
-		(now) => void this.core.onTick(now).then((out) => this.applyCoreOutput(out))
+		(now) => void this.core.onTick(now).then((out) => this.applyTick(out))
 	);
 
 	/** The pending {@link startShot}, settled by the core's `ShotStartEnded`. */
@@ -4622,7 +4802,12 @@ export class CremaApp {
 				saver.scheduleWoke();
 				break;
 			case 'MachineStateChanged':
-				saver.machineState(prev, event.content.state, this.firmware.running || this.firmware.holdsLink);
+				saver.machineState(
+					prev,
+					event.content.state,
+					this.firmware.running || this.firmware.holdsLink,
+					runHoldsSaver(this.localRecipeView?.holds.saver ?? false, getGuidedBrewStore().phase)
+				);
 				break;
 		}
 	}
@@ -4630,8 +4815,7 @@ export class CremaApp {
 	/**
 	 * Ask the DE1 to enter a machine state — most usefully Sleep or Idle.
 	 * One byte gets written to the RequestedState characteristic
-	 * (cuuid_02). Idle also stops a running shot and wakes the machine
-	 * from sleep. Other requestable states (Espresso, Steam, HotWater,
+	 * (cuuid_02). Idle is Stop; a Wake is {@link wakeMachine}. Other requestable states (Espresso, Steam, HotWater,
 	 * Flush, Descale, Clean) are normally triggered by on-machine touch
 	 * buttons; the shell exposes them for completeness.
 	 */
@@ -4723,6 +4907,16 @@ export class CremaApp {
 		return null;
 	}
 
+	/**
+	 * Wake the DE1: what every Wake button, the screensaver and the scale's
+	 * pill ask. The core writes it only while the DE1 still sleeps, checked
+	 * again as it leaves the GATT queue, so a late one never stops what has
+	 * begun since, and it leaves a pending shot start alone (#1301).
+	 */
+	async wakeMachine(): Promise<void> {
+		this.applyCoreOutput((await this.core.requestWake()).output);
+	}
+
 	async requestMachineState(state: MachineState): Promise<void> {
 		this.#machineRequests += 1;
 		// A sleep the app asked for is deliberate, not idle: it doesn't
@@ -4756,6 +4950,9 @@ export class CremaApp {
 	 * `#lib/services/replay`'s `replayCaptureProgram`); `opts.speed` scales the
 	 * pace. Progress and outcome are exposed on `state.current.replay`;
 	 * {@link cancelReplay} stops it.
+	 *
+	 * The replay's writes are dropped, so a scale press in the capture doesn't
+	 * act on a connected scale (#700).
 	 *
 	 * Only one replay runs at a time — a second call while one is in progress is
 	 * ignored. The replay does not interact with any live BLE connection: it
@@ -4829,7 +5026,7 @@ export class CremaApp {
 				fileName: file.name,
 				speed: opts.speed,
 				clearedReadout: CLEARED_DE1_READOUT,
-				applyOutput: (output) => this.applyCoreOutput(output),
+				applyOutput: (output) => this.applyCoreOutput({ ...output, commands: [] }, undefined, true),
 				setShotSelections: (selections) => this.core.setShotSelections(selections),
 				patch: (snapshot) => this.state.patch(snapshot),
 				setActiveShot: (data) => getActiveShotStore().set(data),
@@ -4878,9 +5075,10 @@ export async function createLocalRecipeApp(runtime: AppRuntime | null = null): P
 	// writer is admitted yet, and recovery must precede any library write.
 	const library = getBeanLibraryStoreForRecovery();
 	const recipe = new RecipeCaptureCoordinator(core.recipeCore, boot.client, library);
+	recipe.onRefused = (line) => { toast.error(line); };
 	try {
 		// Recovered, then the idempotent load migration with no ordinary
-		// library writer (another tab's bag debit) between its read of the
+		// library writer (a bag's debit) between its read of the
 		// library and its replacement; then the recipe route opens. While
 		// nothing waits to be written, this page's ordinary writers are
 		// admitted (1c).
@@ -4891,6 +5089,7 @@ export async function createLocalRecipeApp(runtime: AppRuntime | null = null): P
 }
 
 async function createAppWithCore(core: CremaCore, runtime: AppRuntime | null, recipe: RecipeCaptureCoordinator | null): Promise<CremaApp> {
+	getHistoryStore().onBagsEmptied = (beanIds) => { for (const id of beanIds) void promptBagEmpty(id); };
 	const app = new CremaApp(core, runtime, recipe);
 	// The read-side context singletons (BrewContext, MachineReadout,
 	// HistoryContext) construct themselves lazily on first access via

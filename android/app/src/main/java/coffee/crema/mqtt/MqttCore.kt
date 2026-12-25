@@ -9,7 +9,7 @@ import coffee.crema.core.MqttInbound
 import coffee.crema.core.MqttInputs
 import coffee.crema.core.MqttMachine
 import coffee.crema.core.MqttMemory
-import coffee.crema.core.MqttPinnedProfile
+import coffee.crema.core.MqttMenus
 import coffee.crema.core.MqttPublicationsRequest
 import coffee.crema.core.MqttPublished
 import coffee.crema.core.MqttRefusalRequest
@@ -18,7 +18,6 @@ import coffee.crema.core.MqttTarget
 import coffee.crema.core.Publication
 import coffee.crema.ui.coreJson
 import kotlinx.serialization.builtins.ListSerializer
-import kotlinx.serialization.builtins.nullable
 import kotlinx.serialization.builtins.serializer
 
 /**
@@ -36,7 +35,7 @@ open class MqttCoreBridges {
     open fun subscriptions(settings: MqttSettings, machineId: String): List<String> =
         coreJson.decodeFromString(ListSerializer(String.serializer()), coffee.crema.core.mqttSubscriptionsJson(target(settings, machineId)))
 
-    open fun discovery(settings: MqttSettings, machineId: String, machine: MqttMachine, pinned: List<MqttPinnedProfile>): List<Publication> {
+    open fun discovery(settings: MqttSettings, machineId: String, machine: MqttMachine, pinned: MqttMenus): List<Publication> {
         val request = coreJson.encodeToString(MqttDiscoveryRequest.serializer(), MqttDiscoveryRequest(settings, machineId, machine, pinned))
         return coreJson.decodeFromString(PUBLICATIONS, coffee.crema.core.haDiscoveryJson(request))
     }
@@ -57,7 +56,7 @@ open class MqttCoreBridges {
         settings: MqttSettings,
         machineId: String,
         inputs: MqttInputs,
-        pinned: List<MqttPinnedProfile>,
+        pinned: MqttMenus,
         topic: String,
         payload: ByteArray,
         retained: Boolean,
@@ -68,11 +67,21 @@ open class MqttCoreBridges {
         return coreJson.decodeFromString(MqttInbound.serializer(), coffee.crema.core.parseMqttCommandJson(json))
     }
 
-    /** The refusal event for a command the shell refused after the core let it through; null when there is none to publish. */
-    open fun refused(settings: MqttSettings, machineId: String, topic: String, reason: String): Publication? {
+    /** The refusal events for a command the shell refused after the core let it through. */
+    open fun refused(settings: MqttSettings, machineId: String, topic: String, reason: String): List<Publication> {
         val request = coreJson.encodeToString(MqttRefusalRequest.serializer(), MqttRefusalRequest(settings, machineId, topic, reason))
-        return coreJson.decodeFromString(Publication.serializer().nullable, coffee.crema.core.mqttCommandRefusedJson(request))
+        return coreJson.decodeFromString(PUBLICATIONS, coffee.crema.core.mqttCommandRefusedJson(request))
     }
+
+    /** The one client id every Crema uses for this DE1: the broker keeps one session for it (#1351). */
+    fun clientId(machineId: String): String = coffee.crema.core.mqttClientId(machineId)
+
+    /**
+     * Seconds before the next connect once a session dropped, or null to stay
+     * off the broker until this device has the DE1: another Crema publishes it.
+     */
+    fun afterDropS(reason: Int?, hasDe1: Boolean, attempt: Int): Int? =
+        coffee.crema.core.mqttAfterDrop(reason?.toUByte(), hasDe1, attempt.coerceAtLeast(0).toUInt())?.toInt()
 
     /** The settings the core accepts, or why not. */
     open fun check(settings: MqttSettings): String? =

@@ -1,10 +1,12 @@
 package coffee.crema.mqtt
 
 import coffee.crema.core.MqttCommand
+import coffee.crema.core.MqttCompletedShot
 import coffee.crema.core.MqttInbound
 import coffee.crema.core.MqttInputs
 import coffee.crema.core.MqttMachine
 import coffee.crema.core.MqttMemory
+import coffee.crema.core.MqttMenus
 import coffee.crema.core.MqttSettings
 import coffee.crema.core.Publication
 import coffee.crema.ui.CoreLane.Companion.failureLabel
@@ -70,13 +72,22 @@ interface MqttLinkHost {
     /** The device's model, firmware and Crema's version. */
     fun machine(): MqttMachine
 
+    /** The profiles and recipes a hub can pick. */
+    fun menus(): MqttMenus
+
     /**
      * Run a command the core let through. [authorized] holds while the
      * command may still be written (commands on, the same broker session);
-     * the host checks it again just before the write. Null when it ran, or
+     * the host checks it again just before the write, or as it makes a pick. Null when it ran, or
      * why it was refused.
      */
     suspend fun run(command: MqttCommand, authorized: () -> Boolean): String?
+
+    /** This device is connected to the DE1 the topics name. */
+    fun hasDe1(): Boolean
+
+    /** Another Crema has the DE1 and took the session: the link is off, and stays off until it is started again. */
+    fun takenOver()
 
     /** A line for the event log. Never a username or password. */
     fun log(line: String)
@@ -120,6 +131,9 @@ class MqttLink(
     private var attempt = 0
     private var connected = false
     private var connectedAt = 0L
+
+    /** When the session up now began, on the shots' (wall) clock. */
+    private var connectedAtMs = 0L
 
     /** What the session up now has still to read. */
     private var inbox: Channel<Message>? = null
@@ -195,6 +209,17 @@ class MqttLink(
     }
 
     /**
+     * Publish a shot that just finished, now or never: one that finished
+     * while the broker was away is dropped, also when it is heard of only
+     * once the broker is back.
+     */
+    suspend fun publishShot(shot: MqttCompletedShot) = withContext(dispatcher) {
+        val c = client ?: return@withContext
+        val cfg = config ?: return@withContext
+        if (connected && sessionUp && shot.completedAtMs >= connectedAtMs) publishDiff(c, cfg, shot)
+    }
+
+    /**
      * The session ends (its scope is gone): drop the connection now, from
      * any thread. The broker publishes the will.
      */
@@ -236,9 +261,7 @@ class MqttLink(
                     host = cfg.host,
                     port = cfg.port,
                     tls = cfg.tls,
-                    // Fixed per DE1: a reconnect takes over a half-open session
-                    // instead of leaving it to publish "offline" after this one.
-                    clientId = "crema-${cfg.machineId}",
+                    clientId = core.clientId(cfg.machineId),
                     username = cfg.username,
                     password = cfg.password,
                     keepAliveS = mqttLink.keepAliveS.toInt(),
@@ -287,6 +310,7 @@ class MqttLink(
         if (reachedAtMs == null) reachedAtMs = now()
         sessionUp = true
         connectedAt = elapsed()
+        connectedAtMs = now()
         inbox = messages
         onConnected(c, cfg, gen)
         // One at a time, in the order they came.
@@ -310,7 +334,7 @@ class MqttLink(
             }
         }
 
-        override fun onLost() {
+        override fun onLost(reason: Int?) {
             // The session ends now, not when the dispatcher gets to it.
             sessionUp = false
             scope.launch(dispatcher) {
@@ -324,13 +348,21 @@ class MqttLink(
                 inbox = null
                 client = null
                 c?.close()
-                retry(gen, MqttRetryReason.Unreachable)
+                retry(gen, MqttRetryReason.Unreachable, dropReason = reason)
             }
         }
     }
 
-    private fun retry(gen: Int, reason: MqttRetryReason) {
-        val delayS = retryDelayS(attempt++)
+    /** Connect again after a wait, or stay off when another Crema publishes (#1351). [dropReason]: the broker's, if it gave one. */
+    private fun retry(gen: Int, reason: MqttRetryReason, dropReason: Int? = null) {
+        val delayS = core.afterDropS(dropReason, host.hasDe1(), attempt++)
+        if (delayS == null) {
+            config = null
+            _status.value = MqttLinkStatus.Off
+            host.log("MQTT: ${mqttLink.anotherPublishes}")
+            host.takenOver()
+            return
+        }
         _status.value = MqttLinkStatus.Retrying(reason, delayS, now() + delayS * 1000L)
         host.log(
             if (reason == MqttRetryReason.WrongPassword) "MQTT: the broker refused the sign-in"
@@ -373,24 +405,25 @@ class MqttLink(
     /** The discovery set (or its removal with discovery off). The entity count. */
     private fun publishDiscovery(c: MqttClientPort, cfg: MqttLinkConfig): Int {
         val machine = host.machine()
-        discoveryKey = discoveryKeyOf(cfg, machine)
-        // Picks aren't offered (MqttSettings.profilePicks), so there is no select to fill.
-        val set = if (cfg.settings.discovery) core.discovery(cfg.settings, cfg.machineId, machine, emptyList())
+        val menus = host.menus()
+        discoveryKey = discoveryKeyOf(cfg, machine, menus)
+        val set = if (cfg.settings.discovery) core.discovery(cfg.settings, cfg.machineId, machine, menus)
         else core.discoveryRemoval(cfg.settings, cfg.machineId)
         set.forEach(c::publish)
         return set.count { it.payload.isNotEmpty() }
     }
 
-    private fun discoveryKeyOf(cfg: MqttLinkConfig, machine: MqttMachine) = "${cfg.settings}|${cfg.machineId}|$machine"
+    private fun discoveryKeyOf(cfg: MqttLinkConfig, machine: MqttMachine, menus: MqttMenus) =
+        "${cfg.settings}|${cfg.machineId}|$machine|$menus"
 
-    private fun publishDiff(c: MqttClientPort, cfg: MqttLinkConfig) {
+    private fun publishDiff(c: MqttClientPort, cfg: MqttLinkConfig, completedShot: MqttCompletedShot? = null) {
         try {
-            if (cfg.settings.discovery && discoveryKeyOf(cfg, host.machine()) != discoveryKey) {
-                // The DE1's model or firmware changed: the device's facts move.
+            if (cfg.settings.discovery && discoveryKeyOf(cfg, host.machine(), host.menus()) != discoveryKey) {
+                // The DE1's model or firmware changed, or what a hub can pick did.
                 val entities = publishDiscovery(c, cfg)
                 if (_status.value is MqttLinkStatus.Connected) _status.value = MqttLinkStatus.Connected(entities)
             }
-            val out = core.publications(cfg.settings, cfg.machineId, memory, host.inputs(now()))
+            val out = core.publications(cfg.settings, cfg.machineId, memory, host.inputs(now()).copy(completedShot = completedShot))
             memory = out.memory
             out.publications.forEach(c::publish)
         } catch (e: Exception) {
@@ -401,7 +434,7 @@ class MqttLink(
     private suspend fun onMessage(c: MqttClientPort, cfg: MqttLinkConfig, message: Message) {
         val topic = message.topic
         val inbound = try {
-            core.parse(cfg.settings, cfg.machineId, host.inputs(now()), emptyList(), topic, message.payload, message.retained)
+            core.parse(cfg.settings, cfg.machineId, host.inputs(now()), host.menus(), topic, message.payload, message.retained)
         } catch (e: Exception) {
             host.log("MQTT: couldn't read a message (${failureLabel(e)})")
             return
@@ -427,7 +460,7 @@ class MqttLink(
                 _lastCommand.value = MqttLastCommand("$what refused: $refusal", now(), refused = true)
                 host.log("MQTT: refused $what ($refusal)")
                 try {
-                    core.refused(cfg.settings, cfg.machineId, topic, refusal)?.let { if (client === c) c.publish(it) }
+                    core.refused(cfg.settings, cfg.machineId, topic, refusal).forEach { if (client === c) c.publish(it) }
                 } catch (e: Exception) {
                     host.log("MQTT: couldn't publish (${failureLabel(e)})")
                 }
@@ -435,7 +468,7 @@ class MqttLink(
             is MqttInbound.Refused -> {
                 _lastCommand.value = MqttLastCommand("refused: ${inbound.content.reason}", now(), refused = true)
                 host.log("MQTT: refused a command (${inbound.content.reason})")
-                c.publish(inbound.content.publication)
+                inbound.content.publications.forEach(c::publish)
             }
             is MqttInbound.Ignored -> host.log("MQTT: ${inbound.content.reason}")
             MqttInbound.HomeAssistantOnline -> try {
@@ -461,14 +494,12 @@ class MqttLink(
         const val MAX_WAIT_MS = 5_000L
         const val TOO_LATE = "It waited too long"
 
-        /** The delay before retry number [attempt] (0-based), seconds: the core's back-off. */
-        fun retryDelayS(attempt: Int): Int = coffee.crema.core.mqttRetryDelayS(attempt.coerceAtLeast(0).toUInt()).toInt()
-
         /** What the hub asked, in a few words. */
         fun commandText(command: MqttCommand): String = when (command) {
             MqttCommand.WakeIfAsleep -> "power ON"
             MqttCommand.SleepIfIdle -> "power OFF"
             is MqttCommand.SelectProfile -> "profile pick"
+            is MqttCommand.ArmRecipe -> "recipe pick"
         }
     }
 }

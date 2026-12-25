@@ -41,7 +41,6 @@
 	import { toast } from '#lib/components/shared/toast.svelte.js';
 	import { promptBagEmpty } from '#lib/bean/bag-empty-prompt.js';
 	import { getHistoryStore } from '#lib/history/store.svelte.js';
-	import { ordinaryLibraryWritable } from '#lib/history-db/recipe-capture.js';
 	import { getHistoryReads, liveRows } from '#lib/history/reads.svelte.js';
 	import { msToNextMinute } from '#lib/history/range.js';
 	import { snapshotFromBean, type AnyShot, type ShotRow, type StoredShot } from '#lib/history/model.js';
@@ -51,6 +50,7 @@
 		fromLocalInput,
 		toLocalInput
 	} from '#lib/history/brew-date.js';
+	import { confirmDiscardChanges, guardUnsavedChanges, sameRecord } from '#lib/beans/unsaved-guard.js';
 	import { formatRatio } from '#lib/utils/ratio.js';
 	import BeanOverdrawNote from './BeanOverdrawNote.svelte';
 	import BrewBeanRow from './BrewBeanRow.svelte';
@@ -171,12 +171,49 @@
 	// Seed the numeric fields for the opening method (later re-seeds run
 	// from the chip handler with the freshly-picked id).
 	applySeeds(openingSeeds);
+
+	/**
+	 * What the user fills in, but the numbers the seeds give: closing asks when
+	 * any of it isn't as it opened. A date that follows the clock is no change.
+	 */
+	const typed = () => ({
+		beanId,
+		customMethod: isCustom ? customMethod : '',
+		when: whenEdited || seed?.completedAt != null ? whenLocal : null,
+		rating,
+		notes,
+		nextPlan
+	});
+	const form = () => ({ ...typed(), method, dose, water, grind, temp, timeStr });
+	const openedTyped = typed();
+	const seeded = (s: ReturnType<typeof seedsFor>) => ({
+		...openedTyped,
+		method: s.method,
+		dose: s.dose,
+		water: s.water,
+		grind: s.grind ?? null,
+		temp: s.tempC ?? null,
+		timeStr: seedTime(s)
+	});
+	let opened = $state.raw(seeded(openingSeeds));
+	const changed = $derived(!offer && !sameRecord(form(), opened));
+	const guard = guardUnsavedChanges(() => changed);
+
+	/** Every way out but Save. A brew already logged has nothing to lose. */
+	async function requestClose(): Promise<void> {
+		if (changed && !(await confirmDiscardChanges())) return;
+		guard.release();
+		onClose();
+	}
+
 	/** The user picked a method before the rows came: theirs stays. */
 	let methodPicked = false;
 	if (seedSource === null) {
 		void reads.answer(liveRows()).then(
 			(rows) => {
 				seedSource = rows;
+				// These seeds are the form's own, whatever was typed meanwhile.
+				opened = seeded(seedsFor(null, openedTyped.beanId));
 				const again = seedsFor(methodPicked ? method : null);
 				if (!methodPicked) {
 					method = again.method;
@@ -188,12 +225,12 @@
 		);
 	}
 
-	/** The core's seeds for `m` (`null` = the opening method). */
-	function seedsFor(m: string | null) {
-		const b = beanId ? library.getBean(beanId) : null;
+	/** The core's seeds for `m` (`null` = the opening method) with the picked bag. */
+	function seedsFor(m: string | null, bag: string | null = beanId) {
+		const b = bag ? library.getBean(bag) : null;
 		return brewLogSeeds({
 			method: m,
-			beanId,
+			beanId: bag,
 			bag: b ?? null,
 			grinder: library.activeGrinder ?? null,
 			prefill: seed,
@@ -207,10 +244,12 @@
 		if (!dirty.has('water')) water = s.water;
 		if (!dirty.has('grind')) grind = s.grind ?? null;
 		if (!dirty.has('temp')) temp = s.tempC ?? null;
-		if (!dirty.has('time')) {
-			const ms = s.durationMs ?? 0;
-			timeStr = ms > 0 ? formatDuration(ms) : '';
-		}
+		if (!dirty.has('time')) timeStr = seedTime(s);
+	}
+
+	function seedTime(s: ReturnType<typeof seedsFor>): string {
+		const ms = s.durationMs ?? 0;
+		return ms > 0 ? formatDuration(ms) : '';
 	}
 
 	function pickMethod(id: string): void {
@@ -303,13 +342,6 @@
 		if (!storedMethod) return;
 		if (doseMissing) return;
 		if (dateProblem(whenLocal)) return;
-		// The row and its bag debit together, or neither (#1063 review 3):
-		// while a recipe shot is being saved the library is fenced, so the
-		// form stays open to save again. The rest of the save is one task.
-		if (!ordinaryLibraryWritable()) {
-			toast.error('A recipe shot is being saved. Save again in a moment.');
-			return;
-		}
 		const completedAt =
 			whenLocal && (whenEdited || seed?.completedAt != null)
 				? fromLocalInput(whenLocal)
@@ -336,8 +368,8 @@
 			recipeName: seed?.recipeName ?? null,
 			brewSeries: seed?.brewSeries ?? null,
 			barista: getSettingsStore().current.baristaName?.trim() || null
-		});
-		if (bean) {
+		}, !!bean && library.historyHoldsBags);
+		if (bean && !library.historyHoldsBags) {
 			// The core's debit (`shot_debit`): the grams taken, 0 with no dose.
 			const debit = library.shotDebit(bean.id, dose, true);
 			history.setBagDebit(record.id, debit.bagDebit ?? null);
@@ -345,10 +377,11 @@
 		}
 		rememberMethod(storedMethod);
 		toast.success('Brew logged');
-		const typed = customMethod.trim();
-		if (isCustom && shouldOffer(typed)) {
+		guard.release();
+		const name = customMethod.trim();
+		if (isCustom && shouldOffer(name)) {
 			// Hold the close: the host may navigate on `onSaved`.
-			offer = { shot: record, label: typed };
+			offer = { shot: record, label: name };
 			return;
 		}
 		onSaved?.(record);
@@ -360,14 +393,14 @@
 			e.preventDefault();
 			if (addMethodOpen || offerDialogOpen) return;
 			if (offer) finishOffer();
-			else onClose();
+			else void requestClose();
 		}
 	}
 </script>
 
 <div
 	class="bl-scrim"
-	onclick={onClose}
+	onclick={requestClose}
 	onkeydown={onKey}
 	role="button"
 	tabindex="-1"
@@ -387,7 +420,7 @@
 			<div class="t-eyebrow">Journal</div>
 			<h2 class="bl-title" id="bl-title">Log a brew</h2>
 		</div>
-		<button class="bl-x" onclick={onClose} aria-label="Close">
+		<button class="bl-x" onclick={requestClose} aria-label="Close">
 			<XIcon aria-hidden="true" />
 		</button>
 	</header>
@@ -593,7 +626,7 @@
 	</div>
 
 	<footer class="bl-foot">
-		<button class="bl-btn bl-btn-ghost" onclick={onClose}>Cancel</button>
+		<button class="bl-btn bl-btn-ghost" onclick={requestClose}>Cancel</button>
 		<button class="bl-btn bl-btn-primary" onclick={save}>
 			<CheckIcon aria-hidden="true" /> Save brew
 		</button>

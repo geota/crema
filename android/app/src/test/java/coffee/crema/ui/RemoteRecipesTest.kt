@@ -27,6 +27,13 @@ import org.junit.After
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+import coffee.crema.core.RelaySteamStepSet
+import coffee.crema.core.SteamMilkStatus
+import coffee.crema.core.SteamMilkView
+import coffee.crema.core.SteamStepTime
+import coffee.crema.core.SteamStepView
+import coffee.crema.core.SteamTimeSource
+import coffee.crema.settings.SteamMilkSnapshot
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -145,6 +152,18 @@ class RemoteRecipesTest {
     }
 
     @Test
+    fun `the hub's run takes this remote's saver down once it is in progress, and not while armed`() {
+        val (vm, _) = remote()
+        fixture.push(snapshot())
+        edit(vm) { it.copy(saverVisible = true) }
+        fixture.push(snapshot(hubRun("armed", null)))
+        VmHarness.idle()
+        assertTrue(VmHarness.ownState(vm).saverVisible)
+        fixture.push(snapshot(hubRun("running", "s_steam001")))
+        VmHarness.idleUntil("the saver to go") { !VmHarness.ownState(vm).saverVisible }
+    }
+
+    @Test
     fun `an older hub's remote has no recipes to offer`() {
         val (vm, _) = remote()
         fixture.push(S)
@@ -154,6 +173,9 @@ class RemoteRecipesTest {
     }
 
     // ── The screens ──
+
+    /** The Steam card's step. Not from `vm.ui`: Main publishes that, a turn later when another thread just changed the state. */
+    private fun steamCup(vm: MainViewModel): CupSteam = assertNotNull(VmHarness.ownState(vm).effective().cupSteam())
 
     private fun edit(vm: MainViewModel, f: (MainUiState) -> MainUiState) {
         (MainViewModel::class.java.getDeclaredField("_ui").apply { isAccessible = true }.get(vm) as UiStore).update(f)
@@ -388,6 +410,66 @@ class RemoteRecipesTest {
         fixture.push(snapshot(withStep(hubRun("running", "s_steam001"), "s_steam001", status = "unconfirmed", actions = redo)))
         compose.waitForIdle()
         tap("recipe-act-redo", "recipeStep", "run:two,s_steam001,redo")
+    }
+
+    /** The hub's Steam step on this remote's Steam card (#1207). */
+    private fun steaming(set: Float? = null, taps: Boolean? = true) = snapshot(hubRun("running", "s_wait0001")).copy(
+        steamStepTaps = taps,
+        steamMilk = SteamMilkSnapshot(
+            SteamMilkView(
+                status = SteamMilkStatus.Off,
+                step = SteamStepView("s_steam001", setMilkG = set, time = SteamStepTime(seconds = 28f, source = SteamTimeSource.Planned, finishC = 55f), onDe1 = true),
+            ),
+        ),
+    )
+
+    private fun setSteams() = fixture.handled.filter { it.first == "setSteamStep" }.map { it.second.substringBeforeLast(',') }
+
+    /** The Steam card sets the hub's cup, shows it at once, and never sends the own steam time. */
+    @Test
+    fun `the Steam card sets the hub's step for this cup`() {
+        val (vm, _) = remote()
+        fixture.push(steaming())
+        fun cup() = steamCup(vm)
+        val shown = { cup().step.setMilkG }
+        assertTrue(cup().gate.editable)
+        fixture.holdReplies = true
+        vm.setSteamStep(cup(), RelaySteamStepSet.MilkG(135u))
+        assertEquals(135f, shown(), "before the answer")
+        vm.setSteamStep(cup(), RelaySteamStepSet.MilkG(140u))
+        fixture.holdReplies = false
+        VmHarness.idleUntil("both at the hub") { setSteams().size == 2 }
+        assertEquals(listOf("run:two,s_steam001,135g", "run:two,s_steam001,140g"), setSteams())
+        VmHarness.idleUntil("answered") { VmHarness.ownState(vm).mirror?.steamStep?.answered == true }
+        assertEquals(140f, shown(), "until the hub's snapshot")
+        fixture.push(steaming(set = 140f))
+        assertNull(VmHarness.ownState(vm).mirror?.steamStep)
+        assertEquals(140f, shown())
+
+        // Refused: why, and the hub's value again.
+        fixture.refused += "setSteamStep"
+        vm.setSteamStep(cup(), null)
+        assertNull(shown())
+        VmHarness.idleUntil("the refusal") { vm.ui.value.userMessages.any { "refused by the hub" in it } && VmHarness.ownState(vm).mirror?.steamStep == null }
+        assertEquals(140f, shown())
+        assertTrue(fixture.handled.none { it.first.startsWith("setQcSteam") || it.first == "setSteamTime" }, "${fixture.handled}")
+    }
+
+    @Test
+    fun `an older hub's steam step is only shown`() {
+        val (vm, _) = remote()
+        fixture.push(steaming(taps = null))
+        val cup = steamCup(vm)
+        assertEquals("130 g milk", "${cup.detail.milkG?.toInt()} g milk")
+        assertFalse(cup.gate.editable, "read-only")
+    }
+
+    @Test
+    fun `a view-only remote's steam card is only shown`() {
+        fixture.viewOnly = true
+        val (vm, _) = remote()
+        fixture.push(steaming())
+        assertFalse(steamCup(vm).gate.editable)
     }
 
     /** A second tap waits for the first one's answer. */

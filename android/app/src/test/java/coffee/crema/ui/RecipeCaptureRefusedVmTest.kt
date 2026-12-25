@@ -103,9 +103,11 @@ class RecipeCaptureRefusedVmTest {
         }
         assertTrue(VmHarness.rows(vm).all { it.run == null })
         assertFalse(run(vm).stopped)
-        assertFalse(VmHarness.library(vm).recipeLibraryBlockedForTest)
+        assertFalse(VmHarness.library(vm).recipeWaits)
         assertEquals(emptyList<String>(), VmHarness.library(vm).recipeInboxKindsForTest)
         assertTrue(log(vm).any { "Recipe capture refused:" in it })
+        // Two refusals of one recipe: the person is told once (#1323).
+        assertEquals(1, log(vm).count { "What it made is in History" in it })
         assertTrue(Json.parseToJsonElement(aside.readText()).jsonArray.any { "\"rows\":[{" in it.toString() })
     }
 

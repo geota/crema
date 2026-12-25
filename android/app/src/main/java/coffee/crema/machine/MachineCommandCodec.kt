@@ -3,6 +3,8 @@ package coffee.crema.machine
 import coffee.crema.core.RelayCommand
 import coffee.crema.core.RelayDecoded
 import coffee.crema.core.RelayQcField
+import coffee.crema.core.RelayScaleRole
+import coffee.crema.core.ScaleRole
 import coffee.crema.core.relayCommandMethods
 import coffee.crema.core.relayCommandRefusal
 import coffee.crema.core.relayDecodeCommand
@@ -22,10 +24,8 @@ import coffee.crema.core.wellFormed
  * neither has a Quick Controls machine setting a remote doesn't send
  * ([sentByRemotes]).
  *
- * Two wire forms stand for more than one command until the protocol can say
- * more:
- * - `machineState IDLE` is both [MachineCommand.Stop] and [MachineCommand.Wake].
- *   It decodes as [MachineCommand.Stop], which applies the same write.
+ * `machineState IDLE` is [MachineCommand.Stop] alone; [MachineCommand.Wake] is
+ * its own verb, `wake` (#1301).
  *
  * A remote's Coffee, Steam and Hot water carry the time they were tapped on
  * the hub's clock (X61): [encode]'s `tappedMs`, and [Decoded.Valid.tappedMs]
@@ -125,10 +125,12 @@ object MachineCommandCodec {
         MachineCommand.CancelMaintenance -> RelayCommand.CancelMaintenance
         MachineCommand.TareScale -> RelayCommand.TareScale
         MachineCommand.TareDoseScale -> RelayCommand.TareDoseScale
+        is MachineCommand.PickContainer -> RelayCommand.PickContainer(role.toRelay(), containerId?.wellFormed())
         is MachineCommand.SetActiveProfile -> RelayCommand.SetActiveProfile(id.wellFormed())
         is MachineCommand.SetActiveRecipe -> RelayCommand.SetActiveRecipe(id.wellFormed())
         is MachineCommand.RecipeStep -> RelayCommand.RecipeStep(run.wellFormed(), step.wellFormed(), action, tappedMs)
         is MachineCommand.EndRecipe -> RelayCommand.EndRecipe(run.wellFormed(), step.wellFormed(), tappedMs)
+        is MachineCommand.SetSteamStep -> RelayCommand.SetSteamStep(run.wellFormed(), step.wellFormed(), set, tappedMs)
         is MachineCommand.SetActiveBean -> RelayCommand.SetActiveBean(id?.wellFormed())
         is MachineCommand.SetActiveGrinder -> RelayCommand.SetActiveGrinder(id?.wellFormed(), name?.wellFormed())
         is MachineCommand.SetStopOnWeight -> RelayCommand.SetStopOnWeight(on)
@@ -137,7 +139,7 @@ object MachineCommandCodec {
         is MachineCommand.SetGrind -> RelayCommand.SetGrind(grind.wellFormed())
         is MachineCommand.AdjustCup -> RelayCommand.AdjustCup(changes.dose, changes.yield, changes.ratio, changes.brewTemp, changes.preinf)
         is MachineCommand.ResetCup -> RelayCommand.ResetCup(field?.toRelay())
-        is MachineCommand.QuickSave -> RelayCommand.QuickSave(copyName?.wellFormed(), asNew)
+        is MachineCommand.QuickSave -> RelayCommand.QuickSave(copyName?.wellFormed(), asNew, toProfile)
     }
 
     private fun RelayCommand.toMachineCommand(): MachineCommand.Relayable = when (this) {
@@ -154,10 +156,12 @@ object MachineCommandCodec {
         RelayCommand.CancelMaintenance -> MachineCommand.CancelMaintenance
         RelayCommand.TareScale -> MachineCommand.TareScale
         RelayCommand.TareDoseScale -> MachineCommand.TareDoseScale
+        is RelayCommand.PickContainer -> MachineCommand.PickContainer(role.toScaleRole(), id)
         is RelayCommand.SetActiveProfile -> MachineCommand.SetActiveProfile(id)
         is RelayCommand.SetActiveRecipe -> MachineCommand.SetActiveRecipe(id)
         is RelayCommand.RecipeStep -> MachineCommand.RecipeStep(run, step, action, tappedMs)
         is RelayCommand.EndRecipe -> MachineCommand.EndRecipe(run, step, tappedMs)
+        is RelayCommand.SetSteamStep -> MachineCommand.SetSteamStep(run, step, set, tappedMs)
         is RelayCommand.SetActiveBean -> MachineCommand.SetActiveBean(id)
         is RelayCommand.SetActiveGrinder -> MachineCommand.SetActiveGrinder(id, name)
         is RelayCommand.SetStopOnWeight -> MachineCommand.SetStopOnWeight(on)
@@ -166,7 +170,12 @@ object MachineCommandCodec {
         is RelayCommand.SetGrind -> MachineCommand.SetGrind(grind)
         is RelayCommand.AdjustCup -> MachineCommand.AdjustCup(coffee.crema.core.CupChanges(dose = dose, yield = yieldG, ratio = ratio, brewTemp = brewTemp, preinf = preinf))
         is RelayCommand.ResetCup -> MachineCommand.ResetCup(field?.toCup())
-        is RelayCommand.QuickSave -> MachineCommand.QuickSave(copyName, asNew)
+        is RelayCommand.QuickSave -> MachineCommand.QuickSave(copyName, asNew, toProfile)
+    }
+
+    private fun RelayScaleRole.toScaleRole(): ScaleRole = when (this) {
+        RelayScaleRole.CUP -> ScaleRole.Cup
+        RelayScaleRole.DOSE -> ScaleRole.Dose
     }
 
     private fun coffee.crema.core.CupField.toRelay(): coffee.crema.core.RelayCupField = when (this) {
@@ -204,4 +213,9 @@ object MachineCommandCodec {
         RelayQcField.FLUSH_TIME -> QcField.FLUSH_TIME
         RelayQcField.FLUSH_TEMP -> QcField.FLUSH_TEMP
     }
+}
+
+internal fun ScaleRole.toRelay(): RelayScaleRole = when (this) {
+    ScaleRole.Cup -> RelayScaleRole.CUP
+    ScaleRole.Dose -> RelayScaleRole.DOSE
 }

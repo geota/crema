@@ -42,3 +42,10 @@
 -dontwarn org.apache.logging.log4j.**
 -dontwarn org.eclipse.jetty.alpn.**
 -dontwarn org.eclipse.jetty.npn.**
+
+# WorkManager (the home-screen widget's, #824) starts with the process, before
+# any of Crema's code, and makes its Room database and its input mergers by
+# reflection. The versions Glance asks for keep those classes but not their
+# constructors, which R8 now removes: the app then died at every start.
+-keep class * extends androidx.room.RoomDatabase { void <init>(); }
+-keep class * extends androidx.work.InputMerger { void <init>(); }

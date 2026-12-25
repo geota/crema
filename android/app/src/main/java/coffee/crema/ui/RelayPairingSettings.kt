@@ -1,6 +1,7 @@
 package coffee.crema.ui
 
 import coffee.crema.core.ConfirmAction
+import coffee.crema.core.ConfirmQuestion
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -102,36 +103,39 @@ internal fun RelayPairingRows(ui: MainUiState, actions: RelayPairingActions, sta
         if (!hub && ui.multiDevice.pairedHubs.isEmpty()) {
             CremaSettingsRow("No paired hubs", "Hubs this device connects through appear here once paired.", stacked = stacked)
         }
-        CremaSettingsRow("Reset pairing key", RESET_KEY_BODY, last = true, stacked = stacked) {
+        CremaSettingsRow("Reset pairing key", RESET_KEY_SUB, last = true, stacked = stacked) {
             CremaButton(onClick = { resetKey = true }, variant = CremaButtonVariant.Text, danger = true, label = "Reset")
         }
     }
 
     forgetRemote?.let { d ->
+        val text = confirmText(ConfirmQuestion.ForgetRelayRemote(d.name))
         CremaConfirmDialog(
-            title = FORGET_REMOTE_TITLE,
-            body = forgetRemoteBody(d.name),
-            confirmLabel = "Forget",
+            title = text.title,
+            body = text.body,
+            confirmLabel = text.confirmLabel,
             action = ConfirmAction.ForgetRelayRemote,
             onConfirm = { forgetRemote = null; actions.forgetRemote(d.id) },
             onDismiss = { forgetRemote = null },
         )
     }
     forgetHub?.let { h ->
+        val text = confirmText(ConfirmQuestion.ForgetRelayHub(h.name))
         CremaConfirmDialog(
-            title = FORGET_HUB_TITLE,
-            body = forgetHubBody(h.name),
-            confirmLabel = "Forget",
+            title = text.title,
+            body = text.body,
+            confirmLabel = text.confirmLabel,
             action = ConfirmAction.ForgetRelayHub,
             onConfirm = { forgetHub = null; actions.forgetHub(h.id) },
             onDismiss = { forgetHub = null },
         )
     }
     if (resetKey) {
+        val text = confirmText(ConfirmQuestion.ResetRelayKey)
         CremaConfirmDialog(
-            title = RESET_KEY_TITLE,
-            body = RESET_KEY_BODY,
-            confirmLabel = "Reset",
+            title = text.title,
+            body = text.body,
+            confirmLabel = text.confirmLabel,
             action = ConfirmAction.ResetRelayKey,
             onConfirm = { resetKey = false; actions.resetKey() },
             onDismiss = { resetKey = false },

@@ -1,0 +1,111 @@
+{
+  "fn": "saver_weather_due_ms",
+  "cases": [
+    {
+      "name": "No reading: now",
+      "input": {
+        "weather": null,
+        "place": {
+          "name": "Lisbon",
+          "label": "Lisbon, Portugal",
+          "latitude": 38.72,
+          "longitude": -9.14
+        },
+        "nowUnixMs": 1000000
+      },
+      "expected": 0
+    },
+    {
+      "name": "10 min old: in 20",
+      "input": {
+        "weather": {
+          "latitude": 38.72,
+          "longitude": -9.14,
+          "atUnixMs": 1000000,
+          "tempC": 14.0,
+          "highC": 17.0,
+          "lowC": 9.0,
+          "code": 61,
+          "night": false
+        },
+        "place": {
+          "name": "Lisbon",
+          "label": "Lisbon, Portugal",
+          "latitude": 38.72,
+          "longitude": -9.14
+        },
+        "nowUnixMs": 1600000
+      },
+      "expected": 1200000
+    },
+    {
+      "name": "30 min old: now",
+      "input": {
+        "weather": {
+          "latitude": 38.72,
+          "longitude": -9.14,
+          "atUnixMs": 1000000,
+          "tempC": 14.0,
+          "highC": 17.0,
+          "lowC": 9.0,
+          "code": 61,
+          "night": false
+        },
+        "place": {
+          "name": "Lisbon",
+          "label": "Lisbon, Portugal",
+          "latitude": 38.72,
+          "longitude": -9.14
+        },
+        "nowUnixMs": 2800000
+      },
+      "expected": 0
+    },
+    {
+      "name": "Another place's: now",
+      "input": {
+        "weather": {
+          "latitude": 38.72,
+          "longitude": -9.14,
+          "atUnixMs": 1000000,
+          "tempC": 14.0,
+          "highC": 17.0,
+          "lowC": 9.0,
+          "code": 61,
+          "night": false
+        },
+        "place": {
+          "name": "Porto",
+          "label": "Porto, Portugal",
+          "latitude": 41.15,
+          "longitude": -8.61
+        },
+        "nowUnixMs": 1060000
+      },
+      "expected": 0
+    },
+    {
+      "name": "From the future: now",
+      "input": {
+        "weather": {
+          "latitude": 38.72,
+          "longitude": -9.14,
+          "atUnixMs": 1000000,
+          "tempC": 14.0,
+          "highC": 17.0,
+          "lowC": 9.0,
+          "code": 61,
+          "night": false
+        },
+        "place": {
+          "name": "Lisbon",
+          "label": "Lisbon, Portugal",
+          "latitude": 38.72,
+          "longitude": -9.14
+        },
+        "nowUnixMs": 940000
+      },
+      "expected": 0
+    }
+  ]
+}

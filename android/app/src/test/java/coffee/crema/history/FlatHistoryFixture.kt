@@ -24,7 +24,9 @@ object FlatHistoryFixture {
     fun shots(): List<StoredShot> {
         val builtins = (coreJson.parseToJsonElement(coffee.crema.core.builtinCremaProfiles()) as JsonArray)
             .map { coreJson.parseToJsonElement(coffee.crema.core.cremaProfileToWire(it.toString())) as JsonObject }
-        return HistoryFixtures.rows(ROWS, samplesPer = 24, start = 1_790_000_000_000L).mapIndexed { i, s ->
+        return HistoryFixtures.rows(ROWS, samplesPer = 24, start = 1_790_000_000_000L).mapIndexed { i, shot ->
+            // That build kept no TDS or extraction yield (#767).
+            val s = shot.copy(tds = null, extractionYield = null)
             val profiled = if (s.profile == null) s else s.copy(profile = builtins[i % builtins.size])
             if (i % 6 != 3) profiled else profiled.copy(samples = profiled.samples.mapIndexed { k, x -> oldForm(x, k == 0) })
         }
@@ -62,4 +64,14 @@ object FlatHistoryFixture {
     }
 
     private fun bare(s: StoredShot) = s.copy(samples = emptyList(), profile = null, brewSeries = null)
+
+    /**
+     * [got] holds [expected], shot for shot in order, by [mismatch]'s rules:
+     * what the core's shape holds another way (the peaks it works out from
+     * the curve, a rating of 0, a null for an empty list) aside.
+     */
+    fun assertSameShots(expected: List<StoredShot>, got: List<StoredShot>, what: String) {
+        kotlin.test.assertEquals(expected.map { it.id }, got.map { it.id }, "$what: the shots")
+        for ((e, g) in expected.zip(got)) mismatch(g, e)?.let { kotlin.test.fail("$what: $it") }
+    }
 }

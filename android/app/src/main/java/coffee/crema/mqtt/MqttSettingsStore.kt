@@ -5,6 +5,7 @@ import coffee.crema.core.MqttBrokerCarry
 import coffee.crema.core.MqttSettings
 import coffee.crema.persist.SafeLoad
 import coffee.crema.persist.eraseStore
+import coffee.crema.persist.inSaveOrder
 import coffee.crema.persist.loadStore
 import coffee.crema.persist.saveStore
 import kotlinx.coroutines.Dispatchers
@@ -89,7 +90,6 @@ data class MqttShellSettings(
             entityPrefix = "decent_de1_",
             live = false,
             commands = false,
-            profilePicks = false,
             includeNames = true,
         )
     }
@@ -106,8 +106,7 @@ internal fun MqttShellSettings.checked(core: MqttCoreBridges = MqttCore): MqttSh
         port = port.takeIf { it in 1..65535 } ?: d.port,
         trusted = trusted?.takeIf { it.host.length <= MAX_HOST && it.fingerprint.length <= MAX_FINGERPRINT },
         username = username.takeIf { it.length <= MAX_USERNAME } ?: d.username,
-        // Picks aren't a choice: never taken from what was stored.
-        publish = (publish.takeIf { core.check(it) == null } ?: d.publish).copy(profilePicks = d.publish.profilePicks),
+        publish = publish.takeIf { core.check(it) == null } ?: d.publish,
     )
 }
 
@@ -181,7 +180,7 @@ class MqttSettingsStore internal constructor(
     }
 
     override suspend fun erase(): Boolean = withContext(Dispatchers.IO) {
-        eraseStore(file).also { heldOff.noteSave(MqttShellSettings(), it) }
+        inSaveOrder(file) { eraseStore(file) }.also { heldOff.noteSave(MqttShellSettings(), it) }
     }
 
     internal companion object {

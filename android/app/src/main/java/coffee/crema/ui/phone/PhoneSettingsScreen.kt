@@ -1467,8 +1467,14 @@ private fun AboutSection(vm: MainViewModel, ui: coffee.crema.ui.MainUiState) {
         CremaSettingsRow("Decent Espresso", "The folks who make the DE1.") {
             CremaButton(onClick = { openLink("https://decentespresso.com") }, variant = CremaButtonVariant.Outlined, icon = "arrow-square-out", label = "Visit")
         }
-        CremaSettingsRow("Visualizer", "Optional cloud sync for shots and beans.", last = true) {
+        CremaSettingsRow("Visualizer", "Optional cloud sync for shots and beans.") {
             CremaButton(onClick = { openLink("https://visualizer.coffee") }, variant = CremaButtonVariant.Outlined, icon = "arrow-square-out", label = "Visit")
+        }
+        CremaSettingsRow("Open-Meteo", "Weather on the screensaver. Data under CC BY 4.0.") {
+            CremaButton(onClick = { openLink("https://open-meteo.com") }, variant = CremaButtonVariant.Outlined, icon = "arrow-square-out", label = "Visit")
+        }
+        CremaSettingsRow("Wikipedia", "Headlines on the screensaver, shortened. Text under CC BY-SA 4.0.", last = true) {
+            CremaButton(onClick = { openLink("https://en.wikipedia.org/wiki/Portal:Current_events") }, variant = CremaButtonVariant.Outlined, icon = "arrow-square-out", label = "Visit")
         }
     }
     SettingsGroup("Open source libraries") {

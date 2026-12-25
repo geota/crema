@@ -6,8 +6,9 @@
  * client and nowhere else.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { MachineState, MqttReadiness, type MqttCommand, type MqttInputs } from '#lib/core/crema-core.js';
-import { MqttLink, retryDelayS, type MqttClientLike, type MqttConnectOptions, type MqttLinkClock, type MqttLinkHost } from './link.svelte.ts';
+import { MachineState, MqttReadiness, type MqttCommand, type MqttInputs, type MqttPinned } from '#lib/core/crema-core.js';
+import { MqttLink, type MqttClientLike, type MqttConnectOptions, type MqttLinkClock, type MqttLinkHost } from './link.svelte.ts';
+import { afterDropS } from './link-constants.ts';
 import { DEFAULT_PUBLISH } from './settings.svelte.ts';
 
 const ID = 'de1_test';
@@ -90,7 +91,7 @@ interface Rig {
 	clock: ReturnType<typeof fakeClock>;
 	ran: MqttCommand[];
 	logs: string[];
-	host: MqttLinkHost & { state: MachineState; readiness: MqttReadiness; refusal: string | null };
+	host: MqttLinkHost & { de1: boolean; yielded: number; state: MachineState; readiness: MqttReadiness; refusal: string | null; pins: MqttPinned[]; recipes: MqttPinned[] };
 }
 
 function rig(): Rig {
@@ -105,10 +106,17 @@ function rig(): Rig {
 		refusal: null as string | null,
 		inputs: (now: number) => inputs(host.state, host.readiness, now),
 		machine: () => ({ variant: 'PRO', firmware: '1352', cremaVersion: '0.0.5' }),
+		pins: [{ id: 'p-1', name: 'Example Profile', custom: false }],
+		recipes: [] as MqttPinned[],
+		menus: () => ({ profiles: host.pins, recipes: host.recipes }),
 		run: async (c: MqttCommand) => {
 			ran.push(c);
 			return host.refusal;
 		},
+		de1: true,
+		hasDe1: () => host.de1,
+		yielded: 0,
+		takenOver: () => void (host.yielded += 1),
 		log: (line: string) => logs.push(line)
 	};
 	const link = new MqttLink(
@@ -157,7 +165,7 @@ describe('MqttLink', () => {
 		expect(o.protocolVersion).toBe(5);
 		expect(o.timerVariant).toBe('native');
 		expect(o.reconnectPeriod).toBe(0);
-		expect(o.clientId).toBe(`crema-web-${ID}`);
+		expect(o.clientId).toBe(`crema-${ID}`);
 		expect(o.username).toBe('crema-web');
 		expect(o.password).toBe(PASSWORD);
 		expect(o.will).toMatchObject({ topic: `crema/${ID}/availability`, payload: 'offline', retain: true });
@@ -170,7 +178,7 @@ describe('MqttLink', () => {
 		expect(c.topics()).toContain(`crema/${ID}/state`);
 		expect(c.subscribed).toHaveLength(1);
 		const subs = c.subscribed[0];
-		expect(Object.keys(subs).sort()).toEqual([`crema/${ID}/power/set`, 'homeassistant/status'].sort());
+		expect(Object.keys(subs).sort()).toEqual([`crema/${ID}/power/set`, `crema/${ID}/profile/set`, `crema/${ID}/recipe/set`, 'homeassistant/status'].sort());
 		for (const opt of Object.values(subs)) expect(opt.rh).toBe(2);
 		expect(r.link.status).toMatchObject({ kind: 'connected' });
 	});
@@ -196,21 +204,42 @@ describe('MqttLink', () => {
 		expect(r.link.lastCommand?.refused).toBe(true);
 	});
 
-	it('offers no profile pick: no select, no subscription, and one sent anyway is refused', async () => {
+	it('offers the pinned profiles, again when they change, and runs a pick of one', async () => {
 		r.host.state = MachineState.Idle;
 		r.host.readiness = MqttReadiness.Ready;
 		const c = await connected(r);
-		const select = c.published.filter((p) => p.topic.endsWith('/profile_select/config'));
-		expect(select.map((p) => p.payload)).toEqual(['']);
-		expect(Object.keys(c.subscribed[0])).not.toContain(`crema/${ID}/profile/set`);
-		// The current profile is still published.
-		expect(c.published.find((p) => p.topic.endsWith('/sensor/crema_' + ID + '/profile/config'))?.payload).not.toBe('');
-		const state = c.published.find((p) => p.topic === `crema/${ID}/state`);
-		expect(JSON.parse(state!.payload)).toMatchObject({ profile: 'Example Profile' });
+		const options = () => c.published.filter((p) => p.topic.endsWith('/profile_select/config')).map((p) => JSON.parse(p.payload).options);
+		expect(options()).toEqual([['Example Profile']]);
+		r.host.pins = [...r.host.pins, { id: 'p-2', name: 'Other Profile', custom: false }];
+		r.clock.advance(1_000);
+		expect(options().at(-1)).toEqual(['Example Profile', 'Other Profile']);
 		c.published = [];
 		await message(c, `crema/${ID}/profile/set`, 'Other Profile', false);
-		expect(r.ran).toEqual([]);
+		await message(c, `crema/${ID}/profile/set`, 'Other Profile', true);
+		expect(r.ran).toEqual([{ type: 'SelectProfile', content: { id: 'p-2' } }]);
+		await message(c, `crema/${ID}/profile/set`, 'Unpinned', false);
+		expect(r.ran).toHaveLength(1);
 		expect(c.published.map((p) => JSON.parse(p.payload))).toMatchObject([{ type: 'command_refused', command: 'profile/set' }]);
+	});
+
+	it('offers the pinned recipes, arms one by its name, and says a refusal on both event topics', async () => {
+		const c = await connected(r);
+		c.published = [];
+		r.host.recipes = [{ id: 'recipe:white', name: 'Placeholder White', custom: true }];
+		r.clock.advance(1000);
+		expect(c.published.some((p) => p.topic.includes('/select/') && p.payload.includes('Placeholder White'))).toBe(true);
+		await message(c, `crema/${ID}/recipe/set`, 'Placeholder White', false);
+		expect(r.ran).toEqual([{ type: 'ArmRecipe', content: { id: 'recipe:white' } }]);
+		expect(r.link.lastCommand).toMatchObject({ text: 'recipe pick', refused: false });
+		r.host.refusal = 'Finish steaming first';
+		c.published = [];
+		await message(c, `crema/${ID}/recipe/set`, 'Placeholder White', false);
+		expect(c.published.filter((p) => p.topic.includes('/event')).map((p) => [p.topic, JSON.parse(p.payload).type])).toEqual(
+			expect.arrayContaining([
+				[`crema/${ID}/event`, 'command_refused'],
+				[`crema/${ID}/event/recipe`, 'recipe_refused']
+			])
+		);
 	});
 
 	it("publishes the core's refusal without running anything", async () => {
@@ -236,13 +265,50 @@ describe('MqttLink', () => {
 	});
 
 	it('retries from 2 s, doubling to 60 s', async () => {
-		expect([0, 1, 2, 3, 4, 5, 6, 20].map(retryDelayS)).toEqual([2, 4, 8, 16, 32, 60, 60, 60]);
+		expect([0, 1, 2, 3, 4, 5, 6, 20].map((n) => afterDropS(null, false, n))).toEqual([2, 4, 8, 16, 32, 60, 60, 60]);
 		await connected(r);
 		r.clients[0].emit('close');
 		expect(r.link.status).toMatchObject({ kind: 'retrying', reason: 'unreachable', inS: 2 });
 		r.clock.advance(2000);
 		(await opened(r, 2)).emit('close');
 		expect(r.link.status).toMatchObject({ kind: 'retrying', reason: 'unreachable', inS: 4 });
+	});
+
+	it('stays off a session another Crema took over, unless this tab has the DE1 (#1351)', async () => {
+		const c = await connected(r);
+		c.emit('disconnect', { reasonCode: 0x8e });
+		c.emit('close');
+		expect(r.link.status).toMatchObject({ kind: 'retrying', inS: 2 });
+		r.clock.advance(2_000);
+		const second = await opened(r, 2);
+		second.emit('connect');
+		r.host.de1 = false;
+		// Any other end is retried, with the DE1 or without.
+		second.emit('disconnect', { reasonCode: 0x8b });
+		second.emit('close');
+		expect(r.link.status).toMatchObject({ kind: 'retrying' });
+		r.clock.advance(4_000);
+		const third = await opened(r, 3);
+		third.emit('connect');
+		third.emit('disconnect', { reasonCode: 0x8e });
+		expect(r.host.yielded).toBe(1);
+		expect(r.link.status).toEqual({ kind: 'off' });
+		expect(r.link.session).toBeNull();
+		third.published = [];
+		third.emit('close');
+		r.clock.advance(600_000);
+		expect(r.clients).toHaveLength(3);
+		expect(third.published).toEqual([]);
+	});
+
+	it('runs no command from a session that was taken over (#1351)', async () => {
+		const c = await connected(r);
+		c.emit('disconnect', { reasonCode: 0x8e });
+		// Before the socket has closed, and after.
+		await message(c, `crema/${ID}/power/set`, 'ON', false);
+		c.emit('close');
+		await message(c, `crema/${ID}/power/set`, 'ON', false);
+		expect(r.ran).toEqual([]);
 	});
 
 	it('starts the waits over only after a session that lasted a minute', async () => {

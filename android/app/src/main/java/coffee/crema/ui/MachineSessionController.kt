@@ -83,6 +83,8 @@ internal class MachineSessionController(
     private val effectiveState: () -> MainUiState,
     private val appendLog: (String) -> Unit,
     private val notify: (String) -> Unit,
+    /** A hub tells its remotes (a no-op elsewhere). */
+    private val tellRemotes: (String) -> Unit,
     /** Presence's half of a state report, before the new state is shown. */
     private val onMachineState: (prev: MachineState?, state: MachineState, mode: Boolean) -> Unit,
     /** The DE1 link's connection priority: HIGH for the shot window. */
@@ -122,12 +124,16 @@ internal class MachineSessionController(
     private val persistWarmupModel: () -> Unit = {},
     /** Save this cup (#662; device-local, not in backups) on each `CupChanged`. */
     private val persistCup: () -> Unit = {},
+    /** What Save writes to the armed recipe (#1390), read on the lane. */
+    private val recipeToSave: () -> coffee.crema.core.QuickSaveRecipe? = { null },
     /** Post the remote's one "ready" notification (#671 "Tell me when ready"). */
     private val postReadyNotification: () -> Unit = {},
     /** Send a webhook event (#661): the sender decides whether it goes out. */
     private val fireWebhook: (String, JsonObject) -> Unit = { _, _ -> },
     /** The library's profile (id, dose, yield) behind an uploaded title, for its webhook. */
     private val uploadedProfile: () -> Triple<String?, Float?, Float?> = { Triple(null, null, null) },
+    /** Store the core's own selection, on Main; false when a pick made since has ended its recipe. */
+    private val storeSelection: (coffee.crema.core.StoredBrewSelection) -> Boolean = { false },
 ) {
     /** Ticker driving [LiveTelemetry.modeElapsedMs] while a service mode runs. */
     private var modeTickerJob: Job? = null
@@ -400,7 +406,7 @@ internal class MachineSessionController(
         lane.on<Event.WaterLevel> { event ->
             // The threshold first: `refillSoon` reads both, and a level never
             // shows without the threshold from its own packet.
-            updateUi { it.copy(waterRefillThresholdMm = event.content.refill_threshold) }
+            updateUi { it.copy(de1Device = it.de1Device.copy(waterRefillThresholdMm = event.content.refill_threshold)) }
             updateLive { it.copy(waterLevelMm = event.content.level) }
             // Log only when the whole millimetre actually changes. The DE1
             // reports the tank level continuously (~2.4/s), and logging
@@ -439,6 +445,7 @@ internal class MachineSessionController(
         // This cup (#662): saved until it ends, and the next cup read again.
         lane.on<Event.CupChanged> {
             refreshCupOnLane()
+            scope.launch { refreshStopTargetProjection() }
             if (uiState().mirror == null) {
                 persistCup()
                 // A hub tells its remotes (the snapshot's brew fields).
@@ -458,6 +465,13 @@ internal class MachineSessionController(
                 offerPickUndo(e.content.ended)
             }
         }
+        // A recipe's prepared Shot step (recipes-unified §3.6): the core holds
+        // its profile already, so it is stored here and never sent back.
+        lane.on<Event.StoreSelection> { event ->
+            if (uiState().mirror != null) return@on
+            refreshCupOnLane()
+            scope.launch { adoptSelection(event.content.stored) }
+        }
         lane.on<Event.HotWaterTarget> { event ->
             // A remote's own core is a read-only mirror: not the hub's number.
             if (uiState().mirror == null) setHotWaterTarget(event.content.target)
@@ -471,7 +485,7 @@ internal class MachineSessionController(
         lane.on<Event.ShotSettingsRead> { event ->
             // Project into UI state: the mode chips + steam / hot-water
             // timers read the machine's own targets (web de1ShotSettings parity).
-            updateUi { it.copy(de1ShotSettings = event.content) }
+            updateUi { it.copy(de1Device = it.de1Device.copy(de1ShotSettings = event.content)) }
         }
         lane.on<Event.ScaleTimerUnresponsive> { event ->
             // Diagnostic (#654): the scale's timer didn't follow the shot.
@@ -505,6 +519,8 @@ internal class MachineSessionController(
             updateUi { it.copy(stopTargets = StopTargetsView(
                 c.weight, c.volume, c.max_time, c.armed,
                 c.weight_configured, c.weight_blocked, c.weight_blocked_note,
+                // Not in the event: a shot's end can turn the dot back on (a profile picked during it).
+                weightTargetDisabled = coreStopTargets()?.yieldDotOff() ?: false,
             )) }
             appendLog((if (c.armed) "Stop targets armed: " else "Stop targets (next shot): ") + armed)
         }
@@ -517,6 +533,12 @@ internal class MachineSessionController(
             // The machine ignores Crema's stop: the user must press it.
             appendLog("Stop not honoured: ${event.content.message}")
             notify(event.content.message)
+        }
+        lane.on<Event.WakeExpired> { event ->
+            appendLog(event.content.message)
+            notify(event.content.message)
+            // One of them may have asked (#1301).
+            tellRemotes(event.content.message)
         }
         lane.on<Event.StopTriggered> { event ->
             appendLog(
@@ -628,14 +650,14 @@ internal class MachineSessionController(
         // scaling). Keep a log line so the data stays visible in the debug
         // readout too.
         lane.on<Event.Firmware> { event ->
-            updateUi { it.copy(de1Firmware = event.content.firmware_string) }
+            updateUi { it.copy(de1Device = it.de1Device.copy(de1Firmware = event.content.firmware_string)) }
             appendLog("Firmware: ${event.content.firmware_string}")
         }
         lane.on<Event.MmrValue> { event ->
             val c = event.content
             val before = uiState().de1MachineInfo[c.register]
             updateUi { it.copy(
-                de1MachineInfo = it.de1MachineInfo + (c.register to c.value),
+                de1Device = it.de1Device.copy(de1MachineInfo = it.de1MachineInfo + (c.register to c.value)),
             ) }
             // Remotes show these registers (A12, A13, A15): push the change.
             // They arrive after the write's reply, and none is relayed, so
@@ -656,7 +678,7 @@ internal class MachineSessionController(
             updateUi { st ->
                 val was = st.de1Calibration[c.target] ?: CalibrationValues()
                 val now = if (factory) was.copy(factory = c.measured) else was.copy(current = c.measured)
-                st.copy(de1Calibration = st.de1Calibration + (c.target to now))
+                st.copy(de1Device = st.de1Device.copy(de1Calibration = st.de1Calibration + (c.target to now)))
             }
         }
         // The firmware's own refusal (target byte 255) arrives later than the
@@ -822,7 +844,7 @@ internal class MachineSessionController(
         scope.launch {
             val stolen = stolenSerials.isStolen(serial)
             updateUi {
-                if (it.de1MachineInfo[MmrRegister.SerialNumber] == serial) it.copy(serialStolen = stolen) else it
+                if (it.de1MachineInfo[MmrRegister.SerialNumber] == serial) it.copy(de1Device = it.de1Device.copy(serialStolen = stolen)) else it
             }
         }
     }
@@ -990,6 +1012,15 @@ internal class MachineSessionController(
      *  written): the core ends the cup and takes the profile in one step. */
     fun cupSaved(savedJson: String?) = cupCall("Save this cup") { bridge.cupSaved(savedJson, nowMs()) }
 
+    /** [cupSaved], keeping what was set after the Save read this cup as [wrote]. */
+    fun cupSaved(savedJson: String, wrote: CupChanges) {
+        var since: CupChanges? = null
+        cupCall("Save this cup", onOutput = { since?.let(::adjustCup) }) {
+            since = coreCup()?.let { MainUiState(resolvedCup = it).cupChanges().changedSince(wrote) }
+            bridge.cupSaved(savedJson, nowMs())
+        }
+    }
+
     /** A paired remote's relayed cup change (`AdjustCup`, #663): the core
      *  sets each value it carries as this device's Brew screen would. */
     fun adjustCup(changes: CupChanges) = cupCall("Apply a remote's cup change") {
@@ -1063,18 +1094,9 @@ internal class MachineSessionController(
         scope.launch(lane.dispatcher) { refreshCupOnLane() }
     }
 
-    /**
-     * This cup as the core holds it now, after the cup changes queued on the
-     * lane (a short wait for them, at most 250 ms): what a Save writes. The
-     * device holding the machine only; `null` on a remote.
-     */
-    fun resolvedCupNow(): ResolvedCup? {
-        if (uiState().mirror != null) return null
-        kotlinx.coroutines.runBlocking {
-            kotlinx.coroutines.withTimeoutOrNull(250) { kotlinx.coroutines.withContext(lane.dispatcher) {} }
-        }
-        return coreCup()
-    }
+    /** What a Save writes: read on the lane, after the cup changes queued on it. */
+    suspend fun cupToSave(): BrewSaveCup =
+        kotlinx.coroutines.withContext(lane.dispatcher) { BrewSaveCup(coreCup(), recipeToSave()) }
 
     private fun coreCup(): ResolvedCup? {
         val defaults = json.encodeToString(BrewDefaults.serializer(), brewDefaults())
@@ -1105,16 +1127,18 @@ internal class MachineSessionController(
      * The device holding the machine reads its own core. A remote shows the
      * hub's resolved cup from the snapshot, with its sources (#663); while an
      * edit of its own is unanswered, it resolves the hub's changes with that
-     * edit laid over them, over the profile it shows. Must run on the lane.
+     * edit laid over them, over the profile it shows. Must run on the lane, or
+     * on a remote on Main too ([refreshCupNow]).
      */
     private fun refreshCupOnLane() {
+        val read = cupReads.incrementAndGet()
         val s = effectiveState()
         val mirror = uiState().mirror
         // An accepted cup edit whose snapshot hasn't come yet: the cup shown stays (#806).
         if (mirror != null && mirror.cupHeld && coffee.crema.settings.Setting.BREW_PARAMS !in mirror.pending) return
         if (mirror != null && coffee.crema.settings.Setting.BREW_PARAMS !in mirror.pending) {
             mirror.snapshot?.cup?.resolved?.let { hub ->
-                updateUi { it.copy(resolvedCup = hub) }
+                showCup(read, hub)
                 return
             }
         }
@@ -1133,8 +1157,30 @@ internal class MachineSessionController(
             return
         }
         val cup = runCatching { json.decodeFromString(ResolvedCup.serializer(), raw) }.getOrNull() ?: return
-        updateUi { it.copy(resolvedCup = cup) }
+        val save = if (mirror == null) recipeToSave()?.let { coffee.crema.core.RecipeSaveTarget(it.name, it.changed) } else null
+        beforeCupShows?.invoke()
+        showCup(read, cup, save)
     }
+
+    /**
+     * A remote reads its cup on the lane and, at a tap, on Main. One begun
+     * before the tap can end after the tap's own: it would put the value from
+     * before the tap back on screen, and the next tap would step from there.
+     */
+    private val cupReads = java.util.concurrent.atomic.AtomicLong()
+    private var cupShown = 0L
+
+    /** Show [cup], unless a later [read] than its own is shown, and in one step with it the recipe
+     *  [save] writes to (none on a remote): Save's button never names the wrong owner for the cup. */
+    @Synchronized private fun showCup(read: Long, cup: ResolvedCup, save: coffee.crema.core.RecipeSaveTarget? = null) {
+        if (read < cupShown) return
+        cupShown = read
+        updateUi { it.copy(resolvedCup = cup, recipeRun = it.recipeRun.copy(save = save)) }
+    }
+
+    /** Test seam: the cup is worked out and not shown yet, on the reading thread. */
+    @androidx.annotation.VisibleForTesting
+    @Volatile internal var beforeCupShows: (() -> Unit)? = null
 
     fun refreshStopTargetProjection() {
         // The target yield is also the hot-water ratio's basis.
@@ -1142,10 +1188,27 @@ internal class MachineSessionController(
         readStopTargets()
     }
 
+    /** Quick Controls' yield dot (web's too): the weight target [on], or off until
+     *  another profile is picked. Never the Stop on weight setting. The device
+     *  holding the machine only. */
+    fun setYieldTarget(on: Boolean) {
+        if (uiState().mirror != null) return
+        scope.launch(lane.dispatcher) {
+            runCatching { bridge.setWeightTargetDisabled(!on) }
+                .onFailure { appendLog("Set the yield target failed: ${it.message}") }
+            scope.launch { refreshStopTargetProjection() }
+        }
+    }
+
+    private fun coreStopTargets(): kotlinx.serialization.json.JsonObject? =
+        runCatching { json.parseToJsonElement(bridge.stopTargetsProjection()).jsonObject }.getOrNull()
+
+    private fun kotlinx.serialization.json.JsonObject.yieldDotOff(): Boolean =
+        this["weightTargetDisabled"]?.jsonPrimitive?.booleanOrNull ?: false
+
     private fun readStopTargets() {
-        val json = runCatching { bridge.stopTargetsProjection() }.getOrNull() ?: return
+        val o = coreStopTargets() ?: return
         runCatching {
-            val o = this.json.parseToJsonElement(json).jsonObject
             fun f(k: String) = o[k]?.jsonPrimitive?.floatOrNull
             updateUi { it.copy(stopTargets = StopTargetsView(
                 weightG = f("weight"),
@@ -1155,6 +1218,7 @@ internal class MachineSessionController(
                 weightConfiguredG = f("weightConfigured"),
                 weightBlocked = o["weightBlocked"]?.jsonPrimitive?.contentOrNull,
                 weightBlockedNote = o["weightBlockedNote"]?.jsonPrimitive?.contentOrNull,
+                weightTargetDisabled = o.yieldDotOff(),
             )) }
         }.onFailure { appendLog("Stop-target projection parse failed: ${it.message}") }
     }
@@ -1291,6 +1355,18 @@ internal class MachineSessionController(
         }
     }
 
+    /**
+     * The core made [stored]'s profile the desired one, its cup read already:
+     * the store tells the remotes, whose snapshot has both. On Main, as a
+     * person's pick is, so the two never mix.
+     */
+    private fun adoptSelection(stored: coffee.crema.core.StoredBrewSelection) {
+        if (!storeSelection(stored)) return
+        // A later pick's Undo goes back to this one.
+        lane.post { desiredProfileId = stored.activeProfileId }
+        refreshStopTargetProjection()
+    }
+
     /** A DE1 disconnect closed the session: stop the in-flight connect-time
      *  register sweep, drop the pending gated-start, and clear the live
      *  telemetry + machine identity so the Brew/Settings surfaces show "—"
@@ -1312,10 +1388,12 @@ internal class MachineSessionController(
             // machine rows clear to "—" for the next connection rather than
             // freezing on the last machine's values. The firmware label and
             // line frequency clear too (line freq is re-read on next connect).
-            de1Firmware = null,
-            de1MachineInfo = emptyMap(),
-            serialStolen = false,
-            lineFreqHz = null,
+            de1Device = it.de1Device.copy(
+                de1Firmware = null,
+                de1MachineInfo = emptyMap(),
+                serialStolen = false,
+                lineFreqHz = null,
+            ),
             // The pin stays (#651): it is the user's, and the core keeps it.
             profileUploading = false,
             profileUploadProgress = null,
@@ -1357,6 +1435,17 @@ internal class MachineSessionController(
         // Before the write: its output may already end the wait. A remote's core watches none.
         updateUi { it.copy(flowStarting = flow != null && it.mirror == null && it.machineStateName != flow) }
         writeMachineState(state)
+    }
+
+    /** A user's Wake, here or from a peer: the core's one-way wake (#1301).
+     *  False when the DE1 is already awake. */
+    fun applyWake(): Boolean {
+        val answer = runCatching { bridge.requestWake() }.getOrElse {
+            appendLog("requestWake failed: ${it.message}")
+            return true
+        }
+        lane.deliver(answer.output)
+        return answer.outcome != coffee.crema.core.HeadlessOutcome.ALREADY_THERE
     }
 
     /** The asked-for flow never began. One that did, or a new link, ends the wait with its state report. */
@@ -1514,7 +1603,7 @@ internal class MachineSessionController(
                 appendLog("Firmware build: $report")
             }.onFailure { appendLog("Firmware build report failed: ${it.message}") }
             val freq = runCatching { bridge.lineFrequencyHz() }.getOrNull()
-            updateUi { it.copy(lineFreqHz = freq) }
+            updateUi { it.copy(de1Device = it.de1Device.copy(lineFreqHz = freq)) }
             markSetupDone()
         }
     }

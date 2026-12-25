@@ -1,6 +1,5 @@
 package coffee.crema.history
 
-import coffee.crema.beans.LibraryStore
 import coffee.crema.core.HistoryRowIn
 import coffee.crema.core.shotSummary
 import coffee.crema.persist.SafeFile
@@ -11,7 +10,8 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.float
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.floatOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -21,7 +21,7 @@ import java.nio.ByteBuffer
 import java.nio.file.Files
 import java.nio.file.NoSuchFileException
 
-/** Unlike a normal store load, a receipt must never be recreated from backup or quarantine. */
+/** [file] itself, never its backup or a copy kept aside: what it holds was charged as it says. */
 internal fun readRecipePrimary(file: File): String? = try {
     Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(Files.readAllBytes(file.toPath()))).toString()
 } catch (_: NoSuchFileException) {
@@ -89,24 +89,28 @@ internal object LegacyRecipeJournal {
 }
 
 /**
- * Writes numbered recipe entries (X66) under one exclusive cut: the history
- * authority and the library's primary file. The consumer writes its inbox
- * head only, settles its library effects, then removes it before the next
- * (PR 1's consumer contract). This class never emits machine commands.
+ * Writes numbered recipe entries (X66) under one exclusive cut of the history
+ * authority. The consumer writes its inbox
+ * head only, then removes it before the next (PR 1's consumer contract).
+ * What an entry takes from a bag is in the write's own transaction (X70);
+ * the library gets a copy ([onBags]). This class never emits machine commands.
  */
 internal class RecipeEntryCut(
     private val db: HistoryDbBridge,
-    private val library: LibraryStore.RecipeCut,
     private val refusedFile: File,
     private val onReceipt: (Receipt) -> Unit = {},
     private val onOrdinaryRow: (String) -> Unit = {},
     private val onRefused: (String) -> Unit = {},
+    /** The store set a change aside for good: `{commit, plain}`, for the core's `recipe_refused_line`. */
+    private val onSetAside: (JsonObject) -> Unit = {},
+    /** What a write did to the bags' weights. */
+    private val onBags: (BagMoves) -> Unit = {},
 ) {
     /**
-     * A head written and settled. [capture]: its commit, as written; or
-     * [unowned]: a shot with no recipe, its row and debit (an unowned shot,
+     * A head written. [capture]: its commit, as written; or
+     * [unowned]: a shot with no recipe, its row (an unowned shot,
      * or a set-aside's plain shot), with its `present` facts. [abortProof]:
-     * a spent ground's library marker, for Undo. [refused]: the store set
+     * a spent ground's proof, for Undo. [refused]: the store set
      * it aside (#1187) or it belonged to a history that is gone.
      */
     data class Receipt(
@@ -137,13 +141,12 @@ internal class RecipeEntryCut(
         "Recipe capture blocked: ${result["reason"]?.jsonPrimitive?.content ?: "unknown result"}",
     )
 
-    fun flushBeforeCapture(snapshot: LibraryStore.Snapshot, admitted: (LibraryStore.Snapshot) -> Unit) =
-        library.flushBeforeCapture(snapshot, admitted)
-    fun librarySnapshot(): LibraryStore.Snapshot = library.snapshot()
+    /** The bags as history.db has them. */
+    fun bags(): List<coffee.crema.core.HistoryBag> = db.now { it.bags() }?.bags.orEmpty()
 
     /**
-     * The library's facts for building an entry's commit: its bags and
-     * marker, and the completion's frozen fallback dose. An entry an older
+     * The facts for building an entry's commit: the bags as history.db has
+     * them, and the completion's frozen fallback dose. An entry an older
      * version queued has no number: it is numbered now, from the store's
      * own authority and checkpoint, as that version did ([numbered] false).
      */
@@ -153,8 +156,13 @@ internal class RecipeEntryCut(
             put("authority", decode(db.now { it.recipeCaptureAuthority() }))
             put("expected", if (checkpoint == JsonNull) JsonNull else checkpoint.jsonObject.getValue("stamp"))
         }
-        put("marker", library.marker ?: JsonNull)
-        put("bags", library.bags())
+        put("marker", JsonNull)
+        put("bags", JsonArray(bags().map { bag ->
+            buildJsonObject {
+                put("beanId", bag.beanId)
+                put("weight", buildJsonObject { put("remaining", bag.remaining); put("bagSize", bag.bagSize) })
+            }
+        }))
         put("fallbackDoseG", fallbackDoseG?.let(::JsonPrimitive) ?: JsonNull)
     }
 
@@ -163,59 +171,41 @@ internal class RecipeEntryCut(
         decode(db.now { it.recipeCaptureAuthority() }) to decode(db.now { it.recipeCaptureCheckpoint() })
 
     /**
-     * Write [commit] and settle it: its rows, then its bag effects with the
-     * library's marker, then its spent ground's acknowledgement. Each step
-     * is idempotent, so a head delivered again after a kill ends the same.
-     * [record] stores a set-aside's plain shots with the head before their
-     * debits land, and again after each one ([landPlain]), so a kill never
-     * applies one twice.
+     * Write [commit], with what it takes from a bag and a spent ground's
+     * proof, in one transaction. Idempotent: a head delivered again after a
+     * kill is found written. [record] stores a set-aside's plain shots with
+     * the head, so one that comes again presents the same. Null: its plan for
+     * a bag was worked out from another weight, and nothing was written.
      */
-    fun write(commit: JsonObject, atMs: Long, record: (JsonObject) -> Unit): Receipt {
+    fun write(commit: JsonObject, record: (JsonObject) -> Unit): Receipt? {
         val sent = if (refuseForTest(commit)) JsonObject(commit + ("closed_run_json" to JsonPrimitive("{}"))) else commit
-        val result = state(db.now { it.recipeEntryWrite(sent.toString()) })
-        when (result.kind()) {
-            "written", "alreadyWritten" -> Unit
+        val answer = state(db.now { it.recipeEntryTake(sent.toString()) })
+        if (answer.kind() == "planAgain") return null
+        onBags(BagMoves.of(answer.getValue("bags").jsonObject))
+        val result = answer.getValue("write").jsonObject
+        // Its answer was lost once: the weights are as that write left them.
+        if (result.kind() == "alreadyWritten") onBags(BagMoves(bags().map { it.toSet() }, emptyList()))
+        return when (result.kind()) {
+            "written", "alreadyWritten" ->
+                Receipt(capture = commit, abortProof = answer["ground"] as? JsonObject).also(onReceipt)
             "setAside" -> {
-                val reason = result.getValue("reason").jsonPrimitive.content
-                val plain = plainDelivery(commit, result.getValue("plain").jsonObject, reason)
+                val plain = plainDelivery(commit, result.getValue("plain").jsonObject, result.getValue("reason").jsonPrimitive.content)
                 record(plain)
-                return landPlain(plain, atMs, record)
+                landPlain(plain)
             }
             "discarded" -> {
                 // A history that is gone: nothing of it is kept (X66 item 8).
                 onRefused("Recipe change from a history that is gone was discarded")
-                return Receipt(capture = commit, refused = "discarded")
+                Receipt(capture = commit, refused = "discarded")
             }
             else -> blocked(result)
         }
-        val effects = buildJsonObject {
-            put("commit", sent)
-            put("marker", library.marker ?: JsonNull)
-            put("bags", library.bags())
-        }
-        val plan = state(db.now { it.recipeEntryEffects(effects.toString()) })
-        when (plan.kind()) {
-            "apply" -> library.apply(plan, atMs)
-            "alreadyApplied", "noChange" -> Unit
-            else -> blocked(plan)
-        }
-        // A spent ground's proof, there unless the store says nothing landed.
-        val proof = if (commit["aborted_ground"].let { it != null && it != JsonNull } && plan.kind() != "noChange") {
-            val marker = checkNotNull(library.marker) { "Missing durable physical abort marker" }
-            val ack = buildJsonObject {
-                put("commit", sent)
-                put("marker", marker)
-            }
-            db.now { it.recipeEntryAckGround(ack.toString()) }
-            marker
-        } else null
-        return Receipt(capture = commit, abortProof = proof).also(onReceipt)
     }
 
     /**
-     * A set-aside entry's plain shots, as an unowned delivery chain: the
-     * store already wrote their rows; each part's debit follows the one
-     * before it. Recorded for a report, with what was left out logged.
+     * A set-aside entry's plain shots: the store already wrote their rows,
+     * and took what they used. Recorded for a report, with what was left out
+     * logged.
      */
     private fun plainDelivery(commit: JsonObject, plain: JsonObject, reason: String): JsonObject {
         val parts = plain.getValue("parts").jsonArray
@@ -224,9 +214,9 @@ internal class RecipeEntryCut(
         recordRefused(commit, reason, stateOnly = parts.isEmpty() && leftOut.isEmpty() && aborted == null)
         onRefused("Recipe capture refused: $reason")
         leftOut.forEach(onRefused)
+        onSetAside(buildJsonObject { put("commit", commit); put("plain", plain) })
         val first = parts.firstOrNull()?.jsonObject
         val row = first?.let(::unownedRow)
-        val debit = first?.get("debit") as? JsonObject
         // A hand brew's own screen has shown it; a shot presents as any plain one.
         val shot = row?.takeIf { state(it)["brewMethod"].let { m -> m == null || m == JsonNull } } ?: aborted
         return buildJsonObject {
@@ -237,112 +227,80 @@ internal class RecipeEntryCut(
                     put("shotJson", it)
                     put("disposition", if (row == null) "DiscardAborted" else "Record")
                     put("doseG", (commit["component_debit"] as? JsonObject ?: (commit["aborted_ground"] as? JsonObject)?.get("plan") as? JsonObject)?.get("doseG") ?: JsonNull)
-                    put("emptied", debit != null && debit.getValue("before").jsonPrimitive.float > 0f && debit.getValue("remaining").jsonPrimitive.float <= 0f)
                 }
             } ?: JsonNull)
         }
     }
 
-    /**
-     * The rest of a set-aside's plain debits, [plain] as [plainDelivery]
-     * built it with the parts not yet applied; [next] records each step, so
-     * a kill resumes after the last one that landed.
-     */
-    fun landPlain(plain: JsonObject, atMs: Long, next: (JsonObject) -> Unit = {}): Receipt {
-        var left = plain.getValue("parts").jsonArray.toList()
-        while (left.isNotEmpty()) {
+    /** A set-aside's plain shots, [plain] as [plainDelivery] built it. An older version's may lack parts it had finished with. */
+    fun landPlain(plain: JsonObject): Receipt {
+        for (part in plain.getValue("parts").jsonArray) {
             // The store wrote its row with the verdict.
-            unownedRow(left.first().jsonObject)?.let { onOrdinaryRow(state(it).getValue("id").jsonPrimitive.content) }
-            val debit = left.first().jsonObject["debit"] as? JsonObject
-            if (debit != null) {
-                if (runCatching { library.checkUnownedDebit(debit) }.isSuccess || debitLanded(debit)) library.applyUnownedDebit(debit, atMs)
-                else onRefused("Recipe shot saved without its bag update: the bag's weight had changed")
-            }
-            left = left.drop(1)
-            next(JsonObject(plain + ("parts" to JsonArray(left))))
+            unownedRow(part.jsonObject)?.let { onOrdinaryRow(state(it).getValue("id").jsonPrimitive.content) }
         }
-        val first = plain["present"]
         return Receipt(
             unowned = buildJsonObject {
                 put("rowJson", JsonNull)
-                put("present", first ?: JsonNull)
+                put("present", plain["present"] ?: JsonNull)
             },
             refused = plain.getValue("reason").jsonPrimitive.content,
         ).also(onReceipt)
     }
 
-    /** Whether [debit]'s bag already stands where it leaves it (landed before a kill). */
-    private fun debitLanded(debit: JsonObject): Boolean {
-        val id = debit.getValue("beanId").jsonPrimitive.content
-        val bean = library.snapshot().library.beans.singleOrNull { it.id == id && it.deletedAt == null } ?: return false
-        return bean.remaining != null && bean.remaining == debit.getValue("remaining").jsonPrimitive.float
-    }
-
     /** An unowned shot's frozen delivery, checked before it is recorded. */
     fun checkUnowned(unowned: JsonObject) {
         unownedRow(unowned)?.let(::checkOrdinaryRow)
-        (unowned["debit"] as? JsonObject)?.let(library::checkUnownedDebit)
     }
 
     /**
-     * An unowned shot: its debit, then its row. Each is idempotent. An older
-     * version's item from a refused capture carries its other shots
-     * (`then`): each follows in its turn, its debit only while its bag
-     * stands where the debit found it, and [record] keeps the one in hand,
-     * so a kill resumes there, as that version did.
+     * An unowned shot: its row, which takes from its bag as it lands, or,
+     * while an aborted pull waits for its Undo, what it `take`s with no row.
+     * Each is taken once, however often it is sent. An older version's item
+     * has no `take`: its row takes now unless the bags' reconcile found it
+     * paid; with it come a refused capture's other shots (`then`).
      */
-    fun landUnowned(first: JsonObject, atMs: Long, record: (JsonObject) -> Unit = {}): Receipt {
-        var unowned = first
-        while (true) {
-            (unowned["debit"] as? JsonObject)?.let { library.applyUnownedDebit(it, atMs) }
-            unownedRow(unowned)?.let(::landOrdinaryRow)
-            val rest = (unowned["then"] as? JsonArray).orEmpty()
-            if (rest.isEmpty()) break
-            unowned = buildJsonObject {
-                val part = ownDebit(rest.first().jsonObject)
-                put("rowJson", part["rowJson"] ?: JsonNull)
-                put("debit", part["debit"] ?: JsonNull)
-                put("present", unowned["present"] ?: JsonNull)
-                if (rest.size > 1) put("then", JsonArray(rest.drop(1)))
+    fun landUnowned(unowned: JsonObject): Receipt {
+        for (part in listOf(unowned) + (unowned["then"] as? JsonArray).orEmpty().map { it.jsonObject }) {
+            val raw = unownedRow(part)
+            val take = part["take"] as? JsonObject
+            if (raw != null) {
+                landOrdinaryRow(if ("take" in part) raw else takingRow(state(raw), null).toString())
+            } else if (take != null) {
+                val moves = db.now {
+                    it.addDebit(
+                        take.getValue("shotId").jsonPrimitive.content, take["beanId"]?.jsonPrimitive?.contentOrNull,
+                        take["doseG"]?.jsonPrimitive?.floatOrNull,
+                    )
+                }
+                onBags(BagMoves.of(moves.bags))
             }
-            record(unowned)
         }
         return Receipt(unowned = unowned).also(onReceipt)
     }
 
-    /** A refused capture's shot with its debit, while its bag still stands
-     * where the debit found it; else the shot, with nothing taken. */
-    private fun ownDebit(part: JsonObject): JsonObject {
-        val debit = part["debit"] as? JsonObject ?: return part
-        if (runCatching { library.checkUnownedDebit(debit) }.isSuccess) return part
-        onRefused("Recipe shot saved without its bag update: the bag's weight had changed")
-        return buildJsonObject {
-            put("rowJson", unownedRow(part)?.let { JsonPrimitive(JsonObject(state(it) + ("bagDebit" to JsonPrimitive(0))).toString()) } ?: JsonNull)
-            put("debit", JsonNull)
-        }
-    }
-
-    /** A stale keep is a raw ordinary row, never a new ground effect. The
-     * caller retains these exact bytes until success, including lost replies. */
-    fun keepOrdinaryRaw(raw: String): String = landOrdinaryRow(raw)
+    /** A stale keep is a raw ordinary row, never a new ground effect: the
+     * store knows its coffee is paid. The caller retains these exact bytes
+     * until success, including lost replies. */
+    fun keepOrdinaryRaw(raw: String): String = landOrdinaryRow(takingRow(state(raw), null).toString())
 
     private fun checkOrdinaryRow(raw: String): String {
         val row = state(raw)
         check(isNativeRow(row) && row["run"].let { it == null || it == JsonNull }) { "Ordinary row has recipe ownership" }
-        shotSummary(raw) // validate the native row, not the Android projection
+        shotSummary(JsonObject(row - DebitNow.FIELD).toString()) // validate the native row, not the Android projection
         return row.getValue("id").jsonPrimitive.content
     }
 
-    /** The exact raw ordinary row, idempotently: already there is success. */
+    /** The raw ordinary row, idempotently: already there is success. Its `bagDebit` is the store's to say. */
     private fun landOrdinaryRow(raw: String): String {
         val id = checkOrdinaryRow(raw)
-        fun actual() = db.now { it.get(listOf(id)) }.firstOrNull()?.rowJson
+        fun bare(row: String) = JsonObject(state(row) - DebitNow.FIELD - "bagDebit")
+        fun actual() = db.now { it.get(listOf(id)) }.firstOrNull()?.rowJson?.let(::bare)
         val before = actual()
         if (before == null) {
             check(db.now { it.syncProjection() }.rows.none { it.id == id }) { "Ordinary row collides with a hidden row" }
-            db.now { it.upsert(listOf(HistoryRowIn(raw, null, false))) }
-        } else check(before == raw) { "Ordinary row collides with another row" }
-        check(actual() == raw) { "Ordinary row did not land exactly" }
+            onBags(BagMoves.of(db.now { it.upsert(listOf(HistoryRowIn(raw, null, false))) }.bags))
+        } else check(before == bare(raw)) { "Ordinary row collides with another row" }
+        check(actual() == bare(raw)) { "Ordinary row did not land exactly" }
         onOrdinaryRow(id)
         return id
     }

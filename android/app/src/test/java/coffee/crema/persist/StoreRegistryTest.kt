@@ -19,6 +19,7 @@ import coffee.crema.ui.roasterViewOf
 import coffee.crema.ui.rowViewOf
 import coffee.crema.visualizer.DEFAULT_VISUALIZER_SYNC_PREFS
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -126,9 +127,11 @@ class StoreRegistryTest {
             visualizer: coffee.crema.core.VisualizerSyncPrefs = DEFAULT_VISUALIZER_SYNC_PREFS,
             flow: String? = null,
             deleted: List<coffee.crema.core.DeletedShot> = emptyList(),
+            mqtt: JsonObject? = null,
+            headlines: JsonObject? = null,
         ) = BackupGate(
             customs, state, pinned, emptySet(), if (recipes) listOf(JsonPrimitive("{}")) else emptyList(), shots, runs, prefs, coreJson,
-            visualizer, flow, deleted,
+            visualizer, flow, deleted, mqtt, headlines,
         )
         val fresh = defaultMaintenanceState(1_700_000_000_000L)
 
@@ -154,6 +157,8 @@ class StoreRegistryTest {
             BackupSection.DELETED_SHOTS to gate(deleted = listOf(coffee.crema.core.DeletedShot(completedAt = 1L, beanName = "placeholder bag", deletedAt = 2L))),
         )
         assertFalse(gate().holdsAnything(), "a new install has nothing to back up")
+        assertTrue(gate(mqtt = JsonObject(emptyMap())).holds(BackupSection.SETTINGS), "MQTT set up counts with the settings (#1296)")
+        assertTrue(gate(headlines = JsonObject(emptyMap())).holds(BackupSection.SETTINGS), "so do the saver's headlines (#830)")
         assertFalse(gate(MainUiState(maintenance = fresh)).holdsAnything(), "nor with its maintenance log stamped now")
         assertFalse(gate(flow = """{"machines":{"1790":{"rows":[],"nextSeq":1,"checks":{}}}}""").holdsAnything(), "nor with a ledger that has no rows")
         for (section in Store.backupSections) {

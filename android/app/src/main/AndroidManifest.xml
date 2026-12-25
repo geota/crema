@@ -169,6 +169,24 @@
             android:name=".NotificationActionReceiver"
             android:exported="false" />
 
+        <!-- The widget's Wake and Sleep: only its own pending intents. -->
+        <receiver
+            android:name=".widget.WidgetPowerReceiver"
+            android:exported="false" />
+
+        <!-- The home-screen widget (#824). Only the system and Crema's own
+             redraw alarm reach it. -->
+        <receiver
+            android:name=".widget.CremaWidgetReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info" />
+        </receiver>
+
         <!-- Companion-device presence callbacks (see the permissions above).
              Bound only by the system (BIND_COMPANION_DEVICE_SERVICE). -->
         <service

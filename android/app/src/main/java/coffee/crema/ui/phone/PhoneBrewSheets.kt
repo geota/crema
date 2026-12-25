@@ -61,11 +61,17 @@ import coffee.crema.ui.scaleRoleView
 import coffee.crema.ui.isAppStartedFlow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.StateFlow
-import coffee.crema.ui.PiFlushMode
+import coffee.crema.ui.BrewMode
+import coffee.crema.ui.FlushMode
+import coffee.crema.ui.yieldTargetOn
 import coffee.crema.ui.QcBounds
 import coffee.crema.ui.QcSteam
 import coffee.crema.ui.SteamMode
 import coffee.crema.ui.steamTimeShownS
+import coffee.crema.ui.CupSteamRow
+import coffee.crema.ui.CupSteamSide
+import coffee.crema.ui.rememberCupSteamSide
+import coffee.crema.ui.cupSteam
 import coffee.crema.ui.WaterMode
 import coffee.crema.ui.HotWaterHeader
 import coffee.crema.ui.hotWaterDose
@@ -78,6 +84,7 @@ import coffee.crema.ui.brewGrindView
 import coffee.crema.ui.stepperBlank
 import coffee.crema.ui.unsavedGrindExplanation
 import coffee.crema.ui.effectiveBrew
+import coffee.crema.ui.profileNeedsName
 import coffee.crema.ui.quickSavePlan
 import coffee.crema.ui.components.*
 import coffee.crema.ui.phone.components.CremaEdge
@@ -90,9 +97,8 @@ import coffee.crema.ui.theme.JetBrainsMono
  * ViewModel seams:
  *  • dose / yield / brew-temp / pre-inf → this cup's values (#662): shown from
  *    the core's resolved cup, each edit sent alone (vm.setCupValue); Reset
- *    ends the cup (vm.resetCup); Save writes it to the profile. Flush time →
- *    local stepper state.
- *  • grind / steam / water → the VM's persisted QC state.
+ *    ends the cup (vm.resetCup); Save writes it to the profile.
+ *  • grind / steam / water / flush → the VM's persisted QC state.
  *  • Chart tab → vm.toggleChartChannel; Shot tab → the five behaviour setters.
  */
 
@@ -112,7 +118,7 @@ fun PhoneQuickSheet(
     val brewTemp = ui.resolvedCup?.brewTemp?.value?.toDouble() ?: brewDial?.anchor ?: profileBrewTemp
 
     var tab by remember { mutableStateOf("dial") }
-    // Split-stepper modes + local (no-VM-seam) values — tablet QC parity.
+    // Split-stepper modes — tablet QC parity.
     var doseGrindMode by remember { mutableStateOf(DoseGrindMode.Dose) }
     // Grind: Brew's grind (issue 15), shared with the tablet, from the core
     // (#488 round 2): blank when not set, the first + or − from blank goes to
@@ -126,15 +132,16 @@ fun PhoneQuickSheet(
     // g | 1:x (#662): this cup's mode, the core's, not a local view.
     val ratioTarget = (ui.resolvedCup?.yieldTarget as? coffee.crema.core.YieldTarget.Ratio)?.value?.toDouble()
     val yieldRatioMode = if (ratioTarget != null) YieldRatioMode.Ratio else YieldRatioMode.Yield
-    var piFlushMode by remember { mutableStateOf(PiFlushMode.Preinf) }
+    var brewMode by remember { mutableStateOf(BrewMode.Temp) }
+    var flushMode by remember { mutableStateOf(FlushMode.Time) }
     val preinf = ui.effectivePreinf()
     val preinfMax = brewDial?.preinfMax ?: QcBounds.PREINF_MAX_S
     // A profile with no pre-infusion step has nothing to adjust.
-    val preinfOff = piFlushMode == PiFlushMode.Preinf && brewDial?.preinfAdjustable == false
-    var flushTime by remember { mutableStateOf(4.0) }
+    val preinfOff = brewMode == BrewMode.Preinf && brewDial?.preinfAdjustable == false
     // Steam / hot-water modes are local UI; the values they edit are the VM's
     // persisted QC state (vm.setQcSteam* / vm.setQcHotWater*), shared with the
     // tablet — no local stub.
+    val yieldTarget = ui.yieldTargetOn()
     var steamMode by remember { mutableStateOf(SteamMode.Time) }
     var waterMode by remember { mutableStateOf(WaterMode.Amount) }
     val brewGate = ui.gate(Setting.BREW_PARAMS)
@@ -263,6 +270,11 @@ fun PhoneQuickSheet(
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         CremaSplitLabel(
                                             prefix = "Yield",
+                                            // This profile's weight target, off and on; Stop on weight is on the Shot tab.
+                                            dot = yieldTarget != null,
+                                            dotOn = yieldTarget == true,
+                                            onDot = { vm.setYieldTarget(yieldTarget != true) },
+                                            dotLabel = yieldTargetLabel(yieldTarget == true),
                                             options = listOf(SplitOption("yield", "g"), SplitOption("ratio", "1:x")),
                                             value = yieldRatioMode.value,
                                             onChange = {
@@ -292,23 +304,38 @@ fun PhoneQuickSheet(
                                     if (yieldRatioMode == YieldRatioMode.Yield) vm.setCupValue(coffee.crema.core.CupField.Yield, it)
                                     else vm.setCupValue(coffee.crema.core.CupField.Ratio, it)
                                 },
+                                enabled = yieldTarget != false,
                                 gate = brewGate,
                             )
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            // Brew temp | Pre-inf, and Flush time | temp beside it: web's phone cells.
+                            val onTemp = brewMode == BrewMode.Temp
+                            val tempMin = brewDial?.min ?: QcBounds.BREW_TEMP_MIN_C
+                            val tempMax = brewDial?.max ?: QcBounds.BREW_TEMP_MAX_C
                             QcCell(
                                 modifier = Modifier.weight(1f),
-                                header = { Eyebrow("Brew temp") },
-                                value = brewTemp, unit = "°C", step = 0.5,
-                                min = brewDial?.min ?: QcBounds.BREW_TEMP_MIN_C,
-                                max = brewDial?.max ?: QcBounds.BREW_TEMP_MAX_C,
-                                presets = listOf(90.0, 93.0, 95.0, 97.0)
-                                    .filter { it in (brewDial?.min ?: QcBounds.BREW_TEMP_MIN_C)..(brewDial?.max ?: QcBounds.BREW_TEMP_MAX_C) },
-                                fmt = { fmt("%.1f", it) },
-                                onChange = { vm.setCupValue(coffee.crema.core.CupField.BrewTemp, it) },
+                                header = {
+                                    CremaSplitLabel(
+                                        prefix = "",
+                                        options = listOf(SplitOption("temp", "Brew temp"), SplitOption("preinf", "Pre-inf")),
+                                        value = brewMode.value, onChange = { brewMode = BrewMode.of(it) },
+                                    )
+                                },
+                                value = if (onTemp) brewTemp else preinf,
+                                unit = if (onTemp) "°C" else "s",
+                                step = if (onTemp) 0.5 else 1.0,
+                                // The core's pre-infusion range holds the profile's own value.
+                                min = if (onTemp) tempMin else QcBounds.PREINF_MIN_S,
+                                max = if (onTemp) tempMax else preinfMax,
+                                presets = if (onTemp) listOf(90.0, 93.0, 95.0, 97.0).filter { it in tempMin..tempMax } else listOf(0.0, 4.0, 8.0, 12.0).filter { it <= preinfMax },
+                                fmt = { fmt(if (onTemp) "%.1f" else "%.0f", it) },
+                                onChange = { vm.setCupValue(if (onTemp) coffee.crema.core.CupField.BrewTemp else coffee.crema.core.CupField.Preinf, it) },
+                                enabled = !preinfOff,
                                 gate = brewGate,
                                 footer = {
-                                    val offset = if (ui.fromCup(coffee.crema.core.CupField.BrewTemp)) brewDial?.offsetLabel(brewTemp) else null
+                                    if (preinfOff) PreinfusionNotAdjustableNote()
+                                    val offset = if (onTemp && ui.fromCup(coffee.crema.core.CupField.BrewTemp)) brewDial?.offsetLabel(brewTemp) else null
                                     if (offset != null && brewDial != null) {
                                         BrewTempOffsetRow(offset, enabled = brewGate.editable) {
                                             vm.setCupValue(coffee.crema.core.CupField.BrewTemp, null)
@@ -316,27 +343,26 @@ fun PhoneQuickSheet(
                                     }
                                 },
                             )
-                            // Pre-inf | Flush (local — drives the next shot's fixed params).
+                            // The tablet's saved values, sent to the DE1 as they change.
+                            val onTime = flushMode == FlushMode.Time
                             QcCell(
                                 modifier = Modifier.weight(1f),
                                 header = {
                                     CremaSplitLabel(
-                                        prefix = "",
-                                        options = listOf(SplitOption("preinf", "Pre-inf"), SplitOption("flush", "Flush")),
-                                        value = piFlushMode.value, onChange = { piFlushMode = PiFlushMode.of(it) },
+                                        prefix = "Flush",
+                                        options = listOf(SplitOption("time", "Time"), SplitOption("temp", "Temp")),
+                                        value = flushMode.value, onChange = { flushMode = FlushMode.of(it) },
                                     )
                                 },
-                                value = if (piFlushMode == PiFlushMode.Preinf) preinf else flushTime,
-                                unit = "s", step = 1.0,
-                                // The core's pre-infusion range holds the profile's own value.
-                                min = if (piFlushMode == PiFlushMode.Preinf) QcBounds.PREINF_MIN_S else QcBounds.FLUSH_TIME_MIN_S, max = if (piFlushMode == PiFlushMode.Preinf) preinfMax else QcBounds.FLUSH_TIME_MAX_S,
-                                presets = if (piFlushMode == PiFlushMode.Preinf) listOf(0.0, 4.0, 8.0, 12.0).filter { it <= preinfMax } else listOf(2.0, 4.0, 6.0, 8.0),
-                                fmt = { fmt("%.0f", it) },
-                                onChange = {
-                                    if (piFlushMode == PiFlushMode.Preinf) vm.setCupValue(coffee.crema.core.CupField.Preinf, it) else flushTime = it
-                                },
-                                enabled = !preinfOff,
-                                footer = { if (preinfOff) PreinfusionNotAdjustableNote() },
+                                value = (if (onTime) ui.qcFlushTimeS else ui.qcFlushTempC).toDouble(),
+                                unit = if (onTime) "s" else "°C",
+                                step = if (onTime) 1.0 else 0.5,
+                                min = if (onTime) QcBounds.FLUSH_TIME_MIN_S else QcBounds.FLUSH_TEMP_MIN_C,
+                                max = if (onTime) QcBounds.FLUSH_TIME_MAX_S else QcBounds.FLUSH_TEMP_MAX_C,
+                                presets = if (onTime) listOf(2.0, 4.0, 6.0, 8.0) else listOf(88.0, 92.0, 95.0, 97.0),
+                                fmt = { if (it % 1.0 == 0.0) fmt("%.0f", it) else fmt("%.1f", it) },
+                                onChange = { if (onTime) vm.setQcFlushTime(it.toFloat()) else vm.setQcFlushTemp(it.toFloat()) },
+                                gate = ui.gate(if (onTime) Setting.QC_FLUSH_TIME else Setting.QC_FLUSH_TEMP),
                             )
                         }
                         // Steam — Time | Flow | Temp, wired to the same persisted QC
@@ -348,14 +374,18 @@ fun PhoneQuickSheet(
                         // turns the probe's stop on and off; Change shows the time behind it.
                         val probe = ui.steamProbeControls(vm)
                         var changing by remember { mutableStateOf(false) }
-                        val stopAt = probe?.takeIf { steamMode == SteamMode.Time && it.stopAt(changing) }
+                        // While a recipe's Steam step sets the milk or the time, this card is that step for this cup (#1207).
+                        val cupSteam = ui.cupSteam()
+                        val steamSide = rememberCupSteamSide(cupSteam)
+                        val steamCell = cupSteam?.takeIf { steamMode == SteamMode.Time }?.let(steamSide::cell)
+                        val stopAt = probe?.takeIf { steamMode == SteamMode.Time && steamCell?.milk != true && it.stopAt(changing) }
                         QcCell(
                             modifier = Modifier.fillMaxWidth(),
                             header = {
                                 CremaSplitLabel(
                                     prefix = "Steam",
-                                    options = listOf(SplitOption("time", if (stopAt != null) "Stop at" else "Time"), SplitOption("flow", "Flow"), SplitOption("temp", "Temp")),
-                                    value = steamMode.value, onChange = { steamMode = SteamMode.of(it); changing = false },
+                                    options = listOfNotNull(SplitOption(CupSteamSide.MILK, "Milk").takeIf { steamSide.hasMilk }, SplitOption("time", if (stopAt != null) "Stop at" else "Time"), SplitOption("flow", "Flow"), SplitOption("temp", "Temp")),
+                                    value = if (steamCell?.milk == true) CupSteamSide.MILK else steamMode.value, onChange = { steamSide.tap(it); steamMode = SteamMode.of(it); changing = false },
                                     dot = steamMode == SteamMode.Temp || steamMode == SteamMode.Time && probe != null,
                                     dotOn = if (steamMode == SteamMode.Temp) ui.qcSteamTempC > 0 else probe?.allowed == true,
                                     onDot = {
@@ -365,19 +395,20 @@ fun PhoneQuickSheet(
                                     dotGate = ui.gate(if (steamMode == SteamMode.Temp) Setting.QC_STEAM_TEMP else Setting.QC_STEAM_TIME),
                                 )
                             },
-                            value = stopAt?.stopAtC?.toDouble() ?: when (steamMode) { SteamMode.Flow -> ui.qcSteamFlowMlS.toDouble(); SteamMode.Temp -> ui.qcSteamTempC.toDouble(); SteamMode.Time -> ui.steamTimeShownS().toDouble() },
-                            unit = if (stopAt != null) "°C" else when (steamMode) { SteamMode.Flow -> "ml/s"; SteamMode.Temp -> "°C"; SteamMode.Time -> "s" },
-                            step = when (steamMode) { SteamMode.Flow -> 0.1; SteamMode.Temp -> 0.5; SteamMode.Time -> 1.0 },
-                            min = if (stopAt != null) MilkStopAnswer.LEAST_C.toDouble() else when (steamMode) { SteamMode.Flow -> QcSteam.MIN_FLOW_ML_S; SteamMode.Temp -> QcSteam.MIN_TEMP_C; SteamMode.Time -> QcSteam.MIN_TIME_S },
-                            max = if (stopAt != null) MilkStopAnswer.MOST_C.toDouble() else when (steamMode) { SteamMode.Flow -> QcSteam.MAX_FLOW_ML_S; SteamMode.Temp -> QcSteam.MAX_TEMP_C; SteamMode.Time -> QcSteam.MAX_TIME_S },
-                            presets = if (stopAt != null) SteamProbeControls.PRESETS else when (steamMode) { SteamMode.Flow -> listOf(0.6, 0.9, 1.2, 1.6, 2.0); SteamMode.Temp -> listOf(140.0, 145.0, 148.0, 150.0, 155.0); SteamMode.Time -> listOf(5.0, 10.0, 15.0, 20.0, 30.0) },
+                            value = stopAt?.stopAtC?.toDouble() ?: steamCell?.value ?: when (steamMode) { SteamMode.Flow -> ui.qcSteamFlowMlS.toDouble(); SteamMode.Temp -> ui.qcSteamTempC.toDouble(); SteamMode.Time -> ui.steamTimeShownS().toDouble() },
+                            unit = if (stopAt != null) "°C" else steamCell?.unit ?: when (steamMode) { SteamMode.Flow -> "ml/s"; SteamMode.Temp -> "°C"; SteamMode.Time -> "s" },
+                            step = steamCell?.step?.takeIf { stopAt == null } ?: when (steamMode) { SteamMode.Flow -> 0.1; SteamMode.Temp -> 0.5; SteamMode.Time -> 1.0 },
+                            min = if (stopAt != null) MilkStopAnswer.LEAST_C.toDouble() else steamCell?.min ?: when (steamMode) { SteamMode.Flow -> QcSteam.MIN_FLOW_ML_S; SteamMode.Temp -> QcSteam.MIN_TEMP_C; SteamMode.Time -> QcSteam.MIN_TIME_S },
+                            max = if (stopAt != null) MilkStopAnswer.MOST_C.toDouble() else steamCell?.max ?: when (steamMode) { SteamMode.Flow -> QcSteam.MAX_FLOW_ML_S; SteamMode.Temp -> QcSteam.MAX_TEMP_C; SteamMode.Time -> QcSteam.MAX_TIME_S },
+                            presets = if (stopAt != null) SteamProbeControls.PRESETS else steamCell?.chips ?: when (steamMode) { SteamMode.Flow -> listOf(0.6, 0.9, 1.2, 1.6, 2.0); SteamMode.Temp -> listOf(140.0, 145.0, 148.0, 150.0, 155.0); SteamMode.Time -> listOf(5.0, 10.0, 15.0, 20.0, 30.0) },
                             fmt = { if (it % 1.0 == 0.0) fmt("%.0f", it) else fmt("%.1f", it) },
                             enabled = !(steamMode == SteamMode.Temp && ui.qcSteamTempC <= 0f),
-                            onChange = { if (stopAt != null) stopAt.onStopAt(it.toFloat()) else when (steamMode) { SteamMode.Flow -> vm.setQcSteamFlow(it.toFloat()); SteamMode.Temp -> vm.setQcSteamTemp(it.toFloat()); SteamMode.Time -> vm.setQcSteamTime(it.toFloat()) } },
-                            gate = ui.gate(when (steamMode) { SteamMode.Flow -> Setting.QC_STEAM_FLOW; SteamMode.Temp -> Setting.QC_STEAM_TEMP; SteamMode.Time -> Setting.QC_STEAM_TIME }),
+                            onChange = { if (stopAt != null) stopAt.onStopAt(it.toFloat()) else if (cupSteam != null && steamCell != null) vm.setSteamStep(cupSteam, steamCell.set(it)) else when (steamMode) { SteamMode.Flow -> vm.setQcSteamFlow(it.toFloat()); SteamMode.Temp -> vm.setQcSteamTemp(it.toFloat()); SteamMode.Time -> vm.setQcSteamTime(it.toFloat()) } },
+                            gate = cupSteam?.gate?.takeIf { steamMode == SteamMode.Time } ?: ui.gate(when (steamMode) { SteamMode.Flow -> Setting.QC_STEAM_FLOW; SteamMode.Temp -> Setting.QC_STEAM_TEMP; SteamMode.Time -> Setting.QC_STEAM_TIME }),
                             below = {
                                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    SteamProbeLine(ui, what = steamMode == SteamMode.Time, changing = changing, onChange = { changing = !changing })
+                                    if (cupSteam != null && steamCell != null) CupSteamRow(cupSteam, ui.weightUnit) { vm.setSteamStep(cupSteam, null) }
+                                    SteamProbeLine(ui, what = steamMode == SteamMode.Time && steamCell?.milk != true, changing = changing, onChange = { changing = !changing })
                                     coffee.crema.ui.components.SteamCardLine(ui, steamMode == SteamMode.Time, onCalibrate = { onDismiss(); vm.steamMilk.openCalibration() })
                                 }
                             },
@@ -473,16 +504,24 @@ fun PhoneQuickSheet(
             // Foot: Reset + Save. The dial is a per-shot override (baked into
             // the next shot) that never touches the saved profile — Reset
             // clears it. Save is the header's: each changed part to its owner.
+            if (quickSave.offersSaveToProfile == true) {
+                CremaButton(
+                    modifier = Modifier.align(Alignment.End),
+                    onClick = { if (quickSave.profileNeedsName) savePrompt = QuickSavePrompt.Copy else vm.quickSave(toProfile = true) },
+                    variant = CremaButtonVariant.Text,
+                    label = "Save to profile instead…",
+                )
+            }
             Row(
                 Modifier.fillMaxWidth().padding(top = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 CremaButton(
-                    onClick = vm::resetCup,
+                    onClick = vm::resetQuickControls,
                     variant = CremaButtonVariant.Tonal,
                     icon = "arrow-counter-clockwise",
-                    enabled = ui.hasCupChanges() && brewGate.editable,
+                    enabled = ui.hasCupChanges() && brewGate.editable || ui.cupSteam()?.run { isSet && gate.editable } == true,
                     label = "Reset",
                 )
                 Spacer(Modifier.weight(1f))

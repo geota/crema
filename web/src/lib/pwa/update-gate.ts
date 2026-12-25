@@ -65,6 +65,13 @@ export function canReloadNow(inputs: ReloadInputs): boolean {
 	return inputs.machineStateName !== null && PARKED_STATES.has(inputs.machineStateName);
 }
 
+/** What a reload tapped too early says: why it waits, and that it comes back. */
+export function reloadDeferredLine(what: 'reload' | 'update', saving: boolean): string {
+	return saving
+		? `Crema is still saving — the ${what} will be offered again once that is done.`
+		: `The machine is busy — the ${what} will be offered again once it is idle.`;
+}
+
 /** The slice of the UI snapshot {@link reloadInputsOf} reads. */
 export interface ReloadSnapshot {
 	readonly de1State?: BleConnectionState | null;

@@ -305,11 +305,16 @@ fn v2_to_v3_raises_both_floors_without_rewriting_a_run_or_raw_rows() {
             db.info().min_reader_v,
             db.info().min_writer_v
         ),
-        (3, 3, 3)
+        (4, 3, 3)
     );
     assert_eq!(db.get_run("run:example").unwrap().as_deref(), Some(run));
     db.close().unwrap();
     assert_eq!(kept(&path), before);
+    // What was there is as it was; schema 4 adds the bags' two tables.
+    let c = raw_conn(&path);
+    c.execute_batch("DROP TABLE bag_weight; DROP TABLE shot_debit")
+        .unwrap();
+    drop(c);
     assert_eq!(schema_sql(&path), schema);
 }
 

@@ -206,16 +206,21 @@ describe('deletes by name', () => {
 	});
 });
 
-describe('rebasing', () => {
-	it('adopting rows from another tab deletes nothing', async () => {
-		const store = await stored('a', 'theirs');
-		store.adoptRows(p3RowsOf(store).raw.filter((s) => s.id === 'a'));
-		store.setRating('a', 5);
+describe('a pulled curve', () => {
+	it('never replaces the one IndexedDB holds for the row (#380 review S1)', async () => {
+		const store = await boot();
+		store.insertPulled(row('bare', 1_700_000_000_000, []));
+		// The row's own curve, which this page's load didn't get.
+		await putSeries('bare', samples);
+		const pulled = samples.map((t) => ({ ...t, sample: { ...t.sample, groupPressure: 1 } }));
+		store.backfillTelemetry('bare', pulled, 30_000);
 		await settle();
-		expect(await seriesIds()).toEqual(['a', 'theirs']);
-		expect(await captureIds()).toEqual(['a', 'theirs']);
+		expect((await getAllSeries()).get('bare')?.[0].sample.groupPressure).toBe(9);
+		expect((await store.loadShot('bare'))?.record.samples[0].sample.groupPressure, 'here too').toBe(9);
 	});
+});
 
+describe('rebasing', () => {
 	it('saves during a pause delete nothing and rebase known', async () => {
 		const store = await stored('old', 'kept');
 		const resume = store.pauseDeletes();

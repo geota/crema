@@ -2,6 +2,7 @@ package coffee.crema.ui
 
 import coffee.crema.beans.newBean
 import coffee.crema.beans.newRoaster
+import coffee.crema.beans.weightSet
 import coffee.crema.history.StoredShot
 import coffee.crema.history.row
 import org.junit.Assert.assertEquals
@@ -40,6 +41,29 @@ class RowEditsTest {
         ui.edit({ it.copy(beans = it.beans.mapped { b -> if (b.id == gone.id) b.copy(deletedAt = 9) else b }) })
         assertEquals(9L, ui.value.beans.withTombstones().last().deletedAt)
         assertEquals("the library file keeps it", 2, ui.value.libraryFile().beans.size)
+    }
+
+    /** X70: an edit made from an old copy of a bag lands, but its weight. */
+    @Test
+    fun `an ordinary edit can't change the weight of a bag already here`() {
+        val ui = store()
+        val old = ui.value.beans.single()
+        ui.edit({ it.setting(listOf(old.weightSet(82f)), atMs = 7) })
+        ui.edit({ it.copy(beans = it.beans.with(listOf(old.copy(name = "Renamed", bagSize = 1000f)))) })
+        val now = ui.value.beans.single()
+        assertEquals("Renamed", now.name)
+        assertEquals(82f, now.remaining)
+        assertEquals(old.bagSize, now.bagSize)
+        assertEquals("the library file too", 82f, ui.librarySnapshot().library.beans.single().remaining)
+    }
+
+    @Test
+    fun `a bag that enters the library brings its own weight, a deleted one that comes back too`() {
+        val ui = store()
+        val gone = bean.copy(id = "bean:gone", remaining = 5f, deletedAt = 5)
+        ui.edit({ it.copy(beans = it.beans.with(it.beans + gone + bean.copy(id = "new", remaining = 33f))) })
+        ui.edit({ it.copy(beans = it.beans.mapped { b -> if (b.id == gone.id) b.copy(remaining = 60f, deletedAt = null) else b }) })
+        assertEquals(mapOf(bean.id to bean.remaining, "bean:gone" to 60f, "new" to 33f), ui.value.beans.associate { it.id to it.remaining })
     }
 
     @Test

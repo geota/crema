@@ -22,6 +22,33 @@ fn refusal_as_result(result: Result<String, RecipeActionError>) -> Result<String
     }
 }
 
+/// A refused change and the store's answer, as far as
+/// [`CremaCore::recipe_refused_line`] reads them.
+#[derive(Debug, Deserialize)]
+struct RefusedRequest {
+    commit: RefusedCommit,
+    plain: RefusedPlain,
+}
+#[derive(Debug, Deserialize)]
+struct RefusedCommit {
+    run_id: String,
+    #[serde(default)]
+    closed_run_json: Option<String>,
+}
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RefusedPlain {
+    parts: Vec<RefusedPart>,
+    #[serde(default)]
+    shot_lost: bool,
+}
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RefusedPart {
+    #[serde(default)]
+    row_json: Option<String>,
+}
+
 /// Facts from one local library cut and, on the route that numbers at
 /// delivery, the current writable authority and its predecessor, supplied,
 /// never guessed by the core. A numbered entry (X66) carries its own
@@ -316,6 +343,39 @@ struct StartMachineRequest {
     at: RunNow,
     action: RunAction,
 }
+/// What a Steam step is set to for this cup, `null` to take it off.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SteamStepSetRequest {
+    /// None on the write-behind route (X66).
+    #[serde(default)]
+    facts: Option<LocalFacts>,
+    at: RunNow,
+    run_id: String,
+    step_id: String,
+    set: Option<de1_domain::SteamSetTo>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QuickSaveRequest {
+    recipe: Value,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RecipeSavedRequest {
+    /// None on the write-behind route (X66).
+    #[serde(default)]
+    facts: Option<LocalFacts>,
+    at: RunNow,
+    recipe: Value,
+    validation: RecipeFacts,
+    #[serde(default)]
+    shot_profiles: BTreeMap<String, de1_domain::CremaProfile>,
+    /// `QuickSaveRecipe::cup`, as the plan gave it.
+    cup: de1_domain::RecipeCupSave,
+    #[serde(default)]
+    undo: bool,
+}
 /// A Start's answer, as [`transition_json`] gives it: a Start moves no
 /// checkpoint, so it never has a capture.
 fn start_json(change: RecipeHandChange) -> Result<String, RecipeActionError> {
@@ -596,6 +656,37 @@ impl CremaCore {
         let r: OpenRouteRequest = parse(request)?;
         self.recipe_open_route(r.authority, r.checkpoint.as_ref(), r.at)
     }
+    /// What to tell the person when the store has set a recipe's change
+    /// aside for good (#1323): once per recipe, and again only if something
+    /// it made couldn't be kept either. `request` is
+    /// `{commit, plain}`: the change, and the store's answer to it. `None`
+    /// when it was said already, or when only the run's progress was
+    /// refused, which leaves nothing missing from History.
+    ///
+    /// # Errors
+    /// An unreadable request.
+    pub fn recipe_refused_line(&mut self, request: &str) -> Result<Option<String>, String> {
+        let r: RefusedRequest = parse(request)?;
+        let kept = r.plain.parts.iter().any(|p| p.row_json.is_some());
+        let lost = r.plain.shot_lost;
+        if !kept && !lost && r.commit.closed_run_json.is_none() {
+            return Ok(None);
+        }
+        let said = self.recipe_refused_said.as_ref();
+        if said.is_some_and(|s| s.run_id == r.commit.run_id && (s.lost || !lost)) {
+            return Ok(None);
+        }
+        self.recipe_refused_said = Some(RefusedSaid {
+            run_id: r.commit.run_id,
+            lost,
+        });
+        let line = "The recipe\u{2019}s record couldn\u{2019}t be saved";
+        Ok(Some(match (kept, lost) {
+            (_, true) => format!("{line}, and not everything it made is in History"),
+            (true, false) => format!("{line}. What it made is in History"),
+            (false, false) => line.to_owned(),
+        }))
+    }
     /// Reopen the write-behind route after a verdict (X66 item 6), as
     /// [`Self::recipe_open_route_json`] takes it, in one step and only while
     /// nothing waits here: a change queued between the shell's look and a
@@ -720,6 +811,40 @@ impl CremaCore {
             }
         }
     }
+    /// Set a Steam step's grams or seconds for this cup, `{facts?, at, runId,
+    /// stepId, set: {"milkG": 150} | {"steamS": 25} | null}`; `null` goes back
+    /// to the recipe's. The answer is a run action's, an expected refusal
+    /// `{"refused": message}` included.
+    pub fn recipe_set_steam_step_json(&mut self, request: &str) -> Result<String, String> {
+        refusal_as_result(self.recipe_set_steam_step_wire(request))
+    }
+    fn recipe_set_steam_step_wire(&mut self, request: &str) -> Result<String, RecipeActionError> {
+        let r: SteamStepSetRequest = parse(request)?;
+        self.recipe_cut_authority(r.facts.as_ref())?;
+        let change = self.recipe_set_steam_step(&r.run_id, &r.step_id, r.set, r.at)?;
+        Ok(self.recipe_transition_json(change, r.facts.as_ref())?)
+    }
+    /// The armed recipe with this cup's values in it, `{recipe}` (its stored
+    /// document) in, a `QuickSaveRecipe` or `null` out: the Save plan's input.
+    pub fn recipe_quick_save_json(&self, request: &str) -> Result<String, String> {
+        let r: QuickSaveRequest = parse(request)?;
+        let stored = RecipeDoc::from_value(r.recipe).map_err(|e| e.to_string())?;
+        encode(&serde_json::to_value(self.recipe_quick_save(&stored)).map_err(|e| e.to_string())?)
+    }
+    /// The recipe [`Self::recipe_quick_save_json`] gave is stored, or with
+    /// `undo` the one from before it is again: `{facts?, at, recipe,
+    /// validation, shotProfiles, cup, undo?}`. The answer is a run action's.
+    pub fn recipe_saved_json(&mut self, request: &str) -> Result<String, String> {
+        refusal_as_result(self.recipe_saved_wire(request))
+    }
+    fn recipe_saved_wire(&mut self, request: &str) -> Result<String, RecipeActionError> {
+        let r: RecipeSavedRequest = parse(request)?;
+        self.recipe_cut_authority(r.facts.as_ref())?;
+        let recipe = RecipeDoc::from_value(r.recipe).map_err(|e| e.to_string())?;
+        let change =
+            self.recipe_saved(recipe, r.shot_profiles, &r.validation, &r.cup, r.undo, r.at)?;
+        Ok(self.recipe_transition_json(change, r.facts.as_ref())?)
+    }
     /// The frozen cup bag a hand brew's close debits, from the cut's facts;
     /// none on the write-behind route, where the debit waits for delivery.
     fn recipe_brew_bag<'f>(&self, facts: Option<&'f LocalFacts>) -> Option<&'f BrewDebitBag> {
@@ -757,11 +882,17 @@ impl CremaCore {
         }
         self.recipe_arm_local_json(request)
     }
-    /// Arm from MQTT, Home Assistant or the widget: arm-only (§3.8).
+    /// Arm from MQTT, Home Assistant or the widget: arm-only (§3.8). An
+    /// expected refusal ([`Self::recipe_headless_refusal`]) is an ordinary
+    /// result, `{"refused": message}`, as in
+    /// [`Self::recipe_arm_local_outcome_json`].
     pub fn recipe_arm_headless_json(&mut self, request: &str) -> Result<String, String> {
         let r: HeadlessArmRequest = parse(request)?;
         let authority = self.recipe_cut_authority(r.facts.as_ref())?;
         let recipe = RecipeDoc::from_value(r.recipe).map_err(|e| e.to_string())?;
+        if let Some(refusal) = self.recipe_headless_refusal(r.source, &recipe.id) {
+            return encode(&json!({ "refused": refusal }));
+        }
         let change = self.recipe_arm_headless(
             super::HeadlessArm {
                 source: r.source,
@@ -1029,7 +1160,7 @@ impl CremaCore {
             None,
         )?)
     }
-    /// A remote's `recipeStep` or `endRecipe` on this hub
+    /// A remote's `recipeStep`, `endRecipe` or `setSteamStep` on this hub
     /// ([`Self::hub_apply_relay_command`]) over JSON: the frame's method and
     /// args with this cut's facts in (none on the write-behind route), the
     /// transition out as for a tap here, or `{"refused": message}` for the

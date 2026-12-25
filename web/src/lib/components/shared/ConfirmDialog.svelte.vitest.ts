@@ -10,7 +10,7 @@ import { flushSync, mount, tick, unmount } from 'svelte';
 import { initTestWasm } from '#lib/testing/test-init.js';
 import ConfirmDialog from './ConfirmDialog.svelte';
 import { confirmAction, confirmActionWith, getActiveDialog, resolveActive } from './confirm-dialog.svelte';
-import { deleteRoasterText, ERASE_ALL, RESET_PREFERENCES } from './confirm-copy';
+import { confirmText, deleteRoasterText, eraseAllText } from './confirm-copy';
 import { confirmDiscardChanges } from '#lib/beans/unsaved-guard.js';
 
 let app: ReturnType<typeof mount> | null = null;
@@ -45,17 +45,17 @@ afterEach(() => {
 describe('the confirm anatomy (X44)', () => {
 	it('draws a question title, the body, then dismiss and the action, with no icon', async () => {
 		await host();
-		void confirmAction({ type: 'resetPreferences' }, RESET_PREFERENCES);
+		void confirmAction({ type: 'resetPreferences' }, confirmText({ type: 'resetPreferences' }));
 		await settle();
 		expect(text('.cd-title')).toBe('Reset preferences?');
-		expect(text('.cd-message')).toBe(RESET_PREFERENCES.message);
+		expect(text('.cd-message')).toBe(confirmText({ type: 'resetPreferences' }).message);
 		expect(buttons().map((b) => b.textContent?.trim())).toEqual(['Cancel', 'Reset']);
 		expect(target.querySelector('.cd-panel svg, .cd-panel i')).toBeNull();
 	});
 
 	it('the action is red only when the core marks it dangerous', async () => {
 		await host();
-		void confirmAction({ type: 'resetPreferences' }, RESET_PREFERENCES);
+		void confirmAction({ type: 'resetPreferences' }, confirmText({ type: 'resetPreferences' }));
 		await settle();
 		expect(buttons()[1].classList.contains('st-btn-danger')).toBe(false);
 		resolveActive(false);
@@ -66,7 +66,7 @@ describe('the confirm anatomy (X44)', () => {
 
 	it('a typed word appears once, in the field, and the wrong case says to use capitals', async () => {
 		await host();
-		void confirmAction({ type: 'eraseAll' }, ERASE_ALL);
+		void confirmAction({ type: 'eraseAll' }, eraseAllText());
 		await settle();
 		const input = target.querySelector<HTMLInputElement>('.cd-input')!;
 		expect(input.placeholder).toBe('Type ERASE to confirm');

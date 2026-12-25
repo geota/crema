@@ -12,15 +12,18 @@
  *   bundled; restore unzips them and replays each back into IndexedDB keyed by
  *   the bean id.
  *
- * Excluded from the bundle: Visualizer OAuth tokens (separate storage) and any
- * per-device state. The web has no persisted BLE address (Web Bluetooth
- * re-pairs each session), so the whole settings bundle is portable; it's tagged
- * `_shell: 'web'` so a restore only re-applies settings on a matching shell
- * (the cross-shell DATA still restores either way).
+ * Excluded from the bundle: Visualizer OAuth tokens and the MQTT broker
+ * password (separate storage), and any per-device state. The web has no
+ * persisted BLE address (Web Bluetooth re-pairs each session), so the whole
+ * settings bundle is portable; it's tagged `_shell: 'web'` so a restore only
+ * re-applies settings on a matching shell (the cross-shell DATA still
+ * restores either way).
  */
 
 import { exportBackupBundle, guardRestoredVisualizerPrefs, webhookRestoreHoldJson } from '#lib/wasm/de1_wasm.js';
 import { getBeanStore } from '#lib/bean/index.js';
+import { beansWeighing } from '#lib/bean/store.svelte.js';
+import { BAG_NOT_SET } from '#lib/history/history-bags.js';
 import { refusedNoSamples } from '#lib/history/model.js';
 import { ShotsMoved, getHistorySource, type ExportShots } from '#lib/history-source/source.js';
 import {
@@ -49,6 +52,8 @@ import {
 	applyVisualizerSyncPrefs
 } from '#lib/visualizer/sync-config.js';
 import { getBeanImageStore, refForBean } from '#lib/bean/image-storage.js';
+import { getMqttSettings, mqttForBackup, type MqttBackup } from '#lib/mqtt/settings.svelte.js';
+import { getSaverFeeds, type SaverHeadlinesBackup } from '#lib/saver/feeds.svelte.js';
 import { webhookUrlVerdict } from '#lib/services/webhook-url.js';
 import { strToU8, strFromU8 } from 'fflate';
 import { writeZip } from '#lib/utils/zip.js';
@@ -326,6 +331,12 @@ interface BackupParts {
 	roasters: readonly Roaster[];
 }
 
+/** Why a backup stops: `waiting` shots (0: not known how many) are in neither the rows nor the weights. */
+function stillSaving(waiting: number): string {
+	if (waiting === 0) return BAG_NOT_SET.waiting;
+	return `${waiting === 1 ? '1 shot is' : `${waiting} shots are`} still being saved and would be missing from the backup. Try again in a moment.`;
+}
+
 /**
  * Snapshot what a backup carries, or null when there's nothing to back up.
  * Waits for the stored series, so no shot goes out without its curve, and
@@ -345,6 +356,11 @@ async function backupParts(): Promise<BackupParts | null> {
 		// same side of every local recipe capture. None may be pending, and
 		// none may land between the bags' snapshot and the walk's.
 		const before = await captureMark(history);
+		// Where history.db holds the bags (X70) their weights come from the walk's
+		// own cut, so shots and bags match whatever lands. One that hasn't landed
+		// would be missing from both.
+		const inHistory = beanStore.historyHoldsBags;
+		if (inHistory && !(await getHistoryStore().landTakes())) throw new Error(stillSaving(getHistoryStore().waitingTakes));
 		// The same for an ordinary shot (#1015): its row and its bag's debit
 		// land together, in this tab's memory. The bags are taken first, then
 		// the rows recorded so far reach the store the walk reads, so every
@@ -353,7 +369,7 @@ async function backupParts(): Promise<BackupParts | null> {
 		// again: it would otherwise carry that shot beside its bag's balance
 		// from before it, and a restore would put the dose back in the bag.
 		// Tombstones too (#488 review S5): a restore keeps a bag deleted here deleted.
-		const beans = beanStore.allBeans;
+		let beans = beanStore.allBeans;
 		await getHistoryStore().queuedWritesLanded();
 		const customProfiles = storedCustomProfiles();
 		// Tombstones too (#488 review SF1): a roaster deleted here stays deleted.
@@ -365,7 +381,11 @@ async function backupParts(): Promise<BackupParts | null> {
 			if ((await captureMark(history)) !== before) throw new Error(CAPTURE_PENDING);
 			// A shot moves its bag's balance. Any other edit (a photo, a note)
 			// doesn't touch what the shots have to match, so it starts nothing over.
-			if (bagBalances(beanStore.allBeans) !== bagBalances(beans)) {
+			if (inHistory) {
+				const bags = await shots.bags?.();
+				if (!bags) throw new Error('The bags can’t be read from the history. Try again in a moment.');
+				beans = beansWeighing(beans, new Map(bags.map((b) => [b.beanId, b.weight])));
+			} else if (bagBalances(beanStore.allBeans) !== bagBalances(beans)) {
 				if (attempt >= BAG_CHANGE_TRIES) throw new Error(SHOT_LANDED);
 				await shots.close();
 				continue;
@@ -411,6 +431,10 @@ export interface HeldForBackup {
 	profileMeta: { pinned: readonly string[]; hiddenBuiltins: readonly string[] };
 	recipeMeta: { defaults: Readonly<Record<string, string>>; hiddenBuiltins: readonly string[] };
 	settings: () => Settings;
+	/** The MQTT settings a backup carries (#1296), or `null` when never set up. */
+	mqtt: () => MqttBackup | null;
+	/** The saver's headlines a backup carries (#1368), or `null` when never set up. */
+	headlines: () => SaverHeadlinesBackup | null;
 	maintenance: () => MaintenanceState;
 	visualizerPrefs: () => VisualizerSyncPrefs;
 	/** The flow-calibration ledger's rows, across machines. */
@@ -447,7 +471,7 @@ export function backupHolds(section: BackupSection, held: HeldForBackup): boolea
 		case 'recipeMeta':
 			return Object.keys(held.recipeMeta.defaults).length > 0 || held.recipeMeta.hiddenBuiltins.length > 0;
 		case 'settings':
-			return !settingsAreDefault(held.settings());
+			return held.mqtt() !== null || held.headlines() !== null || !settingsAreDefault(held.settings());
 		case 'maintenance':
 			return !maintenanceIsFresh(held.maintenance());
 		case 'visualizerPrefs':
@@ -511,6 +535,8 @@ async function backupPartsAround(
 		profileMeta: meta,
 		recipeMeta,
 		settings: () => settings.current,
+		mqtt: mqttForBackup,
+		headlines: () => getSaverFeeds().forBackup(),
 		maintenance: () => getMaintenanceStore().current,
 		visualizerPrefs: visualizerSyncPrefs,
 		flowCalibrationRows: flowCalibrationRowCount,
@@ -521,6 +547,8 @@ async function backupPartsAround(
 		return null;
 	}
 
+	const mqtt = mqttForBackup();
+	const headlines = getSaverFeeds().forBackup();
 	const envelope = {
 		...(runs?.length ? { runs } : {}),
 		profiles: rowStrings(customProfiles),
@@ -542,7 +570,11 @@ async function backupPartsAround(
 		settings: {
 			common: settingsToCommon(settings.current),
 			_shell: 'web',
-			...settingsPlatformExtras(settings.current)
+			...settingsPlatformExtras(settings.current),
+			// The MQTT settings (#1296), never the password; re-applied only on web.
+			...(mqtt && { mqtt }),
+			// The saver's headlines and feeds (#1368), one shape on both shells.
+			...(headlines && { headlines })
 		},
 		// Profile organisation — pinned + hidden built-in ids (cross-shell) plus
 		// the web-native overrides superset. Custom-profile pins ride in the
@@ -859,6 +891,13 @@ export function applyHeldRestoreChanges(held: HeldRestoreChanges): void {
 	}
 }
 
+/** The backup's MQTT settings (#1296), left off; a merge keeps the ones set up here. */
+function restoreMqtt(mqtt: unknown, replace: boolean): boolean {
+	if (mqtt === null || typeof mqtt !== 'object') return true;
+	if (!replace && mqttForBackup() !== null) return true;
+	return getMqttSettings().restore(mqtt);
+}
+
 /**
  * The settings-like lines a restore applies at step 8, by the plan. A backup's
  * webhook and wider Visualizer sharing are never applied here: they come back
@@ -888,7 +927,10 @@ export function webSingletons(): { sink: SingletonSink; held: () => HeldRestoreC
 						if (key in settings) next[key] = settings[key];
 					}
 				}
-				return store.replaceAll(keepWebhook(next, before) as unknown as typeof store.current);
+				const saved = store.replaceAll(keepWebhook(next, before) as unknown as typeof store.current);
+				// From either shell's backup (#1368).
+				const headlines = getSaverFeeds().restore(settings.headlines, replace);
+				return (!extras || restoreMqtt(settings.mqtt, replace)) && headlines && saved;
 			}
 			if (!extras) return true;
 			// A line from before `common`: the recognised keys, over this device's.

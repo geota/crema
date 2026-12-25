@@ -36,6 +36,10 @@ class MqttStatusLineTest {
     @Test fun `it says what it waits for`() {
         assertEquals("Sign in again", line(waiting = MqttWaiting.Password, lost = true).title)
         assertEquals("Waiting for the DE1", line(waiting = MqttWaiting.De1).title)
+        val other = line(waiting = MqttWaiting.TakenOver)
+        assertEquals("Another Crema publishes this DE1", other.title)
+        assertEquals("Connect this device to the DE1 to publish from here.", other.detail)
+        assertEquals(MqttTone.Idle, other.tone)
         assertEquals("Not connected", line(MqttLinkStatus.Connected(25), on.copy(enabled = false)).title)
         assertNull(line(s = MqttShellSettings()).detail)
     }

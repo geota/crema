@@ -44,7 +44,7 @@ import { summarize as summarizeShot } from './summary';
 /** What the adapter uses of a stage-2 client. */
 export type SqliteClient = Pick<
 	HistoryDbClient,
-	'read' | 'write' | 'status' | 'onStatus' | 'onChange' | 'importLate' | 'recover' | 'snapshot' | 'snapshotInfo'
+	'read' | 'write' | 'once' | 'addDebit' | 'writing' | 'onBagsNotReady' | 'resendWrites' | 'status' | 'onStatus' | 'onChange' | 'onRecipeBusy' | 'importLate' | 'recover' | 'snapshot' | 'snapshotInfo'
 >;
 
 /** How long `open` waits for the owner to answer before the store is `unavailable`. */
@@ -73,8 +73,14 @@ export function unavailableClient(why: string): SqliteClient {
 		status: { health: 'unavailable', reason: STAGE_UNKNOWN, message: `Shot history isn't available this time (${why}).`, owner: null, ownerHere: false },
 		onStatus: () => () => {},
 		onChange: () => () => {},
+		onRecipeBusy: () => () => {},
+		onBagsNotReady: () => () => {},
+		resendWrites: () => {},
 		read: refuse,
+		once: refuse,
 		write: refuse,
+		addDebit: refuse,
+		writing: false,
 		importLate: refuse,
 		recover: refuse,
 		snapshot: refuse,
@@ -94,6 +100,8 @@ export class SqliteRows {
 	readonly #details: DetailsStore;
 	// Ordered captures hold the whole shot in SQLite, not P3 details.
 	readonly #inlineRows = new Set<string>();
+	/** One of these rows may be older than the stored one by now: the Worker changed (`HistoryStore.catchUp`). */
+	stale: (ids: readonly string[]) => boolean = () => false;
 
 	constructor(client: SqliteClient, details: DetailsStore) {
 		this.#c = client;
@@ -223,7 +231,7 @@ export class SqliteRows {
 	async putShots(
 		shots: readonly ShotWrite[],
 		summarize: (shot: StoredShot) => ShotSummary
-	): Promise<{ seq: number; written: WrittenDetails; duplicates: { id: string; existingId: string }[] }> {
+	): Promise<{ seq: number; written: WrittenDetails; duplicates: { id: string; existingId: string }[]; emptied: string[] }> {
 		const written: WrittenDetails = new Map();
 		const inline = shots.filter((w) => this.#inlineRows.has(w.shot.id));
 		const inlineDetails = inline.length ? await this.detailsOf(inline.map((w) => w.shot.id)) : new Map<string, DetailsRecord>();
@@ -238,16 +246,20 @@ export class SqliteRows {
 			for (const [id, d] of await this.#details.put(part, how)) kept.set(id, d);
 		}
 		const rows: { rowJson: string; pulled?: boolean }[] = [];
+		// A restore's: they replace the stored row whole, its `bagDebit` too (X70).
+		const whole: { rowJson: string }[] = [];
 		for (const w of shots) {
 			if (this.#inlineRows.has(w.shot.id)) {
 				const stored = inlineDetails.get(w.shot.id);
 				if (!stored) throw new Error('Inline authority shot changed; reload before editing');
 				const details = w.details ? (w.fill ? fillHeavy(detailsOf(w.shot), stored) : keepHeavy(detailsOf(w.shot), stored)) : stored;
-				const whole = withDetails(w.shot, details);
-				if (w.details) written.set(w.shot.id, { details, summary: summarize(whole) });
+				const inlined = withDetails(w.shot, details);
+				if (w.details) written.set(w.shot.id, { details, summary: summarize(inlined) });
 				// Metadata edits of an inline row must never turn it into a
 				// legacy row with missing IndexedDB telemetry.
-				rows.push({ rowJson: JSON.stringify(whole), ...(w.pulled ? { pulled: true } : {}) });
+				const rowJson = JSON.stringify(inlined);
+				if (w.restore) whole.push({ rowJson });
+				else rows.push({ rowJson, ...(w.pulled ? { pulled: true } : {}) });
 				continue;
 			}
 			let summary: ShotSummary;
@@ -260,9 +272,13 @@ export class SqliteRows {
 				if (!w.summary) throw new Error(`No summary for a row-only write of ${w.shot.id}`);
 				summary = w.summary;
 			}
-			rows.push({ rowJson: JSON.stringify(rowOf(w.shot, summary)), ...(w.pulled ? { pulled: true } : {}) });
+			const rowJson = JSON.stringify(rowOf(w.shot, summary));
+			if (w.restore) whole.push({ rowJson });
+			else rows.push({ rowJson, ...(w.pulled ? { pulled: true } : {}) });
 		}
-		if (rows.length === 0) return { seq: await this.writeSeq(), written, duplicates: [] };
+		const restored = whole.length ? this.#check(await this.#c.write({ kind: 'restore', rows: whole })) : null;
+		if (rows.length === 0) return { seq: restored ?? (await this.writeSeq()), written, duplicates: [], emptied: [] };
+		if (this.stale(shots.map((w) => w.shot.id))) throw new Error('The shot history’s Worker changed before the write.');
 		const a = await this.#c.write({ kind: 'upsert', rows });
 		const seq = this.#check(a) ?? (await this.writeSeq());
 		// N8: a pulled row another row already holds wasn't stored. Its
@@ -275,7 +291,7 @@ export class SqliteRows {
 			await this.#details.delete(ids.filter((id) => !still.has(id))).catch(() => {});
 			for (const id of ids) written.delete(id);
 		}
-		return { seq, written, duplicates };
+		return { seq, written, duplicates, emptied: a.outcome === 'done' ? (a.written.bags?.emptied ?? []) : [] };
 	}
 
 	/** The rows, then the details of the ids no row has now (S6, REVIEW-468 W5-2). */

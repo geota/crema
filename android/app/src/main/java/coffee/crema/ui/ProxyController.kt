@@ -166,6 +166,9 @@ class ProxyController(
     /** The hub's milk probe on its own (#853), and a remote's apply of it. */
     private val snapshotMilkProbe: () -> String = { "" },
     private val applyMilkProbe: (String) -> Unit = {},
+    /** The containers on the hub's scales (#677), and a remote's apply of them. */
+    private val snapshotVessels: () -> String = { "" },
+    private val applyVessels: (String) -> Unit = {},
     /** The devices this primary holds (DE1 + scale) for the relay roster. */
     private val roster: () -> List<DeviceInfo>,
     /** Whether (service, char) is snapshot-on-attach vs a counted live stream. */
@@ -309,7 +312,6 @@ class ProxyController(
     private val relayedCommands = RelayedCommandDispatcher(
         machine = localMachine,
         hostName = { deviceLabel() },
-        machineIdle = { machineStateName() in IDLE_STATES },
         // "Who's driving" (issue 11, loose model): the other mirrors and this
         // primary learn who drove the machine; the originator already knows.
         announce = { text, origin ->
@@ -1496,6 +1498,7 @@ class ProxyController(
             onGrinder = { applyGrinder(it) },
             onDoseFollow = { applyDoseFollow(it) },
             onMilkProbe = { applyMilkProbe(it) },
+            onVessels = { applyVessels(it) },
             // Reflect the granted scope: view-only remotes can't control. The
             // hub's name labels the status line from now on ("Connected
             // through" only now, on Welcome, spec §2.6).
@@ -1517,7 +1520,7 @@ class ProxyController(
         // The VM's commands now go to this primary.
         hubClock = proxy::hubNowMs
         relayMachine = RelayMachine(
-            send = { method, args -> proxy.sendControl(method, args, thisSession = method in RECIPE_TAPS) },
+            send = { method, args -> proxy.sendControl(method, args, thisSession = method in coffee.crema.ble.proxy.SESSION_METHODS) },
             showConfig = { showPending(it) },
             machineStateName = machineStateName,
             scope = scope,
@@ -1533,8 +1536,8 @@ class ProxyController(
         // satisfied by the same roster, so this just times the trigger.
         modeScope.launch {
             proxy.deviceRoster.collect { devices ->
-                _state.update { it.copy(hubHasMachine = devices.any { d -> d.kind == "de1" }) }
-                val hasScale = devices.any { it.kind == "scale" }
+                _state.update { it.copy(hubHasMachine = devices.any { d -> d.kind == "de1" && d.state == BleTransport.ConnState.CONNECTED.name }) }
+                val hasScale = devices.any { it.kind == "scale" && it.state == BleTransport.ConnState.CONNECTED.name }
                 if (hasScale && scaleAttachWanted()) {
                     appendLog("Mirror: primary has a scale — attaching")
                     connectScale()
@@ -1829,6 +1832,11 @@ class ProxyController(
         synchronized(relayPushLock) { relayHub?.pushMilkProbe(snapshotMilkProbe()) }
     }
 
+    /** Push only the containers on the hub's scales to attached mirrors (#677). No-op off-primary. */
+    fun pushVessels() {
+        synchronized(relayPushLock) { relayHub?.pushVessels(snapshotVessels()) }
+    }
+
     // ── Persisted proxy config ────────────────────────────────────────────────
 
     /** Read just the proxy role/host/port straight off `prefs.json`, synchronously,
@@ -1901,10 +1909,6 @@ class ProxyController(
         else -> null
     }
 }
-
-/** Machine states that read as idle or asleep: a relayed IDLE in one of them
- *  is worded as a wake rather than a stop. `Idle` covers warm-up/ready. */
-internal val IDLE_STATES = setOf("Sleep", "GoingToSleep", "Idle", "SchedIdle")
 
 /** The `ControlErr` reason a primary gives while a firmware flash holds the DE1. */
 internal const val FIRMWARE_BUSY_REASON = "DE1 is updating firmware"

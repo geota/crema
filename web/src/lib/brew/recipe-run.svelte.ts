@@ -126,11 +126,11 @@ export function docRecipeLine(r: DocRecipe): string {
 
 /**
  * A recipe only the runner brews as a row of Brew's pickers (Android
- * #1066): its line, and its method's mark (a cup for mixed steps).
+ * #1066): its line, and what its icon is drawn from.
  */
-export function docPickerRow(d: DocRecipe): { id: string; name: string; line: string; method: string; search: string } {
+export function docPickerRow(d: DocRecipe): { id: string; name: string; line: string; method: string; icon: string | null; search: string } {
 	const line = docRecipeLine(d);
-	return { id: d.id, name: d.name, line, method: d.method ?? 'espresso', search: `${d.name} ${line}`.toLowerCase() };
+	return { id: d.id, name: d.name, line, method: d.method ?? 'espresso', icon: d.icon ?? null, search: `${d.name} ${line}`.toLowerCase() };
 }
 
 /** A finished run's Done card as Brew shows it: the core's card and the recipe it was. */
@@ -141,12 +141,12 @@ export interface FinishedRun {
 
 /**
  * The Done card after `view` (Android's `finishedAfter`, #1060): a run
- * moving clears it; the core's card for a run not shown yet replaces it;
+ * moving, or one a hub armed (#865), clears it; the core's card for a run not shown yet replaces it;
  * otherwise it stays, past the core's 60 s fade. The card the person
  * `closed` doesn't come back.
  */
 export function finishedAfter(shown: FinishedRun | null, view: RecipeRunView | null | undefined, closed: string | null): FinishedRun | null {
-	if (runLive(view)) return null;
+	if (runLive(view) || (view?.phase === RunPhase.Armed && view.armedBy != null)) return null;
 	const card = view?.done;
 	if (!card) return shown;
 	if (card.runId === closed) return null;
@@ -220,6 +220,17 @@ export function shotProfiles(docJson: string): Record<string, unknown> {
 		if (body) out[step.id] = body;
 	}
 	return out;
+}
+
+/** What an arm of recipe `id` says of this cup: its connected scale, the units and whether the first pour starts it. */
+export function armPlan(id: string, connected: (role: DeviceRole) => boolean, startOnPour: boolean) {
+	const prefs = getSettingsStore().current;
+	return {
+		cup: { scales: armScales(recipeWeighsOn(id), connected) },
+		units: { weight: prefs.weightUnit, temp: prefs.tempUnit },
+		startOnPour,
+		sensorLagMs: 0
+	};
 }
 
 /** A step clock, ms, at `now`: remaining when it counts down, else elapsed. */
@@ -330,13 +341,7 @@ export class RecipeRun {
 			toast.info("This recipe can't run here.");
 			return false;
 		}
-		const prefs = getSettingsStore().current;
-		const arm = {
-			cup: { scales: armScales(recipeWeighsOn(recipeId), this.#in.scaleConnected) },
-			units: { weight: prefs.weightUnit, temp: prefs.tempUnit },
-			startOnPour,
-			sensorLagMs: 0
-		};
+		const arm = armPlan(recipeId, this.#in.scaleConnected, startOnPour);
 		let refused: string | null = null;
 		await this.#do(async () => {
 			refused = await app.armLocalRecipe(doc, arm, {}, shotProfiles(doc));

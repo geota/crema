@@ -15,6 +15,9 @@
  *    once.
  *  - A lost or refused connection retries after 2 s, doubling to 60 s. A
  *    wrong password keeps retrying at that pace, so a broker isn't hammered.
+ *  - Every Crema uses the same client id for a DE1, so the broker keeps one
+ *    of them connected (#1351). A session another one took over isn't opened
+ *    again from here while this tab doesn't have the DE1.
  *
  * The password is passed to the client and nowhere else: never to the core,
  * never to a log line (`mqtt.js`'s own logging is off).
@@ -22,6 +25,7 @@
 import {
 	haDiscovery,
 	haDiscoveryRemoval,
+	mqttClientId,
 	mqttCommandRefused,
 	mqttOnline,
 	mqttPublications,
@@ -29,13 +33,15 @@ import {
 	mqttWill,
 	parseMqttCommand
 } from '#lib/wasm/de1_wasm.js';
-import { mqttLink, retryDelayS } from './link-constants.ts';
+import { afterDropS, mqttLink } from './link-constants.ts';
 import type {
+	MqttCompletedShot,
 	MqttCommand,
 	MqttInbound,
 	MqttInputs,
 	MqttMachine,
 	MqttMemory,
+	MqttMenus,
 	MqttPublished,
 	MqttSettings,
 	Publication
@@ -46,6 +52,7 @@ export interface MqttClientLike {
 	on(event: 'connect', cb: () => void): unknown;
 	on(event: 'message', cb: (topic: string, payload: Uint8Array, packet: { retain?: boolean }) => void): unknown;
 	on(event: 'error', cb: (error: Error & { code?: number }) => void): unknown;
+	on(event: 'disconnect', cb: (packet: { reasonCode?: number }) => void): unknown;
 	on(event: 'close', cb: () => void): unknown;
 	publish(topic: string, payload: string, opts: { qos: 0 | 1; retain: boolean }): unknown;
 	subscribe(topics: Record<string, { qos: 0 | 1; rh?: number }>): unknown;
@@ -79,11 +86,17 @@ export interface MqttLinkHost {
 	inputs(nowMs: number): MqttInputs;
 	/** The device's model, firmware and Crema's version. */
 	machine(): MqttMachine;
+	/** The pinned profiles and recipes, in the order Brew lists them: the only ones a hub can pick. */
+	menus(): MqttMenus;
 	/**
 	 * Run a command the core let through.
 	 * `null` when it ran, or why it was refused.
 	 */
 	run(command: MqttCommand): Promise<string | null>;
+	/** This tab is connected to the DE1 the topics name. */
+	hasDe1(): boolean;
+	/** Another Crema has the DE1 and took the session: the link is off, and stays off until it is started again. */
+	takenOver(): void;
 	/** A line for the event log. Never a username or password. */
 	log(line: string): void;
 	/** Whether this browser denied local-network access (Chrome's prompt). */
@@ -138,8 +151,6 @@ const TICK_MS = 1000;
 /** CONNACK codes for a bad username or password, or not authorised (3.1.1: 4, 5; 5: 0x86, 0x87). */
 const AUTH_CODES = new Set([4, 5, 0x86, 0x87]);
 
-export { retryDelayS };
-
 function call<T>(fn: (json: string) => string, request: unknown): T {
 	return JSON.parse(fn(JSON.stringify(request))) as T;
 }
@@ -162,6 +173,8 @@ function commandText(command: MqttCommand): string {
 			return 'power OFF';
 		case 'SelectProfile':
 			return 'profile pick';
+		case 'ArmRecipe':
+			return 'recipe pick';
 	}
 }
 
@@ -237,6 +250,20 @@ export class MqttLink {
 		await new Promise<void>((resolve) => client.end(false, {}, resolve));
 	}
 
+	/** The broker session up now was up when a shot finished. */
+	upSince(completedAtMs: number): boolean {
+		return this.#connected && completedAtMs >= this.#connectedAt;
+	}
+
+	/**
+	 * Publish a shot that just finished, now or never: one that finished
+	 * while the broker was away is dropped, also when it is heard of only
+	 * once the broker is back.
+	 */
+	publishShot(shot: MqttCompletedShot): void {
+		if (this.#client && this.#config && this.upSince(shot.completedAtMs)) this.#publishDiff(this.#client, this.#config, shot);
+	}
+
 	/** Drop the client and the timers without a word to the broker. */
 	#close(): void {
 		this.#generation++;
@@ -262,9 +289,7 @@ export class MqttLink {
 			const will = call<Publication>(mqttWill, target);
 			client = await this.#connect(config.url, {
 				protocolVersion: 5,
-				// Fixed per DE1: a reconnect takes over a half-open session
-				// instead of leaving it to publish "offline" after this one.
-				clientId: `crema-web-${config.machineId}`,
+				clientId: mqttClientId(config.machineId),
 				username: config.username,
 				password: config.password,
 				clean: true,
@@ -283,7 +308,7 @@ export class MqttLink {
 		} catch (e) {
 			if (generation !== this.#generation) return;
 			this.#host.log(`MQTT: couldn't start the client (${words(e)})`);
-			this.#retry(generation);
+			this.#retry(generation, null);
 			return;
 		}
 		if (generation !== this.#generation) {
@@ -299,15 +324,16 @@ export class MqttLink {
 			this.#onConnected(client, config);
 		});
 		client.on('message', (topic, payload, packet) => {
-			if (generation !== this.#generation) return;
+			// None from a session that is over, whatever still comes.
+			if (generation !== this.#generation || this.#client !== client) return;
 			void this.#onMessage(client, config, topic, payload, packet.retain === true);
 		});
 		client.on('error', (error) => {
 			if (generation !== this.#generation) return;
 			if (typeof error.code === 'number' && AUTH_CODES.has(error.code)) this.#authRefused = true;
 		});
-		client.on('close', () => {
-			if (generation !== this.#generation) return;
+		const dropped = (reason: number | null): void => {
+			if (generation !== this.#generation || this.#client !== client) return;
 			// Only a session that lasted starts the waits over: a broker that
 			// keeps dropping Crema isn't asked again every 2 s.
 			if (this.#connected && this.#clock.now() - this.#connectedAt >= mqttLink().stableSessionS * 1000) this.#attempt = 0;
@@ -316,12 +342,23 @@ export class MqttLink {
 			this.#tick = null;
 			this.#client = null;
 			client.end(true);
-			this.#retry(generation);
-		});
+			this.#retry(generation, reason);
+		};
+		// The broker says why it ends a session, then closes the socket.
+		client.on('disconnect', (packet) => dropped(packet.reasonCode ?? null));
+		client.on('close', () => dropped(null));
 	}
 
-	#retry(generation: number): void {
-		const delay = retryDelayS(this.#attempt++);
+	/** Connect again after a wait, or stay off when another Crema publishes. `reason`: the broker's, if it gave one. */
+	#retry(generation: number, dropReason: number | null): void {
+		const delay = afterDropS(dropReason, this.#host.hasDe1(), this.#attempt++);
+		if (delay === null) {
+			this.#config = null;
+			this.status = { kind: 'off' };
+			this.#host.log(`MQTT: ${mqttLink().anotherPublishes}`);
+			this.#host.takenOver();
+			return;
+		}
 		const reason: MqttRetryReason = this.#authRefused ? 'wrongPassword' : 'unreachable';
 		const atMs = this.#clock.now() + delay * 1000;
 		this.status = { kind: 'retrying', reason, inS: delay, atMs };
@@ -369,8 +406,7 @@ export class MqttLink {
 			settings: config.settings,
 			machineId: config.machineId,
 			machine: this.#host.machine(),
-			// Picks aren't offered (`./commands`), so there is no select to fill.
-			pinned: []
+			pinned: this.#host.menus()
 		};
 		this.#discoveryKey = JSON.stringify(request);
 		const set = config.settings.discovery
@@ -380,16 +416,16 @@ export class MqttLink {
 		return set.filter((p) => p.payload.length > 0).length;
 	}
 
-	#publishDiff(client: MqttClientLike, config: MqttLinkConfig): void {
+	#publishDiff(client: MqttClientLike, config: MqttLinkConfig, completedShot?: MqttCompletedShot): void {
 		try {
 			if (config.settings.discovery) {
 				const key = JSON.stringify({
 					settings: config.settings,
 					machineId: config.machineId,
 					machine: this.#host.machine(),
-					pinned: []
+					pinned: this.#host.menus()
 				});
-				// The DE1's model or firmware changed: the device's facts move.
+				// The DE1's model or firmware changed, or what a hub can pick did.
 				if (key !== this.#discoveryKey) {
 					const entities = this.#publishDiscovery(client, config);
 					if (this.status.kind === 'connected') this.status = { kind: 'connected', entities };
@@ -399,7 +435,7 @@ export class MqttLink {
 				settings: config.settings,
 				machineId: config.machineId,
 				memory: this.#memory,
-				inputs: this.#host.inputs(this.#clock.now())
+				inputs: { ...this.#host.inputs(this.#clock.now()), completedShot }
 			});
 			this.#memory = out.memory;
 			for (const p of out.publications) this.#send(client, p);
@@ -419,7 +455,7 @@ export class MqttLink {
 				settings: config.settings,
 				machineId: config.machineId,
 				inputs: this.#host.inputs(this.#clock.now()),
-				pinned: [],
+				pinned: this.#host.menus(),
 				topic,
 				payload: bytes,
 				retained
@@ -440,13 +476,13 @@ export class MqttLink {
 				this.lastCommand = { text: `${what} refused: ${refusal}`, atMs: this.#clock.now(), refused: true };
 				this.#host.log(`MQTT: refused ${what} (${refusal})`);
 				try {
-					const p = call<Publication | null>(mqttCommandRefused, {
+					const said = call<Publication[]>(mqttCommandRefused, {
 						settings: config.settings,
 						machineId: config.machineId,
 						topic,
 						reason: refusal
 					});
-					if (p && this.#client === client) this.#send(client, p);
+					if (this.#client === client) for (const p of said) this.#send(client, p);
 				} catch (e) {
 					this.#host.log(`MQTT: couldn't publish (${words(e)})`);
 				}
@@ -455,7 +491,7 @@ export class MqttLink {
 			case 'Refused':
 				this.lastCommand = { text: `refused: ${inbound.content.reason}`, atMs: this.#clock.now(), refused: true };
 				this.#host.log(`MQTT: refused a command (${inbound.content.reason})`);
-				this.#send(client, inbound.content.publication);
+				for (const p of inbound.content.publications) this.#send(client, p);
 				return;
 			case 'Ignored':
 				this.#host.log(`MQTT: ${inbound.content.reason}`);

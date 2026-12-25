@@ -46,14 +46,14 @@
 	import MainsConfirmModal from '../MainsConfirmModal.svelte';
 	import { onMount } from 'svelte';
 	import { confirmAction, confirmDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
-	import { ERASE_ALL, RESET_PREFERENCES } from '#lib/components/shared/confirm-copy.js';
+	import { confirmText, eraseAllText } from '#lib/components/shared/confirm-copy.js';
 	import { appLogBody, appLogTarget, sendAppLog } from '#lib/decent/applog.js';
+	import { getMqttRuntime } from '#lib/mqtt/runtime.svelte.js';
 	import { factoryResetLocalData } from '#lib/security/factory-reset.js';
 	import { stopHistoryDb } from '#lib/history-db/start.js';
 	import { isAllowedWebhookUrl } from '#lib/services/webhook-url.js';
 	import { revokeVisualizerToken } from '#lib/bean/index.js';
 	import {
-		announceReset,
 		freezeCremaWrites,
 		wipeAndReport
 	} from '#lib/security/reset-coordinator.js';
@@ -230,11 +230,7 @@
 	async function resetMachineSettings(): Promise<void> {
 		if (!app || resetBusy) return;
 		if (
-			!(await confirmAction({ type: 'resetMachineSettings' }, {
-				title: 'Reset machine settings?',
-				message: 'The 7 DE1 machine settings go back to factory defaults. Your flow calibration stays.',
-				confirmLabel: 'Reset'
-			}))
+			!(await confirmAction({ type: 'resetMachineSettings' }, confirmText({ type: 'resetMachineSettings' })))
 		) {
 			return;
 		}
@@ -275,7 +271,7 @@
 
 	async function resetPreferences(): Promise<void> {
 		if (
-			await confirmAction({ type: 'resetPreferences' }, RESET_PREFERENCES)
+			await confirmAction({ type: 'resetPreferences' }, confirmText({ type: 'resetPreferences' }))
 		) {
 			settings.reset();
 		}
@@ -294,15 +290,13 @@
 	async function factoryReset(): Promise<void> {
 		if (typeof window === 'undefined' || resetting) return;
 		// The highest-blast-radius action: a typed word, as on Android.
-		const ok = await confirmAction({ type: 'eraseAll' }, ERASE_ALL);
+		const ok = await confirmAction({ type: 'eraseAll' }, eraseAllText());
 		if (!ok) return;
 		resetting = true;
 		const services = appCtx().services;
 		const drive = getDriveAuthStore();
-		// Other Crema tabs stop writing now and reload once the wipe is done
-		// (final review 05 N-3); this tab freezes its own writers after the
-		// revokes, which still need the stored tokens (06 #12).
-		announceReset({ type: 'started' });
+		// This page freezes its own writers after the revokes, which still need
+		// the stored tokens and the broker (06 #12).
 		try {
 			// Told after the reload: no dialog may hold the wiped page open
 			// while the live app could write its state back. A wipe that throws
@@ -314,7 +308,8 @@
 							const tokens = services ? await services.tokens.getTokens() : null;
 							if (tokens?.accessToken) await revokeVisualizerToken(tokens.accessToken);
 						},
-						() => drive.signOut()
+						() => drive.signOut(),
+						() => getMqttRuntime().erase()
 					],
 					// Freeze, then the history store's owner closes, pauses and lets go
 					// before any removal, so its pools can be removed (S10).
@@ -326,7 +321,6 @@
 			);
 		} finally {
 			freezeCremaWrites();
-			announceReset({ type: 'done' });
 			// Hard reload so every $state / module-singleton re-initialises
 			// from the now-empty stores. The PWA service worker still serves
 			// cached app assets, which is fine; the data layer is what's reset.

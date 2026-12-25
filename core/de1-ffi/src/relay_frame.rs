@@ -120,6 +120,8 @@ pub enum RelayFrame {
     DoseFollow { json: String },
     /// The hub's milk probe on its own (#852).
     MilkProbe { json: String },
+    /// The containers on the hub's scales on their own (#677).
+    Vessels { json: String },
     /// A who-drove-it notice.
     Event { text: String },
 }
@@ -198,6 +200,7 @@ impl From<RelayFrame> for app::Frame {
             RelayFrame::Grinder { json } => Self::Grinder { json },
             RelayFrame::DoseFollow { json } => Self::DoseFollow { json },
             RelayFrame::MilkProbe { json } => Self::MilkProbe { json },
+            RelayFrame::Vessels { json } => Self::Vessels { json },
             RelayFrame::Event { text } => Self::Event { text },
         }
     }
@@ -277,6 +280,7 @@ impl From<app::Frame> for RelayFrame {
             app::Frame::Grinder { json } => Self::Grinder { json },
             app::Frame::DoseFollow { json } => Self::DoseFollow { json },
             app::Frame::MilkProbe { json } => Self::MilkProbe { json },
+            app::Frame::Vessels { json } => Self::Vessels { json },
             app::Frame::Event { text } => Self::Event { text },
         }
     }
@@ -359,6 +363,10 @@ mod tests {
                 ended_at_ms: Some(1_790_000_000_000),
             }),
             pick_lock: None,
+            recipe_save: Some(de1_domain::RecipeSaveTarget {
+                name: body,
+                changed: true,
+            }),
         };
         let message = |fields: &de1_domain::RecipeRelayFields| {
             let json = serde_json::to_string(fields).unwrap();
@@ -406,6 +414,6 @@ mod tests {
                 type_name: "x".into()
             }
         );
-        assert_eq!(relay_frame_types().len(), 22);
+        assert_eq!(relay_frame_types().len(), 23);
     }
 }

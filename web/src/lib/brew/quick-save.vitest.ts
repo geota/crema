@@ -336,6 +336,30 @@ describe('Quick Controls Save', () => {
 		expect(r.undo).toBeNull();
 	});
 
+	it('a copy the recipe boot refuses to pick is saved, not made active, and says what to finish', () => {
+		profiles.setActive(builtin.id);
+		const told: string[] = [];
+		const { plan, opts } = dialled(builtin, 13, builtin.dose + 1);
+		expect(plan.activateCopy).toBe(true);
+		const asking = (answer: string | null): QuickSaveDeps => ({
+			...deps,
+			beforeActivate: (copy) => told.push(copy.name),
+			pickCopy: (_, make) => {
+				if (answer === null) make();
+				return answer;
+			}
+		});
+		const held = runQuickSave(plan, asking('Finish steaming first'), { ...opts, copyName: 'Held copy' })!;
+		const copy = profiles.all.find((p) => p.name === 'Held copy')!;
+		expect(profiles.activeId).toBe(builtin.id);
+		expect(told, 'this cup was not saved to it').toEqual([]);
+		expect(held.loadNow).toEqual({ profileId: copy.id });
+		expect(held.message.endsWith(' · Finish steaming first')).toBe(true);
+		const made = runQuickSave(plan, asking(null), { ...opts, copyName: 'Made copy' })!;
+		expect(profiles.get(profiles.activeId!)?.name).toBe('Made copy');
+		expect(made.loadNow).toBeNull();
+	});
+
 	it('Save as new during a guided brew is saved but not made active', () => {
 		const mine = custom();
 		profiles.setActive(mine.id);

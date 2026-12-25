@@ -332,7 +332,7 @@ describe('a backfill recomputes the summary', () => {
 });
 
 describe('the legacy backend merges on write', () => {
-	it('a row edit, a restore plan passing rows through, and adopted rows keep profile, brew series and samples', async () => {
+	it('a row edit and a restore plan passing rows through keep profile, brew series and samples', async () => {
 		const machine = { ...realShot(1, realSamples(5)), visualizerId: null };
 		const brew = guidedBrew(2);
 		await writeOldCopy([machine, brew]);
@@ -348,8 +348,6 @@ describe('the legacy backend merges on write', () => {
 			series: []
 		}));
 		expect(r.stored).toBe(true);
-		// Rows another tab wrote, handed in as rows.
-		store.adoptRows(p3RowsOf(store).raw);
 		store.setRating(brew.id, 5);
 
 		// Whole in this tab, too: memory kept what the rows handed in lacked.

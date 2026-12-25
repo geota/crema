@@ -2,6 +2,8 @@ package coffee.crema.ui
 
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import android.app.Application
@@ -45,6 +47,8 @@ internal object VmHarness {
      * The boot the next [build] takes (R12's selector, [AppBoot]): the facade
      * by default, so the tests written for it keep it; a recipe-runner test
      * sets [AppBootKind.Recipes], or null for the selector's own choice.
+     * A session that starts as a remote or a replay takes the selector's own
+     * choice instead of the facade: only the build switch gives it that (#860).
      * Reset by [end]. Activity-made sessions take the facade too.
      */
     @Volatile var boot: AppBootKind? = AppBootKind.Facade
@@ -62,13 +66,19 @@ internal object VmHarness {
      *  provider, say): the same set-up before and the same tracking after. */
     fun buildWith(make: () -> MainViewModel): MainViewModel {
         val owner = recordOwner()
-        AppBoot.forcedForTest = boot
+        AppBoot.forcedForTest = boot.takeUnless { it == AppBootKind.Facade && startsAsRemoteOrReplay() }
         RelayKeyStore.backendForTests = keystore
         // One restore per process: a test's last one never outlives it.
         coffee.crema.restore.RestoreEngine.resetForTest()
         settleEnded()
         return make().also { built += it; ownerOf[it] = owner ?: "an unnamed test" }
     }
+
+    private fun startsAsRemoteOrReplay(): Boolean = runCatching {
+        val prefs = coreJson.parseToJsonElement(File(app().filesDir, "prefs.json").readText()) as JsonObject
+        fun value(key: String) = (prefs[key] as? JsonPrimitive)?.content
+        value("proxyRole") == "secondary" || value("replayPrimary") == "true"
+    }.getOrDefault(false)
 
     /** The ViewModels built and not yet settled by [settleEnded]. */
     private val built = java.util.concurrent.CopyOnWriteArrayList<MainViewModel>()
@@ -263,7 +273,10 @@ internal object VmHarness {
      * OK inside a lost store's rebuild, before memory's newer rows merge in and
      * are written, so a wait on the health let the test read halfway (#881).
      */
-    fun awaitJob(what: String, job: kotlinx.coroutines.Job) = idleUntil(what) { job.isCompleted }
+    fun awaitJob(what: String, job: kotlinx.coroutines.Job) {
+        idleUntil(what) { job.isCompleted }
+        idle() // what it posted to Main as it ended, see [onMain]
+    }
 
     /**
      * Run the suspend call [block] to completion with the main looper running
@@ -272,6 +285,11 @@ internal object VmHarness {
      * `LibraryController.awaitRows` (a backup, a restore's plan): a
      * `runBlocking` on the Robolectric main thread deadlocks there whenever
      * that work hasn't run yet (FLAKY.md, #417).
+     *
+     * [block] can end on a background thread, just after the looper was idled:
+     * what it said is then in the VM's own state, but the screens' copy
+     * (`MainViewModel.ui`, collected on Main) still waits for the looper. So
+     * the looper idles once more after it.
      */
     @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class, kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     fun <T> onMain(what: String, timeoutMs: Long = 60_000, block: suspend () -> T): T {
@@ -280,6 +298,7 @@ internal object VmHarness {
             start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED,
         ) { block() }
         idleUntil(what, timeoutMs) { job.isCompleted }
+        idle()
         return job.getCompleted()
     }
 
@@ -354,6 +373,16 @@ internal object VmHarness {
         return asked
     }
 
+    /** The DE1 state byte [vm]'s link reported last, as the BLE manager notes
+     *  it before the core is fed; null: none yet on this link. */
+    fun linkState(vm: MainViewModel, byte: Int?) {
+        val ble = MainViewModel::class.java.declaredFields.single { it.type == coffee.crema.ble.De1BleManager::class.java }
+            .apply { isAccessible = true }.get(vm)
+        @Suppress("UNCHECKED_CAST")
+        (coffee.crema.ble.De1BleManager::class.java.getDeclaredField("reportedStates").apply { isAccessible = true }.get(ble)
+            as kotlinx.coroutines.flow.MutableStateFlow<Int?>).value = byte
+    }
+
     /** The VM's [ProxyController], found by type rather than by field name. */
     fun proxyController(vm: MainViewModel): ProxyController {
         val field = MainViewModel::class.java.declaredFields.singleOrNull { it.type == ProxyController::class.java }
@@ -405,9 +434,12 @@ internal object VmHarness {
     /** Every id the VM's history store holds on its truth file: `history.db` on stage 2, `shots.db` on stage 1 (#482). */
     fun truthIds(vm: MainViewModel): Set<String> = library(vm).historyStoreForTest.truthIdsForTest()
 
-    /** [key] of [id]'s row as the VM's history store holds it on its truth file, or null (#482). */
+    /** [key] of [id]'s row as the VM's history store holds it on its truth file, or null (#482): by the app's field names, whichever shape holds the row (the core's, #1262, or the flat one). */
     fun truthField(vm: MainViewModel, id: String, key: String): String? =
-        library(vm).historyStoreForTest.truthRowJsonForTest(id)?.let { coreJson.parseToJsonElement(it).jsonObject[key]?.jsonPrimitive?.content }
+        library(vm).historyStoreForTest.truthRowJsonForTest(id)?.let { raw ->
+            val shot = coffee.crema.history.HistoryTables(coreJson).decodeRow(raw).shot.copy(samples = emptyList(), profile = null, brewSeries = null)
+            coreJson.encodeToJsonElement(coffee.crema.history.StoredShot.serializer(), shot).jsonObject[key]?.jsonPrimitive?.content
+        }
 
     fun library(vm: MainViewModel): LibraryController {
         val field = MainViewModel::class.java.declaredFields.singleOrNull { it.type == LibraryController::class.java }
@@ -415,6 +447,31 @@ internal object VmHarness {
         field.isAccessible = true
         return field.get(vm) as LibraryController
     }
+
+    /**
+     * Until what shots take from their bags has landed: a weight changes with
+     * the row's write (X70). That write ends on IO, perhaps just after the
+     * looper was idled, and the screens' copy ([MainViewModel.ui]) then still
+     * shows the weight before it: so the looper idles once more, as in [onMain].
+     */
+    fun settleBags(vm: MainViewModel) {
+        idleUntil("the bags") { library(vm).bagsSettledForTest }
+        idle()
+    }
+
+    /** The VM's [MachineSessionController], found by type. */
+    fun session(vm: MainViewModel): MachineSessionController {
+        val field = MainViewModel::class.java.declaredFields.singleOrNull { it.type == MachineSessionController::class.java }
+            ?: error("MainViewModel no longer holds exactly one MachineSessionController field: update VmHarness.session")
+        field.isAccessible = true
+        return field.get(vm) as MachineSessionController
+    }
+
+    /** What History's lists read the index through ([MainViewModel.historyIndexReads]), for a test to take away and give back. */
+    @Suppress("UNCHECKED_CAST")
+    fun indexReads(vm: MainViewModel) =
+        coffee.crema.history.HistoryStore::class.java.getDeclaredField("reads").apply { isAccessible = true }
+            .get(library(vm).historyStoreForTest) as kotlinx.coroutines.flow.MutableStateFlow<coffee.crema.history.HistoryIndexReads?>
 
     /** The VM's [MaintenanceController], found by type. */
     fun maintenance(vm: MainViewModel): MaintenanceController {
@@ -485,7 +542,9 @@ internal object VmHarness {
     fun awaitPrefsLoaded(vm: MainViewModel) {
         // The history loads apart from the prefs since #310 P3a; tests that read
         // both after this wait for both, as they loaded in one chain before.
-        idleUntil("the prefs load") { prefsLoaded(vm) && vm.historyLoad.isCompleted }
+        awaitLoad("the prefs load", LOAD_TIMEOUT_MS) {
+            mapOf("prefs" to prefsLoaded(vm), "history" to vm.historyLoad.isCompleted)
+        }
     }
 
     /** Whether the VM's startup prefs load has hydrated the UI ([SettingsController.loaded]). */
@@ -503,10 +562,42 @@ internal object VmHarness {
      *  [awaitPrefsLoaded] returns before the custom profiles load, which would
      *  overwrite a profile a test saves in that window, and before the load's
      *  own push of the desired profile. */
-    fun awaitStartupLoaded(vm: MainViewModel) {
-        idleUntil("the startup load") {
-            vm.startupLoad.isCompleted && vm.historyLoad.isCompleted && vm.ownStateLoads.all { it.isCompleted } &&
-                vm.recipeBootRecovery?.isCompleted != false
+    fun awaitStartupLoaded(vm: MainViewModel, timeoutMs: Long = LOAD_TIMEOUT_MS) {
+        awaitLoad("the startup load", timeoutMs) {
+            mapOf(
+                "startup" to vm.startupLoad.isCompleted,
+                "history" to vm.historyLoad.isCompleted,
+                "accounts" to vm.ownStateLoads.all { it.isCompleted },
+                "recipe recovery" to (vm.recipeBootRecovery?.isCompleted != false),
+            )
+        }
+    }
+
+    /** A load takes well under a second (about two with the JVM throttled), but
+     *  one timed out after 10 s on CI and never again. Longer than any stall of
+     *  a runner, and shorter than the build's 3-minute hang watch. */
+    private const val LOAD_TIMEOUT_MS = 60_000L
+
+    /** [idleUntil] every one of [parts] is done. Past 10 s it says on stderr, once,
+     *  what it still waits for, so a load that is only slow leaves a trace; one
+     *  that never ends fails with the same. */
+    private fun awaitLoad(what: String, timeoutMs: Long, parts: () -> Map<String, Boolean>) {
+        val start = System.nanoTime()
+        var told = false
+        fun waitingFor() = "$what still waits for ${parts().filterValues { !it }.keys} after " +
+            "${(System.nanoTime() - start) / 1_000_000}ms, store lock held: ${coffee.crema.persist.StoreLock.mutex.isLocked}, threads in the app:\n" +
+            Thread.getAllStackTraces().filter { (t, stack) -> t != Thread.currentThread() && stack.any { it.className.startsWith("coffee.crema.") } }
+                .entries.joinToString("\n") { (t, stack) -> "\"${t.name}\" ${t.state}\n" + stack.joinToString("\n") { "    at $it" } }
+        try {
+            idleUntil(what, timeoutMs) {
+                if (!told && System.nanoTime() - start > 10_000_000_000) {
+                    told = true
+                    System.err.println("VmHarness: ${waitingFor()}")
+                }
+                parts().values.all { it }
+            }
+        } catch (e: IllegalStateException) {
+            throw IllegalStateException("${e.message}: ${waitingFor()}", e)
         }
     }
 

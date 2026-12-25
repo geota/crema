@@ -1,0 +1,103 @@
+{
+  "fn": "saver_feed_count",
+  "cases": [
+    {
+      "name": "None dated",
+      "input": {
+        "items": [
+          {
+            "title": "t",
+            "link": null,
+            "atUnixMs": null
+          },
+          {
+            "title": "t",
+            "link": null,
+            "atUnixMs": null
+          }
+        ],
+        "nowUnixMs": 3600000000
+      },
+      "expected": "2 items"
+    },
+    {
+      "name": "The newest",
+      "input": {
+        "items": [
+          {
+            "title": "t",
+            "link": null,
+            "atUnixMs": 3340800000
+          },
+          {
+            "title": "t",
+            "link": null,
+            "atUnixMs": null
+          },
+          {
+            "title": "t",
+            "link": null,
+            "atUnixMs": 3592799999
+          }
+        ],
+        "nowUnixMs": 3600000000
+      },
+      "expected": "3 items, newest 2 h ago"
+    },
+    {
+      "name": "One",
+      "input": {
+        "items": [
+          {
+            "title": "t",
+            "link": null,
+            "atUnixMs": 3599941000
+          }
+        ],
+        "nowUnixMs": 3600000000
+      },
+      "expected": "1 item, newest just now"
+    },
+    {
+      "name": "A little ahead: clocks differ",
+      "input": {
+        "items": [
+          {
+            "title": "t",
+            "link": null,
+            "atUnixMs": 3603600000
+          }
+        ],
+        "nowUnixMs": 3600000000
+      },
+      "expected": "1 item, newest just now"
+    },
+    {
+      "name": "Far ahead is no date",
+      "input": {
+        "items": [
+          {
+            "title": "t",
+            "link": null,
+            "atUnixMs": 3603600001
+          },
+          {
+            "title": "t",
+            "link": null,
+            "atUnixMs": 3513600000
+          }
+        ],
+        "nowUnixMs": 3600000000
+      },
+      "expected": "2 items, newest 1 day ago"
+    },
+    {
+      "name": "Empty",
+      "input": {
+        "items": [],
+        "nowUnixMs": 3600000000
+      },
+      "expected": "0 items"
+    }
+  ]
+}

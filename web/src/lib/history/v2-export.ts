@@ -90,7 +90,9 @@ function toRustStoredShot(shot: StoredShot): RustStoredShot {
 					? shot.metadata.rating
 					: null,
 			tds: shot.metadata.tds ?? null,
-			extractionYield: shot.metadata.extractionYield ?? null
+			extractionYield: shot.metadata.extractionYield ?? null,
+			// `my_name` in the document, which Visualizer reads as the barista.
+			barista: shot.metadata.barista ?? null
 		},
 		// The shell's `StoredShot.record` is already the Rust wire shape
 		// (camelCase, ms `elapsed`, nested `sample`). No conversion needed.

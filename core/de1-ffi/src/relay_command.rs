@@ -19,7 +19,7 @@ pub enum RelayCommand {
     },
     /// End whatever the machine is doing.
     Stop,
-    /// Wake a sleeping machine (Stop's wire form).
+    /// Wake the machine if it is still asleep.
     Wake,
     /// Put the machine to sleep.
     Sleep,
@@ -47,6 +47,13 @@ pub enum RelayCommand {
     TareScale,
     /// Tare the hub's dose scale (#667).
     TareDoseScale,
+    /// Pick the container on one of the hub's scales, or none (#677).
+    PickContainer {
+        /// The scale it is on.
+        role: RelayScaleRole,
+        /// One of the hub's containers; none for no container.
+        id: Option<String>,
+    },
     /// Select the active profile.
     SetActiveProfile {
         /// The profile id.
@@ -75,6 +82,18 @@ pub enum RelayCommand {
         run: String,
         /// The step shown.
         step: String,
+        /// When, ms on the hub's monotonic clock.
+        tapped_ms: u64,
+    },
+    /// Set a Steam step of the hub's run for this cup, which the hub's core
+    /// applies as it does a [`Self::RecipeStep`] (#1207).
+    SetSteamStep {
+        /// The run shown when it was tapped.
+        run: String,
+        /// Its Steam step.
+        step: String,
+        /// The value; none goes back to the recipe's.
+        set: Option<RelaySteamStepSet>,
         /// When, ms on the hub's monotonic clock.
         tapped_ms: u64,
     },
@@ -137,6 +156,32 @@ pub enum RelayCommand {
         copy_name: Option<String>,
         /// Save as new.
         as_new: bool,
+        /// To the profile, also with a recipe armed.
+        to_profile: bool,
+    },
+}
+
+/// Which of the hub's scales ([`de1_domain::ScaleRole`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum RelayScaleRole {
+    /// The scale under the group.
+    Cup,
+    /// The dose scale.
+    Dose,
+}
+
+/// What a [`RelayCommand::SetSteamStep`] sets ([`app::SteamStepSet`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum RelaySteamStepSet {
+    /// Milk, in whole grams.
+    MilkG {
+        /// Grams.
+        grams: u16,
+    },
+    /// Steam time, in whole seconds.
+    SteamS {
+        /// Seconds.
+        seconds: u16,
     },
 }
 
@@ -242,6 +287,42 @@ pub enum RelayDecoded {
     },
 }
 
+impl From<RelayScaleRole> for de1_domain::ScaleRole {
+    fn from(r: RelayScaleRole) -> Self {
+        match r {
+            RelayScaleRole::Cup => Self::Cup,
+            RelayScaleRole::Dose => Self::Dose,
+        }
+    }
+}
+
+impl From<de1_domain::ScaleRole> for RelayScaleRole {
+    fn from(r: de1_domain::ScaleRole) -> Self {
+        match r {
+            de1_domain::ScaleRole::Dose => Self::Dose,
+            _ => Self::Cup,
+        }
+    }
+}
+
+impl From<RelaySteamStepSet> for app::SteamStepSet {
+    fn from(s: RelaySteamStepSet) -> Self {
+        match s {
+            RelaySteamStepSet::MilkG { grams } => Self::MilkG(grams),
+            RelaySteamStepSet::SteamS { seconds } => Self::SteamS(seconds),
+        }
+    }
+}
+
+impl From<app::SteamStepSet> for RelaySteamStepSet {
+    fn from(s: app::SteamStepSet) -> Self {
+        match s {
+            app::SteamStepSet::MilkG(grams) => Self::MilkG { grams },
+            app::SteamStepSet::SteamS(seconds) => Self::SteamS { seconds },
+        }
+    }
+}
+
 impl From<RelayRecipeStepAction> for app::RecipeStepAction {
     fn from(a: RelayRecipeStepAction) -> Self {
         match a {
@@ -315,6 +396,10 @@ impl From<RelayCommand> for app::RelayCommand {
             F::CancelMaintenance => Self::CancelMaintenance,
             F::TareScale => Self::TareScale,
             F::TareDoseScale => Self::TareDoseScale,
+            F::PickContainer { role, id } => Self::PickContainer {
+                role: role.into(),
+                id,
+            },
             F::SetActiveProfile { id } => Self::SetActiveProfile { id },
             F::SetActiveRecipe { id } => Self::SetActiveRecipe { id },
             F::RecipeStep {
@@ -340,6 +425,19 @@ impl From<RelayCommand> for app::RelayCommand {
                     step,
                     tapped_ms,
                 },
+            },
+            F::SetSteamStep {
+                run,
+                step,
+                set,
+                tapped_ms,
+            } => Self::SetSteamStep {
+                tap: app::RecipeTap {
+                    run,
+                    step,
+                    tapped_ms,
+                },
+                set: set.map(Into::into),
             },
             F::SetActiveBean { id } => Self::SetActiveBean { id },
             F::SetActiveGrinder { id, name } => Self::SetActiveGrinder { id, name },
@@ -368,7 +466,15 @@ impl From<RelayCommand> for app::RelayCommand {
             F::ResetCup { field } => Self::ResetCup {
                 field: field.map(Into::into),
             },
-            F::QuickSave { copy_name, as_new } => Self::QuickSave { copy_name, as_new },
+            F::QuickSave {
+                copy_name,
+                as_new,
+                to_profile,
+            } => Self::QuickSave {
+                copy_name,
+                as_new,
+                to_profile,
+            },
         }
     }
 }
@@ -390,6 +496,10 @@ impl From<app::RelayCommand> for RelayCommand {
             A::CancelMaintenance => Self::CancelMaintenance,
             A::TareScale => Self::TareScale,
             A::TareDoseScale => Self::TareDoseScale,
+            A::PickContainer { role, id } => Self::PickContainer {
+                role: role.into(),
+                id,
+            },
             A::SetActiveProfile { id } => Self::SetActiveProfile { id },
             A::SetActiveRecipe { id } => Self::SetActiveRecipe { id },
             A::RecipeStep { tap, action } => Self::RecipeStep {
@@ -401,6 +511,12 @@ impl From<app::RelayCommand> for RelayCommand {
             A::EndRecipe { tap } => Self::EndRecipe {
                 run: tap.run,
                 step: tap.step,
+                tapped_ms: tap.tapped_ms,
+            },
+            A::SetSteamStep { tap, set } => Self::SetSteamStep {
+                run: tap.run,
+                step: tap.step,
+                set: set.map(Into::into),
                 tapped_ms: tap.tapped_ms,
             },
             A::SetActiveBean { id } => Self::SetActiveBean { id },
@@ -422,7 +538,15 @@ impl From<app::RelayCommand> for RelayCommand {
             A::ResetCup { field } => Self::ResetCup {
                 field: field.map(Into::into),
             },
-            A::QuickSave { copy_name, as_new } => Self::QuickSave { copy_name, as_new },
+            A::QuickSave {
+                copy_name,
+                as_new,
+                to_profile,
+            } => Self::QuickSave {
+                copy_name,
+                as_new,
+                to_profile,
+            },
         }
     }
 }
@@ -490,7 +614,7 @@ mod tests {
             .as_deref(),
             Some("steam time out of range: 121.0")
         );
-        assert_eq!(relay_command_methods().len(), 17);
+        assert_eq!(relay_command_methods().len(), 20);
         assert_eq!(relay_machine_states().len(), 8);
     }
 }

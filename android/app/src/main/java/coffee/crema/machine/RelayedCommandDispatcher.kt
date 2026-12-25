@@ -26,9 +26,6 @@ class RelayedCommandDispatcher(
     private val machine: LocalMachine,
     /** This primary's name, for a refusal the secondary shows. */
     private val hostName: () -> String,
-    /** Whether the machine reads idle or asleep: words a relayed IDLE as a
-     *  wake rather than a stop. */
-    private val machineIdle: () -> Boolean,
     /** Tell the other mirrors and this primary's user who drove the machine. */
     private val announce: (text: String, origin: CommandOrigin) -> Unit,
     private val log: (String) -> Unit,
@@ -55,15 +52,19 @@ class RelayedCommandDispatcher(
         when (cmd) {
             is MachineCommand.SetActiveRecipe ->
                 return recipe(method, origin) { machine.pickRecipe(cmd, origin) }
-            is MachineCommand.RecipeStep, is MachineCommand.EndRecipe ->
+            is MachineCommand.RecipeStep, is MachineCommand.EndRecipe, is MachineCommand.SetSteamStep ->
                 return recipe(method, origin) { machine.tapRecipe(cmd) }
+            is MachineCommand.QuickSave ->
+                return recipe(method, origin) { machine.quickSave(cmd) }
+            is MachineCommand.PickContainer ->
+                return recipe(method, origin) { machine.pickContainer(cmd) }
             else -> Unit
         }
         return order.withLock { withContext(lane) { run(method, cmd, origin, tappedMs) } }
     }
 
     /**
-     * A recipe pick, or a tap on the run ([ask]): asked of the core in its
+     * A recipe or container pick, a tap on the run, or a Save ([ask]): asked of the core in its
      * turn, and answered with what it said. Its change is written afterwards
      * (X66), so nothing here waits for the store; other peers' commands don't
      * wait for the answer either.
@@ -136,7 +137,7 @@ class RelayedCommandDispatcher(
     /** The predicate of "<who> …" for a command worth announcing, else null. */
     private fun phrase(cmd: MachineCommand.Relayable): String? = when (cmd) {
         MachineCommand.StartShot -> "started a shot"
-        MachineCommand.Stop -> if (machineIdle()) "woke the machine" else "stopped the machine"
+        MachineCommand.Stop -> "stopped the machine"
         MachineCommand.Wake -> "woke the machine"
         MachineCommand.Sleep -> "put the machine to sleep"
         MachineCommand.StartSteam, MachineCommand.StartSteamRinse -> "started steam"
@@ -146,7 +147,10 @@ class RelayedCommandDispatcher(
         MachineCommand.TareDoseScale -> "tared the dose scale"
         MachineCommand.StartDescale, MachineCommand.StartClean, MachineCommand.CancelMaintenance -> null
         // Its own message reaches the hub's user; the snapshot shows the rest.
-        is MachineCommand.QuickSave, is MachineCommand.SetActiveRecipe, is MachineCommand.RecipeStep, is MachineCommand.EndRecipe -> null
+        is MachineCommand.QuickSave, is MachineCommand.SetActiveRecipe, is MachineCommand.RecipeStep, is MachineCommand.EndRecipe,
+        is MachineCommand.SetSteamStep -> null
+        // The hub's readout shows it (L4-5).
+        is MachineCommand.PickContainer -> null
         is MachineCommand.Config -> null
     }
 }

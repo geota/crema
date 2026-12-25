@@ -1,0 +1,99 @@
+{
+	"title": "Bag",
+	"actions": [
+		{
+			"id": "open",
+			"shown": {
+				"webWide": "Open Example Bag",
+				"webPhone": "Open Example Bag",
+				"androidWide": "Example Bag",
+				"androidPhone": "Example Roaster"
+			}
+		},
+		{
+			"id": "set-active",
+			"shown": {
+				"webWide": "Set active",
+				"webPhone": "Set active",
+				"androidWide": "Set active",
+				"androidPhone": "Set active"
+			}
+		},
+		{
+			"id": "favourite",
+			"shown": {
+				"webWide": "Pin",
+				"webPhone": ["Pin Example Bag", "Favourite", "Pin to brew picker"],
+				"androidWide": "star",
+				"androidPhone": ["star", "Favourite"]
+			}
+		},
+		{
+			"id": "edit",
+			"shown": {
+				"webWide": "Edit",
+				"webPhone": ["Edit Example Bag", "Edit"],
+				"androidWide": "pencil-simple",
+				"androidPhone": "pencil-simple"
+			}
+		},
+		{
+			"id": "duplicate",
+			"shown": {
+				"webWide": "Duplicate",
+				"webPhone": "Duplicate bag",
+				"androidWide": "copy",
+				"androidPhone": "Duplicate bag"
+			}
+		},
+		{
+			"id": "freeze",
+			"shown": {
+				"androidWide": "Freeze bag",
+				"androidPhone": "Move to freezer"
+			},
+			"gaps": {
+				"webWide": "In the bag's editor: Frozen storage",
+				"webPhone": "In the bag's editor: Frozen storage"
+			}
+		},
+		{
+			"id": "archive",
+			"shown": {
+				"webWide": "Archive",
+				"webPhone": "Archive",
+				"androidWide": "Archive",
+				"androidPhone": "Archive"
+			}
+		},
+		{
+			"id": "log-brew",
+			"shown": {
+				"webWide": "Log a brew",
+				"webPhone": "Log a brew",
+				"androidWide": "Log a brew",
+				"androidPhone": "Log a brew"
+			}
+		},
+		{
+			"id": "delete",
+			"shown": {
+				"webWide": ["Delete Example Bag", "Delete from this device"],
+				"webPhone": ["Delete Example Bag", "Delete bag"],
+				"androidWide": ["Delete", "Delete bag"],
+				"androidPhone": ["Delete", "Delete bag"]
+			}
+		},
+		{
+			"id": "delete-everywhere",
+			"shown": {
+				"webWide": "Delete here and on Visualizer"
+			},
+			"gaps": {
+				"webPhone": "The delete dialog asks",
+				"androidWide": "The delete dialog asks",
+				"androidPhone": "The delete dialog asks"
+			}
+		}
+	]
+}

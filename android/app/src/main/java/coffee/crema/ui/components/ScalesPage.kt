@@ -51,6 +51,8 @@ import coffee.crema.core.VesselReadout
 import coffee.crema.ui.LiveReadouts
 import coffee.crema.ui.TARE_THEN_WEIGH
 import coffee.crema.ui.cupScaleBusy
+import coffee.crema.ui.doseReadingG
+import coffee.crema.ui.picksVessels
 import coffee.crema.ui.vesselsHere
 import coffee.crema.ui.rememberVessel
 import coffee.crema.ui.scaleAssignmentBusy
@@ -139,7 +141,8 @@ internal data class ScaleLiveValues(
 
 /** What a row's vessel does (#670): the chip, the ledger line and the weight's long press. */
 internal data class RowVesselActions(
-    val onChip: (ScaleRowRole, VesselReadout?) -> Unit = { _, _ -> },
+    /** Null on a remote, as [onPick]. */
+    val onChip: ((ScaleRowRole, VesselReadout?) -> Unit)? = null,
     val onLedger: (ScaleRowRole) -> Unit = {},
     /** Null on a remote: the vessels are the hub's. */
     val onPick: ((ScaleRowRole) -> Unit)? = null,
@@ -364,7 +367,7 @@ private fun ScaleRowFor(
             null
         },
         vessel = vessel,
-        onChip = { vesselActions.onChip(role, vessel) },
+        onChip = vesselActions.onChip?.let { tap -> { tap(role, vessel) } },
         onLedger = { vesselActions.onLedger(role) },
         onPick = vesselActions.onPick?.let { pick -> { pick(role) } },
         onTapWeight = { vesselActions.onTapWeight(role) },
@@ -397,7 +400,7 @@ internal fun ScaleInstrumentRow(
     modifier: Modifier = Modifier,
     below: (@Composable () -> Unit)? = null,
     vessel: VesselReadout? = null,
-    onChip: () -> Unit = {},
+    onChip: (() -> Unit)? = null,
     onLedger: () -> Unit = {},
     onPick: (() -> Unit)? = null,
     onTapWeight: () -> Unit = {},
@@ -920,9 +923,9 @@ internal fun ScaleTabContent(
     // ── The container on each scale (#670) ──
     val vesselSheet = rememberVesselSheet(ui)
     val vesselActions = RowVesselActions(
-        onChip = { role, vessel -> onVesselChip(vm, ui, role.core, vessel) { vesselSheet.open(VesselSheet.Kind.PICKER, role.core) } },
+        onChip = if (!ui.picksVessels) null else { role, vessel -> onVesselChip(vm, ui, role.core, vessel) { vesselSheet.open(VesselSheet.Kind.PICKER, role.core) } },
         onLedger = { role -> vesselSheet.open(VesselSheet.Kind.LEDGER, role.core) },
-        onPick = if (!ui.vesselsHere) null else { role -> vesselSheet.open(VesselSheet.Kind.PICKER, role.core) },
+        onPick = if (!ui.picksVessels) null else { role -> vesselSheet.open(VesselSheet.Kind.PICKER, role.core) },
         // The Tare button is as it was: the core decides.
         onTapWeight = { role -> if (role == ScaleRowRole.BREW && ui.cupScaleBusy) vm.sayTareRefused() else onTare(role) },
     )
@@ -942,7 +945,7 @@ internal fun ScaleTabContent(
                 vm = vm,
                 ui = ui,
                 live = ScaleLiveValues(
-                    live.scaleWeightG, live.doseScaleWeightG, live.scaleFlowGPerS, live.scaleTimerMs,
+                    live.scaleWeightG, ui.doseReadingG(live), live.scaleFlowGPerS, live.scaleTimerMs,
                     brewVessel = rememberVessel(ui, live, coffee.crema.core.ScaleRole.Cup),
                     doseVessel = rememberVessel(ui, live, coffee.crema.core.ScaleRole.Dose),
                 ),

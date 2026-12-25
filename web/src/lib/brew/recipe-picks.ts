@@ -1,45 +1,32 @@
 /**
- * This device's picks on the recipe boot (recipes-unified §3.4, #1226), as
- * Android's `RecipePicks`: the core's gate refuses one while something is
- * being made, and says when one ends the run armed or between steps.
+ * This device's picks on the recipe boot (recipes-unified §3.4, X69, #1226),
+ * as Android's `RecipePicks`. The core decides a pick and ends the run it
+ * leaves (`commit_pick`): one only armed is disarmed, one between steps gets
+ * its End. The selection then changes here, in the same turn, and an Undo of
+ * it is offered. Refused, nothing changes.
  *
- * - A live run (between steps) is ended first, on its current step through
- *   the entry that step takes, then the pick is made, with an Undo of the
- *   selection. The pick waits for the End, and isn't made if the run moved on.
- * - An armed run is left: the core keeps it until the next arm replaces it,
- *   and its pour no longer starts it. The pick is made at once, with Undo.
- *
- * Undo puts each part back if it is still as the pick left it. The run stays
- * ended: Undo arms and starts nothing.
+ * Undo puts each part of the selection back if it is still as the pick left
+ * it. The run stays ended: Undo arms and starts nothing.
  */
-import {
-	PickTarget,
-	RunActionKind,
-	RunPhase,
-	StepGroup,
-	type PickRequest,
-	type RecipeRunView
-} from '#lib/core/crema-core.js';
-import type { CremaApp } from '#lib/state/app.svelte.js';
+import { PickTarget, type PickRequest } from '#lib/core/crema-core.js';
 import { bootedRecipeApp } from '#lib/state/app-boot.svelte.js';
 import { getBeanStore } from '#lib/bean/store.svelte.js';
 import { getProfileStore } from '#lib/profiles/index.js';
 import { dismissToast, toast } from '#lib/components/shared/toast.svelte.js';
-import { describeError } from '#lib/utils/error.js';
-import { gateAnswer } from './pick-gate';
+import { hubUndo } from './hub-undo.svelte';
+import { CANT_CHECK, gateAnswer } from './pick-gate';
 import { runArmedOrLive, runLive } from './recipe-run.svelte';
 import { getBrewSelectionStore } from './selection.svelte.js';
 
-const CANT_CHECK = "Couldn't check what's running";
-
 /** What a pick can change. */
-interface Selection {
+export interface PickSelection {
 	recipe: string | null;
 	profile: string | null;
 	bag: string | null;
 }
 
-function selection(): Selection {
+/** What Brew has selected now. */
+export function pickSelection(): PickSelection {
 	return {
 		recipe: getBrewSelectionStore().recipeId,
 		profile: getProfileStore().activeId,
@@ -48,57 +35,46 @@ function selection(): Selection {
 }
 
 /** The offered Undo: its toast, and the selection before and after the pick. */
-let undo: { seq: number; toast: number; before: Selection; after: Selection } | null = null;
+let undo: { seq: number; toast: number; before: PickSelection; after: PickSelection } | null = null;
 let seq = 0;
 
-/** A pick the gate decided: whether it was allowed, and when it has been made (or won't be). */
-export interface RecipeBootPick {
-	allowed: boolean;
-	made: Promise<void>;
-}
-
 /**
- * Make the pick `request`, called `name`, with `make`, on the recipe boot.
- * Refused by the gate: what to finish, and nothing changes. `undefined` on
- * the facade, whose old rules the caller keeps.
+ * Make the pick `request`, called `name`: `make` changes the selection, once
+ * the core has allowed it and ended the run it leaves. Whether it was made;
+ * `refused` is told what to finish when not. `undefined` on the facade,
+ * whose old rules the caller keeps. `undoable`: offer an Undo of it.
  */
-export function recipeBootPick(request: PickRequest, name: string, make: () => unknown): RecipeBootPick | undefined {
+export function recipeBootPick(
+	request: PickRequest,
+	name: string,
+	make: () => void,
+	refused: (message: string) => void = (message) => void toast.info(message),
+	undoable = true
+): boolean | undefined {
 	const app = bootedRecipeApp();
 	if (!app) return undefined;
-	const gate = gateAnswer(app.pickVerdict(request));
+	const run = app.localRecipeView;
+	const before = pickSelection();
+	const answer = app.commitPick(request, make);
+	if (answer != null && 'refused' in answer) {
+		refused(answer.refused);
+		return false;
+	}
+	const gate = gateAnswer(answer);
 	if (!gate.allowed) {
-		toast.info(gate.message ?? CANT_CHECK);
-		return { allowed: false, made: Promise.resolve() };
+		refused(gate.message ?? CANT_CHECK);
+		return false;
 	}
-	const live = app.localRecipeView;
-	const view = runArmedOrLive(live) ? live : null;
-	const recipe = request.target === PickTarget.Recipe;
-	// The recipe already armed or running is picked: nothing to replace.
-	if (recipe && view != null && view.recipeId === request.id) {
-		app.recipeLeftRunId = null;
-		return { allowed: true, made: settled(make) };
+	// Newer than a hub's pick, whose Undo goes with it.
+	hubUndo.offered = null;
+	// A parked run stays: nothing of it was left. A hub's pick has nobody here to undo it.
+	if (undoable && request.origin.kind !== 'headless' && gate.endsRun && runArmedOrLive(run)) {
+		offer(runLive(run) ? `Ended “${run?.recipeName ?? ''}”` : `Picked “${name}”`, before, after(request, before));
 	}
-	if (!gate.endsRun || view == null || left(app, view)) return { allowed: true, made: settled(make) };
-	const made = async () => {
-		const before = selection();
-		await settled(make);
-		if (recipe || selection().recipe == null) app.recipeLeftRunId = view.runId ?? null;
-		offer(runLive(view) ? `Ended “${view.recipeName ?? ''}”` : `Picked “${name}”`, before, after(request, before));
-	};
-	if (!runLive(view)) return { allowed: true, made: made() };
-	return { allowed: true, made: endRun(app, view).then((ended) => (ended ? made() : undefined)) };
+	return true;
 }
 
-async function settled(make: () => unknown): Promise<void> {
-	await make();
-}
-
-/** `view` is the armed run a pick left. */
-function left(app: CremaApp, view: RecipeRunView): boolean {
-	return view.phase === RunPhase.Armed && view.runId === app.recipeLeftRunId;
-}
-
-function after(request: PickRequest, before: Selection): Selection {
+function after(request: PickRequest, before: PickSelection): PickSelection {
 	switch (request.target) {
 		case PickTarget.Recipe:
 			return { ...before, recipe: request.id };
@@ -106,32 +82,15 @@ function after(request: PickRequest, before: Selection): Selection {
 			return { ...before, recipe: null, profile: request.id };
 		case PickTarget.LibraryLoad:
 			return { ...before, profile: request.id };
-		default:
-			return { ...before, bag: request.id };
+		default: {
+			// A bag brings its linked profile, a moment later.
+			const linked = getBeanStore().getBean(request.id)?.linkedProfileId;
+			return { ...before, bag: request.id, profile: linked ?? before.profile };
+		}
 	}
 }
 
-/**
- * End the live run `view` on the step it shows, through that step's entry: a
- * machine step's End is the runner's (§3.10), as the runner's own End button
- * sends it. False, with the core's message, when it refused (the run moved on).
- */
-async function endRun(app: CremaApp, view: RecipeRunView): Promise<boolean> {
-	const runId = view.runId;
-	if (!runId) return false;
-	const step = view.steps.find((s) => s.id === view.current);
-	const action = view.current ? { runId, action: RunActionKind.End, stepId: view.current } : { runId, action: RunActionKind.End };
-	try {
-		const refused = await (step?.group === StepGroup.Machine ? app.localRecipeMachineStepAction(action) : app.localRecipeHandAction(action));
-		if (refused) toast.info(refused);
-		return refused == null;
-	} catch (e) {
-		toast.error(`Couldn't end the recipe: ${describeError(e)}`);
-		return false;
-	}
-}
-
-function offer(message: string, before: Selection, after: Selection): void {
+function offer(message: string, before: PickSelection, after: PickSelection): void {
 	if (undo) dismissToast(undo.toast);
 	const n = ++seq;
 	const id = toast.action(message, 'Undo', () => undoPick(n), 8000, 'info', {
@@ -144,8 +103,9 @@ function offer(message: string, before: Selection, after: Selection): void {
 
 /**
  * Undo the pick `n`: each part it changed goes back, if it is still as the
- * pick left it. Refused, with what to finish, while something is being made
- * or another recipe is in progress.
+ * pick left it. Refused, with what to finish, while something is being made.
+ * The pick left no run, so one armed or in progress now is newer: the Undo
+ * then changes nothing.
  */
 function undoPick(n: number): void {
 	const u = undo?.seq === n ? undo : null;
@@ -157,20 +117,29 @@ function undoPick(n: number): void {
 		toast.info(gate.message ?? CANT_CHECK);
 		return;
 	}
-	if (runLive(app.localRecipeView)) {
-		toast.info('Finish the current recipe first');
+	const run = app.localRecipeView;
+	if (runArmedOrLive(run)) {
+		toast.info(runLive(run) ? 'Finish the current recipe first' : 'Not undone: another recipe is ready');
 		return;
 	}
-	const now = selection();
-	if (u.before.bag !== u.after.bag && now.bag === u.after.bag) getBeanStore().setActiveBean(u.before.bag);
-	// After the bag, whose own profile may have come with it.
-	if ((u.before.profile !== u.after.profile && now.profile === u.after.profile) || u.before.bag !== u.after.bag) {
-		const profile = u.before.profile;
-		if (profile && profile !== selection().profile) getProfileStore().setActive(profile);
+	const now = pickSelection();
+	const profile = u.before.profile !== u.after.profile && now.profile === u.after.profile ? u.before.profile : null;
+	putBack(u.before, u.after, profile);
+}
+
+/**
+ * Each part a pick changed from `before` to `after` goes back, if it is still
+ * as the pick left it; then the profile is `profile` (`null`: as it is).
+ */
+export function putBack(before: PickSelection, after: PickSelection, profile: string | null): void {
+	const now = pickSelection();
+	if (before.bag !== after.bag && now.bag === after.bag) {
+		getBeanStore().setActiveBean(before.bag);
 	}
-	if (u.before.recipe !== u.after.recipe && now.recipe === u.after.recipe) {
-		app.recipeLeftRunId = null;
-		if (u.before.recipe) getBrewSelectionStore().pickRecipe(u.before.recipe);
+	// A bag's own profile too, unless another was picked since.
+	if (profile !== null) getProfileStore().setActive(profile);
+	if (before.recipe !== after.recipe && now.recipe === after.recipe) {
+		if (before.recipe) getBrewSelectionStore().pickRecipe(before.recipe);
 		else getBrewSelectionStore().clearRecipe();
 	}
 }

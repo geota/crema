@@ -199,7 +199,7 @@ class ReplaceCoreRowsVmTest {
         flatShot(vm, "shot-old", 1_600_000_000_000)
         val library = VmHarness.library(vm)
         // Nothing of the recipe route on its way: an edit meanwhile is turned down.
-        VmHarness.idleUntil("written") { library.recipeInputSettled && !library.recipeLibraryBlockedForTest }
+        VmHarness.idleUntil("written") { library.recipeInputSettled && !library.recipeWaits }
         VmHarness.onMain("note") { library.updateShot(id, 0, "In the backup") }
         VmHarness.idleUntil("the note") { coreNote(vm, id) == "In the backup" }
         // The backup also holds an older flat shot this device never had.
@@ -284,5 +284,77 @@ class ReplaceCoreRowsVmTest {
         }
         val said = vm.ui.value.userMessages.last { it.startsWith("Restore stopped") }
         assertTrue(said.startsWith("Restore stopped at shots: the history refused the backup’s shots (Recipe capture is pending)"), said)
+    }
+
+    /** history.db's row of [id] without its curve, as one that lost it, and a new session on it. */
+    private fun withoutCurve(vm: MainViewModel, id: String): MainViewModel {
+        val o = obj(raw(vm, id))
+        val bare = kotlinx.serialization.json.JsonObject(o + ("record" to
+            kotlinx.serialization.json.JsonObject(o.getValue("record").jsonObject + ("samples" to kotlinx.serialization.json.JsonArray(emptyList())))))
+        val history = VmHarness.library(vm).historyStoreForTest
+        history.truthUpsertForTest(bare.toString())
+        kotlinx.coroutines.runBlocking { history.loadAll() }
+        assertEquals(0, VmHarness.whole(vm, id).samples.size, "no curve here")
+        return vm
+    }
+
+    @Test fun `a Merge fills the curve a recipe's shot lacks here, and keeps the note`() {
+        val vm = session()
+        val id = recipeShot(vm)
+        val backup = assertNotNull(VmHarness.backupBytes(vm))
+        val library = VmHarness.library(vm)
+        VmHarness.onMain("note") { library.updateShot(id, 0, "Changed here") }
+        VmHarness.idleUntil("the note") { coreNote(vm, id) == "Changed here" }
+        withoutCurve(vm, id)
+        VmHarness.restore(vm, backup, MainViewModel.RestoreMode.MERGE)
+        // coreNote checks the curve is inline.
+        assertEquals("Changed here", coreNote(vm, id))
+        assertEquals(1, VmHarness.whole(vm, id).samples.size)
+    }
+
+    @Test fun `a note typed as the cup's checkpoint is queued lands`() {
+        val vm = session()
+        val id = recipeShot(vm)
+        val library = VmHarness.library(vm)
+        repeat(20) { n ->
+            VmHarness.onMain("a change to write, then the note") {
+                library.recipeCheckpoint(70_000L + n, System.currentTimeMillis())
+                library.updateShot(id, 0, "Note $n")
+            }
+            VmHarness.idleUntil("note $n") { coreNote(vm, id) == "Note $n" }
+        }
+    }
+
+    @Test fun `a shot the history refuses in a Merge is said, and the rest of the backup lands`() {
+        val vm = session()
+        val id = recipeShot(vm)
+        flatShot(vm, "shot-old", 1_600_000_000_000)
+        val backup = assertNotNull(VmHarness.backupBytes(vm))
+        val library = VmHarness.library(vm)
+        val history = library.historyStoreForTest
+        withoutCurve(vm, id)
+        val dose = history.row(id)!!.doseG
+        // The recipe shot's row changes a recorded fact as the merge comes to write it.
+        library.beforeRestoreRows = { history.put(listOf(history.row(id)!!.copy(doseG = 1f))) }
+        try {
+            VmHarness.onMain("the restore's plan") { vm.restoreBackupBytes(withAnother(backup), MainViewModel.RestoreMode.MERGE) }
+            VmHarness.idleUntil("the restore") { vm.ui.value.userMessages.any { it.startsWith("Restored ") || it.startsWith("Restore stopped") } }
+        } finally {
+            library.beforeRestoreRows = null
+        }
+        val said = vm.ui.value.userMessages
+        assertTrue(said.none { it.startsWith("Restore stopped") }, "$said")
+        assertTrue("1 shot in the backup couldn't be restored" in said, "$said")
+        assertNotNull(VmHarness.wholeOrNull(vm, "shot-new"), "the other shot landed")
+        assertEquals(dose, history.row(id)!!.doseG, "the refused one stays as it was")
+    }
+
+    /** The backup with one more flat shot, "shot-new", this device never had. */
+    private fun withAnother(zip: ByteArray) = rewrite(zip) { line ->
+        when {
+            "\"id\":\"shot-old\"" in line -> listOf(line, line.replace("shot-old", "shot-new").replace("1600000000000", "1590000000000"))
+            line.startsWith("{\"kind\":\"crema-backup/v1\"") -> listOf(Regex("\"shotCount\":(\\d+)").replace(line) { "\"shotCount\":${it.groupValues[1].toInt() + 1}" })
+            else -> listOf(line)
+        }
     }
 }

@@ -1,10 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, tick, unmount } from 'svelte';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { initTestWasm } from '#lib/testing/test-init.js';
 import { getBeanStore, type Bean } from '#lib/bean/index.js';
 import { LIBRARY_IMPORT_RULE, MERGE_RULE } from '#lib/bean/import-rules.js';
+import { getHistoryStore } from '#lib/history/index.js';
+import { heldBags } from '#lib/testing/held-bags.js';
 import BeanImportDialog from './BeanImportDialog.svelte';
 
 /**
@@ -97,6 +99,40 @@ describe('BeanImportDialog: an Android bean export (F11b)', () => {
 		expect(getBeanStore().getBean('bean:android-1')?.name).toBe('Halo Hambela');
 		expect(getBeanStore().getBean('bean:android-2')?.name).toBe('House (edited here)');
 		expect(getBeanStore().beans).toHaveLength(2);
+	});
+
+	it('a bag here whose weight can\'t be set now is left as it is and named; the new one goes in (X70)', async () => {
+		const [halo] = readFileSync(FIXTURE, 'utf8').split('\n').filter((l) => l.includes('"kind":"bean"')).map((l) => JSON.parse(l) as Bean);
+		getBeanStore().bulkAdd([{ ...halo, name: 'Halo (older here)', remaining: 7, updatedAt: halo.updatedAt - 1 }], []);
+		getBeanStore().bagsAreHistorys();
+		try {
+			await importFixture();
+			await settle(() => document.body.textContent!.includes('Not updated'));
+			expect(document.body.textContent).toMatch(/Not updated: Halo Hambela\. History isn’t available/);
+			expect(getBeanStore().getBean('bean:android-1')).toMatchObject({ name: 'Halo (older here)', remaining: 7 });
+			expect(getBeanStore().getBean('bean:android-2')).toBeTruthy();
+		} finally { getBeanStore().bagsAreOwn(); }
+	});
+
+	it('a shot that lands from a bag here meanwhile makes it newer than the file: it keeps its weight and is named (X70)', async () => {
+		const [halo] = readFileSync(FIXTURE, 'utf8').split('\n').filter((l) => l.includes('"kind":"bean"')).map((l) => JSON.parse(l) as Bean);
+		getBeanStore().bulkAdd([{ ...halo, name: 'Halo (older here)', bagSize: 100, remaining: 70, updatedAt: halo.updatedAt - 1 }], []);
+		const held = await heldBags(getBeanStore());
+		const land = vi.spyOn(getHistoryStore(), 'landTakes').mockImplementation(async () => {
+			held.take('bean:android-1', 18);
+			return true;
+		});
+		try {
+			await importFixture();
+			await settle(() => document.body.textContent!.includes('Not updated'));
+			expect(document.body.textContent).toMatch(/Not updated: Halo Hambela\. Changed here since/);
+			expect(held.of('bean:android-1')).toEqual({ remaining: 52, bagSize: 100 });
+			expect(getBeanStore().getBean('bean:android-1')).toMatchObject({ name: 'Halo (older here)', remaining: 52 });
+			expect(getBeanStore().getBean('bean:android-2')).toBeTruthy();
+		} finally {
+			land.mockRestore();
+			held.release();
+		}
 	});
 });
 

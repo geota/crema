@@ -1,11 +1,11 @@
 package coffee.crema.mqtt
 
 import coffee.crema.core.MachineState
-import coffee.crema.core.MqttCompletedShot
 import coffee.crema.core.MqttInputs
 import coffee.crema.core.MqttLastShot
 import coffee.crema.core.MqttLiveSample
 import coffee.crema.core.MqttReadiness
+import coffee.crema.core.RecipeStatus
 import coffee.crema.core.SubState
 import coffee.crema.core.TimeToReadyView
 import coffee.crema.core.TtrStatus
@@ -35,12 +35,13 @@ data class MqttFacts(
     val timeToReady: TimeToReadyView?,
     val profile: String?,
     val bean: String?,
+    /** The recipe armed or in progress, and the last one that closed; null when this device runs none. */
+    val recipe: RecipeStatus?,
     val scaleConnected: Boolean,
     val lastShot: MqttLastShot?,
     val descaleDue: Boolean?,
     val filterDue: Boolean?,
     val machineError: String?,
-    val completedShot: MqttCompletedShot?,
     /** The live numbers, while something is being made. */
     val elapsedS: Float,
     val pressure: Float?,
@@ -87,12 +88,12 @@ fun mqttInputs(f: MqttFacts): MqttInputs {
         readyInS = if (connected && heating) f.timeToReady?.secs?.toFloat() else null,
         profile = f.profile,
         bean = f.bean,
+        recipe = f.recipe,
         scaleConnected = f.scaleConnected,
         lastShot = f.lastShot,
         descaleDue = f.descaleDue,
         filterDue = f.filterDue,
         machineError = if (connected) f.machineError else null,
-        completedShot = f.completedShot,
         live = if (connected && making) {
             MqttLiveSample(
                 t = maxOf(0f, f.elapsedS),

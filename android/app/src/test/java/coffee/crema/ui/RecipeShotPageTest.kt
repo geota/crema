@@ -2,6 +2,7 @@ package coffee.crema.ui
 
 import android.app.Application
 import android.os.SystemClock
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -15,6 +16,7 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelStore
@@ -229,6 +231,9 @@ class RecipeShotPageTest {
         de1(2, 0)
         VmHarness.onMain("ended") { vm.recipeRun.act(RunActionKind.End) }
         VmHarness.idleUntil("the recipe ended") { !run.armedOrLive }
+        // The core's next tick takes the recipe's values off the profile.
+        VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).onTick(SystemClock.elapsedRealtime().toULong()))
+        settle()
         val own = assertNotNull(ui.activeProfile()).yieldOut
         pour()
         assertTrue(!run.armedOrLive)
@@ -241,6 +246,26 @@ class RecipeShotPageTest {
         compose.waitForIdle()
         assertTrue(!there("recipe-shot-steps") && !there("recipe-curve"), "its page is back")
     }
+
+    /** X69: a profile picked on a remote is what Brew shows here, over an armed recipe. */
+    private fun remoteProfile(phone: Boolean) {
+        brew(phone) { shot -> listOf(hand("s_cup00000", "Warm the cup"), shot("s_shot0000", 36)) }
+        arm()
+        compose.onNodeWithTag("recipe-main").assertExists()
+        val other = ui.profiles.last { it.id != ui.activeProfileId }
+        VmHarness.onMain("the remote's pick") { VmHarness.proxyController(vm).handleRelayedControl("setActiveProfile", other.id, "remote-1", "Example phone") }
+        settle()
+        compose.waitForIdle()
+        compose.onNodeWithTag("recipe-main").assertDoesNotExist()
+        assertTrue(compose.onAllNodesWithText(other.name, substring = true).fetchSemanticsNodes().isNotEmpty(), "the profile's name")
+    }
+
+    @Test
+    fun `a remote's profile pick takes Brew off its recipe on the tablet`() = remoteProfile(phone = false)
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp-port")
+    fun `a remote's profile pick takes Brew off its recipe on the phone`() = remoteProfile(phone = true)
 
     @Test
     fun `a group-head shot with no run armed is on the espresso page on the tablet`() = groupHead(phone = false)
@@ -255,6 +280,28 @@ class RecipeShotPageTest {
         pour()
         assertTrue(!there("recipe-shot-steps") && there("recipe-run-ready"))
     }
+
+    private fun armedByHub(phone: Boolean) {
+        brew(phone) { shot -> listOf(shot("s_shot0001", 31), hand("s_serve001", "Serve")) }
+        assertTrue(!there("recipe-armed-over"))
+        VmHarness.idleUntil("armed") { VmHarness.onMain("the hub's recipe") { vm.mqttPort.armRecipe(id) { true } } == null }
+        compose.waitForIdle()
+        assertTrue(there("recipe-run-ready") && there("recipe-armed-over"))
+        seen("Armed over MQTT")
+        assertTrue(compose.onAllNodesWithText("Pour to start", substring = true).fetchSemanticsNodes().isEmpty(), "no pour starts it")
+        compose.onNodeWithTag("recipe-armed-undo").performSemanticsAction(SemanticsActions.OnClick)
+        settle()
+        compose.waitForIdle()
+        assertTrue(!there("recipe-armed-over"))
+        assertTrue(!run.armedOrLive && !ui.shotStarting)
+    }
+
+    @Test
+    fun `a recipe a hub armed says so, with an Undo, on the tablet`() = armedByHub(phone = false)
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp-port")
+    fun `a recipe a hub armed says so, with an Undo, on the phone`() = armedByHub(phone = true)
 
     /** The curve is the run's own shot's, whatever its step says. */
     @Test

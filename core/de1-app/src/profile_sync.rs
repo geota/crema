@@ -35,6 +35,13 @@
 //!   following) or its state is not known yet — after a drop, until this
 //!   connection's first `StateInfo`: the upload waits for Idle / Sleep
 //!   (Decenza `uploadCurrentProfile` blocks active phases the same way).
+//! - **Waking.** Nothing is uploaded while a wake Crema sent is still going
+//!   ([`CremaCore::waking_until`], #768): until the DE1 reports awake, or the
+//!   wake's own wait runs out. Decenza saw a DE1 not take a profile sent into
+//!   its own wake, so its connect upload waits for the DE1 to be awake
+//!   (`f38c7ffb`); a pick waits here too. With no wake on its way a sleeping
+//!   DE1 still takes its profile. A shot start waits with it, well inside
+//!   [`START_UPLOAD_TIMEOUT`](crate::shot_start::START_UPLOAD_TIMEOUT).
 //! - **A drop ends the upload.** An upload running when the link drops
 //!   cannot finish, so [`CremaCore::de1_link_lost`] fails it at once
 //!   (`Aborted`, ignored by the sync as an older generation's) and the
@@ -256,6 +263,17 @@ impl ProfileSync {
             .min()
     }
 
+    /// The desired profile is still to go out on this settled link.
+    fn waiting(&self, link: LinkSession) -> bool {
+        link.settled
+            && self.in_flight.is_none()
+            && self.desired.as_ref().is_some_and(|desired| {
+                [&self.quiet, &self.last_pushed, &self.rejected]
+                    .iter()
+                    .all(|f| f.as_ref() != Some(&desired.fingerprint))
+            })
+    }
+
     /// The link is gone: a new generation. Returns whether a raised warning
     /// must be cleared.
     fn disconnected(&mut self) -> bool {
@@ -385,7 +403,7 @@ fn idle_enough(state: MachineState) -> bool {
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum DesiredFrom<'a> {
     /// The shell picked (or re-sent) it, or a start runs it: another profile
-    /// may end this cup and the recipe. `saved` is the saved profile the
+    /// may end this cup. `saved` is the saved profile the
     /// shell sent with it, which comes back when a recipe's values come off;
     /// `None` when the core took the body from its own state, where a
     /// recipe step's values may be in it.
@@ -459,13 +477,12 @@ impl CremaCore {
         self.clock = self.clock.max(now);
         let mut out = CoreOutput::default();
         // A recipe Shot step due now is prepared first, so this change
-        // comes after it.
-        self.drive_recipe_prepare(&mut out);
+        // comes after it; the drive below says what both changed.
+        self.prepare_recipe_shot(&mut out);
         let profile = if let DesiredFrom::Pick { saved } = from {
-            // A pick of another profile ends the recipe; its own profile id
-            // adopts the prepared step's pinned body (`shot_prepare`).
-            self.recipe_profile_picked(profile, saved);
-            profile.map(|p| self.recipe_pinned(p))
+            // A recipe keeps its prepared step's body, whatever is sent: a
+            // pick leaves it first (`shot_prepare`).
+            self.recipe_desired(profile, saved)
         } else {
             // The cup's own refresh re-adopts what is desired now (the
             // prepare may just have changed it), and is never a pick.
@@ -483,7 +500,6 @@ impl CremaCore {
         }
         let qc = self.cup_qc(profile);
         self.adopt_desired_profile(profile, &qc);
-        // A pick that ends the recipe ends it now, its flows allowing.
         self.drive_recipe_prepare(&mut out);
         if !settle {
             self.profile_sync.settle_now();
@@ -620,6 +636,19 @@ impl CremaCore {
         self.profile_sync.upload_owed(self.link)
     }
 
+    /// When the core needs a tick for the desired profile's upload: its
+    /// settle or retry, but no sooner than a wake on its way can end
+    /// ([`waking_until`](Self::waking_until)).
+    pub(crate) fn profile_upload_deadline(&self) -> Option<Duration> {
+        let own = self.profile_sync.upload_deadline(self.clock);
+        match self.waking_until() {
+            Some(until) if self.profile_sync.waiting(self.link) => {
+                Some(own.map_or(until, |at| at.max(until)))
+            }
+            _ => own,
+        }
+    }
+
     /// The profile sync's state — whether the DE1 holds the desired profile,
     /// an upload is running or a retry is waiting.
     pub fn profile_sync_status(&self) -> ProfileSyncStatus {
@@ -668,6 +697,10 @@ impl CremaCore {
             self.profile_sync.settled();
         }
         self.drive_profile_sync(out);
+        // Held by a wake sent before the settings: a tick for when it ends.
+        if self.waking_until().is_some() {
+            self.emit_wake(out);
+        }
     }
 
     /// Any upload is starting: what the DE1 holds is changing. A running sync
@@ -753,6 +786,8 @@ impl CremaCore {
             && !self.request_held()
             // A start past its sync stage is flushing or requesting Espresso.
             && !self.start_past_sync()
+            // A wake Crema sent is still going (#768).
+            && self.waking_until().is_none()
             && self.last_state.is_some_and(|s| idle_enough(s.state));
         let Some(desired) = self.profile_sync.due(self.clock, ready, self.link) else {
             return;

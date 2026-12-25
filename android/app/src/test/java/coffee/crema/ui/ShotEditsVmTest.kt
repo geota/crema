@@ -88,9 +88,15 @@ class ShotEditsVmTest {
         return vm
     }
 
-    private fun MainViewModel.remaining(id: String) = VmHarness.ownState(this).beans.single { it.id == id }.remaining
+    private fun MainViewModel.remaining(id: String): Float? {
+        VmHarness.settleBags(this)
+        return VmHarness.ownState(this).beans.single { it.id == id }.remaining
+    }
 
-    private fun MainViewModel.row(id: String = "s") = VmHarness.rows(this).single { it.id == id }
+    private fun MainViewModel.row(id: String = "s"): coffee.crema.history.ShotRow {
+        VmHarness.settleBags(this)
+        return VmHarness.rows(this).single { it.id == id }
+    }
 
     /** Shot detail's Save, awaited: whether it wrote. */
     private fun MainViewModel.save(id: String = "s") = saveResult(id) == coffee.crema.history.ShotSaveResult.Saved
@@ -364,6 +370,35 @@ class ShotEditsVmTest {
         }
     }
 
+    /** The copy was never paid for, so it stays one once its bag is changed: an edit after the device stops being a remote takes nothing either. */
+    @Test
+    fun `an old mirror copy moved on a remote is still a copy when the device isn't one`() {
+        val row0 = StoredShot(
+            id = "older", completedAtMs = 1_700_000_000_000, durationMs = 28_000, doseG = 18f,
+            bean = ShotBean(beanId = RemoteFixture.BEAN_S, name = "Bag S"),
+        )
+        runBlocking { HistoryStore(VmHarness.app(), coreJson).save(listOf(row0)) }
+        val bags = listOf(bag(RemoteFixture.BEAN_P), bag(RemoteFixture.BEAN_S))
+        val vm = fixture.start(library = BeanLibrary(bags, emptyList(), RemoteFixture.BEAN_P))
+        fixture.push()
+        VmHarness.idleUntil("the row") { VmHarness.rows(vm).size == 1 }
+        vm.editShotBean(vm.row("older"), RemoteFixture.BEAN_P)
+        assertTrue(vm.save("older"))
+        VmHarness.settleBags(vm)
+        val moved = VmHarness.whole(vm, "older")
+        assertEquals(RemoteFixture.BEAN_P, moved.bean?.beanId)
+        // This device on its own again.
+        VmHarness.end(store)
+        fixture.kill()
+        VmHarness.persistRole("normal")
+        runBlocking { HistoryStore(VmHarness.app(), coreJson).erase() }
+        val own = vmWith(bags, listOf(moved))
+        own.editShotDose(own.row("older"), 21f)
+        assertTrue(own.save("older"))
+        VmHarness.settleBags(own)
+        for (b in bags) assertEquals(200f, own.remaining(b.id), b.id)
+    }
+
     @Test
     fun `a logged brew's facts and dose save together and re-settle its bag once`() {
         val brew = shot(bagDebit = 15f, doseG = 15f).copy(
@@ -403,6 +438,7 @@ class ShotEditsVmTest {
     /** A change made elsewhere (another device's sync, a Visualizer pull) to the stored row. */
     private fun MainViewModel.changedElsewhere(change: (coffee.crema.history.ShotRow) -> coffee.crema.history.ShotRow) {
         VmHarness.library(this).historyStoreForTest.update("s", change)
+        VmHarness.onMain("the change saved") { VmHarness.library(this).historyStoreForTest.flush() }
     }
 
     @Test

@@ -1,0 +1,1 @@
+- **The yield dot says how long it lasts** — its label in Quick Controls said "for this shot", but the yield target stays off until you pick another profile. Web.

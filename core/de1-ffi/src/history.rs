@@ -32,15 +32,17 @@
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use de1_domain::{BagWeight, BrewDebitBag};
 use de1_history::capture::{
     RecipeCaptureCommit, RecipeCaptureEffectsInput, RecipeCaptureGroundAck,
     RecipeCaptureJournalItem, RecipeEntryEffectsInput, RecipeEntryGroundAck,
 };
 use de1_history::store::{
-    self, Applied, CoffeeFacet, Destination, Duplicate, ExportWalk, Facets, FileInfo, FlipInit,
-    FtsCheck, FtsStatus, Health, Heavy, HeavyOut, IndexState, IndexWrite, JournalMode,
-    LateImported, LateRows, Maintained, OpenOptions, Page, PortableExportWalk, Recovery, RidId,
-    RidRow, Role, RowIn, RowOut, Store, StoreError, SyncPage, SyncRow, Write, Written,
+    self, Applied, BagMoves, CoffeeFacet, Destination, Duplicate, ExportWalk, Facets, FileInfo,
+    FlipInit, FtsCheck, FtsStatus, Health, Heavy, HeavyOut, HistoryBags, IndexState, IndexWrite,
+    JournalMode, LateImported, LateRows, LibraryBags, Maintained, OpenOptions, Page,
+    PortableExportWalk, Recovery, RidId, RidRow, Role, RowIn, RowOut, SetBags, Store, StoreError,
+    SyncPage, SyncRow, WaitingDebit, Write, Written,
 };
 use de1_history::{
     Anchor, BeanScope, ChangeKinds, ChangeSet, Cursor, Dir, Live, LiveBean, LiveMethod, Sort,
@@ -99,6 +101,9 @@ pub enum HistoryDbError {
     /// The call was refused: a bad argument, or an operation this file's
     /// role doesn't allow.
     Refused { detail: String },
+    /// It takes from a bag before [`HistoryDb::reconcile_bags`] has run in
+    /// this open (X70). Not a refusal: the same write goes in afterwards.
+    BagsNotReady,
     /// An injected failure (the store's `faults` feature; never in the app).
     Fault { point: String },
     /// A failed reopen left the store unusable: every call gives this, with
@@ -142,6 +147,7 @@ pub enum HistoryErrorKind {
     AlreadyOpen,
     Reopened,
     Refused,
+    BagsNotReady,
     Fault,
     JournalMode,
     NotListed,
@@ -164,6 +170,7 @@ fn kind_of(e: &StoreError) -> HistoryErrorKind {
         StoreError::AlreadyOpen(_) => HistoryErrorKind::AlreadyOpen,
         StoreError::Reopened => HistoryErrorKind::Reopened,
         StoreError::Refused(_) => HistoryErrorKind::Refused,
+        StoreError::BagsNotReady => HistoryErrorKind::BagsNotReady,
         StoreError::Fault(_) => HistoryErrorKind::Fault,
         // A reopen's error is never itself `Poisoned`; take its cause.
         StoreError::Poisoned(inner) => kind_of(inner),
@@ -195,6 +202,7 @@ impl From<StoreError> for HistoryDbError {
             StoreError::AlreadyOpen(path) => HistoryDbError::AlreadyOpen { path },
             StoreError::Reopened => HistoryDbError::Reopened,
             StoreError::Refused(detail) => HistoryDbError::Refused { detail },
+            StoreError::BagsNotReady => HistoryDbError::BagsNotReady,
             StoreError::Fault(point) => HistoryDbError::Fault {
                 point: point.to_owned(),
             },
@@ -244,6 +252,7 @@ impl std::fmt::Display for HistoryDbError {
                     HistoryDbError::AlreadyOpen { path } => StoreError::AlreadyOpen(path),
                     HistoryDbError::Reopened => StoreError::Reopened,
                     HistoryDbError::Refused { detail } => StoreError::Refused(detail),
+                    HistoryDbError::BagsNotReady => StoreError::BagsNotReady,
                     HistoryDbError::JournalMode { asked, got } => {
                         StoreError::JournalMode { asked, got }
                     }
@@ -898,7 +907,7 @@ pub struct HistoryLateImport {
 
 /// What a late import did: the write, and the rows left out because the
 /// file already held their id.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct HistoryLateImported {
     pub written: HistoryWritten,
     pub present: Vec<String>,
@@ -1012,11 +1021,147 @@ impl From<Duplicate> for HistoryDuplicate {
     }
 }
 
+/// One bag's weight (X70).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct HistoryBag {
+    pub bean_id: String,
+    pub remaining: f32,
+    pub bag_size: f32,
+}
+
+impl From<BrewDebitBag> for HistoryBag {
+    fn from(b: BrewDebitBag) -> HistoryBag {
+        HistoryBag {
+            bean_id: b.bean_id,
+            remaining: b.weight.remaining,
+            bag_size: b.weight.bag_size,
+        }
+    }
+}
+
+impl From<HistoryBag> for BrewDebitBag {
+    fn from(b: HistoryBag) -> BrewDebitBag {
+        BrewDebitBag {
+            bean_id: b.bean_id,
+            weight: BagWeight {
+                remaining: b.remaining,
+                bag_size: b.bag_size,
+            },
+        }
+    }
+}
+
+fn bags_in(bags: Vec<HistoryBag>) -> Vec<BrewDebitBag> {
+    bags.into_iter().map(Into::into).collect()
+}
+
+fn bags_of(bags: Vec<BrewDebitBag>) -> Vec<HistoryBag> {
+    bags.into_iter().map(Into::into).collect()
+}
+
+/// What a shot took from its bag: its row's `bagDebit`, `None` with no bag.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct HistoryRowDebit {
+    pub shot_id: String,
+    pub bag_debit: Option<f32>,
+}
+
+/// What a write did to the bags (X70).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct HistoryBagMoves {
+    /// The bags whose weight changed, as they are now.
+    pub bags: Vec<HistoryBag>,
+    /// Those that ran empty.
+    pub emptied: Vec<String>,
+    /// The `bagDebit` this file holds, for the app's own copy of the rows.
+    pub debits: Vec<HistoryRowDebit>,
+}
+
+impl From<BagMoves> for HistoryBagMoves {
+    fn from(m: BagMoves) -> HistoryBagMoves {
+        HistoryBagMoves {
+            bags: bags_of(m.bags),
+            emptied: m.emptied,
+            debits: m
+                .debits
+                .into_iter()
+                .map(|d| HistoryRowDebit {
+                    shot_id: d.shot_id,
+                    bag_debit: d.bag_debit,
+                })
+                .collect(),
+        }
+    }
+}
+
+/// A debit an older version froze for the head of its inbox (the store's
+/// `WaitingDebit`).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct HistoryWaitingDebit {
+    pub shot_id: String,
+    pub bean_id: String,
+    /// The bag's weight it was worked out from.
+    pub before: f32,
+    /// What it takes.
+    pub grams: f32,
+    /// A set-aside's part: the store has answered for its entry.
+    pub written: bool,
+}
+
+/// The library, for [`HistoryDb::reconcile_bags`].
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct HistoryLibraryBags {
+    /// The id it was last saved with.
+    pub id: Option<String>,
+    /// Its bags, without the deleted ones.
+    pub bags: Vec<HistoryBag>,
+    /// What an older version left half done, in order.
+    pub waiting: Vec<HistoryWaitingDebit>,
+}
+
+impl From<HistoryLibraryBags> for LibraryBags {
+    fn from(l: HistoryLibraryBags) -> LibraryBags {
+        LibraryBags {
+            id: l.id,
+            bags: bags_in(l.bags),
+            waiting: l
+                .waiting
+                .into_iter()
+                .map(|w| WaitingDebit {
+                    shot_id: w.shot_id,
+                    bean_id: w.bean_id,
+                    before: w.before,
+                    grams: w.grams,
+                    written: w.written,
+                })
+                .collect(),
+        }
+    }
+}
+
+/// The weights this file holds, and the id the library is saved with.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct HistoryHeldBags {
+    pub id: String,
+    pub bags: Vec<HistoryBag>,
+}
+
+impl From<HistoryBags> for HistoryHeldBags {
+    fn from(b: HistoryBags) -> HistoryHeldBags {
+        HistoryHeldBags {
+            id: b.id,
+            bags: bags_of(b.bags),
+        }
+    }
+}
+
 /// What a write did.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct HistoryWritten {
     pub change: HistoryChangeSet,
     pub duplicates: Vec<HistoryDuplicate>,
+    /// What it did to the bags (X70); empty for rows that leave them alone.
+    pub bags: HistoryBagMoves,
 }
 
 impl From<Written> for HistoryWritten {
@@ -1024,6 +1169,7 @@ impl From<Written> for HistoryWritten {
         HistoryWritten {
             change: w.change.into(),
             duplicates: w.duplicates.into_iter().map(Into::into).collect(),
+            bags: w.bags.into(),
         }
     }
 }
@@ -1097,7 +1243,7 @@ impl From<HistoryWrite> for Write {
 }
 
 /// What [`HistoryDb::apply`] did (M11).
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
 pub enum HistoryApplied {
     Done {
         written: HistoryWritten,
@@ -1613,6 +1759,79 @@ impl HistoryDb {
         self.with(|s| capture_json(&s.write_recipe_entry(&commit)?))
     }
 
+    /// [`HistoryDb::recipe_entry_write`] where this file holds the bags
+    /// (X70): `{"state": "done", "write", "ground", "bags"}`, with nothing
+    /// left to settle, or `{"state": "planAgain", "bags"}`: nothing was
+    /// written, and the commit is built again from these weights.
+    ///
+    /// # Errors
+    /// A store error class.
+    pub fn recipe_entry_take(&self, commit_json: String) -> HResult<String> {
+        let commit: RecipeCaptureCommit = capture_input(&commit_json)?;
+        self.with(|s| capture_json(&s.take_recipe_entry(&commit)?))
+    }
+
+    /// The library and this file agree on the bags (X70), once per open and
+    /// before any shot takes from one. The answer is saved into the library,
+    /// id and weights together, and then [`HistoryDb::confirm_bags`].
+    ///
+    /// # Errors
+    /// A store error class.
+    pub fn reconcile_bags(&self, library: HistoryLibraryBags) -> HResult<HistoryHeldBags> {
+        let library = library.into();
+        self.with(|s| s.reconcile_bags(&library)).map(Into::into)
+    }
+
+    /// The library was saved with this id.
+    ///
+    /// # Errors
+    /// A store error class.
+    pub fn confirm_bags(&self, id: String) -> HResult<()> {
+        self.with(|s| s.confirm_bags(&id))
+    }
+
+    /// The weights here, for an answer that got lost; `None` before any
+    /// [`HistoryDb::reconcile_bags`].
+    ///
+    /// # Errors
+    /// A store error class.
+    pub fn bags(&self) -> HResult<Option<HistoryHeldBags>> {
+        self.with(Store::bags).map(|b| b.map(Into::into))
+    }
+
+    /// Weights set, not worked out: these `bags`, and `forget` deleted ones.
+    /// With `all`, `bags` are all there are.
+    ///
+    /// # Errors
+    /// `BagsNotReady`; a store error class.
+    pub fn set_bags(
+        &self,
+        bags: Vec<HistoryBag>,
+        forget: Vec<String>,
+        all: bool,
+    ) -> HResult<HistoryWritten> {
+        let set = SetBags {
+            bags: bags_in(bags),
+            forget,
+            all,
+        };
+        self.with(|s| s.set_bags(&set)).map(Into::into)
+    }
+
+    /// A shot with no row used `dose_g` of its bag; charged once.
+    ///
+    /// # Errors
+    /// `BagsNotReady`; a store error class.
+    pub fn add_debit(
+        &self,
+        shot_id: String,
+        bean_id: Option<String>,
+        dose_g: Option<f32>,
+    ) -> HResult<HistoryWritten> {
+        self.with(|s| s.add_debit(&shot_id, bean_id.as_deref(), dose_g))
+            .map(Into::into)
+    }
+
     /// A written entry's library effects, `{commit, marker, bags}`.
     pub fn recipe_entry_effects(&self, input_json: String) -> HResult<String> {
         let a: RecipeEntryEffectsInput = capture_input(&input_json)?;
@@ -1803,6 +2022,16 @@ impl HistoryDb {
     /// A store error class.
     pub fn portable_export_begin(&self) -> HResult<HistoryPortableExportWalk> {
         self.with(Store::portable_export_begin).map(Into::into)
+    }
+
+    /// The bags' weights at the portable cut; `None` while the library is
+    /// still their authority (X70).
+    ///
+    /// # Errors
+    /// `UnknownWalk` for a nonportable or ended token.
+    pub fn portable_export_bags(&self, token: u64) -> HResult<Option<Vec<HistoryBag>>> {
+        self.with(|s| s.portable_export_bags(token))
+            .map(|b| b.map(bags_of))
     }
 
     /// Raw run page at the portable cut, ordered by id.
@@ -2309,6 +2538,73 @@ mod tests {
 
     fn path(dir: &tempfile::TempDir, name: &str) -> String {
         dir.path().join(name).display().to_string()
+    }
+
+    #[test]
+    fn a_shot_takes_from_its_bag_with_its_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = HistoryDb::create_recovery(
+            path(&dir, "bags.db"),
+            opts(HistoryRole::Authority, false),
+            HistoryRecovery {
+                migration_source: vec![],
+                late_baseline: "{}".into(),
+            },
+        )
+        .unwrap();
+        let bag = |remaining| HistoryBag {
+            bean_id: "bean:example".into(),
+            remaining,
+            bag_size: 250.0,
+        };
+        let shot = HistoryRowIn {
+            row_json: serde_json::json!({
+                "id": "a", "completedAtMs": 1, "doseG": 18.0,
+                "bean": {"beanId": "bean:example", "name": "Example bean"},
+                "debitNow": {"kind": "new", "doseG": null}
+            })
+            .to_string(),
+            heavy: None,
+            pulled: false,
+        };
+        let early = db.upsert(vec![shot.clone()]).unwrap_err();
+        assert_eq!(early, HistoryDbError::BagsNotReady);
+        assert_eq!(early.to_string(), StoreError::BagsNotReady.to_string());
+        assert_eq!(db.bags().unwrap(), None);
+        let held = db
+            .reconcile_bags(HistoryLibraryBags {
+                id: None,
+                bags: vec![bag(250.0)],
+                waiting: vec![HistoryWaitingDebit {
+                    shot_id: "waiting".into(),
+                    bean_id: "bean:example".into(),
+                    before: 250.0,
+                    grams: 18.0,
+                    written: true,
+                }],
+            })
+            .unwrap();
+        assert_eq!(held.bags, vec![bag(232.0)]);
+        db.confirm_bags(held.id).unwrap();
+        let written = db.upsert(vec![shot]).unwrap();
+        assert_eq!(written.bags.bags, vec![bag(214.0)]);
+        assert_eq!(
+            written.bags.debits,
+            vec![HistoryRowDebit {
+                shot_id: "a".into(),
+                bag_debit: Some(18.0)
+            }]
+        );
+        let walk = db.portable_export_begin().unwrap();
+        let used = db.add_debit("b".into(), Some("bean:example".into()), Some(214.0));
+        assert_eq!(used.unwrap().bags.emptied, vec!["bean:example".to_owned()]);
+        assert_eq!(
+            db.portable_export_bags(walk.token).unwrap(),
+            Some(vec![bag(214.0)])
+        );
+        db.export_end(walk.token).unwrap();
+        db.set_bags(vec![bag(60.0)], vec![], false).unwrap();
+        assert_eq!(db.bags().unwrap().unwrap().bags, vec![bag(60.0)]);
     }
 
     #[test]

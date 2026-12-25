@@ -9,7 +9,9 @@
 use de1_domain::recipe_pick::{
     PickFacts, PickRequest, PickRunFacts, PickVerdict, RunEffect, pick_verdict,
 };
-use de1_domain::{RunAction, RunActionKind, RunNow, RunPhase};
+use de1_domain::{
+    BagSelectInput, BagSelection, ProfileChoice, RunAction, RunActionKind, RunNow, RunPhase,
+};
 
 use crate::recipe_session::{ActionOrigin, RecipeActionError, RecipeHandChange, mode_lock};
 use crate::{CoreOutput, CremaCore, ms_to_duration};
@@ -91,26 +93,38 @@ impl CremaCore {
                 self.recipe_disarm(&mut out);
             }
             RunPhase::Running | RunPhase::Paused => {
-                if !self.recipe_write_behind() {
-                    return Err("Ending a recipe with a pick needs the write-behind route".into());
-                }
                 let end = RunAction {
                     run_id: run.run_id().to_owned(),
                     step_id: step,
                     action: RunActionKind::End,
                 };
-                // The close, its row and its debit are in the change, not in
-                // the output.
-                if let RecipeHandChange::Checkpoint { change, output } =
-                    self.recipe_action(end, &ActionOrigin::LocalTap, at, None, None)?
-                {
-                    self.queue_session_handoff(*change);
-                    out = output;
-                }
+                out = self.recipe_action_queued(end, at)?;
             }
             RunPhase::Parked | RunPhase::Done | RunPhase::Ended | RunPhase::Unknown => {}
         }
         Ok(out)
+    }
+
+    /// A tap on the run that the core makes itself (a pick's End, the scale's
+    /// Next step), with no history facts: what it changes is queued for the
+    /// shell to store. Its close, its row and its debit are in the queued
+    /// change, not in the output.
+    pub(crate) fn recipe_action_queued(
+        &mut self,
+        action: RunAction,
+        at: RunNow,
+    ) -> Result<CoreOutput, RecipeActionError> {
+        if !self.recipe_write_behind() {
+            return Err("The core's own recipe action needs the write-behind route".into());
+        }
+        match self.recipe_action(action, &ActionOrigin::LocalTap, at, None, None)? {
+            RecipeHandChange::Checkpoint { change, output } => {
+                self.queue_session_handoff(*change);
+                Ok(output)
+            }
+            RecipeHandChange::Machine(output) => Ok(output),
+            RecipeHandChange::Observed(_) => Ok(CoreOutput::default()),
+        }
     }
 
     /// [`Self::commit_pick`] over JSON: `{ request, at }` in,
@@ -133,6 +147,38 @@ impl CremaCore {
             Err(error) => return Err(error.to_string()),
         };
         serde_json::to_string(&answer).map_err(|e| e.to_string())
+    }
+
+    /// Whether the recipe keeps its profile, armed or between steps: its next
+    /// Shot step names its own (X69 (6), #1307), or its shots are done and it
+    /// still holds the last one's. A bag's linked profile isn't loaded then,
+    /// and the recipe goes on (§3.4). A "bean's profile" step follows the bag.
+    fn recipe_keeps_profile(&self) -> bool {
+        let run = self.user_session.recipe_run.as_ref();
+        match run.and_then(|run| run.pending_shot()) {
+            Some(shot) => matches!(shot.step.profile, ProfileChoice::Profile { .. }),
+            None => self.recipe_held_profile().is_some(),
+        }
+    }
+
+    /// What selecting a bag changes ([`de1_domain::resolve_bag_selection`]),
+    /// with what this core's run holds. Asked as the change is applied, so
+    /// it is the run of that moment.
+    #[must_use]
+    pub fn resolve_bag_selection(&self, input: &BagSelectInput) -> BagSelection {
+        de1_domain::resolve_bag_selection(&BagSelectInput {
+            recipe_keeps_profile: self.recipe_keeps_profile(),
+            ..input.clone()
+        })
+    }
+
+    /// [`Self::resolve_bag_selection`] over JSON.
+    ///
+    /// # Errors
+    /// Malformed input.
+    pub fn resolve_bag_selection_json(&self, input_json: &str) -> Result<String, String> {
+        let input = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
+        serde_json::to_string(&self.resolve_bag_selection(&input)).map_err(|e| e.to_string())
     }
 
     /// [`Self::pick`] over JSON: a [`PickRequest`] in, a [`PickVerdict`] out.

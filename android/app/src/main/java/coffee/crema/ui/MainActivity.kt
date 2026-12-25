@@ -1,6 +1,7 @@
 package coffee.crema.ui
 
 import coffee.crema.core.ConfirmAction
+import coffee.crema.core.ConfirmQuestion
 import android.Manifest
 import android.content.Intent
 import android.net.Uri
@@ -697,10 +698,11 @@ class MainActivity : ComponentActivity() {
                 )
                 // A user Disconnect while the machine pours asks first (#320).
                 if (ui.disconnectConfirm) {
+                    val text = confirmText(ConfirmQuestion.DisconnectWhilePouring)
                     CremaConfirmDialog(
-                        title = DISCONNECT_WHILE_POURING_TEXT.title,
-                        body = DISCONNECT_WHILE_POURING_TEXT.body,
-                        confirmLabel = DISCONNECT_WHILE_POURING_TEXT.confirmLabel,
+                        title = text.title,
+                        body = text.body,
+                        confirmLabel = text.confirmLabel,
                         action = ConfirmAction.DisconnectWhilePouring,
                         onConfirm = { viewModel.answerDisconnect(true) },
                         onDismiss = { viewModel.answerDisconnect(false) },
@@ -1188,6 +1190,7 @@ class MainActivity : ComponentActivity() {
                 settingsSection = coffee.crema.MachineNotices.MAINTENANCE_SECTION
                 viewModel.requestNav("settings")
             }
+            is coffee.crema.MachineNotices.Destination.Page -> viewModel.requestNav(destination.route)
             null -> Unit
         }
     }

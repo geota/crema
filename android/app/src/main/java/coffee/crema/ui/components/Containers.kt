@@ -74,6 +74,12 @@ import coffee.crema.ui.LiveReadouts
 import coffee.crema.ui.MainUiState
 import coffee.crema.ui.MainViewModel
 import coffee.crema.ui.convertWeight
+import coffee.crema.ui.doseScaleUp
+import coffee.crema.ui.otherVessel
+import coffee.crema.ui.pickableContainers
+import coffee.crema.ui.picksVessels
+import coffee.crema.ui.vesselId
+import coffee.crema.ui.vesselsHere
 import coffee.crema.ui.cupScaleBusy
 import coffee.crema.ui.formatWeight
 import coffee.crema.ui.rememberVessel
@@ -146,8 +152,12 @@ internal data class VesselSheet(val kind: Kind, val role: ScaleRole) {
     enum class Kind { PICKER, LEDGER }
 }
 
-private fun MainUiState.scaleUp(role: ScaleRole): Boolean =
-    (if (role == ScaleRole.Dose) doseScale.link else scaleState) == ScaleBleManager.State.READY
+/** [role]'s scale is connected: on a remote, the hub's. */
+internal fun MainUiState.scaleUp(role: ScaleRole): Boolean = when {
+    role != ScaleRole.Dose -> scaleState == ScaleBleManager.State.READY
+    vesselsHere -> doseScale.link == ScaleBleManager.State.READY
+    else -> doseScaleUp
+}
 
 /**
  * A screen's open vessel sheet. It closes when a shot or hot water starts
@@ -157,7 +167,7 @@ private fun MainUiState.scaleUp(role: ScaleRole): Boolean =
 @Composable
 internal fun rememberVesselSheet(ui: MainUiState): VesselSheetState {
     val state = remember { VesselSheetState() }
-    state.allowed = { s -> !ui.cupScaleBusy && (s.kind == VesselSheet.Kind.LEDGER || ui.scaleUp(s.role)) }
+    state.allowed = { s -> !ui.cupScaleBusy && (s.kind == VesselSheet.Kind.LEDGER || ui.scaleUp(s.role) && ui.picksVessels) }
     val sheet = state.sheet
     if (sheet != null && !state.allowed(sheet)) LaunchedEffect(sheet) { state.sheet = null }
     return state
@@ -178,7 +188,7 @@ internal class VesselSheetState {
 /** A tap on the chip: the one other match, or the picker. Nothing while its scale is away. */
 internal fun onVesselChip(vm: MainViewModel, ui: MainUiState, role: ScaleRole, vessel: VesselReadout?, openPicker: () -> Unit) {
     if (!ui.scaleUp(role)) return
-    val other = vm.live.value.vessel(role).others.firstOrNull()
+    val other = ui.otherVessel(vm.live.value, role)
     if (vessel?.chipTap == VesselChipTap.Switch && other != null) vm.pickContainer(role, other) else openPicker()
 }
 
@@ -203,11 +213,12 @@ internal fun VesselSheets(
                 VesselPicker(
                     ui = ui,
                     role = role,
-                    activeId = live.vessel(role).containerId,
+                    activeId = ui.vesselId(live, role),
                     canTare = ui.scaleUp(role),
                     onPick = { vm.pickContainer(role, it); onClose() },
                     onTare = { onTare(role); onClose() },
-                    onEdit = { onClose(); onEdit() },
+                    // The hub's containers are edited there.
+                    onEdit = { onClose(); onEdit() }.takeIf { ui.vesselsHere },
                 )
             }
         }
@@ -236,9 +247,10 @@ internal fun VesselPicker(
     canTare: Boolean,
     onPick: (String?) -> Unit,
     onTare: () -> Unit,
-    onEdit: () -> Unit,
+    onEdit: (() -> Unit)?,
 ) {
-    val rows = remember(ui.containers, ui.weightUnit, role) { containerRows(ui.containers, ui.weightUnit, role) }
+    val containers = ui.pickableContainers
+    val rows = remember(containers, ui.weightUnit, role) { containerRows(containers, ui.weightUnit, role) }
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
         Text("Which container?", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(start = 12.dp, bottom = 8.dp))
         for (row in rows) {
@@ -247,7 +259,7 @@ internal fun VesselPicker(
         if (rows.isNotEmpty()) HorizontalDivider(Modifier.padding(vertical = 6.dp), color = MaterialTheme.colorScheme.outlineVariant)
         PickerRow("Tare now", onTare, enabled = canTare)
         PickerRow("No container", { onPick(null) })
-        PickerRow("Edit containers…", onEdit)
+        if (onEdit != null) PickerRow("Edit containers…", onEdit)
     }
 }
 

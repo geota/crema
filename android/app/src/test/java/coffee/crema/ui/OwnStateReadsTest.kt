@@ -42,6 +42,9 @@ class OwnStateReadsTest {
             // pick stores over its own keys, never the hub's projected profile.
             "leaveManualFor" to setOf("storedBrewSelection()"),
             "selectRecipe" to setOf("storedBrewSelection()"),
+            // The core's own selection (#1396), only on the device that runs the
+            // recipe: a remote's core never stores one.
+            "adoptStored" to setOf("activeProfileId", "withActiveProfileId()"),
             // The schedule this core runs is this device's own: a remote's core
             // is read-only and never acts on it (the hub's runs the machine).
             "presence" to setOf("machineSchedule"),
@@ -112,7 +115,7 @@ class OwnStateReadsTest {
             "deleteBean" to setOf("activeBeanId"),
             // A Save's Undo puts the override back on this device's own
             // selection (a remote sends Save to the hub, F8).
-            "undoQuickSave" to setOf("activeProfileId", "brewParams"),
+            "undoInTurn" to setOf("activeProfileId", "brewParams"),
             // Own-state writers (§7.4): a restore and a bean import.
             // A restore writes the library's own active bean, and plans against it.
             "restoreSink" to setOf("activeBeanId", "activeGrinderId", "libraryFile()"),
@@ -165,7 +168,7 @@ class OwnStateReadsTest {
             // Visualizer beanLibrary.
             "visualizer",
         ),
-        "LibraryController.kt" to setOf("quickSave", "captureCompletedShot"),
+        "LibraryController.kt" to setOf("quickSaveInTurn", "captureCompletedShot"),
         "GuidedBrewController.kt" to setOf(
             "guidedBeanId", "openGuidedLogBrew", "openLogBrew", "defaultBrewRecipeFor", "resolveGuidedSetup",
         ),

@@ -237,6 +237,14 @@ class RelayHub(
         for (c in clients) if (c.approved) deliver(c, frame)
     }
 
+    /** Push [json], the containers on the hub's scales on their own (a
+     *  `VesselsUpdate`), to every admitted secondary (#677). */
+    fun pushVessels(json: String) {
+        if (json.isEmpty()) return
+        val frame = Frame.Vessels(json)
+        for (c in clients) if (c.approved) deliver(c, frame)
+    }
+
     /** Push the primary's current device roster to every connected secondary —
      *  called when a device connects/disconnects (issue 04). The [Frame.Welcome]
      *  roster only covers the set present at attach, so a mirror that joined
@@ -357,9 +365,9 @@ class RelayHub(
         val ended = java.util.concurrent.atomic.AtomicBoolean(false)
         launch {
             for (frame in controls) {
-                // Taps on the run from a remote that has gone: nobody is there
-                // to see them act, nor to hear the answer.
-                if (ended.get() && frame.method in RECIPE_TAP_METHODS) continue
+                // From a remote that has gone: nobody is there to see them
+                // act, nor to hear the answer.
+                if (ended.get() && frame.method in SESSION_METHODS) continue
                 handleControl(session, frame)
             }
         }
@@ -598,5 +606,7 @@ class RelayHub(
 /** A remote's read of a device or service the hub never relays (the grinder). */
 const val NOT_RELAYED = "not-relayed"
 
-/** The relayed methods that tap on the hub's recipe run (#860). */
-val RECIPE_TAP_METHODS: Set<String> = setOf("recipeStep", "endRecipe")
+/** The relayed methods that act on what the remote's session showed: a tap on
+ *  the hub's recipe run (#860), and a pick of the container on its scale
+ *  (#677). None goes out on, or runs for, another session. */
+val SESSION_METHODS: Set<String> = setOf("recipeStep", "endRecipe", "setSteamStep", "pickContainer")

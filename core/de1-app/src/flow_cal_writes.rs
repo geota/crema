@@ -378,6 +378,18 @@ impl CremaCore {
         self.flow_cal.issued.is_some() || self.flow_cal.want || self.flow_cal.manual.is_some()
     }
 
+    /// The recipe run changed: a suggestion its shots make waits for its
+    /// end, so none asks for an answer between two steps (#865).
+    pub(crate) fn flow_cal_follow_run(&mut self) {
+        if !self.brew_session_live() {
+            // The next output tells the shells to read the view again.
+            self.flow_cal.dirty |= self.flow_cal.held_from.take().is_some();
+        } else if self.flow_cal.held_from.is_none() {
+            let serial = self.flow_cal_machine().ok();
+            self.flow_cal.held_from = Some(serial.map_or(0, |s| self.flow_cal.state.next_seq(s)));
+        }
+    }
+
     fn flow_cal_changed(out: &mut CoreOutput) {
         if !out
             .events
@@ -1163,6 +1175,7 @@ impl CremaCore {
         let suggestion = state
             .waiting_check(serial, profile.id)
             .filter(|(seq, _)| applied.is_none_or(|a| a < *seq))
+            .filter(|(seq, _)| self.flow_cal.held_from.is_none_or(|from| *seq < from))
             .and_then(|(_, u)| to_milli(u.value))
             .filter(|_| mode == FlowCalMode::Default);
         let active = self

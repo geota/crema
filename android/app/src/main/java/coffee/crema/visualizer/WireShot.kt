@@ -101,8 +101,8 @@ fun wireShotJson(shot: StoredShot, forBackup: Boolean = false): JsonObject {
                 // drinkerName — so they ride the upload too, not just a backup.
                 shot.barista?.let { put("barista", it) }
                 shot.drinker?.let { put("drinker", it) }
-                put("tds", JsonNull)
-                put("extractionYield", JsonNull)
+                put("tds", shot.tds)
+                put("extractionYield", shot.extractionYield)
             },
         )
         put(
@@ -384,6 +384,8 @@ fun storedShotFromBackupJson(o: JsonObject, json: kotlinx.serialization.json.Jso
         grinderId = str("grinderId")?.takeIf { it.isNotBlank() },
         drinker = metaStr("drinker")?.takeIf { it.isNotBlank() },
         waterG = metaStr("waterG")?.toFloatOrNull(),
+        tds = metaStr("tds")?.toFloatOrNull(),
+        extractionYield = metaStr("extractionYield")?.toFloatOrNull(),
         brewTempC = str("brewTempTarget")?.toFloatOrNull(),
         brewSeries = (o["brewSeries"] as? JsonObject)?.let {
             runCatching { json.decodeFromJsonElement(coffee.crema.core.BrewSeries.serializer(), it) }.getOrNull()

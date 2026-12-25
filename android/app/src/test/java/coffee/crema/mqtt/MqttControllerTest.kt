@@ -3,17 +3,21 @@ package coffee.crema.mqtt
 import coffee.crema.core.HeadlessOutcome
 import coffee.crema.core.HeadlessResult
 import coffee.crema.core.MqttCommand
+import coffee.crema.core.MqttCompletedShot
 import coffee.crema.core.MqttInbound
 import coffee.crema.core.MqttInboundRunInner
 import coffee.crema.core.MqttInputs
 import coffee.crema.core.MqttLastShot
 import coffee.crema.core.MqttMachine
 import coffee.crema.core.MqttMemory
-import coffee.crema.core.MqttPinnedProfile
+import coffee.crema.core.MqttMenus
+import coffee.crema.core.MqttPinned
 import coffee.crema.core.MqttPublished
 import coffee.crema.core.MqttReadiness
 import coffee.crema.core.MqttSettings
 import coffee.crema.core.Publication
+import coffee.crema.core.ShotDisposition
+import coffee.crema.core.ShotEffectsInput
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -94,6 +98,30 @@ class MqttControllerTest {
 
         override fun machine() = MqttMachine(cremaVersion = "test")
 
+        var pins = listOf(MqttPinned("p-1", "Placeholder Profile", custom = false))
+        val picked = mutableListOf<String>()
+
+        /** Run as a pick reaches its turn. */
+        var atPick: suspend () -> Unit = {}
+
+        override fun menus() = MqttMenus(profiles = pins, recipes = emptyList())
+
+        override suspend fun pickProfile(id: String, authorized: () -> Boolean): String? {
+            atPick()
+            if (!authorized()) return mqttLink.commandsOff
+            picked += id
+            return null
+        }
+
+        val armed = mutableListOf<String>()
+
+        override suspend fun armRecipe(id: String, authorized: () -> Boolean): String? {
+            atPick()
+            if (!authorized()) return mqttLink.commandsOff
+            armed += id
+            return null
+        }
+
         override fun log(line: String) {
             lines += line
         }
@@ -106,12 +134,12 @@ class MqttControllerTest {
         override fun will(settings: MqttSettings, machineId: String) = p("$machineId/will", "offline")
         override fun online(settings: MqttSettings, machineId: String) = failWith?.let { error(it) } ?: p("$machineId/online", "online")
         override fun subscriptions(settings: MqttSettings, machineId: String) = listOf("$machineId/power/set")
-        override fun discovery(settings: MqttSettings, machineId: String, machine: MqttMachine, pinned: List<MqttPinnedProfile>) = listOf(p("$machineId/config"))
+        override fun discovery(settings: MqttSettings, machineId: String, machine: MqttMachine, pinned: MqttMenus) = listOf(p("$machineId/config", pinned.profiles.joinToString { it.name }))
         override fun discoveryRemoval(settings: MqttSettings, machineId: String) = listOf(p("$machineId/config", ""))
         override fun publications(settings: MqttSettings, machineId: String, memory: MqttMemory, inputs: MqttInputs) =
-            MqttPublished(listOf(p("$machineId/state", "{\"connected\":${inputs.connected},\"last\":\"${inputs.lastShot?.endedAt}\"}")), memory)
-        override fun parse(settings: MqttSettings, machineId: String, inputs: MqttInputs, pinned: List<MqttPinnedProfile>, topic: String, payload: ByteArray, retained: Boolean) = failWith?.let { error(it) } ?: answer
-        override fun refused(settings: MqttSettings, machineId: String, topic: String, reason: String) = p("$machineId/event", reason)
+            MqttPublished(listOf(p("$machineId/state", "{\"connected\":${inputs.connected},\"last\":\"${inputs.lastShot?.endedAt}\"}")) + listOfNotNull(inputs.completedShot?.let { p("$machineId/shot", it.id) }), memory)
+        override fun parse(settings: MqttSettings, machineId: String, inputs: MqttInputs, pinned: MqttMenus, topic: String, payload: ByteArray, retained: Boolean) = failWith?.let { error(it) } ?: answer
+        override fun refused(settings: MqttSettings, machineId: String, topic: String, reason: String) = listOf(p("$machineId/event", reason))
         override fun check(settings: MqttSettings): String? = null
     }
 
@@ -232,15 +260,89 @@ class MqttControllerTest {
         assertFalse(r.controller.link.lastCommand.value!!.refused)
     }
 
-    @Test fun `a profile pick is refused, never run`() = runTest {
+    @Test fun `a profile pick runs while everything holds, and not once commands went off before its turn`() = runTest {
         val r = Rig(this, on)
         r.core.answer = MqttInbound.Run(MqttInboundRunInner(MqttCommand.SelectProfile(coffee.crema.core.MqttCommandSelectProfileInner("p-1"))))
         r.controller.start()
         runCurrent()
         r.clients.single().events.onMessage("de1-a/profile/set", "Placeholder Profile".toByteArray(), retained = false)
         runCurrent()
-        assertEquals(mqttLink.noPicks, r.clients.single().published.last().payload)
-        assertTrue(r.written.isEmpty())
+        assertEquals(listOf("p-1"), r.port.picked)
+        assertFalse(r.controller.link.lastCommand.value!!.refused)
+
+        r.port.atPick = { r.controller.update { it.copy(publish = it.publish.copy(commands = false)) }; r.port.id = "de1-b" }
+        r.clients.single().events.onMessage("de1-a/profile/set", "Placeholder Profile".toByteArray(), retained = false)
+        runCurrent()
+        assertEquals(listOf("p-1"), r.port.picked, "nothing more")
+        assertTrue(r.controller.link.lastCommand.value!!.refused)
+        assertTrue(r.written.isEmpty(), "a pick writes no power command")
+    }
+
+    @Test fun `a recipe pick runs while everything holds, and not once commands went off before its turn`() = runTest {
+        val r = Rig(this, on)
+        r.core.answer = MqttInbound.Run(MqttInboundRunInner(MqttCommand.ArmRecipe(coffee.crema.core.MqttCommandArmRecipeInner("recipe:white"))))
+        r.controller.start()
+        runCurrent()
+        r.clients.single().events.onMessage("de1-a/recipe/set", "Placeholder White".toByteArray(), retained = false)
+        runCurrent()
+        assertEquals(listOf("recipe:white"), r.port.armed)
+
+        r.port.atPick = {
+            r.controller.update { it.copy(publish = it.publish.copy(commands = false)) }
+            kotlinx.coroutines.yield()
+        }
+        r.clients.single().events.onMessage("de1-a/recipe/set", "Placeholder White".toByteArray(), retained = false)
+        runCurrent()
+        assertEquals(listOf("recipe:white"), r.port.armed, "nothing more")
+        assertTrue(r.controller.link.lastCommand.value!!.refused)
+        assertTrue(r.written.isEmpty(), "an arm writes no power command")
+    }
+
+    @Test fun `a changed pin is announced again`() = runTest {
+        val r = Rig(this, on)
+        r.controller.start()
+        runCurrent()
+        fun options() = r.clients.single().published.filter { it.topic == "de1-a/config" }.map { it.payload }
+        assertEquals(listOf("Placeholder Profile"), options())
+        r.port.pins += MqttPinned("p-2", "Other Profile", custom = false)
+        testScheduler.advanceTimeBy(2_500)
+        runCurrent()
+        assertEquals(listOf("Placeholder Profile", "Placeholder Profile, Other Profile"), options())
+    }
+
+    @Test fun `a restore stops the link, connects to nothing, and turns nothing on (#1296)`() = runTest {
+        val r = Rig(this, on)
+        r.controller.start()
+        runCurrent()
+        assertEquals(1, r.clients.size)
+        // The same broker and sign-in, so the kept password would do.
+        assertTrue(r.controller.restore(on.copy(tls = false)))
+        runCurrent()
+        assertEquals(MqttLinkStatus.Off, r.controller.link.status.value)
+        assertEquals(1, r.clients.size)
+        assertFalse(r.settingsStore.value.enabled)
+        assertTrue(r.settingsStore.value.publish.commands)
+        assertEquals(password, r.secrets.value.password)
+
+        // Another broker: commands go off, and the same one again doesn't bring them back.
+        r.controller.restore(on.copy(host = "other.local"))
+        assertFalse(r.settingsStore.value.publish.commands)
+        r.controller.restore(on.copy(host = "other.local"))
+        assertFalse(r.settingsStore.value.publish.commands)
+        r.controller.restore(on)
+        runCurrent()
+        assertFalse(r.settingsStore.value.publish.commands)
+        assertEquals(1, r.clients.size)
+    }
+
+    @Test fun `a restore forgets a password kept for another kind of sign-in, and says what it couldn't store`() = runTest {
+        val r = Rig(this, on)
+        r.controller.start()
+        assertTrue(r.controller.restore(on.copy(signIn = MqttSignIn.Own, username = "placeholder-user")))
+        assertNull(r.secrets.value.password)
+        r.settingsStore.saves = false
+        assertFalse(r.controller.restore(on.copy(signIn = MqttSignIn.Own)))
+        assertFalse(r.controller.settings.value.enabled)
     }
 
     @Test fun `off holds at once and after a failed save, until turned on again`() = runTest {
@@ -519,7 +621,7 @@ class MqttControllerTest {
         advanceTimeBy(1_500)
         assertTrue("during" in last(r.clients.single()))
         // A dropped link to the same broker keeps it.
-        r.clients.single().events.onLost()
+        r.clients.single().events.onLost(null)
         advanceTimeBy(5_000)
         assertEquals(2, r.clients.size)
         assertTrue("during" in last(r.clients.last()))
@@ -529,6 +631,50 @@ class MqttControllerTest {
         advanceTimeBy(1_500)
         assertEquals("other.local", r.clients.last().options.host)
         assertTrue("null" in last(r.clients.last()))
+    }
+
+    @Test fun `a shot is published now or never`() = runTest {
+        val r = Rig(this, on)
+        fun shots() = r.clients.flatMap { c -> c.published.filter { it.topic.endsWith("/shot") }.map { it.payload } }
+        fun ended(id: String, at: Long = testScheduler.currentTime) = r.controller.noteShot(
+            MqttCompletedShot(
+                id = id, effects = ShotEffectsInput(ShotDisposition.Record, recordedHere = true, replay = false),
+                completedAtMs = at, stopEstimated = false, stopByScaleButton = false,
+            ),
+        )
+        advanceTimeBy(10_000)
+        ended("mqtt-off")
+        r.controller.start()
+        runCurrent()
+        ended("connected")
+        runCurrent()
+        // At once, and only once.
+        assertEquals(listOf("connected"), shots())
+        advanceTimeBy(5_000)
+        assertEquals(listOf("connected"), shots())
+
+        r.clients.single().events.onLost(null)
+        val away = testScheduler.currentTime
+        ended("broker-away")
+        advanceTimeBy(5_000)
+        assertEquals(2, r.clients.size)
+        // Heard of only once the broker is back, as a recipe's shot can be.
+        ended("ended-while-away", at = away)
+        advanceTimeBy(5_000)
+        assertEquals(listOf("connected"), shots())
+
+        r.port.id = null
+        ended("another-de1")
+        runCurrent()
+        r.port.id = "de1-a"
+        r.port.holds = false
+        ended("on-a-remote")
+        runCurrent()
+        r.port.holds = true
+        ended("connected-again")
+        runCurrent()
+        assertEquals("connected-again", shots().last())
+        assertEquals(2, shots().size, shots().toString())
     }
 
     @Test fun `a failure's message is never logged`() = runTest {
@@ -555,6 +701,84 @@ class MqttControllerTest {
         assertEquals(MqttLinkStatus.Off, r.controller.link.status.value)
     }
 
+    /** Another Crema connected to the DE1 and took the session (#1351). */
+    private fun TestScope.takenOver(): Rig {
+        val r = Rig(this, on)
+        r.controller.start()
+        runCurrent()
+        r.port.id = null
+        r.clients.single().events.onLost(0x8E)
+        runCurrent()
+        assertEquals(MqttWaiting.TakenOver, r.controller.waiting.value)
+        assertEquals(MqttLinkStatus.Off, r.controller.link.status.value)
+        r.clients.single().published.clear()
+        return r
+    }
+
+    private fun TestScope.poll() {
+        advanceTimeBy(mqttLink.idPollMs.toLong() + 1)
+        runCurrent()
+    }
+
+    @Test fun `taken over, it waits for the DE1, then publishes again (#1351)`() = runTest {
+        val r = takenOver()
+        advanceTimeBy(600_000)
+        runCurrent()
+        assertEquals(1, r.clients.size)
+        r.port.id = "de1-a"
+        poll()
+        assertEquals(2, r.clients.size)
+        assertEquals("crema-de1-a", r.clients.last().options.clientId)
+        assertNull(r.controller.waiting.value)
+    }
+
+    @Test fun `taken over, no settings change and no Reconnect connects (#1351)`() = runTest {
+        val r = takenOver()
+        r.controller.update { it.copy(publish = it.publish.copy(includeNames = !it.publish.includeNames)) }
+        runCurrent()
+        r.controller.reconnect()
+        runCurrent()
+        // Through a wait of another kind, too.
+        r.controller.update { it.copy(host = "") }
+        runCurrent()
+        assertEquals(MqttWaiting.Address, r.controller.waiting.value)
+        r.controller.connect(typed(password)) { it.copy(host = "other.local") }
+        poll()
+        assertEquals(MqttWaiting.TakenOver, r.controller.waiting.value)
+        assertEquals(1, r.clients.size)
+        r.port.id = "de1-a"
+        poll()
+        assertEquals("other.local", r.clients[1].options.host)
+    }
+
+    @Test fun `taken over, turning MQTT off leaves the other's entities alone (#1351)`() = runTest {
+        val r = takenOver()
+        r.controller.update(remove = true) { it.copy(enabled = false) }
+        runCurrent()
+        assertNull(r.controller.waiting.value)
+        r.controller.update { it.copy(enabled = true) }
+        poll()
+        assertEquals(MqttWaiting.TakenOver, r.controller.waiting.value)
+        assertEquals(emptyList(), r.clients.single().published)
+        assertEquals(1, r.clients.size)
+    }
+
+    @Test fun `with the DE1 it takes its session back, and without it a lone device still retries (#1351)`() = runTest {
+        val r = Rig(this, on)
+        r.controller.start()
+        runCurrent()
+        for ((id, reason) in listOf("de1-a" to 0x8E, null to null, null to 0x8B)) {
+            r.port.id = id
+            val before = r.clients.size
+            r.clients.last().events.onLost(reason)
+            runCurrent()
+            advanceTimeBy(60_000)
+            runCurrent()
+            assertEquals(before + 1, r.clients.size)
+            assertNull(r.controller.waiting.value)
+        }
+    }
+
     @Test fun `erase all data turns it off and keeps nothing`() = runTest {
         val r = Rig(this, on)
         r.controller.start()
@@ -563,6 +787,8 @@ class MqttControllerTest {
         assertEquals(MqttShellSettings(), r.settingsStore.value)
         assertNull(r.secrets.value.password)
         assertEquals(MqttLinkStatus.Off, r.controller.link.status.value)
+        val removed = r.clients.single().published.filter { it.topic == "de1-a/config" }
+        assertEquals("", removed.last().payload, "nothing stays in Home Assistant")
     }
 
     @Test fun `the password is in no log line, status or published message`() = runTest {
@@ -572,7 +798,7 @@ class MqttControllerTest {
         val c = r.clients.single()
         c.events.onMessage("de1-a/power/set", "ON".toByteArray(), retained = false)
         runCurrent()
-        c.events.onLost()
+        c.events.onLost(null)
         advanceTimeBy(5_000)
         runCurrent()
         r.controller.update(remove = true) { it.copy(enabled = false) }

@@ -40,6 +40,7 @@ import coffee.crema.history.hasBrewSeries
 import coffee.crema.history.estimateLabel
 import androidx.compose.ui.platform.testTag
 import coffee.crema.history.estimateModelLine
+import coffee.crema.history.scaleStopLine
 import coffee.crema.history.shownEstimateG
 import coffee.crema.core.daysOffRoast as coreDaysOffRoast
 import coffee.crema.ui.freshnessColor
@@ -747,8 +748,10 @@ internal fun PhoneShotRow(
                 flowStroke = 1.2f,
                 modifier = sparkModifier,
             )
+        } else if (recipe != null) {
+            coffee.crema.ui.brewlog.RowRecipeIcon(recipe, badgeDp = 30)
         } else {
-            RowMethodMark(recipe?.method ?: shot.methodOf)
+            RowMethodMark(shot.methodOf)
         }
         val line = if (recipe != null) coffee.crema.ui.recipes.runRowLine(recipe, shot) else shot.beanGrindLine
         Column(
@@ -1115,6 +1118,15 @@ private fun PhoneShotDetail(
                     if (est != null) "Yield est." else "Yield", tel.weight, Modifier.weight(1f),
                 )
             }
+            shot.scaleStopLine()?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth().testTag("scale-stop"),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                )
+            }
             // The pour's averages (#299), beside the peaks; nothing without a pour.
             val pourAverages = coffee.crema.ui.rememberOffMain(full) { full?.let(vm::pourAverages) }
             val pourAverage = pourAverageLine(pourAverages, pressureUnit, tempUnit)
@@ -1431,8 +1443,7 @@ private fun PhoneShotDetail(
 
     if (confirmDelete) {
         coffee.crema.ui.components.DeleteWithVisualizerDialog(
-            title = "Delete shot?",
-            body = { remote -> coffee.crema.ui.screens.deleteBody(shot, remote) },
+            text = { remote -> coffee.crema.ui.screens.deleteText(shot, remote) },
             what = "shot",
             action = ConfirmAction.DeleteShot,
             remoteAvailable = vm.canDeleteShotOnVisualizer(shot),

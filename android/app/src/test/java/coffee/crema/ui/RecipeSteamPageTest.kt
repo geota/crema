@@ -11,6 +11,8 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -32,12 +34,19 @@ import coffee.crema.core.SteamTopUp
 import coffee.crema.core.StepStatus
 import coffee.crema.core.VesselSource
 import coffee.crema.core.WriteTarget
+import coffee.crema.history.HistoryAuthority
+import coffee.crema.history.HistoryStore
 import coffee.crema.history.Stage2Rule
 import coffee.crema.persist.SafeFile
 import coffee.crema.ui.phone.PhoneBrewScreen
 import coffee.crema.ui.screens.BrewScreen
 import coffee.crema.ui.theme.CremaTheme
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.double
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Before
 import org.junit.Rule
@@ -87,6 +96,9 @@ class RecipeSteamPageTest {
 
     private fun now() = SystemClock.elapsedRealtime().toULong()
 
+    /** The screen is up. Before that `compose.waitForIdle()` has nothing to wait for, and takes two real seconds to say so (#881). */
+    private var shown = false
+
     private fun settle() {
         // Twice: what main hands the lane (the DE1's echo of a write the
         // lane made) is applied before anything is read from the core.
@@ -94,7 +106,7 @@ class RecipeSteamPageTest {
             VmHarness.drainCoreLane(vm)
             VmHarness.idle()
         }
-        compose.waitForIdle()
+        if (shown) compose.waitForIdle()
     }
 
     private fun de1(state: Int, sub: Int) = feed(NotificationSource.DE1_STATE, byteArrayOf(state.toByte(), sub.toByte()))
@@ -136,6 +148,7 @@ class RecipeSteamPageTest {
         VmHarness.idle()
         vm.pickRecipe(id)
         compose.setContent { CremaTheme { if (phone) PhoneBrewScreen(vm, onNav = {}, onConnect = {}) else BrewScreen(vm, onNav = {}, onConnect = {}) } }
+        shown = true
         // The DE1's link, as its manager has it.
         val ble = MainViewModel::class.java.getDeclaredField("ble").apply { isAccessible = true }.get(vm)
         @Suppress("UNCHECKED_CAST")
@@ -297,6 +310,88 @@ class RecipeSteamPageTest {
         de1(2, 0)
         compose.onNodeWithTag("recipe-act-skip").assertIsEnabled()
     }
+
+    private fun stored(): String {
+        val history = VmHarness.library(vm).historyStoreForTest
+        val auth = HistoryStore::class.java.getDeclaredField("auth").apply { isAccessible = true }.get(history) as HistoryAuthority
+        VmHarness.idleUntil("written") { VmHarness.library(vm).recipeInputSettled }
+        return auth.db.now { it.recipeCaptureCheckpoint() }
+    }
+
+    /** What a restart would find of the first step's set and weighed milk. */
+    private fun storedSteam(): JsonObject = coreJson.parseToJsonElement(coreJson.parseToJsonElement(stored()).jsonObject.getValue("sessionJson").jsonPrimitive.content).jsonObject.getValue("run").jsonObject
+        .getValue("run").jsonObject.getValue("steps").jsonArray[0].jsonObject.getValue("steamInput").jsonObject
+
+    /** The Steam card (#1207) sets this cup, never the own steam time; what the core then changes by itself is stored and shown. */
+    private fun setsThisCup(phone: Boolean) {
+        brew(phone, STEAM, SERVE)
+        val ownS = ui.qcSteamTimeS
+        val written = VmHarness.ownState(vm).qcSteamTimeS
+        assertEquals(ownS, written)
+        compose.onNodeWithContentDescription(if (phone) "sliders-horizontal" else "Quick Controls").performClick()
+        compose.waitForIdle()
+        val step = { assertNotNull(ui.steamMilk.view?.step) }
+        fun tapOn(text: String) {
+            // The Steam card's comes before Flush's on a tablet, after it on a phone.
+            compose.onAllNodesWithText(text)[if (phone && text == "TIME") 1 else 0].run { if (phone) performScrollTo(); performClick() }
+            VmHarness.idleUntil("taken") { !run.busy }
+            settle()
+        }
+        fun line(text: String) = compose.onNodeWithTag("cup-steam-line", useUnmergedTree = true).run {
+            if (phone) performScrollTo()
+            compose.onNodeWithText(text, useUnmergedTree = true).assertIsDisplayed()
+        }
+        line("Example drink’s 130 g milk · 28 s")
+        tapOn("250")
+        assertEquals(250f, step().setMilkG)
+        line("250 g milk for this cup · Example drink’s 130 g milk")
+        assertEquals(250.0, storedSteam().milkSet(), "the tap is stored")
+
+        // From here only scale readings arrive.
+        val scale = VesselScale(vm, now())
+        scale.hold(0.0)
+        repeat(2) { scale.hold(JUG_G) }
+        settle()
+        seen("Add 250 g milk")
+        repeat(2) { scale.hold(JUG_G + 128) }
+        settle()
+        seen("128 g milk in Example jug")
+        val weigh = storedSteam().getValue("weigh").jsonObject
+        assertEquals(128.0, weigh.getValue("milkG").jsonPrimitive.double, 0.5, "the weigh is stored with no tap")
+        line("250 g milk for this cup · Example drink’s 130 g milk")
+
+        tapOn("TIME")
+        tapOn("15")
+        assertEquals(15f, step().setS)
+        seen("Steam for 15 s")
+        compose.onNodeWithContentDescription("Back to Example drink’s 130 g milk").performClick()
+        VmHarness.idleUntil("back") { !run.busy && step().setS == null }
+        settle()
+        line("128 g milk · 28 s")
+
+        // Reset takes it off too.
+        tapOn("15")
+        tapOn("Reset")
+        assertNull(step().setS)
+
+        // On to the next step: the card is the person's own time again.
+        tapOn("15")
+        vm.recipeAct(RunActionKind.Skip)
+        VmHarness.idleUntil("skipped") { run.view?.current == "s_serve001" && !run.busy }
+        settle()
+        assertTrue(!there("cup-steam-line"), "no steam step to come")
+        assertEquals(ownS, ui.qcSteamTimeS, "the own steam time is never written")
+        assertTrue(STEAM_STATE !in asked)
+    }
+
+    private fun JsonObject.milkSet(): Double? = getValue("set").jsonObject["cup"]?.jsonObject?.get("milkG")?.jsonPrimitive?.double
+
+    @Test
+    fun `the tablet's Steam card sets this cup, and the weigh after it is stored`() = setsThisCup(phone = false)
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun `the phone's Steam card sets this cup, and the weigh after it is stored`() = setsThisCup(phone = true)
 
     private companion object {
         const val JUG_G = 226.0

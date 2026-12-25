@@ -1,9 +1,11 @@
 package coffee.crema.mqtt
 
 import coffee.crema.core.MqttCommand
+import coffee.crema.core.MqttCompletedShot
 import coffee.crema.core.MqttInputs
 import coffee.crema.core.MqttLastShot
 import coffee.crema.core.MqttMachine
+import coffee.crema.core.MqttMenus
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -39,6 +41,23 @@ interface MqttSessionPort {
     /** The connected DE1's model and firmware, and Crema's version. */
     fun machine(): MqttMachine
 
+    /** The pinned profiles and recipes, in the order Brew lists them: the only ones a hub can pick. */
+    fun menus(): MqttMenus
+
+    /**
+     * Pick profile [id] for a hub, as the core allows it: null once it is
+     * what Brew shows, or why not. [authorized] is asked in the same turn as
+     * the pick. It starts and arms nothing.
+     */
+    suspend fun pickProfile(id: String, authorized: () -> Boolean): String?
+
+    /**
+     * Arm recipe [id] for a hub and show it on Brew: null once it is armed,
+     * or why not. [authorized] is asked in the same turn as the arm. It
+     * starts nothing (recipes-unified M5).
+     */
+    suspend fun armRecipe(id: String, authorized: () -> Boolean): String?
+
     /** A line for the event log. Never a username or password. */
     fun log(line: String)
 }
@@ -66,7 +85,7 @@ sealed interface MqttConnectResult {
 }
 
 /** Why the link isn't running although MQTT is on. */
-enum class MqttWaiting { Address, Password, De1, Remote }
+enum class MqttWaiting { Address, Password, De1, Remote, TakenOver }
 
 /**
  * This device's MQTT (#827): it reads the settings and the password, works
@@ -81,9 +100,9 @@ enum class MqttWaiting { Address, Password, De1, Remote }
  * Settings fail closed: the ones in memory decide, at once, whatever became
  * of their save ([MqttHeldOff] keeps a failed "off" for the next load).
  *
- * Profile picks aren't offered: an upload can be deferred or retried after
- * commands go off, so they wait for a core pick that carries its authority
- * to the write (#828).
+ * A profile or recipe pick needs that authority when it is made
+ * ([MqttSessionPort.pickProfile], [MqttSessionPort.armRecipe]).
+ * It then stands, also when commands go off before its upload (X69).
  */
 class MqttController internal constructor(
     private val scope: CoroutineScope,
@@ -122,12 +141,18 @@ class MqttController internal constructor(
     @Volatile private var machineId: String? = null
     private var machine: MqttMachine? = null
 
+    /**
+     * Another Crema has the DE1 and publishes it (#1351): this device connects
+     * to the broker again only once it has a DE1, whatever is changed meanwhile.
+     */
+    @Volatile private var yielded = false
+
     /** The config the link runs with, without the password, to restart only on a change. */
     @Volatile private var running: String = ""
     private val applyLock = Mutex()
     private var idPoll: Job? = null
 
-    val link = MqttLink(scope, dispatcher, connector, host(), core, now, elapsed)
+    val link: MqttLink = MqttLink(scope, dispatcher, connector, host(), core, now, elapsed)
 
     /** Load the settings and the password, then start if MQTT is on. */
     fun start() {
@@ -147,7 +172,8 @@ class MqttController internal constructor(
         scope.launch(dispatcher) { updateNow(remove, change) }
     }
 
-    private suspend fun updateNow(remove: Boolean = false, change: (MqttShellSettings) -> MqttShellSettings) {
+    /** Whether the settings were saved. */
+    private suspend fun updateNow(remove: Boolean = false, change: (MqttShellSettings) -> MqttShellSettings): Boolean {
         loaded.await()
         // In force before anything that waits: a connect under way holds
         // the apply lock, and "off" mustn't queue behind it.
@@ -158,6 +184,25 @@ class MqttController internal constructor(
         val saved = saveLock.withLock { settingsStore.save(_settings.value) }
         if (!saved) port.log("MQTT: couldn't save the settings")
         apply(remove = remove && !next.enabled)
+        return saved
+    }
+
+    /** Whether the settings are read: until then [settings] holds the defaults. */
+    val isLoaded: Boolean get() = loaded.isCompleted
+
+    suspend fun awaitLoaded() = loaded.await()
+
+    /**
+     * A backup's settings, over this device's (#1296): MQTT goes off and
+     * nothing connects ([restoredOver]). A password kept for another kind of
+     * sign-in is forgotten, as in the setup: it isn't this one's. False when
+     * something couldn't be stored.
+     */
+    suspend fun restore(backup: MqttShellSettings): Boolean = withContext(dispatcher) {
+        loaded.await()
+        val was = _settings.value.signIn
+        val saved = updateNow { backup.restoredOver(it) }
+        (_settings.value.signIn == was || keep(MqttSecret())) && saved
     }
 
     /**
@@ -262,6 +307,8 @@ class MqttController internal constructor(
         val id = port.machineId() ?: machineId
         pollForId()
         if (id == null) return@withLock wait(MqttWaiting.De1)
+        if (port.machineId() != null) yielded = false
+        if (yielded) return@withLock wait(MqttWaiting.TakenOver)
         if (id != machineId) machine = null
         machineId = id
         _waiting.value = null
@@ -294,13 +341,13 @@ class MqttController internal constructor(
         }
     }
 
-    /** Erase all data: off, and nothing kept. The files that remain, if any. */
+    /** Erase all data: off, nothing kept, and, when connected, no entities left in Home Assistant. The files that remain, if any. */
     suspend fun eraseStored(): List<String> {
         _settings.value = MqttShellSettings()
         link.abandonConnect()
         applyLock.withLock {
             stopPolling()
-            link.stop(remove = false)
+            link.stop(remove = true)
             running = ""
             _settings.value = MqttShellSettings()
             secret = MqttSecret()
@@ -321,14 +368,14 @@ class MqttController internal constructor(
         running = ""
     }
 
-    /** Restart under the connected DE1's id once it differs from the link's; follow the role too. */
+    /** Restart under the connected DE1's id once it differs from the link's, or once this device has a DE1 again; follow the role too. */
     private fun pollForId() {
         if (idPoll?.isActive == true) return
         idPoll = scope.launch(dispatcher) {
             while (isActive) {
                 delay(idPollMs)
                 val id = port.machineId()
-                if ((id != null && id != machineId) || !port.holdsDe1()) apply()
+                if ((id != null && (id != machineId || yielded)) || !port.holdsDe1()) apply()
             }
         }
     }
@@ -336,6 +383,15 @@ class MqttController internal constructor(
     private fun stopPolling() {
         idPoll?.cancel()
         idPoll = null
+    }
+
+    /**
+     * A shot this device finished whose webhook fires: the `shot` topic, for
+     * the DE1 it ran on. One the broker can't take now is never sent later
+     * ([MqttLink.publishShot]).
+     */
+    fun noteShot(shot: MqttCompletedShot) {
+        scope.launch(dispatcher) { if (port.holdsDe1() && bound()) link.publishShot(shot) }
     }
 
     /** The connected DE1 is the one the link runs for. */
@@ -376,6 +432,15 @@ class MqttController internal constructor(
             return port.machine().also { machine = it }
         }
 
+        override fun menus() = port.menus()
+
+        override fun hasDe1() = port.holdsDe1() && bound()
+
+        override fun takenOver() {
+            yielded = true
+            scope.launch(dispatcher) { apply() }
+        }
+
         override suspend fun run(command: MqttCommand, authorized: () -> Boolean): String? {
             // Never drive a DE1 other than the one these topics name.
             if (!port.holdsDe1()) return "This device doesn't control the DE1"
@@ -385,8 +450,8 @@ class MqttController internal constructor(
             return when (command) {
                 MqttCommand.WakeIfAsleep -> power.run(wake = true, authorized = allowed)
                 MqttCommand.SleepIfIdle -> power.run(wake = false, authorized = allowed)
-                // Not offered; the core refuses one first.
-                is MqttCommand.SelectProfile -> mqttLink.noPicks
+                is MqttCommand.SelectProfile -> port.pickProfile(command.content.id, allowed)
+                is MqttCommand.ArmRecipe -> port.armRecipe(command.content.id, allowed)
             }
         }
 

@@ -71,6 +71,8 @@ jobs:
   #     the settings guard, changelog fragments) run in `web (svelte)` on
   #     every PR instead, so an Android- or docs-only PR skips the web build.
   #   - history-wasm: de1-history-wasm's crates and its build script.
+  #   - android-shrunk: what decides what R8 strips (Gradle files, libraries,
+  #     keep rules), and the launch check itself.
   # rust, deny and web are required checks: skipped by a filter, a required
   # check counts as passing.
   # Every filter also matches this workflow and the local actions. A filtered
@@ -92,6 +94,7 @@ jobs:
       model-small: ${{ steps.filter.outputs.model-small }}
       web: ${{ steps.filter.outputs.web }}
       history-wasm: ${{ steps.filter.outputs.history-wasm }}
+      android-shrunk: ${{ steps.filter.outputs.android-shrunk }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -140,6 +143,7 @@ jobs:
             common
             echo 'core:'
             echo "  - 'core/**'"
+            echo "  - 'docs/capabilities.md'"
             echo "  - 'scripts/relay-release-symbols-check.sh'"
             echo "  - 'web/src/lib/core/crema-core.ts'"
             echo "  - 'android/app/src/main/java/coffee/crema/core/CremaCoreTypes.kt'"
@@ -156,9 +160,19 @@ jobs:
             echo "  - 'scripts/**'"
             # Fixtures vitest reads from the Android tests.
             echo "  - 'android/app/src/test/resources/**'"
+            # What each layout offers (#601).
+            echo "  - 'core/conformance/**'"
             { crates de1-wasm; crates de1-history-wasm; } | sort -u
             echo "  - 'core/Cargo.toml'"
             echo "  - 'core/Cargo.lock'"
+            common
+            echo 'android-shrunk:'
+            echo "  - 'android/**/*.gradle.kts'"
+            echo "  - 'android/gradle/**'"
+            echo "  - 'android/gradle.properties'"
+            echo "  - 'android/**/*.pro'"
+            echo "  - 'android/**/keep.xml'"
+            echo "  - 'scripts/android-launch-check.sh'"
             common
             echo 'history-wasm:'
             echo "  - 'scripts/history-wasm-*'"
@@ -293,7 +307,7 @@ jobs:
         uses: dtolnay/rust-toolchain@1961bfc0c4a8bf07e0a0c98e1e2459c642ea70a0 # 1.95.0
 
       - name: Install cargo-deny
-        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: cargo-deny@0.22.1
           fallback: none # unknown version: fail, don't binstall
@@ -643,7 +657,7 @@ jobs:
 
       # Prebuilt wasm-pack binary — saves ~3 min over `cargo install`.
       - name: Install wasm-pack
-        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: wasm-pack@0.15.1
           fallback: none # unknown version: fail, don't binstall
@@ -734,7 +748,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install wasm-pack
-        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: wasm-pack@0.15.1
           fallback: none # unknown version: fail, don't binstall
@@ -940,7 +954,7 @@ jobs:
           echo "version=$v" >> "$GITHUB_OUTPUT"
 
       - name: Install wasm-bindgen-cli
-        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: wasm-bindgen@${{ steps.bindgen.outputs.version }}
           fallback: none # unknown version: fail, don't binstall
@@ -1011,7 +1025,7 @@ jobs:
           save-if: false
 
       - name: Install wasm-pack
-        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: wasm-pack@0.15.1
           fallback: none # unknown version: fail, don't binstall
@@ -1225,7 +1239,7 @@ jobs:
           shared-key: rust-android-debug
 
       - name: Set up Gradle (with cache)
-        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
       # Robolectric fetches its android-all jar (SDK 35, ~150 MB) from Maven
       # Central at test time into ~/.m2, which setup-gradle doesn't cache.
@@ -1294,6 +1308,75 @@ jobs:
           if-no-files-found: ignore
 
   # ─────────────────────────────────────────────────────────────────────
+  # The shrunk app starts. The jobs above run unshrunk code, so a library that
+  # R8 breaks passes them and crashes on every user's device. nightly.yml and
+  # release.yml check every APK before they publish it; a PR runs this only
+  # when it changes what R8 strips. The build is the nightly's (play, release
+  # cargo profile), debug-signed: it can't update the last release, so that
+  # part is the nightly's to check.
+  # ─────────────────────────────────────────────────────────────────────
+  android-shrunk:
+    name: android (shrunk app starts)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    needs: changes
+    if: >-
+      !cancelled()
+      && github.event_name == 'pull_request'
+      && (needs.changes.result != 'success' || needs.changes.outputs.android-shrunk == 'true')
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+
+      - name: Check NDK + compileSdk platform (pinned to build.gradle.kts)
+        run: |
+          missing=()
+          [ -d "${ANDROID_HOME:?}/ndk/30.0.16248370" ] || missing+=("ndk;30.0.16248370")
+          [ -d "$ANDROID_HOME/platforms/android-37.1" ] || missing+=("platforms;android-37.1")
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::warning::Not preinstalled, downloading: ${missing[*]}"
+            sdkmanager "${missing[@]}"
+          fi
+
+      - name: Install Rust toolchain (android target)
+        uses: dtolnay/rust-toolchain@1961bfc0c4a8bf07e0a0c98e1e2459c642ea70a0 # 1.95.0
+        with:
+          targets: aarch64-linux-android
+
+      # nightly.yml's cache, read only.
+      - name: Cache cargo + target (android release)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: core -> target
+          shared-key: rust-android
+          save-if: false
+
+      - name: Set up Gradle (with cache, read-only)
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          cache-read-only: true
+
+      - name: Build the shrunk APK
+        working-directory: android
+        run: ./gradlew :app:assemblePlayNightly -PcargoProfile=release --no-daemon --stacktrace
+
+      - name: Start it
+        uses: ./.github/actions/android-launch-check
+        with:
+          apk: android/app/build/outputs/apk/play/nightly/app-play-nightly.apk
+
+  # ─────────────────────────────────────────────────────────────────────
   # Advisory dependency audit. Runs on main pushes and weekly (no PR noise).
   # continue-on-error keeps a flared-up transitive advisory from blocking
   # merges; findings still surface as annotations on the run and in the job
@@ -1312,7 +1395,7 @@ jobs:
         uses: dtolnay/rust-toolchain@1961bfc0c4a8bf07e0a0c98e1e2459c642ea70a0 # 1.95.0
 
       - name: Install cargo-audit
-        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: cargo-audit@0.23.0
           fallback: none # unknown version: fail, don't binstall
@@ -1390,6 +1473,7 @@ jobs:
       - history-wasm-build
       - history-browser
       - android
+      - android-shrunk
       - audit
     if: always() && github.event_name == 'pull_request'
     steps:

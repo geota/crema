@@ -27,12 +27,18 @@ internal class VesselScale(private val vm: MainViewModel, private var clock: ULo
     }
 
     /** [role]'s link state, as its manager has it. */
-    fun link(role: ScaleRole, state: ScaleBleManager.State) {
-        val manager = MainViewModel::class.java.getDeclaredField(if (role == ScaleRole.Dose) "doseScale" else "scale")
-            .apply { isAccessible = true }.get(vm)
-        @Suppress("UNCHECKED_CAST")
-        (ScaleBleManager::class.java.getDeclaredField("_state").apply { isAccessible = true }.get(manager) as MutableStateFlow<ScaleBleManager.State>)
-            .value = state
+    fun link(role: ScaleRole, state: ScaleBleManager.State) = link(vm, role, state)
+
+    companion object {
+        /** Put [role]'s link in [state] at its manager. Not in the UI state: the VM writes that
+         *  from the managers each time any link changes, so a value set there can be undone. */
+        fun link(vm: MainViewModel, role: ScaleRole, state: ScaleBleManager.State) {
+            val manager = MainViewModel::class.java.getDeclaredField(if (role == ScaleRole.Dose) "doseScale" else "scale")
+                .apply { isAccessible = true }.get(vm)
+            @Suppress("UNCHECKED_CAST")
+            (ScaleBleManager::class.java.getDeclaredField("_state").apply { isAccessible = true }.get(manager) as MutableStateFlow<ScaleBleManager.State>)
+                .value = state
+        }
     }
 
     /** Put [writer] in the lane in place of the radio. */

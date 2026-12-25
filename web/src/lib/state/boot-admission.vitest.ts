@@ -9,7 +9,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, test, vi } from 'vitest';
 import type { OnceName } from '#lib/history-db/protocol.js';
 import { RECIPE_CAPTURE_LOCK, recipeInbox, recipeJournal } from '#lib/history-db/recipe-capture.js';
-import { MARKER_KEY } from '#lib/history-db/names.js';
+import { MARKER_KEY, TAB_LOCK_PREFIX } from '#lib/history-db/names.js';
 import { Env, openTab, row } from '#lib/history-db/test-kit.js';
 import type { RecipeCaptureCoordinator } from '#lib/history/recipe-capture.js';
 import type { CremaCore } from '#lib/core/index.js';
@@ -181,13 +181,7 @@ test('a cold load of the Brew screen on the recipe boot reads the stores only on
 		expect(target.querySelector('.route'), 'the Brew screen once admitted').not.toBeNull();
 		expect(bootedAtFirstRead, 'the recipe app had recovered and migrated the library when Brew first read it').toBe('recipes');
 		expect(errors).toEqual([]);
-		// The shell's teardown disposes the app, and its owner goes (#1063 review 2.4).
 		expect(page.owns()).toBe(true);
-		for (const screen of screens.splice(0)) unmount(screen);
-		unmount(shell);
-		shell = null;
-		await until(() => !page.owns());
-		expect(page.owns(), 'let go when the shell is torn down').toBe(false);
 	} finally {
 		window.removeEventListener('error', onError);
 		for (const screen of screens) unmount(screen);
@@ -258,7 +252,7 @@ test('with the recipe boot switched off, a stage-2 page boots the facade as befo
 		expect(RECIPE_BOOT_ENABLED).toBe(false);
 		expect(await page.layout()).toEqual({ coreError: null, admission: 'ordinary', elsewhere: false });
 		expect(page.shared(), 'ordinary admission at load').toBe(true);
-		expect(page.owns(), 'no recipe app owner').toBe(false);
+		expect(page.owns(), 'one tab on this boot too (#1334)').toBe(true);
 		expect(chooseAppBoot({ client: page.tab.client, choice: { stage: 2 } })).toBe('facade');
 		const { getBeanStore } = await import('#lib/bean/index.js');
 		getBeanStore().upsertBean({ ...blankBean('bean:example'), name: 'Example bag', bagSize: 40, remaining: 40 });
@@ -271,8 +265,9 @@ test('with the recipe boot switched off, a stage-2 page boots the facade as befo
 
 /** The recipe app (1c B): its coordinator holds this page's ordinary
  * admission while nothing is written, lets it go to write and takes it back
- * after. Each ordinary write kind lands around that; none lands during it. */
-test('the recipe app admits each ordinary write kind while no change is written, and none during one', async () => {
+ * after. The history owner's writes land around that, none during it; the
+ * library's at any time (X70, D). */
+test('the recipe app admits the history owner\'s writes while no change is written, and the library\'s always', async () => {
 	const page = await stage2Page(DONE);
 	try {
 		const { app, recipe } = await recipeApp(page);
@@ -280,35 +275,31 @@ test('the recipe app admits each ordinary write kind while no change is written,
 		const library = getBeanStore();
 		try {
 			expect(page.holds()).toBe(1);
-			// The bean store's synchronous write, a short ordinary library
-			// effect, and the history owner's row write.
+			// The bean store's synchronous write and the history owner's row write.
 			library.upsertBean({ ...blankBean('bean:example'), name: 'Example bag', bagSize: 40, remaining: 40 });
-			await drive(recipe.ordinaryLibraryEffect(() => library.updateBean('bean:example', { remaining: 30 })));
 			expect(await drive(page.tab.client.capture(row('shot:ordinary-a', 1)))).toBe('written');
 			expect(page.busy.count).toBe(0);
-			// While a change is written: none of them.
+			// While a change is written: the library's only.
 			const stuck = stickWrites(page);
 			expect(await drive(app.armLocalRecipe(RECIPE, {}, {}))).toBeNull();
 			await until(() => stuck.asked > 0);
 			expect(page.holds(), 'the idle hold is let go to write').toBe(0);
-			expect(() => library.updateBean('bean:example', { remaining: 1 })).toThrow('committing');
-			const effect = recipe.ordinaryLibraryEffect(() => library.updateBean('bean:example', { remaining: 25 }));
+			library.updateBean('bean:example', { notes: 'first' });
+			expect(library.getBean('bean:example')?.notes).toBe('first');
 			const late = page.tab.client.capture(row('shot:ordinary-b', 2));
 			await vi.advanceTimersByTimeAsync(50);
 			expect(page.busy.count, 'the history owner was refused').toBeGreaterThan(0);
-			expect(library.getBean('bean:example')?.remaining).toBe(30);
 			// The write fails, and the change waits: still fenced.
 			stuck.fail();
 			await vi.advanceTimersByTimeAsync(500);
 			expect(recipe.holdingIdle, 'not under a backlog').toBe(false);
-			expect(library.getBean('bean:example')?.remaining).toBe(30);
+			library.updateBean('bean:example', { notes: 'second' });
 			// Written by the consumer's own next try: all of them go.
 			await until(() => recipe.holdingIdle, 5_000);
-			await drive(effect);
-			expect(library.getBean('bean:example')?.remaining).toBe(25);
+			expect(library.getBean('bean:example')?.notes).toBe('second');
 			expect(await drive(late), 'the refused row lands after').toBe('written');
-			library.updateBean('bean:example', { remaining: 20 });
-			expect(library.getBean('bean:example')?.remaining).toBe(20);
+			library.updateBean('bean:example', { notes: 'third' });
+			expect(library.getBean('bean:example')).toMatchObject({ notes: 'third', remaining: 40 });
 		} finally { app.dispose(); }
 	} finally { await page.close(); }
 });
@@ -322,7 +313,7 @@ function stickWrites(page: Awaited<ReturnType<typeof stage2Page>>): { asked: num
 	const once = page.tab.client.once.bind(page.tab.client);
 	const stuck = { asked: 0, fail: () => {} };
 	vi.spyOn(page.tab.client, 'once').mockImplementation((async (name: OnceName, arg?: unknown) => {
-		if (name === 'recipeEntryWrite' && !stuck.asked++) await new Promise((_, reject) => { stuck.fail = () => reject(new Error('store down')); });
+		if (name === 'recipeEntryTake' && !stuck.asked++) await new Promise((_, reject) => { stuck.fail = () => reject(new Error('store down')); });
 		return once(name, arg);
 	}) as typeof once);
 	return stuck;
@@ -341,10 +332,10 @@ async function recipeApp(page: Awaited<ReturnType<typeof stage2Page>>) {
 }
 
 /** Hold the writer lock in `mode` from another context until the returned call. */
-function holdLock(page: Awaited<ReturnType<typeof stage2Page>>, ctx: string, mode: 'shared' | 'exclusive'): () => void {
+function holdLock(page: Awaited<ReturnType<typeof stage2Page>>, ctx: string, mode: 'shared' | 'exclusive', name = RECIPE_CAPTURE_LOCK): () => void {
 	let leave: (() => void) | null = null;
 	let over = false;
-	void page.env.locks.forCtx(ctx).request(RECIPE_CAPTURE_LOCK, { mode }, () => over ? undefined : new Promise<void>((done) => { leave = done; }));
+	void page.env.locks.forCtx(ctx).request(name, { mode }, () => over ? undefined : new Promise<void>((done) => { leave = done; }));
 	return () => { over = true; leave?.(); };
 }
 
@@ -404,9 +395,9 @@ test('the idle hold is taken again once a competing writer finishes', async () =
 
 /** #1063 review 4: a change the inbox can't store stays only in this page's
  * memory (the core's queue). The one fence counts it: the history owner's
- * row write, a library effect, a backup, a restore and an update's reload
+ * row write, a backup, a restore and an update's reload
  * all wait until it is stored. */
-test('a change held only in memory fences the history owner, the library, a restore and a reload', async () => {
+test('a change held only in memory fences the history owner, a restore and a reload', async () => {
 	const page = await stage2Page(DONE);
 	try {
 		const { app, recipe } = await recipeApp(page);
@@ -421,19 +412,14 @@ test('a change held only in memory fences the history owner, the library, a rest
 			expect(recipe.holdingIdle).toBe(false);
 			const before = page.busy.count;
 			const late = page.tab.client.capture(row('shot:ordinary-c', 3));
-			const effect = vi.fn();
-			const edit = recipe.ordinaryLibraryEffect(effect);
 			await vi.advanceTimersByTimeAsync(50);
 			expect(page.busy.count, 'the history owner was refused').toBeGreaterThan(before);
-			expect(effect).not.toHaveBeenCalled();
 			expect(await drive(recipeCapturePending())).toBe(true);
 			expect([recipeChangesHeld(), recipeChangesWaiting()]).toEqual([true, true]);
 			await expect(drive(planNow({} as never, 'merge'))).rejects.toThrow('still being saved');
 			await expect(drive(planNow({} as never, 'wipe'))).rejects.toThrow('still being saved');
 			append.mockRestore();
 			await until(() => !recipe.holdsChanges && recipe.holdingIdle, 5_000);
-			await drive(edit);
-			expect(effect).toHaveBeenCalledOnce();
 			expect(await drive(late), 'the refused row lands once the change is stored').toBe('written');
 			expect(await drive(recipeCapturePending())).toBe(false);
 			expect([recipeChangesHeld(), recipeChangesWaiting()]).toEqual([false, false]);
@@ -441,10 +427,10 @@ test('a change held only in memory fences the history owner, the library, a rest
 	} finally { await page.close(); }
 });
 
-/** #1063 review 5: the app owner goes when the recipe boot fails (an older
- * facade tab still holds its admission), and once a torn-down app's input
- * has stopped, so no tab is kept out by one that no longer runs it. */
-test('the recipe app owner is let go when its boot fails and when the app is torn down', async () => {
+/** #1334: the app is this tab's for the page's life. A recipe boot that
+ * failed (here an older build's tab still holds its admission) shows the
+ * history's recovery, which writes, so no other tab may start meanwhile. */
+test('a tab keeps the app when its boot fails and when the app is torn down', async () => {
 	const page = await stage2Page(DONE);
 	await preloadBoot();
 	try {
@@ -453,34 +439,37 @@ test('the recipe app owner is let go when its boot fails and when the app is tor
 		const { createBootedApp } = await import('./app-boot.svelte.js');
 		const facade = holdLock(page, 'facade-tab', 'shared');
 		await expect(drive(createBootedApp(null))).rejects.toThrow('Another local writer');
-		expect(page.owns(), 'a failed boot lets it go').toBe(false);
+		expect(page.owns(), 'after a failed boot').toBe(true);
 		facade();
 		const app = await drive(createBootedApp(null));
-		expect(page.owns(), 'owned again by the booted app').toBe(true);
 		app.dispose();
-		await until(() => !page.owns());
-		expect(page.owns(), 'let go once its input has stopped').toBe(false);
+		await drive(app.recipeStopped);
+		expect(page.owns(), 'after a teardown').toBe(true);
 	} finally { await page.close(); }
 });
 
-/** 1c: one recipe tab per origin. A second one takes no admission, runs no
- * recovery, builds no app and shows that Crema is open in another tab. */
-test('a second recipe tab shows that Crema is open elsewhere and writes nothing', async () => {
-	const page = await stage2Page(DONE);
+/** #1334: one tab per origin, on every boot. A second one takes no
+ * admission, runs no recovery, builds no app and shows that Crema is open in
+ * another tab. */
+test.each([
+	['the recipe boot', DONE, true],
+	['an ordinary boot, before the flip', null, true],
+	['an ordinary boot, the recipe boot switched off', DONE, false]
+] as const)('a second tab shows that Crema is open elsewhere and reads and writes nothing: %s', async (_, marker, recipeBoot) => {
+	const page = await stage2Page(marker, recipeBoot);
 	await preloadBoot();
 	const leave = page.otherOwner();
 	try {
 		const recovery = await import('#lib/history/recipe-boot.js');
 		const recover = vi.spyOn(recovery, 'recoverRecipeCaptureAtBoot');
-		expect(await page.layout()).toEqual({ coreError: null, admission: 'recipes', elsewhere: true });
+		const sync = JSON.stringify({ username: 'placeholder-user', password: 'placeholder-secret' });
+		localStorage.setItem('crema.beans.sync.v1', sync);
+		expect(await page.layout()).toMatchObject({ coreError: null, elsewhere: true });
 		expect(recover).not.toHaveBeenCalled();
+		expect(localStorage.getItem('crema.beans.sync.v1'), 'left to the tab that has the app').toBe(sync);
 		expect(page.shared()).toBe(false);
 		const { getBeanLibraryStoreForRecovery } = await import('#lib/bean/store.svelte.js');
 		expect(() => getBeanLibraryStoreForRecovery().upsertBean({ ...blankBean('bean:example'), name: 'Example bag', bagSize: 40, remaining: 40 })).toThrow('admission required');
-		// The boot selector refuses the recipe app here too, before building it.
-		const { createBootedApp } = await import('./app-boot.svelte.js');
-		const { OpenElsewhereError } = await import('./boot-admission.js');
-		await expect(drive(createBootedApp(null))).rejects.toBeInstanceOf(OpenElsewhereError);
 		expect(page.holds()).toBe(0);
 	} finally {
 		leave();
@@ -488,70 +477,93 @@ test('a second recipe tab shows that Crema is open elsewhere and writes nothing'
 	}
 });
 
-/** #1059: the marker is missing (a failed localStorage rewrite) but the
- * done-record says stage 2, while another tab owns the recipe app. The
- * layout resolves ownership first: no recovery of the owner's backlog, no
- * ordinary admission that would fence its leases. */
-test('a page with no marker but a done-record checks ownership before recovery or admission', async () => {
+/** #1334: a reload starts while the page it replaces still has the lock. */
+test('a page waits a moment for the lock, and boots once it is let go', async () => {
 	const page = await stage2Page(null);
-	doneRecord.text = DONE;
 	await preloadBoot();
 	const leave = page.otherOwner();
+	setTimeout(leave, 1_000);
 	try {
-		const recovery = await import('#lib/history/recipe-boot.js');
-		const recover = vi.spyOn(recovery, 'recoverRecipeCaptureAtBoot');
-		expect(await page.layout()).toEqual({ coreError: null, admission: 'recipes', elsewhere: true });
-		expect(recover).not.toHaveBeenCalled();
-		expect(page.shared(), 'no ordinary admission').toBe(false);
+		expect(await page.layout()).toMatchObject({ coreError: null, elsewhere: false });
+		expect(page.owns()).toBe(true);
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(page.owns(), 'past the wait').toBe(true);
+	} finally { await page.close(); }
+});
+
+/** #1334: v0.13.0 and before take no app lock, but hold one for their history. */
+test('an older build\'s open tab keeps this one out, and it lets the app go', async () => {
+	const page = await stage2Page(null);
+	await preloadBoot();
+	const old = holdLock(page, 'old-tab', 'exclusive', `${TAB_LOCK_PREFIX}old`);
+	try {
+		expect(await page.layout()).toMatchObject({ coreError: null, elsewhere: true });
+		await until(() => !page.owns(), 100);
+		expect(page.owns(), 'or the older tab could not reload into this build').toBe(false);
+		expect(page.shared(), 'nothing taken').toBe(false);
 	} finally {
-		leave();
+		old();
 		await page.close();
 	}
 });
 
-/** #1059: a page that predicted an ordinary boot (no marker, no
- * done-record) and whose recovery finds stage 2 anyway, while another tab
- * owns the recipe app: that owner delivers its own backlog. This page
- * delivers none of it and takes no ordinary admission. */
-test('a recovery that finds stage 2 on a predicted ordinary page leaves the owner\'s backlog to the owner', async () => {
+test('an older build\'s page that this one replaces is waited for', async () => {
 	const page = await stage2Page(null);
 	await preloadBoot();
-	const item = { tab: 'recipe:example', seq: 1, atMs: 1, capture: { checkpoint: { stamp: { lineage: 'example' } } } } as never;
-	await drive(plantJournal(item));
-	const leave = page.otherOwner();
+	setTimeout(holdLock(page, 'old-tab', 'exclusive', `${TAB_LOCK_PREFIX}old`), 1_000);
+	try {
+		// This page's own history has such a lock too: it doesn't count.
+		expect(page.env.locks.held.filter((h) => h.name.startsWith(TAB_LOCK_PREFIX))).toHaveLength(2);
+		expect(await page.layout()).toMatchObject({ coreError: null, elsewhere: false });
+		expect(page.owns()).toBe(true);
+	} finally { await page.close(); }
+});
+
+/** #1334: a sign-in leaves for another site and comes back as a new page. */
+test('a page kept for the Back button lets the app go, and starts over when shown again', async () => {
+	const page = await stage2Page(null);
+	try {
+		const { takeAppOwner, letAppGoWhenKept } = await import('./boot-admission.js');
+		const reload = vi.fn();
+		letAppGoWhenKept(reload);
+		await drive(takeAppOwner());
+		const event = (type: string, persisted: boolean) => window.dispatchEvent(Object.assign(new Event(type), { persisted }));
+		event('pageshow', false);
+		expect(page.owns()).toBe(true);
+		event('pagehide', true);
+		await until(() => !page.owns());
+		expect(page.owns()).toBe(false);
+		expect(reload).not.toHaveBeenCalled();
+		event('pageshow', true);
+		expect(reload).toHaveBeenCalledOnce();
+	} finally { await page.close(); }
+});
+
+/** #1334: it can't tell, and it can run neither history.db nor the recipe app. */
+test('a browser with no Web Locks boots', async () => {
+	const { takeAppOwner } = await import('./boot-admission.js');
+	Object.defineProperty(navigator, 'locks', { configurable: true, value: undefined });
+	expect(await takeAppOwner()).toBe(true);
+});
+
+/** #1323: a refused change found at an ordinary page's boot is said there too. */
+test('a recovery tells the person what history refused', async () => {
+	const page = await stage2Page(null);
+	await preloadBoot();
+	await drive(plantJournal({ tab: 'recipe:example', seq: 1, atMs: 1, capture: { checkpoint: { stamp: { lineage: 'example' } } } } as never));
 	try {
 		const { RecipeCaptureCoordinator: Coordinator } = await import('#lib/history/recipe-capture.js');
-		const deliver = vi.spyOn(Coordinator.prototype, 'deliverBacklog');
-		expect(await page.layout()).toEqual({ coreError: null, admission: 'ordinary', elsewhere: true });
-		expect(deliver, 'the owner\'s backlog is not delivered').not.toHaveBeenCalled();
-		expect(await drive(recipeJournal.read()), 'the owner\'s item is where it was').not.toBeNull();
-		expect(page.shared(), 'no ordinary admission').toBe(false);
+		vi.spyOn(Coordinator.prototype, 'deliverBacklog').mockImplementation(async function (this: InstanceType<typeof Coordinator>) {
+			this.onRefused('Example line');
+			return 1;
+		});
+		const { recoverRecipeCaptureAtBoot } = await import('#lib/history/recipe-boot.js');
+		expect(await drive(recoverRecipeCaptureAtBoot())).toBe(1);
+		const { getToasts } = await import('#lib/components/shared/toast.svelte.js');
+		expect(getToasts().map((t) => t.message)).toEqual(['Example line']);
 	} finally {
-		leave();
-		await drive(recipeJournal.remove());
 		await page.close();
 	}
-});
-
-/** #1059: a predicted ordinary page that finds stage 2 only at its boot
- * (a flip another tab finished) while another tab owns the recipe app lets
- * its ordinary admission go: held for the page's life it would fence the
- * owner's leases. */
-test('a boot refused as open elsewhere lets its ordinary admission go', async () => {
-	const page = await stage2Page(null);
-	await preloadBoot();
-	try {
-		expect(await page.layout()).toEqual({ coreError: null, admission: 'ordinary', elsewhere: false });
-		expect(page.shared()).toBe(true);
-		const leave = page.otherOwner();
-		try {
-			const { createBootedApp } = await import('./app-boot.svelte.js');
-			const { OpenElsewhereError } = await import('./boot-admission.js');
-			await expect(drive(createBootedApp(null))).rejects.toBeInstanceOf(OpenElsewhereError);
-			await until(() => !page.shared());
-			expect(page.shared(), 'the owner\'s leases are not fenced').toBe(false);
-		} finally { leave(); }
-	} finally { await page.close(); }
 });
 
 test('an ordinary layout holds admission for the page\'s life, so the recipe lease is never available', async () => {

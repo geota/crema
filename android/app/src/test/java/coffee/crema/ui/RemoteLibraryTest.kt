@@ -112,8 +112,9 @@ class RemoteLibraryTest {
             ownCopy.copy(id = "4", linkedProfileId = p, deletedAt = 5L),
         )
         assertEquals(2, bags.preferringProfileCount(p), "a deleted bag doesn't count")
-        assertEquals("“Blooming” will be removed. 2 bags prefer it; their links will be cleared. This can’t be undone.", profileDeleteBody("Blooming", 2))
-        assertEquals("“Blooming” will be removed. 1 bag prefers it; that link will be cleared. This can’t be undone.", profileDeleteBody("Blooming", 1))
-        assertEquals("“Blooming” will be removed. This can’t be undone.", profileDeleteBody("Blooming", 0))
+        assertEquals(
+            "“Blooming” will be removed. 2 bags prefer it; their links will be cleared. This can’t be undone.",
+            deleteProfileText("Blooming", 2).body,
+        )
     }
 }

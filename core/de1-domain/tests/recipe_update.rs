@@ -280,6 +280,88 @@ fn what_was_measured_is_offered_unticked() {
     assert!(d.note.as_deref().unwrap().contains("nothing is ticked"));
 }
 
+/// Milk or a time the person set for the cup starts ticked, with what they set
+/// and not what was weighed; only a weigh stays unticked, and so does a value
+/// the recipe has moved on from.
+#[test]
+fn a_steam_step_set_for_the_cup_is_ticked() {
+    let recipe = drink(grams(36.0));
+    let milk = |target: f32| {
+        json!({"kind": "steam", "stepId": "s_steam001", "status": "done", "targetG": target,
+               "weighedG": 152.2, "setS": 34, "timeSource": "weighed", "ranS": 34})
+    };
+    let timed = |source: &str| {
+        json!({"kind": "steam", "stepId": "s_steam002", "status": "done", "setS": 15,
+               "timeSource": source, "ranS": 13.8})
+    };
+    let run = run_of(&recipe, json!([milk(150.0), timed("typed")]));
+    let d = diff(&recipe, &run, &[]);
+    assert_eq!(
+        rows(&d),
+        [
+            ("Milk", "130 g", "150 g", true),
+            ("Steam time", "10 s", "15 s", true),
+        ]
+    );
+    assert!(d.rows.iter().all(|r| r.note == "you set it for this cup"));
+    let made = apply(&recipe, &d, &[true, true]).doc;
+    assert!(diff(&made, &run, &[]).rows.is_empty(), "it says so already");
+
+    // Edited since the run.
+    let mut edited = serde_json::to_value(&recipe).unwrap();
+    for step in edited["steps"].as_array_mut().unwrap() {
+        match step["id"].as_str().unwrap() {
+            "s_steam001" => step["milkG"] = json!(140),
+            "s_steam002" => step["steamS"] = json!(12),
+            _ => {}
+        }
+    }
+    let edited = RecipeDoc::from_value(edited).unwrap();
+    assert_eq!(
+        rows(&diff(&edited, &run, &[])),
+        [
+            ("Milk", "140 g", "150 g", false),
+            ("Steam time", "12 s", "15 s", false),
+        ]
+    );
+
+    // Nothing was set: what was weighed and how long it ran, as before.
+    let run = run_of(&recipe, json!([milk(130.0), timed("step")]));
+    assert_eq!(
+        rows(&diff(&recipe, &run, &[])),
+        [
+            ("Milk", "130 g", "152 g", false),
+            ("Steam time", "10 s", "14 s", false),
+        ]
+    );
+}
+
+/// A step that names no time steams for the machine's: seconds set for the cup
+/// can go on the recipe.
+#[test]
+fn a_time_set_on_a_step_with_none_is_offered() {
+    let mut recipe = serde_json::to_value(drink(grams(36.0))).unwrap();
+    for step in recipe["steps"].as_array_mut().unwrap() {
+        if step["id"] == "s_steam002" {
+            step.as_object_mut().unwrap().remove("steamS");
+        }
+    }
+    let recipe = RecipeDoc::from_value(recipe).unwrap();
+    let part = |source: &str| {
+        run_of(
+            &recipe,
+            json!([{"kind": "steam", "stepId": "s_steam002", "status": "done", "setS": 15,
+                    "timeSource": source, "ranS": 13.8}]),
+        )
+    };
+    let d = diff(&recipe, &part("typed"), &[]);
+    assert_eq!(
+        rows(&d),
+        [("Steam time", "the machine\u{2019}s", "15 s", true)]
+    );
+    assert!(diff(&recipe, &part("machine"), &[]).rows.is_empty());
+}
+
 /// A step that didn't finish, a shot on another profile, a row that is gone
 /// and a number that isn't one say nothing about the recipe.
 #[test]

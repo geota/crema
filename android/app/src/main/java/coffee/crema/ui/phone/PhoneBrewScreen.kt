@@ -9,10 +9,11 @@ import coffee.crema.ui.rememberVessel
 import coffee.crema.ui.steamDone
 import coffee.crema.ui.steamRun
 import coffee.crema.ui.tileVessel
+import coffee.crema.ui.components.scaleUp
 import coffee.crema.ui.components.recordPressShown
 import coffee.crema.ui.components.rememberPressShown
 import coffee.crema.ui.components.rememberVesselSheet
-import coffee.crema.ui.vesselsHere
+import coffee.crema.ui.picksVessels
 import coffee.crema.ui.components.VesselSheets
 import coffee.crema.ui.components.VesselSheet
 import coffee.crema.ui.components.VesselChip
@@ -100,6 +101,7 @@ import coffee.crema.profiles.rankProfilesForPicker
 import kotlinx.serialization.json.Json
 import coffee.crema.beans.rankBeansForPicker
 import coffee.crema.ui.MainUiState
+import coffee.crema.ui.cupSteam
 import coffee.crema.ui.hasCupChanges
 import coffee.crema.ui.fromCup
 import coffee.crema.ui.effectivePreinf
@@ -198,8 +200,9 @@ fun PhoneBrewScreen(
         topBar = {
             CremaPhoneTopBar(
                 title = "Brew",
-                actions = listOf(
-                    BarAction("sliders-horizontal") { quickOpen = true },
+                actions = listOfNotNull(
+                    // As on the tablet: a recipe has its own editor, so only its Steam step to come needs them (#1207).
+                    BarAction("sliders-horizontal") { quickOpen = true }.takeIf { !manual || runnerRecipe != null && ui.cupSteam() != null },
                     BarAction(if (connected) "bluetooth-connected" else "bluetooth", accent = connected) { devicesOpen = true },
                     BarAction("gear-six") { onNav("settings") },
                     BarAction("dots-three-vertical") { menuOpen = true },
@@ -282,7 +285,7 @@ fun PhoneBrewScreen(
                 }
             }
             // Under the strip, as on the tablet: over it, it hid the profile's name.
-            if (!manual && hubPage == null) coffee.crema.ui.components.CupChip(cupView, ui, vm, Modifier.padding(horizontal = 4.dp))
+            if (coffee.crema.ui.brewlog.cupChipShown(vm, ui, manual, runnerRecipe, hubPage)) coffee.crema.ui.components.CupChip(cupView, ui, vm, Modifier.padding(horizontal = 4.dp))
 
             EmptyBagBanner(ui, onSelectBag = vm::setActiveBean, Modifier.padding(vertical = 4.dp))
 
@@ -376,7 +379,7 @@ fun PhoneBrewScreen(
                     onTareScale = vm::tapToTare,
                     onTareDose = vm::tareDoseScale,
                     onChip = { role, vessel -> coffee.crema.ui.components.onVesselChip(vm, ui, role, vessel) { vesselSheet.open(VesselSheet.Kind.PICKER, role) } },
-                    onHold = if (!ui.vesselsHere) null else { role -> vesselSheet.open(VesselSheet.Kind.PICKER, role) },
+                    onHold = if (!ui.picksVessels) null else { role -> vesselSheet.open(VesselSheet.Kind.PICKER, role) },
                     onConnectThrough = vm::switchToSecondary,
                     loadShot = vm::loadShot,
                     historyRow = vm::historyRow,
@@ -477,8 +480,8 @@ fun PhoneBrewScreen(
                     onNav("profile-edit")
                 })
                 add(SheetItem("shapes", "Browse profile library") { onNav("profiles") })
-                if (ui.hasCupChanges()) {
-                    add(SheetItem("arrow-counter-clockwise", "Reset changes to saved", sub = "Clear this cup's changes") { vm.resetCup() })
+                if (ui.hasCupChanges() || ui.cupSteam()?.run { isSet && gate.editable } == true) {
+                    add(SheetItem("arrow-counter-clockwise", "Reset changes to saved", sub = "Clear this cup's changes") { vm.resetQuickControls() })
                 }
                 add(SheetItem(divider = true))
                 add(
@@ -804,6 +807,8 @@ private fun SwapDropdown(
     }
 }
 
+private const val DD_SEARCH = "Search profiles, recipes, beans, grinders"
+
 /** The dropdown's search box, with ✕ back to the sections. */
 @Composable
 private fun DdSearchField(query: String, onQueryChange: (String) -> Unit) {
@@ -827,7 +832,7 @@ private fun DdSearchField(query: String, onQueryChange: (String) -> Unit) {
         Box(Modifier.weight(1f)) {
             if (query.isEmpty()) {
                 Text(
-                    "Search profiles, recipes, beans, grinders",
+                    DD_SEARCH,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -840,7 +845,7 @@ private fun DdSearchField(query: String, onQueryChange: (String) -> Unit) {
                 singleLine = true,
                 textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
                 cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
-                modifier = Modifier.fillMaxWidth().testTag("dd-search"),
+                modifier = Modifier.fillMaxWidth().testTag("dd-search").fieldName(DD_SEARCH),
             )
         }
         if (query.isNotEmpty()) {
@@ -928,15 +933,7 @@ private fun DdProfileRow(p: CremaProfile, ui: MainUiState, active: Boolean, enab
 private fun DdRecipeRow(r: coffee.crema.core.BrewRecipe, active: Boolean, enabled: Boolean, query: String, onClick: () -> Unit) {
     val summary = remember(r) { coffee.crema.ui.BrewSelectionRules.summary(r) }
     DdRow(active = active, onClick = onClick, enabled = enabled) {
-        Box(
-            Modifier
-                .size(width = 44.dp, height = 26.dp)
-                .clip(RoundedCornerShape(7.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainerLowest),
-            contentAlignment = Alignment.Center,
-        ) {
-            PhIcon(coffee.crema.brew.methodIcon(r.method), sizeDp = 16, tint = MaterialTheme.colorScheme.primary)
-        }
+        coffee.crema.ui.recipes.RecipeIcon(null, r.method, sizeDp = 30)
         Column(Modifier.weight(1f)) {
             Text(
                 highlighted(r.name, query),
@@ -962,15 +959,7 @@ private fun DdRecipeRow(r: coffee.crema.core.BrewRecipe, active: Boolean, enable
 @Composable
 private fun DdDocRecipeRow(r: coffee.crema.ui.DocRecipe, active: Boolean, enabled: Boolean, query: String, onClick: () -> Unit) {
     DdRow(active = active, onClick = onClick, enabled = enabled) {
-        Box(
-            Modifier
-                .size(width = 44.dp, height = 26.dp)
-                .clip(RoundedCornerShape(7.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainerLowest),
-            contentAlignment = Alignment.Center,
-        ) {
-            PhIcon(r.icon, sizeDp = 16, tint = MaterialTheme.colorScheme.primary)
-        }
+        coffee.crema.ui.recipes.RecipeIcon(r.picked, r.methodId, sizeDp = 30)
         Column(Modifier.weight(1f)) {
             Text(
                 highlighted(r.name.ifBlank { "Untitled recipe" }, query),
@@ -1406,7 +1395,12 @@ private fun RestingBody(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    // The group reading keeps its line; the hub's name gives way.
+                    Row(
+                        Modifier.weight(1f).padding(end = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
                         Box(Modifier.size(8.dp).clip(CircleShape).background(badgeColor))
                         Text(
                             badge,
@@ -1415,13 +1409,14 @@ private fun RestingBody(
                         )
                         // Authority cue: this device is a remote; its config +
                         // controls are the hub's (single-owner config / control).
-                        ui.remoteBrewCue()?.let { cue ->
+                        ui.remoteBrewCue(connected)?.let { cue ->
                             Text(
                                 cue,
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium, fontSize = 11.5.sp),
                                 color = MaterialTheme.colorScheme.primary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
                             )
                         }
                     }
@@ -1430,6 +1425,8 @@ private fun RestingBody(
                             latest.headTemp?.let { "Group ${formatTemp(it, ui.tempUnit)}" } ?: "Group —",
                             style = TextStyle(fontFamily = JetBrainsMono, fontSize = 12.sp, fontFeatureSettings = "tnum"),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                 }
@@ -1672,8 +1669,8 @@ private fun RestingBody(
                         Modifier.weight(1f).fillMaxHeight(),
                         onTap = onTareDose,
                         sub = chip.phoneSub,
-                        onHold = onHold?.takeIf { ui.doseScale.link == ScaleBleManager.State.READY }?.let { hold -> { hold(ScaleRole.Dose) } },
-                        chip = doseVessel?.let { v -> { VesselChip(v, { onChip(ScaleRole.Dose, v) }, small = true) } },
+                        onHold = onHold?.takeIf { ui.scaleUp(ScaleRole.Dose) }?.let { hold -> { hold(ScaleRole.Dose) } },
+                        chip = doseVessel?.let { v -> { VesselChip(v, { onChip(ScaleRole.Dose, v) }.takeIf { ui.picksVessels }, small = true) } },
                     )
                 } else {
                     // Tap-to-tare (issue #37): while connected, tapping the Scale tile
@@ -1685,7 +1682,7 @@ private fun RestingBody(
                         onTap = if (scaleConnected) onTareScale else null,
                         sub = chip.phoneSub,
                         onHold = onHold?.takeIf { scaleConnected }?.let { hold -> { hold(ScaleRole.Cup) } },
-                        chip = cupVessel?.let { v -> { VesselChip(v, { onChip(ScaleRole.Cup, v) }, small = true) } },
+                        chip = cupVessel?.let { v -> { VesselChip(v, { onChip(ScaleRole.Cup, v) }.takeIf { ui.picksVessels }, small = true) } },
                     )
                 }
             }

@@ -71,6 +71,7 @@ import coffee.crema.history.ShotMeta
 import coffee.crema.history.StoredShot
 import androidx.compose.ui.platform.testTag
 import coffee.crema.history.estimateModelLine
+import coffee.crema.history.scaleStopLine
 import coffee.crema.history.shownEstimateG
 import coffee.crema.history.ShotRow as HistoryRow
 import coffee.crema.history.joined
@@ -1028,8 +1029,10 @@ internal fun ShotRow(
                         .clip(RoundedCornerShape(6.dp))
                         .background(MaterialTheme.colorScheme.surfaceContainerLowest),
                 )
+            } else if (recipe != null) {
+                coffee.crema.ui.brewlog.RowRecipeIcon(recipe, badgeDp = 34)
             } else {
-                RowMethodMark(recipe?.method ?: shot.methodOf)
+                RowMethodMark(shot.methodOf)
             }
         }
         val main: @Composable (Modifier) -> Unit = { place ->
@@ -1517,8 +1520,7 @@ private fun ShotDetail(
         ) {
         if (confirmDelete) {
             coffee.crema.ui.components.DeleteWithVisualizerDialog(
-                title = "Delete shot?",
-                body = { remote -> deleteBody(shot, remote) },
+                text = { remote -> deleteText(shot, remote) },
                 what = "shot",
                 action = ConfirmAction.DeleteShot,
                 remoteAvailable = remoteDeleteAvailable,
@@ -1665,6 +1667,14 @@ private fun ShotDetail(
             }
             MetricCard("Ratio", shotRatio(shot) ?: "—", null, Modifier.weight(1f), isText = true)
             MetricCard("Samples", shot.summary.sampleCount?.let { "$it" } ?: "—", null, Modifier.weight(1f))
+        }
+        shot.scaleStopLine()?.let {
+            Text(
+                it,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag("scale-stop"),
+            )
         }
         // The pour's averages (#299), beside the peaks; nothing without a pour.
         pourAverageLine(pourAverages, pressureUnit, tempUnit)?.let {
@@ -1880,9 +1890,9 @@ internal fun shotDeleteName(shot: ShotMeta): String {
     }
 }
 
-/** The Delete shot body (X44): the shot named by its profile (or method), date and time. */
-internal fun deleteBody(shot: ShotMeta, remote: Boolean, nowMs: Long = System.currentTimeMillis()): String =
-    coffee.crema.ui.deleteShotBody(
+/** The Delete shot words (X44): the shot named by its profile (or method), date and time. */
+internal fun deleteText(shot: ShotMeta, remote: Boolean, nowMs: Long = System.currentTimeMillis()): coffee.crema.core.ConfirmText =
+    coffee.crema.ui.deleteShotText(
         name = shotDeleteName(shot),
         whenText = shot.completedAtMs.takeIf { it > 0 }?.let { coffee.crema.ui.shotWhen(it, nowMs) },
         pinned = shot.pinned,

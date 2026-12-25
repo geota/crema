@@ -457,7 +457,7 @@ async fn recipe_capture_wire_checks_original_receipt_after_reopen() {
     index.close().unwrap();
     let db = HistoryDb::recovered(&json!({"place":"memory","file":"node-recipe.db","generation":2,"journal":"exclusiveWal","recovery":{"migrationSource":[],"lateBaseline":"{}"}}).to_string()).await.unwrap();
     let info = sync(db.info()).unwrap();
-    assert_eq!(info["schemaV"], 3);
+    assert_eq!(info["schemaV"], 4);
     assert_eq!(info["minReaderV"], 3);
     assert_eq!(info["minWriterV"], 3);
     let authority = wait(db.recipe_capture_authority()).await.unwrap();
@@ -520,5 +520,68 @@ async fn bad_json_is_badjson() {
         "badJson"
     );
     assert_eq!(code(&sync(db.count("[1]")).expect_err("bad")), "badJson");
+    db.close().expect("closes");
+}
+
+#[test]
+async fn a_shot_takes_from_its_bag_with_its_row() {
+    let db = HistoryDb::recovered(
+        &json!({ "place": "memory", "file": "node-bags.db", "generation": 2,
+                 "journal": "exclusiveWal",
+                 "recovery": { "migrationSource": [], "lateBaseline": "{}" } })
+        .to_string(),
+    )
+    .await
+    .expect("creates");
+    let shot = json!({ "rowJson": json!({
+        "id": "a", "completedAt": 1, "metadata": { "dose": 18.0 },
+        "bean": { "beanId": "bean:example", "name": "Example bean" },
+        "debitNow": { "kind": "new", "doseG": null }
+    }).to_string() });
+    let write = |seq: u64, write: Value| {
+        db.apply(&json!({ "tab": "t", "seq": seq, "atMs": 1, "write": write }).to_string())
+    };
+    assert_eq!(sync(db.bags()).expect("reads"), Value::Null);
+    let first = json!({ "kind": "upsert", "rows": [shot] });
+    let early = wait(write(1, first.clone())).await.expect_err("too early");
+    assert_eq!(code(&early), "bagsNotReady");
+    let library = json!({ "id": null, "bags": [
+        { "beanId": "bean:example", "weight": { "remaining": 250.0, "bagSize": 250.0 } } ] });
+    let held = wait(db.reconcile_bags(&library.to_string()))
+        .await
+        .expect("reconciles");
+    assert_eq!(held["bags"], library["bags"]);
+    wait(db.confirm_bags(held["id"].as_str().expect("an id").into()))
+        .await
+        .expect("confirms");
+    // The same write, under the same number.
+    let done = wait(write(1, first)).await.expect("applies");
+    assert_eq!(done["outcome"], "done");
+    let bag = |g: f64| json!([{ "beanId": "bean:example", "weight": { "remaining": g, "bagSize": 250.0 } }]);
+    assert_eq!(
+        done["written"]["bags"],
+        json!({ "bags": bag(232.0), "emptied": [],
+                "debits": [{ "shotId": "a", "bagDebit": 18.0 }] })
+    );
+    let cut = wait(db.portable_export_begin()).await.expect("begins");
+    let token = cut["token"].as_str().expect("text token");
+    let abort =
+        json!({ "kind": "addDebit", "shotId": "b", "beanId": "bean:example", "doseG": 18.0 });
+    let done = wait(write(2, abort)).await.expect("applies");
+    assert_eq!(done["written"]["bags"]["bags"], bag(214.0));
+    assert_eq!(
+        sync(db.portable_export_bags(token)).expect("reads"),
+        bag(232.0)
+    );
+    wait(db.export_end(token)).await.expect("ends");
+    let whole =
+        json!({ "rowJson": json!({ "id": "a", "completedAt": 1, "bagDebit": 3.0 }).to_string() });
+    wait(write(3, json!({ "kind": "restore", "rows": [whole] })))
+        .await
+        .expect("restores");
+    assert_eq!(sync(db.bags()).expect("reads")["bags"], bag(214.0));
+    let set = json!({ "kind": "setBags", "set": { "bags": bag(250.0), "all": true } });
+    wait(write(4, set)).await.expect("sets");
+    assert_eq!(sync(db.bags()).expect("reads")["bags"], bag(250.0));
     db.close().expect("closes");
 }

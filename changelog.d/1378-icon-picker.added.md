@@ -1,0 +1,1 @@
+- **Pick a recipe's icon.** In the recipe editor, tap the icon or its row in Details and choose a cup, a brewer or a glyph; Automatic goes back to the method's brewer, or a cup (#1378). Web and Android.

@@ -122,6 +122,7 @@ enum class Eraser {
     MQTT,
     RELAY,
     SCREENSAVER,
+    WIDGET,
     BLE_CAPTURES,
     CRASH_REPORTS,
 }
@@ -292,7 +293,15 @@ enum class Store(
     CUP(files("cup.json"), erase = Eraser.CUP, why = "the cup on the scale now"),
     DECENT(files("decent.json"), erase = Eraser.DECENT, health = true, why = "a sign-in and its sync state, on this device"),
     DRIVE(files("drive.json"), erase = Eraser.DRIVE, health = true, why = "a sign-in and its sync state, on this device"),
-    MQTT(files("mqtt.json", "mqtt-settings.json"), erase = Eraser.MQTT, why = "the broker sign-in (the password sealed) and its settings, on this device"),
+    MQTT(files("mqtt.json"), erase = Eraser.MQTT, why = "the broker password, sealed on this device"),
+    MQTT_SETTINGS(
+        files("mqtt-settings.json"),
+        backup = setOf(BackupSection.SETTINGS),
+        // Written after the settings; a damaged one never stops a restore.
+        restore = RestoreRule(RestoreStep.SETTINGS, writtenBy = setOf(PlanPart.SETTINGS)),
+        erase = Eraser.MQTT,
+        health = true,
+    ),
     RELAY_KEY(
         files("relay-v4.json"),
         erase = Eraser.RELAY,
@@ -307,11 +316,18 @@ enum class Store(
     SCREENSAVER(
         listOf(
             StorePath(StoreRoot.NO_BACKUP, "saver/appearance.json"), StorePath(StoreRoot.NO_BACKUP, "saver/folder.json"),
+            // The last forecast, with the place's rounded position.
+            StorePath(StoreRoot.NO_BACKUP, "saver/weather.json"),
+            // The last headlines. Their feeds' links are in appearance.json.
+            StorePath(StoreRoot.NO_BACKUP, "saver/feeds.json"),
             // Only its own folders in `copied/`, one per photo source.
             StorePath(StoreRoot.NO_BACKUP, "saver/copied/device", dir = true), StorePath(StoreRoot.NO_BACKUP, "saver/copied/google-photos", dir = true),
         ),
+        // Its headlines only (#830): the photos, look and weather are this device's own.
+        backup = setOf(BackupSection.SETTINGS),
+        restore = RestoreRule(RestoreStep.SETTINGS, writtenBy = setOf(PlanPart.SETTINGS)),
         erase = Eraser.SCREENSAVER,
-        why = "the screensaver's photos and look, on this device",
+        health = true,
     ),
     BLE_CAPTURES(
         dirs("captures") + StorePath(StoreRoot.EXTERNAL, "captures", dir = true),
@@ -322,6 +338,11 @@ enum class Store(
         prefs("classic-wake-alarm"),
         erase = Eraser.WAKE_ALARM,
         why = "the scheduled wake and the DE1 it was armed for, on this device",
+    ),
+    WIDGET(
+        listOf(StorePath(StoreRoot.NO_BACKUP, "widget.json")),
+        erase = Eraser.WIDGET,
+        why = "what the home-screen widget last showed, on this device",
     ),
     STOLEN_SERIALS(files("stolenSerials.json"), erase = null, why = "a cache of Decent's public list"),
     RELAY_PORT(files("relayPort"), erase = null, why = "the port this hub bound last, so a remote's saved address still reaches it"),

@@ -513,17 +513,37 @@ export const STORES: readonly StoreEntry[] = [
 	{
 		kind: 'localStorage',
 		name: 'crema.saver.appearance.v1',
-		what: "the screensaver's look",
-		backup: { not: 'device-local, never in a backup (D1)' },
+		what: "the screensaver's look, weather place and headline feeds",
+		// The headlines only, in the settings line (#1368); the rest is device-local (D1).
+		backup: { sections: ['settings'] },
 		restore: null,
 		reset: 'removed',
 		health: true
 	},
 	{
 		kind: 'localStorage',
+		name: 'crema.saver.weather.v1',
+		what: "the screensaver's last weather reading (#1368)",
+		backup: { not: "device-local, with the place's rounded position (D4)" },
+		restore: null,
+		reset: 'removed',
+		health: false
+	},
+	{
+		kind: 'localStorage',
+		name: 'crema.saver.headlines.v1',
+		what: "the screensaver's last headlines (#1368)",
+		backup: { not: 'read again from their feeds' },
+		restore: null,
+		reset: 'removed',
+		health: false
+	},
+	{
+		kind: 'localStorage',
 		name: 'crema.mqtt.v1',
 		what: 'the home automation settings',
-		backup: { not: "device-local: this browser's broker (#828)" },
+		// A web backup's own part of the settings line; the password isn't in it (#1296).
+		backup: { sections: ['settings'] },
 		restore: null,
 		reset: 'removed',
 		health: true
@@ -700,6 +720,16 @@ export const STORES: readonly StoreEntry[] = [
 	},
 	{
 		kind: 'localStorage',
+		name: 'crema.history.sqlite.edit.',
+		prefix: true,
+		what: 'edits of stored shots waiting for the SQLite history, one key per shot',
+		backup: { not: 'edits waiting for the store' },
+		restore: null,
+		reset: 'removedUnlessSqliteStays',
+		health: false
+	},
+	{
+		kind: 'localStorage',
 		name: 'crema.restore.pending',
 		what: "a restore's marker and the deletes it owes",
 		backup: { not: "about this device's restore" },
@@ -709,11 +739,11 @@ export const STORES: readonly StoreEntry[] = [
 	},
 	{
 		kind: 'localStorage',
-		// Not a `crema.` key, so a frozen tab's write freeze leaves it alone.
+		// Written by v0.11.0 to v0.13.0 only, not as a `crema.` key.
 		name: 'crema-frozen-shots',
-		what: 'shots a frozen tab finished during a restore',
+		what: 'shots an older build finished during a restore',
 		// Possible gap, not verified: as crema.history.pending.
-		backup: { not: 'rows waiting for the store: any tab commits them at its next boot' },
+		backup: { not: 'rows waiting for the store: the next start commits them' },
 		restore: null,
 		// Removed by name: the `crema.` sweep doesn't reach it.
 		reset: 'removed',

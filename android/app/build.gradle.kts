@@ -1,5 +1,9 @@
 import java.time.Duration
 import java.util.Properties
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import net.mullvad.androidrust.CargoBuildTask
 import org.gradle.process.ExecOperations
@@ -372,6 +376,8 @@ dependencies {
     implementation("androidx.compose.ui:ui-text-google-fonts")
     // Navigation for the 6-destination rail + 2 pushed editors (AppNavHost).
     implementation("androidx.navigation:navigation-compose:2.10.2")
+    // The home-screen widget (#824). Brings in WorkManager, which runs its drawing.
+    implementation("androidx.glance:glance-appwidget:1.2.0")
     // Phosphor icons as Compose ImageVectors — the PhIcon binding in
     // CremaComponents maps each screen's kebab-case glyph name to a regular-weight
     // vector. Pure-Kotlin vector lib (no Compose-compiler version coupling). NOTE:
@@ -495,6 +501,7 @@ dependencies {
     // construct-and-clear smoke test (cohort review 2026-10-25, P3-2).
     testImplementation("org.robolectric:robolectric:4.18.1")
     testImplementation("androidx.test:core:1.7.0")
+    testImplementation("androidx.glance:glance-appwidget-testing:1.2.0")
     // Compose UI tests under Robolectric (Devices' tab switch, #488 follow-up
     // 23): the test rule, BOM-managed, and the empty activity it hosts
     // content in, merged into the debug manifest only.
@@ -724,6 +731,10 @@ tasks.withType<Test>().configureEach {
     inputs.files(cargoBuildHostCore.map { it.outputs.files })
         .withPropertyName("hostCoreLibrary")
         .withPathSensitivity(PathSensitivity.NONE)
+    // ScreenActionsTest reads these; no build output changes with them.
+    inputs.dir(coreDir.dir("conformance/actions"))
+        .withPropertyName("screenActions")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
     // Unit tests run on a Java 21 JVM: the Nordic BLE library ships Java 21
     // bytecode, which MainViewModelSmokeTest loads under Robolectric. The
     // app itself still compiles to Java 17 (compileOptions above).
@@ -758,6 +769,43 @@ tasks.withType<Test>().configureEach {
             for (e in result.exceptions) for (s in e.suppressed) {
                 logger.lifecycle("${testDescriptor.className} > ${testDescriptor.name}: suppressed ${s.stackTraceToString().prependIndent("    ")}")
             }
+        }
+    })
+    // A test still running after three minutes is named, with every thread's stack
+    // in its JVM, or a hang says only that the task ran out of time. The test runs
+    // on, so a slow one still passes. From outside the JVM, it covers every class.
+    var jcmd = ""
+    // Now, as the watch's own thread may not ask Gradle for it.
+    doFirst { jcmd = javaLauncher.get().metadata.installationPath.file("bin/jcmd").asFile.path }
+    addTestListener(object : TestListener {
+        private val limitMin = 3L
+        private val watches = ConcurrentHashMap<TestDescriptor, ScheduledFuture<*>>()
+        private val clock = Executors.newSingleThreadScheduledExecutor { r ->
+            Thread(r, "test hang watch").apply { isDaemon = true }
+        }
+
+        override fun beforeSuite(suite: TestDescriptor) {}
+        override fun beforeTest(testDescriptor: TestDescriptor) {
+            watches[testDescriptor] = clock.schedule({ report(testDescriptor) }, limitMin, TimeUnit.MINUTES)
+        }
+        override fun afterTest(testDescriptor: TestDescriptor, result: TestResult) {
+            watches.remove(testDescriptor)?.cancel(false)
+        }
+        override fun afterSuite(suite: TestDescriptor, result: TestResult) {
+            if (suite.parent == null) clock.shutdownNow()
+        }
+
+        private fun report(test: TestDescriptor) {
+            // The suite above a test's class is its JVM's, "Gradle Test Executor 3", which that JVM's command line names too.
+            val worker = generateSequence(test.parent) { it.parent }.map { it.name }.firstOrNull { it.startsWith("Gradle Test Executor ") }
+            val stacks = runCatching {
+                // This build's own JVMs only: another build on the machine has the same names.
+                val pid = ProcessHandle.current().descendants().toList()
+                    .single { p -> worker != null && p.info().commandLine().orElse("").trimEnd(' ', '\'').endsWith(worker) }.pid()
+                val dump = ProcessBuilder(jcmd, "$pid", "Thread.print").redirectErrorStream(true).start()
+                dump.inputStream.bufferedReader().readText()
+            }.getOrElse { "no stacks: $it" }
+            logger.lifecycle("HANG? ${test.className} > ${test.name} still running after $limitMin minutes in $worker\n$stacks")
         }
     })
     // A hang fails the run instead of holding CI for hours (#310 A5: a store-lock

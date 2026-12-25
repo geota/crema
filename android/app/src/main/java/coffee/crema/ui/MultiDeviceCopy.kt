@@ -1,5 +1,9 @@
 package coffee.crema.ui
 
+import coffee.crema.ble.BleTransport
+import coffee.crema.ble.De1BleManager
+import coffee.crema.ble.ScaleBleManager
+import coffee.crema.ble.proxy.DeviceInfo
 import coffee.crema.ble.proxy.Peer
 
 /*
@@ -55,8 +59,28 @@ internal fun MainUiState.remoteStatus(): String? = when {
 
 /** The phone Brew card's cue beside its readiness badge while this device is
  *  a remote: the same words as the status line, so it never says "Connected
- *  through" while the banner says the hub has no machine. */
-internal fun MainUiState.remoteBrewCue(): String? = remoteStatus()?.let { "· $it" }
+ *  through" while the banner says the hub has no machine. Nor beside "Not
+ *  connected": with no DE1 link here ([connected] false) while the hub has
+ *  the machine (attaching, or disconnected on this device), there is no cue. */
+internal fun MainUiState.remoteBrewCue(connected: Boolean): String? {
+    val hubHasIt = !multiDevice.mirrorReconnecting && !multiDevice.remoteConnecting && multiDevice.remoteHubHasMachine
+    return if (!connected && hubHasIt) null else remoteStatus()?.let { "· $it" }
+}
+
+/** The hub's DE1 as its roster lists it: a hub keeps the address while it
+ *  looks for a DE1 it lost, so the link's state says whether it has it.
+ *  FAILED, not CONNECTING, so a remote can't miss the drop. */
+internal fun hubDe1(address: String, state: De1BleManager.State): DeviceInfo {
+    val up = state == De1BleManager.State.DISCOVERING || state == De1BleManager.State.SUBSCRIBING || state == De1BleManager.State.READY
+    return DeviceInfo(address, "DE1", "de1", (if (up) BleTransport.ConnState.CONNECTED else BleTransport.ConnState.FAILED).name)
+}
+
+/** The hub's cup scale as its roster lists it, as [hubDe1]. A remote attaches it when it
+ *  turns CONNECTED: its attach needs no read, so a lost scale would show as connected. */
+internal fun hubScale(address: String, name: String?, state: ScaleBleManager.State): DeviceInfo {
+    val up = state == ScaleBleManager.State.DISCOVERING || state == ScaleBleManager.State.SUBSCRIBING || state == ScaleBleManager.State.READY
+    return DeviceInfo(address, name ?: "Scale", "scale", (if (up) BleTransport.ConnState.CONNECTED else BleTransport.ConnState.FAILED).name)
+}
 
 /** A remote may connect the machine itself when its hub is unreachable, no
  *  longer holds the DE1, or couldn't be verified. */
@@ -253,13 +277,9 @@ internal fun pairWindowLine(openSeconds: Int, lockedSeconds: Int, thisHub: Strin
 
 // §6.5, forgetting and the key.
 
-// The confirms follow X44: the name sits in the body, not the title.
-internal const val FORGET_REMOTE_TITLE = "Forget remote?"
-internal fun forgetRemoteBody(remote: String): String = "“$remote” is disconnected now and has to pair again."
-internal const val FORGET_HUB_TITLE = "Forget hub?"
-internal fun forgetHubBody(hub: String): String = "This device stops connecting through “$hub” until you pair again."
-internal const val RESET_KEY_TITLE = "Reset pairing key?"
-internal const val RESET_KEY_BODY = "Every paired device has to pair with this one again."
+// The confirms' words are the core's ([confirmText]).
+/** The Reset pairing key row's line. */
+internal const val RESET_KEY_SUB = "Every paired device has to pair with this one again."
 
 /** A superseded hub pin's line (§2.10): "Last seen 3 days ago · replaced". */
 internal fun lastSeenReplaced(lastSeenMs: Long, nowMs: Long): String =

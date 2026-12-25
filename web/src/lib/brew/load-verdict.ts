@@ -14,10 +14,13 @@
  * A core call that fails refuses: nothing loads on a guess.
  */
 import {
+	HeadlessSource,
 	PickTarget,
 	SaveOrigin,
 	type BrewPickLockInput,
+	type DialInPlan,
 	type PickOrigin,
+	type PickRequest,
 	type ProfileLoadVerdict,
 	type SaveLoadPlan
 } from '#lib/core/crema-core.js';
@@ -28,6 +31,7 @@ import { brewPickLock, getBrewSelectionStore, guidedBrewRunning } from './select
 import { bootedRecipeApp, bootedRecipeView } from '#lib/state/app-boot.svelte.js';
 import { getRecipeStore } from './recipes.svelte.js';
 import { runLive } from './recipe-run.svelte';
+import { getBeanStore } from '#lib/bean/store.svelte.js';
 import { getProfileStore } from '#lib/profiles/index.js';
 import { toast } from '#lib/components/shared/toast.svelte.js';
 import { recipeBootGate } from './pick-gate';
@@ -73,13 +77,13 @@ export function saveLoadPlan(origin: SaveOrigin, lock: BrewPickLockInput): SaveL
  * note is shown. Whether it loaded.
  */
 export function loadProfile(id: string): boolean {
-	// On the recipe boot the core's gate decides, and a load ends a run between steps, with Undo (§3.4).
+	// On the recipe boot the core's gate decides, and a load ends a recipe armed or between steps, with Undo (§3.4).
 	const pick = recipeBootPick(
 		{ target: PickTarget.LibraryLoad, id, origin: { kind: 'profilesLoad' } },
 		getProfileStore().get(id)?.name ?? '',
 		() => getProfileStore().setActive(id)
 	);
-	if (pick) return pick.allowed;
+	if (pick !== undefined) return pick;
 	const verdict = profileLoadVerdict(currentPickLockInput());
 	if (!verdict.load) {
 		toast.info(verdict.message ?? "Couldn't load the profile");
@@ -104,14 +108,47 @@ export function brewRecipe(id: string, origin: PickOrigin = { kind: 'picker' }):
 /**
  * A person picked recipe `id` in Brew's picker. On the recipe boot the core's
  * gate decides (§3.4): refused while something is being made; a run armed or
- * between steps is ended (or left, armed) first, with Undo. On the facade the
+ * between steps is ended first, with Undo. On the facade the
  * picker's own lock decides. Whether it was picked.
  */
 export function pickBrewRecipe(id: string, origin: PickOrigin = { kind: 'picker' }): boolean {
 	const pick = recipeBootPick({ target: PickTarget.Recipe, id, origin }, recipeName(id), () => selectRecipe(id, origin));
-	if (pick) return pick.allowed;
+	if (pick !== undefined) return pick;
 	selectRecipe(id, origin);
 	return true;
+}
+
+/**
+ * Show on Brew the recipe `id` its editor just saved, or its duplicate: a
+ * pick as in the picker, except that it sets no grinder. Refused, the recipe
+ * is saved all the same.
+ */
+export function pickSavedRecipe(id: string): void {
+	const select = () => getBrewSelectionStore().pickRecipe(id);
+	if (recipeBootPick({ target: PickTarget.Recipe, id, origin: { kind: 'picker' } }, recipeName(id), select) !== undefined) return;
+	if (!brewPickLock(currentPickLockInput())?.recipesLocked) select();
+}
+
+/**
+ * "Start from this shot" (#610) on the recipe boot: the plan's pick, before
+ * any part of it is applied, so a refusal changes nothing. Whether to apply
+ * the rest. The facade's plan has its lock already.
+ */
+export function pickDialIn(plan: DialInPlan): boolean {
+	if (!bootedRecipeApp()) return true;
+	const origin: PickOrigin = { kind: 'makeAgain' };
+	const { profileId, beanId } = plan;
+	const selection = getBrewSelectionStore();
+	const profiles = getProfileStore();
+	const request: PickRequest = profileId
+		? { target: PickTarget.Profile, id: profileId, origin }
+		: beanId
+			? { target: PickTarget.Bag, id: beanId, origin }
+			: { target: PickTarget.Grinder, id: plan.grinderId ?? '', origin };
+	const name = (profileId ? profiles.get(profileId)?.name : beanId ? getBeanStore().getBean(beanId)?.name : null) ?? '';
+	return recipeBootPick(request, name, () => {
+		if (profileId) selection.pickProfile(profileId);
+	}) === true;
 }
 
 /**
@@ -126,12 +163,35 @@ export function pickBrewProfile(id: string): boolean {
 		getProfileStore().get(id)?.name ?? '',
 		() => selection.pickProfile(id)
 	);
-	if (pick) return pick.allowed;
+	if (pick !== undefined) return pick;
 	selection.pickProfile(id);
 	return true;
 }
 
-/** Select recipe `id` on Brew and submit its grinder settings (#861). A save or a duplicate that selects its recipe isn't a pick and sets no grinder. */
+/**
+ * A home automation hub picked profile `id` over MQTT (#1322): what Brew
+ * shows from now on, as when it is picked here. The core's gate decides on
+ * the recipe boot, the profile lock on the facade. `null` once picked, or
+ * why not: nothing changed then.
+ */
+export function pickProfileForHub(id: string): string | null {
+	if (!getProfileStore().get(id)) return 'That profile is gone';
+	const selection = getBrewSelectionStore();
+	let why: string | null = null;
+	const pick = recipeBootPick(
+		{ target: PickTarget.Profile, id, origin: { kind: 'headless', content: HeadlessSource.Mqtt } },
+		'',
+		() => selection.pickProfile(id),
+		(message) => (why = message)
+	);
+	if (pick !== undefined) return why;
+	const verdict = profileLoadVerdict(currentPickLockInput());
+	if (!verdict.load) return verdict.message ?? "Couldn't load the profile";
+	selection.pickProfile(id);
+	return null;
+}
+
+/** Select recipe `id` on Brew and submit its grinder settings (#861). A save or a duplicate sets no grinder ({@link pickSavedRecipe}). */
 function selectRecipe(id: string, origin: PickOrigin): void {
 	getBrewSelectionStore().pickRecipe(id);
 	requestRecipeGrinder(id, origin);
@@ -153,6 +213,25 @@ function askRecipePick(id: string, origin: PickOrigin): { allowed: boolean; ends
 	}
 	if (!gate.allowed) toast.info(gate.message ?? "Couldn't check what's running");
 	return gate;
+}
+
+/**
+ * Load profile `id`, called `name`, that a save just wrote (`make`: how), as
+ * {@link saveLoadPlan} says for `origin`. On the recipe boot the core's gate
+ * decides whether a profile not in use yet may load, and ends the recipe it
+ * leaves, with Undo; refused, the plan offers "Load now" with what to finish.
+ */
+export function loadSaved(id: string, name: string, origin: SaveOrigin, make: () => void = () => getProfileStore().setActive(id)): SaveLoadPlan {
+	const gated = bootedRecipeApp() != null && getProfileStore().activeId !== id;
+	const plan = saveLoadPlan(origin, gated ? { shotRunning: false, guidedBrewRunning: false } : currentPickLockInput());
+	if (!plan.load) return plan;
+	let note = '';
+	const pick = gated
+		? recipeBootPick({ target: PickTarget.LibraryLoad, id, origin: { kind: 'saveAsNew' } }, name, make, (message) => (note = message))
+		: undefined;
+	if (pick === false) return { load: false, offerLoadNow: true, note };
+	if (pick === undefined) make();
+	return plan;
 }
 
 /** "Saved “name”", with the lock's note when it held the load back. */

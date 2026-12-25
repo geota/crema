@@ -90,6 +90,7 @@ class RemoteSettingsTest {
         fixture.push()
         val ui = vm.ui.value
         assertEquals(S.stopOnWeight, ui.stopOnWeight)
+        assertNull(ui.yieldTargetOn(), "no yield dot: the hub's isn't relayed")
         assertEquals(S.autoTare, ui.autoTare)
         assertEquals(S.maxShotDurationS, ui.maxShotDurationS)
         // The Settings grinder is retired (REVIEW-FINAL N8): the own one shows.

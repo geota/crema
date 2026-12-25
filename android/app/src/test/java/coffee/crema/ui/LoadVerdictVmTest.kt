@@ -210,7 +210,7 @@ class LoadVerdictVmTest {
         val plan = vm.ui.value.quickSavePlan()
         assertTrue(plan.offersSaveAsNew)
         assertEquals(false, plan.activateCopy)
-        vm.quickSave("Mine stronger", asNew = true); VmHarness.idle()
+        vm.quickSave("Mine stronger", asNew = true); VmHarness.settleCup(vm)
         val copy = vm.ui.value.profiles.single { it.name == "Mine stronger" }
         assertEquals(custom.id, vm.active(), "the running shot's profile stays")
         val offer = assertNotNull(vm.ui.value.loadNowOffer)
@@ -224,7 +224,7 @@ class LoadVerdictVmTest {
         activeCustom(vm)
         dialDose(vm)
         assertTrue(vm.ui.value.quickSavePlan().activateCopy)
-        vm.quickSave("Mine stronger", asNew = true); VmHarness.idle()
+        vm.quickSave("Mine stronger", asNew = true); VmHarness.settleCup(vm)
         val copy = vm.ui.value.profiles.single { it.name == "Mine stronger" }
         assertEquals(copy.id, vm.active())
         assertNull(vm.ui.value.loadNowOffer)

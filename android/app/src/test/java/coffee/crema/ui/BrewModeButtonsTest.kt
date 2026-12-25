@@ -56,10 +56,13 @@ class BrewModeButtonsTest {
 
     private fun now() = SystemClock.elapsedRealtime().toULong()
 
+    /** The screen is up. Before that `compose.waitForIdle()` has nothing to wait for, and takes two real seconds to say so (#881). */
+    private var shown = false
+
     private fun settle() {
         VmHarness.drainCoreLane(vm)
         VmHarness.idle()
-        compose.waitForIdle()
+        if (shown) compose.waitForIdle()
     }
 
     private fun de1(state: Int, sub: Int) {
@@ -101,6 +104,7 @@ class BrewModeButtonsTest {
         VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).connectSweep("{}", now()))
         settle()
         compose.setContent { CremaTheme { if (phone) PhoneBrewScreen(vm, onNav = {}, onConnect = {}) else BrewScreen(vm, onNav = {}, onConnect = {}) } }
+        shown = true
         val ble = MainViewModel::class.java.getDeclaredField("ble").apply { isAccessible = true }.get(vm)
         @Suppress("UNCHECKED_CAST")
         (De1BleManager::class.java.getDeclaredField("_state").apply { isAccessible = true }.get(ble) as MutableStateFlow<De1BleManager.State>)
@@ -235,9 +239,14 @@ class BrewModeButtonsTest {
         brew(phone)
         // The check that got in the way: a start needs a scale, and none is connected.
         VmHarness.bridge(vm).setStartSettings(false, true, false)
+        // The link is up, as the BLE manager reports it: a wake waits for one.
+        VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).idleSleep(idleSleepInputJson(linkInput(true)), android.os.SystemClock.elapsedRealtime().toULong()))
         de1(SLEEP, 0)
         chip("brew-coffee").assertTextContains("Wake")
         chip("brew-coffee").performClick()
+        settle()
+        // A wake waits out the guard after a profile upload, which may only just have ended here.
+        VmHarness.advance(2_000)
         settle()
         assertEquals(listOf(IDLE), asked, "one wake, no shot")
         assertNull(vm.ui.value.shotStartError, "no scale message")

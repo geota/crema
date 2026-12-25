@@ -7,13 +7,14 @@
 //! (re)connect it passes [`MqttMemory::default`], so everything retained goes
 //! out again.
 
-use de1_domain::{ShotEffectsInput, shot_effects};
+use de1_domain::visualizer_wire::format_iso_datetime_ms;
+use de1_domain::{RecipeStatus, ShotEffectsInput, brew_ratio, shot_effects};
 use de1_protocol::{MachineState, SubState};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use typeshare::typeshare;
 
-use crate::settings::{MqttSettings, check_machine_id, topic};
+use crate::settings::{MqttSettings, RECIPE_EVENT, check_machine_id, topic};
 
 /// One message for the shell to publish.
 #[typeshare]
@@ -130,15 +131,22 @@ pub struct MqttCompletedShot {
     /// `ShotCompleted`'s facts: only a shot whose webhook fires publishes,
     /// so never a replay or a remote's copy.
     pub effects: ShotEffectsInput,
-    /// ISO-8601 UTC.
-    pub ended_at: String,
+    /// When it finished, Unix epoch ms.
+    #[typeshare(serialized_as = "U64")]
+    pub completed_at_ms: u64,
+    /// The recorded shot's own profile and bag, never the ones active now.
     pub profile: Option<String>,
     pub bean: Option<String>,
     pub dose_g: Option<f32>,
+    /// The weighed yield; an estimate isn't one.
     pub yield_g: Option<f32>,
     pub duration_s: Option<f32>,
-    pub ratio: Option<f32>,
+    /// The stored shot's `stop_reason`, as it is stored (`Weight`, …).
     pub stop_reason: Option<String>,
+    /// The stored shot's `stop_estimated`.
+    pub stop_estimated: bool,
+    /// The stored shot's `stop_by_scale_button`.
+    pub stop_by_scale_button: bool,
 }
 
 /// One live sample, for `…/live`.
@@ -184,6 +192,10 @@ pub struct MqttInputs {
     pub ready_in_s: Option<f32>,
     pub profile: Option<String>,
     pub bean: Option<String>,
+    /// The run, from `CremaCore::recipe_status`; `None` where the app runs
+    /// no recipes.
+    #[serde(default)]
+    pub recipe: Option<RecipeStatus>,
     pub scale_connected: bool,
     pub last_shot: Option<MqttLastShot>,
     /// From history, when the shell has it.
@@ -196,7 +208,9 @@ pub struct MqttInputs {
     pub filter_due: Option<bool>,
     /// The machine error showing now, if any.
     pub machine_error: Option<String>,
-    /// The shot that just completed, until the shell drops it.
+    /// The shot that just completed. The shell passes it once, while the
+    /// broker link it finished on is up: one that ended while the broker
+    /// was away is dropped, never sent late.
     pub completed_shot: Option<MqttCompletedShot>,
     /// The newest live sample, while something pours.
     pub live: Option<MqttLiveSample>,
@@ -217,6 +231,8 @@ pub struct MqttMemory {
     pub shot_id: Option<String>,
     /// The machine error last published, while it shows.
     pub machine_error: Option<String>,
+    /// The last recipe run that had closed.
+    pub recipe_run: Option<String>,
 }
 
 /// [`mqtt_publications`]' answer.
@@ -302,6 +318,12 @@ pub fn state_payload(settings: &MqttSettings, now: &MqttInputs) -> String {
     }
     state.insert("profile".into(), name(&now.profile));
     state.insert("bean".into(), name(&now.bean));
+    let recipe = now.recipe.as_ref();
+    let recipe_name = recipe.and_then(|r| r.name.clone());
+    // A step's label is the user's own words too.
+    let recipe_step = recipe.and_then(|r| r.step.clone());
+    state.insert("recipe".into(), name(&recipe_name));
+    state.insert("recipe_step".into(), name(&recipe_step));
     state.insert("scale_connected".into(), now.scale_connected.into());
     state.insert(
         "shot_running".into(),
@@ -395,6 +417,31 @@ pub fn mqtt_publications(
         }
     }
 
+    let closed = now.recipe.as_ref().and_then(|r| r.last_run.as_ref());
+    memory.recipe_run = closed.map(|run| run.run_id.clone());
+    // On the first call of a connection it is only noted: one that closed
+    // while the broker was away is dropped, never told late.
+    if let Some(run) = closed
+        && prev.state.is_some()
+        && memory.recipe_run != prev.recipe_run
+    {
+        let event = if run.completed {
+            "recipe_completed"
+        } else {
+            "recipe_ended"
+        };
+        publications.push(Publication::event(
+            topic(settings, machine_id, RECIPE_EVENT),
+            json!({
+                "type": event,
+                "event_type": event,
+                "id": run.run_id,
+                "recipe": settings.include_names.then_some(&run.name),
+            })
+            .to_string(),
+        ));
+    }
+
     match &now.machine_error {
         Some(message) if prev.machine_error.as_ref() != Some(message) => {
             publications.push(Publication::event(
@@ -423,18 +470,33 @@ fn shot_payload(settings: &MqttSettings, shot: &MqttCompletedShot) -> String {
             Value::Null
         }
     };
+    let stop = if shot.stop_by_scale_button {
+        Some("scale_button".to_string())
+    } else {
+        shot.stop_reason.as_deref().map(|r| {
+            if shot.stop_estimated {
+                "estimated_weight".to_string()
+            } else {
+                snake(r)
+            }
+        })
+    };
+    let ratio = shot
+        .dose_g
+        .zip(shot.yield_g)
+        .and_then(|(dose, yield_g)| brew_ratio(dose, yield_g));
     json!({
         // Home Assistant's event entity reads its type from here.
         "event_type": "shot_completed",
         "id": shot.id,
-        "ended_at": shot.ended_at,
+        "ended_at": format_iso_datetime_ms(i64::try_from(shot.completed_at_ms).unwrap_or(i64::MAX)),
         "profile": name(&shot.profile),
         "bean": name(&shot.bean),
         "dose_g": opt(shot.dose_g.map(tenth)),
         "yield_g": opt(shot.yield_g.map(tenth)),
         "duration_s": opt(shot.duration_s.map(tenth)),
-        "ratio": opt(shot.ratio.map(tenth)),
-        "stop_reason": shot.stop_reason,
+        "ratio": opt(ratio.map(tenth)),
+        "stop_reason": stop,
     })
     .to_string()
 }

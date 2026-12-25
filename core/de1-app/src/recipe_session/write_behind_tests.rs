@@ -20,6 +20,9 @@ use de1_history::store::{
 };
 use serde_json::{Value, json};
 
+/// The same model where history.db holds the bags (X70).
+mod bags;
+
 use super::{RecipeCaptureEntry, RecipeShotHandoff, recipe_waiting_line};
 use crate::{CremaCore, Source};
 
@@ -68,6 +71,8 @@ struct Durable {
     inbox: VecDeque<Inboxed>,
     bag: f32,
     marker: Option<RecipeCaptureEffectMarker>,
+    /// The library file, where history.db holds the bags (X70).
+    library: Option<bags::Library>,
 }
 
 /// What the test knows, outside the app.
@@ -180,6 +185,7 @@ impl Durable {
             inbox: VecDeque::new(),
             bag: BAG_G,
             marker: None,
+            library: None,
         }
     }
 
@@ -242,6 +248,7 @@ impl Model {
             self.ledger.debit_lost.insert(id);
         }
         self.reseed = false;
+        self.reconcile_library();
         // The inbox is written before the route opens.
         while self.deliver_step() {}
         self.open_route();
@@ -308,6 +315,7 @@ impl Model {
         self.ledger.backup = None;
         self.head_written = false;
         self.plain_pending = None;
+        self.reconcile_library();
         while self.deliver_step() {}
         self.open_route();
     }
@@ -497,7 +505,11 @@ impl Model {
         assert_eq!(after, Some((left.clone(), RunPhase::Ended)));
         assert!(
             self.core
-                .recipe_flow_claim(MachineSession::Shot, self.core.clock)
+                .recipe_flow_claim(
+                    MachineSession::Shot,
+                    self.core.clock,
+                    &mut crate::CoreOutput::default()
+                )
                 .is_none_or(|claim| claim.run_ref().run_id != left)
         );
         if was == Some(RunPhase::Armed) {
@@ -601,6 +613,11 @@ impl Model {
             return false;
         };
         let entry = RecipeCaptureEntry::from_json(&head.entry).unwrap();
+        if self.durable.library.is_some()
+            && (head.commit.is_some() || matches!(entry, RecipeCaptureEntry::Unowned { .. }))
+        {
+            return self.take_step(&entry, &head);
+        }
         if let RecipeCaptureEntry::Unowned { shot, .. } = &entry {
             // The ordinary row path, keyed by the shot's id.
             self.durable
@@ -956,6 +973,43 @@ fn waiting_is_counted_once_and_named_in_one_line() {
     );
 }
 
+/// #1323: said once per recipe, and never that something is in History when
+/// it isn't.
+#[test]
+fn a_refused_change_is_said_once_and_says_what_is_in_history() {
+    let mut core = CremaCore::new();
+    let mut say = |run: &str, closed: bool, rows: &[Option<&str>], lost: bool| {
+        let parts: Vec<_> = rows
+            .iter()
+            .map(|r| json!({"rowJson": r, "debit": null}))
+            .collect();
+        let mut plain = json!({"parts": parts, "leftOut": []});
+        if lost {
+            plain["shotLost"] = true.into();
+        }
+        let commit = json!({"run_id": run, "rows": [], "closed_run_json": closed.then_some("{}")});
+        core.recipe_refused_line(&json!({"commit": commit, "plain": plain}).to_string())
+            .unwrap()
+    };
+    let shot = Some("{}");
+    let line = "The recipe\u{2019}s record couldn\u{2019}t be saved";
+    let kept = format!("{line}. What it made is in History");
+    let lost = format!("{line}, and not everything it made is in History");
+    // Only the run's progress, or an aborted pull's coffee: nothing is missing.
+    assert_eq!(say("run:a", false, &[], false), None);
+    assert_eq!(say("run:a", false, &[None], false), None);
+    assert_eq!(say("run:a", false, &[shot], false), Some(kept.clone()));
+    // Its later shots and its close are refused too: said already.
+    assert_eq!(say("run:a", false, &[shot], false), None);
+    assert_eq!(say("run:a", true, &[], false), None);
+    // One that isn't in History is news, once.
+    assert_eq!(say("run:a", false, &[], true), Some(lost.clone()));
+    assert_eq!(say("run:a", true, &[shot], true), None);
+    assert_eq!(say("run:b", true, &[], false).as_deref(), Some(line));
+    assert_eq!(say("run:c", true, &[shot], true), Some(lost));
+    assert!(core.recipe_refused_line("{}").is_err());
+}
+
 impl Model {
     fn act(&mut self, kind: &str) -> Value {
         let (run_id, step, _) = self.run_step().expect("a run");
@@ -1019,6 +1073,88 @@ fn taps_queue_behind_what_waits_each_under_the_next_number() {
     );
     m.drain();
     assert!(m.durable.inbox.is_empty());
+}
+
+/// A Steam step set for this cup (#1207) while a shot runs, behind what waits:
+/// its own numbered entry, and a kill later in the shot keeps it.
+#[test]
+fn a_steam_step_set_mid_shot_survives_a_kill() {
+    let mut m = Model::new(13);
+    let steps = json!([
+        {"id": "s_shot0001", "kind": "shot", "profile": {"type": "current"}},
+        {"id": "s_steam001", "kind": "steam", "milkG": 130}
+    ]);
+    let recipe = json!({"v": 1, "id": "recipe:example", "name": "Example drink",
+                        "createdAt": 1, "updatedAt": 1, "steps": steps});
+    assert_eq!(m.arm(&recipe), Value::Null);
+    let t = m.tick();
+    let _ = m.core.on_notification(Source::De1State, &[4, 5], t);
+    let waiting = m.core.recipe_waiting();
+    let (run_id, ..) = m.run_step().expect("a run");
+    let at = m.at();
+    let set = json!({"at": at, "runId": run_id, "stepId": "s_steam001", "set": {"milkG": 150}});
+    let out = m.core.recipe_set_steam_step_json(&set.to_string()).unwrap();
+    let out: Value = serde_json::from_str(&out).unwrap();
+    assert!(
+        out["capture"].is_null() && out.get("refused").is_none(),
+        "{out}"
+    );
+    assert_eq!(m.core.recipe_waiting(), waiting + 1);
+    while m.intake_step() {}
+    m.drain();
+    m.restart();
+    let steam = m.core.overlay_steam().expect("the steam is still to do");
+    assert_eq!((steam.run_id, steam.milk_g), (run_id, Some(150.0)));
+}
+
+/// Milk weighed after a Steam step was set is saved by itself (#1207): a kill
+/// with nothing tapped since keeps it the newer one, on either side of a
+/// recipe armed again after the DE1 slept.
+#[test]
+fn a_weigh_after_a_value_survives_a_kill() {
+    use crate::scale_trust_tests::bookoo;
+    let jug = de1_domain::Container {
+        id: "container:jug".into(),
+        name: "Small jug".into(),
+        empty_g: 226.0,
+        usual_contents: Some(de1_domain::Contents::Milk),
+        ..Default::default()
+    };
+    let mut m = Model::new(17);
+    m.core.set_containers(vec![jug]);
+    m.core.connect_scale("BOOKOO_SC", &[]);
+    let recipe = json!({"v": 1, "id": "recipe:example", "name": "Example drink",
+                        "createdAt": 1, "updatedAt": 1,
+                        "steps": [{"id": "s_steam001", "kind": "steam", "milkG": 130}]});
+    assert_eq!(m.arm(&recipe), Value::Null);
+    let (run_id, ..) = m.run_step().expect("a run");
+    let at = m.at();
+    let set = json!({"at": at, "runId": run_id, "stepId": "s_steam001", "set": {"milkG": 150}});
+    let _ = m.core.recipe_set_steam_step_json(&set.to_string()).unwrap();
+    m.drain();
+    for g in [0.0, 226.3, 426.3, 0.0] {
+        for _ in 0..25 {
+            m.now += 100;
+            let _ = m
+                .core
+                .on_notification(Source::ScaleWeight, &bookoo(g), m.now);
+        }
+    }
+    m.drain();
+    m.restart();
+    let steam = m.core.overlay_steam().expect("the steam is still to do");
+    let weigh = steam.input.weigh().expect("the newer of the two");
+    assert!((weigh.milk_g - 200.0).abs() < 0.5, "{weigh:?}");
+    assert!(!steam.input.stands(weigh.milk_g), "lifted since");
+    assert_eq!(steam.milk_g, Some(150.0), "still what was asked for");
+
+    let t = m.tick();
+    let _ = m.core.on_notification(Source::De1State, &[0, 0], t);
+    m.drain();
+    m.restart();
+    assert_eq!(m.arm(&recipe), Value::Null);
+    let steam = m.core.overlay_steam().expect("armed again");
+    assert_eq!(steam.input.weigh().map(|w| w.milk_g.round()), Some(200.0));
 }
 
 /// History facts belong to the other route, and their absence to this one.

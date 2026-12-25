@@ -1,0 +1,52 @@
+{
+	"title": "Recipe (machine steps)",
+	"actions": [
+		{
+			"id": "brew",
+			"shown": {
+				"webWide": "Make it now",
+				"webPhone": "Make it now",
+				"androidWide": "Make it now",
+				"androidPhone": "Make it now"
+			}
+		},
+		{
+			"id": "edit",
+			"shown": {
+				"webWide": "Edit",
+				"webPhone": "Edit",
+				"androidWide": "Edit",
+				"androidPhone": "Edit"
+			}
+		},
+		{
+			"id": "duplicate",
+			"shown": {
+				"webWide": "Duplicate",
+				"webPhone": "Duplicate",
+				"androidWide": "Duplicate",
+				"androidPhone": "Duplicate"
+			}
+		},
+		{
+			"id": "share",
+			"shown": {
+				"webWide": "Share…",
+				"webPhone": "Share…",
+				"androidWide": "Share…",
+				"androidPhone": "Share…"
+			}
+		},
+		{
+			"id": "delete",
+			"shown": {
+				"androidWide": "Delete recipe",
+				"androidPhone": "Delete recipe"
+			},
+			"gaps": {
+				"webWide": "In the recipe's editor",
+				"webPhone": "In the recipe's editor"
+			}
+		}
+	]
+}

@@ -629,6 +629,12 @@ pub struct BagSelectInput {
     /// The grind family the pick is for ([`grind_family`]): `None` (or
     /// `espresso`) on Brew, the hand method when a hand brew is armed.
     pub family: Option<String>,
+    /// A recipe armed or between steps has its own profile (X69 (6), #1307):
+    /// the linked one isn't loaded, so the recipe goes on. The core's own fact
+    /// (`CremaCore::resolve_bag_selection`), never a shell's.
+    #[typeshare(skip)]
+    #[serde(skip)]
+    pub recipe_keeps_profile: bool,
 }
 
 /// Why a bag pick left something out, for a passing notice.
@@ -638,8 +644,8 @@ pub struct BagSelectInput {
 pub enum SelectionNoticeKind {
     /// The bag's linked profile isn't in this library: nothing was loaded.
     LinkedProfileMissing,
-    /// A shot or a guided brew is in progress: the linked profile wasn't
-    /// loaded.
+    /// A shot or a guided brew is in progress, or an armed recipe keeps its
+    /// own: the linked profile wasn't loaded.
     ProfileNotLoaded,
 }
 
@@ -704,8 +710,8 @@ fn non_blank(s: Option<&str>) -> Option<&str> {
 ///
 /// 1. **Profile:** the bag's linked profile, when set, here, and not active,
 ///    and no shot or guided brew is in progress. A linked profile missing
-///    here, or one held back by a shot or a brew in progress, gives a notice
-///    instead (SF4).
+///    here, or one held back by a shot or a brew in progress, or by an armed
+///    recipe that names its own (#1307), gives a notice instead (SF4).
 /// 2. **Grinder:** the bag's starred grinder, when it's still on Devices
 ///    (live) and not active. No star, or a starred grinder that was removed:
 ///    the active grinder stays.
@@ -736,19 +742,21 @@ pub fn resolve_bag_selection(input: &BagSelectInput) -> BagSelection {
             });
         } else if input.active_profile_id.as_deref() == Some(linked) {
             // Already loaded: nothing to change, nothing to say.
-        } else if input.shot_in_progress || input.brew_in_progress {
+        } else if input.shot_in_progress || input.brew_in_progress || input.recipe_keeps_profile {
             let name = profile_name.map_or_else(
                 || "the linked profile".to_owned(),
                 |n| format!("\u{201c}{n}\u{201d}"),
             );
-            let what = if input.brew_in_progress {
-                "Brew"
+            let why = if input.brew_in_progress {
+                "Brew in progress"
+            } else if input.shot_in_progress {
+                "Shot in progress"
             } else {
-                "Shot"
+                "Recipe keeps its profile"
             };
             notices.push(SelectionNotice {
                 kind: SelectionNoticeKind::ProfileNotLoaded,
-                text: format!("{what} in progress \u{2014} {name} not loaded"),
+                text: format!("{why} \u{2014} {name} not loaded"),
             });
         } else {
             change.profile_id = Some(SetTo {
