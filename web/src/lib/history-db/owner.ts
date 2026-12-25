@@ -13,8 +13,9 @@
  *   `cantOpen` (REVIEW-444 note 7): an `authority` file the pool doesn't list
  *   is `lost`; one it lists but can't open is `unavailable`, or `lost` when
  *   it's corrupt or foreign. An `authority` file is never created here.
- * - **A repair generation** is installed only when its `.repair-done` is there
- *   and names the file (REVIEW-444 notes 2 and 3).
+ * - **A repair generation's file** is opened only when it was published
+ *   (`authority.ts`): the repair's own report says that its copy finished, not
+ *   that this file is the history, and a later recovery there isn't in it.
  * - **One call at a time** (REVIEW-444 note 5): every request, from any tab,
  *   waits for the one before it, so no call runs while another waits for a
  *   pool slot.
@@ -58,7 +59,8 @@ import type { IndexSyncLike, P3Source, SyncDeps } from './index-sync.js';
 import { runFlip, type FlipArgs, type FlipCapture, type FlipOutcome } from './flip.js';
 import { lateRows, type LateImport } from './late.js';
 import { RECIPE_CAPTURE_LOCK, recipeBacklog, recipeCommitRows } from './recipe-capture.js';
-import { dbFileName, doneRecordText, generationOf, parseDoneRecord } from './marker.js';
+import { dbFileName, generationOf } from './marker.js';
+import { isNewer, publishHistory, readRecords, sameHistory, type HistoryId, type Records, type RecordWriter } from './authority.js';
 import { SNAPSHOT_FILE, SNAPSHOT_PREV_FILE } from './names.js';
 import {
 	PROTOCOL_VERSION,
@@ -160,15 +162,20 @@ export interface OwnerDeps {
 	 * P3 store. Without it the index is served as it is (W1's tests).
 	 */
 	indexSync?(deps: Pick<SyncDeps, 'db' | 'queue' | 'notify' | 'state' | 'broken'>): IndexSyncLike;
-	/** The flip's own needs (W5): the P3 store, read only, and the done-record's writer. */
+	/** The durable records of which file is the history (`authority.ts`). */
+	records: RecordWriter;
+	/** The flip's own needs (W5): the P3 store, read only. */
 	flip?: {
 		source(): P3Source;
-		writeDoneRecord(text: string): Promise<void>;
-		/** The done-record's text, or null when there's none (W5c's recovery checks it). */
-		readDoneRecord?(): Promise<string | null>;
 		estimate?(): Promise<{ quota?: number; usage?: number } | null>;
 		log?(line: string): void;
 	};
+}
+
+/** The history an `authority` target names, or null for any other file. */
+function historyId(t: Target): HistoryId | null {
+	const generation = t.role === 'authority' ? generationOf(t.file) : null;
+	return generation === null ? null : { poolGeneration: t.generation, generation };
 }
 
 /** How long a flip waits for the owner lock (a closing tab's Worker letting go) before it skips this boot. */
@@ -196,6 +203,8 @@ class Owner {
 	#rpc: ChannelLike | null = null;
 	#changes: ChannelLike | null = null;
 	#seen = new Set<string>();
+	/** The records name a newer history than this Worker's file: it never serves it. */
+	#superseded = false;
 	/** `acquire` came while letting go: queue again once released. */
 	#again = false;
 	#prune: ReturnType<typeof setInterval> | null = null;
@@ -260,7 +269,8 @@ class Owner {
 					this.#enqueue(async () => {
 						await this.#open();
 						// Letting go meanwhile: no `ready` just before `gone`.
-						if (!this.#releasing) this.#announce();
+						if (this.#superseded) this.#stepAside();
+						else if (!this.#releasing) this.#announce();
 					});
 				}
 				return;
@@ -299,7 +309,7 @@ class Owner {
 						{
 							engine: this.#d.engine,
 							source,
-							writeDoneRecord: (text) => f.writeDoneRecord(text),
+							publish: (id) => publishHistory(this.#d.records, id, this.#now(), { log: f.log }),
 							estimate: f.estimate,
 							captured: () => this.#captures,
 							now: this.#now,
@@ -367,7 +377,9 @@ class Owner {
 		this.#changes = this.#d.channel(CHANGES_CHANNEL);
 		this.#rpc.onmessage = (e) => this.#onRpc(e.data as RpcMessage);
 		await this.#enqueue(() => this.#open());
-		if (!this.#releasing) {
+		if (this.#superseded) {
+			this.#stepAside();
+		} else if (!this.#releasing) {
 			this.#announce();
 			this.#prune = setInterval(() => void this.#enqueue(() => this.#pruneTabs()), PRUNE_EVERY_MS);
 		}
@@ -405,6 +417,15 @@ class Owner {
 		if (final) this.#phase = 'stopped';
 	}
 
+	/**
+	 * The file is no longer the history: only this Worker's page hears why, and
+	 * the lock goes to the Worker of the file that is.
+	 */
+	#stepAside(): void {
+		this.#post({ t: 'state', owner: true, info: this.info() });
+		this.#letGo?.();
+	}
+
 	#announce(): void {
 		const info = this.info();
 		this.#rpc?.postMessage({ t: 'ready', owner: info } satisfies RpcMessage);
@@ -433,11 +454,28 @@ class Owner {
 		const gone = () => this.#releasing || this.#phase !== 'owner';
 		this.#close();
 		if (gone()) return;
-		if (t.pool === 'db' && t.generation > 0) {
-			const done = await engine.readRepairDone('db', t.generation);
+		const id = historyId(t);
+		let records: Extract<Records, { kind: 'read' }> | null = null;
+		if (id) {
+			// Again, now that this Worker has the lock: another may have made a
+			// newer history while it waited.
+			const now = await readRecords(this.#d.records);
 			if (gone()) return;
-			if (!done || !done.copied.includes(`/${t.file}`)) {
-				this.#fail('unavailable', 'repairUnfinished');
+			if (now.kind !== 'noFiles' && now.top && isNewer(now.top, id)) {
+				this.#superseded = true;
+				this.#fail('unavailable', 'notHistory');
+				return;
+			}
+			if (now.kind !== 'read') {
+				this.#fail('unavailable', 'recordsUnread');
+				return;
+			}
+			records = now;
+			// Folder 0 needs no name: a flip that couldn't record its file, and
+			// every build before the names, left one without. A repaired folder
+			// does: no released version makes one, so none lacks its name.
+			if (id.poolGeneration > 0 && !now.published.some((p) => sameHistory(p, id))) {
+				this.#fail('unavailable', 'notPublished');
 				return;
 			}
 		}
@@ -520,6 +558,7 @@ class Owner {
 			} catch {
 				this.#posted = 0;
 			}
+			if (id && records) await this.#record(id, records);
 			if (gone()) return;
 			if (stage1 && t.role === 'index') this.#startSync(db);
 			// Stage 2: late rows before the first answer, unless a recipe
@@ -534,6 +573,14 @@ class Owner {
 			else if (code === 'tooNew' || code === 'readOnlyTooNew') this.#fail('too_new', code);
 			else this.#fail('unavailable', code);
 		}
+	}
+
+	/** The file that just opened is the history: records it where an older build, or a failed write, left it out. */
+	async #record(id: HistoryId, known: Records): Promise<void> {
+		const log = this.#d.flip?.log;
+		await publishHistory(this.#d.records, id, this.#now(), { known, log }).catch((e) => {
+			log?.(`${dbFileName(id.generation)} isn't recorded (${engineError(e).code}); the next open tries again`);
+		});
 	}
 
 	/** Stage 1: the index's upkeep over `db` (W2). */
@@ -961,13 +1008,14 @@ class Owner {
 
 	/**
 	 * The `lost` banner's choice (SPEC §11 "Store lost or unreadable", S9),
-	 * into a new `history-<n>.db`, one past the highest generation the pool
+	 * into a new `history-<n>.db`, one past the lost file and every one the pool
 	 * lists, so no file there is written over and the damaged one stays for a
 	 * later attempt. Its `migration_source` is every id the P3 store holds now
 	 * and its late-row baseline the P3 store's `writeSeq` and row count now, so
 	 * step 8 imports only what an older build writes after the choice, and
-	 * "start empty" stays empty. Then the done-record; the page writes the
-	 * marker. Nothing here deletes a file.
+	 * "start empty" stays empty. Opened and checked, it is published
+	 * (`authority.ts`), and only then is it the history: one that can't be
+	 * published fails the recovery. Nothing here deletes a file.
 	 */
 	async #recover(req: Request & { op: 'recover' }): Promise<{ generation: number }> {
 		const { kind, from } = req;
@@ -980,17 +1028,18 @@ class Owner {
 		const asked = generationOf(req.expect?.file ?? '') ?? -1;
 		if (this.#recovered && this.#recovered.from === req.expect?.file) return { generation: this.#recovered.generation };
 		const files = this.#dbFiles();
-		const doneText = await f.readDoneRecord?.().catch(() => null);
-		const doneGen = doneText ? (parseDoneRecord(doneText)?.generation ?? null) : null;
-		if (doneGen !== null && doneGen > asked && files.includes(dbFileName(doneGen))) return { generation: doneGen };
+		const records = await readRecords(this.#d.records);
+		if (records.kind !== 'read') throw { code: 'recordsUnread', message: `can't tell which file is the history (${records.error})` };
+		const { top } = records;
+		const past = top && isNewer(top, { poolGeneration: req.expect?.generation ?? 0, generation: asked }) ? top : null;
+		if (past && past.poolGeneration === t.generation && files.includes(dbFileName(past.generation))) return { generation: past.generation };
 		// Only for the lost file the tab saw, on the owner that has it.
 		if (this.#health !== 'lost' || !req.expect || !acceptsOwner(req.stage, req.expect, this.info())) {
 			throw { code: 'refused', message: `no lost ${req.expect?.file ?? 'file'} here to recover (${this.#health} ${t.file})` };
 		}
-		if (doneGen !== null && doneGen > (generationOf(t.file) ?? 0)) {
-			throw { code: 'refused', message: `the done-record names history generation ${doneGen}, past ${t.file}` };
-		}
-		const n = Math.max(0, ...files.map((x) => generationOf(x) ?? 0)) + 1;
+		if (past) throw { code: 'refused', message: `the records name ${dbFileName(past.generation)} in folder ${past.poolGeneration}, past ${t.file}` };
+		// Past the lost file too, which the pool may not list: the higher number is the history.
+		const n = Math.max(generationOf(t.file) ?? 0, ...files.map((x) => generationOf(x) ?? 0)) + 1;
 		const file = dbFileName(n);
 		const source = f.source();
 		let recovery: { migrationSource: string[]; lateBaseline: string };
@@ -1041,12 +1090,16 @@ class Owner {
 				// Best-effort.
 			}
 		}
-		await f.writeDoneRecord(doneRecordText({ generation: n, poolGeneration: t.generation, at: this.#now() })).catch((e) => {
-			f.log?.(`recovery: the done-record wasn't written (${engineError(e).code}); the marker keeps it`);
-		});
+		const made = await engine.open({ pool: 'db', file, role: 'authority', create: false, generation: t.generation, journal: t.journal });
+		try {
+			if ((await made.call('migrationState')) !== 'done') throw { code: 'notDone', message: `${file} isn't finished` };
+		} finally {
+			made.close();
+		}
+		await publishHistory(this.#d.records, { poolGeneration: t.generation, generation: n }, this.#now(), { log: f.log });
 		this.#recovered = { from: t.file, generation: n };
 		// This owner serves the new file now, so no Worker queued behind it opens
-		// the lost one again; tabs follow the marker to it (B1).
+		// the lost one again; tabs follow the records to it (B1).
 		this.#target = { ...t, file };
 		await this.#open();
 		if (!this.#releasing) this.#tell();

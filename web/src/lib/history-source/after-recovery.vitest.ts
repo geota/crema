@@ -31,12 +31,19 @@ import { HistoryDb } from '#lib/history/history-db.js';
 import { getHistoryStore } from '#lib/history/store.svelte.js';
 import { buildBackupJsonl, restoreBackup } from '#lib/backup/index.js';
 import { flipDisk, flipEnv } from '#lib/history-db/flip-kit.js';
+import { FakeRecords } from '#lib/history-db/test-kit.js';
 import { historyDb, historyStage } from '#lib/history-db/start.js';
 import HistoryStorageStrip from '#lib/shell/HistoryStorageStrip.svelte';
 import { historyWasmBuilt } from './sqlite-kit';
 import { useStage2Seam } from './stage2';
 
 const fixture = readFileSync(resolve(process.cwd(), '../core/de1-domain/tests/fixtures/backup/web-backup.crema.jsonl'), 'utf8');
+// The page reads what the Worker wrote: one OPFS root.
+const records = new FakeRecords();
+vi.mock('#lib/history-db/authority.js', async (importOriginal) => ({
+	...(await importOriginal<typeof import('#lib/history-db/authority.js')>()),
+	opfsRecords: () => records
+}));
 const isShot = (line: string) => line.includes('"kind":"shot"');
 const realIdb = (globalThis as { indexedDB?: unknown }).indexedDB;
 beforeAll(async () => {
@@ -48,7 +55,7 @@ afterAll(() => {
 });
 
 it.runIf(historyWasmBuilt)('the lost screen’s Restore a backup restores into the new history without a reload', async () => {
-	const env = flipEnv(flipDisk(), { text: null });
+	const env = flipEnv(flipDisk(), records);
 	vi.stubGlobal('Worker', function () { return env.makeWorker('page'); });
 	vi.stubGlobal('BroadcastChannel', function (name: string) { return env.bus.channel(name, 'page'); });
 	Object.defineProperty(navigator, 'locks', { configurable: true, value: env.locks.forCtx('page') });

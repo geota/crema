@@ -18,7 +18,7 @@
  */
 import type { Engine, EngineDb, OpenOptions, PoolInfo } from './engine.js';
 import type { Pool } from './protocol.js';
-import { Env } from './test-kit.js';
+import { Env, type FakeRecords } from './test-kit.js';
 import { IndexSync } from './index-sync.js';
 import { p3Source } from './p3-source.js';
 import { P3_CHANNEL } from './names.js';
@@ -126,7 +126,6 @@ export function flipDisk(): FlipDisk {
 					pausedHere.delete(pool);
 					paused.delete(pool);
 				},
-				readRepairDone: async () => null,
 				createRecovery: async (o) => {
 					hit(`db/${o.file}:createRecovery`);
 					if (disk.unusable.get(`db/${o.file}`)) throw { code: 'refused', message: `${o.file} holds something` };
@@ -221,16 +220,10 @@ export function flipDisk(): FlipDisk {
 	return disk;
 }
 
-/** Where the done-record lives in a test: one text at the "OPFS root". */
-export interface DoneRecordBox {
-	text: string | null;
-	/** Fails the next write (`writeDoneRecord`). */
-	failNext?: boolean;
-}
-
 /** An env whose Workers flip and serve over `disk`, reading the fake IndexedDB's `crema-history`. */
-export function flipEnv(disk: FlipDisk, done: DoneRecordBox, o: { quota?: () => { quota: number; usage: number } | null; recipeJournal?: import('./owner.js').OwnerDeps['recipeJournal']; recipeInbox?: import('./owner.js').OwnerDeps['recipeInbox'] } = {}): Env {
+export function flipEnv(disk: FlipDisk, records: FakeRecords, o: { quota?: () => { quota: number; usage: number } | null; recipeJournal?: import('./owner.js').OwnerDeps['recipeJournal']; recipeInbox?: import('./owner.js').OwnerDeps['recipeInbox'] } = {}): Env {
 	const env: Env = new Env({
+		records,
 		engine: (ctx) => disk.engine(ctx),
 		recipeJournal: o.recipeJournal,
 		recipeInbox: o.recipeInbox,
@@ -238,14 +231,6 @@ export function flipEnv(disk: FlipDisk, done: DoneRecordBox, o: { quota?: () => 
 		indexSync: (ctx, d) => new IndexSync({ ...d, source: p3Source(), channel: env.bus.channel(P3_CHANNEL, ctx) }),
 		flip: () => ({
 			source: () => p3Source(),
-			async writeDoneRecord(text) {
-				if (done.failNext) {
-					done.failNext = false;
-					throw new Error('the done-record write failed');
-				}
-				done.text = text;
-			},
-			readDoneRecord: async () => done.text,
 			estimate: async () => o.quota?.() ?? null
 		})
 	});
@@ -257,7 +242,7 @@ let pages = 0;
 /** `chooseStage`'s deps for a page of `env`: its locks, its storage, a Worker of its own. */
 export function stageDeps(
 	env: Env,
-	done: DoneRecordBox,
+	records: FakeRecords,
 	o: Partial<StageDeps> & { page?: string; windows?: number | null } = {}
 ): StageDeps & { page: string; workers: () => ReturnType<Env['makeWorker']>[] } {
 	const page = o.page ?? `boot${++pages}`;
@@ -270,7 +255,7 @@ export function stageDeps(
 			setItem: (k, v) => env.storage.as(page, () => env.storage.setItem(k, v))
 		},
 		locks: env.locks.forCtx(page),
-		doneRecord: { read: async () => done.text },
+		records,
 		windowCount: async () => (o.windows === undefined ? 1 : o.windows),
 		makeWorker: () => {
 			const w = env.makeWorker(page);
