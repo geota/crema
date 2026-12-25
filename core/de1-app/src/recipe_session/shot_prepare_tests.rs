@@ -2194,3 +2194,147 @@ fn a_bag_pick_loads_its_linked_profile_only_when_no_armed_step_names_its_own() {
     left.commit_pick(&request, now(2_000)).unwrap();
     assert!(loads(&pick(&left)));
 }
+
+/// A 1:2 shot of an 18 g profile and hot water × 2, with a 25 g pour-over
+/// before them (`Some(true)`), after them or none, armed with 28 g weighed.
+fn brew_and_shot(shot_dose: Option<f32>, brew: Option<bool>) -> CremaCore {
+    let mut a = profile("profile:a");
+    a.dose = 18.0;
+    let mut core = synced(&profile("profile:daily"));
+    core.set_shot_selections(de1_domain::ShotSelections::default());
+    let pour = json!({"id": "s_pour0001", "kind": "pour", "advance": "manual",
+                      "target": {"mode": "total", "g": 400, "on": "cupScale"}});
+    let shot = json!({"id": "s_shot0001", "kind": "shot", "doseG": shot_dose,
+                      "profile": {"type": "profile", "id": "profile:a", "name": "a"},
+                      "yieldTarget": {"mode": "ratio", "value": 2}});
+    let water = json!({"id": "s_water001", "kind": "water",
+                       "amount": {"mode": "timesShot", "value": 2}});
+    let mut doc = json!({"v": 1, "id": "recipe:t", "name": "Test", "createdAt": 1, "updatedAt": 1});
+    doc["steps"] = match brew {
+        Some(true) => json!([pour, shot, water]),
+        Some(false) => json!([shot, water, pour]),
+        None => json!([shot, water]),
+    };
+    if brew.is_some() {
+        doc["brew"] = json!({"method": "pourover", "doseG": 25,
+                             "water": {"mode": "ratio", "value": 16}});
+    }
+    core.recipe_attributed_arm_with_profiles(
+        RecipeDoc::from_value(doc).unwrap(),
+        RunArm::default(),
+        BTreeMap::from([("s_shot0001".to_owned(), a)]),
+        &RecipeFacts::default(),
+        &authority(),
+        now(100),
+    )
+    .unwrap();
+    let _ = core.on_tick(400);
+    weigh(&mut core, 28.0, 500);
+    let _ = core.on_tick(1_000);
+    core
+}
+
+/// What the runner shows for the shot and its hot water, and the grams the
+/// DE1 is given for that water.
+fn shown(core: &CremaCore) -> (String, String, Option<f32>) {
+    let view = core.recipe_run_view().unwrap();
+    let words = |id: &str| {
+        let step = view.steps.iter().find(|s| s.id == id).unwrap();
+        step.primary.clone().unwrap_or_default()
+    };
+    let run = core.user_session.recipe_run.as_ref().unwrap();
+    let water = run.pending_water(core.desired_target_yield());
+    (
+        words("s_shot0001"),
+        words("s_water001"),
+        water.and_then(|w| w.water_g),
+    )
+}
+
+fn hand(core: &mut CremaCore, action: RunActionKind, at: u64) {
+    let view = core.recipe_run_view().unwrap();
+    let action = RunAction {
+        run_id: run_id(core),
+        step_id: view.current.filter(|_| action == RunActionKind::Next),
+        action,
+    };
+    let _ = core
+        .recipe_live_hand_input(super::RecipeHandInput::Action(action), now(at), None)
+        .unwrap();
+    let _ = core.on_tick(at + 1_000);
+}
+
+/// A hand brew's weigh is the brew's alone: the shot after it, and the hot
+/// water × that shot, follow the shot's own dose, before the brew, during it
+/// and after a shot no scale weighed. A weighed one gives its grams.
+#[test]
+fn a_shot_after_a_hand_brew_never_gets_its_dose() {
+    for (shot_dose, target, water) in [(None, 36.0, 72.0), (Some(17.0), 34.0, 68.0)] {
+        let mut core = brew_and_shot(shot_dose, Some(true));
+        let says = |core: &CremaCore, when: &str| {
+            let (shot, hot, set) = shown(core);
+            assert!(shot.ends_with(&format!("{target} g")), "{when}: {shot}");
+            assert!(hot.contains(&format!("{water} g")), "{when}: {hot}");
+            // Hot water goes to the DE1 once the shot is done.
+            let after = when.starts_with("after");
+            assert_eq!(set, after.then_some(water), "{when}");
+        };
+        says(&core, "armed");
+        assert_eq!(core.recipe_run_view().unwrap().brew.unwrap().dose_g, 28.0);
+        hand(&mut core, RunActionKind::Start, 2_000);
+        says(&core, "brewing");
+        hand(&mut core, RunActionKind::Next, 30_000);
+        says(&core, "before the shot");
+        assert_eq!(
+            core.desired_target_yield(),
+            Some(target),
+            "what the shot runs to"
+        );
+        let _ = real_shot(&mut core, 40_000);
+        says(&core, "after the shot, not weighed");
+        // On a cup scale: the shot as weighed, 45 g.
+        let mut core = brew_and_shot(shot_dose, Some(true));
+        hand(&mut core, RunActionKind::Start, 2_000);
+        hand(&mut core, RunActionKind::Next, 30_000);
+        counted(&mut core, 40_000);
+        assert_eq!(shown(&core).2, Some(90.0));
+    }
+}
+
+/// This cup's own change to the shot is what it runs to, and is what shows.
+#[test]
+fn a_shot_after_a_hand_brew_shows_this_cups_yield() {
+    let mut core = brew_and_shot(None, Some(true));
+    hand(&mut core, RunActionKind::Start, 2_000);
+    hand(&mut core, RunActionKind::Next, 30_000);
+    let _ = core.set_cup_value(
+        de1_domain::CupField::Yield,
+        Some(40.0),
+        ms(31_000),
+        WALL0 + 31_000,
+    );
+    assert_eq!(core.desired_target_yield(), Some(40.0));
+    let (shot, hot, _) = shown(&core);
+    assert!(shot.ends_with("40 g"), "{shot}");
+    assert!(hot.contains("80 g"), "{hot}");
+    let _ = real_shot(&mut core, 40_000);
+    assert_eq!(shown(&core).2, Some(80.0));
+}
+
+/// With no hand brew the weigh is the shot's, as before; with one after the
+/// shot it is too, and the brew keeps the recipe's dose.
+#[test]
+fn a_weigh_with_no_hand_brew_before_the_shot_is_the_shots() {
+    for brew in [None, Some(false)] {
+        let core = brew_and_shot(None, brew);
+        assert_eq!(core.desired_target_yield(), Some(56.0), "{brew:?}");
+        let (shot, hot, _) = shown(&core);
+        if brew.is_none() {
+            assert_eq!((shot.as_str(), hot.as_str()), ("1:2", "× 2 the shot"));
+        } else {
+            assert!(shot.ends_with("56 g"), "{shot}");
+        }
+        let view = core.recipe_run_view().unwrap();
+        assert_eq!(view.brew.map(|b| b.dose_g), brew.map(|_| 25.0));
+    }
+}

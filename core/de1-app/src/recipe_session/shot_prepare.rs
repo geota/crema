@@ -98,6 +98,46 @@ impl CremaCore {
         ))
     }
 
+    /// What the prepared Shot step's shot runs to, grams: the desired
+    /// profile's target. While the hand brew's weigh waits for the brew, the
+    /// cup holds it as its dose, and the shot won't run it.
+    fn recipe_shot_yield(&self) -> Option<f32> {
+        let run = self.user_session.recipe_run.as_ref();
+        if self.cup_brew_dose().is_none() || !run.is_some_and(RecipeRun::brew_dose_open) {
+            return self.desired_target_yield();
+        }
+        let (profile, qc) = self.profile_sync.desired_profile()?;
+        let qc = CupChanges { dose: None, ..*qc };
+        crate::target_yield(profile, &qc, None)
+    }
+
+    /// What each Shot step beside a hand brew, with a ratio and no dose of its
+    /// own, runs to: the desired profile's target for the prepared one, the
+    /// step's own body's for the others.
+    pub(super) fn recipe_shot_targets(&self) -> BTreeMap<String, f32> {
+        let Some(run) = self.user_session.recipe_run.as_ref() else {
+            return BTreeMap::new();
+        };
+        if run.doc().brew.is_none() {
+            return BTreeMap::new();
+        }
+        let prepared = self.user_session.recipe_prepared.as_ref();
+        run.doc()
+            .steps
+            .iter()
+            .filter(|s| matches!(&s.kind, StepKind::Shot(shot) if shot.dose_g.is_none()))
+            .filter_map(|s| {
+                let g = if prepared.is_some_and(|p| p.step_id == s.id) {
+                    self.recipe_shot_yield()
+                } else {
+                    let body = self.recipe_step_profile(&s.id)?;
+                    crate::target_yield(&body, &CupChanges::default(), None)
+                }?;
+                Some((s.id.clone(), g))
+            })
+            .collect()
+    }
+
     /// `profile` as a desired change adopts it: the prepared step's layered
     /// body when it carries the step's profile id (the pin), else itself.
     pub(crate) fn recipe_pinned(&self, profile: &CremaProfile) -> CremaProfile {

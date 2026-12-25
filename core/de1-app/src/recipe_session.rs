@@ -1618,7 +1618,7 @@ impl CremaCore {
                 armed_by: self.recipe_armed_by(r.run_id()),
                 scale_note: self.run_scale_state().map(|s| r.dose_scale_note(s)),
                 flow_running: self.flow_lock().is_some(),
-                ..r.view(self.recipe_now(self.clock))
+                ..r.view_with_shot_targets(self.recipe_now(self.clock), self.recipe_shot_targets())
             };
             if !self.recipe_close_waits() {
                 return view;

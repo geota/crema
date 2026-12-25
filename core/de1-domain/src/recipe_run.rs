@@ -40,6 +40,7 @@
 //! close the run as Partial and end the cup too; the run then stays ended
 //! until it is armed again.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -2553,7 +2554,7 @@ impl RecipeRun {
         let last_run = needs_de1(&self.doc).then(|| {
             Arc::new(RecipeLastRun {
                 id: self.run_id.clone(),
-                view: relayed_run_view(self.view_local(now), None),
+                view: relayed_run_view(self.view_local(&self.resolved, now), None),
                 ended_at_ms: (now.wall_ms > 0).then_some(now.wall_ms),
             })
         });
@@ -2833,12 +2834,30 @@ impl RecipeRun {
     /// The whole view (§3.2), anchored at `now`.
     #[must_use]
     pub fn view(&self, now: RunNow) -> RecipeRunView {
-        self.view_local(self.local(now))
+        self.view_local(&self.resolved, self.local(now))
     }
 
-    fn view_local(&self, now: RunNow) -> RecipeRunView {
+    /// [`view`](Self::view), with what each Shot step in `shot_targets` runs
+    /// to ([`ResolveCup::shot_targets`]).
+    #[must_use]
+    pub fn view_with_shot_targets(
+        &self,
+        now: RunNow,
+        shot_targets: BTreeMap<String, f32>,
+    ) -> RecipeRunView {
+        if shot_targets.is_empty() {
+            return self.view(now);
+        }
+        let cup = ResolveCup {
+            shot_targets,
+            ..self.arm.cup.clone()
+        };
+        self.view_local(&resolve_steps(&self.doc, &cup), self.local(now))
+    }
+
+    fn view_local(&self, resolved: &ResolvedRecipe, now: RunNow) -> RecipeRunView {
         let live = self.in_progress();
-        let mut steps = step_views(&self.doc, &self.resolved, &[], &self.arm.units);
+        let mut steps = step_views(&self.doc, resolved, &[], &self.arm.units);
         for (i, v) in steps.iter_mut().enumerate() {
             let run = &self.steps[i];
             v.status = if self.phase == RunPhase::Armed {
