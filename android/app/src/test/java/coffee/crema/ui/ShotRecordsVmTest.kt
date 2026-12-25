@@ -176,8 +176,7 @@ class ShotRecordsVmTest {
             VmHarness.settleBags(vm)
             val row = VmHarness.rows(vm).single { it.id == id }
             assertEquals(RemoteFixture.BEAN_P, row.bean?.beanId, "$id moved")
-            // An old copy looks like this device's own old shot: it is left alone, with nothing recorded (X70).
-            assertEquals(if (id == "now") 0f else null, row.bagDebitG, "$id took nothing here")
+            assertEquals(0f, row.bagDebitG, "$id took nothing here")
             assertEquals(200f, vm.bean(RemoteFixture.BEAN_S).remaining, "$id: no coffee that doesn't exist")
             assertEquals(200f, vm.bean(RemoteFixture.BEAN_P).remaining, "$id: a remote never debits its own copy")
         }

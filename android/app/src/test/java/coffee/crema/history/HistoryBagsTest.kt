@@ -9,6 +9,9 @@ import coffee.crema.core.HistoryLibraryBags
 import coffee.crema.core.ShotBean
 import coffee.crema.persist.SafeFile
 import coffee.crema.ui.coreJson
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -333,6 +336,33 @@ class HistoryBagsTest {
         // Worked out before that shot: only the size was changed.
         assertEquals(BagSet.SET, s.setBags(listOf(BagWeightSet("a", 90f, 340f, from = was.copy(bagSize = 500f)))))
         assertEquals(72f, library.bags["a"])
+    }
+
+    /** One made after the weight was typed is measured with it, however soon the store gets to either (debit-design's case). */
+    @Test fun `a shot made right after a typed weight comes off it`() = runBlocking<Unit> {
+        val library = Library()
+        val s = open(library)
+        var left = 200f
+        for ((n, aborted) in listOf(false, false, true).withIndex()) {
+            val from = BagWeightSet("a", left, 250f).takeIf { n > 0 }
+            val gate = java.util.concurrent.CountDownLatch(1)
+            coroutineScope {
+                // The store is in the middle of another write.
+                HistoryAuthority.afterUpsert = { _, _ -> gate.await() }
+                val busy = async(start = CoroutineStart.UNDISPATCHED) { s.save(listOf(shot("busy$n", bag = null))) }
+                val typed = async(start = CoroutineStart.UNDISPATCHED) { s.setBags(listOf(BagWeightSet("a", 50f, 250f, from))) }
+                val made = async(start = CoroutineStart.UNDISPATCHED) {
+                    if (aborted) { s.oweDebit(BagDebitLine("made$n", "a", 18f)); s.flush() } else s.save(listOf(shot("made$n")))
+                }
+                gate.countDown()
+                assertTrue(busy.await())
+                assertEquals(BagSet.SET, typed.await())
+                assertTrue(made.await())
+            }
+            assertEquals(32f, library.bags["a"], "case $n")
+            left = 32f
+            assertEquals(0, s.takesWaiting())
+        }
     }
 
     /** The upgrade copies the weights, receipts and id with the rows: what waits takes once, whether the

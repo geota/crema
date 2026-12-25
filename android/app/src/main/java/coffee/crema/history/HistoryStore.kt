@@ -1528,6 +1528,7 @@ class HistoryStore(
     /** Each debit still [owed], into [a]. */
     private fun landOwed(a: HistoryAuthority) {
         for (d in owed.values.toList()) {
+            if (d.shotId in afterSet) continue
             diskFullForTest()
             addDebit(a, d)
             owed.remove(d.shotId, d)
@@ -1563,32 +1564,39 @@ class HistoryStore(
     }
 
     /** How many shots still have to take from a bag: a weight set now would be charged for them after. */
-    fun takesWaiting(): Int =
-        if (!holdsBags) 0 else (latest.values.filter { it.debitNow != null }.map { it.id } + owed.keys).toSet().size
+    fun takesWaiting(): Int = if (!holdsBags) 0 else takers().size
+
+    private fun takers(): Set<String> = latest.values.filter { it.debitNow != null }.mapTo(HashSet()) { it.id } + owed.keys
+
+    /** Under the lock, while weights are set: shots made since they were asked for, which come off them. */
+    private var afterSet = emptySet<String>()
 
     /**
      * Set these bags' weights ([all]: and forget any other's), in `history.db`
-     * and then in the library. Shots that wait are written first, for up to
-     * [waitMs]: they came off the weight before this one. Unless it answers
-     * [BagSet.SET], nothing changed.
+     * and then in the library. Shots that wait already are written first, for
+     * up to [waitMs]: they came off the weight before this one. One made
+     * since comes off this one. Unless it answers [BagSet.SET], nothing changed.
      */
     suspend fun setBags(bags: List<BagWeightSet>, all: Boolean = false, waitMs: Long = 2_000): BagSet {
         val until = System.nanoTime() + waitMs * 1_000_000
+        val ahead = takers()
         while (true) {
-            val out = lockedOnIo { setBagsLocked(bags, all) }
+            val out = lockedOnIo { setBagsLocked(bags, all, ahead) }
             if (out != BagSet.WAITING || System.nanoTime() >= until) return out
             kotlinx.coroutines.delay(50)
         }
     }
 
-    private fun setBagsLocked(bags: List<BagWeightSet>, all: Boolean): BagSet = try {
+    private fun setBagsLocked(bags: List<BagWeightSet>, all: Boolean, ahead: Set<String>): BagSet = try {
         ensureOpenLocked()
         val a = auth?.takeIf { mode == Mode.AUTH }
         if (a == null || !reconcileBags(a)) {
             BagSet.UNAVAILABLE
         } else {
-            upsertLocked(pendingLocked())
-            if (takesWaiting() > 0 || recipeBacklog()) {
+            // Those an open found in the journal waited too.
+            afterSet = takers() - ahead - journaled - owedOnDisk
+            upsertLocked(pendingLocked().filterNot { it.id in afterSet })
+            if ((takers() - afterSet).isNotEmpty() || recipeBacklog()) {
                 BagSet.WAITING
             } else {
                 tellBags(a)
@@ -1606,6 +1614,8 @@ class HistoryStore(
     } catch (e: Exception) {
         persistLine("bags: a weight couldn't be set: ${e.message}")
         BagSet.UNAVAILABLE
+    } finally {
+        afterSet = emptySet()
     }
 
     /** The library is saved with the id [id]: `history.db` needn't remember what it took over. */

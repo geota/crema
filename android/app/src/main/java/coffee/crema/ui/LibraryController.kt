@@ -374,7 +374,8 @@ class LibraryController(
             override val holds get() = store.holdsBags
             override fun changed(bags: Map<String, coffee.crema.beans.BagWeightSet?>) = store.bagsChanged(bags)
             override fun set(bags: List<coffee.crema.beans.BagWeightSet>) {
-                bagWork = scope.launch { setBags(bags) }
+                // Asked for before returning, so a shot made next comes off it.
+                bagWork = scope.launch(start = CoroutineStart.UNDISPATCHED) { setBags(bags) }
             }
         }
         // The core words it, once per recipe (#1323); the remotes may have
@@ -5903,10 +5904,11 @@ class LibraryController(
             val next = change(row) ?: return@update row
             if (row.bean?.beanId == next.bean?.beanId && row.doseG == next.doseG) return@update next
             // On history.db the row moves its bags as it lands (X70). One that hasn't landed is still new;
-            // an old mirror copy, told from the row alone as below, moves none.
+            // an old mirror copy, told from the row alone as below, moves none, and is marked as the
+            // copy it is, so a later edit moves none either, wherever it is made.
             if (historyStore.holdsBags) {
                 val copy = remote && !row.isBrewLog && row.bagDebitG == null && row.debitNow == null
-                return@update if (copy) next else next.copy(debitNow = row.debitNow ?: coffee.crema.history.DebitNow(coffee.crema.history.DebitNow.EDIT))
+                return@update next.copy(mirrorCopy = next.mirrorCopy || copy, debitNow = row.debitNow ?: coffee.crema.history.DebitNow(coffee.crema.history.DebitNow.EDIT))
             }
             var bagDebit = row.bagDebitG
             try {

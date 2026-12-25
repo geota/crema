@@ -511,7 +511,8 @@ class BagDebitVmTest {
             assertEquals(100f, opened.remaining)
             vm.updateBean("a", "", null, opened) { it.copy(bagSize = 500f) }
             fullStorage(false)
-            VmHarness.settleBags(vm)
+            // The next try is behind a delay on Main's clock.
+            VmHarness.advanceUntil("the size") { VmHarness.library(vm).bagsSettledForTest }
             assertEquals(82f to 500f, VmHarness.ownState(vm).beans.single().let { it.remaining to it.bagSize })
         } finally {
             fullStorage(false)
