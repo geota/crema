@@ -3092,8 +3092,8 @@ class MainViewModel @JvmOverloads constructor(
      * took (on a remote, once the hub took it), the core's pick clears the
      * recipe; a refusal leaves Manual as it was. Every other profile change (a
      * bag's linked profile, the Profiles page, Quick Controls) only updates
-     * the stored profile and leaves Manual on, as web does (#531) and as
-     * follow_hub_profile does.
+     * the stored profile
+     * and leaves Manual on, as web does (#531) and as follow_hub_profile does.
      */
     fun pickProfile(id: String) {
         val make = { setActiveProfile(id) { outcome -> if (outcome !is CommandOutcome.Refused) leaveManualFor(id) } }
