@@ -90,7 +90,7 @@ interface Rig {
 	clock: ReturnType<typeof fakeClock>;
 	ran: MqttCommand[];
 	logs: string[];
-	host: MqttLinkHost & { state: MachineState; readiness: MqttReadiness; refusal: string | null; pins: MqttPinnedProfile[] };
+	host: MqttLinkHost & { de1: boolean; yielded: number; state: MachineState; readiness: MqttReadiness; refusal: string | null; pins: MqttPinnedProfile[] };
 }
 
 function rig(): Rig {
@@ -111,6 +111,10 @@ function rig(): Rig {
 			ran.push(c);
 			return host.refusal;
 		},
+		de1: true,
+		hasDe1: () => host.de1,
+		yielded: 0,
+		takenOver: () => void (host.yielded += 1),
 		log: (line: string) => logs.push(line)
 	};
 	const link = new MqttLink(
@@ -159,7 +163,7 @@ describe('MqttLink', () => {
 		expect(o.protocolVersion).toBe(5);
 		expect(o.timerVariant).toBe('native');
 		expect(o.reconnectPeriod).toBe(0);
-		expect(o.clientId).toBe(`crema-web-${ID}`);
+		expect(o.clientId).toBe(`crema-${ID}`);
 		expect(o.username).toBe('crema-web');
 		expect(o.password).toBe(PASSWORD);
 		expect(o.will).toMatchObject({ topic: `crema/${ID}/availability`, payload: 'offline', retain: true });
@@ -246,6 +250,43 @@ describe('MqttLink', () => {
 		r.clock.advance(2000);
 		(await opened(r, 2)).emit('close');
 		expect(r.link.status).toMatchObject({ kind: 'retrying', reason: 'unreachable', inS: 4 });
+	});
+
+	it('stays off a session another Crema took over, unless this tab has the DE1 (#1351)', async () => {
+		const c = await connected(r);
+		c.emit('disconnect', { reasonCode: 0x8e });
+		c.emit('close');
+		expect(r.link.status).toMatchObject({ kind: 'retrying', inS: 2 });
+		r.clock.advance(2_000);
+		const second = await opened(r, 2);
+		second.emit('connect');
+		r.host.de1 = false;
+		// Any other end is retried, with the DE1 or without.
+		second.emit('disconnect', { reasonCode: 0x8b });
+		second.emit('close');
+		expect(r.link.status).toMatchObject({ kind: 'retrying' });
+		r.clock.advance(4_000);
+		const third = await opened(r, 3);
+		third.emit('connect');
+		third.emit('disconnect', { reasonCode: 0x8e });
+		expect(r.host.yielded).toBe(1);
+		expect(r.link.status).toEqual({ kind: 'off' });
+		expect(r.link.session).toBeNull();
+		third.published = [];
+		third.emit('close');
+		r.clock.advance(600_000);
+		expect(r.clients).toHaveLength(3);
+		expect(third.published).toEqual([]);
+	});
+
+	it('runs no command from a session that was taken over (#1351)', async () => {
+		const c = await connected(r);
+		c.emit('disconnect', { reasonCode: 0x8e });
+		// Before the socket has closed, and after.
+		await message(c, `crema/${ID}/power/set`, 'ON', false);
+		c.emit('close');
+		await message(c, `crema/${ID}/power/set`, 'ON', false);
+		expect(r.ran).toEqual([]);
 	});
 
 	it('starts the waits over only after a session that lasted a minute', async () => {
