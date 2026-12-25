@@ -209,6 +209,8 @@ fun MainUiState.runHoldsScreen(): Boolean =
  * - **Role** ([followRole]): the route opens when this device first holds its
  *   own runs ([ownsRuns]), at boot or once it stops being a remote. While it
  *   is a remote or a replay it has no view, no holds and takes no input.
+ *   After a time as a remote the route reopens from the history, so a run
+ *   left in progress comes back by the rules of a relaunch.
  * - **Holds** ([refresh]): the screen hold and its timed end, and the
  *   keep-alive leg with its bounded wake lock (session-holder §7.8). The
  *   saver, the firmware flash and the pick lock read the view in
@@ -283,17 +285,20 @@ internal class RecipeRunController(
     }
 
     /** Open the route (journal recovery and resume first) when this device
-     *  first [owns] its runs; after that, let the held run go or take it back. */
+     *  first [owns] its runs. After that, let the run go when it no longer
+     *  does, and have the route reopen from the history when it does again:
+     *  the run comes back as after a relaunch, by the same rules. */
     private suspend fun followRole(owns: Boolean) {
         when {
             !owns -> release()
             bootFailed || replayedAtBoot -> Unit
-            library.recipeRouteReadyNow -> {
+            // Not awaited: pairing again must not wait for it.
+            library.recipeRouteReadyNow -> reopening = scope.launch {
+                library.reopenRecipeRoute()
+                released = false
                 // A read that crossed the release may have left its own here.
                 synchronized(viewLock) { lastViewRaw = null }
                 refresh()
-                // What came in before the role changed was signalled then.
-                library.retryRecipeDrain()
             }
             else -> openRoute()
         }
@@ -322,7 +327,12 @@ internal class RecipeRunController(
     }
 
     /** The route is open and the runner may take input. */
-    private fun ready(): Boolean = uiFlow.value.runsRecipes && !bootFailed && library.recipeRouteReadyNow
+    private fun ready(): Boolean = uiFlow.value.runsRecipes && !released && !bootFailed && library.recipeRouteReadyNow
+
+    /** The core still has the run from before this device was a remote: it
+     *  isn't shown and takes no input until the route has reopened. */
+    @Volatile private var released = false
+    private var reopening: Job? = null
 
     // ── The view and the holds ──────────────────────────────────────────
 
@@ -339,9 +349,11 @@ internal class RecipeRunController(
         if (state().onRecipes && library.recipeRouteReadyNow) refresh()
     }
 
-    /** Not this device's runs now: nothing of one shows or holds here. The
-     *  core keeps it, and its last checkpoint stays in the history. */
+    /** Not this device's runs now: nothing of one shows or holds here. Its
+     *  last checkpoint stays in the history, for when it is again. */
     private fun release() {
+        reopening?.cancel()
+        released = library.recipeRouteReadyNow
         synchronized(viewLock) { lastViewRaw = null }
         pendingReading.set(null)
         update { it.copy(view = null, holdsScreen = false, pickLock = null) }
@@ -350,7 +362,7 @@ internal class RecipeRunController(
 
     /** Re-read the core's view, and map its holds. Any thread. */
     fun refresh() {
-        if (!uiFlow.value.runsRecipes) return
+        if (!uiFlow.value.runsRecipes || released) return
         val raw = runCatching { bridge.recipeRunViewJson() }.getOrElse { return }
         val stopped = bootFailed
         // Before the run's own change: a machine flow moves the lock alone.
@@ -663,6 +675,7 @@ internal class RecipeRunController(
             s.mirror != null || s.multiDevice.proxyRole == "secondary" -> "This device is paired to ${s.remoteHubLabel()}. Your own recipes run here once it’s unpaired."
             s.multiDevice.replayPrimary -> "Recipes don’t run during a replay."
             replayedAtBoot -> "Restart Crema to run recipes after a replay."
+            released -> HUB_RECIPE_BUSY
             else -> null
         }
     }

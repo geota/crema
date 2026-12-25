@@ -339,7 +339,7 @@ class LibraryController(
     // A verdict (set aside, discarded) leaves the core's run ahead of the
     // store's: the route reopens once nothing waits, re-seeding the run from
     // the store (X66 item 6).
-    @Volatile private var recipeReseed = false
+    private val recipeReseed = MutableStateFlow(false)
     /** The last intake left a change in the core: the inbox couldn't take it. */
     @Volatile private var recipeIntakeFailed = false
     @androidx.annotation.VisibleForTesting
@@ -512,7 +512,7 @@ class LibraryController(
             recipeFifo.deliver(cut, atMs, recipePresentation::add, ::unownedDelivery)
             check(recipeInbox.size() == 0) { "A recipe change waits for an earlier one's acknowledgement" }
             openRecipeRoute(cut, monoMs, atMs)
-            recipeReseed = false
+            recipeReseed.value = false
         }
         recipeRouteReady = true
         startRecipeConsumer()
@@ -829,7 +829,7 @@ class LibraryController(
     }
 
     /** Try what waits now, not at the consumer's own next retry. */
-    internal fun retryRecipeDrain() {
+    private fun retryRecipeDrain() {
         synchronized(recipeRouteLock) { recipeConsumer }?.retry?.trySend(Unit)
     }
 
@@ -940,7 +940,8 @@ class LibraryController(
      * entries of the same run may be set aside too.
      */
     private suspend fun reseedRecipeRoute() {
-        if (!recipeReseed) return
+        // A remote has no route to reopen: once it is unpaired.
+        if (!recipeReseed.value || uiState().mirror != null) return
         recipeCut(preflight = { check(recipeRouteReady) }) { cut ->
             if (synchronized(recipeRouteLock) { recipeContexts.isNotEmpty() }) return@recipeCut
             // One step in the core, only while nothing waits there either:
@@ -949,9 +950,19 @@ class LibraryController(
                 bridge.recipeReopenRouteJson(routeRequest(cut, android.os.SystemClock.elapsedRealtime(), System.currentTimeMillis()))
             }
             if (!reopened) return@recipeCut
-            recipeReseed = false
-            appendLog("Recipe route reopened from history after a change it refused")
+            recipeReseed.value = false
+            appendLog("Recipe route reopened from history")
+            // What the resume queued (a run that timed out meanwhile).
+            if (bridge.recipeWaiting() > 0u) signalRecipeDrain()
         }
+    }
+
+    /** Reopen the route from the history as [reseedRecipeRoute] does, for a
+     * device that was a remote meanwhile (#860). Returns once it has. */
+    internal suspend fun reopenRecipeRoute() {
+        recipeReseed.value = true
+        retryRecipeDrain()
+        recipeReseed.first { !it }
     }
 
     /** After each delivery round of the route's consumer: the run's view may
@@ -1065,7 +1076,7 @@ class LibraryController(
     }
 
     private fun presentRecipeReceipt(receipt: RecipeEntryCut.Receipt) {
-        if (receipt.refused != null) recipeReseed = true
+        if (receipt.refused != null) recipeReseed.value = true
         if (receipt.unowned != null) return presentUnownedReceipt(receipt.unowned)
         if (receipt.refused != null) return
         val capture = receipt.capture ?: return

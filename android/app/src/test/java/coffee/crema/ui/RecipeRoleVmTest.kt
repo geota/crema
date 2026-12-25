@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.ViewModelStore
 import coffee.crema.ble.proxy.Golden
 import coffee.crema.core.NotificationSource
+import coffee.crema.core.RecipeRunView
 import coffee.crema.core.RunActionKind
 import coffee.crema.core.RunPhase
 import coffee.crema.history.HistoryAuthority
@@ -67,13 +68,17 @@ class RecipeRoleVmTest {
     /** The hub with its recipe run in progress. */
     private val hubRunning: ConfigSnapshot = RemoteFixture.S.copy(recipeMenu = fields["recipeMenu"], recipeRun = fields["recipeRun"])
 
+    private fun reopened(vm: MainViewModel) = VmHarness.log(vm).count { "Recipe route reopened" in it }
+
     /** Leave the hub, keeping this device's own settings. */
     private fun unpair(vm: MainViewModel) {
+        val reopens = routeOpen(vm)
+        val before = reopened(vm)
         vm.switchToNormal()
         VmHarness.idle()
         if (vm.ui.value.adoptPrompt != null) vm.resolveAdoption(useHub = false)
         VmHarness.advanceUntil("the normal role") { own(vm).multiDevice.proxyRole == "normal" }
-        VmHarness.idleUntil("the route") { routeOpen(vm) || own(vm).recipeRun.stopped }
+        VmHarness.idleUntil("the route") { if (reopens) reopened(vm) > before else routeOpen(vm) || own(vm).recipeRun.stopped }
         VmHarness.idle()
         assertFalse(own(vm).recipeRun.stopped)
     }
@@ -192,9 +197,7 @@ class RecipeRoleVmTest {
     }
 
     @Test fun `a run in progress when a phone paired comes back after a restart as a remote`() {
-        // Past the second start's one-time row upgrade, which leaves an open run behind.
-        val first = restart(startRemote())
-        unpair(first)
+        val first = ownPhone()
         val run = startOwn(first)
         pair(first)
 
@@ -204,6 +207,96 @@ class RecipeRoleVmTest {
         unpair(vm)
         assertEquals(run, view(vm)?.runId, "resumed from its checkpoint")
     }
+
+    private fun shotStep(vm: MainViewModel) =
+        """{"id":"s_shot0000","kind":"shot","profile":{"type":"profile","id":"${own(vm).profiles.first().id}","name":"Example"},"doseG":18,"yieldTarget":{"mode":"grams","value":36}}"""
+
+    /** Arm a recipe of [steps], and not start it: its run's id. */
+    private fun arm(vm: MainViewModel, steps: String): String {
+        vm.recipeRun.recipeDocJson = { id -> """{"v":1,"id":"$id","name":"Example recipe","steps":[$steps],"createdAt":1,"updatedAt":1}""" }
+        assertTrue(VmHarness.onMain("arm") { vm.recipeRun.arm("recipe:example") })
+        VmHarness.idleUntil("written") { VmHarness.library(vm).recipeInputSettled }
+        assertEquals(RunPhase.Armed, view(vm)?.phase)
+        return assertNotNull(view(vm)?.runId)
+    }
+
+    private fun de1(vm: MainViewModel, state: Int, sub: Int, atMs: Long): String =
+        VmHarness.bridge(vm).onNotification(NotificationSource.DE1_STATE, byteArrayOf(state.toByte(), sub.toByte()), atMs.toULong())
+            .also { VmHarness.deliverCoreOutput(vm, it); VmHarness.idle() }
+
+    /** The core's own view of the run, whatever the page shows. */
+    private fun coreView(vm: MainViewModel) = coreJson.decodeFromString(RecipeRunView.serializer(), VmHarness.bridge(vm).recipeRunViewJson())
+
+    /** A phone that is its own, past the second start's one-time row
+     *  upgrade, which leaves an open run behind. */
+    private fun ownPhone(): MainViewModel = restart(startRemote()).also(::unpair)
+
+    /** Both ways back to a run left when the phone paired: unpaired in the
+     *  same session, and unpaired after the app was killed. */
+    private fun back(vm: MainViewModel, relaunch: Boolean): MainViewModel {
+        pair(vm)
+        return (if (relaunch) restart(vm) else vm).also(::unpair)
+    }
+
+    /** A Shot step armed before pairing, met by a sleeping DE1: it parks, and
+     *  a press after the wake is no recipe's. */
+    private fun shotMeetsSleepingDe1(relaunch: Boolean) {
+        val phone = ownPhone()
+        val run = arm(phone, shotStep(phone))
+        val vm = back(phone, relaunch)
+        assertEquals(run to RunPhase.Armed, view(vm)?.let { it.runId to it.phase })
+        val t = android.os.SystemClock.elapsedRealtime()
+        de1(vm, 0, 0, t + 100)
+        assertEquals(RunPhase.Parked, coreView(vm).phase)
+        de1(vm, 2, 0, t + 200)
+        de1(vm, 4, 4, t + 300)
+        assertEquals(RunPhase.Parked, coreView(vm).phase)
+    }
+
+    @Test fun `a Shot step armed before pairing parks on a sleeping DE1, once unpaired`() = shotMeetsSleepingDe1(relaunch = false)
+
+    @Test fun `a Shot step armed before pairing parks on a sleeping DE1, after a relaunch`() = shotMeetsSleepingDe1(relaunch = true)
+
+    /** The same met by a DE1 that is awake: shown armed before the DE1 is
+     *  there, nothing sent to it, and a press counts for the step. */
+    private fun shotMeetsAwakeDe1(relaunch: Boolean) {
+        val phone = ownPhone()
+        val run = arm(phone, shotStep(phone))
+        val vm = back(phone, relaunch)
+        assertEquals(run to RunPhase.Armed, view(vm)?.let { it.runId to it.phase }, "on the page before the DE1 connects")
+        val t = android.os.SystemClock.elapsedRealtime()
+        val sent = listOf(de1(vm, 2, 0, t + 100), de1(vm, 4, 4, t + 300))
+            .map { coreJson.parseToJsonElement(it).jsonObject["commands"].toString() }
+        assertEquals(listOf("[]", "[]"), sent)
+        assertEquals(run to RunPhase.Running, coreView(vm).let { it.runId to it.phase })
+    }
+
+    @Test fun `a Shot step armed before pairing takes a press at the group head, once unpaired`() = shotMeetsAwakeDe1(relaunch = false)
+
+    @Test fun `a Shot step armed before pairing takes a press at the group head, after a relaunch`() = shotMeetsAwakeDe1(relaunch = true)
+
+    /** Left in progress 25 minutes ago with no timer running: past the
+     *  20-minute rule, so it comes back ended, and its close is written. */
+    private fun leftTooLong(relaunch: Boolean) {
+        val phone = ownPhone()
+        val clock = RecipeRunController::class.java.getDeclaredField("wallClock").apply { isAccessible = true }
+        clock.set(phone.recipeRun, { System.currentTimeMillis() - 25 * 60_000L })
+        arm(phone, """{"id":"s_wait0000","kind":"wait","durationS":30,"advance":"manual"},${shotStep(phone)}""")
+        assertTrue(VmHarness.onMain("start") { phone.recipeRun.act(RunActionKind.Start) })
+        VmHarness.idleUntil("written") { VmHarness.library(phone).recipeInputSettled }
+        assertEquals(RunPhase.Running, view(phone)?.phase)
+        clock.set(phone.recipeRun, { System.currentTimeMillis() })
+        val before = checkpoint(phone)
+
+        val vm = back(phone, relaunch)
+        assertEquals(RunPhase.Ended, view(vm)?.phase)
+        assertFalse(own(vm).runHoldsSaver() || vm.brewKeepAliveForTest.first)
+        VmHarness.idleUntil("its close written") { VmHarness.library(vm).recipeInputSettled && checkpoint(vm) != before }
+    }
+
+    @Test fun `a run left over 20 minutes ago has ended, once unpaired`() = leftTooLong(relaunch = false)
+
+    @Test fun `a run left over 20 minutes ago has ended, after a relaunch`() = leftTooLong(relaunch = true)
 
     @Test fun `a replay boots the recipe runner and writes nothing of a run`() {
         val captures = File(VmHarness.app().filesDir, "captures").apply { mkdirs() }
