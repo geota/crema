@@ -174,18 +174,24 @@ test('undoing the edit, or deleting the shot, takes its entry away', async () =>
 	first.kill();
 });
 
-test('an edit left by a page before is not written over a newer one from another tab', async () => {
-	const { open, first, stored } = await setup();
-	ownChange();
-	first.store.setNotes('shot:1', 'First');
-	const other = await open();
-	expect(other.store.get('shot:1')!.metadata.notes).toBe('First');
-	first.store.setNotes('shot:1', 'Second');
-	watchRecipeChanges(null);
-	await advance(5000);
-	expect((await stored(first)).metadata.notes).toBe('Second');
-	expect([first, other].map((p) => p.store.get('shot:1')!.metadata.notes)).toEqual(['Second', 'Second']);
-	expect(keys()).toEqual([]);
+test('an edit left by a page before is written even when its entry can’t be read again', async () => {
+	const { inbox, open, first, stored } = await setup();
+	inbox.push('entry');
+	first.store.setNotes('shot:1', 'Sweet, a little thin');
+	await advance(1000);
 	first.kill();
-	other.kill();
+	inbox.length = 0;
+	const get = localStorage.getItem.bind(localStorage);
+	let reads = 0;
+	const unreadable = vi.spyOn(localStorage, 'getItem').mockImplementation((k) => {
+		if (k.startsWith('crema.history.sqlite.edit.') && ++reads > 1) throw new DOMException('no', 'SecurityError');
+		return get(k);
+	});
+	const next = await open();
+	await advance(60_000);
+	expect(next.store.get('shot:1')!.metadata.notes).toBe('Sweet, a little thin');
+	expect((await stored(next)).metadata.notes).toBe('Sweet, a little thin');
+	expect(reads).toBeGreaterThan(1);
+	unreadable.mockRestore();
+	next.kill();
 });

@@ -10,7 +10,7 @@
  * - A curve waiting to be written is never swapped for the store's copy:
  *   not by other loads churning the 16 kept shots, nor by a reload.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { initTestWasm } from '#lib/testing/test-init.js';
 import { realSamples, realShot } from '#lib/testing/real-shots.js';
 import { HistoryDb, META_MIGRATION, type MigrationRecord } from './history-db';
@@ -236,9 +236,8 @@ describe('a pulled curve not yet written survives the loss (S2)', () => {
 		a.backfillTelemetry(stub.id, realSamples(6, 3), 30_000);
 		await a.flushed();
 		expect(a.unsavedShots).toContain(stub.id);
-		// Every kept shot is pushed out, and the rows read again.
+		// Every kept shot is pushed out.
 		for (const s of others) await a.loadShot(s.id);
-		await a.reloadRows();
 		expect((await a.loadShot(stub.id))!.record.samples).toHaveLength(6);
 		// Space comes back; the next save takes it.
 		full = false;
@@ -255,4 +254,26 @@ describe('the restore plan over a row whose count is unknown (N4)', () => {
 		expect(row.hasSamples).toBe(true);
 		expect(localShotsOf([{ id: 'z', summary: { v: 1, sampleCount: 0, brewSampleCount: 0, peakPressure: 0, peakTemp: 0 }, record: { duration: 1 }, metadata: {} } as never])[0].hasSamples).toBe(false);
 	});
+});
+
+it('a recovery that can’t read whether the history is back clears nothing, and works when tried again', async () => {
+	await seedStore(small(2));
+	const store = await boot();
+	await deleteHistoryDb();
+	store.setRating(small(1)[0].id, 2);
+	await store.flushed();
+	expect(store.health).toBe('lost');
+	// It is there after all, with more shots.
+	await seedStore(small(3));
+	const meta = vi.spyOn(HistoryDb.prototype, 'meta').mockRejectedValueOnce(new Error('read failed'));
+	expect(await store.startEmpty()).toBe(false);
+	expect(store.health).toBe('lost');
+	expect(store.storageError).toContain('Try again');
+	expect((await stored()).rows.size).toBe(3);
+	meta.mockRestore();
+	expect(await store.startEmpty()).toBe(false);
+	expect(store.storageError).toContain('there again');
+	expect((await stored()).rows.size).toBe(3);
+	await deleteHistoryDb();
+	expect(await store.startEmpty()).toBe(true);
 });
