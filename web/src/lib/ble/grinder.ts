@@ -230,6 +230,7 @@ export class GrinderManager {
 		this.advertisedName = device.name;
 		this.services = [];
 		device.setReconnectTimeline('Grinder');
+		device.setConnectRole('accessory');
 		const current = () => this.device === device;
 		device.onDisconnected(() => {
 			if (!current()) return;

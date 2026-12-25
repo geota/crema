@@ -70,7 +70,6 @@ import { downsampleIndices } from '#lib/wasm/de1_wasm.js';
 import type { TelemetrySample } from '#lib/state/index.js';
 import { toWire } from './telemetry-wire';
 import {
-	followOtherTabs,
 	keepSkippedRows,
 	readStore,
 	storeHealth,
@@ -228,9 +227,6 @@ export const SLOW_LOAD_MS = 5_000;
 export const HISTORY_CHANNEL = 'crema-history';
 /** Held while a tab migrates, so two tabs don't copy at once. */
 export const MIGRATION_LOCK = 'crema-history-migrate';
-
-/** How long an adopted row waits, twice, for a series its tab hasn't written yet. */
-const ADOPT_SERIES_RETRY_MS = [1_000, 5_000] as const;
 
 /** A shot's telemetry series couldn't be written to IndexedDB (quota, most
  *  likely): say so instead of silently keeping it in memory only. */
@@ -670,8 +666,6 @@ export class HistoryStore {
 	private known = new Set<string>();
 	/** Above zero while a restore runs: see {@link pauseDeletes}. */
 	private deletesPaused = 0;
-	/** Ids adopted from another tab whose curve is still being looked for, with how many look-ups. */
-	private hydrating = new Map<string, number>();
 
 	constructor(options: HistoryStoreOptions = {}) {
 		this.opts = { ...testDefaults, ...options };
@@ -1032,7 +1026,6 @@ export class HistoryStore {
 		this.mode = 'legacy';
 		this.shots = loadShots();
 		this.markLive(this.shots.map((s) => s.id));
-		followOtherTabs(HISTORY_KEY, Array.isArray, (v) => this.takeOtherTabsRows(v as unknown[]));
 		this.followMarker();
 		this.markLoadedNow('legacy');
 		// Two-phase, as before: rows at once, each one's series from IndexedDB
@@ -1076,7 +1069,6 @@ export class HistoryStore {
 		const ids = new Set(loadedRows.map((s) => s.id));
 		this.shots = newestFirst([...made.filter((s) => !ids.has(s.id)), ...loadedRows]);
 		this.markLive(loadedRows.map((s) => s.id));
-		followOtherTabs(HISTORY_KEY, Array.isArray, (v) => this.takeOtherTabsRows(v as unknown[]));
 		this.followMarker();
 		this.markLoadedNow('legacy');
 		if (error) {
@@ -3248,90 +3240,9 @@ export class HistoryStore {
 	}
 
 	/**
-	 * Take rows another tab wrote (legacy backend). Nothing is deleted: a stale
-	 * tab's rows must not cost this one a good curve, and the tab that removed a
-	 * row deletes its series.
-	 */
-	adoptRows(rows: readonly AnyShot[]): void {
-		// Merged onto what this tab holds: a row handed in carries no heavy parts.
-		const next = rows.map((s) => this.intoHeld(s));
-		this.shots = next;
-		this.markLive(next.map((s) => s.id));
-	}
-
-	/**
-	 * Rows another tab stored (#333), on the legacy backend. The stored rows
-	 * carry no series, so a row this tab already shows keeps its curve, and the
-	 * others read theirs from IndexedDB. Not during a restore here, which owns
-	 * the rows until it ends.
-	 */
-	private takeOtherTabsRows(items: unknown[]): void {
-		if (this.deletesPaused > 0 || this.mode !== 'legacy') return;
-		const mine = new Map(this.shots.map((s) => [s.id, s]));
-		const rows = rowsOf(items).map((row) => {
-			const had = mine.get(row.id)?.record.samples;
-			return row.record.samples.length === 0 && had && had.length > 0
-				? { ...row, record: { ...row.record, samples: had } }
-				: row;
-		});
-		this.adoptRows(rows);
-		const bare = rows.filter((s) => s.record.samples.length === 0).map((s) => s.id);
-		if (bare.length > 0 && typeof indexedDB !== 'undefined') void this.hydrateAdopted(bare);
-	}
-
-	/**
-	 * The series of rows adopted without one. The other tab writes a series
-	 * after its row, so one that isn't there yet is looked for again, twice. A
-	 * row with no series at all (a brew log) just finds none.
-	 */
-	private async hydrateAdopted(ids: string[], waits: readonly number[] = ADOPT_SERIES_RETRY_MS): Promise<void> {
-		for (const id of ids) this.hydrating.set(id, (this.hydrating.get(id) ?? 0) + 1);
-		let missing = ids;
-		try {
-			for (let attempt = 0; ; attempt++) {
-				let found = new Map<string, TimedSample[]>();
-				try {
-					found = await getSeriesOf(missing);
-				} catch {
-					// A read can fail once and work the next time: keep to the schedule.
-				}
-				if (found.size > 0) this.fillCurves(found);
-				missing = missing.filter((id) => !found.has(id) && this.byId().get(id)?.record.samples.length === 0);
-				if (missing.length === 0 || attempt >= waits.length) return;
-				await new Promise((resolve) => setTimeout(resolve, waits[attempt]));
-			}
-		} finally {
-			for (const id of ids) {
-				const n = (this.hydrating.get(id) ?? 1) - 1;
-				if (n > 0) this.hydrating.set(id, n);
-				else this.hydrating.delete(id);
-			}
-		}
-	}
-
-	/** Give rows without a curve the ones in `found`, by id. */
-	private fillCurves(found: Map<string, TimedSample[]>): void {
-		this.shots = this.shots.map((s) => {
-			const samples = found.get(s.id);
-			return samples && s.record.samples.length === 0
-				? { ...s, record: { ...s.record, samples } }
-				: s;
-		});
-	}
-
-	/**
-	 * Whether `id` adopted from another tab may still have its curve on the
-	 * way. Until it's settled, a pull mustn't take Visualizer's copy for it
-	 * (#380 review S1).
-	 */
-	seriesPending(id: string): boolean {
-		return this.hydrating.has(id);
-	}
-
-	/**
 	 * A pulled curve for a row that had none. On the legacy backend, stored
-	 * only if IndexedDB has none for it either: another tab may have written the
-	 * row's own, and that one wins, here and in memory (#380 review S1). On
+	 * only if IndexedDB has none for it either: the row's own may not have been
+	 * read, and that one wins, here and in memory (#380 review S1). On
 	 * `crema-history` the details write keeps a stored curve the same way.
 	 */
 	private backfillSeries(id: string, samples: TimedSample[]): void {
@@ -4140,7 +4051,7 @@ export class HistoryStore {
 		if (idx < 0) return;
 		const target = this.shots[idx];
 		// Only a row known to have none: an unknown count (`null`) isn't none.
-		if (heldSampleCount(target) !== 0 || this.seriesPending(id)) return;
+		if (heldSampleCount(target) !== 0) return;
 		this.shots = [
 			...this.shots.slice(0, idx),
 			{

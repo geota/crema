@@ -140,32 +140,22 @@ function commandsForBroker(was: MqttShellSettings, next: MqttShellSettings): Mqt
 }
 
 /**
- * This browser's MQTT settings, reactive. One value for every tab: a change
- * in one tab reaches the others at once (the `storage` event), so turning
- * commands off in any tab turns them off in the tab that runs MQTT.
+ * This browser's MQTT settings, reactive.
  *
- * It fails closed: MQTT or commands turned off here stay off in this tab
- * even when the save fails, whatever the stored record still says, until the
- * user turns them on here (#1295 review).
+ * It fails closed: MQTT or commands turned off stay off even when the save fails,
+ * whatever the stored record still says, until the user turns them on (#1295
+ * review).
  */
 export class MqttSettingsStore {
 	current = $state.raw<MqttShellSettings>(DEFAULT_MQTT_SETTINGS);
 
-	/** Turned off here, but the record may still say on: the save failed. */
+	/** Turned off, but the record may still say on: the save failed. */
 	#heldOff = { enabled: false, commands: false };
 
 	readonly #listeners = new Set<() => void>();
 
 	constructor() {
 		this.current = this.#read();
-		if (typeof window !== 'undefined') {
-			// Another tab saved them (or cleared storage: `key` null).
-			window.addEventListener('storage', (e) => {
-				if (e.key !== null && e.key !== MQTT_SETTINGS_KEY) return;
-				this.current = this.#read();
-				this.#notify();
-			});
-		}
 	}
 
 	#read(): MqttShellSettings {
@@ -178,7 +168,7 @@ export class MqttSettingsStore {
 		};
 	}
 
-	/** Hear every change, this tab's and other tabs'. Returns the unsubscribe. */
+	/** Hear every change. Returns the unsubscribe. */
 	onChange(listener: () => void): () => void {
 		this.#listeners.add(listener);
 		return () => this.#listeners.delete(listener);
@@ -189,11 +179,8 @@ export class MqttSettingsStore {
 	}
 
 	/**
-	 * Change some fields and save. Field-level: the change goes over the
-	 * record as stored now, never over this tab's copy, so an edit here can't
-	 * put back a field another tab just changed (commands turned off in one
-	 * tab stay off when another saves a different field, #1295 review).
-	 * False when the save failed.
+	 * Change some fields and save, over the record as stored now. False
+	 * when the save failed.
 	 */
 	update(change: Partial<Omit<MqttShellSettings, 'publish'>> & { publish?: Partial<MqttSettings> }): boolean {
 		const stored = this.#read();

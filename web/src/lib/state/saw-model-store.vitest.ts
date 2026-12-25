@@ -69,7 +69,7 @@ describe('SAW model seed', () => {
 		expect(localStorage.getItem(SAW_MODEL_KEY)).toBe(JSON.stringify(bad));
 	});
 
-	it('corrupt: a model another tab saved while the core judged stays (#1015)', async () => {
+	it('corrupt: a model saved while the core judged stays (#1015)', async () => {
 		vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 		const bad = '{"pairHistory":';
 		const theirs = JSON.stringify('{"pairHistory":{}}');
@@ -226,76 +226,5 @@ describe('SAW model saves', () => {
 		core.model = STORED.replace('[1]', '[1,2]');
 		await saveSawModel(core);
 		expect(stored()).toBe(core.model);
-	});
-
-	it('pauses saves while another tab’s model is being adopted, then resumes', async () => {
-		localStorage.setItem(SAW_MODEL_KEY, JSON.stringify(STORED));
-		const core = modelCore();
-		await seedSawModel(core);
-		let release!: () => void;
-		const held = new Promise<void>((resolve) => { release = resolve; });
-		const load = core.loadSawModelJson;
-		core.loadSawModelJson = async (blob) => {
-			await held;
-			return load(blob);
-		};
-		const theirs = STORED.replace('[1]', '[1,4]');
-		localStorage.setItem(SAW_MODEL_KEY, JSON.stringify(theirs));
-		window.dispatchEvent(new StorageEvent('storage', { key: SAW_MODEL_KEY, newValue: localStorage.getItem(SAW_MODEL_KEY) }));
-		try {
-			expect(core.model).toBe(STORED);
-			await saveSawModel(core);
-			expect(stored()).toBe(theirs);
-		} finally {
-			release();
-		}
-		await vi.waitFor(() => expect(core.model).toBe(theirs));
-		core.model = theirs.replace('[1,4]', '[1,4,5]');
-		await saveSawModel(core);
-		expect(stored()).toBe(core.model);
-	});
-
-	it('stops in-flight and future saves after another tab’s model is corrupt to the core', async () => {
-		localStorage.setItem(SAW_MODEL_KEY, JSON.stringify(STORED));
-		const core = modelCore();
-		await seedSawModel(core);
-		const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-		const bad = '{"pairHistory":';
-		let finishRead!: (blob: string) => void;
-		const read = new Promise<string>((resolve) => { finishRead = resolve; });
-		const readModel = vi.spyOn(core, 'sawModelJson').mockReturnValueOnce(read);
-		const saving = saveSawModel(core);
-		try {
-			// The save already passed its first gate at the same reset count.
-			expect(readModel).toHaveBeenCalledOnce();
-			core.loadSawModelJson = async () => {
-				core.model = EMPTY_MODEL;
-				return { type: 'Corrupt', content: { raw: bad, error: 'EOF' } };
-			};
-			localStorage.setItem(SAW_MODEL_KEY, JSON.stringify(bad));
-			window.dispatchEvent(new StorageEvent('storage', { key: SAW_MODEL_KEY, newValue: localStorage.getItem(SAW_MODEL_KEY) }));
-			await vi.waitFor(() => expect(warn).toHaveBeenCalledOnce());
-		} finally {
-			finishRead(STORED);
-			await saving;
-			warn.mockRestore();
-		}
-		expect(stored()).toBe(bad);
-		expect(core.model).toBe(EMPTY_MODEL);
-		await saveSawModel(core);
-		await saveSawModel(core);
-		expect(stored()).toBe(bad);
-	});
-
-	it('takes what another tab saved, so this tab never saves an older model over it', async () => {
-		localStorage.setItem(SAW_MODEL_KEY, JSON.stringify(STORED));
-		const core = modelCore();
-		await seedSawModel(core);
-		const theirs = STORED.replace('[1]', '[1,4]');
-		localStorage.setItem(SAW_MODEL_KEY, JSON.stringify(theirs));
-		window.dispatchEvent(new StorageEvent('storage', { key: SAW_MODEL_KEY, newValue: localStorage.getItem(SAW_MODEL_KEY) }));
-		await vi.waitFor(() => expect(core.model).toBe(theirs));
-		await saveSawModel(core);
-		expect(stored()).toBe(theirs);
 	});
 });

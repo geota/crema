@@ -952,3 +952,80 @@ fn a_file_of_schema_3_gains_the_tables_and_keeps_every_row() {
     put(&mut s, &edit(SHOT, Some(A), Some(8.0)));
     assert_eq!(weight(&mut s, A), Some(92.0));
 }
+
+/// A closed run with `SHOT` and a steam, and the shot's row, which takes its
+/// 18 g from A.
+fn shot_in_a_run(s: &mut Store) {
+    s.put_run(
+        &json!({"id":"run:example","recipeId":"recipe:example","recipeName":"Example drink",
+            "startedAt":10,"endedAt":2_000,"updatedAt":2_000,"status":"complete",
+            "recipe":{"v":1,"id":"recipe:example","name":"Example drink","createdAt":1,"updatedAt":1,
+                "steps":[{"id":"s_shot","kind":"shot","profile":{"type":"profile","id":"p","name":"Example profile"}},
+                    {"id":"s_steam","kind":"steam","milkG":130}]},
+            "parts":[{"kind":"shot","stepId":"s_shot","status":"done","shotId":SHOT},
+                {"kind":"steam","stepId":"s_steam","status":"done","ranS":30.0}]})
+        .to_string(),
+    )
+    .unwrap();
+    let mut v = new(SHOT, A, 18.0);
+    v["recipeName"] = json!("Example drink");
+    v["run"] = json!({"runId":"run:example","stepId":"s_shot","stepNo":1,"stepCount":2});
+    put(s, &v);
+    assert_eq!(weights(s), (82.0, 100.0));
+}
+
+#[test]
+fn taking_a_shot_out_of_its_run_and_back_moves_no_coffee() {
+    let (_d, mut s) = store(100.0, 100.0);
+    shot_in_a_run(&mut s);
+    let before = stored(&mut s, SHOT);
+    for at in [3_000, 5_000] {
+        let out = s.detach_from_run(SHOT, at).unwrap();
+        // The run gets a row of its own for the steam: it takes nothing.
+        assert_eq!(out.change.upserted.len(), 2);
+        assert!(out.bags.bags.is_empty());
+        assert_eq!(weights(&mut s), (82.0, 100.0));
+        assert_eq!(debit(&mut s, SHOT), Some(18.0));
+        let back = s.reattach_to_run("run:example", SHOT, at + 1_000).unwrap();
+        assert_eq!(back.change.deleted.len(), 1);
+        assert!(back.bags.bags.is_empty());
+        assert_eq!(weights(&mut s), (82.0, 100.0));
+        assert_eq!(stored(&mut s, SHOT), before);
+    }
+}
+
+#[test]
+fn an_edit_while_the_shot_is_out_of_its_run_is_charged_once_and_kept_by_undo() {
+    let (_d, mut s) = store(100.0, 100.0);
+    shot_in_a_run(&mut s);
+    s.detach_from_run(SHOT, 3_000).unwrap();
+    // Another bag and a larger dose, as the editor saves it.
+    let mut v = stored(&mut s, SHOT).unwrap();
+    v["bean"]["beanId"] = json!(B);
+    v["metadata"]["dose"] = json!(20.0);
+    put(&mut s, &taking(v, "edit", None));
+    assert_eq!(weights(&mut s), (100.0, 80.0));
+    s.reattach_to_run("run:example", SHOT, 4_000).unwrap();
+    assert_eq!(weights(&mut s), (100.0, 80.0));
+    assert_eq!(debit(&mut s, SHOT), Some(20.0));
+    let row = stored(&mut s, SHOT).unwrap();
+    assert_eq!(row["bean"]["beanId"], json!(B));
+    assert_eq!(row["run"]["runId"], json!("run:example"));
+    // In its run again, a smaller dose gives back the difference only.
+    let mut v = row;
+    v["metadata"]["dose"] = json!(18.0);
+    put(&mut s, &taking(v, "edit", None));
+    assert_eq!(weights(&mut s), (100.0, 82.0));
+}
+
+#[test]
+fn a_shot_deleted_while_out_of_its_run_stays_paid_and_its_undo_moves_nothing() {
+    let (_d, mut s) = store(100.0, 100.0);
+    shot_in_a_run(&mut s);
+    s.detach_from_run(SHOT, 3_000).unwrap();
+    s.delete(&[SHOT.into()]).unwrap();
+    let refused = s.reattach_to_run("run:example", SHOT, 4_000);
+    assert!(matches!(refused, Err(StoreError::Refused(_))));
+    assert_eq!(weights(&mut s), (82.0, 100.0));
+    assert_eq!(receipts(&s), [receipt(Some(A), Some(18.0))]);
+}
