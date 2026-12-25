@@ -104,6 +104,12 @@ fn uploads(out: &CoreOutput) -> usize {
         .count()
 }
 
+/// How often `out` has the shell read the next cup again.
+fn cup_changes(out: &CoreOutput) -> usize {
+    let changed = |e: &&Event| matches!(e, Event::CupChanged);
+    out.events.iter().filter(changed).count()
+}
+
 fn stored(out: &CoreOutput) -> Vec<StoredBrewSelection> {
     out.events
         .iter()
@@ -635,7 +641,9 @@ fn the_values_stay_after_the_last_shot_and_go_when_the_run_ends() {
             },
             at,
         );
-    let _ = core.on_tick(6_000);
+    // The shell reads the next cup again, once.
+    assert_eq!(cup_changes(&core.on_tick(6_000)), 1);
+    assert_eq!(cup_changes(&core.on_tick(6_100)), 0);
     assert_eq!(
         desired(&core),
         ("profile:latte".into(), CupChanges::default())
@@ -1133,7 +1141,7 @@ fn arming_a_recipe_with_no_shot_takes_the_last_ones_values_off() {
     let _ = core.on_tick(1_000);
     assert_eq!(stop_g(&core), 50.0);
     arm(&mut core, json!([water()]), &[]);
-    let _ = core.on_tick(2_000);
+    assert_eq!(cup_changes(&core.on_tick(2_000)), 1);
     assert_eq!(
         desired(&core),
         ("profile:latte".into(), CupChanges::default())

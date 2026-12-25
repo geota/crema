@@ -674,6 +674,9 @@ struct UserSession {
     /// A pick of another profile asked to end the run, once its flows are
     /// over (`shot_prepare`).
     recipe_end_requested: bool,
+    /// The recipe step layer came off, so the next cup changed: the next
+    /// drive says so (`shot_prepare`).
+    recipe_layer_left: bool,
     /// A run whose last step, a pour, completed but whose close needs what
     /// only the shell knows: its overlay is off and no pour counts for it,
     /// until Mark done closes it (`rowless_flow`).
@@ -764,6 +767,7 @@ impl Default for UserSession {
             recipe_sent_profile: None,
             recipe_armed_by: None,
             recipe_end_requested: false,
+            recipe_layer_left: false,
             recipe_close_pending: None,
             steam_hotwater_targets: None,
             auto_tare: true,

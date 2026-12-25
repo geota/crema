@@ -130,6 +130,8 @@ internal class MachineSessionController(
     private val fireWebhook: (String, JsonObject) -> Unit = { _, _ -> },
     /** The library's profile (id, dose, yield) behind an uploaded title, for its webhook. */
     private val uploadedProfile: () -> Triple<String?, Float?, Float?> = { Triple(null, null, null) },
+    /** Store the core's own selection, on Main; false when a pick made since has ended its recipe. */
+    private val storeSelection: (coffee.crema.core.StoredBrewSelection) -> Boolean = { false },
 ) {
     /** Ticker driving [LiveTelemetry.modeElapsedMs] while a service mode runs. */
     private var modeTickerJob: Job? = null
@@ -189,8 +191,9 @@ internal class MachineSessionController(
     private var machineInfoJob: kotlinx.coroutines.Job? = null
 
     /** Bumped by a shot start, whose own push supersedes every
-     *  [pushDesiredProfile] still queued on the lane: one queued before the
-     *  bump does nothing when it runs. */
+     *  [pushDesiredProfile] still queued on the lane, and by the core's own
+     *  selection ([adoptSelection]): one queued before the bump does nothing
+     *  when it runs. */
     private val desiredPushEpoch = java.util.concurrent.atomic.AtomicLong()
 
     init {
@@ -441,6 +444,7 @@ internal class MachineSessionController(
         // This cup (#662): saved until it ends, and the next cup read again.
         lane.on<Event.CupChanged> {
             refreshCupOnLane()
+            scope.launch { refreshStopTargetProjection() }
             if (uiState().mirror == null) {
                 persistCup()
                 // A hub tells its remotes (the snapshot's brew fields).
@@ -459,6 +463,11 @@ internal class MachineSessionController(
             if (e.content.reason == coffee.crema.core.CupEndReason.ProfileChanged && uiState().mirror == null && sendingProfile) {
                 offerPickUndo(e.content.ended)
             }
+        }
+        // A recipe's prepared Shot step (recipes-unified §3.6): the core holds
+        // its profile already, so it is stored here and never sent back.
+        lane.on<Event.StoreSelection> { event ->
+            if (uiState().mirror == null) scope.launch { adoptSelection(event.content.stored) }
         }
         lane.on<Event.HotWaterTarget> { event ->
             // A remote's own core is a read-only mirror: not the hub's number.
@@ -1297,6 +1306,21 @@ internal class MachineSessionController(
                 if (uiState().mirror == null) pushConfig()
             }
         }
+    }
+
+    /**
+     * The core made [stored]'s profile the desired one. On Main, as a person's
+     * pick is, so the two never mix. A push still queued carries the profile
+     * before it: sent now, it would be a pick that ends the recipe, so it goes.
+     */
+    private fun adoptSelection(stored: coffee.crema.core.StoredBrewSelection) {
+        if (!storeSelection(stored)) return
+        desiredPushEpoch.incrementAndGet()
+        // A later pick's Undo goes back to this one.
+        lane.post { desiredProfileId = stored.activeProfileId }
+        refreshCup()
+        refreshStopTargetProjection()
+        pushConfig()
     }
 
     /** A DE1 disconnect closed the session: stop the in-flight connect-time

@@ -555,6 +555,9 @@ class HubRecipePickTest {
         val vm = hub()
         val steam = """{"id":"s_steam000","kind":"steam","milkG":130}"""
         assertEquals(CommandOutcome.Accepted, pick(vm, recipe(vm, "white", listOf(steam))))
+        // The steam view the step is read into comes on the lane.
+        VmHarness.drainCoreLane(vm)
+        VmHarness.idle()
         val runId = assertNotNull(run(vm)?.runId)
         val own = VmHarness.ownState(vm).qcSteamTimeS
         fun step() = VmHarness.ownState(vm).steamMilk.view?.step

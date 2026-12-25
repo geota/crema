@@ -256,6 +256,14 @@ impl CremaCore {
     /// see the module docs. Run before anything uploads: on every tick and
     /// on every desired-profile change.
     pub(crate) fn drive_recipe_prepare(&mut self, out: &mut CoreOutput) {
+        self.prepare_recipe_shot(out);
+        if std::mem::take(&mut self.user_session.recipe_layer_left) {
+            // The next cup has the profile's own values again.
+            out.events.push(Event::CupChanged);
+        }
+    }
+
+    fn prepare_recipe_shot(&mut self, out: &mut CoreOutput) {
         self.recipe_note_shot_target();
         if self.read_only {
             return;
@@ -355,6 +363,7 @@ impl CremaCore {
         {
             let qc = self.cup_qc(Some(&body));
             self.adopt_desired_profile(Some(&body), &qc);
+            self.user_session.recipe_layer_left = true;
         }
     }
 
